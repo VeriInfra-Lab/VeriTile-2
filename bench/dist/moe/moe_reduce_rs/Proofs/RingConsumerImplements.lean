@@ -41,10 +41,10 @@ the vendored files with their 3-line header).
   `signal_op` / `signal_wait_until` under `.ownRank`, which NVSHMEM 3.6.5 does not
   document — neither for `signal_op` nor as an acquire on `signal_wait_until`,
   E-NV10/E-NV27/E-NV3/E-NV8/E-NV28; no "remove the fence, must fail" control exists);
-  the write-side payload visibility argument (that the fence on the signalling thread
-  covers other CTAs' earlier P2P writes via the `acq_rel` counter chain) rests on an
-  inference pending owner signature, and reader-side visibility after `signal_wait_until`
-  remains open (D4 stays `findings only` until the D4 sign commit). -/
+  the write side (the fence on the signalling thread covers other CTAs' earlier P2P writes
+  via the `acq_rel` counter chain) is A21 `d4_ring_signal_fence_cumulative` and the read side
+  (the peer's loads after `signal_wait_until` see them) is A22 `d4_ring_signal_wait_acquire`;
+  every theorem here that uses `ring_drf` carries both as premises `fsrc` and `wsrc`. -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerImplements
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -322,14 +322,15 @@ theorem ring_no_fault {keep : Bool} {w : CellWrites} {s : Config PC}
       · exact hb ⟨hown, hbl⟩
   · rw [hpend] at ho; cases ho
 
-/-- **`Safe`:** `SoundLaunch`, `DRF` (modulo Question B on `signal_op`), and no fault on any run. -/
+/-- **`Safe`:** `SoundLaunch`, `DRF` (under A21 and A22, see `ring_drf`), and no fault on any run. -/
 theorem ring_safe {keep : Bool} {w : CellWrites} {init : DistState}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent))
     (hz : CounterZero init) (hrs : RsCounterZero init)
-    (hr : ReadyZero init) (hs : SymmSignalZero init) :
+    (hr : ReadyZero init) (hs : SymmSignalZero init)
+    (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     Safe (launch keep w) init :=
   ⟨launch_sound keep w,
-    ring_drf hstart hz hrs (readyClear_of_zero hr) (symmSignalClear_of_zero hs),
+    ring_drf hstart hz hrs (readyClear_of_zero hr) (symmSignalClear_of_zero hs) fsrc wsrc,
     fun _ _ run => ring_no_fault (rsnat_run hstart hz hrs hr hs run)⟩
 
 /-! ### FP16 payload cells and kernel-checked store equations -/
@@ -992,9 +993,10 @@ def RingPost (init : DistState) (f : Config PC) : Prop :=
 theorem ring_implements_all {keep : Bool} {w : CellWrites} {init : DistState}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent))
     (hz : CounterZero init) (hrs : RsCounterZero init)
-    (hr : ReadyZero init) (hs : SymmSignalZero init) :
+    (hr : ReadyZero init) (hs : SymmSignalZero init)
+    (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     ImplementsAll (launch keep w) init (RingPost init) := by
-  refine ⟨ring_safe hstart hz hrs hr hs, fun sched f run hdone => ?_⟩
+  refine ⟨ring_safe hstart hz hrs hr hs fsrc wsrc, fun sched f run hdone => ?_⟩
   have hv := vinv_run hstart hz hrs (readyClear_of_zero hr) (symmSignalClear_of_zero hs) run
   have hout : ∀ r : Fin 2, f.mem.cell (outAddr r 0) =
       fp16Cell ((gv init r (2 * r) + gv init r (2 * r + 1)) +
@@ -1018,7 +1020,8 @@ theorem ring_implements_all_host {keep : Bool} {w : CellWrites} (s : DistState)
     (hr : ∀ r : Fin 2, s.cell (readyAddr r) = .of .int 0)
     (hsym : ∀ r seg : Fin 2, s.cell (symmSignalAddr r seg) = .of .int 0)
     (hrs : ∀ r seg : Fin 2, s.cell (rsCounterAddr r seg) = .of .int 0)
-    (hstart : ∀ x : Who, Inv keep x (startOf x) (s.view x.agent)) :
+    (hstart : ∀ x : Who, Inv keep x (startOf x) (s.view x.agent))
+    (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     ringHostInstall s = .ok (ringInstalled s) ∧
     ImplementsAll (launch keep w) (ringInstalled s) (RingPost s) ∧
     Completes (launch keep w) (ringInstalled s) := by
@@ -1027,17 +1030,18 @@ theorem ring_implements_all_host {keep : Bool} {w : CellWrites} (s : DistState)
     have eg : gv (ringInstalled s) = gv s := funext fun r => funext fun i => gv_ringInstalled s r i
     unfold RingPost rowsOf; rw [eg]
   exact ⟨ringHostInstall_eq s hc hr hsym hrs,
-    hpost ▸ ring_implements_all hst hcz hrsz hrz hsz,
-    ring_completes hst hcz hrsz (readyClear_of_zero hrz) (symmSignalClear_of_zero hsz)⟩
+    hpost ▸ ring_implements_all hst hcz hrsz hrz hsz fsrc wsrc,
+    ring_completes hst hcz hrsz (readyClear_of_zero hrz) (symmSignalClear_of_zero hsz) fsrc wsrc⟩
 
 /-- **Concrete first-call witness (`firstCall_implements_all`).**
 Discharges every premise together on `ringInstalled firstCall` for both `keep = false`
 (ordinary) and `keep = true` (persistent). -/
-theorem firstCall_implements_all (keep : Bool) (w : CellWrites) :
+theorem firstCall_implements_all (keep : Bool) (w : CellWrites)
+    (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     ImplementsAll (launch keep w) (ringInstalled firstCall) (RingPost firstCall) ∧
     Completes (launch keep w) (ringInstalled firstCall) :=
   (ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl)
-    (firstCall_hstart keep)).2
+    (firstCall_hstart keep) fsrc wsrc).2
 
 /-! ### Non-zero GEMM payload concrete witness -/
 
@@ -1069,7 +1073,8 @@ private theorem nonzeroCall_hstart (keep : Bool) :
 On `nonzeroCall` (rank 0 `[2, 3, 5, 7]`, rank 1 `[11, 13, 17, 19]`), every finished run
 leaves `output[0] = 29` (`(2+3)+(11+13)`) on rank 0 and `output[0] = 48` (`(5+7)+(17+19)`)
 on rank 1, matching `Reference.output` and proving the payload equations are non-trivial. -/
-theorem nonzero_implements_all (keep : Bool) (w : CellWrites) :
+theorem nonzero_implements_all (keep : Bool) (w : CellWrites)
+    (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     ImplementsAll (launch keep w) (ringInstalled nonzeroCall)
       (fun f => fp16Val (f.mem.cell (outAddr 0 0)) = 29 ∧
                 fp16Val (f.mem.cell (outAddr 1 0)) = 48 ∧
@@ -1080,7 +1085,7 @@ theorem nonzero_implements_all (keep : Bool) (w : CellWrites) :
       (fun r => by fin_cases r <;> rfl) (fun r => by fin_cases r <;> rfl)
       (fun r seg => by fin_cases r <;> fin_cases seg <;> rfl)
       (fun r seg => by fin_cases r <;> fin_cases seg <;> rfl)
-      (nonzeroCall_hstart keep)
+      (nonzeroCall_hstart keep) fsrc wsrc
   refine ⟨⟨hsafe, fun sched f run hdone => ?_⟩, hcomp⟩
   have hp := hpost sched f run hdone
   refine ⟨?_, ?_, hp⟩
