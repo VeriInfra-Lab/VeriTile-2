@@ -8,8 +8,11 @@ For every shard handoff (`src ≠ dst`, `n > 0`, any pids and values) it meets e
 `OneShotFlag.oneShotFlag_correct`, per cell and without C3 (`t07Flag_outcome`). Its put is
 exactly the transfer the K18 front end emits (`k18_emits_publication`, from T07's
 `source_packet`), and its reader's wait is exactly the first wait of the repaired K17 front end
-(`k17_waits_on_flag`, from `saw`). `t07_chunk_ready` instantiates it in T07's own publication
-environment and initial state (PE2 to PE0, 128 cells).
+(`k17_waits_on_flag`, from `saw`). `t07_chunk_ready` instantiates it in T07's publication-model
+launch (`DirectGrid.stage`) and initial state (PE2 to PE0, 128 cells). In that launch an agent
+is `lane r pid = .cta ⟨r, [pid]⟩` with `gridRank = 1`; the signed `t07Launch` behind
+`t07_implementsAll` carries the role in a second pid component (K18 `[i,0]`, K17 `[pid,2]`,
+`gridRank = 2`), so `t07Flag_outcome` is not instantiated at the signed launch's agents.
 
 Scope: the launch holds the writer and the reader alone; the writer stores its staging copy
 before the put, where T07 takes the shard from its initial state. Whole-kernel AG+GEMM
