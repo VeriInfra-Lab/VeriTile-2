@@ -532,6 +532,10 @@ fi
 # alike; the default 4 is the owner's bound of 2026-12-10. 1 runs every command in order.
 jobs=${VERITILE_GATE_JOBS:-4}
 [[ $jobs =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || { echo "VERITILE_GATE_JOBS must be an integer from 1 to 64, not '$jobs'" >&2; exit 2; }
+# Consecutive serial `lake build` commands run as one Lake call of up to this many targets; most are
+# no-op builds, and one call saves Lake's start-up per command. 1 runs each command alone.
+batch=${VERITILE_GATE_BUILD_BATCH:-16}
+[[ $batch =~ ^[1-9][0-9]*$ ]] || { echo "VERITILE_GATE_BUILD_BATCH must be a positive integer, not '$batch'" >&2; exit 2; }
 # Each pooled Lean reader gets an equal share of the gate's Lean threads: LEAN_NUM_THREADS, else its CPUs.
 reader_threads=$(( ${LEAN_NUM_THREADS:-$(nproc)} / jobs ))
 [ "$reader_threads" -ge 1 ] || reader_threads=1
@@ -619,6 +623,21 @@ run() {
   python3 scripts/check_test_sorry.py ${test_args[@]+"${test_args[@]}"} "$log/$index.log" >>"$log/$index.log" 2>&1 || [ "$code" != 0 ] || code=1
   echo "$code" >"$log/$index.exit"
 }
+# Run the serial builds $1 to $2 as one Lake call. If it fails, or its log fails the same check a single
+# build's log gets, run each build alone, so the log names the failing target and each records its own code.
+run_builds() {
+  local index targets=()
+  for ((index=$1; index<=$2; index++)); do targets+=(${commands[$index]#lake build }); done
+  if lake build "${targets[@]}" >"$log/$1.batch.log" 2>&1 &&
+     python3 scripts/check_test_sorry.py "$log/$1.batch.log" >>"$log/$1.batch.log" 2>&1; then
+    for ((index=$1; index<=$2; index++)); do
+      echo "built in one Lake call with commands $1 to $2: $log/$1.batch.log" >"$log/$index.log"
+      echo 0 >"$log/$index.exit"
+    done
+  else
+    for ((index=$1; index<=$2; index++)); do run "$index"; done
+  fi
+}
 # SIGKILL of the gate skips its traps; each job group then stops itself within a second.
 # kill -0 also succeeds on a zombie, a killed gate that its parent has not reaped yet.
 alive() { kill -0 $$ 2>/dev/null && [[ $(ps -o stat= -p $$ 2>/dev/null) != Z* ]]; }
@@ -657,9 +676,13 @@ report() {
     next=$((next + 1))
   done
 }
-failed=0 skipped=0 next=0
+# A pooled command; it never joins a build batch.
+pooled_here() { [ "$jobs" -gt 1 ] && concurrent "$1"; }
+failed=0 skipped=0 next=0 last=-1
 for index in "${!commands[@]}"; do
-  if [ "$jobs" -gt 1 ] && concurrent "${commands[$index]}"; then
+  [ "$index" -gt "$last" ] || continue
+  last=$index
+  if pooled_here "${commands[$index]}"; then
     # Count the running jobs: after an earlier pool, wait -n may return for a job that already ended (#1482).
     while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
     set -m; { job=$BASHPID; guard "$job" "$index" >/dev/null 2>&1 &
@@ -667,7 +690,16 @@ for index in "${!commands[@]}"; do
               run "$index"; } </dev/null & pids[index]=$!; set +m
   else
     wait; report "$index"
-    run "$index"; report $((index + 1))
+    # Join the following serial builds while the targets stay within the batch; any other command ends the batch.
+    if [[ ${commands[$index]} == "lake build "* ]]; then
+      targets=(${commands[$index]#lake build })
+      while [[ ${commands[last + 1]:-} == "lake build "* ]] && ! pooled_here "${commands[last + 1]}" &&
+            more=(${commands[last + 1]#lake build }) && [ $((${#targets[@]} + ${#more[@]})) -le "$batch" ]; do
+        targets+=("${more[@]}"); last=$((last + 1))
+      done
+    fi
+    if [ "$last" -gt "$index" ]; then run_builds "$index" "$last"; else run "$index"; fi
+    report $((last + 1))
   fi
 done
 wait; report ${#commands[@]}
