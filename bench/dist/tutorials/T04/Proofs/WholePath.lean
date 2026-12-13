@@ -3,6 +3,7 @@
 -- Changes: run the signed cursor over the complete compiled b1 body of every CTA of the two-rank grid.
 import bench.dist.tutorials.T04.Proofs.WholeLaunch
 import bench.dist.tutorials.T04.Proofs.RepairedSource
+import VeriTile.Meta.KernelRfl
 
 /-! Per-CTA source path of the whole lowered K6 launch (#1373, step 2).
 
@@ -17,7 +18,7 @@ Pieces of the path proof:
   signed loop equations (at `BM = 16` and at most 16 rows).
 - `stage_exists`: from every entry state with `m_st ≤ 4` and at most four rows, for any
   bank, count, return offset, payload and register file, the first code segment runs.
-- `kernel_rfl`: closes `a = b` with `Eq.refl a` and leaves the definitional check to the
+- `kernel_rfl` (imported from `VeriTile.Meta.KernelRfl`): closes `a = b` with `Eq.refl a` and leaves the definitional check to the
   kernel, which evaluates these source runs with symbolic payload, bank and count in
   seconds; the elaborator's own check (`rfl'`) did not finish.
 
@@ -205,14 +206,6 @@ private theorem atMostOne_eq (st : Stmt) (s : BlockState) : atMostOne st s = ste
   next => exact lazyStep_eq _ _
 
 private def firstCode (k : Body) : List Stmt := match k.nodes with | .code ss :: _ => ss | _ => []
-
-open Lean Elab Tactic Meta in
-/-- Close `a = b` with `Eq.refl a` and leave the definitional check to the kernel. The
-elaborator's own check unfolds these source runs far more slowly than the kernel. -/
-elab "kernel_rfl" : tactic => liftMetaTactic fun g => do
-  let some (_, a, _) := (← whnfR (← g.getType)).eq? | throwError "kernel_rfl: not an equality"
-  g.assign (← mkEqRefl a)
-  return []
 
 /-- The first code segment of CTA `q`: local prologue, header staging and copy loop. -/
 private def code (c : Bool) := firstCode (WholeLaunch.body c 2)
