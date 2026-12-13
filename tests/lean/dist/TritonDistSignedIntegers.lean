@@ -3,6 +3,7 @@
 -- Changes: transcribed to Lean, extracting the signed sentinel and tile cursor with a four-program stride; T01 kernel copied with its guarded subtraction written as signed int32
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonDist.GridStep
+import VeriTile.Dist.Frontend.TritonDist.CdivNumerator
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Interp.Reflect
 import VeriTile.Interp.Exec
@@ -1129,5 +1130,62 @@ example : Body := triton {
 #print axioms GridStep.guard_of_branch
 #print axioms GridStep.guarded_eq
 #print axioms GridStep.step_eq
+
+/-! ## #1534: Natural cdiv numerator (D3 transpose, L155–162 and L254–261)
+
+The pinned `transpose_kernel` computes `tl.cdiv(M, BLOCK_M)` and `tl.cdiv(N, BLOCK_N)` with
+literal block sizes 16 and 32, and D3 passes `world_size = dl.num_ranks()` as `M` or `N`. On a
+natural runtime operand the core expansion is `((M + BLOCK_M) - 1) / BLOCK_M`. The front end
+accepts that natural subtraction only as the scalar `(a + k) - 1` with a literal `k ≥ 1`
+(`CdivNumerator.eval_numerator`: its value is `a + (k - 1)`). Every other natural subtraction
+keeps the refusal. -/
+
+private def cdivSource : Body := triton {
+  w = dl.num_ranks()
+  n = tl.cdiv(w, 16)
+  r = dl.rank()
+}
+
+/-- The front end's output for `tl.cdiv(w, 16)` is `CdivNumerator.numerator w 16` divided by 16,
+the term `CdivNumerator.eval_numerator` is about. -/
+theorem cdiv_numerator_terms :
+    (match cdivSource.nodes with
+     | _ :: .code [_, st] :: _ => some st
+     | _ => none) =
+      some (.assign .nat [] "n" (.div .nat .nil (CdivNumerator.numerator (.ref .nat [] "w") 16) (.constNat 16))) :=
+  rfl
+
+#print axioms cdiv_numerator_terms
+
+-- Reverse control 1: a literal divisor 0, so `(w + 0) - 1` truncates at `w = 0`.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body := triton {
+  w = dl.num_ranks()
+  n = tl.cdiv(w, 0)
+  r = dl.rank()
+}
+
+-- Reverse control 2: a runtime divisor (`(w + w) - 1` truncates at `w = 0`).
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body := triton {
+  w = dl.num_ranks()
+  n = tl.cdiv(w, w)
+  r = dl.rank()
+}
+
+-- Reverse control 3: a tile operand is outside the scalar shape.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body := triton {
+  w = dl.num_ranks()
+  t = tl.arange(0, 16) + w
+  n = tl.cdiv(t, 16)
+  r = dl.rank()
+}
+
+#print axioms CdivNumerator.eval_numerator
+#print axioms CdivNumerator.eval_numerator_int
 
 end VeriTile.Tests.TritonDistSignedIntegers
