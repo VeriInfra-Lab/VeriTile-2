@@ -255,6 +255,7 @@ else
              "lake build tests.lean.dist.SegmentBridge"
              "lake build tests.lean.dist.Exec"
              "lake build tests.lean.Dist.Protocol.OneShotFlag"
+             "lake build tests.lean.Dist.Protocol.OneShotFlagAgGemm"
              "lake build tests.lean.Dist.EventInstances"
              "lake build tests.lean.DistExploreTutorial01"
              "lake build tests.lean.DistEvalMutants"
