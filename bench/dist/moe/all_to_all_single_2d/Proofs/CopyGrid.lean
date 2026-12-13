@@ -25,7 +25,7 @@ set_option maxHeartbeats 2500000
 open Lean Elab Tactic Meta in
 /-- Use the kernel to reduce the full masked tile without duplicating the
 same computation in the elaborator. -/
-local elab "copy_kernel_rfl" : tactic => liftMetaFinishingTactic fun g => do
+scoped elab "copy_kernel_rfl" : tactic => liftMetaFinishingTactic fun g => do
   let some (_, lhs, _) := (← whnfR (← g.getType)).eq? | throwError "expected equality"
   g.assign (← mkEqRefl lhs)
 

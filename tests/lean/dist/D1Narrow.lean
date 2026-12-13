@@ -14,6 +14,7 @@ open VeriTile.Bench.MoeAllToAllSingle2D.Layout
 open VeriTile.Bench.MoeAllToAllSingle2D.SingleCall
 open VeriTile.Tests.FetchAddObservation (putCellWrites)
 open Sender (two)
+open scoped VeriTile.Bench.MoeAllToAllSingle2D.CopyGrid
 
 set_option maxHeartbeats 1600000
 set_option maxRecDepth 12000
@@ -131,10 +132,6 @@ def schedule : Schedule :=
   times (trailProxy 0) 6 ++ times (trailProxy 1) 6 ++
   times (trailProxy 0) 3 ++ times (trailProxy 1) 3
 
-open Lean Elab Tactic Meta in
-local elab "kernel_rfl" : tactic => liftMetaFinishingTactic fun g => do
-  let some (_, lhs, _) := (← whnfR (← g.getType)).eq? | throwError "expected equality"
-  g.assign (← mkEqRefl lhs)
 
 private abbrev zero : Fin two.W := ⟨0, by decide⟩
 private abbrev one : Fin two.W := ⟨1, by decide⟩
@@ -148,7 +145,7 @@ noncomputable abbrev initial (m : DistState) := Staging.ready two (cleared m)
 
 private theorem success (m : DistState) :
     (replay explorer schedule (model.initial (initial m))).isSome = true := by
-  kernel_rfl
+  copy_kernel_rfl
 
 private noncomputable def result (m : DistState) :=
   (replay explorer schedule (model.initial (initial m))).get (success m)
@@ -166,7 +163,7 @@ private noncomputable def after (init : DistState) : DistState :=
   two.copyAllState one "output" (two.copyAllState zero "output" (snapshot init))
 
 private theorem memory (m : DistState) : (result m).mem = after (initial m) := by
-  kernel_rfl
+  copy_kernel_rfl
 
 private theorem after_frame (m : DistState) (q : Addr)
     (recv : ∀ s d : Fin two.W, ∀ k < two.count s d * two.H, q ≠ two.recvCell s d k)
@@ -199,7 +196,7 @@ private theorem after_post (m : DistState) (f : Config PC) (hm : f.mem = after m
       simp only [two] at hi
       split at hi <;> omega
     interval_cases i <;> fin_cases d <;> fin_cases s <;> fin_cases j <;>
-      first | exact False.elim ((by decide : ¬ (1 < 1)) hi) | constructor <;> kernel_rfl
+      first | exact False.elim ((by decide : ¬ (1 < 1)) hi) | constructor <;> copy_kernel_rfl
   refine ⟨?_, ?_, fun s d i h j => (cells s d i h j).1, fun s d i h j => (cells s d i h j).2, ?_⟩
   · intro s d i h j
     exact congrArg (fun v : MemCell => (v.readAs .bf16).join.getD 0) (cells s d i h j).1
@@ -209,7 +206,7 @@ private theorem after_post (m : DistState) (f : Config PC) (hm : f.mem = after m
     exact after_frame m
 
 private theorem finished (m : DistState) : explorer.done (result m) = true := by
-  kernel_rfl
+  copy_kernel_rfl
 
 /-- The two shared issuer counters, both pairs of GE 2 waits on each
 barrier proxy, and the acquire consumed by each copy CTA. -/
@@ -225,7 +222,7 @@ def fired (l : Launch PC) (f : Config PC) : Prop :=
 
 private theorem observed (m : DistState) : fired model (result m) := by
   intro r
-  fin_cases r <;> exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
+  fin_cases r <;> exact ⟨by copy_kernel_rfl, by copy_kernel_rfl, by copy_kernel_rfl, by copy_kernel_rfl⟩
 
 /-- The compiled sender launch completes on this schedule. The signed
 postcondition covers the slotted buffer, compact output and frame. The two
@@ -275,16 +272,16 @@ theorem one_delivery_blocks (m : DistState) :
   let a := midProxy 0
   let cs := times (sendAgent 0 0) 4 ++ [.delivery 3, .agent a]
   let run := replay explorer cs (model.initial (initial m))
-  have hs : run.isSome = true := by kernel_rfl
+  have hs : run.isSome = true := by copy_kernel_rfl
   let s := run.get hs
   obtain ⟨r,w⟩ := replay_sound explorer (explorer.within_initial _) (cs := cs) (Option.some_get hs).symm
-  have ht : (tick explorer (.delivery 1) s).isSome = true := by kernel_rfl
+  have ht : (tick explorer (.delivery 1) s).isSome = true := by copy_kernel_rfl
   let t := (tick explorer (.delivery 1) s).get ht
-  have hu : (tick explorer (.agent a) t).isSome = true := by kernel_rfl
+  have hu : (tick explorer (.agent a) t).isSome = true := by copy_kernel_rfl
   let u := (tick explorer (.agent a) t).get hu
-  exact ⟨s,r,by kernel_rfl, blocked explorer w (by kernel_rfl), t,u,
+  exact ⟨s,r,by copy_kernel_rfl, blocked explorer w (by copy_kernel_rfl), t,u,
     tick_sound explorer (Option.some_get ht).symm, tick_sound explorer (Option.some_get hu).symm,
-    by kernel_rfl⟩
+    by copy_kernel_rfl⟩
 
 /-- The concrete S4 state immediately before the first copy suffices as
 input to the compiled two-CTA copy evaluation, in either order per rank.
@@ -302,11 +299,11 @@ theorem compiled_at_cut (m : DistState) (lead : Fin 2 → Fin 2) :
         ∀ d : Fin 2, ∀ k ≥ 6, out d k = s.mem.cell (outAddr d k) := by
   rw [Sender.launch_shared]
   let run := replay explorer beforeCopy (model.initial (initial m))
-  have hs : run.isSome = true := by kernel_rfl
+  have hs : run.isSome = true := by copy_kernel_rfl
   let s := run.get hs
   have hr := (replay_sound explorer (explorer.within_initial _) (cs := beforeCopy)
     (Option.some_get hs).symm).1
-  have hmem : s.mem = snapshot (initial m) := by kernel_rfl
+  have hmem : s.mem = snapshot (initial m) := by copy_kernel_rfl
   have slot := (Staging.post two (cleared m) _ (after_post _ _ (memory m))).2
   have recv : tensor (W := 2) (H := 2) (result m).mem "recv_buf" = tensor s.mem "recv_buf" := by
     rw [memory, hmem]
@@ -353,7 +350,7 @@ theorem tagged_run :
     (post.2.2.1 one zero 0 (by decide) zero).trans ((atInput one 0 (by decide)).trans ?_),
     (post.2.2.1 zero one 0 (by decide) zero).trans ((atInput zero 2 (by decide)).trans ?_),
     (post.2.2.1 one one 0 (by decide) one).trans ((atInput one 5 (by decide)).trans ?_)⟩ <;>
-    kernel_rfl
+    copy_kernel_rfl
 
 #axiomsClean narrow_run
 #print_trust_assumptions narrow_run
