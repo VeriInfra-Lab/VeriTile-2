@@ -18,8 +18,11 @@ reusing all public geometry, addresses, segments, transfers, `FwdFlags`, `ValidI
    and `intraBarWait` filtered out, preserving every other `PlanStep` verbatim in order.
 2. **Unconditional 7-field `SoundLaunch` (`fwdNoIntraBar_sound`, `fwdNoIntraBarDropRelay_sound`):**
    including M2 `RosterDiscipline` on `peBar` and `gridBar 0..3` (zero `intraBar`).
-3. **Direct re-proofs with the exact same premises as `ForwardingModel` (`K` launches, arbitrary
-   `reach : ShmemReach`, including headline `reach = .ownRank`):**
+3. **Positive theorems instantiating the shared `wb`-parameterized core (`ForwardingBase`,
+   `ForwardingInv`, `ForwardingHB`, `ForwardingSafety`) at `wb = false` with the exact same
+   premises as `ForwardingModel` (`K` launches, arbitrary `reach : ShmemReach`, including headline
+   `reach = .ownRank`; one machine-checked proof shared by the 59-step and 61-step launches,
+   meeting `#1506`'s "not a textual argument" requirement without duplicating the proof body):**
    - `fwdNoIntraBar_c8_zeroing_shmem_only`, `fwdNoIntraBar_c8_prior_access_hb_next_zero`,
      `fwdNoIntraBar_c8_zero_before_peer_write`
    - `fwdNoIntraBar_p8_complete`
