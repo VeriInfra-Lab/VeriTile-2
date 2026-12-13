@@ -1,0 +1,197 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "decay_cumsum_backward",
+    "lean": "VeriTile.Bench.Repairs.DecayCumsum.backwardKernel",
+    "source": "bench/tritonbench_g/decay_cumsum/decay_cumsum.py::bwd_decay_global_cumsum"
+  },
+  "grid": [
+    2,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BT": 2,
+    "BK": 2,
+    "DK": 4
+  },
+  "arguments": [
+    {
+      "parameter": "dq_inner",
+      "buffer": "dq_inner"
+    },
+    {
+      "parameter": "dq_inter",
+      "buffer": "dq_inter"
+    },
+    {
+      "parameter": "dk_inner",
+      "buffer": "dk_inner"
+    },
+    {
+      "parameter": "dk_inter",
+      "buffer": "dk_inter"
+    },
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "g",
+      "buffer": "g"
+    },
+    {
+      "parameter": "dg",
+      "buffer": "dg"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 16
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 4
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "B",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "T",
+      "value": 4
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "dq_inner": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum_backward-in-dq_inner.tensor"
+        },
+        "dq_inter": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum_backward-in-dq_inter.tensor"
+        },
+        "dk_inner": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum_backward-in-dk_inner.tensor"
+        },
+        "dk_inter": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum_backward-in-dk_inter.tensor"
+        },
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum_backward-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum_backward-in-k.tensor"
+        },
+        "g": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum_backward-in-g.tensor"
+        }
+      },
+      "expected": {
+        "dq_inter": "tests/interp/fixtures/family_b2/decay_cumsum_backward-out-dq_inter.tensor",
+        "dk_inter": "tests/interp/fixtures/family_b2/decay_cumsum_backward-out-dk_inter.tensor",
+        "dg": "tests/interp/fixtures/family_b2/decay_cumsum_backward-out-dg.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "dq_inter",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        4
+      ]
+    },
+    {
+      "name": "dk_inter",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        4
+      ]
+    },
+    {
+      "name": "dg",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        4
+      ]
+    }
+  ]
+}
