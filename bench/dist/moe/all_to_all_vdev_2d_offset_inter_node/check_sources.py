@@ -445,6 +445,21 @@ def apply_repairs(text, skip=None, host=True):
     return text
 
 
+# A13 reading 3 (#1476, C8 and C11; presented, not signed): the repaired quotation is one of the
+# places scripts/check_implicit_region_exceptions.py allows the option. It is a Lean-only change
+# of the quotation, not of the source.
+READING3_OPTION = ("-- A13 reading 3 (#1476, C8 and C11; presented, not signed); Coverage allowlist in\n"
+                   "-- scripts/check_implicit_region_exceptions.py.\n"
+                   "set_option tritonDist.a13Reading3 true in\n")
+READING3_DEF = f"def {KERNEL}\n"
+
+
+def enable_reading3(fixture_body):
+    if fixture_body.count(READING3_DEF) != 1:
+        raise ValueError("reading 3: kernel definition not found once in the quotation")
+    return fixture_body.replace(READING3_DEF, READING3_OPTION + READING3_DEF, 1)
+
+
 def split_header(text):
     lines = text.split("\n", 3)
     return lines[:3], lines[3]
@@ -638,7 +653,7 @@ def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
         raise ValueError("repaired source differs from the listed repairs")
     fixture_header, fixture_body = split_header(fixture)
     if split_header(fixed_fixture) != ([*fixture_header[:2], f"-- Changes: {FIXED_FIXTURE_CHANGES}"],
-                                       apply_repairs(fixture_body, host=False)):
+                                       enable_reading3(apply_repairs(fixture_body, host=False))):
         raise ValueError("repaired quotation differs from the listed repairs")
     verify_repair_semantics(body)
     verify_host(body)
