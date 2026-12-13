@@ -228,7 +228,7 @@ Owner decision 2026-12-11 (list 4, item 7), recorded on #184: "D2 thread merge: 
 - **Must-fail mutations.**
   - `compStore_not_behaves`: the segment before K11's first publication also stores `in_splits[0]`. A one-step run breaks `writesIn`.
   - `compLoad_not_behaves`: the same segment loads the other rank's `local_split_offset[0]`, which is not symmetric. CTA 0 of rank 0 faults in the initial configuration, so `noFault` fails.
-  - Not done: a run that refutes `before` once K11's second-call waits are dropped. Rank 0 must reach its first grid arrival while rank 1 has not yet exchanged, which takes a concrete run of about 35 steps.
+  - `compNoK11Wait_before_fails` and `compNoK11Wait_not_behaves` ([CollapsedK11Refutation.lean](Proofs/CollapsedK11Refutation.lean), public client [D2K11Refutation.lean](../../../../tests/lean/dist/D2K11Refutation.lean), `#1510`): drops K11 #2's consumption waits (`conE`/`conS`) while preserving `Meta.Structural` (`compNoK11Wait_structural`) and leaving frozen `Collapsed.lean` untouched. For `0 < P.E`, `compNoK11Wait_before_fails` constructs an explicit 35-step reachable run where rank 0 reaches `FirstArrival` before rank 1's `exchSeg` plainly stores to rank-0 `out_splits`, refuting `before` via `HB.lt`; `compNoK11Wait_not_behaves` is unconditional for all `P`, `reach`, and `w` (taking one further step when `P.E = 0` to fire rank 1's `pubS 1 0` write to `flag 0 1` after rank 0's first grid arrival). `#print_trust_assumptions`: `none`.
 - **Not covered.** Per-thread modelling and the refinement to it (#1507); the compiled K11 cuts of D2's own calls. The final memory and `Headline` are step 4 below.
 
 ### #184 step 4: the final memory and `Headline` (threads collapsed, draft)

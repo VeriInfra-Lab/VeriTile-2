@@ -558,6 +558,7 @@ globs = [
   "tests.lean.dist.D2RepeatedK11",
   "tests.lean.dist.D2V2FiniteLoopAdapter",
   "tests.lean.dist.D2Headline",
+  "tests.lean.dist.D2K11Refutation",
   "tests.lean.dist.D2PerThread",
   "tests.lean.dist.D2ScanLanes",
   "tests.lean.dist.D3K11FlagReuse",
