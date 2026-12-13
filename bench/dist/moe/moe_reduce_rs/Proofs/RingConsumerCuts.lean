@@ -39,8 +39,9 @@ the vendored files with their 3-line header).
   `signal_wait_until`, E-NV10/E-NV27/E-NV3/E-NV8/E-NV28; no "remove the fence, must fail"
   control exists); the write-side payload visibility argument (that the fence on the
   signalling thread covers other CTAs' earlier P2P writes via the `acq_rel` counter chain)
-  rests on an inference pending owner signature, and reader-side visibility after
-  `signal_wait_until` remains open (D4 stays `findings only` until the D4 sign commit). -/
+  rests on the owner-signed named assumption A21 `d4_ring_signal_fence_cumulative`, and
+  reader-side visibility after `signal_wait_until` on the owner-signed named assumption A22
+  `d4_ring_signal_wait_acquire` (signed 2026-12-13, owner list 13). -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerCuts
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist

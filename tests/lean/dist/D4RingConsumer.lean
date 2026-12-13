@@ -30,10 +30,15 @@ vendored files with their 3-line header).
   uses the signed `.shmem .release` / `.shmem .acquire` `Mode.Pairs` reading of `signal_op` /
   `signal_wait_until` under `.ownRank`, which NVSHMEM 3.6.5 does not document — neither for
   `signal_op` nor as an acquire on `signal_wait_until`, E-NV10/E-NV27/E-NV3/E-NV8/E-NV28),
-  and no "remove the fence, must fail" negative control exists. On the write side, the fence
-  on the signalling thread covering other CTAs' earlier P2P writes via the `acq_rel` counter
-  chain is an inference pending owner signature. Reader-side visibility after
-  `signal_wait_until` remains an open item (D4 stays `findings only` until the D4 sign commit).
+  and no "remove the fence, must fail" negative control exists. The write side (the fence
+  on the signalling thread covers other CTAs' earlier P2P writes via the `acq_rel` counter
+  chain) is the named assumption A21 `d4_ring_signal_fence_cumulative`; the read side (the
+  peer's loads after `signal_wait_until` see them) is A22 `d4_ring_signal_wait_acquire`.
+  Every client below that goes through `ring_drf` carries both as premises `fsrc` and `wsrc`;
+  `d4_ring_sound`, `d4_ring_can_complete_firstCall`, the a2a witnesses and the negatives do not.
+- **Pinned trust prints:** the six D4 sign rows (`ring_implements_all`, `ring_completes`,
+  `ring_can_complete`, `a2a_implements_all`, `a2a_completes`, `a2a_can_complete`) have their
+  `#print_trust_assumptions` output pinned by `#guard_msgs` at the end of this file.
 -/
 
 section
@@ -72,47 +77,47 @@ theorem d4_ring_sound (keep : Bool) :
   launch_sound keep putCellWrites
 
 /-- 2. All-interleavings `DRF` on the installed first-call state (subject to Question B). -/
-theorem d4_ring_drf (keep : Bool) :
+theorem d4_ring_drf (keep : Bool) (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     DRF (RingConsumerSound.launch keep putCellWrites) (ringInstalled firstCall) := by
   obtain ⟨hst, hcz, hrz, hsz, hrsz⟩ := ringInstalled_premises (keep := keep) firstCall (firstCall_hstart keep)
-  exact ring_drf hst hcz hrsz (readyClear_of_zero hrz) (symmSignalClear_of_zero hsz)
+  exact ring_drf hst hcz hrsz (readyClear_of_zero hrz) (symmSignalClear_of_zero hsz) fsrc wsrc
 
 /-- 3. `CanCompleteFromEveryPrefix` and `Completes` on the concrete first-call state. -/
-theorem d4_ring_completes (keep : Bool) :
+theorem d4_ring_completes (keep : Bool) (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     CanCompleteFromEveryPrefix (RingConsumerSound.launch keep putCellWrites) (ringInstalled firstCall) ∧
     Completes (RingConsumerSound.launch keep putCellWrites) (ringInstalled firstCall) :=
-  firstCall_completes keep putCellWrites
+  firstCall_completes keep putCellWrites fsrc wsrc
 
 /-- 4. `ImplementsAll` against `Reference.output` directly on rank `r`'s `output[0]`
 (first-call all-zero witness, both producer variants). -/
-theorem d4_ring_firstCall_implements_all (keep : Bool) :
+theorem d4_ring_firstCall_implements_all (keep : Bool) (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     ImplementsAll (RingConsumerSound.launch keep putCellWrites) (ringInstalled firstCall) (RingPost firstCall) ∧
     Completes (RingConsumerSound.launch keep putCellWrites) (ringInstalled firstCall) :=
-  firstCall_implements_all keep putCellWrites
+  firstCall_implements_all keep putCellWrites fsrc wsrc
 
 /-- 5. Non-zero GEMM payload witness (`[2, 3, 5, 7]` / `[11, 13, 17, 19]` → `output[0] = 29`
 on rank 0 and `output[0] = 48` on rank 1 directly, matching `Reference.output` with NO
 post-kernel `torch.sum`). -/
-theorem d4_ring_nonzero_implements_all (keep : Bool) :
+theorem d4_ring_nonzero_implements_all (keep : Bool) (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     ImplementsAll (RingConsumerSound.launch keep putCellWrites) (ringInstalled nonzeroCall)
       (fun f => fp16Val (f.mem.cell (outAddr 0 0)) = 29 ∧
                 fp16Val (f.mem.cell (outAddr 1 0)) = 48 ∧
                 RingPost nonzeroCall f) ∧
     Completes (RingConsumerSound.launch keep putCellWrites) (ringInstalled nonzeroCall) :=
-  nonzero_implements_all keep putCellWrites
+  nonzero_implements_all keep putCellWrites fsrc wsrc
 
 /-- 6. Explicit instantiation of the general host-install theorem `ring_implements_all_host`
 (including the chained 4-region signed host install equation `ringHostInstall firstCall = .ok (ringInstalled firstCall)`)
 for both `keep = false` (ordinary) and `keep = true` (persistent). -/
-theorem d4_ring_host_both_producers :
+theorem d4_ring_host_both_producers (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     (ringHostInstall firstCall = .ok (ringInstalled firstCall) ∧
      ImplementsAll (RingConsumerSound.launch Bool.false putCellWrites) (ringInstalled firstCall) (RingPost firstCall) ∧
      Completes (RingConsumerSound.launch Bool.false putCellWrites) (ringInstalled firstCall)) ∧
     (ringHostInstall firstCall = .ok (ringInstalled firstCall) ∧
      ImplementsAll (RingConsumerSound.launch Bool.true putCellWrites) (ringInstalled firstCall) (RingPost firstCall) ∧
      Completes (RingConsumerSound.launch Bool.true putCellWrites) (ringInstalled firstCall)) :=
-  ⟨ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl) (firstCall_hstart Bool.false),
-   ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl) (firstCall_hstart Bool.true)⟩
+  ⟨ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl) (firstCall_hstart Bool.false) fsrc wsrc,
+   ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl) (firstCall_hstart Bool.true) fsrc wsrc⟩
 
 /-- 7. `ring_can_complete` on the concrete first-call state. It uses only `ring_can_complete`
 (not `ring_drf`), so it witnesses that row with exactly that row's premises. -/
@@ -253,3 +258,49 @@ theorem d4_a2a_nonzero_can_complete (keep : Bool) :
 #print_trust_assumptions d4_a2a_nonzero_can_complete
 
 end
+
+/-! ### Pinned trust prints of the six D4 sign rows (owner answer S3, as D6) -/
+
+/--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.RingConsumerImplements.ring_implements_all:
+  d4_ring_signal_fence_cumulative (semantic source)
+  d4_ring_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.RingConsumerImplements.ring_implements_all
+
+/--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.RingConsumerComplete.ring_completes:
+  d4_ring_signal_fence_cumulative (semantic source)
+  d4_ring_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.RingConsumerComplete.ring_completes
+
+/--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.RingConsumerComplete.ring_can_complete:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.RingConsumerComplete.ring_can_complete
+
+/--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.A2AConsumerImplements.a2a_implements_all:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.A2AConsumerImplements.a2a_implements_all
+
+/--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.A2AConsumerComplete.a2a_completes:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.A2AConsumerComplete.a2a_completes
+
+/--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.A2AConsumerComplete.a2a_can_complete:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.A2AConsumerComplete.a2a_can_complete

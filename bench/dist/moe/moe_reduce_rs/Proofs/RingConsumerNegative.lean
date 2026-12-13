@@ -55,8 +55,10 @@ the vendored files with their 3-line header).
   ordering still uses the signed `.shmem .release` / `.shmem .acquire` `Mode.Pairs` reading of
   `signal_op` / `signal_wait_until`), and no "remove the fence, must fail" negative control
   exists. On the write side, the fence on the signalling thread covering other CTAs' earlier P2P
-  writes via the `acq_rel` counter chain is an inference pending owner signature. Reader-side
-  visibility after `signal_wait_until` remains an open item. -/
+  writes via the `acq_rel` counter chain is the owner-signed named assumption A21
+  `d4_ring_signal_fence_cumulative`; reader-side visibility after `signal_wait_until` is the
+  owner-signed named assumption A22 `d4_ring_signal_wait_acquire` (signed 2026-12-13, owner
+  list 13). -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerNegative
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
