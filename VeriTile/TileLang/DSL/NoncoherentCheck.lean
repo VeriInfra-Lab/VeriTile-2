@@ -9,12 +9,15 @@ Source pin: `documents/dist/PrimitiveSources.md:661-667`, pinned to
 "must not be used on memory a peer may write during the kernel".
 
 Scope of "may write during the kernel": this check analyzes each procedure /
-kernel body of a `.tileScale` `Program` independently (same kernel only, as
-E-TS5 states). It does not reason about prior or subsequent kernel launches,
-nor does it exempt a peer write behind a branch guard, rank guard, barrier, or
-release-acquire wait — E-TS5 excludes `nc=True` whenever a peer may write the
-loaded memory during the kernel. For `.tileLang` programs the check is a no-op
-(`noncoherentViolations = []`, `noncoherentLoadsAccepted = true`). -/
+kernel body of a `.tileScale` `Program` (inlining calls to the factory's
+`@T.macro` helpers with formal-parameter substitution, and failing closed to
+unresolved writes on arity/keyword mismatch or exceeded macro nesting depth).
+It covers the same kernel only, as E-TS5 states: it does not reason about prior
+or subsequent kernel launches, nor does it exempt a peer write behind a branch
+guard, rank guard, barrier, or release-acquire wait — E-TS5 excludes `nc=True`
+whenever a peer may write the loaded memory during the kernel. For `.tileLang`
+programs the check is a no-op (`noncoherentViolations = []`,
+`noncoherentLoadsAccepted = true`). -/
 namespace VeriTile.TileLang
 open Lean
 
@@ -118,92 +121,265 @@ private def classifyNc (args : List Argument) : NcFlag :=
   else if vals.any isBoolTrue then .literalTrue
   else .dynamic
 
-private structure ProcedureEvents where
-  calls : List (Name × List Argument) := []
-  subscriptWrites : List (Name × Name) := []
+private def paramName : Parameter → Name
+  | .required n | .optional n _ | .tensor n _ _ => n
 
-private def ProcedureEvents.append (a b : ProcedureEvents) : ProcedureEvents :=
-  { calls := a.calls ++ b.calls
-    subscriptWrites := a.subscriptWrites ++ b.subscriptWrites }
+/-- Formal-parameter bindings for an inlined macro body:
+`some v` binds the parameter to `v`; `none` marks it as conservatively unresolved. -/
+private abbrev MacroEnv := List (Name × Option Value)
+
+private def lookupMacroEnv (env : MacroEnv) (n : Name) : Option (Option Value) :=
+  (env.find? (fun (k, _) => k == n)).map Prod.snd
+
+/-- Sentinel expression whose `bufferBase?` is `none`, used when a macro parameter
+maps to a non-buffer or unresolved expression. -/
+private def unresolvedMacroExpr : Value :=
+  .call `unresolved_macro_arg []
 
 mutual
-private def collectValue : Value → ProcedureEvents
-  | .ident _ | .integer _ | .decimal _ | .string _ | .boolean _ => {}
-  | .tuple xs | .list xs => collectValueList xs
-  | .index _ coords => collectIndexList coords
-  | .neg x | .not x | .layoutMap _ x => collectValue x
-  | .binary _ x y | .layout x _ y => (collectValue x).append (collectValue y)
+private def substValue (env : MacroEnv) : Value → Value
+  | .ident n =>
+      match lookupMacroEnv env n with
+      | some (some v) => v
+      | some none => unresolvedMacroExpr
+      | none => .ident n
+  | .integer k => .integer k
+  | .decimal s => .decimal s
+  | .string s => .string s
+  | .boolean b => .boolean b
+  | .tuple xs => .tuple (substValueList env xs)
+  | .list xs => .list (substValueList env xs)
+  | .index b cs =>
+      let cs' := substIndexList env cs
+      match lookupMacroEnv env b with
+      | none => .index b cs'
+      | some (some v) =>
+          match bufferBase? v with
+          | some base => .index base cs'
+          | none => unresolvedMacroExpr
+      | some none => unresolvedMacroExpr
+  | .neg x => .neg (substValue env x)
+  | .not x => .not (substValue env x)
+  | .binary op x y => .binary op (substValue env x) (substValue env y)
   | .conditional a b c =>
-      ((collectValue a).append (collectValue b)).append (collectValue c)
-  | .call callee args =>
-      ProcedureEvents.append { calls := [(callee, args)] } (collectArgList args)
+      .conditional (substValue env a) (substValue env b) (substValue env c)
+  | .call callee args => .call callee (substArgList env args)
+  | .layout s cs m => .layout (substValue env s) cs (substValue env m)
+  | .layoutMap b l => .layoutMap b (substValue env l)
 termination_by v => sizeOf v
 decreasing_by all_goals decreasing_tactic
 
-private def collectValueList : List Value → ProcedureEvents
-  | [] => {}
-  | x :: xs => (collectValue x).append (collectValueList xs)
+private def substValueList (env : MacroEnv) : List Value → List Value
+  | [] => []
+  | x :: xs => substValue env x :: substValueList env xs
 termination_by xs => sizeOf xs
 decreasing_by all_goals decreasing_tactic
 
-private def collectArg : Argument → ProcedureEvents
-  | .pos v | .keyword _ v => collectValue v
+private def substArg (env : MacroEnv) : Argument → Argument
+  | .pos v => .pos (substValue env v)
+  | .keyword k v => .keyword k (substValue env v)
 termination_by a => sizeOf a
 decreasing_by all_goals decreasing_tactic
 
-private def collectArgList : List Argument → ProcedureEvents
-  | [] => {}
-  | a :: as => (collectArg a).append (collectArgList as)
+private def substArgList (env : MacroEnv) : List Argument → List Argument
+  | [] => []
+  | a :: as => substArg env a :: substArgList env as
 termination_by as => sizeOf as
 decreasing_by all_goals decreasing_tactic
 
-private def collectIndex : Index → ProcedureEvents
-  | .atIndex v => collectValue v
-  | .slice (some a) (some b) => (collectValue a).append (collectValue b)
-  | .slice (some x) none | .slice none (some x) => collectValue x
-  | .slice none none => {}
+private def substIndex (env : MacroEnv) : Index → Index
+  | .atIndex v => .atIndex (substValue env v)
+  | .slice (some a) (some b) => .slice (some (substValue env a)) (some (substValue env b))
+  | .slice (some x) none => .slice (some (substValue env x)) none
+  | .slice none (some x) => .slice none (some (substValue env x))
+  | .slice none none => .slice none none
 termination_by ix => sizeOf ix
 decreasing_by all_goals decreasing_tactic
 
-private def collectIndexList : List Index → ProcedureEvents
-  | [] => {}
-  | ix :: ixs => (collectIndex ix).append (collectIndexList ixs)
+private def substIndexList (env : MacroEnv) : List Index → List Index
+  | [] => []
+  | ix :: ixs => substIndex env ix :: substIndexList env ixs
 termination_by ixs => sizeOf ixs
 decreasing_by all_goals decreasing_tactic
 end
 
-private def collectPlace (writeTag : Name) : Place → ProcedureEvents
+private def bindMacroEnv (params : List Parameter) (args : List Argument) : Option MacroEnv := do
+  let pos := positionalArgs args
+  let mut out : MacroEnv := []
+  let mut idx := 0
+  for p in params do
+    let pn := paramName p
+    match keywordArgs args pn with
+    | [v] => out := out ++ [(pn, some v)]
+    | _ :: _ :: _ => none
+    | [] =>
+        match pos[idx]? with
+        | some v =>
+            out := out ++ [(pn, some v)]
+            idx := idx + 1
+        | none =>
+            match p with
+            | .optional _ dflt => out := out ++ [(pn, some dflt)]
+            | .required _ | .tensor _ _ _ => none
+  if idx < pos.length then none
+  let validKeys := params.map paramName
+  if args.any (fun | .keyword k _ => !validKeys.contains k | .pos _ => false) then none
+  some out
+
+private structure ProcedureEvents where
+  calls : List (Name × List Argument) := []
+  subscriptWrites : List (Name × Name) := []
+  unresolvedPeerWrites : List Name := []
+  unresolvedLocalWrites : List Name := []
+
+private def ProcedureEvents.append (a b : ProcedureEvents) : ProcedureEvents :=
+  { calls := a.calls ++ b.calls
+    subscriptWrites := a.subscriptWrites ++ b.subscriptWrites
+    unresolvedPeerWrites := a.unresolvedPeerWrites ++ b.unresolvedPeerWrites
+    unresolvedLocalWrites := a.unresolvedLocalWrites ++ b.unresolvedLocalWrites }
+
+-- Single-pass AST event collector parameterized by a handler `onMacro` for calls
+-- whose callee matches a factory `@T.macro`.
+mutual
+private def collectValueWith (macros : List Procedure) (env : MacroEnv)
+    (onMacro : Procedure → List Argument → ProcedureEvents) : Value → ProcedureEvents
+  | .ident _ | .integer _ | .decimal _ | .string _ | .boolean _ => {}
+  | .tuple xs | .list xs => collectValueListWith macros env onMacro xs
+  | .index _ coords => collectIndexListWith macros env onMacro coords
+  | .neg x | .not x | .layoutMap _ x => collectValueWith macros env onMacro x
+  | .binary _ x y | .layout x _ y =>
+      (collectValueWith macros env onMacro x).append (collectValueWith macros env onMacro y)
+  | .conditional a b c =>
+      ((collectValueWith macros env onMacro a).append (collectValueWith macros env onMacro b)).append
+        (collectValueWith macros env onMacro c)
+  | .call callee args =>
+      let argEvents := collectArgListWith macros env onMacro args
+      let args' := substArgList env args
+      match macros.find? (fun m => m.name == callee) with
+      | some m => argEvents.append (onMacro m args')
+      | none => ProcedureEvents.append { calls := [(callee, args')] } argEvents
+termination_by v => sizeOf v
+decreasing_by all_goals decreasing_tactic
+
+private def collectValueListWith (macros : List Procedure) (env : MacroEnv)
+    (onMacro : Procedure → List Argument → ProcedureEvents) : List Value → ProcedureEvents
+  | [] => {}
+  | x :: xs =>
+      (collectValueWith macros env onMacro x).append (collectValueListWith macros env onMacro xs)
+termination_by xs => sizeOf xs
+decreasing_by all_goals decreasing_tactic
+
+private def collectArgWith (macros : List Procedure) (env : MacroEnv)
+    (onMacro : Procedure → List Argument → ProcedureEvents) : Argument → ProcedureEvents
+  | .pos v | .keyword _ v => collectValueWith macros env onMacro v
+termination_by a => sizeOf a
+decreasing_by all_goals decreasing_tactic
+
+private def collectArgListWith (macros : List Procedure) (env : MacroEnv)
+    (onMacro : Procedure → List Argument → ProcedureEvents) : List Argument → ProcedureEvents
+  | [] => {}
+  | a :: as =>
+      (collectArgWith macros env onMacro a).append (collectArgListWith macros env onMacro as)
+termination_by as => sizeOf as
+decreasing_by all_goals decreasing_tactic
+
+private def collectIndexWith (macros : List Procedure) (env : MacroEnv)
+    (onMacro : Procedure → List Argument → ProcedureEvents) : Index → ProcedureEvents
+  | .atIndex v => collectValueWith macros env onMacro v
+  | .slice (some a) (some b) =>
+      (collectValueWith macros env onMacro a).append (collectValueWith macros env onMacro b)
+  | .slice (some x) none | .slice none (some x) => collectValueWith macros env onMacro x
+  | .slice none none => {}
+termination_by ix => sizeOf ix
+decreasing_by all_goals decreasing_tactic
+
+private def collectIndexListWith (macros : List Procedure) (env : MacroEnv)
+    (onMacro : Procedure → List Argument → ProcedureEvents) : List Index → ProcedureEvents
+  | [] => {}
+  | ix :: ixs =>
+      (collectIndexWith macros env onMacro ix).append (collectIndexListWith macros env onMacro ixs)
+termination_by ixs => sizeOf ixs
+decreasing_by all_goals decreasing_tactic
+end
+
+private def collectPlaceWith (macros : List Procedure) (env : MacroEnv)
+    (onMacro : Procedure → List Argument → ProcedureEvents)
+    (writeTag : Name) : Place → ProcedureEvents
   | .variable _ | .unpack _ => {}
   | .index buf coords =>
-      ProcedureEvents.append { subscriptWrites := [(buf, writeTag)] } (collectIndexList coords)
+      let coordEvents := collectIndexListWith macros env onMacro coords
+      let writeEv : ProcedureEvents :=
+        match lookupMacroEnv env buf with
+        | none => { subscriptWrites := [(buf, writeTag)] }
+        | some (some v) =>
+            match bufferBase? v with
+            | some base => { subscriptWrites := [(base, writeTag)] }
+            | none => { unresolvedLocalWrites := [writeTag] }
+        | some none => { unresolvedLocalWrites := [writeTag] }
+      writeEv.append coordEvents
 
 mutual
-private def collectStmt : Statement → ProcedureEvents
+private def collectStmtWith (macros : List Procedure) (env : MacroEnv)
+    (onMacro : Procedure → List Argument → ProcedureEvents) : Statement → ProcedureEvents
   | .assign dst val =>
-      (collectPlace `subscript_assign dst).append (collectValue val)
+      (collectPlaceWith macros env onMacro `subscript_assign dst).append
+        (collectValueWith macros env onMacro val)
   | .annotate _ shape dtype =>
-      (collectValue shape).append (collectValue dtype)
+      (collectValueWith macros env onMacro shape).append (collectValueWith macros env onMacro dtype)
   | .update dst _ val =>
-      (collectPlace `subscript_update dst).append (collectValue val)
+      (collectPlaceWith macros env onMacro `subscript_update dst).append
+        (collectValueWith macros env onMacro val)
   | .invoke callee args =>
-      ProcedureEvents.append { calls := [(callee, args)] } (collectArgList args)
-  | .ret val | .assertStatic val _ => collectValue val
+      let argEvents := collectArgListWith macros env onMacro args
+      let args' := substArgList env args
+      match macros.find? (fun m => m.name == callee) with
+      | some m => argEvents.append (onMacro m args')
+      | none => ProcedureEvents.append { calls := [(callee, args')] } argEvents
+  | .ret val | .assertStatic val _ => collectValueWith macros env onMacro val
   | .branch cond yes no =>
-      ((collectValue cond).append (collectStmtList yes)).append (collectStmtList no)
+      ((collectValueWith macros env onMacro cond).append
+        (collectStmtListWith macros env onMacro yes)).append
+        (collectStmtListWith macros env onMacro no)
   | .loop _ _ args body | .kernel args _ body =>
-      (collectArgList args).append (collectStmtList body)
+      (collectArgListWith macros env onMacro args).append
+        (collectStmtListWith macros env onMacro body)
   | .role val body | .whileLoop val body =>
-      (collectValue val).append (collectStmtList body)
+      (collectValueWith macros env onMacro val).append
+        (collectStmtListWith macros env onMacro body)
   | .breakLoop | .continueLoop => {}
 termination_by s => sizeOf s
 decreasing_by all_goals decreasing_tactic
 
-private def collectStmtList : List Statement → ProcedureEvents
+private def collectStmtListWith (macros : List Procedure) (env : MacroEnv)
+    (onMacro : Procedure → List Argument → ProcedureEvents) : List Statement → ProcedureEvents
   | [] => {}
-  | s :: ss => (collectStmt s).append (collectStmtList ss)
+  | s :: ss =>
+      (collectStmtWith macros env onMacro s).append (collectStmtListWith macros env onMacro ss)
 termination_by ss => sizeOf ss
 decreasing_by all_goals decreasing_tactic
 end
+
+/-- Collect procedure events, expanding `@T.macro` calls up to `fuel` levels deep.
+When `fuel` is exhausted or macro arguments do not match parameters, conservatively
+records unresolved peer/local writes for that macro call so E-TS5 never silently
+misses a macro write. -/
+private def expandAndCollect (macros : List Procedure) :
+    Nat → MacroEnv → List Statement → ProcedureEvents
+  | 0, env, body =>
+      collectStmtListWith macros env
+        (fun m _ => { unresolvedPeerWrites := [m.name], unresolvedLocalWrites := [m.name] })
+        body
+  | fuel + 1, env, body =>
+      collectStmtListWith macros env
+        (fun m args =>
+          match bindMacroEnv m.params args with
+          | some mEnv => expandAndCollect macros fuel mEnv m.body
+          | none =>
+              let fallbackEnv : MacroEnv := m.params.map (fun p => (paramName p, none))
+              let bodyEv := expandAndCollect macros 0 fallbackEnv m.body
+              bodyEv.append
+                { unresolvedPeerWrites := [m.name], unresolvedLocalWrites := [m.name] })
+        body
 
 private structure WriteSummary where
   peerWrites : List (Name × Name) := []
@@ -226,36 +402,32 @@ private def WriteSummary.recordLocalWrite (w : WriteSummary) (callee : Name) (ds
 private def summarizeCallWrite (w : WriteSummary) (callee : Name) (args : List Argument) :
     WriteSummary :=
   match callee with
-  -- T.st(dst, value, scope="gpu", sem="weak", na=False, dst_pe=-1)
+  -- T.st(dst, value, scope="gpu", sem="weak", na=False, dst_pe=-1) (comm.py at 71e71457)
   | `T.st =>
       let dstOpt := paramArg? args `dst 0
       if anyRemotePe (allParamArgs args `dst_pe 5) then
         w.recordPeerWrite callee dstOpt
       else
         w.recordLocalWrite callee dstOpt
-  -- T.atom_add(dst, value, scope="gpu", sem="relaxed", dst_pe=-1)
+  -- T.atom_add(target, value, scope="gpu", sem="relaxed") (comm.py:122 at 71e71457, no dst_pe)
   | `T.atom_add =>
-      let dstOpt := paramArg? args `dst 0
-      if anyRemotePe (allParamArgs args `dst_pe 4) then
-        w.recordPeerWrite callee dstOpt
-      else
-        w.recordLocalWrite callee dstOpt
-  -- T.atomic_add(dst, value, ..., dst_pe=-1)
+      w.recordLocalWrite callee (paramArg? args `target 0)
+  -- T.atomic_add(dst, value, ..., dst_pe=-1) (atomic.py at 71e71457)
   | `T.atomic_add =>
       let dstOpt := paramArg? args `dst 0
       if anyRemotePe (keywordArgs args `dst_pe) then
         w.recordPeerWrite callee dstOpt
       else
         w.recordLocalWrite callee dstOpt
-  -- T.copy(src, dst, ..., dst_pe=-1) / T.tma_copy(src, dst, ..., dst_pe=-1)
+  -- T.copy(src, dst, ..., dst_pe=-1) / T.tma_copy(src, dst, ..., dst_pe=-1) (copy_op.py at 71e71457)
   | `T.copy | `T.tma_copy =>
       let dstOpt := paramArg? args `dst 1
       if anyRemotePe (keywordArgs args `dst_pe) then
         w.recordPeerWrite callee dstOpt
       else
         w.recordLocalWrite callee dstOpt
-  -- T.put_block / T.put_warp / T.put_thread / T.put_tile(src, dst, size, dst_pe=-1)
-  | `T.put_block | `T.put_warp | `T.put_thread | `T.put_tile =>
+  -- T.put_block / T.put_warp(src, dst, size, dst_pe=-1) (comm.py at 71e71457)
+  | `T.put_block | `T.put_warp =>
       let dstOpt := paramArg? args `dst 1
       let peVals := allParamArgs args `dst_pe 3
       if !peVals.isEmpty && peVals.all isLocalPeLiteral then
@@ -274,7 +446,10 @@ private def summarizeCallWrite (w : WriteSummary) (callee : Name) (args : List A
   | _ => w
 
 private def summarizeWrites (events : ProcedureEvents) : WriteSummary :=
-  let init : WriteSummary := { localWrites := events.subscriptWrites }
+  let init : WriteSummary :=
+    { localWrites := events.subscriptWrites
+      unresolvedPeerWrites := events.unresolvedPeerWrites
+      unresolvedLocalWrites := events.unresolvedLocalWrites }
   events.calls.foldl (fun w (callee, args) => summarizeCallWrite w callee args) init
 
 /-- Inspect one `T.ld` call against the procedure's collected write summary. -/
@@ -321,22 +496,25 @@ private def checkLoadCall (procName : Name) (writes : WriteSummary) (args : List
         else []
       vUnresolvedLoad ++ vUnresolvedPeer ++ vPeerWritten ++ vRemoteLocal
 
-private def checkProcedure (proc : Procedure) : List NoncoherentViolation :=
-  let events := collectStmtList proc.body
+private def checkProcedure (macros : List Procedure) (proc : Procedure) : List NoncoherentViolation :=
+  let events := expandAndCollect macros (macros.length + 1) [] proc.body
   let writes := summarizeWrites events
   events.calls.flatMap fun (callee, args) =>
     if callee == `T.ld then checkLoadCall proc.name writes args else []
 
 /-- Unsigned (#1593). All E-TS5 noncoherent-load violations in a `Program`.
-Returns `[]` for `.tileLang` programs. -/
+Returns `[]` for `.tileLang` programs. For factories, macro calls in the kernel
+body are expanded (failing closed on arity mismatch or exceeded nesting depth)
+so peer writes inside `@T.macro` helpers are checked against `T.ld(..., nc=True)`. -/
 def Program.noncoherentViolations (p : Program) : List NoncoherentViolation :=
   match p.mode with
   | .tileLang => []
   | .tileScale =>
       match p.definition with
-      | .direct f => checkProcedure f
+      | .direct f => checkProcedure [] f
       | .factory f macros prim _ =>
-          checkProcedure f ++ macros.flatMap checkProcedure ++ checkProcedure prim
+          checkProcedure macros f ++ macros.flatMap (checkProcedure macros) ++
+            checkProcedure macros prim
 
 /-- Unsigned (#1593). `true` iff the program satisfies the E-TS5 noncoherent-load
 source restriction. Always `true` for `.tileLang` programs. -/
