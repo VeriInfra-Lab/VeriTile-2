@@ -399,7 +399,10 @@ def verify_elaboration(module, fixture):
                                   '  with_lane_source in\n  with_triton_signature', 1)
     replay(PREFIX, root)
     exchange_root = invoke(clients[EXCHANGE], 'exchangeSignature', [(PREFIX, 'prefixBinding')])
-    diagnostic = 'TritonDist: checked region requires a supported launch-determined source path'
+    # The bm repair's pinned refusal (used below). Since #1476 Q2 (i) the checked
+    # adapter path-checks the launch-determined loop, so the first refusal is A13 at
+    # the added D2:291 CTA barrier, no longer the earlier loop refusal.
+    diagnostic = 'TritonDist: CTA-level __syncthreads requires a whole-CTA agent'
     for has_input_off in (True, False):
         for rank_in_row in (True, False):
             for extra_barrier in (True, False):
@@ -410,7 +413,8 @@ def verify_elaboration(module, fixture):
 
     # The checked adapter admits both actual V1 routes (P1, and P2 on the
     # computed-offset route) and their other Boolean combinations. The bm
-    # repair is still refused: its added D2:291 CTA barrier is outside ck(b).
+    # repair is still refused on all four routes: its added D2:291 CTA barrier
+    # is outside ck(b) and is an ordinary barrier on a lane-region path (A13).
     for name in (V1, BM, CW):
         root = clients[name]
         if name == BM:
