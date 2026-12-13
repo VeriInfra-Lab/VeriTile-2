@@ -40,7 +40,8 @@ A13 reading 3 (#1476, D3 repairs C8 and C11; presented, not signed) is applied
 only in a declaration that sets `tritonDist.a13Reading3`, which
 `scripts/check_implicit_region_exceptions.py` allows only on the repaired D3
 quotation and on this reading's tests (Coverage). Where it is enabled, a branch
-`if t == 0:` (`t` bound by `tid(0)`) whose body has a `signal_op` is checked by
+`if t == 0:` (`t` bound by `tid(0)`) whose body has a `signal_op`, with a CTA
+`quiet` later in its statement list, is checked by
 `reading3`: a body of `NVSHMEM_SIGNAL_SET` calls and `range` loops with
 launch-determined arguments; entry (a), an opening `__syncthreads` immediately
 before it in the same statement list (`Flow.prevBarrier`), or entry (b), no CTA
@@ -379,7 +380,9 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
     -- earlier whose continuation length equals `rest.length` (D3 L195 against L302) would
     -- mark this statement as an arm end.
     let s := {s with prevBarrier := none, oldRules := Bool.false, armEnds := s.armEnds.filter (· ≤ rest.length)}
-    if !old then if let some body := r3Candidate s raw then
+    -- C2 routing (#1621, coordinator tier A): a branch with no CTA `quiet` later in its
+    -- statement list (D3 L242) is outside the reading and stays under the old rules.
+    if !old && rest.any r3Quiet then if let some body := r3Candidate s raw then
       if !s.reading3 then
         if r3Shape rest then
           -- The target shape where the reading is not enabled: the old rules decide, with this message.

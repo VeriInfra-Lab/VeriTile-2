@@ -1714,6 +1714,40 @@ example (p q r g buf : RegionName) : Body :=
     barrier_on_this_grid(buf, launch_cooperative_grid)
   }
 
+-- C2 routing (#1621, coordinator tier A): C2's shape (D3 L242), an elected ADD branch
+-- ending a loop body with no CTA `quiet` after it in its statement list, is not a
+-- reading-3 candidate. With the reading on it gets the old rules' refusal (the second
+-- iteration's call follows the signal), the same as with the reading off, and not the
+-- reading's body message.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    t = tid(0)
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+      if t == 0:
+        libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, 0)
+  }
+
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    t = tid(0)
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+      if t == 0:
+        libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, 0)
+  }
+
 -- The marker binding is reserved: a source that spells it is refused.
 /-- error: TritonDist: the name __a13_reading3__ is reserved for A13 reading 3 -/
 #guard_msgs in

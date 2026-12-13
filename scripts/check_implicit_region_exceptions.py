@@ -74,7 +74,8 @@ R3_EXPECTED = Counter({
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3EntryA"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3GridExit"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3GridExitAfterIf"): 1,
-    (R3_TESTS, "guarded rejection"): 14,
+    # 14 reverse controls and the C2 routing control (#1621).
+    (R3_TESTS, "guarded rejection"): 15,
 })
 R3_FILES = R3_FRONT | {D3_FIXED, R3_TESTS, "scripts/check_implicit_region_exceptions.py",
                        "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py"}
