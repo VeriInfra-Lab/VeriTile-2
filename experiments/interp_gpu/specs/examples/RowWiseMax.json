@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "RowWiseMax",
-    "lean": "VeriTile.Bench.Examples.RowWiseMax.Kernels.rowWiseMaxKernel",
+    "lean": "VeriTile.Bench.Examples.RowWiseMax.Kernels.row_wise_maxKernel",
     "source": "bench/examples/RowWiseMax/RowWiseMax.py::row_wise_max"
   },
   "grid": [

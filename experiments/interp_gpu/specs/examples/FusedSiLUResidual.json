@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "FusedSiLUResidual",
-    "lean": "VeriTile.Bench.Examples.FusedSiLU.Kernels.siluStepResidualKernel",
+    "lean": "VeriTile.Bench.Examples.FusedSiLU.Kernels.silu_residualKernel",
     "source": "bench/examples/FusedSiLU/FusedSiLU.py::silu_residual"
   },
   "grid": [

@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "dequantize_matmul",
+    "lean": "VeriTile.Bench.Repairs.DequantizeMatmul.TypedSource.dequantizeKernel",
+    "source": "bench/tritonbench_g/dequantize_matmul/dequantize_matmul.py::dequantize_kernel"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE_N": 4,
+    "BLOCK_SIZE_K": 2
+  },
+  "arguments": [
+    {
+      "parameter": "b_ptr",
+      "buffer": "b_ptr"
+    },
+    {
+      "parameter": "b_scale_ptr",
+      "buffer": "b_scale_ptr"
+    },
+    {
+      "parameter": "fpb_ptr",
+      "buffer": "fpb_ptr"
+    },
+    {
+      "parameter": "K",
+      "value": 3
+    },
+    {
+      "parameter": "N",
+      "value": 5
+    },
+    {
+      "parameter": "stride_bk",
+      "value": 5
+    },
+    {
+      "parameter": "stride_bn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_scale",
+      "value": 1
+    },
+    {
+      "parameter": "stride_fpbk",
+      "value": 5
+    },
+    {
+      "parameter": "stride_fpbn",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "b_ptr": {
+          "dtype": "int8",
+          "shape": [
+            3,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b1/dequantize_matmul-in-b_ptr.tensor"
+        },
+        "b_scale_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b1/dequantize_matmul-in-b_scale_ptr.tensor"
+        }
+      },
+      "expected": {
+        "fpb_ptr": "tests/interp/fixtures/family_b1/dequantize_matmul-out-fpb_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "fpb_ptr",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        5
+      ]
+    }
+  ]
+}

@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "diag_ssm_triton_backward_complex",
+    "lean": "VeriTile.Bench.Repairs.DiagSsmTriton.complexBackwardKernel",
+    "source": "bench/tritonbench_g/diag_ssm_triton/diag_ssm_triton.py::diag_ssm_backward_kernel_complex"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 128
+  },
+  "arguments": [
+    {
+      "parameter": "s_ptr",
+      "buffer": "s_ptr"
+    },
+    {
+      "parameter": "lambda_ptr",
+      "buffer": "lambda_ptr"
+    },
+    {
+      "parameter": "y_ptr",
+      "buffer": "y_ptr"
+    },
+    {
+      "parameter": "grad_s_ptr",
+      "buffer": "grad_s_ptr"
+    },
+    {
+      "parameter": "grad_x_ptr",
+      "buffer": "grad_x_ptr"
+    },
+    {
+      "parameter": "grad_lambda_ptr",
+      "buffer": "grad_lambda_ptr"
+    },
+    {
+      "parameter": "grad_y_ptr",
+      "buffer": "grad_y_ptr"
+    },
+    {
+      "parameter": "length",
+      "value": 2
+    },
+    {
+      "parameter": "batch_size",
+      "value": 4
+    },
+    {
+      "parameter": "dim",
+      "value": 50
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "s_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            50,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/diag_ssm_triton_backward_complex-in-s_ptr.tensor"
+        },
+        "lambda_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            50,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/diag_ssm_triton_backward_complex-in-lambda_ptr.tensor"
+        },
+        "y_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            4,
+            50,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/diag_ssm_triton_backward_complex-in-y_ptr.tensor"
+        },
+        "grad_y_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            4,
+            50,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/diag_ssm_triton_backward_complex-in-grad_y_ptr.tensor"
+        }
+      },
+      "expected": {
+        "grad_s_ptr": "tests/interp/fixtures/family_c2/diag_ssm_triton_backward_complex-out-grad_s_ptr.tensor",
+        "grad_x_ptr": "tests/interp/fixtures/family_c2/diag_ssm_triton_backward_complex-out-grad_x_ptr.tensor",
+        "grad_lambda_ptr": "tests/interp/fixtures/family_c2/diag_ssm_triton_backward_complex-out-grad_lambda_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "grad_s_ptr",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        50,
+        2
+      ]
+    },
+    {
+      "name": "grad_x_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        4,
+        50,
+        2
+      ]
+    },
+    {
+      "name": "grad_lambda_ptr",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        50,
+        2
+      ]
+    }
+  ]
+}

@@ -5,8 +5,10 @@ import VeriTile.TileLang.DSL.Accepted
 `Program.bind` gives the outer parameters of a quoted source Lean values. Its
 argument list may contain Lean variables, so `fun num_stages => p.bind
 [(`num_stages, .integer num_stages)]` is a term in which `num_stages` stays free.
-Binding also substitutes the straight-line static assignments of the prelude.
-Static branches and macro expansion belong to #90 (coordinator decision Q3).
+Binding also substitutes the straight-line static assignments of the prelude and
+takes the arm of each prelude branch that its condition selects (#90, A3.8): the
+condition must evaluate after binding (`evalStatic`), else binding fails. Macro
+expansion and the static branches of the launch body are `Program.expand` (#90).
 
 Binding fails closed rather than change meaning (coordinator decisions on #787):
 a bound name that the body rebinds, writes, or uses as a buffer, callee or
@@ -260,27 +262,89 @@ def referringTo (σ : Bindings) (names : List Name) : Option (Name × Name) :=
 private def reassigned (k r : Name) : Except String α :=
   .error s!"consumed value {k} refers to {r}, which the prelude assigns again or later"
 
+/-- A Python value of a static condition: an integer or a Boolean. -/
+inductive PyValue where
+  | int (n : Int)
+  | bool (b : Bool)
+  deriving Repr, DecidableEq
+
+/-- Python truthiness, which the pinned `unwrap_cond` applies to a condition that is not a
+TIR expression (`tilelang/language/eager/builder.py` L115–133). -/
+def PyValue.truthy : PyValue → Bool
+  | .int n => n != 0
+  | .bool b => b
+
+/-- Evaluate a closed integer or Boolean expression as CPython does (A3.8, #90): exact
+integers, floor division and modulo, `^` on non-negative operands, and comparisons. A
+name, a float, a string, a call, a load or an operation that would give a float, mix
+`bool` with `int` or raise is an error, never a guess. -/
+def evalStatic : Value → Except String PyValue
+  | .integer n => pure (.int n)
+  | .boolean b => pure (.bool b)
+  | .neg x => do
+    let .int n ← evalStatic x | throw "unary minus of a Boolean is not evaluated statically"
+    pure (.int (-n))
+  | .conditional yes c no => do
+    -- CPython evaluates only the chosen operand.
+    if (← evalStatic c).truthy then evalStatic yes else evalStatic no
+  | .binary op x y => do
+    match op, ← evalStatic x, ← evalStatic y with
+    | .eq, .bool a, .bool b => pure (.bool (a == b))
+    | .ne, .bool a, .bool b => pure (.bool (a != b))
+    | op, .int a, .int b => match op with
+      | .add => pure (.int (a + b))
+      | .sub => pure (.int (a - b))
+      | .mul => pure (.int (a * b))
+      | .floorDiv => if b == 0 then throw "integer division by zero" else pure (.int (a.fdiv b))
+      | .mod => if b == 0 then throw "integer modulo by zero" else pure (.int (a.fmod b))
+      | .pow => if b < 0 then throw "a negative exponent gives a float" else pure (.int (a ^ b.toNat))
+      | .xor =>
+        if a < 0 || b < 0 then throw "^ of a negative integer is not evaluated statically"
+        else pure (.int (Int.ofNat (a.toNat ^^^ b.toNat)))
+      | .lt => pure (.bool (decide (a < b)))
+      | .gt => pure (.bool (decide (a > b)))
+      | .le => pure (.bool (decide (a ≤ b)))
+      | .ge => pure (.bool (decide (a ≥ b)))
+      | .eq => pure (.bool (a == b))
+      | .ne => pure (.bool (a != b))
+      | .div => throw "/ gives a float"
+      | .and | .or => throw "and/or are outside the TileLang admission"
+    | _, _, _ => throw "operator on a Boolean is not evaluated statically"
+  | _ => throw "not a closed integer or Boolean expression"
+
+/-- The branch a static condition selects, or an error naming the condition. -/
+def staticBranch (c : Value) : Except String Bool :=
+  match evalStatic c with
+  | .ok v => .ok v.truthy
+  | .error e => .error s!"static branch condition {repr c} is not evaluated: {e}"
+
+mutual
 /-- Consume straight-line prelude assignments into the bindings and keep the
 statements that declare tensors, dimensions or assertions, substituted. An
 assignment to a name that an earlier binding refers to is an error: the binding
 would be redirected to the new value, or refers to the name before Python defines it. -/
 def prelude (σ : Bindings) : List Statement → Except String (Bindings × List Statement)
   | [] => .ok (σ, [])
-  | .assign (.variable n) v :: rest =>
-    if let some (k, r) := referringTo σ [n] then reassigned k r
-    else if creates v then do
-      let (σ', kept) ← prelude σ rest
-      return (σ', .assign (.variable n) (value σ v) :: kept)
-    else prelude ((n, value σ v) :: σ) rest
-  | .branch .. :: _ => .error "static branches are specialized by #90"
-  | s@(.assign p _) :: rest =>
-    if let some (k, r) := referringTo σ (placeTargets p) then reassigned k r
-    else do
-      let (σ', kept) ← prelude σ rest
-      return (σ', statement σ s :: kept)
   | s :: rest => do
-    let (σ', kept) ← prelude σ rest
-    return (σ', statement σ s :: kept)
+    let (σ₁, kept₁) ← preludeStatement σ s
+    let (σ₂, kept₂) ← prelude σ₁ rest
+    return (σ₂, kept₁ ++ kept₂)
+termination_by structural l => l
+/-- One prelude statement: the bindings after it and the statements it keeps. -/
+def preludeStatement (σ : Bindings) : Statement → Except String (Bindings × List Statement)
+  | .assign (.variable n) v =>
+    if let some (k, r) := referringTo σ [n] then reassigned k r
+    else if creates v then .ok (σ, [.assign (.variable n) (value σ v)])
+    else .ok ((n, value σ v) :: σ, [])
+  -- A3.8 (#90): a prelude branch runs in Python, so its condition is static after
+  -- binding; the arm it selects is bound like straight-line code.
+  | .branch c a b => do if ← staticBranch (value σ c) then prelude σ a else prelude σ b
+  | s@(.assign p _) =>
+    if let some (k, r) := referringTo σ (placeTargets p) then reassigned k r
+    else .ok (σ, [statement σ s])
+  | s => .ok (σ, [statement σ s])
+termination_by structural s => s
+end
 
 /-- Bind each outer parameter exactly once: an argument, or else its default. -/
 def outer (args : Bindings) : List Parameter → Except String Bindings
@@ -318,19 +382,32 @@ private def checkCapture (σ : Bindings) (used : List Name) : Except String Unit
   if let some (n, _) := σ.find? (used.contains ·.1) then
     throw s!"bound name {n} is rebound, written or used as a buffer, callee or attribute base"
 
+mutual
 /-- Every prelude assignment must read only names already in scope: parameters,
 layout helpers, enclosing macros (in a `prim_func` prelude), and earlier prelude
 declarations or assignments (#823). Run after `prelude` so `reassigned` keeps
 its diagnostic for forward references to later prelude declarations. -/
 def checkPreludeDefined (defined : List Name) : List Statement → Except String (List Name)
   | [] => .ok defined
-  | .assign p v :: rest =>
+  | s :: rest => do checkPreludeDefined (← checkStatementDefined defined s) rest
+termination_by structural l => l
+/-- The names defined after one prelude statement. Without the branch taken, only
+names both arms define are defined after a branch. -/
+def checkStatementDefined (defined : List Name) : Statement → Except String (List Name)
+  | .assign p v =>
     if let some r := (valueRefs v).find? fun n => sourceIdentifier n && !defined.contains n then
       let target := (placeTargets p).headD .anonymous
       .error s!"prelude assignment to {target} reads undefined name {r}"
-    else
-      checkPreludeDefined (placeTargets p ++ defined) rest
-  | _ :: rest => checkPreludeDefined defined rest
+    else .ok (placeTargets p ++ defined)
+  | .branch c a b => do
+    if let some r := (valueRefs c).find? fun n => sourceIdentifier n && !defined.contains n then
+      throw s!"prelude branch condition reads undefined name {r}"
+    let inA ← checkPreludeDefined defined a
+    let inB ← checkPreludeDefined defined b
+    return inA.filter inB.contains
+  | _ => .ok defined
+termination_by structural s => s
+end
 
 /-- The statements before the first launch. -/
 def preludeOf : List Statement → List Statement

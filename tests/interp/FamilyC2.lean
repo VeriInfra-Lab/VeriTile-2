@@ -1,6 +1,6 @@
 /- Family C2 (recurrent, chunked sequence, rotary and concurrent tasks) interpreter registry
-for I10.7 (#136). Each runnable task registers one launch of its primary source kernel. The
-launch settings are written once, as a `Settings` value; the reflected kernel reads its
+for I10.7 (#136). Each task registers a primary launch. RoPE, HGRN and diagonal SSM also
+register secondary launches (#900). The launch settings are written once, as a `Settings` value; the reflected kernel reads its
 arguments from that value, and the entry rejects a launch whose grid or settings differ.
 The two control-source tasks (`spinning_lock_reduction`, `streamk_matmul`) run executors of
 their pinned source lowerings; `spinning_lock_reduction` also registers two further
@@ -204,19 +204,15 @@ def chunkGlaFwd : ComputeKernel :=
 reflect_kernel chunkGlaFwd
 
 /-! `A` is in place: the wrapper zero-fills it and this kernel writes only its i_i > i_j
-sub-blocks. `fixedEntry` (through `runBinary64Files`) requires every output element to be
-written ("missing write to A[0]"), so this entry runs the same checked launch and keeps the
-input value of each unwritten `A` element. The kernel loads q, k and g as `.real` cells (the
-tag `resolveInputTags` derives; an `.fp32` cell would read as the default 0). -/
+sub-blocks. `A` is both an input and an output, so `runBinary64Files` keeps the input value
+of each unwritten `A` element. The kernel loads q, k and g as `.real` cells (the tag
+`resolveInputTags` derives; an `.fp32` cell would read as the default 0). -/
 
 private def glaFwdDims : List Nat := [2, 4, 2]
 
 private def glaFwdPorts : List Port :=
   [⟨"q", .fp32, [1, 2, 50, 65], none⟩, ⟨"k", .fp32, [1, 2, 50, 65], none⟩,
    ⟨"g", .fp32, [1, 2, 50, 65], none⟩, ⟨"A", .fp32, [1, 2, 50, 32], none⟩]
-
-private def glaFwdWord (t : Tensor) (i : Nat) : Nat :=
-  (t.data.extract (4 * i) (4 * i + 4)).data.foldr (fun b n => 256 * n + b.toNat) 0
 
 private def chunkGlaFwdEntry : FileEntry where
   inputs := glaFwdPorts.map (·.name)
@@ -233,29 +229,7 @@ private def chunkGlaFwdEntry : FileEntry where
       throw "grid or launch parameters do not match the registered specialization"
     unless ts.length == glaFwdPorts.length do throw "unexpected input count"
     for (port, t) in glaFwdPorts.zip ts do checkInput t port.dtype port.shape
-    let tensors := glaFwdPorts.map (·.name) |>.zip ts
-    let initial : State Float :=
-      { init := fun region i => Id.run do
-          let some t := tensors.lookup region | return .mk .real Float.nan
-          if i ≥ elementCount t.shape then return .mk .real Float.nan
-          return .mk .real (Float32.ofBits (glaFwdWord t i).toUInt32).toFloat
-        pids := fun _ => 0, numPids := fun _ => 1
-        undef := fun d _ _ => FP.Structural.defaultValue d }
-    let some final := Run.runGrid Binary64.algebra k glaFwdDims initial
-      | throw "kernel execution failed"
-    let some a := tensors.lookup ("A" : RegionName) | throw "missing A"
-    let count := elementCount a.shape
-    for ((region, i), _) in final.cells.toList do
-      unless region == ("A" : RegionName) && i < count do
-        throw s!"write outside A: {region.name}[{i}]"
-    let mut bytes := ByteArray.empty
-    for i in [:count] do
-      let bits ← match final.cells[(("A" : RegionName), i)]? with
-        | some (.mk .real x) | some (.mk .fp32 x) => pure x.toFloat32.toBits.toNat
-        | some _ => throw s!"unexpected store dtype at A[{i}]"
-        | none => pure (glaFwdWord a i)
-      for j in [:4] do bytes := bytes.push (bits >>> (8 * j)).toUInt8
-    return [⟨.fp32, a.shape, bytes⟩]
+    runBinary64Files glaFwdDims k (glaFwdPorts.map (·.name) |>.zip ts) (glaFwdPorts.drop 3)
 
 /-! ### chunk_gla_simple -/
 
@@ -306,6 +280,452 @@ private def chunkLinearAttnEntry := fixedEntry chunkLinearAttn.mirror [2, 2, 2]
   [⟨"key", .fp32, [1, 2, 80, 65], none⟩, ⟨"value", .fp32, [1, 2, 80, 65], none⟩,
     ⟨"initial", .fp32, [1, 2, 65, 65], none⟩]
   [⟨"history", .fp32, [1, 2, 130, 65], none⟩, ⟨"final", .fp32, [1, 2, 65, 65], none⟩]
+
+private def linearForwardOSettings : Settings :=
+  { constants := [("T", 3), ("K", 2), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2)]
+    scalars := [("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6), ("s_vo_t", 2), ("s_vo_d", 1),
+      ("s_h_h", 8), ("s_h_t", 2), ("scale", 1 / 2)] }
+
+def linearForwardO : ComputeKernel :=
+  let s := linearForwardOSettings
+  VeriTile.Bench.Repairs.ChunkLinearAttn.forwardOKernel
+    { B := 1, H := 2, T := s.const "T", K := s.const "K", V := s.const "V", BT := s.const "BT",
+      BK := s.const "BK", BV := s.const "BV", NT := 2 }
+    (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ)
+
+reflect_kernel linearForwardO
+
+private def linearForwardOEntry := fixedEntry linearForwardO.mirror [1, 2, 2]
+  linearForwardOSettings
+  [⟨"query", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"key", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"value", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"history", .fp32, [1, 2, 4, 2], none⟩]
+  [⟨"output", .fp32, [1, 2, 3, 2], none⟩]
+
+private def linearBackwardHSettings : Settings :=
+  { constants := [("T", 3), ("K", 2), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2), ("NT", 2),
+      ("USE_FINAL_GRADIENT", 1), ("STORE_INITIAL_GRADIENT", 1)]
+    scalars := [("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6), ("s_vo_t", 2), ("s_vo_d", 1),
+      ("s_h_h", 8), ("s_h_t", 2), ("scale", 1 / 2)] }
+
+def linearBackwardH : ComputeKernel :=
+  let s := linearBackwardHSettings
+  VeriTile.Bench.Repairs.ChunkLinearAttn.backwardHKernel
+    { B := 1, H := 2, T := s.const "T", K := s.const "K", V := s.const "V", BT := s.const "BT",
+      BK := s.const "BK", BV := s.const "BV", NT := s.const "NT" }
+    (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ) (s.flag "USE_FINAL_GRADIENT")
+    (s.flag "STORE_INITIAL_GRADIENT")
+
+reflect_kernel linearBackwardH
+
+private def linearBackwardHEntry := fixedEntry linearBackwardH.mirror [1, 1, 2]
+  linearBackwardHSettings
+  [⟨"query", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"incoming", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"terminalGradient", .fp32, [1, 2, 2, 2], none⟩]
+  [⟨"historyGradient", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"initialGradient", .fp32, [1, 2, 2, 2], none⟩]
+
+private def linearBackwardQKVSettings : Settings :=
+  { constants := [("T", 3), ("K", 2), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2), ("NT", 2)]
+    scalars := [("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6), ("s_vo_t", 2), ("s_vo_d", 1),
+      ("s_h_h", 8), ("s_h_t", 2), ("scale", 1 / 2)] }
+
+def linearBackwardQKV : ComputeKernel :=
+  let s := linearBackwardQKVSettings
+  VeriTile.Bench.Repairs.ChunkLinearAttn.backwardQKVKernel
+    { B := 1, H := 2, T := s.const "T", K := s.const "K", V := s.const "V", BT := s.const "BT",
+      BK := s.const "BK", BV := s.const "BV", NT := s.const "NT" }
+    (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ)
+
+reflect_kernel linearBackwardQKV
+
+private def linearBackwardQKVEntry := fixedEntry linearBackwardQKV.mirror [1, 2, 2]
+  linearBackwardQKVSettings
+  [⟨"query", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"key", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"value", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"history", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"incoming", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"historyGradient", .fp32, [1, 2, 4, 2], none⟩]
+  [⟨"queryGradient", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"keyGradient", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"valuePartials", .fp32, [1, 1, 2, 3, 2], none⟩]
+
+private def retentionForwardOSettings : Settings :=
+  { constants := [("H", 2), ("T", 3), ("K", 2), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2)]
+    scalars := [("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6), ("s_vo_t", 2), ("s_vo_d", 1),
+      ("s_h_h", 8), ("s_h_t", 2), ("scale", 1 / 2)] }
+
+def retentionForwardO : ComputeKernel :=
+  let s := retentionForwardOSettings
+  VeriTile.Bench.Repairs.ChunkRetention.Whole001.Kernels.forwardOKernel
+    "q" "k" "v" "h" "o" (s.scalar "s_qk_h") (s.scalar "s_qk_t") (s.scalar "s_qk_d")
+    (s.scalar "s_vo_h") (s.scalar "s_vo_t") (s.scalar "s_vo_d") (s.scalar "s_h_h")
+    (s.scalar "s_h_t") (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ) (s.const "H") (s.const "T")
+    (s.const "K") (s.const "V") (s.const "BT") (s.const "BK") (s.const "BV")
+
+reflect_kernel retentionForwardO
+
+private def retentionForwardOEntry := fixedEntry retentionForwardO.mirror [1, 2, 2]
+  retentionForwardOSettings
+  [⟨"q", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"k", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"v", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"h", .fp32, [1, 2, 4, 2], none⟩]
+  [⟨"o", .fp32, [1, 2, 3, 2], none⟩]
+
+private def retentionBackwardHSettings : Settings :=
+  { constants := [("H", 2), ("T", 3), ("K", 2), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2), ("NT", 2),
+      ("USE_FINAL_GRAD", 1)]
+    scalars := [("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6), ("s_vo_t", 2), ("s_vo_d", 1),
+      ("s_h_h", 8), ("s_h_t", 2), ("scale", 1 / 2)] }
+
+def retentionBackwardH : ComputeKernel :=
+  let s := retentionBackwardHSettings
+  VeriTile.Bench.Repairs.ChunkRetention.Whole001.Kernels.backwardHKernel
+    "q" "do" "dh" "d_ht" (s.scalar "s_qk_h") (s.scalar "s_qk_t") (s.scalar "s_qk_d")
+    (s.scalar "s_vo_h") (s.scalar "s_vo_t") (s.scalar "s_vo_d") (s.scalar "s_h_h")
+    (s.scalar "s_h_t") (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ) (s.const "H") (s.const "T")
+    (s.const "K") (s.const "V") (s.const "BT") (s.const "BK") (s.const "BV") (s.const "NT")
+    (s.flag "USE_FINAL_GRAD")
+
+reflect_kernel retentionBackwardH
+
+private def retentionBackwardHEntry := fixedEntry retentionBackwardH.mirror [1, 1, 2]
+  retentionBackwardHSettings
+  [⟨"q", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"do", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"d_ht", .fp32, [1, 2, 2, 2], none⟩]
+  [⟨"dh", .fp32, [1, 2, 4, 2], none⟩]
+
+private def retentionBackwardQKVSettings : Settings :=
+  { constants := [("H", 2), ("T", 3), ("K", 2), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2), ("NT", 2)]
+    scalars := [("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6), ("s_vo_t", 2), ("s_vo_d", 1),
+      ("s_h_h", 8), ("s_h_t", 2), ("scale", 1 / 2)] }
+
+def retentionBackwardQKV : ComputeKernel :=
+  let s := retentionBackwardQKVSettings
+  VeriTile.Bench.Repairs.ChunkRetention.Whole001.Kernels.backwardQKVKernel
+    "q" "k" "v" "h" "do" "dh" "dq" "dk" "dv" (s.scalar "s_qk_h") (s.scalar "s_qk_t")
+    (s.scalar "s_qk_d") (s.scalar "s_vo_h") (s.scalar "s_vo_t") (s.scalar "s_vo_d")
+    (s.scalar "s_h_h") (s.scalar "s_h_t") (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ)
+    (s.const "H") (s.const "T") (s.const "K") (s.const "V") (s.const "BT") (s.const "BK")
+    (s.const "BV") (s.const "NT")
+
+reflect_kernel retentionBackwardQKV
+
+private def retentionBackwardQKVEntry := fixedEntry retentionBackwardQKV.mirror [1, 2, 2]
+  retentionBackwardQKVSettings
+  [⟨"q", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"k", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"v", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"h", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"do", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"dh", .fp32, [1, 2, 4, 2], none⟩]
+  [⟨"dq", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"dk", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"dv", .fp32, [1, 1, 2, 3, 2], none⟩]
+
+private def retentionOpsForwardOSettings : Settings :=
+  { constants := [("H", 2), ("T", 3), ("K", 2), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2)]
+    scalars := [("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6), ("s_vo_t", 2), ("s_vo_d", 1),
+      ("s_h_h", 8), ("s_h_t", 2), ("scale", 1 / 2)] }
+
+def retentionOpsForwardO : ComputeKernel :=
+  let s := retentionOpsForwardOSettings
+  VeriTile.Bench.Repairs.ChunkRetentionOps.Whole001.Source.forwardOKernel
+    "q" "k" "v" "h" "o" (s.scalar "s_qk_h") (s.scalar "s_qk_t") (s.scalar "s_qk_d")
+    (s.scalar "s_vo_h") (s.scalar "s_vo_t") (s.scalar "s_vo_d") (s.scalar "s_h_h")
+    (s.scalar "s_h_t") (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ) (s.const "H") (s.const "T")
+    (s.const "K") (s.const "V") (s.const "BT") (s.const "BK") (s.const "BV")
+
+reflect_kernel retentionOpsForwardO
+
+private def retentionOpsForwardOEntry := fixedEntry retentionOpsForwardO.mirror [1, 2, 2]
+  retentionOpsForwardOSettings
+  [⟨"q", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"k", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"v", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"h", .fp32, [1, 2, 4, 2], none⟩]
+  [⟨"o", .fp32, [1, 2, 3, 2], none⟩]
+
+private def retentionOpsBackwardHSettings : Settings :=
+  { constants := [("H", 2), ("T", 3), ("K", 2), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2), ("NT", 2),
+      ("USE_FINAL_GRAD", 1), ("STORE_INITIAL_GRAD", 1)]
+    scalars := [("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6), ("s_vo_t", 2), ("s_vo_d", 1),
+      ("s_h_h", 8), ("s_h_t", 2), ("scale", 1 / 2)] }
+
+def retentionOpsBackwardH : ComputeKernel :=
+  let s := retentionOpsBackwardHSettings
+  VeriTile.Bench.Repairs.ChunkRetentionOps.Whole001.Source.backwardHKernel
+    "q" "do" "dh" "d_ht" "d_h0" (s.scalar "s_qk_h") (s.scalar "s_qk_t") (s.scalar "s_qk_d")
+    (s.scalar "s_vo_h") (s.scalar "s_vo_t") (s.scalar "s_vo_d") (s.scalar "s_h_h")
+    (s.scalar "s_h_t") (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ) (s.const "H") (s.const "T")
+    (s.const "K") (s.const "V") (s.const "BT") (s.const "BK") (s.const "BV") (s.const "NT")
+    (s.flag "USE_FINAL_GRAD") (s.flag "STORE_INITIAL_GRAD")
+
+reflect_kernel retentionOpsBackwardH
+
+private def retentionOpsBackwardHEntry := fixedEntry retentionOpsBackwardH.mirror [1, 1, 2]
+  retentionOpsBackwardHSettings
+  [⟨"q", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"do", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"d_ht", .fp32, [1, 2, 2, 2], none⟩]
+  [⟨"dh", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"d_h0", .fp32, [1, 2, 2, 2], none⟩]
+
+private def retentionOpsBackwardQKVSettings : Settings :=
+  { constants := [("H", 2), ("T", 3), ("K", 2), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2), ("NT", 2)]
+    scalars := [("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6), ("s_vo_t", 2), ("s_vo_d", 1),
+      ("s_h_h", 8), ("s_h_t", 2), ("scale", 1 / 2)] }
+
+def retentionOpsBackwardQKV : ComputeKernel :=
+  let s := retentionOpsBackwardQKVSettings
+  VeriTile.Bench.Repairs.ChunkRetentionOps.Whole001.Source.backwardQKVKernel
+    "q" "k" "v" "h" "do" "dh" "dq" "dk" "dv" (s.scalar "s_qk_h") (s.scalar "s_qk_t")
+    (s.scalar "s_qk_d") (s.scalar "s_vo_h") (s.scalar "s_vo_t") (s.scalar "s_vo_d")
+    (s.scalar "s_h_h") (s.scalar "s_h_t") (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ)
+    (s.const "H") (s.const "T") (s.const "K") (s.const "V") (s.const "BT") (s.const "BK")
+    (s.const "BV") (s.const "NT")
+
+reflect_kernel retentionOpsBackwardQKV
+
+private def retentionOpsBackwardQKVEntry := fixedEntry retentionOpsBackwardQKV.mirror [1, 2, 2]
+  retentionOpsBackwardQKVSettings
+  [⟨"q", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"k", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"v", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"h", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"do", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"dh", .fp32, [1, 2, 4, 2], none⟩]
+  [⟨"dq", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"dk", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"dv", .fp32, [1, 1, 2, 3, 2], none⟩]
+
+private def deltaBackwardSettings : Settings :=
+  { constants := [("K", 2), ("V", 2), ("BK", 2), ("BV", 2), ("USE_INITIAL_STATE", 1), ("IS_HEADWISE_BETA",
+      1), ("USE_DH0", 1), ("USE_DHT", 1)]
+    scalars := [("s_qk_h", 6), ("s_vo_h", 6), ("NK", 1), ("scale", 1 / 2), ("B", 1), ("H", 2), ("T", 3)] }
+
+def deltaBackward : ComputeKernel :=
+  let s := deltaBackwardSettings
+  VeriTile.Bench.Repairs.FusedRecurrentDelta.Runtime.backwardKernel
+    "q" "k" "v" "beta" "dht" "dh0" "do" "dq" "dk" "dv" "dbeta" "h0" (s.scalar "s_qk_h")
+    (s.scalar "s_vo_h") (s.scalar "NK") (s.scalar "B") (s.scalar "H") (s.scalar "T") (s.const "K")
+    (s.const "V") (s.const "BK") (s.const "BV") (s.flag "USE_INITIAL_STATE")
+    (s.flag "IS_HEADWISE_BETA") (s.flag "USE_DH0") (s.flag "USE_DHT")
+
+reflect_kernel deltaBackward
+
+private def deltaBackwardEntry := fixedEntry (bindFP32 deltaBackward.mirror deltaBackwardSettings ["scale"]) [1, 1, 2]
+  deltaBackwardSettings
+  [⟨"q", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"k", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"v", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"beta", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"dht", .fp32, [1, 2, 2, 2], none⟩,
+    ⟨"do", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"h0", .fp32, [1, 2, 2, 2], none⟩]
+  [⟨"dq", .fp32, [1, 1, 2, 3, 2], none⟩,
+    ⟨"dk", .fp32, [1, 1, 2, 3, 2], none⟩,
+    ⟨"dv", .fp32, [1, 1, 2, 3, 2], none⟩,
+    ⟨"dh0", .fp32, [1, 2, 2, 2], none⟩,
+    ⟨"dbeta", .fp32, [1, 1, 1, 2, 3, 2], none⟩]
+
+private def retentionRecurrentBackwardSettings : Settings :=
+  { constants := [("BK", 2), ("BV", 2), ("DK", 2), ("DV", 2), ("USE_INITIAL_STATE", 1), ("USE_FINAL_GRAD",
+      1)]
+    scalars := [("s_do_b", 12), ("s_do_h", 6), ("s_do_t", 2), ("s_do_d", 1), ("s_df_b", 8), ("s_df_h", 4),
+      ("s_df_k", 2), ("s_df_v", 1), ("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6),
+      ("s_vo_t", 2), ("s_vo_d", 1), ("B", 1), ("H", 2), ("T", 3), ("scale", 1 / 2)] }
+
+def retentionRecurrentBackward : ComputeKernel :=
+  let s := retentionRecurrentBackwardSettings
+  VeriTile.Bench.Repairs.FusedRecurrentRetention.Surface.backwardKernel
+    "q" "k" "v" "do" "dq" "dk" "dv" "initial_state" "d_final_state" (s.scalar "s_do_b")
+    (s.scalar "s_do_h") (s.scalar "s_do_t") (s.scalar "s_do_d") (s.scalar "s_df_b")
+    (s.scalar "s_df_h") (s.scalar "s_df_k") (s.scalar "s_df_v") (s.scalar "s_qk_h")
+    (s.scalar "s_qk_t") (s.scalar "s_qk_d") (s.scalar "s_vo_h") (s.scalar "s_vo_t")
+    (s.scalar "s_vo_d") (s.scalar "B") (s.scalar "H") (s.scalar "T") (s.const "BK") (s.const "BV")
+    (s.const "DK") (s.const "DV") (s.flag "USE_INITIAL_STATE") (s.flag "USE_FINAL_GRAD")
+
+reflect_kernel retentionRecurrentBackward
+
+private def retentionRecurrentBackwardEntry := fixedEntry (bindFP32 retentionRecurrentBackward.mirror retentionRecurrentBackwardSettings ["scale"]) [1, 1, 2]
+  retentionRecurrentBackwardSettings
+  [⟨"q", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"k", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"v", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"do", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"initial_state", .fp32, [1, 2, 2, 2], none⟩,
+    ⟨"d_final_state", .fp32, [1, 2, 2, 2], none⟩]
+  [⟨"dq", .fp32, [1, 1, 2, 3, 2], none⟩,
+    ⟨"dk", .fp32, [1, 1, 2, 3, 2], none⟩,
+    ⟨"dv", .fp32, [1, 1, 2, 3, 2], none⟩]
+
+private def gatedHistorySettings : Settings :=
+  { constants := [("T", 4), ("K", 2), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2), ("NT", 2), ("PROGRAM_BASE",
+      0), ("GATEK", 1), ("USE_INITIAL_STATE", 1), ("STORE_FINAL_STATE", 1)]
+    scalars := [("s_k_h", 8), ("s_k_t", 2), ("s_k_d", 1), ("s_v_h", 8), ("s_v_t", 2), ("s_v_d", 1), ("s_h_h",
+      8), ("s_h_t", 2), ("s_h_d", 1)] }
+
+def gatedHistory : ComputeKernel :=
+  let s := gatedHistorySettings
+  (VeriTile.Bench.Repairs.ChunkGatedAttention.NativeSource.hKernel
+    .fp32 .fp32 .fp32 .fp32 .fp32 "k" "v" "g" "h" "h0" "ht" (s.const "T") (s.const "K")
+    (s.const "V") (s.const "BT") (s.const "BK") (s.const "BV") (s.const "NT")
+    (s.const "PROGRAM_BASE") (s.flag "GATEK") (s.flag "USE_INITIAL_STATE")
+    (s.flag "STORE_FINAL_STATE")).withScalarArguments
+    [ScalarArgument.integer "s_k_h" (s.scalar "s_k_h"),
+     ScalarArgument.integer "s_k_t" (s.scalar "s_k_t"),
+     ScalarArgument.integer "s_k_d" (s.scalar "s_k_d"),
+     ScalarArgument.integer "s_v_h" (s.scalar "s_v_h"),
+     ScalarArgument.integer "s_v_t" (s.scalar "s_v_t"),
+     ScalarArgument.integer "s_v_d" (s.scalar "s_v_d"),
+     ScalarArgument.integer "s_h_h" (s.scalar "s_h_h"),
+     ScalarArgument.integer "s_h_t" (s.scalar "s_h_t"),
+     ScalarArgument.integer "s_h_d" (s.scalar "s_h_d")]
+
+reflect_kernel gatedHistory
+
+private def gatedHistoryEntry := fixedEntry gatedHistory.mirror [2]
+  gatedHistorySettings
+  [⟨"k", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"v", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"g", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"h0", .fp32, [1, 2, 2, 2], none⟩]
+  [⟨"h", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"ht", .fp32, [1, 2, 2, 2], none⟩]
+
+private def glaIntraSettings : Settings :=
+  { constants := [("T", 4), ("K", 4), ("BT", 2), ("BC", 2), ("BK", 4)]
+    scalars := [("s_k_h", 16), ("s_k_t", 4), ("scale", 1 / 2)] }
+
+def glaIntra : ComputeKernel :=
+  let s := glaIntraSettings
+  VeriTile.Bench.Repairs.ChunkGlaFwd.intraOriginalKernel
+    .fp32 .fp32 .fp32 "q" "k" "g" "A" (s.scalar "s_k_h") (s.scalar "s_k_t")
+    (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ) (s.const "T") (s.const "K") (s.const "BT")
+    (s.const "BC") (s.const "BK")
+
+reflect_kernel glaIntra
+
+private def glaIntraEntry := fixedEntry glaIntra.mirror [2, 1, 2]
+  glaIntraSettings
+  [⟨"q", .fp32, [1, 2, 4, 4], none⟩,
+    ⟨"k", .fp32, [1, 2, 4, 4], none⟩,
+    ⟨"g", .fp32, [1, 2, 4, 4], none⟩]
+  [⟨"A", .fp32, [1, 2, 4, 2], none⟩]
+
+private def glaSplitSettings : Settings :=
+  { constants := [("T", 4), ("K", 4), ("BT", 2), ("BC", 2), ("BK", 2), ("NC", 1)]
+    scalars := [("s_k_h", 16), ("s_k_t", 4), ("scale", 1 / 2)] }
+
+def glaSplit : ComputeKernel :=
+  let s := glaSplitSettings
+  VeriTile.Bench.Repairs.ChunkGlaFwd.splitOriginalKernel
+    .fp32 .fp32 .fp32 "q" "k" "g" "A" (s.scalar "s_k_h") (s.scalar "s_k_t")
+    (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ) (s.const "T") (s.const "K") (s.const "BT")
+    (s.const "BC") (s.const "BK") (s.const "NC")
+
+reflect_kernel glaSplit
+
+private def glaSplitEntry := fixedEntry glaSplit.mirror [2, 2, 2]
+  glaSplitSettings
+  [⟨"q", .fp32, [1, 2, 4, 4], none⟩,
+    ⟨"k", .fp32, [1, 2, 4, 4], none⟩,
+    ⟨"g", .fp32, [1, 2, 4, 4], none⟩]
+  [⟨"A", .fp32, [2, 1, 2, 4, 2], none⟩]
+
+private def glaMergeSettings : Settings :=
+  { constants := [("T", 4), ("BT", 2), ("BC", 2), ("NK", 2)]
+    scalars := [] }
+
+def glaMerge : ComputeKernel :=
+  let s := glaMergeSettings
+  VeriTile.Bench.Repairs.ChunkGlaFwd.mergeOriginalKernel
+    .fp32 "A" "A2" (s.const "T") (s.const "BT") (s.const "BC") (s.const "NK")
+
+reflect_kernel glaMerge
+
+private def glaMergeEntry := fixedEntry glaMerge.mirror [2, 1, 2]
+  glaMergeSettings
+  [⟨"A", .fp32, [2, 1, 2, 4, 2], none⟩]
+  [⟨"A2", .fp32, [1, 2, 4, 2], none⟩]
+
+private def glaOutputSettings : Settings :=
+  { constants := [("T", 4), ("K", 4), ("V", 2), ("BT", 2), ("BK", 2), ("BV", 2)]
+    scalars := [("s_k_h", 16), ("s_k_t", 4), ("s_v_h", 8), ("s_v_t", 2), ("s_h_h", 16), ("s_h_t", 2),
+      ("scale", 1 / 2)] }
+
+def glaOutput : ComputeKernel :=
+  let s := glaOutputSettings
+  VeriTile.Bench.Repairs.ChunkGlaFwd.outputOriginalKernel
+    .fp32 .fp32 .fp32 .fp32 .fp32 "q" "v" "g" "h" "o" "A" (s.scalar "s_k_h") (s.scalar "s_k_t")
+    (s.scalar "s_v_h") (s.scalar "s_v_t") (s.scalar "s_h_h") (s.scalar "s_h_t")
+    (((s.scalars.lookup "scale").getD 0 : ℚ) : ℝ) (s.const "T") (s.const "K") (s.const "V")
+    (s.const "BT") (s.const "BK") (s.const "BV")
+
+reflect_kernel glaOutput
+
+private def glaOutputEntry := fixedEntry glaOutput.mirror [1, 2, 2]
+  glaOutputSettings
+  [⟨"q", .fp32, [1, 2, 4, 4], none⟩,
+    ⟨"v", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"g", .fp32, [1, 2, 4, 4], none⟩,
+    ⟨"h", .fp32, [1, 2, 8, 2], none⟩,
+    ⟨"A", .fp32, [1, 2, 4, 2], none⟩]
+  [⟨"o", .fp32, [1, 2, 4, 2], none⟩]
+
+private def rotaryCachedSettings : Settings :=
+  { constants := [("Q_HEAD_NUM", 2), ("K_HEAD_NUM", 1), ("HEAD_DIM", 4), ("BLOCK_PAIRS", 2)]
+    scalars := [("q_token_stride", 8), ("q_head_stride", 4), ("k_token_stride", 4), ("k_head_stride", 4),
+      ("head_dim_stride", 1), ("cos_token_stride", 2), ("cos_stride", 1), ("sin_token_stride", 2),
+      ("sin_stride", 1), ("cacheb_stride", 8), ("cacheh_stride", 8), ("cachebs_stride", 4),
+      ("cached_stride", 1), ("bts_stride", 2), ("btb_stride", 1), ("block_size", 2), ("q_total_tokens",
+      4)] }
+
+def rotaryCached : ComputeKernel :=
+  let s := rotaryCachedSettings
+  VeriTile.Bench.Repairs.RotaryEmbNopad.Kernels.cachedKernel
+    { q := "q", k := "k", cos := "cos", sin := "sin"
+      kv_cache := "kv_cache", BLOCK_TABLES := "BLOCK_TABLES", context_lengths := "context_lengths"
+      q_token_stride := s.scalar "q_token_stride"
+      q_head_stride := s.scalar "q_head_stride"
+      k_token_stride := s.scalar "k_token_stride"
+      k_head_stride := s.scalar "k_head_stride"
+      head_dim_stride := s.scalar "head_dim_stride"
+      cos_token_stride := s.scalar "cos_token_stride"
+      cos_stride := s.scalar "cos_stride"
+      sin_token_stride := s.scalar "sin_token_stride"
+      sin_stride := s.scalar "sin_stride"
+      cacheb_stride := s.scalar "cacheb_stride"
+      cacheh_stride := s.scalar "cacheh_stride"
+      cachebs_stride := s.scalar "cachebs_stride"
+      cached_stride := s.scalar "cached_stride"
+      bts_stride := s.scalar "bts_stride"
+      btb_stride := s.scalar "btb_stride"
+      block_size := s.scalar "block_size"
+      q_total_tokens := s.scalar "q_total_tokens"
+      Q_HEAD_NUM := s.const "Q_HEAD_NUM"
+      K_HEAD_NUM := s.const "K_HEAD_NUM"
+      HEAD_DIM := s.const "HEAD_DIM"
+      BLOCK_PAIRS := s.const "BLOCK_PAIRS" }
+
+reflect_kernel rotaryCached
+
+private def rotaryCachedEntry := fixedEntry rotaryCached.mirror [2, 4]
+  rotaryCachedSettings
+  [⟨"q", .fp32, [4, 2, 4], none⟩,
+    ⟨"k", .fp32, [4, 1, 4], none⟩,
+    ⟨"cos", .fp32, [4, 2], none⟩,
+    ⟨"sin", .fp32, [4, 2], none⟩,
+    ⟨"BLOCK_TABLES", .int64, [4, 2], none⟩,
+    ⟨"context_lengths", .int64, [4], none⟩]
+  [⟨"q", .fp32, [4, 2, 4], none⟩,
+    ⟨"kv_cache", .fp32, [2, 1, 2, 4], none⟩]
 
 /-! ### chunk_retention -/
 
@@ -377,15 +797,64 @@ private def diagSsmTritonEntry := fixedEntry diagSsmTriton.mirror [2] diagSsmTri
     ⟨"lambda_ptr", .fp32, [50], none⟩]
   [⟨"y_ptr", .fp32, [2, 4, 50], none⟩]
 
+def diagSsmBackward : ComputeKernel :=
+  let s := diagSsmTritonSettings
+  VeriTile.Bench.Repairs.DiagSsmTriton.backwardKernel
+    VeriTile.Bench.TritonBenchG.DiagSsmTriton.TypedSource.Storage.fp32
+    "s_ptr" "lambda_ptr" "y_ptr" "grad_s_ptr" "grad_x_ptr" "grad_lambda_ptr" "grad_y_ptr"
+    (s.scalar "length") (s.scalar "batch_size") (s.scalar "dim") (s.const "BLOCK_SIZE")
+
+reflect_kernel diagSsmBackward
+
+private def diagSsmBackwardEntry := fixedEntry diagSsmBackward.mirror [2] diagSsmTritonSettings
+  [⟨"s_ptr", .fp32, [4, 50], none⟩,
+    ⟨"lambda_ptr", .fp32, [50], none⟩,
+    ⟨"y_ptr", .fp32, [2, 4, 50], none⟩,
+    ⟨"grad_y_ptr", .fp32, [2, 4, 50], none⟩]
+  [⟨"grad_s_ptr", .fp32, [4, 50], none⟩,
+    ⟨"grad_x_ptr", .fp32, [2, 4, 50], none⟩,
+    ⟨"grad_lambda_ptr", .fp32, [4, 50], none⟩]
+
+def diagSsmForwardComplex : ComputeKernel :=
+  let s := diagSsmTritonSettings
+  VeriTile.Bench.Repairs.DiagSsmTriton.complexForwardKernel
+    "s_ptr" "x_ptr" "y_ptr" "lambda_ptr"
+    (s.scalar "length") (s.scalar "batch_size") (s.scalar "dim") (s.const "BLOCK_SIZE")
+
+reflect_kernel diagSsmForwardComplex
+
+private def diagSsmForwardComplexEntry := fixedEntry diagSsmForwardComplex.mirror [2] diagSsmTritonSettings
+  [⟨"s_ptr", .fp32, [4, 50, 2], none⟩,
+    ⟨"x_ptr", .fp32, [2, 4, 50, 2], none⟩,
+    ⟨"lambda_ptr", .fp32, [50, 2], none⟩]
+  [⟨"y_ptr", .fp32, [2, 4, 50, 2], none⟩]
+
+def diagSsmBackwardComplex : ComputeKernel :=
+  let s := diagSsmTritonSettings
+  VeriTile.Bench.Repairs.DiagSsmTriton.complexBackwardKernel
+    "s_ptr" "lambda_ptr" "y_ptr" "grad_s_ptr" "grad_x_ptr" "grad_lambda_ptr" "grad_y_ptr"
+    (s.scalar "length") (s.scalar "batch_size") (s.scalar "dim") (s.const "BLOCK_SIZE")
+
+reflect_kernel diagSsmBackwardComplex
+
+private def diagSsmBackwardComplexEntry := fixedEntry diagSsmBackwardComplex.mirror [2] diagSsmTritonSettings
+  [⟨"s_ptr", .fp32, [4, 50, 2], none⟩,
+    ⟨"lambda_ptr", .fp32, [50, 2], none⟩,
+    ⟨"y_ptr", .fp32, [2, 4, 50, 2], none⟩,
+    ⟨"grad_y_ptr", .fp32, [2, 4, 50, 2], none⟩]
+  [⟨"grad_s_ptr", .fp32, [4, 50, 2], none⟩,
+    ⟨"grad_x_ptr", .fp32, [2, 4, 50, 2], none⟩,
+    ⟨"grad_lambda_ptr", .fp32, [4, 50, 2], none⟩]
+
 /-! ### fast_rope_embedding -/
 
-private def fastRopeEmbeddingSettings : Settings :=
-  { constants := [("head_dim", 6), ("n_heads", 5), ("BACKWARD_PASS", 0), ("BLOCK_SIZE", 4)]
+private def fastRopeEmbeddingSettings (backward : Bool) : Settings :=
+  { constants := [("head_dim", 6), ("n_heads", 5), ("BACKWARD_PASS", backward.toNat), ("BLOCK_SIZE", 4)]
     scalars := [("Q_row_stride", 30), ("cos_row_stride", 3), ("sin_row_stride", 3),
       ("seqlen", 2)] }
 
-def fastRopeEmbedding : ComputeKernel :=
-  let s := fastRopeEmbeddingSettings
+def fastRopeEmbedding (backward : Bool) : ComputeKernel :=
+  let s := fastRopeEmbeddingSettings backward
   VeriTile.Bench.Repairs.FastRopeEmbedding.Kernels.ropeForKernel .fp32 .fp32 .fp32 "Q" "cos" "sin"
     (s.scalar "Q_row_stride") (s.scalar "cos_row_stride") (s.scalar "sin_row_stride")
     (s.scalar "seqlen") (s.const "head_dim") (s.const "n_heads") (s.const "BLOCK_SIZE")
@@ -393,8 +862,8 @@ def fastRopeEmbedding : ComputeKernel :=
 
 reflect_kernel fastRopeEmbedding
 
-private def fastRopeEmbeddingEntry := fixedEntry fastRopeEmbedding.mirror [4, 2]
-  fastRopeEmbeddingSettings
+private def fastRopeEmbeddingEntry (backward : Bool) := fixedEntry (fastRopeEmbedding.mirror backward) [4, 2]
+  (fastRopeEmbeddingSettings backward)
   [⟨"Q", .fp32, [4, 30], none⟩, ⟨"cos", .fp32, [2, 3], none⟩, ⟨"sin", .fp32, [2, 3], none⟩]
   [⟨"Q", .fp32, [4, 30], none⟩]
 
@@ -444,6 +913,24 @@ private def fusedRecurrentHgrnEntry := fixedEntry fusedRecurrentHgrn.mirror [2, 
   [⟨"x", .fp32, [2, 1, 3, 40], none⟩, ⟨"g", .fp32, [2, 1, 3, 40], none⟩,
     ⟨"h0", .fp32, [2, 1, 40], none⟩]
   [⟨"o", .fp32, [2, 1, 3, 40], none⟩, ⟨"ht", .fp32, [2, 1, 40], none⟩]
+
+private def hgrnBackwardSettings : Settings :=
+  { constants := [("T", 3), ("D", 40), ("BD", 32), ("USE_INITIAL_STATE", 1),
+      ("USE_FINAL_GRAD", 1)]
+    scalars := [] }
+
+def hgrnBackward : ComputeKernel :=
+  let s := hgrnBackwardSettings
+  VeriTile.Bench.Repairs.FusedRecurrentHgrn.backwardKernel (s.const "T") (s.const "D")
+    (s.const "BD") (s.flag "USE_INITIAL_STATE") (s.flag "USE_FINAL_GRAD")
+
+reflect_kernel hgrnBackward
+
+private def hgrnBackwardEntry := fixedEntry hgrnBackward.mirror [2, 2] hgrnBackwardSettings
+  [⟨"g", .fp32, [2, 1, 3, 40], none⟩, ⟨"o", .fp32, [2, 1, 3, 40], none⟩,
+    ⟨"do", .fp32, [2, 1, 3, 40], none⟩, ⟨"h0", .fp32, [2, 1, 40], none⟩,
+    ⟨"dht", .fp32, [2, 1, 40], none⟩]
+  [⟨"dx", .fp32, [2, 1, 3, 40], none⟩, ⟨"dg", .fp32, [2, 1, 3, 40], none⟩]
 
 /-! ### fused_recurrent_retention -/
 
@@ -573,14 +1060,14 @@ private def rbeTritonTransformEntry := fixedEntry rbeTritonTransform.mirror [2, 
 
 /-! ### rope_backward_transform -/
 
-private def ropeBackwardTransformSettings : Settings :=
+private def ropeBackwardTransformSettings (backward : Bool) : Settings :=
   { constants := [("bs", 2), ("n_qh", 3), ("n_kh", 2), ("hd", 6), ("pad_n_qh", 4),
-      ("pad_n_kh", 2), ("pad_hd", 8), ("BLOCK_SIZE", 4), ("BACKWARD_PASS", 1)]
+      ("pad_n_kh", 2), ("pad_hd", 8), ("BLOCK_SIZE", 4), ("BACKWARD_PASS", backward.toNat)]
     scalars := [("q_row_stride", 18), ("k_row_stride", 12), ("cos_row_stride", 1),
       ("cos_col_stride", 4), ("sin_row_stride", 3), ("sin_col_stride", 1), ("sl", 3)] }
 
-def ropeBackwardTransform : ComputeKernel :=
-  let s := ropeBackwardTransformSettings
+def ropeBackwardTransform (backward : Bool) : ComputeKernel :=
+  let s := ropeBackwardTransformSettings backward
   VeriTile.Bench.Repairs.RopeBackwardTransform.Kernels.sourceKernel .fp32 .fp32
     "q_ptr" "k_ptr" "cos" "sin"
     (s.scalar "q_row_stride") (s.scalar "k_row_stride") (s.scalar "cos_row_stride")
@@ -591,22 +1078,22 @@ def ropeBackwardTransform : ComputeKernel :=
 
 reflect_kernel ropeBackwardTransform
 
-private def ropeBackwardTransformEntry := fixedEntry ropeBackwardTransform.mirror [6]
-  ropeBackwardTransformSettings
+private def ropeBackwardTransformEntry (backward : Bool) := fixedEntry (ropeBackwardTransform.mirror backward) [6]
+  (ropeBackwardTransformSettings backward)
   [⟨"q_ptr", .fp32, [6, 18], none⟩, ⟨"k_ptr", .fp32, [6, 12], none⟩,
     ⟨"cos", .fp32, [3, 4], none⟩, ⟨"sin", .fp32, [4, 3], none⟩]
   [⟨"q_ptr", .fp32, [6, 18], none⟩, ⟨"k_ptr", .fp32, [6, 12], none⟩]
 
 /-! ### rope_embedding -/
 
-private def ropeEmbeddingSettings : Settings :=
-  { constants := [("head_dim", 6), ("n_heads", 5), ("BACKWARD_PASS", 0), ("BLOCK_SIZE", 4),
+private def ropeEmbeddingSettings (backward : Bool) : Settings :=
+  { constants := [("head_dim", 6), ("n_heads", 5), ("BACKWARD_PASS", backward.toNat), ("BLOCK_SIZE", 4),
       ("ROPE_GROUP_SIZE", 4)]
     scalars := [("Q_row_stride", 30), ("cos_row_stride", 3), ("sin_row_stride", 3),
       ("seqlen", 2)] }
 
-def ropeEmbedding : ComputeKernel :=
-  let s := ropeEmbeddingSettings
+def ropeEmbedding (backward : Bool) : ComputeKernel :=
+  let s := ropeEmbeddingSettings backward
   VeriTile.Bench.Repairs.RopeEmbedding.Kernels.ropeKernel "Q" "cos" "sin"
     (s.scalar "Q_row_stride") (s.scalar "cos_row_stride") (s.scalar "sin_row_stride")
     (s.scalar "seqlen") (s.const "head_dim") (s.const "n_heads") (s.const "BLOCK_SIZE")
@@ -614,20 +1101,20 @@ def ropeEmbedding : ComputeKernel :=
 
 reflect_kernel ropeEmbedding
 
-private def ropeEmbeddingEntry := fixedEntry ropeEmbedding.mirror [4, 2] ropeEmbeddingSettings
+private def ropeEmbeddingEntry (backward : Bool) := fixedEntry (ropeEmbedding.mirror backward) [4, 2] (ropeEmbeddingSettings backward)
   [⟨"Q", .fp32, [4, 30], none⟩, ⟨"cos", .fp32, [2, 3], none⟩, ⟨"sin", .fp32, [2, 3], none⟩]
   [⟨"Q", .fp32, [4, 30], none⟩]
 
 /-! ### rope_transform -/
 
-private def ropeTransformSettings : Settings :=
+private def ropeTransformSettings (backward : Bool) : Settings :=
   { constants := [("bs", 2), ("n_qh", 3), ("n_kh", 2), ("hd", 6), ("pad_n_qh", 4),
-      ("pad_n_kh", 2), ("pad_hd", 8), ("BLOCK_SIZE", 4), ("BACKWARD_PASS", 0)]
+      ("pad_n_kh", 2), ("pad_hd", 8), ("BLOCK_SIZE", 4), ("BACKWARD_PASS", backward.toNat)]
     scalars := [("q_row_stride", 18), ("k_row_stride", 12), ("cos_row_stride", 3),
       ("sin_row_stride", 3), ("sl", 3)] }
 
-def ropeTransform : ComputeKernel :=
-  let s := ropeTransformSettings
+def ropeTransform (backward : Bool) : ComputeKernel :=
+  let s := ropeTransformSettings backward
   VeriTile.Bench.Repairs.RopeTransform.Kernels.sourceKernel .fp32 .fp32
     "q_ptr" "k_ptr" "cos" "sin"
     (s.scalar "q_row_stride") (s.scalar "k_row_stride") (s.scalar "cos_row_stride")
@@ -637,7 +1124,7 @@ def ropeTransform : ComputeKernel :=
 
 reflect_kernel ropeTransform
 
-private def ropeTransformEntry := fixedEntry ropeTransform.mirror [6] ropeTransformSettings
+private def ropeTransformEntry (backward : Bool) := fixedEntry (ropeTransform.mirror backward) [6] (ropeTransformSettings backward)
   [⟨"q_ptr", .fp32, [6, 18], none⟩, ⟨"k_ptr", .fp32, [6, 12], none⟩,
     ⟨"cos", .fp32, [3, 3], none⟩, ⟨"sin", .fp32, [3, 3], none⟩]
   [⟨"q_ptr", .fp32, [6, 18], none⟩, ⟨"k_ptr", .fp32, [6, 12], none⟩]
@@ -1163,6 +1650,40 @@ def entries : List (String × String × FileEntry) :=
   [("chunk_bwd_dqkg",
     "VeriTile.Bench.Repairs.ChunkBwdDqkg.TypedSource.originalKernel",
     chunkBwdDqkgEntry),
+   ("chunk_linear_attn_fwd_o",
+    "VeriTile.Bench.Repairs.ChunkLinearAttn.forwardOKernel", linearForwardOEntry),
+   ("chunk_linear_attn_bwd_dh",
+    "VeriTile.Bench.Repairs.ChunkLinearAttn.backwardHKernel", linearBackwardHEntry),
+   ("chunk_linear_attn_bwd_dqkv",
+    "VeriTile.Bench.Repairs.ChunkLinearAttn.backwardQKVKernel", linearBackwardQKVEntry),
+   ("chunk_retention_fwd_o",
+    "VeriTile.Bench.Repairs.ChunkRetention.Whole001.Kernels.forwardOKernel", retentionForwardOEntry),
+   ("chunk_retention_bwd_dh",
+    "VeriTile.Bench.Repairs.ChunkRetention.Whole001.Kernels.backwardHKernel", retentionBackwardHEntry),
+   ("chunk_retention_bwd_dqkv",
+    "VeriTile.Bench.Repairs.ChunkRetention.Whole001.Kernels.backwardQKVKernel", retentionBackwardQKVEntry),
+   ("chunk_retention_ops_fwd_o",
+    "VeriTile.Bench.Repairs.ChunkRetentionOps.Whole001.Source.forwardOKernel", retentionOpsForwardOEntry),
+   ("chunk_retention_ops_bwd_dh",
+    "VeriTile.Bench.Repairs.ChunkRetentionOps.Whole001.Source.backwardHKernel", retentionOpsBackwardHEntry),
+   ("chunk_retention_ops_bwd_dqkv",
+    "VeriTile.Bench.Repairs.ChunkRetentionOps.Whole001.Source.backwardQKVKernel", retentionOpsBackwardQKVEntry),
+   ("fused_recurrent_delta_backward",
+    "VeriTile.Bench.Repairs.FusedRecurrentDelta.Runtime.backwardKernel", deltaBackwardEntry),
+   ("fused_recurrent_retention_backward",
+    "VeriTile.Bench.Repairs.FusedRecurrentRetention.Surface.backwardKernel", retentionRecurrentBackwardEntry),
+   ("chunk_gated_attention_h",
+    "VeriTile.Bench.Repairs.ChunkGatedAttention.NativeSource.hKernel", gatedHistoryEntry),
+   ("chunk_gla_fwd_intra",
+    "VeriTile.Bench.Repairs.ChunkGlaFwd.intraOriginalKernel", glaIntraEntry),
+   ("chunk_gla_fwd_split",
+    "VeriTile.Bench.Repairs.ChunkGlaFwd.splitOriginalKernel", glaSplitEntry),
+   ("chunk_gla_fwd_merge",
+    "VeriTile.Bench.Repairs.ChunkGlaFwd.mergeOriginalKernel", glaMergeEntry),
+   ("chunk_gla_fwd_output",
+    "VeriTile.Bench.Repairs.ChunkGlaFwd.outputOriginalKernel", glaOutputEntry),
+   ("rotary_emb_nopad_cached",
+    "VeriTile.Bench.Repairs.RotaryEmbNopad.Kernels.cachedKernel", rotaryCachedEntry),
    ("chunk_delta_fwd",
     "VeriTile.Bench.Repairs.ChunkDeltaFwd.sourceKernel",
     chunkDeltaFwdEntry),
@@ -1190,15 +1711,26 @@ def entries : List (String × String × FileEntry) :=
    ("diag_ssm_triton",
     "VeriTile.Bench.Repairs.DiagSsmTriton.forwardKernel",
     diagSsmTritonEntry),
+   ("diag_ssm_triton_backward",
+    "VeriTile.Bench.Repairs.DiagSsmTriton.backwardKernel", diagSsmBackwardEntry),
+   ("diag_ssm_triton_forward_complex",
+    "VeriTile.Bench.Repairs.DiagSsmTriton.complexForwardKernel", diagSsmForwardComplexEntry),
+   ("diag_ssm_triton_backward_complex",
+    "VeriTile.Bench.Repairs.DiagSsmTriton.complexBackwardKernel", diagSsmBackwardComplexEntry),
    ("fast_rope_embedding",
     "VeriTile.Bench.Repairs.FastRopeEmbedding.Kernels.ropeForKernel",
-    fastRopeEmbeddingEntry),
+    fastRopeEmbeddingEntry false),
+   ("fast_rope_embedding_backward",
+    "VeriTile.Bench.Repairs.FastRopeEmbedding.Kernels.ropeForKernel",
+    fastRopeEmbeddingEntry true),
    ("fused_recurrent_delta",
     "VeriTile.Bench.Repairs.FusedRecurrentDelta.Runtime.forwardKernel",
     fusedRecurrentDeltaEntry),
    ("fused_recurrent_hgrn",
     "VeriTile.Bench.Repairs.FusedRecurrentHgrn.forwardKernel",
     fusedRecurrentHgrnEntry),
+   ("fused_recurrent_hgrn_backward",
+    "VeriTile.Bench.Repairs.FusedRecurrentHgrn.backwardKernel", hgrnBackwardEntry),
    ("fused_recurrent_retention",
     "VeriTile.Bench.Repairs.FusedRecurrentRetention.Surface.forwardKernel",
     fusedRecurrentRetentionEntry),
@@ -1213,13 +1745,22 @@ def entries : List (String × String × FileEntry) :=
     rbeTritonTransformEntry),
    ("rope_backward_transform",
     "VeriTile.Bench.Repairs.RopeBackwardTransform.Kernels.sourceKernel",
-    ropeBackwardTransformEntry),
+    ropeBackwardTransformEntry true),
+   ("rope_backward_transform_forward",
+    "VeriTile.Bench.Repairs.RopeBackwardTransform.Kernels.sourceKernel",
+    ropeBackwardTransformEntry false),
    ("rope_embedding",
     "VeriTile.Bench.Repairs.RopeEmbedding.Kernels.ropeKernel",
-    ropeEmbeddingEntry),
+    ropeEmbeddingEntry false),
+   ("rope_embedding_backward",
+    "VeriTile.Bench.Repairs.RopeEmbedding.Kernels.ropeKernel",
+    ropeEmbeddingEntry true),
    ("rope_transform",
     "VeriTile.Bench.Repairs.RopeTransform.Kernels.sourceKernel",
-    ropeTransformEntry),
+    ropeTransformEntry false),
+   ("rope_transform_backward",
+    "VeriTile.Bench.Repairs.RopeTransform.Kernels.sourceKernel",
+    ropeTransformEntry true),
    ("rotary_emb",
     "VeriTile.Bench.Repairs.RotaryEmb.Kernels.sourceKernel",
     rotaryEmbEntry),

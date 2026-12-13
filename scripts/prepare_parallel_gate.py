@@ -10,13 +10,16 @@ import subprocess
 import sys
 
 from check_comparator import prepare
-from check_frozen_statements import ROOT, STATEMENTS, STATEMENT_HEADER, read
+from check_frozen_statements import ROOT, STATEMENTS, STATEMENT_HEADER, read, skipped_on_hosted
 
 
 def main():
     modules = sorted({row[1] for row in read(STATEMENTS, STATEMENT_HEADER)[1].values()})
     if not modules:
         raise ValueError('no signed statement modules')
+    # VERITILE_HOSTED_SKIP (hosted runners only): leave out the modules the runner cannot build
+    skipped = skipped_on_hosted(modules)
+    modules = [module for module in modules if module not in skipped]
     # The main targets were built before this step. The fingerprint checker
     # still performs its own build, trace/hash and freshness checks unchanged.
     subprocess.run(['lake', 'build', 'VeriTileStaging', 'veritile-run',

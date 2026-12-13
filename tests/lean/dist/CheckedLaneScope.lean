@@ -40,6 +40,25 @@ example (p q r g buf : RegionName) : Body :=
     tl.store(q, 1)
   }
 
+-- A14 elected signal on a name derived from `tid(0)`, with the lane-source adapter
+-- (#1523). The walk passes the branch on; the region front end must not read it as
+-- thread 0's signal (with `t == 0` this kernel is accepted), so it is refused.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    u = t + 1
+    pid = tl.program_id(0)
+    if pid == 0:
+      lanes(q)
+      __syncthreads()
+    else:
+      if u == 0:
+        libshmem_device.signal_op(g, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+
 -- N1b: a prior separator is not a closing barrier.
 /-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
 #guard_msgs in
@@ -209,7 +228,9 @@ example (p q r g buf : RegionName) : Body :=
   }
 
 -- Additional controls: ordinary A13 barriers are not absorbed, and W4 does
--- not supply the A9 exit premise.
+-- not supply the A9 exit premise. Since #1476 Q1 (b) a second barrier with
+-- nothing since the closing barrier does no work (see the Q1 section), so
+-- this control has one memory access between the two barriers.
 /-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
@@ -217,6 +238,7 @@ example (p q r g buf : RegionName) : Body :=
   with_triton_signature sig in triton {
     lanes(p)
     __syncthreads()
+    tl.store(r, 1)
     __syncthreads()
     tl.store(q, 1)
   }
@@ -315,8 +337,9 @@ example (p q r g buf : RegionName) : Body :=
     barrier_on_this_grid(g + tl.load(q), True)
   }
 
--- Even launch-determined outer CTA loops containing a checked lane call
--- are not supported by the current path planner.
+-- A header of literals only, `range(0, 2)`, is unrolled by the control-flow
+-- normalizer and stays outside the path planner. #1476 Q2 (i) admits every
+-- launch-determined header with a name (see the loop section below).
 /-- error: TritonDist: checked region requires a supported launch-determined source path -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
@@ -344,8 +367,9 @@ example (p q r g buf : RegionName) : Body :=
 -- List cr (A′), owner decision 2026-12-05: one precise rejection per
 -- conservative acceptance limitation, not an expansion of the A14 clause.
 
--- cr.1: even a launch-determined loop with a closer on every iteration
--- is outside the checked CTA path planner.
+-- cr.1: a `range(0, 2)` loop (literals only) with a closer on every
+-- iteration is outside the checked CTA path planner. Headers with a name are
+-- admitted by #1476 Q2 (i); see the loop section below.
 /-- error: TritonDist: checked region requires a supported launch-determined source path -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
@@ -684,5 +708,629 @@ theorem laneIntegerActualPreservesSignedDifference :
         (.access .store ⟨.global 0,"p",1⟩ (.atomic .gpu .relaxed), some ⟨.int,-4⟩),
         (threadExit perCta (localCta 0), none)] := by rfl'
 #axiomsClean laneIntegerActualPreservesSignedDifference
+
+/-! ### CTA loops (#1476 Q2 (i), decided by the coordinator as tier A)
+
+A call and its closing barrier in a `for i in range(n)` loop with a
+launch-determined `n` (clause item 4). The body is path-checked from the
+loop entry and from its own end state; the continuation after zero and
+after one or more trips. -/
+
+private def looped (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+  }
+
+private def loopLane (c : Cta) (lane round : Nat) : List Event :=
+  [threadEntry perCta c round, .access .store ⟨.global 0,"p",lane⟩ (.atomic .gpu .relaxed),
+   threadExit perCta c]
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- One handoff round per iteration in both roles, and none for zero trips. -/
+theorem loopRoundPerIteration :
+    events (looped "p" "q" "r" "g" "buf") 0 2 none = some (twoCtaHandoffs (localCta 0)) ∧
+    events (looped "p" "q" "r" "g" "buf") 0 2 (some 1) =
+      some (loopLane (localCta 0) 1 1 ++ loopLane (localCta 0) 1 2) ∧
+    events (looped "p" "q" "r" "g" "buf") 0 0 none = some [] ∧
+    events (looped "p" "q" "r" "g" "buf") 0 0 (some 1) = some [] := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
+#axiomsClean loopRoundPerIteration
+
+-- A separator before the loop is consumed by the first iteration's call.
+-- After zero trips it remains an ordinary barrier before the later store,
+-- so the continuation is guarded by `num > 0`.
+private def loopAfterSeparator (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+    tl.store(r, 1)
+  }
+#axiomsClean loopAfterSeparator
+
+-- Refused: the body does work after its closing barrier, so the second
+-- iteration's call follows CTA work without a separator.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+      tl.store(q, 1)
+  }
+
+-- Refused: the trip count depends on runtime data.
+/-- error: TritonDist: region requires launch-determined control -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    for i in range(tl.load(q)):
+      lanes(p)
+      __syncthreads()
+  }
+
+-- Refused: the call is in the loop but its closing barrier is not.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    for i in range(num):
+      lanes(p)
+    __syncthreads()
+  }
+
+/-! ### Launch premise (`launch_positive`, D3 `nnodes ≥ 1`, owner 2026-12-12)
+
+The D3 shape at L153–L164: CTA work, a barrier, a loop of calls with their
+closing barriers, a quiet barrier and more CTA work before a later call. With
+zero trips the first barrier is an ordinary barrier on a region path (A13).
+The premise `n > 0` guards the rest of the kernel, from the first statement
+after the binding that is not an assignment, and removes that path. -/
+
+private def premised (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] launch_positive [n] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+    __syncthreads()
+    tl.store(q, 2)
+    __syncthreads()
+    lanes(r)
+    __syncthreads()
+  }
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- A launch that breaks the premise (one program, `n = 1 // 2 = 0`) stops after the binding. -/
+theorem premiseFalseStops :
+    events (premised "p" "q" "r" "g" "buf") 0 1 none = some [] ∧
+    events (premised "p" "q" "r" "g" "buf") 0 1 (some 1) = some [] := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean premiseFalseStops
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- A launch that keeps the premise (two programs, `n = 1`) runs the guarded
+kernel: one loop round, then the later call, in both roles. -/
+theorem premiseTrueRuns :
+    events (premised "p" "q" "r" "g" "buf") 0 2 none = some (twoCtaHandoffs (localCta 0)) ∧
+    events (premised "p" "q" "r" "g" "buf") 0 2 (some 1) =
+      some (loopLane (localCta 0) 1 1 ++
+        [threadEntry perCta (localCta 0) 2, .access .store ⟨.global 0,"r",1⟩ (.atomic .gpu .relaxed),
+         threadExit perCta (localCta 0)]) := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean premiseTrueRuns
+
+-- D3 L131: a pointer parameter rebound right after the premise binding. The
+-- assignments stay before the guard; inside a runtime `if` the store lowering
+-- would refuse the rebinding.
+private def premiseRebind (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] launch_positive [n] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    q = r + n
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+  }
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- With one program (`n = 0`) the rebinding runs and the kernel stops before the store. -/
+theorem premiseRebindStops :
+    events (premiseRebind "p" "q" "r" "g" "buf") 0 1 none = some [] := by
+  rfl'
+#axiomsClean premiseRebindStops
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- With two programs (`n = 1`) the guarded loop runs once in both roles. -/
+theorem premiseRebindRuns :
+    events (premiseRebind "p" "q" "r" "g" "buf") 0 2 none =
+      some [ctaEntry perCta (localCta 0), ctaExit perCta (localCta 0) 1 2] ∧
+    events (premiseRebind "p" "q" "r" "g" "buf") 0 2 (some 1) = some (loopLane (localCta 0) 1 1) := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean premiseRebindRuns
+
+-- Reverse control: without the premise the zero-trip path is checked and refused (A13).
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+    __syncthreads()
+    tl.store(q, 2)
+    __syncthreads()
+    lanes(r)
+    __syncthreads()
+  }
+
+-- Reverse control: an enclosing launch-determined test `(n) > 0` is not a
+-- premise and prunes no zero-trip continuation (#1476, tier A), so the same
+-- shape under it is refused (A13).
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    if (n) > 0:
+      tl.store(q, 1)
+      __syncthreads()
+      for i in range(n):
+        lanes(p)
+        __syncthreads()
+      __syncthreads()
+      tl.store(q, 2)
+      __syncthreads()
+      lanes(r)
+      __syncthreads()
+  }
+
+-- Reverse control: a premise on a value read from memory.
+/-- error: TritonDist: launch premise requires a launch-determined binding -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] launch_positive [n] in
+  with_triton_signature sig in triton {
+    n = tl.load(q)
+    __syncthreads()
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+  }
+
+-- Reverse control: a premise name with a second write.
+/-- error: TritonDist: launch premise n requires a single top-level binding -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] launch_positive [n] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    if tl.program_id(0) == 0:
+      n = 0
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+  }
+
+/-! ### Offset-sum actuals (#1476 Q3 (a), decided by the coordinator as tier A)
+
+A pointer actual `ptr + integer-expression` is bound to a fresh alias just
+before the call. The alias reads no memory and issues no event. -/
+
+private def offsetActual (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    for i in range(num):
+      lanes(p + i * 2 + 1)
+      __syncthreads()
+  }
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- Lane 1 stores at `p + i * 2 + 1 + 1` in iteration `i`; the CTA's handoffs
+are those of a stable actual. -/
+theorem offsetActualStoresAtOffset :
+    events (offsetActual "p" "q" "r" "g" "buf") 0 2 none = some (twoCtaHandoffs (localCta 0)) ∧
+    events (offsetActual "p" "q" "r" "g" "buf") 0 2 (some 1) =
+      some [threadEntry perCta (localCta 0) 1,
+        .access .store ⟨.global 0,"p",2⟩ (.atomic .gpu .relaxed), threadExit perCta (localCta 0),
+        threadEntry perCta (localCta 0) 2,
+        .access .store ⟨.global 0,"p",4⟩ (.atomic .gpu .relaxed), threadExit perCta (localCta 0)] := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean offsetActualStoresAtOffset
+
+-- Refused: the offset reads memory.
+/-- error: distributed source requires stable actuals -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p + tl.load(q))
+    __syncthreads()
+  }
+
+-- Refused: the base has a different storage dtype than the parameter.
+/-- error: distributed source requires stable actuals -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(g + 1)
+    __syncthreads()
+  }
+
+/-! ### A13 readings (#1476 Q1 (b), owner decision 2026-12-11; clause signed 2026-12-12, scope (B))
+
+(i) Narrow exception: a CTA barrier with no event and no memory access since
+the previous barrier on its path does no work. (ii) L293 reading: `if t == 0:`
+on a `tid(0)` name whose body only waits (`while ld_acquire(…) <cmp> …: pass`
+loops reading no lane alias; no binding), immediately followed by
+`__syncthreads()`, is thread 0's wait plus its closing barrier. Both are
+decided syntactically. The reduce_scatter control in `TritonDistRegions.lean`
+(a CTA store, then a thread-0 release store and a barrier) stays refused with
+its original message. -/
+
+-- (i) The second barrier follows the closing barrier with nothing between.
+private def redundantBarrier (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    __syncthreads()
+    __syncthreads()
+    tl.store(q, 1)
+  }
+
+private def singleBarrier (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+  }
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- The redundant barrier emits no event: both roles see the program without it. -/
+theorem redundantBarrierIsNoWork :
+    events (redundantBarrier "p" "q" "r" "g" "buf") 0 1 none =
+      events (singleBarrier "p" "q" "r" "g" "buf") 0 1 none ∧
+    events (redundantBarrier "p" "q" "r" "g" "buf") 0 1 (some 1) =
+      events (singleBarrier "p" "q" "r" "g" "buf") 0 1 (some 1) := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean redundantBarrierIsNoWork
+
+-- (i) The D3 L153/L164 shape after zero trips: two barriers in a row before
+-- a call. The second does no work; the first separates the store.
+private def zeroTripSeparators (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+    __syncthreads()
+    lanes(r)
+    __syncthreads()
+  }
+#axiomsClean zeroTripSeparators
+
+-- (i) Reverse control: one memory access since the previous barrier.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    __syncthreads()
+    s = tl.load(q)
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (i) Reverse control: a store on one launch-determined arm between the two
+-- barriers (the other arm is quiet, but the join is not).
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    lanes(p)
+    __syncthreads()
+    if num > 1:
+      tl.store(r, 1)
+    __syncthreads()
+    tl.store(q, 1)
+  }
+
+-- (ii) A thread-0 wait and its closing barrier on a region path.
+private def threadZeroWait (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      while ld_acquire(g, "sys") < 1:
+        pass
+    __syncthreads()
+    tl.store(r, 1)
+  }
+#axiomsClean threadZeroWait
+
+-- (ii) Reverse control: a statement between the branch and the barrier.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      while ld_acquire(g, "sys") < 1:
+        pass
+    tl.store(q, 2)
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) Reverse control: an `else` arm.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      while ld_acquire(g, "sys") < 1:
+        pass
+    else:
+      while ld_acquire(g, "sys") < 2:
+        pass
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) Reverse control (review B1): a binding in the body. It would set only
+-- thread 0's `x`, but the CTA agent's for every thread.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    x = tl.program_id(0) + 1
+    lanes(p)
+    __syncthreads()
+    st(q, 1)
+    if t == 0:
+      x = tl.program_id(0) + 5
+    __syncthreads()
+    st(r + x, 1)
+  }
+
+-- (ii) Reverse control: the test is on a name derived from `t`.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    u = t + 1
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if u == 0:
+      while ld_acquire(g, "sys") < 1:
+        pass
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) Reverse control: a barrier inside the branch.
+/-- error: TritonDist: unsupported region control or lane-dependent CTA statement -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      while ld_acquire(g, "sys") < 1:
+        pass
+      __syncthreads()
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) Reverse control: the wait reads a lane alias other than `t`.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    u = tl.program_id(0) + 5
+    u = t + 7
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      while ld_acquire(g + u, "sys") < 1:
+        pass
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) Reverse control: a block operation in the thread-0 body.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      tl.store(r + tl.arange(0, 4), 1)
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) The same reading in a kernel without the checked adapter (scope B, the
+-- implemented choice): an explicit region, CTA work, the thread-0 wait and its
+-- closing barrier.
+private def plainThreadZeroWait (p q g : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (lane, size) {
+    st(p + lane, 1)
+  }
+  tl.store(q, 1)
+  if t == 0 { while ld_acquire(g, "sys") < 1 { pass } }
+  __syncthreads()
+}
+#axiomsClean plainThreadZeroWait
+
+-- (ii) Reverse control without the adapter: a release store in the body.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q g : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (lane, size) {
+    st(p + lane, 1)
+  }
+  tl.store(q, 1)
+  if t == 0 { st(g, 1, scope="gpu", semantic="release") }
+  __syncthreads()
+}
+
+-- (ii) Reverse control without the adapter (review B1): a binding in the body.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g : RegionName) : Body := triton {
+  t = tid(0)
+  x = tl.program_id(0) + 1
+  with dl.simt_exec_region() as (lane, size) {
+    st(p + lane, 1)
+  }
+  st(q, 1)
+  if t == 0 { x = tl.program_id(0) + 5 }
+  __syncthreads()
+  st(r + x, 1)
+}
+
+-- (ii) Reverse control without the adapter (second delta review): the test is
+-- on a name derived from `tid(0)`, not on the `tid(0)` name itself. No thread
+-- has `u == 0`, so the CTA agent must not perform the wait.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q g : RegionName) : Body := triton {
+  t = tid(0)
+  u = t + 1
+  with dl.simt_exec_region() as (lane, size) {
+    st(p + lane, 1)
+  }
+  tl.store(q, 1)
+  if u == 0 { while ld_acquire(g, "sys") < 1 { pass } }
+  __syncthreads()
+}
+
+-- (ii) Reverse control without the adapter: the wait reads a lane alias.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q g : RegionName) : Body := triton {
+  t = tid(0)
+  u = t + 7
+  with dl.simt_exec_region() as (lane, size) {
+    st(p + lane, 1)
+  }
+  tl.store(q, 1)
+  if t == 0 { while ld_acquire(g + u, "sys") < 1 { pass } }
+  __syncthreads()
+}
+
+/-! ### Repeated launch-determined tests (#1476 review, D3 L183 and L235)
+
+The walk records each launch-determined branch condition it splits on, with
+the arm taken, until one of its names is written. A repeated test of the same
+condition takes the known arm only, so the infeasible path (CTA 0 ran the
+lanes, then takes the `else` arm of the same test) is not checked. -/
+
+private def repeatedTest (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    if pid == 0:
+      lanes(p)
+      __syncthreads()
+    if pid == 0:
+      tl.store(q, 1)
+    else:
+      tl.store(r, 1)
+      __syncthreads()
+      tl.store(r, 2)
+  }
+#axiomsClean repeatedTest
+
+-- Reverse control: `pid` is written between the two tests, so the second
+-- test is not known and the infeasible path is checked (A13).
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    if pid == 0:
+      lanes(p)
+      __syncthreads()
+    pid = tl.program_id(0)
+    if pid == 0:
+      tl.store(q, 1)
+    else:
+      tl.store(r, 1)
+      __syncthreads()
+      tl.store(r, 2)
+  }
 
 end VeriTile.Tests.CheckedLaneScope

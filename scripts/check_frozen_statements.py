@@ -59,6 +59,17 @@ imports.
 Neither flag can change a row recorded on the main branch unnoticed:
 check_frozen_base.py rejects a deleted or changed row unless the coordinator's
 sign-off names it in VERITILE_FROZEN_OVERRIDE.
+
+On a hosted runner, VERITILE_HOSTED_SKIP names the skip list
+(scripts/ci-hosted-skip.txt): modules that need more memory than the runner
+has. Every signed module that is or imports a listed module is left out and
+printed, with its statements, as skipped on hosted and checked locally; they
+never count as passed. Recorded definitions that no checked statement reaches
+are skipped the same way and printed by name. The variable is refused outside
+GitHub Actions (GITHUB_ACTIONS=true), so a local gate never skips anything;
+neither flag runs with a skip list, and a list that leaves no statement to
+check fails. check_frozen_base.py lets the list only shrink unless the
+coordinator's override names a new module as hosted-skip:<module>.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -77,6 +88,8 @@ STATEMENTS = ROOT / 'documents/dist/FrozenStatements.tsv'
 DEFINITIONS = ROOT / 'documents/dist/FrozenDefinitions.tsv'
 STATEMENT_HEADER = ['statement', 'module', 'sha256', 'signed']
 DEFINITION_HEADER = ['definition', 'sha256']
+HEADER_TOKEN = re.compile(r'--[^\n]*|/-|\s+|(?:(?!--|/-)\S)+')
+HOSTED_SKIP = 'scripts/ci-hosted-skip.txt'  # the only list check_frozen_base.py guards
 
 LEAN = r'''
 open Lean Elab Command
@@ -285,6 +298,238 @@ def read(path, header, text=None):
     return lines, rows
 
 
+def header_imports(text):
+    """The modules that the header of a Lean source imports.
+
+    Comments are dropped (block comments nest); the header is an optional `module` and `prelude`, then
+    `[public|private|meta]* import [all] Name` commands, and it ends at the first other token or at a
+    doc comment (`/-!`, `/--`), after which Lean accepts no import."""
+    def tokens():
+        index = 0
+        while index < len(text):
+            if text.startswith(('/-!', '/--'), index):
+                return
+            if text.startswith('/-', index):
+                depth, index = 1, index + 2
+                while index < len(text) and depth:
+                    pair = text[index:index + 2]
+                    depth += {'/-': 1, '-/': -1}.get(pair, 0)
+                    index += 2 if pair in ('/-', '-/') else 1
+                continue
+            token = HEADER_TOKEN.match(text, index)[0]
+            index += len(token)
+            if not token.startswith('--') and not token.isspace():
+                yield token
+
+    imports, name_next = [], False
+    for token in tokens():
+        if name_next and token == 'all':
+            continue
+        if name_next:
+            imports.append(token)
+            name_next = False
+        elif token == 'import':
+            name_next = True
+        elif token not in ('module', 'prelude', 'public', 'private', 'meta'):
+            break
+    return imports
+
+
+def hosted_skip(modules, listing, root=ROOT):
+    """The listed modules with their reasons, and each of `modules` that is or imports one of them.
+
+    `listing` has one module and its reason per line, tab-separated. Dependents are found through
+    the import lines of the project's sources, so only the modules too large for the runner are listed."""
+    listed = {}
+    for number, line in enumerate(listing.read_text().splitlines(), 1):
+        if not line.strip() or line.startswith('#'):
+            continue
+        module, _, reason = line.partition('\t')
+        if not reason.strip() or not (root / (module.replace('.', '/') + '.lean')).exists():
+            raise ValueError(f'{listing.name}:{number}: expected an existing module, a tab and a reason')
+        listed[module] = reason.strip()
+
+    @lru_cache(maxsize=None)
+    def behind(module):
+        if module in listed:
+            return frozenset([module])
+        path = root / (module.replace('.', '/') + '.lean')
+        if not path.exists():  # Lean core, Mathlib and other packages
+            return frozenset()
+        return frozenset().union(*map(behind, header_imports(path.read_text())))
+
+    return listed, {module: sorted(behind(module)) for module in sorted(modules) if behind(module)}
+
+
+def _hosted_skip_listing():
+    """Return the validated VERITILE_HOSTED_SKIP path when set, or None when unset."""
+    listing = os.environ.get('VERITILE_HOSTED_SKIP')
+    if not listing:
+        return None
+    if os.environ.get('GITHUB_ACTIONS') != 'true':
+        raise ValueError('VERITILE_HOSTED_SKIP is for hosted runners only (GITHUB_ACTIONS=true); unset it')
+    if listing != HOSTED_SKIP:
+        raise ValueError(f'VERITILE_HOSTED_SKIP must be {HOSTED_SKIP}, the list check_frozen_base.py guards; '
+                         f'got {listing!r}')
+    return listing
+
+
+def _tree_reader(root, git_ref=None):
+    """Return `(exists, read_text)` for repo-relative paths on disk or in `git_ref`."""
+    if git_ref is None:
+        return (lambda rel: (root / rel).is_file()), (lambda rel: (root / rel).read_text())
+    ls = subprocess.run(['git', 'ls-tree', '-r', '--name-only', git_ref], cwd=root, capture_output=True, text=True)
+    if ls.returncode != 0:
+        detail = (ls.stdout + ls.stderr).strip()
+        raise ValueError(f'git ls-tree at {git_ref!r} failed: {detail}')
+    files = {line.strip() for line in ls.stdout.splitlines() if line.strip()}
+    cache = {}
+
+    def read_text(rel):
+        if rel not in cache:
+            show = subprocess.run(['git', 'show', f'{git_ref}:{rel}'], cwd=root, capture_output=True, text=True)
+            if show.returncode != 0:
+                detail = (show.stdout + show.stderr).strip()
+                raise ValueError(f'git show {git_ref}:{rel} failed: {detail}')
+            cache[rel] = show.stdout
+        return cache[rel]
+
+    return (lambda rel: rel in files), read_text
+
+
+def _hosted_skip_with_reader(modules, listed, exists, read_text):
+    """Like `hosted_skip`, using `(exists, read_text)` so either HEAD or a git tree can be walked."""
+    if not listed:
+        return {}
+    memo = {}
+
+    def behind(module):
+        if module in memo:
+            return memo[module]
+        memo[module] = set()
+        found = {module} if module in listed else set()
+        rel = module.replace('.', '/') + '.lean'
+        if exists(rel):
+            for imported in header_imports(read_text(rel)):
+                if exists(imported.replace('.', '/') + '.lean'):
+                    found |= behind(imported)
+        memo[module] = found
+        return found
+
+    return {module: sorted(found) for module in sorted(modules) if (found := behind(module))}
+
+
+def hosted_skip_closure(modules, listing, root=ROOT, git_ref=None):
+    """Map every repo-relative Lean file in the hosted skip closure to its reasons.
+
+    Includes:
+    - every module listed in `listing`,
+    - every signed module skipped because it is or imports a listed module, and
+    - every project Lean module (existing `.lean` file under `root` or `git_ref`) transitively
+      imported by any of the above.
+    """
+    exists, read_text = _tree_reader(root, git_ref)
+    if git_ref is None:
+        listed, skipped = hosted_skip(modules, listing, root)
+        listing_name = listing.name
+    else:
+        rel_listing = str(listing.relative_to(root)).replace('\\', '/') if listing.is_absolute() else str(listing)
+        if not exists(rel_listing):
+            return {}
+        listed = set()
+        for lineno, raw in enumerate(read_text(rel_listing).splitlines(), 1):
+            line = raw.strip()
+            if not line or line.startswith('#'):
+                continue
+            parts = line.split(None, 1)
+            if len(parts) < 2 or not parts[1].strip():
+                raise ValueError(f'{rel_listing}:{lineno}: expected `<module> <reason>`')
+            if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.]*', parts[0]):
+                raise ValueError(f'{rel_listing}:{lineno}: not a module name: {parts[0]}')
+            listed.add(parts[0])
+        skipped = _hosted_skip_with_reader(modules, listed, exists, read_text)
+        listing_name = Path(rel_listing).name
+    if not listed:
+        return {}
+    reasons = {}
+    queue = []
+
+    def add(module, reason):
+        bucket = reasons.setdefault(module, set())
+        if not bucket:
+            queue.append(module)
+        bucket.add(reason)
+
+    for module in sorted(listed):
+        add(module, f'listed in {listing_name}')
+    for module, behind in sorted(skipped.items()):
+        detail = '' if behind == [module] else f' (imports {", ".join(behind)})'
+        add(module, f'skipped signed module{detail}')
+
+    while queue:
+        current = queue.pop(0)
+        rel = current.replace('.', '/') + '.lean'
+        if not exists(rel):
+            continue
+        for imported in header_imports(read_text(rel)):
+            if exists(imported.replace('.', '/') + '.lean'):
+                add(imported, f'imported by {current} (in the closure)')
+
+    return {module.replace('.', '/') + '.lean': sorted(why) for module, why in sorted(reasons.items())}
+
+
+def _compare_ref(base_ref, root=ROOT):
+    merge_base = subprocess.run(['git', 'merge-base', base_ref, 'HEAD'], cwd=root, capture_output=True, text=True)
+    return merge_base.stdout.strip() if merge_base.returncode == 0 and merge_base.stdout.strip() else base_ref
+
+
+def check_hosted_skip_diff(modules, listing, changed_paths, root=ROOT, base_ref=None):
+    """Fail when any changed path lies in the hosted skip closure (at HEAD or `base_ref`)."""
+    closure = hosted_skip_closure(modules, listing, root)
+    if base_ref is not None:
+        base_closure = hosted_skip_closure(modules, listing, root, git_ref=_compare_ref(base_ref, root))
+        for path, why in base_closure.items():
+            merged = sorted(set(closure.get(path, [])) | set(why))
+            closure[path] = merged
+    if not closure:
+        return {}
+    normalized = sorted({str(p).strip().replace('\\', '/') for p in changed_paths if str(p).strip()})
+    hits = {path: closure[path] for path in normalized if path in closure}
+    if hits:
+        details = '\n'.join(f'  {path}: {"; ".join(why)}' for path, why in hits.items())
+        raise ValueError(
+            'PR diff touches module(s) in the hosted skip closure: hosted runners do not build or fingerprint the skipped modules that are or depend on them:\n'
+            f'{details}\n'
+            'This PR requires the local gate (local-gate) before merge.'
+        )
+    return closure
+
+
+def changed_files_since(base_ref, root=ROOT):
+    """Return repo-relative files changed between `base_ref` and HEAD."""
+    compare = _compare_ref(base_ref, root)
+    diff = subprocess.run(['git', 'diff', '--no-renames', '--name-only', compare, 'HEAD'], cwd=root, capture_output=True, text=True)
+    if diff.returncode != 0:
+        detail = (diff.stdout + diff.stderr).strip()
+        raise ValueError(f'git diff against {base_ref!r} failed: {detail}')
+    return [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+
+def skipped_on_hosted(modules):
+    """The signed modules this run leaves out under VERITILE_HOSTED_SKIP, printed; none without it."""
+    listing = _hosted_skip_listing()
+    if not listing:
+        return {}
+    listed, skipped = hosted_skip(modules, ROOT / listing, ROOT)
+    # flushed at once: a step killed by its memory cap must still show the list
+    print(f'[skip] hosted skip list {listing}: not built or checked here, checked locally each night', flush=True)
+    for module, reason in listed.items():
+        print(f'[skip]   listed {module}: {reason}', flush=True)
+    for module, behind in skipped.items():
+        print(f'[skip]   signed module {module}' + ('' if behind == [module] else f' (imports {", ".join(behind)})'),
+              flush=True)
+    return skipped
+
+
 def content_fingerprints(statements, definitions, users, metadata, owners=None, private_aux=None):
     """Fold auxiliary constants into the exact name references emitted by one Lean program.
 
@@ -447,12 +692,28 @@ def main():
     parser.add_argument('--fill', action='store_true', help="record what is marked '-' or not recorded yet")
     parser.add_argument('--accept-definitions', action='store_true',
                         help='rewrite the definitions table to the current state')
+    parser.add_argument('--check-pr-diff', metavar='BASE_REF',
+                        help='fail if git diff against BASE_REF touches any file in the hosted skip closure')
     # Beyond about 32 the longest statement bounds the wall time; more jobs only cost memory (#969).
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, 32),
                         help='Lean processes to run at once (default: one per CPU, at most 32); '
                         '1 runs the single serial program')
     args = parser.parse_args()
     lines, rows = read(args.tsv, STATEMENT_HEADER)
+    if args.check_pr_diff:
+        if args.fill or args.accept_definitions:
+            raise ValueError('--check-pr-diff cannot be combined with --fill or --accept-definitions')
+        listing = _hosted_skip_listing()
+        if not listing:
+            print('[ok] VERITILE_HOSTED_SKIP is unset; hosted skip PR diff check skipped')
+            return
+        changed = changed_files_since(args.check_pr_diff, ROOT)
+        closure = check_hosted_skip_diff({row[1] for row in rows.values()}, ROOT / listing, changed, ROOT, base_ref=args.check_pr_diff)
+        if not closure:
+            print(f'[ok] hosted skip list {listing} is empty; PR diff touches no skipped module')
+        else:
+            print(f'[ok] PR diff ({len(changed)} file(s)) touches none of {len(closure)} module(s) in the hosted skip closure')
+        return
     definition_lines, definition_rows = read(args.definitions, DEFINITION_HEADER)
     recorded = {name: digest for name, digest in definition_rows.values()}
     if not rows:
@@ -462,8 +723,17 @@ def main():
         return
     if args.jobs < 1:
         raise ValueError('--jobs must be at least 1')
+    skipped = skipped_on_hosted({row[1] for row in rows.values()})
+    if skipped and (args.fill or args.accept_definitions):
+        raise ValueError('--fill and --accept-definitions need every signed module; unset VERITILE_HOSTED_SKIP')
+    held = [row for row in rows.values() if row[1] in skipped]
+    for name, module, _, _ in held:
+        print(f'[skip] {name} ({module}): skipped on hosted, checked locally', flush=True)
+    rows = {index: row for index, row in rows.items() if row[1] not in skipped}
+    if not rows:
+        raise ValueError('the hosted skip list leaves no signed statement to check')
     statements, definitions, users = elaborate(list(rows.values()), args.jobs)
-    errors = []
+    errors, unreached = [], []
     for index, (name, module, digest, signed) in rows.items():
         if name not in statements:
             errors.append(f'{name}: not declared in {module}')
@@ -483,7 +753,9 @@ def main():
         recorded.update({name: digest for name, digest in definitions.items() if name not in recorded})
     for name in sorted(set(recorded) | set(definitions)):
         affected = ', '.join(sorted(users.get(name, [])))
-        if name not in definitions:
+        if name not in definitions and skipped:
+            unreached.append(name)  # it may be under a skipped statement only
+        elif name not in definitions:
             errors.append(f'{name}: recorded, but no signed statement depends on it any more')
         elif name not in recorded:
             errors.append(f'{name}: not recorded, and now under {affected}')
@@ -501,6 +773,14 @@ def main():
         args.definitions.write_text('\n'.join(comments + table) + '\n')
     print(f'[ok] {len(rows)} frozen statement(s) and {len(definitions)} definition(s) under them '
           'match their recorded fingerprints')
+    if skipped:
+        for name in unreached:
+            print(f'[skip] definition {name}: no checked statement reaches it; checked locally')
+        message = (f'{len(held)} frozen statement(s) in {len(skipped)} module(s) and {len(unreached)} recorded '
+                   'definition(s) that no checked statement reaches: skipped on hosted, checked locally, not passed')
+        print(f'[skip] {message}')
+        if os.environ.get('GITHUB_ACTIONS') == 'true':
+            print(f'::warning title=Skipped on the hosted runner::{message}')
 
 
 if __name__ == '__main__':

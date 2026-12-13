@@ -19,6 +19,7 @@ mode independently re-exports a normalized fixture or reads a raw TVM artifact.
 """
 import argparse
 import difflib
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -33,6 +34,8 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = "tests.lean.TileLangPinnedRoots"
 FIXTURE = Path(__file__).with_name("fixtures") / "sequential_gemm.json"
+# Signed with the #91 statement (owner 2026-12-10, item 9.16): the gate fails if the fixture changes.
+FIXTURE_SHA256 = "d1865cb254a8d119ffdf650e7728dd6eed1781c1beb25f415afc1be6b4ffd431"
 PROGRAM = "VeriTile.TileLang.PinnedRoots.programs"
 MODEL = ["GEMM scalar slots: transpose flags, policy, clear_accum, mbar and C_row/C_col "
          "are comparer defaults; M/N/K are read from the operand buffer shapes",
@@ -296,6 +299,10 @@ def main():
     parser.add_argument("--index", type=int, help="list index (default 7 for the default program)")
     args = parser.parse_args()
     index = 7 if args.index is None and args.lean_program == PROGRAM else args.index
+    if args.artifact.resolve() == FIXTURE.resolve():
+        digest = hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
+        if digest != FIXTURE_SHA256:
+            parser.exit(1, f"committed fixture sha256 {digest} differs from the signed {FIXTURE_SHA256}\n")
     try:
         report = compare(json.loads(args.artifact.read_text()), args.checkout,
                          module=args.lean_module, program=args.lean_program, index=index)

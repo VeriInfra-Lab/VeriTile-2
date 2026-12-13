@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "FusedSiLUGate",
-    "lean": "VeriTile.Bench.Examples.FusedSiLU.Kernels.siluStepGateKernel",
+    "lean": "VeriTile.Bench.Examples.FusedSiLU.Kernels.silu_gateKernel",
     "source": "bench/examples/FusedSiLU/FusedSiLU.py::silu_gate"
   },
   "grid": [

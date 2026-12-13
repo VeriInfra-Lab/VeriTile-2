@@ -79,8 +79,8 @@ def build_rows():
     rows = [[-6., -4., -7., -2.], [1., 4., -3., 2.]]
     flat = [x for row in rows for x in row]
     x = data("row-matrix", "fp32", [2, 4], flat)
-    for name, op, source, lean in [("RowWiseMax", max, "row_wise_max", "rowWiseMaxKernel"),
-                                    ("RowWiseSum", sum, "row_wise_sum", "rowWiseSumKernel")]:
+    for name, op, source, lean in [("RowWiseMax", max, "row_wise_max", "row_wise_maxKernel"),
+                                    ("RowWiseSum", sum, "row_wise_sum", "row_wise_sumKernel")]:
         example(name, name, lean,
                 source, 2, {"nCol": 4, "blockSize": 4}, ["xReg", "yReg"], {"xReg": x},
                 {"yReg": data(name, "fp32", [2], list(map(op, rows)))})
@@ -113,10 +113,10 @@ def build_silu():
                for p, vals in zip(("xReg","gateReg","residualReg","zReg","siluReg","outReg"),
                                   (x, gate, residual, product, activation, result))}
     for name, lean, source, ins, out in [
-        ("FusedSiLU", "fusedSiLUKernel", "fused_silu", ["xReg","gateReg","residualReg"], "outReg"),
-        ("FusedSiLUGate", "siluStepGateKernel", "silu_gate", ["xReg","gateReg"], "zReg"),
-        ("FusedSiLUActivation", "siluStepSiluKernel", "silu_activation", ["zReg"], "siluReg"),
-        ("FusedSiLUResidual", "siluStepResidualKernel", "silu_residual", ["siluReg","residualReg"], "outReg"),
+        ("FusedSiLU", "fused_siluKernel", "fused_silu", ["xReg","gateReg","residualReg"], "outReg"),
+        ("FusedSiLUGate", "silu_gateKernel", "silu_gate", ["xReg","gateReg"], "zReg"),
+        ("FusedSiLUActivation", "silu_activationKernel", "silu_activation", ["zReg"], "siluReg"),
+        ("FusedSiLUResidual", "silu_residualKernel", "silu_residual", ["siluReg","residualReg"], "outReg"),
     ]:
         example(name, "FusedSiLU", lean, source, 2, {"blockSize": 2}, [*ins,out],
                 {key: tensors[key] for key in ins}, {out: tensors[out]})
@@ -233,7 +233,7 @@ def build_softmaxes():
     result64 = [fp32(x) for row in rows for x in softmax(row, float)]
     if result64 == [x for row in rows for x in softmax(row, fp32)]:
         raise ValueError("FP64 softmax fixture must distinguish the internal precision")
-    rounded_row_example("FloatDTypeSoftmax", "floatStableSoftmaxKernel", "stable_softmax_fp64",
+    rounded_row_example("FloatDTypeSoftmax", "stable_softmax_fp64Kernel", "stable_softmax_fp64",
                         rows, result64, "fp32")
 
     # The first row straddles a BF16 rounding boundary for reciprocal versus division.
@@ -241,10 +241,10 @@ def build_softmaxes():
     result = [x for row in rows for x in softmax(row, fp32, reciprocal=True)]
     if list(map(bf16, result)) == [bf16(x) for row in rows for x in softmax(row, fp32)]:
         raise ValueError("reciprocal fixture must distinguish encoded reciprocal and division")
-    rounded_row_example("SoftmaxReciprocal", "softmaxRecipKernel", "reciprocal_softmax",
+    rounded_row_example("SoftmaxReciprocal", "reciprocal_softmaxKernel", "reciprocal_softmax",
                         rows, result, "bf16")
 
-    example("SoftmaxReciprocalOriginal", "SoftmaxReciprocal", "stableSoftmaxKernel", "stable_softmax",
+    example("SoftmaxReciprocalOriginal", "SoftmaxReciprocal", "stable_softmaxKernel", "stable_softmax",
             2, {"blockSize": 4}, ["xReg", "yReg"],
             {"xReg": data("SoftmaxReciprocal-input", "fp32", [2,4], [x for row in rows for x in row])},
             {"yReg": data("SoftmaxReciprocal-original", "bf16", [2,4], [x for row in rows for x in softmax(row, fp32)])},
@@ -261,7 +261,7 @@ def build_softmaxes():
         wrong = list(map(bf16, softmax(rows[-1], fp32, **alternative)))
         if correct == wrong:
             raise ValueError(f"stable-softmax row does not distinguish {alternative}")
-    rounded_row_example("SoftmaxStable", "stableSoftmaxKernel", "stable_softmax",
+    rounded_row_example("SoftmaxStable", "stable_softmaxKernel", "stable_softmax",
                         rows, result, "bf16", width_key="B")
 
 
@@ -272,7 +272,7 @@ def build_swiglu():
     result = [fp32(bf16_value(v) * w) for v, w in zip(silu, y)]
     if list(map(bf16, result)) == [bf16(fp32(v * w)) for v, w in zip(silu, y)]:
         raise ValueError("SwiGLU fixture must distinguish intermediate BF16 rounding")
-    example("FusedSwiglu", "FusedSwiglu", "swiglu_fused_kernel", "swiglu_fused", 2,
+    example("FusedSwiglu", "FusedSwiglu", "swiglu_fusedKernel", "swiglu_fused", 2,
             {"ncols": 5, "BLOCK_N": 4}, ["X", "Y", "OUT"],
             {"X": data("swiglu-x", "fp32", [5], x), "Y": data("swiglu-y", "fp32", [5], y)},
             {"OUT": data("swiglu-out", "bf16", [5], result)}, carrier="source-rounded", case_class="boundary")
@@ -299,8 +299,8 @@ def build_log_exp():
             and any(not simplify_log_exp(v) and r != v for v, r in zip(values, original))):
         raise ValueError("LogExp fixture must distinguish both guard paths from unconditional rewrites")
     x = data("log-exp-input", "fp32", [8], values)
-    for name, lean, source, result in [("LogExp", "originalKernel", "log_exp", original),
-                                        ("LogExpOptimized", "optimizedKernel", "log_exp_guarded", guarded)]:
+    for name, lean, source, result in [("LogExp", "log_expKernel", "log_exp", original),
+                                        ("LogExpOptimized", "log_exp_guardedKernel", "log_exp_guarded", guarded)]:
         example(name, "LogExp", lean, source, 2, {"blockSize": 4}, ["xReg", "yReg"], {"xReg": x},
                 {"yReg": data(name + "-output", "fp32", [8], result)},
                 carrier="source-rounded", namespace="LogExp", case_class="boundary")
@@ -330,7 +330,7 @@ def build_log_sum_exp():
             raise ValueError(f"LSE row does not distinguish {alternative}")
     if paths != {"direct", "split-rewrite", "split-fallback"}:
         raise ValueError("LSE fixture must cover all three calculation paths")
-    rounded_row_example("StableLogSumExp", "optimizedLSEKernel", "guarded_log_sum_exp",
+    rounded_row_example("StableLogSumExp", "guarded_log_sum_expKernel", "guarded_log_sum_exp",
                         rows, result, "bf16", scalar=True)
 
 

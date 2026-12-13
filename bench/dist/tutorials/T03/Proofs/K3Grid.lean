@@ -2688,9 +2688,9 @@ theorem k3_all_completed (numThreads : Nat) (hT : 4 ≤ numThreads)
         (by simp [Event.releaseOf?, threadExit]) hRF2
     exact ⟨hbDP, hbDP.trans (hbPL.trans hbLC)⟩
 
-/-- Main K3 `ImplementsAll` judgment: `Safe` (`SoundLaunch`, `DRF`, `NoFault`) plus
-global S7 `Result x f.mem`, flags, waiting CTA completion, global frame, and global HB
-on EVERY completed schedule. -/
+/-- Signed (K-T03.2, #154). Main K3 `ImplementsAll` judgment: `Safe` (`SoundLaunch`, `DRF`,
+`NoFault`) plus global S7 `Result x f.mem`, flags, waiting CTA completion, global frame, and
+global HB on EVERY completed schedule. -/
 theorem k3_implementsAll (numThreads : Nat) (hT : 4 ≤ numThreads)
     (reach : ShmemReach) (w : CellWrites)
     (init : DistState) (hinit : InitK3 init)
@@ -3134,8 +3134,8 @@ private theorem k3_retire_parent {numThreads : Nat}
       exact ⟨cs1 ++ cs2, u2, run_append r1 r2, inv2, hpc2,
         fun b hne => (hoth2 b hne).trans (hoth1 b hne)⟩
 
-/-- Every reachable finite prefix of `k3Launch` can be extended to a completed configuration
-(`CanCompleteFromEveryPrefix`): no reachable prefix can deadlock. -/
+/-- Signed (K-T03.2, #154). Every reachable finite prefix of `k3Launch` can be extended to a
+completed configuration (`CanCompleteFromEveryPrefix`): no reachable prefix can deadlock. -/
 theorem k3_canCompleteFromEveryPrefix (numThreads : Nat) (hT : 4 ≤ numThreads)
     (reach : ShmemReach) (w : CellWrites) (init : DistState) (hinit : InitK3 init) :
     CanCompleteFromEveryPrefix (k3Launch numThreads reach w) init := by
@@ -3293,7 +3293,8 @@ theorem k3_canCompleteFromEveryPrefix (numThreads : Nat) (hT : 4 ≤ numThreads)
       · exact (o3 _ (waitCta_ne_waitLane 3 2 t).symm (fun t' _ e => by cases (waitLane_inj e).1)).trans (wl2 t ht)
       · exact wl3 t ht
 
-/-- Existence of a completed, race-free execution from any valid initial state (`Completes`). -/
+/-- Signed (K-T03.2, #154). Existence of a completed, race-free execution from any valid
+initial state (`Completes`). -/
 theorem k3_completes (numThreads : Nat) (hT : 4 ≤ numThreads)
     (reach : ShmemReach) (w : CellWrites) (init : DistState) (hinit : InitK3 init) :
     Completes (k3Launch numThreads reach w) init := by

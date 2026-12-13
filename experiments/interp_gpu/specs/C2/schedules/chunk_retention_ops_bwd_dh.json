@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_retention_ops_bwd_dh",
+    "lean": "VeriTile.Bench.Repairs.ChunkRetentionOps.Whole001.Source.backwardHKernel",
+    "source": "bench/tritonbench_g/chunk_retention_ops/chunk_retention_ops.py::chunk_retention_bwd_kernel_dh"
+  },
+  "grid": [
+    1,
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "H": 2,
+    "T": 3,
+    "K": 2,
+    "V": 2,
+    "BT": 2,
+    "BK": 2,
+    "BV": 2,
+    "NT": 2,
+    "USE_FINAL_GRAD": 1,
+    "STORE_INITIAL_GRAD": 1
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "do",
+      "buffer": "do"
+    },
+    {
+      "parameter": "dh",
+      "buffer": "dh"
+    },
+    {
+      "parameter": "d_ht",
+      "buffer": "d_ht"
+    },
+    {
+      "parameter": "d_h0",
+      "buffer": "d_h0"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 6
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 6
+    },
+    {
+      "parameter": "s_vo_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_vo_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_h_h",
+      "value": 8
+    },
+    {
+      "parameter": "s_h_t",
+      "value": 2
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_retention_ops_bwd_dh-in-q.tensor"
+        },
+        "do": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_retention_ops_bwd_dh-in-do.tensor"
+        },
+        "d_ht": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_retention_ops_bwd_dh-in-d_ht.tensor"
+        }
+      },
+      "expected": {
+        "dh": "tests/interp/fixtures/family_c2/chunk_retention_ops_bwd_dh-out-dh.tensor",
+        "d_h0": "tests/interp/fixtures/family_c2/chunk_retention_ops_bwd_dh-out-d_h0.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "dh",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "d_h0",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        2,
+        2
+      ]
+    }
+  ]
+}

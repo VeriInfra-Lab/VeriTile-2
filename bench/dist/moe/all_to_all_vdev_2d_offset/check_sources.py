@@ -399,7 +399,10 @@ def verify_elaboration(module, fixture):
                                   '  with_lane_source in\n  with_triton_signature', 1)
     replay(PREFIX, root)
     exchange_root = invoke(clients[EXCHANGE], 'exchangeSignature', [(PREFIX, 'prefixBinding')])
-    diagnostic = 'TritonDist: checked region requires a supported launch-determined source path'
+    # The bm repair's pinned refusal (used below). Since #1476 Q2 (i) the checked
+    # adapter path-checks the launch-determined loop, so the first refusal is A13 at
+    # the added D2:291 CTA barrier, no longer the earlier loop refusal.
+    diagnostic = 'TritonDist: CTA-level __syncthreads requires a whole-CTA agent'
     for has_input_off in (True, False):
         for rank_in_row in (True, False):
             for extra_barrier in (True, False):
@@ -410,7 +413,8 @@ def verify_elaboration(module, fixture):
 
     # The checked adapter admits both actual V1 routes (P1, and P2 on the
     # computed-offset route) and their other Boolean combinations. The bm
-    # repair is still refused: its added D2:291 CTA barrier is outside ck(b).
+    # repair is still refused on all four routes: its added D2:291 CTA barrier
+    # is outside ck(b) and is an ordinary barrier on a lane-region path (A13).
     for name in (V1, BM, CW):
         root = clients[name]
         if name == BM:
@@ -638,6 +642,249 @@ def v2_while_rejection_controls(source, adapter):
         raise AssertionError('V2 while Lean adapter mutation unexpectedly accepted')
 
 
+# #184 part 1: pinned lines quoted verbatim in Proofs/OffsetLayout.lean, and the Lean
+# definitions that transcribe their index arithmetic.
+OFFSET_QUOTES = [('pinned', 125, 133), ('pinned', 180, 197), ('pinned', 230, 234),
+                 ('pinned', 260, 268), ('pinned', 283, 291), ('fixed', 292, 295)]
+OFFSET_TIES = [  # whole definitions: head line at column 0 plus body
+    'def nsplits : Nat := p.W * p.E',
+    'def exPeer (rank idx : Nat) : Nat :=\n  if p.rankInRow then (rank + idx / p.E) % p.W else idx % p.W',
+    'def exExpert (idx : Nat) : Nat :=\n  if p.rankInRow then idx % p.E else idx / p.W',
+    'def exDst (rank idx : Nat) : Nat :=\n  if p.rankInRow then p.exExpert idx * p.W + rank else rank * p.E + p.exExpert idx',
+    'def exLd (rank idx : Nat) : Nat :=\n  if p.rankInRow then p.exPeer rank idx * p.E + p.exExpert idx else idx',
+    'def M : Nat := if p.rankInRow then p.W else p.E',
+    'def taskPeer (k : Nat) : Nat := if p.rankInRow then k % p.M else k / p.M',
+    'def rrShift (rank : Nat) : Nat := if p.rankInRow then rank else rank * p.E',
+    'def v1Order (rank numPid : Nat) : List Nat :=\n  (List.range numPid).flatMap fun pid =>\n'
+    '    (pyRange pid p.nsplits numPid).map fun idx => (idx + p.rrShift rank) % p.nsplits',
+    'def pyRange (start stop step : Nat) : List Nat :=\n  List.range\' start ((stop - start + step - 1) / step) step',
+    'def alignUp (A v : Nat) : Nat := max ((v + A - 1) / A * A) A',
+    'def localOffSpec (A : Nat) (inSplits : Nat → Nat → Nat) (d : Nat) : Nat → Nat :=\n'
+    '  if A ≤ 1 then exclScan (p.outSplits inSplits d) else alignedScan A p.M (p.outSplits inSplits d)',
+]
+
+
+def verify_offset_layout(source, repaired, layout):
+    """Byte-check the quoted pinned/cw lines in Proofs/OffsetLayout.lean and its transcribed definitions."""
+    for kind, first, last in OFFSET_QUOTES:
+        text = repaired if kind == 'fixed' else source
+        block = '\n'.join(text.split('\n')[first - 1:last])
+        require(f'{kind} D2:{first}-{last}\n```python\n{block}\n```' in layout,
+                f'OffsetLayout.lean: quotation {kind} D2:{first}-{last} differs from the source bytes')
+    lines = layout.split('\n')
+    for snippet in OFFSET_TIES:
+        head = snippet.split('\n')[0]
+        name = head.split(' ')[1]
+        heads = [line for line in lines if line.startswith(f'def {name} ')]
+        require(len(heads) == 1, f'OffsetLayout.lean: definition {name} must start exactly one line')
+        block = snippet + '\n'
+        require(('\n' + block) in layout,
+                f'OffsetLayout.lean: definition {name} differs from its transcription {snippet!r}')
+
+
+def offset_layout_rejection_controls(source, repaired, layout):
+    """Each single-edit mutation of a quoted source line or a transcribed definition is rejected."""
+    cases = [
+        (source.replace('peer = (rank + peer_off) % world_size', 'peer = (rank - peer_off) % world_size', 1), repaired, layout),
+        (source.replace('dst_offset = e * world_size + rank', 'dst_offset = e * world_size + peer', 1), repaired, layout),
+        (source.replace('peer = task_id % M if rank_in_row else task_id // M', 'peer = task_id % N if rank_in_row else task_id // N', 1), repaired, layout),
+        (source.replace('aligned_val = tl.maximum(aligned_val, MAJOR_ALIGN)', 'aligned_val = tl.maximum(aligned_val, 1)', 1), repaired, layout),
+        (source, repaired.replace('tl.store(source_offset + task_id, tl.load(local_split_offset + task_id))',
+                                  'tl.store(source_offset + task_id, tl.load(out_splits + task_id))', 1), layout),
+        (source, repaired, layout.replace('if p.rankInRow then (rank + idx / p.E) % p.W else idx % p.W',
+                                          'if p.rankInRow then (rank + idx % p.E) % p.W else idx % p.W', 1)),
+        (source, repaired, layout.replace('def taskPeer (k : Nat) : Nat := if p.rankInRow then k % p.M else k / p.M',
+                                          'def taskPeer (k : Nat) : Nat := if p.rankInRow then k / p.M else k % p.M', 1)),
+        (source, repaired, layout.replace('else alignedScan A p.M (p.outSplits', 'else alignedScan A p.W (p.outSplits', 1)),
+        # the real body changes while the checked text is kept in a comment
+        (source, repaired, layout.replace('def exExpert (idx : Nat) : Nat :=\n  if p.rankInRow then idx % p.E else idx / p.W\n',
+                                          '-- def exExpert (idx : Nat) : Nat :=\n--   if p.rankInRow then idx % p.E else idx / p.W\n'
+                                          'def exExpert (idx : Nat) : Nat :=\n  if p.rankInRow then idx / p.E else idx / p.W\n', 1)),
+        (source, repaired, layout.replace('def exExpert (idx : Nat) : Nat :=\n  if p.rankInRow then idx % p.E else idx / p.W\n',
+                                          'def exExpert (idx : Nat) : Nat :=\n  if p.rankInRow then idx % p.E else idx / p.W\n'
+                                          '/-\ndef exExpert (idx : Nat) : Nat :=\n  0\n-/\n', 1)),
+    ]
+    for src, rep, lay in cases:
+        require((src, rep, lay) != (source, repaired, layout), 'OffsetLayout control no longer applies')
+        try:
+            verify_offset_layout(src, rep, lay)
+        except ValueError:
+            continue
+        raise AssertionError('OffsetLayout control unexpectedly accepted')
+    return len(cases)
+
+
+# #184 step 2b (owner 2026-12-11, (a') threads collapsed): Proofs/Collapsed.lean quotes the
+# pinned lines and K11 it transcribes; its component definitions are tied as whole definitions.
+K11_HELPER = HERE.parents[1] / 'tutorials' / 'T05' / 'common_ops_k11.py'
+K11_HELPER_SHA = 'b37363354a3774a7e014ad5cc5d8377ec416e98be8faa1bf752fb5b34b0cdea3'  # common_ops.py:145-168
+K11_FIRST = 145  # pinned line of the helper copy's first line
+COLLAPSED_QUOTES = [('k11', 158, 168), ('pinned', 179, 199), ('pinned', 237, 237),
+                    ('pinned', 242, 256), ('pinned', 260, 268)]
+COLLAPSED_TIES = [  # whole definitions of section 2, head line at column 0 plus body
+    'def flag (d s : Fin 2) : Addr := ⟨.global d.val, "signal_pad", s.val⟩',
+    'def pubE (r t : Fin 2) : Emission := emitE (cta r 0) (.wait (.word (flag t r)) .eq 0 (.atomic .sys .relaxed))',
+    'def pubS (r t : Fin 2) : Emission := emitE (cta r 0) (.bump ⟨.word (flag t r), .set, 1, .atomic .sys .release⟩)',
+    'def conE (r t : Fin 2) : Emission := emitE (cta r 0) (.wait (.word (flag r t)) .eq 1 (.atomic .sys .acquire))',
+    'def conS (r t : Fin 2) : Emission := emitE (cta r 0) (.bump ⟨.word (flag r t), .set, 0, .atomic .sys .relaxed⟩)',
+    'def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 0',
+    'def barEvs (r : Fin 2) (n : Nat) : List Event :=\n  VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events ⟨⟨r.val, [0]⟩, ⟨n, 1⟩⟩',
+    'def k11 (r : Fin 2) (seg : Segment) (n : Nat) : List Step :=\n  [⟨seg, pubE r 0, [pubS r 0]⟩, ⟨idleSeg (cta r 0), pubE r 1, [pubS r 1]⟩,\n   ⟨idleSeg (cta r 0), conE r 0, [conS r 0]⟩, ⟨idleSeg (cta r 0), conE r 1, [conS r 1]⟩] ++\n  (barEvs r n).map (ev (cta r 0))',
+    'def exW (P : Params) (r : Fin 2) : Set Addr :=\n  {q | ∃ idx < P.nsplits, q = outSplitsCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx) ∨\n    q = srcOffCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx)}',
+    'def exSrc (P : Params) (r : Fin 2) (q : Addr) : Addr :=\n  ⟨.global r.val, if q.region = "out_splits" then "in_splits" else "in_offset",\n   P.route.sendIdx (spaceRank q.space) (P.route.taskExpert q.offset)⟩',
+    'noncomputable def exchSeg (P : Params) (r : Fin 2) : Segment :=\n  copySeg ⟨r.val, [0]⟩ (exW P r) (exSrc P r)',
+    'def scanR (P : Params) (r : Fin 2) : Set Addr := {q | ∃ k < P.nsplits, q = outSplitsCell r.val k}',
+    'def scanW (P : Params) (r : Fin 2) : Set Addr := {q | ∃ k < P.nsplits, q = localOffCell r.val k}',
+    'noncomputable def scanVal (r : Fin 2) (f : Addr → MemCell) (q : Addr) : MemCell :=\n  .of .nat (Route.exclScan (fun j => ((f (outSplitsCell r.val j)).readAs .nat).getD 0) q.offset)',
+    'noncomputable def scanSeg (P : Params) (r : Fin 2) : Segment :=\n  calcSeg ⟨r.val, [0]⟩ (scanR P r) (scanW P r) (scanVal r)',
+    'noncomputable def comp (P : Params) : Meta where\n  cta0 r := k11 r (idleSeg (cta r 0)) 1 ++ k11 r (exchSeg P r) 2\n  cta0Last r := scanSeg P r\n  lanes _ := none\n  roster c := if c = ctaBar 0 then some [cta 0 0] else if c = ctaBar 1 then some [cta 1 0] else none',
+]
+
+
+def verify_collapsed(source, helper, collapsed):
+    """Byte-check the quotations in Proofs/Collapsed.lean and its transcribed component definitions."""
+    require(sha256(helper.encode()).hexdigest() == K11_HELPER_SHA, 'K11 helper no longer matches pinned common_ops.py:145-168')
+    for kind, first, last in COLLAPSED_QUOTES:
+        if kind == 'k11':
+            lines, offset, label = helper.split('\n'), K11_FIRST - 1, 'common_ops.py'
+        else:
+            lines, offset, label = source.split('\n'), 0, 'D2'
+        block = '\n'.join(lines[first - offset - 1:last - offset])
+        require(f'{kind} {label}:{first}-{last}\n```python\n{block}\n```' in collapsed,
+                f'Collapsed.lean: quotation {kind} {label}:{first}-{last} differs from the source bytes')
+    lines = collapsed.split('\n')
+    for snippet in COLLAPSED_TIES:
+        head = snippet.split('\n')[0]
+        name = head.split(' def ', 1)[-1].split(' ')[0] if head.startswith('noncomputable ') else head.split(' ')[1]
+        heads = [line for line in lines if re.match(rf'^(noncomputable )?def {name} ', line)]
+        require(len(heads) == 1, f'Collapsed.lean: definition {name} must start exactly one line')
+        require(('\n' + snippet + '\n') in collapsed,
+                f'Collapsed.lean: definition {name} differs from its transcription')
+
+
+def collapsed_rejection_controls(source, helper, collapsed):
+    """Each single-edit mutation of a quoted line, of K11, or of a tied definition is rejected."""
+    cases = [
+        # K11's second call deleted (D2:199)
+        (source.replace('\n    barrier_all_intra_node_atomic_cas_block(rank, rank, world_size, symm_signal_ptr)\n',
+                        '\n\n', 1), helper, collapsed),
+        (source.replace('st(remote_out_splits + dst_offset, split_val)', 'st(remote_out_splits + ld_idx, split_val)', 1),
+         helper, collapsed),
+        (source.replace('    barrier_ptr = signal_pad_ptr\n', '    barrier_ptr = signal_pad_ptr + 1\n', 1), helper, collapsed),
+        (source, helper.replace('1, 0, "sys", "acquire"', '1, 1, "sys", "acquire"', 1), collapsed),
+        (source, helper.replace('0, 1, "sys", "release"', '0, 1, "sys", "relaxed"', 1), collapsed),
+        (source, helper, collapsed.replace('.set, 1, .atomic .sys .release', '.set, 1, .atomic .sys .relaxed', 1)),
+        (source, helper, collapsed.replace('(flag r t)) .eq 1 (.atomic .sys .acquire)', '(flag r t)) .eq 0 (.atomic .sys .acquire)', 1)),
+        # K11's consumptions before its publications
+        (source, helper, collapsed.replace(
+            '  [⟨seg, pubE r 0, [pubS r 0]⟩, ⟨idleSeg (cta r 0), pubE r 1, [pubS r 1]⟩,\n'
+            '   ⟨idleSeg (cta r 0), conE r 0, [conS r 0]⟩, ⟨idleSeg (cta r 0), conE r 1, [conS r 1]⟩] ++',
+            '  [⟨seg, conE r 0, [conS r 0]⟩, ⟨idleSeg (cta r 0), conE r 1, [conS r 1]⟩,\n'
+            '   ⟨idleSeg (cta r 0), pubE r 0, [pubS r 0]⟩, ⟨idleSeg (cta r 0), pubE r 1, [pubS r 1]⟩] ++', 1)),
+        # the exchange before K11's first call
+        (source, helper, collapsed.replace('cta0 r := k11 r (idleSeg (cta r 0)) 1 ++ k11 r (exchSeg P r) 2',
+                                           'cta0 r := k11 r (exchSeg P r) 1 ++ k11 r (idleSeg (cta r 0)) 2', 1)),
+        # the real body changes while the checked text is kept in a comment
+        (source, helper, collapsed.replace('def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 0\n',
+                                           '-- def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 0\n'
+                                           'def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 1\n', 1)),
+        (source, helper, collapsed.replace('def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 0\n',
+                                           'def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 0\n'
+                                           '/-\ndef ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 1\n-/\n', 1)),
+    ]
+    for src, hlp, col in cases:
+        require((src, hlp, col) != (source, helper, collapsed), 'Collapsed control no longer applies')
+        try:
+            verify_collapsed(src, hlp, col)
+        except ValueError:
+            continue
+        raise AssertionError('Collapsed control unexpectedly accepted')
+    return len(cases)
+
+
+
+# #1507: Proofs/PerThreadModel.lean quotes K11 and D2:179-199; its 15 component definitions are
+# tied as whole definitions.
+PERTHREAD_QUOTES = [('k11', 158, 168), ('pinned', 179, 199)]
+PERTHREAD_TIES = [
+    'def pubE_thr (r t : Fin 2) : Emission :=\n  emitE (thr r t.val) (.wait (.word (flag t r)) .eq 0 (.atomic .sys .relaxed))',
+    'def pubS_thr (r t : Fin 2) : Emission :=\n  emitE (thr r t.val) (.bump ⟨.word (flag t r), .set, 1, .atomic .sys .release⟩)',
+    'def conE_thr (r t : Fin 2) : Emission :=\n  emitE (thr r t.val) (.wait (.word (flag r t)) .eq 1 (.atomic .sys .acquire))',
+    'def conS_thr (r t : Fin 2) : Emission :=\n  emitE (thr r t.val) (.bump ⟨.word (flag r t), .set, 0, .atomic .sys .relaxed⟩)',
+    'def ctaBarBump (r : Fin 2) (t : Nat) : Emission :=\n  emitE (thr r t) (.bump ⟨ctaBar r, .add, 1, .atomic .cta .release⟩)',
+    'def ctaBarWait (T : Nat) (r : Fin 2) (t : Nat) (n : Nat) : Emission :=\n  emitE (thr r t) (.wait (ctaBar r) .ge (n * T) (.atomic .cta .acquire))',
+    'def ctaRoster (T : Nat) (r : Fin 2) : List Agent :=\n  (List.finRange T).map (fun t => thr r t.val)',
+    'def exWThread (T : Nat) (P : Params) (r : Fin 2) (t : Nat) : Set Addr :=\n  {q | ∃ idx < P.nsplits, idx % T = t ∧\n    (q = outSplitsCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx) ∨\n     q = srcOffCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx))}',
+    'noncomputable def exchThreadSeg (T : Nat) (P : Params) (r : Fin 2) (t : Nat) : Segment :=\n  copySegThread (cta0Cta r) t (exWThread T P r t) (exSrc P r)',
+    'def perThreadCta0 (T : Nat) (r : Fin 2) : List Step :=\n  [ev (cta r 0) (ctaEntry perCta (cta0Cta r)),\n   ev (cta r 0) (ctaExit perCta (cta0Cta r) 1 T),\n   ev (cta r 0) (ctaEntry perCta (cta0Cta r)),\n   ev (cta r 0) (ctaExit perCta (cta0Cta r) 2 T),\n   ev (cta r 0) (ctaEntry perCta (cta0Cta r)),\n   ev (cta r 0) (ctaExit perCta (cta0Cta r) 3 T)]',
+    'def threadK11 (T : Nat) (r : Fin 2) (t : Nat) (entRound barRound : Nat) : List Step :=\n  [ev (thr r t) (threadEntry perCta (cta0Cta r) entRound)] ++\n  (if ht : t < 2 then\n    [⟨idleSeg (thr r t), pubE_thr r ⟨t, ht⟩, [pubS_thr r ⟨t, ht⟩]⟩,\n     ⟨idleSeg (thr r t), conE_thr r ⟨t, ht⟩, [conS_thr r ⟨t, ht⟩]⟩]\n   else []) ++\n  [ev (thr r t) (ctaBarBump r t).event,\n   ev (thr r t) (ctaBarWait T r t barRound).event,\n   ev (thr r t) (threadExit perCta (cta0Cta r))]',
+    'noncomputable def threadExch (T : Nat) (P : Params) (r : Fin 2) (t : Nat) : List Step :=\n  [ev (thr r t) (threadEntry perCta (cta0Cta r) 2),\n   ⟨exchThreadSeg T P r t, emitE (thr r t) (threadExit perCta (cta0Cta r)), []⟩]',
+    'noncomputable def threadSteps (T : Nat) (P : Params) (r : Fin 2) (t : Nat) : List Step :=\n  threadK11 T r t 1 1 ++ threadExch T P r t ++ threadK11 T r t 3 2',
+    'noncomputable def threadPlan (T : Nat) (P : Params) (r : Fin 2) (t : Nat) : Plan where\n  steps := threadSteps T P r t\n  last := idleSeg (thr r t)',
+    'noncomputable def perThreadComp (T : Nat) (_hT : 2 ≤ T) (P : Params) : Meta where\n  cta0 r := perThreadCta0 T r\n  cta0Last r := scanSeg P r\n  lanes a := match thrOf T a with\n    | some (r, t) => some (threadPlan T P r t.val)\n    | none => none\n  roster c := if c = ctaBar 0 then some (ctaRoster T 0)\n    else if c = ctaBar 1 then some (ctaRoster T 1) else none',
+]
+
+
+def verify_per_thread(source, helper, per_thread):
+    """Byte-check the quotations in Proofs/PerThreadModel.lean and its 15 component definitions."""
+    require(sha256(helper.encode()).hexdigest() == K11_HELPER_SHA, 'K11 helper no longer matches pinned common_ops.py:145-168')
+    for kind, first, last in PERTHREAD_QUOTES:
+        if kind == 'k11':
+            lines, offset, label = helper.split('\n'), K11_FIRST - 1, 'common_ops.py'
+        else:
+            lines, offset, label = source.split('\n'), 0, 'D2'
+        block = '\n'.join(lines[first - offset - 1:last - offset])
+        require(f'{kind} {label}:{first}-{last}\n```python\n{block}\n```' in per_thread,
+                f'PerThreadModel.lean: quotation {kind} {label}:{first}-{last} differs from the source bytes')
+    lines = per_thread.split('\n')
+    for snippet in PERTHREAD_TIES:
+        head = snippet.split('\n')[0]
+        name = head.split(' def ', 1)[-1].split(' ')[0] if head.startswith('noncomputable ') else head.split(' ')[1]
+        heads = [line for line in lines if re.match(rf'^(noncomputable )?def {name} ', line)]
+        require(len(heads) == 1, f'PerThreadModel.lean: definition {name} must start exactly one line')
+        require(('\n' + snippet + '\n') in per_thread,
+                f'PerThreadModel.lean: definition {name} differs from its transcription')
+
+
+def per_thread_rejection_controls(source, helper, per_thread):
+    """Each single-edit mutation of a quoted line, of K11, or of a tied per-thread definition is rejected."""
+    cases = [
+        # K11 second call deleted (D2:199)
+        (source.replace('\n    barrier_all_intra_node_atomic_cas_block(rank, rank, world_size, symm_signal_ptr)\n',
+                        '\n\n', 1), helper, per_thread),
+        # K11 helper release weakened
+        (source, helper.replace('0, 1, "sys", "release"', '0, 1, "sys", "relaxed"', 1), per_thread),
+        # (a) Consumption before publication in threadK11
+        (source, helper, per_thread.replace(
+            '    [⟨idleSeg (thr r t), pubE_thr r ⟨t, ht⟩, [pubS_thr r ⟨t, ht⟩]⟩,\n'
+            '     ⟨idleSeg (thr r t), conE_thr r ⟨t, ht⟩, [conS_thr r ⟨t, ht⟩]⟩]',
+            '    [⟨idleSeg (thr r t), conE_thr r ⟨t, ht⟩, [conS_thr r ⟨t, ht⟩]⟩,\n'
+            '     ⟨idleSeg (thr r t), pubE_thr r ⟨t, ht⟩, [pubS_thr r ⟨t, ht⟩]⟩]', 1)),
+        # (b) Stride idx % T = t altered in exWThread
+        (source, helper, per_thread.replace('∃ idx < P.nsplits, idx % T = t ∧', '∃ idx < P.nsplits, idx % T = 0 ∧', 1)),
+        # (c) Barrier threshold n * T altered in ctaBarWait
+        (source, helper, per_thread.replace('.wait (ctaBar r) .ge (n * T) (.atomic .cta .acquire)',
+                                            '.wait (ctaBar r) .ge (n * 1) (.atomic .cta .acquire)', 1)),
+        # (d) Round-2 ctaExit dropped in perThreadCta0
+        (source, helper, per_thread.replace('   ev (cta r 0) (ctaExit perCta (cta0Cta r) 2 T),\n', '', 1)),
+        # Release weakened in pubS_thr
+        (source, helper, per_thread.replace('.set, 1, .atomic .sys .release', '.set, 1, .atomic .sys .relaxed', 1)),
+        # Commented-out copy hides altered body
+        (source, helper, per_thread.replace(
+            'def ctaRoster (T : Nat) (r : Fin 2) : List Agent :=\n  (List.finRange T).map (fun t => thr r t.val)\n',
+            '-- def ctaRoster (T : Nat) (r : Fin 2) : List Agent :=\n'
+            'def ctaRoster (T : Nat) (r : Fin 2) : List Agent :=\n  []\n', 1)),
+    ]
+    for src, hlp, pt in cases:
+        require((src, hlp, pt) != (source, helper, per_thread), 'PerThread control no longer applies')
+        try:
+            verify_per_thread(src, hlp, pt)
+        except ValueError:
+            continue
+        raise AssertionError('PerThread control unexpectedly accepted')
+    return len(cases)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--elaboration', action='store_true', help='also replay accepted full-body adapters and remaining exact refusals')
@@ -647,6 +894,7 @@ def main():
     module = (HERE / 'Kernels.lean').read_text()
     fixture = (HERE / 'SourceCases.lean.in').read_text()
     adapter = (HERE / 'Proofs' / 'V2FiniteLoopAdapter.lean').read_text()
+    layout = (HERE / 'Proofs' / 'OffsetLayout.lean').read_text()
     quotation = module + '\n' + fixture
     verify(source, quotation)
     bm = historical_bm(source)
@@ -659,10 +907,22 @@ def main():
     verify_typed_tails(source, bm, module)
     verify_v2_while_loops(source, adapter)
     v2_while_rejection_controls(source, adapter)
+    verify_offset_layout(source, repaired, layout)
+    offset_controls = offset_layout_rejection_controls(source, repaired, layout)
+    helper = K11_HELPER.read_text()
+    collapsed = (HERE / 'Proofs' / 'Collapsed.lean').read_text()
+    verify_collapsed(source, helper, collapsed)
+    collapsed_controls = collapsed_rejection_controls(source, helper, collapsed)
+    per_thread = (HERE / 'Proofs' / 'PerThreadModel.lean').read_text()
+    verify_per_thread(source, helper, per_thread)
+    per_thread_controls = per_thread_rejection_controls(source, helper, per_thread)
     if args.elaboration:
         verify_elaboration(module, fixture)
     print('D2: pinned bytes, 4/4 complete original bodies, cw repaired root and historical bm refusal body, type profiles, exact launch ABIs (both V1 routes), 21 rejection controls.')
     print('D2 V2 finite loop adapter (#1139): exact D2:426 binary-search and D2:436 cursor while-loop source tie and 11 mutation controls passed.')
+    print(f'D2 offset layout (#184): 6 quoted line ranges byte-identical, {len(OFFSET_TIES)} transcribed definitions matched as whole definitions, {offset_controls} mutation controls rejected.')
+    print(f'D2 collapsed component (#184 step 2b): {len(COLLAPSED_QUOTES)} quoted line ranges (K11 and D2) byte-identical, {len(COLLAPSED_TIES)} transcribed definitions matched as whole definitions, {collapsed_controls} mutation controls rejected.')
+    print(f'D2 per-thread component (#1507): {len(PERTHREAD_QUOTES)} quoted line ranges (K11 and D2) byte-identical, {len(PERTHREAD_TIES)} transcribed definitions matched as whole definitions, {per_thread_controls} mutation controls rejected.')
     print('D2 typed ABI, root bindings and historical BF16 source-tail correspondence passed; 17 positive and four exact refusal probes are checked with --elaboration.')
 
 

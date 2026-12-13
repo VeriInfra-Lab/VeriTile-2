@@ -1,6 +1,6 @@
 # Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/allgather_group_gemm.py:1-1005
 # Licence: MIT
-# Changes: patched against the pinned source; gather the payload on the compute stream before the indexed GEMM
+# Changes: patched against the pinned source; gather the payload on the compute stream before the indexed GEMM; reject BLOCK_K not dividing K (#190 Q2 (b1))
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
@@ -438,7 +438,7 @@ def rowise_ag_scatter_group_gemm_dispatcher(a,  # local tensor
                                             c,  # output
                                             ctx: MoEAllGatherGroupGEMMTensorParallelContext, full_topk_ids):
     local_ag_buffer = gather_input(a, ctx)
-
+    if ctx.K % ctx.BLOCK_K != 0: raise ValueError("BLOCK_K must divide K: the K loads mask the tail without other")
     sorted_gather_index, expert_idx, tiled_m, segment_start, segment_end, ntiles_gpu = sort_topk_ids_align_block_size(
         full_topk_ids,
         ctx.num_experts,

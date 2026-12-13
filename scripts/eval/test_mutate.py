@@ -1,0 +1,76 @@
+"""End-to-end and single-edit controls for the unsigned operator set."""
+import ast
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from . import mutate as m
+
+
+class MutationTests(unittest.TestCase):
+    def test_replay(self):
+        with TemporaryDirectory() as folder:
+            outputs = [Path(folder) / name for name in ("first", "second")]
+            for path in outputs:
+                cmd = [sys.executable, "-B", "-m", "scripts.eval.mutate", "--output", str(path)]
+                subprocess.run(cmd, cwd=m.ROOT, check=True)
+                subprocess.run(cmd + ["--check"], cwd=m.ROOT, check=True)
+                self.assertEqual(path.read_bytes(), m.OUTPUT.read_bytes())
+            outputs[1].write_bytes(b"[]")
+            stale = subprocess.run(cmd + ["--check"], cwd=m.ROOT, capture_output=True)
+            self.assertEqual(stale.returncode, 2)
+            self.assertIn(b"stale", stale.stderr)
+
+    def test_single_edit(self):
+        # Undo exactly the named edit at the reviewed line. Any second change survives.
+        sites = {
+            "remove-wait": (m.TAIL, 31, "", "                    T.wait_ge(tail[0], 1)\n"),
+            "narrow-scope": (m.QUEUE, 115, '"gpu"', '"sys"'),
+            "omit-fence": (m.QUEUE, 168, "", '            __fence("acq_rel", "sys")\n'),
+            "noncoherent-load": (m.TAIL, 32, ", nc=True", ""),
+            "stage-modulus": (m.BARRIER, 43, "% num_stages)", "% 2)"),
+            "global-operand": (m.GEMM, 63, ", b,", ", b_tile,"),
+            "weaken-release": (m.TAIL, 28, 'sem="relaxed"', 'sem="release"'),
+        }
+        variants = list(m.variants())
+        self.assertCountEqual([v[0] for v in variants], [*sites, "early-read"])
+        for name, path, base, mutant, label, reason in variants:
+            with self.subTest(name=name):
+                ast.parse(mutant)
+                original = (m.ROOT / path).read_text(encoding="utf-8")
+                self.assertEqual(original, mutant if name == "stage-modulus" else base)
+                self.assertNotEqual(base, mutant)
+                expected = {"stage-modulus": "benign change", "omit-fence": m.SURVIVING,
+                            "noncoherent-load": m.UNDETECTED}
+                self.assertEqual(label, expected.get(name, "real defect"))
+                self.assertTrue(reason.strip())
+                lines = mutant.splitlines(True)
+                if name == "early-read":
+                    self.assertEqual(path, m.QUEUE)
+                    self.assertIn("data = tl.load(", lines[153])
+                    self.assertIn("token = dl.wait(", lines[154])
+                    lines.insert(162, lines.pop(153))
+                else:
+                    target, n, new, old = sites[name]
+                    self.assertEqual(path, target)
+                    if new:
+                        self.assertEqual(lines[n-1].count(new), 1)
+                        lines[n-1] = lines[n-1].replace(new, old)
+                    else:
+                        lines.insert(n-1, old)
+                self.assertEqual("".join(lines), base)
+        for record in json.loads(m.generate()):
+            self.assertTrue(record["mutation_patch"])
+            self.assertEqual(record["status"], "proposed, owner sign-off under #264")
+
+    def test_bad_anchor(self):
+        for source in ("absent", "twice twice"):
+            with self.assertRaises(ValueError):
+                m.replace_once(source, "twice", "edited")
+
+
+if __name__ == "__main__":
+    unittest.main()

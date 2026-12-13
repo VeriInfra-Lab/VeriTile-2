@@ -174,14 +174,14 @@ private def gemmArgs : Bindings := [(`num_stages, i 2), (`block_M, i 64), (`bloc
   }
 }) [(`n, i 4)] == some "bound name n is rebound, written or used as a buffer, callee or attribute base"
 
--- Static branches are specialized by #90.
+-- A static prelude branch takes the arm its bound condition selects (#90; see TileLangMacro.lean).
 #guard bindError? (tilelang {
   def factory(n, enabled): {
     if enabled: {width = n} else: {width = 1};
     @T.prim_func def run(X: T.Tensor([width], T.float32)): {with T.Kernel(width) as b: {T.clear(X)}};
     return run
   }
-}) [(`n, i 4), (`enabled, .boolean true)] == some "static branches are specialized by #90"
+}) [(`n, i 4), (`enabled, .boolean true)] == none
 
 -- Signature failures on bound programs.
 #guard signatureError? (gemm.bind ((`dtype, .string "float8") :: gemmArgs)) == some "unsupported dtype float8"

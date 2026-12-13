@@ -61,7 +61,7 @@ theorem expectedC_eq_allGatherGemm (g : GlobalShape) (aIn bIn : Nat → Nat → 
   rw [Finset.sum_range]
   rfl
 
-/-- **Whole-launch all-schedules `ImplementsAll` against signed S7.1 `allGatherGemm`**:
+/-- Signed (K-T07.3, #163). **Whole-launch all-schedules `ImplementsAll` against signed S7.1 `allGatherGemm`**:
 on every completed schedule of `g.t07Launch w` from any `InitData` state, every in-bounds
 output cell `C[dst][r, c]` holds the signed S7.1 `allGatherGemm` value in an FP16-tagged
 cell (S3 real arithmetic, no rounding). Every remote intra-node and relay hop is a single

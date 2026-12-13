@@ -1466,13 +1466,13 @@ def DequantPost (dq : MemCell → MemCell → MemCell) (m : Nat) (rank : Rank)
     (∀ r < m, ∀ c < N, p ≠ ⟨.global rank, out, r * N + c⟩) →
     f.mem.cell p = init.cell p)
 
-/-- Unconditional `SoundLaunch` for K9 (`_dequant_kernel`). -/
+/-- Signed (K-T04 follow-up, #1374). Unconditional `SoundLaunch` for K9 (`_dequant_kernel`). -/
 theorem dequant_launch_sound (rank : Rank) (gridSize : Nat)
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) :
     SoundLaunch (dequantLaunch out input scales N G BM rank gridSize symm reach w) :=
   pureGridLaunch_soundLaunch _ rank gridSize symm reach w
 
-/-- **Every-schedule final-memory correctness of K9 (`_dequant_kernel`, T04:375–408).**
+/-- Signed (K-T04 follow-up, #1374). **Every-schedule final-memory correctness of K9 (`_dequant_kernel`, T04:375–408).**
 For any rank, covering 1-D grid (`m ≤ gridSize * BM`), `0 < G`, `0 < BM`,
 `G ∣ N`, plain distinct output region (`out ≠ input`, `out ≠ scales`), any
 `symm`, any `ShmemReach`, and any `CellWrites`, there exists a single
@@ -1609,7 +1609,7 @@ theorem dequant_launch_final_memory (rank : Rank) (gridSize m : Nat)
   · intro a ha
     refine hF a (fun p _ ⟨r, _, hrm, c, hc, heq⟩ => ha (p * BM + r) hrm c hc heq)
 
-/-- Specialization of `dequant_launch_final_memory` to the T04 host launch
+/-- Signed (K-T04 follow-up, #1374). Specialization of `dequant_launch_final_memory` to the T04 host launch
 (`T04:423–428`: `BM = 16`, `FP8_GSIZE = 128`, `grid = (cdiv(m, 16),)`). -/
 theorem dequant_host_launch_final_memory (rank : Rank) (m : Nat)
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
@@ -2255,13 +2255,13 @@ def QuantPost
     (∀ r < m, ∀ g < N / G, p ≠ ⟨.global rank, outScale, r * (N / G) + g⟩) →
     f.mem.cell p = init.cell p)
 
-/-- Unconditional `SoundLaunch` for repaired K8 (`_quant_kernel_fixed`). -/
+/-- Signed (K-T04 follow-up, #1374). Unconditional `SoundLaunch` for repaired K8 (`_quant_kernel_fixed`). -/
 theorem quant_fixed_launch_sound (rank : Rank) (gridSize : Nat)
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) :
     SoundLaunch (quantFixedLaunch out outScale t N G BM rank gridSize symm reach w) :=
   pureGridLaunch_soundLaunch _ rank gridSize symm reach w
 
-/-- **Every-schedule final-memory correctness of repaired K8
+/-- Signed (K-T04 follow-up, #1374). **Every-schedule final-memory correctness of repaired K8
 (`_quant_kernel_fixed`, T04:336–372 + row bound at T04:357).**
 For any rank, covering 1-D grid (`m ≤ gridSize * BM`), `0 < G`, `0 < BM`,
 `G ∣ N`, plain pairwise-distinct regions (`out ≠ t`, `outScale ≠ t`,
@@ -2457,7 +2457,7 @@ theorem quant_fixed_launch_final_memory (rank : Rank) (gridSize m : Nat)
     · exact haOut (p * BM + r) hrm c hc heq
     · exact haSc (p * BM + r) hrm g hg heq
 
-/-- Specialization of `quant_fixed_launch_final_memory` to the T04 host launch
+/-- Signed (K-T04 follow-up, #1374). Specialization of `quant_fixed_launch_final_memory` to the T04 host launch
 (`T04:410–420`: `BM = 16`, `FP8_GSIZE = 128`, `grid = (cdiv(m, 16),)`). -/
 theorem quant_fixed_host_launch_final_memory (rank : Rank) (m : Nat)
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)

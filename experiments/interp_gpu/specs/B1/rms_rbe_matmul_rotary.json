@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "rms_rbe_matmul_rotary",
+    "lean": "VeriTile.Bench.Repairs.RmsRbeMatmul.TypedSource.rbeKernel",
+    "source": "bench/tritonbench_g/rms_rbe_matmul/rms_rbe_matmul.py::rbe_triton"
+  },
+  "grid": [
+    1,
+    4
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "THETA": 10000,
+    "BLOCK_SIZE_M": 2,
+    "BLOCK_SIZE_K": 4
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "M",
+      "value": 3
+    },
+    {
+      "parameter": "K",
+      "value": 5
+    },
+    {
+      "parameter": "stride_x_batch",
+      "value": 15
+    },
+    {
+      "parameter": "stride_x_m",
+      "value": 5
+    },
+    {
+      "parameter": "stride_x_n",
+      "value": 1
+    },
+    {
+      "parameter": "stride_out_batch",
+      "value": 15
+    },
+    {
+      "parameter": "stride_out_m",
+      "value": 5
+    },
+    {
+      "parameter": "stride_out_n",
+      "value": 1
+    },
+    {
+      "parameter": "start_token_position",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            3,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b1/rms_rbe_matmul_rotary-in-x_ptr.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_b1/rms_rbe_matmul_rotary-out-out_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        3,
+        5
+      ]
+    }
+  ]
+}

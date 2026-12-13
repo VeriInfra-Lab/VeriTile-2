@@ -39,8 +39,8 @@ def ceilDivCaller : ComputeKernel :=
 
 end Quotation
 
-/-- `ceilDivCaller` expands K5 (`VeriTile.Bench.T04.ceil_div`) to pure algorithm
-semantics; no floating-point statements appear. -/
+/-- Signed (K-T04 follow-up, #1207). `ceilDivCaller` expands K5 (`VeriTile.Bench.T04.ceil_div`)
+to pure algorithm semantics; no floating-point statements appear. -/
 theorem ceilDivCaller_uses_k5 :
     VeriTile.Bench.T04.ceil_div = VeriTile.Dist.Frontend.TritonExt.SourceHelpers.ceilDiv ∧
     ceilDivCaller.toAlgKernel.body =
@@ -52,7 +52,7 @@ theorem ceilDivCaller_uses_k5 :
           (Op.ref .int [] "b"))] :=
   ⟨ceil_div_is_local_helper, rfl⟩
 
-/-- K5 integer correctness: for every `a ≥ 0` and `b > 0` (covering K6's
+/-- Signed (K-T04 follow-up, #1207). K5 integer correctness: for every `a ≥ 0` and `b > 0` (covering K6's
 `ceil_div(num_rows_cur_block, BM)` call sites at `T04:198, 223`), executing the
 quoted helper expansion yields `(a + b - 1) / b`. No floating-point claim. -/
 theorem k5_ceil_div_int_correct (a b : Int) (ha : 0 ≤ a) (hb : 0 < b) (s : BlockState)
@@ -80,7 +80,7 @@ theorem k5_ceil_div_int_correct (a b : Int) (ha : 0 ≤ a) (hb : 0 < b) (s : Blo
     simp [stepStmts, stepStmt, heval]
   · simp [BlockState.setReg]
 
-/-- K5 natural-number corollary for `a : Nat`, `b : Nat` (`0 < b`): the expanded
+/-- Signed (K-T04 follow-up, #1207). K5 natural-number corollary for `a : Nat`, `b : Nat` (`0 < b`): the expanded
 K5 helper computes `((a + b - 1) / b : Nat)`. -/
 theorem k5_ceil_div_nat_correct (a b : Nat) (hb : 0 < b) (s : BlockState)
     (hA : s.regs .int [] "a" = some (Tile.scalar (a : Int)))
@@ -209,7 +209,7 @@ private theorem mem_allIndices_1d (B : Nat) (i : TileIndex [B]) :
       simp only [TileShape.allIndices, List.mem_flatMap, List.mem_map]
       refine ⟨lane, List.mem_finRange lane, PUnit.unit, by simp, rfl⟩
 
-/-- Single-program execution of K7 (`VeriTile.Bench.T04._kernel.toAlgKernel`).
+/-- Signed (K-T04 follow-up, #1207). Single-program execution of K7 (`VeriTile.Bench.T04._kernel.toAlgKernel`).
 For any program `pid`, every active lane `l` (`offset = pid * BLOCK_SIZE + l < ntokens * topk`
 with `rowStart ≤ scatter_index[offset] < rowEnd`) stores `offset / topk` at
 `gather_index[scatter_index[offset] - rowStart]`, and all other cells are preserved. -/
@@ -455,7 +455,7 @@ theorem k7_program_exec
       exact hnot x.1 hlt hrs hre
     simpa [hmem6] using hfold.2 r o hnot'
 
-/-- Grid-level (`Kernel.GridLaunchedOrdinary`) correctness of K7
+/-- Signed (K-T04 follow-up, #1207). Grid-level (`Kernel.GridLaunchedOrdinary`) correctness of K7
 (`VeriTile.Bench.T04._kernel`, `T04:296-313`) over the complete quoted body.
 For every host launch satisfying the T04 launch premises (`T04:288-332, 473-486`):
 1. An ordinary disjoint grid launch exists (non-vacuous).
@@ -639,7 +639,7 @@ theorem cdiv_covers (N B : Nat) (hB : 0 < B) : N ≤ ((N + B - 1) / B) * B := by
     have hlt := Nat.mod_lt (N + B - 1) hB
     omega
 
-/-- Specialization of `k7_grid_correct` to the exact T04 host launch
+/-- Signed (K-T04 follow-up, #1207). Specialization of `k7_grid_correct` to the exact T04 host launch
 (`T04:321-331, 485-486`): `grid = (triton.cdiv(ntokens * topk, BLOCK_SIZE),)`,
 `row_start = 0`, `row_end = ntokens * topk`.
 `_hDistinct : scatter_index ≠ gather_index` is not used by the proof: ordinary

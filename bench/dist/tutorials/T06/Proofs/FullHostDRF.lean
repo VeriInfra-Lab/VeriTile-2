@@ -2105,7 +2105,7 @@ theorem full_completes (tma : Bool) (x : Inputs) (w : CellWrites) (ambient : Dis
 
 /-! ## 6. Complete signed S4/S7 judgments -/
 
-/-- Complete signed S4 judgment (`ImplementsAll`, `CanCompleteFromEveryPrefix`,
+/-- Signed (K-T06.2, #160). Complete S4 judgment (`ImplementsAll`, `CanCompleteFromEveryPrefix`,
 and `Completes`) on the single-scheduler full T06 launch `FullHost.launch`,
 covering arbitrary interleavings of all host copies, both 128-thread native K11
 barrier rounds, both quoted local reductions, all four K12 puts/deliveries,
@@ -2121,7 +2121,7 @@ theorem full_judgment (tma : Bool) (x : Inputs) (w : CellWrites) (ambient : Dist
    full_deadlock_free tma x w ambient,
    full_completes tma x w ambient⟩
 
-/-- Signed S7 rational judgment on the single-scheduler full T06 launch: under
+/-- Signed (K-T06.2, #160). S7 rational judgment on the single-scheduler full T06 launch: under
 finite inputs and exact BF16 local/inter-node prefixes, every completed
 schedule writes the exact signed S7 reduce-scatter tensor at all four PE
 outputs and leaves all eight reused K11 flags reset to zero. -/

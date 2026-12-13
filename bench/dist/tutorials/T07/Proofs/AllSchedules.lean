@@ -6225,7 +6225,7 @@ private theorem run_for_all {α : Type*} (w : CellWrites) {aIn bIn : Nat → Nat
     · exact hmono x s1 f cs2 hr2 hpa
     · exact hprest x hmem
 
-/-- **Every reachable finite prefix of `t07Launch` admits a finite continuation to completion**
+/-- Signed (K-T07.3, #163). **Every reachable finite prefix of `t07Launch` admits a finite continuation to completion**
 (`CanCompleteFromEveryPrefix`):
 1. Drain all direct writers (K18 + intra-node direct) and deliver their transfers;
 2. Drain all relay writers (whose K18 hops are now delivered) and deliver their transfers;
@@ -6353,7 +6353,7 @@ theorem t07_canCompleteFromEveryPrefix (w : CellWrites) {aIn bIn : Nat → Nat �
     subst ha
     exact g.run_preserves_none hr4 (hp3 (dst, pid) (hallK17 dst pid))
 
-/-- **Existence of a completing race-free schedule** (`Completes`). -/
+/-- Signed (K-T07.3, #163). **Existence of a completing race-free schedule** (`Completes`). -/
 theorem t07_completes (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ} {init : DistState}
     (hinit : g.InitData aIn bIn init) (order : g.RelayStreamOrder) : Completes (g.t07Launch w) init := by
   obtain ⟨sched, final, hrun, hcomp⟩ :=
@@ -7133,7 +7133,7 @@ private theorem simBad_run (w : CellWrites) {aIn bIn : Nat → Nat → Nat → �
     obtain ⟨cs', v', hrun', hsimf⟩ := ih inv1 hsim1 (fun c hc => hall c (List.mem_cons_of_mem _ hc))
     exact ⟨c' :: cs', v', .cons st' hrun', hsimf⟩
 
-/-- **Missing-wait negative theorem (#163 acceptance / B3)**:
+/-- Signed (K-T07.3, #163). **Missing-wait negative theorem (#163 acceptance / B3)**:
 on `t07SkipWaitLaunch` (where K17 CTA `(dst0, pid0)` skips its turn-0 `source_pe` wait),
 starting from any valid `InitData` state whose initial `A` slice for turn 0 is backed by
 `aBad` (for instance, the non-local sentinel `55` before delivery), there exists a concrete

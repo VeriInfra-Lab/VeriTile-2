@@ -33,7 +33,7 @@ class LedgerSummary(unittest.TestCase):
         text = LEDGER.read_text()
         row = next(line for line in text.splitlines() if line.startswith('| D2 '))
         self.assertIn("Summary 'MoE' Rows: states 8", check(text.replace(row + '\n', ''))[0])
-        errors = check(text.replace(row, row.replace('`not started`', '`proved`', 1)))
+        errors = check(text.replace(row, row.replace('`proved on an abstract model`', '`proved`', 1)))
         self.assertTrue(any("row 'D2 " in e and 'no legend value' in e for e in errors))
 
 

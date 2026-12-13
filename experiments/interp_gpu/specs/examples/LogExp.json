@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "LogExp",
-    "lean": "VeriTile.Bench.Examples.LogExp.originalKernel",
+    "lean": "VeriTile.Bench.Examples.LogExp.log_expKernel",
     "source": "bench/examples/LogExp/LogExp.py::log_exp"
   },
   "grid": [

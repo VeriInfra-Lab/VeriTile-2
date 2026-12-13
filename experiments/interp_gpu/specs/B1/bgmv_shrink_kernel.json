@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "bgmv_shrink_kernel",
+    "lean": "VeriTile.Bench.Repairs.BgmvShrinkKernelPhysical.Pasted.originalKernel",
+    "source": "bench/tritonbench_g/bgmv_shrink_kernel/bgmv_shrink_kernel.py::_bgmv_shrink_kernel"
+  },
+  "grid": [
+    64,
+    3
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_N": 4,
+    "BLOCK_K": 256,
+    "SPLIT_K": 64
+  },
+  "arguments": [
+    {
+      "parameter": "input_ptr",
+      "buffer": "input_ptr"
+    },
+    {
+      "parameter": "lora_ptr",
+      "buffer": "lora_ptr"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "N",
+      "value": 3
+    },
+    {
+      "parameter": "K",
+      "value": 5
+    },
+    {
+      "parameter": "lora_indices",
+      "buffer": "lora_indices"
+    },
+    {
+      "parameter": "scaling",
+      "value": 0.5
+    },
+    {
+      "parameter": "xm_stride",
+      "value": 5
+    },
+    {
+      "parameter": "xk_stride",
+      "value": 1
+    },
+    {
+      "parameter": "l0_stride",
+      "value": 15
+    },
+    {
+      "parameter": "lora_k_stride",
+      "value": 5
+    },
+    {
+      "parameter": "lora_n_stride",
+      "value": 1
+    },
+    {
+      "parameter": "cm_stride",
+      "value": 3
+    },
+    {
+      "parameter": "cn_stride",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "input_ptr": {
+          "dtype": "fp16",
+          "shape": [
+            3,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b1/bgmv_shrink_kernel-in-input_ptr.tensor"
+        },
+        "lora_ptr": {
+          "dtype": "fp16",
+          "shape": [
+            2,
+            3,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b1/bgmv_shrink_kernel-in-lora_ptr.tensor"
+        },
+        "out_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/bgmv_shrink_kernel-in-out_ptr.tensor"
+        },
+        "lora_indices": {
+          "dtype": "int64",
+          "shape": [
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/bgmv_shrink_kernel-in-lora_indices.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_b1/bgmv_shrink_kernel-out-out_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        3
+      ]
+    }
+  ]
+}

@@ -1,12 +1,16 @@
 """Generate B1 launch specs and tensor fixtures from independent CPU formulas.
 
-Inputs are small integers or dyadic values, so every binary64 product and sum
+Except for the rotary case, inputs are small integers or dyadic values. Each product and sum
 below is exact and the FP32 results do not depend on the accumulation order.
+FP16 inputs and the FP16 casts inside the LoRA kernels hold such values too, so
+an FP16 rounding would not change them. The rotary case uses binary64
+transcendentals and rounds only the fixture output to FP32.
 """
 
 import argparse
 import json
 from pathlib import Path
+import math
 import struct
 import sys
 
@@ -15,10 +19,12 @@ ROOT = HERE.parents[3]
 sys.path.insert(0, str(ROOT))
 from scripts.interp.tensorfile import Tensor
 
-CODES = {"fp32": "f", "fp64": "d", "int32": "i", "int64": "q"}
+# BF16 values are given as their 16-bit patterns.
+CODES = {"fp32": "f", "fp64": "d", "fp16": "e", "bf16": "H", "int8": "b", "uint8": "B", "int32": "i",
+         "int64": "q"}
 
 
-def case(task, function, declaration, grid, constants, args, inputs, outputs):
+def case(task, function, declaration, grid, constants, args, inputs, outputs, *, source_task=None):
     """One launch: `args` lists buffer names and (scalar, value) pairs in source order."""
     files = {}
 
@@ -42,7 +48,7 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs):
         "kernel": {
             "name": task,
             "lean": declaration,
-            "source": f"bench/tritonbench_g/{task}/{task}.py::{function}",
+            "source": f"bench/tritonbench_g/{source_task or task}/{source_task or task}.py::{function}",
         },
         "grid": grid,
         "launch": {"carrier": "binary64"},
@@ -320,9 +326,210 @@ def triton_conv2d_fwd():
                                     [v for p in weight for q in p for r in q for v in r])},
                 {"output_pointer": ("fp32", [1, outputs, out_size, out_size], out)})
 
-TASKS = [matmul_triton1, matmul_triton2, matmul_kernel, iv_dependent_matmul,
+
+def dequantize_matmul():
+    k, n = 3, 5
+    b = [[-128, 127, -1, 0, 5], [3, -7, 64, -64, 1], [-2, 9, -100, 100, 4]]
+    scale = [0.5, -1.25, 2.0, 0.0625, 3.0]
+    out = [[b[i][j] * scale[j] for j in range(n)] for i in range(k)]
+    return case("dequantize_matmul", "dequantize_kernel",
+                "VeriTile.Bench.Repairs.DequantizeMatmul.TypedSource.dequantizeKernel",
+                [2, 2], {"BLOCK_SIZE_N": 4, "BLOCK_SIZE_K": 2},
+                ["b_ptr", "b_scale_ptr", "fpb_ptr", ("K", k), ("N", n), ("stride_bk", n), ("stride_bn", 1),
+                 ("stride_scale", 1), ("stride_fpbk", n), ("stride_fpbn", 1)],
+                {"b_ptr": ("int8", [k, n], flatten(b)), "b_scale_ptr": ("fp32", [n], scale)},
+                {"fpb_ptr": ("fp32", [k, n], flatten(out))})
+
+
+def fp4_to_bf16():
+    # E2M1 magnitudes by the low three bits; bit 3 is the sign. Each byte unpacks high nibble first.
+    magnitudes = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
+    packed = [0x80, 0x12, 0x9F, 0x7E, 0x3B]
+    values = []
+    for byte in packed:
+        for nibble in (byte >> 4, byte & 0xF):
+            value = magnitudes[nibble & 7]
+            values.append(-value if nibble & 8 else value)
+    bits = [struct.unpack("<I", struct.pack("<f", v))[0] >> 16 for v in values]
+    constants = {"sign_mask_f4": 8, "mantissa_mask_f4": 1, "mbits_f4_e2m1": 1, "ebits_f4_e2m1": 2,
+                 "f4_e2m1_exp_bias": 1, "mbits_f32": 23, "ebits_f32": 8, "f32_exp_bias": 127,
+                 "zero_bits_f32": 0, "zero_point_five_bits_f32": 0x3F000000, "BLOCK_SIZE_IN": 4}
+    return case("fp4_to_bf16", "triton_f4_to_bf16_kernel_repaired",
+                "VeriTile.Bench.Repairs.Fp4ToBf16.Pasted.originalKernel", [2], constants,
+                ["x_ptr", "output_ptr", ("n_elements_in", len(packed))],
+                {"x_ptr": ("uint8", [len(packed)], packed)},
+                {"output_ptr": ("bf16", [2 * len(packed)], bits)})
+
+
+def halves(rows, columns, seed):
+    return [[v / 2 for v in row] for row in grid_values(rows, columns, seed)]
+
+
+LORA_INDICES = [1, -1, 0]
+
+
+def lora_expand(task, function, declaration, columns, slice_offset, seed):
+    """`out[b, slice + n] += x[b] . w[index_b, n]` for batches whose index is not -1 (FP16 weights)."""
+    batches, adapters, n, k = len(LORA_INDICES), 2, 5, 3
+    x = halves(batches, k, seed)
+    w = [grid_values(n, k, seed + 1 + a) for a in range(adapters)]
+    before = grid_values(batches, columns, seed + 3)
+    out = [row[:] for row in before]
+    for b, a in enumerate(LORA_INDICES):
+        if a != -1:
+            for j in range(n):
+                out[b][slice_offset + j] += sum(x[b][kk] * w[a][j][kk] for kk in range(k))
+    scalars = [("xm_stride", k), ("xk_stride", 1), ("l0_stride", n * k), ("lora_k_stride", k),
+               ("lora_n_stride", 1), ("cm_stride", columns), ("cn_stride", 1)]
+    if task == "bgmv_expand_slice":
+        scalars.append(("slice_offset", slice_offset))
+    return case(task, function, declaration, [n, batches],
+                {"BLOCK_N": 256, "BLOCK_K": 4, "SPLIT_N": n, "EVEN_K": 0, "ADD_INPUTS": 1, "CAST_TYPE": 1},
+                ["input_ptr", "lora_ptr", "out_ptr", ("N", n), ("K", k), "lora_indices", *scalars],
+                {"input_ptr": ("fp32", [batches, k], flatten(x)),
+                 "lora_ptr": ("fp16", [adapters, n, k], [v for m in w for row in m for v in row]),
+                 "out_ptr": ("fp32", [batches, columns], flatten(before)),
+                 "lora_indices": ("int64", [batches], LORA_INDICES)},
+                {"out_ptr": ("fp32", [batches, columns], flatten(out))})
+
+
+def bgmv_expand_slice():
+    return lora_expand("bgmv_expand_slice", "_bgmv_expand_slice_kernel",
+                       "VeriTile.Bench.Repairs.BgmvExpandSlicePhysicalTileChecked.Pasted.originalKernel", 7, 1, 31)
+
+
+def lora_expand_gemv():
+    return lora_expand("lora_expand_gemv", "_bgmv_expand_kernel",
+                       "VeriTile.Bench.Repairs.LoraExpandGemv.Pasted.originalKernel", 6, 0, 41)
+
+
+def bgmv_shrink_kernel():
+    """`out[b, n] += scaling * (x[b] . w[index_b, n])`, accumulated with atomic adds (SPLIT_K = 64)."""
+    batches, adapters, n, k, scaling = len(LORA_INDICES), 2, 3, 5, 0.5
+    x = halves(batches, k, 51)
+    w = [grid_values(n, k, 52 + a) for a in range(adapters)]
+    before = grid_values(batches, n, 55)
+    out = [row[:] for row in before]
+    for b, a in enumerate(LORA_INDICES):
+        if a != -1:
+            for j in range(n):
+                out[b][j] += scaling * sum(x[b][kk] * w[a][j][kk] for kk in range(k))
+    return case("bgmv_shrink_kernel", "_bgmv_shrink_kernel",
+                "VeriTile.Bench.Repairs.BgmvShrinkKernelPhysical.Pasted.originalKernel", [64, batches],
+                {"BLOCK_N": 4, "BLOCK_K": 256, "SPLIT_K": 64},
+                ["input_ptr", "lora_ptr", "out_ptr", ("N", n), ("K", k), "lora_indices", ("scaling", scaling),
+                 ("xm_stride", k), ("xk_stride", 1), ("l0_stride", n * k), ("lora_k_stride", k),
+                 ("lora_n_stride", 1), ("cm_stride", n), ("cn_stride", 1)],
+                {"input_ptr": ("fp16", [batches, k], flatten(x)),
+                 "lora_ptr": ("fp16", [adapters, n, k], [v for m in w for row in m for v in row]),
+                 "out_ptr": ("fp32", [batches, n], flatten(before)),
+                 "lora_indices": ("int64", [batches], LORA_INDICES)},
+                {"out_ptr": ("fp32", [batches, n], flatten(out))})
+
+
+def sgmv_expand_slice():
+    """Segment `batch` of the wrapper loop: `out[start + m, slice + n] += x[start + m] . w[index, n]`."""
+    starts, lengths, indices, batch = [0, 2], [2, 3], [1, 0], 1
+    tokens, adapters, n, k, columns, slice_offset = 5, 2, 4, 3, 6, 1
+    x = halves(tokens, k, 61)
+    w = [grid_values(n, k, 62 + a) for a in range(adapters)]
+    before = grid_values(tokens, columns, 65)
+    out = [row[:] for row in before]
+    start, a = starts[batch], indices[batch]
+    for m in range(start, start + lengths[batch]):
+        for j in range(n):
+            out[m][slice_offset + j] += sum(x[m][kk] * w[a][j][kk] for kk in range(k))
+    return case("sgmv_expand_slice", "_sgmv_expand_slice_kernel_repaired",
+                "VeriTile.Bench.Repairs.SgmvExpandSlice.Pasted.originalKernel", [1],
+                {"BLOCK_M": 32, "BLOCK_N": 32, "BLOCK_K": 16, "EVEN_K": 0, "ADD_INPUTS": 1, "CAST_TYPE": 1},
+                ["input_ptr", "lora_ptr", "out_ptr", ("N", n), ("K", k), "b_seq_start_loc", "seq_lens",
+                 "lora_indices", ("xm_stride", k), ("xk_stride", 1), ("l0_stride", n * k), ("lora_k_stride", k),
+                 ("lora_n_stride", 1), ("cm_stride", columns), ("cn_stride", 1), ("slice_offset", slice_offset),
+                 ("batch", batch)],
+                {"input_ptr": ("fp32", [tokens, k], flatten(x)),
+                 "lora_ptr": ("fp16", [adapters, n, k], [v for m in w for row in m for v in row]),
+                 "out_ptr": ("fp32", [tokens, columns], flatten(before)),
+                 "b_seq_start_loc": ("int64", [2], starts), "seq_lens": ("int64", [2], lengths),
+                 "lora_indices": ("int64", [2], indices)},
+                {"out_ptr": ("fp32", [tokens, columns], flatten(out))})
+
+
+def matmul_tma():
+    m = n = k = 4
+    a, b = halves(m, k, 71), grid_values(k, n, 72)
+    return case("matmul_tma", "matmul_tma_load_store", "VeriTile.Bench.TritonBenchG.MatmulTma.FPValue.typedKernel",
+                [1], {"BLOCK_M": 4, "BLOCK_N": 4, "BLOCK_K": 4, "OUTPUT_F16": 0},
+                ["a_ptr", "b_ptr", "c_ptr", ("M", m), ("N", n), ("K", k), ("stride_am", k), ("stride_ak", 1),
+                 ("stride_bk", n), ("stride_bn", 1), ("stride_cm", n), ("stride_cn", 1)],
+                {"a_ptr": ("fp16", [m, k], flatten(a)), "b_ptr": ("fp16", [k, n], flatten(b))},
+                {"c_ptr": ("fp32", [m, n], flatten(matmul(a, b)))})
+
+
+def clear_upper():
+    shape = [2, 2, 3, 3]
+    data = list(range(1, 37))
+    expected = [0 if i % 3 > (i // 3) % 3 else v for i, v in enumerate(data)]
+    return case("bmm_chunk_fwd_clear_upper", "_clear_causal_upper",
+                "VeriTile.Bench.Repairs.BmmChunkFwd.clearUpperKernel",
+                [1, 2, 2], {"BLOCK_M": 32, "BLOCK_N": 64},
+                ["Out", ("chunk_size", 3), ("chunk_heads", 2)],
+                {"Out": ("fp32", shape, data)}, {"Out": ("fp32", shape, expected)},
+                source_task="bmm_chunk_fwd")
+
+
+def unpack_int4():
+    # Form both axes of packed nibbles independently of the kernel's shifts.
+    def pack(values):
+        word = sum(v << (4 * i) for i, v in enumerate(values))
+        return word if word < 2**31 else word - 2**32
+
+    files = {}
+    for seed, task in enumerate(("matmul_dequant_int4", "matmul_dequantize"), 1):
+        w = [[(3 * i + j + seed) % 16 for j in range(8)] for i in range(16)]
+        zeros = [[(7 * g + 2 * j + seed) % 16 for j in range(8)] for g in range(2)]
+        scales = [[(1 + g + j) / 4 for j in range(8)] for g in range(2)]
+        packed = [pack(w[g*8+i][j] for i in range(8)) for g in range(2) for j in range(8)]
+        expected = [(w[i][j] - zeros[i//8][j]) * scales[i//8][j]
+                    for i in range(16) for j in range(8)]
+        files |= case(task + "_unpack", "dequantize_kernel",
+                      "VeriTile.Bench.TritonBenchG.MatmulDequantInt4.Body.dequantizeKernel",
+                      [1, 1], {"BLOCK_SIZE_K": 64, "BLOCK_SIZE_N": 32},
+                      ["b_ptr", "b_scale_ptr", "b_zp_ptr", "fpb_ptr", ("K", 16), ("N", 8),
+                       ("group_size", 8), ("stride_bk", 8), ("stride_bn", 1), ("stride_bsk", 8),
+                       ("stride_bsn", 1), ("stride_bzpk", 1), ("stride_bzpn", 1),
+                       ("stride_fpbk", 8), ("stride_fpbn", 1)],
+                      {"b_ptr": ("int32", [2, 8], packed), "b_scale_ptr": ("fp32", [2, 8], flatten(scales)),
+                       "b_zp_ptr": ("int32", [2, 1], [pack(z) for z in zeros])},
+                      {"fpb_ptr": ("fp32", [16, 8], expected)}, source_task=task)
+    return files
+
+
+def standalone_rbe():
+    x = list(range(-7, 8))
+    out = []
+    for row in range(3):
+        for col in range(0, 5, 2):
+            angle = (3 + row) / (10000.0 ** (col / 128))
+            i = row * 5 + col
+            u, v = x[i], x[i+1] if col + 1 < 5 else 0
+            out.append(u * math.cos(angle) - v * math.sin(angle))
+            if col + 1 < 5:
+                out.append(u * math.sin(angle) + v * math.cos(angle))
+    return case("rms_rbe_matmul_rotary", "rbe_triton",
+                "VeriTile.Bench.Repairs.RmsRbeMatmul.TypedSource.rbeKernel", [1, 4],
+                {"THETA": 10000, "BLOCK_SIZE_M": 2, "BLOCK_SIZE_K": 4},
+                ["x_ptr", "out_ptr", ("M", 3), ("K", 5), ("stride_x_batch", 15),
+                 ("stride_x_m", 5), ("stride_x_n", 1), ("stride_out_batch", 15),
+                 ("stride_out_m", 5), ("stride_out_n", 1), ("start_token_position", 3)],
+                {"x_ptr": ("fp32", [1, 3, 5], x)}, {"out_ptr": ("fp32", [1, 3, 5], out)},
+                source_task="rms_rbe_matmul")
+
+
+TASKS = [standalone_rbe, unpack_int4, clear_upper, matmul_triton1, matmul_triton2, matmul_kernel, iv_dependent_matmul,
          batched_vecmat_mult, matrix_vector_multip,
-         bmm_optimized, int4_matmul, bmm_chunk_fwd, bmm_chunk_bwd, triton_conv2d_fwd]
+         bmm_optimized, int4_matmul, bmm_chunk_fwd, bmm_chunk_bwd, triton_conv2d_fwd,
+         dequantize_matmul, fp4_to_bf16, bgmv_expand_slice, bgmv_shrink_kernel, lora_expand_gemv,
+         sgmv_expand_slice, matmul_tma]
 
 
 def main():

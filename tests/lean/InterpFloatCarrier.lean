@@ -14,7 +14,7 @@ private def run (k : QKernel) (input : RegionName → Nat → Float) (region : R
 
 #guard run (VectorAdd.Kernels.originalKernel.mirror 2)
   (fun r i => if r == "x" then i.toFloat + 0.25 else 0.5) "out" 2 == some [0.75, 1.75]
-#guard run (RowWiseSum.Kernels.rowWiseSumKernel.mirror "x" "y" 3 3)
+#guard run (RowWiseSum.Kernels.row_wise_sumKernel.mirror "x" "y" 3 3)
   (fun _ i => (i+1).toFloat) "y" 1 == some [6]
 
 private def u := Binary64.algebra.unary none

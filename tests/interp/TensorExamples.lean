@@ -47,25 +47,25 @@ def adam (lr wd b1 b2 : ℝ) (n block : Nat) :=
   AdamUpdateGridLaunch.Kernels.update_fn_kernel "p_ptr" "grad_ptr" "exp_avg_ptr" lr wd b1 b2 n block
 def norm (n stride : Nat) (eps : ℝ) :=
   FusedLayerNorm.Kernels.fusedLayerNormKernel "xReg" "γReg" "βReg" "yReg" n stride eps
-def maximum (n block : Nat) := RowWiseMax.Kernels.rowWiseMaxKernel "xReg" "yReg" n block
-def sumRows (n block : Nat) := RowWiseSum.Kernels.rowWiseSumKernel "xReg" "yReg" n block
+def maximum (n block : Nat) := RowWiseMax.Kernels.row_wise_maxKernel "xReg" "yReg" n block
+def sumRows (n block : Nat) := RowWiseSum.Kernels.row_wise_sumKernel "xReg" "yReg" n block
 def welford (n stride : Nat) := Welford.Kernels.onlineWelfordKernel "xReg" "meanReg" "varReg" n stride
-def fused (b : Nat) := FusedSiLU.Kernels.fusedSiLUKernel "xReg" "gateReg" "residualReg" "outReg" b
-def gate (b : Nat) := FusedSiLU.Kernels.siluStepGateKernel "xReg" "gateReg" "zReg" b
-def activation (b : Nat) := FusedSiLU.Kernels.siluStepSiluKernel "zReg" "siluReg" b
-def residual (b : Nat) := FusedSiLU.Kernels.siluStepResidualKernel "siluReg" "residualReg" "outReg" b
-def fp64Softmax (b : Nat) := FloatDTypeSoftmax.Kernels.floatStableSoftmaxKernel "xReg" "yReg" b
-def swiglu (n b : Nat) := FusedSwiglu.Kernels.swiglu_fused_kernel "X" "Y" "OUT" n b
-def logExp (b : Nat) := LogExp.originalKernel "xReg" "yReg" b
-def logExpGuarded (b : Nat) := LogExp.optimizedKernel "xReg" "yReg" b
-def reciprocalSoftmax (b : Nat) := SoftmaxReciprocal.Kernels.softmaxRecipKernel "xReg" "yReg" b
-def stableSoftmax (b : Nat) := SoftmaxStable.Kernels.stableSoftmaxKernel "xReg" "yReg" b
-def stableLSE (b : Nat) := StableLogSumExp.Kernels.optimizedLSEKernel "xReg" "yReg" b
+def fused (b : Nat) := FusedSiLU.Kernels.fused_siluKernel "xReg" "gateReg" "residualReg" "outReg" b
+def gate (b : Nat) := FusedSiLU.Kernels.silu_gateKernel "xReg" "gateReg" "zReg" b
+def activation (b : Nat) := FusedSiLU.Kernels.silu_activationKernel "zReg" "siluReg" b
+def residual (b : Nat) := FusedSiLU.Kernels.silu_residualKernel "siluReg" "residualReg" "outReg" b
+def fp64Softmax (b : Nat) := FloatDTypeSoftmax.Kernels.stable_softmax_fp64Kernel "xReg" "yReg" b
+def swiglu (n b : Nat) := FusedSwiglu.Kernels.swiglu_fusedKernel "X" "Y" "OUT" n b
+def logExp (b : Nat) := LogExp.log_expKernel "xReg" "yReg" b
+def logExpGuarded (b : Nat) := LogExp.log_exp_guardedKernel "xReg" "yReg" b
+def reciprocalSoftmax (b : Nat) := SoftmaxReciprocal.Kernels.reciprocal_softmaxKernel "xReg" "yReg" b
+def stableSoftmax (b : Nat) := SoftmaxStable.Kernels.stable_softmaxKernel "xReg" "yReg" b
+def stableLSE (b : Nat) := StableLogSumExp.Kernels.guarded_log_sum_expKernel "xReg" "yReg" b
 
 def unfusedSiLU (b : Nat) :=
   FusedSiLU.Kernels.unfusedSiLUKernel "xReg" "gateReg" "residualReg" "zReg" "siluReg" "outReg" b
 def unfusedSwiglu (n b : Nat) := FusedSwiglu.Kernels.swiglu_unfused "X" "Y" "S" "OUT" n b
-def originalReciprocalSoftmax (b : Nat) := SoftmaxReciprocal.Kernels.stableSoftmaxKernel "xReg" "yReg" b
+def originalReciprocalSoftmax (b : Nat) := SoftmaxReciprocal.Kernels.stable_softmaxKernel "xReg" "yReg" b
 
 reflect_kernel unfusedSiLU
 reflect_kernel unfusedSwiglu

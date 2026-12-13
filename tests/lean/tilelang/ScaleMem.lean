@@ -3,14 +3,16 @@ import VeriTile.TileLang.Scale.Mem
 import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.TileScaleMem
-open Lean VeriTile.Dist VeriTile.Dist.Primitive VeriTile.TileLang.Scale.Mem
+open Lean VeriTile.TileLang VeriTile.Dist VeriTile.Dist.Primitive VeriTile.TileLang.Scale.Mem
 
 -- Ask the actual public grammar before using the hand-transcribed S2 mapping.
+-- #94 (owner 2026-12-10, item 9.17 (a)) adds `ld` and `st` to `syntacticCall`;
+-- `atom_add` is not among the names #94, #179 and #221 need and stays rejected.
 run_cmd
   for (body, expected) in [
       ("T.copy(X, Y)", Bool.true),
-      ("T.ld(X[0], Y[0], scope=\"sys\", sem=\"acquire\")", Bool.false),
-      ("T.st(X[0], Y[0], scope=\"sys\", sem=\"release\")", Bool.false),
+      ("T.ld(X[0], Y[0], scope=\"sys\", sem=\"acquire\")", Bool.true),
+      ("T.st(X[0], Y[0], scope=\"sys\", sem=\"release\")", Bool.true),
       ("T.atom_add(X[0], 1, scope=\"sys\", sem=\"acq_rel\")", Bool.false)] do
     let source := "tilescale { @tilelang.jit def f(X, Y): {with T.Kernel(1, threads=32) as b: {" ++
       body ++ "}; return X} }"
@@ -21,6 +23,28 @@ private def p : Addr := ⟨.global 0, "flag", 3⟩
 private def writer := Agent.rank 0
 private def reader := Agent.rank 1
 private def args (issuer : Agent) : Args := { issuer, cells := [p], src := [], dst := [], word := p }
+
+-- The parsed call reaches `lower` with its own callee, scope and sem strings.
+private def firstCall : Program → Option (Name × List Argument)
+  | ⟨_, _, _, .direct ⟨_, _, .kernel _ _ (.invoke f as :: _) :: _⟩⟩ => some (f, as)
+  | _ => none
+
+private def string? (key : Name) (as : List Argument) : Option String :=
+  as.findSome? fun | .keyword k (.string s) => if k == key then some s else none | _ => none
+
+private def lowerParsed (prog : Program) (agent : Agent) : Option Instance := do
+  let (f, as) ← firstCall prog
+  let op ← match f with
+    | `T.ld => some (Operation.ld (as.any fun | .keyword `nc (.boolean b) => b | _ => Bool.false))
+    | `T.st => some .st
+    | _ => none
+  lower .tileScale71e7145 op (← string? `scope as) (← string? `sem as) (args agent)
+
+private def ldCall : Program := tilescale { @tilelang.jit def f(X, Y): {with T.Kernel(1, threads=32) as b: {T.ld(X[0], Y[0], scope="sys", sem="acquire")}; return X} }
+private def stCall : Program := tilescale { @tilelang.jit def f(X, Y): {with T.Kernel(1, threads=32) as b: {T.st(X[0], Y[0], scope="sys", sem="release")}; return X} }
+
+example : lowerParsed ldCall reader = some (.lanes [[.access .load p (.atomic .sys .acquire)]]) := rfl
+example : lowerParsed stCall writer = some (.lanes [[.access .store p (.atomic .sys .release)]]) := rfl
 
 private def emits (pin : Source) (op : Operation) (scope sem : String) (agent : Agent) (e : Event) : Prop :=
   lower pin op scope sem (args agent) = some (.lanes [[e]])

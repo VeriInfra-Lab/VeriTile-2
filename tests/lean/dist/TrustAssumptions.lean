@@ -149,6 +149,36 @@ info: Trust assumptions used by usingA15:
 #guard_msgs in
 #print_trust_assumptions usingA15
 
+example : TrustAssumptions.d6_fixed_allgather_gathered.affectedKernels =
+    ["D6 kernel_consumer_m_parallel_scatter_group_gemm"] := rfl
+
+theorem usingA20 (h : Assumption.d6_fixed_allgather_gathered) : Assumption.d6_fixed_allgather_gathered := h
+
+/--
+info: Trust assumptions used by usingA20:
+  d6_fixed_allgather_gathered (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA20
+
+example : TrustAssumptions.d4_ring_signal_fence_cumulative.affectedKernels =
+    ["D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"] := rfl
+
+example : TrustAssumptions.d4_ring_signal_wait_acquire.affectedKernels =
+    ["D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"] := rfl
+
+theorem usingA21A22 (hf : Assumption.d4_ring_signal_fence_cumulative)
+    (hw : Assumption.d4_ring_signal_wait_acquire) :
+    Assumption.d4_ring_signal_fence_cumulative ∧ Assumption.d4_ring_signal_wait_acquire := ⟨hf, hw⟩
+
+/--
+info: Trust assumptions used by usingA21A22:
+  d4_ring_signal_fence_cumulative (semantic source)
+  d4_ring_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA21A22
+
 example : TrustAssumptions.cuda_warp_shuffle_premise.sourceOrRationale = "PrimitiveSources.md §7 A16" := rfl
 
 example : TrustAssumptions.cuda_warp_shuffle_premise.affectedKernels = ["K-M D2"] := rfl
