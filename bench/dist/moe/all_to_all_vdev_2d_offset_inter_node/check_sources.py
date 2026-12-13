@@ -252,7 +252,8 @@ READER_POLL = ("            if src_node != node_id:\n"
 PAD_OFFS = "        offs = tl.arange(0, sig_pad_len)\n"
 PAD_ZERO = "        tl.store(signal_pad + offs, 0)\n"
 CAS_CLEAR = "        tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))\n"
-PE_BARRIER = "        libshmem_device.barrier_all_block()\n        if not rank_in_row:\n"
+# C8's window: the quiet and CTA barrier right after the zeroing branch (A13 reading 3).
+ZERO_WINDOW = "        libshmem_device.quiet()\n        __syncthreads()\n"
 PUSH_PUT_END = '                    tgt_relay,\n                )\n            membar(scope="gl")\n'
 FORWARD = (
     "        for fwd_src_node in range(nnodes):\n"
@@ -309,18 +310,21 @@ REPAIRS = [
     # C7: issuer quiet before the closing grid rendezvous.
     ("C7", "L308", [(GRID + "    if pid == 0:\n", QUIET + GRID + "    if pid == 0:\n")]),
     # C8 (owner (9) item 7, Q4 (b)): thread 0 zeroes every signal word with
-    # signal_op SET; quiet completes the SETs before the L142 PE barrier. The
-    # plain vector store goes: it cleared only the CAS words, whose one user C15
-    # deletes (owner 2026-12-11, #1451 Q-a (b)). Its index vector `offs` (L141)
-    # goes with it, as it had no other use (owner 2026-12-13, A13 reading 3).
+    # signal_op SET. The plain vector store goes: it cleared only the CAS words,
+    # whose one user C15 deletes (owner 2026-12-11, #1451 Q-a (b)). Its index
+    # vector `offs` (L141) goes with it, as it had no other use (owner
+    # 2026-12-13, A13 reading 3). The zeroing is followed immediately by a quiet,
+    # which completes the SETs, and a CTA barrier, before the L140 store and the
+    # L142 PE barrier (owner 2026-12-13 list 18 item 1a: entry (b) of reading 3
+    # takes entry (a)'s one-quiet window).
     ("C8", "L139-142", [
         (PAD_OFFS + PAD_ZERO,
          "        if thread_idx == 0:\n"
          "            for zero_word in range(1 + nnodes):\n"
          "                libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"
          "            for zero_word in range(local_world_size):\n"
-         "                libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"),
-        (PE_BARRIER, "        libshmem_device.quiet()\n" + PE_BARRIER)]),
+         "                libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"
+         + ZERO_WINDOW)]),
     # C9: names for the relay's descriptor words (the per_node_offsets
     # parameter's region, unused by the pin, grown to 2 * nsplits by H1), the
     # reader's forward words (spare signal-pad words) and the forward slots
@@ -511,7 +515,8 @@ def verify_repair_semantics(source):
     if (walk_calls(kernel, "ld_acquire") or walk_calls(kernel, "dl.symm_at")
             or any(isinstance(n, ast.While) for n in ast.walk(kernel))):
         raise ValueError("a plain or peer-word poll remains")  # C3, C6
-    # C8: no plain store reaches a signal word; thread 0 zeroes them with SET; quiet before the PE barrier.
+    # C8: no plain store reaches a signal word; thread 0 zeroes them with SET; the
+    # branch is followed immediately by a quiet and a CTA barrier, before the PE barrier.
     setup = next(s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
                  and any(is_call(t, "libshmem_device.barrier_all_block") for t in s.body))
     # Every name bound to a signal-pad address (signal_pad and its aliases at L133);
@@ -520,7 +525,8 @@ def verify_repair_semantics(source):
                             and len(s.targets) == 1 and ast.unparse(s.value).split(" + ")[0] == "signal_pad"}
     stores = [ast.unparse(c) for name in ("tl.store", "st") for c in walk_calls(kernel, name)
               if c.args and ast.unparse(c.args[0]).split(" + ")[0] in pad]
-    zero = [s for s in setup.body if isinstance(s, ast.If) and ast.unparse(s.test) == "thread_idx == 0"]
+    zero = [s for s in setup.body if isinstance(s, ast.If) and ast.unparse(s.test) == "thread_idx == 0"
+            and walk_calls(s, "libshmem_device.signal_op")]
     pe = next(i for i, t in enumerate(setup.body) if is_call(t, "libshmem_device.barrier_all_block"))
     want = ["for zero_word in range(1 + nnodes):\n    libshmem_device.signal_op(signal_pad + zero_word, 0, "
             "libshmem_device.NVSHMEM_SIGNAL_SET, rank)",
@@ -528,8 +534,11 @@ def verify_repair_semantics(source):
             "libshmem_device.NVSHMEM_SIGNAL_SET, rank)"]
     if (stores
             or len(zero) != 1 or [ast.unparse(s) for s in zero[0].body] != want
-            or setup.body.index(zero[0]) > pe or not is_call(setup.body[pe - 1], "libshmem_device.quiet")):
-        raise ValueError("signal words must be zeroed by signal_op SET and completed before the PE barrier")
+            or not (setup.body.index(zero[0]) + 2 < pe
+                    and is_call(setup.body[setup.body.index(zero[0]) + 1], "libshmem_device.quiet")
+                    and is_call(setup.body[setup.body.index(zero[0]) + 2], "__syncthreads"))):
+        raise ValueError("signal words must be zeroed by signal_op SET, followed immediately by a quiet and a CTA "
+                         "barrier before the PE barrier")
     # C2 + C10: the pushed data and both descriptors precede the push quiet, then a CTA barrier, then the signal.
     tail, k = signal_tail(kernel, "per_node_data_signal + node_id")
     puts_completed_before(tail, k, "the relay signal must follow every pushing thread's quiet and a CTA barrier")
@@ -591,6 +600,15 @@ def verify_repair_semantics(source):
                 if isinstance(n, ast.Name) and id(n) not in remote} & metadata
         if used:
             raise ValueError(f"exchanged metadata used before the SHMEM-family wait: {sorted(used)}")
+    # C11's window (A13 reading 3, owner list 18 item 1e): the signal branch is the last
+    # statement of CTA 0's `if pid == 0` block, and the next kernel statement, outside
+    # that block, is the issuer's quiet, followed immediately by the grid barrier.
+    # Checked last: the second P8 control reads metadata at that spot.
+    after_cta0 = body.index(cta0[0]) + 1
+    if (fk != len(block) - 1 or not is_call(body[after_cta0], "libshmem_device.quiet")
+            or not is_call(body[after_cta0 + 1], "barrier_on_this_grid")):
+        raise ValueError("the forward signal must end CTA 0's block, followed immediately by the issuer's quiet "
+                         "and the grid barrier")
 
 
 def verify_host(source):
@@ -656,6 +674,8 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
     # M6 and M6b put the removed `offs` back before the C8 branch, with a clear through it.
     ZERO_BRANCH = "        if thread_idx == 0:\n            for zero_word in range(1 + nnodes):\n"
     fwd_quiet = "                )\n        libshmem_device.quiet()\n        __syncthreads()\n        if thread_idx == 0:\n"
+    # M7-M8 (owner list 18 item 1d) put work into C8's window; M9 (item 1e) into C11's.
+    zero_window = ZERO_WINDOW + "        last_stage"
     mutations = [
         # M1: C2's quiet moved before the push loop, so the puts are no longer completed before the signal.
         ("M1", body.replace('            membar(scope="gl")\n            libshmem_device.quiet()\n',
@@ -680,6 +700,15 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
                              + "        tl.store(intra_barrier_signal + offs, 0, mask=offs < local_world_size)\n"
                              + ZERO_BRANCH, 1),
          "zeroed by signal_op SET"),
+        # M7: a data-dependent branch between the zeroing branch and its quiet.
+        ("M7", body.replace(zero_window, "        if ld(in_splits) > 0:\n            tl.store(send_recv_num_tokens, 0)\n"
+                            + zero_window, 1), "zeroed by signal_op SET"),
+        # M8: an ordinary write by thread 0 between the quiet and the CTA barrier.
+        ("M8", body.replace(zero_window, zero_window.replace(
+            "        __syncthreads()\n", "        if thread_idx == 0:\n            tl.store(send_recv_num_tokens, 0)\n"
+            "        __syncthreads()\n"), 1), "zeroed by signal_op SET"),
+        # M9: a scalar binding after the forward signal, inside CTA 0's block (before the quiet outside it).
+        ("M9", body.replace(FORWARD, FORWARD + "        fwd_done = 1\n", 1), "followed immediately by the issuer's quiet"),
     ]
     for label, text, reason in mutations:
         if text == body or not rejected(lambda: verify_repair_semantics(text), reason):
@@ -749,7 +778,7 @@ def main():
     check_diagnostics(fixed_fixture)
     print(f"Repaired source: {len(REPAIRS)} listed repairs, {repaired['statements']} top-level statements match "
           f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and every signal, "
-          f"SHMEM-family waits, signal words zeroed by SET, the relay forwards after its own wait, the reader waits "
+          f"SHMEM-family waits, signal words zeroed by SET with a quiet and a CTA barrier right after, the relay forwards after its own wait, the reader waits "
           f"on its own words and reads its own memory, metadata read only after the wait (P8); host buffers grown; "
           f"no L272 CAS barrier and no plain store to a signal word (C15).")
     print(f"Non-repair changes: {len(NON_REPAIRS)} listed, not defect fixes: "
@@ -757,7 +786,7 @@ def main():
           + " (N1: explicit int32 cast of nsplits in `p + nsplits - 1`; N2: constexpr table choice at L137 "
             "instead of the L155 runtime-arm rebinding) for the front end (#1534); program unchanged.")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
-          f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
+          f"M7-M9 (work in the C8 and C11 windows), M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
     print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
           "every repair site follows it.")
 

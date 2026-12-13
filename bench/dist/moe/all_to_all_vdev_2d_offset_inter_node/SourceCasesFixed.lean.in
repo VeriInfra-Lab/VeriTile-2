@@ -91,9 +91,10 @@ def all_to_all_v_2d_inter_node_kernel
                 libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
             for zero_word in range(local_world_size):
                 libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
+        libshmem_device.quiet()
+        __syncthreads()
         last_stage = (stage + total_stages - 1) % total_stages
         tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)
-        libshmem_device.quiet()
         libshmem_device.barrier_all_block()
         if not rank_in_row:
             transpose_kernel(
