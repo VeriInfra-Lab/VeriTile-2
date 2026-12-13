@@ -490,44 +490,44 @@ private theorem fixedFree_ctaBar_wait (r : Fin 2) (n : Nat) :
 theorem mem_threadSteps {T : Nat} {P : Params} {r : Fin 2} {t : Nat} {st : Step}
     (h : st ∈ threadSteps T P r t) :
     (st.seg = idleSeg (thr r t) ∨ st.seg = exchThreadSeg T P r t) ∧
-    ((∃ rnd, st.head = emitE (thr r t) (threadEntry perCta (cta0Cta r) rnd) ∧ st.tail = []) ∨
-     (st.head = emitE (thr r t) (threadExit perCta (cta0Cta r)) ∧ st.tail = []) ∨
-     (∃ ht : t < 2, st.head = pubE_thr r ⟨t, ht⟩ ∧ st.tail = [pubS_thr r ⟨t, ht⟩]) ∨
-     (∃ ht : t < 2, st.head = conE_thr r ⟨t, ht⟩ ∧ st.tail = [conS_thr r ⟨t, ht⟩]) ∨
-     (st.head = ctaBarBump r t ∧ st.tail = []) ∨
-     (∃ n, st.head = ctaBarWait T r t n ∧ st.tail = [])) := by
+    (((∃ rnd, st.head = emitE (thr r t) (threadEntry perCta (cta0Cta r) rnd) ∧ st.tail = []) ∨
+      (st.head = emitE (thr r t) (threadExit perCta (cta0Cta r)) ∧ st.tail = []) ∨
+      (∃ ht : t < 2, st.head = pubE_thr r ⟨t, ht⟩ ∧ st.tail = [pubS_thr r ⟨t, ht⟩])) ∨
+     ((∃ ht : t < 2, st.head = conE_thr r ⟨t, ht⟩ ∧ st.tail = [conS_thr r ⟨t, ht⟩]) ∨
+      (st.head = ctaBarBump r t ∧ st.tail = []) ∨
+      (∃ n, st.head = ctaBarWait T r t n ∧ st.tail = []))) := by
   simp only [threadSteps, threadK11, threadExch, List.mem_append] at h
   by_cases ht : t < 2
   · simp only [ht, ↓reduceDIte, List.mem_cons, List.not_mem_nil, or_false] at h
     rcases h with (((rfl | (rfl | rfl)) | (rfl | rfl | rfl)) | (rfl | rfl)) |
         ((rfl | (rfl | rfl)) | (rfl | rfl | rfl))
-    · exact ⟨.inl rfl, .inl ⟨1, rfl, rfl⟩⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inl ⟨ht, rfl, rfl⟩))⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inr (.inl ⟨ht, rfl, rfl⟩)))⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inr (.inr (.inl ⟨rfl, rfl⟩))))⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inr (.inr (.inr ⟨1, rfl, rfl⟩))))⟩
-    · exact ⟨.inl rfl, .inr (.inl ⟨rfl, rfl⟩)⟩
-    · exact ⟨.inl rfl, .inl ⟨2, rfl, rfl⟩⟩
-    · exact ⟨.inr rfl, .inr (.inl ⟨rfl, rfl⟩)⟩
-    · exact ⟨.inl rfl, .inl ⟨3, rfl, rfl⟩⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inl ⟨ht, rfl, rfl⟩))⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inr (.inl ⟨ht, rfl, rfl⟩)))⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inr (.inr (.inl ⟨rfl, rfl⟩))))⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inr (.inr (.inr ⟨2, rfl, rfl⟩))))⟩
-    · exact ⟨.inl rfl, .inr (.inl ⟨rfl, rfl⟩)⟩
+    · exact ⟨.inl rfl, .inl (.inl ⟨1, rfl, rfl⟩)⟩
+    · exact ⟨.inl rfl, .inl (.inr (.inr ⟨ht, rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inr (.inl ⟨ht, rfl, rfl⟩)⟩
+    · exact ⟨.inl rfl, .inr (.inr (.inl ⟨rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inr (.inr (.inr ⟨1, rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inl (.inr (.inl ⟨rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inl (.inl ⟨2, rfl, rfl⟩)⟩
+    · exact ⟨.inr rfl, .inl (.inr (.inl ⟨rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inl (.inl ⟨3, rfl, rfl⟩)⟩
+    · exact ⟨.inl rfl, .inl (.inr (.inr ⟨ht, rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inr (.inl ⟨ht, rfl, rfl⟩)⟩
+    · exact ⟨.inl rfl, .inr (.inr (.inl ⟨rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inr (.inr (.inr ⟨2, rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inl (.inr (.inl ⟨rfl, rfl⟩))⟩
   · simp only [ht, ↓reduceDIte, List.mem_cons, List.not_mem_nil, or_false] at h
     rcases h with (((rfl | rfl) | (rfl | rfl | rfl)) | (rfl | rfl)) |
         ((rfl | rfl) | (rfl | rfl | rfl))
-    · exact ⟨.inl rfl, .inl ⟨1, rfl, rfl⟩⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inr (.inr (.inl ⟨rfl, rfl⟩))))⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inr (.inr (.inr ⟨1, rfl, rfl⟩))))⟩
-    · exact ⟨.inl rfl, .inr (.inl ⟨rfl, rfl⟩)⟩
-    · exact ⟨.inl rfl, .inl ⟨2, rfl, rfl⟩⟩
-    · exact ⟨.inr rfl, .inr (.inl ⟨rfl, rfl⟩)⟩
-    · exact ⟨.inl rfl, .inl ⟨3, rfl, rfl⟩⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inr (.inr (.inl ⟨rfl, rfl⟩))))⟩
-    · exact ⟨.inl rfl, .inr (.inr (.inr (.inr (.inr ⟨2, rfl, rfl⟩))))⟩
-    · exact ⟨.inl rfl, .inr (.inl ⟨rfl, rfl⟩)⟩
+    · exact ⟨.inl rfl, .inl (.inl ⟨1, rfl, rfl⟩)⟩
+    · exact ⟨.inl rfl, .inr (.inr (.inl ⟨rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inr (.inr (.inr ⟨1, rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inl (.inr (.inl ⟨rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inl (.inl ⟨2, rfl, rfl⟩)⟩
+    · exact ⟨.inr rfl, .inl (.inr (.inl ⟨rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inl (.inl ⟨3, rfl, rfl⟩)⟩
+    · exact ⟨.inl rfl, .inr (.inr (.inl ⟨rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inr (.inr (.inr ⟨2, rfl, rfl⟩))⟩
+    · exact ⟨.inl rfl, .inl (.inr (.inl ⟨rfl, rfl⟩))⟩
 
 theorem perThread_sound (T : Nat) (hT : 2 ≤ T) (P : Params) : (perThreadComp T hT P).Sound where
   cta0 r st hst := by
@@ -566,7 +566,7 @@ theorem perThread_sound (T : Nat) (hT : 2 ≤ T) (P : Params) : (perThreadComp T
         · rcases hseg with h | h <;> rw [h] <;> rfl
         · intro x hx
           simp only [Step.emits, List.mem_cons] at hx
-          rcases hgrp with ⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩ | ⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩ <;>
+          rcases hgrp with (⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩) | (⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩) <;>
             rw [h1, h2] at hx
           · simp only [List.not_mem_nil, or_false] at hx; subst hx; rfl
           · simp only [List.not_mem_nil, or_false] at hx; subst hx; rfl
@@ -578,7 +578,7 @@ theorem perThread_sound (T : Nat) (hT : 2 ≤ T) (P : Params) : (perThreadComp T
             · simp only [List.mem_singleton] at hx; subst hx; rfl
           · simp only [List.not_mem_nil, or_false] at hx; subst hx; rfl
           · simp only [List.not_mem_nil, or_false] at hx; subst hx; rfl
-        · rcases hgrp with ⟨_, _, h2⟩ | ⟨_, h2⟩ | ⟨_, h1, h2⟩ | ⟨_, h1, h2⟩ | ⟨_, h2⟩ | ⟨_, _, h2⟩
+        · rcases hgrp with (⟨_, _, h2⟩ | ⟨_, h2⟩ | ⟨_, h1, h2⟩) | (⟨_, h1, h2⟩ | ⟨_, h2⟩ | ⟨_, _, h2⟩)
           · exact .inl h2
           · exact .inl h2
           · exact .inr ⟨_, _, _, _, _, _, _, h1, h2, rfl, rfl⟩
@@ -588,7 +588,7 @@ theorem perThread_sound (T : Nat) (hT : 2 ≤ T) (P : Params) : (perThreadComp T
       · simp only [thr_cta?, Option.some.injEq] at hc; subst hc; rfl
       · obtain ⟨-, hgrp⟩ := mem_threadSteps hst
         simp only [Step.emits, List.mem_cons] at hx
-        rcases hgrp with ⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩ | ⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩ <;>
+        rcases hgrp with (⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩) | (⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩) <;>
           rw [h1, h2] at hx
         · simp only [List.not_mem_nil, or_false] at hx; subst hx; simp [emitE, threadEntry] at htr
         · simp only [List.not_mem_nil, or_false] at hx; subst hx; simp [emitE, threadExit] at htr
@@ -607,7 +607,7 @@ theorem perThread_sound (T : Nat) (hT : 2 ≤ T) (P : Params) : (perThreadComp T
           (mem_ctaRoster t.isLt) (ctaRoster_length T r)
       · obtain ⟨-, hgrp⟩ := mem_threadSteps hst
         simp only [Step.emits, List.mem_cons] at hx
-        rcases hgrp with ⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩ | ⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩ <;>
+        rcases hgrp with (⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩) | (⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩) <;>
           rw [h1, h2] at hx
         · simp only [List.not_mem_nil, or_false] at hx; subst hx; exact fixedFree_word_wait ..
         · simp only [List.not_mem_nil, or_false] at hx; subst hx; exact fixedFree_word_bump ..
@@ -632,7 +632,7 @@ theorem perThread_structural (T : Nat) (hT : 2 ≤ T) (P : Params) :
       rw [hth] at hpl; simp only [Option.some.injEq] at hpl; subst hpl
       obtain ⟨-, hgrp⟩ := mem_threadSteps hst
       simp only [Step.emits, List.mem_cons] at hx
-      rcases hgrp with ⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩ | ⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩ <;>
+      rcases hgrp with (⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩) | (⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩) <;>
         rw [h1, h2] at hx
       · simp only [List.not_mem_nil, or_false] at hx; subst hx; simp [emitE, threadEntry]
       · simp only [List.not_mem_nil, or_false] at hx; subst hx; simp [emitE, threadExit]
@@ -840,7 +840,7 @@ theorem perThread_writesIn {init : DistState} {sched : Schedule} {f : Config Nat
     obtain ⟨st, hst, hxst⟩ : ∃ st ∈ threadSteps T P r t.val, x ∈ st.emits := by simpa [flat] using hx
     obtain ⟨-, hgrp⟩ := mem_threadSteps hst
     simp only [Step.emits, List.mem_cons] at hxst
-    rcases hgrp with ⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨ht, h1, h2⟩ | ⟨ht, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩ <;>
+    rcases hgrp with (⟨_, h1, h2⟩ | ⟨h1, h2⟩ | ⟨ht, h1, h2⟩) | (⟨ht, h1, h2⟩ | ⟨h1, h2⟩ | ⟨_, h1, h2⟩) <;>
       rw [h1, h2] at hxst
     · simp only [List.not_mem_nil, or_false] at hxst; subst hxst
       simp [emitE, threadEntry, Event.accesses] at hacc
