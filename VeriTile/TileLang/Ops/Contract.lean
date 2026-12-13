@@ -4,8 +4,11 @@ import VeriTile.TileLang.DSL.TileOps
 
 /-! A5.1 (#95). The contract framework of the TileLang tile operators.
 
-UNSIGNED: the declarations of this file await the A5.1 sign-off. The
-statements A5.2 to A5.6 prove are stubbed in `VeriTile.Staging.TileLang.OpsSpec`.
+Signed by the user on 2026-12-13 (A5.1, #95): the seven definitions marked "Signed." and the
+six theorems on `Contract.run` and `TileOpCall.run`. Not signed: `Expr.Region.cells`,
+`Contract.Sound.frame` and the toy operators. The statements of A5.2, A5.3 and A5.5 are
+proved in `VeriTile.TileLang.Ops.Copy`, `Ops.Gemm` and `Ops.Reduce` and are signed by #96,
+#97 and #99.
 
 A tile-operator call (`TileOpCall`, A3.6) is given a meaning by a `Contract`: the agent that
 runs it, a precondition, its read and write footprints and its effect on the distributed state.
@@ -33,7 +36,7 @@ end Expr
 
 namespace Ops
 
-/-- UNSIGNED. The contract of one tile-operator call. `agent` runs the call;
+/-- Signed. The contract of one tile-operator call. `agent` runs the call;
 `pre σ` is its precondition in the state `σ` it starts in; `reads σ` and `writes σ` are
 the cells it may read and may write; `effect σ` is the state it ends in when `pre σ` holds.
 The precondition is decidable so that the execution rule is a plain `if`; the rule is
@@ -48,27 +51,27 @@ structure Contract where
 
 attribute [instance] Contract.decPre
 
-/-- UNSIGNED. The execution rule: a call whose precondition fails is a failed
+/-- Signed. The execution rule: a call whose precondition fails is a failed
 execution; otherwise it ends in the state its effect gives. -/
 def Contract.run (k : Contract) (σ : DistState) : Option DistState :=
   if k.pre σ then some (k.effect σ) else none
 
-/-- UNSIGNED. A contract as an S3 segment of its agent. -/
+/-- Signed. A contract as an S3 segment of its agent. -/
 def Contract.segment (k : Contract) : Segment :=
   ⟨k.agent, k.run, k.reads, k.writes⟩
 
-/-- UNSIGNED. A sound contract: its segment has sound footprints (S3.2). -/
+/-- Signed. A sound contract: its segment has sound footprints (S3.2). -/
 def Contract.Sound (k : Contract) : Prop :=
   k.segment.FootprintSound
 
-/-- UNSIGNED. Builds the contract of a call from the calling agent and the names in
+/-- Signed. Builds the contract of a call from the calling agent and the names in
 scope (buffers as regions, scalars as values); an error is an operand that does not resolve. -/
 abbrev Builder := Agent → List (Name × Expr.Scalar) → TileOpCall → Except String Contract
 
-/-- UNSIGNED. The contract builder of each pinned export that has one. -/
+/-- Signed. The contract builder of each pinned export that has one. -/
 abbrev Library := Name → Option Builder
 
-/-- UNSIGNED. The execution rule of a call: it fails without a library entry for
+/-- Signed. The execution rule of a call: it fails without a library entry for
 its export, when its operands do not resolve, and when its contract's precondition fails. -/
 def _root_.VeriTile.TileLang.TileOpCall.run (lib : Library) (agent : Agent)
     (names : List (Name × Expr.Scalar)) (c : TileOpCall) (σ : DistState) : Option DistState :=
