@@ -9,7 +9,7 @@ Pinned TileLang source (`tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafd
   calls `_ffi_api.Persistent(domain, wave_size, index, group_size, num_stages, annotations)`.
 * `src/ir.cc:157-237` (`PersistentFor`):
   - `ICHECK(!domain.empty())` (L161)
-  - `last_extent = domain[domain.size() - 1]` (L171)
+  - `last_extent = domain[domain.size() - 1]` (L170)
   - `eff_group_size = max(1, min(group_size, last_extent))` (L171-172)
   - `grouped_domain = [ceildiv(last_extent, eff_group_size), domain[0], ..., domain[k-2], eff_group_size]` (L173-178)
   - `padded_domain_size = prod(grouped_domain)` (L179-182)
@@ -108,7 +108,7 @@ def listProd : List Nat → Nat
   | [] => 1
   | d :: ds => d * listProd ds
 
-/-- Unsigned (#1552, #102 Q3 (b)). Last extent `domain[k - 1]` (`src/ir.cc:171`), or `0` on `[]`. -/
+/-- Unsigned (#1552, #102 Q3 (b)). Last extent `domain[k - 1]` (`src/ir.cc:170`), or `0` on `[]`. -/
 def lastExtent (domain : List Nat) : Nat :=
   domain.getLastD 0
 
