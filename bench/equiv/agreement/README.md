@@ -2,14 +2,13 @@
 
 [Ticket #260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260) shares
 the [pair manifest](../speedup/manifest.json) and [request plan](../speedup/README.md)
-with [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258). The plan is
-blocked before submission. **No pair has a GPU verdict or a measured speedup.**
+with [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258). The three requests are prepared for review. **No pair has a GPU verdict or a measured speedup.**
 
 | Pair and Lean equivalence | Planned agreement outputs | GPU status and outstanding coverage |
 | --- | --- | --- |
-| V3.1 [four_pass_equiv_fused](../softmax_fusion/Equiv.lean#L352) | 3 cases × 1 rank × 1 repeat | Unrun. A second normal seed exercises another row count. A genuine partial row is outside these unmasked kernels. The third-class requirement is open. |
-| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | 3 cases × 2 ranks × 5 repeats | Unrun. Requires both launchers using the same two-rank T07 data and ready-word initialization. |
-| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | 3 cases × 4 ranks × 5 repeats | Unrun. The allocation and logical-to-physical tile mapping are pending review. A ring-path probe alone does not compare the outputs. |
+| V3.1 [four_pass_equiv_fused](../softmax_fusion/Equiv.lean#L352) | 3 cases × 1 rank × 1 repeat | Not run (`v3-agree-001`, `v3-timing-001`). A second normal seed exercises another row count. A genuine partial row is outside these unmasked kernels. The third-class requirement is open. |
+| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | 3 cases × 2 ranks × 5 repeats | Not run (`v3-dist-001`). Both sides use the repaired T07 GEMM. The sequential side waits for every peer first. |
+| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | 3 cases × 4 ranks × 5 repeats | Waiting for hardware (`v3-dist-001`, four ranks). The allocation and logical-to-physical tile mapping are pending review. A ring-path probe alone does not compare the outputs. |
 
 ## Development-side checks
 
@@ -24,8 +23,8 @@ blocked before submission. **No pair has a GPU verdict or a measured speedup.**
    For a version-1 `agree` bundle use
    `PYTHONPATH=scripts python3 -m interp.compare_pair REQUEST BUNDLE --references DIRECTORY`.
    The [comparator](../../../scripts/interp/compare_pair.py#L34) rejects
-   `dist` bundles. A distributed judge still needs to join the two sides by
-   case, repeat and rank, follow the distinct-output hashes, and compare
+   `dist` bundles. The [combined judge](../../../experiments/interp_gpu/batches/v3_judge.py) joins both sides by
+   case, repeat and rank, follows the distinct-output hashes, and compares
    every occurrence, even when repeats share bytes. The plan requires 93
    output pairs and 279 comparison rows if all of it runs.
 3. Check write footprints and NaN/Inf positions exactly, including infinity
@@ -41,3 +40,21 @@ blocked before submission. **No pair has a GPU verdict or a measured speedup.**
    a comparison. Record any in-domain contradiction as a finding on #260.
    Hold the affected pair out of speedup claims until explained and reviewed.
    The coordinator judges the result. The owner reviews classifications.
+
+## Reproduce the table
+
+From the repository root, render the unrun table with
+`PYTHONPATH=scripts python3 -B experiments/interp_gpu/batches/v3_judge.py`.
+After the coordinator returns the three unmodified GPU bundles, point
+the judge at the merged request revision and independent interpreter tensors.
+
+```sh
+PYTHONPATH=scripts python3 -B experiments/interp_gpu/batches/v3_judge.py \
+  --request-commit "$MERGED_SHA" --references "$REFERENCES" \
+  --agree "$AGREEMENT" --timing "$TIMING" --dist "$DISTRIBUTED"
+```
+
+Check each reference against the expected physical output layout.
+A comparison of only the two GPU sides cannot establish agreement with
+the interpreter. Missing references withhold the V3.1 ratio. Protocol v1
+does not supply paired timing for V3.7 or V3.8.
