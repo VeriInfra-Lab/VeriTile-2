@@ -547,6 +547,7 @@ globs = [
   "tests.lean.equiv.T07ChunkedOverlap",
   "tests.lean.equiv.SoftmaxFusion",
   "tests.lean.equiv.GemmRsOverlap",
+  "tests.lean.equiv.Regression",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
