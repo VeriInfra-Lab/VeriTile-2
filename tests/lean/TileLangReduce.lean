@@ -7,7 +7,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 `T.clear` on one example, with the values they compute; a reduction along each axis of a 2×3
 buffer and into a one-element output; the old output combined when `clear=False`. A reduction
 with a mismatched output shape, an integer reduction, a reduction on global memory, a fill of
-another dtype and a scan along a missing `dim` fail. Quoted calls run through `reduceLibrary`
+another dtype, an integer fill outside the buffer dtype's range (`int32`, `int64`, `fp16`, `bf16`,
+`fp32`, `f8e4`, `f8e5`) and a scan along a missing `dim` fail. Quoted calls run through `reduceLibrary`
 with the pinned defaults. -/
 namespace TileLangReduceTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Ops
@@ -218,6 +219,159 @@ theorem call_fill : TileOpCall.run reduceLibrary agent names fillCall σ₀ =
     (fillContract agent A (floatCell .fp32 (some 7))).run σ₀ :=
   TileOpCall.run_of_build rfl rfl σ₀
 
+/-- An `int32` and an `int64` fragment buffer. -/
+private def I : Expr.Region := frag "I" [⟨3, 1⟩] .int
+private def L : Expr.Region := { frag "L" [⟨3, 1⟩] .int with int64 := true }
+private def intNames : List (Name × Expr.Scalar) := [(`I, .region I), (`L, .region L)]
+private def fillInt (buf : Name) (v : Value) : TileOpCall :=
+  ⟨`T.fill, [(`buffer, some (.ident buf)), (`value, some v)]⟩
+
+/-- Control: the int32 maximum fills an `int32` buffer unchanged. -/
+theorem call_fill_int32_max : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `I (.integer 2147483647)) σ₀ = (fillContract agent I (.of .int 2147483647)).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+/-- 2^31 into an `int32` buffer fails: the pinned `Fill` casts the literal to int32 and the
+constant fold raises "Literal value 2147483648 exceeds maximum of int32". -/
+theorem call_fill_int32_over : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `I (.integer 2147483648)) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- -2^31 - 1 into an `int32` buffer fails the same way, below the minimum. -/
+theorem call_fill_int32_under : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `I (.neg (.integer 2147483649))) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- Control: the int32 minimum (-2^31) fills an `int32` buffer unchanged. -/
+theorem call_fill_int32_min : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `I (.neg (.integer 2147483648))) σ₀ =
+      (fillContract agent I (.of .int (-2147483648))).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+/-- An `int64` buffer takes 2^31 unchanged. -/
+theorem call_fill_int64 : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `L (.integer 2147483648)) σ₀ = (fillContract agent L (.of .int 2147483648)).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+/-- Control: `int64` maximum (2^63 - 1) fills an `int64` buffer unchanged. -/
+theorem call_fill_int64_max : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `L (.integer 9223372036854775807)) σ₀ =
+      (fillContract agent L (.of .int 9223372036854775807)).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+/-- Control: `int64` minimum (-2^63) fills an `int64` buffer unchanged. -/
+theorem call_fill_int64_min : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `L (.neg (.integer 9223372036854775808))) σ₀ =
+      (fillContract agent L (.of .int (-9223372036854775808))).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+/-- 2^63 into an `int64` buffer fails: pinned `tvm_ffi` raises `OverflowError`. -/
+theorem call_fill_int64_over : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `L (.integer 9223372036854775808)) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- -2^63 - 1 into an `int64` buffer fails: pinned `tvm_ffi` raises `OverflowError`. -/
+theorem call_fill_int64_under : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `L (.neg (.integer 9223372036854775809))) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- Floating fragment buffers for range checks (`fp16`, `bf16`, `fp32`, `f8e4`, `f8e5`). -/
+private def F16 : Expr.Region := frag "F16" [⟨3, 1⟩] .fp16
+private def BF16 : Expr.Region := frag "BF16" [⟨3, 1⟩] .bf16
+private def F32 : Expr.Region := frag "F32" [⟨3, 1⟩] .fp32
+private def F8E4 : Expr.Region := frag "F8E4" [⟨3, 1⟩] .f8e4
+private def F8E5 : Expr.Region := frag "F8E5" [⟨3, 1⟩] .f8e5
+private def floatNames : List (Name × Expr.Scalar) :=
+  [(`F16, .region F16), (`BF16, .region BF16), (`F32, .region F32),
+   (`F8E4, .region F8E4), (`F8E5, .region F8E5)]
+
+/-- Control: `fp16` maximum (65504) fills an `fp16` buffer. -/
+theorem call_fill_fp16_max : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F16 (.integer 65504)) σ₀ =
+      (fillContract agent F16 (floatCell .fp16 (some (65504 : ℝ)))).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+/-- Control: `fp16` minimum (-65504) fills an `fp16` buffer. -/
+theorem call_fill_fp16_min : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F16 (.neg (.integer 65504))) σ₀ =
+      (fillContract agent F16 (floatCell .fp16 (some (-65504 : ℝ)))).run σ₀ := by
+  have h : TileOpCall.run reduceLibrary agent floatNames
+      (fillInt `F16 (.neg (.integer 65504))) σ₀ =
+        (fillContract agent F16 (floatCell .fp16 (some ((-65504 : Int) : ℝ)))).run σ₀ :=
+    TileOpCall.run_of_build rfl rfl σ₀
+  simpa using h
+
+/-- 65505 into an `fp16` buffer fails (exceeds `kMaxFloat16 = 65504`). -/
+theorem call_fill_fp16_over : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F16 (.integer 65505)) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- 70000 into an `fp16` buffer fails (the concrete case from #1630). -/
+theorem call_fill_fp16_70000 : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F16 (.integer 70000)) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- -65505 into an `fp16` buffer fails (below `-kMaxFloat16 = -65504`). -/
+theorem call_fill_fp16_under : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F16 (.neg (.integer 65505))) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- Control: `2^63 - 1` fits in both `tvm_ffi` `int64` and `bf16` (`< kMaxBFloat16`). -/
+theorem call_fill_bf16_int64_max : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `BF16 (.integer 9223372036854775807)) σ₀ =
+      (fillContract agent BF16 (floatCell .bf16 (some (9223372036854775807 : ℝ)))).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+/-- `2^63` into a `bf16` buffer fails (rejected by `tvm_ffi` `OverflowError`). -/
+theorem call_fill_bf16_over : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `BF16 (.integer 9223372036854775808)) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- `-2^63 - 1` into a `bf16` buffer fails (rejected by `tvm_ffi` `OverflowError`). -/
+theorem call_fill_bf16_under : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `BF16 (.neg (.integer 9223372036854775809))) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- Control: `2^63 - 1` fits in both `tvm_ffi` `int64` and `fp32` (`< FLT_MAX`). -/
+theorem call_fill_fp32_int64_max : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F32 (.integer 9223372036854775807)) σ₀ =
+      (fillContract agent F32 (floatCell .fp32 (some (9223372036854775807 : ℝ)))).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+/-- `2^63` into an `fp32` buffer fails (rejected by `tvm_ffi` `OverflowError`). -/
+theorem call_fill_fp32_over : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F32 (.integer 9223372036854775808)) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- `-2^63 - 1` into an `fp32` buffer fails (rejected by `tvm_ffi` `OverflowError`). -/
+theorem call_fill_fp32_under : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F32 (.neg (.integer 9223372036854775809))) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- Control & boundary for `f8e4` (`kMaxE4M3 = 448`) and `f8e5` (`kMaxE5M2 = 57344`). -/
+theorem call_fill_f8e4_max : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F8E4 (.integer 448)) σ₀ =
+      (fillContract agent F8E4 (floatCell .f8e4 (some (448 : ℝ)))).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+theorem call_fill_f8e4_over : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F8E4 (.integer 449)) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+theorem call_fill_f8e5_max : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F8E5 (.integer 57344)) σ₀ =
+      (fillContract agent F8E5 (floatCell .f8e5 (some (57344 : ℝ)))).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+theorem call_fill_f8e5_over : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F8E5 (.integer 57345)) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- Decimal literals (including out-of-range float literals like `4.0e38`) remain refused. -/
+theorem call_fill_decimal_fails : TileOpCall.run reduceLibrary agent floatNames
+    (fillInt `F32 (.decimal "4.0e38")) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
 /-- A buffer name not in scope does not resolve, so the call fails. -/
 theorem call_unresolved :
     TileOpCall.run reduceLibrary agent [] sumCall σ₀ = none :=
@@ -240,6 +394,31 @@ theorem call_unresolved :
 #axiomsClean run_cumsum_inplace
 #axiomsClean run_fill_clear
 #axiomsClean call_max
+#axiomsClean call_fill_int32_max
+#axiomsClean call_fill_int32_min
+#axiomsClean call_fill_int32_over
+#axiomsClean call_fill_int32_under
+#axiomsClean call_fill_int64
+#axiomsClean call_fill_int64_max
+#axiomsClean call_fill_int64_min
+#axiomsClean call_fill_int64_over
+#axiomsClean call_fill_int64_under
+#axiomsClean call_fill_fp16_max
+#axiomsClean call_fill_fp16_min
+#axiomsClean call_fill_fp16_over
+#axiomsClean call_fill_fp16_70000
+#axiomsClean call_fill_fp16_under
+#axiomsClean call_fill_bf16_int64_max
+#axiomsClean call_fill_bf16_over
+#axiomsClean call_fill_bf16_under
+#axiomsClean call_fill_fp32_int64_max
+#axiomsClean call_fill_fp32_over
+#axiomsClean call_fill_fp32_under
+#axiomsClean call_fill_f8e4_max
+#axiomsClean call_fill_f8e4_over
+#axiomsClean call_fill_f8e5_max
+#axiomsClean call_fill_f8e5_over
+#axiomsClean call_fill_decimal_fails
 #print_trust_assumptions VeriTile.TileLang.Ops.reduceContract_sound
 #print_trust_assumptions run_sum_M
 

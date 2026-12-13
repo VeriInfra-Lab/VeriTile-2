@@ -310,12 +310,12 @@ private theorem stmtsFoot_append_pure (c1 c2 : List Stmt) (hp : c2.all pureStmt 
 theorem r0Foot_ok (r pid : Fin 2) (b : BlockState) :
     ((rStmtsFootL (bodyCode (r0ComputeBody r pid)) (setRingRegs r pid (peerOf r) b)).map
       (chk (ringAgent r pid) (ringR0R r pid) (ringR0W r pid))) = some Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem r1Foot_ok (r pid : Fin 2) (b : BlockState) :
     ((rStmtsFootL (bodyCode (r1ComputeBody r)) (setRingRegs r pid r b)).map
       (chk (ringAgent r pid) (ringR1R r pid) (ringR1W r pid))) = some Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 /-! ### Every stage's segment stays inside `(footR, footW)` -/
 
@@ -351,10 +351,10 @@ private theorem seg_chk_footLe {args : LaunchArgs} {c : Cta} (ha : args.agent.ct
     simpa [he] using hmem
 
 private theorem r0_enter_id (r pid : Fin 2) (b : BlockState) : (r0Cursor r pid).enter b = some b := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 private theorem r1_enter_id (r pid : Fin 2) (b : BlockState) : (r1Cursor r).enter b = some b := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 private theorem pure_list_of_isPureOther {l : List Stmt} (h : l.all isPureOther = Bool.true) :
     l.all pureStmt = Bool.true :=

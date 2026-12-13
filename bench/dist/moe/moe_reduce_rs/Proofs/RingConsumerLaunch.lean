@@ -159,9 +159,9 @@ theorem ring_resume_r0 (r pid : Fin 2) (b : BlockState) :
     (∀ vs, resumeNext ((ringCursor r pid .r1PhaseArr).prepare (ringArgs r pid) b) vs =
       ringCursor r pid .r1PhaseWait) := by
   fin_cases r <;> fin_cases pid <;>
-    exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, fun _ => by ring_kernel_rfl,
-      fun _ => by ring_kernel_rfl, fun _ => by ring_kernel_rfl,
-      fun _ => by ring_kernel_rfl, fun _ => by ring_kernel_rfl⟩
+    exact ⟨by kernel_rfl, by kernel_rfl, fun _ => by kernel_rfl,
+      fun _ => by kernel_rfl, fun _ => by kernel_rfl,
+      fun _ => by kernel_rfl, fun _ => by kernel_rfl⟩
 
 set_option maxHeartbeats 800000 in
 /-- Intra-slice cursor continuation check (round 1): within `r1Cursor`, the `rs_counter`
@@ -178,8 +178,8 @@ theorem ring_resume_r1 (r pid : Fin 2) (b : BlockState) :
     (∀ vs, ((resumeNext ((ringCursor r pid (.r1Branch Bool.true)).prepare (ringArgs r pid)
       (setRingRegs r pid r b)) vs).prepare (ringArgs r pid) b).map (·.next) = some none) := by
   fin_cases r <;> fin_cases pid <;>
-    exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, fun _ => by ring_kernel_rfl,
-      fun _ => by ring_kernel_rfl⟩
+    exact ⟨by kernel_rfl, by kernel_rfl, fun _ => by kernel_rfl,
+      fun _ => by kernel_rfl⟩
 
 #axiomsClean ringGuard_memFree
 #axiomsClean ring_facts
