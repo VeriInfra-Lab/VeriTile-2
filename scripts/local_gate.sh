@@ -305,6 +305,7 @@ else
              "lake build tests.lean.equiv.WrongSoftmax tests.lean.equiv.OverlapSameRank"
              "lake build bench.equiv.ag_gemm_overlap.SeqLaunch bench.equiv.ag_gemm_overlap.SeqProof bench.equiv.ag_gemm_overlap.Equiv tests.lean.equiv.AgGemmOverlap"
              "lake build EquivSoftmaxFusion tests.lean.equiv.SoftmaxFusion"
+             "lake build EquivGemmRsOverlap tests.lean.equiv.GemmRsOverlap"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
              "lake build tests.lean.dist.IndexQueueSingleSlotModel"
