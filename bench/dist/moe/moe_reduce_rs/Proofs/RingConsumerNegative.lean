@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:243-246,324-327,623-727,922-924
 -- Licence: MIT
--- Changes: four negative / must-fail controls on the 2-CTA/rank D4 ring consumer launch (unrepaired release-only rs_counter, deleted round-1 signal_wait_until, round-0 stage-transition mutation equivalent to value == 0, and wrong wait threshold; using moe_utils.py:396-435 at the same pin)
+-- Changes: four negative / must-fail controls on the fenced 2-CTA/rank D4 ring consumer launch (unrepaired release-only rs_counter, deleted round-1 signal_wait_until, round-0 stage-transition mutation equivalent to value == 0, and wrong wait threshold; using moe_utils.py:396-435 at the same pin)
 import bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerImplements
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
@@ -14,12 +14,14 @@ Line numbers refer to the upstream Triton-distributed pin `7908e4e` (3 lower tha
 the vendored files with their 3-line header).
 
 1. **Negative 1 — Unrepaired release-only ring counter (`negRelLaunch`, upstream pin `723`):**
-   Replaces `CounterRepair.ring` (`sys` `acq_rel`) with the original elected branch of
-   `ringPublish` (`sys` `release`) on `r0ComputePub` and `r1ComputePub`.
+   Replaces `CounterRepair.ring` (`sys` `acq_rel`, with `libshmem_device.fence()`) with the
+   unrepaired release-only counter atomic (`sys` `release`) while keeping `libshmem_device.fence()`
+   directly before `signal_op` on `r0ComputePub` and `r1ComputePub` (isolating the counter repair).
    - `negRelLaunch_sound : SoundLaunch (negRelLaunch keep w)`
    - `unrepaired_ring_counter_not_drf : ¬ DRF (negRelLaunch keep w) (ringInstalled firstCall)`:
      `pid 0` on rank 0 stores `symm[1, 1]` and fires `.sys .release` RMW (`old = 0`);
-     `pid 1` on rank 0 arrives last (`old = 1`) and fires `signal_op` to rank 1;
+     `pid 1` on rank 0 arrives last (`old = 1`), fires `libshmem_device.fence()` (`.r0Fence`),
+     and fires `signal_op` to rank 1;
      `pid 0` on rank 1 passes `signal_wait_until` and loads `symm[1, 1]`. Because
      `.sys .release` is not acquiring (`CounterRepair.release_has_no_direct_edge`), no `HB`
      edge leaves rank 0 `pid 0`'s round-0 store and RMW, yielding a `DataRace` on `symm[1, 1]`.
@@ -31,12 +33,13 @@ the vendored files with their 3-line header).
      reads `symm[1, 1]` with zero `HB` edge between them.
 3. **Negative 3 — Stage-transition mutation equivalent to `value == 0` in round 0 (`negElectLaunch`):**
    Mutates the round-0 stage transition (`negElectCont`) so the first arriver (`old = 0`)
-   enters `.r0Branch true` (resuming as if the RMW returned 1) and issues `signal_op`
-   immediately instead of waiting for `value == npid - 1` (`old = 1`). The compiled
-   `value == npid - 1` guard is not mutated, and round 1 is unchanged.
+   enters `.r0Fence` → `.r0Branch true` (resuming as if the RMW returned 1) and issues
+   `libshmem_device.fence()` then `signal_op` immediately instead of waiting for
+   `value == npid - 1` (`old = 1`). The compiled `value == npid - 1` guard is not mutated,
+   and round 1 is unchanged.
    - `negElectLaunch_sound : SoundLaunch (negElectLaunch keep w)`
    - `broken_election_not_drf : ¬ DRF (negElectLaunch keep w) (ringInstalled firstCall)`:
-     idle `pid 1` on rank 0 arrives first (`old = 0`) and immediately signals rank 1;
+     idle `pid 1` on rank 0 arrives first (`old = 0`) and immediately fences and signals rank 1;
      rank 1 `pid 0` passes `signal_wait_until` and reads `symm[1, 1]` before rank 0 `pid 0`
      stores `symm[1, 1]`.
 4. **Negative 4 — Liveness control (`negWait2Launch`, `CMP_EQ, 1` → `CMP_EQ, 2`):**
@@ -46,12 +49,14 @@ the vendored files with their 3-line header).
      `symm_signal[0, 0]` only ever holds `0` or `1`, so rank 0 `pid 0` can never pass its
      round-1 wait and no reachable configuration is `Complete`.
 
-- **Question B (NVSHMEM payload visibility caveat):** the ring launch's cross-rank payload
-  visibility edge rests on VeriTile's signed `.shmem .release` reading of `signal_op`
-  (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not document
-  (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28); `moe_reduce_rs_fixed.py` has no `nvshmem_fence` or
-  `quiet`, and whether to add a fence is an open owner question (D4 stays `findings only`).
-  No model-level "missing fence" negative is constructed (pre-review section 2.3). -/
+- **Question B (NVSHMEM payload visibility caveat):** `moe_reduce_rs_fixed.py` now inserts
+  `libshmem_device.fence()` directly before `signal_op` in the `if value == npid - 1:` branch.
+  In VeriTile's signed model, that fence adds no `HB` edge and no write (cross-rank payload
+  ordering still uses the signed `.shmem .release` / `.shmem .acquire` `Mode.Pairs` reading of
+  `signal_op` / `signal_wait_until`), and no "remove the fence, must fail" negative control
+  exists. On the write side, the fence on the signalling thread covering other CTAs' earlier P2P
+  writes via the `acq_rel` counter chain is an inference pending owner signature. Reader-side
+  visibility after `signal_wait_until` remains an open item. -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerNegative
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -1207,12 +1212,14 @@ private theorem std_r0_store_val {keep : Bool} {τ τ' : DistState}
 
 /-! ### Negative 1: Unrepaired release-only `rs_counter` (`moe_reduce_rs.py:723`) -/
 
-/-- Original unrepaired elected branch of `ringPublish` (`moe_reduce_rs.py:723–726`), with
-`atomic_add(..., scope="sys", semantic="release")` instead of `acq_rel`. -/
+/-- Unrepaired release-only elected branch (`moe_reduce_rs.py:723–726` counter atomic with
+`libshmem_device.fence()` kept from `moe_reduce_rs_fixed.py`): mutates `acq_rel` back to
+`release` on the fenced launch to isolate the counter repair. -/
 def origRingElected (symm_signal_this_chunk_ptr counter_this_chunk_ptr : RegionName) : Body :=
   with_triton_signature ringSig in triton {
     value = atomic_add(counter_this_chunk_ptr + segment, 1, scope="sys", semantic="release")
     if value == npid - 1:
+        libshmem_device.fence()
         libshmem_device.signal_op(symm_signal_this_chunk_ptr + segment, 1,
                                   libshmem_device.NVSHMEM_SIGNAL_SET, peer)
 }
@@ -1340,7 +1347,7 @@ def negRelSpec : RingSpec where
     | r1ComputePub =>
       have hI : b = setRingRegs r pid r b := g
       rw [hI]; exact orig_cut_r1ComputePub r pid b
-    | ready | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1Branch _ | done | stuck =>
+    | ready | r0Fence | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1Fence | r1Branch _ | done | stuck =>
       exact ring_facts r pid _ b g
   gok := fun r pid s h tl hg vs => by
     cases s with
@@ -1360,7 +1367,7 @@ def negRelSpec : RingSpec where
       · by_cases h1 : vs = [some (lastVal Bool.true)]
         · exact .inr fun c _ => by simp [ringArr, afterPhaseArr, ringCont, if_neg h0, if_pos h1]
         · exact .inl (by simp [ringCont, h0, h1])
-    | ready | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1Branch _ | done | stuck =>
+    | ready | r0Fence | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1Fence | r1Branch _ | done | stuck =>
       exact groupOf_ok Bool.false (.ring r pid) (.ring _) hg vs
 
 /-- **Negative 1 launch:** unrepaired release-only `rs_counter` (`moe_reduce_rs.py:723`). -/
@@ -1411,7 +1418,7 @@ def negNoWaitSpec : RingSpec where
       · exact ring_facts r pid (.r0Branch Bool.true) b g
     | r1Wait =>
       have hI : b = setRingRegs r pid (peerOf r) b := g; rw [hI]; exact cut_noWait r pid b
-    | ready | r0ComputePub | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Branch _ | done | stuck =>
+    | ready | r0ComputePub | r0Fence | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Fence | r1Branch _ | done | stuck =>
       exact ring_facts r pid _ b g
   gok := fun r pid s h tl hg vs => by
     cases s with
@@ -1420,7 +1427,7 @@ def negNoWaitSpec : RingSpec where
       · exact groupOf_ok Bool.false (.ring r pid) (.ring .r1PhaseArr) hg vs
       · exact groupOf_ok Bool.false (.ring r pid) (.ring (.r0Branch Bool.true)) hg vs
     | r1Wait => exact groupOf_ok Bool.false (.ring r pid) (.ring .r1PhaseArr) hg vs
-    | ready | r0ComputePub | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Branch _ | done | stuck =>
+    | ready | r0ComputePub | r0Fence | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Fence | r1Branch _ | done | stuck =>
       exact groupOf_ok Bool.false (.ring r pid) (.ring _) hg vs
 
 /-- **Negative 2a launch:** round-1 `signal_wait_until` (`moe_reduce_rs.py:686`) deleted. -/
@@ -1433,11 +1440,11 @@ theorem negNoWaitLaunch_sound (keep : Bool) (w : CellWrites) : SoundLaunch (negN
 /-! ### Negative 3: Stage-transition mutation equivalent to `value == 0` in round 0 -/
 
 open Classical in
-/-- Mutated round-0 election transition: first arriver (`old = 0`) takes `.r0Branch true`
-and immediately signals the peer before the second CTA stores. -/
+/-- Mutated round-0 election transition: first arriver (`old = 0`) takes `.r0Fence` → `.r0Branch true`
+and immediately fences and signals the peer before the second CTA stores. -/
 def negElectCont : RPC → List (Option MemCell) → RPC
   | .r0ComputePub, vs =>
-    if vs = [some (lastVal Bool.false)] then .r0Branch Bool.true
+    if vs = [some (lastVal Bool.false)] then .r0Fence
     else if vs = [some (lastVal Bool.true)] then .r0Branch Bool.false
     else .stuck
   | s, vs => ringCont s vs
@@ -1458,18 +1465,20 @@ def negElectSpec : RingSpec where
         · exact .inr fun c _ => by simp [ringArr, afterPhaseArr, negElectCont, if_neg h0, if_pos h1]
         · exact .inl (by simp [negElectCont, h0, h1])
     | ready => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .ready) hg vs
+    | r0Fence => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .r0Fence) hg vs
     | r0Branch b0 => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring (.r0Branch b0)) hg vs
     | r1Wait => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .r1Wait) hg vs
     | r1PhaseArr => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .r1PhaseArr) hg vs
     | r1PhaseWait => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .r1PhaseWait) hg vs
     | r1ComputePub => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .r1ComputePub) hg vs
+    | r1Fence => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .r1Fence) hg vs
     | r1Branch b0 => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring (.r1Branch b0)) hg vs
     | done => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .done) hg vs
     | stuck => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .stuck) hg vs
 
 /-- **Negative 3 launch:** stage-transition mutation equivalent to `value == 0` in round 0
-(`negElectCont` sends the first arriver `old = 0` into `.r0Branch true`; compiled guard and
-round 1 unchanged). -/
+(`negElectCont` sends the first arriver `old = 0` into `.r0Fence` → `.r0Branch true`; compiled
+guard and round 1 unchanged). -/
 def negElectLaunch (keep : Bool) (w : CellWrites) : Launch PC :=
   mkLaunch negElectSpec keep w
 
@@ -1519,7 +1528,7 @@ def negWait2Spec : RingSpec where
       · exact ring_facts r pid (.r0Branch Bool.true) b g
     | r1Wait =>
       have hI : b = setRingRegs r pid (peerOf r) b := g; rw [hI]; exact cut_wait2 r pid b
-    | ready | r0ComputePub | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Branch _ | done | stuck =>
+    | ready | r0ComputePub | r0Fence | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Fence | r1Branch _ | done | stuck =>
       exact ring_facts r pid _ b g
   gok := fun r pid s h tl hg vs => by
     cases s with
@@ -1533,7 +1542,7 @@ def negWait2Spec : RingSpec where
       simp only [negWait2Group, Option.some.injEq, Prod.mk.injEq] at hg; obtain ⟨rfl, rfl⟩ := hg
       exact groupOk_single (eventOk_plain' (by simp [Event.bump?]) (by intro c cmp n m he; cases he; exact id))
         (by simp) (.inr fun c _ => by simp [ringArr, afterPhaseArr, ringCont, Event.bump?])
-    | ready | r0ComputePub | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Branch _ | done | stuck =>
+    | ready | r0ComputePub | r0Fence | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Fence | r1Branch _ | done | stuck =>
       exact groupOf_ok Bool.false (.ring r pid) (.ring _) hg vs
 
 /-- **Negative 4 launch:** round-1 `signal_wait_until` threshold mutated from `1` to `2`. -/
@@ -1549,11 +1558,12 @@ theorem negWait2Launch_sound (keep : Bool) (w : CellWrites) : SoundLaunch (negWa
 private def PreWait2 : Option (VeriTile.Dist.Cursor PC) → Prop
   | some (.ready (.ring .ready)) => True
   | some (.ready (.ring .r0ComputePub)) => True
+  | some (.ready (.ring .r0Fence)) => True
   | some (.ready (.ring (.r0Branch _))) => True
   | some (.ready (.ring .r1Wait)) => True
   | some (.ready (.ring .stuck)) => True
   | some (.waiting h t k) =>
-      ∃ sr : RPC, (sr = .ready ∨ sr = .r0ComputePub ∨ sr = .r0Branch Bool.false ∨
+      ∃ sr : RPC, (sr = .ready ∨ sr = .r0ComputePub ∨ sr = .r0Fence ∨ sr = .r0Branch Bool.false ∨
         sr = .r0Branch Bool.true ∨ sr = .r1Wait) ∧
         negWait2Group 0 0 sr = some (h, t) ∧ k = (specStagesOf negWait2Spec Bool.false (.ring 0 0)).cont (.ring sr)
   | _ => False
@@ -1622,7 +1632,7 @@ private theorem negWait2_other_grp_ne {keep : Bool} {r pid : Fin 2} {sr : RPC} {
     cases sr with
     | r0Branch b0 => cases b0 <;> simp at hne
     | r1Wait => simp at hne
-    | ready | r0ComputePub | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Branch _ | done | stuck => exact hgp
+    | ready | r0ComputePub | r0Fence | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Fence | r1Branch _ | done | stuck => exact hgp
   rcases grp_writeAddr_cases (keep := keep) (x := .ring r pid) (p := .ring sr) hgp' (by simp) hw with
     ⟨_, _, h1, -⟩ | ⟨_, _, h1, -⟩ | ⟨_, _, _, _, he⟩ | ⟨_, _, _, h2, _⟩ | ⟨_, _, _, _, he⟩ | ⟨r', _, _, _, he⟩
   · cases h1
@@ -1678,6 +1688,9 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
           | r0ComputePub =>
             have hI : Inv keep (.ring r pid) (.ring .r0ComputePub) (s.mem.view (Who.ring r pid).agent) := hgd
             exact seg_keep hI hsu (footW_symmSignal (.ring r pid) (.ring .r0ComputePub) 0 0)
+          | r0Fence =>
+            have hI : Inv keep (.ring r pid) (.ring .r0Fence) (s.mem.view (Who.ring r pid).agent) := hgd
+            exact seg_keep hI hsu (footW_symmSignal (.ring r pid) (.ring .r0Fence) 0 0)
           | r1PhaseArr =>
             exact pure_stage_no_writes r pid .r1PhaseArr (fun _ => trivial)
               (fun b => by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl) s.mem mem (symmSignalAddr 0 0) hsu
@@ -1687,6 +1700,9 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
           | r1ComputePub =>
             have hI : Inv keep (.ring r pid) (.ring .r1ComputePub) (s.mem.view (Who.ring r pid).agent) := hgd
             exact seg_keep hI hsu (footW_symmSignal (.ring r pid) (.ring .r1ComputePub) 0 0)
+          | r1Fence =>
+            have hI : Inv keep (.ring r pid) (.ring .r1Fence) (s.mem.view (Who.ring r pid).agent) := hgd
+            exact seg_keep hI hsu (footW_symmSignal (.ring r pid) (.ring .r1Fence) 0 0)
           | r1Branch b0 =>
             have hI : Inv keep (.ring r pid) (.ring (.r1Branch b0)) (s.mem.view (Who.ring r pid).agent) := hgd
             exact seg_keep hI hsu (footW_symmSignal (.ring r pid) (.ring (.r1Branch b0)) 0 0)
@@ -1714,17 +1730,20 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
           change ringGroup 0 0 .r0ComputePub = some (_, []) at hf
           simp only [specGrpOf, negWait2Spec, negWait2Group, Fin.val_zero, hf, fixedNext, Next.cursor, PreWait2]
           exact ⟨.r0ComputePub, .inr (.inl rfl), by simpa [negWait2Group] using hf, rfl⟩
+        | r0Fence =>
+          simp only [specGrpOf, negWait2Spec, negWait2Group, ringGroup, fixedNext, Next.cursor, PreWait2]
+          exact ⟨.r0Fence, .inr (.inr (.inl rfl)), rfl, rfl⟩
         | r0Branch b0 =>
           cases b0
           · simp only [specGrpOf, negWait2Spec, negWait2Group, fixedNext, Next.cursor, PreWait2]
-            exact ⟨.r0Branch Bool.false, .inr (.inr (.inl rfl)), rfl, rfl⟩
+            exact ⟨.r0Branch Bool.false, .inr (.inr (.inr (.inl rfl))), rfl, rfl⟩
           · simp only [specGrpOf, negWait2Spec, negWait2Group, ringGroup, fixedNext, Next.cursor, PreWait2]
-            exact ⟨.r0Branch Bool.true, .inr (.inr (.inr (.inl rfl))), rfl, rfl⟩
+            exact ⟨.r0Branch Bool.true, by simp, rfl, rfl⟩
         | r1Wait =>
           simp only [specGrpOf, negWait2Spec, negWait2Group, fixedNext, Next.cursor, PreWait2]
           exact ⟨.r1Wait, by simp, rfl, rfl⟩
         | stuck => exact hgd.elim
-        | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Branch _ | done => exact hpre.elim
+        | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Fence | r1Branch _ | done => exact hpre.elim
     · have hne : ringAgent 0 0 ≠ x.agent := fun e => hx (Who.agent_inj e.symm)
       change PreWait2 (Function.update s.pc x.agent _ (ringAgent 0 0))
       rw [Function.update_of_ne hne]; exact hpre
@@ -1747,9 +1766,11 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
           | r1Wait => simp only [specGrpOf, negWait2Spec, negWait2Group, Option.some.injEq, Prod.mk.injEq] at hgp; exact hgp.2.symm
           | ready => exact grpOf_tail_nil (keep := keep) (x := .ring r pid) (p := .ring .ready) hgp
           | r0ComputePub => exact grpOf_tail_nil (keep := keep) (x := .ring r pid) (p := .ring .r0ComputePub) hgp
+          | r0Fence => exact grpOf_tail_nil (keep := keep) (x := .ring r pid) (p := .ring .r0Fence) hgp
           | r1PhaseArr => exact grpOf_tail_nil (keep := keep) (x := .ring r pid) (p := .ring .r1PhaseArr) hgp
           | r1PhaseWait => exact grpOf_tail_nil (keep := keep) (x := .ring r pid) (p := .ring .r1PhaseWait) hgp
           | r1ComputePub => exact grpOf_tail_nil (keep := keep) (x := .ring r pid) (p := .ring .r1ComputePub) hgp
+          | r1Fence => exact grpOf_tail_nil (keep := keep) (x := .ring r pid) (p := .ring .r1Fence) hgp
           | r1Branch b0 => exact grpOf_tail_nil (keep := keep) (x := .ring r pid) (p := .ring (.r1Branch b0)) hgp
           | done => exact grpOf_tail_nil (keep := keep) (x := .ring r pid) (p := .ring .done) hgp
           | stuck => exact grpOf_tail_nil (keep := keep) (x := .ring r pid) (p := .ring .stuck) hgp
@@ -1781,7 +1802,7 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
                   · simp [writeAddr, peerOf, symmSignalAddr] at hw
                   · simp [bumpMem, peerOf, symmSignalAddr, (negWait2Launch keep w).cells.read_same, SignalOp.apply]
             | r1Wait => simp [specGrpOf, negWait2Spec, negWait2Group] at hgp; obtain ⟨rfl, -⟩ := hgp; simp [writeAddr] at hw
-            | ready | r0ComputePub | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Branch _ | done | stuck =>
+            | ready | r0ComputePub | r0Fence | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Fence | r1Branch _ | done | stuck =>
               exact (negWait2_other_grp_ne (by simp) hgp hw).elim
       · rw [fireGroup_cell_ne events (fun e he => by simp only [List.mem_singleton] at he; rw [he]; exact hw)]
         exact hns2
@@ -1792,16 +1813,16 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
       rw [Function.update_self]
       change PreWait2 (s.pc (Who.ring 0 0).agent) at hpre
       rw [atPC] at hpre
-      obtain ⟨sr0, hsr0, hg0, -⟩ := hpre
+      obtain ⟨sr0, hsr0, hg0, hk0⟩ := hpre
       cases p with
       | prod _ => cases hgp
       | ring sr =>
-        -- Identify `sr` from `negWait2Group 0 0 sr = some (h, [])`:
-        have hsr : sr = .ready ∨ sr = .r0ComputePub ∨ sr = .r0Branch Bool.false ∨
+        -- Identify `sr` from `negWait2Group 0 0 sr = some (h, [])` and continuation `hk0`:
+        have hsr : sr = .ready ∨ sr = .r0ComputePub ∨ sr = .r0Fence ∨ sr = .r0Branch Bool.false ∨
             sr = .r0Branch Bool.true ∨ sr = .r1Wait := by
           change negWait2Group 0 0 sr = some (h, []) at hgp
           have heq : negWait2Group 0 0 sr = negWait2Group 0 0 sr0 := by rw [hgp, hg0]
-          rcases hsr0 with rfl | rfl | rfl | rfl | rfl
+          rcases hsr0 with rfl | rfl | rfl | rfl | rfl | rfl
           · cases sr with
             | ready => exact .inl rfl
             | r0ComputePub =>
@@ -1812,7 +1833,7 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
               rw [heq] at this; simp [negWait2Group, ringGroup] at this
             | r0Branch b => cases b <;> simp [negWait2Group, ringGroup] at heq
             | r1Branch b => cases b <;> simp [negWait2Group, ringGroup] at heq
-            | r1Wait | r1PhaseArr | r1PhaseWait | done | stuck => simp [negWait2Group, ringGroup] at heq
+            | r0Fence | r1Wait | r1PhaseArr | r1PhaseWait | r1Fence | done | stuck => simp [negWait2Group, ringGroup] at heq
           · cases sr with
             | r0ComputePub => exact .inr (.inl rfl)
             | r1ComputePub =>
@@ -1821,7 +1842,7 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
               change (negWait2Group 0 0 .r0ComputePub).map _ = _ at h1
               change (negWait2Group 0 0 .r1ComputePub).map _ = _ at h2
               rw [heq, h1] at h2; simp [peerOf] at h2
-            | ready | r1Wait | r1PhaseArr | r1PhaseWait | done | stuck =>
+            | ready | r0Fence | r1Wait | r1PhaseArr | r1PhaseWait | r1Fence | done | stuck =>
               have h1 := (rmw_groups_event 0 0).1; simp only [Fin.val_zero] at h1
               change (negWait2Group 0 0 .r0ComputePub).map _ = _ at h1
               rw [← heq] at h1; simp [negWait2Group, ringGroup] at h1
@@ -1842,9 +1863,25 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
                 change (negWait2Group 0 0 .r0ComputePub).map _ = _ at h1
                 rw [← heq] at h1; simp [negWait2Group, ringGroup] at h1
           · cases sr with
+            | r0Fence => exact .inr (.inr (.inl rfl))
+            | r1Fence =>
+              have hc := congrFun hk0 []
+              simp [specStagesOf, specRingPC, localStages, negWait2Spec, ringCont] at hc
+            | r0ComputePub =>
+              have h1 := (rmw_groups_event 0 0).1; simp only [Fin.val_zero] at h1
+              change (negWait2Group 0 0 .r0ComputePub).map _ = _ at h1
+              rw [heq] at h1; simp [negWait2Group, ringGroup] at h1
+            | r1ComputePub =>
+              have h1 := (rmw_groups_event 0 0).2; simp only [Fin.val_zero] at h1
+              change (negWait2Group 0 0 .r1ComputePub).map _ = _ at h1
+              rw [heq] at h1; simp [negWait2Group, ringGroup] at h1
+            | r0Branch b => cases b <;> simp [negWait2Group, ringGroup] at heq
+            | r1Branch b => cases b <;> simp [negWait2Group, ringGroup] at heq
+            | ready | r1Wait | r1PhaseArr | r1PhaseWait | done | stuck => simp [negWait2Group, ringGroup] at heq
+          · cases sr with
             | r0Branch b =>
               cases b
-              · exact .inr (.inr (.inl rfl))
+              · exact .inr (.inr (.inr (.inl rfl)))
               · simp [negWait2Group, ringGroup] at heq
             | r1Wait => exact by simp
             | r0ComputePub =>
@@ -1856,12 +1893,12 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
               change (negWait2Group 0 0 .r1ComputePub).map _ = _ at h1
               rw [heq] at h1; simp [negWait2Group] at h1
             | r1Branch b => cases b <;> simp [negWait2Group, ringGroup] at heq
-            | ready | r1PhaseArr | r1PhaseWait | done | stuck => simp [negWait2Group, ringGroup] at heq
+            | ready | r0Fence | r1PhaseArr | r1PhaseWait | r1Fence | done | stuck => simp [negWait2Group, ringGroup] at heq
           · cases sr with
             | r0Branch b =>
               cases b
               · simp [negWait2Group, ringGroup] at heq
-              · exact .inr (.inr (.inr (.inl rfl)))
+              · exact by simp
             | r0ComputePub =>
               have h1 := (rmw_groups_event 0 0).1; simp only [Fin.val_zero] at h1
               change (negWait2Group 0 0 .r0ComputePub).map _ = _ at h1
@@ -1871,11 +1908,11 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
               change (negWait2Group 0 0 .r1ComputePub).map _ = _ at h1
               rw [heq] at h1; simp [negWait2Group, ringGroup] at h1
             | r1Branch b => cases b <;> simp [negWait2Group, ringGroup, peerOf] at heq
-            | ready | r1Wait | r1PhaseArr | r1PhaseWait | done | stuck => simp [negWait2Group, ringGroup] at heq
+            | ready | r0Fence | r1Wait | r1PhaseArr | r1PhaseWait | r1Fence | done | stuck => simp [negWait2Group, ringGroup] at heq
           · cases sr with
             | r0Branch b =>
               cases b
-              · exact .inr (.inr (.inl rfl))
+              · exact .inr (.inr (.inr (.inl rfl)))
               · simp [negWait2Group, ringGroup] at heq
             | r1Wait => exact by simp
             | r0ComputePub =>
@@ -1887,11 +1924,12 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
               change (negWait2Group 0 0 .r1ComputePub).map _ = _ at h1
               rw [heq] at h1; simp [negWait2Group] at h1
             | r1Branch b => cases b <;> simp [negWait2Group, ringGroup] at heq
-            | ready | r1PhaseArr | r1PhaseWait | done | stuck => simp [negWait2Group, ringGroup] at heq
-        rcases hsr with rfl | rfl | rfl | rfl | rfl
+            | ready | r0Fence | r1PhaseArr | r1PhaseWait | r1Fence | done | stuck => simp [negWait2Group, ringGroup] at heq
+        rcases hsr with rfl | rfl | rfl | rfl | rfl | rfl
         · simp [specStagesOf, specRingPC, localStages, negWait2Spec, ringCont, Who.agent, Function.update_self, PreWait2]
         · simp only [specStagesOf, specRingPC, localStages, negWait2Spec, ringCont, Who.agent, Function.update_self]
           split_ifs <;> simp [PreWait2]
+        · simp [specStagesOf, specRingPC, localStages, negWait2Spec, ringCont, Who.agent, Function.update_self, PreWait2]
         · -- `r0Branch false` waits for `symmSignalAddr 0 0 = 2`, impossible!
           exfalso
           simp only [specGrpOf, negWait2Spec, negWait2Group, Option.some.injEq, Prod.mk.injEq] at hgp
@@ -1982,6 +2020,24 @@ private theorem ring_rmw0_isSome (keep : Bool) (r pid : Fin 2) :
   obtain ⟨_, hf, -, -⟩ := ring_rmw0_group keep r pid
   rw [hf]; rfl
 
+private theorem inv_r0_to_fence {keep : Bool} {r pid : Fin 2} {σ σ' : DistState}
+    (hI : Inv keep (.ring r pid) (.ring .r0ComputePub) (σ.view (ringAgent r pid)))
+    (hrun : ((stagesOf keep (.ring r pid)).program.segment (.ring .r0ComputePub)).run σ = some σ') :
+    Inv keep (.ring r pid) (.ring .r0Fence) (σ'.view (ringAgent r pid)) := by
+  have hnext := inv_next (keep := keep) (x := .ring r pid) (p := .ring .r0ComputePub)
+    hI hrun (ring_rmw0_isSome keep r pid) [some (.of .nat 1)]
+    (by simp [stagesOf, ringPC, localStages, ringCont, lastVal, of_nat_one_ne_zero, IsStuck])
+  simpa [stagesOf, ringPC, localStages, ringCont, lastVal, of_nat_one_ne_zero] using hnext
+
+private theorem inv_fence_to_br {keep : Bool} {r pid : Fin 2} {σ σ' : DistState}
+    (hI : Inv keep (.ring r pid) (.ring .r0Fence) (σ.view (ringAgent r pid)))
+    (hrun : ((stagesOf keep (.ring r pid)).program.segment (.ring .r0Fence)).run σ = some σ') :
+    Inv keep (.ring r pid) (.ring (.r0Branch Bool.true)) (σ'.view (ringAgent r pid)) := by
+  have hnext := inv_next (keep := keep) (x := .ring r pid) (p := .ring .r0Fence)
+    hI hrun rfl [none]
+    (by simp [stagesOf, ringPC, localStages, ringCont, IsStuck])
+  simpa [stagesOf, ringPC, localStages, ringCont] using hnext
+
 private theorem inv_r0_to_br {keep : Bool} {r pid : Fin 2} {σ σ' : DistState} {b : Bool}
     (hI : Inv keep (.ring r pid) (.ring .r0ComputePub) (σ.view (ringAgent r pid)))
     (hrun : ((stagesOf keep (.ring r pid)).program.segment (.ring .r0ComputePub)).run σ = some σ') :
@@ -1991,10 +2047,7 @@ private theorem inv_r0_to_br {keep : Bool} {r pid : Fin 2} {σ σ' : DistState} 
       hI hrun (ring_rmw0_isSome keep r pid) [some (.of .nat 0)]
       (by simp [stagesOf, ringPC, localStages, ringCont, lastVal, IsStuck])
     simpa [stagesOf, ringPC, localStages, ringCont, lastVal] using hnext
-  · have hnext := inv_next (keep := keep) (x := .ring r pid) (p := .ring .r0ComputePub)
-      hI hrun (ring_rmw0_isSome keep r pid) [some (.of .nat 1)]
-      (by simp [stagesOf, ringPC, localStages, ringCont, lastVal, of_nat_one_ne_zero, IsStuck])
-    simpa [stagesOf, ringPC, localStages, ringCont, lastVal, of_nat_one_ne_zero] using hnext
+  · exact inv_r0_to_fence hI hrun
 
 private theorem step_ring_seg_ex {sp : RingSpec} {keep : Bool} {w : CellWrites} {s : Config PC}
     {r pid : Fin 2} {sr : RPC} {h : Emission}
@@ -2416,22 +2469,33 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
     rw [seg_keep hI01_r0 hrun3 (footW_rsCounter (.ring 0 1) (.ring .r0ComputePub) 0 1), hm2,
       seg_keep hI01_init hrun1 (footW_rsCounter (.ring 0 1) (.ring .ready) 0 1)]
     exact hR.rsZero 0 1
-  -- BROKEN ELECTION: old = 0 -> `.r0Branch Bool.true`!!
+  -- BROKEN ELECTION: old = 0 -> `.r0Fence` -> `.r0Branch Bool.true`!!
   obtain ⟨s4, hst4, hm4, hh4, hp4, hpc4, hoth4, hni4⟩ := step_fire1_ex (sp := negElectSpec) (keep := keep) (w := w)
-    (x := .ring 0 1) (p := .ring .r0ComputePub) (p' := .ring (.r0Branch Bool.true)) hpc3 hf01 (hp3.trans hp2) hni3
+    (x := .ring 0 1) (p := .ring .r0ComputePub) (p' := .ring .r0Fence) hpc3 hf01 (hp3.trans hp2) hni3
     (by intro k q m hk; simp [rsRmwEvent, Event.accesses] at hk; obtain ⟨rfl, rfl, rfl⟩ := hk; exact ⟨trivial, .inl rfl⟩)
     (.update _ _ _ f01)
     (by simp [specStagesOf, specRingPC, localStages, negElectSpec, negElectCont, peerOf, hm3_rs, lastVal])
     (fun _ => by simp [rsRmwEvent])
-  have hI01_br : Inv keep (.ring 0 1) (.ring (.r0Branch Bool.true)) (s4.mem.view (ringAgent 0 1)) := by
+  have hI01_f : Inv keep (.ring 0 1) (.ring .r0Fence) (s4.mem.view (ringAgent 0 1)) := by
     rw [hm4]
     have hfl := (negElectLaunch keep w).cells.local_frame s3.mem (rsCounterAddr 0 1) (f01 (s3.mem.cell (rsCounterAddr 0 1))) (ringAgent 0 1)
-    exact ringRegsAt_sameLocal (r := 0) (pid := 1) (seg := 1) hfl (inv_r0_to_br (b := Bool.true) hI01_r0 hrun3)
+    exact ringRegsAt_sameLocal (r := 0) (pid := 1) (seg := 1) hfl (inv_r0_to_fence hI01_r0 hrun3)
+  obtain ⟨s4a, hst4a, hrun4a, hh4a, hp4a, hpc4a, hoth4a, hni4a⟩ := step_ring_seg_ex (sp := negElectSpec) (keep := keep) (w := w)
+    (r := 0) (pid := 1) (sr := .r0Fence) rfl rfl hpc4 hI01_f hni4
+  have hconf4a := ((stagesOf_good keep (.ring 0 1)).footprints (.ring .r0Fence)).confined s4.mem s4a.mem hrun4a
+  obtain ⟨s4b, hst4b, hm4b, hh4b, hp4b, hpc4b, hoth4b, hni4b⟩ := step_fire1_ex (sp := negElectSpec) (keep := keep) (w := w)
+    (x := .ring 0 1) (p := .ring .r0Fence) (p' := .ring (.r0Branch Bool.true)) hpc4a rfl (hp4a.trans hp4) hni4a
+    (by intro k q m hk; simp [Event.accesses] at hk)
+    (.fence (ringAgent 0 1) (.shmem .release))
+    (by simp [specStagesOf, specRingPC, localStages, negElectSpec, negElectCont, ringCont])
+    (fun _ => by simp)
+  have hI01_br : Inv keep (.ring 0 1) (.ring (.r0Branch Bool.true)) (s4b.mem.view (ringAgent 0 1)) := by
+    rw [hm4b]; exact inv_fence_to_br hI01_f hrun4a
   obtain ⟨s5, hst5, hrun5, hh5, hp5, hpc5, hoth5, hni5⟩ := step_ring_seg_ex (sp := negElectSpec) (keep := keep) (w := w)
-    (r := 0) (pid := 1) (sr := .r0Branch Bool.true) rfl rfl hpc4 hI01_br hni4
-  have hconf5 := ((stagesOf_good keep (.ring 0 1)).footprints (.ring (.r0Branch Bool.true))).confined s4.mem s5.mem hrun5
+    (r := 0) (pid := 1) (sr := .r0Branch Bool.true) rfl rfl hpc4b hI01_br hni4b
+  have hconf5 := ((stagesOf_good keep (.ring 0 1)).footprints (.ring (.r0Branch Bool.true))).confined s4b.mem s5.mem hrun5
   obtain ⟨s6, hst6, hm6, hh6, hp6, _, hoth6, hni6⟩ := step_fire1_ex (sp := negElectSpec) (keep := keep) (w := w)
-    (x := .ring 0 1) (p := .ring (.r0Branch Bool.true)) (p' := .ring .r1Wait) hpc5 rfl (hp5.trans hp4) hni5
+    (x := .ring 0 1) (p := .ring (.r0Branch Bool.true)) (p' := .ring .r1Wait) hpc5 rfl (hp5.trans hp4b) hni5
     (by intro k q m hk; simp [Event.accesses, Bump.accesses] at hk; obtain ⟨rfl, rfl, rfl⟩ := hk; exact ⟨trivial, .inr (by simp [mkLaunch, ringArgs])⟩)
     (.bump _ _ 0 (fun h => by cases h))
     (by simp [specStagesOf, specRingPC, localStages, negElectSpec, negElectCont, ringCont])
@@ -2442,15 +2506,16 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
     have h1 := hconf1.2 _ (hnw 0 1 r' p' hne.symm).1 (hnw 0 1 r' p' hne.symm).2
     have h2 : DistState.SameLocal (ringAgent r' p') s1.mem s3.mem := hm2 ▸ hconf3.2 _ (hnw 0 1 r' p' hne.symm).1 (hnw 0 1 r' p' hne.symm).2
     have h3 : DistState.SameLocal (ringAgent r' p') s3.mem s4.mem := hm4 ▸ (negElectLaunch keep w).cells.local_frame _ _ _ _
+    have h3a : DistState.SameLocal (ringAgent r' p') s4.mem s4b.mem := hm4b ▸ hconf4a.2 _ (hnw 0 1 r' p' hne.symm).1 (hnw 0 1 r' p' hne.symm).2
     have h4 := hconf5.2 _ (hnw 0 1 r' p' hne.symm).1 (hnw 0 1 r' p' hne.symm).2
     have h5 : DistState.SameLocal (ringAgent r' p') s5.mem s6.mem := by
       rw [hm6]; simp only [bumpMem]; exact (negElectLaunch keep w).cells.local_frame _ _ _ _
-    exact sameLocal_trans h1 (sameLocal_trans h2 (sameLocal_trans h3 (sameLocal_trans h4 h5)))
+    exact sameLocal_trans h1 (sameLocal_trans h2 (sameLocal_trans h3 (sameLocal_trans h3a (sameLocal_trans h4 h5))))
   have hreg10_6 : Inv keep (.ring 1 0) (.ring .ready) (s6.mem.view (Who.ring 1 0).agent) :=
     ringRegsAt_sameLocal (r := 1) (pid := 0) (seg := 0) (hsame01_other 1 0 (by decide)) (hR.ringRegs 1 0)
   have hpc10_6 : s6.pc (ringAgent 1 0) = some (.ready (.ring .ready)) := by
-    rw [hoth6 _ hne01_10.symm, hoth5 _ hne01_10.symm, hoth4 _ hne01_10.symm,
-        hoth3 _ hne01_10.symm, hoth2 _ hne01_10.symm, hoth1 _ hne01_10.symm]
+    rw [hoth6 _ hne01_10.symm, hoth5 _ hne01_10.symm, hoth4b _ hne01_10.symm, hoth4a _ hne01_10.symm,
+        hoth4 _ hne01_10.symm, hoth3 _ hne01_10.symm, hoth2 _ hne01_10.symm, hoth1 _ hne01_10.symm]
     exact hR.ringPC 1 0
   obtain ⟨s7, hst7, hrun7, hh7, hp7, hpc7, hoth7, hni7⟩ := step_ring_seg_ex (sp := negElectSpec) (keep := keep) (w := w)
     (r := 1) (pid := 0) (sr := .ready) rfl rfl hpc10_6 hreg10_6 hni6
@@ -2458,7 +2523,8 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
   have hm6_rdy1 : (s6.mem.cell (readyAddr 1)).readAs .nat = some 1 := by
     rw [hm6]; simp only [bumpMem]
     rw [(mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
-      seg_keep hI01_br hrun5 (footW_ready (.ring 0 1) (.ring (.r0Branch Bool.true)) 1), hm4,
+      seg_keep hI01_br hrun5 (footW_ready (.ring 0 1) (.ring (.r0Branch Bool.true)) 1), hm4b,
+      seg_keep hI01_f hrun4a (footW_ready (.ring 0 1) (.ring .r0Fence) 1), hm4,
       (mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
       seg_keep hI01_r0 hrun3 (footW_ready (.ring 0 1) (.ring .r0ComputePub) 1), hm2,
       seg_keep hI01_init hrun1 (footW_ready (.ring 0 1) (.ring .ready) 1)]
@@ -2485,26 +2551,38 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
       seg_keep hreg10_6 hrun7 (footW_rsCounter (.ring 1 0) (.ring .ready) 1 0), hm6]
     simp only [bumpMem]
     rw [(mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
-      seg_keep hI01_br hrun5 (footW_rsCounter (.ring 0 1) (.ring (.r0Branch Bool.true)) 1 0), hm4,
+      seg_keep hI01_br hrun5 (footW_rsCounter (.ring 0 1) (.ring (.r0Branch Bool.true)) 1 0), hm4b,
+      seg_keep hI01_f hrun4a (footW_rsCounter (.ring 0 1) (.ring .r0Fence) 1 0), hm4,
       (mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
       seg_keep hI01_r0 hrun3 (footW_rsCounter (.ring 0 1) (.ring .r0ComputePub) 1 0), hm2,
       seg_keep hI01_init hrun1 (footW_rsCounter (.ring 0 1) (.ring .ready) 1 0)]
     exact hR.rsZero 1 0
   obtain ⟨s10, hst10, hm10, hh10, hp10, hpc10, hoth10, hni10⟩ := step_fire1_ex (sp := negElectSpec) (keep := keep) (w := w)
-    (x := .ring 1 0) (p := .ring .r0ComputePub) (p' := .ring (.r0Branch Bool.true)) hpc9 hf10 (hp9.trans hp8) hni9
+    (x := .ring 1 0) (p := .ring .r0ComputePub) (p' := .ring .r0Fence) hpc9 hf10 (hp9.trans hp8) hni9
     (by intro k q m hk; simp [rsRmwEvent, Event.accesses] at hk; obtain ⟨rfl, rfl, rfl⟩ := hk; exact ⟨trivial, .inl rfl⟩)
     (.update _ _ _ f10)
     (by simp [specStagesOf, specRingPC, localStages, negElectSpec, negElectCont, peerOf, hm9_rs, lastVal])
     (fun _ => by simp [rsRmwEvent])
-  have hI1_br : Inv keep (.ring 1 0) (.ring (.r0Branch Bool.true)) (s10.mem.view (ringAgent 1 0)) := by
+  have hI1_f : Inv keep (.ring 1 0) (.ring .r0Fence) (s10.mem.view (ringAgent 1 0)) := by
     rw [hm10]
     have hfl := (negElectLaunch keep w).cells.local_frame s9.mem (rsCounterAddr 1 0) (f10 (s9.mem.cell (rsCounterAddr 1 0))) (ringAgent 1 0)
-    exact ringRegsAt_sameLocal (r := 1) (pid := 0) (seg := 0) hfl (inv_r0_to_br (b := Bool.true) hI1_r0 hrun9)
+    exact ringRegsAt_sameLocal (r := 1) (pid := 0) (seg := 0) hfl (inv_r0_to_fence hI1_r0 hrun9)
+  obtain ⟨s10a, hst10a, hrun10a, hh10a, hp10a, hpc10a, hoth10a, hni10a⟩ := step_ring_seg_ex (sp := negElectSpec) (keep := keep) (w := w)
+    (r := 1) (pid := 0) (sr := .r0Fence) rfl rfl hpc10 hI1_f hni10
+  have hconf10a := ((stagesOf_good keep (.ring 1 0)).footprints (.ring .r0Fence)).confined s10.mem s10a.mem hrun10a
+  obtain ⟨s10b, hst10b, hm10b, hh10b, hp10b, hpc10b, hoth10b, hni10b⟩ := step_fire1_ex (sp := negElectSpec) (keep := keep) (w := w)
+    (x := .ring 1 0) (p := .ring .r0Fence) (p' := .ring (.r0Branch Bool.true)) hpc10a rfl (hp10a.trans hp10) hni10a
+    (by intro k q m hk; simp [Event.accesses] at hk)
+    (.fence (ringAgent 1 0) (.shmem .release))
+    (by simp [specStagesOf, specRingPC, localStages, negElectSpec, negElectCont, ringCont])
+    (fun _ => by simp)
+  have hI1_br : Inv keep (.ring 1 0) (.ring (.r0Branch Bool.true)) (s10b.mem.view (ringAgent 1 0)) := by
+    rw [hm10b]; exact inv_fence_to_br hI1_f hrun10a
   obtain ⟨s11, hst11, hrun11, hh11, hp11, hpc11, hoth11, hni11⟩ := step_ring_seg_ex (sp := negElectSpec) (keep := keep) (w := w)
-    (r := 1) (pid := 0) (sr := .r0Branch Bool.true) rfl rfl hpc10 hI1_br hni10
-  have hconf11 := ((stagesOf_good keep (.ring 1 0)).footprints (.ring (.r0Branch Bool.true))).confined s10.mem s11.mem hrun11
+    (r := 1) (pid := 0) (sr := .r0Branch Bool.true) rfl rfl hpc10b hI1_br hni10b
+  have hconf11 := ((stagesOf_good keep (.ring 1 0)).footprints (.ring (.r0Branch Bool.true))).confined s10b.mem s11.mem hrun11
   obtain ⟨s12, hst12, hm12, hh12, hp12, hpc12, hoth12, hni12⟩ := step_fire1_ex (sp := negElectSpec) (keep := keep) (w := w)
-    (x := .ring 1 0) (p := .ring (.r0Branch Bool.true)) (p' := .ring .r1Wait) hpc11 rfl (hp11.trans hp10) hni11
+    (x := .ring 1 0) (p := .ring (.r0Branch Bool.true)) (p' := .ring .r1Wait) hpc11 rfl (hp11.trans hp10b) hni11
     (by intro k q m hk; simp [Event.accesses, Bump.accesses] at hk; obtain ⟨rfl, rfl, rfl⟩ := hk; exact ⟨trivial, .inr (by simp [mkLaunch, ringArgs])⟩)
     (.bump _ _ 0 (fun h => by cases h))
     (by simp [specStagesOf, specRingPC, localStages, negElectSpec, negElectCont, ringCont])
@@ -2522,7 +2600,8 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
     rw [seg_keep hI1_w hrun13 (footW_symmSignal (.ring 1 0) (.ring .r1Wait) 1 1), hm12]
     simp only [bumpMem]
     rw [(mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
-      seg_keep hI1_br hrun11 (footW_symmSignal (.ring 1 0) (.ring (.r0Branch Bool.true)) 1 1), hm10,
+      seg_keep hI1_br hrun11 (footW_symmSignal (.ring 1 0) (.ring (.r0Branch Bool.true)) 1 1), hm10b,
+      seg_keep hI1_f hrun10a (footW_symmSignal (.ring 1 0) (.ring .r0Fence) 1 1), hm10,
       (mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
       seg_keep hI1_r0 hrun9 (footW_symmSignal (.ring 1 0) (.ring .r0ComputePub) 1 1), hm8,
       seg_keep hreg10_6 hrun7 (footW_symmSignal (.ring 1 0) (.ring .ready) 1 1), hm6]
@@ -2565,8 +2644,11 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
        .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0ComputePub)).reads s2.mem)
         (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0ComputePub)).writes s2.mem),
        .issued (ringAgent 0 1) ⟨ringAgent 0 1, rsRmwEvent 0 1, .update f01⟩,
-       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).reads s4.mem)
-        (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).writes s4.mem),
+       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0Fence)).reads s4.mem)
+        (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0Fence)).writes s4.mem),
+       .issued (ringAgent 0 1) ⟨ringAgent 0 1, .fence (.shmem .release), .noValue⟩,
+       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).reads s4b.mem)
+        (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).writes s4b.mem),
        .issued (ringAgent 0 1) ⟨ringAgent 0 1, .bump ⟨.word (symmSignalAddr 1 1), .set, 1, .shmem .release⟩, .noValue⟩,
        .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .ready)).reads s6.mem)
         (((stagesOf keep (.ring 1 0)).program.segment (.ring .ready)).writes s6.mem),
@@ -2574,8 +2656,11 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
        .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .r0ComputePub)).reads s8.mem)
         (((stagesOf keep (.ring 1 0)).program.segment (.ring .r0ComputePub)).writes s8.mem),
        .issued (ringAgent 1 0) ⟨ringAgent 1 0, rsRmwEvent 1 0, .update f10⟩,
-       .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring (.r0Branch Bool.true))).reads s10.mem)
-        (((stagesOf keep (.ring 1 0)).program.segment (.ring (.r0Branch Bool.true))).writes s10.mem),
+       .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .r0Fence)).reads s10.mem)
+        (((stagesOf keep (.ring 1 0)).program.segment (.ring .r0Fence)).writes s10.mem),
+       .issued (ringAgent 1 0) ⟨ringAgent 1 0, .fence (.shmem .release), .noValue⟩,
+       .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring (.r0Branch Bool.true))).reads s10b.mem)
+        (((stagesOf keep (.ring 1 0)).program.segment (.ring (.r0Branch Bool.true))).writes s10b.mem),
        .issued (ringAgent 1 0) ⟨ringAgent 1 0, .bump ⟨.word (symmSignalAddr 0 0), .set, 1, .shmem .release⟩, .noValue⟩,
        .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .r1Wait)).reads s12.mem)
         (((stagesOf keep (.ring 1 0)).program.segment (.ring .r1Wait)).writes s12.mem),
@@ -2585,7 +2670,7 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
        .issued (ringAgent 1 0) ⟨ringAgent 1 0, .bump ⟨.phase ⟨1, [0]⟩ 0, .add, 1, .atomic .cta .release⟩, .noValue⟩,
        .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .r1PhaseWait)).reads s16.mem)
         (((stagesOf keep (.ring 1 0)).program.segment (.ring .r1PhaseWait)).writes s16.mem)] := by
-    simp only [hh17, hh16, hh15, hh14, hh13, hh12, hh11, hh10, hh9, hh8, hh7, hh6, hh5, hh4, hh3, hh2, hh1,
+    simp only [hh17, hh16, hh15, hh14, hh13, hh12, hh11, hh10b, hh10a, hh10, hh9, hh8, hh7, hh6, hh5, hh4b, hh4a, hh4, hh3, hh2, hh1,
       List.append_assoc, List.cons_append, List.nil_append]
     rfl
   obtain ⟨s18, hst18, hm18, hh18, hp18, hpc18, hoth18, hni18⟩ := step_fire1_ex (sp := negElectSpec) (keep := keep) (w := w)
@@ -2616,6 +2701,7 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
     have h2 := hconf7.2 _ (hnw 1 0 0 0 (by decide)).1 (hnw 1 0 0 0 (by decide)).2
     have h3 : DistState.SameLocal (ringAgent 0 0) s7.mem s9.mem := hm8 ▸ hconf9.2 _ (hnw 1 0 0 0 (by decide)).1 (hnw 1 0 0 0 (by decide)).2
     have h4 : DistState.SameLocal (ringAgent 0 0) s9.mem s10.mem := hm10 ▸ (negElectLaunch keep w).cells.local_frame _ _ _ _
+    have h4a : DistState.SameLocal (ringAgent 0 0) s10.mem s10b.mem := hm10b ▸ hconf10a.2 _ (hnw 1 0 0 0 (by decide)).1 (hnw 1 0 0 0 (by decide)).2
     have h5 := hconf11.2 _ (hnw 1 0 0 0 (by decide)).1 (hnw 1 0 0 0 (by decide)).2
     have h6 : DistState.SameLocal (ringAgent 0 0) s11.mem s12.mem := by rw [hm12]; simp only [bumpMem]; exact (negElectLaunch keep w).cells.local_frame _ _ _ _
     have h7 := hconf13.2 _ (hnw 1 0 0 0 (by decide)).1 (hnw 1 0 0 0 (by decide)).2
@@ -2623,16 +2709,17 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
     have h9 : DistState.SameLocal (ringAgent 0 0) s15.mem s17.mem := hm16 ▸ hconf17.2 _ (hnw 1 0 0 0 (by decide)).1 (hnw 1 0 0 0 (by decide)).2
     have h10 : DistState.SameLocal (ringAgent 0 0) s17.mem s19.mem := hm18 ▸ hconf19.2 _ (hnw 1 0 0 0 (by decide)).1 (hnw 1 0 0 0 (by decide)).2
     exact sameLocal_trans h1 (sameLocal_trans h2 (sameLocal_trans h3
-      (sameLocal_trans h4 (sameLocal_trans h5 (sameLocal_trans h6
-      (sameLocal_trans h7 (sameLocal_trans h8 (sameLocal_trans h9 h10))))))))
+      (sameLocal_trans h4 (sameLocal_trans h4a (sameLocal_trans h5 (sameLocal_trans h6
+      (sameLocal_trans h7 (sameLocal_trans h8 (sameLocal_trans h9 h10)))))))))
   have hreg00_19 : Inv keep (.ring 0 0) (.ring .ready) (s19.mem.view (Who.ring 0 0).agent) :=
     ringRegsAt_sameLocal (r := 0) (pid := 0) (seg := 1) hsame10_00 (hR.ringRegs 0 0)
   have hpc00_19 : s19.pc (ringAgent 0 0) = some (.ready (.ring .ready)) := by
     rw [hoth19 _ hne10_00.symm, hoth18 _ hne10_00.symm, hoth17 _ hne10_00.symm, hoth16 _ hne10_00.symm,
         hoth15 _ hne10_00.symm, hoth14 _ hne10_00.symm, hoth13 _ hne10_00.symm, hoth12 _ hne10_00.symm,
-        hoth11 _ hne10_00.symm, hoth10 _ hne10_00.symm, hoth9 _ hne10_00.symm, hoth8 _ hne10_00.symm,
-        hoth7 _ hne10_00.symm, hoth6 _ hne01_00.symm, hoth5 _ hne01_00.symm, hoth4 _ hne01_00.symm,
-        hoth3 _ hne01_00.symm, hoth2 _ hne01_00.symm, hoth1 _ hne01_00.symm]
+        hoth11 _ hne10_00.symm, hoth10b _ hne10_00.symm, hoth10a _ hne10_00.symm, hoth10 _ hne10_00.symm,
+        hoth9 _ hne10_00.symm, hoth8 _ hne10_00.symm, hoth7 _ hne10_00.symm,
+        hoth6 _ hne01_00.symm, hoth5 _ hne01_00.symm, hoth4b _ hne01_00.symm, hoth4a _ hne01_00.symm,
+        hoth4 _ hne01_00.symm, hoth3 _ hne01_00.symm, hoth2 _ hne01_00.symm, hoth1 _ hne01_00.symm]
     exact hR.ringPC 0 0
   obtain ⟨s20, hst20, hrun20, hh20, hp20, hpc20, _, hni20⟩ := step_ring_seg_ex (sp := negElectSpec) (keep := keep) (w := w)
     (r := 0) (pid := 0) (sr := .ready) rfl rfl hpc00_19 hreg00_19 hni19
@@ -2644,13 +2731,15 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
       seg_keep hI1_w hrun13 (footW_ready (.ring 1 0) (.ring .r1Wait) 0), hm12]
     simp only [bumpMem]
     rw [(mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
-      seg_keep hI1_br hrun11 (footW_ready (.ring 1 0) (.ring (.r0Branch Bool.true)) 0), hm10,
+      seg_keep hI1_br hrun11 (footW_ready (.ring 1 0) (.ring (.r0Branch Bool.true)) 0), hm10b,
+      seg_keep hI1_f hrun10a (footW_ready (.ring 1 0) (.ring .r0Fence) 0), hm10,
       (mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
       seg_keep hI1_r0 hrun9 (footW_ready (.ring 1 0) (.ring .r0ComputePub) 0), hm8,
       seg_keep hreg10_6 hrun7 (footW_ready (.ring 1 0) (.ring .ready) 0), hm6]
     simp only [bumpMem]
     rw [(mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
-      seg_keep hI01_br hrun5 (footW_ready (.ring 0 1) (.ring (.r0Branch Bool.true)) 0), hm4,
+      seg_keep hI01_br hrun5 (footW_ready (.ring 0 1) (.ring (.r0Branch Bool.true)) 0), hm4b,
+      seg_keep hI01_f hrun4a (footW_ready (.ring 0 1) (.ring .r0Fence) 0), hm4,
       (mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
       seg_keep hI01_r0 hrun3 (footW_ready (.ring 0 1) (.ring .r0ComputePub) 0), hm2,
       seg_keep hI01_init hrun1 (footW_ready (.ring 0 1) (.ring .ready) 0)]
@@ -2674,22 +2763,22 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
       seg_keep hI1_w hrun13 (by decide), hm12]
     simp only [bumpMem]
     rw [(mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
-      seg_keep hI1_br hrun11 (by decide), hm10,
+      seg_keep hI1_br hrun11 (by decide), hm10b, seg_keep hI1_f hrun10a (by decide), hm10,
       (mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
       seg_keep hI1_r0 hrun9 (by decide), hm8, seg_keep hreg10_6 hrun7 (by decide), hm6]
     simp only [bumpMem]
     rw [(mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
-      seg_keep hI01_br hrun5 (by decide), hm4,
+      seg_keep hI01_br hrun5 (by decide), hm4b, seg_keep hI01_f hrun4a (by decide), hm4,
       (mkLaunch negElectSpec keep w).cells.read_other _ _ _ _ (by decide),
       seg_keep hI01_r0 hrun3 (by decide), hm2, seg_keep hI01_init hrun1 (by decide)]
     exact hR.symm11Int0
   have hW_s11 : symmAddr 1 1 ∈ ((stagesOf keep (.ring 0 0)).program.segment (.ring .r0ComputePub)).writes s21.mem :=
     r0_writes_symm11_of_int0 ((stagesOf_good keep (.ring 0 0)).footprints (.ring .r0ComputePub)) hrun22 hm21_s11
       (std_r0_store_val hI00_r0 hrun22)
-  have hrun_full := run_append hrun0 (.cons hst1 (.cons hst2 (.cons hst3 (.cons hst4 (.cons hst5
-    (.cons hst6 (.cons hst7 (.cons hst8 (.cons hst9 (.cons hst10 (.cons hst11 (.cons hst12
-    (.cons hst13 (.cons hst14 (.cons hst15 (.cons hst16 (.cons hst17 (.cons hst18
-    (.cons hst19 (.cons hst20 (.cons hst21 (.cons hst22 (.nil _)))))))))))))))))))))))
+  have hrun_full := run_append hrun0 (.cons hst1 (.cons hst2 (.cons hst3 (.cons hst4 (.cons hst4a (.cons hst4b
+    (.cons hst5 (.cons hst6 (.cons hst7 (.cons hst8 (.cons hst9 (.cons hst10 (.cons hst10a (.cons hst10b
+    (.cons hst11 (.cons hst12 (.cons hst13 (.cons hst14 (.cons hst15 (.cons hst16 (.cons hst17 (.cons hst18
+    (.cons hst19 (.cons hst20 (.cons hst21 (.cons hst22 (.nil _)))))))))))))))))))))))))))
   have hhist22 : s22.history = s0.history ++
       [.segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring .ready)).reads s0.mem)
         (((stagesOf keep (.ring 0 1)).program.segment (.ring .ready)).writes s0.mem),
@@ -2697,8 +2786,11 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
        .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0ComputePub)).reads s2.mem)
         (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0ComputePub)).writes s2.mem),
        .issued (ringAgent 0 1) ⟨ringAgent 0 1, rsRmwEvent 0 1, .update f01⟩,
-       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).reads s4.mem)
-        (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).writes s4.mem),
+       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0Fence)).reads s4.mem)
+        (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0Fence)).writes s4.mem),
+       .issued (ringAgent 0 1) ⟨ringAgent 0 1, .fence (.shmem .release), .noValue⟩,
+       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).reads s4b.mem)
+        (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).writes s4b.mem),
        .issued (ringAgent 0 1) ⟨ringAgent 0 1, .bump ⟨.word (symmSignalAddr 1 1), .set, 1, .shmem .release⟩, .noValue⟩,
        .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .ready)).reads s6.mem)
         (((stagesOf keep (.ring 1 0)).program.segment (.ring .ready)).writes s6.mem),
@@ -2706,8 +2798,11 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
        .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .r0ComputePub)).reads s8.mem)
         (((stagesOf keep (.ring 1 0)).program.segment (.ring .r0ComputePub)).writes s8.mem),
        .issued (ringAgent 1 0) ⟨ringAgent 1 0, rsRmwEvent 1 0, .update f10⟩,
-       .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring (.r0Branch Bool.true))).reads s10.mem)
-        (((stagesOf keep (.ring 1 0)).program.segment (.ring (.r0Branch Bool.true))).writes s10.mem),
+       .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .r0Fence)).reads s10.mem)
+        (((stagesOf keep (.ring 1 0)).program.segment (.ring .r0Fence)).writes s10.mem),
+       .issued (ringAgent 1 0) ⟨ringAgent 1 0, .fence (.shmem .release), .noValue⟩,
+       .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring (.r0Branch Bool.true))).reads s10b.mem)
+        (((stagesOf keep (.ring 1 0)).program.segment (.ring (.r0Branch Bool.true))).writes s10b.mem),
        .issued (ringAgent 1 0) ⟨ringAgent 1 0, .bump ⟨.word (symmSignalAddr 0 0), .set, 1, .shmem .release⟩, .noValue⟩,
        .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .r1Wait)).reads s12.mem)
         (((stagesOf keep (.ring 1 0)).program.segment (.ring .r1Wait)).writes s12.mem),
@@ -2727,8 +2822,8 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
         (((stagesOf keep (.ring 0 0)).program.segment (.ring .r0ComputePub)).writes s21.mem)] := by
     rw [hh22, hh21, hh20, hh19, hh18, hhist17]; simp only [List.append_assoc, List.cons_append, List.nil_append]; rfl
   apply hdrf _ _ hrun_full
-  set iR := s0.history.length + 18
-  set iW := s0.history.length + 21
+  set iR := s0.history.length + 22
+  set iW := s0.history.length + 25
   refine ⟨iR, iW,
     .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .r1ComputePub)).reads s18.mem)
       (((stagesOf keep (.ring 1 0)).program.segment (.ring .r1ComputePub)).writes s18.mem),
@@ -2745,7 +2840,7 @@ theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
     exact not_hb_from_last_seg hR_get (by
       intro k hlt y hy
       rw [hhist22, List.getElem?_append_right (by omega)] at hy
-      have hidx : k - s0.history.length = 19 ∨ k - s0.history.length = 20 ∨ k - s0.history.length = 21 := by
+      have hidx : k - s0.history.length = 23 ∨ k - s0.history.length = 24 ∨ k - s0.history.length = 25 := by
         obtain ⟨hlen, -⟩ := List.getElem?_eq_some_iff.mp hy; simp at hlen; omega
       rcases hidx with h | h | h <;> (rw [h] at hy; simp at hy; subst hy; simp [Occurrence.program?, hne10_00.symm]))
 
@@ -2896,7 +2991,7 @@ private theorem negRel_seg_eq (keep : Bool) (r pid : Fin 2) (sr : RPC) (σ : Dis
       enterDist_of_enter (args := ringArgs r pid) he1, enterDist_of_enter (args := ringArgs r pid) he2,
       Bind.bind, Option.bind, hcode]
     exact ⟨trivial, trivial, trivial⟩
-  | ready | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1Branch _ | done | stuck =>
+  | ready | r0Fence | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1Fence | r1Branch _ | done | stuck =>
     simp only [specStagesOf, specRingPC, stagesOf, ringPC, localStages, Stages.program, negRelSpec, negRelCursor]
     exact ⟨rfl, rfl, rfl⟩
 
@@ -3073,20 +3168,31 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
       seg_keep hreg01_4 hrun5 (footW_rsCounter (.ring 0 1) (.ring .ready) 0 1)]
     exact hm4_rs01
   obtain ⟨s8, hst8, hm8, hh8, hp8, hpc8, hoth8, hni8⟩ := step_fire1_ex (sp := negRelSpec) (keep := keep) (w := w)
-    (x := .ring 0 1) (p := .ring .r0ComputePub) (p' := .ring (.r0Branch Bool.true)) hpc7 hf01 (hp7.trans hp6) hni7
+    (x := .ring 0 1) (p := .ring .r0ComputePub) (p' := .ring .r0Fence) hpc7 hf01 (hp7.trans hp6) hni7
     (by intro k q m hk; simp [Event.accesses] at hk; obtain ⟨rfl, rfl, rfl⟩ := hk; exact ⟨trivial, .inl rfl⟩)
     (.update _ _ _ f01)
     (by simp [specStagesOf, specRingPC, localStages, negRelSpec, ringCont, peerOf, hm7_rs01, lastVal, of_nat_one_ne_zero])
     (fun _ => by simp)
-  have hI01_br : Inv keep (.ring 0 1) (.ring (.r0Branch Bool.true)) (s8.mem.view (ringAgent 0 1)) := by
+  have hI01_f : Inv keep (.ring 0 1) (.ring .r0Fence) (s8.mem.view (ringAgent 0 1)) := by
     rw [hm8]
     have hfl := (negRelLaunch keep w).cells.local_frame s7.mem (rsCounterAddr 0 1) (f01 (s7.mem.cell (rsCounterAddr 0 1))) (ringAgent 0 1)
-    exact ringRegsAt_sameLocal (r := 0) (pid := 1) (seg := 1) hfl (inv_r0_to_br (b := Bool.true) hI01_r0 hrun7)
+    exact ringRegsAt_sameLocal (r := 0) (pid := 1) (seg := 1) hfl (inv_r0_to_fence hI01_r0 hrun7)
+  obtain ⟨s8a, hst8a, hrun8a, hh8a, hp8a, hpc8a, hoth8a, hni8a⟩ := step_negRel_seg_ex (keep := keep) (w := w)
+    (r := 0) (pid := 1) (sr := .r0Fence) rfl hpc8 hI01_f hni8
+  have hconf8a := ((stagesOf_good keep (.ring 0 1)).footprints (.ring .r0Fence)).confined s8.mem s8a.mem hrun8a
+  obtain ⟨s8b, hst8b, hm8b, hh8b, hp8b, hpc8b, hoth8b, hni8b⟩ := step_fire1_ex (sp := negRelSpec) (keep := keep) (w := w)
+    (x := .ring 0 1) (p := .ring .r0Fence) (p' := .ring (.r0Branch Bool.true)) hpc8a rfl (hp8a.trans hp8) hni8a
+    (by intro k q m hk; simp [Event.accesses] at hk)
+    (.fence (ringAgent 0 1) (.shmem .release))
+    (by simp [specStagesOf, specRingPC, localStages, negRelSpec, ringCont])
+    (fun _ => by simp)
+  have hI01_br : Inv keep (.ring 0 1) (.ring (.r0Branch Bool.true)) (s8b.mem.view (ringAgent 0 1)) := by
+    rw [hm8b]; exact inv_fence_to_br hI01_f hrun8a
   obtain ⟨s9, hst9, hrun9, hh9, hp9, hpc9, hoth9, hni9⟩ := step_negRel_seg_ex (keep := keep) (w := w)
-    (r := 0) (pid := 1) (sr := .r0Branch Bool.true) rfl hpc8 hI01_br hni8
-  have hconf9 := ((stagesOf_good keep (.ring 0 1)).footprints (.ring (.r0Branch Bool.true))).confined s8.mem s9.mem hrun9
+    (r := 0) (pid := 1) (sr := .r0Branch Bool.true) rfl hpc8b hI01_br hni8b
+  have hconf9 := ((stagesOf_good keep (.ring 0 1)).footprints (.ring (.r0Branch Bool.true))).confined s8b.mem s9.mem hrun9
   obtain ⟨s10, hst10, hm10, hh10, hp10, _, hoth10, hni10⟩ := step_fire1_ex (sp := negRelSpec) (keep := keep) (w := w)
-    (x := .ring 0 1) (p := .ring (.r0Branch Bool.true)) (p' := .ring .r1Wait) hpc9 rfl (hp9.trans hp8) hni9
+    (x := .ring 0 1) (p := .ring (.r0Branch Bool.true)) (p' := .ring .r1Wait) hpc9 rfl (hp9.trans hp8b) hni9
     (by intro k q m hk; simp [Event.accesses, Bump.accesses] at hk; obtain ⟨rfl, rfl, rfl⟩ := hk; exact ⟨trivial, .inr (by simp [mkLaunch, ringArgs])⟩)
     (.bump _ _ 0 (fun h => by cases h))
     (by simp [specStagesOf, specRingPC, localStages, negRelSpec, ringCont])
@@ -3098,14 +3204,16 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
     have h2 := hconf5.2 _ (hnw 0 1 1 0 (by decide)).1 (hnw 0 1 1 0 (by decide)).2
     have h3 : DistState.SameLocal (ringAgent 1 0) s5.mem s7.mem := hm6 ▸ hconf7.2 _ (hnw 0 1 1 0 (by decide)).1 (hnw 0 1 1 0 (by decide)).2
     have h4 : DistState.SameLocal (ringAgent 1 0) s7.mem s8.mem := hm8 ▸ (negRelLaunch keep w).cells.local_frame _ _ _ _
+    have h4a : DistState.SameLocal (ringAgent 1 0) s8.mem s8b.mem := hm8b ▸ hconf8a.2 _ (hnw 0 1 1 0 (by decide)).1 (hnw 0 1 1 0 (by decide)).2
     have h5 := hconf9.2 _ (hnw 0 1 1 0 (by decide)).1 (hnw 0 1 1 0 (by decide)).2
     have h6 : DistState.SameLocal (ringAgent 1 0) s9.mem s10.mem := by rw [hm10]; simp only [bumpMem]; exact (negRelLaunch keep w).cells.local_frame _ _ _ _
     exact sameLocal_trans h1 (sameLocal_trans h2 (sameLocal_trans h3
-      (sameLocal_trans h4 (sameLocal_trans h5 h6))))
+      (sameLocal_trans h4 (sameLocal_trans h4a (sameLocal_trans h5 h6)))))
   have hreg10_10 : Inv keep (.ring 1 0) (.ring .ready) (s10.mem.view (Who.ring 1 0).agent) :=
     ringRegsAt_sameLocal (r := 1) (pid := 0) (seg := 0) hsame10 (hR.ringRegs 1 0)
   have hpc10_10 : s10.pc (ringAgent 1 0) = some (.ready (.ring .ready)) := by
-    rw [hoth10 _ hne01_10.symm, hoth9 _ hne01_10.symm, hoth8 _ hne01_10.symm, hoth7 _ hne01_10.symm,
+    rw [hoth10 _ hne01_10.symm, hoth9 _ hne01_10.symm, hoth8b _ hne01_10.symm, hoth8a _ hne01_10.symm,
+        hoth8 _ hne01_10.symm, hoth7 _ hne01_10.symm,
         hoth6 _ hne01_10.symm, hoth5 _ hne01_10.symm, hoth4 _ hne00_10.symm, hoth3 _ hne00_10.symm,
         hoth2 _ hne00_10.symm, hoth1 _ hne00_10.symm]
     exact hR.ringPC 1 0
@@ -3115,7 +3223,8 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
     rw [seg_keep hreg10_10 hrun11 (footW_ready (.ring 1 0) (.ring .ready) 1), hm10]
     simp only [bumpMem]
     rw [(mkLaunch negRelSpec keep w).cells.read_other _ _ _ _ (by decide),
-      seg_keep hI01_br hrun9 (footW_ready (.ring 0 1) (.ring (.r0Branch Bool.true)) 1), hm8,
+      seg_keep hI01_br hrun9 (footW_ready (.ring 0 1) (.ring (.r0Branch Bool.true)) 1), hm8b,
+      seg_keep hI01_f hrun8a (footW_ready (.ring 0 1) (.ring .r0Fence) 1), hm8,
       (mkLaunch negRelSpec keep w).cells.read_other _ _ _ _ (by decide),
       seg_keep hI01_r0 hrun7 (footW_ready (.ring 0 1) (.ring .r0ComputePub) 1), hm6,
       seg_keep hreg01_4 hrun5 (footW_ready (.ring 0 1) (.ring .ready) 1), hm4,
@@ -3142,7 +3251,8 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
       seg_keep hreg10_10 hrun11 (footW_rsCounter (.ring 1 0) (.ring .ready) 1 0), hm10]
     simp only [bumpMem]
     rw [(mkLaunch negRelSpec keep w).cells.read_other _ _ _ _ (by decide),
-      seg_keep hI01_br hrun9 (footW_rsCounter (.ring 0 1) (.ring (.r0Branch Bool.true)) 1 0), hm8,
+      seg_keep hI01_br hrun9 (footW_rsCounter (.ring 0 1) (.ring (.r0Branch Bool.true)) 1 0), hm8b,
+      seg_keep hI01_f hrun8a (footW_rsCounter (.ring 0 1) (.ring .r0Fence) 1 0), hm8,
       (mkLaunch negRelSpec keep w).cells.read_other _ _ _ _ (by decide),
       seg_keep hI01_r0 hrun7 (footW_rsCounter (.ring 0 1) (.ring .r0ComputePub) 1 0), hm6,
       seg_keep hreg01_4 hrun5 (footW_rsCounter (.ring 0 1) (.ring .ready) 1 0), hm4,
@@ -3209,8 +3319,11 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
        .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0ComputePub)).reads s6.mem)
         (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0ComputePub)).writes s6.mem),
        .issued (ringAgent 0 1) ⟨ringAgent 0 1, .access .update (rsCounterAddr 0 1) (.atomic .sys .release), .update f01⟩,
-       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).reads s8.mem)
-        (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).writes s8.mem),
+       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0Fence)).reads s8.mem)
+        (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0Fence)).writes s8.mem),
+       .issued (ringAgent 0 1) ⟨ringAgent 0 1, .fence (.shmem .release), .noValue⟩,
+       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).reads s8b.mem)
+        (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).writes s8b.mem),
        .issued (ringAgent 0 1) ⟨ringAgent 0 1, .bump ⟨.word (symmSignalAddr 1 1), .set, 1, .shmem .release⟩, .noValue⟩,
        .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .ready)).reads s10.mem)
         (((stagesOf keep (.ring 1 0)).program.segment (.ring .ready)).writes s10.mem),
@@ -3226,7 +3339,7 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
        .issued (ringAgent 1 0) ⟨ringAgent 1 0, .bump ⟨.phase ⟨1, [0]⟩ 0, .add, 1, .atomic .cta .release⟩, .noValue⟩,
        .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .r1PhaseWait)).reads s18.mem)
         (((stagesOf keep (.ring 1 0)).program.segment (.ring .r1PhaseWait)).writes s18.mem)] := by
-    simp only [hh19, hh18, hh17, hh16, hh15, hh14, hh13, hh12, hh11, hh10, hh9, hh8, hh7, hh6, hh5, hh4, hh3, hh2, hh1,
+    simp only [hh19, hh18, hh17, hh16, hh15, hh14, hh13, hh12, hh11, hh10, hh9, hh8b, hh8a, hh8, hh7, hh6, hh5, hh4, hh3, hh2, hh1,
       List.append_assoc, List.cons_append, List.nil_append]
     rfl
   obtain ⟨s20, hst20, hm20, hh20, _, hpc20, _, hni20⟩ := step_fire1_ex (sp := negRelSpec) (keep := keep) (w := w)
@@ -3250,9 +3363,9 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
       (fun τ τ' hsame hrun' => std_r1_store_val (ringRegsAt_sameLocal (r := 1) (pid := 0) (seg := 1) hsame hI10_comp) hrun')
       ⟨s21.mem, hrun21⟩
   have hrun_full := run_append hrun0 (.cons hst1 (.cons hst2 (.cons hst3 (.cons hst4 (.cons hst5
-    (.cons hst6 (.cons hst7 (.cons hst8 (.cons hst9 (.cons hst10 (.cons hst11 (.cons hst12
+    (.cons hst6 (.cons hst7 (.cons hst8 (.cons hst8a (.cons hst8b (.cons hst9 (.cons hst10 (.cons hst11 (.cons hst12
     (.cons hst13 (.cons hst14 (.cons hst15 (.cons hst16 (.cons hst17 (.cons hst18
-    (.cons hst19 (.cons hst20 (.cons hst21 (.nil _))))))))))))))))))))))
+    (.cons hst19 (.cons hst20 (.cons hst21 (.nil _))))))))))))))))))))))))
   have hhist21 : s21.history = s0.history ++
       [.segment (ringAgent 0 0) (((stagesOf keep (.ring 0 0)).program.segment (.ring .ready)).reads s0.mem)
         (((stagesOf keep (.ring 0 0)).program.segment (.ring .ready)).writes s0.mem),
@@ -3266,8 +3379,11 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
        .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0ComputePub)).reads s6.mem)
         (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0ComputePub)).writes s6.mem),
        .issued (ringAgent 0 1) ⟨ringAgent 0 1, .access .update (rsCounterAddr 0 1) (.atomic .sys .release), .update f01⟩,
-       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).reads s8.mem)
-        (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).writes s8.mem),
+       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0Fence)).reads s8.mem)
+        (((stagesOf keep (.ring 0 1)).program.segment (.ring .r0Fence)).writes s8.mem),
+       .issued (ringAgent 0 1) ⟨ringAgent 0 1, .fence (.shmem .release), .noValue⟩,
+       .segment (ringAgent 0 1) (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).reads s8b.mem)
+        (((stagesOf keep (.ring 0 1)).program.segment (.ring (.r0Branch Bool.true))).writes s8b.mem),
        .issued (ringAgent 0 1) ⟨ringAgent 0 1, .bump ⟨.word (symmSignalAddr 1 1), .set, 1, .shmem .release⟩, .noValue⟩,
        .segment (ringAgent 1 0) (((stagesOf keep (.ring 1 0)).program.segment (.ring .ready)).reads s10.mem)
         (((stagesOf keep (.ring 1 0)).program.segment (.ring .ready)).writes s10.mem),
@@ -3289,7 +3405,7 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
     rw [hh21, hh20, hhist19]; simp only [List.append_assoc, List.cons_append, List.nil_append]; rfl
   apply hdrf _ _ hrun_full
   set iW := s0.history.length + 2
-  set iR := s0.history.length + 20
+  set iR := s0.history.length + 22
   refine ⟨iW, iR,
     .segment (ringAgent 0 0) (((stagesOf keep (.ring 0 0)).program.segment (.ring .r0ComputePub)).reads s2.mem)
       (((stagesOf keep (.ring 0 0)).program.segment (.ring .r0ComputePub)).writes s2.mem),
@@ -3317,9 +3433,10 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
             k - s0.history.length = 10 ∨ k - s0.history.length = 11 ∨ k - s0.history.length = 12 ∨
             k - s0.history.length = 13 ∨ k - s0.history.length = 14 ∨ k - s0.history.length = 15 ∨
             k - s0.history.length = 16 ∨ k - s0.history.length = 17 ∨ k - s0.history.length = 18 ∨
-            k - s0.history.length = 19 ∨ k - s0.history.length = 20 := by
+            k - s0.history.length = 19 ∨ k - s0.history.length = 20 ∨ k - s0.history.length = 21 ∨
+            k - s0.history.length = 22 := by
           obtain ⟨hlen, -⟩ := List.getElem?_eq_some_iff.mp hy; simp at hlen; omega
-        rcases hidx with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
+        rcases hidx with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
           (rw [h] at hy; simp at hy; subst hy; simp [Occurrence.program?, hne00_01.symm, hne00_10.symm]))
       (by
         intro k hlt y b hy hyev hsync
@@ -3329,12 +3446,13 @@ theorem unrepaired_ring_counter_not_drf (keep : Bool) (w : CellWrites) :
             k - s0.history.length = 10 ∨ k - s0.history.length = 11 ∨ k - s0.history.length = 12 ∨
             k - s0.history.length = 13 ∨ k - s0.history.length = 14 ∨ k - s0.history.length = 15 ∨
             k - s0.history.length = 16 ∨ k - s0.history.length = 17 ∨ k - s0.history.length = 18 ∨
-            k - s0.history.length = 19 ∨ k - s0.history.length = 20 := by
+            k - s0.history.length = 19 ∨ k - s0.history.length = 20 ∨ k - s0.history.length = 21 ∨
+            k - s0.history.length = 22 := by
           obtain ⟨hlen, -⟩ := List.getElem?_eq_some_iff.mp hy; simp at hlen; omega
         obtain ⟨c, m1', m2', hrel, hacq, hpair⟩ := hsync
         simp only [Event.releaseOf?, Option.some.injEq, Prod.mk.injEq] at hrel
         obtain ⟨rfl, rfl⟩ := hrel
-        rcases hidx with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
+        rcases hidx with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
           (rw [h] at hy; simp only [List.getElem?_cons_zero, List.getElem?_cons_succ, Option.some.injEq] at hy;
            subst hy; simp [Occurrence.event?] at hyev)
         all_goals

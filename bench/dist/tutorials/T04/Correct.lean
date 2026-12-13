@@ -2,6 +2,7 @@ import bench.dist.tutorials.T04.Contract
 import bench.dist.tutorials.T04.Proofs.HostRace
 import bench.dist.tutorials.T04.Proofs.QuietRaceFree
 import bench.dist.tutorials.T04.Proofs.WholeCorrect
+import bench.dist.tutorials.T04.Proofs.GuardedCorrect
 
 /-! Top-level correctness theorems for Tutorial 04 (`all_to_all_kernel`, K6).
 
@@ -50,7 +51,11 @@ through `CurrentStreamOrder.sourceCompletion`, so `#print_trust_assumptions` rep
   `DRF`, no `Fault`, every completed run executes each rank's host read and yields the S7 result
   relative to the staged send buffer `stage σ`, `Completes` and `CanCompleteFromEveryPrefix`.
   `SoundLaunch` is not part of these statements: the raw `agentProgram` cut reads the rank count
-  in `prepare`, which `NextLocal` excludes. -/
+  in `prepare`, which `NextLocal` excludes.
+- `guardedLaunch_dispatch_correct` and `guardedLaunch_combine_correct` (#1452) use the
+  local cursor with a checked entry and register-only suffixes. They prove `ImplementsAll`
+  (including `Safe`) against the same host-read and staged S7 results and retain both
+  completion results. These additions are unsigned. -/
 
 namespace VeriTile.Bench.T04
 open VeriTile.Dist
@@ -512,4 +517,69 @@ theorem wholeLaunch_combine_correct (bank rcD rcC : Nat) (count : Nat → Nat �
 #axiomsClean wholeLaunch_combine_correct
 #print_trust_assumptions wholeLaunch_dispatch_correct
 #print_trust_assumptions wholeLaunch_combine_correct
+
+/-- UNSIGNED. Guarded K6 dispatch implements S7 for the staged source,
+executes both host observations on completion, and can complete from every prefix. -/
+theorem guardedLaunch_dispatch_correct (bank roundCount : Nat) (count : Nat → Nat → Nat)
+    (reach : ShmemReach) (w : CellWrites) (σ : DistState)
+    (adm : WholeSim.Admissible Bool.false bank roundCount count σ w)
+    (hinit : (WholeInit.proj Bool.false bank roundCount count).InitializedSignals σ)
+    (hfresh : FreshSignals (WholeInit.proj Bool.false bank roundCount count) σ)
+    (hjoin0 : InitializedJoinWords 2 σ)
+    (stream : Fin 2 → CurrentStreamOrder.StreamId) (launchAt readAt : Fin 2 → Nat)
+    (orders : ∀ d : Fin 2,
+      Assumption.same_rank_current_stream_order (joinUse Bool.false d (stream d) (launchAt d) (readAt d))) :
+    let p := WholeInit.proj Bool.false bank roundCount count
+    let l := WholeLaunch.guardedLaunch Bool.false bank roundCount count reach w
+    ImplementsAll l σ (fun f =>
+      (∀ d : Fin 2, Occurrence.segment (hostActor d) (hostReadSet p d) ∅ ∈ f.history) ∧
+      AllToAllV (HostLayout.compact 2 1 count)
+        (Delivered.tensor (H := 128) (WholeInit.stage Bool.false bank count σ) "src")
+        (HostLayout.hostPacked 1 4 bank (Delivered.headerRead f.mem) (Delivered.tensor f.mem "dst"))) ∧
+    Completes l σ ∧ CanCompleteFromEveryPrefix l σ := by
+  have safe := WholeLaunch.guarded_safe adm reach hinit hfresh hjoin0 stream launchAt readAt orders
+  refine ⟨⟨safe, ?_⟩, WholeLaunch.guarded_completes adm reach hjoin0 safe,
+    WholeLaunch.guarded_can_complete adm reach hjoin0⟩
+  intro cs f run done
+  exact WholeCorrect.whole_dispatch_spec adm reach ((WholeLaunch.guarded_matched reach adm).mp run) done
+
+/-- UNSIGNED. Given any completed guarded dispatch, the guarded combine implements
+the transposed S7 relation using its delivered header and the staged combine source. -/
+theorem guardedLaunch_combine_correct (bank rcD rcC : Nat) (count : Nat → Nat → Nat)
+    (reachD reachC : ShmemReach) (wD wC : CellWrites) (σD σC : DistState)
+    (admD : WholeSim.Admissible Bool.false bank rcD count σD wD)
+    (admC : WholeSim.Admissible Bool.true bank rcC count σC wC)
+    (hinit : (WholeInit.proj Bool.true bank rcC count).InitializedSignals σC)
+    (hfresh : FreshSignals (WholeInit.proj Bool.true bank rcC count) σC)
+    (hjoin0 : InitializedJoinWords 2 σC)
+    (stream : Fin 2 → CurrentStreamOrder.StreamId) (launchAt readAt : Fin 2 → Nat)
+    (orders : ∀ d : Fin 2,
+      Assumption.same_rank_current_stream_order (joinUse Bool.true d (stream d) (launchAt d) (readAt d)))
+    {csD : List Choice} {fD : Config WholeLaunch.PC}
+    (runD : Run (WholeLaunch.guardedLaunch Bool.false bank rcD count reachD wD)
+      ((WholeLaunch.guardedLaunch Bool.false bank rcD count reachD wD).initial σD) csD fD)
+    (doneD : Complete fD) :
+    let p := WholeInit.proj Bool.true bank rcC count
+    let l := WholeLaunch.guardedLaunch Bool.true bank rcC count reachC wC
+    ImplementsAll l σC (fun f =>
+      (∀ d : Fin 2, Occurrence.segment (hostActor d) (hostReadSet p d) ∅ ∈ f.history) ∧
+      let L := HostLayout.combine 2 1 bank (Delivered.headerRead fD.mem)
+      L = (HostLayout.compact 2 1 count).transpose ∧
+      AllToAllV L
+        (HostLayout.hostPacked 1 4 bank (Delivered.headerRead fD.mem)
+          (Delivered.tensor (H := 128) (WholeInit.stage Bool.true bank count σC) "src"))
+        (Delivered.tensor (H := 128) f.mem "dst")) ∧
+    Completes l σC ∧ CanCompleteFromEveryPrefix l σC := by
+  have safe := WholeLaunch.guarded_safe admC reachC hinit hfresh hjoin0 stream launchAt readAt orders
+  refine ⟨⟨safe, ?_⟩, WholeLaunch.guarded_completes admC reachC hjoin0 safe,
+    WholeLaunch.guarded_can_complete admC reachC hjoin0⟩
+  intro cs f run done
+  exact WholeCorrect.whole_combine_spec admD admC reachD reachC
+    ((WholeLaunch.guarded_matched reachD admD).mp runD) doneD
+    ((WholeLaunch.guarded_matched reachC admC).mp run) done
+
+#axiomsClean guardedLaunch_dispatch_correct
+#axiomsClean guardedLaunch_combine_correct
+#print_trust_assumptions guardedLaunch_dispatch_correct
+#print_trust_assumptions guardedLaunch_combine_correct
 end VeriTile.Bench.T04
