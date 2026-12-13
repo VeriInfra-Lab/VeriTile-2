@@ -422,6 +422,18 @@ logged releases. No lane can publish twice, so a wait at 128 covers all
 128 distinct participants. This uses release sequences under the signed
 reads-from rule. It adds no counting rule.
 
+[Stream.payload_hb](Proofs/HostShardDelivery.lean) connects a peer K12
+delivery to a finished K13/K14 reader, even if other CTAs are still running.
+The theorem checks a plain store and a plain load of the same destination
+word in the actual logged footprints. The proxy wait needs a real completion
+on that sender's counter. The proof picks the last matching bump, then uses
+the signed shmem edge, program order at the proxy, the private reader
+marker, and program order at the reader. The scope is the destination PE's
+global memory. The reader footprint includes its entire input allocation.
+This is an ordering theorem, without a claim that every word contributes
+to that CTA's output. `Stream.no_pending_fault` excludes all four pending
+transfer fault cases on every prefix.
+
 The new launch inherits WholeGrid's `.ownRank` reach. K11 system-scope
 atomics coordinate the local scatter. Each delivered K12 payload is read
 at its destination PE. No claim relies on a third PE reading delivered
@@ -444,7 +456,7 @@ with HB from history index 2 to index 3. Changing the K12 threshold from
 from 128 to 127 breaks the all-participants result.
 Run `lake build tests.lean.dist.Tutorial06HostStream`.
 
-DRF, no faults, completion from every prefix and S7
-on every completion of **Stream.launch** remain open. The private-marker edges do
-not by themselves connect the native cross-rank flags or the deliveries
-to all payload consumers, or establish a completing run. No signed result or ledger classification changes.
+DRF, cursor fault freedom, completion from every prefix and S7 on every
+completion of **Stream.launch** remain open. In particular, the native
+cross-rank flags still need to connect the peer scatter writes to the
+local reductions. No signed result or ledger classification changes.

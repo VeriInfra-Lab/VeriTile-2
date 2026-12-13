@@ -1,5 +1,5 @@
 import bench.dist.tutorials.T06.Proofs.HostShardStale
-import bench.dist.tutorials.T06.Proofs.HostShardHandoff
+import bench.dist.tutorials.T06.Proofs.HostShardDelivery
 import tests.lean.dist.FetchAddObservation
 
 /-! Non-vacuous #1612 witnesses, for both actual dispatch geometries. -/
@@ -115,6 +115,32 @@ theorem return_join (g : Shape) (r : Fin 4) (t : Fin 128) {cs f j}
       ∀ q, HB (HostShard.Stream.launch g) f.history q i j :=
   HostShard.Stream.handoff run (.returned r 0 t) rfl hit
 
+/-- The local copy for rank 3 shares the p2p allocation with rank 1's K12
+delivery. Check the latter's exact slot at a tile or flat-grid reader. -/
+def RemoteRead (g : Shape) (pid : Nat) (u : Fin g.size) :=
+  ∀ cs f, Run (HostShard.Stream.launch g)
+    ((HostShard.Stream.launch g).initial (HostShard.Stream.boot g tensorWords bf16ZeroAmbient)) cs f →
+    f.pc (ShardReaders.actor 3 pid) = none →
+    ∃ i j start, f.history[i]? = some (Occurrence.delivered (Shard.sender 1)
+        (Shard.packet 1 g.size) start) ∧
+      f.history[j]? = some (WholeGrid.readerOcc g.tma g.rows g.cols pid 3) ∧
+      HB (HostShard.Stream.launch g) f.history (Shard.dest 1 g.size u) i j
+
+theorem remote_read (g : Shape) (pid : Nat) (lt : pid < numReaders g.tma g.rows g.cols)
+    (u : Fin g.size) : RemoteRead g pid u := by
+  intro cs f run done
+  obtain ⟨i,j,start,send,read,_,_,hb⟩ := HostShard.Stream.payload_hb run 3 pid lt done u
+  exact ⟨i,j,start,send,read,hb⟩
+
+theorem remote_both :
+    RemoteRead ⟨Bool.false,2,3,putCellWrites⟩ 0 ⟨5,by decide⟩ ∧
+    RemoteRead ⟨Bool.true,257,65,putCellWrites⟩ 3 ⟨16704,by decide⟩ :=
+  ⟨remote_read _ _ (by decide) _,remote_read _ _ (by decide) _⟩
+
+#axiomsClean remote_read
+#print_trust_assumptions remote_read
+#axiomsClean remote_both
+#print_trust_assumptions remote_both
 #axiomsClean return_join
 #print_trust_assumptions return_join
 #axiomsClean beyond16
