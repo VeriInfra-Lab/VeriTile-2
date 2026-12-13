@@ -249,6 +249,7 @@ READER_POLL = ("            if src_node != node_id:\n"
                "                        pass\n"
                "                __syncthreads()\n"
                "\n")
+PAD_OFFS = "        offs = tl.arange(0, sig_pad_len)\n"
 PAD_ZERO = "        tl.store(signal_pad + offs, 0)\n"
 CAS_CLEAR = "        tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))\n"
 PE_BARRIER = "        libshmem_device.barrier_all_block()\n        if not rank_in_row:\n"
@@ -310,9 +311,10 @@ REPAIRS = [
     # C8 (owner (9) item 7, Q4 (b)): thread 0 zeroes every signal word with
     # signal_op SET; quiet completes the SETs before the L142 PE barrier. The
     # plain vector store goes: it cleared only the CAS words, whose one user C15
-    # deletes (owner 2026-12-11, #1451 Q-a (b)).
+    # deletes (owner 2026-12-11, #1451 Q-a (b)). Its index vector `offs` (L141)
+    # goes with it, as it had no other use (owner 2026-12-13, A13 reading 3).
     ("C8", "L139-142", [
-        (PAD_ZERO,
+        (PAD_OFFS + PAD_ZERO,
          "        if thread_idx == 0:\n"
          "            for zero_word in range(1 + nnodes):\n"
          "                libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"
@@ -385,18 +387,51 @@ REPAIRS = [
          "    data_elem = (nnodes + 1 + world_size) * max_recv_elem_per_rank  # transfer(nnodes) + send(1) + forward(world_size)\n")]),
 ]
 HOST = {"H1", "H2"}
+# Non-repair changes: front-end spellings that fix no defect and leave the
+# program unchanged. Listed apart from C1-C15/H1-H2, applied after them.
+CAST = "(tl.cast(nsplits, tl.int32) - 1)"
+NON_REPAIRS = [
+    # N1 (#1534 refusal 3, coordinator decision 3c): the front end lowers
+    # program-index arithmetic in Nat and refuses `p + nsplits - 1`
+    # (pin L267-271; fixed source L281-286 before N2).
+    # `nsplits` is already int32 in Triton, so the explicit cast changes no
+    # value; it selects the existing signed-cast lowering. That lowering
+    # wraps only the operand to int32: the `- 1` is unbounded Int and the
+    # offset is clamped to Nat, so it matches Triton only for
+    # 1 <= nsplits < 2^31. At `nsplits = 0` the model reads `p + 0` where
+    # Triton reads `p - 1`. The D3 theorem must assume or derive
+    # `nsplits >= 1`; `nsplits = world_size * num_expert_per_rank` (pin L119,
+    # host L438), 4 at #1534's 2 x 2 geometry (the model's `inSplitsCell`).
+    ("N1", "L267-271", [
+        ("ld(in_offsets + nsplits - 1, ", f"ld(in_offsets + {CAST}, "),
+        ("in_splits + nsplits - 1, ", f"in_splits + {CAST}, "),
+        ("ld(out_source_offset + nsplits - 1, ", f"ld(out_source_offset + {CAST}, "),
+        ("out_splits + nsplits - 1, ", f"out_splits + {CAST}, ")]),
+    # N2 (#1534 refusal 2, coordinator decision 2b): the store conversion of
+    # VeriTile/Triton/ refuses rebinding a pointer alias under runtime control
+    # (pin L155; fixed source L164 before N2), and that directory changes only
+    # by upstream port. `rank_in_row` is constexpr and the alias is read only
+    # after the transpose, so choosing the table once at pin L137 (fixed
+    # source L141) reads the same pointer on every launch.
+    ("N2", "L137, L155", [
+        ("    rank_major_in_splits = in_splits\n",
+         "    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits\n"),
+        ("            )\n            rank_major_in_splits = trans_in_splits\n", "            )\n")]),
+]
 FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol "
                  "(owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, "
                  "SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its "
                  "reader with put, quiet and signal, the reader waits on its own words and reads its own memory, "
                  "host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted "
-                 "(owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py)")
-FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 in check_sources.py); "
+                 "(owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py); "
+                 "non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L267-271, "
+                 "rank_major_in_splits chosen once at L137 (L155 dropped)")
+FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 and non-repairs N1-N2 in check_sources.py); "
                          "the two pinned callees bound as checked procedures")
 
 
 def apply_repairs(text, skip=None, host=True):
-    for name, _, pairs in REPAIRS:
+    for name, _, pairs in REPAIRS + NON_REPAIRS:
         if name == skip or (name in HOST and not host):
             continue
         for old, new in pairs:
@@ -618,6 +653,8 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
     body = split_header(fixed)[1]
     loop = "            for idx in range(pid - 1, splits_per_node, num_pid - 1):\n"
     pull = "            store_offset_val = ld(out_source_offset + split_id)\n"
+    # M6 and M6b put the removed `offs` back before the C8 branch, with a clear through it.
+    ZERO_BRANCH = "        if thread_idx == 0:\n            for zero_word in range(1 + nnodes):\n"
     fwd_quiet = "                )\n        libshmem_device.quiet()\n        __syncthreads()\n        if thread_idx == 0:\n"
     mutations = [
         # M1: C2's quiet moved before the push loop, so the puts are no longer completed before the signal.
@@ -636,11 +673,12 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
         # and a copy that keeps the CAS words' masked clear.
         ("M5", body.replace(QUIET + GRID + '    membar(scope="sys")\n', CAS + QUIET + GRID + '    membar(scope="sys")\n', 1),
          "CAS barrier must be deleted"),
-        ("M6", body.replace("        offs = tl.arange(0, sig_pad_len)\n", "        offs = tl.arange(0, sig_pad_len)\n" + CAS_CLEAR, 1),
+        ("M6", body.replace(ZERO_BRANCH, PAD_OFFS + CAS_CLEAR + ZERO_BRANCH, 1),
          "zeroed by signal_op SET"),
         # M6b: the same clear through the alias `intra_barrier_signal` (delta review of #1451).
-        ("M6b", body.replace("        offs = tl.arange(0, sig_pad_len)\n", "        offs = tl.arange(0, sig_pad_len)\n"
-                             "        tl.store(intra_barrier_signal + offs, 0, mask=offs < local_world_size)\n", 1),
+        ("M6b", body.replace(ZERO_BRANCH, PAD_OFFS
+                             + "        tl.store(intra_barrier_signal + offs, 0, mask=offs < local_world_size)\n"
+                             + ZERO_BRANCH, 1),
          "zeroed by signal_op SET"),
     ]
     for label, text, reason in mutations:
@@ -661,13 +699,23 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
         text = body.replace(QUIET + site, read + QUIET + site, 1)
         if text == body or not rejected(lambda: verify_repair_semantics(text), "metadata used before"):
             raise AssertionError(f"P8 control accepted: {read.strip()}")
+    # N1 reverted at one site: the exact-diff check refuses the file.
+    uncast = fixed.replace(f"ld(in_offsets + {CAST}, ", "ld(in_offsets + nsplits - 1, ", 1)
+    if uncast == fixed or not rejected(lambda: verify_fixed(original, uncast, fixture, fixed_fixture, lean),
+                                       "listed repairs"):
+        raise AssertionError("N1 reverted was accepted")
+    # N2 reverted: the L164 rebinding is back; the exact-diff check refuses it.
+    rebound = fixed.replace("in_splits if rank_in_row else trans_in_splits\n", "in_splits\n", 1)
+    if rebound == fixed or not rejected(lambda: verify_fixed(original, rebound, fixture, fixed_fixture, lean),
+                                        "listed repairs"):
+        raise AssertionError("N2 reverted was accepted")
     stray = fixed.replace("num_push_pids = num_pid - 1", "num_push_pids = num_pid", 1)
     short = fixed_fixture.replace(QUIET + GRID + "    if pid == 0:\n", GRID + "    if pid == 0:\n", 1)
     if (stray == fixed or short == fixed_fixture
             or not rejected(lambda: verify_fixed(original, stray, fixture, fixed_fixture, lean), "listed repairs")
             or not rejected(lambda: verify_fixed(original, fixed, fixture, short, lean), "quotation differs")):
         raise AssertionError("unlisted source edit or incomplete quotation was accepted")
-    return len(REPAIRS) + len(mutations) + 2 + len(controls) + 2
+    return len(REPAIRS) + len(mutations) + 2 + len(controls) + 2 + len(NON_REPAIRS)
 
 
 def main():
@@ -704,8 +752,12 @@ def main():
           f"SHMEM-family waits, signal words zeroed by SET, the relay forwards after its own wait, the reader waits "
           f"on its own words and reads its own memory, metadata read only after the wait (P8); host buffers grown; "
           f"no L272 CAS barrier and no plain store to a signal word (C15).")
+    print(f"Non-repair changes: {len(NON_REPAIRS)} listed, not defect fixes: "
+          + "; ".join(f"{name} ({where})" for name, where, _ in NON_REPAIRS)
+          + " (N1: explicit int32 cast of nsplits in `p + nsplits - 1`; N2: constexpr table choice at L137 "
+            "instead of the L155 runtime-arm rebinding) for the front end (#1534); program unchanged.")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
-          f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7).")
+          f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
     print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
           "every repair site follows it.")
 

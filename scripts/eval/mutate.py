@@ -13,6 +13,9 @@ TAIL = "tests/dist_litmus/a07_queue_tail_release_acquire.py"
 BARRIER = "scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt"
 GEMM = "experiments/interp_gpu/smoke/tilelang_gemm.py"
 STATUS = "proposed, owner sign-off under #264"
+# Owner decision 2026-12-13 (#264, #265): neither class counts as detected.
+SURVIVING = "surviving mutant, equivalent under the model"
+UNDETECTED = "violates a source restriction, not detected"
 
 
 def replace_once(source, before, after):
@@ -34,9 +37,11 @@ def variants(root=ROOT):
     release = '            __fence("acq_rel", "sys")\n            dl.notify('
     comment = '            # FIX 2: system-scope release of the queue loads before the "empty" signal\n'
     yield ("omit-fence", QUEUE, queue, replace_once(queue, comment + release, comment + "            dl.notify("),
-           "real defect", "The SHMEM fence alone does not order consumer loads before the empty signal.")
+           SURVIVING, "Under A2 the notify is a system-scope atomic release and under W2 the fence adds no "
+           "sync edge, so the model accepts the mutant. A hardware defect depends on A2, which is untested.")
     yield ("noncoherent-load", TAIL, tail, replace_once(tail, "T.ld(data[0], v)", "T.ld(data[0], v, nc=True)"),
-           "real defect", "The receiver selects a noncoherent load of peer-written data.")
+           UNDETECTED, "The nc=True load of peer-written data violates E-TS5. "
+           "The model lowers it to the same plain load as the control.")
     load = "            data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)\n"
     start = "            token = dl.wait(\n                signal_ptr +\n"
     moved = replace_once(replace_once(queue, load, ""), start, load + start)
