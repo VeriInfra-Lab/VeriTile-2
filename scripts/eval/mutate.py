@@ -41,9 +41,7 @@ def variants(root=ROOT):
            "sync edge, so the model accepts the mutant. A hardware defect depends on A2, which is untested.")
     yield ("noncoherent-load", TAIL, tail, replace_once(tail, "T.ld(data[0], v)", "T.ld(data[0], v, nc=True)"),
            UNDETECTED, "The nc=True load of peer-written data violates E-TS5. "
-           "The TileScale front end now flags the quoted form through Program.noncoherentLoadsAccepted "
-           "(#1593; latent in Program.accepted until #1606 admits T.ld), while the S2 model still lowers "
-           "it to the same plain load as the control and this Python fixture does not pass through Program.accepted.")
+           "The model lowers it to the same plain load as the control.")
     load = "            data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)\n"
     start = "            token = dl.wait(\n                signal_ptr +\n"
     moved = replace_once(replace_once(queue, load, ""), start, load + start)

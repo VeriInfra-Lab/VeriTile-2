@@ -24,7 +24,7 @@ result with the baseline. Source edits require reviewing those sites again.
 | Remove wait | A07 queue receiver | Real defect. The receiver loses its tail wait before the payload read. |
 | Narrow scope | Fixed T01 producer | Real defect. GPU scope excludes the remote consumer publishing empty. |
 | Omit fence | Fixed T01 consumer | Surviving mutant, equivalent under the model. Under A2 the notify is a system-scope atomic release; under W2 `__fence` produces no sync edge. Whether it is a hardware defect depends on A2, which was not tested. Not counted as detected. |
-| Noncoherent read | A07 queue receiver | Violates a source restriction, not detected. The sender writes the data read with `nc=True`, which E-TS5 forbids. The TileScale front end now flags the quoted form of the mutant through `Program.noncoherentLoadsAccepted` (#1593; latent in `Program.accepted` until #1606 admits `T.ld`), while the S2 model still lowers it to the same plain load as the control and the E.2 Python fixture does not pass through `Program.accepted`. |
+| Noncoherent read | A07 queue receiver | Violates a source restriction, not detected. The sender writes the data read with `nc=True`, which E-TS5 forbids. The model lowers it to the same plain load as the control. |
 | Early read | Fixed T01 consumer | Real defect. One load moves ahead of the full wait. |
 | Stage modulus | TileLang two-stage barrier fixture | Benign change. The stage count is exactly two. |
 | Global operand | TileLang tail GEMM smoke example | Real defect. Global B has the right shape but the wrong storage tier for the [GEMM contract](TileLangSubset.md). |

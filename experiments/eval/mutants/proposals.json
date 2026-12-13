@@ -37,7 +37,7 @@
     "mutation_patch": "--- a/tests/dist_litmus/a07_queue_tail_release_acquire.py\n+++ b/tests/dist_litmus/a07_queue_tail_release_acquire.py\n@@ -29,7 +29,7 @@\n                 else:\n                     v = T.alloc_var(\"int32\")\n                     T.wait_ge(tail[0], 1)\n-                    T.ld(data[0], v)\n+                    T.ld(data[0], v, nc=True)\n                     out[0] = v\n \n     return main\n",
     "status": "proposed, owner sign-off under #264",
     "classification": "violates a source restriction, not detected",
-    "reason": "The nc=True load of peer-written data violates E-TS5. The TileScale front end now flags the quoted form through Program.noncoherentLoadsAccepted (#1593; latent in Program.accepted until #1606 admits T.ld), while the S2 model still lowers it to the same plain load as the control and this Python fixture does not pass through Program.accepted."
+    "reason": "The nc=True load of peer-written data violates E-TS5. The model lowers it to the same plain load as the control."
   },
   {
     "operator": "early-read",
