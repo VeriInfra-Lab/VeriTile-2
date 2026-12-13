@@ -849,6 +849,7 @@ globs = [
   "tests.lean.TileLangMacro",
   "tests.lean.TileLangErase",
   "tests.lean.TileLangUseSwizzle",
+  "tests.lean.TileLangPersistent",
   "tests.lean.TileLangParallel",
   "tests.lean.TileLangCopy",
   "tests.lean.TileLangGemm",

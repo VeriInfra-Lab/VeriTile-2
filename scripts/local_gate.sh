@@ -287,6 +287,7 @@ else
              "lake build tests.lean.TileLangMacro"
              "lake build tests.lean.TileLangErase"
              "lake build tests.lean.TileLangUseSwizzle"
+             "lake build tests.lean.TileLangPersistent"
              "lake build tests.lean.TileLangParallel"
              "lake build tests.lean.TileLangCopy"
              "lake build tests.lean.TileLangGemm"
