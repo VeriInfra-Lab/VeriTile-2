@@ -1,6 +1,6 @@
 # Source mutation proposals
 
-The seven classifications are **proposed, owner sign-off under #264**.
+The eight classifications are **proposed, owner sign-off under #264**.
 This is the unsigned generator for #1537. Parsing a mutant makes no claim
 about a GPU run, a lowering result or the detection rate of any checker.
 
@@ -26,6 +26,7 @@ result with the baseline. Source edits require reviewing those sites again.
 | Early read | Fixed T01 consumer | Real defect. One load moves ahead of the full wait. |
 | Stage modulus | TileLang two-stage barrier fixture | Benign change. The stage count is exactly two. |
 | Global operand | TileLang tail GEMM smoke example | Real defect. Global B has the right shape but the wrong storage tier for the [GEMM contract](TileLangSubset.md). |
+| Weaken release | A07 queue sender | Real defect. Weakening the sender's tail publication from `release` to `relaxed` breaks the release-acquire synchronizes-with edge to the receiver's wait. |
 
 The two-stage consumer on main already uses `% num_stages`. For that case
 alone the baseline explicitly specializes the consumer's modulus to `% 2`.

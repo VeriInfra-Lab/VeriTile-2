@@ -54,6 +54,10 @@ def variants(root=ROOT):
     call = "T.gemm(a_tile, b_tile, c_tile, transpose_A=False)"
     yield ("global-operand", GEMM, gemm, replace_once(gemm, call, call.replace("b_tile", "b")),
            "real defect", "The same-shaped global B operand violates the GEMM input storage contract.")
+    pub = 'T.st(tail[0], 1, scope="sys", sem="release", dst_pe=1)'
+    yield ("weaken-release", TAIL, tail, replace_once(tail, pub, pub.replace('sem="release"', 'sem="relaxed"')),
+           "real defect",
+           "Weakening the sender's tail publication from release to relaxed breaks the release-acquire synchronizes-with edge to the receiver's wait.")
 
 
 def patch(path, before, after):
