@@ -31,3 +31,4 @@ import VeriTile.TileLang.Ops.Atomic
 import VeriTile.TileLang.Ops.Reducer
 import VeriTile.TileLang.Parallel
 import VeriTile.TileLang.ParallelGrouped
+import VeriTile.TileLang.Persistent
