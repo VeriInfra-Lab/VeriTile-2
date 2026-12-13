@@ -173,12 +173,19 @@ tools, export failures, and comparator rejections fail the gate. CI installs
 the same pinned tools through `.github/actions/setup-comparator`.
 
 The VeriTile workflow builds the library and the three worked examples on
-pull requests and nightly (19:00 UTC). Its nightly or manual library audit runs
+pull requests and nightly (19:07 UTC). Its nightly or manual library audit runs
 the full artifact checker. The fork targets run as one job in
-`.github/workflows/targets.yml` on pull requests and nightly (18:00 UTC). No
+`.github/workflows/targets.yml` on pull requests and nightly (18:17 UTC). No
 hosted workflow except the website runs on main pushes, and hosted jobs skip
 draft PRs and PRs from `coordinator/`, `agy/` and `codex/` branches, whose heads
-the local gate checks (#1457; `scripts/check_workflows.py` enforces this). VeriTileBench runs its full corpus build and comparator
+the local gate checks (#1457; `scripts/check_workflows.py` enforces this). On the
+hosted runner, the snapshot build and the fingerprint check leave out the modules in
+`scripts/ci-hosted-skip.txt`, which need more memory than the runner has, and every
+signed module that imports one; they print the list and report those statements as
+skipped on hosted, not passed. The gate machine builds and checks them each night. A pull request whose diff touches any module in the hosted skip closure fails the hosted check in `.github/workflows/core.yml` (`check_frozen_statements.py --check-pr-diff`) and requires `local-gate`.
+The variable that names the list is refused outside GitHub Actions, a list that
+leaves no statement to check fails, and `check_frozen_base.py` lets the list only
+shrink unless the coordinator's override names a new module (`hosted-skip:<module>`). VeriTileBench runs its full corpus build and comparator
 replay daily at 04:00 Asia/Singapore (20:00 UTC) and on manual dispatch.
 
 Local `scripts/bench/audit_tritonbench_g.sh` runs still cover all gates and the whole

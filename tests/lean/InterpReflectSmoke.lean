@@ -16,7 +16,7 @@ open VeriTile.Bench.Examples
 
 /-! ## Bench kernels -/
 
--- `originalKernel` is `addKernel` at three fixed regions, and `addKernel` renames its
+-- `originalKernel` is `add_kernel` at three fixed regions, and `add_kernel` renames its
 -- parameters with `let`. Reuse the mirror declared by the execution smoke test.
 
 example (blockSize : Nat) :
@@ -28,22 +28,22 @@ example (blockSize : Nat) :
 #guard match VectorAdd.Kernels.originalKernel.mirror 4 with
   | .mk inputs outputs body => (inputs.length, outputs.length, body.length) == (2, 1, 6)
 
--- `LogExp.optimizedKernel` has what `VectorAdd` lacks: the literals `0.5`, `80.0` and `0.0`,
+-- `LogExp.log_exp_guardedKernel` has what `VectorAdd` lacks: the literals `0.5`, `80.0` and `0.0`,
 -- comparisons, `boolAnd`, `where`, `broadcast`, `absFloat`, `castFloat` and two intrinsics.
-reflect_kernel LogExp.optimizedKernel
+reflect_kernel LogExp.log_exp_guardedKernel
 
 example (xReg yReg : RegionName) (blockSize : Nat) :
-    (LogExp.optimizedKernel.mirror xReg yReg blockSize).toReal
-      = LogExp.optimizedKernel xReg yReg blockSize :=
-  LogExp.optimizedKernel.toReal_mirror xReg yReg blockSize
+    (LogExp.log_exp_guardedKernel.mirror xReg yReg blockSize).toReal
+      = LogExp.log_exp_guardedKernel xReg yReg blockSize :=
+  LogExp.log_exp_guardedKernel.toReal_mirror xReg yReg blockSize
 
 /--
-info: 'VeriTile.Bench.Examples.LogExp.optimizedKernel.toReal_mirror' depends on axioms: [propext,
+info: 'VeriTile.Bench.Examples.LogExp.log_exp_guardedKernel.toReal_mirror' depends on axioms: [propext,
  Classical.choice,
  Quot.sound]
 -/
 #guard_msgs in
-#print axioms LogExp.optimizedKernel.toReal_mirror
+#print axioms LogExp.log_exp_guardedKernel.toReal_mirror
 
 /-! ## Literal forms, a loop and an algorithm-level statement -/
 

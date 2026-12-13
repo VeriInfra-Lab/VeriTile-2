@@ -19,6 +19,7 @@ import VeriTile.TileLang.DSL.Sync
 import VeriTile.TileLang.DSL.Macro
 import VeriTile.TileLang.DSL.Elab
 import VeriTile.TileLang.Erase
+import VeriTile.TileLang.UseSwizzle
 import VeriTile.TileLang.Ops.Contract
 import VeriTile.TileLang.Ops.Cells
 import VeriTile.TileLang.Ops.Copy
@@ -29,3 +30,5 @@ import VeriTile.TileLang.Ops.Reduce
 import VeriTile.TileLang.Ops.Atomic
 import VeriTile.TileLang.Ops.Reducer
 import VeriTile.TileLang.Parallel
+import VeriTile.TileLang.ParallelGrouped
+import VeriTile.TileLang.Persistent

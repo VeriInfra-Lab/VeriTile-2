@@ -54,7 +54,8 @@ Each launch `k` executes on CTA 0 of every rank `r`:
   order of CTA 0 (`ctaAgent r = .cta ⟨r, [0]⟩`). Non-zero CTAs do not access `intra_barrier_signal`
   and synchronize with CTA 0 at the cooperative A9 grid barriers (L178, L273, L308).
 - **Hand-written model, CTA 0 only.** `rankProgram` / `d3ReuseLaunch` are hand-written; no compiled
-  D3 root exists (the front end stops at L170). What the projection leaves out:
+  D3 root exists (the front end refuses the full D3 entry, first at L155; #1476). What the
+  projection leaves out:
   1. *K11 lanes collapsed into CTA 0.* The source runs K11 on lanes `t < L`, each lane doing its
      own send and receive in parallel, between an A14 region entry and the CO L168 CTA phase
      barrier. The model runs all sends, then all receives, in program order on one CTA agent, so it
@@ -231,7 +232,7 @@ def FlagsZero (g : D3Geom) (σ : DistState) : Prop :=
 /-! ## 2. Front-end lowering of a hand-quoted D3 K11 call (`signal_pad + 1 + nnodes`)
 
 The front end lowers a hand-quoted copy of the L272 call (with L133's offset substituted), for
-2 × 2, `i64`. It is not D3's compiled call; none exists until the L170 front-end gap is closed.
+2 × 2, `i64`. It is not D3's compiled call; none exists until the front end accepts the full D3 entry (#1476).
 `check_sources.py` does not tie the quotation to the pinned file, and the lowered emissions are
 per-lane (`.thread ⟨r, [0]⟩ 0 t`) while the model's K11 groups are on the CTA agent; no theorem
 relates the two. -/

@@ -7,10 +7,12 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-! V1.1 optimization contracts (#237). The five statement rows are fusion (#240),
 tiling (#241), Reduction.reorder (#242), pipeline (#243) and Chunked.overlap (#244).
 The user signed Reduction.reorder on 2026-12-04 (decision list bx); it is proved
-and has moved to `VeriTile/Equiv/Reorder.lean` (#242). The other four, in this
-module, remain unsigned candidates for the freeze. Fusion (#240), tiling (#241) and
-Chunked.overlap (#244) are proved; the remaining staged proof obligation belongs to
-its linked implementation ticket.
+and has moved to `VeriTile/Equiv/Reorder.lean` (#242). The user signed fusion
+(#240) and Chunked.overlap (#244) on 2026-12-12 and tiling (#241) on 2026-12-13; they
+are signed here, in staging, and move to a main target under the same names in #1547.
+The other one, pipeline (#243), remains an unsigned candidate for the freeze.
+Fusion (#240), tiling (#241) and Chunked.overlap (#244) are proved; the remaining
+staged proof obligation belongs to its linked implementation ticket.
 The per-block operations below call the same `execR` as `GridEquiv`. Safety
 accounts for read/write as well as write/write interference, and totality is
 required for every legal block order. Distributed results use both inclusions
@@ -27,7 +29,8 @@ that no fused order reaches the two-pass output. `Softmax` applies `fusion` to n
 fused launch still stores the intermediate `e`, so keeping it on chip is not covered. Separately, `cannot_drop_read` shows that a physical access cover
 (`AccessCover`) must count a discarded load, which then conflicts with another block's
 store; no statement here assumes such a cover.
-Tiling requires a nonempty window with each index covered once. Five real output
+Tiling requires each window index to be written by some block, with no other block
+writing it; which block owns a cell is not fixed. Five real output
 cells exercise two full width-two CTAs and a partial final tile.
 The 3/2 boundary rejects a truncated grid. A floor-divided grid is equivalent when the
 block size divides five and changes the output at every other block size; it admits no `Tiling`.
@@ -262,7 +265,7 @@ private theorem someOfMap {x : Option BlockState} {y : Memory} (h : x.map (·.me
 
 end FusionProof
 
-/-- #240. Elementwise→reduction is covered when each block's consumer reads only
+/-- #240. Signed 2026-12-12 (#240). Elementwise→reduction is covered when each block's consumer reads only
 cells no other block writes: its own producer's tile and, for example, the
 original input or a scale shared with other blocks. `apart` supplies this, so a
 reduction across producer blocks requires a different partition or a separate
@@ -360,8 +363,9 @@ structure Config where
   stages_pos : 0 < stages
   warps_pos : 0 < warps
 
-/-- The output window covers every logical index once, including a partial
-last tile. No other block may write that cell. The per-block result is
+/-- Every logical index of the output window is written by some block;
+independence makes that block unique. The ownership map is arbitrary:
+the block size enters only through `Config` and the instance. The per-block result is
 measured on the actual initial memory; local effects and disjointness carry
 it to any preceding block order. `reads`/`writes` are the semantic footprints given by
 `LocalEffect`, which ties them to the rounded run `visit R`; no physical-access cover
@@ -374,7 +378,6 @@ structure Tiling (R : RoundingModel) (kernel : Config → AlgKernel)
   effect : ∀ c i, LocalEffect (visit R (kernel c) s i) (reads c i) (writes c i)
   independent : ∀ c, BlockIndependent (reads c) (writes c)
   covers : ∀ c j, ∃ i, (out, j.val) ∈ writes c i ∧
-    i.toPids 0 = j.val / c.blockSize ∧
     ∀ f, visit R (kernel c) s i s.mem = some f → f out j.val = reference j
 
 namespace Tiling
@@ -413,17 +416,18 @@ theorem output (tiles : Tiling R kernel grid s out n reference) (c : Config)
       have := FusionProof.runGrid R (kernel c) s l nd al
       rw [run, hf] at this
       exact Option.some.inj this
-    obtain ⟨i, hw, -, val⟩ := tiles.covers c j
+    obtain ⟨i, hw, val⟩ := tiles.covers c j
     subst same
     exact (inv.2 i (Or.inr (al i)) (out, j.val) hw).trans (val (E i) (hE i))
 
 end Tiling
 
-/-- #241. The `Tiling` witness supplies block independence for both configurations.
+/-- #241. Signed 2026-12-13 (V1.5, #241).
+The `Tiling` witness supplies block independence for both configurations.
 `R` is arbitrary. Both grids must succeed in every order and agree on all active output cells. -/
 theorem tiling (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Config → Grid)
     (s : BlockState) (out : RegionName) (n : Nat) (reference : Fin n → MemCell)
-    (nonempty : 0 < n) (tiles : Tiling R kernel grid s out n reference) (c d : Config) :
+    (tiles : Tiling R kernel grid s out n reference) (c d : Config) :
     AllOrders R (kernel c) (.grid (grid c)) s ∧ AllOrders R (kernel d) (.grid (grid d)) s ∧
     GridEquiv R (kernel c) (kernel d) (.grid (grid c)) (.grid (grid d)) s
       (fun m (j : Fin n) => m out j.val) := by
@@ -510,7 +514,7 @@ def oneTile (s : BlockState) : Tiling .triv (fun _ => producer) (fun _ => one) s
   covers := by
     intro c j
     have zero : j.val = 0 := Nat.lt_one_iff.mp j.isLt
-    refine ⟨only, Set.mem_univ _, by simp [GridIndex.toPids, one, Grid.rank], ?_⟩
+    refine ⟨only, Set.mem_univ _, ?_⟩
     intro f hf
     rw [visitProducer] at hf
     cases hf
@@ -897,7 +901,7 @@ def tiles (s : BlockState) : Tiling .triv kernel grid s out 5 ref where
     let i : GridIndex (grid c) := idx ⟨j.val / c.blockSize, lt⟩
     have owned : (out,j.val) ∈ writes c i :=
       ⟨rfl, List.mem_range.mpr j.isLt, rfl⟩
-    refine ⟨i, owned, rfl, ?_⟩
+    refine ⟨i, owned, ?_⟩
     intro f hf
     rw [run] at hf
     cases hf
@@ -915,10 +919,11 @@ theorem readback (s : BlockState) (m : Memory) :
   simp only [run, Option.bind_some, Option.map_some]
   rfl
 
-example (s : BlockState) (c d : Config) :
+/-- Witness of `tiling`: the five-cell launches at any two configurations are equivalent. -/
+theorem tiledEquiv (s : BlockState) (c d : Config) :
     GridEquiv .triv (kernel c) (kernel d) (.grid (grid c)) (.grid (grid d)) s
       (fun m (j : Fin 5) => m out j.val) :=
-  (tiling .triv kernel grid s out 5 ref (by decide) (tiles s) c d).2.2
+  (tiling .triv kernel grid s out 5 ref (tiles s) c d).2.2
 
 private def window (m : Memory) (j : Fin 5) := m out j.val
 
@@ -949,7 +954,7 @@ private theorem floorGrid_of_dvd (c : Config) (dvd : c.blockSize ∣ 5) : floorG
 theorem floor_dividing (s : BlockState) (c d : Config) (hc : c.blockSize ∣ 5) (hd : d.blockSize ∣ 5) :
     GridEquiv .triv (kernel c) (kernel d) (.grid (floorGrid c)) (.grid (floorGrid d)) s window := by
   rw [floorGrid_of_dvd c hc, floorGrid_of_dvd d hd]
-  exact (tiling .triv kernel grid s out 5 ref (by decide) (tiles s) c d).2.2
+  exact (tiling .triv kernel grid s out 5 ref (tiles s) c d).2.2
 
 private theorem pid_lt {n} (i : GridIndex (grid1d n)) : i.toPids 0 < n := by
   simpa [GridIndex.toPids, grid1d, Grid.rank, Grid.dim] using (i ⟨0, Nat.zero_lt_succ _⟩).isLt
@@ -987,7 +992,7 @@ private theorem eleven_ne_zero : MemCell.of .nat 11 ≠ MemCell.of .nat 0 := fun
 `ref 4 = 11` into cell 4, which stays 0. -/
 theorem floor_not_tiling : ¬ Nonempty (Tiling .triv kernel floorGrid zeros out 5 ref) := by
   rintro ⟨t⟩
-  obtain ⟨i, -, -, val⟩ := t.covers two ⟨4, by decide⟩
+  obtain ⟨i, -, val⟩ := t.covers two ⟨4, by decide⟩
   have := val _ (run zeros two i zeros.mem)
   simp only [paint] at this
   split_ifs at this with own
@@ -1016,6 +1021,7 @@ theorem floor_not_equiv (c d : Config) (nd : ¬ d.blockSize ∣ 5) :
 #axiomsClean tiles
 #axiomsClean readback
 #axiomsClean attained
+#axiomsClean tiledEquiv
 #axiomsClean floor_dividing
 #axiomsClean floor_not_tiling
 #axiomsClean floor_not_equiv
@@ -1489,7 +1495,9 @@ structure Layout.Valid (q : Layout) (env : Launch P) (s : DistState) : Prop wher
   /-- Segment confinement includes the complete launch state, beyond the
   read/write laws of an abstract event-cell implementation. -/
   canonicalWrites : env.cells.put = DistState.putCell
-  different : q.publisher.rank ≠ q.receiver.rank
+  /-- Distinct CTAs, on the same rank or on different ranks
+  (`tests/lean/equiv/OverlapSameRank.lean`). -/
+  different : q.publisher ≠ q.receiver
   dims : q.publisher.pid.length = env.gridRank q.publisher.rank ∧
     q.receiver.pid.length = env.gridRank q.receiver.rank
   fresh : (q.chunks.flatMap (fun c => c.flag :: c.payload.map Prod.fst)).Nodup
@@ -2177,7 +2185,7 @@ private theorem inv_rcvSeg (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : 
     {np nr : Nat} (I : Inv q C s t np nr) (even : nr % 2 = 0) (lt : nr / 2 < C.length) :
     Inv q C s (extend t (applyAll C[nr / 2].compute t.mem) (segOcc (.cta q.receiver) C[nr / 2])
       (.cta q.receiver) (stg C (.cta q.receiver) (nr + 1))) np (nr + 1) := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have hne : (Agent.cta q.publisher) ≠ .cta q.receiver := fun e => ne (Agent.cta.inj e)
   have half : (nr + 1) / 2 = nr / 2 := by omega
   have half2 : (nr + 1 + 1) / 2 = nr / 2 + 1 := by omega
@@ -2318,7 +2326,7 @@ private theorem inv_pubFire (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : 
     Inv q C s (extend t (t.mem.putCell (allItems q.chunks)[np / 2].1 (allItems q.chunks)[np / 2].2.1)
       (.issued (.cta q.publisher) (itemEm (.cta q.publisher) (allItems q.chunks)[np / 2]))
       (.cta q.publisher) (some (.ready (np / 2 + 1)))) (np + 1) nr := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have hne : (Agent.cta q.receiver) ≠ .cta q.publisher := fun e => ne (Agent.cta.inj e).symm
   have fresh := fresh_of hv
   have half : (np + 1) / 2 = np / 2 + 1 := by omega
@@ -2438,7 +2446,7 @@ private theorem inv_rcvFire (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : 
     (bumped : bumpOcc (.cta q.publisher) c.flag ∈ t.history) :
     Inv q C s (extend t t.mem (waitOcc (.cta q.receiver) c.flag) (.cta q.receiver)
       (some (.ready (nr / 2 + 1)))) np (nr + 1) := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have hne : (Agent.cta q.publisher) ≠ .cta q.receiver := fun e => ne (Agent.cta.inj e)
   have half : (nr + 1) / 2 = nr / 2 + 1 := by omega
   have half2 : (nr + 1 + 1) / 2 = (nr + 1) / 2 := by omega
@@ -2493,7 +2501,7 @@ private theorem inv_rcvFire (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : 
 private theorem inv_step (hv : q.Valid env s) (hc : Consumer q.chunks C) {t t' : Dist.Config Nat}
     {np nr : Nat} (I : Inv q C s t np nr) {ch : Choice} (st : step (q.launch env C) t ch t') :
     ∃ np' nr', Inv q C s t' np' nr' ∧ np' + nr' = np + nr + 1 := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have hw := hv.canonicalWrites
   cases st with
   | @segment a pc seg mem atPC code owner access success =>
@@ -2632,9 +2640,9 @@ private theorem cross (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.
     a < b ∧ HB (q.launch env C) t.history p a b := by
   have fresh := fresh_of hv
   have hxo := ((cls_side (I.cls xo (List.mem_of_getElem? hx))).resolve_right fun h =>
-    hv.different (congrArg Cta.rank (Agent.cta.inj (Option.some.inj (px.symm.trans h.1))))).2
+    hv.different (Agent.cta.inj (Option.some.inj (px.symm.trans h.1)))).2
   have hyo := ((cls_side (I.cls yo (List.mem_of_getElem? hy))).resolve_left fun h =>
-    hv.different (congrArg Cta.rank (Agent.cta.inj (Option.some.inj (h.1.symm.trans py))))).2
+    hv.different (Agent.cta.inj (Option.some.inj (h.1.symm.trans py)))).2
   rcases hxo with ⟨R, W, rfl, e⟩ | ⟨c, hcm, pv, hpv, rfl⟩ | ⟨c, hcm, rfl⟩
   · rcases seg_access ax with ⟨-, -, h⟩ | ⟨-, -, h⟩
     · exact absurd h (e _).1
@@ -2917,7 +2925,7 @@ private theorem loc_run {s' : DistState} {sched : Schedule} {f : Dist.Config Nat
   cases hs : (q.launch env C).start a <;> simp [hs] at e
 
 private theorem sound (hv : q.Valid env s) (hc : Consumer q.chunks C) : SoundLaunch (q.launch env C) := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have hw := hv.canonicalWrites
   constructor
   · exact fun _ _ _ _ _ _ => rfl
@@ -3024,7 +3032,7 @@ private theorem pub_step (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : Nat
 private theorem rcv_ready (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
     {np nr : Nat} (I : Inv q C s t np nr) {pc : Nat} (hpc : t.pc (.cta q.receiver) = some (.ready pc)) :
     ∃ t', step (q.launch env C) t (.agent (.cta q.receiver)) t' := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have h2 := hpc
   rw [I.pcR] at h2
   obtain ⟨even, rfl⟩ := stg_ready h2
@@ -3230,7 +3238,7 @@ private theorem consumer_correct (hv : q.Valid env s) (hc : Consumer q.chunks C)
     Safe (q.launch env C) s ∧ Completes (q.launch env C) s ∧
       ∀ sched f, Run (q.launch env C) ((q.launch env C).initial s) sched f → Complete f →
         f.mem.cell = (applyAll q.chunks (sStar q.chunks s)).cell := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have I0 := initial_inv q env C s ne
   have reach : ∀ sched f, Run (q.launch env C) ((q.launch env C).initial s) sched f →
       ∃ np nr, Inv q C s f np nr := fun _ _ run => run_inv hv hc run I0
@@ -3252,7 +3260,8 @@ uses the actual release/acquire word events and the receiver reads the fired
 payloads from memory. Tutorial 07/08 clients must link their front ends and
 the concrete numerical fragment to this launch. Known limitation: `Completes` is
 existential; it gives one complete race-free schedule per launch and does not
-exclude deadlock on other schedules (#236, condition 4). Proved (#244). -/
+exclude deadlock on other schedules (#236, condition 4). Proved (#244).
+Signed 2026-12-12 (V1.8, #244). -/
 theorem overlap (q : Layout) (env : Launch P) (s : DistState) (h : q.Valid env s)
     (observe : (Addr → MemCell) → O) :
     let x := q.launch env (eager [] q.chunks)

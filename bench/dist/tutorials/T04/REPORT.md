@@ -177,7 +177,7 @@ Limits: the statements concern one program's run from any state holding `m` in i
 
 Every headline theorem passes `#axiomsClean` and `#print_trust_assumptions` (`none`). The public client [T04QuantFinalMemory.lean](../../../../tests/lean/dist/T04QuantFinalMemory.lean) (no `open private`) establishes non-vacuity, dependency and frame checks on 2-CTA masked-tail fixtures (`m = 3, N = 4, G = 2, BM = 2`) for both repaired K8 and K9, instantiates both at the T04 host constants (`m = 17, N = 256, BM = 16, FP8_GSIZE = 128`), and separates repaired vs pinned K8 on the same concrete fixtures (`out_scale[6] = 999` and `out_scale[34] = 999` preserved vs changed).
 
-Limits: uninterpreted output functions; no floating-point value; `G ∣ N` required; host wrapper code (`T04:410–428`) and K6's FP8 branch (`T04:192–212`) remain outside the theorems; unsigned.
+Limits: uninterpreted output functions; no floating-point value; `G ∣ N` required; host wrapper code (`T04:410–428`) and K6's FP8 branch (`T04:192–212`) remain outside the theorems. Signed (owner, 2026-12-10, K-T04 follow-up, [#1374](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1374); witnesses `k8_fixed_concrete_dependency_and_frame`, `k8_host_m17_fixed_vs_pinned`, `k8_fixed_concrete_judgment`): repaired K8 `quant_fixed_launch_final_memory`, `quant_fixed_host_launch_final_memory` and `quant_fixed_launch_sound`. The original-K8 negative controls `quant_pinned_launch_clobbers_oob`, `quant_pinned_launch_state_not_implementsAll` and `quant_pinned_launch_not_implementsAll` stay gate-checked findings, not signed rows. K9 `dequant_launch_final_memory`, `dequant_host_launch_final_memory` and `dequant_launch_sound` are signed on the same date (witnesses `k9_concrete_dependency_and_frame`, `k9_host_m17_dependency_and_frame`, `k9_concrete_judgment`); `dequant_memory_safe` is gate-checked, not a signed row. `pureGridLaunch_started_matches_ofBody` and the per-program memory-safety theorems in `QuantSafety.lean` are gate-checked, not signed rows.
 
 ## Full-grid S7 dispatch, combine, and round-trip correctness
 
@@ -223,7 +223,57 @@ The [3-rank host-width client](../../../../tests/lean/dist/Tutorial04FullGrid.le
 - **Projection limits removed.** Of the five scope limits of the projection listed above: (1) the representative thread-0 quiet is replaced by one CTA-collective wait, with `threadQuiet_fires_iff` for each of the 512 callers; the 512-event quiet roster is still not modelled; (2) the empty CTA local segments are removed for the copy loop and the header staging, which now run inside the launch; host unpacking is still bridged by `hostPacked`; (3) `InitializedSignals`, `FreshSignals` and `InitializedJoinWords` remain premises; (4) one round remains; (5) real-valued S3 `bf16` cells and the open `ONLINE_QUANT_FP8` path remain.
 - **Client** ([Tutorial04WholeLaunch.lean](../../../../tests/lean/dist/Tutorial04WholeLaunch.lean)). At a two-rank state with bank 0, round count 1 and expert counts zero, every hypothesis except the named B3(b) assumption is discharged for `putCellWrites`, the writer of the K6 clients. A complete race-free run exists and meets S7 (`whole_dispatch_run`); a complete run exists without the B3(b) premise (`whole_complete_run`, `whole_can_complete` on the empty prefix); the launch without the quiet is not `DRF` (`whole_unquiet_not_drf`); and the raw-cursor launch is not a `SoundLaunch`, shown at the witness parameters (`whole_not_soundLaunch`): the raw cursor's `prepare` guard reads the rank count, which `NextLocal` excludes.
 
-All new theorems are `#axiomsClean`; `#print_trust_assumptions` reports `same_rank_current_stream_order (semantic source)` on the positive `DRF`, completion and public statements, and `none` on `whole_no_fault`, `whole_can_complete`, `whole_complete_run`, the completed-run values and the negatives. **Limits:** `W = 2` and the quoted geometry; no `SoundLaunch` for the whole launch (owner decision on #1377, 2026-12-10: option (A), label unchanged; a `prepare` probe decides whether a follow-up proves it by a wrapper launch, option (B), and no `wholeLaunch_*` row is signed before that follow-up); the witness has zero expert counts, so its transfers carry headers but no rows, and combine has no concrete witness or drop-quiet mutation; one round; `ONLINE_QUANT_FP8` open. The direct `CountingEdge` constructions in `WholeCorrect.lean` and `WholeDrop.lean` only transport edges between matched histories; the owner allowed all four in `check_counting_edges.py` (#1377, 2026-12-10), as K6 whole/projection only, and the two generic transports `counting_transfer` and `counting_transfer_bwd` are `private`.
+All new theorems are `#axiomsClean`; `#print_trust_assumptions` reports `same_rank_current_stream_order (semantic source)` on the positive `DRF`, completion and public statements, and `none` on `whole_no_fault`, `whole_can_complete`, `whole_complete_run`, the completed-run values and the negatives. The raw-cursor witness in #1373 has zero expert counts. Its transfers carry headers and no rows. The raw cursor fails `SoundLaunch` even at these parameters. The guarded variant below addresses #1377 option (B). The direct `CountingEdge` constructions in `WholeCorrect.lean` and `WholeDrop.lean` only transport edges between matched histories; the owner allowed all four in `check_counting_edges.py` (#1377, 2026-12-10), as K6 whole/projection only, and the two generic transports `counting_transfer` and `counting_transfer_bwd` are `private`.
+
+## Guarded whole K6 dispatch and combine (#1452)
+
+The raw `WholeLaunch.launch` and its negative control remain available. The unsigned
+[guarded launch](Proofs/GuardedLaunch.lean) uses the same compiled b1 body, issuer quiet,
+B3(b) CTA exit, host observations and writer. Its `agentProgramLocal` cursor has no
+rank-count check. The entry check tests the local launch registers and geometry,
+`sum[pid]`, `sum[pid+1]` and, for combine, `recv[pid]` against the two-rank entry
+layout. The accepted count is below `2^64`, the offset and row count are each at
+most four. Rejection declares the guard reads, leaves memory unchanged and
+finishes. [GuardedReads](Proofs/GuardedReads.lean) proves every guard cell is
+already in the successful staging cut's actual reads.
+
+[GuardedRest](Proofs/GuardedRest.lean) and [GuardedCut](Proofs/GuardedCut.lean)
+certify the resumed cursor using a register-only walk to the compiled end and
+caller-local agreement. The program filters out forged source cursors lacking such
+a suffix with owned actors. This is a noncomputable model predicate. A valid
+entry commits to its concrete script. The [run invariant](Proofs/GuardedInv.lean)
+preserves that script under interleaving and delivery and accounts for both
+singleton-CTA phase rounds. [`guardedLaunch_soundLaunch`](Proofs/GuardedSound.lean)
+proves all seven fields for arbitrary states and writers, with no trust assumptions.
+
+Under `WholeSim.Admissible`, [`guarded_matched`](Proofs/GuardedMatched.lean)
+equates runs in both directions at the same schedule and final configuration,
+including every unfinished prefix. [`guarded_safe`](Proofs/GuardedCorrect.lean)
+uses the same signal initialization, signal freshness, zero join words and per-rank
+B3(b) hypotheses as #1377. The [public results](Correct.lean)
+`guardedLaunch_dispatch_correct` and `guardedLaunch_combine_correct` prove
+`ImplementsAll` including `Safe`, `Completes` and `CanCompleteFromEveryPrefix`.
+Each completed run performs both host observations. Dispatch yields S7 on the
+staged send tensor. Combine uses a completed dispatch's header to obtain the
+transpose and the S7 result on its own staged source. The sole reported trust
+assumption for safety and the public results is `same_rank_current_stream_order`
+(semantic source). Matching and prefix completion have none.
+
+The [gate client](../../../../tests/lean/dist/Tutorial04WholeLaunch.lean)
+checks both guarded bodies on `wholeState`. It also sends one BF16 row per
+route with `payload`. `guarded_public` instantiates both staged S7 results.
+`guarded_payload` witnesses completion and every projected event, including
+the phase, issuer, EQ and host-join waits. This last check compares events,
+without asserting equality of the quiet actors. The `hiddenReads_not_local`
+mutation compares the zero-row and five-row cases. Suppressing reads on a
+rejected guard breaks `NextLocal`.
+
+**K6 evidence and limits.** The guarded results are unsigned and keep the
+existing result label. They cover one round of the repaired two-rank geometry
+at either reach. The host packing premise and staged source tensor remain.
+The dispatch drop-quiet control is for the raw launch. Multi-round reuse,
+a combine drop-quiet control and `ONLINE_QUANT_FP8` remain outside these
+results. No new counting-edge construction is needed.
 
 ## Reproduction
 

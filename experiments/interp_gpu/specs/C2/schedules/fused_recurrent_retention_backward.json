@@ -1,0 +1,241 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fused_recurrent_retention_backward",
+    "lean": "VeriTile.Bench.Repairs.FusedRecurrentRetention.Surface.backwardKernel",
+    "source": "bench/tritonbench_g/fused_recurrent_retention/fused_recurrent_retention.py::fused_recurrent_retention_bwd_kernel"
+  },
+  "grid": [
+    1,
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BK": 2,
+    "BV": 2,
+    "DK": 2,
+    "DV": 2,
+    "USE_INITIAL_STATE": 1,
+    "USE_FINAL_GRAD": 1
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "do",
+      "buffer": "do"
+    },
+    {
+      "parameter": "dq",
+      "buffer": "dq"
+    },
+    {
+      "parameter": "dk",
+      "buffer": "dk"
+    },
+    {
+      "parameter": "dv",
+      "buffer": "dv"
+    },
+    {
+      "parameter": "initial_state",
+      "buffer": "initial_state"
+    },
+    {
+      "parameter": "d_final_state",
+      "buffer": "d_final_state"
+    },
+    {
+      "parameter": "s_do_b",
+      "value": 12
+    },
+    {
+      "parameter": "s_do_h",
+      "value": 6
+    },
+    {
+      "parameter": "s_do_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_do_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_df_b",
+      "value": 8
+    },
+    {
+      "parameter": "s_df_h",
+      "value": 4
+    },
+    {
+      "parameter": "s_df_k",
+      "value": 2
+    },
+    {
+      "parameter": "s_df_v",
+      "value": 1
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 6
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 6
+    },
+    {
+      "parameter": "s_vo_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_vo_d",
+      "value": 1
+    },
+    {
+      "parameter": "B",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "T",
+      "value": 3
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_retention_backward-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_retention_backward-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_retention_backward-in-v.tensor"
+        },
+        "do": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_retention_backward-in-do.tensor"
+        },
+        "initial_state": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_retention_backward-in-initial_state.tensor"
+        },
+        "d_final_state": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_retention_backward-in-d_final_state.tensor"
+        }
+      },
+      "expected": {
+        "dq": "tests/interp/fixtures/family_c2/fused_recurrent_retention_backward-out-dq.tensor",
+        "dk": "tests/interp/fixtures/family_c2/fused_recurrent_retention_backward-out-dk.tensor",
+        "dv": "tests/interp/fixtures/family_c2/fused_recurrent_retention_backward-out-dv.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "dq",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        3,
+        2
+      ]
+    },
+    {
+      "name": "dk",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        3,
+        2
+      ]
+    },
+    {
+      "name": "dv",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        3,
+        2
+      ]
+    }
+  ]
+}

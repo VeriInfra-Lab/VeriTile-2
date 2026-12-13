@@ -27,8 +27,8 @@ def vectorProgram (block : Nat) := VectorAdd.Kernels.originalKernel block
 def softmaxProgram (cols : Nat) := OnlineSoftmax.Kernels.onlineSoftmaxKernel "x" "y" cols
 
 def flatVectorProgram (width length : Nat) :=
-  FlatVectorAdd.Kernels.addMaskedKernel "x" "y" "out" width length
-def floatAddProgram (width : Nat) := FloatDTypeAdd.Kernels.floatAddKernel "x" "y" "out" width
+  FlatVectorAdd.Kernels.flat_vector_addKernel "x" "y" "out" width length
+def floatAddProgram (width : Nat) := FloatDTypeAdd.Kernels.float_addKernel "x" "y" "out" width
 
 reflect_kernel flatVectorProgram
 reflect_kernel floatAddProgram

@@ -1,0 +1,101 @@
+"""Generate single-site mutants without importing the kernels or using a GPU."""
+import argparse
+import ast
+import difflib
+import hashlib
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+OUTPUT = ROOT / "experiments/eval/mutants/proposals.json"
+QUEUE = "bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py"
+TAIL = "tests/dist_litmus/a07_queue_tail_release_acquire.py"
+BARRIER = "scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt"
+GEMM = "experiments/interp_gpu/smoke/tilelang_gemm.py"
+STATUS = "proposed, owner sign-off under #264"
+# Owner decision 2026-12-13 (#264, #265): neither class counts as detected.
+SURVIVING = "surviving mutant, equivalent under the model"
+UNDETECTED = "violates a source restriction, not detected"
+
+
+def replace_once(source, before, after):
+    if source.count(before) != 1 or before == after:
+        raise ValueError(f"expected one distinct edit at {before!r}")
+    return source.replace(before, after, 1)
+
+
+def variants(root=ROOT):
+    """Yield operator, path, baseline, mutant, classification and reason."""
+    queue, tail, barrier, gemm = ((root / name).read_text(encoding="utf-8")
+                                  for name in (QUEUE, TAIL, BARRIER, GEMM))
+    wait = "                    T.wait_ge(tail[0], 1)\n"
+    yield ("remove-wait", TAIL, tail, replace_once(tail, wait, ""), "real defect",
+           "The receiver can read the payload before the sender publishes the tail.")
+    scope = '"sys",  # FIX 1: the flag is written by the peer GPU\'s consumer'
+    yield ("narrow-scope", QUEUE, queue, replace_once(queue, scope, scope.replace('"sys"', '"gpu"')),
+           "real defect", "The producer's empty wait no longer covers the peer consumer.")
+    release = '            __fence("acq_rel", "sys")\n            dl.notify('
+    comment = '            # FIX 2: system-scope release of the queue loads before the "empty" signal\n'
+    yield ("omit-fence", QUEUE, queue, replace_once(queue, comment + release, comment + "            dl.notify("),
+           SURVIVING, "Under A2 the notify is a system-scope atomic release and under W2 the fence adds no "
+           "sync edge, so the model accepts the mutant. A hardware defect depends on A2, which is untested.")
+    yield ("noncoherent-load", TAIL, tail, replace_once(tail, "T.ld(data[0], v)", "T.ld(data[0], v, nc=True)"),
+           UNDETECTED, "The nc=True load of peer-written data violates E-TS5. "
+           "The model lowers it to the same plain load as the control.")
+    load = "            data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)\n"
+    start = "            token = dl.wait(\n                signal_ptr +\n"
+    moved = replace_once(replace_once(queue, load, ""), start, load + start)
+    yield ("early-read", QUEUE, queue, moved, "real defect",
+           "The consumer reads the slot before acquiring its full flag.")
+    # The checked-in two-stage fixture already spells the mutant. Specialize
+    # only the consumer modulus to construct the equivalent reference.
+    if barrier.count("    num_stages = 2\n") != 1:
+        raise ValueError("phase control requires the two-stage fixture")
+    actual = "parity=(ko // num_stages) % num_stages"
+    reference = "parity=(ko // num_stages) % 2"
+    base = replace_once(barrier, actual, reference)
+    yield ("stage-modulus", BARRIER, base, replace_once(base, reference, actual),
+           "benign change", "With exactly two stages the stage count equals the parity modulus.")
+    call = "T.gemm(a_tile, b_tile, c_tile, transpose_A=False)"
+    yield ("global-operand", GEMM, gemm, replace_once(gemm, call, call.replace("b_tile", "b")),
+           "real defect", "The same-shaped global B operand violates the GEMM input storage contract.")
+    pub = 'T.st(tail[0], 1, scope="sys", sem="release", dst_pe=1)'
+    yield ("weaken-release", TAIL, tail, replace_once(tail, pub, pub.replace('sem="release"', 'sem="relaxed"')),
+           "real defect",
+           "Weakening the sender's tail publication from release to relaxed breaks the release-acquire synchronizes-with edge to the receiver's wait.")
+
+
+def patch(path, before, after):
+    return "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                        fromfile="a/" + path, tofile="b/" + path))
+
+
+def generate(root=ROOT):
+    records = []
+    for name, path, base, mutant, classification, reason in variants(root):
+        source = (root / path).read_bytes()
+        ast.parse(base, filename=path)
+        ast.parse(mutant, filename=path)
+        records.append(dict(operator=name, source=path, sha256=hashlib.sha256(source).hexdigest(),
+                            baseline_patch=patch(path, source.decode(), base),
+                            mutation_patch=patch(path, base, mutant), status=STATUS,
+                            classification=classification, reason=reason))
+    return (json.dumps(records, indent=2) + "\n").encode()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    result = generate()
+    if args.check:
+        if not args.output.is_file() or args.output.read_bytes() != result:
+            parser.error(f"missing or stale file: {args.output}")
+    else:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_bytes(result)
+
+
+if __name__ == "__main__":
+    main()

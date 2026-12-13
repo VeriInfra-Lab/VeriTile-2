@@ -5,7 +5,7 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
   schedule:
-    - cron: '0 19 * * *'
+    - cron: '7 19 * * *'  # off the hour, as in targets.yml
   workflow_dispatch:
 
 permissions:
@@ -26,6 +26,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Reject pull requests touching the hosted skip closure
+        # Collaborator PRs touching a hosted-skip module or any module imported by a skipped signed
+        # module cannot be verified on hosted runners and require the local gate (#1521).
+        if: github.event_name == 'pull_request'
+        env:
+          VERITILE_HOSTED_SKIP: scripts/ci-hosted-skip.txt
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+          python3 scripts/check_frozen_statements.py --check-pr-diff "$PR_BASE_SHA"
       - name: Check the optional library-only dependency view
         run: python3 -B -m unittest scripts.test_library_dependency_profile
       - uses: ./.github/actions/build-lean

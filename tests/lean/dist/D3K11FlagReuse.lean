@@ -12,8 +12,8 @@ Exercises every public theorem of
 1. **Front-end lowering of a hand-quoted D3 K11 call (`d3_k11_i64_source_correspondence_client`)**:
    4-PE (`2 × 2`) exact `SourceGroup` emission sequence for a hand-quoted copy of
    `barrier_all_intra_node_atomic_cas_block(local_rank, rank, local_world_size, signal_pad + 1 + nnodes)`
-   with `signalRegion = .int64` (not D3's compiled call; none exists until the L170 front-end gap is
-   closed, and no theorem relates the per-lane emissions to the model's CTA-level groups).
+   with `signalRegion = .int64` (not D3's compiled call; none exists until the front end accepts the
+   full D3 entry (#1476), and no theorem relates the per-lane emissions to the model's CTA-level groups).
 2. **Concrete 2-launch 4-PE (`2 × 2` multi-node) reuse from a dirty initial `signal_pad`
    (`d3_two_launch_4pe_dirty_init_client`)**:
    `SoundLaunch`, `DRF` (zero `CountingEdge`s), `Safe`, `CanCompleteFromEveryPrefix`, `Completes`,

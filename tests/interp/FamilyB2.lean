@@ -35,6 +35,13 @@ def w_chunk_cumsum_vector (H T S sb sh st sd zb zh zt zd BT : Nat) :=
 def w_decay_cumsum (sh st sd B H T BT BK DK : Nat) (scale : ℝ) :=
   DecayCumsum.forwardKernel .fp32 "g" "g_o" sh st sd B H T BT BK DK scale
 
+def w_decay_prepare (sh st sd B H T BT BK DK : Nat) (scale : ℝ) :=
+  DecayCumsum.prepareKernel .fp32 .fp32 "q" "k" "g" "qg" "kg" sh st sd B H T BT BK DK scale
+
+def w_decay_backward (sh st sd B H T BT BK DK : Nat) (scale : ℝ) :=
+  DecayCumsum.backwardKernel .fp32 .fp32 "dq_inner" "dq_inter" "dk_inner" "dk_inter"
+    "q" "k" "g" "dg" sh st sd B H T BT BK DK scale
+
 def w_destindex_copy (kb kh kd ob oh od heads dims BD BH : Nat) :=
   DestindexCopy.sourceKernel "K" ⟨"Dest_loc"⟩ "Out" kb kh kd ob oh od heads dims BD BH
 
@@ -94,6 +101,8 @@ reflect_kernel w_adam_update_triton
 reflect_kernel w_cache_transform_triton
 reflect_kernel w_chunk_cumsum_vector
 reflect_kernel w_decay_cumsum
+reflect_kernel w_decay_prepare
+reflect_kernel w_decay_backward
 reflect_kernel w_destindex_copy
 reflect_kernel w_destindex_copy_kv1
 reflect_kernel w_destindex_copy_kv2
@@ -226,6 +235,24 @@ private def decayCumsumEntry
     let [g] := ts | throw "expected g"
     need g .fp32 (b * h * t * dk) "g"
     return (kernel sh st sd b h t bt bk dk scale, [⟨"g_o", .fp32, [b, h, t, dk], none⟩])
+
+/-- Complete packed chunks as for the forward launch. The backward kernel
+updates the two inter-chunk gradient inputs in place. -/
+private def decaySecondary (ins outs : List RegionName)
+    (kernel : Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → ℚ → QKernel) : FileEntry :=
+  entry ins outs ["BT", "BK", "DK"] ["s_qk_h", "s_qk_t", "s_qk_d", "B", "H", "T", "scale"] none
+    fun s dims ts => do
+    let [sh, st, sd, b, h, t, bt, bk, dk] ←
+      ["s_qk_h", "s_qk_t", "s_qk_d", "B", "H", "T", "BT", "BK", "DK"].mapM (nat s) | throw "unreachable"
+    let scale ← fp32Setting s "scale"
+    unless b > 0 && h > 0 && t > 0 && bt > 0 && bk > 0 && dk > 0 &&
+        t % bt == 0 && dk % bk == 0 && [sh, st, sd] == [t * dk, dk, 1] do
+      throw "expected whole chunks and packed decay inputs"
+    expectGrid dims [dk / bk, t / bt, b * h]
+    for (name, tensor) in ins.zip ts do
+      need tensor .fp32 (b * h * t * dk) name.name
+    return (kernel sh st sd b h t bt bk dk scale,
+      outs.map fun name => ⟨name, .fp32, [b, h, t, dk], none⟩)
 
 /-- The three destindex copies share one launch contract; `destindex_copy_kv2`
 has no `head_dim` argument and copies whole `BLOCK_DMODEL` rows. -/
@@ -443,6 +470,11 @@ def familyB2 : List (String × ExampleBinding FileEntry) := [
   ("adam_update_triton", bind_bench% w_adam_update_triton => adamEntry),
   ("cache_transform_triton", bind_bench% w_cache_transform_triton => cacheTransformEntry),
   ("chunk_cumsum_vector", bind_bench% w_chunk_cumsum_vector => chunkCumsumVectorEntry),
+  ("decay_cumsum_prepare", bind_bench% w_decay_prepare =>
+    decaySecondary ["q", "k", "g"] ["qg", "kg"]),
+  ("decay_cumsum_backward", bind_bench% w_decay_backward =>
+    decaySecondary ["dq_inner", "dq_inter", "dk_inner", "dk_inter", "q", "k", "g"]
+      ["dq_inter", "dk_inter", "dg"]),
   ("decay_cumsum", bind_bench% w_decay_cumsum => decayCumsumEntry),
   ("destindex_copy", bind_bench% w_destindex_copy => destindexEntry Bool.true),
   ("destindex_copy_kv1", bind_bench% w_destindex_copy_kv1 => destindexEntry Bool.true),

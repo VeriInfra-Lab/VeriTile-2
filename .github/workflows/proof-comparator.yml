@@ -19,7 +19,7 @@ on:
       - 'lean-toolchain'
       - '.github/workflows/proof-comparator.yml'
   schedule:
-    - cron: '0 18 * * *'
+    - cron: '41 18 * * *'  # off the hour, as in targets.yml
   workflow_dispatch:
 
 permissions:

@@ -12,7 +12,7 @@ Exercises every public theorem of
 `ShmemReach.ownRank`:
 1. **Front-end `.atomic .sys .relaxed` flag-zeroing lowering (`d3_sysZero_source_lowering_client`)**:
    hand-quoted `st(signal_pad + 3 + t, 0, scope="sys", semantic="relaxed")` on `geom2x2`
-   (not tied by `check_sources.py` to the pinned D3 file, which stops at L170).
+   (not tied by `check_sources.py` to the pinned D3 file, whose full entry the front end refuses, first at L155).
 2. **Option 1 (`sysZeroLaunch .ownRank geom2x2 2 putCellWrites`) from dirty initial flags (`= 7`,
    exterior sentinel `= 97`)**:
    full judgment bundle (`SoundLaunch`, `DRF`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`,

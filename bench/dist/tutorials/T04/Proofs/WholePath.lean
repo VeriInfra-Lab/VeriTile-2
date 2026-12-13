@@ -47,6 +47,8 @@ open GridCompleted (Params)
 open HostLayout (before rows)
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4500000
+-- Check the four routes separately so the kernel can release each reduction cache.
+set_option Elab.async false
 noncomputable section
 
 /-- Entry block state of CTA `q`: any block state, with the launch registers and PIDs of
@@ -215,14 +217,48 @@ elab "kernel_rfl" : tactic => liftMetaTactic fun g => do
 /-- The first code segment of CTA `q`: local prologue, header staging and copy loop. -/
 private def code (c : Bool) := firstCode (WholeLaunch.body c 2)
 
+private def StageRuns (c : Bool) (q : Route 2) (bank count mst rows recv : Nat) (b : BlockState) : Prop :=
+    (flatRun atMostOne (code c) (entry c q bank count mst rows recv b)).isSome = Bool.true
+
+private theorem stage_exists_00 (c : Bool) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) :
+    StageRuns c ((⟨0, by decide⟩, ⟨0, by decide⟩) : Route 2) bank count mst rows recv b := by
+  unfold StageRuns
+  interval_cases mst <;> interval_cases rows <;> cases c <;>
+    kernel_rfl
+
+private theorem stage_exists_01 (c : Bool) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) :
+    StageRuns c ((⟨0, by decide⟩, ⟨1, by decide⟩) : Route 2) bank count mst rows recv b := by
+  unfold StageRuns
+  interval_cases mst <;> interval_cases rows <;> cases c <;>
+    kernel_rfl
+
+private theorem stage_exists_10 (c : Bool) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) :
+    StageRuns c ((⟨1, by decide⟩, ⟨0, by decide⟩) : Route 2) bank count mst rows recv b := by
+  unfold StageRuns
+  interval_cases mst <;> interval_cases rows <;> cases c <;>
+    kernel_rfl
+
+private theorem stage_exists_11 (c : Bool) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) :
+    StageRuns c ((⟨1, by decide⟩, ⟨1, by decide⟩) : Route 2) bank count mst rows recv b := by
+  unfold StageRuns
+  interval_cases mst <;> interval_cases rows <;> cases c <;>
+    kernel_rfl
+
 /-- The first code segment runs from every entry state with at most four rows starting at
 row four or below, for any bank, count, return offset, payload and register file. -/
 theorem stage_exists (c : Bool) (q : Route 2) (bank count mst rows recv : Nat) (b : BlockState)
     (hm : mst ≤ 4) (hr : rows ≤ 4) :
     (flatRun atMostOne (code c) (entry c q bank count mst rows recv b)).isSome = Bool.true := by
   obtain ⟨⟨s,hs⟩,⟨p,hp⟩⟩ := q
-  interval_cases s <;> interval_cases p <;> interval_cases mst <;> interval_cases rows <;> cases c <;>
-    kernel_rfl
+  interval_cases s <;> interval_cases p
+  · exact stage_exists_00 c bank count mst rows recv b hm hr
+  · exact stage_exists_01 c bank count mst rows recv b hm hr
+  · exact stage_exists_10 c bank count mst rows recv b hm hr
+  · exact stage_exists_11 c bank count mst rows recv b hm hr
 
 open private Prefix.run visitWork visitNodes visitNode from VeriTile.Dist.Frontend.TritonDist.Segments
 private noncomputable def tailCut (c : Bool) (q : Route 2) (s : BlockState) :=
@@ -395,10 +431,13 @@ def sourceEvents (combine : Bool) (q : Route 2) (bank count mst rows recv : Nat)
 def tailNodes (combine : Bool) : List Node := (WholeLaunch.body combine 2).nodes.drop (if combine then 6 else 8)
 
 def afterBarrier (combine : Bool) : Cursor :=
-  { (WholeLaunch.body combine 2).start with work := [.code (tailNodes combine)], ctaPhase := 2 }
+  { (WholeLaunch.body combine 2).start with
+    work := [.code (tailNodes combine)], ctaPhase := 2, deliveredCount := if combine then 1 else 2 }
 
-/-- The cursor after the `EQ`: nothing remains. -/
-def finished : Cursor := { work := [.code []], ctaPhase := 2 }
+/-- The cursor after the `EQ`: nothing remains. Its `deliveredCount` counts the unsignalled
+puts the CTA issued (#1358): data and header in dispatch, data in combine. -/
+def finished (combine : Bool) : Cursor :=
+  { work := [.code []], ctaPhase := 2, deliveredCount := if combine then 1 else 2 }
 
 private def tailCode (c : Bool) (i : Nat) : List Stmt := match (tailNodes c)[i]? with
   | some (.code ss) => ss | _ => []
@@ -508,7 +547,7 @@ private theorem tail_walk (c : Bool) (q : Route 2) (bank count : Nat) (bound : c
     (h6 : stepPrefixCode (tailCode c 2) (setRegs c q bank count S) =
       some (eqRegs c q bank count (setRegs c q bank count S))) :
     walkTo (WholeLaunch.args q) Bool.true 2 (afterBarrier c) S =
-      some ([setEvent q bank count, eqEvent q bank count], finished,
+      some ([setEvent q bank count, eqEvent q bank count], finished c,
         eqRegs c q bank count (setRegs c q bank count S)) := by
   have simt : (WholeLaunch.body c 2).wholeSimt = Bool.false := by cases c <;> rfl
   have na0 : noAtomicStmts (tailCode c 0) = Bool.true := by cases c <;> rfl
@@ -522,14 +561,57 @@ private theorem tail_walk (c : Bool) (q : Route 2) (bank count : Nat) (bound : c
     finished]
 
 /-- After the `EQ`, preparation finds no further event and runs no code. -/
-theorem finished_prepare (q : Route 2) (s : BlockState) :
-    finished.prepare (WholeLaunch.args q) s = some ⟨⟨s, []⟩, none⟩ := by
+theorem finished_prepare (c : Bool) (q : Route 2) (s : BlockState) :
+    (finished c).prepare (WholeLaunch.args q) s = some ⟨⟨s, []⟩, none⟩ := by
   simp only [Cursor.prepare, finished, valid_agent, Bool.not_false, Bool.true_or, guard,
     ite_true, Cursor.enter, bind, pure, Option.bind_some, visitWork, visitNodes, Bool.and_self]
 
 private theorem exists_get {α β : Type} {x : Option (α × β × BlockState)} {a : α} {k : β}
     (P : BlockState → Prop) (h : x.isSome = Bool.true) (eq : x = some (a, k, (x.get h).2.2))
     (p : P (x.get h).2.2) : ∃ S, x = some (a, k, S) ∧ P S := ⟨_, eq, p⟩
+
+private def CutsRun (c : Bool) (q : Route 2) (bank count mst rows recv : Nat) (b : BlockState) : Prop :=
+    ∃ S, walkSrc (WholeLaunch.args q) (if c then 5 else 6) (WholeLaunch.body c 2).start
+        (entry c q bank count mst rows recv b) = some (beforeSet c q bank mst rows recv, afterBarrier c, S) ∧
+      (stepPrefixCode (tailCode c 0) S = some (setRegs c q bank count S) ∧
+       stepPrefixCode (tailCode c 2) (setRegs c q bank count S) =
+         some (eqRegs c q bank count (setRegs c q bank count S)))
+
+private theorem before_cuts_00 (c : Bool) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) :
+    CutsRun c ((⟨0, by decide⟩, ⟨0, by decide⟩) : Route 2) bank count mst rows recv b := by
+  unfold CutsRun
+  have ok := stage_exists c ((⟨0, by decide⟩, ⟨0, by decide⟩) : Route 2) bank count mst rows recv b hm hr
+  rw [walkSrc, walkTo.eq_2, first_cut c ((⟨0, by decide⟩, ⟨0, by decide⟩) : Route 2) _ _ (Option.some_get ok).symm]
+  interval_cases mst <;> interval_cases rows <;> cases c <;>
+    exact exists_get _ (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl⟩
+
+private theorem before_cuts_01 (c : Bool) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) :
+    CutsRun c ((⟨0, by decide⟩, ⟨1, by decide⟩) : Route 2) bank count mst rows recv b := by
+  unfold CutsRun
+  have ok := stage_exists c ((⟨0, by decide⟩, ⟨1, by decide⟩) : Route 2) bank count mst rows recv b hm hr
+  rw [walkSrc, walkTo.eq_2, first_cut c ((⟨0, by decide⟩, ⟨1, by decide⟩) : Route 2) _ _ (Option.some_get ok).symm]
+  interval_cases mst <;> interval_cases rows <;> cases c <;>
+    exact exists_get _ (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl⟩
+
+private theorem before_cuts_10 (c : Bool) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) :
+    CutsRun c ((⟨1, by decide⟩, ⟨0, by decide⟩) : Route 2) bank count mst rows recv b := by
+  unfold CutsRun
+  have ok := stage_exists c ((⟨1, by decide⟩, ⟨0, by decide⟩) : Route 2) bank count mst rows recv b hm hr
+  rw [walkSrc, walkTo.eq_2, first_cut c ((⟨1, by decide⟩, ⟨0, by decide⟩) : Route 2) _ _ (Option.some_get ok).symm]
+  interval_cases mst <;> interval_cases rows <;> cases c <;>
+    exact exists_get _ (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl⟩
+
+private theorem before_cuts_11 (c : Bool) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) :
+    CutsRun c ((⟨1, by decide⟩, ⟨1, by decide⟩) : Route 2) bank count mst rows recv b := by
+  unfold CutsRun
+  have ok := stage_exists c ((⟨1, by decide⟩, ⟨1, by decide⟩) : Route 2) bank count mst rows recv b hm hr
+  rw [walkSrc, walkTo.eq_2, first_cut c ((⟨1, by decide⟩, ⟨1, by decide⟩) : Route 2) _ _ (Option.some_get ok).symm]
+  interval_cases mst <;> interval_cases rows <;> cases c <;>
+    exact exists_get _ (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl⟩
 
 /-- The cuts up to the exit barrier, and the register effects of the `SET` and `EQ`
 argument code, from every entry state with `m_st ≤ 4` and at most four rows
@@ -541,11 +623,12 @@ private theorem before_cuts (c : Bool) (q : Route 2) (bank count mst rows recv :
       (stepPrefixCode (tailCode c 0) S = some (setRegs c q bank count S) ∧
        stepPrefixCode (tailCode c 2) (setRegs c q bank count S) =
          some (eqRegs c q bank count (setRegs c q bank count S))) := by
-  have ok := stage_exists c q bank count mst rows recv b hm hr
-  rw [walkSrc, walkTo.eq_2, first_cut c q _ _ (Option.some_get ok).symm]
   obtain ⟨⟨s,hs⟩,⟨p,hp⟩⟩ := q
-  interval_cases s <;> interval_cases p <;> interval_cases mst <;> interval_cases rows <;> cases c <;>
-    exact exists_get _ (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl⟩
+  interval_cases s <;> interval_cases p
+  · exact before_cuts_00 c bank count mst rows recv b hm hr
+  · exact before_cuts_01 c bank count mst rows recv b hm hr
+  · exact before_cuts_10 c bank count mst rows recv b hm hr
+  · exact before_cuts_11 c bank count mst rows recv b hm hr
 
 /-- **Per-CTA source path.** From every entry state with `m_st ≤ 4`, at most four rows and
 a count below `2^64`, the cursor emits exactly `sourceEvents` (seven events before the
@@ -554,10 +637,10 @@ after the first runs register-only code. -/
 theorem source_path (c : Bool) (q : Route 2) (bank count mst rows recv : Nat) (b : BlockState)
     (hm : mst ≤ 4) (hr : rows ≤ 4) (bound : count < 2^64) :
     ∃ S, walkSrc (WholeLaunch.args q) ((if c then 5 else 6) + 2) (WholeLaunch.body c 2).start
-        (entry c q bank count mst rows recv b) = some (sourceEvents c q bank count mst rows recv, finished, S) ∧
-      finished.prepare (WholeLaunch.args q) S = some ⟨⟨S, []⟩, none⟩ := by
+        (entry c q bank count mst rows recv b) = some (sourceEvents c q bank count mst rows recv, finished c, S) ∧
+      (finished c).prepare (WholeLaunch.args q) S = some ⟨⟨S, []⟩, none⟩ := by
   obtain ⟨S, cuts, h5, h6⟩ := before_cuts c q bank count mst rows recv b hm hr
-  refine ⟨eqRegs c q bank count (setRegs c q bank count S), ?_, finished_prepare q _⟩
+  refine ⟨eqRegs c q bank count (setRegs c q bank count S), ?_, finished_prepare c q _⟩
   rw [walkSrc_add, cuts]
   simp only [Option.bind_some, tail_walk c q bank count bound S h5 h6, Option.map_some]
   rfl
@@ -653,9 +736,9 @@ theorem source_plan (c : Bool) (q : Route 2) (bank roundCount : Nat) (count : Na
     (fits : (geom c bank roundCount count).FitsCapacity) (bound : roundCount < 2^64) (b : BlockState) :
     ∃ evs S, walkSrc (WholeLaunch.args q) ((if c then 5 else 6) + 2) (WholeLaunch.body c 2).start
         (entry c q bank roundCount (mstOf c count q) (rowsOf c count q) (recvOf count q) b) =
-        some (evs, finished, S) ∧
+        some (evs, finished c, S) ∧
       evs.map (·.emission (Delivered.owner q)) = (geom c bank roundCount count).ctaCode q ∧
-      finished.prepare (WholeLaunch.args q) S = some ⟨⟨S, []⟩, none⟩ := by
+      (finished c).prepare (WholeLaunch.args q) S = some ⟨⟨S, []⟩, none⟩ := by
   obtain ⟨hm, hr⟩ := inputs_fit c bank roundCount count fits q
   obtain ⟨S, run, done⟩ := source_path c q bank roundCount _ _ (recvOf count q) b hm hr bound
   exact ⟨_, S, run, source_emissions c q bank roundCount count, done⟩

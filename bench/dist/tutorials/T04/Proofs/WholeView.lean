@@ -193,14 +193,14 @@ theorem free_step {q : Route 2} {m : Nat} {k k'' : Cursor} {s s'' : BlockState} 
 
 /-- After the `EQ`, the CTA's signed program runs no code, reads and writes nothing, and
 finishes, from every distributed state. -/
-theorem finished_step (q : Route 2) (τ : DistState) (ranks : τ.numRanks = 2) :
-    ((agentProgram (WholeLaunch.args q)).segment finished).run τ = some τ ∧
-    ((agentProgram (WholeLaunch.args q)).segment finished).reads τ = ∅ ∧
-    ((agentProgram (WholeLaunch.args q)).segment finished).writes τ = ∅ ∧
-    (agentProgram (WholeLaunch.args q)).next finished τ = .finish := by
-  have pin : prepareIn (WholeLaunch.args q) finished τ = some ⟨⟨τ.view (agentOf q), []⟩, none⟩ := by
+theorem finished_step (c : Bool) (q : Route 2) (τ : DistState) (ranks : τ.numRanks = 2) :
+    ((agentProgram (WholeLaunch.args q)).segment (finished c)).run τ = some τ ∧
+    ((agentProgram (WholeLaunch.args q)).segment (finished c)).reads τ = ∅ ∧
+    ((agentProgram (WholeLaunch.args q)).segment (finished c)).writes τ = ∅ ∧
+    (agentProgram (WholeLaunch.args q)).next (finished c) τ = .finish := by
+  have pin : prepareIn (WholeLaunch.args q) (finished c) τ = some ⟨⟨τ.view (agentOf q), []⟩, none⟩ := by
     simp [prepareIn, cta_some, ranks, finished_prepare, guard]; rfl
-  have ent : enterDist (WholeLaunch.args q) finished τ = some τ := by simp [enterDist, finished]
+  have ent : enterDist (WholeLaunch.args q) (finished c) τ = some τ := by simp [enterDist, finished]
   have foot := register_foot [] rfl (τ.view (agentOf q))
   refine ⟨?_, ?_, ?_, ?_⟩
   · simp only [agentProgram, pin, ent, bind, Option.bind_some]
@@ -230,7 +230,7 @@ theorem view_path (c : Bool) (q : Route 2) (bank roundCount : Nat) (count : Nat 
       (agentProgram (WholeLaunch.args q)).next (WholeLaunch.body c 2).start σ =
         .emitGroup (e.emission (agentOf q)) [] (fun _ => k1) ∧
       k1.returned = none ∧
-      walkTo (WholeLaunch.args q) Bool.true ((if c then 5 else 6) + 2) k1 S1 = some (evs, finished, S) ∧
+      walkTo (WholeLaunch.args q) Bool.true ((if c then 5 else 6) + 2) k1 S1 = some (evs, finished c, S) ∧
       (e :: evs).map (·.emission (Delivered.owner q)) = (geom c bank roundCount count).ctaCode q := by
   obtain ⟨evs, S, run, plan, -⟩ := source_plan c q bank roundCount count fits bound b
   rw [← view] at run

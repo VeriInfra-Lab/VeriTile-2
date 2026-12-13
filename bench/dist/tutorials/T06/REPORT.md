@@ -238,6 +238,44 @@ The [public client](../../../../tests/lean/dist/Tutorial06FallbackBarrier.lean) 
 
 `k15CursorLaunch_barrier_hb`, `k15TwoRound_barrier_hb` and `k15TwoRoundLaunch_sound` are signed (owner, 2026-12-10, K-T06 follow-up, [#1208](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1208)/[#1259](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1259); witnesses `k15_oneRound_completes_concrete`, `k15_twoRound_completes_concrete`, `k15_twoRound_sound`). The two barrier statements speak only about complete runs, and the documented `2n`-word precondition appears in them only as four zeroed flag cells per rank (`FlagsInitZero`); the model does not check allocation extent. The host `n`-word allocation finding (item 3 above) and the public client stay gate-checked.
 
+## All final CTAs at one BF16 word per shard (#1536, stage 1, unsigned)
+
+The [source checker](check_sources.py) records the calls made by the pinned
+final dispatch and its two wrappers at source shape `(2, 1)` and destination
+shape `(1, 1)`, for both node offsets. K13 launches one 256×64 tile and K14
+launches sixteen CTAs. The checker substitutes a launch recorder for the GPU
+and rejects a doubled TMA grid and a one-CTA fallback.
+
+[FullHost.Expanded.launch](Proofs/FullHostMasked.lean) retains the four active
+PID-0 paths of `FullHost.launch false` and adds PIDs 1–15 on each rank, with
+scheduler tags 19–33 to avoid the K11 threads and control agents. Every new
+CTA acquires its rank's stream marker before running the same quoted K14
+program at its source PID. The loop has zero iterations, so we use an empty
+read footprint. `flat_idle` and `masked_run` prove unchanged memory for every
+input, and `masked_writes` proves the empty write set. K13 continues to use
+`FullHost.launch true`.
+
+[FullHostGrid](Proofs/FullHostGrid.lean) proves `full_judgment` and `full_s7`
+for the extended final K14 launch. The two local K14 reductions still execute
+only PID 0 of their respective 15- and 16-CTA grids. All prefixes are race-free and fault-free and
+can complete. Every completion writes the four BF16 results and resets all
+eight reused flags. Exact S7 requires finite decoding and exact local and
+node prefixes. Projection drops only the new CTA choices, reindexes transfer
+tickets and preserves happens-before. Lifting a completion then draining
+the remaining readers gives a completion from each prefix. `all_fired`
+locates each added acquire and its subsequent segment in every completed
+history. These results retain the fixed two-node, two-ranks-per-node model
+and its synthetic stream markers. Arbitrary shards from host start remain
+stage 2.
+
+The [client](../../../../tests/lean/dist/Tutorial06FullHostGrid.lean)
+checks all nonzero PIDs, a completion with physical output ten on each
+rank, and a control where replacing PID 15 by PID 0 exposes a write.
+`#axiomsClean` passes and `#print_trust_assumptions` reports `none` for
+`full_sound`, `full_drf`, `full_no_fault`, `full_deadlock_free`,
+`full_completes`, `full_judgment`, `full_s7`, `all_fired` and all three
+client theorems.
+
 ## Single-scheduler full-host proof and full-transcription negative counterexamples (#160)
 
 To discharge the two stronger obligations moved from `#721` into `#160`, [FullHost.lean](Proofs/FullHost.lean), [FullHostInv.lean](Proofs/FullHostInv.lean), [FullHostStep.lean](Proofs/FullHostStep.lean), and [FullHostDRF.lean](Proofs/FullHostDRF.lean) place the entire four-PE, one-word-per-shard T06 execution into one `Launch Nat` (`FullHost.launch tma w`) over arbitrary scheduler interleavings:
@@ -259,8 +297,71 @@ To close the arbitrary-shard handoff moved from `#1093` into `#160`, [ShardBarri
 For every reachable run `Run launch (launch.initial init) cs f` on arbitrary `rows cols : Nat`:
 
 - **§5.9 HostBarrier admission (`reachable_admission`):** proves `(call pid r.val).RunAdmitted (world pid) WorldBarrier.issued WorldBarrier.round launch f.history` for all four ranks `r : Fin 4` under `same_rank_stream_join_order` (`T06:376→398`).
-- **Delivery-to-reader HB within one launch through §5.9 (`delivery_hb_reader`):** whenever a final K13/K14 reader segment executes at `readIdx`, proves `Call.RunAdmitted`, M2 `RoundEdge` from all four ranks' `arrive` to `waitAll`, `CurrentStreamOrder.sourceCompletion` (`T06:398 → 405–406`), and full `HB launch f.history p delIdx readIdx` from the peer's K12 `.delivered (Shard.sender (peer r)) (Shard.packet (peer r) (rows * cols)) start` to the destination reader segment, introducing zero new `CountingEdge`s (`Trust assumptions: same_rank_current_stream_order, same_rank_stream_join_order`). `delivery_hb_reader_unconditional` proves the same `HB` chain unconditionally (`Trust assumptions: none`). It is the signed row (owner answer T06-S3 (b)); it neither assumes nor proves `Call.RunAdmitted`, and the host stream order T06:398 → 405–406 is encoded in the launch. `delivery_hb_reader` is not signed; the row with `RunAdmitted` is #1434.
+- **Delivery-to-reader HB within one launch through §5.9 (`delivery_hb_reader` and `ShardBarrierAdmitted.delivery_hb_reader_runAdmitted`):** whenever a final K13/K14 reader segment executes at `readIdx`, `ShardBarrier.delivery_hb_reader` (Route 2, T06-S3 (a)) proves `Call.RunAdmitted`, M2 `RoundEdge` from all four ranks' `arrive` to `waitAll`, `CurrentStreamOrder.sourceCompletion` (`T06:398 → 405–406`), `HB ge4Idx acqIdx`, and full `HB launch f.history p delIdx readIdx` from the peer's K12 `.delivered (Shard.sender (peer r)) (Shard.packet (peer r) (rows * cols)) start` to the destination reader segment, introducing zero new `CountingEdge`s (`Trust assumptions: same_rank_current_stream_order, same_rank_stream_join_order`). Companion module [ShardBarrierAdmitted.lean](Proofs/ShardBarrierAdmitted.lean) proves `delivery_hb_reader_runAdmitted` (Route 1, T06-S3 (d)): the same `Call.RunAdmitted`, 7-position chain, four `RoundEdge`s, `HB ge4Idx acqIdx` (via PO + signed `SyncEdge.hb_of_readsFrom` on the encoded marker, zero new `CountingEdge`s), and `HB delIdx readIdx` under `same_rank_stream_join_order` alone (no `same_rank_current_stream_order`). `delivery_hb_reader_unconditional` proves the same `HB` chain unconditionally (`Trust assumptions: none`); it is the signed row (owner answer T06-S3 (b)), neither assuming nor proving `Call.RunAdmitted`, with `T06:398 → 405–406` encoded in the launch. `delivery_hb_reader_runAdmitted` (Route 1) is signed (#1434, owner decision of 2026-12-11); `delivery_hb_reader` (Route 2) is not signed.
 - **S4 judgment over the signed S4 predicates (`shard_sound`, `shard_drf`, `shard_no_fault`, `shard_can_complete`, `shard_completes`, and the signed `shard_implements_all`):** proves unconditional `SoundLaunch` (including M2 `RosterDiscipline` and `FootprintSound`), all-interleavings `DRF`, `¬ Fault`, `CanCompleteFromEveryPrefix`, `Completes`, and `ImplementsAll` (every completed schedule writes `addWords [srcWords (peer r) (index v), ownWords r (index v)]` to `output r (offset v)` for every coordinate `v` owned by `owner tma u` on all four ranks, and frames all non-written cells), all `#axiomsClean` with `Trust assumptions: none`.
 - **Negative control on the exact same arbitrary-shard launch (`erased_world_barrier_race`, `erased_not_drf`, `intact_excludes_erased_race`):** `erasedLaunch` deletes only `T06:398` (`waitFor 0..3`, `arrive`, `waitAll`) while preserving all four K12 senders, the chosen K13/K14 reader CTA on each rank, and the B3(b) stream marker handoff. For every `tma`, `rows`, `cols`, valid `u : Coordinate rows cols`, and rank `r : Fin 4`, `erased_world_barrier_race` constructs a reachable `DataRace` between the peer's K12 delivery and the destination's K13/K14 reader (`¬ DRF`), whereas `intact_excludes_erased_race` proves intact `ShardBarrier.launch` excludes that adjacent delivery/reader history (`Trust assumptions: none`).
 
-The [public client](../../../../tests/lean/dist/Tutorial06ShardBarrier.lean) (zero `open private`) ties `Shard.emitted_general` to `ShardBarrier.script` (`k12_source_matches_shard_barrier`), instantiates `shard_implements_all`, `delivery_hb_reader`, and the barrier-deletion negative control on the concrete non-1-word `2 × 3` (6 BF16 words/rank) geometry for both K14 (`tma = false`) and K13 (`tma = true`) with concrete rational readbacks at all 6 coordinates on all 4 ranks plus `output r 6` framing, and exercises a multi-tile TMA shard (`2 × 65`, `u = (0, 64)`, `pid = 1 ≠ 0`) with three distinct CTAs per rank (`sender = 0`, `reader = 1`, `proxy = 16`). Kept scope limits: 2-node × 2-local-rank K12 → `T06:398` → K13/K14 suffix starting from caller-supplied node partials (no native K11 or upstream scatter embedding inside this arbitrary-shard suffix); one chosen reader CTA per rank (the same PID on all four ranks): the rest of the K13 tile grid and the K14 16-CTA grid are not in the launch, and one schedule for the whole grid, and S7 over it, is #1435; constructor repair at `T06:202` still required; B3(b) same-rank stream marker for `T06:398 → 405–406`, encoded in the launch; signed rows (K-T06.2, #160): `shard_implements_all`, `delivery_hb_reader_unconditional` and `erased_not_drf`, over the separately signed §5.9 `HostBarrier` interface.
+The [public client](../../../../tests/lean/dist/Tutorial06ShardBarrier.lean) (zero `open private`) ties `Shard.emitted_general` to `ShardBarrier.script` (`k12_source_matches_shard_barrier`), instantiates `shard_implements_all`, `delivery_hb_reader`, and the barrier-deletion negative control on the concrete non-1-word `2 × 3` (6 BF16 words/rank) geometry for both K14 (`tma = false`) and K13 (`tma = true`) with concrete rational readbacks at all 6 coordinates on all 4 ranks plus `output r 6` framing, and exercises a multi-tile TMA shard (`2 × 65`, `u = (0, 64)`, `pid = 1 ≠ 0`) with three distinct CTAs per rank (`sender = 0`, `reader = 1`, `proxy = 16`). Companion client [Tutorial06ShardBarrierAdmitted.lean](../../../../tests/lean/dist/Tutorial06ShardBarrierAdmitted.lean) (zero `open private`, #1434) closes the Gap A bridge (`t06_shard_barrier_to_reduce_checked`, tying `ShardBarrier.barrierToReduceUse` by `rfl` to the registered CTA-level `CurrentStreamOrder.t06BarrierProxyToReaderCta_checked`), closes the Gap B bridge (`t06_shard_world_joins_checked`, proving `Tests.StreamJoinOrder.Checked u` for every `k ∈ ShardBarrier.world pid` and `u ∈ k.joins` via `t06_376`, `t06_424`, and `t06_346`), and exhibits strengthened full-conclusion `2 × 3` witnesses for both Route 2 (`two_by_three_completed_hb_admitted_full`) and Route 1 (`two_by_three_completed_hb_runAdmitted`) with `Call.RunAdmitted`, the 7-position chain, all four `RoundEdge`s, `HB ge4Idx acqIdx`, and `HB delIdx readIdx`. Kept scope limits: 2-node × 2-local-rank K12 → `T06:398` → K13/K14 suffix starting from caller-supplied node partials (no native K11 or upstream scatter embedding inside this arbitrary-shard suffix); one chosen reader CTA per rank (the same PID on all four ranks): the rest of the K13 tile grid and the K14 16-CTA grid are not in the launch; the whole grid in one K12-to-reader suffix schedule, and S7 over it through the `WordOutput` premise, is the signed `WholeGrid` rows (#1435, Option A); constructor repair at `T06:202` still required; B3(b) same-rank stream marker for `T06:398 → 405–406`, encoded in the launch; signed rows (K-T06.2, #160): `shard_implements_all`, `delivery_hb_reader_unconditional` and `erased_not_drf`, over the separately signed §5.9 `HostBarrier` interface.
+
+## Whole-grid K12 → T06:398 (§5.9 HostBarrier) → K13/K14 schedule and S7 composition (#1435, Option A)
+
+To discharge `#1435` (T06-S4 (c)) under Option A (suffix-only whole-grid launch; intra-node stages enter only through the `WordOutput` postcondition of the signed `T05.BF16.source_ordered_launch`, taken as a premise, rather than run in the same schedule), [WholeGrid.lean](Proofs/WholeGrid.lean) places the entire arbitrary-shard inter-node suffix into **one `Dist.Launch Nat`** (`WholeGrid.launch tma rows cols w`) under strict `.ownRank` reach for arbitrary dispatch `tma : Bool`, arbitrary shard dimensions `rows cols : Nat`, and arbitrary `w : CellWrites`:
+
+- **Whole grid on all four ranks simultaneously:** all four K12 sender CTAs (`Shard.sender r = .cta ⟨r, [0]⟩`, emitting `Shard.packet r (rows * cols)` matching `Shard.emitted_general` via `sender_script_head`), all four §5.9 `HostBarrier` proxy CTAs (`proxy tma rows cols r.val` at `proxyPid := max 16 (numReaders tma rows cols)`, provably disjoint from every sender and every reader CTA via `proxy_ne_sender` and `proxy_ne_reader`), and **all** `numReaders tma rows cols := if tma then Whole.tiles rows cols else 16` final reader CTAs per rank simultaneously (every K13 tile CTA when `tma = true`, and all 16 K14 CTAs including idle CTAs owning zero coordinates via `k14_idle_execute` when `tma = false`), with pairwise disjoint reader output write sets (`reader_writes_disjoint`).
+- **Whole-grid S4 judgment and unconditional delivery-to-reader HB (`Trust assumptions: none`, zero new `CountingEdge`s, zero `open private`):** `whole_grid_sound` (`SoundLaunch` including M2 `RosterDiscipline`), `whole_grid_delivery_hb_reader` (unconditional delivery-to-reader `HB` from peer K12 delivery to any reader CTA `pid < numReaders` through `RoundEdge` and signed `SyncEdge.hb_of_readsFrom`), `whole_grid_drf`, `whole_grid_no_fault`, `whole_grid_can_complete`, `whole_grid_completes`, and `whole_grid_implements_all` (`ImplementsAll ∧ CanCompleteFromEveryPrefix ∧ Completes`, proving that every completed schedule writes `addWords [srcWords (peer r) (index v), ownWords r (index v)]` at `output r (offset v)` for every rank `r : Fin 4` and every coordinate `v : Coordinate rows cols`, and frames all non-written cells). `whole_grid_reachable_admission` proves §5.9 `Call.RunAdmitted` for `world tma rows cols` under existing `same_rank_stream_join_order`.
+- **S7 composition via verbatim signed intra-node postconditions (`whole_grid_s7`):** composes `whole_grid_implements_all` with `ComposedIntraNode`, whose premise is the verbatim postcondition `VeriTile.Bench.T05.BF16.WordOutput (intraNodeSlice x n t) (intraMem n t)` of the signed intra-node theorem `VeriTile.Bench.T05.BF16.source_ordered_launch` (`FrozenStatements.tsv` row 166); the signed K11 barrier theorems (`T05.BarrierSpec.k11BarrierLaunch_correct` and `FullHost.k11_matches_source`) are not consumed by `whole_grid_s7`. `whole_grid_s7` itself has `Trust assumptions: none` only because `WordOutput` is a premise; discharging that premise through `source_ordered_launch` brings in its four trust assumptions (`spin_wait_one_blocking_event`, `p2p_native_atomic_supported`, `t05_current_stream_order`, `t05_host_scatter_copy`), as `end_to_end_composed_with_signed_t05` shows. The intra-node stages are **not** run in the same schedule (Option B remains deferred): each `(node, target node)` slice is an arbitrary state `intraMem n t` satisfying `WordOutput` (it need not be a reachable state of `source_ordered_launch`; `end_to_end_composed_with_signed_t05` shows that the four completed `source_ordered_launch` states qualify, with that theorem's four trust assumptions), tied to `init` only through `srcFromIntra`/`ownFromIntra`, so the physical order "intra-node stage writes `rs_per_node`/`p2p`, then K12" is not modelled. Under finite inputs and exact local/inter-node BF16 prefixes (`LocalExact`, `NodeExact`), every completed schedule of `WholeGrid.launch` writes the exact signed S7 reduce-scatter tensor at every rank `r : Fin 4` and every coordinate `u : Coordinate rows cols`, and frames all non-written cells.
+- **Two must-fail negative controls ([WholeGridNegative.lean](Proofs/WholeGridNegative.lean), zero `open private`, `Trust assumptions: none`):**
+  1. *World-barrier deletion (`erasedLaunch`):* deletes only `T06:398` (`waitFor 0..3`, `arrive`, `waitAll`) while preserving all 4 K12 senders, all `numReaders` reader CTAs per rank, and the B3(b) marker handoff. `erased_world_barrier_race` and `erased_not_drf` refute `DRF` for every `tma`, `rows`, `cols`, valid `u`, and `r : Fin 4`; `intact_excludes_erased_race` shows intact `WholeGrid.launch` forbids that adjacent race.
+  2. *Overlapping `owner` sets (`overlapLaunch`):* keeps the intact §5.9 world barrier and B3(b) marker handoff, but augments a distinct reader CTA `pid₂ ≠ owner tma u` on rank `r` with an overlapping write to `output r (offset u)`. `overlap_sound` proves `SoundLaunch`, while `overlap_owner_race` and `overlap_owner_not_drf` exhibit a reachable post-barrier `DataRace` on `output r (offset u)` and refute `DRF`.
+
+The [public client](../../../../tests/lean/dist/Tutorial06WholeGrid.lean) (zero `open private`) checks `k12_source_matches_whole_grid` and `whole_grid_proxy_distinct`, instantiates the K14 all-16-CTAs S4, S7, and completed-run delivery-to-reader HB witnesses on `2 × 3` (`k14_all16_two_by_three_s4_s7`, `k14_all16_two_by_three_implements_all`, `k14_2x3_completed_hb_unconditional`; in K14 `2 × 3`, every coordinate is owned by CTA 0 via `offset / 32768 % 16` so CTAs 1–15 are idle, while the general theorem covers K14 sizes above 32768), instantiates the multi-tile K13 S4, S7, and completed-run delivery-to-reader HB witnesses on `257 × 65` (`Whole.tiles 257 65 = 4` CTAs/rank, `proxyPid = 16`, distinct corner tile owners `0..3` with distinct rational S7 readbacks on all 4 ranks in `k13_multi_tile_257x65_s4_s7`, and non-sender reader CTAs `pid ∈ 1..3` alongside `pid = 0` in `k13_257x65_completed_hb_unconditional` — the concrete multi-active-reader witness), runs a live end-to-end composition witness (`end_to_end_composed_with_signed_t05`) that invokes signed `VeriTile.Bench.T05.BF16.source_ordered_launch` for all four `(n, t)` intra-node pairs and feeds their completed states directly into `whole_grid_s7` (carrying `source_ordered_launch`'s four existing trust assumptions), and instantiates both negative controls on both `2 × 3` K14 and `257 × 65` K13 (`k14_two_by_three_negatives`, `k13_257x65_negatives`). Signed (owner, 2026-12-12, #1435): `whole_grid_implements_all`, `whole_grid_s7`, `whole_grid_delivery_hb_reader`, `WholeGridNegative.erased_not_drf` and `WholeGridNegative.overlap_owner_not_drf`; `whole_grid_reachable_admission` is not signed. Kept scope limits: Option A suffix-only schedule (intra-node partials are composed through signed `T05.BF16.source_ordered_launch`'s `WordOutput` postcondition via `srcFromIntra`/`ownFromIntra`, not run in the same schedule, and the K11 theorems are not consumed by `whole_grid_s7`); constructor repair at `T06:202` still required; B3(b) stream marker for `T06:398 → 405–406` encoded in the launch; finite inputs and exact local/inter-node BF16 prefixes for S7.
+
+## Host-started arbitrary-shard S7 (#1536 stage 2, unsigned)
+
+[HostShard.Shape.host_s7](Proofs/HostShardResult.lean) takes BF16 inputs
+for four ranks on two nodes, finite decoding and exact local and node
+prefixes. It constructs a single launch and a completing run from those
+inputs. Neither node partials nor a T05 `WordOutput` postcondition are
+inputs to this theorem.
+
+- The [prefix](Proofs/HostShardPrefix.lean) has the exact history
+  `localHistory`. Both scatters run in target order, each followed by a
+  [native K11 sweep](Proofs/HostShardNative.lean) on each node. This
+  executes two rounds of 4 ranks × 128 lanes with reused flags. The
+  first [quoted local reduction](Proofs/HostShardData.lean) then writes
+  the outbound slice.
+- [Four K12 submissions](Proofs/HostShardIssue.lean) capture the outbound
+  snapshots before the second local reduction and own-slice copy. The
+  same launch continues with the WholeGrid programs. The
+  [two-way simulation](Proofs/HostShardMatch.lean) accounts for shifted
+  transfer tickets and preserves physical memory. Every continuation of
+  this prefix can complete. In every completed continuation, all four
+  sends, the world proxy waits and all final reader acquires
+  [fire in the launch history](Proofs/HostShardFiring.lean), and every
+  output decodes to the S7 reference.
+- Scope follows the repaired host, without GEMM overlap, using
+  `ctx.num_reduction_sms = -1` for the uncapped first local dispatch
+  (T06:181,305,356–357). The second already uses `-1`. The launch
+  represents the four memory sweeps by rank-labelled schedule slots.
+  Each scatter copies all ranks' data. Each local reduction evaluates the
+  owner tile's K13 or K14 quotation on the reindexed two-sender slice
+  at each coordinate. The model aggregates each such sweep into a
+  single segment. The theorem fixes their order through the second local copy.
+  The launch encodes no host stream order. All four sweeps and the K12
+  senders start ready. A sender can snapshot before the first reduction,
+  or the second reduction and own-slice copy can run first. These are
+  reachable runs of this launch outside the S7 theorem. Covering every
+  completed run would first require stream-order synchronization in
+  the launch. The result also excludes local tile interleavings, the
+  default cap of 15, and full-launch DRF and fault freedom.
+  The signed suffix judgments retain their original scope.
+
+[The public client](../../../../tests/lean/dist/Tutorial06HostShard.lean)
+checks K14 at 2 × 3 (16 CTAs/rank) and K13 at 257 × 65 (4 CTAs/rank),
+including complete histories and coordinate-dependent outputs 10 and 14.
+Replacing proxy zero's wait-all with an early finish fails `proxy_wait`.
+`proxy_mutation` checks its negation on that mutant. The recorded
+`#axiomsClean` footprint is within the standard base and
+`#print_trust_assumptions` reports `none` for `native_source`,
+`Bank.run`, `decode`, `valid`, `before`, `project`, `lift`, `fired`,
+`host_s7`, `flat`, `tiled`, `proxy_wait` and `proxy_mutation`.

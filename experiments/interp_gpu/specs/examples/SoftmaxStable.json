@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "SoftmaxStable",
-    "lean": "VeriTile.Bench.Examples.SoftmaxStable.Kernels.stableSoftmaxKernel",
+    "lean": "VeriTile.Bench.Examples.SoftmaxStable.Kernels.stable_softmaxKernel",
     "source": "bench/examples/SoftmaxStable/SoftmaxStable.py::stable_softmax"
   },
   "grid": [
