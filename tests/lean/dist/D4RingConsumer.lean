@@ -1,4 +1,5 @@
 import bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerNegative
+import bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerImplements
 import VeriTile.Dist.Judgment
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
@@ -113,6 +114,13 @@ theorem d4_ring_host_both_producers :
   ⟨ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl) (firstCall_hstart Bool.false),
    ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl) (firstCall_hstart Bool.true)⟩
 
+/-- 7. `ring_can_complete` on the concrete first-call state. It uses only `ring_can_complete`
+(not `ring_drf`), so it witnesses that row with exactly that row's premises. -/
+theorem d4_ring_can_complete_firstCall (keep : Bool) :
+    CanCompleteFromEveryPrefix (RingConsumerSound.launch keep putCellWrites) (ringInstalled firstCall) := by
+  obtain ⟨hst, hcz, _, _, hrsz⟩ := ringInstalled_premises (keep := keep) firstCall (firstCall_hstart keep)
+  exact ring_can_complete hst hcz hrsz
+
 /-! ### Four required negative / must-fail controls (each with `SoundLaunch`) -/
 
 /-- Negative 1 (upstream pin `723`): unrepaired `.sys .release` `rs_counter` RMW breaks `DRF`. -/
@@ -146,6 +154,7 @@ theorem d4_ring_neg_wrong_wait (keep : Bool) :
 #axiomsClean d4_ring_firstCall_implements_all
 #axiomsClean d4_ring_nonzero_implements_all
 #axiomsClean d4_ring_host_both_producers
+#axiomsClean d4_ring_can_complete_firstCall
 #axiomsClean d4_ring_neg_unrepaired_counter
 #axiomsClean d4_ring_neg_dropped_wait
 #axiomsClean d4_ring_neg_broken_election
@@ -156,9 +165,91 @@ theorem d4_ring_neg_wrong_wait (keep : Bool) :
 #print_trust_assumptions d4_ring_firstCall_implements_all
 #print_trust_assumptions d4_ring_nonzero_implements_all
 #print_trust_assumptions d4_ring_host_both_producers
+#print_trust_assumptions d4_ring_can_complete_firstCall
 #print_trust_assumptions d4_ring_neg_unrepaired_counter
 #print_trust_assumptions d4_ring_neg_dropped_wait
 #print_trust_assumptions d4_ring_neg_broken_election
 #print_trust_assumptions d4_ring_neg_wrong_wait
+
+end
+
+/-! ### D4 a2a consumer: non-zero payload witnesses (`#187` sign package, S5 (a)) -/
+
+section
+
+open VeriTile VeriTile.Triton VeriTile.Dist
+open VeriTile.Bench.MoeReduceRS
+open VeriTile.Bench.MoeReduceRS.A2AConsumerSound VeriTile.Bench.MoeReduceRS.A2AConsumerGuards
+open VeriTile.Bench.MoeReduceRS.A2AConsumerComplete VeriTile.Bench.MoeReduceRS.A2AConsumerPayload
+open VeriTile.Bench.MoeReduceRS.A2AConsumerImplements VeriTile.Bench.MoeReduceRS.A2AConsumerWords
+
+/-- First-call state with distinct non-zero FP16 GEMM rows: rank 0 `[2, 3, 5, 7]`,
+rank 1 `[11, 13, 17, 19]`; every other cell and every context as `symmInstalled firstCall`. -/
+noncomputable def d4A2aNonzeroCall : DistState where
+  numRanks := 2
+  cell
+    | ⟨.global 0, ⟨"gemm_out"⟩, 0⟩ => fp16Cell 2
+    | ⟨.global 0, ⟨"gemm_out"⟩, 1⟩ => fp16Cell 3
+    | ⟨.global 0, ⟨"gemm_out"⟩, 2⟩ => fp16Cell 5
+    | ⟨.global 0, ⟨"gemm_out"⟩, 3⟩ => fp16Cell 7
+    | ⟨.global 1, ⟨"gemm_out"⟩, 0⟩ => fp16Cell 11
+    | ⟨.global 1, ⟨"gemm_out"⟩, 1⟩ => fp16Cell 13
+    | ⟨.global 1, ⟨"gemm_out"⟩, 2⟩ => fp16Cell 17
+    | ⟨.global 1, ⟨"gemm_out"⟩, 3⟩ => fp16Cell 19
+    | q => (symmInstalled firstCall).cell q
+  context := (symmInstalled firstCall).context
+
+private theorem nz_start (keep : Bool) :
+    ∀ x : Who, Inv keep x (startOf x) (d4A2aNonzeroCall.view x.agent) := by
+  intro x
+  have hsame : DistState.SameLocal x.agent (symmInstalled firstCall) d4A2aNonzeroCall := by
+    unfold DistState.SameLocal; cases x <;> rfl
+  exact (inv_memFree keep x (startOf x)).sameLocal hsame (firstCall_start keep x)
+
+private theorem nz_wordsZero : WordsZero d4A2aNonzeroCall :=
+  ⟨fun r => by fin_cases r <;> exact ⟨rfl, rfl⟩,
+   fun q i => by
+     fin_cases q <;> fin_cases i
+     · exact firstCall_wordsZero.2 0 0
+     · exact firstCall_wordsZero.2 0 1
+     · exact firstCall_wordsZero.2 1 0
+     · exact firstCall_wordsZero.2 1 1⟩
+
+/-- 8. Non-zero a2a payload witness: every finished run of the a2a launch from
+`installed d4A2aNonzeroCall` leaves host sums `29` on rank 0 and `48` on rank 1 and meets
+`Post`; a race-free finished run exists. -/
+theorem d4_a2a_nonzero_implements_all (keep : Bool) :
+    ImplementsAll (A2AConsumerSound.launch keep putCellWrites) (installed d4A2aNonzeroCall)
+      (fun f => hostSum f.mem 0 = 29 ∧ hostSum f.mem 1 = 48 ∧ Post d4A2aNonzeroCall f) ∧
+    Completes (A2AConsumerSound.launch keep putCellWrites) (installed d4A2aNonzeroCall) := by
+  obtain ⟨_, ⟨hsafe, hpost⟩, hcomp⟩ :=
+    a2a_implements_all_host (keep := keep) (w := putCellWrites) d4A2aNonzeroCall rfl rfl rfl rfl
+      (nz_start keep) nz_wordsZero
+  refine ⟨⟨hsafe, fun sched f run hdone => ?_⟩, hcomp⟩
+  have hp := hpost sched f run hdone
+  have hs := hp.1
+  refine ⟨?_, ?_, hp⟩
+  · have h0 : f.mem.cell (symAddr 0 0) = fp16Cell (gv d4A2aNonzeroCall 0 0 + gv d4A2aNonzeroCall 0 1) := hs 0 0
+    have h1 : f.mem.cell (symAddr 0 1) = fp16Cell (gv d4A2aNonzeroCall 1 0 + gv d4A2aNonzeroCall 1 1) := hs 0 1
+    unfold hostSum
+    rw [h0, h1, fp16Val_cell, fp16Val_cell]
+    change (fp16Val (fp16Cell 2) + fp16Val (fp16Cell 3)) + (fp16Val (fp16Cell 11) + fp16Val (fp16Cell 13)) = 29
+    simp only [fp16Val_cell]; norm_num
+  · have h0 : f.mem.cell (symAddr 1 0) = fp16Cell (gv d4A2aNonzeroCall 0 2 + gv d4A2aNonzeroCall 0 3) := hs 1 0
+    have h1 : f.mem.cell (symAddr 1 1) = fp16Cell (gv d4A2aNonzeroCall 1 2 + gv d4A2aNonzeroCall 1 3) := hs 1 1
+    unfold hostSum
+    rw [h0, h1, fp16Val_cell, fp16Val_cell]
+    change (fp16Val (fp16Cell 5) + fp16Val (fp16Cell 7)) + (fp16Val (fp16Cell 17) + fp16Val (fp16Cell 19)) = 48
+    simp only [fp16Val_cell]; norm_num
+
+/-- 9. `a2a_can_complete` on the same non-zero state. -/
+theorem d4_a2a_nonzero_can_complete (keep : Bool) :
+    CanCompleteFromEveryPrefix (A2AConsumerSound.launch keep putCellWrites) (installed d4A2aNonzeroCall) :=
+  (a2a_completes_installed (w := putCellWrites) d4A2aNonzeroCall rfl rfl rfl rfl (nz_start keep) nz_wordsZero).1
+
+#axiomsClean d4_a2a_nonzero_implements_all
+#axiomsClean d4_a2a_nonzero_can_complete
+#print_trust_assumptions d4_a2a_nonzero_implements_all
+#print_trust_assumptions d4_a2a_nonzero_can_complete
 
 end
