@@ -8,11 +8,11 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 tiling (#241), Reduction.reorder (#242), pipeline (#243) and Chunked.overlap (#244).
 The user signed Reduction.reorder on 2026-12-04 (decision list bx); it is proved
 and has moved to `VeriTile/Equiv/Reorder.lean` (#242). The user signed fusion
-(#240) and Chunked.overlap (#244) on 2026-12-12; they are signed here, in staging,
-and move to a main target under the same names in #1547. The other two, in this
-module, remain unsigned candidates for the freeze. Fusion (#240), tiling (#241) and
-Chunked.overlap (#244) are proved; the remaining staged proof obligation belongs to
-its linked implementation ticket.
+(#240) and Chunked.overlap (#244) on 2026-12-12 and tiling (#241) on 2026-12-13; they
+are signed here, in staging, and move to a main target under the same names in #1547.
+The other one, pipeline (#243), remains an unsigned candidate for the freeze.
+Fusion (#240), tiling (#241) and Chunked.overlap (#244) are proved; the remaining
+staged proof obligation belongs to its linked implementation ticket.
 The per-block operations below call the same `execR` as `GridEquiv`. Safety
 accounts for read/write as well as write/write interference, and totality is
 required for every legal block order. Distributed results use both inclusions
@@ -422,7 +422,8 @@ theorem output (tiles : Tiling R kernel grid s out n reference) (c : Config)
 
 end Tiling
 
-/-- #241. The `Tiling` witness supplies block independence for both configurations.
+/-- #241. Signed 2026-12-13 (V1.5, #241).
+The `Tiling` witness supplies block independence for both configurations.
 `R` is arbitrary. Both grids must succeed in every order and agree on all active output cells. -/
 theorem tiling (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Config → Grid)
     (s : BlockState) (out : RegionName) (n : Nat) (reference : Fin n → MemCell)
