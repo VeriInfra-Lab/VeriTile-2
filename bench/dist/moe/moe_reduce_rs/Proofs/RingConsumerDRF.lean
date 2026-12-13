@@ -30,11 +30,13 @@ the vendored files with their 3-line header).
   control exists), and the cross-rank edge (`rf_symm_signal` / `symm_hb`) still uses
   `Mode.Pairs` on `signal_op` / `signal_wait_until` under `.ownRank`, which NVSHMEM 3.6.5
   does not document — neither for `signal_op` nor as an acquire on `signal_wait_until`
-  (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28); the write-side payload visibility argument (that
-  the fence on the signalling thread covers other CTAs' earlier P2P writes via the
-  `acq_rel` counter chain) rests on an inference pending owner signature, and reader-side
-  visibility after `signal_wait_until` remains open (D4 stays `findings only` until the
-  D4 sign commit). -/
+  (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28). The write side (the fence on the signalling thread
+  covers other CTAs' earlier P2P writes via the `acq_rel` counter chain) is the named
+  assumption A21 `d4_ring_signal_fence_cumulative`, and the read side (the peer's loads
+  after `signal_wait_until` see those writes) is the named assumption A22
+  `d4_ring_signal_wait_acquire` (PrimitiveSources.md §7). `ring_drf` takes both as opaque
+  premises; no proof uses their content, so `#print_trust_assumptions` reports them on
+  `ring_drf` and on every theorem built on it. -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerDRF
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -638,6 +640,8 @@ private theorem seg_issued_order {keep : Bool} {w : CellWrites} {s : Config PC} 
 
 /-! ### Data-race freedom -/
 
+-- `fsrc` and `wsrc` are the opaque A21 and A22 registrations; as for A15 and A20, the proof does not use them.
+set_option linter.unusedVariables false in
 /-- **D4 ring consumer launch: data-race free (`ring_drf`).**
 On every interleaving of `RingConsumerSound.launch keep w` (4 repaired producers + 4 ring
 consumer CTAs, 2 per rank `npid = 2`, under `reach := .ownRank`, for both `keep = false`
@@ -647,15 +651,19 @@ words (`ReadyClear`), and clear diagonal `symm_signal` words (`SymmSignalClear`)
 accesses of one cell by different agents, one of them a write, are unordered by
 happens-before unless they are atomic for each other.
 
-**Question B caveat:** the cross-rank `symm` payload visibility edge (`rf_symm_signal`)
-rests on VeriTile's signed `.shmem .release` reading of `signal_op` (`Mode.Pairs` under
-`.ownRank`), which NVSHMEM 3.6.5 does not document (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28);
-`moe_reduce_rs_fixed.py` has no `nvshmem_fence` or `quiet`, and whether to add a fence is
-an open owner question (D4 stays `findings only`). -/
+**Question B:** the cross-rank `symm` payload edge (`rf_symm_signal`, used by `symm_hb`)
+rests on VeriTile's signed `.shmem .release` / `.shmem .acquire` reading of `signal_op` and
+`signal_wait_until` (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not document
+(E-NV10/E-NV27/E-NV3/E-NV8/E-NV28). The two halves of that edge are the premises `fsrc`
+(A21 `d4_ring_signal_fence_cumulative`: the writer side, the last arriver's `fence()` orders
+every CTA's P2P writes before the signal) and `wsrc` (A22 `d4_ring_signal_wait_acquire`: the
+reader side, loads after the wait see those writes). They are opaque; the proof does not use
+their content. -/
 theorem ring_drf {keep : Bool} {w : CellWrites} {init : DistState}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent))
     (hz : CounterZero init) (hrs : RsCounterZero init)
-    (hr : ReadyClear init) (hs : SymmSignalClear init) :
+    (hr : ReadyClear init) (hs : SymmSignalClear init)
+    (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     DRF (launch keep w) init := by
   rintro sched f run ⟨i, j, x, y, p, k, k', m, m', lt, hx, hy, ax, ay, wr, natom, nhb⟩
   have hh := hinv_run hstart hz hrs hr hs run
@@ -702,9 +710,10 @@ theorem ring_drf {keep : Bool} {w : CellWrites} {init : DistState}
 theorem ring_drf_zero {keep : Bool} {w : CellWrites} {init : DistState}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent))
     (hz : CounterZero init) (hrs : RsCounterZero init)
-    (hr : ReadyZero init) (hs : SymmSignalZero init) :
+    (hr : ReadyZero init) (hs : SymmSignalZero init)
+    (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     DRF (launch keep w) init :=
-  ring_drf hstart hz hrs (readyClear_of_zero hr) (symmSignalClear_of_zero hs)
+  ring_drf hstart hz hrs (readyClear_of_zero hr) (symmSignalClear_of_zero hs) fsrc wsrc
 
 #axiomsClean rf_rs_counter0
 #axiomsClean rf_symm_signal
