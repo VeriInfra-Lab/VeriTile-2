@@ -1103,15 +1103,31 @@ example : Body := triton {
   r = dl.rank()
 }
 
--- Reverse control 6: `num_pid` rebound in the arm is no longer the grid size.
-/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+-- Reverse control 6: `num_pid` rebound in the arm to a program id is no longer the grid size.
+/-- error: nat expression: dtype mismatch -/
 #guard_msgs in
-example (m : Nat) : Body := triton {
+example : Body := triton {
   pid = tl.program_id(0)
   num_pid = tl.num_programs(0)
   if pid == 0 { t = 0 } else {
-    num_pid = m
+    num_pid = tl.program_id(0)
     for idx in range(pid, 8, num_pid - 1) { t = idx }
+  }
+  r = dl.rank()
+}
+
+-- Reverse control 7: `pid` recorded nonzero twice (nested arms), then rebound; no copy of the
+-- fact may survive the rebinding (#1584 review).
+/-- error: nat expression: dtype mismatch -/
+#guard_msgs in
+example : Body := triton {
+  pid = tl.program_id(0)
+  n1 = tl.num_programs(1)
+  if pid != 0 {
+    if pid != 0 {
+      pid = tl.program_id(1)
+      for idx in range(pid, 8, n1 - 1) { t = idx }
+    }
   }
   r = dl.rank()
 }

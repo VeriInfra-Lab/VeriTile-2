@@ -357,7 +357,7 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
         facts.programIds.filter (·.1 != name)
       gridSizes := (match gridQuery? rhs with | some (Bool.false, k) => [(name, k)] | _ => []) ++
         facts.gridSizes.filter (·.1 != name)
-      nonzeroIds := facts.nonzeroIds.erase name }
+      nonzeroIds := facts.nonzeroIds.filter (· != name) }
     if let `(tritonExpr| -$n:num) := rhs then return (← negative dst n.getNat, next)
     let rewritten ← expression facts rhs.raw
     return (s.setArg 2 rewritten, next)
@@ -437,7 +437,7 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       if let some b := thenLower then
         if i == 3 then current := { current with loopLower := b :: current.loopLower }
       if let some (p, first) := nonzero then
-        if first == (i == 3) then current := { current with nonzeroIds := p :: current.nonzeroIds }
+        if first == (i == 3) then current := { current with nonzeroIds := p :: current.nonzeroIds.erase p }
       let mut out := #[]
       for stmt in arg.getArgs do
         let (changed, after) ← lower current stmt
