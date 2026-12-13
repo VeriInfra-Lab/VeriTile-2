@@ -23,17 +23,24 @@ Pinned TileLang source (`tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafd
     * Guard `if last_coord < domain[k-1]` (L214-215), plus when `waves >= 2` an outer guard
       `if w * wave_size + index < padded_domain_size` (L219-223).
 
-Placement and semantic premises:
-* One persistent block does not cover the domain on its own; `index` ranges over
-  `0 .. wave_size - 1` with one persistent block per index, and the grid-level meaning is the
-  combined execution of all `wave_size` persistent blocks across waves `0 .. numWaves - 1`.
-* `num_stages` (and `annotations`) is a software-pipelining annotation and does not affect the
+Launch, body, and semantic premises:
+* **Launch premise:** this model is faithful only when the enclosing kernel launches exactly
+  `wave_size` blocks (as in `T.Kernel(wave_size)`) and `index` is that kernel's block index
+  (matching `testing/python/issue/test_tilelang_issue_2433.py`). Admitted counterexamples such as
+  `with T.Kernel(4) as bx: for x, y in T.Persistent([2, 3], 2, bx, group_size=2)` (blocks 2 and 3
+  revisit tiles) and constant `index` (e.g. `T.Persistent([2, 3], 2, 0, group_size=2)`) are
+  outside the claim.
+* **Body premise:** `runTile : List Nat → σ → σ` sees only the loop tile coordinates (not the
+  block index or wave number), and each tile's body executes atomically (tile-granular order;
+  sub-tile interleavings between persistent blocks are not modelled). Admitted bodies that read
+  the block variable (e.g. `B[x * 3 + y] = A[bx]`) are outside the claim.
+* `num_stages` (and `annotations`) is a software-pipelining annotation (admission rejects
+  `num_stages`, so only `num_stages = 0` reaches this model) and does not affect the
   tile-coordinate bijection; `VeriTile.TileLang.DSL.Loops` elaborates `(domain, wave_size,
   index, group_size)`.
-* Because grouping along the last extent (`group_size`) and striding across `wave_size` blocks
-  reorder tiles relative to the plain row-major grid, `TileIndependent` (or `DisjointFootprints`)
-  is necessary: without tile independence, persistent execution can reach a different final state
-  from plain grid execution.
+* `TileIndependent` (or `DisjointFootprints`) is sufficient; without it, persistent execution
+  can reach a different final state from plain grid execution (e.g. the negative witness in the
+  tests).
 
 Every definition and theorem in this file is unsigned (#1552, #102 Q3 (b)).
 -/
@@ -923,10 +930,9 @@ private theorem runSteps_eq_plainGrid_of_perm {σ : Type} (runTile : List Nat �
     have ha : a ∈ domainTiles domain := hba.subset (List.mem_cons_of_mem b List.mem_cons_self)
     exact hind a b ((mem_domainTiles_iff domain a).mp ha) ((mem_domainTiles_iff domain b).mp hb) hab
 
-/-- Unsigned (#1552, #102 Q3 (b)). Grid-level equivalence for any interleaving `sched` of the
-`waveSize` persistent blocks' loops (any permutation of `persistentBlockMajorTiles cfg`):
-under `cfg.Valid` and `TileIndependent`, running `sched` produces the same final state as
-running the plain grid `domainTiles cfg.domain`. -/
+/-- Unsigned (#1552, #102 Q3 (b)). Any tile-granular order (each tile's body runs atomically),
+i.e. any permutation of `persistentBlockMajorTiles cfg`, gives the same result as the plain grid
+launch when `cfg.Valid` and `TileIndependent runTile cfg.domain`. -/
 theorem runPersistent_of_perm {σ : Type} (cfg : PersistentConfig)
     (runTile : List Nat → σ → σ) {sched : List (List Nat)}
     (hvalid : cfg.Valid) (hperm : sched.Perm (persistentBlockMajorTiles cfg))

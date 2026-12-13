@@ -92,6 +92,8 @@ theorem decode_persistent_stmt_eq_cfg2D :
 #guard blockTiles cfg2D 1 == [[0, 1], [1, 1]]
 #guard domainTiles [2, 3] == [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]]
 #guard persistentBlockMajorTiles cfg2D == [[0, 0], [1, 0], [0, 2], [1, 2], [0, 1], [1, 1]]
+-- Pins the `min group_size last_extent` clamp (`src/ir.cc:171-172`) when `group_size = 8 > 3`.
+#guard blockTiles ⟨[2, 3], 2, 8⟩ 0 == [[0, 0], [0, 2], [1, 1]]
 #guard persistentWaveMajorTiles cfg2D == [[0, 0], [0, 1], [1, 0], [1, 1], [0, 2], [1, 2]]
 
 private theorem cfg2D_valid : cfg2D.Valid := by
