@@ -17,8 +17,8 @@ Part 2 pins the statement of every negative example: each is restated verbatim a
 by the named theorem, so weakening a negative (for example to `True`, or dropping a
 conjunct) also fails the build. Private definitions of the source modules are reached with
 `open private`; the names of the staging module are qualified by their namespace, because
-several of its namespaces reuse the same private names. Negatives that are not signed
-(#240 F-S2 (a), #244 V18-S2 (a)) are guarded only by these pins. -/
+several of its namespaces reuse the same private names. The negatives are not signed as roots
+(#240 F-S2 (a), #241, #244 V18-S2 (a)), so these pins are their only guard. -/
 
 set_option autoImplicit false
 
