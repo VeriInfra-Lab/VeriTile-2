@@ -4,11 +4,17 @@
 the [pair manifest](../speedup/manifest.json) and [request plan](../speedup/README.md)
 with [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258). The three requests are prepared for review. **No pair has a GPU verdict or a measured speedup.**
 
-| Pair and Lean equivalence | Planned agreement outputs | GPU status and outstanding coverage |
-| --- | --- | --- |
-| V3.1 [four_pass_equiv_fused](../softmax_fusion/Equiv.lean#L352) | 3 cases × 1 rank × 1 repeat | Not run (`v3-agree-001`, `v3-timing-001`). A second normal seed exercises another row count. A genuine partial row is outside these unmasked kernels. The third-class requirement is open. |
-| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | 3 cases × 2 ranks × 5 repeats | Not run (`v3-dist-001`). Both sides use the repaired T07 GEMM. The sequential side waits for every peer first. |
-| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | 3 cases × 4 ranks × 5 repeats | Waiting for hardware (`v3-dist-001`, four ranks). The allocation and logical-to-physical tile mapping are pending review. A ring-path probe alone does not compare the outputs. |
+| Pair and Lean equivalence | Request ID | Planned agreement outputs | GPU agreement | Paired timing |
+| --- | --- | --- | --- | --- |
+| V3.1 [four_pass_equiv_fused](../softmax_fusion/Equiv.lean#L352) | `v3-agree-001`, `v3-timing-001` | 3 cases × 1 rank × 1 repeat | not run | not run |
+| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | `v3-dist-001` | 3 cases × 2 ranks × 5 repeats | not run | not run |
+| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | `v3-dist-001` | 3 cases × 4 ranks × 5 repeats | waiting for hardware | not run |
+
+V3.1 uses `rows129` as its second full-row count. Partial tiles are out of
+scope for this unmasked kernel. Both V3.7 sides run the repaired T07 GEMM.
+The sequential side waits for all peers first. The V3.8 fixture expands
+each cell of a 4×2 logical input grid to a 128×256 tile. A mismatch in the
+GPU mapping goes back to #258. A separate four-GPU allocation is required.
 
 ## Development-side checks
 
