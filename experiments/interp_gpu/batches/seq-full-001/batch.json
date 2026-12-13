@@ -1,0 +1,138 @@
+{
+  "protocol": 1,
+  "batch_id": "seq-full-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "env": "triton"
+  },
+  "timeout_s": 120,
+  "notes": [
+    "Partial request for review. Hold announcement pending the remaining source launch bindings.",
+    "SoftmaxStable uses its registered 3 by 4 shape for all three streams."
+  ],
+  "tests": [
+    {
+      "id": "examples/SoftmaxStable/normal",
+      "frontend": "triton",
+      "entry": "bench/examples/SoftmaxStable/launch.py::stable_softmax",
+      "launch": {
+        "grid": [
+          3
+        ],
+        "B": 4
+      },
+      "inputs": [
+        {
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 1450010237
+          },
+          "name": "xReg",
+          "sha256": "78e6ac61801209784906760e6356d6e3320fb8e75b12bcd27785bfd4e8524dd5",
+          "shape": [
+            3,
+            4
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "dtype": "bf16",
+          "name": "yReg",
+          "shape": [
+            3,
+            4
+          ]
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "examples/SoftmaxStable/boundary",
+      "frontend": "triton",
+      "entry": "bench/examples/SoftmaxStable/launch.py::stable_softmax",
+      "launch": {
+        "grid": [
+          3
+        ],
+        "B": 4
+      },
+      "inputs": [
+        {
+          "dtype": "fp32",
+          "gen": {
+            "class": "boundary",
+            "seed": 1450010237
+          },
+          "name": "xReg",
+          "sha256": "3e8487e92e534cb49c80432f8a45e827a0b41ff67c329b9cd35994f7c8faad18",
+          "shape": [
+            3,
+            4
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "dtype": "bf16",
+          "name": "yReg",
+          "shape": [
+            3,
+            4
+          ]
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "examples/SoftmaxStable/special",
+      "frontend": "triton",
+      "entry": "bench/examples/SoftmaxStable/launch.py::stable_softmax",
+      "launch": {
+        "grid": [
+          3
+        ],
+        "B": 4
+      },
+      "inputs": [
+        {
+          "dtype": "fp32",
+          "gen": {
+            "class": "special",
+            "seed": 1450010237
+          },
+          "name": "xReg",
+          "sha256": "1c446cef0e4328a06df4f4f13fd5327840afb991118e1dd6f08856a68ee8979b",
+          "shape": [
+            3,
+            4
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "dtype": "bf16",
+          "name": "yReg",
+          "shape": [
+            3,
+            4
+          ]
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    }
+  ]
+}
