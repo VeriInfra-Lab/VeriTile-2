@@ -718,6 +718,189 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
     return len(REPAIRS) + len(mutations) + 2 + len(controls) + 2 + len(NON_REPAIRS)
 
 
+def extract_triton_slice(lean_text, name):
+    """Extract the Python source inside `def <name> ... triton { ... }` from a Lean module."""
+    pattern = rf"\bdef {re.escape(name)}\b[\s\S]*?\btriton \{{\n([\s\S]*?)\n  \}}"
+    match = re.search(pattern, lean_text)
+    if not match:
+        raise ValueError(f"slice {name} not found in Lean file")
+    lines = match.group(1).splitlines()
+    non_empty = [line for line in lines if line.strip()]
+    indent = min(len(line) - len(line.lstrip()) for line in non_empty)
+    return "\n".join(line[indent:] if line.strip() else "" for line in lines)
+
+
+def unparse_stmts(stmts):
+    return [ast.unparse(s) for s in stmts]
+
+
+def check_repaired_slices(fixed, cuts_lean, neg_lean):
+    """Verify every compiled repaired slice in Proofs/RepairedSourceCuts.lean (and the C2
+    negative-control slice in Proofs/RepairedSourceNegative.lean) against the AST of
+    all_to_all_vdev_2d_offset_inter_node_fixed.py (#1534)."""
+    body = kernel_body(split_header(fixed)[1])
+    for match in re.finditer(r"\btriton \{\n([\s\S]*?)\n  \}", cuts_lean):
+        if "barrier_all_intra_node_atomic_cas_block" in match.group(1):
+            raise ValueError("C15 violated: triton slice in RepairedSourceCuts.lean calls intra-node CAS barrier")
+
+    def slice_stmts(lean_text, name):
+        return ast.parse(extract_triton_slice(lean_text, name)).body
+
+    # Locate the repaired blocks in the fixed Python AST.
+    setup = next(s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
+                 and any(is_call(t, "libshmem_device.barrier_all_block") for t in s.body))
+    zero_if = next(s for s in setup.body if isinstance(s, ast.If) and ast.unparse(s.test) == "thread_idx == 0")
+    pe_idx = next(i for i, t in enumerate(setup.body) if is_call(t, "libshmem_device.barrier_all_block"))
+    grids = [i for i, stmt in enumerate(body) if is_call(stmt, "barrier_on_this_grid")]
+    exch_if = next(s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
+                   and walk_calls(s, "libshmem_device.putmem_signal_nbi_warp"))
+    cta0 = next(s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
+                and any(ast.unparse(c.args[0]).startswith("send_recv_num_tokens") for c in walk_calls(s, "st")))
+    c4_idx = next(i for i, t in enumerate(cta0.body)
+                  if is_wait_loop(t, "range(nnodes)", "per_node_data_signal",
+                                  "libshmem_device.NVSHMEM_CMP_GE", "num_pid - 1"))
+    pull_idx = next(i for i, s in enumerate(body)
+                    if isinstance(s, ast.For) and walk_calls(s, "libshmem_device.getmem_block"))
+
+    # Helper to normalize explicitly documented single-slice alias/route specializations.
+    def norm_src(text, subs=()):
+        for old, new in subs:
+            text = text.replace(old, new)
+        return ast.unparse(ast.parse(text))
+
+    # 1. c8ZeroSlice: C8 thread-0 signal_op SET loops (fixed L147-150)
+    c8_s = unparse_stmts(slice_stmts(cuts_lean, "c8ZeroSlice"))[-2:]
+    if c8_s != unparse_stmts(zero_if.body):
+        raise ValueError("c8ZeroSlice does not match fixed C8 signal_op SET loops")
+
+    # 2. openPeBarSlice: C8 quiet + opening PE barrier (fixed L153-154)
+    if unparse_stmts(slice_stmts(cuts_lean, "openPeBarSlice")) != unparse_stmts(setup.body[pe_idx - 1:pe_idx + 1]):
+        raise ValueError("openPeBarSlice does not match fixed L153-154")
+
+    # 3. gr1Slice: C1 quiet + GR1 (cooperative True) + membar("gl") (fixed L190-192)
+    gr1_src = [norm_src(ast.unparse(s), [("launch_cooperative_grid", "True")])
+               for s in body[grids[0] - 1:grids[0] + 2]]
+    if unparse_stmts(slice_stmts(cuts_lean, "gr1Slice")) != gr1_src:
+        raise ValueError("gr1Slice does not match fixed L190-192")
+
+    # 4. metaExchangeSlice: warp putmem_signal_nbi_warp loop (fixed L197-215)
+    meta_src = norm_src(ast.unparse(exch_if.body[0]), [
+        ("recv_splits +", "recv_splits_offsets +"),
+        ("rank_major_in_splits +", "in_splits_offsets +"),
+        ("exchange_meta_signal", "signal_pad"),
+    ])
+    if ast.unparse(slice_stmts(cuts_lean, "metaExchangeSlice")[-1]) != meta_src:
+        raise ValueError("metaExchangeSlice does not match fixed L197-215")
+
+    # 5. hop1PutSlice: Hop-1 putmem_nbi_block + C10 descriptor puts (fixed L217-238, rank_in_row=True, 2 CTAs/PE)
+    push_loop = exch_if.orelse[0]
+    push_head_body = ast.fix_missing_locations(ast.For(
+        target=push_loop.target, iter=push_loop.iter,
+        body=push_loop.body[:3], orelse=[],
+    ))
+    hop1_src = norm_src(ast.unparse(push_head_body), [
+        ("range(pid - 1, splits_per_node, num_pid - 1)", "range(splits_per_node)"),
+        ("tgt_rank * num_expert_per_rank + eid if rank_in_row else eid * world_size + tgt_rank",
+         "tgt_rank * num_expert_per_rank + eid"),
+    ])
+    if ast.unparse(slice_stmts(cuts_lean, "hop1PutSlice")[-1]) != hop1_src:
+        raise ValueError("hop1PutSlice does not match fixed L217-238")
+
+    # 6. hop1PushTailSlice: C2 membar("gl") + quiet + fence + signal_op ADD 1 (fixed L239-249)
+    tail_src_stmts = [push_loop.body[3], push_loop.body[4], push_loop.body[6], push_loop.body[7].body[0]]
+    tail_slice = unparse_stmts(slice_stmts(cuts_lean, "hop1PushTailSlice"))[-4:]
+    if tail_slice != unparse_stmts(tail_src_stmts):
+        raise ValueError("hop1PushTailSlice does not match fixed C2 push tail L239-249")
+
+    # 7. c3MetaWaitSlice: C3 signal_wait_until EQ 2 * world_size (fixed L254)
+    c3_src = norm_src(ast.unparse(cta0.body[0]), [("exchange_meta_signal", "signal_pad")])
+    if ast.unparse(slice_stmts(cuts_lean, "c3MetaWaitSlice")[-1]) != c3_src:
+        raise ValueError("c3MetaWaitSlice does not match fixed C3 wait L254")
+
+    # 8. c4RelayWaitSlice: C4 relay wait loop (fixed L289-290)
+    if ast.unparse(slice_stmts(cuts_lean, "c4RelayWaitSlice")[-1]) != ast.unparse(cta0.body[c4_idx]):
+        raise ValueError("c4RelayWaitSlice does not match fixed C4 relay wait loop L289-290")
+
+    # 9. c11FwdPutSlice: C11 Hop-2 put loop (fixed L291-301)
+    if ast.unparse(slice_stmts(cuts_lean, "c11FwdPutSlice")[-1]) != ast.unparse(cta0.body[c4_idx + 1]):
+        raise ValueError("c11FwdPutSlice does not match fixed C11 forward put loop L291-301")
+
+    # 10. c11QuietSignalSlice: C11 quiet + fwd_signal SET 1 loop (fixed L302-311)
+    c11_qs_src = unparse_stmts([cta0.body[c4_idx + 2], cta0.body[c4_idx + 4].body[0]])
+    if unparse_stmts(slice_stmts(cuts_lean, "c11QuietSignalSlice"))[-2:] != c11_qs_src:
+        raise ValueError("c11QuietSignalSlice does not match fixed C11 quiet+signal L302-311")
+
+    # 11. gr2Slice: C5 quiet + GR2 (cooperative True) + membar("sys") (fixed L312-314)
+    gr2_src = [norm_src(ast.unparse(s), [("launch_cooperative_grid", "True")])
+               for s in body[grids[1] - 1:grids[1] + 2]]
+    if unparse_stmts(slice_stmts(cuts_lean, "gr2Slice")) != gr2_src:
+        raise ValueError("gr2Slice does not match fixed L312-314")
+
+    # 12. c12C14WaitsSlice: C12 fwd_signal waits + C14 metadata wait (fixed L318-320)
+    c12_c14_src = [
+        ast.unparse(body[pull_idx - 3]),
+        norm_src(ast.unparse(body[pull_idx - 2]), [("exchange_meta_signal", "signal_pad")]),
+    ]
+    if unparse_stmts(slice_stmts(cuts_lean, "c12C14WaitsSlice"))[-2:] != c12_c14_src:
+        raise ValueError("c12C14WaitsSlice does not match fixed C12/C14 waits L318-320")
+
+    # 13. c13PullSlice: C13 own-rank getmem_block loop (fixed L322-341, rank_in_row=True)
+    pull_loop = body[pull_idx]
+    inner = pull_loop.body[1]
+    inner_clean = ast.For(
+        target=inner.target, iter=inner.iter,
+        body=[s for s in inner.body if not (isinstance(s, ast.Assign)
+              and ast.unparse(s.targets[0]) == "tgt_transfer_rank")],
+        orelse=[],
+    )
+    pull_clean = ast.fix_missing_locations(ast.For(target=pull_loop.target, iter=pull_loop.iter,
+                         body=[pull_loop.body[0], inner_clean], orelse=[]))
+    c13_src = norm_src(ast.unparse(pull_clean), [
+        ("eid * world_size + tgt_rank if rank_in_row else tgt_rank * num_expert_per_rank + eid",
+         "eid * world_size + tgt_rank"),
+    ])
+    if ast.unparse(slice_stmts(cuts_lean, "c13PullSlice")[-1]) != c13_src:
+        raise ValueError("c13PullSlice does not match fixed C13 pull loop L322-341")
+
+    # 14. closeBarSlice: C7 quiet + GR3 (cooperative True) + closing PE barrier (fixed L345-348)
+    close_src = [norm_src(ast.unparse(s), [("launch_cooperative_grid", "True")])
+                 for s in body[grids[2] - 1:grids[2] + 2]]
+    if unparse_stmts(slice_stmts(cuts_lean, "closeBarSlice"))[-3:] != close_src:
+        raise ValueError("closeBarSlice does not match fixed L345-348")
+
+    # Negative-control slice: hop1PushTailNoQuietSlice equals hop1PushTailSlice minus strictly quiet().
+    pos_tail = unparse_stmts(slice_stmts(cuts_lean, "hop1PushTailSlice"))
+    neg_tail = unparse_stmts(slice_stmts(neg_lean, "hop1PushTailNoQuietSlice"))
+    expected_neg = [s for s in pos_tail if s != "libshmem_device.quiet()"]
+    if len(expected_neg) != len(pos_tail) - 1 or neg_tail != expected_neg:
+        raise ValueError("hop1PushTailNoQuietSlice must equal hop1PushTailSlice minus strictly quiet()")
+    return 14
+
+
+def repaired_slice_controls(fixed, cuts_lean, neg_lean):
+    """Three rejection controls on check_repaired_slices."""
+    no_c11_quiet = cuts_lean.replace("    libshmem_device.quiet()\n    for fwd_local_rank",
+                                     "    for fwd_local_rank", 1)
+    no_c4_wait = cuts_lean.replace(
+        "        libshmem_device.signal_wait_until(per_node_data_signal + relay_src_node, "
+        "libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)\n",
+        "        membar(scope=\"sys\")\n", 1)
+    kept_c2_quiet = neg_lean.replace(
+        "    membar(scope=\"gl\")\n    libshmem_device.fence()\n",
+        "    membar(scope=\"gl\")\n    libshmem_device.quiet()\n    libshmem_device.fence()\n", 1)
+    cases = [
+        ("drop C11 quiet from c11QuietSignalSlice", no_c11_quiet, neg_lean, "c11QuietSignalSlice"),
+        ("replace C4 wait in c4RelayWaitSlice", no_c4_wait, neg_lean, "c4RelayWaitSlice"),
+        ("keep C2 quiet in hop1PushTailNoQuietSlice", cuts_lean, kept_c2_quiet, "hop1PushTailNoQuietSlice"),
+    ]
+    for label, c_text, n_text, reason in cases:
+        if (c_text == cuts_lean and n_text == neg_lean) or not rejected(
+            lambda: check_repaired_slices(fixed, c_text, n_text), reason
+        ):
+            raise AssertionError(f"repaired-slice control accepted: {label}")
+    return len(cases)
+
+
 def main():
     vendored = (HERE / f"{HERE.name}.py").read_bytes().split(b"\n", 3)[3]
     if sha256(vendored).hexdigest() != SOURCE_SHA256:
@@ -760,6 +943,14 @@ def main():
           f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
     print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
           "every repair site follows it.")
+
+    cuts_lean = (HERE / "Proofs/RepairedSourceCuts.lean").read_text()
+    neg_lean = (HERE / "Proofs/RepairedSourceNegative.lean").read_text()
+    slice_count = check_repaired_slices(fixed, cuts_lean, neg_lean)
+    slice_controls = repaired_slice_controls(fixed, cuts_lean, neg_lean)
+    print(f"Compiled repaired slices (#1534): {slice_count} compiled slices (11 verbatim + 3 specialized) in Proofs/RepairedSourceCuts.lean "
+          f"(plus C2 negative control hop1PushTailNoQuietSlice in Proofs/RepairedSourceNegative.lean) match "
+          f"all_to_all_vdev_2d_offset_inter_node_fixed.py; {slice_controls} slice rejection controls rejected.")
 
 
 if __name__ == "__main__":
