@@ -6,7 +6,8 @@ is `((a + b) - 1) / b`. Its subtraction is a natural-number subtraction, which
 `SignedIntegers.rejectNaturalSub` refuses in distributed code. For a scalar `a` and a literal
 divisor `k ≥ 1` the subtraction never truncates: its value is `a + (k - 1)`, the numerator
 Triton's `standard.cdiv` computes. `rejectNaturalSub` accepts exactly `numerator a k` with
-`1 ≤ k`; every other natural subtraction keeps the refusal. -/
+`1 ≤ k`; every other natural subtraction keeps the refusal. Triton computes `cdiv` in int32, so the
+model agrees with Triton only under the premise `x + k − 1 < 2^31`, where `x` is the value of `a`. -/
 namespace VeriTile.Dist.Frontend.TritonDist.CdivNumerator
 open VeriTile.Triton
 
