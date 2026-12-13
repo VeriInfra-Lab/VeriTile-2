@@ -117,6 +117,62 @@ theorem offset_eq_localOffSpec (p : Route) (input : Nat → Nat → Nat) (d : Na
     have hz : j / p.M = 0 := Nat.eq_zero_of_not_pos (fun hp => h ⟨hp, lt.le.trans hn⟩)
     simp [hz, Route.rowStart]
 
+/-! ## The two allocation checks for the 32-warp host call
+
+D2:96–106, 139–142 and 562–564. These are mathematical bounds on the
+requested element indices. They assume representable dimensions and index
+arithmetic. They neither model scheduling nor guard the original source. -/
+
+def tiles (width : Nat) := (width + 31) / 32
+
+def tasks (height width : Nat) := height * tiles width
+
+/-- Every final-store lane admitted by the actual column-only guard fits. -/
+def outputFits (height width : Nat) : Prop :=
+  ∀ k < tiles (tasks height width) * 32,
+    ∀ l < min 32 (width - k % tiles width * 32),
+      k / tiles width * width + k % tiles width * 32 + l < height * width
+
+/-- There is a partial-sum slot for each valid tile's last lane. -/
+def partialFits (height width : Nat) : Prop :=
+  ∀ k < tasks height width, k < 2 * tiles (height * width)
+
+/-- The tail warp with task ID exactly `tasks` would write the first
+element past the allocation. Excluding such a warp is also sufficient for
+the output address calculation, including a short last column tile. -/
+theorem outputFits_iff (height width : Nat) (hw : 0 < width) :
+    outputFits height width ↔ tasks height width % 32 = 0 := by
+  have ht : 0 < tiles width := by unfold tiles; omega
+  constructor
+  · intro ok
+    by_contra bad
+    have hp : tasks height width < tiles (tasks height width) * 32 := by
+      unfold tiles
+      omega
+    have hm : tasks height width % tiles width = 0 := Nat.mul_mod_left _ _
+    have hd : tasks height width / tiles width = height := Nat.mul_div_cancel _ ht
+    have h := ok (tasks height width) hp 0 (by rw [hm]; omega)
+    rw [hd, hm] at h
+    omega
+  · intro hfull k hk l hl
+    have hlt : k < tasks height width := by unfold tiles at hk; omega
+    have hr := (Nat.div_lt_iff_lt_mul ht).mpr hlt
+    have le := Nat.mul_le_mul_right width hr
+    rw [Nat.succ_mul] at le
+    omega
+
+theorem partialFits_iff (height width : Nat) :
+    partialFits height width ↔ tasks height width ≤ 2 * tiles (height * width) := by
+  constructor
+  · intro ok
+    by_contra! h
+    exact (Nat.lt_irrefl _) (ok _ h)
+  · intro h k hk
+    exact hk.trans_le h
+
+#axiomsClean outputFits_iff
+#axiomsClean partialFits_iff
+
 #axiomsClean rows_invariant
 #axiomsClean offset_eq_localOffSpec
 #print_trust_assumptions offset_eq_localOffSpec

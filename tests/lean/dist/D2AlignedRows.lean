@@ -57,6 +57,20 @@ example : ¬ IndexStepI32 (fixture 8) 114 5 0 (fun _ => 7) := by
   intro h
   exact (by decide : (3 : Int) ≠ 7) (h (fun _ => by change -(2^31 : Int) ≤ 7 ∧ (7 : Int) < 2^31; decide) 1)
 
+/-- Neither allocation check implies the other. Width 33 also exercises
+a partial column tile in a full final batch. -/
+theorem bounds :
+    (¬ outputFits 2 2 ∧ partialFits 2 2) ∧
+    (outputFits 32 2 ∧ ¬ partialFits 32 2) ∧
+    (¬ outputFits 3 2 ∧ ¬ partialFits 3 2) ∧
+    (outputFits 16 33 ∧ partialFits 16 33) := by
+  rw [outputFits_iff 2 2 (by decide), outputFits_iff 32 2 (by decide),
+    outputFits_iff 3 2 (by decide), outputFits_iff 16 33 (by decide)]
+  simp only [partialFits_iff]
+  decide
+
+#axiomsClean bounds
+
 section Launch
 open VeriTile.Dist
 open VeriTile.Bench.AllToAllVdev2DOffset
