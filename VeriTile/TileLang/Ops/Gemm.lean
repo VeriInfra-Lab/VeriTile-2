@@ -37,9 +37,12 @@ The precondition (`gemmAdmits`):
 
 `gemmBuilder` and `gemmLibrary` resolve `T.gemm` calls against buffer and scalar bindings in scope:
 a buffer name `X` resolves to `(buf, buf.extents)`, and a slice `X[...]` resolves purely against
-scalar bindings (no memory reads) via `Region.select` to `(sliced, buf.extents)`. A valid slice of
-a fragment therefore builds `ok (gemmContract ...)` and reaches `gemmContract`, where
-`gemmContract_partial_fragment_fails` refuses it.
+scalar bindings (no memory reads) via `Region.select` to `(sliced, gemmAllocShape buf.axes subs)`,
+dropping point-indexed axes of extent 1 (so a `[1, 2, 2]` fragment indexed as `C3[0, :, :]` is
+admitted as at the pin, while a point index on an axis of extent `> 1` or a prefix slice
+`C_big[0:2, :]` still fails `Region.isFull`). A valid slice of a fragment therefore builds
+`ok (gemmContract ...)` and reaches `gemmContract`, where `gemmContract_partial_fragment_fails`
+refuses it.
 
 The effect writes each element of `C`: `C[m, n] := A[m, :] · B[:, n]` when `clear_accum`, and
 `C[m, n] := C[m, n] + A[m, :] · B[:, n]` otherwise, with `A[m, k]` read at `[k, m]` under
@@ -430,9 +433,20 @@ def evalSubscripts (names : List (Name × Scalar)) : List Index → Except Strin
       | some x => some <$> evalIndexInt names x
     return .range i j :: (← evalSubscripts names xs)
 
+/-- UNSIGNED. A5.3-b (#1548). Effective allocated shape after a subscript list: drops axes
+point-indexed at extent 1 (matching pinned `_gemm_dense_slots` / `is_full_region`, where a unit
+axis indexed at `0` covers `[0:1]` of extent `1`), and keeps all other axes so a point index on
+an axis of extent `> 1` still fails `Region.isFull`. -/
+def gemmAllocShape (axes : List Axis) (subs : List Subscript) : List Nat :=
+  (axes.zip subs).filterMap fun (ax, sub) =>
+    match sub with
+    | .point _ => if ax.extent == 1 then none else some ax.extent
+    | .range _ _ => some ax.extent
+
 /-- UNSIGNED. A5.3-b (#1548). Resolve a `T.gemm` matrix operand (a buffer name or a slice of a
-buffer in scope) to `(resolvedRegion, backingAllocShape)`. A valid slice of a fragment succeeds
-here and carries its backing buffer's `extents` so `gemmContract` refuses it via
+buffer in scope) to `(resolvedRegion, effectiveAllocShape)`. A valid slice of a fragment succeeds
+here and carries `gemmAllocShape buf.axes subs` (dropping point-indexed extent-1 axes and keeping
+all others) so non-full slices reach `gemmContract` and are refused via
 `gemmContract_partial_fragment_fails`. -/
 def gemmOperand (names : List (Name × Scalar)) : Option Value → Except String (Region × List Nat)
   | some (.ident n) => match names.lookup n with
@@ -442,7 +456,7 @@ def gemmOperand (names : List (Name × Scalar)) : Option Value → Except String
     | some (.region buf) => do
       let subs ← evalSubscripts names idxs
       let sliced ← buf.select subs
-      return (sliced, buf.extents)
+      return (sliced, gemmAllocShape buf.axes subs)
     | _ => .error s!"{n} is not a buffer in scope"
   | _ => .error "a GEMM operand must be a buffer name or slice"
 
@@ -488,13 +502,13 @@ theorem gemmOperand_ident {names : List (Name × Scalar)} {n : Name} {buf : Regi
   simp [gemmOperand, h]
 
 /-- UNSIGNED. A5.3-b (#1548). Resolving a valid slice yields the sliced region paired with the
-backing buffer's allocated extents. -/
+backing buffer's effective allocated shape (dropping point-indexed extent-1 axes). -/
 theorem gemmOperand_index {names : List (Name × Scalar)} {n : Name} {idxs : List Index}
     {buf sliced : Region} {subs : List Subscript}
     (h : names.lookup n = some (.region buf))
     (hs : evalSubscripts names idxs = .ok subs)
     (hl : buf.select subs = .ok sliced) :
-    gemmOperand names (some (.index n idxs)) = .ok (sliced, buf.extents) := by
+    gemmOperand names (some (.index n idxs)) = .ok (sliced, gemmAllocShape buf.axes subs) := by
   simp [gemmOperand, h, hs, hl, bind, Except.bind, pure, Except.pure]
 
 /-- UNSIGNED. A5.3-b (#1548). When every operand resolves, `gemmBuilder` returns the

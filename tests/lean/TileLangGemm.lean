@@ -27,6 +27,9 @@ private def rB : Region := dense (.fragment cta) "B_local" [2, 2]
 private def rBBig : Region := dense (.fragment cta) "B_big_frag" [4, 2]
 private def rC : Region := dense (.fragment cta) "C_local" [2, 2] .fp32
 private def rCBig : Region := dense (.fragment cta) "C_big" [4, 2] .fp32
+private def rCUnit : Region := dense (.fragment cta) "C_unit" [1, 2, 2] .fp32
+private def rCStack : Region := dense (.fragment cta) "C_stack" [2, 2, 2] .fp32
+private def rCUnitBig : Region := dense (.fragment cta) "C_unit_big" [1, 4, 2] .fp32
 private def gA : Region := dense (.global 0) "A" [2, 2]
 
 /-- Slice `r[0:2, :]` of a 4 × 2 region (prefix slice along axis 0, offset 0). -/
@@ -249,7 +252,10 @@ private def quotedGemms : Program := tilelang {
       T.gemm(A_shared, B_shared, C_local[:, :]);
       T.gemm(A_big[0:k, :], B_shared, C_local);
       T.gemm(A_shared, B_shared, C_big[0:2, :]);
-      T.gemm(A_big_frag[0:2, :], B_shared, C_local)
+      T.gemm(A_big_frag[0:2, :], B_shared, C_local);
+      T.gemm(A_shared, B_shared, C_unit[0, :, :]);
+      T.gemm(A_shared, B_shared, C_stack[0, :, :]);
+      T.gemm(A_shared, B_shared, C_unit_big[0, 0:2, :])
     }; return Out
   }
 }
@@ -279,6 +285,22 @@ private def callPrefixA : TileOpCall :=
     (`B, some (.ident `B_shared)), (`C, some (.ident `C_local)),
     (`transpose_A, none), (`transpose_B, none), (`policy, none), (`clear_accum, none)]⟩
 
+private def callUnitPointC : TileOpCall :=
+  ⟨`T.gemm, [(`A, some (.ident `A_shared)), (`B, some (.ident `B_shared)),
+    (`C, some (.index `C_unit [.atIndex (.integer 0), .slice none none, .slice none none])),
+    (`transpose_A, none), (`transpose_B, none), (`policy, none), (`clear_accum, none)]⟩
+
+private def callNonUnitPointC : TileOpCall :=
+  ⟨`T.gemm, [(`A, some (.ident `A_shared)), (`B, some (.ident `B_shared)),
+    (`C, some (.index `C_stack [.atIndex (.integer 0), .slice none none, .slice none none])),
+    (`transpose_A, none), (`transpose_B, none), (`policy, none), (`clear_accum, none)]⟩
+
+private def callUnitPrefixC : TileOpCall :=
+  ⟨`T.gemm, [(`A, some (.ident `A_shared)), (`B, some (.ident `B_shared)),
+    (`C, some (.index `C_unit_big [.atIndex (.integer 0),
+      .slice (some (.integer 0)) (some (.integer 2)), .slice none none])),
+    (`transpose_A, none), (`transpose_B, none), (`policy, none), (`clear_accum, none)]⟩
+
 private def callUnbound : TileOpCall :=
   ⟨`T.gemm, [(`A, some (.ident `Missing)), (`B, some (.ident `B_shared)),
     (`C, some (.ident `C_local)), (`transpose_A, none), (`transpose_B, none),
@@ -296,7 +318,8 @@ private def callBadPolicy : TileOpCall :=
 
 #guard quotedGemms.accepted
 #guard quotedGemms.tileOps.toOption ==
-  some [callFull, callFullSlice, callSharedSlice, callPrefixC, callPrefixA]
+  some [callFull, callFullSlice, callSharedSlice, callPrefixC, callPrefixA,
+    callUnitPointC, callNonUnitPointC, callUnitPrefixC]
 
 private def env : List (Lean.Name × Expr.Scalar) :=
   [ (`A_shared, .region sA),
@@ -305,6 +328,9 @@ private def env : List (Lean.Name × Expr.Scalar) :=
     (`A_big_frag, .region rABig),
     (`C_local, .region rC),
     (`C_big, .region rCBig),
+    (`C_unit, .region rCUnit),
+    (`C_stack, .region rCStack),
+    (`C_unit_big, .region rCUnitBig),
     (`k, .integer 2) ]
 
 /-- `T.gemm(A_shared, B_shared, C_local, policy=T.GemmWarpPolicy.FullRow, clear_accum=True)`
@@ -373,6 +399,55 @@ theorem builder_prefix_slice_A_reaches_contract_and_fails (σ : DistState) :
   refine ⟨⟨_, rfl, hfail⟩, ?_⟩
   exact (TileOpCall.run_of_build rfl (hk := rfl) σ).trans hfail
 
+/-- Positive control (#1548 review option (a)): a `[1, 2, 2]` fragment indexed as
+`C_unit[0, :, :]` drops its point-indexed extent-1 axis in `gemmAllocShape`, so `gemmAdmits = true`. -/
+theorem unit_axis_point_index_admitted :
+    (match gemmOperand env (callUnitPointC.operand? `C) with
+      | .ok (c, allocC) => gemmAdmits supportConservative agent sA sB c [2, 2] [2, 2] allocC false false
+      | .error _ => false) = true := by decide
+
+/-- Positive control (#1548 review option (a)): `T.gemm(A_shared, B_shared, C_unit[0, :, :])`
+with `C_unit` allocated `[1, 2, 2]` builds `.ok k` and runs from every state, matching pinned
+`_gemm_dense_slots` / `is_full_region`. -/
+theorem builder_unit_axis_point_index_runs (σ : DistState) :
+    ∃ k, gemmBuilder supportConservative agent env callUnitPointC = .ok k ∧
+      (k.run σ).isSome ∧
+      (TileOpCall.run (gemmLibrary supportConservative) agent env callUnitPointC σ).isSome := by
+  have hrun : ((gemmContract supportConservative agent sA sB (prefix2x2 rCUnit)
+      [2, 2] [2, 2] [2, 2] false false false).run σ).isSome :=
+    (gemmContract_run_isSome _ _ _ _ _ _ _ _ _ _ _ σ).trans (by decide)
+  refine ⟨gemmContract supportConservative agent sA sB (prefix2x2 rCUnit)
+      [2, 2] [2, 2] [2, 2] false false false, rfl, hrun, ?_⟩
+  rw [TileOpCall.run_of_build rfl (hk := rfl) σ]
+  exact hrun
+
+/-- Reverse control (#1548 review option (a)): a point index on an axis of extent `> 1`
+(`C_stack[0, :, :]` on a `[2, 2, 2]` fragment) keeps extent `2` in `gemmAllocShape` (`[2, 2, 2]`),
+so `gemmAdmits = false`, `gemmBuilder` resolves to `.ok k`, and `gemmContract` refuses it via
+`gemmContract_partial_fragment_fails`. -/
+theorem builder_nonunit_axis_point_index_fails (σ : DistState) :
+    (match gemmOperand env (callNonUnitPointC.operand? `C) with
+      | .ok (c, allocC) => gemmAdmits supportConservative agent sA sB c [2, 2] [2, 2] allocC false false
+      | .error _ => true) = false ∧
+    (∃ k, gemmBuilder supportConservative agent env callNonUnitPointC = .ok k ∧ k.run σ = none) ∧
+    TileOpCall.run (gemmLibrary supportConservative) agent env callNonUnitPointC σ = none := by
+  have hfail : (gemmContract supportConservative agent sA sB (prefix2x2 rCStack)
+      [2, 2] [2, 2] [2, 2, 2] false false false).run σ = none :=
+    gemmContract_partial_fragment_fails _ _ _ _ _ (by decide) σ
+  refine ⟨by decide, ⟨_, rfl, hfail⟩, ?_⟩
+  exact (TileOpCall.run_of_build rfl (hk := rfl) σ).trans hfail
+
+/-- Reverse control: dropping a leading unit axis still refuses a prefix slice on the next axis
+(`C_unit_big[0, 0:2, :]` on a `[1, 4, 2]` fragment yields `allocC = [4, 2]` and fails). -/
+theorem builder_unit_axis_prefix_slice_fails (σ : DistState) :
+    (∃ k, gemmBuilder supportConservative agent env callUnitPrefixC = .ok k ∧ k.run σ = none) ∧
+    TileOpCall.run (gemmLibrary supportConservative) agent env callUnitPrefixC σ = none := by
+  have hfail : (gemmContract supportConservative agent sA sB (prefix2x2 rCUnitBig)
+      [2, 2] [2, 2] [4, 2] false false false).run σ = none :=
+    gemmContract_partial_fragment_fails _ _ _ _ _ (by decide) σ
+  refine ⟨⟨_, rfl, hfail⟩, ?_⟩
+  exact (TileOpCall.run_of_build rfl (hk := rfl) σ).trans hfail
+
 /-- An unbound buffer errors in `gemmBuilder` and fails `TileOpCall.run`. -/
 theorem builder_unbound_fails (σ : DistState) :
     (∃ e, gemmBuilder supportConservative agent env callUnbound = .error e) ∧
@@ -421,6 +496,10 @@ theorem builder_bad_policy_fails (σ : DistState) :
 #axiomsClean builder_shared_slice_runs
 #axiomsClean builder_prefix_slice_C_reaches_contract_and_fails
 #axiomsClean builder_prefix_slice_A_reaches_contract_and_fails
+#axiomsClean unit_axis_point_index_admitted
+#axiomsClean builder_unit_axis_point_index_runs
+#axiomsClean builder_nonunit_axis_point_index_fails
+#axiomsClean builder_unit_axis_prefix_slice_fails
 #axiomsClean builder_unbound_fails
 #axiomsClean builder_oob_slice_fails
 #axiomsClean builder_bad_policy_fails
@@ -446,5 +525,7 @@ theorem builder_bad_policy_fails (σ : DistState) :
 #print_trust_assumptions ss_read
 #print_trust_assumptions builder_full_read
 #print_trust_assumptions builder_prefix_slice_C_reaches_contract_and_fails
+#print_trust_assumptions builder_unit_axis_point_index_runs
+#print_trust_assumptions builder_nonunit_axis_point_index_fails
 
 end TileLangGemmTests
