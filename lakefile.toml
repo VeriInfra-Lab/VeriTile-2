@@ -691,6 +691,7 @@ globs = [
   "tests.lean.dist.FaultPendingAccess",
   "tests.lean.dist.FaultPendingLifetime",
   "tests.lean.Dist.Protocol.OneShotFlag",
+  "tests.lean.Dist.Protocol.OneShotFlagAgGemm",
   "tests.lean.dist.BarrierDrainFalsePositive",
   "tests.lean.dist.M6Carryover",
   "tests.lean.dist.M6SilentDeadlock",
@@ -806,6 +807,7 @@ globs = [
   "tests.lean.dist.Tutorial06ShardBarrier",
   "tests.lean.dist.Tutorial06ShardBarrierAdmitted",
   "tests.lean.dist.Tutorial06WholeGrid",
+  "tests.lean.dist.Tutorial06HostShard",
   "tests.lean.dist.Tutorial08Overlap",
   "tests.lean.dist.Tutorial08CounterRepair",
   "tests.lean.dist.Tutorial08MeshHandoff",
@@ -820,6 +822,7 @@ globs = [
   "tests.lean.dist.Tutorial06SourceStages",
   "tests.lean.dist.Tutorial06FourStream",
   "tests.lean.dist.Tutorial06FullHost",
+  "tests.lean.dist.Tutorial06FullHostGrid",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
