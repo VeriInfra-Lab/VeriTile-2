@@ -9,16 +9,23 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
    (`VeriTile.Staging.Equiv.EquivLibSpec`, signed in #244/#1565) into the generalized
    multi-producer / `.shmem`-wait `ChunkedMulti.MultiLayout` (`VeriTile.Equiv.ChunkedMulti`),
    with literal `Launch Nat` equality and concrete witness on `Chunked.Example.layout`.
-2. Interface-level link from Tutorial 07's geometry, addresses, initial state, and S7.1
-   output definitions (`bench.equiv.ag_gemm_overlap.T07ChunkedLink`) to
-   `ChunkedMulti.MultiLayout.overlap` on the 4-rank (`2 × 2` multi-node, 3 concurrent
-   modelled remote producers and a single receiver CTA) nonzero FP16 fixture for both `.eq`
-   and `.ge` `.shmem` waits, both `.global` and `.ownRank` reach, output agreement with full
-   `t07Launch` and signed S7.1 `allGatherGemm` (`C[0][128, 0] = 66`) on the remote-shard
-   output slice (not K17/K18/relay control flow, multi-CTA tile splitting, or host launch),
-   and negative controls (dropped `.shmem` wait → `DataRace` + stale `3575 ≠ 66` +
-   `¬ DistEquiv`; `waitVal = 0`, flag aliasing, and mixed `.atomic .sys`/`.shmem` family →
-   `¬ Valid`). -/
+2. Front-end chunk-layout link from Tutorial 07's actual `g.t07Launch` started producer CTAs
+   (`t07WriterCta`: `intraAgent` / `k18Agent` / `relayPutAgent`) and K17 persistent tile split
+   (`t07K17PidLayout`: `PersistentTurns` `tileId` / `physRow` / `colTile` / `tileWriteSet`) to
+   `ChunkedMulti.MultiLayout.overlap` (`bench.equiv.ag_gemm_overlap.T07ChunkedLink`):
+   - Concrete 4-rank (`2 × 2` multi-node, `dst = 0`) witness explicitly verifying all 3 started
+     `g.t07Launch` producer routes (`intraAgent 1 0`, `k18Agent 2 0`, `relayPutAgent 3 0`) and
+     their emitted `sliceTransfer` (`copyTransfer`) payload/signal bumps.
+   - Per-CTA K17 persistent tile partition and `MultiLayout.overlap` across both active CTAs
+     `pid : Fin multiNodeShape.activeCtas` (`pid = 0` → `C[0][256, 0] = 67`; `pid = 1` →
+     `C[0][128, 0] = 66`, `C[0][384, 0] = 68`) for both `.eq` and `.ge` `.shmem` waits and
+     both `.global` and `.ownRank` reach, plus 2-rank `straddleShape` (`activeCtas = 2`,
+     single remote shard split across both CTAs, discharging `RelayStreamOrder` unconditionally).
+   - Output agreement with every complete run of `t07Launch` and signed S7.1 `allGatherGemm`
+     (`t07K17PidLayout_agrees_with_t07Launch` and `t07_chunked_agrees_with_t07Launch`).
+   - Negative controls (per-CTA and whole-receiver dropped `.shmem` wait → `DataRace` +
+     stale `3575 ≠ 66` + `¬ DistEquiv`; `waitVal = 0`, flag aliasing, and mixed
+     `.atomic .sys`/`.shmem` family → `¬ Valid`). -/
 
 namespace VeriTile.Tests.Equiv.T07ChunkedOverlap
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Equiv
@@ -318,36 +325,333 @@ theorem client_signed_chunked_specialization :
 
 /-! ### Section 2: T07 front-end link public clients (zero `open private`) -/
 
-/-- Unsigned (#1575). Public client verifying the front-end bridge between `t07ReceiverLayout`
-and Tutorial 07's compiled consumer wait event, producer transfer, and CTA agents on the 4-rank
-multi-node shape. -/
+/-- Unsigned (#1575). Public client on the 4-rank (`2 × 2` multi-node, `dst = 0`) shape
+verifying ALL THREE actual `g.t07Launch` started producer routes (`intraAgent 1 0`,
+`k18Agent 2 0`, `relayPutAgent 3 0`), their start status in `multiNodeShape.t07Launch`,
+and that each producer emits the exact `sliceTransfer` (`copyTransfer`) payload and
+`.shmem .release` signal bump at its initiating PC. -/
+theorem client_4x2_writer_routes (pid : Fin multiNodeShape.activeCtas) (cmp : Cmp)
+    (σ : DistState) :
+    let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
+    let s1 : Fin multiNodeShape.w := ⟨1, by decide⟩
+    let s2 : Fin multiNodeShape.w := ⟨2, by decide⟩
+    let s3 : Fin multiNodeShape.w := ⟨3, by decide⟩
+    let env := multiNodeShape.t07Launch canonicalWriter
+    let q := t07K17PidLayout multiNodeShape nonzeroA dst0 pid cmp
+    Agent.cta (t07WriterCta multiNodeShape dst0 s1 (by decide)) =
+      multiNodeShape.intraAgent s1 dst0 ∧
+    Agent.cta (t07WriterCta multiNodeShape dst0 s2 (by decide)) =
+      multiNodeShape.k18Agent s2 ⟨0, by decide⟩ ∧
+    Agent.cta (t07WriterCta multiNodeShape dst0 s3 (by decide)) =
+      multiNodeShape.relayPutAgent s3 dst0 ∧
+    (env.start (multiNodeShape.intraAgent s1 dst0)).isSome = Bool.true ∧
+    (env.start (multiNodeShape.k18Agent s2 ⟨0, by decide⟩)).isSome = Bool.true ∧
+    (env.start (multiNodeShape.relayPutAgent s3 dst0)).isSome = Bool.true ∧
+    q.producers.length = 3 ∧
+    (∀ p ∈ q.producers, (env.start (.cta p)).isSome = Bool.true) ∧
+    (∃ tr nextPc,
+      (env.program (.cta (t07WriterCta multiNodeShape dst0 s1 (by decide)))).next
+          (t07WriterInitPC multiNodeShape dst0 s1 (by decide)) σ =
+        .emitGroup ⟨.cta (t07WriterCta multiNodeShape dst0 s1 (by decide)),
+          .initiate tr, .noValue⟩ [] (fun _ => nextPc) ∧
+      tr.dst = multiNodeShape.sliceCells 0 1 ∧
+      tr.completion =
+        some ⟨.word (multiNodeShape.readyCell 0 1), .set, multiNodeShape.value, .shmem .release⟩) ∧
+    (∃ tr nextPc,
+      (env.program (.cta (t07WriterCta multiNodeShape dst0 s2 (by decide)))).next
+          (t07WriterInitPC multiNodeShape dst0 s2 (by decide)) σ =
+        .emitGroup ⟨.cta (t07WriterCta multiNodeShape dst0 s2 (by decide)),
+          .initiate tr, .noValue⟩ [] (fun _ => nextPc) ∧
+      tr.dst = multiNodeShape.sliceCells 0 2 ∧
+      tr.completion =
+        some ⟨.word (multiNodeShape.readyCell 0 2), .set, multiNodeShape.value, .shmem .release⟩) ∧
+    (∃ tr nextPc,
+      (env.program (.cta (t07WriterCta multiNodeShape dst0 s3 (by decide)))).next
+          (t07WriterInitPC multiNodeShape dst0 s3 (by decide)) σ =
+        .emitGroup ⟨.cta (t07WriterCta multiNodeShape dst0 s3 (by decide)),
+          .initiate tr, .noValue⟩ [] (fun _ => nextPc) ∧
+      tr.dst = multiNodeShape.sliceCells 0 3 ∧
+      tr.completion =
+        some ⟨.word (multiNodeShape.readyCell 0 3), .set, multiNodeShape.value, .shmem .release⟩) := by
+  intro dst0 s1 s2 s3 env q
+  obtain ⟨h1, h2, h3, hs1, hs2, hs3, hlen, hall⟩ := example4x2_t07_writer_routes pid cmp
+  obtain ⟨tr1, pc1, he1, -, hdst1, hcomp1⟩ :=
+    t07WriterCta_emits_copyTransfer multiNodeShape canonicalWriter dst0 s1 (by decide) σ
+  obtain ⟨tr2, pc2, he2, -, hdst2, hcomp2⟩ :=
+    t07WriterCta_emits_copyTransfer multiNodeShape canonicalWriter dst0 s2 (by decide) σ
+  obtain ⟨tr3, pc3, he3, -, hdst3, hcomp3⟩ :=
+    t07WriterCta_emits_copyTransfer multiNodeShape canonicalWriter dst0 s3 (by decide) σ
+  dsimp only [env, q, dst0, s1, s2, s3] at *
+  exact ⟨h1, h2, h3, hs1, hs2, hs3, hlen, hall,
+    ⟨tr1, pc1, he1, hdst1, hcomp1⟩,
+    ⟨tr2, pc2, he2, hdst2, hcomp2⟩,
+    ⟨tr3, pc3, he3, hdst3, hcomp3⟩⟩
+
+/-- Unsigned (#1575). Public client verifying the front-end bridge between `t07K17PidLayout`
+and Tutorial 07's compiled consumer wait event, producer `sliceTransfer`, started CTA agents,
+and `PersistentTurns.Shape.tileWriteSet` ownership on the 4-rank multi-node shape. -/
 theorem client_t07_frontend_bridge :
     let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
     let src1 : Fin multiNodeShape.w := ⟨1, by decide⟩
     let pid1 : Fin multiNodeShape.activeCtas := ⟨1, by decide⟩
+    let env := multiNodeShape.t07Launch canonicalWriter
     Agent.cta (t07ReceiverCta dst0 pid1) =
       multiNodeShape.k17Agent dst0 pid1 ∧
-    Agent.cta (t07ProducerCta dst0 src1) =
-      multiNodeShape.intraAgent src1 dst0 ∧
-    (ChunkedMulti.awaitChunk (t07ShardChunk multiNodeShape nonzeroA dst0 src1 .eq) []).issue =
+    Agent.cta (t07WriterCta multiNodeShape dst0 src1 (by decide)) =
+      multiNodeShape.sliceWriter dst0 src1 ∧
+    (env.start (.cta (t07ReceiverCta dst0 pid1))).isSome = Bool.true ∧
+    (env.start (.cta (t07WriterCta multiNodeShape dst0 src1 (by decide)))).isSome = Bool.true ∧
+    (ChunkedMulti.awaitChunk (t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 src1 (by decide) .eq) []).issue =
       some ((multiNodeShape.shape dst0).waitEvent src1.val, .noValue) ∧
-    (ChunkedMulti.awaitChunk (t07ShardChunk multiNodeShape nonzeroA dst0 src1 .ge) []).issue =
+    (ChunkedMulti.awaitChunk (t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 src1 (by decide) .ge) []).issue =
       some (.wait (.word (multiNodeShape.readyCell dst0.val src1.val)) .ge multiNodeShape.value
         (.shmem .acquire), .noValue) ∧
-    (t07ShardChunk multiNodeShape nonzeroA dst0 src1 .eq).payload.map Prod.fst =
-      (multiNodeShape.copyTransfer src1.val src1.val dst0.val).dst ∧
-    (t07ShardChunk multiNodeShape nonzeroA dst0 src1 .eq).payload.map Prod.snd =
+    (t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 src1 (by decide) .eq).payload.map Prod.fst =
+      (multiNodeShape.sliceTransfer dst0 src1).dst ∧
+    (t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 src1 (by decide) .eq).payload.map Prod.snd =
       multiNodeShape.slicePayload nonzeroA src1.val ∧
-    some (⟨.word (t07ShardChunk multiNodeShape nonzeroA dst0 src1 .eq).flag, .set,
-      (t07ShardChunk multiNodeShape nonzeroA dst0 src1 .eq).waitVal,
-      (t07ShardChunk multiNodeShape nonzeroA dst0 src1 .eq).releaseMode⟩ : Bump) =
-      (multiNodeShape.copyTransfer src1.val src1.val dst0.val).completion := by
-  intro dst0 src1 pid1
-  obtain ⟨hr, hp⟩ := t07ReceiverLayout_agents_eq_t07 multiNodeShape dst0 src1 pid1
-  obtain ⟨hweq, hwge⟩ := t07ReceiverLayout_wait_eq_frontend multiNodeShape nonzeroA dst0 src1 []
+    some (⟨.word (t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 src1 (by decide) .eq).flag, .set,
+      (t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 src1 (by decide) .eq).waitVal,
+      (t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 src1 (by decide) .eq).releaseMode⟩ : Bump) =
+      (multiNodeShape.sliceTransfer dst0 src1).completion ∧
+    (multiNodeShape.cCell 0 128 0 ∈ t07PidShardOutputs multiNodeShape dst0 pid1 src1 ↔
+      ∃ turn < (multiNodeShape.shape dst0).ctaTurns pid1.val,
+        (("C" : RegionName), 128 * multiNodeShape.N + 0) ∈
+          (multiNodeShape.shape dst0).tileWriteSet ((multiNodeShape.shape dst0).tileId pid1.val turn)) := by
+  intro dst0 src1 pid1 env
+  obtain ⟨hr, hp, hrs, hps⟩ :=
+    t07K17PidLayout_agents_eq_t07 multiNodeShape canonicalWriter dst0 src1 (by decide) pid1
+  obtain ⟨hweq, hwge⟩ :=
+    t07K17PidLayout_wait_eq_frontend multiNodeShape nonzeroA dst0 pid1 src1 (by decide) []
   obtain ⟨hdst, hpay, hcomp⟩ :=
-    t07ReceiverLayout_publish_eq_copyTransfer multiNodeShape nonzeroA dst0 src1 .eq
-  exact ⟨hr, hp, hweq, hwge, hdst, hpay, hcomp⟩
+    t07K17PidLayout_publish_eq_copyTransfer multiNodeShape nonzeroA dst0 pid1 src1 (by decide) .eq
+  have htw := t07PidShardOutputs_iff_tileWriteSet multiNodeShape dst0 pid1 src1 (r := 0) (col := 0)
+    (by decide) (by decide)
+  exact ⟨hr, hp, hrs, hps, hweq, hwge, hdst, hpay, hcomp, htw⟩
+
+/-- Unsigned (#1575). Public client on the 4-rank (`2 × 2` multi-node, `activeCtas = 2`,
+`dst = 0`) shape verifying K17 persistent tile partitioning across `pid : Fin activeCtas`
+(`t07K17PidLayout_outputs_partition_remote`) and `t07K17PidLayout_overlap` for `.eq` `.shmem`
+waits: `pid = 0` owns shard 2 (`C[0][256, 0] = 67`) and `pid = 1` owns shards 1 & 3
+(`C[0][128, 0] = 66`, `C[0][384, 0] = 68`). -/
+theorem client_4x2_k17_pid_overlap_eq :
+    let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
+    let pid0 : Fin multiNodeShape.activeCtas := ⟨0, by decide⟩
+    let pid1 : Fin multiNodeShape.activeCtas := ⟨1, by decide⟩
+    let init := makeInit multiNodeShape nonzeroA nonzeroB
+    let q0 := t07K17PidLayout multiNodeShape nonzeroA dst0 pid0 .eq
+    let q1 := t07K17PidLayout multiNodeShape nonzeroA dst0 pid1 .eq
+    let env := multiNodeShape.t07Launch canonicalWriter
+    let x0 := q0.launch env (ChunkedMulti.eager [] q0.chunks)
+    let y0 := q0.launch env (ChunkedMulti.delayed q0.chunks)
+    let x1 := q1.launch env (ChunkedMulti.eager [] q1.chunks)
+    let y1 := q1.launch env (ChunkedMulti.delayed q1.chunks)
+    (∀ (src : Fin multiNodeShape.w), src ≠ dst0 → ∀ r < multiNodeShape.rows, ∀ col < multiNodeShape.N,
+      ∃ pid : Fin multiNodeShape.activeCtas,
+        multiNodeShape.cCell 0 (src.val * multiNodeShape.rows + r) col ∈
+          t07PidShardOutputs multiNodeShape dst0 pid src) ∧
+    (∀ (p₁ p₂ : Fin multiNodeShape.activeCtas), p₁ ≠ p₂ →
+      ∀ (src : Fin multiNodeShape.w) (p : Addr),
+        p ∈ t07PidShardOutputs multiNodeShape dst0 p₁ src →
+        p ∈ t07PidShardOutputs multiNodeShape dst0 p₂ src → False) ∧
+    multiNodeShape.activeCtas = 2 ∧
+    multiNodeShape.cCell 0 256 0 ∈ t07PidShardOutputs multiNodeShape dst0 pid0 ⟨2, by decide⟩ ∧
+    multiNodeShape.cCell 0 128 0 ∉ t07PidShardOutputs multiNodeShape dst0 pid0 ⟨1, by decide⟩ ∧
+    multiNodeShape.cCell 0 128 0 ∈ t07PidShardOutputs multiNodeShape dst0 pid1 ⟨1, by decide⟩ ∧
+    multiNodeShape.cCell 0 384 0 ∈ t07PidShardOutputs multiNodeShape dst0 pid1 ⟨3, by decide⟩ ∧
+    multiNodeShape.cCell 0 256 0 ∉ t07PidShardOutputs multiNodeShape dst0 pid1 ⟨2, by decide⟩ ∧
+    Safe x0 init ∧ Completes x0 init ∧ Safe y0 init ∧ Completes y0 init ∧
+    DistEquiv x0 y0 init (observePidRemoteC multiNodeShape dst0 pid0) ∧
+    Safe x1 init ∧ Completes x1 init ∧ Safe y1 init ∧ Completes y1 init ∧
+    DistEquiv x1 y1 init (observePidRemoteC multiNodeShape dst0 pid1) ∧
+    (∀ sched f, Run x0 (x0.initial init) sched f → Complete f →
+      f.mem.cell (multiNodeShape.cCell 0 256 0) = MemCell.of .fp16 (some (67 : ℝ))) ∧
+    (∀ sched f, Run y0 (y0.initial init) sched f → Complete f →
+      f.mem.cell (multiNodeShape.cCell 0 256 0) = MemCell.of .fp16 (some (67 : ℝ))) ∧
+    (∀ sched f, Run x1 (x1.initial init) sched f → Complete f →
+      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (66 : ℝ)) ∧
+      f.mem.cell (multiNodeShape.cCell 0 384 0) = MemCell.of .fp16 (some (68 : ℝ))) ∧
+    (∀ sched f, Run y1 (y1.initial init) sched f → Complete f →
+      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (66 : ℝ)) ∧
+      f.mem.cell (multiNodeShape.cCell 0 384 0) = MemCell.of .fp16 (some (68 : ℝ))) := by
+  intro dst0 pid0 pid1 init q0 q1 env x0 y0 x1 y1
+  obtain ⟨hcov, hdisj⟩ := t07K17PidLayout_outputs_partition_remote multiNodeShape dst0
+  exact ⟨hcov, hdisj, example4x2_t07K17Pid_overlap .eq (Or.inl rfl)⟩
+
+/-- Unsigned (#1575). Same 4-rank per-CTA K17 tile-split client instantiated with `.ge`
+`.shmem .acquire` waits (`waitCmp = .ge`, `waitVal = g.value`). -/
+theorem client_4x2_k17_pid_overlap_ge :
+    let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
+    let pid0 : Fin multiNodeShape.activeCtas := ⟨0, by decide⟩
+    let pid1 : Fin multiNodeShape.activeCtas := ⟨1, by decide⟩
+    let init := makeInit multiNodeShape nonzeroA nonzeroB
+    let q0 := t07K17PidLayout multiNodeShape nonzeroA dst0 pid0 .ge
+    let q1 := t07K17PidLayout multiNodeShape nonzeroA dst0 pid1 .ge
+    let env := multiNodeShape.t07Launch canonicalWriter
+    let x0 := q0.launch env (ChunkedMulti.eager [] q0.chunks)
+    let y0 := q0.launch env (ChunkedMulti.delayed q0.chunks)
+    let x1 := q1.launch env (ChunkedMulti.eager [] q1.chunks)
+    let y1 := q1.launch env (ChunkedMulti.delayed q1.chunks)
+    multiNodeShape.activeCtas = 2 ∧
+    multiNodeShape.cCell 0 256 0 ∈ t07PidShardOutputs multiNodeShape dst0 pid0 ⟨2, by decide⟩ ∧
+    multiNodeShape.cCell 0 128 0 ∉ t07PidShardOutputs multiNodeShape dst0 pid0 ⟨1, by decide⟩ ∧
+    multiNodeShape.cCell 0 128 0 ∈ t07PidShardOutputs multiNodeShape dst0 pid1 ⟨1, by decide⟩ ∧
+    multiNodeShape.cCell 0 384 0 ∈ t07PidShardOutputs multiNodeShape dst0 pid1 ⟨3, by decide⟩ ∧
+    multiNodeShape.cCell 0 256 0 ∉ t07PidShardOutputs multiNodeShape dst0 pid1 ⟨2, by decide⟩ ∧
+    Safe x0 init ∧ Completes x0 init ∧ Safe y0 init ∧ Completes y0 init ∧
+    DistEquiv x0 y0 init (observePidRemoteC multiNodeShape dst0 pid0) ∧
+    Safe x1 init ∧ Completes x1 init ∧ Safe y1 init ∧ Completes y1 init ∧
+    DistEquiv x1 y1 init (observePidRemoteC multiNodeShape dst0 pid1) ∧
+    (∀ sched f, Run x0 (x0.initial init) sched f → Complete f →
+      f.mem.cell (multiNodeShape.cCell 0 256 0) = MemCell.of .fp16 (some (67 : ℝ))) ∧
+    (∀ sched f, Run y0 (y0.initial init) sched f → Complete f →
+      f.mem.cell (multiNodeShape.cCell 0 256 0) = MemCell.of .fp16 (some (67 : ℝ))) ∧
+    (∀ sched f, Run x1 (x1.initial init) sched f → Complete f →
+      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (66 : ℝ)) ∧
+      f.mem.cell (multiNodeShape.cCell 0 384 0) = MemCell.of .fp16 (some (68 : ℝ))) ∧
+    (∀ sched f, Run y1 (y1.initial init) sched f → Complete f →
+      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (66 : ℝ)) ∧
+      f.mem.cell (multiNodeShape.cCell 0 384 0) = MemCell.of .fp16 (some (68 : ℝ))) :=
+  example4x2_t07K17Pid_overlap .ge (Or.inr rfl)
+
+/-- Unsigned (#1575). Public client on the 2-rank (`1 × 2` straddling-tile, `rows = 129`,
+`bm = 128`, `activeCtas = 2`, `dst = 0`) shape where BOTH K17 CTAs `pid = 0` and `pid = 1`
+own non-empty disjoint subsets of the SAME remote shard `src = 1`, discharging
+`RelayStreamOrder` unconditionally via `straddle_no_relay` to prove exact output agreement
+with `straddleShape.t07Launch canonicalWriter`. -/
+theorem client_1x2_straddle_k17_pid_split (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp = .ge) :
+    let dst0 : Fin straddleShape.w := ⟨0, by decide⟩
+    let src1 : Fin straddleShape.w := ⟨1, by decide⟩
+    let pid0 : Fin straddleShape.activeCtas := ⟨0, by decide⟩
+    let pid1 : Fin straddleShape.activeCtas := ⟨1, by decide⟩
+    let init := makeInit straddleShape nonzeroA nonzeroB
+    let q0 := t07K17PidLayout straddleShape nonzeroA dst0 pid0 cmp
+    let q1 := t07K17PidLayout straddleShape nonzeroA dst0 pid1 cmp
+    let env := straddleShape.t07Launch canonicalWriter
+    let x0 := q0.launch env (ChunkedMulti.eager [] q0.chunks)
+    let y0 := q0.launch env (ChunkedMulti.delayed q0.chunks)
+    let x1 := q1.launch env (ChunkedMulti.eager [] q1.chunks)
+    let y1 := q1.launch env (ChunkedMulti.delayed q1.chunks)
+    straddleShape.activeCtas = 2 ∧
+    straddleShape.cCell 0 256 0 ∈ t07PidShardOutputs straddleShape dst0 pid0 src1 ∧
+    straddleShape.cCell 0 129 0 ∉ t07PidShardOutputs straddleShape dst0 pid0 src1 ∧
+    straddleShape.cCell 0 129 0 ∈ t07PidShardOutputs straddleShape dst0 pid1 src1 ∧
+    straddleShape.cCell 0 256 0 ∉ t07PidShardOutputs straddleShape dst0 pid1 src1 ∧
+    Safe x0 init ∧ Completes x0 init ∧ Safe y0 init ∧ Completes y0 init ∧
+    DistEquiv x0 y0 init (observePidRemoteC straddleShape dst0 pid0) ∧
+    Safe x1 init ∧ Completes x1 init ∧ Safe y1 init ∧ Completes y1 init ∧
+    DistEquiv x1 y1 init (observePidRemoteC straddleShape dst0 pid1) ∧
+    (∀ sched f, Run x0 (x0.initial init) sched f → Complete f →
+      f.mem.cell (straddleShape.cCell 0 256 0) = MemCell.of .fp16 (some (65 : ℝ))) ∧
+    (∀ sched f, Run x1 (x1.initial init) sched f → Complete f →
+      f.mem.cell (straddleShape.cCell 0 129 0) = MemCell.of .fp16 (some (65 : ℝ))) ∧
+    (∀ sx fx, Run x0 (x0.initial init) sx fx → Complete fx →
+     ∀ sy fy, Run y0 (y0.initial init) sy fy → Complete fy →
+     ∀ st ft, Run env (env.initial init) st ft → Complete ft →
+       observePidRemoteC straddleShape dst0 pid0 fx.mem.cell =
+         observePidRemoteC straddleShape dst0 pid0 ft.mem.cell ∧
+       observePidRemoteC straddleShape dst0 pid0 fy.mem.cell =
+         observePidRemoteC straddleShape dst0 pid0 ft.mem.cell) ∧
+    (∀ sx fx, Run x1 (x1.initial init) sx fx → Complete fx →
+     ∀ sy fy, Run y1 (y1.initial init) sy fy → Complete fy →
+     ∀ st ft, Run env (env.initial init) st ft → Complete ft →
+       observePidRemoteC straddleShape dst0 pid1 fx.mem.cell =
+         observePidRemoteC straddleShape dst0 pid1 ft.mem.cell ∧
+       observePidRemoteC straddleShape dst0 pid1 fy.mem.cell =
+         observePidRemoteC straddleShape dst0 pid1 ft.mem.cell) := by
+  intro dst0 src1 pid0 pid1 init q0 q1 env x0 y0 x1 y1
+  have hinit := makeInit_ok straddleShape nonzeroA nonzeroB
+  obtain ⟨hact, h0_256, hn0_129, h1_129, hn1_256,
+    sx0, cx0, sy0, cy0, heq0, sx1, cx1, sy1, cy1, heq1, hv0, hv1⟩ :=
+    example1x2_straddle_t07K17Pid_split cmp hcmp
+  exact ⟨hact, h0_256, hn0_129, h1_129, hn1_256,
+    sx0, cx0, sy0, cy0, heq0, sx1, cx1, sy1, cy1, heq1, hv0, hv1,
+    t07K17PidLayout_agrees_with_t07Launch straddleShape nonzeroA nonzeroB hinit
+      straddle_no_relay dst0 pid0 cmp hcmp,
+    t07K17PidLayout_agrees_with_t07Launch straddleShape nonzeroA nonzeroB hinit
+      straddle_no_relay dst0 pid1 cmp hcmp⟩
+
+/-- Unsigned (#1575). Public client verifying exact output agreement between per-CTA
+`t07K17PidLayout` (`eager` and `delayed`), full `multiNodeShape.t07Launch canonicalWriter`,
+and signed S7.1 `allGatherGemm` (`specPidRemoteC`) for every active K17 CTA `pid`. -/
+theorem client_4x2_k17_pid_agrees_t07Launch
+    (order : multiNodeShape.RelayStreamOrder)
+    (pid : Fin multiNodeShape.activeCtas) (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp = .ge) :
+    let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
+    let init := makeInit multiNodeShape nonzeroA nonzeroB
+    let q := t07K17PidLayout multiNodeShape nonzeroA dst0 pid cmp
+    let env := multiNodeShape.t07Launch canonicalWriter
+    let x := q.launch env (ChunkedMulti.eager [] q.chunks)
+    let y := q.launch env (ChunkedMulti.delayed q.chunks)
+    ∀ sched_x f_x, Run x (x.initial init) sched_x f_x → Complete f_x →
+    ∀ sched_y f_y, Run y (y.initial init) sched_y f_y → Complete f_y →
+    ∀ sched_t f_t, Run env (env.initial init) sched_t f_t → Complete f_t →
+      observePidRemoteC multiNodeShape dst0 pid f_x.mem.cell =
+        observePidRemoteC multiNodeShape dst0 pid f_t.mem.cell ∧
+      observePidRemoteC multiNodeShape dst0 pid f_y.mem.cell =
+        observePidRemoteC multiNodeShape dst0 pid f_t.mem.cell ∧
+      observePidRemoteC multiNodeShape dst0 pid f_x.mem.cell =
+        specPidRemoteC multiNodeShape nonzeroA nonzeroB dst0 pid := by
+  intro dst0 init q env x y sx fx hrx hcx sy fy hry hcy st ft hrt hct
+  have hinit := makeInit_ok multiNodeShape nonzeroA nonzeroB
+  obtain ⟨hxt, hyt⟩ := t07K17PidLayout_agrees_with_t07Launch multiNodeShape nonzeroA nonzeroB hinit
+    order dst0 pid cmp hcmp sx fx hrx hcx sy fy hry hcy st ft hrt hct
+  obtain ⟨_, _, _, _, _, _, _, hfxSpec, _⟩ :=
+    t07K17PidLayout_overlap multiNodeShape nonzeroA nonzeroB hinit dst0 pid cmp hcmp
+  exact ⟨hxt, hyt, hfxSpec sx fx hrx hcx⟩
+
+/-- Unsigned (#1575). Public client showing per-CTA `t07K17PidLayout` validity and
+`MultiLayout.overlap` hold for ANY `.ownRank` environment (`env.reach = .ownRank`). -/
+theorem client_4x2_k17_pid_ownRank {P : Type} (env : Launch P)
+    (hreach : env.reach = .ownRank)
+    (hput : env.cells.put = DistState.putCell)
+    (hsymA : env.symm "A" = Bool.true)
+    (hsymR : env.symm "ready" = Bool.true)
+    (hgrid : ∀ r, env.gridRank r = 2)
+    (pid : Fin multiNodeShape.activeCtas) (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp = .ge) :
+    let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
+    let init := makeInit multiNodeShape nonzeroA nonzeroB
+    let q := t07K17PidLayout multiNodeShape nonzeroA dst0 pid cmp
+    let x := q.launch env (ChunkedMulti.eager [] q.chunks)
+    let y := q.launch env (ChunkedMulti.delayed q.chunks)
+    env.reach = .ownRank ∧
+    q.Valid env init ∧
+    Safe x init ∧ Completes x init ∧
+    Safe y init ∧ Completes y init ∧
+    DistEquiv x y init (observePidRemoteC multiNodeShape dst0 pid) := by
+  intro dst0 init q x y
+  have hinit := makeInit_ok multiNodeShape nonzeroA nonzeroB
+  have hv := t07K17PidLayout_valid multiNodeShape nonzeroA nonzeroB hinit dst0 pid cmp hcmp env
+    hput hsymA hsymR hgrid
+  obtain ⟨sx, cx, sy, cy, heq⟩ :=
+    MultiLayout.overlap q env init hv (observePidRemoteC multiNodeShape dst0 pid)
+  exact ⟨hreach, hv, sx, cx, sy, cy, heq⟩
+
+/-- Unsigned (#1575). Public per-CTA negative client: dropping chunk 0's `.shmem` ready wait
+on `t07K17PidLayout` (`pid = 1`, `dst = 0`) produces a concrete `DataRace` (`¬ DRF`, `¬ Safe`),
+a completed stale-read run outputting `C[0][128, 0] = 3575 ≠ 66`, and `¬ DistEquiv` against
+both eager and delayed `t07K17PidLayout` launches. -/
+theorem client_4x2_k17_pid_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp = .ge) :
+    let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
+    let pid1 : Fin multiNodeShape.activeCtas := ⟨1, by decide⟩
+    let init := makeInit multiNodeShape nonzeroA nonzeroB
+    let q := t07K17PidLayout multiNodeShape nonzeroA dst0 pid1 cmp
+    let env := multiNodeShape.t07Launch canonicalWriter
+    let c0 := t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 ⟨1, by decide⟩ (by decide) cmp
+    let cs := [t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 ⟨2, by decide⟩ (by decide) cmp,
+               t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 ⟨3, by decide⟩ (by decide) cmp]
+    let bad := q.launch env (ChunkedMulti.eager [c0] cs)
+    let x := q.launch env (ChunkedMulti.eager [] q.chunks)
+    let y := q.launch env (ChunkedMulti.delayed q.chunks)
+    (∃ sched f, Run bad (bad.initial init) sched f ∧ DataRace bad f.history) ∧
+    ¬ DRF bad init ∧
+    ¬ Safe bad init ∧
+    (∃ sched f, Run bad (bad.initial init) sched f ∧ Complete f ∧
+      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (3575 : ℝ)) ∧
+      f.mem.cell (multiNodeShape.cCell 0 128 0) ≠ MemCell.of .fp16 (some (66 : ℝ))) ∧
+    ¬ DistEquiv bad x init (observePidRemoteC multiNodeShape dst0 pid1) ∧
+    ¬ DistEquiv bad y init (observePidRemoteC multiNodeShape dst0 pid1) :=
+  example4x2_t07K17Pid_noWait_fails cmp hcmp
 
 /-- Unsigned (#1575). Public client on the 4-rank (`2 × 2` multi-node, 3 concurrent remote
 producers) T07 shape with `.eq` `.shmem .acquire` waits (`MultiLayout.overlap`): proves `Safe`,
@@ -473,9 +777,9 @@ theorem client_4x2_t07_chunked_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cm
     let init := makeInit multiNodeShape nonzeroA nonzeroB
     let q := t07ReceiverLayout multiNodeShape nonzeroA dst0 pid1 cmp
     let env := multiNodeShape.t07Launch canonicalWriter
-    let c0 := t07ShardChunk multiNodeShape nonzeroA dst0 ⟨1, by decide⟩ cmp
-    let cs := [t07ShardChunk multiNodeShape nonzeroA dst0 ⟨2, by decide⟩ cmp,
-               t07ShardChunk multiNodeShape nonzeroA dst0 ⟨3, by decide⟩ cmp]
+    let c0 := t07ShardChunk multiNodeShape nonzeroA dst0 ⟨1, by decide⟩ (by decide) cmp
+    let cs := [t07ShardChunk multiNodeShape nonzeroA dst0 ⟨2, by decide⟩ (by decide) cmp,
+               t07ShardChunk multiNodeShape nonzeroA dst0 ⟨3, by decide⟩ (by decide) cmp]
     let bad := q.launch env (ChunkedMulti.eager [c0] cs)
     let x := q.launch env (ChunkedMulti.eager [] q.chunks)
     let y := q.launch env (ChunkedMulti.delayed q.chunks)
@@ -497,16 +801,17 @@ theorem client_t07_invalid_layouts :
     let pid1 : Fin multiNodeShape.activeCtas := ⟨1, by decide⟩
     let init := makeInit multiNodeShape nonzeroA nonzeroB
     let env := multiNodeShape.t07Launch canonicalWriter
-    let c1 := t07ShardChunk multiNodeShape nonzeroA dst0 ⟨1, by decide⟩ .eq
-    let cZero := { t07ShardChunk multiNodeShape nonzeroA dst0 ⟨1, by decide⟩ .ge with waitVal := 0 }
-    let cAlias := { t07ShardChunk multiNodeShape nonzeroA dst0 ⟨2, by decide⟩ .eq with flag := c1.flag }
-    let cMixed := { t07ShardChunk multiNodeShape nonzeroA dst0 ⟨1, by decide⟩ .eq with
+    let c1 := t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 ⟨1, by decide⟩ (by decide) .eq
+    let cZero := { t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 ⟨1, by decide⟩ (by decide) .ge with waitVal := 0 }
+    let cAlias := { t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 ⟨2, by decide⟩ (by decide) .eq with flag := c1.flag }
+    let cMixed := { t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 ⟨1, by decide⟩ (by decide) .eq with
                     releaseMode := .atomic .sys .release }
-    let qZero : MultiLayout := ⟨[t07ProducerCta dst0 ⟨1, by decide⟩], t07ReceiverCta dst0 pid1, [cZero]⟩
+    let qZero : MultiLayout := ⟨[t07WriterCta multiNodeShape dst0 ⟨1, by decide⟩ (by decide)], t07ReceiverCta dst0 pid1, [cZero]⟩
     let qAlias : MultiLayout :=
-      ⟨[t07ProducerCta dst0 ⟨1, by decide⟩, t07ProducerCta dst0 ⟨2, by decide⟩],
+      ⟨[t07WriterCta multiNodeShape dst0 ⟨1, by decide⟩ (by decide),
+        t07WriterCta multiNodeShape dst0 ⟨2, by decide⟩ (by decide)],
        t07ReceiverCta dst0 pid1, [c1, cAlias]⟩
-    let qMixed : MultiLayout := ⟨[t07ProducerCta dst0 ⟨1, by decide⟩], t07ReceiverCta dst0 pid1, [cMixed]⟩
+    let qMixed : MultiLayout := ⟨[t07WriterCta multiNodeShape dst0 ⟨1, by decide⟩ (by decide)], t07ReceiverCta dst0 pid1, [cMixed]⟩
     ¬ qZero.Valid env init ∧ ¬ qAlias.Valid env init ∧ ¬ qMixed.Valid env init :=
   ⟨t07_zeroWaitVal_invalid, t07_aliasedFlag_invalid, t07_mixedFamily_invalid⟩
 
@@ -517,7 +822,14 @@ theorem client_t07_invalid_layouts :
 #axiomsClean ofSignedLayout_launch_eager_delayed_eq
 #axiomsClean ofSignedLayout_recovers_chunked_overlap
 #axiomsClean client_signed_chunked_specialization
+#axiomsClean client_4x2_writer_routes
 #axiomsClean client_t07_frontend_bridge
+#axiomsClean client_4x2_k17_pid_overlap_eq
+#axiomsClean client_4x2_k17_pid_overlap_ge
+#axiomsClean client_1x2_straddle_k17_pid_split
+#axiomsClean client_4x2_k17_pid_agrees_t07Launch
+#axiomsClean client_4x2_k17_pid_ownRank
+#axiomsClean client_4x2_k17_pid_noWait_fails
 #axiomsClean client_4x2_t07_chunked_overlap_eq
 #axiomsClean client_4x2_t07_chunked_overlap_ge
 #axiomsClean client_4x2_t07_chunked_ownRank
@@ -527,6 +839,14 @@ theorem client_t07_invalid_layouts :
 
 #print_trust_assumptions ofSignedLayout_recovers_chunked_overlap
 #print_trust_assumptions client_signed_chunked_specialization
+#print_trust_assumptions client_4x2_writer_routes
+#print_trust_assumptions client_t07_frontend_bridge
+#print_trust_assumptions client_4x2_k17_pid_overlap_eq
+#print_trust_assumptions client_4x2_k17_pid_overlap_ge
+#print_trust_assumptions client_1x2_straddle_k17_pid_split
+#print_trust_assumptions client_4x2_k17_pid_agrees_t07Launch
+#print_trust_assumptions client_4x2_k17_pid_ownRank
+#print_trust_assumptions client_4x2_k17_pid_noWait_fails
 #print_trust_assumptions client_4x2_t07_chunked_overlap_eq
 #print_trust_assumptions client_4x2_t07_chunked_overlap_ge
 #print_trust_assumptions client_4x2_t07_chunked_ownRank
