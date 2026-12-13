@@ -116,9 +116,10 @@ example : root9Program.syncSteps = .ok [
     (some (.integer 0), opConsumerEmptyArrive)
   ] := root9Program_syncSteps
 
-example (ko : Nat) :
-    ko / 2 % 2 = ko / 2 % 2 ∧ (ko / 2 % 2) ^^^ 1 = (ko / 2 + 1) % 2 :=
-  root9_sourceParity_eq_mod2 ko
+example (k : Fin root9Cfg.arriveCount) (ko : Nat) :
+    (root9Cfg.consFullWaitArgs k ko).parity = ko / 2 % 2 ∧
+    (root9Cfg.prodEmptyWaitArgs k ko).parity = (ko / 2 % 2) ^^^ 1 :=
+  root9Cfg.root9_parity_args rfl k ko
 
 example (k : Fin 128) :
     TileLangSync.wsRole 1 (root9Cfg.prodTid k) = some Bool.true :=
@@ -272,6 +273,7 @@ theorem neg_noEmptyWait_races (r : Assumption.tilelang_barrier_phase_reading) :
 
 #axiomsClean root9Program_accepted
 #axiomsClean root9Program_syncSteps
+#axiomsClean RingConfig.root9_parity_args
 #axiomsClean RingConfig.s2_events_from_underReading
 #axiomsClean ringLaunch_soundLaunch
 #axiomsClean ringLaunch_simulates_mbarrierRing

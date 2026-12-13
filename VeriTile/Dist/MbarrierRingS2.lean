@@ -43,8 +43,10 @@ signed S2 TileLang synchronization reading (`VeriTile.Dist.Primitive.TileLangSyn
   and `root9Program_syncSteps` extracts its exact 6 `SyncOp`s; `ringLaunch` applies signed
   `TileLangSync.underReading r` to those 6 `SyncOp`s using `RingConfig`'s per-iteration
   `TileLangSync.Args` (there is no automatic whole-kernel TileLang-to-S4 compiler pass).
-  For `stages = 2`, `root9_sourceParity_eq_mod2` shows root 9's `(ko / 2) % 2` matches `% 2`;
-  for `stages ≥ 3`, `ringLaunch` uses `% 2` parity per #1298 Q1 (b). -/
+  For `stages = 2`, `root9_parity_args` proves that the parity operands `ringLaunch` passes to
+  signed `TileLangSync.underReading` (`consFullWaitArgs`, `prodEmptyWaitArgs`) equal root 9's
+  pinned operands `ko / 2 % 2` and `(ko / 2 % 2) ^^^ 1`; for `stages ≥ 3`, `ringLaunch` uses
+  `% 2` parity per #1298 Q1 (b). -/
 
 namespace VeriTile.Dist.MbarrierRingS2
 
@@ -168,15 +170,6 @@ theorem root9Program_syncSteps :
     List.flatten, List.append, List.attach, List.attachWith, List.pmap,
     VeriTile.TileLang.Statement.syncSteps]
   rfl
-
-/-- At root 9's `num_stages = 2`, the source parity expression `(ko // num_stages) % num_stages`
-is literally `(ko / 2) % 2`, matching the `% 2` kernel. -/
-theorem root9_sourceParity_eq_mod2 (ko : Nat) :
-    ko / 2 % 2 = ko / 2 % 2 ∧ (ko / 2 % 2) ^^^ 1 = (ko / 2 + 1) % 2 := by
-  refine ⟨rfl, ?_⟩
-  rcases Nat.mod_two_eq_zero_or_one (ko / 2) with h | h
-  · rw [h, (by omega : (ko / 2 + 1) % 2 = 1)]; decide
-  · rw [h, (by omega : (ko / 2 + 1) % 2 = 0)]; decide
 
 /-- Root 9's `T.ws(1)` selects producer threads `128 ≤ tid < 256`. -/
 theorem root9_wsRole_producer (k : Fin 128) :
@@ -454,6 +447,15 @@ def consFullWaitArgs (k : Fin cfg.arriveCount) (ko : Nat) : TileLangSync.Args wh
 def consEmptyArriveArgs (k : Fin cfg.arriveCount) (ko : Nat) : TileLangSync.Args where
   issuer := cfg.consThread k
   barrier := cfg.emptyBar (cfg.slot ko)
+
+/-- Per-kernel parity link at root 9's `num_stages = 2`: the parity operands passed by
+`ringLaunch` to signed `TileLangSync.underReading` (`consFullWaitArgs` and `prodEmptyWaitArgs`)
+equal root 9's pinned source operands `ko // num_stages % num_stages` and `... ^ 1` at
+`num_stages = 2`. -/
+theorem root9_parity_args (h : cfg.stages = 2) (k : Fin cfg.arriveCount) (ko : Nat) :
+    (cfg.consFullWaitArgs k ko).parity = ko / 2 % 2 ∧
+    (cfg.prodEmptyWaitArgs k ko).parity = (ko / 2 % 2) ^^^ 1 := by
+  simp [consFullWaitArgs, prodEmptyWaitArgs, h]
 
 /-- Expected S2 event for producer empty wait. -/
 def prodEmptyWaitEvent (ko : Nat) : Event :=
