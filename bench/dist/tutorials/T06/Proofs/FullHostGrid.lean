@@ -1,7 +1,7 @@
 import bench.dist.tutorials.T06.Proofs.FullHostReach
 
 /-! Unsigned #1536, stage 1. A scheduler extension of FullHost at its
-fixed geometry. All 16 K14 CTAs per rank run in that same launch. -/
+fixed geometry. The final K14 launch runs all 16 CTAs per rank in the same schedule. -/
 namespace VeriTile.Bench.T06.FullHost.Expanded
 open VeriTile.Dist VeriTile.Triton VeriTile.Bench.T05.BF16 LocalReduction
 open private signed_word from bench.dist.tutorials.T06.Proofs.SourceStages

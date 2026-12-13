@@ -256,7 +256,8 @@ input, and `masked_writes` proves the empty write set. K13 continues to use
 `FullHost.launch true`.
 
 [FullHostGrid](Proofs/FullHostGrid.lean) proves `full_judgment` and `full_s7`
-for the extended K14 launch. All prefixes are race-free and fault-free and
+for the extended final K14 launch. The two local K14 reductions still execute
+only PID 0 of their respective 15- and 16-CTA grids. All prefixes are race-free and fault-free and
 can complete. Every completion writes the four BF16 results and resets all
 eight reused flags. Exact S7 requires finite decoding and exact local and
 node prefixes. Projection drops only the new CTA choices, reindexes transfer
