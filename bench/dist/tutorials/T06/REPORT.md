@@ -477,7 +477,20 @@ partial sums after rank 3 finishes its reduction. Switching the scatter
 round or the K12 source rank breaks these checks.
 Run `lake build tests.lean.dist.Tutorial06HostStream`.
 
-DRF, cursor fault freedom, completion from every prefix and S7 on every
-completion of **Stream.launch** remain open. The outgoing word
-still needs to be tracked through the sender snapshot, delivery and
-grid reduction to the final observation. No signed result or ledger classification changes.
+[Stream.all_completed_s7](Proofs/HostShardEnd.lean) proves the S7 result
+at every rank and output coordinate on **every completed run** of the
+ordered launch. The only numeric hypotheses are finite inputs and exact
+local and inter-node BF16 prefixes. The proof uses no `WordOutput` premise.
+`Stream.snapshot` follows the blocking K12 payload in each outstanding
+packet. `Stream.delivered` tracks those words at the peer's offsets.
+`Stream.slices` combines the delivery and the local copy at the actual
+reader acquire. `Stream.read_succeeds` checks the final grid computation,
+including idle K14 CTAs. `Stream.output_written` proves that later steps
+preserve the result once its owning CTA finishes.
+
+With no schedule restriction, the client checks that completion implies
+10 at rank 3 in both shapes. Substituting the old stale result 7 breaks
+the check. This conditional result does not exhibit a completed run of
+the ordered launch. DRF, cursor fault freedom and existence of a completion
+from every prefix remain open. No signed result or ledger classification
+changes.

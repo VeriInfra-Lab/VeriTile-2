@@ -1,5 +1,5 @@
 import bench.dist.tutorials.T06.Proofs.HostShardStale
-import bench.dist.tutorials.T06.Proofs.HostShardLocal
+import bench.dist.tutorials.T06.Proofs.HostShardEnd
 import tests.lean.dist.FetchAddObservation
 
 /-! Non-vacuous #1612 witnesses, for both actual dispatch geometries. -/
@@ -169,6 +169,30 @@ theorem partial_both :
     PartialSums ⟨Bool.true,257,65,putCellWrites⟩ ⟨16704,by decide⟩ :=
   ⟨partial_sums _ _,partial_sums _ _⟩
 
+/-- Conditional on completion only. Use the same input and exactness
+checks as 'both', but impose no initial prefix or permutation of senders. -/
+def OrderedTen (g : Shape) (u : Coordinate g.rows g.cols) : Prop :=
+  let l := HostShard.Stream.launch g
+  ∀ cs f, Run l (l.initial (HostShard.Stream.boot g tensorWords bf16ZeroAmbient)) cs f →
+    Complete f → observation f 3 u = some (10 : ℝ)
+
+theorem ordered_ten (g : Shape) (u : Coordinate g.rows g.cols) : OrderedTen g u := by
+  intro cs f run done
+  have value := HostShard.Stream.all_completed_s7 g tensorWords bf16ZeroAmbient vals
+    (fun q _ _ => by unfold tensorWords vals sampleInputs sampleValues; fin_cases q <;> decide +kernel)
+    sample_inner sample_outer run done 3 u
+  rw [ref_ten] at value
+  exact value
+
+theorem ordered_both :
+    OrderedTen ⟨Bool.false,2,3,putCellWrites⟩ (⟨1,by decide⟩,⟨2,by decide⟩) ∧
+    OrderedTen ⟨Bool.true,257,65,putCellWrites⟩ (⟨256,by decide⟩,⟨64,by decide⟩) :=
+  ⟨ordered_ten _ _,ordered_ten _ _⟩
+
+#axiomsClean ordered_ten
+#print_trust_assumptions ordered_ten
+#axiomsClean ordered_both
+#print_trust_assumptions ordered_both
 #axiomsClean partial_sums
 #print_trust_assumptions partial_sums
 #axiomsClean partial_both
