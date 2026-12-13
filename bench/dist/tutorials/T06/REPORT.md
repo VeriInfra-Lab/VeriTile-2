@@ -238,6 +238,44 @@ The [public client](../../../../tests/lean/dist/Tutorial06FallbackBarrier.lean) 
 
 `k15CursorLaunch_barrier_hb`, `k15TwoRound_barrier_hb` and `k15TwoRoundLaunch_sound` are signed (owner, 2026-12-10, K-T06 follow-up, [#1208](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1208)/[#1259](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1259); witnesses `k15_oneRound_completes_concrete`, `k15_twoRound_completes_concrete`, `k15_twoRound_sound`). The two barrier statements speak only about complete runs, and the documented `2n`-word precondition appears in them only as four zeroed flag cells per rank (`FlagsInitZero`); the model does not check allocation extent. The host `n`-word allocation finding (item 3 above) and the public client stay gate-checked.
 
+## All final CTAs at one BF16 word per shard (#1536, stage 1, unsigned)
+
+The [source checker](check_sources.py) records the calls made by the pinned
+final dispatch and its two wrappers at source shape `(2, 1)` and destination
+shape `(1, 1)`, for both node offsets. K13 launches one 256×64 tile and K14
+launches sixteen CTAs. The checker substitutes a launch recorder for the GPU
+and rejects a doubled TMA grid and a one-CTA fallback.
+
+[FullHost.Expanded.launch](Proofs/FullHostMasked.lean) retains the four active
+PID-0 paths of `FullHost.launch false` and adds PIDs 1–15 on each rank, with
+scheduler tags 19–33 to avoid the K11 threads and control agents. Every new
+CTA acquires its rank's stream marker before running the same quoted K14
+program at its source PID. The loop has zero iterations, so we use an empty
+read footprint. `flat_idle` and `masked_run` prove unchanged memory for every
+input, and `masked_writes` proves the empty write set. K13 continues to use
+`FullHost.launch true`.
+
+[FullHostGrid](Proofs/FullHostGrid.lean) proves `full_judgment` and `full_s7`
+for the extended final K14 launch. The two local K14 reductions still execute
+only PID 0 of their respective 15- and 16-CTA grids. All prefixes are race-free and fault-free and
+can complete. Every completion writes the four BF16 results and resets all
+eight reused flags. Exact S7 requires finite decoding and exact local and
+node prefixes. Projection drops only the new CTA choices, reindexes transfer
+tickets and preserves happens-before. Lifting a completion then draining
+the remaining readers gives a completion from each prefix. `all_fired`
+locates each added acquire and its subsequent segment in every completed
+history. These results retain the fixed two-node, two-ranks-per-node model
+and its synthetic stream markers. Arbitrary shards from host start remain
+stage 2.
+
+The [client](../../../../tests/lean/dist/Tutorial06FullHostGrid.lean)
+checks all nonzero PIDs, a completion with physical output ten on each
+rank, and a control where replacing PID 15 by PID 0 exposes a write.
+`#axiomsClean` passes and `#print_trust_assumptions` reports `none` for
+`full_sound`, `full_drf`, `full_no_fault`, `full_deadlock_free`,
+`full_completes`, `full_judgment`, `full_s7`, `all_fired` and all three
+client theorems.
+
 ## Single-scheduler full-host proof and full-transcription negative counterexamples (#160)
 
 To discharge the two stronger obligations moved from `#721` into `#160`, [FullHost.lean](Proofs/FullHost.lean), [FullHostInv.lean](Proofs/FullHostInv.lean), [FullHostStep.lean](Proofs/FullHostStep.lean), and [FullHostDRF.lean](Proofs/FullHostDRF.lean) place the entire four-PE, one-word-per-shard T06 execution into one `Launch Nat` (`FullHost.launch tma w`) over arbitrary scheduler interleavings:
@@ -277,3 +315,53 @@ To discharge `#1435` (T06-S4 (c)) under Option A (suffix-only whole-grid launch;
   2. *Overlapping `owner` sets (`overlapLaunch`):* keeps the intact §5.9 world barrier and B3(b) marker handoff, but augments a distinct reader CTA `pid₂ ≠ owner tma u` on rank `r` with an overlapping write to `output r (offset u)`. `overlap_sound` proves `SoundLaunch`, while `overlap_owner_race` and `overlap_owner_not_drf` exhibit a reachable post-barrier `DataRace` on `output r (offset u)` and refute `DRF`.
 
 The [public client](../../../../tests/lean/dist/Tutorial06WholeGrid.lean) (zero `open private`) checks `k12_source_matches_whole_grid` and `whole_grid_proxy_distinct`, instantiates the K14 all-16-CTAs S4, S7, and completed-run delivery-to-reader HB witnesses on `2 × 3` (`k14_all16_two_by_three_s4_s7`, `k14_all16_two_by_three_implements_all`, `k14_2x3_completed_hb_unconditional`; in K14 `2 × 3`, every coordinate is owned by CTA 0 via `offset / 32768 % 16` so CTAs 1–15 are idle, while the general theorem covers K14 sizes above 32768), instantiates the multi-tile K13 S4, S7, and completed-run delivery-to-reader HB witnesses on `257 × 65` (`Whole.tiles 257 65 = 4` CTAs/rank, `proxyPid = 16`, distinct corner tile owners `0..3` with distinct rational S7 readbacks on all 4 ranks in `k13_multi_tile_257x65_s4_s7`, and non-sender reader CTAs `pid ∈ 1..3` alongside `pid = 0` in `k13_257x65_completed_hb_unconditional` — the concrete multi-active-reader witness), runs a live end-to-end composition witness (`end_to_end_composed_with_signed_t05`) that invokes signed `VeriTile.Bench.T05.BF16.source_ordered_launch` for all four `(n, t)` intra-node pairs and feeds their completed states directly into `whole_grid_s7` (carrying `source_ordered_launch`'s four existing trust assumptions), and instantiates both negative controls on both `2 × 3` K14 and `257 × 65` K13 (`k14_two_by_three_negatives`, `k13_257x65_negatives`). Signed (owner, 2026-12-12, #1435): `whole_grid_implements_all`, `whole_grid_s7`, `whole_grid_delivery_hb_reader`, `WholeGridNegative.erased_not_drf` and `WholeGridNegative.overlap_owner_not_drf`; `whole_grid_reachable_admission` is not signed. Kept scope limits: Option A suffix-only schedule (intra-node partials are composed through signed `T05.BF16.source_ordered_launch`'s `WordOutput` postcondition via `srcFromIntra`/`ownFromIntra`, not run in the same schedule, and the K11 theorems are not consumed by `whole_grid_s7`); constructor repair at `T06:202` still required; B3(b) stream marker for `T06:398 → 405–406` encoded in the launch; finite inputs and exact local/inter-node BF16 prefixes for S7.
+
+## Host-started arbitrary-shard S7 (#1536 stage 2, unsigned)
+
+[HostShard.Shape.host_s7](Proofs/HostShardResult.lean) takes BF16 inputs
+for four ranks on two nodes, finite decoding and exact local and node
+prefixes. It constructs a single launch and a completing run from those
+inputs. Neither node partials nor a T05 `WordOutput` postcondition are
+inputs to this theorem.
+
+- The [prefix](Proofs/HostShardPrefix.lean) has the exact history
+  `localHistory`. Both scatters run in target order, each followed by a
+  [native K11 sweep](Proofs/HostShardNative.lean) on each node. This
+  executes two rounds of 4 ranks × 128 lanes with reused flags. The
+  first [quoted local reduction](Proofs/HostShardData.lean) then writes
+  the outbound slice.
+- [Four K12 submissions](Proofs/HostShardIssue.lean) capture the outbound
+  snapshots before the second local reduction and own-slice copy. The
+  same launch continues with the WholeGrid programs. The
+  [two-way simulation](Proofs/HostShardMatch.lean) accounts for shifted
+  transfer tickets and preserves physical memory. Every continuation of
+  this prefix can complete. In every completed continuation, all four
+  sends, the world proxy waits and all final reader acquires
+  [fire in the launch history](Proofs/HostShardFiring.lean), and every
+  output decodes to the S7 reference.
+- Scope follows the repaired host, without GEMM overlap, using
+  `ctx.num_reduction_sms = -1` for the uncapped first local dispatch
+  (T06:181,305,356–357). The second already uses `-1`. The launch
+  represents the four memory sweeps by rank-labelled schedule slots.
+  Each scatter copies all ranks' data. Each local reduction evaluates the
+  owner tile's K13 or K14 quotation on the reindexed two-sender slice
+  at each coordinate. The model aggregates each such sweep into a
+  single segment. The theorem fixes their order through the second local copy.
+  The launch encodes no host stream order. All four sweeps and the K12
+  senders start ready. A sender can snapshot before the first reduction,
+  or the second reduction and own-slice copy can run first. These are
+  reachable runs of this launch outside the S7 theorem. Covering every
+  completed run would first require stream-order synchronization in
+  the launch. The result also excludes local tile interleavings, the
+  default cap of 15, and full-launch DRF and fault freedom.
+  The signed suffix judgments retain their original scope.
+
+[The public client](../../../../tests/lean/dist/Tutorial06HostShard.lean)
+checks K14 at 2 × 3 (16 CTAs/rank) and K13 at 257 × 65 (4 CTAs/rank),
+including complete histories and coordinate-dependent outputs 10 and 14.
+Replacing proxy zero's wait-all with an early finish fails `proxy_wait`.
+`proxy_mutation` checks its negation on that mutant. The recorded
+`#axiomsClean` footprint is within the standard base and
+`#print_trust_assumptions` reports `none` for `native_source`,
+`Bank.run`, `decode`, `valid`, `before`, `project`, `lift`, `fired`,
+`host_s7`, `flat`, `tiled`, `proxy_wait` and `proxy_mutation`.

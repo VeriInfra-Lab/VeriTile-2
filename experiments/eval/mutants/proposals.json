@@ -26,8 +26,8 @@
     "baseline_patch": "",
     "mutation_patch": "--- a/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n+++ b/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n@@ -165,7 +165,6 @@\n             __syncthreads()\n             libshmem_device.fence()\n             # FIX 2: system-scope release of the queue loads before the \"empty\" signal\n-            __fence(\"acq_rel\", \"sys\")\n             dl.notify(\n                 signal_ptr + queue_offset,\n                 rank,  # Notify the signal object on the current rank\n",
     "status": "proposed, owner sign-off under #264",
-    "classification": "real defect",
-    "reason": "The SHMEM fence alone does not order consumer loads before the empty signal."
+    "classification": "surviving mutant, equivalent under the model",
+    "reason": "Under A2 the notify is a system-scope atomic release and under W2 the fence adds no sync edge, so the model accepts the mutant. A hardware defect depends on A2, which is untested."
   },
   {
     "operator": "noncoherent-load",
@@ -36,8 +36,8 @@
     "baseline_patch": "",
     "mutation_patch": "--- a/tests/dist_litmus/a07_queue_tail_release_acquire.py\n+++ b/tests/dist_litmus/a07_queue_tail_release_acquire.py\n@@ -29,7 +29,7 @@\n                 else:\n                     v = T.alloc_var(\"int32\")\n                     T.wait_ge(tail[0], 1)\n-                    T.ld(data[0], v)\n+                    T.ld(data[0], v, nc=True)\n                     out[0] = v\n \n     return main\n",
     "status": "proposed, owner sign-off under #264",
-    "classification": "real defect",
-    "reason": "The receiver selects a noncoherent load of peer-written data."
+    "classification": "violates a source restriction, not detected",
+    "reason": "The nc=True load of peer-written data violates E-TS5. The model lowers it to the same plain load as the control."
   },
   {
     "operator": "early-read",
@@ -68,5 +68,15 @@
     "status": "proposed, owner sign-off under #264",
     "classification": "real defect",
     "reason": "The same-shaped global B operand violates the GEMM input storage contract."
+  },
+  {
+    "operator": "weaken-release",
+    "source": "tests/dist_litmus/a07_queue_tail_release_acquire.py",
+    "sha256": "f12963e4728aca3c1e30fb0f36db3588be5dd7c6db01d83dbf76119c44eda51f",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/tests/dist_litmus/a07_queue_tail_release_acquire.py\n+++ b/tests/dist_litmus/a07_queue_tail_release_acquire.py\n@@ -25,7 +25,7 @@\n             if T.get_thread_binding() == 0:\n                 if rank == 0:\n                     T.st(data[0], 42, dst_pe=1)\n-                    T.st(tail[0], 1, scope=\"sys\", sem=\"release\", dst_pe=1)\n+                    T.st(tail[0], 1, scope=\"sys\", sem=\"relaxed\", dst_pe=1)\n                 else:\n                     v = T.alloc_var(\"int32\")\n                     T.wait_ge(tail[0], 1)\n",
+    "status": "proposed, owner sign-off under #264",
+    "classification": "real defect",
+    "reason": "Weakening the sender's tail publication from release to relaxed breaks the release-acquire synchronizes-with edge to the receiver's wait."
   }
 ]

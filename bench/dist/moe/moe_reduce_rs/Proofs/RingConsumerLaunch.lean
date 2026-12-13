@@ -28,9 +28,10 @@ the vendored files with their 3-line header).
   `Mode.Pairs` reading of `signal_op` / `signal_wait_until` under `.ownRank`, which
   NVSHMEM 3.6.5 does not document — neither for `signal_op` nor as an acquire on
   `signal_wait_until`, E-NV10/E-NV27/E-NV3/E-NV8/E-NV28; no "remove the fence, must fail"
-  control exists); write-side coverage across CTAs rests on an inference pending owner
-  signature, and reader-side visibility after `signal_wait_until` remains open (D4 stays
-  `findings only` until the D4 sign commit). -/
+  control exists); write-side coverage across CTAs rests on the owner-signed named assumption A21
+  `d4_ring_signal_fence_cumulative`, and reader-side visibility after `signal_wait_until`
+  on the owner-signed named assumption A22 `d4_ring_signal_wait_acquire` (signed
+  2026-12-13, owner list 13). -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerLaunch
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist

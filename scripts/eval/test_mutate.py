@@ -33,6 +33,7 @@ class MutationTests(unittest.TestCase):
             "noncoherent-load": (m.TAIL, 32, ", nc=True", ""),
             "stage-modulus": (m.BARRIER, 43, "% num_stages)", "% 2)"),
             "global-operand": (m.GEMM, 63, ", b,", ", b_tile,"),
+            "weaken-release": (m.TAIL, 28, 'sem="relaxed"', 'sem="release"'),
         }
         variants = list(m.variants())
         self.assertCountEqual([v[0] for v in variants], [*sites, "early-read"])
@@ -42,7 +43,9 @@ class MutationTests(unittest.TestCase):
                 original = (m.ROOT / path).read_text(encoding="utf-8")
                 self.assertEqual(original, mutant if name == "stage-modulus" else base)
                 self.assertNotEqual(base, mutant)
-                self.assertEqual(label, "benign change" if name == "stage-modulus" else "real defect")
+                expected = {"stage-modulus": "benign change", "omit-fence": m.SURVIVING,
+                            "noncoherent-load": m.UNDETECTED}
+                self.assertEqual(label, expected.get(name, "real defect"))
                 self.assertTrue(reason.strip())
                 lines = mutant.splitlines(True)
                 if name == "early-read":

@@ -182,7 +182,7 @@ the local gate checks (#1457; `scripts/check_workflows.py` enforces this). On th
 hosted runner, the snapshot build and the fingerprint check leave out the modules in
 `scripts/ci-hosted-skip.txt`, which need more memory than the runner has, and every
 signed module that imports one; they print the list and report those statements as
-skipped on hosted, not passed. The gate machine builds and checks them each night.
+skipped on hosted, not passed. The gate machine builds and checks them each night. A pull request whose diff touches any module in the hosted skip closure fails the hosted check in `.github/workflows/core.yml` (`check_frozen_statements.py --check-pr-diff`) and requires `local-gate`.
 The variable that names the list is refused outside GitHub Actions, a list that
 leaves no statement to check fails, and `check_frozen_base.py` lets the list only
 shrink unless the coordinator's override names a new module (`hosted-skip:<module>`). VeriTileBench runs its full corpus build and comparator

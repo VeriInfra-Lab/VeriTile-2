@@ -127,6 +127,15 @@ opaque tilelang_barrier_phase_reading : Prop
 the gathered buffer for the consumer launched next on the same stream (PrimitiveSources.md §7 A20). -/
 opaque d6_fixed_allgather_gathered : Prop
 
+/-- A21. In the fixed D4 ring consumer, the last arriver's `fence()` orders the earlier P2P writes
+of every CTA of the launch before its `signal_op`: the writer side (PrimitiveSources.md §7 A21). -/
+opaque d4_ring_signal_fence_cumulative : Prop
+
+/-- A22. In the fixed D4 ring consumer, the peer's loads after `signal_wait_until` and the block
+barrier see the P2P writes delivered before the signal it observed: the reader side
+(PrimitiveSources.md §7 A22). -/
+opaque d4_ring_signal_wait_acquire : Prop
+
 /-- Reading 4 (warp-strided puts, #1608; not signed), second assumption: a warp's earlier
 warp-scope calls complete only once every thread of that warp has called `quiet`.
 NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged. -/
@@ -268,7 +277,7 @@ def triton_cta_single_barrier_participant : TrustAssumption :=
       "the CTA is the single participant of Counter.phase c 0 for __syncthreads. " ++
       "Races between threads inside the CTA are not visible at this granularity. " ++
       "A CTA with thread programs cannot also use this CTA-level barrier.")
-    ["K1", "Triton-distributed tutorial 01"]
+    ["K1", "Triton-distributed tutorial 01", "D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"]
 
 def simt_region_handoff : TrustAssumption :=
   semantic `simt_region_handoff Assumption.simt_region_handoff
@@ -309,6 +318,18 @@ def d6_fixed_allgather_gathered : TrustAssumption :=
      "427-433: all_gather_into_tensor(..., async_op=False) before the consumer launch on the same stream.")
     ["D6 kernel_consumer_m_parallel_scatter_group_gemm"]
 
+def d4_ring_signal_fence_cumulative : TrustAssumption :=
+  semantic `d4_ring_signal_fence_cumulative Assumption.d4_ring_signal_fence_cumulative
+    ("PrimitiveSources.md §7 A21; Triton-distributed 7908e4ea, moe_reduce_rs_fixed.py 724-730: " ++
+     "the acq_rel counter chain carries every CTA's P2P stores to the last arriver's fence() before signal_op.")
+    ["D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"]
+
+def d4_ring_signal_wait_acquire : TrustAssumption :=
+  semantic `d4_ring_signal_wait_acquire Assumption.d4_ring_signal_wait_acquire
+    ("PrimitiveSources.md §7 A22; Triton-distributed 7908e4ea, moe_reduce_rs_fixed.py 689-691 and " ++
+     "moe_utils.py 435: loads after signal_wait_until and __syncthreads() see the P2P stores delivered before the signal.")
+    ["D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"]
+
 def warp_quiet_completes_warp_calls : TrustAssumption :=
   semantic `warp_quiet_completes_warp_calls Assumption.warp_quiet_completes_warp_calls
     ("Reading 4 for lane-source paths (warp-strided puts, #1608; not signed), second " ++
@@ -343,6 +364,8 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.t08_read_before_peer_write, ``t08_read_before_peer_write),
       (``Assumption.tilelang_barrier_phase_reading, ``tilelang_barrier_phase_reading),
       (``Assumption.d6_fixed_allgather_gathered, ``d6_fixed_allgather_gathered),
+      (``Assumption.d4_ring_signal_fence_cumulative, ``d4_ring_signal_fence_cumulative),
+      (``Assumption.d4_ring_signal_wait_acquire, ``d4_ring_signal_wait_acquire),
       (``Assumption.warp_quiet_completes_warp_calls, ``warp_quiet_completes_warp_calls)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.

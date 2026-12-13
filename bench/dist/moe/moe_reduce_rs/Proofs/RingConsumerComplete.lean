@@ -31,11 +31,12 @@ the vendored files with their 3-line header).
   proves non-vacuity and all-prefix completion, including from the host's `.of .int 0`
   first-call state installed through `counterZero_install`, `readyClear_install`,
   `symmSignalZero_install`, and `rsCounterZero_install` (`moe_reduce_rs.py:922–924`).
-- **Question B caveat:** as in `RingConsumerDRF`, the DRF half of `Completes` relies on
-  VeriTile's signed `.shmem .release` reading of `signal_op` (`Mode.Pairs` under
-  `.ownRank`), which NVSHMEM 3.6.5 does not document (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28);
-  `moe_reduce_rs_fixed.py` has no `nvshmem_fence` or `quiet`, and whether to add a fence
-  is an open owner question (D4 stays `findings only`). -/
+- **Question B:** as in `RingConsumerDRF`, the DRF half of `Completes` relies on
+  VeriTile's signed `.shmem .release` / `.shmem .acquire` reading of `signal_op` and
+  `signal_wait_until` (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not document
+  (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28). `ring_completes` and the theorems built on it carry the
+  premises `fsrc` (A21 `d4_ring_signal_fence_cumulative`, writer side) and `wsrc` (A22
+  `d4_ring_signal_wait_acquire`, reader side) of `ring_drf`; `ring_can_complete` does not. -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerComplete
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -1553,15 +1554,16 @@ theorem ring_can_complete {keep : Bool} {w : CellWrites} {init : DistState}
   exact key _ sched f run rfl
 
 /-- **A race-free finished run exists (`ring_completes`).**
-Combines `ring_can_complete` and `ring_drf` (subject to the Question B caveat on
-`signal_op`'s `.shmem .release` reading under `.ownRank`). -/
+Combines `ring_can_complete` and `ring_drf`, so it carries `ring_drf`'s premises A21
+`d4_ring_signal_fence_cumulative` and A22 `d4_ring_signal_wait_acquire`. -/
 theorem ring_completes {keep : Bool} {w : CellWrites} {init : DistState}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent))
     (hz : CounterZero init) (hrs : RsCounterZero init)
-    (hr : ReadyClear init) (hs : SymmSignalClear init) :
+    (hr : ReadyClear init) (hs : SymmSignalClear init)
+    (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     Completes (launch keep w) init := by
   obtain ⟨rest, g, run, hc⟩ := ring_can_complete (w := w) hstart hz hrs [] _ (.nil _)
-  exact ⟨rest, g, run, hc, ring_drf hstart hz hrs hr hs rest g run⟩
+  exact ⟨rest, g, run, hc, ring_drf hstart hz hrs hr hs fsrc wsrc rest g run⟩
 
 /-- Host first-call state installed through all four signal-region readings
 (`counter` int32, `ready` int32, `symm_signal` nvshmem, `rs_counter` int32; host pin `922–924`). -/
@@ -1658,14 +1660,15 @@ theorem ring_completes_installed {keep : Bool} {w : CellWrites} (s : DistState)
     (hr : ∀ r : Fin 2, s.cell (readyAddr r) = .of .int 0)
     (hsym : ∀ r seg : Fin 2, s.cell (symmSignalAddr r seg) = .of .int 0)
     (hrs : ∀ r seg : Fin 2, s.cell (rsCounterAddr r seg) = .of .int 0)
-    (hstart : ∀ x : Who, Inv keep x (startOf x) (s.view x.agent)) :
+    (hstart : ∀ x : Who, Inv keep x (startOf x) (s.view x.agent))
+    (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     ringHostInstall s = .ok (ringInstalled s) ∧
     CanCompleteFromEveryPrefix (launch keep w) (ringInstalled s) ∧
     Completes (launch keep w) (ringInstalled s) := by
   obtain ⟨hst, hcz, hrz, hsz, hrsz⟩ := ringInstalled_premises (keep := keep) s hstart
   exact ⟨ringHostInstall_eq s hc hr hsym hrs,
     ring_can_complete hst hcz hrsz,
-    ring_completes hst hcz hrsz (readyClear_of_zero hrz) (symmSignalClear_of_zero hsz)⟩
+    ring_completes hst hcz hrsz (readyClear_of_zero hrz) (symmSignalClear_of_zero hsz) fsrc wsrc⟩
 
 /-! ### Concrete first-call state and `firstCall_completes` -/
 
@@ -1704,11 +1707,12 @@ theorem firstCall_hstart (keep : Bool) :
 /-- **Concrete first-call completion witness (`firstCall_completes`).**
 Discharges all start premises together on `ringInstalled firstCall` for both `keep = false`
 (ordinary) and `keep = true` (persistent). -/
-theorem firstCall_completes (keep : Bool) (w : CellWrites) :
+theorem firstCall_completes (keep : Bool) (w : CellWrites)
+    (fsrc : Assumption.d4_ring_signal_fence_cumulative) (wsrc : Assumption.d4_ring_signal_wait_acquire) :
     CanCompleteFromEveryPrefix (launch keep w) (ringInstalled firstCall) ∧
     Completes (launch keep w) (ringInstalled firstCall) :=
   (ring_completes_installed firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl)
-    (firstCall_hstart keep)).2
+    (firstCall_hstart keep) fsrc wsrc).2
 
 #axiomsClean meas_step
 #axiomsClean winv_run
