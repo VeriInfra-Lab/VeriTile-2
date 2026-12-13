@@ -55,7 +55,7 @@ open VeriTile.Bench.MoeReduceRS.A2AConsumerFoot
   (chk seg_chk enterDist_entered ftsL prodR prodW resetW)
 open VeriTile.Bench.MoeReduceRS.A2AConsumerCounter (writeAddr rmw_fire rmwEvent)
 open private prepareLocal enterDist from VeriTile.Staging.Dist.TritonDistProgram
-open private view_setView_of_enter from bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerProducer
+open VeriTile.Bench.Dist.GuardedFootprint (view_setView_of_enter)
 open private bumpMem from VeriTile.Dist.Exec
 noncomputable section
 

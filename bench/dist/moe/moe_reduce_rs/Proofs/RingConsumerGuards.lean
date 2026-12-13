@@ -521,7 +521,7 @@ theorem r1Compute_safe (r : Fin 2) : (bodyCode (r1ComputeBody r)).all safeTopStm
 theorem r0PostState_regs (r pid : Fin 2) (b : BlockState) :
     RingRegsAt r pid (peerOf r) (r0PostState r pid b) := by
   have hok : (rStmts (bodyCode (r0ComputeBody r pid)) (setRingRegs r pid (peerOf r) b)).isSome = Bool.true := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   obtain ⟨t, ht⟩ := Option.isSome_iff_exists.mp hok
   have heq : rStmtsT (bodyCode (r0ComputeBody r pid)) (setRingRegs r pid (peerOf r) b) = t :=
     Option.some.inj ((r0Compute_step r pid b).symm.trans (rStmts_sound ht))
@@ -533,7 +533,7 @@ theorem r0PostState_regs (r pid : Fin 2) (b : BlockState) :
 theorem r1PostState_regs (r pid : Fin 2) (b : BlockState) :
     RingRegsAt r pid r (r1PostState r pid b) := by
   have hok : (rStmts (bodyCode (r1ComputeBody r)) (setRingRegs r pid r b)).isSome = Bool.true := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   obtain ⟨t, ht⟩ := Option.isSome_iff_exists.mp hok
   have heq : rStmtsT (bodyCode (r1ComputeBody r)) (setRingRegs r pid r b) = t :=
     Option.some.inj ((r1Compute_step r pid b).symm.trans (rStmts_sound ht))
@@ -548,71 +548,71 @@ def cutCode (o : Option CutResult) : List Stmt := (o.map (·.evaluated.code)).ge
 
 theorem ringCursor_ret_safe (r pid : Fin 2) (s : RPC) :
     ((ringCursor r pid s).returned.map (fun rl => !(ringRegNames.contains rl.1.name))).getD Bool.true = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> cases s <;> (try rename_i last; cases last) <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> cases s <;> (try rename_i last; cases last) <;> kernel_rfl
 
 theorem code_ready (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid .ready).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b))).all
       isPureOther = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem code_r0Tail (r pid : Fin 2) (b : BlockState) :
     (cutCode ((r0Tail r).prepare (ringArgs r pid) (r0PostState r pid b))).all isPureOther = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem code_r1Elected (r pid : Fin 2) (b : BlockState) :
     (cutCode (ringElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b))).all
       isPureOther = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem code_r0Fence (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid .r0Fence).prepare (ringArgs r pid)
       (setRingRegs r pid (peerOf r) b))).all isPureOther = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem code_r0Branch_t (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid (.r0Branch Bool.true)).prepare (ringArgs r pid)
       (setRingRegs r pid (peerOf r) b))).all isPureOther = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem code_r0Branch_f (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid (.r0Branch Bool.false)).prepare (ringArgs r pid)
       (setRingRegs r pid (peerOf r) b))).all (isPureOrSeg r) = Bool.true ∧
     (cutCode ((ringCursor r pid (.r0Branch Bool.false)).prepare (ringArgs r pid)
       (setRingRegs r pid (peerOf r) b))).any (isSetSeg r) = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl⟩
 
 theorem code_r1Wait (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid .r1Wait).prepare (ringArgs r pid)
       (setRingRegs r pid (peerOf r) b))).all (isPureOrSeg r) = Bool.true ∧
     (cutCode ((ringCursor r pid .r1Wait).prepare (ringArgs r pid)
       (setRingRegs r pid (peerOf r) b))).any (isSetSeg r) = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl⟩
 
 theorem code_r1PhaseArr (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid .r1PhaseArr).prepare (ringArgs r pid) b)).all isPureOther = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem code_r1PhaseWait (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid .r1PhaseWait).prepare (ringArgs r pid) b)).all isPureOther = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem code_r1Fence (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid .r1Fence).prepare (ringArgs r pid)
       (setRingRegs r pid r b))).all isPureOther = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem code_r1Branch (r pid : Fin 2) (last : Bool) (b : BlockState) :
     (cutCode ((ringCursor r pid (.r1Branch last)).prepare (ringArgs r pid)
       (setRingRegs r pid r b))).all isPureOther = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> cases last <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> cases last <;> kernel_rfl
 
 theorem code_done (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid .done).prepare (ringArgs r pid) b)).all isPureOther = Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem tail_enter_id (r pid : Fin 2) (b : BlockState) :
     (r0Tail r).enter b = some b ∧ ringElectedBody.start.enter b = some b := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl⟩
 
 /-- Pure-other cut preserves `RingRegsAt`. -/
 private theorem cut_pres_ringRegsAt {r pid seg : Nat} {pc : Cursor} {b : BlockState} {cut : CutResult}

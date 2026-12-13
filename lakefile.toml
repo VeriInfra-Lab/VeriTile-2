@@ -24,6 +24,7 @@ globs = [
   "VeriTile.Meta.EquivDecompose",
   "VeriTile.Meta.FPProve",
   "VeriTile.Meta.Disprove",
+  "VeriTile.Meta.KernelRfl",
   "VeriTile.Spec",
   # Worked-example KERNELS live in bench/examples/ (self-contained example
   # directories can separate kernels and their proofs). The library keeps shared
@@ -606,6 +607,8 @@ globs = [
   "tests.lean.dist.MoeDType",
   "tests.lean.dist.MoeReturn",
   "bench.dist.moe.ControlKernels",
+  "bench.dist.GuardedFootprint",
+  "tests.lean.MetaKernelRfl",
   "tests.lean.dist.PointerCasts",
   "tests.lean.dist.SignalExecution",
   "tests.lean.dist.UnguardedShared",
