@@ -1,5 +1,6 @@
 import bench.dist.tutorials.T06.Proofs.HostShardStale
-import bench.dist.tutorials.T06.Proofs.HostShardEnd
+import bench.dist.tutorials.T06.Proofs.HostShardOrdered
+import bench.dist.tutorials.T06.Proofs.HostShardStaleDone
 import tests.lean.dist.FetchAddObservation
 
 /-! Non-vacuous #1612 witnesses, for both actual dispatch geometries. -/
@@ -219,4 +220,41 @@ theorem ordered_both :
 #print_trust_assumptions flat
 #axiomsClean tiled
 #print_trust_assumptions tiled
+
+/-- The early lane-127 prefix is extended, with both rounds' native waits
+and a final observation in the same completed execution. -/
+def InterleavedCompletion (g : Shape) (u : Coordinate g.rows g.cols) : Prop :=
+  let l := HostShard.Stream.launch g
+  let m := HostShard.Stream.boot g tensorWords bf16ZeroAmbient
+  let a := HostShard.Stream.main g 3
+  let b := FullHost.k11Lane 3 0 127
+  CanCompleteFromEveryPrefix l m ∧ ImplementsAll l m (g.Output vals) ∧
+    ∃ rest f, Run l (l.initial m) ([.agent b,.agent a,.agent a,.agent b] ++ rest) f ∧
+      Complete f ∧ ¬ DataRace l f.history ∧ ¬ Fault l f ∧ g.Fired f.history ∧
+      (∀ e : Fin 2, ∀ t : Fin 128, .issued (FullHost.k11Lane 3 e t)
+        (FullHost.k11Wait 3 e t).1 ∈ f.history) ∧ observation f 3 u = some (10 : ℝ)
+
+theorem interleaved_completion (g : Shape) (u : Coordinate g.rows g.cols) :
+    InterleavedCompletion g u := by
+  obtain ⟨progress,all⟩ := HostShard.Stream.ordered g tensorWords bf16ZeroAmbient vals
+    (fun q _ _ => by unfold tensorWords vals sampleInputs sampleValues; fin_cases q <;> decide +kernel)
+    sample_inner sample_outer
+  obtain ⟨s,early,_⟩ := HostShard.Stream.interleaved g tensorWords bf16ZeroAmbient 3 127
+  obtain ⟨rest,f,last,done⟩ := progress _ s early
+  have run := appendRuns' early last
+  obtain ⟨fire,value⟩ := all.2 _ _ run done
+  refine ⟨progress,all,rest,f,run,done,all.1.2.1 _ _ run,all.1.2.2 _ _ run,fire,
+    fun e t => (HostShard.Stream.native_fired run done 3 e t).2.1,?_⟩
+  rw [value,ref_ten]
+
+theorem completes_both :
+    InterleavedCompletion ⟨Bool.false,2,3,putCellWrites⟩ (⟨1,by decide⟩,⟨2,by decide⟩) ∧
+    InterleavedCompletion ⟨Bool.true,257,65,putCellWrites⟩ (⟨256,by decide⟩,⟨64,by decide⟩) :=
+  ⟨interleaved_completion _ _,interleaved_completion _ _⟩
+
+#axiomsClean interleaved_completion
+#print_trust_assumptions interleaved_completion
+#axiomsClean completes_both
+#print_trust_assumptions completes_both
+
 end VeriTile.Tests.T06HostStream

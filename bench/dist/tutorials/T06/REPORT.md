@@ -488,9 +488,31 @@ reader acquire. `Stream.read_succeeds` checks the final grid computation,
 including idle K14 CTAs. `Stream.output_written` proves that later steps
 preserve the result once its owning CTA finishes.
 
-With no schedule restriction, the client checks that completion implies
-10 at rank 3 in both shapes. Substituting the old stale result 7 breaks
-the check. This conditional result does not exhibit a completed run of
-the ordered launch. DRF, cursor fault freedom and existence of a completion
-from every prefix remain open. No signed result or ledger classification
-changes.
+[Stream.ordered](Proofs/HostShardOrdered.lean) combines
+`CanCompleteFromEveryPrefix` with `ImplementsAll` for the original
+`Shape.Output`. It uses the stream-ordered launch and its zeroed markers.
+[Stream.ordered_drf](Proofs/HostShardDRF.lean) orders conflicting
+accesses on every reachable prefix. [Ready cursors](Proofs/HostShardReady.lean)
+can take a step. [Stream.no_fault](Proofs/HostShardSafety.lean) checks
+the waiting cursors and pending transfers as well. Safety and progress
+do not require the numeric hypotheses.
+
+[Stream.flag_balance](Proofs/HostShardBalance.lean) counts the publications
+and resets of each reused K11 word. Their difference is its current value,
+either zero or one. [Stream.can_complete](Proofs/HostShardProgress.lean)
+first reaches a stopped configuration by decreasing the remaining script
+work and then outstanding transfers. It discharges every possible wait
+through both K11 rounds, both reductions, the K12 deliveries, the world
+rendezvous and the final readers. This proves existence of a completing
+continuation. It makes no fairness or time guarantee.
+
+[Stream.all_fired and native_fired](Proofs/HostShardFired.lean) locate
+the reader and world waits, K12 sends and K11 waits in actual completed
+histories. For both shapes the client extends the early lane-127 prefix
+to a completion with both K11 phase waits for all 128 lanes of rank 3
+and observes 10 at rank 3. Substituting the stale value 7 fails.
+[Stream.stale_done_race](Proofs/HostShardStaleDone.lean) changes only
+rank 0's first join marker from 0 to 128. On any nonempty shard, the
+real join fires before scatter and the reduction read races the scatter
+write. Initializing it to 127 instead blocks that witness.
+No signed result or ledger classification changes.
