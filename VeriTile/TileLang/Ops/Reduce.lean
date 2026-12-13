@@ -370,15 +370,19 @@ private def boolOperand (default : Bool) : Option Value → Except String Bool
   | some _ => .error "expected a boolean literal"
 
 /-- A fill value: an integer literal, possibly negated, in the buffer's dtype. -/
-private def fillValue (dtype : TileDType) (v : Option Value) : Except String MemCell := do
+private def fillValue (dst : Expr.Region) (v : Option Value) : Except String MemCell := do
   let i : Int ← match v with
     | some (.integer n) => pure (n : Int)
     | some (.neg (.integer n)) => pure (-(n : Int))
     -- shortcut: decimal and computed fill values do not resolve yet; add them with a client that needs them
     | _ => throw "fill value must be an integer literal"
-  match floatDType? dtype, dtype with
+  match floatDType? dst.dtype, dst.dtype with
   | some f, _ => return floatCell f (some (i : ℝ))
-  | none, .int => return MemCell.of .int i
+  | none, .int =>
+    -- the pinned `Fill` casts the literal to int32 and the constant fold raises out of range (#99)
+    unless dst.int64 || (-2147483648 ≤ i && i < 2147483648) do
+      throw "fill value outside the int32 range"
+    return MemCell.of .int i
   | _, _ => throw "fill value does not convert to the buffer dtype"
 
 /-- UNSIGNED. The builder of `T.reduce_<kind>`: `dim` defaults to -1 and `clear` to true
@@ -404,7 +408,7 @@ noncomputable def cumsumBuilder : Builder := fun agent names c => do
 /-- UNSIGNED. The builder of `T.fill`. -/
 noncomputable def fillBuilder : Builder := fun agent names c => do
   let buffer ← regionOperand names (c.operand? `buffer)
-  return fillContract agent buffer (← fillValue buffer.dtype (c.operand? `value))
+  return fillContract agent buffer (← fillValue buffer (c.operand? `value))
 
 /-- UNSIGNED. The builder of `T.clear`. -/
 noncomputable def clearBuilder : Builder := fun agent names c => do

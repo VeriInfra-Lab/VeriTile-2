@@ -7,7 +7,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 `T.clear` on one example, with the values they compute; a reduction along each axis of a 2×3
 buffer and into a one-element output; the old output combined when `clear=False`. A reduction
 with a mismatched output shape, an integer reduction, a reduction on global memory, a fill of
-another dtype and a scan along a missing `dim` fail. Quoted calls run through `reduceLibrary`
+another dtype, an integer fill outside the int32 range of an `int32` buffer and a scan along a
+missing `dim` fail. Quoted calls run through `reduceLibrary`
 with the pinned defaults. -/
 namespace TileLangReduceTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Ops
@@ -218,6 +219,34 @@ theorem call_fill : TileOpCall.run reduceLibrary agent names fillCall σ₀ =
     (fillContract agent A (floatCell .fp32 (some 7))).run σ₀ :=
   TileOpCall.run_of_build rfl rfl σ₀
 
+/-- An `int32` and an `int64` fragment buffer. -/
+private def I : Expr.Region := frag "I" [⟨3, 1⟩] .int
+private def L : Expr.Region := { frag "L" [⟨3, 1⟩] .int with int64 := true }
+private def intNames : List (Name × Expr.Scalar) := [(`I, .region I), (`L, .region L)]
+private def fillInt (buf : Name) (v : Value) : TileOpCall :=
+  ⟨`T.fill, [(`buffer, some (.ident buf)), (`value, some v)]⟩
+
+/-- Control: the int32 maximum fills an `int32` buffer unchanged. -/
+theorem call_fill_int32_max : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `I (.integer 2147483647)) σ₀ = (fillContract agent I (.of .int 2147483647)).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
+/-- 2^31 into an `int32` buffer fails: the pinned `Fill` casts the literal to int32 and the
+constant fold raises "Literal value 2147483648 exceeds maximum of int32". -/
+theorem call_fill_int32_over : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `I (.integer 2147483648)) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- -2^31 - 1 into an `int32` buffer fails the same way, below the minimum. -/
+theorem call_fill_int32_under : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `I (.neg (.integer 2147483649))) σ₀ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ₀
+
+/-- An `int64` buffer takes 2^31 unchanged. -/
+theorem call_fill_int64 : TileOpCall.run reduceLibrary agent intNames
+    (fillInt `L (.integer 2147483648)) σ₀ = (fillContract agent L (.of .int 2147483648)).run σ₀ :=
+  TileOpCall.run_of_build rfl rfl σ₀
+
 /-- A buffer name not in scope does not resolve, so the call fails. -/
 theorem call_unresolved :
     TileOpCall.run reduceLibrary agent [] sumCall σ₀ = none :=
@@ -240,6 +269,10 @@ theorem call_unresolved :
 #axiomsClean run_cumsum_inplace
 #axiomsClean run_fill_clear
 #axiomsClean call_max
+#axiomsClean call_fill_int32_max
+#axiomsClean call_fill_int32_over
+#axiomsClean call_fill_int32_under
+#axiomsClean call_fill_int64
 #print_trust_assumptions VeriTile.TileLang.Ops.reduceContract_sound
 #print_trust_assumptions run_sum_M
 
