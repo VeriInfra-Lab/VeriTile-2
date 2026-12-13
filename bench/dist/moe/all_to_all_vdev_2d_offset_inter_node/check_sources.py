@@ -399,6 +399,15 @@ NON_REPAIRS = [
         ("in_splits + nsplits - 1, ", f"in_splits + {CAST}, "),
         ("ld(out_source_offset + nsplits - 1, ", f"ld(out_source_offset + {CAST}, "),
         ("out_splits + nsplits - 1, ", f"out_splits + {CAST}, ")]),
+    # N2 (#1534 refusal 2, coordinator decision 2b): the store conversion of
+    # VeriTile/Triton/ refuses rebinding a pointer alias under runtime control
+    # (L164), and that directory changes only by upstream port. `rank_in_row`
+    # is constexpr and the alias is read only after the transpose, so choosing
+    # the table once at L141 reads the same pointer on every launch.
+    ("N2", "L141, L164", [
+        ("    rank_major_in_splits = in_splits\n",
+         "    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits\n"),
+        ("            )\n            rank_major_in_splits = trans_in_splits\n", "            )\n")]),
 ]
 FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol "
                  "(owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, "
@@ -406,8 +415,9 @@ FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) an
                  "reader with put, quiet and signal, the reader waits on its own words and reads its own memory, "
                  "host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted "
                  "(owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py); "
-                 "non-repair change N1: an explicit int32 cast of nsplits at L281-286 for the front end (#1534)")
-FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 and non-repair N1 in check_sources.py); "
+                 "non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L281-286, "
+                 "rank_major_in_splits chosen once at L141 (L164 dropped)")
+FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 and non-repairs N1-N2 in check_sources.py); "
                          "the two pinned callees bound as checked procedures")
 
 
@@ -682,6 +692,11 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
     if uncast == fixed or not rejected(lambda: verify_fixed(original, uncast, fixture, fixed_fixture, lean),
                                        "listed repairs"):
         raise AssertionError("N1 reverted was accepted")
+    # N2 reverted: the L164 rebinding is back; the exact-diff check refuses it.
+    rebound = fixed.replace("in_splits if rank_in_row else trans_in_splits\n", "in_splits\n", 1)
+    if rebound == fixed or not rejected(lambda: verify_fixed(original, rebound, fixture, fixed_fixture, lean),
+                                        "listed repairs"):
+        raise AssertionError("N2 reverted was accepted")
     stray = fixed.replace("num_push_pids = num_pid - 1", "num_push_pids = num_pid", 1)
     short = fixed_fixture.replace(QUIET + GRID + "    if pid == 0:\n", GRID + "    if pid == 0:\n", 1)
     if (stray == fixed or short == fixed_fixture
@@ -727,9 +742,10 @@ def main():
           f"no L272 CAS barrier and no plain store to a signal word (C15).")
     print(f"Non-repair changes: {len(NON_REPAIRS)} listed, not defect fixes: "
           + "; ".join(f"{name} ({where})" for name, where, _ in NON_REPAIRS)
-          + " = explicit int32 cast of nsplits in `p + nsplits - 1` for the front end (#1534); program unchanged.")
+          + " (N1: explicit int32 cast of nsplits in `p + nsplits - 1`; N2: constexpr table choice at L141 "
+            "instead of the L164 runtime-arm rebinding) for the front end (#1534); program unchanged.")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
-          f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 reverted).")
+          f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
     print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
           "every repair site follows it.")
 

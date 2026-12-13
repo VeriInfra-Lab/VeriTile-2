@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:69-311
 -- Licence: MIT
--- Changes: transcribed to Lean; complete repaired device body (C1-C15 and non-repair N1 in check_sources.py); the two pinned callees bound as checked procedures
+-- Changes: transcribed to Lean; complete repaired device body (C1-C15 and non-repairs N1-N2 in check_sources.py); the two pinned callees bound as checked procedures
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels
 import bench.dist.moe.all_to_all_vdev_2d_offset.Kernels
 import VeriTile.Dist.Frontend.TritonDist.Segments
@@ -82,7 +82,7 @@ def all_to_all_v_2d_inter_node_kernel
     intra_barrier_signal = signal_pad + 1 + nnodes
     fwd_signal = signal_pad + 1 + nnodes + local_world_size
     fwd_buffer = transfer_buffer + tl.cast((nnodes + 1) * max_num_token, tl.int64) * token_len_elem_i64
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
 
     profiler = profiler.record(is_start=True, task_type=0)  # build meta
     if pid == 0:
@@ -105,7 +105,6 @@ def all_to_all_v_2d_inter_node_kernel
                 BLOCK_M=16,
                 BLOCK_N=32,
             )
-            rank_major_in_splits = trans_in_splits
         __syncthreads()
         for nid in range(nnodes):
             single_block_prefix_sum_kernel_scan_scan(

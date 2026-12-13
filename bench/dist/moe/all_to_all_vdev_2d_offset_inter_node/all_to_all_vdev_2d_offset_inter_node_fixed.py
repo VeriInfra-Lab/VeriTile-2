@@ -1,6 +1,6 @@
 # Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:1-611
 # Licence: MIT
-# Changes: patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol (owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its reader with put, quiet and signal, the reader waits on its own words and reads its own memory, host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted (owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py); non-repair change N1: an explicit int32 cast of nsplits at L281-286 for the front end (#1534)
+# Changes: patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol (owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its reader with put, quiet and signal, the reader waits on its own words and reads its own memory, host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted (owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py); non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L281-286, rank_major_in_splits chosen once at L141 (L164 dropped)
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
@@ -138,7 +138,7 @@ def all_to_all_v_2d_inter_node_kernel(
     intra_barrier_signal = signal_pad + 1 + nnodes
     fwd_signal = signal_pad + 1 + nnodes + local_world_size
     fwd_buffer = transfer_buffer + tl.cast((nnodes + 1) * max_num_token, tl.int64) * token_len_elem_i64
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
 
     profiler = profiler.record(is_start=True, task_type=0)  # build meta
     if pid == 0:
@@ -161,7 +161,6 @@ def all_to_all_v_2d_inter_node_kernel(
                 BLOCK_M=16,
                 BLOCK_N=32,
             )
-            rank_major_in_splits = trans_in_splits
         __syncthreads()
         for nid in range(nnodes):
             single_block_prefix_sum_kernel_scan_scan(
