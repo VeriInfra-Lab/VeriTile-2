@@ -6,9 +6,12 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 Uses only public exports (no `open private`) of
 [PerThreadHeadline.lean](../../../bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/PerThreadHeadline.lean).
-Lifts the collapsed-thread modeling assumption by representing each SIMT thread as its own agent
-(`.thread ⟨r, [0]⟩ 0 t` for `t < T`, `2 ≤ T`) with concurrent per-thread K11 flags, `T`-thread
-CTA barriers, A14 entry/exit handoff words, and disjoint strided exchange writes:
+Lifts the collapsed-thread modeling assumption for the SIMT exchange and both K11 regions by
+representing each SIMT thread as its own agent (`.thread ⟨r, [0]⟩ 0 t` for `t < T`, `2 ≤ T`) with
+concurrent per-thread K11 flags (no serial K11 order assumed), `T`-thread CTA barriers, A14
+entry/exit handoff words, and disjoint strided exchange writes. The scan step `cta0Last` remains
+`Collapsed.scanSeg` (the compiled warp-tiled scan is proved separately in `ScanLanes.lean`, #1468),
+and lifting the signed `"threads collapsed"` label waits for an owner signature:
 
 - `structural_all`: `(perThreadComp T hT P).Structural` for every `2 ≤ T` and `P`.
 - `behaves_all`: `(perThreadComp T hT P).Behaves P reach w` for every `2 ≤ T`, `P`, `reach`, `w`.
