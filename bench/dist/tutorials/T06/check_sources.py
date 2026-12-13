@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 import sys
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -103,6 +104,39 @@ def check_native_rounds(source):
         raise ValueError('the T06 loop can bypass a native barrier iteration')
 
 
+def check_final_grids(functions):
+    """Record the pinned final launches for two input nodes and a one-word output."""
+    calls = []
+
+    class Kernel:
+        def __getitem__(self, grid):
+            def record(*args, **meta):
+                calls.append((grid(meta) if callable(grid) else grid, args, meta))
+            return record
+
+    wrappers = [functions[name] for name in ('ring_reduce', 'ring_reduce_tma', 'ring_reduce_non_tma')]
+    env = dict(torch=SimpleNamespace(Tensor=object),
+               triton=SimpleNamespace(set_allocator=lambda _: None, cdiv=lambda a, b: -(-a // b)),
+               kernel_ring_reduce_tma=Kernel(), kernel_ring_reduce_non_tma=Kernel())
+    exec(compile(ast.Module(body=wrappers, type_ignores=[]), 'pinned-ring-reduce', 'exec'), env)
+    src, dst = SimpleNamespace(shape=(2, 1)), SimpleNamespace(shape=(1, 1))
+    for tma in (True, False):
+        env['has_tma'] = lambda: tma
+        for node in (0, 1):
+            calls.clear()
+            result = env['ring_reduce'](src, dst, node, 2)
+            if result is not dst or len(calls) != 1:
+                raise ValueError('expected one final launch returning the supplied output')
+            grid, args, meta = calls[0]
+            if tma:
+                if (grid != (1,) or args != (src, dst, 1, 1, node, 2)
+                        or meta != dict(BLOCK_SIZE_M=256, BLOCK_SIZE_N=64, num_warps=4)):
+                    raise ValueError('FullHost K13 expects one 256 by 64 tile')
+            elif (grid != (16,) or args != (src, dst, 1, node, 2)
+                  or meta != dict(BLOCK_SIZE=32768, num_warps=32)):
+                raise ValueError('FullHost K14 expects sixteen CTAs with a one-word shard')
+
+
 def check_final_read(pinned, tutorial, final_lean, t05_lean):
     """Link the final call to both pinned bodies and the descriptor specialization."""
     payload = pinned.split('\n', 3)[3]
@@ -121,6 +155,18 @@ def check_final_read(pinned, tutorial, final_lean, t05_lean):
             or ast.unparse(route.orelse[0].value.func) != 'ring_reduce_non_tma'):
         raise ValueError('T06 final TMA dispatch changed')
 
+    check_final_grids(functions)
+    for old, new in [('grid = lambda META: (triton.cdiv', 'grid = lambda META: (2 * triton.cdiv'),
+                     ('16 if num_sms == -1', '1 if num_sms == -1')]:
+        if pinned.count(old) != 1:
+            raise ValueError(f'final grid control lost its anchor: {old}')
+        changed = ast.parse(pinned.replace(old, new))
+        try:
+            check_final_grids({f.name: f for f in changed.body if isinstance(f, ast.FunctionDef)})
+        except ValueError:
+            continue
+        raise ValueError(f'final grid change went undetected: {new}')
+
     name = 'kernel_ring_reduce_non_tma'
     abi = dict(pointers=[['in_ptr','bf16'], ['out_ptr','bf16']],
                scalars=[['elems_per_rank','integer'], ['begin_idx','integer']],
@@ -138,7 +184,7 @@ def check_final_read(pinned, tutorial, final_lean, t05_lean):
     source = functions['kernel_ring_reduce_tma'].body
     if [ast.dump(n) for n in compiled] != [ast.dump(n) for n in source]:
         raise ValueError('bound K13 body differs from the fixed source')
-    print('T06 final source checks passed: actual dispatch, complete K14 body/ABI and bound K13 body')
+    print('T06 final source checks passed: actual dispatch, K13/K14 grids 1/16, both grid controls, complete K14 body/ABI and bound K13 body')
 
 
 def check_fallback(host, common, regions):
