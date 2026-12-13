@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_linear_attn_bwd_dh",
+    "lean": "VeriTile.Bench.Repairs.ChunkLinearAttn.backwardHKernel",
+    "source": "bench/tritonbench_g/chunk_linear_attn/chunk_linear_attn.py::chunk_linear_attn_bwd_kernel_dh"
+  },
+  "grid": [
+    1,
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "T": 3,
+    "K": 2,
+    "V": 2,
+    "BT": 2,
+    "BK": 2,
+    "BV": 2,
+    "NT": 2,
+    "USE_FINAL_GRADIENT": 1,
+    "STORE_INITIAL_GRADIENT": 1
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "query"
+    },
+    {
+      "parameter": "do",
+      "buffer": "incoming"
+    },
+    {
+      "parameter": "dh",
+      "buffer": "historyGradient"
+    },
+    {
+      "parameter": "dht",
+      "buffer": "terminalGradient"
+    },
+    {
+      "parameter": "dh0",
+      "buffer": "initialGradient"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 6
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 6
+    },
+    {
+      "parameter": "s_vo_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_vo_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_h_h",
+      "value": 8
+    },
+    {
+      "parameter": "s_h_t",
+      "value": 2
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "query": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dh-in-query.tensor"
+        },
+        "incoming": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dh-in-incoming.tensor"
+        },
+        "terminalGradient": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dh-in-terminalGradient.tensor"
+        }
+      },
+      "expected": {
+        "historyGradient": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dh-out-historyGradient.tensor",
+        "initialGradient": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dh-out-initialGradient.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "historyGradient",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "initialGradient",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        2,
+        2
+      ]
+    }
+  ]
+}

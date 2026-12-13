@@ -249,6 +249,7 @@ READER_POLL = ("            if src_node != node_id:\n"
                "                        pass\n"
                "                __syncthreads()\n"
                "\n")
+PAD_OFFS = "        offs = tl.arange(0, sig_pad_len)\n"
 PAD_ZERO = "        tl.store(signal_pad + offs, 0)\n"
 CAS_CLEAR = "        tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))\n"
 PE_BARRIER = "        libshmem_device.barrier_all_block()\n        if not rank_in_row:\n"
@@ -310,9 +311,10 @@ REPAIRS = [
     # C8 (owner (9) item 7, Q4 (b)): thread 0 zeroes every signal word with
     # signal_op SET; quiet completes the SETs before the L142 PE barrier. The
     # plain vector store goes: it cleared only the CAS words, whose one user C15
-    # deletes (owner 2026-12-11, #1451 Q-a (b)).
+    # deletes (owner 2026-12-11, #1451 Q-a (b)). Its index vector `offs` (L141)
+    # goes with it, as it had no other use (owner 2026-12-13, A13 reading 3).
     ("C8", "L139-142", [
-        (PAD_ZERO,
+        (PAD_OFFS + PAD_ZERO,
          "        if thread_idx == 0:\n"
          "            for zero_word in range(1 + nnodes):\n"
          "                libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"
@@ -393,8 +395,13 @@ NON_REPAIRS = [
     # program-index arithmetic in Nat and refuses `p + nsplits - 1`
     # (pin L267-271; fixed source L281-286 before N2).
     # `nsplits` is already int32 in Triton, so the explicit cast changes no
-    # value; it selects the existing signed-cast lowering, under which
-    # `nsplits = 0` reads `p - 1` as in Triton instead of `p + 0`.
+    # value; it selects the existing signed-cast lowering. That lowering
+    # wraps only the operand to int32: the `- 1` is unbounded Int and the
+    # offset is clamped to Nat, so it matches Triton only for
+    # 1 <= nsplits < 2^31. At `nsplits = 0` the model reads `p + 0` where
+    # Triton reads `p - 1`. The D3 theorem must assume or derive
+    # `nsplits >= 1`; `nsplits = world_size * num_expert_per_rank` (pin L119,
+    # host L438), 4 at #1534's 2 x 2 geometry (the model's `inSplitsCell`).
     ("N1", "L267-271", [
         ("ld(in_offsets + nsplits - 1, ", f"ld(in_offsets + {CAST}, "),
         ("in_splits + nsplits - 1, ", f"in_splits + {CAST}, "),
@@ -646,6 +653,8 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
     body = split_header(fixed)[1]
     loop = "            for idx in range(pid - 1, splits_per_node, num_pid - 1):\n"
     pull = "            store_offset_val = ld(out_source_offset + split_id)\n"
+    # M6 and M6b put the removed `offs` back before the C8 branch, with a clear through it.
+    ZERO_BRANCH = "        if thread_idx == 0:\n            for zero_word in range(1 + nnodes):\n"
     fwd_quiet = "                )\n        libshmem_device.quiet()\n        __syncthreads()\n        if thread_idx == 0:\n"
     mutations = [
         # M1: C2's quiet moved before the push loop, so the puts are no longer completed before the signal.
@@ -664,11 +673,12 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
         # and a copy that keeps the CAS words' masked clear.
         ("M5", body.replace(QUIET + GRID + '    membar(scope="sys")\n', CAS + QUIET + GRID + '    membar(scope="sys")\n', 1),
          "CAS barrier must be deleted"),
-        ("M6", body.replace("        offs = tl.arange(0, sig_pad_len)\n", "        offs = tl.arange(0, sig_pad_len)\n" + CAS_CLEAR, 1),
+        ("M6", body.replace(ZERO_BRANCH, PAD_OFFS + CAS_CLEAR + ZERO_BRANCH, 1),
          "zeroed by signal_op SET"),
         # M6b: the same clear through the alias `intra_barrier_signal` (delta review of #1451).
-        ("M6b", body.replace("        offs = tl.arange(0, sig_pad_len)\n", "        offs = tl.arange(0, sig_pad_len)\n"
-                             "        tl.store(intra_barrier_signal + offs, 0, mask=offs < local_world_size)\n", 1),
+        ("M6b", body.replace(ZERO_BRANCH, PAD_OFFS
+                             + "        tl.store(intra_barrier_signal + offs, 0, mask=offs < local_world_size)\n"
+                             + ZERO_BRANCH, 1),
          "zeroed by signal_op SET"),
     ]
     for label, text, reason in mutations:

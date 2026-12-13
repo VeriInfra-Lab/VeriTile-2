@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "triton_attention_bwd_preprocess",
+    "lean": "VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.preprocessTypedKernel",
+    "source": "bench/tritonbench_g/triton_attention/triton_attention.py::_bwd_preprocess"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 128,
+    "D_HEAD": 2
+  },
+  "arguments": [
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "DO",
+      "buffer": "DO"
+    },
+    {
+      "parameter": "L",
+      "buffer": "L"
+    },
+    {
+      "parameter": "NewDO",
+      "buffer": "NewDO"
+    },
+    {
+      "parameter": "Delta",
+      "buffer": "Delta"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Out": {
+          "dtype": "fp32",
+          "shape": [
+            256,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/triton_attention_bwd_preprocess-in-Out.tensor"
+        },
+        "DO": {
+          "dtype": "fp32",
+          "shape": [
+            256,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/triton_attention_bwd_preprocess-in-DO.tensor"
+        },
+        "L": {
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "file": "tests/interp/fixtures/family_c1/triton_attention_bwd_preprocess-in-L.tensor"
+        }
+      },
+      "expected": {
+        "NewDO": "tests/interp/fixtures/family_c1/triton_attention_bwd_preprocess-out-NewDO.tensor",
+        "Delta": "tests/interp/fixtures/family_c1/triton_attention_bwd_preprocess-out-Delta.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "NewDO",
+      "dtype": "fp32",
+      "shape": [
+        256,
+        2
+      ]
+    },
+    {
+      "name": "Delta",
+      "dtype": "fp32",
+      "shape": [
+        256
+      ]
+    }
+  ]
+}

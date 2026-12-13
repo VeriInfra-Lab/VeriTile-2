@@ -221,8 +221,29 @@ def elaborate : TermElab := fun stx expected => do
     `(let $name:ident : Nat := $value:term; $body:term)
   elabTerm (← specializeRanges ids [] term.raw) expected
 
-/-- `x = p` for a pointer parameter `p`, at any depth. -/
+private partial def identsIn (raw : Syntax) : List Name :=
+  if raw.isIdent then [raw.getId.eraseMacroScopes] else raw.getArgs.toList.flatMap identsIn
+
+/-- Names that `raw` rebinds at any depth: assignment targets (`=`, `:=`,
+augmented and tuple forms) and loop variables. A keyword argument's name
+(`mask=`) is not a binding. -/
+private partial def rebinds (raw : Syntax) : List Name :=
+  match raw with
+  | `(tritonKwarg| $_:ident = $v:tritonExpr) | `(tritonMemKwarg| $_:ident = $v:tritonExpr)
+  | `(tritonReduceKwarg| $_:ident = $v:tritonExpr) => rebinds v
+  | _ =>
+    let lhs := raw.getArgs.toList.takeWhile fun a =>
+      !(a.isAtom && ["=", ":=", "+=", "-=", "*=", "/="].contains a.getAtomVal.trimAscii.toString)
+    let targets := if lhs.length == raw.getNumArgs then [] else lhs.flatMap identsIn
+    let loop := if raw.getNumArgs > 1 && raw[0].isAtom && raw[1].isIdent &&
+      ["for", "tl.for"].contains raw[0].getAtomVal.trimAscii.toString then [raw[1].getId.eraseMacroScopes] else []
+    targets ++ loop ++ raw.getArgs.toList.flatMap rebinds
+
+/-- `x = p` for a pointer parameter `p` that `raw` and its enclosing
+statements do not rebind; the caller drops `p` after its first rebinding in
+program order. -/
 private partial def bareAliases (ptrs : List Name) (raw : Syntax) : MacroM (Syntax × Bool) := do
+  let ptrs := ptrs.filter fun p => !(rebinds raw).contains p
   if let `(tritonStmt| $x:ident = $src:ident) := raw then
     if ptrs.contains src.getId.eraseMacroScopes then
       return ((← `(tritonStmt| $x:ident = $src:ident + 0)).raw, Bool.true)
@@ -238,8 +259,10 @@ private partial def bareAliases (ptrs : List Name) (raw : Syntax) : MacroM (Synt
 as in Triton. Without a peer address the adapter above does not run, and the
 base expander reads the bare region as a natural scalar (`tl.load pointer:
 dtype mismatch` at the first load through `x`). Spell it in the zero
-element-offset pointer form, then elaborate as before. Such a body could not
-elaborate before, so no accepted body changes. -/
+element-offset pointer form, then elaborate as before. Only aliases that read
+`p` while it still names the parameter are rewritten: once a statement rebinds
+`p` (or inside a loop or branch that rebinds it), `x = p` is left to the base
+expander, so a body with a shadowed name elaborates as without this adapter. -/
 @[term_elab VeriTile.Triton.DSL.CallSignature.withSignature]
 def elaborateBareAliases : TermElab := fun stx expected => do
   let some goal := expected | throwUnsupportedSyntax
@@ -258,9 +281,11 @@ def elaborateBareAliases : TermElab := fun stx expected => do
   let ptrs := (← bindings dtypeValue (← mkAppM ``Triton.CallSignature.pointers #[sig])).map (Name.mkSimple ·.1)
   let mut changed := Bool.false
   let mut lowered := #[]
+  let mut live := ptrs
   for s in stmts do
-    let (s, c) ← liftMacroM <| bareAliases ptrs s.raw
-    lowered := lowered.push s
+    let (s', c) ← liftMacroM <| bareAliases live s.raw
+    live := live.filter fun p => !(rebinds s.raw).contains p
+    lowered := lowered.push s'
     changed := changed || c
   unless changed do throwUnsupportedSyntax
   let source := String.intercalate "\n" (lowered.toList.map PythonFullConstructors.render)

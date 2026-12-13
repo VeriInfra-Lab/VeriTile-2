@@ -15,8 +15,9 @@ the vendored files with their 3-line header).
 
 - **Compiled slices reused unchanged:** `ringReady` (`moe_reduce_rs.py:664–667`),
   `ringReceive` (`moe_reduce_rs.py:685–688`, wait at `686` and `__syncthreads()` at `688`),
-  and `CounterRepair.ring` (repaired `moe_reduce_rs.py:723–726`, with `atomic_add`
-  repaired to `sys` `acq_rel` at `723` and last-arriver `signal_op` at `725`).
+  and `CounterRepair.ring` (repaired `moe_reduce_rs_fixed.py`, with `atomic_add`
+  repaired to `sys` `acq_rel` at pin `723`, `libshmem_device.fence()` directly before
+  `signal_op` inside `if value == npid - 1:`, and `signal_op` at pin `725`).
 - **Compiled helper bodies (`Kernels.lean`):** `reduceTopkNoBiasBody` (`rid == 0`,
   `moe_utils.py:396–435` with `if bias_ptr:` omitted, called at `moe_reduce_rs.py:691–702`)
   and `reduceTopkBiasBody` (`rid != 0`, `moe_utils.py:396–435` with `if bias_ptr:` kept,
@@ -28,15 +29,18 @@ the vendored files with their 3-line header).
   `N_CHUNKS = 1`, so `value == npid - 1` (`value == 1`) genuinely exercises the `acq_rel`
   counter repair: `pid = 0` executes the single tile iteration and stores, while `pid = 1`
   executes 0 loop iterations and writes nothing; both execute `CounterRepair.ring`.
-- **Question B (NVSHMEM payload visibility caveat):** the ring launch's cross-rank payload
-  visibility edge rests on VeriTile's signed `.shmem .release` reading of `signal_op`
-  (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not document
-  (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28); `moe_reduce_rs_fixed.py` has no `nvshmem_fence` or
-  `quiet`, and whether to add a fence is an open owner question (D4 stays `findings only`).
-  `ringElectedBody` is factored as a single excerpt definition, while in VeriTile's model
-  adding `libshmem_device.fence()` before `signal_op` at pin `725` emits its own event group
-  `(.fence (.shmem .release), [])` and would require mechanical stage-machine (`RPC`) and
-  `ringGroup` updates across all 11 ring modules. -/
+- **Ring fence & NVSHMEM visibility caveat:** `moe_reduce_rs_fixed.py` inserts
+  `libshmem_device.fence()` inside `if value == npid - 1:` directly before `signal_op`,
+  lowering under default A14 as its own `(.fence (.shmem .release), [])` event group
+  (`r0Fence` / `r1Fence`). In VeriTile's signed model the fence adds no edge and no write
+  (cross-rank payload visibility still uses the signed `.shmem .release` / `.shmem .acquire`
+  `Mode.Pairs` reading of `signal_op` / `signal_wait_until` under `.ownRank`, which
+  NVSHMEM 3.6.5 does not document — neither for `signal_op` nor as an acquire on
+  `signal_wait_until`, E-NV10/E-NV27/E-NV3/E-NV8/E-NV28; no "remove the fence, must fail"
+  control exists); the write-side payload visibility argument (that the fence on the
+  signalling thread covers other CTAs' earlier P2P writes via the `acq_rel` counter chain)
+  rests on an inference pending owner signature, and reader-side visibility after
+  `signal_wait_until` remains open (D4 stays `findings only` until the D4 sign commit). -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerCuts
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -234,10 +238,10 @@ def r1ComputeBody (r : Nat) : Body :=
     (reduceTopkBiasBody "input" "symm" "output" 2 1 1)
 
 /-- Elected-thread counter publication body (`CounterRepair.ring`, repaired
-`moe_reduce_rs.py:723–726`), factored as a single excerpt definition. Adding
-`libshmem_device.fence()` before `signal_op` at pin `725` would emit a separate
-`(.fence (.shmem .release), [])` event group and require mechanical `RPC` / `ringGroup`
-updates across all 11 ring modules if the owner selects that Question B option. -/
+`moe_reduce_rs_fixed.py`: `sys` `acq_rel` counter RMW followed by `libshmem_device.fence()`
+and `libshmem_device.signal_op(...)` inside `if value == npid - 1:`). Under default A14,
+`libshmem_device.fence()` lowers to its own `(.fence (.shmem .release), [])` event group
+(`r0Fence` / `r1Fence`). -/
 def ringElectedBody : Body := CounterRepair.ring "symm_signal" "rs_counter"
 
 /-- Round 1 receive slice (`ringReceive`, `moe_reduce_rs.py:685–688`), reused unchanged. -/
@@ -560,17 +564,20 @@ theorem rStmtsT_sound {code : List Stmt} {s : BlockState} (h : (rStmts code s).i
 
 /-! ### Stage cursors, events, and kernel-checked cuts -/
 
-/-- The 10 stages of a ring consumer CTA `(r, pid)` across `ringReady`, round 0
-(`reduceTopkNoBiasBody` + `CounterRepair.ring`), `ringReceive` (wait + `__syncthreads()`),
-and round 1 (`reduceTopkBiasBody` + `CounterRepair.ring`). -/
+/-- The 12 stages of a ring consumer CTA `(r, pid)` across `ringReady`, round 0
+(`reduceTopkNoBiasBody` + `CounterRepair.ring`, with `r0Fence` before last-arriver `signal_op`),
+`ringReceive` (wait + `__syncthreads()`), and round 1 (`reduceTopkBiasBody` +
+`CounterRepair.ring`, with `r1Fence` before last-arriver `signal_op`). -/
 inductive RPC
   | ready
   | r0ComputePub
+  | r0Fence
   | r0Branch (last : Bool)
   | r1Wait
   | r1PhaseArr
   | r1PhaseWait
   | r1ComputePub
+  | r1Fence
   | r1Branch (last : Bool)
   | done
   | stuck
@@ -597,10 +604,21 @@ def resumeNext (o : Option CutResult) (vs : List (Option MemCell)) : Cursor :=
   | some (g, rest) => rest.resume g vs
   | none => { work := [] }
 
-/-- Exact resumed cursor after round 0's `rs_counter` RMW returns `0` (`last = false`) or `1` (`last = true`). -/
-def kR0Branch (r : Nat) (last : Bool) : Cursor :=
+/-- Exact resumed cursor after round 0's `rs_counter` RMW returns `1` (`last = true`),
+entering `libshmem_device.fence()` inside `if value == npid - 1:`. -/
+def kR0Fence (r : Nat) : Cursor :=
   resumeNext ((r0Tail r).prepare (ringArgs r 0) (setRingRegs r 0 (peerOf r) default))
-    [some (.of .nat (if last then 1 else 0))]
+    [some (.of .nat 1)]
+
+/-- Exact resumed cursor for round 0's branch after the `rs_counter` RMW: `last = false`
+resumes directly from `old = 0` into `ringReceive`; `last = true` resumes past `kR0Fence`
+into `signal_op`. -/
+def kR0Branch (r : Nat) : Bool → Cursor
+  | Bool.false =>
+    resumeNext ((r0Tail r).prepare (ringArgs r 0) (setRingRegs r 0 (peerOf r) default))
+      [some (.of .nat 0)]
+  | Bool.true =>
+    resumeNext ((kR0Fence r).prepare (ringArgs r 0) (setRingRegs r 0 (peerOf r) default)) [none]
 
 /-- Exact resumed cursor after round 0's last-arriver `signal_op` (entering `ringReceive`). -/
 def kR1Wait (r : Nat) : Cursor :=
@@ -614,20 +632,33 @@ def kR1PhaseArr (r : Nat) : Cursor :=
 def kR1PhaseWait (r pid : Nat) : Cursor :=
   resumeNext ((kR1PhaseArr r).prepare (ringArgs r pid) (setRingRegs r pid r default)) [none]
 
-/-- Exact resumed cursor after round 1's `rs_counter` RMW returns `0` or `1`. -/
-def kR1Branch (r : Nat) (last : Bool) : Cursor :=
+/-- Exact resumed cursor after round 1's `rs_counter` RMW returns `1` (`last = true`),
+entering `libshmem_device.fence()` inside `if value == npid - 1:`. -/
+def kR1Fence (r : Nat) : Cursor :=
   resumeNext (ringElectedBody.start.prepare (ringArgs r 0) (setRingRegs r 0 r default))
-    [some (.of .nat (if last then 1 else 0))]
+    [some (.of .nat 1)]
+
+/-- Exact resumed cursor for round 1's branch after the `rs_counter` RMW: `last = false`
+resumes directly from `old = 0` (finished); `last = true` resumes past `kR1Fence` into
+`signal_op`. -/
+def kR1Branch (r : Nat) : Bool → Cursor
+  | Bool.false =>
+    resumeNext (ringElectedBody.start.prepare (ringArgs r 0) (setRingRegs r 0 r default))
+      [some (.of .nat 0)]
+  | Bool.true =>
+    resumeNext ((kR1Fence r).prepare (ringArgs r 0) (setRingRegs r 0 r default)) [none]
 
 /-- Cursor of stage `s` for ring consumer CTA `(r, pid)`. -/
 def ringCursor (r pid : Nat) : RPC → Cursor
   | .ready => ringReadyBody.start
   | .r0ComputePub => r0Cursor r pid
+  | .r0Fence => kR0Fence r
   | .r0Branch last => kR0Branch r last
   | .r1Wait => kR1Wait r
   | .r1PhaseArr => kR1PhaseArr r
   | .r1PhaseWait => kR1PhaseWait r pid
   | .r1ComputePub => r1Cursor r
+  | .r1Fence => kR1Fence r
   | .r1Branch last => kR1Branch r last
   | .done => { work := [] }
   | .stuck => { work := [] }
@@ -661,12 +692,14 @@ reference launch state `default`). -/
 def ringGroup (r pid : Nat) : RPC → Option (Emission × List Emission)
   | .ready => some (⟨ringAgent r pid, .wait (.word ⟨.global r, "ready", 0⟩) .eq 1 (.atomic .gpu .acquire), .noValue⟩, [])
   | .r0ComputePub => headsOfCut (ringAgent r pid) ((r0Tail r).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) default))
+  | .r0Fence => some (⟨ringAgent r pid, .fence (.shmem .release), .noValue⟩, [])
   | .r0Branch Bool.true => some (⟨ringAgent r pid, .bump ⟨.word ⟨.global (peerOf r), "symm_signal", peerOf r⟩, .set, 1, .shmem .release⟩, .noValue⟩, [])
   | .r0Branch Bool.false => some (⟨ringAgent r pid, .wait (.word ⟨.global r, "symm_signal", r⟩) .eq 1 (.shmem .acquire), .noValue⟩, [])
   | .r1Wait => some (⟨ringAgent r pid, .wait (.word ⟨.global r, "symm_signal", r⟩) .eq 1 (.shmem .acquire), .noValue⟩, [])
   | .r1PhaseArr => some (⟨ringAgent r pid, .bump ⟨.phase ⟨r, [pid]⟩ 0, .add, 1, .atomic .cta .release⟩, .noValue⟩, [])
   | .r1PhaseWait => some (⟨ringAgent r pid, .wait (.phase ⟨r, [pid]⟩ 0) .ge 1 (.atomic .cta .acquire), .noValue⟩, [])
   | .r1ComputePub => headsOfCut (ringAgent r pid) (ringElectedBody.start.prepare (ringArgs r pid) (setRingRegs r pid r default))
+  | .r1Fence => some (⟨ringAgent r pid, .fence (.shmem .release), .noValue⟩, [])
   | .r1Branch Bool.true => some (⟨ringAgent r pid, .bump ⟨.word ⟨.global (peerOf r), "symm_signal", r⟩, .set, 1, .shmem .release⟩, .noValue⟩, [])
   | .r1Branch Bool.false => none
   | .done => none
@@ -765,8 +798,17 @@ theorem cut_r1ComputePub (r pid : Fin 2) (b : BlockState) :
   simp only [ringCursor, headsOfCut, hc1, Option.bind_some, hpair.2]
   simpa [headsOfCut] using htail_heads
 
-/-- Stage 2 (`r0Branch`): after round 0's counter RMW returns `0` (`false`, skips `signal_op`
-and directly enters `ringReceive`) or `1` (`true`, emits `signal_op` to peer's `symm_signal[peerOf r]`). -/
+/-- Stage `r0Fence`: after round 0's counter RMW returns `1` (`last = true`), emits
+`libshmem_device.fence()` as `(.fence (.shmem .release), [])` directly before `signal_op`. -/
+theorem cut_r0Fence (r pid : Fin 2) (b : BlockState) :
+    ((ringCursor r pid .r0Fence).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)).isSome = Bool.true ∧
+    ((ringCursor r pid .r0Fence).enter (setRingRegs r pid (peerOf r) b)).isSome = Bool.true ∧
+    headsOfCut (ringAgent r pid) ((ringCursor r pid .r0Fence).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)) =
+      ringGroup r pid .r0Fence := by
+  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+
+/-- Stage `r0Branch`: after round 0's counter RMW returns `0` (`false`, skips `if value == npid - 1:`
+and directly enters `ringReceive`) or after `r0Fence` (`true`, emits `signal_op` to peer's `symm_signal[peerOf r]`). -/
 theorem cut_r0Branch (r pid : Fin 2) (last : Bool) (b : BlockState) :
     ((ringCursor r pid (.r0Branch last)).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)).isSome = Bool.true ∧
     ((ringCursor r pid (.r0Branch last)).enter (setRingRegs r pid (peerOf r) b)).isSome = Bool.true ∧
@@ -799,7 +841,16 @@ theorem cut_r1Phase (r pid : Fin 2) (b : BlockState) :
     exact ⟨⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩,
            ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩⟩
 
-/-- Stage 7 (`r1Branch`): after round 1's counter RMW returns `0` (`false`, finishes) or `1`
+/-- Stage `r1Fence`: after round 1's counter RMW returns `1` (`last = true`), emits
+`libshmem_device.fence()` as `(.fence (.shmem .release), [])` directly before `signal_op`. -/
+theorem cut_r1Fence (r pid : Fin 2) (b : BlockState) :
+    ((ringCursor r pid .r1Fence).prepare (ringArgs r pid) (setRingRegs r pid r b)).isSome = Bool.true ∧
+    ((ringCursor r pid .r1Fence).enter (setRingRegs r pid r b)).isSome = Bool.true ∧
+    headsOfCut (ringAgent r pid) ((ringCursor r pid .r1Fence).prepare (ringArgs r pid) (setRingRegs r pid r b)) =
+      ringGroup r pid .r1Fence := by
+  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+
+/-- Stage `r1Branch`: after round 1's counter RMW returns `0` (`false`, finishes) or after `r1Fence`
 (`true`, emits `signal_op` to peer's `symm_signal[r]`). -/
 theorem cut_r1Branch (r pid : Fin 2) (last : Bool) (b : BlockState) :
     ((ringCursor r pid (.r1Branch last)).prepare (ringArgs r pid) (setRingRegs r pid r b)).isSome = Bool.true ∧
@@ -885,10 +936,12 @@ theorem r1_store_eq (a b c d s0 s1 : ℝ) :
 #axiomsClean rmw_groups_event
 #axiomsClean cut_ready
 #axiomsClean cut_r0ComputePub
+#axiomsClean cut_r0Fence
 #axiomsClean cut_r0Branch
 #axiomsClean cut_r1Wait
 #axiomsClean cut_r1Phase
 #axiomsClean cut_r1ComputePub
+#axiomsClean cut_r1Fence
 #axiomsClean cut_r1Branch
 #axiomsClean cut_done
 #axiomsClean pid1_mem_unchanged

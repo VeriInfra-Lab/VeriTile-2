@@ -214,11 +214,35 @@ example (src dst other : RegionName) : Body := with_triton_signature plainAbi in
   tl.store(dst + pid, tl.load(c + pid))
 }
 
+-- A pointer parameter's name rebound to a value is no longer that pointer:
+-- `x = g` after `g = tl.load(f + pid)` elaborates as without the alias
+-- adapter, whose rewrite the parenthesized spelling never matches.
+private def shadowAbi : CallSignature where
+  pointers := [("f", .i32), ("g", .i32)]
+
+theorem shadowedAlias (f g : RegionName) :
+    (with_triton_signature shadowAbi in triton {
+      r = dl.rank()
+      pid = tl.program_id(0)
+      g = tl.load(f + pid)
+      x = g
+      tl.store(f + pid, x)
+    } : Body) =
+    (with_triton_signature shadowAbi in triton {
+      r = dl.rank()
+      pid = tl.program_id(0)
+      g = tl.load(f + pid)
+      x = (g)
+      tl.store(f + pid, x)
+    } : Body) := rfl
+
 #axiomsClean plainAliasZero
+#axiomsClean shadowedAlias
 -- #1534 refusal 3 (D3 L281-L286, non-repair N1): `alias + n - 1` over a
 -- product with the rank count is refused, since a Nat lowering would stop at
--- `alias + 0` where Triton reads `alias - 1`; with `n` cast to int32 it is the
--- signed subtraction Triton performs.
+-- `alias + 0` where Triton reads `alias - 1`. The int32 cast of `n` wraps only
+-- the operand: the `- 1` is unbounded Int and the offset is clamped to Nat, so
+-- this matches Triton only for 1 <= n < 2^31 (at `n = 0` it reads `a + 0`).
 private def countAbi : CallSignature where
   pointers := [("src", .i32), ("dst", .i32)]
   constexpr := ["E"]

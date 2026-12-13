@@ -25,7 +25,9 @@ equalities, so when two iterations run as the same agent (threads repeat),
 their meanings must leave registers unchanged (`KeepsLocal`); a future A5
 statement semantics has to give such iteration meanings. No lemma yet links a
 thread running its assigned iterations as one segment to `runAll` over those
-iterations. Statements unsigned (`sign-off` ticket).
+iterations (#1553). The six definitions and five theorems named above were
+signed on 2026-12-12 (#101); `cellMap_keepsLocal` and `cellMap_footprintSound`
+are unsigned.
 -/
 import VeriTile.Dist.Segment
 import VeriTile.Dist.Slice
@@ -37,17 +39,17 @@ open VeriTile.Triton (BlockState MemCell)
 
 namespace Parallel
 
-/-- Unsigned. Run segments one after another; `none` at the first failed run. -/
+/-- Signed (#101). Run segments one after another; `none` at the first failed run. -/
 def runAll : List Segment → DistState → Option DistState
   | [], σ => some σ
   | s :: rest, σ => (s.run σ).bind (runAll rest)
 
-/-- Unsigned. A run changes memory only: every agent keeps its registers, launch
+/-- Signed (#101). A run changes memory only: every agent keeps its registers, launch
 metadata and undefined-value oracle. -/
 def KeepsLocal (seg : Segment) : Prop :=
   ∀ σ σ', seg.run σ = some σ' → σ' = { σ with cell := σ'.cell }
 
-/-- Unsigned. The A5.7 obligation for the iterations `idx` of a `T.Parallel`
+/-- Signed (#101). The A5.7 obligation for the iterations `idx` of a `T.Parallel`
 loop whose iteration `i` means the segment `it i`, started in `σ`: the
 iterations are distinct, their footprints are sound, a write of one iteration
 meets neither a read nor a write of another, and two iterations run as
@@ -183,7 +185,7 @@ private theorem transport {x y : Segment} (hx : x.FootprintSound) (hy : y.Footpr
     rw [hn] at hτ
     cases hτ
 
-/-- Unsigned. Proved by A5.7. Two non-interfering segments commute, failure
+/-- Signed (#101). Proved by A5.7. Two non-interfering segments commute, failure
 included. -/
 theorem commute {x y : Segment} (hx : x.FootprintSound) (hy : y.FootprintSound) {σ : DistState}
     (hxy : Disjoint (x.writes σ) (y.reads σ ∪ y.writes σ))
@@ -274,7 +276,7 @@ theorem Obligation.step {ι : Type} {it : ι → Segment} {x : ι} {l : List ι}
   rw [(same i hi).2, (same j hj).1, (same j hj).2]
   exact h.apart i (List.mem_cons_of_mem x hi) j (List.mem_cons_of_mem x hj) hij
 
-/-- Unsigned. Proved by A5.7. Under the obligation, the iterations run in any
+/-- Signed (#101). Proved by A5.7. Under the obligation, the iterations run in any
 order reach the state that the source order reaches, and fail exactly when it
 fails. -/
 theorem runAll_perm {ι : Type} {it : ι → Segment} {idx order : List ι} {σ : DistState}
@@ -310,7 +312,7 @@ private theorem runAll_congr {ι : Type} {f g : ι → Segment} {l : List ι}
     | none => rfl
     | some σ' => exact ih (fun i hi => h i (List.mem_cons_of_mem x hi)) σ'
 
-/-- Unsigned. Proved by A5.7. Any thread count: `body a i` is iteration `i` run
+/-- Signed (#101). Proved by A5.7. Any thread count: `body a i` is iteration `i` run
 by agent `a`, and `assign i` is the thread that runs iteration `i`, so any
 number of threads and any distribution of iterations over them is one
 `assign`. Under the obligation for the assigned iterations, if an iteration
@@ -327,7 +329,7 @@ theorem runAll_threads {ι : Type} (body : Agent → ι → Segment) (assign : �
 
 /-! ## Element-wise iterations -/
 
-/-- Unsigned. The segment of one element-wise iteration run by agent `a`: the cell `dst`
+/-- Signed (#101). The segment of one element-wise iteration run by agent `a`: the cell `dst`
 receives `f` of the cell `src`. -/
 def cellMap (a : Agent) (src dst : Addr) (f : MemCell → MemCell) : Segment where
   agent := a
@@ -387,7 +389,7 @@ theorem cellMap_footprintSound {a : Agent} {c : Cta} (ha : a.cta? = some c) (src
     · exact sameLocal_trans (sameLocal_symm (DistState.sameLocal_putCell σ₁ _ _ a))
         (sameLocal_trans hl (DistState.sameLocal_putCell σ₂ _ _ a))
 
-/-- Unsigned. Proved by A5.7. The obligation of an element-wise loop: each
+/-- Signed (#101). Proved by A5.7. The obligation of an element-wise loop: each
 iteration `i` writes `f i` of `src i` into `dst i` as agent `a i` (a CTA, group
 or thread that sees `dst i`), and no destination of one iteration is the
 destination or the source of another. Agents may repeat. -/
@@ -410,7 +412,7 @@ end Parallel
 
 /-! ## The `T.Parallel` hook -/
 
-/-- Unsigned. The iteration space of a `T.Parallel` hook whose extents are integer
+/-- Signed (#101). The iteration space of a `T.Parallel` hook whose extents are integer
 literals, in source order: row-major, the last binder fastest. `none` when an
 extent is not a literal. -/
 def ParallelObligation.iterations (o : ParallelObligation) : Option (List (List Nat)) :=
@@ -419,14 +421,14 @@ def ParallelObligation.iterations (o : ParallelObligation) : Option (List (List 
       some ((List.range n).flatMap fun i => rest.map (i :: ·))
     | _, _, _, _ => none) (some [[]])
 
-/-- Unsigned. The A5.7 obligation on a `T.Parallel` hook: its iteration space
+/-- Signed (#101). The A5.7 obligation on a `T.Parallel` hook: its iteration space
 is known and its iterations, with iteration `is` meaning `meaning is`, meet
 `Parallel.Obligation` from `σ`. -/
 def ParallelObligation.Holds (o : ParallelObligation) (meaning : List Nat → Segment)
     (σ : DistState) : Prop :=
   ∃ idx, o.iterations = some idx ∧ Parallel.Obligation meaning idx σ
 
-/-- Unsigned. Proved by A5.7. A `T.Parallel` loop whose obligation holds for
+/-- Signed (#101). Proved by A5.7. A `T.Parallel` loop whose obligation holds for
 the iterations as the threads run them equals its sequential meaning, for any
 iteration order and any assignment of iterations to threads, provided an
 iteration runs the same whichever thread runs it. -/
