@@ -434,6 +434,24 @@ This is an ordering theorem, without a claim that every word contributes
 to that CTA's output. `Stream.no_pending_fault` excludes all four pending
 transfer fault cases on every prefix.
 
+[Stream.scatter_inv](Proofs/HostShardScatter.lean) tracks the exact scatter
+inputs and each rank's writes as soon as the corresponding segment runs.
+[Stream.recv_from and second_round](Proofs/HostShardFlags.lean) follow the
+physical K11 flag across both rounds. Each receive has a release from the
+specified sender. The first receive only needs some such release after the
+first scatter. The second must use the second release, because the first
+receive resets the flag and each send site runs at most once.
+
+[Stream.cross_rank](Proofs/HostShardLocal.lean) gives signed HB from each
+peer's scatter publication to the actual reduction join. The reduction
+only needs the two senders on its node. `Stream.outgoing` and
+`Stream.copied_local` prove the BF16 words computed by the two segments,
+including the own-slice copy, with arbitrary input words. `Stream.resident`
+proves that each K12 source word and each own-slice word stays correct
+from its producing segment onward, including after packet deliveries.
+These statements concern the source and local partial sums, before the
+final reduction over nodes.
+
 The new launch inherits WholeGrid's `.ownRank` reach. K11 system-scope
 atomics coordinate the local scatter. Each delivered K12 payload is read
 at its destination PE. No claim relies on a third PE reading delivered
@@ -454,9 +472,12 @@ scatter producer. Its wait actually fires after the producer publishes,
 with HB from history index 2 to index 3. Changing the K12 threshold from
 1 to 0 breaks the first-cut check. Lowering the K11 return threshold
 from 128 to 127 breaks the all-participants result.
+The client checks the last scatter word in that four-step run and both
+partial sums after rank 3 finishes its reduction. Switching the scatter
+round or the K12 source rank breaks these checks.
 Run `lake build tests.lean.dist.Tutorial06HostStream`.
 
 DRF, cursor fault freedom, completion from every prefix and S7 on every
-completion of **Stream.launch** remain open. In particular, the native
-cross-rank flags still need to connect the peer scatter writes to the
-local reductions. No signed result or ledger classification changes.
+completion of **Stream.launch** remain open. The outgoing word
+still needs to be tracked through the sender snapshot, delivery and
+grid reduction to the final observation. No signed result or ledger classification changes.

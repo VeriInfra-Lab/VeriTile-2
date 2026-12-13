@@ -1,5 +1,5 @@
 import bench.dist.tutorials.T06.Proofs.HostShardStale
-import bench.dist.tutorials.T06.Proofs.HostShardDelivery
+import bench.dist.tutorials.T06.Proofs.HostShardLocal
 import tests.lean.dist.FetchAddObservation
 
 /-! Non-vacuous #1612 witnesses, for both actual dispatch geometries. -/
@@ -137,6 +137,42 @@ theorem remote_both :
     RemoteRead ⟨Bool.true,257,65,putCellWrites⟩ 3 ⟨16704,by decide⟩ :=
   ⟨remote_read _ _ (by decide) _,remote_read _ _ (by decide) _⟩
 
+/-- In the concrete blocked-lane run the selected word of this rank's scatter
+is present when the wait fires. At a finished reduction role both the
+outgoing K12 source and the own slice still contain the specified words. -/
+def PartialSums (g : Shape) (j : Fin g.size) : Prop :=
+  let l := HostShard.Stream.launch g
+  let s := l.initial (HostShard.Stream.boot g tensorWords bf16ZeroAmbient)
+  let a := HostShard.Stream.main g 3
+  let b := FullHost.k11Lane 3 0 127
+  (∃ f, Run l s [.agent b,.agent a,.agent a,.agent b] f ∧
+    (f.history[3]? >>= Occurrence.event?) =
+      some (b,(FullHost.acqEm b (FullHost.k11Start 3 0) 1).event) ∧
+    f.mem.cell (scatter 0 (3,1,j)) =
+      HostShard.Stream.inputWord (g:=g) tensorWords (pull 0 (3,1,j))) ∧
+  ∀ cs f, Run l s cs f → f.pc (HostShard.Stream.reduce g 3) = none →
+    f.mem.cell (Shard.source 3 g.size j) = bf16Payload (words (tensorWords (m:=g.rows) (n:=g.cols)) 0 3 j) ∧
+    f.mem.cell (own (3,j)) = bf16Payload (words (tensorWords (m:=g.rows) (n:=g.cols)) 1 3 j)
+
+theorem partial_sums (g : Shape) (j : Fin g.size) : PartialSums g j := by
+  constructor
+  · obtain ⟨f,run,_,wake,_⟩ := HostShard.Stream.interleaved g tensorWords bf16ZeroAmbient 3 127
+    exact ⟨f,run,wake,HostShard.Stream.scatter_started run 3 0 127 (j:=3) wake (3,1,j)
+      (by change LocalReduction.rankAt (LocalReduction.node 3) 1 = 3; decide)⟩
+  · intro cs f run done
+    rw [src_eq]
+    exact ⟨HostShard.Stream.resident run 3 0 j (by simp [HostShard.Stream.Past,done]),
+      HostShard.Stream.resident run 3 1 j (by simp [HostShard.Stream.Past,done])⟩
+
+theorem partial_both :
+    PartialSums ⟨Bool.false,2,3,putCellWrites⟩ ⟨5,by decide⟩ ∧
+    PartialSums ⟨Bool.true,257,65,putCellWrites⟩ ⟨16704,by decide⟩ :=
+  ⟨partial_sums _ _,partial_sums _ _⟩
+
+#axiomsClean partial_sums
+#print_trust_assumptions partial_sums
+#axiomsClean partial_both
+#print_trust_assumptions partial_both
 #axiomsClean remote_read
 #print_trust_assumptions remote_read
 #axiomsClean remote_both
