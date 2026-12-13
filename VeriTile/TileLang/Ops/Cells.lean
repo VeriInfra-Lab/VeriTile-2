@@ -49,6 +49,45 @@ slice `X[0:k, :]` of the first axis of a dense allocation is also dense at offse
 def Region.isDense (r : Region) : Bool :=
   r.base.offset == 0 && r.layout == (denseAxes r.extents).map fun ax => (ax.extent, ax.stride)
 
+/-- UNSIGNED. Exact full-region check against an allocated buffer shape (`is_full_region`,
+`tilelang/utils/language.py:528`): offset 0 and axes equal to the dense row-major axes of
+`allocShape`. Unlike `Region.isDense`, a prefix slice `X[0:k, :]` with `k < allocShape[0]`
+returns `false`. -/
+def Region.isFull (allocShape : List Nat) (r : Region) : Bool :=
+  r.base.offset == 0 && r.layout == (denseAxes allocShape).map fun ax => (ax.extent, ax.stride)
+
+/-- UNSIGNED. The extents of `denseAxes shape` recover `shape`. -/
+theorem denseAxes_extents (shape : List Nat) : (denseAxes shape).map (·.extent) = shape := by
+  induction shape with
+  | nil => rfl
+  | cons n ns ih => simp [denseAxes, ih]
+
+/-- UNSIGNED. Specification of `Region.isFull`: zero offset and dense row-major layout of
+`allocShape`. -/
+theorem Region.isFull_iff {allocShape : List Nat} {r : Region} :
+    r.isFull allocShape = true ↔
+      r.base.offset = 0 ∧ r.layout = (denseAxes allocShape).map fun ax => (ax.extent, ax.stride) := by
+  simp [Region.isFull]
+
+/-- UNSIGNED. A full region of `allocShape` has extents equal to `allocShape`. -/
+theorem Region.extents_of_isFull {allocShape : List Nat} {r : Region}
+    (h : r.isFull allocShape = true) : r.extents = allocShape := by
+  have hl := (Region.isFull_iff.1 h).2
+  have := congrArg (List.map Prod.fst) hl
+  simpa [Region.layout, Region.extents, List.map_map, Function.comp_def, denseAxes_extents] using this
+
+/-- UNSIGNED. Every full region is dense at offset 0. -/
+theorem Region.isFull_implies_isDense {allocShape : List Nat} {r : Region}
+    (h : r.isFull allocShape = true) : r.isDense = true := by
+  have he := Region.extents_of_isFull h
+  obtain ⟨ho, hl⟩ := Region.isFull_iff.1 h
+  simp [Region.isDense, ho, hl, he]
+
+/-- UNSIGNED. A dense region at offset 0 is full with respect to its own extents. -/
+theorem Region.isFull_self_of_isDense {r : Region} (h : r.isDense = true) :
+    r.isFull r.extents = true := by
+  simpa [Region.isFull, Region.isDense] using h
+
 theorem mem_indices {idx ns : List Nat} : idx ∈ indices ns ↔ inBounds idx ns = true := by
   induction ns generalizing idx with
   | nil => cases idx <;> simp [indices, inBounds]
@@ -72,7 +111,7 @@ private theorem select_cons_point (v : Region) (ax : Axis) (axs : List Axis) (i 
       ({ v with base := { v.base with offset := v.base.offset + i * ax.stride },
                 axes := axs } : Region).select (rest.map fun j => .point (Int.ofNat j)) := by
   have hi' : (i : Int) < ax.extent := by exact_mod_cast hi
-  simp [Region.select, hv, List.forIn_cons, hi', Nat.cast_ofNat]
+  simp [Region.select, hv, List.forIn_cons, hi']
 
 /-- The element `idx` of `v` as a region of rank 0. -/
 private def elemOf (v : Region) (idx : List Nat) : Region :=
@@ -80,31 +119,21 @@ private def elemOf (v : Region) (idx : List Nat) : Region :=
 
 private theorem select_nil (v : Region) (hv : v.axes = []) :
     (v.select []).toOption = some (elemOf v []) := by
-  first
-  | (simp [Region.select, hv, elemOf, Region.addrAt, offsetOf]; done)
-  | (simp [Region.select, hv, elemOf, Region.addrAt, offsetOf]; rfl)
-  | (simp [Region.select, hv, elemOf, Region.addrAt, offsetOf, pure, Except.pure,
-      Except.toOption])
+  simp [Region.select, hv, elemOf, Region.addrAt, offsetOf]
+  rfl
 
 private theorem select_rank (v : Region) (subs : List Subscript)
     (h : subs.length ≠ v.axes.length) : (v.select subs).toOption = none := by
-  first
-  | (simp [Region.select, h]; done)
-  | (simp [Region.select, h]; rfl)
-  | (unfold Region.select; split <;> first | rfl | simp_all)
-  | (simp [Region.select, h]; split <;> rfl)
+  simp [Region.select, h]
+  rfl
 
 private theorem select_cons_out (v : Region) (ax : Axis) (axs : List Axis) (i : Nat)
     (rest : List Nat) (hv : v.axes = ax :: axs) (hi : ¬ i < ax.extent) :
     (v.select (Subscript.point (Int.ofNat i) :: rest.map fun j => .point (Int.ofNat j))).toOption =
       none := by
   have hi' : ¬ ((i : Int) < ax.extent) := by exact_mod_cast hi
-  first
-  | (simp [Region.select, hv, List.forIn_cons, hi']; done)
-  | (simp [Region.select, hv, List.forIn_cons, hi']; split <;> rfl)
-  | (simp [Region.select, hv, List.forIn_cons, hi']; rfl)
-  | (simp [Region.select, hv, List.forIn_cons, hi', Except.toOption, bind, Except.bind, throw,
-      throwThe, MonadExceptOf.throw])
+  simp [Region.select, hv, List.forIn_cons, hi']
+  split <;> rfl
 
 private theorem inBounds_cons_false {i : Nat} {rest : List Nat} {n : Nat} {ns : List Nat}
     (h : rest.length ≠ ns.length) : inBounds (i :: rest) (n :: ns) = false := by
