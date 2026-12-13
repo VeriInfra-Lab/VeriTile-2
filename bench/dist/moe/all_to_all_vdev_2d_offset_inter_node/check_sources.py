@@ -393,8 +393,13 @@ NON_REPAIRS = [
     # program-index arithmetic in Nat and refuses `p + nsplits - 1`
     # (pin L267-271; fixed source L281-286 before N2).
     # `nsplits` is already int32 in Triton, so the explicit cast changes no
-    # value; it selects the existing signed-cast lowering, under which
-    # `nsplits = 0` reads `p - 1` as in Triton instead of `p + 0`.
+    # value; it selects the existing signed-cast lowering. That lowering
+    # wraps only the operand to int32: the `- 1` is unbounded Int and the
+    # offset is clamped to Nat, so it matches Triton only for
+    # 1 <= nsplits < 2^31. At `nsplits = 0` the model reads `p + 0` where
+    # Triton reads `p - 1`. The D3 theorem must assume or derive
+    # `nsplits >= 1`; `nsplits = world_size * num_expert_per_rank` (pin L119,
+    # host L438), 4 at #1534's 2 x 2 geometry (the model's `inSplitsCell`).
     ("N1", "L267-271", [
         ("ld(in_offsets + nsplits - 1, ", f"ld(in_offsets + {CAST}, "),
         ("in_splits + nsplits - 1, ", f"in_splits + {CAST}, "),

@@ -217,8 +217,9 @@ example (src dst other : RegionName) : Body := with_triton_signature plainAbi in
 #axiomsClean plainAliasZero
 -- #1534 refusal 3 (D3 L281-L286, non-repair N1): `alias + n - 1` over a
 -- product with the rank count is refused, since a Nat lowering would stop at
--- `alias + 0` where Triton reads `alias - 1`; with `n` cast to int32 it is the
--- signed subtraction Triton performs.
+-- `alias + 0` where Triton reads `alias - 1`. The int32 cast of `n` wraps only
+-- the operand: the `- 1` is unbounded Int and the offset is clamped to Nat, so
+-- this matches Triton only for 1 <= n < 2^31 (at `n = 0` it reads `a + 0`).
 private def countAbi : CallSignature where
   pointers := [("src", .i32), ("dst", .i32)]
   constexpr := ["E"]
