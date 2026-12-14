@@ -4,22 +4,38 @@
 
 **The batch failed.** Of 506 cases, 471 passed all required checks, 32 had
 numerical mismatches and three did not compile. Of 733 requested tensors,
-730 came back. Of those, 690 passed and 40 failed. All measured write
-footprints and exact integer comparisons matched. There were 1,995
-disagreements on NaN or signed infinity and 20 finite errors over the gate.
-The stricter FP32 diagnostic flagged 4,252 cells in 28 tensors, 19 of which
-passed the required checks. No threshold was changed.
+730 came back: **252 were bit-identical** (exact raw bytes), **438 passed
+within tolerance** (passing all required checks without byte equality,
+including 52 `/special` tensors with `max_ulp == 0` that differed only in
+NaN payload or zero sign), and **43 failed** (40 numerical mismatches plus 3
+missing tensors from the three `B1/rms_rbe_matmul_rotary` compilation errors).
+All measured write footprints and exact integer comparisons matched. There were
+1,995 disagreements on NaN or signed infinity and 20 finite errors over the
+gate. The stricter FP32 diagnostic flagged 4,252 cells in 28 tensors, 19 of
+which passed the required checks. No threshold was changed.
 
-| Family | Cases | Expected tensors | Byte-identical | Passed including identical | Mismatched | Missing |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| A1 | 84 | 96 | 45 | 94 | 2 | 0 |
-| A2 | 114 | 186 | 57 | 184 | 2 | 0 |
-| B1 | 34 | 34 | 12 | 29 | 2 | 3 |
-| B2 | 54 | 72 | 54 | 72 | 0 | 0 |
-| C1 | 24 | 30 | 0 | 27 | 3 | 0 |
-| C2 | 118 | 219 | 11 | 188 | 31 | 0 |
-| Examples | 78 | 96 | 73 | 96 | 0 | 0 |
-| Total | 506 | 733 | 252 | 690 | 40 | 3 |
+**Claim boundary (FP-06):** The executable reference computes in binary64 and
+rounds at the output (with supported FP32/BF16 kernels using the source-rounded
+carrier where admitted). Agreement with the GPU is reported at a
+relative-and-absolute tolerance of `1e-2` (`|gpu − ref| ≤ 1e-2 + 1e-2 × |ref|`),
+on registered inputs, for 471 of 506 cases; 252 of 733 tensors were
+bit-identical. **This is a measurement, not a theorem.**
+
+| Family | Cases | Expected tensors | Bit-identical | Within-tolerance | Failed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A1 | 84 | 96 | 45 | 49 | 2 |
+| A2 | 114 | 186 | 57 | 127 | 2 |
+| B1 | 34 | 34 | 12 | 17 | 5 |
+| B2 | 54 | 72 | 54 | 18 | 0 |
+| C1 | 24 | 30 | 0 | 27 | 3 |
+| C2 | 118 | 219 | 11 | 177 | 31 |
+| Examples | 78 | 96 | 73 | 23 | 0 |
+| Total | 506 | 733 | 252 | 438 | 43 |
+
+`Failed` combines numerical mismatches (40 tensors) and missing outputs from
+compilation errors (3 tensors in `B1`, all from `B1/rms_rbe_matmul_rotary`).
+The three columns `Bit-identical`, `Within-tolerance`, and `Failed` are
+mutually exclusive and sum to `Expected tensors` in every row (`252 + 438 + 43 = 733`).
 
 The [GPU return](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1597#issuecomment-7693205123)
 ran the [request revision](https://github.com/VeriInfra-Lab/VeriTile-2/commit/c815bc453bb082c202161a453b1fd506ed17ea15)
@@ -79,6 +95,23 @@ explain each omission. A missing primary carries no empirical verdict.
 | [B1](../specs/B1/UNSUPPORTED.md) | `dequantize_rowwise`, `f8_conversion_utils`, `int8_dequant_matmul`, `int8_matmul_kernel`, `int8_matmul_quantization`, `int8_quantization`, `int_scaled_matmul`, `matmul_dequant_int4`, `matmul_dequantize`, `matmul_dequantize_int4`, `matmul_leakyrelu`, `matmul_leakyrelu_fp8`, `matmul_persistent_triton`, `matmul_triton_autotune`, `quant_transpose_kernel`, `quantize_copy_kv`, `quantize_global`, `quantize_kv_copy`, `quantize_kv_transform`, `rms_matmul_rbe`, `rms_rbe_matmul`, `rowwise_quantization_triton`, `triton_linear_activation`, `triton_matmul` |
 | [B2](../specs/B2/UNSUPPORTED.md) | `chunk_cumsum_kernel`, `chunked_cumsum_fwd`, `reversed_cumsum_scalar` |
 | [C1](../specs/C1/UNSUPPORTED.md) | `attention_forward_triton`, `attention_kernel`, `attention_kernel_aligned`, `attention_llama`, `attn_fwd_causal` |
+
+#### FP16 output codec policy (#1430)
+
+Owner decision on [#1430](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1430#issuecomment-7703921581)
+(2026-12-14): **mixed.** The shared interpreter file codec
+(`VeriTile/Interp/Run/FileProgram.lean`) handles FP16 output as follows:
+
+- **Matmul-class kernels** use **(B)**, an exact copy that relies on the
+  fixture producing representable FP16 values.
+- **Softmax, attention, and similar kernels** use **(A)**, a rounding encoder
+  as for BF16, documented explicitly as *"RNE of a binary64 result, may differ
+  by 1 ULP from fp32-intermediate hardware results"*.
+
+This affects about 21 unregistered I10-family rows (`B1`: 15, `A2`: 1, `C1`: 5)
+listed in the unsupported tables above. Implementation is deferred to the next
+interpreter batch; see
+[InterpInterface.md §5](../../../documents/InterpInterface.md#5-agreement-reporting-boundary-fp-06-and-fp16-output-codec-1430).
 
 ## Inputs and source binding
 
@@ -232,6 +265,95 @@ with a failed exceptional-value check.
 | `C2/schedules/fused_recurrent_delta_backward/special` | `dq` | I | 2 | 0 | 9 | `0xff800000` | `0x7e6c68c9` | 1.19209e-07 | 9.28942e-08 | 1 |
 | `C2/schedules/rope_transform_backward/special` | `k_ptr` | I | 1 | 0 | 26 | `0x7fffffff` | `0xff800000` | 0 | 0 | 0 |
 | `C2/streamk_matmul/special` | `C` | I | 1 | 0 | 16 | `0x7fffffff` | `0xff800000` | 0 | 0 | 0 |
+
+### Source-rounded carrier check on the 40 failing tensors
+
+Every failing tensor above used `VeriTile.Interp.Binary64.algebra` (`binary64`)
+because `Binary64.sourceRoundedAdmits` currently admits **0 of the 30 kernels**
+(all 30 use pointer/block-pointer accesses, `expandDim`, integer/index ops,
+`dot`/`dotTyped`, `atomicAdd`, `.fp16`, or untyped constants outside the
+syntactic admission predicate). To measure how many of the 40 failing tensors
+the source-rounded carrier (`VeriTile/Interp/Carrier/Float.lean`,
+`sourceRoundedAlgebra` with `cast := roundSource`, `binary := sourceBinary`,
+and `unary := roundSource ∘ unary`, supporting FP32 and BF16 only) resolves on
+its own, [`source_rounded_probe.lean`](../batches/seq-full-001/source_rounded_probe.lean)
+runs `sourceRoundedAlgebra` directly on the 31 `QKernel` failing cases (39
+tensors; `C2/streamk_matmul/special` runs through a custom `StreamK`
+control-source executor rather than `CAlgebra`), and
+[`source_rounded_residual.py`](../batches/seq-full-001/source_rounded_residual.py)
+scores all 40 tensors (plus sibling outputs of every executed case) against the
+published H800 bundle:
+
+| Family | Binary64 failed | Executed | Bit-identical | Within-tolerance | Failed | Unsupported / unexecuted | Residual total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 2 | 2 | 0 | 1 | 1 | 0 | 1 |
+| A2 | 2 | 2 | 1 | 1 | 0 | 0 | 0 |
+| B1 | 2 | 1 | 0 | 0 | 1 | 1 | 2 |
+| C1 | 3 | 3 | 0 | 3 | 0 | 0 | 0 |
+| C2 | 31 | 18 | 0 | 12 | 6 | 13 | 19 |
+| Total | 40 | 26 | 1 | 17 | 8 | 14 | 22 |
+
+**Exact residual counts:**
+
+- **Across all 40 binary64-failing tensors:** **18 resolved** (1 bit-identical:
+  `A2/rmsnorm_fused_llama/special` `Y`; 17 within-tolerance) and **22 residual**
+  (8 executed failures + 14 unsupported/unexecuted), with **0 sibling regressions**
+  on the other outputs of the 24 executed cases.
+- **Restricted to the 25 executed tensors in `sourceRoundedAlgebra`'s supported
+  FP32/BF16 dtype fragment** (excluding both FP16 `B1` tensors, the 12 `dot` /
+  `dotTyped` tensors, and `C2/streamk_matmul/special`): **18 resolved** (1
+  bit-identical, 17 within-tolerance) and **7 residual** — all 7 are GPU FMA
+  (`fma.rn.f32`) vs separate FP32 multiply-then-add overflow differences.
+  (`A2/rmsnorm_fused_llama/special` contains an intermediate `y.to(tl.float16)`
+  cast treated as identity by `sourceFormat`, which does not affect the
+  special-case output because FP32 variance overflow yields `rstd = 0` and exact
+  zero/NaN outputs.)
+
+**Resolved tensors (18):** `A1/geglu_tanh_triton_bwd/special` (`a`),
+`A2/layernorm_fwd_triton/special` (`Y`), `A2/rmsnorm_fused_llama/special` (`Y`,
+bit-identical), `C1/token_attn_llama2/special` (`Att_Out`),
+`C1/triton_attention_bwd_preprocess/special` (`Delta`),
+`C1/triton_attention_bwd_preprocess_shifted/special` (`Delta`),
+`C2/fused_recurrent_hgrn/special` (`ht`), `C2/fused_recurrent_retention/special`
+(`o`), `C2/fused_rwkv6_kernel/special` (`o`, `ht`), `C2/rope_embedding/special`
+(`Q`), `C2/rope_transform/special` (`q_ptr`), `C2/rotary_transform_ops/special`
+(`OUT`), `C2/schedules/chunk_gla_fwd_split/special` (`A`),
+`C2/schedules/diag_ssm_triton_backward/special` (`grad_lambda_ptr`),
+`C2/schedules/diag_ssm_triton_backward_complex/special` (`grad_lambda_ptr`),
+`C2/schedules/fused_recurrent_delta_backward/special` (`dq`), and
+`C2/schedules/rope_transform_backward/special` (`k_ptr`).
+
+**Residual tensors (22 = 8 executed failed + 14 unsupported/unexecuted):**
+
+| Case | Output | Status under `sourceRoundedAlgebra` | Binary64 → SR failing cells | Reason |
+| --- | --- | --- | --- | --- |
+| `A1/fifth_order_sph_harmonics/special` | `output_ptr` | Failed (executed) | 9 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` (`gpu=-inf`, `sr=NaN` at index 3) |
+| `B1/bgmv_shrink_kernel/special` | `out_ptr` | Unsupported (unexecuted) | 2 → n/a | `.fp16` outside `sourceFormat` and `atomicAdd = none` in `sourceRoundedAlgebra` |
+| `B1/lora_expand_gemv/special` | `out_ptr` | Failed (executed, FP16 unrounded) | 4 → 4 (`nan_inf`) | `.fp16` outside `sourceFormat` (`roundSource` is identity on `.fp16`) |
+| `C2/chunk_bwd_dqkg/normal` | `dq`, `dk`, `dg` (3) | Unsupported (unexecuted) | 3, 4, 1 → n/a | `dotTyped = none` in `sourceRoundedAlgebra` (and GPU TF32 rounding) |
+| `C2/chunk_bwd_dqkg/boundary` | `dq`, `dk` (2) | Unsupported (unexecuted) | 2, 2 → n/a | `dotTyped = none` in `sourceRoundedAlgebra` (and GPU TF32 rounding) |
+| `C2/chunk_bwd_dqkg/special` | `dk` | Unsupported (unexecuted) | 2 → n/a | `dotTyped = none` in `sourceRoundedAlgebra` |
+| `C2/chunk_delta_fwd/special` | `corrected` | Unsupported (unexecuted) | 17 → n/a | `dot = none` in `sourceRoundedAlgebra` |
+| `C2/chunk_gate_recurrence/special` | `O` | Failed (executed) | 1,829 → 192 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in recurrence |
+| `C2/chunk_gated_attention/special` | `o` | Unsupported (unexecuted) | 1 → n/a | `dot = none` in `sourceRoundedAlgebra` |
+| `C2/chunk_linear_attn/special` | `history` | Unsupported (unexecuted) | 2 → n/a | `dot = none` in `sourceRoundedAlgebra` |
+| `C2/chunk_retention/special` | `h`, `final_state` (2) | Unsupported (unexecuted) | 3, 1 → n/a | `dot = none` in `sourceRoundedAlgebra` |
+| `C2/chunk_retention_ops/special` | `h` | Unsupported (unexecuted) | 1 → n/a | `dot = none` in `sourceRoundedAlgebra` |
+| `C2/fused_recurrent_hgrn/special` | `o` | Failed (executed) | 4 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in recurrence |
+| `C2/schedules/diag_ssm_triton_backward_complex/special` | `grad_s_ptr`, `grad_x_ptr` (2) | Failed (executed) | 3 → 2, 1 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in complex pair |
+| `C2/schedules/diag_ssm_triton_forward_complex/special` | `y_ptr` | Failed (executed) | 7 → 5 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in complex pair |
+| `C2/schedules/fast_rope_embedding_backward/special` | `Q` | Failed (executed) | 4 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` |
+| `C2/streamk_matmul/special` | `C` | Unsupported (custom executor) | 1 → n/a | Custom `StreamK` executor (not a `QKernel`); `C[16]` is GPU FTZ on subnormal `2⁻¹⁴⁹` |
+
+To reproduce the source-rounded carrier check after running `matrix.py "$work"`
+and extracting `"$bundle/results/seq-full-001"` (see Replay and judgment below):
+
+```sh
+sr_out=$(mktemp -d)
+lake env lean --run "$batch/source_rounded_probe.lean" "$work" "$sr_out"
+PYTHONPATH=scripts python3 -B "$batch/source_rounded_residual.py" \
+  "$sr_out" "$bundle/results/seq-full-001"
+```
 
 ## Verdict by task and example
 

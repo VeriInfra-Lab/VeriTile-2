@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE))
 import judge
 import launch
 import matrix
+import source_rounded_residual
 from gpurun import run
 from interp import tensorfile
 from launch import extra
@@ -304,6 +305,71 @@ class ExampleAdapters(unittest.TestCase):
             for _, _, kw in self.launch(s)[1]:
                 self.assertIs(kw["enable_fp_fusion"], False)
         self.assertFalse(self.launch("VectorAdd")[0])
+
+
+class SourceRoundedResidualTests(unittest.TestCase):
+    def test_evaluate_separates_bit_identical_within_tolerance_failed_unsupported_and_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr_dir, raw_dir = root / "sr", root / "raw"
+            batch_file = root / "batch.json"
+            batch_file.write_text(json.dumps({
+                "batch_id": "seq-full-001",
+                "tests": [
+                    {"id": "A1/c1/special", "outputs": [{"name": "y", "dtype": "fp32", "shape": [1]}]},
+                    {"id": "A2/c2/special", "outputs": [
+                        {"name": "y", "dtype": "fp32", "shape": [1]},
+                        {"name": "sib", "dtype": "fp32", "shape": [1]},
+                    ]},
+                    {"id": "B1/c3/special", "outputs": [{"name": "y", "dtype": "fp32", "shape": [1]}]},
+                    {"id": "C2/c4/special", "outputs": [{"name": "y", "dtype": "fp32", "shape": [1]}]},
+                ],
+            }))
+
+            def write_word(base, case_id, name, word):
+                path = base / case_id / "out" / f"{name}.tensor"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tensorfile.write(path, tensorfile.Tensor("fp32", (1,), word.to_bytes(4, "little")))
+
+            # A1/c1: bit-identical (exact bytes)
+            write_word(raw_dir, "A1/c1/special", "y", 0x3f800000)
+            write_word(sr_dir, "A1/c1/special", "y", 0x3f800000)
+            # A2/c2: within-tolerance (NaN payload differs, passes gate) + sibling regression
+            write_word(raw_dir, "A2/c2/special", "y", 0x7fffffff)
+            write_word(sr_dir, "A2/c2/special", "y", 0x7fc00000)
+            write_word(raw_dir, "A2/c2/special", "sib", 0x3f800000)
+            write_word(sr_dir, "A2/c2/special", "sib", 0x40000000)
+            # B1/c3: failed (inf vs finite)
+            write_word(raw_dir, "B1/c3/special", "y", 0x7f800000)
+            write_word(sr_dir, "B1/c3/special", "y", 0x3f800000)
+            # C2/c4: unsupported (no sr output written)
+            write_word(raw_dir, "C2/c4/special", "y", 0x3f800000)
+
+            targets = (
+                ("A1/c1/special", "y", None),
+                ("A2/c2/special", "y", None),
+                ("B1/c3/special", "y", "fp16 unrounded"),
+                ("C2/c4/special", "y", "dot unsupported"),
+            )
+            result = source_rounded_residual.evaluate(sr_dir, raw_dir, batch_file, targets)
+            self.assertEqual(result["summary"], {
+                "binary64_failed": 4,
+                "executed": 3,
+                "bit_identical": 1,
+                "within_tolerance": 1,
+                "failed": 1,
+                "unsupported": 1,
+                "resolved": 2,
+                "residual_total": 2,
+            })
+            self.assertEqual(len(result["sibling_regressions"]), 1)
+            self.assertEqual(result["sibling_regressions"][0]["case"], "A2/c2/special")
+            md = source_rounded_residual.render_markdown(result)
+            self.assertIn("| A1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 |", md)
+            self.assertIn("| A2 | 1 | 1 | 0 | 1 | 0 | 0 | 0 |", md)
+            self.assertIn("| B1 | 1 | 1 | 0 | 0 | 1 | 0 | 1 |", md)
+            self.assertIn("| C2 | 1 | 0 | 0 | 0 | 0 | 1 | 1 |", md)
+            self.assertIn("| Total | 4 | 3 | 1 | 1 | 1 | 1 | 2 |", md)
 
 
 if __name__ == "__main__":

@@ -11,8 +11,12 @@ int32, int64, uint8 and bool inputs. It encodes FP32, FP64 and BF16 outputs,
 and it copies FP16 and integer outputs exactly. A value that the output type
 cannot hold fails instead of being rounded. It has no F8 decoder or encoder.
 Each row below names the remaining limit of the primary launch. That limit is
-either the shared codec (F8 storage, or computed FP16 outputs that need
-rounding, owner question #1430) or the interpreter. The binary64 fallback of decision 2a changes the
+either the shared codec (F8 storage, or computed FP16 outputs; owner question
+`#1430` was answered as **mixed** on 2026-12-14 — matmul-class keeps exact
+fixture-backed copies, softmax/attention/similar uses a rounding encoder —
+with implementation deferred to the next interpreter batch, see
+[InterpInterface.md §5](../../../../documents/InterpInterface.md#5-agreement-reporting-boundary-fp-06-and-fp16-output-codec-1430))
+or the interpreter. The binary64 fallback of decision 2a changes the
 arithmetic, not this ABI, and an FP32 buffer in place of the source storage
 would not exercise the source entry.
 

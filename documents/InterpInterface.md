@@ -251,6 +251,50 @@ The GPU protocol, section 9, pins neither SymPy nor mpmath.
 [Python Decimal power](https://docs.python.org/3/library/decimal.html#decimal.Context.power)
 (accessed 2026-11-24).
 
+## 5. Agreement reporting boundary (FP-06) and FP16 output codec (#1430)
+
+This section records reporting and codec policy outside the frozen statement
+fingerprints.
+
+### Claim boundary (FP-06)
+
+The executable reference computes in binary64 and rounds at the output (with
+supported FP32/BF16 kernels using the source-rounded carrier where admitted).
+Agreement with the GPU is reported at a relative-and-absolute tolerance of
+`1e-2` (`|gpu − ref| ≤ 1e-2 + 1e-2 × |ref|`), on registered inputs, for 471 of
+506 cases in `seq-full-001`; 252 of 733 tensors were bit-identical (438
+within-tolerance, 43 failed: 40 numerical mismatches and 3 missing from
+compilation errors). **This is a measurement, not a theorem.**
+
+Every `compare` batch report ([`scripts/interp/report.py`](../scripts/interp/report.py))
+reports three mutually exclusive columns per family:
+
+- **Bit-identical**: the comparison passed and the raw tensor bytes match
+  (`gpu.data == ref.data`, including unwritten sentinels, NaN payloads, and
+  zero signs).
+- **Within-tolerance**: the comparison passed all required checks (write
+  footprint, exact integers/booleans, NaN/Inf positions and infinity signs,
+  and the `1e-2` finite float gate) without raw-byte equality.
+- **Failed**: any required check failed, a tensor or reference was missing,
+  or the GPU test did not finish with status `ok`.
+
+### FP16 output codec policy (#1430)
+
+Owner decision on [#1430](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1430#issuecomment-7703921581)
+(2026-12-14): **mixed.** The shared interpreter file codec
+(`VeriTile/Interp/Run/FileProgram.lean`) handles FP16 output by kernel class:
+
+- **Matmul-class kernels** use **(B)**, an exact copy (`fp16Bits?`) that relies
+  on the fixture producing representable FP16 values.
+- **Softmax, attention, and similar kernels** use **(A)**, a rounding encoder
+  as for BF16, documented explicitly as *"RNE of a binary64 result, may differ
+  by 1 ULP from fp32-intermediate hardware results"*.
+
+This policy covers about 21 unregistered I10-family rows (`B1`: 15, `A2`: 1,
+`C1`: 5; listed under `experiments/interp_gpu/specs/{A2,B1,C1}/UNSUPPORTED.md`).
+Implementation of the mixed FP16 encoder is deferred to the next interpreter
+batch; until then `resultTensor` retains exact FP16 copying.
+
 ## NumPy runner
 
 `Carrier.exportPython` emits a module whose `run` entry point evaluates the typed
