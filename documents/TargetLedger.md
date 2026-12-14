@@ -2,7 +2,7 @@
 
 Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row per target kernel. Each row states which result holds, whether the Lean object is connected to the real source, and the evidence. A kernel-proof pull request updates its row ([ContributorGuide.md](ContributorGuide.md), rule 15).
 
-**State.** Updated on 2026-12-14 against fork `main` at `902373391`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
+**State.** Updated on 2026-12-14 against fork `main` at `c4c86c859`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
 
 ## Rules
 
@@ -135,6 +135,63 @@ The S7.5 work ([#70](https://github.com/VeriInfra-Lab/VeriTile-2/issues/70), PR 
 | D6 `allgather_group_gemm` kernels | `python/triton_dist/kernels/nvidia/allgather_group_gemm.py` | `proved on an abstract model` | partial | [Typed excerpts](../bench/dist/moe/allgather_group_gemm/Kernels.lean), [BarrierSite.lean](../bench/dist/moe/allgather_group_gemm/Proofs/BarrierSite.lean), [D6BarrierSite.lean](../tests/lean/dist/D6BarrierSite.lean), and [source and scope inventory](../bench/dist/moe/allgather_group_gemm/REPORT.md) | [LIT-b07](dist/LitmusTable.md) applies to NVSHMEM signal writers (`allgather.py`:269,376) polled by GEMM (600); [I6/W2](dist/PrimitiveSources.md) applies to driver writes (124,156,199,291,431,449). **(I)** Intra-node full-mesh pull can also read a remote payload before its nonzero CTAs finish copying (65–70,81–82; `allgather.py`:121–123). Partial transcription covers 57–82 at the two-PE FP16 specialization, 534–541 and 600–601. The separate collective-before-GEMM repair is unproved as a launch. Fixed path, consumer only ([#190](https://github.com/VeriInfra-Lab/VeriTile-2/issues/190), #1428): `launch_cta` (per program), `grid_cell_unique` and, on a `pureGridLaunch` model of the grid with the CTA barrier site erased, `consumer_launch` (`SoundLaunch`, `DRF`, no `Fault`, `ImplementsAll`, `CanCompleteFromEveryPrefix`, `Completes`) under the named premises `Gathered`, `RoutingTables`, `HostLaunch` and `LaunchBuffers` (`DRF` rests on `RoutingTables`' slot uniqueness from the unproved routing kernels; `LaunchBuffers` covers calls through `ag_group_gemm`; `Gathered` is the named assumption [A20 `d6_fixed_allgather_gathered`](dist/PrimitiveSources.md#a20-d6_fixed_allgather_gathered), signed 2026-12-11, an opaque premise of `consumer_launch` that `#print_trust_assumptions` reports); on the post-#1432 frontend launch across the `__syncthreads()` barrier site ([BarrierSite.lean](../bench/dist/moe/allgather_group_gemm/Proofs/BarrierSite.lean), public client [D6BarrierSite.lean](../tests/lean/dist/D6BarrierSite.lean)), `fixedBody_barrier_cut`, `consumer_barrier_launch`, `consumer_barrier_corresponds_to_consumer_launch`, `rawFrontendLaunch_transfers`, and the non-vacuous `barrier_launch_values` prove the same 6-part distributed judgment and cell-for-cell final-memory correspondence with `consumerLaunch` (and exact 1-to-1 lockstep transfer to raw `Launch Cursor`) under only those four named premises (`#print_trust_assumptions` reports only A20 `d6_fixed_allgather_gathered`, or `none` on `fixedBody_barrier_cut` and `barrierLaunch_sound`); the routing kernels remain unproved ([#1446](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1446)); int32 index arithmetic is a scope limit. The label rests on `consumer_launch` (and `consumer_barrier_launch`), consumer only. **Signed** (K-M.11, [#190](https://github.com/VeriInfra-Lab/VeriTile-2/issues/190), 2026-12-11, owner sign package D6 question S1 (b)): `consumer_launch` and `source_launch_body`; `noGather_fails`, `tail_undef_changes_output`, and the `BarrierSite.lean` theorems are gate-checked, not signed rows. Six whole roots and routing kernels ([#1446](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1446)) remain open. |
 | L1 `moe_forward_tilelang_shared`, `_routed` | TileLang `examples/fusedmoe/example_fusedmoe_tilelang.py` | `not started` | none | [#191](https://github.com/VeriInfra-Lab/VeriTile-2/issues/191), [#192](https://github.com/VeriInfra-Lab/VeriTile-2/issues/192) open | |
 | TileScale ports of D1, D2, D3, D4, D5, D6 | none yet (to be written) | `not started` | none | [#193](https://github.com/VeriInfra-Lab/VeriTile-2/issues/193)–[#196](https://github.com/VeriInfra-Lab/VeriTile-2/issues/196), [#284](https://github.com/VeriInfra-Lab/VeriTile-2/issues/284)–[#289](https://github.com/VeriInfra-Lab/VeriTile-2/issues/289) open | The pinned manifest has no source path for them. |
+
+### Reading platform evidence for the distributed rows
+
+For [DL-03](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1695), use the
+[per-test platform record](GpuExchangeProtocol.md#6-result-bundle-resultsbatch-id)
+together with the actual rank-to-device placement. These are checks on applying a
+result to a run. They do not add hypotheses to a signed statement. Missing evidence
+in older returns stays unknown. With one CUDA-visible device the peer matrices are empty.
+
+- **Atomic**. For every directed pair that accesses a shared peer atomic word,
+  check `cudaDevP2PAttrNativeAtomicSupported` from accessor to owner
+  ([A8](dist/PrimitiveSources.md#a8-p2p_native_atomic_supported)). A logical-node test double cannot supply it.
+- **Links**. Check the NVLink topology for the participating GPUs. Under decision
+  D2, applying global barrier or quiet visibility requires **NVLink alone**.
+  A nonzero link count does not certify the path used by an operation. A fixed
+  `global` launch field warrants review even when the proof may not need the
+  stronger visibility. A reach parameter permits selecting `ownRank` instead.
+- **Transport**. Check the NVSHMEM job evidence for each rank and repeat.
+  For [§5.9](dist/PrimitiveSources.md#59-nvshmem-host-on-stream), exclude direct
+  LDST and LDST_ATOMICS from the claimed host-barrier path. If the evidence
+  cannot distinguish the path, applicability remains open. An initialized
+  transport does not prove any particular transfer used it.
+
+The [A8 operation census](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1653#issuecomment-7692786977)
+and [reach census](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1699#issuecomment-7706015810)
+give the declaration-level evidence. The table names the relevant checks, including
+host and control paths only where indicated. It covers the 26 main distributed
+rows. K20 is the separate multi-node branch outside the single-node T08 claim.
+
+| Target | Platform evidence to check |
+| --- | --- |
+| K1 | Atomic for peer notification and polling. Links for the fixed global launch. |
+| K2 | Links and transport for the all-PE barriers outside the device-only result. |
+| K3 | Transport for the block put and signal wait. Links if using global visibility. |
+| K4 | Transport for both legs of the relay. Links if using global visibility. |
+| K5 | No peer operation in local ceil division. |
+| K6 | Transport for issuer quiet and signals. Links for global specializations only. |
+| K7 | No peer operation in the gather-index grid. |
+| K8 | No peer operation in the local quantizer. |
+| K9 | No peer operation in the local dequantizer. |
+| K10 | Atomic for the adjacent K11 invocation. Links for the fixed global launch. |
+| K11 | Atomic for each peer flag exchanged by CAS. |
+| K12 | Atomic for K11. Transport for the put and the T06 world barrier under §5.9. |
+| K13 | Same K11 atomic and §5.9 transport checks on the enclosing T06 path. |
+| K14 | Same K11 atomic and §5.9 transport checks on the enclosing T06 path. |
+| K15 | Atomic for both banks of the conditional fallback. Device selection is separate. |
+| K16 | Atomic for the system-scope store and poll of each shared flag. |
+| K17 | Links and transport for the fixed global launch and its repaired signal waits. |
+| K18 | Links and transport for the paired global producer launch. |
+| K19 | Links for the fixed global ring. The producer counter is local. |
+| K21 | Links and transport for ring publication. Check §5.9 separately for reuse. |
+| D1 | Transport for the two §5.9 barriers. Links for the separate global two-call comparison. |
+| D2 | Atomic for K11, transport for the gets. Links if relying on global visibility. |
+| D3 | Transport across nodes. Atomic on the old K11 relay only. Links cannot justify global visibility between nodes. |
+| D4 | Atomic and links for A2A. Transport for ring signal publication and waiting. |
+| D5 | Atomic for peer polling, links for the fixed global launches, transport for the host §5.9 path. |
+| D6 | No peer operation proved by the consumer alone. Check transport and any global visibility separately for the supplying gather. |
 
 ## 4. nanoGPT
 
