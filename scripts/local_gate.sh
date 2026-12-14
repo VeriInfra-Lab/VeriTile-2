@@ -83,7 +83,7 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
           "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests")
 python_suites=()
-for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical; do
+for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_v3*.py")
