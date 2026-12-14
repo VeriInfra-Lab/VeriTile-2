@@ -1,9 +1,9 @@
 # Source mutation proposals
 
-The eight classifications are **proposed, owner sign-off under #264**.
+The eight classifications are **signed by the owner on 2026-12-14 under #264**.
 The omit-fence and noncoherent-load rows follow the owner decision of
 2026-12-13 (#264, #265).
-This is the unsigned generator for #1537. Parsing a mutant makes no claim
+The generator comes from #1537. Parsing a mutant makes no claim
 about a GPU run, a lowering result or the detection rate of any checker.
 
 Run `python3 -B -m scripts.eval.mutate` from the repository root to rebuild
@@ -19,16 +19,18 @@ An empty baseline patch means the input is exactly the file on main.
 The tests undo just the named edit at a fixed site and compare the entire
 result with the baseline. Source edits require reviewing those sites again.
 
-| Operator | Site | Proposed classification and reason |
+| Operator | Site | Classification and reason |
 | --- | --- | --- |
-| Remove wait | A07 queue receiver | Real defect. The receiver loses its tail wait before the payload read. |
-| Narrow scope | Fixed T01 producer | Real defect. GPU scope excludes the remote consumer publishing empty. |
-| Omit fence | Fixed T01 consumer | Surviving mutant, equivalent under the model. Under A2 the notify is a system-scope atomic release; under W2 `__fence` produces no sync edge. Whether it is a hardware defect depends on A2, which was not tested. Not counted as detected. |
-| Noncoherent read | A07 queue receiver | Violates a source restriction, not detected. The sender writes the data read with `nc=True`, which E-TS5 forbids. The model lowers it to the same plain load as the control. |
-| Early read | Fixed T01 consumer | Real defect. One load moves ahead of the full wait. |
-| Stage modulus | TileLang two-stage barrier fixture | Benign change. The stage count is exactly two. |
-| Global operand | TileLang tail GEMM smoke example | Real defect. Global B has the right shape but the wrong storage tier for the [GEMM contract](TileLangSubset.md). |
-| Weaken release | A07 queue sender | Real defect. Weakening the sender's tail publication from `release` to `relaxed` breaks the release-acquire synchronizes-with edge to the receiver's wait. |
+| Remove wait | A07 queue receiver | Real defect. The receiver can read the payload before the sender publishes the tail. |
+| Narrow scope | Fixed T01 producer | Real defect. The producer's empty wait no longer covers the peer consumer. |
+| Omit fence | Fixed T01 consumer | Surviving mutant, equivalent under the model. Under A2 the notify is a system-scope atomic release and under W2 the fence adds no sync edge, so the model accepts the mutant. A hardware defect depends on A2, which is untested. |
+| Noncoherent read | A07 queue receiver | Violates a source restriction, not detected. The nc=True load of peer-written data violates E-TS5. The model lowers it to the same plain load as the control. |
+| Early read | Fixed T01 consumer | Real defect. The consumer reads the slot before acquiring its full flag. |
+| Stage modulus | TileLang two-stage barrier fixture | Benign change. With exactly two stages the stage count equals the parity modulus. |
+| Global operand | TileLang tail GEMM smoke example | Real defect. The same-shaped global B operand violates the GEMM input storage contract. |
+| Weaken release | A07 queue sender | Real defect. Weakening the sender's tail publication from release to relaxed breaks the release-acquire synchronizes-with edge to the receiver's wait. |
+
+**Limits.** The table quotes the classification and reason of each record in [the proposals](../experiments/eval/mutants/proposals.json); the JSON is the signed text. No row is a hardware conclusion: no classification rests on compiling a mutant or running it on a GPU, and the generator only parses the mutants. The E.2 verdicts for the A07 and T01 rows use hand-transcribed two-rank, one-word fixtures that collapse each rank to one lane. The omit-fence equivalence holds only under the model and is checked by S5 on one two-round replay (`omit_fence_limit`) and on the outputs of the one-round fixture (`omit_fence_output`); it uses A2 (the notify is a system-scope atomic release by the calling thread, which assumes nothing about stores issued by other threads) and the collapse of each rank to one lane, which for the full block rests on D8 (`__syncthreads` orders the other threads' accesses before the notify). The narrow-scope verdict rests on S5 alone, on one two-round replay; the model has no output-error theorem and no data-race theorem for it. A07 is a minimal program rewritten from TileScale documentation prose, not an example kernel; the E.2 verdicts neither compiled it nor passed it through front-end admission. Global operand makes no claim that the compiler or a GPU rejects the global B operand: its refutation uses the conservative GEMM preconditions `supportConservative` (A5.3, #97), which were unsigned when these rows were signed; this signature does not cover them. The deliverable's fence is met by omitting the W2 helper `__fence`. Not generated among the eight records: widening `"gpu"` to `"sys"` (no device-scope wait in the sources), omitting `quiet` (no call), omitting `libshmem_device.fence()` (T01 lines 133 and 166; follow-up #1626), and overwriting before the empty flag (not a single edit; the deliverable's "or" is met by early read).
 
 E.2 (#265) tally: five detected (remove wait, narrow scope, early read,
 global operand, weaken release), one benign control (stage modulus), one
