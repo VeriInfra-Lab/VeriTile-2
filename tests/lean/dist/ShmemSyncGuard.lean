@@ -3,9 +3,11 @@ import VeriTile.TileLang
 import VeriTile.Dist.Frontend.RegionHandoff
 import VeriTile.Dist.Frontend.SignalExecution
 import VeriTile.Dist.Frontend.SignalRegion
+import VeriTile.Dist.Frontend.TritonDist.CdivNumerator
 import VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.DistProcedures
+import VeriTile.Dist.Frontend.TritonDist.GridStep
 import VeriTile.Dist.Frontend.TritonDist.LaneSource
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
 import VeriTile.Dist.Frontend.TritonDist.RawKeywordConstants

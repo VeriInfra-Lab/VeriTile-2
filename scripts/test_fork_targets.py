@@ -606,6 +606,8 @@ done
     def test_registered_proof_error_fails_gate(self):
         # Exercise the real registry, Lake and gate exit status without replaying unrelated targets.
         env, trace, gate = self.stubs(jobs='1', replay='0')
+        # The Lake stub forwards only the exact new batch, so each build runs as its own call.
+        env['VERITILE_GATE_BUILD_BATCH'] = '1'
         project = trace.parent / 'fixture'
         scripts = project / 'scripts'
         scripts.mkdir(parents=True)

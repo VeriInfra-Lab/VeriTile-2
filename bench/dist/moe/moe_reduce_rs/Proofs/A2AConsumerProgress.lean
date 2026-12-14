@@ -31,7 +31,7 @@ open VeriTile.Bench.MoeReduceRS.A2AConsumerDRF VeriTile.Bench.MoeReduceRS.A2ACon
 open VeriTile.Bench.MoeReduceRS.A2AConsumerHist VeriTile.Bench.MoeReduceRS.A2AConsumerMeasure
 open VeriTile.Bench.MoeReduceRS.A2AConsumerEvents VeriTile.Bench.MoeReduceRS.A2AConsumerWords
 open private prepareLocal enterDist from VeriTile.Staging.Dist.TritonDistProgram
-open private view_setView_of_enter from bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerProducer
+open VeriTile.Bench.Dist.GuardedFootprint (view_setView_of_enter)
 noncomputable section
 
 def symmL : RegionName → Bool := (consumerArgs 0).symmetric

@@ -1,6 +1,7 @@
 import VeriTile.TileLang.DSL.Ast
 import VeriTile.TileLang.DSL.Exports
 import VeriTile.TileLang.DSL.Transfer
+import VeriTile.TileLang.DSL.NoncoherentCheck
 
 /-! Executable admission of a manually constructed or quoted source Program. It checks
 the source subset only; type/shape specialization and target-specific contracts
@@ -478,7 +479,8 @@ private def directOK (m : Mode) (hs : Helpers) (p : Procedure) : Bool := Id.run 
 selected mode, option, outer shape, helper scope/arity, call signatures and all nested
 operands. It does not assert that every admitted construct has executable semantics. -/
 def Program.accepted (p : Program) : Bool := Id.run do
-  unless p.tmaSourcesAccepted && (p.layouts.map (·.name)).Nodup && p.layouts.all LayoutHelper.valid &&
+  unless p.tmaSourcesAccepted && p.noncoherentLoadsAccepted &&
+      (p.layouts.map (·.name)).Nodup && p.layouts.all LayoutHelper.valid &&
       optionsOK (p.jit.getD []) do return false
   let mut hs : Helpers := p.layouts.map fun h => ⟨h.name, 1, true, false⟩
   match p.definition with
@@ -500,5 +502,14 @@ def Program.accepted (p : Program) : Bool := Id.run do
       hs := ⟨mac.name, mac.params.length, returns, true⟩ :: hs
     let [launch] := primFunc.body.dropWhile (staticOK p.mode) | return false
     return launchOK p.mode hs launch
+
+/-- Unsigned (#1593). Every admitted `Program` satisfies the E-TS5 noncoherent-load check
+(latent for `T.ld`-bearing TileScale programs until #1606 admits `T.ld`). -/
+theorem accepted_implies_noncoherentLoadsAccepted (p : Program)
+    (h : p.accepted = true) : p.noncoherentLoadsAccepted = true := by
+  cases hnc : p.noncoherentLoadsAccepted
+  · unfold Program.accepted at h
+    simp [hnc] at h
+  · rfl
 
 end VeriTile.TileLang

@@ -79,7 +79,7 @@ open VeriTile.Bench.MoeReduceRS.A2AConsumerCounter (writeAddr rmwEvent)
 open scoped VeriTile.Dist.Frontend.TritonDist
 open private bumpMem from VeriTile.Dist.Exec
 open private prepareLocal from VeriTile.Staging.Dist.TritonDistProgram
-open private view_setView_of_enter from bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerProducer
+open VeriTile.Bench.Dist.GuardedFootprint (view_setView_of_enter)
 noncomputable section
 set_option maxRecDepth 30000
 
@@ -1160,7 +1160,7 @@ private theorem std_r1_store_val {keep : Bool} {τ τ' : DistState}
   change τ'.view (ringAgent 1 0) = cut.evaluated.state at hv
   have htm : (ringElectedBody.start.prepare (ringArgs 1 0) (r1PostState 1 0 (τ.view (ringAgent 1 0)))).map
       (fun c => c.evaluated.state.mem) = some (r1PostState 1 0 (τ.view (ringAgent 1 0))).mem := by
-    ring_kernel_rfl
+    kernel_rfl
   have hmem_eq : cut.evaluated.state.mem = (r1PostState 1 0 (τ.view (ringAgent 1 0))).mem := by
     have hfull := congrArg (Option.map fun x => x.1.mem) (r1Cursor_prepare_full 1 0 (τ.view (ringAgent 1 0)))
     simp only [Fin.val_one, Fin.val_zero] at hfull
@@ -1197,7 +1197,7 @@ private theorem std_r0_store_val {keep : Bool} {τ τ' : DistState}
   change τ'.view (ringAgent 0 0) = cut.evaluated.state at hv
   have htm : ((r0Tail 0).prepare (ringArgs 0 0) (r0PostState 0 0 (τ.view (ringAgent 0 0)))).map
       (fun c => c.evaluated.state.mem) = some (r0PostState 0 0 (τ.view (ringAgent 0 0))).mem := by
-    ring_kernel_rfl
+    kernel_rfl
   have hmem_eq : cut.evaluated.state.mem = (r0PostState 0 0 (τ.view (ringAgent 0 0))).mem := by
     have hfull := congrArg (Option.map fun x => x.1.mem) (r0Cursor_prepare_full 0 0 (τ.view (ringAgent 0 0)))
     simp only [Fin.val_zero, peerOf] at hfull
@@ -1254,7 +1254,7 @@ private theorem orig_rmw_groups_event (r pid : Fin 2) :
       some (ringAgent r pid, .access .update (rsCounterAddr r (peerOf r)) (.atomic .sys .release), []) ∧
     (negRelGroup r pid .r1ComputePub).map (fun x => (x.1.actor, x.1.event, x.2)) =
       some (ringAgent r pid, .access .update (rsCounterAddr r r) (.atomic .sys .release), []) := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl⟩
 
 private def origRmwView (r pid seg : Nat) (o : Option (Emission × List Emission)) :
     Option (Agent × Event × List Emission × MemCell × MemCell) :=
@@ -1269,7 +1269,7 @@ private theorem orig_rmw0_group (r pid : Fin 2) : ∃ f : MemCell → MemCell,
   have hv : origRmwView r pid (peerOf r) (negRelGroup r pid .r0ComputePub) =
       some (ringAgent r pid, .access .update (rsCounterAddr r (peerOf r)) (.atomic .sys .release), [],
         .of .nat 1, .of .nat 2) := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   rcases hg : negRelGroup r pid .r0ComputePub with _ | ⟨⟨a, e, d⟩, t⟩
   · rw [hg] at hv; cases hv
   · rw [hg] at hv
@@ -1286,7 +1286,7 @@ private theorem origR0Cursor_prepare_full (r pid : Fin 2) (b : BlockState) :
       (fun c => (c.evaluated.state, bodyCode (r0ComputeBody r pid) ++ [restoreNpidStmt] ++ c.evaluated.code, c.next)) := by
   have hstep := r0Compute_step r pid b
   fin_cases r <;> fin_cases pid
-  all_goals rewrite_ring_chunk hstep; ring_kernel_rfl
+  all_goals rewrite_ring_chunk hstep; kernel_rfl
 
 private theorem origR1Cursor_prepare_full (r pid : Fin 2) (b : BlockState) :
     ((origR1Cursor r).prepare (ringArgs r pid) (setRingRegs r pid r b)).map
@@ -1295,7 +1295,7 @@ private theorem origR1Cursor_prepare_full (r pid : Fin 2) (b : BlockState) :
       (fun c => (c.evaluated.state, bodyCode (r1ComputeBody r) ++ [restoreNpidStmt] ++ c.evaluated.code, c.next)) := by
   have hstep := r1Compute_step r pid b
   fin_cases r <;> fin_cases pid
-  all_goals rewrite_ring_chunk hstep; ring_kernel_rfl
+  all_goals rewrite_ring_chunk hstep; kernel_rfl
 
 private theorem orig_cut_r0ComputePub (r pid : Fin 2) (b : BlockState) :
     ((origR0Cursor r pid).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)).isSome = Bool.true ∧
@@ -1305,15 +1305,15 @@ private theorem orig_cut_r0ComputePub (r pid : Fin 2) (b : BlockState) :
   have heq := congrArg (Option.map fun x => (x.1, x.2.2)) (origR0Cursor_prepare_full r pid b)
   simp only [Option.map_map] at heq
   have htail_some : ((origR0Tail r).prepare (ringArgs r pid) (r0PostState r pid b)).isSome = Bool.true := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   have htail_heads : headsOfCut (ringAgent r pid) ((origR0Tail r).prepare (ringArgs r pid) (r0PostState r pid b)) =
       negRelGroup r pid .r0ComputePub := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   obtain ⟨c2, hc2⟩ := Option.isSome_iff_exists.mp htail_some
   rw [hc2] at heq htail_heads
   obtain ⟨c1, hc1, hpair⟩ := Option.map_eq_some_iff.mp heq
   have hnext : c1.next = c2.next := (Prod.mk.inj hpair).2
-  refine ⟨by rw [hc1]; rfl, by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl, ?_⟩
+  refine ⟨by rw [hc1]; rfl, by fin_cases r <;> fin_cases pid <;> kernel_rfl, ?_⟩
   simp only [headsOfCut, hc1, Option.bind_some, hnext]
   simpa [headsOfCut] using htail_heads
 
@@ -1325,15 +1325,15 @@ private theorem orig_cut_r1ComputePub (r pid : Fin 2) (b : BlockState) :
   have heq := congrArg (Option.map fun x => (x.1, x.2.2)) (origR1Cursor_prepare_full r pid b)
   simp only [Option.map_map] at heq
   have htail_some : (origRingElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b)).isSome = Bool.true := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   have htail_heads : headsOfCut (ringAgent r pid) (origRingElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b)) =
       negRelGroup r pid .r1ComputePub := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   obtain ⟨c2, hc2⟩ := Option.isSome_iff_exists.mp htail_some
   rw [hc2] at heq htail_heads
   obtain ⟨c1, hc1, hpair⟩ := Option.map_eq_some_iff.mp heq
   have hnext : c1.next = c2.next := (Prod.mk.inj hpair).2
-  refine ⟨by rw [hc1]; rfl, by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl, ?_⟩
+  refine ⟨by rw [hc1]; rfl, by fin_cases r <;> fin_cases pid <;> kernel_rfl, ?_⟩
   simp only [headsOfCut, hc1, Option.bind_some, hnext]
   simpa [headsOfCut] using htail_heads
 
@@ -1406,7 +1406,7 @@ private theorem cut_noWait (r pid : Fin 2) (b : BlockState) :
     ((noWaitCursor r).enter (setRingRegs r pid (peerOf r) b)).isSome = Bool.true ∧
     headsOfCut (ringAgent r pid) ((noWaitCursor r).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)) =
       ringGroup r pid .r1PhaseArr := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
 def negNoWaitSpec : RingSpec where
   rc := negNoWaitCursor
@@ -1516,7 +1516,7 @@ private theorem cut_wait2 (r pid : Fin 2) (b : BlockState) :
     ((wait2Cursor r).enter (setRingRegs r pid (peerOf r) b)).isSome = Bool.true ∧
     headsOfCut (ringAgent r pid) ((wait2Cursor r).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)) =
       negWait2Group r pid .r1Wait := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
 def negWait2Spec : RingSpec where
   rc := negWait2Cursor
@@ -1588,7 +1588,7 @@ private theorem wait2_seg_no_symmSig (r pid : Fin 2) (b : BlockState) :
     have hcut_pure : cut.evaluated.code.all pureStmt = Bool.true := by
       have hp : ((wait2Cursor r).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) (σ.view (ringAgent r pid)))).map
           (fun c => c.evaluated.code.all pureStmt) = some Bool.true := by
-        fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+        fin_cases r <;> fin_cases pid <;> kernel_rfl
       rw [← hI, h1] at hp; exact Option.some.inj hp
     have hprep : prepareLocal (ringArgs r pid) (wait2Cursor r) σ = some cut := by
       simpa [prepareLocal] using h1
@@ -1695,10 +1695,10 @@ private theorem negWait2_inv_step {keep : Bool} {w : CellWrites} {s u : Config P
             exact seg_keep hI hsu (footW_symmSignal (.ring r pid) (.ring .r0Fence) 0 0)
           | r1PhaseArr =>
             exact pure_stage_no_writes r pid .r1PhaseArr (fun _ => trivial)
-              (fun b => by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl) s.mem mem (symmSignalAddr 0 0) hsu
+              (fun b => by fin_cases r <;> fin_cases pid <;> kernel_rfl) s.mem mem (symmSignalAddr 0 0) hsu
           | r1PhaseWait =>
             exact pure_stage_no_writes r pid .r1PhaseWait (fun _ => trivial)
-              (fun b => by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl) s.mem mem (symmSignalAddr 0 0) hsu
+              (fun b => by fin_cases r <;> fin_cases pid <;> kernel_rfl) s.mem mem (symmSignalAddr 0 0) hsu
           | r1ComputePub =>
             have hI : Inv keep (.ring r pid) (.ring .r1ComputePub) (s.mem.view (Who.ring r pid).agent) := hgd
             exact seg_keep hI hsu (footW_symmSignal (.ring r pid) (.ring .r1ComputePub) 0 0)
@@ -1997,7 +1997,7 @@ private theorem noWait_pure_and_seg (r pid : Fin 2) (b : BlockState) :
     ((noWaitCursor r).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)).map
       (fun c => c.evaluated.code.all pureStmt &&
         c.evaluated.code.all (isPureOrSeg r) && c.evaluated.code.any (isSetSeg r)) = some Bool.true := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 private theorem count_phase_of_noBump' {sp : RingSpec} {keep : Bool} {w : CellWrites} {s : Config PC}
     {h extra : History} {cta : Cta} {id : Nat}
@@ -2863,7 +2863,7 @@ private theorem origR0_same_code_mem (r pid : Fin 2) (b : BlockState) :
       (fun c => (c.evaluated.state, c.evaluated.code)) =
     ((r0Tail r).prepare (ringArgs r pid) (r0PostState r pid b)).map
       (fun c => (c.evaluated.state, c.evaluated.code)) := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   constructor
   · have a := congrArg (Option.map fun x => x.1) h1
     have b' := congrArg (Option.map fun x => x.1) h2
@@ -2903,7 +2903,7 @@ private theorem origR1_same_code_mem (r pid : Fin 2) (b : BlockState) :
       (fun c => (c.evaluated.state, c.evaluated.code)) =
     (ringElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b)).map
       (fun c => (c.evaluated.state, c.evaluated.code)) := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   constructor
   · have a := congrArg (Option.map fun x => x.1) h1
     have b' := congrArg (Option.map fun x => x.1) h2
@@ -2955,7 +2955,7 @@ private theorem negRel_seg_eq (keep : Bool) (r pid : Fin 2) (sr : RPC) (σ : Dis
     obtain ⟨e1, he1⟩ := A2AConsumerGuards.enter_of_prepare hp1
     have hent : (origR0Cursor r pid).enter (σ.view (ringAgent r pid)) =
         (r0Cursor r pid).enter (σ.view (ringAgent r pid)) := by
-      rw [hI']; fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+      rw [hI']; fin_cases r <;> fin_cases pid <;> kernel_rfl
     have he2 : (r0Cursor r pid).enter (σ.view (ringAgent r pid)) = some e1 := hent.symm.trans he1
     have hpl1 : prepareLocal (ringArgs r pid) (origR0Cursor r pid) σ = some c1 := by
       simpa [prepareLocal] using hp1
@@ -2981,7 +2981,7 @@ private theorem negRel_seg_eq (keep : Bool) (r pid : Fin 2) (sr : RPC) (σ : Dis
     obtain ⟨e1, he1⟩ := A2AConsumerGuards.enter_of_prepare hp1
     have hent : (origR1Cursor r).enter (σ.view (ringAgent r pid)) =
         (r1Cursor r).enter (σ.view (ringAgent r pid)) := by
-      rw [hI']; fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+      rw [hI']; fin_cases r <;> fin_cases pid <;> kernel_rfl
     have he2 : (r1Cursor r).enter (σ.view (ringAgent r pid)) = some e1 := hent.symm.trans he1
     have hpl1 : prepareLocal (ringArgs r pid) (origR1Cursor r) σ = some c1 := by
       simpa [prepareLocal] using hp1

@@ -5,6 +5,7 @@ import bench.dist.moe.moe_reduce_rs.Kernels
 import bench.dist.moe.moe_reduce_rs.Proofs.RepairedProducers
 import VeriTile.Staging.Dist.TritonDistProgram
 import VeriTile.Meta.StatementAudit
+import VeriTile.Meta.KernelRfl
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! Step 1 of the D4 ring consumer (#187, Option A2): kernel-checked cuts for every
@@ -50,24 +51,10 @@ open scoped VeriTile.Dist.Frontend.TritonDist
 noncomputable section
 set_option maxRecDepth 30000
 
-/-! ### Local kernel-checked `rfl` and single-block `stepPrefixCode` rewrite tactics -/
+/-! ### Single-block `stepPrefixCode` rewrite tactic (`kernel_rfl` imported from `VeriTile.Meta.KernelRfl`) -/
 
 section tactics
 open Lean Meta Elab Tactic
-
-/-- `rfl` checked by the kernel alone, matching `A2AConsumerProducer.kernel_rfl`. -/
-elab "ring_kernel_rfl" : tactic => liftMetaFinishingTactic fun g => do
-  let g ← g.cleanup
-  let (xs, g') ← g.revert (clearAuxDeclsInsteadOfRevert := Bool.true) (← g.getDecl).lctx.getFVarIds
-  g'.withContext do
-    let ty ← instantiateMVars (← g'.getType)
-    let pf ← forallTelescope ty fun ys body => do
-      let some (_, lhs, _) := body.eq? | throwError "ring_kernel_rfl: the goal is not an equality"
-      mkLambdaFVars ys (← mkEqRefl lhs)
-    let lvls := (collectLevelParams {} ty).params.toList
-    let c ← withOptions (Elab.async.set · Bool.false) <| mkAuxLemma lvls ty pf
-    g'.assign (mkConst c (lvls.map mkLevelParam))
-  let _ := xs
 
 private def isStepPrefixCodeApp (e : Expr) : Bool :=
   match e.getAppFn with
@@ -677,12 +664,12 @@ def r1PostState (r pid : Nat) (b : BlockState) : BlockState :=
 theorem r0Compute_step (r pid : Fin 2) (b : BlockState) :
     stepStmts (bodyCode (r0ComputeBody r pid)) (setRingRegs r pid (peerOf r) b) =
       some (rStmtsT (bodyCode (r0ComputeBody r pid)) (setRingRegs r pid (peerOf r) b)) :=
-  rStmtsT_sound (by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl)
+  rStmtsT_sound (by fin_cases r <;> fin_cases pid <;> kernel_rfl)
 
 theorem r1Compute_step (r pid : Fin 2) (b : BlockState) :
     stepStmts (bodyCode (r1ComputeBody r)) (setRingRegs r pid r b) =
       some (rStmtsT (bodyCode (r1ComputeBody r)) (setRingRegs r pid r b)) :=
-  rStmtsT_sound (by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl)
+  rStmtsT_sound (by fin_cases r <;> fin_cases pid <;> kernel_rfl)
 
 /-- Extract `(head.emission, tail.map emission)` from an `Option CutResult`. -/
 def headsOfCut (a : Agent) (o : Option CutResult) : Option (Emission × List Emission) :=
@@ -712,7 +699,7 @@ theorem rmw_groups_event (r pid : Fin 2) :
       some (ringAgent r pid, .access .update ⟨.global r, "rs_counter", peerOf r⟩ (.atomic .sys .acqRel), []) ∧
     (ringGroup r pid .r1ComputePub).map (fun x => (x.1.actor, x.1.event, x.2)) =
       some (ringAgent r pid, .access .update ⟨.global r, "rs_counter", r⟩ (.atomic .sys .acqRel), []) := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl⟩
 
 /-- Stage 0 (`ready`): `ringReady` prepares, enters, and emits the GPU-acquire `EQ 1` wait
 on `ready[0]`, for any `b`. -/
@@ -721,7 +708,7 @@ theorem cut_ready (r pid : Fin 2) (b : BlockState) :
     ((ringCursor r pid .ready).enter (setRingRegs r pid (peerOf r) b)).isSome = Bool.true ∧
     headsOfCut (ringAgent r pid) ((ringCursor r pid .ready).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)) =
       ringGroup r pid .ready := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
 theorem r0Cursor_prepare_full (r pid : Fin 2) (b : BlockState) :
     ((r0Cursor r pid).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)).map
@@ -732,7 +719,7 @@ theorem r0Cursor_prepare_full (r pid : Fin 2) (b : BlockState) :
   fin_cases r <;> fin_cases pid
   all_goals
     rewrite_ring_chunk hstep
-    ring_kernel_rfl
+    kernel_rfl
 
 theorem r1Cursor_prepare_full (r pid : Fin 2) (b : BlockState) :
     ((r1Cursor r).prepare (ringArgs r pid) (setRingRegs r pid r b)).map
@@ -743,7 +730,7 @@ theorem r1Cursor_prepare_full (r pid : Fin 2) (b : BlockState) :
   fin_cases r <;> fin_cases pid
   all_goals
     rewrite_ring_chunk hstep
-    ring_kernel_rfl
+    kernel_rfl
 
 private theorem r0Cursor_prepare_aux (r pid : Fin 2) (b : BlockState) :
     ((r0Cursor r pid).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)).map (fun c => (c.evaluated.state, c.next)) =
@@ -766,15 +753,15 @@ theorem cut_r0ComputePub (r pid : Fin 2) (b : BlockState) :
       ringGroup r pid .r0ComputePub := by
   have heq := r0Cursor_prepare_aux r pid b
   have htail_some : ((r0Tail r).prepare (ringArgs r pid) (r0PostState r pid b)).isSome = Bool.true := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   have htail_heads : headsOfCut (ringAgent r pid) ((r0Tail r).prepare (ringArgs r pid) (r0PostState r pid b)) =
       ringGroup r pid .r0ComputePub := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   obtain ⟨c2, hc2⟩ := Option.isSome_iff_exists.mp htail_some
   rw [hc2] at heq htail_heads
   obtain ⟨c1, hc1, hpair⟩ := Option.map_eq_some_iff.mp heq
   simp only [Prod.mk.injEq] at hpair
-  refine ⟨by rw [ringCursor, hc1]; rfl, by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl, ?_⟩
+  refine ⟨by rw [ringCursor, hc1]; rfl, by fin_cases r <;> fin_cases pid <;> kernel_rfl, ?_⟩
   simp only [ringCursor, headsOfCut, hc1, Option.bind_some, hpair.2]
   simpa [headsOfCut] using htail_heads
 
@@ -787,15 +774,15 @@ theorem cut_r1ComputePub (r pid : Fin 2) (b : BlockState) :
       ringGroup r pid .r1ComputePub := by
   have heq := r1Cursor_prepare_aux r pid b
   have htail_some : (ringElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b)).isSome = Bool.true := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   have htail_heads : headsOfCut (ringAgent r pid) (ringElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b)) =
       ringGroup r pid .r1ComputePub := by
-    fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+    fin_cases r <;> fin_cases pid <;> kernel_rfl
   obtain ⟨c2, hc2⟩ := Option.isSome_iff_exists.mp htail_some
   rw [hc2] at heq htail_heads
   obtain ⟨c1, hc1, hpair⟩ := Option.map_eq_some_iff.mp heq
   simp only [Prod.mk.injEq] at hpair
-  refine ⟨by rw [ringCursor, hc1]; rfl, by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl, ?_⟩
+  refine ⟨by rw [ringCursor, hc1]; rfl, by fin_cases r <;> fin_cases pid <;> kernel_rfl, ?_⟩
   simp only [ringCursor, headsOfCut, hc1, Option.bind_some, hpair.2]
   simpa [headsOfCut] using htail_heads
 
@@ -806,7 +793,7 @@ theorem cut_r0Fence (r pid : Fin 2) (b : BlockState) :
     ((ringCursor r pid .r0Fence).enter (setRingRegs r pid (peerOf r) b)).isSome = Bool.true ∧
     headsOfCut (ringAgent r pid) ((ringCursor r pid .r0Fence).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)) =
       ringGroup r pid .r0Fence := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
 /-- Stage `r0Branch`: after round 0's counter RMW returns `0` (`false`, skips `if value == npid - 1:`
 and directly enters `ringReceive`) or after `r0Fence` (`true`, emits `signal_op` to peer's `symm_signal[peerOf r]`). -/
@@ -816,7 +803,7 @@ theorem cut_r0Branch (r pid : Fin 2) (last : Bool) (b : BlockState) :
     headsOfCut (ringAgent r pid) ((ringCursor r pid (.r0Branch last)).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)) =
       ringGroup r pid (.r0Branch last) := by
   fin_cases r <;> fin_cases pid <;> cases last <;>
-    exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+    exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
 /-- Stage 3 (`r1Wait`): after round 0's last-arriver `signal_op`, updates `segment := r` and
 emits `ringReceive`'s `signal_wait_until(r.symm_signal[r], EQ 1, .shmem .acquire)`. -/
@@ -825,7 +812,7 @@ theorem cut_r1Wait (r pid : Fin 2) (b : BlockState) :
     ((ringCursor r pid .r1Wait).enter (setRingRegs r pid (peerOf r) b)).isSome = Bool.true ∧
     headsOfCut (ringAgent r pid) ((ringCursor r pid .r1Wait).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)) =
       ringGroup r pid .r1Wait := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
 /-- Stages 4 & 5 (`r1PhaseArr`, `r1PhaseWait`): `ringReceive`'s `__syncthreads()` arrival and
 wait on `.phase ⟨r, [pid]⟩ 0` (`moe_reduce_rs.py:688`), on any `BlockState`. -/
@@ -839,8 +826,8 @@ theorem cut_r1Phase (r pid : Fin 2) (b : BlockState) :
      headsOfCut (ringAgent r pid) ((ringCursor r pid .r1PhaseWait).prepare (ringArgs r pid) b) =
        ringGroup r pid .r1PhaseWait) := by
   fin_cases r <;> fin_cases pid <;>
-    exact ⟨⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩,
-           ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩⟩
+    exact ⟨⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩,
+           ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩⟩
 
 /-- Stage `r1Fence`: after round 1's counter RMW returns `1` (`last = true`), emits
 `libshmem_device.fence()` as `(.fence (.shmem .release), [])` directly before `signal_op`. -/
@@ -849,7 +836,7 @@ theorem cut_r1Fence (r pid : Fin 2) (b : BlockState) :
     ((ringCursor r pid .r1Fence).enter (setRingRegs r pid r b)).isSome = Bool.true ∧
     headsOfCut (ringAgent r pid) ((ringCursor r pid .r1Fence).prepare (ringArgs r pid) (setRingRegs r pid r b)) =
       ringGroup r pid .r1Fence := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
 /-- Stage `r1Branch`: after round 1's counter RMW returns `0` (`false`, finishes) or after `r1Fence`
 (`true`, emits `signal_op` to peer's `symm_signal[r]`). -/
@@ -859,7 +846,7 @@ theorem cut_r1Branch (r pid : Fin 2) (last : Bool) (b : BlockState) :
     headsOfCut (ringAgent r pid) ((ringCursor r pid (.r1Branch last)).prepare (ringArgs r pid) (setRingRegs r pid r b)) =
       ringGroup r pid (.r1Branch last) := by
   fin_cases r <;> fin_cases pid <;> cases last <;>
-    exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+    exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
 /-- Stage 8 (`done`): finishes cleanly on any `BlockState`. -/
 theorem cut_done (r pid : Fin 2) (b : BlockState) :
@@ -867,7 +854,7 @@ theorem cut_done (r pid : Fin 2) (b : BlockState) :
     ((ringCursor r pid .done).enter b).isSome = Bool.true ∧
     headsOfCut (ringAgent r pid) ((ringCursor r pid .done).prepare (ringArgs r pid) b) =
       ringGroup r pid .done := by
-  fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> fin_cases pid <;> exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
 /-! ### Value and idle-CTA theorems for `reduceTopkNoBiasBody` and `reduceTopkBiasBody` -/
 
@@ -875,7 +862,7 @@ theorem cut_done (r pid : Fin 2) (b : BlockState) :
 and leaves memory untouched in both rounds. -/
 theorem pid1_mem_unchanged (r : Fin 2) (b : BlockState) :
     (r0PostState r 1 b).mem = b.mem ∧ (r1PostState r 1 b).mem = b.mem := by
-  fin_cases r <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+  fin_cases r <;> exact ⟨by kernel_rfl, by kernel_rfl⟩
 
 /-- Symbolic FP16 memory helper for `r0_store_eq` and `r1_store_eq`. -/
 def symFp16Mem (a b c d s0 s1 : ℝ) : RegionName → Nat → MemCell
@@ -901,7 +888,7 @@ theorem r0_mem_eq (b : BlockState) :
     (r0PostState 1 0 b).mem =
       (b.writeMemTyped .fp16 (peerSymmView 1 0) 0
         (ldMem b.mem "input" 0 + ldMem b.mem "input" 1)).mem :=
-  ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+  ⟨by kernel_rfl, by kernel_rfl⟩
 
 /-- General round-1 memory equality (`pid = 0`): on arbitrary `b`, `r1PostState` writes
 the FP16 sum of local `input[2*r] + input[2*r + 1]` plus peer-written `symm[r]` directly
@@ -913,7 +900,7 @@ theorem r1_mem_eq (b : BlockState) :
     (r1PostState 1 0 b).mem =
       (b.writeMemTyped .fp16 "output" 0
         ((ldMem b.mem "input" 2 + ldMem b.mem "input" 3) + ldMem b.mem "symm" 1)).mem :=
-  ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+  ⟨by kernel_rfl, by kernel_rfl⟩
 
 /-- Round 0 (`reduceTopkNoBiasBody`, `pid = 0`) stores rank 0's `input[2] + input[3]` to
 rank 1's `symm[1]`, and rank 1's `input[0] + input[1]` to rank 0's `symm[0]`. -/
@@ -922,7 +909,7 @@ theorem r0_store_eq (a b c d s0 s1 : ℝ) :
       .of .fp16 (c + d) ∧
     (r0PostState 1 0 { (default : BlockState) with mem := symFp16Mem a b c d s0 s1 }).mem (peerSymmView 1 0) 0 =
       .of .fp16 (a + b) :=
-  ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+  ⟨by kernel_rfl, by kernel_rfl⟩
 
 /-- Round 1 (`reduceTopkBiasBody`, `pid = 0`) loads local `input` + peer-written `symm[r]`
 as `bias_ptr` and stores the combined sum directly to local `output[0]`. -/
@@ -931,7 +918,7 @@ theorem r1_store_eq (a b c d s0 s1 : ℝ) :
       .of .fp16 ((a + b) + s0) ∧
     (r1PostState 1 0 { (default : BlockState) with mem := symFp16Mem a b c d s0 s1 }).mem "output" 0 =
       .of .fp16 ((c + d) + s1) :=
-  ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+  ⟨by kernel_rfl, by kernel_rfl⟩
 
 #axiomsClean rStmts_sound
 #axiomsClean rmw_groups_event
