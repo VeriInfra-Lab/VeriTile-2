@@ -21,4 +21,9 @@ The [pinned kernel](https://github.com/ByteDance-Seed/Triton-distributed/blob/79
 
 ## Replay
 
-Run `python3 bench/dist/p2p/check_sources.py`. The Lean modules are `bench.dist.p2p.Partition`, `bench.dist.p2p.Smoke` and `bench.dist.p2p.Kernels` in dependency order. The proof checks include axiom audits and trust-assumption reports.
+Run the two targeted checks from the repository root. The Lean build includes axiom audits, trust-assumption reports and both completion controls.
+
+```sh
+python3 bench/dist/p2p/check_sources.py
+lake build bench.dist.p2p.Partition bench.dist.p2p.Smoke bench.dist.p2p.Kernels
+```
