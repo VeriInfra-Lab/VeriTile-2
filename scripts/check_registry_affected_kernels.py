@@ -676,10 +676,14 @@ def check_not_checked_closure(document: str) -> list[str]:
         line for line in after.splitlines()
         if line.startswith("| ") and not line.startswith("| --- ") and not line.startswith("| Prior ")
     ]
-    if len(table_rows) < 8:
+    if len(table_rows) < 10:
         errors.append(
-            f"{PRIMITIVE_SOURCES}: expected at least 8 disposition rows in {CLOSURE_HEADING}, "
+            f"{PRIMITIVE_SOURCES}: expected at least 10 disposition rows in {CLOSURE_HEADING}, "
             f"found {len(table_rows)}"
+        )
+    if "calc_gather_scatter_index_v2_kernel" not in after:
+        errors.append(
+            f"{PRIMITIVE_SOURCES}: missing D4 calc_gather_scatter_index_v2_kernel disposition row in {CLOSURE_HEADING}"
         )
     for idx, row in enumerate(table_rows, 1):
         cols = [c.strip() for c in row.strip("|").split("|")]
@@ -688,8 +692,11 @@ def check_not_checked_closure(document: str) -> list[str]:
             continue
         if not cols[1] or not cols[3]:
             errors.append(f"{PRIMITIVE_SOURCES}: closure row {idx} missing Status or Owner/boundary")
-        if cols[1].lower().startswith("open") and ("#" not in cols[3] and "owner" not in cols[3].lower()):
-            errors.append(f"{PRIMITIVE_SOURCES}: open closure row {idx} lacks explicit owner/ticket: {cols[3]!r}")
+        if not cols[1].lower().startswith("closed") and ("#" not in cols[3] and "owner" not in cols[3].lower()):
+            errors.append(
+                f"{PRIMITIVE_SOURCES}: non-closed closure row {idx} (Status={cols[1]!r}) "
+                f"lacks explicit owner/ticket: {cols[3]!r}"
+            )
     return errors
 
 

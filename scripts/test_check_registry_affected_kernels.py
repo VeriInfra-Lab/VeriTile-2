@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
 import check_registry_affected_kernels as reg
 
@@ -150,6 +155,55 @@ class RegistryMutationTests(unittest.TestCase):
         mutated2 = self.document.replace(reg.CLOSURE_HEADING, "### Removed heading", 1)
         errs2 = reg.check_not_checked_closure(mutated2)
         self.assertTrue(any("missing §10" in e for e in errs2), errs2)
+
+    def test_non_closed_closure_rows_require_owner_or_ticket(self) -> None:
+        partly_open_old = (
+            "| \"Nothing was compiled or run\" for A3–A10 and D8 | Partly open |"
+        )
+        self.assertIn(partly_open_old, self.document)
+        mut_partly = self.document.replace(
+            "| Empirical inventory recorded in `#1700`; unrun K15/K16 fallback owned by GPU operator / project owner (§10 item 7); unrun K24/K26 cached-dispatch path owned by project owner / `#179`; unrun K-M/A9 batches owned by GPU operator / `#1698`; queued `dist-tutorials-002` owned by `#144`. |",
+            "| Unassigned follow-up. |",
+            1,
+        )
+        self.assertNotEqual(mut_partly, self.document)
+        errs_partly = reg.check_not_checked_closure(mut_partly)
+        self.assertTrue(
+            any("non-closed closure row" in e and "Partly open" in e for e in errs_partly),
+            errs_partly,
+        )
+
+        boundary_old = (
+            "| Project owner (explicit scope boundary; any future admission requires a dedicated scope ticket). |"
+        )
+        self.assertIn(boundary_old, self.document)
+        mut_boundary = self.document.replace(
+            boundary_old,
+            "| Explicit scope boundary with no ticket or assignee. |",
+            1,
+        )
+        self.assertNotEqual(mut_boundary, self.document)
+        errs_boundary = reg.check_not_checked_closure(mut_boundary)
+        self.assertTrue(
+            any("non-closed closure row" in e and "Boundary" in e for e in errs_boundary),
+            errs_boundary,
+        )
+
+        # Also verify main() returns exit code 1 when a Boundary or Partly open row lacks an owner/ticket.
+        for label, mutated in (("Partly open", mut_partly), ("Boundary", mut_boundary)):
+            with self.subTest(status=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_root = Path(tmp)
+                    (tmp_root / "documents/dist").mkdir(parents=True)
+                    (tmp_root / reg.PRIMITIVE_SOURCES).write_text(mutated, encoding="utf-8")
+                    (tmp_root / "VeriTile/Dist").mkdir(parents=True)
+                    (tmp_root / reg.ASSUMPTIONS_LEAN).write_text(self.assumptions, encoding="utf-8")
+                    for rel in reg.VENDORED_MODULES.values():
+                        dst = tmp_root / rel
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        dst.write_bytes((reg.ROOT / rel).read_bytes())
+                    rc = reg.main(["--root", str(tmp_root)])
+                    self.assertEqual(rc, 1)
 
 
 if __name__ == "__main__":
