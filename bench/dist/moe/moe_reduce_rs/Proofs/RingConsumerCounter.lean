@@ -50,12 +50,12 @@ theorem prod_rmw_group (keep : Bool) (r j : Fin 2) : ∃ f : MemCell → MemCell
 private theorem ring_rmw0_view (r pid : Fin 2) :
     rmwView (ringGroup r pid .r0ComputePub) =
       some (ringAgent r pid, rsRmwEvent r (peerOf r), [], .of .nat 1, .of .nat 2) := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 private theorem ring_rmw1_view (r pid : Fin 2) :
     rmwView (ringGroup r pid .r1ComputePub) =
       some (ringAgent r pid, rsRmwEvent r r, [], .of .nat 1, .of .nat 2) := by
-  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+  fin_cases r <;> fin_cases pid <;> kernel_rfl
 
 theorem ring_rmw0_group (keep : Bool) (r pid : Fin 2) : ∃ f : MemCell → MemCell,
     grpOf keep (.ring r pid) (.ring .r0ComputePub) =

@@ -41,15 +41,16 @@ Each request uses the existing reader. The GPU operator needs the merged revisio
 | --- | --- | --- | --- |
 | [v3-agree-001](../../../experiments/interp_gpu/batches/v3-agree-001/batch.json) | V3.1 `normal`, `rows129`, `special` | not run | — |
 | [v3-timing-001](../../../experiments/interp_gpu/batches/v3-timing-001/batch.json) | V3.1, normal | — | not run |
-| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.7 at two ranks, `normal`, `boundary`, `special` | not run | not run |
-| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.8 at four ranks, `normal`, `boundary`, `special` | waiting for hardware | not run |
+| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.7 at two ranks, `normal`, `boundary`, `special` | not run | not timed (protocol v1, #1640) |
+| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.8 at four ranks, `normal`, `boundary`, `special` | waiting for hardware | not timed (protocol v1, #1640) |
 
 The distributed launcher emits two outputs per rank. The V3.7 sequential
 baseline waits for all peers first and retains the per-tile checks in the
 shared consumer. These redundant checks differ from the pure GEMM phase
 in the sequential Lean model.
-Protocol-v1 distributed wall time includes process startup. V3.7 and
-V3.8 paired timing would require a protocol change and is excluded.
+Protocol-v1 distributed wall time includes process startup. The protocol
+does not provide paired timing for V3.7 or V3.8.
+[#1640](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1640) tracks the extension.
 The distributed request requires a new allocation of four GPUs.
 Neither the allocation for `t08-path-001` nor the naive/stable softmax
 timing smoke run transfers to this experiment.

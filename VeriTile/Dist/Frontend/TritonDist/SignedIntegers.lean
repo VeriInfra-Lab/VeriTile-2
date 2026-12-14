@@ -55,7 +55,39 @@ private structure Facts where
   /-- `(x, b)` records that an active loop variable `x` satisfies `x ≥ b` on this guarded branch
   while `x` has not been reassigned (#1094). -/
   loopLower : List (Name × Nat) := []
+  /-- Names bound to `tl.program_id(k)` for a literal axis `k` and not written since (#1534, D3 L220). -/
+  programIds : List (Name × Nat) := []
+  /-- Names bound to `tl.num_programs(k)` for a literal axis `k` and not written since. -/
+  gridSizes : List (Name × Nat) := []
+  /-- Program ids known to be nonzero on this path: every arm after the first of `if p == 0`,
+  and the first arm of `if p != 0`. -/
+  nonzeroIds : List Name := []
   deriving Inhabited
+
+/-- The axis of `tl.program_id(k)` (`true`) or `tl.num_programs(k)` (`false`) for a literal `k`. -/
+private partial def gridQuery? (e : Operand) : Option (Bool × Nat) :=
+  match e with
+  | `(tritonExpr| ($inner:tritonExpr)) => gridQuery? inner
+  | `(tritonExpr| tl.program_id($a:tritonExpr))
+  | `(tritonExpr| tl.program_id(axis=$a:tritonExpr)) => literalAxis a Bool.true
+  | `(tritonExpr| tl.num_programs($a:tritonExpr))
+  | `(tritonExpr| tl.num_programs(axis=$a:tritonExpr)) => literalAxis a Bool.false
+  | _ => none
+where literalAxis (a : Operand) (pid : Bool) : Option (Bool × Nat) :=
+  match a with
+  | `(tritonExpr| $n:num) => some (pid, n.getNat)
+  | _ => none
+
+/-- A range step `n - 1` with `n` bound to `tl.num_programs(k)`, on a path where a name
+bound to `tl.program_id(k)` is nonzero (#1534, D3 L220). Since every program id is below
+`tl.num_programs(k)`, the guard `n > 1` holds there and the step is at least 1. -/
+private def gridStep? (facts : Facts) (step : Operand) : Option Name := do
+  let `(tritonExpr| $n:ident - $one:num) := step | none
+  guard (one.getNat == 1)
+  let n := n.getId.eraseMacroScopes
+  let (_, k) ← facts.gridSizes.find? (·.1 == n)
+  guard (facts.programIds.any fun (p, a) => a == k && facts.nonzeroIds.contains p)
+  return n
 
 /-- Only a representable integer scalar is implicitly converted to the dtype
 of the int32 tensor. A symbolic constexpr needs a checked source guard or a
@@ -209,6 +241,25 @@ private partial def syntaxType (ty : Expr) : MetaM Bool := do
   if ty.isAppOf ``List || ty.isAppOf ``Option then return ← syntaxType ty.getAppArgs[0]!
   return Bool.false
 
+/-- The scalar `(a + k) - 1` with a literal `k ≥ 1`: the natural numerator of the core
+`tl.cdiv(a, k)` expansion (`expandCdiv`), as in the pinned transpose helper (#1534, D3).
+It never truncates (`CdivNumerator.eval_numerator`). Every other shape keeps the refusal. -/
+private def cdivNumerator (term : Expr) : MetaM Bool := do
+  let args := term.getAppArgs
+  unless args.size == 8 do return Bool.false
+  unless (← whnf args[5]!).isConstOf ``VeriTile.Triton.Broadcast.nil do return Bool.false
+  let sum ← whnf args[6]!
+  let one ← whnf args[7]!
+  unless sum.isAppOfArity ``VeriTile.Triton.Op.add 8 && one.isAppOfArity ``VeriTile.Triton.Op.constNat 1 do
+    return Bool.false
+  let sumArgs := sum.getAppArgs
+  unless (← whnf sumArgs[5]!).isConstOf ``VeriTile.Triton.Broadcast.nil do return Bool.false
+  let k ← whnf sumArgs[7]!
+  unless k.isAppOfArity ``VeriTile.Triton.Op.constNat 1 do return Bool.false
+  let some k ← getNatValue? (← whnf k.appArg!) | return Bool.false
+  let some one ← getNatValue? (← whnf one.appArg!) | return Bool.false
+  return 1 ≤ k && one == 1
+
 /-- Inspect the projected algorithm statements, including masks, offsets and
 control bodies, after inference has chosen the actual subtraction dtype. -/
 partial def rejectNaturalSub (e : Expr) : TermElabM Unit := do
@@ -216,7 +267,9 @@ partial def rejectNaturalSub (e : Expr) : TermElabM Unit := do
   let term ← whnf e
   if term.isAppOf ``VeriTile.Triton.Op.sub &&
       (← whnf term.getAppArgs[0]!).isConstOf ``VeriTile.Triton.TileDType.nat then
-    throwError "TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands"
+    -- Inspected only for a natural subtraction (`←` in a condition runs unconditionally).
+    unless ← cdivNumerator term do
+      throwError "TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands"
   for arg in term.getAppArgs do rejectNaturalSub arg
 
 private def negative (dst : Ident) (magnitude : Nat) : TermElabM Syntax := do
@@ -251,7 +304,17 @@ private def invalidate (facts : Facts) (names : List Name) : Facts :=
     int32Pointers := facts.int32Pointers.filter (!names.contains ·)
     int64Pointers := facts.int64Pointers.filter (!names.contains ·)
     loopVars := facts.loopVars.filter (!names.contains ·)
-    loopLower := facts.loopLower.filter fun (x, _) => !names.contains x }
+    loopLower := facts.loopLower.filter fun (x, _) => !names.contains x
+    programIds := facts.programIds.filter (!names.contains ·.1)
+    gridSizes := facts.gridSizes.filter (!names.contains ·.1)
+    nonzeroIds := facts.nonzeroIds.filter (!names.contains ·) }
+
+/-- Drop the grid facts of every written name, including `+=` targets. -/
+private def forgetGrid (facts : Facts) (names : List Name) : Facts :=
+  { facts with
+    programIds := facts.programIds.filter (!names.contains ·.1)
+    gridSizes := facts.gridSizes.filter (!names.contains ·.1)
+    nonzeroIds := facts.nonzeroIds.filter (!names.contains ·) }
 
 private def rangeLoopVar? (s : Syntax) : Option Name :=
   if ["for", "tl.for"].contains s[0].getAtomVal.trimAscii.toString && s[1].isIdent &&
@@ -310,7 +373,12 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       zero := (if isZero then [name] else []) ++ facts.zero.erase name
       atLeast := facts.atLeast.filter fun (x, c) => x != name && c != name
       loopVars := facts.loopVars.erase name
-      loopLower := facts.loopLower.filter fun (x, _) => x != name }
+      loopLower := facts.loopLower.filter fun (x, _) => x != name
+      programIds := (match gridQuery? rhs with | some (Bool.true, k) => [(name, k)] | _ => []) ++
+        facts.programIds.filter (·.1 != name)
+      gridSizes := (match gridQuery? rhs with | some (Bool.false, k) => [(name, k)] | _ => []) ++
+        facts.gridSizes.filter (·.1 != name)
+      nonzeroIds := facts.nonzeroIds.filter (· != name) }
     if let `(tritonExpr| -$n:num) := rhs then return (← negative dst n.getNat, next)
     let rewritten ← expression facts rhs.raw
     return (s.setArg 2 rewritten, next)
@@ -324,14 +392,14 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
     if facts.indices.contains name then
       let offset ← checkedOffset rhs facts
       let changed ← `(tritonStmt| $dst:ident = tl.cast(tl.cast($dst:ident, tl.int32) + $offset:tritonExpr, tl.int32))
-      return (changed.raw, { facts with
+      return (changed.raw, forgetGrid { facts with
         loopVars := facts.loopVars.erase name
-        loopLower := facts.loopLower.filter fun (x, _) => x != name })
+        loopLower := facts.loopLower.filter fun (x, _) => x != name } [name])
   let mut args := s.getArgs
   let loop := ["for", "while", "tl.for", "tl.static_range", "tl.while"].contains s[0].getAtomVal.trimAscii.toString
   let inner := if !loop then facts else
     let w := allWrites s
-    let i := invalidate facts (clobbers s)
+    let i := forgetGrid (invalidate facts (clobbers s)) (allWrites s)
     { i with
       zero := facts.zero.filter (!w.contains ·)
       loopWritten := w ++ i.loopWritten
@@ -367,6 +435,17 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       (nameOf? x).bind fun v =>
         if facts.loopVars.contains v && 0 < n.getNat && n.getNat < 2^31 then some (v, n.getNat) else none
     | _ => none
+  -- `if p == 0` (arms after the first) and `if p != 0` (first arm) for a program id `p`.
+  let nonzero : Option (Name × Bool) :=
+    if !["if", "tl.if"].contains s[0].getAtomVal.trimAscii.toString then none else
+    match (⟨s[1]⟩ : Operand) with
+    | `(tritonExpr| $p:ident == $n:num) =>
+      let p := p.getId.eraseMacroScopes
+      if n.getNat == 0 && facts.programIds.any (·.1 == p) then some (p, Bool.false) else none
+    | `(tritonExpr| $p:ident != $n:num) =>
+      let p := p.getId.eraseMacroScopes
+      if n.getNat == 0 && facts.programIds.any (·.1 == p) then some (p, Bool.true) else none
+    | _ => none
   let mut next := invalidate facts (writesHere s)
   for i in [:args.size] do
     let arg := args[i]!
@@ -378,6 +457,8 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
         if i > 3 then current := { current with atLeast := g :: current.atLeast }
       if let some b := thenLower then
         if i == 3 then current := { current with loopLower := b :: current.loopLower }
+      if let some (p, first) := nonzero then
+        if first == (i == 3) then current := { current with nonzeroIds := p :: current.nonzeroIds.erase p }
       let mut out := #[]
       for stmt in arg.getArgs do
         let (changed, after) ← lower current stmt
@@ -394,6 +475,17 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       args := args.set! i (arg.setArgs out)
     else
       args := args.set! i (← expression inner arg)
+  next := forgetGrid next (allWrites s)
+  -- #1534 (D3 L220): `for i in range(a, b, n - 1)` with `n = tl.num_programs(k)` where a program
+  -- id of axis `k` is nonzero. The signed step is read as uint32 under a generated `n > 1`, which
+  -- `GridStep.guard_of_branch` derives from the branch condition and `pid < num_programs`. A signed step
+  -- elsewhere keeps the base refusal (`nat expression: dtype mismatch`).
+  if let `(tritonStmt| for $_:ident in range($_:tritonExpr, $_:tritonExpr, $step:tritonExpr) { $_:tritonStmt* }) := s then
+    if let some n := gridStep? inner step then
+      if let `(tritonStmt| for $i:ident in range($a:tritonExpr, $b:tritonExpr, $c:tritonExpr) { $body:tritonStmt* }) := s.setArgs args then
+        let loop ← `(tritonStmt| for $i:ident in range($a, $b, tl.cast($c, tl.uint32)) { $body* })
+        let n := mkIdent n
+        return ((← `(tritonStmt| if $n:ident > 1 { $loop:tritonStmt })).raw, next)
   return (s.setArgs args, next)
 
 def prepare (stmts : Array (TSyntax `tritonStmt)) : TermElabM (Array (TSyntax `tritonStmt)) := do

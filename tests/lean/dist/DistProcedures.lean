@@ -1,4 +1,5 @@
 import VeriTile.Dist.Frontend.TritonDist.DistProcedures
+import VeriTile.Dist.Frontend.TritonExt.ProcedureHelpers
 import Mathlib.Tactic.FinCases
 import VeriTile.Meta.StatementAudit
 
@@ -144,6 +145,27 @@ example (x y : RegionName) : Body :=
   with_triton_signature tables in triton {
     w = dl.num_ranks()
     masked_copy(x, y, w)
+  }
+
+-- #1534 (D3 L155–162 and L254–261): the shared transpose with `world_size = dl.num_ranks()` as
+-- either dimension. `tl.cdiv(world_size, 16)` and `tl.cdiv(world_size, 32)` reach the natural
+-- numerator `(world_size + k) - 1` with a literal `k ≥ 1`, which `CdivNumerator` shows exact.
+private def transposeBinding : Binding where
+  source := VeriTile.Dist.Frontend.TritonExt.ProcedureHelpers.transpose
+  signature := {
+    pointers := [("ptr_x", .i32), ("ptr_y", .i32)]
+    scalars := [("M", .integer), ("N", .integer)]
+    constexpr := ["BLOCK_M", "BLOCK_N"] }
+
+private def splitTables : CallSignature :=
+  {pointers := [("in_splits", .i32), ("trans_in_splits", .i32)], constexpr := ["num_expert_per_rank"]}
+
+private def transposeCalls (in_splits trans_in_splits : RegionName) (num_expert_per_rank : Nat) : Body :=
+  with_checked_dist_procedures [transpose_kernel := transposeBinding] in
+  with_triton_signature splitTables in triton {
+    world_size = dl.num_ranks()
+    transpose_kernel(in_splits, trans_in_splits, num_expert_per_rank, world_size, BLOCK_M=16, BLOCK_N=32)
+    transpose_kernel(trans_in_splits, in_splits, world_size, num_expert_per_rank, BLOCK_M=16, BLOCK_N=32)
   }
 
 private def cta : Cta := ⟨0, [0]⟩

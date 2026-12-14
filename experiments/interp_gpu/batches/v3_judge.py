@@ -190,11 +190,15 @@ def build(paths, references=None, request_commit=None):
         for case in pair['cases']:
             key = case['id']
             state = results.get((mode, key), empty)
-            measured = results.get(('timing', key), 'not run')
-            ratio = 'not run'
             ids = [batches.IDS[mode]]
-            if case['timed']:
+            if mode == 'dist':
+                measured = ratio = 'not timed (protocol v1, #1640)'
+            elif case['timed']:
                 ids.append(batches.IDS['timing'])
+                measured = results.get(('timing', key), 'not run')
+                ratio = 'not run'
+            else:
+                measured = ratio = '—'
             request_ids = ', '.join(f'`{name}`' for name in ids)
             if mode == 'agree' and case['timed'] and times:
                 measured = ' / '.join(f'{x:.9g}' for x in times)
