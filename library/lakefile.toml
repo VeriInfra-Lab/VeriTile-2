@@ -623,6 +623,7 @@ globs = [
   "tests.lean.dist.SegmentBridge",
   "tests.lean.dist.Exec",
   "tests.lean.Dist.EventInstances",
+  "tests.lean.Dist.Litmus",
   "tests.lean.DistExploreTutorial01",
   "tests.lean.DistEvalMutants",
   "tests.lean.DistExplorePutSignal",
