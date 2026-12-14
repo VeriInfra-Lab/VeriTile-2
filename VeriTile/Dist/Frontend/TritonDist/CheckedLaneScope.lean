@@ -313,8 +313,8 @@ private def flush (s : Flow) : CheckM (Array Statement × Flow) := do
   let some barrier := s.separator | return (#[], s)
   if s.closer then return (#[⟨barrier⟩], {s with separator := none, closer := Bool.false})
   if s.visited then throwError (s.refusal.getD ordinaryBarrier)
-  return (#[⟨barrier⟩], {s with separator := none, ordinary := Bool.true
-    ordinaryRefusal := s.ordinaryRefusal <|> s.refusal})
+  return (#[⟨barrier⟩], {s with
+    separator := none, ordinary := Bool.true, ordinaryRefusal := s.ordinaryRefusal <|> s.refusal})
 
 /-- Only source operations at CTA scope enter this classifier. A real
 explicit region is one operation here, not a tree of CTA statements. -/

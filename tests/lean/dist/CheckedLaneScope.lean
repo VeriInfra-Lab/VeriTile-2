@@ -2066,6 +2066,15 @@ def implicitCloser (p q r g buf : RegionName) : Body :=
   }
 #axiomsClean implicitCloser
 
+section D3Token
+-- The D3 quotation's source grammar (`tl.cast` dtypes and constexprs in colon suites),
+-- active only in this section.
+open VeriTile.Dist.Frontend.TritonExt.Constexpr VeriTile.Dist.Frontend.TritonExt.Range
+open VeriTile.Dist.Frontend.TritonExt.PointerOperands VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
+-- As in the D3 quotation.
+set_option maxRecDepth 24000
+set_option maxHeartbeats 60000000
+
 private def d3TokenSig : CallSignature := {
   pointers := [("in_splits_offsets", .i32), ("out_splits_offsets", .i32), ("partial_sum_ptr", .i32),
     ("send_recv_num_tokens", .i32), ("signal_pad", .i64), ("out", .i32)]
@@ -2122,6 +2131,8 @@ def d3TokenCloser (in_splits_offsets out_splits_offsets partial_sum_ptr send_rec
             libshmem_device.signal_wait_until(per_node_data_signal + relay_src_node, libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)
   }
 #axiomsClean d3TokenCloser
+
+end D3Token
 
 -- Coverage: the target shape where the reading is not enabled.
 /-- error: TritonDist: A13 reading (b′) is not enabled in this declaration (tritonDist.a13ReadingB5) -/
@@ -2214,6 +2225,25 @@ example (p q r g buf : RegionName) : Body :=
     __syncthreads()
     lanes(p)
     __syncthreads()
+  }
+
+-- Reverse control: CTA work between the call's closing barrier and the branch
+-- (A14 condition 1), so the barrier after the branch is an ordinary one.
+set_option tritonDist.a13ReadingB5 true in
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(g, 2)
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+    tl.store(g, 1)
   }
 
 -- Reverse control: the closer is no opening barrier of reading 3 (entry (a)).
