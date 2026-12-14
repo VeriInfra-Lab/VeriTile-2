@@ -36,7 +36,7 @@ real `triton_dist` frontend (`with_triton_signature ... in triton { ... }`) in i
 1. **Compiled repaired source slices (11 verbatim + 3 specialized; checked against
    `all_to_all_vdev_2d_offset_inter_node_fixed.py` by `check_sources.py` with 4 rejection controls):**
    - Verbatim slices (11):
-     - `c8ZeroSlice` (C8, fixed L147–150): thread-0 `signal_op(..., 0, NVSHMEM_SIGNAL_SET, rank)` loops
+     - `c8ZeroSlice` (C8, fixed L146–149): thread-0 `signal_op(..., 0, NVSHMEM_SIGNAL_SET, rank)` loops
        zeroing `signal_pad + 0..nnodes` and `fwd_signal + 0..local_world_size - 1` (zero plain stores).
      - `openPeBarSlice` (C8, fixed L150 and L154): `quiet()` + `barrier_all_block()`; the C8
        `__syncthreads()` and the local stage reset between them (L151–153, #1621) are left out.
