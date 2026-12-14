@@ -56,6 +56,7 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest scripts.test_benchmark_assignment"
           "python3 -B -m unittest scripts.test_jit_correspondence"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py"
+          "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_aligned_indices.py"
           "python3 scripts/gen_trust_report.py --check"
           "python3 -B -m unittest scripts.test_gen_trust_report"
           "python3 scripts/check_frozen_base.py"
@@ -78,6 +79,7 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest discover -s scripts -p test_check_sys_transfer_launches.py"
           "python3 scripts/check_nbi_quiet.py"
           "python3 -B -m unittest discover -s scripts -p test_check_nbi_quiet.py"
+          "python3 scripts/check_equiv_library_table.py"
           "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
           "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests")
 python_suites=()
@@ -207,7 +209,7 @@ else
              "lake build tests.lean.dist.CheckedLaneScope"
              "lake build tests.lean.dist.ProcedureHelpers"
              "lake build tests.lean.dist.ElementHelper"
-             "lake build tests.lean.dist.MoeCdiv tests.lean.dist.MoeDType tests.lean.dist.MoeReturn bench.dist.moe.ControlKernels"
+             "lake build tests.lean.dist.MoeCdiv tests.lean.dist.MoeDType tests.lean.dist.MoeReturn bench.dist.moe.ControlKernels bench.dist.GuardedFootprint tests.lean.MetaKernelRfl"
              "lake build tests.lean.dist.PointerCasts"
              "lake build tests.lean.dist.SignalExecution"
              "lake build tests.lean.dist.P2PTransferViews"
@@ -296,6 +298,7 @@ else
              "lake build tests.lean.TileLangAtomic"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleFrontend"
+             "lake build tests.lean.tilelang.NoncoherentCheck"
              "lake build tests.lean.GridAtomicVacuity"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
@@ -310,6 +313,7 @@ else
              "lake build bench.equiv.ag_gemm_overlap.SeqLaunch bench.equiv.ag_gemm_overlap.SeqProof bench.equiv.ag_gemm_overlap.Equiv bench.equiv.ag_gemm_overlap.T07ChunkedLink tests.lean.equiv.AgGemmOverlap tests.lean.equiv.T07ChunkedOverlap"
              "lake build EquivSoftmaxFusion tests.lean.equiv.SoftmaxFusion"
              "lake build EquivGemmRsOverlap tests.lean.equiv.GemmRsOverlap"
+             "lake build tests.lean.equiv.Regression"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
              "lake build tests.lean.dist.IndexQueueSingleSlotModel"
@@ -334,6 +338,7 @@ else
              "lake build tests.lean.dist.HBAsyncRegression"
              "lake build tests.lean.dist.HBRound"
              "lake build tests.lean.dist.MbarrierRing"
+             "lake build tests.lean.dist.MbarrierRingS2"
              "lake build tests.lean.dist.PhaseBarrier"
              "lake build tests.lean.dist.LitC03"
              "lake build tests.lean.dist.M6Carryover tests.lean.dist.M6SilentDeadlock tests.lean.dist.IssuerCompletionLitmus tests.lean.dist.ShmemSyncGuard tests.lean.dist.LitC06Run"
@@ -373,15 +378,17 @@ else
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.Producer bench.dist.moe.moe_reduce_ar.Proofs.CounterRepair bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol bench.dist.moe.moe_reduce_ar.Proofs.RepairedSourceConsumer bench.dist.moe.moe_reduce_ar.Proofs.RepairedDistributed bench.dist.moe.moe_reduce_ar.Proofs.Negatives bench.dist.moe.moe_reduce_ar.Proofs.RawSoundBarrier bench.dist.moe.moe_reduce_ar.Proofs.UnifiedCompiled bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumer bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumerProofs tests.lean.dist.D5MoeReduceAR tests.lean.dist.D5RepairedSource tests.lean.dist.D5RestCompiled bench.dist.moe.moe_reduce_ar.Proofs.ScaledRawTransfer tests.lean.dist.D5ScaledRawTransfer")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels bench.dist.moe.allgather_group_gemm.FixedConsumer bench.dist.moe.allgather_group_gemm.Contract bench.dist.moe.allgather_group_gemm.Proofs.Lane bench.dist.moe.allgather_group_gemm.Proofs.Consumer bench.dist.moe.allgather_group_gemm.Proofs.Tile bench.dist.moe.allgather_group_gemm.Proofs.Grid bench.dist.moe.allgather_group_gemm.Proofs.Launch bench.dist.moe.allgather_group_gemm.Proofs.BarrierSite tests.lean.dist.D6AllgatherGroupGemm tests.lean.dist.D6BarrierSite")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels"
-             "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FlagReuse bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ExchangeBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanExtract bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanI32 bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanExec bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanIter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanLanes bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanWitnesses bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.MetadataHandoff bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PlanLaunch bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.LaunchModel bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FixedPart bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FixedPartWitness bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Collapsed bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.CollapsedK11Refutation bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FinalMemory tests.lean.dist.D2V2FiniteLoopAdapter tests.lean.dist.D2Headline tests.lean.dist.D2K11Refutation tests.lean.dist.D2ScanLanes bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PerThreadModel bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PerThreadBehaves bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PerThreadHeadline tests.lean.dist.D2PerThread")
+             "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FlagReuse bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ExchangeBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanExtract bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanI32 bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanExec bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanIter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanLanes bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanWitnesses bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.MetadataHandoff bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PlanLaunch bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.LaunchModel bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FixedPart bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FixedPartWitness bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Collapsed bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.CollapsedK11Refutation bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FinalMemory tests.lean.dist.D2V2FiniteLoopAdapter tests.lean.dist.D2Headline tests.lean.dist.D2K11Refutation tests.lean.dist.D2ScanLanes bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedExtract bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedRows bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedLaunch tests.lean.dist.D2AlignedExtract tests.lean.dist.D2AlignedRows bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PerThreadModel bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PerThreadBehaves bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PerThreadHeadline tests.lean.dist.D2PerThread")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.Routing bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedModel bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.OriginalRace tests.lean.dist.D3RepairedModel bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.ForwardingBase bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.ForwardingInv bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.ForwardingHB bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.ForwardingSafety bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.ForwardingModel bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.ForwardingNegatives tests.lean.dist.D3ForwardingModel bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.ForwardingNoIntraBar tests.lean.dist.D3ForwardingNoIntraBar")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.K11FlagReuse tests.lean.dist.D3K11FlagReuse bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.K11FlagReuseOwnRank tests.lean.dist.D3K11FlagReuseOwnRank")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D")
+  commands+=("lake build tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1ReuseCut")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace tests.lean.dist.Tutorial02SourceBridge")
   commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
              "lake build bench.dist.tutorials.T03.Proofs.HostRounds tests.lean.dist.Tutorial03HostRounds bench.dist.tutorials.T03.Proofs.AllSchedules tests.lean.dist.Tutorial03AllCalls bench.dist.tutorials.T03.Proofs.HostInit tests.lean.dist.T03Initialization"
              "lake build bench.dist.tutorials.T03.Proofs.WaitingCta tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta"
-             "lake build bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid")
+             "lake build bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid"
+             "lake build bench.dist.tutorials.T03.Proofs.RoundOrder tests.lean.dist.T03Overlap tests.lean.dist.T03OverlapSigned")
   commands+=("lake build bench.dist.tutorials.T04.Kernels bench.dist.tutorials.T04.QuantKernels bench.dist.tutorials.T04.Proofs.QuantSafety tests.lean.dist.Tutorial04QuantSafety bench.dist.tutorials.T04.Proofs.QuantFinalMemory tests.lean.dist.T04QuantFinalMemory"
              "lake build bench.dist.tutorials.T04.Proofs.HostLayout tests.lean.dist.Tutorial04HostLayout"
              "lake build bench.dist.tutorials.T04.Proofs.RoutedLaunch tests.lean.dist.Tutorial04RoutedLaunch bench.dist.tutorials.T04.Proofs.GridSignals tests.lean.dist.T04GridSignals"
@@ -416,6 +423,7 @@ else
              "lake build bench.dist.tutorials.T06.Proofs.StreamJudgment tests.lean.dist.Tutorial06StreamJudgment"
              "lake build bench.dist.tutorials.T06.Proofs.WorldAcquires bench.dist.tutorials.T06.Proofs.FourPrefix bench.dist.tutorials.T06.Proofs.FourCompletion bench.dist.tutorials.T06.Proofs.FourSafety bench.dist.tutorials.T06.Proofs.FourRace bench.dist.tutorials.T06.Proofs.FourJudgment tests.lean.dist.Tutorial06FourJudgment bench.dist.tutorials.T06.Proofs.ErasedWorld tests.lean.dist.Tutorial06ErasedWorld bench.dist.tutorials.T06.Proofs.ReachableAdmission tests.lean.dist.Tutorial06ReachableAdmission bench.dist.tutorials.T06.Proofs.ShardBarrier tests.lean.dist.Tutorial06ShardBarrier bench.dist.tutorials.T06.Proofs.ShardBarrierAdmitted tests.lean.dist.Tutorial06ShardBarrierAdmitted bench.dist.tutorials.T06.Proofs.WholeGrid bench.dist.tutorials.T06.Proofs.WholeGridNegative tests.lean.dist.Tutorial06WholeGrid"
              "lake build bench.dist.tutorials.T06.Proofs.HostShardResult tests.lean.dist.Tutorial06HostShard"
+             "lake build tests.lean.dist.Tutorial06HostStream"
              "lake build bench.dist.tutorials.T06.Proofs.FullHost bench.dist.tutorials.T06.Proofs.FullHostInv bench.dist.tutorials.T06.Proofs.FullHostStep bench.dist.tutorials.T06.Proofs.FullHostDRF bench.dist.tutorials.T06.Proofs.FullHostNegative tests.lean.dist.Tutorial06FullHost tests.lean.dist.Tutorial06FullHostGrid"
              "lake build bench.dist.tutorials.T06.Proofs.HostOrder tests.lean.dist.Tutorial06HostCopyRun")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
@@ -535,6 +543,10 @@ fi
 # alike; the default 4 is the owner's bound of 2026-12-10. 1 runs every command in order.
 jobs=${VERITILE_GATE_JOBS:-4}
 [[ $jobs =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || { echo "VERITILE_GATE_JOBS must be an integer from 1 to 64, not '$jobs'" >&2; exit 2; }
+# Consecutive serial `lake build` commands run as one Lake call of up to this many targets; most are
+# no-op builds, and one call saves Lake's start-up per command. 1 runs each command alone.
+batch=${VERITILE_GATE_BUILD_BATCH:-16}
+[[ $batch =~ ^[1-9][0-9]*$ ]] || { echo "VERITILE_GATE_BUILD_BATCH must be a positive integer, not '$batch'" >&2; exit 2; }
 # Each pooled Lean reader gets an equal share of the gate's Lean threads: LEAN_NUM_THREADS, else its CPUs.
 reader_threads=$(( ${LEAN_NUM_THREADS:-$(nproc)} / jobs ))
 [ "$reader_threads" -ge 1 ] || reader_threads=1
@@ -622,6 +634,21 @@ run() {
   python3 scripts/check_test_sorry.py ${test_args[@]+"${test_args[@]}"} "$log/$index.log" >>"$log/$index.log" 2>&1 || [ "$code" != 0 ] || code=1
   echo "$code" >"$log/$index.exit"
 }
+# Run the serial builds $1 to $2 as one Lake call. If it fails, or its log fails the same check a single
+# build's log gets, run each build alone, so the log names the failing target and each records its own code.
+run_builds() {
+  local index targets=()
+  for ((index=$1; index<=$2; index++)); do targets+=(${commands[$index]#lake build }); done
+  if lake build "${targets[@]}" >"$log/$1.batch.log" 2>&1 &&
+     python3 scripts/check_test_sorry.py "$log/$1.batch.log" >>"$log/$1.batch.log" 2>&1; then
+    for ((index=$1; index<=$2; index++)); do
+      echo "built in one Lake call with commands $1 to $2: $log/$1.batch.log" >"$log/$index.log"
+      echo 0 >"$log/$index.exit"
+    done
+  else
+    for ((index=$1; index<=$2; index++)); do run "$index"; done
+  fi
+}
 # SIGKILL of the gate skips its traps; each job group then stops itself within a second.
 # kill -0 also succeeds on a zombie, a killed gate that its parent has not reaped yet.
 alive() { kill -0 $$ 2>/dev/null && [[ $(ps -o stat= -p $$ 2>/dev/null) != Z* ]]; }
@@ -660,9 +687,13 @@ report() {
     next=$((next + 1))
   done
 }
-failed=0 skipped=0 next=0
+# A pooled command; it never joins a build batch.
+pooled_here() { [ "$jobs" -gt 1 ] && concurrent "$1"; }
+failed=0 skipped=0 next=0 last=-1
 for index in "${!commands[@]}"; do
-  if [ "$jobs" -gt 1 ] && concurrent "${commands[$index]}"; then
+  [ "$index" -gt "$last" ] || continue
+  last=$index
+  if pooled_here "${commands[$index]}"; then
     # Count the running jobs: after an earlier pool, wait -n may return for a job that already ended (#1482).
     while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
     set -m; { job=$BASHPID; guard "$job" "$index" >/dev/null 2>&1 &
@@ -670,7 +701,16 @@ for index in "${!commands[@]}"; do
               run "$index"; } </dev/null & pids[index]=$!; set +m
   else
     wait; report "$index"
-    run "$index"; report $((index + 1))
+    # Join the following serial builds while the targets stay within the batch; any other command ends the batch.
+    if [[ ${commands[$index]} == "lake build "* ]]; then
+      targets=(${commands[$index]#lake build })
+      while [[ ${commands[last + 1]:-} == "lake build "* ]] && ! pooled_here "${commands[last + 1]}" &&
+            more=(${commands[last + 1]#lake build }) && [ $((${#targets[@]} + ${#more[@]})) -le "$batch" ]; do
+        targets+=("${more[@]}"); last=$((last + 1))
+      done
+    fi
+    if [ "$last" -gt "$index" ]; then run_builds "$index" "$last"; else run "$index"; fi
+    report $((last + 1))
   fi
 done
 wait; report ${#commands[@]}

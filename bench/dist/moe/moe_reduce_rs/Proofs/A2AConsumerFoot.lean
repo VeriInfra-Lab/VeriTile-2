@@ -278,7 +278,7 @@ theorem ftsL_sound : ∀ {code : List Stmt} {s : BlockState} {F : FootL}, ftsL c
 def chk (a : Agent) (pR pW : Addr → Bool) (F : FootL) : Bool :=
   F.1.all (fun q => pR (ViewName.address a q.1 q.2)) && F.2.all (fun q => pW (ViewName.address a q.1 q.2))
 
-open private view_setView_of_enter from bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerProducer
+open VeriTile.Bench.Dist.GuardedFootprint (view_setView_of_enter)
 
 /-- A segment of `agentProgramLocal` stays inside the addresses its list footprint
 accepts. -/

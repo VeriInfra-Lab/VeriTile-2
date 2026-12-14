@@ -898,6 +898,165 @@ example (p flag : RegionName) : Body := triton {
   with dl.simt_exec_region() as (lane, size) { st(p + lane, index_base) }
 }
 
+/-! D3 refusal inventory row 3 (#1534): a region in a launch-bounded loop is
+checked a second time from the loop's end flow, where every name the region
+wrote is CTA data. A local bound on both arms of an if/else (the lowered
+`val = a if c else b` of a lane callee), or inside a loop body before its use,
+is not a region input. -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      if lane < 3 { val = rank } else { val = 0 }
+      st(p + lane, val)
+      for k in range(2) {
+        w = rank + k
+        st(p + lane + k, w)
+      }
+    }
+  }
+}
+
+-- The local is CTA memory read before the region binds it.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  val = tl.load(p)
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      st(p + lane, val)
+      if lane < 3 { val = rank } else { val = 0 }
+    }
+  }
+}
+
+-- Bound on one arm only, the earlier trip's register reaches the store.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      if lane < 3 { val = rank }
+      st(p + lane, val)
+    }
+  }
+}
+
+-- A binding inside an inner loop body does not escape it.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      for k in range(2) { w = rank + k }
+      st(p + lane, w)
+    }
+  }
+}
+
+-- An inner loop header reads CTA memory.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  loaded = tl.load(p)
+  with dl.simt_exec_region() as (lane, size) {
+    for k in range(loaded) { st(p + lane + k, 1) }
+  }
+}
+
+/-! Follow-up #1637 (review 7680983268 of #1636): pin the four loop-carried and
+one-arm refusal probes (A, B, F, O) for `freeScoped`. -/
+
+-- Probe A (#1637): loop-carried read at region level inside `for nid`
+-- (reads `w` before rebinding `w = rank + 1`, so trip 2 would read trip 1's lane register).
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  w = rank
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      st(p + lane, w)
+      w = rank + 1
+    }
+  }
+}
+
+-- Probe B (#1637): loop-carried read of CTA data in an inner loop inside the region
+-- (reads `w` before rebinding `w = rank` inside `for k`).
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  w = tl.load(p)
+  with dl.simt_exec_region() as (lane, size) {
+    for k in range(2) {
+      st(p + lane + k, w)
+      w = rank
+    }
+  }
+}
+
+-- Probe F (#1637): if/else whose else arm binds `val` only inside a nested loop;
+-- the loop binding must not leak out of the else arm into the if/else intersection.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  val = tl.load(p)
+  with dl.simt_exec_region() as (lane, size) {
+    if lane < 3 { val = rank } else { for k in range(2) { val = 0 } }
+    st(p + lane, val)
+  }
+}
+
+-- Probe O (#1637): inside the launch loop, an inner loop whose body binds `w` on one arm
+-- only (`if k < 1 { w = rank }`), followed by a use.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  w = rank
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      for k in range(2) {
+        if k < 1 { w = rank + 1 }
+        st(p + lane + k, w)
+      }
+    }
+  }
+}
+
+-- Probe J (#1637, review 7680983268): loop-carried read in an inner loop header
+-- (`for k in range(n)` then `n = rank + 1` inside `for nid`); dropping header reads
+-- in `freeScoped` turns this from refused to silently accepted.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  n = rank
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      for k in range(n) { st(p + lane + k, 1) }
+      n = rank + 1
+    }
+  }
+}
+
 /-- The 1-D source has a scalar alias for the lane. Its other CTA path
 issues the complete signal-carrying put. -/
 private def k3 (p flag : RegionName) (bytes world rank value : Nat) : Body := triton {
