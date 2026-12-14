@@ -12,7 +12,7 @@ QUEUE = "bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py"
 TAIL = "tests/dist_litmus/a07_queue_tail_release_acquire.py"
 BARRIER = "scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt"
 GEMM = "experiments/interp_gpu/smoke/tilelang_gemm.py"
-STATUS = "proposed, owner sign-off under #264"
+STATUS = "signed by the owner on 2026-12-14 under #264"
 # Owner decision 2026-12-13 (#264, #265): neither class counts as detected.
 SURVIVING = "surviving mutant, equivalent under the model"
 UNDETECTED = "violates a source restriction, not detected"
