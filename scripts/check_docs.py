@@ -71,6 +71,7 @@ DERIVED_SOURCES = {
     'bench/dist/moe/all_to_all_vdev_2d_offset': ('all_to_all_vdev_2d_offset.py', 'all_to_all_vdev_2d_offset_fixed.py',
                                               'SourceCases.lean.in', 'Sources.lean', 'V1.lean', 'RepairedCw.lean'),
     'bench/dist/tutorials/T03': ('03-inter-node-allgather.py', '03-inter-node-allgather-fixed.py',
+                                '03-inter-node-allgather-chunked.py',
                                 'Kernels.lean', 'SourceCases.lean'),
     'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', 'Kernels.lean', 'SourceCases.lean.in',
                                  'Proofs/HostLayout.lean', 'Proofs/Delivered.lean', 'Proofs/RoutedLaunch.lean', 'check_sources.py'),

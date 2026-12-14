@@ -157,6 +157,37 @@ without a general lowering or SIMT correspondence theorem.
   This does not exhibit a three-call run, decide the `.global` case,
   or establish a hardware race.
 
+## Polling repair for wider worlds (#1643)
+
+The [chunked variant](03-inter-node-allgather-chunked.py) derives from
+the fixed wrapper above. The [#1433 finding](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433)
+still applies to that wrapper. In its self CTA one thread polls at most
+one peer. At W = 129 for K3 or 1,025 for K4, PE 0 receives a publication
+for which no lane polls.
+
+The repair sets four warps explicitly for K3 and retains 32 for K4.
+With T = 128 or 1,024 threads, every self-CTA lane executes ceil(W/T)
+iterations. Lane t in chunk j polls jT + t when in range and distinct
+from its own rank. Each poll uses the original EQ, signal bank and count.
+Every lane has one final CTA join after the loop. Senders and K4 relay
+waits are unchanged.
+
+[unique_poll](Proofs/ChunkedPolling.lean) proves unique coverage of the
+source segment of every ordered pair at any positive thread count using
+the quotient and remainder. [valid](Proofs/ChunkedPolling.lean) excludes
+self and padding. The [Lean client](../../../../tests/lean/dist/T03ChunkedPolling.lean)
+pairs the original off-roster results with the new second chunk.
+The [CPU replay](test_chunked_polling.py) checks the source delta and
+calls both wrappers with recording primitives. On the 5 × 205 grid it
+checks the send from PE 1,024 through PE 204 to PE 0 and the poll for
+segment 1,024.
+
+Coverage uses natural-number indices. The replay uses four bytes per
+rank and records calls without simulating completion. It does not run the
+fixed-size benchmark, JIT or GPU. No S4 lowering, liveness, payload result
+or signed claim is extended to this variant. The adjacent-call results
+above retain W ≤ threads.
+
 ## Reproduction and scope
 
 From the repository root run:
@@ -164,6 +195,8 @@ From the repository root run:
 ```bash
 python3 -B bench/dist/tutorials/T03/check_sources.py
 python3 -B bench/dist/tutorials/T03/check_host_banks.py
+python3 -B bench/dist/tutorials/T03/test_chunked_polling.py
+lake build tests.lean.dist.T03ChunkedPolling
 lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization tests.lean.dist.Tutorial03AllCalls tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid
 lake build tests.lean.dist.T03HostDomain tests.lean.dist.T03HostReuse
 python3 -B scripts/check_docs.py
