@@ -722,6 +722,45 @@ def verify_host(source):
         raise ValueError("host forward slots differ")  # H2
 
 
+# D3 Result launch premise (owner lists 23 item 16 and 24 item 4): the five metadata
+# parameters are the slices [2k*n, (2k+2)*n), n = nsplits, of one split_meta_buf of
+# 10 * n words (fixed L402-L406, L475; launch L573-L577), and transfer_buffer is all of
+# data_meta_buf, of which input is one slice (L419-L421; launch L585-L586). The front end
+# takes distinct pointer parameters to be disjoint (reading 4, and reading 5 if adopted); every
+# access staying in its own slice is the premise itself and is not checked here.
+SEGMENTS = ["in_splits_offsets", "trans_in_splits_offsets", "recv_splits_offsets",
+            "out_splits_offsets", "per_node_offsets"]
+SEGMENT_STMTS = [f"self.{name} = self.split_meta_buf[{f'{2 * k} * self.nsplits' if k else '0'}:"
+                 f"{2 * k + 2} * self.nsplits]" for k, name in enumerate(SEGMENTS)]
+DATA_STMTS = ["self.send_data = self.data_meta_buf[self.nnodes * self.max_recv_elem_per_rank:(self.nnodes + 1) * "
+              "self.max_recv_elem_per_rank]", "self.transfer_buffer = self.data_meta_buf"]
+
+
+def check_segments(source):
+    """Each metadata slice, send_data and transfer_buffer is assigned exactly once, as pinned."""
+    assigned = [ast.unparse(node) for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Attribute) and t.attr in {*SEGMENTS, "send_data", "transfer_buffer"}
+                        for t in node.targets)]
+    if sorted(assigned) != sorted(SEGMENT_STMTS + DATA_STMTS):
+        raise ValueError("host segment slicing differs from the launch premise")
+
+
+def segment_controls(fixed):
+    """An overlapping slice or a second binding of a segment is refused."""
+    body = split_header(fixed)[1]
+    cases = [
+        body.replace("self.split_meta_buf[2 * self.nsplits:4 * self.nsplits]",
+                     "self.split_meta_buf[0:2 * self.nsplits]", 1),
+        body.replace("        self.local_store_offset =",
+                     "        self.recv_splits_offsets = self.in_splits_offsets\n        self.local_store_offset =", 1),
+        body.replace("self.transfer_buffer = self.data_meta_buf\n", "self.transfer_buffer = self.send_data\n", 1),
+    ]
+    for text in cases:
+        if text == body or not rejected(lambda: check_segments(text), "segment slicing"):
+            raise AssertionError("host segment control accepted")
+    return len(cases)
+
+
 def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
     header, body = split_header(fixed)
     pinned_header, pinned = split_header(original)
@@ -869,6 +908,8 @@ def main():
     fixed_fixture = (HERE / "SourceCasesFixed.lean.in").read_text()
     repaired = verify_fixed(original, fixed, fixture, fixed_fixture, lean)
     controls = repair_controls(original, fixed, fixture, fixed_fixture, lean)
+    check_segments(split_header(fixed)[1])
+    segment_ctl = segment_controls(fixed)
     check_diagnostics(fixed_fixture)
     check_reading4_control(fixed)
     launch_controls = reading4_controls(fixed)
@@ -887,6 +928,8 @@ def main():
     print(f"Reading 4 cover condition (i): constexpr num_warps declared once, launch num_warps=32 once, "
           f"no warp specialization; {launch_controls} launch mutations refused; the positive control in "
           f"{READING4_TEST.relative_to(ROOT)} quotes fixed L195-L214 verbatim.")
+    print(f"Launch premise: {len(SEGMENTS)} metadata slices of split_meta_buf, send_data and transfer_buffer "
+          f"bound once as pinned (fixed L402-L406, L419-L421); {segment_ctl} host mutations refused.")
     print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
           "every repair site follows it.")
 

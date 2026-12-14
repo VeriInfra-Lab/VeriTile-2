@@ -1084,6 +1084,9 @@ private partial def threadSignalTree (stmt : TritonStmt) : Bool :=
   | `(tritonStmt| if $cond:tritonExpr { $yes:tritonStmt* } else { $no:tritonStmt* })
   | `(tritonStmt| tl.if $cond:tritonExpr { $yes:tritonStmt* } else { $no:tritonStmt* }) =>
     !hasDistributedSyntax cond.raw && yes.all threadSignalTree && no.all threadSignalTree
+  -- `with_triton_signature` (`specializeRanges`) respells a `range` loop whose bound
+  -- is a static Nat constexpr (D3 L148, L304) this way; the bound is launch-determined.
+  | `(tritonStmt| tl.for $_:ident in $($_:term) { $body:tritonStmt* }) => body.all threadSignalTree
   | _ =>
     -- A `range` loop of signals (D3 L147, L149, L305). Thread 0 issues them in
     -- program order, as for the unrolled sequence; the header reads no
