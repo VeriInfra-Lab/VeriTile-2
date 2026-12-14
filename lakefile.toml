@@ -608,6 +608,7 @@ globs = [
   "tests.lean.dist.D3ForwardingNoIntraBar",
   "tests.lean.dist.DistProcedures",
   "tests.lean.dist.CheckedLaneScope",
+  "tests.lean.dist.WarpStridedPuts",
   "tests.lean.dist.ProcedureHelpers",
   "tests.lean.dist.ElementHelper",
   "tests.lean.dist.MoeCdiv",

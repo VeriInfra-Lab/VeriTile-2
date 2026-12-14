@@ -136,6 +136,11 @@ barrier see the P2P writes delivered before the signal it observed: the reader s
 (PrimitiveSources.md §7 A22). -/
 opaque d4_ring_signal_wait_acquire : Prop
 
+/-- Reading 4 (warp-strided puts, #1608; not signed), second assumption: a warp's earlier
+warp-scope calls complete only once every thread of that warp has called `quiet`.
+NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged. -/
+opaque warp_quiet_completes_warp_calls : Prop
+
 end Assumption
 
 namespace TrustAssumptions
@@ -329,6 +334,13 @@ def d4_ring_signal_wait_acquire : TrustAssumption :=
      "moe_utils.py 435: loads after signal_wait_until and __syncthreads() see the P2P stores delivered before the signal.")
     ["D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"]
 
+def warp_quiet_completes_warp_calls : TrustAssumption :=
+  semantic `warp_quiet_completes_warp_calls Assumption.warp_quiet_completes_warp_calls
+    ("Reading 4 for lane-source paths (warp-strided puts, #1608; not signed), second " ++
+     "assumption: a warp's earlier warp-scope calls complete only once every thread of that " ++
+     "warp has called quiet. NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged.")
+    ["D3 all_to_all_v_2d_inter_node_kernel"]
+
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
   #[(``Assumption.undocumented_scope_order_vocabulary, ``undocumented_scope_order_vocabulary),
@@ -357,7 +369,8 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.tilelang_barrier_phase_reading, ``tilelang_barrier_phase_reading),
       (``Assumption.d6_fixed_allgather_gathered, ``d6_fixed_allgather_gathered),
       (``Assumption.d4_ring_signal_fence_cumulative, ``d4_ring_signal_fence_cumulative),
-      (``Assumption.d4_ring_signal_wait_acquire, ``d4_ring_signal_wait_acquire)]
+      (``Assumption.d4_ring_signal_wait_acquire, ``d4_ring_signal_wait_acquire),
+      (``Assumption.warp_quiet_completes_warp_calls, ``warp_quiet_completes_warp_calls)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
 A dependency on a component is reported under its owner's registered name

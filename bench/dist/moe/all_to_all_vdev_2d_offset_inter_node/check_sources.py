@@ -75,6 +75,7 @@ LAUNCH_BINDINGS = [
 
 
 def check_launch(source, lean):
+    check_warp_count(source)
     functions = {node.name: node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)}
     kernel = functions[KERNEL]
     names = [arg.arg for arg in kernel.args.args]
@@ -431,7 +432,72 @@ FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) an
                  "non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L267-271, "
                  "rank_major_in_splits chosen once at L137 (L155 dropped)")
 FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 and non-repairs N1-N2 in check_sources.py); "
-                         "the two pinned callees bound as checked procedures")
+                         "the two pinned callees bound as checked procedures; reading 4 enabled (READING4_OPTION)")
+# Reading 4 (warp-strided puts, D3 decision page §5 item 2; draft clause 657272bf…): the
+# repaired quotation is one of the two places scripts/check_implicit_region_exceptions.py
+# allows the option. It is a Lean-only change of the quotation, not of the source.
+READING4_OPTION = "set_option tritonDist.warpStridedPuts true in\n"
+READING4_DEF = f"def {KERNEL}\n"
+# The positive control of reading 4 is this source block (fixed L195-L214), verbatim.
+READING4_TEST = ROOT / "tests/lean/dist/WarpStridedPuts.lean"
+READING4_LOOP = (195, 214)
+
+
+def enable_reading4(fixture_body):
+    if fixture_body.count(READING4_DEF) != 1:
+        raise ValueError("reading 4: kernel definition not found once in the quotation")
+    return fixture_body.replace(READING4_DEF, READING4_OPTION + READING4_DEF, 1)
+
+
+def check_warp_count(source):
+    """Reading 4 cover condition (i): the kernel declares a constexpr named exactly
+    `num_warps`, the launch passes `num_warps=32` once, and nothing selects warp
+    specialization (which overrides the warp count). That the CTA then has
+    `num_warps` warps is Triton's launcher, an assumption (A14 lists the
+    launched block size as not checked)."""
+    tree = ast.parse(source)
+    kernel = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == KERNEL)
+    constexpr = [arg.arg for arg in kernel.args.args
+                 if arg.annotation is not None and ast.unparse(arg.annotation) == "tl.constexpr"]
+    if constexpr.count("num_warps") != 1:
+        raise ValueError("reading 4: the kernel must declare the constexpr parameter num_warps once")
+    launches = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Subscript) and ast.unparse(node.func.value) == KERNEL]
+    passed = [ast.unparse(kw.value) for call in launches for kw in call.keywords if kw.arg == "num_warps"]
+    if len(launches) != 1 or passed != ["32"]:
+        raise ValueError("reading 4: the launch must pass num_warps=32 once")
+    special = {"warp_specialize", "num_consumer_groups", "num_buffers_warp_spec"}
+    if any(isinstance(node, ast.keyword) and node.arg in special for node in ast.walk(tree)):
+        raise ValueError("reading 4: warp specialization would override the warp count")
+
+
+def check_reading4_control(fixed):
+    """The positive control in the test file is the fixed source's exchange loop."""
+    first, last = READING4_LOOP
+    block = "\n".join(fixed.split("\n")[first - 1:last]) + "\n"
+    if not block.startswith("    if pid == 0:\n        for tgt_rank in range(warp_id, world_size, num_warps):"):
+        raise ValueError("reading 4: fixed L195-L214 is no longer the warp-strided exchange loop")
+    test = READING4_TEST.read_text()
+    start = test.find("def d3Exchange ")
+    if start < 0 or block not in test[start:test.find("\ndef ", start + 1)]:
+        raise ValueError("reading 4: the positive control no longer quotes fixed L195-L214 verbatim")
+
+
+def reading4_controls(fixed):
+    """Each mutation of the launch or the kernel is refused by check_warp_count."""
+    body = split_header(fixed)[1]
+    cases = [
+        (body.replace("        num_warps=32,\n", "        num_warps=16,\n", 1), "num_warps=32 once"),
+        (body.replace("        num_warps=32,\n", "", 1), "num_warps=32 once"),
+        (body.replace("    num_warps: tl.constexpr = 32,\n", "    n_warps: tl.constexpr = 32,\n", 1),
+         "constexpr parameter num_warps"),
+        (body.replace("        num_warps=32,\n", "        num_warps=32,\n        warp_specialize=True,\n", 1),
+         "warp specialization"),
+    ]
+    for text, reason in cases:
+        if text == body or not rejected(lambda: check_warp_count(text), reason):
+            raise AssertionError(f"reading 4 launch control accepted: {reason}")
+    return len(cases)
 
 
 def apply_repairs(text, skip=None, host=True):
@@ -653,7 +719,7 @@ def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
         raise ValueError("repaired source differs from the listed repairs")
     fixture_header, fixture_body = split_header(fixture)
     if split_header(fixed_fixture) != ([*fixture_header[:2], f"-- Changes: {FIXED_FIXTURE_CHANGES}"],
-                                       enable_reading3(apply_repairs(fixture_body, host=False))):
+                                       enable_reading4(enable_reading3(apply_repairs(fixture_body, host=False)))):
         raise ValueError("repaired quotation differs from the listed repairs")
     verify_repair_semantics(body)
     verify_host(body)
@@ -791,6 +857,8 @@ def main():
     repaired = verify_fixed(original, fixed, fixture, fixed_fixture, lean)
     controls = repair_controls(original, fixed, fixture, fixed_fixture, lean)
     check_diagnostics(fixed_fixture)
+    check_reading4_control(fixed)
+    launch_controls = reading4_controls(fixed)
     print(f"Repaired source: {len(REPAIRS)} listed repairs, {repaired['statements']} top-level statements match "
           f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and every signal, "
           f"SHMEM-family waits, signal words zeroed by SET with a quiet and a CTA barrier right after, the relay forwards after its own wait, the reader waits "
@@ -802,6 +870,9 @@ def main():
             "instead of the L155 runtime-arm rebinding) for the front end (#1534); program unchanged.")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
           f"M7-M9 (work in the C8 and C11 windows), M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
+    print(f"Reading 4 cover condition (i): constexpr num_warps declared once, launch num_warps=32 once, "
+          f"no warp specialization; {launch_controls} launch mutations refused; the positive control in "
+          f"{READING4_TEST.relative_to(ROOT)} quotes fixed L195-L214 verbatim.")
     print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
           "every repair site follows it.")
 
