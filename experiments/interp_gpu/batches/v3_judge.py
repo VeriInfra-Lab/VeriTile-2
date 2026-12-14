@@ -16,6 +16,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
 from gpurun import env
+from gpurun.platform_facts import require_platform
 from interp import tensorfile
 from interp.compare_pair import compare_pair
 import v3_batches as batches
@@ -37,6 +38,7 @@ def load_bundle(path, request, expected_commit):
             and not manifest['limits_exceeded'] and manifest['request_commit'] == expected_commit
             and expected_commit and re.fullmatch('[0-9a-f]{40}', expected_commit),
             f'{batch} invalid result manifest or missing/mismatched --request-commit')
+    require_platform(request, path)
     successful = 'ok' in manifest['tests'].values()
     if successful:
         require(not manifest['env_mismatch'] and not env.mismatches(request['requires'], machine),

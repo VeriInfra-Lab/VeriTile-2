@@ -169,7 +169,9 @@ class SequentialBatch(unittest.TestCase):
             ref = next(iter(inputs.values()))
             tensorfile.write(refs / case / file, ref)
             (root / "references.json").write_text(json.dumps({case: {name: ref.sha256()}}))
-            meta = dict(status="ok", inputs=run.write_inputs(test, raw / case), outputs={file: ref.sha256()})
+            meta = dict(status="ok", inputs=run.write_inputs(test, raw / case), outputs={file: ref.sha256()},
+                        platform={"devices": [0], "nvlink": {}, "nvshmem_transport": None,
+                                  "cudaDevP2PAttrNativeAtomicSupported": {}})
 
             def compare():
                 (raw / case / "meta.json").write_text(json.dumps(meta))

@@ -36,6 +36,8 @@ The [A11 record](../../../documents/dist/PrimitiveSources.md#a11-deepep_v1_cta_s
 
 The [combined request](../batches/deepep-v1-variant-intranode-002/batch.json) uses the same original cases. Its entry applies both patches in each fresh rank process. The GPU operator runs this request after the dispatch-first handback. Judge the returned complete bundle with the same recorded 36 output files and their repeat counts.
 
+The recorded bundle predates DL-03 and lacks platform evidence. Replay it with the tools at request commit `e49f7853cc3aa7e25b2f6eaee98500e102529cb1`.
+
 ```sh
 python3 experiments/interp_gpu/deepep_v1/judge_variant.py "$VARIANT_RESULT_BUNDLE" --batch deepep-v1-variant-intranode-002
 ```
