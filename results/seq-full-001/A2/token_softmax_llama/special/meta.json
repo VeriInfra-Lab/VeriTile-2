@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "Logics": {
+      "expected_sha256": "0544d65a56cd2176db31ebd809d682ab41da275e272db0620d5030b0541bea9b",
+      "match": true,
+      "sha256": "0544d65a56cd2176db31ebd809d682ab41da275e272db0620d5030b0541bea9b"
+    }
+  },
+  "outputs": {
+    "out/Prob_Out.tensor": "e62d7a9f7d38c437b56ea6664db5c69ed23496e7409c4d8be09d49a92ca099ff"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.871
+}

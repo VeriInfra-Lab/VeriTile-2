@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "xReg": {
+      "expected_sha256": "ea2f84aa293eb9ae6106c39f25731284998812f0f68f91a422faf118e978af2e",
+      "match": true,
+      "sha256": "ea2f84aa293eb9ae6106c39f25731284998812f0f68f91a422faf118e978af2e"
+    }
+  },
+  "outputs": {
+    "out/yReg.tensor": "407cb50a665d70815a94237abb24795ee6ba89b06fae80245fe6f1bf36d9e447"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.769
+}

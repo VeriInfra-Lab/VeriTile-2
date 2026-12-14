@@ -1,0 +1,26 @@
+{
+  "inputs": {
+    "hPreReg": {
+      "expected_sha256": "6876b7bb43eba92f7cebcc5590bcee7dcb7b77615c1a9ddedbe62019edc5080d",
+      "match": true,
+      "sha256": "6876b7bb43eba92f7cebcc5590bcee7dcb7b77615c1a9ddedbe62019edc5080d"
+    },
+    "hResReg": {
+      "expected_sha256": "1f1445c4f8d234771e5b8772ada9c7fdc8726eda2eb42684b25adb4f5131aceb",
+      "match": true,
+      "sha256": "1f1445c4f8d234771e5b8772ada9c7fdc8726eda2eb42684b25adb4f5131aceb"
+    },
+    "resReg": {
+      "expected_sha256": "f85de2ef9062a94f744d307c7b569fee69134213f1672ed0de673611bf335c47",
+      "match": true,
+      "sha256": "f85de2ef9062a94f744d307c7b569fee69134213f1672ed0de673611bf335c47"
+    }
+  },
+  "outputs": {
+    "out/branchInReg.tensor": "bba3982be52fb5f9de1a6729b89bba16a2ea4434bdc5a256fd0f281172ab9431",
+    "out/resMixReg.tensor": "4758c85d985264678d7ad4284ca947fc0ad9c96374e77e4039493eeac16588bc"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 3.07
+}

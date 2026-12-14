@@ -1,0 +1,20 @@
+{
+  "inputs": {
+    "residualReg": {
+      "expected_sha256": "fa7de3856643ebccb8d3f0299e6df5944ca19171673c3768cee1e6b6d1f9d952",
+      "match": true,
+      "sha256": "fa7de3856643ebccb8d3f0299e6df5944ca19171673c3768cee1e6b6d1f9d952"
+    },
+    "siluReg": {
+      "expected_sha256": "3f8653c85d0de440a38d428847c6df4d57b0d5f1b143807c6029cdd45e5b629f",
+      "match": true,
+      "sha256": "3f8653c85d0de440a38d428847c6df4d57b0d5f1b143807c6029cdd45e5b629f"
+    }
+  },
+  "outputs": {
+    "out/outReg.tensor": "ea9793d085dde00bfa87403379ce395db353665c37beeaa5b15e6270c668d88d"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.719
+}

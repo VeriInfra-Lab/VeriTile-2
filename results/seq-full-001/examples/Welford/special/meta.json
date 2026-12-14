@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "xReg": {
+      "expected_sha256": "97fcbdff9f87a4f34d76c7b123d2bd3cce5ece1548049242fdf2478165b2c835",
+      "match": true,
+      "sha256": "97fcbdff9f87a4f34d76c7b123d2bd3cce5ece1548049242fdf2478165b2c835"
+    }
+  },
+  "outputs": {
+    "out/meanReg.tensor": "4e58b01b0af37b3249a9cc1ef12729fefa9be74fcc430de5b12efad51e581b2c",
+    "out/varReg.tensor": "4e58b01b0af37b3249a9cc1ef12729fefa9be74fcc430de5b12efad51e581b2c"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.669
+}

@@ -1,0 +1,9 @@
+{
+  "inputs": {},
+  "outputs": {
+    "out/Out.tensor": "19500daf705b739b08cf9427f41ec293326828704bd7ee88871b8e6fcb8d7574"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 3.071
+}

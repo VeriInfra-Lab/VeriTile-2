@@ -1,0 +1,20 @@
+{
+  "inputs": {
+    "a": {
+      "expected_sha256": "e49712cd8bd11cb4b161a763d2001a1c35729448b5f094018ffee5ba81d57882",
+      "match": true,
+      "sha256": "e49712cd8bd11cb4b161a763d2001a1c35729448b5f094018ffee5ba81d57882"
+    },
+    "b": {
+      "expected_sha256": "5d892d3167cd76864078345177d781971cd2fca59f9d9a3422ce38bd85f813e3",
+      "match": true,
+      "sha256": "5d892d3167cd76864078345177d781971cd2fca59f9d9a3422ce38bd85f813e3"
+    }
+  },
+  "outputs": {
+    "out/c.tensor": "d2ba3676d5da4277e0298a5e9916dfebb13a713742d684e4ab740f958fa1e996"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.97
+}

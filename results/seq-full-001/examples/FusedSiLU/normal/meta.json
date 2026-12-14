@@ -1,0 +1,25 @@
+{
+  "inputs": {
+    "gateReg": {
+      "expected_sha256": "d240df584578f29d11e680253c2fb292298761e09de1bb9dd291b102f0dbe43d",
+      "match": true,
+      "sha256": "d240df584578f29d11e680253c2fb292298761e09de1bb9dd291b102f0dbe43d"
+    },
+    "residualReg": {
+      "expected_sha256": "80750d1b295e5b1288331a90c372b08752815ed6b7eda0a8115b93ccc4ee6920",
+      "match": true,
+      "sha256": "80750d1b295e5b1288331a90c372b08752815ed6b7eda0a8115b93ccc4ee6920"
+    },
+    "xReg": {
+      "expected_sha256": "2b97c2f9b42917d5b9797b3347e02a32f33c5588c19e3c7e0b2a8414b6ea3ad3",
+      "match": true,
+      "sha256": "2b97c2f9b42917d5b9797b3347e02a32f33c5588c19e3c7e0b2a8414b6ea3ad3"
+    }
+  },
+  "outputs": {
+    "out/outReg.tensor": "62eb901a9f61518f945b88da5596d44c6fb443692189cd0df69d60f982dbab83"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.92
+}

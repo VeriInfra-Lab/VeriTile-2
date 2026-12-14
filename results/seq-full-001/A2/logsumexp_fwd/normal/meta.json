@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "x": {
+      "expected_sha256": "5421a308280fd19ce1973fb0dad4985d60948b5777d1d7f91848273a8cf9695d",
+      "match": true,
+      "sha256": "5421a308280fd19ce1973fb0dad4985d60948b5777d1d7f91848273a8cf9695d"
+    }
+  },
+  "outputs": {
+    "out/z.tensor": "c70af90c1d0eb8605528a9def9580bade77169158b0c2242bcead2af80e3fc81"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 3.071
+}

@@ -1,0 +1,21 @@
+{
+  "inputs": {
+    "K": {
+      "expected_sha256": "7e5a705dddd4e74860ec5a7f6dfda1c31bba10f5da4351ac2cb7a878a700df05",
+      "match": true,
+      "sha256": "7e5a705dddd4e74860ec5a7f6dfda1c31bba10f5da4351ac2cb7a878a700df05"
+    },
+    "V": {
+      "expected_sha256": "a41bfbccbf17ebd07d7499495d0040f9551ef02320474f39f161625aa9e36ca8",
+      "match": true,
+      "sha256": "a41bfbccbf17ebd07d7499495d0040f9551ef02320474f39f161625aa9e36ca8"
+    }
+  },
+  "outputs": {
+    "out/KCache.tensor": "e494c00406b63c1324a7bf758b30a6eef92f6d94c8a5785fdab15041625b8fe8",
+    "out/VCache.tensor": "26059a343eee5f1c5394c2c0679b00c6666425d56a94a74ed98693043959d456"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.77
+}

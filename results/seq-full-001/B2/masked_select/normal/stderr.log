@@ -1,0 +1,6 @@
+<repo>/bench/tritonbench_g/masked_select/masked_select.py:63: UserWarning: Logical operators 'and' and 'or' are deprecated for non-scalar tensors; please use '&' or '|' instead
+  tl.store(out_ptr + out_offset, inp, mask=(select_mask and mask))
+UserWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/bench/tritonbench_g/masked_select/masked_select.py:63: UserWarning: Logical operators 'and' and 'or' are deprecated for non-scalar tensors; please use '&' or '|' instead
+  tl.store(out_ptr + out_offset, inp, mask=(select_mask and mask))
+UserWarning: Enable tracemalloc to get the object allocation traceback

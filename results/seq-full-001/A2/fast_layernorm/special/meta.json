@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "W": {
+      "expected_sha256": "64eac5dab6227622566b50b0cce1ca6ff2d82f030e6a916977ecd849e395ff3a",
+      "match": true,
+      "sha256": "64eac5dab6227622566b50b0cce1ca6ff2d82f030e6a916977ecd849e395ff3a"
+    },
+    "X": {
+      "expected_sha256": "2425c86d9a943e21d371f30d3a2d7f6129b51377cb4bb6181026a883e7e6625e",
+      "match": true,
+      "sha256": "2425c86d9a943e21d371f30d3a2d7f6129b51377cb4bb6181026a883e7e6625e"
+    },
+    "b": {
+      "expected_sha256": "d12c4dde0231cbb75b8f5eb79589c618a25d15933024e41c7a00280135e0f0c2",
+      "match": true,
+      "sha256": "d12c4dde0231cbb75b8f5eb79589c618a25d15933024e41c7a00280135e0f0c2"
+    }
+  },
+  "outputs": {
+    "out/Y.tensor": "a0b1b0dac33891ac2b66334b51888d7f7b57e1e18f7b26906fb658ac972bd69f",
+    "out/mu.tensor": "e1f2855d6998561180a2041851bc75be3264c2d178e3434d3a4ffa5992d549e2",
+    "out/r.tensor": "fddf29ec993830bfc737a88a870a2fd07f4ca48e95c642fb06208c00767c59eb"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.872
+}

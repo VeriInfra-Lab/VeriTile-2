@@ -1,0 +1,37 @@
+{
+  "inputs": {
+    "cos": {
+      "expected_sha256": "3a320d89be690031bc3c02e31571a2ffb9a13d3d6b090f95cbe322220ef1fe8e",
+      "match": true,
+      "sha256": "3a320d89be690031bc3c02e31571a2ffb9a13d3d6b090f95cbe322220ef1fe8e"
+    },
+    "k": {
+      "expected_sha256": "d2cd028ff98423487ae43bd79870600a017c1a0d69fe6d24e81be040eb0e92a0",
+      "match": true,
+      "sha256": "d2cd028ff98423487ae43bd79870600a017c1a0d69fe6d24e81be040eb0e92a0"
+    },
+    "q": {
+      "expected_sha256": "b27132f559e31375ea1ad54377d1e8db4109fec4a58c233ee85ae78ad02a1530",
+      "match": true,
+      "sha256": "b27132f559e31375ea1ad54377d1e8db4109fec4a58c233ee85ae78ad02a1530"
+    },
+    "sin": {
+      "expected_sha256": "d85625f1ef43898f69b4b47c4c14b753907a53d862c6d9f746ec1e3274e55fb4",
+      "match": true,
+      "sha256": "d85625f1ef43898f69b4b47c4c14b753907a53d862c6d9f746ec1e3274e55fb4"
+    },
+    "v": {
+      "expected_sha256": "d109ae0a01a72e9ff10e387724daa9ff61651f43d753281d9c3b24adff937326",
+      "match": true,
+      "sha256": "d109ae0a01a72e9ff10e387724daa9ff61651f43d753281d9c3b24adff937326"
+    }
+  },
+  "outputs": {
+    "out/k_cache.tensor": "d9f985bc2f348508dcd03ed852d993c19f0a94dca6eee9b9710c455ac029b8e5",
+    "out/q.tensor": "355bf48c3cd0e4e37457a5c38735e3ee1f676cab53b9a2e8560b6158de91a9a2",
+    "out/v_cache.tensor": "b8f91fc192b74c15991150a80b5657b19f5858956c0b05bd996aee6ed8545b30"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 3.02
+}

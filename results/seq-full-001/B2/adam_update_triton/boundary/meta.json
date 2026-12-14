@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "grad_ptr": {
+      "expected_sha256": "2523759d7293eac4c4691e8ffe969e4574b973241976e14b9944b0079ae4bc05",
+      "match": true,
+      "sha256": "2523759d7293eac4c4691e8ffe969e4574b973241976e14b9944b0079ae4bc05"
+    }
+  },
+  "outputs": {
+    "out/exp_avg_ptr.tensor": "12c55a0386e13489fc99d2c7c9f29c2c4af1ac6d8b1b344e69fc191ff52cb6b1",
+    "out/p_ptr.tensor": "4a8239c486ab08033c5fa1cd1cc506d0665e9964f9fa66a8a34f150859ccc52c"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.719
+}

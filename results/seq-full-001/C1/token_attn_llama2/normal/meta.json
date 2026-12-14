@@ -1,0 +1,20 @@
+{
+  "inputs": {
+    "K": {
+      "expected_sha256": "64136c4b5a5880d7f14ddfe58892d4137982638ff052edf444b434c8b59a9c8a",
+      "match": true,
+      "sha256": "64136c4b5a5880d7f14ddfe58892d4137982638ff052edf444b434c8b59a9c8a"
+    },
+    "Q": {
+      "expected_sha256": "dd5d33f07624b6b5f69949abf857c799d2ad012510a72054d206047a3777123d",
+      "match": true,
+      "sha256": "dd5d33f07624b6b5f69949abf857c799d2ad012510a72054d206047a3777123d"
+    }
+  },
+  "outputs": {
+    "out/Att_Out.tensor": "b27255751d18dd8c00434443415bbff3968478fe058fd4d5df02e0ee384ecd8b"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.97
+}

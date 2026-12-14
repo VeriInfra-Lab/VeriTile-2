@@ -1,0 +1,25 @@
+{
+  "inputs": {
+    "freqency_penalty": {
+      "expected_sha256": "13861d2366197b94f49f4b126e30ce6c1469b47502574c3f6985ddd8e734bffc",
+      "match": true,
+      "sha256": "13861d2366197b94f49f4b126e30ce6c1469b47502574c3f6985ddd8e734bffc"
+    },
+    "presence_penalty": {
+      "expected_sha256": "1a79b1ee5ec3d007b9d70812a8b02bf649a9eba716e1102af1fb07e49a8ed09f",
+      "match": true,
+      "sha256": "1a79b1ee5ec3d007b9d70812a8b02bf649a9eba716e1102af1fb07e49a8ed09f"
+    },
+    "repetition_penalty": {
+      "expected_sha256": "b6148c32995fcbb841cabb6fbdce27ecde05297d076d400f1299dcb39384123a",
+      "match": true,
+      "sha256": "b6148c32995fcbb841cabb6fbdce27ecde05297d076d400f1299dcb39384123a"
+    }
+  },
+  "outputs": {
+    "out/Logits.tensor": "7fcf654e54371182afded2391fe7e490819dd925d7ae7213aff973a2ae6913ea"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.419
+}

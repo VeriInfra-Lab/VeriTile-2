@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "grad_output_ptr": {
+      "expected_sha256": "ee8e5ce3f49933ab90d6aadec4c39f23f7335fecf718787a4ecd95f24597390e",
+      "match": true,
+      "sha256": "ee8e5ce3f49933ab90d6aadec4c39f23f7335fecf718787a4ecd95f24597390e"
+    }
+  },
+  "outputs": {
+    "out/grad_source_ptr.tensor": "c59dff79e9dda4c253afa035f9ebdd9dc6da77e871838237eef2060688753ac3"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.669
+}

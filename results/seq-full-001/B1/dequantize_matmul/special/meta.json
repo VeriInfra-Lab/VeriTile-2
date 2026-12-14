@@ -1,0 +1,20 @@
+{
+  "inputs": {
+    "b_ptr": {
+      "expected_sha256": "707c822eb5584eef6012888158d87b07eee30f3f0e8019b24b4fc7712ab5ea83",
+      "match": true,
+      "sha256": "707c822eb5584eef6012888158d87b07eee30f3f0e8019b24b4fc7712ab5ea83"
+    },
+    "b_scale_ptr": {
+      "expected_sha256": "fa0beed8bfb48d6063aa31aad904b67ebe9d968536fd64e31d05cb600ab4d636",
+      "match": true,
+      "sha256": "fa0beed8bfb48d6063aa31aad904b67ebe9d968536fd64e31d05cb600ab4d636"
+    }
+  },
+  "outputs": {
+    "out/fpb_ptr.tensor": "2fca4194b2fc87c79d2aadbbff6e5375a2cbbea4f033990944f5f1b77613f8ef"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.919
+}

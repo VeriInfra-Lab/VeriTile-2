@@ -1,0 +1,36 @@
+{
+  "inputs": {
+    "k": {
+      "expected_sha256": "d5d7081a1fd2a9f5082c9c0e9fcd2ccaf3bab5259f483eadb65fd0068c021701",
+      "match": true,
+      "sha256": "d5d7081a1fd2a9f5082c9c0e9fcd2ccaf3bab5259f483eadb65fd0068c021701"
+    },
+    "q": {
+      "expected_sha256": "59d902a158e9071714567223604bb4abde57cff10e1bc2acbd3592d4f8d6a786",
+      "match": true,
+      "sha256": "59d902a158e9071714567223604bb4abde57cff10e1bc2acbd3592d4f8d6a786"
+    },
+    "u": {
+      "expected_sha256": "f3f557ff3bffe70df10e6164b8a4a5284c95705e77c160bc0e9440b6e5effdbf",
+      "match": true,
+      "sha256": "f3f557ff3bffe70df10e6164b8a4a5284c95705e77c160bc0e9440b6e5effdbf"
+    },
+    "v": {
+      "expected_sha256": "6f5984acdf80a24dfdd404b6169f551f526578b9a58513460f6fe847098c424e",
+      "match": true,
+      "sha256": "6f5984acdf80a24dfdd404b6169f551f526578b9a58513460f6fe847098c424e"
+    },
+    "w": {
+      "expected_sha256": "d680349eae29f742fffe83f3493a7cc91a01648a64adc66e99a52348b5dba8d9",
+      "match": true,
+      "sha256": "d680349eae29f742fffe83f3493a7cc91a01648a64adc66e99a52348b5dba8d9"
+    }
+  },
+  "outputs": {
+    "out/ht.tensor": "fc5afb51f7efbdafff1aad19c70a7ae5a829c7e17c4d313007a6cf04342f186a",
+    "out/o.tensor": "55c395469cca7a354cbbcc3bdcefa85f48c38304706855bc21a7df156a89f9eb"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.969
+}

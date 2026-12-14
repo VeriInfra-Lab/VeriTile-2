@@ -1,0 +1,25 @@
+{
+  "inputs": {
+    "branchOutReg": {
+      "expected_sha256": "1d7e6a5c382f1f68c458698eb3482b5aa1541321af7032ab6c2e2d15857a9d2f",
+      "match": true,
+      "sha256": "1d7e6a5c382f1f68c458698eb3482b5aa1541321af7032ab6c2e2d15857a9d2f"
+    },
+    "hPostReg": {
+      "expected_sha256": "6a0ba0be376618121cdb8f3da6f361ca049a39e28186f87d2bfe1b77c404208d",
+      "match": true,
+      "sha256": "6a0ba0be376618121cdb8f3da6f361ca049a39e28186f87d2bfe1b77c404208d"
+    },
+    "resMixReg": {
+      "expected_sha256": "74b207a4f1be77b9bc3833cddf3028e7a15a412a41281116e72aee7ed932b32c",
+      "match": true,
+      "sha256": "74b207a4f1be77b9bc3833cddf3028e7a15a412a41281116e72aee7ed932b32c"
+    }
+  },
+  "outputs": {
+    "out/outReg.tensor": "74b207a4f1be77b9bc3833cddf3028e7a15a412a41281116e72aee7ed932b32c"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.669
+}

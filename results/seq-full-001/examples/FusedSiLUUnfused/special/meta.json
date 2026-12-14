@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "gateReg": {
+      "expected_sha256": "d64a2ae193d980514f22ab9370cb98d9560e1777bf67cce20f22f5dc0a81509c",
+      "match": true,
+      "sha256": "d64a2ae193d980514f22ab9370cb98d9560e1777bf67cce20f22f5dc0a81509c"
+    },
+    "residualReg": {
+      "expected_sha256": "7f173cb7521f67a80e7e5feee14c91293f97cac9028172a6184cef95b9cc2ed1",
+      "match": true,
+      "sha256": "7f173cb7521f67a80e7e5feee14c91293f97cac9028172a6184cef95b9cc2ed1"
+    },
+    "xReg": {
+      "expected_sha256": "c3bc54b93c8e912690954ea281ee192ec3b00af64ff924178019cdb8adbaf97d",
+      "match": true,
+      "sha256": "c3bc54b93c8e912690954ea281ee192ec3b00af64ff924178019cdb8adbaf97d"
+    }
+  },
+  "outputs": {
+    "out/outReg.tensor": "f5745b045d07e2e87dc23f7635d4910e0dd405e89fd4c927bceae02685a61b04",
+    "out/siluReg.tensor": "6edae6fc4b09b0c351ffbc9768f031e06c35226316f5c7157493dee530fb3afa",
+    "out/zReg.tensor": "6dc3553af9f6245460446c4fab58fd4982a26785dc8b0d2b07cd804a1e560fce"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.719
+}

@@ -1,0 +1,44 @@
+{
+  "inputs": {
+    "beta": {
+      "expected_sha256": "225a77752bf02d91001f8567dc5c97e08145a7f251abaf54731b52e3de41fbd0",
+      "match": true,
+      "sha256": "225a77752bf02d91001f8567dc5c97e08145a7f251abaf54731b52e3de41fbd0"
+    },
+    "dht": {
+      "expected_sha256": "544049cec42e7c8baa8e369c828fea76e8dde0a978537a28d46adcb7484e8713",
+      "match": true,
+      "sha256": "544049cec42e7c8baa8e369c828fea76e8dde0a978537a28d46adcb7484e8713"
+    },
+    "do": {
+      "expected_sha256": "0897f4727c99603cf4217a007c78e4a006bc446b8d60c1d04da9170775a0722a",
+      "match": true,
+      "sha256": "0897f4727c99603cf4217a007c78e4a006bc446b8d60c1d04da9170775a0722a"
+    },
+    "k": {
+      "expected_sha256": "19c48d7c513afc5b9f51f46020ebe50a8a0d516523ba5bd63bb73b9f4cf00723",
+      "match": true,
+      "sha256": "19c48d7c513afc5b9f51f46020ebe50a8a0d516523ba5bd63bb73b9f4cf00723"
+    },
+    "q": {
+      "expected_sha256": "0fc2a827a8c94d4ec6e8d69a42898f65dbf9df4f131a7c474dc4a96d5e57c3bc",
+      "match": true,
+      "sha256": "0fc2a827a8c94d4ec6e8d69a42898f65dbf9df4f131a7c474dc4a96d5e57c3bc"
+    },
+    "v": {
+      "expected_sha256": "4ac34a1aca31ba28326441f4d5d08b5a1304e98fbc041fab793e6efdd61d135d",
+      "match": true,
+      "sha256": "4ac34a1aca31ba28326441f4d5d08b5a1304e98fbc041fab793e6efdd61d135d"
+    }
+  },
+  "outputs": {
+    "out/dbeta.tensor": "37681006e5d4fc6570bf1544e4abf1f79b55c282725962d2f0fb3888b29a84e0",
+    "out/dh0.tensor": "9334bc30c23d9e5d48fb2f13d57fa6491ef93f50ab7553fd6603071e9dc6cfb4",
+    "out/dk.tensor": "42f9683bd105cb55619aed05bce6b0c62405e2712f8c015364f2363f39073988",
+    "out/dq.tensor": "4abb836246d6f3715fafff37dd1c5b29f85e5bb7ab2bda6f0754a24957974ce1",
+    "out/dv.tensor": "c0067a8b53638afcb7fd43c55189820fd36f574a857aecf16b794eb0794fbae7"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.719
+}

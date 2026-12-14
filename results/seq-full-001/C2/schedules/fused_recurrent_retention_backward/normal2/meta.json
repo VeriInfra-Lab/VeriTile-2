@@ -1,0 +1,37 @@
+{
+  "inputs": {
+    "d_final_state": {
+      "expected_sha256": "66ddc1f66bd0fd1c8d98293e291bb6071a70db64a2834efe00ef77b1379fcb55",
+      "match": true,
+      "sha256": "66ddc1f66bd0fd1c8d98293e291bb6071a70db64a2834efe00ef77b1379fcb55"
+    },
+    "do": {
+      "expected_sha256": "c3b627df94234a179855917c8decc795fcfd0b8be72e5491d75c49e487d19007",
+      "match": true,
+      "sha256": "c3b627df94234a179855917c8decc795fcfd0b8be72e5491d75c49e487d19007"
+    },
+    "k": {
+      "expected_sha256": "9950e56a2bbfb5a83d6ea3fd8fde412808e4514b911295e79cd04944785deb19",
+      "match": true,
+      "sha256": "9950e56a2bbfb5a83d6ea3fd8fde412808e4514b911295e79cd04944785deb19"
+    },
+    "q": {
+      "expected_sha256": "829cbbb1da28820eac14e84e9c4b75b619c71e41b0dc4e0a372a6c959ad1ce01",
+      "match": true,
+      "sha256": "829cbbb1da28820eac14e84e9c4b75b619c71e41b0dc4e0a372a6c959ad1ce01"
+    },
+    "v": {
+      "expected_sha256": "6a310c0faabdc699baf8441b58e7cc2d9aee26a1b466a96d62419cebdb732bc3",
+      "match": true,
+      "sha256": "6a310c0faabdc699baf8441b58e7cc2d9aee26a1b466a96d62419cebdb732bc3"
+    }
+  },
+  "outputs": {
+    "out/dk.tensor": "a23e848dc96d6be8b01a3afc3d359f8a93d2bd48fc056296e9fe422dc310f3e2",
+    "out/dq.tensor": "66efeb6e2fb95365fa77c113d12e12ddb0a568e52b27ba5980cc9957469dad44",
+    "out/dv.tensor": "c9481388b10681ae53561de27c3db671dae6f447c1cb4fe8108c8ad90b35ac51"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.719
+}

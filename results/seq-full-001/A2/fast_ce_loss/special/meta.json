@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "logits_ptr": {
+      "expected_sha256": "1631f038306040569e8c1be523daec79a4e3fa24382f01dcdff9c9025259c143",
+      "match": true,
+      "sha256": "1631f038306040569e8c1be523daec79a4e3fa24382f01dcdff9c9025259c143"
+    }
+  },
+  "outputs": {
+    "out/logsumexp_ptr.tensor": "86e1cbfa7d31a277007bedacf781038e67979da3d7afc124df254c0111c1a369",
+    "out/loss_ptr.tensor": "159c5b773e11cb66f453805ba1fab7fa03484295890ce7926617c5f6ee3d3542"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.921
+}

@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "Cache": {
+      "expected_sha256": "8eadf6fed1f897b4ff5e4b1126310e609ac45d8bc44d20f797db52c79e711eca",
+      "match": true,
+      "sha256": "8eadf6fed1f897b4ff5e4b1126310e609ac45d8bc44d20f797db52c79e711eca"
+    }
+  },
+  "outputs": {
+    "out/Output.tensor": "b70b2745b548bc584035028d281453670deab1e84d0994215912b06aa56cc0c5"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.92
+}

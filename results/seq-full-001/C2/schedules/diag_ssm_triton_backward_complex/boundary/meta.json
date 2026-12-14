@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "grad_y_ptr": {
+      "expected_sha256": "e30122ca0911a0a2d0d7dc4c6da1fe16b6682d7b40b01bce5e04fa0be1cd04c3",
+      "match": true,
+      "sha256": "e30122ca0911a0a2d0d7dc4c6da1fe16b6682d7b40b01bce5e04fa0be1cd04c3"
+    },
+    "lambda_ptr": {
+      "expected_sha256": "5a0eceef40b81e811faa27023460c1344077e4aaa59369aaad8bbb7ff585459e",
+      "match": true,
+      "sha256": "5a0eceef40b81e811faa27023460c1344077e4aaa59369aaad8bbb7ff585459e"
+    },
+    "y_ptr": {
+      "expected_sha256": "22d3bbff7c587750531863d4f484f3a90e00fc0107ed71eb48ae2b5eb671f875",
+      "match": true,
+      "sha256": "22d3bbff7c587750531863d4f484f3a90e00fc0107ed71eb48ae2b5eb671f875"
+    }
+  },
+  "outputs": {
+    "out/grad_lambda_ptr.tensor": "cdc05cb0621d5e4bb4829ab216594a829d56cce6ab95a7afc33712a986622cfa",
+    "out/grad_s_ptr.tensor": "2b563fd2a5d9a620d4e6ed5f909847a856b43de6ed0b5e83143322e6a885c49f",
+    "out/grad_x_ptr.tensor": "f149c1c28ebffea142b547a89b0c34ede707987e8077d9a62555311020e604d0"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.769
+}

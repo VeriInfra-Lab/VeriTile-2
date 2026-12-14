@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "x_ptr": {
+      "expected_sha256": "72d5b28b12d218d6b0e0204ea1af2284a604a9cb593fc3c7113147b3716b1133",
+      "match": true,
+      "sha256": "72d5b28b12d218d6b0e0204ea1af2284a604a9cb593fc3c7113147b3716b1133"
+    }
+  },
+  "outputs": {
+    "out/out_ptr.tensor": "31be395950d8cad3400c222b4be5fd87eecd43e36cc0d7b1d1da8e953d96b33b"
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 3.02
+}
