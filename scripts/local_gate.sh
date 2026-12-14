@@ -80,6 +80,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 scripts/check_nbi_quiet.py"
           "python3 -B -m unittest discover -s scripts -p test_check_nbi_quiet.py"
           "python3 scripts/check_equiv_library_table.py"
+          "python3 scripts/check_gelu_formula_sync.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_gelu_formula_sync.py"
           "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
           "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests")
 python_suites=()
@@ -296,6 +298,7 @@ else
              "lake build tests.lean.TileLangSync"
              "lake build tests.lean.TileLangMacro"
              "lake build tests.lean.TileLangErase"
+             "lake build tests.lean.TileLangMultiVersionPipeline"
              "lake build tests.lean.TileLangUseSwizzle"
              "lake build tests.lean.TileLangPersistent"
              "lake build tests.lean.TileLangParallel"
@@ -381,7 +384,7 @@ else
                "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.FaultPendingAccess tests.lean.dist.FaultPendingLifetime tests.lean.dist.BarrierDrainFalsePositive tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent tests.lean.dist.RosterPhaseLag tests.lean.dist.RankSegment"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId bench.nanogpt.embedding.triton.Witness"
-             "lake build tests.lean.GridAtomicEvents bench.nanogpt.attention.triton.Backward.NonCausalEvents bench.nanogpt.attention.triton.Backward.NonCausalNonzero bench.nanogpt.attention.triton.Backward.ScoreVariantEvents bench.nanogpt.attention.triton.Backward.FA2Events bench.nanogpt.attention.triton.Backward.BoundaryEvents")
+             "lake build tests.lean.GridAtomicEvents bench.nanogpt.attention.triton.Backward.NonCausalEvents bench.nanogpt.attention.triton.Backward.NonCausalNonzero bench.nanogpt.attention.triton.Backward.MaskedEvents bench.nanogpt.attention.triton.Backward.ScoreVariantEvents bench.nanogpt.attention.triton.Backward.FA2Events bench.nanogpt.attention.triton.Backward.BoundaryEvents")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels bench.dist.moe.moe_reduce_rs.Proofs.Producer bench.dist.moe.moe_reduce_rs.Proofs.Reference tests.lean.dist.D4ReadyStore")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.CounterRepair bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumer bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerRun bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerCta bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerCuts bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerLaunch bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerProducer bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerSound bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerGuards bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerCounter bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerDRF bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerFoot bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerEvents bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerHist bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerRace bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerMeasure bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerWords bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerProgress bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerComplete bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerPayload bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerImplements bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerCuts bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerLaunch bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerSound bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerGuards bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerFoot bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerCounter bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerHist bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerDRF bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerComplete bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerImplements bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerNegative tests.lean.dist.D4RingConsumer bench.dist.moe.moe_reduce_rs.Contract bench.dist.moe.moe_reduce_rs.Proofs.Inv bench.dist.moe.moe_reduce_rs.Proofs.InvStep bench.dist.moe.moe_reduce_rs.Proofs.InvFire bench.dist.moe.moe_reduce_rs.Proofs.Distributed bench.dist.moe.moe_reduce_rs.Proofs.Negatives tests.lean.dist.D4MoeReduceRS")
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.Producer bench.dist.moe.moe_reduce_ar.Proofs.CounterRepair bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol bench.dist.moe.moe_reduce_ar.Proofs.RepairedSourceConsumer bench.dist.moe.moe_reduce_ar.Proofs.RepairedDistributed bench.dist.moe.moe_reduce_ar.Proofs.Negatives bench.dist.moe.moe_reduce_ar.Proofs.RawSoundBarrier bench.dist.moe.moe_reduce_ar.Proofs.UnifiedCompiled bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumer bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumerProofs tests.lean.dist.D5MoeReduceAR tests.lean.dist.D5RepairedSource tests.lean.dist.D5RestCompiled bench.dist.moe.moe_reduce_ar.Proofs.ScaledRawTransfer tests.lean.dist.D5ScaledRawTransfer")
@@ -448,6 +451,7 @@ else
   commands+=("lake build NanoGPTAdamW")
   commands+=("lake build NanoGPTCausalForward")
   commands+=("lake build NanoGPTGELU")
+  commands+=("lake build tests.lean.GeluFormulaSync")
   commands+=("lake build NanoGPTLinear")
   commands+=("lake build NanoGPTGradClip")
   commands+=("lake build NanoGPTAllReduceTritonDist")
