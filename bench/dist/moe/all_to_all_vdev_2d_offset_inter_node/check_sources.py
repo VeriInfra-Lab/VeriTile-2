@@ -371,12 +371,13 @@ REPAIRS = [
     # barrier. Not a defect fix: after C11 it orders no data. Applied after C4
     # and C11, which insert before it. The L273 `.sys` membar stays.
     ("C15", "L272", [(CAS, "")]),
-    # C16 (owner 2026-12-14, list 24, #1534 row 5, option (b')): a CTA barrier right
+    # C16 (owner list 24, 2026-12-14: probe as a deviation; presented, not accepted;
+    # #1534 row 5, option (b')): a CTA barrier right
     # after thread 0's token-count branch, where the pinned CAS block barrier that C15
     # deletes ended with one. Not a defect fix: the CTA work after it does not touch
     # send_recv_num_tokens. The front end requires it as the closing barrier of the
     # thread-0 implicit region (A14), read as that region's closer on a lane-source path.
-    ("C16", "L274", [(TOKENS_END, TOKENS_END + "        __syncthreads()\n")]),
+    ("C16", "L271", [(TOKENS_END, TOKENS_END + "        __syncthreads()\n")]),
     # H1: the descriptor region (C9/C10) needs 2 * nsplits words.
     ("H1", "L360, L369, L437", [
         ("        assert self.split_meta_buf.numel() >= 9 * self.nsplits\n",
@@ -647,6 +648,16 @@ def verify_repair_semantics(source):
               and any(ast.unparse(c.args[0]).startswith("send_recv_num_tokens") for c in walk_calls(t, "st"))]
     if len(tokens) != 1 or tokens[0] + 1 >= len(block) or not is_call(block[tokens[0] + 1], "__syncthreads"):
         raise ValueError("thread 0's token-count branch must be followed immediately by a CTA barrier")  # C16
+    # C16 is not a defect fix: no CTA work after the branch names send_recv_num_tokens or an alias of it.
+    roots, size = {"send_recv_num_tokens"}, 0
+    while size != len(roots):
+        size = len(roots)
+        roots |= {n.id for a in ast.walk(kernel) if isinstance(a, ast.Assign)
+                  and any(isinstance(v, ast.Name) and v.id in roots for v in ast.walk(a.value))
+                  for t in a.targets for n in ast.walk(t) if isinstance(n, ast.Name)}
+    later = block[tokens[0] + 1:] + body[body.index(cta0[0]) + 1:]
+    if any(isinstance(n, ast.Name) and n.id in roots for s in later for n in ast.walk(s)):
+        raise ValueError("no CTA work after thread 0's token-count branch may name send_recv_num_tokens")  # C16
     waits = [i for i, t in enumerate(block) if is_wait_loop(t, "range(nnodes)", "per_node_data_signal",
                                                             "libshmem_device.NVSHMEM_CMP_GE", "num_pid - 1")]
     if len(waits) != 1:

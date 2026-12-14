@@ -648,7 +648,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
     let old := s.oldRules
     -- Reading 3: an arm whose continuation is longer than `rest` has been left (an
     -- enclosing arm's continuation is never longer). Without this, a sibling `if` exited
-    -- earlier whose continuation length equals `rest.length` (D3 L195 against L302) would
+    -- earlier whose continuation length equals `rest.length` (D3 L195 against L303) would
     -- mark this statement as an arm end.
     let s := {s with prevBarrier := none, oldRules := Bool.false, armEnds := s.armEnds.filter (· ≤ rest.length)}
     -- C2 routing (#1621, coordinator tier A): a branch with no CTA `quiet` later in its

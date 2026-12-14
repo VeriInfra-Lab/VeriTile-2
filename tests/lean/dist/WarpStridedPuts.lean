@@ -2071,12 +2071,12 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     __syncthreads()
   }
 
--- Both readings on D3's C11 path (fixed L188-L312, shortened): the exchange loop (reading 4),
--- a barrier that closes its window, then C11's `quiet` (L301), which reading 4 requires to be
--- followed immediately by `__syncthreads()` (L302); reading 3 then takes L302 as the opening
--- barrier of the elected branch (L303-L310), and the `quiet` and grid barrier after the
--- `if` (L311-L312) as its exit. The first `if pid == 0:` is left before the second one, with a
--- continuation as long as L302's.
+-- Both readings on D3's C11 path (fixed L188-L313, shortened): the exchange loop (reading 4),
+-- a barrier that closes its window, then C11's `quiet` (L302), which reading 4 requires to be
+-- followed immediately by `__syncthreads()` (L303); reading 3 then takes L303 as the opening
+-- barrier of the elected branch (L304-L311), and the `quiet` and grid barrier after the
+-- `if` (L312-L313) as its exit. The first `if pid == 0:` is left before the second one, with a
+-- continuation as long as L303's.
 set_option tritonDist.a13Reading3 true in
 set_option tritonDist.warpStridedPuts true in
 def r34C11 (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad

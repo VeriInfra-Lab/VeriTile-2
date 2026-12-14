@@ -1418,7 +1418,7 @@ def r3GridExit (p q r g buf : RegionName) : Body :=
   }
 
 -- D3's C11 position: an earlier `if pid == 0:` (D3 L195), left before the next one, whose
--- continuation is as long as the opening barrier's (L302). The opening barrier does not
+-- continuation is as long as the opening barrier's (L303). The opening barrier does not
 -- end an arm, so it is consumed.
 set_option linter.unusedVariables false in
 set_option tritonDist.a13Reading3 true in
@@ -1748,8 +1748,8 @@ example (p q r g buf : RegionName) : Body :=
         libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, 0)
   }
 
--- The repaired D3 C8 (L144-L151) and C11 (L301-L312), copied verbatim with the bindings
--- they read. Their `range(local_world_size)` headers (L148, L304) have a constexpr bound,
+-- The repaired D3 C8 (L144-L151) and C11 (L302-L313), copied verbatim with the bindings
+-- they read. Their `range(local_world_size)` headers (L148, L305) have a constexpr bound,
 -- which `with_triton_signature` respells as `tl.for`; the region front end must still
 -- issue the branch as thread 0's signals.
 private def d3Sig : CallSignature := {
