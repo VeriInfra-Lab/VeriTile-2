@@ -88,4 +88,18 @@ example : emits .deepEPIntranode9ba8a605 .st "cta" "relaxed" writer (.access .st
 
 #axiomsClean sysEdge
 #axiomsClean gpuNoEdge
+#axiomsClean lowerMultimem_st_eq
+#axiomsClean lowerMultimem_ldReduce_add_eq
+#axiomsClean lowerMultimem_red_add_eq
+#axiomsClean lowerMultimem_ldReduce_nonAdd_none
+#axiomsClean lowerMultimem_red_nonAdd_none
+#axiomsClean lowerMultimem_event_plain
+#axiomsClean lowerMultimem_no_syncEdge_left
+#axiomsClean lowerMultimem_no_syncEdge_right
+#axiomsClean lowerMultimemCollective_only_st
+#axiomsClean lowerMultimemCollective_broadcast_eq_w1
+#axiomsClean lowerMultimemCollective_release_eq_lower
+#axiomsClean lowerMultimemCollective_wait_eq_lowerWait
+#axiomsClean lowerMultimemCollective_sys_syncEdge
+#axiomsClean lowerMultimemCollective_gpu_crossRank_no_syncEdge
 end VeriTile.Tests.TileScaleMem

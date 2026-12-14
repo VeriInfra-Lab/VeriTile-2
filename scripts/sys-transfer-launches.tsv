@@ -29,6 +29,10 @@ launch	bench/dist/tutorials/T06/Proofs/WholeGridNegative.lean	VeriTile.Bench.T06
 launch	bench/dist/tutorials/T06/Proofs/WholeGridNegative.lean	VeriTile.Bench.T06.WholeGridNegative.overlapLaunch	no: WholeGrid.launch with overlapping reader output writes, a negative (race) launch; K12-delivered cells are read only on their destination rank and there is no `.sys` access in the launch
 launch	bench/dist/tutorials/T06/Proofs/WorldRun.lean	VeriTile.Bench.T06.WorldBarrier.launch	no: issuers and rank-local barrier proxies, no final reader; no `.sys` access in the launch
 launch	bench/dist/tutorials/T06/TransferHandoff.lean	VeriTile.Bench.T06.TransferHandoff.launchWith	no: the K12 put to rank 3 is read by rank 3's reader (the destination); no `.sys` access in the launch
+launch	tests/lean/Dist/Litmus.lean	VeriTile.Tests.Dist.Litmus.barrier	no: LIT-b13 compares both reaches using a plain store and a shmem barrier. No transfer or CUDA system-scope link occurs.
+launch	tests/lean/Dist/Litmus.lean	VeriTile.Tests.Dist.Litmus.launch	YES (ML1): the shared test launcher takes the reach of each cut. LIT-c10 deliberately exercises ML1 under .ownRank with .global as a control. Neither HB theorem uses a transfer.
+launch	tests/lean/Dist/Litmus.lean	VeriTile.Tests.Dist.Litmus.receive	no: LIT-c08 compares both reaches by signalling rank 2 directly. No receive fixture relays a delivered cell through a system-scope CUDA pair to a third rank.
+launch	tests/lean/Dist/Litmus.lean	VeriTile.Tests.Dist.Litmus.relay	YES (ML1): LIT-c10 checks the delivery to rank 1, quiet and local wait followed by a system-scope CAS handshake and a get by rank 2. The test records the extra order under .ownRank and compares .global.
 launch	tests/lean/dist/E2ReadsFromDetermined.lean	VeriTile.Tests.Tutorial01Sys.launch	no: producer/consumer programs emit no `initiate` (t01_events)
 launch	tests/lean/dist/K11BarrierSpec.lean	VeriTile.Tests.K11BarrierSpec.k11MutantLaunch	no: K11 barrier mutant with no `initiate`
 launch	tests/lean/dist/K11CursorLaunch.lean	VeriTile.Tests.K11CursorLaunch.k11CursorLaunch	no: K11 barrier cursor launch; no transfer in the launch

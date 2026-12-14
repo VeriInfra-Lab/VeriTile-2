@@ -8,19 +8,26 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 buffer and into a one-element output; the old output combined when `clear=False`. A reduction
 with a mismatched output shape, an integer reduction, a reduction on global memory, a fill of
 another dtype, an integer fill outside the buffer dtype's range (`int32`, `int64`, `fp16`, `bf16`,
-`fp32`, `f8e4`, `f8e5`) and a scan along a missing `dim` fail. Quoted calls run through `reduceLibrary`
-with the pinned defaults. -/
+`fp32`, `f8e4`, `f8e5`), a scan along a missing `dim`, and a reduction or scan reading another CTA's
+shared memory fail (with same-CTA shared input controls succeeding). Quoted calls run through
+`reduceLibrary` with the pinned defaults. -/
 namespace TileLangReduceTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Ops
 open VeriTile.Triton (MemCell FloatDType TileDType)
 
 private def cta : Cta := ⟨0, [0]⟩
+private def otherCta : Cta := ⟨0, [1]⟩
 private def agent : Agent := .cta cta
 
 /-- An `fp32` fragment buffer of CTA `cta` with the given axes. -/
 private def frag (name : String) (axes : List Expr.Axis) (dtype : TileDType := .fp32) :
     Expr.Region :=
   { base := ⟨.fragment cta, ⟨name⟩, 0⟩, axes := axes, dtype := dtype }
+
+/-- A shared-memory buffer of CTA `c` with the given axes. -/
+private def shared (c : Cta) (name : String) (axes : List Expr.Axis) (dtype : TileDType := .fp32) :
+    Expr.Region :=
+  { base := ⟨.shared c, ⟨name⟩, 0⟩, axes := axes, dtype := dtype }
 
 /-- `A = [1, -3, 2]`. -/
 private def A : Expr.Region := frag "A" [⟨3, 1⟩]
@@ -168,6 +175,26 @@ theorem cumsum_dim_fails (reverse : Bool) (σ : DistState) :
 theorem empty_fails (σ : DistState) :
     (reduceContract .max agent (frag "E" [⟨0, 1⟩]) S 0 true).run σ = none :=
   Contract.run_eq_none_of_not_pre _ (show ¬ ReduceOk agent _ _ 0 by decide)
+
+/-- A reduction whose input lies in another CTA's shared memory fails (#99 O1). -/
+theorem reduce_other_cta_shared_src_fails (kind : ReduceKind) (clear : Bool) (σ : DistState) :
+    (reduceContract kind agent (shared otherCta "A" [⟨3, 1⟩]) S 0 clear).run σ = none :=
+  Contract.run_eq_none_of_not_pre _ (show ¬ ReduceOk agent _ _ 0 by decide)
+
+/-- A scan whose input lies in another CTA's shared memory fails (#99 O1). -/
+theorem cumsum_other_cta_shared_src_fails (reverse : Bool) (σ : DistState) :
+    (cumsumContract agent (shared otherCta "A" [⟨3, 1⟩]) B 0 reverse).run σ = none :=
+  Contract.run_eq_none_of_not_pre _ (show ¬ CumsumOk agent _ _ 0 by decide)
+
+/-- Reverse control: the same reduction with `src` in the agent's own CTA shared memory succeeds. -/
+theorem reduce_same_cta_shared_src_ok (kind : ReduceKind) (clear : Bool) (σ : DistState) :
+    ((reduceContract kind agent (shared cta "A" [⟨3, 1⟩]) S 0 clear).run σ).isSome :=
+  (reduceContract_run_isSome kind agent _ S 0 clear σ).2 (by decide)
+
+/-- Reverse control: the same scan with `src` in the agent's own CTA shared memory succeeds. -/
+theorem cumsum_same_cta_shared_src_ok (reverse : Bool) (σ : DistState) :
+    ((cumsumContract agent (shared cta "A" [⟨3, 1⟩]) B 0 reverse).run σ).isSome :=
+  (cumsumContract_run_isSome agent _ B 0 reverse σ).2 (by decide)
 
 /-! ## Quoted calls through the library -/
 
@@ -393,6 +420,10 @@ theorem call_unresolved :
 #axiomsClean run_sum_M
 #axiomsClean run_cumsum_inplace
 #axiomsClean run_fill_clear
+#axiomsClean reduce_other_cta_shared_src_fails
+#axiomsClean cumsum_other_cta_shared_src_fails
+#axiomsClean reduce_same_cta_shared_src_ok
+#axiomsClean cumsum_same_cta_shared_src_ok
 #axiomsClean call_max
 #axiomsClean call_fill_int32_max
 #axiomsClean call_fill_int32_min

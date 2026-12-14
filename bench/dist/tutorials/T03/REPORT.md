@@ -147,15 +147,23 @@ without a general lowering or SIMT correspondence theorem.
   W = 1025) to PE 0, which lacks a matching lane. This is a coverage
   failure. [#1643](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1643)
   tracks the source repair.
-- **Third-call limit.** [reuse_not_completes](Proofs/HostRaceReuse.lean)
-  proves that for at least three calls at `.ownRank`, positive width
-  and a remote issuer, no race-free complete run exists in this model.
-  A completion would contain two delivery writes to the same payload
-  slot. Their ordering for this address cannot return from the destination
-  to the issuer. [T03HostReuse](../../../../tests/lean/dist/T03HostReuse.lean)
+- **Third-call limit ([#1648](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1648)).**
+  The positive result covers at most two timed calls. At `.ownRank`,
+  [`reuse_race`](Proofs/HostRaceReuse.lean#L185) gives a write race
+  if deliveries in two distinct calls on the same remote route write
+  the same byte in a reused payload bank.
+  Ordering for a reused byte cannot return from the destination to its
+  issuer. With positive width and a remote route, any completion of
+  three or more calls would include both writes. Consequently
+  [`reuse_not_completes`](Proofs/HostRaceReuse.lean#L207) rules out
+  a race-free complete run. [T03HostReuse](../../../../tests/lean/dist/T03HostReuse.lean)
   checks buf1 offsets 0–3 at PE 1 for SET12 and SET14 in both kernels.
   This does not exhibit a three-call run, decide the `.global` case,
   or establish a hardware race.
+  A possible follow-up would check a concrete three-call prefix with
+  both deliveries. A protocol repair would need to order reuse after
+  consumption, for example by acknowledging each reused byte back to
+  its next issuer, including the K4 relay. Neither is proved here.
 
 ## Polling repair for wider worlds (#1643)
 
