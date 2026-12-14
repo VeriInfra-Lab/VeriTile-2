@@ -574,7 +574,7 @@ are explicitly release-note evidence, not version-tagged API pages.
 | E-NV27 | [using.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#data-consistency) | Same in 3.6.5; newly recorded access/conflict passage. |
 | E-NV28 | [gen/api/ordering.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/ordering.html#nvshmem-fence) | Same in 3.6.5 and `latest` (both read on 2026-11-17); in `latest` the GPU-thread note E-NV22 follows it. |
 | E-NV29 | [using.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#example-nvshmem-program) | Same in 3.6.5 and 3.8.0 ([3.8.0 page](https://archive.docs.nvidia.com/nvshmem/api/3.8.0/using.html#example-nvshmem-program); both read on 2026-12-03): identical example code and identical barrier sentence. Only an unrelated sentence differs: 3.6.5 "A stream is created and a symmetric integer called destination is allocated on every PE."; 3.8.0 "The example creates a stream and allocates a symmetric integer called destination on every PE." |
-| E-NV32 | [using.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#data-consistency), [gen/api/sync.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/sync.html) | 3.6.5: (a) read 2026-12-14, (b) read 2026-12-13. (b) same in `latest` 3.9.1 (read 2026-12-14); the 3.6.5 sync page returned HTTP 403 on 2026-12-14. |
+| E-NV32 | [using.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#data-consistency), [gen/api/sync.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/sync.html) | 3.6.5: (a) read 2026-12-14, (b) read 2026-12-13. (b) same in 3.6.5 (page read again on 2026-12-14). |
 
 ### 4.3 CUDA C++ memory model
 
