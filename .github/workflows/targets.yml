@@ -57,6 +57,17 @@ jobs:
           test: false
           lint: false
           use-mathlib-cache: auto
+      - name: Add swap for the capped Lean builds
+        # #1706: three to four Lean processes (LEAN_NUM_THREADS=3 each) share the 13 GiB cap below, and
+        # their peaks together passed it in 7 of 8 scheduled runs of 2026-12-11 to 12-14 (each killed
+        # process held 8 to 10 GB). The capped steps may now spill up to 8 GiB to swap instead of failing;
+        # their RAM stays capped at 13 GiB, so the runner is not starved. The root disk has room (79 GB free).
+        run: |
+          sudo fallocate -l 8G /lean.swap
+          sudo chmod 600 /lean.swap
+          sudo mkswap /lean.swap
+          sudo swapon /lean.swap
+          free -g
       - uses: ./.github/actions/setup-comparator
         if: env.FULL == 'true'
       - name: Prepare the shared comparator snapshot
@@ -77,10 +88,10 @@ jobs:
           if mountpoint -q /mnt; then sudo install -d -o "$(id -un)" /mnt/replay; replay=/mnt/replay; fi
           echo "VERITILE_REPLAY_WORKSPACE=$replay" >> "$GITHUB_ENV"
           df -h / /mnt || true; free -g
-          if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=0 \
+          if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=8G \
                env VERITILE_REPLAY_WORKSPACE="$replay" python3 scripts/prepare_parallel_gate.py; then
             sudo dmesg | grep -iE 'oom|killed process' | tail -5 || true
-            echo "::error::Snapshot preparation failed; a killed process above means the 13 GiB memory cap was hit"
+            echo "::error::Snapshot preparation failed; a killed process above means the 13 GiB memory cap plus 8 GiB swap was hit"
             exit 1
           fi
           df -h / /mnt || true
@@ -120,10 +131,10 @@ jobs:
           LEAN_NUM_THREADS: 3
           VERITILE_HOSTED_SKIP: scripts/ci-hosted-skip.txt
         run: |
-          if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=0 \
+          if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=8G \
                python3 scripts/check_frozen_statements.py; then
             sudo dmesg | grep -iE 'oom|killed process' | tail -5 || true
-            echo "::error::Fingerprint check failed; a killed process above means the 13 GiB memory cap was hit"
+            echo "::error::Fingerprint check failed; a killed process above means the 13 GiB memory cap plus 8 GiB swap was hit"
             exit 1
           fi
       - name: Exercise the gates on deliberate violations
