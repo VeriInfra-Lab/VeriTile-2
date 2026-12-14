@@ -895,6 +895,7 @@ globs = [
   "tests.lean.dist.Tutorial05CappedGrid",
   "tests.lean.dist.Tutorial05PersistentRoles",
   "tests.lean.Dist.Protocol.AtomicAccumulate",
+  "tests.lean.GeluFormulaSync",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
