@@ -789,8 +789,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         -- region's closing barrier. The checked call's closing evidence
         -- is still mandatory even though its generated handoff is here.
         let next := { (forget s raw) with
-          separator := none, visited := Bool.true, pending := Bool.true, quiet := Bool.false, worked := Bool.true,
-          r3Exit := Bool.false }
+          separator := none, visited := Bool.true, pending := Bool.true, quiet := Bool.false, worked := Bool.true, r3Exit := Bool.false }
         return #[⟨raw⟩] ++ (← walk ids next rest k)
       else
         if s.ordinary || s.separator.isSome then throwErrorAt raw ordinaryBarrier
@@ -803,8 +802,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         -- The source barrier is consumed by precisely this call; no
         -- separator is left for a second call. The reserved marker tells
         -- `forkBlock` that the call's exit is clean (#1534); it emits nothing.
-        let next := {s with pending := Bool.false, dirty := Bool.false, quiet := Bool.true, worked := Bool.true,
-          r3Exit := Bool.false}
+        let next := {s with pending := Bool.false, dirty := Bool.false, quiet := Bool.true, worked := Bool.true, r3Exit := Bool.false}
         let marker := mkIdent checkedExitMarker
         return #[← `(tritonStmt| $marker:ident = 0)] ++
           (← walk ids {next with prevBarrier := adjacent s rest 2} rest k)
