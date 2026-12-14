@@ -390,10 +390,9 @@ wording beside the version-of-record evidence.
   initiating the operation. The operation is considered complete after a
   subsequent call to `nvshmem_quiet`." Two successive ones "may deliver data
   out of order unless a call to `nvshmem_fence` is introduced".
-  Read in 3.9.1 on 2026-12-14; the 3.6.5 page returned HTTP 403: between those
-  sentences the description says "The delivery of signal flag on the remote PE
-  indicates only the delivery of its corresponding dest data words into the
-  data object on the remote PE."
+  Between those sentences the description says "The delivery of signal flag on
+  the remote PE indicates only the delivery of its corresponding dest data
+  words into the data object on the remote PE."
 - **E-NV10** (NV-SIG, `nvshmemx_signal_op`). It "atomically updates sig_addr
   with signal using operation sig_op on the specified PE".
 - **E-NV11** (NV-SYNC, `nvshmem_signal_wait_until`). It "blocks until the value
@@ -554,7 +553,7 @@ are explicitly release-note evidence, not version-tagged API pages.
 | E-NV6 | [gen/api/rma.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/rma.html) | Same in 3.6.5. |
 | E-NV7 | [gen/api/rma.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/rma.html#nvshmem-p) | Same in 3.6.5. |
 | E-NV8 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmem-put-signal) | Same in 3.6.5. |
-| E-NV9 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmem-put-signal-nbi) | Same in 3.6.5. The delivery sentence: read in 3.9.1 on 2026-12-14; the 3.6.5 page returned HTTP 403. |
+| E-NV9 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmem-put-signal-nbi) | Same in 3.6.5 (page read again on 2026-12-14). |
 | E-NV10 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmemx-signal-op) | Same in 3.6.5. |
 | E-NV11 | [gen/api/sync.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/sync.html#nvshmem-signal-wait-until) | Same in 3.6.5. |
 | E-NV12 | [memory model](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/mem-model.html#atomicity-guarantees), [signals](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html) | Same guarantee; `e.g.` rather than `for example` in NV-MM (signal atomicity passage unchanged). 3.6.5 wording: "When NVSHMEM atomic operations and non-NVSHMEM operations (e.g., load and store operations) are used to access the same location concurrently." Latest wording: "When NVSHMEM atomic operations and non-NVSHMEM operations (for example, load and store operations) are used to access the same location concurrently." (NV-LATEST). |
