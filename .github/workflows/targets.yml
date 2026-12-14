@@ -43,7 +43,7 @@ jobs:
     env:
       FULL: ${{ github.event.schedule != '23 */4 * * *' }}
       # #1706: the heaviest Lean modules, built one at a time before the capped builds below. Each
-      # elaborates for about 30 min and peaks near 10 GB. LEAN_NUM_THREADS=3 also caps how many Lean
+      # elaborates for about 30 min and peaks near 12 GB RSS (19 min and 11.9/12.1 GB on a faster machine). LEAN_NUM_THREADS=3 also caps how many Lean
       # processes Lake runs at once, so the two overlapped with each other and with A2AConsumerCta (6 GB)
       # and together passed 13 GiB RAM + 8 GiB swap (run 49331078552: a 9.6 GB lean killed). Lake 4.29
       # has no jobs flag, so a module runs alone only as the last job of its own `lake build`.
