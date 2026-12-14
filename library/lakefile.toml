@@ -962,6 +962,10 @@ name = "NanoGPTGenerateTopK"
 globs = ["bench.nanogpt.generate.topk.+"]
 
 [[lean_lib]]
+name = "NanoGPTGenerateSample"
+globs = ["bench.nanogpt.generate.sample.+"]
+
+[[lean_lib]]
 name = "MoEAllToAllInterNode"
 globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]
 
