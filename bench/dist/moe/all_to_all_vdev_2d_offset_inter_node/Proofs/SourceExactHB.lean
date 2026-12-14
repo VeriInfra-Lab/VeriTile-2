@@ -9,9 +9,9 @@ Proves for `sourceExactRepLaunch K reach p w` (arbitrary `K`, arbitrary `reach :
 including `.ownRank` and `.global`, unified `"signal_pad"` & `"recv_splits_offsets"`,
 `SET 1` / `EQ 1` forward signal, single `exchange_meta_signal` counter `ADD 1 × 8` / `EQ 8`,
 zero `intraBar`):
-- **Single `CountingEdge` site (`hb_meta_counting`):** all multi-producer `exchange_meta_signal`
-  (`signal_pad[0]`, `ADD 1 × 8` → `EQ 8`) ordering (C3 on `metaCta d`, C14 on `metaCta d` and
-  `pushCta d`) goes through ONE private helper lemma `hb_meta_counting` (strictly `.ownRank`).
+- **Single `CountingEdge` site (`hb_meta_counting`):** multi-producer `exchange_meta_signal`
+  (`signal_pad[0]`, `ADD 1 × 8` → `EQ 8`) ordering at C3 (`metaCta d` step 20) goes through
+  ONE private helper lemma `hb_meta_counting` (strictly `.ownRank`).
 - **Zero `CountingEdge` for `fwd_signal` (`SET 1` / `EQ 1`):** Hop-2 C11 `quiet` + `SET 1` →
   C12 `EQ 1` uses `QuietCompletionEdge` with `ReadsFrom` + `SyncEdge` (strictly `.ownRank`).
 - **C8 signal reuse:** `sourceExact_c8_zeroing_shmem_only`, `sourceExact_c8_prior_access_hb_next_zero`,
@@ -1084,11 +1084,12 @@ private theorem exact_push_lt24_lt_meta40 {K reach p w init g s} (inv : ExactInv
   have h2 := exact_mEmitIdx_mono inv (show l * 42 + 39 < l * 42 + 40 by omega) h40
   omega
 
-/-- **SOLE `CountingEdge` construction for `sourceExactRepLaunch` (`#1534` Divergence 2,
-pending §5.9 Q4 (b) review):** orders ANY of the 8 launch-`l` `exchange_meta_signal`
-(`metaSigPad d = signal_pad[0]`, `ADD 1`) transfer deliveries before ANY launch-`l`
-`EQ 8` wait on `metaSigPad d` (C3 at `metaCta d` step 20, C14 at `metaCta d` step 36, or
-C14 at `pushCta d` step 22), strictly at arbitrary `reach` (including `.ownRank` via `hq`).
+/-- **SOLE `CountingEdge` construction for `sourceExactRepLaunch` (`#1534` Divergence 2;
+owner decision 2026-12-14, option (a): the first entry for an NVSHMEM signal word with
+multiple senders and EQ):** orders ANY of the 8 launch-`l` `exchange_meta_signal`
+(`metaSigPad d = signal_pad[0]`, `ADD 1`) transfer deliveries before the launch-`l` C3
+`EQ 8` wait on `metaSigPad d` (`metaCta d` step 20), strictly at arbitrary `reach`
+(including `.ownRank` via `hq`).
 Every occurrence strictly between delivery `i` and wait `j` is add-only on `metaSigPad d`
 because C8 `SET 0` for launch `l' ≤ l` precedes opening `peBar` (`< i`) and C8 `SET 0` for
 launch `l' > l` follows closing `peBar` (`> j`). -/
