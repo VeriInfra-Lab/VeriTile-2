@@ -61,7 +61,7 @@ namespace VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
 open Lean Elab Term VeriTile.Triton.DSL
 open scoped VeriTile.Dist.Frontend.TritonDist
 open private regionSyntax? isCtaBarrier scalarExpr branchCondition? arms replaceArms
-  sourceNames threadIndexBinding rangeLoop? threadZeroBranch threadZeroWait
+  sourceNames threadIndexBinding rangeLoop? threadZeroBranch threadZeroWait checkedExitMarker
   reading3Marker isReading3Marker
   from VeriTile.Dist.Frontend.TritonDist.Segments
 
@@ -444,9 +444,12 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
     if isCtaBarrier raw then
       if s.pending then
         -- The source barrier is consumed by precisely this call; no
-        -- separator is left for a second call.
+        -- separator is left for a second call. The reserved marker tells
+        -- `forkBlock` that the call's exit is clean (#1534); it emits nothing.
         let next := {s with pending := Bool.false, dirty := Bool.false, quiet := Bool.true, worked := Bool.true}
-        return ← walk ids {next with prevBarrier := adjacent s rest 2} rest k
+        let marker := mkIdent checkedExitMarker
+        return #[← `(tritonStmt| $marker:ident = 0)] ++
+          (← walk ids {next with prevBarrier := adjacent s rest 2} rest k)
       -- #1476 Q1 (b), narrow exception (signed 2026-12-12): a barrier with no event
       -- and no memory access since the previous barrier on this path does no work.
       if s.quiet then return ← walk ids {s with prevBarrier := adjacent s rest 1} rest k

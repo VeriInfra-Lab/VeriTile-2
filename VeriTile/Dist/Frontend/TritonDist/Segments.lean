@@ -1390,6 +1390,27 @@ private def regionSyntax? (raw : Syntax) :=
 private def handoffMarker (entry : Bool) : Syntax :=
   mkNode handoffKind #[mkAtom (if entry then "entry" else "exit")]
 
+/-- The reserved binding that `CheckedLaneScope` emits in place of a checked
+call's consumed closing barrier (#1534, D3 refusal inventory row 4). `forkBlock`
+reads it right after a region as that region's clean exit and drops it. -/
+private def checkedExitMarker : Name := `__vt_checked_exit__
+
+/-- Set only by the procedure adapter (`DistProcedures.elaborate`), after it has
+refused the marker name in the expanded source. It is not a registered option,
+so a source `set_option` cannot set it. -/
+private def checkedExitOption : Name := `tritonDist.checkedExitMarker
+
+private def checkedExitReserved : String :=
+  s!"TritonDist: the name {checkedExitMarker} is reserved for a checked call exit"
+
+private def spellsCheckedExit (raw : Syntax) : Option Syntax :=
+  raw.find? fun node => node.isIdent && node.getId.eraseMacroScopes == checkedExitMarker
+
+private def isCheckedExitMarker (raw : Syntax) : Bool :=
+  match (⟨raw⟩ : TritonStmt) with
+  | `(tritonStmt| $id:ident = $_:tritonExpr) => id.getId.eraseMacroScopes == checkedExitMarker
+  | _ => Bool.false
+
 private def laneParam (id : Ident) (field : String) : TermElabM Syntax := do
   let value : TritonExpr := ⟨mkNode simtParamKind #[mkAtom field]⟩
   return (← `(tritonStmt| $id:ident = $value:tritonExpr)).raw
@@ -1404,18 +1425,24 @@ private structure RegionFlow where
   /-- Names bound by `tid(0)` itself and not written since (the A14 elected
   signal and #1476 Q1 (b) reading 2 test only these; `aliases` also holds names derived from them). -/
   tidNames : List Name := []
+  /-- `dirty` comes only from the last region, whose closing barrier
+  `CheckedLaneScope` consumed (`checkedExitMarker`): its exit handoff is followed
+  by no CTA work, as after a source barrier. Only the implicit-region entry
+  reads this; every other check still sees `dirty` (#1534). Implies `dirty`. -/
+  checkedExit : Bool := Bool.false
   deriving Inhabited
 
 private def RegionFlow.join (a b : RegionFlow) : RegionFlow :=
   ⟨(a.aliases ++ b.aliases).eraseDups, (a.dataNames ++ b.dataNames).eraseDups,
    a.dirty || b.dirty, a.visitedRegion || b.visitedRegion, a.ordinaryBarrier || b.ordinaryBarrier, (a.regionLocals ++ b.regionLocals).eraseDups,
-   a.tidNames.filter b.tidNames.contains⟩
+   a.tidNames.filter b.tidNames.contains,
+   (a.dirty || b.dirty) && (a.checkedExit || !a.dirty) && (b.checkedExit || !b.dirty)⟩
 
 private def RegionFlow.same (a b : RegionFlow) : Bool :=
   let eq (x y : List Name) := x.all y.contains && y.all x.contains
   eq a.aliases b.aliases && eq a.dataNames b.dataNames && a.dirty == b.dirty &&
     a.visitedRegion == b.visitedRegion && a.ordinaryBarrier == b.ordinaryBarrier &&
-    eq a.regionLocals b.regionLocals && eq a.tidNames b.tidNames
+    eq a.regionLocals b.regionLocals && eq a.tidNames b.tidNames && a.checkedExit == b.checkedExit
 
 private def pureBinding? (raw : Syntax) : Option (Name × TritonExpr) := do
   let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : TritonStmt) | none
@@ -1487,18 +1514,46 @@ private partial def trimReplay (input : Array Syntax) (needed : List Name := [])
       live := (live ++ sourceNames raw).eraseDups
   return (out.reverse,live)
 
-/-- Names read before a local binding in an explicit region. Local temporaries
-may be reused in the next source region without transmitting a lane register. -/
-private def freeInputs (inner : Array TritonStmt) (initial : List Name) : List Name := Id.run do
+/-- The names a block reads before binding them, and the names bound after it.
+A `range` loop reads its header and checks its body with the index bound; a
+binding in the body does not escape the loop. An `if` reads its condition and
+checks each arm separately; a name bound on both arms of an if/else (a lowered
+`x = a if c else b`) is bound after it. Any other statement that is a plain
+`x = …` reads its right-hand side and binds `x`; every remaining statement
+reads all of its names. -/
+private partial def freeScoped (stmts : List Syntax) (initial : List Name) : List Name × List Name := Id.run do
   let mut bound := initial
   let mut free := []
-  for stmt in inner do
-    match stmt with
-    | `(tritonStmt| $name:ident = $rhs:tritonExpr) =>
-      free := free ++ (sourceNames rhs.raw).filter (!bound.contains ·)
-      bound := name.getId :: bound
-    | _ => free := free ++ (sourceNames stmt.raw).filter (!bound.contains ·)
-  return free.eraseDups
+  for raw in stmts do
+    if let some (i, _, header, body) := rangeLoop? raw then
+      free := free ++ (header.toList.flatMap (sourceNames ·.raw)).filter (!bound.contains ·)
+      free := free ++ (freeScoped body.toList (i :: bound)).1
+    else if let some cond := branchCondition? raw then
+      free := free ++ (sourceNames cond.raw).filter (!bound.contains ·)
+      let results := (arms raw).map fun arm => freeScoped arm.toList bound
+      for r in results do free := free ++ r.1
+      if results.size == 2 then
+        bound := (results[0]!.2.filter results[1]!.2.contains) ++ bound
+    else match (⟨raw⟩ : TritonStmt) with
+      | `(tritonStmt| $name:ident = $rhs:tritonExpr) =>
+        free := free ++ (sourceNames rhs.raw).filter (!bound.contains ·)
+        bound := name.getId :: bound
+      | _ =>
+        let args := raw.getArgs
+        match args.findIdx? (fun a => a.isAtom && a.getAtomVal.trimAscii.toString == "=") with
+        | some k =>
+          let lhs := (args.extract 0 k).filterMap fun a => if a.isIdent then some a.getId else none
+          if k > 0 && lhs.size == k then
+            free := free ++ ((args.extract (k+1) args.size).toList.flatMap sourceNames).filter (!bound.contains ·)
+            bound := lhs.toList ++ bound
+          else free := free ++ (sourceNames raw).filter (!bound.contains ·)
+        | none => free := free ++ (sourceNames raw).filter (!bound.contains ·)
+  return (free, bound)
+
+/-- Names read before a local binding in an explicit region. Local temporaries
+may be reused in the next source region without transmitting a lane register. -/
+private def freeInputs (inner : Array TritonStmt) (initial : List Name) : List Name :=
+  (freeScoped (inner.toList.map (·.raw)) initial).1.eraseDups
 
 private partial def expandCas (root : String) (raw : Syntax) : StateT Nat TermElabM Syntax := do
   if raw.isOfKind ``commonStmt then
@@ -1535,7 +1590,15 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
         | throwErrorAt raw "TritonDist: A13 reading 3 marker requires an elected signal branch"
       pos := pos + 1
       cta := cta ++ elected.map (markThreadSignals ·.raw)
-      flow := { flow with dirty := Bool.true }
+      flow := { flow with dirty := Bool.true, checkedExit := Bool.false }
+      continue
+    -- #1534: the checked call's closing barrier was consumed. Its exit handoff and
+    -- a next implicit region's entry handoff have no CTA work between them, which
+    -- is what one `__syncthreads` gives. Elsewhere the marker leaves the flow as it was.
+    if isCheckedExitMarker raw then
+      unless (← getOptions).getBool checkedExitOption do throwErrorAt raw checkedExitReserved
+      if pos ≥ 2 && (regionSyntax? stmts[pos-2]!).isSome then
+        flow := { flow with checkedExit := Bool.true }
       continue
     if let some (i,n,inner) := regionSyntax? raw then
       if dataControl then throwErrorAt raw "TritonDist: region requires launch-determined control"
@@ -1547,7 +1610,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       lanes := lanes ++ #[handoffMarker Bool.true, ← laneParam i "lane", ← laneParam n "width"] ++
         inner.map (·.raw) ++ #[handoffMarker Bool.false]
       flow := { flow with
-        visitedRegion := Bool.true, dirty := Bool.true
+        visitedRegion := Bool.true, dirty := Bool.true, checkedExit := Bool.false
         dataNames := (writes raw ++ flow.dataNames).eraseDups
         regionLocals := (writes raw ++ flow.regionLocals).eraseDups }
       continue
@@ -1570,7 +1633,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
           if flow.visitedRegion then
             throwErrorAt raw "TritonDist: a thread-0 branch on a region path requires a separate source barrier"
           cta := cta ++ elected.map (markThreadSignals ·.raw)
-          flow := { flow with ordinaryBarrier := Bool.true, dirty := Bool.true }
+          flow := { flow with ordinaryBarrier := Bool.true, dirty := Bool.true, checkedExit := Bool.false }
           continue
         -- #1476 Q1 (b), signed 2026-12-12: `if idx == 0: W`, with `idx` bound by
         -- `tid(0)` itself and not rewritten since (`tidNames`), immediately followed by
@@ -1585,13 +1648,13 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
               (flow.dirty || flow.ordinaryBarrier || flow.dataNames.any (usesName · raw)) then
             pos := pos + 1
             cta := cta ++ body.map (·.raw)
-            flow := { flow with dirty := Bool.false, dataNames := (writes raw ++ flow.dataNames).eraseDups }
+            flow := { flow with dirty := Bool.false, checkedExit := Bool.false, dataNames := (writes raw ++ flow.dataNames).eraseDups }
             continue
         if dataControl || !scalarExpr cond then
           throwErrorAt raw "TritonDist: region requires launch-determined control"
         if flow.dataNames.any (usesName · raw) then
           throwErrorAt raw "TritonDist: region input depends on CTA memory or an event"
-        if flow.dirty then
+        if flow.dirty && !flow.checkedExit then
           throwErrorAt raw "TritonDist: implicit region requires a separating __syncthreads after CTA work"
         if flow.ordinaryBarrier then
           throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
@@ -1609,7 +1672,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
         cta := cta ++ #[handoffMarker Bool.true, handoffMarker Bool.false] ++ between
         lanes := lanes ++ #[handoffMarker Bool.true,raw,handoffMarker Bool.false] ++ between
         flow := { flow with
-          visitedRegion := Bool.true, dirty := Bool.false
+          visitedRegion := Bool.true, dirty := Bool.false, checkedExit := Bool.false
           dataNames := (writes raw ++ between.toList.flatMap writes ++ flow.dataNames).eraseDups
           regionLocals := (writes raw ++ flow.regionLocals).eraseDups }
         continue
@@ -1618,7 +1681,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
         flow := { flow with ordinaryBarrier := Bool.true }
         separator := none
       let isMemoryCondition := !scalarExpr cond
-      if isMemoryCondition then flow := { flow with dirty := Bool.true }
+      if isMemoryCondition then flow := { flow with dirty := Bool.true, checkedExit := Bool.false }
       let data := dataControl || isMemoryCondition || flow.dataNames.any (usesName · cond.raw)
       let branches ← (arms raw).mapM fun block => forkBlock block flow data Bool.true
       cta := cta.push (replaceArms raw (branches.map Prod.fst))
@@ -1633,7 +1696,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       if separator.isSome then flow := { flow with ordinaryBarrier := Bool.true }
       separator := some cta.size
       cta := cta.push raw
-      flow := { flow with dirty := Bool.false }
+      flow := { flow with dirty := Bool.false, checkedExit := Bool.false }
       continue
     if let some (name,rhs) := pureBinding? raw then
       if hasTidOutsideSimt rhs.raw then
@@ -1689,7 +1752,8 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
     cta := cta.push raw
     flow := { flow with
-      dirty := Bool.true, ordinaryBarrier := flow.ordinaryBarrier || separator.isSome || hasNestedBarrier
+      dirty := Bool.true, checkedExit := Bool.false
+      ordinaryBarrier := flow.ordinaryBarrier || separator.isSome || hasNestedBarrier
       dataNames := (writes raw ++ flow.dataNames).eraseDups }
     separator := none
   if separator.isSome then flow := { flow with ordinaryBarrier := Bool.true }
@@ -1735,6 +1799,8 @@ the splitter and coverage check. Ordinary elaboration uses the list unchanged. -
 def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab := fun stx expected => do
   let `(triton { $stmts:tritonStmt* }) := stx | throwUnsupportedSyntax
   unless hasDistributedSyntax stx do throwUnsupportedSyntax
+  unless (← getOptions).getBool checkedExitOption do
+    if let some name := spellsCheckedExit stx then throwErrorAt name checkedExitReserved
   if let some type := expected then
     let type ← whnf type
     if [``DL.Source, ``Shmem.Source, ``LanguageExtra.Source].any type.isConstOf then

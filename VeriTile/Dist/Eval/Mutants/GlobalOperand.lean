@@ -1,6 +1,7 @@
 import VeriTile.Dist.Eval.Mutants.Queue
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
+import VeriTile.Dist.Meta.PrintTrustAssumptions
 import Mathlib.Data.List.Nodup
 
 /-! The `global-operand` mutation of `tail_gemm` at tilelang_gemm.py:63.
@@ -179,5 +180,64 @@ theorem completed (σ : DistState) :
 #axiomsClean unsafe_global
 #axiomsClean refutes
 #axiomsClean completed
+
+open private Run.from_idle from VeriTile.Dist.Exec
+
+/-- The unmutated GEMM has a single ready CTA. Any nonempty prefix
+finishes its segment, leaving no cursor or transfer to fault. -/
+private theorem baseline_prefix {σ : DistState} {cs : Schedule} {f : Config Queue.PC}
+    (run : Run (launch bTile) ((launch bTile).initial σ) cs f) :
+    f = (launch bTile).initial σ ∨
+      ((∀ a, f.pc a = none) ∧ f.pending = [] ∧ f.history.length = 1) := by
+  cases run with
+  | nil => exact .inl rfl
+  | cons move tail =>
+    cases move with
+    | @segment a pc seg mem pos =>
+      have who : a = .cta cta := by
+        by_contra ne
+        simp [Launch.initial,launch,ne] at pos
+      subst who
+      have idle : ∀ b, Function.update ((launch bTile).initial σ).pc (.cta cta) none b = none := by
+        intro b
+        by_cases eq : b = .cta cta
+        · subst b; rw [Function.update_self]
+        · simp [Launch.initial,launch,eq]
+      obtain ⟨rfl,rfl⟩ := Run.from_idle tail idle rfl
+      exact .inr ⟨idle,rfl,rfl⟩
+    | @fire a _ _ _ _ _ pos =>
+      cases init : (launch bTile).start a <;> simp [Launch.initial,init] at pos
+    | deliver pending => simp [Launch.initial] at pending
+
+/-- The shared-B contract cannot fault on any prefix,
+including at the empty prefix used by the mutant's counterexample. -/
+theorem baseline_no_fault (σ : DistState) {cs : Schedule} {f : Config Queue.PC}
+    (run : Run (launch bTile) ((launch bTile).initial σ) cs f) :
+    ¬ Fault (launch bTile) f := by
+  rcases baseline_prefix run with rfl|⟨idle,empty,_⟩
+  · rintro (⟨a,cur,pos,stuck,_⟩|⟨o,mem,_⟩)
+    · have who : a = .cta cta := by
+        by_contra ne
+        simp [Launch.initial,launch,ne] at pos
+      subst who
+      obtain ⟨_,steps,_⟩ := completed σ
+      cases steps with
+      | cons first _ => exact stuck ⟨_,first⟩
+    · cases mem
+  · simp [Fault,idle,empty]
+
+/-- The only possible nonempty history consists of one segment.
+No two distinct history positions can witness a race. -/
+theorem baseline_drf (σ : DistState) : DRF (launch bTile) σ := by
+  rintro cs f run ⟨i,j,_,_,_,_,_,_,_,lt,_,hit,_⟩
+  have bound := (List.getElem?_eq_some_iff.mp hit).choose
+  rcases baseline_prefix run with rfl|⟨_,_,len⟩
+  · simp [Launch.initial] at bound
+  · omega
+
+#axiomsClean baseline_no_fault
+#print_trust_assumptions baseline_no_fault
+#axiomsClean baseline_drf
+#print_trust_assumptions baseline_drf
 
 end VeriTile.Dist.Eval.GlobalOperand
