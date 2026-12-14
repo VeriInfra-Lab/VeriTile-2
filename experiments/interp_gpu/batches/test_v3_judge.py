@@ -256,6 +256,14 @@ class Judge(unittest.TestCase):
                 self.assertIn('| V3.1/normal | `v3-agree-001`, `v3-timing-001` |', out.getvalue())
                 self.assertIn('| V3.1/rows129 | `v3-agree-001` |', out.getvalue())
                 self.assertIn('| V3.8/boundary | `v3-dist-001` |', out.getvalue())
+                rows = {line.split('|')[1].strip(): line for line in out.getvalue().splitlines()
+                        if line.startswith('| V3.')}
+                self.assertEqual(len(rows), 9)
+                for key, row in rows.items():
+                    expected = 'not timed (protocol v1, #1640)'
+                    if key.startswith('V3.1/'):
+                        expected = 'not run' if key == 'V3.1/normal' else '—'
+                    self.assertTrue(row.endswith(f'| {expected} | {expected} |'), row)
                 self.assertEqual(judge.main(args + refs), 0)
                 self.assertEqual(out.getvalue().count('| agree |'), 9)
                 self.assertIn('2×', out.getvalue())
@@ -314,6 +322,21 @@ class Judge(unittest.TestCase):
             table, passed = judge.build({'agree': root / 'agree'}, request_commit=COMMIT)
             self.assertFalse(passed)
             self.assertIn('finding — footprint (repeat 0 original)', table)
+
+    def test_distinct_count_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundles(root)
+            key = 'V3.8/special'
+            test = next(t for t in batch('dist')['tests'] if t['id'] == key)
+            target = root / 'dist' / key
+            meta = json.loads((target / 'meta.json').read_text())
+            name = 'rank3/candidate'
+            digest = meta['runs'][-1]['outputs'][name]
+            meta['distinct'][name][digest] -= 1
+            # Exhaust the iterator so the summary is checked after all repeats.
+            with self.assertRaisesRegex(ValueError, 'dist hash counts differ'):
+                list(judge.pairs(target, test, meta))
 
     def test_last_rank_last_repeat(self):
         with tempfile.TemporaryDirectory() as tmp:
