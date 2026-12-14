@@ -1613,7 +1613,7 @@ example (p q r g buf : RegionName) : Body :=
 -- Pre-review F1: under entry (b), the consumed exit `__syncthreads`, then a CTA store,
 -- then a lane-source call with no barrier between the store and the call.
 set_option tritonDist.a13Reading3 true in
-/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work (the last barrier was an exit barrier consumed by A13 reading 3) -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
   with_checked_dist_procedures [lanes := laneBinding] in

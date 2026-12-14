@@ -168,6 +168,9 @@ private structure Flow where
   r3Values : List Name := []
   /-- The integer constexprs of the kernel. Constant along the walk. -/
   r3Constants : List Name := []
+  /-- Reading 3: the last barrier on this path was a consumed exit barrier. It selects
+  the refusal message only (owner list 19); no check depends on it. -/
+  r3Exit : Bool := Bool.false
 
 private abbrev CheckM := StateT Nat TermElabM
 
@@ -185,7 +188,7 @@ private def Flow.join (a b : Flow) : Flow :=
     threadIndices := a.threadIndices.filter b.threadIndices.contains
     facts := a.facts.filter b.facts.contains, premises := a.premises
     assumed := a.assumed.filter b.assumed.contains
-    reading3 := a.reading3, armEnds := a.armEnds, worked := a.worked || b.worked
+    reading3 := a.reading3, armEnds := a.armEnds, worked := a.worked || b.worked, r3Exit := a.r3Exit || b.r3Exit
     r3Values := a.r3Values.filter b.r3Values.contains, r3Constants := a.r3Constants }
 
 private def Flow.same (a b : Flow) : Bool :=
@@ -427,7 +430,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
             throwErrorAt exit r3ListMsg
           -- Consumed: emits nothing and separates like any barrier (item 1), but it is
           -- not a previous barrier of reading 1, so `quiet` stays false.
-          return out ++ (← walk ids {s with dirty := Bool.false} rest' k)
+          return out ++ (← walk ids {s with dirty := Bool.false, r3Exit := Bool.true} rest' k)
         if let some (ptr, flag) := gridArgs? exit then
           unless knownScalar s.scalars ptr && (match flag with | `(tritonExpr| true) => Bool.true | _ => Bool.false) do
             throwErrorAt exit r3GridMsg
@@ -442,13 +445,16 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       let actualChecked := checkedRegion ids raw
       if actualChecked then
         if s.dirty then
-          throwErrorAt raw "TritonDist: implicit region requires a separating __syncthreads after CTA work"
+          throwErrorAt raw (if s.r3Exit then
+            "TritonDist: implicit region requires a separating __syncthreads after CTA work (the last barrier was an exit barrier consumed by A13 reading 3)"
+            else "TritonDist: implicit region requires a separating __syncthreads after CTA work")
         if s.ordinary then throwErrorAt raw ordinaryBarrier
         -- A held source separator represents the entry, never another
         -- region's closing barrier. The checked call's closing evidence
         -- is still mandatory even though its generated handoff is here.
         let next := { (forget s raw) with
-          separator := none, visited := Bool.true, pending := Bool.true, quiet := Bool.false, worked := Bool.true }
+          separator := none, visited := Bool.true, pending := Bool.true, quiet := Bool.false, worked := Bool.true,
+          r3Exit := Bool.false }
         return #[⟨raw⟩] ++ (← walk ids next rest k)
       else
         if s.ordinary || s.separator.isSome then throwErrorAt raw ordinaryBarrier
@@ -460,7 +466,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         -- The source barrier is consumed by precisely this call; no
         -- separator is left for a second call. The reserved marker tells
         -- `forkBlock` that the call's exit is clean (#1534); it emits nothing.
-        let next := {s with pending := Bool.false, dirty := Bool.false, quiet := Bool.true, worked := Bool.true}
+        let next := {s with pending := Bool.false, dirty := Bool.false, quiet := Bool.true, worked := Bool.true,
+          r3Exit := Bool.false}
         let marker := mkIdent checkedExitMarker
         return #[← `(tritonStmt| $marker:ident = 0)] ++
           (← walk ids {next with prevBarrier := adjacent s rest 2} rest k)
@@ -468,7 +475,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       -- and no memory access since the previous barrier on this path does no work.
       if s.quiet then return ← walk ids {s with prevBarrier := adjacent s rest 1} rest k
       let (before, next) ← flush s
-      let next := {next with dirty := Bool.false, separator := some raw}
+      let next := {next with dirty := Bool.false, separator := some raw, r3Exit := Bool.false}
       let next := {next with closer := Bool.false, quiet := Bool.true, worked := Bool.true}
       return before ++ (← walk ids {next with prevBarrier := adjacent s rest 0} rest k)
     if let some (ptr,flag) := gridArgs? raw then
