@@ -57,17 +57,359 @@ noncomputable def agentProgram (args : LaunchArgs) : AgentProgram Cursor where
       .emitGroup (group.head.emission args.agent) (group.tail.map (·.emission args.agent))
         (rest.resume group)
 
+/-- True when `(r, off)` maps under `args.agent` to a cell declared `.nvshmem`
+in `args.signalRegion` (`#1577` item 1). -/
+private def isNvshmemSignalCell (args : LaunchArgs) (r : RegionName) (off : Nat) : Bool :=
+  match args.signalRegion (ViewName.address args.agent r off) with
+  | some (.nvshmem _) => Bool.true
+  | _ => Bool.false
+
+private noncomputable def maskActiveBool {d : TileDType} {sh : TileShape}
+    (mask : MaskOpt d sh) (s : BlockState) : TileIndex sh → Bool :=
+  match mask with
+  | .none => fun _ => Bool.true
+  | .mask m | .maskOther m _ =>
+    match evalOp m s with
+    | some v => fun i => v.data i
+    | none => fun _ => Bool.false
+
+private noncomputable def accessCellsNoNvshmem {d : TileDType} {sh : TileShape}
+    (args : LaunchArgs) (mem : MemAccess d sh) (s : BlockState)
+    (active : TileIndex sh → Bool) : Bool :=
+  match mem with
+  | .region r off =>
+    match evalOp off s with
+    | some offs =>
+      (TileShape.allIndices sh).all fun i =>
+        !active i || !isNvshmemSignalCell args (Region.cast r) (offs.data i)
+    | none => Bool.true
+  | .ptr p =>
+    match evalOp p s with
+    | some ps =>
+      (TileShape.allIndices sh).all fun i =>
+        !active i || !isNvshmemSignalCell args (ps.data i).1 (ps.data i).2
+    | none => Bool.true
+  | .blockPtr p bc =>
+    match evalOp p s with
+    | some ps =>
+      (TileShape.allIndices sh).all fun i =>
+        !active i || !(ps.data i).inBounds (TileShape.indexToList sh i) bc ||
+          !isNvshmemSignalCell args (ps.data i).region
+            ((ps.data i).address (TileShape.indexToList sh i))
+    | none => Bool.true
+
+set_option maxHeartbeats 1600000 in
+/-- Computable `Bool` mirror of `opReads`: true iff no cell read by `evalOp e s`
+lies in a declared `.nvshmem` signal region of `args.signalRegion`. -/
+private noncomputable def opNoNvshmem (args : LaunchArgs) :
+    {d : TileDType} → {sh : TileShape} → Op d sh → BlockState → Bool
+  | _, _, .const _, _ => Bool.true
+  | _, _, .constFloat _ _, _ => Bool.true
+  | _, _, .constNat _, _ => Bool.true
+  | _, _, .constInt _, _ => Bool.true
+  | _, _, .constBool _, _ => Bool.true
+  | _, _, .negInf, _ => Bool.true
+  | _, _, .programId _, _ => Bool.true
+  | _, _, .numPrograms _, _ => Bool.true
+  | _, _, .ref _ _ _, _ => Bool.true
+  | _, _, .arange _, _ => Bool.true
+  | _, _, .philox4x32 _ _ _ seed c0 c1 c2 c3, s =>
+      opNoNvshmem args seed s && opNoNvshmem args c0 s && opNoNvshmem args c1 s &&
+        opNoNvshmem args c2 s && opNoNvshmem args c3 s
+  | _, _, .uniform32 word, s => opNoNvshmem args word s
+  | _, _, .rand _ seed offsets, s => opNoNvshmem args seed s && opNoNvshmem args offsets s
+  | _, _, .randTensor _ seed offsets, s => opNoNvshmem args seed s && opNoNvshmem args offsets s
+  | _, _, .broadcast e _, s => opNoNvshmem args e s
+  | _, _, .full _ e, s => opNoNvshmem args e s
+  | _, _, .withPrecision _ _ e, s => opNoNvshmem args e s
+  | _, _, .castFloat _ _ e, s => opNoNvshmem args e s
+  | _, _, .castNatToInt e, s => opNoNvshmem args e s
+  | _, _, .negFloat _ e, s => opNoNvshmem args e s
+  | _, _, .absFloat _ e, s => opNoNvshmem args e s
+  | _, _, .floatToInt _ _ _ e, s => opNoNvshmem args e s
+  | _, _, .floatToNat _ _ _ e, s => opNoNvshmem args e s
+  | _, _, .castIntToNat e, s => opNoNvshmem args e s
+  | _, _, .castRealToInt8 e, s => opNoNvshmem args e s
+  | _, _, .decodeFloat8E5 _ e, s => opNoNvshmem args e s
+  | _, _, .add _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .sub _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .mul _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .div _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .divRN _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .floorDiv _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .mod _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .bitAnd _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .bitOr _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .bitXor _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .shiftLeft _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .shiftRight _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .exp a, s => opNoNvshmem args a s
+  | _, _, .libdeviceExp a, s => opNoNvshmem args a s
+  | _, _, .libdeviceLog a, s => opNoNvshmem args a s
+  | _, _, .libdeviceExpm1 a, s => opNoNvshmem args a s
+  | _, _, .libdeviceTanh a, s => opNoNvshmem args a s
+  | _, _, .libdeviceLog1p a, s => opNoNvshmem args a s
+  | _, _, .exp2 a, s => opNoNvshmem args a s
+  | _, _, .log a, s => opNoNvshmem args a s
+  | _, _, .log2 a, s => opNoNvshmem args a s
+  | _, _, .sigmoid a, s => opNoNvshmem args a s
+  | _, _, .sqrt a, s => opNoNvshmem args a s
+  | _, _, .rsqrt a, s => opNoNvshmem args a s
+  | _, _, .libdeviceRsqrt a, s => opNoNvshmem args a s
+  | _, _, .tanh a, s => opNoNvshmem args a s
+  | _, _, .sin a, s => opNoNvshmem args a s
+  | _, _, .cos a, s => opNoNvshmem args a s
+  | _, _, .tan a, s => opNoNvshmem args a s
+  | _, _, .atan a, s => opNoNvshmem args a s
+  | _, _, .cosh a, s => opNoNvshmem args a s
+  | _, _, .sinh a, s => opNoNvshmem args a s
+  | _, _, .erf a, s => opNoNvshmem args a s
+  | _, _, .minPosInf a, s => opNoNvshmem args a s
+  | _, _, .lt _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .le _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .eq _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .gt _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .ge _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .ne _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .boolAnd _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .boolOr _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .boolNot a, s => opNoNvshmem args a s
+  | _, _, .max2 _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .maximumFloat _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .minimumFloat _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .pow _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .libdevicePowi _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .where c a b, s => opNoNvshmem args c s && opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .ite c a b, s => opNoNvshmem args c s && opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .reduceMin _ _ a, s => opNoNvshmem args a s
+  | _, _, .reduceMax _ _ a, s => opNoNvshmem args a s
+  | _, _, .reduceMaxNat _ _ a, s => opNoNvshmem args a s
+  | _, _, .reduceMaxInt _ _ a, s => opNoNvshmem args a s
+  | _, _, .reduceSum _ _ a, s => opNoNvshmem args a s
+  | _, _, .reduceSumBool _ _ a, s => opNoNvshmem args a s
+  | _, _, .reduceSumTyped _ _ _ a, s => opNoNvshmem args a s
+  | _, _, .reduceMaxTyped _ _ _ a, s => opNoNvshmem args a s
+  | _, _, .scan _ _ _ a, s => opNoNvshmem args a s
+  | _, _, .argMax _ a, s => opNoNvshmem args a s
+  | _, _, .argMaxInt _ a, s => opNoNvshmem args a s
+  | _, _, .argMaxTyped _ _ a _, s => opNoNvshmem args a s
+  | _, _, .indexedMaxValue _ _ a, s => opNoNvshmem args a s
+  | _, _, .argMin _ a, s => opNoNvshmem args a s
+  | _, _, .sort _ a, s => opNoNvshmem args a s
+  | _, _, .dot a b _, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .dotAcc _ _ _ a b acc _, s =>
+      opNoNvshmem args a s && opNoNvshmem args b s && opNoNvshmem args acc s
+  | _, _, .dotTyped _ _ _ a b _, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .dotInt a b _, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .transpose a, s => opNoNvshmem args a s
+  | _, _, .reshape _ a, s => opNoNvshmem args a s
+  | _, _, .remap _ _ a, s => opNoNvshmem args a s
+  | _, _, .join a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .split _ a, s => opNoNvshmem args a s
+  | _, _, .expandDim _ a, s => opNoNvshmem args a s
+  | _, _, .ptrBase _, _ => Bool.true
+  | _, _, .ptrAdd _ ptr off, s => opNoNvshmem args ptr s && opNoNvshmem args off s
+  | _, _, .ptrSub _ ptr off, s => opNoNvshmem args ptr s && opNoNvshmem args off s
+  | _, _, .makeBlockPtr _ _ _ _ _ _, _ => Bool.true
+  | _, _, .makeBlockPtrDyn _ base _ _ _ _, s => opNoNvshmem args base s
+  | _, _, .makeBlockPtrDynOffsets _ base _ _ _ offsets, s =>
+      let rec goOffsets : List (Op .nat []) → Bool
+        | [] => Bool.true
+        | o :: rest => opNoNvshmem args o s && goOffsets rest
+      opNoNvshmem args base s && goOffsets offsets
+  | _, _, .makeBlockPtrDynMetadata _ base _ _ strides offsets, s =>
+      let rec goStrides : List (Op .nat []) → Bool
+        | [] => Bool.true
+        | o :: rest => opNoNvshmem args o s && goStrides rest
+      let rec goMetaOffsets : List (Op .nat []) → Bool
+        | [] => Bool.true
+        | o :: rest => opNoNvshmem args o s && goMetaOffsets rest
+      opNoNvshmem args base s && goStrides strides && goMetaOffsets offsets
+  | _, _, .advanceBlockPtr ptr _, s => opNoNvshmem args ptr s
+  | _, _, .advanceBlockPtrDyn ptr deltas, s =>
+      let rec goDeltas : List (Op .int []) → Bool
+        | [] => Bool.true
+        | o :: rest => opNoNvshmem args o s && goDeltas rest
+      opNoNvshmem args ptr s && goDeltas deltas
+  | _, _, .load _ mem mask _, s =>
+      (match mem with
+        | .region _ off => opNoNvshmem args off s
+        | .ptr ptr => opNoNvshmem args ptr s
+        | .blockPtr ptr _ => opNoNvshmem args ptr s) &&
+      (match mask with
+        | .none => Bool.true
+        | .mask m => opNoNvshmem args m s
+        | .maskOther m other => opNoNvshmem args m s && opNoNvshmem args other s) &&
+      accessCellsNoNvshmem args mem s (maskActiveBool mask s)
+  | _, _, .natToReal a, s => opNoNvshmem args a s
+  | _, _, .intToReal a, s => opNoNvshmem args a s
+
+private noncomputable def memReadsNoNvshmem {d : TileDType} {sh : TileShape}
+    (args : LaunchArgs) (mem : MemAccess d sh) (s : BlockState) : Bool :=
+  match mem with
+  | .region _ off => opNoNvshmem args off s
+  | .ptr p => opNoNvshmem args p s
+  | .blockPtr p _ => opNoNvshmem args p s
+
+private noncomputable def maskReadsNoNvshmem {d : TileDType} {sh : TileShape}
+    (args : LaunchArgs) (mask : MaskOpt d sh) (s : BlockState) : Bool :=
+  match mask with
+  | .none => Bool.true
+  | .mask m => opNoNvshmem args m s
+  | .maskOther m _ => opNoNvshmem args m s
+
+private noncomputable def extraReadsNoNvshmem {d : TileDType} {sh : TileShape}
+    (args : LaunchArgs) (extra : Option (Op d sh)) (s : BlockState) : Bool :=
+  match extra with
+  | none => Bool.true
+  | some x => opNoNvshmem args x s
+
+mutual
+
+private noncomputable def stmtNoNvshmem (args : LaunchArgs) : Stmt → BlockState → Bool
+  | .assign _ _ _ e, s => opNoNvshmem args e s
+  | .store _ _ mem val mask, s =>
+      memReadsNoNvshmem args mem s && opNoNvshmem args val s &&
+        maskReadsNoNvshmem args mask s &&
+        accessCellsNoNvshmem args mem s (maskActiveBool mask s)
+  | .atomicAdd _ _ mem val mask, s =>
+      memReadsNoNvshmem args mem s && opNoNvshmem args val s &&
+        maskReadsNoNvshmem args mask s &&
+        accessCellsNoNvshmem args mem s (maskActiveBool mask s)
+  | .atomicRMW _ _ _ mem input extra mask _, s =>
+      memReadsNoNvshmem args mem s && opNoNvshmem args input s &&
+        extraReadsNoNvshmem args extra s && maskReadsNoNvshmem args mask s &&
+        accessCellsNoNvshmem args mem s (maskActiveBool mask s)
+  | .forLoop idx n body, s => loopNoNvshmem args idx 0 n body s
+  | .forRange idx start stop step body, s => rangeNoNvshmem args idx start stop step body s
+  | .forRangeDyn idx start stop step body, s =>
+      opNoNvshmem args start s && opNoNvshmem args stop s && opNoNvshmem args step s &&
+        match evalOp start s, evalOp stop s, evalOp step s with
+        | some a, some b, some c =>
+            rangeNoNvshmem args idx (a.data PUnit.unit) (b.data PUnit.unit) (c.data PUnit.unit) body s
+        | _, _, _ => Bool.true
+  | .forRangeInt idx start stop step body, s =>
+      opNoNvshmem args start s && opNoNvshmem args stop s && opNoNvshmem args step s &&
+        match evalOp start s, evalOp stop s, evalOp step s with
+        | some a, some b, some c =>
+            rangeIntNoNvshmem args idx (a.data PUnit.unit) (b.data PUnit.unit) (c.data PUnit.unit) body s
+        | _, _, _ => Bool.true
+  | .ifThen c body, s =>
+      opNoNvshmem args c s &&
+        match evalOp c s with
+        | some vc => if vc.data PUnit.unit then stmtsNoNvshmem args body s else Bool.true
+        | none => Bool.true
+  | .ifThenElse c tb eb, s =>
+      opNoNvshmem args c s &&
+        match evalOp c s with
+        | some vc => if vc.data PUnit.unit then stmtsNoNvshmem args tb s else stmtsNoNvshmem args eb s
+        | none => Bool.true
+  termination_by st _ => (sizeOf st, 0)
+  decreasing_by
+    all_goals simp_wf
+    all_goals (try omega)
+    all_goals (have : 0 < sizeOf idx := by cases idx; simp)
+    all_goals omega
+
+private noncomputable def stmtsNoNvshmem (args : LaunchArgs) : List Stmt → BlockState → Bool
+  | [], _ => Bool.true
+  | [st], s => stmtNoNvshmem args st s
+  | st :: next :: rest, s =>
+      stmtNoNvshmem args st s &&
+        match stepStmt st s with
+        | some s' => stmtsNoNvshmem args (next :: rest) s'
+        | none => Bool.true
+  termination_by l _ => (sizeOf l, 0)
+  decreasing_by all_goals (simp_wf; omega)
+
+private noncomputable def loopNoNvshmem (args : LaunchArgs) (idx : RegName) (start n : Nat)
+    (body : List Stmt) (s : BlockState) : Bool :=
+  if start < n then
+    stmtsNoNvshmem args body (s.setReg idx .nat [] (Tile.scalar start)) &&
+      match stepStmts body (s.setReg idx .nat [] (Tile.scalar start)) with
+      | some s' => loopNoNvshmem args idx (start + 1) n body s'
+      | none => Bool.true
+  else Bool.true
+  termination_by (sizeOf body + 1, n - start)
+  decreasing_by all_goals omega
+
+private noncomputable def rangeNoNvshmem (args : LaunchArgs) (idx : RegName) (cur stop step : Nat)
+    (body : List Stmt) (s : BlockState) : Bool :=
+  if step = 0 then Bool.true
+  else if cur < stop then
+    stmtsNoNvshmem args body (s.setReg idx .nat [] (Tile.scalar cur)) &&
+      match stepStmts body (s.setReg idx .nat [] (Tile.scalar cur)) with
+      | some s' => rangeNoNvshmem args idx (cur + step) stop step body s'
+      | none => Bool.true
+  else Bool.true
+  termination_by (sizeOf body + 1, stop - cur)
+  decreasing_by all_goals omega
+
+private noncomputable def rangeIntNoNvshmem (args : LaunchArgs) (idx : RegName)
+    (cur stop : Int) (step : Nat) (body : List Stmt) (s : BlockState) : Bool :=
+  if step = 0 then Bool.true
+  else if cur < stop then
+    stmtsNoNvshmem args body (s.setReg idx .int [] (Tile.scalar cur)) &&
+      match stepStmts body (s.setReg idx .int [] (Tile.scalar cur)) with
+      | some s' => rangeIntNoNvshmem args idx (cur + step) stop step body s'
+      | none => Bool.true
+  else Bool.true
+  termination_by (sizeOf body + 1, (stop - cur).toNat)
+  decreasing_by all_goals omega
+
+end
+
+private noncomputable def stepStmtFast : Stmt → BlockState → Option BlockState
+  | .assign dtype shape name op, state => do
+    let value ← evalOp op state
+    return state.setReg name dtype shape value
+  | .store dtype [] (.region region offset) op .none, state => do
+    let value ← evalOp op state
+    let offset ← evalOp offset state
+    return state.writeMemTyped dtype (Region.cast region) (offset.data PUnit.unit)
+      (value.data PUnit.unit)
+  | .store dtype [] (.ptr ptr) op .none, state => do
+    let value ← evalOp op state
+    let address := (← evalOp ptr state).data PUnit.unit
+    return state.writeMemTyped dtype address.1 address.2 (value.data PUnit.unit)
+  | stmt, state => stepStmt stmt state
+
+/-- Structurally recursive fast-path for `stmtsNoNvshmem` so kernel reduction (`rfl'`)
+evaluates empty segments, assignments, loads, and stores without unfolding the
+well-founded fixed point of `stmtNoNvshmem`. -/
+private noncomputable def stmtNoNvshmemFast (args : LaunchArgs) : Stmt → BlockState → Bool
+  | .assign _ _ _ e, s => opNoNvshmem args e s
+  | .store _ _ mem val mask, s =>
+      memReadsNoNvshmem args mem s && opNoNvshmem args val s &&
+        maskReadsNoNvshmem args mask s &&
+        accessCellsNoNvshmem args mem s (maskActiveBool mask s)
+  | st, s => stmtNoNvshmem args st s
+
+private noncomputable def stmtsNoNvshmemFast (args : LaunchArgs) : List Stmt → BlockState → Bool
+  | [], _ => Bool.true
+  | [st], s => stmtNoNvshmemFast args st s
+  | st :: next :: rest, s =>
+      stmtNoNvshmemFast args st s &&
+        match stepStmtFast st s with
+        | some s' => stmtsNoNvshmemFast args (next :: rest) s'
+        | none => Bool.true
+
 /-- A finite projection of a closed path. A bound counts cuts, rather than
 ordinary statements. Paths that need a runtime event return or an indivisible
-multi-event group use the cursor program. -/
+multi-event group use the cursor program. Refuses any upstream `tl.store` /
+`tl.load` accessing a declared `.nvshmem` signal word (`#1577` item 1, Option 1B). -/
 private noncomputable def projectFlatGo (args : LaunchArgs) :
     Nat → Cursor → BlockState → Option (List (Stmt ⊕ SiteEvent))
   | 0, pc, state => do
     let prepared ← pc.prepare args state
+    let entered ← pc.enter state
+    guard (stmtsNoNvshmemFast args prepared.evaluated.code entered)
     guard prepared.next.isNone
     return prepared.evaluated.code.map Sum.inl
   | remaining + 1, pc, state => do
     let prepared ← pc.prepare args state
+    let entered ← pc.enter state
+    guard (stmtsNoNvshmemFast args prepared.evaluated.code entered)
     let code := prepared.evaluated.code.map Sum.inl
     match prepared.next with
     | none => return code
@@ -174,6 +516,504 @@ private theorem view_pids {a : Agent} {c : Cta} (σ : DistState)
   | group c' g => exact DistState.subView_pids σ h
   | thread c' g t => exact DistState.subView_pids σ h
 
+private theorem maskActiveBool_iff {d : TileDType} {sh : TileShape}
+    (mask : MaskOpt d sh) (s : BlockState) (i : TileIndex sh) :
+    maskActiveBool mask s i = Bool.true ↔ mask.Active s i := by
+  cases mask with
+  | none => simp [maskActiveBool, MaskOpt.Active]
+  | mask m | maskOther m _ =>
+    simp only [maskActiveBool, MaskOpt.Active]
+    cases h : evalOp m s with
+    | none => simp
+    | some v => simp
+
+private theorem all_allIndices_iff {sh : TileShape} {p : TileIndex sh → Bool} :
+    ((TileShape.allIndices sh).all p = Bool.true) ↔ ∀ i : TileIndex sh, p i = Bool.true := by
+  simp [List.all_eq_true, TileShape.mem_allIndices]
+
+private theorem accessCellsNoNvshmem_iff {d : TileDType} {sh : TileShape}
+    (args : LaunchArgs) (mem : MemAccess d sh) (s : BlockState) (mask : MaskOpt d sh) :
+    accessCellsNoNvshmem args mem s (maskActiveBool mask s) = Bool.true ↔
+      ∀ c ∈ accessCells mem s (mask.Active s), isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+  cases mem with
+  | region r off =>
+    simp only [accessCellsNoNvshmem, accessCells, Set.mem_setOf_eq]
+    cases h : evalOp off s with
+    | none => simp
+    | some offs =>
+      rw [all_allIndices_iff]
+      constructor
+      · intro hall c ⟨offs', h', i, hact, hc⟩
+        have heq : offs = offs' := Option.some.inj h'
+        subst heq; subst hc
+        have hactB : maskActiveBool mask s i = Bool.true := (maskActiveBool_iff mask s i).mpr hact
+        have hi := hall i
+        simp [hactB] at hi
+        exact hi
+      · intro hcell i
+        cases hb : maskActiveBool mask s i with
+        | «false» => simp
+        | «true» =>
+          have h := hcell _ ⟨offs, rfl, i, (maskActiveBool_iff mask s i).mp hb, rfl⟩
+          simp [h]
+  | ptr p =>
+    simp only [accessCellsNoNvshmem, accessCells, Set.mem_setOf_eq]
+    cases h : evalOp p s with
+    | none => simp
+    | some ps =>
+      rw [all_allIndices_iff]
+      constructor
+      · intro hall c ⟨ps', h', i, hact, hc⟩
+        have heq : ps = ps' := Option.some.inj h'
+        subst heq; subst hc
+        have hactB : maskActiveBool mask s i = Bool.true := (maskActiveBool_iff mask s i).mpr hact
+        have hi := hall i
+        simp [hactB] at hi
+        exact hi
+      · intro hcell i
+        cases hb : maskActiveBool mask s i with
+        | «false» => simp
+        | «true» =>
+          have h := hcell _ ⟨ps, rfl, i, (maskActiveBool_iff mask s i).mp hb, rfl⟩
+          simp [h]
+  | blockPtr p bc =>
+    simp only [accessCellsNoNvshmem, accessCells, Set.mem_setOf_eq]
+    cases h : evalOp p s with
+    | none => simp
+    | some ps =>
+      rw [all_allIndices_iff]
+      constructor
+      · intro hall c ⟨ps', h', i, hact, hinb, hc⟩
+        have heq : ps = ps' := Option.some.inj h'
+        subst heq; subst hc
+        have hactB : maskActiveBool mask s i = Bool.true := (maskActiveBool_iff mask s i).mpr hact
+        have hi := hall i
+        simp [hactB, hinb] at hi
+        exact hi
+      · intro hcell i
+        cases hb : maskActiveBool mask s i with
+        | «false» => simp
+        | «true» =>
+          cases hin : (ps.data i).inBounds (TileShape.indexToList sh i) bc with
+          | «false» => simp
+          | «true» =>
+            have h := hcell _ ⟨ps, rfl, i, (maskActiveBool_iff mask s i).mp hb, hin, rfl⟩
+            simp [h]
+
+private theorem and_forall_union {α : Type _} {P : α → Prop} {b₁ b₂ : Bool} {S₁ S₂ : Set α}
+    (h₁ : b₁ = Bool.true ↔ ∀ c ∈ S₁, P c) (h₂ : b₂ = Bool.true ↔ ∀ c ∈ S₂, P c) :
+    (b₁ && b₂) = Bool.true ↔ ∀ c ∈ S₁ ∪ S₂, P c := by
+  rw [Bool.and_eq_true, h₁, h₂]
+  exact ⟨fun ⟨ha, hb⟩ c hc => hc.elim (ha c) (hb c),
+    fun h => ⟨fun c hc => h c (Or.inl hc), fun c hc => h c (Or.inr hc)⟩⟩
+
+private theorem and_forall_or {α : Type _} {P : α → Prop} {b₁ b₂ : Bool} {S₁ S₂ : Set α}
+    (h₁ : b₁ = Bool.true ↔ ∀ c ∈ S₁, P c) (h₂ : b₂ = Bool.true ↔ ∀ c ∈ S₂, P c) :
+    (b₁ && b₂) = Bool.true ↔ ∀ c, (c ∈ S₁ ∨ c ∈ S₂) → P c :=
+  and_forall_union h₁ h₂
+
+private theorem listAllOp_iff {d : TileDType} {f : Op d [] → Bool} {g : List (Op d []) → Bool}
+    (hnil : g [] = Bool.true) (hcons : ∀ o rest, g (o :: rest) = (f o && g rest))
+    (args : LaunchArgs) (s : BlockState) (l : List (Op d []))
+    (hmem : ∀ o ∈ l, f o = Bool.true ↔
+      ∀ c ∈ opReads o s, isNvshmemSignalCell args c.1 c.2 = Bool.false) :
+    g l = Bool.true ↔
+      ∀ c ∈ {c | ∃ o, ∃ _ : o ∈ l, c ∈ opReads o s},
+        isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+  induction l with
+  | nil => simp [hnil]
+  | cons o rest ih =>
+    rw [hcons, Bool.and_eq_true, hmem o (List.mem_cons_self ..),
+      ih (fun x hx => hmem x (List.mem_cons_of_mem _ hx))]
+    simp only [Set.mem_setOf_eq]
+    constructor
+    · rintro ⟨ho, hrest⟩ c ⟨x, hx, hc⟩
+      rcases List.mem_cons.mp hx with rfl | hxr
+      · exact ho c hc
+      · exact hrest c ⟨x, hxr, hc⟩
+    · intro hall
+      exact ⟨fun c hc => hall c ⟨o, List.mem_cons_self .., hc⟩,
+        fun c ⟨x, hxr, hc⟩ => hall c ⟨x, List.mem_cons_of_mem _ hxr, hc⟩⟩
+
+set_option maxHeartbeats 1600000 in
+private theorem opNoNvshmem_iff (args : LaunchArgs) :
+    ∀ {d : TileDType} {sh : TileShape} (e : Op d sh) (s : BlockState),
+      opNoNvshmem args e s = Bool.true ↔
+        ∀ c ∈ opReads e s, isNvshmemSignalCell args c.1 c.2 = Bool.false
+  | _, _, .const _, _ | _, _, .constFloat _ _, _ | _, _, .constNat _, _
+  | _, _, .constInt _, _ | _, _, .constBool _, _ | _, _, .negInf, _
+  | _, _, .programId _, _ | _, _, .numPrograms _, _ | _, _, .ref _ _ _, _
+  | _, _, .arange _, _ | _, _, .ptrBase _, _ | _, _, .makeBlockPtr _ _ _ _ _ _, _ => by
+      simp [opNoNvshmem, opReads]
+  | _, _, .uniform32 a, s | _, _, .broadcast a _, s | _, _, .full _ a, s
+  | _, _, .withPrecision _ _ a, s | _, _, .castFloat _ _ a, s | _, _, .castNatToInt a, s
+  | _, _, .negFloat _ a, s | _, _, .absFloat _ a, s | _, _, .floatToInt _ _ _ a, s
+  | _, _, .floatToNat _ _ _ a, s | _, _, .castIntToNat a, s | _, _, .castRealToInt8 a, s
+  | _, _, .decodeFloat8E5 _ a, s | _, _, .exp a, s | _, _, .libdeviceExp a, s
+  | _, _, .libdeviceLog a, s | _, _, .libdeviceExpm1 a, s | _, _, .libdeviceTanh a, s
+  | _, _, .libdeviceLog1p a, s | _, _, .exp2 a, s | _, _, .log a, s | _, _, .log2 a, s
+  | _, _, .sigmoid a, s | _, _, .sqrt a, s | _, _, .rsqrt a, s | _, _, .libdeviceRsqrt a, s
+  | _, _, .tanh a, s | _, _, .sin a, s | _, _, .cos a, s | _, _, .tan a, s
+  | _, _, .atan a, s | _, _, .cosh a, s | _, _, .sinh a, s | _, _, .erf a, s
+  | _, _, .minPosInf a, s | _, _, .boolNot a, s | _, _, .reduceMin _ _ a, s
+  | _, _, .reduceMax _ _ a, s | _, _, .reduceMaxNat _ _ a, s | _, _, .reduceMaxInt _ _ a, s
+  | _, _, .reduceSum _ _ a, s | _, _, .reduceSumBool _ _ a, s | _, _, .reduceSumTyped _ _ _ a, s
+  | _, _, .reduceMaxTyped _ _ _ a, s | _, _, .scan _ _ _ a, s | _, _, .argMax _ a, s
+  | _, _, .argMaxInt _ a, s | _, _, .argMaxTyped _ _ a _, s | _, _, .indexedMaxValue _ _ a, s
+  | _, _, .argMin _ a, s | _, _, .sort _ a, s | _, _, .transpose a, s | _, _, .reshape _ a, s
+  | _, _, .remap _ _ a, s | _, _, .split _ a, s | _, _, .expandDim _ a, s
+  | _, _, .makeBlockPtrDyn _ a _ _ _ _, s | _, _, .advanceBlockPtr a _, s
+  | _, _, .natToReal a, s | _, _, .intToReal a, s => by
+      simpa [opNoNvshmem, opReads] using opNoNvshmem_iff args a s
+  | _, _, .rand _ a b, s | _, _, .randTensor _ a b, s | _, _, .add _ _ a b, s
+  | _, _, .sub _ _ a b, s | _, _, .mul _ _ a b, s | _, _, .div _ _ a b, s
+  | _, _, .divRN _ a b, s | _, _, .floorDiv _ _ a b, s | _, _, .mod _ _ a b, s
+  | _, _, .bitAnd _ a b, s | _, _, .bitOr _ a b, s | _, _, .bitXor _ a b, s
+  | _, _, .shiftLeft _ a b, s | _, _, .shiftRight _ a b, s | _, _, .lt _ _ a b, s
+  | _, _, .le _ _ a b, s | _, _, .eq _ _ a b, s | _, _, .gt _ _ a b, s
+  | _, _, .ge _ _ a b, s | _, _, .ne _ _ a b, s | _, _, .boolAnd _ a b, s
+  | _, _, .boolOr _ a b, s | _, _, .max2 _ a b, s | _, _, .maximumFloat _ _ a b, s
+  | _, _, .minimumFloat _ _ a b, s | _, _, .pow _ a b, s | _, _, .libdevicePowi _ a b, s
+  | _, _, .dot a b _, s | _, _, .dotTyped _ _ _ a b _, s | _, _, .dotInt a b _, s
+  | _, _, .join a b, s | _, _, .ptrAdd _ a b, s | _, _, .ptrSub _ a b, s => by
+      simpa [opNoNvshmem, opReads] using
+        and_forall_union (opNoNvshmem_iff args a s) (opNoNvshmem_iff args b s)
+  | _, _, .where a b c, s | _, _, .ite a b c, s | _, _, .dotAcc _ _ _ a b c _, s => by
+      simpa [opNoNvshmem, opReads, Bool.and_assoc] using
+        and_forall_union (opNoNvshmem_iff args a s)
+          (and_forall_union (opNoNvshmem_iff args b s) (opNoNvshmem_iff args c s))
+  | _, _, .philox4x32 _ _ _ a b c d e, s => by
+      simpa [opNoNvshmem, opReads, Bool.and_assoc] using
+        and_forall_union (opNoNvshmem_iff args a s)
+          (and_forall_union (opNoNvshmem_iff args b s)
+            (and_forall_union (opNoNvshmem_iff args c s)
+              (and_forall_union (opNoNvshmem_iff args d s) (opNoNvshmem_iff args e s))))
+  | _, _, .makeBlockPtrDynOffsets _ base _ _ _ offsets, s => by
+      simpa [opNoNvshmem, opReads] using
+        and_forall_union (opNoNvshmem_iff args base s)
+          (listAllOp_iff rfl (fun _ _ => rfl) args s offsets fun o _ => opNoNvshmem_iff args o s)
+  | _, _, .makeBlockPtrDynMetadata _ base _ _ strides offsets, s => by
+      simpa [opNoNvshmem, opReads, Bool.and_assoc] using
+        and_forall_union (opNoNvshmem_iff args base s)
+          (and_forall_union
+            (listAllOp_iff rfl (fun _ _ => rfl) args s strides fun o _ => opNoNvshmem_iff args o s)
+            (listAllOp_iff rfl (fun _ _ => rfl) args s offsets fun o _ => opNoNvshmem_iff args o s))
+  | _, _, .advanceBlockPtrDyn ptr deltas, s => by
+      simpa [opNoNvshmem, opReads] using
+        and_forall_union (opNoNvshmem_iff args ptr s)
+          (listAllOp_iff rfl (fun _ _ => rfl) args s deltas fun o _ => opNoNvshmem_iff args o s)
+  | _, _, .load _ mem mask _, s => by
+      have hmem :
+          (match mem with
+            | .region _ off => opNoNvshmem args off s
+            | .ptr ptr => opNoNvshmem args ptr s
+            | .blockPtr ptr _ => opNoNvshmem args ptr s) = Bool.true ↔
+          ∀ (c : BlockCell), c ∈ (match mem with
+            | .region _ off => opReads off s
+            | .ptr ptr => opReads ptr s
+            | .blockPtr ptr _ => opReads ptr s) → isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+        cases mem with
+        | region _ off => exact opNoNvshmem_iff args off s
+        | ptr ptr => exact opNoNvshmem_iff args ptr s
+        | blockPtr ptr _ => exact opNoNvshmem_iff args ptr s
+      have hmask :
+          (match mask with
+            | .none => Bool.true
+            | .mask m => opNoNvshmem args m s
+            | .maskOther m other => opNoNvshmem args m s && opNoNvshmem args other s) = Bool.true ↔
+          ∀ (c : BlockCell), c ∈ (match mask with
+            | .none => (∅ : Set BlockCell)
+            | .mask m => opReads m s
+            | .maskOther m other => opReads m s ∪ opReads other s) →
+            isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+        cases mask with
+        | none => simp
+        | mask m => exact opNoNvshmem_iff args m s
+        | maskOther m other =>
+          exact and_forall_union (opNoNvshmem_iff args m s) (opNoNvshmem_iff args other s)
+      have hres := and_forall_union hmem (and_forall_union hmask (accessCellsNoNvshmem_iff args mem s mask))
+      rw [← Bool.and_assoc] at hres
+      conv_lhs => unfold opNoNvshmem
+      conv_rhs => unfold opReads
+      cases mem <;> cases mask <;> exact hres
+
+private theorem memReadsNoNvshmem_iff {d : TileDType} {sh : TileShape}
+    (args : LaunchArgs) (mem : MemAccess d sh) (s : BlockState) :
+    memReadsNoNvshmem args mem s = Bool.true ↔
+      ∀ c ∈ memReads mem s, isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+  cases mem <;> exact opNoNvshmem_iff args _ s
+
+private theorem maskReadsNoNvshmem_iff {d : TileDType} {sh : TileShape}
+    (args : LaunchArgs) (mask : MaskOpt d sh) (s : BlockState) :
+    maskReadsNoNvshmem args mask s = Bool.true ↔
+      ∀ c ∈ maskReads mask s, isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+  cases mask with
+  | none => simp [maskReadsNoNvshmem, maskReads]
+  | mask m | maskOther m _ => exact opNoNvshmem_iff args m s
+
+private theorem extraReadsNoNvshmem_iff {d : TileDType} {sh : TileShape}
+    (args : LaunchArgs) (extra : Option (Op d sh)) (s : BlockState) :
+    extraReadsNoNvshmem args extra s = Bool.true ↔
+      ∀ c ∈ extraReads extra s, isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+  cases extra with
+  | none => simp [extraReadsNoNvshmem, extraReads]
+  | some x => exact opNoNvshmem_iff args x s
+
+private theorem foot_seq_iff {P : BlockCell → Prop} {b₁ b₂ : Bool} {f₁ f₂ : Foot}
+    (h₁ : b₁ = Bool.true ↔ ∀ c, (c ∈ f₁.1 ∨ c ∈ f₁.2) → P c)
+    (h₂ : b₂ = Bool.true ↔ ∀ c, (c ∈ f₂.1 ∨ c ∈ f₂.2) → P c) :
+    (b₁ && b₂) = Bool.true ↔ ∀ c, (c ∈ (Foot.seq f₁ f₂).1 ∨ c ∈ (Foot.seq f₁ f₂).2) → P c := by
+  rw [Bool.and_eq_true, h₁, h₂]
+  simp only [Foot.seq, Set.mem_union]
+  constructor
+  · rintro ⟨ha, hb⟩ c (⟨hc | hc⟩ | ⟨hc | hc⟩)
+    · exact ha c (Or.inl hc)
+    · exact hb c (Or.inl hc)
+    · exact ha c (Or.inr hc)
+    · exact hb c (Or.inr hc)
+  · intro hall
+    exact ⟨fun c hc => hall c (hc.elim (fun h => Or.inl (Or.inl h)) (fun h => Or.inr (Or.inl h))),
+      fun c hc => hall c (hc.elim (fun h => Or.inl (Or.inr h)) (fun h => Or.inr (Or.inr h)))⟩
+
+private theorem empty_foot_iff {P : BlockCell → Prop} :
+    Bool.true = Bool.true ↔
+      ∀ c, (c ∈ ((∅ : Set BlockCell), (∅ : Set BlockCell)).1 ∨
+            c ∈ ((∅ : Set BlockCell), (∅ : Set BlockCell)).2) → P c := by
+  simp
+
+mutual
+
+private theorem stmtNoNvshmem_iff (args : LaunchArgs) (st : Stmt) (s : BlockState) :
+    stmtNoNvshmem args st s = Bool.true ↔
+      ∀ c, (c ∈ (stmtFoot st s).1 ∨ c ∈ (stmtFoot st s).2) →
+        isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+  cases st with
+  | assign _ _ _ e =>
+    simp only [stmtNoNvshmem, stmtFoot, Set.mem_empty_iff_false, or_false, opNoNvshmem_iff]
+  | store _ _ mem val mask =>
+    have h := and_forall_union (memReadsNoNvshmem_iff args mem s)
+      (and_forall_union (opNoNvshmem_iff args val s)
+        (and_forall_union (maskReadsNoNvshmem_iff args mask s)
+          (accessCellsNoNvshmem_iff args mem s mask)))
+    simpa [stmtNoNvshmem, stmtFoot, Bool.and_assoc, Set.mem_union, or_assoc] using h
+  | atomicAdd _ _ mem val mask =>
+    have h := and_forall_union (memReadsNoNvshmem_iff args mem s)
+      (and_forall_union (opNoNvshmem_iff args val s)
+        (and_forall_union (maskReadsNoNvshmem_iff args mask s)
+          (accessCellsNoNvshmem_iff args mem s mask)))
+    simpa [stmtNoNvshmem, stmtFoot, Bool.and_assoc, Set.mem_union, or_assoc, or_self] using h
+  | atomicRMW _ _ _ mem input extra mask _ =>
+    have h := and_forall_union (memReadsNoNvshmem_iff args mem s)
+      (and_forall_union (opNoNvshmem_iff args input s)
+        (and_forall_union (extraReadsNoNvshmem_iff args extra s)
+          (and_forall_union (maskReadsNoNvshmem_iff args mask s)
+            (accessCellsNoNvshmem_iff args mem s mask))))
+    simpa [stmtNoNvshmem, stmtFoot, Bool.and_assoc, Set.mem_union, or_assoc, or_self] using h
+  | forLoop idx n body =>
+    simpa [stmtNoNvshmem, stmtFoot] using loopNoNvshmem_iff args idx 0 n body s
+  | forRange idx start stop step body =>
+    simpa [stmtNoNvshmem, stmtFoot] using rangeNoNvshmem_iff args idx start stop step body s
+  | forRangeDyn idx start stop step body =>
+    have hpre :
+        (opNoNvshmem args start s && opNoNvshmem args stop s && opNoNvshmem args step s) = Bool.true ↔
+          ∀ c, (c ∈ (opReads start s ∪ (opReads stop s ∪ opReads step s), (∅ : Set BlockCell)).1 ∨
+                c ∈ (opReads start s ∪ (opReads stop s ∪ opReads step s), (∅ : Set BlockCell)).2) →
+            isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+      simpa [Bool.and_assoc, Set.mem_empty_iff_false, or_false] using
+        and_forall_union (opNoNvshmem_iff args start s)
+          (and_forall_union (opNoNvshmem_iff args stop s) (opNoNvshmem_iff args step s))
+    simp only [stmtNoNvshmem, stmtFoot]
+    cases evalOp start s <;> cases evalOp stop s <;> cases evalOp step s
+    all_goals first
+      | exact foot_seq_iff hpre empty_foot_iff
+      | (rename_i a b c; exact foot_seq_iff hpre
+          (rangeNoNvshmem_iff args idx (a.data PUnit.unit) (b.data PUnit.unit) (c.data PUnit.unit) body s))
+  | forRangeInt idx start stop step body =>
+    have hpre :
+        (opNoNvshmem args start s && opNoNvshmem args stop s && opNoNvshmem args step s) = Bool.true ↔
+          ∀ c, (c ∈ (opReads start s ∪ (opReads stop s ∪ opReads step s), (∅ : Set BlockCell)).1 ∨
+                c ∈ (opReads start s ∪ (opReads stop s ∪ opReads step s), (∅ : Set BlockCell)).2) →
+            isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+      simpa [Bool.and_assoc, Set.mem_empty_iff_false, or_false] using
+        and_forall_union (opNoNvshmem_iff args start s)
+          (and_forall_union (opNoNvshmem_iff args stop s) (opNoNvshmem_iff args step s))
+    simp only [stmtNoNvshmem, stmtFoot]
+    cases evalOp start s <;> cases evalOp stop s <;> cases evalOp step s
+    all_goals first
+      | exact foot_seq_iff hpre empty_foot_iff
+      | (rename_i a b c; exact foot_seq_iff hpre
+          (rangeIntNoNvshmem_iff args idx (a.data PUnit.unit) (b.data PUnit.unit) (c.data PUnit.unit) body s))
+  | ifThen c body =>
+    have hpre : opNoNvshmem args c s = Bool.true ↔
+        ∀ x, (x ∈ (opReads c s, (∅ : Set BlockCell)).1 ∨ x ∈ (opReads c s, (∅ : Set BlockCell)).2) →
+          isNvshmemSignalCell args x.1 x.2 = Bool.false := by
+      simpa [Set.mem_empty_iff_false, or_false] using opNoNvshmem_iff args c s
+    simp only [stmtNoNvshmem, stmtFoot]
+    cases evalOp c s with
+    | none => exact foot_seq_iff hpre empty_foot_iff
+    | some vc =>
+      cases hvc : vc.data PUnit.unit with
+      | «false» => simp only [hvc, Bool.false_eq_true, ↓reduceIte]; exact foot_seq_iff hpre empty_foot_iff
+      | «true» => simp only [hvc, ↓reduceIte]; exact foot_seq_iff hpre (stmtsNoNvshmem_iff args body s)
+  | ifThenElse c tb eb =>
+    have hpre : opNoNvshmem args c s = Bool.true ↔
+        ∀ x, (x ∈ (opReads c s, (∅ : Set BlockCell)).1 ∨ x ∈ (opReads c s, (∅ : Set BlockCell)).2) →
+          isNvshmemSignalCell args x.1 x.2 = Bool.false := by
+      simpa [Set.mem_empty_iff_false, or_false] using opNoNvshmem_iff args c s
+    simp only [stmtNoNvshmem, stmtFoot]
+    cases evalOp c s with
+    | none => exact foot_seq_iff hpre empty_foot_iff
+    | some vc =>
+      cases hvc : vc.data PUnit.unit with
+      | «false» => simp only [hvc, Bool.false_eq_true, ↓reduceIte]; exact foot_seq_iff hpre (stmtsNoNvshmem_iff args eb s)
+      | «true» => simp only [hvc, ↓reduceIte]; exact foot_seq_iff hpre (stmtsNoNvshmem_iff args tb s)
+  termination_by (sizeOf st, 0)
+  decreasing_by
+    all_goals simp_wf
+    all_goals (try omega)
+    all_goals (have : 0 < sizeOf idx := by cases idx; simp)
+    all_goals omega
+
+private theorem stmtsNoNvshmem_iff (args : LaunchArgs) :
+    ∀ (l : List Stmt) (s : BlockState),
+      stmtsNoNvshmem args l s = Bool.true ↔
+        ∀ c, (c ∈ (stmtsFoot l s).1 ∨ c ∈ (stmtsFoot l s).2) →
+          isNvshmemSignalCell args c.1 c.2 = Bool.false
+  | [], _ => by simp [stmtsNoNvshmem, stmtsFoot]
+  | [st], s => by
+      simp only [stmtsNoNvshmem, stmtsFoot, Foot.seq]
+      cases stepStmt st s <;>
+        simp [stmtNoNvshmem_iff args st s]
+  | st :: next :: rest, s => by
+      rw [stmtsNoNvshmem, stmtsFoot]
+      cases stepStmt st s with
+      | none => exact foot_seq_iff (stmtNoNvshmem_iff args st s) (by simp)
+      | some s' => exact foot_seq_iff (stmtNoNvshmem_iff args st s) (stmtsNoNvshmem_iff args (next :: rest) s')
+  termination_by l _ => (sizeOf l, 0)
+  decreasing_by all_goals (simp_wf; omega)
+
+private theorem loopNoNvshmem_iff (args : LaunchArgs) (idx : RegName) (start n : Nat)
+    (body : List Stmt) (s : BlockState) :
+    loopNoNvshmem args idx start n body s = Bool.true ↔
+      ∀ c, (c ∈ (loopFoot idx start n body s).1 ∨ c ∈ (loopFoot idx start n body s).2) →
+        isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+  unfold loopNoNvshmem loopFoot
+  split
+  · cases stepStmts body (s.setReg idx .nat [] (Tile.scalar start)) with
+    | none =>
+      exact foot_seq_iff (stmtsNoNvshmem_iff args body (s.setReg idx .nat [] (Tile.scalar start))) (by simp)
+    | some s' =>
+      exact foot_seq_iff (stmtsNoNvshmem_iff args body (s.setReg idx .nat [] (Tile.scalar start)))
+        (loopNoNvshmem_iff args idx (start + 1) n body s')
+  · simp
+  termination_by (sizeOf body + 1, n - start)
+  decreasing_by all_goals omega
+
+private theorem rangeNoNvshmem_iff (args : LaunchArgs) (idx : RegName) (cur stop step : Nat)
+    (body : List Stmt) (s : BlockState) :
+    rangeNoNvshmem args idx cur stop step body s = Bool.true ↔
+      ∀ c, (c ∈ (rangeFoot idx cur stop step body s).1 ∨ c ∈ (rangeFoot idx cur stop step body s).2) →
+        isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+  unfold rangeNoNvshmem rangeFoot
+  split
+  · simp
+  · split
+    · cases stepStmts body (s.setReg idx .nat [] (Tile.scalar cur)) with
+      | none =>
+        exact foot_seq_iff (stmtsNoNvshmem_iff args body (s.setReg idx .nat [] (Tile.scalar cur))) (by simp)
+      | some s' =>
+        exact foot_seq_iff (stmtsNoNvshmem_iff args body (s.setReg idx .nat [] (Tile.scalar cur)))
+          (rangeNoNvshmem_iff args idx (cur + step) stop step body s')
+    · simp
+  termination_by (sizeOf body + 1, stop - cur)
+  decreasing_by all_goals omega
+
+private theorem rangeIntNoNvshmem_iff (args : LaunchArgs) (idx : RegName)
+    (cur stop : Int) (step : Nat) (body : List Stmt) (s : BlockState) :
+    rangeIntNoNvshmem args idx cur stop step body s = Bool.true ↔
+      ∀ c, (c ∈ (rangeIntFoot idx cur stop step body s).1 ∨
+            c ∈ (rangeIntFoot idx cur stop step body s).2) →
+        isNvshmemSignalCell args c.1 c.2 = Bool.false := by
+  unfold rangeIntNoNvshmem rangeIntFoot
+  split
+  · simp
+  · split
+    · cases stepStmts body (s.setReg idx .int [] (Tile.scalar cur)) with
+      | none =>
+        exact foot_seq_iff (stmtsNoNvshmem_iff args body (s.setReg idx .int [] (Tile.scalar cur))) (by simp)
+      | some s' =>
+        exact foot_seq_iff (stmtsNoNvshmem_iff args body (s.setReg idx .int [] (Tile.scalar cur)))
+          (rangeIntNoNvshmem_iff args idx (cur + step) stop step body s')
+    · simp
+  termination_by (sizeOf body + 1, (stop - cur).toNat)
+  decreasing_by all_goals omega
+
+end
+
+private theorem stmtsNoNvshmem_congr (args : LaunchArgs) {Q : Set BlockCell}
+    (code : List Stmt) {s₁ s₂ : BlockState}
+    (hag : BlockAgree Q s₁ s₂) (hsub : (stmtsFoot code s₁).1 ⊆ Q) :
+    stmtsNoNvshmem args code s₂ = stmtsNoNvshmem args code s₁ := by
+  have hfoot := (stmtsFoot_congr code Q s₁ s₂ hag hsub).1
+  apply Bool.eq_iff_iff.mpr
+  rw [stmtsNoNvshmem_iff, stmtsNoNvshmem_iff, hfoot]
+
+private theorem enter_frame {Q : Set BlockCell} {pc : Cursor} {s t v : BlockState}
+    (hv : pc.enter s = some v) (agree : BlockAgree Q s t) :
+    ∃ vt, pc.enter t = some vt ∧ BlockAgree Q v vt := by
+  unfold Cursor.enter at hv ⊢
+  cases hinv : pc.invalid with
+  | «true» => simp [hinv] at hv
+  | «false» =>
+    simp only [hinv, Bool.not_false, guard, Option.pure_def, Option.bind_eq_bind] at hv ⊢
+    cases hret : pc.returned with
+    | none =>
+      simp only [hret] at hv ⊢
+      cases hv
+      exact ⟨t, rfl, agree⟩
+    | some pair =>
+      rcases pair with ⟨reg, lanes⟩
+      simp only [hret, Option.bind_eq_some_iff] at hv ⊢
+      obtain ⟨_, hguard, vals, hvals, hv'⟩ := hv
+      cases hv'
+      exact ⟨_, ⟨(), hguard, vals, hvals, rfl⟩,
+        ⟨fun _ _ h => agree.mem h, by simp [BlockState.setReg, agree.regs],
+          agree.pids, agree.undef, agree.numPids⟩⟩
+
+private theorem stepStmtFast_eq (stmt : Stmt) (state : BlockState) :
+    stepStmtFast stmt state = stepStmt stmt state := by
+  unfold stepStmtFast
+  split <;> first | rfl | (rw [stepStmt]; rfl)
+
+private theorem stmtNoNvshmemFast_eq (args : LaunchArgs) (st : Stmt) (s : BlockState) :
+    stmtNoNvshmemFast args st s = stmtNoNvshmem args st s := by
+  cases st with
+  | assign _ _ _ _ => rw [stmtNoNvshmemFast, stmtNoNvshmem]
+  | store _ _ _ _ _ => rw [stmtNoNvshmemFast, stmtNoNvshmem]
+  | _ => rfl
+
+private theorem stmtsNoNvshmemFast_eq (args : LaunchArgs) :
+    ∀ (l : List Stmt) (s : BlockState),
+      stmtsNoNvshmemFast args l s = stmtsNoNvshmem args l s
+  | [], _ => by rw [stmtsNoNvshmemFast, stmtsNoNvshmem]
+  | [st], s => by
+      rw [stmtsNoNvshmemFast, stmtsNoNvshmem]
+      exact stmtNoNvshmemFast_eq args st s
+  | st :: next :: rest, s => by
+      rw [stmtsNoNvshmemFast, stmtsNoNvshmem, stmtNoNvshmemFast_eq, stepStmtFast_eq]
+      cases stepStmt st s with
+      | none => rfl
+      | some s' =>
+        dsimp only
+        rw [stmtsNoNvshmemFast_eq args (next :: rest) s']
+
+private theorem stmtsNoNvshmemFast_congr (args : LaunchArgs) {Q : Set BlockCell}
+    (code : List Stmt) {s₁ s₂ : BlockState}
+    (hag : BlockAgree Q s₁ s₂) (hsub : (stmtsFoot code s₁).1 ⊆ Q) :
+    stmtsNoNvshmemFast args code s₂ = stmtsNoNvshmemFast args code s₁ := by
+  rw [stmtsNoNvshmemFast_eq, stmtsNoNvshmemFast_eq]
+  exact stmtsNoNvshmem_congr args code hag hsub
+
 private theorem projectFlatGo_head {args : LaunchArgs} {cuts : Nat} {pc : Cursor}
     {state : BlockState} {sites : List (Stmt ⊕ SiteEvent)} {prepared : CutResult}
     (hp : pc.prepare args state = some prepared)
@@ -182,28 +1022,34 @@ private theorem projectFlatGo_head {args : LaunchArgs} {cuts : Nat} {pc : Cursor
     | none => sites = prepared.evaluated.code.map Sum.inl
     | some (group, _) => group.tail = [] ∧ ∃ suffix,
         sites = prepared.evaluated.code.map Sum.inl ++ .inr group.head :: suffix := by
-  cases hn : prepared.next with
-  | none =>
-    change sites = prepared.evaluated.code.map Sum.inl
-    symm
-    cases cuts <;> simpa [projectFlatGo, hp, hn] using hf
-  | some pair =>
-    obtain ⟨group, rest⟩ := pair
-    cases cuts with
-    | zero => simp [projectFlatGo, hp, hn] at hf
-    | succ n =>
-      cases ht : group.tail with
-      | cons e es => simp [projectFlatGo, hp, hn, ht] at hf
-      | nil =>
-        cases hr : group.readLane with
-        | some lane => simp [projectFlatGo, hp, hn, ht, hr] at hf
-        | none =>
-          cases hs : projectFlatGo args n rest prepared.evaluated.state with
-          | none => simp [projectFlatGo, hp, hn, ht, hr, hs] at hf
-          | some suffix =>
-            refine ⟨ht, suffix, ?_⟩
-            symm
-            simpa [projectFlatGo, hp, hn, ht, hr, hs] using hf
+  cases he : pc.enter state with
+  | none => cases cuts <;> simp [projectFlatGo, hp, he] at hf
+  | some entered =>
+    cases hsig : stmtsNoNvshmemFast args prepared.evaluated.code entered with
+    | «false» => cases cuts <;> simp [projectFlatGo, hp, he, hsig] at hf
+    | «true» =>
+      cases hn : prepared.next with
+      | none =>
+        change sites = prepared.evaluated.code.map Sum.inl
+        symm
+        cases cuts <;> simpa [projectFlatGo, hp, he, hsig, hn] using hf
+      | some pair =>
+        obtain ⟨group, rest⟩ := pair
+        cases cuts with
+        | zero => simp [projectFlatGo, hp, he, hsig, hn] at hf
+        | succ n =>
+          cases ht : group.tail with
+          | cons e es => simp [projectFlatGo, hp, he, hsig, hn, ht] at hf
+          | nil =>
+            cases hr : group.readLane with
+            | some lane => simp [projectFlatGo, hp, he, hsig, hn, ht, hr] at hf
+            | none =>
+              cases hs : projectFlatGo args n rest prepared.evaluated.state with
+              | none => simp [projectFlatGo, hp, he, hsig, hn, ht, hr, hs] at hf
+              | some suffix =>
+                refine ⟨ht, suffix, ?_⟩
+                symm
+                simpa [projectFlatGo, hp, he, hsig, hn, ht, hr, hs] using hf
 
 private theorem flatPrefix (code : List Stmt) (tail : List (Stmt ⊕ Emission)) :
     ((code.map Sum.inl ++ tail).takeWhile Sum.isLeft).filterMap Sum.getLeft? =
@@ -340,36 +1186,45 @@ private theorem projectFlatGo_frame {args : LaunchArgs} {Q : Set BlockCell}
       obtain ⟨v,hv,_⟩ := Option.bind_eq_some_iff.mp h
       exact ⟨v,hv⟩
     obtain ⟨v,hv⟩ := entered
-    cases n with
-    | zero =>
-      obtain ⟨other,otherRun,nextEq,codeEq,_⟩ :=
-        pc.prepare_frame resolver hp hv agree (read _ hp v hv)
-      simpa [projectFlatGo,otherRun,nextEq,codeEq] using
-        (show (do guard cut.next.isNone; pure (cut.evaluated.code.map Sum.inl)) = some flat from
-          by simpa [projectFlatGo,hp] using run)
-    | succ n =>
-      obtain ⟨covers,nextReads⟩ := read _ hp
-      obtain ⟨other,otherRun,nextEq,codeEq,after⟩ :=
-        pc.prepare_frame resolver hp hv agree (covers v hv)
-      cases hn : cut.next with
-      | none => simpa [projectFlatGo,otherRun,nextEq,hn,codeEq] using
-          (show cut.evaluated.code.map Sum.inl = flat from by simpa [projectFlatGo,hp,hn] using run)
-      | some pair =>
-        rcases pair with ⟨g,rest⟩
-        cases ht : g.tail with
-        | cons => simp [projectFlatGo,hp,hn,ht] at run
-        | nil =>
-          cases hr : g.readLane with
-          | some => simp [projectFlatGo,hp,hn,ht,hr] at run
-          | none =>
-            cases hs : projectFlatGo args n rest cut.evaluated.state with
-            | none => simp [projectFlatGo,hp,hn,ht,hr,hs] at run
-            | some suffix =>
-              have more := nextReads g rest hn ht hr
-              have replay := projectFlatGo_frame resolver n rest _ _ after more hs
-              simpa [projectFlatGo,otherRun,nextEq,hn,ht,hr,codeEq,replay] using
-                (show cut.evaluated.code.map Sum.inl ++ Sum.inr g.head :: suffix = flat from
-                  by simpa [projectFlatGo,hp,hn,ht,hr,hs] using run)
+    obtain ⟨vt, hvt, hagreeV⟩ := enter_frame hv agree
+    cases hsig : stmtsNoNvshmemFast args cut.evaluated.code v with
+    | «false» => cases n <;> simp [projectFlatGo, hp, hv, hsig] at run
+    | «true» =>
+      cases n with
+      | zero =>
+        obtain ⟨other,otherRun,nextEq,codeEq,_⟩ :=
+          pc.prepare_frame resolver hp hv agree (read _ hp v hv)
+        have hsigT : stmtsNoNvshmemFast args cut.evaluated.code vt = Bool.true := by
+          rw [stmtsNoNvshmemFast_congr args cut.evaluated.code hagreeV (read _ hp v hv), hsig]
+        simpa [projectFlatGo,otherRun,hvt,codeEq,hsigT,nextEq] using
+          (show (do guard cut.next.isNone; pure (cut.evaluated.code.map Sum.inl)) = some flat from
+            by simpa [projectFlatGo,hp,hv,hsig] using run)
+      | succ n =>
+        obtain ⟨covers,nextReads⟩ := read _ hp
+        obtain ⟨other,otherRun,nextEq,codeEq,after⟩ :=
+          pc.prepare_frame resolver hp hv agree (covers v hv)
+        have hsigT : stmtsNoNvshmemFast args cut.evaluated.code vt = Bool.true := by
+          rw [stmtsNoNvshmemFast_congr args cut.evaluated.code hagreeV (covers v hv), hsig]
+        cases hn : cut.next with
+        | none => simpa [projectFlatGo,otherRun,hvt,codeEq,hsigT,nextEq,hn] using
+            (show cut.evaluated.code.map Sum.inl = flat from
+              by simpa [projectFlatGo,hp,hv,hsig,hn] using run)
+        | some pair =>
+          rcases pair with ⟨g,rest⟩
+          cases ht : g.tail with
+          | cons => simp [projectFlatGo,hp,hv,hsig,hn,ht] at run
+          | nil =>
+            cases hr : g.readLane with
+            | some => simp [projectFlatGo,hp,hv,hsig,hn,ht,hr] at run
+            | none =>
+              cases hs : projectFlatGo args n rest cut.evaluated.state with
+              | none => simp [projectFlatGo,hp,hv,hsig,hn,ht,hr,hs] at run
+              | some suffix =>
+                have more := nextReads g rest hn ht hr
+                have replay := projectFlatGo_frame resolver n rest _ _ after more hs
+                simpa [projectFlatGo,otherRun,hvt,codeEq,hsigT,nextEq,hn,ht,hr,replay] using
+                  (show cut.evaluated.code.map Sum.inl ++ Sum.inr g.head :: suffix = flat from
+                    by simpa [projectFlatGo,hp,hv,hsig,hn,ht,hr,hs] using run)
 termination_by n
 
 /-- Every statement read on the remaining path and every layout callback
@@ -451,24 +1306,30 @@ theorem projectFlat_continuation {args : LaunchArgs} {cuts : Nat} {pc rest : Cur
   | none => simp [projectFlat, projectFlatSites, hc] at hf
   | some c =>
     rw [projectFlat_view hc] at hf
-    cases cuts with
-    | zero => simp [projectFlatGo, hp, hn] at hf
-    | succ n =>
-      cases ht : group.tail with
-      | cons x xs => simp [projectFlatGo, hp, hn, ht] at hf
-      | nil =>
-        cases hr : group.readLane with
-        | some lane => simp [projectFlatGo, hp, hn, ht, hr] at hf
-        | none =>
-          cases hs : projectFlatGo args n rest ready.evaluated.state with
-          | none => simp [projectFlatGo, hp, hn, ht, hr, hs] at hf
-          | some suffix =>
-            refine ⟨n, suffix.map (Sum.map id (SiteEvent.emission args.agent)), rfl, rfl, rfl, ?_,
-              Cursor.prepare_rest_returned_none hp hn, fun vs => ⟨Cursor.resume_flat hr vs, ?_⟩⟩
-            · simpa [projectFlatGo, hp, hn, ht, hr, hs, List.map_map, Function.comp_def] using hf.symm
-            · obtain ⟨Q,resolver,agrees,reads⟩ := frame
-              have replay := projectFlatGo_frame resolver n rest _ _ agrees (reads n) hs
-              rw [Cursor.resume_flat hr, projectFlat_view hc, replay]; rfl
+    cases he : pc.enter (σ.view args.agent) with
+    | none => cases cuts <;> simp [projectFlatGo, hp, he] at hf
+    | some entered =>
+      cases hsig : stmtsNoNvshmemFast args ready.evaluated.code entered with
+      | «false» => cases cuts <;> simp [projectFlatGo, hp, he, hsig] at hf
+      | «true» =>
+        cases cuts with
+        | zero => simp [projectFlatGo, hp, he, hsig, hn] at hf
+        | succ n =>
+          cases ht : group.tail with
+          | cons x xs => simp [projectFlatGo, hp, he, hsig, hn, ht] at hf
+          | nil =>
+            cases hr : group.readLane with
+            | some lane => simp [projectFlatGo, hp, he, hsig, hn, ht, hr] at hf
+            | none =>
+              cases hs : projectFlatGo args n rest ready.evaluated.state with
+              | none => simp [projectFlatGo, hp, he, hsig, hn, ht, hr, hs] at hf
+              | some suffix =>
+                refine ⟨n, suffix.map (Sum.map id (SiteEvent.emission args.agent)), rfl, rfl, rfl, ?_,
+                  Cursor.prepare_rest_returned_none hp hn, fun vs => ⟨Cursor.resume_flat hr vs, ?_⟩⟩
+                · simpa [projectFlatGo, hp, he, hsig, hn, ht, hr, hs, List.map_map, Function.comp_def] using hf.symm
+                · obtain ⟨Q,resolver,agrees,reads⟩ := frame
+                  have replay := projectFlatGo_frame resolver n rest _ _ agrees (reads n) hs
+                  rw [Cursor.resume_flat hr, projectFlat_view hc, replay]; rfl
 
 /-- Witness the states chosen by the signed Steps constructors. After an
 issue the next chosen state must agree with the evaluated prefix on the issuing
@@ -733,7 +1594,11 @@ theorem agentProgram_projectFlat_untilUnstable_boundary {args : LaunchArgs} {pc 
       cases cuts with
       | zero =>
         rw [projectFlat_view hc] at projection
-        simp [projectFlatGo, prepared, next] at projection
+        cases he : pc.enter (σ.view args.agent) with
+        | none => simp [projectFlatGo, prepared, he] at projection
+        | some entered =>
+          cases hsig : stmtsNoNvshmemFast args ready.evaluated.code entered <;>
+            simp [projectFlatGo, prepared, he, hsig, next] at projection
       | succ n =>
         exact ⟨pc, σ, τ, ready, group, rest, n, flat, projection, prepared, next, unstable⟩
   | @emit pc σ τ e es k vs earlier later ranks issue arity frame _ ih =>
