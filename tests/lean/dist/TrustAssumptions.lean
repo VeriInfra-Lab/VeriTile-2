@@ -129,6 +129,13 @@ info: Trust assumptions used by usingA13:
 #guard_msgs in
 #print_trust_assumptions usingA13
 
+-- Reading 4's second assumption (G3, presented for signature with reading 4): the
+-- metadata text carries no status or PR reference, so signing does not change it.
+example : TrustAssumptions.warp_quiet_completes_warp_calls.sourceOrRationale =
+    ("PrimitiveSources.md A14, reading 4 for lane-source paths (warp-strided puts), second " ++
+     "assumption: a warp's earlier warp-scope calls complete only once every thread of that " ++
+     "warp has called quiet. NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged.") := rfl
+
 theorem usingA14 (h : Assumption.simt_region_handoff) : Assumption.simt_region_handoff := h
 
 /--

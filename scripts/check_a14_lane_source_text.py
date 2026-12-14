@@ -23,7 +23,7 @@ CLAUSES = [
      "faa817200b242b02975f9e2a8e9a94efe61f2c743288081758ec3ae4d9d5d05d"),
     ("A13 reading 4 for lane-source paths (presented, not signed)",
      "**Reading 4 for lane-source paths: warp-strided puts (decision #1476, D3 decision page §5 item 2).**",
-     "e4a7b349f05a40b8a8035ca0656d29dea0e9157857e8a869acf66fed0a7bbc24", "No other exceptions are added.\n"),
+     "134fba6c482e56870b3febf4b659ee9cf9e551aa1522bb3f18491001f4f56850", "No other exceptions are added.\n"),
 ]
 
 
