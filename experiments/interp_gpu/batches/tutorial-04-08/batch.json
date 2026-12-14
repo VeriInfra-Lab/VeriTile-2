@@ -1,0 +1,529 @@
+{
+  "protocol": 1,
+  "batch_id": "tutorial-04-08",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Two-GPU dist batch for Tutorial 04 (04-deepseek-infer-all2all.py, BF16 dispatch-combine round-trip across 3 double-buffered rounds and K7 calc_gather_index) and Tutorial 08 (08-overlapping-gemm-reduce-scatter.py, persistent GEMM + reduce_scatter_2d_op from cleared initial flags) at Triton-distributed 7908e4ea.",
+    "Use one NVLink pair of two H800 (sm_90) GPUs (CUDA_VISIBLE_DEVICES with two paired devices). Each test runs 5 fresh two-rank repeats under triton-dist.",
+    "Tutorial 04 runs unmodified K6/K7 in default BF16 mode (ONLINE_QUANT_FP8=False); K8/K9 FP8 quantization is outside this batch (K8 has a proven scale-mask row-bound defect when m % 16 != 0).",
+    "Tutorial 08 runs unmodified gemm_rs_multi_node with M=256, N=512, BLOCK_M=128, BLOCK_N=256, BLOCK_K=64 (two N-tiles per rank chunk, exercising the K19 multi-CTA counter update) and K_local in {64, 72}.",
+    "A runtime_error, timeout, or repeat-to-repeat variation on unmodified pinned kernels is empirical evidence (e.g., T04 missing CTA barriers / EQ liveness hazard or T08 K19 release-only counter / host wait W1), not a runner fault. Report raw results as observed without retrying or changing settings."
+  ],
+  "tests": [
+    {
+      "id": "tutorial04/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tutorial-04-08/harness.py::run",
+      "launch": {
+        "tutorial": "04",
+        "M": 8,
+        "N": 128,
+        "G": 8,
+        "topk": 2,
+        "rounds": 3,
+        "online_quant_fp8": false
+      },
+      "inputs": [
+        {
+          "name": "tokens",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4010
+          },
+          "sha256": "322fb83c3771165a96977fadfe7960046499cb317e1fcdb1061eabe8e2064f92"
+        },
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            2,
+            8,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4020,
+            "low": 0,
+            "high": 7
+          },
+          "sha256": "82f50405bb5b664a1c02768cec08dc3555bb9806c1da57c33ac4aa8ccfc928d3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gather_index",
+          "dtype": "int32",
+          "shape": [
+            16
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_splits",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_buf",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "combined",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "tutorial04/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tutorial-04-08/harness.py::run",
+      "launch": {
+        "tutorial": "04",
+        "M": 5,
+        "N": 128,
+        "G": 4,
+        "topk": 3,
+        "rounds": 3,
+        "online_quant_fp8": false
+      },
+      "inputs": [
+        {
+          "name": "tokens",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            5,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4011
+          },
+          "sha256": "d003c8e91fb96a658b157c0d47c6fe4e432ba6503548de4720a4254c2d97513d"
+        },
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            2,
+            5,
+            3
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4021,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "64abd747fb36d5c2b789a4d893b6dc2f920ade718d4e5975ae39c28fc2df1f46"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gather_index",
+          "dtype": "int32",
+          "shape": [
+            15
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_splits",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_buf",
+          "dtype": "bf16",
+          "shape": [
+            30,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "combined",
+          "dtype": "bf16",
+          "shape": [
+            15,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "tutorial04/special",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tutorial-04-08/harness.py::run",
+      "launch": {
+        "tutorial": "04",
+        "M": 8,
+        "N": 128,
+        "G": 8,
+        "topk": 2,
+        "rounds": 3,
+        "online_quant_fp8": false
+      },
+      "inputs": [
+        {
+          "name": "tokens",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            128
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 4012
+          },
+          "sha256": "2ca7ceb161e5a93e2263b3f5dc52b31cf982e9beab883019633809f6d4d215f3"
+        },
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            2,
+            8,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4022,
+            "low": 0,
+            "high": 7
+          },
+          "sha256": "10776819d21a9ca071398e94b3ef2f7fe3a8e9d69f98c76c08ead796a2dc0e89"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gather_index",
+          "dtype": "int32",
+          "shape": [
+            16
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_splits",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_buf",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "combined",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "tutorial08/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tutorial-04-08/harness.py::run",
+      "launch": {
+        "tutorial": "08",
+        "M": 256,
+        "N": 512,
+        "K_local": 64,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "GROUP_M": 8,
+        "stages": 3,
+        "row_repeat": 32,
+        "col_repeat": 64
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 8010
+          },
+          "sha256": "46360d12bd03f7af30c867434c2a66ff3bba27b181f1ddbc1a20ece3c847ee18"
+        },
+        {
+          "name": "B",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 8020
+          },
+          "sha256": "b25ae8dcc3c4cbdfec7496f38856ac03e8cad4232aa5ac61e9176b11b3c91912"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "tutorial08/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tutorial-04-08/harness.py::run",
+      "launch": {
+        "tutorial": "08",
+        "M": 256,
+        "N": 512,
+        "K_local": 72,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "GROUP_M": 8,
+        "stages": 3,
+        "row_repeat": 32,
+        "col_repeat": 64
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            72
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 8011
+          },
+          "sha256": "2a08c6122493c2466ae691a44caab90ad4ea0cb5dac6eec6631b758efe18cf98"
+        },
+        {
+          "name": "B",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            72
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 8021
+          },
+          "sha256": "2ac28a0bee1c4d1231cebc0d2a06151f94a417e7c48d6235642a3ceb7cadf1af"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "tutorial08/special",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tutorial-04-08/harness.py::run",
+      "launch": {
+        "tutorial": "08",
+        "M": 256,
+        "N": 512,
+        "K_local": 64,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "GROUP_M": 8,
+        "stages": 3,
+        "row_repeat": 32,
+        "col_repeat": 64
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 8012
+          },
+          "sha256": "356ed4d1aaefcafdd626c705b0c6a36f855822a57444bbe8d428b0a0af3fdd3e"
+        },
+        {
+          "name": "B",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 8022
+          },
+          "sha256": "06d9739189e6801cc00cda4b8849ebb977b12d094482e14ffe49d1c72a115224"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    }
+  ]
+}
