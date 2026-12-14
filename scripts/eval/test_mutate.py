@@ -64,7 +64,7 @@ class MutationTests(unittest.TestCase):
                 self.assertEqual("".join(lines), base)
         for record in json.loads(m.generate()):
             self.assertTrue(record["mutation_patch"])
-            self.assertEqual(record["status"], "proposed, owner sign-off under #264")
+            self.assertEqual(record["status"], "signed by the owner on 2026-12-14 under #264")
 
     def test_bad_anchor(self):
         for source in ("absent", "twice twice"):
