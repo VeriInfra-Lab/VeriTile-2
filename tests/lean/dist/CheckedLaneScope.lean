@@ -1748,6 +1748,113 @@ example (p q r g buf : RegionName) : Body :=
         libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, 0)
   }
 
+-- The repaired D3 C8 (L144-L151) and C11 (L301-L312), copied verbatim with the bindings
+-- they read. Their `range(local_world_size)` headers (L148, L304) have a constexpr bound,
+-- which `with_triton_signature` respells as `tl.for`; the region front end must still
+-- issue the branch as thread 0's signals.
+private def d3Sig : CallSignature := {
+  pointers := [("signal_pad", .i64), ("send_recv_num_tokens", .i32), ("grid_barrier_signal", .i64),
+    ("out", .i32)]
+  constexpr := ["local_world_size", "launch_cooperative_grid"] }
+
+set_option linter.unusedVariables false in
+set_option tritonDist.a13Reading3 true in
+def r3C8Repaired (signal_pad send_recv_num_tokens grid_barrier_signal out : RegionName)
+    (local_world_size : Nat) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    node_id = rank // local_world_size
+    local_rank = rank % local_world_size
+    nnodes = world_size // local_world_size
+    fwd_signal = signal_pad + 1 + nnodes + local_world_size
+    if pid == 0:
+        if thread_idx == 0:
+            for zero_word in range(1 + nnodes):
+                libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
+            for zero_word in range(local_world_size):
+                libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
+        libshmem_device.quiet()
+        __syncthreads()
+        tl.store(send_recv_num_tokens, 1)
+        __syncthreads()
+        lanes(out)
+        __syncthreads()
+  }
+
+set_option linter.unusedVariables false in
+set_option tritonDist.a13Reading3 true in
+def r3C11Repaired (signal_pad send_recv_num_tokens grid_barrier_signal out : RegionName)
+    (local_world_size : Nat) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    node_id = rank // local_world_size
+    local_rank = rank % local_world_size
+    nnodes = world_size // local_world_size
+    fwd_signal = signal_pad + 1 + nnodes + local_world_size
+    lanes(out)
+    __syncthreads()
+    if pid == 0:
+        tl.store(send_recv_num_tokens, 1)
+        libshmem_device.quiet()
+        __syncthreads()
+        if thread_idx == 0:
+            for fwd_local_rank in range(local_world_size):
+                libshmem_device.signal_op(
+                    fwd_signal + local_rank,
+                    1,
+                    libshmem_device.NVSHMEM_SIGNAL_SET,
+                    fwd_local_rank + node_id * local_world_size,
+                )
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+  }
+
+-- Reverse control: C11 without its `if thread_idx == 0:` election. The constexpr loop's
+-- signals are every thread's, not thread 0's: reading 3 does not apply, and the old rules
+-- refuse the shape (the message is the same with the fix reverted).
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (signal_pad send_recv_num_tokens grid_barrier_signal out : RegionName)
+    (local_world_size : Nat) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    node_id = rank // local_world_size
+    local_rank = rank % local_world_size
+    nnodes = world_size // local_world_size
+    fwd_signal = signal_pad + 1 + nnodes + local_world_size
+    lanes(out)
+    __syncthreads()
+    if pid == 0:
+        tl.store(send_recv_num_tokens, 1)
+        libshmem_device.quiet()
+        __syncthreads()
+        for fwd_local_rank in range(local_world_size):
+            libshmem_device.signal_op(
+                fwd_signal + local_rank,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_SET,
+                fwd_local_rank + node_id * local_world_size,
+            )
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+  }
+
 -- The marker binding is reserved: a source that spells it is refused.
 /-- error: TritonDist: the name __a13_reading3__ is reserved for A13 reading 3 -/
 #guard_msgs in
