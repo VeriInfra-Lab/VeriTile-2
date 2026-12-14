@@ -34,11 +34,12 @@ in `all_to_all_vdev_2d_offset_inter_node_fixed.py` **already elaborates cleanly*
 real `triton_dist` frontend (`with_triton_signature ... in triton { ... }`) in isolation:
 
 1. **Compiled repaired source slices (11 verbatim + 3 specialized; checked against
-   `all_to_all_vdev_2d_offset_inter_node_fixed.py` by `check_sources.py` with 3 rejection controls):**
+   `all_to_all_vdev_2d_offset_inter_node_fixed.py` by `check_sources.py` with 4 rejection controls):**
    - Verbatim slices (11):
      - `c8ZeroSlice` (C8, fixed L147–150): thread-0 `signal_op(..., 0, NVSHMEM_SIGNAL_SET, rank)` loops
        zeroing `signal_pad + 0..nnodes` and `fwd_signal + 0..local_world_size - 1` (zero plain stores).
-     - `openPeBarSlice` (C8, fixed L153–154): `quiet()` + `barrier_all_block()`.
+     - `openPeBarSlice` (C8, fixed L150 and L154): `quiet()` + `barrier_all_block()`; the C8
+       `__syncthreads()` and the local stage reset between them (L151–153, #1621) are left out.
      - `gr1Slice` (C1, fixed L190–192): `quiet()` + `barrier_on_this_grid(grid_barrier_signal, True)` + `membar(scope="gl")`.
      - `hop1PushTailSlice` (C2, fixed L239–249): `membar("gl")` + `quiet()` + `fence()` + `signal_op(per_node_data_signal + node_id, 1, NVSHMEM_SIGNAL_ADD, tgt_relay)`.
      - `c3MetaWaitSlice` (C3, fixed L254): `signal_wait_until(signal_pad, NVSHMEM_CMP_EQ, 2 * world_size)`.
@@ -183,7 +184,8 @@ def c8ZeroSlice (signal_pad : RegionName) (local_world_size : Nat) : Body :=
         libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
   }
 
-/-- C8 opening `quiet()` + PE barrier verbatim slice (`fixed.py:153-154`). -/
+/-- C8 opening `quiet()` + PE barrier verbatim slice (`fixed.py:150, 154`; the C8
+`__syncthreads()` and the local stage reset at L151-153 are left out, #1621). -/
 def openPeBarSlice : Body :=
   with_triton_signature emptySliceSig in triton {
     libshmem_device.quiet()

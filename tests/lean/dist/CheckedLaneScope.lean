@@ -1867,6 +1867,45 @@ example (p q r g buf : RegionName) : Body :=
     __syncthreads()
   }
 
+-- The marker is gated by an internal option that only the checked adapter sets:
+-- with the reading enabled, a plain quotation that spells it before thread 0's
+-- signal after a CTA store is refused (#1621 review probes v4-v6); without the
+-- marker the same kernel is refused by the release check.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: the name __a13_reading3__ is reserved for A13 reading 3 -/
+#guard_msgs in
+example (q r g : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+  tl.store(q, 1)
+  __a13_reading3__ = 0
+  if t == 0 { libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0) }
+}
+
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
+#guard_msgs in
+example (q r g : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+  tl.store(q, 1)
+  if t == 0 { libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0) }
+}
+
+-- The same through the adapter with no checked call, so `CheckedLaneScope.prepare` never runs.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: the name __a13_reading3__ is reserved for A13 reading 3 -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+    tl.store(q, 1)
+    __a13_reading3__ = 0
+    if t == 0 { libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0) }
+  }
+
 /-! ### Checked call exit (#1534, D3 refusal inventory row 4)
 
 The walk consumes a checked call's closing barrier and emits the reserved

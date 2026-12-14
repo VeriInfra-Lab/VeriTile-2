@@ -1186,6 +1186,17 @@ private def isReading3Marker (raw : Syntax) : Bool :=
   | `(tritonStmt| $id:ident = $_:tritonExpr) => id.getId.eraseMacroScopes == reading3Marker
   | _ => Bool.false
 
+/-- Set only by the procedure adapter (`DistProcedures.elaborate`), after it has
+refused the marker name in the expanded source. It is not a registered option,
+so a source `set_option` cannot set it (as `checkedExitOption`). -/
+private def reading3MarkerOption : Name := `tritonDist.a13Reading3Marker
+
+private def reading3Reserved : String :=
+  s!"TritonDist: the name {reading3Marker} is reserved for A13 reading 3"
+
+private def spellsReading3 (raw : Syntax) : Option Syntax :=
+  raw.find? fun node => node.isIdent && node.getId.eraseMacroScopes == reading3Marker
+
 private def threadRelease (raw : Syntax) : Bool :=
   if !raw.isOfKind ``pendingShmemStmt then Bool.false else
   match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
@@ -1581,8 +1592,8 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
     -- issued by the CTA program also on a region path. It is CTA work, but no
     -- ordinary barrier (its exit barrier, if a `__syncthreads`, was consumed).
     if isReading3Marker raw then
-      unless tritonDist.a13Reading3.get (← getOptions) do
-        throwErrorAt raw "TritonDist: the name {reading3Marker} is reserved for A13 reading 3"
+      unless tritonDist.a13Reading3.get (← getOptions) && (← getOptions).getBool reading3MarkerOption do
+        throwErrorAt raw reading3Reserved
       let elected := stmts[pos]?.bind fun next =>
         (flow.aliases.find? fun i => flow.tidNames.contains i && (signalBody? i next).isSome).bind
           fun i => signalBody? i next
@@ -1801,6 +1812,8 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   unless hasDistributedSyntax stx do throwUnsupportedSyntax
   unless (← getOptions).getBool checkedExitOption do
     if let some name := spellsCheckedExit stx then throwErrorAt name checkedExitReserved
+  unless (← getOptions).getBool reading3MarkerOption do
+    if let some name := spellsReading3 stx then throwErrorAt name reading3Reserved
   if let some type := expected then
     let type ← whnf type
     if [``DL.Source, ``Shmem.Source, ``LanguageExtra.Source].any type.isConstOf then

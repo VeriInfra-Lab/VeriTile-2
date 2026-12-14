@@ -77,9 +77,9 @@ R3_EXPECTED = Counter({
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3GridExitAfterIf"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3C8Repaired"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3C11Repaired"): 1,
-    # 15 reverse controls, the C2 routing control (#1621) and the (b′) closer as an
-    # opening barrier (with reading (b′)'s option before this one).
-    (R3_TESTS, "guarded rejection"): 17,
+    # 15 reverse controls, the C2 routing control and the three marker-gating controls (#1621),
+    # and the (b′) closer as an opening barrier (with reading (b′)'s option before this one).
+    (R3_TESTS, "guarded rejection"): 20,
     # Both readings on the C11 shape (reading 4's test file).
     (R3_BOTH, "VeriTile.Tests.WarpStridedPuts.r34C11"): 1,
 })

@@ -27,6 +27,7 @@ open VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 open private lower validateLane constexprStmt from VeriTile.Dist.Frontend.TritonDist.LaneSource
 open private branchCondition? arms replaceArms sourceNames assignedNames regionSyntax?
   checkedExitOption checkedExitReserved spellsCheckedExit
+  reading3MarkerOption reading3Reserved spellsReading3
   from VeriTile.Dist.Frontend.TritonDist.Segments
 open private bindings dtypeValue scalarTypeValue listValues stringValue rejectArgumentMutation
   rejectBodyMetadata from VeriTile.Triton.DSL.CallSignature
@@ -561,6 +562,9 @@ scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[
       -- #1534: only `CheckedLaneScope` may spell the checked-exit marker.
       if let some name := expanded.findSome? (spellsCheckedExit ·.raw) then
         throwErrorAt name checkedExitReserved
+      -- #1621: nor the A13 reading 3 marker, which `CheckedLaneScope.prepare` emits.
+      if let some name := expanded.findSome? (spellsReading3 ·.raw) then
+        throwErrorAt name reading3Reserved
       if !state.checkedRegions.isEmpty then
         -- Reuse the pinned disabled-profiler check in full, including
         -- constructor, receiver, literal args and no escaped uses. Only
@@ -574,6 +578,7 @@ scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[
       let term : TSyntax `term := ⟨caller.setArg (caller.getNumArgs-1) newRaw⟩
       `(with_local_jit_helpers in $term)
   let term ← emit bools []
-  withOptions (·.setBool checkedExitOption Bool.true) (elabTerm term expected)
+  withOptions (·.setBool checkedExitOption Bool.true |>.setBool reading3MarkerOption Bool.true)
+    (elabTerm term expected)
 
 end VeriTile.Dist.Frontend.TritonDist.DistProcedures

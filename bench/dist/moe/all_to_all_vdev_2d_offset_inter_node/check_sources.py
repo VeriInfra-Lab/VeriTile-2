@@ -984,9 +984,16 @@ def check_repaired_slices(fixed, cuts_lean, neg_lean):
     if c8_s != unparse_stmts(zero_if.body):
         raise ValueError("c8ZeroSlice does not match fixed C8 signal_op SET loops")
 
-    # 2. openPeBarSlice: C8 quiet + opening PE barrier (fixed L153-154)
-    if unparse_stmts(slice_stmts(cuts_lean, "openPeBarSlice")) != unparse_stmts(setup.body[pe_idx - 1:pe_idx + 1]):
-        raise ValueError("openPeBarSlice does not match fixed L153-154")
+    # 2. openPeBarSlice: C8 quiet + opening PE barrier (fixed L150, L154). Between them stand
+    # exactly C8's CTA barrier and the local stage reset (#1621); the slice leaves them out, as
+    # c11QuietSignalSlice leaves out C11's CTA barrier.
+    q_idx = setup.body.index(zero_if) + 1
+    if unparse_stmts(slice_stmts(cuts_lean, "openPeBarSlice")) != unparse_stmts([setup.body[q_idx], setup.body[pe_idx]]):
+        raise ValueError("openPeBarSlice does not match fixed L150, L154")
+    if unparse_stmts(setup.body[q_idx + 1:pe_idx]) != [
+            "__syncthreads()", "last_stage = (stage + total_stages - 1) % total_stages",
+            "tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)"]:
+        raise ValueError("openPeBarSlice: fixed L151-153 between C8's quiet and the PE barrier changed")
 
     # 3. gr1Slice: C1 quiet + GR1 (cooperative True) + membar("gl") (fixed L190-192)
     gr1_src = [norm_src(ast.unparse(s), [("launch_cooperative_grid", "True")])
@@ -1089,7 +1096,7 @@ def check_repaired_slices(fixed, cuts_lean, neg_lean):
 
 
 def repaired_slice_controls(fixed, cuts_lean, neg_lean):
-    """Three rejection controls on check_repaired_slices."""
+    """Four rejection controls on check_repaired_slices."""
     no_c11_quiet = cuts_lean.replace("    libshmem_device.quiet()\n    for fwd_local_rank",
                                      "    for fwd_local_rank", 1)
     no_c4_wait = cuts_lean.replace(
@@ -1109,7 +1116,17 @@ def repaired_slice_controls(fixed, cuts_lean, neg_lean):
             lambda: check_repaired_slices(fixed, c_text, n_text), reason
         ):
             raise AssertionError(f"repaired-slice control accepted: {label}")
-    return len(cases)
+    # C8 in its order before #1621: the stage reset, then quiet directly before the PE barrier.
+    old_c8 = fixed.replace(
+        "        libshmem_device.quiet()\n        __syncthreads()\n"
+        "        last_stage = (stage + total_stages - 1) % total_stages\n"
+        "        tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)\n",
+        "        last_stage = (stage + total_stages - 1) % total_stages\n"
+        "        tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)\n"
+        "        libshmem_device.quiet()\n", 1)
+    if old_c8 == fixed or not rejected(lambda: check_repaired_slices(old_c8, cuts_lean, neg_lean), "openPeBarSlice"):
+        raise AssertionError("repaired-slice control accepted: C8 quiet after the stage reset")
+    return len(cases) + 1
 
 
 def main():
