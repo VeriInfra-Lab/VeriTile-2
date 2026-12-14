@@ -144,12 +144,7 @@ private theorem access_info {h : History} {i : Nat} {x a k m}
   generalize idx h i = n at *
   interval_cases n <;> simp [stream] at loc <;> rw [← loc.2.2] at access <;>
     simp [Event.accesses] at access
-  · exact .inl ⟨rfl,loc.1.symm,access.2.1,access.2.2⟩
-  · exact .inr (.inl ⟨rfl,loc.2.1.symm,access.2.1,access.2.2⟩)
-  · exact .inr (.inr (.inl ⟨rfl,loc.2.1.symm,access.2.1,access.2.2⟩))
-  · exact .inr (.inr (.inr (.inl ⟨rfl,loc.1.symm,access.2.1,access.2.2⟩)))
-  · exact .inr (.inr (.inr (.inr ⟨rfl,loc.1.symm,access.2.1,access.2.2⟩)))
-
+  all_goals grind
 
 private theorem position {h : History} {i j : Nat} (lt : idx h i < idx h j) : i < j := by
   by_contra! le
