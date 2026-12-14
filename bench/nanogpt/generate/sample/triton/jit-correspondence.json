@@ -1,0 +1,42 @@
+[
+  {
+    "python": "bench/nanogpt/generate/sample/triton/sample.py",
+    "lean": "bench/nanogpt/generate/sample/triton/Kernels.lean",
+    "python_function": "sample_kernel",
+    "lean_definition": "sample_kernel",
+    "signature_definition": "sampleSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "Probs",
+          "fp32"
+        ],
+        [
+          "Out",
+          "fp32"
+        ]
+      ],
+      "scalars": [
+        [
+          "seed",
+          "integer"
+        ]
+      ],
+      "constexpr": [
+        "V",
+        "BLOCK_V"
+      ],
+      "readPorts": [
+        "Probs"
+      ],
+      "writePorts": [
+        "Out"
+      ]
+    },
+    "expected_call_bindings": {},
+    "expected_integer_args": {
+      "seed": "seed"
+    },
+    "expected_arange_args": {}
+  }
+]

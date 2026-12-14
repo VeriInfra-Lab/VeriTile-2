@@ -1,0 +1,307 @@
+{
+  "protocol": 1,
+  "batch_id": "dist-tutorials-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 900,
+  "notes": [
+    "Use one idle NVLink pair (2 H800 GPUs, sm_90). Each test launches 10 fresh 2-rank runs.",
+    "tutorial01/original runs the pinned upstream 01-distributed-notify-wait.py unchanged (reported only; known non-DRF gpu-scoped waits in formal model).",
+    "tutorial01/fixed runs the Appendix A scope-consistent variant bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py.",
+    "tutorial02/original runs the pinned upstream 02-intra-node-allgather.py NVSHMEM push kernel unchanged (reported only; known self-transfer race at CTA ranks - 1).",
+    "tutorial02/fixed runs the repaired host dispatch (self signal pre-initialized, DISPATCH_BLOCK_NUM = ranks - 1) on bench/dist/tutorials/T02/02-intra-node-allgather-fixed.py.",
+    "tutorial02/cp_engine runs the pinned upstream copy-engine full-mesh pull phase on the same 512x512 FP16 buffer (scaled below the 50 MB per-file / 100 MB per-batch protocol limits)."
+  ],
+  "tests": [
+    {
+      "id": "tutorial01/original",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/dist_tutorials/harness.py::run_tutorial01",
+      "launch": {
+        "variant": "original",
+        "num_inputs": 2025,
+        "queue_size": 32,
+        "block_size": 128,
+        "num_producer_sms": 16,
+        "num_consumer_sms": 4,
+        "num_warps": 4
+      },
+      "inputs": [
+        {
+          "name": "send0",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14300
+          },
+          "sha256": "9e3a7a450b34d165632841db0839619ec01096764f9864b9a227abc1a2e5ea59"
+        },
+        {
+          "name": "send1",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14301
+          },
+          "sha256": "2aef67fac31f7bbeb137fda27b7bbe5479597c5419011d1c52d7e46b7da3de89"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "received",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            32
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 10
+    },
+    {
+      "id": "tutorial01/fixed",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/dist_tutorials/harness.py::run_tutorial01",
+      "launch": {
+        "variant": "fixed",
+        "num_inputs": 2025,
+        "queue_size": 32,
+        "block_size": 128,
+        "num_producer_sms": 16,
+        "num_consumer_sms": 4,
+        "num_warps": 4
+      },
+      "inputs": [
+        {
+          "name": "send0",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14300
+          },
+          "sha256": "9e3a7a450b34d165632841db0839619ec01096764f9864b9a227abc1a2e5ea59"
+        },
+        {
+          "name": "send1",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14301
+          },
+          "sha256": "2aef67fac31f7bbeb137fda27b7bbe5479597c5419011d1c52d7e46b7da3de89"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "received",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            32
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 10
+    },
+    {
+      "id": "tutorial02/original",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/dist_tutorials/harness.py::run_tutorial02",
+      "launch": {
+        "variant": "original",
+        "M": 512,
+        "N": 512,
+        "signal_target": 1
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            256,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14320
+          },
+          "sha256": "6b8429bf97313091472802e0ed29c0afb63bf047645a619166acc9fc9d70fc8f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "gathered",
+          "dtype": "fp16",
+          "shape": [
+            512,
+            512
+          ],
+          "sentinel": "0x7ead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 10
+    },
+    {
+      "id": "tutorial02/fixed",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/dist_tutorials/harness.py::run_tutorial02",
+      "launch": {
+        "variant": "fixed",
+        "M": 512,
+        "N": 512,
+        "signal_target": 1
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            256,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14320
+          },
+          "sha256": "6b8429bf97313091472802e0ed29c0afb63bf047645a619166acc9fc9d70fc8f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "gathered",
+          "dtype": "fp16",
+          "shape": [
+            512,
+            512
+          ],
+          "sentinel": "0x7ead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 10
+    },
+    {
+      "id": "tutorial02/cp_engine",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/dist_tutorials/harness.py::run_tutorial02",
+      "launch": {
+        "variant": "cp_engine",
+        "M": 512,
+        "N": 512,
+        "signal_target": 1
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            256,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14320
+          },
+          "sha256": "6b8429bf97313091472802e0ed29c0afb63bf047645a619166acc9fc9d70fc8f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "gathered",
+          "dtype": "fp16",
+          "shape": [
+            512,
+            512
+          ],
+          "sentinel": "0x7ead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 10
+    }
+  ]
+}
