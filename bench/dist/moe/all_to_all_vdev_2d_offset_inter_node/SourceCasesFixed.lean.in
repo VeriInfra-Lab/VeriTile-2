@@ -30,6 +30,9 @@ def transposeBinding : Binding where
   source := transposeSource
   signature := transposeSignature
 
+-- A13 reading (b′) (D3 row 5, C16; presented, not signed); Coverage allowlist in
+-- scripts/check_implicit_region_exceptions.py.
+set_option tritonDist.a13ReadingB5 true in
 -- A13 reading 3 (#1476, C8 and C11; presented, not signed); Coverage allowlist in
 -- scripts/check_implicit_region_exceptions.py.
 set_option tritonDist.a13Reading3 true in

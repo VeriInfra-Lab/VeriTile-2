@@ -77,7 +77,28 @@ follow the binding in force (`Flow.roots`). The statement is emitted as the CTA
 loop `for v in range(n):` of `putmem_signal_nbi_block` calls with the same
 arguments. That each `v` is served once rests on the cover condition (the
 launch check in the D3 `check_sources.py`, and `WarpStride.cover`).
+
+A13 reading (b′) (D3 inventory row 5, repair C16; owner list 24, 2026-12-14: probe
+as a deviation; presented, not accepted, not signed) is applied only in a
+declaration that sets `tritonDist.a13ReadingB5`, which
+`scripts/check_implicit_region_exceptions.py` allows only on the repaired D3
+quotation and on the reading's tests (Coverage). Where it is enabled, on a path
+on which a SIMT region was reached before and with no CTA work since the last
+barrier (A14 condition 1), a branch `if t == 0:` (`threadZeroBranch`) followed
+immediately in the same statement list by `__syncthreads()` has that barrier
+held as the closing barrier of the implicit region that `forkBlock` reads there
+(A14 condition 2), as reading 2's wait is. The closer is no previous barrier of
+reading 1, no opening barrier of reading 3, and no separating barrier of a
+following call or explicit region. Its three reverse shapes (the barrier not
+immediately after the branch, a second barrier right after the closer, no SIMT
+region earlier on the path) and the target shape where the reading is not
+enabled are refused with their own messages.
 -/
+register_option tritonDist.a13ReadingB5 : Bool := {
+  defValue := Bool.false
+  descr := "A13 reading (b′): a __syncthreads right after a thread-0 branch on a lane-source path closes its implicit region (allowlisted declarations only)"
+}
+
 register_option tritonDist.warpStridedPuts : Bool := {
   defValue := Bool.false
   descr := "reading 4: read warp-strided putmem_signal_nbi_warp loops as CTA block puts (allowlisted declarations only)"
@@ -177,17 +198,25 @@ private structure Flow where
   assumed : List Syntax := []
   /-- A13 reading 3 is enabled for this declaration. Constant along the walk. -/
   reading3 : Bool := Bool.false
-  /-- Reading 3: the lengths of the continuations of the split `if` arms that
+  /-- A13 reading (b′) is enabled for this declaration. Constant along the walk. -/
+  readingB5 : Bool := Bool.false
+  /-- Reading (b′): why the next CTA barrier is not a closer, for its refusal message. -/
+  b5Next : Option String := none
+  /-- Reading (b′): the message with which the held separator is refused as an ordinary barrier. -/
+  refusal : Option String := none
+  /-- Reading (b′): the message with which an earlier ordinary barrier is refused at a call. -/
+  ordinaryRefusal : Option String := none
+  /-- Reading 3 and (b′): the lengths of the continuations of the split `if` arms that
   enclose this point. A statement whose continuation has one of these lengths is
   the last statement of such an arm. Reset in a loop body. -/
   armEnds : List Nat := []
   /-- Reading 3: the previous statement in the same statement list was a CTA
   `__syncthreads`: `0` held as the separator, `1` dropped under reading 1,
-  `2` a closing barrier of a lane-source call or of reading 2. -/
+  `2` a closing barrier of a lane-source call, of reading 2 or of reading (b′). -/
   prevBarrier : Option Nat := none
   /-- Reading 3 entry (b): the CTA did work on this path since the kernel start. -/
   worked : Bool := Bool.false
-  /-- Reading 3 is not enabled: the next statement is checked by the old rules only. -/
+  /-- Reading 3 or (b′) is not enabled: the next statement is checked by the old rules only. -/
   oldRules : Bool := Bool.false
   /-- Reading 3 entry (b): names bound, outside the walk's scalars, to a value that is
   not work (`r3Value`), unchanged since. -/
@@ -236,6 +265,7 @@ private def Flow.join (a b : Flow) : Flow :=
     facts := a.facts.filter b.facts.contains, premises := a.premises
     assumed := a.assumed.filter b.assumed.contains
     reading3 := a.reading3, armEnds := a.armEnds, worked := a.worked || b.worked
+    readingB5 := a.readingB5, ordinaryRefusal := a.ordinaryRefusal <|> b.ordinaryRefusal
     r3Values := a.r3Values.filter b.r3Values.contains, r3Constants := a.r3Constants
     warpReading := a.warpReading, constexprs := a.constexprs
     warpIndices := a.warpIndices.filter b.warpIndices.contains
@@ -282,8 +312,9 @@ private def ordinaryBarrier : String :=
 private def flush (s : Flow) : CheckM (Array Statement × Flow) := do
   let some barrier := s.separator | return (#[], s)
   if s.closer then return (#[⟨barrier⟩], {s with separator := none, closer := Bool.false})
-  if s.visited then throwError ordinaryBarrier
-  return (#[⟨barrier⟩], {s with separator := none, ordinary := Bool.true})
+  if s.visited then throwError (s.refusal.getD ordinaryBarrier)
+  return (#[⟨barrier⟩], {s with separator := none, ordinary := Bool.true
+    ordinaryRefusal := s.ordinaryRefusal <|> s.refusal})
 
 /-- Only source operations at CTA scope enter this classifier. A real
 explicit region is one operation here, not a tree of CTA statements. -/
@@ -378,7 +409,7 @@ private def r3ArgsMsg : String :=
 private def r3EntryMsg : String :=
   r3Msg "requires an opening __syncthreads immediately before the elected branch in the same statement list, or no CTA work before it"
 private def r3ClosingMsg : String :=
-  r3Msg "does not take the closing barrier of a lane-source call or of reading 2 as the opening barrier"
+  r3Msg "does not take the closing barrier of a lane-source call, of reading 2 or of reading (b′) as the opening barrier"
 private def r3QuietMsg : String := r3Msg "requires a CTA quiet immediately after the elected branch"
 private def r3ExitMsg : String :=
   r3Msg "requires the quiet after the elected branch to be followed immediately by an exit barrier"
@@ -388,6 +419,16 @@ private def r3GridMsg : String :=
   r3Msg "requires a cooperative barrier_on_this_grid exit with a launch-determined pointer"
 private def laneDependent : String :=
   "TritonDist: unsupported region control or lane-dependent CTA statement"
+
+/-! A13 reading (b′) (D3 row 5, C16; presented, not signed): refusal messages. -/
+private def b5NotEnabled : String :=
+  "TritonDist: A13 reading (b′) is not enabled in this declaration (tritonDist.a13ReadingB5)"
+private def b5AdjacentMsg : String :=
+  "TritonDist: A13 reading (b′) requires the __syncthreads immediately after the thread-0 branch in the same statement list"
+private def b5ReadingOneMsg : String :=
+  "TritonDist: A13 reading (b′) does not take the closing barrier of a thread-0 implicit region as a previous barrier for reading 1"
+private def b5NoSimtMsg : String :=
+  "TritonDist: A13 reading (b′) requires a SIMT region earlier on the path of the thread-0 branch"
 
 private def r3Quiet (raw : Syntax) : Bool :=
   raw.isOfKind ``pendingShmemStmt &&
@@ -644,6 +685,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
   match body with
   | [] => k s
   | raw :: rest =>
+    let start := s
     let adj := s.prevBarrier
     let old := s.oldRules
     -- Reading 3: an arm whose continuation is longer than `rest` has been left (an
@@ -707,7 +749,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       if actualChecked then
         if s.dirty then
           throwErrorAt raw "TritonDist: implicit region requires a separating __syncthreads after CTA work"
-        if s.ordinary then throwErrorAt raw ordinaryBarrier
+        if s.ordinary then throwErrorAt raw (s.ordinaryRefusal.getD ordinaryBarrier)
         -- A held source separator represents the entry, never another
         -- region's closing barrier. The checked call's closing evidence
         -- is still mandatory even though its generated handoff is here.
@@ -732,8 +774,11 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       -- #1476 Q1 (b), narrow exception (signed 2026-12-12): a barrier with no event
       -- and no memory access since the previous barrier on this path does no work.
       if s.quiet then return ← walk ids {s with prevBarrier := adjacent s rest 1} rest k
+      -- Reading (b′): a barrier right after a held (b′) closer, or after a thread-0 branch
+      -- that the reading did not close, is refused with the reason.
+      let refusal := if s.closer && s.readingB5 then some b5ReadingOneMsg else s.b5Next
       let (before, next) ← flush s
-      let next := {next with dirty := Bool.false, separator := some raw}
+      let next := {next with dirty := Bool.false, separator := some raw, refusal, b5Next := none}
       let next := {next with closer := Bool.false, quiet := Bool.true, worked := Bool.true}
       return before ++ (← walk ids {next with prevBarrier := adjacent s rest 0} rest k)
     if let some (ptr,flag) := gridArgs? raw then
@@ -906,19 +951,31 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
     -- bound by `tid(0)`, W only waiting and reading no lane alias
     -- (`threadZeroWait`), immediately followed by `__syncthreads()`. W is CTA
     -- work as before; the barrier is its closing barrier, not an ordinary one.
-    -- D3 row 5, option (b′) (owner list 24, 2026-12-14; presented, not signed): on a
-    -- lane-source path, with no CTA work since the last barrier (A14 condition 1), the
-    -- `__syncthreads()` immediately after any such branch closes the implicit region
-    -- that `forkBlock` reads there (A14); `forkBlock` checks that region. It is no
-    -- previous barrier of reading 1, so `quiet` stays false.
+    -- D3 row 5, reading (b′) (owner list 24, 2026-12-14: probe as a deviation; presented,
+    -- not accepted, not signed; option `tritonDist.a13ReadingB5`): on a path that reached a
+    -- SIMT region, with no CTA work since the last barrier (A14 condition 1), the
+    -- `__syncthreads()` immediately after such a branch in the same statement list closes
+    -- the implicit region that `forkBlock` reads there (A14); `forkBlock` checks that
+    -- region. It is no previous barrier of reading 1, so `quiet` stays false.
+    let mut b5Next : Option String := none
     if let some idx := s.threadIndices.find? fun idx => (threadZeroBranch idx ⟨raw⟩).isSome then
       let wait := (threadZeroBranch idx ⟨raw⟩).any (threadZeroWait (idx :: s.laneAliases))
+      let next1 := rest.head?.any isCtaBarrier
+      let shape := !hasScope raw && s.visited && !s.dirty && next1 && !s.armEnds.contains rest.length
+      if !old && !wait && shape && !s.readingB5 then
+        -- The target shape where the reading is not enabled: the old rules decide, with this message.
+        return ← tryCatch (walk ids {start with oldRules := Bool.true} (raw :: rest) k) fun ex => do
+          if (← ex.toMessageData.toString) == ordinaryBarrier then throwErrorAt raw b5NotEnabled
+          throw ex
       if let barrier :: rest' := rest then
-        if isCtaBarrier barrier && !hasScope raw && (wait || s.visited && !s.dirty) then
+        if isCtaBarrier barrier && !hasScope raw && (wait || s.readingB5 && shape) then
           let after := { (forget next raw) with
             dirty := Bool.false, separator := some barrier, closer := Bool.true, quiet := wait
-            window := none, entry := Bool.true }
+            window := none, entry := Bool.true, refusal := none, b5Next := none }
           return before.push ⟨raw⟩ ++ (← walk ids {after with prevBarrier := adjacent s rest' 2, worked := Bool.true} rest' k)
+      if s.readingB5 && !wait && !hasScope raw then
+        b5Next := if !s.visited && next1 then some b5NoSimtMsg
+          else if s.visited && !s.dirty then some b5AdjacentMsg else none
     -- Reading 3 entry (b): a binding of a value that is not work (`r3Value`) keeps `worked`.
     let value := match (⟨raw⟩ : Statement) with
       | `(tritonStmt| $id:ident = $rhs:tritonExpr) => if r3Value s rhs then some id.getId.eraseMacroScopes else none
@@ -926,7 +983,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
     let after := forget next raw
     let after := { after with worked := next.worked || value.isNone, r3Values := value.toList ++ after.r3Values }
     return before.push ⟨raw⟩ ++ (← walk ids { after with
-      dirty := Bool.true, quiet := Bool.false, entry, widths := (widthBinding? s raw).toList ++ after.widths } rest k)
+      dirty := Bool.true, quiet := Bool.false, entry, widths := (widthBinding? s raw).toList ++ after.widths
+      b5Next := b5Next <|> after.b5Next } rest k)
 
 /-- The fresh region IDs are supplied solely by the checked lexical
 procedure expansion, never inferred from names in the user's input.
@@ -952,8 +1010,9 @@ def prepare (ids constants abi : List Name) (body : Array Statement) (premises :
   let written := body.toList.flatMap (allWrites ·.raw)
   let warpReading := tritonDist.warpStridedPuts.get (← getOptions)
   let reading3 := tritonDist.a13Reading3.get (← getOptions)
+  let readingB5 := tritonDist.a13ReadingB5.get (← getOptions)
   let init : Flow := {
-    launch := constants, scalars := abi ++ constants, premises, warpReading, reading3
+    launch := constants, scalars := abi ++ constants, premises, warpReading, reading3, readingB5
     constexprs := constants.filter (!written.contains ·)
     roots := pointers.map fun p => (p, p), ptrAliases := pointers, r3Constants := constants }
   let (result, _) ← (walk ids init (body.toList.map (·.raw)) finish).run 8192

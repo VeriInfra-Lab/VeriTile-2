@@ -437,7 +437,7 @@ FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) an
                  "reader with put, quiet and signal, the reader waits on its own words and reads its own memory, "
                  "host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted "
                  "(owner 2026-12-11, #1451 Q-a (b)), a CTA barrier closing thread 0's token-count branch in its place "
-                 "(owner 2026-12-14, #1534 row 5) (C1-C16, H1-H2 in check_sources.py); "
+                 "(#1534 row 5; owner list 24, 2026-12-14: probe as a deviation; presented, not accepted) (C1-C16, H1-H2 in check_sources.py); "
                  "non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L267-271, "
                  "rank_major_in_splits chosen once at L137 (L155 dropped)")
 FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C16 and non-repairs N1-N2 in check_sources.py); "
@@ -533,6 +533,38 @@ def enable_reading3(fixture_body):
     if fixture_body.count(READING3_DEF) != 1:
         raise ValueError("reading 3: kernel definition not found once in the quotation")
     return fixture_body.replace(READING3_DEF, READING3_OPTION + READING3_DEF, 1)
+
+
+# A13 reading (b′) (D3 row 5, C16; owner list 24, 2026-12-14: probe as a deviation; presented,
+# not accepted, not signed): the repaired quotation is one of the places
+# scripts/check_implicit_region_exceptions.py allows the option. A Lean-only change of the quotation.
+READINGB5_OPTION = ("-- A13 reading (b′) (D3 row 5, C16; presented, not signed); Coverage allowlist in\n"
+                    "-- scripts/check_implicit_region_exceptions.py.\n"
+                    "set_option tritonDist.a13ReadingB5 true in\n")
+# The positive control of reading (b′) is this source block (fixed L268-L290), verbatim.
+READINGB5_TEST = ROOT / "tests/lean/dist/CheckedLaneScope.lean"
+READINGB5_BLOCK = (268, 290)
+
+
+def enable_reading_b5(fixture_body):
+    if fixture_body.count(READING3_DEF) != 1:
+        raise ValueError("reading (b′): kernel definition not found once in the quotation")
+    return fixture_body.replace(READING3_DEF, READINGB5_OPTION + READING3_DEF, 1)
+
+
+def check_reading_b5_control(fixed):
+    """The positive control in the test file is the fixed source's token-count branch with its
+    C16 barrier, between the D2 scan's closing barrier and the relay wait."""
+    first, last = READINGB5_BLOCK
+    lines = fixed.split("\n")[first - 1:last]
+    block = "\n".join(lines) + "\n"
+    if (lines[0] != "        __syncthreads()" or lines[1] != "        single_block_prefix_sum_kernel_scan_scan("
+            or lines[11] != "        if thread_idx == 0:" or lines[20] != "        __syncthreads()"):
+        raise ValueError("reading (b′): fixed L268-L290 is no longer the scan, the token-count branch and C16")
+    test = READINGB5_TEST.read_text()
+    start = test.find("def d3TokenCloser ")
+    if start < 0 or block not in test[start:test.find("\ndef ", start + 1)]:
+        raise ValueError("reading (b′): the positive control no longer quotes fixed L268-L290 verbatim")
 
 
 def split_header(text):
@@ -781,7 +813,7 @@ def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
         raise ValueError("repaired source differs from the listed repairs")
     fixture_header, fixture_body = split_header(fixture)
     if split_header(fixed_fixture) != ([*fixture_header[:2], f"-- Changes: {FIXED_FIXTURE_CHANGES}"],
-                                       enable_reading4(enable_reading3(apply_repairs(fixture_body, host=False)))):
+                                       enable_reading4(enable_reading3(enable_reading_b5(apply_repairs(fixture_body, host=False))))):
         raise ValueError("repaired quotation differs from the listed repairs")
     verify_repair_semantics(body)
     verify_host(body)
@@ -923,6 +955,7 @@ def main():
     segment_ctl = segment_controls(fixed)
     check_diagnostics(fixed_fixture)
     check_reading4_control(fixed)
+    check_reading_b5_control(fixed)
     launch_controls = reading4_controls(fixed)
     print(f"Repaired source: {len(REPAIRS)} listed repairs, {repaired['statements']} top-level statements match "
           f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and every signal, "
@@ -939,6 +972,8 @@ def main():
     print(f"Reading 4 cover condition (i): constexpr num_warps declared once, launch num_warps=32 once, "
           f"no warp specialization; {launch_controls} launch mutations refused; the positive control in "
           f"{READING4_TEST.relative_to(ROOT)} quotes fixed L195-L214 verbatim.")
+    print(f"Reading (b′): the positive control d3TokenCloser in {READINGB5_TEST.relative_to(ROOT)} quotes "
+          f"fixed L268-L290 (the D2 scan, the token-count branch, C16 and the relay wait) verbatim.")
     print(f"Launch premise: {len(SEGMENTS)} metadata slices of split_meta_buf, send_data and transfer_buffer "
           f"bound once as pinned (fixed L403-L407, L420-L422); {segment_ctl} host mutations refused.")
     print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
