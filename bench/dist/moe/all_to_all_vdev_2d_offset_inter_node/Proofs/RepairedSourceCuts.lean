@@ -21,7 +21,7 @@ currently fails with the exact diagnostic:
 ```
 <stdin>:45:26: error: distributed source requires stable actuals
 ```
-at the first `single_block_prefix_sum_kernel_scan_scan` call (repaired L167 / pinned L155),
+at the first `single_block_prefix_sum_kernel_scan_scan` call (repaired L166 / pinned L155),
 whose pointer actuals `rank_major_in_splits + nid * splits_per_node` and
 `per_node_offsets + nid * splits_per_node` are offset sums (awaiting `#1476` step 2 for
 whole-entry root elaboration, alongside CTA loops containing checked scan calls / `__syncthreads`
@@ -40,9 +40,9 @@ real `triton_dist` frontend (`with_triton_signature ... in triton { ... }`) in i
        zeroing `signal_pad + 0..nnodes` and `fwd_signal + 0..local_world_size - 1` (zero plain stores).
      - `openPeBarSlice` (C8, fixed L150 and L154): `quiet()` + `barrier_all_block()`; the C8
        `__syncthreads()` and the local stage reset between them (L151–153, #1621) are left out.
-     - `gr1Slice` (C1, fixed L190–192): `quiet()` + `barrier_on_this_grid(grid_barrier_signal, True)` + `membar(scope="gl")`.
-     - `hop1PushTailSlice` (C2, fixed L239–249): `membar("gl")` + `quiet()` + `fence()` + `signal_op(per_node_data_signal + node_id, 1, NVSHMEM_SIGNAL_ADD, tgt_relay)`.
-     - `c3MetaWaitSlice` (C3, fixed L254): `signal_wait_until(signal_pad, NVSHMEM_CMP_EQ, 2 * world_size)`.
+     - `gr1Slice` (C1, fixed L189–191): `quiet()` + `barrier_on_this_grid(grid_barrier_signal, True)` + `membar(scope="gl")`.
+     - `hop1PushTailSlice` (C2, fixed L238–248): `membar("gl")` + `quiet()` + `fence()` + `signal_op(per_node_data_signal + node_id, 1, NVSHMEM_SIGNAL_ADD, tgt_relay)`.
+     - `c3MetaWaitSlice` (C3, fixed L253): `signal_wait_until(signal_pad, NVSHMEM_CMP_EQ, 2 * world_size)`.
      - `c4RelayWaitSlice` (C4, fixed L289–290): `for relay_src_node in range(nnodes): signal_wait_until(per_node_data_signal + relay_src_node, NVSHMEM_CMP_GE, num_pid - 1)`.
      - `c11FwdPutSlice` (C11, fixed L291–301): Hop-2 `putmem_nbi_block` loop from `transfer_buffer` to each same-node reader's `fwd_buffer`, loading `relay_splits`/`relay_offsets`.
      - `c11QuietSignalSlice` (C11, fixed L302–311): `quiet()` + `for fwd_local_rank in range(local_world_size): signal_op(fwd_signal + local_rank, 1, NVSHMEM_SIGNAL_SET, ...)`.
@@ -52,8 +52,8 @@ real `triton_dist` frontend (`with_triton_signature ... in triton { ... }`) in i
    - Specialized slices (3, checked via named substitutions in `check_sources.py`:
      `exchange_meta_signal -> signal_pad`, `range(pid - 1, splits_per_node, num_pid - 1) -> range(splits_per_node)`,
      and resolved `rank_in_row` ternaries):
-     - `metaExchangeSlice` (fixed L197–215): warp `putmem_signal_nbi_warp` loop for `recv_splits` and `recv_offsets`.
-     - `hop1PutSlice` (C10, fixed L217–238): Hop-1 `putmem_nbi_block` into `transfer_buffer` plus the two C10 descriptor puts (`relay_splits`, `relay_offsets`).
+     - `metaExchangeSlice` (fixed L196–214): warp `putmem_signal_nbi_warp` loop for `recv_splits` and `recv_offsets`.
+     - `hop1PutSlice` (C10, fixed L216–237): Hop-1 `putmem_nbi_block` into `transfer_buffer` plus the two C10 descriptor puts (`relay_splits`, `relay_offsets`).
      - `c13PullSlice` (C13, fixed L322–341): own-rank `getmem_block` loop reading `fwd_buffer` on PE `rank` into local `output`.
    - Zero `barrier_all_intra_node_atomic_cas_block` anywhere (C15).
    - **Lowering coverage:** 11 of the 14 slices have kernel-checked `flatEvents` lowering lemmas
