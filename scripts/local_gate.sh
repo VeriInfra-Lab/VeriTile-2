@@ -80,6 +80,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 scripts/check_nbi_quiet.py"
           "python3 -B -m unittest discover -s scripts -p test_check_nbi_quiet.py"
           "python3 scripts/check_equiv_library_table.py"
+          "python3 scripts/check_gelu_formula_sync.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_gelu_formula_sync.py"
           "python3 scripts/check_upstream_report_package.py"
           "python3 -B -m unittest discover -s scripts -p test_check_upstream_report_package.py"
           "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
@@ -298,6 +300,7 @@ else
              "lake build tests.lean.TileLangSync"
              "lake build tests.lean.TileLangMacro"
              "lake build tests.lean.TileLangErase"
+             "lake build tests.lean.TileLangMultiVersionPipeline"
              "lake build tests.lean.TileLangUseSwizzle"
              "lake build tests.lean.TileLangPersistent"
              "lake build tests.lean.TileLangParallel"
@@ -450,6 +453,7 @@ else
   commands+=("lake build NanoGPTAdamW")
   commands+=("lake build NanoGPTCausalForward")
   commands+=("lake build NanoGPTGELU")
+  commands+=("lake build tests.lean.GeluFormulaSync")
   commands+=("lake build NanoGPTLinear")
   commands+=("lake build NanoGPTGradClip")
   commands+=("lake build NanoGPTAllReduceTritonDist")
