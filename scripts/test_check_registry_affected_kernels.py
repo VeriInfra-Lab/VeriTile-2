@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Unit and mutation tests for scripts/check_registry_affected_kernels.py (#1700)."""
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+
+import check_registry_affected_kernels as reg
+
+
+class AstCallGraphTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.graph = reg.build_call_graph(reg.ROOT)
+        cls.traced = reg.trace_targets(cls.graph)
+
+    def test_real_repo_passes(self) -> None:
+        self.assertEqual(reg.check_all(reg.ROOT), [])
+
+    def test_a2_reachability(self) -> None:
+        self.assertEqual(self.traced["T01"]["notify"], ["T01:producer_consumer_kernel (intra_node)"])
+        self.assertEqual(self.traced["T08"]["notify"], ["T08:kernel_gemm_rs_producer_persistent (gpu)"])
+        for target in ("T02", "T03", "T04", "T05", "T06", "T07", "D1", "D2", "D3", "D4", "D5", "D6"):
+            with self.subTest(target=target):
+                self.assertEqual(self.traced[target]["notify"], [])
+
+    def test_reduce_scatter_sm_kernels_unreached_by_t06_and_t08(self) -> None:
+        reached = set(self.traced["T06"]["reached"]) | set(self.traced["T08"]["reached"])
+        self.assertNotIn(("reduce_scatter", "reduce_scatter_ring_push_1d_intra_node_kernel"), reached)
+        self.assertNotIn(("reduce_scatter", "reduce_scatter_ring_push_1d_intra_node_rma_kernel"), reached)
+        self.assertIn(("reduce_scatter", "add_continuous_kernel"), reached)
+        self.assertIn(("reduce_scatter", "kernel_inter_node_p2p_for_same_local_rank"), reached)
+
+    def test_d4_ifexp_dispatch_and_moe_utils_direct_grid_barrier(self) -> None:
+        d4_tags = self.traced["D4"]["by_tag"]
+        assert isinstance(d4_tags, dict)
+        self.assertIn("D4:reduce_topk_reduce_scatter_a2a_intra_node_kernel", d4_tags["A9"])
+        self.assertIn("D4:reduce_topk_reduce_scatter_ring_intra_node_kernel", d4_tags["A1(b)"])
+        self.assertIn("common_ops.barrier_all_intra_node_atomic_cas_block", d4_tags["A1(b)"])
+        self.assertIn("moe_utils.calc_gather_scatter_index_v2_kernel", d4_tags["A9_direct"])
+        self.assertIn("moe_utils.calc_gather_scatter_index_v2_kernel", d4_tags["A1(d)"])
+
+    def test_d3_cross_module_prefix_sum_reachability(self) -> None:
+        d3_tags = self.traced["D3"]["by_tag"]
+        assert isinstance(d3_tags, dict)
+        self.assertIn("D2:single_block_prefix_sum_kernel_scan_scan", d3_tags["A1(a)"])
+        self.assertIn("D3:all_to_all_v_2d_inter_node_kernel", d3_tags["A1(a)"])
+        self.assertIn("D3:all_to_all_v_2d_inter_node_kernel", d3_tags["A9"])
+
+    def test_t07_reaches_no_vendored_a1_or_a2(self) -> None:
+        self.assertEqual(self.traced["T07"]["by_tag"], {})
+        self.assertEqual(self.traced["T07"]["notify"], [])
+
+    def test_synthetic_ast_reachability_ignores_uncalled_helpers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sample.py").write_text(
+                "from triton_dist.language.extra.language_extra import st, atomic_add\n"
+                "def uncalled_helper(p):\n"
+                "    st(p, 1)\n"
+                "def branch_a(p):\n"
+                "    atomic_add(p, 1, scope='gpu', semantic='release')\n"
+                "def branch_b(p):\n"
+                "    pass\n"
+                "def entry(p, flag):\n"
+                "    fn = branch_a if flag else branch_b\n"
+                "    return fn(p)\n",
+                encoding="utf-8",
+            )
+            g = reg.build_call_graph(root, modules={"M": "sample.py"})
+            reached = g.reachable((("M", "entry"),))
+            self.assertIn(("M", "branch_a"), reached)
+            self.assertIn(("M", "branch_b"), reached)
+            self.assertNotIn(("M", "uncalled_helper"), reached)
+            self.assertIn("A1(b)", g.tags[("M", "branch_a")])
+            self.assertIn("A1(a)", g.tags[("M", "uncalled_helper")])
+
+
+class RegistryMutationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.document = (reg.ROOT / reg.PRIMITIVE_SOURCES).read_bytes().decode("utf-8")
+        cls.assumptions = (reg.ROOT / reg.ASSUMPTIONS_LEAN).read_text(encoding="utf-8")
+        cls.graph = reg.build_call_graph(reg.ROOT)
+
+    def test_dropped_affected_kernel_rejected(self) -> None:
+        mutated = self.document.replace(
+            "`T08:kernel_gemm_rs_producer_persistent (gpu)`",
+            "`T08:dropped`",
+            1,
+        )
+        self.assertNotEqual(mutated, self.document)
+        errs = reg.check_affected_kernels(mutated, self.graph)
+        self.assertTrue(any("A2: Affected kernels row does not match" in e for e in errs), errs)
+
+    def test_mutated_a8_statement_rejected(self) -> None:
+        target = "The property belongs to the platform and does not follow from the string `sys`"
+        mutated = self.document.replace(target, target + " ", 1)
+        self.assertNotEqual(mutated, self.document)
+        errs = reg.check_statement_hashes(mutated, self.assumptions)
+        self.assertTrue(any("A8" in e and "Statement SHA-256 mismatch" in e for e in errs), errs)
+
+    def test_broken_a8_recorded_hash_pin_rejected(self) -> None:
+        a8_hash = reg.STATEMENT_HASHES["A8"]
+        bad_hash = ("0" if a8_hash[0] != "0" else "1") + a8_hash[1:]
+        mutated = self.document.replace(a8_hash, bad_hash, 1)
+        self.assertNotEqual(mutated, self.document)
+        errs = reg.check_statement_hashes(mutated, self.assumptions)
+        self.assertTrue(any("A8" in e and "recorded metadata hash pin" in e for e in errs), errs)
+
+    def test_mutated_a14_main_block_rejected(self) -> None:
+        target = "when one CTA's source path reaches a `dl.simt_exec_region`"
+        mutated = self.document.replace(target, target.replace("reaches", "hits"), 1)
+        self.assertNotEqual(mutated, self.document)
+        errs = reg.check_statement_hashes(mutated, self.assumptions)
+        self.assertTrue(any("A14" in e and "Statement SHA-256 mismatch" in e for e in errs), errs)
+
+    def test_mutated_b3b_and_n5_blockquotes_rejected(self) -> None:
+        mut_b3b = self.document.replace("Mere host submission or return,", "Mere host submission,", 1)
+        self.assertNotEqual(mut_b3b, self.document)
+        errs_b3b = reg.check_statement_hashes(mut_b3b, self.assumptions)
+        self.assertTrue(any("same_rank_current_stream_order" in e for e in errs_b3b), errs_b3b)
+
+        mut_n5 = self.document.replace(
+            "not by a theorem. A plain load, computation and store",
+            "not by a theorem. A plain load and store",
+            1,
+        )
+        self.assertNotEqual(mut_n5, self.document)
+        errs_n5 = reg.check_statement_hashes(mut_n5, self.assumptions)
+        self.assertTrue(any("N5" in e and "Statement SHA-256 mismatch" in e for e in errs_n5), errs_n5)
+
+    def test_unpinned_section7_entry_rejected(self) -> None:
+        injected = "\n### A99 `fake_unpinned_assumption`\n\n| Field | Value |\n| --- | --- |\n| Statement | Fake |\n"
+        mutated = self.document.replace("\n## 8. Counts\n", injected + "\n## 8. Counts\n", 1)
+        errs = reg.check_statement_hashes(mutated, self.assumptions)
+        self.assertTrue(any("A99" in e and "missing Statement SHA-256 pin" in e for e in errs), errs)
+
+    def test_missing_lean_registration_rejected(self) -> None:
+        mutated_lean = self.assumptions.replace("``Assumption.p2p_native_atomic_supported", "``Assumption.removed_a8", 1)
+        errs = reg.check_statement_hashes(self.document, mutated_lean)
+        self.assertTrue(any("p2p_native_atomic_supported" in e and "missing from" in e for e in errs), errs)
+
+    def test_reintroduced_not_checked_text_rejected(self) -> None:
+        mutated = self.document + "\nNot checked in this revision: something.\n"
+        errs = reg.check_not_checked_closure(mutated)
+        self.assertTrue(any("Not checked in this revision:" in e for e in errs), errs)
+
+        mutated2 = self.document.replace(reg.CLOSURE_HEADING, "### Removed heading", 1)
+        errs2 = reg.check_not_checked_closure(mutated2)
+        self.assertTrue(any("missing §10" in e for e in errs2), errs2)
+
+
+if __name__ == "__main__":
+    unittest.main()
