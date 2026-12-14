@@ -282,7 +282,9 @@ tensors; `C2/streamk_matmul/special` runs through a custom `StreamK`
 control-source executor rather than `CAlgebra`), and
 [`source_rounded_residual.py`](../batches/seq-full-001/source_rounded_residual.py)
 scores all 40 tensors (plus sibling outputs of every executed case) against the
-published H800 bundle:
+published H800 bundle. The 18/22 `sourceRoundedAlgebra` residual table below is
+a one-off diagnostic measurement from `source_rounded_probe.lean`, not a gated
+CI check:
 
 | Family | Binary64 failed | Executed | Bit-identical | Within-tolerance | Failed | Unsupported / unexecuted | Residual total |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -302,8 +304,9 @@ published H800 bundle:
 - **Restricted to the 25 executed tensors in `sourceRoundedAlgebra`'s supported
   FP32/BF16 dtype fragment** (excluding both FP16 `B1` tensors, the 12 `dot` /
   `dotTyped` tensors, and `C2/streamk_matmul/special`): **18 resolved** (1
-  bit-identical, 17 within-tolerance) and **7 residual** — all 7 are GPU FMA
-  (`fma.rn.f32`) vs separate FP32 multiply-then-add overflow differences.
+  bit-identical, 17 within-tolerance) and **7 residual** — all 7 are attributed
+  to GPU FMA vs separate FP32 multiply-then-add overflow differences (inferred,
+  not checked against PTX/SASS).
   (`A2/rmsnorm_fused_llama/special` contains an intermediate `y.to(tl.float16)`
   cast treated as identity by `sourceFormat`, which does not affect the
   special-case output because FP32 variance overflow yields `rstd = 0` and exact
@@ -327,23 +330,23 @@ bit-identical), `C1/token_attn_llama2/special` (`Att_Out`),
 
 | Case | Output | Status under `sourceRoundedAlgebra` | Binary64 → SR failing cells | Reason |
 | --- | --- | --- | --- | --- |
-| `A1/fifth_order_sph_harmonics/special` | `output_ptr` | Failed (executed) | 9 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` (`gpu=-inf`, `sr=NaN` at index 3) |
+| `A1/fifth_order_sph_harmonics/special` | `output_ptr` | Failed (executed) | 9 → 1 (`nan_inf`) | Observed `gpu=-inf`, `sr=NaN` at index 3; GPU FMA vs separate FP32 `mul`+`add` (inferred, not checked against PTX/SASS) |
 | `B1/bgmv_shrink_kernel/special` | `out_ptr` | Unsupported (unexecuted) | 2 → n/a | `.fp16` outside `sourceFormat` and `atomicAdd = none` in `sourceRoundedAlgebra` |
 | `B1/lora_expand_gemv/special` | `out_ptr` | Failed (executed, FP16 unrounded) | 4 → 4 (`nan_inf`) | `.fp16` outside `sourceFormat` (`roundSource` is identity on `.fp16`) |
-| `C2/chunk_bwd_dqkg/normal` | `dq`, `dk`, `dg` (3) | Unsupported (unexecuted) | 3, 4, 1 → n/a | `dotTyped = none` in `sourceRoundedAlgebra` (and GPU TF32 rounding) |
-| `C2/chunk_bwd_dqkg/boundary` | `dq`, `dk` (2) | Unsupported (unexecuted) | 2, 2 → n/a | `dotTyped = none` in `sourceRoundedAlgebra` (and GPU TF32 rounding) |
+| `C2/chunk_bwd_dqkg/normal` | `dq`, `dk`, `dg` (3) | Unsupported (unexecuted) | 3, 4, 1 → n/a | `dotTyped = none` in `sourceRoundedAlgebra`; GPU TF32 rounding (inferred, not checked against PTX/SASS) |
+| `C2/chunk_bwd_dqkg/boundary` | `dq`, `dk` (2) | Unsupported (unexecuted) | 2, 2 → n/a | `dotTyped = none` in `sourceRoundedAlgebra`; GPU TF32 rounding (inferred, not checked against PTX/SASS) |
 | `C2/chunk_bwd_dqkg/special` | `dk` | Unsupported (unexecuted) | 2 → n/a | `dotTyped = none` in `sourceRoundedAlgebra` |
 | `C2/chunk_delta_fwd/special` | `corrected` | Unsupported (unexecuted) | 17 → n/a | `dot = none` in `sourceRoundedAlgebra` |
-| `C2/chunk_gate_recurrence/special` | `O` | Failed (executed) | 1,829 → 192 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in recurrence |
+| `C2/chunk_gate_recurrence/special` | `O` | Failed (executed) | 1,829 → 192 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in recurrence (inferred, not checked against PTX/SASS) |
 | `C2/chunk_gated_attention/special` | `o` | Unsupported (unexecuted) | 1 → n/a | `dot = none` in `sourceRoundedAlgebra` |
 | `C2/chunk_linear_attn/special` | `history` | Unsupported (unexecuted) | 2 → n/a | `dot = none` in `sourceRoundedAlgebra` |
 | `C2/chunk_retention/special` | `h`, `final_state` (2) | Unsupported (unexecuted) | 3, 1 → n/a | `dot = none` in `sourceRoundedAlgebra` |
 | `C2/chunk_retention_ops/special` | `h` | Unsupported (unexecuted) | 1 → n/a | `dot = none` in `sourceRoundedAlgebra` |
-| `C2/fused_recurrent_hgrn/special` | `o` | Failed (executed) | 4 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in recurrence |
-| `C2/schedules/diag_ssm_triton_backward_complex/special` | `grad_s_ptr`, `grad_x_ptr` (2) | Failed (executed) | 3 → 2, 1 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in complex pair |
-| `C2/schedules/diag_ssm_triton_forward_complex/special` | `y_ptr` | Failed (executed) | 7 → 5 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in complex pair |
-| `C2/schedules/fast_rope_embedding_backward/special` | `Q` | Failed (executed) | 4 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` |
-| `C2/streamk_matmul/special` | `C` | Unsupported (custom executor) | 1 → n/a | Custom `StreamK` executor (not a `QKernel`); `C[16]` is GPU FTZ on subnormal `2⁻¹⁴⁹` |
+| `C2/fused_recurrent_hgrn/special` | `o` | Failed (executed) | 4 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in recurrence (inferred, not checked against PTX/SASS) |
+| `C2/schedules/diag_ssm_triton_backward_complex/special` | `grad_s_ptr`, `grad_x_ptr` (2) | Failed (executed) | 3 → 2, 1 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in complex pair (inferred, not checked against PTX/SASS) |
+| `C2/schedules/diag_ssm_triton_forward_complex/special` | `y_ptr` | Failed (executed) | 7 → 5 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` in complex pair (inferred, not checked against PTX/SASS) |
+| `C2/schedules/fast_rope_embedding_backward/special` | `Q` | Failed (executed) | 4 → 1 (`nan_inf`) | GPU FMA vs separate FP32 `mul`+`add` (inferred, not checked against PTX/SASS) |
+| `C2/streamk_matmul/special` | `C` | Unsupported (custom executor) | 1 → n/a | Custom `StreamK` executor (not a `QKernel`); `C[16]` attributed to GPU FTZ on subnormal `2⁻¹⁴⁹` (inferred, not checked against PTX/SASS) |
 
 To reproduce the source-rounded carrier check after running `matrix.py "$work"`
 and extracting `"$bundle/results/seq-full-001"` (see Replay and judgment below):
