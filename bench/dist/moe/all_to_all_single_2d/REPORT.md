@@ -127,13 +127,17 @@ between calls. A local device synchronization separates the loops.
 The witness above concerns an internal pair. It changes the payload so
 that the two writes can be distinguished. The benchmark repeats one input.
 
-The original cross-node barrier at D1:185 precedes the receive copy.
-The repaired wrapper also submits a TEAM_WORLD barrier at D1:204,
-after that copy. The witness includes both repaired barriers. Under §5.9
-at own-rank reach they do not supply the edge from a local copy read
-to the next peer delivery. The [host audit](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472#issuecomment-7685271275)
-found no additional cross-PE handoff inside either loop. This is a
-model race. The single-call signature remains unchanged.
+The [host audit](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472#issuecomment-7685271275)
+distinguishes two wrappers. The barrier at pinned D1:185 (fixed D1:184,
+unconditional) precedes the receive copy. The pinned upstream wrapper
+has no trailing barrier. The repaired wrapper submits a TEAM_WORLD
+barrier on the current stream after the copy at fixed D1:204.
+
+The witness includes both repaired barriers. For the local copy read
+and the next peer delivery, fixed D1:204 is a barrier the model gives
+no ordering edge to under signed §5.9 at `.ownRank`. The checked race
+exposes this gap in the model. It does not establish a race in the
+repaired source. Only the single call is signed.
 
 ## Reproduction and scope
 
