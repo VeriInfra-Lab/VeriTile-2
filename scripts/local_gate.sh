@@ -304,6 +304,7 @@ else
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
              "lake build tests.lean.dist.StepCommDelivery"
+             "lake build tests.lean.dist.StepCommSim"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
              "lake build tests.lean.Dist.Protocol.AtomicAccumulate"
              "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments tests.lean.equiv.GridTiles"
