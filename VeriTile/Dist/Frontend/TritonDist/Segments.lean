@@ -1299,8 +1299,11 @@ private def isShmemQuiet (raw : Syntax) : Bool :=
     | _ => Bool.false
   else Bool.false
 
-/-- After-side check for the region-free elected-signal reading (`#1577` item 2,
-matching A13 reading 3's exit rule): after an elected `signal_op` branch, any
+/-- After-side check for the region-free elected-signal reading (`#1577` item 2B, an
+after-side `__syncthreads()` check). It is weaker than A13 reading 3's exit rule, which
+requires a CTA quiet next on the path and then an exit barrier: here the quiet is
+optional, a terminal release needs no barrier (T04 K6 relies on this), and the release,
+quiet and barrier need not be consecutive. After an elected `signal_op` branch, any
 subsequent non-elected CTA work requires an intervening CTA `__syncthreads()` or
 cooperative `barrier_on_this_grid` (optionally preceded by `libshmem_device.quiet()`).
 If `libshmem_device.quiet()` follows an elected release without a closing exit barrier,
