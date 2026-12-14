@@ -288,6 +288,11 @@ class StrictJudge(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'env.json fails request pins'):
             t0306_judge.judge_bundle(BATCH_DIR, self.bundle, expected_commit=COMMIT_HEX)
 
+    def test_negative_control_rejects_multinode_env_for_single_host_batch(self):
+        self.edit('env.json', lambda e: e.update(nodes=2))
+        with self.assertRaisesRegex(ValueError, 'single-host result must record env.nodes == 1'):
+            t0306_judge.judge_bundle(BATCH_DIR, self.bundle, expected_commit=COMMIT_HEX)
+
     def test_negative_controls_reject_wrong_triton_dist_pin_and_env_mismatch(self):
         self.edit('env.json', lambda e: e['versions'].update(triton_dist='3.7.1+git0000000'))
         with self.assertRaisesRegex(ValueError, 'env.json fails request pins'):
