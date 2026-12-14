@@ -508,6 +508,7 @@ globs = [
   "tests.lean.dist.FrozenStepComm",
   "tests.lean.dist.StepCommCanonicalClient",
   "tests.lean.dist.StepCommDelivery",
+  "tests.lean.dist.StepCommSim",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.equiv.CellJudgment",
   "tests.lean.equiv.FrozenLaws",
@@ -845,6 +846,7 @@ globs = [
   "tests.lean.TileLangReduce",
   "tests.lean.TileLangAtomic",
   "tests.lean.tilelang.ScaleMem",
+  "tests.lean.tilelang.ScaleMultimem",
   "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.tilelang.NoncoherentCheck",
   "tests.lean.GridAtomicVacuity",
@@ -960,6 +962,10 @@ globs = ["bench.nanogpt.allreduce.+"]
 [[lean_lib]]
 name = "NanoGPTGenerateTopK"
 globs = ["bench.nanogpt.generate.topk.+"]
+
+[[lean_lib]]
+name = "NanoGPTGenerateSample"
+globs = ["bench.nanogpt.generate.sample.+"]
 
 [[lean_lib]]
 name = "MoEAllToAllInterNode"
