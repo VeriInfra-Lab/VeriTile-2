@@ -707,6 +707,7 @@ globs = [
   "tests.lean.dist.FaultPendingLifetime",
   "tests.lean.Dist.Protocol.OneShotFlag",
   "tests.lean.Dist.Protocol.OneShotFlagAgGemm",
+  "tests.lean.dist.S61TrustPins",
   "tests.lean.dist.BarrierDrainFalsePositive",
   "tests.lean.dist.M6Carryover",
   "tests.lean.dist.M6SilentDeadlock",
