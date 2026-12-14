@@ -86,8 +86,8 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
 - The [client](../../../../tests/lean/dist/D1Grid.lean) checks two puts sharing a threshold
   of two. On the three-CTA grid, one CTA per rank is idle, stale send data 7 becomes 17, both
   proxy plans and the copy acquire occur in a completed run, and remote and self rows return
-  17 and 43. Source-level two-call reuse still needs a decision on ordering a local read before
-  a peer's next write. No signed theorem, reach, or trust text changes.
+  17 and 43. The [owner decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472#issuecomment-7685170940)
+  retains the single-call scope. No signed theorem, reach, or trust text changes.
 
 The [narrow-grid replay](../../../../tests/lean/dist/D1Narrow.lean) has two ranks
 and one sender CTA per rank. It starts with cleared private markers and
@@ -116,6 +116,24 @@ to deriving that edge from the existing handoffs. It does not run the
 whole second call or establish hardware behavior. The existing §5.9
 stream-join dependency remains visible in the trust report. No new
 assumption or automatic repair is introduced.
+
+### Finding · a receive buffer reused by consecutive calls (#1472)
+
+The pinned [benchmark](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/test/nvidia/test_all_to_all_single_2d.py#L120-L145)
+reuses one context. With the defaults, [perf_func](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L355-L369)
+runs five warmups and 100 timed calls. The four adjacent pairs inside
+warmup and 99 inside timing have no additional host synchronization
+between calls. A local device synchronization separates the loops.
+The witness above concerns an internal pair. It changes the payload so
+that the two writes can be distinguished. The benchmark repeats one input.
+
+The original cross-node barrier at D1:185 precedes the receive copy.
+The repaired wrapper also submits a TEAM_WORLD barrier at D1:204,
+after that copy. The witness includes both repaired barriers. Under §5.9
+at own-rank reach they do not supply the edge from a local copy read
+to the next peer delivery. The [host audit](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472#issuecomment-7685271275)
+found no additional cross-PE handoff inside either loop. This is a
+model race. The single-call signature remains unchanged.
 
 ## Reproduction and scope
 
