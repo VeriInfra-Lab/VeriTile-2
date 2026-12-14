@@ -37,9 +37,17 @@ jobs:
       !startsWith(github.head_ref, 'coordinator/') && !startsWith(github.head_ref, 'agy/') &&
       !startsWith(github.head_ref, 'codex/'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    # #1706: the nightly run rebuilds every signed bench module (about 3 h of Lean on this runner), and the
+    # two heavy modules below now build one at a time; 240 minutes no longer covers a full run.
+    timeout-minutes: 330
     env:
       FULL: ${{ github.event.schedule != '23 */4 * * *' }}
+      # #1706: the heaviest Lean modules, built one at a time before the capped builds below. Each
+      # elaborates for about 30 min and peaks near 10 GB. LEAN_NUM_THREADS=3 also caps how many Lean
+      # processes Lake runs at once, so the two overlapped with each other and with A2AConsumerCta (6 GB)
+      # and together passed 13 GiB RAM + 8 GiB swap (run 49331078552: a 9.6 GB lean killed). Lake 4.29
+      # has no jobs flag, so a module runs alone only as the last job of its own `lake build`.
+      VERITILE_HEAVY_FIRST: bench.dist.moe.all_to_all_vdev_2d_offset.V1 bench.dist.moe.all_to_all_vdev_2d_offset.RepairedCw
     steps:
       - name: Free runner disk for the comparator snapshot
         if: env.FULL == 'true'
@@ -88,8 +96,10 @@ jobs:
           if mountpoint -q /mnt; then sudo install -d -o "$(id -un)" /mnt/replay; replay=/mnt/replay; fi
           echo "VERITILE_REPLAY_WORKSPACE=$replay" >> "$GITHUB_ENV"
           df -h / /mnt || true; free -g
-          if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=8G \
-               env VERITILE_REPLAY_WORKSPACE="$replay" python3 scripts/prepare_parallel_gate.py; then
+          # each heavy module with veritile-run: the first overlaps the light C compiles, the second runs alone
+          if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=8G env VERITILE_REPLAY_WORKSPACE="$replay" \
+               bash -c 'for m in $VERITILE_HEAVY_FIRST; do cut -f1 "$VERITILE_HOSTED_SKIP" | grep -qxF "$m" || lake build veritile-run "$m" || exit; done
+                        exec python3 scripts/prepare_parallel_gate.py'; then
             sudo dmesg | grep -iE 'oom|killed process' | tail -5 || true
             echo "::error::Snapshot preparation failed; a killed process above means the 13 GiB memory cap plus 8 GiB swap was hit"
             exit 1
@@ -131,8 +141,10 @@ jobs:
           LEAN_NUM_THREADS: 3
           VERITILE_HOSTED_SKIP: scripts/ci-hosted-skip.txt
         run: |
+          # no-ops after the snapshot step; on fingerprint-only runs they keep the heavy modules apart
           if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=8G \
-               python3 scripts/check_frozen_statements.py; then
+               bash -c 'for m in $VERITILE_HEAVY_FIRST; do cut -f1 "$VERITILE_HOSTED_SKIP" | grep -qxF "$m" || lake build "$m" || exit; done
+                        exec python3 scripts/check_frozen_statements.py'; then
             sudo dmesg | grep -iE 'oom|killed process' | tail -5 || true
             echo "::error::Fingerprint check failed; a killed process above means the 13 GiB memory cap plus 8 GiB swap was hit"
             exit 1
