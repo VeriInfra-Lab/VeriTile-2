@@ -85,10 +85,13 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
           "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests")
 python_suites=()
-for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical; do
+for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_v3*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-03-06 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/dist-tutorials-002 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-04-08 -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -106,6 +109,7 @@ else
             "python3 bench/dist/moe/allgather_group_gemm/check_sources.py"
             "python3 bench/dist/moe/all_to_all_single_2d/check_sources.py"
             "python3 bench/dist/tutorials/T02/check_sources.py"
+            "python3 bench/dist/p2p/check_sources.py"
             "python3 bench/dist/tutorials/T03/check_host_banks.py"
             "python3 bench/dist/tutorials/T06/check_local_sources.py"
             "python3 bench/dist/tutorials/T06/check_world_deletion.py"
@@ -125,6 +129,7 @@ else
             "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
+            "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"
             "${commands[@]}")
   for command in "${commands[@]}"; do pooled["$command"]=1; done
   # A pooled check that wrote a file, or a probe that left one behind, fails here (#1456).
@@ -215,6 +220,7 @@ else
              "lake build tests.lean.dist.PointerCasts"
              "lake build tests.lean.dist.SignalExecution"
              "lake build tests.lean.dist.P2PTransferViews"
+             "lake build bench.dist.p2p.Partition bench.dist.p2p.Smoke bench.dist.p2p.Kernels"
              "lake build tests.lean.dist.UnguardedShared"
              "lake build tests.lean.dist.Location"
              "lake build bench.dist.tutorials.T01.Kernels"
@@ -262,6 +268,7 @@ else
              "lake build tests.lean.Dist.Protocol.OneShotFlag"
              "lake build tests.lean.Dist.Protocol.OneShotFlagAgGemm"
              "lake build tests.lean.Dist.EventInstances"
+             "lake build tests.lean.Dist.Litmus"
              "lake build tests.lean.DistExploreTutorial01"
              "lake build tests.lean.DistEvalMutants"
              "lake build tests.lean.DistExplorePutSignal"
@@ -299,6 +306,7 @@ else
              "lake build tests.lean.TileLangReduce"
              "lake build tests.lean.TileLangAtomic"
              "lake build tests.lean.tilelang.ScaleMem"
+             "lake build tests.lean.tilelang.ScaleMultimem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.tilelang.NoncoherentCheck"
              "lake build tests.lean.GridAtomicVacuity"
@@ -306,6 +314,7 @@ else
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
              "lake build tests.lean.dist.StepCommDelivery"
+             "lake build tests.lean.dist.StepCommSim"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
              "lake build tests.lean.Dist.Protocol.AtomicAccumulate"
              "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments tests.lean.equiv.GridTiles"
@@ -447,6 +456,7 @@ else
   commands+=("lake build NanoGPTAllReduceTritonDist")
   commands+=("lake build NanoGPTCrossEntropy")
   commands+=("lake build NanoGPTGenerateTopK")
+  commands+=("lake build NanoGPTGenerateSample")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
