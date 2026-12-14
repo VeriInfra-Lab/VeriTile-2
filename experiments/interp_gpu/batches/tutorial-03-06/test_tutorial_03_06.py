@@ -4,6 +4,7 @@
     PYTHONPATH=scripts python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-03-06 -p 'test_*.py'
 """
 from copy import deepcopy
+import hashlib
 import importlib.util
 import json
 import os
@@ -19,9 +20,11 @@ ROOT = HERE.parents[3]
 SCRIPTS = ROOT / 'scripts'
 INTERNODE_LOGICAL = ROOT / 'experiments/interp_gpu/internode_logical'
 
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
+for path in (ROOT, SCRIPTS):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
+from experiments.interp_gpu.smoke.platform_fixture import platform_record
 from gpurun import dist, env as gpurun_env, run as gpurun_run  # noqa: E402
 from interp import gen_inputs, tensorfile  # noqa: E402
 from interp.tensorfile import Tensor  # noqa: E402
@@ -226,6 +229,7 @@ class StrictJudge(unittest.TestCase):
             meta_path = cls.base_bundle / test['id'] / 'meta.json'
             meta = json.loads(meta_path.read_text())
             meta['launcher'] = test['launcher']
+            meta['platform'] = platform_record(test)
             if test['launcher'] == 'triton-dist-logical-nodes':
                 meta['topology'] = 'logical-nodes'
                 meta['logical_nodes'] = test['logical_nodes']
@@ -274,6 +278,24 @@ class StrictJudge(unittest.TestCase):
                 else:
                     self.assertEqual(entry['coverage'], 'logical_nodes_single_host')
                     self.assertEqual(entry['topology'], 'logical-nodes')
+
+    def test_missing_platform_rejects_prospective_bundle(self):
+        self.edit('t03/one_node/push_1d/meta.json', lambda m: m.pop('platform'))
+        with self.assertRaisesRegex(ValueError, 'platform'):
+            t0306_judge.judge_bundle(BATCH_DIR, self.bundle, expected_commit=COMMIT_HEX)
+
+    def test_only_pinned_archive_can_replay_without_platform(self):
+        self.edit('t03/one_node/push_1d/meta.json', lambda m: m.pop('platform'))
+        digest = hashlib.sha256((self.bundle / 'manifest.json').read_bytes()).hexdigest()
+        pins = dict(expected_commit=COMMIT_HEX, expected_manifest_sha256=digest)
+        with self.assertRaisesRegex(ValueError, 'platform'):
+            t0306_judge.judge_bundle(BATCH_DIR, self.bundle, **pins)
+        entry = dict(batch_id=BATCH_DIR.name, request_commit=COMMIT_HEX, manifest_sha256=digest)
+        with mock.patch.object(t0306_judge, 'RECORDED_SUITE', (entry,)):
+            self.assertTrue(t0306_judge.judge_bundle(BATCH_DIR, self.bundle, **pins)['passed'])
+            self.edit('manifest.json', lambda m: m.update(started='changed'))
+            with self.assertRaisesRegex(ValueError, 'manifest sha256'):
+                t0306_judge.judge_bundle(BATCH_DIR, self.bundle, **pins)
 
     def test_negative_controls_reject_missing_done_bad_env_and_bad_commit(self):
         (self.bundle / 'DONE').unlink()
