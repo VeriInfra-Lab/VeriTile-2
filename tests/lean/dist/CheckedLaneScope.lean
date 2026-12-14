@@ -1899,12 +1899,10 @@ example (p q r g buf : RegionName) : Body :=
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature sig in triton {
     t = tid(0)
+    with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
     tl.store(q, 1)
     __a13_reading3__ = 0
-    if t == 0:
-      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
-    lanes(p)
-    __syncthreads()
+    if t == 0 { libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0) }
   }
 
 /-! ### Checked call exit (#1534, D3 refusal inventory row 4)
