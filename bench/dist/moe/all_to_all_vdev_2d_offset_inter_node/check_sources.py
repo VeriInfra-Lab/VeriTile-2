@@ -429,7 +429,7 @@ FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) an
                  "rank_major_in_splits chosen once at L137 (L155 dropped)")
 FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 and non-repairs N1-N2 in check_sources.py); "
                          "the two pinned callees bound as checked procedures; reading 4 enabled (READING4_OPTION)")
-# Reading 4 (warp-strided puts, D3 decision page §5 item 2; draft clause 657272bf…): the
+# Reading 4 (warp-strided puts, D3 decision page §5 item 2; presented clause e4a7b349…): the
 # repaired quotation is one of the two places scripts/check_implicit_region_exceptions.py
 # allows the option. It is a Lean-only change of the quotation, not of the source.
 READING4_OPTION = "set_option tritonDist.warpStridedPuts true in\n"

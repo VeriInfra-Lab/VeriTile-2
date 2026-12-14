@@ -4,7 +4,7 @@ import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Meta.StatementAudit
 
 /-! Reading 4 (warp-strided puts; decision #1476, D3 decision page §5 item 2; draft
-clause sha256 657272bf…): the positive control is the D3 exchange loop (fixed
+clause sha256 e4a7b349…): the positive control is the D3 exchange loop (fixed
 source L194–L213, verbatim; the D3 `check_sources.py` checks it is still the
 source text), the reverse controls are those listed in the clause, each refused
 for its own reason, and the target shape without the option keeps today's

@@ -3,9 +3,11 @@
 
 The owner signed the lane-source call clause of #1097 comment 7438974766 by its
 SHA-256 on 2026-12-06 (#183), and the A13 readings for lane-source paths
-(#1476 Q1 (b), scope (B)) on 2026-12-12 (#1476 comment 7652026768). Each hashed
-block runs from its bold heading through "remains refused (A13)." and ends with
-one LF.
+(#1476 Q1 (b), scope (B)) on 2026-12-12 (#1476 comment 7652026768). A13 reading 4
+(#1476, D3) is pinned to the hash of the text presented for signature; it is not
+signed yet, and its block ends at "No other exceptions are added.". Every other
+hashed block runs from its bold heading through "remains refused (A13)." and ends
+with one LF.
 """
 import hashlib
 from pathlib import Path
@@ -19,6 +21,9 @@ CLAUSES = [
     ("A13 readings for lane-source paths",
      "**A13 readings for lane-source paths (decision #1476 Q1 (b)).**",
      "faa817200b242b02975f9e2a8e9a94efe61f2c743288081758ec3ae4d9d5d05d"),
+    ("A13 reading 4 for lane-source paths (presented, not signed)",
+     "**Reading 4 for lane-source paths: warp-strided puts (decision #1476, D3 decision page §5 item 2).**",
+     "e4a7b349f05a40b8a8035ca0656d29dea0e9157857e8a869acf66fed0a7bbc24", "No other exceptions are added.\n"),
 ]
 
 
@@ -26,11 +31,12 @@ def main():
     # read_bytes keeps any CR, so a changed line ending inside a clause changes the digest.
     document = (ROOT / "documents/dist/PrimitiveSources.md").read_bytes().decode("utf-8")
     section = document.split("\n### A14 `simt_region_handoff`\n", 1)[1].split("\n### ", 1)[0]
-    for name, start, approved in CLAUSES:
+    for name, start, approved, *end in CLAUSES:
+        end = end[0] if end else END
         if section.count(start) != 1:
             raise SystemExit(f"A14: expected the {name} once, found {section.count(start)}")
         begin = section.index(start)
-        clause = section[begin:section.index(END, begin) + len(END)]
+        clause = section[begin:section.index(end, begin) + len(end)]
         digest = hashlib.sha256(clause.encode("utf-8")).hexdigest()
         if digest != approved:
             raise SystemExit(f"{name}: expected {approved}, got {digest}")
