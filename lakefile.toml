@@ -618,6 +618,7 @@ globs = [
   "tests.lean.dist.MoeReturn",
   "bench.dist.moe.ControlKernels",
   "bench.dist.GuardedFootprint",
+  "bench.dist.p2p.+",
   "tests.lean.MetaKernelRfl",
   "tests.lean.dist.PointerCasts",
   "tests.lean.dist.SignalExecution",
