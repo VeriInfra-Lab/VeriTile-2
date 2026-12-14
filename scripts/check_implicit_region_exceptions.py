@@ -87,7 +87,7 @@ R3_FILES = R3_FRONT | {D3_FIXED, R3_TESTS, R3_BOTH, "scripts/check_implicit_regi
                        "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py"}
 R3_MARKER_FILES = {"VeriTile/Dist/Frontend/TritonDist/Segments.lean", R3_TESTS,
                    "scripts/check_implicit_region_exceptions.py"}
-# Reading 4 (warp-strided puts; D3 decision page §5 item 2; draft clause 657272bf…),
+# Reading 4 (warp-strided puts; D3 decision page §5 item 2; presented clause e4a7b349…),
 # Coverage: `tritonDist.warpStridedPuts` is set only on the repaired D3 quotation and on
 # the reading's tests (target shapes and reverse controls), each `set_option … true in`
 # one declaration or one rejection client.
@@ -98,7 +98,7 @@ WARP_EXPECTED = Counter({
     (D3_FIXED, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
     (WARP_TESTS, "VeriTile.Tests.WarpStridedPuts.d3Exchange"): 1,
     (WARP_TESTS, "VeriTile.Tests.WarpStridedPuts.d3ExchangeRelayStore"): 1,
-    (WARP_TESTS, "guarded rejection"): 30,
+    (WARP_TESTS, "guarded rejection"): 31,
     (WARP_TESTS, "VeriTile.Tests.WarpStridedPuts.r34C11"): 1,
 })
 # Every tracked file that names the option: its registration, the two Lean files that

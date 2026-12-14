@@ -4,7 +4,7 @@ import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Meta.StatementAudit
 
 /-! Reading 4 (warp-strided puts; decision #1476, D3 decision page §5 item 2; draft
-clause sha256 657272bf…): the positive control is the D3 exchange loop (fixed
+clause sha256 e4a7b349…): the positive control is the D3 exchange loop (fixed
 source L195–L214, verbatim; the D3 `check_sources.py` checks it is still the
 source text), the reverse controls are those listed in the clause, each refused
 for its own reason, and the target shape without the option keeps today's
@@ -2062,6 +2062,66 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
                 libshmem_device.NVSHMEM_SIGNAL_ADD,
                 tgt_rank,
             )
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+  }
+
+-- R31: `__fence("acq_rel", "sys")` after the loop before the next barrier (a `membar` only after this check).
+set_option tritonDist.warpStridedPuts true in
+/-- error: TritonDist: warp-strided puts (reading 4) require no __fence before the next barrier -/
+#guard_msgs in
+example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    warp_id = thread_idx // 32
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    per_node_offsets = trans_in_splits_offsets + nsplits
+    recv_splits = recv_splits_offsets
+    recv_offsets = recv_splits_offsets + nsplits
+    exchange_meta_signal = signal_pad
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+    membar(scope="gl")
+    if pid == 0:
+        for tgt_rank in range(warp_id, world_size, num_warps):
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_splits + rank * num_expert_per_rank,
+                rank_major_in_splits + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_offsets + rank * num_expert_per_rank,
+                per_node_offsets + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+    __fence("acq_rel", "sys")
     __syncthreads()
     lanes(out)
     __syncthreads()

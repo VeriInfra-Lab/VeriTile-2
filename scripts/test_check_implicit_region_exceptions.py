@@ -543,7 +543,7 @@ class ReadingB5CoverageTests(unittest.TestCase):
 class WarpStridedCoverageTests(unittest.TestCase):
     """Reading 4 Coverage gate (`check_warp_strided`)."""
 
-    def _tree(self, root: Path, extra: dict[str, str] | None = None, guarded: int = 30) -> list[str]:
+    def _tree(self, root: Path, extra: dict[str, str] | None = None, guarded: int = 31) -> list[str]:
         opt = mod.WARP_OPTION
         client = f"set_option {opt} true in\n/-- error: x -/\n#guard_msgs in\nexample : Nat := 0\n"
         mapping = {
@@ -585,19 +585,19 @@ class WarpStridedCoverageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with self.assertRaisesRegex(ValueError, "unreviewed"):
-                mod.check_warp_strided(root, self._tree(root, guarded=31))
+                mod.check_warp_strided(root, self._tree(root, guarded=32))
 
 
 class WarpStridedMessageTests(unittest.TestCase):
-    """Owner list 19: each reading-4 reverse control R1-R30 is refused with its own message."""
+    """Owner list 19: each reading-4 reverse control R1-R31 is refused with its own message."""
 
     def test_reverse_controls_have_distinct_messages(self):
         text = (mod.ROOT / mod.WARP_TESTS).read_text()
         found = re.findall(r"^-- R(\d+): .*\nset_option tritonDist\.warpStridedPuts true in\n"
                            r"/-- error: TritonDist: warp-strided puts \(reading 4\) require (.+) -/\n#guard_msgs in$",
                            text, re.M)
-        self.assertEqual([int(n) for n, _ in found], list(range(1, 31)))
-        self.assertEqual(len({m for _, m in found}), 30, [m for _, m in found])
+        self.assertEqual([int(n) for n, _ in found], list(range(1, 32)))
+        self.assertEqual(len({m for _, m in found}), 31, [m for _, m in found])
 
 
 if __name__ == "__main__":
