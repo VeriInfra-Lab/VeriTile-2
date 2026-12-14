@@ -111,6 +111,7 @@ else
             "python3 bench/dist/tutorials/T02/check_sources.py"
             "python3 bench/dist/p2p/check_sources.py"
             "python3 bench/dist/tutorials/T03/check_host_banks.py"
+            "python3 -B bench/dist/tutorials/T03/test_chunked_polling.py"
             "python3 bench/dist/tutorials/T06/check_local_sources.py"
             "python3 bench/dist/tutorials/T06/check_world_deletion.py"
             "python3 bench/dist/tutorials/T06/check_sources.py"
@@ -401,7 +402,8 @@ else
              "lake build bench.dist.tutorials.T03.Proofs.WaitingCta tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta"
              "lake build bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid"
              "lake build bench.dist.tutorials.T03.Proofs.RoundOrder tests.lean.dist.T03Overlap tests.lean.dist.T03OverlapSigned"
-             "lake build bench.dist.tutorials.T03.Proofs.HostOverlapResult bench.dist.tutorials.T03.Proofs.HostOverlapWitness tests.lean.dist.T03HostDomain tests.lean.dist.T03HostReuse")
+             "lake build bench.dist.tutorials.T03.Proofs.HostOverlapResult bench.dist.tutorials.T03.Proofs.HostOverlapWitness tests.lean.dist.T03HostDomain tests.lean.dist.T03HostReuse"
+             "lake build tests.lean.dist.T03ChunkedPolling")
   commands+=("lake build bench.dist.tutorials.T04.Kernels bench.dist.tutorials.T04.QuantKernels bench.dist.tutorials.T04.Proofs.QuantSafety tests.lean.dist.Tutorial04QuantSafety bench.dist.tutorials.T04.Proofs.QuantFinalMemory tests.lean.dist.T04QuantFinalMemory"
              "lake build bench.dist.tutorials.T04.Proofs.HostLayout tests.lean.dist.Tutorial04HostLayout"
              "lake build bench.dist.tutorials.T04.Proofs.RoutedLaunch tests.lean.dist.Tutorial04RoutedLaunch bench.dist.tutorials.T04.Proofs.GridSignals tests.lean.dist.T04GridSignals"
