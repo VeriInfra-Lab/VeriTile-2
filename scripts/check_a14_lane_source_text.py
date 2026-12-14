@@ -26,7 +26,7 @@ CLAUSES = [
      "f00f87fd3ff31d1ac6f3b50457ebb32a10704e05e2a81514f6d716b1fb80ac6b"),
     ("A13 reading (b′) for lane-source paths (presented, not signed)",
      "**A13 reading (b′) for lane-source paths (D3 inventory row 5, repair C16).**",
-     "d399615c15cbee923e942741961cd730c8ad0bc456def4637a597b73a32e0a34"),
+     "8c81a36c1f06ec5a3f85e62990fb6f57e32fd1d946da54cc7db03ea8cf3ef40c"),
 ]
 
 

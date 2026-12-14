@@ -117,11 +117,11 @@ B5_EXPECTED = Counter({
     (D3_FIXED, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.implicitCloser"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.d3TokenCloser"): 1,
-    # 6 reverse controls (the barrier not right after the branch, after leaving an
+    # 7 reverse controls (the barrier not right after the branch, after leaving an
     # enclosing `if`, a second barrier after the closer, no SIMT region before, CTA
-    # work before the branch, the closer as reading 3's opening barrier, which also
-    # sets reading 3's option).
-    (R3_TESTS, "guarded rejection"): 6,
+    # work before the branch, the closer followed by a lane-source call, the closer as
+    # reading 3's opening barrier, which also sets reading 3's option).
+    (R3_TESTS, "guarded rejection"): 7,
 })
 # Every tracked file that names the option: its registration, the two Lean files that set
 # it, this checker, its unit test and the D3 source check (which pins the option line).

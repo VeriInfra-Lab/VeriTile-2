@@ -489,7 +489,7 @@ class Reading3CoverageTest(unittest.TestCase):
 class ReadingB5CoverageTests(unittest.TestCase):
     """A13 reading (b′) Coverage gate (`check_reading_b5`)."""
 
-    def _tree(self, root: Path, extra: dict[str, str] | None = None, guarded: int = 6) -> list[str]:
+    def _tree(self, root: Path, extra: dict[str, str] | None = None, guarded: int = 7) -> list[str]:
         on = f"set_option {mod.B5_OPTION} true in\n"
         client = f"{on}/-- error: x -/\n#guard_msgs in\nexample : Nat := 0\n"
         mapping = {
@@ -537,7 +537,7 @@ class ReadingB5CoverageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with self.assertRaisesRegex(ValueError, "unreviewed"):
-                mod.check_reading_b5(root, self._tree(root, guarded=7))
+                mod.check_reading_b5(root, self._tree(root, guarded=8))
 
 
 class WarpStridedCoverageTests(unittest.TestCase):

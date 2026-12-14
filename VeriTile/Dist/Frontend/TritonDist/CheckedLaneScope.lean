@@ -89,10 +89,11 @@ immediately in the same statement list by `__syncthreads()` has that barrier
 held as the closing barrier of the implicit region that `forkBlock` reads there
 (A14 condition 2), as reading 2's wait is. The closer is no previous barrier of
 reading 1, no opening barrier of reading 3, and no separating barrier of a
-following call or explicit region. Its three reverse shapes (the barrier not
-immediately after the branch, a second barrier right after the closer, no SIMT
-region earlier on the path) and the target shape where the reading is not
-enabled are refused with their own messages.
+following call or explicit region. Its reverse shapes (CTA work before the
+branch, the barrier not immediately after the branch, a barrier after leaving an
+enclosing `if`, a second barrier right after the closer, the closer followed by a
+lane-source call, no SIMT region earlier on the path) and the target shape where
+the reading is not enabled are refused with their own messages.
 -/
 register_option tritonDist.a13ReadingB5 : Bool := {
   defValue := Bool.false
@@ -427,6 +428,12 @@ private def b5AdjacentMsg : String :=
   "TritonDist: A13 reading (b′) requires the __syncthreads immediately after the thread-0 branch in the same statement list"
 private def b5ReadingOneMsg : String :=
   "TritonDist: A13 reading (b′) does not take the closing barrier of a thread-0 implicit region as a previous barrier for reading 1"
+private def b5DirtyMsg : String :=
+  "TritonDist: A13 reading (b′) requires no CTA work since the last barrier before the thread-0 branch (A14 condition 1)"
+private def b5ArmEndMsg : String :=
+  "TritonDist: A13 reading (b′) does not take a __syncthreads reached after leaving an enclosing if as the closer"
+private def b5CallMsg : String :=
+  "TritonDist: A13 reading (b′) does not take the closing barrier of a thread-0 implicit region as the separating barrier of a lane-source call"
 private def b5NoSimtMsg : String :=
   "TritonDist: A13 reading (b′) requires a SIMT region earlier on the path of the thread-0 branch"
 
@@ -750,6 +757,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         if s.dirty then
           throwErrorAt raw "TritonDist: implicit region requires a separating __syncthreads after CTA work"
         if s.ordinary then throwErrorAt raw (s.ordinaryRefusal.getD ordinaryBarrier)
+        -- Reading (b′): a held closer (not quiet, unlike reading 2's) is not this call's entry.
+        if s.readingB5 && s.closer && !s.quiet && s.separator.isSome then throwErrorAt raw b5CallMsg
         -- A held source separator represents the entry, never another
         -- region's closing barrier. The checked call's closing evidence
         -- is still mandatory even though its generated handoff is here.
@@ -975,6 +984,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           return before.push ⟨raw⟩ ++ (← walk ids {after with prevBarrier := adjacent s rest' 2, worked := Bool.true} rest' k)
       if s.readingB5 && !wait && !hasScope raw then
         b5Next := if !s.visited && next1 then some b5NoSimtMsg
+          else if s.visited && s.dirty && next1 then some b5DirtyMsg
+          else if s.visited && s.armEnds.contains rest.length && next1 then some b5ArmEndMsg
           else if s.visited && !s.dirty then some b5AdjacentMsg else none
     -- Reading 3 entry (b): a binding of a value that is not work (`r3Value`) keeps `worked`.
     let value := match (⟨raw⟩ : Statement) with

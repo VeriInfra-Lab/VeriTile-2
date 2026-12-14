@@ -2132,6 +2132,54 @@ def d3TokenCloser (in_splits_offsets out_splits_offsets partial_sum_ptr send_rec
   }
 #axiomsClean d3TokenCloser
 
+-- Coverage: the verbatim D3 control in a declaration that does not enable the reading.
+/-- error: TritonDist: A13 reading (b′) is not enabled in this declaration (tritonDist.a13ReadingB5) -/
+#guard_msgs in
+example (in_splits_offsets out_splits_offsets partial_sum_ptr send_recv_num_tokens signal_pad
+      out : RegionName) (stage : Int) (rank_in_row : Bool)
+      (num_expert_per_rank local_world_size num_warps MAJOR_ALIGN : Nat) : Body :=
+  with_checked_dist_procedures [
+      single_block_prefix_sum_kernel_scan_scan := VeriTile.Bench.AllToAllVdev2DOffset.prefixBinding,
+      lanes := laneBinding] in
+  with_triton_signature d3TokenSig in triton {
+    thread_idx = tid(0)
+    pid = tl.program_id(0)
+    num_pid = tl.num_programs(0)
+    world_size = dl.num_ranks()
+    nnodes = world_size // local_world_size
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    in_offsets = in_splits_offsets + nsplits
+    out_splits = out_splits_offsets
+    out_source_offset = out_splits_offsets + nsplits
+    per_node_data_signal = signal_pad + 1
+    if pid == 0:
+        lanes(out)
+        __syncthreads()
+        single_block_prefix_sum_kernel_scan_scan(
+            out_splits,
+            partial_sum_ptr,
+            out_source_offset,  # as the output
+            num_expert_per_rank if rank_in_row else world_size,  # row and col are reversed
+            world_size if rank_in_row else num_expert_per_rank,
+            num_warps=num_warps,
+            MAJOR_ALIGN=MAJOR_ALIGN,
+        )
+        __syncthreads()
+        if thread_idx == 0:
+            num_send_tokens = ld(in_offsets + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire') + ld(
+                in_splits + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire')
+            num_send_tokens = tl.cast(num_send_tokens, tl.int32)
+            num_recv_tokens = ld(out_source_offset + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire') + ld(
+                out_splits + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire')
+            num_recv_tokens = tl.cast(num_recv_tokens, tl.int32)
+            st(send_recv_num_tokens + stage * 2, num_send_tokens, scope='gpu', semantic='release')
+            st(send_recv_num_tokens + stage * 2 + 1, num_recv_tokens, scope='gpu', semantic='release')
+        __syncthreads()
+        for relay_src_node in range(nnodes):
+            libshmem_device.signal_wait_until(per_node_data_signal + relay_src_node, libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)
+  }
+
 end D3Token
 
 -- Coverage: the target shape where the reading is not enabled.
@@ -2171,7 +2219,7 @@ example (p q r g buf : RegionName) : Body :=
 -- Reverse control: the branch ends an arm of `if pid == 0:` and the barrier
 -- follows the `if` (not the same statement list).
 set_option tritonDist.a13ReadingB5 true in
-/-- error: TritonDist: A13 reading (b′) requires the __syncthreads immediately after the thread-0 branch in the same statement list -/
+/-- error: TritonDist: A13 reading (b′) does not take a __syncthreads reached after leaving an enclosing if as the closer -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
   with_checked_dist_procedures [lanes := laneBinding] in
@@ -2228,9 +2276,9 @@ example (p q r g buf : RegionName) : Body :=
   }
 
 -- Reverse control: CTA work between the call's closing barrier and the branch
--- (A14 condition 1), so the barrier after the branch is an ordinary one.
+-- (A14 condition 1), so the barrier after the branch is not a closer.
 set_option tritonDist.a13ReadingB5 true in
-/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+/-- error: TritonDist: A13 reading (b′) requires no CTA work since the last barrier before the thread-0 branch (A14 condition 1) -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
   with_checked_dist_procedures [lanes := laneBinding] in
@@ -2244,6 +2292,25 @@ example (p q r g buf : RegionName) : Body :=
       st(r, x)
     __syncthreads()
     tl.store(g, 1)
+  }
+
+-- Reverse control: the closer is not the separating barrier of a following
+-- lane-source call.
+set_option tritonDist.a13ReadingB5 true in
+/-- error: TritonDist: A13 reading (b′) does not take the closing barrier of a thread-0 implicit region as the separating barrier of a lane-source call -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+    lanes(r)
+    __syncthreads()
   }
 
 -- Reverse control: the closer is no opening barrier of reading 3 (entry (a)).
