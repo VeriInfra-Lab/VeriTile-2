@@ -87,7 +87,9 @@ def run_test(test, timeout_s, test_dir, root, mode='compare'):
         with (work / 'stdout').open('wb') as out, (work / 'stderr').open('wb') as err:
             # Its own session, so a timeout also kills compilers and launchers it started.
             process = subprocess.Popen([sys.executable, '-m', 'gpurun', '_child', str(work)], cwd=root,
-                                       env=child_env(), stdout=out, stderr=err, start_new_session=True)
+                                       # The parent owns cleanup even after a child timeout.
+                                       env=dict(child_env(), TMPDIR=str(work.resolve())),
+                                       stdout=out, stderr=err, start_new_session=True)
             try:
                 code = process.wait(timeout=timeout_s)
             except subprocess.TimeoutExpired:
