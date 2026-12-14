@@ -41,11 +41,11 @@ def publish (a : Agent) (cta : Cta) (n : Nat) (phase : Nat := 1)
   (if omitHelper then [] else [fun _ => ⟨a, .fence .plain, .noValue⟩]) ++
   [fun _ => ⟨a, .bump ⟨.word flag, .set, n, .atomic .sys .release⟩, .noValue⟩]
 
-def t01 (cmp : Cmp) (early : Bool) (dropHelper : Bool := false)
+def t01 (cmp : Cmp) (early : Bool) (dropHelper : Bool := false) (dropWait : Bool := false)
     (dropProdShmem : Bool := false) (dropConsShmem : Bool := false) : Pair :=
-  ⟨[wait p cmp 0, store 10] ++ publish p pc0 1 1 false dropProdShmem,
-    (if early then [load, wait c cmp 1] else [wait c cmp 1, load]) ++ [save] ++
-      publish c pc1 2 1 dropHelper dropConsShmem⟩
+  ⟨[wait p cmp 0, store 10] ++ publish p pc0 1 (omitShmem := dropProdShmem),
+    (if dropWait then [load] else if early then [load, wait c cmp 1] else [wait c cmp 1, load]) ++
+      [save] ++ publish c pc1 2 1 (omitHelper := dropHelper) (omitShmem := dropConsShmem)⟩
 
 /-- Only a load binds the payload register. In particular the result of a
 subsequent word wait must not clobber a speculatively loaded zero. -/
@@ -111,6 +111,16 @@ theorem early_read (cmp : Cmp) (h : cmp = .eq ∨ cmp = .ge) :
   · rcases h with rfl | rfl <;> decide +kernel
   · decide
 
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1600000 in
+theorem t01_removed_wait (cmp : Cmp) (h : cmp = .eq ∨ cmp = .ge) :
+    Violates (launch (t01 cmp false (dropWait := true))) init
+      ((earlySchedule (t01 cmp false (dropWait := true))).map Choice.agent)
+      (fun f => readOut f = some 10) := by
+  apply replay_violates (X _) init _ readOut (seen := 0)
+  · rcases h with rfl | rfl <;> decide +kernel
+  · decide
+
 /-- Two rounds reuse the same slot. The first empty wait is on the initial
 value, so only the second can expose a scope mismatch with the consumer. -/
 def reuse (cmp : Cmp) (prodScope : Scope) (omitHelper : Bool)
@@ -168,7 +178,8 @@ theorem no_helper_control (cmp : Cmp) (h : cmp = .eq ∨ cmp = .ge) :
 
 theorem no_shmem_control (cmp : Cmp) (h : cmp = .eq ∨ cmp = .ge)
     (dropProdShmem dropConsShmem : Bool) :
-    checkAll (t01 cmp false false dropProdShmem dropConsShmem) 10 = true := by
+    checkAll (t01 cmp false (dropProdShmem := dropProdShmem) (dropConsShmem := dropConsShmem))
+      10 = true := by
   cases dropProdShmem <;> cases dropConsShmem
   · exact t01_control cmp h
   · rcases h with rfl | rfl <;> decide +kernel

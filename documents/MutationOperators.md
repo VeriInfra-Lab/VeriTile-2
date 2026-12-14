@@ -45,12 +45,23 @@ the E.2 Python fixture does not pass through `Program.accepted`; TileScale
 admission of `T.ld` is #1606, and any change to the E.2 classification
 stays with the owner under #264 and #265).
 
-Unsigned follow-up #1626 adds a ninth record (`omit-shmem-fence`,
+Follow-up #1625 adds an unsigned ninth record in
+[the proposals](../experiments/eval/mutants/proposals.json) (`remove-wait` on
+the fixed T01 consumer, deleting `dl.wait` and its coupled `dl.consume_token`,
+proposed classification `real defect`, awaiting owner sign-off under #1625).
+Its E.2 refutation `t01_remove_wait_refuted` in
+[DistEvalMutants.lean](../tests/lean/DistEvalMutants.lean) shows that dropping
+the consumer wait on `Queue.t01` admits an output violation under both `.eq`
+and `.ge` wait comparators. The signed eight-row table, Limits paragraph and
+signed tally above are unchanged until owner sign-off.
+
+Unsigned follow-up #1626 adds a tenth record (`omit-shmem-fence`,
 `proposed, owner sign-off under #1626`) to
 [the proposals](../experiments/eval/mutants/proposals.json), leaving the eight
 #264-signed records and lines 1–33 above unchanged. It omits the fixed T01
 producer's `libshmem_device.fence()` at line 133 (the other site, consumer
-line 166, precedes a queue load and local store rather than a remote put). Its
+line 166, follows the consumer's queue load and local store; neither site has a
+pending NVSHMEM put). Its
 proposed classification is `surviving mutant, equivalent under the model`. In
 [DistEvalMutants.lean](../tests/lean/DistEvalMutants.lean),
 `omit_shmem_fence_no_sync_edge` confirms that `.fence (.shmem .release)` forms

@@ -2688,7 +2688,8 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
 ## 10. Still open
 
 These points came up while the decisions were applied. No decision covers
-items 2 to 6. Items 1 and 7 are decided and stay listed, one as a finding to
+items 2 to 4 and 6; item 5 is bounded by [VersionTable.md](VersionTable.md)
+(#1696). Items 1 and 7 are decided and stay listed, one as a finding to
 report and one as a point to revisit.
 
 1. **Finding: the scope of the port's `volatile` loads** (I9; decided on
@@ -2735,11 +2736,19 @@ report and one as a point to revisit.
    kernel theorem states the reach it needs (section 9). The project's
    topology was not checked, and the stronger reading is not silently made
    universal.
-5. **Triton version in the `triton-dist` environment.** Triton-distributed
-   bundles Triton at commit `f797708`, not `v3.5.1`. The passage cited for
-   `tl.atomic_add` is the same at both (E-TR1). The additional base-atomic
-   inventory of section 7 uses `v3.5.1`; the other docstrings were not
-   compared against `f797708`.
+5. **Triton version in the `triton-dist` environment (bounded by
+   [VersionTable.md](VersionTable.md); #1696).** Closed as a version-boundary
+   entry in the canonical version table [VersionTable.md](VersionTable.md):
+   semantics are read from NVSHMEM 3.6.5, the CUDA C++ memory model pages as
+   accessed, and the docstrings at the pinned commits; other versions are
+   outside the claim. Triton-distributed (`7908e4e`) bundles Triton at commit
+   `f797708` (installed as patched `3.7.1` in the GPU `triton-dist`
+   environment), whereas the base-atomic inventory of section 7 uses `v3.5.1`.
+   Only `tl.atomic_add` (E-TR1) was confirmed identical at both commits (plus
+   `cast`/`extern`/`static_assert` checked at `f797708` in
+   [PointerCasts.md](PointerCasts.md)); other base-Triton docstrings and GPU
+   `3.7.1` runtime behavior were not compared against `v3.5.1` and lie outside
+   the claim.
 
 6. **`dl.wait` on a word that an NVSHMEM signal writes (decided 2026-11-23).** The kernel of
    tutorial 07 waits with `dl.wait(..., "gpu", "acquire")` on words that

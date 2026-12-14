@@ -16,6 +16,13 @@ open VeriTile.Dist VeriTile.Dist.Explore VeriTile.Dist.Eval VeriTile.Dist.Eval.Q
 theorem remove_wait_refuted : ¬ ImplementsAll (launch (a07 Bool.true)) init
     (fun f => readOut f = some 42) := removed_wait.refutes
 
+/-- Follow-up #1625 (unsigned): dropping the consumer's full wait on fixed T01
+admits an output violation under both `.eq` and `.ge` wait comparators. -/
+theorem t01_remove_wait_refuted (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
+    ¬ ImplementsAll (launch (t01 cmp Bool.false (dropWait := Bool.true))) init
+      (fun f => readOut f = some 10) :=
+  (t01_removed_wait cmp hc).refutes
+
 theorem early_read_refuted (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
     ¬ ImplementsAll (launch (t01 cmp Bool.true)) init (fun f => readOut f = some 10) :=
   (early_read cmp hc).refutes
@@ -212,7 +219,8 @@ the producer (line 133), the consumer (line 166), or both cannot violate the exp
 output `10`. -/
 theorem omit_shmem_fence_output (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge)
     (dropProdShmem dropConsShmem : Bool) (cs : Schedule) :
-    ¬ Violates (launch (t01 cmp Bool.false Bool.false dropProdShmem dropConsShmem))
+    ¬ Violates (launch (t01 cmp Bool.false
+      (dropProdShmem := dropProdShmem) (dropConsShmem := dropConsShmem)))
       init cs (fun f => readOut f = some 10) :=
   no_bad_output _ _ (no_shmem_control cmp hc dropProdShmem dropConsShmem) cs
 
@@ -637,6 +645,7 @@ theorem unmutated_controls (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge)
 #axiomsClean unmutated_controls
 #print_trust_assumptions unmutated_controls
 #axiomsClean remove_wait_refuted
+#axiomsClean t01_remove_wait_refuted
 #axiomsClean early_read_refuted
 #axiomsClean original_outputs
 #axiomsClean narrow_scope
@@ -668,6 +677,7 @@ theorem unmutated_controls (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge)
 #axiomsClean weaken_release_refuted
 #axiomsClean a07_release_control
 #print_trust_assumptions remove_wait_refuted
+#print_trust_assumptions t01_remove_wait_refuted
 #print_trust_assumptions early_read_refuted
 #print_trust_assumptions noncoherent_load
 #print_trust_assumptions GlobalOperand.rejected
