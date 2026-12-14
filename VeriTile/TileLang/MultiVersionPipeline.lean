@@ -45,8 +45,13 @@ Model and premises:
   overwritten before read within an iteration). Multi-versioning a loop-carried buffer violates
   this premise and can diverge from the single-version serial loop even when pipelined and
   serial multi-version runs agree.
-* **Version-count analysis premise:** `tilelangComputeBufferVersions` transcribes
-  `ComputeBufferVersions` (`L1478-1533`) under conservative conflict. Because
+* **Version-count analysis premise and limit:** `tilelangComputeBufferVersions` transcribes
+  `ComputeBufferVersions` (`L1478-1533`) under conservative conflict (assuming every ordered
+  cross-stage writer/reader pair may conflict). It equals the pinned count when no ordered
+  cross-stage pair exists or at least one such pair may conflict; otherwise (when every ordered
+  cross-stage pair has regions that `PipelineRegionsMayConflict` proves disjoint), the pinned
+  pass allocates one fewer version, and this result does not apply (over-approximating versions
+  is the unsound direction for a claim about the compiled kernel). Because
   `GetBufferAccessInfo` updates `def` on writes (`min`) and `use` on reads (`max`), the
   formula guarantees `pairRequiredVersions` for every writer/reader pair (`stage w < stage r`),
   and covers all conflicts on buffer `b` when all writes to `b` occur in stage `def` and no read
@@ -715,13 +720,17 @@ def hasOrderedCrossStagePair (order stage : List Nat) (writers readers : List Na
     readers.any fun r =>
       decide (order.getD w 0 < order.getD r 0) && decide (stage.getD w 0 < stage.getD r 0)
 
-/-- Unsigned (#1550, #102 Q2 (b)). Exact transcription of `ComputeBufferVersions`
-(`src/transform/inject_pipeline.cc:1478-1533`, conservative region overlap, no
-`double_buffer_scope` override):
+/-- Unsigned (#1550, #102 Q2 (b)). Conservative-overlap transcription of `ComputeBufferVersions`
+(`src/transform/inject_pipeline.cc:1478-1533`, no `double_buffer_scope` override):
 * `1` when the buffer has no writer (`def == -1`), no reader, or `use < def` (`num_versions ≤ 1`);
 * `use - def + 1` when `def < use` and some writer/reader pair has
   `order w < order r ∧ stage w < stage r`;
-* `use - def` (`(use - def + 1) - 1`) otherwise when `def < use`. -/
+* `use - def` (`(use - def + 1) - 1`) otherwise when `def < use`.
+
+**Limit (disjoint regions):** Equals the pinned count when no ordered cross-stage pair exists or at
+least one such pair may conflict (`PipelineRegionsMayConflict`); otherwise (when every ordered
+cross-stage pair has regions that `PipelineRegionsMayConflict` proves disjoint), the pinned pass
+allocates one fewer version, and this result does not apply. -/
 def tilelangComputeBufferVersions (order stage : List Nat) (writers readers : List Nat) : Nat :=
   match defStage stage writers, useStage stage readers with
   | none, _ => 1
