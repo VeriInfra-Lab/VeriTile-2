@@ -13,9 +13,10 @@ non-zero contributions from every rank and both contraction lanes:
 - Verifies `SoundLaunch`, `DRF`, `noFault`, `ImplementsAll`, `Completes`, and
   `CanCompleteFromEveryPrefix` for the concrete launch.
 - Reads back all 8 final S3 `bf16` output cells (`outAddr r q`) on every completed
-  schedule, checking the S3 real-valued sums (`84, 122, 108, 158, 132, 194, 156, 230`)
+  schedule, checking the S3 real-valued sums (`98, 126, 122, 158, 146, 190, 170, 222`)
   against signed S7 `gemmReduceScatter` (every input, product, GEMM tile, ring
-  partial sum, and final readback lies in `[1, 230]` and is exact in BF16; the
+  partial sum, and final readback lies in `[1, 222]` and is exact in BF16, with all
+  8 products per output cell strictly distinct and nonzero; the
   underlying distributed-kernel theorems still track mathematical values over exact
   reals under dtype-erased S3 semantics with no hardware rounding claim),
   plus frame preservation on an untouched neighbor cell (`42`).
@@ -41,19 +42,20 @@ open VeriTile.Tests.FetchAddObservation (putCellWrites)
 noncomputable section
 
 /-- Concrete 4-rank LHS tensor `A` of shape `[4 * 1, 2]`:
-`A p (r, k) = (p + 1) + r + k`. Every input, product, GEMM sum, ring partial sum,
-and final readback lies in `[1, 230]` and is exact in BF16. -/
+`A p (r, k) = 1 + p + r + 2 * k`. Every input, product, GEMM sum, ring partial sum,
+and final readback lies in `[1, 222]` and is exact in BF16, and all 8 products per
+output cell are strictly distinct and nonzero. -/
 def concreteA : RankTensor 4 (TileIndex [4 * 1, 2]) := fun p idx =>
   let r : Fin 4 := (finProdFinEquiv.symm idx.1).1
   let k : Fin 2 := idx.2.1
-  (((p.val + 1) + r.val + k.val : Nat) : ℝ)
+  ((1 + p.val + r.val + 2 * k.val : Nat) : ℝ)
 
 /-- Concrete 4-rank RHS tensor `B` of shape `[2, 2]`:
-`B p (k, c) = p + (k + 1) * (c + 1)`. -/
+`B p (k, c) = 1 + p + k + c`. -/
 def concreteB : RankTensor 4 (TileIndex [2, 2]) := fun p idx =>
   let k : Fin 2 := idx.1
   let c : Fin 2 := idx.2.1
-  ((p.val + (k.val + 1) * (c.val + 1) : Nat) : ℝ)
+  ((1 + p.val + k.val + c.val : Nat) : ℝ)
 
 /-- Producer post-GEMM shard values derived from `concreteA` and `concreteB`. -/
 def concreteVals : Fin 4 → Fin 4 → Bool → ℝ :=
@@ -111,14 +113,14 @@ theorem cleanInit_k21Env : RingK21Env cleanInit := by
 no hardware floating-point rounding claim). -/
 def expectedOut (r : Fin 4) (q : Bool) : ℝ :=
   match r.val, q with
-  | 0, Bool.false => 84
-  | 0, Bool.true  => 122
-  | 1, Bool.false => 108
+  | 0, Bool.false => 98
+  | 0, Bool.true  => 126
+  | 1, Bool.false => 122
   | 1, Bool.true  => 158
-  | 2, Bool.false => 132
-  | 2, Bool.true  => 194
-  | _, Bool.false => 156
-  | _, Bool.true  => 230
+  | 2, Bool.false => 146
+  | 2, Bool.true  => 190
+  | _, Bool.false => 170
+  | _, Bool.true  => 222
 
 private theorem concrete_sum_eq (r : Fin 4) (q : Bool) :
     (∑ p : Fin 4, ∑ k : Fin 2,
@@ -160,21 +162,21 @@ theorem concrete_ring_judgments :
   · rw [hFrame neighborAddr neighbor_not_written]; simp [cleanInit]
 
 /-- Concrete witness of a completed run whose 8 final S3 `bf16` output cells hold
-the S7 real-valued sums (`84, 122, 108, 158, 132, 194, 156, 230`, all BF16-representable;
+the S7 real-valued sums (`98, 126, 122, 158, 146, 190, 170, 222`, all BF16-representable;
 dtype-erased S3 real semantics, no floating-point rounding claim) and whose untouched
 neighbor stays `42`. -/
 theorem concrete_completed_readback :
     ∃ sched final,
       Run (launch putCellWrites concreteVals) ((launch putCellWrites concreteVals).initial cleanInit) sched final ∧
       Complete final ∧
-      final.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 84) ∧
-      final.mem.cell (outAddr ⟨0, by decide⟩ Bool.true)  = .of .bf16 (some 122) ∧
-      final.mem.cell (outAddr ⟨1, by decide⟩ Bool.false) = .of .bf16 (some 108) ∧
+      final.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 98) ∧
+      final.mem.cell (outAddr ⟨0, by decide⟩ Bool.true)  = .of .bf16 (some 126) ∧
+      final.mem.cell (outAddr ⟨1, by decide⟩ Bool.false) = .of .bf16 (some 122) ∧
       final.mem.cell (outAddr ⟨1, by decide⟩ Bool.true)  = .of .bf16 (some 158) ∧
-      final.mem.cell (outAddr ⟨2, by decide⟩ Bool.false) = .of .bf16 (some 132) ∧
-      final.mem.cell (outAddr ⟨2, by decide⟩ Bool.true)  = .of .bf16 (some 194) ∧
-      final.mem.cell (outAddr ⟨3, by decide⟩ Bool.false) = .of .bf16 (some 156) ∧
-      final.mem.cell (outAddr ⟨3, by decide⟩ Bool.true)  = .of .bf16 (some 230) ∧
+      final.mem.cell (outAddr ⟨2, by decide⟩ Bool.false) = .of .bf16 (some 146) ∧
+      final.mem.cell (outAddr ⟨2, by decide⟩ Bool.true)  = .of .bf16 (some 190) ∧
+      final.mem.cell (outAddr ⟨3, by decide⟩ Bool.false) = .of .bf16 (some 170) ∧
+      final.mem.cell (outAddr ⟨3, by decide⟩ Bool.true)  = .of .bf16 (some 222) ∧
       final.mem.cell neighborAddr = .of .nat 42 := by
   obtain ⟨hImp, ⟨sched, final, run, done_, _⟩, _⟩ := concrete_ring_judgments
   obtain ⟨hOut, hFrame, _⟩ := hImp.2 sched final run done_

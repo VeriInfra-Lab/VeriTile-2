@@ -15,6 +15,10 @@ in or read back from typed floating-point cells (including inline `.of .<dtype>`
 `<dtype>Val (...) = ...`, `FP.Value.toRat? = some ...`, conditional branches, and
 same-file lookup tables such as `def expectedOut`), and checks exact representability
 via rational arithmetic (`fractions.Fraction`).
+
+shortcut: this checker inspects literal cell values and same-file tables only; computed
+readbacks (such as `gemmSum ...`) and intermediate partial sums are checked by hand,
+not by this checker.
 """
 from __future__ import annotations
 
