@@ -49,7 +49,7 @@ from launch scalars, pointer aliases, `v` and names bound by a pointer
 parameter's element width `tl.constexpr(p.dtype.element_ty.primitive_bitwidth) // k`),
 together with its entry (the
 last CTA operation is a `__syncthreads` or a cooperative grid barrier) and
-exit (`exitCheck`: no `quiet`, `fence`, `membar`, or write through a source
+exit (`exitCheck`: no `quiet`, `fence`, `membar`, `__fence`, or write through a source
 pointer's root up to the next barrier; a `quiet` before any NVSHMEM barrier,
 and the first `quiet` immediately followed by `__syncthreads`). Pointer roots
 follow the binding in force (`Flow.roots`). The statement is emitted as the CTA
@@ -384,8 +384,12 @@ private def warpMsg (what : String) : MessageData :=
 private def exitCheck (s : Flow) (raw : Syntax) (rest : List Syntax) : CheckM Flow := do
   let ns := nodesOf raw
   if let some sources := s.window then
-    if let some n := ns.find? fun n => ["libshmem_device.quiet", "libshmem_device.fence", "membar"].contains (head n) then
-      throwErrorAt raw (warpMsg s!"no {head n} before the next barrier")
+    -- `__fence(...)` is a call of the identifier `__fence` here; it becomes a `membar` only
+    -- after this pass (TypedPointers `lower`), so it is refused by its own name (#1608 R31).
+    let fence := fun n : Syntax => n.isIdent && n.getId.eraseMacroScopes == `__fence
+    if let some n := ns.find? fun n => fence n ||
+        ["libshmem_device.quiet", "libshmem_device.fence", "membar", "__fence"].contains (head n) then
+      throwErrorAt raw (warpMsg s!"no {if fence n then "__fence" else head n} before the next barrier")
     let roots := taint s.roots raw
     -- A procedure call (an explicit region) is refused when any name in it has a source root.
     if explicitRegion raw then
