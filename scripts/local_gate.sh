@@ -387,7 +387,8 @@ else
              "lake build bench.dist.tutorials.T03.Proofs.HostRounds tests.lean.dist.Tutorial03HostRounds bench.dist.tutorials.T03.Proofs.AllSchedules tests.lean.dist.Tutorial03AllCalls bench.dist.tutorials.T03.Proofs.HostInit tests.lean.dist.T03Initialization"
              "lake build bench.dist.tutorials.T03.Proofs.WaitingCta tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta"
              "lake build bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid"
-             "lake build bench.dist.tutorials.T03.Proofs.RoundOrder tests.lean.dist.T03Overlap tests.lean.dist.T03OverlapSigned")
+             "lake build bench.dist.tutorials.T03.Proofs.RoundOrder tests.lean.dist.T03Overlap tests.lean.dist.T03OverlapSigned"
+             "lake build bench.dist.tutorials.T03.Proofs.HostOverlapResult bench.dist.tutorials.T03.Proofs.HostOverlapWitness tests.lean.dist.T03HostDomain tests.lean.dist.T03HostReuse")
   commands+=("lake build bench.dist.tutorials.T04.Kernels bench.dist.tutorials.T04.QuantKernels bench.dist.tutorials.T04.Proofs.QuantSafety tests.lean.dist.Tutorial04QuantSafety bench.dist.tutorials.T04.Proofs.QuantFinalMemory tests.lean.dist.T04QuantFinalMemory"
              "lake build bench.dist.tutorials.T04.Proofs.HostLayout tests.lean.dist.Tutorial04HostLayout"
              "lake build bench.dist.tutorials.T04.Proofs.RoutedLaunch tests.lean.dist.Tutorial04RoutedLaunch bench.dist.tutorials.T04.Proofs.GridSignals tests.lean.dist.T04GridSignals"
