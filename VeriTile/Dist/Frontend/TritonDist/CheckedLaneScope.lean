@@ -212,6 +212,12 @@ private def assignment (raw : Syntax) : Bool :=
   | `(tritonStmt| $_:ident = $_:tritonExpr) => Bool.true
   | _ => Bool.false
 
+/-- A binding of the procedure inliner's fresh alias for a pointer actual (`DistProcedures.fresh`). -/
+private def procAlias (raw : Syntax) : Bool :=
+  match (⟨raw⟩ : Statement) with
+  | `(tritonStmt| $id:ident = $_:tritonExpr) => id.getId.eraseMacroScopes.toString.startsWith "vt_dist_proc_"
+  | _ => Bool.false
+
 private def missingExit : String :=
   "TritonDist: implicit region requires a closing __syncthreads before CTA work"
 
@@ -348,7 +354,9 @@ private def r3Between (q : Syntax) : String :=
     r3Msg "refuses a branch between the elected branch and its quiet"
   else if r3Store q then r3Msg "refuses a store between the elected branch and its quiet"
   else if assignment q && r3Load q then r3Msg "refuses a load between the elected branch and its quiet"
-  else if assignment q then r3Msg "refuses a binding between the elected branch and its quiet"
+  -- The inliner's alias of a pointer actual (`vt_dist_proc_…`) starts a CTA procedure call (R20).
+  else if assignment q && !procAlias q then
+    r3Msg "refuses a binding between the elected branch and its quiet"
   else r3QuietMsg
 
 /-- The target shape: the branch, a CTA `quiet`, then a `__syncthreads` or a grid barrier. -/
