@@ -1,0 +1,247 @@
+{
+  "protocol": 1,
+  "batch_id": "dist-tutorials-002",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Ticket #144 ([C-I4.2] Tutorials 05 and 07): protocol 1 distributed execution of pinned repaired tutorials 05 (intra-node reduce-scatter) and 07 (overlapping all-gather + GEMM) on one NVLink pair (2 local ranks, sm_90, 5 repeats per test).",
+    "Tutorial 05 uses bench/dist/tutorials/T05/05-intra-node-reduce-scatter-fixed.py (which fixes only the imported-call NameError on line 211 of the original) on two shapes: t05/exact_aligned (256x64 per rank, int8 inputs cast to bf16 so every two-rank sum is exact in bf16) and t05/bf16_boundary (257x72 per rank, non-divisible partial row and column tiles with 16-byte TMA stride alignment).",
+    "Tutorial 07 uses bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py (the repaired single-family NVSHMEM producer/consumer variant) on two shapes: t07/aligned (128 rows/rank, N=128, K=64) and t07/straddle_boundary (129 rows/rank, N=128, K=128, exercising persistent multi-turn CTA execution and a straddling row tile that waits on both source ranks).",
+    "All judging happens on the development side via experiments/interp_gpu/batches/dist-tutorials-002/judge.py; observed outputs outside the model-allowed / sampled-schedule output set are escalated to the user."
+  ],
+  "tests": [
+    {
+      "id": "t05/exact_aligned",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/dist-tutorials-002/harness.py::run_t05",
+      "launch": {
+        "tutorial": "T05",
+        "rows": 256,
+        "N": 64,
+        "input_cast": "bf16"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            2,
+            512,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5001
+          },
+          "sha256": "0dc2a0be47182757459fb964961f76e483d68142f7d5438d1952b7c5e309fb6c"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "t05/bf16_boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/dist-tutorials-002/harness.py::run_t05",
+      "launch": {
+        "tutorial": "T05",
+        "rows": 257,
+        "N": 72,
+        "input_cast": null
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            514,
+            72
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 5002
+          },
+          "sha256": "f226c0b1084e5f779a4d53821bc018845cdaadb066e49f65fd42afb15fe70df3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            257,
+            72
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "t07/aligned",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/dist-tutorials-002/harness.py::run_t07",
+      "launch": {
+        "tutorial": "T07",
+        "rows": 128,
+        "N_per_rank": 128,
+        "K": 64,
+        "BLOCK_M": 128,
+        "BLOCK_N": 128,
+        "BLOCK_K": 64,
+        "group_size_m": 8,
+        "num_warps": 8,
+        "num_stages": 3,
+        "ready_value": 1,
+        "NUM_SMS": 2,
+        "grid": [
+          2
+        ]
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            128,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 7001
+          },
+          "sha256": "9c0fe9143da9a7b27c93b9aa48cf8c8f21c9906bda1fe111467637992f66b6e9"
+        },
+        {
+          "name": "B",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            128,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 7002
+          },
+          "sha256": "62b32a112eca5e9be1c228d5574fc48c1c40962c7383cb87ec92ba4ce629e60c"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "C",
+          "dtype": "fp16",
+          "shape": [
+            256,
+            128
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "t07/straddle_boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/dist-tutorials-002/harness.py::run_t07",
+      "launch": {
+        "tutorial": "T07",
+        "rows": 129,
+        "N_per_rank": 128,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 128,
+        "BLOCK_K": 64,
+        "group_size_m": 8,
+        "num_warps": 8,
+        "num_stages": 3,
+        "ready_value": 1,
+        "NUM_SMS": 2,
+        "grid": [
+          2
+        ]
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            129,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 7003
+          },
+          "sha256": "64329669c2d789d50cb1cc7110381c5414e46567a7b9f299821ce8ba53a97911"
+        },
+        {
+          "name": "B",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            128,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 7004
+          },
+          "sha256": "a2ed39136d4a84dfceb994e11393796ad1c031a2127943cb5bded57c16142cbd"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "C",
+          "dtype": "fp16",
+          "shape": [
+            258,
+            128
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    }
+  ]
+}

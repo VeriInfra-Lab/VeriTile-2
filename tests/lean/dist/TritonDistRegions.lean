@@ -513,13 +513,145 @@ example (p : RegionName) : Body := triton {
   libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
 }
 
--- A thread-zero signal alone requires no barrier.
+-- #1577 item 2 (region-free elected-signal after-side check): CTA work after an
+-- elected thread-0 `signal_op` requires a closing CTA `__syncthreads()` or
+-- cooperative `barrier_on_this_grid` (optionally preceded by `quiet()`).
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
 example (p : RegionName) : Body := triton {
   lane = tid(0)
   if lane == 0 {
     libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
   }
   libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- #1577 item 2 probe: elected signal followed by CTA `tl.store` without barrier.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
+example (p q : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  tl.store(q, 0)
+}
+
+-- #1577 item 2 probe: `quiet()` without a closing exit barrier before CTA work.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
+example (p q : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+  tl.store(q, 0)
+}
+
+-- #1577 item 2 probe: trailing `quiet()` after elected release without closing barrier.
+/-- error: TritonDist: thread-0 release with quiet() requires a closing CTA __syncthreads() or cooperative barrier_on_this_grid -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+}
+
+-- #1577 item 2 probe: non-cooperative `barrier_on_this_grid` does not discharge exit.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
+example (p q g : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+  barrier_on_this_grid(g, false)
+  tl.store(q, 0)
+}
+
+-- #1577 item 2 probe: one-armed barrier leaves the else arm unbarriered.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
+example (p q : RegionName) (branch : Nat) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  if $(branch) == 0 {
+    __syncthreads()
+  }
+  tl.store(q, 0)
+}
+
+-- #1577 item 2 probe: loop back-edge without a closing barrier before the next iteration's CTA store.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
+example (p q : RegionName) : Body := triton {
+  lane = tid(0)
+  for i in range(2) {
+    tl.store(q + i, 1)
+    __syncthreads()
+    if lane == 0 {
+      libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
+-- #1577 item 2 reverse controls:
+-- (a) terminal elected signal with no subsequent CTA work is accepted.
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+-- (b) closing `__syncthreads()` discharges subsequent CTA communication.
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  __syncthreads()
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- (c) A13 reading-3 exit window (`quiet()` then `__syncthreads()`) discharges subsequent CTA work.
+example (p q : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+  __syncthreads()
+  tl.store(q, 0)
+}
+
+-- (d) `quiet()` then cooperative `barrier_on_this_grid` discharges subsequent CTA work.
+example (p q g : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+  barrier_on_this_grid(g, true)
+  tl.store(q, 0)
+}
+
+-- (e) Conditional elected release discharged by a closing `__syncthreads()` before CTA work.
+example (p q : RegionName) (branch : Nat) : Body := triton {
+  lane = tid(0)
+  if $(branch) == 0 {
+    if lane == 0 {
+      libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+  __syncthreads()
+  tl.store(q, 1)
 }
 
 -- A second thread-zero signal does not discharge the first wait.
