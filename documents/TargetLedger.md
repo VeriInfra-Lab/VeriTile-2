@@ -2,7 +2,7 @@
 
 Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row per target kernel. Each row states which result holds, whether the Lean object is connected to the real source, and the evidence. A kernel-proof pull request updates its row ([ContributorGuide.md](ContributorGuide.md), rule 15).
 
-**State.** Updated on 2026-12-14 against fork `main` at `c4c86c859`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
+**State.** Updated on 2026-12-14 against fork `main` at `d07721849`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
 
 ## Rules
 
@@ -43,6 +43,7 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 | DeepEP v1 intranode | 7 | 0 | 0 | 0 | 3 (K25, K26, K28) | 0 | 4 |
 | MoE | 8 | 0 | 5 (D1; repaired host wrapper, single call, `num_sm = W`, copy loop abstracted) (D2; repaired cw variant, threads collapsed with no refinement, serial order of the two exchange calls assumed, 2 ranks × 2 CTAs, `MAJOR_ALIGN ≤ 1`) (D5; repaired, guarded PC wrapper on the compiled cursor, hand-written producer payload, `P = 32` with `BLOCK_SIZE_N = 1`) (D6; repaired, consumer only, grid model with the CTA barrier site erased, routing tables and the gathered input as named premises) (D4; repaired, compiled slices behind a model GEMM store, whole-CTA ring agents under A13, 2 ranks with 1 token each, `N = 1`, first call, ring writer side under A21 and reader side under A22) | 0 | 1 (D3) | 0 | 2 |
 | nanoGPT | 23 | 12 (embedding forward, GELU, cross-entropy, gradient clipping, generation temperature/top-k (Triton) and generation multinomial sampling (Triton), grid level; LayerNorm, Linear, causal attention forward and AdamW, per program; TileLang generation temperature/top-k on one cell with a supplied threshold and TileLang generation multinomial sampling per step and iterated whole-row) | 0 | 0 | 0 | 2 (embedding backward; causal attention backward) | 9 |
+| Total | 59 | 18 | 11 | 8 | 4 | 2 | 16 |
 
 ## 1. Triton-distributed tutorials 01–08
 
@@ -243,7 +244,13 @@ These are rows of [the kernel manifest](../scripts/kernel-manifest.tsv), not tar
 
 ## 6. Not checked
 
-- No Lean file was built and no proof was re-run for this ledger. Each result rests on the theorem statements read at the base above and on the tickets and pull requests cited.
-- "Connected" was judged by reading the modules and the gate step that builds them; no source-to-Lean check was run.
+**Checked automatically in the gate (`scripts/check_ledger_summary.py`, [#1707](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1707)):**
+- Every Summary group row matches its section table's row count, per-result counts, and named row identifiers, and the `Total` row (`59` rows) equals the sum of the group rows across every column.
+- Every `Signed` list in this ledger names declarations present in [FrozenStatements.tsv](dist/FrozenStatements.tsv) (scoped to the row's linked benchmark modules; assumption registrations named in D4 are checked against [FrozenDefinitions.tsv](dist/FrozenDefinitions.tsv), and file-level `Spec.lean` sign-offs against frozen module entries).
+- Every `**State.**` line matches the canonical format with a valid calendar date and a base commit reachable as an ancestor of `HEAD` (refreshable via `python3 scripts/check_ledger_summary.py --update-state`).
+
+**Remaining manual / not checked by the ledger script:**
+- No Lean file was built and no proof was re-run by `scripts/check_ledger_summary.py` itself (Lean builds and frozen fingerprints are checked separately by `scripts/local_gate.sh` and `scripts/check_frozen_statements.py`). Each row's prose summary rests on the theorem statements read at the base above and on the tickets and pull requests cited.
+- "Connected" was judged by reading the modules and the gate step that builds them; `scripts/check_ledger_summary.py` does not run source-to-Lean checks (those run as separate steps of `scripts/local_gate.sh`).
 - Inferences marked (I) and quoted from #664 come from an applicability table that is not in the repository.
 - **Front-end signal-word guard limit ([#1577](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1577)):** `TritonDist.projectFlat` refuses upstream `tl.store`/`tl.load` on cells declared `.nvshmem` in `LaunchArgs.signalRegion`, whereas the `Cursor.prepare` / `agentProgram` / `agentProgramLocal` path does not guard `tl.store`/`tl.load` on declared `.nvshmem` signal words (pending decision on `#1577` option 1A).
