@@ -1333,4 +1333,175 @@ example (p q r g buf : RegionName) : Body :=
       tl.store(r, 2)
   }
 
+/-! ### Checked call exit (#1534, D3 refusal inventory row 4)
+
+The walk consumes a checked call's closing barrier and emits the reserved
+marker `__vt_checked_exit__ = 0` in its place. Right after the call's region,
+`forkBlock` reads the marker as a clean exit: the exit handoff and a next
+implicit region's entry handoff have no CTA work between them, as with one
+source `__syncthreads()`. Other readings still see the region's CTA work. -/
+
+/-- Test only: elaborate as the procedure adapter does after the checked walk
+(the internal option is not registered, so a source cannot set it). -/
+elab "after_checked_scope%" t:term : term <= expected =>
+  Lean.withOptions (·.setBool `tritonDist.checkedExitMarker Bool.true) (Lean.Elab.Term.elabTerm t expected)
+
+-- Accepted: the marker as the walk emits it, then a thread-0 implicit region
+-- with its closing barrier. It elaborates to the program with one source barrier.
+private def exitMarker (q r : RegionName) : Body := after_checked_scope% triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+  __vt_checked_exit__ = 0
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
+private def exitBarrier (q r : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+  __syncthreads()
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+theorem checkedExitIsOneBarrier : exitMarker "q" "r" = exitBarrier "q" "r" := by rfl'
+#axiomsClean checkedExitIsOneBarrier
+
+-- The D3 L279 shape through the adapter: the entry of the thread-0 region is
+-- now accepted; what remains refused is its missing closing barrier (row 5).
+-- Before #1534 this was "requires a separating __syncthreads after CTA work".
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+  }
+
+-- Reverse control: CTA work between the consumed barrier and the region.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+  }
+
+-- Reverse control: the marker counts only right after the region.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r : RegionName) : Body := after_checked_scope% triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+  tl.store(q, 1)
+  __vt_checked_exit__ = 0
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
+-- Reverse controls for the join of `checkedExit`: CTA work reaches the
+-- thread-0 region without a barrier on one path, so every one is refused.
+-- (5a) The marker on one arm, CTA work on the other.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (q r : RegionName) : Body := after_checked_scope% triton {
+  t = tid(0)
+  pid = tl.program_id(0)
+  if pid == 0 {
+    with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+    __vt_checked_exit__ = 0
+  } else {
+    tl.store(q, 1)
+  }
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
+-- (5b) CTA work before a one-armed `if` holding the region and the marker.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (q r : RegionName) : Body := after_checked_scope% triton {
+  t = tid(0)
+  pid = tl.program_id(0)
+  tl.store(q, 1)
+  if pid == 0 {
+    with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+    __vt_checked_exit__ = 0
+  }
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
+-- (6b) CTA work, then a loop of region and marker: the zero-trip path is dirty.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (q r : RegionName) : Body := after_checked_scope% triton {
+  t = tid(0)
+  num = tl.num_programs(0)
+  tl.store(q, 1)
+  for i in range(num) {
+    with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+    __vt_checked_exit__ = 0
+  }
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
+-- Reverse control: an ordinary region with no barrier keeps its refusal.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
+-- Reverse controls: a source that spells the marker, through the adapter
+-- and in a plain quotation.
+/-- error: TritonDist: the name __vt_checked_exit__ is reserved for a checked call exit -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __vt_checked_exit__ = 0
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+  }
+
+/-- error: TritonDist: the name __vt_checked_exit__ is reserved for a checked call exit -/
+#guard_msgs in
+example (p q r : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+  __vt_checked_exit__ = 0
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
 end VeriTile.Tests.CheckedLaneScope
