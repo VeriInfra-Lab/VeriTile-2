@@ -282,6 +282,7 @@ FWD_GET = ("                fwd_buffer + tl.cast((tgt_local_rank * nnodes + src_
            "                                     tl.int64) * token_len_elem_i64,\n"
            "                tl.cast(split_val, tl.int64) * token_len_bytes_i64,\n"
            "                rank,\n")
+TOKENS_END = "            st(send_recv_num_tokens + stage * 2 + 1, num_recv_tokens, scope='gpu', semantic='release')\n"
 PULL_SOURCE = ("                transfer_buffer + tl.cast(src_node * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64,\n"
                "                tl.cast(split_val, tl.int64) * token_len_bytes_i64,\n"
                "                tgt_transfer_rank,\n")
@@ -370,6 +371,12 @@ REPAIRS = [
     # barrier. Not a defect fix: after C11 it orders no data. Applied after C4
     # and C11, which insert before it. The L273 `.sys` membar stays.
     ("C15", "L272", [(CAS, "")]),
+    # C16 (owner 2026-12-14, list 24, #1534 row 5, option (b')): a CTA barrier right
+    # after thread 0's token-count branch, where the pinned CAS block barrier that C15
+    # deletes ended with one. Not a defect fix: the CTA work after it does not touch
+    # send_recv_num_tokens. The front end requires it as the closing barrier of the
+    # thread-0 implicit region (A14), read as that region's closer on a lane-source path.
+    ("C16", "L274", [(TOKENS_END, TOKENS_END + "        __syncthreads()\n")]),
     # H1: the descriptor region (C9/C10) needs 2 * nsplits words.
     ("H1", "L360, L369, L437", [
         ("        assert self.split_meta_buf.numel() >= 9 * self.nsplits\n",
@@ -393,7 +400,7 @@ REPAIRS = [
 ]
 HOST = {"H1", "H2"}
 # Non-repair changes: front-end spellings that fix no defect and leave the
-# program unchanged. Listed apart from C1-C15/H1-H2, applied after them.
+# program unchanged. Listed apart from C1-C16/H1-H2, applied after them.
 CAST = "(tl.cast(nsplits, tl.int32) - 1)"
 NON_REPAIRS = [
     # N1 (#1534 refusal 3, coordinator decision 3c): the front end lowers
@@ -428,10 +435,11 @@ FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) an
                  "SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its "
                  "reader with put, quiet and signal, the reader waits on its own words and reads its own memory, "
                  "host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted "
-                 "(owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py); "
+                 "(owner 2026-12-11, #1451 Q-a (b)), a CTA barrier closing thread 0's token-count branch in its place "
+                 "(owner 2026-12-14, #1534 row 5) (C1-C16, H1-H2 in check_sources.py); "
                  "non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L267-271, "
                  "rank_major_in_splits chosen once at L137 (L155 dropped)")
-FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 and non-repairs N1-N2 in check_sources.py); "
+FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C16 and non-repairs N1-N2 in check_sources.py); "
                          "the two pinned callees bound as checked procedures; reading 4 enabled (READING4_OPTION)")
 # Reading 4 (warp-strided puts, D3 decision page §5 item 2; draft clause 657272bf…): the
 # repaired quotation is one of the two places scripts/check_implicit_region_exceptions.py
@@ -635,6 +643,10 @@ def verify_repair_semantics(source):
                                      "libshmem_device.NVSHMEM_CMP_EQ", "2 * world_size"):
         raise ValueError("CTA 0 must first wait on the metadata word with a SHMEM-family wait")  # C3
     block = cta0[0].body
+    tokens = [i for i, t in enumerate(block) if isinstance(t, ast.If) and ast.unparse(t.test) == "thread_idx == 0"
+              and any(ast.unparse(c.args[0]).startswith("send_recv_num_tokens") for c in walk_calls(t, "st"))]
+    if len(tokens) != 1 or tokens[0] + 1 >= len(block) or not is_call(block[tokens[0] + 1], "__syncthreads"):
+        raise ValueError("thread 0's token-count branch must be followed immediately by a CTA barrier")  # C16
     waits = [i for i, t in enumerate(block) if is_wait_loop(t, "range(nnodes)", "per_node_data_signal",
                                                             "libshmem_device.NVSHMEM_CMP_GE", "num_pid - 1")]
     if len(waits) != 1:
@@ -743,7 +755,8 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
                "C7": "follow the issuer's quiet", "C8": "zeroed by signal_op SET",
                "C9": "names differ", "C10": "size and relay offset", "C11": "expected one signal on fwd_signal",
                "C12": "own forward words", "C13": "own forward slots", "C14": "own metadata word",
-               "C15": "CAS barrier must be deleted", "H1": "descriptor region",
+               "C15": "CAS barrier must be deleted", "C16": "token-count branch must be followed immediately",
+               "H1": "descriptor region",
                "H2": "forward slots differ"}
     for name, *_ in REPAIRS:
         check_ = verify_host if name in HOST else verify_repair_semantics
@@ -863,7 +876,8 @@ def main():
           f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and every signal, "
           f"SHMEM-family waits, signal words zeroed by SET with a quiet and a CTA barrier right after, the relay forwards after its own wait, the reader waits "
           f"on its own words and reads its own memory, metadata read only after the wait (P8); host buffers grown; "
-          f"no L272 CAS barrier and no plain store to a signal word (C15).")
+          f"no L272 CAS barrier and no plain store to a signal word (C15); a CTA barrier right after thread 0's "
+          f"token-count branch (C16).")
     print(f"Non-repair changes: {len(NON_REPAIRS)} listed, not defect fixes: "
           + "; ".join(f"{name} ({where})" for name, where, _ in NON_REPAIRS)
           + " (N1: explicit int32 cast of nsplits in `p + nsplits - 1`; N2: constexpr table choice at L137 "
