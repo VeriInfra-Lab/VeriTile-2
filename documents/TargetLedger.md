@@ -186,7 +186,7 @@ rows. K20 is the separate multi-node branch outside the single-node T08 claim.
 | K18 | Links and transport for the paired global producer launch. |
 | K19 | Links for the fixed global ring. The producer counter is local. |
 | K21 | Links and transport for ring publication. Check §5.9 separately for reuse. |
-| D1 | Transport for the two §5.9 barriers. Links for the separate global two-call comparison. |
+| D1 | Atomic for the K11 call in the intra-node branch (D1:95–97), outside the signed single call. Transport for the two §5.9 barriers. Links for the separate global two-call comparison. |
 | D2 | Atomic for K11, transport for the gets. Links if relying on global visibility. |
 | D3 | Transport across nodes. Atomic on the old K11 relay only. Links cannot justify global visibility between nodes. |
 | D4 | Atomic and links for A2A. Transport for ring signal publication and waiting. |
