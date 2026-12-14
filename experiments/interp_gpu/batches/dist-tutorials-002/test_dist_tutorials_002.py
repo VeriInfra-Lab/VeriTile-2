@@ -11,10 +11,11 @@ from contextlib import redirect_stderr, redirect_stdout
 BATCH_DIR = Path(__file__).resolve().parent
 ROOT = BATCH_DIR.parents[3]
 SCRIPTS = ROOT / 'scripts'
-for path in (str(SCRIPTS), str(BATCH_DIR)):
+for path in (str(ROOT), str(SCRIPTS), str(BATCH_DIR)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from experiments.interp_gpu.smoke.platform_fixture import platform_record
 from gpurun import run as gpu_run
 from interp import gen_inputs, tensorfile
 from interp.compare import decode
@@ -89,8 +90,10 @@ def build_bundle(bundle_dir, batch, references, overrides=None, statuses=None,
         test_dir = bundle_dir / test_id
         test_dir.mkdir(parents=True, exist_ok=True)
 
+        platform = platform_record(test)
         if status != 'ok':
             meta = {
+                'platform': platform,
                 'ranks': test['ranks'],
                 'launcher': test['launcher'],
                 'repeats': test['repeats'],
@@ -131,6 +134,7 @@ def build_bundle(bundle_dir, batch, references, overrides=None, statuses=None,
             })
 
         meta = {
+            'platform': platform,
             'ranks': test['ranks'],
             'launcher': test['launcher'],
             'repeats': test['repeats'],
@@ -374,6 +378,17 @@ class DistTutorials002Tests(unittest.TestCase):
             self.assertEqual(report['tutorials'], {'T05': 'pass', 'T07': 'not_ok'})
             self.assertEqual(report['escalations'][0]['reason'], 'gpu_status_not_ok')
             self.assertEqual(report['escalations'][0]['status'], 'timeout')
+
+    def test_missing_platform_rejects_prospective_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / 'bundle'
+            build_bundle(bundle, self.batch, self.references)
+            path = bundle / 't05/exact_aligned/meta.json'
+            meta = json.loads(path.read_text())
+            meta.pop('platform')
+            path.write_text(json.dumps(meta))
+            with self.assertRaisesRegex(judge.BundleError, 'platform'):
+                judge.judge_bundle(BATCH_DIR, bundle, request_commit=COMMIT)
 
     def test_missing_and_corrupt_bundle_rejected_with_exit_2(self):
         # 1. Missing DONE

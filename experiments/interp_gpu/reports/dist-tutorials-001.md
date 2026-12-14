@@ -48,7 +48,11 @@ PYTHONPATH=scripts python3 experiments/interp_gpu/dist_tutorials/judge.py --chec
 python3 -B -m unittest discover -s experiments/interp_gpu/dist_tutorials -p 'test_*.py'
 ```
 
-Replay the earlier recorded `tutorial01-original-smoke-001` bundle from `gpu-results`:
+The earlier `tutorial01-original-smoke-001` bundle predates DL-03 and lacks
+platform evidence. For the original check use `smoke/tutorial01.py` at request
+commit `ecabcd164037b5b3911c32eb062bbd0c36f3c1b3`. The distributed judge
+below came later. To reproduce its explorer verdict from `gpu-results`, run
+the block at pre-DL-03 revision `da3b4958d880`.
 
 ```sh
 PYTHONPATH=scripts python3 - <<'PY'

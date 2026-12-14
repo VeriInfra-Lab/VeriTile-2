@@ -22,6 +22,8 @@ import judge
 import judge_variant
 import dispatch_variant
 from judge import ROOT
+sys.path.insert(0, str(ROOT))
+from experiments.interp_gpu.smoke.platform_fixture import add_platform
 from gpurun import run
 from interp import gen_inputs, tensorfile
 from interp.tensorfile import Tensor
@@ -196,6 +198,7 @@ class Judge(unittest.TestCase):
         (cls.written / 'batch').mkdir()
         (cls.written / 'batch/batch.json').write_text(json.dumps(batch))
         run.run_batch(cls.written / 'batch', cls.written / 'bundle', env={'gpus': [], 'versions': {}}, root=cls.written)
+        add_platform(cls.written / 'bundle', TESTS)
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -218,6 +221,15 @@ class Judge(unittest.TestCase):
 
     def verdicts(self):
         return {entry['test']: entry['verdict'] for entry in judge.judge(BATCH, self.bundle)}
+
+    def test_missing_atomic_direction_rejected_for_original_and_variant(self):
+        self.edit(TESTS[-1]['id'] + '/meta.json',
+                  lambda meta: meta['platform']['cudaDevP2PAttrNativeAtomicSupported'].pop('1->0'))
+        with self.assertRaisesRegex(ValueError, 'invalid platform record'):
+            self.verdicts()
+        self.candidate()
+        with self.assertRaisesRegex(ValueError, 'invalid platform record'):
+            judge_variant.compare_recorded(self.bundle)
 
     def test_reference_bundle_is_equal(self):
         self.assertEqual(self.verdicts(), {'intranode/identity': 'equal', 'intranode/rank_weighted': 'equal'})
@@ -276,6 +288,11 @@ class Judge(unittest.TestCase):
                 else:
                     meta[field] = {'status': 'timeout', 'ranks': 3, 'repeats': 1}[field]
                 path.write_text(json.dumps(meta))
+                if field == 'status':
+                    # A disagreement with the manifest invalidates the whole bundle.
+                    with self.assertRaisesRegex(ValueError, 'invalid platform record'):
+                        judge_variant.compare_recorded(self.bundle)
+                    continue
                 results = judge_variant.compare_recorded(self.bundle)
                 self.assertEqual([r['verdict'] for r in results], ['different', 'equal'])
                 self.assertEqual([d['output'] for d in results[0]['differences']], ['metadata'])
@@ -341,6 +358,7 @@ class Judge(unittest.TestCase):
         identity, weighted = TESTS
         self.edit(identity['id'] + '/meta.json', lambda meta: meta['distinct'].pop('rank1/combined_x'))
         self.edit('manifest.json', lambda manifest: manifest['tests'].update({weighted['id']: 'timeout'}))
+        self.edit(weighted['id'] + '/meta.json', lambda meta: meta.update(status='timeout'))
         self.assertEqual(self.verdicts(), {'intranode/identity': 'different', 'intranode/rank_weighted': 'not judged'})
 
 

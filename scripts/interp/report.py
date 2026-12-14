@@ -19,6 +19,8 @@ import json
 import os
 from pathlib import Path
 
+from gpurun.platform_facts import require_platform
+
 from . import tensorfile
 from .compare import compare
 
@@ -41,6 +43,7 @@ def build(request_dir, bundle_dir, references):
     manifest = json.loads((bundle / 'manifest.json').read_text())
     if manifest['batch_id'] != batch['batch_id']:
         raise ValueError(f"the bundle is for batch {manifest['batch_id']!r}, not {batch['batch_id']!r}")
+    require_platform(batch, bundle)
     rows = []
     for test in batch['tests']:
         status = manifest['tests'].get(test['id'], 'not_run')

@@ -36,6 +36,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from gpurun import env as gpu_env, run as gpu_run
+from gpurun.platform_facts import require_platform
 from interp import gen_inputs, tensorfile
 from interp.compare import compare, decode
 from interp.tensorfile import Tensor
@@ -327,6 +328,10 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None, allowed_states_dir=
         raise BundleError(f'invalid batch manifest in {batch_dir}: {error}') from error
 
     manifest, machine = _validate_bundle_header(batch, bundle_dir, request_commit)
+    try:
+        require_platform(batch, bundle_dir)
+    except (OSError, ValueError) as error:
+        raise BundleError(str(error)) from error
 
     test_reports = []
     escalations = []
