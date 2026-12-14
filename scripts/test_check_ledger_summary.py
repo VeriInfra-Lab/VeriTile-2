@@ -2,14 +2,19 @@
 import contextlib
 import io
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_ledger_summary import (
     FROZEN_DEFINITIONS,
     FROZEN_STATEMENTS,
     LEDGER,
     ROOT,
+    STATE_LINE,
     _row_bench_prefixes,
     check,
     check_signed,
@@ -137,15 +142,95 @@ class LedgerSummary(unittest.TestCase):
             f'expected missing-definition error, got {errors}',
         )
 
+    def test_k19_proved_signed_clause_extracted_and_mutation_fails(self):
+        text = LEDGER.read_text()
+        k19_row = next(line for line in text.splitlines() if line.startswith('| K19 '))
+        claims, parse_errors = extract_signed_claims(k19_row)
+        self.assertEqual(parse_errors, [])
+        self.assertEqual(
+            claims,
+            [
+                ('stmt', 'ring_implements_all'),
+                ('stmt', 'ring_gemm_reduce_scatter'),
+                ('stmt', 'no_early_ring_before_counter'),
+            ],
+        )
+        for old, new in [
+            ('`ring_implements_all`', '`ring_implements_allMUT`'),
+            ('`no_early_ring_before_counter`', '`no_early_ring_MUT`'),
+        ]:
+            with self.subTest(mutated=new):
+                self.assertIn(old, k19_row)
+                mutated_row = k19_row.replace(old, new, 1)
+                mutated = text.replace(k19_row, mutated_row, 1)
+                errors = check_signed(mutated)
+                expected = new.strip('`')
+                self.assertTrue(
+                    any('K19' in e and expected in e and 'FrozenStatements.tsv' in e for e in errors),
+                    f'expected K19 missing-statement error for {expected}, got {errors}',
+                )
+                with tempfile.TemporaryDirectory() as temp:
+                    copy = Path(temp) / 'TargetLedger.md'
+                    copy.write_text(mutated)
+                    with contextlib.redirect_stderr(io.StringIO()) as err:
+                        self.assertEqual(main([str(copy)]), 1)
+                    self.assertIn(expected, err.getvalue())
+
+    def test_unrecognized_signed_marker_coverage_guard_fails(self):
+        text = LEDGER.read_text()
+        k19_row = next(line for line in text.splitlines() if line.startswith('| K19 '))
+        bad_markers = [
+            '**Verified (signed, #999, 2026-12-14):** `foo`.',
+            '**Signed-list:** `foo`.',
+            '**Checked (signed, #999, 2026-12-14):** no backticks here.',
+            'Extra claim (signed, #999, 2026-12-14) `foo`.',
+            'Extra claim (signed, #165): `foo`.',
+            '**Proved (signed, K-T08.2, #165, 2026-12-10):** no backticks here.',
+        ]
+        for marker in bad_markers:
+            with self.subTest(marker=marker):
+                mutated_row = k19_row[:-1] + ' ' + marker + ' |'
+                mutated = text.replace(k19_row, mutated_row, 1)
+                errors = check_signed(mutated)
+                self.assertTrue(
+                    any('K19' in e and ('yielded 0 claims' in e or 'names no declarations' in e) for e in errors),
+                    f'expected coverage-guard parse error for {marker!r}, got {errors}',
+                )
+                with tempfile.TemporaryDirectory() as temp:
+                    copy = Path(temp) / 'TargetLedger.md'
+                    copy.write_text(mutated)
+                    with contextlib.redirect_stderr(io.StringIO()) as err:
+                        self.assertEqual(main([str(copy)]), 1)
+                    self.assertTrue(
+                        'yielded 0 claims' in err.getvalue() or 'names no declarations' in err.getvalue(),
+                        err.getvalue(),
+                    )
+
+        # Allowlisted non-claim prose/negations must not trigger parse errors.
+        allowed_lines = [
+            'Notes: (#1288, not signed; see below).',
+            'Notes: (signed S7 `AllToAllV` output).',
+            'Notes: **What the signed BF16 half says:** real-valued.',
+            'Notes: **Model (evidence only, not a signed row, #187):** prose.',
+            '| Ev | [Test.lean](../tests/lean/Test.lean) (signed, #165) | Notes |',
+        ]
+        for line in allowed_lines:
+            with self.subTest(allowed=line):
+                _, parse_errors = extract_signed_claims(line)
+                self.assertEqual(parse_errors, [])
+
     def test_state_line_validation_fails_on_bad_format_date_or_commit(self):
         text = LEDGER.read_text()
         state_line = next(line for line in text.splitlines() if line.startswith('**State.**'))
+        match = STATE_LINE.match(state_line)
+        self.assertIsNotNone(match)
+        cur_date, cur_sha = match.group(2), match.group(4)
 
-        bad_commit = text.replace(state_line, state_line.replace('`c4c86c859`', '`deadbeef0`', 1), 1)
+        bad_commit = text.replace(state_line, state_line.replace(f'`{cur_sha}`', '`deadbeef0`', 1), 1)
         errors = check_state(bad_commit, repo=ROOT)
         self.assertTrue(any('deadbeef0' in e and 'not a valid commit' in e for e in errors), errors)
 
-        bad_date = text.replace(state_line, state_line.replace('2026-12-14', '2026-02-30', 1), 1)
+        bad_date = text.replace(state_line, state_line.replace(cur_date, '2026-02-30', 1), 1)
         errors = check_state(bad_date, repo=ROOT)
         self.assertTrue(any('invalid date' in e and '2026-02-30' in e for e in errors), errors)
 
@@ -158,8 +243,14 @@ class LedgerSummary(unittest.TestCase):
 
     def test_update_state_rewrites_cleanly_and_passes_recheck(self):
         text = LEDGER.read_text()
-        stale = text.replace('2026-12-14 against fork `main` at `c4c86c859`',
-                             '2026-12-01 against fork `main` at `deadbeef0`')
+        state_line = next(line for line in text.splitlines() if line.startswith('**State.**'))
+        match = STATE_LINE.match(state_line)
+        self.assertIsNotNone(match)
+        stale_line = (
+            match.group(1) + '2026-12-01' + match.group(3) + 'deadbeef0' + match.group(5)
+            + state_line[match.end():]
+        )
+        stale = text.replace(state_line, stale_line, 1)
         with tempfile.TemporaryDirectory() as temp:
             copy = Path(temp) / 'TargetLedger.md'
             copy.write_text(stale)

@@ -12,9 +12,13 @@ Checks performed in default mode:
    - The final Summary row must be `Total`, matching the sum of group rows across
      `Rows` and every result-value column (and the sum across value columns).
 2. Signed lists:
-   - Every `Signed` list / signed declaration claim in the ledger is parsed and
-     checked against `documents/dist/FrozenStatements.tsv` (scoped to the row's
-     linked `bench/...` modules when present).
+   - Every `Signed` list / signed declaration claim in the ledger (including
+     `**Proved (signed, ...):**`) is parsed and checked against
+     `documents/dist/FrozenStatements.tsv` (scoped to the row's linked
+     `bench/...` modules when present).
+   - A coverage guard reports a parse error for any unrecognized bold heading
+     or sign-off parenthetical mentioning `signed` that yields zero claims
+     unless it matches the short explicit non-claim allowlist.
    - Assumption registrations named in a `Signed` clause (e.g. D4 A21/A22) are
      checked against `documents/dist/FrozenDefinitions.tsv`.
    - File-level `<File>.lean` signed claims (e.g. Cross-entropy `Spec.lean`) are
@@ -45,6 +49,32 @@ IDENT = re.compile(r'`([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)`')
 BENCH_LINK = re.compile(r'\(\.\./(bench/[^)#\s]+)\.lean(?:#[^)]*)?\)')
 STATE_LINE = re.compile(
     r'^(\*\*State\.\*\* Updated on )(\d{4}-\d{2}-\d{2})( against fork `main` at `)([0-9a-f]{7,40})(`\.)'
+)
+
+# Explicit allowlist for bold headings that mention `signed` as negation or prose
+# rather than introducing a list of signed declarations.
+ALLOWED_NON_CLAIM_SIGNED_BOLD = (
+    # Negated headings, e.g. "(evidence only, not a signed row, #187)".
+    re.compile(r'(?i)\bnot\s+(?:a\s+)?signed\b'),
+    # Prose headings referring to already-signed artifacts ("the signed statements",
+    # "the signed BF16 half").
+    re.compile(r'(?i)\bthe\s+signed\b'),
+)
+
+# Explicit allowlist for parentheticals starting with `(signed...` that refer to
+# a signed spec, primitive, assumption, or link badge rather than listing signed
+# declarations. Never applied when the parenthetical is followed by `:` or inside
+# an unrecognized bold heading.
+ALLOWED_NON_CLAIM_SIGNED_PARENS = (
+    # Bare status tag `(signed)` or ticket badge `(signed, #165)` on an evidence link.
+    re.compile(r'(?i)^\s*signed(?:,\s*#\d+)?\s*$'),
+    # Prose references to signed specs/primitives/decisions, e.g. "(signed S7 `...`)",
+    # "(signed with §5.9)", "(signed GPU-scope `SyncEdge` ...)", "(signed under decision list ...)".
+    re.compile(r'(?i)^\s*signed\s+(?:S\d|with\s+§|GPU-scope\b|under\s+decision\s+list\b)'),
+    # Connected-column prose describing what the signed rows abstract ("(signed rows: ...)").
+    re.compile(r'(?i)^\s*signed\s+rows:\s'),
+    # Assumption sign-off metadata checked via FrozenDefinitions ("(signed on YYYY-MM-DD, owner list ...)").
+    re.compile(r'(?i)^\s*signed\s+on\s+\d{4}-\d{2}-\d{2},\s*owner\s+list\b'),
 )
 
 
@@ -259,6 +289,54 @@ def _clause_end(text, start, stop_chars=()):
     return len(text)
 
 
+def _strip_parens(text):
+    """Remove balanced `(...)` parentheticals outside backticks."""
+    out = []
+    depth = 0
+    in_bt = False
+    for c in text:
+        if c == '`':
+            in_bt = not in_bt
+            if depth == 0:
+                out.append(c)
+        elif not in_bt:
+            if c == '(':
+                depth += 1
+            elif c == ')' and depth > 0:
+                depth -= 1
+            elif depth == 0:
+                out.append(c)
+        elif depth == 0:
+            out.append(c)
+    return ''.join(out)
+
+
+def _iter_parens(line):
+    """Yield `(start, end, inner, top_inner)` for balanced `(...)` outside backticks and link targets."""
+    stack = []
+    in_bt = False
+    found = []
+    for idx, ch in enumerate(line):
+        if ch == '`':
+            in_bt = not in_bt
+        elif not in_bt:
+            if ch == '(':
+                stack.append(idx)
+            elif ch == ')' and stack:
+                start = stack.pop()
+                if start > 0 and line[start - 1] == ']':
+                    continue
+                inner = line[start + 1:idx]
+                found.append((start, idx + 1, inner, _strip_parens(inner)))
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def _overlaps(span, spans):
+    s, e = span
+    return any(s < oe and os < e for os, oe in spans)
+
+
 def _row_bench_prefixes(line):
     """Benchmark module prefixes linked from a ledger line."""
     prefixes = set()
@@ -281,10 +359,15 @@ def extract_signed_claims(line):
     """
     claims = []
     parse_errors = []
+    handled_spans = []
 
     # 1. Explicit Signed headings: `**Signed** (...):`, `**Signed (...):**`,
-    #    `**Signed (...).**`, `**Signed:**`, and unbolded `Signed (...):`.
-    for match in re.finditer(r'(?:\*\*Signed\*\*|\*\*Signed\b|(?<!\w)Signed\s*\()', line):
+    #    `**Signed (...).**`, `**Signed:**`, `**Proved (signed, ...):**`,
+    #    and unbolded `Signed (...):`.
+    for match in re.finditer(
+        r'(?:\*\*Signed\*\*|\*\*Signed\b|\*\*Proved\s*\(\s*signed\b|(?<!\w)Signed\s*\()',
+        line,
+    ):
         pos = match.start()
         if line[pos:pos + 10] == '**Signed**':
             p = pos + 10
@@ -312,6 +395,7 @@ def extract_signed_claims(line):
                     parse_errors.append('Signed list names no declarations')
                 for name in names:
                     claims.append(('stmt', name))
+                handled_spans.append((pos, p))
         elif line[pos:pos + 11] == '**Signed:**':
             p = pos + 11
             nxt = line.find('**', p)
@@ -323,6 +407,7 @@ def extract_signed_claims(line):
                 parse_errors.append('`**Signed:**` clause names no approved declarations')
             for name in names:
                 claims.append(('stmt', name))
+            handled_spans.append((pos, p))
         elif line[pos:pos + 8] == '**Signed':
             p = pos + 8
             while p < len(line) and line[p] == ' ':
@@ -337,15 +422,34 @@ def extract_signed_claims(line):
                         parse_errors.append('`**Signed (...):**` list names no declarations')
                     for name in names:
                         claims.append(('stmt', name))
+                    handled_spans.append((pos, p))
                 elif line[p:p + 3] == '.**':
                     p += 3
                     sent = line[p:_clause_end(line, p)]
                     if ':' in sent:
-                        for name in IDENT.findall(sent.split(':', 1)[1]):
-                            claims.append(('stmt', name))
+                        names = IDENT.findall(sent.split(':', 1)[1])
                     elif ' are stated' in sent:
-                        for name in IDENT.findall(sent.split(' are stated', 1)[0]):
+                        names = IDENT.findall(sent.split(' are stated', 1)[0])
+                    else:
+                        names = []
+                    if names:
+                        for name in names:
                             claims.append(('stmt', name))
+                    elif not re.search(r'\bis the signed\s+`[A-Za-z_][A-Za-z0-9_.]*`\.\s*$', line[:pos]):
+                        parse_errors.append('`**Signed (...).**` list names no declarations')
+                    handled_spans.append((pos, p))
+        elif line[pos:pos + 8] == '**Proved':
+            open_p = line.find('(', pos)
+            p = _balanced_paren(line, open_p)
+            if p > open_p and line[p:p + 3] == ':**':
+                p += 3
+                clause = line[p:_clause_end(line, p, stop_chars=(';',))]
+                names = IDENT.findall(_strip_parens(clause))
+                if not names:
+                    parse_errors.append('`**Proved (signed, ...):**` list names no declarations')
+                for name in names:
+                    claims.append(('stmt', name))
+                handled_spans.append((pos, p))
         elif line[pos:pos + 6] == 'Signed':
             p = _balanced_paren(line, line.find('(', pos))
             if p < len(line) and line[p] == ':':
@@ -356,6 +460,7 @@ def extract_signed_claims(line):
                     parse_errors.append('`Signed (...):` list names no declarations')
                 for name in names:
                     claims.append(('stmt', name))
+                handled_spans.append((pos, p))
 
     # 2. Inline `<name>, <name> and <name> signed:` (K2 and nanoGPT rows).
     for match in re.finditer(
@@ -364,28 +469,69 @@ def extract_signed_claims(line):
     ):
         for name in IDENT.findall(match.group(1)):
             claims.append(('stmt', name))
+        handled_spans.append((match.start(), match.end()))
 
     # 3. Inline `signed (<meta>: <name>, ...)` (LayerNorm).
     for match in re.finditer(r'\bsigned\s*\([^:)]*:\s*([^)]+)\)', line):
-        for name in IDENT.findall(match.group(1)):
+        names = IDENT.findall(match.group(1))
+        for name in names:
             claims.append(('stmt', name))
+        if names:
+            handled_spans.append((match.start(), match.end()))
 
     # 4. Inline `signed YYYY-MM-DD: <name>, ...;` (K12 WholeGrid).
     for match in re.finditer(r'\bsigned\s+\d{4}-\d{2}-\d{2}:\s*', line):
-        clause = line[match.end():_clause_end(line, match.end(), stop_chars=(';', ')'))]
+        end = _clause_end(line, match.end(), stop_chars=(';', ')'))
+        clause = line[match.end():end]
         names = IDENT.findall(clause)
         if not names:
             parse_errors.append('`signed YYYY-MM-DD:` list names no declarations')
         for name in names:
             claims.append(('stmt', name))
+        handled_spans.append((match.start(), end))
 
     # 5. Inline `is the signed `<name>`` (K12/K13/K14 follow-up rows).
     for match in re.finditer(r'\bis the signed\s+`([A-Za-z_][A-Za-z0-9_.]*)`', line):
         claims.append(('stmt', match.group(1)))
+        handled_spans.append((match.start(), match.end()))
 
     # 6. Inline `` `<File>.lean` signed `` (Cross-entropy `Spec.lean`).
     for match in re.finditer(r'`([A-Za-z0-9_]+\.lean)`\s+signed\b', line):
         claims.append(('module', match.group(1)))
+        handled_spans.append((match.start(), match.end()))
+
+    # 7. Coverage guard: any bold heading or sign-off parenthetical mentioning
+    #    `signed` that yielded zero claims above must be reported unless it is
+    #    on the explicit non-claim allowlist.
+    for match in re.finditer(r'\*\*([^*\n]+)\*\*', line):
+        span = (match.start(), match.end())
+        if _overlaps(span, handled_spans):
+            continue
+        inner = match.group(1)
+        if not re.search(r'(?i)\bsigned\b', inner):
+            continue
+        if any(pat.search(inner) for pat in ALLOWED_NON_CLAIM_SIGNED_BOLD):
+            continue
+        parse_errors.append(
+            f'unrecognized signed bold heading {match.group(0)!r} yielded 0 claims'
+        )
+        handled_spans.append(span)
+
+    for start, end, inner, top_inner in _iter_parens(line):
+        span = (start, end)
+        if _overlaps(span, handled_spans):
+            continue
+        if not re.search(r'(?i)(?:^\s*signed\b|(?:^|[,;]\s*)signed\s*[,:])', top_inner):
+            continue
+        if re.search(r'(?i)\bnot\s+(?:a\s+)?signed\b', top_inner):
+            continue
+        followed_by_colon = end < len(line) and line[end] == ':'
+        if not followed_by_colon and any(pat.search(inner) for pat in ALLOWED_NON_CLAIM_SIGNED_PARENS):
+            continue
+        parse_errors.append(
+            f'unrecognized signed parenthetical {line[start:end]!r} yielded 0 claims'
+        )
+        handled_spans.append(span)
 
     return claims, parse_errors
 
