@@ -298,6 +298,7 @@ else
              "lake build tests.lean.TileLangReduce"
              "lake build tests.lean.TileLangAtomic"
              "lake build tests.lean.tilelang.ScaleMem"
+             "lake build tests.lean.tilelang.ScaleMultimem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.tilelang.NoncoherentCheck"
              "lake build tests.lean.GridAtomicVacuity"
