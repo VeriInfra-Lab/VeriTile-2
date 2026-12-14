@@ -15,7 +15,9 @@ remain interpreter-only. The two paired requests preserve the original launch
 arguments and seeds. The wrapper removes any adapter-level fusion override
 before applying the selected setting at every stage. For the IEEE arm only,
 it adds the keyword to the five active dot calls at lines 74–76 and 89–90
-of the pinned kernel in a temporary file. The regression checks the rest of
+of the pinned kernel in a temporary file. The child uses the per-test work
+directory for temporary files. The runner removes that directory even if it
+kills the child on timeout. The regression checks the rest of
 the syntax tree. Neither sweep attributes a discrepancy to a particular instruction.
 
 ## Execution and evidence
