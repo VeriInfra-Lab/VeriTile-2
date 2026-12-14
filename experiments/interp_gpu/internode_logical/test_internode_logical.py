@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
 import judge
 from judge import ROOT
+sys.path.insert(0, str(ROOT))
+from experiments.interp_gpu.smoke.platform_fixture import add_platform
 from gpurun import dist, env as environment, run
 from interp import gen_inputs, tensorfile
 from interp.tensorfile import Tensor
@@ -177,6 +179,7 @@ class Judge(unittest.TestCase):
             (cls.written / name / 'batch.json').write_text(json.dumps(batch))
             run.run_batch(cls.written / name, cls.written / 'bundles' / name, env={'gpus': [], 'versions': {}},
                           root=cls.written)
+            add_platform(cls.written / 'bundles' / name, TESTS[name])
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -324,16 +327,23 @@ class Judge(unittest.TestCase):
         self.plant(RS06, 'one_node/harness_context', 'rank0/barrier', lambda data: data[:8] + bytes(4))
         self.assertEqual(set(self.different(RS06, 'one_node/harness_context')), {'rank0/barrier'})
 
+    def test_predicted_failure_still_needs_platform_facts(self):
+        self.edit(RS06, 'logical_nodes/tutorial_context/meta.json', lambda meta: meta['platform'].pop('nvlink'))
+        with self.assertRaisesRegex(ValueError, 'invalid platform record'):
+            self.verdicts(RS06)
+
     def test_predicted_failure_that_did_not_happen_or_failed_otherwise_is_not_met(self):
         last = 'logical_nodes/tutorial_context'
         (self.bundles / RS06 / last / 'stderr.log').write_text('RuntimeError: CUDA error\n')
         self.assertEqual(self.verdicts(RS06)[last], 'prediction not met')
         self.edit(RS06, 'manifest.json', lambda manifest: manifest['tests'].update({last: 'ok'}))
+        self.edit(RS06, last + '/meta.json', lambda meta: meta.update(status='ok'))
         self.assertEqual(self.verdicts(RS06)[last], 'prediction not met')
 
     def test_predicted_failure_with_rank_0_killed_at_the_timeout_is_met(self):
         last = 'logical_nodes/tutorial_context'
         self.edit(RS06, 'manifest.json', lambda manifest: manifest['tests'].update({last: 'timeout'}))
+        self.edit(RS06, last + '/meta.json', lambda meta: meta.update(status='timeout'))
         self.edit(RS06, last + '/meta.json', lambda meta: meta['runs'][0].update(rank_status=[None, 'runtime_error']))
         self.assertEqual(self.verdicts(RS06)[last], 'failed as predicted')
         self.edit(RS06, last + '/meta.json', lambda meta: meta['runs'][0].update(rank_status=['runtime_error', None]))
@@ -342,6 +352,7 @@ class Judge(unittest.TestCase):
     def test_missing_output_and_failed_test_are_not_equal(self):
         self.edit(AG03, 'one_node/push_2d/meta.json', lambda meta: meta['distinct'].pop('rank1/gathered'))
         self.edit(AG03, 'manifest.json', lambda manifest: manifest['tests'].update({'logical_nodes/push_1d': 'timeout'}))
+        self.edit(AG03, 'logical_nodes/push_1d/meta.json', lambda meta: meta.update(status='timeout'))
         self.assertEqual(self.verdicts(AG03), {'one_node/push_1d': 'equal', 'one_node/push_2d': 'different',
                                                'logical_nodes/push_1d': 'not judged', 'logical_nodes/push_2d': 'equal'})
 

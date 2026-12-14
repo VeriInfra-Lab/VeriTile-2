@@ -34,6 +34,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from gpurun import env as gpurun_env, run as gpurun_run  # noqa: E402
+from gpurun.platform_facts import require_platform
 from interp import compare as interp_compare, gen_inputs, tensorfile  # noqa: E402
 from interp.tensorfile import Tensor  # noqa: E402
 
@@ -598,6 +599,10 @@ def _validate_test_meta(test, test_dir, manifest_status):
 def judge_bundle(batch_dir, bundle_dir, request_commit=None):
     """Judge a complete `tutorial-04-08` GPU bundle against the independent Python explored-schedule model (interpreter comparison for #279 remains open)."""
     batch, manifest, env_info = validate_and_load_bundle(batch_dir, bundle_dir, request_commit)
+    try:
+        require_platform(batch, bundle_dir)
+    except (OSError, ValueError) as error:
+        raise BundleError(str(error)) from error
     bundle_dir = Path(bundle_dir)
     test_reports = []
     tutorial_buckets = {'04': [], '08': []}

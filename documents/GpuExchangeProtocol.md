@@ -249,12 +249,15 @@ No probes are required for CPU mocks, environment-only checks, or
 
 Before judging a new GPU bundle run
 `PYTHONPATH=scripts python3 -m gpurun check-platform REQUEST BUNDLE`
-and stop on failure. The compare and agree reports call
+and stop on failure. The compare, agree, V3 and standalone GPU judges call
 `gpurun.platform_facts.require_platform(batch, raw)` directly.
 A complete record can include negative measurements. Check the required
 pairs and assumptions of each row separately. A pre-DL-03 archive can be
 replayed with the tools at its recorded request commit. It cannot establish
-missing platform facts for that historical run.
+missing platform facts for that historical run. The T03/T06 judge also
+retains an explicit historical replay for four old bundles pinned by both
+request commit and manifest digest. Its single-bundle CLI requires the
+platform evidence even for those inputs.
 
 Criteria of sub-issue I8.2: exact equality for integers, write footprint and NaN / Inf positions; gate `|gpu − ref| ≤ 1e-2 + 1e-2·|ref|`; strict fp32 column `1e-5 + 1e-4·|ref|`. For `agree`, the two GPU outputs are compared with each other under the same criteria, and each with the interpreter. An agent classifies every mismatch first (semantics, tolerance, environment, flaky); the user reviews the classification.
 

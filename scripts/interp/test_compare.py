@@ -198,6 +198,13 @@ class Report(unittest.TestCase):
                         self.assertIn(f'| {test_id} | - | runtime_error |', result.stdout)
                         self.assertEqual(sum(line.startswith(f'| {test_id} |')
                                              for line in result.stdout.splitlines()), 1)
+                    else:
+                        (bundle / test_id / 'meta.json').write_text(json.dumps({'status': 'ok'}))
+                        missing = subprocess.run([sys.executable, str(judge), str(bundle)], cwd=repo,
+                                                 capture_output=True, text=True)
+                        self.assertNotEqual(missing.returncode, 0)
+                        self.assertIn('invalid platform record', missing.stderr)
+                        self.assertFalse(missing.stdout)
         self.assertFalse(bundle.exists())
 
     def test_report_over_a_bundle_written_by_gpurun(self):
