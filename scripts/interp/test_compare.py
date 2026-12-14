@@ -144,7 +144,8 @@ class Report(unittest.TestCase):
                     with self.subTest(status=status, fields=fields):
                         (request / 'batch.json').write_text(json.dumps({
                             'batch_id': 'mixed', 'mode': 'compare', 'tests': [
-                                {'id': 'clean', 'outputs': [spec]}, {'id': 'failed', **fields}]}))
+                                {'id': 'clean', 'frontend': 'mock', 'outputs': [spec]},
+                                {'id': 'failed', 'frontend': 'mock', **fields}]}))
                         statuses = {'clean': 'ok'}
                         if status != 'not_run':
                             statuses['failed'] = status
@@ -177,12 +178,17 @@ class Report(unittest.TestCase):
                     self.assertEqual(tensorfile.read(path), tensor)
             statuses = dict.fromkeys(references, 'ok')
             batch_id = json.loads((batch / 'batch.json').read_text())['batch_id']
+            (bundle / 'env.json').write_text(json.dumps({'gpus': [{'sm': 90}]}))
             (bundle / 'DONE').touch()
             for failed in (False, True):
                 with self.subTest(failed=failed):
                     test_id = next(iter(statuses))
                     if failed:
                         statuses[test_id] = 'runtime_error'
+                    for name, status in statuses.items():
+                        (bundle / name / 'meta.json').write_text(json.dumps({
+                            'status': status, 'platform': {'devices': [0], 'nvlink': {},
+                            'cudaDevP2PAttrNativeAtomicSupported': {}, 'nvshmem_transport': None}}))
                     (bundle / 'manifest.json').write_text(json.dumps({'batch_id': batch_id, 'tests': statuses}))
                     result = subprocess.run([sys.executable, str(judge), str(bundle)], cwd=repo,
                                             capture_output=True, text=True)

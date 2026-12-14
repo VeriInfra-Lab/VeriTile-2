@@ -14,7 +14,7 @@ import time
 import traceback
 
 from interp import gen_inputs, tensorfile
-from . import agree, bundle, dist, env as environment, timing
+from . import agree, bundle, dist, env as environment, platform_facts, timing
 
 ROOT = Path(__file__).resolve().parents[2]
 MODES = ('env-check', 'compare', 'dist', 'timing', 'agree')
@@ -124,6 +124,7 @@ def run_batch(batch_dir, out_dir, env=None, root=ROOT):
     reasons = environment.mismatches(requires, env)
     manifest = {'batch_id': batch['batch_id'], 'protocol': 1, 'mode': batch['mode'],
                 'request_commit': request_commit(root), 'started': now(), 'env_mismatch': reasons, 'tests': {}}
+    platform_cache = {}
     deadline = time.monotonic() + BATCH_WALL_S
     for test in batch.get('tests', []) if batch['mode'] != 'env-check' else []:
         test_dir = out_dir / test['id']
@@ -145,6 +146,7 @@ def run_batch(batch_dir, out_dir, env=None, root=ROOT):
                     meta = run_test(test, timeout_s, test_dir, root, batch['mode'])
             except Exception:  # one broken test must not stop the batch
                 meta = {'status': 'runtime_error', 'runner_error': bundle.scrub(traceback.format_exc(), root)}
+        platform_facts.record(test, meta, env, platform_cache)
         bundle.write_json(test_dir / 'meta.json', meta)
         manifest['tests'][test['id']] = meta['status']
     manifest['finished'] = now()
