@@ -8,7 +8,7 @@ This module provides a fully concrete, non-vacuous 4-rank (`N = 4`) instance of:
    (non-overlapped GEMM then reduce-scatter) on concrete nonzero 4-rank × 4-row ×
    2-column (`K = 2`) matrices `concreteA`, `concreteB` starting from `cleanInit`,
    verifying `Safe`, `DRF`, `CanCompleteFromEveryPrefix`, `Completes`, `DistEquiv`,
-   all 8 nonzero reduced-scattered outputs (`266, 334, 386, 484, 506, 634, 626, 784`),
+   all 8 nonzero reduced-scattered outputs (`84, 122, 108, 158, 132, 194, 156, 230`),
    and frame preservation on an untouched neighbor cell (`42`).
 2. `concrete_t08_correct_match`: concrete rational `(concreteA_rat, concreteB_rat)`
    fixture matching `T08.Overlap.tree` / `gemmReduceScatter` on all 4 ranks with
@@ -17,7 +17,7 @@ This module provides a fully concrete, non-vacuous 4-rank (`N = 4`) instance of:
    concrete fixture (`cleanInit` holds pre-GEMM zeros in `inAddr`), proving
    `¬ DRF`, `¬ Safe`, `¬ DistEquiv`, and exhibiting a concrete complete schedule
    of `noWaitLaunch` that outputs `0` at `(rank 0, col 0)` while every complete
-   schedule of both `seqLaunch` and `RingHandoff.launch` outputs `266` (`0 ≠ 266`).
+   schedule of both `seqLaunch` and `RingHandoff.launch` outputs `84` (`0 ≠ 84`).
 -/
 
 namespace VeriTile.Bench.Equiv.GemmRsOverlap
@@ -38,18 +38,19 @@ def concreteCellWrites : CellWrites where
   commute s _ _ u v h := DistState.putCell_commute s h u v
 
 /-- Concrete 4-rank LHS tensor `A` of shape `[4 * 1, 2]`:
-`A p (r, k) = (p + 1) * (r + 2) + k`. -/
+`A p (r, k) = (p + 1) + r + k`. Every input, product, GEMM sum, ring partial sum,
+and final readback lies in `[1, 230]` and is exact in BF16. -/
 def concreteA : RankTensor 4 (TileIndex [4 * 1, 2]) := fun p idx =>
   let r : Fin 4 := (finProdFinEquiv.symm idx.1).1
   let k : Fin 2 := idx.2.1
-  (((p.val + 1) * (r.val + 2) + k.val : Nat) : ℝ)
+  (((p.val + 1) + r.val + k.val : Nat) : ℝ)
 
 /-- Concrete 4-rank RHS tensor `B` of shape `[2, 2]`:
-`B p (k, c) = (p + 1) + (k + 1) * (c + 2)`. -/
+`B p (k, c) = p + (k + 1) * (c + 1)`. -/
 def concreteB : RankTensor 4 (TileIndex [2, 2]) := fun p idx =>
   let k : Fin 2 := idx.1
   let c : Fin 2 := idx.2.1
-  (((p.val + 1) + (k.val + 1) * (c.val + 2) : Nat) : ℝ)
+  ((p.val + (k.val + 1) * (c.val + 1) : Nat) : ℝ)
 
 /-- Producer GEMM tile values for `(concreteA, concreteB)`. -/
 def concreteVals : Fin 4 → Fin 4 → Bool → ℝ :=
@@ -128,14 +129,14 @@ for all 4 ranks and both output columns. -/
 theorem concrete_expected_outputs (r : Fin 4) (q : Bool) :
     (ringOrder r).eval (fun p => concreteVals p r q) =
       match r.val, q with
-      | 0, Bool.false => 266
-      | 0, Bool.true  => 334
-      | 1, Bool.false => 386
-      | 1, Bool.true  => 484
-      | 2, Bool.false => 506
-      | 2, Bool.true  => 634
-      | _, Bool.false => 626
-      | _, Bool.true  => 784 := by
+      | 0, Bool.false => 84
+      | 0, Bool.true  => 122
+      | 1, Bool.false => 108
+      | 1, Bool.true  => 158
+      | 2, Bool.false => 132
+      | 2, Bool.true  => 194
+      | _, Bool.false => 156
+      | _, Bool.true  => 230 := by
   rw [ReduceOrder.eval_eq_sum_of_covers _ (ringOrder_covers r)]
   fin_cases r <;> cases q <;>
     simp [concreteVals, gemmVals, gemm, gemmSum, concreteA, concreteB, colFin,
@@ -146,7 +147,7 @@ theorem concrete_expected_outputs (r : Fin 4) (q : Bool) :
 both the overlapped T08 ring launch (`ovl`) and the non-overlapped sequential launch
 (`seq`) are `SoundLaunch`, `DRF`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`,
 `DistEquiv` on `observeOutputs`, agree on all 8 exact nonzero outputs
-(`266, 334, 386, 484, 506, 634, 626, 784`) across every pair of complete schedules,
+(`84, 122, 108, 158, 132, 194, 156, 230`, all BF16-representable) across every pair of complete schedules,
 and preserve `neighborAddr = 42`. -/
 theorem concrete_gemm_rs_equiv :
     let ovl := RingHandoff.launch concreteCellWrites concreteVals
@@ -161,14 +162,14 @@ theorem concrete_gemm_rs_equiv :
     ∀ sched₁ f₁ sched₂ f₂,
       Run ovl (ovl.initial cleanInit) sched₁ f₁ → Complete f₁ →
       Run seq (seq.initial cleanInit) sched₂ f₂ → Complete f₂ →
-      f₁.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 266) ∧
-      f₁.mem.cell (outAddr ⟨0, by decide⟩ Bool.true)  = .of .bf16 (some 334) ∧
-      f₁.mem.cell (outAddr ⟨1, by decide⟩ Bool.false) = .of .bf16 (some 386) ∧
-      f₁.mem.cell (outAddr ⟨1, by decide⟩ Bool.true)  = .of .bf16 (some 484) ∧
-      f₁.mem.cell (outAddr ⟨2, by decide⟩ Bool.false) = .of .bf16 (some 506) ∧
-      f₁.mem.cell (outAddr ⟨2, by decide⟩ Bool.true)  = .of .bf16 (some 634) ∧
-      f₁.mem.cell (outAddr ⟨3, by decide⟩ Bool.false) = .of .bf16 (some 626) ∧
-      f₁.mem.cell (outAddr ⟨3, by decide⟩ Bool.true)  = .of .bf16 (some 784) ∧
+      f₁.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 84) ∧
+      f₁.mem.cell (outAddr ⟨0, by decide⟩ Bool.true)  = .of .bf16 (some 122) ∧
+      f₁.mem.cell (outAddr ⟨1, by decide⟩ Bool.false) = .of .bf16 (some 108) ∧
+      f₁.mem.cell (outAddr ⟨1, by decide⟩ Bool.true)  = .of .bf16 (some 158) ∧
+      f₁.mem.cell (outAddr ⟨2, by decide⟩ Bool.false) = .of .bf16 (some 132) ∧
+      f₁.mem.cell (outAddr ⟨2, by decide⟩ Bool.true)  = .of .bf16 (some 194) ∧
+      f₁.mem.cell (outAddr ⟨3, by decide⟩ Bool.false) = .of .bf16 (some 156) ∧
+      f₁.mem.cell (outAddr ⟨3, by decide⟩ Bool.true)  = .of .bf16 (some 230) ∧
       (∀ r q, f₁.mem.cell (outAddr r q) = f₂.mem.cell (outAddr r q)) ∧
       f₁.mem.cell neighborAddr = .of .nat 42 ∧
       f₂.mem.cell neighborAddr = .of .nat 42 := by
@@ -249,12 +250,12 @@ theorem concrete_t08_correct_match :
   · rw [hcell, heval]
   · rw [hcell, heval]
 
-/-! ## Concrete negative control (`noWaitLaunch` disagrees on concrete outputs `0 ≠ 266`) -/
+/-! ## Concrete negative control (`noWaitLaunch` disagrees on concrete outputs `0 ≠ 84`) -/
 
 /-- Concrete negative control for `#256`: removing the ready wait on the exact
 `(concreteA, concreteB, cleanInit)` fixture breaks `DRF`, `Safe`, and `DistEquiv`,
 and exhibits a concrete complete execution whose rank-0 col-0 output is `0` while
-every complete execution of BOTH `seqLaunch` and `RingHandoff.launch` outputs `266`. -/
+every complete execution of BOTH `seqLaunch` and `RingHandoff.launch` outputs `84`. -/
 theorem concrete_noWait_negative :
     let nw  := noWaitLaunch concreteCellWrites concreteVals
     let seq := seqLaunch concreteCellWrites concreteVals
@@ -267,10 +268,10 @@ theorem concrete_noWait_negative :
       Run nw (nw.initial cleanInit) sched₁ f₁ ∧ Complete f₁ ∧
       f₁.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 0) ∧
       (∀ sched₂ f₂, Run seq (seq.initial cleanInit) sched₂ f₂ → Complete f₂ →
-        f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 266) ∧
+        f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 84) ∧
         observeOutputs f₁.mem.cell ≠ observeOutputs f₂.mem.cell) ∧
       (∀ sched₂ f₂, Run ovl (ovl.initial cleanInit) sched₂ f₂ → Complete f₂ →
-        f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 266) ∧
+        f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 84) ∧
         observeOutputs f₁.mem.cell ≠ observeOutputs f₂.mem.cell)) := by
   intro nw seq ovl
   let zeroStale : Fin 4 → Fin 4 → Bool → ℝ := fun _ _ _ => 0
@@ -292,23 +293,23 @@ theorem concrete_noWait_negative :
     rw [houtS ⟨0, by decide⟩ Bool.false, hZeroEval ⟨0, by decide⟩ Bool.false]
   refine ⟨hNotDrf, hNotSafe, hNotEqSeq, hNotEqOvl, schedS, fS, hrunS, hcompS, hfS0, ?_, ?_⟩
   · intro sched₂ f₂ hrun₂ hcomp₂
-    have hf2 : f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 266) := by
+    have hf2 : f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 84) := by
       rw [(seq_post cleanInit_cleared cleanInit_env hrun₂ hcomp₂).1, concrete_expected_outputs]
     refine ⟨hf2, fun hEq => ?_⟩
     have hc := congrFun (congrFun hEq ⟨0, by decide⟩) Bool.false
     simp only [observeOutputs] at hc
     rw [hfS0, hf2] at hc
-    have h0266 : (0 : ℝ) = 266 := Option.some.inj (Option.some.inj (congrArg (·.readAs .bf16) hc))
-    norm_num at h0266
+    have h084 : (0 : ℝ) = 84 := Option.some.inj (Option.some.inj (congrArg (·.readAs .bf16) hc))
+    norm_num at h084
   · intro sched₂ f₂ hrun₂ hcomp₂
-    have hf2 : f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 266) := by
+    have hf2 : f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 84) := by
       rw [(ring_post cleanInit_cleared cleanInit_env hrun₂ hcomp₂).1, concrete_expected_outputs]
     refine ⟨hf2, fun hEq => ?_⟩
     have hc := congrFun (congrFun hEq ⟨0, by decide⟩) Bool.false
     simp only [observeOutputs] at hc
     rw [hfS0, hf2] at hc
-    have h0266 : (0 : ℝ) = 266 := Option.some.inj (Option.some.inj (congrArg (·.readAs .bf16) hc))
-    norm_num at h0266
+    have h084 : (0 : ℝ) = 84 := Option.some.inj (Option.some.inj (congrArg (·.readAs .bf16) hc))
+    norm_num at h084
 
 #axiomsClean concrete_gemm_rs_equiv
 #axiomsClean concrete_t08_correct_match

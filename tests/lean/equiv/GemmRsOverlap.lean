@@ -23,11 +23,12 @@ Zero-`open private` public client instantiating:
    unsigned `T08.Overlap.consumer_gemm_reduce_scatter`), proved directly from signed T08
    without `Chunked.overlap`.
 3. Genuine overlap contrast (`seq_non_overlap` vs `overlapped_allows_early_stage0`).
-4. Non-vacuous concrete 4-rank nonzero fixtures (`266, 334, 386, 484, 506, 634, 626, 784`
-   with frame cell `neighborAddr = 42`, and `38, 50, 62, 74` against `T08.Overlap.tree`).
+4. Non-vacuous concrete 4-rank nonzero fixtures (`84, 122, 108, 158, 132, 194, 156, 230`
+   with frame cell `neighborAddr = 42`, and `38, 50, 62, 74` against `T08.Overlap.tree`,
+   all BF16-representable at every input, intermediate, and output).
 5. Negative control: removing the ready wait (`noWaitLaunch`) breaks `DRF`, `Safe`,
    and `DistEquiv`, exhibiting a concrete data race and a complete stale-read execution
-   producing `0 ≠ 266`.
+   producing `0 ≠ 84`.
 
 Every client theorem is audited with `#axiomsClean` and `#print_trust_assumptions` (`none`).
 -/
@@ -324,7 +325,7 @@ theorem client_overlap_contrast (w : CellWrites) (vals : Fin 4 → Fin 4 → Boo
 /-! ## Part 3: Concrete Nonzero Multi-Rank Equivalence & Negative Control -/
 
 /-- Concrete 4-rank nonzero multi-rank equivalence client: verifies all 8 exact
-outputs (`266, 334, 386, 484, 506, 634, 626, 784`), `neighborAddr = 42`, and
+outputs (`84, 122, 108, 158, 132, 194, 156, 230`, all BF16-representable), `neighborAddr = 42`, and
 the `T08.Overlap.tree` rational fixture (`38, 50, 62, 74`). -/
 theorem client_concrete_nonzero_equiv :
     (let ovl := RingHandoff.launch concreteCellWrites concreteVals
@@ -336,14 +337,14 @@ theorem client_concrete_nonzero_equiv :
      ∀ sched₁ f₁ sched₂ f₂,
        Run ovl (ovl.initial cleanInit) sched₁ f₁ → Complete f₁ →
        Run seq (seq.initial cleanInit) sched₂ f₂ → Complete f₂ →
-       f₁.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 266) ∧
-       f₁.mem.cell (outAddr ⟨0, by decide⟩ Bool.true)  = .of .bf16 (some 334) ∧
-       f₁.mem.cell (outAddr ⟨1, by decide⟩ Bool.false) = .of .bf16 (some 386) ∧
-       f₁.mem.cell (outAddr ⟨1, by decide⟩ Bool.true)  = .of .bf16 (some 484) ∧
-       f₁.mem.cell (outAddr ⟨2, by decide⟩ Bool.false) = .of .bf16 (some 506) ∧
-       f₁.mem.cell (outAddr ⟨2, by decide⟩ Bool.true)  = .of .bf16 (some 634) ∧
-       f₁.mem.cell (outAddr ⟨3, by decide⟩ Bool.false) = .of .bf16 (some 626) ∧
-       f₁.mem.cell (outAddr ⟨3, by decide⟩ Bool.true)  = .of .bf16 (some 784) ∧
+       f₁.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 84) ∧
+       f₁.mem.cell (outAddr ⟨0, by decide⟩ Bool.true)  = .of .bf16 (some 122) ∧
+       f₁.mem.cell (outAddr ⟨1, by decide⟩ Bool.false) = .of .bf16 (some 108) ∧
+       f₁.mem.cell (outAddr ⟨1, by decide⟩ Bool.true)  = .of .bf16 (some 158) ∧
+       f₁.mem.cell (outAddr ⟨2, by decide⟩ Bool.false) = .of .bf16 (some 132) ∧
+       f₁.mem.cell (outAddr ⟨2, by decide⟩ Bool.true)  = .of .bf16 (some 194) ∧
+       f₁.mem.cell (outAddr ⟨3, by decide⟩ Bool.false) = .of .bf16 (some 156) ∧
+       f₁.mem.cell (outAddr ⟨3, by decide⟩ Bool.true)  = .of .bf16 (some 230) ∧
        (∀ r q, f₁.mem.cell (outAddr r q) = f₂.mem.cell (outAddr r q)) ∧
        f₁.mem.cell neighborAddr = .of .nat 42 ∧
        f₂.mem.cell neighborAddr = .of .nat 42) ∧
@@ -365,7 +366,7 @@ theorem client_concrete_nonzero_equiv :
 /-- Public client instantiation of the no-ready-wait negative control:
 `noWaitLaunch` is well-formed (`SoundLaunch`), has a concrete data race (`¬ DRF`, `¬ Safe`),
 is NOT `DistEquiv` to `seqLaunch` or `RingHandoff.launch`, and has a complete run outputting
-stale `0` at `(rank 0, col 0)` against `266` on every complete run of both safe launches. -/
+stale `0` at `(rank 0, col 0)` against `84` on every complete run of both safe launches. -/
 theorem client_noWait_negative :
     let nw  := noWaitLaunch concreteCellWrites concreteVals
     let seq := seqLaunch concreteCellWrites concreteVals
@@ -380,10 +381,10 @@ theorem client_noWait_negative :
       Run nw (nw.initial cleanInit) sched₁ f₁ ∧ Complete f₁ ∧
       f₁.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 0) ∧
       (∀ sched₂ f₂, Run seq (seq.initial cleanInit) sched₂ f₂ → Complete f₂ →
-        f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 266) ∧
+        f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 84) ∧
         observeOutputs f₁.mem.cell ≠ observeOutputs f₂.mem.cell) ∧
       (∀ sched₂ f₂, Run ovl (ovl.initial cleanInit) sched₂ f₂ → Complete f₂ →
-        f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 266) ∧
+        f₂.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 84) ∧
         observeOutputs f₁.mem.cell ≠ observeOutputs f₂.mem.cell)) :=
   ⟨noWait_sound_launch concreteCellWrites concreteVals,
    noWait_race concreteCellWrites concreteVals cleanInit,
