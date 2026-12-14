@@ -315,11 +315,16 @@ class Report(unittest.TestCase):
                 tests.append({'id': tid, 'outputs': [spec]})
                 statuses[tid] = status
                 refs[tid] = {'out': ref_t}
+                (bundle / tid).mkdir(parents=True, exist_ok=True)
+                (bundle / tid / 'meta.json').write_text(json.dumps({
+                    'status': status, 'platform': {'devices': [0], 'nvlink': {},
+                    'cudaDevP2PAttrNativeAtomicSupported': {}, 'nvshmem_transport': None}}))
                 if gpu_t is not None:
                     (bundle / tid / 'out').mkdir(parents=True)
                     tensorfile.write(bundle / tid / 'out/out.tensor', gpu_t)
             (request / 'batch.json').write_text(json.dumps({
                 'batch_id': 'fp06-test', 'mode': 'compare', 'tests': tests}))
+            (bundle / 'env.json').write_text(json.dumps({'gpus': [{'sm': 90}]}))
             (bundle / 'manifest.json').write_text(json.dumps({'batch_id': 'fp06-test', 'tests': statuses}))
             (bundle / 'DONE').touch()
 
