@@ -967,6 +967,36 @@ def check_repaired_slices(fixed, cuts_lean, neg_lean):
     return 14
 
 
+READING3_QUOTES = (
+    # (test declaration, C8 or C11 block of the fixed source; each must occur once)
+    ("r3C8Repaired", r"    if pid == 0:\n        if thread_idx == 0:\n            for zero_word in range\(1 \+ nnodes\):\n"
+                     r"(?:.*\n)*?        __syncthreads\(\)\n"),
+    ("r3C11Repaired", r"        libshmem_device\.quiet\(\)\n        __syncthreads\(\)\n        if thread_idx == 0:\n"
+                      r"            for fwd_local_rank in range\(local_world_size\):\n(?:.*\n)*?"
+                      r"    barrier_on_this_grid\(grid_barrier_signal, launch_cooperative_grid\)\n"),
+)
+
+
+def check_reading3_quotes(fixed, tests_lean):
+    """The accepted A13 reading 3 tests quote the fixed C8 and C11 blocks verbatim (owner list 19)."""
+    lines = []
+    for name, pattern in READING3_QUOTES:
+        found = list(re.finditer(pattern, fixed))
+        if len(found) != 1:
+            raise ValueError(f"{name}: expected one block in the fixed source, found {len(found)}")
+        block = found[0].group(0)
+        match = re.search(rf"\bdef {name}\b[\s\S]*?\btriton \{{\n([\s\S]*?)\n  \}}", tests_lean)
+        if not match or block not in match.group(1) + "\n":
+            raise ValueError(f"{name}: the test no longer quotes the fixed block verbatim")
+        first = fixed.count("\n", 0, found[0].start()) + 1
+        lines.append(f"{name} L{first}-L{first + block.count(chr(10)) - 1}")
+    # Control: a changed C11 loop header in the source must fail the pin.
+    changed = fixed.replace("for fwd_local_rank in range(local_world_size):", "for fwd_local_rank in range(nnodes):", 1)
+    if changed == fixed or not rejected(lambda: check_reading3_quotes(changed, tests_lean), "r3C11Repaired"):
+        raise AssertionError("reading-3 quote control accepted: C11 loop header changed")
+    return lines
+
+
 def repaired_slice_controls(fixed, cuts_lean, neg_lean):
     """Four rejection controls on check_repaired_slices."""
     no_c11_quiet = cuts_lean.replace("    libshmem_device.quiet()\n    for fwd_local_rank",
@@ -1055,6 +1085,8 @@ def main():
     print(f"Compiled repaired slices (#1534): {slice_count} compiled slices (11 verbatim + 3 specialized) in Proofs/RepairedSourceCuts.lean "
           f"(plus C2 negative control hop1PushTailNoQuietSlice in Proofs/RepairedSourceNegative.lean) match "
           f"all_to_all_vdev_2d_offset_inter_node_fixed.py; {slice_controls} slice rejection controls rejected.")
+    quotes = check_reading3_quotes(fixed, (ROOT / "tests/lean/dist/CheckedLaneScope.lean").read_text())
+    print(f"A13 reading 3: accepted tests quote the fixed blocks verbatim ({', '.join(quotes)}); 1 control rejected.")
 
 
 if __name__ == "__main__":
