@@ -34,6 +34,7 @@ class MutationTests(unittest.TestCase):
             "stage-modulus": (m.BARRIER, 43, "% num_stages)", "% 2)"),
             "global-operand": (m.GEMM, 63, ", b,", ", b_tile,"),
             "weaken-release": (m.TAIL, 28, 'sem="relaxed"', 'sem="release"'),
+            "omit-shmem-fence": (m.QUEUE, 133, "", "            libshmem_device.fence()\n"),
         }
         variants = list(m.variants())
         self.assertCountEqual([v[0] for v in variants], [*sites, "early-read"])
@@ -44,7 +45,7 @@ class MutationTests(unittest.TestCase):
                 self.assertEqual(original, mutant if name == "stage-modulus" else base)
                 self.assertNotEqual(base, mutant)
                 expected = {"stage-modulus": "benign change", "omit-fence": m.SURVIVING,
-                            "noncoherent-load": m.UNDETECTED}
+                            "noncoherent-load": m.UNDETECTED, "omit-shmem-fence": m.SURVIVING}
                 self.assertEqual(label, expected.get(name, "real defect"))
                 self.assertTrue(reason.strip())
                 lines = mutant.splitlines(True)
@@ -64,7 +65,12 @@ class MutationTests(unittest.TestCase):
                 self.assertEqual("".join(lines), base)
         for record in json.loads(m.generate()):
             self.assertTrue(record["mutation_patch"])
-            self.assertEqual(record["status"], "signed by the owner on 2026-12-14 under #264")
+            expected_status = (
+                "proposed, owner sign-off under #1626"
+                if record["operator"] == "omit-shmem-fence"
+                else "signed by the owner on 2026-12-14 under #264"
+            )
+            self.assertEqual(record["status"], expected_status)
 
     def test_bad_anchor(self):
         for source in ("absent", "twice twice"):

@@ -13,6 +13,7 @@ TAIL = "tests/dist_litmus/a07_queue_tail_release_acquire.py"
 BARRIER = "scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt"
 GEMM = "experiments/interp_gpu/smoke/tilelang_gemm.py"
 STATUS = "signed by the owner on 2026-12-14 under #264"
+FOLLOWUP_1626_STATUS = "proposed, owner sign-off under #1626"
 # Owner decision 2026-12-13 (#264, #265): neither class counts as detected.
 SURVIVING = "surviving mutant, equivalent under the model"
 UNDETECTED = "violates a source restriction, not detected"
@@ -63,6 +64,14 @@ def variants(root=ROOT):
     yield ("weaken-release", TAIL, tail, replace_once(tail, pub, pub.replace('sem="release"', 'sem="relaxed"')),
            "real defect",
            "Weakening the sender's tail publication from release to relaxed breaks the release-acquire synchronizes-with edge to the receiver's wait.")
+    shmem_fence = "            libshmem_device.fence()\n"
+    prod_fix2 = '            # FIX 2: system-scope release of the payload stores before the "full" signal\n'
+    yield ("omit-shmem-fence", QUEUE, queue, replace_once(queue, shmem_fence + prod_fix2, prod_fix2),
+           SURVIVING,
+           "Under A2 the notify is a system-scope atomic release, the producer issues a plain remote store "
+           "rather than an NVSHMEM blocking put, and under D1/D7 libshmem_device.fence() only constrains "
+           "pending blocking puts before shmem-mode signals without adding a sync edge, so the model accepts "
+           "the mutant. A hardware defect depends on A2 and the CUDA-fence helper, which are untested.")
 
 
 def patch(path, before, after):
@@ -76,9 +85,10 @@ def generate(root=ROOT):
         source = (root / path).read_bytes()
         ast.parse(base, filename=path)
         ast.parse(mutant, filename=path)
+        status = FOLLOWUP_1626_STATUS if name == "omit-shmem-fence" else STATUS
         records.append(dict(operator=name, source=path, sha256=hashlib.sha256(source).hexdigest(),
                             baseline_patch=patch(path, source.decode(), base),
-                            mutation_patch=patch(path, base, mutant), status=STATUS,
+                            mutation_patch=patch(path, base, mutant), status=status,
                             classification=classification, reason=reason))
     return (json.dumps(records, indent=2) + "\n").encode()
 

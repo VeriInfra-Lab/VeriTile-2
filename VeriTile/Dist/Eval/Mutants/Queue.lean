@@ -33,16 +33,19 @@ def a07 (dropWait : Bool) : Pair :=
     (if dropWait then [] else [wait c .ge 1]) ++ [load, save]⟩
 
 /-- T01 Appendix A. The helper before notify is plain under W2. -/
-def publish (a : Agent) (cta : Cta) (n : Nat) (phase : Nat := 1) (omitHelper : Bool := false) : List Instr :=
+def publish (a : Agent) (cta : Cta) (n : Nat) (phase : Nat := 1)
+    (omitHelper : Bool := false) (omitShmem : Bool := false) : List Instr :=
   [fun _ => ⟨a, .bump ⟨.phase cta 0, .add, 1, .atomic .cta .release⟩, .noValue⟩,
-   fun _ => ⟨a, .wait (.phase cta 0) .ge phase (.atomic .cta .acquire), .noValue⟩,
-   fun _ => ⟨a, .fence (.shmem .release), .noValue⟩] ++
+   fun _ => ⟨a, .wait (.phase cta 0) .ge phase (.atomic .cta .acquire), .noValue⟩] ++
+  (if omitShmem then [] else [fun _ => ⟨a, .fence (.shmem .release), .noValue⟩]) ++
   (if omitHelper then [] else [fun _ => ⟨a, .fence .plain, .noValue⟩]) ++
   [fun _ => ⟨a, .bump ⟨.word flag, .set, n, .atomic .sys .release⟩, .noValue⟩]
 
-def t01 (cmp : Cmp) (early : Bool) (dropHelper : Bool := false) : Pair :=
-  ⟨[wait p cmp 0, store 10] ++ publish p pc0 1,
-    (if early then [load, wait c cmp 1] else [wait c cmp 1, load]) ++ [save] ++ publish c pc1 2 1 dropHelper⟩
+def t01 (cmp : Cmp) (early : Bool) (dropHelper : Bool := false)
+    (dropProdShmem : Bool := false) (dropConsShmem : Bool := false) : Pair :=
+  ⟨[wait p cmp 0, store 10] ++ publish p pc0 1 1 false dropProdShmem,
+    (if early then [load, wait c cmp 1] else [wait c cmp 1, load]) ++ [save] ++
+      publish c pc1 2 1 dropHelper dropConsShmem⟩
 
 /-- Only a load binds the payload register. In particular the result of a
 subsequent word wait must not clobber a speculatively loaded zero. -/
@@ -110,15 +113,19 @@ theorem early_read (cmp : Cmp) (h : cmp = .eq ∨ cmp = .ge) :
 
 /-- Two rounds reuse the same slot. The first empty wait is on the initial
 value, so only the second can expose a scope mismatch with the consumer. -/
-def reuse (cmp : Cmp) (prodScope : Scope) (omitHelper : Bool) : Pair :=
+def reuse (cmp : Cmp) (prodScope : Scope) (omitHelper : Bool)
+    (omitProdShmem : Bool := false) (omitConsShmem : Bool := false) : Pair :=
   ⟨[0,1].flatMap fun i =>
       [fun _ => ⟨p, .wait (.word flag) cmp (2*i) (.atomic prodScope .acquire), .noValue⟩,
-       store (10+i)] ++ publish p pc0 (2*i+1) (i+1),
+       store (10+i)] ++ publish p pc0 (2*i+1) (i+1) false omitProdShmem,
    [0,1].flatMap fun i =>
-      [wait c cmp (2*i+1), load, save] ++ publish c pc1 (2*i+2) (i+1) omitHelper⟩
+      [wait c cmp (2*i+1), load, save] ++ publish c pc1 (2*i+2) (i+1) omitHelper omitConsShmem⟩
 
-def rounds (omitHelper : Bool) : List Agent :=
-  let round := List.replicate 14 p ++ List.replicate (if omitHelper then 14 else 16) c
+def rounds (omitHelper : Bool)
+    (omitProdShmem : Bool := false) (omitConsShmem : Bool := false) : List Agent :=
+  let prodSteps := if omitProdShmem then 12 else 14
+  let consSteps := (if omitHelper then 14 else 16) - (if omitConsShmem then 2 else 0)
+  let round := List.replicate prodSteps p ++ List.replicate consSteps c
   round ++ round ++ [p, c]
 
 /-- Check a property of the actual history, including all enabled waits. -/
@@ -158,5 +165,14 @@ theorem t01_control (cmp : Cmp) (h : cmp = .eq ∨ cmp = .ge) :
 theorem no_helper_control (cmp : Cmp) (h : cmp = .eq ∨ cmp = .ge) :
     checkAll (t01 cmp false true) 10 = true := by
   rcases h with rfl | rfl <;> decide +kernel
+
+theorem no_shmem_control (cmp : Cmp) (h : cmp = .eq ∨ cmp = .ge)
+    (dropProdShmem dropConsShmem : Bool) :
+    checkAll (t01 cmp false false dropProdShmem dropConsShmem) 10 = true := by
+  cases dropProdShmem <;> cases dropConsShmem
+  · exact t01_control cmp h
+  · rcases h with rfl | rfl <;> decide +kernel
+  · rcases h with rfl | rfl <;> decide +kernel
+  · rcases h with rfl | rfl <;> decide +kernel
 
 end VeriTile.Dist.Eval.Queue
