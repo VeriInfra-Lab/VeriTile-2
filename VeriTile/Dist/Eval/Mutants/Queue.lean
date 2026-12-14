@@ -40,9 +40,10 @@ def publish (a : Agent) (cta : Cta) (n : Nat) (phase : Nat := 1) (omitHelper : B
   (if omitHelper then [] else [fun _ => ⟨a, .fence .plain, .noValue⟩]) ++
   [fun _ => ⟨a, .bump ⟨.word flag, .set, n, .atomic .sys .release⟩, .noValue⟩]
 
-def t01 (cmp : Cmp) (early : Bool) (dropHelper : Bool := false) : Pair :=
+def t01 (cmp : Cmp) (early : Bool) (dropHelper : Bool := false) (dropWait : Bool := false) : Pair :=
   ⟨[wait p cmp 0, store 10] ++ publish p pc0 1,
-    (if early then [load, wait c cmp 1] else [wait c cmp 1, load]) ++ [save] ++ publish c pc1 2 1 dropHelper⟩
+    (if dropWait then [load] else if early then [load, wait c cmp 1] else [wait c cmp 1, load]) ++
+      [save] ++ publish c pc1 2 1 dropHelper⟩
 
 /-- Only a load binds the payload register. In particular the result of a
 subsequent word wait must not clobber a speculatively loaded zero. -/
@@ -103,6 +104,16 @@ set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1600000 in
 theorem early_read (cmp : Cmp) (h : cmp = .eq ∨ cmp = .ge) :
     Violates (launch (t01 cmp true)) init ((earlySchedule (t01 cmp true)).map Choice.agent)
+      (fun f => readOut f = some 10) := by
+  apply replay_violates (X _) init _ readOut (seen := 0)
+  · rcases h with rfl | rfl <;> decide +kernel
+  · decide
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1600000 in
+theorem t01_removed_wait (cmp : Cmp) (h : cmp = .eq ∨ cmp = .ge) :
+    Violates (launch (t01 cmp false false true)) init
+      ((earlySchedule (t01 cmp false false true)).map Choice.agent)
       (fun f => readOut f = some 10) := by
   apply replay_violates (X _) init _ readOut (seen := 0)
   · rcases h with rfl | rfl <;> decide +kernel
