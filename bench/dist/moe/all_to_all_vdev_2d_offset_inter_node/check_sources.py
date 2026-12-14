@@ -437,7 +437,7 @@ FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) an
                  "reader with put, quiet and signal, the reader waits on its own words and reads its own memory, "
                  "host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted "
                  "(owner 2026-12-11, #1451 Q-a (b)), a CTA barrier closing thread 0's token-count branch in its place "
-                 "(#1534 row 5; owner list 24, 2026-12-14: probe as a deviation; presented, not accepted) (C1-C16, H1-H2 in check_sources.py); "
+                 "(#1534 row 5; a deviation, probed under owner list 24 and accepted by the owner in list 29, 2026-12-14) (C1-C16, H1-H2 in check_sources.py); "
                  "non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L267-271, "
                  "rank_major_in_splits chosen once at L137 (L155 dropped)")
 FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C16 and non-repairs N1-N2 in check_sources.py); "

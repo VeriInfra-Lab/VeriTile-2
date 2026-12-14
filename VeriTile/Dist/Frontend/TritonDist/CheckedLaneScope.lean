@@ -213,7 +213,7 @@ private structure Flow where
   armEnds : List Nat := []
   /-- Reading 3: the previous statement in the same statement list was a CTA
   `__syncthreads`: `0` held as the separator, `1` dropped under reading 1,
-  `2` a closing barrier of a lane-source call, of reading 2 or of reading (b′). -/
+  `2` a closing barrier of a lane-source call or of reading 2, `3` a closer of reading (b′). -/
   prevBarrier : Option Nat := none
   /-- Reading 3 entry (b): the CTA did work on this path since the kernel start. -/
   worked : Bool := Bool.false
@@ -419,7 +419,9 @@ private def r3ArgsMsg : String :=
 private def r3EntryMsg : String :=
   r3Msg "requires an opening __syncthreads immediately before the elected branch in the same statement list, or no CTA work before it"
 private def r3ClosingMsg : String :=
-  r3Msg "does not take the closing barrier of a lane-source call, of reading 2 or of reading (b′) as the opening barrier"
+  r3Msg "does not take the closing barrier of a lane-source call or of reading 2 as the opening barrier"
+private def r3ClosingB5Msg : String :=
+  r3Msg "does not take the closer of reading (b′) as the opening barrier"
 private def r3QuietMsg : String := r3Msg "requires a CTA quiet immediately after the elected branch"
 private def r3ExitMsg : String :=
   r3Msg "requires the quiet after the elected branch to be followed immediately by an exit barrier"
@@ -739,6 +741,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         let allowed := (s.scalars ++ s.r3Values).filter fun x => !s.laneAliases.contains x && !s.threadIndices.contains x
         unless operands.all (fun (e, loops) => knownScalar (loops ++ allowed) e) do throwErrorAt raw r3ArgsMsg
         if adj == some 2 then throwErrorAt raw r3ClosingMsg
+        if adj == some 3 then throwErrorAt raw r3ClosingB5Msg
         unless adj.isSome || !s.worked do throwErrorAt raw r3EntryMsg
         -- Entry (a): the held opening barrier is consumed. A barrier dropped under
         -- reading 1 leaves the earlier held barrier to the usual rules.
@@ -1006,7 +1009,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           let after := { (forget next raw) with
             dirty := Bool.false, separator := some barrier, closer := Bool.true, quiet := wait
             window := none, entry := Bool.true, refusal := none, b5Next := none }
-          return before.push ⟨raw⟩ ++ (← walk ids {after with prevBarrier := adjacent s rest' 2, worked := Bool.true} rest' k)
+          -- Kind 3 (a (b′) closer) differs from kind 2 only in reading 3's refusal message.
+          return before.push ⟨raw⟩ ++ (← walk ids {after with prevBarrier := adjacent s rest' (if wait then 2 else 3), worked := Bool.true} rest' k)
       if s.readingB5 && !wait && !hasScope raw then
         b5Next := if !s.visited && next1 then some b5NoSimtMsg
           else if s.visited && s.dirty && next1 then some b5DirtyMsg

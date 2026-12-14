@@ -1680,7 +1680,7 @@ example (p q r g buf : RegionName) : Body :=
 
 -- The opening barrier is the closing barrier of a lane-source call.
 set_option tritonDist.a13Reading3 true in
-/-- error: TritonDist: A13 reading 3 does not take the closing barrier of a lane-source call, of reading 2 or of reading (b′) as the opening barrier -/
+/-- error: TritonDist: A13 reading 3 does not take the closing barrier of a lane-source call or of reading 2 as the opening barrier -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
   with_checked_dist_procedures [lanes := laneBinding] in
@@ -2355,7 +2355,7 @@ example (p q r g buf : RegionName) : Body :=
 -- Reverse control: the closer is no opening barrier of reading 3 (entry (a)).
 set_option tritonDist.a13ReadingB5 true in
 set_option tritonDist.a13Reading3 true in
-/-- error: TritonDist: A13 reading 3 does not take the closing barrier of a lane-source call, of reading 2 or of reading (b′) as the opening barrier -/
+/-- error: TritonDist: A13 reading 3 does not take the closer of reading (b′) as the opening barrier -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
   with_checked_dist_procedures [lanes := laneBinding] in
