@@ -20,6 +20,7 @@ import VeriTile.TileLang.DSL.Sync
 import VeriTile.TileLang.DSL.Macro
 import VeriTile.TileLang.DSL.Elab
 import VeriTile.TileLang.Erase
+import VeriTile.TileLang.MultiVersionPipeline
 import VeriTile.TileLang.UseSwizzle
 import VeriTile.TileLang.Ops.Contract
 import VeriTile.TileLang.Ops.Cells
