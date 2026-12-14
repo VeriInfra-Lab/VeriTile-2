@@ -7,8 +7,8 @@ with [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258). The three r
 | Pair and Lean equivalence | Request ID | Planned agreement outputs | GPU agreement | Paired timing |
 | --- | --- | --- | --- | --- |
 | V3.1 [four_pass_equiv_fused](../softmax_fusion/Equiv.lean#L352) | `v3-agree-001`, `v3-timing-001` | 3 cases × 1 rank × 1 repeat | not run | not run |
-| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | `v3-dist-001` | 3 cases × 2 ranks × 5 repeats | not run | not run |
-| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | `v3-dist-001` | 3 cases × 4 ranks × 5 repeats | waiting for hardware | not run |
+| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | `v3-dist-001` | 3 cases × 2 ranks × 5 repeats | not run | not timed (protocol v1, #1640) |
+| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | `v3-dist-001` | 3 cases × 4 ranks × 5 repeats | waiting for hardware | not timed (protocol v1, #1640) |
 
 V3.1 uses `rows129` as its second full-row count. Partial tiles are out of
 scope for this unmasked kernel. Both V3.7 sides run the repaired T07 GEMM.
@@ -30,9 +30,11 @@ GPU mapping goes back to #258. A separate four-GPU allocation is required.
    `PYTHONPATH=scripts python3 -m interp.compare_pair REQUEST BUNDLE --references DIRECTORY`.
    The [comparator](../../../scripts/interp/compare_pair.py#L34) rejects
    `dist` bundles. The [combined judge](../../../experiments/interp_gpu/batches/v3_judge.py) joins both sides by
-   case, repeat and rank, follows the distinct-output hashes, and compares
-   every occurrence, even when repeats share bytes. The plan requires 93
-   output pairs and 279 comparison rows if all of it runs.
+   case, repeat and rank. It reads and hash-checks every output occurrence
+   and verifies the distributed hash counts. Within each case it performs
+   the numerical comparisons once per distinct triple of original,
+   candidate and reference bytes. The full plan has 93 output pairs
+   and at most 279 numerical comparisons with references.
 3. Check write footprints and NaN/Inf positions exactly, including infinity
    sign. Apply the [numeric gate](../../../scripts/interp/compare.py) of
    absolute error at most `0.01 + 0.01 * abs(reference)`. Record the separate
@@ -64,3 +66,4 @@ Check each reference against the expected physical output layout.
 A comparison of only the two GPU sides cannot establish agreement with
 the interpreter. Missing references withhold the V3.1 ratio. Protocol v1
 does not supply paired timing for V3.7 or V3.8.
+[#1640](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1640) tracks the extension.
