@@ -1347,7 +1347,7 @@ elab "after_checked_scope%" t:term : term <= expected =>
   Lean.withOptions (·.setBool `tritonDist.checkedExitMarker Bool.true) (Lean.Elab.Term.elabTerm t expected)
 
 -- Accepted: the marker as the walk emits it, then a thread-0 implicit region
--- with its closing barrier. It is the program with one source barrier.
+-- with its closing barrier. It elaborates to the program with one source barrier.
 private def exitMarker (q r : RegionName) : Body := after_checked_scope% triton {
   t = tid(0)
   with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
@@ -1368,10 +1368,7 @@ private def exitBarrier (q r : RegionName) : Body := triton {
 
 set_option maxRecDepth 24000 in
 set_option maxHeartbeats 10000000 in
-theorem checkedExitIsOneBarrier :
-    events (exitMarker "q" "r") 0 1 none = events (exitBarrier "q" "r") 0 1 none ∧
-    events (exitMarker "q" "r") 0 1 (some 0) = events (exitBarrier "q" "r") 0 1 (some 0) := by
-  exact ⟨by rfl', by rfl'⟩
+theorem checkedExitIsOneBarrier : exitMarker "q" "r" = exitBarrier "q" "r" := by rfl'
 #axiomsClean checkedExitIsOneBarrier
 
 -- The D3 L279 shape through the adapter: the entry of the thread-0 region is
@@ -1413,6 +1410,57 @@ example (p q r : RegionName) : Body := after_checked_scope% triton {
   with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
   tl.store(q, 1)
   __vt_checked_exit__ = 0
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
+-- Reverse controls for the join of `checkedExit`: CTA work reaches the
+-- thread-0 region without a barrier on one path, so every one is refused.
+-- (5a) The marker on one arm, CTA work on the other.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (q r : RegionName) : Body := after_checked_scope% triton {
+  t = tid(0)
+  pid = tl.program_id(0)
+  if pid == 0 {
+    with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+    __vt_checked_exit__ = 0
+  } else {
+    tl.store(q, 1)
+  }
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
+-- (5b) CTA work before a one-armed `if` holding the region and the marker.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (q r : RegionName) : Body := after_checked_scope% triton {
+  t = tid(0)
+  pid = tl.program_id(0)
+  tl.store(q, 1)
+  if pid == 0 {
+    with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+    __vt_checked_exit__ = 0
+  }
+  if t == 0 { x = ld(q)
+    st(r, x) }
+  __syncthreads()
+}
+
+-- (6b) CTA work, then a loop of region and marker: the zero-trip path is dirty.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (q r : RegionName) : Body := after_checked_scope% triton {
+  t = tid(0)
+  num = tl.num_programs(0)
+  tl.store(q, 1)
+  for i in range(num) {
+    with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+    __vt_checked_exit__ = 0
+  }
   if t == 0 { x = ld(q)
     st(r, x) }
   __syncthreads()
