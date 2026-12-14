@@ -885,6 +885,12 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
             "        __syncthreads()\n"), 1), "zeroed by signal_op SET"),
         # M9: a scalar binding after the forward signal, inside CTA 0's block (before the quiet outside it).
         ("M9", body.replace(FORWARD, FORWARD + "        fwd_done = 1\n", 1), "followed immediately by the issuer's quiet"),
+        # M10 (delta pre-review R1): CTA 0 reads a token count after C16's barrier, so C16 would
+        # order more than thread 0's own stores; the disjointness check refuses it.
+        ("M10", body.replace("        __syncthreads()\n        for relay_src_node in range(nnodes):\n",
+                             "        __syncthreads()\n        tokens_probe = ld(send_recv_num_tokens + stage * 2)\n"
+                             "        for relay_src_node in range(nnodes):\n", 1),
+         "may name send_recv_num_tokens"),
     ]
     for label, text, reason in mutations:
         if text == body or not rejected(lambda: verify_repair_semantics(text), reason):
@@ -1151,7 +1157,7 @@ def main():
           + " (N1: explicit int32 cast of nsplits in `p + nsplits - 1`; N2: constexpr table choice at L137 "
             "instead of the L155 runtime-arm rebinding) for the front end (#1534); program unchanged.")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
-          f"M7-M9 (work in the C8 and C11 windows), M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
+          f"M7-M9 (work in the C8 and C11 windows), M10 (a later read of send_recv_num_tokens), M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
     print(f"Reading 4 cover condition (i): constexpr num_warps declared once, launch num_warps=32 once, "
           f"no warp specialization; {launch_controls} launch mutations refused; the positive control in "
           f"{READING4_TEST.relative_to(ROOT)} quotes fixed L195-L214 verbatim.")
