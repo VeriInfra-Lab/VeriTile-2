@@ -393,6 +393,10 @@ wording beside the version-of-record evidence.
   initiating the operation. The operation is considered complete after a
   subsequent call to `nvshmem_quiet`." Two successive ones "may deliver data
   out of order unless a call to `nvshmem_fence` is introduced".
+  Read in 3.9.1 on 2026-12-14; the 3.6.5 page returned HTTP 403: between those
+  sentences the description says "The delivery of signal flag on the remote PE
+  indicates only the delivery of its corresponding dest data words into the
+  data object on the remote PE."
 - **E-NV10** (NV-SIG, `nvshmemx_signal_op`). It "atomically updates sig_addr
   with signal using operation sig_op on the specified PE".
 - **E-NV11** (NV-SYNC, `nvshmem_signal_wait_until`). It "blocks until the value
@@ -533,6 +537,18 @@ wording beside the version-of-record evidence.
   only the calling thread is blocked, however, it may not be called
   concurrently by multiple threads in the same PE." E-NV13 has the sentences
   that follow it.
+- **E-NV32** (NV-USE, "Data Consistency"; NV-SYNC, opening of the section; (a)
+  read on 2026-12-14, (b) on 2026-12-13). (a) Among the cases in which "two
+  memory accesses by the same PE are guaranteed to occur in order": "The first
+  access is a wait or test call that is followed by a read operation and both
+  operations target local symmetric memory." The passage names no routine;
+  LitmusTable.md quotes it as L-NV5. (b) The Point-To-Point Synchronization
+  section, which describes `nvshmem_signal_wait_until` (E-NV11), opens: "The
+  point-to-point synchronization routines can be used to portably ensure that
+  memory access operations observe remote updates in the order enforced by the
+  initiator PE using the nvshmem_fence and nvshmem_quiet routines." No
+  sentence names `nvshmem_signal_wait_until` as a wait call of (a); decision
+  D9 reads it so.
 
 No binding of TD-SHC names a flush routine or a counted-signal routine.
 
@@ -552,7 +568,7 @@ are explicitly release-note evidence, not version-tagged API pages.
 | E-NV6 | [gen/api/rma.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/rma.html) | Same in 3.6.5. |
 | E-NV7 | [gen/api/rma.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/rma.html#nvshmem-p) | Same in 3.6.5. |
 | E-NV8 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmem-put-signal) | Same in 3.6.5. |
-| E-NV9 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmem-put-signal-nbi) | Same in 3.6.5. |
+| E-NV9 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmem-put-signal-nbi) | Same in 3.6.5. The delivery sentence: read in 3.9.1 on 2026-12-14; the 3.6.5 page returned HTTP 403. |
 | E-NV10 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmemx-signal-op) | Same in 3.6.5. |
 | E-NV11 | [gen/api/sync.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/sync.html#nvshmem-signal-wait-until) | Same in 3.6.5. |
 | E-NV12 | [memory model](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/mem-model.html#atomicity-guarantees), [signals](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html) | Same guarantee; `e.g.` rather than `for example` in NV-MM (signal atomicity passage unchanged). 3.6.5 wording: "When NVSHMEM atomic operations and non-NVSHMEM operations (e.g., load and store operations) are used to access the same location concurrently." Latest wording: "When NVSHMEM atomic operations and non-NVSHMEM operations (for example, load and store operations) are used to access the same location concurrently." (NV-LATEST). |
@@ -575,6 +591,7 @@ are explicitly release-note evidence, not version-tagged API pages.
 | E-NV29 | [using.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#example-nvshmem-program) | Same in 3.6.5 and 3.8.0 ([3.8.0 page](https://archive.docs.nvidia.com/nvshmem/api/3.8.0/using.html#example-nvshmem-program); both read on 2026-12-03): identical example code and identical barrier sentence. Only an unrelated sentence differs: 3.6.5 "A stream is created and a symmetric integer called destination is allocated on every PE."; 3.8.0 "The example creates a stream and allocates a symmetric integer called destination on every PE." |
 | E-NV30 | [gen/api/ordering.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/ordering.html#nvshmem-quiet) | 3.6.5 only (read 2026-12-13); `latest` not compared. |
 | E-NV31 | [gen/api/collectives.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/collectives.html) | 3.6.5 only (read 2026-12-13); `latest` not compared. |
+| E-NV32 | [using.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#data-consistency), [gen/api/sync.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/sync.html) | 3.6.5: (a) read 2026-12-14, (b) read 2026-12-13. (b) same in `latest` 3.9.1 (read 2026-12-14); the 3.6.5 sync page returned HTTP 403 on 2026-12-14. |
 
 ### 4.3 CUDA C++ memory model
 
@@ -979,7 +996,7 @@ routine` column means that the CUDA back end has no definition.
 | `putmem_signal_nbi_wave` | c | — | undocumented | TD-SH | out of scope | |
 | `putmem_signal_nbi_wg` | c | — | undocumented | TD-SH | out of scope | |
 | `signal_op` | b | `nvshmemx_signal_op` | E-NV10, E-NV12 | NV-SIG, TD-API | documented | Atomic `set` or `add`; `set` is monotone only under the obligation of S2.4. Not relied on: counted signals (E-NV24, added in 3.8.0) |
-| `signal_wait_until` | b | `nvshmem_signal_wait_until` | E-NV11, E-NV12, E-NV21 | NV-SYNC, NV-FAQ, TD-API | documented | The word may be written by signal operations only. Not relied on: counted signals (E-NV24, added in 3.8.0). A fix of 3.8.0 concerns visibility after this wait (E-NV25; section 10, item 3) |
+| `signal_wait_until` | b | `nvshmem_signal_wait_until` | E-NV11, E-NV12, E-NV21, E-NV32 | NV-SYNC, NV-FAQ, NV-USE, TD-API | documented | The word may be written by signal operations only. Reads of local symmetric memory after the return: decision D9, with the writer side by its own row. Not relied on: counted signals (E-NV24, added in 3.8.0). A fix of 3.8.0 concerns visibility after this wait (E-NV25; section 10, item 3) |
 | `uint64_wait_until_equals` | b | — | undocumented | TD-SH | out of scope | |
 | `ulong_put_signal` | c | — | undocumented | TD-SH | out of scope | |
 | `broadcastmem` | c | — | undocumented | TD-SH | out of scope | |
@@ -1317,6 +1334,47 @@ Programming Guide (E-CU7, for `sync_threads`); no row cites PTX.
   `T03:169–177`); K11 `CO:168`; K16 `CO:180`, twice in K15. Reached by no
   tutorial of the set: `CO:65`, `CO:85`, `CO:114`, `CO:134`, `RS:315`,
   `RS:324`, `RS:336`, `RS:423`, `RS:430`.
+
+- D9. Documented reading of the signal wait (owner's decision of 2026-12-14,
+  owner list 23, item 17). In kernel code of Triton-distributed,
+  `libshmem_device.signal_wait_until` denotes `nvshmem_signal_wait_until`
+  (section 5.3), and `nvshmem_signal_wait_until` is a "wait or test call" of
+  the 3.6.5 Data Consistency passage (E-NV32 (a); L-NV5 of LitmusTable.md):
+  when a return of the wait is followed by a read operation of the same PE and
+  both target local symmetric memory, the two accesses occur in order. The
+  passage names no routine. The manual describes `nvshmem_signal_wait_until`
+  in its Point-To-Point Synchronization section, whose routines "can be used
+  to portably ensure that memory access operations observe remote updates in
+  the order enforced by the initiator PE" (E-NV32 (b)). That the routine is
+  such a wait call is this decision, not a sentence of the manual. With E-NV11
+  it follows that a read of local symmetric memory that follows a return of
+  the wait, where the wait read the value of a signal update, sees every data
+  update that the writer side delivered before that signal update. The writer
+  side is not part of D9; at the sites that use D9 it is E-NV8 for a blocking
+  put-with-signal (`putmem_signal_block`: K3 `T03:85`, K4 `T03:169`,
+  `put_segment_signal` of the fixed tutorial 07 file, line 99), E-NV9 with the
+  section 5.3 row "The signal completes its own payload only" for a
+  non-blocking put-with-signal (`putmem_signal_nbi_block`: K4 `T03:139`), and
+  `quiet` (E-NV2, L-NV6; LIT-c06) for a put completed by `quiet` before
+  `signal_op` (the repaired K6 of tutorial 04). In the model the wait is
+  lowered to `.wait (.word w) cmp v (.shmem .acquire)` (the `.signalWait` case
+  of `Shmem.lean`), paired with the writer's `.shmem .release` signal. D9 adds
+  one edge only: the delivered data is ordered before the wait's return. The
+  orders that carry it on to the events after the return (later accesses, the
+  end of the kernel) are all already signed: program order, the block barrier
+  (D8), the kernel end and the stream order (B3(b)). Like D5 and D8 the
+  reading is part of the semantics, not a registered assumption, and the row
+  `signal_wait_until` of section 5.3 stays `documented` for it. D9 does not
+  cover `dl.wait` and the TileScale waits (I2), the CUDA stream wait
+  `_wait_eq_cuda` of tutorial 08 (`cuStreamWaitValue64`), counted signals
+  (D7), or the implementation (section 10, item 3). At the D4 ring consumer,
+  A22 states the same order for one site and stays an explicit premise of the
+  D4 theorems; the signed D4 row of TargetLedger.md keeps its wording that the
+  reader side is "unknown on NVSHMEM 3.6.5", with A22 as its explicit premise.
+  Signed rows that use D9 when it was decided (census of #1583):
+  `k3_implementsAll`, `k4_implementsAll`, `k4_completes`,
+  `hostReturn_dispatch_correct`, `hostReturn_combine_correct`,
+  `t07_implementsAll` and `t07_completes`.
 
 **How the readings registered on 2026-11-13 meet the rules above.** A3 to A8
 are in section 7. The items below are inferences from the entries and from
@@ -2281,7 +2339,7 @@ In Lean, the premise `fsrc : Assumption.d4_ring_signal_fence_cumulative` and the
 
 **Signed by the owner on 2026-12-13** (owner list 13, item 1; D4 sign package for [#187](https://github.com/VeriInfra-Lab/VeriTile-2/issues/187); owner decision 2026-12-13, list 12, item 1, condition (c) of the A21 question). `F:L` and `U:L` are as in A21. A21 is the writer side of the same cross-rank edge; this row is the reader side.
 
-In plain words: in the fixed ring consumer, thread 0 of each CTA on the receiving rank waits with `signal_wait_until` for the signal that the sending rank's last arriver sets after its fence (A21). Then every thread of the CTA passes `__syncthreads()` and loads the partial results that the sending rank wrote into this rank's buffer. NVSHMEM 3.6.5 does not state that a return of `signal_wait_until` makes the data delivered before the signal visible to the caller's later loads, and the installed 3.7.2 implementation is a polling loop of `volatile` loads with no fence after it. The row assumes that it does.
+In plain words: in the fixed ring consumer, thread 0 of each CTA on the receiving rank waits with `signal_wait_until` for the signal that the sending rank's last arriver sets after its fence (A21). Then every thread of the CTA passes `__syncthreads()` and loads the partial results that the sending rank wrote into this rank's buffer. That these loads see the data delivered before the signal is the reader side of the edge. The documentation does not name it; it holds by decision D9 (section 6) and is kept as an explicit premise of D4. The installed 3.7.2 implementation is a polling loop of `volatile` loads with no fence after it (section 10, item 3).
 
 | Field | Value |
 | --- | --- |
@@ -2289,9 +2347,9 @@ In plain words: in the fixed ring consumer, thread 0 of each CTA on the receivin
 | Class | semantic source |
 | Status | Signed by the owner on 2026-12-13 (owner list 13, items 1 and 3, the D4 sign package for [#187](https://github.com/VeriInfra-Lab/VeriTile-2/issues/187); Statement SHA-256 `b721b8d2c941ad4c8fefd9a14fd22d80597ee38eb63e55080406e785e301176a`). Registered in `VeriTile/Dist/Assumptions.lean` (`sourceOrRationale` starts with "PrimitiveSources.md §7 A22"). A premise of the same D4 ring theorems as A21, rooted at `RingConsumerDRF.ring_drf` (listed under A21); of the D4 sign rows, `ring_implements_all` and `ring_completes` cite it. Its Statement is pinned by SHA-256 in `scripts/check_assumption_citers.py`. |
 | Statement | This covers the ring consumer `reduce_topk_reduce_scatter_ring_intra_node_kernel` of the fixed D4 file at Triton-distributed `7908e4ea9010bb2238f9f05b28c904fd4b71c60a`, with the fence of decision (b). Fix one launch, one chunk `n_chunk`, one segment, and the round with `rid = 0` on a sending PE, with its peer PE `peer`, its stores W into `peer`'s `symm_reduced_topk` buffer and the signal update of its `signal_op` at F:729, all as in A21. On `peer`, in the round with `rid = 1` of the same chunk, which handles the same segment, thread 0 of each CTA runs `libshmem_device.signal_wait_until(symm_signal_this_chunk_ptr + segment, libshmem_device.NVSHMEM_CMP_EQ, 1)` (F:689–690), and every thread of the CTA then runs `__syncthreads()` (F:691). Let L be the loads that the threads of that CTA then make from `peer`'s `symm_reduced_topk` buffer through `bias_ptr` (the `tl.load` at U:435, reached from the reduce helper call at F:710). The row asserts: if the wait returns after reading the value 1 that this signal update wrote, then every store of W that was delivered to `peer` before the signal update is visible to the loads of L, so a load of L from a cell of W returns the value that W stored there. That is, the return of `signal_wait_until` acts as an acquire of the P2P writes delivered before the signal it observed; the block barrier then carries that order to the other threads of the CTA (D8). Nothing is assumed about whether W is delivered before the signal (the writer side, A21), about any other buffer, line, kernel, chunk or round, about loads that do not follow both the wait and the barrier, about the pinned original, or about a launch without the fence. |
-| Source or rationale | Not documented. NVSHMEM 3.6.5, `nvshmem_signal_wait_until` (E-NV11): it "blocks until the value contained in the signal data object, sig_addr, at the calling PE satisfies the wait condition", and "Implementations must ensure that `nvshmem_signal_wait_until` does not return before the update of the memory indicated by sig_addr is fully complete". Both sentences are about the signal word, not about other data. The FAQ (E-NV21): "For synchronization with flag, the application must use nvshmem_wait_until or nvshmem_test API. A plain while loop or if condition to check flag value is not sufficient. NVSHMEM needs to perform consistency operation to ensure that the data is visible to the GPU after synchronization using flag value." That states an intent for `nvshmem_wait_until` and `nvshmem_test`; it names neither `signal_wait_until` nor an order of the loads after it. E-NV27 orders a PE's updates "with respect to accesses performed by the target PE" through `nvshmem_fence`, which is the writer side (A21). Implementation: the installed NVSHMEM 3.7.2 headers implement `nvshmem_signal_wait_until` (`nvshmem_defines.h` 577–581) by `nvshmemi_wait_until` (`nvshmemi_wait_until_apis.cuh` 136–155), a loop of loads through a `volatile` pointer, and return `*sig_addr`; no fence follows the loop. The 3.6.5 implementation was not checked. The 3.8.0 release notes list "Fixed memory visibility after device-side signal waits" (E-NV25); whether that defect affects 3.6.5 or 3.7.x was not checked (section 10, item 3). |
-| Affected kernels | D4 `reduce_topk_reduce_scatter_ring_intra_node_kernel` (fixed file, F:689–691, and the bias loads at U:435), ring topology only. Not affected: the D4 a2a consumer and producers. Other kernels that call `signal_wait_until` (T03, T04 and T07 tutorial files, the fixed `all_to_all_vdev_2d_offset_inter_node` file, nanogpt `allreduce.py`) are not covered by this row and do not cite it; whether signed rows of other kernels rely on the same reading was not surveyed. |
-| Beyond documentation | The whole row: no NVSHMEM 3.6.5 text gives `signal_wait_until` an acquire on the data delivered before the signal. Section 5.3 treats `signal_wait_until` as `documented` (E-NV11, E-NV12, E-NV21) for the word it waits on; this row is about the payload loads after it. The order from thread 0 to the other threads of the CTA is D8 (E-CU7); in the signed model each ring consumer CTA is one agent (the whole-CTA reading of A13), so that step is not a separate event. Hardware NVLink behaviour was not checked. |
+| Source or rationale | The documentation does not name it; it holds by decision D9 (section 6) and is kept as an explicit premise of D4. NVSHMEM 3.6.5, `nvshmem_signal_wait_until` (E-NV11): it "blocks until the value contained in the signal data object, sig_addr, at the calling PE satisfies the wait condition", and "Implementations must ensure that `nvshmem_signal_wait_until` does not return before the update of the memory indicated by sig_addr is fully complete". Both sentences are about the signal word, not about other data. The Data Consistency passage orders "a wait or test call that is followed by a read operation" of the same PE, and the Point-To-Point Synchronization section that describes the routine opens with the order of remote updates (E-NV32); neither names `nvshmem_signal_wait_until` as such a wait call, and D9 is that reading. The FAQ (E-NV21): "For synchronization with flag, the application must use nvshmem_wait_until or nvshmem_test API. A plain while loop or if condition to check flag value is not sufficient. NVSHMEM needs to perform consistency operation to ensure that the data is visible to the GPU after synchronization using flag value." That states an intent for `nvshmem_wait_until` and `nvshmem_test`; it names neither `signal_wait_until` nor an order of the loads after it. E-NV27 orders a PE's updates "with respect to accesses performed by the target PE" through `nvshmem_fence`, which is the writer side (A21). Implementation: the installed NVSHMEM 3.7.2 headers implement `nvshmem_signal_wait_until` (`nvshmem_defines.h` 577–581) by `nvshmemi_wait_until` (`nvshmemi_wait_until_apis.cuh` 136–155), a loop of loads through a `volatile` pointer, and return `*sig_addr`; no fence follows the loop. The 3.6.5 implementation was not checked. The 3.8.0 release notes list "Fixed memory visibility after device-side signal waits" (E-NV25); whether that defect affects 3.6.5 or 3.7.x was not checked (section 10, item 3). |
+| Affected kernels | D4 `reduce_topk_reduce_scatter_ring_intra_node_kernel` (fixed file, F:689–691, and the bias loads at U:435), ring topology only. Not affected: the D4 a2a consumer and producers. Other kernels that call `signal_wait_until` are not covered by this row and do not cite it; they rely on decision D9. The census of [#1583](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1583) (every call site at `main` `1d28ae9bb`, rechecked at `main` on 2026-12-13) found 7 signed rows whose proofs order payload data through the wait: K3 `k3_implementsAll`, K4 `k4_implementsAll` and `k4_completes` (T03), K6 `hostReturn_dispatch_correct` and `hostReturn_combine_correct` (T04), and K17 and K18 `t07_implementsAll` and `t07_completes` (T07). The D3 model (four sites of the fixed `all_to_all_vdev_2d_offset_inter_node` file) and V3.7 also read after the wait; the nine sites of nanogpt `allreduce.py` and the litmus and census files are used by no proof. |
+| Beyond documentation | The documentation does not name it; it holds by decision D9 (section 6) and is kept as an explicit premise of D4. No NVSHMEM 3.6.5 sentence names `signal_wait_until` as a wait call of the Data Consistency passage (E-NV32); D9 is that reading. Section 5.3 reads the word that `signal_wait_until` waits on by E-NV11, E-NV12 and E-NV21, and the payload loads after it by D9. The order from thread 0 to the other threads of the CTA is D8 (E-CU7); in the signed model each ring consumer CTA is one agent (the whole-CTA reading of A13), so that step is not a separate event. Hardware NVLink behaviour was not checked. |
 | Event interface | None of its own. In Lean, `Assumption.d4_ring_signal_wait_acquire` is an `opaque … : Prop` premise `wsrc` of the same D4 ring theorems as A21. As for A15, A20 and A21, no proof uses its content: the front end lowers `signal_wait_until` as a `.wait` with `.shmem .acquire`, which the signed `Mode.Pairs` reading pairs with the `.shmem .release` `signal_op` under `.ownRank`; `symm_hb` and `rf_symm_signal` (`RingConsumerDRF.lean`) take the HB edge from that pairing. The premise makes the dependency visible: `#print_trust_assumptions` reports it on the ring theorems. |
 
 In Lean, `wsrc : Assumption.d4_ring_signal_wait_acquire` sits next to `fsrc` (A21) on every theorem listed under A21, and nowhere else. Its frozen definition row gets the shared hash (`37361280…0e16`) of opaque assumptions. A22 adds no row of section 5 and moves no row between treatments.
@@ -2672,6 +2730,17 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
      route if a target needs it; it would revise the `shmem.fence` row of
      `TritonDistSubset.md` and M1.
 
+### Decisions of 2026-12-14 (owner list 23, item 17; #1583)
+
+1. **`signal_wait_until` is an L-NV5 wait call (D9).** The owner chose option
+   (d) of the payload-acquire question, after the census of #1583: the order
+   of the payload reads after `signal_wait_until` is the documented reading D9
+   of section 6, with the evidence item E-NV32, and not a named assumption. No
+   signed row is re-signed and no row of section 5 moves between treatments.
+   A22 keeps its signed Statement and stays an explicit premise of the D4 ring
+   consumer; its other fields name D9. Section 10, item 3 records the
+   implementation side. The CUDA stream wait of tutorial 08 is not covered.
+
 ## 10. Still open
 
 These points came up while the decisions were applied. No decision covers
@@ -2690,10 +2759,19 @@ report and one as a point to revisit.
    and 07 do not match the definitions at the pin (E-TD17); this was read, not
    run.
 3. **Contract versus implementation.** The frozen manual now directly
-   establishes E-NV11's signal-wait contract. The 3.8.0 release notes report a
-   later implementation visibility fix (E-NV25). The applicability of that bug
-   to the project's installed 3.6.5/runtime remains unchecked; this does not
-   erase the earlier documented guarantee or establish a passing GPU run.
+   establishes E-NV11's signal-wait contract, and D9 reads the loads after the
+   wait (decision of 2026-12-14). The 3.8.0 release notes report a later
+   implementation fix, "Fixed memory visibility after device-side signal
+   waits" (E-NV25), and name no affected version. The installed NVSHMEM 3.7.2
+   headers implement `nvshmem_signal_wait_until` as a polling loop of
+   `volatile` loads with no fence after it (A22, Source or rationale); the
+   3.6.5 implementation was not checked. Every proof that reads payload data
+   after a `signal_wait_until` rests on the documented contract, not on that
+   implementation: the signed rows of T03 (K3, K4), T04 (K6) and T07 (K17,
+   K18) under D9, the D4 ring consumer under A22, and the D3 and V3.7 models.
+   The applicability of the fix to the project's installed runtime remains
+   unchecked; this does not erase the earlier documented guarantee or
+   establish a passing GPU run.
 4. **Global visibility: conflict within 3.6.5.** The two readings are (a)
    retain D2's NVLink-only exception from the manual, or (b) weaken visibility
    to source/destination only following the release limitation. The following

@@ -18,7 +18,7 @@ knowledge of weak memory.
 
 Vocabulary: [PrimitiveSources.md](PrimitiveSources.md) for the primitives,
 their patterns, the evidence items `E-…`, the rules W1 to W6, the decisions D1
-to D8, the inferences I1 to I11 and the assumptions A1 to A12;
+to D9, the inferences I1 to I11 and the assumptions A1 to A12;
 [`Event.lean`](../../VeriTile/Dist/Event.lean) for `Event`, `Mode` and `Counter`,
 with the pattern (a) lemmas in [`Access.lean`](../../VeriTile/Dist/Event/Access.lean)
 and pattern (b) in [`Counter.lean`](../../VeriTile/Dist/Event/Counter.lean);

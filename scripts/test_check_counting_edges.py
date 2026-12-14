@@ -79,6 +79,14 @@ class CountingEdges(unittest.TestCase):
         listed = {(FILE, "marker_edge", "marker"): "test", **ALLOWED}
         self.assertEqual(self.problems(EDGE + MARKER.replace("CountingEdge.hb e", "e.hb"), listed), [])
 
+    def test_shmem_signal_word_not_classed_as_marker(self):
+        sig = ("theorem sig_edge : HB l h p i j := by\n"
+               "  have e : CountingEdge l h p i j := ⟨a,e,b,.word w,1,.shmem .release,.eq,8,.shmem .acquire,?_⟩\n"
+               "  exact e.hb\n")
+        self.assertEqual(self.problems(EDGE + sig, {(FILE, "sig_edge", "signal"): "test", **ALLOWED}), [])
+        problems = self.problems(EDGE + sig, {(FILE, "sig_edge", "marker"): "wrong", **ALLOWED})
+        self.assertTrue(any("unreviewed signal counting edge in sig_edge" in p for p in problems), problems)
+
     def test_other_disjuncts_and_binders_pass(self):
         text = EDGE + ("theorem later : DirectHB l h p i j := ⟨x,y,hx,hy,lt,.inr (.inr (.inr (.inr (.inr e))))⟩\n"
                        "theorem use (edge : CountingEdge l h p i j) : True := trivial\n"
