@@ -12,7 +12,7 @@ Checks that:
   issue summary;
 - every cited Lean theorem name actually exists in its cited .lean file, and
   every cited FrozenStatements.tsv declaration appears in FrozenStatements.tsv;
-- no local host paths appear in the package.
+- no local host paths or upstream-write commands appear in the package.
 """
 from __future__ import annotations
 
@@ -53,7 +53,14 @@ LEAN_CITE_RE = re.compile(
 BACKTICK_IDENT_RE = re.compile(r'`([A-Za-z_][A-Za-z0-9_.\']*)`')
 BACKTICK_LEAN_PATH_RE = re.compile(r'`([^`\s]+\.lean)`')
 FROZEN_CITE_RE = re.compile(r'\(in\s+`FrozenStatements\.tsv`:\s*([^)]+)\)')
-LOCAL_PATH_RE = re.compile(r'(?:/home/|/Users/|/tmp/)')
+LOCAL_PATH_RE = re.compile(
+    r'(?:/home/|/Users/|/tmp/|/mnt/|/dev/shm/|/root/|(?:^|[\s(`"\'])~/)',
+    re.MULTILINE,
+)
+UPSTREAM_WRITE_CMD_RE = re.compile(
+    r'\b(?:gh\s+(?:issue\s+create|pr\s+create|api)|git\s+push|curl)\b',
+    re.IGNORECASE,
+)
 
 REQUIRED_FIELDS = (
     'Kernel & pinned source',
@@ -155,6 +162,11 @@ def check_package(
         errors.append(f'{rel}: missing provisional DL-60 (#1709) notice in header')
     if LOCAL_PATH_RE.search(text):
         errors.append(f'{rel}: contains forbidden local filesystem path')
+    write_cmd_match = UPSTREAM_WRITE_CMD_RE.search(text)
+    if write_cmd_match:
+        errors.append(
+            f'{rel}: contains forbidden upstream-write command {write_cmd_match.group(0)!r}'
+        )
 
     entries, parse_errors = parse_entries(text)
     errors.extend(f'{rel}: {err}' for err in parse_errors)
@@ -236,6 +248,7 @@ def check_package(
         errors.append(f'{rel}: missing required entries: {", ".join(missing_ids)}')
 
     stats = {
+        'package': rel,
         'entries': len(seen_ids),
         'checked_theorems': checked_theorems,
         'class_counts': dict(class_counts),
@@ -256,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     counts = ', '.join(f'{k}={v}' for k, v in sorted(stats['class_counts'].items()))
     print(
-        f"[ok] {PACKAGE}: {stats['entries']} entries, "
+        f"[ok] {stats['package']}: {stats['entries']} entries, "
         f"{stats['checked_theorems']} Lean theorem citations verified ({counts})"
     )
     return 0

@@ -2,6 +2,8 @@
 """Unit tests for scripts/check_upstream_report_package.py (#1705, DL-51)."""
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -139,6 +141,56 @@ class UpstreamReportPackageTests(unittest.TestCase):
         with self._build_fixture(text) as td:
             errors, _ = mod.check_package(Path(td))
             self.assertTrue(any('forbidden local filesystem path' in e for e in errors), errors)
+
+    def test_forbidden_extended_local_paths_fail(self) -> None:
+        cases = (
+            'Note: /' + 'mnt/data/foo',
+            'Note: /' + 'dev/shm/run',
+            'Note: /' + 'root/keys',
+            'Note: ~' + '/workspace/file',
+            '~' + '/leading-line-path',
+            'Path (`~' + '/quoted-path`)',
+        )
+        for sample in cases:
+            with self.subTest(sample=sample):
+                text = _minimal_valid_package() + '\n' + sample + '\n'
+                with self._build_fixture(text) as td:
+                    errors, _ = mod.check_package(Path(td))
+                    self.assertTrue(
+                        any('forbidden local filesystem path' in e for e in errors),
+                        errors,
+                    )
+
+    def test_forbidden_upstream_write_command_fails(self) -> None:
+        cases = (
+            'gh issue create --repo ByteDance-Seed/Triton-distributed --body-file K1.md',
+            'GH   PR  CREATE --title draft',
+            'gh api repos/ByteDance-Seed/Triton-distributed/issues',
+            'git push origin main',
+            'curl -X POST https://api.github.com/repos/example/example/issues',
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                text = _minimal_valid_package() + '\n- Run `' + cmd + '`\n'
+                with self._build_fixture(text) as td:
+                    errors, _ = mod.check_package(Path(td))
+                    self.assertTrue(
+                        any('forbidden upstream-write command' in e for e in errors),
+                        errors,
+                    )
+
+    def test_main_prints_overridden_package_path(self) -> None:
+        with self._build_fixture(_minimal_valid_package()) as td:
+            root = Path(td)
+            custom = root / 'documents/dist/CustomPackage.md'
+            custom.write_text((root / mod.PACKAGE).read_text(encoding='utf-8'), encoding='utf-8')
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = mod.main(['--root', str(root), '--package', str(custom)])
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn('[ok] documents/dist/CustomPackage.md:', out)
+            self.assertNotIn(str(mod.PACKAGE), out)
 
 
 if __name__ == '__main__':
