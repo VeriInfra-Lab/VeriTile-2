@@ -338,7 +338,7 @@ def d4_ring_signal_wait_acquire : TrustAssumption :=
 
 def warp_quiet_completes_warp_calls : TrustAssumption :=
   semantic `warp_quiet_completes_warp_calls Assumption.warp_quiet_completes_warp_calls
-    ("Reading 4 for lane-source paths (warp-strided puts, #1608; not signed), second " ++
+    ("PrimitiveSources.md A14, reading 4 for lane-source paths (warp-strided puts), second " ++
      "assumption: a warp's earlier warp-scope calls complete only once every thread of that " ++
      "warp has called quiet. NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged.")
     ["D3 all_to_all_v_2d_inter_node_kernel"]

@@ -58,7 +58,7 @@ flag. Where the reading is not enabled, the target shape is refused with its
 own message.
 
 Reading 4 (warp-strided puts; decision #1476, D3 decision page §5 item 2;
-presented clause sha256 e4a7b349…, not yet signed) is applied only in a declaration
+presented clause sha256 134fba6c…, not yet signed) is applied only in a declaration
 that sets `tritonDist.warpStridedPuts`, which
 `scripts/check_implicit_region_exceptions.py` allows only on the repaired D3
 quotation and on the reading's tests (Coverage). Where it is enabled, a
