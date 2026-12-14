@@ -11,8 +11,8 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 | Value | Meaning |
 | --- | --- |
 | `provable as written` | A merged theorem states correctness of the unrepaired kernel: final memory or output for every complete run, not only one schedule or one event order. The theorem is over the real (dtype-erased) semantics of the kept statements, and the notes say "no floating-point claim". The notes give its level (per program, grid, or distributed judgment) and its assumptions. "Expected to be provable" does not qualify. |
-| `proved on an abstract model` | A merged theorem of that strength about a model that fixes the kernel's synchronization and data flow but abstracts part of its body, for example a statement, loop or load replaced by a hand-written action. The notes state exactly what is abstracted. |
-| `repaired variant proved` | A merged theorem of the same strength for a variant of the kernel, and the defect of the original is recorded. |
+| `proved on an abstract model` | A merged theorem of that strength about a model that fixes the kernel's synchronization and data flow but abstracts part of its body, for example a statement, loop or load replaced by a hand-written action. The notes state exactly what is abstracted. **Claim boundary (DL-30, [#1472](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472), [#1517](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1517), [#1531](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1531), [#1590](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1590), [#1446](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1446)):** The eleven main rows in this class (K6, K10, K12–K14, K19, D1, D2, and D4–D6) prove correctness only of the stated abstract model and do not prove end-to-end refinement from the full unabstracted kernel source. |
+| `repaired variant proved` | A merged theorem of the same strength for a variant of the kernel, and the defect of the original is recorded. **Claim boundary (DL-33, [#1314](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1314)):** A repaired-variant proof establishes correctness only for the repaired variant named in its notes—which for some rows (including K19, K21, parts of K6, and D5) exists as a Lean launch or spliced model rather than a standalone runnable Python file—and never implies correctness of the pinned original source. |
 | `findings only` | Recorded findings (a race, undefined behaviour, a counterexample), and no correctness theorem for the kernel or a variant. |
 | `event level only` | A merged theorem about the events the kernel emits, for example "initial value plus the sum of all atomic-add payloads, over every order", and no theorem about final memory after concurrent execution. |
 | `not started` | None of the above on `main`. Reports, inventories, GPU runs and open pull requests may exist; the notes name them. |
@@ -25,6 +25,8 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 - **project kernel**: the kernel was written in this repository; there is no third-party source. The notes say whether a machine check ties its Python file to the Lean object.
 - **none**: no Lean object of the kernel exists.
 
+**Claim boundary (DL-35, [#274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/274)).** Only the source slice checked by a row's registered source check is machine-linked to the pinned file (with the front end and source-check scripts as trusted components); on rows marked `partial`, `no, hand transcription`, or `no, abstract model`, hand-written launches, histories, host wiring, and unchecked slices are bound by manual inspection only.
+
 **Marks** as elsewhere: a statement with a citation is read in that source; **(I)** marks an inference; **unverified** marks a statement that was not checked.
 
 **Sources.** Kernel rows K1 to K28 and the abbreviations `T01`…`T08`, `CO`, `RS`, `DL`, `DD`, `DC` are those of [EventControlFlow.md](dist/EventControlFlow.md), sections 2 and 4. Pins:
@@ -34,6 +36,16 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 - nanoGPT `3adf61e154c3fe3fca428ad6bc3818b27a3b8291`.
 
 **Litmus decisions.** LIT rows and the decisions D1 to D9 are those of [LitmusTable.md](dist/LitmusTable.md) and [PrimitiveSources.md](dist/PrimitiveSources.md).
+
+**Rank counts (DL-26, [#1433](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433), [#1472](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472), [#1517](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1517), [#1590](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1590)).** Each ledger row proves correctness only for the rank count (or rank-count constraint) stated in its theorem and notes; rows proved at a fixed rank count do not generalize to arbitrary world sizes.
+
+**Data and launch sizes (DL-27, [#1433](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433), [#1472](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472), [#1517](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1517), [#1590](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1590), [#1530](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1530), [#1643](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1643)).** Each ledger row proves correctness only for the item, byte, block, CTA, and thread counts stated in its theorem and notes, and makes no claim for larger sizes, unverified alignment branches, or thread counts outside those bounds.
+
+**Call and round counts (DL-28, [#1274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1274), [#1433](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433), [#1648](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1648), [#1472](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472), [#1590](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1590)).** Unless a row explicitly states a multi-call theorem, distributed rows (including K3, K4, K6, K10, K11, K19, K21, D1, and D4) prove only a single call or single round starting from cleared or initialized flags, and do not prove repeated-call flag reuse, buffer reuse, or overlapping consecutive calls.
+
+**Collapsed-thread models (DL-31, [#1702](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1702)).** Where a theorem collapses multiple threads into one model agent without a thread-level refinement theorem (including D2, K6, and D4), the proof covers only the collapsed-agent launch and does not prove absence of intra-CTA races or equivalence with a per-thread execution.
+
+**Host-loop fusion and synthetic stream cells (DL-34, [#1314](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1314)).** Where a model fuses host launch loops into CTA program order or represents CUDA stream ordering by synthetic private bookkeeping cells (including K12–K14, K17–K21, D1, and D3), the theorem proves correctness only of that modeled schedule and does not verify the host Python loop or CUDA stream runtime.
 
 ## Summary
 
