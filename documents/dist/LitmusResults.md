@@ -9,9 +9,9 @@ the [minimal source examples](../../tests/dist_litmus/README.md). Run
 These are manual transcriptions at the event boundary. There is no claim
 of source lowering, GPU execution or progress of a spinning loop here.
 
-**31 rows agree with the selected readings.** Two model bugs are already
-recorded. LIT-c03 rejects a documented guarantee on race grounds. LIT-c10
-gives an undocumented guarantee to a third rank. Neither discrepancy is
+**31 rows agree with the selected readings.** Two discrepancies are recorded.
+Decision F2 excludes LIT-c03 from the accepted race-free scope. The model
+gives an undocumented guarantee to a third rank in LIT-c10. Neither discrepancy is
 waived by the test.
 
 ## Results
@@ -52,7 +52,7 @@ reading in the table. Assumption IDs use the table's register.
 | b13 | Target 42, third rank UB under ownRank or 42 under global | Both read 42, only rank 2 races under ownRank, neither under global | 1,680 each | Yes |
 | c01 | Payload | 42 | 1 | Yes |
 | c02 | UB | UB, 42 | 4 | Yes |
-| c03 | Payload | 42, but UB in the race check | 3 | **No, model bug F2** |
+| c03 | Payload | 42, but UB in the race check | 3 | **No, registered decision F2** |
 | c04 | UB | UB, 42 | 3 | Yes |
 | c05 | UB, D1 | UB, 42 | 4 | Yes |
 | c06 | Payload | 42 | 1 | Yes |
@@ -65,8 +65,8 @@ reading in the table. Assumption IDs use the table's register.
 
 * **c03**. The fence orders deliveries to the same destination. It does
   not give a happens-before edge from the first delivery to the load.
-  The strict race condition loses a documented result even though the
-  value agrees. This is the conservative limitation F2. See the
+  The value agrees with the documentation. Under decision F2 the
+  race excludes this case from the accepted scope of DRF. See the
   [reachable race proof](../../tests/lean/dist/LitC03.lean).
 * **c10**. The quiet completes the issuer's transfer. The relay acquires
   on the destination rank, satisfying `ownRank`. The system-scope CUDA
