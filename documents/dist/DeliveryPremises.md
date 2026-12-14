@@ -13,7 +13,7 @@ Recall that `ImplementsAll` says nothing about runs that never complete (a deadl
 leaves its postcondition vacuous), and `Completes` is existential. A failure that
 only blocks delivery is therefore invisible to `Safe` and `ImplementsAll` unless it
 is a `Fault`; `CanCompleteFromEveryPrefix` is the judgment that rules out a stuck
-bound transfer. **Claim boundary (DL-41, [#275](https://github.com/VeriInfra-Lab/VeriTile-2/issues/275), [#276](https://github.com/VeriInfra-Lab/VeriTile-2/issues/276)):** On rows whose theorems establish only `ImplementsAll` and `Completes` without `CanCompleteFromEveryPrefix` (including K2, K11, and K12–K14), correctness is proved only for runs that complete and at least one completing run is shown to exist, leaving non-completing schedules and deadlock freedom outside the claim.
+bound transfer. **Claim boundary (DL-41, [#275](https://github.com/VeriInfra-Lab/VeriTile-2/issues/275), [#276](https://github.com/VeriInfra-Lab/VeriTile-2/issues/276)):** On rows whose theorems establish only `ImplementsAll` and `Completes` without `CanCompleteFromEveryPrefix` (K2 and K11, and the K12–K14 staged and stream judgments; the T06 full-host launch of K12–K14 does prove `CanCompleteFromEveryPrefix` in `FullHost.full_deadlock_free`), correctness is proved only for runs that complete and at least one completing run is shown to exist, leaving non-completing schedules and deadlock freedom outside the claim.
 
 **Claim boundary (DL-43, [#270](https://github.com/VeriInfra-Lab/VeriTile-2/issues/270)).** Every claim of correctness "over all schedules" quantifies only over complete interleavings of the signed event model at each row's chosen agent granularity, and does not cover sub-agent hardware interleavings, compiler instruction reordering, or microarchitectural execution outside the event model.
 
@@ -88,7 +88,7 @@ after the arrival can be delivered before it, because `step.deliver` waits for n
 so M6 does not stall a run whose transfers are deliverable; the exceptions are a word
 signal's `counter` read and an NBI source read at delivery, which the move can change.
 
-**Claim boundary (DL-42, [#275](https://github.com/VeriInfra-Lab/VeriTile-2/issues/275), [#276](https://github.com/VeriInfra-Lab/VeriTile-2/issues/276)).** Even where `CanCompleteFromEveryPrefix` is proved, it establishes only that every reachable finite prefix admits a completing continuation in the event model with abstracted spin loops (A3), and proves no scheduler fairness, termination of every infinite schedule, or execution-time bound.
+**Claim boundary (DL-42, [#275](https://github.com/VeriInfra-Lab/VeriTile-2/issues/275), [#276](https://github.com/VeriInfra-Lab/VeriTile-2/issues/276)).** Even where `CanCompleteFromEveryPrefix` is proved, it establishes only that every reachable finite prefix admits a completing continuation in the event model with abstracted spin loops (A3), and proves no scheduler fairness, no termination of every schedule, and no execution-time bound.
 
 An agent with a cursor reaches only live spaces (`Config.live_of_accessible`): whatever
 an actor inside it may access is live, so the accesses that `step.segment` and
