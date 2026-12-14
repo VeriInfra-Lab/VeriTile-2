@@ -188,3 +188,4 @@ These are rows of [the kernel manifest](../scripts/kernel-manifest.tsv), not tar
 - No Lean file was built and no proof was re-run for this ledger. Each result rests on the theorem statements read at the base above and on the tickets and pull requests cited.
 - "Connected" was judged by reading the modules and the gate step that builds them; no source-to-Lean check was run.
 - Inferences marked (I) and quoted from #664 come from an applicability table that is not in the repository.
+- **Front-end signal-word guard limit ([#1577](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1577)):** `TritonDist.projectFlat` refuses upstream `tl.store`/`tl.load` on cells declared `.nvshmem` in `LaunchArgs.signalRegion`, whereas the `Cursor.prepare` / `agentProgram` / `agentProgramLocal` path does not guard `tl.store`/`tl.load` on declared `.nvshmem` signal words (pending decision on `#1577` option 1A).

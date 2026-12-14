@@ -999,6 +999,12 @@ private def isLiteralFalseExpr (e : TritonExpr) : Bool :=
   | `(tritonExpr| $id:ident) => id.getId.eraseMacroScopes == `False
   | _ => Bool.false
 
+private def isLiteralTrueExpr (e : TritonExpr) : Bool :=
+  match unparen e with
+  | `(tritonExpr| true) => Bool.true
+  | `(tritonExpr| $id:ident) => id.getId.eraseMacroScopes == `True
+  | _ => Bool.false
+
 private def isLiteralFalseGridBarrier (raw : Syntax) : Bool :=
   if raw.isOfKind ``commonStmt then
     match (⟨raw[0]⟩ : TSyntax `commonCallStmt) with
@@ -1277,6 +1283,74 @@ private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : A
     | none => out := if usesName index raw then out.push binding |>.push raw else out.push raw
   return (out, found)
 
+private def isCooperativeGridBarrier (raw : Syntax) : Bool :=
+  if raw.isOfKind ``commonStmt then
+    match (⟨raw[0]⟩ : TSyntax `commonCallStmt) with
+    | `(commonCallStmt| barrier_on_this_grid($p:tritonExpr, $flag:tritonExpr))
+    | `(commonCallStmt| barrier_on_this_grid($p:tritonExpr, use_cooperative=$flag:tritonExpr)) =>
+      scalarExpr p && isLiteralTrueExpr flag
+    | _ => Bool.false
+  else Bool.false
+
+private def isShmemQuiet (raw : Syntax) : Bool :=
+  if raw.isOfKind ``pendingShmemStmt then
+    match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
+    | `(shmemCallStmt| libshmem_device.quiet()) => Bool.true
+    | _ => Bool.false
+  else Bool.false
+
+/-- After-side check for the region-free elected-signal reading (`#1577` item 2,
+matching A13 reading 3's exit rule): after an elected `signal_op` branch, any
+subsequent non-elected CTA work requires an intervening CTA `__syncthreads()` or
+cooperative `barrier_on_this_grid` (optionally preceded by `libshmem_device.quiet()`).
+If `libshmem_device.quiet()` follows an elected release without a closing exit barrier,
+it is refused as well. Recurses through `if`/`else` arms (joining across arms, including
+empty else) and `range` loops (including loop back-edges). -/
+private partial def releaseExitWalk (elected opens : Syntax → Bool)
+    (stmts : Array Syntax) (initial : Bool × Bool := (Bool.false, Bool.false)) :
+    Except String (Bool × Bool) := do
+  let mut (pending, sawQuiet) := initial
+  let msg :=
+    "TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work"
+  for raw in stmts do
+    if isCtaBarrier raw || isCooperativeGridBarrier raw then
+      pending := Bool.false
+      sawQuiet := Bool.false
+    else if isShmemQuiet raw then
+      if pending then
+        sawQuiet := Bool.true
+    else if elected raw then
+      if sawQuiet then throw msg
+      if opens raw then
+        pending := Bool.true
+    else if let some (_, _, header, body) := rangeLoop? raw then
+      if pending && header.any (!scalarExpr ·) then throw msg
+      let (p1, q1) ← releaseExitWalk elected opens body (pending, sawQuiet)
+      let (p2, q2) ← releaseExitWalk elected opens body (pending || p1, sawQuiet || q1)
+      pending := pending || p1 || p2
+      sawQuiet := sawQuiet || q1 || q2
+    else
+      if pending && ctaWork raw then throw msg
+      if (branchCondition? raw).isSome then
+        let alternatives := arms raw
+        let mut joinP := alternatives.size < 2 && pending
+        let mut joinQ := alternatives.size < 2 && sawQuiet
+        for body in alternatives do
+          let (p, q) ← releaseExitWalk elected opens body (pending, sawQuiet)
+          joinP := joinP || p
+          joinQ := joinQ || q
+        pending := joinP
+        sawQuiet := joinQ
+  return (pending, sawQuiet)
+
+private def checkElectedReleaseExit (index : Name) (stmts : Array Syntax) : Except String Unit := do
+  let elected := fun raw => (signalBody? index raw).isSome
+  let contains := fun (pred : Syntax → Bool) raw =>
+    (signalBody? index raw).any fun body => body.any fun stmt => (stmt.raw.find? pred).isSome
+  let (_, sawQuiet) ← releaseExitWalk elected (contains threadRelease) stmts
+  if sawQuiet then
+    throw "TritonDist: thread-0 release with quiet() requires a closing CTA __syncthreads() or cooperative barrier_on_this_grid"
+
 /-- K6 and K4: one top-level `tid(0)` binding whose thread-0 branches
 `threadZeroBlock` issues. None if there is no such branch; the binding then
 stays an ordinary `tid` call. A CTA program cannot evaluate `tid(0)`, so every
@@ -1286,6 +1360,7 @@ private def threadZeroStatements (stmts : Array Syntax) : Except String (Option 
   let [(index, pos)] := stmts.toList.zipIdx.filterMap (fun (raw, pos) =>
       (threadIndexBinding ⟨raw⟩).map fun name => (name, pos)) | return none
   checkElectedBarriers index stmts
+  checkElectedReleaseExit index stmts
   let _ ← checkLaunchControl index stmts
   let (rest, found) := threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
   return if found then some (stmts.extract 0 pos ++ rest) else none

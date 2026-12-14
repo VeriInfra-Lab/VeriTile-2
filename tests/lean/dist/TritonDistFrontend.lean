@@ -1527,3 +1527,116 @@ theorem irrelevantWriteSteps :
 
 #print axioms irrelevantWriteSteps
 end VeriTile.Tests.IrrelevantWrite
+
+namespace VeriTile.Tests.SignalWordGuard
+
+open VeriTile.Dist VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+
+private def cta0 : Cta := ⟨0, [0]⟩
+
+private def nvArgs : LaunchArgs :=
+  { agent := .cta cta0, numRanks := 2, symmetric := fun _ => Bool.true
+    signalRegion := fun p =>
+      if p.region = "nvflag" && p.offset = 0 then some (.nvshmem Bool.true)
+      else if p.region = "signal" then some .int64
+      else if p.region = "flag" then some .int32
+      else none
+    waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
+
+private def storeTo (p : RegionName) : Body := triton {
+  tl.store(p, 0)
+  libshmem_device.fence()
+}
+
+private def storeOffsetTo (p : RegionName) (off : Nat) : Body := triton {
+  tl.store(p + $(off), 0)
+  libshmem_device.fence()
+}
+
+private def loadFrom (p : RegionName) : Body := triton {
+  v = tl.load(p, dtype=tl.uint64)
+  libshmem_device.fence()
+}
+
+private def electedThenStore (g dst : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+  }
+  __syncthreads()
+  tl.store(dst, 0)
+}
+
+private def initUint64 (r : RegionName) : BlockState :=
+  (default : BlockState).writeMemTyped .nat r 0 42
+
+-- #1577 item 1 (Option 1B, `projectFlat` guard): upstream `tl.store` on a
+-- declared `.nvshmem` signal word is refused by `projectFlat`.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlStoreOnNvshmemSignalRefused :
+    projectFlat nvArgs 2 (storeTo "nvflag").start default = none := by rfl'
+
+-- Upstream `tl.load` on a declared `.nvshmem` signal word is refused by `projectFlat`.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlLoadOnNvshmemSignalRefused :
+    projectFlat nvArgs 2 (loadFrom "nvflag").start (initUint64 "nvflag") = none := by rfl'
+
+-- Elected `signal_op` SET followed by `__syncthreads()` and CTA `tl.store` on
+-- the same `.nvshmem` signal word is still refused by `projectFlat`.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem electedSignalThenTlStoreOnNvshmemRefused :
+    projectFlat nvArgs 4 (electedThenStore "nvflag" "nvflag").start default = none := by rfl'
+
+-- Pointer-offset `tl.store(g + 0, 0)` on `.nvshmem` offset 0 is refused.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlStoreOffset0OnNvshmemRefused :
+    projectFlat nvArgs 2 (storeOffsetTo "nvflag" 0).start default = none := by rfl'
+
+-- Reverse controls:
+-- (a) `tl.store` on an ordinary non-signal data region projects.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlStoreOnDataAccepted :
+    (projectFlat nvArgs 2 (storeTo "data").start default).isSome = Bool.true := by rfl'
+
+-- (b) `tl.load` on an ordinary non-signal data region projects.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlLoadOnDataAccepted :
+    (projectFlat nvArgs 2 (loadFrom "data").start (initUint64 "data")).isSome = Bool.true := by rfl'
+
+-- (c) `tl.store` on a non-`.nvshmem` (`.int64` / `.int32`) region projects.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlStoreOnNonNvshmemSignalAccepted :
+    (projectFlat nvArgs 2 (storeTo "signal").start default).isSome = Bool.true ∧
+    (projectFlat nvArgs 2 (storeTo "flag").start default).isSome = Bool.true :=
+  ⟨by rfl', by rfl'⟩
+
+-- (d) `tl.store` on a non-`.nvshmem` offset (`nvflag + 1` when only offset 0 is `.nvshmem`) projects.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlStoreOffset1OutsideNvshmemAccepted :
+    (projectFlat nvArgs 2 (storeOffsetTo "nvflag" 1).start default).isSome = Bool.true := by rfl'
+
+-- (e) Elected `signal_op` on `.nvshmem` `"nvflag"`, `__syncthreads()`, then `tl.store` on `"data"` projects.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem electedSignalThenTlStoreOnDataAccepted :
+    (projectFlat nvArgs 4 (electedThenStore "nvflag" "data").start default).isSome = Bool.true := by rfl'
+
+#axiomsClean tlStoreOnNvshmemSignalRefused
+#axiomsClean tlLoadOnNvshmemSignalRefused
+#axiomsClean electedSignalThenTlStoreOnNvshmemRefused
+#axiomsClean tlStoreOffset0OnNvshmemRefused
+#axiomsClean tlStoreOnDataAccepted
+#axiomsClean tlLoadOnDataAccepted
+#axiomsClean tlStoreOnNonNvshmemSignalAccepted
+#axiomsClean tlStoreOffset1OutsideNvshmemAccepted
+#axiomsClean electedSignalThenTlStoreOnDataAccepted
+
+end VeriTile.Tests.SignalWordGuard
