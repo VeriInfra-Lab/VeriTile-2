@@ -25,7 +25,7 @@ A reduction over an empty `dim` fails: max and min have no value for it in the m
 Spaces. As in the pinned `reduce` (`tilelang/language/reduce_op.py` L112–180 for shared and
 fragment buffers, L88–100 for local ones), a reduction admits shared or fragment input and
 output, or local input and output. `T.cumsum` admits shared and fragment buffers. A contract
-also needs an agent in a CTA that sees the output buffer, and an output region whose index
+also needs an agent in a CTA that sees the buffers it reads and writes, and an output region whose index
 tuples reach distinct cells.
 
 Pinned sources: TileLang `35850c06`, `tilelang/language/reduce_op.py` (shape check L74–75,
@@ -131,7 +131,7 @@ def ReduceOk (agent : Agent) (src dst : Expr.Region) (dim : Nat) : Prop :=
     0 < src.extents.getD dim 0 ∧
     (floatDType? src.dtype).isSome ∧ (floatDType? dst.dtype).isSome ∧
     reduceSpaces src.base.space dst.base.space ∧
-    agent.cta?.isSome ∧ ViewName.Visible agent dst.base ∧
+    agent.cta?.isSome ∧ ViewName.Visible agent src.base ∧ ViewName.Visible agent dst.base ∧
     ((Expr.indices dst.extents).map dst.pointAddr).Nodup
 
 instance (agent : Agent) (src dst : Expr.Region) (dim : Nat) :
@@ -177,7 +177,7 @@ def CumsumOk (agent : Agent) (src dst : Expr.Region) (dim : Nat) : Prop :=
   dim < src.axes.length ∧ dst.axes.map (·.extent) = src.axes.map (·.extent) ∧
     (floatDType? src.dtype).isSome ∧ (floatDType? dst.dtype).isSome ∧
     scanSpace src.base.space ∧ scanSpace dst.base.space ∧
-    agent.cta?.isSome ∧ ViewName.Visible agent dst.base ∧
+    agent.cta?.isSome ∧ ViewName.Visible agent src.base ∧ ViewName.Visible agent dst.base ∧
     ((Expr.indices dst.extents).map dst.pointAddr).Nodup
 
 instance (agent : Agent) (src dst : Expr.Region) (dim : Nat) :
@@ -244,7 +244,7 @@ theorem reduceContract_sound (kind : ReduceKind) (agent : Agent) (src dst : Expr
     (dim : Nat) (clear : Bool) : (reduceContract kind agent src dst dim clear).Sound := by
   refine writeContract_sound (fun h => ⟨cta_of_isSome h.2.2.2.2.2.2.1, ?_⟩) ?_
   · rintro p ⟨o, -, rfl⟩
-    exact visible_pointAddr h.2.2.2.2.2.2.2.1 o
+    exact visible_pointAddr h.2.2.2.2.2.2.2.2.1 o
   · intro f f' hf p hp
     obtain ⟨o, h, ho, -⟩ := pointIndex?_of_mem hp
     simp only [h, reduceValue, reduceInputs]
@@ -262,7 +262,7 @@ theorem cumsumContract_sound (agent : Agent) (src dst : Expr.Region) (dim : Nat)
     (reverse : Bool) : (cumsumContract agent src dst dim reverse).Sound := by
   refine writeContract_sound (fun h => ⟨cta_of_isSome h.2.2.2.2.2.2.1, ?_⟩) ?_
   · rintro p ⟨o, -, rfl⟩
-    exact visible_pointAddr h.2.2.2.2.2.2.2.1 o
+    exact visible_pointAddr h.2.2.2.2.2.2.2.2.1 o
   · intro f f' hf p hp
     obtain ⟨o, h, ho, -⟩ := pointIndex?_of_mem hp
     simp only [h, cumsumValue]
@@ -318,7 +318,7 @@ theorem reduceContract_read (kind : ReduceKind) (agent : Agent) {src dst : Expr.
     σ'.cell (dst.pointAddr o) = reduceValue kind src dst dim clear σ.cell o := by
   obtain ⟨hok, rfl⟩ := writeContract_run h
   rw [overlay_cell_of_mem σ _ (show dst.pointAddr o ∈ regionCells dst from ⟨o, ho, rfl⟩)]
-  simp only [pointIndex?_pointAddr hok.2.2.2.2.2.2.2.2 ho]
+  simp only [pointIndex?_pointAddr hok.2.2.2.2.2.2.2.2.2 ho]
 
 /-- After a scan, each output cell holds the value of `cumsumValue`. -/
 theorem cumsumContract_read (agent : Agent) {src dst : Expr.Region} {dim : Nat}
@@ -328,7 +328,7 @@ theorem cumsumContract_read (agent : Agent) {src dst : Expr.Region} {dim : Nat}
     σ'.cell (dst.pointAddr o) = cumsumValue src dst dim reverse σ.cell o := by
   obtain ⟨hok, rfl⟩ := writeContract_run h
   rw [overlay_cell_of_mem σ _ (show dst.pointAddr o ∈ regionCells dst from ⟨o, ho, rfl⟩)]
-  simp only [pointIndex?_pointAddr hok.2.2.2.2.2.2.2.2 ho]
+  simp only [pointIndex?_pointAddr hok.2.2.2.2.2.2.2.2.2 ho]
 
 /-- UNSIGNED. A5.5 (#99). After a fill, every cell of the buffer holds the value. -/
 theorem fillContract_read (agent : Agent) {buffer : Expr.Region} {value : MemCell}
