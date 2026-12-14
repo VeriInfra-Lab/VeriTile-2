@@ -1640,7 +1640,7 @@ warp barriers, so the entry now holds three TileScale barriers.
 | Beyond documentation | The ordering itself, and that the Triton implementation has the meaning of the function that its docstring names |
 | Event interface | `Event.bump` and `Event.wait` on one counter of the launch, in an `atomic` mode at scope `gpu` with a release side on the arrival and an acquire side on the return, so that `SyncEdge` holds between any two blocks of the rank. `Counter.rendezvous id` is the nearest kind; its docstring speaks of several ranks, and S2.6 fixes the kind |
 
-**Claim boundary (DL-13, [#1698](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1698)).** Theorems invoking A9 (D2–D6) prove grid-wide synchronization only under the assumed cooperative-rendezvous semantics of `barrier_on_this_grid` and an explicit cooperative-launch hypothesis, and do not check that the host launch or device runtime actually executes as a cooperative grid.
+**Claim boundary (DL-13, [#1698](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1698)).** Rows that use A9 (D2–D6) hold only for a kernel launched as a cooperative grid, where A9 assumes that `barrier_on_this_grid` is a memory-ordering rendezvous of all blocks of the launch; the non-cooperative fallback is not covered, and the project does not check that the host launches a cooperative grid.
 
 ### A10 `deepep_v1_calls_read_by_main_rows`
 
