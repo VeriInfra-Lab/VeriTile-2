@@ -1930,4 +1930,81 @@ example (p q r : RegionName) : Body := triton {
   __syncthreads()
 }
 
+/-! ### Implicit-region closer on a lane-source path (#1534, D3 row 5, option (b′))
+
+Owner list 24 (2026-12-14), presented, not signed: on a lane-source path, a
+`__syncthreads` immediately following a thread-0 branch that A14 reads as an
+implicit region is that region's closer, not a barrier A13 refuses. -/
+
+-- The D3 L279 shape with (b′)'s added barrier: acquire loads and release stores
+-- by thread 0 after the consumed closing barrier of a call, then CTA work.
+private def implicitCloser (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q, scope='gpu', semantic='acquire') + ld(q + 1, scope='gpu', semantic='acquire')
+      st(r, x, scope='gpu', semantic='release')
+      st(r + 1, x, scope='gpu', semantic='release')
+    __syncthreads()
+    tl.store(g, 1)
+  }
+#axiomsClean implicitCloser
+
+-- Reverse control: CTA work between the branch and the barrier.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    tl.store(g, 2)
+    __syncthreads()
+    tl.store(g, 1)
+  }
+
+-- Reverse control: the closer is no previous barrier of reading 1, so a second
+-- barrier right after it is an ordinary one.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+    __syncthreads()
+    tl.store(g, 1)
+  }
+
+-- Reverse control: before any call the path has no SIMT region, so the barrier
+-- stays ordinary (the reading is for lane-source paths only), and the later call
+-- is refused (A13).
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+    tl.store(g, 1)
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
 end VeriTile.Tests.CheckedLaneScope

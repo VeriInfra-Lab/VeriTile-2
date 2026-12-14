@@ -906,13 +906,17 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
     -- bound by `tid(0)`, W only waiting and reading no lane alias
     -- (`threadZeroWait`), immediately followed by `__syncthreads()`. W is CTA
     -- work as before; the barrier is its closing barrier, not an ordinary one.
-    if let some idx := s.threadIndices.find? fun idx =>
-        (threadZeroBranch idx ⟨raw⟩).any (threadZeroWait (idx :: s.laneAliases)) then
+    -- D3 row 5, option (b′) (owner list 24, 2026-12-14; presented, not signed): on a
+    -- lane-source path, with no CTA work since the last barrier (A14 condition 1), the
+    -- `__syncthreads()` immediately after any such branch closes the implicit region
+    -- that `forkBlock` reads there (A14); `forkBlock` checks that region. It is no
+    -- previous barrier of reading 1, so `quiet` stays false.
+    if let some idx := s.threadIndices.find? fun idx => (threadZeroBranch idx ⟨raw⟩).isSome then
+      let wait := (threadZeroBranch idx ⟨raw⟩).any (threadZeroWait (idx :: s.laneAliases))
       if let barrier :: rest' := rest then
-        if isCtaBarrier barrier && !hasScope raw then
-          let _ := idx
+        if isCtaBarrier barrier && !hasScope raw && (wait || s.visited && !s.dirty) then
           let after := { (forget next raw) with
-            dirty := Bool.false, separator := some barrier, closer := Bool.true, quiet := Bool.true
+            dirty := Bool.false, separator := some barrier, closer := Bool.true, quiet := wait
             window := none, entry := Bool.true }
           return before.push ⟨raw⟩ ++ (← walk ids {after with prevBarrier := adjacent s rest' 2, worked := Bool.true} rest' k)
     -- Reading 3 entry (b): a binding of a value that is not work (`r3Value`) keeps `worked`.
