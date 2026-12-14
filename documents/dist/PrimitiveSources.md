@@ -1248,7 +1248,7 @@ Programming Guide (E-CU7, for `sync_threads`); no row cites PTX.
 **Decisions.**
 
 - D1. `fence` does not order non-blocking operations. The sources disagree
-  (E-NV3); the weaker reading is taken, as ticket #11 decided. **Claim boundary (DL-21, [#274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/274)):** The undefined-behavior findings on K6 and D3 after non-blocking puts followed by `fence` hold under this weaker reading D1 of the conflicting NVSHMEM 3.6.5 documentation, and do not assert that current NVSHMEM implementations or hardware misorder those puts.
+  (E-NV3); the weaker reading is taken, as ticket #11 decided.
 - D2. Barrier and quiet visibility is taken as global only on a system with
   NVLink alone (E-NV15); otherwise it covers only the local PE's objects.
   Whether the two-GPU node of the project is such a system was not checked
@@ -1357,7 +1357,11 @@ Programming Guide (E-CU7, for `sync_threads`); no row cites PTX.
   Signed rows that use D9 when it was decided (census of #1583):
   `k3_implementsAll`, `k4_implementsAll`, `k4_completes`,
   `hostReturn_dispatch_correct`, `hostReturn_combine_correct`,
-  `t07_implementsAll` and `t07_completes`. **Claim boundary (DL-20):** Theorems relying on D9 (K3, K4, K6, K17, K18, and D3 models) prove post-wait payload visibility only under this owner semantic reading of `signal_wait_until` rather than an explicit NVSHMEM 3.6.5 guarantee, and because D9 is a semantic decision rather than a named assumption, `#print_trust_assumptions` does not print it.
+  `t07_implementsAll` and `t07_completes`.
+
+**Claim boundary (DL-21, [#274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/274)):** The undefined-behavior findings on K6 and D3 after non-blocking puts followed by `fence` hold under this weaker reading D1 of the conflicting NVSHMEM 3.6.5 documentation, and do not assert that current NVSHMEM implementations or hardware misorder those puts.
+
+**Claim boundary (DL-20):** Theorems relying on D9 (K3, K4, K6, K17, K18, and D3 models) prove post-wait payload visibility only under this owner semantic reading of `signal_wait_until` rather than an explicit NVSHMEM 3.6.5 guarantee, and because D9 is a semantic decision rather than a named assumption, `#print_trust_assumptions` does not print it.
 
 **How the readings registered on 2026-11-13 meet the rules above.** A3 to A8
 are in section 7. The items below are inferences from the entries and from
