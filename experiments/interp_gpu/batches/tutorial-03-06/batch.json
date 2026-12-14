@@ -1,0 +1,439 @@
+{
+  "protocol": 1,
+  "batch_id": "tutorial-03-06",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 900,
+  "notes": [
+    "Combined protocol-v1 dist request for Ticket #280 ([C-I4.4] Inter-node tutorials 03 and 06) on one H800 NVLink pair (sm_90, gpus=2, nodes=1, triton-dist at 7908e4ea).",
+    "Coverage classification: t03/one_node/* and t06/one_node/* run under launcher triton-dist (NNODES=1) and count strictly as single-node coverage; they are never reported as inter-node results. t03/logical_nodes/* and t06/logical_nodes/* run under launcher triton-dist-logical-nodes (2 logical nodes of 1 rank on one physical host, meta.json topology='logical-nodes'); they exercise nnodes>1 program paths without inter-host NIC/RDMA transport or host isolation.",
+    "Hardware boundary: no second physical node is arranged (user decision 2026-11-12, #353). Any batch with requires.nodes>1 returns skipped_env on this host (GPURUN_NODES=1). Tutorial 03a (03a-inter-node-allgather.py) is out of scope (AMD ROCSHMEM, user decision 2026-11-11).",
+    "Tutorial 03 tests reuse experiments/interp_gpu/internode_logical/harness.py::all_gather (unchanged all_gather_push_1d_kernel and all_gather_push_2d_kernel; harness allocates WORLD_SIZE signal words instead of the tutorial's OOB (1,) allocation at T03:276-278). Tutorial 06 tests reuse harness.py::reduce_scatter (unchanged reduce_scatter_2d_op).",
+    "PREDICTED FAILURE (last and bounded): t06/logical_nodes/tutorial_context calls Tutorial 06's unmodified create_reduce_scater_2d_ctx (T06:202, signal_bufs[rank]), which raises IndexError: list index out of range on rank 1 before any kernel runs while rank 0 waits at T06:205 until the 240 s timeout. Status runtime_error or timeout is expected and judged 'failed as predicted'."
+  ],
+  "tests": [
+    {
+      "id": "t03/one_node/push_1d",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::all_gather",
+      "launch": {
+        "kernel": "push_1d"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "e7dbc37ca408aa79d667169e9a2bbf875e980a01428c6216fbd7ab4a17b5019f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gathered",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 2
+    },
+    {
+      "id": "t03/one_node/push_2d",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::all_gather",
+      "launch": {
+        "kernel": "push_2d"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "e7dbc37ca408aa79d667169e9a2bbf875e980a01428c6216fbd7ab4a17b5019f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gathered",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 2
+    },
+    {
+      "id": "t03/logical_nodes/push_1d",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::all_gather",
+      "launch": {
+        "kernel": "push_1d"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "e7dbc37ca408aa79d667169e9a2bbf875e980a01428c6216fbd7ab4a17b5019f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gathered",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 2
+    },
+    {
+      "id": "t03/logical_nodes/push_2d",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::all_gather",
+      "launch": {
+        "kernel": "push_2d"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "e7dbc37ca408aa79d667169e9a2bbf875e980a01428c6216fbd7ab4a17b5019f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gathered",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 2
+    },
+    {
+      "id": "t06/one_node/tutorial_context",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::reduce_scatter",
+      "launch": {
+        "context": "tutorial"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            2,
+            512,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "3e462e52ca7151334d565711535a71b17a32dbfb8661ddccd3c1770c0fb15a30"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "barrier",
+          "dtype": "int32",
+          "shape": [
+            3
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 2
+    },
+    {
+      "id": "t06/one_node/harness_context",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::reduce_scatter",
+      "launch": {
+        "context": "harness"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            2,
+            512,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "3e462e52ca7151334d565711535a71b17a32dbfb8661ddccd3c1770c0fb15a30"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "barrier",
+          "dtype": "int32",
+          "shape": [
+            3
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 2
+    },
+    {
+      "id": "t06/logical_nodes/harness_context",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::reduce_scatter",
+      "launch": {
+        "context": "harness"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            2,
+            512,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "3e462e52ca7151334d565711535a71b17a32dbfb8661ddccd3c1770c0fb15a30"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "barrier",
+          "dtype": "int32",
+          "shape": [
+            3
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 2
+    },
+    {
+      "id": "t06/logical_nodes/tutorial_context",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::reduce_scatter",
+      "launch": {
+        "context": "tutorial"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            2,
+            512,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "3e462e52ca7151334d565711535a71b17a32dbfb8661ddccd3c1770c0fb15a30"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "barrier",
+          "dtype": "int32",
+          "shape": [
+            3
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 1,
+      "timeout_s": 240
+    }
+  ]
+}
