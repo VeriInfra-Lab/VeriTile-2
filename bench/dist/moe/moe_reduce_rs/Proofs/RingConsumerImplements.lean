@@ -400,22 +400,22 @@ private theorem state_of_prepare {c : Cursor} {a : LaunchArgs} {b : BlockState} 
     MemCell.of .fp16 (FloatDType.fp16.ofReal (FloatDType.fp16.storeValue
       (ldMem m (ViewName.ofSpace (prodAgent r j) (.global r) "gemm_out") (2 * j + k))))
 
-private theorem gemmStore_f000 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 0 0 0 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_f001 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 0 0 1 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_f010 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 0 1 0 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_f011 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 0 1 1 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_f100 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 1 0 0 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_f101 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 1 0 1 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_f110 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 1 1 0 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_f111 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 1 1 1 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_t000 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 0 0 0 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_t001 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 0 0 1 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_t010 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 0 1 0 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_t011 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 0 1 1 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_t100 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 1 0 0 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_t101 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 1 0 1 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_t110 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 1 1 0 m := by unfold GemmStore; ring_kernel_rfl
-private theorem gemmStore_t111 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 1 1 1 m := by unfold GemmStore; ring_kernel_rfl
+private theorem gemmStore_f000 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 0 0 0 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_f001 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 0 0 1 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_f010 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 0 1 0 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_f011 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 0 1 1 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_f100 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 1 0 0 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_f101 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 1 0 1 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_f110 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 1 1 0 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_f111 (m : RegionName → Nat → MemCell) : GemmStore Bool.false 1 1 1 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_t000 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 0 0 0 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_t001 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 0 0 1 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_t010 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 0 1 0 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_t011 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 0 1 1 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_t100 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 1 0 0 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_t101 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 1 0 1 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_t110 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 1 1 0 m := by unfold GemmStore; kernel_rfl
+private theorem gemmStore_t111 (m : RegionName → Nat → MemCell) : GemmStore Bool.true 1 1 1 m := by unfold GemmStore; kernel_rfl
 
 private theorem gemm_store (keep : Bool) (r j : Fin 2) (k : Nat) (hk : k < 2)
     (m : RegionName → Nat → MemCell) : GemmStore keep r j k m := by
@@ -429,12 +429,12 @@ private theorem gemm_store (keep : Bool) (r j : Fin 2) (k : Nat) (hk : k < 2)
 private theorem r0Tail_mem (r : Fin 2) (b : BlockState) :
     ((r0Tail r).prepare (ringArgs r 0) (r0PostState r 0 b)).map (fun c => c.evaluated.state.mem) =
       some (r0PostState r 0 b).mem := by
-  fin_cases r <;> ring_kernel_rfl
+  fin_cases r <;> kernel_rfl
 
 private theorem r1Tail_mem (r : Fin 2) (b : BlockState) :
     (ringElectedBody.start.prepare (ringArgs r 0) (r1PostState r 0 b)).map (fun c => c.evaluated.state.mem) =
       some (r1PostState r 0 b).mem := by
-  fin_cases r <;> ring_kernel_rfl
+  fin_cases r <;> kernel_rfl
 
 private theorem seg_base {keep : Bool} {x : Who} {p : PC} {σ σ' : DistState}
     (hI : Inv keep x p (σ.view x.agent))

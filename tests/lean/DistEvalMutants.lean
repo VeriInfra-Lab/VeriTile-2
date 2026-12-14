@@ -1,13 +1,15 @@
 import VeriTile.Dist.Eval.Mutants.GlobalOperand
 import VeriTile.Dist.Eval.Mutants.Queue
+import VeriTile.Dist.Eval.Mutants.ReleaseControl
+import VeriTile.Dist.Eval.Mutants.SystemControl
 import VeriTile.Dist.MbarrierRing
 import VeriTile.TileLang.Scale.Mem
 import tests.lean.dist.ScopeCheckTutorial01
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! E.2 (#265). The eight operators in the E.1 draft are proposals. Separate
-output and scope failures from source restrictions and admission failures. -/
+/-! E.2 (#265). The eight operators of E.1 are classified as signed under #264.
+Separate output and scope failures from source restrictions and admission failures. -/
 namespace VeriTile.Tests.DistEvalMutants
 open VeriTile.Dist VeriTile.Dist.Explore VeriTile.Dist.Eval VeriTile.Dist.Eval.Queue
 
@@ -56,15 +58,71 @@ theorem narrow_scope (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
 def scopeSpec (f : Config PC) : Prop :=
   (extract slot [] f.trace).map (scopeConsistent .global) = some Bool.true
 
-theorem narrow_refuted (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
-    ¬ ImplementsAll (launch (reuse cmp .gpu Bool.false)) init scopeSpec := by
+theorem narrow_violation (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
+    Violates (launch (reuse cmp .gpu Bool.false)) init
+      ((rounds Bool.false).map Choice.agent) scopeSpec := by
   obtain ⟨f, run, fin, pairs⟩ := narrow_scope cmp hc
   simp only [checkPairs, Bool.and_eq_true, beq_iff_eq] at pairs
-  intro ok
-  have accepted := ok.2 _ _ run fin
-  unfold scopeSpec at accepted
-  rw [pairs.1.2] at accepted
-  contradiction
+  refine ⟨f,run,fin,?_⟩
+  unfold scopeSpec
+  rw [pairs.1.2]
+  simp
+
+theorem narrow_refuted (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
+    ¬ ImplementsAll (launch (reuse cmp .gpu Bool.false)) init scopeSpec :=
+  (narrow_violation cmp hc).refutes
+
+open private enabled from tests.lean.dist.ScopeCheckTutorial01
+
+private theorem word_release {pre rest : Trace} {a : Addr} {x : Agent × Event}
+    (ok : SystemControl.ValidTrace (pre ++ rest))
+    (found : pre.reverse.find? (fun y => y.2.bump?.any (fun b => b.counter == .word a)) = some x) :
+    x.2.releaseOf? = some (.word a,.atomic .sys .release) := by
+  have mem : x ∈ pre := List.mem_reverse.mp (List.mem_of_find?_eq_some found)
+  obtain ⟨s,t,eq⟩ := List.append_of_mem mem
+  have valid := ok s x (t ++ rest) (by simp [eq])
+  have fired := List.find?_some found
+  cases ev : x.2 <;> rw [ev] at valid fired <;>
+    simp [Event.bump?,SystemControl.Valid] at valid fired
+  rename_i b
+  rw [Event.releaseOf?,fired,valid _ fired]
+
+private theorem scope_extract {pre rest : Trace} (ok : SystemControl.ValidTrace (pre ++ rest)) :
+    ∃ xs, extract slot pre rest = some xs ∧ scopeConsistent .global xs = Bool.true := by
+  induction rest generalizing pre with
+  | nil => exact ⟨[],rfl,rfl⟩
+  | cons x rest ih =>
+    obtain ⟨a,e⟩ := x
+    have valid := ok pre (a,e) rest rfl
+    obtain ⟨xs,ext,good⟩ := ih (pre:=pre ++ [(a,e)]) (by simpa using ok)
+    cases e with
+    | wait k cmp n mode =>
+      obtain ⟨en,md⟩ := valid
+      have chk : enabled cmp (Counter.value (fun _ => 0) pre k) n = Bool.true :=
+        decide_eq_true en
+      cases k with
+      | word addr =>
+        specialize md addr rfl
+        subst mode
+        cases found : pre.reverse.find? (fun y => y.2.bump?.any (fun b => b.counter == .word addr)) with
+        | none => exact ⟨xs,by simp [extract,chk,found,ext],good⟩
+        | some writer =>
+          have rel := word_release ok found
+          refine ⟨⟨slot,writer,(a,.wait (.word addr) cmp n (.atomic .sys .acquire))⟩ :: xs,?_,?_⟩
+          · simp [extract,chk,found,ext]
+          · simp [scopeConsistent,rel,Event.acquireOf?,Mode.Pairs,Scope.covers,
+              MemOrder.releases,MemOrder.acquires] at good ⊢
+            exact good
+      | _ => exact ⟨xs,by simp [extract,chk,ext],good⟩
+    | _ => exact ⟨xs,by simp [extract,ext],good⟩
+
+/-- Neither the original two-round system-scope fixture nor its W2 helper
+deletion has a completed S5 counterexample, for any scheduler. -/
+theorem system_scope_control (cmp : Cmp) (dropHelper : Bool) (cs : Schedule) :
+    ¬ Violates (launch (reuse cmp .sys dropHelper)) init cs scopeSpec := by
+  rintro ⟨f,run,_,bad⟩
+  obtain ⟨xs,eq,good⟩ := scope_extract (pre:=[]) (rest:=f.trace) (SystemControl.valid_run run)
+  exact bad (by simp [scopeSpec,eq,good])
 
 theorem original_pairs (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
     witnessed cmp .sys Bool.false (checkPairs Bool.true 2) := by
@@ -483,10 +541,33 @@ theorem a07_release_control :
     · simp [slot, out] at hq
   exact ⟨f, run, fin, ⟨1, 8, by simp [hx1, sx1.2], by simp [hx8, sx8.2], hb18⟩, noRace, hout⟩
 
+/-- The five signed real-defect classifications have matching controls.
+The three postconditions range over completed schedules. For weakened
+release and the rejected GEMM operand the controls instead rule out
+the corresponding race and fault on every prefix. -/
+theorem unmutated_controls (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge)
+    (cs : Schedule) (σ : DistState) :
+    (¬ Violates (launch (a07 Bool.false)) init cs (fun f => readOut f = some 42)) ∧
+    (¬ Violates (launch (t01 cmp Bool.false)) init cs (fun f => readOut f = some 10)) ∧
+    (¬ Violates (launch (reuse cmp .sys Bool.false)) init cs scopeSpec) ∧
+    DRF (launch (a07 Bool.false)) init ∧
+    (∀ f, Run (GlobalOperand.launch GlobalOperand.bTile)
+      ((GlobalOperand.launch GlobalOperand.bTile).initial σ) cs f →
+      ¬ Fault (GlobalOperand.launch GlobalOperand.bTile) f) := by
+  obtain ⟨a,b⟩ := original_outputs cmp hc cs
+  exact ⟨a,b,system_scope_control cmp Bool.false cs,a07_release_drf,
+    fun _ run => GlobalOperand.baseline_no_fault σ run⟩
+
+#axiomsClean unmutated_controls
+#print_trust_assumptions unmutated_controls
 #axiomsClean remove_wait_refuted
 #axiomsClean early_read_refuted
 #axiomsClean original_outputs
 #axiomsClean narrow_scope
+#axiomsClean narrow_violation
+#axiomsClean system_scope_control
+#axiomsClean GlobalOperand.baseline_no_fault
+#axiomsClean GlobalOperand.baseline_drf
 #axiomsClean narrow_refuted
 #axiomsClean original_pairs
 #axiomsClean omit_fence_limit
@@ -513,6 +594,10 @@ theorem a07_release_control :
 #print_trust_assumptions GlobalOperand.baseline
 #print_trust_assumptions omit_fence_limit
 #print_trust_assumptions narrow_scope
+#print_trust_assumptions narrow_violation
+#print_trust_assumptions system_scope_control
+#print_trust_assumptions GlobalOperand.baseline_no_fault
+#print_trust_assumptions GlobalOperand.baseline_drf
 #print_trust_assumptions original_outputs
 #print_trust_assumptions stage_modulus
 #print_trust_assumptions weaken_release_lowering

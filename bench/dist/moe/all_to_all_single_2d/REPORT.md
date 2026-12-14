@@ -50,7 +50,94 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
 - **Not modeled in `SingleCall` (`#1331`):** `trailProxy r` is not stream-ordered after `copyAgent r` (no `D1:188 → D1:204` handoff), so in `SingleCall` the trailing barrier only demonstrates `Call.RunAdmitted` and orders no access. `Post`'s frame excludes the model-private `midMarker` words. `send_buf.copy_` (fixed `D1:177`, pinned `D1:174`) is not modeled: `send_buf` is read from `init`.
 - **Trust assumptions & source-level premises:** on `single_call_correct` and the public client `single_call_3rank_ownRank_client`, `#print_trust_assumptions` explicitly reports `same_rank_current_stream_order (semantic source)` (non-vacuous B3(b) `CurrentStreamOrder.sourceCompletion` for `midProxy r → copyAgent r`, `D1:184 → D1:188`; registered as the D1 use row `all_to_all_single_2d_fixed.py:184 → 188–203` of `same_rank_current_stream_order` in `PrimitiveSources.md` §7, checked by `d1BarrierToCopy_checked`; `midStreamUse_checked` ties `HostBarrier.midStreamUse` to that client) and `same_rank_stream_join_order (semantic source)` (from §5.9 `Call.TeamAdmitted`, vacuous with zero joins). Representing the source additionally rests on signed §5.9 `host_barrier_on_stream` (no claim on direct load/store runs: owner decision of 2026-12-04, list `bh`, option (ii), in `PrimitiveSources.md`) and NVSHMEM `putmem_nbi_block` (M1). On `two_call_reuse_correct`, `#print_trust_assumptions` prints `none` because that model-level launch still encodes current-stream order as sequential program order of `rankAgent r` with the M6 stand-in.
 - **Reach:** `SingleCall.launch` fixes `reach = .ownRank` (as required by signed §5.9 `Call.RunAdmitted`); `TwoCallReuse.launch` uses `reach = .global` for the cross-rank WAR reuse edge on `recv_buf` (while `send_buf` reuse is ordered by the mid barrier, round 1, at `.ownRank`).
-- **Open scope (`#1472`, follow-up of `#182`):** general `num_sm ≠ W` / multi-put-per-CTA scheduling, compiled-body launch lowering (including the put operands at `D1:58–66`), `send_buf.copy_`, and source-level two-call reuse (needs a D1 read-before-peer-write assumption) remain open.
+
+## Unsigned extension of the abstract model ([#1472](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472))
+
+- [Grid](Proofs/Grid.lean) assigns destination `d` to PID `d % num_sm` in increasing loop order.
+  Each issued put increments that PID's delivery counter on completion, even for an empty route.
+  Both §5.9 plans count the same per-CTA list. When `num_sm ≥ W`, each active sender has
+  exactly one transfer and the additional CTAs emit none. The S4 projection omits read-only
+  split metadata and no-event CTAs. `Grid.launch_wide` proves equality to the signed launch,
+  so `Grid.wide_correct` inherits both barrier admissions, safety, progress and both S7 results.
+  For `num_sm < W` the routing and thresholds are checked. All-schedule S4 + S7 is still open.
+- [Sender](Proofs/Sender.lean) evaluates the compiler's sender prefix and per-iteration code with
+  `stepStmts`. The frontend's `iterationBindings` derives the loop from the registers.
+  `lowerSite` receives the actual registers including source, destination, peer and byte count.
+  Inputs are a fixed int32 split matrix and a contiguous BF16 layout. As in the original
+  source check, the CTA-wide put takes E-NV16 uniform participation as given.
+  For `W = 2`, `M = H = 2`, splits `[[1,2],[2,1]]` and `num_sm = 1,3`, every physical CTA
+  lowers successfully. The resulting sender programs give exactly the model launch in each
+  case. This specialization evaluates metadata before the S4 run. It does not lower arbitrary
+  shapes, prove a `Cursor.prepare` translation, or replace the aggregate copy with the
+  `W` compiled copy CTAs.
+- [CopyGrid](Proofs/CopyGrid.lean) runs the inter-node receive root through the frontend
+  cursor for both CTAs on each of these two ranks, with the full 1024×2 mask.
+  For either serial order per rank, `agrees_finite` matches the aggregate copy on finite
+  BF16 cells. Given slotted S7, `compact` proves compact S7 and preserves the output
+  beyond index 5. The [client](../../../../tests/lean/dist/D1CopyGrid.lean) distinguishes
+  the compact offset from the slot and detects a missing CTA. Neither arbitrary split
+  sizes nor an S4 schedule interleaving the compiled copy CTAs is covered.
+- [Staging](Proofs/Staging.lean) executes `stageSendSeg` at fixed D1:177 once per rank
+  before starting the S4 launch. The input covers `totalSend × H` cells on each rank.
+  Both S7 conclusions refer to the original `input_tensor`, with arbitrary initial send data.
+  `marker_plan` separately selects the B3(b) handoff to each sender given the corresponding
+  `same_rank_current_stream_order`. No host-copy release or acquire is inserted into the
+  S4 suffix. A proof covering the copy and sender in one history remains open.
+- The [client](../../../../tests/lean/dist/D1Grid.lean) checks two puts sharing a threshold
+  of two. On the three-CTA grid, one CTA per rank is idle, stale send data 7 becomes 17, both
+  proxy plans and the copy acquire occur in a completed run, and remote and self rows return
+  17 and 43. The [owner decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472#issuecomment-7685170940)
+  retains the single-call scope. No signed theorem, reach, or trust text changes.
+
+The [narrow-grid replay](../../../../tests/lean/dist/D1Narrow.lean) has two ranks
+and one sender CTA per rank. It starts with cleared private markers and
+the separate input staging pass. In the 60-step run, each sender issues
+two puts and the second is delivered first. The proxy cannot pass its
+threshold after just one delivery. The completed run uses the aggregate
+copy and satisfies both S7 layouts. At the 36-step cut, `compiled_at_cut`
+also feeds the slotted result to the actual compiled copy CTAs in either
+serial order. The tagged client distinguishes twelve inputs from stale
+77 and checks the final offsets. This is one schedule, without a
+race-freedom or all-prefix progress proof.
+
+### Two-call obstruction at own-rank reach
+
+In the [reuse client](../../../../tests/lean/dist/D1ReuseCut.lean),
+`exit_needs_system` shows that an HB path out of a reader's rank
+for its global cell would require a CUDA system-scope acquire in the
+history. Its presence alone would not suffice. `reuse_gap` completes
+the signed two-rank first launch in 78 steps. An extended launch has
+that same history prefix and eight more steps through the first peer
+delivery of the next call. Both first-call host barriers remain admitted.
+Rank 0 reads receive slot 4 at history position 48. The peer delivery at
+85 changes 11 to 77. There is no such acquire, no HB from 48 to 85 and
+a checked DataRace despite chronological order. This is a counterexample
+to deriving that edge from the existing handoffs. It does not run the
+whole second call or establish hardware behavior. The existing §5.9
+stream-join dependency remains visible in the trust report. No new
+assumption or automatic repair is introduced.
+
+### Finding · a receive buffer reused by consecutive calls (#1472)
+
+The pinned [benchmark](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/test/nvidia/test_all_to_all_single_2d.py#L120-L145)
+reuses one context. With the defaults, [perf_func](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L355-L369)
+runs five warmups and 100 timed calls. The four adjacent pairs inside
+warmup and 99 inside timing have no additional host synchronization
+between calls. A local device synchronization separates the loops.
+The witness above concerns an internal pair. It changes the payload so
+that the two writes can be distinguished. The benchmark repeats one input.
+
+The [host audit](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472#issuecomment-7685271275)
+distinguishes two wrappers. The barrier at pinned D1:185 (fixed D1:184,
+unconditional) precedes the receive copy. The pinned upstream wrapper
+has no trailing barrier. The repaired wrapper submits a TEAM_WORLD
+barrier on the current stream after the copy at fixed D1:204.
+
+The witness includes both repaired barriers. For the local copy read
+and the next peer delivery, fixed D1:204 is a barrier the model gives
+no ordering edge to under signed §5.9 at `.ownRank`. The checked race
+exposes this gap in the model. It does not establish a race in the
+repaired source. Only the single call is signed.
 
 ## Reproduction and scope
 
@@ -66,7 +153,7 @@ lake build bench.dist.moe.all_to_all_single_2d.Kernels \
   bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse \
   bench.dist.moe.all_to_all_single_2d.Proofs.Negatives \
   bench.dist.moe.all_to_all_single_2d.Contract \
-  tests.lean.dist.D1AllToAllSingle2D
+  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1ReuseCut
 python3 -B scripts/check_docs.py
 python3 -B scripts/check_counting_edges.py
 python3 -B scripts/check_ledger_summary.py

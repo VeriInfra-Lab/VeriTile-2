@@ -1,6 +1,7 @@
 import VeriTile.Dist.Eval.Mutants.Queue
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
+import VeriTile.Dist.Meta.PrintTrustAssumptions
 import Mathlib.Data.List.Nodup
 
 /-! The `global-operand` mutation of `tail_gemm` at tilelang_gemm.py:63.
@@ -57,7 +58,8 @@ private theorem different_spaces {r s : Region} (h : r.base.space ≠ s.base.spa
   have space := congrArg Addr.space eq.symm
   exact h space
 
-theorem admitted : gemmAdmits supportConservative (.cta cta) aTile bTile cTile false false = true := by
+theorem admitted : gemmAdmits supportConservative (.cta cta) aTile bTile cTile
+    aTile.extents bTile.extents cTile.extents false false = true := by
   unfold gemmAdmits
   simp only [Bool.and_eq_true]
   refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨rfl, ⟨⟨rfl, rfl⟩, rfl⟩⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, ?_⟩,
@@ -69,19 +71,22 @@ theorem admitted : gemmAdmits supportConservative (.cta cta) aTile bTile cTile f
   simp [ha, hb]
 
 theorem baseline (σ : DistState) :
-    ((gemmContract supportConservative (.cta cta) aTile bTile cTile false false false).run σ).isSome :=
-  (gemmContract_run_isSome _ _ _ _ _ _ _ _ σ).trans admitted
+    ((gemmContract supportConservative (.cta cta) aTile bTile cTile
+      aTile.extents bTile.extents cTile.extents false false false).run σ).isSome :=
+  (gemmContract_run_isSome _ _ _ _ _ _ _ _ _ _ _ σ).trans admitted
 
 theorem rejected (σ : DistState) :
-    (gemmContract supportConservative (.cta cta) aTile bGlobal cTile false false false).run σ = none :=
-  gemmContract_space_fails _ _ _ _ _ rfl σ
+    (gemmContract supportConservative (.cta cta) aTile bGlobal cTile
+      aTile.extents bGlobal.extents cTile.extents false false false).run σ = none :=
+  gemmContract_space_fails _ _ _ _ _ _ _ _ rfl σ
 
 #axiomsClean baseline
 #axiomsClean rejected
 
 /-- One GEMM and no event groups. All footprints come from the contract. -/
 noncomputable def launch (b : Region) : Launch Queue.PC where
-  program a := ⟨fun _ => (gemmContract supportConservative a aTile b cTile false false false).segment,
+  program a := ⟨fun _ => (gemmContract supportConservative a aTile b cTile
+      aTile.extents b.extents cTile.extents false false false).segment,
                 fun _ _ => .finish⟩
   start a := if a = .cta cta then some (0, none) else none
   symm _ := false
@@ -130,7 +135,7 @@ private theorem baseline_access (σ : DistState) :
       rcases access with rd | wr
       · exact rd
       · exact Or.inr (gemmContract_writes_subset supportConservative (.cta cta) aTile bTile cTile
-          false false false σ wr)
+          aTile.extents bTile.extents cTile.extents false false false σ wr)
     unfold AccessibleAt
     rcases h with (a | b) | c
     · rw [space_of_cell a]
@@ -150,7 +155,8 @@ theorem completed (σ : DistState) :
     ∃ f, Run (launch bTile) ((launch bTile).initial σ) [.agent (.cta cta)] f ∧
       Complete f ∧ ¬ DataRace (launch bTile) f.history := by
   obtain ⟨mem, ok⟩ := Option.isSome_iff_exists.mp (baseline σ)
-  let k := gemmContract supportConservative (.cta cta) aTile bTile cTile false false false
+  let k := gemmContract supportConservative (.cta cta) aTile bTile cTile
+    aTile.extents bTile.extents cTile.extents false false false
   have result := segment_ok (k := k) (σ := σ) (mem := mem) ok
   have st := step.segment (l := launch bTile) (seg := k.segment) (ready bTile σ)
     rfl rfl (baseline_access σ) (mem := mem) result
@@ -174,5 +180,64 @@ theorem completed (σ : DistState) :
 #axiomsClean unsafe_global
 #axiomsClean refutes
 #axiomsClean completed
+
+open private Run.from_idle from VeriTile.Dist.Exec
+
+/-- The unmutated GEMM has a single ready CTA. Any nonempty prefix
+finishes its segment, leaving no cursor or transfer to fault. -/
+private theorem baseline_prefix {σ : DistState} {cs : Schedule} {f : Config Queue.PC}
+    (run : Run (launch bTile) ((launch bTile).initial σ) cs f) :
+    f = (launch bTile).initial σ ∨
+      ((∀ a, f.pc a = none) ∧ f.pending = [] ∧ f.history.length = 1) := by
+  cases run with
+  | nil => exact .inl rfl
+  | cons move tail =>
+    cases move with
+    | @segment a pc seg mem pos =>
+      have who : a = .cta cta := by
+        by_contra ne
+        simp [Launch.initial,launch,ne] at pos
+      subst who
+      have idle : ∀ b, Function.update ((launch bTile).initial σ).pc (.cta cta) none b = none := by
+        intro b
+        by_cases eq : b = .cta cta
+        · subst b; rw [Function.update_self]
+        · simp [Launch.initial,launch,eq]
+      obtain ⟨rfl,rfl⟩ := Run.from_idle tail idle rfl
+      exact .inr ⟨idle,rfl,rfl⟩
+    | @fire a _ _ _ _ _ pos =>
+      cases init : (launch bTile).start a <;> simp [Launch.initial,init] at pos
+    | deliver pending => simp [Launch.initial] at pending
+
+/-- The shared-B contract cannot fault on any prefix,
+including at the empty prefix used by the mutant's counterexample. -/
+theorem baseline_no_fault (σ : DistState) {cs : Schedule} {f : Config Queue.PC}
+    (run : Run (launch bTile) ((launch bTile).initial σ) cs f) :
+    ¬ Fault (launch bTile) f := by
+  rcases baseline_prefix run with rfl|⟨idle,empty,_⟩
+  · rintro (⟨a,cur,pos,stuck,_⟩|⟨o,mem,_⟩)
+    · have who : a = .cta cta := by
+        by_contra ne
+        simp [Launch.initial,launch,ne] at pos
+      subst who
+      obtain ⟨_,steps,_⟩ := completed σ
+      cases steps with
+      | cons first _ => exact stuck ⟨_,first⟩
+    · cases mem
+  · simp [Fault,idle,empty]
+
+/-- The only possible nonempty history consists of one segment.
+No two distinct history positions can witness a race. -/
+theorem baseline_drf (σ : DistState) : DRF (launch bTile) σ := by
+  rintro cs f run ⟨i,j,_,_,_,_,_,_,_,lt,_,hit,_⟩
+  have bound := (List.getElem?_eq_some_iff.mp hit).choose
+  rcases baseline_prefix run with rfl|⟨_,_,len⟩
+  · simp [Launch.initial] at bound
+  · omega
+
+#axiomsClean baseline_no_fault
+#print_trust_assumptions baseline_no_fault
+#axiomsClean baseline_drf
+#print_trust_assumptions baseline_drf
 
 end VeriTile.Dist.Eval.GlobalOperand

@@ -1,0 +1,147 @@
+{
+  "protocol": 1,
+  "batch_id": "v3-agree-001",
+  "mode": "agree",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "triton"
+  },
+  "timeout_s": 600,
+  "tests": [
+    {
+      "id": "V3.1/normal",
+      "frontend": "triton",
+      "launch": {
+        "num_warps": 4,
+        "B": 256,
+        "exp_roundtrip": "fp16",
+        "grid": [
+          256
+        ],
+        "M": 256
+      },
+      "inputs": [
+        {
+          "name": "xReg",
+          "dtype": "fp32",
+          "shape": [
+            256,
+            256
+          ],
+          "gen": {
+            "seed": 3110,
+            "class": "normal"
+          },
+          "sha256": "b785196414c9184501930b66223a6fd17f7312e3d13025c24e2148c0c26dba73"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "yReg",
+          "dtype": "fp32",
+          "shape": [
+            256,
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-agree-001/softmax.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-agree-001/softmax.py::candidate"
+      }
+    },
+    {
+      "id": "V3.1/rows129",
+      "frontend": "triton",
+      "launch": {
+        "num_warps": 4,
+        "B": 256,
+        "exp_roundtrip": "fp16",
+        "grid": [
+          129
+        ],
+        "M": 129
+      },
+      "inputs": [
+        {
+          "name": "xReg",
+          "dtype": "fp32",
+          "shape": [
+            129,
+            256
+          ],
+          "gen": {
+            "seed": 3111,
+            "class": "normal"
+          },
+          "sha256": "7714bc8bce5495fbaedd16b493d7d619eaf222aee3e5f459e59b9d2b207eb6f8"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "yReg",
+          "dtype": "fp32",
+          "shape": [
+            129,
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-agree-001/softmax.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-agree-001/softmax.py::candidate"
+      }
+    },
+    {
+      "id": "V3.1/special",
+      "frontend": "triton",
+      "launch": {
+        "num_warps": 4,
+        "B": 256,
+        "exp_roundtrip": "fp16",
+        "grid": [
+          256
+        ],
+        "M": 256
+      },
+      "inputs": [
+        {
+          "name": "xReg",
+          "dtype": "fp32",
+          "shape": [
+            256,
+            256
+          ],
+          "gen": {
+            "seed": 3112,
+            "class": "special"
+          },
+          "sha256": "93f9175253d44e46677dd9c93e565efd54d971040867fb1f9b7c7fb42f80d48c"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "yReg",
+          "dtype": "fp32",
+          "shape": [
+            256,
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-agree-001/softmax.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-agree-001/softmax.py::candidate"
+      }
+    }
+  ]
+}

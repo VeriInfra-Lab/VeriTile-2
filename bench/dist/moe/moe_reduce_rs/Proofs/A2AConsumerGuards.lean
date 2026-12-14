@@ -26,7 +26,7 @@ open VeriTile.Bench.MoeReduceRS.A2AConsumerCuts VeriTile.Bench.MoeReduceRS.A2ACo
 open VeriTile.Bench.MoeReduceRS.A2AConsumerProducer VeriTile.Bench.MoeReduceRS.A2AConsumerSound
 open private prepareLocal enterDist from VeriTile.Staging.Dist.TritonDistProgram
 open private bumpMem from VeriTile.Dist.Exec
-open private view_setView_of_enter from bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerProducer
+open VeriTile.Bench.Dist.GuardedFootprint (view_setView_of_enter)
 noncomputable section
 
 /-! ### A segment's view is the state of its cut -/

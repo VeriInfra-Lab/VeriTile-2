@@ -40,3 +40,4 @@ import VeriTile.Dist.HostBarrier
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Dist.ScopeCheck
 import VeriTile.Dist.MbarrierRing
+import VeriTile.Dist.MbarrierRingS2
