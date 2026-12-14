@@ -27,7 +27,14 @@ The [exchange protocol](../../../documents/GpuExchangeProtocol.md) requires
 equal write masks and matching NaN and signed infinity positions. Finite
 values must satisfy `abs(gpu − ref) ≤ 0.01 + 0.01 × abs(ref)`. The FP32
 diagnostic uses `0.00001 + 0.0001 × abs(ref)`. A dash marks an inapplicable
-check. The comparison used the bundled Torch tensors.
+check. The comparison used the bundled Torch tensors. Two outputs (both
+fragment copies) are bit-identical (`gpu.data == ref.data`) and eleven GEMM
+outputs pass within tolerance.
+
+| Family | Bit-identical | Within-tolerance | Failed |
+| --- | ---: | ---: | ---: |
+| `tilelang-gemm-smoke-002` | 2 | 11 | 0 |
+| Total | 2 | 11 | 0 |
 
 | Test | Output | GPU status | Against | Footprint | Exact | NaN / Inf | Gate 1e-2 | Strict fp32 | Max abs | Max rel | Max ULP | Result |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
