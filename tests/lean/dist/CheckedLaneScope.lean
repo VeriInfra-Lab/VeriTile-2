@@ -1534,7 +1534,7 @@ example (p q r g buf : RegionName) : Body :=
 
 -- A load and a data-dependent branch between the branch and its `quiet`.
 set_option tritonDist.a13Reading3 true in
-/-- error: TritonDist: A13 reading 3 requires a CTA quiet immediately after the elected branch -/
+/-- error: TritonDist: A13 reading 3 refuses a load between the elected branch and its quiet -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
   with_checked_dist_procedures [lanes := laneBinding] in
@@ -1554,7 +1554,7 @@ example (p q r g buf : RegionName) : Body :=
 -- Nesting rule: a scalar binding after the branch inside the enclosing `if` arm, before
 -- the `quiet` that follows that `if`.
 set_option tritonDist.a13Reading3 true in
-/-- error: TritonDist: A13 reading 3 requires a CTA quiet immediately after the elected branch -/
+/-- error: TritonDist: A13 reading 3 refuses a binding between the elected branch and its quiet -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
   let launch_cooperative_grid : Bool := Bool.true

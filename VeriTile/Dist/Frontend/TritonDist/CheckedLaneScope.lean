@@ -478,6 +478,10 @@ private partial def r3Store (raw : Syntax) : Bool :=
   ["st", "st(", "tl.store", "tl.store(", "atomic_add", "atomic_cas"].contains h || h.startsWith "tl.atomic_" ||
     raw.getArgs.any r3Store
 
+private partial def r3Load (raw : Syntax) : Bool :=
+  let h := if raw.getNumArgs > 0 && raw[0].isAtom then raw[0].getAtomVal.trimAscii.toString else ""
+  ["ld", "ld(", "tl.load", "tl.load("].contains h || raw.getArgs.any r3Load
+
 /-- `tl.constexpr(p.dtype.element_ty.primitive_bitwidth)` of a pointer `p` (the element width). -/
 private def r3Width (s : Flow) (e : Operand) : Bool :=
   let a := if e.raw.getKind == choiceKind then e.raw[0] else e.raw
@@ -509,6 +513,8 @@ private def r3Between (q : Syntax) : String :=
   else if (q.find? fun n => (branchCondition? n).isSome).isSome then
     r3Msg "refuses a branch between the elected branch and its quiet"
   else if r3Store q then r3Msg "refuses a store between the elected branch and its quiet"
+  else if assignment q && r3Load q then r3Msg "refuses a load between the elected branch and its quiet"
+  else if assignment q then r3Msg "refuses a binding between the elected branch and its quiet"
   else r3QuietMsg
 
 /-- The target shape: the branch, a CTA `quiet`, then a `__syncthreads` or a grid barrier. -/
