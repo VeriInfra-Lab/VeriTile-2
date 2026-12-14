@@ -5,7 +5,8 @@ The owner signed the lane-source call clause of #1097 comment 7438974766 by its
 SHA-256 on 2026-12-06 (#183), and the A13 readings for lane-source paths
 (#1476 Q1 (b), scope (B)) on 2026-12-12 (#1476 comment 7652026768). A13 reading 3
 (#1476, D3) is pinned to the hash of the text presented for signature; it is not
-signed yet. Each hashed block runs from its bold heading through "remains
+signed yet. A13 reading (b′) (D3 inventory row 5, repair C16; #1534, owner list 24,
+2026-12-14: probe as a deviation; presented, not accepted) is pinned the same way. Each hashed block runs from its bold heading through "remains
 refused (A13)." and ends with one LF.
 """
 import hashlib
@@ -23,6 +24,9 @@ CLAUSES = [
     ("A13 reading 3 for lane-source paths (presented, not signed)",
      "**A13 reading 3 for lane-source paths (decision #1476, D3 refusals 1 and 4).**",
      "f00f87fd3ff31d1ac6f3b50457ebb32a10704e05e2a81514f6d716b1fb80ac6b"),
+    ("A13 reading (b′) for lane-source paths (presented, not signed)",
+     "**A13 reading (b′) for lane-source paths (D3 inventory row 5, repair C16).**",
+     "d4d08c95d721f9936522de1e968f2775bc577ee082c3d945ba588cef47c9551a"),
 ]
 
 

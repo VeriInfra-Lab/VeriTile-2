@@ -285,6 +285,8 @@ def simt_region_handoff : TrustAssumption :=
      "(2026-12-06); A13 readings 1-2 for lane-source paths signed on #1476 (2026-12-12); " ++
      "A13 reading 3 for lane-source paths submitted on #1476, not signed (D3 repairs C8 and C11: thread 0's SET " ++
      "signals precede, in the CTA's program order, the quiet that immediately follows them). " ++
+     "A13 reading (b′) for lane-source paths submitted on #1534, not signed (D3 repair C16: a " ++
+     "__syncthreads immediately after thread 0's branch closes the implicit region A14 reads there). " ++
      "Same-CTA entry and exit handoffs for explicit regions, " ++
      "source-checked implicit regions and checked lane-source calls at 7908e4ea.")
     ["D1 cp_from_recv_buf", "K3", "K4", "D2 all_to_all_v_2d_kernel",
