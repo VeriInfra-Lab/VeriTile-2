@@ -477,7 +477,10 @@ cannot certify a primary launch.
 
 ## Replay and judgment
 
-At the request revision above, run from the repository root with a fresh
+This pre-DL-03 bundle lacks platform evidence, so replay it with the tools
+at request commit `c815bc453bb082c202161a453b1fd506ed17ea15`.
+
+At that revision, run from the repository root with a fresh
 working directory. The first command after the build regenerates the entire
 request and all reference hashes in memory, checking both against the committed
 files. Use `--write` only to prepare a revised request. The last command needs

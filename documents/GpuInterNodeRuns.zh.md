@@ -189,7 +189,7 @@ GPU 端安装的版本，据 `internode-logical-env-002` 的 `env.json`：PyTorc
 - **节点内 barrier 看不到逻辑节点。** 上下文持有 `BarrierAllContext(True)`（`T06:223`），它的本地 rank 和节点大小取自 NVSHMEM 的节点 team（`CO:238-240`），而不是 `LOCAL_WORLD_SIZE`。两个逻辑节点是同一个 NVSHMEM 节点（见小节“它不覆盖什么”）。因此在 `logical_nodes` 下，预期 `T06:344` 的 barrier 跨两个 rank 执行。两个 rank 调用它的次数相同，每轮一次，所以预期它能完成：对单 rank 节点而言，它同步的范围比文本的意图更大，而不是更小。每个 rank 在 `barrier` 中返回该 barrier 的本地 rank 和节点大小；两个 launcher 下的预期都是 r 和 2。
 - **逻辑节点下原生原子操作是被假定的。** 当 `supports_p2p_native_atomic()` 成立时，`barrier_all_on_stream` 启动 compare-and-swap kernel（`CO:257-258`）。进程只看到一张 GPU 时，该函数不询问驱动就返回真（`UT:536-538`），单 rank 逻辑节点的每个 rank 都是这种情况；在 `one_node` 下它向驱动询问这对 GPU（`UT:544-547`）。该 kernel 的 docstring 禁止在 GPU 之间的链路没有原子操作时使用它（`CO:155-157`）。`barrier` 的第三个值是该函数的回答：在 NVLink 卡对上，两个 launcher 下预期都是 1（由该 docstring 推断，它把 PCIe 称为没有原子操作的情况）。如果 `one_node` 下为 0，就意味着 `logical_nodes` 测试在一对报告不支持原子操作的 GPU 上使用了原子操作。该请求应在 NVLink 卡对上运行，与环境批次相同。
 
-**结果。** 两个请求都于 2026-11-12 在 GPU 端运行一次，请求 commit 为 `4e9a91a52577f00649442e2454b8bb51cbab42a7`，使用 NVLink 卡对 4–5；开发端于 2026-11-13 用 `judge.py` 判定，它对两个结果包都以 0 退出（为撰写本文于 2026-11-13 重新执行过）。
+**结果。** 两个请求都于 2026-11-12 在 GPU 端运行一次，请求 commit 为 `4e9a91a52577f00649442e2454b8bb51cbab42a7`，使用 NVLink 卡对 4–5；开发端于 2026-11-13 用 `judge.py` 判定，当日两个结果包的退出码均为 0。两个结果包都早于 DL-03，缺少平台证据，重放时请使用请求提交 `4e9a91a52577f00649442e2454b8bb51cbab42a7` 中的工具。
 
 | 请求 | Issue | `gpu-results` 上的结果包 | 各测试的状态 | 判定 |
 | --- | --- | --- | --- | --- |

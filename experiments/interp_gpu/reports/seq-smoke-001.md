@@ -43,6 +43,9 @@ check. The comparison used the bundled Torch tensors.
 
 ## Replay both batches
 
+Both bundles predate DL-03 and lack platform evidence. Replay both with the tools
+at their shared request commit `2264c19549d464dbb4383681efa42de34ae97034`.
+
 From a checkout of the request revision with the published `gpu-results`
 history available, run the following with Python 3.11 from the repository root.
 It reads committed result files into temporary directories, regenerates inputs

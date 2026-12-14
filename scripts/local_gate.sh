@@ -83,7 +83,11 @@ commands=("python3 scripts/check_docs.py"
           "python3 scripts/check_gelu_formula_sync.py"
           "python3 -B -m unittest discover -s scripts -p test_check_gelu_formula_sync.py"
           "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
-          "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests")
+          "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests"
+          "python3 scripts/check_moe_coop_launch.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_moe_coop_launch.py")
+commands+=("python3 scripts/check_version_table.py")
+commands+=("python3 -B -m unittest discover -s scripts -p test_check_version_table.py")
 python_suites=()
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
@@ -92,6 +96,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-03-06 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/dist-tutorials-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-04-08 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-coop-launch-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/fp-controls -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
@@ -112,6 +117,7 @@ else
             "python3 bench/dist/tutorials/T02/check_sources.py"
             "python3 bench/dist/p2p/check_sources.py"
             "python3 bench/dist/tutorials/T03/check_host_banks.py"
+            "python3 -B bench/dist/tutorials/T03/test_chunked_polling.py"
             "python3 bench/dist/tutorials/T06/check_local_sources.py"
             "python3 bench/dist/tutorials/T06/check_world_deletion.py"
             "python3 bench/dist/tutorials/T06/check_sources.py"
@@ -402,7 +408,8 @@ else
              "lake build bench.dist.tutorials.T03.Proofs.WaitingCta tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta"
              "lake build bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid"
              "lake build bench.dist.tutorials.T03.Proofs.RoundOrder tests.lean.dist.T03Overlap tests.lean.dist.T03OverlapSigned"
-             "lake build bench.dist.tutorials.T03.Proofs.HostOverlapResult bench.dist.tutorials.T03.Proofs.HostOverlapWitness tests.lean.dist.T03HostDomain tests.lean.dist.T03HostReuse")
+             "lake build bench.dist.tutorials.T03.Proofs.HostOverlapResult bench.dist.tutorials.T03.Proofs.HostOverlapWitness tests.lean.dist.T03HostDomain tests.lean.dist.T03HostReuse"
+             "lake build tests.lean.dist.T03ChunkedPolling")
   commands+=("lake build bench.dist.tutorials.T04.Kernels bench.dist.tutorials.T04.QuantKernels bench.dist.tutorials.T04.Proofs.QuantSafety tests.lean.dist.Tutorial04QuantSafety bench.dist.tutorials.T04.Proofs.QuantFinalMemory tests.lean.dist.T04QuantFinalMemory"
              "lake build bench.dist.tutorials.T04.Proofs.HostLayout tests.lean.dist.Tutorial04HostLayout"
              "lake build bench.dist.tutorials.T04.Proofs.RoutedLaunch tests.lean.dist.Tutorial04RoutedLaunch bench.dist.tutorials.T04.Proofs.GridSignals tests.lean.dist.T04GridSignals"
