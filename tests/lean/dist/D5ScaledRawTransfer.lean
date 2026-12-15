@@ -200,7 +200,7 @@ theorem d5_commSM32_1chunk_source_numeric_readback
 /-! ### Part 3: `P = 32, N_CHUNKS = 2` on raw `scaledSourceLaunch` -/
 
 noncomputable def sm32C2Inputs : Inputs 32 Bool.true :=
-  fun r k c => (((r.val + 1) * (k.val + 1) + c.val : Nat) : ℝ)
+  fun r k c => ((2 * (r.val + 1) * (k.val + 1) + c.val : Nat) : ℝ)
 
 noncomputable def sm32C2Init : DistState := mkScaledInit 32 Bool.true sm32C2Inputs
 
@@ -226,18 +226,18 @@ theorem d5_commSM32_2chunk_source_all :
    commSM32_2chunk_source_post putCellWrites (fun _ _ _ => rfl) sm32C2Init_valid⟩
 
 /-- Concrete numeric S7.3 readback across BOTH chunks on `P = 32, N_CHUNKS = 2`
-(`cols 0, 31, 32, 63 = 9, 133, 137, 261`) plus exterior sentinel `89` directly on every
-completed run of raw `scaledSourceLaunch 32`. -/
+(`cols 0, 31, 32, 63 = 18, 142, 146, 270`, all BF16-representable) plus exterior sentinel `89`
+directly on every completed run of raw `scaledSourceLaunch 32`. -/
 theorem d5_commSM32_2chunk_source_numeric_readback
     {sched : Schedule} {final : Config VeriTile.Dist.Frontend.TritonDist.Cursor}
     (hrun : Run (scaledSourceLaunch 32 (by decide) Bool.true putCellWrites)
       ((scaledSourceLaunch 32 (by decide) Bool.true putCellWrites).initial sm32C2Init) sched final)
     (hcomp : Complete final) :
     (∀ dst : Fin 2,
-      final.mem.cell (outCell dst.val 0) = .of .bf16 (some (9 : ℝ)) ∧
-      final.mem.cell (outCell dst.val 31) = .of .bf16 (some (133 : ℝ)) ∧
-      final.mem.cell (outCell dst.val 32) = .of .bf16 (some (137 : ℝ)) ∧
-      final.mem.cell (outCell dst.val 63) = .of .bf16 (some (261 : ℝ))) ∧
+      final.mem.cell (outCell dst.val 0) = .of .bf16 (some (18 : ℝ)) ∧
+      final.mem.cell (outCell dst.val 31) = .of .bf16 (some (142 : ℝ)) ∧
+      final.mem.cell (outCell dst.val 32) = .of .bf16 (some (146 : ℝ)) ∧
+      final.mem.cell (outCell dst.val 63) = .of .bf16 (some (270 : ℝ))) ∧
     final.mem.cell scaledOtherAddr = .of .bf16 (some (89 : ℝ)) := by
   obtain ⟨hout, _, hframe⟩ :=
     commSM32_2chunk_source_post putCellWrites (fun _ _ _ => rfl) sm32C2Init_valid sched final hrun hcomp
