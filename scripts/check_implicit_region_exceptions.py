@@ -55,6 +55,34 @@ AR_NONPERSISTENT = "nonPersistentPublish"
 AR_NONPERSISTENT_ALLOWED = {AR_PUBLISH, MOE_RETURN, AR_PRODUCER}
 E5_KERNEL = "moe_gather_rs_grouped_gemm_persistent_kernel"
 E5_ALLOWED = {MOE, PRODUCER}
+# A13 reading 3 (#1476, D3 repairs C8 and C11; signed 2026-12-15, owner list 34), Coverage:
+# `tritonDist.a13Reading3` is set only on the repaired D3 quotation and on the reading's
+# front-end tests, each `set_option … true in` one declaration or one rejection client.
+# The front end's reserved marker binding is spelled only in the front end, in this
+# checker and in the test of its refusal.
+R3_OPTION = "tritonDist.a13Reading3"
+R3_MARKER = "__a13_reading3__"
+D3_FIXED = "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/SourceCasesFixed.lean.in"
+R3_TESTS = "tests/lean/dist/CheckedLaneScope.lean"
+R3_FRONT = {
+    "VeriTile/Dist/Frontend/TritonDist/Segments.lean",
+    "VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean",
+}
+R3_EXPECTED = Counter({
+    (D3_FIXED, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
+    (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3EntryB"): 1,
+    (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3EntryA"): 1,
+    (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3GridExit"): 1,
+    (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3GridExitAfterIf"): 1,
+    (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3C8Repaired"): 1,
+    (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3C11Repaired"): 1,
+    # 15 reverse controls, the C2 routing control and the three marker-gating controls (#1621).
+    (R3_TESTS, "guarded rejection"): 19,
+})
+R3_FILES = R3_FRONT | {D3_FIXED, R3_TESTS, "scripts/check_implicit_region_exceptions.py",
+                       "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py"}
+R3_MARKER_FILES = {"VeriTile/Dist/Frontend/TritonDist/Segments.lean", R3_TESTS,
+                   "scripts/check_implicit_region_exceptions.py"}
 
 
 def check(root=ROOT):
@@ -88,6 +116,39 @@ def check(root=ROOT):
     check_d5_nonpersistent_countercut_only(root, lean_files)
     check_e5_countercut_only(root, lean_files)
     check_python_generated_optouts(root)
+    check_reading3(root, subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root).decode().split("\0"))
+
+
+def check_reading3(root, files):
+    """A13 reading 3 Coverage: the option and the marker are named only in R3_FILES, and
+    the option is set only as R3_EXPECTED lists."""
+    for word, allowed in ((R3_OPTION, R3_FILES), (R3_MARKER, R3_MARKER_FILES)):
+        named = {name for name in files
+                 if name and (root / name).is_file() and word.encode() in (root / name).read_bytes()}
+        if named != allowed:
+            raise ValueError(f"{word} named outside the allowlist {sorted(named - allowed)}, "
+                             f"missing {sorted(allowed - named)}")
+    found = Counter()
+    for name in (D3_FIXED, R3_TESTS):
+        code = lean_code_mask((root / name).read_text())
+        for match in re.finditer(r"\bset_option\s+" + re.escape(R3_OPTION) + r"\b", code):
+            after = code[match.end():]
+            decl = re.match(r"\s+true\s+in\s+def\s+([\w.]+)\b", after)
+            if decl:
+                key = ".".join((*_lean_namespace_at(code, match.start()), decl[1]))
+            elif name == R3_TESTS and re.match(
+                    r"\s+true\s+in\s+(/--.*?-/\s+)?#guard_msgs\s+in\s+example\b", after, re.S):
+                key = "guarded rejection"
+            else:
+                line = code.count("\n", 0, match.start()) + 1
+                raise ValueError(f"{name}:{line}: unexpected {R3_OPTION} setting")
+            found[name, key] += 1
+    if found != R3_EXPECTED:
+        raise ValueError(f"unreviewed {R3_OPTION} uses {dict(found - R3_EXPECTED)}, "
+                         f"missing {dict(R3_EXPECTED - found)}")
+    print(f"{R3_OPTION} (A13 reading 3) is set only on the repaired D3 quotation and its "
+          f"{sum(R3_EXPECTED.values()) - 1} test declarations.")
 
 
 def _seeing_module(root, files, target_module):

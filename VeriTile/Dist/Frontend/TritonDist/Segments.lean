@@ -28,6 +28,15 @@ register_option tritonDist.inferImplicitRegions : Bool := {
   descr := "infer implicit CTA/lane handoffs for distributed source quotations"
 }
 
+/-- A13 reading 3 (#1476, D3 repairs C8 and C11; signed 2026-12-15, owner list 34): elected
+thread-0 SET signals followed by a `quiet` and an exit barrier on a lane-source
+path (`CheckedLaneScope`). `scripts/check_implicit_region_exceptions.py` allows it
+only on the repaired D3 quotation and on the reading's tests (Coverage). -/
+register_option tritonDist.a13Reading3 : Bool := {
+  defValue := Bool.false
+  descr := "A13 reading 3: elected thread-0 SET signals with a quiet and an exit barrier on lane-source paths (allowlisted declarations only)"
+}
+
 namespace VeriTile.Dist.Frontend.TritonDist
 
 open Lean Meta Elab Term
@@ -1081,6 +1090,9 @@ private partial def threadSignalTree (stmt : TritonStmt) : Bool :=
   | `(tritonStmt| if $cond:tritonExpr { $yes:tritonStmt* } else { $no:tritonStmt* })
   | `(tritonStmt| tl.if $cond:tritonExpr { $yes:tritonStmt* } else { $no:tritonStmt* }) =>
     !hasDistributedSyntax cond.raw && yes.all threadSignalTree && no.all threadSignalTree
+  -- `with_triton_signature` (`specializeRanges`) respells a `range` loop whose bound
+  -- is a static Nat constexpr (D3 L148, L304) this way; the bound is launch-determined.
+  | `(tritonStmt| tl.for $_:ident in $($_:term) { $body:tritonStmt* }) => body.all threadSignalTree
   | _ =>
     -- A `range` loop of signals (D3 L147, L149, L305). Thread 0 issues them in
     -- program order, as for the unrolled sequence; the header reads no
@@ -1170,6 +1182,27 @@ private def ctaWork (raw : Syntax) : Bool :=
   | `(tritonStmt| $_:ident = $rhs:tritonExpr) => !scalarExpr rhs
   | _ => Bool.true
 
+/-- The reserved binding that `CheckedLaneScope` emits before an elected branch it
+has checked under A13 reading 3; `forkBlock` issues only such a branch as thread
+0's signals on a region path. -/
+private def reading3Marker : Name := `__a13_reading3__
+
+private def isReading3Marker (raw : Syntax) : Bool :=
+  match (⟨raw⟩ : TritonStmt) with
+  | `(tritonStmt| $id:ident = $_:tritonExpr) => id.getId.eraseMacroScopes == reading3Marker
+  | _ => Bool.false
+
+/-- Set only by the procedure adapter (`DistProcedures.elaborate`), after it has
+refused the marker name in the expanded source. It is not a registered option,
+so a source `set_option` cannot set it (as `checkedExitOption`). -/
+private def reading3MarkerOption : Name := `tritonDist.a13Reading3Marker
+
+private def reading3Reserved : String :=
+  s!"TritonDist: the name {reading3Marker} is reserved for A13 reading 3"
+
+private def spellsReading3 (raw : Syntax) : Option Syntax :=
+  raw.find? fun node => node.isIdent && node.getId.eraseMacroScopes == reading3Marker
+
 private def threadRelease (raw : Syntax) : Bool :=
   if !raw.isOfKind ``pendingShmemStmt then Bool.false else
   match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
@@ -1193,10 +1226,11 @@ private def signalBody? (index : Name) (raw : Syntax) : Option (Array TritonStmt
 possible arm contributes, including the empty else arm of a one-armed if.
 A caller can treat a recognized thread branch as one operation. -/
 private partial def barrierWalk (opens rejects atomic : Syntax → Bool)
-    (message : String) (stmts : Array Syntax) (initial := Bool.false) : Except String Bool := do
+    (message : String) (stmts : Array Syntax) (initial := Bool.false)
+    (clears : Syntax → Bool := fun _ => Bool.false) : Except String Bool := do
   let mut pending := initial
   for raw in stmts do
-    if isCtaBarrier raw then
+    if isCtaBarrier raw || clears raw then
       pending := Bool.false
     else
       if pending && rejects raw then throw message
@@ -1205,7 +1239,7 @@ private partial def barrierWalk (opens rejects atomic : Syntax → Bool)
         let alternatives := arms raw
         let mut joined := alternatives.size < 2 && pending
         for body in alternatives do
-          let after ← barrierWalk opens rejects atomic message body pending
+          let after ← barrierWalk opens rejects atomic message body pending clears
           joined := joined || after
         pending := joined
   return pending
@@ -1240,7 +1274,8 @@ private partial def checkLaunchControl (index : Name) (stmts : Array Syntax)
       tainted := (writes raw ++ tainted).eraseDups
   return tainted
 
-private def checkElectedBarriers (index : Name) (stmts : Array Syntax) : Except String Unit := do
+private def checkElectedBarriers (index : Name) (stmts : Array Syntax) (reading3 := Bool.false) :
+    Except String Unit := do
   let elected := fun raw => (signalBody? index raw).isSome
   let contains := fun (pred : Syntax → Bool) raw =>
     (signalBody? index raw).any fun body => body.any fun stmt => (stmt.raw.find? pred).isSome
@@ -1252,8 +1287,10 @@ private def checkElectedBarriers (index : Name) (stmts : Array Syntax) : Except 
     throw "TritonDist: thread-0 release operands must not perform a CTA memory access"
   let _ ← barrierWalk (contains isThreadWait) (fun raw => !elected raw) elected
     "TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement" stmts
+  -- A13 reading 3: `CheckedLaneScope` checked the entry of a branch after its marker.
   let _ ← barrierWalk (fun raw => !elected raw && ctaWork raw) (contains threadRelease) elected
     "TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access" stmts
+    (clears := fun raw => reading3 && isReading3Marker raw)
 
 /-- Issue each `if index == 0` branch of signal calls from the CTA program with
 a thread-0 actor, also under branches whose condition does not read the index
@@ -1629,6 +1666,21 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       cta := cta.push raw
       lanes := lanes.push raw
       continue
+    -- A13 reading 3: a branch that `CheckedLaneScope` checked is thread 0's signals,
+    -- issued by the CTA program also on a region path. It is CTA work, but no
+    -- ordinary barrier (its exit barrier, if a `__syncthreads`, was consumed).
+    if isReading3Marker raw then
+      unless tritonDist.a13Reading3.get (← getOptions) && (← getOptions).getBool reading3MarkerOption do
+        throwErrorAt raw reading3Reserved
+      let elected := stmts[pos]?.bind fun next =>
+        (flow.aliases.find? fun i => flow.tidNames.contains i && (signalBody? i next).isSome).bind
+          fun i => signalBody? i next
+      let some elected := elected
+        | throwErrorAt raw "TritonDist: A13 reading 3 marker requires an elected signal branch"
+      pos := pos + 1
+      cta := cta ++ elected.map (markThreadSignals ·.raw)
+      flow := { flow with dirty := Bool.true, checkedExit := Bool.false }
+      continue
     -- #1534: the checked call's closing barrier was consumed. Its exit handoff and
     -- a next implicit region's entry handoff have no CTA work between them, which
     -- is what one `__syncthreads` gives. Elsewhere the marker leaves the flow as it was.
@@ -1838,6 +1890,8 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   unless hasDistributedSyntax stx do throwUnsupportedSyntax
   unless (← getOptions).getBool checkedExitOption do
     if let some name := spellsCheckedExit stx then throwErrorAt name checkedExitReserved
+  unless (← getOptions).getBool reading3MarkerOption do
+    if let some name := spellsReading3 stx then throwErrorAt name reading3Reserved
   if let some type := expected then
     let type ← whnf type
     if [``DL.Source, ``Shmem.Source, ``LanguageExtra.Source].any type.isConstOf then
@@ -1864,7 +1918,8 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
         indices.any (usesName · rhs.raw)).isSome
     if explicit || (inferRegions && possibleImplicit) then
       for id in indices do
-        if let .error message := checkElectedBarriers id raw then throwErrorAt stx "{message}"
+        if let .error message := checkElectedBarriers id raw (tritonDist.a13Reading3.get (← getOptions)) then
+          throwErrorAt stx "{message}"
       let (cta,lanes,flow) ← forkBlock raw
       if flow.visitedRegion then
         -- #974 (#1328 / A13 follow-up): refuse literal non-cooperative W4 barriers in
