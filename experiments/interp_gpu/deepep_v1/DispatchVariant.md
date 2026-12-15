@@ -39,6 +39,8 @@ Use the [variant request](../batches/deepep-v1-variant-intranode-001/batch.json)
 
 Each rank hashes all eight Python files in its private materialized directory before passing that directory to the origin-checked harness. The runner saves the resulting `deepep-source-sha256` JSON line in the test's `stdout.log` under its repeat header. For both repeats, the judge requires exactly one complete record per rank. The [source hash table](source-sha256.json) pins the SHA-256 of the eight original files read from Git at the TileScale revision and of the two patched files for this batch. The patched values were independently reproduced from those blobs using the seven edits listed above. Both changed file hashes must match the patched values and differ from the originals. The other six must match their originals. Missing evidence, including from an older result bundle, yields a difference.
 
+The recorded bundle predates DL-03 and lacks platform evidence. Replay it with the tools at request commit `5ddc2866b3891510f8de6bce1311f30a11161cac`.
+
 ```sh
 python3 -B -m unittest discover -s experiments/interp_gpu/deepep_v1 -p 'test_*.py'
 python3 experiments/interp_gpu/deepep_v1/judge_variant.py "$VARIANT_RESULT_BUNDLE"
@@ -62,6 +64,8 @@ In batch 001, 20 SMs divide 40 tokens across 10 channels. Each channel handles a
 On each positive entry a sender that reaches the wait with head zero must block. Progress requires a consumer head update at DD 511 or DC 265 respectively. For the 24-row route the final selected row is input token 39, so dispatch has no further round. The CPU reference advances dispatch sender/receiver heads and tails. For combine, it reconstructs each source’s `send_head`, including the negative encoding for a missing selection. It advances each of the 23 reduction warps in steps of 23 tokens, retires it after its final token, and publishes the minimum head over the remaining warps. Each sender, active warp or published head must advance until all rows are sent and all warps retire. [Encoding and retirement in the pinned combine source](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/combine.py#L239-L347).
 
 With the former combine send block of 10 and a 24-slot ring, this model stalls at receiver 0 with tails `[20, 24]` and published heads `[3, 3]`; receiver 1 stalls at `[20, 20]` and `[2, 2]`. On route 0→0, warp 6 holds head 3 as it waits for token 28, and the sender cannot publish that token until head ≥ 5. The test retains this configuration as its deadlock control. With 8-row rounds both receivers drain the full input and all warps retire. These are source-model results. A GPU receiver may already have advanced before the sender's load. The thresholds establish a dependency on head publication; output equality alone does not establish the ordering of hardware memory operations.
+
+The recorded bundle predates DL-03 and lacks platform evidence. Replay it with the tools at request commit `e49f7853cc3aa7e25b2f6eaee98500e102529cb1`.
 
 ```sh
 python3 -B -m unittest discover -s experiments/interp_gpu/deepep_v1 -p test_small_ring.py -v

@@ -45,6 +45,43 @@ the E.2 Python fixture does not pass through `Program.accepted`; TileScale
 admission of `T.ld` is #1606, and any change to the E.2 classification
 stays with the owner under #264 and #265).
 
+Follow-up #1625 adds an unsigned ninth record in
+[the proposals](../experiments/eval/mutants/proposals.json) (`remove-wait` on
+the fixed T01 consumer, deleting `dl.wait` and its coupled `dl.consume_token`,
+proposed classification `real defect`, awaiting owner sign-off under #1625).
+Its E.2 refutation `t01_remove_wait_refuted` in
+[DistEvalMutants.lean](../tests/lean/DistEvalMutants.lean) shows that dropping
+the consumer wait on `Queue.t01` admits an output violation under both `.eq`
+and `.ge` wait comparators. The signed eight-row table, Limits paragraph and
+signed tally above are unchanged until owner sign-off.
+
+Unsigned follow-up #1626 adds a tenth record (`omit-shmem-fence`,
+`proposed, owner sign-off under #1626`) to
+[the proposals](../experiments/eval/mutants/proposals.json), leaving the eight
+#264-signed records and lines 1–33 above unchanged. It omits the fixed T01
+producer's `libshmem_device.fence()` at line 133 (the other site, consumer
+line 166, follows the consumer's queue load and local store; neither site has a
+pending NVSHMEM put). Its
+proposed classification is `surviving mutant, equivalent under the model`. In
+[DistEvalMutants.lean](../tests/lean/DistEvalMutants.lean),
+`omit_shmem_fence_no_sync_edge` confirms that `.fence (.shmem .release)` forms
+no `SyncEdge` (`releaseOf? = none`, `acquireOf? = none`) and that
+`PendingFence` is false when `s.pending = []` (under D1/D7 an NVSHMEM fence
+only constrains pending blocking puts before shmem-mode signals, whereas T01
+uses plain `tl.store` and `dl.notify(..., comm_scope="intra_node")` modeled as
+`.atomic .sys .release` under A2); `omit_shmem_fence_limit` checks all three
+S5 handoffs on the two-round replay with producer `.fence (.shmem .release)`
+count dropping from 2 (`original_shmem_pairs`) to 0 while consumer's 2 and
+both W2 helpers remain (`omit_cons_shmem_fence_limit` checks consumer line 166
+similarly); `omit_shmem_fence_scope_control` rules out any completed S5
+counterexample across all schedules for producer, consumer, or dual omission;
+and `omit_shmem_fence_output` rules out any wrong output on the one-round
+fixture across all schedules. Limits: this equivalence holds only under the
+hand-transcribed two-rank, one-word E.2 model collapsing each rank to one lane
+(resting on A2 for `dl.notify`, D1/D7 for `libshmem_device.fence()`, and D8
+for `__syncthreads` across the full block); it makes no compilation, front-end
+admission, or GPU hardware claim, and awaits owner sign-off under #1626.
+
 The two-stage consumer on main already uses `% num_stages`. For that case
 alone the baseline explicitly specializes the consumer's modulus to `% 2`.
 The mutation restores the checked-in expression. It is a benign control.

@@ -38,6 +38,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts'))
+from gpurun.platform_facts import require_platform
 from interp import gen_inputs, tensorfile
 from interp.compare import compare, decode
 from interp.tensorfile import Tensor
@@ -127,6 +128,9 @@ def judge(batch_dir, bundle_dir):
     manifest = json.loads((bundle / 'manifest.json').read_text())
     if manifest['batch_id'] != batch['batch_id']:
         raise ValueError(f"the bundle is for batch {manifest['batch_id']!r}, not {batch['batch_id']!r}")
+    if not any(test['id'] in manifest['tests'] for test in batch['tests']):
+        raise ValueError('missing test results: one judgment per batch test is required')
+    require_platform(batch, bundle)
     results = []
     for test in batch['tests']:
         status = manifest['tests'].get(test['id'], 'not_run')

@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from gpurun import env as gpurun_env, run as gpurun_run
+from gpurun.platform_facts import require_platform
 from interp import gen_inputs, tensorfile
 from interp.compare import compare, decode
 from interp.tensorfile import Tensor
@@ -303,6 +304,7 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None, allow_mock=False):
     batch_path, bundle_path = Path(batch_dir), Path(bundle_dir)
     request = gpurun_run.load_batch(batch_path)
     manifest, env_data = _check_bundle_envelope(request, bundle_path, request_commit, allow_mock=allow_mock)
+    require_platform(request, bundle_path)
 
     test_reports = []
     any_escalation = False

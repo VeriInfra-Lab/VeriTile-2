@@ -728,6 +728,7 @@ globs = [
   "tests.lean.dist.T03OverlapSigned",
   "tests.lean.dist.T03HostDomain",
   "tests.lean.dist.T03HostReuse",
+  "tests.lean.dist.T03ChunkedPolling",
   "tests.lean.dist.Tutorial04Repaired",
   "tests.lean.dist.Tutorial04HostLayout",
   "tests.lean.dist.Tutorial04RoutedLaunch",
@@ -840,6 +841,7 @@ globs = [
   "tests.lean.TileLangSync",
   "tests.lean.TileLangMacro",
   "tests.lean.TileLangErase",
+  "tests.lean.TileLangMultiVersionPipeline",
   "tests.lean.TileLangUseSwizzle",
   "tests.lean.TileLangPersistent",
   "tests.lean.TileLangParallel",
@@ -863,6 +865,7 @@ globs = [
   "tests.lean.dist.Tutorial05CappedGrid",
   "tests.lean.dist.Tutorial05PersistentRoles",
   "tests.lean.Dist.Protocol.AtomicAccumulate",
+  "tests.lean.GeluFormulaSync",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
