@@ -2367,7 +2367,7 @@ In Lean, the premise `fsrc : Assumption.d4_ring_signal_fence_cumulative` and the
 
 **Signed by the owner on 2026-12-13** (owner list 13, item 1; D4 sign package for [#187](https://github.com/VeriInfra-Lab/VeriTile-2/issues/187); owner decision 2026-12-13, list 12, item 1, condition (c) of the A21 question). `F:L` and `U:L` are as in A21. A21 is the writer side of the same cross-rank edge; this row is the reader side.
 
-In plain words: in the fixed ring consumer, thread 0 of each CTA on the receiving rank waits with `signal_wait_until` for the signal that the sending rank's last arriver sets after its fence (A21). Then every thread of the CTA passes `__syncthreads()` and loads the partial results that the sending rank wrote into this rank's buffer. That these loads see the data delivered before the signal is the reader side of the edge. The documentation does not name it; it holds by decision D9 (section 6) and is kept as an explicit premise of D4. The installed 3.7.2 implementation is a polling loop of `volatile` loads with no fence after it (section 10, item 3).
+In plain words: in the fixed ring consumer, thread 0 of each CTA on the receiving rank waits with `signal_wait_until` for the signal that the sending rank's last arriver sets after its fence (A21). Then every thread of the CTA passes `__syncthreads()` and loads the partial results that the sending rank wrote into this rank's buffer. That these loads see the data delivered before the signal is the reader side of the edge. The documentation does not name it; it holds by decision D9 (section 6) and is kept as an explicit premise of D4. The NVSHMEM 3.6.5 and 3.7.2 device headers poll the signal through a volatile pointer. Neither wrapper calls a visibility helper after the wait. Version 3.8.0 adds a visibility operation after polling (section 10, item 3).
 
 | Field | Value |
 | --- | --- |
@@ -2804,10 +2804,10 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
 
 ## 10. Still open
 
-These points came up while the decisions were applied. No decision covers
-items 2 to 4 and 6; item 5 is bounded by [VersionTable.md](VersionTable.md)
-(#1696). Items 1 and 7 are decided and stay listed, one as a finding to
-report and one as a point to revisit.
+These points came up while the decisions were applied. Item 3 records the
+claim boundary adopted for [#1694](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1694).
+Item 5 is bounded by [VersionTable.md](VersionTable.md) (#1696). Items 1 and 7
+are decided and stay listed, one as a finding to report and one as a point to revisit.
 
 1. **Finding: the scope of the port's `volatile` loads** (I9; decided on
    2026-11-21). The four loads `DD:432`, `DD:434`, `DD:674` and `DD:676` pass
@@ -2832,9 +2832,40 @@ report and one as a point to revisit.
    after a `signal_wait_until` rests on the documented contract, not on that
    implementation: the signed rows of T03 (K3, K4), T04 (K6) and T07 (K17,
    K18) under D9, the D4 ring consumer under A22, the D3 model under D9 (A23 is an explicit premise of the D3 R rows, #1534), and the V3.7 model.
-   The applicability of the fix to the project's installed runtime remains
-   unchecked; this does not erase the earlier documented guarantee or
-   establish a passing GPU run.
+
+   **Device headers (checked 2026-12-14).** The SHA-256 of NVIDIA's
+   [3.6.5 Linux x86-64 CUDA 12 archive](https://developer.download.nvidia.com/compute/nvshmem/redist/libnvshmem/linux-x86_64/libnvshmem-linux-x86_64-3.6.5_cuda12-archive.tar.xz)
+   matches the [release manifest](https://developer.download.nvidia.com/compute/nvshmem/redist/redistrib_3.6.5.json)
+   (`959048a8900048fd79a7f91d23cce9695b30309e6a5dcb3944ddcf16c66b643d`).
+   The two files below match the linked sources byte for byte. Paths are
+   relative to the archive root.
+
+   - [`include/device/nvshmem_defines.h`, lines 585–589](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/include/device/nvshmem_defines.h#L585-L589),
+     SHA-256 `3bb670054b09b64b6871a72a145197bfbbfd2687aad3a87c9f552156700ba8b4`.
+     `nvshmem_signal_wait_until` calls the 64-bit wait helper and returns
+     the signal value. The [ordinary typed wait at lines 569–578](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/include/device/nvshmem_defines.h#L569-L578)
+     already calls the visibility helper after polling.
+   - [`include/non_abi/device/wait/nvshmemi_wait_until_apis.cuh`, lines 137–155](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/include/non_abi/device/wait/nvshmemi_wait_until_apis.cuh#L137-L155),
+     SHA-256 `8d28de9c2b74bc0f9c337f2ec9676d840a7ba4d2a7368da4157a9bd2ad32d80d`.
+     The helper dispatches by comparison. The [EQ loop at lines 94–105](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/include/non_abi/device/wait/nvshmemi_wait_until_apis.cuh#L94-L105)
+     polls through a volatile pointer. The signal path has no fence after the loop.
+
+   The [3.7.2 wrapper](https://github.com/NVIDIA/nvshmem/blob/3f4c6d81225f45f9c42ed9af09bdb3c61eb356d4/src/include/device/nvshmem_defines.h#L577-L581)
+   has the same body. The [3.8.0 wrapper](https://github.com/NVIDIA/nvshmem/blob/270759e5481b16ef5a71930e1d9b8df184cd7072/src/include/device/nvshmem_defines.h#L582-L587)
+   inserts a [visibility helper](https://github.com/NVIDIA/nvshmem/blob/270759e5481b16ef5a71930e1d9b8df184cd7072/src/include/non_abi/device/pt-to-pt/transfer_device.cuh.in#L85-L94)
+   before returning. It executes a device fence and requests target consistency
+   when job connectivity exceeds `NVSHMEMI_JOB_GPU_PROXY`.
+
+   The [batch runner](../../scripts/gpurun/run.py) saves the
+   [package version](../../scripts/gpurun/env.py) in `env.json` as
+   `versions.nvshmem_library` (nullable). This records installed package
+   metadata. It does not identify the linked device code or loaded binary.
+
+   **Applicability to a project run: cannot tell.** The 3.6.5 and 3.7.2 device
+   signal-wait wrappers lack the post-wait visibility call present in 3.8.0.
+   Payload proofs rely on the 3.6.5 manual as read under D9, with A22 explicit
+   for D4. We make no claim that a particular NVSHMEM binary implements that
+   contract.
 4. **Global visibility: conflict within 3.6.5.** The two readings are (a)
    retain D2's NVLink-only exception from the manual, or (b) weaken visibility
    to source/destination only following the release limitation. The following
@@ -2914,7 +2945,7 @@ Every item from the prior "Not checked in this revision" list (ticket [#1700](ht
 | --- | --- | --- | --- |
 | Call graph from each kernel to the helpers it reaches (and reliance on `EventControlFlow.md` §2 for A3–A10) | Closed (vendored targets); explicit external boundary | `scripts/check_registry_affected_kernels.py` parses all 18 vendored pinned Python sources under `bench/dist/` with Python `ast`, builds the intra- and cross-module call graph, regenerates and gates the `AST call-graph trace` clauses in A1, A2, and A9, and classifies un-vendored `triton_dist.kernels.*`, TileScale, and DeepEP files as external boundaries. Confirmed: T06/T08 do not reach `reduce_scatter_ring_push_1d_intra_node_{kernel,rma_kernel}`; T07 does not launch any kernel in `allgather_gemm.py`; D4 `run_moe_reduce_rs` reaches `moe_utils.calc_gather_scatter_index_v2_kernel`'s direct `cooperative_barrier_on_this_grid` calls (outside A9's wrapper-only scope). | Closed in `#1700` (gated by `scripts/local_gate.sh`); external un-vendored helpers stay outside the vendored AST set unless vendored. |
 | Signed assumption Statement hash pins (including A8 and A1–A16, A20, B3(b), N5′) | Closed | Every §7 signed assumption Statement (all 23 `A1`–`A23`, both `B3(b)` entries, and `N5′`, plus A14's two subclauses) is now pinned by SHA-256 in `scripts/check_registry_affected_kernels.py` and in its §7 metadata without modifying a single byte of any signed Statement text. | Closed in `#1700` (gated by `scripts/local_gate.sh`). |
-| Runtime applicability of the later NVSHMEM 3.8.0 signal-wait visibility fix (E-NV25 vs 3.6.5 / 3.7.2) | Open (explicit boundary) | Proofs over `signal_wait_until` rest on the documented NVSHMEM 3.6.5 contract (D9, §10 item 3; A22 for D4; A23 registered for D3, not yet a premise, #1534). Installed 3.7.2 headers show a `volatile` poll with no post-wait fence; whether the GPU node's installed 3.6.5 runtime binary/headers carry the same omission was not inspected. | Project owner / `#1696` (version table and §10 item 3 contract-vs-implementation boundary). |
+| Runtime applicability of the later NVSHMEM 3.8.0 signal-wait visibility fix (E-NV25 vs 3.6.5 / 3.7.2) | Claim boundary (owner list 38, [#1694](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1694)) | Applicability to a project run: cannot tell. The 3.6.5 and 3.7.2 device wrappers lack the post-wait visibility call present in 3.8.0. Proofs rely on D9 (§10 item 3), with A22 explicit for D4 and A23 explicit for the D3 R rows. | Project owner / `#1694` (header comparison and contract boundary). |
 | NVSHMEM versions and P2P capabilities on the GPU node | Partly open (NVSHMEM versions & topology closed; per-batch `env.json` P2P native-atomic logging open) | Recorded `fork/gpu-results` `env.json` bundles establish: `triton-dist` env (`dist-env-check-003`, `internode-logical-env-002`, `t08-path-001`) runs `nvshmem_library: 3.6.5`, `nvshmem_bindings: 0.3.0`, CUDA `12.6`, driver `565.57.01`; `tilescale` env (`env-check-tilescale-001`) records NVSHMEM under the legacy key `nvshmem: 3.3.20` (not `nvshmem_library`), and `tilescale-deepep` env (`env-check-tilescale-deepep-001`, `deepep-v1-*`) records `nvshmem_library: 3.3.20`. Host topology ([GpuInterNodeRuns.md](../GpuInterNodeRuns.md)): `6× NVIDIA H800 PCIe` (`sm_90`), NVLink pairs `0–1`, `2–3`, `4–5`, PCIe-only between pairs. Pairwise `cudaDevP2PAttrNativeAtomicSupported` was logged in `stdout.log` by `internode-logical-rs06-001` (`native atomics 1` on one NVLink pair) and `internode-logical-rs06-2x2-002` (`native atomics between visible devices: 0-1:1 0-2:0 0-3:0 1-2:0 1-3:0 2-3:1` across 4 GPUs; `0-1:1` per 2-GPU logical node), but `env.json` itself does not log the attribute across batches and pair `4–5` was not included in that printout. | Versions/topology closed in `#1700`; recording `cudaDevP2PAttrNativeAtomicSupported` in `env.json` / on every A8-citing batch owned by GPU operator and project owner (§10 item 7, `#1700` follow-up). |
 | "Nothing was compiled or run" for A3–A10 and D8 | Partly open | **A3:** K11 ran on 2× H800 in `internode-logical-rs06-001` (`one_node/tutorial_context`, `one_node/harness_context`, `logical_nodes/harness_context` `ok`; `logical_nodes/tutorial_context` `timeout`; `dist-tutorials-002` for T05 is queued); K15/K16 fallback was not run (requires a platform where `cudaDevP2PAttrNativeAtomicSupported` is 0, whereas `internode-logical-rs06-001` logged `native atomics 1` and `internode-logical-rs06-2x2-002` used the global NVSHMEM barrier). **A4, A5, A6, A7, A10:** In `fork/gpu-results`, `deepep-v1-intranode-001` ended in `runtime_error` on both tests (`intranode/identity`, `intranode/rank_weighted`) during K22 `get_dispatch_layout_main` compilation; the completed 2× H800 batches that ended `ok` — `deepep-v1-intranode-002` (`identity`, `rank_weighted`), `deepep-v1-variant-intranode-001` (`identity`, `rank_weighted`), `deepep-v1-variant-intranode-002` (`identity`, `rank_weighted`), and `deepep-v1-variant-intranode-003` (`rank_weighted`, small-ring config) — each compiled and ran K22 (`get_dispatch_layout_main`), K23 (`notify_dispatch_main`), K25 (`dispatch_main`), K27 (`cached_notify_combine_main`), and K28 (`combine_main`). Neither cached-dispatch kernel K24 (`cached_notify_dispatch_main`) nor K26 (`cached_dispatch_main`) was run in the uncached harness; K25, K26, and K28 have offline `nvcc -arch=sm_90a` compilation records in [DispatchVariant.md](../../experiments/interp_gpu/deepep_v1/DispatchVariant.md) and [CombineVariant.md](../../experiments/interp_gpu/deepep_v1/CombineVariant.md). **A8:** A8-citing kernels ran in `tutorial01-original-smoke-001` (`tutorial01/original` `ok`), `internode-logical-rs06-001` (3 of 4 tests `ok`, logging `native atomics 1`), and the four completed `deepep-v1-*` batches (`deepep-v1-intranode-002`, `deepep-v1-variant-intranode-{001,002,003}`); P2P attribute logging status above. **A9:** K-M D2–D6 not compiled or run on `fork/gpu-results`. **D8:** `__syncthreads`-using kernels compiled and run in `tutorial01-original-smoke-001` (`ok`), `internode-logical-ag03-{001,2x2-001}` (`ok`), `internode-logical-rs06-001` (3 of 4 `ok`, `logical_nodes/tutorial_context` `timeout`), and `t08-path-001` (`one_node/tutorial`, `one_node/tutorial_heap_2e9`, `logical_nodes/tutorial`, and `logical_nodes/tutorial_heap_2e9` `ok`; `logical_nodes/forced_ring` and `logical_nodes/forced_ring_heap_2e9` `runtime_error`). | Empirical inventory recorded in `#1700`; unrun K15/K16 fallback owned by GPU operator / project owner (§10 item 7); unrun K24/K26 cached-dispatch path owned by project owner / `#179`; unrun K-M/A9 batches owned by GPU operator / `#1698`; queued `dist-tutorials-002` owned by `#144`. |
 | Files outside the two target sets were searched, not read, except cited lines | Boundary | Files outside the proof-target sets (`scripts/census/targets.tsv`, Decisions of 2026-11-12 item 10 and 2026-11-21 item 2) are intentionally out of proof scope and are not claimed by any theorem. | Project owner (explicit scope boundary; any future admission requires a dedicated scope ticket). |
