@@ -4,7 +4,7 @@ VeriTile.Interp.Adequacy.EvalOp
 The executable evaluators agree with Structural on the lifted algebra and
 state, including their failure cases. No operation or carrier is assumed.
 
-Constructor coverage: QOp 113/113, QComputeOp 5/5, QExpr 7/7.
+The case split lists 117 QOp, 5 QComputeOp and 7 QExpr constructors.
 -/
 import VeriTile.Interp.Adequacy.State
 import VeriTile.Interp.EvalOp
