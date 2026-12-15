@@ -305,9 +305,13 @@ class LedgerSummary(unittest.TestCase):
             '| `model counterexample` (1b): duplicate n-word finding |',
             1,
         )
+        mc_row = next(line for line in text.splitlines() if line.startswith('| `model counterexample` | ') and line.split('|')[2].strip().isdigit())
+        mc_n = int(mc_row.split('|')[2].strip())
+        tot_row = next(line for line in text.splitlines() if line.startswith('| Total | ') and 'in bug table' in line)
+        tot_n = int(tot_row.split('|')[2].strip())
         errors = check_findings(text.replace(k16_row, dup_row, 1))
-        self.assertTrue(any('Findings summary `model counterexample`: states 10, rows give 11' in e for e in errors), errors)
-        self.assertTrue(any("Findings summary 'Total': states 33, rows give 34" in e for e in errors), errors)
+        self.assertTrue(any(f'Findings summary `model counterexample`: states {mc_n}, rows give {mc_n + 1}' in e for e in errors), errors)
+        self.assertTrue(any(f"Findings summary 'Total': states {tot_n}, rows give {tot_n + 1}" in e for e in errors), errors)
 
         # Invalid cross-references must fail.
         for bad_ref, expected in [
@@ -323,24 +327,27 @@ class LedgerSummary(unittest.TestCase):
 
     def test_findings_summary_mismatch_and_bug_table_checks_fail(self):
         text = LEDGER.read_text()
-        mc_row = next(line for line in text.splitlines() if line.startswith('| `model counterexample` | 10 |'))
-        mut_count = text.replace(mc_row, mc_row.replace('| 10 |', '| 11 |', 1), 1)
+        mc_row = next(line for line in text.splitlines() if line.startswith('| `model counterexample` | ') and line.split('|')[2].strip().isdigit())
+        mc_n = int(mc_row.split('|')[2].strip())
+        total_row = next(line for line in text.splitlines() if line.startswith('| Total | ') and 'in bug table' in line)
+        tot_n = int(total_row.split('|')[2].strip())
+        bug_n = int(total_row.split('|')[3].strip().split()[0])
+        mut_count = text.replace(mc_row, mc_row.replace(f'| {mc_n} |', f'| {mc_n + 1} |', 1), 1)
         errors = check_findings(mut_count)
-        self.assertTrue(any('Findings summary `model counterexample`: states 11, rows give 10' in e for e in errors), errors)
-        self.assertTrue(any('class counts sum to 34, but Total states 33' in e for e in errors), errors)
+        self.assertTrue(any(f'Findings summary `model counterexample`: states {mc_n + 1}, rows give {mc_n}' in e for e in errors), errors)
+        self.assertTrue(any(f'class counts sum to {tot_n + 1}, but Total states {tot_n}' in e for e in errors), errors)
         with tempfile.TemporaryDirectory() as temp:
             copy = Path(temp) / 'TargetLedger.md'
             copy.write_text(mut_count)
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(main([str(copy)]), 1)
-            self.assertIn('Findings summary `model counterexample`: states 11, rows give 10', err.getvalue())
+            self.assertIn(f'Findings summary `model counterexample`: states {mc_n + 1}, rows give {mc_n}', err.getvalue())
 
-        total_row = next(line for line in text.splitlines() if line.startswith('| Total | 33 |'))
-        mut_bug = text.replace(total_row, total_row.replace('| 12 in bug table |', '| 13 in bug table |', 1), 1)
+        mut_bug = text.replace(total_row, total_row.replace(f'| {bug_n} in bug table |', f'| {bug_n + 1} in bug table |', 1), 1)
         errors = check_findings(mut_bug)
-        self.assertTrue(any("Findings summary 'Total' paper bug table: states 13, expected 12" in e for e in errors), errors)
+        self.assertTrue(any(f"Findings summary 'Total' paper bug table: states {bug_n + 1}, expected {bug_n}" in e for e in errors), errors)
 
-        ur_row = next(line for line in text.splitlines() if line.startswith('| `undocumented reliance` | 15 |'))
+        ur_row = next(line for line in text.splitlines() if line.startswith('| `undocumented reliance` | ') and line.split('|')[2].strip().isdigit())
         mut_ur_bug = text.replace(ur_row, ur_row.replace('| no (listed separately) |', '| yes |', 1), 1)
         errors = check_findings(mut_ur_bug)
         self.assertTrue(any('paper bug table classes' in e for e in errors), errors)
