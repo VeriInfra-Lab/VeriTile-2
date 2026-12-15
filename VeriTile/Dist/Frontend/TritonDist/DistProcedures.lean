@@ -515,8 +515,10 @@ scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[
   let (constants,abi) ← signatureNames caller[1]
   let types ← listValues (← mkAppM ``CallSignature.pointers #[profile])
   let mut known : Env := {}
+  let mut pointerNames : List Name := []
   for entry in types do
     let name ← stringValue (← mkAppM ``Prod.fst #[entry])
+    pointerNames := pointerNames ++ [name.toName]
     let value ← mkAppM ``Prod.snd #[entry]
     if let some dt ← observing? (dtypeValue value) then
       known := {known with pointers := (name.toName,dt)::known.pointers}
@@ -569,7 +571,7 @@ scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[
         -- validated identity operations are removed before the path check.
         if expanded.any (containsProfiler ·.raw) then
           expanded ← prepare (some selected.raw) expanded
-        expanded ← CheckedLaneScope.prepare state.checkedRegions remainingConstants abi expanded premises
+        expanded ← CheckedLaneScope.prepare state.checkedRegions remainingConstants abi expanded premises pointerNames
       let text := String.intercalate "\n" (expanded.toList.map (PythonFullConstructors.render ·.raw))
       let newRaw := Syntax.atom raw.getHeadInfo ("{\n" ++ text ++ "\n}")
       let caller := caller.setArg 1 selected.raw

@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:69-311
 -- Licence: MIT
--- Changes: transcribed to Lean; complete repaired device body (C1-C15 and non-repairs N1-N2 in check_sources.py); the two pinned callees bound as checked procedures
+-- Changes: transcribed to Lean; complete repaired device body (C1-C16 and non-repairs N1-N2 in check_sources.py); the two pinned callees bound as checked procedures; reading 4 enabled (READING4_OPTION)
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels
 import bench.dist.moe.all_to_all_vdev_2d_offset.Kernels
 import VeriTile.Dist.Frontend.TritonDist.Segments
@@ -30,9 +30,13 @@ def transposeBinding : Binding where
   source := transposeSource
   signature := transposeSignature
 
+-- A13 reading (b′) (D3 row 5, C16; signed 2026-12-14, owner list 29); Coverage allowlist in
+-- scripts/check_implicit_region_exceptions.py.
+set_option tritonDist.a13ReadingB5 true in
 -- A13 reading 3 (#1476, C8 and C11; signed 2026-12-15, owner list 34); Coverage allowlist in
 -- scripts/check_implicit_region_exceptions.py.
 set_option tritonDist.a13Reading3 true in
+set_option tritonDist.warpStridedPuts true in
 def all_to_all_v_2d_inter_node_kernel
     (payloadType : SourceDType)
     (profiler_buf in_splits_offsets trans_in_splits_offsets recv_splits_offsets out_splits_offsets
@@ -232,6 +236,7 @@ def all_to_all_v_2d_inter_node_kernel
             num_recv_tokens = tl.cast(num_recv_tokens, tl.int32)
             st(send_recv_num_tokens + stage * 2, num_send_tokens, scope='gpu', semantic='release')
             st(send_recv_num_tokens + stage * 2 + 1, num_recv_tokens, scope='gpu', semantic='release')
+        __syncthreads()
         for relay_src_node in range(nnodes):
             libshmem_device.signal_wait_until(per_node_data_signal + relay_src_node, libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)
         for fwd_src_node in range(nnodes):
