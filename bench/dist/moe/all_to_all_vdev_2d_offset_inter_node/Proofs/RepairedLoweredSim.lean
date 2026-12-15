@@ -5,6 +5,7 @@ import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.SourceExactCut
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedSourceCorresp
 import VeriTile.Meta.StatementAudit
 import Aesop
+import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedHistOff
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! # D3 Whole-Launch Transfer Interface `LoweredSim` and the R1–R4 Rows (`#1534`)
@@ -536,8 +537,11 @@ structure SegCellEquivOff (E : Addr → Prop) (a : Agent) (seg₁ seg₂ : Segme
   agent₁ : seg₁.agent = a
   agent₂ : seg₂.agent = a
   sound₁ : seg₁.FootprintSound
-  reads_eq : ∀ σ₁ σ₂, AgreeOff E σ₁ σ₂ → seg₁.reads σ₁ = seg₂.reads σ₂
-  writes_eq : ∀ σ₁ σ₂, AgreeOff E σ₁ σ₂ → seg₁.writes σ₁ = seg₂.writes σ₂
+  reads_off : ∀ σ₁ σ₂, AgreeOff E σ₁ σ₂ → ∀ q, ¬ E q → (q ∈ seg₁.reads σ₁ ↔ q ∈ seg₂.reads σ₂)
+  writes_off : ∀ σ₁ σ₂, AgreeOff E σ₁ σ₂ → ∀ q, ¬ E q → (q ∈ seg₁.writes σ₁ ↔ q ∈ seg₂.writes σ₂)
+  /-- On `E` the lowered segment reads and writes no more than the model's. -/
+  reads_sub : ∀ σ₁ σ₂, AgreeOff E σ₁ σ₂ → ∀ q, E q → q ∈ seg₁.reads σ₁ → q ∈ seg₂.reads σ₂
+  writes_sub : ∀ σ₁ σ₂, AgreeOff E σ₁ σ₂ → ∀ q, E q → q ∈ seg₁.writes σ₁ → q ∈ seg₂.writes σ₂
   run_fwd : ∀ σ₁ σ₂ σ₁', AgreeOff E σ₁ σ₂ → seg₁.run σ₁ = some σ₁' →
     ∃ σ₂', seg₂.run σ₂ = some σ₂' ∧ AgreeOff E σ₁' σ₂'
   run_bwd : ∀ σ₁ σ₂ σ₂', AgreeOff E σ₁ σ₂ → seg₂.run σ₂ = some σ₂' →
@@ -555,15 +559,53 @@ structure LoweredSimOff (E : Addr → Prop) (L M : Launch Nat) : Prop where
   next_eq : ∀ a pc σ, (L.program a).next pc σ = (M.program a).next pc σ
   seg : ∀ a pc, SegCellEquivOff E a ((L.program a).segment pc) ((M.program a).segment pc)
   avoids : ModelAvoids E M
+  /-- The model may access `E` from every agent (`in_offsets` is a symmetric buffer). -/
+  exempt_accessible : ∀ a q, E q → AccessibleAt M.symm a q
 
-/-- Configurations agree off `E`; the model's pending transfers and waiting groups avoid `E`. -/
+/-- Every event of a history avoids `E`. -/
+def HistAvoid (E : Addr → Prop) (h : History) : Prop :=
+  ∀ x ∈ h, ∀ ae ∈ x.event?, EventAvoids E ae.2
+
+theorem HistAvoid.snoc {E : Addr → Prop} {h : History} (hh : HistAvoid E h) {x : Occurrence}
+    (hx : ∀ ae ∈ x.event?, EventAvoids E ae.2) : HistAvoid E (h ++ [x]) := by
+  intro y hy
+  rcases List.mem_append.mp hy with hy | hy
+  · exact hh y hy
+  · rw [List.mem_singleton] at hy; subst hy; exact hx
+
+/-- No transfer of a history whose events avoid `E` has an `E` cell in flight. -/
+theorem HistAvoid.not_inFlight {E : Addr → Prop} {h : History} (hh : HistAvoid E h) {q : Addr}
+    (hq : E q) : ¬ InFlight (h.filterMap Occurrence.event?) q := by
+  rintro ⟨t, hpos, hdst⟩
+  unfold Transfer.pending at hpos
+  have hcnt : 0 < (h.filterMap Occurrence.event?).countP (fun x => x.2 = .initiate t) := by omega
+  obtain ⟨ae, hae, heq⟩ := List.countP_pos_iff.mp hcnt
+  rw [decide_eq_true_eq] at heq
+  obtain ⟨occ, hocc, hev⟩ := List.mem_filterMap.mp hae
+  have ht := (hh occ hocc ae hev).2 t heq
+  exact ht.2 .store q .plain (by simp [Event.accesses, hdst]) hq
+
+private theorem segment_noEvent {E : Addr → Prop} (a : Agent) (r w : Set Addr) :
+    ∀ ae ∈ (Occurrence.segment a r w).event?, EventAvoids E ae.2 := by
+  intro ae hae; simp [Occurrence.event?] at hae
+
+private theorem delivered_avoids {E : Addr → Prop} {o : Outstanding} (ho : TransferAvoids E o.transfer) :
+    ∀ ae ∈ (Occurrence.delivered o.owner o.transfer o.start).event?, EventAvoids E ae.2 := by
+  intro ae hae
+  simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+  subst hae
+  exact ⟨fun k q m h => ho.2 k q m h, fun t h => by cases h⟩
+
+/-- Configurations agree off `E`, their histories are related by `HistEqOff`, and the model's
+pending transfers, waiting groups and past events avoid `E`. -/
 structure SimOff (E : Addr → Prop) (s₁ s₂ : Config Nat) : Prop where
   cell_off : AgreeOff E s₁.mem s₂.mem
-  history_eq : s₁.history = s₂.history
+  history_off : HistEqOff E s₁.history s₂.history
   pending_eq : s₁.pending = s₂.pending
   pc_eq : s₁.pc = s₂.pc
   pc_avoid : ∀ a h t k, s₂.pc a = some (.waiting h t k) → ∀ x ∈ h :: t, EventAvoids E x.event
   pending_avoid : ∀ o ∈ s₂.pending, TransferAvoids E o.transfer
+  hist_avoid : HistAvoid E s₂.history
 
 theorem LoweredSimOff.initialCount_eq {E} {L M : Launch Nat} (h : LoweredSimOff E L M) :
     L.initialCount = M.initialCount := by
@@ -572,11 +614,12 @@ theorem LoweredSimOff.initialCount_eq {E} {L M : Launch Nat} (h : LoweredSimOff 
 theorem LoweredSimOff.initial {E} {L M : Launch Nat} (h : LoweredSimOff E L M) (init : DistState) :
     SimOff E (L.initial init) (M.initial init) where
   cell_off _ _ := rfl
-  history_eq := rfl
+  history_off := HistEqOff.refl E _
   pending_eq := rfl
   pc_eq := by simp [Launch.initial, h.start_eq]
   pc_avoid a _ _ _ hpc := by simp [Launch.initial] at hpc
   pending_avoid o ho := by simp [Launch.initial] at ho
+  hist_avoid x hx := by simp [Launch.initial] at hx
 
 private theorem put_agreeOff {E : Addr → Prop} (w : CellWrites) {σ₁ σ₂ : DistState}
     (hc : AgreeOff E σ₁ σ₂) (p : Addr) (v : MemCell) : AgreeOff E (w.put σ₁ p v) (w.put σ₂ p v) := by
@@ -602,8 +645,8 @@ private theorem bumpMem_agreeOff {E : Addr → Prop} (w : CellWrites) {σ₁ σ�
   | _ => exact hc
 
 private theorem count?_eq_off {E : Addr → Prop} {m₁ m₂ : Machine} (hc : AgreeOff E m₁.mem m₂.mem)
-    (hh : m₁.history = m₂.history) (init : Counter → Nat) (c : Counter)
-    (hw : ∀ p, c = .word p → ¬ E p) :
+    (hh : m₁.history.filterMap Occurrence.event? = m₂.history.filterMap Occurrence.event?)
+    (init : Counter → Nat) (c : Counter) (hw : ∀ p, c = .word p → ¬ E p) :
     m₁.count? init c = m₂.count? init c := by
   cases c with
   | word p => simp [Machine.count?, hc p (hw p rfl)]
@@ -611,7 +654,9 @@ private theorem count?_eq_off {E : Addr → Prop} {m₁ m₂ : Machine} (hc : Ag
 
 private theorem fire_transfer_off {E : Addr → Prop} {P Q : Type} {l₁ : Launch P} {l₂ : Launch Q}
     (hinit : l₁.initialCount = l₂.initialCount) (hcells : l₁.cells = l₂.cells)
-    {m₁ m₂ : Machine} (hc : AgreeOff E m₁.mem m₂.mem) (hh : m₁.history = m₂.history)
+    {m₁ m₂ : Machine} (hc : AgreeOff E m₁.mem m₂.mem)
+    (hh : m₁.history.filterMap Occurrence.event? = m₂.history.filterMap Occurrence.event?)
+    (hlen : m₁.history.length = m₂.history.length)
     (hp : m₁.pending = m₂.pending) {x : Emission} (hx : EventAvoids E x.event)
     {mem₁ : DistState} {pend₁ : List Outstanding}
     {v : Option MemCell} (hf : Fire l₁ m₁ x mem₁ pend₁ v) :
@@ -661,7 +706,7 @@ private theorem fire_transfer_off {E : Addr → Prop} {P Q : Type} {l₁ : Launc
       List.map_congr_left (fun q hq => hc q ((hx.2 t rfl).1 q hq))
     have hpend : (⟨a, t, m₁.history.length, if t.nbi then none else some (t.src.map m₁.mem.cell)⟩ :: m₁.pending) =
         (⟨a, t, m₂.history.length, if t.nbi then none else some (t.src.map m₂.mem.cell)⟩ :: m₂.pending) := by
-      rw [hh, hsrc, hp]
+      rw [hlen, hsrc, hp]
     rw [hpend]
     exact Fire.initiate a t hs
 
@@ -679,32 +724,51 @@ private theorem fire_pending_avoid {E : Addr → Prop} {P : Type} {l : Launch P}
     · exact hpa o ho
   | _ => exact hpa
 
+/-- A fired group keeps the model's past events clear of `E`. -/
+private theorem fireGroup_histAvoid {E : Addr → Prop} {P : Type} {l : Launch P} {a : Agent}
+    {m final : Machine} {es : List Emission} {vs : List (Option MemCell)}
+    (hg : FireGroup l a m es final vs) (hes : ∀ x ∈ es, EventAvoids E x.event)
+    (hh : HistAvoid E m.history) : HistAvoid E final.history := by
+  induction hg with
+  | nil _ => exact hh
+  | @cons _ x _ _ _ _ _ _ _ _ _ _ _ ih =>
+    refine ih (fun y hy => hes y (List.mem_cons_of_mem _ hy)) (hh.snoc ?_)
+    intro ae hae
+    simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+    subst hae; exact hes x (List.mem_cons_self ..)
+
+/-- `R` is `HistEqOff E` in either direction, so the lemma serves both simulation directions. -/
 private theorem fireGroup_transfer_off {E : Addr → Prop} {P Q : Type} {l₁ : Launch P} {l₂ : Launch Q}
+    (R : History → History → Prop)
+    (hR : ∀ {h₁ h₂}, R h₁ h₂ → h₁.filterMap Occurrence.event? = h₂.filterMap Occurrence.event? ∧
+      h₁.length = h₂.length ∧ ∀ i : Nat, (h₁[i]? >>= Occurrence.event?) = (h₂[i]? >>= Occurrence.event?))
+    (hsnoc : ∀ {h₁ h₂} x, R h₁ h₂ → R (h₁ ++ [x]) (h₂ ++ [x]))
     (hsymm : l₁.symm = l₂.symm) (hinit : l₁.initialCount = l₂.initialCount) (hcells : l₁.cells = l₂.cells)
     {a : Agent} {m₁ m₂ final₁ : Machine} {es : List Emission} {vs : List (Option MemCell)}
     (hes : ∀ x ∈ es, EventAvoids E x.event)
-    (hc : AgreeOff E m₁.mem m₂.mem) (hh : m₁.history = m₂.history) (hp : m₁.pending = m₂.pending)
+    (hc : AgreeOff E m₁.mem m₂.mem) (hh : R m₁.history m₂.history) (hp : m₁.pending = m₂.pending)
     (hpa : ∀ o ∈ m₂.pending, TransferAvoids E o.transfer)
     (hg : FireGroup l₁ a m₁ es final₁ vs) :
     ∃ final₂, FireGroup l₂ a m₂ es final₂ vs ∧
-      AgreeOff E final₁.mem final₂.mem ∧ final₁.history = final₂.history ∧
+      AgreeOff E final₁.mem final₂.mem ∧ R final₁.history final₂.history ∧
       final₁.pending = final₂.pending ∧ ∀ o ∈ final₂.pending, TransferAvoids E o.transfer := by
   induction hg generalizing m₂ with
   | nil _ => exact ⟨m₂, .nil m₂, hc, hh, hp, hpa⟩
   | @cons _ x _ _ _ _ _ _ acc avail ord fire rest ih =>
     have hx := hes x (List.mem_cons_self ..)
-    obtain ⟨mem₂, hfire₂, hcmem⟩ := fire_transfer_off hinit hcells hc hh hp hx fire
+    obtain ⟨htr, hlen, hev⟩ := hR hh
+    obtain ⟨mem₂, hfire₂, hcmem⟩ := fire_transfer_off hinit hcells hc htr hlen hp hx fire
     have hpa' := fire_pending_avoid hx hfire₂ hpa
     obtain ⟨final₂, hrest₂, hcf, hhf, hpf, hpaf⟩ :=
       ih (fun y hy => hes y (List.mem_cons_of_mem _ hy))
         (m₂ := { mem := mem₂, history := m₂.history ++ [.issued a x], pending := _ })
-        hcmem (by simp [hh]) rfl hpa'
+        hcmem (hsnoc _ hh) rfl hpa'
     refine ⟨final₂, .cons ?_ ?_ ?_ hfire₂ hrest₂, hcf, hhf, hpf, hpaf⟩
     · rw [← hsymm]; exact acc
-    · intro k p m hmem; simp only [Machine.trace, ← hh]; exact avail k p m hmem
+    · intro k p m hmem; simp only [Machine.trace, ← htr]; exact avail k p m hmem
     · intro hpf'; apply ord
       rcases hpf' with ⟨old, hold, i, mode, b, p, r, h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ | ⟨h1, old, hold, h2, h3⟩
-      · exact Or.inl ⟨old, hp ▸ hold, i, mode, b, p, r, h1, h2, h3, hh ▸ h4, h5, h6, h7, h8, h9⟩
+      · exact Or.inl ⟨old, hp ▸ hold, i, mode, b, p, r, h1, h2, h3, (hev i).trans h4, h5, h6, h7, h8, h9⟩
       · exact Or.inr ⟨h1, old, hp ▸ hold, h2, h3⟩
 
 private theorem deliver_agreeOff {E : Addr → Prop} (w : CellWrites) {s₁ s₂ : Config Nat}
@@ -733,8 +797,11 @@ theorem LoweredSimOff.step_fwd {E} {L M : Launch Nat} (hsim : LoweredSimOff E L 
     have heq := hsim.seg a pc
     rw [← code] at heq
     obtain ⟨mem₂, hrun₂, hcmem⟩ := heq.run_fwd s₁.mem s₂.mem mem₁ hrel.cell_off success
-    have hreads := heq.reads_eq s₁.mem s₂.mem hrel.cell_off
-    have hwrites := heq.writes_eq s₁.mem s₂.mem hrel.cell_off
+    have hro := heq.reads_off s₁.mem s₂.mem hrel.cell_off
+    have hwo := heq.writes_off s₁.mem s₂.mem hrel.cell_off
+    have hrs := heq.reads_sub s₁.mem s₂.mem hrel.cell_off
+    have hws := heq.writes_sub s₁.mem s₂.mem hrel.cell_off
+    have htr := hrel.history_off.filterMap_event
     have hstep₂ : step M s₂ (.agent a)
         { s₂ with
           mem := mem₂
@@ -743,12 +810,18 @@ theorem LoweredSimOff.step_fwd {E} {L M : Launch Nat} (hsim : LoweredSimOff E L 
           pc := Function.update s₂.pc a ((M.program a).next pc s₂.mem).cursor } := by
       refine step.segment (hrel.pc_eq ▸ atPC) rfl heq.agent₂ ?_ hrun₂
       intro q hq
+      by_cases hE : E q
+      · exact ⟨hsim.exempt_accessible a q hE, hrel.hist_avoid.not_inFlight hE⟩
       have hq' : q ∈ seg₁.reads s₁.mem ∪ seg₁.writes s₁.mem := by
-        simpa only [hreads, hwrites] using hq
+        rcases (Set.mem_union _ _ _).mp hq with hq | hq
+        · exact Set.mem_union_left _ ((hro q hE).mpr hq)
+        · exact Set.mem_union_right _ ((hwo q hE).mpr hq)
       obtain ⟨hacc, hnf⟩ := access q hq'
-      exact ⟨hsim.symm_eq ▸ hacc, by simpa only [Machine.trace, hrel.history_eq] using hnf⟩
-    refine ⟨_, hstep₂, ⟨hcmem, by simp [hrel.history_eq, hreads, hwrites], hrel.pending_eq,
-      by rw [hrel.pc_eq, hsim.next_eq, hM a pc s₁.mem s₂.mem], ?_, hrel.pending_avoid⟩⟩
+      exact ⟨hsim.symm_eq ▸ hacc, by simpa only [Machine.trace, htr] using hnf⟩
+    refine ⟨_, hstep₂, ⟨hcmem,
+      hrel.history_off.append (.cons (Or.inr ⟨a, _, _, _, _, rfl, rfl, hro, hwo, hrs, hws⟩) .nil),
+      hrel.pending_eq, by rw [hrel.pc_eq, hsim.next_eq, hM a pc s₁.mem s₂.mem], ?_, hrel.pending_avoid,
+      hrel.hist_avoid.snoc (segment_noEvent _ _ _)⟩⟩
     intro a' h t k hpc
     by_cases ha : a' = a
     · subst ha
@@ -762,12 +835,15 @@ theorem LoweredSimOff.step_fwd {E} {L M : Launch Nat} (hsim : LoweredSimOff E L 
     · simp only [Function.update_of_ne ha] at hpc
       exact hrel.pc_avoid a' h t k hpc
   | @fire a h t k final₁ values atPC owned events =>
+    have hav := hrel.pc_avoid a h t k (hrel.pc_eq ▸ atPC)
     obtain ⟨final₂, hevents₂, hcf, hhf, hpf, hpaf⟩ :=
-      fireGroup_transfer_off hsim.symm_eq hic hsim.cells_eq
-        (hrel.pc_avoid a h t k (hrel.pc_eq ▸ atPC))
-        hrel.cell_off hrel.history_eq hrel.pending_eq hrel.pending_avoid events
+      fireGroup_transfer_off (HistEqOff E)
+        (fun hh => ⟨hh.filterMap_event, hh.length_eq, hh.event_at⟩) (fun x hh => hh.snoc x)
+        hsim.symm_eq hic hsim.cells_eq hav
+        hrel.cell_off hrel.history_off hrel.pending_eq hrel.pending_avoid events
     refine ⟨_, step.fire (hrel.pc_eq ▸ atPC) owned hevents₂,
-      ⟨hcf, hhf, hpf, by rw [hrel.pc_eq], ?_, hpaf⟩⟩
+      ⟨hcf, hhf, hpf, by rw [hrel.pc_eq], ?_, hpaf,
+        fireGroup_histAvoid hevents₂ hav hrel.hist_avoid⟩⟩
     intro a' h' t' k' hpc
     by_cases ha : a' = a
     · subst ha; simp at hpc
@@ -779,13 +855,15 @@ theorem LoweredSimOff.step_fwd {E} {L M : Launch Nat} (hsim : LoweredSimOff E L 
     have hdeliv := step.deliver (l := M) (s := s₂) (old := old)
       (hrel.pending_eq ▸ outstanding) bound
       (fun hop => by
-        rw [← hic, ← count?_eq_off hrel.cell_off hrel.history_eq _ _ (deliver_counter_off ho bound)]
+        rw [← hic, ← count?_eq_off hrel.cell_off hrel.history_off.filterMap_event _ _
+          (deliver_counter_off ho bound)]
         exact counter hop)
       (fun prior hp hf => ordered prior hp (by
         rcases hf with ⟨h1, h2, ⟨caller, i, m, hc1, hc2, hlt1, hlt2, hi⟩, h4⟩
-        exact ⟨h1, h2, ⟨caller, i, m, hc1, hc2, hlt1, hlt2, hrel.history_eq.symm ▸ hi⟩, h4⟩))
+        exact ⟨h1, h2, ⟨caller, i, m, hc1, hc2, hlt1, hlt2, (hrel.history_off.event_at i).trans hi⟩, h4⟩))
       disjointSignal (hsim.symm_eq ▸ access) free
-    refine ⟨_, hdeliv, ⟨?_, by simp [hrel.history_eq], rfl, hrel.pc_eq, hrel.pc_avoid, ?_⟩⟩
+    refine ⟨_, hdeliv, ⟨?_, hrel.history_off.snoc _, rfl, hrel.pc_eq, hrel.pc_avoid, ?_,
+      hrel.hist_avoid.snoc (delivered_avoids ho)⟩⟩
     · rw [hsim.cells_eq]
       exact deliver_agreeOff M.cells hrel.cell_off o ho b old
     · intro o' ho'
@@ -804,8 +882,11 @@ theorem LoweredSimOff.step_bwd {E} {L M : Launch Nat} (hsim : LoweredSimOff E L 
     have heq := hsim.seg a pc
     rw [← code] at heq
     obtain ⟨mem₁, hrun₁, hcmem⟩ := heq.run_bwd s₁.mem s₂.mem mem₂ hrel.cell_off success
-    have hreads := heq.reads_eq s₁.mem s₂.mem hrel.cell_off
-    have hwrites := heq.writes_eq s₁.mem s₂.mem hrel.cell_off
+    have hro := heq.reads_off s₁.mem s₂.mem hrel.cell_off
+    have hwo := heq.writes_off s₁.mem s₂.mem hrel.cell_off
+    have hrs := heq.reads_sub s₁.mem s₂.mem hrel.cell_off
+    have hws := heq.writes_sub s₁.mem s₂.mem hrel.cell_off
+    have htr := hrel.history_off.filterMap_event
     have hstep₁ : step L s₁ (.agent a)
         { s₁ with
           mem := mem₁
@@ -815,11 +896,19 @@ theorem LoweredSimOff.step_bwd {E} {L M : Launch Nat} (hsim : LoweredSimOff E L 
       refine step.segment (hrel.pc_eq.symm ▸ atPC) rfl heq.agent₁ ?_ hrun₁
       intro q hq
       have hq' : q ∈ seg₂.reads s₂.mem ∪ seg₂.writes s₂.mem := by
-        simpa only [← hreads, ← hwrites] using hq
+        by_cases hE : E q
+        · rcases (Set.mem_union _ _ _).mp hq with hq | hq
+          · exact Set.mem_union_left _ (hrs q hE hq)
+          · exact Set.mem_union_right _ (hws q hE hq)
+        · rcases (Set.mem_union _ _ _).mp hq with hq | hq
+          · exact Set.mem_union_left _ ((hro q hE).mp hq)
+          · exact Set.mem_union_right _ ((hwo q hE).mp hq)
       obtain ⟨hacc, hnf⟩ := access q hq'
-      exact ⟨hsim.symm_eq.symm ▸ hacc, by simpa only [Machine.trace, ← hrel.history_eq] using hnf⟩
-    refine ⟨_, hstep₁, ⟨hcmem, by simp [hrel.history_eq, hreads, hwrites], hrel.pending_eq,
-      by rw [hrel.pc_eq, hsim.next_eq, hM a pc s₁.mem s₂.mem], ?_, hrel.pending_avoid⟩⟩
+      exact ⟨hsim.symm_eq.symm ▸ hacc, by simpa only [Machine.trace, htr] using hnf⟩
+    refine ⟨_, hstep₁, ⟨hcmem,
+      hrel.history_off.append (.cons (Or.inr ⟨a, _, _, _, _, rfl, rfl, hro, hwo, hrs, hws⟩) .nil),
+      hrel.pending_eq, by rw [hrel.pc_eq, hsim.next_eq, hM a pc s₁.mem s₂.mem], ?_, hrel.pending_avoid,
+      hrel.hist_avoid.snoc (segment_noEvent _ _ _)⟩⟩
     intro a' h t k hpc
     by_cases ha : a' = a
     · subst ha
@@ -833,15 +922,18 @@ theorem LoweredSimOff.step_bwd {E} {L M : Launch Nat} (hsim : LoweredSimOff E L 
     · simp only [Function.update_of_ne ha] at hpc
       exact hrel.pc_avoid a' h t k hpc
   | @fire a h t k final₂ values atPC owned events =>
+    have hav := hrel.pc_avoid a h t k atPC
     obtain ⟨final₁, hevents₁, hcf, hhf, hpf, hpa₁⟩ :=
-      fireGroup_transfer_off (E := E) hsim.symm_eq.symm hic.symm hsim.cells_eq.symm
-        (hrel.pc_avoid a h t k atPC)
-        hc' hrel.history_eq.symm hrel.pending_eq.symm
+      fireGroup_transfer_off (E := E) (fun h₁ h₂ => HistEqOff E h₂ h₁)
+        (fun hh => ⟨hh.filterMap_event.symm, hh.length_eq.symm, fun i => (hh.event_at i).symm⟩)
+        (fun x hh => hh.snoc x) hsim.symm_eq.symm hic.symm hsim.cells_eq.symm hav
+        hc' hrel.history_off hrel.pending_eq.symm
         (fun o ho => hrel.pending_avoid o (hrel.pending_eq ▸ ho)) events
     have hpa₂ : ∀ o ∈ final₂.pending, TransferAvoids E o.transfer := by
       intro o ho; rw [hpf] at ho; exact hpa₁ o ho
     refine ⟨_, step.fire (hrel.pc_eq.symm ▸ atPC) owned hevents₁,
-      ⟨fun q hq => (hcf q hq).symm, hhf.symm, hpf.symm, by rw [hrel.pc_eq], ?_, hpa₂⟩⟩
+      ⟨fun q hq => (hcf q hq).symm, hhf, hpf.symm, by rw [hrel.pc_eq], ?_, hpa₂,
+        fireGroup_histAvoid events hav hrel.hist_avoid⟩⟩
     intro a' h' t' k' hpc
     by_cases ha : a' = a
     · subst ha; simp at hpc
@@ -853,13 +945,16 @@ theorem LoweredSimOff.step_bwd {E} {L M : Launch Nat} (hsim : LoweredSimOff E L 
     have hdeliv := step.deliver (l := L) (s := s₁) (old := old)
       (hrel.pending_eq.symm ▸ outstanding) bound
       (fun hop => by
-        rw [hic, count?_eq_off hrel.cell_off hrel.history_eq _ _ (deliver_counter_off ho bound)]
+        rw [hic, count?_eq_off hrel.cell_off hrel.history_off.filterMap_event _ _
+          (deliver_counter_off ho bound)]
         exact counter hop)
       (fun prior hp hf => ordered prior hp (by
         rcases hf with ⟨h1, h2, ⟨caller, i, m, hc1, hc2, hlt1, hlt2, hi⟩, h4⟩
-        exact ⟨h1, h2, ⟨caller, i, m, hc1, hc2, hlt1, hlt2, hrel.history_eq ▸ hi⟩, h4⟩))
+        exact ⟨h1, h2, ⟨caller, i, m, hc1, hc2, hlt1, hlt2,
+          (hrel.history_off.event_at i).symm.trans hi⟩, h4⟩))
       disjointSignal (hsim.symm_eq.symm ▸ access) free
-    refine ⟨_, hdeliv, ⟨?_, by simp [hrel.history_eq], rfl, hrel.pc_eq, hrel.pc_avoid, ?_⟩⟩
+    refine ⟨_, hdeliv, ⟨?_, hrel.history_off.snoc _, rfl, hrel.pc_eq, hrel.pc_avoid, ?_,
+      hrel.hist_avoid.snoc (delivered_avoids ho)⟩⟩
     · rw [hsim.cells_eq]
       exact deliver_agreeOff M.cells hrel.cell_off o ho b old
     · intro o' ho'
@@ -908,22 +1003,24 @@ theorem LoweredSimOff.fault_fwd {E} {L M : Launch Nat} (hsim : LoweredSimOff E L
         obtain ⟨pre, x, post, mid₂, vs, heq, hfg₂, hacc₂, hav₂, hwhy₂⟩ := hbg
         have hxav : EventAvoids E x.event := hav x (by rw [heq]; simp)
         obtain ⟨mid₁, hfg₁, hcm, hhm, hpm, _⟩ :=
-          fireGroup_transfer_off (E := E) hsim.symm_eq.symm hic.symm hsim.cells_eq.symm
+          fireGroup_transfer_off (E := E) (fun h₁ h₂ => HistEqOff E h₂ h₁)
+            (fun hh => ⟨hh.filterMap_event.symm, hh.length_eq.symm, fun i => (hh.event_at i).symm⟩)
+            (fun x hh => hh.snoc x) hsim.symm_eq.symm hic.symm hsim.cells_eq.symm
             (fun y hy => hav y (by rw [heq]; simp [hy]))
-            hc' hrel.history_eq.symm hrel.pending_eq.symm
+            hc' hrel.history_off hrel.pending_eq.symm
             (fun o ho => hrel.pending_avoid o (hrel.pending_eq ▸ ho)) hfg₂
         refine ⟨pre, x, post, mid₁, vs, heq, hfg₁, hsim.symm_eq.symm ▸ hacc₂, ?_, ?_⟩
-        · intro k' q m' hmem; simp only [Machine.trace, ← hhm]; exact hav₂ k' q m' hmem
+        · intro k' q m' hmem; simp only [Machine.trace, hhm.filterMap_event]; exact hav₂ k' q m' hmem
         · rcases hwhy₂ with hpend | ⟨c, cmp, n, m', actual, hd, he, hcnt, hdis⟩
           · left
             rcases hpend with ⟨old, hold, i, mode, b, q, r, h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ | ⟨h1, old, hold, h2, h3⟩
-            · exact Or.inl ⟨old, hpm ▸ hold, i, mode, b, q, r, h1, h2, h3, hhm ▸ h4, h5, h6, h7, h8, h9⟩
+            · exact Or.inl ⟨old, hpm ▸ hold, i, mode, b, q, r, h1, h2, h3, (hhm.event_at i).trans h4, h5, h6, h7, h8, h9⟩
             · exact Or.inr ⟨h1, old, hpm ▸ hold, h2, h3⟩
           · right
             have hw : ∀ p, c = .word p → ¬ E p := by
               rintro p rfl; exact hxav.1 .load p m' (by simp [he, Event.accesses])
             refine ⟨c, cmp, n, m', actual, hd, he, ?_, hdis⟩
-            rw [hic, count?_eq_off (fun q hq => (hcm q hq).symm) hhm.symm _ c hw]; exact hcnt
+            rw [hic, count?_eq_off (fun q hq => (hcm q hq).symm) hhm.filterMap_event _ c hw]; exact hcnt
   · right
     have ho₂ : o ∈ s₂.pending := hrel.pending_eq ▸ ho
     refine ⟨o, ho₂, ?_⟩
@@ -934,7 +1031,7 @@ theorem LoweredSimOff.fault_fwd {E} {L M : Launch Nat} (hsim : LoweredSimOff E L
         funext c t; simp only [Config.Running, hrel.pc_eq]
       rwa [← hrunEq]
     · refine Or.inr (Or.inr (Or.inl ⟨b, hcomp, hop, ?_⟩))
-      rw [← hic, ← count?_eq_off hrel.cell_off hrel.history_eq _ _
+      rw [← hic, ← count?_eq_off hrel.cell_off hrel.history_off.filterMap_event _ _
         (deliver_counter_off (hrel.pending_avoid o ho₂) hcomp)]
       exact hcnt
     · exact Or.inr (Or.inr (Or.inr ⟨b, q, hcomp, hwc, hdst⟩))
@@ -951,15 +1048,21 @@ theorem LoweredSimOff.sound {E} {L M : Launch Nat} (hsim : LoweredSimOff E L M) 
     exact href.groups a pc σ h t k hnext
   nestedPath init sched f hrun x hx y hy a hxa hya := by
     obtain ⟨f₂, hrun₂, hrel⟩ := hsim.run_fwd hM (hsim.initial init) hrun
-    exact href.nestedPath init sched f₂ hrun₂ x (hrel.history_eq ▸ hx) y (hrel.history_eq ▸ hy) a hxa hya
+    obtain ⟨x', hx', hxx⟩ := hrel.history_off.mem hx
+    obtain ⟨y', hy', hyy⟩ := hrel.history_off.mem hy
+    rw [hxx.owner_eq, hyy.owner_eq]
+    exact href.nestedPath init sched f₂ hrun₂ x' hx' y' hy' a (hxx.program?_eq.symm.trans hxa)
+      (hyy.program?_eq.symm.trans hya)
   uniqueThreadPath init sched f hrun x hx y hy c g t hxo hyo a b hxa hyb := by
     obtain ⟨f₂, hrun₂, hrel⟩ := hsim.run_fwd hM (hsim.initial init) hrun
-    exact href.uniqueThreadPath init sched f₂ hrun₂ x (hrel.history_eq ▸ hx) y (hrel.history_eq ▸ hy)
-      c g t hxo hyo a b hxa hyb
+    obtain ⟨x', hx', hxx⟩ := hrel.history_off.mem hx
+    obtain ⟨y', hy', hyy⟩ := hrel.history_off.mem hy
+    exact href.uniqueThreadPath init sched f₂ hrun₂ x' hx' y' hy' c g t (hxx.owner_eq.symm.trans hxo)
+      (hyy.owner_eq.symm.trans hyo) a b (hxx.program?_eq.symm.trans hxa) (hyy.program?_eq.symm.trans hyb)
   rosters init sched f hrun := by
     obtain ⟨f₂, hrun₂, hrel⟩ := hsim.run_fwd hM (hsim.initial init) hrun
     rw [rosterDiscipline_eq_of_meta hsim.roster_eq hsim.initialCount_eq]
-    have htr : f.trace = f₂.trace := by simp [Machine.trace, hrel.history_eq]
+    have htr : f.trace = f₂.trace := by simp only [Machine.trace, hrel.history_off.filterMap_event]
     rw [htr]
     exact href.rosters init sched f₂ hrun₂
 
@@ -967,8 +1070,8 @@ theorem LoweredSimOff.drf {E} {L M : Launch Nat} (hsim : LoweredSimOff E L M) (h
     {init : DistState} (href : DRF M init) : DRF L init := by
   intro sched f₁ hrun₁ hrace₁
   obtain ⟨f₂, hrun₂, hrel⟩ := hsim.run_fwd hM (hsim.initial init) hrun₁
-  rw [dataRace_eq_of_meta hsim.reach_eq hsim.roster_eq hsim.initialCount_eq, hrel.history_eq] at hrace₁
-  exact href sched f₂ hrun₂ hrace₁
+  rw [dataRace_eq_of_meta hsim.reach_eq hsim.roster_eq hsim.initialCount_eq] at hrace₁
+  exact href sched f₂ hrun₂ (hrel.history_off.dataRace hrace₁)
 
 theorem LoweredSimOff.no_fault {E} {L M : Launch Nat} (hsim : LoweredSimOff E L M) (hM : NextMemFree M)
     {init : DistState}
@@ -1192,8 +1295,10 @@ theorem LoweredSim.toOff {L M : Launch Nat} (h : LoweredSim L M) :
     { agent₁ := hs.agent₁
       agent₂ := hs.agent₂
       sound₁ := hs.sound₁
-      reads_eq := fun σ₁ σ₂ hag => hs.reads_eq σ₁ σ₂ (hc hag)
-      writes_eq := fun σ₁ σ₂ hag => hs.writes_eq σ₁ σ₂ (hc hag)
+      reads_off := fun σ₁ σ₂ hag _ _ => by rw [hs.reads_eq σ₁ σ₂ (hc hag)]
+      writes_off := fun σ₁ σ₂ hag _ _ => by rw [hs.writes_eq σ₁ σ₂ (hc hag)]
+      reads_sub := fun _ _ _ _ hq => hq.elim
+      writes_sub := fun _ _ _ _ hq => hq.elim
       run_fwd := fun σ₁ σ₂ σ₁' hag hr => by
         obtain ⟨σ₂', h2, he⟩ := hs.run_fwd σ₁ σ₂ σ₁' (hc hag) hr
         exact ⟨σ₂', h2, fun q _ => congrFun he q⟩
@@ -1201,6 +1306,7 @@ theorem LoweredSim.toOff {L M : Launch Nat} (h : LoweredSim L M) :
         obtain ⟨σ₁', h1, he⟩ := hs.run_bwd σ₁ σ₂ σ₂' (hc hag) hr
         exact ⟨σ₁', h1, fun q _ => congrFun he q⟩ }
   avoids _ _ _ _ _ _ _ _ _ := ⟨fun _ _ _ _ h => h, fun _ _ => ⟨fun _ _ h => h, fun _ _ _ _ h => h⟩⟩
+  exempt_accessible _ _ h := h.elim
 
 /-! ## 6. Non-vacuity: the source-exact model meets `LoweredSim` with itself -/
 
