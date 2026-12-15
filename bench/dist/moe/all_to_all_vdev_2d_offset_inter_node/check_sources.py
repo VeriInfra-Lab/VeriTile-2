@@ -74,7 +74,36 @@ LAUNCH_BINDINGS = [
 ]
 
 
-def check_launch(source, lean):
+# Root form of the repaired quotation (D3 inventory rows 0 and 6, #1534; coordinator tier A,
+# 2026-12-15): the two launch flags the host fixes are root lets instead of binders (the D2
+# RepairedCw precedent), the launch premise nnodes > 0 (P1, accepted 2026-12-12) guards the
+# kernel, and the declaration raises maxHeartbeats for the four specializations. check_launch
+# accepts exactly these names as missing binders; any other parameter drift is still refused.
+ROOT_LETS = [("launch_cooperative_grid", "Bool.true"), ("profiling", "Bool.false")]
+ROOT_PREMISE = "launch_positive [nnodes]"
+ROOT_FORM = [
+    ("    (launch_cooperative_grid has_input_off profiling : Bool) (num_warps",
+     "    (has_input_off : Bool) (num_warps"),
+    ("    Body :=\n  with_checked_dist_procedures [\n",
+     "    Body :=\n" + "".join(f"  let {name} : Bool := {value}\n" for name, value in ROOT_LETS)
+     + "  with_checked_dist_procedures [\n"),
+    ("      transpose_kernel := transposeBinding] in\n",
+     f"      transpose_kernel := transposeBinding] {ROOT_PREMISE} in\n"),
+]
+ROOT_HEARTBEATS = "set_option maxHeartbeats 240000000 in\n"
+
+
+def enable_root_form(fixture_body):
+    for old, new in ROOT_FORM:
+        if fixture_body.count(old) != 1:
+            raise ValueError("root form: quotation text not found once")
+        fixture_body = fixture_body.replace(old, new, 1)
+    if fixture_body.count(READING3_DEF) != 1:
+        raise ValueError("root form: kernel definition not found once in the quotation")
+    return fixture_body.replace(READING3_DEF, ROOT_HEARTBEATS + READING3_DEF, 1)
+
+
+def check_launch(source, lean, root_form=False):
     check_warp_count(source)
     functions = {node.name: node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)}
     kernel = functions[KERNEL]
@@ -94,7 +123,14 @@ def check_launch(source, lean):
     for name in ("rank_in_row", "launch_cooperative_grid", "has_input_off", "profiling"):
         binder_types[name] = "Bool"
     binder_types["stage"] = "Int"
-    expected_args = [("payloadType", "SourceDType"), *((name, binder_types[name]) for name in names)]
+    lets = re.findall(r"\blet\s+(\w+)\s*:\s*Bool\s*:=\s*(\S+)\n", header)
+    premises = re.findall(r"\blaunch_positive\s*\[[^\]]*\]", header)
+    if len(re.findall(r"\blet\b", header)) != len(lets) or lets != (ROOT_LETS if root_form else []) \
+            or premises != ([ROOT_PREMISE] if root_form else []):
+        raise ValueError("Lean root lets or launch premise differ from the listed root form")
+    fixed = {name for name, _ in lets}
+    expected_args = [("payloadType", "SourceDType"),
+                     *((name, binder_types[name]) for name in names if name not in fixed)]
     if lean_args != expected_args:
         raise ValueError("Lean kernel parameter order or type differs from the pinned ABI")
     constexpr = [arg.arg for arg in kernel.args.args
@@ -140,7 +176,12 @@ def lean_errors(text):
 
 
 def check_diagnostics(fixture, expected="profiler recording requires ENABLE_PROFILING=False"):
+    """Pin the original quotation's first refusal; `expected=None` requires a clean elaboration."""
     returncode, errors = lean_errors(fixture)
+    if expected is None:
+        if returncode != 0 or errors:
+            raise ValueError(f"repaired quotation does not elaborate: {returncode}, {errors}")
+        return
     # #1476 step 1: the fixture binds the two pinned callees (D2's scan,
     # imported at D3 L40, and the shared transpose) with the checked procedure
     # adapter, so the L170 conditional argument now parses and is selected per
@@ -150,7 +191,7 @@ def check_diagnostics(fixture, expected="profiler recording requires ENABLE_PROF
     # accept L164, and repeated `pid == 0` tests take the known arm. The first
     # refusal of the complete entry is now the profiler flag: the checked adapter accepts only a statically
     # false ENABLE_PROFILING, and the fixture keeps `profiling` a parameter.
-    # Pin the exact message.
+    # Pin the exact message. The repaired quotation fixes it by its root form (ROOT_FORM).
     if returncode != 1 or errors != [expected]:
         raise ValueError(f"unexpected full-source results: {returncode}, {errors}")
 
@@ -441,7 +482,9 @@ FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) an
                  "non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L267-271, "
                  "rank_major_in_splits chosen once at L137 (L155 dropped)")
 FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C16 and non-repairs N1-N2 in check_sources.py); "
-                         "the two pinned callees bound as checked procedures; reading 4 enabled (READING4_OPTION)")
+                         "the two pinned callees bound as checked procedures; reading 4 enabled (READING4_OPTION); "
+                         "root form (ROOT_FORM): cooperative launch and disabled profiling as root lets, "
+                         "launch premise nnodes > 0, maxHeartbeats 240000000")
 # Reading 4 (warp-strided puts, D3 decision page §5 item 2; clause 134fba6c…, signed 2026-12-15): the
 # repaired quotation is one of the two places scripts/check_implicit_region_exceptions.py
 # allows the option. It is a Lean-only change of the quotation, not of the source.
@@ -565,6 +608,32 @@ def check_reading_b5_control(fixed):
     start = test.find("def d3TokenCloser ")
     if start < 0 or block not in test[start:test.find("\ndef ", start + 1)]:
         raise ValueError("reading (b′): the positive control no longer quotes fixed L268-L290 verbatim")
+
+
+def root_form_controls(fixed, fixed_fixture):
+    """check_launch accepts only the listed root lets and premise: each mutation is refused."""
+    body = split_header(fixed)[1]
+    lets = "".join(f"  let {name} : Bool := {value}\n" for name, value in ROOT_LETS)
+    cases = [
+        # An unlisted parameter turned into a root let, and one dropped outright.
+        (fixed_fixture.replace("    (has_input_off : Bool) (num_warps", "    (num_warps", 1)
+         .replace(lets, lets + "  let has_input_off : Bool := Bool.false\n", 1), "root lets"),
+        (fixed_fixture.replace("    (has_input_off : Bool) (num_warps", "    (num_warps", 1), "parameter order"),
+        (fixed_fixture.replace("let profiling : Bool := Bool.false", "let profiling : Bool := Bool.true", 1),
+         "root lets"),
+        (fixed_fixture.replace("  let launch_cooperative_grid : Bool := Bool.true\n", "", 1), "root lets"),
+        (fixed_fixture.replace("    (has_input_off : Bool) (num_warps",
+                               "    (launch_cooperative_grid has_input_off : Bool) (num_warps", 1),
+         "parameter order"),
+        (fixed_fixture.replace(f" {ROOT_PREMISE} in", " in", 1), "launch premise"),
+        (fixed_fixture.replace(ROOT_PREMISE, "launch_positive [world_size]", 1), "launch premise"),
+    ]
+    for text, reason in cases:
+        if text == fixed_fixture or not rejected(lambda: check_launch(body, text, root_form=True), reason):
+            raise AssertionError(f"root form control accepted: {reason}")
+    if not rejected(lambda: check_launch(body, fixed_fixture), "root form"):
+        raise AssertionError("root form accepted without the root-form flag")
+    return len(cases) + 1
 
 
 def split_header(text):
@@ -813,11 +882,11 @@ def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
         raise ValueError("repaired source differs from the listed repairs")
     fixture_header, fixture_body = split_header(fixture)
     if split_header(fixed_fixture) != ([*fixture_header[:2], f"-- Changes: {FIXED_FIXTURE_CHANGES}"],
-                                       enable_reading4(enable_reading3(enable_reading_b5(apply_repairs(fixture_body, host=False))))):
+                                       enable_reading4(enable_reading3(enable_reading_b5(enable_root_form(apply_repairs(fixture_body, host=False)))))):
         raise ValueError("repaired quotation differs from the listed repairs")
     verify_repair_semantics(body)
     verify_host(body)
-    check_launch(body, fixed_fixture)
+    check_launch(body, fixed_fixture, root_form=True)
     return check(body, lean + "\n" + fixed_fixture, KERNEL, KERNEL, "interNodeSignature", SIGNATURE)
 
 
@@ -1189,10 +1258,11 @@ def main():
     controls = repair_controls(original, fixed, fixture, fixed_fixture, lean)
     check_segments(split_header(fixed)[1])
     segment_ctl = segment_controls(fixed)
-    check_diagnostics(fixed_fixture)
+    check_diagnostics(fixed_fixture, expected=None)
     check_reading4_control(fixed)
     check_reading_b5_control(fixed)
     launch_controls = reading4_controls(fixed)
+    root_controls = root_form_controls(fixed, fixed_fixture)
     print(f"Repaired source: {len(REPAIRS)} listed repairs, {repaired['statements']} top-level statements match "
           f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and every signal, "
           f"SHMEM-family waits, signal words zeroed by SET with a quiet and a CTA barrier right after, the relay forwards after its own wait, the reader waits "
@@ -1212,8 +1282,10 @@ def main():
           f"fixed L268-L290 (the D2 scan, the token-count branch, C16 and the relay wait) verbatim.")
     print(f"Launch premise: {len(SEGMENTS)} metadata slices of split_meta_buf, send_data and transfer_buffer "
           f"bound once as pinned (fixed L403-L407, L420-L422); {segment_ctl} host mutations refused.")
-    print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
-          "every repair site follows it.")
+    print(f"Root form: {', '.join(name for name, _ in ROOT_LETS)} as root lets ({', '.join(v for _, v in ROOT_LETS)}), "
+          f"{ROOT_PREMISE}, maxHeartbeats 240000000; {root_controls} parameter-drift controls refused.")
+    print("Repaired Lean probe: the complete repaired quotation elaborates without errors "
+          "(all four rank_in_row/has_input_off specializations).")
 
     cuts_lean = (HERE / "Proofs/RepairedSourceCuts.lean").read_text()
     neg_lean = (HERE / "Proofs/RepairedSourceNegative.lean").read_text()
