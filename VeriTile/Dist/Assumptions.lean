@@ -136,6 +136,16 @@ barrier see the P2P writes delivered before the signal it observed: the reader s
 (PrimitiveSources.md §7 A22). -/
 opaque d4_ring_signal_wait_acquire : Prop
 
+/-- A23. In the repaired D3 kernel, the reads that a thread makes after its own `signal_wait_until`
+see the P2P stores delivered before the signal update it observed: the reader side
+(PrimitiveSources.md §7 A23). -/
+opaque d3_signal_wait_acquire : Prop
+
+/-- Reading 4 (warp-strided puts, #1608; signed 2026-12-15, owner list 34), second assumption: a warp's earlier
+warp-scope calls complete only once every thread of that warp has called `quiet`.
+NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged. -/
+opaque warp_quiet_completes_warp_calls : Prop
+
 end Assumption
 
 namespace TrustAssumptions
@@ -277,9 +287,15 @@ def triton_cta_single_barrier_participant : TrustAssumption :=
 def simt_region_handoff : TrustAssumption :=
   semantic `simt_region_handoff Assumption.simt_region_handoff
     ("PrimitiveSources.md A14, signed on #840; lane-source call clause signed on #183 " ++
-     "(2026-12-06). Same-CTA entry and exit handoffs for explicit regions, " ++
+     "(2026-12-06); A13 readings 1-2 for lane-source paths signed on #1476 (2026-12-12); " ++
+     "A13 reading 3 for lane-source paths signed on #1534 (2026-12-15) (D3 repairs C8 and C11: thread 0's SET " ++
+     "signals precede, in the CTA's program order, the quiet that immediately follows them). " ++
+     "A13 reading (b′) for lane-source paths signed on #1534 (2026-12-14) (D3 repair C16: a " ++
+     "__syncthreads immediately after thread 0's branch closes the implicit region A14 reads there). " ++
+     "Same-CTA entry and exit handoffs for explicit regions, " ++
      "source-checked implicit regions and checked lane-source calls at 7908e4ea.")
-    ["D1 cp_from_recv_buf", "K3", "K4", "D2 all_to_all_v_2d_kernel"]
+    ["D1 cp_from_recv_buf", "K3", "K4", "D2 all_to_all_v_2d_kernel",
+      "D3 all_to_all_v_2d_inter_node_kernel"]
 
 def t05_host_scatter_copy : TrustAssumption :=
   semantic `t05_host_scatter_copy Assumption.t05_host_scatter_copy
@@ -325,6 +341,20 @@ def d4_ring_signal_wait_acquire : TrustAssumption :=
      "moe_utils.py 435: loads after signal_wait_until and __syncthreads() see the P2P stores delivered before the signal.")
     ["D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"]
 
+def d3_signal_wait_acquire : TrustAssumption :=
+  semantic `d3_signal_wait_acquire Assumption.d3_signal_wait_acquire
+    ("PrimitiveSources.md §7 A23; Triton-distributed 7908e4ea with repair C16 (#1658), " ++
+     "all_to_all_vdev_2d_offset_inter_node_fixed.py 253, 290, 319 and 320: reads after a thread's own " ++
+     "signal_wait_until see the P2P stores delivered before the signal update it observed.")
+    ["D3 all_to_all_v_2d_inter_node_kernel"]
+
+def warp_quiet_completes_warp_calls : TrustAssumption :=
+  semantic `warp_quiet_completes_warp_calls Assumption.warp_quiet_completes_warp_calls
+    ("PrimitiveSources.md A14, reading 4 for lane-source paths (warp-strided puts), second " ++
+     "assumption: a warp's earlier warp-scope calls complete only once every thread of that " ++
+     "warp has called quiet. NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged.")
+    ["D3 all_to_all_v_2d_inter_node_kernel"]
+
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
   #[(``Assumption.undocumented_scope_order_vocabulary, ``undocumented_scope_order_vocabulary),
@@ -353,7 +383,9 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.tilelang_barrier_phase_reading, ``tilelang_barrier_phase_reading),
       (``Assumption.d6_fixed_allgather_gathered, ``d6_fixed_allgather_gathered),
       (``Assumption.d4_ring_signal_fence_cumulative, ``d4_ring_signal_fence_cumulative),
-      (``Assumption.d4_ring_signal_wait_acquire, ``d4_ring_signal_wait_acquire)]
+      (``Assumption.d4_ring_signal_wait_acquire, ``d4_ring_signal_wait_acquire),
+      (``Assumption.d3_signal_wait_acquire, ``d3_signal_wait_acquire),
+      (``Assumption.warp_quiet_completes_warp_calls, ``warp_quiet_completes_warp_calls)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
 A dependency on a component is reported under its owner's registered name
