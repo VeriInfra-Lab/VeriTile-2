@@ -198,13 +198,18 @@ def check_target_ledger(root):
         return [f"missing ledger {LEDGER_REL}"]
     text = ledger_path.read_text()
 
+    moe_header = None
     moe_rows = None
     for heading, header, body in _parse_markdown_tables(text):
         if heading.startswith("## 3. MoE") and header[:3] == ["Kernel", "Source", "Result"]:
+            moe_header = header
             moe_rows = body
             break
     if moe_rows is None:
         return [f"{LEDGER_REL}: missing `## 3. MoE` kernel table"]
+    if "Notes" not in moe_header:
+        return [f"{LEDGER_REL}: `## 3. MoE` kernel table missing `Notes` column"]
+    notes_idx = moe_header.index("Notes")
 
     by_id = {}
     for row in moe_rows:
@@ -219,7 +224,7 @@ def check_target_ledger(root):
         if row is None:
             errors.append(f"{LEDGER_REL}: missing MoE row {row_id}")
             continue
-        notes = row[5] if len(row) > 5 else ""
+        notes = row[notes_idx] if len(row) > notes_idx else ""
         if "cooperative launch only" not in notes:
             errors.append(f"{LEDGER_REL}: row {row_id} Notes must state `cooperative launch only`")
         if "MoECooperativeLaunch.md" not in notes:
