@@ -203,6 +203,18 @@ info: Trust assumptions used by usingA21A22:
 #guard_msgs in
 #print_trust_assumptions usingA21A22
 
+example : TrustAssumptions.d3_signal_wait_acquire.affectedKernels =
+    ["D3 all_to_all_v_2d_inter_node_kernel"] := rfl
+
+theorem usingA23 (h : Assumption.d3_signal_wait_acquire) : Assumption.d3_signal_wait_acquire := h
+
+/--
+info: Trust assumptions used by usingA23:
+  d3_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA23
+
 example : TrustAssumptions.cuda_warp_shuffle_premise.sourceOrRationale = "PrimitiveSources.md §7 A16" := rfl
 
 example : TrustAssumptions.cuda_warp_shuffle_premise.affectedKernels = ["K-M D2"] := rfl
