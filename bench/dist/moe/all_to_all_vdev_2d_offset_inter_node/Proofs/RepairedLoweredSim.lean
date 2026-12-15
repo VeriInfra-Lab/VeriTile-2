@@ -436,6 +436,8 @@ theorem exactPostcondition_cellDetermined (K : Nat) (p : Params) (init : DistSta
 
 `D3HostLaunch2x2` pins `has_input_off = false` (`hasInputOffFalse`, `fixed.py:628`). -/
 
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
 /-- **R1 (`has_input_off = false`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. Every run of a launch `L` in `LoweredSim` with the
 source-exact model is safe: `SoundLaunch`, `DRF`, no `Fault`. -/
 theorem d3Lowered_R1_safe (L : Launch Nat) (reach : ShmemReach) (p : Params) (w : CellWrites)
@@ -448,6 +450,8 @@ theorem d3Lowered_R1_safe (L : Launch Nat) (reach : ShmemReach) (p : Params) (w 
   obtain ⟨hs, hdrf, hnf, _, _, _⟩ := sourceExact_single_bundle reach p w hhost hinit
   exact ⟨hsim.sound hM hs, hsim.drf hM hdrf, hsim.no_fault hM hnf⟩
 
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
 /-- **R2 (`has_input_off = false`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. `ImplementsAll` against `ExactPostcondition`, which includes
 the signed S7 `AllToAllV p.compactLayout` per expert. -/
 theorem d3Lowered_R2_implementsAll (L : Launch Nat) (reach : ShmemReach) (p : Params)
@@ -459,6 +463,8 @@ theorem d3Lowered_R2_implementsAll (L : Launch Nat) (reach : ShmemReach) (p : Pa
   obtain ⟨_, _, _, _, _, himp⟩ := sourceExact_single_bundle reach p w hhost hinit
   exact hsim.implements_all hM (exactPostcondition_cellDetermined 1 p init) himp
 
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
 /-- **R3 (`has_input_off = false`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. A race-free completing run exists. -/
 theorem d3Lowered_R3_completes (L : Launch Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
@@ -469,6 +475,8 @@ theorem d3Lowered_R3_completes (L : Launch Nat) (reach : ShmemReach) (p : Params
   obtain ⟨_, hdrf, _, hcc, _, _⟩ := sourceExact_single_bundle reach p w hhost hinit
   exact hsim.completes hM hdrf hcc
 
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
 /-- **R4 (`has_input_off = false`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. Every reachable prefix extends to completion. -/
 theorem d3Lowered_R4_canComplete (L : Launch Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
@@ -1247,6 +1255,8 @@ structure D3HostLaunch2x2Caller (p : Params) (splitMetaNumel signalBufNumel data
   /-- P8: the relay slots fit (`max_num_token`). -/
   fitsRelay : p.FitsRelay
 
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
 /-- **R1 (`has_input_off = true`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. Every run of a launch `L` in `LoweredSimOff InOffCells`
 with the source-exact model is safe: `SoundLaunch`, `DRF`, no `Fault`. -/
 theorem d3LoweredCaller_R1_safe (L : Launch Nat) (reach : ShmemReach) (p : Params) (w : CellWrites)
@@ -1261,6 +1271,8 @@ theorem d3LoweredCaller_R1_safe (L : Launch Nat) (reach : ShmemReach) (p : Param
     hsim.no_fault hM (fun _ _ run =>
       sourceExact_no_fault 1 reach p w hhost.fitsRelay hhost.posTokenLen hinit run)⟩
 
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
 /-- **R2 (`has_input_off = true`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. `ImplementsAll` against `ExactPostcondition` (signed S7
 `AllToAllV p.compactLayout` per expert). The postcondition never mentions `in_offsets`, and
 `writes_sub` lets `L` write those words wherever the model's scan 2 does, so this row does not
@@ -1274,6 +1286,8 @@ theorem d3LoweredCaller_R2_implementsAll (L : Launch Nat) (reach : ShmemReach) (
     (exactPostcondition_cellDeterminedOff 1 p init)
     (sourceExact_single_implements_all reach p w hhost.fitsRelay hhost.posTokenLen hinit)
 
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
 /-- **R3 (`has_input_off = true`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. A race-free completing run exists. -/
 theorem d3LoweredCaller_R3_completes (L : Launch Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
@@ -1284,6 +1298,8 @@ theorem d3LoweredCaller_R3_completes (L : Launch Nat) (reach : ShmemReach) (p : 
     (sourceExact_single_drf reach p w hhost.fitsRelay hhost.posTokenLen hinit)
     (sourceExact_can_complete 1 reach p w hhost.fitsRelay hhost.posTokenLen hinit)
 
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
 /-- **R4 (`has_input_off = true`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. Every reachable prefix extends to completion. -/
 theorem d3LoweredCaller_R4_canComplete (L : Launch Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
