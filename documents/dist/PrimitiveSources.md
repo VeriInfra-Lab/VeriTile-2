@@ -2843,7 +2843,7 @@ are decided and stay listed, one as a finding to report and one as a point to re
    - [`include/device/nvshmem_defines.h`, lines 585–589](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/include/device/nvshmem_defines.h#L585-L589),
      SHA-256 `3bb670054b09b64b6871a72a145197bfbbfd2687aad3a87c9f552156700ba8b4`.
      `nvshmem_signal_wait_until` calls the 64-bit wait helper and returns
-     the signal value. The [ordinary typed wait at lines 570–578](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/include/device/nvshmem_defines.h#L570-L578)
+     the signal value. The [ordinary typed wait at lines 569–578](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/include/device/nvshmem_defines.h#L569-L578)
      already calls the visibility helper after polling.
    - [`include/non_abi/device/wait/nvshmemi_wait_until_apis.cuh`, lines 137–155](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/include/non_abi/device/wait/nvshmemi_wait_until_apis.cuh#L137-L155),
      SHA-256 `8d28de9c2b74bc0f9c337f2ec9676d840a7ba4d2a7368da4157a9bd2ad32d80d`.
