@@ -13,11 +13,15 @@ elements (`None` when the check does not apply to the dtype):
 - `strict`: fp32 only, `|gpu - ref| > 1e-5 + 1e-4 * |ref|`. Reported, never
   gates.
 
-`passed` is true when the first four counts are zero. Also reported, never
-gating: `max_abs`, `max_rel` (over elements whose reference is not zero) and
-`max_ulp`, the largest distance between the two bit patterns counted in
-representable values. The GPU's reduction order is unspecified, so floats
-gate on the tolerance only.
+`passed` is true when the first four counts are zero. `bit_identical` is true
+when `passed` holds and both tensors have identical raw bytes (including
+unwritten sentinels, NaN payloads and signed zeros). Passing comparisons thus
+partition cleanly into `bit-identical` (`bit_identical` true) and
+`within-tolerance` (`passed` true and `bit_identical` false). Also reported,
+never gating: `max_abs`, `max_rel` (over elements whose reference is not zero)
+and `max_ulp`, the largest distance between the two bit patterns counted in
+representable values. The GPU's reduction order is unspecified, so floats gate
+on the tolerance only.
 """
 import math
 import struct
@@ -84,5 +88,7 @@ def compare(gpu, ref, sentinel=None):
             exact += error != 0
     checks = {'footprint': footprint if masks else None, 'exact': None if floating else exact,
               'nan_inf': nan_inf if floating else None, 'gate': gate if floating else None}
+    passed = not any(checks.values())
     return {**checks, 'strict': strict if dtype == 'fp32' else None,
-            'max_abs': max_abs, 'max_rel': max_rel, 'max_ulp': max_ulp, 'passed': not any(checks.values())}
+            'max_abs': max_abs, 'max_rel': max_rel, 'max_ulp': max_ulp,
+            'bit_identical': passed and gpu.data == ref.data, 'passed': passed}

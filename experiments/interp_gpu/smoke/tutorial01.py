@@ -60,6 +60,7 @@ def run(rank, ranks, inputs, outputs, launch):
 def judge(batch, bundle, request_commit):
     """Require every rank's previous-rank payload in every repeat, including its raw object."""
     from gpurun import env
+    from gpurun.platform_facts import require_platform
     batch, bundle = Path(batch), Path(bundle)
     request = json.loads((batch / 'batch.json').read_text())
     manifest = json.loads((bundle / 'manifest.json').read_text())
@@ -76,6 +77,7 @@ def judge(batch, bundle, request_commit):
             or request['requires'] != {'sm': 90, 'gpus': 2, 'nodes': 1, 'env': 'triton-dist'}
             or env.mismatches(request['requires'], json.loads((bundle / 'env.json').read_text()))):
         raise ValueError('requires a pinned two-rank GPU launch')
+    require_platform(request, bundle)
     return check_outputs(test, bundle / test_id)
 
 

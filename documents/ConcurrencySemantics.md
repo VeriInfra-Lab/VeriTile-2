@@ -98,18 +98,19 @@ where the mathematical laws actually hold.
 
 ## Correctness Tracks
 
-| Feature class | Projected algorithm proof / ComputeCorrect | Runtime / differential testing |
-| --- | --- | --- |
-| Deterministic and algorithm-projectable | Yes, via `toAlgorithm?` and `Kernel.Correct_without_Rounding` | Optional |
-| Atomic or reduction with algebraic abstraction | Yes, if `toAlgorithm?` projects to an abstract AlgKernel reduction marker and a theorem discharges it | Recommended |
-| Async/TMA with valid sequentialization discipline | Yes, if `toAlgorithm?` projects to a sequential AlgKernel form or an abstract sequentialization marker with a theorem | Recommended |
-| Non-sequential with no algorithm projection | No | Testing/runtime-only until a stronger semantics exists |
+| Feature class | Projected algorithm proof / ComputeCorrect | Intended runtime / differential testing | Current validation status |
+| --- | --- | --- | --- |
+| Deterministic and algorithm-projectable | Yes, via `toAlgorithm?` and `Kernel.Correct_without_Rounding` | Optional | Executable interpreter (`VeriTileInterp`, `documents/InterpInterface.md`) and GPU exchange runner (`scripts/gpurun/`, `documents/GpuExchangeProtocol.md`) exist; CPU regression/family checks (`tests/interp/`) and sm_90 smoke batches (`seq-smoke-001` [#137]/[#1532], `tilelang-gemm-smoke-002` [#137]/[#1533]) completed; full sequential corpus comparison (`seq-full-001`, `experiments/interp_gpu/reports/seq-full-001.md`) awaiting GPU results ([#138], [#139], [#1597]; epic [#313]); V3 pair agreement/timing tracked in [#260], [#258]. |
+| Atomic or reduction with algebraic abstraction | Yes, if `toAlgorithm?` projects to an abstract AlgKernel reduction marker and a theorem discharges it | Recommended | No general automated single-kernel Triton atomic differential test suite exists. Small-instance distributed model exploration (`VeriTile/Dist/Explore/`, [#140], [#141]) and multi-rank `gpurun` `dist` mode (`scripts/gpurun/dist.py`, [#142]) exist; concurrent tutorial, litmus, mutation, and distributed GPU comparisons are tracked in [#143], [#144], [#145], [#146], [#147], [#280], [#281], [#297] (epics [#306], [#307], [#308]). |
+| Async/TMA with valid sequentialization discipline | Yes, if `toAlgorithm?` projects to a sequential AlgKernel form or an abstract sequentialization marker with a theorem | Recommended | Not implemented: async/TMA projection does not exist; `tl.async_copy`, `tl.async_wait` and other effect markers make `toAlgorithm?` fail with `requiresEffectProjection` (`tl.debug_barrier` alone erases to a no-op, since one program runs sequentially). |
+| Non-sequential with no algorithm projection | No | Testing/runtime-only until a stronger semantics exists | No general automated Triton differential test harness exists for arbitrary non-sequential kernels. Selected distributed GPU batches live under `experiments/interp_gpu/batches/` via `documents/GpuExchangeProtocol.md`; systematic tutorial, litmus, mutation, and K-S GPU validation is tracked in epics [#306], [#307], [#308] and [#297]. |
 
 `ComputeCorrect` / `ComputeRefine` are available only when
 `ComputeKernel.toAlgorithm?` succeeds and the resulting `AlgKernel` theorem is
-proved. Optional `GapPolicy` contracts (#1) record externally checked
-compute-to-algorithm gaps for effects that are represented syntactically but
-not internally proved as bit-level compute semantics.
+proved. Optional `GapPolicy` contracts (#1) are a theorem-level hook for
+recording externally checked compute-to-algorithm gaps; they do not run
+differential tests. Empirical GPU exchange runs never define semantics
+(`documents/GpuExchangeProtocol.md`).
 
 ## Failure Modes
 
@@ -288,10 +289,10 @@ Projection failures use the named reason `requiresEffectProjection`.
 `ComputeStmt.effectMarker` is the explicit AST hook for this path: it makes
 async/TMA-shaped syntax representable in the compute layer while preserving
 the fact that it has no `ProjectedCorrect` projection yet. The DSL surfaces
-`tl.async_copy(dst, src)`,
-`tl.async_wait()`, and `tl.debug_barrier()` currently lower to this failure
-marker; they are not executable semantics and they do not imply shared-memory,
-barrier, or TMA modeling.
+`tl.async_copy(dst, src)` and `tl.async_wait()` currently lower to this failure
+marker (`tl.debug_barrier()` alone erases to a no-op in `toAlgorithm?` via
+`toAlgorithm?_effectMarker_debug_barrier` and passes the state through in
+`Structural.exec`); none of them imply shared-memory, barrier, or TMA modeling.
 
 Explicit shared-memory state, TMA destination state, WGMMA operand layout, and
 scope-tagged footprints remain scope/visibility triggers.
@@ -312,4 +313,27 @@ The purpose is to keep the current deterministic `ComputeCorrect` /
 `ProjectedCorrect` story stable while defining where future non-sequential
 effects may enter.
 
+[#137]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/137
+[#138]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/138
+[#139]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/139
+[#140]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/140
+[#141]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/141
+[#142]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/142
+[#143]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/143
+[#144]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/144
+[#145]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/145
+[#146]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/146
+[#147]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/147
+[#258]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/258
+[#260]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/260
+[#280]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/280
+[#281]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/281
+[#297]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/297
+[#306]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/306
+[#307]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/307
+[#308]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/308
+[#313]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/313
 [#790]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/790
+[#1532]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/1532
+[#1533]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/1533
+[#1597]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/1597

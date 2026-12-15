@@ -263,12 +263,25 @@ proofs that inspect a specific decoded value reduce through
 
 Runtime bitcast is now expressible, but remains compute-only:
 
-- ComputeOp's representation must remain faithful enough that the testing
-  pipeline can lift `ComputeKernel` back to Triton source (this is the bridge to
-  compute-layer numeric behavior — there is no Lean-internal IEEE soundness
-  theorem covering runtime compute behavior);
+- There is no Lean-internal IEEE soundness theorem covering runtime compute
+  behavior, and no extractor lifts `ComputeKernel` back to Python/Triton
+  source. Empirical comparison instead pairs the executable Lean interpreter
+  (`VeriTileInterp`, `documents/InterpInterface.md`) with explicit Python
+  launch harnesses (`documents/GpuExchangeProtocol.md`; sm_90 smoke batches
+  completed in [#137]/[#1532]/[#1533], full sequential corpus comparison
+  tracked in [#138]/[#139]/[#1597] under epic [#313]); syntactic
+  Python-to-Lean body correspondence for selected benchmarks is checked
+  separately by `scripts/bench/generate_jit_correspondence.py`;
 - unsupported runtime cases make `ComputeKernel.toAlgorithm?` return
   `Except.error`, so `ProjectedCorrect` / `ComputeCorrect` cannot be claimed
   for them in Lean;
 - the `Except.error` branch must not be inlined into algorithm-side `Op` terms
   with a fallback constant.
+
+[#137]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/137
+[#138]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/138
+[#139]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/139
+[#313]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/313
+[#1532]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/1532
+[#1533]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/1533
+[#1597]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/1597

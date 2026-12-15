@@ -1201,6 +1201,18 @@ example : Body := triton {
   r = dl.rank()
 }
 
+-- #1584 re-review: `uncertain` can hold `x` twice (the arm and the join). A plain
+-- rebinding to a program id drops every copy, so `x - 1` is a known index again.
+#guard_msgs in
+example : Body := triton {
+  x = tl.program_id(0)
+  z = tl.program_id(1)
+  if z == 0 { x = x * 2 }
+  x = tl.program_id(0)
+  y = x - 1
+  r = dl.rank()
+}
+
 #print axioms CdivNumerator.eval_numerator
 #print axioms CdivNumerator.eval_numerator_int
 

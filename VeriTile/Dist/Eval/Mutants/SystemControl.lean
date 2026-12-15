@@ -43,8 +43,8 @@ private def allowed : Event → Prop
   | .bump ⟨.phase ..,_,_,_⟩ => True
   | _ => False
 
-variable {cmp : Cmp} {skipHelper : Bool}
-local notation "L" => launch (reuse cmp Scope.sys skipHelper)
+variable {cmp : Cmp} {skipHelper skipProdShmem skipConsShmem : Bool}
+local notation "L" => launch (reuse cmp Scope.sys skipHelper skipProdShmem skipConsShmem)
 
 private theorem issue {a pc σ h t k}
     (code : ((L).program a).next pc σ = .emitGroup h t k) :
@@ -56,7 +56,8 @@ private theorem issue {a pc σ h t k}
     cases code
     refine ⟨rfl,?_⟩
     have hit := List.mem_of_getElem? pos
-    split at hit <;> cases skipHelper <;> simp [reuse,publish] at hit
+    split at hit <;> cases skipHelper <;> cases skipProdShmem <;> cases skipConsShmem <;>
+      simp [reuse,publish] at hit
     all_goals
       repeat' first | (rcases hit with hit|hit) | subst op
       all_goals first | trivial | exact ⟨rfl,rfl⟩ | exact (by decide : flag ≠ slot) | exact (by decide : flag ≠ out)

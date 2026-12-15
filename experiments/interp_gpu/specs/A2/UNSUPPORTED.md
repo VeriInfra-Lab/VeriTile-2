@@ -3,6 +3,11 @@
 The primary launch is selected from the Python and Lean sources pinned by
 the A2 rows of [ASSIGNMENT.tsv](../ASSIGNMENT.tsv).
 
+Note (2026-12-14): Owner question `#1430` has since been answered as **mixed**
+(see [InterpInterface.md §5](../../../../documents/InterpInterface.md#5-agreement-reporting-boundary-fp-06-and-fp16-output-codec-1430));
+implementation of the FP16 rounding path is deferred to the next interpreter
+batch.
+
 | Task | Reason |
 | --- | --- |
 | `llama_ff_triton` | The selected Python `ff_llama` has FP16 input, weights and output in the ordinary branch. Its FP8 branch still uses FP16 activations and results, with int8 storage reinterpreted as FP8 for the weights. Since #1391 the shared file codec in `VeriTile/Interp/Run/FileProgram.lean` decodes FP16 and int8 inputs, but it copies FP16 outputs only when they are exact, so the computed FP16 results need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. The FP8 branch also needs an F8 decoder, which the codec does not have. The permitted binary64 fallback changes arithmetic, not the input/output ABI; an FP32 buffer would not exercise either source entry. |

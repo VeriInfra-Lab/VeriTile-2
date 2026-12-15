@@ -16,6 +16,11 @@ values must satisfy `abs(gpu − ref) ≤ 0.01 + 0.01 × abs(ref)`. The FP32
 diagnostic uses `0.00001 + 0.0001 × abs(ref)`. A dash marks an inapplicable
 check. The comparison used the bundled Torch tensors.
 
+| Family | Bit-identical | Within-tolerance | Failed |
+| --- | ---: | ---: | ---: |
+| `triton` | 3 | 0 | 0 |
+| Total | 3 | 0 | 0 |
+
 | Test | Output | GPU status | Against | Footprint | Exact | NaN / Inf | Gate 1e-2 | Strict fp32 | Max abs | Max rel | Max ULP | Result |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | triton/vector_add/n1 | out | ok | torch | 0 | - | 0 | 0 | 0 | 0 | 0 | 0 | pass |
@@ -42,6 +47,9 @@ check. The comparison used the bundled Torch tensors.
   `interp.report.build`, which does not enforce the pins itself.
 
 ## Replay both batches
+
+Both bundles predate DL-03 and lack platform evidence. Replay both with the tools
+at their shared request commit `2264c19549d464dbb4383681efa42de34ae97034`.
 
 From a checkout of the request revision with the published `gpu-results`
 history available, run the following with Python 3.11 from the repository root.
