@@ -59,7 +59,7 @@ class Compare(unittest.TestCase):
     def test_identical_outputs_pass(self):
         self.assertEqual(compare(output(), output()), {
             'footprint': 0, 'exact': None, 'nan_inf': 0, 'gate': 0, 'strict': 0,
-            'max_abs': 0, 'max_rel': 0, 'max_ulp': 0, 'passed': True})
+            'max_abs': 0, 'max_rel': 0, 'max_ulp': 0, 'bit_identical': True, 'passed': True})
 
     def test_planted_wrong_boundary_mask_is_caught_by_the_footprint(self):
         result = compare(output('mask'), output())
@@ -111,12 +111,38 @@ class Compare(unittest.TestCase):
         unwritten = 0x80000000  # the default int32 sentinel
         result = compare(bits('int32', 1, 0xfffffffe, unwritten), bits('int32', 1, 3, 7))
         self.assertEqual(result, {'footprint': 1, 'exact': 1, 'nan_inf': None, 'gate': None, 'strict': None,
-                                  'max_abs': 5, 'max_rel': 5 / 3, 'max_ulp': 5, 'passed': False})
-        self.assertTrue(compare(bits('int32', 1, 2), bits('int32', 1, 2))['passed'])
+                                  'max_abs': 5, 'max_rel': 5 / 3, 'max_ulp': 5,
+                                  'bit_identical': False, 'passed': False})
+        exact_int = compare(bits('int32', 1, 2), bits('int32', 1, 2))
+        self.assertTrue(exact_int['passed'] and exact_int['bit_identical'])
         self.assertEqual(compare(bits('int16', 5, 0x1234), bits('int16', 5, 6), '0x1234')['footprint'], 1)
         self.assertEqual(compare(bits('uint64', 2 ** 64 - 1), bits('uint64', 1))['max_abs'], 2 ** 64 - 2)
         result = compare(bits('bool', 1, 0, 1), bits('bool', 1, 1, 1))
         self.assertEqual((result['footprint'], result['exact'], result['passed']), (None, 1, False))
+
+    def test_bit_identical_distinguished_from_within_tolerance_and_failed(self):
+        # Within-tolerance float difference passes but is NOT bit-identical.
+        scaled = compare(output('scale'), output())
+        self.assertTrue(scaled['passed'])
+        self.assertFalse(scaled['bit_identical'])
+        # Matching NaN with different payload (e.g. PTX 0x7fffffff vs IEEE 0x7fc00000) passes
+        # with max_ulp == 0 but is NOT bit-identical.
+        nan_diff = compare(bits('fp32', 0x7fffffff), bits('fp32', 0x7fc00000))
+        self.assertTrue(nan_diff['passed'])
+        self.assertEqual(nan_diff['max_ulp'], 0)
+        self.assertFalse(nan_diff['bit_identical'])
+        # Opposite signed zeros pass with max_ulp == 0 but are NOT bit-identical.
+        zero_diff = compare(bits('fp32', 0x80000000), bits('fp32', 0x00000000))
+        self.assertTrue(zero_diff['passed'])
+        self.assertEqual(zero_diff['max_ulp'], 0)
+        self.assertFalse(zero_diff['bit_identical'])
+        # Exact raw bytes are bit-identical.
+        same = compare(bits('fp32', 0x7fffffff, 0x80000000), bits('fp32', 0x7fffffff, 0x80000000))
+        self.assertTrue(same['passed'] and same['bit_identical'])
+        # Failed checks are never bit-identical.
+        failed = compare(output('nan'), output())
+        self.assertFalse(failed['passed'])
+        self.assertFalse(failed['bit_identical'])
 
     def test_fp8_and_mismatched_tensors_are_refused(self):
         with self.assertRaises(NotImplementedError):
@@ -250,6 +276,15 @@ class Report(unittest.TestCase):
 
         markdown = report.render(built).splitlines()
         self.assertEqual(markdown[0], '## Batch `self-test`: FAIL')
+        self.assertIn('| Family | Bit-identical | Within-tolerance | Failed |', markdown)
+        self.assertIn('| self-test | 2 | 0 | 2 |', markdown)
+        self.assertIn('| fault | 0 | 1 | 2 |', markdown)
+        self.assertIn('| Total | 2 | 1 | 4 |', markdown)
+        self.assertEqual(built['families'], [
+            {'family': 'self-test', 'bit_identical': 2, 'within_tolerance': 0, 'failed': 2},
+            {'family': 'fault', 'bit_identical': 0, 'within_tolerance': 1, 'failed': 2},
+        ])
+        self.assertEqual(built['summary'], {'bit_identical': 2, 'within_tolerance': 1, 'failed': 4, 'total': 7})
         self.assertIn('| clean | out | ok | torch | 0 | - | 0 | 0 | 0 | 0 | 0 | 0 | pass |', markdown)
         self.assertIn('| fault/mask | out | ok | reference | 2 | - | 0 | 0 | 0 | 0 | 0 | 0 | FAIL |', markdown)
         self.assertIn('| crash | - | runtime_error | - | - | - | - | - | - | - | - | - | FAIL |', markdown)
@@ -260,6 +295,59 @@ class Report(unittest.TestCase):
         (bundle / 'DONE').unlink()
         with self.assertRaises(ValueError):
             report.build(batch_dir, bundle, references)
+
+    def test_family_breakdown_keeps_bit_identical_within_tolerance_and_failed_separate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request, bundle = root / 'request', root / 'bundle'
+            request.mkdir()
+            spec = {'name': 'out', 'dtype': 'fp32', 'shape': [2]}
+            cases = [
+                ('A1/exact/normal', bits('fp32', 0x3f800000, 0x40000000), bits('fp32', 0x3f800000, 0x40000000), 'ok'),
+                ('A1/nan_payload/special', bits('fp32', 0x7fffffff, 0x3f800000), bits('fp32', 0x7fc00000, 0x3f800000), 'ok'),
+                ('B1/tol/normal', fp32(1.001, 2.0), fp32(1.0, 2.0), 'ok'),
+                ('B1/fail/special', fp32(2.0, 2.0), fp32(1.0, 2.0), 'ok'),
+                ('B1/compile/normal', None, fp32(1.0, 2.0), 'compile_error'),
+                ('C2/exact/normal', fp32(3.0, 4.0), fp32(3.0, 4.0), 'ok'),
+            ]
+            tests, statuses, refs = [], {}, {}
+            for tid, gpu_t, ref_t, status in cases:
+                tests.append({'id': tid, 'outputs': [spec]})
+                statuses[tid] = status
+                refs[tid] = {'out': ref_t}
+                (bundle / tid).mkdir(parents=True, exist_ok=True)
+                (bundle / tid / 'meta.json').write_text(json.dumps({
+                    'status': status, 'platform': {'devices': [0], 'nvlink': {},
+                    'cudaDevP2PAttrNativeAtomicSupported': {}, 'nvshmem_transport': None}}))
+                if gpu_t is not None:
+                    (bundle / tid / 'out').mkdir(parents=True)
+                    tensorfile.write(bundle / tid / 'out/out.tensor', gpu_t)
+            (request / 'batch.json').write_text(json.dumps({
+                'batch_id': 'fp06-test', 'mode': 'compare', 'tests': tests}))
+            (bundle / 'env.json').write_text(json.dumps({'gpus': [{'sm': 90}]}))
+            (bundle / 'manifest.json').write_text(json.dumps({'batch_id': 'fp06-test', 'tests': statuses}))
+            (bundle / 'DONE').touch()
+
+            built = report.build(request, bundle, refs)
+            self.assertFalse(built['passed'])
+            self.assertEqual(built['families'], [
+                {'family': 'A1', 'bit_identical': 1, 'within_tolerance': 1, 'failed': 0},
+                {'family': 'B1', 'bit_identical': 0, 'within_tolerance': 1, 'failed': 2},
+                {'family': 'C2', 'bit_identical': 1, 'within_tolerance': 0, 'failed': 0},
+            ])
+            self.assertEqual(built['summary'], {'bit_identical': 2, 'within_tolerance': 2, 'failed': 2, 'total': 6})
+            # Totals must equal the mutually exclusive sum per family.
+            for item in built['families']:
+                self.assertEqual(
+                    item['bit_identical'] + item['within_tolerance'] + item['failed'],
+                    sum(1 for row in built['rows'] if row['test'].startswith(item['family'] + '/')),
+                )
+            markdown = report.render(built).splitlines()
+            self.assertIn('| Family | Bit-identical | Within-tolerance | Failed |', markdown)
+            self.assertIn('| A1 | 1 | 1 | 0 |', markdown)
+            self.assertIn('| B1 | 0 | 1 | 2 |', markdown)
+            self.assertIn('| C2 | 1 | 0 | 0 |', markdown)
+            self.assertIn('| Total | 2 | 2 | 2 |', markdown)
 
 
 if __name__ == '__main__':
