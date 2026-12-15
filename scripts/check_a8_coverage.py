@@ -7,6 +7,7 @@ trust prints, the platform, or the signed Statement hash.
 """
 from collections import Counter
 import csv
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -15,8 +16,21 @@ import sys
 from check_registry_affected_kernels import _section7_blocks
 
 ROOT = Path(__file__).resolve().parents[1]
-COUNTS = {"K1": 6, "K10": 2, "K11": 1, "K12,K13,K14": 6, "K15,K16": 3,
-          "D2": 1, "D4": 3, "D5": 11}
+# Ledger group -> (signed statement count, required A8 kernel labels).
+# Both the T05 ring and the T06 full host use the K11 native barrier.
+GROUPS = {
+    "K1": (6, {"K1"}),
+    "K10": (2, {"K11"}),
+    "K11": (1, {"K11"}),
+    "K12,K13,K14": (6, {"K11"}),
+    "K15,K16": (3, {"K15", "K16"}),
+    "D2": (1, {"D2 all_to_all_v_2d_kernel"}),
+    "D4": (3, {"D4 reduce_topk_reduce_scatter_a2a_intra_node_kernel"}),
+    "D5": (11, {"D5 reduce_topk_allreduce_kernel"}),
+}
+COUNTS = {key: count for key, (count, _) in GROUPS.items()}
+# §7 A8 Affected kernels, from "The 33" through the final scope exclusion.
+APPLICABILITY_SHA256 = "b56422ab5f21b5469c3bd481ad978e63ed816f78e398c7a8eba6f93ad6839b60"
 
 
 def registry_labels(document):
@@ -28,9 +42,9 @@ def registry_labels(document):
     if len(cells) != 1:
         raise ValueError("expected one A8 Affected kernels cell")
     # The census sentence also mentions ledger rows that are not kernel labels.
-    labels, marker, _ = cells[0].partition("The 33 signed statements listed by name")
-    if not marker:
-        raise ValueError("missing A8 applicability sentence")
+    labels, marker, rest = cells[0].partition("The 33 signed statements listed by name")
+    if hashlib.sha256((marker + rest).encode("utf-8")).hexdigest() != APPLICABILITY_SHA256:
+        raise ValueError("missing or changed A8 applicability sentence")
     return set(re.findall(r"\bK\d+\b", labels)) | {
         f"{key} {name}" for key, name in re.findall(r"\b(D\d+) `(\w+)`", labels)}
 
@@ -73,8 +87,8 @@ def check(census, frozen, ledger, document, source):
         seen.add(name)
         counts[keys] += 1
         kernels = set(paths.split(","))
-        if not all(kernels):
-            raise ValueError(f"missing kernel label for {name}")
+        if keys not in GROUPS or kernels != GROUPS[keys][1]:
+            raise ValueError(f"{name}: wrong kernel labels for {keys}: {paths}")
         required.update(kernels)
         for key in keys.split(","):
             if key not in rows:
