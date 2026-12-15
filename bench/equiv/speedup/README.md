@@ -78,6 +78,9 @@ PYTHONPATH=scripts python3 -B -m unittest discover -s experiments/interp_gpu/bat
 python3 -B experiments/interp_gpu/batches/v3_judge.py
 ```
 
-The generator writes the three request files only with `--write`.
+The generator writes the three version 1 requests and two
+[protocol 2 timing requests](../../../documents/GpuTimingProtocol.md#6-distributed-timing-protocol-2)
+only with `--write`. The latter time the distributed normal cases independently
+at two and four ranks respectively. Both remain unmeasured.
 Run the checks again after regeneration and review the diff before
 announcing a batch. The GPU return is always a separate artifact.

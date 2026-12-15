@@ -6,12 +6,12 @@ Purpose: define the standard measurement parameters, execution discipline, and d
 
 ## 1. Scope and separation of roles
 
-Timing requests use `mode: "timing"` in [GpuExchangeProtocol.md](GpuExchangeProtocol.md) (sections 5 and 6) and the runner implementation in [scripts/gpurun/timing.py](../scripts/gpurun/timing.py).
+Protocol 1 timing requests use `mode: "timing"` in [GpuExchangeProtocol.md](GpuExchangeProtocol.md) (sections 5 and 6) and the runner implementation in [scripts/gpurun/timing.py](../scripts/gpurun/timing.py).
 
 - **GPU side**: runs the pinned `batch.json` on one operator-selected H800 GPU (`sm_90`, `gpus: 1`, `env: "triton"` for Triton pairs) and writes raw `warmup_wall_times_s`, `wall_times_s`, `median_s`, `launch`, `order`, and `env.json`. It writes no output `.tensor` files, no speedup ratio, and no `PASS` / `FAIL` judgment.
 - **Dev side**: computes summary statistics (median in ms, interquartile range p25–p75, and `median_orig / median_cand` ratio) from the returned `gpu-results` bundle, records the hardware/software pin from `env.json`, and posts the report.
 
-## 2. Standard measurement parameters
+## 2. Standard measurement parameters for protocol 1
 
 Confirmed on 2026-12-04 (Option A):
 
@@ -73,3 +73,56 @@ Run locally with:
 ```bash
 PYTHONPATH=scripts python3 -B -m unittest scripts/gpurun/test_timing_protocol.py
 ```
+
+## 6. Distributed timing (protocol 2)
+
+[Decision on #1640](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1640#issuecomment-7727430064)
+(2026-12-15). The measurements remain **not run** for both cells. The coordinator
+requests the two allocations separately. An existing four-GPU allocation for
+another batch gives no permission here.
+
+| Request | Case | Required on one node |
+| --- | --- | --- |
+| [v3-t07-timing-001](../experiments/interp_gpu/batches/v3-t07-timing-001/batch.json) | V3.7/normal | 2 H800 ranks |
+| [v3-t08-timing-001](../experiments/interp_gpu/batches/v3-t08-timing-001/batch.json) | V3.8/normal | 4 H800 ranks, explicit allocation |
+
+The [generator](../experiments/interp_gpu/batches/v3_batches.py) copies each
+normal test from `v3-dist-001`, including its input hashes, launcher,
+entry, output specifications and geometry. These requests opt into
+`protocol: 2`, `mode: "dist"`, `repeats: 1` and
+`rank_timing: {"warmup": 10, "repeats": 51}`. One launcher invocation
+with one runtime per rank covers all 61 pairs, original then candidate
+in each iteration, within the 600 s test deadline. There is one NVSHMEM
+transport report per rank. Version 1 batches and readers remain valid.
+
+For each side restore the output sentinel and initialize the working
+buffers and signals. Complete the start rendezvous and device synchronization
+before reading the local monotonic clock. Measure host dispatch through
+device synchronization of all participating streams. Include the initial
+ready publication on T07 and the GEMM producer on T08. Exclude setup,
+the end rendezvous, resource release and logging. The full test wall time
+includes launch overhead and is not a paired sample.
+
+Each element of `runs[0].rank_timing` is a rank checkpoint with `rank`,
+`ranks`, `device_model`, `order`, `launch`, `warmup`, `repeats`, `active`
+and raw `warmup_wall_times_s` and `wall_times_s` lists for each side in `timing`.
+The GPU side records no ratios or output tensors. Interrupted records
+are diagnostic only. Keep the entire returned bundle including `env.json`,
+manifest, status, input hashes and platform evidence.
+
+Pass `--t07 RESULT_DIR` or `--t08 RESULT_DIR` to the
+[development judge](../experiments/interp_gpu/batches/v3_judge.py) alongside
+`--dist AGREEMENT_DIR --request-commit SHA`. Use the same merged revision,
+software, devices and rank mapping for the corresponding agreement ranks.
+The judge checks reported device models and software. The operator confirms
+the physical mapping separately because a model name cannot identify a GPU.
+
+After successful agreement checks across the pair's three cases, complete
+rank coverage, matching inputs and launches, take the maximum local duration
+over ranks for each measured iteration and side. This measures the slowest
+rank's local duration and makes no claim of globally synchronized timestamps.
+Sort each side's 51 maxima. Report the median at index 25, the IQR endpoints
+at indices 12 and 38 in seconds and, only with matching interpreter references,
+the ratio of the two medians (original divided by candidate). The judge
+withholds ratios without those references. A measured ratio requires owner
+sign-off under #258 before it can support a speedup claim.
