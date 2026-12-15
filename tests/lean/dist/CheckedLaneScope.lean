@@ -1334,7 +1334,7 @@ example (p q r g buf : RegionName) : Body :=
       tl.store(r, 2)
   }
 
-/-! A13 reading 3 (#1476, D3 repairs C8 and C11; presented, not signed; owner lists
+/-! A13 reading 3 (#1476, D3 repairs C8 and C11; signed 2026-12-15, owner list 34; owner lists
 19 item 2 and 21 item 6). The reading applies only where `tritonDist.a13Reading3`
 is set (`scripts/check_implicit_region_exceptions.py` allowlists these
 declarations). The target shapes are accepted; each reverse control is refused

@@ -28,7 +28,7 @@ register_option tritonDist.inferImplicitRegions : Bool := {
   descr := "infer implicit CTA/lane handoffs for distributed source quotations"
 }
 
-/-- A13 reading 3 (#1476, D3 repairs C8 and C11; presented, not signed): elected
+/-- A13 reading 3 (#1476, D3 repairs C8 and C11; signed 2026-12-15, owner list 34): elected
 thread-0 SET signals followed by a `quiet` and an exit barrier on a lane-source
 path (`CheckedLaneScope`). `scripts/check_implicit_region_exceptions.py` allows it
 only on the repaired D3 quotation and on the reading's tests (Coverage). -/
