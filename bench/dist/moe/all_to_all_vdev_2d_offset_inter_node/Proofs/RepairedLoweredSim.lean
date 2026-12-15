@@ -489,14 +489,12 @@ which is R5's job, needs the named premise `CallerInOffsetsExclusivePrefix`: the
 are the exclusive prefix sum of the splits. `callerPrefix_eq_scan2` shows that the premise makes the
 caller's words equal to what scan 2 writes on the `false` route.
 
-**Open (S3 (b)): segment footprints.** `SimOff` keeps the two histories equal, so
-`SegCellEquivOff` still asks the lowered segment for the model's exact footprint. The model's
-`buildMetaSeg` declares `in_offsets` as written; a faithful `has_input_off = true` lowering does
-not write it, and `FootprintSound.reads_determine` forbids declaring the write without also
-declaring the read. So a faithful `true`-route lowering cannot meet `LoweredSimOff` as stated.
-Closing this needs histories related up to the `E` part of segment footprints, with `HB`
-invariant under that change (it reads segment writes only through `onlyAddsTo` and
-`extendsRelease` on counter words, which the model's events keep out of `E`). -/
+**Segment footprints (S3 (b)).** `SegCellEquivOff` asks the lowered segment for the model's
+footprint off `E` and for no more than the model's on `E`; histories are related by `HistEqOff`
+(`RepairedHistOff`), under which every model `HB` edge is a lowered one and every lowered race a
+model race. So a faithful `true`-route lowering, which reads but never writes `in_offsets`, meets
+the interface: `sourceExactCaller_loweredSimOff` (§7), while the strict `LoweredSim` rejects it
+(`sourceExactCaller_not_loweredSim`). -/
 
 /-- The 16 `in_offsets` words of the 2 × 2 geometry. -/
 def InOffCells (q : Addr) : Prop := ∃ r d : Fin 4, q = inOffCell r d
@@ -1418,7 +1416,328 @@ theorem d3Lowered_R1_safe_onModel (reach : ShmemReach) (p : Params) (w : CellWri
         ¬ Fault (sourceExactSingleLaunch reach p w) final) :=
   d3Lowered_R1_safe _ reach p w hhost hinit (sourceExact_loweredSim_self 1 reach p w)
 
-/-! ## 7. Trust audits -/
+/-! ## 7. Caller-model witness for the `has_input_off = true` route
+
+`sourceExactCallerLaunch` is the source-exact model with scan 2 replaced by the
+`has_input_off = true` code path (`fixed.py:645`): it writes `per_node_offsets` and leaves the
+caller's `in_offsets` untouched. It meets `LoweredSimOff InOffCells` against the model
+(`sourceExactCaller_loweredSimOff`), so R1–R4 of the `true` route apply to it
+(`d3LoweredCaller_R1_safe_onCaller`). The strict interface rejects it
+(`sourceExactCaller_not_loweredSim`): its scan-2 segment does not declare the `in_offsets` writes. -/
+
+open private plain_addr_cta write_two_regions_cell sameLocal_setView_other sameLocal_setView_pair
+  from bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.ForwardingBase
+
+/-- Scan 2 on the `has_input_off = true` path: only `per_node_offsets` is written. The second
+branch is unreachable; it keeps the two-region shape of `write_two_regions_cell`. -/
+noncomputable def callerBuildMetaState (r : Fin 4) (σ : DistState) : DistState :=
+  let cnt : Nat → Nat := fun k => if k < 4 then readNatOr0 ((σ.view (metaCta r)).mem "in_splits" k) else 0
+  σ.setView (metaCta r) { σ.view (metaCta r) with
+    mem := fun reg off =>
+      if reg = "per_node_offsets" ∧ off < 4 then
+        .of .nat (if off % 2 = 0 then 0 else cnt (off - 1))
+      else if reg = "per_node_offsets" ∧ off < 4 then .of .nat 0
+      else (σ.view (metaCta r)).mem reg off }
+
+theorem callerBuildMetaState_cell (r : Fin 4) (σ : DistState) (q : Addr) :
+    (callerBuildMetaState r σ).cell q =
+      let cnt : Nat → Nat := fun k => if h : k < 4 then readNatOr0 (σ.cell (inSplitsCell r ⟨k, h⟩)) else 0
+      if q.space = .global r.val ∧ q.region = "per_node_offsets" ∧ q.offset < 4 then
+        .of .nat (if q.offset % 2 = 0 then 0 else cnt (q.offset - 1))
+      else if q.space = .global r.val ∧ q.region = "per_node_offsets" ∧ q.offset < 4 then .of .nat 0
+      else σ.cell q := by
+  unfold callerBuildMetaState
+  have hfn : (fun k => if k < 4 then readNatOr0 ((σ.view (metaCta r)).mem "in_splits" k) else 0) =
+      (fun k => if h : k < 4 then readNatOr0 (σ.cell (inSplitsCell r ⟨k, h⟩)) else 0) := by
+    funext k
+    by_cases hk : k < 4
+    · simp only [hk, ↓reduceDIte, ↓reduceIte]
+      change readNatOr0 (σ.cell (ViewName.address (.cta ⟨r.val, [0]⟩) "in_splits" k)) = _
+      rw [plain_addr_cta r 0 "in_splits" k (Or.inl rfl)]; rfl
+    · simp [hk]
+  simpa only [hfn] using
+    write_two_regions_cell σ r (Or.inr (Or.inl rfl)) (Or.inr (Or.inl rfl)) _ _ q
+
+def callerBuildMetaWrites (r : Fin 4) : Set Addr := { q | ∃ d : Fin 4, q = perNodeOffCell r d }
+
+noncomputable def callerBuildMetaSeg (r : Fin 4) : Segment where
+  agent := metaCta r
+  run σ := some (callerBuildMetaState r σ)
+  reads _ := buildMetaReads r
+  writes _ := callerBuildMetaWrites r
+
+theorem callerBuildMetaSeg_footprintSound (r : Fin 4) : (callerBuildMetaSeg r).FootprintSound where
+  frame σ σ' hrun q hq := by
+    cases hrun
+    have hq' : q ∉ callerBuildMetaWrites r := hq
+    show (callerBuildMetaState r σ).cell q = σ.cell q
+    rw [callerBuildMetaState_cell]; dsimp only
+    have c₁ : ¬ (q.space = .global r.val ∧ q.region = "per_node_offsets" ∧ q.offset < 4) := by
+      intro c₁; apply hq'; refine ⟨⟨q.offset, c₁.2.2⟩, ?_⟩
+      cases q; exact Addr.mk.injEq .. |>.mpr ⟨c₁.1, c₁.2.1, rfl⟩
+    rw [if_neg c₁, if_neg c₁]
+  confined σ σ' hrun := by
+    cases hrun
+    exact ⟨⟨_, rfl⟩, fun a hna _ => sameLocal_setView_other σ r 0 _ a (fun heq => hna (heq ▸ rfl))⟩
+  reads_determine σ₁ σ₂ hag hloc := by
+    refine ⟨rfl, rfl, fun σ₁' hrun => ?_⟩; cases hrun
+    refine ⟨callerBuildMetaState r σ₂, rfl, ?_, sameLocal_setView_pair σ₁ σ₂ r 0 _ _ hloc⟩
+    intro q hq
+    have hcnt : (fun k => if h : k < 4 then readNatOr0 (σ₁.cell (inSplitsCell r ⟨k, h⟩)) else 0) =
+                (fun k => if h : k < 4 then readNatOr0 (σ₂.cell (inSplitsCell r ⟨k, h⟩)) else 0) := by
+      funext k; by_cases hk : k < 4
+      · simp only [hk, ↓reduceDIte]; rw [hag (inSplitsCell r ⟨k, hk⟩) ⟨⟨k, hk⟩, rfl⟩]
+      · simp [hk]
+    rw [callerBuildMetaState_cell, callerBuildMetaState_cell]; dsimp only
+    rcases hq with ⟨d, rfl⟩
+    simp only [perNodeOffCell, d.isLt, and_self, ↓reduceIte]
+    have h1 := congrFun hcnt (d.val - 1); simp only [h1]
+
+private theorem inSplits_agree {σ₁ σ₂ : DistState} (hag : AgreeOff InOffCells σ₁ σ₂) (r : Fin 4) :
+    ∀ k (hk : k < 4), σ₁.cell (inSplitsCell r ⟨k, hk⟩) = σ₂.cell (inSplitsCell r ⟨k, hk⟩) :=
+  fun _ _ => hag _ (not_inOffCells_of_region (by simp [inSplitsCell]))
+
+private theorem inOff_of_cond {r : Fin 4} {q : Addr}
+    (c : q.space = .global r.val ∧ q.region = "in_offsets" ∧ q.offset < 4) : InOffCells q := by
+  refine ⟨r, ⟨q.offset, c.2.2⟩, ?_⟩
+  cases q; exact Addr.mk.injEq .. |>.mpr ⟨c.1, c.2.1, rfl⟩
+
+/-- The caller's scan 2 and the model's agree off `in_offsets`. -/
+theorem callerBuildMetaState_agreeOff (r : Fin 4) {σ₁ σ₂ : DistState}
+    (hag : AgreeOff InOffCells σ₁ σ₂) :
+    AgreeOff InOffCells (callerBuildMetaState r σ₁) (buildMetaState r σ₂) := by
+  intro q hq
+  have hin := inSplits_agree hag r
+  rw [callerBuildMetaState_cell, buildMetaState_cell]; dsimp only
+  by_cases c₁ : q.space = .global r.val ∧ q.region = "per_node_offsets" ∧ q.offset < 4
+  · rw [if_pos c₁, if_pos c₁]; simp only [hin]
+  · rw [if_neg c₁, if_neg c₁, if_neg c₁]
+    by_cases c₂ : q.space = .global r.val ∧ q.region = "in_offsets" ∧ q.offset < 4
+    · exact absurd (inOff_of_cond c₂) hq
+    · rw [if_neg c₂]; exact hag q hq
+
+theorem callerBuildMetaSeg_equivOff (r : Fin 4) :
+    SegCellEquivOff InOffCells (metaCta r) (callerBuildMetaSeg r) (buildMetaSeg r) where
+  agent₁ := rfl
+  agent₂ := rfl
+  sound₁ := callerBuildMetaSeg_footprintSound r
+  reads_off _ _ _ _ _ := Iff.rfl
+  writes_off _ _ _ q hq := by
+    show q ∈ callerBuildMetaWrites r ↔ q ∈ buildMetaWrites r
+    constructor
+    · rintro ⟨d, rfl⟩; exact ⟨d, Or.inl rfl⟩
+    · rintro ⟨d, h | rfl⟩
+      · exact ⟨d, h⟩
+      · exact absurd ⟨r, d, rfl⟩ hq
+  reads_sub _ _ _ _ _ h := h
+  writes_sub _ _ _ _ _ := by rintro ⟨d, rfl⟩; exact ⟨d, Or.inl rfl⟩
+  run_fwd σ₁ σ₂ σ₁' hag h := by
+    cases h; exact ⟨_, rfl, callerBuildMetaState_agreeOff r hag⟩
+  run_bwd σ₁ σ₂ σ₂' hag h := by
+    cases h; exact ⟨_, rfl, callerBuildMetaState_agreeOff r hag⟩
+
+/-- **Strict interface rejects the caller lowering.** `SegCellEquiv` asks for the model's exact
+write footprint, which includes the `in_offsets` words the caller path never writes. -/
+theorem callerBuildMetaSeg_not_strict (r : Fin 4) (σ : DistState) :
+    ¬ SegCellEquiv (metaCta r) (callerBuildMetaSeg r) (buildMetaSeg r) := by
+  intro h
+  have hmem : inOffCell r 0 ∈ (buildMetaSeg r).writes σ := ⟨0, Or.inr rfl⟩
+  rw [← h.writes_eq σ σ rfl] at hmem
+  obtain ⟨d, hd⟩ := hmem
+  simp [inOffCell, perNodeOffCell] at hd
+
+/-- Model segments with themselves under agreement off `in_offsets`. -/
+private theorem segOff_of_fn {a : Agent} {seg : Segment} (hag : seg.agent = a)
+    (hs : seg.FootprintSound)
+    (hR : ∀ σ₁ σ₂ : DistState, seg.reads σ₁ = seg.reads σ₂)
+    (hW : ∀ σ₁ σ₂ : DistState, seg.writes σ₁ = seg.writes σ₂)
+    (f : DistState → DistState) (hrun : ∀ σ, seg.run σ = some (f σ))
+    (hf : ∀ σ₁ σ₂, AgreeOff InOffCells σ₁ σ₂ → AgreeOff InOffCells (f σ₁) (f σ₂)) :
+    SegCellEquivOff InOffCells a seg seg where
+  agent₁ := hag
+  agent₂ := hag
+  sound₁ := hs
+  reads_off σ₁ σ₂ _ _ _ := by rw [hR σ₁ σ₂]
+  writes_off σ₁ σ₂ _ _ _ := by rw [hW σ₁ σ₂]
+  reads_sub σ₁ σ₂ _ _ _ h := hR σ₁ σ₂ ▸ h
+  writes_sub σ₁ σ₂ _ _ _ h := hW σ₁ σ₂ ▸ h
+  run_fwd σ₁ σ₂ σ₁' hc h := by
+    rw [hrun] at h; cases h; exact ⟨f σ₂, hrun σ₂, hf σ₁ σ₂ hc⟩
+  run_bwd σ₁ σ₂ σ₂' hc h := by
+    rw [hrun] at h; cases h; exact ⟨f σ₁, hrun σ₁, hf σ₁ σ₂ hc⟩
+
+private theorem segOff_idleSeg (a : Agent) : SegCellEquivOff InOffCells a (idleSeg a) (idleSeg a) :=
+  segOff_of_fn rfl (idleSeg_footprintSound a) (fun _ _ => rfl) (fun _ _ => rfl) id (fun _ => rfl)
+    (fun _ _ h => h)
+
+private theorem segOff_readMeta (r d : Fin 4) :
+    SegCellEquivOff InOffCells (pushCta r) (readMetaForPushSeg r d) (readMetaForPushSeg r d) :=
+  segOff_of_fn rfl (readOnlySeg_footprintSound _ _) (fun _ _ => rfl) (fun _ _ => rfl) id
+    (fun _ => rfl) (fun _ _ h => h)
+
+private theorem segOff_buildMeta (r : Fin 4) :
+    SegCellEquivOff InOffCells (metaCta r) (buildMetaSeg r) (buildMetaSeg r) :=
+  segOff_of_fn rfl (buildMetaSeg_footprintSound r) (fun _ _ => rfl) (fun _ _ => rfl)
+    (buildMetaState r) (fun _ => rfl) (fun σ₁ σ₂ hag q hq => by
+      have hin := inSplits_agree hag r
+      rw [buildMetaState_cell, buildMetaState_cell]; dsimp only
+      by_cases c₁ : q.space = .global r.val ∧ q.region = "per_node_offsets" ∧ q.offset < 4
+      · rw [if_pos c₁, if_pos c₁]; simp only [hin]
+      · rw [if_neg c₁, if_neg c₁]
+        by_cases c₂ : q.space = .global r.val ∧ q.region = "in_offsets" ∧ q.offset < 4
+        · exact absurd (inOff_of_cond c₂) hq
+        · rw [if_neg c₂, if_neg c₂]; exact hag q hq)
+
+private theorem segOff_computeOut (l : Nat) (r : Fin 4) :
+    SegCellEquivOff InOffCells (metaCta r) (exactComputeOutMetaSeg l r) (exactComputeOutMetaSeg l r) :=
+  segOff_of_fn rfl (exactComputeOutMetaSeg_footprintSound l r) (fun _ _ => rfl) (fun _ _ => rfl)
+    (exactComputeOutMetaState l r) (fun _ => rfl) (fun σ₁ σ₂ hag q hq => by
+      have hrc : ∀ k (hk : k < 4), σ₁.cell (exactRecvSplitsCell l r ⟨k, hk⟩) =
+          σ₂.cell (exactRecvSplitsCell l r ⟨k, hk⟩) :=
+        fun _ _ => hag _ (not_inOffCells_of_region (by simp [exactRecvSplitsCell]))
+      rw [exactComputeOutMetaState_cell, exactComputeOutMetaState_cell]; dsimp only
+      split_ifs
+      · exact hrc _ _
+      · simp only [hrc]
+      · exact hag q hq)
+
+private theorem segOff_localCopy (l : Nat) (p : Params) (r : Fin 4) (half : Fin 2) :
+    SegCellEquivOff InOffCells (copyCtaOf r half) (localCopySeg l p r half) (localCopySeg l p r half) :=
+  segOff_of_fn rfl (localCopySeg_footprintSound l p r half) (fun _ _ => rfl) (fun _ _ => rfl)
+    (localCopyState l p r half) (fun _ => rfl) (fun σ₁ σ₂ hag q hq => by
+      have hrd : ∀ s d k, σ₁.cell (p.recvDataCell l s d k) = σ₂.cell (p.recvDataCell l s d k) :=
+        fun _ _ _ => hag _ (not_inOffCells_of_region (by simp [Params.recvDataCell, recvCell]))
+      rw [localCopyState_cell, localCopyState_cell]; dsimp only
+      split_ifs
+      · exact hrd _ _ _
+      · exact hrd _ _ _
+      · exact hag q hq
+      · exact hag q hq)
+
+private theorem exactMetaStep_segOff (p : Params) (r : Fin 4) (l : Nat) (s : Fin 42) :
+    SegCellEquivOff InOffCells (metaCta r) (exactMetaStep .repaired p r l s).seg
+      (exactMetaStep .repaired p r l s).seg := by
+  rw [exactMetaStep_seg_eq]
+  split_ifs
+  · exact segOff_buildMeta r
+  · exact segOff_computeOut l r
+  · exact segOff_localCopy l p r 0
+  · exact segOff_idleSeg _
+
+private theorem exactPushStep_segOff (p : Params) (r : Fin 4) (l : Nat) (s : Fin 26) :
+    SegCellEquivOff InOffCells (pushCta r) (exactPushStep .repaired p r l s).seg
+      (exactPushStep .repaired p r l s).seg := by
+  rw [exactPushStep_seg_eq]
+  split_ifs
+  · exact segOff_readMeta r _
+  · exact segOff_readMeta r _
+  · exact segOff_readMeta r _
+  · exact segOff_readMeta r _
+  · exact segOff_localCopy l p r 1
+  · exact segOff_idleSeg _
+
+private theorem sourceExact_segOff (K : Nat) (reach : ShmemReach) (p : Params) (w : CellWrites)
+    (a : Agent) (pc : Nat) :
+    SegCellEquivOff InOffCells a (((sourceExactRepLaunch K reach p w).program a).segment pc)
+      (((sourceExactRepLaunch K reach p w).program a).segment pc) := by
+  dsimp only [sourceExactRepLaunch, sourceExactLaunch]
+  cases hg : (exactPlanOf K .repaired p a)[pc]? with
+  | none => exact segOff_idleSeg a
+  | some st =>
+    have hst := List.mem_of_getElem? hg
+    unfold exactPlanOf at hst
+    cases hr : agentRole a with
+    | none => rw [hr] at hst; cases hst
+    | some pair =>
+      rw [hr] at hst; rcases pair with ⟨isMeta, r⟩
+      have ha := agentRole_eq_some_iff.mp hr
+      cases isMeta
+      · simp only [Bool.false_eq_true, ↓reduceIte] at ha; subst ha
+        obtain ⟨k, _, rfl⟩ := List.mem_map.mp hst
+        exact exactPushStep_segOff p r _ _
+      · simp only [↓reduceIte] at ha; subst ha
+        obtain ⟨k, _, rfl⟩ := List.mem_map.mp hst
+        exact exactMetaStep_segOff p r _ _
+
+/-- The model may access every `in_offsets` word from every agent: `in_offsets` is symmetric. -/
+theorem sourceExact_inOff_accessible (K : Nat) (reach : ShmemReach) (p : Params) (w : CellWrites) :
+    ∀ a q, InOffCells q → AccessibleAt (sourceExactRepLaunch K reach p w).symm a q := by
+  rintro a q ⟨r, d, rfl⟩
+  simp [AccessibleAt, Accessible, inOffCell, sourceExactRepLaunch, sourceExactLaunch, isExactSymm]
+
+/-- The `has_input_off = true` lowering of the model: scan 2 replaced by `callerBuildMetaSeg`. -/
+noncomputable def sourceExactCallerLaunch (K : Nat) (reach : ShmemReach) (p : Params) (w : CellWrites) :
+    Launch Nat :=
+  { sourceExactRepLaunch K reach p w with
+    program := fun a =>
+      { (sourceExactRepLaunch K reach p w).program a with
+        segment := fun pc => match agentRole a with
+          | some (Bool.true, r) =>
+            if pc < K * 42 ∧ pc % 42 = 8 then callerBuildMetaSeg r
+            else ((sourceExactRepLaunch K reach p w).program a).segment pc
+          | _ => ((sourceExactRepLaunch K reach p w).program a).segment pc } }
+
+theorem sourceExact_seg_build (K : Nat) (reach : ShmemReach) (p : Params) (w : CellWrites)
+    (r : Fin 4) {pc : Nat} (hpc : pc < K * 42 ∧ pc % 42 = 8) :
+    ((sourceExactRepLaunch K reach p w).program (metaCta r)).segment pc = buildMetaSeg r := by
+  simp only [sourceExactRepLaunch, sourceExactLaunch, exactPlanOf, agentRole_metaCta,
+    exactMetaPlan_getElem?, if_pos hpc.1]
+  rw [exactMetaStep_seg_eq]
+  simp [hpc.2]
+
+theorem sourceExactCaller_loweredSimOff (K : Nat) (reach : ShmemReach) (p : Params) (w : CellWrites) :
+    LoweredSimOff InOffCells (sourceExactCallerLaunch K reach p w) (sourceExactRepLaunch K reach p w) where
+  start_eq := rfl
+  symm_eq := rfl
+  reach_eq := rfl
+  gridRank_eq := rfl
+  abstractInitial_eq := rfl
+  roster_eq := rfl
+  cells_eq := rfl
+  next_eq _ _ _ := rfl
+  seg a pc := by
+    have hmodel := sourceExact_segOff K reach p w a pc
+    dsimp only [sourceExactCallerLaunch]
+    cases hr : agentRole a with
+    | none => exact hmodel
+    | some pair =>
+      rcases pair with ⟨isMeta, r⟩
+      cases isMeta
+      · exact hmodel
+      · dsimp only
+        by_cases hpc : pc < K * 42 ∧ pc % 42 = 8
+        · rw [if_pos hpc]
+          have ha : a = metaCta r := by simpa using agentRole_eq_some_iff.mp hr
+          subst ha
+          rw [sourceExact_seg_build K reach p w r hpc]
+          exact callerBuildMetaSeg_equivOff r
+        · rw [if_neg hpc]; exact hmodel
+  avoids := sourceExact_avoids_inOff K reach p w
+  exempt_accessible := sourceExact_inOff_accessible K reach p w
+
+/-- **The strict interface rejects the caller lowering** (with at least one launch). -/
+theorem sourceExactCaller_not_loweredSim (K : Nat) (hK : 0 < K) (reach : ShmemReach) (p : Params)
+    (w : CellWrites) (σ : DistState) :
+    ¬ LoweredSim (sourceExactCallerLaunch K reach p w) (sourceExactRepLaunch K reach p w) := by
+  intro h
+  have hpc : 8 < K * 42 ∧ 8 % 42 = 8 := ⟨by omega, rfl⟩
+  have hs := h.seg (metaCta 0) 8
+  have h₁ : ((sourceExactCallerLaunch K reach p w).program (metaCta 0)).segment 8 = callerBuildMetaSeg 0 := by
+    simp only [sourceExactCallerLaunch, agentRole_metaCta]; exact if_pos ⟨hpc.1, trivial⟩
+  rw [h₁, sourceExact_seg_build K reach p w 0 hpc] at hs
+  exact callerBuildMetaSeg_not_strict 0 σ hs
+
+/-- Non-vacuity of R1 on the `has_input_off = true` route: the caller lowering satisfies it. -/
+theorem d3LoweredCaller_R1_safe_onCaller (reach : ShmemReach) (p : Params) (w : CellWrites)
+    {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
+    {init : DistState} (hinit : ValidInit p init) :
+    SoundLaunch (sourceExactCallerLaunch 1 reach p w) ∧ DRF (sourceExactCallerLaunch 1 reach p w) init ∧
+      (∀ sched final, Run (sourceExactCallerLaunch 1 reach p w)
+        ((sourceExactCallerLaunch 1 reach p w).initial init) sched final →
+        ¬ Fault (sourceExactCallerLaunch 1 reach p w) final) :=
+  d3LoweredCaller_R1_safe _ reach p w hhost hinit (sourceExactCaller_loweredSimOff 1 reach p w)
+
+/-! ## 8. Trust audits -/
 
 #axiomsClean LoweredSim.sound
 #axiomsClean LoweredSim.drf
@@ -1439,6 +1758,9 @@ theorem d3Lowered_R1_safe_onModel (reach : ShmemReach) (p : Params) (w : CellWri
 #axiomsClean d3LoweredCaller_R4_canComplete
 #axiomsClean sourceExact_loweredSim_self
 #axiomsClean d3Lowered_R1_safe_onModel
+#axiomsClean sourceExactCaller_loweredSimOff
+#axiomsClean sourceExactCaller_not_loweredSim
+#axiomsClean d3LoweredCaller_R1_safe_onCaller
 
 #print_trust_assumptions d3Lowered_R1_safe
 #print_trust_assumptions d3Lowered_R2_implementsAll
