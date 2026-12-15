@@ -765,6 +765,7 @@ globs = [
   "tests.lean.dist.T03HostDomain",
   "tests.lean.dist.T03HostReuse",
   "tests.lean.dist.T03ChunkedPolling",
+  "tests.lean.dist.T03HostFindings",
   "tests.lean.dist.Tutorial04Repaired",
   "tests.lean.dist.Tutorial04HostLayout",
   "tests.lean.dist.Tutorial04RoutedLaunch",
