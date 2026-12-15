@@ -2853,6 +2853,24 @@ report and one as a point to revisit.
    kernel theorem states the reach it needs (section 9). The project's
    topology was not checked, and the stronger reading is not silently made
    universal.
+
+   **[DL-22](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1699) kept open by the owner (list 38, option 甲).**
+   Under reading (a), global visibility is conditional on
+   **NVLink alone**. The [ledger reach column](../TargetLedger.md#reading-platform-evidence-for-the-distributed-rows)
+   records fixed `global` launches for K1, K2, K10, K17, K18, K19, K21,
+   D4 A2A and D5. This setting alone gives no evidence that a launch needs
+   third-PE visibility or that the participating devices satisfy the
+   condition. The separate D1 two-call comparison and the global-only D3
+   comparisons are unsigned. An inter-node deployment cannot rely on the
+   NVLink-only exception, including for K17/K18 and D3. The multi-node
+   geometry for K17 and K18 is mathematical only.
+
+   The signed K6 host-return results allow `ownRank`. The D4 ring fixes
+   `ownRank`. The two-reach D5 model is separate from the eleven signed
+   D5 entries. If reading (b) is selected, applying any result that relies
+   on the stronger visibility requires a new justification under the
+   narrower rule. The choice between (a) and (b) remains open.
+
 5. **Triton version in the `triton-dist` environment (bounded by
    [VersionTable.md](VersionTable.md); #1696).** Closed as a version-boundary
    entry in the canonical version table [VersionTable.md](VersionTable.md):
