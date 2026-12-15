@@ -25,31 +25,31 @@ class FindingRecordsTests(unittest.TestCase):
 
     def test_summary_counts_match_dl60(self) -> None:
         s = self.payload["summary"]
-        self.assertEqual(s["total"], 29)
-        self.assertEqual(s["signed_classes_total"], 24)
-        self.assertEqual(s["pending_owner"], 5)
-        self.assertEqual(s["by_class"]["model counterexample"], 9)
-        self.assertEqual(s["by_class"]["undocumented reliance"], 13)
+        self.assertEqual(s["total"], 33)
+        self.assertEqual(s["signed_classes_total"], 29)
+        self.assertEqual(s["pending_owner"], 4)
+        self.assertEqual(s["by_class"]["model counterexample"], 12)
+        self.assertEqual(s["by_class"]["undocumented reliance"], 15)
         self.assertEqual(s["by_class"]["observed failure"], 2)
-        self.assertEqual(s["by_class"]["source-read defect"], 5)
-        self.assertEqual(s["model_counterexample_subtypes"], {"1a": 4, "1b": 5})
-        self.assertEqual(s["with_negative_theorem"], 9)
-        self.assertEqual(s["without_negative_theorem"], 20)
-        self.assertEqual(s["paper_bug_table"], 11)
+        self.assertEqual(s["by_class"]["source-read defect"], 4)
+        self.assertEqual(s["model_counterexample_subtypes"], {"1a": 4, "1b": 8})
+        self.assertEqual(s["with_negative_theorem"], 12)
+        self.assertEqual(s["without_negative_theorem"], 21)
+        self.assertEqual(s["paper_bug_table"], 14)
 
     def test_class_status_and_pending_owner_markings(self) -> None:
         signed_recs = [r for r in self.payload["records"] if r["class_status"] == "signed"]
         pending_recs = [r for r in self.payload["records"] if r["class_status"] == "pending owner"]
-        self.assertEqual(len(signed_recs), 24)
-        self.assertEqual(len(pending_recs), 5)
-        self.assertEqual([r["id"] for r in pending_recs], ["N1", "N2", "N3", "N4", "N5"])
+        self.assertEqual(len(signed_recs), 29)
+        self.assertEqual(len(pending_recs), 4)
+        self.assertEqual([r["id"] for r in pending_recs], ["N6", "N2", "N3", "N4"])
         for r in pending_recs:
             self.assertEqual(r["class"], "source-read defect")
         for r in signed_recs:
             self.assertIn(r["class"], gfr.SIGNED_CLASSES)
 
         md = gfr.MD_OUT.read_text(encoding="utf-8")
-        self.assertIn("24 signed + 5 proposed (pending owner) = 29", md)
+        self.assertIn("29 signed + 4 proposed (pending owner) = 33", md)
         for lineno, line in enumerate(md.splitlines(), 1):
             if "source-read defect" in line:
                 self.assertIn(
@@ -70,13 +70,17 @@ class FindingRecordsTests(unittest.TestCase):
         self.assertIn("no mechanical link between the hand-written model and the typed body", boundary_sec)
         self.assertIn("Localisation from a refuting run or failed proof to a source line is not automatic", boundary_sec)
 
-        for fid in ("F05", "F06", "F07", "F08", "F11"):
+        for fid in ("N1", "N5", "F05", "F06", "F28", "F07", "F08", "F11"):
             rec = self.by_id[fid]
             self.assertEqual(rec["class_subtype"], "1b", fid)
             self.assertIn("no mechanical link", rec["notes"], fid)
             self.assertIn("hand-written", rec["notes"], fid)
 
-    def test_all_counterexamples_use_typed_body_ast_map(self) -> None:
+        # N5 exact corrected wording
+        self.assertIn("PE 0 returns early with stale output; PE 2 stalls", self.by_id["N5"]["schedule"])
+        self.assertIn("PE 0 returns early with stale output; PE 2 stalls", self.by_id["N5"]["notes"])
+
+    def test_all_counterexamples_use_mechanical_ast_map(self) -> None:
         expected_lines = {
             "F01": [
                 ("tutorials/01-distributed-notify-wait.py", [109, 116], "typed_body_script"),
@@ -87,6 +91,15 @@ class FindingRecordsTests(unittest.TestCase):
             "F02": [
                 ("tutorials/02-intra-node-allgather.py", [123, 131], "typed_body_script"),
                 ("tutorials/02-intra-node-allgather.py", [123, 131], "typed_body_script"),
+            ],
+            "N1": [
+                ("tutorials/03-inter-node-allgather.py", [277, 277], "python_host_ast"),
+                ("tutorials/03-inter-node-allgather.py", [72, 76], "typed_body_script"),
+                ("tutorials/03-inter-node-allgather.py", [150, 154], "typed_body_script"),
+            ],
+            "N5": [
+                ("tutorials/03-inter-node-allgather.py", [69, 76], "typed_body_script"),
+                ("tutorials/03-inter-node-allgather.py", [149, 154], "typed_body_script"),
             ],
             "F04": [
                 ("tutorials/04-deepseek-infer-all2all.py", [357, 357], "typed_body_script"),
@@ -101,6 +114,11 @@ class FindingRecordsTests(unittest.TestCase):
             "F06": [
                 ("python/triton_dist/kernels/nvidia/all_to_all_single_2d.py", [67, 72], "typed_body_script"),
                 ("python/triton_dist/kernels/nvidia/all_to_all_single_2d.py", [107, 109], "typed_body_script"),
+            ],
+            "F28": [
+                ("python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py", [139, 139], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py", [142, 142], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py", [272, 272], "python_ast"),
             ],
             "F07": [
                 ("python/triton_dist/kernels/nvidia/moe_reduce_rs.py", [243, 243], "typed_body_script"),
@@ -122,6 +140,7 @@ class FindingRecordsTests(unittest.TestCase):
                 ("python/triton_dist/kernels/nvidia/allgather_group_gemm.py", [607, 607], "typed_body_script"),
             ],
         }
+        self.assertEqual(len(expected_lines), 12)
         for fid, expected in expected_lines.items():
             rec = self.by_id[fid]
             self.assertTrue(rec["has_negative_theorem"], fid)
@@ -133,9 +152,48 @@ class FindingRecordsTests(unittest.TestCase):
             actual = [(a["source_file"], a["lines"], a["derivation"]) for a in rec["conflicting_accesses"]]
             self.assertEqual(actual, expected, fid)
 
+    def test_step1_reread_additions_match_ledger(self) -> None:
+        # (a) K6 HIDDEN % 512 vs host % 128
+        n6 = self.by_id["N6"]
+        self.assertEqual(n6["class"], "source-read defect")
+        self.assertEqual(n6["class_status"], "pending owner")
+        self.assertEqual(
+            [(a["lines"], a["derivation"]) for a in n6["conflicting_accesses"]],
+            [
+                ([189, 190], "python_ast"),
+                ([199, 199], "python_ast"),
+                ([208, 208], "python_ast"),
+                ([209, 210], "python_ast"),
+                ([464, 464], "python_host_ast"),
+            ],
+        )
+        # (b) D3 LIT-c08 / D2 third-rank mixed-fabric visibility
+        f30 = self.by_id["F30"]
+        self.assertEqual(f30["class"], "undocumented reliance")
+        self.assertEqual(f30["reading"], "LIT-c08, D2")
+        self.assertEqual([a["lines"] for a in f30["conflicting_accesses"]], [[215, 221], [299, 304]])
+        # (c) D3 second LIT-b07 wait on exchange_meta_signal
+        f29 = self.by_id["F29"]
+        self.assertEqual(f29["class"], "undocumented reliance")
+        self.assertEqual(f29["reading"], "LIT-b07, E-NV12")
+        self.assertEqual([a["lines"] for a in f29["conflicting_accesses"]], [[185, 193], [194, 202], [236, 237]])
+        # (d) D3 L139 .plainZero race
+        f28 = self.by_id["F28"]
+        self.assertEqual(f28["class"], "model counterexample")
+        self.assertEqual(f28["class_subtype"], "1b")
+        self.assertEqual(f28["reading"], "reach .ownRank under D2")
+        self.assertEqual(
+            [t["name"] for t in f28["theorem_name"]],
+            ["plainZero_ownRank_race_and_not_drf", "d3_plainZero_ownRank_race_client"],
+        )
+        self.assertEqual(
+            f28["launch"]["qualified_name"],
+            "VeriTile.Bench.MoeAllToAllInterNode.K11FlagReuseOwnRank.d3ReuseOwnRankLaunch",
+        )
+
     def test_findings_without_theorem_are_explicitly_marked(self) -> None:
         no_thm = [r for r in self.payload["records"] if not r["has_negative_theorem"]]
-        self.assertEqual(len(no_thm), 20)
+        self.assertEqual(len(no_thm), 21)
         for rec in no_thm:
             self.assertNotEqual(rec["class"], "model counterexample")
             self.assertIsNone(rec["theorem_name"], rec["id"])
@@ -198,7 +256,7 @@ class FindingRecordsTests(unittest.TestCase):
         self.assertEqual(gfr.MD_OUT.read_bytes(), expected_md)
         # Round-trip JSON validity
         parsed = json.loads(gfr.JSON_OUT.read_text(encoding="utf-8"))
-        self.assertEqual(len(parsed["records"]), 29)
+        self.assertEqual(len(parsed["records"]), 33)
 
     def test_red_typed_body_mutation_breaks_ast_match(self) -> None:
         """RED check: perturbing a typed body statement must fail AST matching against pinned Python."""
@@ -306,6 +364,7 @@ class FindingRecordsTests(unittest.TestCase):
             "documents/dist/FrozenStatements.tsv",
             "documents/dist/finding_records.json",
             "documents/dist/FindingRecords.md",
+            "documents/TargetLedger.md",
         }
         for spec in gfr.build_finding_specs():
             vpath = spec["pin"]["vendored_path"]
@@ -395,7 +454,7 @@ class FindingRecordsTests(unittest.TestCase):
                 cwd=ROOT,
             )
             self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-            self.assertIn("29 finding records verified", res.stdout)
+            self.assertIn("33 finding records verified", res.stdout)
 
     def test_red_renamed_lean_decl_fails_check(self) -> None:
         """RED check: renaming a cited Lean theorem must fail `--check`."""
@@ -462,6 +521,34 @@ class FindingRecordsTests(unittest.TestCase):
                 gfr.verify_lean_decl(tmp_root, lean_rel, "bar", "Foo.bar", ("theorem", "lemma"))
             self.assertIn("ambiguous", str(ctx.exception))
 
+    def test_red_ledger_count_mismatch_fails_check(self) -> None:
+        """RED check: drifting TargetLedger.md Findings summary counts must fail `--check`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            self._copy_referenced_files_to_temp(tmp_root)
+            ledger_path = tmp_root / "documents/TargetLedger.md"
+            ledger_text = ledger_path.read_text(encoding="utf-8")
+            self.assertIn("| `model counterexample` | 12 |", ledger_text)
+            ledger_path.write_text(
+                ledger_text.replace("| `model counterexample` | 12 |", "| `model counterexample` | 11 |", 1),
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "scripts/gen_finding_records.py"),
+                    "--check",
+                    "--root",
+                    str(tmp_root),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=ROOT,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("disagree with documents/TargetLedger.md", res.stderr + res.stdout)
+
     def test_cli_check_passes(self) -> None:
         res = subprocess.run(
             [sys.executable, "-B", str(ROOT / "scripts/gen_finding_records.py"), "--check"],
@@ -470,7 +557,7 @@ class FindingRecordsTests(unittest.TestCase):
             cwd=ROOT,
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assertIn("29 finding records verified", res.stdout)
+        self.assertIn("33 finding records verified", res.stdout)
 
 
 if __name__ == "__main__":
