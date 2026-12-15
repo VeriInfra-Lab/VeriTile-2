@@ -35,7 +35,16 @@ def cannot_compile(inputs, outputs, launch):
     raise CompilationError('unsupported construct')
 
 def hang(inputs, outputs, launch):
-    time.sleep(60)
+    from pathlib import Path
+    import tempfile
+    work = Path(tempfile.gettempdir())
+    if not (work / 'spec.json').is_file():
+        raise ValueError('scratch directory outside the test')
+    with tempfile.TemporaryDirectory(prefix='fp-dot-') as path:
+        source = Path(path) / 'kernel.py'
+        source.write_text('# temporary source')
+        Path(__file__).with_name('scratch-path').write_text(str(source))
+        time.sleep(60)
 '''
 
 
@@ -86,6 +95,10 @@ class Gpurun(unittest.TestCase):
             'group/input_mismatch': 'input_mismatch', 'group/timeout': 'timeout', 'after_failures': 'ok'})
         self.assertTrue((self.out / 'DONE').is_file() and (self.out / 'env.json').is_file())
 
+        # The timeout kills the child before it can leave its context manager.
+        source = Path((self.root / 'scratch-path').read_text())
+        self.assertTrue(source.parent.name.startswith('fp-dot-'))
+        self.assertFalse(source.parent.parent.exists())
         result = tensorfile.read(self.out / 'group/ok/out/out.tensor')
         x = struct.unpack('<8f', gen_inputs.generate('fp32', (8,), {'class': 'normal', 'seed': 1}).data)
         y = struct.unpack('<8f', gen_inputs.generate('fp32', (8,), {'class': 'normal', 'seed': 2}).data)

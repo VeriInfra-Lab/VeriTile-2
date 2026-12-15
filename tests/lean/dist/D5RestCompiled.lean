@@ -354,9 +354,10 @@ theorem d5_commSM32_1chunk_all :
    commSM32_1chunk_implements_all putCellWrites sm32C1Init_valid⟩
 
 /-- Concrete `P = 32, N_CHUNKS = 2` (`NUM_COMM_SM = 32`, `N = 64`, `N_per_chunk = 32` with `16 ∣ 32`,
-4 barrier phases `32, 64, 96, 128`) input tensor: `inp r k c = (r + 1) * (k + 1) + c`. -/
+4 barrier phases `32, 64, 96, 128`) input tensor: `inp r k c = 2 * (r + 1) * (k + 1) + c`
+(every input, partial sum, and all-reduce output `18 + 4 * c` across all 64 columns is BF16-representable). -/
 noncomputable def sm32C2Inputs : Inputs 32 Bool.true :=
-  fun r k c => (((r.val + 1) * (k.val + 1) + c.val : Nat) : ℝ)
+  fun r k c => ((2 * (r.val + 1) * (k.val + 1) + c.val : Nat) : ℝ)
 
 noncomputable def sm32C2Init : DistState := mkScaledInit 32 Bool.true sm32C2Inputs
 
@@ -378,17 +379,18 @@ theorem d5_commSM32_2chunk_all :
 
 /-- Spot-check numeric readback on `P = 32, N_CHUNKS = 2` (col 0 in chunk 0, col 31 end of chunk 0,
 col 32 start of chunk 1, col 63 end of chunk 1, plus exterior frame `89`).
-For `inp r k c = (r+1)*(k+1) + c`, sum over `r ∈ {0,1}, k ∈ {0,1}` is `(1+2+2+4) + 4*c = 9 + 4*c`. -/
+For `inp r k c = 2*(r+1)*(k+1) + c`, sum over `r ∈ {0,1}, k ∈ {0,1}` is `(2+4+4+8) + 4*c = 18 + 4*c`
+(all BF16-representable across `c ∈ 0..63`). -/
 theorem d5_commSM32_2chunk_numeric_readback
     {sched : Schedule} {final : Config (ScaledPC Bool.true)}
     (hrun : Run (scaledLaunch 32 (by decide) Bool.true putCellWrites)
       ((scaledLaunch 32 (by decide) Bool.true putCellWrites).initial sm32C2Init) sched final)
     (hcomp : Complete final) :
     (∀ dst : Fin 2,
-      final.mem.cell (outCell dst.val 0) = .of .bf16 (some (9 : ℝ)) ∧
-      final.mem.cell (outCell dst.val 31) = .of .bf16 (some (133 : ℝ)) ∧
-      final.mem.cell (outCell dst.val 32) = .of .bf16 (some (137 : ℝ)) ∧
-      final.mem.cell (outCell dst.val 63) = .of .bf16 (some (261 : ℝ))) ∧
+      final.mem.cell (outCell dst.val 0) = .of .bf16 (some (18 : ℝ)) ∧
+      final.mem.cell (outCell dst.val 31) = .of .bf16 (some (142 : ℝ)) ∧
+      final.mem.cell (outCell dst.val 32) = .of .bf16 (some (146 : ℝ)) ∧
+      final.mem.cell (outCell dst.val 63) = .of .bf16 (some (270 : ℝ))) ∧
     final.mem.cell scaledOtherAddr = .of .bf16 (some (89 : ℝ)) := by
   obtain ⟨hout, _, hframe⟩ :=
     (commSM32_2chunk_implements_all putCellWrites sm32C2Init_valid).2 sched final hrun hcomp

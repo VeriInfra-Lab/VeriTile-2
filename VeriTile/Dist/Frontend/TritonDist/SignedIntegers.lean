@@ -368,7 +368,9 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       int32Pointers := (if pointerRooted facts.int32Pointers rhs then [name] else []) ++ facts.int32Pointers.erase name
       int64Pointers := (if pointerRooted facts.int64Pointers rhs then [name] else []) ++ facts.int64Pointers.erase name
       indices := (if index then [name] else []) ++ facts.indices.erase name
-      uncertain := (if uncertain then [name] else []) ++ facts.uncertain.erase name
+      -- Drop every stale entry: `uncertain` can hold duplicates (#1584 re-review), and
+      -- `erase` removed only the first, so a later rebinding stayed refused.
+      uncertain := (if uncertain then [name] else []) ++ facts.uncertain.filter (· != name)
       written := name :: facts.written
       zero := (if isZero then [name] else []) ++ facts.zero.erase name
       atLeast := facts.atLeast.filter fun (x, c) => x != name && c != name

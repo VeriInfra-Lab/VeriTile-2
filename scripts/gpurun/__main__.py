@@ -1,10 +1,10 @@
-"""Command line of gpurun: check-env and run."""
+"""Command line of gpurun: check-env, check-platform and run."""
 import argparse
 import json
 from pathlib import Path
 import sys
 
-from . import dist, env as environment, run
+from . import dist, env as environment, platform_facts, run
 
 
 def main():
@@ -12,6 +12,9 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     check = commands.add_parser('check-env', help='print env.json; exit 1 if the batch must not run here')
     check.add_argument('batch', type=Path)
+    platform = commands.add_parser('check-platform', help='validate GPU evidence before judging')
+    platform.add_argument('batch', type=Path)
+    platform.add_argument('bundle', type=Path)
     go = commands.add_parser('run', help='run a request directory and write the result bundle')
     go.add_argument('batch', type=Path)
     go.add_argument('--out', type=Path, required=True)
@@ -28,6 +31,9 @@ def main():
     if args.command == '_mock_torchrun':
         return dist.mock_torchrun(args.ranks, args.work)
     try:
+        if args.command == 'check-platform':
+            platform_facts.require_platform(run.load_batch(args.batch), args.bundle)
+            return 0
         if args.command == 'check-env':
             batch, env = run.load_batch(args.batch), environment.collect()
             print(json.dumps(env, indent=2, sort_keys=True))

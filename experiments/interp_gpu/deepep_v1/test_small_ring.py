@@ -16,6 +16,8 @@ import dispatch_variant
 import harness
 import judge
 import judge_variant
+sys.path.insert(0, str(judge.ROOT))
+from experiments.interp_gpu.smoke.platform_fixture import add_platform
 from gpurun import run
 from interp import gen_inputs
 
@@ -155,6 +157,11 @@ class SmallRing(unittest.TestCase):
             batch = run.load_batch(judge.BATCHES / judge_variant.NAME)
             (root / 'manifest.json').write_text(json.dumps({'batch_id': batch['batch_id'],
                 'tests': {test['id']: 'timeout' for test in batch['tests']}}))
+            for test in batch['tests']:
+                folder = root / test['id']
+                folder.mkdir(parents=True)
+                (folder / 'meta.json').write_text(json.dumps({'status': 'timeout'}))
+            add_platform(root, batch['tests'])
             cli = subprocess.run([sys.executable, '-B', str(HERE / 'judge_variant.py'), tmp], text=True, capture_output=True)
             self.assertEqual(cli.returncode, 1)
             self.assertIn(judge_variant.RECORDED_LIMIT, cli.stdout)
@@ -203,6 +210,7 @@ class SmallRing(unittest.TestCase):
             batch_dir.mkdir()
             (batch_dir / 'batch.json').write_text(json.dumps(batch))
             run.run_batch(batch_dir, bundle, env={'gpus': [], 'versions': {}}, root=HERE)
+            add_platform(bundle, run.load_batch(judge.BATCHES / judge_variant.SMALL_RING)['tests'])
             log = bundle / test['id'] / 'stdout.log'
             contents = log.read_text()
             # Original source, dispatch destination, number routed, DD threshold, reverse DC threshold.
