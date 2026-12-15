@@ -48,7 +48,11 @@ A finding with evidence of several classes takes the strongest: `observed failur
 ## Summary
 
 The [visibility summary](#reading-platform-evidence-for-the-distributed-rows)
-records the launch reach for the 26 main distributed rows.
+records the launch reach for the 26 main distributed rows. The proposed
+[DL-22](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1699) reading
+marks K1, K2, K10, K17, K18, K19, K21, D4 A2A and D5 **NVLink alone** for
+global visibility. The owner's choice remains open in
+[§10 item 4](dist/PrimitiveSources.md#10-still-open).
 
 | Group | Rows | `provable as written` | `proved on an abstract model` | `repaired variant proved` | `findings only` | `event level only` | `not started` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -195,10 +199,17 @@ separate question.
   [two-call comparison](../bench/dist/moe/all_to_all_single_2d/Contract.lean#L191)
   uses `global`.
 
+“NVLink alone” below marks the conditional topology restriction on global
+visibility under the current manual reading. It also applies to any
+`global` specialization that relies on that visibility, including the
+separate D1 comparison. It cannot justify inter-node use of K17/K18 or
+the global-only D3 comparisons. The owner has yet to settle the conflict
+with the release limitation.
+
 | Target | `reach` | F | Platform evidence to check |
 | --- | --- | --- | --- |
-| K1 | `global` | 173–178 | Atomic for peer notification and polling. Links for the fixed global launch. |
-| K2 | `global` | 164 | Links and transport for the all-PE barriers outside the device-only result. |
+| K1 | `global` | 173–178 | Atomic for peer notification and polling. Links for the fixed global launch. Global visibility requires NVLink alone. |
+| K2 | `global` | 164 | Links and transport for the all-PE barriers outside the device-only result. Global visibility requires NVLink alone. |
 | K3 | `both` | 207–209 | Transport for the block put and signal wait. Links if using global visibility. |
 | K4 | `both` | 210–212 | Transport for both legs of the relay. Links if using global visibility. |
 | K5 | `reach-independent` | 201–203 | No peer operation in local ceil division. |
@@ -206,22 +217,22 @@ separate question.
 | K7 | `reach-independent` | 204–206 | No peer operation in the gather-index grid. |
 | K8 | `both` | 222–224 | No peer operation in the local quantizer. |
 | K9 | `both` | 225–227 | No peer operation in the local dequantizer. |
-| K10 | `global` | 163, 166 | Atomic for the adjacent K11 invocation. Links for the fixed global launch. |
+| K10 | `global` | 163, 166 | Atomic for the adjacent K11 invocation. Links for the fixed global launch. Global visibility requires NVLink alone. |
 | K11 | `ownRank` | 213 | Atomic for each peer flag exchanged by CAS. |
 | K12 | `ownRank` | 191–200, 241–246 | Atomic for K11. Transport for the put and the T06 world barrier under §5.9. |
 | K13 | `ownRank` | 191–200, 241–246 | Same K11 atomic and §5.9 transport checks on the enclosing T06 path. |
 | K14 | `ownRank` | 191–200, 241–246 | Same K11 atomic and §5.9 transport checks on the enclosing T06 path. |
 | K15 | `ownRank` | 214–216 | Atomic for both banks of the conditional fallback. Device selection is separate. |
 | K16 | `ownRank` | 214–216 | Atomic for the system-scope store and poll of each shared flag. |
-| K17 | `global` | 217–220 | Links and transport for the fixed global launch and its repaired signal waits. |
-| K18 | `global` | 217–220 | Links and transport for the paired global producer launch. |
-| K19 | `global` | 179–185 | Links for the fixed global ring. The producer counter is local. |
-| K21 | `global` | 179–185 | Links and transport for ring publication. Check §5.9 separately for reuse. |
+| K17 | `global` | 217–220 | Links and transport for the fixed global launch and its repaired signal waits. Global visibility requires NVLink alone. |
+| K18 | `global` | 217–220 | Links and transport for the paired global producer launch. Global visibility requires NVLink alone. |
+| K19 | `global` | 179–185 | Links for the fixed global ring. The producer counter is local. Global visibility requires NVLink alone. |
+| K21 | `global` | 179–185 | Links and transport for ring publication. Check §5.9 separately for reuse. Global visibility requires NVLink alone. |
 | D1 | `ownRank` | 221 | Atomic for the K11 call in the intra-node branch (D1:95–97), outside the signed single call. Transport for the two §5.9 barriers. Links for the separate global two-call comparison. |
 | D2 | `both` | 247–248 | Atomic for K11, transport for the gets. Links if relying on global visibility. |
 | D3 | `unsigned` | — | Transport across nodes. Atomic on the old K11 relay only. Links cannot justify global visibility between nodes. |
-| D4 | A2A `global` / ring `ownRank` | 275–277 / 272–274 | Atomic and links for A2A. Transport for ring signal publication and waiting. |
-| D5 | `global` | 228–238 | Atomic for peer polling, links for the fixed global launches, transport for the host §5.9 path. |
+| D4 | A2A `global` / ring `ownRank` | 275–277 / 272–274 | Atomic and links for A2A. Transport for ring signal publication and waiting. A2A requires NVLink alone for global visibility. |
+| D5 | `global` | 228–238 | Atomic for peer polling, links for the fixed global launches, transport for the host §5.9 path. Global visibility requires NVLink alone. |
 | D6 | `both` | 239–240 | No peer operation proved by the consumer alone. Check transport and any global visibility separately for the supplying gather. |
 
 ## 4. nanoGPT
