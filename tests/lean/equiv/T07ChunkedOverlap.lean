@@ -24,7 +24,7 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
    - Output agreement with every complete run of `t07Launch` and signed S7.1 `allGatherGemm`
      (`t07K17PidLayout_agrees_with_t07Launch` and `t07_chunked_agrees_with_t07Launch`).
    - Negative controls (per-CTA and whole-receiver dropped `.shmem` wait → `DataRace` +
-     stale `3575 ≠ 66` + `¬ DistEquiv`; `waitVal = 0`, flag aliasing, and mixed
+     stale `1040 ≠ 66` + `¬ DistEquiv`; `waitVal = 0`, flag aliasing, and mixed
      `.atomic .sys`/`.shmem` family → `¬ Valid`). -/
 
 namespace VeriTile.Tests.Equiv.T07ChunkedOverlap
@@ -629,12 +629,12 @@ theorem client_4x2_k17_pid_ownRank {P : Type} (env : Launch P)
 
 /-- Unsigned (#1575). Public per-CTA negative client: dropping chunk 0's `.shmem` ready wait
 on `t07K17PidLayout` (`pid = 1`, `dst = 0`) produces a concrete `DataRace` (`¬ DRF`, `¬ Safe`),
-a completed stale-read run outputting `C[0][128, 0] = 3575 ≠ 66`, and `¬ DistEquiv` against
+a completed stale-read run outputting `C[0][128, 0] = 1040 ≠ 66`, and `¬ DistEquiv` against
 both eager and delayed `t07K17PidLayout` launches. -/
 theorem client_4x2_k17_pid_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp = .ge) :
     let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
     let pid1 : Fin multiNodeShape.activeCtas := ⟨1, by decide⟩
-    let init := makeInit multiNodeShape nonzeroA nonzeroB
+    let init := makeRepInit multiNodeShape nonzeroA nonzeroB
     let q := t07K17PidLayout multiNodeShape nonzeroA dst0 pid1 cmp
     let env := multiNodeShape.t07Launch canonicalWriter
     let c0 := t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 ⟨1, by decide⟩ (by decide) cmp
@@ -647,7 +647,7 @@ theorem client_4x2_k17_pid_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp = 
     ¬ DRF bad init ∧
     ¬ Safe bad init ∧
     (∃ sched f, Run bad (bad.initial init) sched f ∧ Complete f ∧
-      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (3575 : ℝ)) ∧
+      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (1040 : ℝ)) ∧
       f.mem.cell (multiNodeShape.cCell 0 128 0) ≠ MemCell.of .fp16 (some (66 : ℝ))) ∧
     ¬ DistEquiv bad x init (observePidRemoteC multiNodeShape dst0 pid1) ∧
     ¬ DistEquiv bad y init (observePidRemoteC multiNodeShape dst0 pid1) :=
@@ -769,12 +769,12 @@ theorem client_4x2_t07_chunked_agrees_t07Launch
 
 /-- Unsigned (#1575). Public negative client: dropping chunk 0's `.shmem` ready wait on the
 4-rank T07 layout produces a concrete `DataRace` (`¬ DRF`, `¬ Safe`), a completed stale-read
-run outputting `C[0][128, 0] = 3575 ≠ 66`, and `¬ DistEquiv` against both eager and delayed
+run outputting `C[0][128, 0] = 1040 ≠ 66`, and `¬ DistEquiv` against both eager and delayed
 launches. -/
 theorem client_4x2_t07_chunked_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp = .ge) :
     let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
     let pid1 : Fin multiNodeShape.activeCtas := ⟨1, by decide⟩
-    let init := makeInit multiNodeShape nonzeroA nonzeroB
+    let init := makeRepInit multiNodeShape nonzeroA nonzeroB
     let q := t07ReceiverLayout multiNodeShape nonzeroA dst0 pid1 cmp
     let env := multiNodeShape.t07Launch canonicalWriter
     let c0 := t07ShardChunk multiNodeShape nonzeroA dst0 ⟨1, by decide⟩ (by decide) cmp
@@ -787,7 +787,7 @@ theorem client_4x2_t07_chunked_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cm
     ¬ DRF bad init ∧
     ¬ Safe bad init ∧
     (∃ sched f, Run bad (bad.initial init) sched f ∧ Complete f ∧
-      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (3575 : ℝ)) ∧
+      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (1040 : ℝ)) ∧
       f.mem.cell (multiNodeShape.cCell 0 128 0) ≠ MemCell.of .fp16 (some (66 : ℝ))) ∧
     ¬ DistEquiv bad x init (observeRemoteC multiNodeShape dst0) ∧
     ¬ DistEquiv bad y init (observeRemoteC multiNodeShape dst0) :=
