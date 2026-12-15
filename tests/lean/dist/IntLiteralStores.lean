@@ -18,6 +18,9 @@ private def litBody (p q u : RegionName) : Body :=
     tl.store(p, 0xffffffff)
     tl.store(q, 0)
     tl.store(u, (-1))
+    tl.store(q, 0xffffffffffffffff)
+    tl.store(q, 9223372036854775808)
+    tl.store(q, 9223372036854775807)
   }
 private def stores : List Stmt → List (Σ d sh, Op d sh)
   | .store d sh _ v _ :: rest => ⟨d, sh, v⟩ :: stores rest
@@ -30,7 +33,12 @@ theorem int_literal_stores : codeStores (litBody "p" "q" "u") =
     [⟨_, _, (Op.intToSigned 32 (Op.constInt (-1))).broadcast [2]⟩,
      ⟨_, _, Op.intToSigned 32 (Op.constInt 4294967295)⟩,
      ⟨_, _, Op.constInt 0⟩,
-     ⟨_, _, Op.intToUnsigned 64 (Op.constInt (-1))⟩] := rfl
+     ⟨_, _, Op.intToUnsigned 64 (Op.constInt (-1))⟩,
+     -- Triton types a literal in [2^63, 2^64) as uint64; the same-width store
+     -- cast to int64 writes `n - 2^64`. Below 2^63 the value is unchanged.
+     ⟨_, _, Op.constInt (-1)⟩,
+     ⟨_, _, Op.constInt (-9223372036854775808)⟩,
+     ⟨_, _, Op.constInt 9223372036854775807⟩] := rfl
 -- These values evaluate in every state, so the stores step.
 example (s : BlockState) :
     (codeStores (litBody "p" "q" "u")).all (fun v => (evalOp v.2.2 s).isSome) := by
