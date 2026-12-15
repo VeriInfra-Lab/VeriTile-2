@@ -3182,9 +3182,33 @@ private noncomputable def iterationBindings (state : BlockState) (index : RegNam
   | .counted stop => do
     return (List.range (← natReg state stop)).map fun i => .assign .nat [] index (.constNat i)
   | .natRange start stop stride => do
-    return natBindings index (← natReg state start) (← natReg state stop) (← natReg state stride)
+    let first ← natReg state start
+    let last ← natReg state stop
+    let step ← natReg state stride
+    guard (step ≠ 0)
+    return natBindings index first last step
   | .intRange start stop stride => do
-    return intBindings index (← intReg state start) (← intReg state stop) (← natReg state stride)
+    let first ← intReg state start
+    let last ← intReg state stop
+    let step ← natReg state stride
+    guard (step ≠ 0)
+    return intBindings index first last step
+
+-- Zero stride fails even when the interval would be empty (#1733).
+example (s : BlockState) (i a b stride : RegName) (hz : natReg s stride = some 0) :
+    iterationBindings s i (.natRange a b stride) = none := by
+  simp only [iterationBindings, hz]
+  cases natReg s a <;> cases natReg s b <;> rfl
+
+example (s : BlockState) (i a b stride : RegName) (hz : natReg s stride = some 0) :
+    iterationBindings s i (.intRange a b stride) = none := by
+  simp only [iterationBindings, hz]
+  cases intReg s a <;> cases intReg s b <;> rfl
+
+example (s : BlockState) (i a stride : RegName) (n : Nat)
+    (ha : natReg s a = some n) (hp : natReg s stride = some 1) :
+    iterationBindings s i (.natRange a a stride) = some [] := by
+  simp [iterationBindings, ha, hp, guard, natBindings]
 
 /-- The bounds of every loop, lifted or not, are read from registers (#755). -/
 private theorem iterationBindings_regs {s t : BlockState} (h : s.regs = t.regs) (index : RegName)
@@ -4865,6 +4889,7 @@ private theorem iterationBindings_readFree {state : BlockState} {index : RegName
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     cases h
     intro st hmem
     unfold natBindings at hmem
@@ -4872,6 +4897,7 @@ private theorem iterationBindings_readFree {state : BlockState} {index : RegName
     intro s; simp [stmtFoot, opReads]
   | intRange start stop stride =>
     unfold iterationBindings at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
@@ -5337,11 +5363,9 @@ private theorem natBindings_cons {index : RegName} {cur stop step : Nat} (hstep 
 /-- The iteration count of a lifted `range` loop is the trip count of upstream
 `stepForRangeAux`. -/
 private theorem natBindings_run (index : RegName) (body : List Stmt) (cur stop step : Nat)
-    (s : BlockState) :
+    (s : BlockState) (hstep : step ≠ 0) :
     stepStmts ((natBindings index cur stop step).flatMap (· :: body)) s =
       stepForRangeAux index cur stop step body s := by
-  by_cases hstep : step = 0
-  · subst hstep; simp [natBindings]
   by_cases hlt : cur < stop
   · rw [natBindings_cons hstep hlt, stepForRangeAux.step_lt hstep hlt]
     simp only [List.flatMap_cons, List.cons_append]
@@ -5349,7 +5373,7 @@ private theorem natBindings_run (index : RegName) (body : List Stmt) (cur stop s
       ProgramRewrite.append]
     congr 1
     funext s'
-    exact natBindings_run index body (cur + step) stop step s'
+    exact natBindings_run index body (cur + step) stop step s' hstep
   · have hzero : (stop - cur + step - 1) / step = 0 := Nat.div_eq_of_lt (by omega)
     simp [natBindings, hstep, hzero, stepForRangeAux.step_ge hstep (Nat.le_of_not_lt hlt)]
 termination_by stop - cur
@@ -5389,11 +5413,9 @@ private theorem intBindings_cons {index : RegName} {cur stop : Int} {step : Nat}
 /-- The iteration count of a lifted signed loop is the trip count of upstream
 `stepForRangeIntAux`. -/
 private theorem intBindings_run (index : RegName) (body : List Stmt) (cur stop : Int) (step : Nat)
-    (s : BlockState) :
+    (s : BlockState) (hstep : step ≠ 0) :
     stepStmts ((intBindings index cur stop step).flatMap (· :: body)) s =
       stepForRangeIntAux index cur stop step body s := by
-  by_cases hstep : step = 0
-  · subst hstep; simp [intBindings]
   by_cases hlt : cur < stop
   · rw [intBindings_cons hstep hlt, stepForRangeIntAux.step_lt hstep hlt]
     simp only [List.flatMap_cons, List.cons_append]
@@ -5401,7 +5423,7 @@ private theorem intBindings_run (index : RegName) (body : List Stmt) (cur stop :
       ProgramRewrite.append]
     congr 1
     funext s'
-    exact intBindings_run index body (cur + step) stop step s'
+    exact intBindings_run index body (cur + step) stop step s' hstep
   · have hzero : ((stop - cur).toNat + step - 1) / step = 0 := Nat.div_eq_of_lt (by omega)
     simp [intBindings, hstep, hzero, stepForRangeIntAux.step_ge hstep (by omega : stop ≤ cur)]
 termination_by (stop - cur).toNat
@@ -5422,7 +5444,8 @@ private theorem iterationBindings_readBack {state : BlockState} {index : RegName
       subst h
       have hnat : (List.range (t.data PUnit.unit)).map (fun i => Stmt.assign .nat [] index (.constNat i)) =
           natBindings index 0 (t.data PUnit.unit) 1 := by simp [natBindings]
-      rw [hnat, natBindings_run, LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold]
+      rw [hnat, natBindings_run (hstep := Nat.one_ne_zero), LoopBounds.readBack,
+        stepForRangeAux.forRangeDyn_unfold]
       simp [ht]
   | natRange start stop step =>
     cases h1 : state.regs .nat [] start with
@@ -5434,9 +5457,11 @@ private theorem iterationBindings_readBack {state : BlockState} {index : RegName
         cases h3 : state.regs .nat [] step with
         | none => simp [iterationBindings, natReg, h1, h2, h3] at h
         | some t3 =>
-          simp [iterationBindings, natReg, h1, h2, h3] at h
+          by_cases hstep : t3.data PUnit.unit = 0
+          · simp [iterationBindings, natReg, h1, h2, h3, guard, hstep] at h
+          simp [iterationBindings, natReg, h1, h2, h3, guard, hstep] at h
           subst h
-          rw [natBindings_run, LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold]
+          rw [natBindings_run (hstep := hstep), LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold]
           simp [h1, h2, h3]
   | intRange start stop step =>
     cases h1 : state.regs .int [] start with
@@ -5448,9 +5473,11 @@ private theorem iterationBindings_readBack {state : BlockState} {index : RegName
         cases h3 : state.regs .nat [] step with
         | none => simp [iterationBindings, intReg, natReg, h1, h2, h3] at h
         | some t3 =>
-          simp [iterationBindings, intReg, natReg, h1, h2, h3] at h
+          by_cases hstep : t3.data PUnit.unit = 0
+          · simp [iterationBindings, intReg, natReg, h1, h2, h3, guard, hstep] at h
+          simp [iterationBindings, intReg, natReg, h1, h2, h3, guard, hstep] at h
           subst h
-          rw [intBindings_run, LoopBounds.readBack, stepForRangeIntAux.forRangeInt_unfold]
+          rw [intBindings_run (hstep := hstep), LoopBounds.readBack, stepForRangeIntAux.forRangeInt_unfold]
           simp [h1, h2, h3]
 
 private theorem VisitSim.of_eq {a : Agent} {s1 s2 : List Stmt}
