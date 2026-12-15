@@ -133,6 +133,7 @@ def Op.eraseDType : Op dtype shape → Op (VeriTile.Triton.eraseDType dtype) sha
   | .log2 a => .log2 a.eraseDType
   | .sigmoid a => .sigmoid a.eraseDType
   | .sqrt a => .sqrt a.eraseDType
+  | .sqrtRN a => .sqrtRN a.eraseDType
   | .rsqrt a => .rsqrt a.eraseDType
   | .libdeviceRsqrt a => .libdeviceRsqrt a.eraseDType
   | .tanh a => .tanh a.eraseDType
@@ -168,10 +169,13 @@ def Op.eraseDType : Op dtype shape → Op (VeriTile.Triton.eraseDType dtype) sha
   | .libdevicePowi bc a b => .libdevicePowi bc a.eraseDType b.eraseDType
   | .where c a b => .where c.eraseDType a.eraseDType b.eraseDType
   | .ite c a b => .ite c.eraseDType a.eraseDType b.eraseDType
+  | .natRequire c a => .natRequire c.eraseDType a.eraseDType
+  | .intRequire c a => .intRequire c.eraseDType a.eraseDType
   | .reduceMin axis keepDims a => .reduceMin axis keepDims a.eraseDType
   | .reduceMax axis keepDims a => .reduceMax axis keepDims a.eraseDType
   | .reduceMaxNat axis keepDims a => .reduceMaxNat axis keepDims a.eraseDType
   | .reduceMaxInt axis keepDims a => .reduceMaxInt axis keepDims a.eraseDType
+  | .reduceSumInt axis keepDims a => .reduceSumInt axis keepDims a.eraseDType
   | .reduceSum axis keepDims a => .reduceSum axis keepDims a.eraseDType
   | .reduceSumBool axis keepDims a => .reduceSumBool axis keepDims a.eraseDType
   | .reduceSumTyped dtype (shape := shape) axis keepDims a => by

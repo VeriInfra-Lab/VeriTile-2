@@ -900,10 +900,23 @@ private def dtypeOfTritonDType (stx : TSyntax `tritonDType) : Option DInfo :=
   | `(tritonDType| tl.uint16) => some .nat
   | `(tritonDType| tl.uint32) => some .nat
   | `(tritonDType| tl.uint64) => some .nat
+  | `(tritonDType| tl.natural_view) => some .nat
   | `(tritonDType| storage_dtype($name:ident)) => some (.floatVar name.getId.eraseMacroScopes.toString)
   | `(tritonDType| DTYPE) => some (.floatVar "dtype")
   | `(tritonDType| OUT_DTYPE) => some (.floatVar "out_dtype")
   | _ => none
+
+/-- The key under which a region declared with an unsigned type is also recorded. The
+element type of such a region is the natural-number carrier, like every
+unsigned type; this second entry keeps its width. No
+region can have this name, so ordinary lookups never see it. -/
+def unsignedKey (width : Nat) (name : String) : String :=
+  "tl.uint" ++ toString width ++ " storage: " ++ name
+
+private def unsigned32Entry (name : String) (dt : TSyntax `tritonDType) : RegionDTypes :=
+  match unsignedDTypeWidth? dt with
+  | some width => [(unsignedKey width name, .nat)]
+  | none => []
 
 mutual
 
@@ -919,12 +932,12 @@ private partial def regionDTypesFromStmt
   | `(tritonStmt| tl.region $i:ident = $dt:tritonDType $[, $iRest:ident = $dtRest:tritonDType]*) =>
       let head : RegionDTypes :=
         match dtypeOfTritonDType dt with
-        | some d => [(i.getId.toString, d)]
+        | some d => (i.getId.toString, d) :: unsigned32Entry i.getId.toString dt
         | none => []
       let rest : RegionDTypes :=
         (iRest.zip dtRest).foldl (fun acc (j, dt') =>
           match dtypeOfTritonDType dt' with
-          | some d => acc ++ [(j.getId.toString, d)]
+          | some d => acc ++ (j.getId.toString, d) :: unsigned32Entry j.getId.toString dt'
           | none => acc) []
       head ++ rest
   | `(tritonStmt| tl.for $_:ident in $($_:term) { $stmts:tritonStmt* }) =>
@@ -957,6 +970,10 @@ consults this map when defaulting the dtype of `tl.load` / `tl.store`
 accesses that target a declared region. -/
 def collectRegionDTypes (stmts : List (TSyntax `tritonStmt)) : RegionDTypes :=
   regionDTypesFromStmts stmts
+
+/-- The width of the unsigned type the region was declared with. -/
+def regionUnsignedWidth? (decls : RegionDTypes) (name : String) : Option Nat :=
+  [8, 16, 32, 64].find? fun width => decls.any (fun entry => entry.1 == unsignedKey width name)
 
 /-- Look up the declared element dtype for a region by name. -/
 def lookupRegionDType (decls : RegionDTypes) (name : String) : Option DInfo :=

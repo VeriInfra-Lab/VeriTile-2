@@ -195,6 +195,8 @@ structure Algebra (α : Type) where
   /-- Source `tl.div_rn`, supplied independently from ordinary division.
   Missing support fails even when the result tile is empty. -/
   divRN : Option (α → α → α) := none
+  /-- The correctly rounded square root, when the model supplies one. -/
+  sqrtRN : Option (α → α) := none
 
 /-- Interpret explicit zero padding in the access channel.
 Floating zero is interpreted by the algebra, never by the carrier's arbitrary
@@ -383,13 +385,38 @@ theorem masked_scatter_readback {α : Type} (r : RegionName)
 
 end State
 
-/-- Binary address arithmetic stays exact; floating arithmetic is opaque. -/
+/-- `a.to(tl.float32)` for a value of the 16-bit type `d`. -/
+def widenNarrow {α : Type} (M : Algebra α) (p : Option ComputeDType) (d : FloatDType) (a : α) : α :=
+  M.cast p d .real a
+
+/-- `a op b` on two values of the 16-bit type `d` (bf16 or fp16): both operands
+are widened to fp32, the operation is the fp32 one, and its result is narrowed
+to `d`. This is the code Triton emits: the operation on the narrow type and its
+spelling with explicit `.to(tl.float32)` and `.to(d)` compile to the same PTX
+for addition, subtraction, multiplication, maximum and minimum. The comparison
+is recorded in `experiments/floating_point/narrow_float_lowering/`.
+
+Division is included for completeness only. Triton gives `a / b` on two narrow
+values the type fp32, and the source language does the same, so a division at a
+narrow type does not arise from source. -/
+def narrowBinary {α : Type} (M : Algebra α) (p : Option ComputeDType) (d : FloatDType)
+    (op : Binary) (a b : α) : α :=
+  M.cast p .real d (M.binary p .real op (widenNarrow M p d a) (widenNarrow M p d b))
+
+/-- A comparison of two values of the 16-bit type `d` is the fp32 comparison
+of the widened values. -/
+def narrowCompare {α : Type} (M : Algebra α) (p : Option ComputeDType) (d : FloatDType)
+    (compare : Option (α → α → Bool)) : Option (α → α → Bool) :=
+  compare.map fun test a b => test (widenNarrow M p d a) (widenNarrow M p d b)
+
+/-- Binary address arithmetic stays exact; floating arithmetic is opaque,
+except that bf16 and fp16 arithmetic is fp32 arithmetic between two casts. -/
 def numeric {α : Type} (M : Algebra α) (p : Option ComputeDType) (op : Binary) :
     {dtype : TileDType} → NumericDType dtype → Value α dtype → Value α dtype → Value α dtype
   | _, .real => M.binary p .real op
   | _, .fp32 => M.binary p .fp32 op
-  | _, .fp16 => M.binary p .fp16 op
-  | _, .bf16 => M.binary p .bf16 op
+  | _, .fp16 => narrowBinary M p .fp16 op
+  | _, .bf16 => narrowBinary M p .bf16 op
   | _, .f8e4 => M.binary p .f8e4 op
   | _, .f8e5 => M.binary p .f8e5 op
   | _, .nat => match op with
@@ -398,6 +425,35 @@ def numeric {α : Type} (M : Algebra α) (p : Option ComputeDType) (op : Binary)
   | _, .int => match op with
       | .add => (· + ·) | .sub => (· - ·) | .mul => (· * ·)
       | .div => (· / ·) | .max => max | .pow => fun a b => a ^ b.toNat
+
+/-- `-a` at a floating type. Triton emits `0 - a`: a subtraction from the
+positive zero of that type, so the negation of `+0` is `+0`. At bf16 and fp16
+the subtraction is the fp32 one between two casts, like every subtraction. -/
+def floatNegate {α : Type} (M : Algebra α) (p : Option ComputeDType) (d : FloatDType) (a : α) : α :=
+  match d with
+  | .bf16 => narrowBinary M p .bf16 .sub (M.literal p .bf16 0) a
+  | .fp16 => narrowBinary M p .fp16 .sub (M.literal p .fp16 0) a
+  | d => M.binary p d .sub (M.literal p d 0) a
+
+/-- `tl.maximum` at a floating type. At bf16 and fp16 it is the fp32 maximum
+between two casts. Triton gives the maximum of two bf16 values the type fp32,
+and the source language does the same, so the bf16 case does not arise from
+source; it is defined for completeness. -/
+def floatMaximum {α : Type} (M : Algebra α) (p : Option ComputeDType) : FloatDType → α → α → α
+  | .bf16 => narrowBinary M p .bf16 .max
+  | .fp16 => narrowBinary M p .fp16 .max
+  | d => M.binary p d .max
+
+/-- `tl.minimum` at a floating type. At bf16 and fp16 it is the fp32 minimum
+between two casts. As for `floatMaximum`, the bf16 case does not arise from
+source. -/
+def floatMinimum {α : Type} (M : Algebra α) (p : Option ComputeDType) :
+    FloatDType → Option (α → α → α)
+  | .bf16 => (M.minimum p .real).map fun least a b =>
+      M.cast p .real .bf16 (least (widenNarrow M p .bf16 a) (widenNarrow M p .bf16 b))
+  | .fp16 => (M.minimum p .real).map fun least a b =>
+      M.cast p .real .fp16 (least (widenNarrow M p .fp16 a) (widenNarrow M p .fp16 b))
+  | d => M.minimum p d
 
 def bop {A B C : Type} (f : A → B → C)
     (bc : Broadcast a b out) (va : TileIndex a → A) (vb : TileIndex b → B) : TileIndex out → C :=
@@ -431,8 +487,8 @@ def numericLt {α : Type} (M : Algebra α) (p : Option ComputeDType) :
     {dtype : TileDType} → ComparableDType dtype → Option (Value α dtype → Value α dtype → Bool)
   | _, .real => M.compareLt p .real
   | _, .fp32 => M.compareLt p .fp32
-  | _, .fp16 => M.compareLt p .fp16
-  | _, .bf16 => M.compareLt p .bf16
+  | _, .fp16 => narrowCompare M p .fp16 (M.compareLt p .real)
+  | _, .bf16 => narrowCompare M p .bf16 (M.compareLt p .real)
   | _, .f8e4 => M.compareLt p .f8e4
   | _, .f8e5 => M.compareLt p .f8e5
   | _, .int => some (fun a b => decide (a < b))
@@ -442,8 +498,8 @@ def numericLe {α : Type} (M : Algebra α) (p : Option ComputeDType) :
     {dtype : TileDType} → ComparableDType dtype → Option (Value α dtype → Value α dtype → Bool)
   | _, .real => M.compareLe p .real
   | _, .fp32 => M.compareLe p .fp32
-  | _, .fp16 => M.compareLe p .fp16
-  | _, .bf16 => M.compareLe p .bf16
+  | _, .fp16 => narrowCompare M p .fp16 (M.compareLe p .real)
+  | _, .bf16 => narrowCompare M p .bf16 (M.compareLe p .real)
   | _, .f8e4 => M.compareLe p .f8e4
   | _, .f8e5 => M.compareLe p .f8e5
   | _, .int => some (fun a b => decide (a ≤ b))
@@ -455,8 +511,8 @@ def numericEq {α : Type} (M : Algebra α) (p : Option ComputeDType) :
     {dtype : TileDType} → ComparableDType dtype → Option (Value α dtype → Value α dtype → Bool)
   | _, .real => M.compareEq p .real
   | _, .fp32 => M.compareEq p .fp32
-  | _, .fp16 => M.compareEq p .fp16
-  | _, .bf16 => M.compareEq p .bf16
+  | _, .fp16 => narrowCompare M p .fp16 (M.compareEq p .real)
+  | _, .bf16 => narrowCompare M p .bf16 (M.compareEq p .real)
   | _, .f8e4 => M.compareEq p .f8e4
   | _, .f8e5 => M.compareEq p .f8e5
   | _, .nat => some (fun a b => decide (a = b))
@@ -540,7 +596,7 @@ noncomputable def evalOp {α : Type} [Inhabited α] (M : Algebra α) (p : Option
       else none
   | .negFloat dtype e, s => do
       let v ← evalOp M p e s
-      return fun i => ofFloat dtype (M.unary p (.neg dtype) (toFloat dtype (v i)))
+      return fun i => ofFloat dtype (floatNegate M p dtype (toFloat dtype (v i)))
   | .absFloat dtype e, s => do
       let v ← evalOp M p e s
       return fun i => ofFloat dtype (M.unary p (.abs dtype) (toFloat dtype (v i)))
@@ -581,6 +637,9 @@ noncomputable def evalOp {α : Type} [Inhabited α] (M : Algebra α) (p : Option
   | .log2 a, s => return (M.unary p .log2) ∘ (← evalOp M p a s)
   | .sigmoid a, s => return (M.unary p .sigmoid) ∘ (← evalOp M p a s)
   | .sqrt a, s => return (M.unary p .sqrt) ∘ (← evalOp M p a s)
+  | .sqrtRN a, s => do
+      let f ← M.sqrtRN
+      return f ∘ (← evalOp M p a s)
   | .rsqrt a, s => return (M.unary p .rsqrt) ∘ (← evalOp M p a s)
   | .libdeviceRsqrt a, s => return (M.unary p .libdeviceRsqrt) ∘ (← evalOp M p a s)
   | .tanh a, s => return (M.unary p .tanh) ∘ (← evalOp M p a s)
@@ -594,10 +653,10 @@ noncomputable def evalOp {α : Type} [Inhabited α] (M : Algebra α) (p : Option
   | .minPosInf a, s => return (M.unary p .minPosInf) ∘ (← evalOp M p a s)
   | .max2 bc a b, s => return bop (M.binary p .real .max) bc (← evalOp M p a s) (← evalOp M p b s)
   | .maximumFloat dtype bc a b, s =>
-      return bop (fun x y => ofFloat dtype (M.binary p dtype .max
+      return bop (fun x y => ofFloat dtype (floatMaximum M p dtype
         (toFloat dtype x) (toFloat dtype y))) bc (← evalOp M p a s) (← evalOp M p b s)
   | .minimumFloat dtype bc a b, s => do
-      let minimum ← M.minimum p dtype
+      let minimum ← floatMinimum M p dtype
       let va ← evalOp M p a s
       let vb ← evalOp M p b s
       return bop (fun x y => ofFloat dtype
@@ -647,6 +706,14 @@ noncomputable def evalOp {α : Type} [Inhabited α] (M : Algebra α) (p : Option
   | .ite c a b, s => do
       let vc ← evalOp M p c s
       if vc PUnit.unit then evalOp M p a s else evalOp M p b s
+  | .natRequire (shape := shape) c a, s => do
+      let vc ← evalOp M p c s
+      let va ← evalOp M p a s
+      if (TileShape.allIndices shape).all (fun i => vc i) then some va else none
+  | .intRequire (shape := shape) c a, s => do
+      let vc ← evalOp M p c s
+      let va ← evalOp M p a s
+      if (TileShape.allIndices shape).all (fun i => vc i) then some va else none
   | .load d (.blockPtr ptr checkedAxes) mask padding, s => do
       let ptrs ← evalOp M p ptr s
       let read := fun i =>
@@ -747,6 +814,9 @@ noncomputable def evalOp {α : Type} [Inhabited α] (M : Algebra α) (p : Option
   | .reduceMaxInt axis keepDims e, s => do
       let v ← evalOp M p e s
       TileShape.discreteMaximum axis keepDims v
+  | .reduceSumInt axis keepDims e, s => do
+      let v ← evalOp M p e s
+      TileShape.discreteSum axis keepDims v
   | .scan op axis direction e, s => do
       M.scan p op axis direction (← evalOp M p e s)
   | .argMax axis e, s => do
@@ -1061,11 +1131,12 @@ termination_by _ => (sizeOf body + 1, stop - start)
 decreasing_by all_goals omega
 
 /-- Range bounds are evaluated once on entry. As in the existing operational
-semantics, a zero stride or an empty interval executes no iterations. -/
+semantics, an empty interval executes no iterations. A zero stride has no
+value: Triton compiles such a loop and it does not terminate. -/
 noncomputable def range {α : Type} [Inhabited α] (M : Algebra α)
     (idx : RegName) (cur stop stride : Nat) (body : List ComputeStmt) :
     State α → Option (State α)
-  | s => if stride = 0 then some s
+  | s => if stride = 0 then none
     else if cur < stop then do
       let t ← run M body (s.setReg idx .nat [] (fun _ => cur))
       range M idx (cur + stride) stop stride body t
@@ -1079,7 +1150,7 @@ fixed throughout execution; only the body changes the program state. -/
 noncomputable def rangeInt {α : Type} [Inhabited α] (M : Algebra α)
     (idx : RegName) (cur stop : Int) (stride : Nat) (body : List ComputeStmt) :
     State α → Option (State α)
-  | s => if stride = 0 then some s
+  | s => if stride = 0 then none
     else if cur < stop then do
       let t ← run M body (s.setReg idx .int [] (fun _ => cur))
       rangeInt M idx (cur + stride) stop stride body t

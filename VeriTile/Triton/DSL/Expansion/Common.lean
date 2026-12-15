@@ -93,10 +93,185 @@ partial def normalizePrecisionScopes (precision : Option DInfo) (raw : Syntax) :
           return .node info kind (← args.mapM (normalizePrecisionScopes precision))
       | other => return other
 
+/-! ### How Triton materialises a Python float
+
+A Python float literal is a double. Triton passes it to the builder as a C
+`float`, so beside an fp32, bf16 or fp16 tensor the value is rounded to fp32
+first and only then to the tensor's type. The functions below compute those
+roundings exactly at expansion time. -/
+
+/-- The nearest value with a `p`-bit significand to the positive rational
+`n / d`, ties to even, with no exponent bound; returned as a fraction. -/
+def roundPositiveRational (p n d : Nat) : Nat × Nat :=
+  let e0 : Int := (n.log2 : Int) - (d.log2 : Int)
+  let below (e : Int) : Bool :=
+    if e ≥ 0 then 2 ^ e.toNat * d ≤ n else d ≤ n * 2 ^ (-e).toNat
+  let e : Int := if below e0 then e0 else e0 - 1
+  let shift : Int := e - ((p : Int) - 1)
+  let (num, den) : Nat × Nat :=
+    if shift ≥ 0 then (n, d * 2 ^ shift.toNat) else (n * 2 ^ (-shift).toNat, d)
+  let m := num / den
+  let r := num % den
+  let m := if 2 * r > den || (2 * r == den && m % 2 == 1) then m + 1 else m
+  if shift ≥ 0 then (m * 2 ^ shift.toNat, 1) else (m, 2 ^ (-shift).toNat)
+
+def sameRational (a b : Nat × Nat) : Bool := a.1 * b.2 == b.1 * a.2
+
+/-- Sign, numerator and denominator of a literal term built from a decimal or
+integer literal, a type ascription, parentheses and negation. -/
+partial def literalRational? (t : Syntax) : Option (Bool × Nat × Nat) :=
+  match t with
+  | `(-$x) => (literalRational? x).map fun (neg, n, d) => (!neg, n, d)
+  | `(($x:term : $_)) => literalRational? x
+  | `(($x:term)) => literalRational? x
+  | `($x:scientific) =>
+      let (mantissa, negativeExponent, exponent) := x.getScientific
+      if exponent > 400 then none
+      else if negativeExponent then some (Bool.false, mantissa, 10 ^ exponent)
+      else some (Bool.false, mantissa * 10 ^ exponent, 1)
+  | `($x:num) => some (Bool.false, x.getNat, 1)
+  | _ => none
+
+/-- The value Triton's fp32 constant has for the Python float `n / d`:
+rounded to a double, then to fp32. `none` outside the normal fp32 range. -/
+def pythonFloatAsFP32? (n d : Nat) : Option (Nat × Nat) :=
+  if n == 0 then none
+  else if n * 2 ^ 126 < d || n > d * ((2 ^ 24 - 1) * 2 ^ 104) then none
+  else
+    let v64 := roundPositiveRational 53 n d
+    some (roundPositiveRational 24 v64.1 v64.2)
+
+/-- Whether rounding `n / d` to fp32 directly differs from rounding it through
+a double, as Python and Triton do. -/
+def doubleThenFP32Differs (n d : Nat) : Bool :=
+  match pythonFloatAsFP32? n d with
+  | some v32 => !sameRational v32 (roundPositiveRational 24 n d)
+  | none => Bool.false
+
+/-- The decimal literal with `k` fraction digits for `m / 10^k`. -/
+def decimalLiteral (m k : Nat) : TSyntax `scientific :=
+  let digits := (toString m).toList
+  let digits := List.replicate (k + 1 - digits.length) '0' ++ digits
+  let whole := String.ofList (digits.take (digits.length - k))
+  let fractionDigits := ((digits.drop (digits.length - k)).reverse.dropWhile (· == '0')).reverse
+  let fraction := if fractionDigits.isEmpty then "0" else String.ofList fractionDigits
+  ⟨Syntax.mkScientificLit (whole ++ "." ++ fraction)⟩
+
+/-- The decimal literal equal to the dyadic fraction `n / d` (`d` a power of
+two): `m / 2^k = (m * 5^k) / 10^k`. -/
+def dyadicDecimalLiteral (n d : Nat) : TSyntax `scientific :=
+  let k := d.log2
+  decimalLiteral (n * 5 ^ k) k
+
+/-- The decimal literal equal to `n / d`, when that fraction has a finite
+decimal expansion. -/
+def finiteDecimalLiteral? (n d : Nat) : Option (TSyntax `scientific) :=
+  if d == 0 then none
+  else
+    let g := Nat.gcd n d
+    let n := n / g
+    let d := d / g
+    let rec strip (fuel p x : Nat) (count : Nat) : Nat × Nat :=
+      match fuel with
+      | 0 => (x, count)
+      | fuel + 1 => if x % p == 0 then strip fuel p (x / p) (count + 1) else (x, count)
+    let (rest, twos) := strip 1100 2 d 0
+    let (rest, fives) := strip 500 5 rest 0
+    if rest != 1 then none
+    else
+      let k := max twos fives
+      some (decimalLiteral (n * 10 ^ k / d) k)
+
+/-- For a narrow floating type: the fp32 value that must stand in for the
+Python float `n / d`, when rounding through fp32 changes the narrow result. -/
+def narrowStandIn? (dtype : DInfo) (n d : Nat) : Option (TSyntax `scientific) := do
+  let (precision, inRange) ←
+    (match dtype with
+      | .bf16 => some (8, Bool.true)
+      | .fp16 => some (11, d ≤ n * 2 ^ 14 && n < d * 65504)
+      -- fp8: `get_fp32` followed by `fp_trunc`; normal range only.
+      | .f8e4 => some (4, d ≤ n * 2 ^ 6 && n ≤ d * 448)
+      | .f8e5 => some (3, d ≤ n * 2 ^ 14 && n ≤ d * 57344)
+      | _ => none : Option (Nat × Bool))
+  let v32 ← pythonFloatAsFP32? n d
+  if !inRange then none
+  else if sameRational (roundPositiveRational precision n d)
+      (roundPositiveRational precision v32.1 v32.2) then none
+  else some (dyadicDecimalLiteral v32.1 v32.2)
+
+/-- A literal value for a narrow floating type: Triton rounds the Python float
+to fp32 before the narrow type. When that changes the result the fp32 value
+stands in for the literal, so that the single rounding of the model gives
+Triton's constant. -/
+def narrowLiteralValue (dtype : DInfo) (value : TSyntax `term) : MacroM (TSyntax `term) := do
+  let some (negative, n, d) := literalRational? value | return value
+  let some literal := narrowStandIn? dtype n d | return value
+  if negative then `(-$literal:scientific) else `($literal:scientific)
+
+/-- The same replacement on source syntax, for a literal passed as a value
+(`tl.full([...], 0.1, dtype=tl.bfloat16)`). -/
+partial def narrowLiteralSyntax (dtype : DInfo) (v : TSyntax `tritonExpr) :
+    MacroM (TSyntax `tritonExpr) := do
+  match v with
+  | `(tritonExpr| ($inner:tritonExpr)) => narrowLiteralSyntax dtype inner
+  | `(tritonExpr| -$x:scientific) =>
+      let some (_, n, d) := literalRational? x | return v
+      let some literal := narrowStandIn? dtype n d | return v
+      `(tritonExpr| -$literal:scientific)
+  | `(tritonExpr| $x:scientific) =>
+      let some (_, n, d) := literalRational? x | return v
+      let some literal := narrowStandIn? dtype n d | return v
+      `(tritonExpr| $literal:scientific)
+  | _ => return v
+
+/-- The double-precision expression inside a Python float computed from a
+`tl.static_range` index, when `t` is such a value. The value itself is that
+double rounded to fp32, which is how Triton materialises a Python float. -/
+def pythonDoubleMarker? (t : TSyntax `term) : Option (TSyntax `term) :=
+  match t with
+  | `(Op.castFloat FloatDType.fp32 FloatDType.real (Op.castFloat FloatDType.real FloatDType.fp32
+        (Op.withPrecision FloatDType.real IndexComputePrecision.fp64 $d))) => some d
+  | _ => none
+
+/-- That value as an fp32 operand. -/
+def pythonDoubleFP32 (d : TSyntax `term) : MacroM (TSyntax `term) :=
+  `(Op.castFloat FloatDType.real FloatDType.fp32
+    (Op.withPrecision FloatDType.real IndexComputePrecision.fp64 $d))
+
+/-- A Python float computed in double precision from a `tl.static_range`
+index. Like a literal it carries no tensor type of its own. -/
+def pythonDoubleOut (d : TSyntax `term) : MacroM EOut := do
+  return ⟨← `(Op.castFloat FloatDType.fp32 FloatDType.real (Op.castFloat FloatDType.real FloatDType.fp32
+    (Op.withPrecision FloatDType.real IndexComputePrecision.fp64 $d))), .real, SInfo.scalar, none, none⟩
+
+/-- A literal about to be converted to a narrow floating type, with its value
+replaced where Triton's route through fp32 changes the result. -/
+def narrowLiteralOperand (dst : DInfo) (e : EOut) : MacroM EOut := do
+  unless dst == .bf16 || dst == .fp16 || dst == .f8e4 || dst == .f8e5 do return e
+  match e.term with
+  | `(Op.const $value) =>
+      -- A value that is not written out cannot be rounded here: the term
+      -- carries the fp32 rounding, and the conversion to `dst` follows it.
+      if (literalRational? value).isNone then
+        return { e with term := ← `(Op.castFloat FloatDType.fp32 FloatDType.real
+          (Op.constFloat FloatDType.fp32 $value)) }
+      let value ← narrowLiteralValue dst value
+      return { e with term := ← `(Op.const $value) }
+  | _ => return e
+
 /-- An explicit cast has a destination compute context and preserves the
 source expression's independent context. Narrow destinations use fp32 profile;
 the destination FloatDType still determines their rounding format. -/
-def explicitFloatCast (dst : DInfo) (e : EOut) : MacroM EOut := do
+partial def explicitFloatCast (dst : DInfo) (e : EOut) (unsigned32 : Bool := Bool.false) :
+    MacroM EOut := do
+  let e ← narrowLiteralOperand dst e
+  -- A uint8, uint16 or uint32 value is exact in fp64 too.
+  if unsigned32 && e.dtype == .nat && (dst == .bf16 || dst == .fp16) then
+    return ← explicitFloatCast dst (← explicitFloatCast .real e)
+  -- Triton rounds an integer to a narrow type once (`cvt.rn.bf16.s32`). An
+  -- int32 or int8 is exact in fp64, so one rounding from fp64 is that value.
+  if (e.dtype == .int32 || e.dtype == .int8) && (dst == .bf16 || dst == .fp16) then
+    return ← explicitFloatCast dst (← explicitFloatCast .real e)
   if [.nat, .int, .int8, .int32].contains e.dtype then
     unless dst == .fp32 || dst == .real do
       Macro.throwError "integer-to-float cast requires an explicit FP32 or FP64 destination"
@@ -151,6 +326,165 @@ def suppliedFP32Literal? (e : TSyntax `tritonExpr) : MacroM (Option EOut) := do
         .real, SInfo.scalar, none, some .fp32⟩
   | _ => return none
 
+/-! ### Python arithmetic on literals
+
+`x * (0.1 + 0.2)` never shows Triton the two literals: Python evaluates
+`0.1 + 0.2` in doubles and Triton receives one float. -/
+
+/-- The Python value of an expression built from literals only: whether it is
+a float, and its value as a fraction. Integer results are exact; a float
+result is rounded to a double after each operation. -/
+partial def pythonConstant? : TSyntax `tritonExpr → Option (Bool × Int × Nat)
+  | `(tritonExpr| ($inner:tritonExpr)) => pythonConstant? inner
+  | `(tritonExpr| $n:num) => some (Bool.false, n.getNat, 1)
+  | `(tritonExpr| $x:scientific) => do
+      let (_, n, d) ← literalRational? x
+      toDouble n d
+  | `(tritonExpr| -$inner:tritonExpr) =>
+      (pythonConstant? inner).map fun (isFloat, n, d) => (isFloat, -n, d)
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) =>
+      binary a b Bool.false fun n₁ d₁ n₂ d₂ => some (n₁ * d₂ + n₂ * d₁, d₁ * d₂)
+  | `(tritonExpr| $a:tritonExpr - $b:tritonExpr) =>
+      binary a b Bool.false fun n₁ d₁ n₂ d₂ => some (n₁ * d₂ - n₂ * d₁, d₁ * d₂)
+  | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) =>
+      binary a b Bool.false fun n₁ d₁ n₂ d₂ => some (n₁ * n₂, d₁ * d₂)
+  | `(tritonExpr| $a:tritonExpr / $b:tritonExpr) =>
+      binary a b Bool.true fun n₁ d₁ n₂ d₂ =>
+        if n₂ == 0 then none
+        else some (if n₂ < 0 then -(n₁ * d₂) else n₁ * d₂, d₁ * n₂.natAbs)
+  -- Python's `//` and `%` on two integers round toward minus infinity.
+  | `(tritonExpr| $a:tritonExpr // $b:tritonExpr) => do
+      let (floatA, n₁, _) ← pythonConstant? a
+      let (floatB, n₂, _) ← pythonConstant? b
+      if floatA || floatB || n₂ == 0 then none else some (Bool.false, Int.fdiv n₁ n₂, 1)
+  | `(tritonExpr| $a:tritonExpr % $b:tritonExpr) => do
+      let (floatA, n₁, _) ← pythonConstant? a
+      let (floatB, n₂, _) ← pythonConstant? b
+      if floatA || floatB || n₂ == 0 then none else some (Bool.false, Int.fmod n₁ n₂, 1)
+  | _ => none
+where
+  /-- Round a positive fraction to a double; `none` outside a range that
+  keeps clear of overflow and subnormals. -/
+  toDouble (n d : Nat) : Option (Bool × Int × Nat) :=
+    if n == 0 then some (Bool.true, 0, 1)
+    else if n * 2 ^ 1000 < d || n > d * 2 ^ 1000 then none
+    else
+      let v := roundPositiveRational 53 n d
+      some (Bool.true, v.1, v.2)
+  binary (a b : TSyntax `tritonExpr) (trueDivision : Bool)
+      (op : Int → Nat → Int → Nat → Option (Int × Nat)) : Option (Bool × Int × Nat) := do
+    let (floatA, n₁, d₁) ← pythonConstant? a
+    let (floatB, n₂, d₂) ← pythonConstant? b
+    -- In a float operation Python first converts an integer operand to a
+    -- double, which rounds it from 2^53 on.
+    let asDouble (isFloat : Bool) (n : Int) (d : Nat) : Option (Int × Nat) :=
+      if isFloat || n.natAbs < 2 ^ 53 then some (n, d)
+      else do
+        let (_, m, e) ← toDouble n.natAbs d
+        some (if n < 0 then -m else m, e)
+    let (n₁, d₁) ← if floatA || floatB || trueDivision then asDouble floatA n₁ d₁ else some (n₁, d₁)
+    let (n₂, d₂) ← if floatA || floatB || trueDivision then asDouble floatB n₂ d₂ else some (n₂, d₂)
+    let (n, d) ← op n₁ d₁ n₂ d₂
+    if floatA || floatB || trueDivision then
+      let (_, m, e) ← toDouble n.natAbs d
+      some (Bool.true, if n < 0 then -m else m, e)
+    else some (Bool.false, n, d)
+
+/-- The exact value of an expression built from literals, with no rounding. -/
+partial def exactConstant? : TSyntax `tritonExpr → Option (Bool × Int × Nat)
+  | `(tritonExpr| ($inner:tritonExpr)) => exactConstant? inner
+  | `(tritonExpr| $n:num) => some (Bool.false, n.getNat, 1)
+  | `(tritonExpr| $x:scientific) => do
+      let (_, n, d) ← literalRational? x
+      some (Bool.true, n, d)
+  | `(tritonExpr| -$inner:tritonExpr) =>
+      (exactConstant? inner).map fun (isFloat, n, d) => (isFloat, -n, d)
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) => do
+      let (f₁, n₁, d₁) ← exactConstant? a
+      let (f₂, n₂, d₂) ← exactConstant? b
+      some (f₁ || f₂, n₁ * d₂ + n₂ * d₁, d₁ * d₂)
+  | `(tritonExpr| $a:tritonExpr - $b:tritonExpr) => do
+      let (f₁, n₁, d₁) ← exactConstant? a
+      let (f₂, n₂, d₂) ← exactConstant? b
+      some (f₁ || f₂, n₁ * d₂ - n₂ * d₁, d₁ * d₂)
+  | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) => do
+      let (f₁, n₁, d₁) ← exactConstant? a
+      let (f₂, n₂, d₂) ← exactConstant? b
+      some (f₁ || f₂, n₁ * n₂, d₁ * d₂)
+  | `(tritonExpr| $a:tritonExpr / $b:tritonExpr) => do
+      let (_, n₁, d₁) ← exactConstant? a
+      let (_, n₂, d₂) ← exactConstant? b
+      if n₂ == 0 then none
+      else some (Bool.true, if n₂ < 0 then -(n₁ * d₂) else n₁ * d₂, d₁ * n₂.natAbs)
+  | _ => none
+
+/-- The single literal Triton receives for a compound expression of
+literals: Python evaluates it first. An integer value gives an integer
+literal (`1 + 2` is `3`, `7 // 2` is `3`), a float value a float literal.
+`none` for a bare literal or anything else. -/
+partial def foldedPythonNumber? (stx : TSyntax `tritonExpr) : MacroM (Option (TSyntax `tritonExpr)) := do
+  let rec compound : TSyntax `tritonExpr → Bool
+    | `(tritonExpr| ($inner:tritonExpr)) => compound inner
+    | `(tritonExpr| $_:tritonExpr + $_:tritonExpr) | `(tritonExpr| $_:tritonExpr - $_:tritonExpr)
+    | `(tritonExpr| $_:tritonExpr * $_:tritonExpr) | `(tritonExpr| $_:tritonExpr / $_:tritonExpr)
+    | `(tritonExpr| $_:tritonExpr // $_:tritonExpr) | `(tritonExpr| $_:tritonExpr % $_:tritonExpr) => Bool.true
+    | _ => Bool.false
+  unless compound stx do return none
+  if let some (Bool.false, value, _) := pythonConstant? stx then
+    let magnitude := Syntax.mkNumLit (toString value.natAbs)
+    if value < 0 then return some (← `(tritonExpr| (-$magnitude:num)))
+    else return some (← `(tritonExpr| $magnitude:num))
+  let some (Bool.true, n, d) := pythonConstant? stx | return none
+  -- Where Python's double is the double nearest the exact value of the
+  -- expression, and that value has a finite decimal expansion, write the exact
+  -- value: `0.1 * 0.3` reads `0.03`. Otherwise write the double: `0.1 + 0.2`
+  -- is `0.30000000000000004`, not the double of `0.3`.
+  let exactLiteral : Option (TSyntax `scientific) := do
+    let (_, m, e) ← exactConstant? stx
+    if (m < 0) != (n < 0) || m == 0 then none
+    -- The double Python computed must be the double nearest the exact value,
+    -- so that the written decimal is that double in every context.
+    let (_, nearest, scale) ← pythonConstant?.toDouble m.natAbs e
+    if !sameRational (nearest.natAbs, scale) (n.natAbs, d) then none
+    finiteDecimalLiteral? m.natAbs e
+  let literal := exactLiteral.getD (dyadicDecimalLiteral n.natAbs d)
+  if n < 0 then return some (← `(tritonExpr| -$literal:scientific))
+  else return some (← `(tritonExpr| $literal:scientific))
+
+/-- Triton makes an fp8 fill value of `tl.full` an fp32 constant and truncates
+that scalar to fp8. The NVIDIA backend compiles the truncation only when it
+loses nothing: the fp32 value must be an fp8 value. -/
+partial def rejectInexactFP8Fill (dtype : DInfo) (v : TSyntax `tritonExpr) : MacroM Unit := do
+  -- significant bits, exponent of the smallest unit, largest value
+  let some (bits, unit, largest) := (match dtype with
+    | .f8e5 => some (3, 16, 57344)
+    | .f8e4 => some (4, 9, 448)
+    | _ => (none : Option (Nat × Nat × Nat))) | return
+  let failure := "tl.full: Triton compiles an fp8 fill value only when fp8 represents it exactly; fill in fp32 and convert with .to(...)"
+  let term : Option Syntax := match v with
+    | `(tritonExpr| $x:scientific) => some x.raw
+    | `(tritonExpr| $x:num) => some x.raw
+    | `(tritonExpr| -$x:scientific) => some x.raw
+    | `(tritonExpr| -$x:num) => some x.raw
+    | _ => none
+  match v with
+  | `(tritonExpr| ($inner:tritonExpr)) => rejectInexactFP8Fill dtype inner
+  | _ =>
+    let some (_, n, d) := term.bind literalRational? | Macro.throwError failure
+    if n == 0 then return
+    let some (n32, d32) := pythonFloatAsFP32? n d | Macro.throwError failure
+    let exact := sameRational (roundPositiveRational bits n32 d32) (n32, d32) &&
+      n32 ≤ largest * d32 && (n32 * 2 ^ unit) % d32 == 0
+    unless exact do Macro.throwError failure
+
+/-- Reject a literal whose fp32 value depends on the intermediate double. -/
+def checkLiteralThroughDouble (stx : Syntax) (x : TSyntax `scientific) : MacroM Unit := do
+  let (mantissa, negativeExponent, exponent) := x.getScientific
+  if exponent > 400 then return
+  let (n, d) := if negativeExponent then (mantissa, 10 ^ exponent) else (mantissa * 10 ^ exponent, 1)
+  if doubleThenFP32Differs n d then
+    Macro.throwErrorAt stx "floating literal: Python reads it as a double and Triton rounds that double to fp32, which differs from rounding the decimal to fp32 directly; write the literal with at most 17 significant digits of the intended double"
+
 def expandLeanAntiquoteAs? (dtype : DInfo) (e : TSyntax `tritonExpr) :
     MacroM (Option EOut) := do
   match e with
@@ -165,14 +499,20 @@ def expandLeanAntiquoteAs? (dtype : DInfo) (e : TSyntax `tritonExpr) :
     if let some out ← suppliedFP32Literal? e then return some out
   match e with
   | `(tritonExpr| $($t:term)) =>
+      -- A Lean value at a narrow type: fp32 first, as Triton materialises a
+      -- Python float, then the narrow type.
       let out ←
         match dtype with
         | .real => pure (← `(Op.const $t), .real)
         | .fp32 => pure (← `(Op.constFloat FloatDType.fp32 $t), .fp32)
-        | .fp16 => pure (← `(Op.constFloat FloatDType.fp16 $t), .fp16)
-        | .bf16 => pure (← `(Op.constFloat FloatDType.bf16 $t), .bf16)
-        | .f8e4 => pure (← `(Op.constFloat FloatDType.f8e4 $t), .f8e4)
-        | .f8e5 => pure (← `(Op.constFloat FloatDType.f8e5 $t), .f8e5)
+        | .fp16 => pure (← `(Op.castFloat FloatDType.fp32 FloatDType.fp16
+            (Op.constFloat FloatDType.fp32 $t)), .fp16)
+        | .bf16 => pure (← `(Op.castFloat FloatDType.fp32 FloatDType.bf16
+            (Op.constFloat FloatDType.fp32 $t)), .bf16)
+        | .f8e4 => pure (← `(Op.castFloat FloatDType.fp32 FloatDType.f8e4
+            (Op.constFloat FloatDType.fp32 $t)), .f8e4)
+        | .f8e5 => pure (← `(Op.castFloat FloatDType.fp32 FloatDType.f8e5
+            (Op.constFloat FloatDType.fp32 $t)), .f8e5)
         | .nat => pure (← `(Op.constNat $t), .nat)
         | .int => pure (← `(Op.constInt $t), .int)
         | .bool => pure (← `(Op.constBool $t), .bool)
@@ -188,7 +528,8 @@ def expandLeanAntiquoteAs (dtype : DInfo) (e : TSyntax `tritonExpr) :
   | some out => pure out
   | none => Macro.throwError "$(...): expected a Lean antiquotation"
 
-def realMathTerm (ctx : String) (e : EOut) : MacroM (TSyntax `term) := do
+/-- An operand of a construct that widens every floating type to fp32. -/
+def widenedMathTerm (ctx : String) (e : EOut) : MacroM (TSyntax `term) := do
   match e.dtype with
   | .real => pure e.term
   | .fp32 | .fp16 | .bf16 | .f8e4 | .f8e5 | .floatVar _ =>
@@ -198,8 +539,85 @@ def realMathTerm (ctx : String) (e : EOut) : MacroM (TSyntax `term) := do
       ensureDType .real e.dtype ctx
       pure e.term
 
+/-- The operand of a Triton math intrinsic. Triton accepts fp32 and fp64
+operands only and rejects fp16, bf16 and the 8-bit floating types at
+compilation; the source must widen such an operand with `.to(tl.float32)`. -/
+def realMathTerm (ctx : String) (e : EOut) : MacroM (TSyntax `term) := do
+  let narrow? : Option String := match e.dtype with
+    | .fp16 => some "fp16" | .bf16 => some "bf16"
+    | .f8e4 => some "fp8e4nv" | .f8e5 => some "fp8e5" | _ => none
+  match narrow? with
+  | some name =>
+      Macro.throwError (ctx ++ ": Triton accepts fp32 or fp64 operands only, got " ++ name ++
+        "; widen the operand with .to(tl.float32)")
+  | none => widenedMathTerm ctx e
+
+/-- Triton 3.7.1 cannot compile arithmetic, negation, comparison of two
+values, or a sum whose operands have an 8-bit floating type: its NVIDIA
+backend fails on them. It compiles conversions, `tl.abs` and operations whose
+other operand first promotes the value to a wider type. -/
+def rejectFloat8 (ctx : String) (d : DInfo) : MacroM Unit := do
+  if d == .f8e4 || d == .f8e5 then
+    Macro.throwError (ctx ++ ": Triton cannot compile this operation on fp8 operands; " ++
+      "widen them with .to(tl.float16) or .to(tl.float32)")
+
+/-- A Python float compared with a typed floating tensor. Triton makes the
+float an fp32 constant, also beside an fp64 tensor, where the fp32 value is
+then widened; `tl.maximum` and `tl.minimum` do the same. The model's
+comparison carries no precision of its own, so the constant carries the fp32
+rounding itself. A literal that is an fp32 value already is left as written. -/
+def fp32ComparisonConstant (other e : EOut) (fp64Only : Bool := Bool.false) : MacroM EOut := do
+  unless e.dtype == .real && e.computeDType?.isNone do return e
+  let typed :=
+    if fp64Only then other.computeDType? == some .real
+    else other.dtype == .fp32 || (other.dtype == .real && other.computeDType?.isSome)
+  unless typed do return e
+  match e.term with
+  | `(Op.const $v) =>
+      let exact := match literalRational? v with
+        | some (_, n, d) =>
+            n == 0 || (match pythonFloatAsFP32? n d with
+              | some v32 => sameRational v32 (n, d)
+              | none => Bool.false)
+        | none => Bool.false
+      if exact then return e
+      return { e with term := ← `(Op.castFloat FloatDType.fp32 FloatDType.real
+        (Op.constFloat FloatDType.fp32 $v)) }
+  | _ => return e
+
+/-- A Python float from a `tl.static_range` index beside an fp64 tensor in
+arithmetic, or as the other branch of `tl.where`, is an fp64 constant: the
+double itself, with no fp32 step. In a comparison and in `tl.maximum` or
+`tl.minimum` Triton makes the fp32 constant first, so this is not used there. -/
+def pythonDoubleBeside64 (other : EOut) (e : EOut) : MacroM EOut := do
+  if let some d := pythonDoubleMarker? e.term then
+    if e.computeDType?.isNone && other.computeDType? == some .real then
+      return ⟨d, .real, e.shape,
+        some (← `(ComputeExpr.compute (ComputeOp.alg ComputeDType.fp64 $d))), some .real⟩
+  return e
+
+/-- A Lean value beside a bf16, fp16 or fp8 operand is a Python number in the
+source: it is expanded as a real constant, like a written literal, so that
+the same rules give it the operand's type. Antiquotes otherwise default to a
+natural number. -/
+def antiquoteBesideNarrow (other : EOut) (stx : TSyntax `tritonExpr) (e : EOut) : MacroM EOut := do
+  unless e.dtype == .nat &&
+      (other.dtype == .bf16 || other.dtype == .fp16 || other.dtype == .f8e4 || other.dtype == .f8e5) do
+    return e
+  match stx with
+  | `(tritonExpr| $($_:term)) =>
+      match ← expandLeanAntiquoteAs? .real stx with
+      | some out => pure out
+      | none => pure e
+  | _ => pure e
+
+/-- `tl.cast($(c), tl.bfloat16)`: the Lean value is a Python number. -/
+def antiquoteCastOperand (dst : DInfo) (stx : TSyntax `tritonExpr) (e : EOut) : MacroM EOut :=
+  antiquoteBesideNarrow ⟨e.term, dst, e.shape, none, none⟩ stx e
+
 /-- Numerical widening for explicitly typed floating operands. -/
 def coerceFloatOperand (dst : DInfo) (e : EOut) : MacroM EOut := do
+  let e ← narrowLiteralOperand dst e
   if e.dtype == dst then return e
   let srcProof ← e.dtype.floatProof
   let dstProof ← dst.floatProof
@@ -240,6 +658,519 @@ def coerceRealArithOperands (ctx : String) (a b : EOut) : MacroM (EOut × EOut) 
       pure (← coerceFloatOperand .fp16 a, ← coerceFloatOperand .fp16 b)
   | _, _ =>
       pure (a, b)
+
+/-- Whether an assigned expression is an int32 tensor scalar in Triton:
+`tl.program_id`, `tl.num_programs`, or a variable already recorded as one. -/
+partial def tensorScalarSource (env : Env) : TSyntax `tritonExpr → Bool
+  | `(tritonExpr| ($inner:tritonExpr)) => tensorScalarSource env inner
+  | `(tritonExpr| tl.program_id($_:tritonExpr))
+  | `(tritonExpr| tl.program_id(axis=$_:tritonExpr))
+  | `(tritonExpr| tl.num_programs($_:tritonExpr))
+  | `(tritonExpr| tl.num_programs(axis=$_:tritonExpr)) => Bool.true
+  | `(tritonExpr| $j:ident) => envIsTensorIndex env j.getId.toString
+  | _ => Bool.false
+
+/-- The unsigned width of the storage a pointer expression points into: a
+region declared with an unsigned type, a pointer variable assigned from one,
+and offsets of these. -/
+partial def unsignedPointerWidth? (env : Env) (regionWidth : String → Option Nat) :
+    TSyntax `tritonExpr → Option Nat
+  | `(tritonExpr| $i:ident) =>
+      regionWidth i.getId.toString <|> envUnsignedPointerWidth? env i.getId.toString
+  | `(tritonExpr| ($e:tritonExpr)) => unsignedPointerWidth? env regionWidth e
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) =>
+      unsignedPointerWidth? env regionWidth a <|> unsignedPointerWidth? env regionWidth b
+  | `(tritonExpr| $a:tritonExpr - $_:tritonExpr) => unsignedPointerWidth? env regionWidth a
+  | _ => none
+
+/-- A Python integer, which Triton gives the type of the tensor beside it in
+arithmetic: a literal, a name that is not a kernel variable, and arithmetic
+on these. -/
+partial def pythonIntegerSyntax (env : Env) : TSyntax `tritonExpr → Bool
+  | `(tritonExpr| $_:num) => Bool.true
+  | `(tritonExpr| $i:ident) => !env.any fun entry => entry.1 == i.getId.toString
+  | `(tritonExpr| ($e:tritonExpr)) => pythonIntegerSyntax env e
+  | `(tritonExpr| -$e:tritonExpr) => pythonIntegerSyntax env e
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) | `(tritonExpr| $a:tritonExpr - $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) | `(tritonExpr| $a:tritonExpr // $b:tritonExpr) =>
+      pythonIntegerSyntax env a && pythonIntegerSyntax env b
+  | _ => Bool.false
+
+/-- Triton 3.7.1 integer promotion, for the unsigned widths of two operands.
+Two unsigned operands give the wider type. A Python integer takes the type of
+the tensor beside it. Any other integer operand here is int32: beside uint32
+or uint64 the result is that unsigned type, beside uint8 or uint16 it is
+int32, which is not unsigned. -/
+def joinUnsignedWidth (a b : Option Nat) (aPython bPython : Bool) : Option Nat :=
+  match a, b with
+  | some x, some y => some (max x y)
+  | some x, none => if bPython || x ≥ 32 then some x else none
+  | none, some y => if aPython || y ≥ 32 then some y else none
+  | none, none => none
+
+/-- The unsigned width of an expression's Triton type: 8, 16, 32 or 64, or
+`none` when the type is not unsigned. A variable carries the width recorded
+when it was assigned; a conversion or a load names it; arithmetic, bitwise
+operations, shifts and `tl.where` follow Triton's promotion. -/
+partial def unsignedWidthIn (env : Env) (regionWidth : String → Option Nat) :
+    TSyntax `tritonExpr → Option Nat
+  | `(tritonExpr| $i:ident) => envUnsignedWidth? env i.getId.toString
+  | `(tritonExpr| ($e:tritonExpr)) => unsignedWidthIn env regionWidth e
+  | `(tritonExpr| tl.cast($_:tritonExpr, $dt:tritonDType)) => unsignedDTypeWidth? dt
+  | `(tritonExpr| tl.load($p:tritonExpr $[, $kwargs:tritonMemKwarg]*))
+  | `(tritonExpr| tl.load($p:tritonExpr, $_:tritonExpr $[, $kwargs:tritonMemKwarg]*)) =>
+      unsignedPointerWidth? env regionWidth p <|> kwargs.findSome? fun kw => match kw with
+        | `(tritonMemKwarg| $name:ident = $dt:tritonDType) =>
+            if name.getId.eraseMacroScopes.toString == "dtype" then unsignedDTypeWidth? dt
+            else none
+        | _ => none
+  | `(tritonExpr| -$a:tritonExpr) | `(tritonExpr| ~$a:tritonExpr) => unsignedWidthIn env regionWidth a
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) | `(tritonExpr| $a:tritonExpr - $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) | `(tritonExpr| $a:tritonExpr // $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr % $b:tritonExpr) | `(tritonExpr| $a:tritonExpr & $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr | $b:tritonExpr) | `(tritonExpr| $a:tritonExpr ^ $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr << $b:tritonExpr) | `(tritonExpr| $a:tritonExpr >> $b:tritonExpr)
+  | `(tritonExpr| tl.where($_:tritonExpr, $a:tritonExpr, $b:tritonExpr)) =>
+      joinUnsignedWidth (unsignedWidthIn env regionWidth a) (unsignedWidthIn env regionWidth b)
+        (pythonIntegerSyntax env a) (pythonIntegerSyntax env b)
+  -- Triton 3.7.1 makes a Python integer int32 here: `tl.maximum(b, 1)` of a
+  -- uint8 value is int32.
+  | `(tritonExpr| tl.maximum($a:tritonExpr, $b:tritonExpr))
+  | `(tritonExpr| tl.minimum($a:tritonExpr, $b:tritonExpr)) =>
+      joinUnsignedWidth (unsignedWidthIn env regionWidth a) (unsignedWidthIn env regionWidth b)
+        Bool.false Bool.false
+  -- Triton 3.7.1: reductions widen uint8 and uint16 to 32 bits first. The
+  -- sum is then uint32; the maximum and minimum are int32. uint32 and uint64
+  -- keep their type.
+  | `(tritonExpr| tl.sum($a:tritonExpr $[, $_:tritonReduceKwarg]*)) =>
+      (unsignedWidthIn env regionWidth a).map (max 32)
+  | `(tritonExpr| tl.max($a:tritonExpr $[, $_:tritonReduceKwarg]*))
+  | `(tritonExpr| tl.min($a:tritonExpr $[, $_:tritonReduceKwarg]*)) =>
+      (unsignedWidthIn env regionWidth a).filter (· ≥ 32)
+  -- These give another type whatever their operand is.
+  | `(tritonExpr| $_:tritonExpr < $_:tritonExpr) | `(tritonExpr| $_:tritonExpr > $_:tritonExpr)
+  | `(tritonExpr| $_:tritonExpr <= $_:tritonExpr) | `(tritonExpr| $_:tritonExpr >= $_:tritonExpr)
+  | `(tritonExpr| $_:tritonExpr == $_:tritonExpr) | `(tritonExpr| $_:tritonExpr != $_:tritonExpr) =>
+      none
+  | `(tritonExpr| tl.argmax($_:tritonExpr $[, $_:tritonReduceKwarg]*))
+  | `(tritonExpr| tl.argmin($_:tritonExpr $[, $_:tritonReduceKwarg]*)) => none
+  | stx =>
+      if stx.raw.isOfKind ``tritonMethodCast || stx.raw.isOfKind ``tritonIdentMethodCast ||
+          stx.raw.isOfKind ``tritonIdentMethodCastSpaced then
+        unsignedDTypeWidth? ⟨stx.raw[4]⟩
+      else
+        -- Every other form (indexing, `tl.abs`, `tl.flip`, `tl.trans`, a
+        -- reshape, a broadcast, `tl.zeros_like`, `tl.full` with an unsigned
+        -- type) keeps the element type of its operand or names it, so the
+        -- widest unsigned part inside is the result's width. The record is
+        -- only attached to an unsigned result.
+        stx.raw.getArgs.foldl (init := none) fun acc child =>
+          if child.isAtom || child.isMissing then acc
+          else
+            let width := unsignedDTypeWidth? ⟨child⟩ <|>
+              unsignedWidthIn env regionWidth ⟨child⟩
+            match acc, width with
+            | some x, some y => some (max x y)
+            | some x, none => some x
+            | none, other => other
+
+/-- `unsignedWidthIn` where no region declaration is consulted: loads are
+recognised by their `dtype=` annotation alone. -/
+def unsignedWidth? (env : Env) (e : TSyntax `tritonExpr) : Option Nat :=
+  unsignedWidthIn env (fun _ => none) e
+
+/-- The unsigned record after an assignment: the assigned variable has the
+unsigned width of the assigned expression, and a pointer variable points into
+unsigned storage when the assigned pointer does. -/
+def followUnsigned (env newEnv : Env) (regionWidth : String → Option Nat)
+    (stmt : TSyntax `tritonStmt) : Env :=
+  let target : Option (String × Option Nat × Option Nat) :=
+    match stmt with
+    | `(tritonStmt| $i:ident = $e:tritonExpr) | `(tritonStmt| $i:ident := $e:tritonExpr) =>
+        some (i.getId.toString, unsignedWidthIn env regionWidth e,
+          unsignedPointerWidth? env regionWidth e)
+    | `(tritonStmt| $i:ident += $e:tritonExpr) | `(tritonStmt| $i:ident -= $e:tritonExpr)
+    | `(tritonStmt| $i:ident *= $e:tritonExpr) =>
+        some (i.getId.toString,
+          joinUnsignedWidth (envUnsignedWidth? env i.getId.toString)
+            (unsignedWidthIn env regionWidth e) Bool.false (pythonIntegerSyntax env e),
+          envUnsignedPointerWidth? env i.getId.toString)
+    | _ => none
+  match target, newEnv with
+  | some (name, value, pointer), entry :: _ =>
+      if entry.1 != name then newEnv
+      else if entry.2.1 == .nat then
+        match value, envUnsignedWidth? newEnv name with
+        | some width, none => markUnsigned width newEnv
+        | _, _ => newEnv
+      else if entry.2.1 == .ptr then
+        match pointer, envUnsignedPointerWidth? newEnv name with
+        | some width, none => markUnsignedPointer width newEnv
+        | _, _ => newEnv
+      else newEnv
+  | _, _ => newEnv
+
+/-- An update of an unsigned variable (`u += v`, `u = u + v`) written as the
+plain assignment of the unsigned expression, so the wrap at its width applies. -/
+def unsignedAssignment (env : Env) (stmt : TSyntax `tritonStmt)
+    (regionWidth : String → Option Nat := fun _ => none) : MacroM (TSyntax `tritonStmt) := do
+  let natural (i : Ident) : Bool :=
+    match env.find? (fun entry => entry.1 == i.getId.toString) with
+    | some entry => entry.2.1 == .nat
+    | none => Bool.false
+  let unsigned (i : Ident) (e : TSyntax `tritonExpr) : Bool :=
+    natural i && (joinUnsignedWidth (envUnsignedWidth? env i.getId.toString)
+      (unsignedWidthIn env regionWidth e) Bool.false (pythonIntegerSyntax env e)).isSome
+  match stmt with
+  | `(tritonStmt| $i:ident += $e:tritonExpr) =>
+      if unsigned i e then `(tritonStmt| $i:ident = ($i:ident + ($e))) else pure stmt
+  | `(tritonStmt| $i:ident -= $e:tritonExpr) =>
+      -- Every natural difference goes through the `-` expression, which
+      -- states when it exists.
+      if natural i == Bool.true then `(tritonStmt| $i:ident = ($i:ident - ($e))) else pure stmt
+  | `(tritonStmt| $i:ident *= $e:tritonExpr) =>
+      if unsigned i e then `(tritonStmt| $i:ident = ($i:ident * ($e))) else pure stmt
+  | `(tritonStmt| $i:ident = $j:ident + $e:tritonExpr) =>
+      if unsigned j e then `(tritonStmt| $i:ident = ($j:ident + $e)) else pure stmt
+  | `(tritonStmt| $i:ident := $j:ident + $e:tritonExpr) =>
+      if unsigned j e then `(tritonStmt| $i:ident := ($j:ident + $e)) else pure stmt
+  | _ => pure stmt
+
+/-- An update of a variable (`v += e`, `v = v + e`) written as the plain
+assignment of the expression, so the rules of the expression apply: an
+integer literal beside an integer is an integer and beside a bf16 value is
+bf16, a Python float or a float tensor beside an integer makes the result
+fp32, and `/=` on integers is Triton's true division in fp32. This covers
+every variable but pointers and the default floating carrier, whose updates
+already follow those rules. -/
+def signedAssignment (env : Env) (stmt : TSyntax `tritonStmt) : MacroM (TSyntax `tritonStmt) := do
+  let signed (i : Ident) : Bool :=
+    match env.find? (fun entry => entry.1 == i.getId.toString) with
+    | some entry =>
+        [DInfo.int, .int8, .int32, .nat, .bf16, .fp16, .f8e4, .f8e5, .bool].contains entry.2.1
+    | none => Bool.false
+  match stmt with
+  | `(tritonStmt| $i:ident += $e:tritonExpr) =>
+      if signed i == Bool.true then `(tritonStmt| $i:ident = ($i:ident + ($e))) else pure stmt
+  | `(tritonStmt| $i:ident -= $e:tritonExpr) =>
+      if signed i == Bool.true then `(tritonStmt| $i:ident = ($i:ident - ($e))) else pure stmt
+  | `(tritonStmt| $i:ident *= $e:tritonExpr) =>
+      if signed i == Bool.true then `(tritonStmt| $i:ident = ($i:ident * ($e))) else pure stmt
+  | `(tritonStmt| $i:ident /= $e:tritonExpr) =>
+      if signed i == Bool.true then `(tritonStmt| $i:ident = ($i:ident / ($e))) else pure stmt
+  | `(tritonStmt| $i:ident = $j:ident + $e:tritonExpr) =>
+      if (signed j && i.getId == j.getId) == Bool.true then `(tritonStmt| $i:ident = ($j:ident + $e)) else pure stmt
+  | `(tritonStmt| $i:ident = $j:ident - $e:tritonExpr) =>
+      if (signed j && i.getId == j.getId) == Bool.true then `(tritonStmt| $i:ident = ($j:ident - $e)) else pure stmt
+  | `(tritonStmt| $i:ident = $j:ident * $e:tritonExpr) =>
+      if (signed j && i.getId == j.getId) == Bool.true then `(tritonStmt| $i:ident = ($j:ident * $e)) else pure stmt
+  | `(tritonStmt| $i:ident = $j:ident / $e:tritonExpr) =>
+      if (signed j && i.getId == j.getId) == Bool.true then `(tritonStmt| $i:ident = ($j:ident / $e)) else pure stmt
+  | _ => pure stmt
+
+/-- A numeric literal behind `Op.constNat`, through parentheses and type
+ascriptions. -/
+partial def constNatLiteral? (t : TSyntax `term) : Option Nat :=
+  let rec go (raw : Syntax) (fuel : Nat) : Option Nat :=
+    match fuel with
+    | 0 => none
+    | fuel + 1 =>
+        match raw.isNatLit? with
+        | some n => some n
+        | none =>
+            if raw.getKind == ``Lean.Parser.Term.paren ||
+                raw.getKind == ``Lean.Parser.Term.typeAscription then go raw[1] fuel
+            else none
+  match t with
+  | `(Op.constNat $n:term) => go n.raw 8
+  | _ => none
+
+/-- A difference on the natural carrier. The carrier holds Triton's int32 and
+int64 values that are known nonnegative; their difference is negative in
+Triton when the subtrahend is larger, which the carrier cannot hold, so the
+difference exists only when the minuend is at least the subtrahend. Two
+literals in that order need no condition. -/
+def requireNaturalDifference (e : EOut) : MacroM EOut := do
+  unless e.dtype == .nat && e.computeTerm.isNone do return e
+  match e.term with
+  | `(Op.sub $_ $bc $x $y) =>
+      match constNatLiteral? x, constNatLiteral? y with
+      | some a, some b => if b ≤ a then return e
+      | _, _ => pure ()
+      return { e with term := ← `(Op.natRequire (Op.ge ComparableDType.nat $bc $x $y) $e.term) }
+  | _ => return e
+
+/-- A term computed by Python before Triton compiles the kernel: constants and
+integer arithmetic on them, with no register, load, program index or range. -/
+partial def staticIntegerTerm (t : Syntax) : Bool :=
+  let allowed : List Name :=
+    [`Op.constNat, `Op.constInt, `Op.add, `Op.sub, `Op.mul, `Op.div, `Op.mod, `Op.floorDiv,
+     `Op.tritonDiv, `Op.tritonMod, `Op.truncDiv, `Op.truncMod, `Op.castNatToInt, `Op.castIntToNat,
+     `Op.natRequire, `Op.intRequire, `Op.ge, `Op.ne, `Op.full]
+  let rec go (raw : Syntax) : Bool :=
+    if raw.isIdent then
+      let name := raw.getId.eraseMacroScopes
+      !(name.getPrefix == `Op) || allowed.contains name
+    else raw.getArgs.all go
+  go t
+
+/-- The divisor of an integer `//` or `%`. Triton's division instruction has
+no defined result for a zero divisor, so the divisor exists only when it is
+nonzero. A nonzero literal needs no condition, and neither does a division
+whose operands Python computes before compilation, where a zero divisor is a
+Python error and no kernel exists. -/
+def requireNonzeroDivisor (ctx : String) (dividend divisor : EOut) : MacroM EOut := do
+  unless divisor.dtype == .nat || divisor.dtype == .int do return divisor
+  if divisor.computeTerm.isSome then return divisor
+  let rec nonzeroLiteral (raw : Syntax) (fuel : Nat) : Bool :=
+    match fuel with
+    | 0 => Bool.false
+    | fuel + 1 =>
+        match raw.isNatLit? with
+        | some n => n != 0
+        | none =>
+            if raw.getKind == ``Lean.Parser.Term.paren ||
+                raw.getKind == ``Lean.Parser.Term.typeAscription then nonzeroLiteral raw[1] fuel
+            else match (⟨raw⟩ : TSyntax `term) with
+              | `(Int.ofNat $n) => nonzeroLiteral n.raw fuel
+              | `(-$n) => nonzeroLiteral n.raw fuel
+              | _ => Bool.false
+  let literal : Bool := match divisor.term with
+    | `(Op.constInt $n:term) | `(Op.constNat $n:term) => nonzeroLiteral n.raw 8
+    | _ => Bool.false
+  if literal then return divisor
+  if staticIntegerTerm dividend.term.raw && staticIntegerTerm divisor.term.raw then return divisor
+  let (bc, _) ← broadcastTerm divisor.shape SInfo.scalar ctx
+  if divisor.dtype == .nat then
+    return { divisor with term := ← `(Op.natRequire
+      (Op.ne ComparableDType.nat $bc $divisor.term (Op.constNat 0)) $divisor.term) }
+  return { divisor with term := ← `(Op.intRequire
+    (Op.ne ComparableDType.int $bc $divisor.term (Op.constInt 0)) $divisor.term) }
+
+/-- Replace each use of a variable that holds an integer literal by the
+literal. Triton types a Python integer by the tensor beside it, and the
+rules for a literal are the ones the expression expanders apply. -/
+partial def substitutePythonIntegers (env : Env) (raw : Syntax) : MacroM Syntax := do
+  if let `(tritonExpr| $i:ident) := (⟨raw⟩ : TSyntax `tritonExpr) then
+    match envPythonInteger? env i.getId.toString with
+    | some value =>
+        let magnitude := Syntax.mkNumLit (toString value.natAbs)
+        if value < 0 then return (← `(tritonExpr| (-$magnitude:num))).raw
+        else return (← `(tritonExpr| $magnitude:num)).raw
+    | none => return raw
+  match raw with
+  | .node info kind args => return .node info kind (← args.mapM (substitutePythonIntegers env))
+  | other => return other
+
+/-- A float literal, with or without a sign. -/
+partial def floatLiteralSyntax : TSyntax `tritonExpr → Bool
+  | `(tritonExpr| ($e:tritonExpr)) => floatLiteralSyntax e
+  | `(tritonExpr| $_:scientific) | `(tritonExpr| -$_:scientific) => Bool.true
+  | _ => Bool.false
+
+/-- A float literal assigned to a variable, as the fp32 value Triton gives
+the variable: the decimal rounded to a double and then to fp32. A literal
+that fp32 represents exactly is returned unchanged. A nonzero value outside
+the normal fp32 range is an fp64 tensor in Triton 3.7.1, and arithmetic
+beside it is fp64 arithmetic; that is rejected. -/
+partial def fp32AssignedLiteral (e : TSyntax `tritonExpr) : MacroM (TSyntax `tritonExpr) := do
+  let rounded (x : TSyntax `scientific) : MacroM (TSyntax `scientific) := do
+    let outside : MacroM (TSyntax `scientific) := Macro.throwErrorAt x
+      "a float outside the normal fp32 range assigned to a variable is an fp64 tensor in Triton, and arithmetic beside it is fp64 arithmetic; this is not modelled"
+    let (mantissa, negativeExponent, exponent) := x.getScientific
+    if mantissa == 0 then return x
+    if exponent > 400 then outside else
+    let (n, d) := if negativeExponent then (mantissa, 10 ^ exponent) else (mantissa * 10 ^ exponent, 1)
+    match pythonFloatAsFP32? n d with
+    | some v => pure (if sameRational v (n, d) then x else (finiteDecimalLiteral? v.1 v.2).getD x)
+    | none => outside
+  match e with
+  | `(tritonExpr| ($inner:tritonExpr)) => fp32AssignedLiteral inner
+  | `(tritonExpr| $x:scientific) =>
+      let y ← rounded x
+      `(tritonExpr| $y:scientific)
+  | `(tritonExpr| -$x:scientific) =>
+      let y ← rounded x
+      `(tritonExpr| -$y:scientific)
+  | _ => pure e
+
+/-- The value of a Python integer literal, with its sign. -/
+partial def pythonIntegerLiteralValue? : TSyntax `tritonExpr → Option Int
+  | `(tritonExpr| ($e:tritonExpr)) => pythonIntegerLiteralValue? e
+  | `(tritonExpr| $n:num) => some n.getNat
+  | `(tritonExpr| -$n:num) => some (-(n.getNat : Int))
+  | _ => none
+
+/-- Triton 3.7.1 gives a Python integer the type of the integer tensor beside
+it in arithmetic, a bitwise operation, a shift and `tl.where`, and rejects
+the program when that type cannot hold the integer: `b + 300` on uint8,
+`u + -1` on any unsigned type, `i + 2147483648` on int32. The tensor's type
+is known here for an unsigned value and for an int8 or int32 variable. -/
+def rejectPythonIntegerOutOfRange (env : Env) (stx : TSyntax `tritonExpr) : MacroM Unit := do
+  let operands : Option (TSyntax `tritonExpr × TSyntax `tritonExpr) := match stx with
+    | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) | `(tritonExpr| $a:tritonExpr - $b:tritonExpr)
+    | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) | `(tritonExpr| $a:tritonExpr // $b:tritonExpr)
+    | `(tritonExpr| $a:tritonExpr % $b:tritonExpr) | `(tritonExpr| $a:tritonExpr & $b:tritonExpr)
+    | `(tritonExpr| $a:tritonExpr | $b:tritonExpr) | `(tritonExpr| $a:tritonExpr ^ $b:tritonExpr)
+    | `(tritonExpr| $a:tritonExpr << $b:tritonExpr) | `(tritonExpr| $a:tritonExpr >> $b:tritonExpr)
+    | `(tritonExpr| tl.where($_:tritonExpr, $a:tritonExpr, $b:tritonExpr)) => some (a, b)
+    | _ => none
+  let some (a, b) := operands | return
+  let variableDType? (e : TSyntax `tritonExpr) : Option DInfo := match e with
+    | `(tritonExpr| ($i:ident)) | `(tritonExpr| $i:ident) =>
+        (env.find? fun entry => entry.1 == i.getId.toString).map (·.2.1)
+    | _ => none
+  let check (tensor literal : TSyntax `tritonExpr) : MacroM Unit := do
+    let some value := pythonIntegerLiteralValue? literal | return
+    let range : Option (String × Int × Int) :=
+      match unsignedWidth? env tensor with
+      | some width => some ("uint" ++ toString width, 0, 2 ^ width - 1)
+      | none => match variableDType? tensor with
+        | some .int8 => some ("int8", -128, 127)
+        | some .int32 => some ("int32", -2147483648, 2147483647)
+        | _ => none
+    let some (name, low, high) := range | return
+    if value < 0 && low == 0 then
+      Macro.throwErrorAt literal ("a negative Python integer beside a " ++ name ++ " tensor: Triton rejects this. Convert one of them explicitly")
+    unless low ≤ value && value ≤ high do
+      Macro.throwErrorAt literal ("Python integer " ++ toString value ++ " is out of range for " ++ name ++ ": Triton rejects this. Convert one of them explicitly")
+  check a b
+  check b a
+
+/-- The fill value of `tl.full` with an integer type, as Triton 3.7.1 builds
+the constant: an integer literal outside the type's range keeps its low bits
+(`tl.full((), 300, tl.uint8)` is 44, `tl.full((), 200, tl.int8)` is -56). A
+negative literal with an unsigned type is rejected, as Triton rejects it. -/
+def wrapIntegerFill (dt : TSyntax `tritonDType) (v : TSyntax `tritonExpr) :
+    MacroM (TSyntax `tritonExpr) := do
+  let some value := pythonIntegerLiteralValue? v | return v
+  let signedWidth : Option Nat := match dt with
+    | `(tritonDType| tl.int8) => some 8
+    | `(tritonDType| tl.int16) => some 16
+    | `(tritonDType| tl.int32) => some 32
+    | `(tritonDType| tl.int64) => some 64
+    | _ => none
+  let wrapped : Option Int ← match unsignedDTypeWidth? dt, signedWidth with
+    | some width, _ =>
+        if value < 0 then
+          Macro.throwErrorAt v ("tl.full: a negative fill value with an unsigned type: Triton rejects this")
+        pure (some (value % (2 ^ width : Int)))
+    | none, some width =>
+        let low := value % (2 ^ width : Int)
+        pure (some (if low ≥ (2 ^ (width - 1) : Int) then low - (2 ^ width : Int) else low))
+    | none, none => pure none
+  match wrapped with
+  | some result =>
+      if result == value then return v
+      let magnitude := Syntax.mkNumLit (toString result.natAbs)
+      if result < 0 then `(tritonExpr| -$magnitude:num) else `(tritonExpr| $magnitude:num)
+  | none => return v
+
+/-- Triton truncates an integer `other` to the element type of the pointer:
+beside uint8 storage, 300 is 44 and -1 is 255. -/
+def wrapUnsignedOther (env : Env) (regionWidth : String → Option Nat)
+    (stmt : TSyntax `tritonStmt) : MacroM (TSyntax `tritonStmt) := do
+  let wrap (p : TSyntax `tritonExpr) (kwargs : TSyntaxArray `tritonMemKwarg) :
+      MacroM (Option (TSyntaxArray `tritonMemKwarg)) := do
+    let some width := unsignedPointerWidth? env regionWidth p | return none
+    let mut result : TSyntaxArray `tritonMemKwarg := #[]
+    let mut changed := Bool.false
+    for kw in kwargs do
+      let next : TSyntax `tritonMemKwarg ← match kw with
+        | `(tritonMemKwarg| $name:ident = $value:tritonExpr) =>
+            if name.getId.eraseMacroScopes.toString != "other" then pure kw
+            else match pythonIntegerLiteralValue? value with
+              | some literal =>
+                  let low := (literal % (2 ^ width : Int)).natAbs
+                  if (low : Int) == literal then pure kw
+                  else do
+                    changed := Bool.true
+                    let wrapped := Syntax.mkNumLit (toString low)
+                    `(tritonMemKwarg| $name:ident = $wrapped:num)
+              | none => pure kw
+        | _ => pure kw
+      result := result.push next
+    return if changed then some result else none
+  let raw ← stmt.raw.replaceM fun node => do
+    match (⟨node⟩ : TSyntax `tritonExpr) with
+    | `(tritonExpr| tl.load($p:tritonExpr, $mask:tritonExpr $[, $kwargs:tritonMemKwarg]*)) =>
+        let some kwargs ← wrap p kwargs | return none
+        return some (← `(tritonExpr| tl.load($p:tritonExpr, $mask:tritonExpr $[, $kwargs:tritonMemKwarg]*))).raw
+    | `(tritonExpr| tl.load($p:tritonExpr $[, $kwargs:tritonMemKwarg]*)) =>
+        let some kwargs ← wrap p kwargs | return none
+        return some (← `(tritonExpr| tl.load($p:tritonExpr $[, $kwargs:tritonMemKwarg]*))).raw
+    | _ => return none
+  return ⟨raw⟩
+
+/-- An unsigned result reduced modulo 2^width, as Triton's instruction of
+that width leaves it. -/
+def wrapUnsigned (width : Nat) (ctx : String) (e : EOut) : MacroM EOut := do
+  unless e.dtype == .nat do return e
+  if e.computeTerm.isSome then
+    Macro.throwError (ctx ++ ": materialize a compute-only uint" ++ toString width ++ " value before arithmetic on it")
+  let (bc, _) ← broadcastTerm e.shape SInfo.scalar ctx
+  let modulus := Syntax.mkNumLit (toString (2 ^ width))
+  return { e with term := ← `(Op.mod IntegralDType.nat $bc $e.term (Op.constNat $modulus)) }
+
+/-- `u - v` on unsigned values: `(u + 2^width - v) mod 2^width`. The
+natural-number difference floors at zero, so the minuend is lifted first. -/
+def wrapUnsignedSub (width : Nat) (ctx : String) (minuend : SInfo) (e : EOut) : MacroM EOut := do
+  unless e.dtype == .nat do return e
+  let modulus := Syntax.mkNumLit (toString (2 ^ width))
+  match e.term with
+  | `(Op.sub $h $bc $x $y) =>
+      let (bcx, _) ← broadcastTerm minuend SInfo.scalar ctx
+      wrapUnsigned width ctx { e with
+        term := ← `(Op.sub $h $bc (Op.add $h $bcx $x (Op.constNat $modulus)) $y) }
+  | _ => Macro.throwError (ctx ++ ": uint" ++ toString width ++ " subtraction has an unexpected form")
+
+/-- A nonnegative integer literal. A negative one beside an unsigned value is
+not exempt. -/
+private def integerLiteralSyntax : TSyntax `tritonExpr → Bool
+  | `(tritonExpr| $_:num) => Bool.true
+  | _ => Bool.false
+
+/-- A signed integer operand beside an unsigned one of at least `minWidth`
+bits: whether the signed operand is the first, the unsigned width, and the
+signed operand's recorded type. A nonnegative literal is not signed here. -/
+def signedBesideUnsigned? (env : Env) (a b : TSyntax `tritonExpr) (a' b' : EOut)
+    (minWidth : Nat := 32) : Option (Bool × Nat × DInfo) :=
+  let signed (stx : TSyntax `tritonExpr) (e : EOut) : Bool :=
+    (e.dtype == .int || e.dtype == .int8 || e.dtype == .int32) && !integerLiteralSyntax stx
+  let wide (stx : TSyntax `tritonExpr) : Option Nat :=
+    (unsignedWidth? env stx).filter (· ≥ minWidth)
+  (if signed b b' then (wide a).map fun width => (Bool.false, width, b'.dtype) else none) <|>
+    (if signed a a' then (wide b).map fun width => (Bool.true, width, a'.dtype) else none)
+
+/-- The unsigned type Triton 3.7.1 converts a signed operand to. Beside uint64
+every signed type becomes uint64. Beside uint32 an int8, int16 or int32
+becomes uint32, but an int64 keeps its type and the uint32 is widened, so the
+signed operand's width must be recorded; arithmetic on the integer carrier
+does not record one. -/
+def unsignedTargetOfSigned (ctx : String) (width : Nat) (signedDType : DInfo) :
+    MacroM (TSyntax `tritonDType) := do
+  if width == 64 then `(tritonDType| tl.uint64)
+  else if signedDType == .int32 || signedDType == .int8 then `(tritonDType| tl.uint32)
+  else Macro.throwError (ctx ++ ": a signed integer beside a uint32 value is converted to uint32 in Triton when it is at most 32 bits wide, and the uint32 is widened when it is int64; the signed width is not recorded here. Convert one of them explicitly")
+
+/-- Triton converts a signed integer beside a uint32 or uint64 value to that
+unsigned type, so a negative value wraps. The operands with that conversion
+written out, when it applies. Beside uint8 or uint16 the result is the signed
+type and nothing is converted. -/
+def convertSignedBesideUnsigned (env : Env) (ctx : String)
+    (a b : TSyntax `tritonExpr) (a' b' : EOut) :
+    MacroM (Option (TSyntax `tritonExpr × TSyntax `tritonExpr)) := do
+  let some (signedFirst, width, signedDType) := signedBesideUnsigned? env a b a' b' | return none
+  let target ← unsignedTargetOfSigned ctx width signedDType
+  if signedFirst then return some (← `(tritonExpr| ($a).to($target:tritonDType)), b)
+  else return some (a, ← `(tritonExpr| ($b).to($target:tritonDType)))
+
+/-- Triton 3.7.1 rejects `/`, `//` and `%` between a signed and an unsigned
+integer of any width. -/
+def rejectSignedUnsignedDivision (env : Env) (ctx : String)
+    (a b : TSyntax `tritonExpr) (a' b' : EOut) : MacroM Unit := do
+  if (signedBesideUnsigned? env a b a' b' (minWidth := 8)).isSome then
+    Macro.throwError (ctx ++ ": Triton rejects `/`, `//` and `%` between a signed and an unsigned integer. Convert one of them explicitly")
 
 def coerceNatIntOperands (_ctx : String) (a b : EOut) : MacroM (EOut × EOut) := do
   let a := a.forgetStorageWidth

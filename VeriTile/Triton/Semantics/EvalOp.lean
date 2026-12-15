@@ -132,6 +132,7 @@ noncomputable def evalOp : Op dtype shape → BlockState → Option (Tile dtype 
   | .log2 a, s => return Tile.uop WithBot.realLog2 (← evalOp a s)
   | .sigmoid a, s => return Tile.uop WithBot.realSigmoid (← evalOp a s)
   | .sqrt a, s => return Tile.uop WithBot.realSqrt (← evalOp a s)
+  | .sqrtRN a, s => return Tile.uop WithBot.realSqrt (← evalOp a s)
   | .rsqrt a, s => return Tile.uop WithBot.realRsqrt (← evalOp a s)
   | .libdeviceRsqrt a, s => return Tile.uop WithBot.realRsqrt (← evalOp a s)
   | .tanh a, s => return Tile.uop WithBot.realTanh (← evalOp a s)
@@ -194,6 +195,9 @@ noncomputable def evalOp : Op dtype shape → BlockState → Option (Tile dtype 
   | .reduceMaxInt axis keepDims a, s => do
       let va ← evalOp a s
       Tile.reduceMaxInt axis keepDims va
+  | .reduceSumInt axis keepDims a, s => do
+      let va ← evalOp a s
+      Tile.reduceSumInt axis keepDims va
   | .reduceSum axis keepDims a, s => return Tile.reduceSum axis keepDims (← evalOp a s)
   | .reduceSumBool axis keepDims a, s => do
       let v ← evalOp a s
@@ -245,6 +249,14 @@ noncomputable def evalOp : Op dtype shape → BlockState → Option (Tile dtype 
   | .ite c a b, s => do
       let vc ← evalOp c s
       if vc.data PUnit.unit then evalOp a s else evalOp b s
+  | .natRequire (shape := shape) c a, s => do
+      let vc ← evalOp c s
+      let va ← evalOp a s
+      if (TileShape.allIndices shape).all (fun i => vc.data i) then some va else none
+  | .intRequire (shape := shape) c a, s => do
+      let vc ← evalOp c s
+      let va ← evalOp a s
+      if (TileShape.allIndices shape).all (fun i => vc.data i) then some va else none
   | .transpose (batch := batch) a, s => do
       let va ← evalOp a s
       some (Tile.transpose batch va)
@@ -472,6 +484,12 @@ noncomputable def evalOp : Op dtype shape → BlockState → Option (Tile dtype 
       some (Tile.uop WithBot.realTanh vx)) := by
   simp [evalOp]
 
+@[simp] theorem evalOp_libdeviceTanh (x : Op .real shape) (s : BlockState) :
+    evalOp (.libdeviceTanh x) s = (do
+      let vx ← evalOp x s
+      some (Tile.uop WithBot.realTanh vx)) := by
+  simp [evalOp]
+
 @[simp] theorem evalOp_natToReal (x : Op .nat shape) (s : BlockState) :
     evalOp (.natToReal x) s = (do
       let vx ← evalOp x s
@@ -527,6 +545,22 @@ noncomputable def evalOp : Op dtype shape → BlockState → Option (Tile dtype 
       let vx ← evalOp x s
       let vy ← evalOp y s
       some (Tile.bop WithBot.realPow bc vx vy)) := by
+  simp [evalOp]
+
+@[simp] theorem evalOp_natRequire {shape : TileShape}
+    (c : Op .bool shape) (a : Op .nat shape) (s : BlockState) :
+    evalOp (.natRequire c a) s = (do
+      let vc ← evalOp c s
+      let va ← evalOp a s
+      if (TileShape.allIndices shape).all (fun i => vc.data i) then some va else none) := by
+  simp [evalOp]
+
+@[simp] theorem evalOp_intRequire {shape : TileShape}
+    (c : Op .bool shape) (a : Op .int shape) (s : BlockState) :
+    evalOp (.intRequire c a) s = (do
+      let vc ← evalOp c s
+      let va ← evalOp a s
+      if (TileShape.allIndices shape).all (fun i => vc.data i) then some va else none) := by
   simp [evalOp]
 
 @[simp] theorem evalOp_libdevicePowi

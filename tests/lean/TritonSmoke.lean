@@ -273,13 +273,13 @@ def unaryMathOpsSmoke (xReg : RegionName) (N : Nat) : ComputeKernel := triton {
   l    := tl.log(e)
   s    := tl.sigmoid(x)
   r    := tl.sqrt(e)
-  t    := tl.tanh(x)
+  t    := libdevice.tanh(x)
   sn   := tl.sin(x)
   cs   := tl.cos(x)
-  tn   := tl.tan(x)
-  atanv := tl.atan(x)
-  ch   := tl.cosh(x)
-  sh   := tl.sinh(x)
+  tn   := libdevice.tan(x)
+  atanv := libdevice.atan(x)
+  ch   := libdevice.cosh(x)
+  sh   := libdevice.sinh(x)
   erfv := tl.erf(x)
   erfLibdevice := tl.extra.cuda.libdevice.erf(x)
   l2   := tl.log2(e)
@@ -388,15 +388,15 @@ def argSortOpsSmoke (xReg idxReg outReg : RegionName) (N : Nat) : ComputeKernel 
 form `tl.split(x, 0|1)` because the Lean DSL does not have tuple
 destructuring syntax. -/
 def shapeViewOpsSmoke (xReg outReg : RegionName) : ComputeKernel := triton {
-  offs   := tl.arange(0, 6)
+  offs   := tl.arange(0, 8)
   x      := tl.load($(xReg) + offs)
-  matrix := tl.reshape(x, [3, 2])
+  matrix := tl.reshape(x, [4, 2])
   left   := tl.split(matrix, 0)
   right  := tl.split(matrix, 1)
   joined := tl.join(left, right)
   perm   := tl.permute(joined, [1, 0])
   flip   := tl.flip(perm, dim = 1)
-  y      := tl.reshape(flip, [6])
+  y      := tl.reshape(flip, [8])
   tl.store($(outReg) + offs, y)
 }
 
@@ -1750,7 +1750,7 @@ theorem blockPointerOobStore_observe_unchanged (outReg : RegionName)
 def rangeAccumKernel (xReg : RegionName) (N BLOCK_SIZE : Nat) :
     ComputeKernel := triton {
   pid = tl.program_id(0)
-  acc = 0
+  acc = 0.0
   for off in range(0, $(N), $(BLOCK_SIZE)) {
     x = tl.load(xReg + off)
     acc = acc + x
@@ -1895,7 +1895,9 @@ def pointerDecrementKernel (outReg : Region .real) (N : Nat) : ComputeKernel := 
   tl.store(outReg, x)
 }
 
-def reverseRangeKernel (outReg : Region .nat) (N : Nat) : ComputeKernel := triton {
+/-- The index of a descending range is signed (its stop is -1), so it is
+stored to signed storage. -/
+def reverseRangeKernel (outReg : Region .int) (N : Nat) : ComputeKernel := triton {
   ptr = outReg + ($(N) - $(1))
   for i in range($(N) - $(1), -$(1), -$(1)) {
     tl.store(ptr, i)

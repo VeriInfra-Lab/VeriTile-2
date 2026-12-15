@@ -148,8 +148,9 @@ inductive Op : TileDType → TileShape → Type where
   | withPrecision : (dtype : FloatDType) → IndexComputePrecision →
       Op dtype.toTileDType shape → Op dtype.toTileDType shape
   | castFloat : (src dst : FloatDType) → Op src.toTileDType shape → Op dst.toTileDType shape
-  /-- Floating sign negation, separate from subtraction so signed zero and
-  NaN payloads can be preserved by the floating backend. -/
+  /-- Source negation `-a` at a floating type. The exact semantics negates the
+  value; the floating semantics follows Triton, which emits `0 - a` at that
+  type, so the negation of `+0` is `+0`. -/
   | negFloat : (dtype : FloatDType) → Op dtype.toTileDType shape → Op dtype.toTileDType shape
   /-- Floating absolute value clears the sign bit, including negative zero
   and negative NaNs; it is not a comparison followed by subtraction. -/
@@ -197,6 +198,9 @@ inductive Op : TileDType → TileShape → Type where
   | log2      : Op .real shape → Op .real shape
   | sigmoid   : Op .real shape → Op .real shape
   | sqrt      : Op .real shape → Op .real shape
+  /-- The correctly rounded square root (`tl.sqrt_rn`). `sqrt` is Triton's
+  approximate instruction; this one is `sqrt.rn.f32`. -/
+  | sqrtRN      : Op .real shape → Op .real shape
   | rsqrt     : Op .real shape → Op .real shape
   /-- Device-library rsqrt has an independent opaque FP interpretation. -/
   | libdeviceRsqrt     : Op .real shape → Op .real shape
@@ -258,6 +262,15 @@ inductive Op : TileDType → TileShape → Type where
   | ite       : {dtype : TileDType} → {shape : TileShape} →
                 Op .bool [] → Op dtype shape → Op dtype shape →
                 Op dtype shape
+  /--
+  A natural value that exists only when every element of the condition holds:
+  the evaluation has no value otherwise. It states a source-domain obligation
+  inside the term, such as a shift count below the operand's bit width, whose
+  violation is undefined in Triton's generated code.
+  -/
+  | natRequire : {shape : TileShape} → Op .bool shape → Op .nat shape → Op .nat shape
+  /-- The signed counterpart of `natRequire`. -/
+  | intRequire : {shape : TileShape} → Op .bool shape → Op .int shape → Op .int shape
   /-- Block-level floating minimum, independent of maximum and negation. -/
   | reduceMin : (axis : Fin shape.length) → (keepDims : Bool) →
                 Op .real shape →
@@ -272,6 +285,11 @@ inductive Op : TileDType → TileShape → Type where
                 Op .nat (TileShape.reduceShape shape axis keepDims)
   /-- Signed integer reduce-max along an arbitrary axis. Empty axes fail in execution. -/
   | reduceMaxInt : (axis : Fin shape.length) → (keepDims : Bool) →
+                Op .int shape →
+                Op .int (TileShape.reduceShape shape axis keepDims)
+  /-- Signed integer reduce-sum along an arbitrary axis. Integers are
+  unbounded: a sum that leaves the storage width is outside the model. -/
+  | reduceSumInt : (axis : Fin shape.length) → (keepDims : Bool) →
                 Op .int shape →
                 Op .int (TileShape.reduceShape shape axis keepDims)
   /-- Block-level reduce-sum along an arbitrary axis. -/
