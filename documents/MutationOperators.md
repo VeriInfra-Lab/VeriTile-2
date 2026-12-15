@@ -45,24 +45,25 @@ the E.2 Python fixture does not pass through `Program.accepted`; TileScale
 admission of `T.ld` is #1606, and any change to the E.2 classification
 stays with the owner under #264 and #265).
 
-Follow-up #1625 adds an unsigned ninth record in
+Follow-up #1625 adds a ninth record in
 [the proposals](../experiments/eval/mutants/proposals.json) (`remove-wait` on
 the fixed T01 consumer, deleting `dl.wait` and its coupled `dl.consume_token`,
-proposed classification `real defect`, awaiting owner sign-off under #1625).
+classification `real defect`, signed by the owner on 2026-12-15 under #1625).
 Its E.2 refutation `t01_remove_wait_refuted` in
 [DistEvalMutants.lean](../tests/lean/DistEvalMutants.lean) shows that dropping
 the consumer wait on `Queue.t01` admits an output violation under both `.eq`
-and `.ge` wait comparators. The signed eight-row table, Limits paragraph and
-signed tally above are unchanged until owner sign-off.
+and `.ge` wait comparators. The eight-row table, Limits paragraph and tally
+above are the #264 signature and stay unchanged; the ninth and tenth records
+are in the table at the end of this section.
 
-Unsigned follow-up #1626 adds a tenth record (`omit-shmem-fence`,
-`proposed, owner sign-off under #1626`) to
+Follow-up #1626 adds a tenth record (`omit-shmem-fence`,
+signed by the owner on 2026-12-15 under #1626) to
 [the proposals](../experiments/eval/mutants/proposals.json), leaving the eight
 #264-signed records and lines 1–33 above unchanged. It omits the fixed T01
 producer's `libshmem_device.fence()` at line 133 (the other site, consumer
 line 166, follows the consumer's queue load and local store; neither site has a
 pending NVSHMEM put). Its
-proposed classification is `surviving mutant, equivalent under the model`. In
+classification is `surviving mutant, equivalent under the model`. In
 [DistEvalMutants.lean](../tests/lean/DistEvalMutants.lean),
 `omit_shmem_fence_no_sync_edge` confirms that `.fence (.shmem .release)` forms
 no `SyncEdge` (`releaseOf? = none`, `acquireOf? = none`) and that
@@ -80,7 +81,20 @@ fixture across all schedules. Limits: this equivalence holds only under the
 hand-transcribed two-rank, one-word E.2 model collapsing each rank to one lane
 (resting on A2 for `dl.notify`, D1/D7 for `libshmem_device.fence()`, and D8
 for `__syncthreads` across the full block); it makes no compilation, front-end
-admission, or GPU hardware claim, and awaits owner sign-off under #1626.
+admission, or GPU hardware claim. The model is insensitive to this fence;
+this does not show that the fence can be removed from the real program.
+
+| Operator | Site | Classification and reason |
+| --- | --- | --- |
+| Remove wait | Fixed T01 consumer | Real defect. Removing the consumer's full wait (and its token consumption) lets the consumer read the queue slot before the producer publishes it. |
+| Omit shmem fence | Fixed T01 producer | Surviving mutant, equivalent under the model. Under A2 the notify is a system-scope atomic release, the producer issues a plain remote store rather than an NVSHMEM blocking put, and under D1/D7 libshmem_device.fence() only constrains pending blocking puts before shmem-mode signals without adding a sync edge, so the model accepts the mutant. A hardware defect depends on A2 and the CUDA-fence helper, which are untested. The model is insensitive to this fence; this does not show that the fence can be removed from the real program. |
+
+These two classifications are **signed by the owner on 2026-12-15** (owner
+list 34, #1625 and #1626); as for the eight records above, the JSON is the
+signed text. E.2 (#265) tally over the ten records: six detected (the five
+above and remove wait on fixed T01), one benign control (stage modulus), two
+surviving mutants (omit fence, omit shmem fence) and one undetected
+source-restriction violation (noncoherent read).
 
 The two-stage consumer on main already uses `% num_stages`. For that case
 alone the baseline explicitly specializes the consumer's modulus to `% 2`.

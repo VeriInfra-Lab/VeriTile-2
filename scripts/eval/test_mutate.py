@@ -61,8 +61,8 @@ class MutationTests(unittest.TestCase):
                 self.assertEqual(label, expected.get(name, "real defect"))
                 self.assertTrue(reason.strip())
                 expected_statuses = {
-                    ("remove-wait", m.QUEUE): m.PROPOSED_1625,
-                    ("omit-shmem-fence", m.QUEUE): m.PROPOSED_1626,
+                    ("remove-wait", m.QUEUE): m.SIGNED_1625,
+                    ("omit-shmem-fence", m.QUEUE): m.SIGNED_1626,
                 }
                 self.assertEqual(status, expected_statuses.get((name, path), m.STATUS))
                 lines = mutant.splitlines(True)
@@ -85,8 +85,8 @@ class MutationTests(unittest.TestCase):
             self.assertTrue(record["mutation_patch"])
             key = (record["operator"], record["source"])
             expected_record_statuses = {
-                ("remove-wait", m.QUEUE): "proposed, owner sign-off under #1625",
-                ("omit-shmem-fence", m.QUEUE): "proposed, owner sign-off under #1626",
+                ("remove-wait", m.QUEUE): "signed by the owner on 2026-12-15 under #1625",
+                ("omit-shmem-fence", m.QUEUE): "signed by the owner on 2026-12-15 under #1626",
             }
             self.assertEqual(
                 record["status"],
