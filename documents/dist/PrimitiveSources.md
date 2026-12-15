@@ -2367,7 +2367,7 @@ In Lean, the premise `fsrc : Assumption.d4_ring_signal_fence_cumulative` and the
 
 **Signed by the owner on 2026-12-13** (owner list 13, item 1; D4 sign package for [#187](https://github.com/VeriInfra-Lab/VeriTile-2/issues/187); owner decision 2026-12-13, list 12, item 1, condition (c) of the A21 question). `F:L` and `U:L` are as in A21. A21 is the writer side of the same cross-rank edge; this row is the reader side.
 
-In plain words: in the fixed ring consumer, thread 0 of each CTA on the receiving rank waits with `signal_wait_until` for the signal that the sending rank's last arriver sets after its fence (A21). Then every thread of the CTA passes `__syncthreads()` and loads the partial results that the sending rank wrote into this rank's buffer. That these loads see the data delivered before the signal is the reader side of the edge. The documentation does not name it; it holds by decision D9 (section 6) and is kept as an explicit premise of D4. The NVSHMEM 3.6.5 and 3.7.2 device headers poll the signal through a volatile pointer. Version 3.8.0 adds a visibility operation after polling (section 10, item 3).
+In plain words: in the fixed ring consumer, thread 0 of each CTA on the receiving rank waits with `signal_wait_until` for the signal that the sending rank's last arriver sets after its fence (A21). Then every thread of the CTA passes `__syncthreads()` and loads the partial results that the sending rank wrote into this rank's buffer. That these loads see the data delivered before the signal is the reader side of the edge. The documentation does not name it; it holds by decision D9 (section 6) and is kept as an explicit premise of D4. The NVSHMEM 3.6.5 and 3.7.2 device headers poll the signal through a volatile pointer. Neither wrapper calls a visibility helper after the wait. Version 3.8.0 adds a visibility operation after polling (section 10, item 3).
 
 | Field | Value |
 | --- | --- |
@@ -2846,7 +2846,8 @@ report and one as a point to revisit.
      polls through a volatile pointer. The signal path has no fence after the loop.
 
    The [3.7.2 wrapper](https://github.com/NVIDIA/nvshmem/blob/3f4c6d81225f45f9c42ed9af09bdb3c61eb356d4/src/include/device/nvshmem_defines.h#L577-L581)
-   has the same body. The [3.8.0 wrapper](https://github.com/NVIDIA/nvshmem/blob/270759e5481b16ef5a71930e1d9b8df184cd7072/src/include/device/nvshmem_defines.h#L582-L587)
+   has the same body. Neither 3.6.5 nor 3.7.2 calls a visibility helper
+   after the wait. The [3.8.0 wrapper](https://github.com/NVIDIA/nvshmem/blob/270759e5481b16ef5a71930e1d9b8df184cd7072/src/include/device/nvshmem_defines.h#L582-L587)
    inserts a [visibility helper](https://github.com/NVIDIA/nvshmem/blob/270759e5481b16ef5a71930e1d9b8df184cd7072/src/include/non_abi/device/pt-to-pt/transfer_device.cuh.in#L85-L94)
    before returning. It executes a device fence and requests target consistency
    when job connectivity exceeds `NVSHMEMI_JOB_GPU_PROXY`. The 3.8.0 release
