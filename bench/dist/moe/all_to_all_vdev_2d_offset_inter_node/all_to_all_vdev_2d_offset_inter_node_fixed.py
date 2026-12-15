@@ -1,6 +1,6 @@
 # Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:1-611
 # Licence: MIT
-# Changes: patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol (owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its reader with put, quiet and signal, the reader waits on its own words and reads its own memory, host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted (owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py); non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L267-271, rank_major_in_splits chosen once at L137 (L155 dropped)
+# Changes: patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol (owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its reader with put, quiet and signal, the reader waits on its own words and reads its own memory, host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted (owner 2026-12-11, #1451 Q-a (b)), a CTA barrier closing thread 0's token-count branch in its place (#1534 row 5; a deviation, probed under owner list 24 and accepted by the owner in list 29, 2026-12-14) (C1-C16, H1-H2 in check_sources.py); non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L267-271, rank_major_in_splits chosen once at L137 (L155 dropped)
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
@@ -147,9 +147,10 @@ def all_to_all_v_2d_inter_node_kernel(
                 libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
             for zero_word in range(local_world_size):
                 libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
+        libshmem_device.quiet()
+        __syncthreads()
         last_stage = (stage + total_stages - 1) % total_stages
         tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)
-        libshmem_device.quiet()
         libshmem_device.barrier_all_block()
         if not rank_in_row:
             transpose_kernel(
@@ -284,6 +285,7 @@ def all_to_all_v_2d_inter_node_kernel(
             num_recv_tokens = tl.cast(num_recv_tokens, tl.int32)
             st(send_recv_num_tokens + stage * 2, num_send_tokens, scope='gpu', semantic='release')
             st(send_recv_num_tokens + stage * 2 + 1, num_recv_tokens, scope='gpu', semantic='release')
+        __syncthreads()
         for relay_src_node in range(nnodes):
             libshmem_device.signal_wait_until(per_node_data_signal + relay_src_node, libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)
         for fwd_src_node in range(nnodes):
