@@ -197,7 +197,9 @@ def deepep_v1_volatile_load_relaxed : TrustAssumption :=
 def p2p_native_atomic_supported : TrustAssumption :=
   semantic `p2p_native_atomic_supported Assumption.p2p_native_atomic_supported
     "PrimitiveSources.md §7 A8. cudaDevP2PAttrNativeAtomicSupported is a platform condition, a property of the machine of a run, kept in the semantic-source class."
-    ["K1", "K11", "K15", "K16", "K25", "K26", "K28"]
+    ["K1", "K11", "K15", "K16", "K25", "K26", "K28",
+      "D2 all_to_all_v_2d_kernel", "D4 reduce_topk_reduce_scatter_a2a_intra_node_kernel",
+      "D5 reduce_topk_allreduce_kernel"]
 
 def grid_barrier_cooperative_sync : TrustAssumption :=
   semantic `grid_barrier_cooperative_sync Assumption.grid_barrier_cooperative_sync
