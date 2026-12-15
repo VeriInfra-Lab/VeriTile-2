@@ -109,7 +109,7 @@ WARP_FILES = {
     "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py",
 }
 # A13 reading (b′) (D3 inventory row 5, repair C16; owner list 24, 2026-12-14: probe as a
-# deviation; presented, not accepted, not signed), Coverage: `tritonDist.a13ReadingB5` is set
+# deviation; signed with C16 accepted 2026-12-14, owner list 29), Coverage: `tritonDist.a13ReadingB5` is set
 # only on the repaired D3 quotation and on the reading's front-end tests, each
 # `set_option … true in` one declaration or one rejection client.
 B5_OPTION = "tritonDist.a13ReadingB5"

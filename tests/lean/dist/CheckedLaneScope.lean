@@ -2079,8 +2079,8 @@ example (p q r : RegionName) : Body := triton {
 
 /-! ### A13 reading (b′): implicit-region closer on a lane-source path (#1534, D3 row 5, C16)
 
-Owner list 24 (2026-12-14): probe as a deviation; presented, not accepted, not
-signed. Option `tritonDist.a13ReadingB5`, allowed by
+Owner list 24 (2026-12-14): probe as a deviation; signed with C16 accepted in
+owner list 29 (2026-12-14). Option `tritonDist.a13ReadingB5`, allowed by
 `scripts/check_implicit_region_exceptions.py` only on the repaired D3 quotation
 and on these tests (Coverage). Where it is enabled, on a path that reached a
 SIMT region before and with no CTA work since the last barrier, the

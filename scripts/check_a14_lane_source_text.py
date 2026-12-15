@@ -5,9 +5,9 @@ The owner signed the lane-source call clause of #1097 comment 7438974766 by its
 SHA-256 on 2026-12-06 (#183), and the A13 readings for lane-source paths
 (#1476 Q1 (b), scope (B)) on 2026-12-12 (#1476 comment 7652026768). A13 reading 3
 (#1476, D3) was signed by its SHA-256 on 2026-12-15 (owner list 34, #1534 comment
-7719897484). A13 reading (b′) (D3 inventory row 5, repair C16; #1534, owner list 24,
-2026-12-14: probe as a deviation; presented, not accepted) is pinned to the hash of
-the text presented for signature. A13 reading 4 (#1476, D3) was signed by its
+7719897484). A13 reading (b′) (D3 inventory row 5, repair C16; #1534) was signed by its
+SHA-256 on 2026-12-14 (owner list 29 item 1, #1534 comment 7696456517), with C16
+accepted. A13 reading 4 (#1476, D3) was signed by its
 SHA-256 on 2026-12-15 (owner list 34); its block ends at "No other exceptions are
 added.". Every other hashed block runs from its bold heading through "remains
 refused (A13)." and ends with one LF.
@@ -27,7 +27,7 @@ CLAUSES = [
     ("A13 reading 3 for lane-source paths (signed 2026-12-15, owner list 34)",
      "**A13 reading 3 for lane-source paths (decision #1476, D3 refusals 1 and 4).**",
      "f00f87fd3ff31d1ac6f3b50457ebb32a10704e05e2a81514f6d716b1fb80ac6b"),
-    ("A13 reading (b′) for lane-source paths (presented, not signed)",
+    ("A13 reading (b′) for lane-source paths (signed 2026-12-14, owner list 29)",
      "**A13 reading (b′) for lane-source paths (D3 inventory row 5, repair C16).**",
      "8c81a36c1f06ec5a3f85e62990fb6f57e32fd1d946da54cc7db03ea8cf3ef40c"),
     ("A13 reading 4 for lane-source paths (signed 2026-12-15, owner list 34)",

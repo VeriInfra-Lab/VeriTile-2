@@ -371,7 +371,7 @@ REPAIRS = [
     # barrier. Not a defect fix: after C11 it orders no data. Applied after C4
     # and C11, which insert before it. The L273 `.sys` membar stays.
     ("C15", "L272", [(CAS, "")]),
-    # C16 (owner list 24, 2026-12-14: probe as a deviation; presented, not accepted;
+    # C16 (owner list 24, 2026-12-14: probe as a deviation; accepted in owner list 29;
     # #1534 row 5, option (b')): a CTA barrier right
     # after thread 0's token-count branch, where the pinned CAS block barrier that C15
     # deletes ended with one. Not a defect fix: the CTA work after it does not touch
@@ -535,10 +535,10 @@ def enable_reading3(fixture_body):
     return fixture_body.replace(READING3_DEF, READING3_OPTION + READING3_DEF, 1)
 
 
-# A13 reading (b′) (D3 row 5, C16; owner list 24, 2026-12-14: probe as a deviation; presented,
-# not accepted, not signed): the repaired quotation is one of the places
+# A13 reading (b′) (D3 row 5, C16; owner list 24, 2026-12-14: probe as a deviation; signed
+# with C16 accepted in owner list 29): the repaired quotation is one of the places
 # scripts/check_implicit_region_exceptions.py allows the option. A Lean-only change of the quotation.
-READINGB5_OPTION = ("-- A13 reading (b′) (D3 row 5, C16; presented, not signed); Coverage allowlist in\n"
+READINGB5_OPTION = ("-- A13 reading (b′) (D3 row 5, C16; signed 2026-12-14, owner list 29); Coverage allowlist in\n"
                     "-- scripts/check_implicit_region_exceptions.py.\n"
                     "set_option tritonDist.a13ReadingB5 true in\n")
 # The positive control of reading (b′) is this source block (fixed L268-L290), verbatim.

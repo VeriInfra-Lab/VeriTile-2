@@ -79,7 +79,7 @@ arguments. That each `v` is served once rests on the cover condition (the
 launch check in the D3 `check_sources.py`, and `WarpStride.cover`).
 
 A13 reading (b′) (D3 inventory row 5, repair C16; owner list 24, 2026-12-14: probe
-as a deviation; presented, not accepted, not signed) is applied only in a
+as a deviation; signed with C16 accepted 2026-12-14, owner list 29) is applied only in a
 declaration that sets `tritonDist.a13ReadingB5`, which
 `scripts/check_implicit_region_exceptions.py` allows only on the repaired D3
 quotation and on the reading's tests (Coverage). Where it is enabled, on a path
@@ -432,7 +432,7 @@ private def r3GridMsg : String :=
 private def laneDependent : String :=
   "TritonDist: unsupported region control or lane-dependent CTA statement"
 
-/-! A13 reading (b′) (D3 row 5, C16; presented, not signed): refusal messages. -/
+/-! A13 reading (b′) (D3 row 5, C16; signed 2026-12-14, owner list 29): refusal messages. -/
 private def b5NotEnabled : String :=
   "TritonDist: A13 reading (b′) is not enabled in this declaration (tritonDist.a13ReadingB5)"
 private def b5AdjacentMsg : String :=
@@ -986,8 +986,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
     -- bound by `tid(0)`, W only waiting and reading no lane alias
     -- (`threadZeroWait`), immediately followed by `__syncthreads()`. W is CTA
     -- work as before; the barrier is its closing barrier, not an ordinary one.
-    -- D3 row 5, reading (b′) (owner list 24, 2026-12-14: probe as a deviation; presented,
-    -- not accepted, not signed; option `tritonDist.a13ReadingB5`): on a path that reached a
+    -- D3 row 5, reading (b′) (owner list 24, 2026-12-14: probe as a deviation; signed
+    -- with C16 accepted in owner list 29; option `tritonDist.a13ReadingB5`): on a path that reached a
     -- SIMT region, with no CTA work since the last barrier (A14 condition 1), the
     -- `__syncthreads()` immediately after such a branch in the same statement list closes
     -- the implicit region that `forkBlock` reads there (A14); `forkBlock` checks that
