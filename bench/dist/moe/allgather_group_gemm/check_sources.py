@@ -82,9 +82,53 @@ def check(source, fixed):
     quoted = (HERE / "FixedConsumer.lean").read_text().split("] in triton {\n", 1)[1].split("\n}\n", 1)[0]
     fn = new[KERNEL]
     assert quoted == "\n".join(fixed.splitlines()[fn.body[0].lineno - 1:fn.end_lineno]), "fixed consumer quotation changed"
+    # #1446: quoted phases and signatures of calc_sorted_gather_index_kernel.
+    routing = (HERE / "RoutingSources.lean").read_text()
+    assert call_signature(routing, "calcSortedSig") == {
+        "pointers": [
+            ["topk_ids_ptr", "i32"], ["sorted_pad_gather_index_ptr", "i32"],
+            ["ntokens_pad_by_expert_acc_ptr", "i32"], ["ntokens_by_rank_by_expert_ptr", "i32"],
+            ["ntokens_by_expert_by_rank_acc_ptr", "i32"], ["M_pad_ptr", "i32"],
+        ],
+        "scalars": [["ntokens", "i32"]],
+        "constexpr": ["TP_SIZE", "NUM_EXPERTS", "TOPK", "TILE_SIZE_M", "BLOCK_SIZE"],
+    }, "calc_sorted_gather_index_kernel call signature changed"
+    assert call_signature(routing, "padLoopSig") == {
+        "pointers": [["sorted_pad_gather_index_ptr", "i32"]],
+        "scalars": [["M_pad", "i32"]],
+        "constexpr": ["BLOCK_SIZE"],
+    }, "pad loop call signature changed"
+    cs_fn = new["calc_sorted_gather_index_kernel"]
+    cs_body = cs_fn.body
+    # Setup + zero + __syncthreads() = first 19 statements (L103-121).
+    assert quote(routing, "setupZeroTwoByTwo") == [ast.dump(x) for x in cs_body[:19]], "routing setupZeroTwoByTwo changed"
+    # Histogram atomic phase = lines 105-109 (cs_body[2:7]) + loop & barrier (cs_body[19:21]),
+    # with keyword step=1 normalized to positional 1 in range(pid, num_blocks, step=1).
+    hist_expected = [ast.dump(x) for x in cs_body[2:7]]
+    hist_loop = ast.parse(ast.unparse(cs_body[19])).body[0]
+    assert isinstance(hist_loop, ast.For) and isinstance(hist_loop.iter, ast.Call)
+    assert len(hist_loop.iter.keywords) == 1 and hist_loop.iter.keywords[0].arg == "step"
+    hist_loop.iter.args.append(hist_loop.iter.keywords[0].value)
+    hist_loop.iter.keywords = []
+    hist_expected += [ast.dump(hist_loop), ast.dump(cs_body[20])]
+    assert quote(routing, "histPhase") == hist_expected, "routing histPhase changed"
+    # Padding 0xffffffff phase = pid (cs_body[5]) + pad loop & barrier (cs_body[35:37]).
+    assert quote(routing, "padPhase") == [ast.dump(cs_body[5]), ast.dump(cs_body[35]), ast.dump(cs_body[36])], \
+        "routing padPhase changed"
+    # Scatter atomic phase = lines 105-109 (cs_body[2:7]) + scatter loop (cs_body[37]).
+    assert quote(routing, "scatterPhase") == [ast.dump(x) for x in cs_body[2:7]] + [ast.dump(cs_body[37])], \
+        "routing scatterPhase changed"
+    # Check same-stream routing launch order in host helpers.
+    calc_helper, = [f for f in ast.parse(fixed).body if getattr(f, "name", "") == "calc_sorted_gather_index"]
+    assert any(ast.unparse(c.func) == "calc_sorted_gather_index_kernel[1,]" for c in calls(calc_helper)), \
+        "calc_sorted_gather_index must launch calc_sorted_gather_index_kernel[(1,)]"
+    sort_helper, = [f for f in ast.parse(fixed).body if getattr(f, "name", "") == "sort_topk_ids_align_block_size"]
+    sort_calls = [ast.unparse(c.func) for c in calls(sort_helper)]
+    assert sort_calls.index("calc_sorted_gather_index") < sort_calls.index("threadblock_swizzle_ag_moe_kernel[1,]"), \
+        "calc_sorted_gather_index must precede threadblock_swizzle_ag_moe_kernel"
     dispatcher, = [f for f in ast.parse(fixed).body if getattr(f, "name", "") == "rowise_ag_scatter_group_gemm_dispatcher"]
     used = [ast.unparse(c.func) for c in calls(dispatcher)]
-    assert used.index("gather_input") < used.index(KERNEL+"[grid]")
+    assert used.index("gather_input") < used.index("sort_topk_ids_align_block_size") < used.index(KERNEL+"[grid]")
     assert not any("producer_all_gather" in name or "wait_stream" in name or "copy_and_reset" in name for name in used)
     launch, = [c for c in calls(dispatcher) if ast.unparse(c.func) == KERNEL+"[grid]"]
     assert ast.unparse(launch.args[0]) == "local_ag_buffer"
