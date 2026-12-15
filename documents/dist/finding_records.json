@@ -1,11 +1,11 @@
 {
   "schema_version": "1.0",
   "issue": "#1708 (DL-58)",
-  "classification_source": "#1709 (DL-60) — signed 3-class wording (PR #1737, TargetLedger.md:20-26) + T03 N1/N5 1b counterexamples (PR #1742) + proposed 4th class `source-read defect` (proposed, pending owner text approval (#1709 step 4), PR #1743/#1765)",
+  "classification_source": "#1709 (DL-60) — signed 3-class wording (PR #1737, TargetLedger.md:20-26) + T03 N1/N5 1b counterexamples (PR #1742) + 4th class `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4), PR #1743/#1765/#1770)",
   "summary": {
     "total": 33,
-    "signed_classes_total": 29,
-    "pending_owner": 4,
+    "signed_classes_total": 33,
+    "pending_owner": 0,
     "by_class": {
       "model counterexample": 12,
       "undocumented reliance": 15,
@@ -20,9 +20,9 @@
     "without_negative_theorem": 21,
     "paper_bug_table": 14,
     "by_access_line_source": {
-      "manual_source_read": 5,
+      "manual_source_read": 4,
       "python_ast": 9,
-      "python_ast+python_host_ast": 1,
+      "python_ast+python_host_ast": 2,
       "python_host_ast": 4,
       "typed_body_script": 11,
       "typed_body_script+python_host_ast": 3
@@ -2287,7 +2287,7 @@
       "id": "N6",
       "kernel": "K6 all_to_all_kernel",
       "class": "source-read defect",
-      "class_status": "pending owner",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "no reading (ONLINE_QUANT_FP8 HIDDEN % 512 vs host % 128)",
       "has_negative_theorem": false,
@@ -2374,16 +2374,16 @@
       "cell": null,
       "cell_note": "n/a (no Lean negative theorem on the pinned `ONLINE_QUANT_FP8` loop; OOB columns occur when `128 | HIDDEN` and `512 ∤ HIDDEN`)",
       "schedule": null,
-      "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))",
+      "schedule_note": "n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15))",
       "theorem_name": null,
       "launch": null,
-      "notes": "`ONLINE_QUANT_FP8` dispatch loop (`T04:189-216`) steps `UNROLL_FACTOR = 4` groups of `FP8_GSIZE = 128` (512 columns per iteration) under row-only `group_mask` (`T04:199`) without a column mask, assuming `HIDDEN % 512 == 0`, while the host asserts only `args.N % 128 == 0` (`T04:464`; triggers whenever `128 | HIDDEN` and `512 ∤ HIDDEN`). Recorded in `TargetLedger.md` (#1743) as `source-read defect` (proposed, pending owner text approval (#1709 step 4))."
+      "notes": "`ONLINE_QUANT_FP8` dispatch loop (`T04:189-216`) steps `UNROLL_FACTOR = 4` groups of `FP8_GSIZE = 128` (512 columns per iteration) under row-only `group_mask` (`T04:199`) without a column mask, assuming `HIDDEN % 512 == 0`, while the host asserts only `args.N % 128 == 0` (`T04:464`; triggers whenever `128 | HIDDEN` and `512 ∤ HIDDEN`). Recorded in `TargetLedger.md` (#1743) as `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15)."
     },
     {
       "id": "N2",
       "kernel": "K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel",
       "class": "source-read defect",
-      "class_status": "pending owner",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "N2 (T07 REPORT:16 — Python host call arity/type mismatch)",
       "has_negative_theorem": false,
@@ -2442,7 +2442,7 @@
       "cell": null,
       "cell_note": "n/a (Python host calling-convention / arity mismatch, not a GPU memory-cell race)",
       "schedule": null,
-      "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))",
+      "schedule_note": "n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15))",
       "theorem_name": null,
       "launch": null,
       "notes": "Shared finding on K17/K18 (deduplicated across rows). Read from pinned T07 host and `common_ops.py` dispatcher (`T07/REPORT.md:16`)."
@@ -2451,7 +2451,7 @@
       "id": "N3",
       "kernel": "K19 kernel_gemm_rs_producer_persistent",
       "class": "source-read defect",
-      "class_status": "pending owner",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "N3 (RS:157 — 6-GPU documented launch assertion)",
       "has_negative_theorem": false,
@@ -2482,50 +2482,148 @@
       "cell": null,
       "cell_note": "n/a (Python host assertion failure on 6-GPU documented launch, not a GPU memory-cell race)",
       "schedule": null,
-      "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)); not run on 6 GPUs per owner decision cq Q7)",
+      "schedule_note": "n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15); not run on 6 GPUs per owner decision cq Q7)",
       "theorem_name": null,
       "launch": null,
       "notes": "Original `reduce_scatter.py` is not vendored in this repository, so `RS:157` is explicitly marked `manual_source_citation`."
     },
     {
-      "id": "N4",
-      "kernel": "K19 kernel_gemm_rs_producer_persistent",
+      "id": "N7",
+      "kernel": "D3 all_to_all_v_2d_inter_node_kernel",
       "class": "source-read defect",
-      "class_status": "pending owner",
+      "class_status": "signed",
       "class_subtype": null,
-      "reading": "N4 (missing first-use zero of `scatter_signal`)",
+      "reading": "no reading (one CTA: first-hop data push only in the `pid != 0` arm)",
       "has_negative_theorem": false,
-      "access_line_source": "manual_source_read",
+      "access_line_source": "python_ast+python_host_ast",
       "pin": {
         "repo": "ByteDance-Seed/Triton-distributed",
         "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
-        "upstream_path": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
-        "vendored_path": null,
-        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py"
+        "upstream_path": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+        "vendored_path": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py"
       },
       "conflicting_accesses": [
         {
-          "role": "`create_reduce_scater_2d_ctx` allocates `scatter_signal_buf` via `nvshmem_create_tensor` without zero-filling before first use",
-          "operation": "nvshmem_create_tensor allocation without `.zero_()` (RS:163-167)",
-          "source_file": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
-          "vendored_file": null,
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
           "lines": [
-            163,
-            167
+            183,
+            231
           ],
-          "line_display": "163-167",
-          "snippet": "scatter_signal_buf allocation in create_reduce_scater_2d_ctx without first-use zero fill (RS:163-167)",
+          "line_display": "183-231",
+          "snippet": "if pid == 0: for tgt_rank in range(warp_id, world_size, num_warps): libshmem_device.putmem_signal_nbi_warp( recv_splits + rank * num_expert_per_rank, rank_major_in_splits + tgt_rank * num_expert_per_rank, num_expert_per_rank * splits_elem_size, exchange_meta_signal, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_rank, ) libshmem_device.putmem_signal_nbi_warp( recv_offsets + rank * num_expert_per_rank, per_node_offsets + tgt_rank * num_expert_per_rank, num_expert_per_rank * splits_elem_size, exchange_meta_signal, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_rank, ) else: for tgt_node_offset in range(nnodes): tgt_node = (node_id + tgt_node_offset) % nnodes tgt_relay = local_rank + tgt_node * local_world_size for idx in range(pid - 1, splits_per_node, num_pid - 1): tgt_local_rank = idx // num_expert_per_rank eid = idx % num_expert_per_rank tgt_rank = tgt_local_rank + tgt_node * local_world_size split_id = tgt_rank * num_expert_per_rank + eid if rank_in_row else eid * world_size + tgt_rank split_val = ld(in_splits + split_id) offset_val = ld(in_offsets + split_id) per_node_off_val = ld(per_node_offsets + tgt_rank * num_expert_per_rank + eid) libshmem_device.putmem_nbi_block( transfer_buffer + tl.cast(node_id * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64, input + tl.cast(offset_val, tl.int64) * token_len_elem_i64, tl.cast(split_val, tl.int64) * token_len_bytes_i64, tgt_relay, ) membar(scope=\"gl\") __syncthreads() libshmem_device.fence() if thread_idx == 0: libshmem_device.signal_op( per_node_data_signal + node_id, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_relay, )",
           "typed_body": null,
-          "derivation": "manual_source_citation"
+          "derivation": "python_ast",
+          "role": "Branch on `pid == 0`: CTA 0 only exchanges metadata; the first-hop push and ADD are in its `else` (`pid != 0`) arm, `D3:203-231`",
+          "operation": "if pid == 0: (metadata exchange) else: (first-hop push loop over range(pid - 1, splits_per_node, num_pid - 1))"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            215,
+            221
+          ],
+          "line_display": "215-221",
+          "snippet": "libshmem_device.putmem_nbi_block( transfer_buffer + tl.cast(node_id * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64, input + tl.cast(offset_val, tl.int64) * token_len_elem_i64, tl.cast(split_val, tl.int64) * token_len_bytes_i64, tgt_relay, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "First-hop data push (in the `pid != 0` arm; with one CTA no rank issues it)",
+          "operation": "libshmem_device.putmem_nbi_block(transfer_buffer + ..., input + ..., ..., tgt_relay)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            226,
+            231
+          ],
+          "line_display": "226-231",
+          "snippet": "libshmem_device.signal_op( per_node_data_signal + node_id, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_relay, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "`per_node_data_signal` ADD (in the `pid != 0` arm; with one CTA no rank issues it)",
+          "operation": "libshmem_device.signal_op(per_node_data_signal + node_id, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_relay)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            278,
+            278
+          ],
+          "line_display": "278",
+          "snippet": "num_push_pids = num_pid - 1",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Reader's wait threshold (`num_pid - 1 = 0` with one CTA)",
+          "operation": "num_push_pids = num_pid - 1"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            291,
+            292
+          ],
+          "line_display": "291-292",
+          "snippet": "while ld_acquire(remote_signal + src_node, \"sys\") < num_push_pids: pass",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Reader's wait (passes at once against 0)",
+          "operation": "while ld_acquire(remote_signal + src_node, 'sys') < num_push_pids"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            299,
+            304
+          ],
+          "line_display": "299-304",
+          "snippet": "libshmem_device.getmem_block( output + tl.cast(store_offset_val, tl.int64) * token_len_elem_i64, transfer_buffer + tl.cast(src_node * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64, tl.cast(split_val, tl.int64) * token_len_bytes_i64, tgt_transfer_rank, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Reader's get (reads `transfer_buffer` slots not written in this call)",
+          "operation": "libshmem_device.getmem_block(output + ..., transfer_buffer + ..., ..., tgt_transfer_rank)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            528,
+            528
+          ],
+          "line_display": "528",
+          "snippet": "num_sms = min(ctx.ne, ctx.nsplits // 32)  # max num_warps=32 per block",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Host default grid (no lower bound)",
+          "operation": "num_sms = min(ctx.ne, ctx.nsplits // 32)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            529,
+            529
+          ],
+          "line_display": "529",
+          "snippet": "grid = (num_sms, ) if grid_size is None else (grid_size, )",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Host grid (an explicit `grid_size` is not checked either; one CTA is admitted)",
+          "operation": "grid = (num_sms, ) if grid_size is None else (grid_size, )"
         }
       ],
       "cell": null,
-      "cell_note": "n/a (no negative theorem on the pinned source; first-use `scatter_signal_buf` words are uninitialized)",
+      "cell_note": "n/a (no Lean negative theorem; with one CTA the reader gets `transfer_buffer` slots not written in this call)",
       "schedule": null,
-      "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))",
+      "schedule_note": "n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15); not run)",
       "theorem_name": null,
       "launch": null,
-      "notes": "Original `reduce_scatter.py` is unvendored, so `RS:163-167` is explicitly marked `manual_source_citation`. Recorded in `TargetLedger.md` (#1743) as `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on K19."
+      "notes": "With one CTA no rank sends the first-hop data push or its `per_node_data_signal` ADD (`D3:203-231`, only the `pid != 0` arm), so the reader's wait for `num_pid - 1 = 0` (`D3:278`, `D3:291`) passes at once and `getmem_block` (`D3:299-304`) reads `transfer_buffer` slots not written in this call; the host sets no grid lower bound (`D3:528-529`). Scope: the first-hop data push only (the metadata exchange still puts). Recorded in `TargetLedger.md` (#1770) under owner list 36's condition. Read from the source; not run."
     }
   ]
 }

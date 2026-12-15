@@ -62,7 +62,6 @@ BENCH_LINK = re.compile(r'\(\.\./(bench/[^)#\s]+)\.lean(?:#[^)]*)?\)')
 STATE_LINE = re.compile(
     r'^(\*\*State\.\*\* Updated on )(\d{4}-\d{2}-\d{2})( against fork `main` at `)([0-9a-f]{7,40})(`\.)'
 )
-EXTRA_FINDING_CLASSES = ('source-read defect',)
 BUG_TABLE_CLASSES = ('model counterexample', 'observed failure')
 SAME_FINDING_RE = re.compile(r'^same findings? as ([KDL]\d+)$')
 
@@ -352,9 +351,6 @@ def check_findings(text):
     if not class_legend:
         return ['no finding-class table `| Class | Meaning | ...`']
     classes = [row[0].strip('`') for row in class_legend]
-    for extra in EXTRA_FINDING_CLASSES:
-        if extra not in classes:
-            classes.append(extra)
 
     sections = [
         (lines[heading] if heading is not None else '(no heading)', header, body)
