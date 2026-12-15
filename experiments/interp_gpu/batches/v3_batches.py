@@ -1,4 +1,4 @@
-"""Render or verify the three protocol-v1 requests from the shared V3 plan."""
+"""Render or verify the v1 and distributed timing requests from the shared V3 plan."""
 import argparse
 from hashlib import sha256
 import json
@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 MANIFEST = ROOT / 'bench/equiv/speedup/manifest.json'
 IDS = {'agree': 'v3-agree-001', 'timing': 'v3-timing-001', 'dist': 'v3-dist-001'}
+RANK_REQUESTS = {'t07': 'v3-t07-timing-001', 't08': 'v3-t08-timing-001'}
 SOFTMAX = str(HERE.relative_to(ROOT) / IDS['agree'] / 'softmax.py')
 DISTRIBUTED = str(HERE.relative_to(ROOT) / IDS['dist'])
 
@@ -82,6 +83,23 @@ def requests(plan):
                    timeout_s=req['timeout_s'], tests=tests)
 
 
+def rank_requests(plan):
+    """Each normal case can be timed independently of the other allocation."""
+    distributed = next(r for r in requests(plan) if r['mode'] == 'dist')
+    for option, name in RANK_REQUESTS.items():
+        case = {'t07': 'V3.7/normal', 't08': 'V3.8/normal'}[option]
+        test, = [t for t in distributed['tests'] if t['id'] == case]
+        schedule = plan['timing']
+        if schedule['order'] != ['original', 'candidate']:
+            raise ValueError('invalid timing order')
+        # One launch, so one transport record for the entire paired schedule.
+        request = dict(distributed, protocol=2, batch_id=name,
+                       requires=dict(distributed['requires'], gpus=test['ranks']),
+                       tests=[dict(test, repeats=1, rank_timing=dict(
+                           warmup=schedule['warmup'], repeats=schedule['repeats']))])
+        yield option, request
+
+
 def check(directory, expected):
     actual = run.load_batch(directory)
     if actual != expected:
@@ -99,7 +117,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write', action='store_true')
     args = parser.parse_args()
-    for batch in requests(json.loads(MANIFEST.read_text())):
+    plan = json.loads(MANIFEST.read_text())
+    for batch in [*requests(plan), *dict(rank_requests(plan)).values()]:
         directory = HERE / batch['batch_id']
         if args.write:
             directory.mkdir(exist_ok=True)

@@ -17,11 +17,13 @@ from check_ledger_summary import (
     STATE_LINE,
     _row_bench_prefixes,
     check,
+    check_findings,
     check_signed,
     check_state,
     check_summary,
     extract_signed_claims,
     main,
+    parse_findings_cell,
     read_frozen_statements,
 )
 
@@ -31,7 +33,10 @@ class LedgerSummary(unittest.TestCase):
         self.assertEqual(check(LEDGER.read_text()), [])
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(main([str(LEDGER)]), 0)
-        self.assertIn('Summary table (including Total), Signed lists, and State line(s) match.', out.getvalue())
+        self.assertIn(
+            'Summary table (including Total), Findings summary, Signed lists, and State line(s) match.',
+            out.getvalue(),
+        )
 
     def test_all_bench_frozen_statements_covered(self):
         frozen = read_frozen_statements(FROZEN_STATEMENTS)
@@ -277,6 +282,105 @@ class LedgerSummary(unittest.TestCase):
                 self.assertEqual(main(['--update-state', '--base', 'deadbeef0', str(copy)]), 1)
                 self.assertEqual(main(['--update-state', '--date', '2026-13-45', str(copy)]), 1)
             self.assertEqual(copy.read_text(), before)
+
+    def test_findings_cell_parsing_and_dedup(self):
+        allowed = ('model counterexample', 'undocumented reliance', 'observed failure', 'source-read defect')
+        self.assertEqual(parse_findings_cell('none', allowed), ([], None, []))
+        self.assertEqual(parse_findings_cell('same finding as K15', allowed), ([], 'K15', []))
+        self.assertEqual(parse_findings_cell('same findings as K3', allowed), ([], 'K3', []))
+        classes, ref, errs = parse_findings_cell(
+            '`model counterexample` (1a; E-CU2): races; `undocumented reliance` (LIT-c05; D1, D7): nbi put',
+            allowed,
+        )
+        self.assertEqual(errs, [])
+        self.assertIsNone(ref)
+        self.assertEqual(classes, ['model counterexample', 'undocumented reliance'])
+
+        # Duplicating K15's finding on K16 instead of cross-referencing must fail count check.
+        text = LEDGER.read_text()
+        k16_row = next(line for line in text.splitlines() if line.startswith('| K16 '))
+        self.assertIn('| same finding as K15 |', k16_row)
+        dup_row = k16_row.replace(
+            '| same finding as K15 |',
+            '| `model counterexample` (1b): duplicate n-word finding |',
+            1,
+        )
+        mc_row = next(line for line in text.splitlines() if line.startswith('| `model counterexample` | ') and line.split('|')[2].strip().isdigit())
+        mc_n = int(mc_row.split('|')[2].strip())
+        tot_row = next(line for line in text.splitlines() if line.startswith('| Total | ') and 'in bug table' in line)
+        tot_n = int(tot_row.split('|')[2].strip())
+        errors = check_findings(text.replace(k16_row, dup_row, 1))
+        self.assertTrue(any(f'Findings summary `model counterexample`: states {mc_n}, rows give {mc_n + 1}' in e for e in errors), errors)
+        self.assertTrue(any(f"Findings summary 'Total': states {tot_n}, rows give {tot_n + 1}" in e for e in errors), errors)
+
+        # Invalid cross-references must fail.
+        for bad_ref, expected in [
+            ('same finding as K99', "target 'K99' not found"),
+            ('same finding as K5', "target 'K5' has no counted findings"),
+            ('same finding as K16', 'points to itself'),
+            ('same finding as K4', "target 'K4' is also a cross-reference"),
+        ]:
+            with self.subTest(bad_ref=bad_ref):
+                mut = text.replace(k16_row, k16_row.replace('| same finding as K15 |', f'| {bad_ref} |', 1), 1)
+                errs = check_findings(mut)
+                self.assertTrue(any(expected in e for e in errs), errs)
+
+    def test_findings_summary_mismatch_and_bug_table_checks_fail(self):
+        text = LEDGER.read_text()
+        mc_row = next(line for line in text.splitlines() if line.startswith('| `model counterexample` | ') and line.split('|')[2].strip().isdigit())
+        mc_n = int(mc_row.split('|')[2].strip())
+        total_row = next(line for line in text.splitlines() if line.startswith('| Total | ') and 'in bug table' in line)
+        tot_n = int(total_row.split('|')[2].strip())
+        bug_n = int(total_row.split('|')[3].strip().split()[0])
+        mut_count = text.replace(mc_row, mc_row.replace(f'| {mc_n} |', f'| {mc_n + 1} |', 1), 1)
+        errors = check_findings(mut_count)
+        self.assertTrue(any(f'Findings summary `model counterexample`: states {mc_n + 1}, rows give {mc_n}' in e for e in errors), errors)
+        self.assertTrue(any(f'class counts sum to {tot_n + 1}, but Total states {tot_n}' in e for e in errors), errors)
+        with tempfile.TemporaryDirectory() as temp:
+            copy = Path(temp) / 'TargetLedger.md'
+            copy.write_text(mut_count)
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main([str(copy)]), 1)
+            self.assertIn(f'Findings summary `model counterexample`: states {mc_n + 1}, rows give {mc_n}', err.getvalue())
+
+        mut_bug = text.replace(total_row, total_row.replace(f'| {bug_n} in bug table |', f'| {bug_n + 1} in bug table |', 1), 1)
+        errors = check_findings(mut_bug)
+        self.assertTrue(any(f"Findings summary 'Total' paper bug table: states {bug_n + 1}, expected {bug_n}" in e for e in errors), errors)
+
+        ur_row = next(line for line in text.splitlines() if line.startswith('| `undocumented reliance` | ') and line.split('|')[2].strip().isdigit())
+        mut_ur_bug = text.replace(ur_row, ur_row.replace('| no (listed separately) |', '| yes |', 1), 1)
+        errors = check_findings(mut_ur_bug)
+        self.assertTrue(any('paper bug table classes' in e for e in errors), errors)
+
+        mut_names = text.replace(mc_row, mc_row.replace(', D6 (1)', '', 1), 1)
+        errors = check_findings(mut_names)
+        self.assertTrue(any('Findings summary `model counterexample`: names' in e and 'D6' in e for e in errors), errors)
+
+    def test_findings_unknown_class_malformed_and_missing_column_fail(self):
+        text = LEDGER.read_text()
+        k5_row = next(line for line in text.splitlines() if line.startswith('| K5 '))
+        self.assertIn('| none |', k5_row)
+
+        for bad_cell, expected in [
+            ('`candidate` (foo): uncounted', "unknown finding class 'candidate'"),
+            ('', 'empty Findings cell'),
+            ('model counterexample (1a): missing backticks', 'must start with a backticked finding class'),
+            ('`model counterexample` (1a: unclosed paren', 'unclosed `(` in Findings cell'),
+        ]:
+            with self.subTest(bad_cell=bad_cell):
+                mut = text.replace(k5_row, k5_row.replace('| none |', f'| {bad_cell} |', 1), 1)
+                errors = check_findings(mut)
+                self.assertTrue(any(expected in e for e in errors), errors)
+
+        # Missing Findings column from a kernel table header must fail.
+        header = '| Kernel | Source | Result | Connected | Findings | Evidence | Notes |'
+        mut_missing_col = text.replace(
+            header,
+            '| Kernel | Source | Result | Connected | Evidence | Notes |',
+            1,
+        )
+        errors = check_findings(mut_missing_col)
+        self.assertTrue(any('kernel table is missing a `Findings` column' in e for e in errors), errors)
 
 
 if __name__ == '__main__':
