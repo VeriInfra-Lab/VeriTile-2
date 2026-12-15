@@ -619,6 +619,7 @@ globs = [
   "tests.lean.dist.D5RepairedSource",
   "tests.lean.dist.D5RestCompiled",
   "tests.lean.dist.D5ScaledRawTransfer",
+  "tests.lean.dist.D5UnifiedScaledLaunch",
   "tests.lean.dist.D6AllgatherGroupGemm",
   "tests.lean.dist.D6BarrierSite",
   "tests.lean.dist.D6RoutingKernels",
