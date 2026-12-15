@@ -686,7 +686,7 @@ example : ((emissions (k4Args 0) 3 (releaseAfterScalar "flag")).map
       .wait (.phase cta 0) .ge 1 (.atomic .cta .acquire),
       .bump ⟨.word ⟨.global 1,"flag",0⟩,.set,7,.shmem .release⟩] := by rfl'
 
--- D3 L147, L149, L305: a `range` loop of signals in the thread-0 branch. Thread 0
+-- D3 L147, L149, L306: a `range` loop of signals in the thread-0 branch. Thread 0
 -- issues them in program order, as for the unrolled sequence.
 private def releaseLoop (p : RegionName) : Body := triton {
   lane = tid(0)
