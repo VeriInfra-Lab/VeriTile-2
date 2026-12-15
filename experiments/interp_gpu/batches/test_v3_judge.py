@@ -235,10 +235,34 @@ def bundles(root):
                 record = dict(status='ok', exit_code=0, rank_status=['ok'] * test['ranks'], outputs=outputs)
                 meta.update(ranks=test['ranks'], launcher=test['launcher'], runs=[record] * test['repeats'],
                             distinct={k: {v: test['repeats']} for k, v in outputs.items()})
+            edges = {f'{i}->{j}' for i in range(4) for j in range(4) if i != j}
+            transport = None
+            if mode == 'dist':
+                count = test['ranks']
+                rank = dict(names=['P2P'], bitmap=1, reach=[[1]] * count)
+                transport = [[rank] * count] * test['repeats']
+            meta['platform'] = dict(devices=list(range(4)), nvlink=dict.fromkeys(edges, 0),
+                                    cudaDevP2PAttrNativeAtomicSupported=dict.fromkeys(edges, False),
+                                    nvshmem_transport=transport)
             write(directory / 'meta.json', meta)
 
 
 class Judge(unittest.TestCase):
+    def test_platform_required_before_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundles(root)
+            for mode in batches.IDS:
+                request = batch(mode)
+                path = root / mode
+                judge.load_bundle(path, request, COMMIT)
+                record = path / request['tests'][0]['id'] / 'meta.json'
+                meta = json.loads(record.read_text())
+                del meta['platform']
+                write(record, meta)
+                with self.assertRaisesRegex(ValueError, 'invalid platform record'):
+                    judge.load_bundle(path, request, COMMIT)
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

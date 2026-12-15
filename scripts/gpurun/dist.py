@@ -65,7 +65,7 @@ import tempfile
 import time
 
 from interp import tensorfile
-from . import bundle, run  # run imports this module too: use nothing of it at import time
+from . import bundle, platform_facts, run  # run imports this module too: use nothing of it at import time
 
 OUTPUT_NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*')  # becomes a directory name
 
@@ -279,6 +279,12 @@ def run_test(test, timeout_s, test_dir, root, env, nodes):
                     process.wait()
                     code = None
                 record = one_run(test, work / 'run', code)
+                if platform_facts.uses_nvshmem(test) and test['frontend'] != 'mock':
+                    try:
+                        evidence = platform_facts.read_transports(work / 'run', test['ranks'])
+                    except (OSError, KeyError, ValueError):
+                        evidence = None
+                    meta.setdefault('_transport', []).append(evidence)
                 record['wall_time_s'] = round(time.monotonic() - started, 3)
                 meta['runs'].append(record)
                 if record['status'] != 'ok':
@@ -333,6 +339,10 @@ def rank_body(work):
     if test['launcher'] == LOGICAL and int(os.environ['LOCAL_WORLD_SIZE']) * test['logical_nodes'] != ranks:
         raise ValueError(f"the launcher gave LOCAL_WORLD_SIZE={os.environ['LOCAL_WORLD_SIZE']}; "
                          f"{test['logical_nodes']} logical nodes of {ranks} ranks have {ranks // test['logical_nodes']}")
+    if platform_facts.uses_nvshmem(test) and test['frontend'] != 'mock':
+        # Set inside the rank, after the launch script. Never publish these raw logs.
+        os.environ.update(NVSHMEM_DEBUG='INFO', NVSHMEM_DEBUG_SUBSYS='INIT,TOPO',
+                          NVSHMEM_DEBUG_FILE=str(platform_facts.trace_path(work / 'run', rank)))
     if test['frontend'] in run.TORCH_FRONTENDS:
         import torch
         # The mapping of the pinned runtime (initialize_distributed): rank to visible GPU LOCAL_RANK.

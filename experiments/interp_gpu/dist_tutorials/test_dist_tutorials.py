@@ -23,6 +23,7 @@ from interp import gen_inputs, tensorfile
 from interp.tensorfile import Tensor
 
 from experiments.interp_gpu.dist_tutorials import harness, judge
+from experiments.interp_gpu.smoke.platform_fixture import platform_record
 
 MOCK_KERNELS = '''
 import struct
@@ -307,6 +308,7 @@ class JudgeEndToEndTests(unittest.TestCase):
             meta_path = bundle_dir / test['id'] / 'meta.json'
             meta = json.loads(meta_path.read_text())
             meta['launcher'] = 'triton-dist'
+            meta['platform'] = platform_record(test)
             meta_path.write_text(json.dumps(meta))
         (batch_dir / 'batch.json').write_text(json.dumps(req))
         (bundle_dir / 'env.json').write_text(json.dumps(_h800_env(2)))
@@ -340,6 +342,15 @@ class JudgeEndToEndTests(unittest.TestCase):
             )
             self.assertEqual(cli.returncode, 0, cli.stderr)
             self.assertIn('PASS (no escalations)', cli.stdout)
+
+            # The environment override is only for mocks. A real request still needs every rank.
+            path = bundle_dir / 'tutorial02/cp_engine/meta.json'
+            meta = json.loads(path.read_text())
+            meta['platform']['nvshmem_transport'][-1].pop()
+            path.write_text(json.dumps(meta))
+            for allow_mock in (False, True):
+                with self.subTest(allow_mock=allow_mock), self.assertRaisesRegex(ValueError, 'invalid platform record'):
+                    judge.judge_bundle(batch_dir, bundle_dir, request_commit=self.COMMIT, allow_mock=allow_mock)
 
     def _replace_output(self, bundle_dir, test_id, key, new_tensor, repeat_indices=None):
         """Replace stored output tensor (and update meta.json digests cleanly) to simulate a GPU outcome."""

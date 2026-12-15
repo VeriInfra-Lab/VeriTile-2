@@ -16,10 +16,11 @@ from unittest.mock import MagicMock, patch
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 SCRIPTS = ROOT / 'scripts'
-for p in (str(SCRIPTS), str(HERE)):
+for p in (str(ROOT), str(SCRIPTS), str(HERE)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from experiments.interp_gpu.smoke.platform_fixture import platform_record
 from gpurun import run as gpurun_run  # noqa: E402
 from interp import compare as interp_compare, gen_inputs, tensorfile  # noqa: E402
 from interp.tensorfile import Tensor  # noqa: E402
@@ -161,6 +162,7 @@ def _build_valid_bundle(bundle_dir, batch=None, commit=COMMIT):
             'outputs': dict(outputs_map),
         } for _ in range(test['repeats'])]
         meta = {
+            'platform': platform_record(test),
             'status': 'ok',
             'ranks': test['ranks'],
             'launcher': test['launcher'],
@@ -500,13 +502,27 @@ class ModelAndJudgeTests(unittest.TestCase):
             manifest = json.loads(manifest_path.read_text())
             manifest['tests']['tutorial08/special'] = 'timeout'
             manifest_path.write_text(json.dumps(manifest))
-            _write_json(bundle / 'tutorial08/special/meta.json', {'status': 'timeout', 'ranks': 2, 'runs': []})
+            path = bundle / 'tutorial08/special/meta.json'
+            meta = json.loads(path.read_text())
+            meta.update(status='timeout', runs=[])
+            _write_json(path, meta)
 
             report = judge.judge_bundle(HERE, bundle, request_commit=COMMIT)
             by_id = {t['id']: t for t in report['tests']}
             self.assertEqual(by_id['tutorial04/boundary']['classes'], ['flaky', 'semantics'])
             self.assertEqual(by_id['tutorial04/special']['classes'], ['environment'])
             self.assertEqual(by_id['tutorial08/special']['classes'], ['liveness'])
+
+    def test_missing_platform_rejects_prospective_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / 'bundle'
+            _build_valid_bundle(bundle)
+            path = bundle / 'tutorial08/normal/meta.json'
+            meta = json.loads(path.read_text())
+            meta.pop('platform')
+            _write_json(path, meta)
+            with self.assertRaisesRegex(judge.BundleError, 'platform'):
+                judge.judge_bundle(HERE, bundle, request_commit=COMMIT)
 
     def test_missing_or_corrupt_bundle_raises_bundle_error_and_exit_two(self):
         with tempfile.TemporaryDirectory() as tmp:

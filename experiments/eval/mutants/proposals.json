@@ -78,5 +78,25 @@
     "status": "signed by the owner on 2026-12-14 under #264",
     "classification": "real defect",
     "reason": "Weakening the sender's tail publication from release to relaxed breaks the release-acquire synchronizes-with edge to the receiver's wait."
+  },
+  {
+    "operator": "remove-wait",
+    "source": "bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py",
+    "sha256": "70bcc8e9831a1334685df455c598722065c9a67539bf5c8b1a69b1fa809875d2",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n+++ b/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n@@ -151,15 +151,6 @@\n         for i in range(pid, num_inputs, NUM_CONSUMER_SMS):\n             queue_offset = i % queue_size\n             queue_repeat = i // queue_size\n-            token = dl.wait(\n-                signal_ptr +\n-                queue_offset,  # The base *Pointer* of signals at the current rank\n-                1,  # The number of signals to wait\n-                \"sys\",  # FIX 1: the flag is written by the peer GPU's producer\n-                \"acquire\",  # The semantic of the wait\n-                waitValue=queue_repeat * 2 + 1,  # The value expected\n-            )  # This wait ensures that the corresponding position is full\n-            queue_ptr = dl.consume_token(queue_ptr, token)\n             data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)\n             tl.store(output_ptr + i * BLOCK_SIZE + offs, data)\n             __syncthreads()\n",
+    "status": "proposed, owner sign-off under #1625",
+    "classification": "real defect",
+    "reason": "Removing the consumer's full wait (and its token consumption) lets the consumer read the queue slot before the producer publishes it."
+  },
+  {
+    "operator": "omit-shmem-fence",
+    "source": "bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py",
+    "sha256": "70bcc8e9831a1334685df455c598722065c9a67539bf5c8b1a69b1fa809875d2",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n+++ b/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n@@ -130,7 +130,6 @@\n                 offs, data)\n             # need a syncthreads to make sure all the data has been sent\n             __syncthreads()\n-            libshmem_device.fence()\n             # FIX 2: system-scope release of the payload stores before the \"full\" signal\n             __fence(\"acq_rel\", \"sys\")\n             # `notify` is also single thread scope, we need to use a different thread from `wait`\n",
+    "status": "proposed, owner sign-off under #1626",
+    "classification": "surviving mutant, equivalent under the model",
+    "reason": "Under A2 the notify is a system-scope atomic release, the producer issues a plain remote store rather than an NVSHMEM blocking put, and under D1/D7 libshmem_device.fence() only constrains pending blocking puts before shmem-mode signals without adding a sync edge, so the model accepts the mutant. A hardware defect depends on A2 and the CUDA-fence helper, which are untested."
   }
 ]
