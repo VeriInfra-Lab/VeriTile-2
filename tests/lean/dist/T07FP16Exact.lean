@@ -25,7 +25,13 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 5. **Negative example 2 — FP16 epilogue rounding when FP32 fold is exact
    (`epilogue_rounding_not_exactDot`, `epilogue_rounding_differs`):** exact FP16 inputs
    `[2048, 1]` × `[1, 1]` satisfy `ExactPrefixFP32` in every order yet fail `finalFP16`
-   (`2049` rounds to `2048` in FP16). -/
+   (`2049` rounds to `2048` in FP16).
+6. **Closed whole-launch instance (`closed_implementsAll_fp16_exact`, `closed_run_two_orders`):**
+   discharges every premise of `t07_implementsAll_fp16_exact` by a closed term on one shape
+   (single-node `1 × 2`, `K = 65`, `BK = 64`, `sms = 2`; `RelayStreamOrder` is proved, not
+   assumed, because there are no relay hops), and shows the post is reached: a completed run
+   exists, and cell `(dst = 1, r = 128, c = 5)` reads `132` and equals `cellFP16Output` under the
+   forward and reversed reduction orders. -/
 
 namespace VeriTile.Tests.Dist.T07FP16Exact
 open VeriTile VeriTile.Triton VeriTile.Dist
@@ -515,6 +521,160 @@ theorem epilogue_rounding_differs :
     exact himp hfin
   exact ⟨hprefix, hnot, by decide +kernel, by decide +kernel⟩
 
+/-! ### Suite 6: Closed whole-launch instance (every premise discharged on one shape) -/
+
+/-- Single-node 1 × 2 shape, K = 65, BK = 64 (partial K tail), 2 turns per CTA:
+no relay hops, so `RelayStreamOrder` is closed (not assumed). -/
+def closedShape : GlobalShape where
+  n := 1
+  l := 2
+  rows := 128
+  bm := 128
+  N := 128
+  K := 65
+  bn := 128
+  bk := 64
+  sms := ⟨2, by decide⟩
+  value := 1
+  posNodes := by decide
+  posL := by decide
+  posRows := by decide
+  posN := by decide
+  posK := by decide
+  valPos := by decide
+  valFits := by decide
+  accepts := by
+    intro r hr
+    interval_cases r <;> decide
+  swizzleFit := by decide
+
+theorem closedShape_order : closedShape.RelayStreamOrder := by
+  intro src dst hnode _
+  have hs : src.val < 2 := src.isLt
+  have hd : dst.val < 2 := dst.isLt
+  exfalso; apply hnode
+  change src.val / 2 = dst.val / 2
+  omega
+
+def closedAVal (r _row k : Nat) : Rat := if k = 0 then ((r + 1 : Nat) : Rat) else 1
+def closedBVal (d _col _k : Nat) : Rat := ((d + 1 : Nat) : Rat)
+def closedAWord (r row k : Nat) : FP16Word := roundFP16 (closedAVal r row k)
+def closedBWord (d col k : Nat) : FP16Word := roundFP16 (closedBVal d col k)
+
+theorem closedA_finite (r : Fin 2) (row : Nat) (_h : row < 128) (k : Fin 65) :
+    (closedAWord r.val row k.val).toRat? = some (closedAVal r.val row k.val) := by
+  unfold closedAWord closedAVal
+  by_cases hk : k.val = 0
+  · simp only [hk, ↓reduceIte]
+    exact representableFP16_int ((r.val + 1 : Nat) : Int) (by omega) Bool.false
+  · simp only [hk, ↓reduceIte]
+    decide +kernel
+
+theorem closedB_finite (d : Fin 2) (col : Nat) (_h : col < 128) (k : Fin 65) :
+    (closedBWord d.val col k.val).toRat? = some (closedBVal d.val col k.val) := by
+  unfold closedBWord closedBVal
+  exact representableFP16_int ((d.val + 1 : Nat) : Int) (by omega) Bool.false
+
+/-- `ExactDot` for every in-bounds cell, proved (not assumed) via `exactDot_of_int`,
+which covers all 65! reduction orders. -/
+theorem closed_exactDot (dst : Fin 2) (r c : Nat) (hr : r < 256) (_hc : c < 128) :
+    ExactDot (fun k : Fin 65 => closedAVal (r / 128) (r % 128) k.val)
+      (fun k : Fin 65 => closedBVal dst.val c k.val) := by
+  let p : Fin 65 → Int := fun k =>
+    (if k.val = 0 then ((r / 128 + 1 : Nat) : Int) else 1) * ((dst.val + 1 : Nat) : Int)
+  have hp_bound : ∀ k : Fin 65, (p k).natAbs ≤ 4 := by
+    intro k
+    dsimp only [p]
+    have hd : dst.val < 2 := dst.isLt
+    by_cases hk : k.val = 0
+    · simp only [hk, ↓reduceIte]
+      have h1 : (r / 128 + 1) * (dst.val + 1) ≤ 2 * 2 := Nat.mul_le_mul (by omega) (by omega)
+      have hnat : ((((r / 128 + 1 : Nat) : Int) * ((dst.val + 1 : Nat) : Int))).natAbs =
+          (r / 128 + 1) * (dst.val + 1) := by
+        rw [← Int.natCast_mul, Int.natAbs_natCast]
+      omega
+    · simp only [hk, ↓reduceIte, one_mul, Int.natAbs_natCast]
+      omega
+  have hL1 : (∑ k : Fin 65, (p k).natAbs) ≤ 2 ^ 24 := by
+    calc (∑ k : Fin 65, (p k).natAbs)
+        ≤ ∑ _k : Fin 65, 4 := Finset.sum_le_sum fun k _ => hp_bound k
+      _ = 65 * 4 := by simp [Finset.sum_const]
+      _ ≤ 2 ^ 24 := by decide
+  have hFinal : (∑ k : Fin 65, p k).natAbs ≤ 2048 := by
+    have hnn : ∀ k : Fin 65, (0 : Int) ≤ p k := by
+      intro k
+      dsimp only [p]
+      by_cases hk : k.val = 0 <;> simp only [hk, ↓reduceIte] <;> positivity
+    have hle : ∀ k : Fin 65, p k ≤ 4 := by
+      intro k
+      have h1 := hp_bound k
+      have h2 := hnn k
+      omega
+    have hsum_nn : (0 : Int) ≤ ∑ k : Fin 65, p k := Finset.sum_nonneg fun k _ => hnn k
+    have hsum_le : (∑ k : Fin 65, p k) ≤ 260 := by
+      calc (∑ k : Fin 65, p k)
+          ≤ ∑ _k : Fin 65, (4 : Int) := Finset.sum_le_sum fun k _ => hle k
+        _ = 260 := by simp [Finset.sum_const]
+    omega
+  refine exactDot_of_int _ _ p (fun k => ?_) hL1 hFinal
+  dsimp only [p, closedAVal, closedBVal]
+  by_cases hk : k.val = 0
+  · simp only [hk, ↓reduceIte]; push_cast; rfl
+  · simp only [hk, ↓reduceIte]; push_cast; rfl
+
+abbrev closedInit : DistState :=
+  makeInit closedShape (fun r row k => (closedAVal r row k : ℝ)) (fun d col k => (closedBVal d col k : ℝ))
+
+/-- Every premise of `t07_implementsAll_fp16_exact` discharged by a closed term on one shape. -/
+noncomputable def closed_implementsAll_fp16_exact :=
+  t07_implementsAll_fp16_exact closedShape writer closedAWord closedBWord closedAVal closedBVal
+    (makeInit_ok closedShape _ _) closedShape_order closedA_finite closedB_finite closed_exactDot
+
+/-- The post of `closed_implementsAll_fp16_exact` is reached: a completed run exists from the
+same launch and init, and the cell `(dst = 1, r = 128, c = 5)` reads `2*2 + 64*2 = 132` and
+equals the software reference in two distinct orders. -/
+theorem closed_run_two_orders :
+    ∃ sched final,
+      Run (closedShape.t07Launch writer) ((closedShape.t07Launch writer).initial closedInit) sched final ∧
+      Complete final ∧
+      final.mem.cell (closedShape.cCell 1 128 5) = MemCell.of .fp16 (some (132 : ℝ)) ∧
+      (cellFP16Output closedShape closedAWord closedBWord ⟨1, by decide⟩ 128 5
+        (List.finRange 65)).toRat? = some 132 ∧
+      (cellFP16Output closedShape closedAWord closedBWord ⟨1, by decide⟩ 128 5
+        (List.finRange 65).reverse).toRat? = some 132 := by
+  obtain ⟨sched, final, hrun, hcomp, _⟩ :=
+    closedShape.t07_completes writer
+      (makeInit_ok closedShape
+        (fun r row k => (closedAVal r row k : ℝ)) (fun d col k => (closedBVal d col k : ℝ)))
+      closedShape_order
+  have ⟨_, hfp⟩ := closed_implementsAll_fp16_exact.2 sched final hrun hcomp ⟨1, by decide⟩ 128 5
+    (by decide) (by decide)
+  have hsum : (∑ k : Fin 65, closedAVal (128 / 128) (128 % 128) k.val * closedBVal 1 5 k.val) = 132 := by
+    decide +kernel
+  have hv : ∀ ord : List (Fin 65), ord.Perm (List.finRange 65) →
+      (cellFP16Output closedShape closedAWord closedBWord ⟨1, by decide⟩ 128 5 ord).toRat? =
+        some 132 := by
+    intro ord hord
+    change (fp16Dot (fun k : Fin 65 => closedAWord 1 0 k.val)
+      (fun k : Fin 65 => closedBWord 1 5 k.val) ord).toRat? = some 132
+    rw [fp16Dot_exact _ _ (fun k : Fin 65 => closedAVal 1 0 k.val)
+      (fun k : Fin 65 => closedBVal 1 5 k.val)
+      (closedA_finite ⟨1, by decide⟩ 0 (by decide)) (closedB_finite ⟨1, by decide⟩ 5 (by decide))
+      (closed_exactDot ⟨1, by decide⟩ 128 5 (by decide) (by decide)) ord hord, hsum]
+  have hc : ((cellFP16Output closedShape closedAWord closedBWord ⟨1, by decide⟩ 128 5
+      (List.finRange 65)).toRat?).map (fun q : Rat => MemCell.of .fp16 (some (q : ℝ))) =
+      some (final.mem.cell (closedShape.cCell 1 128 5)) := hfp _ (List.Perm.refl _)
+  rw [hv _ (List.Perm.refl _)] at hc
+  simp only [Option.map_some, Option.some.injEq] at hc
+  exact ⟨sched, final, hrun, hcomp, by simpa using hc.symm, hv _ (List.Perm.refl _),
+    hv _ (List.reverse_perm _)⟩
+
+-- Evaluated (not proved) readback of the same cell in both orders.
+#guard (cellFP16Output closedShape closedAWord closedBWord ⟨1, by decide⟩ 128 5
+  (List.finRange 65)).toRat? == some 132
+#guard (cellFP16Output closedShape closedAWord closedBWord ⟨1, by decide⟩ 128 5
+  (List.finRange 65).reverse).toRat? == some 132
+
 #axiomsClean fp16_boundary_checks
 #axiomsClean multiNode_implementsAll_fp16_exact
 #axiomsClean multiNode_concrete_cell_two_orders
@@ -524,6 +684,10 @@ theorem epilogue_rounding_differs :
 #axiomsClean neg_order_dependence
 #axiomsClean neg_t07_conclusion_fails_without_exactDot
 #axiomsClean epilogue_rounding_differs
+#axiomsClean closedShape_order
+#axiomsClean closed_exactDot
+#axiomsClean closed_implementsAll_fp16_exact
+#axiomsClean closed_run_two_orders
 
 /--
 info: Trust assumptions used by multiNode_implementsAll_fp16_exact:
@@ -566,6 +730,13 @@ info: Trust assumptions used by epilogue_rounding_differs:
 -/
 #guard_msgs in
 #print_trust_assumptions epilogue_rounding_differs
+
+/--
+info: Trust assumptions used by closed_run_two_orders:
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions closed_run_two_orders
 
 end
 end VeriTile.Tests.Dist.T07FP16Exact
