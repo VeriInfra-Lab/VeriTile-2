@@ -615,6 +615,7 @@ globs = [
   "tests.lean.dist.D4MoeReduceRS",
   "tests.lean.dist.D4RingConsumer",
   "tests.lean.dist.D4ConsumerComposition",
+  "tests.lean.dist.D4OtherGeometries",
   "tests.lean.dist.SignalWaitD9Trust",
   "tests.lean.dist.D5MoeReduceAR",
   "tests.lean.dist.D5RepairedSource",
