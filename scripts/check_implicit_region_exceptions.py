@@ -63,6 +63,8 @@ E5_ALLOWED = {MOE, PRODUCER}
 R3_OPTION = "tritonDist.a13Reading3"
 R3_MARKER = "__a13_reading3__"
 D3_FIXED = "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/SourceCasesFixed.lean.in"
+# R0 (#1739): the gate-built module, byte for byte D3_FIXED (check_sources.py), sets the same options.
+D3_MODULE = "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/SourceCasesFixed.lean"
 R3_TESTS = "tests/lean/dist/CheckedLaneScope.lean"
 R3_BOTH = "tests/lean/dist/WarpStridedPuts.lean"
 R3_FRONT = {
@@ -71,6 +73,7 @@ R3_FRONT = {
 }
 R3_EXPECTED = Counter({
     (D3_FIXED, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
+    (D3_MODULE, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3EntryB"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3EntryA"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.r3GridExit"): 1,
@@ -83,7 +86,7 @@ R3_EXPECTED = Counter({
     # Both readings on the C11 shape (reading 4's test file).
     (R3_BOTH, "VeriTile.Tests.WarpStridedPuts.r34C11"): 1,
 })
-R3_FILES = R3_FRONT | {D3_FIXED, R3_TESTS, R3_BOTH, "scripts/check_implicit_region_exceptions.py",
+R3_FILES = R3_FRONT | {D3_FIXED, D3_MODULE, R3_TESTS, R3_BOTH, "scripts/check_implicit_region_exceptions.py",
                        "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py"}
 R3_MARKER_FILES = {"VeriTile/Dist/Frontend/TritonDist/Segments.lean", R3_TESTS,
                    "scripts/check_implicit_region_exceptions.py"}
@@ -96,6 +99,7 @@ D3_FIXED = "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/SourceCasesFixed
 WARP_TESTS = "tests/lean/dist/WarpStridedPuts.lean"
 WARP_EXPECTED = Counter({
     (D3_FIXED, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
+    (D3_MODULE, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
     (WARP_TESTS, "VeriTile.Tests.WarpStridedPuts.d3Exchange"): 1,
     (WARP_TESTS, "VeriTile.Tests.WarpStridedPuts.d3ExchangeRelayStore"): 1,
     (WARP_TESTS, "guarded rejection"): 31,
@@ -104,7 +108,7 @@ WARP_EXPECTED = Counter({
 # Every tracked file that names the option: its registration, the two Lean files that
 # set it, this checker and the D3 source check (which pins the quotation's option line).
 WARP_FILES = {
-    "VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean", D3_FIXED, WARP_TESTS,
+    "VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean", D3_FIXED, D3_MODULE, WARP_TESTS,
     "scripts/check_implicit_region_exceptions.py",
     "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py",
 }
@@ -115,6 +119,7 @@ WARP_FILES = {
 B5_OPTION = "tritonDist.a13ReadingB5"
 B5_EXPECTED = Counter({
     (D3_FIXED, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
+    (D3_MODULE, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.implicitCloser"): 1,
     (R3_TESTS, "VeriTile.Tests.CheckedLaneScope.d3TokenCloser"): 1,
     # 7 reverse controls (the barrier not right after the branch, after leaving an
@@ -126,7 +131,7 @@ B5_EXPECTED = Counter({
 # Every tracked file that names the option: its registration, the two Lean files that set
 # it, this checker, its unit test and the D3 source check (which pins the option line).
 B5_FILES = {
-    "VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean", D3_FIXED, R3_TESTS,
+    "VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean", D3_FIXED, D3_MODULE, R3_TESTS,
     "scripts/check_implicit_region_exceptions.py",
     "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py",
 }
@@ -180,7 +185,7 @@ def check_reading3(root, files):
             raise ValueError(f"{word} named outside the allowlist {sorted(named - allowed)}, "
                              f"missing {sorted(allowed - named)}")
     found = Counter()
-    for name in (D3_FIXED, R3_TESTS, R3_BOTH):
+    for name in (D3_FIXED, D3_MODULE, R3_TESTS, R3_BOTH):
         code = lean_code_mask((root / name).read_text())
         for match in re.finditer(r"\bset_option\s+" + re.escape(R3_OPTION) + r"\b", code):
             after = code[match.end():]
@@ -197,8 +202,8 @@ def check_reading3(root, files):
     if found != R3_EXPECTED:
         raise ValueError(f"unreviewed {R3_OPTION} uses {dict(found - R3_EXPECTED)}, "
                          f"missing {dict(R3_EXPECTED - found)}")
-    print(f"{R3_OPTION} (A13 reading 3) is set only on the repaired D3 quotation and its "
-          f"{sum(R3_EXPECTED.values()) - 1} test declarations.")
+    print(f"{R3_OPTION} (A13 reading 3) is set only on the repaired D3 quotation (fixture and module) and its "
+          f"{sum(R3_EXPECTED.values()) - 2} test declarations.")
 
 
 
@@ -215,7 +220,7 @@ def check_warp_strided(root, files):
         for match in re.finditer(r"\bset_option\s+" + re.escape(WARP_OPTION) + r"\b", code):
             after = code[match.end():]
             decl = re.match(r"\s+true\s+in\s+def\s+([\w.]+)\b", after)
-            if decl and name in (D3_FIXED, WARP_TESTS):
+            if decl and name in (D3_FIXED, D3_MODULE, WARP_TESTS):
                 key = ".".join((*_lean_namespace_at(code, match.start()), decl[1]))
             elif name == WARP_TESTS and re.match(r"\s+true\s+in\s+#guard_msgs\s+in\s+example\b", after):
                 key = "guarded rejection"
@@ -226,8 +231,8 @@ def check_warp_strided(root, files):
     if found != WARP_EXPECTED:
         raise ValueError(f"unreviewed {WARP_OPTION} uses {dict(found - WARP_EXPECTED)}, "
                          f"missing {dict(WARP_EXPECTED - found)}")
-    print(f"{WARP_OPTION} (reading 4) is set only on the repaired D3 quotation and its "
-          f"{sum(WARP_EXPECTED.values()) - 1} test declarations.")
+    print(f"{WARP_OPTION} (reading 4) is set only on the repaired D3 quotation (fixture and module) and its "
+          f"{sum(WARP_EXPECTED.values()) - 2} test declarations.")
 
 
 def check_reading_b5(root, files):
@@ -240,7 +245,7 @@ def check_reading_b5(root, files):
         raise ValueError(f"{B5_OPTION} named outside the allowlist {sorted(named - B5_FILES)}, "
                          f"missing {sorted(B5_FILES - named)}")
     found = Counter()
-    for name in (D3_FIXED, R3_TESTS):
+    for name in (D3_FIXED, D3_MODULE, R3_TESTS):
         code = lean_code_mask((root / name).read_text())
         for match in re.finditer(r"\bset_option\s+" + re.escape(B5_OPTION) + r"\b", code):
             after = code[match.end():]
@@ -258,8 +263,8 @@ def check_reading_b5(root, files):
     if found != B5_EXPECTED:
         raise ValueError(f"unreviewed {B5_OPTION} uses {dict(found - B5_EXPECTED)}, "
                          f"missing {dict(B5_EXPECTED - found)}")
-    print(f"{B5_OPTION} (A13 reading (b′)) is set only on the repaired D3 quotation and its "
-          f"{sum(B5_EXPECTED.values()) - 1} test declarations.")
+    print(f"{B5_OPTION} (A13 reading (b′)) is set only on the repaired D3 quotation (fixture and module) and its "
+          f"{sum(B5_EXPECTED.values()) - 2} test declarations.")
 
 
 def _seeing_module(root, files, target_module):
