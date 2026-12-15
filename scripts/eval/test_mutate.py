@@ -46,6 +46,7 @@ class MutationTests(unittest.TestCase):
             ("global-operand", m.GEMM): (63, ", b,", ", b_tile,"),
             ("weaken-release", m.TAIL): (28, 'sem="relaxed"', 'sem="release"'),
             ("remove-wait", m.QUEUE): (154, "", consumer_wait),
+            ("omit-shmem-fence", m.QUEUE): (133, "", "            libshmem_device.fence()\n"),
         }
         variants = list(m.variants())
         self.assertCountEqual([(v[0], v[1]) for v in variants], [*sites, ("early-read", m.QUEUE)])
@@ -56,11 +57,14 @@ class MutationTests(unittest.TestCase):
                 self.assertEqual(original, mutant if name == "stage-modulus" else base)
                 self.assertNotEqual(base, mutant)
                 expected = {"stage-modulus": "benign change", "omit-fence": m.SURVIVING,
-                            "noncoherent-load": m.UNDETECTED}
+                            "noncoherent-load": m.UNDETECTED, "omit-shmem-fence": m.SURVIVING}
                 self.assertEqual(label, expected.get(name, "real defect"))
                 self.assertTrue(reason.strip())
-                expected_status = m.PROPOSED_1625 if (name, path) == ("remove-wait", m.QUEUE) else m.STATUS
-                self.assertEqual(status, expected_status)
+                expected_statuses = {
+                    ("remove-wait", m.QUEUE): m.PROPOSED_1625,
+                    ("omit-shmem-fence", m.QUEUE): m.PROPOSED_1626,
+                }
+                self.assertEqual(status, expected_statuses.get((name, path), m.STATUS))
                 lines = mutant.splitlines(True)
                 if name == "early-read":
                     self.assertEqual(path, m.QUEUE)
@@ -80,12 +84,17 @@ class MutationTests(unittest.TestCase):
         for record in records:
             self.assertTrue(record["mutation_patch"])
             key = (record["operator"], record["source"])
-            expected_status = ("proposed, owner sign-off under #1625"
-                               if key == ("remove-wait", m.QUEUE)
-                               else "signed by the owner on 2026-12-14 under #264")
-            self.assertEqual(record["status"], expected_status)
+            expected_record_statuses = {
+                ("remove-wait", m.QUEUE): "proposed, owner sign-off under #1625",
+                ("omit-shmem-fence", m.QUEUE): "proposed, owner sign-off under #1626",
+            }
+            self.assertEqual(
+                record["status"],
+                expected_record_statuses.get(key, "signed by the owner on 2026-12-14 under #264"),
+            )
             if record["source"] == m.QUEUE:
                 queue_hashes.add(record["sha256"])
+        self.assertEqual(len(records), 10)
         self.assertEqual(len(queue_hashes), 1)
 
     def test_bad_anchor(self):

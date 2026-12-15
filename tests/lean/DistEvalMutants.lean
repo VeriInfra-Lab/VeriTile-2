@@ -19,7 +19,7 @@ theorem remove_wait_refuted : ¬ ImplementsAll (launch (a07 Bool.true)) init
 /-- Follow-up #1625 (unsigned): dropping the consumer's full wait on fixed T01
 admits an output violation under both `.eq` and `.ge` wait comparators. -/
 theorem t01_remove_wait_refuted (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
-    ¬ ImplementsAll (launch (t01 cmp Bool.false Bool.false Bool.true)) init
+    ¬ ImplementsAll (launch (t01 cmp Bool.false (dropWait := Bool.true))) init
       (fun f => readOut f = some 10) :=
   (t01_removed_wait cmp hc).refutes
 
@@ -146,6 +146,83 @@ theorem omit_fence_limit (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
 theorem omit_fence_output (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) (cs : Schedule) :
     ¬ Violates (launch (t01 cmp Bool.false Bool.true)) init cs (fun f => readOut f = some 10) :=
   no_bad_output _ _ (no_helper_control cmp hc) cs
+
+/-! ## Omit NVSHMEM fence (#1626, unsigned follow-up)
+In the fixed T01 tutorial, `libshmem_device.fence()` lowers to `.fence (.shmem .release)`
+at producer line 133 and consumer line 166. Under D1/D7, an NVSHMEM fence creates no
+synchronization edge (`releaseOf? = none`, `acquireOf? = none`) and only constrains
+pending blocking puts before shmem-mode signals (`PendingFence`); T01 issues plain
+`tl.store`/`tl.load` accesses (no `.initiate` transfers, so `pending = []`) and
+`dl.notify(..., comm_scope="intra_node")` (modeled under A2 as `.atomic .sys .release`).
+Omitting `libshmem_device.fence()` at line 133 (or line 166, or both) is therefore a
+surviving mutant, equivalent under the E.2 model. -/
+
+/-- Under D1/D7, `.fence (.shmem .release)` has neither a `releaseOf?` nor an
+`acquireOf?` (it forms no `SyncEdge`), and `PendingFence` is false whenever no
+blocking transfer is pending (`s.pending = []`). -/
+theorem omit_shmem_fence_no_sync_edge :
+    Event.releaseOf? (.fence (.shmem .release)) = none ∧
+    Event.acquireOf? (.fence (.shmem .release)) = none ∧
+    ∀ (s : Machine) (x : Emission), s.pending = [] → ¬ PendingFence s x := by
+  refine ⟨rfl, rfl, fun s x hp hpf => ?_⟩
+  rcases hpf with ⟨old, hmem, -⟩ | ⟨-, old, hmem, -⟩ <;> simp [hp] at hmem
+
+/-- Observe all three two-round handoffs together with the counts of consumer
+W2 helper fences and producer/consumer NVSHMEM fences. -/
+def checkPairsShmem (emptyOK : Bool) (helpers prodShmem consShmem : Nat) (t : Trace) : Bool :=
+  checkPairs emptyOK helpers t &&
+  (t.filter (fun e => e.1 == p && e.2 == .fence (.shmem .release))).length == prodShmem &&
+  (t.filter (fun e => e.1 == c && e.2 == .fence (.shmem .release))).length == consShmem
+
+def witnessedShmem (cmp : Cmp) (scope : Scope)
+    (dropHelper dropProdShmem dropConsShmem : Bool) (test : Trace → Bool) : Prop :=
+  let l := launch (reuse cmp scope dropHelper dropProdShmem dropConsShmem)
+  ∃ f, Run l (l.initial init) ((rounds dropHelper dropProdShmem dropConsShmem).map Choice.agent) f ∧
+    Complete f ∧ test f.trace = Bool.true
+
+/-- Baseline two-round replay emits two producer and two consumer NVSHMEM fences
+alongside both consumer W2 helpers, and all three S5 handoffs pass. -/
+theorem original_shmem_pairs (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
+    witnessedShmem cmp .sys Bool.false Bool.false Bool.false (checkPairsShmem Bool.true 2 2 2) := by
+  apply checkedTrace
+  rcases hc with rfl | rfl <;> decide +kernel
+
+/-- Follow-up #1626 (`omit-shmem-fence`, producer line 133): omitting the producer's
+`libshmem_device.fence()` drops the producer's `.fence (.shmem .release)` count from
+2 to 0 while retaining the consumer's 2 NVSHMEM fences and 2 W2 helpers; all three
+S5 handoffs still pass in this replay. -/
+theorem omit_shmem_fence_limit (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
+    witnessedShmem cmp .sys Bool.false Bool.true Bool.false (checkPairsShmem Bool.true 2 0 2) := by
+  apply checkedTrace
+  rcases hc with rfl | rfl <;> decide +kernel
+
+/-- Consumer-site contrast (T01 line 166): omitting the consumer's
+`libshmem_device.fence()` drops the consumer's `.fence (.shmem .release)` count from
+2 to 0 while leaving all three S5 handoffs passing. -/
+theorem omit_cons_shmem_fence_limit (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge) :
+    witnessedShmem cmp .sys Bool.false Bool.false Bool.true (checkPairsShmem Bool.true 2 2 0) := by
+  apply checkedTrace
+  rcases hc with rfl | rfl <;> decide +kernel
+
+/-- Neither the baseline two-round fixture nor omitting `libshmem_device.fence()` on
+the producer (line 133), the consumer (line 166), or both has a completed S5
+counterexample, for any scheduler. -/
+theorem omit_shmem_fence_scope_control (cmp : Cmp) (dropProdShmem dropConsShmem : Bool)
+    (cs : Schedule) :
+    ¬ Violates (launch (reuse cmp .sys Bool.false dropProdShmem dropConsShmem)) init cs scopeSpec := by
+  rintro ⟨f,run,_,bad⟩
+  obtain ⟨xs,eq,good⟩ := scope_extract (pre:=[]) (rest:=f.trace) (SystemControl.valid_run run)
+  exact bad (by simp [scopeSpec,eq,good])
+
+/-- For any scheduler on the one-round fixture, omitting `libshmem_device.fence()` on
+the producer (line 133), the consumer (line 166), or both cannot violate the expected
+output `10`. -/
+theorem omit_shmem_fence_output (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge)
+    (dropProdShmem dropConsShmem : Bool) (cs : Schedule) :
+    ¬ Violates (launch (t01 cmp Bool.false
+      (dropProdShmem := dropProdShmem) (dropConsShmem := dropConsShmem)))
+      init cs (fun f => readOut f = some 10) :=
+  no_bad_output _ _ (no_shmem_control cmp hc dropProdShmem dropConsShmem) cs
 
 open VeriTile.TileLang.Scale.Mem VeriTile.Dist.Primitive
 
@@ -580,6 +657,12 @@ theorem unmutated_controls (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge)
 #axiomsClean original_pairs
 #axiomsClean omit_fence_limit
 #axiomsClean omit_fence_output
+#axiomsClean omit_shmem_fence_no_sync_edge
+#axiomsClean original_shmem_pairs
+#axiomsClean omit_shmem_fence_limit
+#axiomsClean omit_cons_shmem_fence_limit
+#axiomsClean omit_shmem_fence_scope_control
+#axiomsClean omit_shmem_fence_output
 #axiomsClean noncoherent_load
 #axiomsClean coherent_load
 #axiomsClean GlobalOperand.baseline
@@ -602,6 +685,12 @@ theorem unmutated_controls (cmp : Cmp) (hc : cmp = .eq ∨ cmp = .ge)
 #print_trust_assumptions GlobalOperand.completed
 #print_trust_assumptions GlobalOperand.baseline
 #print_trust_assumptions omit_fence_limit
+#print_trust_assumptions omit_shmem_fence_no_sync_edge
+#print_trust_assumptions original_shmem_pairs
+#print_trust_assumptions omit_shmem_fence_limit
+#print_trust_assumptions omit_cons_shmem_fence_limit
+#print_trust_assumptions omit_shmem_fence_scope_control
+#print_trust_assumptions omit_shmem_fence_output
 #print_trust_assumptions narrow_scope
 #print_trust_assumptions narrow_violation
 #print_trust_assumptions system_scope_control
