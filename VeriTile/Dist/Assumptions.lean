@@ -136,7 +136,7 @@ barrier see the P2P writes delivered before the signal it observed: the reader s
 (PrimitiveSources.md §7 A22). -/
 opaque d4_ring_signal_wait_acquire : Prop
 
-/-- Reading 4 (warp-strided puts, #1608; not signed), second assumption: a warp's earlier
+/-- Reading 4 (warp-strided puts, #1608; signed 2026-12-15, owner list 34), second assumption: a warp's earlier
 warp-scope calls complete only once every thread of that warp has called `quiet`.
 NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged. -/
 opaque warp_quiet_completes_warp_calls : Prop

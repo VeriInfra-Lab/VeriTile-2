@@ -7,9 +7,9 @@ SHA-256 on 2026-12-06 (#183), and the A13 readings for lane-source paths
 (#1476, D3) was signed by its SHA-256 on 2026-12-15 (owner list 34, #1534 comment
 7719897484). A13 reading (b′) (D3 inventory row 5, repair C16; #1534, owner list 24,
 2026-12-14: probe as a deviation; presented, not accepted) is pinned to the hash of
-the text presented for signature, and so is A13 reading 4 (#1476, D3), whose block
-ends at "No other exceptions are added.". Every other hashed block runs from its
-bold heading through "remains
+the text presented for signature. A13 reading 4 (#1476, D3) was signed by its
+SHA-256 on 2026-12-15 (owner list 34); its block ends at "No other exceptions are
+added.". Every other hashed block runs from its bold heading through "remains
 refused (A13)." and ends with one LF.
 """
 import hashlib
@@ -30,7 +30,7 @@ CLAUSES = [
     ("A13 reading (b′) for lane-source paths (presented, not signed)",
      "**A13 reading (b′) for lane-source paths (D3 inventory row 5, repair C16).**",
      "8c81a36c1f06ec5a3f85e62990fb6f57e32fd1d946da54cc7db03ea8cf3ef40c"),
-    ("A13 reading 4 for lane-source paths (presented, not signed)",
+    ("A13 reading 4 for lane-source paths (signed 2026-12-15, owner list 34)",
      "**Reading 4 for lane-source paths: warp-strided puts (decision #1476, D3 decision page §5 item 2).**",
      "134fba6c482e56870b3febf4b659ee9cf9e551aa1522bb3f18491001f4f56850", "No other exceptions are added.\n"),
 ]
