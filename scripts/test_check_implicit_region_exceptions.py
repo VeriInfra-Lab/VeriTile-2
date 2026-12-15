@@ -1,4 +1,5 @@
 """Unit tests for scripts/check_implicit_region_exceptions.py (#1273, #1339)."""
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -452,7 +453,7 @@ class Reading3CoverageTest(unittest.TestCase):
         tests = ("namespace VeriTile.Tests.CheckedLaneScope\n"
                  + "".join(f"{on}def {n} := ()\n" for n in ("r3EntryB", "r3EntryA", "r3GridExit", "r3GridExitAfterIf",
                                                             "r3C8Repaired", "r3C11Repaired"))
-                 + f"{on}/-- error: x -/\n#guard_msgs in\nexample := ()\n" * 19
+                 + f"{on}/-- error: x -/\n#guard_msgs in\nexample := ()\n" * 20
                  + extra_test + f"-- {mod.R3_MARKER}\nend VeriTile.Tests.CheckedLaneScope\n")
         texts = {mod.R3_TESTS: tests,
                  mod.D3_FIXED: ("namespace VeriTile.Bench.MoeAllToAllInterNode\n"
@@ -461,7 +462,10 @@ class Reading3CoverageTest(unittest.TestCase):
                  "scripts/check_implicit_region_exceptions.py": f"{mod.R3_OPTION} {mod.R3_MARKER}\n",
                  "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py": f"{mod.R3_OPTION}\n",
                  "VeriTile/Dist/Frontend/TritonDist/Segments.lean": f"{mod.R3_OPTION} {mod.R3_MARKER}\n",
-                 "VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean": f"{mod.R3_OPTION}\n"}
+                 "VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean": f"{mod.R3_OPTION}\n",
+                 mod.R3_BOTH: ("namespace VeriTile.Tests.WarpStridedPuts\n"
+                               f"{on}set_option {mod.WARP_OPTION} true in\ndef r34C11 := ()\n"
+                               "end VeriTile.Tests.WarpStridedPuts\n")}
         for name, text in texts.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text)
@@ -480,6 +484,120 @@ class Reading3CoverageTest(unittest.TestCase):
         (root / "Other.lean").write_text(mod.R3_OPTION)
         with self.assertRaises(ValueError):
             mod.check_reading3(root, files + ["Other.lean"])
+
+
+class ReadingB5CoverageTests(unittest.TestCase):
+    """A13 reading (b′) Coverage gate (`check_reading_b5`)."""
+
+    def _tree(self, root: Path, extra: dict[str, str] | None = None, guarded: int = 7) -> list[str]:
+        on = f"set_option {mod.B5_OPTION} true in\n"
+        client = f"{on}/-- error: x -/\n#guard_msgs in\nexample : Nat := 0\n"
+        mapping = {
+            mod.D3_FIXED: ("namespace VeriTile.Bench.MoeAllToAllInterNode\n"
+                           f"{on}set_option {mod.R3_OPTION} true in\nset_option {mod.WARP_OPTION} true in\n"
+                           "def all_to_all_v_2d_inter_node_kernel : Nat := 0\nend VeriTile.Bench.MoeAllToAllInterNode\n"),
+            mod.R3_TESTS: ("namespace VeriTile.Tests.CheckedLaneScope\n"
+                           f"{on}def implicitCloser : Nat := 0\n{on}def d3TokenCloser : Nat := 0\n"
+                           + client * guarded + "end VeriTile.Tests.CheckedLaneScope\n"),
+        }
+        for name in mod.B5_FILES - set(mapping):
+            mapping[name] = f"-- names {mod.B5_OPTION}\n"
+        mapping.update(extra or {})
+        return _write_tree(root, mapping)
+
+    def test_accepts_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod.check_reading_b5(root, self._tree(root))
+
+    def test_rejects_option_in_another_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = self._tree(root, {"tests/lean/dist/Other.lean": f"set_option {mod.B5_OPTION} true in\ndef k : Nat := 0\n"})
+            with self.assertRaisesRegex(ValueError, "named outside the allowlist"):
+                mod.check_reading_b5(root, files)
+
+    def test_rejects_file_level_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = self._tree(root)
+            path = root / mod.R3_TESTS
+            path.write_text(f"set_option {mod.B5_OPTION} true\n" + path.read_text())
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                mod.check_reading_b5(root, files)
+
+    def test_rejects_unlisted_declaration_and_unreviewed_client(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = self._tree(root, {mod.R3_TESTS: (f"namespace VeriTile.Tests.CheckedLaneScope\n"
+                                                     f"set_option {mod.B5_OPTION} true in\ndef other : Nat := 0\n"
+                                                     "end VeriTile.Tests.CheckedLaneScope\n")})
+            with self.assertRaisesRegex(ValueError, "unreviewed"):
+                mod.check_reading_b5(root, files)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "unreviewed"):
+                mod.check_reading_b5(root, self._tree(root, guarded=8))
+
+
+class WarpStridedCoverageTests(unittest.TestCase):
+    """Reading 4 Coverage gate (`check_warp_strided`)."""
+
+    def _tree(self, root: Path, extra: dict[str, str] | None = None, guarded: int = 31) -> list[str]:
+        opt = mod.WARP_OPTION
+        client = f"set_option {opt} true in\n/-- error: x -/\n#guard_msgs in\nexample : Nat := 0\n"
+        mapping = {
+            mod.D3_FIXED: (f"namespace VeriTile.Bench.MoeAllToAllInterNode\nset_option {opt} true in\n"
+                           "def all_to_all_v_2d_inter_node_kernel : Nat := 0\nend VeriTile.Bench.MoeAllToAllInterNode\n"),
+            mod.WARP_TESTS: ("namespace VeriTile.Tests.WarpStridedPuts\n"
+                             f"set_option {opt} true in\ndef d3Exchange : Nat := 0\n"
+                             f"set_option {opt} true in\ndef d3ExchangeRelayStore : Nat := 0\n"
+                             f"set_option {opt} true in\ndef r34C11 : Nat := 0\n"
+                             + client * guarded + "end VeriTile.Tests.WarpStridedPuts\n"),
+        }
+        for name in mod.WARP_FILES - set(mapping):
+            mapping[name] = f"-- names {opt}\n"
+        mapping.update(extra or {})
+        return _write_tree(root, mapping)
+
+    def test_accepts_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod.check_warp_strided(root, self._tree(root))
+
+    def test_rejects_option_in_another_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = self._tree(root, {"tests/lean/dist/Other.lean": f"set_option {mod.WARP_OPTION} true in\ndef k : Nat := 0\n"})
+            with self.assertRaisesRegex(ValueError, "named outside the allowlist"):
+                mod.check_warp_strided(root, files)
+
+    def test_rejects_file_level_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = self._tree(root)
+            path = root / mod.WARP_TESTS
+            path.write_text(f"set_option {mod.WARP_OPTION} true\n" + path.read_text())
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                mod.check_warp_strided(root, files)
+
+    def test_rejects_unreviewed_client(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "unreviewed"):
+                mod.check_warp_strided(root, self._tree(root, guarded=32))
+
+
+class WarpStridedMessageTests(unittest.TestCase):
+    """Owner list 19: each reading-4 reverse control R1-R31 is refused with its own message."""
+
+    def test_reverse_controls_have_distinct_messages(self):
+        text = (mod.ROOT / mod.WARP_TESTS).read_text()
+        found = re.findall(r"^-- R(\d+): .*\nset_option tritonDist\.warpStridedPuts true in\n"
+                           r"/-- error: TritonDist: warp-strided puts \(reading 4\) require (.+) -/\n#guard_msgs in$",
+                           text, re.M)
+        self.assertEqual([int(n) for n, _ in found], list(range(1, 32)))
+        self.assertEqual(len({m for _, m in found}), 31, [m for _, m in found])
 
 
 if __name__ == "__main__":
