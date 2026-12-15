@@ -55,6 +55,9 @@ variable (b : Shape) (P : Params) (reach : ShmemReach) (w : CellWrites) (r : Fin
 def lanes : Launch ScanCursor :=
   scanLanesLaunch (config b P r) (exactScanOracle Bool.true P.nsplits b.warps (splits r s)) reach w
 
+/-- The inner run starts from a staged image. Only the cursor's
+`out_splits` values are copied as integer cells. All other cells start
+at integer zero and the lane registers are initialized separately. -/
 def laneInput := mkScanInitState (config b P r) (splits r s)
 
 theorem laneInput_cell (j : Nat) :
