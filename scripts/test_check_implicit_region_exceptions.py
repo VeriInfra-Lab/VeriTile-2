@@ -466,6 +466,7 @@ class Reading3CoverageTest(unittest.TestCase):
                  mod.R3_BOTH: ("namespace VeriTile.Tests.WarpStridedPuts\n"
                                f"{on}set_option {mod.WARP_OPTION} true in\ndef r34C11 := ()\n"
                                "end VeriTile.Tests.WarpStridedPuts\n")}
+        texts[mod.D3_MODULE] = texts[mod.D3_FIXED]
         for name, text in texts.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text)
@@ -500,6 +501,7 @@ class ReadingB5CoverageTests(unittest.TestCase):
                            f"{on}def implicitCloser : Nat := 0\n{on}def d3TokenCloser : Nat := 0\n"
                            + client * guarded + "end VeriTile.Tests.CheckedLaneScope\n"),
         }
+        mapping[mod.D3_MODULE] = mapping[mod.D3_FIXED]
         for name in mod.B5_FILES - set(mapping):
             mapping[name] = f"-- names {mod.B5_OPTION}\n"
         mapping.update(extra or {})
@@ -555,6 +557,7 @@ class WarpStridedCoverageTests(unittest.TestCase):
                              f"set_option {opt} true in\ndef r34C11 : Nat := 0\n"
                              + client * guarded + "end VeriTile.Tests.WarpStridedPuts\n"),
         }
+        mapping[mod.D3_MODULE] = mapping[mod.D3_FIXED]
         for name in mod.WARP_FILES - set(mapping):
             mapping[name] = f"-- names {opt}\n"
         mapping.update(extra or {})

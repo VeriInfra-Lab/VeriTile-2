@@ -176,12 +176,8 @@ def lean_errors(text):
 
 
 def check_diagnostics(fixture, expected="profiler recording requires ENABLE_PROFILING=False"):
-    """Pin the original quotation's first refusal; `expected=None` requires a clean elaboration."""
+    """Pin the original quotation's first refusal."""
     returncode, errors = lean_errors(fixture)
-    if expected is None:
-        if returncode != 0 or errors:
-            raise ValueError(f"repaired quotation does not elaborate: {returncode}, {errors}")
-        return
     # #1476 step 1: the fixture binds the two pinned callees (D2's scan,
     # imported at D3 L40, and the shared transpose) with the checked procedure
     # adapter, so the L170 conditional argument now parses and is selected per
@@ -195,6 +191,36 @@ def check_diagnostics(fixture, expected="profiler recording requires ENABLE_PROF
     if returncode != 1 or errors != [expected]:
         raise ValueError(f"unexpected full-source results: {returncode}, {errors}")
 
+
+# R0 (#1739, coordinator decision tier A): the gate builds the repaired quotation once as this
+# module (scripts/local_gate.sh), so the check reads its elaboration instead of re-elaborating it.
+FIXED_MODULE = "bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.SourceCasesFixed"
+
+
+def check_fixed_module(fixture, module):
+    """The compiled module is the checked fixture byte for byte."""
+    if module != fixture:
+        raise ValueError("SourceCasesFixed.lean differs from the checked SourceCasesFixed.lean.in")
+
+
+def fixed_module_controls(fixture):
+    """A one-byte drift between the module and the fixture is refused."""
+    drifted = fixture[:-1] + bytes([fixture[-1] ^ 1])
+    if not rejected(lambda: check_fixed_module(fixture, drifted), "differs from the checked"):
+        raise AssertionError("fixed module control accepted: one-byte drift")
+    return 1
+
+
+def read_fixed_module():
+    """Lake built the module from its current text (a build with errors leaves no trace), and its
+    kernel is read from the .olean."""
+    if subprocess.run(["lake", "build", "--no-build", FIXED_MODULE], cwd=ROOT,
+                      capture_output=True, check=False).returncode:
+        raise ValueError(f"{FIXED_MODULE} is not built from its current text; run its lake build first")
+    returncode, errors = lean_errors(f"import {FIXED_MODULE}\n"
+                                     f"#check @VeriTile.Bench.MoeAllToAllInterNode.{KERNEL}\n")
+    if returncode != 0 or errors:
+        raise ValueError(f"repaired quotation module does not provide the kernel: {returncode}, {errors}")
 
 L170_ARM = "world_size if rank_in_row else num_expert_per_rank"
 L171_ARM = "num_expert_per_rank if rank_in_row else world_size"
@@ -1258,7 +1284,9 @@ def main():
     controls = repair_controls(original, fixed, fixture, fixed_fixture, lean)
     check_segments(split_header(fixed)[1])
     segment_ctl = segment_controls(fixed)
-    check_diagnostics(fixed_fixture, expected=None)
+    check_fixed_module((HERE / "SourceCasesFixed.lean.in").read_bytes(), (HERE / "SourceCasesFixed.lean").read_bytes())
+    module_controls = fixed_module_controls((HERE / "SourceCasesFixed.lean.in").read_bytes())
+    read_fixed_module()
     check_reading4_control(fixed)
     check_reading_b5_control(fixed)
     launch_controls = reading4_controls(fixed)
@@ -1284,8 +1312,9 @@ def main():
           f"bound once as pinned (fixed L403-L407, L420-L422); {segment_ctl} host mutations refused.")
     print(f"Root form: {', '.join(name for name, _ in ROOT_LETS)} as root lets ({', '.join(v for _, v in ROOT_LETS)}), "
           f"{ROOT_PREMISE}, maxHeartbeats 240000000; {root_controls} parameter-drift controls refused.")
-    print("Repaired Lean probe: the complete repaired quotation elaborates without errors "
-          "(all four rank_in_row/has_input_off specializations).")
+    print(f"Repaired Lean module: SourceCasesFixed.lean is SourceCasesFixed.lean.in byte for byte "
+          f"({module_controls} one-byte drift control refused); Lake built it from that text without errors "
+          f"(all four rank_in_row/has_input_off specializations) and its kernel is read from the module.")
 
     cuts_lean = (HERE / "Proofs/RepairedSourceCuts.lean").read_text()
     neg_lean = (HERE / "Proofs/RepairedSourceNegative.lean").read_text()
