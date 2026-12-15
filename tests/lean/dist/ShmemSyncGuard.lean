@@ -17,6 +17,7 @@ import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 import VeriTile.Dist.Frontend.TritonDist.Syntax
 import VeriTile.Dist.Frontend.TritonDist.TypedPointers
+import VeriTile.Dist.Frontend.TritonDist.WarpStride
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Dist.Frontend.TritonExt.LaunchQuery
 import VeriTile.Dist.Frontend.TritonExt.MoeCdiv

@@ -58,15 +58,15 @@ class LedgerSummary(unittest.TestCase):
 
     def test_changed_row_result_fails(self):
         text = LEDGER.read_text()
-        row = next(line for line in text.splitlines() if line.startswith('| K15 '))
+        row = next(line for line in text.splitlines() if line.startswith('| K11 '))
         self.assertIn('| `provable as written` |', row)
         mutated = text.replace(row, row.replace('| `provable as written` |', '| `not started` |', 1))
         errors = check_summary(mutated)
-        self.assertIn("Summary 'Tutorials 01–08' `provable as written`: states 6, rows give 5"
-                      ' (K5, K7, K9, K11, K16)', errors)
-        self.assertTrue(any('names K5, K7, K9, K11, K15, K16, rows give' in e for e in errors))
+        self.assertIn("Summary 'Tutorials 01–08' `provable as written`: states 4, rows give 3"
+                      ' (K5, K7, K9)', errors)
+        self.assertTrue(any('names K5, K7, K9, K11, rows give' in e for e in errors))
         self.assertTrue(any("`not started`: states 1, rows give 2" in e for e in errors))
-        self.assertTrue(any("Summary 'Total' `provable as written`: states 18, group sections sum to 17" in e
+        self.assertTrue(any("Summary 'Total' `provable as written`: states 16, group sections sum to 15" in e
                             for e in errors))
         with tempfile.TemporaryDirectory() as temp:
             copy = Path(temp) / 'TargetLedger.md'
@@ -86,16 +86,16 @@ class LedgerSummary(unittest.TestCase):
 
     def test_wrong_and_missing_total_row_fail(self):
         text = LEDGER.read_text()
-        total = '| Total | 59 | 18 | 11 | 8 | 4 | 2 | 16 |'
+        total = '| Total | 59 | 16 | 11 | 8 | 6 | 2 | 16 |'
         self.assertIn(total, text)
-        wrong_rows = text.replace(total, '| Total | 58 | 18 | 11 | 8 | 4 | 2 | 16 |', 1)
+        wrong_rows = text.replace(total, '| Total | 58 | 16 | 11 | 8 | 6 | 2 | 16 |', 1)
         errors = check_summary(wrong_rows)
         self.assertTrue(any("Summary 'Total' Rows: states 58, group sections sum to 59" in e for e in errors))
         self.assertTrue(any("Summary 'Total': value columns sum to 59, but Rows states 58" in e for e in errors))
 
-        wrong_col = text.replace(total, '| Total | 59 | 17 | 11 | 8 | 4 | 2 | 16 |', 1)
+        wrong_col = text.replace(total, '| Total | 59 | 15 | 11 | 8 | 6 | 2 | 16 |', 1)
         errors = check_summary(wrong_col)
-        self.assertTrue(any("Summary 'Total' `provable as written`: states 17, group sections sum to 18" in e
+        self.assertTrue(any("Summary 'Total' `provable as written`: states 15, group sections sum to 16" in e
                             for e in errors))
 
         missing_total = text.replace(total + '\n', '', 1)
