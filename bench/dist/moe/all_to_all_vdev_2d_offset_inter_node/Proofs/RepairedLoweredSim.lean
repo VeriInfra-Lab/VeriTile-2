@@ -486,7 +486,16 @@ on `in_offsets`. The lowered kernel computes the put source as `input + offset_v
 `offset_val` loaded from `in_offsets` (`fixed.py:223, 230`). Matching that put to the model's put,
 which is R5's job, needs the named premise `CallerInOffsetsExclusivePrefix`: the caller's offsets
 are the exclusive prefix sum of the splits. `callerPrefix_eq_scan2` shows that the premise makes the
-caller's words equal to what scan 2 writes on the `false` route. -/
+caller's words equal to what scan 2 writes on the `false` route.
+
+**Open (S3 (b)): segment footprints.** `SimOff` keeps the two histories equal, so
+`SegCellEquivOff` still asks the lowered segment for the model's exact footprint. The model's
+`buildMetaSeg` declares `in_offsets` as written; a faithful `has_input_off = true` lowering does
+not write it, and `FootprintSound.reads_determine` forbids declaring the write without also
+declaring the read. So a faithful `true`-route lowering cannot meet `LoweredSimOff` as stated.
+Closing this needs histories related up to the `E` part of segment footprints, with `HB`
+invariant under that change (it reads segment writes only through `onlyAddsTo` and
+`extendsRelease` on counter words, which the model's events keep out of `E`). -/
 
 /-- The 16 `in_offsets` words of the 2 × 2 geometry. -/
 def InOffCells (q : Addr) : Prop := ∃ r d : Fin 4, q = inOffCell r d
@@ -1193,7 +1202,117 @@ theorem LoweredSim.toOff {L M : Launch Nat} (h : LoweredSim L M) :
         exact ⟨σ₁', h1, fun q _ => congrFun he q⟩ }
   avoids _ _ _ _ _ _ _ _ _ := ⟨fun _ _ _ _ h => h, fun _ _ => ⟨fun _ _ h => h, fun _ _ _ _ h => h⟩⟩
 
-/-! ## 6. Trust audits -/
+/-! ## 6. Non-vacuity: the source-exact model meets `LoweredSim` with itself -/
+
+private theorem segCellEquiv_of_cell {a : Agent} {seg : Segment} (hag : seg.agent = a)
+    (hs : seg.FootprintSound)
+    (hR : ∀ σ₁ σ₂ : DistState, σ₁.cell = σ₂.cell → seg.reads σ₁ = seg.reads σ₂)
+    (hW : ∀ σ₁ σ₂ : DistState, σ₁.cell = σ₂.cell → seg.writes σ₁ = seg.writes σ₂)
+    (f : DistState → DistState) (hrun : ∀ σ, seg.run σ = some (f σ))
+    (hf : ∀ σ₁ σ₂ : DistState, σ₁.cell = σ₂.cell → (f σ₁).cell = (f σ₂).cell) :
+    SegCellEquiv a seg seg where
+  agent₁ := hag
+  agent₂ := hag
+  sound₁ := hs
+  reads_eq := hR
+  writes_eq := hW
+  run_fwd σ₁ σ₂ σ₁' hc h := by
+    rw [hrun] at h; cases h; exact ⟨f σ₂, hrun σ₂, hf σ₁ σ₂ hc⟩
+  run_bwd σ₁ σ₂ σ₂' hc h := by
+    rw [hrun] at h; cases h; exact ⟨f σ₁, hrun σ₁, hf σ₁ σ₂ hc⟩
+
+private theorem segCellEquiv_idleSeg (a : Agent) : SegCellEquiv a (idleSeg a) (idleSeg a) :=
+  segCellEquiv_of_cell rfl (idleSeg_footprintSound a) (fun _ _ _ => rfl) (fun _ _ _ => rfl)
+    id (fun _ => rfl) (fun _ _ h => h)
+
+private theorem segCellEquiv_readMeta (r d : Fin 4) :
+    SegCellEquiv (pushCta r) (readMetaForPushSeg r d) (readMetaForPushSeg r d) :=
+  segCellEquiv_of_cell rfl (readOnlySeg_footprintSound _ _) (fun _ _ _ => rfl) (fun _ _ _ => rfl)
+    id (fun _ => rfl) (fun _ _ h => h)
+
+private theorem segCellEquiv_buildMetaSeg (r : Fin 4) :
+    SegCellEquiv (metaCta r) (buildMetaSeg r) (buildMetaSeg r) :=
+  segCellEquiv_of_cell rfl (buildMetaSeg_footprintSound r) (fun _ _ _ => rfl) (fun _ _ _ => rfl)
+    (buildMetaState r) (fun _ => rfl)
+    (fun _ _ h => by funext q; simp only [buildMetaState_cell, h])
+
+private theorem segCellEquiv_exactComputeOut (l : Nat) (r : Fin 4) :
+    SegCellEquiv (metaCta r) (exactComputeOutMetaSeg l r) (exactComputeOutMetaSeg l r) :=
+  segCellEquiv_of_cell rfl (exactComputeOutMetaSeg_footprintSound l r) (fun _ _ _ => rfl)
+    (fun _ _ _ => rfl) (exactComputeOutMetaState l r) (fun _ => rfl)
+    (fun _ _ h => by funext q; simp only [exactComputeOutMetaState_cell, h])
+
+private theorem segCellEquiv_localCopySeg (l : Nat) (p : Params) (r : Fin 4) (half : Fin 2) :
+    SegCellEquiv (copyCtaOf r half) (localCopySeg l p r half) (localCopySeg l p r half) :=
+  segCellEquiv_of_cell rfl (localCopySeg_footprintSound l p r half) (fun _ _ _ => rfl)
+    (fun _ _ _ => rfl) (localCopyState l p r half) (fun _ => rfl)
+    (fun _ _ h => by funext q; simp only [localCopyState_cell, h])
+
+private theorem exactMetaStep_segEquiv (p : Params) (r : Fin 4) (l : Nat) (s : Fin 42) :
+    SegCellEquiv (metaCta r) (exactMetaStep .repaired p r l s).seg
+      (exactMetaStep .repaired p r l s).seg := by
+  rw [exactMetaStep_seg_eq]
+  split_ifs
+  · exact segCellEquiv_buildMetaSeg r
+  · exact segCellEquiv_exactComputeOut l r
+  · exact segCellEquiv_localCopySeg l p r 0
+  · exact segCellEquiv_idleSeg _
+
+private theorem exactPushStep_segEquiv (p : Params) (r : Fin 4) (l : Nat) (s : Fin 26) :
+    SegCellEquiv (pushCta r) (exactPushStep .repaired p r l s).seg
+      (exactPushStep .repaired p r l s).seg := by
+  rw [exactPushStep_seg_eq]
+  split_ifs
+  · exact segCellEquiv_readMeta r _
+  · exact segCellEquiv_readMeta r _
+  · exact segCellEquiv_readMeta r _
+  · exact segCellEquiv_readMeta r _
+  · exact segCellEquiv_localCopySeg l p r 1
+  · exact segCellEquiv_idleSeg _
+
+/-- The source-exact model meets `LoweredSim` with itself, so the interface is satisfiable and
+R1–R4 on the `has_input_off = false` route are not vacuous. -/
+theorem sourceExact_loweredSim_self (K : Nat) (reach : ShmemReach) (p : Params) (w : CellWrites) :
+    LoweredSim (sourceExactRepLaunch K reach p w) (sourceExactRepLaunch K reach p w) where
+  start_eq := rfl
+  symm_eq := rfl
+  reach_eq := rfl
+  gridRank_eq := rfl
+  abstractInitial_eq := rfl
+  roster_eq := rfl
+  cells_eq := rfl
+  next_eq _ _ _ := rfl
+  seg a pc := by
+    dsimp only [sourceExactRepLaunch, sourceExactLaunch]
+    cases hg : (exactPlanOf K .repaired p a)[pc]? with
+    | none => exact segCellEquiv_idleSeg a
+    | some st =>
+      have hst := List.mem_of_getElem? hg
+      unfold exactPlanOf at hst
+      cases hr : agentRole a with
+      | none => rw [hr] at hst; cases hst
+      | some pair =>
+        rw [hr] at hst; rcases pair with ⟨isMeta, r⟩
+        have ha := agentRole_eq_some_iff.mp hr
+        cases isMeta
+        · simp only [Bool.false_eq_true, ↓reduceIte] at ha; subst ha
+          obtain ⟨k, _, rfl⟩ := List.mem_map.mp hst
+          exact exactPushStep_segEquiv p r _ _
+        · simp only [↓reduceIte] at ha; subst ha
+          obtain ⟨k, _, rfl⟩ := List.mem_map.mp hst
+          exact exactMetaStep_segEquiv p r _ _
+
+/-- Non-vacuity of R1 (`has_input_off = false`): the model itself satisfies its premises. -/
+theorem d3Lowered_R1_safe_onModel (reach : ShmemReach) (p : Params) (w : CellWrites)
+    {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
+    {init : DistState} (hinit : ValidInit p init) :
+    SoundLaunch (sourceExactSingleLaunch reach p w) ∧ DRF (sourceExactSingleLaunch reach p w) init ∧
+      (∀ sched final, Run (sourceExactSingleLaunch reach p w)
+        ((sourceExactSingleLaunch reach p w).initial init) sched final →
+        ¬ Fault (sourceExactSingleLaunch reach p w) final) :=
+  d3Lowered_R1_safe _ reach p w hhost hinit (sourceExact_loweredSim_self 1 reach p w)
+
+/-! ## 7. Trust audits -/
 
 #axiomsClean LoweredSim.sound
 #axiomsClean LoweredSim.drf
@@ -1212,6 +1331,8 @@ theorem LoweredSim.toOff {L M : Launch Nat} (h : LoweredSim L M) :
 #axiomsClean d3LoweredCaller_R2_implementsAll
 #axiomsClean d3LoweredCaller_R3_completes
 #axiomsClean d3LoweredCaller_R4_canComplete
+#axiomsClean sourceExact_loweredSim_self
+#axiomsClean d3Lowered_R1_safe_onModel
 
 #print_trust_assumptions d3Lowered_R1_safe
 #print_trust_assumptions d3Lowered_R2_implementsAll
