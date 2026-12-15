@@ -67,6 +67,16 @@ ALLOWLIST = {
         "acquires (Passive.onlyAddsTo)",
     (T06 + "Proofs/FullHostPadding.lean", "VeriTile.Bench.T06.FullHost.Expanded.Pad.direct", "unclassified"):
         "#1536 FullHost padding: DirectHB disjunct-wise transport; the CountingEdge disjunct is Pad.count",
+    # Coordinator decision on #1751 (2026-12-15, #1536 precedent), review comment 7727155045.
+    ("bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/RepairedHistOff.lean", "VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.HistEqOff.countingEdge_rev",
+     "unclassified"):
+        "#1534 D3 R rows: transport of an existing model edge to the HistEqOff-related lowered history; "
+        "same positions, events and counter; the window's onlyAddsTo carries over because the lowered "
+        "history writes less; no new edge",
+    ("bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/RepairedHistOff.lean", "VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.HistEqOff.directHB_rev",
+     "unclassified"):
+        "#1534 D3 R rows: DirectHB disjunct-wise transport to the HistEqOff-related lowered history; "
+        "the CountingEdge disjunct is HistEqOff.countingEdge_rev",
     # owner decision on #1377 (2026-12-10): all four allowed; the two generic transports are private
     (T04 + "Proofs/WholeCorrect.lean", "VeriTile.Bench.T04.WholeCorrect.counting_transfer", "unclassified"):
         "#1373, K6 whole/projection only: transport of an existing projection edge to the HistMatch-matched whole "
