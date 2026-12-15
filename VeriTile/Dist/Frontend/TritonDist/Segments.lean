@@ -311,6 +311,7 @@ private def opRegs : Op d sh → List RegName
   | .log2 a => opRegs a
   | .sigmoid a => opRegs a
   | .sqrt a => opRegs a
+  | .sqrtRN a => opRegs a
   | .rsqrt a => opRegs a
   | .libdeviceRsqrt a => opRegs a
   | .tanh a => opRegs a
@@ -338,10 +339,13 @@ private def opRegs : Op d sh → List RegName
   | .libdevicePowi _ a b => opRegs a ++ opRegs b
   | .where c a b => opRegs c ++ (opRegs a ++ opRegs b)
   | .ite c a b => opRegs c ++ (opRegs a ++ opRegs b)
+  | .natRequire c a => opRegs c ++ opRegs a
+  | .intRequire c a => opRegs c ++ opRegs a
   | .reduceMin _ _ a => opRegs a
   | .reduceMax _ _ a => opRegs a
   | .reduceMaxNat _ _ a => opRegs a
   | .reduceMaxInt _ _ a => opRegs a
+  | .reduceSumInt _ _ a => opRegs a
   | .reduceSum _ _ a => opRegs a
   | .reduceSumBool _ _ a => opRegs a
   | .reduceSumTyped _ _ _ a => opRegs a
@@ -5972,7 +5976,7 @@ private theorem AgreeOff.forRangeAux {p : String} {idx : RegName} {body body' : 
       Option.Rel (AgreeOff p) (stepForRangeAux idx cur stop step body s) (stepForRangeAux idx cur stop step body' t) := by
   intro s t h
   by_cases hz : step = 0
-  · subst hz; simp only [stepForRangeAux.step_zero_step]; exact .some h
+  · subst hz; simp only [stepForRangeAux.step_zero_step]; exact .none
   by_cases hc : cur < stop
   · rw [stepForRangeAux.step_lt hz hc, stepForRangeAux.step_lt hz hc]
     exact rel_bind (hb (h.setReg _ _ _ _)) (fun a b hab => AgreeOff.forRangeAux hb (cur + step) stop step hab)
@@ -5988,7 +5992,7 @@ private theorem AgreeOff.forRangeIntAux {p : String} {idx : RegName} {body body'
         (stepForRangeIntAux idx cur stop step body' t) := by
   intro s t h
   by_cases hz : step = 0
-  · subst hz; simp only [stepForRangeIntAux.step_zero_step]; exact .some h
+  · subst hz; simp only [stepForRangeIntAux.step_zero_step]; exact .none
   by_cases hc : cur < stop
   · rw [stepForRangeIntAux.step_lt hz hc, stepForRangeIntAux.step_lt hz hc]
     exact rel_bind (hb (h.setReg _ _ _ _)) (fun a b hab => AgreeOff.forRangeIntAux hb (cur + step) stop step hab)

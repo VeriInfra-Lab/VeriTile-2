@@ -1222,9 +1222,8 @@ theorem rangeFoot_congr :
       by_cases hz : step = 0
       · subst hz
         refine ⟨by simp only [rangeFoot_zero], ?_⟩
-        rw [show (rangeFoot idx cur stop 0 body s₁).2 = ∅ by simp [rangeFoot_zero]]
         rw [stepForRangeAux.step_zero_step, stepForRangeAux.step_zero_step]
-        exact .some (SimRel.refl hag)
+        exact .none
       by_cases hlt : cur < stop
       · rw [rangeFoot_lt hz hlt] at hms
         simp only [Foot.seq_fst, Set.union_subset_iff] at hms
@@ -1276,9 +1275,8 @@ theorem rangeIntFoot_congr :
       by_cases hz : step = 0
       · subst hz
         refine ⟨by simp only [rangeIntFoot_zero], ?_⟩
-        rw [show (rangeIntFoot idx cur stop 0 body s₁).2 = ∅ by simp [rangeIntFoot_zero]]
         rw [stepForRangeIntAux.step_zero_step, stepForRangeIntAux.step_zero_step]
-        exact .some (SimRel.refl hag)
+        exact .none
       by_cases hlt : cur < stop
       · rw [rangeIntFoot_lt hz hlt] at hms
         simp only [Foot.seq_fst, Set.union_subset_iff] at hms

@@ -231,6 +231,10 @@ theorem evalOp_eq (M : CAlgebra α) (p : Option ComputeDType)
     change evalOp M p (.sqrt e) s = Structural.evalOp M.lift p (.sqrt e.toReal) s.lift
     rw [evalOp_unfold, Structural.evalOp_unfold] <;>
     simp only [← evalOp_eq M p e s] <;> rfl
+  | .sqrtRN e =>
+    change evalOp M p (.sqrtRN e) s = Structural.evalOp M.lift p (.sqrtRN e.toReal) s.lift
+    rw [evalOp_unfold, Structural.evalOp_unfold] <;>
+    simp only [← evalOp_eq M p e s] <;> rfl
   | .rsqrt e =>
     change evalOp M p (.rsqrt e) s = Structural.evalOp M.lift p (.rsqrt e.toReal) s.lift
     rw [evalOp_unfold, Structural.evalOp_unfold] <;>
@@ -341,6 +345,16 @@ theorem evalOp_eq (M : CAlgebra α) (p : Option ComputeDType)
       Structural.evalOp M.lift p (.ite e₁.toReal e₂.toReal e₃.toReal) s.lift
     rw [evalOp_unfold, Structural.evalOp_unfold] <;>
     simp only [← evalOp_eq M p e₁ s, ← evalOp_eq M p e₂ s, ← evalOp_eq M p e₃ s]
+  | .natRequire e₁ e₂ =>
+    change evalOp M p (.natRequire e₁ e₂) s =
+      Structural.evalOp M.lift p (.natRequire e₁.toReal e₂.toReal) s.lift
+    rw [evalOp_unfold, Structural.evalOp_unfold] <;>
+    simp only [← evalOp_eq M p e₁ s, ← evalOp_eq M p e₂ s]
+  | .intRequire e₁ e₂ =>
+    change evalOp M p (.intRequire e₁ e₂) s =
+      Structural.evalOp M.lift p (.intRequire e₁.toReal e₂.toReal) s.lift
+    rw [evalOp_unfold, Structural.evalOp_unfold] <;>
+    simp only [← evalOp_eq M p e₁ s, ← evalOp_eq M p e₂ s]
   | .reduceMin axis keepDims e =>
     change evalOp M p (.reduceMin axis keepDims e) s =
       Structural.evalOp M.lift p (.reduceMin axis keepDims e.toReal) s.lift
@@ -359,6 +373,11 @@ theorem evalOp_eq (M : CAlgebra α) (p : Option ComputeDType)
   | .reduceMaxInt axis keepDims e =>
     change evalOp M p (.reduceMaxInt axis keepDims e) s =
       Structural.evalOp M.lift p (.reduceMaxInt axis keepDims e.toReal) s.lift
+    rw [evalOp_unfold, Structural.evalOp_unfold] <;>
+    simp only [← evalOp_eq M p e s]
+  | .reduceSumInt axis keepDims e =>
+    change evalOp M p (.reduceSumInt axis keepDims e) s =
+      Structural.evalOp M.lift p (.reduceSumInt axis keepDims e.toReal) s.lift
     rw [evalOp_unfold, Structural.evalOp_unfold] <;>
     simp only [← evalOp_eq M p e s]
   | .reduceSum axis keepDims e =>

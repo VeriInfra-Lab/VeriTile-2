@@ -558,7 +558,7 @@ private theorem range_metadata (idx : RegName) (i stop stride : Nat) (body : Lis
     metadata t = metadata s := by
   rw [stepForRangeAux] at h
   split at h
-  · cases h; rfl
+  · contradiction
   · split at h
     · split at h
       · rename_i u hu
@@ -573,7 +573,7 @@ private theorem rangeInt_metadata (idx : RegName) (i stop : Int) (stride : Nat) 
     metadata t = metadata s := by
   rw [stepForRangeIntAux] at h
   split at h
-  · cases h; rfl
+  · contradiction
   · split at h
     · split at h
       · rename_i u hu
