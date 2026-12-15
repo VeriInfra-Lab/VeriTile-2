@@ -26,6 +26,16 @@ guarded only by its restatement in the regression target.
 their move to a main target (#1547) keeps every name, so it leaves this table and the
 regression target unchanged.
 
+**Floating-point reading** (owner, #242 option (a), owner list 34, 2026-12-15). In V0
+floating-point arithmetic is exact: `ComputeDType.eraseDType` maps `.fp32` to `.real`,
+typed `.fp32` adds are `WithBot.realAdd`, and `execR` rounds only at `castFloat` and at
+narrowing stores. This is the intended reading of `KernelIO₁.Equiv` and of the judgments
+built on it. Claim boundary (the sentence of #1677): "Equivalence and refinement in the
+V0 judgment are proved for a semantics in which floating-point arithmetic is exact over ℝ
+and an arbitrary rounding function is applied only at explicit casts and at stores. We do
+not claim that two kernels related by these judgments produce the same fp32, fp16 or
+bf16 outputs on a GPU, nor any bound on their difference."
+
 | Ticket | Lemma | Optimization | Dependencies | Assumptions | Negative examples |
 | --- | --- | --- | --- | --- | --- |
 | V1.2 (#238) | `VeriTile.Equiv.GridEquiv.refl`, `VeriTile.Equiv.GridEquiv.symm`, `VeriTile.Equiv.GridEquiv.trans`, `VeriTile.Equiv.DistEquiv.refl`, `VeriTile.Equiv.DistEquiv.symm`, `VeriTile.Equiv.DistEquiv.trans` | Composition of rewrites (judgment laws) | `GridEquiv`, `DistEquiv` (signed V0.1) | None | `VeriTile.Equiv.distinct_store_not_grid_equiv`, `VeriTile.Equiv.distinct_store_not_dist_equiv`: kernels differing in one output element are related by neither form |

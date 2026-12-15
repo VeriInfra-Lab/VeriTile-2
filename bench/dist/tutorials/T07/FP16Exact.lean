@@ -3,21 +3,27 @@ import VeriTile.Triton.Float.ScalarOps
 import VeriTile.Triton.Float.BitValueLaws
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! Exact-case IEEE 754 binary32-accumulated / binary16-rounded floating-point result for
-Tutorial 07 (K17/K18), in the style of K10's `VeriTile.Bench.T05.BF16.source_ordered_launch`
-(#1734).
+/-! Result with an exact-summation premise for Tutorial 07 (K17/K18) against a separate
+software IEEE 754 binary32-fold / binary16-rounding reference (`cellFP16Output`), in the style
+of K10's `VeriTile.Bench.T05.BF16.source_ordered_launch` (#1734).
 
-Under `ExactDot` (every partial sum of the products in every reduction order is representable
-in IEEE 754 binary32, and the final mathematical dot product is representable in IEEE 754
-binary16), every output cell of signed `VeriTile.Bench.T07.t07_implementsAll` equals the
-FP32 fold of the products — in **any** reduction order `ord` (`ord.Perm (List.finRange g.K)`)
-— rounded once to IEEE 754 binary16.
+The T07 launch model itself still accumulates in `.real` (`contractOp` is `.dotAcc .fp16 .fp16 .real`,
+`Proofs/GemmSegment.lean:21–25`), its `withPrecision` is the identity and `castFloat` does not round
+(`Proofs/GemmSegment.lean:470`), and `VeriTile/Dist` has no rounding model. Under `ExactDot`
+(every partial sum of the products in every reduction order is representable in IEEE 754 binary32,
+and the final mathematical dot product is representable in IEEE 754 binary16), the real-valued
+output cell of signed `VeriTile.Bench.T07.t07_implementsAll` equals the decoded value of the
+separate software FP32-fold / FP16-rounding reference `cellFP16Output` in **any** reduction
+order `ord` (`ord.Perm (List.finRange g.K)`).
 
-**Scope limits (FP-04, FP-05, FP-12):**
+**Scope limits (FP-04, FP-05, FP-12, DL-65):**
+- The tutorial's own run uses `torch.randn` FP16 inputs (`07-overlapping-allgather-gemm-fixed.py:525–526`),
+  for which `ExactDot` does not hold in practice, so this theorem does not cover the tutorial's own numeric run.
 - The reduction order and internal rounding of `tl.dot` on the GPU are not modelled.
-- This result says nothing about GPU values outside the exact case and gives no error bound.
+- This result says nothing about GPU values outside the exact-summation premise, gives no error bound,
+  and distributed numerical results in general remain a boundary (DL-65).
 - Reuses `VeriTile.Triton.FP.round`, `FP.add`, and `FP.mul` for binary32 arithmetic and adds
-  a local binary16 word/rounding model without editing any frozen or `VeriTile/Triton` file.
+  a local software binary16 reference model without editing any frozen or `VeriTile/Triton` file.
 - The theorems in this module are **unsigned** until the owner signs them. -/
 
 namespace VeriTile.Bench.T07.FP16Exact
