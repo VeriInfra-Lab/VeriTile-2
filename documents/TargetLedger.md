@@ -206,6 +206,9 @@ rows. K20 is the separate multi-node branch outside the single-node T08 claim.
 
 ### Device words and write bounds for the distributed rows
 
+**Proposed common wording, pending the owner’s decision on DL-44.**
+Counters and signal words are mathematical integers except where a row states a width. We make no overflow claim.
+
 [DL-44](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1704) covers the
 20 tutorial targets K1–K19 and K21 and the six
 MoE rows D1–D6. K20 is outside this census. The references below use
