@@ -306,8 +306,8 @@ class LedgerSummary(unittest.TestCase):
             1,
         )
         errors = check_findings(text.replace(k16_row, dup_row, 1))
-        self.assertTrue(any('Findings summary `model counterexample`: states 9, rows give 10' in e for e in errors), errors)
-        self.assertTrue(any("Findings summary 'Total': states 29, rows give 30" in e for e in errors), errors)
+        self.assertTrue(any('Findings summary `model counterexample`: states 10, rows give 11' in e for e in errors), errors)
+        self.assertTrue(any("Findings summary 'Total': states 33, rows give 34" in e for e in errors), errors)
 
         # Invalid cross-references must fail.
         for bad_ref, expected in [
@@ -323,24 +323,24 @@ class LedgerSummary(unittest.TestCase):
 
     def test_findings_summary_mismatch_and_bug_table_checks_fail(self):
         text = LEDGER.read_text()
-        mc_row = next(line for line in text.splitlines() if line.startswith('| `model counterexample` | 9 |'))
-        mut_count = text.replace(mc_row, mc_row.replace('| 9 |', '| 10 |', 1), 1)
+        mc_row = next(line for line in text.splitlines() if line.startswith('| `model counterexample` | 10 |'))
+        mut_count = text.replace(mc_row, mc_row.replace('| 10 |', '| 11 |', 1), 1)
         errors = check_findings(mut_count)
-        self.assertTrue(any('Findings summary `model counterexample`: states 10, rows give 9' in e for e in errors), errors)
-        self.assertTrue(any('class counts sum to 30, but Total states 29' in e for e in errors), errors)
+        self.assertTrue(any('Findings summary `model counterexample`: states 11, rows give 10' in e for e in errors), errors)
+        self.assertTrue(any('class counts sum to 34, but Total states 33' in e for e in errors), errors)
         with tempfile.TemporaryDirectory() as temp:
             copy = Path(temp) / 'TargetLedger.md'
             copy.write_text(mut_count)
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(main([str(copy)]), 1)
-            self.assertIn('Findings summary `model counterexample`: states 10, rows give 9', err.getvalue())
+            self.assertIn('Findings summary `model counterexample`: states 11, rows give 10', err.getvalue())
 
-        total_row = next(line for line in text.splitlines() if line.startswith('| Total | 29 |'))
-        mut_bug = text.replace(total_row, total_row.replace('| 11 in bug table |', '| 12 in bug table |', 1), 1)
+        total_row = next(line for line in text.splitlines() if line.startswith('| Total | 33 |'))
+        mut_bug = text.replace(total_row, total_row.replace('| 12 in bug table |', '| 13 in bug table |', 1), 1)
         errors = check_findings(mut_bug)
-        self.assertTrue(any("Findings summary 'Total' paper bug table: states 12, expected 11" in e for e in errors), errors)
+        self.assertTrue(any("Findings summary 'Total' paper bug table: states 13, expected 12" in e for e in errors), errors)
 
-        ur_row = next(line for line in text.splitlines() if line.startswith('| `undocumented reliance` | 13 |'))
+        ur_row = next(line for line in text.splitlines() if line.startswith('| `undocumented reliance` | 15 |'))
         mut_ur_bug = text.replace(ur_row, ur_row.replace('| no (listed separately) |', '| yes |', 1), 1)
         errors = check_findings(mut_ur_bug)
         self.assertTrue(any('paper bug table classes' in e for e in errors), errors)
