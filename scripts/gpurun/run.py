@@ -30,7 +30,8 @@ def now():
 
 def load_batch(batch_dir):
     batch = json.loads((Path(batch_dir) / 'batch.json').read_text())
-    if batch.get('protocol') != 1:
+    if type(batch.get('protocol')) is not int or (batch['protocol'] != 1 and not (
+            batch['protocol'] == 2 and batch.get('mode') == 'dist')):
         raise ValueError(f"unsupported protocol {batch.get('protocol')!r}")
     if batch.get('mode') not in MODES:
         raise ValueError(f"mode {batch.get('mode')!r} is not supported by this gpurun; supported: {MODES}")
@@ -124,7 +125,7 @@ def run_batch(batch_dir, out_dir, env=None, root=ROOT):
     bundle.write_json(out_dir / 'env.json', env)
     requires = batch.get('requires', {})
     reasons = environment.mismatches(requires, env)
-    manifest = {'batch_id': batch['batch_id'], 'protocol': 1, 'mode': batch['mode'],
+    manifest = {'batch_id': batch['batch_id'], 'protocol': batch['protocol'], 'mode': batch['mode'],
                 'request_commit': request_commit(root), 'started': now(), 'env_mismatch': reasons, 'tests': {}}
     platform_cache = {}
     deadline = time.monotonic() + BATCH_WALL_S
