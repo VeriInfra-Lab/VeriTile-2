@@ -76,23 +76,23 @@ SIGNED_CLASSES = (
     "model counterexample",
     "undocumented reliance",
     "observed failure",
-)
-
-PROPOSED_CLASSES = (
     "source-read defect",
 )
 
+PROPOSED_CLASSES: tuple[str, ...] = ()
+
 VALID_CLASSES = SIGNED_CLASSES + PROPOSED_CLASSES
 
-PROPOSED_CLASS_QUALIFIER = "proposed, pending owner text approval (#1709 step 4)"
+SOURCE_READ_DEFECT_QUALIFIER = "signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4)"
+PENDING_OWNER_QUALIFIER = "pending owner text approval"
 
 EXPECTED_COUNTS = {
     "model counterexample": 12,
     "undocumented reliance": 15,
     "observed failure": 2,
     "source-read defect": 4,
-    "signed_classes_total": 29,
-    "pending_owner": 4,
+    "signed_classes_total": 33,
+    "pending_owner": 0,
     "total": 33,
     "with_negative_theorem": 12,
     "without_negative_theorem": 21,
@@ -2427,7 +2427,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "Original `reduce_scatter.py` is unvendored, so `RS:540` is explicitly marked `manual_source_citation`."
             ),
         },
-        # --- 4. SOURCE-READ DEFECTS (4 findings: N6, N2-N4, pending owner #1709 step 4, has_negative_theorem = false) ---
+        # --- 4. SOURCE-READ DEFECTS (4 findings: N6, N2, N3, N7; class signed by the owner, owner list 38 item 4, 2026-12-15; has_negative_theorem = false) ---
         {
             "id": "N6",
             "kernel": "K6 all_to_all_kernel",
@@ -2490,7 +2490,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "cell": None,
             "cell_note": "n/a (no Lean negative theorem on the pinned `ONLINE_QUANT_FP8` loop; OOB columns occur when `128 | HIDDEN` and `512 ∤ HIDDEN`)",
             "schedule": None,
-            "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))",
+            "schedule_note": "n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15))",
             "theorems": None,
             "launch": None,
             "notes": (
@@ -2498,7 +2498,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "(512 columns per iteration) under row-only `group_mask` (`T04:199`) without a column mask, assuming "
                 "`HIDDEN % 512 == 0`, while the host asserts only `args.N % 128 == 0` (`T04:464`; triggers whenever "
                 "`128 | HIDDEN` and `512 ∤ HIDDEN`). Recorded in `TargetLedger.md` (#1743) as `source-read defect` "
-                "(proposed, pending owner text approval (#1709 step 4))."
+                "(signed by the owner, owner list 38 item 4, 2026-12-15)."
             ),
         },
         {
@@ -2545,7 +2545,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "cell": None,
             "cell_note": "n/a (Python host calling-convention / arity mismatch, not a GPU memory-cell race)",
             "schedule": None,
-            "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))",
+            "schedule_note": "n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15))",
             "theorems": None,
             "launch": None,
             "notes": "Shared finding on K17/K18 (deduplicated across rows). Read from pinned T07 host and `common_ops.py` dispatcher (`T07/REPORT.md:16`).",
@@ -2575,40 +2575,110 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "cell": None,
             "cell_note": "n/a (Python host assertion failure on 6-GPU documented launch, not a GPU memory-cell race)",
             "schedule": None,
-            "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)); not run on 6 GPUs per owner decision cq Q7)",
+            "schedule_note": "n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15); not run on 6 GPUs per owner decision cq Q7)",
             "theorems": None,
             "launch": None,
             "notes": "Original `reduce_scatter.py` is not vendored in this repository, so `RS:157` is explicitly marked `manual_source_citation`.",
         },
         {
-            "id": "N4",
-            "kernel": "K19 kernel_gemm_rs_producer_persistent",
+            "id": "N7",
+            "kernel": "D3 all_to_all_v_2d_inter_node_kernel",
             "class": "source-read defect",
             "class_subtype": None,
-            "reading": "N4 (missing first-use zero of `scatter_signal`)",
+            "reading": "no reading (one CTA: first-hop data push only in the `pid != 0` arm)",
             "pin": {
                 "repo": TRITON_DIST_REPO,
                 "commit": TRITON_DIST_SHA,
-                "upstream_path": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
-                "vendored_path": None,
+                "upstream_path": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+                "vendored_path": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
             },
             "access_specs": [
                 {
-                    "mode": "manual",
-                    "role": "`create_reduce_scater_2d_ctx` allocates `scatter_signal_buf` via `nvshmem_create_tensor` without zero-filling before first use",
-                    "operation": "nvshmem_create_tensor allocation without `.zero_()` (RS:163-167)",
-                    "source_file": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
-                    "lines": [163, 167],
-                    "snippet": "scatter_signal_buf allocation in create_reduce_scater_2d_ctx without first-use zero fill (RS:163-167)",
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Branch on `pid == 0`: CTA 0 only exchanges metadata; the first-hop push and ADD are in its `else` (`pid != 0`) arm, `D3:203-231`",
+                    "operation": "if pid == 0: (metadata exchange) else: (first-hop push loop over range(pid - 1, splits_per_node, num_pid - 1))",
+                    "py_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+                    "py_scope": "all_to_all_v_2d_inter_node_kernel",
+                    "selector": {"kind": "if_stmt", "must_contain": ["pid == 0"], "occurrence": 1},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "First-hop data push (in the `pid != 0` arm; with one CTA no rank issues it)",
+                    "operation": "libshmem_device.putmem_nbi_block(transfer_buffer + ..., input + ..., ..., tgt_relay)",
+                    "py_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+                    "py_scope": "all_to_all_v_2d_inter_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "libshmem_device.putmem_nbi_block", "must_contain": ["transfer_buffer", "tgt_relay"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "`per_node_data_signal` ADD (in the `pid != 0` arm; with one CTA no rank issues it)",
+                    "operation": "libshmem_device.signal_op(per_node_data_signal + node_id, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_relay)",
+                    "py_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+                    "py_scope": "all_to_all_v_2d_inter_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "libshmem_device.signal_op", "must_contain": ["per_node_data_signal + node_id", "NVSHMEM_SIGNAL_ADD"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Reader's wait threshold (`num_pid - 1 = 0` with one CTA)",
+                    "operation": "num_push_pids = num_pid - 1",
+                    "py_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+                    "py_scope": "all_to_all_v_2d_inter_node_kernel",
+                    "selector": {"kind": "assign", "target": "num_push_pids", "must_contain": ["num_pid - 1"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Reader's wait (passes at once against 0)",
+                    "operation": "while ld_acquire(remote_signal + src_node, 'sys') < num_push_pids",
+                    "py_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+                    "py_scope": "all_to_all_v_2d_inter_node_kernel",
+                    "selector": {"kind": "while_call", "must_contain": ["num_push_pids"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Reader's get (reads `transfer_buffer` slots not written in this call)",
+                    "operation": "libshmem_device.getmem_block(output + ..., transfer_buffer + ..., ..., tgt_transfer_rank)",
+                    "py_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+                    "py_scope": "all_to_all_v_2d_inter_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "libshmem_device.getmem_block", "must_contain": ["transfer_buffer"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_host_ast",
+                    "role": "Host default grid (no lower bound)",
+                    "operation": "num_sms = min(ctx.ne, ctx.nsplits // 32)",
+                    "py_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+                    "py_scope": "all_to_all_v_offset_op",
+                    "selector": {"kind": "assign", "target": "num_sms", "must_contain": ["ctx.nsplits // 32"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_host_ast",
+                    "role": "Host grid (an explicit `grid_size` is not checked either; one CTA is admitted)",
+                    "operation": "grid = (num_sms, ) if grid_size is None else (grid_size, )",
+                    "py_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+                    "py_scope": "all_to_all_v_offset_op",
+                    "selector": {"kind": "assign", "target": "grid", "must_contain": ["grid_size"]},
                 },
             ],
             "cell": None,
-            "cell_note": "n/a (no negative theorem on the pinned source; first-use `scatter_signal_buf` words are uninitialized)",
+            "cell_note": "n/a (no Lean negative theorem; with one CTA the reader gets `transfer_buffer` slots not written in this call)",
             "schedule": None,
-            "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))",
+            "schedule_note": "n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15); not run)",
             "theorems": None,
             "launch": None,
-            "notes": "Original `reduce_scatter.py` is unvendored, so `RS:163-167` is explicitly marked `manual_source_citation`. Recorded in `TargetLedger.md` (#1743) as `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on K19.",
+            "notes": (
+                "With one CTA no rank sends the first-hop data push or its `per_node_data_signal` ADD (`D3:203-231`, only the "
+                "`pid != 0` arm), so the reader's wait for `num_pid - 1 = 0` (`D3:278`, `D3:291`) passes at once and "
+                "`getmem_block` (`D3:299-304`) reads `transfer_buffer` slots not written in this call; the host sets no grid "
+                "lower bound (`D3:528-529`). Scope: the first-hop data push only (the metadata exchange still puts). Recorded "
+                "in `TargetLedger.md` (#1770) under owner list 36's condition. Read from the source; not run."
+            ),
         },
     ]
 
@@ -2832,7 +2902,7 @@ def generate_records(root: Path = ROOT, specs: list[dict[str, Any]] | None = Non
         "classification_source": (
             "#1709 (DL-60) — signed 3-class wording (PR #1737, TargetLedger.md:20-26) "
             "+ T03 N1/N5 1b counterexamples (PR #1742) "
-            f"+ proposed 4th class `source-read defect` ({PROPOSED_CLASS_QUALIFIER}, PR #1743/#1765)"
+            f"+ 4th class `source-read defect` ({SOURCE_READ_DEFECT_QUALIFIER}, PR #1743/#1765/#1770)"
         ),
         "summary": _build_summary(records),
         "records": records,
@@ -3016,7 +3086,7 @@ def _format_class_badge(r: dict[str, Any]) -> str:
     if r["class_subtype"]:
         return f"`{r['class']}` ({r['class_subtype']}; {r['reading']})"
     if r["class_status"] == "pending owner":
-        return f"`{r['class']}` ({PROPOSED_CLASS_QUALIFIER}; {r['reading']})"
+        return f"`{r['class']}` ({PENDING_OWNER_QUALIFIER}; {r['reading']})"
     return f"`{r['class']}` ({r['reading']})"
 
 
@@ -3038,9 +3108,9 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
     lines.append(
         f"This document is the single unified finding-record catalogue covering **{summary['total']}** counted findings from "
         f"[#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **{summary['signed_classes_total']}** findings "
-        "in the three signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, "
-        f"`observed failure`; signed through PR #1737) plus **{summary['pending_owner']}** in the proposed fourth class "
-        f"`source-read defect` ({PROPOSED_CLASS_QUALIFIER}). "
+        "in the four signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, "
+        f"`observed failure`, signed through PR #1737; `source-read defect`, {SOURCE_READ_DEFECT_QUALIFIER}) and "
+        f"**{summary['pending_owner']}** pending owner. "
         "Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, "
         "`cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`)."
     )
@@ -3056,7 +3126,7 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
     )
     lines.append(
         f"- All **{summary['without_negative_theorem']}** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and "
-        f"`source-read defect` ({PROPOSED_CLASS_QUALIFIER})) "
+        f"`source-read defect` ({SOURCE_READ_DEFECT_QUALIFIER})) "
         "are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. "
         "Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); "
         "where the pinned file is unvendored (`reduce_scatter.py`, TileScale DeepEP `dispatch.py`), lines are explicitly marked `manual_source_citation`."
@@ -3095,8 +3165,8 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
     lines.append("")
     lines.append(
         f"Totals: **{summary['signed_classes_total']}** findings in signed classes (`model counterexample`, "
-        f"`undocumented reliance`, `observed failure`) plus **{summary['pending_owner']}** in the proposed class "
-        f"`source-read defect` ({PROPOSED_CLASS_QUALIFIER}) = **{summary['total']}**."
+        f"`undocumented reliance`, `observed failure`, `source-read defect` ({SOURCE_READ_DEFECT_QUALIFIER})) plus "
+        f"**{summary['pending_owner']}** pending owner = **{summary['total']}**."
     )
     lines.append("")
     lines.append("| DL-60 class | Class status | Count | Negative theorem? | In paper bug table? |")
@@ -3109,11 +3179,11 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
     lines.append(f"| `observed failure` | signed | {summary['by_class']['observed failure']} | no | yes |")
     srd_ids = ", ".join(r["id"] for r in records if r["class"] == "source-read defect")
     lines.append(
-        f"| `source-read defect` ({PROPOSED_CLASS_QUALIFIER}; {srd_ids}) "
-        f"| pending owner | {summary['by_class']['source-read defect']} | no (on `main`) | no (unless upgraded) |"
+        f"| `source-read defect` ({SOURCE_READ_DEFECT_QUALIFIER}; {srd_ids}) "
+        f"| signed | {summary['by_class']['source-read defect']} | no (on `main`) | no (unless upgraded) |"
     )
     lines.append(
-        f"| **Total** | **{summary['signed_classes_total']} signed + {summary['pending_owner']} proposed (pending owner) = {summary['total']}** "
+        f"| **Total** | **{summary['signed_classes_total']} signed + {summary['pending_owner']} pending owner = {summary['total']}** "
         f"| **{summary['total']}** | **{summary['with_negative_theorem']} with / {summary['without_negative_theorem']} without** "
         f"| **{summary['paper_bug_table']} in bug table** |"
     )
@@ -3161,7 +3231,7 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         lines.append(f"- **Kernel:** {r['kernel']}")
         lines.append(f"- **Class:** {_format_class_badge(r)}")
         if r["class_status"] == "pending owner":
-            lines.append(f"- **Class status:** `{r['class_status']}` ({PROPOSED_CLASS_QUALIFIER})")
+            lines.append(f"- **Class status:** `{r['class_status']}` ({PENDING_OWNER_QUALIFIER})")
         else:
             lines.append(f"- **Class status:** `{r['class_status']}`")
         lines.append(f"- **Has negative theorem:** `{str(r['has_negative_theorem']).lower()}`")

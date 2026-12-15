@@ -26,8 +26,8 @@ class FindingRecordsTests(unittest.TestCase):
     def test_summary_counts_match_dl60(self) -> None:
         s = self.payload["summary"]
         self.assertEqual(s["total"], 33)
-        self.assertEqual(s["signed_classes_total"], 29)
-        self.assertEqual(s["pending_owner"], 4)
+        self.assertEqual(s["signed_classes_total"], 33)
+        self.assertEqual(s["pending_owner"], 0)
         self.assertEqual(s["by_class"]["model counterexample"], 12)
         self.assertEqual(s["by_class"]["undocumented reliance"], 15)
         self.assertEqual(s["by_class"]["observed failure"], 2)
@@ -40,23 +40,22 @@ class FindingRecordsTests(unittest.TestCase):
     def test_class_status_and_pending_owner_markings(self) -> None:
         signed_recs = [r for r in self.payload["records"] if r["class_status"] == "signed"]
         pending_recs = [r for r in self.payload["records"] if r["class_status"] == "pending owner"]
-        self.assertEqual(len(signed_recs), 29)
-        self.assertEqual(len(pending_recs), 4)
-        self.assertEqual([r["id"] for r in pending_recs], ["N6", "N2", "N3", "N4"])
-        for r in pending_recs:
-            self.assertEqual(r["class"], "source-read defect")
+        self.assertEqual(len(signed_recs), 33)
+        self.assertEqual(pending_recs, [])
+        # Owner list 38 item 4 (2026-12-15): K19 N4 is a candidate again; D3 one CTA added under owner list 36.
+        srd = [r["id"] for r in signed_recs if r["class"] == "source-read defect"]
+        self.assertEqual(srd, ["N6", "N2", "N3", "N7"])
+        self.assertNotIn("N4", self.by_id)
         for r in signed_recs:
             self.assertIn(r["class"], gfr.SIGNED_CLASSES)
 
         md = gfr.MD_OUT.read_text(encoding="utf-8")
-        self.assertIn("29 signed + 4 proposed (pending owner) = 33", md)
+        self.assertIn("33 signed + 0 pending owner = 33", md)
+        self.assertIn(gfr.SOURCE_READ_DEFECT_QUALIFIER, md)
         for lineno, line in enumerate(md.splitlines(), 1):
             if "source-read defect" in line:
-                self.assertIn(
-                    gfr.PROPOSED_CLASS_QUALIFIER,
-                    line,
-                    f"FindingRecords.md:{lineno} mentions `source-read defect` without pending-owner qualifier",
-                )
+                self.assertNotIn("proposed", line, f"FindingRecords.md:{lineno} still calls `source-read defect` proposed")
+                self.assertNotIn(gfr.PENDING_OWNER_QUALIFIER, line, f"FindingRecords.md:{lineno}")
 
     def test_localisation_boundary_and_1b_notes(self) -> None:
         md = gfr.MD_OUT.read_text(encoding="utf-8")
@@ -156,7 +155,7 @@ class FindingRecordsTests(unittest.TestCase):
         # (a) K6 HIDDEN % 512 vs host % 128
         n6 = self.by_id["N6"]
         self.assertEqual(n6["class"], "source-read defect")
-        self.assertEqual(n6["class_status"], "pending owner")
+        self.assertEqual(n6["class_status"], "signed")
         self.assertEqual(
             [(a["lines"], a["derivation"]) for a in n6["conflicting_accesses"]],
             [
@@ -165,6 +164,24 @@ class FindingRecordsTests(unittest.TestCase):
                 ([208, 208], "python_ast"),
                 ([209, 210], "python_ast"),
                 ([464, 464], "python_host_ast"),
+            ],
+        )
+        # D3 one CTA (owner list 36 condition): pinned lines, vendored copy offset +3
+        n7 = self.by_id["N7"]
+        self.assertEqual(n7["class"], "source-read defect")
+        self.assertFalse(n7["has_negative_theorem"])
+        self.assertEqual(n7["pin"]["commit"][:7], "7908e4e")
+        self.assertEqual(
+            [(a["lines"], a["derivation"]) for a in n7["conflicting_accesses"]],
+            [
+                ([183, 231], "python_ast"),
+                ([215, 221], "python_ast"),
+                ([226, 231], "python_ast"),
+                ([278, 278], "python_ast"),
+                ([291, 292], "python_ast"),
+                ([299, 304], "python_ast"),
+                ([528, 528], "python_host_ast"),
+                ([529, 529], "python_host_ast"),
             ],
         )
         # (b) D3 LIT-c08 / D2 third-rank mixed-fabric visibility
@@ -344,7 +361,7 @@ class FindingRecordsTests(unittest.TestCase):
             gfr.validate_payload(bad2)
 
         bad3 = copy.deepcopy(self.payload)
-        bad3["records"][-1]["class_status"] = "signed"
+        bad3["records"][-1]["class_status"] = "pending owner"  # signed class since owner list 38 item 4
         with self.assertRaises(ValueError):
             gfr.validate_payload(bad3)
 
