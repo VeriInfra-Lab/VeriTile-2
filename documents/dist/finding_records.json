@@ -1,0 +1,2140 @@
+{
+  "schema_version": "1.0",
+  "issue": "#1708 (DL-58)",
+  "classification_source": "#1709 (DL-60) — signed 3-class wording (PR #1737) + proposed 4th class source-read defect (PR #1743)",
+  "summary": {
+    "total": 29,
+    "by_class": {
+      "model counterexample": 9,
+      "undocumented reliance": 13,
+      "observed failure": 2,
+      "source-read defect": 5
+    },
+    "model_counterexample_subtypes": {
+      "1a": 4,
+      "1b": 5
+    },
+    "with_negative_theorem": 9,
+    "without_negative_theorem": 20,
+    "paper_bug_table": 11,
+    "by_access_line_source": {
+      "manual_source_read": 5,
+      "python_ast": 6,
+      "python_host_ast": 4,
+      "typed_body_script": 11,
+      "typed_body_script+python_host_ast": 3
+    }
+  },
+  "records": [
+    {
+      "id": "F01",
+      "kernel": "K1 producer_consumer_kernel",
+      "class": "model counterexample",
+      "class_subtype": "1a",
+      "reading": "E-CU2",
+      "has_negative_theorem": true,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/01-distributed-notify-wait.py",
+        "vendored_path": "bench/dist/tutorials/T01/01-distributed-notify-wait.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/01-distributed-notify-wait.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/01-distributed-notify-wait.py",
+          "vendored_file": "bench/dist/tutorials/T01/01-distributed-notify-wait.py",
+          "lines": [
+            109,
+            116
+          ],
+          "line_display": "109-116",
+          "snippet": "dl.notify( signal_ptr + queue_offset, peer_rank,  # Notify the signal object on the peer rank signal=queue_repeat * 2 + 1,  # Write a value to the signal sig_op=\"set\",  # Set the value. Another choice is `add` comm_scope= \"intra_node\",  # This example is intra-node, another choice is `inter_node` )  # This notifies the consumer that the data is ready",
+          "typed_body": {
+            "def_name": "producer_consumer_kernel",
+            "lean_file": "bench/dist/tutorials/T01/Kernels.lean",
+            "lean_def_line": 18,
+            "lean_stmt_line": 33
+          },
+          "derivation": "typed_body_script",
+          "role": "Race B writer (PE0 CTA0 sys-release SET on PE1 signal[0])",
+          "operation": "dl.notify (NVSHMEM_SIGNAL_SET, sys release)"
+        },
+        {
+          "source_file": "tutorials/01-distributed-notify-wait.py",
+          "vendored_file": "bench/dist/tutorials/T01/01-distributed-notify-wait.py",
+          "lines": [
+            126,
+            133
+          ],
+          "line_display": "126-133",
+          "snippet": "token = dl.wait( signal_ptr + queue_offset,  # The base *Pointer* of signals at the current rank 1,  # The number of signals to wait \"gpu\",  # The scope of the barrier \"acquire\",  # The semantic of the wait waitValue=queue_repeat * 2 + 1,  # The value expected )  # This wait ensures that the corresponding position is full",
+          "typed_body": {
+            "def_name": "producer_consumer_kernel",
+            "lean_file": "bench/dist/tutorials/T01/Kernels.lean",
+            "lean_def_line": 18,
+            "lean_stmt_line": 40
+          },
+          "derivation": "typed_body_script",
+          "role": "Race B reader (PE1 CTA16 gpu-acquire wait on PE1 signal[0])",
+          "operation": "dl.wait (scope=\"gpu\", semantic=\"acquire\")"
+        },
+        {
+          "source_file": "tutorials/01-distributed-notify-wait.py",
+          "vendored_file": "bench/dist/tutorials/T01/01-distributed-notify-wait.py",
+          "lines": [
+            102,
+            104
+          ],
+          "line_display": "102-104",
+          "snippet": "tl.store( dl.symm_at(queue_ptr, peer_rank) + queue_offset * BLOCK_SIZE + offs, data)",
+          "typed_body": {
+            "def_name": "producer_consumer_kernel",
+            "lean_file": "bench/dist/tutorials/T01/Kernels.lean",
+            "lean_def_line": 18,
+            "lean_stmt_line": 30
+          },
+          "derivation": "typed_body_script",
+          "role": "Race A writer (PE0 CTA0 plain remote store to PE1 queue[0])",
+          "operation": "tl.store (plain)"
+        },
+        {
+          "source_file": "tutorials/01-distributed-notify-wait.py",
+          "vendored_file": "bench/dist/tutorials/T01/01-distributed-notify-wait.py",
+          "lines": [
+            135,
+            135
+          ],
+          "line_display": "135",
+          "snippet": "data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)",
+          "typed_body": {
+            "def_name": "producer_consumer_kernel",
+            "lean_file": "bench/dist/tutorials/T01/Kernels.lean",
+            "lean_def_line": 18,
+            "lean_stmt_line": 42
+          },
+          "derivation": "typed_body_script",
+          "role": "Race A reader (PE1 CTA16 plain load from PE1 queue[0])",
+          "operation": "tl.load (plain)"
+        }
+      ],
+      "cell": "Race B: ⟨.global 1, \"signal\", 0⟩ (PE1 signal[0]); Race A: ⟨.global 1, \"queue\", 0⟩ (PE1 queue[0])",
+      "cell_note": null,
+      "schedule": "Race B (`runB`, 12 choices): 10 choices of PE0 CTA0 through `sys`-release SET 1 on PE1 `signal[0]` (history index 9), then 2 choices of PE1 CTA16 firing `gpu`-acquire EQ1 wait (history index 11). Race A (`runA`, 13 choices): `runB` plus 1 choice of PE1 CTA16 running its copy segment loading PE1 `queue[0]` (conflicting with PE0 CTA0's plain store at history index 2 vs index 12).",
+      "schedule_note": null,
+      "theorem_name": [
+        {
+          "name": "original_signal_race",
+          "qualified_name": "VeriTile.Bench.T01.Original.original_signal_race",
+          "file": "bench/dist/tutorials/T01/Proofs/OriginalRace.lean",
+          "line": 198,
+          "signed": false
+        },
+        {
+          "name": "original_queue_race",
+          "qualified_name": "VeriTile.Bench.T01.Original.original_queue_race",
+          "file": "bench/dist/tutorials/T01/Proofs/OriginalRace.lean",
+          "line": 205,
+          "signed": false
+        },
+        {
+          "name": "originalHostLaunch_not_drf",
+          "qualified_name": "VeriTile.Bench.T01.Original.originalHostLaunch_not_drf",
+          "file": "bench/dist/tutorials/T01/Proofs/OriginalRace.lean",
+          "line": 213,
+          "signed": false
+        },
+        {
+          "name": "originalHostLaunch_not_safe",
+          "qualified_name": "VeriTile.Bench.T01.Original.originalHostLaunch_not_safe",
+          "file": "bench/dist/tutorials/T01/Proofs/OriginalRace.lean",
+          "line": 216,
+          "signed": false
+        },
+        {
+          "name": "original_negative",
+          "qualified_name": "VeriTile.Bench.T01.Negative.original_negative",
+          "file": "bench/dist/tutorials/T01/Negative.lean",
+          "line": 63,
+          "signed": false
+        },
+        {
+          "name": "originalHostLaunch_not_detRaceFree",
+          "qualified_name": "VeriTile.Tests.T01OriginalRace.originalHostLaunch_not_detRaceFree",
+          "file": "tests/lean/dist/T01OriginalRace.lean",
+          "line": 8,
+          "signed": false
+        }
+      ],
+      "launch": {
+        "name": "originalHostLaunch",
+        "qualified_name": "VeriTile.Bench.T01.Original.originalHostLaunch",
+        "file": "bench/dist/tutorials/T01/Proofs/OriginalLaunch.lean",
+        "line": 25,
+        "parameters": "originalHostLaunch .eq physicalWriter from hostState (2 ranks x 20 CTAs/rank: 16 producers + 4 consumers, queue_size=32, BLOCK_SIZE=128, num_inputs=2025, EQ wait reading)"
+      },
+      "notes": "Both Race B (signal) and Race A (queue) stem from E-CU2 (`gpu` wait scope does not cover cross-rank `sys` release). Signed 1b scope theorem `VeriTile.Tests.ScopeCheckTutorial01.original_scope_inconsistent` also checks the hand-transcribed trace. GPU smoke `tutorial01-original-smoke-001` passed 2 repeats without misbehaviour (`explorer-match`, not a refutation of the model race)."
+    },
+    {
+      "id": "F02",
+      "kernel": "K2 nvshmem_device_producer_all_gather_2d_put_block_kernel",
+      "class": "model counterexample",
+      "class_subtype": "1a",
+      "reading": "E-CU2",
+      "has_negative_theorem": true,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/02-intra-node-allgather.py",
+        "vendored_path": "bench/dist/tutorials/T02/02-intra-node-allgather.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/02-intra-node-allgather.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/02-intra-node-allgather.py",
+          "vendored_file": "bench/dist/tutorials/T02/02-intra-node-allgather.py",
+          "lines": [
+            123,
+            131
+          ],
+          "line_display": "123-131",
+          "snippet": "libshmem_device.putmem_signal_block(  # send the segment to the peer and notify the segment is ready remote_tensor_ptr + segment * elem_per_rank, remote_tensor_ptr + segment * elem_per_rank, elem_per_rank * size_per_elem, signal_buffer_ptr + segment, signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer, )",
+          "typed_body": {
+            "def_name": "nvshmem_device_producer_all_gather_2d_put_block_kernel",
+            "lean_file": "bench/dist/tutorials/T02/Kernels.lean",
+            "lean_def_line": 18,
+            "lean_stmt_line": 26
+          },
+          "derivation": "typed_body_script",
+          "role": "Writer (CTA pid=1 self-put delivery plain store to own rank 0 slice)",
+          "operation": "libshmem_device.putmem_signal_block (self-delivery write, peer == local_rank)"
+        },
+        {
+          "source_file": "tutorials/02-intra-node-allgather.py",
+          "vendored_file": "bench/dist/tutorials/T02/02-intra-node-allgather.py",
+          "lines": [
+            123,
+            131
+          ],
+          "line_display": "123-131",
+          "snippet": "libshmem_device.putmem_signal_block(  # send the segment to the peer and notify the segment is ready remote_tensor_ptr + segment * elem_per_rank, remote_tensor_ptr + segment * elem_per_rank, elem_per_rank * size_per_elem, signal_buffer_ptr + segment, signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer, )",
+          "typed_body": {
+            "def_name": "nvshmem_device_producer_all_gather_2d_put_block_kernel",
+            "lean_file": "bench/dist/tutorials/T02/Kernels.lean",
+            "lean_def_line": 18,
+            "lean_stmt_line": 26
+          },
+          "derivation": "typed_body_script",
+          "role": "Reader (CTA pid=0 outgoing-put initiate plain snapshot load from own rank 0 slice)",
+          "operation": "libshmem_device.putmem_signal_block (initiate source read, peer != local_rank)"
+        }
+      ],
+      "cell": "payload 0 0 (⟨.global 0, \"remote_tensor_ptr\", 0⟩, rank 0 local payload cell 0)",
+      "cell_note": null,
+      "schedule": "5-step S4 run on rank 0 (`original_twoRank_race`): open CTA 1 (`actor 1`), open CTA 0 (`actor 0`), CTA 1 initiates self-put (`submit 1`), deliver CTA 1's self-put writing `payload 0 0` (history index 3), CTA 0 initiates outgoing put snapshotting `payload 0 0` (history index 4). No HB edge orders index 3 before index 4.",
+      "schedule_note": null,
+      "theorem_name": [
+        {
+          "name": "original_twoRank_race",
+          "qualified_name": "VeriTile.Bench.T02.RouteB.Dispatch.original_twoRank_race",
+          "file": "bench/dist/tutorials/T02/OriginalRace.lean",
+          "line": 95,
+          "signed": false
+        },
+        {
+          "name": "original_not_drf",
+          "qualified_name": "VeriTile.Bench.T02.RouteB.Dispatch.original_not_drf",
+          "file": "bench/dist/tutorials/T02/OriginalRace.lean",
+          "line": 126,
+          "signed": false
+        }
+      ],
+      "launch": {
+        "name": "launch",
+        "qualified_name": "VeriTile.Bench.T02.RouteB.Dispatch.launch",
+        "file": "bench/dist/tutorials/T02/Dispatch.lean",
+        "line": 56,
+        "parameters": "Dispatch.launch 2 1 2 w (2 ranks, elem_per_rank=1 [width 1], original dispatch bound DISPATCH_BLOCK_NUM=2, arbitrary CellWrites w and DistState mem)"
+      },
+      "notes": "Host passes `DISPATCH_BLOCK_NUM=world_size` (`T02:196-205`), so CTA `pid = world_size - 1` computes `peer = local_rank` (`original_last_peer`) and overwrites its own rank's slice concurrently with outgoing peer puts. Lean counterexample is proved for 2 ranks at width 1; larger sizes are the report's address-level argument."
+    },
+    {
+      "id": "F04",
+      "kernel": "K8 _quant_kernel",
+      "class": "model counterexample",
+      "class_subtype": "1a",
+      "reading": "memory safety / frame preservation",
+      "has_negative_theorem": true,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/04-deepseek-infer-all2all.py",
+        "vendored_path": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/04-deepseek-infer-all2all.py",
+          "vendored_file": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+          "lines": [
+            357,
+            357
+          ],
+          "line_display": "357",
+          "snippet": "scale_mask = tl.arange(0, UNROLL_FACTOR)[None, :] < NUM_GROUPS - i",
+          "typed_body": {
+            "def_name": "_quant_kernel",
+            "lean_file": "bench/dist/tutorials/T04/QuantKernels.lean",
+            "lean_def_line": 36,
+            "lean_stmt_line": 52
+          },
+          "derivation": "typed_body_script",
+          "role": "Defect mask site (scale_mask omits `off_m[:, None] < m` row bound)",
+          "operation": "scale_mask assignment"
+        },
+        {
+          "source_file": "tutorials/04-deepseek-infer-all2all.py",
+          "vendored_file": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+          "lines": [
+            366,
+            368
+          ],
+          "line_display": "366-368",
+          "snippet": "tl.store(out_scale_ptrs, tl.reshape(scale, (BM, UNROLL_FACTOR)), mask=scale_mask)",
+          "typed_body": {
+            "def_name": "_quant_kernel",
+            "lean_file": "bench/dist/tutorials/T04/QuantKernels.lean",
+            "lean_def_line": 36,
+            "lean_stmt_line": 61
+          },
+          "derivation": "typed_body_script",
+          "role": "Faulting OOB store (writes scale rows `m .. cdiv(m, BM)*BM - 1` past `out_scale`)",
+          "operation": "tl.store (out_scale_ptrs, mask=scale_mask)"
+        }
+      ],
+      "cell": "⟨.global rank, outScale, m * (N / G)⟩ (host launch BM=16, G=128: `out_scale[m * (N / 128)]`, first cell past m-row allocation)",
+      "cell_note": null,
+      "schedule": "Any complete run of `quantPinnedLaunch` when `m % BM != 0` and `0 < G <= N` (`m <= gridSize * BM`): launched program `pid = m / BM < cdiv(m, BM)` executes iteration `i = 0` and writes the exterior cell `out_scale[m * (N / G)]`, clobbering any non-`.real` sentinel (`quant_pinned_launch_clobbers_oob`) and refuting `ImplementsAll` (`quant_pinned_launch_not_implementsAll`).",
+      "schedule_note": null,
+      "theorem_name": [
+        {
+          "name": "quant_host_stores_past_out_scale",
+          "qualified_name": "VeriTile.Bench.T04.Proofs.QuantSafety.quant_host_stores_past_out_scale",
+          "file": "bench/dist/tutorials/T04/Proofs/QuantSafety.lean",
+          "line": 703,
+          "signed": false
+        },
+        {
+          "name": "quant_stores_past_out_scale",
+          "qualified_name": "VeriTile.Bench.T04.Proofs.QuantSafety.quant_stores_past_out_scale",
+          "file": "bench/dist/tutorials/T04/Proofs/QuantSafety.lean",
+          "line": 697,
+          "signed": false
+        },
+        {
+          "name": "quant_not_memory_safe",
+          "qualified_name": "VeriTile.Bench.T04.Proofs.QuantSafety.quant_not_memory_safe",
+          "file": "bench/dist/tutorials/T04/Proofs/QuantSafety.lean",
+          "line": 710,
+          "signed": false
+        },
+        {
+          "name": "quant_pinned_launch_clobbers_oob",
+          "qualified_name": "VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_pinned_launch_clobbers_oob",
+          "file": "bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean",
+          "line": 3077,
+          "signed": false
+        },
+        {
+          "name": "quant_pinned_launch_not_implementsAll",
+          "qualified_name": "VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_pinned_launch_not_implementsAll",
+          "file": "bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean",
+          "line": 3129,
+          "signed": false
+        }
+      ],
+      "launch": {
+        "name": "quantPinnedLaunch",
+        "qualified_name": "VeriTile.Bench.T04.Proofs.QuantFinalMemory.quantPinnedLaunch",
+        "file": "bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean",
+        "line": 2481,
+        "parameters": "quantPinnedLaunch out outScale t N G BM rank gridSize symm reach w (and host launch BM=16, FP8_GSIZE=128, grid=cdiv(m, 16)) for any m % BM != 0, 0 < G <= N"
+      },
+      "notes": "Non-race out-of-bounds write defect (no pair of racing CTAs; the single program `pid = m / BM` writes outside `out_scale`). Tutorial default call site (`T04:629-630`) happens to use `m = 64` (a multiple of 16), masking the bug."
+    },
+    {
+      "id": "F05",
+      "kernel": "K15/K16 barrier_all_intra_node_non_atomic_block / _barrier_all_intra_node_non_atomic_once_block",
+      "class": "model counterexample",
+      "class_subtype": "1b",
+      "reading": "allocation extent (does not depend on A8)",
+      "has_negative_theorem": true,
+      "access_line_source": "typed_body_script+python_host_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/common_ops.py",
+        "vendored_path": "bench/dist/tutorials/T06/common_ops_fallback.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/common_ops.py",
+          "vendored_file": "bench/dist/tutorials/T06/common_ops_fallback.py",
+          "lines": [
+            241,
+            241
+          ],
+          "line_display": "241",
+          "snippet": "self.symm_barrier = nvshmem_create_tensor((self.num_local_ranks, ), torch.int32)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Host allocation (allocates only `n = num_local_ranks` int32 words instead of `2 * n`)",
+          "operation": "nvshmem_create_tensor((self.num_local_ranks, ), torch.int32)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/common_ops.py",
+          "vendored_file": "bench/dist/tutorials/T06/common_ops_fallback.py",
+          "lines": [
+            196,
+            196
+          ],
+          "line_display": "196",
+          "snippet": "_barrier_all_intra_node_non_atomic_once_block(local_rank, rank, num_ranks, symm_flags + num_ranks, target_value)",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Bank-1 dispatch (K15 second call advances flag base by `num_ranks` to `[n, 2n)`)",
+          "operation": "_barrier_all_intra_node_non_atomic_once_block(..., symm_flags + num_ranks, ...)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/common_ops.py",
+          "vendored_file": "bench/dist/tutorials/T06/common_ops_fallback.py",
+          "lines": [
+            177,
+            177
+          ],
+          "line_display": "177",
+          "snippet": "st(remote_ptr, target_value, scope=\"sys\", semantic=\"release\")",
+          "typed_body": {
+            "def_name": "k15Body",
+            "lean_file": "tests/lean/dist/TritonDistRegions.lean",
+            "lean_def_line": 161,
+            "lean_stmt_line": 185
+          },
+          "derivation": "typed_body_script",
+          "role": "Faulting bank-1 store (K16 remote release store at offset `num_ranks + local_rank >= n`)",
+          "operation": "st(remote_ptr, target_value, scope=\"sys\", semantic=\"release\")"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/common_ops.py",
+          "vendored_file": "bench/dist/tutorials/T06/common_ops_fallback.py",
+          "lines": [
+            178,
+            179
+          ],
+          "line_display": "178-179",
+          "snippet": "while ld(symm_flags + thread_idx, scope=\"sys\", semantic=\"acquire\") != target_value: pass",
+          "typed_body": {
+            "def_name": "k15Body",
+            "lean_file": "tests/lean/dist/TritonDistRegions.lean",
+            "lean_def_line": 161,
+            "lean_stmt_line": 186
+          },
+          "derivation": "typed_body_script",
+          "role": "Faulting bank-1 load (K16 local acquire spin at offset `num_ranks + thread_idx >= n`)",
+          "operation": "while ld(symm_flags + thread_idx, scope=\"sys\", semantic=\"acquire\") != target_value"
+        }
+      ],
+      "cell": "⟨.global 2, \"flag\", 3⟩ (bank-1 write, offset 3 >= 2) and ⟨.global 3, \"flag\", 2⟩ (bank-1 read, offset 2 >= 2) under n=2 host allocation",
+      "cell_note": null,
+      "schedule": "Every complete S4 run of `k15CursorLaunch putCellWrites` from `k15ZeroInit` reaches round-2 bank-1 events at indices 4 and 5 (failing `checkedWord 2` with `pointer outside allocation` / `access outside allocation`, passing `checkedWord 4`), matching `Fallback.sourceLane 1 0` projection (`host_extent_client`).",
+      "schedule_note": null,
+      "theorem_name": [
+        {
+          "name": "k15_host_n_word_allocation_oob",
+          "qualified_name": "VeriTile.Tests.Tutorial06FallbackBarrier.k15_host_n_word_allocation_oob",
+          "file": "tests/lean/dist/Tutorial06FallbackBarrier.lean",
+          "line": 355,
+          "signed": false
+        },
+        {
+          "name": "host_extent_client",
+          "qualified_name": "VeriTile.Bench.T06.Fallback.host_extent_client",
+          "file": "bench/dist/tutorials/T06/Proofs/Fallback.lean",
+          "line": 75,
+          "signed": false
+        },
+        {
+          "name": "k15Round_bank1_oob_host_n",
+          "qualified_name": "VeriTile.Bench.T06.Proofs.FallbackBarrier.k15Round_bank1_oob_host_n",
+          "file": "bench/dist/tutorials/T06/Proofs/FallbackBarrier.lean",
+          "line": 173,
+          "signed": false
+        }
+      ],
+      "launch": {
+        "name": "k15CursorLaunch",
+        "qualified_name": "VeriTile.Tests.K15CursorLaunch.k15CursorLaunch",
+        "file": "tests/lean/dist/K15CursorLaunch.lean",
+        "line": 347,
+        "parameters": "k15CursorLaunch putCellWrites (2 ranks x 1 CTA/rank x 2 active lanes/CTA, local_world_size=2, host n=2 vs required 2n=4 words; plus 4-PE node-1 projection Fallback.sourceLane 1 0)"
+      },
+      "notes": "Paired finding shared by K15 and K16 (deduplicated across rows). Device accesses come from typed body `k15Body` (which inlines K16 twice); host `n`-word allocation comes from `BarrierAllContext.__init__` in `common_ops.py` (invoked by T06 at `T06:223,344`). Does not depend on A8."
+    },
+    {
+      "id": "F06",
+      "kernel": "D1 all_to_all_single_2d_kernel, cp_from_recv_buf",
+      "class": "model counterexample",
+      "class_subtype": "1b",
+      "reading": "arbitrary ShmemReach (including .global)",
+      "has_negative_theorem": true,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/all_to_all_single_2d.py",
+        "vendored_path": "bench/dist/moe/all_to_all_single_2d/all_to_all_single_2d.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_single_2d.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_single_2d.py",
+          "vendored_file": "bench/dist/moe/all_to_all_single_2d/all_to_all_single_2d.py",
+          "lines": [
+            67,
+            72
+          ],
+          "line_display": "67-72",
+          "snippet": "libshmem_device.putmem_nbi_block( dst_ptr, src_ptr, data_size, tgt_rank, )",
+          "typed_body": {
+            "def_name": "all_to_all_single_2d_kernel",
+            "lean_file": "bench/dist/moe/all_to_all_single_2d/Kernels.lean",
+            "lean_def_line": 138,
+            "lean_stmt_line": 158
+          },
+          "derivation": "typed_body_script",
+          "role": "Call-2 writer (rank 0 NBI put delivery overwrites rank 1 `recv_buf[0]` with Call-2 value 40)",
+          "operation": "libshmem_device.putmem_nbi_block (delivery write)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_single_2d.py",
+          "vendored_file": "bench/dist/moe/all_to_all_single_2d/all_to_all_single_2d.py",
+          "lines": [
+            107,
+            109
+          ],
+          "line_display": "107-109",
+          "snippet": "data = tl.load( recv_buf_ptr + pid * MAX_M * HIDDEN_DIM + bid * BLOCK_SIZE_M * HIDDEN_DIM + offset_m[:, None] * HIDDEN_DIM + offset[None, :], mask=mask[None, :] & (bid * BLOCK_SIZE_M + offset_m[:, None] < n_row))",
+          "typed_body": {
+            "def_name": "cp_from_recv_buf",
+            "lean_file": "bench/dist/moe/all_to_all_single_2d/Kernels.lean",
+            "lean_def_line": 60,
+            "lean_stmt_line": 84
+          },
+          "derivation": "typed_body_script",
+          "role": "Call-1 reader (rank 1 `cp_from_recv_buf` plain load from `recv_buf[0]` before Call 2 is fenced)",
+          "operation": "tl.load (plain load from recv_buf_ptr)"
+        }
+      ],
+      "cell": "recvAddr r1 0 (⟨.global 1, \"recv_buf\", 0⟩, rank 1 receive buffer slot for rank 0)",
+      "cell_note": null,
+      "schedule": "Complete S4 two-call run of `Negatives.NoTrail.launch reach w` from `Negatives.negInit` keeping both mid-call barriers and omitting the trailing barrier between Call 1 and Call 2: rank 0 enters Call 2 and delivers value `40` into rank 1's `recv_buf[0]` before rank 1 runs Call-1 `cp_from_recv_buf`, causing both a `DataRace` (`¬ DRF`) and corrupted Call-1 output `output1[r1, 0, 0] = 40 != 20` (`¬ AllToAllV`).",
+      "schedule_note": null,
+      "theorem_name": [
+        {
+          "name": "missing_trailing_barrier_defects",
+          "qualified_name": "VeriTile.Bench.MoeAllToAllSingle2D.missing_trailing_barrier_defects",
+          "file": "bench/dist/moe/all_to_all_single_2d/Contract.lean",
+          "line": 302,
+          "signed": false
+        },
+        {
+          "name": "missing_trailing_barrier_witness",
+          "qualified_name": "VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.missing_trailing_barrier_witness",
+          "file": "bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean",
+          "line": 825,
+          "signed": false
+        },
+        {
+          "name": "missing_trailing_barrier_not_drf",
+          "qualified_name": "VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.missing_trailing_barrier_not_drf",
+          "file": "bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean",
+          "line": 1154,
+          "signed": false
+        }
+      ],
+      "launch": {
+        "name": "launch",
+        "qualified_name": "VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.launch",
+        "file": "bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean",
+        "line": 714,
+        "parameters": "Negatives.NoTrail.launch reach w (hand-written 2-rank model W=2, M=1, H=1, two consecutive calls with mid-call barriers kept and trailing barrier omitted, arbitrary reach and CellWrites)"
+      },
+      "notes": "The theorem executes on the 1b hand-written 2-rank model (`NoTrail.launch`), while the access-to-line map is mechanically extracted from the complete verbatim typed bodies `all_to_all_single_2d_kernel` and `cp_from_recv_buf` in `bench/dist/moe/all_to_all_single_2d/Kernels.lean`."
+    },
+    {
+      "id": "F07",
+      "kernel": "D4 moe_reduce_rs kernels",
+      "class": "model counterexample",
+      "class_subtype": "1b",
+      "reading": "D5 (GPU release-only counter ADD vs plain counter reset)",
+      "has_negative_theorem": true,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/moe_reduce_rs.py",
+        "vendored_path": "bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_rs.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py",
+          "lines": [
+            243,
+            243
+          ],
+          "line_display": "243",
+          "snippet": "count = atomic_add(counter_ptr + group_id, 1, semantic=\"release\", scope=\"gpu\")",
+          "typed_body": {
+            "def_name": "nonPersistentPublish",
+            "lean_file": "bench/dist/moe/moe_reduce_rs/Kernels.lean",
+            "lean_def_line": 30,
+            "lean_stmt_line": 35
+          },
+          "derivation": "typed_body_script",
+          "role": "Earlier producer CTA (`prod 0 0 0`) release-only atomic counter increment (non-persistent producer; identical pattern in persistent producer at line 324)",
+          "operation": "atomic_add(counter_ptr + group_id, 1, semantic=\"release\", scope=\"gpu\")"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_rs.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py",
+          "lines": [
+            246,
+            246
+          ],
+          "line_display": "246",
+          "snippet": "tl.store(counter_ptr + group_id, 0)  # reset counter",
+          "typed_body": {
+            "def_name": "nonPersistentPublish",
+            "lean_file": "bench/dist/moe/moe_reduce_rs/Kernels.lean",
+            "lean_def_line": 30,
+            "lean_stmt_line": 38
+          },
+          "derivation": "typed_body_script",
+          "role": "Last producer CTA (`prod 0 0 1`) plain counter reset store (non-persistent producer; identical pattern in persistent producer at line 327)",
+          "operation": "tl.store(counter_ptr + group_id, 0) (plain)"
+        }
+      ],
+      "cell": "cntAddr 0 0 (⟨.global 0, \"counter\", 0⟩, rank 0 group 0 tile-completion counter)",
+      "cell_note": null,
+      "schedule": "7-step S4 run of `launch Bool.false reach w vals` from any `ClearedD4Flags s0`: `prod 0 0 0` stores GEMM tile (idx 0) and fires `.atomic .gpu .release` `atomic_add` returning `0` (idx 1); `prod 0 0 1` stores GEMM tile (idx 2), fires `.atomic .gpu .release` `atomic_add` returning `1` (idx 3), sets `flagAddr 0 0 = 1` (idx 4-5), and executes plain counter reset `tl.store(counter_ptr + group_id, 0)` (idx 6). Because `.release` does not acquire, no HB edge orders idx 1 before idx 6 (`DataRace` on `cntAddr 0 0`).",
+      "schedule_note": null,
+      "theorem_name": [
+        {
+          "name": "original_release_counter_not_drf",
+          "qualified_name": "VeriTile.Bench.MoeReduceRS.Distributed.original_release_counter_not_drf",
+          "file": "bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean",
+          "line": 296,
+          "signed": false
+        }
+      ],
+      "launch": {
+        "name": "launch",
+        "qualified_name": "VeriTile.Bench.MoeReduceRS.Distributed.launch",
+        "file": "bench/dist/moe/moe_reduce_rs/Contract.lean",
+        "line": 727,
+        "parameters": "Distributed.launch Bool.false reach w vals (hand-written 14-actor model: 2 ranks x [4 producers + 2 consumers + 1 barrier], arbitrary reach, CellWrites w, vals, from any ClearedD4Flags s0)"
+      },
+      "notes": "Identical release-only `atomic_add` + plain `tl.store(..., 0)` publication pattern appears in both `moe_gather_rs_grouped_gemm_kernel` (mapped here from `nonPersistentPublish`) and `moe_gather_rs_grouped_gemm_persistent_kernel`."
+    },
+    {
+      "id": "F08",
+      "kernel": "D4 moe_reduce_rs kernels",
+      "class": "model counterexample",
+      "class_subtype": "1b",
+      "reading": "host stream-wait vs flag-zero order",
+      "has_negative_theorem": true,
+      "access_line_source": "typed_body_script+python_host_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/moe_reduce_rs.py",
+        "vendored_path": "bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_rs.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py",
+          "lines": [
+            583,
+            583
+          ],
+          "line_display": "583",
+          "snippet": "token = dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope=\"gpu\", semantic=\"acquire\", waitValue=1)",
+          "typed_body": {
+            "def_name": "a2aConsumerBody",
+            "lean_file": "bench/dist/moe/moe_reduce_rs/Kernels.lean",
+            "lean_def_line": 120,
+            "lean_stmt_line": 134
+          },
+          "derivation": "typed_body_script",
+          "role": "Consumer early wait (passes immediately when `gemm_done_flag` holds stale 1 from prior call)",
+          "operation": "dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope=\"gpu\", semantic=\"acquire\", waitValue=1)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_rs.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py",
+          "lines": [
+            611,
+            611
+          ],
+          "line_display": "611",
+          "snippet": "reduced_topk = tl.load(input_ptrs, mask=mask)",
+          "typed_body": {
+            "def_name": "a2aConsumerBody",
+            "lean_file": "bench/dist/moe/moe_reduce_rs/Kernels.lean",
+            "lean_def_line": 120,
+            "lean_stmt_line": 161
+          },
+          "derivation": "typed_body_script",
+          "role": "Consumer reader (`cons 0 0` early plain load of GEMM output tile before producer writes)",
+          "operation": "tl.load(input_ptrs, mask=mask) (plain)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_rs.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py",
+          "lines": [
+            238,
+            238
+          ],
+          "line_display": "238",
+          "snippet": "tl.store(c_ptrs, accumulator, mask=c_mask)",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Producer writer (`prod 0 0 0` plain store of GEMM output tile racing with early consumer read)",
+          "operation": "tl.store(c_ptrs, accumulator, mask=c_mask) (plain)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_rs.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py",
+          "lines": [
+            920,
+            920
+          ],
+          "line_display": "920",
+          "snippet": "ctx.reduce_stream.wait_stream(current_stream)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Host ordering trigger (`wait_stream` on `reduce_stream` precedes `gemm_done_flag.zero_()`)",
+          "operation": "ctx.reduce_stream.wait_stream(current_stream) before ctx.gemm_done_flag.zero_()"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_rs.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py",
+          "lines": [
+            945,
+            945
+          ],
+          "line_display": "945",
+          "snippet": "ctx.gemm_done_flag.zero_()",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Host late zeroing (`gemm_done_flag.zero_()` runs after `reduce_stream.wait_stream`)",
+          "operation": "ctx.gemm_done_flag.zero_()"
+        }
+      ],
+      "cell": "gemmAddr 0 0 0 0 (⟨.global 0, \"gemm\", ...⟩, rank 0 group 0 GEMM output; stale values scattered to symmAddr 0 0 0/1)",
+      "cell_note": null,
+      "schedule": "3-step run where `cons 0 0` passes `consWaitEmit 0 0` immediately on stale `flagAddr 0 0 = 1` and scatters stale GEMM sentinels `a0 + b0`, `a1 + b1` into `symmAddr 0 0 0/1` before any producer executes; taking a 4th step (`prod 0 0 0` storing `gemmAddr 0 0 0 0/1`) yields a reachable `DataRace` on `gemmAddr 0 0 0 0` (`¬ DRF`).",
+      "schedule_note": null,
+      "theorem_name": [
+        {
+          "name": "stale_flag_allows_early_scatter",
+          "qualified_name": "VeriTile.Bench.MoeReduceRS.Distributed.stale_flag_allows_early_scatter",
+          "file": "bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean",
+          "line": 99,
+          "signed": false
+        }
+      ],
+      "launch": {
+        "name": "launch",
+        "qualified_name": "VeriTile.Bench.MoeReduceRS.Distributed.launch",
+        "file": "bench/dist/moe/moe_reduce_rs/Contract.lean",
+        "line": 727,
+        "parameters": "Distributed.launch repair reach w vals (hand-written 14-actor model, for either repair : Bool, from any state s0 with stale flagAddr 0 0 = 1)"
+      },
+      "notes": "Consumer wait and load are extracted from typed body `a2aConsumerBody`; producer GEMM store and host `wait_stream` / `zero_()` sites (outside `Kernels.lean` typed excerpts) are extracted directly from the vendored Python AST."
+    },
+    {
+      "id": "F09",
+      "kernel": "D5 moe_reduce_ar kernels",
+      "class": "model counterexample",
+      "class_subtype": "1a",
+      "reading": "E-CU2 / compiled body (scaled-down launch)",
+      "has_negative_theorem": true,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/moe_reduce_ar.py",
+        "vendored_path": "bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_ar.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_ar.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py",
+          "lines": [
+            614,
+            614
+          ],
+          "line_display": "614",
+          "snippet": "tl.store(reduced_topk_this_chunk_ptr + local_offset, reduced_vals, mask=mask_m[:, None] & mask_n[None, :])",
+          "typed_body": {
+            "def_name": "reduceTopkAllreduceBody",
+            "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
+            "lean_def_line": 164,
+            "lean_stmt_line": 201
+          },
+          "derivation": "typed_body_script",
+          "role": "Writer (rank 0 CTA 1 local top-k reduction plain store to `symm_reduce_buffer`)",
+          "operation": "tl.store(reduced_topk_this_chunk_ptr + local_offset, reduced_vals, mask=...)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_ar.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py",
+          "lines": [
+            640,
+            640
+          ],
+          "line_display": "640",
+          "snippet": "peer_vals = tl.load(peer_ptr + offset, mask=mask, other=0.0)",
+          "typed_body": {
+            "def_name": "reduceTopkAllreduceBody",
+            "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
+            "lean_def_line": 164,
+            "lean_stmt_line": 227
+          },
+          "derivation": "typed_body_script",
+          "role": "Reader (rank 1 CTA 1 cross-PE allreduce plain load from rank 0's `symm_reduce_buffer`)",
+          "operation": "tl.load(peer_ptr + offset, mask=mask, other=0.0)"
+        }
+      ],
+      "cell": "⟨.global 0, \"symm_reduce_buffer\", 1⟩ (rank 0 symm_reduce_buffer offset 1)",
+      "cell_note": null,
+      "schedule": "Concrete 24-step reachable S4 run of compiled `reduceTopkAllreduceBody` (`sourceLaunch` from `initState`): rank 0 CTA 0 publishes `st(topk_done_ptr + n_chunk, 1, scope=\"sys\", semantic=\"release\")` without a preceding grid barrier while rank 0 CTA 1 has not completed its local top-k store; rank 1 CTA 0 observes `topk_done_ptr[0] == 1` and crosses `barrier_on_this_grid`, releasing rank 1 CTA 1 to load `⟨.global 0, \"symm_reduce_buffer\", 1⟩` concurrently with rank 0 CTA 1's store.",
+      "schedule_note": null,
+      "theorem_name": [
+        {
+          "name": "source_missing_grid_barrier_race",
+          "qualified_name": "VeriTile.Bench.MoeReduceAR.SourceRace.source_missing_grid_barrier_race",
+          "file": "bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean",
+          "line": 3138,
+          "signed": false
+        },
+        {
+          "name": "source_not_drf",
+          "qualified_name": "VeriTile.Bench.MoeReduceAR.SourceRace.source_not_drf",
+          "file": "bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean",
+          "line": 3687,
+          "signed": false
+        }
+      ],
+      "launch": {
+        "name": "sourceLaunch",
+        "qualified_name": "VeriTile.Bench.MoeReduceAR.SourceRace.sourceLaunch",
+        "file": "bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean",
+        "line": 131,
+        "parameters": "sourceLaunch from initState (scaled-down launch of compiled reduceTopkAllreduceBody: 2 ranks x 2 CTAs pid in {0,1} [host uses NUM_COMM_SM=32], N_CHUNKS=1, ntokens=1, N=2, TOPK=1, BLOCK_SIZE_M=1, BLOCK_SIZE_N=1, dtype=bf16, use_cooperative=True)"
+      },
+      "notes": "Scaled-down launch that `run_moe_reduce_ar` never makes (`N_per_chunk=2` breaks erased `tl.multiple_of(N_per_chunk, 16)`); transfer to host-launched 32-CTA configurations is an inference. Hand-written 1b protocol model `OriginalRace.lean` (`original_missing_grid_barrier_race`, `original_not_drf`) is also retained."
+    },
+    {
+      "id": "F11",
+      "kernel": "D6 allgather_group_gemm kernels",
+      "class": "model counterexample",
+      "class_subtype": "1b",
+      "reading": "Triton masked-load undefined-lane semantics (no `other` argument)",
+      "has_negative_theorem": true,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/allgather_group_gemm.py",
+        "vendored_path": "bench/dist/moe/allgather_group_gemm/allgather_group_gemm.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/allgather_group_gemm.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/allgather_group_gemm.py",
+          "vendored_file": "bench/dist/moe/allgather_group_gemm/allgather_group_gemm.py",
+          "lines": [
+            606,
+            606
+          ],
+          "line_display": "606",
+          "snippet": "a = tl.load(a_ptrs, mask=token_mask[:, None] & (offs_k[None, :] < K - k * BLOCK_SIZE_K))",
+          "typed_body": {
+            "def_name": "kernel",
+            "lean_file": "bench/dist/moe/allgather_group_gemm/FixedConsumer.lean",
+            "lean_def_line": 37,
+            "lean_stmt_line": 76
+          },
+          "derivation": "typed_body_script",
+          "role": "Faulting K-tail load A (masked load without `other`; masked-off K-tail lanes are undefined)",
+          "operation": "tl.load(a_ptrs, mask=token_mask[:, None] & (offs_k[None, :] < K - k * BLOCK_SIZE_K))"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/allgather_group_gemm.py",
+          "vendored_file": "bench/dist/moe/allgather_group_gemm/allgather_group_gemm.py",
+          "lines": [
+            607,
+            607
+          ],
+          "line_display": "607",
+          "snippet": "b = tl.load(b_ptrs, mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K))",
+          "typed_body": {
+            "def_name": "kernel",
+            "lean_file": "bench/dist/moe/allgather_group_gemm/FixedConsumer.lean",
+            "lean_def_line": 37,
+            "lean_stmt_line": 77
+          },
+          "derivation": "typed_body_script",
+          "role": "Faulting K-tail load B (masked load without `other`; multiplies undefined A lane in `tl.dot(a, b)`)",
+          "operation": "tl.load(b_ptrs, mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K))"
+        }
+      ],
+      "cell": "Output lane C[t, n] (`laneValue g buf b (expertOf t) t n ua ub` at masked-off K-tail index `k = g.K`)",
+      "cell_note": "Not a data race; undefined masked-off K-tail lanes corrupt the valid output cell by `+1` whenever `¬ (BLOCK_SIZE_K ∣ K)`.",
+      "schedule": "Single-CTA K-loop evaluation of `laneValue` (`Proofs/Lane.lean`) for any shape `g` with `¬ KTileDivides g` (instantiated in `tests/lean/dist/D6AllgatherGroupGemm.lean` at `w = 2, K = 3, BLOCK_SIZE_K = 2`): choosing undefined-lane values `ua = ub = fun k => if k = g.K then 1 else 0` produces `expected + 1`.",
+      "schedule_note": null,
+      "theorem_name": [
+        {
+          "name": "tail_undef_changes_output",
+          "qualified_name": "VeriTile.Bench.MoeAGGroupGemm.tail_undef_changes_output",
+          "file": "bench/dist/moe/allgather_group_gemm/Proofs/Lane.lean",
+          "line": 78,
+          "signed": false
+        }
+      ],
+      "launch": {
+        "name": "laneValue",
+        "qualified_name": "VeriTile.Bench.MoeAGGroupGemm.laneValue",
+        "file": "bench/dist/moe/allgather_group_gemm/Contract.lean",
+        "line": 106,
+        "parameters": "Hand-written K-loop model `laneValue` for any `g : Shape` with `¬ KTileDivides g` (concrete witness in `tests/lean/dist/D6AllgatherGroupGemm.lean`: 2 PEs, K=3, BLOCK_SIZE_K=2)"
+      },
+      "notes": "`FixedConsumer.lean` transcribes the consumer K-loop verbatim from the pinned source (where the two loads appear at upstream lines 606-607; `REPORT.md` cited 587-588 from the shortened fixed file). Theorem `tail_undef_changes_output` is proved on the 1b hand-written `laneValue` model."
+    },
+    {
+      "id": "F10",
+      "kernel": "D5 moe_reduce_ar kernels",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "D5",
+      "has_negative_theorem": false,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/moe_reduce_ar.py",
+        "vendored_path": "bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_ar.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_ar.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py",
+          "lines": [
+            398,
+            398
+          ],
+          "line_display": "398",
+          "snippet": "count = atomic_add(counter_ptr + group_id, 1, semantic=\"release\", scope=\"gpu\")",
+          "typed_body": {
+            "def_name": "nonPersistentPublish",
+            "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
+            "lean_def_line": 95,
+            "lean_stmt_line": 100
+          },
+          "derivation": "typed_body_script",
+          "role": "Non-persistent producer release-only counter ADD (lacks acquire of earlier CTAs' stores)",
+          "operation": "atomic_add(counter_ptr + group_id, 1, semantic=\"release\", scope=\"gpu\")"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_ar.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py",
+          "lines": [
+            401,
+            401
+          ],
+          "line_display": "401",
+          "snippet": "tl.store(counter_ptr + group_id, 0)  # reset counter",
+          "typed_body": {
+            "def_name": "nonPersistentPublish",
+            "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
+            "lean_def_line": 95,
+            "lean_stmt_line": 103
+          },
+          "derivation": "typed_body_script",
+          "role": "Non-persistent producer plain counter reset store",
+          "operation": "tl.store(counter_ptr + group_id, 0) (plain)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_ar.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py",
+          "lines": [
+            479,
+            479
+          ],
+          "line_display": "479",
+          "snippet": "count = atomic_add(counter_ptr + group_id, 1, semantic=\"release\", scope=\"gpu\")",
+          "typed_body": {
+            "def_name": "persistentPublish",
+            "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
+            "lean_def_line": 107,
+            "lean_stmt_line": 112
+          },
+          "derivation": "typed_body_script",
+          "role": "Persistent producer release-only counter ADD",
+          "operation": "atomic_add(counter_ptr + group_id, 1, semantic=\"release\", scope=\"gpu\")"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/moe_reduce_ar.py",
+          "vendored_file": "bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py",
+          "lines": [
+            482,
+            482
+          ],
+          "line_display": "482",
+          "snippet": "tl.store(counter_ptr + group_id, 0)",
+          "typed_body": {
+            "def_name": "persistentPublish",
+            "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
+            "lean_def_line": 107,
+            "lean_stmt_line": 115
+          },
+          "derivation": "typed_body_script",
+          "role": "Persistent producer plain counter reset store",
+          "operation": "tl.store(counter_ptr + group_id, 0) (plain)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no negative theorem on D5 producer counter; reliance concerns `counter_ptr + group_id` and earlier CTAs' GEMM output tiles)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — undocumented reliance under D5)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Same release-only producer counter pattern as D4 F07, classified under #1709 as `undocumented reliance (D5)` for D5 because D5's negative theorem covers the missing grid barrier (F09), not the producer counter."
+    },
+    {
+      "id": "F14",
+      "kernel": "K6 all_to_all_kernel",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "LIT-c05; D1, D7",
+      "has_negative_theorem": false,
+      "access_line_source": "python_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/04-deepseek-infer-all2all.py",
+        "vendored_path": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/04-deepseek-infer-all2all.py",
+          "vendored_file": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+          "lines": [
+            233,
+            239
+          ],
+          "line_display": "233-239",
+          "snippet": "libshmem_device.putmem_nbi_block( data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * (1 if (ONLINE_QUANT_FP8 and MODE == 0) else 2), pid, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Non-blocking payload put (`putmem_nbi_block`)",
+          "operation": "libshmem_device.putmem_nbi_block(data_dst_ptr, ...)"
+        },
+        {
+          "source_file": "tutorials/04-deepseek-infer-all2all.py",
+          "vendored_file": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+          "lines": [
+            261,
+            261
+          ],
+          "line_display": "261",
+          "snippet": "libshmem_device.fence()",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Fence (under D1/E-NV3, `fence` does not order non-blocking puts before signal)",
+          "operation": "libshmem_device.fence()"
+        },
+        {
+          "source_file": "tutorials/04-deepseek-infer-all2all.py",
+          "vendored_file": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+          "lines": [
+            265,
+            270
+          ],
+          "line_display": "265-270",
+          "snippet": "libshmem_device.signal_op( signal_ptr, call_count, libshmem_device.NVSHMEM_SIGNAL_SET, pid, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Signal publication (`signal_op` after `fence` without `quiet`)",
+          "operation": "libshmem_device.signal_op(signal_ptr, call_count, NVSHMEM_SIGNAL_SET, pid)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no negative theorem on the unrepaired pinned K6 body; documentation-level reliance on NBI put/fence/signal_op ordering under D1, D7, E-NV3)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem on the pinned source; repaired two-barrier variant counterexamples exist separately)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Under #1709, classified as `undocumented reliance (LIT-c05; D1, D7)` on the pinned source (also citing E-NV3). Cross-reference only (not double-counted): on the two-barrier-repaired variant without `quiet`, signed 1b `hostReturn_unquiet_data_race` / `hostReturn_unquiet_header_race` (`T04/Correct.lean`) and unsigned `whole_unquiet_racy` exhibit the unquiet race under D1."
+    },
+    {
+      "id": "F15",
+      "kernel": "K6 all_to_all_kernel",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "D1",
+      "has_negative_theorem": false,
+      "access_line_source": "python_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/04-deepseek-infer-all2all.py",
+        "vendored_path": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/04-deepseek-infer-all2all.py",
+          "vendored_file": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+          "lines": [
+            233,
+            239
+          ],
+          "line_display": "233-239",
+          "snippet": "libshmem_device.putmem_nbi_block( data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * (1 if (ONLINE_QUANT_FP8 and MODE == 0) else 2), pid, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Preceding non-blocking data put",
+          "operation": "libshmem_device.putmem_nbi_block(data_dst_ptr, ...)"
+        },
+        {
+          "source_file": "tutorials/04-deepseek-infer-all2all.py",
+          "vendored_file": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+          "lines": [
+            250,
+            258
+          ],
+          "line_display": "250-258",
+          "snippet": "libshmem_device.putmem_signal_nbi_block( scale_dst_ptr, scale_src_ptr, num_rows_cur_block * NUM_GROUPS * 4,  # assume `float32` for scale signal_ptr, call_count, libshmem_device.NVSHMEM_SIGNAL_SET, pid, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "FP8 scale put-with-signal issued BEFORE `libshmem_device.fence()`",
+          "operation": "libshmem_device.putmem_signal_nbi_block(scale_dst_ptr, ..., signal_ptr, ...)"
+        },
+        {
+          "source_file": "tutorials/04-deepseek-infer-all2all.py",
+          "vendored_file": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+          "lines": [
+            261,
+            261
+          ],
+          "line_display": "261",
+          "snippet": "libshmem_device.fence()",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Fence appearing after the FP8 signal",
+          "operation": "libshmem_device.fence()"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no negative theorem; `ONLINE_QUANT_FP8` branch emits scale `putmem_signal_nbi_block` before `fence`, leaving `data_dst_ptr` and `split_dst_ptr` unordered under LIT-c02/LIT-c04)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — undocumented reliance)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Ledger also cites LIT-c02 and LIT-c04: because `putmem_signal_nbi_block` at T04:250 precedes `fence()` at T04:261, the preceding NBI data/split puts are unordered with the signal under both readings of the sources."
+    },
+    {
+      "id": "F16",
+      "kernel": "K6 all_to_all_kernel",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "D8, A13",
+      "has_negative_theorem": false,
+      "access_line_source": "python_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/04-deepseek-infer-all2all.py",
+        "vendored_path": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/04-deepseek-infer-all2all.py",
+          "vendored_file": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+          "lines": [
+            261,
+            261
+          ],
+          "line_display": "261",
+          "snippet": "libshmem_device.fence()",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "CTA-wide fence (no trailing `__syncthreads()`)",
+          "operation": "libshmem_device.fence()"
+        },
+        {
+          "source_file": "tutorials/04-deepseek-infer-all2all.py",
+          "vendored_file": "bench/dist/tutorials/T04/04-deepseek-infer-all2all.py",
+          "lines": [
+            262,
+            276
+          ],
+          "line_display": "262-276",
+          "snippet": "if threadidx == 0: # notify the target rank (here is the `pid`-th rank) that the data is ready by setting the signal if not ONLINE_QUANT_FP8: libshmem_device.signal_op( signal_ptr, call_count, libshmem_device.NVSHMEM_SIGNAL_SET, pid, ) # wait for the signal from the source rank (here is the `pid`-th rank) libshmem_device.signal_wait_until( signal + act_pos * WORLD_SIZE + pid, libshmem_device.NVSHMEM_CMP_EQ, call_count, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Thread-0 release without preceding `__syncthreads()` joining other CTA threads",
+          "operation": "if threadidx == 0: ... libshmem_device.signal_op(...)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no negative theorem; thread-0 signal release relies on undocumented implicit CTA barrier after `_block` put + `fence`)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — rejected by frontend under Q5(d)/D8)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "NVSHMEM 3.6.5 documents no exit CTA barrier on `_block` put/fence (E-NV16, D7 excludes latest-only E-NV22). Frontend refuses the verbatim folded K6 body (`bench/dist/tutorials/T04/SourceCases.lean.in`)."
+    },
+    {
+      "id": "F17",
+      "kernel": "K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "LIT-b07, E-NV12",
+      "has_negative_theorem": false,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/07-overlapping-allgather-gemm.py",
+        "vendored_path": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/07-overlapping-allgather-gemm.py",
+          "vendored_file": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+          "lines": [
+            181,
+            185
+          ],
+          "line_display": "181-185",
+          "snippet": "token = dl.wait(ready_ptr + rank_beg, rank_end - rank_beg + 1, \"gpu\", \"acquire\", waitValue=ready_value)",
+          "typed_body": {
+            "def_name": "originalConsumer",
+            "lean_file": "bench/dist/tutorials/T07/K17.lean",
+            "lean_def_line": 24,
+            "lean_stmt_line": 112
+          },
+          "derivation": "typed_body_script",
+          "role": "Consumer CUDA-family `dl.wait` (gpu acquire) polling NVSHMEM-written signal word",
+          "operation": "dl.wait(ready_ptr + rank_beg, ..., \"gpu\", \"acquire\", waitValue=ready_value)"
+        },
+        {
+          "source_file": "tutorials/07-overlapping-allgather-gemm.py",
+          "vendored_file": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+          "lines": [
+            293,
+            301
+          ],
+          "line_display": "293-301",
+          "snippet": "libshmem_device.putmem_signal_block( ag_buffer_ptr + rank * elem_per_rank, ag_buffer_ptr + rank * elem_per_rank, elem_per_rank * size_per_elem, signal_buffer_ptr + rank, signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer, )",
+          "typed_body": {
+            "def_name": "nvshmem_device_producer_p2p_put_block_kernel",
+            "lean_file": "bench/dist/tutorials/T07/Kernels.lean",
+            "lean_def_line": 18,
+            "lean_stmt_line": 27
+          },
+          "derivation": "typed_body_script",
+          "role": "Inter-node producer NVSHMEM signal writer (`putmem_signal_block`)",
+          "operation": "libshmem_device.putmem_signal_block(..., signal_buffer_ptr + rank, ...)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no full-kernel negative theorem on pinned source; primitive-level family conflict is LIT-b07 under E-NV12)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — undocumented reliance)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Shared finding on K17/K18 (deduplicated across rows). Consumer uses CUDA `dl.wait(..., \"gpu\", \"acquire\")` on `ready_ptr` written by K18's NVSHMEM `putmem_signal_block` (cross-family conflict under E-NV12 and outside CUDA device scope under D5)."
+    },
+    {
+      "id": "F18",
+      "kernel": "K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "W2, I6",
+      "has_negative_theorem": false,
+      "access_line_source": "python_host_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/07-overlapping-allgather-gemm.py",
+        "vendored_path": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/07-overlapping-allgather-gemm.py",
+          "vendored_file": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+          "lines": [
+            333,
+            334
+          ],
+          "line_display": "333-334",
+          "snippet": "set_signal(signal_buffer[local_dst_rank][rank].data_ptr(), signal_target, intranode_ag_stream, True)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Direct intra-node peer host `set_signal` (no documented CUDA release semantics)",
+          "operation": "set_signal(signal_buffer[local_dst_rank][rank].data_ptr(), ...)"
+        },
+        {
+          "source_file": "tutorials/07-overlapping-allgather-gemm.py",
+          "vendored_file": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+          "lines": [
+            359,
+            360
+          ],
+          "line_display": "359-360",
+          "snippet": "set_signal(signal_buffer[local_dst_rank][recv_rank].data_ptr(), signal_target, intranode_ag_stream, True)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Forwarded intra-node peer host `set_signal` (no documented CUDA release semantics)",
+          "operation": "set_signal(signal_buffer[local_dst_rank][recv_rank].data_ptr(), ...)"
+        },
+        {
+          "source_file": "tutorials/07-overlapping-allgather-gemm.py",
+          "vendored_file": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+          "lines": [
+            508,
+            509
+          ],
+          "line_display": "508-509",
+          "snippet": "set_signal(ctx.symm_barrier[rank].data_ptr(), 1, torch.cuda.current_stream(), True)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Local bootstrap host `set_signal`",
+          "operation": "set_signal(ctx.symm_barrier[rank].data_ptr(), 1, ...)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no negative theorem; host driver `set_signal` has no documented CUDA atomic scope or release under W2/I6)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — undocumented reliance)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Shared finding on K17/K18 (deduplicated across rows). Host `set_signal` wraps driver stream writes with no documented release edge in admitted CUDA sources."
+    },
+    {
+      "id": "F19",
+      "kernel": "K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "NVSHMEM 3.6.5",
+      "has_negative_theorem": false,
+      "access_line_source": "python_host_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/07-overlapping-allgather-gemm.py",
+        "vendored_path": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/07-overlapping-allgather-gemm.py",
+          "vendored_file": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+          "lines": [
+            325,
+            331
+          ],
+          "line_display": "325-331",
+          "snippet": "(err, ) = cudart.cudaMemcpyAsync( dst_ptr, src_ptr, M_per_rank * N * local_tensor.element_size(), cudart.cudaMemcpyKind.cudaMemcpyDefault, intranode_ag_stream.cuda_stream, )",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Host DMA copy (`cudaMemcpyAsync` on intra-node hop, split from signal)",
+          "operation": "cudart.cudaMemcpyAsync(...)"
+        },
+        {
+          "source_file": "tutorials/07-overlapping-allgather-gemm.py",
+          "vendored_file": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+          "lines": [
+            333,
+            334
+          ],
+          "line_display": "333-334",
+          "snippet": "set_signal(signal_buffer[local_dst_rank][rank].data_ptr(), signal_target, intranode_ag_stream, True)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Separate peer signal following `cudaMemcpyAsync` (relies on undocumented cross-engine remote visibility)",
+          "operation": "set_signal(...)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no negative theorem; split copy-engine `cudaMemcpyAsync` + separate signal relies on cross-engine remote visibility undocumented in NVSHMEM 3.6.5)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — undocumented reliance)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Shared finding on K17/K18 (deduplicated across rows). Also note the earlier K18 uint64 pointer hypothesis was refuted by `signal-pointer-compile-001` and is NOT a finding."
+    },
+    {
+      "id": "F20",
+      "kernel": "K19 kernel_gemm_rs_producer_persistent",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "CUDA memory model",
+      "has_negative_theorem": false,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/08-overlapping-gemm-reduce-scatter.py",
+        "vendored_path": "bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/08-overlapping-gemm-reduce-scatter.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/08-overlapping-gemm-reduce-scatter.py",
+          "vendored_file": "bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter.py",
+          "lines": [
+            274,
+            277
+          ],
+          "line_display": "274-277",
+          "snippet": "val = tl.atomic_add(counter_ptr + counter_id, 1, sem=\"release\", scope=\"gpu\")",
+          "typed_body": {
+            "def_name": "producer",
+            "lean_file": "bench/dist/tutorials/T08/K19.lean",
+            "lean_def_line": 23,
+            "lean_stmt_line": 149
+          },
+          "derivation": "typed_body_script",
+          "role": "Release-only tile-completion counter increment (lacks acquire of earlier CTAs' GEMM stores)",
+          "operation": "tl.atomic_add(counter_ptr + counter_id, 1, sem=\"release\", scope=\"gpu\")"
+        },
+        {
+          "source_file": "tutorials/08-overlapping-gemm-reduce-scatter.py",
+          "vendored_file": "bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter.py",
+          "lines": [
+            281,
+            284
+          ],
+          "line_display": "281-284",
+          "snippet": "dl.notify(barrier_ptr + counter_id, rank, signal=1, comm_scope=\"gpu\")",
+          "typed_body": {
+            "def_name": "producer",
+            "lean_file": "bench/dist/tutorials/T08/K19.lean",
+            "lean_def_line": 23,
+            "lean_stmt_line": 156
+          },
+          "derivation": "typed_body_script",
+          "role": "Last-tile barrier notification (publishes only the last CTA's stores without acquiring earlier CTAs)",
+          "operation": "dl.notify(barrier_ptr + counter_id, rank, signal=1, comm_scope=\"gpu\")"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no source-run negative theorem on the pinned K19 kernel; `T08/Contract.lean` checks a hand-assembled history without source-run derivation)",
+      "schedule": null,
+      "schedule_note": "n/a (no source-run negative theorem — classified as undocumented reliance under #1709)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Under #1709 (and PR #1737), K19's original publication is a documentation-level reliance under the CUDA memory model (hand-assembled history in `T08/Contract.lean` has no source-run derivation). GPU run `t08-path-001` passed 120 calls without observed misbehaviour."
+    },
+    {
+      "id": "F21",
+      "kernel": "K21 add_continuous_kernel",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "PrimitiveSources §5.9",
+      "has_negative_theorem": false,
+      "access_line_source": "manual_source_read",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
+        "vendored_path": null,
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py"
+      },
+      "conflicting_accesses": [
+        {
+          "role": "Ring stage driver wait (`cuStreamWaitValue64` on `symm_reduce_flags`, no documented device acquire)",
+          "operation": "wait_eq / cuStreamWaitValue64 before K21 launch",
+          "source_file": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
+          "vendored_file": null,
+          "lines": [
+            270,
+            273
+          ],
+          "line_display": "270-273",
+          "snippet": "wait on symm_reduce_flags (RS:270) before add_continuous_kernel reads peer buffer (RS:273)",
+          "typed_body": null,
+          "derivation": "manual_source_citation"
+        },
+        {
+          "role": "Ring stage sender copy + driver signal write (`cudaMemcpyAsync` + `cuStreamWriteValue64`)",
+          "operation": "peer copy + set_signal on symm_reduce_flags",
+          "source_file": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
+          "vendored_file": null,
+          "lines": [
+            276,
+            280
+          ],
+          "line_display": "276-280",
+          "snippet": "copy payload to predecessor and set symm_reduce_flags word (RS:276-280)",
+          "typed_body": null,
+          "derivation": "manual_source_citation"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no negative theorem on the pinned ring host driver wait; unvendored upstream `reduce_scatter.py`)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — undocumented reliance under §5.9 / W1-W2)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Original `reduce_scatter.py` is not vendored in this repository (only `reduce_scatter_mesh_fixed.py` is vendored), so lines `RS:270, 273, 276-280` are explicitly recorded as `manual_source_citation` from `TargetLedger.md` and `T08/REPORT.md`."
+    },
+    {
+      "id": "F22",
+      "kernel": "K25/K26 dispatch_main / cached_dispatch_main",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "E-CU2",
+      "has_negative_theorem": false,
+      "access_line_source": "manual_source_read",
+      "pin": {
+        "repo": "tile-ai/tilescale",
+        "commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "upstream_path": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+        "vendored_path": null,
+        "display": "tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084 examples/distributed/deepseek_deepep/intranode/dispatch.py"
+      },
+      "conflicting_accesses": [
+        {
+          "role": "K25 `dispatch_main` two `volatile` offset-handshake loads (default `gpu` scope vs remote GPU store)",
+          "operation": "volatile load at gpu scope (DD:432, DD:434)",
+          "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+          "vendored_file": null,
+          "lines": [
+            432,
+            434
+          ],
+          "line_display": "432-434",
+          "snippet": "two volatile loads of offset handshake defaulting to gpu scope (DD:432, DD:434)",
+          "typed_body": null,
+          "derivation": "manual_source_citation"
+        },
+        {
+          "role": "K26 `cached_dispatch_main` corresponding two `volatile` offset-handshake loads",
+          "operation": "volatile load at gpu scope (DD:674, DD:676)",
+          "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+          "vendored_file": null,
+          "lines": [
+            674,
+            676
+          ],
+          "line_display": "674-676",
+          "snippet": "two volatile loads of offset handshake defaulting to gpu scope (DD:674, DD:676)",
+          "typed_body": null,
+          "derivation": "manual_source_citation"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no Lean object of the DeepEP offset handshake exists; undocumented reliance under E-CU2)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — undocumented reliance)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Shared finding on K25/K26 (deduplicated across rows). TileScale DeepEP `dispatch.py` is not vendored in this repository, so lines `DD:432, 434, 674, 676` are explicitly marked `manual_source_citation`."
+    },
+    {
+      "id": "F23",
+      "kernel": "D2 all_to_all_v_2d_kernel, _v2 and helpers",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "E-NV6, D7",
+      "has_negative_theorem": false,
+      "access_line_source": "python_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py",
+        "vendored_path": "bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset.py",
+          "lines": [
+            291,
+            291
+          ],
+          "line_display": "291",
+          "snippet": "libshmem_device.getmem_nbi_block(recv_data + write_offset, send_data + read_offset, chunk_size_bytes, peer)",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Non-blocking get in `all_to_all_v_2d_kernel` without a following `quiet` before kernel return",
+          "operation": "libshmem_device.getmem_nbi_block(recv_data + write_offset, ...)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset.py",
+          "lines": [
+            454,
+            454
+          ],
+          "line_display": "454",
+          "snippet": "libshmem_device.getmem_nbi_block(recv_data + write_ptr, send_data + read_ptr, chunk_size_bytes, peer)",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Non-blocking get in `all_to_all_v_2d_kernel_v2` without a following `quiet` before kernel return",
+          "operation": "libshmem_device.getmem_nbi_block(recv_data + write_ptr, ...)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (documentation-level finding: NVSHMEM 3.6.5 does not document automatic completion of `getmem_nbi_block` at kernel exit without `quiet` under E-NV6/D7)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — checked syntactically by `scripts/check_nbi_quiet.py`)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Confirmed by `scripts/check_nbi_quiet.py`; no Lean theorem refutes the pinned source because completion at kernel exit is undocumented rather than disproved."
+    },
+    {
+      "id": "F24",
+      "kernel": "D3 all_to_all_v_2d_inter_node_kernel",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "LIT-c05; D1, D7",
+      "has_negative_theorem": false,
+      "access_line_source": "python_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+        "vendored_path": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            215,
+            221
+          ],
+          "line_display": "215-221",
+          "snippet": "libshmem_device.putmem_nbi_block( transfer_buffer + tl.cast(node_id * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64, input + tl.cast(offset_val, tl.int64) * token_len_elem_i64, tl.cast(split_val, tl.int64) * token_len_bytes_i64, tgt_relay, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Inter-node non-blocking put to relay `transfer_buffer`",
+          "operation": "libshmem_device.putmem_nbi_block(transfer_buffer + ..., ...)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            224,
+            224
+          ],
+          "line_display": "224",
+          "snippet": "libshmem_device.fence()",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Fence (under D1, does not order NBI put before `signal_op`)",
+          "operation": "libshmem_device.fence()"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            226,
+            231
+          ],
+          "line_display": "226-231",
+          "snippet": "libshmem_device.signal_op( per_node_data_signal + node_id, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_relay, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Relay signal publication (`NVSHMEM_SIGNAL_ADD`)",
+          "operation": "libshmem_device.signal_op(per_node_data_signal + node_id, 1, NVSHMEM_SIGNAL_ADD, tgt_relay)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            299,
+            304
+          ],
+          "line_display": "299-304",
+          "snippet": "libshmem_device.getmem_block( output + tl.cast(store_offset_val, tl.int64) * token_len_elem_i64, transfer_buffer + tl.cast(src_node * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64, tl.cast(split_val, tl.int64) * token_len_bytes_i64, tgt_transfer_rank, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "Destination pull from relay `transfer_buffer`",
+          "operation": "libshmem_device.getmem_block(output + ..., transfer_buffer + ..., ...)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no Lean object of the pinned D3 original; documentation-level reliance matching LIT-c05 under D1, D7)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — undocumented reliance)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Matches the LIT-c05 pattern (NBI put, fence, signal_op then pull) under D1/D7."
+    },
+    {
+      "id": "F25",
+      "kernel": "D3 all_to_all_v_2d_inter_node_kernel",
+      "class": "undocumented reliance",
+      "class_subtype": null,
+      "reading": "LIT-b07, E-NV12",
+      "has_negative_theorem": false,
+      "access_line_source": "python_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+        "vendored_path": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            226,
+            231
+          ],
+          "line_display": "226-231",
+          "snippet": "libshmem_device.signal_op( per_node_data_signal + node_id, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_relay, )",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "NVSHMEM signal writer (`per_node_data_signal`)",
+          "operation": "libshmem_device.signal_op(per_node_data_signal + node_id, 1, NVSHMEM_SIGNAL_ADD, tgt_relay)"
+        },
+        {
+          "source_file": "python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py",
+          "vendored_file": "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py",
+          "lines": [
+            291,
+            292
+          ],
+          "line_display": "291-292",
+          "snippet": "while ld_acquire(remote_signal + src_node, \"sys\") < num_push_pids: pass",
+          "typed_body": null,
+          "derivation": "python_ast",
+          "role": "CUDA `ld_acquire` polling NVSHMEM-written `remote_signal + src_node` (data relay)",
+          "operation": "while ld_acquire(remote_signal + src_node, \"sys\") < num_push_pids"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no Lean negative theorem on the pinned D3 original; cross-family CUDA `ld_acquire` on NVSHMEM-written signal under LIT-b07/E-NV12)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — undocumented reliance)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "See also pid-0 metadata `ld_acquire(exchange_meta_signal, \"sys\")` at L236 (flagged in #1709 Step 1 audit pending coordinator disposition)."
+    },
+    {
+      "id": "F26",
+      "kernel": "K12 kernel_inter_node_p2p_for_same_local_rank",
+      "class": "observed failure",
+      "class_subtype": null,
+      "reading": "internode-logical-rs06-001",
+      "has_negative_theorem": false,
+      "access_line_source": "python_host_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/06-inter-node-reduce-scatter.py",
+        "vendored_path": "bench/dist/tutorials/T06/06-inter-node-reduce-scatter.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/06-inter-node-reduce-scatter.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/06-inter-node-reduce-scatter.py",
+          "vendored_file": "bench/dist/tutorials/T06/06-inter-node-reduce-scatter.py",
+          "lines": [
+            199,
+            201
+          ],
+          "line_display": "199-201",
+          "snippet": "signal_bufs = nvshmem_create_tensors([world_size * num_signal_bufs], NVSHMEM_SIGNAL_DTYPE, rank, local_world_size)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Host context allocation (`signal_bufs` has length `local_world_size`)",
+          "operation": "signal_bufs = nvshmem_create_tensors([world_size * num_signal_bufs], ..., local_world_size)"
+        },
+        {
+          "source_file": "tutorials/06-inter-node-reduce-scatter.py",
+          "vendored_file": "bench/dist/tutorials/T06/06-inter-node-reduce-scatter.py",
+          "lines": [
+            202,
+            202
+          ],
+          "line_display": "202",
+          "snippet": "signal_buf = signal_bufs[rank]",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Failing host index (`signal_bufs[rank]` raises `IndexError` on rank 1 of two 1-rank logical nodes)",
+          "operation": "signal_buf = signal_bufs[rank]"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (Python host list `IndexError`, not a GPU memory-cell race)",
+      "schedule": null,
+      "schedule_note": "n/a (no Lean negative theorem — observed GPU/host runtime failure in bundle `internode-logical-rs06-001`)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Observed on 2x H800 logical nodes (2 nodes x 1 rank/node) in `internode-logical-rs06-001`: rank 1 raised `IndexError: list index out of range` at `T06:202` while rank 0 hung at `T06:205`. The generalization 'fails on every rank outside node 0' is read from source (`T06:357`) and kept separate per #1709."
+    },
+    {
+      "id": "F27",
+      "kernel": "K21 add_continuous_kernel",
+      "class": "observed failure",
+      "class_subtype": null,
+      "reading": "t08-path-001 (forced ring)",
+      "has_negative_theorem": false,
+      "access_line_source": "manual_source_read",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
+        "vendored_path": null,
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py"
+      },
+      "conflicting_accesses": [
+        {
+          "role": "Failing host call (`out_each_node.data_ptr()` when `out_each_node is None` for `nnodes > 1`)",
+          "operation": "AttributeError: 'NoneType' object has no attribute 'data_ptr' at RS:540",
+          "source_file": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
+          "vendored_file": null,
+          "lines": [
+            540,
+            540
+          ],
+          "line_display": "540",
+          "snippet": "out_each_node.data_ptr() inside reduce_scatter_for_each_node_ring (RS:540, within RS:538-543)",
+          "typed_body": null,
+          "derivation": "manual_source_citation"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (Python host `AttributeError`, not a GPU memory-cell race)",
+      "schedule": null,
+      "schedule_note": "n/a (no Lean negative theorem — observed GPU/host runtime failure in bundle `t08-path-001`)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Observed on 4x H800 PCIe in `t08-path-001` (`logical_nodes/forced_ring` and `forced_ring_heap_2e9`), with the Q4 qualifier: 'with the ring path forced by the harness, which the tutorial does not select on this topology'. Original `reduce_scatter.py` is unvendored, so `RS:540` is explicitly marked `manual_source_citation`."
+    },
+    {
+      "id": "N1",
+      "kernel": "K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel",
+      "class": "source-read defect",
+      "class_subtype": null,
+      "reading": "N1 (host signal allocation extent)",
+      "has_negative_theorem": false,
+      "access_line_source": "typed_body_script+python_host_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/03-inter-node-allgather.py",
+        "vendored_path": "bench/dist/tutorials/T03/03-inter-node-allgather.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/03-inter-node-allgather.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/03-inter-node-allgather.py",
+          "vendored_file": "bench/dist/tutorials/T03/03-inter-node-allgather.py",
+          "lines": [
+            277,
+            277
+          ],
+          "line_display": "277",
+          "snippet": "nvshmem_create_tensor((1, ), NVSHMEM_SIGNAL_DTYPE) for _ in range(2)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Host `(1,)` signal buffer allocation (out of bounds for `WORLD_SIZE > 1` words)",
+          "operation": "nvshmem_create_tensor((1, ), NVSHMEM_SIGNAL_DTYPE)"
+        },
+        {
+          "source_file": "tutorials/03-inter-node-allgather.py",
+          "vendored_file": "bench/dist/tutorials/T03/03-inter-node-allgather.py",
+          "lines": [
+            72,
+            76
+          ],
+          "line_display": "72-76",
+          "snippet": "libshmem_device.signal_wait_until( symm_flag + peer, libshmem_device.NVSHMEM_CMP_EQ, signal_value, )",
+          "typed_body": {
+            "def_name": "all_gather_push_1d_kernel",
+            "lean_file": "bench/dist/tutorials/T03/SourceCases.lean",
+            "lean_def_line": 24,
+            "lean_stmt_line": 36
+          },
+          "derivation": "typed_body_script",
+          "role": "K3 device wait indexing `symm_flag + peer` for `peer < WORLD_SIZE`",
+          "operation": "libshmem_device.signal_wait_until(symm_flag + peer, NVSHMEM_CMP_EQ, signal_value)"
+        },
+        {
+          "source_file": "tutorials/03-inter-node-allgather.py",
+          "vendored_file": "bench/dist/tutorials/T03/03-inter-node-allgather.py",
+          "lines": [
+            150,
+            154
+          ],
+          "line_display": "150-154",
+          "snippet": "libshmem_device.signal_wait_until( symm_flag + thread_idx, libshmem_device.NVSHMEM_CMP_EQ, signal_value, )",
+          "typed_body": {
+            "def_name": "all_gather_push_2d_kernel",
+            "lean_file": "bench/dist/tutorials/T03/SourceCases.lean",
+            "lean_def_line": 62,
+            "lean_stmt_line": 95
+          },
+          "derivation": "typed_body_script",
+          "role": "K4 device wait indexing `symm_flag + thread_idx` for `thread_idx < WORLD_SIZE`",
+          "operation": "libshmem_device.signal_wait_until(symm_flag + thread_idx, NVSHMEM_CMP_EQ, signal_value)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no merged negative theorem on `main`; OOB accesses hit `symm_flag[1 .. WORLD_SIZE-1]` past the 1-word allocation)",
+      "schedule": null,
+      "schedule_note": "n/a (no merged negative theorem on `main` — upgrades to `model counterexample` once #1709 Step 3 PR #1742 merges)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_source_host_signal_oob`, `t03_grid_host_signal_oob`), N1 remains classified `source-read defect` on `main`."
+    },
+    {
+      "id": "N2",
+      "kernel": "K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel",
+      "class": "source-read defect",
+      "class_subtype": null,
+      "reading": "N2 (T07 REPORT:16 — Python host call arity/type mismatch)",
+      "has_negative_theorem": false,
+      "access_line_source": "python_host_ast",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/07-overlapping-allgather-gemm.py",
+        "vendored_path": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/07-overlapping-allgather-gemm.py",
+          "vendored_file": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+          "lines": [
+            333,
+            334
+          ],
+          "line_display": "333-334",
+          "snippet": "set_signal(signal_buffer[local_dst_rank][rank].data_ptr(), signal_target, intranode_ag_stream, True)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Direct intra-node `set_signal` passes bare `.data_ptr()` and 4 args to 3-arg tensor function",
+          "operation": "set_signal(signal_buffer[local_dst_rank][rank].data_ptr(), signal_target, ag_stream, is_nvshmem=True)"
+        },
+        {
+          "source_file": "tutorials/07-overlapping-allgather-gemm.py",
+          "vendored_file": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+          "lines": [
+            359,
+            360
+          ],
+          "line_display": "359-360",
+          "snippet": "set_signal(signal_buffer[local_dst_rank][recv_rank].data_ptr(), signal_target, intranode_ag_stream, True)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Forwarded intra-node `set_signal` passes bare `.data_ptr()` and 4 args to 3-arg tensor function",
+          "operation": "set_signal(signal_buffer[local_dst_rank][recv_rank].data_ptr(), signal_target, ag_stream, is_nvshmem=True)"
+        },
+        {
+          "source_file": "tutorials/07-overlapping-allgather-gemm.py",
+          "vendored_file": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py",
+          "lines": [
+            508,
+            509
+          ],
+          "line_display": "508-509",
+          "snippet": "set_signal(ctx.symm_barrier[rank].data_ptr(), 1, torch.cuda.current_stream(), True)",
+          "typed_body": null,
+          "derivation": "python_host_ast",
+          "role": "Local bootstrap `set_signal` passes bare `.data_ptr()` and 4 args to 3-arg tensor function",
+          "operation": "set_signal(ctx.symm_barrier[rank].data_ptr(), 1, current_stream, is_nvshmem=True)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (Python host calling-convention / arity mismatch, not a GPU memory-cell race)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — source-read defect)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Shared finding on K17/K18 (deduplicated across rows). Read from pinned T07 host and `common_ops.py` dispatcher (`T07/REPORT.md:16`)."
+    },
+    {
+      "id": "N3",
+      "kernel": "K19 kernel_gemm_rs_producer_persistent",
+      "class": "source-read defect",
+      "class_subtype": null,
+      "reading": "N3 (RS:157 — 6-GPU documented launch assertion)",
+      "has_negative_theorem": false,
+      "access_line_source": "manual_source_read",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
+        "vendored_path": null,
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py"
+      },
+      "conflicting_accesses": [
+        {
+          "role": "Context assertion `assert max_M % world_size == 0` fails under default `M = 16384` on 6 GPUs (`16384 % 6 == 4`)",
+          "operation": "assert max_M % world_size == 0 (RS:157)",
+          "source_file": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
+          "vendored_file": null,
+          "lines": [
+            157,
+            157
+          ],
+          "line_display": "157",
+          "snippet": "assert max_M % world_size == 0 (RS:157; called with M=16384 from T08:474,495)",
+          "typed_body": null,
+          "derivation": "manual_source_citation"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (Python host assertion failure on 6-GPU documented launch, not a GPU memory-cell race)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — source-read defect; not run on 6 GPUs per owner decision cq Q7)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Original `reduce_scatter.py` is not vendored in this repository, so `RS:157` is explicitly marked `manual_source_citation`."
+    },
+    {
+      "id": "N4",
+      "kernel": "K19 kernel_gemm_rs_producer_persistent",
+      "class": "source-read defect",
+      "class_subtype": null,
+      "reading": "N4 (missing first-use zero of `scatter_signal`)",
+      "has_negative_theorem": false,
+      "access_line_source": "manual_source_read",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
+        "vendored_path": null,
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py"
+      },
+      "conflicting_accesses": [
+        {
+          "role": "`create_reduce_scater_2d_ctx` allocates `scatter_signal_buf` via `nvshmem_create_tensor` without zero-filling before first use",
+          "operation": "nvshmem_create_tensor allocation without `.zero_()` (RS:163-167)",
+          "source_file": "python/triton_dist/kernels/nvidia/reduce_scatter.py",
+          "vendored_file": null,
+          "lines": [
+            163,
+            167
+          ],
+          "line_display": "163-167",
+          "snippet": "scatter_signal_buf allocation in create_reduce_scater_2d_ctx without first-use zero fill (RS:163-167)",
+          "typed_body": null,
+          "derivation": "manual_source_citation"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no negative theorem on the pinned source; first-use `scatter_signal_buf` words are uninitialized)",
+      "schedule": null,
+      "schedule_note": "n/a (no negative theorem — source-read defect)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Original `reduce_scatter.py` is unvendored, so `RS:163-167` is explicitly marked `manual_source_citation`. Note PR #1743 records N4 as `source-read defect` on K19 pending owner approval of the 4th class wording."
+    },
+    {
+      "id": "N5",
+      "kernel": "K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel",
+      "class": "source-read defect",
+      "class_subtype": null,
+      "reading": "N5 (under-threaded waiting CTA when `WORLD_SIZE > threads`)",
+      "has_negative_theorem": false,
+      "access_line_source": "typed_body_script",
+      "pin": {
+        "repo": "ByteDance-Seed/Triton-distributed",
+        "commit": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "upstream_path": "tutorials/03-inter-node-allgather.py",
+        "vendored_path": "bench/dist/tutorials/T03/03-inter-node-allgather.py",
+        "display": "ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/03-inter-node-allgather.py"
+      },
+      "conflicting_accesses": [
+        {
+          "source_file": "tutorials/03-inter-node-allgather.py",
+          "vendored_file": "bench/dist/tutorials/T03/03-inter-node-allgather.py",
+          "lines": [
+            69,
+            76
+          ],
+          "line_display": "69-76",
+          "snippet": "if peer < WORLD_SIZE and peer != rank: # rank `peer` is responsible for putmem segment `peer`. # wait for rank `peer` putmem done, then quit the kernel libshmem_device.signal_wait_until( symm_flag + peer, libshmem_device.NVSHMEM_CMP_EQ, signal_value, )",
+          "typed_body": {
+            "def_name": "all_gather_push_1d_kernel",
+            "lean_file": "bench/dist/tutorials/T03/SourceCases.lean",
+            "lean_def_line": 24,
+            "lean_stmt_line": 33
+          },
+          "derivation": "typed_body_script",
+          "role": "K3 waiting CTA guard (`peer = thread_idx`; only threads `< num_threads` wait, skipping peers `>= 128` at `num_warps=4`)",
+          "operation": "if peer < WORLD_SIZE and peer != rank: libshmem_device.signal_wait_until(...)"
+        },
+        {
+          "source_file": "tutorials/03-inter-node-allgather.py",
+          "vendored_file": "bench/dist/tutorials/T03/03-inter-node-allgather.py",
+          "lines": [
+            149,
+            154
+          ],
+          "line_display": "149-154",
+          "snippet": "if thread_idx < WORLD_SIZE and thread_idx != rank: libshmem_device.signal_wait_until( symm_flag + thread_idx, libshmem_device.NVSHMEM_CMP_EQ, signal_value, )",
+          "typed_body": {
+            "def_name": "all_gather_push_2d_kernel",
+            "lean_file": "bench/dist/tutorials/T03/SourceCases.lean",
+            "lean_def_line": 62,
+            "lean_stmt_line": 94
+          },
+          "derivation": "typed_body_script",
+          "role": "K4 waiting CTA guard (only threads `< num_threads` wait, skipping peers `>= 1024` at `num_warps=32`)",
+          "operation": "if thread_idx < WORLD_SIZE and thread_idx != rank: libshmem_device.signal_wait_until(...)"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no merged negative theorem on `main`; peers with index >= CTA thread count are never awaited by PE `rank`'s waiting CTA)",
+      "schedule": null,
+      "schedule_note": "n/a (no merged negative theorem on `main` — upgrades to `model counterexample` once #1709 Step 3 PR #1742 merges)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_underthreaded_pe0_early_return`, `t03_underthreaded_doublebuf_stuck`), N5 remains classified `source-read defect` on `main`."
+    }
+  ]
+}

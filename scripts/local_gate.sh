@@ -94,6 +94,8 @@ commands+=("python3 scripts/check_version_table.py")
 commands+=("python3 -B -m unittest discover -s scripts -p test_check_version_table.py")
 commands+=("python3 scripts/check_registry_affected_kernels.py")
 commands+=("python3 -B -m unittest discover -s scripts -p test_check_registry_affected_kernels.py")
+commands+=("python3 scripts/gen_finding_records.py --check")
+commands+=("python3 -B -m unittest discover -s scripts -p test_gen_finding_records.py")
 python_suites=()
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
