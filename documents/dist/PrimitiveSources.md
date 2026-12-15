@@ -2837,6 +2837,10 @@ report and one as a point to revisit.
    [package version](../../scripts/gpurun/env.py) in `env.json` as
    `versions.nvshmem_library` (nullable). This records installed package
    metadata. It does not identify the linked device code or loaded binary.
+
+   **Applicability to a project run: cannot tell.** The header comparison
+   alone cannot establish whether the visibility fix applies to any particular
+   binary. We make no claim that a given binary implements the 3.6.5 contract.
 4. **Global visibility: conflict within 3.6.5.** The two readings are (a)
    retain D2's NVLink-only exception from the manual, or (b) weaken visibility
    to source/destination only following the release limitation. The following
