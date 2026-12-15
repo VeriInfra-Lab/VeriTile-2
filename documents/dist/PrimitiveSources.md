@@ -2854,15 +2854,16 @@ report and one as a point to revisit.
    topology was not checked, and the stronger reading is not silently made
    universal.
 
-   **Open for [DL-22](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1699).**
-   The proposed application of reading (a) conditions global visibility on
+   **[DL-22](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1699) kept open by the owner (list 38, option 甲).**
+   Under reading (a), global visibility is conditional on
    **NVLink alone**. The [ledger reach column](../TargetLedger.md#reading-platform-evidence-for-the-distributed-rows)
    records fixed `global` launches for K1, K2, K10, K17, K18, K19, K21,
    D4 A2A and D5. This setting alone gives no evidence that a launch needs
    third-PE visibility or that the participating devices satisfy the
    condition. The separate D1 two-call comparison and the global-only D3
    comparisons are unsigned. An inter-node deployment cannot rely on the
-   NVLink-only exception, including for K17/K18 and D3.
+   NVLink-only exception, including for K17/K18 and D3. The multi-node
+   geometry for K17 and K18 is mathematical only.
 
    The signed K6 host-return results allow `ownRank`. The D4 ring fixes
    `ownRank`. The two-reach D5 model is separate from the eleven signed

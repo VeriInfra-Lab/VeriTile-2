@@ -50,11 +50,13 @@ A finding with evidence of several classes takes the strongest: `observed failur
 ## Summary
 
 The [visibility summary](#reading-platform-evidence-for-the-distributed-rows)
-records the launch reach for the 26 main distributed rows. The proposed
+records the launch reach for the 26 main distributed rows. The conditional
 [DL-22](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1699) reading
 marks K1, K2, K10, K17, K18, K19, K21, D4 A2A and D5 **NVLink alone** for
-global visibility. The owner's choice remains open in
-[§10 item 4](dist/PrimitiveSources.md#10-still-open).
+global visibility. This condition supports no inter-node hardware claim.
+K17 and K18 use multi-node geometry only in the mathematical model.
+[§10 item 4](dist/PrimitiveSources.md#10-still-open) records why the
+visibility question stays open.
 
 | Group | Rows | `provable as written` | `proved on an abstract model` | `repaired variant proved` | `findings only` | `event level only` | `not started` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -215,8 +217,8 @@ separate question.
 visibility under the current manual reading. It also applies to any
 `global` specialization that relies on that visibility, including the
 separate D1 comparison. It cannot justify inter-node use of K17/K18 or
-the global-only D3 comparisons. The owner has yet to settle the conflict
-with the release limitation.
+the global-only D3 comparisons. The owner kept the choice between the
+manual and the release limitation open (list 38, option 甲).
 
 | Target | `reach` | F | Platform evidence to check |
 | --- | --- | --- | --- |
