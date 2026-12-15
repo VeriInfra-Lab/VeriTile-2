@@ -25,8 +25,9 @@ consumers accumulate in IEEE FP16:
   followed by round-1 local top-k FP16 accumulation plus peer `bias` in FP16 into `output`.
 
 This module defines a self-contained software IEEE 754 binary16 nearest-even model (1 sign bit,
-5 exponent bits with bias 15, 10 fraction bits, no subnormal flushing — mirroring
-`VeriTile.Triton.FP` without editing any frozen or `VeriTile/` file), proves:
+5 exponent bits with bias 15, 10 fraction bits, no subnormal flushing — modelled on
+`VeriTile.Triton.FP` (hand-written; no theorem relates them, since `FP.Format` has no binary16)
+without editing any frozen or `VeriTile/` file), proves:
 
 1. **`d4ReduceScatterFP16_eq_reference_exact`**: for arbitrary `(ranks, chunk, slots, cols)`,
    any covering `ReduceOrder`, and any permutation `rankOrder`, when every input word decodes
@@ -125,7 +126,7 @@ private def roundMagnitudeNE (q : Rat) : Nat :=
   if up then n + 1 else n
 
 /-- Round an exact rational directly to IEEE 754 binary16 (round-to-nearest-even,
-no subnormal flushing), mirroring `VeriTile.Triton.FP.round _ .ieeeValue`. -/
+no subnormal flushing), modelled on `VeriTile.Triton.FP.round _ .ieeeValue` (hand-written; no theorem relates them, since `FP.Format` has no binary16). -/
 def roundFP16 (q : Rat) (negativeZero : Bool := Bool.false) : FP16Word :=
   if q == 0 then FP16Word.zero negativeZero
   else
@@ -146,7 +147,7 @@ def roundFP16 (q : Rat) (negativeZero : Bool := Bool.false) : FP16Word :=
         (exponent + 15).toNat * 1024 + significand - 1024)
 
 /-- Exact IEEE 754 binary16 addition (round-to-nearest-even, no subnormal flushing),
-mirroring `VeriTile.Triton.FP.add .ieeeValue`. -/
+modelled on `VeriTile.Triton.FP.add .ieeeValue` (hand-written; no theorem relates them, since `FP.Format` has no binary16). -/
 def fp16Add (x y : FP16Word) : FP16Word :=
   match x.decode, y.decode with
   | .nan .., _ | _, .nan .. => FP16Word.qNaN
