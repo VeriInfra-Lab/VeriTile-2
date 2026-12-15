@@ -4,10 +4,10 @@
 
 **Ticket:** [#1708](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1708) (`[limits DL-58]`) · **Machine-readable source:** [`finding_records.json`](finding_records.json) · **Generator:** [`scripts/gen_finding_records.py`](../../scripts/gen_finding_records.py)
 
-This document is the single unified finding-record catalogue covering **33** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **29** findings in the three signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, `observed failure`; signed through PR #1737) plus **4** in the proposed fourth class `source-read defect` (proposed, pending owner text approval (#1709 step 4)). Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
+This document is the single unified finding-record catalogue covering **33** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **33** findings in the four signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, `observed failure`, signed through PR #1737; `source-read defect`, signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4)) and **0** pending owner. Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
 
 - For all **12** findings with a merged Lean negative theorem (`model counterexample`, classes `1a` and `1b`), pinned source lines are derived mechanically by `scripts/gen_finding_records.py` (zero hardcoded source line numbers): for all `1a` findings and for `1b` findings with a compiled typed body, device-side statement-to-pinned-line maps are derived from the selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored pinned upstream source file; companion host-level sites outside `@triton.jit` kernels (`N1`, `F05`, `F08`) are mapped from the vendored Python host AST (`python_host_ast`), and `F28` (D3 `.plainZero`, where the front end currently refuses the full D3 entry) is mapped from the vendored pinned Python AST (`python_ast`).
-- All **21** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and `source-read defect` (proposed, pending owner text approval (#1709 step 4))) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`, TileScale DeepEP `dispatch.py`), lines are explicitly marked `manual_source_citation`.
+- All **21** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`, TileScale DeepEP `dispatch.py`), lines are explicitly marked `manual_source_citation`.
 - Every cited Lean theorem, launch, and typed-body `def` is located live by content anchor (exact qualified namespace + declaration kind, or unique typed-body `def_name` + AST-matched statement) in its cited `.lean` file, and signed status is read directly from [`FrozenStatements.tsv`](FrozenStatements.tsv). Volatile `.lean` line numbers are omitted from committed artifacts so unrelated edits in cited `.lean` files do not churn the gate.
 
 ## What this catalogue does not establish
@@ -19,23 +19,23 @@ This document is the single unified finding-record catalogue covering **33** cou
 
 ## Summary
 
-Totals: **29** findings in signed classes (`model counterexample`, `undocumented reliance`, `observed failure`) plus **4** in the proposed class `source-read defect` (proposed, pending owner text approval (#1709 step 4)) = **33**.
+Totals: **33** findings in signed classes (`model counterexample`, `undocumented reliance`, `observed failure`, `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) plus **0** pending owner = **33**.
 
 | DL-60 class | Class status | Count | Negative theorem? | In paper bug table? |
 | --- | --- | ---: | --- | --- |
 | `model counterexample` (`1a`: 4, `1b`: 8) | signed | 12 | yes (all 12) | yes |
 | `undocumented reliance` | signed | 15 | no | no (listed separately) |
 | `observed failure` | signed | 2 | no | yes |
-| `source-read defect` (proposed, pending owner text approval (#1709 step 4); N6, N2, N3, N4) | pending owner | 4 | no (on `main`) | no (unless upgraded) |
-| **Total** | **29 signed + 4 proposed (pending owner) = 33** | **33** | **12 with / 21 without** | **14 in bug table** |
+| `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4); N6, N2, N3, N7) | signed | 4 | no (on `main`) | no (unless upgraded) |
+| **Total** | **33 signed + 0 pending owner = 33** | **33** | **12 with / 21 without** | **14 in bug table** |
 
 ### Access-to-line derivation breakdown
 
 | `access_line_source` | Findings | Meaning |
 | --- | ---: | --- |
-| `manual_source_read` | 5 | External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`, TileScale `dispatch.py`) |
+| `manual_source_read` | 4 | External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`, TileScale `dispatch.py`) |
 | `python_ast` | 9 | Kernel sites extracted mechanically from vendored pinned Python AST (no compiled Lean typed body of the pinned entry) |
-| `python_ast+python_host_ast` | 1 | Kernel and host sites extracted mechanically from vendored pinned Python AST (no negative theorem) |
+| `python_ast+python_host_ast` | 2 | Kernel and host sites extracted mechanically from vendored pinned Python AST (no negative theorem) |
 | `python_host_ast` | 4 | Host-level sites extracted mechanically from vendored pinned Python AST (no negative theorem) |
 | `typed_body_script` | 11 | All listed accesses extracted mechanically from Lean typed `triton { ... }` body -> pinned Python AST |
 | `typed_body_script+python_host_ast` | 3 | Device accesses extracted from Lean typed body -> Python AST; host/auxiliary sites extracted from vendored Python AST |
@@ -73,10 +73,10 @@ Totals: **29** findings in signed classes (`model counterexample`, `undocumented
 | [F30](#f30) | D3 all_to_all_v_2d_inter_node_kernel | `undocumented reliance` (LIT-c08, D2) | no | `python_ast` | none — no negative theorem |
 | [F26](#f26) | K12 kernel_inter_node_p2p_for_same_local_rank | `observed failure` (internode-logical-rs06-001) | no | `python_host_ast` | none — no negative theorem |
 | [F27](#f27) | K21 add_continuous_kernel | `observed failure` (t08-path-001 (forced ring)) | no | `manual_source_read` | none — no negative theorem |
-| [N6](#n6) | K6 all_to_all_kernel | `source-read defect` (proposed, pending owner text approval (#1709 step 4); no reading (ONLINE_QUANT_FP8 HIDDEN % 512 vs host % 128)) | no | `python_ast+python_host_ast` | none — no negative theorem |
-| [N2](#n2) | K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel | `source-read defect` (proposed, pending owner text approval (#1709 step 4); N2 (T07 REPORT:16 — Python host call arity/type mismatch)) | no | `python_host_ast` | none — no negative theorem |
-| [N3](#n3) | K19 kernel_gemm_rs_producer_persistent | `source-read defect` (proposed, pending owner text approval (#1709 step 4); N3 (RS:157 — 6-GPU documented launch assertion)) | no | `manual_source_read` | none — no negative theorem |
-| [N4](#n4) | K19 kernel_gemm_rs_producer_persistent | `source-read defect` (proposed, pending owner text approval (#1709 step 4); N4 (missing first-use zero of `scatter_signal`)) | no | `manual_source_read` | none — no negative theorem |
+| [N6](#n6) | K6 all_to_all_kernel | `source-read defect` (no reading (ONLINE_QUANT_FP8 HIDDEN % 512 vs host % 128)) | no | `python_ast+python_host_ast` | none — no negative theorem |
+| [N2](#n2) | K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel | `source-read defect` (N2 (T07 REPORT:16 — Python host call arity/type mismatch)) | no | `python_host_ast` | none — no negative theorem |
+| [N3](#n3) | K19 kernel_gemm_rs_producer_persistent | `source-read defect` (N3 (RS:157 — 6-GPU documented launch assertion)) | no | `manual_source_read` | none — no negative theorem |
+| [N7](#n7) | D3 all_to_all_v_2d_inter_node_kernel | `source-read defect` (no reading (one CTA: first-hop data push only in the `pid != 0` arm)) | no | `python_ast+python_host_ast` | none — no negative theorem |
 
 ---
 
@@ -704,8 +704,8 @@ Totals: **29** findings in signed classes (`model counterexample`, `undocumented
 ### N6
 
 - **Kernel:** K6 all_to_all_kernel
-- **Class:** `source-read defect` (proposed, pending owner text approval (#1709 step 4); no reading (ONLINE_QUANT_FP8 HIDDEN % 512 vs host % 128))
-- **Class status:** `pending owner` (proposed, pending owner text approval (#1709 step 4))
+- **Class:** `source-read defect` (no reading (ONLINE_QUANT_FP8 HIDDEN % 512 vs host % 128))
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_ast+python_host_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/04-deepseek-infer-all2all.py` (vendored: [`bench/dist/tutorials/T04/04-deepseek-infer-all2all.py`](../../bench/dist/tutorials/T04/04-deepseek-infer-all2all.py))
@@ -721,16 +721,16 @@ Totals: **29** findings in signed classes (`model counterexample`, `undocumented
   - **Host divisibility check (enforces only `HIDDEN % 128 == 0`, admitting `128 | HIDDEN` with `512 ∤ HIDDEN`)** — `tutorials/04-deepseek-infer-all2all.py:464` [`python_host_ast`]: `assert args.N % GROUP_SIZE == 0, f"N:{args.N} should be divisible by 128 for online FP8 quantization"`
     - Source: `assert args.N % GROUP_SIZE == 0, f"N:{args.N} should be divisible by 128 for online FP8 quantization"`
 - **Cell:** `null` — n/a (no Lean negative theorem on the pinned `ONLINE_QUANT_FP8` loop; OOB columns occur when `128 | HIDDEN` and `512 ∤ HIDDEN`)
-- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))
+- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15))
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
-- **Notes:** `ONLINE_QUANT_FP8` dispatch loop (`T04:189-216`) steps `UNROLL_FACTOR = 4` groups of `FP8_GSIZE = 128` (512 columns per iteration) under row-only `group_mask` (`T04:199`) without a column mask, assuming `HIDDEN % 512 == 0`, while the host asserts only `args.N % 128 == 0` (`T04:464`; triggers whenever `128 | HIDDEN` and `512 ∤ HIDDEN`). Recorded in `TargetLedger.md` (#1743) as `source-read defect` (proposed, pending owner text approval (#1709 step 4)).
+- **Notes:** `ONLINE_QUANT_FP8` dispatch loop (`T04:189-216`) steps `UNROLL_FACTOR = 4` groups of `FP8_GSIZE = 128` (512 columns per iteration) under row-only `group_mask` (`T04:199`) without a column mask, assuming `HIDDEN % 512 == 0`, while the host asserts only `args.N % 128 == 0` (`T04:464`; triggers whenever `128 | HIDDEN` and `512 ∤ HIDDEN`). Recorded in `TargetLedger.md` (#1743) as `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15).
 
 ### N2
 
 - **Kernel:** K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel
-- **Class:** `source-read defect` (proposed, pending owner text approval (#1709 step 4); N2 (T07 REPORT:16 — Python host call arity/type mismatch))
-- **Class status:** `pending owner` (proposed, pending owner text approval (#1709 step 4))
+- **Class:** `source-read defect` (N2 (T07 REPORT:16 — Python host call arity/type mismatch))
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_host_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/07-overlapping-allgather-gemm.py` (vendored: [`bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py`](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py))
@@ -742,7 +742,7 @@ Totals: **29** findings in signed classes (`model counterexample`, `undocumented
   - **Local bootstrap `set_signal` passes bare `.data_ptr()` and 4 args to 3-arg tensor function** — `tutorials/07-overlapping-allgather-gemm.py:508-509` [`python_host_ast`]: `set_signal(ctx.symm_barrier[rank].data_ptr(), 1, current_stream, is_nvshmem=True)`
     - Source: `set_signal(ctx.symm_barrier[rank].data_ptr(), 1, torch.cuda.current_stream(), True)`
 - **Cell:** `null` — n/a (Python host calling-convention / arity mismatch, not a GPU memory-cell race)
-- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))
+- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15))
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
 - **Notes:** Shared finding on K17/K18 (deduplicated across rows). Read from pinned T07 host and `common_ops.py` dispatcher (`T07/REPORT.md:16`).
@@ -750,8 +750,8 @@ Totals: **29** findings in signed classes (`model counterexample`, `undocumented
 ### N3
 
 - **Kernel:** K19 kernel_gemm_rs_producer_persistent
-- **Class:** `source-read defect` (proposed, pending owner text approval (#1709 step 4); N3 (RS:157 — 6-GPU documented launch assertion))
-- **Class status:** `pending owner` (proposed, pending owner text approval (#1709 step 4))
+- **Class:** `source-read defect` (N3 (RS:157 — 6-GPU documented launch assertion))
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `manual_source_read`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/reduce_scatter.py` (external, not vendored in this repo)
@@ -759,24 +759,38 @@ Totals: **29** findings in signed classes (`model counterexample`, `undocumented
   - **Context assertion `assert max_M % world_size == 0` fails under default `M = 16384` on 6 GPUs (`16384 % 6 == 4`)** — `python/triton_dist/kernels/nvidia/reduce_scatter.py:157` [`manual_source_citation`]: `assert max_M % world_size == 0 (RS:157)`
     - Source: `assert max_M % world_size == 0 (RS:157; called with M=16384 from T08:474,495)`
 - **Cell:** `null` — n/a (Python host assertion failure on 6-GPU documented launch, not a GPU memory-cell race)
-- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)); not run on 6 GPUs per owner decision cq Q7)
+- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15); not run on 6 GPUs per owner decision cq Q7)
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
 - **Notes:** Original `reduce_scatter.py` is not vendored in this repository, so `RS:157` is explicitly marked `manual_source_citation`.
 
-### N4
+### N7
 
-- **Kernel:** K19 kernel_gemm_rs_producer_persistent
-- **Class:** `source-read defect` (proposed, pending owner text approval (#1709 step 4); N4 (missing first-use zero of `scatter_signal`))
-- **Class status:** `pending owner` (proposed, pending owner text approval (#1709 step 4))
+- **Kernel:** D3 all_to_all_v_2d_inter_node_kernel
+- **Class:** `source-read defect` (no reading (one CTA: first-hop data push only in the `pid != 0` arm))
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
-- **Access-line source:** `manual_source_read`
-- **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/reduce_scatter.py` (external, not vendored in this repo)
+- **Access-line source:** `python_ast+python_host_ast`
+- **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py` (vendored: [`bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py`](../../bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py))
 - **Conflicting accesses / defect sites:**
-  - **`create_reduce_scater_2d_ctx` allocates `scatter_signal_buf` via `nvshmem_create_tensor` without zero-filling before first use** — `python/triton_dist/kernels/nvidia/reduce_scatter.py:163-167` [`manual_source_citation`]: ``nvshmem_create_tensor allocation without `.zero_()` (RS:163-167)``
-    - Source: `scatter_signal_buf allocation in create_reduce_scater_2d_ctx without first-use zero fill (RS:163-167)`
-- **Cell:** `null` — n/a (no negative theorem on the pinned source; first-use `scatter_signal_buf` words are uninitialized)
-- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))
+  - **Branch on `pid == 0`: CTA 0 only exchanges metadata; the first-hop push and ADD are in its `else` (`pid != 0`) arm, `D3:203-231`** — `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:183-231` [`python_ast`]: `if pid == 0: (metadata exchange) else: (first-hop push loop over range(pid - 1, splits_per_node, num_pid - 1))`
+    - Source: `if pid == 0: for tgt_rank in range(warp_id, world_size, num_warps): libshmem_device.putmem_signal_nbi_warp( recv_splits + rank * num_expert_per_rank, rank_major_in_splits + tgt_rank * num_expert_per_rank, num_expert_per_rank * splits_elem_size, exchange_meta_signal, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_rank, ) libshmem_device.putmem_signal_nbi_warp( recv_offsets + rank * num_expert_per_rank, per_node_offsets + tgt_rank * num_expert_per_rank, num_expert_per_rank * splits_elem_size, exchange_meta_signal, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_rank, ) else: for tgt_node_offset in range(nnodes): tgt_node = (node_id + tgt_node_offset) % nnodes tgt_relay = local_rank + tgt_node * local_world_size for idx in range(pid - 1, splits_per_node, num_pid - 1): tgt_local_rank = idx // num_expert_per_rank eid = idx % num_expert_per_rank tgt_rank = tgt_local_rank + tgt_node * local_world_size split_id = tgt_rank * num_expert_per_rank + eid if rank_in_row else eid * world_size + tgt_rank split_val = ld(in_splits + split_id) offset_val = ld(in_offsets + split_id) per_node_off_val = ld(per_node_offsets + tgt_rank * num_expert_per_rank + eid) libshmem_device.putmem_nbi_block( transfer_buffer + tl.cast(node_id * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64, input + tl.cast(offset_val, tl.int64) * token_len_elem_i64, tl.cast(split_val, tl.int64) * token_len_bytes_i64, tgt_relay, ) membar(scope="gl") __syncthreads() libshmem_device.fence() if thread_idx == 0: libshmem_device.signal_op( per_node_data_signal + node_id, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_relay, )`
+  - **First-hop data push (in the `pid != 0` arm; with one CTA no rank issues it)** — `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:215-221` [`python_ast`]: `libshmem_device.putmem_nbi_block(transfer_buffer + ..., input + ..., ..., tgt_relay)`
+    - Source: `libshmem_device.putmem_nbi_block( transfer_buffer + tl.cast(node_id * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64, input + tl.cast(offset_val, tl.int64) * token_len_elem_i64, tl.cast(split_val, tl.int64) * token_len_bytes_i64, tgt_relay, )`
+  - **`per_node_data_signal` ADD (in the `pid != 0` arm; with one CTA no rank issues it)** — `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:226-231` [`python_ast`]: `libshmem_device.signal_op(per_node_data_signal + node_id, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_relay)`
+    - Source: `libshmem_device.signal_op( per_node_data_signal + node_id, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, tgt_relay, )`
+  - **Reader's wait threshold (`num_pid - 1 = 0` with one CTA)** — `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:278` [`python_ast`]: `num_push_pids = num_pid - 1`
+    - Source: `num_push_pids = num_pid - 1`
+  - **Reader's wait (passes at once against 0)** — `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:291-292` [`python_ast`]: `while ld_acquire(remote_signal + src_node, 'sys') < num_push_pids`
+    - Source: `while ld_acquire(remote_signal + src_node, "sys") < num_push_pids: pass`
+  - **Reader's get (reads `transfer_buffer` slots not written in this call)** — `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:299-304` [`python_ast`]: `libshmem_device.getmem_block(output + ..., transfer_buffer + ..., ..., tgt_transfer_rank)`
+    - Source: `libshmem_device.getmem_block( output + tl.cast(store_offset_val, tl.int64) * token_len_elem_i64, transfer_buffer + tl.cast(src_node * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64, tl.cast(split_val, tl.int64) * token_len_bytes_i64, tgt_transfer_rank, )`
+  - **Host default grid (no lower bound)** — `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:528` [`python_host_ast`]: `num_sms = min(ctx.ne, ctx.nsplits // 32)`
+    - Source: `num_sms = min(ctx.ne, ctx.nsplits // 32)  # max num_warps=32 per block`
+  - **Host grid (an explicit `grid_size` is not checked either; one CTA is admitted)** — `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:529` [`python_host_ast`]: `grid = (num_sms, ) if grid_size is None else (grid_size, )`
+    - Source: `grid = (num_sms, ) if grid_size is None else (grid_size, )`
+- **Cell:** `null` — n/a (no Lean negative theorem; with one CTA the reader gets `transfer_buffer` slots not written in this call)
+- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15); not run)
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
-- **Notes:** Original `reduce_scatter.py` is unvendored, so `RS:163-167` is explicitly marked `manual_source_citation`. Recorded in `TargetLedger.md` (#1743) as `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on K19.
+- **Notes:** With one CTA no rank sends the first-hop data push or its `per_node_data_signal` ADD (`D3:203-231`, only the `pid != 0` arm), so the reader's wait for `num_pid - 1 = 0` (`D3:278`, `D3:291`) passes at once and `getmem_block` (`D3:299-304`) reads `transfer_buffer` slots not written in this call; the host sets no grid lower bound (`D3:528-529`). Scope: the first-hop data push only (the metadata exchange still puts). Recorded in `TargetLedger.md` (#1770) under owner list 36's condition. Read from the source; not run.
