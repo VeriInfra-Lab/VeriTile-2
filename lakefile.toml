@@ -609,6 +609,7 @@ globs = [
   "tests.lean.dist.D3ForwardingModel",
   "tests.lean.dist.D3ForwardingNoIntraBar",
   "tests.lean.dist.D3WholeLaunch",
+  "tests.lean.dist.D3LoweredSim",
   "tests.lean.dist.DistProcedures",
   "tests.lean.dist.CheckedLaneScope",
   "tests.lean.dist.WarpStridedPuts",
