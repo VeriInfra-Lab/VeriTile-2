@@ -14,6 +14,7 @@ BARRIER = "scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierp
 GEMM = "experiments/interp_gpu/smoke/tilelang_gemm.py"
 STATUS = "signed by the owner on 2026-12-14 under #264"
 PROPOSED_1625 = "proposed, owner sign-off under #1625"
+PROPOSED_1626 = "proposed, owner sign-off under #1626"
 # Owner decision 2026-12-13 (#264, #265): neither class counts as detected.
 SURVIVING = "surviving mutant, equivalent under the model"
 UNDETECTED = "violates a source restriction, not detected"
@@ -80,6 +81,15 @@ def variants(root=ROOT):
            "real defect",
            "Removing the consumer's full wait (and its token consumption) lets the consumer read the queue slot before the producer publishes it.",
            PROPOSED_1625)
+    shmem_fence = "            libshmem_device.fence()\n"
+    prod_fix2 = '            # FIX 2: system-scope release of the payload stores before the "full" signal\n'
+    yield ("omit-shmem-fence", QUEUE, queue, replace_once(queue, shmem_fence + prod_fix2, prod_fix2),
+           SURVIVING,
+           "Under A2 the notify is a system-scope atomic release, the producer issues a plain remote store "
+           "rather than an NVSHMEM blocking put, and under D1/D7 libshmem_device.fence() only constrains "
+           "pending blocking puts before shmem-mode signals without adding a sync edge, so the model accepts "
+           "the mutant. A hardware defect depends on A2 and the CUDA-fence helper, which are untested.",
+           PROPOSED_1626)
 
 
 def patch(path, before, after):

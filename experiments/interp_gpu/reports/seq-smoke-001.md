@@ -16,6 +16,11 @@ values must satisfy `abs(gpu − ref) ≤ 0.01 + 0.01 × abs(ref)`. The FP32
 diagnostic uses `0.00001 + 0.0001 × abs(ref)`. A dash marks an inapplicable
 check. The comparison used the bundled Torch tensors.
 
+| Family | Bit-identical | Within-tolerance | Failed |
+| --- | ---: | ---: | ---: |
+| `triton` | 3 | 0 | 0 |
+| Total | 3 | 0 | 0 |
+
 | Test | Output | GPU status | Against | Footprint | Exact | NaN / Inf | Gate 1e-2 | Strict fp32 | Max abs | Max rel | Max ULP | Result |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | triton/vector_add/n1 | out | ok | torch | 0 | - | 0 | 0 | 0 | 0 | 0 | 0 | pass |
