@@ -183,17 +183,37 @@ private def signedStoreLiteral (int32Roots int64Roots : List Name) (s : Syntax) 
   let typed ← `(tritonExpr| $($signed:term))
   return s.setArgs (s.getArgs.map fun arg => if arg == v.raw then typed.raw else arg)
 
+/-- A Python int literal below `2^64`, possibly negated or parenthesized, as a signed
+Lean term. Triton rejects larger literals; they are left to the base expander. -/
+private partial def intLiteral? (v : Operand) : TermElabM (Option (TSyntax `term)) := do
+  match v with
+  | `(tritonExpr| ($x:tritonExpr)) => intLiteral? x
+  | `(tritonExpr| $n:num) => if n.getNat < 2^64 then return some (← `(($n:num : Int))) else return none
+  | `(tritonExpr| -$x:tritonExpr) =>
+    let `(tritonExpr| $n:num) := x | return none
+    if n.getNat ≤ 2^63 then return some (← `((-$n:num : Int))) else return none
+  | _ => return none
+
+/-- The integer element dtypes of the typed tl.store adapter. -/
+private def integerStorage (dt : TSyntax `tritonDType) : Bool :=
+  match dt with
+  | `(tritonDType| tl.int8) | `(tritonDType| tl.int16) | `(tritonDType| tl.int32)
+  | `(tritonDType| tl.int64) | `(tritonDType| tl.uint8) | `(tritonDType| tl.uint16)
+  | `(tritonDType| tl.uint32) | `(tritonDType| tl.uint64) => Bool.true
+  | _ => Bool.false
+
 /-- Rebuild only subtraction nodes that would otherwise saturate as Nat. -/
 private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax := do
   if s.getKind == choiceKind then return s.setArgs (← s.getArgs.mapM (expression facts))
   -- The typed tl.store adapter has already inferred the destination dtype.
-  -- Preserve a Python int source instead of introducing an opaque real-to-int cast.
-  if let `(tritonExpr| tl.implicit_store_cast($n:num, tl.int32)) := s then
-    if n.getNat < 2^31 then
-      -- A bare Lean antiquotation in a payload position defaults to a real
-      -- store. Keep the signed storage cast around the already signed literal.
-      let signed ← `(($n:num : Int))
-      return (← `(tritonExpr| tl.cast($($signed:term), tl.int32))).raw
+  -- Preserve a Python int source instead of introducing an opaque real-to-int cast:
+  -- `Op.floatToInt` never steps in `evalOp`, so the store would block (#1534).
+  if let `(tritonExpr| tl.implicit_store_cast($v:tritonExpr, $dt:tritonDType)) := s then
+    if integerStorage dt then
+      if let some signed ← intLiteral? v then
+        -- A bare Lean antiquotation in a payload position defaults to a real
+        -- store. The storage cast wraps the signed literal to the element width.
+        return (← `(tritonExpr| tl.cast($($signed:term), $dt:tritonDType))).raw
   if let `(tritonExpr| $lhs:tritonExpr - $rhs:tritonExpr) := s then
     let name := nameOf? lhs
     if name.any facts.uncertain.contains then

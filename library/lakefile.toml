@@ -608,6 +608,7 @@ globs = [
   "tests.lean.dist.K15CursorLaunch",
   "tests.lean.dist.TypedDistributedPointers",
   "tests.lean.dist.TritonDistSignedIntegers",
+  "tests.lean.dist.IntLiteralStores",
   "tests.lean.dist.TritonDistAtomicBridge",
   "tests.lean.dist.TritonDistLiftedNodes",
   "tests.lean.dist.TritonDistRegions",
