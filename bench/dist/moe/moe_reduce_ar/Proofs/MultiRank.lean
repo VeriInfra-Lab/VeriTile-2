@@ -5,8 +5,11 @@ import bench.dist.moe.moe_reduce_ar.Proofs.Reference
 
 /-! # Parametric Multi-Rank Distributed Proof for MoE D5 (`moe_reduce_ar`, `#1517` Part 6)
 
-Generalizes the repaired D5 `moe_reduce_ar` (`moe_reduce_ar_fixed.py`) distributed proof
-parametrically to arbitrary geometry `g : Geo`:
+A separate parametric hand-written model of the same repaired D5 `moe_reduce_ar`
+(`moe_reduce_ar_fixed.py`) synchronization protocol over arbitrary geometry `g : Geo`.
+No theorem shows that the signed `num_ranks = 2` rows, the 8-actor `Contract.lean` results,
+or the `#1517` Part 1 (`unifiedScaled*`) results are instances of this model, and it does
+not imply them. Geometry parameters `g : Geo`:
 - `g.R ≥ 2` ranks (`num_ranks`, including `num_ranks > 2` such as `R = 4, 8`),
 - `g.C ≥ 1` chunks (`N_CHUNKS`),
 - `g.T ≥ 1` tokens (`ntokens`),
