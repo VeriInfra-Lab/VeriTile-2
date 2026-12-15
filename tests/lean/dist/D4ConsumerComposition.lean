@@ -22,9 +22,11 @@ This client matches `moe_reduce_rs_fixed.py:734–796, 876–965`:
     in-kernel `output[0]` write (`hostOutputMem false`, carrying signed A21 + A22).
 - End-to-end agreement: both consumers produce identical reduced scatter outputs (`29` on rank 0,
   `48` on rank 1, both as reals and as physical `fp16Cell` entries of `hostOutputMem`).
-- Sequential two-phase witness: Phase 1 A2A completes from `nonzeroHostCall` preserving `gemm_out`,
-  `reinitForRing` re-zeros only the signal/counter regions at an external quiescent boundary, and
-  Phase 2 Ring completes from that state producing the exact same `29` and `48` outputs.
+- Model-only sequential two-phase witness: Phase 1 A2A completes from `nonzeroHostCall` preserving
+  `gemm_out`, `reinitForRing` applies an assumed host reset (re-zeroing `counter`, `ready`,
+  `symm_barrier`, `symm_signal`, `rs_counter`, and the four A14 handoff words; only `gemm_done_flag`,
+  `symm_barrier`, and `rs_counter` have per-call clears in `moe_reduce_rs_fixed.py:924–929`, and
+  `has_fullmesh_nvlink` is fixed per node), and Phase 2 Ring completes producing `29` and `48`.
 - Five must-fail negative controls: stale ready flag breaking `hostInstall`, stale ready flag
   causing a concrete compiled-A2A `DataRace` (`¬ DRF`), ring dropped round-1 wait (`¬ DRF`),
   unrepaired release-only ring `rs_counter` (`¬ DRF`), and perturbed `gemm_out[0, 0]` (`2 → 3`)
@@ -269,10 +271,12 @@ theorem d4_comp_a2a_ring_agreement_nonzero (keepA keepR : Bool)
   have hc1 := hpA.1 1; simp only [Fin.val_one] at hc1; rw [nonzeroHostCall_ref1] at hc1
   exact ⟨schedA, fA, schedR, fR, runA, doneA, runR, doneR, hcell 0, hc0, hcell 1, hc1⟩
 
-/-- 7. Concrete sequential two-phase witness (`d4_sequential_a2a_then_ring_reinit`):
+/-- 7. Model-only sequential two-phase witness (`d4_sequential_a2a_then_ring_reinit`):
 Phase 1 A2A runs to completion from `nonzeroHostCall` preserving `gemm_out`, `reinitForRing`
-re-zeros only the signal/counter regions at an external quiescent boundary, and Phase 2 Ring
-runs to completion from that state producing the exact same `fp16Cell 29` and `fp16Cell 48`. -/
+applies an assumed host reset at an external quiescent boundary (model-only: `has_fullmesh_nvlink`
+is fixed per node and `symm_signal`, `counter`, and the four A14 handoff words have no source
+per-call clear in `moe_reduce_rs_fixed.py:924–929`), and Phase 2 Ring runs to completion from
+that state producing the exact same `fp16Cell 29` and `fp16Cell 48`. -/
 theorem d4_comp_sequential_a2a_then_ring_nonzero (keepA keepR : Bool)
     (fsrc : Assumption.d4_ring_signal_fence_cumulative)
     (wsrc : Assumption.d4_ring_signal_wait_acquire) :
@@ -318,7 +322,7 @@ host launch (`hostLaunch true keep putCellWrites`) via a 4-step race on `inAddr 
 theorem d4_comp_neg_stale_ready_a2a_not_drf (keep : Bool) :
     let staleInit := (hostInstalled Bool.true nonzeroHostCall).putCell (A2AConsumer.readyAddr 0) (.of .nat 1)
     ¬ DRF (hostLaunch Bool.true keep putCellWrites) staleInit :=
-  stale_ready_a2a_not_drf keep putCellWrites nonzeroHostCall_firstCall
+  stale_ready_a2a_not_drf keep putCellWrites
     (by simp [nonzeroHostCall, A2AConsumerPayload.inAddr, RingConsumerFoot.gemmAddr,
       A2AConsumerWords.entryW, A2AConsumerWords.exitW, Frontend.RegionHandoff.perCta])
     (by simp [nonzeroHostCall, A2AConsumerPayload.symAddr, RingConsumerFoot.gemmAddr,

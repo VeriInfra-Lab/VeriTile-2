@@ -8,11 +8,20 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! # D4 (`moe_reduce_rs`) Host-Call Consumer Composition (`#1590`, Part 6)
 
-Composes the two signed compiled D4 consumers — the all-to-all full-mesh consumer
+The two signed compiled D4 consumers — the all-to-all full-mesh consumer
 (`A2AConsumerSound.launch`, `A2AConsumerImplements`, `A2AConsumerComplete`) and the
 ring consumer (`RingConsumerSound.launch`, `RingConsumerImplements`,
-`RingConsumerComplete`) — under the exact host-call structure of
-`moe_reduce_rs_fixed.py`:
+`RingConsumerComplete`) — remain separate launches. In `moe_reduce_rs_fixed.py`, a host
+call runs exactly one of them, chosen by `has_fullmesh_nvlink`; this module proves that
+host-call dispatch (`d4_host_call_composed`) and output agreement on equal inputs
+(`d4_a2a_ring_completed_runs_agree`, `d4_a2a_ring_agreement`) under the host-call
+structure of `moe_reduce_rs_fixed.py`:
+
+- **DL-32 scope and what stays open:** For DL-32, this settles only the D4 sentence
+  "the two consumers are not composed", and only at host-dispatch level: no launch
+  contains both consumers, and in the source none does. Still open for D4: the model
+  GEMM-store segment ahead of the compiled producer branches (the stage hand-over named
+  in DL-32's claim boundary), cross-call reuse (`#1274`), and `#1590` Parts 1–5.
 
 - **Host dispatch structure (`moe_reduce_rs_fixed.py:792–796, 876–965`):**
   In a single `run_moe_reduce_rs` invocation on a shared `MoEReduceRSContext`,
@@ -51,14 +60,23 @@ ring consumer (`RingConsumerSound.launch`, `RingConsumerImplements`,
      resulting FP16 output cells `(hostOutputMem true fA.mem).cell (outAddr r 0)` and
      `(hostOutputMem false fR.mem).cell (outAddr r 0)` are identical, and both equal
      `Reference.output canonOrder (rowsOf hostMem) r (0, 0)`.
-  4. **Sequential two-phase composition (`d4_sequential_a2a_then_ring_reinit`):** starting
-     from `hostMem`, runs Phase 1 (A2A branch) to completion (preserving `gemm_out`),
-     applies an explicit quiescent host context re-initialization `reinitForRing`
-     (re-zeroing signal/counter words and loading ring registers while keeping Phase 1's
-     preserved `gemm_out` untouched), runs Phase 2 (Ring branch) to completion, and proves
-     both phases satisfy `ImplementsAll`/`Completes` and produce cell-for-cell identical
-     `outAddr r 0` outputs. (Assumes an external quiescent boundary between Phase 1 and
-     Phase 2; does NOT claim source-level cross-call flag/buffer reuse of `#1274` A17/A18.)
+     Boundary on `d4_a2a_ring_completed_runs_agree` (which prints `none` because its Ring
+     side comes from `vinv_run`, a model-level value invariant on completed runs):
+     trust-free as a statement about model runs; its Ring side is meaningful for the kernel
+     only together with ring `DRF`, which carries A21 + A22 (`d4_host_call_ring`,
+     `d4_a2a_ring_agreement`).
+  4. **Model-only sequential two-phase scenario (`d4_sequential_a2a_then_ring_reinit`):**
+     starting from `hostMem`, runs Phase 1 (A2A branch) to completion (preserving `gemm_out`),
+     applies an assumed host reset `reinitForRing`, runs Phase 2 (Ring branch) to completion,
+     and proves both phases satisfy `ImplementsAll`/`Completes` and produce cell-for-cell
+     identical `outAddr r 0` outputs. This is strictly a **model-only scenario**, for two
+     reasons: (a) `has_fullmesh_nvlink` is fixed for a node, so an A2A call followed by a
+     Ring call on one context does not occur in `moe_reduce_rs_fixed.py`; (b) `reinitForRing`
+     re-zeros `counter`, `ready`, `symm_barrier`, `symm_signal`, `rs_counter`, and the four
+     A14 handoff words, whereas `moe_reduce_rs_fixed.py:924–929` clears per call only
+     `gemm_done_flag` (the moved `ready` reset), `symm_barrier`, and `rs_counter`, with no
+     source per-call clear for `symm_signal`, `counter`, or the four handoff words (the
+     assumed host reset is the `#1274` cross-call reuse question, A17/A18).
   5. **Must-fail negative controls:**
      - `stale_ready_breaks_host_install` & `stale_ready_a2a_not_drf`: omitting the host
        ready reset (`ready[0] = .of .int 1`, modelling unrepaired `:920` before `:945`)
@@ -804,13 +822,19 @@ theorem d4_host_call_composed (fullmesh keep : Bool) (w : CellWrites)
 
 /-! ### Part 4: Exact A2A ↔ Ring Output Equivalence & Sequential Two-Phase Composition -/
 
-/-- **Pure postcondition agreement on completed runs (zero A21/A22 trust assumptions):**
+/-- **Model-level postcondition agreement on completed runs:**
 For ANY completed run `fA` of the A2A branch and ANY completed run `fR` of the Ring branch
 starting from the exact same `hostMem` (`HostFirstCall hostMem`), with arbitrary producer
 variants `keepA, keepR` and arbitrary `wA, wR`:
 - A2A's post-kernel `torch.sum` (`hostSum fA.mem r`) equals Ring's direct `output[0]` reading.
 - Their returned `out[0]` FP16 cells (`hostOutputMem`) are cell-for-cell identical.
-- Both equal `Reference.output canonOrder (rowsOf hostMem) r (0, 0)`. -/
+- Both equal `Reference.output canonOrder (rowsOf hostMem) r (0, 0)`.
+
+**Trust-assumption boundary:** `#print_trust_assumptions` prints `none` because the Ring
+output comes from `vinv_run`, a model-level value invariant on completed runs. This theorem
+is trust-free as a statement about model runs; its Ring side is meaningful for the kernel
+only together with ring `DRF`, which carries A21 + A22 (`d4_host_call_ring`,
+`d4_a2a_ring_agreement`). -/
 theorem d4_a2a_ring_completed_runs_agree {keepA keepR : Bool} {wA wR : CellWrites}
     {hostMem : DistState} (h : HostFirstCall hostMem)
     {schedA schedR : Schedule} {fA fR : Config HostPC}
@@ -895,10 +919,13 @@ theorem d4_a2a_ring_agreement (keepA keepR : Bool) (wA wR : CellWrites)
   obtain ⟨h1, h2, _⟩ := d4_a2a_ring_completed_runs_agree h runA doneA runR doneR
   exact ⟨h1, h2⟩
 
-/-- Host context re-initialization between Phase 1 (completed A2A call) and Phase 2 (Ring call)
-under an external quiescent boundary: re-zeros only the signal/counter words (`counter`,
-`ready`, `symm_barrier`, `symm_signal`, `rs_counter`) and handoff words, leaving Phase 1's
-`gemm_out` cells untouched in place. -/
+/-- Model-only assumed host reset between Phase 1 (completed A2A call) and Phase 2 (Ring call)
+under an external quiescent boundary: re-zeros `counter`, `ready`, `symm_barrier`,
+`symm_signal`, `rs_counter`, and the four A14 handoff words (`entryW 0`, `entryW 1`,
+`exitW 0`, `exitW 1`), leaving Phase 1's `gemm_out` cells untouched in place.
+In `moe_reduce_rs_fixed.py:924–929`, the host clears per call only `gemm_done_flag` (the moved
+`ready` reset), `symm_barrier`, and `rs_counter`; `symm_signal`, `counter`, and the four
+handoff words have no source per-call clear counterpart. -/
 def reinitForRing (m : DistState) : DistState where
   numRanks := 2
   cell q :=
@@ -944,20 +971,30 @@ private theorem reinitForRing_gemm (m : DistState) (r i : Nat) :
     simp [RingConsumerFoot.gemmAddr, A2AConsumerWords.exitW, Frontend.RegionHandoff.perCta] at this
   simp [reinitForRing, h1, h2, h3, h4, h5, h6, h7, h8, h9]
 
-/-- **Sequential two-phase composition (`d4_sequential_a2a_then_ring_reinit`):**
+/-- **Model-only sequential two-phase scenario (`d4_sequential_a2a_then_ring_reinit`):**
 Starting from `hostMem`:
 1. Phase 1 (`hostLaunch true keepA wA`) runs to any completed state `fA`, preserving every
    `gemm_out` cell unchanged (`VInv.gemm`) and yielding `a2aOut := hostOutputMem true fA.mem`.
-2. Under an explicit external quiescent host boundary (`reinitForRing fA.mem`), re-zeroing
-   only the signal/counter regions re-establishes `HostFirstCall` on `fA.mem`'s preserved
-   `gemm_out` cells (no fresh GEMM copy needed).
+2. Under an assumed external quiescent host reset (`reinitForRing fA.mem`), re-zeroing
+   `counter`, `ready`, `symm_barrier`, `symm_signal`, `rs_counter`, and the four A14 handoff
+   words re-establishes `HostFirstCall` on `fA.mem`'s preserved `gemm_out` cells (no fresh
+   GEMM copy needed).
 3. Phase 2 (`hostLaunch false keepR wR`) starts from `hostInstalled false (reinitForRing fA.mem)`,
    satisfies `ImplementsAll`, `Completes`, and `CanCompleteFromEveryPrefix`, and on every
    completed run `fR` its direct `outAddr r 0` FP16 cell is **cell-for-cell equal** to
    Phase 1's `a2aOut.cell (outAddr r 0)` and `Reference.output canonOrder (rowsOf hostMem)`.
 
-Note: this is a model-level sequential composition assuming an external quiescent point
-between Phase 1 and Phase 2; it does not prove cross-call flag/buffer reuse (`#1274` A17/A18). -/
+**Model-only scenario (does NOT occur in `moe_reduce_rs_fixed.py` and does NOT prove `#1274`):**
+This is strictly a model-only scenario for two reasons:
+1. `has_fullmesh_nvlink` is fixed for a node, so an A2A call followed by a Ring call on one
+   context does not occur in `moe_reduce_rs_fixed.py`.
+2. `reinitForRing` re-zeros `counter`, `ready`, `symm_barrier`, `symm_signal`, `rs_counter`,
+   and the four A14 handoff words (`entryW 0`, `entryW 1`, `exitW 0`, `exitW 1`). The fixed
+   host clears per call only `gemm_done_flag` (the moved `ready` reset), `symm_barrier`, and
+   `rs_counter` (`moe_reduce_rs_fixed.py:924–929`); `symm_signal`, `counter`, and the four
+   handoff words have no source per-call clear counterpart. The re-zero is therefore an
+   assumed host reset — the `#1274` cross-call reuse question (A17/A18) — not a source-level
+   reuse proof. -/
 theorem d4_sequential_a2a_then_ring_reinit (keepA keepR : Bool) (wA wR : CellWrites)
     {hostMem : DistState} (h : HostFirstCall hostMem)
     {schedA : Schedule} {fA : Config HostPC}
@@ -1199,7 +1236,7 @@ Starting the compiled A2A host launch (`hostLaunch true keep w`) with a stale re
 run (`cta0` start → `cta0` readyWait fires early → `cta0` reads `input[0]` and scatters →
 `prod00` writes `input[0]`) with a concrete `DataRace` on `inAddr 0 0`, proving `¬ DRF`. -/
 theorem stale_ready_a2a_not_drf (keep : Bool) (w : CellWrites)
-    {hostMem : DistState} (h : HostFirstCall hostMem)
+    {hostMem : DistState}
     (hin0 : hostMem.cell (A2AConsumerPayload.inAddr 0 0) = .of .int 0)
     (hsym0 : hostMem.cell (A2AConsumerPayload.symAddr 0 0) = .of .int 0) :
     let staleInit := (hostInstalled Bool.true hostMem).putCell (A2AConsumer.readyAddr 0) (.of .nat 1)
@@ -1500,7 +1537,7 @@ theorem stale_ready_a2a_not_drf (keep : Bool) (w : CellWrites)
   refine ⟨2, 3, occ2, occ3, A2AConsumerPayload.inAddr 0 0, .load, .store, .plain, .plain,
     by omega, by simp [hhist, occ2], by simp [hhist, occ3],
     hR3, hW4, .inr rfl, ?_, ?_⟩
-  · intro hpair; rcases hpair with ⟨_, h1, _⟩ | ⟨_, _, h1⟩ <;> cases h1
+  · simp [Mode.AtomicFor]
   · apply not_hb_from_last_seg (a := A2AConsumerLaunch.ctaAgent 0)
       (R := ((L.program (A2AConsumerLaunch.ctaAgent 0)).segment (.cta .afterReady)).reads s2.mem)
       (W := ((L.program (A2AConsumerLaunch.ctaAgent 0)).segment (.cta .afterReady)).writes s2.mem)
