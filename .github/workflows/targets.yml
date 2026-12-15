@@ -38,8 +38,10 @@ jobs:
       !startsWith(github.head_ref, 'codex/'))
     runs-on: ubuntu-24.04
     # #1706: the nightly run rebuilds every signed bench module (about 3 h of Lean on this runner), and the
-    # two heavy modules below now build one at a time; 240 minutes no longer covers a full run.
-    timeout-minutes: 330
+    # two heavy modules below now build one at a time; 240 minutes no longer covers a full run. Run
+    # 49385887625 hit 330 minutes 2.5 min into the gate tests (snapshot 230 min, replays 42, fingerprints
+    # 51; the gate tests take 8 to 10 min), so the job gets GitHub's 360-minute maximum for hosted runners.
+    timeout-minutes: 360
     env:
       FULL: ${{ github.event.schedule != '23 */4 * * *' }}
       # #1706: the heaviest Lean modules, built one at a time before the capped builds below. Each
