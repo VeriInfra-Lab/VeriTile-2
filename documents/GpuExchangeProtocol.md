@@ -1,4 +1,8 @@
-# GPU exchange protocol v1
+# GPU exchange protocol v1 and opt-in distributed timing
+
+Version 1 remains the default. The sole version 2 extension is single-node
+distributed timing for V3.7 and V3.8. See [timing §6](GpuTimingProtocol.md#6-distributed-timing-protocol-2)
+for its schedule, per-rank evidence and allocation requirements.
 
 Status: agreed on 2026-11-10 (sub-issue I9.1). Amended on 2026-11-11 by sub-issue I9.2, not yet confirmed by the GPU side: the command is run with `PYTHONPATH=scripts`, and `entry` names a launch harness (section 5). Amended on 2026-11-12 by sub-issue C-I3.1, not yet confirmed by the GPU side: `dist` mode (sections 5 and 6), the operator's node count, and two NVSHMEM versions in `env.json` (sections 6 and 9). Amended on 2026-11-12 by sub-issue C-I3.2, not yet confirmed by the GPU side: the launcher `triton-dist-logical-nodes` with the test field `logical_nodes` (sections 5, 6 and 9). Amended on 2026-11-13 by sub-issue V4.1, not yet confirmed by the GPU side: paired `timing`, warm-up and measurement records (sections 5, 6 and 10). Amended on 2026-11-13 by sub-issue V4.3, not yet confirmed by the GPU side: `agree` output pairs and development-side comparison (sections 5 to 7). Operating instructions for the GPU-side agent are in [GpuRemoteAgentInstructions.md](GpuRemoteAgentInstructions.md).
 
@@ -121,6 +125,13 @@ the test has that status and does not publish a partial pair. The development
 side judges successful pairs as described in section 7.
 
 ### Timing requests and results
+
+For protocol 2 only, `mode: "dist"` uses one test with `rank_timing`, one
+launcher invocation and no output files. The result has one transport
+record per rank and one array `runs[0].rank_timing` in `meta.json`.
+The test shares its launch and input hashes with the corresponding protocol 1
+agreement case. Neither those agreement results nor a hardware allocation are
+implicit in a timing request.
 
 A `timing` test replaces `entry` with `pair`, whose `original` and `candidate`
 values are repository-relative `file.py::function` entries with the same
