@@ -162,8 +162,8 @@ The top-level `wall_time_s` covers the whole child-process test, including
 process startup and warm-up; it is not a kernel measurement. If input hashes
 mismatch, the child never runs: `active`, `wall_time_s` and child-written
 measurements are absent, while the preinitialized timing lists remain empty
-and medians remain `null`. A `skipped_env` record contains only `status` and
-`reasons`.
+and medians remain `null`. A `skipped_env` record contains `status`, `reasons` and any requested
+`compile_options`.
 
 ## 6. Result bundle `results/<batch-id>/`
 
@@ -206,7 +206,58 @@ DONE                     written last
 - Size limits: 50 MB per file, 100 MB per batch. A larger batch must be split by the dev side.
 - Results are public. Logs and `env.json` must not contain host names, user names, IP addresses, home-directory paths or credentials; `gpurun` scrubs paths, the host name and the user name before writing. The loopback address `127.0.0.1` is not private: the launchers use it as a constant and it names no machine; `gpurun` writes it as `<loopback>` in logs, and its appearance in a log written before that change does not block publication.
 
+### Platform evidence (DL-03)
+
+For each GPU attempt, `meta.json.platform` records these facts. A request
+that supplies `launch.compile_options` also gets a top-level `compile_options`
+copy on every status, including compilation failures. These are requested
+settings. Establishing the compiler's effective settings needs separate evidence.
+
+- `devices` lists all visible CUDA ordinals in `env.json.gpus` order, even
+  when only a subset participates. With one visible GPU the two pair maps
+  are empty. Otherwise both have every directed key `i->j` with distinct
+  endpoints. The runner samples these maps once per batch on the parent
+  node independently of logical-node rank slices.
+- `cudaDevP2PAttrNativeAtomicSupported` holds booleans from
+  [cudaDeviceGetP2PAttribute](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE.html)
+  with [attribute 3](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__TYPES.html).
+  `nvlink` holds the bonded link count from
+  [nvidia-smi topo -m](https://docs.nvidia.com/deploy/nvidia-smi/index.html)
+  or zero for a PCIe path. PCI bus IDs map visible ordinals to physical
+  rows and columns. Only ordinals and results enter the bundle.
+- `nvshmem_transport` is null outside the two Triton-distributed launchers.
+  For these launchers each repeat contains a record per rank in rank order.
+  Each record contains initialized transport `names` in slot order, the
+  rank's active `bitmap`, and `reach[peer][slot]` capability masks.
+  The rank process enables NVSHMEM INFO logs for INIT and TOPO and discards
+  the private logs with its temporary directory. The parser checks the
+  [per-peer reports and bitmap](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/host/topo/topo.cpp#L453-L493)
+  and [remote initialization messages](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/host/transport/transport.cpp#L306-L317).
+  In NVSHMEM 3.6.5 [P2P initializes first](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/host/transport/transport.cpp#L69-L95).
+  It is identified only with one additional leading slot and the self
+  [CAP_MAP bit](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/include/internal/host_transport/transport.h#L38-L47).
+  This records reachable transports. It cannot establish which path each
+  operation used, the internal [job connectivity enum](https://github.com/NVIDIA/nvshmem/blob/6e53a40d9db16df170b3b0057e94c340d72f77eb/src/host/init/init.cu#L1651-L1730),
+  or a theorem's visibility assumption.
+
+A missing or ambiguous probe turns an otherwise successful run into
+`runtime_error`. A failed launch can still leave an incomplete record.
+No probes are required for CPU mocks, environment-only checks, or
+`input_mismatch` and `skipped_env` statuses that precede execution.
+
 ## 7. Judging (dev side only)
+
+Before judging a new GPU bundle run
+`PYTHONPATH=scripts python3 -m gpurun check-platform REQUEST BUNDLE`
+and stop on failure. The compare, agree, V3 and standalone GPU judges call
+`gpurun.platform_facts.require_platform(batch, raw)` directly.
+A complete record can include negative measurements. Check the required
+pairs and assumptions of each row separately. A pre-DL-03 archive can be
+replayed with the tools at its recorded request commit. It cannot establish
+missing platform facts for that historical run. The T03/T06 judge also
+retains an explicit historical replay for four old bundles pinned by both
+request commit and manifest digest. Its single-bundle CLI requires the
+platform evidence even for those inputs.
 
 Criteria of sub-issue I8.2: exact equality for integers, write footprint and NaN / Inf positions; gate `|gpu − ref| ≤ 1e-2 + 1e-2·|ref|`; strict fp32 column `1e-5 + 1e-4·|ref|`. For `agree`, the two GPU outputs are compared with each other under the same criteria, and each with the interpreter. An agent classifies every mismatch first (semantics, tolerance, environment, flaky); the user reviews the classification.
 
@@ -248,7 +299,7 @@ Node count: the operator sets `GPURUN_NODES`, the number of nodes `gpurun` may u
 
 `dist` launch: the launcher `triton-dist` runs the pinned `scripts/launch.sh`, found beside the editable install of `triton_dist`, with `--nproc_per_node=<ranks>`; without that argument the script counts physical GPUs and ignores `CUDA_VISIBLE_DEVICES`. Rank r uses visible GPU r, so the operator selects the pair with `CUDA_VISIBLE_DEVICES`. A test whose `ranks` exceeds the visible GPUs returns `skipped_env`. This launcher starts ranks on one node only: until a launcher for the cluster exists, a `dist` test of a batch with `requires.nodes` above 1 returns `skipped_env` even where `GPURUN_NODES` allows the batch.
 
-Logical nodes: the launcher `triton-dist-logical-nodes` runs the same pinned `scripts/launch.sh` once per logical node, all on the one physical node, through the script's own multi-node variables: node n of `logical_nodes` gets `ARNOLD_WORKER_NUM=<logical_nodes>`, `ARNOLD_ID=<n>`, `--nproc_per_node=<ranks / logical_nodes>` and the rendezvous address `127.0.0.1`, which is a constant of the launcher. Each logical node sees only its own GPUs: the launcher gives node n the n-th slice of the operator's `CUDA_VISIBLE_DEVICES` (devices 0 to `ranks` − 1 when it is unset), so rank r runs on the same GPU as under `triton-dist`, and a rank sees `LOCAL_WORLD_SIZE` = `ranks / logical_nodes`. With four ranks on two logical nodes, node 0 gets the first two entries of the list and node 1 the last two, so a list in the order pair, pair gives each logical node one NVLink pair; `gpurun` does not know which GPUs form a pair. The NVSHMEM settings, the interface setting among them, stay those of the pinned script, so the operator sets nothing new. A request names no host, interface or address. `requires.nodes` and `GPURUN_NODES` still count physical nodes: a logical-node test in a batch with `requires.nodes` above 1 returns `skipped_env`, and so does one for which `CUDA_VISIBLE_DEVICES` lists fewer GPUs than `ranks`. What such a run does and does not exercise is in [GpuInterNodeRuns.md](GpuInterNodeRuns.md).
+Logical nodes: the launcher `triton-dist-logical-nodes` runs the same pinned `scripts/launch.sh` once per logical node, all on the one physical node, through the script's own multi-node variables: node n of `logical_nodes` gets `ARNOLD_WORKER_NUM=<logical_nodes>`, `ARNOLD_ID=<n>`, `--nproc_per_node=<ranks / logical_nodes>` and the rendezvous address `127.0.0.1`, which is a constant of the launcher. Each logical node sees only its own GPUs: the launcher gives node n the n-th slice of the operator's `CUDA_VISIBLE_DEVICES` (devices 0 to `ranks` − 1 when it is unset), so rank r runs on the same GPU as under `triton-dist`, and a rank sees `LOCAL_WORLD_SIZE` = `ranks / logical_nodes`. With four ranks on two logical nodes, node 0 gets the first two entries of the list and node 1 the last two, so a list in the order pair, pair gives each logical node one NVLink pair. The operator chooses the pairs. The result records their topology (section 6). The NVSHMEM settings, the interface setting among them, stay those of the pinned script, so the operator sets nothing new. A request names no host, interface or address. `requires.nodes` and `GPURUN_NODES` still count physical nodes: a logical-node test in a batch with `requires.nodes` above 1 returns `skipped_env`, and so does one for which `CUDA_VISIBLE_DEVICES` lists fewer GPUs than `ranks`. What such a run does and does not exercise is in [GpuInterNodeRuns.md](GpuInterNodeRuns.md).
 
 DeepEP port: the launcher `tilescale-deepep` starts `ranks` processes itself, as the port's own test does, with `RANK`, `LOCAL_RANK`, `WORLD_SIZE`, `MASTER_ADDR=127.0.0.1`, a free `MASTER_PORT` and `TILELANG_USE_DISTRIBUTED=1`; NVSHMEM is not used. The harness imports the port from `examples/distributed/deepseek_deepep` of the checkout the environment `tilescale-deepep` was built from, so that environment must be an editable install of that checkout; otherwise the test returns `skipped_env` with that reason. Nothing of the port is copied into this repository.
 
