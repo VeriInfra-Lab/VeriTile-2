@@ -196,6 +196,19 @@ fixed-size benchmark, JIT or GPU. No S4 lowering, liveness, payload result
 or signed claim is extended to this variant. The adjacent-call results
 above retain W ≤ threads.
 
+## Mechanized findings for `(1,)` signal allocation (N1) and under-threaded waiting CTAs (N5)
+
+[HostFindings.lean](Proofs/HostFindings.lean) and its zero-`open private` client [T03HostFindings.lean](../../../../tests/lean/dist/T03HostFindings.lean) mechanize two negative findings on the unmodified T03 K3/K4 host and kernel protocol (`#axiomsClean`, `Trust assumptions: none`; unsigned, no signed T03 rows modified):
+
+- **N1 — Host `(1,)` signal buffer OOB (`T03:277`):** models the unmodified host allocation `hostSignalAllocWords = 1` (`8` bytes for one `int64` word) against the signal accesses emitted by K3 and K4 through `VeriTile.Dist.Frontend.TritonExt.PointerCasts.project` (in the style of `k15_host_n_word_allocation_oob`).
+  - **Class 1a (verbatim compiled source bodies):** `t03_source_host_signal_oob` proves that the verbatim `SourceCases` K3 and K4 bodies at `WORLD_SIZE = 2` (and `4`, including K4's cross-node NBI put and intra-node relay wait/put) emit `symm_flag[peer]` accesses at word index `peer ≥ 1 = hostSignalAllocWords` whose checked projection returns `.error` under the 1-word host allocation, while the repaired `(WORLD_SIZE,)` allocation returns `.ok`.
+  - **Class 1b (grid launches):** `t03_grid_host_signal_oob` proves for every `WORLD_SIZE ≥ 2` and every complete run of `RoundOrder.Grid.launch` (both K3 and K4) that the run executes an OOB signal access (`peer ≥ 1`, failing checked projection under 1 word and passing under `WORLD_SIZE` words), paired with an explicit non-vacuous completing witness (`t03_grid_host_signal_oob_witness`, `WORLD_SIZE = 2`). `k3_host_signal_oob` and `k4_host_signal_oob` prove the same all-completions OOB + positive-contrast + non-vacuity result on the signed 4-rank launches `K3Grid.k3Launch` and `K4Grid.k4Launch` (including K4's relay wait and put on `flag[2]`).
+- **N5 — Under-threaded waiting CTA (`WORLD_SIZE > threads`):** extends `#1643`'s arithmetic coverage bound (`wait_coverage_iff` / `T03Overlap.off_roster`) to actual execution on `RoundOrder.Grid.launch` (both K3 and K4, zero new `reach :=` launch literals).
+  - **Class 1a (verbatim source):** `t03_source_underthreaded_pe0` checks `WORLD_SIZE = 3, threads = 2` directly on the verbatim `SourceCases` bodies: PE 2 sends `flag[2]` to PE 0, while PE 0's only launched waiting lanes (`0` and `1`) never poll `flag[2]` (paired in [T03HostFindings.lean](../../../../tests/lean/dist/T03HostFindings.lean) with `T03Overlap.off_roster` at `129/128` for K3 and `1025/1024` for K4).
+  - **Class 1b — N5a (single-round stale early return at PE 0):** Because PE 0's self CTA simply skips peers `≥ threads` (`T03:67-78`, `T03:148-155`), PE 0 does not deadlock in 1 round; instead `t03_underthreaded_pe0_early_return` exhibits a complete 1-round run (`WORLD_SIZE = 3, threads = 2`) where PE 0 returns early with stale pre-kernel data in PE 2's slice, violating `RoundOrder.Grid.Result 1 x f`.
+  - **Class 1b — N5b (double-buffered permanent stuck run & `¬ CanCompleteFromEveryPrefix`):** In 3 double-buffered rounds (`rounds = 3`, `WORLD_SIZE = 3, threads = 2`), because PE 0 and PE 1 retire Calls 0 and 1 without waiting for PE 2, PE 0 laps PE 2 by two calls and writes Call 2's `SET 14` onto PE 2's `flag0[0]` slot while PE 2's Call 0 waiting lane 0 is parked at `EQ 12`. `t03_underthreaded_doublebuf_stuck` constructs this reachable stuck prefix `g` and proves that on every continuation from `g`, PE 2's Call 0 lane 0 can never step (`¬ step L g' (.agent lane0) u`) and no continuation completes (`¬ Complete g'`), yielding `t03_underthreaded_not_canCompleteFromEveryPrefix` (`¬ CanCompleteFromEveryPrefix`) for both K3 and K4.
+  - **Class 1b — N5c (positive contrast):** `t03_covered_threads_positive` contrasts `threads = 3 ≥ WORLD_SIZE = 3` (2 double-buffered calls), recovering `ImplementsAll`, `CanCompleteFromEveryPrefix`, `Completes`, and verifying PE 0 polls PE 2 on every complete run.
+
 ## Reproduction and scope
 
 From the repository root run:
@@ -205,6 +218,7 @@ python3 -B bench/dist/tutorials/T03/check_sources.py
 python3 -B bench/dist/tutorials/T03/check_host_banks.py
 python3 -B bench/dist/tutorials/T03/test_chunked_polling.py
 lake build tests.lean.dist.T03ChunkedPolling
+lake build bench.dist.tutorials.T03.Proofs.HostFindings tests.lean.dist.T03HostFindings
 lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization tests.lean.dist.Tutorial03AllCalls tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid
 lake build tests.lean.dist.T03HostDomain tests.lean.dist.T03HostReuse
 python3 -B scripts/check_docs.py
