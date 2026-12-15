@@ -1,4 +1,5 @@
 import VeriTile.Dist.Frontend.TritonDist.DistProcedures
+import bench.dist.moe.all_to_all_vdev_2d_offset.Sources
 import VeriTile.Meta.StatementAudit
 
 /-! Checked ck(b) controls (A14 lane-source call clause). The ordinary
@@ -1333,6 +1334,578 @@ example (p q r g buf : RegionName) : Body :=
       tl.store(r, 2)
   }
 
+/-! A13 reading 3 (#1476, D3 repairs C8 and C11; signed 2026-12-15, owner list 34; owner lists
+19 item 2 and 21 item 6). The reading applies only where `tritonDist.a13Reading3`
+is set (`scripts/check_implicit_region_exceptions.py` allowlists these
+declarations). The target shapes are accepted; each reverse control is refused
+with the message of the condition it breaks. -/
+
+private def ctaFillSource : SourceProcedure := with_dist_source in
+  with_triton_params (w) constexpr_args [] in triton {
+    tl.store(w, 0)
+  }
+
+private def ctaFillBinding : Binding := {
+  source := ctaFillSource, signature := {pointers := [("w", .i64)]}, lane := Bool.false }
+
+private def gridSig : CallSignature := {
+  pointers := [("p", .i32), ("q", .i32), ("r", .i32), ("g", .i64), ("buf", .u64)]
+  constexpr := ["launch_cooperative_grid"] }
+
+-- Target shape of entry (b) and a consumed `__syncthreads` exit (repaired D3 C8): the
+-- zeroing branch, its `quiet` and the barrier in one statement list, then CTA work.
+set_option tritonDist.a13Reading3 true in
+def r3EntryB (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    n = dl.num_ranks()
+    pid = tl.program_id(0)
+    if pid == 0:
+      if t == 0:
+        for i in range(1 + n):
+          libshmem_device.signal_op(g + i, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+      libshmem_device.quiet()
+      __syncthreads()
+      tl.store(q, 1)
+      __syncthreads()
+      lanes(p)
+      __syncthreads()
+  }
+
+-- Entry (a): after a lane-source call, an opening `__syncthreads` immediately before the
+-- branch in the same statement list; a consumed `__syncthreads` exit, then a call.
+set_option tritonDist.a13Reading3 true in
+def r3EntryA (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    __syncthreads()
+    if t == 0:
+      libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(r)
+    __syncthreads()
+  }
+
+-- Target shape of entry (a) with the grid exit, as D3 C11 (nesting rule): the branch
+-- ends the arm of `if pid == 0:`; the `quiet` and the grid barrier, with the source's
+-- own flag, are the first statements after that `if`.
+-- The source's flag is specialized to its literal value, so its binding is unused.
+set_option linter.unusedVariables false in
+set_option tritonDist.a13Reading3 true in
+def r3GridExit (p q r g buf : RegionName) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature gridSig in triton {
+    t = tid(0)
+    n = dl.num_ranks()
+    pid = tl.program_id(0)
+    lanes(p)
+    __syncthreads()
+    if pid == 0:
+      tl.store(q, 1)
+      libshmem_device.quiet()
+      __syncthreads()
+      if t == 0:
+        for i in range(n):
+          libshmem_device.signal_op(g + i, 1, libshmem_device.NVSHMEM_SIGNAL_SET, i)
+    libshmem_device.quiet()
+    barrier_on_this_grid(buf, launch_cooperative_grid)
+  }
+
+-- D3's C11 position: an earlier `if pid == 0:` (D3 L195), left before the next one, whose
+-- continuation is as long as the opening barrier's (L303). The opening barrier does not
+-- end an arm, so it is consumed.
+set_option linter.unusedVariables false in
+set_option tritonDist.a13Reading3 true in
+def r3GridExitAfterIf (p q r g buf : RegionName) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature gridSig in triton {
+    t = tid(0)
+    n = dl.num_ranks()
+    pid = tl.program_id(0)
+    lanes(p)
+    __syncthreads()
+    if pid == 0:
+      x = pid + 1
+    if pid == 0:
+      tl.store(q, 1)
+      libshmem_device.quiet()
+      __syncthreads()
+      if t == 0:
+        for i in range(n):
+          libshmem_device.signal_op(g + i, 1, libshmem_device.NVSHMEM_SIGNAL_SET, i)
+    libshmem_device.quiet()
+    barrier_on_this_grid(buf, launch_cooperative_grid)
+  }
+
+-- The target shape in a declaration that does not enable the reading.
+/-- error: TritonDist: A13 reading 3 is not enabled in this declaration (tritonDist.a13Reading3) -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    __syncthreads()
+    tl.store(q, 1)
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- A procedure call (a lane-source call) between the branch and its `quiet`.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 refuses a procedure call between the elected branch and its quiet -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    lanes(q)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- A launch-determined branch between the branch and its `quiet`.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 refuses a branch between the elected branch and its quiet -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    pid = tl.program_id(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    if pid == 0:
+      tl.store(q, 1)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- A CTA store through the signalled pointer's neighbour between the branch and its `quiet`.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 refuses a store between the elected branch and its quiet -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    tl.store(g + 1, 0)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- Reverse control R20: a CTA procedure passed `g + 1` between the branch and its `quiet`.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 requires a CTA quiet immediately after the elected branch -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding, cta_fill := ctaFillBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    cta_fill(g + 1)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- A load and a data-dependent branch between the branch and its `quiet`.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 refuses a load between the elected branch and its quiet -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    v = ld(r)
+    if v > 0:
+      tl.store(q, 1)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- Nesting rule: a scalar binding after the branch inside the enclosing `if` arm, before
+-- the `quiet` that follows that `if`.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 refuses a binding between the elected branch and its quiet -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature gridSig in triton {
+    t = tid(0)
+    pid = tl.program_id(0)
+    lanes(p)
+    __syncthreads()
+    if pid == 0:
+      tl.store(q, 1)
+      __syncthreads()
+      if t == 0:
+        libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+      x = pid + 1
+    libshmem_device.quiet()
+    barrier_on_this_grid(buf, launch_cooperative_grid)
+  }
+
+-- An ordinary store by thread 0 between the `quiet` and the barrier.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 requires the quiet after the elected branch to be followed immediately by an exit barrier -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    if t == 0:
+      st(q, 1)
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- A3a (pre-review F1): the branch ends the arm of `if pid == 0:`; the `quiet` and a CTA
+-- `__syncthreads` follow that `if`, which other CTAs reach without the branch.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 does not consume a CTA __syncthreads reached after leaving an enclosing if (not an exit barrier) -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    pid = tl.program_id(0)
+    if pid == 0:
+      if t == 0:
+        libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- Pre-review F1: under entry (b), the consumed exit `__syncthreads`, then a CTA store,
+-- then a lane-source call with no barrier between the store and the call.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work (the last barrier was an exit barrier consumed by A13 reading 3) -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    __syncthreads()
+    tl.store(q, 1)
+    lanes(p)
+    __syncthreads()
+  }
+
+-- A body that is not SET-only: `NVSHMEM_SIGNAL_ADD`.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 requires an elected branch body of NVSHMEM_SIGNAL_SET signal_op calls and range loops only -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, 0)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- A pointer argument that reads the thread index.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 requires signal arguments and loop headers that read no memory, thread index or lane alias -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g + t, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- No entry: a CTA store before the branch and no opening barrier.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 requires an opening __syncthreads immediately before the elected branch in the same statement list, or no CTA work before it -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    tl.store(q, 1)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- The opening barrier is the closing barrier of a lane-source call.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 does not take the closing barrier of a lane-source call or of reading 2 as the opening barrier -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(r)
+    __syncthreads()
+  }
+
+-- An exit through `barrier_on_this_grid` with a false cooperative flag.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 requires a cooperative barrier_on_this_grid exit with a launch-determined pointer -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  let launch_cooperative_grid : Bool := Bool.false
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature gridSig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    __syncthreads()
+    if t == 0:
+      libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    barrier_on_this_grid(buf, launch_cooperative_grid)
+  }
+
+-- C2 routing (#1621, coordinator tier A): C2's shape (D3 L242), an elected ADD branch
+-- ending a loop body with no CTA `quiet` after it in its statement list, is not a
+-- reading-3 candidate. With the reading on it gets the old rules' refusal (the second
+-- iteration's call follows the signal), the same as with the reading off, and not the
+-- reading's body message.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    t = tid(0)
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+      if t == 0:
+        libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, 0)
+  }
+
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    t = tid(0)
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+      if t == 0:
+        libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, 0)
+  }
+
+-- The repaired D3 C8 (L144-L151) and C11 (L302-L313), copied verbatim with the bindings
+-- they read. Their `range(local_world_size)` headers (L148, L305) have a constexpr bound,
+-- which `with_triton_signature` respells as `tl.for`; the region front end must still
+-- issue the branch as thread 0's signals.
+private def d3Sig : CallSignature := {
+  pointers := [("signal_pad", .i64), ("send_recv_num_tokens", .i32), ("grid_barrier_signal", .i64),
+    ("out", .i32)]
+  constexpr := ["local_world_size", "launch_cooperative_grid"] }
+
+set_option linter.unusedVariables false in
+set_option tritonDist.a13Reading3 true in
+def r3C8Repaired (signal_pad send_recv_num_tokens grid_barrier_signal out : RegionName)
+    (local_world_size : Nat) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    node_id = rank // local_world_size
+    local_rank = rank % local_world_size
+    nnodes = world_size // local_world_size
+    fwd_signal = signal_pad + 1 + nnodes + local_world_size
+    if pid == 0:
+        if thread_idx == 0:
+            for zero_word in range(1 + nnodes):
+                libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
+            for zero_word in range(local_world_size):
+                libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
+        libshmem_device.quiet()
+        __syncthreads()
+        tl.store(send_recv_num_tokens, 1)
+        __syncthreads()
+        lanes(out)
+        __syncthreads()
+  }
+
+set_option linter.unusedVariables false in
+set_option tritonDist.a13Reading3 true in
+def r3C11Repaired (signal_pad send_recv_num_tokens grid_barrier_signal out : RegionName)
+    (local_world_size : Nat) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    node_id = rank // local_world_size
+    local_rank = rank % local_world_size
+    nnodes = world_size // local_world_size
+    fwd_signal = signal_pad + 1 + nnodes + local_world_size
+    lanes(out)
+    __syncthreads()
+    if pid == 0:
+        tl.store(send_recv_num_tokens, 1)
+        libshmem_device.quiet()
+        __syncthreads()
+        if thread_idx == 0:
+            for fwd_local_rank in range(local_world_size):
+                libshmem_device.signal_op(
+                    fwd_signal + local_rank,
+                    1,
+                    libshmem_device.NVSHMEM_SIGNAL_SET,
+                    fwd_local_rank + node_id * local_world_size,
+                )
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+  }
+
+-- Reverse control: C11 without its `if thread_idx == 0:` election. The constexpr loop's
+-- signals are every thread's, not thread 0's: reading 3 does not apply, and the old rules
+-- refuse the shape (the message is the same with the fix reverted).
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (signal_pad send_recv_num_tokens grid_barrier_signal out : RegionName)
+    (local_world_size : Nat) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    node_id = rank // local_world_size
+    local_rank = rank % local_world_size
+    nnodes = world_size // local_world_size
+    fwd_signal = signal_pad + 1 + nnodes + local_world_size
+    lanes(out)
+    __syncthreads()
+    if pid == 0:
+        tl.store(send_recv_num_tokens, 1)
+        libshmem_device.quiet()
+        __syncthreads()
+        for fwd_local_rank in range(local_world_size):
+            libshmem_device.signal_op(
+                fwd_signal + local_rank,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_SET,
+                fwd_local_rank + node_id * local_world_size,
+            )
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+  }
+
+-- The marker binding is reserved: a source that spells it is refused.
+/-- error: TritonDist: the name __a13_reading3__ is reserved for A13 reading 3 -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    __a13_reading3__ = 0
+    lanes(p)
+    __syncthreads()
+  }
+
+-- The marker is gated by an internal option that only the checked adapter sets:
+-- with the reading enabled, a plain quotation that spells it before thread 0's
+-- signal after a CTA store is refused (#1621 review probes v4-v6); without the
+-- marker the same kernel is refused by the release check.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: the name __a13_reading3__ is reserved for A13 reading 3 -/
+#guard_msgs in
+example (q r g : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+  tl.store(q, 1)
+  __a13_reading3__ = 0
+  if t == 0 { libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0) }
+}
+
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
+#guard_msgs in
+example (q r g : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+  tl.store(q, 1)
+  if t == 0 { libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0) }
+}
+
+-- The same through the adapter with no checked call, so `CheckedLaneScope.prepare` never runs.
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: the name __a13_reading3__ is reserved for A13 reading 3 -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    with dl.simt_exec_region() as (u, n) { st(r + u, 2) }
+    tl.store(q, 1)
+    __a13_reading3__ = 0
+    if t == 0 { libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0) }
+  }
+
 /-! ### Checked call exit (#1534, D3 refusal inventory row 4)
 
 The walk consumes a checked call's closing barrier and emits the reserved
@@ -1503,5 +2076,301 @@ example (p q r : RegionName) : Body := triton {
     st(r, x) }
   __syncthreads()
 }
+
+/-! ### A13 reading (b′): implicit-region closer on a lane-source path (#1534, D3 row 5, C16)
+
+Owner list 24 (2026-12-14): probe as a deviation; signed with C16 accepted in
+owner list 29 (2026-12-14). Option `tritonDist.a13ReadingB5`, allowed by
+`scripts/check_implicit_region_exceptions.py` only on the repaired D3 quotation
+and on these tests (Coverage). Where it is enabled, on a path that reached a
+SIMT region before and with no CTA work since the last barrier, the
+`__syncthreads()` immediately after a branch `if t == 0:` in the same statement
+list closes the implicit region that A14 reads there. -/
+
+-- The D3 L279 shape with (b′)'s added barrier: acquire loads and release stores
+-- by thread 0 after the consumed closing barrier of a call, then CTA work.
+set_option tritonDist.a13ReadingB5 true in
+def implicitCloser (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q, scope='gpu', semantic='acquire') + ld(q + 1, scope='gpu', semantic='acquire')
+      st(r, x, scope='gpu', semantic='release')
+      st(r + 1, x, scope='gpu', semantic='release')
+    __syncthreads()
+    tl.store(g, 1)
+  }
+#axiomsClean implicitCloser
+
+section D3Token
+-- The D3 quotation's source grammar (`tl.cast` dtypes and constexprs in colon suites),
+-- active only in this section.
+open VeriTile.Dist.Frontend.TritonExt.Constexpr VeriTile.Dist.Frontend.TritonExt.Range
+open VeriTile.Dist.Frontend.TritonExt.PointerOperands VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
+-- As in the D3 quotation.
+set_option maxRecDepth 24000
+set_option maxHeartbeats 60000000
+
+private def d3TokenSig : CallSignature := {
+  pointers := [("in_splits_offsets", .i32), ("out_splits_offsets", .i32), ("partial_sum_ptr", .i32),
+    ("send_recv_num_tokens", .i32), ("signal_pad", .i64), ("out", .i32)]
+  scalars := [("stage", .integer)]
+  constexpr := ["rank_in_row", "num_expert_per_rank", "local_world_size", "num_warps", "MAJOR_ALIGN"] }
+
+-- Positive control: the repaired D3 source L268-L290, verbatim (the D3
+-- `check_sources.py` checks it is still the source text), inside `if pid == 0:` with
+-- the D2 scan bound as a checked procedure as in the D3 quotation. A lane-source
+-- call stands for the L254-L267 transpose or SIMT region before L268.
+set_option tritonDist.a13ReadingB5 true in
+def d3TokenCloser (in_splits_offsets out_splits_offsets partial_sum_ptr send_recv_num_tokens signal_pad
+      out : RegionName) (stage : Int) (rank_in_row : Bool)
+      (num_expert_per_rank local_world_size num_warps MAJOR_ALIGN : Nat) : Body :=
+  with_checked_dist_procedures [
+      single_block_prefix_sum_kernel_scan_scan := VeriTile.Bench.AllToAllVdev2DOffset.prefixBinding,
+      lanes := laneBinding] in
+  with_triton_signature d3TokenSig in triton {
+    thread_idx = tid(0)
+    pid = tl.program_id(0)
+    num_pid = tl.num_programs(0)
+    world_size = dl.num_ranks()
+    nnodes = world_size // local_world_size
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    in_offsets = in_splits_offsets + nsplits
+    out_splits = out_splits_offsets
+    out_source_offset = out_splits_offsets + nsplits
+    per_node_data_signal = signal_pad + 1
+    if pid == 0:
+        lanes(out)
+        __syncthreads()
+        single_block_prefix_sum_kernel_scan_scan(
+            out_splits,
+            partial_sum_ptr,
+            out_source_offset,  # as the output
+            num_expert_per_rank if rank_in_row else world_size,  # row and col are reversed
+            world_size if rank_in_row else num_expert_per_rank,
+            num_warps=num_warps,
+            MAJOR_ALIGN=MAJOR_ALIGN,
+        )
+        __syncthreads()
+        if thread_idx == 0:
+            num_send_tokens = ld(in_offsets + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire') + ld(
+                in_splits + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire')
+            num_send_tokens = tl.cast(num_send_tokens, tl.int32)
+            num_recv_tokens = ld(out_source_offset + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire') + ld(
+                out_splits + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire')
+            num_recv_tokens = tl.cast(num_recv_tokens, tl.int32)
+            st(send_recv_num_tokens + stage * 2, num_send_tokens, scope='gpu', semantic='release')
+            st(send_recv_num_tokens + stage * 2 + 1, num_recv_tokens, scope='gpu', semantic='release')
+        __syncthreads()
+        for relay_src_node in range(nnodes):
+            libshmem_device.signal_wait_until(per_node_data_signal + relay_src_node, libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)
+  }
+#axiomsClean d3TokenCloser
+
+-- Coverage: the verbatim D3 control in a declaration that does not enable the reading.
+/-- error: TritonDist: A13 reading (b′) is not enabled in this declaration (tritonDist.a13ReadingB5) -/
+#guard_msgs in
+example (in_splits_offsets out_splits_offsets partial_sum_ptr send_recv_num_tokens signal_pad
+      out : RegionName) (stage : Int) (rank_in_row : Bool)
+      (num_expert_per_rank local_world_size num_warps MAJOR_ALIGN : Nat) : Body :=
+  with_checked_dist_procedures [
+      single_block_prefix_sum_kernel_scan_scan := VeriTile.Bench.AllToAllVdev2DOffset.prefixBinding,
+      lanes := laneBinding] in
+  with_triton_signature d3TokenSig in triton {
+    thread_idx = tid(0)
+    pid = tl.program_id(0)
+    num_pid = tl.num_programs(0)
+    world_size = dl.num_ranks()
+    nnodes = world_size // local_world_size
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    in_offsets = in_splits_offsets + nsplits
+    out_splits = out_splits_offsets
+    out_source_offset = out_splits_offsets + nsplits
+    per_node_data_signal = signal_pad + 1
+    if pid == 0:
+        lanes(out)
+        __syncthreads()
+        single_block_prefix_sum_kernel_scan_scan(
+            out_splits,
+            partial_sum_ptr,
+            out_source_offset,  # as the output
+            num_expert_per_rank if rank_in_row else world_size,  # row and col are reversed
+            world_size if rank_in_row else num_expert_per_rank,
+            num_warps=num_warps,
+            MAJOR_ALIGN=MAJOR_ALIGN,
+        )
+        __syncthreads()
+        if thread_idx == 0:
+            num_send_tokens = ld(in_offsets + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire') + ld(
+                in_splits + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire')
+            num_send_tokens = tl.cast(num_send_tokens, tl.int32)
+            num_recv_tokens = ld(out_source_offset + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire') + ld(
+                out_splits + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire')
+            num_recv_tokens = tl.cast(num_recv_tokens, tl.int32)
+            st(send_recv_num_tokens + stage * 2, num_send_tokens, scope='gpu', semantic='release')
+            st(send_recv_num_tokens + stage * 2 + 1, num_recv_tokens, scope='gpu', semantic='release')
+        __syncthreads()
+        for relay_src_node in range(nnodes):
+            libshmem_device.signal_wait_until(per_node_data_signal + relay_src_node, libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)
+  }
+
+end D3Token
+
+-- Coverage: the target shape where the reading is not enabled.
+/-- error: TritonDist: A13 reading (b′) is not enabled in this declaration (tritonDist.a13ReadingB5) -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+    tl.store(g, 1)
+  }
+
+-- Reverse control: CTA work between the branch and the barrier.
+set_option tritonDist.a13ReadingB5 true in
+/-- error: TritonDist: A13 reading (b′) requires the __syncthreads immediately after the thread-0 branch in the same statement list -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    tl.store(g, 2)
+    __syncthreads()
+    tl.store(g, 1)
+  }
+
+-- Reverse control: the branch ends an arm of `if pid == 0:` and the barrier
+-- follows the `if` (not the same statement list).
+set_option tritonDist.a13ReadingB5 true in
+/-- error: TritonDist: A13 reading (b′) does not take a __syncthreads reached after leaving an enclosing if as the closer -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    pid = tl.program_id(0)
+    lanes(p)
+    __syncthreads()
+    if pid == 0:
+      if t == 0:
+        x = ld(q)
+        st(r, x)
+    __syncthreads()
+    tl.store(g, 1)
+  }
+
+-- Reverse control: the closer is no previous barrier of reading 1, so a second
+-- barrier right after it is an ordinary one.
+set_option tritonDist.a13ReadingB5 true in
+/-- error: TritonDist: A13 reading (b′) does not take the closing barrier of a thread-0 implicit region as a previous barrier for reading 1 -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+    __syncthreads()
+    tl.store(g, 1)
+  }
+
+-- Reverse control: before any call the path has no SIMT region, so the barrier
+-- stays ordinary (the reading is for lane-source paths only), and the later call
+-- is refused (A13).
+set_option tritonDist.a13ReadingB5 true in
+/-- error: TritonDist: A13 reading (b′) requires a SIMT region earlier on the path of the thread-0 branch -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+    tl.store(g, 1)
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- Reverse control: CTA work between the call's closing barrier and the branch
+-- (A14 condition 1), so the barrier after the branch is not a closer.
+set_option tritonDist.a13ReadingB5 true in
+/-- error: TritonDist: A13 reading (b′) requires no CTA work since the last barrier before the thread-0 branch (A14 condition 1) -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(g, 2)
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+    tl.store(g, 1)
+  }
+
+-- Reverse control: the closer is not the separating barrier of a following
+-- lane-source call.
+set_option tritonDist.a13ReadingB5 true in
+/-- error: TritonDist: A13 reading (b′) does not take the closing barrier of a thread-0 implicit region as the separating barrier of a lane-source call -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+    lanes(r)
+    __syncthreads()
+  }
+
+-- Reverse control: the closer is no opening barrier of reading 3 (entry (a)).
+set_option tritonDist.a13ReadingB5 true in
+set_option tritonDist.a13Reading3 true in
+/-- error: TritonDist: A13 reading 3 does not take the closer of reading (b′) as the opening barrier -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    if t == 0:
+      x = ld(q)
+      st(r, x)
+    __syncthreads()
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    __syncthreads()
+  }
 
 end VeriTile.Tests.CheckedLaneScope
