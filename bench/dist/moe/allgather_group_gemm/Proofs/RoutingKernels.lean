@@ -1,17 +1,16 @@
 import bench.dist.moe.allgather_group_gemm.RoutingSources
 import bench.dist.moe.allgather_group_gemm.Proofs.BarrierSite
-import VeriTile.Dist.CurrentStreamOrder.Source
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! # D6 Routing Kernels behind `RoutingTables` (#1446, Part 1 + Swizzle Bridge)
 
-Proves Part 1 of ticket #1446 (`calc_sorted_gather_index_kernel`,
-`allgather_group_gemm_fixed.py:89-169`, launched at L186) and builds the exact bridge from
-`calc_sorted_gather_index_kernel` + the `SwizzlePerm` contract for the un-vendored
+Proves Part 1 of ticket #1446 on a hand-written functional model of
+`calc_sorted_gather_index_kernel` (`allgather_group_gemm_fixed.py:89-169`, launched at L186) and
+builds the bridge from that model + the `SwizzlePerm` contract for the un-vendored
 `threadblock_swizzle_ag_moe_kernel` (`triton_dist.kernels.nvidia.threadblock_swizzle_ag_moe_triton`
-at pin `7908e4ea`, launched at L238) under B3(b) `same_rank_current_stream_order` directly into
-D6's signed `Consumer.consumer_launch` and `Consumer.consumer_barrier_launch`:
+at pin `7908e4ea`, launched at L238) directly into D6's signed `Consumer.consumer_launch` and
+`Consumer.consumer_barrier_launch`:
 
 1. **Order-independent relaxed `atomic_add` model (`calc_sorted_gather_index_kernel`)**:
    - Phase 2 histogram (`runHistPhase`) and Phase 5 scatter (`runScatterPhase`) execute their
@@ -19,26 +18,36 @@ D6's signed `Consumer.consumer_launch` and `Consumer.consumer_barrier_launch`:
      — any permutation / nodup enumeration of `Fin M`).
    - `histPhase_order_independent`: for every atomic schedule `schedHist`, the histogram counters
      converge to the exact per-(rank, expert) counts `countBucket`.
+   - Pure middle-phase functions (`histTranspose`, `ntokensByExpertFrom`, `ntokensPadByExpertFrom`,
+     `ntokensPadByExpertAccFrom`, `ntokensByExpertByRankAccFrom`, `mPadFrom`) compute the
+     transpose, inclusive prefix sums, padded counts, and `M_pad` directly from `runHistPhase`'s
+     output and feed them into Phase 4 (`padInitBuffer`), Phase 5 (`scatterStep`), and `out.2.1`.
    - `ntilesPad_le_numBlockM`: proves the tight dispatcher grid bound
      `ntilesPad ≤ cdiv M TILE_SIZE_M + NUM_EXPERTS - 1 = numBlockM` (fixed listing 454).
    - `calcSortedGatherIndex_order_independent`: for every `ValidTopkIds`, every stale pre-kernel
-     memory, and **every** pair of atomic schedules `(schedHist, schedScatter)`,
+     memory, and **every** pair of atomic schedules `(schedHist, schedScatter)`, rewrites the
+     histogram-derived middle-phase outputs via `histPhase_order_independent` and proves that
      `runCalcSortedGatherIndex` produces exact `countBucket` counts, `M_pad = ntilesPad * BM`,
      `0xffffffff` (`-1`) padding in every unused tail lane, and a unique slot in expert `e`'s
      padded block for every token `t < M` with `topkIds t = e` — satisfying `SortedGatherTables`.
-2. **Quoted-source structural correspondence (`RoutingSources.lean`)**:
-   - `histPhase_structure`, `padPhase_structure`, `scatterPhase_structure`: check by `rfl` that
-     the quoted phases in `RoutingSources.lean` lower to the expected `Node.loop` / `Node.site`
-     (relaxed GPU `atomic_add`, `__syncthreads()`, and `0xffffffff` → `-1` padding store).
+2. **Quoted-source node-shape checks (`RoutingSources.lean`)**:
+   - `histPhase_structure`, `padPhase_structure`, `scatterPhase_structure`: check by `rfl` the
+     lowered `Node.loop` / `Node.site` shapes of the quoted phases in `RoutingSources.lean`
+     (relaxed GPU `atomic_add` sites in `histPhase` / `scatterPhase` and `__syncthreads()` CTA
+     barrier sites in `histPhase` / `padPhase`; `padPhase_structure` checks only
+     `[.code stmts, .site barSite]` and the barrier, while the `0xffffffff` store inside `stmts`
+     is checked against the Python AST by `check_sources.py`, not by Lean).
 3. **Bridge to `RoutingTables` and D6 consumer launches**:
    - `SwizzlePerm`: tile-permutation contract for the un-vendored `threadblock_swizzle_ag_moe_kernel`
      (Part 2 of #1446 once `threadblock_swizzle_ag_moe_triton.py` is vendored).
    - `sortedGatherTables_swizzle_discharges_routingTables` and
      `calcSortedGatherIndex_swizzle_discharges_routingTables`: discharge `RoutingTables` with zero
      extra trust assumptions (`#print_trust_assumptions`: `none`).
-   - `RoutingStreamOrder`: B3(b) `same_rank_current_stream_order` handoff across L186 → L238 → L456.
    - `routing_to_consumer_launch` and `routing_to_consumer_barrier_launch`: discharge `RoutingTables`
-     directly into signed `Consumer.consumer_launch` and `Consumer.consumer_barrier_launch`.
+     directly into signed `Consumer.consumer_launch` and `Consumer.consumer_barrier_launch`; the
+     stream/host handoff from the routing kernels (L186, L238) into the consumer's starting memory
+     `σ₀` (L456) is carried by the explicit premises `hsorted_mem`, `hswiz`, and `hntp`
+     (`#print_trust_assumptions`: ONLY A20 `d6_fixed_allgather_gathered`).
    - `atomic_order_independent_consumer_output`: for ANY two atomic schedules `sched₁`, `sched₂`,
      both produce valid `RoutingTables` and identical output cells `expected` across every complete
      run of `consumerLaunch`.
@@ -47,9 +56,28 @@ D6's signed `Consumer.consumer_launch` and `Consumer.consumer_barrier_launch`:
      `E = 2`, `BM = 2`, tight `ntilesPad = numBlockM = 3`, non-trivial swizzle `tiled_m = [2, 0, 1]`,
      and two distinct atomic schedules yielding **provably distinct** `sorted_token_ids` arrays
      that BOTH satisfy `RoutingTables` and write the **exact same** output `[2, 3, 4, 10]`.
+   - `empty_hist_schedule_breaks_output`: shows `runCalcSortedGatherIndex` genuinely depends on
+     `schedHist` (an empty histogram schedule changes `M_pad` and `sorted_pad_gather_index` and
+     violates `RoutingTables`).
    - `omit_padding_fails_routingTables`, `duplicate_slot_fails_routingTables`, and
      `unswizzled_experts_fails_routingTables`: must-fail negative theorems showing each invariant
-     failure violates `RoutingTables`. -/
+     failure violates `RoutingTables`.
+
+### Boundaries
+1. **Hand-written functional model**: the proofs are about the hand-written fold
+   `runCalcSortedGatherIndex`; the quoted `Body`s in `RoutingSources.lean` are linked to it only
+   by `check_sources.py` AST comparison and the `*_structure` node-shape theorems (there is no
+   Lean semantic theorem connecting the quoted `Body`s to `runCalcSortedGatherIndex`).
+2. **Unquoted middle phase (L130–147)**: lines 130–147 are not quoted in `RoutingSources.lean`,
+   including the counter reset at L147 that the model encodes as the `fun _ _ => 0` initial value
+   of `runScatterPhase`.
+3. **Specialized setup quotation**: `setupZeroTwoByTwo` is quoted only at `TP_SIZE = NUM_EXPERTS = 2`.
+4. **Natural-number arithmetic**: counts, prefix sums, and offsets in the model are in `Nat`, not
+   two's-complement `int32` (overflow is outside the model).
+5. **Phase-internal and cross-phase abstractions**: each `scatterStep` fuses a lane's `atomic_add`
+   with its scatter `tl.store` (no interleaving of a lane's store with other lanes' steps); the
+   middle-phase values flow functionally into `scatterStep` rather than through memory loads for
+   L130–145 / L158–162; and cross-phase `__syncthreads()` ordering is not modelled. -/
 
 namespace VeriTile.Bench.MoeAGGroupGemm.Routing
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -422,19 +450,22 @@ theorem scheduleOfPerm_isAtomicSchedule {M : Nat} (π : Equiv.Perm (Fin M)) :
   refine ⟨(List.nodup_finRange M).map π.injective, fun t => ?_⟩
   refine List.mem_map.mpr ⟨π.symm t, List.mem_finRange _, by simp⟩
 
+/-- Per-(rank, expert) histogram table produced by Phase 2 (`ntokens_by_rank_by_expert`). -/
+abbrev Hist := Nat → Nat → Nat
+
 /-- One relaxed `atomic_add(..., 1)` step in Phase 2 (`allgather_group_gemm_fixed.py:127`). -/
 def histStep (cfg : RoutingConfig) (topkIds : Nat → Nat)
-    (counter : Nat → Nat → Nat) (t : Fin cfg.M) : Nat → Nat → Nat :=
+    (counter : Hist) (t : Fin cfg.M) : Hist :=
   fun r e => if r = cfg.rankOf t.val ∧ e = topkIds t.val then counter r e + 1 else counter r e
 
 /-- Phase 1 + Phase 2 (`allgather_group_gemm_fixed.py:120-129`): zero `ntokens_by_rank_by_expert`
 then execute the `M` relaxed `atomic_add` increments in schedule order `schedHist`. -/
 def runHistPhase (cfg : RoutingConfig) (topkIds : Nat → Nat)
-    (schedHist : List (Fin cfg.M)) : Nat → Nat → Nat :=
+    (schedHist : List (Fin cfg.M)) : Hist :=
   schedHist.foldl (histStep cfg topkIds) (fun _ _ => 0)
 
 private theorem foldl_histStep_eq (cfg : RoutingConfig) (topkIds : Nat → Nat)
-    (l : List (Fin cfg.M)) (init : Nat → Nat → Nat) (r e : Nat) :
+    (l : List (Fin cfg.M)) (init : Hist) (r e : Nat) :
     l.foldl (histStep cfg topkIds) init r e =
       init r e + (l.filter (fun t => decide (cfg.rankOf t.val = r ∧ topkIds t.val = e))).length := by
   induction l generalizing init with
@@ -472,38 +503,101 @@ theorem histPhase_order_independent (cfg : RoutingConfig) (topkIds : Nat → Nat
     have h1 := (Finset.mem_filter.mp ht).2
     exact List.mem_toFinset.mpr (List.mem_filter.mpr ⟨hsched.2 t, decide_eq_true h1⟩)
 
+/-! ### Phase 3 (L130–145): pure middle-phase functions of the Phase 2 histogram `hist` -/
+
+/-- Transpose `ntokens_by_expert_by_rank = ntokens_by_rank_by_expert.T` (fixed listing 133). -/
+def histTranspose (hist : Hist) (e r : Nat) : Nat := hist r e
+
+/-- Per-expert count `ntokens_by_expert = tl.sum(ntokens_by_expert_by_rank, axis=1)`
+computed from histogram `hist` (fixed listing 136). -/
+def ntokensByExpertFrom (cfg : RoutingConfig) (hist : Hist) (e : Nat) : Nat :=
+  ∑ r ∈ Finset.range cfg.tpSize, histTranspose hist e r
+
+/-- Per-expert padded slot count `ntokens_pad_by_expert = tl.cdiv(ntokens_by_expert, TILE_SIZE_M) * TILE_SIZE_M`
+computed from histogram `hist` (fixed listing 137). -/
+def ntokensPadByExpertFrom (cfg : RoutingConfig) (hist : Hist) (e : Nat) : Nat :=
+  cdiv (ntokensByExpertFrom cfg hist e) cfg.tileSizeM * cfg.tileSizeM
+
+/-- Inclusive expert padded prefix sum `ntokens_pad_by_expert_acc = tl.cumsum(ntokens_pad_by_expert, axis=0)`
+computed from histogram `hist` (fixed listing 138, 142). -/
+def ntokensPadByExpertAccFrom (cfg : RoutingConfig) (hist : Hist) (e : Nat) : Nat :=
+  ∑ e' ∈ Finset.range (e + 1), ntokensPadByExpertFrom cfg hist e'
+
+/-- Inclusive rank-within-expert prefix sum `ntokens_by_expert_by_rank_acc = tl.cumsum(ntokens_by_expert_by_rank, axis=1)`
+computed from histogram `hist` (fixed listing 135, 143). -/
+def ntokensByExpertByRankAccFrom (hist : Hist) (e r : Nat) : Nat :=
+  ∑ r' ∈ Finset.range (r + 1), histTranspose hist e r'
+
+/-- Total padded slots `M_pad = tl.sum(ntokens_pad_by_expert)` computed from histogram `hist`
+(fixed listing 139–140). -/
+def mPadFrom (cfg : RoutingConfig) (hist : Hist) : Nat :=
+  ∑ e ∈ Finset.range cfg.numExperts, ntokensPadByExpertFrom cfg hist e
+
+theorem ntokensByExpertFrom_countBucket (cfg : RoutingConfig) (topkIds : Nat → Nat) (e : Nat) :
+    ntokensByExpertFrom cfg (countBucket cfg topkIds) e = countExpert cfg topkIds e :=
+  sum_countBucket_eq_countExpert cfg topkIds e
+
+theorem ntokensPadByExpertFrom_countBucket (cfg : RoutingConfig) (topkIds : Nat → Nat) (e : Nat) :
+    ntokensPadByExpertFrom cfg (countBucket cfg topkIds) e = padCountExpert cfg topkIds e := by
+  unfold ntokensPadByExpertFrom padCountExpert padTilesExpert
+  rw [ntokensByExpertFrom_countBucket]
+
+theorem ntokensPadByExpertAccFrom_countBucket (cfg : RoutingConfig) (topkIds : Nat → Nat) :
+    ntokensPadByExpertAccFrom cfg (countBucket cfg topkIds) = ntokensPadByExpertAcc cfg topkIds := by
+  funext e
+  unfold ntokensPadByExpertAccFrom ntokensPadByExpertAcc
+  exact Finset.sum_congr rfl fun e' _ => ntokensPadByExpertFrom_countBucket cfg topkIds e'
+
+theorem ntokensByExpertByRankAccFrom_countBucket (cfg : RoutingConfig) (topkIds : Nat → Nat) :
+    ntokensByExpertByRankAccFrom (countBucket cfg topkIds) = ntokensByExpertByRankAcc cfg topkIds :=
+  rfl
+
+theorem mPadFrom_countBucket (cfg : RoutingConfig) (topkIds : Nat → Nat) :
+    mPadFrom cfg (countBucket cfg topkIds) = mPad cfg topkIds := by
+  unfold mPadFrom mPad
+  exact Finset.sum_congr rfl fun e _ => ntokensPadByExpertFrom_countBucket cfg topkIds e
+
 /-- Phase 4 padding buffer (`allgather_group_gemm_fixed.py:148-151`): writes `0xffffffff` (`-1`)
 to every lane `o < M_pad` and leaves arbitrary `stale` memory untouched outside `[0, M_pad)`. -/
 def padInitBuffer (mPad : Nat) (stale : Nat → Int) : Nat → Int :=
   fun o => if o < mPad then padSentinel else stale o
 
 /-- One relaxed `atomic_add` + scatter `tl.store` step in Phase 5
-(`allgather_group_gemm_fixed.py:153-169`). -/
+(`allgather_group_gemm_fixed.py:153-169`), taking the Phase 3 prefix-sum tables
+`padByExpertAcc` and `byExpertByRankAcc` derived from the Phase 2 histogram. -/
 def scatterStep (cfg : RoutingConfig) (topkIds : Nat → Nat)
-    (st : (Nat → Nat → Nat) × (Nat → Int)) (t : Fin cfg.M) :
-    (Nat → Nat → Nat) × (Nat → Int) :=
+    (padByExpertAcc : Nat → Nat) (byExpertByRankAcc : Nat → Nat → Nat)
+    (st : Hist × (Nat → Int)) (t : Fin cfg.M) :
+    Hist × (Nat → Int) :=
   let e := topkIds t.val
   let r := cfg.rankOf t.val
-  let offByExpertPad := if e = 0 then 0 else ntokensPadByExpertAcc cfg topkIds (e - 1)
-  let offInExpertByRank := if r = 0 then 0 else ntokensByExpertByRankAcc cfg topkIds e (r - 1)
+  let offByExpertPad := if e = 0 then 0 else padByExpertAcc (e - 1)
+  let offInExpertByRank := if r = 0 then 0 else byExpertByRankAcc e (r - 1)
   let tokIdx := st.1 r e
   let dst := offByExpertPad + offInExpertByRank + tokIdx
   (histStep cfg topkIds st.1 t, fun o => if o = dst then (t.val : Int) else st.2 o)
 
-/-- Phase 5 scatter execution along arbitrary atomic schedule `schedScatter`. -/
-def runScatterPhase (cfg : RoutingConfig) (topkIds : Nat → Nat) (init : Nat → Int)
-    (schedScatter : List (Fin cfg.M)) : (Nat → Nat → Nat) × (Nat → Int) :=
-  schedScatter.foldl (scatterStep cfg topkIds) (fun _ _ => 0, init)
+/-- Phase 5 scatter execution along arbitrary atomic schedule `schedScatter`, starting from the
+zeroed counter table (modelling the L147 counter reset) and Phase 4 buffer `init`. -/
+def runScatterPhase (cfg : RoutingConfig) (topkIds : Nat → Nat)
+    (padByExpertAcc : Nat → Nat) (byExpertByRankAcc : Nat → Nat → Nat)
+    (init : Nat → Int) (schedScatter : List (Fin cfg.M)) : Hist × (Nat → Int) :=
+  schedScatter.foldl (scatterStep cfg topkIds padByExpertAcc byExpertByRankAcc) (fun _ _ => 0, init)
 
 /-- Complete 5-phase model of `calc_sorted_gather_index_kernel`
 (`allgather_group_gemm_fixed.py:89-169`), returning
-`(ntokens_by_rank_by_expert, M_pad, sorted_pad_gather_index)`. -/
+`(ntokens_by_rank_by_expert, M_pad, sorted_pad_gather_index)`.
+Phase 2 (`runHistPhase`) feeds Phase 3 (`ntokensPadByExpertAccFrom`, `ntokensByExpertByRankAccFrom`,
+`mPadFrom`), whose outputs feed Phase 4 (`padInitBuffer`), Phase 5 (`runScatterPhase`), and the
+returned `M_pad`. -/
 def runCalcSortedGatherIndex (cfg : RoutingConfig) (topkIds : Nat → Nat) (stale : Nat → Int)
-    (schedHist schedScatter : List (Fin cfg.M)) : (Nat → Nat → Nat) × Nat × (Nat → Int) :=
-  let _hist := runHistPhase cfg topkIds schedHist
-  let mp := mPad cfg topkIds
+    (schedHist schedScatter : List (Fin cfg.M)) : Hist × Nat × (Nat → Int) :=
+  let hist := runHistPhase cfg topkIds schedHist
+  let padAcc := ntokensPadByExpertAccFrom cfg hist
+  let rankAcc := ntokensByExpertByRankAccFrom hist
+  let mp := mPadFrom cfg hist
   let init := padInitBuffer mp stale
-  let (cnt, sorted) := runScatterPhase cfg topkIds init schedScatter
+  let (cnt, sorted) := runScatterPhase cfg topkIds padAcc rankAcc init schedScatter
   (cnt, mp, sorted)
 
 /-- Distinct bucket-slot triples `(e, r, k)` map to distinct offsets in `sorted_pad_gather_index`. -/
@@ -566,7 +660,8 @@ atomic schedule:
 private theorem scatter_prefix_inv (cfg : RoutingConfig) (topkIds : Nat → Nat)
     (hvalid : ValidTopkIds cfg topkIds) (init : Nat → Int) :
     ∀ l : List (Fin cfg.M), l.Nodup →
-      let res := runScatterPhase cfg topkIds init l
+      let res := runScatterPhase cfg topkIds
+        (ntokensPadByExpertAcc cfg topkIds) (ntokensByExpertByRankAcc cfg topkIds) init l
       (∀ r e, res.1 r e =
         (l.filter (fun t => decide (cfg.rankOf t.val = r ∧ topkIds t.val = e))).length) ∧
       (∀ t ∈ l, ∃ k < res.1 (cfg.rankOf t.val) (topkIds t.val),
@@ -591,9 +686,11 @@ private theorem scatter_prefix_inv (cfg : RoutingConfig) (topkIds : Nat → Nat)
       have hdisj := (List.nodup_append.mp hnodup).2.2
       exact fun h => hdisj t h t (List.mem_singleton.mpr rfl) rfl
     obtain ⟨hcnt, htok, hslot, hframe⟩ := ih hnodup_l
-    set prev := runScatterPhase cfg topkIds init l with hprev
-    have hstep : runScatterPhase cfg topkIds init (l ++ [t]) =
-        scatterStep cfg topkIds prev t := by
+    set padAcc := ntokensPadByExpertAcc cfg topkIds
+    set rankAcc := ntokensByExpertByRankAcc cfg topkIds
+    set prev := runScatterPhase cfg topkIds padAcc rankAcc init l with hprev
+    have hstep : runScatterPhase cfg topkIds padAcc rankAcc init (l ++ [t]) =
+        scatterStep cfg topkIds padAcc rankAcc prev t := by
       unfold runScatterPhase
       rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
       rfl
@@ -613,15 +710,15 @@ private theorem scatter_prefix_inv (cfg : RoutingConfig) (topkIds : Nat → Nat)
       rw [h1, ← hcnt r₀ e₀] at hle
       omega
     set dst := expertPadStart cfg topkIds e₀ + rankStart cfg topkIds e₀ r₀ + k₀ with hdst_def
-    have hdst_eq : (if e₀ = 0 then 0 else ntokensPadByExpertAcc cfg topkIds (e₀ - 1)) +
-        (if r₀ = 0 then 0 else ntokensByExpertByRankAcc cfg topkIds e₀ (r₀ - 1)) + k₀ = dst := by
+    have hdst_eq : (if e₀ = 0 then 0 else padAcc (e₀ - 1)) +
+        (if r₀ = 0 then 0 else rankAcc e₀ (r₀ - 1)) + k₀ = dst := by
       rw [expertPadStart_eq_acc, rankStart_eq_acc]
-    have hres_fst : (scatterStep cfg topkIds prev t).1 = histStep cfg topkIds prev.1 t := rfl
-    have hres_snd : ∀ o, (scatterStep cfg topkIds prev t).2 o =
+    have hres_fst : (scatterStep cfg topkIds padAcc rankAcc prev t).1 = histStep cfg topkIds prev.1 t := rfl
+    have hres_snd : ∀ o, (scatterStep cfg topkIds padAcc rankAcc prev t).2 o =
         if o = dst then (t.val : Int) else prev.2 o := by
       intro o
       simp only [scatterStep, ← he₀_def, ← hr₀_def, ← hk₀_def, hdst_eq]
-    have hcnt' : ∀ r e, (scatterStep cfg topkIds prev t).1 r e =
+    have hcnt' : ∀ r e, (scatterStep cfg topkIds padAcc rankAcc prev t).1 r e =
         ((l ++ [t]).filter (fun x => decide (cfg.rankOf x.val = r ∧ topkIds x.val = e))).length := by
       intro r e
       rw [hres_fst, List.filter_append, List.length_append]
@@ -711,6 +808,25 @@ structure SortedGatherTables (cfg : RoutingConfig) (topkIds : Nat → Nat)
   cover : ∀ t < cfg.M, ∃! p : Nat × Nat, p.1 < ntilesPad ∧ p.2 < cfg.tileSizeM ∧
     sortedIds (p.1 * cfg.tileSizeM + p.2) = (t : Int)
 
+/-- Rewrite lemma connecting the composed histogram → middle-phase → pad → scatter pipeline
+to the specification prefix sums and `mPad` via `histPhase_order_independent`. -/
+theorem runCalcSortedGatherIndex_eq_of_histSchedule (cfg : RoutingConfig) (topkIds : Nat → Nat)
+    (stale : Nat → Int) (schedHist schedScatter : List (Fin cfg.M))
+    (hHist : IsAtomicSchedule cfg.M schedHist) :
+    runCalcSortedGatherIndex cfg topkIds stale schedHist schedScatter =
+      let mp := mPad cfg topkIds
+      let init := padInitBuffer mp stale
+      let (cnt, sorted) := runScatterPhase cfg topkIds
+        (ntokensPadByExpertAcc cfg topkIds) (ntokensByExpertByRankAcc cfg topkIds)
+        init schedScatter
+      (cnt, mp, sorted) := by
+  have hHist_eq : runHistPhase cfg topkIds schedHist = countBucket cfg topkIds :=
+    funext fun r => funext fun e => histPhase_order_independent cfg topkIds schedHist hHist r e
+  unfold runCalcSortedGatherIndex
+  dsimp only
+  rw [hHist_eq, ntokensPadByExpertAccFrom_countBucket,
+    ntokensByExpertByRankAccFrom_countBucket, mPadFrom_countBucket]
+
 /-- **Headline Part 1 theorem (atomic-order-independence of `calc_sorted_gather_index_kernel`)**:
 for ANY `ValidTopkIds`, ANY pre-kernel stale memory `stale`, and ANY two atomic schedules
 `schedHist` and `schedScatter` (`IsAtomicSchedule cfg.M`), `runCalcSortedGatherIndex` produces:
@@ -727,18 +843,22 @@ theorem calcSortedGatherIndex_order_independent (cfg : RoutingConfig) (topkIds :
     (∀ r e, out.1 r e = countBucket cfg topkIds r e) ∧
     out.2.1 = mPad cfg topkIds ∧
     SortedGatherTables cfg topkIds (ntilesPad cfg topkIds) out.2.2 (preExpertOfTile cfg topkIds) := by
-  have _ := histPhase_order_independent cfg topkIds schedHist hHist
+  dsimp only
+  rw [runCalcSortedGatherIndex_eq_of_histSchedule cfg topkIds stale schedHist schedScatter hHist]
+  set padAcc := ntokensPadByExpertAcc cfg topkIds
+  set rankAcc := ntokensByExpertByRankAcc cfg topkIds
   obtain ⟨hcnt, htok, hslot, hframe⟩ :=
     scatter_prefix_inv cfg topkIds hvalid (padInitBuffer (mPad cfg topkIds) stale)
       schedScatter hScatter.1
-  have hcnt_eq : ∀ r e, (runScatterPhase cfg topkIds (padInitBuffer (mPad cfg topkIds) stale)
-      schedScatter).1 r e = countBucket cfg topkIds r e := by
+  have hcnt_eq : ∀ r e, (runScatterPhase cfg topkIds padAcc rankAcc
+      (padInitBuffer (mPad cfg topkIds) stale) schedScatter).1 r e = countBucket cfg topkIds r e := by
     intro r e
     rw [hcnt r e]
     unfold countBucket
     rw [← List.toFinset_card_of_nodup (hScatter.1.filter _)]
     congr 1; ext t; simp [List.mem_toFinset, hScatter.2 t]
-  set srt := (runScatterPhase cfg topkIds (padInitBuffer (mPad cfg topkIds) stale) schedScatter).2
+  set srt := (runScatterPhase cfg topkIds padAcc rankAcc
+    (padInitBuffer (mPad cfg topkIds) stale) schedScatter).2
   refine ⟨hcnt_eq, rfl, ⟨rfl, ntilesPad_le_numBlockM cfg topkIds hvalid, ?_, ?_, ?_⟩⟩
   · intro u hu
     exact (preExpertOfTile_spec cfg topkIds hu).1
@@ -753,8 +873,9 @@ theorem calcSortedGatherIndex_order_independent (cfg : RoutingConfig) (topkIds :
     by_cases hocc : ∃ e < cfg.numExperts, ∃ r < cfg.tpSize, ∃ k < countBucket cfg topkIds r e,
         o = expertPadStart cfg topkIds e + rankStart cfg topkIds e r + k
     · obtain ⟨e, he, r, hr, k, hk, ho_eq⟩ := hocc
-      have hk' : k < (runScatterPhase cfg topkIds (padInitBuffer (mPad cfg topkIds) stale)
-          schedScatter).1 r e := by rw [hcnt_eq]; exact hk
+      have hk' : k < (runScatterPhase cfg topkIds padAcc rankAcc
+          (padInitBuffer (mPad cfg topkIds) stale) schedScatter).1 r e := by
+        rw [hcnt_eq]; exact hk
       obtain ⟨t, -, -, hte, hval⟩ := hslot e he r hr k hk'
       -- Show `e = preExpertOfTile cfg topkIds u`.
       have hpad_lo : expertPadStart cfg topkIds e ≤ o := by omega
@@ -834,8 +955,9 @@ theorem calcSortedGatherIndex_order_independent (cfg : RoutingConfig) (topkIds :
       omega
     obtain ⟨e', he', r', hr', k', hk', ho'_eq⟩ := hocc'
     -- Show `o' = o` by proving `e' = e`, `r' = r`, and `k' = k` (injectivity of slot assignment).
-    have hk'_cnt : k' < (runScatterPhase cfg topkIds (padInitBuffer (mPad cfg topkIds) stale)
-        schedScatter).1 r' e' := by rw [hcnt_eq]; exact hk'
+    have hk'_cnt : k' < (runScatterPhase cfg topkIds padAcc rankAcc
+        (padInitBuffer (mPad cfg topkIds) stale) schedScatter).1 r' e' := by
+      rw [hcnt_eq]; exact hk'
     obtain ⟨t', -, ht'r, ht'e, ht'val⟩ := hslot e' he' r' hr' k' hk'_cnt
     have ht'_eq : t'.val = t := by
       have : (t'.val : Int) = (t : Int) := ht'val.symm.trans (by rw [← ho'_eq]; exact hval'_srt)
@@ -849,13 +971,17 @@ theorem calcSortedGatherIndex_order_independent (cfg : RoutingConfig) (topkIds :
       have huniq_val : ∀ (l : List (Fin cfg.M)), l.Nodup →
           ∀ (o₁ o₂ : Nat),
             (∃ e₁ < cfg.numExperts, ∃ r₁ < cfg.tpSize,
-              ∃ k₁ < (runScatterPhase cfg topkIds (padInitBuffer (mPad cfg topkIds) stale) l).1 r₁ e₁,
+              ∃ k₁ < (runScatterPhase cfg topkIds padAcc rankAcc
+                (padInitBuffer (mPad cfg topkIds) stale) l).1 r₁ e₁,
               o₁ = expertPadStart cfg topkIds e₁ + rankStart cfg topkIds e₁ r₁ + k₁) →
             (∃ e₂ < cfg.numExperts, ∃ r₂ < cfg.tpSize,
-              ∃ k₂ < (runScatterPhase cfg topkIds (padInitBuffer (mPad cfg topkIds) stale) l).1 r₂ e₂,
+              ∃ k₂ < (runScatterPhase cfg topkIds padAcc rankAcc
+                (padInitBuffer (mPad cfg topkIds) stale) l).1 r₂ e₂,
               o₂ = expertPadStart cfg topkIds e₂ + rankStart cfg topkIds e₂ r₂ + k₂) →
-            (runScatterPhase cfg topkIds (padInitBuffer (mPad cfg topkIds) stale) l).2 o₁ =
-              (runScatterPhase cfg topkIds (padInitBuffer (mPad cfg topkIds) stale) l).2 o₂ →
+            (runScatterPhase cfg topkIds padAcc rankAcc
+              (padInitBuffer (mPad cfg topkIds) stale) l).2 o₁ =
+              (runScatterPhase cfg topkIds padAcc rankAcc
+                (padInitBuffer (mPad cfg topkIds) stale) l).2 o₂ →
             o₁ = o₂ := by
         intro l
         induction l using List.reverseRecOn with
@@ -869,9 +995,11 @@ theorem calcSortedGatherIndex_order_independent (cfg : RoutingConfig) (topkIds :
             (List.nodup_append.mp hnd).2.2 x hm x (List.mem_singleton.mpr rfl) rfl
           obtain ⟨hcntL, -, hslotL, -⟩ :=
             scatter_prefix_inv cfg topkIds hvalid (padInitBuffer (mPad cfg topkIds) stale) l hnd_l
-          set prev := runScatterPhase cfg topkIds (padInitBuffer (mPad cfg topkIds) stale) l
-          have hstep : runScatterPhase cfg topkIds (padInitBuffer (mPad cfg topkIds) stale) (l ++ [x]) =
-              scatterStep cfg topkIds prev x := by
+          set prev := runScatterPhase cfg topkIds padAcc rankAcc
+            (padInitBuffer (mPad cfg topkIds) stale) l
+          have hstep : runScatterPhase cfg topkIds padAcc rankAcc
+              (padInitBuffer (mPad cfg topkIds) stale) (l ++ [x]) =
+              scatterStep cfg topkIds padAcc rankAcc prev x := by
             unfold runScatterPhase; rw [List.foldl_append, List.foldl_cons, List.foldl_nil]; rfl
           rw [hstep] at h₁ h₂ hveq
           set ex := topkIds x.val with hex_def
@@ -887,14 +1015,14 @@ theorem calcSortedGatherIndex_order_independent (cfg : RoutingConfig) (topkIds :
               simp only [List.filter_cons, List.filter_nil, ← hrx_def, ← hex_def, and_self,
                 decide_true, ↓reduceIte, List.length_singleton]
             rw [h1, ← hcntL rx ex] at hle; omega
-          have hstep_snd : ∀ o, (scatterStep cfg topkIds prev x).2 o =
+          have hstep_snd : ∀ o, (scatterStep cfg topkIds padAcc rankAcc prev x).2 o =
               if o = dstx then (x.val : Int) else prev.2 o := by
             intro o
-            simp only [scatterStep, expertPadStart_eq_acc, rankStart_eq_acc]
+            simp only [scatterStep, padAcc, rankAcc, expertPadStart_eq_acc, rankStart_eq_acc]
             rfl
           have hsplit_occ : ∀ o,
               (∃ e₁ < cfg.numExperts, ∃ r₁ < cfg.tpSize,
-                ∃ k₁ < (scatterStep cfg topkIds prev x).1 r₁ e₁,
+                ∃ k₁ < (scatterStep cfg topkIds padAcc rankAcc prev x).1 r₁ e₁,
                 o = expertPadStart cfg topkIds e₁ + rankStart cfg topkIds e₁ r₁ + k₁) →
               o = dstx ∨
               (o ≠ dstx ∧ ∃ e₁ < cfg.numExperts, ∃ r₁ < cfg.tpSize,
@@ -991,9 +1119,10 @@ theorem histPhase_structure
       barSite.call = .extra .barrier :=
   ⟨_, _, _, _, rfl, ⟨_, _, _, rfl⟩, rfl⟩
 
-/-- `padPhase` (`RoutingSources.lean`, fixed listing 148–151) lowers by `rfl` to code (storing the
-two's-complement int32 sentinel `-1 = Int32Bits.toInt { bits := 0xffffffff#32 }` across `[0, M_pad)`)
-followed by a `__syncthreads()` CTA barrier site. -/
+/-- `padPhase` (`RoutingSources.lean`, fixed listing 148–151) lowers by `rfl` to a single `.code`
+node followed by a `__syncthreads()` CTA barrier site (node shape only; the `0xffffffff` padding
+store inside `stmts` is checked against the Python AST by `check_sources.py`, not by this Lean
+statement). -/
 theorem padPhase_structure (sorted : RegionName) (BS : Nat) (mPad : Int) :
     ∃ stmts barSite,
       (padPhase sorted BS mPad).nodes = [.code stmts, .site barSite] ∧
@@ -1022,7 +1151,7 @@ theorem scatterPhase_structure
 #axiomsClean padPhase_structure
 #axiomsClean scatterPhase_structure
 
-/-! ## Section 5: `SwizzlePerm` (un-vendored swizzle kernel contract) and B3(b) stream handoff -/
+/-! ## Section 5: `SwizzlePerm` (un-vendored swizzle kernel contract) and `RoutingTables` bridge -/
 
 /-- Contract for the un-vendored `threadblock_swizzle_ag_moe_kernel`
 (`triton_dist.kernels.nvidia.threadblock_swizzle_ag_moe_triton` at pin `7908e4ea`, launched at
@@ -1124,59 +1253,17 @@ info: Trust assumptions used by calcSortedGatherIndex_swizzle_discharges_routing
 #guard_msgs in
 #print_trust_assumptions calcSortedGatherIndex_swizzle_discharges_routingTables
 
-/-! ### B3(b) `same_rank_current_stream_order` handoff (L186 → L238 → L456) -/
-
-/-- B3(b) use witnessing `calc_sorted_gather_index_kernel` (L186) ordered before
-`threadblock_swizzle_ag_moe_kernel` (L238) on rank `rank`'s current CUDA stream `streamId`. -/
-def calcToSwizzleUse (rank : Rank) (streamId : Nat) : CurrentStreamOrder.Use where
-  stream := ⟨rank, streamId⟩
-  first := ⟨gridAgent rank 0, "allgather_group_gemm_fixed.py:186", 0⟩
-  second := ⟨gridAgent rank 0, "allgather_group_gemm_fixed.py:238", 0⟩
-  submission := 0
-  later := .queued ⟨rank, streamId⟩ 1
-
-/-- B3(b) use witnessing `threadblock_swizzle_ag_moe_kernel` (L238) ordered before
-`kernel_consumer_m_parallel_scatter_group_gemm` (L456) on rank `rank`'s current CUDA stream
-`streamId`. -/
-def swizzleToConsumerUse (rank : Rank) (streamId : Nat) : CurrentStreamOrder.Use where
-  stream := ⟨rank, streamId⟩
-  first := ⟨gridAgent rank 0, "allgather_group_gemm_fixed.py:238", 0⟩
-  second := ⟨gridAgent rank 0, "allgather_group_gemm_fixed.py:456", 0⟩
-  submission := 1
-  later := .queued ⟨rank, streamId⟩ 2
-
-theorem calcToSwizzleUse_admitted (rank : Rank) (streamId : Nat) :
-    (calcToSwizzleUse rank streamId).Admitted := by
-  refine ⟨rfl, rfl, ?_, rfl, Nat.zero_lt_one⟩
-  intro h
-  have := congrArg Prod.fst h
-  simp [calcToSwizzleUse] at this
-
-theorem swizzleToConsumerUse_admitted (rank : Rank) (streamId : Nat) :
-    (swizzleToConsumerUse rank streamId).Admitted := by
-  refine ⟨rfl, rfl, ?_, rfl, Nat.lt_succ_self 1⟩
-  intro h
-  have := congrArg Prod.fst h
-  simp [swizzleToConsumerUse] at this
-
-/-- Same-rank current-stream ordering handoff across the three D6 launches on rank `rank`
-(`calc_sorted_gather_index_kernel` L186 → `threadblock_swizzle_ag_moe_kernel` L238 →
-`kernel_consumer_m_parallel_scatter_group_gemm` L456), registered under B3(b)
-`same_rank_current_stream_order`. -/
-structure RoutingStreamOrder (rank : Rank) (streamId : Nat) : Prop where
-  calc_before_swizzle : Assumption.same_rank_current_stream_order (calcToSwizzleUse rank streamId)
-  swizzle_before_consumer : Assumption.same_rank_current_stream_order (swizzleToConsumerUse rank streamId)
-
 /-! ## Section 6: Whole-launch bridge into D6 `consumer_launch` and `consumer_barrier_launch` -/
 
-set_option linter.unusedVariables false in
 /-- **Whole-launch bridge into signed `Consumer.consumer_launch`**:
 discharges `RoutingTables` from `calc_sorted_gather_index_kernel` (for ANY atomic schedules
-`schedHist`, `schedScatter`) + `SwizzlePerm` (un-vendored `threadblock_swizzle_ag_moe_kernel`) +
-B3(b) `RoutingStreamOrder`, yielding the full 6-part distributed judgment (`SoundLaunch`, `DRF`,
-`¬ Fault`, `ImplementsAll`, `CanCompleteFromEveryPrefix`, `Completes`) on signed `consumerLaunch`
-with `expertOf := topkIds`. -/
-theorem routing_to_consumer_launch (σ₀ : DistState) (rank : Rank) (streamId : Nat)
+`schedHist`, `schedScatter`) + `SwizzlePerm` (un-vendored `threadblock_swizzle_ag_moe_kernel`),
+yielding the full 6-part distributed judgment (`SoundLaunch`, `DRF`, `¬ Fault`, `ImplementsAll`,
+`CanCompleteFromEveryPrefix`, `Completes`) on signed `consumerLaunch` with `expertOf := topkIds`.
+The stream handoff from the routing kernels (`allgather_group_gemm_fixed.py:186, 238`) into the
+consumer's starting memory `σ₀` (L456) is carried by the premises `hsorted_mem`, `hswiz`, and
+`hntp`. -/
+theorem routing_to_consumer_launch (σ₀ : DistState) (rank : Rank)
     (cfg : RoutingConfig) (K bk : Nat) (posBk : 0 < bk)
     (a b c sorted experts tiled ntiles : RegionName)
     (BN G N sam sak sbe sbk sbn scm scn : Nat)
@@ -1187,7 +1274,6 @@ theorem routing_to_consumer_launch (σ₀ : DistState) (rank : Rank) (streamId :
     (hvalid : ValidTopkIds cfg topkIds)
     (hHist : IsAtomicSchedule cfg.M schedHist)
     (hScatter : IsAtomicSchedule cfg.M schedScatter)
-    (hstream : RoutingStreamOrder rank streamId)
     (hsorted_mem : tbl (σ₀.view (gridAgent rank 0)) sorted =
       (runCalcSortedGatherIndex cfg topkIds stale schedHist schedScatter).2.2)
     (hswiz : SwizzlePerm (ntilesPad cfg topkIds) (preExpertOfTile cfg topkIds)
@@ -1221,11 +1307,12 @@ theorem routing_to_consumer_launch (σ₀ : DistState) (rank : Rank) (streamId :
     cfg.tileSizeM BN G N sam sak sbe sbk sbn scm scn cfg.numBlockM (ntilesPad cfg topkIds)
     x r topkIds symm reach w host bufs hgrid hntp hroute hgather gsrc
 
-set_option linter.unusedVariables false in
 /-- **Whole-launch bridge into post-#1432 `Consumer.consumer_barrier_launch`**:
-discharges `RoutingTables` from `calc_sorted_gather_index_kernel` + `SwizzlePerm` + B3(b)
-`RoutingStreamOrder` directly into the frontend launch across `__syncthreads()` (`barrierLaunch`). -/
-theorem routing_to_consumer_barrier_launch (σ₀ : DistState) (rank : Rank) (streamId : Nat)
+discharges `RoutingTables` from `calc_sorted_gather_index_kernel` + `SwizzlePerm` directly into
+the frontend launch across `__syncthreads()` (`barrierLaunch`). The stream handoff from the routing
+kernels (L186, L238) into the consumer's starting memory `σ₀` (L456) is carried by the premises
+`hsorted_mem`, `hswiz`, and `hntp`. -/
+theorem routing_to_consumer_barrier_launch (σ₀ : DistState) (rank : Rank)
     (cfg : RoutingConfig) (K bk : Nat) (posBk : 0 < bk)
     (a b c bar sorted experts tiled segS segE ntiles : RegionName)
     (BN G N sam sak sbe sbk sbn scm scn : Nat)
@@ -1236,7 +1323,6 @@ theorem routing_to_consumer_barrier_launch (σ₀ : DistState) (rank : Rank) (st
     (hvalid : ValidTopkIds cfg topkIds)
     (hHist : IsAtomicSchedule cfg.M schedHist)
     (hScatter : IsAtomicSchedule cfg.M schedScatter)
-    (hstream : RoutingStreamOrder rank streamId)
     (hsorted_mem : tbl (σ₀.view (gridAgent rank 0)) sorted =
       (runCalcSortedGatherIndex cfg topkIds stale schedHist schedScatter).2.2)
     (hswiz : SwizzlePerm (ntilesPad cfg topkIds) (preExpertOfTile cfg topkIds)
@@ -1275,9 +1361,10 @@ theorem routing_to_consumer_barrier_launch (σ₀ : DistState) (rank : Rank) (st
 `(schedHist₁, schedScatter₁)` and `(schedHist₂, schedScatter₂)` of `calc_sorted_gather_index_kernel`
 and ANY valid `SwizzlePerm` (even different swizzle permutations!), both launches are DRF and
 complete, and EVERY complete run from `σ₁` and EVERY complete run from `σ₂` write the **exact same**
-output cell at every `(t, n)` (`t < M`, `n < N`). -/
+output cell at every `(t, n)` (`t < M`, `n < N`). The stream handoff into `σ₁` and `σ₂` is carried
+by `hsorted₁`/`hsorted₂`, `hswiz₁`/`hswiz₂`, and `hntp₁`/`hntp₂`. -/
 theorem atomic_order_independent_consumer_output
-    (σ₁ σ₂ : DistState) (rank : Rank) (streamId : Nat)
+    (σ₁ σ₂ : DistState) (rank : Rank)
     (cfg : RoutingConfig) (K bk : Nat) (posBk : 0 < bk)
     (a b c sorted experts tiled ntiles : RegionName)
     (BN G N sam sak sbe sbk sbn scm scn : Nat)
@@ -1288,7 +1375,6 @@ theorem atomic_order_independent_consumer_output
     (hvalid : ValidTopkIds cfg topkIds)
     (hHist₁ : IsAtomicSchedule cfg.M schedHist₁) (hScatter₁ : IsAtomicSchedule cfg.M schedScatter₁)
     (hHist₂ : IsAtomicSchedule cfg.M schedHist₂) (hScatter₂ : IsAtomicSchedule cfg.M schedScatter₂)
-    (hstream : RoutingStreamOrder rank streamId)
     (hsorted₁ : tbl (σ₁.view (gridAgent rank 0)) sorted =
       (runCalcSortedGatherIndex cfg topkIds stale₁ schedHist₁ schedScatter₁).2.2)
     (hsorted₂ : tbl (σ₂.view (gridAgent rank 0)) sorted =
@@ -1321,13 +1407,13 @@ theorem atomic_order_independent_consumer_output
         f₂.mem.cell ⟨.global rank, c, t.val * scm + n * scn⟩ := by
   intro g l
   obtain ⟨-, hDRF₁, -, hImpl₁, -, hComp₁⟩ :=
-    routing_to_consumer_launch σ₁ rank streamId cfg K bk posBk a b c sorted experts tiled ntiles
+    routing_to_consumer_launch σ₁ rank cfg K bk posBk a b c sorted experts tiled ntiles
       BN G N sam sak sbe sbk sbn scm scn topkIds stale₁ schedHist₁ schedScatter₁ x r symm reach w
-      hvalid hHist₁ hScatter₁ hstream hsorted₁ hswiz₁ hntp₁ host bufs hgrid₁ hgather₁ gsrc
+      hvalid hHist₁ hScatter₁ hsorted₁ hswiz₁ hntp₁ host bufs hgrid₁ hgather₁ gsrc
   obtain ⟨-, hDRF₂, -, hImpl₂, -, hComp₂⟩ :=
-    routing_to_consumer_launch σ₂ rank streamId cfg K bk posBk a b c sorted experts tiled ntiles
+    routing_to_consumer_launch σ₂ rank cfg K bk posBk a b c sorted experts tiled ntiles
       BN G N sam sak sbe sbk sbn scm scn topkIds stale₂ schedHist₂ schedScatter₂ x r symm reach w
-      hvalid hHist₂ hScatter₂ hstream hsorted₂ hswiz₂ hntp₂ host bufs hgrid₂ hgather₂ gsrc
+      hvalid hHist₂ hScatter₂ hsorted₂ hswiz₂ hntp₂ host bufs hgrid₂ hgather₂ gsrc
   refine ⟨hDRF₁, hComp₁, hDRF₂, hComp₂, fun s₁ f₁ hr₁ hd₁ s₂ f₂ hr₂ hd₂ t n hn => ?_⟩
   rw [(hImpl₁.2 s₁ f₁ hr₁ hd₁).1 t n hn, (hImpl₂.2 s₂ f₂ hr₂ hd₂).1 t n hn, hweights]
 
@@ -1338,7 +1424,6 @@ theorem atomic_order_independent_consumer_output
 /--
 info: Trust assumptions used by routing_to_consumer_launch:
   d6_fixed_allgather_gathered (semantic source)
-  same_rank_current_stream_order (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions routing_to_consumer_launch
@@ -1346,7 +1431,6 @@ info: Trust assumptions used by routing_to_consumer_launch:
 /--
 info: Trust assumptions used by routing_to_consumer_barrier_launch:
   d6_fixed_allgather_gathered (semantic source)
-  same_rank_current_stream_order (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions routing_to_consumer_barrier_launch
@@ -1354,7 +1438,6 @@ info: Trust assumptions used by routing_to_consumer_barrier_launch:
 /--
 info: Trust assumptions used by atomic_order_independent_consumer_output:
   d6_fixed_allgather_gathered (semantic source)
-  same_rank_current_stream_order (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions atomic_order_independent_consumer_output
@@ -1526,7 +1609,7 @@ private theorem memVal_demoState_b (s : Nat → Int) (o : Nat) :
   tokens 2, 3, 4 by 1; expert 1 multiplies token 5 by 2)! -/
 theorem demo_two_atomic_orders_distinct_tables_same_output
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
-    (hstream : RoutingStreamOrder 0 0) (gsrc : Assumption.d6_fixed_allgather_gathered) :
+    (gsrc : Assumption.d6_fixed_allgather_gathered) :
     demoSortedA ≠ demoSortedB ∧
     RoutingTables demoCfg.M demoCfg.tileSizeM 3 demoCfg.numBlockM
       demoTiledM demoSortedA demoExpertIds demoTopkIds ∧
@@ -1580,10 +1663,10 @@ theorem demo_two_atomic_orders_distinct_tables_same_output
       fun q ik => bufOf (demoState sortedTbl) ⟨"a"⟩ 1 1 (finProdFinEquiv (q, ik.1)).val ik.2.val
     let pe0' : Fin demoCfg.tpSize := ⟨0, by decide⟩
     obtain ⟨-, hDRF, -, hImpl, -, hComp⟩ :=
-      routing_to_consumer_launch (DistState.single (demoState sortedTbl)) 0 0 demoCfg 1 1 Nat.one_pos
+      routing_to_consumer_launch (DistState.single (demoState sortedTbl)) 0 demoCfg 1 1 Nat.one_pos
         ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ sortedR expertsR tiledR ntilesR 1 1 1 1 1 1 1 1 1 1
         demoTopkIds demoStale sched sched x pe0' symm reach w
-        demoTopkIds_valid hs hs hstream
+        demoTopkIds_valid hs hs
         (by rw [htbl, tbl_demoState_sorted])
         (by rw [htbl, tbl_demoState_tiled, tbl_demoState_experts]; exact demoSwizzle_valid)
         (by rw [htbl, tbl_demoState_ntiles, demo_ntilesPad_eq]; rfl)
@@ -1629,12 +1712,52 @@ theorem demo_two_atomic_orders_distinct_tables_same_output
 /--
 info: Trust assumptions used by demo_two_atomic_orders_distinct_tables_same_output:
   d6_fixed_allgather_gathered (semantic source)
-  same_rank_current_stream_order (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions demo_two_atomic_orders_distinct_tables_same_output
 
 /-! ## Section 8: Must-fail negative theorems -/
+
+/-- **Histogram-schedule dependence witness**: replacing `schedHist` by the empty list `[]`
+genuinely changes `runCalcSortedGatherIndex`'s `M_pad` (`0 ≠ 6`) and `sorted_pad_gather_index`
+(`sorted[0] = 3 ≠ 0`), and the resulting table fails `RoutingTables` (slot `0` is overwritten). -/
+theorem empty_hist_schedule_breaks_output :
+    let outBad := runCalcSortedGatherIndex demoCfg demoTopkIds demoStale [] demoSchedA
+    outBad.2.1 = 0 ∧
+    outBad.2.2 0 = 3 ∧
+    outBad.2.1 ≠ (runCalcSortedGatherIndex demoCfg demoTopkIds demoStale demoSchedA demoSchedA).2.1 ∧
+    outBad.2.2 ≠ demoSortedA ∧
+    ¬ RoutingTables demoCfg.M demoCfg.tileSizeM 3 demoCfg.numBlockM
+      demoTiledM outBad.2.2 demoExpertIds demoTopkIds := by
+  intro outBad
+  have hmp : outBad.2.1 = 0 := by decide
+  have hs0 : outBad.2.2 0 = 3 := by decide
+  have hmp_ok : (runCalcSortedGatherIndex demoCfg demoTopkIds demoStale demoSchedA demoSchedA).2.1 = 6 := by
+    decide
+  have hne_s : outBad.2.2 ≠ demoSortedA := by
+    intro h
+    have h0 := congrFun h 0
+    rw [hs0, demoSortedA_vals.1] at h0
+    omega
+  refine ⟨hmp, hs0, by omega, hne_s, ?_⟩
+  intro hrt
+  obtain ⟨⟨pm, i⟩, ⟨hpm, hi, hval⟩, -⟩ := hrt.cover 0 (by decide)
+  have hpm3 : pm < 3 := hpm
+  have hi2 : i < 2 := hi
+  have hvals : outBad.2.2 0 = 3 ∧ outBad.2.2 1 = 1 ∧ outBad.2.2 2 = 99 ∧
+      outBad.2.2 3 = 99 ∧ outBad.2.2 4 = 99 ∧ outBad.2.2 5 = 99 := by decide
+  interval_cases pm <;> interval_cases i <;>
+    simp [demoCfg, demoTiledM, hvals.1, hvals.2.1, hvals.2.2.1, hvals.2.2.2.1,
+      hvals.2.2.2.2.1, hvals.2.2.2.2.2] at hval
+
+#axiomsClean empty_hist_schedule_breaks_output
+
+/--
+info: Trust assumptions used by empty_hist_schedule_breaks_output:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions empty_hist_schedule_breaks_output
 
 /-- **Must-fail negative 1 (omitted `0xffffffff` padding)**: if Phase 4's `0xffffffff` fill is
 omitted and stale `0` remains in padding lane 1 of tile 1 (`sorted[3] = 0`), then `RoutingTables`

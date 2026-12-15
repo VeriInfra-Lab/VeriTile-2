@@ -7,10 +7,12 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 Uses only public exports (zero `open private`) of
 `bench.dist.moe.allgather_group_gemm.Proofs.RoutingKernels`. Closed client checks covering:
 
-1. `routing_source_phases_instance`: structural correspondence (`rfl`) of the quoted
+1. `routing_source_phases_instance`: node-shape checks (`rfl`) of the quoted
    `calc_sorted_gather_index_kernel` phases (`histPhase`, `padPhase`, `scatterPhase` in
    `RoutingSources.lean`), confirming relaxed GPU `tl.atomic_add` sites and `__syncthreads()`
-   barriers, with zero trust assumptions.
+   barriers (`padPhase_structure` checks `[.code stmts, .site barSite]` and the barrier; the
+   `0xffffffff` store inside `stmts` is checked by `check_sources.py`), with zero trust
+   assumptions.
 2. `atomic_order_routingTables_instance`: two provably distinct relaxed-`atomic_add` schedules
    (`demoSchedA = [0, 1, 2, 3]` and `demoSchedB = [1, 0, 2, 3]`) produce distinct
    `sorted_token_ids` arrays (`[0, 1, 2, -1, 3, -1]` vs `[1, 0, 2, -1, 3, -1]`) that BOTH
@@ -18,15 +20,16 @@ Uses only public exports (zero `open private`) of
    assumptions.
 3. `two_atomic_orders_consumer_instance`: plugs both distinct `sorted_token_ids` tables into signed
    `consumerLaunch` on nonzero FP16-exact inputs (`a = [2, 3, 4, 5]`, `b = [1, 2]`), proving both
-   launches are DRF, complete, and write identical output cells `c = [2, 3, 4, 10]`, carrying ONLY
-   A20 `d6_fixed_allgather_gathered` and B3(b) `same_rank_current_stream_order`.
-4. `routing_barrier_launch_instance`: connects `calc_sorted_gather_index_kernel` + `SwizzlePerm` +
-   B3(b) `RoutingStreamOrder` directly into the post-#1432 frontend `barrierLaunch` across
-   `__syncthreads()`, carrying ONLY A20 `d6_fixed_allgather_gathered` and B3(b)
-   `same_rank_current_stream_order`.
-5. `routing_negatives_instance`: all three must-fail negatives (omitting `0xffffffff` padding,
-   non-atomic duplicate slot overwrite, and unswizzled `expert_ids`) violate `RoutingTables`, with
-   zero trust assumptions. -/
+   launches are DRF, complete, and write identical output cells `c = [2, 3, 4, 10]`, with the
+   stream handoff carried by `hsorted_mem`, `hswiz`, and `hntp` and carrying ONLY A20
+   `d6_fixed_allgather_gathered`.
+4. `routing_barrier_launch_instance`: connects `calc_sorted_gather_index_kernel` + `SwizzlePerm`
+   directly into the post-#1432 frontend `barrierLaunch` across `__syncthreads()` (stream handoff
+   carried by `hsorted_mem`, `hswiz`, and `hntp`), carrying ONLY A20
+   `d6_fixed_allgather_gathered`.
+5. `routing_negatives_instance`: histogram-schedule dependence (`empty_hist_schedule_breaks_output`)
+   plus all three must-fail negatives (omitting `0xffffffff` padding, non-atomic duplicate slot
+   overwrite, and unswizzled `expert_ids`) violate `RoutingTables`, with zero trust assumptions. -/
 
 namespace VeriTile.Tests.Dist.D6RoutingKernels
 
@@ -84,7 +87,7 @@ theorem atomic_order_routingTables_instance :
 arrays BOTH yield DRF, completion, and identical output `[2, 3, 4, 10]`. -/
 theorem two_atomic_orders_consumer_instance
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
-    (hstream : RoutingStreamOrder 0 0) (gsrc : Assumption.d6_fixed_allgather_gathered) :
+    (gsrc : Assumption.d6_fixed_allgather_gathered) :
     demoSortedA ≠ demoSortedB ∧
     let l := consumerLaunch ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ sortedR expertsR tiledR ntilesR 2 1 demoShape.bk 1
       demoShape.topk demoShape.M 1 demoShape.K 1 1 1 1 1 1 1 0 (3 * ((1 + 1 - 1) / 1)) symm reach w
@@ -103,7 +106,7 @@ theorem two_atomic_orders_consumer_instance
         fA.mem.cell ⟨.global 0, ⟨"c"⟩, 2⟩ = fB.mem.cell ⟨.global 0, ⟨"c"⟩, 2⟩ ∧
         fA.mem.cell ⟨.global 0, ⟨"c"⟩, 3⟩ = fB.mem.cell ⟨.global 0, ⟨"c"⟩, 3⟩) := by
   obtain ⟨hne, -, -, hDA, hCA, hDB, hCB, hOA, hOB⟩ :=
-    demo_two_atomic_orders_distinct_tables_same_output symm reach w hstream gsrc
+    demo_two_atomic_orders_distinct_tables_same_output symm reach w gsrc
   refine ⟨hne, hDA, hCA, hDB, hCB, fun sA fA hrA hdA sB fB hrB hdB => ?_⟩
   obtain ⟨a0, a1, a2, a3⟩ := hOA sA fA hrA hdA
   obtain ⟨b0, b1, b2, b3⟩ := hOB sB fB hrB hdB
@@ -113,7 +116,7 @@ theorem two_atomic_orders_consumer_instance
 `SoundLaunch`, `DRF`, `¬ Fault`, `CanCompleteFromEveryPrefix`, and `Completes`. -/
 theorem routing_barrier_launch_instance
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
-    (hstream : RoutingStreamOrder 0 0) (gsrc : Assumption.d6_fixed_allgather_gathered) :
+    (gsrc : Assumption.d6_fixed_allgather_gathered) :
     let l := barrierLaunch ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ ⟨"bar"⟩ sortedR expertsR tiledR ⟨"segS"⟩ ⟨"segE"⟩
       ntilesR 2 1 demoShape.bk 1 demoShape.topk demoShape.M 1 demoShape.K 1 1 1 1 1 1 1 0
       (3 * ((1 + 1 - 1) / 1)) symm reach w
@@ -129,10 +132,10 @@ theorem routing_barrier_launch_instance
     fun q ik => bufOf (demoState demoSortedB) ⟨"a"⟩ 1 1 (finProdFinEquiv (q, ik.1)).val ik.2.val
   let pe0' : Fin demoCfg.tpSize := ⟨0, by decide⟩
   obtain ⟨hS, hD, hNF, -, hCan, hComp⟩ :=
-    routing_to_consumer_barrier_launch (DistState.single (demoState demoSortedB)) 0 0 demoCfg
+    routing_to_consumer_barrier_launch (DistState.single (demoState demoSortedB)) 0 demoCfg
       1 1 Nat.one_pos ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ ⟨"bar"⟩ sortedR expertsR tiledR ⟨"segS"⟩ ⟨"segE"⟩ ntilesR
       1 1 1 1 1 1 1 1 1 1 demoTopkIds demoStale demoSchedB demoSchedB x pe0' symm reach w
-      demoTopkIds_valid demoSchedB_isAtomic demoSchedB_isAtomic hstream
+      demoTopkIds_valid demoSchedB_isAtomic demoSchedB_isAtomic
       (by rw [htbl]; funext o; simp [tbl, BlockState.readMemValue, BlockState.readMemTyped,
         demoState, demoMem, sortedR, tiledR]; rfl)
       (by
@@ -159,9 +162,15 @@ theorem routing_barrier_launch_instance
       gsrc
   exact ⟨hS, hD, hNF, hCan, hComp⟩
 
-/-- All three must-fail negatives: omitting `0xffffffff` padding, duplicate slot overwrite, and
-unswizzled `expert_ids` each refute `RoutingTables`. -/
+/-- Histogram-schedule dependence witness plus all three must-fail negatives: an empty histogram
+schedule breaks `M_pad`, `sorted_pad_gather_index`, and `RoutingTables`; omitting `0xffffffff`
+padding, duplicate slot overwrite, and unswizzled `expert_ids` each refute `RoutingTables`. -/
 theorem routing_negatives_instance :
+    ((runCalcSortedGatherIndex demoCfg demoTopkIds demoStale [] demoSchedA).2.1 ≠
+      (runCalcSortedGatherIndex demoCfg demoTopkIds demoStale demoSchedA demoSchedA).2.1 ∧
+     ¬ RoutingTables demoCfg.M demoCfg.tileSizeM 3 demoCfg.numBlockM
+        demoTiledM (runCalcSortedGatherIndex demoCfg demoTopkIds demoStale [] demoSchedA).2.2
+        demoExpertIds demoTopkIds) ∧
     (¬ RoutingTables demoCfg.M demoCfg.tileSizeM 3 demoCfg.numBlockM
         demoTiledM (fun o => if o = 3 then 0 else demoSortedA o) demoExpertIds demoTopkIds) ∧
     (¬ RoutingTables demoCfg.M demoCfg.tileSizeM 3 demoCfg.numBlockM
@@ -169,7 +178,8 @@ theorem routing_negatives_instance :
         demoExpertIds demoTopkIds) ∧
     (¬ RoutingTables demoCfg.M demoCfg.tileSizeM 3 demoCfg.numBlockM
         demoTiledM demoSortedA (fun pm => if pm = 2 then 1 else 0) demoTopkIds) :=
-  ⟨omit_padding_fails_routingTables, duplicate_slot_fails_routingTables,
+  ⟨⟨empty_hist_schedule_breaks_output.2.2.1, empty_hist_schedule_breaks_output.2.2.2.2⟩,
+   omit_padding_fails_routingTables, duplicate_slot_fails_routingTables,
    unswizzled_experts_fails_routingTables⟩
 
 #axiomsClean routing_source_phases_instance
@@ -195,7 +205,6 @@ info: Trust assumptions used by atomic_order_routingTables_instance:
 /--
 info: Trust assumptions used by two_atomic_orders_consumer_instance:
   d6_fixed_allgather_gathered (semantic source)
-  same_rank_current_stream_order (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions two_atomic_orders_consumer_instance
@@ -203,7 +212,6 @@ info: Trust assumptions used by two_atomic_orders_consumer_instance:
 /--
 info: Trust assumptions used by routing_barrier_launch_instance:
   d6_fixed_allgather_gathered (semantic source)
-  same_rank_current_stream_order (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions routing_barrier_launch_instance
