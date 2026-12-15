@@ -10,14 +10,14 @@ Zero-`open private` client exercising the two counterexample / finding families 
 `bench/dist/tutorials/T03/Proofs/HostFindings.lean`:
 
 - **N1** (`T03:277` `(1,)` host signal buffer is out of bounds for `WORLD_SIZE` words):
-  1. Class 1a source-level OOB directly from verbatim `SourceCases` bodies (`WORLD_SIZE = 2` and `4`);
+  1. Source connection: verbatim `SourceCases` bodies emit OOB events against hand-bound `hostSignalAllocWords = 1` (`WORLD_SIZE = 2` and `4`; classed 1b overall);
   2. Class 1b `WORLD_SIZE = 2` concrete completing run witness on `RoundOrder.Grid.launch`
      (both K3 `1 × 2` and K4 `2 × 1`) + positive contrast under `(2,)` allocation;
   3. Class 1b signed 4-rank `K3Grid.k3Launch` and `K4Grid.k4Launch` (all `1 ≤ src < 4` accesses
      and K4 relay accesses fail `checkedSignalEvent 1` and pass `checkedSignalEvent 4`, paired
      with `k3_completes` and `k4_completes` for non-vacuity).
 - **N5** (`WORLD_SIZE > threads`, under-threaded waiting CTA):
-  1. Class 1a source-level off-roster sends & skipped waits at `WORLD_SIZE = 3, threads = 2`
+  1. Source connection: verbatim `SourceCases` off-roster sends & skipped waits at scaled-down `WORLD_SIZE = 3, threads = 2` (classed 1b overall)
      paired with `#1643`'s `T03Overlap.off_roster` at `129/128` (K3) and `1025/1024` (K4);
   2. **N5a** (Class 1b, `rounds = 1`, `WORLD_SIZE = 3, threads = 2`): concrete non-vacuous run on
      `RoundOrder.Grid.launch` (both K3 and K4) where PE 0's kernel retires with stale sentinel
@@ -99,7 +99,7 @@ theorem gridFixture_sources (n l rounds : Nat) :
 
 /-- **N1 client (style of `k15_host_n_word_allocation_oob`)**:
 under the pinned T03 host's `(1,)` signal buffer (`hostSignalAllocWords = 1`, `T03:277`):
-1. Class 1a: verbatim `SourceCases` K3 and K4 bodies emit OOB accesses at `WORLD_SIZE = 2`
+1. Source connection (1b overall, hand-bound `hostSignalAllocWords = 1`): verbatim `SourceCases` K3 and K4 bodies emit OOB accesses at `WORLD_SIZE = 2`
    (exact boundary offset `1` → `"pointer view: access outside allocation"`) and `WORLD_SIZE = 4`
    (offset `2` → `"pointer view: pointer outside allocation"`, including K4's relay CTA), all
    accepted under the repaired `(WORLD_SIZE,)` allocation;
@@ -112,7 +112,7 @@ under the pinned T03 host's `(1,)` signal buffer (`hostSignalAllocWords = 1`, `T
    (plus K4's relay accesses at `otherNode r ≥ 2`) fail `checkedSignalEvent 1` and pass
    `checkedSignalEvent 4`. -/
 theorem t03_n1_host_1word_allocation_oob :
-    -- 1. Class 1a source-level OOB (K3 + K4, WORLD_SIZE = 2 and 4)
+    -- 1. Source connection: verbatim SourceCases OOB against hand-bound 1-word alloc (K3 + K4, WORLD_SIZE = 2 and 4)
     ((∀ k4 : Bool,
         (∃ evs,
           sourceCtaEvents k4 2 2 (if k4 then 1024 else 128) 1 0 = some evs ∧
@@ -229,7 +229,7 @@ theorem t03_n1_host_1word_allocation_oob :
 
 /-! ## 2. N5 — Under-threaded waiting CTA (`WORLD_SIZE > threads`) -/
 
-/-- **N5 source client (Class 1a)**: pairs our `WORLD_SIZE = 3, threads = 2` verbatim
+/-- **N5 source connection client (`model counterexample` (1b))**: pairs our scaled-down `WORLD_SIZE = 3, threads = 2` verbatim
 `SourceCases` extraction (`t03_source_underthreaded_pe0`: PE 2 publishes `flag[2] = 11` to
 PE 0 while PE 0's lanes `0, 1` never wait on `flag[2]`) with `#1643`'s pinned-width
 coverage failure (`T03Overlap.off_roster` at `129/128` for K3 and `1025/1024` for K4). -/

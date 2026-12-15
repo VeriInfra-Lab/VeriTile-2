@@ -6,9 +6,10 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! # Tutorial 03 host-side and under-threaded execution findings (N1 and N5, #1709)
 
-This module proves two counterexample/finding theorems for Tutorial 03 (`K3`
-`all_gather_push_1d_kernel` and `K4` `all_gather_push_2d_kernel`) with zero
-trust assumptions:
+This module proves two `model counterexample` (1b) findings in the Lean model of
+the pinned Tutorial 03 (`K3` `all_gather_push_1d_kernel` and `K4`
+`all_gather_push_2d_kernel`) source with zero trust assumptions (no registered
+reading required; model-level results, not hardware observations):
 
 1. **N1 — Host `(1,)` signal buffer OOB (`T03:277`)**:
    The pinned host (`03-inter-node-allgather.py:277`) allocates
@@ -16,14 +17,15 @@ trust assumptions:
    `int64` word, 8 bytes) per double-buffer bank, whereas both K3 (`T03:73,91`)
    and K4 (`T03:143,151,163,173`) index `symm_flag + peer` for every
    `0 ≤ peer < WORLD_SIZE`.
-   - **Class 1a (verbatim compiled bodies, `SourceCases`)**: `t03_source_host_signal_oob`
+   - **Source connection (verbatim `SourceCases` bodies; classed 1b overall because
+     `hostSignalAllocWords = 1` is hand-bound)**: `t03_source_host_signal_oob`
      extracts concrete K3 and K4 sender/wait/relay events at `WORLD_SIZE = 2` and
      `WORLD_SIZE = 4` and checks them with `VeriTile.Dist.Frontend.TritonExt.PointerCasts`.
      Every access at offset `1` fails with `"pointer view: access outside allocation"`
      and every access at offset `≥ 2` fails with `"pointer view: pointer outside allocation"`
      under the 1-word host allocation, while passing under the repaired `WORLD_SIZE`-word
      allocation (`03-inter-node-allgather-fixed.py:277`).
-   - **Class 1b (distributed launches)**: `t03_grid_host_signal_oob` proves for EVERY
+   - **Model launches (1b)**: `t03_grid_host_signal_oob` proves for EVERY
      `WORLD_SIZE = n * l ≥ 2` and EVERY complete run of `RoundOrder.Grid.launch`
      (both K3 and K4, plus concrete non-vacuous completing-run witnesses via
      `grid_completes`) that every non-zero peer `1 ≤ rank (src p) < n * l` executes
@@ -38,11 +40,13 @@ trust assumptions:
    `threads` lanes (`0 .. threads - 1`) and lane `t` polls `symm_flag + t` only
    when `t < WORLD_SIZE ∧ t ≠ rank`. When `WORLD_SIZE > threads`, **PE 0 does NOT
    stall in a single round** (no lane at PE 0 waits for peer `p ≥ threads`).
-   Instead, two concrete execution failures occur directly on the existing T03
-   launch `RoundOrder.Grid.launch` (both K3 `n = 1, l = 3, k4 = false` and K4
-   `n = 3, l = 1, k4 = true`, with `threads = 2 < 3 = WORLD_SIZE`):
-   - **N5a (Early return & stale output at PE 0, `rounds = 1`, class 1b + 1a source
-     extraction)**: `t03_underthreaded_pe0_early_return` exhibits a reachable run
+   Instead, in the Lean model of the pinned source (not a hardware observation),
+   two violations are exhibited on the scaled-down hand-written
+   `RoundOrder.Grid.launch` (`WORLD_SIZE = 3, threads = 2`; both K3 `n = 1, l = 3, k4 = false`
+   and K4 `n = 3, l = 1, k4 = true`; pinned widths are `128` for K3 and `1024` for K4
+   at `T03:190`, where only `T03Overlap.off_roster` is proved at `WORLD_SIZE ≥ 129/1025`):
+   - **N5a (1b; early return & stale output at PE 0, `rounds = 1`, with verbatim
+     `SourceCases` connection)**: `t03_underthreaded_pe0_early_return` exhibits a reachable run
      where EVERY actor on PE 0 (waiting parent CTA, both waiting lanes, and both
      sender CTAs) retires (`pc = none`) without polling PE 2 and before PE 2
      delivers, leaving PE 0's output slot for PE 2 at its stale pre-kernel value
@@ -510,7 +514,7 @@ theorem checkedSignalEvent_put_ok (words : Nat) (tr : Transfer) (a : Addr)
     rfl
   rw [hok]; rfl
 
-/-! ### 1a. Class 1a source-level OOB directly from verbatim `SourceCases` bodies -/
+/-! ### 1a. Source connection: verbatim `SourceCases` bodies emit OOB events under `hostSignalAllocWords = 1` -/
 
 private def srcSenderArgs (world threads rank pid : Nat) : LaunchArgs :=
   { (typedArgs rank pid) with numRanks := world, threadCount := threads }
@@ -549,7 +553,7 @@ def checkedSourceAt (words : Nat) (evs : List Event) (k : Nat) :
 
 set_option maxRecDepth 32000 in
 set_option maxHeartbeats 6000000 in
-/-- **N1 (Class 1a, verbatim `SourceCases` bodies)**: directly on the pinned K3
+/-- **N1 source connection (`model counterexample` (1b); verbatim `SourceCases` bodies against hand-bound `hostSignalAllocWords = 1`)**: directly on the pinned K3
 (`all_gather_push_1d_kernel`) and K4 (`all_gather_push_2d_kernel`) bodies:
 1. At minimal `WORLD_SIZE = 2`: PE 1's sender CTA (`pid = 0`) and PE 0's waiting
    lane 1 both access `flag[1]` (`offset = 1 = hostSignalAllocWords`), failing
@@ -870,11 +874,11 @@ theorem k4_host_signal_oob (numThreads : Nat) (hT : 4 ≤ numThreads)
 
 /-! ## 2. N5 — Under-threaded waiting CTA (`WORLD_SIZE > threads`, `T03:69,149`) -/
 
-/-! ### 2a. Class 1a source-level extraction at `WORLD_SIZE = 3, threads = 2` -/
+/-! ### 2a. Source connection: verbatim `SourceCases` events at `WORLD_SIZE = 3, threads = 2` -/
 
 set_option maxRecDepth 32000 in
 set_option maxHeartbeats 6000000 in
-/-- **N5 (Class 1a, verbatim `SourceCases` bodies at `WORLD_SIZE = 3, threads = 2`)**:
+/-- **N5 source connection (`model counterexample` (1b); verbatim `SourceCases` bodies at `WORLD_SIZE = 3, threads = 2`)**:
 for both K3 (`all_gather_push_1d_kernel`, `nodes = 1, world = 3`) and K4
 (`all_gather_push_2d_kernel`, `nodes = 3, world = 3`), with `threads = 2 < 3`:
 - PE 0's lane 0 emits `[threadEntry, threadExit]` (no peer wait);
