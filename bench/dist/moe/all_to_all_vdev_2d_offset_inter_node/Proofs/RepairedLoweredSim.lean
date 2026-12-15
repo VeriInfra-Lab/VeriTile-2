@@ -24,15 +24,23 @@ cannot meet it. This module replaces it with a simulation interface:
   `D3HostLaunch2x2` and `ValidInit`: the `has_input_off = false` route.
 * The `has_input_off = true` route (S3 (b), owner list 35): see §4.
 
-R5 (the lowered launch *is* the front end's output for the repaired quotation, and it meets
-`LoweredSim`) waits for the quotation module (R0) and is not in this file. Every theorem here is
+R5 (the lowered launch *is* the front end's output for the repaired quotation, and it meets the
+interface) waits for the quotation module (R0) and is not in this file. Every theorem here is
 about an arbitrary `L` satisfying the interface: proved on an abstract model (S2, owner list 35).
 
-**Trust.** Every R theorem prints `#print_trust_assumptions: none`. The model's waits W1–W4
-(`fixed.py` L253, L290, L319, L320) are `.shmem .acquire` waits; on hardware that reading is the
-signed D3 read-side assumption A23 `d3_signal_wait_acquire` (S6, owner list 36). A23 is not yet in
-`Assumptions.lean`, so no theorem here can report it; R5's lowering of those waits is where it
-enters. -/
+**Provisional interface.** `next_eq` asks `L`'s control flow and emissions to equal the model's in
+every state, and the model's `next` is memory-free, so every `L` meeting `LoweredSim` or
+`LoweredSimOff` has memory-free control flow (`LoweredSimOff.nextMemFree`). The lowered kernel
+does not: on the `has_input_off = true` route its put source `input + offset_val` loads
+`offset_val` from `in_offsets` (`fixed.py:223, 230`). No lowering of the kernel is known to meet
+the interface. R5 is expected to restrict `next_eq` to reachable states; that changes the R1–R4
+statements below, which are then re-signed. The only witnesses here are the model itself and a
+one-segment variant of it (§6, §7).
+
+**Trust.** Every R theorem takes A23 `d3_signal_wait_acquire` as a premise and reports it in
+`#print_trust_assumptions` (signed A23 row, owner list 36 item 1). The model's waits W1–W4
+(`fixed.py` L253, L290, L319, L320) are `.shmem .acquire` waits; on hardware that reading is what
+A23 licenses (S6). No proof step uses its content. -/
 
 namespace VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim
 open VeriTile.Dist VeriTile.Triton
@@ -428,11 +436,13 @@ theorem exactPostcondition_cellDetermined (K : Nat) (p : Params) (init : DistSta
 
 `D3HostLaunch2x2` pins `has_input_off = false` (`hasInputOffFalse`, `fixed.py:628`). -/
 
-/-- **R1 (`has_input_off = false`).** Proved on an abstract model. Every run of a launch `L` in `LoweredSim` with the
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
+/-- **R1 (`has_input_off = false`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. Every run of a launch `L` in `LoweredSim` with the
 source-exact model is safe: `SoundLaunch`, `DRF`, no `Fault`. -/
 theorem d3Lowered_R1_safe (L : Launch Nat) (reach : ShmemReach) (p : Params) (w : CellWrites)
     {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init)
+    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire)
     (hsim : LoweredSim L (sourceExactSingleLaunch reach p w)) :
     SoundLaunch L ∧ DRF L init ∧
       (∀ sched final, Run L (L.initial init) sched final → ¬ Fault L final) := by
@@ -440,31 +450,37 @@ theorem d3Lowered_R1_safe (L : Launch Nat) (reach : ShmemReach) (p : Params) (w 
   obtain ⟨hs, hdrf, hnf, _, _, _⟩ := sourceExact_single_bundle reach p w hhost hinit
   exact ⟨hsim.sound hM hs, hsim.drf hM hdrf, hsim.no_fault hM hnf⟩
 
-/-- **R2 (`has_input_off = false`).** Proved on an abstract model. `ImplementsAll` against `ExactPostcondition`, which includes
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
+/-- **R2 (`has_input_off = false`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. `ImplementsAll` against `ExactPostcondition`, which includes
 the signed S7 `AllToAllV p.compactLayout` per expert. -/
 theorem d3Lowered_R2_implementsAll (L : Launch Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init)
+    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire)
     (hsim : LoweredSim L (sourceExactSingleLaunch reach p w)) :
     ImplementsAll L init (ExactPostcondition 1 p init) := by
   have hM := sourceExactLaunch_nextMemFree 1 .repaired reach p w
   obtain ⟨_, _, _, _, _, himp⟩ := sourceExact_single_bundle reach p w hhost hinit
   exact hsim.implements_all hM (exactPostcondition_cellDetermined 1 p init) himp
 
-/-- **R3 (`has_input_off = false`).** Proved on an abstract model. A race-free completing run exists. -/
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
+/-- **R3 (`has_input_off = false`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. A race-free completing run exists. -/
 theorem d3Lowered_R3_completes (L : Launch Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init)
+    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire)
     (hsim : LoweredSim L (sourceExactSingleLaunch reach p w)) :
     Completes L init := by
   have hM := sourceExactLaunch_nextMemFree 1 .repaired reach p w
   obtain ⟨_, hdrf, _, hcc, _, _⟩ := sourceExact_single_bundle reach p w hhost hinit
   exact hsim.completes hM hdrf hcc
 
-/-- **R4 (`has_input_off = false`).** Proved on an abstract model. Every reachable prefix extends to completion. -/
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
+/-- **R4 (`has_input_off = false`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. Every reachable prefix extends to completion. -/
 theorem d3Lowered_R4_canComplete (L : Launch Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init)
+    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire)
     (hsim : LoweredSim L (sourceExactSingleLaunch reach p w)) :
     CanCompleteFromEveryPrefix L init := by
   have hM := sourceExactLaunch_nextMemFree 1 .repaired reach p w
@@ -492,9 +508,12 @@ caller's words equal to what scan 2 writes on the `false` route.
 **Segment footprints (S3 (b)).** `SegCellEquivOff` asks the lowered segment for the model's
 footprint off `E` and for no more than the model's on `E`; histories are related by `HistEqOff`
 (`RepairedHistOff`), under which every model `HB` edge is a lowered one and every lowered race a
-model race. So a faithful `true`-route lowering, which reads but never writes `in_offsets`, meets
-the interface: `sourceExactCaller_loweredSimOff` (§7), while the strict `LoweredSim` rejects it
-(`sourceExactCaller_not_loweredSim`). -/
+model race. A launch whose scan 2 leaves `in_offsets` unwritten meets these footprint conditions:
+`sourceExactCaller_loweredSimOff` (§7), while the strict `LoweredSim` rejects it
+(`sourceExactCaller_not_loweredSim`). That witness still takes its put sources from the static
+`Params.sendOffset`. A faithful `true`-route lowering loads `offset_val` from `in_offsets`
+(`fixed.py:223, 230`), so its `next` depends on memory and it does not meet `next_eq`
+(`LoweredSimOff.nextMemFree`); closing that is R5's change of the interface. -/
 
 /-- The 16 `in_offsets` words of the 2 × 2 geometry. -/
 def InOffCells (q : Addr) : Prop := ∃ r d : Fin 4, q = inOffCell r d
@@ -604,6 +623,11 @@ structure SimOff (E : Addr → Prop) (s₁ s₂ : Config Nat) : Prop where
   pc_avoid : ∀ a h t k, s₂.pc a = some (.waiting h t k) → ∀ x ∈ h :: t, EventAvoids E x.event
   pending_avoid : ∀ o ∈ s₂.pending, TransferAvoids E o.transfer
   hist_avoid : HistAvoid E s₂.history
+
+/-- **Boundary of the interface.** A launch meeting `LoweredSimOff` against a model whose control
+flow is memory-free has memory-free control flow itself. -/
+theorem LoweredSimOff.nextMemFree {E} {L M : Launch Nat} (h : LoweredSimOff E L M) (hM : NextMemFree M) :
+    NextMemFree L := fun a pc σ τ => by rw [h.next_eq, h.next_eq]; exact hM a pc σ τ
 
 theorem LoweredSimOff.initialCount_eq {E} {L M : Launch Nat} (h : LoweredSimOff E L M) :
     L.initialCount = M.initialCount := by
@@ -1231,11 +1255,13 @@ structure D3HostLaunch2x2Caller (p : Params) (splitMetaNumel signalBufNumel data
   /-- P8: the relay slots fit (`max_num_token`). -/
   fitsRelay : p.FitsRelay
 
-/-- **R1 (`has_input_off = true`).** Proved on an abstract model. Every run of a launch `L` in `LoweredSimOff InOffCells`
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
+/-- **R1 (`has_input_off = true`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. Every run of a launch `L` in `LoweredSimOff InOffCells`
 with the source-exact model is safe: `SoundLaunch`, `DRF`, no `Fault`. -/
 theorem d3LoweredCaller_R1_safe (L : Launch Nat) (reach : ShmemReach) (p : Params) (w : CellWrites)
     {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init)
+    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire)
     (hsim : LoweredSimOff InOffCells L (sourceExactSingleLaunch reach p w)) :
     SoundLaunch L ∧ DRF L init ∧
       (∀ sched final, Run L (L.initial init) sched final → ¬ Fault L final) := by
@@ -1245,31 +1271,39 @@ theorem d3LoweredCaller_R1_safe (L : Launch Nat) (reach : ShmemReach) (p : Param
     hsim.no_fault hM (fun _ _ run =>
       sourceExact_no_fault 1 reach p w hhost.fitsRelay hhost.posTokenLen hinit run)⟩
 
-/-- **R2 (`has_input_off = true`).** Proved on an abstract model. `ImplementsAll` against `ExactPostcondition` (signed S7
-`AllToAllV p.compactLayout` per expert). The postcondition never mentions `in_offsets`. -/
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
+/-- **R2 (`has_input_off = true`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. `ImplementsAll` against `ExactPostcondition` (signed S7
+`AllToAllV p.compactLayout` per expert). The postcondition never mentions `in_offsets`, and
+`writes_sub` lets `L` write those words wherever the model's scan 2 does, so this row does not
+certify that the kernel leaves the caller's `in_offsets` unchanged. -/
 theorem d3LoweredCaller_R2_implementsAll (L : Launch Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init)
+    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire)
     (hsim : LoweredSimOff InOffCells L (sourceExactSingleLaunch reach p w)) :
     ImplementsAll L init (ExactPostcondition 1 p init) :=
   hsim.implements_all (sourceExactLaunch_nextMemFree 1 .repaired reach p w)
     (exactPostcondition_cellDeterminedOff 1 p init)
     (sourceExact_single_implements_all reach p w hhost.fitsRelay hhost.posTokenLen hinit)
 
-/-- **R3 (`has_input_off = true`).** Proved on an abstract model. A race-free completing run exists. -/
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
+/-- **R3 (`has_input_off = true`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. A race-free completing run exists. -/
 theorem d3LoweredCaller_R3_completes (L : Launch Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init)
+    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire)
     (hsim : LoweredSimOff InOffCells L (sourceExactSingleLaunch reach p w)) :
     Completes L init :=
   hsim.completes (sourceExactLaunch_nextMemFree 1 .repaired reach p w)
     (sourceExact_single_drf reach p w hhost.fitsRelay hhost.posTokenLen hinit)
     (sourceExact_can_complete 1 reach p w hhost.fitsRelay hhost.posTokenLen hinit)
 
-/-- **R4 (`has_input_off = true`).** Proved on an abstract model. Every reachable prefix extends to completion. -/
+-- A23 is a premise by the signed A23 row; no proof step uses its content.
+set_option linter.unusedVariables false in
+/-- **R4 (`has_input_off = true`).** Proved on an abstract model. **Provisional interface.** The interface requires `L`'s control flow and emissions to equal the model's in every state (`next_eq`), so every `L` meeting it has memory-free control flow; no lowering of the kernel is known to meet it. R5 is expected to restrict it to reachable states, which changes this statement and forces a re-sign. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. Every reachable prefix extends to completion. -/
 theorem d3LoweredCaller_R4_canComplete (L : Launch Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init)
+    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire)
     (hsim : LoweredSimOff InOffCells L (sourceExactSingleLaunch reach p w)) :
     CanCompleteFromEveryPrefix L init :=
   hsim.can_complete (sourceExactLaunch_nextMemFree 1 .repaired reach p w)
@@ -1409,18 +1443,19 @@ theorem sourceExact_loweredSim_self (K : Nat) (reach : ShmemReach) (p : Params) 
 /-- Non-vacuity of R1 (`has_input_off = false`): the model itself satisfies its premises. -/
 theorem d3Lowered_R1_safe_onModel (reach : ShmemReach) (p : Params) (w : CellWrites)
     {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init) :
+    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire) :
     SoundLaunch (sourceExactSingleLaunch reach p w) ∧ DRF (sourceExactSingleLaunch reach p w) init ∧
       (∀ sched final, Run (sourceExactSingleLaunch reach p w)
         ((sourceExactSingleLaunch reach p w).initial init) sched final →
         ¬ Fault (sourceExactSingleLaunch reach p w) final) :=
-  d3Lowered_R1_safe _ reach p w hhost hinit (sourceExact_loweredSim_self 1 reach p w)
+  d3Lowered_R1_safe _ reach p w hhost hinit hA23 (sourceExact_loweredSim_self 1 reach p w)
 
 /-! ## 7. Caller-model witness for the `has_input_off = true` route
 
-`sourceExactCallerLaunch` is the source-exact model with scan 2 replaced by the
+`sourceExactCallerLaunch` is the source-exact model with scan 2 replaced by the scan 2 of the
 `has_input_off = true` code path (`fixed.py:645`): it writes `per_node_offsets` and leaves the
-caller's `in_offsets` untouched. It meets `LoweredSimOff InOffCells` against the model
+caller's `in_offsets` untouched. It is not the `true`-route lowering: its puts keep the model's
+static `Params.sendOffset` source instead of loading `offset_val`. It meets `LoweredSimOff InOffCells` against the model
 (`sourceExactCaller_loweredSimOff`), so R1–R4 of the `true` route apply to it
 (`d3LoweredCaller_R1_safe_onCaller`). The strict interface rejects it
 (`sourceExactCaller_not_loweredSim`): its scan-2 segment does not declare the `in_offsets` writes. -/
@@ -1538,9 +1573,11 @@ theorem callerBuildMetaSeg_equivOff (r : Fin 4) :
 
 /-- **Strict interface rejects the caller lowering.** `SegCellEquiv` asks for the model's exact
 write footprint, which includes the `in_offsets` words the caller path never writes. -/
-theorem callerBuildMetaSeg_not_strict (r : Fin 4) (σ : DistState) :
+theorem callerBuildMetaSeg_not_strict (r : Fin 4) :
     ¬ SegCellEquiv (metaCta r) (callerBuildMetaSeg r) (buildMetaSeg r) := by
   intro h
+  -- the write footprints do not depend on the state; any state will do
+  let σ : DistState := ForwardingNoIntraBar.noIntraNegInit
   have hmem : inOffCell r 0 ∈ (buildMetaSeg r).writes σ := ⟨0, Or.inr rfl⟩
   rw [← h.writes_eq σ σ rfl] at hmem
   obtain ⟨d, hd⟩ := hmem
@@ -1717,7 +1754,7 @@ theorem sourceExactCaller_loweredSimOff (K : Nat) (reach : ShmemReach) (p : Para
 
 /-- **The strict interface rejects the caller lowering** (with at least one launch). -/
 theorem sourceExactCaller_not_loweredSim (K : Nat) (hK : 0 < K) (reach : ShmemReach) (p : Params)
-    (w : CellWrites) (σ : DistState) :
+    (w : CellWrites) :
     ¬ LoweredSim (sourceExactCallerLaunch K reach p w) (sourceExactRepLaunch K reach p w) := by
   intro h
   have hpc : 8 < K * 42 ∧ 8 % 42 = 8 := ⟨by omega, rfl⟩
@@ -1725,17 +1762,17 @@ theorem sourceExactCaller_not_loweredSim (K : Nat) (hK : 0 < K) (reach : ShmemRe
   have h₁ : ((sourceExactCallerLaunch K reach p w).program (metaCta 0)).segment 8 = callerBuildMetaSeg 0 := by
     simp only [sourceExactCallerLaunch, agentRole_metaCta]; exact if_pos ⟨hpc.1, trivial⟩
   rw [h₁, sourceExact_seg_build K reach p w 0 hpc] at hs
-  exact callerBuildMetaSeg_not_strict 0 σ hs
+  exact callerBuildMetaSeg_not_strict 0 hs
 
 /-- Non-vacuity of R1 on the `has_input_off = true` route: the caller lowering satisfies it. -/
 theorem d3LoweredCaller_R1_safe_onCaller (reach : ShmemReach) (p : Params) (w : CellWrites)
     {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init) :
+    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire) :
     SoundLaunch (sourceExactCallerLaunch 1 reach p w) ∧ DRF (sourceExactCallerLaunch 1 reach p w) init ∧
       (∀ sched final, Run (sourceExactCallerLaunch 1 reach p w)
         ((sourceExactCallerLaunch 1 reach p w).initial init) sched final →
         ¬ Fault (sourceExactCallerLaunch 1 reach p w) final) :=
-  d3LoweredCaller_R1_safe _ reach p w hhost hinit (sourceExactCaller_loweredSimOff 1 reach p w)
+  d3LoweredCaller_R1_safe _ reach p w hhost hinit hA23 (sourceExactCaller_loweredSimOff 1 reach p w)
 
 /-! ## 8. Trust audits -/
 
@@ -1761,6 +1798,7 @@ theorem d3LoweredCaller_R1_safe_onCaller (reach : ShmemReach) (p : Params) (w : 
 #axiomsClean sourceExactCaller_loweredSimOff
 #axiomsClean sourceExactCaller_not_loweredSim
 #axiomsClean d3LoweredCaller_R1_safe_onCaller
+#axiomsClean LoweredSimOff.nextMemFree
 
 #print_trust_assumptions d3Lowered_R1_safe
 #print_trust_assumptions d3Lowered_R2_implementsAll
