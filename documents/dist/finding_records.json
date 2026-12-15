@@ -1,9 +1,11 @@
 {
   "schema_version": "1.0",
   "issue": "#1708 (DL-58)",
-  "classification_source": "#1709 (DL-60) — signed 3-class wording (PR #1737) + proposed 4th class source-read defect (PR #1743)",
+  "classification_source": "#1709 (DL-60) — signed 3-class wording (PR #1737, TargetLedger.md:20-26) + proposed 4th class `source-read defect` (proposed, pending owner text approval (#1709 step 4), PR #1743)",
   "summary": {
     "total": 29,
+    "signed_classes_total": 24,
+    "pending_owner": 5,
     "by_class": {
       "model counterexample": 9,
       "undocumented reliance": 13,
@@ -30,6 +32,7 @@
       "id": "F01",
       "kernel": "K1 producer_consumer_kernel",
       "class": "model counterexample",
+      "class_status": "signed",
       "class_subtype": "1a",
       "reading": "E-CU2",
       "has_negative_theorem": true,
@@ -54,8 +57,7 @@
           "typed_body": {
             "def_name": "producer_consumer_kernel",
             "lean_file": "bench/dist/tutorials/T01/Kernels.lean",
-            "lean_def_line": 18,
-            "lean_stmt_line": 33
+            "statement": "dl.notify(signal_ptr + queue_offset, peer_rank, signal=queue_repeat * 2 + 1, sig_op='set', comm_scope='intra_node')"
           },
           "derivation": "typed_body_script",
           "role": "Race B writer (PE0 CTA0 sys-release SET on PE1 signal[0])",
@@ -73,8 +75,7 @@
           "typed_body": {
             "def_name": "producer_consumer_kernel",
             "lean_file": "bench/dist/tutorials/T01/Kernels.lean",
-            "lean_def_line": 18,
-            "lean_stmt_line": 40
+            "statement": "token = dl.wait(signal_ptr + queue_offset, 1, 'gpu', 'acquire', waitValue=queue_repeat * 2 + 1)"
           },
           "derivation": "typed_body_script",
           "role": "Race B reader (PE1 CTA16 gpu-acquire wait on PE1 signal[0])",
@@ -92,8 +93,7 @@
           "typed_body": {
             "def_name": "producer_consumer_kernel",
             "lean_file": "bench/dist/tutorials/T01/Kernels.lean",
-            "lean_def_line": 18,
-            "lean_stmt_line": 30
+            "statement": "tl.store(dl.symm_at(queue_ptr, peer_rank) + queue_offset * BLOCK_SIZE + offs, data)"
           },
           "derivation": "typed_body_script",
           "role": "Race A writer (PE0 CTA0 plain remote store to PE1 queue[0])",
@@ -111,8 +111,7 @@
           "typed_body": {
             "def_name": "producer_consumer_kernel",
             "lean_file": "bench/dist/tutorials/T01/Kernels.lean",
-            "lean_def_line": 18,
-            "lean_stmt_line": 42
+            "statement": "data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)"
           },
           "derivation": "typed_body_script",
           "role": "Race A reader (PE1 CTA16 plain load from PE1 queue[0])",
@@ -127,51 +126,51 @@
         {
           "name": "original_signal_race",
           "qualified_name": "VeriTile.Bench.T01.Original.original_signal_race",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T01/Proofs/OriginalRace.lean",
-          "line": 198,
           "signed": false
         },
         {
           "name": "original_queue_race",
           "qualified_name": "VeriTile.Bench.T01.Original.original_queue_race",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T01/Proofs/OriginalRace.lean",
-          "line": 205,
           "signed": false
         },
         {
           "name": "originalHostLaunch_not_drf",
           "qualified_name": "VeriTile.Bench.T01.Original.originalHostLaunch_not_drf",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T01/Proofs/OriginalRace.lean",
-          "line": 213,
           "signed": false
         },
         {
           "name": "originalHostLaunch_not_safe",
           "qualified_name": "VeriTile.Bench.T01.Original.originalHostLaunch_not_safe",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T01/Proofs/OriginalRace.lean",
-          "line": 216,
           "signed": false
         },
         {
           "name": "original_negative",
           "qualified_name": "VeriTile.Bench.T01.Negative.original_negative",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T01/Negative.lean",
-          "line": 63,
           "signed": false
         },
         {
           "name": "originalHostLaunch_not_detRaceFree",
           "qualified_name": "VeriTile.Tests.T01OriginalRace.originalHostLaunch_not_detRaceFree",
+          "kind": "theorem",
           "file": "tests/lean/dist/T01OriginalRace.lean",
-          "line": 8,
           "signed": false
         }
       ],
       "launch": {
         "name": "originalHostLaunch",
         "qualified_name": "VeriTile.Bench.T01.Original.originalHostLaunch",
+        "kind": "def",
         "file": "bench/dist/tutorials/T01/Proofs/OriginalLaunch.lean",
-        "line": 25,
         "parameters": "originalHostLaunch .eq physicalWriter from hostState (2 ranks x 20 CTAs/rank: 16 producers + 4 consumers, queue_size=32, BLOCK_SIZE=128, num_inputs=2025, EQ wait reading)"
       },
       "notes": "Both Race B (signal) and Race A (queue) stem from E-CU2 (`gpu` wait scope does not cover cross-rank `sys` release). Signed 1b scope theorem `VeriTile.Tests.ScopeCheckTutorial01.original_scope_inconsistent` also checks the hand-transcribed trace. GPU smoke `tutorial01-original-smoke-001` passed 2 repeats without misbehaviour (`explorer-match`, not a refutation of the model race)."
@@ -180,6 +179,7 @@
       "id": "F02",
       "kernel": "K2 nvshmem_device_producer_all_gather_2d_put_block_kernel",
       "class": "model counterexample",
+      "class_status": "signed",
       "class_subtype": "1a",
       "reading": "E-CU2",
       "has_negative_theorem": true,
@@ -204,8 +204,7 @@
           "typed_body": {
             "def_name": "nvshmem_device_producer_all_gather_2d_put_block_kernel",
             "lean_file": "bench/dist/tutorials/T02/Kernels.lean",
-            "lean_def_line": 18,
-            "lean_stmt_line": 26
+            "statement": "libshmem_device.putmem_signal_block(remote_tensor_ptr + segment * elem_per_rank, remote_tensor_ptr + segment * elem_per_rank, elem_per_rank * size_per_elem, signal_buffer_ptr + segment, signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer)"
           },
           "derivation": "typed_body_script",
           "role": "Writer (CTA pid=1 self-put delivery plain store to own rank 0 slice)",
@@ -223,8 +222,7 @@
           "typed_body": {
             "def_name": "nvshmem_device_producer_all_gather_2d_put_block_kernel",
             "lean_file": "bench/dist/tutorials/T02/Kernels.lean",
-            "lean_def_line": 18,
-            "lean_stmt_line": 26
+            "statement": "libshmem_device.putmem_signal_block(remote_tensor_ptr + segment * elem_per_rank, remote_tensor_ptr + segment * elem_per_rank, elem_per_rank * size_per_elem, signal_buffer_ptr + segment, signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer)"
           },
           "derivation": "typed_body_script",
           "role": "Reader (CTA pid=0 outgoing-put initiate plain snapshot load from own rank 0 slice)",
@@ -239,23 +237,23 @@
         {
           "name": "original_twoRank_race",
           "qualified_name": "VeriTile.Bench.T02.RouteB.Dispatch.original_twoRank_race",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T02/OriginalRace.lean",
-          "line": 95,
           "signed": false
         },
         {
           "name": "original_not_drf",
           "qualified_name": "VeriTile.Bench.T02.RouteB.Dispatch.original_not_drf",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T02/OriginalRace.lean",
-          "line": 126,
           "signed": false
         }
       ],
       "launch": {
         "name": "launch",
         "qualified_name": "VeriTile.Bench.T02.RouteB.Dispatch.launch",
+        "kind": "def",
         "file": "bench/dist/tutorials/T02/Dispatch.lean",
-        "line": 56,
         "parameters": "Dispatch.launch 2 1 2 w (2 ranks, elem_per_rank=1 [width 1], original dispatch bound DISPATCH_BLOCK_NUM=2, arbitrary CellWrites w and DistState mem)"
       },
       "notes": "Host passes `DISPATCH_BLOCK_NUM=world_size` (`T02:196-205`), so CTA `pid = world_size - 1` computes `peer = local_rank` (`original_last_peer`) and overwrites its own rank's slice concurrently with outgoing peer puts. Lean counterexample is proved for 2 ranks at width 1; larger sizes are the report's address-level argument."
@@ -264,6 +262,7 @@
       "id": "F04",
       "kernel": "K8 _quant_kernel",
       "class": "model counterexample",
+      "class_status": "signed",
       "class_subtype": "1a",
       "reading": "memory safety / frame preservation",
       "has_negative_theorem": true,
@@ -288,8 +287,7 @@
           "typed_body": {
             "def_name": "_quant_kernel",
             "lean_file": "bench/dist/tutorials/T04/QuantKernels.lean",
-            "lean_def_line": 36,
-            "lean_stmt_line": 52
+            "statement": "scale_mask = tl.arange(0, UNROLL_FACTOR)[None, :] < NUM_GROUPS - i"
           },
           "derivation": "typed_body_script",
           "role": "Defect mask site (scale_mask omits `off_m[:, None] < m` row bound)",
@@ -307,8 +305,7 @@
           "typed_body": {
             "def_name": "_quant_kernel",
             "lean_file": "bench/dist/tutorials/T04/QuantKernels.lean",
-            "lean_def_line": 36,
-            "lean_stmt_line": 61
+            "statement": "tl.store(out_scale_ptrs, tl.reshape(scale, (BM, UNROLL_FACTOR)), mask=scale_mask)"
           },
           "derivation": "typed_body_script",
           "role": "Faulting OOB store (writes scale rows `m .. cdiv(m, BM)*BM - 1` past `out_scale`)",
@@ -323,44 +320,44 @@
         {
           "name": "quant_host_stores_past_out_scale",
           "qualified_name": "VeriTile.Bench.T04.Proofs.QuantSafety.quant_host_stores_past_out_scale",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T04/Proofs/QuantSafety.lean",
-          "line": 703,
           "signed": false
         },
         {
           "name": "quant_stores_past_out_scale",
           "qualified_name": "VeriTile.Bench.T04.Proofs.QuantSafety.quant_stores_past_out_scale",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T04/Proofs/QuantSafety.lean",
-          "line": 697,
           "signed": false
         },
         {
           "name": "quant_not_memory_safe",
           "qualified_name": "VeriTile.Bench.T04.Proofs.QuantSafety.quant_not_memory_safe",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T04/Proofs/QuantSafety.lean",
-          "line": 710,
           "signed": false
         },
         {
           "name": "quant_pinned_launch_clobbers_oob",
           "qualified_name": "VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_pinned_launch_clobbers_oob",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean",
-          "line": 3077,
           "signed": false
         },
         {
           "name": "quant_pinned_launch_not_implementsAll",
           "qualified_name": "VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_pinned_launch_not_implementsAll",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean",
-          "line": 3129,
           "signed": false
         }
       ],
       "launch": {
         "name": "quantPinnedLaunch",
         "qualified_name": "VeriTile.Bench.T04.Proofs.QuantFinalMemory.quantPinnedLaunch",
+        "kind": "def",
         "file": "bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean",
-        "line": 2481,
         "parameters": "quantPinnedLaunch out outScale t N G BM rank gridSize symm reach w (and host launch BM=16, FP8_GSIZE=128, grid=cdiv(m, 16)) for any m % BM != 0, 0 < G <= N"
       },
       "notes": "Non-race out-of-bounds write defect (no pair of racing CTAs; the single program `pid = m / BM` writes outside `out_scale`). Tutorial default call site (`T04:629-630`) happens to use `m = 64` (a multiple of 16), masking the bug."
@@ -369,6 +366,7 @@
       "id": "F05",
       "kernel": "K15/K16 barrier_all_intra_node_non_atomic_block / _barrier_all_intra_node_non_atomic_once_block",
       "class": "model counterexample",
+      "class_status": "signed",
       "class_subtype": "1b",
       "reading": "allocation extent (does not depend on A8)",
       "has_negative_theorem": true,
@@ -421,8 +419,7 @@
           "typed_body": {
             "def_name": "k15Body",
             "lean_file": "tests/lean/dist/TritonDistRegions.lean",
-            "lean_def_line": 161,
-            "lean_stmt_line": 185
+            "statement": "st(remote_ptr, target_value, scope='sys', semantic='release')"
           },
           "derivation": "typed_body_script",
           "role": "Faulting bank-1 store (K16 remote release store at offset `num_ranks + local_rank >= n`)",
@@ -440,8 +437,7 @@
           "typed_body": {
             "def_name": "k15Body",
             "lean_file": "tests/lean/dist/TritonDistRegions.lean",
-            "lean_def_line": 161,
-            "lean_stmt_line": 186
+            "statement": "while ld(symm_flags + thread_idx, scope='sys', semantic='acquire') != target_value:\n    pass"
           },
           "derivation": "typed_body_script",
           "role": "Faulting bank-1 load (K16 local acquire spin at offset `num_ranks + thread_idx >= n`)",
@@ -456,38 +452,39 @@
         {
           "name": "k15_host_n_word_allocation_oob",
           "qualified_name": "VeriTile.Tests.Tutorial06FallbackBarrier.k15_host_n_word_allocation_oob",
+          "kind": "theorem",
           "file": "tests/lean/dist/Tutorial06FallbackBarrier.lean",
-          "line": 355,
           "signed": false
         },
         {
           "name": "host_extent_client",
           "qualified_name": "VeriTile.Bench.T06.Fallback.host_extent_client",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T06/Proofs/Fallback.lean",
-          "line": 75,
           "signed": false
         },
         {
           "name": "k15Round_bank1_oob_host_n",
           "qualified_name": "VeriTile.Bench.T06.Proofs.FallbackBarrier.k15Round_bank1_oob_host_n",
+          "kind": "theorem",
           "file": "bench/dist/tutorials/T06/Proofs/FallbackBarrier.lean",
-          "line": 173,
           "signed": false
         }
       ],
       "launch": {
         "name": "k15CursorLaunch",
         "qualified_name": "VeriTile.Tests.K15CursorLaunch.k15CursorLaunch",
+        "kind": "def",
         "file": "tests/lean/dist/K15CursorLaunch.lean",
-        "line": 347,
         "parameters": "k15CursorLaunch putCellWrites (2 ranks x 1 CTA/rank x 2 active lanes/CTA, local_world_size=2, host n=2 vs required 2n=4 words; plus 4-PE node-1 projection Fallback.sourceLane 1 0)"
       },
-      "notes": "Paired finding shared by K15 and K16 (deduplicated across rows). Device accesses come from typed body `k15Body` (which inlines K16 twice); host `n`-word allocation comes from `BarrierAllContext.__init__` in `common_ops.py` (invoked by T06 at `T06:223,344`). Does not depend on A8."
+      "notes": "Paired finding shared by K15 and K16 (deduplicated across rows). The negative theorems execute on the 1b hand-written models/launches (`k15CursorLaunch`, `Fallback.sourceLane`, `k15Round_bank1_oob_host_n`), whereas the device access-to-line map is extracted from the front-end typed body `k15Body` (which inlines K16 twice) in `tests/lean/dist/TritonDistRegions.lean`, with no mechanical link between the hand-written model and the typed body. Host `n`-word allocation comes from `BarrierAllContext.__init__` in `common_ops.py` (invoked by T06 at `T06:223,344`). Does not depend on A8."
     },
     {
       "id": "F06",
       "kernel": "D1 all_to_all_single_2d_kernel, cp_from_recv_buf",
       "class": "model counterexample",
+      "class_status": "signed",
       "class_subtype": "1b",
       "reading": "arbitrary ShmemReach (including .global)",
       "has_negative_theorem": true,
@@ -512,8 +509,7 @@
           "typed_body": {
             "def_name": "all_to_all_single_2d_kernel",
             "lean_file": "bench/dist/moe/all_to_all_single_2d/Kernels.lean",
-            "lean_def_line": 138,
-            "lean_stmt_line": 158
+            "statement": "libshmem_device.putmem_nbi_block(dst_ptr, src_ptr, data_size, tgt_rank)"
           },
           "derivation": "typed_body_script",
           "role": "Call-2 writer (rank 0 NBI put delivery overwrites rank 1 `recv_buf[0]` with Call-2 value 40)",
@@ -531,8 +527,7 @@
           "typed_body": {
             "def_name": "cp_from_recv_buf",
             "lean_file": "bench/dist/moe/all_to_all_single_2d/Kernels.lean",
-            "lean_def_line": 60,
-            "lean_stmt_line": 84
+            "statement": "data = tl.load(recv_buf_ptr + pid * MAX_M * HIDDEN_DIM + bid * BLOCK_SIZE_M * HIDDEN_DIM + offset_m[:, None] * HIDDEN_DIM + offset[None, :], mask=mask[None, :] & (bid * BLOCK_SIZE_M + offset_m[:, None] < n_row))"
           },
           "derivation": "typed_body_script",
           "role": "Call-1 reader (rank 1 `cp_from_recv_buf` plain load from `recv_buf[0]` before Call 2 is fenced)",
@@ -547,38 +542,39 @@
         {
           "name": "missing_trailing_barrier_defects",
           "qualified_name": "VeriTile.Bench.MoeAllToAllSingle2D.missing_trailing_barrier_defects",
+          "kind": "theorem",
           "file": "bench/dist/moe/all_to_all_single_2d/Contract.lean",
-          "line": 302,
           "signed": false
         },
         {
           "name": "missing_trailing_barrier_witness",
           "qualified_name": "VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.missing_trailing_barrier_witness",
+          "kind": "theorem",
           "file": "bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean",
-          "line": 825,
           "signed": false
         },
         {
           "name": "missing_trailing_barrier_not_drf",
           "qualified_name": "VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.missing_trailing_barrier_not_drf",
+          "kind": "theorem",
           "file": "bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean",
-          "line": 1154,
           "signed": false
         }
       ],
       "launch": {
         "name": "launch",
         "qualified_name": "VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.launch",
+        "kind": "def",
         "file": "bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean",
-        "line": 714,
         "parameters": "Negatives.NoTrail.launch reach w (hand-written 2-rank model W=2, M=1, H=1, two consecutive calls with mid-call barriers kept and trailing barrier omitted, arbitrary reach and CellWrites)"
       },
-      "notes": "The theorem executes on the 1b hand-written 2-rank model (`NoTrail.launch`), while the access-to-line map is mechanically extracted from the complete verbatim typed bodies `all_to_all_single_2d_kernel` and `cp_from_recv_buf` in `bench/dist/moe/all_to_all_single_2d/Kernels.lean`."
+      "notes": "The theorem executes on the 1b hand-written 2-rank model (`NoTrail.launch`), while the access-to-line map is extracted from the complete verbatim front-end typed bodies `all_to_all_single_2d_kernel` and `cp_from_recv_buf` in `bench/dist/moe/all_to_all_single_2d/Kernels.lean`, with no mechanical link between the hand-written model and the typed bodies."
     },
     {
       "id": "F07",
       "kernel": "D4 moe_reduce_rs kernels",
       "class": "model counterexample",
+      "class_status": "signed",
       "class_subtype": "1b",
       "reading": "D5 (GPU release-only counter ADD vs plain counter reset)",
       "has_negative_theorem": true,
@@ -603,8 +599,7 @@
           "typed_body": {
             "def_name": "nonPersistentPublish",
             "lean_file": "bench/dist/moe/moe_reduce_rs/Kernels.lean",
-            "lean_def_line": 30,
-            "lean_stmt_line": 35
+            "statement": "count = atomic_add(counter_ptr + group_id, 1, semantic='release', scope='gpu')"
           },
           "derivation": "typed_body_script",
           "role": "Earlier producer CTA (`prod 0 0 0`) release-only atomic counter increment (non-persistent producer; identical pattern in persistent producer at line 324)",
@@ -622,8 +617,7 @@
           "typed_body": {
             "def_name": "nonPersistentPublish",
             "lean_file": "bench/dist/moe/moe_reduce_rs/Kernels.lean",
-            "lean_def_line": 30,
-            "lean_stmt_line": 38
+            "statement": "tl.store(counter_ptr + group_id, 0)"
           },
           "derivation": "typed_body_script",
           "role": "Last producer CTA (`prod 0 0 1`) plain counter reset store (non-persistent producer; identical pattern in persistent producer at line 327)",
@@ -638,24 +632,25 @@
         {
           "name": "original_release_counter_not_drf",
           "qualified_name": "VeriTile.Bench.MoeReduceRS.Distributed.original_release_counter_not_drf",
+          "kind": "theorem",
           "file": "bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean",
-          "line": 296,
           "signed": false
         }
       ],
       "launch": {
         "name": "launch",
         "qualified_name": "VeriTile.Bench.MoeReduceRS.Distributed.launch",
+        "kind": "def",
         "file": "bench/dist/moe/moe_reduce_rs/Contract.lean",
-        "line": 727,
         "parameters": "Distributed.launch Bool.false reach w vals (hand-written 14-actor model: 2 ranks x [4 producers + 2 consumers + 1 barrier], arbitrary reach, CellWrites w, vals, from any ClearedD4Flags s0)"
       },
-      "notes": "Identical release-only `atomic_add` + plain `tl.store(..., 0)` publication pattern appears in both `moe_gather_rs_grouped_gemm_kernel` (mapped here from `nonPersistentPublish`) and `moe_gather_rs_grouped_gemm_persistent_kernel`."
+      "notes": "The theorem `original_release_counter_not_drf` executes on the 1b hand-written 14-actor model (`Distributed.launch`), whereas the access-to-line map is extracted from the front-end typed body `nonPersistentPublish` in `bench/dist/moe/moe_reduce_rs/Kernels.lean`, with no mechanical link between the hand-written model and the typed body. The identical release-only `atomic_add` + plain `tl.store(..., 0)` publication pattern appears in both `moe_gather_rs_grouped_gemm_kernel` (mapped here from `nonPersistentPublish`) and `moe_gather_rs_grouped_gemm_persistent_kernel`."
     },
     {
       "id": "F08",
       "kernel": "D4 moe_reduce_rs kernels",
       "class": "model counterexample",
+      "class_status": "signed",
       "class_subtype": "1b",
       "reading": "host stream-wait vs flag-zero order",
       "has_negative_theorem": true,
@@ -680,8 +675,7 @@
           "typed_body": {
             "def_name": "a2aConsumerBody",
             "lean_file": "bench/dist/moe/moe_reduce_rs/Kernels.lean",
-            "lean_def_line": 120,
-            "lean_stmt_line": 134
+            "statement": "token = dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope='gpu', semantic='acquire', waitValue=1)"
           },
           "derivation": "typed_body_script",
           "role": "Consumer early wait (passes immediately when `gemm_done_flag` holds stale 1 from prior call)",
@@ -699,8 +693,7 @@
           "typed_body": {
             "def_name": "a2aConsumerBody",
             "lean_file": "bench/dist/moe/moe_reduce_rs/Kernels.lean",
-            "lean_def_line": 120,
-            "lean_stmt_line": 161
+            "statement": "reduced_topk = tl.load(input_ptrs, mask=mask)"
           },
           "derivation": "typed_body_script",
           "role": "Consumer reader (`cons 0 0` early plain load of GEMM output tile before producer writes)",
@@ -757,24 +750,25 @@
         {
           "name": "stale_flag_allows_early_scatter",
           "qualified_name": "VeriTile.Bench.MoeReduceRS.Distributed.stale_flag_allows_early_scatter",
+          "kind": "theorem",
           "file": "bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean",
-          "line": 99,
           "signed": false
         }
       ],
       "launch": {
         "name": "launch",
         "qualified_name": "VeriTile.Bench.MoeReduceRS.Distributed.launch",
+        "kind": "def",
         "file": "bench/dist/moe/moe_reduce_rs/Contract.lean",
-        "line": 727,
         "parameters": "Distributed.launch repair reach w vals (hand-written 14-actor model, for either repair : Bool, from any state s0 with stale flagAddr 0 0 = 1)"
       },
-      "notes": "Consumer wait and load are extracted from typed body `a2aConsumerBody`; producer GEMM store and host `wait_stream` / `zero_()` sites (outside `Kernels.lean` typed excerpts) are extracted directly from the vendored Python AST."
+      "notes": "The theorem `stale_flag_allows_early_scatter` executes on the 1b hand-written 14-actor model (`Distributed.launch`), whereas the consumer wait and load access-to-line map is extracted from the front-end typed body `a2aConsumerBody` in `bench/dist/moe/moe_reduce_rs/Kernels.lean`, with no mechanical link between the hand-written model and the typed body. Producer GEMM store and host `wait_stream` / `zero_()` sites (outside `Kernels.lean` typed excerpts) are extracted directly from the vendored Python AST."
     },
     {
       "id": "F09",
       "kernel": "D5 moe_reduce_ar kernels",
       "class": "model counterexample",
+      "class_status": "signed",
       "class_subtype": "1a",
       "reading": "E-CU2 / compiled body (scaled-down launch)",
       "has_negative_theorem": true,
@@ -799,8 +793,7 @@
           "typed_body": {
             "def_name": "reduceTopkAllreduceBody",
             "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
-            "lean_def_line": 164,
-            "lean_stmt_line": 201
+            "statement": "tl.store(reduced_topk_this_chunk_ptr + local_offset, reduced_vals, mask=mask_m[:, None] & mask_n[None, :])"
           },
           "derivation": "typed_body_script",
           "role": "Writer (rank 0 CTA 1 local top-k reduction plain store to `symm_reduce_buffer`)",
@@ -818,8 +811,7 @@
           "typed_body": {
             "def_name": "reduceTopkAllreduceBody",
             "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
-            "lean_def_line": 164,
-            "lean_stmt_line": 227
+            "statement": "peer_vals = tl.load(peer_ptr + offset, mask=mask, other=0.0)"
           },
           "derivation": "typed_body_script",
           "role": "Reader (rank 1 CTA 1 cross-PE allreduce plain load from rank 0's `symm_reduce_buffer`)",
@@ -834,23 +826,23 @@
         {
           "name": "source_missing_grid_barrier_race",
           "qualified_name": "VeriTile.Bench.MoeReduceAR.SourceRace.source_missing_grid_barrier_race",
+          "kind": "theorem",
           "file": "bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean",
-          "line": 3138,
           "signed": false
         },
         {
           "name": "source_not_drf",
           "qualified_name": "VeriTile.Bench.MoeReduceAR.SourceRace.source_not_drf",
+          "kind": "theorem",
           "file": "bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean",
-          "line": 3687,
           "signed": false
         }
       ],
       "launch": {
         "name": "sourceLaunch",
         "qualified_name": "VeriTile.Bench.MoeReduceAR.SourceRace.sourceLaunch",
+        "kind": "def",
         "file": "bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean",
-        "line": 131,
         "parameters": "sourceLaunch from initState (scaled-down launch of compiled reduceTopkAllreduceBody: 2 ranks x 2 CTAs pid in {0,1} [host uses NUM_COMM_SM=32], N_CHUNKS=1, ntokens=1, N=2, TOPK=1, BLOCK_SIZE_M=1, BLOCK_SIZE_N=1, dtype=bf16, use_cooperative=True)"
       },
       "notes": "Scaled-down launch that `run_moe_reduce_ar` never makes (`N_per_chunk=2` breaks erased `tl.multiple_of(N_per_chunk, 16)`); transfer to host-launched 32-CTA configurations is an inference. Hand-written 1b protocol model `OriginalRace.lean` (`original_missing_grid_barrier_race`, `original_not_drf`) is also retained."
@@ -859,6 +851,7 @@
       "id": "F11",
       "kernel": "D6 allgather_group_gemm kernels",
       "class": "model counterexample",
+      "class_status": "signed",
       "class_subtype": "1b",
       "reading": "Triton masked-load undefined-lane semantics (no `other` argument)",
       "has_negative_theorem": true,
@@ -883,8 +876,7 @@
           "typed_body": {
             "def_name": "kernel",
             "lean_file": "bench/dist/moe/allgather_group_gemm/FixedConsumer.lean",
-            "lean_def_line": 37,
-            "lean_stmt_line": 76
+            "statement": "a = tl.load(a_ptrs, mask=token_mask[:, None] & (offs_k[None, :] < K - k * BLOCK_SIZE_K))"
           },
           "derivation": "typed_body_script",
           "role": "Faulting K-tail load A (masked load without `other`; masked-off K-tail lanes are undefined)",
@@ -902,8 +894,7 @@
           "typed_body": {
             "def_name": "kernel",
             "lean_file": "bench/dist/moe/allgather_group_gemm/FixedConsumer.lean",
-            "lean_def_line": 37,
-            "lean_stmt_line": 77
+            "statement": "b = tl.load(b_ptrs, mask=offs_k[:, None] < K - k * BLOCK_SIZE_K)"
           },
           "derivation": "typed_body_script",
           "role": "Faulting K-tail load B (masked load without `other`; multiplies undefined A lane in `tl.dot(a, b)`)",
@@ -918,24 +909,25 @@
         {
           "name": "tail_undef_changes_output",
           "qualified_name": "VeriTile.Bench.MoeAGGroupGemm.tail_undef_changes_output",
+          "kind": "theorem",
           "file": "bench/dist/moe/allgather_group_gemm/Proofs/Lane.lean",
-          "line": 78,
           "signed": false
         }
       ],
       "launch": {
         "name": "laneValue",
         "qualified_name": "VeriTile.Bench.MoeAGGroupGemm.laneValue",
+        "kind": "def",
         "file": "bench/dist/moe/allgather_group_gemm/Contract.lean",
-        "line": 106,
         "parameters": "Hand-written K-loop model `laneValue` for any `g : Shape` with `¬ KTileDivides g` (concrete witness in `tests/lean/dist/D6AllgatherGroupGemm.lean`: 2 PEs, K=3, BLOCK_SIZE_K=2)"
       },
-      "notes": "`FixedConsumer.lean` transcribes the consumer K-loop verbatim from the pinned source (where the two loads appear at upstream lines 606-607; `REPORT.md` cited 587-588 from the shortened fixed file). Theorem `tail_undef_changes_output` is proved on the 1b hand-written `laneValue` model."
+      "notes": "`FixedConsumer.lean` transcribes the consumer K-loop verbatim from the pinned source (where the two loads appear at upstream lines 606-607; `REPORT.md` cited 587-588 from the shortened fixed file). Theorem `tail_undef_changes_output` is proved on the 1b hand-written `laneValue` model, with no mechanical link between the hand-written model and the transcribed `FixedConsumer.lean` typed body."
     },
     {
       "id": "F10",
       "kernel": "D5 moe_reduce_ar kernels",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "D5",
       "has_negative_theorem": false,
@@ -960,8 +952,7 @@
           "typed_body": {
             "def_name": "nonPersistentPublish",
             "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
-            "lean_def_line": 95,
-            "lean_stmt_line": 100
+            "statement": "count = atomic_add(counter_ptr + group_id, 1, semantic='release', scope='gpu')"
           },
           "derivation": "typed_body_script",
           "role": "Non-persistent producer release-only counter ADD (lacks acquire of earlier CTAs' stores)",
@@ -979,8 +970,7 @@
           "typed_body": {
             "def_name": "nonPersistentPublish",
             "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
-            "lean_def_line": 95,
-            "lean_stmt_line": 103
+            "statement": "tl.store(counter_ptr + group_id, 0)"
           },
           "derivation": "typed_body_script",
           "role": "Non-persistent producer plain counter reset store",
@@ -998,8 +988,7 @@
           "typed_body": {
             "def_name": "persistentPublish",
             "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
-            "lean_def_line": 107,
-            "lean_stmt_line": 112
+            "statement": "count = atomic_add(counter_ptr + group_id, 1, semantic='release', scope='gpu')"
           },
           "derivation": "typed_body_script",
           "role": "Persistent producer release-only counter ADD",
@@ -1017,8 +1006,7 @@
           "typed_body": {
             "def_name": "persistentPublish",
             "lean_file": "bench/dist/moe/moe_reduce_ar/Kernels.lean",
-            "lean_def_line": 107,
-            "lean_stmt_line": 115
+            "statement": "tl.store(counter_ptr + group_id, 0)"
           },
           "derivation": "typed_body_script",
           "role": "Persistent producer plain counter reset store",
@@ -1037,6 +1025,7 @@
       "id": "F14",
       "kernel": "K6 all_to_all_kernel",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "LIT-c05; D1, D7",
       "has_negative_theorem": false,
@@ -1104,6 +1093,7 @@
       "id": "F15",
       "kernel": "K6 all_to_all_kernel",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "D1",
       "has_negative_theorem": false,
@@ -1171,6 +1161,7 @@
       "id": "F16",
       "kernel": "K6 all_to_all_kernel",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "D8, A13",
       "has_negative_theorem": false,
@@ -1224,6 +1215,7 @@
       "id": "F17",
       "kernel": "K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "LIT-b07, E-NV12",
       "has_negative_theorem": false,
@@ -1248,8 +1240,7 @@
           "typed_body": {
             "def_name": "originalConsumer",
             "lean_file": "bench/dist/tutorials/T07/K17.lean",
-            "lean_def_line": 24,
-            "lean_stmt_line": 112
+            "statement": "token = dl.wait(ready_ptr + rank_beg, rank_end - rank_beg + 1, 'gpu', 'acquire', waitValue=ready_value)"
           },
           "derivation": "typed_body_script",
           "role": "Consumer CUDA-family `dl.wait` (gpu acquire) polling NVSHMEM-written signal word",
@@ -1267,8 +1258,7 @@
           "typed_body": {
             "def_name": "nvshmem_device_producer_p2p_put_block_kernel",
             "lean_file": "bench/dist/tutorials/T07/Kernels.lean",
-            "lean_def_line": 18,
-            "lean_stmt_line": 27
+            "statement": "libshmem_device.putmem_signal_block(ag_buffer_ptr + rank * elem_per_rank, ag_buffer_ptr + rank * elem_per_rank, elem_per_rank * size_per_elem, signal_buffer_ptr + rank, signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer)"
           },
           "derivation": "typed_body_script",
           "role": "Inter-node producer NVSHMEM signal writer (`putmem_signal_block`)",
@@ -1287,6 +1277,7 @@
       "id": "F18",
       "kernel": "K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "W2, I6",
       "has_negative_theorem": false,
@@ -1354,6 +1345,7 @@
       "id": "F19",
       "kernel": "K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "NVSHMEM 3.6.5",
       "has_negative_theorem": false,
@@ -1407,6 +1399,7 @@
       "id": "F20",
       "kernel": "K19 kernel_gemm_rs_producer_persistent",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "CUDA memory model",
       "has_negative_theorem": false,
@@ -1431,8 +1424,7 @@
           "typed_body": {
             "def_name": "producer",
             "lean_file": "bench/dist/tutorials/T08/K19.lean",
-            "lean_def_line": 23,
-            "lean_stmt_line": 149
+            "statement": "val = tl.atomic_add(counter_ptr + counter_id, 1, sem='release', scope='gpu')"
           },
           "derivation": "typed_body_script",
           "role": "Release-only tile-completion counter increment (lacks acquire of earlier CTAs' GEMM stores)",
@@ -1450,8 +1442,7 @@
           "typed_body": {
             "def_name": "producer",
             "lean_file": "bench/dist/tutorials/T08/K19.lean",
-            "lean_def_line": 23,
-            "lean_stmt_line": 156
+            "statement": "dl.notify(barrier_ptr + counter_id, rank, signal=1, comm_scope='gpu')"
           },
           "derivation": "typed_body_script",
           "role": "Last-tile barrier notification (publishes only the last CTA's stores without acquiring earlier CTAs)",
@@ -1470,6 +1461,7 @@
       "id": "F21",
       "kernel": "K21 add_continuous_kernel",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "PrimitiveSources §5.9",
       "has_negative_theorem": false,
@@ -1523,6 +1515,7 @@
       "id": "F22",
       "kernel": "K25/K26 dispatch_main / cached_dispatch_main",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "E-CU2",
       "has_negative_theorem": false,
@@ -1576,6 +1569,7 @@
       "id": "F23",
       "kernel": "D2 all_to_all_v_2d_kernel, _v2 and helpers",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "E-NV6, D7",
       "has_negative_theorem": false,
@@ -1629,6 +1623,7 @@
       "id": "F24",
       "kernel": "D3 all_to_all_v_2d_inter_node_kernel",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "LIT-c05; D1, D7",
       "has_negative_theorem": false,
@@ -1710,6 +1705,7 @@
       "id": "F25",
       "kernel": "D3 all_to_all_v_2d_inter_node_kernel",
       "class": "undocumented reliance",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "LIT-b07, E-NV12",
       "has_negative_theorem": false,
@@ -1763,6 +1759,7 @@
       "id": "F26",
       "kernel": "K12 kernel_inter_node_p2p_for_same_local_rank",
       "class": "observed failure",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "internode-logical-rs06-001",
       "has_negative_theorem": false,
@@ -1816,6 +1813,7 @@
       "id": "F27",
       "kernel": "K21 add_continuous_kernel",
       "class": "observed failure",
+      "class_status": "signed",
       "class_subtype": null,
       "reading": "t08-path-001 (forced ring)",
       "has_negative_theorem": false,
@@ -1855,6 +1853,7 @@
       "id": "N1",
       "kernel": "K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel",
       "class": "source-read defect",
+      "class_status": "pending owner",
       "class_subtype": null,
       "reading": "N1 (host signal allocation extent)",
       "has_negative_theorem": false,
@@ -1893,8 +1892,7 @@
           "typed_body": {
             "def_name": "all_gather_push_1d_kernel",
             "lean_file": "bench/dist/tutorials/T03/SourceCases.lean",
-            "lean_def_line": 24,
-            "lean_stmt_line": 36
+            "statement": "libshmem_device.signal_wait_until(symm_flag + peer, libshmem_device.NVSHMEM_CMP_EQ, signal_value)"
           },
           "derivation": "typed_body_script",
           "role": "K3 device wait indexing `symm_flag + peer` for `peer < WORLD_SIZE`",
@@ -1912,8 +1910,7 @@
           "typed_body": {
             "def_name": "all_gather_push_2d_kernel",
             "lean_file": "bench/dist/tutorials/T03/SourceCases.lean",
-            "lean_def_line": 62,
-            "lean_stmt_line": 95
+            "statement": "libshmem_device.signal_wait_until(symm_flag + thread_idx, libshmem_device.NVSHMEM_CMP_EQ, signal_value)"
           },
           "derivation": "typed_body_script",
           "role": "K4 device wait indexing `symm_flag + thread_idx` for `thread_idx < WORLD_SIZE`",
@@ -1926,12 +1923,13 @@
       "schedule_note": "n/a (no merged negative theorem on `main` — upgrades to `model counterexample` once #1709 Step 3 PR #1742 merges)",
       "theorem_name": null,
       "launch": null,
-      "notes": "Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_source_host_signal_oob`, `t03_grid_host_signal_oob`), N1 remains classified `source-read defect` on `main`."
+      "notes": "Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_source_host_signal_oob`, `t03_grid_host_signal_oob`), N1 remains classified `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on `main`."
     },
     {
       "id": "N2",
       "kernel": "K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel",
       "class": "source-read defect",
+      "class_status": "pending owner",
       "class_subtype": null,
       "reading": "N2 (T07 REPORT:16 — Python host call arity/type mismatch)",
       "has_negative_theorem": false,
@@ -1990,7 +1988,7 @@
       "cell": null,
       "cell_note": "n/a (Python host calling-convention / arity mismatch, not a GPU memory-cell race)",
       "schedule": null,
-      "schedule_note": "n/a (no negative theorem — source-read defect)",
+      "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))",
       "theorem_name": null,
       "launch": null,
       "notes": "Shared finding on K17/K18 (deduplicated across rows). Read from pinned T07 host and `common_ops.py` dispatcher (`T07/REPORT.md:16`)."
@@ -1999,6 +1997,7 @@
       "id": "N3",
       "kernel": "K19 kernel_gemm_rs_producer_persistent",
       "class": "source-read defect",
+      "class_status": "pending owner",
       "class_subtype": null,
       "reading": "N3 (RS:157 — 6-GPU documented launch assertion)",
       "has_negative_theorem": false,
@@ -2029,7 +2028,7 @@
       "cell": null,
       "cell_note": "n/a (Python host assertion failure on 6-GPU documented launch, not a GPU memory-cell race)",
       "schedule": null,
-      "schedule_note": "n/a (no negative theorem — source-read defect; not run on 6 GPUs per owner decision cq Q7)",
+      "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)); not run on 6 GPUs per owner decision cq Q7)",
       "theorem_name": null,
       "launch": null,
       "notes": "Original `reduce_scatter.py` is not vendored in this repository, so `RS:157` is explicitly marked `manual_source_citation`."
@@ -2038,6 +2037,7 @@
       "id": "N4",
       "kernel": "K19 kernel_gemm_rs_producer_persistent",
       "class": "source-read defect",
+      "class_status": "pending owner",
       "class_subtype": null,
       "reading": "N4 (missing first-use zero of `scatter_signal`)",
       "has_negative_theorem": false,
@@ -2068,15 +2068,16 @@
       "cell": null,
       "cell_note": "n/a (no negative theorem on the pinned source; first-use `scatter_signal_buf` words are uninitialized)",
       "schedule": null,
-      "schedule_note": "n/a (no negative theorem — source-read defect)",
+      "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))",
       "theorem_name": null,
       "launch": null,
-      "notes": "Original `reduce_scatter.py` is unvendored, so `RS:163-167` is explicitly marked `manual_source_citation`. Note PR #1743 records N4 as `source-read defect` on K19 pending owner approval of the 4th class wording."
+      "notes": "Original `reduce_scatter.py` is unvendored, so `RS:163-167` is explicitly marked `manual_source_citation`. Note PR #1743 records N4 as `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on K19."
     },
     {
       "id": "N5",
       "kernel": "K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel",
       "class": "source-read defect",
+      "class_status": "pending owner",
       "class_subtype": null,
       "reading": "N5 (under-threaded waiting CTA when `WORLD_SIZE > threads`)",
       "has_negative_theorem": false,
@@ -2101,8 +2102,7 @@
           "typed_body": {
             "def_name": "all_gather_push_1d_kernel",
             "lean_file": "bench/dist/tutorials/T03/SourceCases.lean",
-            "lean_def_line": 24,
-            "lean_stmt_line": 33
+            "statement": "if peer < WORLD_SIZE and peer != rank:\n    libshmem_device.signal_wait_until(symm_flag + peer, libshmem_device.NVSHMEM_CMP_EQ, signal_value)"
           },
           "derivation": "typed_body_script",
           "role": "K3 waiting CTA guard (`peer = thread_idx`; only threads `< num_threads` wait, skipping peers `>= 128` at `num_warps=4`)",
@@ -2120,8 +2120,7 @@
           "typed_body": {
             "def_name": "all_gather_push_2d_kernel",
             "lean_file": "bench/dist/tutorials/T03/SourceCases.lean",
-            "lean_def_line": 62,
-            "lean_stmt_line": 94
+            "statement": "if thread_idx < WORLD_SIZE and thread_idx != rank:\n    libshmem_device.signal_wait_until(symm_flag + thread_idx, libshmem_device.NVSHMEM_CMP_EQ, signal_value)"
           },
           "derivation": "typed_body_script",
           "role": "K4 waiting CTA guard (only threads `< num_threads` wait, skipping peers `>= 1024` at `num_warps=32`)",
@@ -2134,7 +2133,7 @@
       "schedule_note": "n/a (no merged negative theorem on `main` — upgrades to `model counterexample` once #1709 Step 3 PR #1742 merges)",
       "theorem_name": null,
       "launch": null,
-      "notes": "Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_underthreaded_pe0_early_return`, `t03_underthreaded_doublebuf_stuck`), N5 remains classified `source-read defect` on `main`."
+      "notes": "Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_underthreaded_pe0_early_return`, `t03_underthreaded_doublebuf_stuck`), N5 remains classified `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on `main`."
     }
   ]
 }

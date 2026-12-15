@@ -5,18 +5,38 @@ Produces:
 - ``documents/dist/finding_records.json`` (canonical machine-readable records)
 - ``documents/dist/FindingRecords.md`` (human-readable rendered summary + records)
 
-For every finding with a Lean negative theorem (all 9 ``model counterexample``
-entries from #1709), device-side access-to-line maps are derived mechanically
-from the Lean typed ``triton { ... }`` body matched structurally via Python AST
-against the vendored pinned upstream Python file (and translated to exact
-1-based upstream pin lines from each file's ``# Source:`` attribution header or
-``.attribution`` sidecar). Host-side sites outside ``@triton.jit`` kernels and
-other vendored Python findings are likewise derived mechanically from the
-vendored Python AST and explicitly marked as such. Findings whose pinned source
-lines live in external/unvendored files are explicitly marked
-``manual_source_citation`` / ``manual_source_read``. Every named Lean theorem
-and launch is verified to exist in its cited ``.lean`` file, and signed status
-is read directly from ``documents/dist/FrozenStatements.tsv``.
+What this script verifies and derives:
+- For every finding with a vendored pinned Python source file, the script
+  derives the statement-to-pinned-line map mechanically: for Lean typed
+  ``triton { ... }`` bodies it matches the selected statement structurally via
+  Python AST against the vendored pinned upstream Python file, and translates
+  vendored lines to exact 1-based upstream pin lines from each file's
+  ``# Source:`` attribution header or ``.attribution`` sidecar. Companion
+  host-side sites outside ``@triton.jit`` kernels and other vendored Python
+  findings are likewise mapped from the vendored Python AST and explicitly
+  labeled. Findings whose pinned source lines live in external/unvendored files
+  are explicitly marked ``manual_source_citation`` / ``manual_source_read``.
+- Every cited Lean theorem, launch, and typed-body ``def`` is located live by
+  content anchor (exact qualified namespace + declaration kind, or unique
+  typed-body ``def_name`` + AST-matched statement text), and signed status is
+  read directly from ``documents/dist/FrozenStatements.tsv``. Volatile ``.lean``
+  line numbers are recomputed live at check time and omitted from the committed
+  JSON and Markdown artifacts so unrelated edits in cited ``.lean`` files do
+  not invalidate ``--check``.
+
+What this script does NOT establish:
+- The ``selector`` naming which typed-body statement is a conflicting access,
+  the ``cell``, and the ``schedule`` are hand-written per finding in this file;
+  the script derives only the statement-to-pinned-line map.
+- Cited Lean theorem and launch names are verified to exist uniquely under
+  their declared namespaces, but their theorem statements are not parsed or
+  checked against the selected accesses, cell, or schedule.
+- For ``1b`` findings (``F05``, ``F06``, ``F07``, ``F08``, ``F11``), the typed
+  body is a front-end object (for ``F11``, the transcribed fixed consumer), not
+  the hand-written model the theorem holds on; there is no mechanical link
+  between the hand-written model and the typed body.
+- Localisation from a refuting run or failed proof to a source line is not
+  automatic.
 
 Usage:
     python3 scripts/gen_finding_records.py --generate
@@ -47,18 +67,27 @@ SOURCE_LINE_RE = re.compile(
     r"^# Source:\s+([\w.-]+/[\w.-]+)@([0-9a-f]{40})\s+([^\s:;]+):([0-9,-]+)\s*$"
 )
 
-VALID_CLASSES = (
+SIGNED_CLASSES = (
     "model counterexample",
     "undocumented reliance",
     "observed failure",
+)
+
+PROPOSED_CLASSES = (
     "source-read defect",
 )
+
+VALID_CLASSES = SIGNED_CLASSES + PROPOSED_CLASSES
+
+PROPOSED_CLASS_QUALIFIER = "proposed, pending owner text approval (#1709 step 4)"
 
 EXPECTED_COUNTS = {
     "model counterexample": 9,
     "undocumented reliance": 13,
     "observed failure": 2,
     "source-read defect": 5,
+    "signed_classes_total": 24,
+    "pending_owner": 5,
     "total": 29,
     "with_negative_theorem": 9,
     "without_negative_theorem": 20,
@@ -177,14 +206,19 @@ class ExtractedTypedBody:
     line_offset_map: dict[int, int]  # parsed AST 1-based line -> Lean file 1-based line
 
 
-def _find_lean_def_line(lines: list[str], def_name: str) -> int:
+def _find_lean_def_line(lines: list[str], def_name: str, lean_rel: str = "<lean>") -> int:
+    _, code_lines = _scan_lean_lines(lines)
     pat = re.compile(
         rf"^(?:(?:private|protected|noncomputable|unsafe)\s+)*def\s+{re.escape(def_name)}\b"
     )
-    for idx, line in enumerate(lines, 1):
-        if pat.match(line):
-            return idx
-    raise ValueError(f"Lean def {def_name!r} not found")
+    matches = [idx for idx, code_line in enumerate(code_lines, 1) if pat.match(code_line)]
+    if not matches:
+        raise ValueError(f"Lean def {def_name!r} not found in {lean_rel}")
+    if len(matches) > 1:
+        raise ValueError(
+            f"Lean def {def_name!r} is ambiguous in {lean_rel}: found {len(matches)} matches at lines {matches}"
+        )
+    return matches[0]
 
 
 def _extract_triton_brace_block(text: str, start_pos: int) -> tuple[int, int, str]:
@@ -295,7 +329,7 @@ def extract_typed_body(root: Path, lean_rel: str, def_name: str) -> ExtractedTyp
         raise FileNotFoundError(f"Lean file missing: {lean_rel}")
     text = lean_path.read_text(encoding="utf-8")
     lines = text.splitlines()
-    def_line = _find_lean_def_line(lines, def_name)
+    def_line = _find_lean_def_line(lines, def_name, lean_rel=lean_rel)
     # Character offset of def_line
     start_pos = sum(len(l) + 1 for l in lines[: def_line - 1])
     open_idx, close_idx, inner = _extract_triton_brace_block(text, start_pos)
@@ -487,10 +521,7 @@ def map_typed_body_access_to_python(
     tb = extract_typed_body(root, lean_rel, def_name)
     typed_node = _select_node(tb.tree, typed_selector, f"{lean_rel}:{def_name}")
     typed_fp = ast_fingerprint(typed_node)
-
-    # Lean line number of the matched statement inside the typed body
-    tb_lineno = getattr(typed_node, "lineno", 1)
-    lean_stmt_line = tb.line_offset_map.get(tb_lineno, tb.lean_body_start_line)
+    typed_stmt = ast.unparse(typed_node)
 
     attr = parse_source_attribution(root, vendored_py_rel)
     py_text = (root / vendored_py_rel).read_text(encoding="utf-8")
@@ -502,14 +533,14 @@ def map_typed_body_access_to_python(
     if py_match_occurrence is None:
         if len(py_matches) != 1:
             raise ValueError(
-                f"typed body {lean_rel}::{def_name} statement `{ast.unparse(typed_node)}` "
+                f"typed body {lean_rel}::{def_name} statement `{typed_stmt}` "
                 f"expected 1 exact AST match in {vendored_py_rel}::{py_scope}, found {len(py_matches)}"
             )
         py_node = py_matches[0]
     else:
         if py_match_occurrence >= len(py_matches):
             raise ValueError(
-                f"typed body {lean_rel}::{def_name} statement `{ast.unparse(typed_node)}` "
+                f"typed body {lean_rel}::{def_name} statement `{typed_stmt}` "
                 f"occurrence {py_match_occurrence} out of range (found {len(py_matches)} matches)"
             )
         py_node = py_matches[py_match_occurrence]
@@ -530,8 +561,7 @@ def map_typed_body_access_to_python(
         "typed_body": {
             "def_name": def_name,
             "lean_file": lean_rel,
-            "lean_def_line": tb.lean_def_line,
-            "lean_stmt_line": lean_stmt_line,
+            "statement": typed_stmt,
         },
         "derivation": "typed_body_script",
     }
@@ -589,11 +619,12 @@ def load_frozen_statements(root: Path) -> set[str]:
     return names
 
 
-def _active_lean_namespaces(lines: list[str]) -> list[tuple[str, ...]]:
-    """Track active Lean `namespace` stack at each 1-based line (handling `section`, `mutual`, comments)."""
+def _scan_lean_lines(lines: list[str]) -> tuple[list[tuple[str, ...]], list[str]]:
+    """Strip comments and track active Lean `namespace` stack at each 1-based line."""
     ns_stack: list[tuple[str, ...]] = []
     block_stack: list[tuple[str, tuple[str, ...]]] = []
     at_line: list[tuple[str, ...]] = []
+    code_lines: list[str] = []
     ns_re = re.compile(r"^\s*namespace\s+([A-Za-z0-9_.]+)\b")
     sec_re = re.compile(r"^\s*section(?:\s+([A-Za-z0-9_.]+))?\s*$")
     mut_re = re.compile(r"^\s*mutual\s*$")
@@ -602,12 +633,6 @@ def _active_lean_namespaces(lines: list[str]) -> list[tuple[str, ...]]:
     comment_depth = 0
     for line in lines:
         # Strip line comments and update block comment nesting (Lean supports nested /- ... -/)
-        stripped = line
-        if comment_depth == 0:
-            code_part = stripped.split("--", 1)[0]
-        else:
-            code_part = ""
-        # Update block comment depth cleanly
         i = 0
         n = len(line)
         clean_chars: list[str] = []
@@ -626,6 +651,7 @@ def _active_lean_namespaces(lines: list[str]) -> list[tuple[str, ...]]:
                 clean_chars.append(line[i])
             i += 1
         code_line = "".join(clean_chars)
+        code_lines.append(code_line)
 
         m_ns = ns_re.match(code_line)
         if m_ns:
@@ -647,19 +673,69 @@ def _active_lean_namespaces(lines: list[str]) -> list[tuple[str, ...]]:
                     if kind == "namespace" and ns_stack:
                         ns_stack.pop()
                 else:
-                    for i in range(len(block_stack) - 1, -1, -1):
-                        kind, parts = block_stack[i]
+                    for idx_b in range(len(block_stack) - 1, -1, -1):
+                        kind, parts = block_stack[idx_b]
                         if parts == end_name:
-                            block_stack.pop(i)
+                            block_stack.pop(idx_b)
                             if kind == "namespace":
-                                for j in range(len(ns_stack) - 1, -1, -1):
-                                    if ns_stack[j] == parts:
-                                        ns_stack.pop(j)
+                                for idx_n in range(len(ns_stack) - 1, -1, -1):
+                                    if ns_stack[idx_n] == parts:
+                                        ns_stack.pop(idx_n)
                                         break
                             break
         flat = tuple(p for grp in ns_stack for p in grp)
         at_line.append(flat)
-    return at_line
+    return at_line, code_lines
+
+
+def _active_lean_namespaces(lines: list[str]) -> list[tuple[str, ...]]:
+    ns_at_line, _ = _scan_lean_lines(lines)
+    return ns_at_line
+
+
+def locate_lean_decl(
+    root: Path,
+    lean_rel: str,
+    decl_name: str,
+    qualified_name: str,
+    kinds: tuple[str, ...],
+) -> tuple[int, str]:
+    """Locate a Lean declaration uniquely by exact namespace + kind, returning ``(line, kind)``."""
+    lean_path = root / lean_rel
+    if not lean_path.is_file():
+        raise FileNotFoundError(f"cited Lean file missing: {lean_rel}")
+    lines = lean_path.read_text(encoding="utf-8").splitlines()
+    ns_at_line, code_lines = _scan_lean_lines(lines)
+    kind_alt = "|".join(re.escape(k) for k in kinds)
+    pat = re.compile(
+        rf"^(?:(?:private|protected|noncomputable|unsafe)\s+)*({kind_alt})\s+{re.escape(decl_name)}\b"
+    )
+    exact_matches: list[tuple[int, str]] = []
+    any_matches: list[tuple[int, str]] = []
+    for idx, code_line in enumerate(code_lines, 1):
+        m = pat.match(code_line)
+        if m:
+            matched_kind = m.group(1)
+            active_ns = ".".join(ns_at_line[idx - 1])
+            full = f"{active_ns}.{decl_name}" if active_ns else decl_name
+            any_matches.append((idx, full))
+            if full == qualified_name:
+                exact_matches.append((idx, matched_kind))
+    if not exact_matches:
+        if any_matches:
+            found_desc = ", ".join(f"{full} (L{ln})" for ln, full in any_matches)
+            raise ValueError(
+                f"Lean declaration `{qualified_name}` not found in {lean_rel}; "
+                f"found `{decl_name}` under: {found_desc}"
+            )
+        raise ValueError(f"Lean declaration `{decl_name}` ({kinds}) not found in {lean_rel}")
+    if len(exact_matches) > 1:
+        hit_lines = [ln for ln, _ in exact_matches]
+        raise ValueError(
+            f"Lean declaration `{qualified_name}` is ambiguous in {lean_rel}: "
+            f"found {len(exact_matches)} matches at lines {hit_lines}"
+        )
+    return exact_matches[0]
 
 
 def verify_lean_decl(
@@ -670,38 +746,13 @@ def verify_lean_decl(
     kinds: tuple[str, ...],
     frozen_names: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Verify that a named Lean theorem/def exists in ``lean_rel`` under exact namespace."""
-    lean_path = root / lean_rel
-    if not lean_path.is_file():
-        raise FileNotFoundError(f"cited Lean file missing: {lean_rel}")
-    lines = lean_path.read_text(encoding="utf-8").splitlines()
-    ns_at_line = _active_lean_namespaces(lines)
-    kind_alt = "|".join(re.escape(k) for k in kinds)
-    pat = re.compile(
-        rf"^(?:(?:private|protected|noncomputable|unsafe)\s+)*(?:{kind_alt})\s+{re.escape(decl_name)}\b"
-    )
-    exact_matches: list[int] = []
-    any_matches: list[tuple[int, str]] = []
-    for idx, line in enumerate(lines, 1):
-        if pat.match(line):
-            active_ns = ".".join(ns_at_line[idx - 1])
-            full = f"{active_ns}.{decl_name}" if active_ns else decl_name
-            any_matches.append((idx, full))
-            if full == qualified_name:
-                exact_matches.append(idx)
-    if not exact_matches:
-        if any_matches:
-            found_desc = ", ".join(f"{full} (L{ln})" for ln, full in any_matches)
-            raise ValueError(
-                f"Lean declaration `{qualified_name}` not found in {lean_rel}; "
-                f"found `{decl_name}` under: {found_desc}"
-            )
-        raise ValueError(f"Lean declaration `{decl_name}` ({kinds}) not found in {lean_rel}")
+    """Verify that a named Lean theorem/def exists uniquely in ``lean_rel`` under exact namespace."""
+    _, decl_kind = locate_lean_decl(root, lean_rel, decl_name, qualified_name, kinds)
     entry: dict[str, Any] = {
         "name": decl_name,
         "qualified_name": qualified_name,
+        "kind": decl_kind,
         "file": lean_rel,
-        "line": exact_matches[0],
     }
     if frozen_names is not None:
         entry["signed"] = qualified_name in frozen_names
@@ -1000,9 +1051,12 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "parameters": "k15CursorLaunch putCellWrites (2 ranks x 1 CTA/rank x 2 active lanes/CTA, local_world_size=2, host n=2 vs required 2n=4 words; plus 4-PE node-1 projection Fallback.sourceLane 1 0)",
             },
             "notes": (
-                "Paired finding shared by K15 and K16 (deduplicated across rows). Device accesses come from typed body `k15Body` "
-                "(which inlines K16 twice); host `n`-word allocation comes from `BarrierAllContext.__init__` in `common_ops.py` "
-                "(invoked by T06 at `T06:223,344`). Does not depend on A8."
+                "Paired finding shared by K15 and K16 (deduplicated across rows). The negative theorems execute on the "
+                "1b hand-written models/launches (`k15CursorLaunch`, `Fallback.sourceLane`, `k15Round_bank1_oob_host_n`), "
+                "whereas the device access-to-line map is extracted from the front-end typed body `k15Body` (which inlines "
+                "K16 twice) in `tests/lean/dist/TritonDistRegions.lean`, with no mechanical link between the hand-written "
+                "model and the typed body. Host `n`-word allocation comes from `BarrierAllContext.__init__` in "
+                "`common_ops.py` (invoked by T06 at `T06:223,344`). Does not depend on A8."
             ),
         },
         {
@@ -1061,8 +1115,9 @@ def build_finding_specs() -> list[dict[str, Any]]:
             },
             "notes": (
                 "The theorem executes on the 1b hand-written 2-rank model (`NoTrail.launch`), while the access-to-line map "
-                "is mechanically extracted from the complete verbatim typed bodies `all_to_all_single_2d_kernel` and "
-                "`cp_from_recv_buf` in `bench/dist/moe/all_to_all_single_2d/Kernels.lean`."
+                "is extracted from the complete verbatim front-end typed bodies `all_to_all_single_2d_kernel` and "
+                "`cp_from_recv_buf` in `bench/dist/moe/all_to_all_single_2d/Kernels.lean`, with no mechanical link between "
+                "the hand-written model and the typed bodies."
             ),
         },
         {
@@ -1119,9 +1174,12 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "parameters": "Distributed.launch Bool.false reach w vals (hand-written 14-actor model: 2 ranks x [4 producers + 2 consumers + 1 barrier], arbitrary reach, CellWrites w, vals, from any ClearedD4Flags s0)",
             },
             "notes": (
-                "Identical release-only `atomic_add` + plain `tl.store(..., 0)` publication pattern appears in both "
-                "`moe_gather_rs_grouped_gemm_kernel` (mapped here from `nonPersistentPublish`) and "
-                "`moe_gather_rs_grouped_gemm_persistent_kernel`."
+                "The theorem `original_release_counter_not_drf` executes on the 1b hand-written 14-actor model "
+                "(`Distributed.launch`), whereas the access-to-line map is extracted from the front-end typed body "
+                "`nonPersistentPublish` in `bench/dist/moe/moe_reduce_rs/Kernels.lean`, with no mechanical link between "
+                "the hand-written model and the typed body. The identical release-only `atomic_add` + plain "
+                "`tl.store(..., 0)` publication pattern appears in both `moe_gather_rs_grouped_gemm_kernel` (mapped here "
+                "from `nonPersistentPublish`) and `moe_gather_rs_grouped_gemm_persistent_kernel`."
             ),
         },
         {
@@ -1203,9 +1261,11 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "parameters": "Distributed.launch repair reach w vals (hand-written 14-actor model, for either repair : Bool, from any state s0 with stale flagAddr 0 0 = 1)",
             },
             "notes": (
-                "Consumer wait and load are extracted from typed body `a2aConsumerBody`; producer GEMM store and host "
-                "`wait_stream` / `zero_()` sites (outside `Kernels.lean` typed excerpts) are extracted directly from the "
-                "vendored Python AST."
+                "The theorem `stale_flag_allows_early_scatter` executes on the 1b hand-written 14-actor model "
+                "(`Distributed.launch`), whereas the consumer wait and load access-to-line map is extracted from the "
+                "front-end typed body `a2aConsumerBody` in `bench/dist/moe/moe_reduce_rs/Kernels.lean`, with no mechanical "
+                "link between the hand-written model and the typed body. Producer GEMM store and host `wait_stream` / "
+                "`zero_()` sites (outside `Kernels.lean` typed excerpts) are extracted directly from the vendored Python AST."
             ),
         },
         {
@@ -1322,7 +1382,8 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "notes": (
                 "`FixedConsumer.lean` transcribes the consumer K-loop verbatim from the pinned source (where the two loads "
                 "appear at upstream lines 606-607; `REPORT.md` cited 587-588 from the shortened fixed file). Theorem "
-                "`tail_undef_changes_output` is proved on the 1b hand-written `laneValue` model."
+                "`tail_undef_changes_output` is proved on the 1b hand-written `laneValue` model, with no mechanical link "
+                "between the hand-written model and the transcribed `FixedConsumer.lean` typed body."
             ),
         },
         # --- 2. UNDOCUMENTED RELIANCE (13 findings, has_negative_theorem = false) ---
@@ -2072,7 +2133,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "launch": None,
             "notes": (
                 "Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_source_host_signal_oob`, "
-                "`t03_grid_host_signal_oob`), N1 remains classified `source-read defect` on `main`."
+                "`t03_grid_host_signal_oob`), N1 remains classified `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on `main`."
             ),
         },
         {
@@ -2119,7 +2180,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "cell": None,
             "cell_note": "n/a (Python host calling-convention / arity mismatch, not a GPU memory-cell race)",
             "schedule": None,
-            "schedule_note": "n/a (no negative theorem — source-read defect)",
+            "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))",
             "theorems": None,
             "launch": None,
             "notes": "Shared finding on K17/K18 (deduplicated across rows). Read from pinned T07 host and `common_ops.py` dispatcher (`T07/REPORT.md:16`).",
@@ -2149,7 +2210,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "cell": None,
             "cell_note": "n/a (Python host assertion failure on 6-GPU documented launch, not a GPU memory-cell race)",
             "schedule": None,
-            "schedule_note": "n/a (no negative theorem — source-read defect; not run on 6 GPUs per owner decision cq Q7)",
+            "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)); not run on 6 GPUs per owner decision cq Q7)",
             "theorems": None,
             "launch": None,
             "notes": "Original `reduce_scatter.py` is not vendored in this repository, so `RS:157` is explicitly marked `manual_source_citation`.",
@@ -2179,10 +2240,10 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "cell": None,
             "cell_note": "n/a (no negative theorem on the pinned source; first-use `scatter_signal_buf` words are uninitialized)",
             "schedule": None,
-            "schedule_note": "n/a (no negative theorem — source-read defect)",
+            "schedule_note": "n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))",
             "theorems": None,
             "launch": None,
-            "notes": "Original `reduce_scatter.py` is unvendored, so `RS:163-167` is explicitly marked `manual_source_citation`. Note PR #1743 records N4 as `source-read defect` on K19 pending owner approval of the 4th class wording.",
+            "notes": "Original `reduce_scatter.py` is unvendored, so `RS:163-167` is explicitly marked `manual_source_citation`. Note PR #1743 records N4 as `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on K19.",
         },
         {
             "id": "N5",
@@ -2226,7 +2287,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "launch": None,
             "notes": (
                 "Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_underthreaded_pe0_early_return`, "
-                "`t03_underthreaded_doublebuf_stuck`), N5 remains classified `source-read defect` on `main`."
+                "`t03_underthreaded_doublebuf_stuck`), N5 remains classified `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on `main`."
             ),
         },
     ]
@@ -2339,18 +2400,20 @@ def generate_records(root: Path = ROOT, specs: list[dict[str, Any]] | None = Non
             verified_launch: dict[str, Any] | None = {
                 "name": launch_decl["name"],
                 "qualified_name": launch_decl["qualified_name"],
+                "kind": launch_decl["kind"],
                 "file": launch_decl["file"],
-                "line": launch_decl["line"],
                 "parameters": launch_spec["parameters"],
             }
         else:
             verified_theorems = None
             verified_launch = None
 
+        class_status = "signed" if spec["class"] in SIGNED_CLASSES else "pending owner"
         record = {
             "id": spec["id"],
             "kernel": spec["kernel"],
             "class": spec["class"],
+            "class_status": class_status,
             "class_subtype": spec["class_subtype"],
             "reading": spec["reading"],
             "has_negative_theorem": has_neg,
@@ -2376,7 +2439,10 @@ def generate_records(root: Path = ROOT, specs: list[dict[str, Any]] | None = Non
     payload = {
         "schema_version": "1.0",
         "issue": "#1708 (DL-58)",
-        "classification_source": "#1709 (DL-60) — signed 3-class wording (PR #1737) + proposed 4th class source-read defect (PR #1743)",
+        "classification_source": (
+            "#1709 (DL-60) — signed 3-class wording (PR #1737, TargetLedger.md:20-26) "
+            f"+ proposed 4th class `source-read defect` ({PROPOSED_CLASS_QUALIFIER}, PR #1743)"
+        ),
         "summary": _build_summary(records),
         "records": records,
     }
@@ -2400,8 +2466,12 @@ def _build_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
             with_thm += 1
         else:
             without_thm += 1
+    signed_total = sum(by_class[c] for c in SIGNED_CLASSES)
+    pending_owner = sum(by_class[c] for c in PROPOSED_CLASSES)
     return {
         "total": len(records),
+        "signed_classes_total": signed_total,
+        "pending_owner": pending_owner,
         "by_class": by_class,
         "model_counterexample_subtypes": by_subtype,
         "with_negative_theorem": with_thm,
@@ -2421,6 +2491,18 @@ def validate_payload(payload: dict[str, Any]) -> None:
     summary = payload["summary"]
     if summary["total"] != EXPECTED_COUNTS["total"]:
         raise ValueError(f"expected {EXPECTED_COUNTS['total']} findings, got {summary['total']}")
+    if summary.get("signed_classes_total") != EXPECTED_COUNTS["signed_classes_total"]:
+        raise ValueError(
+            f"expected signed_classes_total={EXPECTED_COUNTS['signed_classes_total']}, "
+            f"got {summary.get('signed_classes_total')}"
+        )
+    if summary.get("pending_owner") != EXPECTED_COUNTS["pending_owner"]:
+        raise ValueError(
+            f"expected pending_owner={EXPECTED_COUNTS['pending_owner']}, "
+            f"got {summary.get('pending_owner')}"
+        )
+    if summary["signed_classes_total"] + summary["pending_owner"] != summary["total"]:
+        raise ValueError("signed_classes_total + pending_owner must equal total")
     for cls in VALID_CLASSES:
         if summary["by_class"][cls] != EXPECTED_COUNTS[cls]:
             raise ValueError(f"class {cls!r}: expected {EXPECTED_COUNTS[cls]}, got {summary['by_class'][cls]}")
@@ -2443,6 +2525,7 @@ def validate_payload(payload: dict[str, Any]) -> None:
         "id",
         "kernel",
         "class",
+        "class_status",
         "class_subtype",
         "reading",
         "has_negative_theorem",
@@ -2463,8 +2546,22 @@ def validate_payload(payload: dict[str, Any]) -> None:
             raise ValueError(f"{r['id']}: missing required fields {sorted(missing)}")
         if r["class"] not in VALID_CLASSES:
             raise ValueError(f"{r['id']}: unknown class {r['class']!r}")
+        expected_status = "signed" if r["class"] in SIGNED_CLASSES else "pending owner"
+        if r["class_status"] != expected_status:
+            raise ValueError(
+                f"{r['id']}: class {r['class']!r} must have class_status={expected_status!r}, "
+                f"got {r['class_status']!r}"
+            )
         if not r["conflicting_accesses"]:
             raise ValueError(f"{r['id']}: empty conflicting_accesses")
+        for acc in r["conflicting_accesses"]:
+            tb = acc.get("typed_body")
+            if tb is not None:
+                if "lean_def_line" in tb or "lean_stmt_line" in tb:
+                    raise ValueError(f"{r['id']}: volatile Lean line numbers must not appear in typed_body")
+                for k in ("def_name", "lean_file", "statement"):
+                    if not tb.get(k):
+                        raise ValueError(f"{r['id']}: typed_body missing required anchor field {k!r}")
         if r["class"] == "model counterexample":
             if not r["has_negative_theorem"]:
                 raise ValueError(f"{r['id']}: model counterexample must have has_negative_theorem=True")
@@ -2472,6 +2569,17 @@ def validate_payload(payload: dict[str, Any]) -> None:
                 raise ValueError(f"{r['id']}: model counterexample must specify class_subtype 1a or 1b")
             if not r["theorem_name"] or not r["launch"] or not r["schedule"] or not r["cell"]:
                 raise ValueError(f"{r['id']}: model counterexample missing theorem_name/launch/schedule/cell")
+            for thm in r["theorem_name"]:
+                if "line" in thm:
+                    raise ValueError(f"{r['id']}: volatile Lean line number must not appear in theorem_name")
+                for k in ("name", "qualified_name", "kind", "file"):
+                    if not thm.get(k):
+                        raise ValueError(f"{r['id']}: theorem entry missing required anchor field {k!r}")
+            if "line" in r["launch"]:
+                raise ValueError(f"{r['id']}: volatile Lean line number must not appear in launch")
+            for k in ("name", "qualified_name", "kind", "file"):
+                if not r["launch"].get(k):
+                    raise ValueError(f"{r['id']}: launch entry missing required anchor field {k!r}")
             if not any(a["derivation"] == "typed_body_script" for a in r["conflicting_accesses"]):
                 raise ValueError(
                     f"{r['id']}: model counterexample must have at least one typed_body_script access-to-line mapping"
@@ -2508,6 +2616,8 @@ def _rel_link_from_dist(path_from_root: str) -> str:
 def _format_class_badge(r: dict[str, Any]) -> str:
     if r["class_subtype"]:
         return f"`{r['class']}` ({r['class_subtype']}; {r['reading']})"
+    if r["class_status"] == "pending owner":
+        return f"`{r['class']}` ({PROPOSED_CLASS_QUALIFIER}; {r['reading']})"
     return f"`{r['class']}` ({r['reading']})"
 
 
@@ -2527,44 +2637,79 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
     )
     lines.append("")
     lines.append(
-        "This document is the single unified finding-record catalogue covering all **29** counted findings from "
-        "[#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`, using the three signed class names "
-        "in [`TargetLedger.md`](../TargetLedger.md) plus the proposed fourth value `source-read defect` pending owner approval). "
-        "Every record carries the same schema (`id`, `kernel`, `class`, `pin`, `conflicting_accesses`, `cell`, `schedule`, "
-        "`theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`)."
+        f"This document is the single unified finding-record catalogue covering **{summary['total']}** counted findings from "
+        f"[#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **{summary['signed_classes_total']}** findings "
+        "in the three signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, "
+        f"`observed failure`; signed through PR #1737) plus **{summary['pending_owner']}** in the proposed fourth class "
+        f"`source-read defect` ({PROPOSED_CLASS_QUALIFIER}). "
+        "Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, "
+        "`cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`)."
     )
     lines.append("")
     lines.append(
         "- For all **9** findings with a merged Lean negative theorem (`model counterexample`, classes `1a` and `1b`), "
-        "device-side access-to-line maps are derived mechanically by `scripts/gen_finding_records.py` from the Lean typed "
-        "`triton { ... }` body matched structurally via Python AST against the vendored pinned upstream source file "
-        "(zero hardcoded source line numbers). Companion host-level sites outside `@triton.jit` kernels (`F05`, `F08`) "
-        "are derived mechanically from the vendored Python host AST and explicitly labeled `python_host_ast`."
+        "device-side statement-to-pinned-line maps are derived mechanically by `scripts/gen_finding_records.py` from the "
+        "selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored "
+        "pinned upstream source file (zero hardcoded source line numbers). Companion host-level sites outside `@triton.jit` "
+        "kernels (`F05`, `F08`) are mapped from the vendored Python host AST and explicitly labeled `python_host_ast`."
     )
     lines.append(
-        "- All **20** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, `source-read defect`) "
+        "- All **20** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and "
+        f"`source-read defect` ({PROPOSED_CLASS_QUALIFIER})) "
         "are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. "
         "Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); "
         "where the pinned file is unvendored (`reduce_scatter.py`, TileScale DeepEP `dispatch.py`), lines are explicitly marked `manual_source_citation`."
     )
     lines.append(
-        "- Every named Lean theorem and launch is verified to exist in its cited `.lean` file, and signed status is read directly "
-        "from [`FrozenStatements.tsv`](FrozenStatements.tsv)."
+        "- Every cited Lean theorem, launch, and typed-body `def` is located live by content anchor (exact qualified namespace "
+        "+ declaration kind, or unique typed-body `def_name` + AST-matched statement) in its cited `.lean` file, and signed "
+        "status is read directly from [`FrozenStatements.tsv`](FrozenStatements.tsv). Volatile `.lean` line numbers are omitted "
+        "from committed artifacts so unrelated edits in cited `.lean` files do not churn the gate."
+    )
+    lines.append("")
+    lines.append("## What this catalogue does not establish")
+    lines.append("")
+    lines.append(
+        "- **Hand-written selectors, cells, and schedules:** The `selector` naming which typed-body statement is a conflicting "
+        "access, the `cell`, and the `schedule` are hand-written per finding in `scripts/gen_finding_records.py`; the script "
+        "derives only the statement-to-pinned-line map."
+    )
+    lines.append(
+        "- **Unchecked theorem statements:** Cited Lean theorem and launch names are verified to exist uniquely under their "
+        "declared namespaces, but their theorem statements are not parsed or checked against the selected accesses, cell, or schedule."
+    )
+    lines.append(
+        "- **No mechanical link for `1b` findings:** For `1b` findings (`F05`, `F06`, `F07`, `F08`, `F11`), the typed body is a "
+        "front-end object (for `F11`, the transcribed fixed consumer), not the hand-written model the theorem holds on; there is "
+        "no mechanical link between the hand-written model and the typed body."
+    )
+    lines.append(
+        "- **No automatic localisation:** Localisation from a refuting run or failed proof to a source line is not automatic."
     )
     lines.append("")
     lines.append("## Summary")
     lines.append("")
-    lines.append("| DL-60 class | Count | Negative theorem? | In paper bug table? |")
-    lines.append("| --- | ---: | --- | --- |")
+    lines.append(
+        f"Totals: **{summary['signed_classes_total']}** findings in signed classes (`model counterexample`, "
+        f"`undocumented reliance`, `observed failure`) plus **{summary['pending_owner']}** in the proposed class "
+        f"`source-read defect` ({PROPOSED_CLASS_QUALIFIER}) = **{summary['total']}**."
+    )
+    lines.append("")
+    lines.append("| DL-60 class | Class status | Count | Negative theorem? | In paper bug table? |")
+    lines.append("| --- | --- | ---: | --- | --- |")
     lines.append(
         f"| `model counterexample` (`1a`: {summary['model_counterexample_subtypes']['1a']}, `1b`: {summary['model_counterexample_subtypes']['1b']}) "
-        f"| {summary['by_class']['model counterexample']} | yes (all {summary['with_negative_theorem']}) | yes |"
+        f"| signed | {summary['by_class']['model counterexample']} | yes (all {summary['with_negative_theorem']}) | yes |"
     )
-    lines.append(f"| `undocumented reliance` | {summary['by_class']['undocumented reliance']} | no | no (listed separately) |")
-    lines.append(f"| `observed failure` | {summary['by_class']['observed failure']} | no | yes |")
-    lines.append(f"| `source-read defect` (N1–N5) | {summary['by_class']['source-read defect']} | no (on `main`) | no (unless upgraded) |")
+    lines.append(f"| `undocumented reliance` | signed | {summary['by_class']['undocumented reliance']} | no | no (listed separately) |")
+    lines.append(f"| `observed failure` | signed | {summary['by_class']['observed failure']} | no | yes |")
     lines.append(
-        f"| **Total** | **{summary['total']}** | **{summary['with_negative_theorem']} with / {summary['without_negative_theorem']} without** "
+        f"| `source-read defect` ({PROPOSED_CLASS_QUALIFIER}; N1–N5) "
+        f"| pending owner | {summary['by_class']['source-read defect']} | no (on `main`) | no (unless upgraded) |"
+    )
+    lines.append(
+        f"| **Total** | **{summary['signed_classes_total']} signed + {summary['pending_owner']} proposed (pending owner) = {summary['total']}** "
+        f"| **{summary['total']}** | **{summary['with_negative_theorem']} with / {summary['without_negative_theorem']} without** "
         f"| **{summary['paper_bug_table']} in bug table** |"
     )
     lines.append("")
@@ -2609,6 +2754,10 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         lines.append("")
         lines.append(f"- **Kernel:** {r['kernel']}")
         lines.append(f"- **Class:** {_format_class_badge(r)}")
+        if r["class_status"] == "pending owner":
+            lines.append(f"- **Class status:** `{r['class_status']}` ({PROPOSED_CLASS_QUALIFIER})")
+        else:
+            lines.append(f"- **Class status:** `{r['class_status']}`")
         lines.append(f"- **Has negative theorem:** `{str(r['has_negative_theorem']).lower()}`")
         lines.append(f"- **Access-line source:** `{r['access_line_source']}`")
         pin = r["pin"]
@@ -2626,8 +2775,8 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
             tb = acc["typed_body"]
             if tb is not None:
                 tb_str = (
-                    f" · typed body [`{tb['def_name']}`]({_rel_link_from_dist(tb['lean_file'])}#L{tb['lean_stmt_line']}) "
-                    f"(`{tb['lean_file']}:L{tb['lean_stmt_line']}`)"
+                    f" · typed body [`{tb['def_name']}`]({_rel_link_from_dist(tb['lean_file'])}) "
+                    f"(`{tb['lean_file']}`)"
                 )
             else:
                 tb_str = ""
@@ -2652,16 +2801,16 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
             for thm in r["theorem_name"]:
                 signed_tag = "signed in `FrozenStatements.tsv`" if thm["signed"] else "gate-checked, unsigned"
                 lines.append(
-                    f"  - [`{thm['qualified_name']}`]({_rel_link_from_dist(thm['file'])}#L{thm['line']}) "
-                    f"(`{thm['file']}:L{thm['line']}`, {signed_tag})"
+                    f"  - [`{thm['qualified_name']}`]({_rel_link_from_dist(thm['file'])}) "
+                    f"(`{thm['kind']}` in `{thm['file']}`, {signed_tag})"
                 )
         else:
             lines.append("- **Lean theorem(s):** `none — no negative theorem`")
         if r["launch"] is not None:
             ln = r["launch"]
             lines.append(
-                f"- **Launch:** [`{ln['qualified_name']}`]({_rel_link_from_dist(ln['file'])}#L{ln['line']}) "
-                f"(`{ln['file']}:L{ln['line']}`) — {ln['parameters']}"
+                f"- **Launch:** [`{ln['qualified_name']}`]({_rel_link_from_dist(ln['file'])}) "
+                f"(`{ln['kind']}` in `{ln['file']}`) — {ln['parameters']}"
             )
         else:
             lines.append("- **Launch:** `n/a (no Lean launch — no negative theorem)`")
@@ -2682,27 +2831,32 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--generate", action="store_true", help="write documents/dist/finding_records.json and FindingRecords.md")
     mode.add_argument("--check", action="store_true", help="verify invariants and byte-for-byte freshness of generated artifacts")
+    parser.add_argument("--root", type=Path, default=ROOT, help="repository root directory (default: repo containing this script)")
     args = parser.parse_args(argv)
 
-    payload = generate_records(ROOT)
+    root = args.root.resolve()
+    json_out = root / "documents/dist/finding_records.json"
+    md_out = root / "documents/dist/FindingRecords.md"
+
+    payload = generate_records(root)
     expected_json = render_json(payload)
     expected_md = render_markdown(payload)
 
     if args.generate:
-        JSON_OUT.write_bytes(expected_json)
-        MD_OUT.write_bytes(expected_md)
+        json_out.write_bytes(expected_json)
+        md_out.write_bytes(expected_md)
         s = payload["summary"]
         print(
-            f"wrote {JSON_OUT.relative_to(ROOT)} and {MD_OUT.relative_to(ROOT)}: "
-            f"{s['total']} findings ({s['with_negative_theorem']} with negative theorem, "
-            f"{s['without_negative_theorem']} without)"
+            f"wrote {json_out.relative_to(root)} and {md_out.relative_to(root)}: "
+            f"{s['total']} findings ({s['signed_classes_total']} signed + {s['pending_owner']} pending owner; "
+            f"{s['with_negative_theorem']} with negative theorem, {s['without_negative_theorem']} without)"
         )
         return 0
 
     stale: list[str] = []
-    for path, expected in ((JSON_OUT, expected_json), (MD_OUT, expected_md)):
+    for path, expected in ((json_out, expected_json), (md_out, expected_md)):
         if not path.is_file() or path.read_bytes() != expected:
-            stale.append(str(path.relative_to(ROOT)))
+            stale.append(str(path.relative_to(root)))
     if stale:
         raise SystemExit(
             "Finding record artifacts are missing or stale: "
@@ -2712,9 +2866,10 @@ def main(argv: list[str] | None = None) -> int:
     s = payload["summary"]
     print(
         f"OK: {s['total']} finding records verified "
-        f"({s['with_negative_theorem']} with negative theorem / typed-body AST map, "
+        f"({s['signed_classes_total']} signed + {s['pending_owner']} pending owner; "
+        f"{s['with_negative_theorem']} with negative theorem / typed-body AST map, "
         f"{s['without_negative_theorem']} marked without theorem; "
-        f"{JSON_OUT.relative_to(ROOT)} and {MD_OUT.relative_to(ROOT)} up to date)."
+        f"{json_out.relative_to(root)} and {md_out.relative_to(root)} up to date)."
     )
     return 0
 

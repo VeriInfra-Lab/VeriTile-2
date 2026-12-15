@@ -4,21 +4,30 @@
 
 **Ticket:** [#1708](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1708) (`[limits DL-58]`) · **Machine-readable source:** [`finding_records.json`](finding_records.json) · **Generator:** [`scripts/gen_finding_records.py`](../../scripts/gen_finding_records.py)
 
-This document is the single unified finding-record catalogue covering all **29** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`, using the three signed class names in [`TargetLedger.md`](../TargetLedger.md) plus the proposed fourth value `source-read defect` pending owner approval). Every record carries the same schema (`id`, `kernel`, `class`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
+This document is the single unified finding-record catalogue covering **29** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **24** findings in the three signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, `observed failure`; signed through PR #1737) plus **5** in the proposed fourth class `source-read defect` (proposed, pending owner text approval (#1709 step 4)). Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
 
-- For all **9** findings with a merged Lean negative theorem (`model counterexample`, classes `1a` and `1b`), device-side access-to-line maps are derived mechanically by `scripts/gen_finding_records.py` from the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored pinned upstream source file (zero hardcoded source line numbers). Companion host-level sites outside `@triton.jit` kernels (`F05`, `F08`) are derived mechanically from the vendored Python host AST and explicitly labeled `python_host_ast`.
-- All **20** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, `source-read defect`) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`, TileScale DeepEP `dispatch.py`), lines are explicitly marked `manual_source_citation`.
-- Every named Lean theorem and launch is verified to exist in its cited `.lean` file, and signed status is read directly from [`FrozenStatements.tsv`](FrozenStatements.tsv).
+- For all **9** findings with a merged Lean negative theorem (`model counterexample`, classes `1a` and `1b`), device-side statement-to-pinned-line maps are derived mechanically by `scripts/gen_finding_records.py` from the selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored pinned upstream source file (zero hardcoded source line numbers). Companion host-level sites outside `@triton.jit` kernels (`F05`, `F08`) are mapped from the vendored Python host AST and explicitly labeled `python_host_ast`.
+- All **20** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and `source-read defect` (proposed, pending owner text approval (#1709 step 4))) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`, TileScale DeepEP `dispatch.py`), lines are explicitly marked `manual_source_citation`.
+- Every cited Lean theorem, launch, and typed-body `def` is located live by content anchor (exact qualified namespace + declaration kind, or unique typed-body `def_name` + AST-matched statement) in its cited `.lean` file, and signed status is read directly from [`FrozenStatements.tsv`](FrozenStatements.tsv). Volatile `.lean` line numbers are omitted from committed artifacts so unrelated edits in cited `.lean` files do not churn the gate.
+
+## What this catalogue does not establish
+
+- **Hand-written selectors, cells, and schedules:** The `selector` naming which typed-body statement is a conflicting access, the `cell`, and the `schedule` are hand-written per finding in `scripts/gen_finding_records.py`; the script derives only the statement-to-pinned-line map.
+- **Unchecked theorem statements:** Cited Lean theorem and launch names are verified to exist uniquely under their declared namespaces, but their theorem statements are not parsed or checked against the selected accesses, cell, or schedule.
+- **No mechanical link for `1b` findings:** For `1b` findings (`F05`, `F06`, `F07`, `F08`, `F11`), the typed body is a front-end object (for `F11`, the transcribed fixed consumer), not the hand-written model the theorem holds on; there is no mechanical link between the hand-written model and the typed body.
+- **No automatic localisation:** Localisation from a refuting run or failed proof to a source line is not automatic.
 
 ## Summary
 
-| DL-60 class | Count | Negative theorem? | In paper bug table? |
-| --- | ---: | --- | --- |
-| `model counterexample` (`1a`: 4, `1b`: 5) | 9 | yes (all 9) | yes |
-| `undocumented reliance` | 13 | no | no (listed separately) |
-| `observed failure` | 2 | no | yes |
-| `source-read defect` (N1–N5) | 5 | no (on `main`) | no (unless upgraded) |
-| **Total** | **29** | **9 with / 20 without** | **11 in bug table** |
+Totals: **24** findings in signed classes (`model counterexample`, `undocumented reliance`, `observed failure`) plus **5** in the proposed class `source-read defect` (proposed, pending owner text approval (#1709 step 4)) = **29**.
+
+| DL-60 class | Class status | Count | Negative theorem? | In paper bug table? |
+| --- | --- | ---: | --- | --- |
+| `model counterexample` (`1a`: 4, `1b`: 5) | signed | 9 | yes (all 9) | yes |
+| `undocumented reliance` | signed | 13 | no | no (listed separately) |
+| `observed failure` | signed | 2 | no | yes |
+| `source-read defect` (proposed, pending owner text approval (#1709 step 4); N1–N5) | pending owner | 5 | no (on `main`) | no (unless upgraded) |
+| **Total** | **24 signed + 5 proposed (pending owner) = 29** | **29** | **9 with / 20 without** | **11 in bug table** |
 
 ### Access-to-line derivation breakdown
 
@@ -58,11 +67,11 @@ This document is the single unified finding-record catalogue covering all **29**
 | [F25](#f25) | D3 all_to_all_v_2d_inter_node_kernel | `undocumented reliance` (LIT-b07, E-NV12) | no | `python_ast` | none — no negative theorem |
 | [F26](#f26) | K12 kernel_inter_node_p2p_for_same_local_rank | `observed failure` (internode-logical-rs06-001) | no | `python_host_ast` | none — no negative theorem |
 | [F27](#f27) | K21 add_continuous_kernel | `observed failure` (t08-path-001 (forced ring)) | no | `manual_source_read` | none — no negative theorem |
-| [N1](#n1) | K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel | `source-read defect` (N1 (host signal allocation extent)) | no | `typed_body_script+python_host_ast` | none — no negative theorem |
-| [N2](#n2) | K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel | `source-read defect` (N2 (T07 REPORT:16 — Python host call arity/type mismatch)) | no | `python_host_ast` | none — no negative theorem |
-| [N3](#n3) | K19 kernel_gemm_rs_producer_persistent | `source-read defect` (N3 (RS:157 — 6-GPU documented launch assertion)) | no | `manual_source_read` | none — no negative theorem |
-| [N4](#n4) | K19 kernel_gemm_rs_producer_persistent | `source-read defect` (N4 (missing first-use zero of `scatter_signal`)) | no | `manual_source_read` | none — no negative theorem |
-| [N5](#n5) | K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel | `source-read defect` (N5 (under-threaded waiting CTA when `WORLD_SIZE > threads`)) | no | `typed_body_script` | none — no negative theorem |
+| [N1](#n1) | K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel | `source-read defect` (proposed, pending owner text approval (#1709 step 4); N1 (host signal allocation extent)) | no | `typed_body_script+python_host_ast` | none — no negative theorem |
+| [N2](#n2) | K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel | `source-read defect` (proposed, pending owner text approval (#1709 step 4); N2 (T07 REPORT:16 — Python host call arity/type mismatch)) | no | `python_host_ast` | none — no negative theorem |
+| [N3](#n3) | K19 kernel_gemm_rs_producer_persistent | `source-read defect` (proposed, pending owner text approval (#1709 step 4); N3 (RS:157 — 6-GPU documented launch assertion)) | no | `manual_source_read` | none — no negative theorem |
+| [N4](#n4) | K19 kernel_gemm_rs_producer_persistent | `source-read defect` (proposed, pending owner text approval (#1709 step 4); N4 (missing first-use zero of `scatter_signal`)) | no | `manual_source_read` | none — no negative theorem |
+| [N5](#n5) | K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel | `source-read defect` (proposed, pending owner text approval (#1709 step 4); N5 (under-threaded waiting CTA when `WORLD_SIZE > threads`)) | no | `typed_body_script` | none — no negative theorem |
 
 ---
 
@@ -72,77 +81,81 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K1 producer_consumer_kernel
 - **Class:** `model counterexample` (1a; E-CU2)
+- **Class status:** `signed`
 - **Has negative theorem:** `true`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/01-distributed-notify-wait.py` (vendored: [`bench/dist/tutorials/T01/01-distributed-notify-wait.py`](../../bench/dist/tutorials/T01/01-distributed-notify-wait.py))
 - **Conflicting accesses / defect sites:**
-  - **Race B writer (PE0 CTA0 sys-release SET on PE1 signal[0])** — `tutorials/01-distributed-notify-wait.py:109-116` [`typed_body_script` · typed body [`producer_consumer_kernel`](../../bench/dist/tutorials/T01/Kernels.lean#L33) (`bench/dist/tutorials/T01/Kernels.lean:L33`)]: `dl.notify (NVSHMEM_SIGNAL_SET, sys release)`
+  - **Race B writer (PE0 CTA0 sys-release SET on PE1 signal[0])** — `tutorials/01-distributed-notify-wait.py:109-116` [`typed_body_script` · typed body [`producer_consumer_kernel`](../../bench/dist/tutorials/T01/Kernels.lean) (`bench/dist/tutorials/T01/Kernels.lean`)]: `dl.notify (NVSHMEM_SIGNAL_SET, sys release)`
     - Source: ``dl.notify( signal_ptr + queue_offset, peer_rank,  # Notify the signal object on the peer rank signal=queue_repeat * 2 + 1,  # Write a value to the signal sig_op="set",  # Set the value. Another choice is `add` comm_scope= "intra_node",  # This example is intra-node, another choice is `inter_node` )  # This notifies the consumer that the data is ready``
-  - **Race B reader (PE1 CTA16 gpu-acquire wait on PE1 signal[0])** — `tutorials/01-distributed-notify-wait.py:126-133` [`typed_body_script` · typed body [`producer_consumer_kernel`](../../bench/dist/tutorials/T01/Kernels.lean#L40) (`bench/dist/tutorials/T01/Kernels.lean:L40`)]: `dl.wait (scope="gpu", semantic="acquire")`
+  - **Race B reader (PE1 CTA16 gpu-acquire wait on PE1 signal[0])** — `tutorials/01-distributed-notify-wait.py:126-133` [`typed_body_script` · typed body [`producer_consumer_kernel`](../../bench/dist/tutorials/T01/Kernels.lean) (`bench/dist/tutorials/T01/Kernels.lean`)]: `dl.wait (scope="gpu", semantic="acquire")`
     - Source: `token = dl.wait( signal_ptr + queue_offset,  # The base *Pointer* of signals at the current rank 1,  # The number of signals to wait "gpu",  # The scope of the barrier "acquire",  # The semantic of the wait waitValue=queue_repeat * 2 + 1,  # The value expected )  # This wait ensures that the corresponding position is full`
-  - **Race A writer (PE0 CTA0 plain remote store to PE1 queue[0])** — `tutorials/01-distributed-notify-wait.py:102-104` [`typed_body_script` · typed body [`producer_consumer_kernel`](../../bench/dist/tutorials/T01/Kernels.lean#L30) (`bench/dist/tutorials/T01/Kernels.lean:L30`)]: `tl.store (plain)`
+  - **Race A writer (PE0 CTA0 plain remote store to PE1 queue[0])** — `tutorials/01-distributed-notify-wait.py:102-104` [`typed_body_script` · typed body [`producer_consumer_kernel`](../../bench/dist/tutorials/T01/Kernels.lean) (`bench/dist/tutorials/T01/Kernels.lean`)]: `tl.store (plain)`
     - Source: `tl.store( dl.symm_at(queue_ptr, peer_rank) + queue_offset * BLOCK_SIZE + offs, data)`
-  - **Race A reader (PE1 CTA16 plain load from PE1 queue[0])** — `tutorials/01-distributed-notify-wait.py:135` [`typed_body_script` · typed body [`producer_consumer_kernel`](../../bench/dist/tutorials/T01/Kernels.lean#L42) (`bench/dist/tutorials/T01/Kernels.lean:L42`)]: `tl.load (plain)`
+  - **Race A reader (PE1 CTA16 plain load from PE1 queue[0])** — `tutorials/01-distributed-notify-wait.py:135` [`typed_body_script` · typed body [`producer_consumer_kernel`](../../bench/dist/tutorials/T01/Kernels.lean) (`bench/dist/tutorials/T01/Kernels.lean`)]: `tl.load (plain)`
     - Source: `data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)`
 - **Cell:** `Race B: ⟨.global 1, "signal", 0⟩ (PE1 signal[0]); Race A: ⟨.global 1, "queue", 0⟩ (PE1 queue[0])`
 - **Schedule:** Race B (`runB`, 12 choices): 10 choices of PE0 CTA0 through `sys`-release SET 1 on PE1 `signal[0]` (history index 9), then 2 choices of PE1 CTA16 firing `gpu`-acquire EQ1 wait (history index 11). Race A (`runA`, 13 choices): `runB` plus 1 choice of PE1 CTA16 running its copy segment loading PE1 `queue[0]` (conflicting with PE0 CTA0's plain store at history index 2 vs index 12).
 - **Lean theorem(s):**
-  - [`VeriTile.Bench.T01.Original.original_signal_race`](../../bench/dist/tutorials/T01/Proofs/OriginalRace.lean#L198) (`bench/dist/tutorials/T01/Proofs/OriginalRace.lean:L198`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T01.Original.original_queue_race`](../../bench/dist/tutorials/T01/Proofs/OriginalRace.lean#L205) (`bench/dist/tutorials/T01/Proofs/OriginalRace.lean:L205`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T01.Original.originalHostLaunch_not_drf`](../../bench/dist/tutorials/T01/Proofs/OriginalRace.lean#L213) (`bench/dist/tutorials/T01/Proofs/OriginalRace.lean:L213`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T01.Original.originalHostLaunch_not_safe`](../../bench/dist/tutorials/T01/Proofs/OriginalRace.lean#L216) (`bench/dist/tutorials/T01/Proofs/OriginalRace.lean:L216`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T01.Negative.original_negative`](../../bench/dist/tutorials/T01/Negative.lean#L63) (`bench/dist/tutorials/T01/Negative.lean:L63`, gate-checked, unsigned)
-  - [`VeriTile.Tests.T01OriginalRace.originalHostLaunch_not_detRaceFree`](../../tests/lean/dist/T01OriginalRace.lean#L8) (`tests/lean/dist/T01OriginalRace.lean:L8`, gate-checked, unsigned)
-- **Launch:** [`VeriTile.Bench.T01.Original.originalHostLaunch`](../../bench/dist/tutorials/T01/Proofs/OriginalLaunch.lean#L25) (`bench/dist/tutorials/T01/Proofs/OriginalLaunch.lean:L25`) — originalHostLaunch .eq physicalWriter from hostState (2 ranks x 20 CTAs/rank: 16 producers + 4 consumers, queue_size=32, BLOCK_SIZE=128, num_inputs=2025, EQ wait reading)
+  - [`VeriTile.Bench.T01.Original.original_signal_race`](../../bench/dist/tutorials/T01/Proofs/OriginalRace.lean) (`theorem` in `bench/dist/tutorials/T01/Proofs/OriginalRace.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T01.Original.original_queue_race`](../../bench/dist/tutorials/T01/Proofs/OriginalRace.lean) (`theorem` in `bench/dist/tutorials/T01/Proofs/OriginalRace.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T01.Original.originalHostLaunch_not_drf`](../../bench/dist/tutorials/T01/Proofs/OriginalRace.lean) (`theorem` in `bench/dist/tutorials/T01/Proofs/OriginalRace.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T01.Original.originalHostLaunch_not_safe`](../../bench/dist/tutorials/T01/Proofs/OriginalRace.lean) (`theorem` in `bench/dist/tutorials/T01/Proofs/OriginalRace.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T01.Negative.original_negative`](../../bench/dist/tutorials/T01/Negative.lean) (`theorem` in `bench/dist/tutorials/T01/Negative.lean`, gate-checked, unsigned)
+  - [`VeriTile.Tests.T01OriginalRace.originalHostLaunch_not_detRaceFree`](../../tests/lean/dist/T01OriginalRace.lean) (`theorem` in `tests/lean/dist/T01OriginalRace.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.T01.Original.originalHostLaunch`](../../bench/dist/tutorials/T01/Proofs/OriginalLaunch.lean) (`def` in `bench/dist/tutorials/T01/Proofs/OriginalLaunch.lean`) — originalHostLaunch .eq physicalWriter from hostState (2 ranks x 20 CTAs/rank: 16 producers + 4 consumers, queue_size=32, BLOCK_SIZE=128, num_inputs=2025, EQ wait reading)
 - **Notes:** Both Race B (signal) and Race A (queue) stem from E-CU2 (`gpu` wait scope does not cover cross-rank `sys` release). Signed 1b scope theorem `VeriTile.Tests.ScopeCheckTutorial01.original_scope_inconsistent` also checks the hand-transcribed trace. GPU smoke `tutorial01-original-smoke-001` passed 2 repeats without misbehaviour (`explorer-match`, not a refutation of the model race).
 
 ### F02
 
 - **Kernel:** K2 nvshmem_device_producer_all_gather_2d_put_block_kernel
 - **Class:** `model counterexample` (1a; E-CU2)
+- **Class status:** `signed`
 - **Has negative theorem:** `true`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/02-intra-node-allgather.py` (vendored: [`bench/dist/tutorials/T02/02-intra-node-allgather.py`](../../bench/dist/tutorials/T02/02-intra-node-allgather.py))
 - **Conflicting accesses / defect sites:**
-  - **Writer (CTA pid=1 self-put delivery plain store to own rank 0 slice)** — `tutorials/02-intra-node-allgather.py:123-131` [`typed_body_script` · typed body [`nvshmem_device_producer_all_gather_2d_put_block_kernel`](../../bench/dist/tutorials/T02/Kernels.lean#L26) (`bench/dist/tutorials/T02/Kernels.lean:L26`)]: `libshmem_device.putmem_signal_block (self-delivery write, peer == local_rank)`
+  - **Writer (CTA pid=1 self-put delivery plain store to own rank 0 slice)** — `tutorials/02-intra-node-allgather.py:123-131` [`typed_body_script` · typed body [`nvshmem_device_producer_all_gather_2d_put_block_kernel`](../../bench/dist/tutorials/T02/Kernels.lean) (`bench/dist/tutorials/T02/Kernels.lean`)]: `libshmem_device.putmem_signal_block (self-delivery write, peer == local_rank)`
     - Source: `libshmem_device.putmem_signal_block(  # send the segment to the peer and notify the segment is ready remote_tensor_ptr + segment * elem_per_rank, remote_tensor_ptr + segment * elem_per_rank, elem_per_rank * size_per_elem, signal_buffer_ptr + segment, signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer, )`
-  - **Reader (CTA pid=0 outgoing-put initiate plain snapshot load from own rank 0 slice)** — `tutorials/02-intra-node-allgather.py:123-131` [`typed_body_script` · typed body [`nvshmem_device_producer_all_gather_2d_put_block_kernel`](../../bench/dist/tutorials/T02/Kernels.lean#L26) (`bench/dist/tutorials/T02/Kernels.lean:L26`)]: `libshmem_device.putmem_signal_block (initiate source read, peer != local_rank)`
+  - **Reader (CTA pid=0 outgoing-put initiate plain snapshot load from own rank 0 slice)** — `tutorials/02-intra-node-allgather.py:123-131` [`typed_body_script` · typed body [`nvshmem_device_producer_all_gather_2d_put_block_kernel`](../../bench/dist/tutorials/T02/Kernels.lean) (`bench/dist/tutorials/T02/Kernels.lean`)]: `libshmem_device.putmem_signal_block (initiate source read, peer != local_rank)`
     - Source: `libshmem_device.putmem_signal_block(  # send the segment to the peer and notify the segment is ready remote_tensor_ptr + segment * elem_per_rank, remote_tensor_ptr + segment * elem_per_rank, elem_per_rank * size_per_elem, signal_buffer_ptr + segment, signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer, )`
 - **Cell:** `payload 0 0 (⟨.global 0, "remote_tensor_ptr", 0⟩, rank 0 local payload cell 0)`
 - **Schedule:** 5-step S4 run on rank 0 (`original_twoRank_race`): open CTA 1 (`actor 1`), open CTA 0 (`actor 0`), CTA 1 initiates self-put (`submit 1`), deliver CTA 1's self-put writing `payload 0 0` (history index 3), CTA 0 initiates outgoing put snapshotting `payload 0 0` (history index 4). No HB edge orders index 3 before index 4.
 - **Lean theorem(s):**
-  - [`VeriTile.Bench.T02.RouteB.Dispatch.original_twoRank_race`](../../bench/dist/tutorials/T02/OriginalRace.lean#L95) (`bench/dist/tutorials/T02/OriginalRace.lean:L95`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T02.RouteB.Dispatch.original_not_drf`](../../bench/dist/tutorials/T02/OriginalRace.lean#L126) (`bench/dist/tutorials/T02/OriginalRace.lean:L126`, gate-checked, unsigned)
-- **Launch:** [`VeriTile.Bench.T02.RouteB.Dispatch.launch`](../../bench/dist/tutorials/T02/Dispatch.lean#L56) (`bench/dist/tutorials/T02/Dispatch.lean:L56`) — Dispatch.launch 2 1 2 w (2 ranks, elem_per_rank=1 [width 1], original dispatch bound DISPATCH_BLOCK_NUM=2, arbitrary CellWrites w and DistState mem)
+  - [`VeriTile.Bench.T02.RouteB.Dispatch.original_twoRank_race`](../../bench/dist/tutorials/T02/OriginalRace.lean) (`theorem` in `bench/dist/tutorials/T02/OriginalRace.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T02.RouteB.Dispatch.original_not_drf`](../../bench/dist/tutorials/T02/OriginalRace.lean) (`theorem` in `bench/dist/tutorials/T02/OriginalRace.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.T02.RouteB.Dispatch.launch`](../../bench/dist/tutorials/T02/Dispatch.lean) (`def` in `bench/dist/tutorials/T02/Dispatch.lean`) — Dispatch.launch 2 1 2 w (2 ranks, elem_per_rank=1 [width 1], original dispatch bound DISPATCH_BLOCK_NUM=2, arbitrary CellWrites w and DistState mem)
 - **Notes:** Host passes `DISPATCH_BLOCK_NUM=world_size` (`T02:196-205`), so CTA `pid = world_size - 1` computes `peer = local_rank` (`original_last_peer`) and overwrites its own rank's slice concurrently with outgoing peer puts. Lean counterexample is proved for 2 ranks at width 1; larger sizes are the report's address-level argument.
 
 ### F04
 
 - **Kernel:** K8 _quant_kernel
 - **Class:** `model counterexample` (1a; memory safety / frame preservation)
+- **Class status:** `signed`
 - **Has negative theorem:** `true`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/04-deepseek-infer-all2all.py` (vendored: [`bench/dist/tutorials/T04/04-deepseek-infer-all2all.py`](../../bench/dist/tutorials/T04/04-deepseek-infer-all2all.py))
 - **Conflicting accesses / defect sites:**
-  - **Defect mask site (scale_mask omits `off_m[:, None] < m` row bound)** — `tutorials/04-deepseek-infer-all2all.py:357` [`typed_body_script` · typed body [`_quant_kernel`](../../bench/dist/tutorials/T04/QuantKernels.lean#L52) (`bench/dist/tutorials/T04/QuantKernels.lean:L52`)]: `scale_mask assignment`
+  - **Defect mask site (scale_mask omits `off_m[:, None] < m` row bound)** — `tutorials/04-deepseek-infer-all2all.py:357` [`typed_body_script` · typed body [`_quant_kernel`](../../bench/dist/tutorials/T04/QuantKernels.lean) (`bench/dist/tutorials/T04/QuantKernels.lean`)]: `scale_mask assignment`
     - Source: `scale_mask = tl.arange(0, UNROLL_FACTOR)[None, :] < NUM_GROUPS - i`
-  - **Faulting OOB store (writes scale rows `m .. cdiv(m, BM)*BM - 1` past `out_scale`)** — `tutorials/04-deepseek-infer-all2all.py:366-368` [`typed_body_script` · typed body [`_quant_kernel`](../../bench/dist/tutorials/T04/QuantKernels.lean#L61) (`bench/dist/tutorials/T04/QuantKernels.lean:L61`)]: `tl.store (out_scale_ptrs, mask=scale_mask)`
+  - **Faulting OOB store (writes scale rows `m .. cdiv(m, BM)*BM - 1` past `out_scale`)** — `tutorials/04-deepseek-infer-all2all.py:366-368` [`typed_body_script` · typed body [`_quant_kernel`](../../bench/dist/tutorials/T04/QuantKernels.lean) (`bench/dist/tutorials/T04/QuantKernels.lean`)]: `tl.store (out_scale_ptrs, mask=scale_mask)`
     - Source: `tl.store(out_scale_ptrs, tl.reshape(scale, (BM, UNROLL_FACTOR)), mask=scale_mask)`
 - **Cell:** ``⟨.global rank, outScale, m * (N / G)⟩ (host launch BM=16, G=128: `out_scale[m * (N / 128)]`, first cell past m-row allocation)``
 - **Schedule:** Any complete run of `quantPinnedLaunch` when `m % BM != 0` and `0 < G <= N` (`m <= gridSize * BM`): launched program `pid = m / BM < cdiv(m, BM)` executes iteration `i = 0` and writes the exterior cell `out_scale[m * (N / G)]`, clobbering any non-`.real` sentinel (`quant_pinned_launch_clobbers_oob`) and refuting `ImplementsAll` (`quant_pinned_launch_not_implementsAll`).
 - **Lean theorem(s):**
-  - [`VeriTile.Bench.T04.Proofs.QuantSafety.quant_host_stores_past_out_scale`](../../bench/dist/tutorials/T04/Proofs/QuantSafety.lean#L703) (`bench/dist/tutorials/T04/Proofs/QuantSafety.lean:L703`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T04.Proofs.QuantSafety.quant_stores_past_out_scale`](../../bench/dist/tutorials/T04/Proofs/QuantSafety.lean#L697) (`bench/dist/tutorials/T04/Proofs/QuantSafety.lean:L697`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T04.Proofs.QuantSafety.quant_not_memory_safe`](../../bench/dist/tutorials/T04/Proofs/QuantSafety.lean#L710) (`bench/dist/tutorials/T04/Proofs/QuantSafety.lean:L710`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_pinned_launch_clobbers_oob`](../../bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean#L3077) (`bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean:L3077`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_pinned_launch_not_implementsAll`](../../bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean#L3129) (`bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean:L3129`, gate-checked, unsigned)
-- **Launch:** [`VeriTile.Bench.T04.Proofs.QuantFinalMemory.quantPinnedLaunch`](../../bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean#L2481) (`bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean:L2481`) — quantPinnedLaunch out outScale t N G BM rank gridSize symm reach w (and host launch BM=16, FP8_GSIZE=128, grid=cdiv(m, 16)) for any m % BM != 0, 0 < G <= N
+  - [`VeriTile.Bench.T04.Proofs.QuantSafety.quant_host_stores_past_out_scale`](../../bench/dist/tutorials/T04/Proofs/QuantSafety.lean) (`theorem` in `bench/dist/tutorials/T04/Proofs/QuantSafety.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T04.Proofs.QuantSafety.quant_stores_past_out_scale`](../../bench/dist/tutorials/T04/Proofs/QuantSafety.lean) (`theorem` in `bench/dist/tutorials/T04/Proofs/QuantSafety.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T04.Proofs.QuantSafety.quant_not_memory_safe`](../../bench/dist/tutorials/T04/Proofs/QuantSafety.lean) (`theorem` in `bench/dist/tutorials/T04/Proofs/QuantSafety.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_pinned_launch_clobbers_oob`](../../bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean) (`theorem` in `bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_pinned_launch_not_implementsAll`](../../bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean) (`theorem` in `bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.T04.Proofs.QuantFinalMemory.quantPinnedLaunch`](../../bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean) (`def` in `bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean`) — quantPinnedLaunch out outScale t N G BM rank gridSize symm reach w (and host launch BM=16, FP8_GSIZE=128, grid=cdiv(m, 16)) for any m % BM != 0, 0 < G <= N
 - **Notes:** Non-race out-of-bounds write defect (no pair of racing CTAs; the single program `pid = m / BM` writes outside `out_scale`). Tutorial default call site (`T04:629-630`) happens to use `m = 64` (a multiple of 16), masking the bug.
 
 ### F05
 
 - **Kernel:** K15/K16 barrier_all_intra_node_non_atomic_block / _barrier_all_intra_node_non_atomic_once_block
 - **Class:** `model counterexample` (1b; allocation extent (does not depend on A8))
+- **Class status:** `signed`
 - **Has negative theorem:** `true`
 - **Access-line source:** `typed_body_script+python_host_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/common_ops.py` (vendored: [`bench/dist/tutorials/T06/common_ops_fallback.py`](../../bench/dist/tutorials/T06/common_ops_fallback.py))
@@ -151,70 +164,73 @@ This document is the single unified finding-record catalogue covering all **29**
     - Source: `self.symm_barrier = nvshmem_create_tensor((self.num_local_ranks, ), torch.int32)`
   - **Bank-1 dispatch (K15 second call advances flag base by `num_ranks` to `[n, 2n)`)** — `python/triton_dist/kernels/nvidia/common_ops.py:196` [`python_ast`]: `_barrier_all_intra_node_non_atomic_once_block(..., symm_flags + num_ranks, ...)`
     - Source: `_barrier_all_intra_node_non_atomic_once_block(local_rank, rank, num_ranks, symm_flags + num_ranks, target_value)`
-  - **Faulting bank-1 store (K16 remote release store at offset `num_ranks + local_rank >= n`)** — `python/triton_dist/kernels/nvidia/common_ops.py:177` [`typed_body_script` · typed body [`k15Body`](../../tests/lean/dist/TritonDistRegions.lean#L185) (`tests/lean/dist/TritonDistRegions.lean:L185`)]: `st(remote_ptr, target_value, scope="sys", semantic="release")`
+  - **Faulting bank-1 store (K16 remote release store at offset `num_ranks + local_rank >= n`)** — `python/triton_dist/kernels/nvidia/common_ops.py:177` [`typed_body_script` · typed body [`k15Body`](../../tests/lean/dist/TritonDistRegions.lean) (`tests/lean/dist/TritonDistRegions.lean`)]: `st(remote_ptr, target_value, scope="sys", semantic="release")`
     - Source: `st(remote_ptr, target_value, scope="sys", semantic="release")`
-  - **Faulting bank-1 load (K16 local acquire spin at offset `num_ranks + thread_idx >= n`)** — `python/triton_dist/kernels/nvidia/common_ops.py:178-179` [`typed_body_script` · typed body [`k15Body`](../../tests/lean/dist/TritonDistRegions.lean#L186) (`tests/lean/dist/TritonDistRegions.lean:L186`)]: `while ld(symm_flags + thread_idx, scope="sys", semantic="acquire") != target_value`
+  - **Faulting bank-1 load (K16 local acquire spin at offset `num_ranks + thread_idx >= n`)** — `python/triton_dist/kernels/nvidia/common_ops.py:178-179` [`typed_body_script` · typed body [`k15Body`](../../tests/lean/dist/TritonDistRegions.lean) (`tests/lean/dist/TritonDistRegions.lean`)]: `while ld(symm_flags + thread_idx, scope="sys", semantic="acquire") != target_value`
     - Source: `while ld(symm_flags + thread_idx, scope="sys", semantic="acquire") != target_value: pass`
 - **Cell:** `⟨.global 2, "flag", 3⟩ (bank-1 write, offset 3 >= 2) and ⟨.global 3, "flag", 2⟩ (bank-1 read, offset 2 >= 2) under n=2 host allocation`
 - **Schedule:** Every complete S4 run of `k15CursorLaunch putCellWrites` from `k15ZeroInit` reaches round-2 bank-1 events at indices 4 and 5 (failing `checkedWord 2` with `pointer outside allocation` / `access outside allocation`, passing `checkedWord 4`), matching `Fallback.sourceLane 1 0` projection (`host_extent_client`).
 - **Lean theorem(s):**
-  - [`VeriTile.Tests.Tutorial06FallbackBarrier.k15_host_n_word_allocation_oob`](../../tests/lean/dist/Tutorial06FallbackBarrier.lean#L355) (`tests/lean/dist/Tutorial06FallbackBarrier.lean:L355`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T06.Fallback.host_extent_client`](../../bench/dist/tutorials/T06/Proofs/Fallback.lean#L75) (`bench/dist/tutorials/T06/Proofs/Fallback.lean:L75`, gate-checked, unsigned)
-  - [`VeriTile.Bench.T06.Proofs.FallbackBarrier.k15Round_bank1_oob_host_n`](../../bench/dist/tutorials/T06/Proofs/FallbackBarrier.lean#L173) (`bench/dist/tutorials/T06/Proofs/FallbackBarrier.lean:L173`, gate-checked, unsigned)
-- **Launch:** [`VeriTile.Tests.K15CursorLaunch.k15CursorLaunch`](../../tests/lean/dist/K15CursorLaunch.lean#L347) (`tests/lean/dist/K15CursorLaunch.lean:L347`) — k15CursorLaunch putCellWrites (2 ranks x 1 CTA/rank x 2 active lanes/CTA, local_world_size=2, host n=2 vs required 2n=4 words; plus 4-PE node-1 projection Fallback.sourceLane 1 0)
-- **Notes:** Paired finding shared by K15 and K16 (deduplicated across rows). Device accesses come from typed body `k15Body` (which inlines K16 twice); host `n`-word allocation comes from `BarrierAllContext.__init__` in `common_ops.py` (invoked by T06 at `T06:223,344`). Does not depend on A8.
+  - [`VeriTile.Tests.Tutorial06FallbackBarrier.k15_host_n_word_allocation_oob`](../../tests/lean/dist/Tutorial06FallbackBarrier.lean) (`theorem` in `tests/lean/dist/Tutorial06FallbackBarrier.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T06.Fallback.host_extent_client`](../../bench/dist/tutorials/T06/Proofs/Fallback.lean) (`theorem` in `bench/dist/tutorials/T06/Proofs/Fallback.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.T06.Proofs.FallbackBarrier.k15Round_bank1_oob_host_n`](../../bench/dist/tutorials/T06/Proofs/FallbackBarrier.lean) (`theorem` in `bench/dist/tutorials/T06/Proofs/FallbackBarrier.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Tests.K15CursorLaunch.k15CursorLaunch`](../../tests/lean/dist/K15CursorLaunch.lean) (`def` in `tests/lean/dist/K15CursorLaunch.lean`) — k15CursorLaunch putCellWrites (2 ranks x 1 CTA/rank x 2 active lanes/CTA, local_world_size=2, host n=2 vs required 2n=4 words; plus 4-PE node-1 projection Fallback.sourceLane 1 0)
+- **Notes:** Paired finding shared by K15 and K16 (deduplicated across rows). The negative theorems execute on the 1b hand-written models/launches (`k15CursorLaunch`, `Fallback.sourceLane`, `k15Round_bank1_oob_host_n`), whereas the device access-to-line map is extracted from the front-end typed body `k15Body` (which inlines K16 twice) in `tests/lean/dist/TritonDistRegions.lean`, with no mechanical link between the hand-written model and the typed body. Host `n`-word allocation comes from `BarrierAllContext.__init__` in `common_ops.py` (invoked by T06 at `T06:223,344`). Does not depend on A8.
 
 ### F06
 
 - **Kernel:** D1 all_to_all_single_2d_kernel, cp_from_recv_buf
 - **Class:** `model counterexample` (1b; arbitrary ShmemReach (including .global))
+- **Class status:** `signed`
 - **Has negative theorem:** `true`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/all_to_all_single_2d.py` (vendored: [`bench/dist/moe/all_to_all_single_2d/all_to_all_single_2d.py`](../../bench/dist/moe/all_to_all_single_2d/all_to_all_single_2d.py))
 - **Conflicting accesses / defect sites:**
-  - **Call-2 writer (rank 0 NBI put delivery overwrites rank 1 `recv_buf[0]` with Call-2 value 40)** — `python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:67-72` [`typed_body_script` · typed body [`all_to_all_single_2d_kernel`](../../bench/dist/moe/all_to_all_single_2d/Kernels.lean#L158) (`bench/dist/moe/all_to_all_single_2d/Kernels.lean:L158`)]: `libshmem_device.putmem_nbi_block (delivery write)`
+  - **Call-2 writer (rank 0 NBI put delivery overwrites rank 1 `recv_buf[0]` with Call-2 value 40)** — `python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:67-72` [`typed_body_script` · typed body [`all_to_all_single_2d_kernel`](../../bench/dist/moe/all_to_all_single_2d/Kernels.lean) (`bench/dist/moe/all_to_all_single_2d/Kernels.lean`)]: `libshmem_device.putmem_nbi_block (delivery write)`
     - Source: `libshmem_device.putmem_nbi_block( dst_ptr, src_ptr, data_size, tgt_rank, )`
-  - **Call-1 reader (rank 1 `cp_from_recv_buf` plain load from `recv_buf[0]` before Call 2 is fenced)** — `python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:107-109` [`typed_body_script` · typed body [`cp_from_recv_buf`](../../bench/dist/moe/all_to_all_single_2d/Kernels.lean#L84) (`bench/dist/moe/all_to_all_single_2d/Kernels.lean:L84`)]: `tl.load (plain load from recv_buf_ptr)`
+  - **Call-1 reader (rank 1 `cp_from_recv_buf` plain load from `recv_buf[0]` before Call 2 is fenced)** — `python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:107-109` [`typed_body_script` · typed body [`cp_from_recv_buf`](../../bench/dist/moe/all_to_all_single_2d/Kernels.lean) (`bench/dist/moe/all_to_all_single_2d/Kernels.lean`)]: `tl.load (plain load from recv_buf_ptr)`
     - Source: `data = tl.load( recv_buf_ptr + pid * MAX_M * HIDDEN_DIM + bid * BLOCK_SIZE_M * HIDDEN_DIM + offset_m[:, None] * HIDDEN_DIM + offset[None, :], mask=mask[None, :] & (bid * BLOCK_SIZE_M + offset_m[:, None] < n_row))`
 - **Cell:** `recvAddr r1 0 (⟨.global 1, "recv_buf", 0⟩, rank 1 receive buffer slot for rank 0)`
 - **Schedule:** Complete S4 two-call run of `Negatives.NoTrail.launch reach w` from `Negatives.negInit` keeping both mid-call barriers and omitting the trailing barrier between Call 1 and Call 2: rank 0 enters Call 2 and delivers value `40` into rank 1's `recv_buf[0]` before rank 1 runs Call-1 `cp_from_recv_buf`, causing both a `DataRace` (`¬ DRF`) and corrupted Call-1 output `output1[r1, 0, 0] = 40 != 20` (`¬ AllToAllV`).
 - **Lean theorem(s):**
-  - [`VeriTile.Bench.MoeAllToAllSingle2D.missing_trailing_barrier_defects`](../../bench/dist/moe/all_to_all_single_2d/Contract.lean#L302) (`bench/dist/moe/all_to_all_single_2d/Contract.lean:L302`, gate-checked, unsigned)
-  - [`VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.missing_trailing_barrier_witness`](../../bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean#L825) (`bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean:L825`, gate-checked, unsigned)
-  - [`VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.missing_trailing_barrier_not_drf`](../../bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean#L1154) (`bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean:L1154`, gate-checked, unsigned)
-- **Launch:** [`VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.launch`](../../bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean#L714) (`bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean:L714`) — Negatives.NoTrail.launch reach w (hand-written 2-rank model W=2, M=1, H=1, two consecutive calls with mid-call barriers kept and trailing barrier omitted, arbitrary reach and CellWrites)
-- **Notes:** The theorem executes on the 1b hand-written 2-rank model (`NoTrail.launch`), while the access-to-line map is mechanically extracted from the complete verbatim typed bodies `all_to_all_single_2d_kernel` and `cp_from_recv_buf` in `bench/dist/moe/all_to_all_single_2d/Kernels.lean`.
+  - [`VeriTile.Bench.MoeAllToAllSingle2D.missing_trailing_barrier_defects`](../../bench/dist/moe/all_to_all_single_2d/Contract.lean) (`theorem` in `bench/dist/moe/all_to_all_single_2d/Contract.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.missing_trailing_barrier_witness`](../../bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean) (`theorem` in `bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.missing_trailing_barrier_not_drf`](../../bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean) (`theorem` in `bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.launch`](../../bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean) (`def` in `bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean`) — Negatives.NoTrail.launch reach w (hand-written 2-rank model W=2, M=1, H=1, two consecutive calls with mid-call barriers kept and trailing barrier omitted, arbitrary reach and CellWrites)
+- **Notes:** The theorem executes on the 1b hand-written 2-rank model (`NoTrail.launch`), while the access-to-line map is extracted from the complete verbatim front-end typed bodies `all_to_all_single_2d_kernel` and `cp_from_recv_buf` in `bench/dist/moe/all_to_all_single_2d/Kernels.lean`, with no mechanical link between the hand-written model and the typed bodies.
 
 ### F07
 
 - **Kernel:** D4 moe_reduce_rs kernels
 - **Class:** `model counterexample` (1b; D5 (GPU release-only counter ADD vs plain counter reset))
+- **Class status:** `signed`
 - **Has negative theorem:** `true`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/moe_reduce_rs.py` (vendored: [`bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py`](../../bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py))
 - **Conflicting accesses / defect sites:**
-  - **Earlier producer CTA (`prod 0 0 0`) release-only atomic counter increment (non-persistent producer; identical pattern in persistent producer at line 324)** — `python/triton_dist/kernels/nvidia/moe_reduce_rs.py:243` [`typed_body_script` · typed body [`nonPersistentPublish`](../../bench/dist/moe/moe_reduce_rs/Kernels.lean#L35) (`bench/dist/moe/moe_reduce_rs/Kernels.lean:L35`)]: `atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")`
+  - **Earlier producer CTA (`prod 0 0 0`) release-only atomic counter increment (non-persistent producer; identical pattern in persistent producer at line 324)** — `python/triton_dist/kernels/nvidia/moe_reduce_rs.py:243` [`typed_body_script` · typed body [`nonPersistentPublish`](../../bench/dist/moe/moe_reduce_rs/Kernels.lean) (`bench/dist/moe/moe_reduce_rs/Kernels.lean`)]: `atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")`
     - Source: `count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")`
-  - **Last producer CTA (`prod 0 0 1`) plain counter reset store (non-persistent producer; identical pattern in persistent producer at line 327)** — `python/triton_dist/kernels/nvidia/moe_reduce_rs.py:246` [`typed_body_script` · typed body [`nonPersistentPublish`](../../bench/dist/moe/moe_reduce_rs/Kernels.lean#L38) (`bench/dist/moe/moe_reduce_rs/Kernels.lean:L38`)]: `tl.store(counter_ptr + group_id, 0) (plain)`
+  - **Last producer CTA (`prod 0 0 1`) plain counter reset store (non-persistent producer; identical pattern in persistent producer at line 327)** — `python/triton_dist/kernels/nvidia/moe_reduce_rs.py:246` [`typed_body_script` · typed body [`nonPersistentPublish`](../../bench/dist/moe/moe_reduce_rs/Kernels.lean) (`bench/dist/moe/moe_reduce_rs/Kernels.lean`)]: `tl.store(counter_ptr + group_id, 0) (plain)`
     - Source: `tl.store(counter_ptr + group_id, 0)  # reset counter`
 - **Cell:** `cntAddr 0 0 (⟨.global 0, "counter", 0⟩, rank 0 group 0 tile-completion counter)`
 - **Schedule:** 7-step S4 run of `launch Bool.false reach w vals` from any `ClearedD4Flags s0`: `prod 0 0 0` stores GEMM tile (idx 0) and fires `.atomic .gpu .release` `atomic_add` returning `0` (idx 1); `prod 0 0 1` stores GEMM tile (idx 2), fires `.atomic .gpu .release` `atomic_add` returning `1` (idx 3), sets `flagAddr 0 0 = 1` (idx 4-5), and executes plain counter reset `tl.store(counter_ptr + group_id, 0)` (idx 6). Because `.release` does not acquire, no HB edge orders idx 1 before idx 6 (`DataRace` on `cntAddr 0 0`).
 - **Lean theorem(s):**
-  - [`VeriTile.Bench.MoeReduceRS.Distributed.original_release_counter_not_drf`](../../bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean#L296) (`bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean:L296`, gate-checked, unsigned)
-- **Launch:** [`VeriTile.Bench.MoeReduceRS.Distributed.launch`](../../bench/dist/moe/moe_reduce_rs/Contract.lean#L727) (`bench/dist/moe/moe_reduce_rs/Contract.lean:L727`) — Distributed.launch Bool.false reach w vals (hand-written 14-actor model: 2 ranks x [4 producers + 2 consumers + 1 barrier], arbitrary reach, CellWrites w, vals, from any ClearedD4Flags s0)
-- **Notes:** Identical release-only `atomic_add` + plain `tl.store(..., 0)` publication pattern appears in both `moe_gather_rs_grouped_gemm_kernel` (mapped here from `nonPersistentPublish`) and `moe_gather_rs_grouped_gemm_persistent_kernel`.
+  - [`VeriTile.Bench.MoeReduceRS.Distributed.original_release_counter_not_drf`](../../bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean) (`theorem` in `bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.MoeReduceRS.Distributed.launch`](../../bench/dist/moe/moe_reduce_rs/Contract.lean) (`def` in `bench/dist/moe/moe_reduce_rs/Contract.lean`) — Distributed.launch Bool.false reach w vals (hand-written 14-actor model: 2 ranks x [4 producers + 2 consumers + 1 barrier], arbitrary reach, CellWrites w, vals, from any ClearedD4Flags s0)
+- **Notes:** The theorem `original_release_counter_not_drf` executes on the 1b hand-written 14-actor model (`Distributed.launch`), whereas the access-to-line map is extracted from the front-end typed body `nonPersistentPublish` in `bench/dist/moe/moe_reduce_rs/Kernels.lean`, with no mechanical link between the hand-written model and the typed body. The identical release-only `atomic_add` + plain `tl.store(..., 0)` publication pattern appears in both `moe_gather_rs_grouped_gemm_kernel` (mapped here from `nonPersistentPublish`) and `moe_gather_rs_grouped_gemm_persistent_kernel`.
 
 ### F08
 
 - **Kernel:** D4 moe_reduce_rs kernels
 - **Class:** `model counterexample` (1b; host stream-wait vs flag-zero order)
+- **Class status:** `signed`
 - **Has negative theorem:** `true`
 - **Access-line source:** `typed_body_script+python_host_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/moe_reduce_rs.py` (vendored: [`bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py`](../../bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py))
 - **Conflicting accesses / defect sites:**
-  - **Consumer early wait (passes immediately when `gemm_done_flag` holds stale 1 from prior call)** — `python/triton_dist/kernels/nvidia/moe_reduce_rs.py:583` [`typed_body_script` · typed body [`a2aConsumerBody`](../../bench/dist/moe/moe_reduce_rs/Kernels.lean#L134) (`bench/dist/moe/moe_reduce_rs/Kernels.lean:L134`)]: `dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope="gpu", semantic="acquire", waitValue=1)`
+  - **Consumer early wait (passes immediately when `gemm_done_flag` holds stale 1 from prior call)** — `python/triton_dist/kernels/nvidia/moe_reduce_rs.py:583` [`typed_body_script` · typed body [`a2aConsumerBody`](../../bench/dist/moe/moe_reduce_rs/Kernels.lean) (`bench/dist/moe/moe_reduce_rs/Kernels.lean`)]: `dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope="gpu", semantic="acquire", waitValue=1)`
     - Source: `token = dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope="gpu", semantic="acquire", waitValue=1)`
-  - **Consumer reader (`cons 0 0` early plain load of GEMM output tile before producer writes)** — `python/triton_dist/kernels/nvidia/moe_reduce_rs.py:611` [`typed_body_script` · typed body [`a2aConsumerBody`](../../bench/dist/moe/moe_reduce_rs/Kernels.lean#L161) (`bench/dist/moe/moe_reduce_rs/Kernels.lean:L161`)]: `tl.load(input_ptrs, mask=mask) (plain)`
+  - **Consumer reader (`cons 0 0` early plain load of GEMM output tile before producer writes)** — `python/triton_dist/kernels/nvidia/moe_reduce_rs.py:611` [`typed_body_script` · typed body [`a2aConsumerBody`](../../bench/dist/moe/moe_reduce_rs/Kernels.lean) (`bench/dist/moe/moe_reduce_rs/Kernels.lean`)]: `tl.load(input_ptrs, mask=mask) (plain)`
     - Source: `reduced_topk = tl.load(input_ptrs, mask=mask)`
   - **Producer writer (`prod 0 0 0` plain store of GEMM output tile racing with early consumer read)** — `python/triton_dist/kernels/nvidia/moe_reduce_rs.py:238` [`python_ast`]: `tl.store(c_ptrs, accumulator, mask=c_mask) (plain)`
     - Source: `tl.store(c_ptrs, accumulator, mask=c_mask)`
@@ -225,64 +241,67 @@ This document is the single unified finding-record catalogue covering all **29**
 - **Cell:** `gemmAddr 0 0 0 0 (⟨.global 0, "gemm", ...⟩, rank 0 group 0 GEMM output; stale values scattered to symmAddr 0 0 0/1)`
 - **Schedule:** 3-step run where `cons 0 0` passes `consWaitEmit 0 0` immediately on stale `flagAddr 0 0 = 1` and scatters stale GEMM sentinels `a0 + b0`, `a1 + b1` into `symmAddr 0 0 0/1` before any producer executes; taking a 4th step (`prod 0 0 0` storing `gemmAddr 0 0 0 0/1`) yields a reachable `DataRace` on `gemmAddr 0 0 0 0` (`¬ DRF`).
 - **Lean theorem(s):**
-  - [`VeriTile.Bench.MoeReduceRS.Distributed.stale_flag_allows_early_scatter`](../../bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean#L99) (`bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean:L99`, gate-checked, unsigned)
-- **Launch:** [`VeriTile.Bench.MoeReduceRS.Distributed.launch`](../../bench/dist/moe/moe_reduce_rs/Contract.lean#L727) (`bench/dist/moe/moe_reduce_rs/Contract.lean:L727`) — Distributed.launch repair reach w vals (hand-written 14-actor model, for either repair : Bool, from any state s0 with stale flagAddr 0 0 = 1)
-- **Notes:** Consumer wait and load are extracted from typed body `a2aConsumerBody`; producer GEMM store and host `wait_stream` / `zero_()` sites (outside `Kernels.lean` typed excerpts) are extracted directly from the vendored Python AST.
+  - [`VeriTile.Bench.MoeReduceRS.Distributed.stale_flag_allows_early_scatter`](../../bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean) (`theorem` in `bench/dist/moe/moe_reduce_rs/Proofs/Negatives.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.MoeReduceRS.Distributed.launch`](../../bench/dist/moe/moe_reduce_rs/Contract.lean) (`def` in `bench/dist/moe/moe_reduce_rs/Contract.lean`) — Distributed.launch repair reach w vals (hand-written 14-actor model, for either repair : Bool, from any state s0 with stale flagAddr 0 0 = 1)
+- **Notes:** The theorem `stale_flag_allows_early_scatter` executes on the 1b hand-written 14-actor model (`Distributed.launch`), whereas the consumer wait and load access-to-line map is extracted from the front-end typed body `a2aConsumerBody` in `bench/dist/moe/moe_reduce_rs/Kernels.lean`, with no mechanical link between the hand-written model and the typed body. Producer GEMM store and host `wait_stream` / `zero_()` sites (outside `Kernels.lean` typed excerpts) are extracted directly from the vendored Python AST.
 
 ### F09
 
 - **Kernel:** D5 moe_reduce_ar kernels
 - **Class:** `model counterexample` (1a; E-CU2 / compiled body (scaled-down launch))
+- **Class status:** `signed`
 - **Has negative theorem:** `true`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/moe_reduce_ar.py` (vendored: [`bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py`](../../bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py))
 - **Conflicting accesses / defect sites:**
-  - **Writer (rank 0 CTA 1 local top-k reduction plain store to `symm_reduce_buffer`)** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:614` [`typed_body_script` · typed body [`reduceTopkAllreduceBody`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean#L201) (`bench/dist/moe/moe_reduce_ar/Kernels.lean:L201`)]: `tl.store(reduced_topk_this_chunk_ptr + local_offset, reduced_vals, mask=...)`
+  - **Writer (rank 0 CTA 1 local top-k reduction plain store to `symm_reduce_buffer`)** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:614` [`typed_body_script` · typed body [`reduceTopkAllreduceBody`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean) (`bench/dist/moe/moe_reduce_ar/Kernels.lean`)]: `tl.store(reduced_topk_this_chunk_ptr + local_offset, reduced_vals, mask=...)`
     - Source: `tl.store(reduced_topk_this_chunk_ptr + local_offset, reduced_vals, mask=mask_m[:, None] & mask_n[None, :])`
-  - **Reader (rank 1 CTA 1 cross-PE allreduce plain load from rank 0's `symm_reduce_buffer`)** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:640` [`typed_body_script` · typed body [`reduceTopkAllreduceBody`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean#L227) (`bench/dist/moe/moe_reduce_ar/Kernels.lean:L227`)]: `tl.load(peer_ptr + offset, mask=mask, other=0.0)`
+  - **Reader (rank 1 CTA 1 cross-PE allreduce plain load from rank 0's `symm_reduce_buffer`)** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:640` [`typed_body_script` · typed body [`reduceTopkAllreduceBody`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean) (`bench/dist/moe/moe_reduce_ar/Kernels.lean`)]: `tl.load(peer_ptr + offset, mask=mask, other=0.0)`
     - Source: `peer_vals = tl.load(peer_ptr + offset, mask=mask, other=0.0)`
 - **Cell:** `⟨.global 0, "symm_reduce_buffer", 1⟩ (rank 0 symm_reduce_buffer offset 1)`
 - **Schedule:** Concrete 24-step reachable S4 run of compiled `reduceTopkAllreduceBody` (`sourceLaunch` from `initState`): rank 0 CTA 0 publishes `st(topk_done_ptr + n_chunk, 1, scope="sys", semantic="release")` without a preceding grid barrier while rank 0 CTA 1 has not completed its local top-k store; rank 1 CTA 0 observes `topk_done_ptr[0] == 1` and crosses `barrier_on_this_grid`, releasing rank 1 CTA 1 to load `⟨.global 0, "symm_reduce_buffer", 1⟩` concurrently with rank 0 CTA 1's store.
 - **Lean theorem(s):**
-  - [`VeriTile.Bench.MoeReduceAR.SourceRace.source_missing_grid_barrier_race`](../../bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean#L3138) (`bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean:L3138`, gate-checked, unsigned)
-  - [`VeriTile.Bench.MoeReduceAR.SourceRace.source_not_drf`](../../bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean#L3687) (`bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean:L3687`, gate-checked, unsigned)
-- **Launch:** [`VeriTile.Bench.MoeReduceAR.SourceRace.sourceLaunch`](../../bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean#L131) (`bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean:L131`) — sourceLaunch from initState (scaled-down launch of compiled reduceTopkAllreduceBody: 2 ranks x 2 CTAs pid in {0,1} [host uses NUM_COMM_SM=32], N_CHUNKS=1, ntokens=1, N=2, TOPK=1, BLOCK_SIZE_M=1, BLOCK_SIZE_N=1, dtype=bf16, use_cooperative=True)
+  - [`VeriTile.Bench.MoeReduceAR.SourceRace.source_missing_grid_barrier_race`](../../bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean) (`theorem` in `bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.MoeReduceAR.SourceRace.source_not_drf`](../../bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean) (`theorem` in `bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.MoeReduceAR.SourceRace.sourceLaunch`](../../bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean) (`def` in `bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean`) — sourceLaunch from initState (scaled-down launch of compiled reduceTopkAllreduceBody: 2 ranks x 2 CTAs pid in {0,1} [host uses NUM_COMM_SM=32], N_CHUNKS=1, ntokens=1, N=2, TOPK=1, BLOCK_SIZE_M=1, BLOCK_SIZE_N=1, dtype=bf16, use_cooperative=True)
 - **Notes:** Scaled-down launch that `run_moe_reduce_ar` never makes (`N_per_chunk=2` breaks erased `tl.multiple_of(N_per_chunk, 16)`); transfer to host-launched 32-CTA configurations is an inference. Hand-written 1b protocol model `OriginalRace.lean` (`original_missing_grid_barrier_race`, `original_not_drf`) is also retained.
 
 ### F11
 
 - **Kernel:** D6 allgather_group_gemm kernels
 - **Class:** `model counterexample` (1b; Triton masked-load undefined-lane semantics (no `other` argument))
+- **Class status:** `signed`
 - **Has negative theorem:** `true`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/allgather_group_gemm.py` (vendored: [`bench/dist/moe/allgather_group_gemm/allgather_group_gemm.py`](../../bench/dist/moe/allgather_group_gemm/allgather_group_gemm.py))
 - **Conflicting accesses / defect sites:**
-  - **Faulting K-tail load A (masked load without `other`; masked-off K-tail lanes are undefined)** — `python/triton_dist/kernels/nvidia/allgather_group_gemm.py:606` [`typed_body_script` · typed body [`kernel`](../../bench/dist/moe/allgather_group_gemm/FixedConsumer.lean#L76) (`bench/dist/moe/allgather_group_gemm/FixedConsumer.lean:L76`)]: `tl.load(a_ptrs, mask=token_mask[:, None] & (offs_k[None, :] < K - k * BLOCK_SIZE_K))`
+  - **Faulting K-tail load A (masked load without `other`; masked-off K-tail lanes are undefined)** — `python/triton_dist/kernels/nvidia/allgather_group_gemm.py:606` [`typed_body_script` · typed body [`kernel`](../../bench/dist/moe/allgather_group_gemm/FixedConsumer.lean) (`bench/dist/moe/allgather_group_gemm/FixedConsumer.lean`)]: `tl.load(a_ptrs, mask=token_mask[:, None] & (offs_k[None, :] < K - k * BLOCK_SIZE_K))`
     - Source: `a = tl.load(a_ptrs, mask=token_mask[:, None] & (offs_k[None, :] < K - k * BLOCK_SIZE_K))`
-  - **Faulting K-tail load B (masked load without `other`; multiplies undefined A lane in `tl.dot(a, b)`)** — `python/triton_dist/kernels/nvidia/allgather_group_gemm.py:607` [`typed_body_script` · typed body [`kernel`](../../bench/dist/moe/allgather_group_gemm/FixedConsumer.lean#L77) (`bench/dist/moe/allgather_group_gemm/FixedConsumer.lean:L77`)]: `tl.load(b_ptrs, mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K))`
+  - **Faulting K-tail load B (masked load without `other`; multiplies undefined A lane in `tl.dot(a, b)`)** — `python/triton_dist/kernels/nvidia/allgather_group_gemm.py:607` [`typed_body_script` · typed body [`kernel`](../../bench/dist/moe/allgather_group_gemm/FixedConsumer.lean) (`bench/dist/moe/allgather_group_gemm/FixedConsumer.lean`)]: `tl.load(b_ptrs, mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K))`
     - Source: `b = tl.load(b_ptrs, mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K))`
 - **Cell:** ``Output lane C[t, n] (`laneValue g buf b (expertOf t) t n ua ub` at masked-off K-tail index `k = g.K`)`` (Not a data race; undefined masked-off K-tail lanes corrupt the valid output cell by `+1` whenever `¬ (BLOCK_SIZE_K ∣ K)`.)
 - **Schedule:** Single-CTA K-loop evaluation of `laneValue` (`Proofs/Lane.lean`) for any shape `g` with `¬ KTileDivides g` (instantiated in `tests/lean/dist/D6AllgatherGroupGemm.lean` at `w = 2, K = 3, BLOCK_SIZE_K = 2`): choosing undefined-lane values `ua = ub = fun k => if k = g.K then 1 else 0` produces `expected + 1`.
 - **Lean theorem(s):**
-  - [`VeriTile.Bench.MoeAGGroupGemm.tail_undef_changes_output`](../../bench/dist/moe/allgather_group_gemm/Proofs/Lane.lean#L78) (`bench/dist/moe/allgather_group_gemm/Proofs/Lane.lean:L78`, gate-checked, unsigned)
-- **Launch:** [`VeriTile.Bench.MoeAGGroupGemm.laneValue`](../../bench/dist/moe/allgather_group_gemm/Contract.lean#L106) (`bench/dist/moe/allgather_group_gemm/Contract.lean:L106`) — Hand-written K-loop model `laneValue` for any `g : Shape` with `¬ KTileDivides g` (concrete witness in `tests/lean/dist/D6AllgatherGroupGemm.lean`: 2 PEs, K=3, BLOCK_SIZE_K=2)
-- **Notes:** `FixedConsumer.lean` transcribes the consumer K-loop verbatim from the pinned source (where the two loads appear at upstream lines 606-607; `REPORT.md` cited 587-588 from the shortened fixed file). Theorem `tail_undef_changes_output` is proved on the 1b hand-written `laneValue` model.
+  - [`VeriTile.Bench.MoeAGGroupGemm.tail_undef_changes_output`](../../bench/dist/moe/allgather_group_gemm/Proofs/Lane.lean) (`theorem` in `bench/dist/moe/allgather_group_gemm/Proofs/Lane.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.MoeAGGroupGemm.laneValue`](../../bench/dist/moe/allgather_group_gemm/Contract.lean) (`def` in `bench/dist/moe/allgather_group_gemm/Contract.lean`) — Hand-written K-loop model `laneValue` for any `g : Shape` with `¬ KTileDivides g` (concrete witness in `tests/lean/dist/D6AllgatherGroupGemm.lean`: 2 PEs, K=3, BLOCK_SIZE_K=2)
+- **Notes:** `FixedConsumer.lean` transcribes the consumer K-loop verbatim from the pinned source (where the two loads appear at upstream lines 606-607; `REPORT.md` cited 587-588 from the shortened fixed file). Theorem `tail_undef_changes_output` is proved on the 1b hand-written `laneValue` model, with no mechanical link between the hand-written model and the transcribed `FixedConsumer.lean` typed body.
 
 ### F10
 
 - **Kernel:** D5 moe_reduce_ar kernels
 - **Class:** `undocumented reliance` (D5)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/moe_reduce_ar.py` (vendored: [`bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py`](../../bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py))
 - **Conflicting accesses / defect sites:**
-  - **Non-persistent producer release-only counter ADD (lacks acquire of earlier CTAs' stores)** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:398` [`typed_body_script` · typed body [`nonPersistentPublish`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean#L100) (`bench/dist/moe/moe_reduce_ar/Kernels.lean:L100`)]: `atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")`
+  - **Non-persistent producer release-only counter ADD (lacks acquire of earlier CTAs' stores)** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:398` [`typed_body_script` · typed body [`nonPersistentPublish`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean) (`bench/dist/moe/moe_reduce_ar/Kernels.lean`)]: `atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")`
     - Source: `count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")`
-  - **Non-persistent producer plain counter reset store** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:401` [`typed_body_script` · typed body [`nonPersistentPublish`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean#L103) (`bench/dist/moe/moe_reduce_ar/Kernels.lean:L103`)]: `tl.store(counter_ptr + group_id, 0) (plain)`
+  - **Non-persistent producer plain counter reset store** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:401` [`typed_body_script` · typed body [`nonPersistentPublish`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean) (`bench/dist/moe/moe_reduce_ar/Kernels.lean`)]: `tl.store(counter_ptr + group_id, 0) (plain)`
     - Source: `tl.store(counter_ptr + group_id, 0)  # reset counter`
-  - **Persistent producer release-only counter ADD** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:479` [`typed_body_script` · typed body [`persistentPublish`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean#L112) (`bench/dist/moe/moe_reduce_ar/Kernels.lean:L112`)]: `atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")`
+  - **Persistent producer release-only counter ADD** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:479` [`typed_body_script` · typed body [`persistentPublish`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean) (`bench/dist/moe/moe_reduce_ar/Kernels.lean`)]: `atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")`
     - Source: `count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")`
-  - **Persistent producer plain counter reset store** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:482` [`typed_body_script` · typed body [`persistentPublish`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean#L115) (`bench/dist/moe/moe_reduce_ar/Kernels.lean:L115`)]: `tl.store(counter_ptr + group_id, 0) (plain)`
+  - **Persistent producer plain counter reset store** — `python/triton_dist/kernels/nvidia/moe_reduce_ar.py:482` [`typed_body_script` · typed body [`persistentPublish`](../../bench/dist/moe/moe_reduce_ar/Kernels.lean) (`bench/dist/moe/moe_reduce_ar/Kernels.lean`)]: `tl.store(counter_ptr + group_id, 0) (plain)`
     - Source: `tl.store(counter_ptr + group_id, 0)`
 - **Cell:** `null` — n/a (no negative theorem on D5 producer counter; reliance concerns `counter_ptr + group_id` and earlier CTAs' GEMM output tiles)
 - **Schedule:** `null` — n/a (no negative theorem — undocumented reliance under D5)
@@ -294,6 +313,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K6 all_to_all_kernel
 - **Class:** `undocumented reliance` (LIT-c05; D1, D7)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/04-deepseek-infer-all2all.py` (vendored: [`bench/dist/tutorials/T04/04-deepseek-infer-all2all.py`](../../bench/dist/tutorials/T04/04-deepseek-infer-all2all.py))
@@ -314,6 +334,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K6 all_to_all_kernel
 - **Class:** `undocumented reliance` (D1)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/04-deepseek-infer-all2all.py` (vendored: [`bench/dist/tutorials/T04/04-deepseek-infer-all2all.py`](../../bench/dist/tutorials/T04/04-deepseek-infer-all2all.py))
@@ -334,6 +355,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K6 all_to_all_kernel
 - **Class:** `undocumented reliance` (D8, A13)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/04-deepseek-infer-all2all.py` (vendored: [`bench/dist/tutorials/T04/04-deepseek-infer-all2all.py`](../../bench/dist/tutorials/T04/04-deepseek-infer-all2all.py))
@@ -352,13 +374,14 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel
 - **Class:** `undocumented reliance` (LIT-b07, E-NV12)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/07-overlapping-allgather-gemm.py` (vendored: [`bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py`](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py))
 - **Conflicting accesses / defect sites:**
-  - **Consumer CUDA-family `dl.wait` (gpu acquire) polling NVSHMEM-written signal word** — `tutorials/07-overlapping-allgather-gemm.py:181-185` [`typed_body_script` · typed body [`originalConsumer`](../../bench/dist/tutorials/T07/K17.lean#L112) (`bench/dist/tutorials/T07/K17.lean:L112`)]: `dl.wait(ready_ptr + rank_beg, ..., "gpu", "acquire", waitValue=ready_value)`
+  - **Consumer CUDA-family `dl.wait` (gpu acquire) polling NVSHMEM-written signal word** — `tutorials/07-overlapping-allgather-gemm.py:181-185` [`typed_body_script` · typed body [`originalConsumer`](../../bench/dist/tutorials/T07/K17.lean) (`bench/dist/tutorials/T07/K17.lean`)]: `dl.wait(ready_ptr + rank_beg, ..., "gpu", "acquire", waitValue=ready_value)`
     - Source: `token = dl.wait(ready_ptr + rank_beg, rank_end - rank_beg + 1, "gpu", "acquire", waitValue=ready_value)`
-  - **Inter-node producer NVSHMEM signal writer (`putmem_signal_block`)** — `tutorials/07-overlapping-allgather-gemm.py:293-301` [`typed_body_script` · typed body [`nvshmem_device_producer_p2p_put_block_kernel`](../../bench/dist/tutorials/T07/Kernels.lean#L27) (`bench/dist/tutorials/T07/Kernels.lean:L27`)]: `libshmem_device.putmem_signal_block(..., signal_buffer_ptr + rank, ...)`
+  - **Inter-node producer NVSHMEM signal writer (`putmem_signal_block`)** — `tutorials/07-overlapping-allgather-gemm.py:293-301` [`typed_body_script` · typed body [`nvshmem_device_producer_p2p_put_block_kernel`](../../bench/dist/tutorials/T07/Kernels.lean) (`bench/dist/tutorials/T07/Kernels.lean`)]: `libshmem_device.putmem_signal_block(..., signal_buffer_ptr + rank, ...)`
     - Source: `libshmem_device.putmem_signal_block( ag_buffer_ptr + rank * elem_per_rank, ag_buffer_ptr + rank * elem_per_rank, elem_per_rank * size_per_elem, signal_buffer_ptr + rank, signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer, )`
 - **Cell:** `null` — n/a (no full-kernel negative theorem on pinned source; primitive-level family conflict is LIT-b07 under E-NV12)
 - **Schedule:** `null` — n/a (no negative theorem — undocumented reliance)
@@ -370,6 +393,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel
 - **Class:** `undocumented reliance` (W2, I6)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_host_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/07-overlapping-allgather-gemm.py` (vendored: [`bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py`](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py))
@@ -390,6 +414,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel
 - **Class:** `undocumented reliance` (NVSHMEM 3.6.5)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_host_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/07-overlapping-allgather-gemm.py` (vendored: [`bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py`](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py))
@@ -408,13 +433,14 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K19 kernel_gemm_rs_producer_persistent
 - **Class:** `undocumented reliance` (CUDA memory model)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/08-overlapping-gemm-reduce-scatter.py` (vendored: [`bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter.py`](../../bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter.py))
 - **Conflicting accesses / defect sites:**
-  - **Release-only tile-completion counter increment (lacks acquire of earlier CTAs' GEMM stores)** — `tutorials/08-overlapping-gemm-reduce-scatter.py:274-277` [`typed_body_script` · typed body [`producer`](../../bench/dist/tutorials/T08/K19.lean#L149) (`bench/dist/tutorials/T08/K19.lean:L149`)]: `tl.atomic_add(counter_ptr + counter_id, 1, sem="release", scope="gpu")`
+  - **Release-only tile-completion counter increment (lacks acquire of earlier CTAs' GEMM stores)** — `tutorials/08-overlapping-gemm-reduce-scatter.py:274-277` [`typed_body_script` · typed body [`producer`](../../bench/dist/tutorials/T08/K19.lean) (`bench/dist/tutorials/T08/K19.lean`)]: `tl.atomic_add(counter_ptr + counter_id, 1, sem="release", scope="gpu")`
     - Source: `val = tl.atomic_add(counter_ptr + counter_id, 1, sem="release", scope="gpu")`
-  - **Last-tile barrier notification (publishes only the last CTA's stores without acquiring earlier CTAs)** — `tutorials/08-overlapping-gemm-reduce-scatter.py:281-284` [`typed_body_script` · typed body [`producer`](../../bench/dist/tutorials/T08/K19.lean#L156) (`bench/dist/tutorials/T08/K19.lean:L156`)]: `dl.notify(barrier_ptr + counter_id, rank, signal=1, comm_scope="gpu")`
+  - **Last-tile barrier notification (publishes only the last CTA's stores without acquiring earlier CTAs)** — `tutorials/08-overlapping-gemm-reduce-scatter.py:281-284` [`typed_body_script` · typed body [`producer`](../../bench/dist/tutorials/T08/K19.lean) (`bench/dist/tutorials/T08/K19.lean`)]: `dl.notify(barrier_ptr + counter_id, rank, signal=1, comm_scope="gpu")`
     - Source: `dl.notify(barrier_ptr + counter_id, rank, signal=1, comm_scope="gpu")`
 - **Cell:** `null` — n/a (no source-run negative theorem on the pinned K19 kernel; `T08/Contract.lean` checks a hand-assembled history without source-run derivation)
 - **Schedule:** `null` — n/a (no source-run negative theorem — classified as undocumented reliance under #1709)
@@ -426,6 +452,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K21 add_continuous_kernel
 - **Class:** `undocumented reliance` (PrimitiveSources §5.9)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `manual_source_read`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/reduce_scatter.py` (external, not vendored in this repo)
@@ -444,6 +471,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K25/K26 dispatch_main / cached_dispatch_main
 - **Class:** `undocumented reliance` (E-CU2)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `manual_source_read`
 - **Pin:** `tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084` · `examples/distributed/deepseek_deepep/intranode/dispatch.py` (external, not vendored in this repo)
@@ -462,6 +490,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** D2 all_to_all_v_2d_kernel, _v2 and helpers
 - **Class:** `undocumented reliance` (E-NV6, D7)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py` (vendored: [`bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset.py`](../../bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset.py))
@@ -480,6 +509,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** D3 all_to_all_v_2d_inter_node_kernel
 - **Class:** `undocumented reliance` (LIT-c05; D1, D7)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py` (vendored: [`bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py`](../../bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py))
@@ -502,6 +532,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** D3 all_to_all_v_2d_inter_node_kernel
 - **Class:** `undocumented reliance` (LIT-b07, E-NV12)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py` (vendored: [`bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py`](../../bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/all_to_all_vdev_2d_offset_inter_node.py))
@@ -520,6 +551,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K12 kernel_inter_node_p2p_for_same_local_rank
 - **Class:** `observed failure` (internode-logical-rs06-001)
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_host_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/06-inter-node-reduce-scatter.py` (vendored: [`bench/dist/tutorials/T06/06-inter-node-reduce-scatter.py`](../../bench/dist/tutorials/T06/06-inter-node-reduce-scatter.py))
@@ -538,6 +570,7 @@ This document is the single unified finding-record catalogue covering all **29**
 
 - **Kernel:** K21 add_continuous_kernel
 - **Class:** `observed failure` (t08-path-001 (forced ring))
+- **Class status:** `signed`
 - **Has negative theorem:** `false`
 - **Access-line source:** `manual_source_read`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/reduce_scatter.py` (external, not vendored in this repo)
@@ -553,27 +586,29 @@ This document is the single unified finding-record catalogue covering all **29**
 ### N1
 
 - **Kernel:** K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel
-- **Class:** `source-read defect` (N1 (host signal allocation extent))
+- **Class:** `source-read defect` (proposed, pending owner text approval (#1709 step 4); N1 (host signal allocation extent))
+- **Class status:** `pending owner` (proposed, pending owner text approval (#1709 step 4))
 - **Has negative theorem:** `false`
 - **Access-line source:** `typed_body_script+python_host_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/03-inter-node-allgather.py` (vendored: [`bench/dist/tutorials/T03/03-inter-node-allgather.py`](../../bench/dist/tutorials/T03/03-inter-node-allgather.py))
 - **Conflicting accesses / defect sites:**
   - **Host `(1,)` signal buffer allocation (out of bounds for `WORLD_SIZE > 1` words)** — `tutorials/03-inter-node-allgather.py:277` [`python_host_ast`]: `nvshmem_create_tensor((1, ), NVSHMEM_SIGNAL_DTYPE)`
     - Source: `nvshmem_create_tensor((1, ), NVSHMEM_SIGNAL_DTYPE) for _ in range(2)`
-  - **K3 device wait indexing `symm_flag + peer` for `peer < WORLD_SIZE`** — `tutorials/03-inter-node-allgather.py:72-76` [`typed_body_script` · typed body [`all_gather_push_1d_kernel`](../../bench/dist/tutorials/T03/SourceCases.lean#L36) (`bench/dist/tutorials/T03/SourceCases.lean:L36`)]: `libshmem_device.signal_wait_until(symm_flag + peer, NVSHMEM_CMP_EQ, signal_value)`
+  - **K3 device wait indexing `symm_flag + peer` for `peer < WORLD_SIZE`** — `tutorials/03-inter-node-allgather.py:72-76` [`typed_body_script` · typed body [`all_gather_push_1d_kernel`](../../bench/dist/tutorials/T03/SourceCases.lean) (`bench/dist/tutorials/T03/SourceCases.lean`)]: `libshmem_device.signal_wait_until(symm_flag + peer, NVSHMEM_CMP_EQ, signal_value)`
     - Source: `libshmem_device.signal_wait_until( symm_flag + peer, libshmem_device.NVSHMEM_CMP_EQ, signal_value, )`
-  - **K4 device wait indexing `symm_flag + thread_idx` for `thread_idx < WORLD_SIZE`** — `tutorials/03-inter-node-allgather.py:150-154` [`typed_body_script` · typed body [`all_gather_push_2d_kernel`](../../bench/dist/tutorials/T03/SourceCases.lean#L95) (`bench/dist/tutorials/T03/SourceCases.lean:L95`)]: `libshmem_device.signal_wait_until(symm_flag + thread_idx, NVSHMEM_CMP_EQ, signal_value)`
+  - **K4 device wait indexing `symm_flag + thread_idx` for `thread_idx < WORLD_SIZE`** — `tutorials/03-inter-node-allgather.py:150-154` [`typed_body_script` · typed body [`all_gather_push_2d_kernel`](../../bench/dist/tutorials/T03/SourceCases.lean) (`bench/dist/tutorials/T03/SourceCases.lean`)]: `libshmem_device.signal_wait_until(symm_flag + thread_idx, NVSHMEM_CMP_EQ, signal_value)`
     - Source: `libshmem_device.signal_wait_until( symm_flag + thread_idx, libshmem_device.NVSHMEM_CMP_EQ, signal_value, )`
 - **Cell:** `null` — n/a (no merged negative theorem on `main`; OOB accesses hit `symm_flag[1 .. WORLD_SIZE-1]` past the 1-word allocation)
 - **Schedule:** `null` — n/a (no merged negative theorem on `main` — upgrades to `model counterexample` once #1709 Step 3 PR #1742 merges)
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
-- **Notes:** Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_source_host_signal_oob`, `t03_grid_host_signal_oob`), N1 remains classified `source-read defect` on `main`.
+- **Notes:** Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_source_host_signal_oob`, `t03_grid_host_signal_oob`), N1 remains classified `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on `main`.
 
 ### N2
 
 - **Kernel:** K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel
-- **Class:** `source-read defect` (N2 (T07 REPORT:16 — Python host call arity/type mismatch))
+- **Class:** `source-read defect` (proposed, pending owner text approval (#1709 step 4); N2 (T07 REPORT:16 — Python host call arity/type mismatch))
+- **Class status:** `pending owner` (proposed, pending owner text approval (#1709 step 4))
 - **Has negative theorem:** `false`
 - **Access-line source:** `python_host_ast`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/07-overlapping-allgather-gemm.py` (vendored: [`bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py`](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm.py))
@@ -585,7 +620,7 @@ This document is the single unified finding-record catalogue covering all **29**
   - **Local bootstrap `set_signal` passes bare `.data_ptr()` and 4 args to 3-arg tensor function** — `tutorials/07-overlapping-allgather-gemm.py:508-509` [`python_host_ast`]: `set_signal(ctx.symm_barrier[rank].data_ptr(), 1, current_stream, is_nvshmem=True)`
     - Source: `set_signal(ctx.symm_barrier[rank].data_ptr(), 1, torch.cuda.current_stream(), True)`
 - **Cell:** `null` — n/a (Python host calling-convention / arity mismatch, not a GPU memory-cell race)
-- **Schedule:** `null` — n/a (no negative theorem — source-read defect)
+- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
 - **Notes:** Shared finding on K17/K18 (deduplicated across rows). Read from pinned T07 host and `common_ops.py` dispatcher (`T07/REPORT.md:16`).
@@ -593,7 +628,8 @@ This document is the single unified finding-record catalogue covering all **29**
 ### N3
 
 - **Kernel:** K19 kernel_gemm_rs_producer_persistent
-- **Class:** `source-read defect` (N3 (RS:157 — 6-GPU documented launch assertion))
+- **Class:** `source-read defect` (proposed, pending owner text approval (#1709 step 4); N3 (RS:157 — 6-GPU documented launch assertion))
+- **Class status:** `pending owner` (proposed, pending owner text approval (#1709 step 4))
 - **Has negative theorem:** `false`
 - **Access-line source:** `manual_source_read`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/reduce_scatter.py` (external, not vendored in this repo)
@@ -601,7 +637,7 @@ This document is the single unified finding-record catalogue covering all **29**
   - **Context assertion `assert max_M % world_size == 0` fails under default `M = 16384` on 6 GPUs (`16384 % 6 == 4`)** — `python/triton_dist/kernels/nvidia/reduce_scatter.py:157` [`manual_source_citation`]: `assert max_M % world_size == 0 (RS:157)`
     - Source: `assert max_M % world_size == 0 (RS:157; called with M=16384 from T08:474,495)`
 - **Cell:** `null` — n/a (Python host assertion failure on 6-GPU documented launch, not a GPU memory-cell race)
-- **Schedule:** `null` — n/a (no negative theorem — source-read defect; not run on 6 GPUs per owner decision cq Q7)
+- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)); not run on 6 GPUs per owner decision cq Q7)
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
 - **Notes:** Original `reduce_scatter.py` is not vendored in this repository, so `RS:157` is explicitly marked `manual_source_citation`.
@@ -609,7 +645,8 @@ This document is the single unified finding-record catalogue covering all **29**
 ### N4
 
 - **Kernel:** K19 kernel_gemm_rs_producer_persistent
-- **Class:** `source-read defect` (N4 (missing first-use zero of `scatter_signal`))
+- **Class:** `source-read defect` (proposed, pending owner text approval (#1709 step 4); N4 (missing first-use zero of `scatter_signal`))
+- **Class status:** `pending owner` (proposed, pending owner text approval (#1709 step 4))
 - **Has negative theorem:** `false`
 - **Access-line source:** `manual_source_read`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/reduce_scatter.py` (external, not vendored in this repo)
@@ -617,25 +654,26 @@ This document is the single unified finding-record catalogue covering all **29**
   - **`create_reduce_scater_2d_ctx` allocates `scatter_signal_buf` via `nvshmem_create_tensor` without zero-filling before first use** — `python/triton_dist/kernels/nvidia/reduce_scatter.py:163-167` [`manual_source_citation`]: ``nvshmem_create_tensor allocation without `.zero_()` (RS:163-167)``
     - Source: `scatter_signal_buf allocation in create_reduce_scater_2d_ctx without first-use zero fill (RS:163-167)`
 - **Cell:** `null` — n/a (no negative theorem on the pinned source; first-use `scatter_signal_buf` words are uninitialized)
-- **Schedule:** `null` — n/a (no negative theorem — source-read defect)
+- **Schedule:** `null` — n/a (no negative theorem — `source-read defect` (proposed, pending owner text approval (#1709 step 4)))
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
-- **Notes:** Original `reduce_scatter.py` is unvendored, so `RS:163-167` is explicitly marked `manual_source_citation`. Note PR #1743 records N4 as `source-read defect` on K19 pending owner approval of the 4th class wording.
+- **Notes:** Original `reduce_scatter.py` is unvendored, so `RS:163-167` is explicitly marked `manual_source_citation`. Note PR #1743 records N4 as `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on K19.
 
 ### N5
 
 - **Kernel:** K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel
-- **Class:** `source-read defect` (N5 (under-threaded waiting CTA when `WORLD_SIZE > threads`))
+- **Class:** `source-read defect` (proposed, pending owner text approval (#1709 step 4); N5 (under-threaded waiting CTA when `WORLD_SIZE > threads`))
+- **Class status:** `pending owner` (proposed, pending owner text approval (#1709 step 4))
 - **Has negative theorem:** `false`
 - **Access-line source:** `typed_body_script`
 - **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `tutorials/03-inter-node-allgather.py` (vendored: [`bench/dist/tutorials/T03/03-inter-node-allgather.py`](../../bench/dist/tutorials/T03/03-inter-node-allgather.py))
 - **Conflicting accesses / defect sites:**
-  - **K3 waiting CTA guard (`peer = thread_idx`; only threads `< num_threads` wait, skipping peers `>= 128` at `num_warps=4`)** — `tutorials/03-inter-node-allgather.py:69-76` [`typed_body_script` · typed body [`all_gather_push_1d_kernel`](../../bench/dist/tutorials/T03/SourceCases.lean#L33) (`bench/dist/tutorials/T03/SourceCases.lean:L33`)]: `if peer < WORLD_SIZE and peer != rank: libshmem_device.signal_wait_until(...)`
+  - **K3 waiting CTA guard (`peer = thread_idx`; only threads `< num_threads` wait, skipping peers `>= 128` at `num_warps=4`)** — `tutorials/03-inter-node-allgather.py:69-76` [`typed_body_script` · typed body [`all_gather_push_1d_kernel`](../../bench/dist/tutorials/T03/SourceCases.lean) (`bench/dist/tutorials/T03/SourceCases.lean`)]: `if peer < WORLD_SIZE and peer != rank: libshmem_device.signal_wait_until(...)`
     - Source: ``if peer < WORLD_SIZE and peer != rank: # rank `peer` is responsible for putmem segment `peer`. # wait for rank `peer` putmem done, then quit the kernel libshmem_device.signal_wait_until( symm_flag + peer, libshmem_device.NVSHMEM_CMP_EQ, signal_value, )``
-  - **K4 waiting CTA guard (only threads `< num_threads` wait, skipping peers `>= 1024` at `num_warps=32`)** — `tutorials/03-inter-node-allgather.py:149-154` [`typed_body_script` · typed body [`all_gather_push_2d_kernel`](../../bench/dist/tutorials/T03/SourceCases.lean#L94) (`bench/dist/tutorials/T03/SourceCases.lean:L94`)]: `if thread_idx < WORLD_SIZE and thread_idx != rank: libshmem_device.signal_wait_until(...)`
+  - **K4 waiting CTA guard (only threads `< num_threads` wait, skipping peers `>= 1024` at `num_warps=32`)** — `tutorials/03-inter-node-allgather.py:149-154` [`typed_body_script` · typed body [`all_gather_push_2d_kernel`](../../bench/dist/tutorials/T03/SourceCases.lean) (`bench/dist/tutorials/T03/SourceCases.lean`)]: `if thread_idx < WORLD_SIZE and thread_idx != rank: libshmem_device.signal_wait_until(...)`
     - Source: `if thread_idx < WORLD_SIZE and thread_idx != rank: libshmem_device.signal_wait_until( symm_flag + thread_idx, libshmem_device.NVSHMEM_CMP_EQ, signal_value, )`
 - **Cell:** `null` — n/a (no merged negative theorem on `main`; peers with index >= CTA thread count are never awaited by PE `rank`'s waiting CTA)
 - **Schedule:** `null` — n/a (no merged negative theorem on `main` — upgrades to `model counterexample` once #1709 Step 3 PR #1742 merges)
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
-- **Notes:** Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_underthreaded_pe0_early_return`, `t03_underthreaded_doublebuf_stuck`), N5 remains classified `source-read defect` on `main`.
+- **Notes:** Shared finding on K3/K4 (deduplicated across rows). Pending #1709 Step 3 PR #1742 merge (`t03_underthreaded_pe0_early_return`, `t03_underthreaded_doublebuf_stuck`), N5 remains classified `source-read defect` (proposed, pending owner text approval (#1709 step 4)) on `main`.

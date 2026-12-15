@@ -26,6 +26,8 @@ class FindingRecordsTests(unittest.TestCase):
     def test_summary_counts_match_dl60(self) -> None:
         s = self.payload["summary"]
         self.assertEqual(s["total"], 29)
+        self.assertEqual(s["signed_classes_total"], 24)
+        self.assertEqual(s["pending_owner"], 5)
         self.assertEqual(s["by_class"]["model counterexample"], 9)
         self.assertEqual(s["by_class"]["undocumented reliance"], 13)
         self.assertEqual(s["by_class"]["observed failure"], 2)
@@ -34,6 +36,45 @@ class FindingRecordsTests(unittest.TestCase):
         self.assertEqual(s["with_negative_theorem"], 9)
         self.assertEqual(s["without_negative_theorem"], 20)
         self.assertEqual(s["paper_bug_table"], 11)
+
+    def test_class_status_and_pending_owner_markings(self) -> None:
+        signed_recs = [r for r in self.payload["records"] if r["class_status"] == "signed"]
+        pending_recs = [r for r in self.payload["records"] if r["class_status"] == "pending owner"]
+        self.assertEqual(len(signed_recs), 24)
+        self.assertEqual(len(pending_recs), 5)
+        self.assertEqual([r["id"] for r in pending_recs], ["N1", "N2", "N3", "N4", "N5"])
+        for r in pending_recs:
+            self.assertEqual(r["class"], "source-read defect")
+        for r in signed_recs:
+            self.assertIn(r["class"], gfr.SIGNED_CLASSES)
+
+        md = gfr.MD_OUT.read_text(encoding="utf-8")
+        self.assertIn("24 signed + 5 proposed (pending owner) = 29", md)
+        for lineno, line in enumerate(md.splitlines(), 1):
+            if "source-read defect" in line:
+                self.assertIn(
+                    gfr.PROPOSED_CLASS_QUALIFIER,
+                    line,
+                    f"FindingRecords.md:{lineno} mentions `source-read defect` without pending-owner qualifier",
+                )
+
+    def test_localisation_boundary_and_1b_notes(self) -> None:
+        md = gfr.MD_OUT.read_text(encoding="utf-8")
+        self.assertIn("## What this catalogue does not establish", md)
+        boundary_idx = md.index("## What this catalogue does not establish")
+        summary_idx = md.index("## Summary")
+        self.assertLess(boundary_idx, summary_idx)
+        boundary_sec = md[boundary_idx:summary_idx]
+        self.assertIn("hand-written per finding", boundary_sec)
+        self.assertIn("theorem statements are not parsed or checked", boundary_sec)
+        self.assertIn("no mechanical link between the hand-written model and the typed body", boundary_sec)
+        self.assertIn("Localisation from a refuting run or failed proof to a source line is not automatic", boundary_sec)
+
+        for fid in ("F05", "F06", "F07", "F08", "F11"):
+            rec = self.by_id[fid]
+            self.assertEqual(rec["class_subtype"], "1b", fid)
+            self.assertIn("no mechanical link", rec["notes"], fid)
+            self.assertIn("hand-written", rec["notes"], fid)
 
     def test_all_counterexamples_use_typed_body_ast_map(self) -> None:
         expected_lines = {
@@ -102,10 +143,42 @@ class FindingRecordsTests(unittest.TestCase):
             self.assertIsNone(rec["schedule"], rec["id"])
             self.assertIsNotNone(rec["schedule_note"], rec["id"])
 
-    def test_no_trail_launch_resolves_exact_namespace_line(self) -> None:
+    def test_no_trail_launch_resolves_exact_namespace_anchor(self) -> None:
         f06 = self.by_id["F06"]
         self.assertEqual(f06["launch"]["qualified_name"], "VeriTile.Bench.MoeAllToAllSingle2D.Negatives.NoTrail.launch")
-        self.assertEqual(f06["launch"]["line"], 714)
+        self.assertEqual(f06["launch"]["kind"], "def")
+        self.assertNotIn("line", f06["launch"])
+        line, kind = gfr.locate_lean_decl(
+            ROOT,
+            f06["launch"]["file"],
+            f06["launch"]["name"],
+            f06["launch"]["qualified_name"],
+            ("def", "abbrev"),
+        )
+        self.assertEqual(kind, "def")
+        self.assertGreater(line, 0)
+
+    def test_no_volatile_lean_line_numbers_in_artifacts(self) -> None:
+        for rec in self.payload["records"]:
+            for acc in rec["conflicting_accesses"]:
+                tb = acc["typed_body"]
+                if tb is not None:
+                    self.assertNotIn("lean_def_line", tb, rec["id"])
+                    self.assertNotIn("lean_stmt_line", tb, rec["id"])
+                    self.assertTrue(tb["def_name"], rec["id"])
+                    self.assertTrue(tb["lean_file"], rec["id"])
+                    self.assertTrue(tb["statement"], rec["id"])
+            if rec["theorem_name"] is not None:
+                for thm in rec["theorem_name"]:
+                    self.assertNotIn("line", thm, rec["id"])
+                    self.assertIn(thm["kind"], ("theorem", "lemma"), rec["id"])
+            if rec["launch"] is not None:
+                self.assertNotIn("line", rec["launch"], rec["id"])
+                self.assertIn(rec["launch"]["kind"], ("def", "abbrev"), rec["id"])
+
+        md = gfr.MD_OUT.read_text(encoding="utf-8")
+        self.assertNotIn(".lean#L", md)
+        self.assertNotIn(".lean:L", md)
 
     def test_multi_range_excerpt_attribution_map(self) -> None:
         attr = gfr.parse_source_attribution(ROOT, "bench/dist/tutorials/T06/common_ops_fallback.py")
@@ -211,6 +284,183 @@ class FindingRecordsTests(unittest.TestCase):
             a["derivation"] = "manual_source_citation"
         with self.assertRaises(ValueError):
             gfr.validate_payload(bad2)
+
+        bad3 = copy.deepcopy(self.payload)
+        bad3["records"][-1]["class_status"] = "signed"
+        with self.assertRaises(ValueError):
+            gfr.validate_payload(bad3)
+
+        bad4 = copy.deepcopy(self.payload)
+        bad4["records"][0]["theorem_name"][0]["line"] = 198
+        with self.assertRaises(ValueError):
+            gfr.validate_payload(bad4)
+
+        bad5 = copy.deepcopy(self.payload)
+        bad5["records"][0]["conflicting_accesses"][0]["typed_body"]["lean_stmt_line"] = 33
+        with self.assertRaises(ValueError):
+            gfr.validate_payload(bad5)
+
+    def _copy_referenced_files_to_temp(self, tmp_root: Path) -> None:
+        """Copy all files read by `gen_finding_records.py --check` into `tmp_root`."""
+        rel_files: set[str] = {
+            "documents/dist/FrozenStatements.tsv",
+            "documents/dist/finding_records.json",
+            "documents/dist/FindingRecords.md",
+        }
+        for spec in gfr.build_finding_specs():
+            vpath = spec["pin"]["vendored_path"]
+            if vpath:
+                rel_files.add(vpath)
+                if (ROOT / (vpath + ".attribution")).is_file():
+                    rel_files.add(vpath + ".attribution")
+            for acc in spec["access_specs"]:
+                if "lean_file" in acc:
+                    rel_files.add(acc["lean_file"])
+                if "py_file" in acc:
+                    rel_files.add(acc["py_file"])
+                    if (ROOT / (acc["py_file"] + ".attribution")).is_file():
+                        rel_files.add(acc["py_file"] + ".attribution")
+            if spec["theorems"]:
+                for _, _, fpath in spec["theorems"]:
+                    rel_files.add(fpath)
+            if spec["launch"]:
+                rel_files.add(spec["launch"]["file"])
+
+        for rel in rel_files:
+            dst = tmp_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / rel, dst)
+
+    def test_unrelated_line_insert_above_lean_decl_passes_check(self) -> None:
+        """FIX 3: inserting unrelated lines above cited Lean typed body, theorem, and launch passes --check."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            self._copy_referenced_files_to_temp(tmp_root)
+
+            # 1. Insert unrelated comment + blank lines + helper def above a cited Lean typed body def
+            kernels_path = tmp_root / "bench/dist/tutorials/T01/Kernels.lean"
+            kernels_text = kernels_path.read_text(encoding="utf-8")
+            marker_def = "def producer_consumer_kernel"
+            self.assertIn(marker_def, kernels_text)
+            kernels_path.write_text(
+                kernels_text.replace(
+                    marker_def,
+                    "-- unrelated comment inserted above typed body\n"
+                    "/- block comment mentioning def producer_consumer_kernel -/\n"
+                    "def unrelatedHelperForTest : Nat := 42\n\n" + marker_def,
+                    1,
+                ),
+                encoding="utf-8",
+            )
+
+            # 2. Insert unrelated lines above a cited Lean theorem
+            race_path = tmp_root / "bench/dist/tutorials/T01/Proofs/OriginalRace.lean"
+            race_text = race_path.read_text(encoding="utf-8")
+            marker_thm = "theorem original_signal_race"
+            self.assertIn(marker_thm, race_text)
+            race_path.write_text(
+                race_text.replace(
+                    marker_thm,
+                    "-- unrelated comment above theorem\n\n\n" + marker_thm,
+                    1,
+                ),
+                encoding="utf-8",
+            )
+
+            # 3. Insert unrelated lines above a cited Lean launch def (inside nested namespace)
+            neg_path = tmp_root / "bench/dist/moe/all_to_all_single_2d/Proofs/Negatives.lean"
+            neg_text = neg_path.read_text(encoding="utf-8")
+            marker_ns = "namespace NoTrail"
+            self.assertIn(marker_ns, neg_text)
+            neg_path.write_text(
+                neg_text.replace(
+                    marker_ns,
+                    "-- unrelated lines shifting NoTrail.launch line number\n\n\n" + marker_ns,
+                    1,
+                ),
+                encoding="utf-8",
+            )
+
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "scripts/gen_finding_records.py"),
+                    "--check",
+                    "--root",
+                    str(tmp_root),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=ROOT,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            self.assertIn("29 finding records verified", res.stdout)
+
+    def test_red_renamed_lean_decl_fails_check(self) -> None:
+        """RED check: renaming a cited Lean theorem must fail `--check`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            self._copy_referenced_files_to_temp(tmp_root)
+            race_path = tmp_root / "bench/dist/tutorials/T01/Proofs/OriginalRace.lean"
+            race_text = race_path.read_text(encoding="utf-8")
+            race_path.write_text(
+                race_text.replace("theorem original_signal_race", "theorem original_signal_race_renamed", 1),
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "scripts/gen_finding_records.py"),
+                    "--check",
+                    "--root",
+                    str(tmp_root),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=ROOT,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("original_signal_race", res.stderr + res.stdout)
+
+    def test_red_shifted_vendored_python_fails_check(self) -> None:
+        """RED check: shifting lines in a vendored Python file must fail `--check`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            self._copy_referenced_files_to_temp(tmp_root)
+            py_path = tmp_root / "bench/dist/tutorials/T01/01-distributed-notify-wait.py"
+            py_path.write_text("# shifted line\n" + py_path.read_text(encoding="utf-8"), encoding="utf-8")
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "scripts/gen_finding_records.py"),
+                    "--check",
+                    "--root",
+                    str(tmp_root),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=ROOT,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("attribution range", res.stderr + res.stdout)
+
+    def test_red_ambiguous_lean_decl_fails_verification(self) -> None:
+        """RED check: duplicate Lean declaration under the same qualified namespace must fail."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            lean_rel = "tmp/Dup.lean"
+            p = tmp_root / lean_rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(
+                "namespace Foo\ntheorem bar : True := trivial\ntheorem bar : True := trivial\nend Foo\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                gfr.verify_lean_decl(tmp_root, lean_rel, "bar", "Foo.bar", ("theorem", "lemma"))
+            self.assertIn("ambiguous", str(ctx.exception))
 
     def test_cli_check_passes(self) -> None:
         res = subprocess.run(
