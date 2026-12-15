@@ -398,7 +398,8 @@ wording beside the version-of-record evidence.
 - **E-NV11** (NV-SYNC, `nvshmem_signal_wait_until`). It "blocks until the value
   contained in the signal data object, sig_addr, at the calling PE satisfies
   the wait condition". The object "is expected only to be updated as a signal,
-  through the signaling operations". "Implementations must ensure that
+  through the signaling operations available in Section NVSHMEM_PUT_SIGNAL and
+  Section NVSHMEM_PUT_SIGNAL_NBI". "Implementations must ensure that
   `nvshmem_signal_wait_until` does not return before the update of the memory
   indicated by sig_addr is fully complete."
 - **E-NV12** (NV-SIG and NV-MM, "Atomicity Guarantees"). Signal operations
@@ -555,7 +556,7 @@ are explicitly release-note evidence, not version-tagged API pages.
 | E-NV8 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmem-put-signal) | Same in 3.6.5. |
 | E-NV9 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmem-put-signal-nbi) | Same in 3.6.5 (page read again on 2026-12-14). |
 | E-NV10 | [gen/api/signal.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html#nvshmemx-signal-op) | Same in 3.6.5. |
-| E-NV11 | [gen/api/sync.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/sync.html#nvshmem-signal-wait-until) | Same in 3.6.5. |
+| E-NV11 | [gen/api/sync.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/sync.html#nvshmem-signal-wait-until) | Same in 3.6.5 (page read again on 2026-12-14). |
 | E-NV12 | [memory model](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/mem-model.html#atomicity-guarantees), [signals](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/signal.html) | Same guarantee; `e.g.` rather than `for example` in NV-MM (signal atomicity passage unchanged). 3.6.5 wording: "When NVSHMEM atomic operations and non-NVSHMEM operations (e.g., load and store operations) are used to access the same location concurrently." Latest wording: "When NVSHMEM atomic operations and non-NVSHMEM operations (for example, load and store operations) are used to access the same location concurrently." (NV-LATEST). |
 | E-NV13 | [gen/api/collectives.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/collectives.html) | Same guarantee; `active set` rather than `team` in the team-barrier sentence (both pages read again on 2026-11-17). 3.6.5 wording: "done by any of the PEs in the active set are complete before returning". Latest wording: "done by any of the PEs in the team are complete before returning" (NV-LATEST). |
 | E-NV14 | [gen/api/collectives.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/collectives.html#nvshmem-sync) | Same guarantee; `via` rather than `through`. 3.6.5 wording: "only ensures completion and visibility of previously issued memory stores and does not ensure completion of remote memory updates issued via NVSHMEM routines". Latest wording: "only ensures completion and visibility of previously issued memory stores and does not ensure completion of remote memory updates issued through NVSHMEM routines" (NV-LATEST). |
@@ -1332,8 +1333,16 @@ Programming Guide (E-CU7, for `sync_threads`); no row cites PTX.
   such a wait call is this decision, not a sentence of the manual. With E-NV11
   it follows that a read of local symmetric memory that follows a return of
   the wait, where the wait read the value of a signal update, sees every data
-  update that the writer side delivered before that signal update. The writer
-  side is not part of D9; at the sites that use D9 it is E-NV8 for a blocking
+  update that the writer side delivered before that signal update. Updates
+  of the signal word by `nvshmemx_signal_op` (E-NV10), `set` or `add`, are
+  also read as signal updates; E-NV11 names only the routines of Section
+  NVSHMEM_PUT_SIGNAL and Section NVSHMEM_PUT_SIGNAL_NBI, so this too is
+  this decision, not a sentence of the manual. For an `add`, D9 orders only
+  the data delivered before the add whose result the wait read; that a
+  `ge`, `eq` or `gt` wait also follows the earlier adds since the word's
+  last non-add write is the counting edge of the model (`CountingEdge`;
+  section 9, decisions of 2026-12-01, item 2), not D9. The writer side is
+  not part of D9; at the sites that use D9 it is E-NV8 for a blocking
   put-with-signal (`putmem_signal_block`: K3 `T03:85`, K4 `T03:169`,
   `put_segment_signal` of the fixed tutorial 07 file, line 99), E-NV9 with the
   section 5.3 row "The signal completes its own payload only" for a
@@ -2683,6 +2692,20 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
    A22 keeps its signed Statement and stays an explicit premise of the D4 ring
    consumer; its other fields name D9. Section 10, item 3 records the
    implementation side. The CUDA stream wait of tutorial 08 is not covered.
+
+### Decisions of 2026-12-15 (owner list 34)
+
+1. **`signal_op` updates are signal updates under D9 (item 3).** The owner signed one added passage of D9: updates of the
+   signal word by `nvshmemx_signal_op`, `set` or `add`, are read as signal
+   updates, and for an `add` D9 orders only the data delivered before the add
+   whose result the wait read; the earlier adds are followed through the
+   counting edge of the model. The signed K6 rows already used this reading
+   (the repaired K6 of tutorial 04 signals with `signal_op`). No Statement
+   changes and no row is re-signed. The E-NV11 quotation now ends with the
+   two sections it names, as on the 3.6.5 page. SHA-256 of the D9 text (one
+   line, without the list marker `- ` and without a trailing newline): before
+   `b164c3ecd26e4a3a81ebeace2f29c115a76c2fa4c463b86b94b8ff1c3b077c2f`, after
+   `cff42e61b4c3a871b32798532185d4b088cb07e72af0a3e0b48f9b3a7f3fb79a`.
 
 ## 10. Still open
 

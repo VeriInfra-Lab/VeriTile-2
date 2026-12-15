@@ -4,9 +4,15 @@
 
 **The batch still fails.** The two pages below account for all 40 failing
 tensors in 32 cases across 26 tasks. I and T are the labels in the original
-report. They partition tensors. One task occurs on both pages. The owner can
+report; the owner renamed T to TF32. They partition tensors. One task occurs on both pages. The owner can
 accept or redirect each proposal independently. Neither proposal changes a
 verdict, threshold, signed rule or interpreter operation.
+
+**Owner decision (owner list 34, 2026-12-15, #139).** Both proposals are
+accepted, and T is renamed TF32. No new tickets: the range overflows of page
+I go to #1678, its per-step rounded accumulations to #1677 and its fused
+multiply-adds to #1680; TF32 goes to #1681. The verdicts and thresholds are
+unchanged.
 
 The three missing outputs of `B1/rms_rbe_matmul_rotary` are outside these
 classes. Compilation rejected the integer base of a floating power. Test
@@ -68,7 +74,7 @@ If accepted, track width-aware casts and intermediate rounding with these
 special inputs as regressions. Separate the subnormal policy from accumulator
 width. Check signed infinities, NaN class and finite errors independently.
 
-## T — Dot input precision
+## TF32 — Dot input precision (T in the original report)
 
 **Propose moving T from tolerance to an interpreter input-precision gap.**
 Only `C2/chunk_bwd_dqkg` contributes here. Normal `dq`, `dk`, `dg` and

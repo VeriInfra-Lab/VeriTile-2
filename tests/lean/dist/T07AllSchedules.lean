@@ -22,8 +22,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
    transitively through the general `t07_implementsAll` theorem).
 3. Missing-wait negative client (`multiNode_skipWait_fails`): concrete completed schedule on
    the `2 × 2` fixture where K17 CTA `(dst = 0, pid = 1)` skips its turn-0 `source_pe` wait,
-   reads the non-local sentinel `55` before delivery, and writes `C[0][128, 0] = 3575 ≠ 66`
-   (differing from both `expectedC` and signed S7.1 `allGatherGemm`).
+   reads the non-local sentinel `16` before delivery, and writes `C[0][128, 0] = 1040 ≠ 66`
+   (both FP16-representable, differing from `expectedC` and signed S7.1 `allGatherGemm`).
 4. Quoted `await_forward` and `put_segment_signal` kernel lowering via `Cursor.prepare`. -/
 
 namespace VeriTile.Tests.Dist.T07AllSchedules
@@ -87,7 +87,7 @@ def makeInit (g : GlobalShape) (aIn bIn : Nat → Nat → Nat → ℝ) : DistSta
         let row := off / g.K
         let k := off % g.K
         if row / g.rows = r then MemCell.of .fp16 (some (aIn r (row % g.rows) k))
-        else MemCell.of .fp16 (some 55)
+        else MemCell.of .fp16 (some 16)
       else if reg = "B" then
         MemCell.of .fp16 (some (bIn r (off / g.K) (off % g.K)))
       else if reg = "C" then
@@ -260,11 +260,11 @@ theorem straddle_canComplete :
   straddleShape.t07_canCompleteFromEveryPrefix writer (makeInit_ok straddleShape multiNodeA multiNodeB)
 
 /-- Missing-wait negative client (#163 acceptance / B3): on the `2 × 2` fixture starting from
-the valid `makeInit` state (`ready[0][1] = 0`, non-local `A` sentinel `55`), if K17 CTA
+the valid `makeInit` state (`ready[0][1] = 0`, non-local `A` sentinel `16`), if K17 CTA
 `(dst = 0, pid = 1)` skips its turn-0 `source_pe` wait (`t07SkipWaitLaunch`), there is a
-concrete completed schedule (`Complete final`) in which `C[0][128, 0]` reads sentinel `55`
-before delivery and evaluates to `65 * 55 * 1 = 3575 ≠ 66`, disagreeing with both
-`expectedC` and signed S7.1 `allGatherGemm`. -/
+concrete completed schedule (`Complete final`) in which `C[0][128, 0]` reads sentinel `16`
+before delivery and evaluates to `65 * 16 * 1 = 1040 ≠ 66` (FP16-representable at every
+accumulation step), disagreeing with both `expectedC` and signed S7.1 `allGatherGemm`. -/
 theorem multiNode_skipWait_fails :
     let dst0 : Fin 4 := ⟨0, by decide⟩
     let pid0 : Fin multiNodeShape.activeCtas := ⟨1, by decide⟩
@@ -293,7 +293,7 @@ theorem multiNode_skipWait_fails :
       (ViewName.ofSpace (multiNodeShape.k17Agent dst0 pid0) (.global 0) reg) off = ⟨.global 0, reg, off⟩ at h2
     rwa [h1] at h2
   have hbacked : (multiNodeShape.shape dst0).TileBacked pid0.val
-      (init.view (multiNodeShape.k17Agent dst0 pid0)) (fun _ _ => (55 : ℝ)) (multiNodeB 0) := by
+      (init.view (multiNodeShape.k17Agent dst0 pid0)) (fun _ _ => (16 : ℝ)) (multiNodeB 0) := by
     constructor
     · intro r hr1 hr2 hr3 k hk
       have hk' : k < 65 := hk
@@ -318,9 +318,9 @@ theorem multiNode_skipWait_fails :
       rfl
   obtain ⟨sched, final, hrun, hcomp, hcell⟩ :=
     multiNodeShape.t07_skipWait_fails writer (makeInit_ok multiNodeShape multiNodeA multiNodeB)
-      dst0 pid0 (fun _ _ => (55 : ℝ)) hbacked
+      dst0 pid0 (fun _ _ => (16 : ℝ)) hbacked
   rw [hoffM, hoffN] at hcell
-  have hsumBad : gemmSum (fun _ => (55 : ℝ)) (multiNodeB 0 0) 65 = (3575 : ℝ) := by
+  have hsumBad : gemmSum (fun _ => (16 : ℝ)) (multiNodeB 0 0) 65 = (1040 : ℝ) := by
     unfold gemmSum multiNodeB
     norm_num [Finset.sum_const, Finset.card_range]
   have hsumExp : gemmSum (fun k => multiNodeA (128 / 128) (128 % 128) k) (multiNodeB 0 0) 65 = (66 : ℝ) := by
@@ -330,13 +330,13 @@ theorem multiNode_skipWait_fails :
   have hneExp : final.mem.cell (multiNodeShape.cCell 0 128 0) ≠
       multiNodeShape.expectedC multiNodeA multiNodeB 0 128 0 := by
     rw [hcell, GlobalShape.expectedC]
-    change MemCell.of .fp16 (some (gemmSum (fun _ => (55 : ℝ)) (multiNodeB 0 0) 65)) ≠
+    change MemCell.of .fp16 (some (gemmSum (fun _ => (16 : ℝ)) (multiNodeB 0 0) 65)) ≠
       MemCell.of .fp16 (some (gemmSum (fun k => multiNodeA (128 / 128) (128 % 128) k) (multiNodeB 0 0) 65))
     rw [hsumBad, hsumExp]
     intro heq
     have hval := congrArg (fun m => m.readAs .fp16) heq
     simp [MemCell.of, MemCell.readAs] at hval
-    have hreal : (3575 : ℝ) = (66 : ℝ) := WithBot.coe_inj.mp hval
+    have hreal : (1040 : ℝ) = (66 : ℝ) := WithBot.coe_inj.mp hval
     norm_num at hreal
   have hneSpec : final.mem.cell (multiNodeShape.cCell 0 128 0) ≠
       MemCell.of .fp16 (some (allGatherGemm

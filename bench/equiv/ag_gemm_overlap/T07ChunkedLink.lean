@@ -48,7 +48,7 @@ For any host-accepted T07 `GlobalShape`, destination rank `dst : Fin g.w`, K17 c
      and `agentProgramLocal` cursor steps; the two launches are linked via shared S7.1 output
      agreement (`t07K17PidLayout_agrees_with_t07Launch`).
    - Also proves per-CTA and whole-receiver negative controls (dropped `.shmem` wait →
-     `DataRace` + stale `3575 ≠ 66` + `¬ DistEquiv`; `waitVal = 0`, flag aliasing, and mixed
+     `DataRace` + stale `1040 ≠ 66` + `¬ DistEquiv`; `waitVal = 0`, flag aliasing, and mixed
      sync families → `¬ Valid`). -/
 
 namespace VeriTile.Bench.Equiv.AgGemmOverlap.T07ChunkedLink
@@ -1919,14 +1919,47 @@ private theorem t07ShardChunk_applyCanonical_zero (g : GlobalShape) (aIn : Nat �
   rw [← hidx0, hmem]
   simp only [t07ShardChunk, Nat.zero_div, Nat.zero_mod, Nat.zero_mul, Nat.zero_add]
 
+/-- Representable initial state for negative stale-read controls: identical to `makeInit`
+except non-local `A` cells hold FP16-representable sentinel `16` (so `65 * 16 * 1 = 1040`,
+exact in FP16 at every accumulation step). -/
+def makeRepInit (g : GlobalShape) (aIn bIn : Nat → Nat → Nat → ℝ) : DistState :=
+  { makeInit g aIn bIn with
+    cell := fun p =>
+      match p with
+      | ⟨.global r, reg, off⟩ =>
+        if reg = "A" ∧ (off / g.K) / g.rows ≠ r then MemCell.of .fp16 (some 16)
+        else (makeInit g aIn bIn).cell p
+      | _ => (makeInit g aIn bIn).cell p }
+
+theorem makeRepInit_ok (g : GlobalShape) (aIn bIn : Nat → Nat → Nat → ℝ) :
+    g.InitData aIn bIn (makeRepInit g aIn bIn) := by
+  have hbase := makeInit_ok g aIn bIn
+  refine ⟨hbase.numRanks, ?_, ?_, ?_, ?_, hbase.k17Init⟩
+  · intro r row hrow k hk
+    have hdivK : ((r.val * g.rows + row) * g.K + k) / g.K = r.val * g.rows + row := by
+      rw [Nat.add_comm, Nat.add_mul_div_right _ _ g.posK, Nat.div_eq_of_lt hk, Nat.zero_add]
+    have hdivR : (r.val * g.rows + row) / g.rows = r.val := by
+      rw [Nat.add_comm, Nat.add_mul_div_right _ _ g.posRows, Nat.div_eq_of_lt hrow, Nat.zero_add]
+    have hloc := hbase.localA r row hrow k hk
+    simpa [makeRepInit, GlobalShape.aCell, hdivK, hdivR] using hloc
+  · intro r col hcol k hk
+    have hloc := hbase.localB r col hcol k hk
+    simpa [makeRepInit, GlobalShape.bCell] using hloc
+  · intro dst src
+    have hloc := hbase.readyInit dst src
+    simpa [makeRepInit, GlobalShape.readyCell] using hloc
+  · intro dst src
+    have hloc := hbase.relayMarkInit dst src
+    simpa [makeRepInit, GlobalShape.relayMarkWord] using hloc
+
 private theorem multiNode_stale_gemmSum (dst0 s1 : Fin multiNodeShape.w)
     (hdst : dst0.val = 0) (hs1 : s1.val = 1) :
-    let init := makeInit multiNodeShape nonzeroA nonzeroB
+    let init := makeRepInit multiNodeShape nonzeroA nonzeroB
     gemmSum
       (fun k => cellToReal ((List.map (fun pv => init.cell pv.1)
         (t07ShardPayload multiNodeShape nonzeroA dst0 s1)).getD k (MemCell.of .fp16 none)))
       (fun k => cellToReal ((List.map init.cell (t07BCells multiNodeShape dst0)).getD k (MemCell.of .fp16 none)))
-      multiNodeShape.K = (3575 : ℝ) := by
+      multiNodeShape.K = (1040 : ℝ) := by
   have hdstEq : dst0 = ⟨0, by decide⟩ := Fin.ext hdst
   have hs1Eq : s1 = ⟨1, by decide⟩ := Fin.ext hs1
   subst hdstEq; subst hs1Eq
@@ -1934,10 +1967,10 @@ private theorem multiNode_stale_gemmSum (dst0 s1 : Fin multiNodeShape.w)
   have hK : multiNodeShape.K = 65 := rfl
   rw [hK]
   have hrow128 : (⟨1, by decide⟩ : Fin multiNodeShape.w).val * multiNodeShape.rows = 128 := by decide
-  have hA55 : ∀ k < 65,
+  have hA16 : ∀ k < 65,
       cellToReal ((List.map (fun pv => init.cell pv.1)
         (t07ShardPayload multiNodeShape nonzeroA ⟨0, by decide⟩ ⟨1, by decide⟩)).getD k (MemCell.of .fp16 none)) =
-      (55 : ℝ) := by
+      (16 : ℝ) := by
     intro k hk
     have hoff : k < (t07ShardPayload multiNodeShape nonzeroA ⟨0, by decide⟩ ⟨1, by decide⟩).length := by
       simp only [t07ShardPayload, List.length_zip, GlobalShape.sliceCells, GlobalShape.slicePayload,
@@ -1950,11 +1983,11 @@ private theorem multiNode_stale_gemmSum (dst0 s1 : Fin multiNodeShape.w)
       (r := 0) (k := k) (by decide) hk
     simp only [Nat.zero_mul, Nat.zero_add] at hget
     rw [hget]
-    have hcell55 : init.cell (multiNodeShape.aCell 0 128 k) = MemCell.of .fp16 (some (55 : ℝ)) := by
-      have hnotlt : ¬ (8320 + k) / 65 < 128 := by omega
-      simp [init, makeInit, GlobalShape.aCell, multiNodeShape, hnotlt]
-    have h1 : cellToReal (init.cell (multiNodeShape.aCell 0 128 k)) = 55 := by
-      rw [hcell55]; exact cellToReal_fp16 55
+    have hcell16 : init.cell (multiNodeShape.aCell 0 128 k) = MemCell.of .fp16 (some (16 : ℝ)) := by
+      have hne0 : ((128 * 65 + k) / 65) / 128 ≠ 0 := by omega
+      simp [init, makeRepInit, GlobalShape.aCell, multiNodeShape, hne0]
+    have h1 : cellToReal (init.cell (multiNodeShape.aCell 0 128 k)) = 16 := by
+      rw [hcell16]; exact cellToReal_fp16 16
     simpa [hrow128] using h1
   have hB1 : ∀ k < 65,
       cellToReal ((List.map init.cell (t07BCells multiNodeShape ⟨0, by decide⟩)).getD k (MemCell.of .fp16 none)) =
@@ -1968,26 +2001,26 @@ private theorem multiNode_stale_gemmSum (dst0 s1 : Fin multiNodeShape.w)
     have haddr := t07BCells_getElem multiNodeShape ⟨0, by decide⟩ 0 k
       (by simpa [Nat.zero_mul, Nat.zero_add] using hoff)
     simp only [Nat.zero_mul, Nat.zero_add] at haddr
-    rw [haddr, (makeInit_ok multiNodeShape nonzeroA nonzeroB).localB ⟨0, by decide⟩ 0 (by decide) k hk]
+    rw [haddr, (makeRepInit_ok multiNodeShape nonzeroA nonzeroB).localB ⟨0, by decide⟩ 0 (by decide) k hk]
     simp [nonzeroB, cellToReal_fp16]
   unfold gemmSum
   have hcong : ∑ k ∈ Finset.range 65,
       cellToReal ((List.map (fun pv => init.cell pv.1)
         (t07ShardPayload multiNodeShape nonzeroA ⟨0, by decide⟩ ⟨1, by decide⟩)).getD k (MemCell.of .fp16 none)) *
       cellToReal ((List.map init.cell (t07BCells multiNodeShape ⟨0, by decide⟩)).getD k (MemCell.of .fp16 none)) =
-      ∑ _k ∈ Finset.range 65, (55 : ℝ) * 1 := by
+      ∑ _k ∈ Finset.range 65, (16 : ℝ) * 1 := by
     refine Finset.sum_congr rfl fun k hk => ?_
     rw [Finset.mem_range] at hk
-    rw [hA55 k hk, hB1 k hk]
+    rw [hA16 k hk, hB1 k hk]
   rw [hcong]
   norm_num [Finset.sum_const, Finset.card_range]
 
-private theorem memCell_3575_ne_66 :
-    MemCell.of .fp16 (some (3575 : ℝ)) ≠ MemCell.of .fp16 (some (66 : ℝ)) := by
+private theorem memCell_1040_ne_66 :
+    MemCell.of .fp16 (some (1040 : ℝ)) ≠ MemCell.of .fp16 (some (66 : ℝ)) := by
   intro h
   have h1 := congrArg (·.readAs .fp16) h
   simp only [MemCell.of, MemCell.readAs] at h1
-  have h2 : (3575 : ℝ) = 66 := Option.some.inj (Option.some.inj h1)
+  have h2 : (1040 : ℝ) = 66 := Option.some.inj (Option.some.inj h1)
   norm_num at h2
 
 private theorem t07PidShardChunk_outputs (g : GlobalShape) (aIn : Nat → Nat → Nat → ℝ)
@@ -2009,14 +2042,14 @@ private theorem multiNode_remoteRanksWithNe :
 `.shmem` ready wait (`src = 1`, owned by K17 CTA `pid = 1` on `multiNodeShape`, `dst = 0`)
 produces:
 1. A concrete 3-step `DataRace` (`¬ DRF`, `¬ Safe`),
-2. A concrete completed stale-read run outputting `C[0][128, 0] = 3575 ≠ 66` (reading the
-   pre-delivery sentinel `A = 55`: `65 * 55 * 1 = 3575`), and
+2. A concrete completed stale-read run outputting `C[0][128, 0] = 1040 ≠ 66` (reading the
+   pre-delivery sentinel `A = 16`: `65 * 16 * 1 = 1040`, FP16-representable), and
 3. `¬ DistEquiv` against BOTH the properly waited eager and delayed `t07K17PidLayout` launches
    on `observePidRemoteC multiNodeShape dst0 pid1`! -/
 theorem example4x2_t07K17Pid_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp = .ge) :
     let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
     let pid1 : Fin multiNodeShape.activeCtas := ⟨1, by decide⟩
-    let init := makeInit multiNodeShape nonzeroA nonzeroB
+    let init := makeRepInit multiNodeShape nonzeroA nonzeroB
     let q := t07K17PidLayout multiNodeShape nonzeroA dst0 pid1 cmp
     let env := multiNodeShape.t07Launch canonicalWriter
     let c0 := t07PidShardChunk multiNodeShape nonzeroA dst0 pid1 ⟨1, by decide⟩ (by decide) cmp
@@ -2029,7 +2062,7 @@ theorem example4x2_t07K17Pid_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp 
     ¬ DRF bad init ∧
     ¬ Safe bad init ∧
     (∃ sched f, Run bad (bad.initial init) sched f ∧ Complete f ∧
-      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (3575 : ℝ)) ∧
+      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (1040 : ℝ)) ∧
       f.mem.cell (multiNodeShape.cCell 0 128 0) ≠ MemCell.of .fp16 (some (66 : ℝ))) ∧
     ¬ DistEquiv bad x init (observePidRemoteC multiNodeShape dst0 pid1) ∧
     ¬ DistEquiv bad y init (observePidRemoteC multiNodeShape dst0 pid1) := by
@@ -2048,7 +2081,7 @@ theorem example4x2_t07K17Pid_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp 
     | cons pv0 rest => exact ⟨pv0, rest, rfl⟩
   obtain ⟨pv0, rest, hpay⟩ := hpay
   have hv := t07K17PidLayout_valid_t07Launch multiNodeShape nonzeroA nonzeroB
-    (makeInit_ok multiNodeShape nonzeroA nonzeroB) dst0 pid1 cmp hcmp
+    (makeRepInit_ok multiNodeShape nonzeroA nonzeroB) dst0 pid1 cmp hcmp
   obtain ⟨hrace, hndrf, hnsafe⟩ := DropWait.dropFirstWait_races q env init hv hchunks hpay
   have hdisjOut : ∀ p ∈ c0.outputs, p ∉ cs.flatMap MultiChunk.outputs := by
     intro p hp hm
@@ -2065,7 +2098,7 @@ theorem example4x2_t07K17Pid_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp 
   obtain ⟨h0in, hcanon0⟩ :=
     t07PidShardChunk_applyCanonical_cell multiNodeShape nonzeroA dst0 pid1 ⟨1, by decide⟩
       (by decide) cmp 0 0 (by decide) (by decide) hown1_128 init
-  have hstaleVal : fStale.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (3575 : ℝ)) := by
+  have hstaleVal : fStale.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (1040 : ℝ)) := by
     have hcellEq : multiNodeShape.cCell 0 128 0 =
         multiNodeShape.cCell dst0.val ((⟨1, by decide⟩ : Fin multiNodeShape.w).val * multiNodeShape.rows + 0) 0 := rfl
     rw [hcellEq]
@@ -2080,9 +2113,23 @@ theorem example4x2_t07K17Pid_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp 
     simp only [Nat.zero_mul, Nat.zero_add]
     exact congrArg (fun v => MemCell.of .fp16 (some v))
       (multiNode_stale_gemmSum dst0 ⟨1, by decide⟩ rfl rfl)
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hfx1, hfy1⟩ :=
-    example4x2_t07K17Pid_overlap cmp hcmp
-  refine ⟨hrace, hndrf, hnsafe, ⟨scStale, fStale, hrStale, hcStale, hstaleVal, hstaleVal ▸ memCell_3575_ne_66⟩, ?_, ?_⟩
+  obtain ⟨_, _, _, _, _, _, _, hfxObs, hfyObs⟩ :=
+    t07K17PidLayout_overlap multiNodeShape nonzeroA nonzeroB (makeRepInit_ok multiNodeShape nonzeroA nonzeroB)
+      dst0 pid1 cmp hcmp
+  obtain ⟨hv128, _⟩ := multiNode_expected_values
+  have hfx1 : ∀ sx' fx', Run x (x.initial init) sx' fx' → Complete fx' →
+      fx'.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (66 : ℝ)) := by
+    intro sx' fx' hrx' hcx'
+    have h1 := congrFun (congrFun (congrFun (congrFun (congrFun (hfxObs sx' fx' hrx' hcx')
+      ⟨1, by decide⟩) (by decide)) ⟨0, by decide⟩) ⟨0, by decide⟩) hown1_128
+    simpa [observePidRemoteC, specPidRemoteC, specRemoteC, multiNodeShape] using h1.trans hv128
+  have hfy1 : ∀ sy' fy', Run y (y.initial init) sy' fy' → Complete fy' →
+      fy'.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (66 : ℝ)) := by
+    intro sy' fy' hry' hcy'
+    have h1 := congrFun (congrFun (congrFun (congrFun (congrFun (hfyObs sy' fy' hry' hcy')
+      ⟨1, by decide⟩) (by decide)) ⟨0, by decide⟩) ⟨0, by decide⟩) hown1_128
+    simpa [observePidRemoteC, specPidRemoteC, specRemoteC, multiNodeShape] using h1.trans hv128
+  refine ⟨hrace, hndrf, hnsafe, ⟨scStale, fStale, hrStale, hcStale, hstaleVal, hstaleVal ▸ memCell_1040_ne_66⟩, ?_, ?_⟩
   · intro heq
     have hco : CompleteOutput bad init (observePidRemoteC multiNodeShape dst0 pid1)
         (observePidRemoteC multiNodeShape dst0 pid1 fStale.mem.cell) :=
@@ -2092,8 +2139,8 @@ theorem example4x2_t07K17Pid_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp 
       (by decide)) ⟨0, by decide⟩) ⟨0, by decide⟩) hown1_128
     change fx'.mem.cell (multiNodeShape.cCell 0 128 0) =
       fStale.mem.cell (multiNodeShape.cCell 0 128 0) at hcell
-    rw [(hfx1 sx' fx' hrx' hcx').1, hstaleVal] at hcell
-    exact memCell_3575_ne_66 hcell.symm
+    rw [hfx1 sx' fx' hrx' hcx', hstaleVal] at hcell
+    exact memCell_1040_ne_66 hcell.symm
   · intro heq
     have hco : CompleteOutput bad init (observePidRemoteC multiNodeShape dst0 pid1)
         (observePidRemoteC multiNodeShape dst0 pid1 fStale.mem.cell) :=
@@ -2103,16 +2150,16 @@ theorem example4x2_t07K17Pid_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp 
       (by decide)) ⟨0, by decide⟩) ⟨0, by decide⟩) hown1_128
     change fy'.mem.cell (multiNodeShape.cCell 0 128 0) =
       fStale.mem.cell (multiNodeShape.cCell 0 128 0) at hcell
-    rw [(hfy1 sy' fy' hry' hcy').1, hstaleVal] at hcell
-    exact memCell_3575_ne_66 hcell.symm
+    rw [hfy1 sy' fy' hry' hcy', hstaleVal] at hcell
+    exact memCell_1040_ne_66 hcell.symm
 
 /-- Unsigned (#1575). Whole-receiver concrete negative control: dropping chunk 0's `.shmem`
 ready wait from `t07ReceiverLayout` (`dst = 0`, first remote producer `src = 1`) produces a
-concrete `DataRace` (`¬ DRF`, `¬ Safe`), stale `3575 ≠ 66`, and `¬ DistEquiv`. -/
+concrete `DataRace` (`¬ DRF`, `¬ Safe`), stale `1040 ≠ 66`, and `¬ DistEquiv`. -/
 theorem example4x2_t07_chunked_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp = .ge) :
     let dst0 : Fin multiNodeShape.w := ⟨0, by decide⟩
     let pid1 : Fin multiNodeShape.activeCtas := ⟨1, by decide⟩
-    let init := makeInit multiNodeShape nonzeroA nonzeroB
+    let init := makeRepInit multiNodeShape nonzeroA nonzeroB
     let q := t07ReceiverLayout multiNodeShape nonzeroA dst0 pid1 cmp
     let env := multiNodeShape.t07Launch canonicalWriter
     let c0 := t07ShardChunk multiNodeShape nonzeroA dst0 ⟨1, by decide⟩ (by decide) cmp
@@ -2125,7 +2172,7 @@ theorem example4x2_t07_chunked_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cm
     ¬ DRF bad init ∧
     ¬ Safe bad init ∧
     (∃ sched f, Run bad (bad.initial init) sched f ∧ Complete f ∧
-      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (3575 : ℝ)) ∧
+      f.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (1040 : ℝ)) ∧
       f.mem.cell (multiNodeShape.cCell 0 128 0) ≠ MemCell.of .fp16 (some (66 : ℝ))) ∧
     ¬ DistEquiv bad x init (observeRemoteC multiNodeShape dst0) ∧
     ¬ DistEquiv bad y init (observeRemoteC multiNodeShape dst0) := by
@@ -2144,7 +2191,7 @@ theorem example4x2_t07_chunked_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cm
     | cons pv0 rest => exact ⟨pv0, rest, rfl⟩
   obtain ⟨pv0, rest, hpay⟩ := hpay
   have hv := t07ReceiverLayout_valid_t07Launch multiNodeShape nonzeroA nonzeroB
-    (makeInit_ok multiNodeShape nonzeroA nonzeroB) dst0 pid1 cmp hcmp
+    (makeRepInit_ok multiNodeShape nonzeroA nonzeroB) dst0 pid1 cmp hcmp
   obtain ⟨hrace, hndrf, hnsafe⟩ := DropWait.dropFirstWait_races q env init hv hchunks hpay
   have hdisjOut : ∀ p ∈ c0.outputs, p ∉ cs.flatMap MultiChunk.outputs := by
     intro p hp hm
@@ -2159,7 +2206,7 @@ theorem example4x2_t07_chunked_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cm
     DropWait.dropFirstWait_complete_stale q env init hv hchunks hdisjOut
   obtain ⟨h0in, hcanon0⟩ :=
     t07ShardChunk_applyCanonical_zero multiNodeShape nonzeroA dst0 ⟨1, by decide⟩ (by decide) cmp init
-  have hstaleVal : fStale.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (3575 : ℝ)) := by
+  have hstaleVal : fStale.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (1040 : ℝ)) := by
     have hcellEq : multiNodeShape.cCell 0 128 0 =
         multiNodeShape.cCell dst0.val ((⟨1, by decide⟩ : Fin multiNodeShape.w).val * multiNodeShape.rows) 0 := rfl
     rw [hcellEq]
@@ -2173,8 +2220,21 @@ theorem example4x2_t07_chunked_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cm
     rw [hcanon0]
     exact congrArg (fun v => MemCell.of .fp16 (some v))
       (multiNode_stale_gemmSum dst0 ⟨1, by decide⟩ rfl rfl)
-  obtain ⟨_, _, _, _, _, _, hfx66, hfy66⟩ := example4x2_t07_chunked_overlap cmp hcmp
-  refine ⟨hrace, hndrf, hnsafe, ⟨scStale, fStale, hrStale, hcStale, hstaleVal, hstaleVal ▸ memCell_3575_ne_66⟩, ?_, ?_⟩
+  obtain ⟨_, _, _, _, _, _, _, hfxObs, hfyObs⟩ :=
+    t07_chunked_overlap multiNodeShape nonzeroA nonzeroB (makeRepInit_ok multiNodeShape nonzeroA nonzeroB)
+      dst0 pid1 cmp hcmp
+  obtain ⟨hv0, _⟩ := multiNode_expected_values
+  have hfx66 : ∀ sx' fx', Run x (x.initial init) sx' fx' → Complete fx' →
+      fx'.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (66 : ℝ)) := by
+    intro sx' fx' hrx' hcx'
+    have h1 := congrFun (congrFun (congrFun (congrFun (hfxObs sx' fx' hrx' hcx') ⟨1, by decide⟩) (by decide)) ⟨0, by decide⟩) ⟨0, by decide⟩
+    simpa [observeRemoteC, specRemoteC, multiNodeShape] using h1.trans hv0
+  have hfy66 : ∀ sy' fy', Run y (y.initial init) sy' fy' → Complete fy' →
+      fy'.mem.cell (multiNodeShape.cCell 0 128 0) = MemCell.of .fp16 (some (66 : ℝ)) := by
+    intro sy' fy' hry' hcy'
+    have h1 := congrFun (congrFun (congrFun (congrFun (hfyObs sy' fy' hry' hcy') ⟨1, by decide⟩) (by decide)) ⟨0, by decide⟩) ⟨0, by decide⟩
+    simpa [observeRemoteC, specRemoteC, multiNodeShape] using h1.trans hv0
+  refine ⟨hrace, hndrf, hnsafe, ⟨scStale, fStale, hrStale, hcStale, hstaleVal, hstaleVal ▸ memCell_1040_ne_66⟩, ?_, ?_⟩
   · intro heq
     have hco : CompleteOutput bad init (observeRemoteC multiNodeShape dst0)
         (observeRemoteC multiNodeShape dst0 fStale.mem.cell) :=
@@ -2184,7 +2244,7 @@ theorem example4x2_t07_chunked_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cm
     change fx'.mem.cell (multiNodeShape.cCell 0 128 0) =
       fStale.mem.cell (multiNodeShape.cCell 0 128 0) at hcell
     rw [hfx66 sx' fx' hrx' hcx', hstaleVal] at hcell
-    exact memCell_3575_ne_66 hcell.symm
+    exact memCell_1040_ne_66 hcell.symm
   · intro heq
     have hco : CompleteOutput bad init (observeRemoteC multiNodeShape dst0)
         (observeRemoteC multiNodeShape dst0 fStale.mem.cell) :=
@@ -2194,7 +2254,7 @@ theorem example4x2_t07_chunked_noWait_fails (cmp : Cmp) (hcmp : cmp = .eq ∨ cm
     change fy'.mem.cell (multiNodeShape.cCell 0 128 0) =
       fStale.mem.cell (multiNodeShape.cCell 0 128 0) at hcell
     rw [hfy66 sy' fy' hry' hcy', hstaleVal] at hcell
-    exact memCell_3575_ne_66 hcell.symm
+    exact memCell_1040_ne_66 hcell.symm
 
 /-- Unsigned (#1575). Negative control (`¬ Valid`): setting `waitVal = 0` on a T07 chunk is
 rejected by `MultiLayout.Valid`. -/
