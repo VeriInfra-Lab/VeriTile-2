@@ -445,10 +445,10 @@ def apply_repairs(text, skip=None, host=True):
     return text
 
 
-# A13 reading 3 (#1476, C8 and C11; presented, not signed): the repaired quotation is one of the
+# A13 reading 3 (#1476, C8 and C11; signed 2026-12-15, owner list 34): the repaired quotation is one of the
 # places scripts/check_implicit_region_exceptions.py allows the option. It is a Lean-only change
 # of the quotation, not of the source.
-READING3_OPTION = ("-- A13 reading 3 (#1476, C8 and C11; presented, not signed); Coverage allowlist in\n"
+READING3_OPTION = ("-- A13 reading 3 (#1476, C8 and C11; signed 2026-12-15, owner list 34); Coverage allowlist in\n"
                    "-- scripts/check_implicit_region_exceptions.py.\n"
                    "set_option tritonDist.a13Reading3 true in\n")
 READING3_DEF = f"def {KERNEL}\n"

@@ -30,7 +30,7 @@ def transposeBinding : Binding where
   source := transposeSource
   signature := transposeSignature
 
--- A13 reading 3 (#1476, C8 and C11; presented, not signed); Coverage allowlist in
+-- A13 reading 3 (#1476, C8 and C11; signed 2026-12-15, owner list 34); Coverage allowlist in
 -- scripts/check_implicit_region_exceptions.py.
 set_option tritonDist.a13Reading3 true in
 def all_to_all_v_2d_inter_node_kernel

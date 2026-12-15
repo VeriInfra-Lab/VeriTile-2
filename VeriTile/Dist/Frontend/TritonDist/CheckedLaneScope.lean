@@ -36,7 +36,7 @@ data-dependent branch work before a checked call unless a separator
 discharges that work. These are source acceptance limitations, not
 additional assumptions in the signed clause.
 
-A13 reading 3 (#1476, D3 repairs C8 and C11; presented, not signed) is applied
+A13 reading 3 (#1476, D3 repairs C8 and C11; signed 2026-12-15, owner list 34) is applied
 only in a declaration that sets `tritonDist.a13Reading3`, which
 `scripts/check_implicit_region_exceptions.py` allows only on the repaired D3
 quotation and on this reading's tests (Coverage). Where it is enabled, a branch
@@ -257,7 +257,7 @@ private def forget (s : Flow) (raw : Syntax) : Flow :=
     facts := s.facts.filter fun f => !(names f.1).any changed.contains}
 
 
-/-! A13 reading 3 (#1476, D3 repairs C8 and C11; presented, not signed). -/
+/-! A13 reading 3 (#1476, D3 repairs C8 and C11; signed 2026-12-15, owner list 34). -/
 
 private def r3Msg (what : String) : String := s!"TritonDist: A13 reading 3 {what}"
 private def r3NotEnabled : String :=

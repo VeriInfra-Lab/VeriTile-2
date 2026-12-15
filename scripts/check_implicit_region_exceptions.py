@@ -55,7 +55,7 @@ AR_NONPERSISTENT = "nonPersistentPublish"
 AR_NONPERSISTENT_ALLOWED = {AR_PUBLISH, MOE_RETURN, AR_PRODUCER}
 E5_KERNEL = "moe_gather_rs_grouped_gemm_persistent_kernel"
 E5_ALLOWED = {MOE, PRODUCER}
-# A13 reading 3 (#1476, D3 repairs C8 and C11; presented, not signed), Coverage:
+# A13 reading 3 (#1476, D3 repairs C8 and C11; signed 2026-12-15, owner list 34), Coverage:
 # `tritonDist.a13Reading3` is set only on the repaired D3 quotation and on the reading's
 # front-end tests, each `set_option … true in` one declaration or one rejection client.
 # The front end's reserved marker binding is spelled only in the front end, in this

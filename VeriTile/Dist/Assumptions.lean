@@ -278,7 +278,7 @@ def simt_region_handoff : TrustAssumption :=
   semantic `simt_region_handoff Assumption.simt_region_handoff
     ("PrimitiveSources.md A14, signed on #840; lane-source call clause signed on #183 " ++
      "(2026-12-06); A13 readings 1-2 for lane-source paths signed on #1476 (2026-12-12); " ++
-     "A13 reading 3 for lane-source paths submitted on #1476, not signed (D3 repairs C8 and C11: thread 0's SET " ++
+     "A13 reading 3 for lane-source paths signed on #1534 (2026-12-15) (D3 repairs C8 and C11: thread 0's SET " ++
      "signals precede, in the CTA's program order, the quiet that immediately follows them). " ++
      "Same-CTA entry and exit handoffs for explicit regions, " ++
      "source-checked implicit regions and checked lane-source calls at 7908e4ea.")
