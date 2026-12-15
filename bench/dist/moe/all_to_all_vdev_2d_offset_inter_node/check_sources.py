@@ -252,7 +252,8 @@ READER_POLL = ("            if src_node != node_id:\n"
 PAD_OFFS = "        offs = tl.arange(0, sig_pad_len)\n"
 PAD_ZERO = "        tl.store(signal_pad + offs, 0)\n"
 CAS_CLEAR = "        tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))\n"
-PE_BARRIER = "        libshmem_device.barrier_all_block()\n        if not rank_in_row:\n"
+# C8's window: the quiet and CTA barrier right after the zeroing branch (A13 reading 3).
+ZERO_WINDOW = "        libshmem_device.quiet()\n        __syncthreads()\n"
 PUSH_PUT_END = '                    tgt_relay,\n                )\n            membar(scope="gl")\n'
 FORWARD = (
     "        for fwd_src_node in range(nnodes):\n"
@@ -309,18 +310,21 @@ REPAIRS = [
     # C7: issuer quiet before the closing grid rendezvous.
     ("C7", "L308", [(GRID + "    if pid == 0:\n", QUIET + GRID + "    if pid == 0:\n")]),
     # C8 (owner (9) item 7, Q4 (b)): thread 0 zeroes every signal word with
-    # signal_op SET; quiet completes the SETs before the L142 PE barrier. The
-    # plain vector store goes: it cleared only the CAS words, whose one user C15
-    # deletes (owner 2026-12-11, #1451 Q-a (b)). Its index vector `offs` (L141)
-    # goes with it, as it had no other use (owner 2026-12-13, A13 reading 3).
+    # signal_op SET. The plain vector store goes: it cleared only the CAS words,
+    # whose one user C15 deletes (owner 2026-12-11, #1451 Q-a (b)). Its index
+    # vector `offs` (L141) goes with it, as it had no other use (owner
+    # 2026-12-13, A13 reading 3). The zeroing is followed immediately by a quiet,
+    # which completes the SETs, and a CTA barrier, before the L140 store and the
+    # L142 PE barrier (owner 2026-12-13 list 18 item 1a: entry (b) of reading 3
+    # takes entry (a)'s one-quiet window).
     ("C8", "L139-142", [
         (PAD_OFFS + PAD_ZERO,
          "        if thread_idx == 0:\n"
          "            for zero_word in range(1 + nnodes):\n"
          "                libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"
          "            for zero_word in range(local_world_size):\n"
-         "                libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"),
-        (PE_BARRIER, "        libshmem_device.quiet()\n" + PE_BARRIER)]),
+         "                libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"
+         + ZERO_WINDOW)]),
     # C9: names for the relay's descriptor words (the per_node_offsets
     # parameter's region, unused by the pin, grown to 2 * nsplits by H1), the
     # reader's forward words (spare signal-pad words) and the forward slots
@@ -441,6 +445,21 @@ def apply_repairs(text, skip=None, host=True):
     return text
 
 
+# A13 reading 3 (#1476, C8 and C11; signed 2026-12-15, owner list 34): the repaired quotation is one of the
+# places scripts/check_implicit_region_exceptions.py allows the option. It is a Lean-only change
+# of the quotation, not of the source.
+READING3_OPTION = ("-- A13 reading 3 (#1476, C8 and C11; signed 2026-12-15, owner list 34); Coverage allowlist in\n"
+                   "-- scripts/check_implicit_region_exceptions.py.\n"
+                   "set_option tritonDist.a13Reading3 true in\n")
+READING3_DEF = f"def {KERNEL}\n"
+
+
+def enable_reading3(fixture_body):
+    if fixture_body.count(READING3_DEF) != 1:
+        raise ValueError("reading 3: kernel definition not found once in the quotation")
+    return fixture_body.replace(READING3_DEF, READING3_OPTION + READING3_DEF, 1)
+
+
 def split_header(text):
     lines = text.split("\n", 3)
     return lines[:3], lines[3]
@@ -511,7 +530,8 @@ def verify_repair_semantics(source):
     if (walk_calls(kernel, "ld_acquire") or walk_calls(kernel, "dl.symm_at")
             or any(isinstance(n, ast.While) for n in ast.walk(kernel))):
         raise ValueError("a plain or peer-word poll remains")  # C3, C6
-    # C8: no plain store reaches a signal word; thread 0 zeroes them with SET; quiet before the PE barrier.
+    # C8: no plain store reaches a signal word; thread 0 zeroes them with SET; the
+    # branch is followed immediately by a quiet and a CTA barrier, before the PE barrier.
     setup = next(s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
                  and any(is_call(t, "libshmem_device.barrier_all_block") for t in s.body))
     # Every name bound to a signal-pad address (signal_pad and its aliases at L133);
@@ -520,7 +540,8 @@ def verify_repair_semantics(source):
                             and len(s.targets) == 1 and ast.unparse(s.value).split(" + ")[0] == "signal_pad"}
     stores = [ast.unparse(c) for name in ("tl.store", "st") for c in walk_calls(kernel, name)
               if c.args and ast.unparse(c.args[0]).split(" + ")[0] in pad]
-    zero = [s for s in setup.body if isinstance(s, ast.If) and ast.unparse(s.test) == "thread_idx == 0"]
+    zero = [s for s in setup.body if isinstance(s, ast.If) and ast.unparse(s.test) == "thread_idx == 0"
+            and walk_calls(s, "libshmem_device.signal_op")]
     pe = next(i for i, t in enumerate(setup.body) if is_call(t, "libshmem_device.barrier_all_block"))
     want = ["for zero_word in range(1 + nnodes):\n    libshmem_device.signal_op(signal_pad + zero_word, 0, "
             "libshmem_device.NVSHMEM_SIGNAL_SET, rank)",
@@ -528,8 +549,11 @@ def verify_repair_semantics(source):
             "libshmem_device.NVSHMEM_SIGNAL_SET, rank)"]
     if (stores
             or len(zero) != 1 or [ast.unparse(s) for s in zero[0].body] != want
-            or setup.body.index(zero[0]) > pe or not is_call(setup.body[pe - 1], "libshmem_device.quiet")):
-        raise ValueError("signal words must be zeroed by signal_op SET and completed before the PE barrier")
+            or not (setup.body.index(zero[0]) + 2 < pe
+                    and is_call(setup.body[setup.body.index(zero[0]) + 1], "libshmem_device.quiet")
+                    and is_call(setup.body[setup.body.index(zero[0]) + 2], "__syncthreads"))):
+        raise ValueError("signal words must be zeroed by signal_op SET, followed immediately by a quiet and a CTA "
+                         "barrier before the PE barrier")
     # C2 + C10: the pushed data and both descriptors precede the push quiet, then a CTA barrier, then the signal.
     tail, k = signal_tail(kernel, "per_node_data_signal + node_id")
     puts_completed_before(tail, k, "the relay signal must follow every pushing thread's quiet and a CTA barrier")
@@ -591,6 +615,15 @@ def verify_repair_semantics(source):
                 if isinstance(n, ast.Name) and id(n) not in remote} & metadata
         if used:
             raise ValueError(f"exchanged metadata used before the SHMEM-family wait: {sorted(used)}")
+    # C11's window (A13 reading 3, owner list 18 item 1e): the signal branch is the last
+    # statement of CTA 0's `if pid == 0` block, and the next kernel statement, outside
+    # that block, is the issuer's quiet, followed immediately by the grid barrier.
+    # Checked last: the second P8 control reads metadata at that spot.
+    after_cta0 = body.index(cta0[0]) + 1
+    if (fk != len(block) - 1 or not is_call(body[after_cta0], "libshmem_device.quiet")
+            or not is_call(body[after_cta0 + 1], "barrier_on_this_grid")):
+        raise ValueError("the forward signal must end CTA 0's block, followed immediately by the issuer's quiet "
+                         "and the grid barrier")
 
 
 def verify_host(source):
@@ -611,6 +644,45 @@ def verify_host(source):
         raise ValueError("host forward slots differ")  # H2
 
 
+# D3 Result launch premise (owner lists 23 item 16 and 24 item 4): the five metadata
+# parameters are the slices [2k*n, (2k+2)*n), n = nsplits, of one split_meta_buf of
+# 10 * n words (fixed L402-L406, L475; launch L573-L577), and transfer_buffer is all of
+# data_meta_buf, of which input is one slice (L419-L421; launch L585-L586). The front end
+# takes distinct pointer parameters to be disjoint (reading 4, and reading 5 if adopted); every
+# access staying in its own slice is the premise itself and is not checked here.
+SEGMENTS = ["in_splits_offsets", "trans_in_splits_offsets", "recv_splits_offsets",
+            "out_splits_offsets", "per_node_offsets"]
+SEGMENT_STMTS = [f"self.{name} = self.split_meta_buf[{f'{2 * k} * self.nsplits' if k else '0'}:"
+                 f"{2 * k + 2} * self.nsplits]" for k, name in enumerate(SEGMENTS)]
+DATA_STMTS = ["self.send_data = self.data_meta_buf[self.nnodes * self.max_recv_elem_per_rank:(self.nnodes + 1) * "
+              "self.max_recv_elem_per_rank]", "self.transfer_buffer = self.data_meta_buf"]
+
+
+def check_segments(source):
+    """Each metadata slice, send_data and transfer_buffer is assigned exactly once, as pinned."""
+    assigned = [ast.unparse(node) for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Attribute) and t.attr in {*SEGMENTS, "send_data", "transfer_buffer"}
+                        for t in node.targets)]
+    if sorted(assigned) != sorted(SEGMENT_STMTS + DATA_STMTS):
+        raise ValueError("host segment slicing differs from the launch premise")
+
+
+def segment_controls(fixed):
+    """An overlapping slice or a second binding of a segment is refused."""
+    body = split_header(fixed)[1]
+    cases = [
+        body.replace("self.split_meta_buf[2 * self.nsplits:4 * self.nsplits]",
+                     "self.split_meta_buf[0:2 * self.nsplits]", 1),
+        body.replace("        self.local_store_offset =",
+                     "        self.recv_splits_offsets = self.in_splits_offsets\n        self.local_store_offset =", 1),
+        body.replace("self.transfer_buffer = self.data_meta_buf\n", "self.transfer_buffer = self.send_data\n", 1),
+    ]
+    for text in cases:
+        if text == body or not rejected(lambda: check_segments(text), "segment slicing"):
+            raise AssertionError("host segment control accepted")
+    return len(cases)
+
+
 def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
     header, body = split_header(fixed)
     pinned_header, pinned = split_header(original)
@@ -620,7 +692,7 @@ def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
         raise ValueError("repaired source differs from the listed repairs")
     fixture_header, fixture_body = split_header(fixture)
     if split_header(fixed_fixture) != ([*fixture_header[:2], f"-- Changes: {FIXED_FIXTURE_CHANGES}"],
-                                       apply_repairs(fixture_body, host=False)):
+                                       enable_reading3(apply_repairs(fixture_body, host=False))):
         raise ValueError("repaired quotation differs from the listed repairs")
     verify_repair_semantics(body)
     verify_host(body)
@@ -656,6 +728,8 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
     # M6 and M6b put the removed `offs` back before the C8 branch, with a clear through it.
     ZERO_BRANCH = "        if thread_idx == 0:\n            for zero_word in range(1 + nnodes):\n"
     fwd_quiet = "                )\n        libshmem_device.quiet()\n        __syncthreads()\n        if thread_idx == 0:\n"
+    # M7-M8 (owner list 18 item 1d) put work into C8's window; M9 (item 1e) into C11's.
+    zero_window = ZERO_WINDOW + "        last_stage"
     mutations = [
         # M1: C2's quiet moved before the push loop, so the puts are no longer completed before the signal.
         ("M1", body.replace('            membar(scope="gl")\n            libshmem_device.quiet()\n',
@@ -680,6 +754,15 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
                              + "        tl.store(intra_barrier_signal + offs, 0, mask=offs < local_world_size)\n"
                              + ZERO_BRANCH, 1),
          "zeroed by signal_op SET"),
+        # M7: a data-dependent branch between the zeroing branch and its quiet.
+        ("M7", body.replace(zero_window, "        if ld(in_splits) > 0:\n            tl.store(send_recv_num_tokens, 0)\n"
+                            + zero_window, 1), "zeroed by signal_op SET"),
+        # M8: an ordinary write by thread 0 between the quiet and the CTA barrier.
+        ("M8", body.replace(zero_window, zero_window.replace(
+            "        __syncthreads()\n", "        if thread_idx == 0:\n            tl.store(send_recv_num_tokens, 0)\n"
+            "        __syncthreads()\n"), 1), "zeroed by signal_op SET"),
+        # M9: a scalar binding after the forward signal, inside CTA 0's block (before the quiet outside it).
+        ("M9", body.replace(FORWARD, FORWARD + "        fwd_done = 1\n", 1), "followed immediately by the issuer's quiet"),
     ]
     for label, text, reason in mutations:
         if text == body or not rejected(lambda: verify_repair_semantics(text), reason):
@@ -773,9 +856,16 @@ def check_repaired_slices(fixed, cuts_lean, neg_lean):
     if c8_s != unparse_stmts(zero_if.body):
         raise ValueError("c8ZeroSlice does not match fixed C8 signal_op SET loops")
 
-    # 2. openPeBarSlice: C8 quiet + opening PE barrier (fixed L153-154)
-    if unparse_stmts(slice_stmts(cuts_lean, "openPeBarSlice")) != unparse_stmts(setup.body[pe_idx - 1:pe_idx + 1]):
-        raise ValueError("openPeBarSlice does not match fixed L153-154")
+    # 2. openPeBarSlice: C8 quiet + opening PE barrier (fixed L150, L154). Between them stand
+    # exactly C8's CTA barrier and the local stage reset (#1621); the slice leaves them out, as
+    # c11QuietSignalSlice leaves out C11's CTA barrier.
+    q_idx = setup.body.index(zero_if) + 1
+    if unparse_stmts(slice_stmts(cuts_lean, "openPeBarSlice")) != unparse_stmts([setup.body[q_idx], setup.body[pe_idx]]):
+        raise ValueError("openPeBarSlice does not match fixed L150, L154")
+    if unparse_stmts(setup.body[q_idx + 1:pe_idx]) != [
+            "__syncthreads()", "last_stage = (stage + total_stages - 1) % total_stages",
+            "tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)"]:
+        raise ValueError("openPeBarSlice: fixed L151-153 between C8's quiet and the PE barrier changed")
 
     # 3. gr1Slice: C1 quiet + GR1 (cooperative True) + membar("gl") (fixed L190-192)
     gr1_src = [norm_src(ast.unparse(s), [("launch_cooperative_grid", "True")])
@@ -877,8 +967,38 @@ def check_repaired_slices(fixed, cuts_lean, neg_lean):
     return 14
 
 
+READING3_QUOTES = (
+    # (test declaration, C8 or C11 block of the fixed source; each must occur once)
+    ("r3C8Repaired", r"    if pid == 0:\n        if thread_idx == 0:\n            for zero_word in range\(1 \+ nnodes\):\n"
+                     r"(?:.*\n)*?        __syncthreads\(\)\n"),
+    ("r3C11Repaired", r"        libshmem_device\.quiet\(\)\n        __syncthreads\(\)\n        if thread_idx == 0:\n"
+                      r"            for fwd_local_rank in range\(local_world_size\):\n(?:.*\n)*?"
+                      r"    barrier_on_this_grid\(grid_barrier_signal, launch_cooperative_grid\)\n"),
+)
+
+
+def check_reading3_quotes(fixed, tests_lean):
+    """The accepted A13 reading 3 tests quote the fixed C8 and C11 blocks verbatim (owner list 19)."""
+    lines = []
+    for name, pattern in READING3_QUOTES:
+        found = list(re.finditer(pattern, fixed))
+        if len(found) != 1:
+            raise ValueError(f"{name}: expected one block in the fixed source, found {len(found)}")
+        block = found[0].group(0)
+        match = re.search(rf"\bdef {name}\b[\s\S]*?\btriton \{{\n([\s\S]*?)\n  \}}", tests_lean)
+        if not match or block not in match.group(1) + "\n":
+            raise ValueError(f"{name}: the test no longer quotes the fixed block verbatim")
+        first = fixed.count("\n", 0, found[0].start()) + 1
+        lines.append(f"{name} L{first}-L{first + block.count(chr(10)) - 1}")
+    # Control: a changed C11 loop header in the source must fail the pin.
+    changed = fixed.replace("for fwd_local_rank in range(local_world_size):", "for fwd_local_rank in range(nnodes):", 1)
+    if changed == fixed or not rejected(lambda: check_reading3_quotes(changed, tests_lean), "r3C11Repaired"):
+        raise AssertionError("reading-3 quote control accepted: C11 loop header changed")
+    return lines
+
+
 def repaired_slice_controls(fixed, cuts_lean, neg_lean):
-    """Three rejection controls on check_repaired_slices."""
+    """Four rejection controls on check_repaired_slices."""
     no_c11_quiet = cuts_lean.replace("    libshmem_device.quiet()\n    for fwd_local_rank",
                                      "    for fwd_local_rank", 1)
     no_c4_wait = cuts_lean.replace(
@@ -898,7 +1018,17 @@ def repaired_slice_controls(fixed, cuts_lean, neg_lean):
             lambda: check_repaired_slices(fixed, c_text, n_text), reason
         ):
             raise AssertionError(f"repaired-slice control accepted: {label}")
-    return len(cases)
+    # C8 in its order before #1621: the stage reset, then quiet directly before the PE barrier.
+    old_c8 = fixed.replace(
+        "        libshmem_device.quiet()\n        __syncthreads()\n"
+        "        last_stage = (stage + total_stages - 1) % total_stages\n"
+        "        tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)\n",
+        "        last_stage = (stage + total_stages - 1) % total_stages\n"
+        "        tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)\n"
+        "        libshmem_device.quiet()\n", 1)
+    if old_c8 == fixed or not rejected(lambda: check_repaired_slices(old_c8, cuts_lean, neg_lean), "openPeBarSlice"):
+        raise AssertionError("repaired-slice control accepted: C8 quiet after the stage reset")
+    return len(cases) + 1
 
 
 def main():
@@ -929,10 +1059,12 @@ def main():
     fixed_fixture = (HERE / "SourceCasesFixed.lean.in").read_text()
     repaired = verify_fixed(original, fixed, fixture, fixed_fixture, lean)
     controls = repair_controls(original, fixed, fixture, fixed_fixture, lean)
+    check_segments(split_header(fixed)[1])
+    segment_ctl = segment_controls(fixed)
     check_diagnostics(fixed_fixture)
     print(f"Repaired source: {len(REPAIRS)} listed repairs, {repaired['statements']} top-level statements match "
           f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and every signal, "
-          f"SHMEM-family waits, signal words zeroed by SET, the relay forwards after its own wait, the reader waits "
+          f"SHMEM-family waits, signal words zeroed by SET with a quiet and a CTA barrier right after, the relay forwards after its own wait, the reader waits "
           f"on its own words and reads its own memory, metadata read only after the wait (P8); host buffers grown; "
           f"no L272 CAS barrier and no plain store to a signal word (C15).")
     print(f"Non-repair changes: {len(NON_REPAIRS)} listed, not defect fixes: "
@@ -940,7 +1072,9 @@ def main():
           + " (N1: explicit int32 cast of nsplits in `p + nsplits - 1`; N2: constexpr table choice at L137 "
             "instead of the L155 runtime-arm rebinding) for the front end (#1534); program unchanged.")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
-          f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
+          f"M7-M9 (work in the C8 and C11 windows), M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
+    print(f"Launch premise: {len(SEGMENTS)} metadata slices of split_meta_buf, send_data and transfer_buffer "
+          f"bound once as pinned (fixed L402-L406, L419-L421); {segment_ctl} host mutations refused.")
     print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
           "every repair site follows it.")
 
@@ -951,6 +1085,8 @@ def main():
     print(f"Compiled repaired slices (#1534): {slice_count} compiled slices (11 verbatim + 3 specialized) in Proofs/RepairedSourceCuts.lean "
           f"(plus C2 negative control hop1PushTailNoQuietSlice in Proofs/RepairedSourceNegative.lean) match "
           f"all_to_all_vdev_2d_offset_inter_node_fixed.py; {slice_controls} slice rejection controls rejected.")
+    quotes = check_reading3_quotes(fixed, (ROOT / "tests/lean/dist/CheckedLaneScope.lean").read_text())
+    print(f"A13 reading 3: accepted tests quote the fixed blocks verbatim ({', '.join(quotes)}); 1 control rejected.")
 
 
 if __name__ == "__main__":

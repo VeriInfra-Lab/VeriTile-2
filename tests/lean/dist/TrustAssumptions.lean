@@ -129,6 +129,20 @@ info: Trust assumptions used by usingA13:
 #guard_msgs in
 #print_trust_assumptions usingA13
 
+-- A13 reading 3 (#1476, owner list 18 item 1b): D3 is an affected kernel of A14.
+example : TrustAssumptions.simt_region_handoff.affectedKernels =
+    ["D1 cp_from_recv_buf", "K3", "K4", "D2 all_to_all_v_2d_kernel",
+      "D3 all_to_all_v_2d_inter_node_kernel"] := rfl
+
+-- A13 reading 3 is signed (2026-12-15, owner list 34).
+example : TrustAssumptions.simt_region_handoff.sourceOrRationale =
+    ("PrimitiveSources.md A14, signed on #840; lane-source call clause signed on #183 " ++
+     "(2026-12-06); A13 readings 1-2 for lane-source paths signed on #1476 (2026-12-12); " ++
+     "A13 reading 3 for lane-source paths signed on #1534 (2026-12-15) (D3 repairs C8 and C11: thread 0's SET " ++
+     "signals precede, in the CTA's program order, the quiet that immediately follows them). " ++
+     "Same-CTA entry and exit handoffs for explicit regions, " ++
+     "source-checked implicit regions and checked lane-source calls at 7908e4ea.") := rfl
+
 theorem usingA14 (h : Assumption.simt_region_handoff) : Assumption.simt_region_handoff := h
 
 /--
