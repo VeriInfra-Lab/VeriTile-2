@@ -4,8 +4,8 @@
 The owner signed the lane-source call clause of #1097 comment 7438974766 by its
 SHA-256 on 2026-12-06 (#183), and the A13 readings for lane-source paths
 (#1476 Q1 (b), scope (B)) on 2026-12-12 (#1476 comment 7652026768). A13 reading 4
-(#1476, D3) is pinned to the hash of the text presented for signature; it is not
-signed yet, and its block ends at "No other exceptions are added.". Every other
+(#1476, D3) was signed by its SHA-256 on 2026-12-15 (owner list 34, #1534 comment
+7719897484); its block ends at "No other exceptions are added.". Every other
 hashed block runs from its bold heading through "remains refused (A13)." and ends
 with one LF.
 """
@@ -21,7 +21,7 @@ CLAUSES = [
     ("A13 readings for lane-source paths",
      "**A13 readings for lane-source paths (decision #1476 Q1 (b)).**",
      "faa817200b242b02975f9e2a8e9a94efe61f2c743288081758ec3ae4d9d5d05d"),
-    ("A13 reading 4 for lane-source paths (presented, not signed)",
+    ("A13 reading 4 for lane-source paths (signed 2026-12-15, owner list 34)",
      "**Reading 4 for lane-source paths: warp-strided puts (decision #1476, D3 decision page §5 item 2).**",
      "134fba6c482e56870b3febf4b659ee9cf9e551aa1522bb3f18491001f4f56850", "No other exceptions are added.\n"),
 ]

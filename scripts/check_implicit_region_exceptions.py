@@ -55,7 +55,7 @@ AR_NONPERSISTENT = "nonPersistentPublish"
 AR_NONPERSISTENT_ALLOWED = {AR_PUBLISH, MOE_RETURN, AR_PRODUCER}
 E5_KERNEL = "moe_gather_rs_grouped_gemm_persistent_kernel"
 E5_ALLOWED = {MOE, PRODUCER}
-# Reading 4 (warp-strided puts; D3 decision page §5 item 2; presented clause 134fba6c…),
+# Reading 4 (warp-strided puts; D3 decision page §5 item 2; clause 134fba6c…, signed 2026-12-15),
 # Coverage: `tritonDist.warpStridedPuts` is set only on the repaired D3 quotation and on
 # the reading's tests (target shapes and reverse controls), each `set_option … true in`
 # one declaration or one rejection client.
