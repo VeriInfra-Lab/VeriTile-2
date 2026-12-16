@@ -265,6 +265,7 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.SourceExit tests.lean.dist.T01SourceExit"
              "lake build bench.dist.tutorials.T01.Proofs.WholeBridge tests.lean.dist.T01WholeBridge"
              "lake build bench.dist.tutorials.T01.Proofs.WholeJudgment tests.lean.dist.T01WholeJudgment"
+             "lake build tests.lean.dist.T01SymbolicEntry tests.lean.dist.T01SymbolicRuns"
              "lake build bench.dist.tutorials.T01.Proofs.WholeAppendixCorrespondence tests.lean.dist.T01WholeAppendixCorrespondence"
              "lake build bench.dist.tutorials.T01.Proofs.Retirement"
              "lake build bench.dist.tutorials.T01.Proofs.SecondTurn"
