@@ -179,6 +179,7 @@ class BatchSchemaTests(unittest.TestCase):
     def test_batch_loads_under_gpurun(self):
         batch = gpurun_run.load_batch(BATCH_DIR)
         self.assertEqual(batch["batch_id"], "moe-coop-launch-002")
+        self.assertEqual(batch["supersedes"], "moe-coop-launch-001")
         self.assertEqual(batch["mode"], "dist")
         self.assertEqual(batch["requires"], {"sm": 90, "gpus": 2, "nodes": 1, "env": "triton-dist"})
         self.assertEqual([t["id"] for t in batch["tests"]], ["d2_v1/coop_launch", "d6_copy_barrier/coop_launch"])
@@ -186,6 +187,7 @@ class BatchSchemaTests(unittest.TestCase):
             self.assertEqual(t["ranks"], 2)
             self.assertEqual(t["launcher"], "triton-dist")
             self.assertEqual(t["repeats"], 2)
+            self.assertTrue(t["entry"].startswith("experiments/interp_gpu/batches/moe-coop-launch-002/"), t["entry"])
 
 
 class HarnessTests(unittest.TestCase):
