@@ -3,13 +3,18 @@
 
 Checks that:
 - documents/dist/UpstreamReportPackage.md exists and states the verbatim DL-51
-  claim boundary and the 'Not sent upstream' banner;
+  claim boundary, the 'Not sent upstream' banner, the signed DL-60 (#1709)
+  four-value classification notice, and the F22 (#1798) exclusion guard;
+- no stale "provisional pending #1709" wording remains anywhere in the package;
 - every required tutorial and MoE finding row (K1-K4, K6, K8, K12, K17-K19,
-  K21, D1-D6) has an entry, with no duplicate entry IDs;
+  K21, D1-D6) has an entry, with no duplicate entry IDs and no forbidden
+  excluded entries (K25, K26, F22 withdrawn on #1798);
 - every entry has non-empty pinned source lines, reading, Lean negative (or
-  explicit documentation/reading-level none), hardware evidence, valid
-  provisional DL-60 class (#1709), 'Not sent upstream' owner status, and draft
-  issue summary;
+  explicit documentation/reading-level none), hardware evidence, valid signed
+  DL-60 class (#1709), 'Not sent upstream' owner status, and draft issue
+  summary;
+- the Summary table and Counts by DL-60 class (#1709) section match the
+  detailed entries and per-class counts exactly;
 - every cited Lean theorem name actually exists in its cited .lean file, and
   every cited FrozenStatements.tsv declaration appears in FrozenStatements.tsv;
 - no local host paths or upstream-write commands appear in the package.
@@ -40,12 +45,27 @@ VALID_CLASSES = frozenset({
     'model counterexample',
     'undocumented reliance',
     'observed failure',
+    'source-read defect',
+})
+FORBIDDEN_ENTRY_IDS = frozenset({
+    'K25',
+    'K26',
+    'F22',
+    'K25-K26',
 })
 
 HEADING_RE = re.compile(r'^###\s+([A-Za-z0-9_-]+)\s+[—-]\s+(.+)$')
 FIELD_RE = re.compile(r'^- \*\*([^*]+?):\*\*\s*(.*)$')
 SOURCE_LINE_RE = re.compile(r'(?::\d+|\bL\d+|\blines?\s+\d+)')
 CLASS_RE = re.compile(r'^`([^`]+)`')
+STALE_PROVISIONAL_RE = re.compile(
+    r'\bprovisional\s+(?:dl-60|pending\s+`?#1709`?|primary\s+class|counts?\b)|'
+    r'\bpending\s+`?#1709`?',
+    re.IGNORECASE,
+)
+COUNT_BULLET_RE = re.compile(r'^- `([^`]+)`:\s*\*\*(\d+)\*\*(?:\s*\(([^)]*)\))?')
+TOTAL_BULLET_RE = re.compile(r'^- \*\*Total entries:\*\*\s*\*\*(\d+)\*\*')
+BACKTICK_TOKEN_RE = re.compile(r'`([A-Za-z0-9_-]+)`')
 # Matches "`thm1`, `thm2` in `path/to/File.lean`" (one or more backticked names).
 LEAN_CITE_RE = re.compile(
     r'((?:`[A-Za-z_][A-Za-z0-9_.\']*`(?:\s*,\s*`[A-Za-z_][A-Za-z0-9_.\']*`)*))\s+in\s+`([^`]+\.lean)`'
@@ -67,7 +87,7 @@ REQUIRED_FIELDS = (
     'Reading it depends on',
     'Lean negative theorem',
     'Hardware evidence',
-    'Provisional DL-60 class (#1709)',
+    'DL-60 class (#1709)',
     'Owner-decision status',
     'Draft issue summary & minimal reproducer',
 )
@@ -127,6 +147,96 @@ def parse_entries(text: str) -> tuple[list[tuple[str, dict[str, str]]], list[str
     return entries, errors
 
 
+def parse_summary_table(text: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """Parse `## Summary table` rows as `(entry_id, dl60_class)` pairs."""
+    lines = text.splitlines()
+    errors: list[str] = []
+    start_idx = None
+    for idx, line in enumerate(lines):
+        if line.strip() == '## Summary table':
+            start_idx = idx + 1
+            break
+    if start_idx is None:
+        return [], ['missing `## Summary table` section']
+
+    header_idx = None
+    for idx in range(start_idx, len(lines)):
+        if lines[idx].startswith('## ') or lines[idx].startswith('### '):
+            break
+        if lines[idx].startswith('|') and idx + 1 < len(lines) and lines[idx + 1].startswith('| ---'):
+            header_idx = idx
+            break
+    if header_idx is None:
+        return [], ['missing markdown table under `## Summary table`']
+
+    headers = [c.strip() for c in lines[header_idx].strip().split('|')[1:-1]]
+    if 'Entry' not in headers:
+        return [], ['Summary table missing `Entry` column']
+    class_col = None
+    for idx, h in enumerate(headers):
+        if h in ('DL-60 class (`#1709`)', 'DL-60 class (#1709)'):
+            class_col = idx
+            break
+    if class_col is None:
+        return [], ['Summary table missing `DL-60 class (`#1709`)` column']
+    entry_col = headers.index('Entry')
+
+    rows: list[tuple[str, str]] = []
+    for idx in range(header_idx + 2, len(lines)):
+        line = lines[idx]
+        if not line.startswith('|'):
+            break
+        cols = [c.strip() for c in line.strip().split('|')[1:-1]]
+        if len(cols) <= max(entry_col, class_col):
+            errors.append(f'line {idx + 1}: malformed Summary table row')
+            continue
+        eid_match = CLASS_RE.match(cols[entry_col])
+        cls_match = CLASS_RE.match(cols[class_col])
+        if not eid_match:
+            errors.append(f'line {idx + 1}: Summary table Entry cell {cols[entry_col]!r} must be backticked')
+            continue
+        if not cls_match:
+            errors.append(f'line {idx + 1}: Summary table class cell {cols[class_col]!r} must be backticked')
+            continue
+        rows.append((eid_match.group(1), cls_match.group(1)))
+    return rows, errors
+
+
+def parse_counts_section(text: str) -> tuple[dict[str, tuple[int, list[str]]], int | None, list[str]]:
+    """Parse `### Counts by DL-60 class (#1709)` bullets."""
+    lines = text.splitlines()
+    errors: list[str] = []
+    start_idx = None
+    for idx, line in enumerate(lines):
+        if line.strip() in ('### Counts by DL-60 class (`#1709`)', '### Counts by DL-60 class (#1709)'):
+            start_idx = idx + 1
+            break
+    if start_idx is None:
+        return {}, None, ['missing `### Counts by DL-60 class (`#1709`)` section']
+
+    counts: dict[str, tuple[int, list[str]]] = {}
+    total: int | None = None
+    for idx in range(start_idx, len(lines)):
+        line = lines[idx]
+        if line.startswith('## ') or line.startswith('### ') or line.startswith('---'):
+            break
+        m_cls = COUNT_BULLET_RE.match(line)
+        if m_cls:
+            cls_name = m_cls.group(1)
+            cls_count = int(m_cls.group(2))
+            listed = BACKTICK_TOKEN_RE.findall(m_cls.group(3) or '')
+            if cls_name in counts:
+                errors.append(f'line {idx + 1}: duplicate DL-60 class count bullet {cls_name!r}')
+            counts[cls_name] = (cls_count, listed)
+            continue
+        m_tot = TOTAL_BULLET_RE.match(line)
+        if m_tot:
+            total = int(m_tot.group(1))
+    if total is None:
+        errors.append('Counts section missing `- **Total entries:** **<N>**` bullet')
+    return counts, total, errors
+
+
 def lean_decl_exists(lean_text: str, name: str) -> bool:
     short = name.rsplit('.', 1)[-1]
     escaped_full = re.escape(name)
@@ -159,7 +269,15 @@ def check_package(
     if NOT_SENT_BANNER not in header:
         errors.append(f'{rel}: missing {NOT_SENT_BANNER!r} banner in header')
     if '#1709' not in header:
-        errors.append(f'{rel}: missing provisional DL-60 (#1709) notice in header')
+        errors.append(f'{rel}: missing signed DL-60 (#1709) notice in header')
+    if 'F22' not in header or '#1798' not in header:
+        errors.append(f'{rel}: missing F22 / #1798 do-not-report guard in header')
+    stale_match = STALE_PROVISIONAL_RE.search(text)
+    if stale_match:
+        errors.append(
+            f'{rel}: contains stale provisional DL-60 wording {stale_match.group(0)!r} '
+            f'(#1709 is closed)'
+        )
     if LOCAL_PATH_RE.search(text):
         errors.append(f'{rel}: contains forbidden local filesystem path')
     write_cmd_match = UPSTREAM_WRITE_CMD_RE.search(text)
@@ -172,12 +290,19 @@ def check_package(
     errors.extend(f'{rel}: {err}' for err in parse_errors)
 
     seen_ids: set[str] = set()
+    entry_classes: dict[str, str] = {}
+    ids_by_class: dict[str, list[str]] = {cls: [] for cls in VALID_CLASSES}
     class_counts: Counter[str] = Counter()
     lean_cache: dict[Path, str] = {}
     frozen = load_frozen_statements(root)
     checked_theorems = 0
 
     for entry_id, fields in entries:
+        if entry_id in FORBIDDEN_ENTRY_IDS:
+            errors.append(
+                f'{rel}: forbidden excluded entry {entry_id!r} must stay out of the report package (F22 / #1798)'
+            )
+            continue
         if entry_id in seen_ids:
             errors.append(f'{rel}: duplicate entry ID {entry_id!r}')
             continue
@@ -195,7 +320,7 @@ def check_package(
         if owner_val and NOT_SENT_BANNER not in owner_val:
             errors.append(f'{rel}: entry {entry_id} owner status must state {NOT_SENT_BANNER!r}')
 
-        class_val = fields.get('Provisional DL-60 class (#1709)', '')
+        class_val = fields.get('DL-60 class (#1709)', '')
         class_match = CLASS_RE.match(class_val)
         if not class_match or class_match.group(1) not in VALID_CLASSES:
             errors.append(
@@ -203,7 +328,10 @@ def check_package(
                 f'expected backticked one of {sorted(VALID_CLASSES)}'
             )
         else:
-            class_counts[class_match.group(1)] += 1
+            cls_name = class_match.group(1)
+            class_counts[cls_name] += 1
+            entry_classes[entry_id] = cls_name
+            ids_by_class[cls_name].append(entry_id)
 
         lean_val = fields.get('Lean negative theorem', '')
         if lean_val:
@@ -246,6 +374,69 @@ def check_package(
     missing_ids = [rid for rid in REQUIRED_IDS if rid not in seen_ids]
     if missing_ids:
         errors.append(f'{rel}: missing required entries: {", ".join(missing_ids)}')
+
+    summary_rows, summary_errors = parse_summary_table(text)
+    errors.extend(f'{rel}: {err}' for err in summary_errors)
+    if not summary_errors:
+        summary_seen: set[str] = set()
+        for eid, s_cls in summary_rows:
+            if eid in FORBIDDEN_ENTRY_IDS:
+                errors.append(
+                    f'{rel}: Summary table contains forbidden excluded entry {eid!r} (F22 / #1798)'
+                )
+                continue
+            if eid in summary_seen:
+                errors.append(f'{rel}: Summary table has duplicate entry {eid!r}')
+                continue
+            summary_seen.add(eid)
+            if s_cls not in VALID_CLASSES:
+                errors.append(
+                    f'{rel}: Summary table entry {eid!r} has invalid DL-60 class {s_cls!r}; '
+                    f'expected one of {sorted(VALID_CLASSES)}'
+                )
+            elif eid in entry_classes and entry_classes[eid] != s_cls:
+                errors.append(
+                    f'{rel}: Summary table class for {eid!r} is {s_cls!r}, '
+                    f'but detailed entry states {entry_classes[eid]!r}'
+                )
+        if summary_seen != seen_ids:
+            only_summary = sorted(summary_seen - seen_ids)
+            only_entries = sorted(seen_ids - summary_seen)
+            if only_summary:
+                errors.append(
+                    f'{rel}: Summary table lists entries absent from detailed sections: {", ".join(only_summary)}'
+                )
+            if only_entries:
+                errors.append(
+                    f'{rel}: detailed entries missing from Summary table: {", ".join(only_entries)}'
+                )
+
+    stated_counts, stated_total, count_errors = parse_counts_section(text)
+    errors.extend(f'{rel}: {err}' for err in count_errors)
+    if not count_errors:
+        for cls_name in sorted(VALID_CLASSES):
+            actual_n = class_counts.get(cls_name, 0)
+            if cls_name not in stated_counts:
+                errors.append(f'{rel}: Counts section missing bullet for signed DL-60 class {cls_name!r}')
+                continue
+            stated_n, listed_ids = stated_counts[cls_name]
+            if stated_n != actual_n:
+                errors.append(
+                    f'{rel}: Counts section states {cls_name!r}={stated_n}, '
+                    f'but entries give {actual_n}'
+                )
+            if listed_ids != ids_by_class[cls_name]:
+                errors.append(
+                    f'{rel}: Counts section lists {listed_ids} for {cls_name!r}, '
+                    f'but entries give {ids_by_class[cls_name]}'
+                )
+        for cls_name in sorted(set(stated_counts) - set(VALID_CLASSES)):
+            errors.append(f'{rel}: Counts section lists unknown DL-60 class {cls_name!r}')
+        if stated_total is not None and stated_total != len(seen_ids):
+            errors.append(
+                f'{rel}: Counts section states Total entries={stated_total}, '
+                f'but package has {len(seen_ids)} entries'
+            )
 
     stats = {
         'package': rel,
