@@ -899,6 +899,219 @@ def segment_controls(fixed):
     return len(cases)
 
 
+# P10 enumeration (#1792; owner list 39 item 10(g)): every pointer argument of every call in the
+# repaired kernel, with the pointer parameter it is derived from (bindings in program order, so the
+# fixed L133 rebinding of `per_node_offsets` to `trans_in_splits_offsets + nsplits` counts; pointer
+# names are bound only at the kernel's top level, never inside a branch, loop or region). P10 itself
+# (reading 4's cover condition (iii)) stays a launch premise: the check pins which accesses go through
+# a source parameter of the exchange loop and that their offsets read no memory; that they stay in
+# range is the Lean range proof after D3 is signed. The accesses whose offset or size is read from
+# split metadata are the ones the launch premise P11 (d3_splits_within_buffers) bounds.
+P10_SOURCE_PARAMS = {"in_splits_offsets", "trans_in_splits_offsets"}
+IN, TRANS = ("in_splits_offsets",), ("trans_in_splits_offsets",)
+BOTH = IN + TRANS
+# (callee, argument, text, pointer parameters the argument is derived from)
+P10_ACCESSES = sorted([
+    ("transpose_kernel", "0", "in_splits", IN),  # fixed L157
+    ("transpose_kernel", "1", "trans_in_splits", TRANS),  # fixed L158
+    ("single_block_prefix_sum_kernel_scan_scan", "0", "rank_major_in_splits + nid * splits_per_node", BOTH),  # L167
+    ("single_block_prefix_sum_kernel_scan_scan", "2", "per_node_offsets + nid * splits_per_node", TRANS),  # L169
+    ("single_block_prefix_sum_kernel_scan_scan", "0", "in_splits", IN),  # fixed L178
+    ("single_block_prefix_sum_kernel_scan_scan", "2", "in_offsets", IN),  # fixed L180
+    ("libshmem_device.putmem_signal_nbi_warp", "1", "rank_major_in_splits + tgt_rank * num_expert_per_rank", BOTH),  # L199
+    ("libshmem_device.putmem_signal_nbi_warp", "1", "per_node_offsets + tgt_rank * num_expert_per_rank", TRANS),  # L208
+    ("ld", "0", "in_splits + split_id", IN),  # fixed L224
+    ("ld", "0", "in_offsets + split_id", IN),  # fixed L225
+    ("ld", "0", "per_node_offsets + tgt_rank * num_expert_per_rank + eid", TRANS),  # fixed L226
+    ("libshmem_device.putmem_nbi_block", "1", "in_splits + split_id", IN),  # fixed L234
+    ("libshmem_device.putmem_nbi_block", "1", "per_node_offsets + tgt_rank * num_expert_per_rank + eid", TRANS),  # L236
+    ("ld", "0", "in_offsets + (tl.cast(nsplits, tl.int32) - 1)", IN),  # fixed L280
+    ("ld", "0", "in_splits + (tl.cast(nsplits, tl.int32) - 1)", IN),  # fixed L281
+])
+# The three calls whose pointer offset or size is read from split metadata (fixed L227-L233,
+# L295-L301, L335-L341), by callee and pointer parameters; P11 bounds them.
+P11_ACCESSES = sorted([
+    ("libshmem_device.putmem_nbi_block", ("input", "transfer_buffer")),
+    ("libshmem_device.putmem_nbi_block", ("transfer_buffer",)),
+    ("libshmem_device.getmem_block", ("output", "transfer_buffer")),
+])
+P10_EXCHANGE_LOOP = "range(warp_id, world_size, num_warps)"
+# Every other call counts as a memory read (ld, ld_acquire, tl.load, a helper, ...).
+PURE_CALLS = {"tl.cast", "tid", "tl.program_id", "tl.num_programs", "dl.rank", "dl.num_ranks", "tl.constexpr",
+              "tl.arange", "range"}
+
+
+def p10_enumerate(fixed):
+    """Every call's pointer arguments in the repaired kernel: (line, callee, argument, text, roots,
+    whether a pointer offset or a put/get size reads memory), and the source parameters of the
+    warp-strided exchange loop."""
+    kernel = next(node for node in ast.parse(fixed).body
+                  if isinstance(node, ast.FunctionDef) and node.name == KERNEL)
+    pointers = {name for name, _ in SIGNATURE["pointers"]}
+    roots = {name: {name} for name in pointers}
+    loaded = set()  # names bound to a value derived from a memory read
+    sites, sources = [], set()
+
+    def ptr_roots(expr):
+        """Pointer parameters `expr` is derived from; a pointer anywhere but pointer +/- offset or
+        `x if c else y` is refused, so no access escapes the enumeration."""
+        if isinstance(expr, ast.Name):
+            return set(roots.get(expr.id, ()))
+        if isinstance(expr, ast.BinOp):
+            left, right = ptr_roots(expr.left), ptr_roots(expr.right)
+            if left and right:
+                raise ValueError(f"P10 enumeration: pointer arithmetic mixes parameters: {ast.unparse(expr)}")
+            if right and not isinstance(expr.op, ast.Add) or left and not isinstance(expr.op, (ast.Add, ast.Sub)):
+                raise ValueError(f"P10 enumeration: unsupported pointer arithmetic: {ast.unparse(expr)}")
+            return left | right
+        if isinstance(expr, ast.IfExp):
+            if ptr_roots(expr.test):
+                raise ValueError(f"P10 enumeration: pointer in a condition: {ast.unparse(expr)}")
+            return ptr_roots(expr.body) | ptr_roots(expr.orelse)
+        if isinstance(expr, ast.Call):
+            return set()  # its own site; a call's result is data, not a pointer
+        if isinstance(expr, ast.Attribute) and ".dtype" in ast.unparse(expr):
+            return set()  # a type query (L121-L122), not an access
+        if any(roots.get(n.id) for n in ast.walk(expr) if isinstance(n, ast.Name)):
+            raise ValueError(f"P10 enumeration: unclassified pointer use: {ast.unparse(expr)}")
+        return set()
+
+    def reads(expr):
+        return any(isinstance(n, ast.Name) and n.id in loaded or isinstance(n, ast.Call)
+                   and ast.unparse(n.func) not in PURE_CALLS for n in ast.walk(expr))
+
+    def visit_expr(expr):
+        for call in [n for n in ast.walk(expr) if isinstance(n, ast.Call)]:
+            callee = ast.unparse(call.func)
+            ptr_roots(call.func)
+            args = [(str(i), a) for i, a in enumerate(call.args)] + [(k.arg, k.value) for k in call.keywords]
+            size_read = ("putmem" in callee or "getmem" in callee) and len(call.args) > 2 and reads(call.args[2])
+            for key, arg in args:
+                found = ptr_roots(arg)
+                if found:
+                    sites.append((call.lineno, callee, key, ast.unparse(arg), frozenset(found),
+                                  reads(arg) or size_read))
+
+    def unbind(target, read=False):
+        for name in [n.id for n in ast.walk(target) if isinstance(n, ast.Name)]:
+            if roots.get(name):
+                raise ValueError(f"P10 enumeration: a pointer name rebound as an index: {name}")
+            roots[name] = set()  # a loop or region index is a scalar
+            (loaded.add if read else loaded.discard)(name)
+
+    def scalar(expr, where):
+        if ptr_roots(expr):
+            raise ValueError(f"P10 enumeration: pointer in a {where}: {ast.unparse(expr)}")
+
+    def visit(stmts, nested=False):
+        for stmt in stmts:
+            if isinstance(stmt, ast.Assign):
+                visit_expr(stmt.value)
+                found, read = ptr_roots(stmt.value), reads(stmt.value)
+                for target in stmt.targets:
+                    for name in [n.id for n in ast.walk(target) if isinstance(n, ast.Name)]:
+                        if nested and (found or roots.get(name)):
+                            raise ValueError(f"P10 enumeration: pointer binding inside a block: {name}")
+                        roots[name] = found  # a rebinding replaces the root (reading 4, rebinding item)
+                        (loaded.add if read else loaded.discard)(name)
+            elif isinstance(stmt, ast.For):
+                visit_expr(stmt.iter)
+                scalar(stmt.iter, "loop iterator")
+                unbind(stmt.target, reads(stmt.iter))
+                if ast.unparse(stmt.iter) == P10_EXCHANGE_LOOP:
+                    for call in walk_calls(stmt, "libshmem_device.putmem_signal_nbi_warp"):
+                        sources.update(ptr_roots(call.args[1]))
+                    if any(ast.unparse(c.func) not in ("libshmem_device.putmem_signal_nbi_warp", "range")
+                           for c in ast.walk(stmt) if isinstance(c, ast.Call)):
+                        raise ValueError("P10 enumeration: another call in the exchange loop")
+                visit(stmt.body, True)
+            elif isinstance(stmt, ast.If):
+                visit_expr(stmt.test)
+                scalar(stmt.test, "condition")
+                visit(stmt.body, True)
+                visit(stmt.orelse, True)
+            elif isinstance(stmt, ast.With):
+                for item in stmt.items:
+                    visit_expr(item.context_expr)
+                    scalar(item.context_expr, "region context")
+                    if item.optional_vars is not None:
+                        unbind(item.optional_vars)
+                visit(stmt.body, True)
+            elif isinstance(stmt, ast.Expr):
+                visit_expr(stmt.value)
+            elif not isinstance(stmt, ast.Pass):
+                raise ValueError(f"P10 enumeration: unhandled statement at line {stmt.lineno}")
+
+    if any(isinstance(n, ast.NamedExpr) for n in ast.walk(kernel)):
+        raise ValueError("P10 enumeration: assignment expression")
+    visit(kernel.body)
+    return sites, sources
+
+
+def check_p10(fixed):
+    """P10 enumeration: the exchange loop's source parameters, every access through them (none with
+    an offset read from memory), and the accesses P11 bounds are exactly the listed ones."""
+    sites, sources = p10_enumerate(fixed)
+    if sources != P10_SOURCE_PARAMS:
+        raise ValueError(f"P10: exchange-loop source parameters differ: {sorted(sources)}")
+    through = [s for s in sites if s[4] & P10_SOURCE_PARAMS]
+    if any(s[5] for s in through):
+        raise ValueError("P10: an access through a source parameter has an offset read from memory")
+    found = sorted((callee, key, text, tuple(sorted(roots))) for _, callee, key, text, roots, _ in through)
+    if [site[:3] for site in found] != [site[:3] for site in P10_ACCESSES]:
+        raise ValueError("P10: unlisted access through a source parameter")
+    if found != P10_ACCESSES:
+        raise ValueError("P10: a listed access is derived from other source parameters")
+    calls = {}
+    for line, callee, _, _, found, read in sites:
+        if read:
+            calls.setdefault((line, callee), set()).update(found)
+    if sorted((callee, tuple(sorted(found))) for (_, callee), found in calls.items()) != P11_ACCESSES:
+        raise ValueError("P11: the accesses with an offset or size read from memory differ from the listed ones")
+    return through, sorted(calls)
+
+
+def p10_controls(fixed):
+    """Each mutation is refused: an extra access through a source parameter, a source-parameter
+    offset read from memory (by ld and by ld_acquire), pointer arithmetic that mixes two parameters,
+    a pointer bound in a branch, a walrus binding, L133 rebound to the other source parameter, and
+    another call in the exchange loop."""
+    load = "                per_node_off_val = ld(per_node_offsets + tgt_rank * num_expert_per_rank + eid)\n"
+    split_id = ("                split_id = tgt_rank * num_expert_per_rank + eid if rank_in_row "
+                "else eid * world_size + tgt_rank\n")
+    exchange = "                tgt_rank,\n            )\n    else:\n"
+    cases = [
+        (fixed.replace(load, load + "                tl.store(in_offsets + split_id, 0)\n", 1),
+         "unlisted access through a source parameter"),
+        (fixed.replace(load, load + "                probe = ld(in_splits + split_val)\n", 1),
+         "offset read from memory"),
+        (fixed.replace(load, load + "                probe = ld(input + (in_splits - input))\n", 1),
+         "mixes parameters"),
+        # M1: a pointer bound in both arms of a branch (only one arm's binding would survive a linear walk).
+        (fixed.replace(load, load + "                if rank_in_row:\n                    alias = in_splits\n"
+                       "                else:\n                    alias = input\n"
+                       "                probe = ld(alias + 0)\n", 1), "pointer binding inside a block"),
+        # M4: a walrus binding.
+        (fixed.replace(load, load + "                probe = ld((alias := in_offsets) + 1)\n", 1),
+         "assignment expression"),
+        # M5: the split index read with ld_acquire, which the listed text does not show.
+        (fixed.replace(split_id, "                split_id = ld_acquire(recv_splits + idx)\n", 1),
+         "offset read from memory"),
+        # M6: L133 rebound to the other source parameter; the listed texts stay the same.
+        (fixed.replace("    per_node_offsets = trans_in_splits_offsets + nsplits\n",
+                       "    per_node_offsets = in_splits_offsets + nsplits\n", 1),
+         "derived from other source parameters"),
+        # M7: another put in the exchange loop.
+        (fixed.replace(exchange, "                tgt_rank,\n            )\n"
+                       "            libshmem_device.putmem_nbi_warp(recv_splits + 0, out_splits + 0, 4, tgt_rank)\n"
+                       "    else:\n", 1), "another call in the exchange loop"),
+    ]
+    for text, reason in cases:
+        if text == fixed or not rejected(lambda: check_p10(text), reason):
+            raise AssertionError(f"P10 control accepted: {reason}")
+    return len(cases)
+
+
 def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
     header, body = split_header(fixed)
     pinned_header, pinned = split_header(original)
@@ -1290,6 +1503,8 @@ def main():
     check_reading4_control(fixed)
     check_reading_b5_control(fixed)
     launch_controls = reading4_controls(fixed)
+    p10_through, p11_calls = check_p10(fixed)
+    p10_ctl = p10_controls(fixed)
     root_controls = root_form_controls(fixed, fixed_fixture)
     print(f"Repaired source: {len(REPAIRS)} listed repairs, {repaired['statements']} top-level statements match "
           f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and every signal, "
@@ -1306,6 +1521,12 @@ def main():
     print(f"Reading 4 cover condition (i): constexpr num_warps declared once, launch num_warps=32 once, "
           f"no warp specialization; {launch_controls} launch mutations refused; the positive control in "
           f"{READING4_TEST.relative_to(ROOT)} quotes fixed L195-L214 verbatim.")
+    print(f"Reading 4 cover condition (iii), P10 enumeration (#1792): source parameters "
+          f"{', '.join(sorted(P10_SOURCE_PARAMS))} of the exchange loop (fixed L196-L214); "
+          f"{len(p10_through)} accesses through them, as listed, none with an offset read from memory; "
+          f"P11 bounds the {len(p11_calls)} calls with an offset or size read from split metadata "
+          f"(fixed L{', L'.join(str(line) for line, _ in p11_calls)}); {p10_ctl} mutations refused. "
+          f"That the accesses stay in range is not checked (P10 remains a launch premise).")
     print(f"Reading (b′): the positive control d3TokenCloser in {READINGB5_TEST.relative_to(ROOT)} quotes "
           f"fixed L268-L290 (the D2 scan, the token-count branch, C16 and the relay wait) verbatim.")
     print(f"Launch premise: {len(SEGMENTS)} metadata slices of split_meta_buf, send_data and transfer_buffer "
