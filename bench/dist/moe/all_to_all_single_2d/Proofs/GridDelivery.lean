@@ -3,7 +3,7 @@ import VeriTile.Dist.Roster
 
 /-! D1 (#1472). A shared issuer's delivery counter counts actual delivery
 occurrences. This counts two completions even if their transfers have
-identical empty payloads. No order between payload accesses is inferred. -/
+identical empty payloads. The delivery-to-wait result uses receiver-local reach. -/
 
 namespace VeriTile.Bench.MoeAllToAllSingle2D.Grid
 open VeriTile.Dist VeriTile.Triton Layout SingleCall
@@ -266,5 +266,48 @@ info: Trust assumptions used by wait_requires_deliveries:
 -/
 #guard_msgs in
 #print_trust_assumptions wait_requires_deliveries
+
+open HostBarrier (midCall midTeam midRound trailCall trailTeam trailRound sendAgent)
+
+/-- For a delivery preceding the mid-call GE wait on its physical issuer,
+retain both §5.9 admissions and its initiation ticket. The completion is
+ordered before that wait on the observing rank's global addresses. This
+statement is local to one launch and does not order distinct calls. -/
+theorem delivery_counted
+    (run : Run (launch p sms w) ((launch p sms w).initial init) cs f)
+    (s d : Fin p.W) (pid i j start : Nat) (q : Addr) (hq : q.space = .global d.val)
+    (delivery : f.history[i]? = some (.delivered (sendAgent s pid) (transfer p s pid d) start))
+    (obs : f.history[j]? = some (.issued (midProxyOf d) ⟨midProxyOf d,
+      .wait (.delivered (sendAgent s pid)) .ge (targets p.W sms pid).length
+        (.shmem .acquire), .noValue⟩))
+    (lt : i < j) :
+    (midCall d 0).RunAdmitted (midTeam p.W 0) (issued p.W sms) midRound
+      (launch p sms w) f.history ∧
+    (trailCall d 0).RunAdmitted (trailTeam p.W 0) (issued p.W sms) trailRound
+      (launch p sms w) f.history ∧
+    (targets p.W sms pid).length ≤ (tickets (sendAgent s pid) (f.history.take j)).length ∧
+    start ∈ tickets (sendAgent s pid) (f.history.take j) ∧
+    HB (launch p sms w) f.history q i j := by
+  obtain ⟨mid, trail⟩ := barriers_admitted p sms w init run d
+  refine ⟨mid, trail, wait_requires_deliveries run obs, ?_, ?_⟩
+  · refine List.mem_filterMap.mpr ⟨_, List.mem_of_getElem? (l := f.history.take j)
+      (i := i) (by rw [List.getElem?_take_of_lt lt]; exact delivery), ?_⟩
+    simp
+  · refine CountingEdge.hb ⟨sendAgent s pid, .complete (transfer p s pid d), midProxyOf d,
+      .delivered (sendAgent s pid), 1, .shmem .release, .ge, (targets p.W sms pid).length,
+      .shmem .acquire, lt, ?_, rfl, ?_, Or.inl rfl, ?_, ?_, ⟨rfl, rfl, Or.inr hq⟩⟩
+    · rw [delivery]; rfl
+    · rw [obs]; rfl
+    · intro h; exact h
+    · intro k x _ _ hx
+      exact delivery_only_adds run _ x (List.mem_of_getElem? hx)
+
+#axiomsClean delivery_counted
+/--
+info: Trust assumptions used by delivery_counted:
+  same_rank_stream_join_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions delivery_counted
 
 end VeriTile.Bench.MoeAllToAllSingle2D.Grid
