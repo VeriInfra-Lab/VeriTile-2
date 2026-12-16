@@ -134,9 +134,17 @@ the development side (never on the GPU server):
   `--allowed-states`, so the allowed set is the single state from the signed
   all-schedules theorems. Every output had one distinct value across repeats.
 - **No original run.** All 4 cases are repaired variants. There is no original
-  run because the T05 original raises `NameError` when imported and the T07
-  original is broken (mixed signal families and host-helper arity errors; see
-  [Scope](#scope-and-pinned-tutorial-sources)). The coordinator's tier-A
+  run because the T05 original raises `NameError` when `reduce_scatter_intra_node`
+  is called from an imported harness (its device kernels are identical to the
+  repaired file's, so this run exercised them) and the T07 original is broken
+  (mixed signal families and host-helper arity errors; see
+  [Scope](#scope-and-pinned-tutorial-sources)). Owner list 40 item 16 on
+  [#144](https://github.com/VeriInfra-Lab/VeriTile-2/issues/144) asks to run
+  both the original and the repaired version. For T05, the original device
+  kernels K10/K11 ran unchanged; only host line 211 was repaired. For T07, the
+  original cannot launch because of the host-helper arity defect
+  ([T07 report](../../../bench/dist/tutorials/T07/REPORT.md), line 16). Whether
+  this satisfies item 16 is an open owner question on #144. The coordinator's tier-A
   reading on [#144](https://github.com/VeriInfra-Lab/VeriTile-2/issues/144)
   (2026-12-16) takes "as C-I4.1" as the same protocol and judging, not as a
   requirement for an unchanged original run.
