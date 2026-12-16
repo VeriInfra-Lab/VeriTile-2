@@ -216,3 +216,24 @@ theorem firstCall_completes (keep : Bool) (w : CellWrites) :
 
 end
 end VeriTile.Bench.MoeReduceRS.A2AConsumerComplete
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.A2AConsumerComplete.a2a_completes ⊆
+  [VeriTile.Bench.MoeReduceRS.A2AConsumerCounter.CounterZero,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerGuards.Inv,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerHist.ReadyClear,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.PC, VeriTile.Bench.MoeReduceRS.A2AConsumerSound.Who,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.Who.agent,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.launch,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.startOf,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerWords.WordsZero, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState, VeriTile.Dist.DistState.view]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.A2AConsumerComplete.a2a_can_complete ⊆
+  [VeriTile.Bench.MoeReduceRS.A2AConsumerCounter.CounterZero,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerGuards.Inv,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.PC, VeriTile.Bench.MoeReduceRS.A2AConsumerSound.Who,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.Who.agent,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.launch,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.startOf,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerWords.WordsZero, VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.DistState, VeriTile.Dist.DistState.view]

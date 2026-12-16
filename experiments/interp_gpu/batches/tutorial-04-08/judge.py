@@ -34,7 +34,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from gpurun import env as gpurun_env, run as gpurun_run  # noqa: E402
-from gpurun.platform_facts import require_platform
+from gpurun.platform_facts import a8_link_failures, require_platform
 from interp import compare as interp_compare, gen_inputs, tensorfile  # noqa: E402
 from interp.tensorfile import Tensor  # noqa: E402
 
@@ -672,6 +672,9 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
                         'distinct_count': len(distinct_map),
                         'observed': per_digest,
                     }
+            a8_errors = a8_link_failures(batch, test, meta)
+            if a8_errors:
+                classes.add('platform_a8')
             verdict = 'pass' if not classes else 'mismatch'
             entry = {
                 'id': test_id,
@@ -683,6 +686,8 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
                 'repeats': test['repeats'],
                 'outputs': output_reports,
             }
+            if a8_errors:
+                entry['a8_failures'] = a8_errors
         test_reports.append(entry)
         tutorial_buckets[tut].append(entry)
 
