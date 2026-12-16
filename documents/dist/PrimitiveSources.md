@@ -1421,27 +1421,23 @@ were open in the first form of this block; the user decided each on
   (`DD:334–339`, `DD:603–608`, `DC:175–180`). The order holds among the
   participants of one barrier only: A5 gives none between threads of two
   groups or two warps of a block.
-- I9. A6, A7 and the scope of the `volatile` loads. The four `volatile` loads
-  of the port pass no scope (`DD:432`, `DD:434`, `DD:674`, `DD:676`), and the
-  default at `9ba8a605` is `gpu` (E-TS16). Under A7 each is a relaxed atomic
-  load at device scope. The word it reads is stored by the sender of rank
-  `responsible_rank` with `scope="sys"` and `sem="relaxed"` (`DD:314`,
-  `DD:316`, `DD:584`, `DD:586`). Between two different ranks the device scope
-  of the load does not include the storing thread (E-CU1), and the relaxed
-  store has no release side, so neither access happens before the other: a
-  data race (E-CU2), as in I3. The `T.wait_ne` before each load is defined
-  under A6, at system scope with `acquire`, but it returns no value and finds
-  no release to pair with. Where a rank sends to itself both accesses are in
-  one device. At the front-end pin `71e7145`, LIT-b12’s volatile load is
-  plain under W1 and races with the remote relaxed store (undefined, mark N).
-  At the port pin `9ba8a605`, A7 makes the load device-scope relaxed; it still
-  races across ranks. Giving the load system scope yields 7 under A6, A7,
-  A8 and A10 (section 9). Decision of 2026-11-21: A7 stays as decided. The port as
-  written has this defect, a data race between ranks in the offset handshake
-  of K25 and K26. The proof target is the variant of the port with
-  `scope="sys"` on those four loads and no other change. The defect is a
-  finding to report upstream at the end of the project; nobody has been
-  contacted (section 10, item 1).
+- I9. A6, A7 and the port's offset handshake. The four volatile loads
+  at `DD:432, 434, 674, 676` omit the scope (E-TS16). Under A7 the
+  default `gpu` gives a relaxed load that does not cover a sender on
+  another GPU. The sender's system-relaxed stores at `DD:314, 316, 584,
+  586` have no release for the A6 acquire reading of the preceding
+  `T.wait_ne` to pair with. The resulting E-CU2 conflict is conditional
+  on the source model. LIT-b12 retains its W1 and A7 readings.
+  At the pinned port `9ba8a605`, `ldst.h:195–198` selects the same
+  `ld.volatile.global` instruction for `gpu` and `sys`. The `T.wait_ne`
+  loop also uses a volatile load (`sync.cc:134`, `sync.h:59–63, 197–204`).
+  PTX ISA 9.5 §8.4.2 gives both system-scope relaxed semantics with
+  extra implementation constraints. Neither supplies an acquire.
+  The offsets travel in the words themselves. A separate tail
+  release/acquire pair publishes the queue payload. Same-proxy and
+  platform conditions remain outside this check. Owner list 40 item 7
+  withdraws F22 from counts and reporting. See [ML2](ModelLimitations.md#ml2-volatile-offset-loads-in-k25-and-k26)
+  and [#1798](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1798#issuecomment-7765171586).
 - I10. A8 and D5, A1, A2. D5, A1 and A2 say which operation of the CUDA C++
   model a call is. When such an operation is atomic at the system scope is a
   condition of the same model (E-CU5), and A8 assumes it. No statement of D5,
@@ -2559,11 +2555,12 @@ item 11 answers an older open item.
    threads that take part, before and after: the threads of that group,
    respectively of that warp (A5, clauses (b) and (c); I8). A4 stays the
    rendezvous. A5 was renamed.
-4. **`volatile` loads of the port.** A7 stays as decided. The port's four
-   loads without a scope are, under A7 and the default `gpu`, a data race
-   between ranks. The proof target is the variant with `scope="sys"` on those
-   four loads. The port as written has this defect, a finding to report
-   upstream at the end of the project (I9; section 10, item 1).
+4. **`volatile` loads of the port.** The 2026-11-21 choice kept A7 and
+   targeted a variant with `scope="sys"` on all four loads. Owner list 40
+   item 7 (2026-12-16, #1798) supersedes the defect classification and
+   upstream-report instruction. Both scopes select the same volatile
+   instruction. A7 stays unchanged and the conditional conflict remains
+   a source-model limitation (I9, ML2).
 5. **Spin forms of the port.** They are not covered by A3 and are left to the
    per-agent continuation (A3, field "Affected kernels"; I11).
 6. **Wait-and-swap.** The compare-and-swap spin is mapped to a `wait` and a
@@ -2813,12 +2810,9 @@ claim boundary adopted for [#1694](https://github.com/VeriInfra-Lab/VeriTile-2/i
 Item 5 is bounded by [VersionTable.md](VersionTable.md) (#1696). Items 1 and 7
 are decided and stay listed, one as a finding to report and one as a point to revisit.
 
-1. **Finding: the scope of the port's `volatile` loads** (I9; decided on
-   2026-11-21). The four loads `DD:432`, `DD:434`, `DD:674` and `DD:676` pass
-   no scope, the default is `gpu`, and the word is stored from another GPU: a
-   data race between ranks under A7. The port as written has this defect. The
-   proof target is the variant with `scope="sys"` on those four loads. To
-   report upstream at the end of the project; nobody has been contacted.
+1. **Closed on 2026-12-16.** The four offset loads of K25 and K26 are
+   covered by ML2 (I9, #1798). F22 is withdrawn from all finding counts
+   and reports. No upstream report is planned and nobody was contacted.
 2. **Tutorial 07 and the host signals (decided 2026-11-23).** `common_ops.set_signal` has the
    weakest semantics, so it races with the `dl.wait` of the kernel (I6).
    The original is recorded as unprovable. The repaired variant must also provide matching host and device signal operations, including the host-side `set_signal` of LIT-b08. [Extension accepted on 2026-11-24](https://github.com/VeriInfra-Lab/VeriTile-2/issues/489#issuecomment-7121319895) No new guarantee is given to the host helper. In addition, the calls in tutorials 06
