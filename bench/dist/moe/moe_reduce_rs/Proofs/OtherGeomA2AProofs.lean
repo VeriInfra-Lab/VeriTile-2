@@ -1942,3 +1942,40 @@ end
 #axiomsClean a2aGeom_chunk_noninterference
 
 end VeriTile.Bench.MoeReduceRS.OtherGeomA2A
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_can_complete ⊆
+  [VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nChunks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nPerChunk,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.numRanks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.tokensPerRank,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.topk,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.A2APC,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.ClearedA2AFlags,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aLaunch, VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.DistState, VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_implements_all ⊆
+  [VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nChunks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nPerChunk,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.numRanks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.tokensPerRank,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.topk,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.A2AGeomPost,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.A2APC,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.ClearedA2AFlags,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_completes ⊆
+  [VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nChunks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nPerChunk,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.numRanks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.tokensPerRank,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.topk,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.A2APC,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.ClearedA2AFlags,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState, VeriTile.Dist.ShmemReach]

@@ -1210,3 +1210,14 @@ theorem ringInv_init (G : D4Geom) (persist : Bool) (reach : ShmemReach) (w : Cel
 
 end
 end VeriTile.Bench.MoeReduceRS.OtherGeomRing
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_sound ⊆
+  [VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nChunks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nPerChunk,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.numRanks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.tokensPerRank,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.topk,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.RingPC,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.ShmemReach, VeriTile.Dist.SoundLaunch]
