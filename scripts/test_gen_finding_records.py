@@ -25,22 +25,31 @@ class FindingRecordsTests(unittest.TestCase):
 
     def test_summary_counts_match_dl60(self) -> None:
         s = self.payload["summary"]
-        self.assertEqual(s["total"], 33)
-        self.assertEqual(s["signed_classes_total"], 33)
+        self.assertEqual(s["total"], 32)
+        self.assertEqual(s["signed_classes_total"], 32)
         self.assertEqual(s["pending_owner"], 0)
         self.assertEqual(s["by_class"]["model counterexample"], 12)
-        self.assertEqual(s["by_class"]["undocumented reliance"], 15)
+        self.assertEqual(s["by_class"]["undocumented reliance"], 14)
         self.assertEqual(s["by_class"]["observed failure"], 2)
         self.assertEqual(s["by_class"]["source-read defect"], 4)
         self.assertEqual(s["model_counterexample_subtypes"], {"1a": 4, "1b": 8})
         self.assertEqual(s["with_negative_theorem"], 12)
-        self.assertEqual(s["without_negative_theorem"], 21)
+        self.assertEqual(s["without_negative_theorem"], 20)
         self.assertEqual(s["paper_bug_table"], 14)
+
+    def test_volatile_offset_loads_withdrawn(self) -> None:
+        # #1798 retires F22 without reassigning the other manual citations.
+        self.assertNotIn("F22", self.by_id)
+        self.assertNotIn("F22", gfr.FINDING_ANCHORS)
+        manual = {key for key, rec in self.by_id.items() if rec["access_line_source"] == "manual_source_read"}
+        self.assertEqual(manual, {"F21", "F27", "N3"})
+        self.assertEqual(self.payload["summary"]["by_access_line_source"]["manual_source_read"], 3)
+        self.assertNotIn("dispatch.py", gfr.render_markdown(self.payload).decode("utf-8"))
 
     def test_class_status_and_pending_owner_markings(self) -> None:
         signed_recs = [r for r in self.payload["records"] if r["class_status"] == "signed"]
         pending_recs = [r for r in self.payload["records"] if r["class_status"] == "pending owner"]
-        self.assertEqual(len(signed_recs), 33)
+        self.assertEqual(len(signed_recs), 32)
         self.assertEqual(pending_recs, [])
         # Owner list 38 item 4 (2026-12-15): K19 N4 is a candidate again; D3 one CTA added under owner list 36.
         srd = [r["id"] for r in signed_recs if r["class"] == "source-read defect"]
@@ -50,7 +59,7 @@ class FindingRecordsTests(unittest.TestCase):
             self.assertIn(r["class"], gfr.SIGNED_CLASSES)
 
         md = gfr.MD_OUT.read_text(encoding="utf-8")
-        self.assertIn("33 signed + 0 pending owner = 33", md)
+        self.assertIn("32 signed + 0 pending owner = 32", md)
         self.assertIn(gfr.SOURCE_READ_DEFECT_QUALIFIER, md)
         for lineno, line in enumerate(md.splitlines(), 1):
             if "source-read defect" in line:
@@ -210,7 +219,7 @@ class FindingRecordsTests(unittest.TestCase):
 
     def test_findings_without_theorem_are_explicitly_marked(self) -> None:
         no_thm = [r for r in self.payload["records"] if not r["has_negative_theorem"]]
-        self.assertEqual(len(no_thm), 21)
+        self.assertEqual(len(no_thm), 20)
         for rec in no_thm:
             self.assertNotEqual(rec["class"], "model counterexample")
             self.assertIsNone(rec["theorem_name"], rec["id"])
@@ -273,7 +282,7 @@ class FindingRecordsTests(unittest.TestCase):
         self.assertEqual(gfr.MD_OUT.read_bytes(), expected_md)
         # Round-trip JSON validity
         parsed = json.loads(gfr.JSON_OUT.read_text(encoding="utf-8"))
-        self.assertEqual(len(parsed["records"]), 33)
+        self.assertEqual(len(parsed["records"]), 32)
 
     def test_red_typed_body_mutation_breaks_ast_match(self) -> None:
         """RED check: perturbing a typed body statement must fail AST matching against pinned Python."""
@@ -471,7 +480,7 @@ class FindingRecordsTests(unittest.TestCase):
                 cwd=ROOT,
             )
             self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-            self.assertIn("33 finding records verified", res.stdout)
+            self.assertIn("32 finding records verified", res.stdout)
 
     def test_red_renamed_lean_decl_fails_check(self) -> None:
         """RED check: renaming a cited Lean theorem must fail `--check`."""
@@ -620,7 +629,7 @@ class FindingRecordsTests(unittest.TestCase):
             cwd=ROOT,
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assertIn("33 finding records verified", res.stdout)
+        self.assertIn("32 finding records verified", res.stdout)
 
 
 if __name__ == "__main__":

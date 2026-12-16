@@ -71,8 +71,6 @@ TARGET_LEDGER = ROOT / "documents/TargetLedger.md"
 
 TRITON_DIST_REPO = "ByteDance-Seed/Triton-distributed"
 TRITON_DIST_SHA = "7908e4ea9010bb2238f9f05b28c904fd4b71c60a"
-TILESCALE_REPO = "tile-ai/tilescale"
-TILESCALE_DEEPEP_SHA = "9ba8a605d347f600a95d0275e2639cb00122c084"
 
 SOURCE_LINE_RE = re.compile(
     r"^# Source:\s+([\w.-]+/[\w.-]+)@([0-9a-f]{40})\s+([^\s:;]+):([0-9,-]+)\s*$"
@@ -94,14 +92,14 @@ PENDING_OWNER_QUALIFIER = "pending owner text approval"
 
 EXPECTED_COUNTS = {
     "model counterexample": 12,
-    "undocumented reliance": 15,
+    "undocumented reliance": 14,
     "observed failure": 2,
     "source-read defect": 4,
-    "signed_classes_total": 33,
+    "signed_classes_total": 32,
     "pending_owner": 0,
-    "total": 33,
+    "total": 32,
     "with_negative_theorem": 12,
-    "without_negative_theorem": 21,
+    "without_negative_theorem": 20,
     "paper_bug_table": 14,
 }
 
@@ -779,12 +777,12 @@ def verify_lean_decl(
 
 
 # ---------------------------------------------------------------------------
-# Finding specifications (all 33 counted findings from #1709 / TargetLedger.md)
+# Finding specifications (all 32 counted findings from #1709 / TargetLedger.md)
 # ---------------------------------------------------------------------------
 
 
 def build_finding_specs() -> list[dict[str, Any]]:
-    """Declarative specification of all 33 counted findings (zero hardcoded lines for vendored code)."""
+    """Declarative specification of all 32 counted findings (zero hardcoded lines for vendored code)."""
     return [
         # --- 1. MODEL COUNTEREXAMPLES (12 findings: 4 class 1a, 8 class 1b) ---
         {
@@ -1632,7 +1630,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "between the hand-written model and the transcribed `FixedConsumer.lean` typed body."
             ),
         },
-        # --- 2. UNDOCUMENTED RELIANCE (15 findings, has_negative_theorem = false) ---
+        # --- 2. UNDOCUMENTED RELIANCE (14 findings, has_negative_theorem = false) ---
         {
             "id": "F10",
             "kernel": "D5 moe_reduce_ar kernels",
@@ -2069,47 +2067,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "so lines `RS:270, 273, 276-280` are explicitly recorded as `manual_source_citation` from `TargetLedger.md` and `T08/REPORT.md`."
             ),
         },
-        {
-            "id": "F22",
-            "kernel": "K25/K26 dispatch_main / cached_dispatch_main",
-            "class": "undocumented reliance",
-            "class_subtype": None,
-            "reading": "E-CU2",
-            "pin": {
-                "repo": TILESCALE_REPO,
-                "commit": TILESCALE_DEEPEP_SHA,
-                "upstream_path": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
-                "vendored_path": None,
-            },
-            "access_specs": [
-                {
-                    "mode": "manual",
-                    "role": "K25 `dispatch_main` two `volatile` offset-handshake loads (default `gpu` scope vs remote GPU store)",
-                    "operation": "volatile load at gpu scope (DD:432, DD:434)",
-                    "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
-                    "lines": [432, 434],
-                    "snippet": "two volatile loads of offset handshake defaulting to gpu scope (DD:432, DD:434)",
-                },
-                {
-                    "mode": "manual",
-                    "role": "K26 `cached_dispatch_main` corresponding two `volatile` offset-handshake loads",
-                    "operation": "volatile load at gpu scope (DD:674, DD:676)",
-                    "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
-                    "lines": [674, 676],
-                    "snippet": "two volatile loads of offset handshake defaulting to gpu scope (DD:674, DD:676)",
-                },
-            ],
-            "cell": None,
-            "cell_note": "n/a (no Lean object of the DeepEP offset handshake exists; undocumented reliance under E-CU2)",
-            "schedule": None,
-            "schedule_note": "n/a (no negative theorem — undocumented reliance)",
-            "theorems": None,
-            "launch": None,
-            "notes": (
-                "Shared finding on K25/K26 (deduplicated across rows). TileScale DeepEP `dispatch.py` is not vendored in this "
-                "repository, so lines `DD:432, 434, 674, 676` are explicitly marked `manual_source_citation`."
-            ),
-        },
+        # F22 withdrawn on #1798. Keep the remaining IDs stable.
         {
             "id": "F23",
             "kernel": "D2 all_to_all_v_2d_kernel, _v2 and helpers",
@@ -2802,7 +2760,6 @@ FINDING_ANCHORS = {
     "F19": "cross-engine remote visibility",
     "F20": "original publication",
     "F21": "original ring driver wait",
-    "F22": "`volatile` loads at `gpu` scope",
     "F23": "NBI get without `quiet`",
     "F24": "NBI put, fence, `signal_op` then pull",
     "F25": "`ld_acquire` on NVSHMEM-written `per_node_data_signal`",
@@ -2868,7 +2825,7 @@ def check_ledger_rows(root: Path, records: list[dict[str, Any]]) -> None:
 
 
 def generate_records(root: Path = ROOT, specs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Run full mechanical extraction and Lean verification for all 33 findings."""
+    """Run full mechanical extraction and Lean verification for all 32 findings."""
     use_default_specs = specs is None
     if specs is None:
         specs = build_finding_specs()
@@ -3224,7 +3181,7 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         f"`source-read defect` ({SOURCE_READ_DEFECT_QUALIFIER})) "
         "are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. "
         "Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); "
-        "where the pinned file is unvendored (`reduce_scatter.py`, TileScale DeepEP `dispatch.py`), lines are explicitly marked `manual_source_citation`."
+        "where the pinned file is unvendored (`reduce_scatter.py`), lines are explicitly marked `manual_source_citation`."
     )
     lines.append(
         "- Every cited Lean theorem, launch, and typed-body `def` is located live by content anchor (exact qualified namespace "
@@ -3293,7 +3250,7 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         "python_ast": "Kernel sites extracted mechanically from vendored pinned Python AST (no compiled Lean typed body of the pinned entry)",
         "python_ast+python_host_ast": "Kernel and host sites extracted mechanically from vendored pinned Python AST (no negative theorem)",
         "python_host_ast": "Host-level sites extracted mechanically from vendored pinned Python AST (no negative theorem)",
-        "manual_source_read": "External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`, TileScale `dispatch.py`)",
+        "manual_source_read": "External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`)",
     }
     for src, cnt in summary["by_access_line_source"].items():
         lines.append(f"| `{src}` | {cnt} | {source_meanings.get(src, src)} |")

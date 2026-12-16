@@ -59,3 +59,30 @@ Vocabulary as in [LitmusTable.md](LitmusTable.md) and
   | The 48 files of `tests/lean/dist` that mention `.sys`, 42 of them with `.atomic .sys` (the owner's item says 43, a count with another pattern or at an earlier commit; all 48 were read) | no, except the two rows above | Most have no transfer event (lowering tests, or `noInit`/`notInFlight` lemmas); `HBRound` orders CUDA atomic bumps only; `FrozenDist` reads at the destination rank |
   | D4 and D5 `CounterRepair` | no | `paired_updates`, `pair_history` and `repaired_counter_syncEdge` order two counter updates of CTAs on the same rank; the D4 ring's NVSHMEM `SET` (`remoteSet`) appears only in source-evaluation equalities and is carried no further |
   | D2 part 2, PR [#1448](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1448) (open, unmerged) | no | `FlagReuse` projects to the K11 CAS groups with no transfer; `ExchangeBridge` is syntactic. D2's gets read source cells written by CUDA threads, and the delivered cells are read by the issuing rank |
+
+## ML2. Volatile offset loads in K25 and K26
+
+- **Decision.** Owner list 40 item 7, 2026-12-16, confirmed by the
+  [independent review on #1798](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1798#issuecomment-7765171586).
+  F22 is withdrawn from the counts and all reports. A7 and
+  [LIT-b12](LitmusTable.md) retain their conditional source-model reading.
+- **Source model.** At TileScale `9ba8a605`, the offset loads in
+  [K25](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/dispatch.py#L431-L434)
+  and [K26](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/dispatch.py#L673-L676)
+  omit the scope. A7 uses the [default `gpu`](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/tilelang/language/builtin.py#L1015-L1023).
+  Under E-CU2 this leaves a cross-rank conflict with the system-relaxed
+  stores at `DD:314, 316, 584, 586`.
+- **Pinned lowering.** Both `gpu` and `sys` select
+  [`ld.volatile.global`](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/src/tl_templates/cuda/ldst.h#L195-L198).
+  [PTX ISA 9.5 §8.4.2](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#volatile-operation)
+  gives it system-scope relaxed semantics with additional implementation
+  constraints. The [`T.wait_ne` loop](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/src/tl_templates/cuda/sync.h#L197-L204)
+  also spins on a volatile load. Neither operation supplies acquire ordering.
+  The words carry the offsets themselves. Queue payload publication uses
+  separate release/acquire tail accesses (`DD:412–418, 453, 654–660, 695`).
+- **Boundary.** The scope mismatch disappears at the template level.
+  [PTX §8.7](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#morally-strong-operations)
+  also requires the same proxy and complete overlap. The accesses cover
+  the same int32 word. Peer virtual aliases, platform support and compiled
+  binaries remain unchecked. This gives no kernel correctness claim and
+  leaves the relaxed head stores (`DD:511, 740`, G2) open.
