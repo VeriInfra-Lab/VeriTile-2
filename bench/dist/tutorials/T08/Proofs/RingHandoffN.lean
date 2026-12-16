@@ -1,5 +1,6 @@
 import bench.dist.tutorials.T08.Proofs.RingHandoffNStep
 import VeriTile.Dist.Spec.ReduceScatter
+import VeriTile.Dist.Assumptions
 
 /-!
 # Tutorial 08: Symbolic Rank-Count (`2 ≤ N`) Single-Node Repaired Ring — Main Theorems
@@ -16,8 +17,11 @@ Arithmetic note: S3 `bf16` cells store exact mathematical reals (dtype-erased S3
 semantics); no floating-point rounding claim is made.
 
 Every headline theorem passes `#axiomsClean` (standard base
-`[propext, Quot.sound, Classical.choice]`) with `Trust assumptions: none` and
-zero `CountingEdge`s.
+`[propext, Quot.sound, Classical.choice]`) with zero `CountingEdge`s;
+`ringN_implements_all` and `ringN_completes` carry the explicit A24 premise
+`Assumption.t08_ring_wait_acquire` (widened to both fixed `N = 4` and symbolic
+`2 ≤ N` launches per owner list 42 item 8 (a)), while all other headline
+theorems print `Trust assumptions: none`.
 -/
 
 namespace VeriTile.Bench.T08.RingHandoffN
@@ -1873,7 +1877,8 @@ theorem ringN_can_complete_from_every_prefix {N : Nat} {hN : 2 ≤ N} {w vals in
 
 /-- Candidate symbolic-`N` (`2 ≤ N`) statement beside the signed `N = 4` row. Full `ImplementsAll` judgment for the symbolic-`N` (`2 ≤ N`) single-node repaired ring. -/
 theorem ringN_implements_all {N : Nat} {hN : 2 ≤ N} {w vals init}
-    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init) :
+    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     ImplementsAll (launch hN w vals) init
       (fun f =>
         (∀ (r : Fin N) (q : Bool),
@@ -1893,7 +1898,8 @@ theorem ringN_implements_all {N : Nat} {hN : 2 ≤ N} {w vals init}
 
 /-- Candidate symbolic-`N` (`2 ≤ N`) statement beside the signed `N = 4` row. Full `Completes` judgment (race-free completion exists). -/
 theorem ringN_completes {N : Nat} {hN : 2 ≤ N} {w vals init}
-    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init) :
+    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     Completes (launch hN w vals) init := by
   obtain ⟨sched, final, run, done_⟩ := ringN_can_complete_from_every_prefix hClr hEnv [] _ (.nil _)
   exact ⟨sched, final, run, done_, ringN_drf hClr hEnv sched final run⟩
@@ -2076,14 +2082,14 @@ info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_can_comple
 
 /--
 info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_implements_all:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions ringN_implements_all
 
 /--
 info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_completes:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions ringN_completes

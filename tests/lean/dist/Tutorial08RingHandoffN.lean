@@ -120,7 +120,7 @@ def expectedOut4 (r : Fin 4) (q : Bool) : ℝ :=
   | _, Bool.false => 170
   | _, Bool.true  => 222
 
-theorem n4_implements_all :
+theorem n4_implements_all (hA24 : Assumption.t08_ring_wait_acquire) :
     ImplementsAll (launch (N := 4) (by decide) putCellWrites (concreteVals 4)) (cleanInit 4)
       (fun f =>
         (∀ (r : Fin 4) (q : Bool),
@@ -133,11 +133,11 @@ theorem n4_implements_all :
               {inAddr s s Bool.false, inAddr s s Bool.true, redAddr s s Bool.false, redAddr s s Bool.true}
               {outAddr s Bool.false, outAddr s Bool.true}) ∧
             ∀ p : Addr, HB (launch (N := 4) (by decide) putCellWrites (concreteVals 4)) f.history p iProd iOut)) :=
-  ringN_implements_all (cleanInit_cleared 4) (cleanInit_k21Env 4)
+  ringN_implements_all (cleanInit_cleared 4) (cleanInit_k21Env 4) hA24
 
-theorem n4_completes :
+theorem n4_completes (hA24 : Assumption.t08_ring_wait_acquire) :
     Completes (launch (N := 4) (by decide) putCellWrites (concreteVals 4)) (cleanInit 4) :=
-  ringN_completes (cleanInit_cleared 4) (cleanInit_k21Env 4)
+  ringN_completes (cleanInit_cleared 4) (cleanInit_k21Env 4) hA24
 
 theorem n4_can_complete_from_every_prefix :
     CanCompleteFromEveryPrefix (launch (N := 4) (by decide) putCellWrites (concreteVals 4)) (cleanInit 4) :=
@@ -150,7 +150,7 @@ theorem n4_readback_and_frame :
       Complete final ∧
       (∀ (r : Fin 4) (q : Bool), final.mem.cell (outAddr r q) = .of .bf16 (some (expectedOut4 r q))) ∧
       final.mem.cell neighborAddr = .of .nat 42 := by
-  obtain ⟨sched, final, hrun, hdone, _⟩ := n4_completes
+  obtain ⟨sched, final, hrun, hdone⟩ := n4_can_complete_from_every_prefix [] _ (.nil _)
   obtain ⟨hOut, hFrame⟩ := ringN_gemm_reduce_scatter (N := 4) (K := 2) (by decide) putCellWrites
     (concreteA 4) (concreteB 4) (cleanInit 4) (cleanInit_cleared 4) (cleanInit_k21Env 4) hrun hdone
   refine ⟨sched, final, hrun, hdone, fun r q => ?_, ?_⟩
@@ -219,7 +219,7 @@ def expectedOut2 (r : Fin 2) (q : Bool) : ℝ :=
   | _, Bool.false => 31
   | _, Bool.true  => 45
 
-theorem n2_implements_all :
+theorem n2_implements_all (hA24 : Assumption.t08_ring_wait_acquire) :
     ImplementsAll (launch (N := 2) (by decide) putCellWrites (concreteVals 2)) (cleanInit 2)
       (fun f =>
         (∀ (r : Fin 2) (q : Bool),
@@ -232,11 +232,11 @@ theorem n2_implements_all :
               {inAddr s s Bool.false, inAddr s s Bool.true, redAddr s s Bool.false, redAddr s s Bool.true}
               {outAddr s Bool.false, outAddr s Bool.true}) ∧
             ∀ p : Addr, HB (launch (N := 2) (by decide) putCellWrites (concreteVals 2)) f.history p iProd iOut)) :=
-  ringN_implements_all (cleanInit_cleared 2) (cleanInit_k21Env 2)
+  ringN_implements_all (cleanInit_cleared 2) (cleanInit_k21Env 2) hA24
 
-theorem n2_completes :
+theorem n2_completes (hA24 : Assumption.t08_ring_wait_acquire) :
     Completes (launch (N := 2) (by decide) putCellWrites (concreteVals 2)) (cleanInit 2) :=
-  ringN_completes (cleanInit_cleared 2) (cleanInit_k21Env 2)
+  ringN_completes (cleanInit_cleared 2) (cleanInit_k21Env 2) hA24
 
 theorem n2_can_complete_from_every_prefix :
     CanCompleteFromEveryPrefix (launch (N := 2) (by decide) putCellWrites (concreteVals 2)) (cleanInit 2) :=
@@ -249,7 +249,7 @@ theorem n2_readback_and_frame :
       Complete final ∧
       (∀ (r : Fin 2) (q : Bool), final.mem.cell (outAddr r q) = .of .bf16 (some (expectedOut2 r q))) ∧
       final.mem.cell neighborAddr = .of .nat 42 := by
-  obtain ⟨sched, final, hrun, hdone, _⟩ := n2_completes
+  obtain ⟨sched, final, hrun, hdone⟩ := n2_can_complete_from_every_prefix [] _ (.nil _)
   obtain ⟨hOut, hFrame⟩ := ringN_gemm_reduce_scatter (N := 2) (K := 2) (by decide) putCellWrites
     (concreteA 2) (concreteB 2) (cleanInit 2) (cleanInit_cleared 2) (cleanInit_k21Env 2) hrun hdone
   refine ⟨sched, final, hrun, hdone, fun r q => ?_, ?_⟩
@@ -316,8 +316,8 @@ theorem n3_readback_and_frame :
       Complete final ∧
       (∀ (r : Fin 3) (q : Bool), final.mem.cell (outAddr r q) = .of .bf16 (some (expectedOut3 r q))) ∧
       final.mem.cell neighborAddr = .of .nat 42 := by
-  obtain ⟨sched, final, hrun, hdone, _⟩ := ringN_completes (N := 3) (hN := by decide)
-    (w := putCellWrites) (vals := concreteVals 3) (cleanInit_cleared 3) (cleanInit_k21Env 3)
+  obtain ⟨sched, final, hrun, hdone⟩ := ringN_can_complete_from_every_prefix (N := 3) (hN := by decide)
+    (w := putCellWrites) (vals := concreteVals 3) (cleanInit_cleared 3) (cleanInit_k21Env 3) [] _ (.nil _)
   obtain ⟨hOut, hFrame⟩ := ringN_gemm_reduce_scatter (N := 3) (K := 2) (by decide) putCellWrites
     (concreteA 3) (concreteB 3) (cleanInit 3) (cleanInit_cleared 3) (cleanInit_k21Env 3) hrun hdone
   refine ⟨sched, final, hrun, hdone, fun r q => ?_, ?_⟩
@@ -354,8 +354,8 @@ theorem n8_completes_and_readback :
       final.mem.cell (outAddr (⟨0, by decide⟩ : Fin 8) Bool.false) = .of .bf16 (some 532) ∧
       final.mem.cell (outAddr (⟨4, by decide⟩ : Fin 8) Bool.true) = .of .bf16 (some 1004) ∧
       final.mem.cell neighborAddr = .of .nat 42 := by
-  obtain ⟨sched, final, hrun, hdone, _⟩ := ringN_completes (N := 8) (hN := by decide)
-    (w := putCellWrites) (vals := concreteVals 8) (cleanInit_cleared 8) (cleanInit_k21Env 8)
+  obtain ⟨sched, final, hrun, hdone⟩ := ringN_can_complete_from_every_prefix (N := 8) (hN := by decide)
+    (w := putCellWrites) (vals := concreteVals 8) (cleanInit_cleared 8) (cleanInit_k21Env 8) [] _ (.nil _)
   obtain ⟨hOut, hFrame⟩ := ringN_gemm_reduce_scatter (N := 8) (K := 2) (by decide) putCellWrites
     (concreteA 8) (concreteB 8) (cleanInit 8) (cleanInit_cleared 8) (cleanInit_k21Env 8) hrun hdone
   refine ⟨sched, final, hrun, hdone, ?_, ?_, ?_⟩
@@ -389,14 +389,14 @@ theorem n8_completes_and_readback :
 
 /--
 info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_implements_all:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions n4_implements_all
 
 /--
 info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_completes:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions n4_completes
@@ -438,14 +438,14 @@ info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_stale_flag_wit
 
 /--
 info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_implements_all:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions n2_implements_all
 
 /--
 info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_completes:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions n2_completes
@@ -517,14 +517,14 @@ info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_gemm_reduc
 
 /--
 info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_implements_all:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.ringN_implements_all
 
 /--
 info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_completes:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.ringN_completes
