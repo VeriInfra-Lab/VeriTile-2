@@ -106,6 +106,11 @@ ALLOWLIST = {
     # Coordinator decision on #1794 (2026-12-16 13:42 UTC, tier A), landing entry from #1841.
     ("bench/dist/tutorials/T05/Proofs/OwnRank.lean", "VeriTile.Bench.T05.BF16.OwnRank.direct", "unclassified"):
         "#1794 K10 transports an existing DirectHB counting disjunct to ownRank, preserving endpoints, counter and history under no SHMEM acquire",
+    # Sign pre-review approved transport entry on #1903 (comment 7787293692).
+    ("bench/dist/moe/moe_reduce_ar/Proofs/OwnRank.lean", "VeriTile.Bench.MoeReduceAR.OwnRank.SameExec.directHB_of_noShmem",
+     "unclassified"):
+        "#1794 D5 ownRank companion: DirectHB disjunct-wise transport between launches that differ only in reach, "
+        "on histories without .shmem events; same counter, events and comparison; no new edge",
 }
 
 DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*"
