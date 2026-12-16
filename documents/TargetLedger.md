@@ -169,6 +169,17 @@ The S7.5 work ([#70](https://github.com/VeriInfra-Lab/VeriTile-2/issues/70), PR 
 | L1 `moe_forward_tilelang_shared`, `_routed` | TileLang `examples/fusedmoe/example_fusedmoe_tilelang.py` | `not started` | none | none | [#191](https://github.com/VeriInfra-Lab/VeriTile-2/issues/191), [#192](https://github.com/VeriInfra-Lab/VeriTile-2/issues/192) open | |
 | TileScale ports of D1, D2, D3, D4, D5, D6 | none yet (to be written) | `not started` | none | none | [#193](https://github.com/VeriInfra-Lab/VeriTile-2/issues/193)–[#196](https://github.com/VeriInfra-Lab/VeriTile-2/issues/196), [#284](https://github.com/VeriInfra-Lab/VeriTile-2/issues/284)–[#289](https://github.com/VeriInfra-Lab/VeriTile-2/issues/289) open | The pinned manifest has no source path for them. |
 
+### Separate D2 aligned-scan variant (#1627)
+
+The [unsigned variant](../bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset_aligned.py)
+checks tile and column validity before the V1 add-back and store. It sizes the partial
+workspace for both orientations and the flat scan. In the
+[CPU replay](../bench/dist/moe/all_to_all_vdev_2d_offset/REPORT.md#separate-aligned-source-repair-1627),
+two ranks with two or three experts exercise the original out-of-bounds
+indices and the repairs. This checks indexing within the stated host bounds.
+Prefix values, ordering and GPU execution remain unverified for this variant.
+The signed flat result and the original aligned-domain analysis are separate.
+
 ### Reading platform evidence for the distributed rows
 
 For [DL-03](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1695), use the
