@@ -2067,7 +2067,7 @@ correspondence in [#189](https://github.com/VeriInfra-Lab/VeriTile-2/issues/189)
 must establish that the whole-CTA view is appropriate for that proof before
 the kernel is listed here.
 
-**Claim boundary (DL-15, [#272](https://github.com/VeriInfra-Lab/VeriTile-2/issues/272)).** Theorems modeled at whole-CTA or collective-block/warp agent granularity under A13 and decision D4 (including K1, K3, K4, the D4 ring, and D3) prove freedom from races only between the modeled agents and do not verify uniform thread participation or the absence of intra-CTA or intra-warp races.
+**Claim boundary (DL-15, [#272](https://github.com/VeriInfra-Lab/VeriTile-2/issues/272)).** In line with the project's CTA-granularity schedule claim (owner list 39 decision 4), theorems and models formulated at whole-CTA or collective-block/warp agent granularity under A13 and decision D4 (including K1, K3, K4, the D4 ring, and D3) cover interleavings and race freedom only between the modeled agents and do not verify interleavings finer than CTA granularity, uniform thread participation, or the absence of intra-CTA or intra-warp races.
 
 ### A14 `simt_region_handoff`
 
