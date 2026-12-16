@@ -1204,3 +1204,14 @@ theorem overlap_owner_not_drf {tma rows cols w init srcWords ownWords}
 
 end
 end VeriTile.Bench.T06.WholeGridNegative
+
+#stmtSurfaceSubset VeriTile.Bench.T06.WholeGridNegative.erased_not_drf ⊆
+  [VeriTile.Bench.T05.BF16.Word, VeriTile.Bench.T06.WholeGrid.ValidInit,
+   VeriTile.Bench.T06.WholeGridNegative.erasedLaunch, VeriTile.Dist.CellWrites, VeriTile.Dist.DRF,
+   VeriTile.Dist.DistState, VeriTile.Tests.T05Pilot.Coordinate]
+
+#stmtSurfaceSubset VeriTile.Bench.T06.WholeGridNegative.overlap_owner_not_drf ⊆
+  [VeriTile.Bench.T05.BF16.Word, VeriTile.Bench.T06.ShardReaders.owner,
+   VeriTile.Bench.T06.WholeGrid.ValidInit, VeriTile.Bench.T06.WholeGrid.numReaders,
+   VeriTile.Bench.T06.WholeGridNegative.overlapLaunch, VeriTile.Dist.CellWrites, VeriTile.Dist.DRF,
+   VeriTile.Dist.DistState, VeriTile.Tests.T05Pilot.Coordinate]

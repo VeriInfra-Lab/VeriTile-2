@@ -7547,3 +7547,37 @@ theorem t07_skipWait_fails (w : CellWrites) {aIn bIn : Nat → Nat → Nat → �
 end GlobalShape
 end
 end VeriTile.Bench.T07.AllSchedules
+
+#stmtSurfaceSubset VeriTile.Bench.T07.AllSchedules.GlobalShape.t07_completes ⊆
+  [VeriTile.Bench.T07.AllSchedules.GlobalShape,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.InitData,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.RelayStreamOrder,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.T07PC,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.t07Launch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState]
+
+#stmtSurfaceSubset VeriTile.Bench.T07.AllSchedules.GlobalShape.t07_canCompleteFromEveryPrefix ⊆
+  [VeriTile.Bench.T07.AllSchedules.GlobalShape,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.InitData,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.T07PC,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.t07Launch, VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.DistState]
+
+#stmtSurfaceSubset VeriTile.Bench.T07.AllSchedules.GlobalShape.t07_skipWait_fails ⊆
+  [VeriTile.Bench.T07.AllSchedules.GlobalShape,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.InitData,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.K,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.T07PC,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.activeCtas,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.cCell,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.k17Agent,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.shape,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.t07SkipWaitLaunch,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.w,
+   VeriTile.Bench.T07.PersistentTurns.Shape.TileBacked,
+   VeriTile.Bench.T07.PersistentTurns.Shape.offM, VeriTile.Bench.T07.PersistentTurns.Shape.offN,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.Complete, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.DistState.view, VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.mem,
+   VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.of,
+   VeriTile.Triton.TileDType.fp16, VeriTile.Triton.gemmSum]
