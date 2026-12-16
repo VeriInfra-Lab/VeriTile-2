@@ -14,6 +14,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 _LINK_RE = re.compile(r'^(\d+)->(\d+)$')
 _ROW_RE = re.compile(r'^([KD]\d+)\b')
+# nvidia-smi underlines the GPU0 header and row label of `topo -m` even when piped (#1861).
+_ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 
 
 def _pci(text):
@@ -26,7 +28,7 @@ def _pci(text):
 def _links(buses, inventory, matrix):
     """Translate CUDA ordinals via PCI IDs. CUDA_VISIBLE_DEVICES may reorder or mask GPUs."""
     names = {}
-    for line in inventory.splitlines():
+    for line in _ANSI_RE.sub('', inventory).splitlines():
         index, bus = line.split(',')
         name = 'GPU' + str(int(index))
         key = _pci(bus.strip())
@@ -36,7 +38,7 @@ def _links(buses, inventory, matrix):
     selected = [names[_pci(bus)] for bus in buses]
     if len(set(selected)) != len(selected):
         raise ValueError('non-distinct GPUs')
-    lines = [line.split() for line in matrix.splitlines() if line.strip()]
+    lines = [line.split() for line in _ANSI_RE.sub('', matrix).splitlines() if line.strip()]
     header, *rows = lines
     result = {}
     for i, name in enumerate(selected):
