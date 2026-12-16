@@ -602,6 +602,7 @@ globs = [
   "tests.lean.dist.D2K11Refutation",
   "tests.lean.dist.D2PerThread",
   "tests.lean.dist.D2ExchangeRace",
+  "tests.lean.dist.D2Symbolic",
   "tests.lean.dist.D2ScanLanes",
   "tests.lean.dist.D2AlignedExtract",
   "tests.lean.dist.D2AlignedRows",
