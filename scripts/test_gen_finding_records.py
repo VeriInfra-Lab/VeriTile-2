@@ -538,6 +538,52 @@ class FindingRecordsTests(unittest.TestCase):
                 gfr.verify_lean_decl(tmp_root, lean_rel, "bar", "Foo.bar", ("theorem", "lemma"))
             self.assertIn("ambiguous", str(ctx.exception))
 
+    def _check_ledger_edit(self, edit, expected: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._copy_referenced_files_to_temp(root)
+            path = root / "documents/TargetLedger.md"
+            original = path.read_text(encoding="utf-8")
+            changed = edit(original)
+            self.assertNotEqual(original, changed)
+            path.write_text(changed, encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "scripts/gen_finding_records.py"),
+                 "--check", "--root", str(root)],
+                capture_output=True, text=True, cwd=ROOT,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(expected, result.stderr)
+
+    def test_check_rejects_swapped_finding_ids(self) -> None:
+        # Same class and same counts, even at row level.
+        def swap(text: str) -> str:
+            return (text.replace("(N2): host publication", "(N3): host publication")
+                    .replace("(N3): documented launch", "(N2): documented launch"))
+
+        self._check_ledger_edit(swap, "K17")
+
+    def test_check_rejects_removed_d3_finding(self) -> None:
+        # The one-CTA finding N7 is cited by description, not a literal ID.
+        def remove(text: str) -> str:
+            start = text.index("; `source-read defect` (no reading; owner list 36 condition)")
+            return text[:start] + text[text.index(" | ", start):]
+
+        self._check_ledger_edit(remove, "N7")
+
+    def test_check_rejects_finding_without_record(self) -> None:
+        self._check_ledger_edit(
+            lambda text: text.replace("original ring driver wait",
+                                      "original ring driver wait; `observed failure` (F99): unrecorded", 1),
+            "F99",
+        )
+
+    def test_check_rejects_redirected_shared_findings(self) -> None:
+        self._check_ledger_edit(
+            lambda text: text.replace("same findings as K17", "same findings as K3", 1),
+            "K18",
+        )
+
     def test_red_ledger_count_mismatch_fails_check(self) -> None:
         """RED check: drifting TargetLedger.md Findings summary counts must fail `--check`."""
         with tempfile.TemporaryDirectory() as tmp:
