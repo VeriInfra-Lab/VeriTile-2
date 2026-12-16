@@ -107,7 +107,7 @@ theorem sampleParams_fits : sampleParams.FitsRelay := by
 
 theorem sampleHostLaunch :
     D3HostLaunch2x2 sampleParams 40 8 (7 * (sampleParams.maxNumToken * sampleParams.H)) :=
-  D3HostLaunch2x2.canonical sampleParams (by decide) sampleParams_fits
+  D3HostLaunch2x2.canonical sampleParams (by decide) sampleParams_fits (by decide)
 
 def sentinelAddr : Addr := ⟨.global 1, "sentinel", 0⟩
 
