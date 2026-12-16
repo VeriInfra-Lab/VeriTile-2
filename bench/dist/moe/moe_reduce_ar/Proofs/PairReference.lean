@@ -26,4 +26,18 @@ theorem pair_reference (P : Nat) (hP : 0 < P) (b : Bool)
 #axiomsClean pair_reference
 #print_trust_assumptions pair_reference
 
+/-- The two-rank Unified reference also agrees on its two columns,
+represented by one chunk of two CTAs. This is an equality of real
+functions only. No producer or consumer execution is transported. -/
+theorem pair_reference_unified (x : RepairedSourceConsumer.Inputs) (dst c : Fin 2) :
+    MultiRank.expectedOutput (pairGeometry 2 (by decide) Bool.false)
+      (fun r _ k _ i => x r k i) dst (0 : Fin 1) (0 : Fin 1) c =
+    RepairedSourceConsumer.expectedOutput x dst c := by
+  rw [MultiRank.expectedOutput_eq, RepairedSourceConsumer.expectedOutput_eq]
+  change (∑ r : Fin 2, ∑ k : Fin 2, x r k c) = _
+  simp [Fin.sum_univ_two]
+
+#axiomsClean pair_reference_unified
+#print_trust_assumptions pair_reference_unified
+
 end VeriTile.Bench.MoeReduceAR
