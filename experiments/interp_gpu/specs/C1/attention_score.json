@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "attention_score",
+    "lean": "VeriTile.Bench.Repairs.AttentionScoreTileChecked.Reused.TypedSource.originalKernel",
+    "source": "bench/tritonbench_g/attention_score/attention_score.py::_score_kernel"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "SLIDING_WINDOW": 1,
+    "COMPLEMENT_SLIDING_WINDOW": 0,
+    "IS_EVEN_M": 0,
+    "IS_EVEN_N": 0,
+    "BLOCK_M": 2,
+    "BLOCK_DMODEL": 2,
+    "BLOCK_N": 2
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "M",
+      "buffer": "M"
+    },
+    {
+      "parameter": "sm_scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "stride_qz",
+      "value": 12
+    },
+    {
+      "parameter": "stride_qh",
+      "value": 6
+    },
+    {
+      "parameter": "stride_qm",
+      "value": 2
+    },
+    {
+      "parameter": "stride_qk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kz",
+      "value": 6
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 6
+    },
+    {
+      "parameter": "stride_kn",
+      "value": 2
+    },
+    {
+      "parameter": "stride_kk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_oz",
+      "value": 6
+    },
+    {
+      "parameter": "stride_oh",
+      "value": 3
+    },
+    {
+      "parameter": "stride_on",
+      "value": 1
+    },
+    {
+      "parameter": "Z",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "H_KV",
+      "value": 1
+    },
+    {
+      "parameter": "N_CTX",
+      "value": 3
+    },
+    {
+      "parameter": "ROUND_CTX",
+      "value": 4
+    },
+    {
+      "parameter": "NKV_CTX",
+      "value": 3
+    },
+    {
+      "parameter": "sliding_window_offset",
+      "value": 1
+    },
+    {
+      "parameter": "sliding_window_size",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_score-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            1,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_score-in-K.tensor"
+        },
+        "M": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_score-in-M.tensor"
+        }
+      },
+      "expected": {
+        "Out": "tests/interp/fixtures/family_c1/attention_score-out-Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Out",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        3
+      ]
+    }
+  ]
+}

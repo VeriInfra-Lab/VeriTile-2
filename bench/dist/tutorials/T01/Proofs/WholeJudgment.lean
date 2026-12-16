@@ -59,8 +59,8 @@ private theorem waitEv_accessible (rd : DL.WaitReading) (q : CTA) (j : Nat) :
   change (launchArgs rd 2 0 0).symmetric "signal" = Bool.true
   cases rd <;> rfl'
 
-/-- Every reachable configuration of `hostLaunch rd physicalWriter` from an admissible host
-initialization is fault-free (`¬ Fault`). -/
+/-- Signed (K-T01.2, #149). Every reachable configuration of `hostLaunch rd physicalWriter`
+from an admissible host initialization is fault-free (`¬ Fault`). -/
 theorem hostLaunch_noFault (rd : DL.WaitReading) {initial : DistState} (hinit : HostInit initial)
     {cs : Schedule} {f : Config Cursor}
     (run : Run (hostLaunch rd physicalWriter) ((hostLaunch rd physicalWriter).initial initial) cs f) :
@@ -1350,7 +1350,7 @@ private theorem histInv_run (rd : DL.WaitReading) {initial : DistState} (hinit :
     obtain ⟨ph', hinv'⟩ := histInv_step hinit hinv st
     exact ih hinv'
 
-/-- Data-race freedom (`DRF`) of the compiled 40-CTA two-rank fixed T01 launch
+/-- Signed (K-T01.2, #149). Data-race freedom (`DRF`) of the compiled 40-CTA two-rank fixed T01 launch
 `hostLaunch rd physicalWriter` for any admissible host initialization (`HostInit`), under
 both `EQ` and `GE` wait readings (0 new `CountingEdge`s). -/
 theorem hostLaunch_drf (rd : DL.WaitReading) {initial : DistState} (hinit : HostInit initial) :
@@ -3606,8 +3606,9 @@ theorem hostLocal_completes (rd : DL.WaitReading) {initial : DistState} (hinit :
   obtain ⟨cs, fL, runL, hcompL⟩ := hostLocal_canComplete rd hinit [] _ (.nil _)
   exact ⟨cs, fL, runL, hcompL, hostLocal_drf rd hinit cs fL runL⟩
 
-/-- Full combined distributed judgment on `hostLocalLaunch rd physicalWriter` for any
-admissible host initialization with finite inputs, under both `EQ` and `GE`. -/
+/-- Signed (K-T01.2, #149). Full combined distributed judgment on
+`hostLocalLaunch rd physicalWriter` for any admissible host initialization with finite inputs,
+under both `EQ` and `GE`. -/
 theorem hostLocal_judgment (rd : DL.WaitReading) {initial : DistState} (hinit : HostInit initial)
     (hfin : ∀ (d : Fin 2) (i : PayloadTrace.Item) (k : PayloadTrace.Lane),
       ∃ v : ℝ, initial.cell (PayloadTrace.inputAddr d i k) = .real v) :

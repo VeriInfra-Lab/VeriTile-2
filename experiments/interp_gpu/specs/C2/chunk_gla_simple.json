@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_gla_simple",
+    "lean": "VeriTile.Bench.Repairs.ChunkGlaSimpleMinDotTile.originalKernel",
+    "source": "bench/tritonbench_g/chunk_gla_simple/chunk_gla_simple.py::chunk_simple_gla_fwd_kernel_o_repaired"
+  },
+  "grid": [
+    1,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "T": 20,
+    "K": 65,
+    "V": 5,
+    "BT": 16,
+    "BK": 64,
+    "BV": 8
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "h",
+      "buffer": "h"
+    },
+    {
+      "parameter": "g",
+      "buffer": "g"
+    },
+    {
+      "parameter": "o",
+      "buffer": "o"
+    },
+    {
+      "parameter": "s_k_h",
+      "value": 1300
+    },
+    {
+      "parameter": "s_k_t",
+      "value": 65
+    },
+    {
+      "parameter": "s_v_h",
+      "value": 100
+    },
+    {
+      "parameter": "s_v_t",
+      "value": 5
+    },
+    {
+      "parameter": "s_h_h",
+      "value": 650
+    },
+    {
+      "parameter": "s_h_t",
+      "value": 5
+    },
+    {
+      "parameter": "scale",
+      "value": 0.4375
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            20,
+            65
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_simple-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            20,
+            65
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_simple-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            20,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_simple-in-v.tensor"
+        },
+        "h": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            130,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_simple-in-h.tensor"
+        },
+        "g": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            20
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_simple-in-g.tensor"
+        }
+      },
+      "expected": {
+        "o": "tests/interp/fixtures/family_c2/chunk_gla_simple-out-o.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "o",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        20,
+        5
+      ]
+    }
+  ]
+}

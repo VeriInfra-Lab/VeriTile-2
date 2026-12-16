@@ -10,7 +10,9 @@ Exposes:
   repaired K6 CTAs and all `W` per-rank host-return reader actors `hostActor d = .rank d.val`
   with non-empty read footprint `hostReadSet` under arbitrary `reach : ShmemReach`, including
   strict `.ownRank` and `.global`).
-- Capacity and signal preconditions (`FitsCapacity`, `InitializedSignals`, `FreshSignals`).
+- Capacity, signal, and B3(b) join-bookkeeping preconditions (`FitsCapacity`,
+  `InitializedSignals`, `FreshSignals`, `InitializedJoinWords`, `joinWord`, `joinBookkeeping`,
+  `joinUse`).
 - The source-staged split-header invariant (`HeaderInput`).
 - Direct source-correspondence theorems connecting `Params.dataTx`, `Params.headerTx`,
   `Params.notify`, `Params.waitFor`, and `Params.putsThreshold` to the compiled repaired BF16 K6
@@ -24,6 +26,10 @@ abbrev HeaderInput := Delivered.HeaderInput
 abbrev FitsCapacity := GridCompleted.Params.FitsCapacity
 abbrev InitializedSignals := GridCompleted.Params.InitializedSignals
 abbrev FreshSignals := HostReturnGrid.FreshSignals
+abbrev InitializedJoinWords := HostReturnGrid.InitializedJoinWords
+abbrev joinWord := @HostReturnGrid.joinWord
+abbrev joinBookkeeping := HostReturnGrid.joinBookkeeping
+abbrev joinUse := @HostReturnGrid.joinUse
 abbrev hostReturnLaunch := HostReturnGrid.launch
 abbrev hostActor := @HostReturnGrid.hostActor
 abbrev hostJoin := HostReturnGrid.hostJoin

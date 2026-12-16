@@ -5,8 +5,10 @@ import VeriTile.TileLang.DSL.Accepted
 `Program.bind` gives the outer parameters of a quoted source Lean values. Its
 argument list may contain Lean variables, so `fun num_stages => p.bind
 [(`num_stages, .integer num_stages)]` is a term in which `num_stages` stays free.
-Binding also substitutes the straight-line static assignments of the prelude.
-Static branches and macro expansion belong to #90 (coordinator decision Q3).
+Binding also substitutes the straight-line static assignments of the prelude and
+takes the arm of each prelude branch that its condition selects (#90, A3.8): the
+condition must evaluate after binding (`evalStatic`), else binding fails. Macro
+expansion and the static branches of the launch body are `Program.expand` (#90).
 
 Binding fails closed rather than change meaning (coordinator decisions on #787):
 a bound name that the body rebinds, writes, or uses as a buffer, callee or
@@ -29,7 +31,8 @@ direct JIT kernel, the symbolic dimensions declared by `T.const` or `T.dynamic`,
 and the tensors created by `T.empty`.
 
 Both functions are structural, so they reduce by `rfl` when the bound values
-contain free variables. Neither checks admission; `Program.accepted` is a
+contain free variables. A dimension expression with static operands is the
+exception: its overflow guard needs the values (#1297). Neither checks admission; `Program.accepted` is a
 separate decision. -/
 namespace VeriTile.TileLang
 open Lean
@@ -259,27 +262,89 @@ def referringTo (σ : Bindings) (names : List Name) : Option (Name × Name) :=
 private def reassigned (k r : Name) : Except String α :=
   .error s!"consumed value {k} refers to {r}, which the prelude assigns again or later"
 
+/-- A Python value of a static condition: an integer or a Boolean. -/
+inductive PyValue where
+  | int (n : Int)
+  | bool (b : Bool)
+  deriving Repr, DecidableEq
+
+/-- Python truthiness, which the pinned `unwrap_cond` applies to a condition that is not a
+TIR expression (`tilelang/language/eager/builder.py` L115–133). -/
+def PyValue.truthy : PyValue → Bool
+  | .int n => n != 0
+  | .bool b => b
+
+/-- Evaluate a closed integer or Boolean expression as CPython does (A3.8, #90): exact
+integers, floor division and modulo, `^` on non-negative operands, and comparisons. A
+name, a float, a string, a call, a load or an operation that would give a float, mix
+`bool` with `int` or raise is an error, never a guess. -/
+def evalStatic : Value → Except String PyValue
+  | .integer n => pure (.int n)
+  | .boolean b => pure (.bool b)
+  | .neg x => do
+    let .int n ← evalStatic x | throw "unary minus of a Boolean is not evaluated statically"
+    pure (.int (-n))
+  | .conditional yes c no => do
+    -- CPython evaluates only the chosen operand.
+    if (← evalStatic c).truthy then evalStatic yes else evalStatic no
+  | .binary op x y => do
+    match op, ← evalStatic x, ← evalStatic y with
+    | .eq, .bool a, .bool b => pure (.bool (a == b))
+    | .ne, .bool a, .bool b => pure (.bool (a != b))
+    | op, .int a, .int b => match op with
+      | .add => pure (.int (a + b))
+      | .sub => pure (.int (a - b))
+      | .mul => pure (.int (a * b))
+      | .floorDiv => if b == 0 then throw "integer division by zero" else pure (.int (a.fdiv b))
+      | .mod => if b == 0 then throw "integer modulo by zero" else pure (.int (a.fmod b))
+      | .pow => if b < 0 then throw "a negative exponent gives a float" else pure (.int (a ^ b.toNat))
+      | .xor =>
+        if a < 0 || b < 0 then throw "^ of a negative integer is not evaluated statically"
+        else pure (.int (Int.ofNat (a.toNat ^^^ b.toNat)))
+      | .lt => pure (.bool (decide (a < b)))
+      | .gt => pure (.bool (decide (a > b)))
+      | .le => pure (.bool (decide (a ≤ b)))
+      | .ge => pure (.bool (decide (a ≥ b)))
+      | .eq => pure (.bool (a == b))
+      | .ne => pure (.bool (a != b))
+      | .div => throw "/ gives a float"
+      | .and | .or => throw "and/or are outside the TileLang admission"
+    | _, _, _ => throw "operator on a Boolean is not evaluated statically"
+  | _ => throw "not a closed integer or Boolean expression"
+
+/-- The branch a static condition selects, or an error naming the condition. -/
+def staticBranch (c : Value) : Except String Bool :=
+  match evalStatic c with
+  | .ok v => .ok v.truthy
+  | .error e => .error s!"static branch condition {repr c} is not evaluated: {e}"
+
+mutual
 /-- Consume straight-line prelude assignments into the bindings and keep the
 statements that declare tensors, dimensions or assertions, substituted. An
 assignment to a name that an earlier binding refers to is an error: the binding
 would be redirected to the new value, or refers to the name before Python defines it. -/
 def prelude (σ : Bindings) : List Statement → Except String (Bindings × List Statement)
   | [] => .ok (σ, [])
-  | .assign (.variable n) v :: rest =>
-    if let some (k, r) := referringTo σ [n] then reassigned k r
-    else if creates v then do
-      let (σ', kept) ← prelude σ rest
-      return (σ', .assign (.variable n) (value σ v) :: kept)
-    else prelude ((n, value σ v) :: σ) rest
-  | .branch .. :: _ => .error "static branches are specialized by #90"
-  | s@(.assign p _) :: rest =>
-    if let some (k, r) := referringTo σ (placeTargets p) then reassigned k r
-    else do
-      let (σ', kept) ← prelude σ rest
-      return (σ', statement σ s :: kept)
   | s :: rest => do
-    let (σ', kept) ← prelude σ rest
-    return (σ', statement σ s :: kept)
+    let (σ₁, kept₁) ← preludeStatement σ s
+    let (σ₂, kept₂) ← prelude σ₁ rest
+    return (σ₂, kept₁ ++ kept₂)
+termination_by structural l => l
+/-- One prelude statement: the bindings after it and the statements it keeps. -/
+def preludeStatement (σ : Bindings) : Statement → Except String (Bindings × List Statement)
+  | .assign (.variable n) v =>
+    if let some (k, r) := referringTo σ [n] then reassigned k r
+    else if creates v then .ok (σ, [.assign (.variable n) (value σ v)])
+    else .ok ((n, value σ v) :: σ, [])
+  -- A3.8 (#90): a prelude branch runs in Python, so its condition is static after
+  -- binding; the arm it selects is bound like straight-line code.
+  | .branch c a b => do if ← staticBranch (value σ c) then prelude σ a else prelude σ b
+  | s@(.assign p _) =>
+    if let some (k, r) := referringTo σ (placeTargets p) then reassigned k r
+    else .ok (σ, [statement σ s])
+  | s => .ok (σ, [statement σ s])
+termination_by structural s => s
+end
 
 /-- Bind each outer parameter exactly once: an argument, or else its default. -/
 def outer (args : Bindings) : List Parameter → Except String Bindings
@@ -317,19 +382,32 @@ private def checkCapture (σ : Bindings) (used : List Name) : Except String Unit
   if let some (n, _) := σ.find? (used.contains ·.1) then
     throw s!"bound name {n} is rebound, written or used as a buffer, callee or attribute base"
 
+mutual
 /-- Every prelude assignment must read only names already in scope: parameters,
 layout helpers, enclosing macros (in a `prim_func` prelude), and earlier prelude
 declarations or assignments (#823). Run after `prelude` so `reassigned` keeps
 its diagnostic for forward references to later prelude declarations. -/
 def checkPreludeDefined (defined : List Name) : List Statement → Except String (List Name)
   | [] => .ok defined
-  | .assign p v :: rest =>
+  | s :: rest => do checkPreludeDefined (← checkStatementDefined defined s) rest
+termination_by structural l => l
+/-- The names defined after one prelude statement. Without the branch taken, only
+names both arms define are defined after a branch. -/
+def checkStatementDefined (defined : List Name) : Statement → Except String (List Name)
+  | .assign p v =>
     if let some r := (valueRefs v).find? fun n => sourceIdentifier n && !defined.contains n then
       let target := (placeTargets p).headD .anonymous
       .error s!"prelude assignment to {target} reads undefined name {r}"
-    else
-      checkPreludeDefined (placeTargets p ++ defined) rest
-  | _ :: rest => checkPreludeDefined defined rest
+    else .ok (placeTargets p ++ defined)
+  | .branch c a b => do
+    if let some r := (valueRefs c).find? fun n => sourceIdentifier n && !defined.contains n then
+      throw s!"prelude branch condition reads undefined name {r}"
+    let inA ← checkPreludeDefined defined a
+    let inB ← checkPreludeDefined defined b
+    return inA.filter inB.contains
+  | _ => .ok defined
+termination_by structural s => s
+end
 
 /-- The statements before the first launch. -/
 def preludeOf : List Statement → List Statement
@@ -392,10 +470,15 @@ inductive DType where
   | float16 | float32 | bfloat16 | int32 | int64 | bool
   deriving Repr, DecidableEq, BEq
 
-/-- One tensor dimension: a literal or bound value, or a symbolic dimension. -/
+/-- One tensor dimension: a literal or bound value, a symbolic dimension, or
+`+`, `*`, `//` or ceiling division with a symbolic operand (#1297). -/
 inductive Dim where
   | static (n : Nat)
   | dynamic (name : Name)
+  | add (a b : Dim)
+  | mul (a b : Dim)
+  | floorDiv (a b : Dim)
+  | ceilDiv (a b : Dim)
   deriving Repr, DecidableEq, BEq
 
 structure TensorSig where
@@ -426,10 +509,44 @@ def dtypeOf : Value → Except String DType
   | .ident (.str `T s) | .string s => dtypeNamed s
   | _ => .error "dtype must be a bound dtype value"
 
+/-- One operator of a dimension expression. Static operands are evaluated with
+the int32 scalar evaluator's guard (`signed int32 overflow`, `integer division
+by zero`); a symbolic operand keeps the expression symbolic. -/
+def arith (op : Nat → Nat → Nat) (symbolic : Dim → Dim → Dim) (division : Bool) (a b : Dim) :
+    Except String Dim := do
+  if division && b == .static 0 then throw "integer division by zero"
+  for d in [a, b] do
+    if let .static n := d then unless n < 2^31 do throw "signed int32 overflow"
+  match a, b with
+  | .static x, .static y =>
+    unless op x y < 2^31 do throw "signed int32 overflow"
+    return .static (op x y)
+  | _, _ => return symbolic a b
+
+def ceilDiv (x y : Nat) : Nat := (x + y - 1) / y
+
+/-- A shape entry: a literal, a declared dimension, or `+`, `*`, `//`,
+`T.ceildiv` over them. `math.ceil(a / b)` is ceiling division of static
+operands, equal to Python's `math.ceil` of the float quotient for int32
+operands (#1297). -/
 def dim (dims : List (Name × DType)) : Value → Except String Dim
   | .integer n => .ok (.static n)
   | .ident n => if (dims.lookup n).isSome then .ok (.dynamic n) else .error s!"dimension {n} is not bound"
-  | _ => .error "a dimension expression requires #1297"
+  | .binary .add x y => do arith (· + ·) .add false (← dim dims x) (← dim dims y)
+  | .binary .mul x y => do arith (· * ·) .mul false (← dim dims x) (← dim dims y)
+  | .binary .floorDiv x y => do arith (· / ·) .floorDiv true (← dim dims x) (← dim dims y)
+  | .call `T.ceildiv [.pos x, .pos y] => do
+    let a ← dim dims x
+    let b ← dim dims y
+    -- The pinned TVM `ceildiv` folds `floordiv(a + b - 1, b)` in int32 and wraps.
+    if let (.static m, .static n) := (a, b) then
+      unless m + n - 1 < 2^31 do throw "signed int32 overflow"
+    arith ceilDiv .ceilDiv true a b
+  | .call `math.ceil [.pos (.binary .div x y)] => do
+    match ← dim dims x, ← dim dims y with
+    | a@(.static _), b@(.static _) => arith ceilDiv .ceilDiv true a b
+    | _, _ => throw "math.ceil needs static operands"
+  | _ => .error "a dimension expression admits only +, *, //, T.ceildiv and math.ceil(a / b)"
 
 def shapeDims (dims : List (Name × DType)) : List Value → Except String (List Dim)
   | [] => .ok []
@@ -488,12 +605,18 @@ def tensors (dims : List (Name × DType)) : List (Name × Value × Value) → Ex
   | [] => .ok []
   | (n, s, d) :: ts => return (← tensor dims n s d) :: (← tensors dims ts)
 
+/-- `T.Tensor(n, dtype)` with a scalar shape means `(n,)`, as in the pinned
+`TensorProxy.__call__` (the `fusedmoe` roots use it). `T.empty` differs and keeps its form. -/
+def annotatedShape : Value → Value
+  | s@(.list _) | s@(.tuple _) => s
+  | s => .tuple [s]
+
 def parameterTensors (dims : List (Name × DType)) (annotations : List (Name × Value × Value)) :
     List Parameter → Except String (List TensorSig)
   | [] => .ok []
-  | .tensor n s d :: ps => return (← tensor dims n s d) :: (← parameterTensors dims annotations ps)
+  | .tensor n s d :: ps => return (← tensor dims n (annotatedShape s) d) :: (← parameterTensors dims annotations ps)
   | .required n :: ps => match annotations.lookup n with
-    | some (s, d) => return (← tensor dims n s d) :: (← parameterTensors dims annotations ps)
+    | some (s, d) => return (← tensor dims n (annotatedShape s) d) :: (← parameterTensors dims annotations ps)
     | none => .error s!"outer parameter {n} is not bound"
   | .optional n _ :: _ => .error s!"outer parameter {n} is not bound"
 

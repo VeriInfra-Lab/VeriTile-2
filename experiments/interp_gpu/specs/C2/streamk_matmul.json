@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "streamk_matmul",
+    "lean": "VeriTile.Bench.Repairs.StreamK.TileChecked.first_waveSource",
+    "source": "bench/tritonbench_g/streamk_matmul/streamk_matmul.py::first_wave"
+  },
+  "grid": [
+    4
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 4,
+    "BLOCK_N": 4,
+    "BLOCK_K": 16,
+    "GROUP_M": 8
+  },
+  "arguments": [
+    {
+      "parameter": "A",
+      "buffer": "A"
+    },
+    {
+      "parameter": "B",
+      "buffer": "B"
+    },
+    {
+      "parameter": "C",
+      "buffer": "C"
+    },
+    {
+      "parameter": "M",
+      "value": 10
+    },
+    {
+      "parameter": "N",
+      "value": 9
+    },
+    {
+      "parameter": "K",
+      "value": 40
+    },
+    {
+      "parameter": "partials",
+      "buffer": "partials"
+    },
+    {
+      "parameter": "stride_am",
+      "value": 40
+    },
+    {
+      "parameter": "stride_ak",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bk",
+      "value": 9
+    },
+    {
+      "parameter": "stride_bn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_cm",
+      "value": 9
+    },
+    {
+      "parameter": "stride_cn",
+      "value": 1
+    },
+    {
+      "parameter": "total_full_tiles_streamk",
+      "value": 3
+    },
+    {
+      "parameter": "total_partial_tiles_streamk",
+      "value": 3
+    },
+    {
+      "parameter": "iters_per_tile",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "A": {
+          "dtype": "fp32",
+          "shape": [
+            10,
+            40
+          ],
+          "file": "tests/interp/fixtures/family_c2/streamk_matmul-in-A.tensor"
+        },
+        "B": {
+          "dtype": "fp32",
+          "shape": [
+            40,
+            9
+          ],
+          "file": "tests/interp/fixtures/family_c2/streamk_matmul-in-B.tensor"
+        },
+        "C": {
+          "dtype": "fp32",
+          "shape": [
+            10,
+            9
+          ],
+          "file": "tests/interp/fixtures/family_c2/streamk_matmul-in-C.tensor"
+        },
+        "partials": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/streamk_matmul-in-partials.tensor"
+        }
+      },
+      "expected": {
+        "C": "tests/interp/fixtures/family_c2/streamk_matmul-out-C.tensor",
+        "partials": "tests/interp/fixtures/family_c2/streamk_matmul-out-partials.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "C",
+      "dtype": "fp32",
+      "shape": [
+        10,
+        9
+      ]
+    },
+    {
+      "name": "partials",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        4,
+        4
+      ]
+    }
+  ]
+}

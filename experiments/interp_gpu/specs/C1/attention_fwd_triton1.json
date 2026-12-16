@@ -1,0 +1,129 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "attention_fwd_triton1",
+    "lean": "VeriTile.Bench.Repairs.AttentionFwdTriton1TileChecked.runtimeKernel",
+    "source": "bench/tritonbench_g/attention_fwd_triton1/attention_fwd_triton1.py::attention_fwd_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BT": 2,
+    "BD": 2,
+    "NT": 2,
+    "STORE": 1,
+    "IFCOND": 1
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "h",
+      "buffer": "h"
+    },
+    {
+      "parameter": "o",
+      "buffer": "o"
+    },
+    {
+      "parameter": "s_qh",
+      "value": 6
+    },
+    {
+      "parameter": "s_qt",
+      "value": 2
+    },
+    {
+      "parameter": "s_qd",
+      "value": 1
+    },
+    {
+      "parameter": "s_hh",
+      "value": 8
+    },
+    {
+      "parameter": "s_ht",
+      "value": 2
+    },
+    {
+      "parameter": "T",
+      "value": 3
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_fwd_triton1-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_fwd_triton1-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_fwd_triton1-in-v.tensor"
+        }
+      },
+      "expected": {
+        "h": "tests/interp/fixtures/family_c1/attention_fwd_triton1-out-h.tensor",
+        "o": "tests/interp/fixtures/family_c1/attention_fwd_triton1-out-o.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "h",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "o",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3,
+        2
+      ]
+    }
+  ]
+}

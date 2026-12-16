@@ -1,37 +1,40 @@
 import bench.dist.tutorials.T04.Proofs.GridCompleted
 import bench.dist.tutorials.T04.Proofs.HostRace
+import VeriTile.Dist.CurrentStreamOrder.Source
 
 /-! Single-scheduler full-grid (`W × W`, host width `H`) launch for repaired K6
 (`all_to_all_dispatch_repaired` and `all_to_all_combine_repaired`) with explicit per-rank
-host-return observation actors (`Agent.rank d.val`) in the same `Dist.Launch`.
+host-return observation actors (`Agent.rank d.val`) in the same `Dist.Launch`, routed through
+the registered B3(b) `CurrentStreamOrder` bookkeeping (`same_rank_current_stream_order`).
 
 Combines in one `Dist.Launch` (parameterized by `reach : ShmemReach`, so every theorem holds
 under both strict `.ownRank` reach and `.global` reach):
 - All `W × W` kernel CTAs (`Delivered.owner q`), executing the entry CTA barrier, data put,
   optional dispatch header put, NVSHMEM fence, optional b1 issuer quiet (`withQuiet`), exit CTA
-  barrier, thread-0 `SET`, thread-0 `EQ`, and a GPU-scope kernel-exit arrival (`ctaExit q`) on
-  rank `q.1`'s local completion rendezvous `.rendezvous q.1.val`.
+  barrier, thread-0 `SET`, thread-0 `EQ`, and a GPU-scope B3(b) completion release (`ctaExit q =
+  (joinBookkeeping p.W q.1).release`) on rank `q.1`'s fresh model-private word `joinWord q.1`.
 - All `W` explicit host-return reader actors (`Agent.rank d.val`), synchronizing with all `W`
-  CTAs on rank `d` via `.rendezvous d.val` (`.atomic .gpu .release`/`.acquire`, threshold `W + 1`)
-  and then executing a non-empty host-return read segment (`hostReadSegment`) whose declared read
-  footprint covers every delivered BF16 payload cell (all `W` senders, all `H` columns) and (in
-  dispatch) every delivered int32 split-header cell arriving on rank `d`.
+  CTAs on rank `d` via `(joinBookkeeping p.W d).acquire` (`.wait (.word (joinWord d)) .ge W
+  (.atomic .gpu .acquire)`) and then executing a non-empty host-return read segment
+  (`hostReadSegment`) whose declared read footprint covers every delivered BF16 payload cell (all
+  `W` senders, all `H` columns) and (in dispatch) every delivered int32 split-header cell arriving
+  on rank `d`.
 
-The host join encodes the B3(b) same-rank stream order from the K6 launch to the host reads at
-`T04:582–598` and `626–633` as a launch-level roster; it is not a registered B3(b) use, and the
-trust report does not list it.
+The host join routes through `CurrentStreamOrder.sourceCompletion` using T04's two registered
+B3(b) `same_rank_current_stream_order` uses (`T04:552-569 → T04:582-598` in dispatch and
+`T04:607-625 → T04:626-633` in combine), so `#print_trust_assumptions` reports
+`same_rank_current_stream_order (semantic source)` on every positive HB/DRF/Safe/ImplementsAll/
+Completes theorem, and `check_counting_edges.py` adds 0 new direct counting edges.
 
-Proves (for arbitrary `W, e, M, H > 0, bank, roundCount, count` and any `reach : ShmemReach`,
-with no direct `CountingEdge` HB step — the delivery-to-quiet wait enters only through the signed
-M6 `QuietCompletionEdge` (#819 Decision A) — and `Trust assumptions: none` for the Lean kernel
-trust report):
+Proves (for arbitrary `W, e, M, H > 0, bank, roundCount, count` and any `reach : ShmemReach`):
 1. `sound_launch`: unconditional `SoundLaunch` (all 7 fields including M2 `RosterDiscipline` for
-   both CTA `.phase` and rank-local `.rendezvous` rosters, and `FootprintSound` for the non-empty
-   host-return read segments).
-2. With `withQuiet = true`, `FitsCapacity`, `InitializedSignals`, and `FreshSignals` (note that
-   `can_complete_from_every_prefix` needs neither `withQuiet` nor `FreshSignals`):
+   CTA `.phase` rosters and `FootprintSound` for the non-empty host-return read segments;
+   `Trust assumptions: none`).
+2. With `withQuiet = true`, `FitsCapacity`, `InitializedSignals`, `FreshSignals`,
+   `InitializedJoinWords`, and `orders : ∀ d, Assumption.same_rank_current_stream_order (joinUse ...)`:
    - `delivery_hb_host_read`: every NBI data or header delivery happens-before the destination
-     rank's host-return read via signed M6 `QuietCompletionEdge` → PO → `RoundEdge` → PO.
+     rank's host-return read via signed M6 `QuietCompletionEdge` → `CurrentStreamOrder.sourceCompletion`
+     → PO.
    - `drf`: full-grid `DRF` including all host-return reads against all NBI deliveries across
      every reachable schedule.
    - `no_fault`, `safe`, `can_complete_from_every_prefix`, `completes`.
@@ -39,13 +42,15 @@ trust report):
      S7 `AllToAllV`, with explicit host-return observation on every rank `d : Fin W` in the same
      scheduler history, plus `host_join_implies_delivered` at the exact per-rank host-return point
      even before other ranks finish.
-3. Full-grid missing-quiet negative (`withQuiet = false`, on the same `launch`):
-   - `unquiet_data_race_and_fault` (for any route `q = (s, d)` with `0 < layout.count s d`, both
-     dispatch and combine) and `unquiet_header_race_and_fault` (for any route `q = (s, d)` in
-     dispatch, even when payload count is 0): exhibits a reachable post-`EQ`/post-`hostJoin` cut
-     with a concrete `Fault` and stale pre-delivery cell, followed by an adjacent delivery +
-     host-return read producing a signed `DataRace` (`¬ DRF`), and extends that raced prefix to a
-     `Complete` configuration that still carries the `DataRace`. -/
+3. Full-grid negatives on the same `launch` (`Trust assumptions: none`):
+   - Missing quiet (`withQuiet = false`): `unquiet_data_race_and_fault` and
+     `unquiet_header_race_and_fault` exhibit a reachable post-`EQ`/post-`hostJoin` cut with a
+     concrete `Fault` and stale pre-delivery cell, followed by an adjacent delivery + host-return
+     read producing a signed `DataRace` (`¬ DRF`, `¬ Safe`) persisting into a `Complete` run.
+   - Join bookkeeping controls: `join_blocks_before_cta_exit` (at initial `joinWord = 0`,
+     `hostJoin` blocks before CTAs exit) and `stale_join_allows_premature_host_read` (even with
+     `withQuiet = true`, a stale `joinWord = W` gives a run containing the host read and a delivery
+     of `dataTx q` with a signed `DataRace`, `¬ DRF`, `¬ Safe`). -/
 
 namespace VeriTile.Bench.T04.HostReturnGrid
 open VeriTile.Triton VeriTile.Dist
@@ -57,7 +62,7 @@ open private deliverMemory bumpMem from VeriTile.Dist.Exec
 open private copy_eq copy_frame copy_hit unique_dest from bench.dist.tutorials.T04.Proofs.Delivered
 noncomputable section
 
-/-! ### Actors, emissions, rosters, and single-scheduler launch -/
+/-! ### Actors, B3(b) `CurrentStreamOrder` bookkeeping, emissions, and single-scheduler launch -/
 
 /-- Host-return reader actor on rank `d`. -/
 def hostActor {W : Nat} (d : Fin W) : Agent := .rank d.val
@@ -67,26 +72,52 @@ def hostRank (W : Nat) : Agent → Option (Fin W)
   | .rank r => if h : r < W then some ⟨r, h⟩ else none
   | _ => none
 
-/-- GPU-scope CTA-exit arrival on rank `q.1`'s kernel-completion rendezvous. -/
+/-- Fresh model-private B3(b) bookkeeping word on rank `d`, disjoint from all source payload,
+header, and signal regions (`"src"`, `"dst"`, `"splits_src"`, `"splits_dst"`, `"flag"`). -/
+def joinWord {W : Nat} (d : Fin W) : Addr :=
+  ⟨.global d.val, "t04_host_join", 0⟩
+
+/-- Reserved non-bookkeeping address footprint (all source input, output, payload, header, and
+signal cells). -/
+def joinReserved : Set Addr :=
+  { a | a.region ≠ "t04_host_join" }
+
+/-- All `W` K6 CTA completion participants on rank `d`. -/
+def joinParticipants (W : Nat) (d : Fin W) : List Agent :=
+  (List.finRange W).map (fun s => Delivered.owner (d, s))
+
+/-- Registered B3(b) `CurrentStreamOrder.Bookkeeping` for rank `d`'s K6-to-host join. -/
+def joinBookkeeping (W : Nat) (d : Fin W) : CurrentStreamOrder.Bookkeeping where
+  word := joinWord d
+  reserved := joinReserved
+  participants := joinParticipants W d
+
+/-- Registered B3(b) `CurrentStreamOrder.Use` for rank `d`'s K6 launch → host reads
+(`T04:552-569 → T04:582-598` in dispatch; `T04:607-625 → T04:626-633` in combine). -/
+def joinUse (combine : Bool) {W : Nat} (d : Fin W)
+    (stream : CurrentStreamOrder.StreamId) (launchAt readAt : Nat) : CurrentStreamOrder.Use :=
+  ⟨stream,
+   ⟨hostActor d, if combine then "T04:607-625" else "T04:552-569", 0⟩,
+   ⟨hostActor d, if combine then "T04:626-633" else "T04:582-598", 0⟩,
+   launchAt,
+   .queued stream readAt⟩
+
+/-- GPU-scope B3(b) CTA-exit completion release on rank `q.1`'s private join word. -/
 def ctaExit {W : Nat} (q : Route W) : Emission :=
-  ⟨Delivered.owner q, .bump ⟨.rendezvous q.1.val, .add, 1, .atomic .gpu .release⟩, .noValue⟩
+  ⟨Delivered.owner q, (joinBookkeeping W q.1).release, .noValue⟩
 
-/-- Host-return actor's own arrival on rank `d`'s kernel-completion rendezvous. -/
-def hostArrive {W : Nat} (d : Fin W) : Emission :=
-  ⟨hostActor d, .bump ⟨.rendezvous d.val, .add, 1, .atomic .gpu .release⟩, .noValue⟩
-
-/-- Host-return actor's GPU-scope stream join waiting for all `W` CTAs on rank `d` (plus itself). -/
+/-- Host-return actor's GPU-scope B3(b) stream join waiting for all `W` CTAs on rank `d`. -/
 def hostJoin (W : Nat) (d : Fin W) : Emission :=
-  ⟨hostActor d, .wait (.rendezvous d.val) .ge (W + 1) (.atomic .gpu .acquire), .noValue⟩
+  ⟨hostActor d, (joinBookkeeping W d).acquire, .noValue⟩
 
 /-- Full CTA communication plan in the host-return launch: repaired K6 CTA plan followed by
-its GPU-scope kernel-exit arrival on its rank's completion rendezvous. -/
+its GPU-scope B3(b) completion release on its rank's private join word. -/
 def ctaCode (p : Params) (q : Route p.W) : List Emission :=
   p.ctaCode q ++ [ctaExit q]
 
-/-- Host-return actor's synchronization events preceding its observation segment. -/
+/-- Host-return actor's synchronization event preceding its observation segment. -/
 def hostCode (W : Nat) (d : Fin W) : List Emission :=
-  [hostArrive d, hostJoin W d]
+  [hostJoin W d]
 
 /-- Complete per-agent event plan across all `W × W` CTAs and `W` host-return actors. -/
 def plan (p : Params) (a : Agent) : List Emission :=
@@ -111,22 +142,16 @@ def hostReadSegment (p : Params) (d : Fin p.W) : Segment :=
     reads := fun _ => hostReadSet p d
     writes := fun _ => ∅ }
 
-/-- Rank-local kernel-completion roster: rank `d`'s host actor plus all `W` CTAs on rank `d`. -/
-def rankRosterList (W : Nat) (d : Fin W) : List Agent :=
-  hostActor d :: (List.finRange W).map (fun s => Delivered.owner (d, s))
-
-def rankRoster (W : Nat) (r : Nat) : Option (List Agent) :=
-  if h : r < W then some (rankRosterList W ⟨r, h⟩) else none
-
 /-- Single-scheduler full-grid launch combining all `W × W` repaired K6 CTAs (data puts, header
-puts, fences, optional issuer quiets, CTA barriers, SET/EQ, kernel-exit arrival) and all `W`
-host-return observation actors under arbitrary `reach : ShmemReach` (`.ownRank` or `.global`). -/
+puts, fences, optional issuer quiets, CTA barriers, SET/EQ, B3(b) completion release) and all `W`
+host-return observation actors (B3(b) acquire wait + host-return read segment) under arbitrary
+`reach : ShmemReach` (`.ownRank` or `.global`). -/
 def launch (p : Params) (reach : ShmemReach) (w : CellWrites) : Launch Nat where
   program a :=
     ⟨fun pc =>
         match hostRank p.W a with
         | some d =>
-          if pc = 2 then hostReadSegment p d
+          if pc = 1 then hostReadSegment p d
           else ⟨a, some, fun _ => ∅, fun _ => ∅⟩
         | none => ⟨a, some, fun _ => ∅, fun _ => ∅⟩,
      fun pc _ =>
@@ -140,7 +165,6 @@ def launch (p : Params) (reach : ShmemReach) (w : CellWrites) : Launch Nat where
   abstractInitial _ := 0
   roster
     | .phase c 0 => some [.cta c]
-    | .rendezvous r => rankRoster p.W r
     | _ => none
   cells := w
 
@@ -150,7 +174,11 @@ signal-initialization finding). -/
 def FreshSignals (p : Params) (init : DistState) : Prop :=
   ∀ q : Route p.W, (init.cell (GridSignals.word p.bank q.1 q.2)).readAs .nat ≠ some p.roundCount
 
-/-! ### Basic actor, plan, and roster lemmas -/
+/-- Initial-zero precondition on rank-local B3(b) join bookkeeping words (`joinWord d`). -/
+def InitializedJoinWords (W : Nat) (init : DistState) : Prop :=
+  ∀ d : Fin W, (init.cell (joinWord d)).readAs .nat = some 0
+
+/-! ### Basic actor, bookkeeping, plan, and disjointness lemmas -/
 
 theorem hostRank_hostActor {W : Nat} (d : Fin W) : hostRank W (hostActor d) = some d := by
   simp [hostRank, hostActor, d.isLt]
@@ -175,38 +203,69 @@ theorem hostRank_owner {W : Nat} (q : Route W) : hostRank W (Delivered.owner q) 
 theorem hostActor_ne_owner {W : Nat} (d : Fin W) (q : Route W) : hostActor d ≠ Delivered.owner q := by
   intro h; cases h
 
+theorem joinWord_inj {W : Nat} {d₁ d₂ : Fin W} (h : joinWord d₁ = joinWord d₂) : d₁ = d₂ := by
+  have hs := congrArg Addr.space h
+  simp only [joinWord, Space.global.injEq] at hs
+  exact Fin.ext hs
+
+theorem joinWord_disjoint {W : Nat} (d : Fin W) (a : Addr)
+    (ha : a.region = "src" ∨ a.region = "dst" ∨ a.region = "splits_src" ∨
+          a.region = "splits_dst" ∨ a.region = "flag") :
+    joinWord d ≠ a := by
+  intro h
+  have hr := congrArg Addr.region h
+  simp only [joinWord] at hr
+  rcases ha with h1 | h2 | h3 | h4 | h5
+  · rw [h1] at hr; exact absurd hr (by decide)
+  · rw [h2] at hr; exact absurd hr (by decide)
+  · rw [h3] at hr; exact absurd hr (by decide)
+  · rw [h4] at hr; exact absurd hr (by decide)
+  · rw [h5] at hr; exact absurd hr (by decide)
+
+theorem joinWord_ne_flag {W : Nat} (d : Fin W) (bank : Nat) (s r : Fin W) :
+    GridSignals.word bank s r ≠ joinWord d := by
+  intro h
+  have hr := congrArg Addr.region h
+  simp [GridSignals.word, joinWord] at hr
+
+theorem joinParticipants_length (W : Nat) (d : Fin W) : (joinParticipants W d).length = W := by
+  simp [joinParticipants]
+
+theorem joinParticipants_nodup (W : Nat) (d : Fin W) : (joinParticipants W d).Nodup :=
+  (List.nodup_finRange W).map (fun _ _ h => congrArg Prod.snd (Params.owner_inj h))
+
+theorem owner_mem_joinParticipants (W : Nat) (d s : Fin W) :
+    Delivered.owner (d, s) ∈ joinParticipants W d :=
+  List.mem_map.mpr ⟨s, List.mem_finRange s, rfl⟩
+
+theorem joinUse_admitted (combine : Bool) {W : Nat} (d : Fin W)
+    (stream : CurrentStreamOrder.StreamId) (launchAt readAt : Nat)
+    (hr : stream.rank = d.val) (ho : launchAt < readAt) :
+    (joinUse combine d stream launchAt readAt).Admitted := by
+  cases combine <;>
+    simp [joinUse, CurrentStreamOrder.Use.Admitted, hostActor, Agent.rankOf, hr, ho]
+
+theorem joinBookkeeping_valid (combine : Bool) {W : Nat} (d : Fin W)
+    (stream : CurrentStreamOrder.StreamId) (launchAt readAt : Nat)
+    (hr : stream.rank = d.val) :
+    (joinBookkeeping W d).Valid (joinUse combine d stream launchAt readAt) := by
+  refine ⟨by simp [joinBookkeeping, joinWord, joinUse, hr],
+    by simp [joinBookkeeping, joinWord, joinReserved],
+    joinParticipants_nodup W d, ?_, ?_⟩
+  · intro hempty
+    have hmem := owner_mem_joinParticipants W d d
+    change Delivered.owner (d, d) ∈ (joinBookkeeping W d).participants at hmem
+    rw [hempty] at hmem
+    cases hmem
+  · intro a ha
+    obtain ⟨s, _, rfl⟩ := List.mem_map.mp ha
+    simp [Delivered.owner, Agent.rankOf, joinUse, hr]
+
 theorem plan_owner (p : Params) (q : Route p.W) : plan p (Delivered.owner q) = ctaCode p q := by
   simp [plan, Params.agentRoute_owner]
 
 theorem plan_host (p : Params) (d : Fin p.W) : plan p (hostActor d) = hostCode p.W d := by
   simp [plan, agentRoute_hostActor, hostRank_hostActor]
-
-theorem rankRosterList_length (W : Nat) (d : Fin W) : (rankRosterList W d).length = W + 1 := by
-  simp [rankRosterList]
-
-theorem rankRosterList_nodup (W : Nat) (d : Fin W) : (rankRosterList W d).Nodup := by
-  unfold rankRosterList
-  rw [List.nodup_cons]
-  constructor
-  · intro hm
-    obtain ⟨s, _, hs⟩ := List.mem_map.mp hm
-    exact (hostActor_ne_owner d (d, s)) hs.symm
-  · exact (List.nodup_finRange W).map (fun _ _ h => congrArg Prod.snd (Params.owner_inj h))
-
-theorem mem_rankRosterList_iff {W : Nat} {d : Fin W} {a : Agent} :
-    a ∈ rankRosterList W d ↔ a = hostActor d ∨ ∃ s : Fin W, a = Delivered.owner (d, s) := by
-  simp only [rankRosterList, List.mem_cons, List.mem_map, List.mem_finRange, true_and, eq_comm]
-
-theorem hostActor_mem_rankRosterList (W : Nat) (d : Fin W) : hostActor d ∈ rankRosterList W d :=
-  mem_rankRosterList_iff.mpr (Or.inl rfl)
-
-theorem owner_mem_rankRosterList (W : Nat) (d s : Fin W) :
-    Delivered.owner (d, s) ∈ rankRosterList W d :=
-  mem_rankRosterList_iff.mpr (Or.inr ⟨s, rfl⟩)
-
-theorem rankRoster_eq_some {W : Nat} (d : Fin W) :
-    rankRoster W d.val = some (rankRosterList W d) := by
-  simp [rankRoster, d.isLt]
 
 private def ctaBaseLen (p : Params) : Nat :=
   (if p.combine then 0 else 1) + (if p.withQuiet then 1 else 0) + 8
@@ -245,7 +304,7 @@ private theorem ctaEmit_cases {p : Params} {q : Route p.W} {x : Emission} (hx : 
   cases hc : p.combine <;> cases hq : p.withQuiet <;> simp [hc, hq] at hx <;> tauto
 
 private theorem hostEmit_cases {W : Nat} {d : Fin W} {x : Emission} (hx : x ∈ hostCode W d) :
-    x = hostArrive d ∨ x = hostJoin W d := by
+    x = hostJoin W d := by
   simpa [hostCode] using hx
 
 /-! ### Position invariant and per-agent event tracking -/
@@ -449,26 +508,26 @@ private theorem segment_classified {p : Params} {reach : ShmemReach} {w : CellWr
             cases hr : hostRank p.W a with
             | none => exact Or.inl ⟨rfl, rfl⟩
             | some d =>
-              by_cases hpc2 : pc = 2
-              · subst hpc2
+              by_cases hpc1 : pc = 1
+              · subst hpc1
                 exact Or.inr ⟨d, hostActor_of_hostRank hr, rfl, rfl⟩
-              · simp [hpc2]
+              · simp [hpc1]
         · intro d hpcNone
           by_cases hEq : hostActor d = actor
           · subst hEq
             have hpos := runPosition hpre (hostActor d)
             rw [atPC, plan_host] at hpos
-            have hle : pc ≤ 2 := hpos.1
+            have hle : pc ≤ 1 := hpos.1
             have hnone' : ((launch p reach w).program (hostActor d)).next pc s.mem = .finish := by
               dsimp only at hpcNone
               rw [Function.update_self] at hpcNone
               cases hn : ((launch p reach w).program (hostActor d)).next pc s.mem with
               | finish => rfl
               | emitGroup _ _ _ => simp [hn, Next.cursor] at hpcNone
-            have hpc2 : pc = 2 := by
+            have hpc1 : pc = 1 := by
               simp only [launch, plan_host, hostCode] at hnone'
               interval_cases pc <;> simp at hnone' ⊢
-            subst hpc2
+            subst hpc1
             simp [launch, hostRank_hostActor, hostReadSegment]
           · dsimp only at hpcNone
             rw [Function.update_of_ne hEq] at hpcNone
@@ -485,11 +544,11 @@ private theorem segment_classified {p : Params} {reach : ShmemReach} {w : CellWr
             rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self] at hget
             simp only [List.getElem?_cons_zero, Option.some.injEq, Occurrence.segment.injEq] at hget
             obtain ⟨rfl, rfl, rfl⟩ := hget
-            have hpc2 : pc = 2 := by
-              by_contra hne2
+            have hpc1 : pc = 1 := by
+              by_contra hne1
               apply hne
-              simp [launch, hostRank_hostActor, hne2]
-            subst hpc2
+              simp [launch, hostRank_hostActor, hne1]
+            subst hpc1
             have hpos := runPosition hpre (hostActor d)
             rw [atPC, plan_host] at hpos
             have hjoinMem : hostJoin p.W d ∈ programEvents s.history (hostActor d) := by
@@ -636,8 +695,8 @@ private theorem countP_initiate_le_one {p : Params} {reach : ShmemReach} {w : Ce
         | none => simp [hr] at hxin
         | some d =>
           rw [hr] at hxin
-          rcases hostEmit_cases hxin with rfl | rfl <;>
-            simp [hostArrive, hostJoin] at hpred
+          cases hostEmit_cases hxin
+          simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire] at hpred
       | some q =>
         rw [hq] at hxin
         have ha : a = Delivered.owner q := Params.owner_of_agentRoute hq
@@ -645,7 +704,8 @@ private theorem countP_initiate_le_one {p : Params} {reach : ShmemReach} {w : Ce
         have htx : t = p.dataTx q ∨ (p.combine = Bool.false ∧ t = p.headerTx q) := by
           rcases ctaEmit_cases hxin with rfl | rfl | rfl | ⟨hc, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
           all_goals try (simp [Params.arrive, Params.atPhase, Params.fence, Params.quietWait,
-            Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hpred)
+            Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+            ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hpred)
           · exact Or.inl (Event.initiate.inj hpred).symm
           · exact Or.inr ⟨hc, (Event.initiate.inj hpred).symm⟩
         have hsame_actor : ∀ o' ∈ f.history,
@@ -672,14 +732,15 @@ private theorem countP_initiate_le_one {p : Params} {reach : ShmemReach} {w : Ce
                   | none => simp [hr'] at hyin
                   | some d' =>
                     rw [hr'] at hyin
-                    rcases hostEmit_cases hyin with rfl | rfl <;>
-                      simp [hostArrive, hostJoin] at hyEq
+                    cases hostEmit_cases hyin
+                    simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire] at hyEq
                 | some q' =>
                   rw [hq'] at hyin
                   have hb : b = Delivered.owner q' := Params.owner_of_agentRoute hq'
                   rcases ctaEmit_cases hyin with rfl | rfl | rfl | ⟨hc', rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
                   all_goals try (simp [Params.arrive, Params.atPhase, Params.fence, Params.quietWait,
-                    Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hyEq)
+                    Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                    ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hyEq)
                   · have hteq := Event.initiate.inj hyEq
                     rcases htx with rfl | ⟨_, rfl⟩
                     · exact hba (hb.trans (congrArg Delivered.owner (Params.dataTx_inj p hteq)))
@@ -696,12 +757,14 @@ private theorem countP_initiate_le_one {p : Params} {reach : ShmemReach} {w : Ce
         · unfold ctaCode Params.ctaCode
           cases hcb : p.combine <;> cases hqw : p.withQuiet <;>
             simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit,
+              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+              ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
               Ne.symm (p.dataTx_ne_headerTx q q)]
         · unfold ctaCode Params.ctaCode
           cases hqw : p.withQuiet <;>
             simp [hc, Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit,
+              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+              ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
               p.dataTx_ne_headerTx q q]
   · have hz : f.history.countP pred = 0 :=
       List.countP_eq_zero.mpr fun o ho => by
@@ -774,7 +837,7 @@ private theorem runTicketsAndDelivered {p : Params} {reach : ShmemReach} {w : Ce
                   | none => simp [hr] at hin
                   | some d =>
                     rw [hr] at hin
-                    rcases hostEmit_cases hin with h_ | h_ <;> cases h_
+                    have h_ := hostEmit_cases hin; cases h_
                 | some q =>
                   rw [hq] at hin
                   rcases ctaEmit_cases hin with h_ | h_ | h_ | ⟨hc, h_⟩ | h_ | ⟨_, h_⟩ | h_ | h_ | h_ | h_
@@ -799,6 +862,99 @@ private theorem runTicketsAndDelivered {p : Params} {reach : ShmemReach} {w : Ce
           · exact ⟨q, hown, Or.inr ⟨hc, htr⟩⟩
   exact go run ⟨[], .nil _⟩ ⟨by simp [Launch.initial], by simp [Launch.initial]⟩
 
+private theorem sum_fin_indicator {W : Nat} (s₀ : Fin W) (g : Fin W → Nat)
+    (hg : ∀ s, s ≠ s₀ → g s = 0) : ((List.finRange W).map g).sum = g s₀ := by
+  have go : ∀ (xs : List (Fin W)), xs.Nodup → s₀ ∈ xs → (xs.map g).sum = g s₀ := by
+    intro xs hnd hm
+    induction xs with
+    | nil => cases hm
+    | cons y ys ih =>
+      rw [List.nodup_cons] at hnd
+      rw [List.map_cons, List.sum_cons]
+      rcases List.mem_cons.mp hm with rfl | hys
+      · have hz : (ys.map g).sum = 0 := List.sum_eq_zero (fun v hv => by
+          obtain ⟨s, hs, rfl⟩ := List.mem_map.mp hv
+          exact hg s (fun h => hnd.1 (h ▸ hs)))
+        omega
+      · have hne : y ≠ s₀ := fun h => hnd.1 (h ▸ hys)
+        rw [hg y hne, Nat.zero_add]
+        exact ih hnd.2 hys
+  exact go (List.finRange W) (List.nodup_finRange W) (List.mem_finRange s₀)
+
+private theorem sum_fin_add {W : Nat} (g₁ g₂ : Fin W → Nat) :
+    ((List.finRange W).map (fun s => g₁ s + g₂ s)).sum =
+      ((List.finRange W).map g₁).sum + ((List.finRange W).map g₂).sum := by
+  induction List.finRange W with
+  | nil => simp
+  | cons y ys ih => simp [ih]; omega
+
+private def exitCount (p : Params) (h : History) (d : Fin p.W) : Nat :=
+  ((List.finRange p.W).map fun s' =>
+    (programEvents h (Delivered.owner (d, s'))).countP
+      (fun e => decide (e.event = (ctaExit (d, s')).event))).sum
+
+private theorem exitCount_append_non_exit (p : Params) (h : History) (o : Occurrence) (d : Fin p.W)
+    (hnon : ∀ s' : Fin p.W, o ≠ .issued (Delivered.owner (d, s')) (ctaExit (d, s')))
+    (hnonEv : ∀ s' : Fin p.W, ∀ e : Emission, o = .issued (Delivered.owner (d, s')) e →
+      e.event ≠ (ctaExit (d, s')).event) :
+    exitCount p (h ++ [o]) d = exitCount p h d := by
+  unfold exitCount
+  apply congrArg List.sum
+  apply List.map_congr_left
+  intro s' _
+  cases o with
+  | segment _ _ _ => simp [programEvents, List.filterMap_append]
+  | delivered _ _ _ => simp [programEvents, List.filterMap_append]
+  | issued b e =>
+    by_cases heq : b = Delivered.owner (d, s')
+    · subst heq
+      have hne := hnonEv s' e rfl
+      simp [programEvents, List.filterMap_append, List.countP_append, hne]
+    · simp [programEvents, List.filterMap_append, heq]
+
+private theorem exitCount_append_exit (p : Params) (h : History) (q : Route p.W) (d : Fin p.W) :
+    exitCount p (h ++ [.issued (Delivered.owner q) (ctaExit q)]) d =
+      exitCount p h d + (if q.1 = d then 1 else 0) := by
+  unfold exitCount
+  by_cases hdd : q.1 = d
+  · simp only [hdd, ↓reduceIte]
+    have hsplit : ∀ s' : Fin p.W,
+        (programEvents (h ++ [.issued (Delivered.owner q) (ctaExit q)]) (Delivered.owner (d, s'))).countP
+          (fun e => decide (e.event = (ctaExit (d, s')).event)) =
+        (programEvents h (Delivered.owner (d, s'))).countP
+          (fun e => decide (e.event = (ctaExit (d, s')).event)) +
+        (if s' = q.2 then 1 else 0) := by
+      intro s'
+      by_cases hss : s' = q.2
+      · subst hss
+        have hqEq : q = (d, q.2) := Prod.ext hdd rfl
+        conv_lhs => rw [hqEq]
+        simp [programEvents, List.filterMap_append, List.countP_append]
+      · have hneO : Delivered.owner q ≠ Delivered.owner (d, s') :=
+          fun h' => hss (congrArg Prod.snd (Params.owner_inj h')).symm
+        simp [programEvents, List.filterMap_append, hneO, hss]
+    have hmap : ((List.finRange p.W).map fun s' =>
+          (programEvents (h ++ [.issued (Delivered.owner q) (ctaExit q)]) (Delivered.owner (d, s'))).countP
+            (fun e => decide (e.event = (ctaExit (d, s')).event))).sum =
+        ((List.finRange p.W).map fun s' =>
+          (programEvents h (Delivered.owner (d, s'))).countP
+            (fun e => decide (e.event = (ctaExit (d, s')).event))).sum +
+        ((List.finRange p.W).map fun s' => if s' = q.2 then 1 else 0).sum := by
+      rw [← sum_fin_add]
+      apply congrArg List.sum
+      apply List.map_congr_left
+      intro s' _; exact hsplit s'
+    have h1 : ((List.finRange p.W).map fun s' => if s' = q.2 then 1 else 0).sum = 1 := by
+      simpa using sum_fin_indicator q.2 (fun s' => if s' = q.2 then 1 else 0) (fun s' hs' => by simp [hs'])
+    rw [hmap, h1]
+  · simp only [hdd, ↓reduceIte, Nat.add_zero]
+    apply congrArg List.sum
+    apply List.map_congr_left
+    intro s' _
+    have hneO : Delivered.owner q ≠ Delivered.owner (d, s') :=
+      fun h' => hdd (congrArg Prod.fst (Params.owner_inj h'))
+    simp [programEvents, List.filterMap_append, hneO]
+
 private structure ValueInv (p : Params) (init : DistState) (s : Config Nat) : Prop where
   srcSame : ∀ addr : Addr, addr.region = "src" → s.mem.cell addr = init.cell addr
   splitSrcSame : ∀ addr : Addr, addr.region = "splits_src" → s.mem.cell addr = init.cell addr
@@ -816,6 +972,8 @@ private structure ValueInv (p : Params) (init : DistState) (s : Config Nat) : Pr
     s.mem.cell (GridSignals.word p.bank q.1 q.2) = init.cell (GridSignals.word p.bank q.1 q.2) ∨
     ∃ rIdx < s.history.length,
       s.history[rIdx]? = some (.issued (Delivered.owner q) (p.notify q))
+  joinWordVal : InitializedJoinWords p.W init → ∀ d : Fin p.W,
+    (s.mem.cell (joinWord d)).readAs .nat = some (exitCount p s.history d)
 
 private theorem deliver_values {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
     {w : CellWrites} {init : DistState} {s : Config Nat} {pre post o b old}
@@ -863,7 +1021,7 @@ private theorem deliver_values {p : Params} (cap : p.FitsCapacity) (width : 0 < 
       rw [hmem]
       exact copy_frame payload p.layout p.H p.srcBase p.dstBase w s.mem q₀ addr
         (fun _ _ heq => hne (by rw [heq]; rfl))
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro addr hr; rw [hother_reg addr (by simp [hr])]; exact v.srcSame addr hr
     · intro addr hr; rw [hother_reg addr (by simp [hr])]; exact v.splitSrcSame addr hr
     · intro q idx hidx hcomp
@@ -903,6 +1061,10 @@ private theorem deliver_values {p : Params} (cap : p.FitsCapacity) (width : 0 < 
       exact v.flagsNat hinit q
     · intro q'
       exact extend_flagOrNot q' (hother_reg _ (by simp [GridSignals.word]))
+    · intro hjoin0 d
+      change ((deliverMemory ..).cell (joinWord d)).readAs .nat = _
+      rw [hother_reg _ (by simp [joinWord]), exitCount_append_non_exit p _ _ d (fun _ h => by cases h) (fun _ _ h => by cases h)]
+      exact v.joinWordVal hjoin0 d
   · rw [htr] at hbound
     simp only [Params.headerTx, Delivered.transfer, Option.some.injEq] at hbound
     subst hbound
@@ -917,7 +1079,7 @@ private theorem deliver_values {p : Params} (cap : p.FitsCapacity) (width : 0 < 
       rw [hmem]
       exact copy_frame headers (headerLayout p.W p.e) 1 0 (p.bank * (p.W * p.e + p.W)) w s.mem q₀ addr
         (fun _ _ heq => hne (by rw [heq]; rfl))
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro addr hr; rw [hother_reg addr (by simp [hr])]; exact v.srcSame addr hr
     · intro addr hr; rw [hother_reg addr (by simp [hr])]; exact v.splitSrcSame addr hr
     · intro q idx hidx hcomp
@@ -957,6 +1119,10 @@ private theorem deliver_values {p : Params} (cap : p.FitsCapacity) (width : 0 < 
       exact v.flagsNat hinit q
     · intro q'
       exact extend_flagOrNot q' (hother_reg _ (by simp [GridSignals.word]))
+    · intro hjoin0 d
+      change ((deliverMemory ..).cell (joinWord d)).readAs .nat = _
+      rw [hother_reg _ (by simp [joinWord]), exitCount_append_non_exit p _ _ d (fun _ h => by cases h) (fun _ _ h => by cases h)]
+      exact v.joinWordVal hjoin0 d
 
 private theorem runValues {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
     {reach : ShmemReach} {w : CellWrites} {init : DistState} {cs f}
@@ -979,11 +1145,11 @@ private theorem runValues {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
           | none => simp [hr] at hsucc; exact hsucc.symm
           | some d =>
             rw [hr] at hsucc
-            by_cases hpc2 : pc = 2
-            · simp [hpc2, hostReadSegment] at hsucc; exact hsucc.symm
-            · simp [hpc2] at hsucc; exact hsucc.symm
+            by_cases hpc1 : pc = 1
+            · simp [hpc1, hostReadSegment] at hsucc; exact hsucc.symm
+            · simp [hpc1] at hsucc; exact hsucc.symm
         subst hmemEq
-        refine ⟨hv.srcSame, hv.splitSrcSame, ?_, ?_, hv.flagsNat, ?_⟩
+        refine ⟨hv.srcSame, hv.splitSrcSame, ?_, ?_, hv.flagsNat, ?_, ?_⟩
         · intro q idx hidx hcomp
           apply hv.dstCopied q idx hidx
           simpa [Machine.trace, List.filterMap_append, Occurrence.event?] using hcomp
@@ -994,6 +1160,9 @@ private theorem runValues {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
           rcases hv.flagOrNotified q' with h_ | ⟨rIdx, hrlt, hrget⟩
           · exact Or.inl h_
           · exact Or.inr ⟨rIdx, by simp; omega, by rw [List.getElem?_append_left hrlt]; exact hrget⟩
+        · intro hjoin0 d
+          rw [exitCount_append_non_exit p _ _ d (fun _ h => by cases h) (fun _ _ h => by cases h)]
+          exact hv.joinWordVal hjoin0 d
       | @fire actor x es k final vs atPC _ grp =>
         have hpos := runPosition hrun actor
         rw [atPC] at hpos
@@ -1019,27 +1188,35 @@ private theorem runValues {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
                 | none => simp [hr] at hin
                 | some d =>
                   rw [hr] at hin
-                  rcases hostEmit_cases hin with rfl | rfl <;> simp [hostArrive, hostJoin] at heq
+                  cases hostEmit_cases hin
+                  simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire] at heq
               | some q =>
                 rw [hq] at hin
                 rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl <;>
                   simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                    Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at heq
-          have hkeepMem : ∀ {mem' : DistState} {pend' : List Outstanding}, mem' = s.mem → ValueInv p init
+                    Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                    ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at heq
+          have hkeepMem : ∀ {mem' : DistState} {pend' : List Outstanding}, mem' = s.mem →
+              (∀ d : Fin p.W, ∀ s' : Fin p.W, x.event ≠ (ctaExit (d, s')).event) → ValueInv p init
               { mem := mem'
                 history := s.history ++ [Occurrence.issued actor x]
                 pending := pend'
                 pc := Function.update s.pc actor (some (.ready (n + 1))) } := by
-            intro mem' pend' hEq; subst hEq
+            intro mem' pend' hEq hneExit; subst hEq
             refine ⟨hv.srcSame, hv.splitSrcSame,
               fun q idx hidx ⟨a', ha'⟩ => hv.dstCopied q idx hidx ⟨a', hnoComp _ a' ha'⟩,
               fun hc q idx hidx ⟨a', ha'⟩ => hv.headerCopied hc q idx hidx ⟨a', hnoComp _ a' ha'⟩,
-              hv.flagsNat, fun q' => ?_⟩
-            rcases hv.flagOrNotified q' with h_ | ⟨rIdx, hrlt, hrget⟩
-            · exact Or.inl h_
-            · exact Or.inr ⟨rIdx, by simp; omega, by rw [List.getElem?_append_left hrlt]; exact hrget⟩
+              hv.flagsNat, fun q' => ?_, fun hjoin0 d => ?_⟩
+            · rcases hv.flagOrNotified q' with h_ | ⟨rIdx, hrlt, hrget⟩
+              · exact Or.inl h_
+              · exact Or.inr ⟨rIdx, by simp; omega, by rw [List.getElem?_append_left hrlt]; exact hrget⟩
+            · rw [exitCount_append_non_exit p _ _ d
+                (fun s' h => hneExit d s' (congrArg Emission.event (Occurrence.issued.inj h).2))
+                (fun s' _ h => (Occurrence.issued.inj h).2 ▸ hneExit d s')]
+              exact hv.joinWordVal hjoin0 d
           cases hf with
-          | load | fence | wait | initiate => exact hkeepMem rfl
+          | load | fence | wait | initiate =>
+            exact hkeepMem rfl (fun d s' => by simp [ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release])
           | store | update | discardAdd =>
             exfalso
             unfold plan at hin
@@ -1050,19 +1227,25 @@ private theorem runValues {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
               | none => simp [hr] at hin
               | some d =>
                 rw [hr] at hin
-                rcases hostEmit_cases hin with h_ | h_ <;> cases h_
+                have h_ := hostEmit_cases hin; cases h_
             | some q =>
               rw [hq] at hin
               rcases ctaEmit_cases hin with h_ | h_ | h_ | ⟨_, h_⟩ | h_ | ⟨_, h_⟩ | h_ | h_ | h_ | h_ <;> cases h_
-          | bump a_ b_ old_ _ =>
+          | bump a_ b_ old_ hread_ =>
             cases hc : b_.counter with
             | phase _ _ | rendezvous _ | delivered _ =>
-              exact hkeepMem (by simp [bumpMem, hc])
+              exact hkeepMem (by simp [bumpMem, hc]) (fun d s' h => by
+                simp [ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at h
+                rw [h] at hc; cases hc)
             | word paddr =>
-              -- Must be `notify q₀`!
-              have hnot : ∃ q₀ : Route p.W, actor = Delivered.owner q₀ ∧
-                  (⟨a_, Event.bump b_, AccessValue.noValue⟩ : Emission) = p.notify q₀ ∧
-                  paddr = GridSignals.word p.bank q₀.1 q₀.2 ∧ b_.op = .set ∧ b_.amount = p.roundCount := by
+              -- Either `notify q₀` (writes `"flag"`) or `ctaExit q₀` (adds 1 to `joinWord q₀.1`)!
+              have hcase :
+                  (∃ q₀ : Route p.W, actor = Delivered.owner q₀ ∧
+                    (⟨a_, Event.bump b_, AccessValue.noValue⟩ : Emission) = p.notify q₀ ∧
+                    paddr = GridSignals.word p.bank q₀.1 q₀.2 ∧ b_.op = .set ∧ b_.amount = p.roundCount) ∨
+                  (∃ q₀ : Route p.W, actor = Delivered.owner q₀ ∧
+                    (⟨a_, Event.bump b_, AccessValue.noValue⟩ : Emission) = ctaExit q₀ ∧
+                    paddr = joinWord q₀.1 ∧ b_.op = .add ∧ b_.amount = 1) := by
                 unfold plan at hin
                 cases hq : Params.agentRoute p.W actor with
                 | none =>
@@ -1071,9 +1254,7 @@ private theorem runValues {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
                   | none => simp [hr] at hin
                   | some d =>
                     rw [hr] at hin
-                    rcases hostEmit_cases hin with h_ | h_
-                    · cases h_; simp at hc
-                    · cases h_
+                    have h_ := hostEmit_cases hin; cases h_
                 | some q =>
                   rw [hq] at hin
                   have ha := Params.owner_of_agentRoute hq
@@ -1081,54 +1262,111 @@ private theorem runValues {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
                   all_goals try cases h_
                   · simp [Params.phaseOf] at hc
                   · simp at hc
-                    exact ⟨q, ha, rfl, hc.symm, rfl, rfl⟩
-                  · simp at hc
-              obtain ⟨q₀, hact, hxEq, hpaddr, hop, hamt⟩ := hnot
-              have hput : bumpMem w s.mem b_ old_ = w.put s.mem (GridSignals.word p.bank q₀.1 q₀.2) (.of .nat p.roundCount) := by
-                simp [bumpMem, hc, hpaddr, hop, hamt, SignalOp.apply]
-              have hne_flag : ∀ addr : Addr, addr.region ≠ "flag" → addr ≠ GridSignals.word p.bank q₀.1 q₀.2 := by
-                intro addr hne heq; rw [heq] at hne; exact hne rfl
-              refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-              · intro addr hr; simp only [launch, hput]
-                rw [w.read_other _ _ _ _ (hne_flag addr (by simp [hr]))]; exact hv.srcSame addr hr
-              · intro addr hr; simp only [launch, hput]
-                rw [w.read_other _ _ _ _ (hne_flag addr (by simp [hr]))]; exact hv.splitSrcSame addr hr
-              · intro q idx hidx ⟨a', ha'⟩; simp only [launch, hput]
-                rw [w.read_other _ _ _ _ (hne_flag _ (by simp [Delivered.dest, payload]))]
-                exact hv.dstCopied q idx hidx ⟨a', hnoComp _ a' ha'⟩
-              · intro hc' q idx hidx ⟨a', ha'⟩; simp only [launch, hput]
-                rw [w.read_other _ _ _ _ (hne_flag _ (by simp [Delivered.dest, headers]))]
-                exact hv.headerCopied hc' q idx hidx ⟨a', hnoComp _ a' ha'⟩
-              · intro hinit q; simp only [launch, hput]
-                by_cases hqq : q = q₀
-                · subst hqq; rw [w.read_same]; exact ⟨p.roundCount, rfl⟩
-                · rw [w.read_other _ _ _ _ (fun heq => hqq (by
-                    have h := (GridSignals.word_eq (W := p.W)).mp heq
-                    exact Prod.ext h.2.1 h.2.2))]
+                    exact Or.inl ⟨q, ha, rfl, hc.symm, rfl, rfl⟩
+                  · simp [ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hc
+                    exact Or.inr ⟨q, ha, rfl, hc.symm, rfl, rfl⟩
+              rcases hcase with ⟨q₀, hact, hxEq, hpaddr, hop, hamt⟩ | ⟨q₀, hact, hxEq, hpaddr, hop, hamt⟩
+              · have hput : bumpMem w s.mem b_ old_ = w.put s.mem (GridSignals.word p.bank q₀.1 q₀.2) (.of .nat p.roundCount) := by
+                  simp [bumpMem, hc, hpaddr, hop, hamt, SignalOp.apply]
+                have hne_flag : ∀ addr : Addr, addr.region ≠ "flag" → addr ≠ GridSignals.word p.bank q₀.1 q₀.2 := by
+                  intro addr hne heq; rw [heq] at hne; exact hne rfl
+                refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                · intro addr hr; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_flag addr (by simp [hr]))]; exact hv.srcSame addr hr
+                · intro addr hr; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_flag addr (by simp [hr]))]; exact hv.splitSrcSame addr hr
+                · intro q idx hidx ⟨a', ha'⟩; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_flag _ (by simp [Delivered.dest, payload]))]
+                  exact hv.dstCopied q idx hidx ⟨a', hnoComp _ a' ha'⟩
+                · intro hc' q idx hidx ⟨a', ha'⟩; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_flag _ (by simp [Delivered.dest, headers]))]
+                  exact hv.headerCopied hc' q idx hidx ⟨a', hnoComp _ a' ha'⟩
+                · intro hinit q; simp only [launch, hput]
+                  by_cases hqq : q = q₀
+                  · subst hqq; rw [w.read_same]; exact ⟨p.roundCount, rfl⟩
+                  · rw [w.read_other _ _ _ _ (fun heq => hqq (by
+                      have h := (GridSignals.word_eq (W := p.W)).mp heq
+                      exact Prod.ext h.2.1 h.2.2))]
+                    exact hv.flagsNat hinit q
+                · intro q'; simp only [launch, hput]
+                  by_cases hqq : q' = q₀
+                  · subst hqq
+                    right
+                    refine ⟨s.history.length, by simp, ?_⟩
+                    rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]
+                    simp only [List.getElem?_cons_zero, Option.some.injEq, Occurrence.issued.injEq]
+                    exact ⟨hact, hxEq⟩
+                  · rw [w.read_other _ _ _ _ (fun heq => hqq (by
+                      have h := (GridSignals.word_eq (W := p.W)).mp heq
+                      exact Prod.ext h.2.1 h.2.2))]
+                    rcases hv.flagOrNotified q' with h_ | ⟨rIdx, hrlt, hrget⟩
+                    · exact Or.inl h_
+                    · exact Or.inr ⟨rIdx, by simp; omega, by rw [List.getElem?_append_left hrlt]; exact hrget⟩
+                · intro hjoin0 d; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_flag _ (by simp [joinWord]))]
+                  rw [exitCount_append_non_exit p _ _ d
+                    (fun s' h => by
+                      have hev := congrArg Emission.event (Occurrence.issued.inj h).2
+                      rw [hxEq] at hev
+                      simp [Params.notify, GridSignals.notify, ctaExit, joinBookkeeping,
+                        CurrentStreamOrder.Bookkeeping.release] at hev)
+                    (fun s' e' h => by
+                      have heq := (Occurrence.issued.inj h).2
+                      rw [← heq, hxEq]
+                      simp [Params.notify, GridSignals.notify, ctaExit, joinBookkeeping,
+                        CurrentStreamOrder.Bookkeeping.release])]
+                  exact hv.joinWordVal hjoin0 d
+              · have hput : bumpMem w s.mem b_ old_ = w.put s.mem (joinWord q₀.1) (.of .nat (old_ + 1)) := by
+                  simp [bumpMem, hc, hpaddr, hop, hamt, SignalOp.apply]
+                have hne_join : ∀ addr : Addr, addr.region ≠ "t04_host_join" → addr ≠ joinWord q₀.1 := by
+                  intro addr hne heq; rw [heq] at hne; exact hne rfl
+                refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                · intro addr hr; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_join addr (by simp [hr]))]; exact hv.srcSame addr hr
+                · intro addr hr; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_join addr (by simp [hr]))]; exact hv.splitSrcSame addr hr
+                · intro q idx hidx ⟨a', ha'⟩; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_join _ (by simp [Delivered.dest, payload]))]
+                  exact hv.dstCopied q idx hidx ⟨a', hnoComp _ a' ha'⟩
+                · intro hc' q idx hidx ⟨a', ha'⟩; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_join _ (by simp [Delivered.dest, headers]))]
+                  exact hv.headerCopied hc' q idx hidx ⟨a', hnoComp _ a' ha'⟩
+                · intro hinit q; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_join _ (by simp [GridSignals.word]))]
                   exact hv.flagsNat hinit q
-              · intro q'; simp only [launch, hput]
-                by_cases hqq : q' = q₀
-                · subst hqq
-                  right
-                  refine ⟨s.history.length, by simp, ?_⟩
-                  rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]
-                  simp only [List.getElem?_cons_zero, Option.some.injEq, Occurrence.issued.injEq]
-                  exact ⟨hact, hxEq⟩
-                · rw [w.read_other _ _ _ _ (fun heq => hqq (by
-                    have h := (GridSignals.word_eq (W := p.W)).mp heq
-                    exact Prod.ext h.2.1 h.2.2))]
+                · intro q'; simp only [launch, hput]
+                  rw [w.read_other _ _ _ _ (hne_join _ (by simp [GridSignals.word]))]
                   rcases hv.flagOrNotified q' with h_ | ⟨rIdx, hrlt, hrget⟩
                   · exact Or.inl h_
                   · exact Or.inr ⟨rIdx, by simp; omega, by rw [List.getElem?_append_left hrlt]; exact hrget⟩
+                · intro hjoin0 d; simp only [launch, hput]
+                  have hocc : Occurrence.issued actor ⟨a_, Event.bump b_, AccessValue.noValue⟩ =
+                      Occurrence.issued (Delivered.owner q₀) (ctaExit q₀) := by
+                    rw [hact, hxEq]
+                  rw [hocc, exitCount_append_exit]
+                  by_cases hdd : q₀.1 = d
+                  · subst hdd
+                    simp only [↓reduceIte]
+                    rw [w.read_same]
+                    have hro := hread_ hop
+                    simp only [Machine.count?, hc, hpaddr] at hro
+                    have hvj := hv.joinWordVal hjoin0 q₀.1
+                    rw [hvj] at hro
+                    cases hro
+                    rfl
+                  · simp only [hdd, ↓reduceIte, Nat.add_zero]
+                    rw [w.read_other _ _ _ _ (fun heq => hdd (joinWord_inj heq).symm)]
+                    exact hv.joinWordVal hjoin0 d
       | @deliver pre_ post_ o b old hpend hbound _ _ _ _ _ =>
         exact deliver_values cap width hv ((runTicketsAndDelivered hrun).1 o (by rw [hpend]; simp)) hbound
   exact go run ⟨[], .nil _⟩
     ⟨fun _ _ => rfl, fun _ _ => rfl,
      fun _ _ _ ⟨_, ha⟩ => by simp [Launch.initial, Machine.trace] at ha,
      fun _ _ _ _ ⟨_, ha⟩ => by simp [Launch.initial, Machine.trace] at ha,
-     fun h => h, fun _ => Or.inl rfl⟩
+     fun h => h, fun _ => Or.inl rfl,
+     fun hjoin0 d => by simpa [Launch.initial, exitCount, programEvents] using hjoin0 d⟩
 
-/-! ### Counter fold characterizations (`delivered`, `phase`, `rendezvous`) -/
+/-! ### Counter fold characterizations (`delivered`, `phase`) -/
 
 private theorem foldl_counter_shift (tr : Trace) (c : Counter)
     (hadd : ∀ x ∈ tr, ∀ b, x.2.bump? = some b → b.counter = c → b.op = .add ∧ b.amount = 1)
@@ -1178,15 +1416,14 @@ private theorem counter_value_delivered {p : Params} {reach : ShmemReach} {w : C
         | none => simp [hr'] at hin
         | some d' =>
           rw [hr'] at hin
-          rcases hostEmit_cases hin with rfl | rfl <;>
-            simp [hostArrive, hostJoin, Event.bump?] at hb
-          cases hb; simp at hbc
+          cases hostEmit_cases hin
+          simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire, Event.bump?] at hb
       | some q' =>
         rw [hq'] at hin
         rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl <;>
           simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
             Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-            ctaExit, Event.bump?] at hb
+            ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release, Event.bump?] at hb
         all_goals (cases hb; simp at hbc)
     | delivered a t st =>
       simp only [Occurrence.event?, Option.some.injEq] at hoe; subst hoe
@@ -1224,13 +1461,14 @@ private theorem counter_value_delivered {p : Params} {reach : ShmemReach} {w : C
             | none => simp [hr'] at hin
             | some d' =>
               rw [hr'] at hin
-              rcases hostEmit_cases hin with rfl | rfl <;> simp [hostArrive, hostJoin, Event.bump?]
+              cases hostEmit_cases hin
+              simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire, Event.bump?]
           | some q' =>
             rw [hq'] at hin
             rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl <;>
               simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
                 Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-                ctaExit, Event.bump?]
+                ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release, Event.bump?]
         have hnotC : ∀ tr, e.event ≠ Event.complete tr := by
           unfold plan at hin
           cases hq' : Params.agentRoute p.W prog with
@@ -1240,12 +1478,14 @@ private theorem counter_value_delivered {p : Params} {reach : ShmemReach} {w : C
             | none => simp [hr'] at hin
             | some d' =>
               rw [hr'] at hin
-              rcases hostEmit_cases hin with rfl | rfl <;> simp [hostArrive, hostJoin]
+              cases hostEmit_cases hin
+              simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire]
           | some q' =>
             rw [hq'] at hin
             rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl <;>
               simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit]
+                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release]
         simp only [List.countP_cons, decide_eq_false hnotB, decide_eq_false (hnotC _)]
         cases hc : p.combine <;> simp [hc] at hih ⊢ <;> omega
       | delivered a t st =>
@@ -1320,15 +1560,14 @@ private theorem counter_value_phase {p : Params} {reach : ShmemReach} {w : CellW
         | none => simp [hr'] at hin
         | some d' =>
           rw [hr'] at hin
-          rcases hostEmit_cases hin with rfl | rfl <;>
-            simp [hostArrive, hostJoin, Event.bump?] at hb
-          cases hb; simp [Params.phaseOf] at hbc
+          cases hostEmit_cases hin
+          simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire, Event.bump?] at hb
       | some q' =>
         rw [hq'] at hin
         rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl <;>
           simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
             Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-            ctaExit, Event.bump?] at hb
+            ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release, Event.bump?] at hb
         · cases hb; exact ⟨rfl, rfl⟩
         · cases hb; simp [Params.phaseOf] at hbc
         · cases hb; simp [Params.phaseOf] at hbc
@@ -1369,15 +1608,16 @@ private theorem counter_value_phase {p : Params} {reach : ShmemReach} {w : CellW
             | none => simp [hr'] at hin
             | some d' =>
               rw [hr'] at hin
-              rcases hostEmit_cases hin with rfl | rfl <;>
-                simp [hostArrive, hostJoin, Event.bump?, Params.phaseOf, Params.arrive]
+              cases hostEmit_cases hin
+              simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire, Event.bump?, Params.phaseOf, Params.arrive]
           | some q' =>
             rw [hq'] at hin
             have hp : prog = Delivered.owner q' := Params.owner_of_agentRoute hq'
             subst hp
             rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
             all_goals try simp [Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit,
+              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+              ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
               Params.arrive, Params.phaseOf, Event.bump?]
             by_cases hqq : q' = q
             · subst hqq; simp
@@ -1403,258 +1643,6 @@ private theorem counter_value_phase {p : Params} {reach : ShmemReach} {w : CellW
             if (decide (prog = Delivered.owner q) && decide (e.event = (Params.arrive q).event)) = Bool.true then 1 else 0 := by
           simp only [List.countP_cons]
         rw [hstep1, hstep2, hih]
-  exact hstep f.history (fun _ h => h)
-
-private theorem counter_value_rendezvous {p : Params} {reach : ShmemReach} {w : CellWrites}
-    {init : DistState} {cs f}
-    (run : Run (launch p reach w) ((launch p reach w).initial init) cs f) (d : Fin p.W) :
-    Counter.value (launch p reach w).initialCount f.trace (.rendezvous d.val) =
-      (programEvents f.history (hostActor d)).countP (fun e => decide (e.event = (hostArrive d).event)) +
-      ((List.finRange p.W).map fun s =>
-        (programEvents f.history (Delivered.owner (d, s))).countP
-          (fun e => decide (e.event = (ctaExit (d, s)).event))).sum := by
-  have hdel := (runTicketsAndDelivered run).2
-  have hinit0 : (launch p reach w).initialCount (.rendezvous d.val) = 0 := rfl
-  have hadd : ∀ z ∈ f.trace, ∀ b, z.2.bump? = some b → b.counter = .rendezvous d.val →
-      b.op = .add ∧ b.amount = 1 := by
-    intro z hz b hb hbc
-    obtain ⟨o, ho, hoe⟩ := List.mem_filterMap.mp hz
-    cases o with
-    | segment _ _ _ => simp [Occurrence.event?] at hoe
-    | delivered a t st =>
-      simp only [Occurrence.event?, Option.some.injEq] at hoe; subst hoe
-      obtain ⟨q', _, htx⟩ := hdel a t st ho
-      rcases htx with rfl | ⟨_, rfl⟩ <;>
-        (simp [Params.dataTx, Params.headerTx, Delivered.transfer, Event.bump?] at hb; cases hb; simp at hbc)
-    | issued prog e =>
-      simp only [Occurrence.event?, Option.some.injEq] at hoe; subst hoe
-      have hin := issued_mem_plan run ho
-      unfold plan at hin
-      cases hq' : Params.agentRoute p.W prog with
-      | none =>
-        rw [hq'] at hin
-        cases hr' : hostRank p.W prog with
-        | none => simp [hr'] at hin
-        | some d' =>
-          rw [hr'] at hin
-          rcases hostEmit_cases hin with rfl | rfl <;>
-            simp [hostArrive, hostJoin, Event.bump?] at hb
-          cases hb; exact ⟨rfl, rfl⟩
-      | some q' =>
-        rw [hq'] at hin
-        rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl <;>
-          simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
-            Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-            ctaExit, Event.bump?] at hb
-        · cases hb; simp at hbc
-        · cases hb; simp at hbc
-        · cases hb; exact ⟨rfl, rfl⟩
-  have hfold : Counter.value (launch p reach w).initialCount f.trace (.rendezvous d.val) =
-      f.trace.countP (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d.val))) := by
-    have h0 := foldl_counter_shift f.trace (.rendezvous d.val) hadd 0
-    simpa [Counter.value, hinit0] using h0
-  rw [hfold]
-  -- Helper: sum of single-point indicator over `List.finRange W`.
-  have sum_fin_indicator : ∀ (s₀ : Fin p.W) (g : Fin p.W → Nat),
-      (∀ s, s ≠ s₀ → g s = 0) → ((List.finRange p.W).map g).sum = g s₀ := by
-    intro s₀ g hg
-    have go : ∀ (xs : List (Fin p.W)), xs.Nodup → s₀ ∈ xs → (xs.map g).sum = g s₀ := by
-      intro xs hnd hm
-      induction xs with
-      | nil => cases hm
-      | cons y ys ih =>
-        rw [List.nodup_cons] at hnd
-        rw [List.map_cons, List.sum_cons]
-        rcases List.mem_cons.mp hm with rfl | hys
-        · have hz : (ys.map g).sum = 0 := List.sum_eq_zero (fun v hv => by
-            obtain ⟨s, hs, rfl⟩ := List.mem_map.mp hv
-            exact hg s (fun h => hnd.1 (h ▸ hs)))
-          omega
-        · have hne : y ≠ s₀ := fun h => hnd.1 (h ▸ hys)
-          rw [hg y hne, Nat.zero_add]
-          exact ih hnd.2 hys
-    exact go (List.finRange p.W) (List.nodup_finRange p.W) (List.mem_finRange s₀)
-  have sum_fin_add : ∀ (g₁ g₂ : Fin p.W → Nat),
-      ((List.finRange p.W).map (fun s => g₁ s + g₂ s)).sum =
-        ((List.finRange p.W).map g₁).sum + ((List.finRange p.W).map g₂).sum := by
-    intro g₁ g₂
-    induction List.finRange p.W with
-    | nil => simp
-    | cons y ys ih => simp [ih]; omega
-  have hstep : ∀ (hs : History),
-      (∀ o ∈ hs, o ∈ f.history) →
-      (hs.filterMap Occurrence.event?).countP (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d.val))) =
-        (programEvents hs (hostActor d)).countP (fun e => decide (e.event = (hostArrive d).event)) +
-        ((List.finRange p.W).map fun s =>
-          (programEvents hs (Delivered.owner (d, s))).countP
-            (fun e => decide (e.event = (ctaExit (d, s)).event))).sum := by
-    intro hs hsub
-    induction hs with
-    | nil =>
-      simp [programEvents]
-    | cons o os ih =>
-      have hih := ih (fun y hy => hsub y (List.mem_cons_of_mem o hy))
-      have ho := hsub o List.mem_cons_self
-      cases o with
-      | segment _ _ _ => simpa [Occurrence.event?, programEvents] using hih
-      | delivered a t st =>
-        obtain ⟨q', _, htx⟩ := hdel a t st ho
-        have hnot : (Event.complete t).bump?.map Bump.counter ≠ some (.rendezvous d.val) := by
-          rcases htx with rfl | ⟨_, rfl⟩ <;> simp [Params.dataTx, Params.headerTx, Delivered.transfer, Event.bump?]
-        simp only [List.filterMap_cons, Occurrence.event?, List.countP_cons, decide_eq_false hnot, programEvents]
-        exact hih
-      | issued prog e =>
-        have hin := issued_mem_plan run ho
-        unfold plan at hin
-        cases hq' : Params.agentRoute p.W prog with
-        | none =>
-          rw [hq'] at hin
-          cases hr' : hostRank p.W prog with
-          | none => simp [hr'] at hin
-          | some d' =>
-            rw [hr'] at hin
-            have hp : prog = hostActor d' := hostActor_of_hostRank hr'
-            subst hp
-            have hpe_cta : ∀ s : Fin p.W,
-                programEvents (Occurrence.issued (hostActor d') e :: os) (Delivered.owner (d, s)) =
-                  programEvents os (Delivered.owner (d, s)) := fun s => by
-              simp [programEvents, hostActor_ne_owner]
-            simp only [hpe_cta]
-            rcases hostEmit_cases hin with rfl | rfl
-            · have hbA : (hostArrive d').event.bump?.map Bump.counter = some (.rendezvous d'.val) := rfl
-              by_cases hdd : d' = d
-              · subst hdd
-                have hpe_h : (programEvents (Occurrence.issued (hostActor d') (hostArrive d') :: os) (hostActor d')).countP
-                    (fun e => decide (e.event = (hostArrive d').event)) =
-                    (programEvents os (hostActor d')).countP (fun e => decide (e.event = (hostArrive d').event)) + 1 := by
-                  simp [programEvents]
-                have hstepL : ((Occurrence.issued (hostActor d') (hostArrive d') :: os).filterMap Occurrence.event?).countP
-                    (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d'.val))) =
-                    (os.filterMap Occurrence.event?).countP
-                      (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d'.val))) + 1 := by
-                  simp only [List.filterMap_cons, Occurrence.event?, List.countP_cons, hbA, decide_true, ↓reduceIte]
-                rw [hstepL, hpe_h, hih]; omega
-              · have hneH : hostActor d' ≠ hostActor d := fun h => hdd (hostActor_inj h)
-                have hneV : d'.val ≠ d.val := fun h => hdd (Fin.ext h)
-                have hpe_h : programEvents (Occurrence.issued (hostActor d') (hostArrive d') :: os) (hostActor d) =
-                    programEvents os (hostActor d) := by simp [programEvents, hneH]
-                rw [hpe_h]
-                simp only [List.filterMap_cons, Occurrence.event?, List.countP_cons, hbA,
-                  Option.some.injEq, Counter.rendezvous.injEq, decide_eq_false hneV, Bool.false_eq_true, ↓reduceIte]
-                exact hih
-            · have hneEv : (hostJoin p.W d').event ≠ (hostArrive d).event := by simp [hostJoin, hostArrive]
-              unfold programEvents at hih ⊢
-              simp only [List.filterMap_cons, Occurrence.event?, List.countP_cons, hostJoin, Event.bump?,
-                Option.map_none, reduceCtorEq, decide_false]
-              by_cases hdd : d' = d
-              · subst hdd
-                simp only [↓reduceIte, List.countP_cons]
-                exact hih
-              · have hneH : hostActor d' ≠ hostActor d := fun h => hdd (hostActor_inj h)
-                simp only [hneH, ↓reduceIte]
-                exact hih
-        | some q' =>
-          rw [hq'] at hin
-          have hp : prog = Delivered.owner q' := Params.owner_of_agentRoute hq'
-          subst hp
-          have hpe_host : programEvents (Occurrence.issued (Delivered.owner q') e :: os) (hostActor d) =
-              programEvents os (hostActor d) := by
-            simp [programEvents, Ne.symm (hostActor_ne_owner d q')]
-          simp only [hpe_host]
-          have non_exit : ∀ (em : Emission),
-              (∀ s : Fin p.W, em.event ≠ (ctaExit (d, s)).event) →
-              em.event.bump?.map Bump.counter ≠ some (.rendezvous d.val) →
-              ((Occurrence.issued (Delivered.owner q') em :: os).filterMap Occurrence.event?).countP
-                (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d.val))) =
-              (programEvents os (hostActor d)).countP (fun e => decide (e.event = (hostArrive d).event)) +
-              ((List.finRange p.W).map fun s =>
-                (programEvents (Occurrence.issued (Delivered.owner q') em :: os) (Delivered.owner (d, s))).countP
-                  (fun e => decide (e.event = (ctaExit (d, s)).event))).sum := by
-            intro em hneEv hnb
-            have hpe_cta : ∀ s : Fin p.W,
-                (programEvents (Occurrence.issued (Delivered.owner q') em :: os) (Delivered.owner (d, s))).countP
-                  (fun e => decide (e.event = (ctaExit (d, s)).event)) =
-                (programEvents os (Delivered.owner (d, s))).countP
-                  (fun e => decide (e.event = (ctaExit (d, s)).event)) := by
-              intro s
-              by_cases heq : Delivered.owner q' = Delivered.owner (d, s)
-              · simp [programEvents, heq, hneEv s]
-              · simp [programEvents, heq]
-            have hnotB : ((Occurrence.issued (Delivered.owner q') em :: os).filterMap Occurrence.event?).countP
-                (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d.val))) =
-                (os.filterMap Occurrence.event?).countP
-                  (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d.val))) := by
-              rw [List.filterMap_cons]; dsimp only [Occurrence.event?]
-              rw [List.countP_cons]; dsimp only
-              rw [decide_eq_false hnb]; rfl
-            simp only [hpe_cta, hnotB]
-            exact hih
-          rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
-          · exact non_exit _ (fun _ => by simp [Params.arrive, Params.phaseOf, ctaExit]) (by simp [Params.arrive, Params.phaseOf, Event.bump?])
-          · exact non_exit _ (fun _ => by simp [Params.atPhase, ctaExit]) (by simp [Params.atPhase, Event.bump?])
-          · exact non_exit _ (fun _ => by simp [Params.issue, ctaExit]) (by simp [Params.issue, Event.bump?])
-          · exact non_exit _ (fun _ => by simp [Params.issue, ctaExit]) (by simp [Params.issue, Event.bump?])
-          · exact non_exit _ (fun _ => by simp [Params.fence, ctaExit]) (by simp [Params.fence, Event.bump?])
-          · exact non_exit _ (fun _ => by simp [Params.quietWait, ctaExit]) (by simp [Params.quietWait, Event.bump?])
-          · exact non_exit _ (fun _ => by simp [Params.atPhase, ctaExit]) (by simp [Params.atPhase, Event.bump?])
-          · exact non_exit _ (fun _ => by simp [Params.notify, GridSignals.notify, ctaExit]) (by simp [Params.notify, GridSignals.notify, Event.bump?])
-          · exact non_exit _ (fun _ => by simp [Params.waitFor, GridSignals.waitFor, ctaExit]) (by simp [Params.waitFor, GridSignals.waitFor, Event.bump?])
-          -- Remaining case: `ctaExit q'`
-          have hbE : (ctaExit q').event.bump?.map Bump.counter = some (.rendezvous q'.1.val) := rfl
-          by_cases hdd : q'.1 = d
-          · have hsplit : ∀ s : Fin p.W,
-                (programEvents (Occurrence.issued (Delivered.owner q') (ctaExit q') :: os) (Delivered.owner (d, s))).countP
-                  (fun e => decide (e.event = (ctaExit (d, s)).event)) =
-                (if s = q'.2 then 1 else 0) +
-                (programEvents os (Delivered.owner (d, s))).countP
-                  (fun e => decide (e.event = (ctaExit (d, s)).event)) := by
-              intro s
-              by_cases hss : s = q'.2
-              · subst hss
-                have hqEq : q' = (d, q'.2) := Prod.ext hdd rfl
-                conv_lhs => rw [hqEq]
-                simp [programEvents, Nat.add_comm]
-              · have hneO : Delivered.owner q' ≠ Delivered.owner (d, s) := fun h => hss (congrArg Prod.snd (Params.owner_inj h)).symm
-                simp [programEvents, hneO, hss]
-            have hmap : ((List.finRange p.W).map fun s =>
-                  (programEvents (Occurrence.issued (Delivered.owner q') (ctaExit q') :: os) (Delivered.owner (d, s))).countP
-                    (fun e => decide (e.event = (ctaExit (d, s)).event))).sum =
-                ((List.finRange p.W).map fun s => if s = q'.2 then 1 else 0).sum +
-                ((List.finRange p.W).map fun s =>
-                  (programEvents os (Delivered.owner (d, s))).countP
-                    (fun e => decide (e.event = (ctaExit (d, s)).event))).sum := by
-              rw [← sum_fin_add]
-              apply congrArg List.sum
-              apply List.map_congr_left
-              intro s _; exact hsplit s
-            have h1 : ((List.finRange p.W).map fun s => if s = q'.2 then 1 else 0).sum = 1 := by
-              have := sum_fin_indicator q'.2 (fun s => if s = q'.2 then 1 else 0) (fun s hs => by simp [hs])
-              simpa using this
-            have hstepL : ((Occurrence.issued (Delivered.owner q') (ctaExit q') :: os).filterMap Occurrence.event?).countP
-                (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d.val))) =
-                (os.filterMap Occurrence.event?).countP
-                  (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d.val))) + 1 := by
-              simp only [List.filterMap_cons, Occurrence.event?, List.countP_cons, hbE, hdd, decide_true, ↓reduceIte]
-            rw [hstepL, hmap, h1]
-            omega
-          · have hpe_cta : ∀ s : Fin p.W,
-                programEvents (Occurrence.issued (Delivered.owner q') (ctaExit q') :: os) (Delivered.owner (d, s)) =
-                programEvents os (Delivered.owner (d, s)) := by
-              intro s
-              have hneO : Delivered.owner q' ≠ Delivered.owner (d, s) := fun h => hdd (congrArg Prod.fst (Params.owner_inj h))
-              simp [programEvents, hneO]
-            have hneV : q'.1.val ≠ d.val := fun h => hdd (Fin.ext h)
-            have hstepL : ((Occurrence.issued (Delivered.owner q') (ctaExit q') :: os).filterMap Occurrence.event?).countP
-                (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d.val))) =
-                (os.filterMap Occurrence.event?).countP
-                  (fun z => decide (z.2.bump?.map Bump.counter = some (.rendezvous d.val))) := by
-              have hnotB : some (Counter.rendezvous q'.1.val) ≠ some (Counter.rendezvous d.val) := by simp [hneV]
-              rw [List.filterMap_cons]; dsimp only [Occurrence.event?]
-              rw [List.countP_cons]; dsimp only
-              rw [hbE, decide_eq_false hnotB]; rfl
-            rw [hstepL]
-            simp only [hpe_cta]
-            exact hih
   exact hstep f.history (fun _ h => h)
 
 /-! ### Prefix-preserved causal ordering invariant (`quiet` → `notify` → `waitFor` → `ctaExit` → `hostJoin` → `hostRead`) -/
@@ -1719,8 +1707,7 @@ private structure CausalOrd (p : Params) (s : Config Nat) : Prop where
   exitBeforeJoin :
     ∀ (jIdx : Nat) (d : Fin p.W),
       s.history[jIdx]? = some (.issued (hostActor d) (hostJoin p.W d)) →
-      (∃ aIdx < jIdx, s.history[aIdx]? = some (.issued (hostActor d) (hostArrive d))) ∧
-      (∀ s' : Fin p.W, ∃ eIdx < jIdx, s.history[eIdx]? = some (.issued (Delivered.owner (d, s')) (ctaExit (d, s'))))
+      ∀ s' : Fin p.W, ∃ eIdx < jIdx, s.history[eIdx]? = some (.issued (Delivered.owner (d, s')) (ctaExit (d, s')))
 
 private theorem causalOrd_extend {p : Params} {s t : Config Nat} {extra : History}
     (ht : t.history = s.history ++ extra)
@@ -1736,8 +1723,7 @@ private theorem causalOrd_extend {p : Params} {s t : Config Nat} {extra : Histor
       (∀ q, x = .issued (Delivered.owner q) (ctaExit q) →
         ∃ wIdx < i, (s.history ++ extra)[wIdx]? = some (.issued (Delivered.owner q) (p.waitFor q))) ∧
       (∀ d, x = .issued (hostActor d) (hostJoin p.W d) →
-        (∃ aIdx < i, (s.history ++ extra)[aIdx]? = some (.issued (hostActor d) (hostArrive d))) ∧
-        (∀ s' : Fin p.W, ∃ eIdx < i, (s.history ++ extra)[eIdx]? = some (.issued (Delivered.owner (d, s')) (ctaExit (d, s')))))) :
+        ∀ s' : Fin p.W, ∃ eIdx < i, (s.history ++ extra)[eIdx]? = some (.issued (Delivered.owner (d, s')) (ctaExit (d, s'))))) :
     CausalOrd p t := by
   have lift {k : Nat} {y : Occurrence} (hlt : k < s.history.length) (hget : s.history[k]? = some y) :
       t.history[k]? = some y := by
@@ -1777,15 +1763,14 @@ private theorem causalOrd_extend {p : Params} {s t : Config Nat} {extra : Histor
     rw [ht] at hget
     by_cases hlt : i < s.history.length
     · rw [List.getElem?_append_left hlt] at hget
-      obtain ⟨⟨aIdx, halt, haget⟩, hex⟩ := h.exitBeforeJoin i d hget
-      exact ⟨⟨aIdx, halt, lift (Nat.lt_trans halt hlt) haget⟩, fun s' =>
-        let ⟨eIdx, helt, heget⟩ := hex s'
-        ⟨eIdx, helt, lift (Nat.lt_trans helt hlt) heget⟩⟩
+      intro s'
+      obtain ⟨eIdx, helt, heget⟩ := h.exitBeforeJoin i d hget s'
+      exact ⟨eIdx, helt, lift (Nat.lt_trans helt hlt) heget⟩
     · simpa only [ht] using (hnew i _ (Nat.le_of_not_lt hlt) hget).2.2.2.2 d rfl
 
 private theorem runCausalOrd {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
     {reach : ShmemReach} {w : CellWrites} {init : DistState}
-    (hfresh : FreshSignals p init) {cs f}
+    (hfresh : FreshSignals p init) (hjoin0 : InitializedJoinWords p.W init) {cs f}
     (run : Run (launch p reach w) ((launch p reach w).initial init) cs f) :
     CausalOrd p f := by
   have go {u v : Config Nat} {xs} (r : Run (launch p reach w) u xs v)
@@ -1877,12 +1862,14 @@ private theorem runCausalOrd {p : Params} (cap : p.FitsCapacity) (width : 0 < p.
                     | none => simp [hr'] at hin'
                     | some d' =>
                       rw [hr'] at hin'
-                      rcases hostEmit_cases hin' with rfl | rfl <;> simp [hostArrive, hostJoin] at he'
+                      cases hostEmit_cases hin'
+                      simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire] at he'
                   | some q' =>
                     rw [hq'] at hin'
                     rcases ctaEmit_cases hin' with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl <;>
                       simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                        Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at he'
+                        Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                        ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at he'
                 | delivered a'' tr'' st'' =>
                   simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hoEv
                   obtain ⟨rfl, htrEq⟩ := hoEv
@@ -1923,13 +1910,17 @@ private theorem runCausalOrd {p : Params} (cap : p.FitsCapacity) (width : 0 < p.
                   have := (List.getElem?_eq_some_iff.mp hgetP).1; simpa using this
                 interval_cases n <;>
                   simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                    Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hgetP
+                    Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                    ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
+                    GridSignals.word, joinWord] at hgetP
                 rfl
               · have hlt : n < 10 := by
                   have := (List.getElem?_eq_some_iff.mp hgetP).1; simpa using this
                 interval_cases n <;>
                   simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                    Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hgetP
+                    Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                    ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
+                    GridSignals.word, joinWord] at hgetP
                 rfl
             have hqMem : p.quietWait q ∈ programEvents s.history (Delivered.owner q) := by
               rw [hseen, hn]
@@ -1964,7 +1955,9 @@ private theorem runCausalOrd {p : Params} (cap : p.FitsCapacity) (width : 0 < p.
                 simp at hlt
                 interval_cases n <;>
                   simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                    Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hgetP
+                    Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                    ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
+                    GridSignals.word, joinWord] at hgetP
                 rfl
             have hwMem : p.waitFor q ∈ programEvents s.history (Delivered.owner q) := by
               rw [hseen, hn]
@@ -1977,16 +1970,12 @@ private theorem runCausalOrd {p : Params} (cap : p.FitsCapacity) (width : 0 < p.
             obtain ⟨rfl, rfl⟩ := Occurrence.issued.inj hEq
             cases hf with
             | wait _ _ _ _ _ old hread henabled =>
-              have h1 : old = Counter.value (launch p reach w).initialCount s.trace (.rendezvous d.val) := by
-                simp [Machine.count?] at hread; exact hread.symm
-              change p.W + 1 ≤ old at henabled
-              rw [h1, counter_value_rendezvous hrun d] at henabled
-              have hhostLe : (programEvents s.history (hostActor d)).countP
-                  (fun e => decide (e.event = (hostArrive d).event)) ≤ 1 := by
-                obtain ⟨m, hm⟩ := programEvents_prefix hrun (hostActor d)
-                rw [hm, plan_host]
-                refine Nat.le_trans (countP_take_le _ m _) ?_
-                simp [hostCode, hostArrive, hostJoin]
+              have hval := (runValues cap width hrun).joinWordVal hjoin0 d
+              change (s.mem.cell (joinWord d)).readAs .nat = some old at hread
+              rw [hval] at hread
+              cases hread
+              change (joinParticipants p.W d).length ≤ exitCount p s.history d at henabled
+              rw [joinParticipants_length] at henabled
               have hctaLe : ∀ s' : Fin p.W,
                   (programEvents s.history (Delivered.owner (d, s'))).countP
                     (fun e => decide (e.event = (ctaExit (d, s')).event)) ≤ 1 := by
@@ -1998,55 +1987,27 @@ private theorem runCausalOrd {p : Params} (cap : p.FitsCapacity) (width : 0 < p.
                 cases hc : p.combine <;> cases hqw : p.withQuiet <;>
                   simp [Params.arrive, Params.atPhase, Params.issue, Params.fence,
                     Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify,
-                    GridSignals.waitFor, ctaExit]
-              have hsumLe : ((List.finRange p.W).map fun s' =>
-                  (programEvents s.history (Delivered.owner (d, s'))).countP
-                    (fun e => decide (e.event = (ctaExit (d, s')).event))).sum ≤ p.W := by
-                have hgo : ∀ (xs : List (Fin p.W)),
-                    (xs.map fun s' => (programEvents s.history (Delivered.owner (d, s'))).countP
-                      (fun e => decide (e.event = (ctaExit (d, s')).event))).sum ≤ xs.length := by
-                  intro xs; induction xs with
-                  | nil => simp
-                  | cons y ys ih => simp only [List.map_cons, List.sum_cons, List.length_cons]; have := hctaLe y; omega
-                simpa using hgo (List.finRange p.W)
-              have hhostEq : (programEvents s.history (hostActor d)).countP
-                  (fun e => decide (e.event = (hostArrive d).event)) = 1 := by omega
-              have hsumGe : p.W ≤ ((List.finRange p.W).map fun s' =>
-                  (programEvents s.history (Delivered.owner (d, s'))).countP
-                    (fun e => decide (e.event = (ctaExit (d, s')).event))).sum := by omega
-              have hctaAll := finRange_all_eq_one_of_sum_ge _ hctaLe hsumGe
-              constructor
-              · have hhostPos : 0 < (programEvents s.history (hostActor d)).countP
-                    (fun e => decide (e.event = (hostArrive d).event)) := by omega
-                obtain ⟨e0, he0Mem, he0Eq⟩ := List.countP_pos_iff.mp hhostPos
-                have hev0 := of_decide_eq_true he0Eq
-                have he0In : e0 ∈ hostCode p.W d := by
-                  obtain ⟨m, hm⟩ := programEvents_prefix hrun (hostActor d)
-                  rw [hm, plan_host] at he0Mem; exact List.mem_of_mem_take he0Mem
-                have he0 : e0 = hostArrive d := by
-                  rcases hostEmit_cases he0In with rfl | rfl
-                  · rfl
-                  · simp [hostJoin, hostArrive] at hev0
-                subst he0
-                obtain ⟨aIdx, halt, haget⟩ := mem_history_of_mem_programEvents he0Mem
-                exact ⟨aIdx, halt, lift halt haget⟩
-              · intro s'
-                have hposS : 0 < (programEvents s.history (Delivered.owner (d, s'))).countP
-                    (fun e => decide (e.event = (ctaExit (d, s')).event)) := by rw [hctaAll s']; omega
-                obtain ⟨e0, he0Mem, he0Eq⟩ := List.countP_pos_iff.mp hposS
-                have hev0 := of_decide_eq_true he0Eq
-                have he0In : e0 ∈ ctaCode p (d, s') := by
-                  obtain ⟨m, hm⟩ := programEvents_prefix hrun (Delivered.owner (d, s'))
-                  rw [hm, plan_owner] at he0Mem; exact List.mem_of_mem_take he0Mem
-                have he0 : e0 = ctaExit (d, s') := by
-                  rcases ctaEmit_cases he0In with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
-                  all_goals try simp [Params.arrive, Params.atPhase, Params.issue, Params.fence,
-                    Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify,
-                    GridSignals.waitFor, ctaExit] at hev0
-                  rfl
-                subst he0
-                obtain ⟨eIdx, helt, heget⟩ := mem_history_of_mem_programEvents he0Mem
-                exact ⟨eIdx, helt, lift helt heget⟩
+                    GridSignals.waitFor, ctaExit, joinBookkeeping,
+                    CurrentStreamOrder.Bookkeeping.release, GridSignals.word, joinWord]
+              have hctaAll := finRange_all_eq_one_of_sum_ge _ hctaLe henabled
+              intro s'
+              have hposS : 0 < (programEvents s.history (Delivered.owner (d, s'))).countP
+                  (fun e => decide (e.event = (ctaExit (d, s')).event)) := by rw [hctaAll s']; omega
+              obtain ⟨e0, he0Mem, he0Eq⟩ := List.countP_pos_iff.mp hposS
+              have hev0 := of_decide_eq_true he0Eq
+              have he0In : e0 ∈ ctaCode p (d, s') := by
+                obtain ⟨m, hm⟩ := programEvents_prefix hrun (Delivered.owner (d, s'))
+                rw [hm, plan_owner] at he0Mem; exact List.mem_of_mem_take he0Mem
+              have he0 : e0 = ctaExit (d, s') := by
+                rcases ctaEmit_cases he0In with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
+                all_goals try simp [Params.arrive, Params.atPhase, Params.issue, Params.fence,
+                  Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify,
+                  GridSignals.waitFor, ctaExit, joinBookkeeping,
+                  CurrentStreamOrder.Bookkeeping.release, GridSignals.word, joinWord] at hev0
+                rfl
+              subst he0
+              obtain ⟨eIdx, helt, heget⟩ := mem_history_of_mem_programEvents he0Mem
+              exact ⟨eIdx, helt, lift helt heget⟩
   exact go run ⟨[], .nil _⟩
     ⟨fun _ _ _ hget => by simp [Launch.initial] at hget,
      fun _ _ _ hget => by simp [Launch.initial] at hget,
@@ -2081,7 +2042,8 @@ private theorem owner_within_of_plan {p : Params} {a : Agent} {x : Emission} (hx
       rw [hr] at hx
       have ha : a = hostActor d := hostActor_of_hostRank hr
       subst ha
-      rcases hostEmit_cases hx with rfl | rfl <;> simp [hostArrive, hostJoin, hostActor, Agent.within, Agent.rankOf]
+      cases hostEmit_cases hx
+      simp [hostJoin, hostActor, Agent.within, Agent.rankOf]
   | some q =>
     rw [hq] at hx
     have ha : a = Delivered.owner q := Params.owner_of_agentRoute hq
@@ -2101,14 +2063,18 @@ private theorem accessible_of_plan {p : Params} {a : Agent} {x : Emission} (hx :
     | none => simp [hr] at hx
     | some d =>
       rw [hr] at hx
-      rcases hostEmit_cases hx with rfl | rfl <;>
-        (intro k addr m hm; simp [hostArrive, hostJoin, Event.accesses, Bump.accesses] at hm)
+      cases hostEmit_cases hx
+      intro k addr m hm
+      simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire, Event.accesses,
+        joinWord, hostActor] at hm
+      obtain ⟨_, rfl, _⟩ := hm
+      exact ⟨trivial, Or.inl rfl⟩
   | some q =>
     rw [hq] at hx
     rcases ctaEmit_cases hx with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
     all_goals intro k addr m hm
     all_goals try (simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
-      Params.quietWait, Params.dataTx, Params.headerTx, Delivered.transfer, ctaExit,
+      Params.quietWait, Params.dataTx, Params.headerTx, Delivered.transfer,
       Event.accesses, Bump.accesses] at hm)
     · simp [Params.notify, GridSignals.notify, GridSignals.word] at hm
       obtain ⟨_, rfl, _⟩ := hm
@@ -2116,6 +2082,10 @@ private theorem accessible_of_plan {p : Params} {a : Agent} {x : Emission} (hx :
     · simp [Params.waitFor, GridSignals.waitFor, GridSignals.word] at hm
       obtain ⟨_, rfl, _⟩ := hm
       exact ⟨trivial, Or.inr rfl⟩
+    · simp [ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release, Event.accesses,
+        Bump.accesses, joinWord, Delivered.owner] at hm
+      obtain ⟨_, rfl, _⟩ := hm
+      exact ⟨trivial, Or.inl rfl⟩
 
 private theorem transfer_accessible {p : Params} {o : Outstanding}
     (htick :
@@ -2205,7 +2175,7 @@ private theorem arrivals_eq_countP_arrive {p : Params} {reach : ShmemReach} {w :
             rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl <;>
               simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
                 Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-                ctaExit, Event.bump?]
+                ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release, Event.bump?]
           rw [hbool]; unfold programEvents at hih
           by_cases hcond : e.event = (Params.arrive q).event
           · rw [decide_eq_true hcond]; simp only [↓reduceIte]; exact congrArg (· + 1) hih
@@ -2220,128 +2190,17 @@ private theorem arrivals_eq_countP_arrive {p : Params} {reach : ShmemReach} {w :
               | none => simp [hr'] at hin
               | some d' =>
                 rw [hr'] at hin
-                rcases hostEmit_cases hin with rfl | rfl <;> simp [hostArrive, hostJoin, hostActor, Delivered.owner]
+                cases hostEmit_cases hin
+                simp [hostJoin, hostActor, Delivered.owner]
             | some q' =>
               rw [hq'] at hin
               have hne : Delivered.owner q' ≠ Delivered.owner q := (Params.owner_of_agentRoute hq') ▸ hprog
               rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl <;>
                 simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
                   Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-                  ctaExit, Event.bump?, hne]
+                  ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release, Event.bump?, hne]
           rw [hfalse]; unfold programEvents at hih; exact hih
   exact hstep (f.history.take n) (fun o ho => List.mem_of_mem_take ho)
-
-private theorem arrivals_rendezvous_zero_before_once {p : Params} {reach : ShmemReach} {w : CellWrites}
-    {init : DistState} {cs f}
-    (run : Run (launch p reach w) ((launch p reach w).initial init) cs f)
-    {n : Nat} {a : Agent} {e : Emission} {d : Fin p.W}
-    (hget : f.history[n]? = some (.issued a e))
-    (he : (a = hostActor d ∧ e = hostArrive d) ∨ (∃ s : Fin p.W, a = Delivered.owner (d, s) ∧ e = ctaExit (d, s))) :
-    Trace.arrivals ((f.history.take n).filterMap Occurrence.event?) a (.rendezvous d.val) = 0 := by
-  have hdel := (runTicketsAndDelivered run).2
-  -- Show any bump to `.rendezvous d.val` by `a` in `f.history` must be `.issued a e`,
-  -- and `e` appears at most once in `plan p a`.
-  have hcount_le : ∀ (hs : History), (∀ o ∈ hs, o ∈ f.history) →
-      Trace.arrivals (hs.filterMap Occurrence.event?) a (.rendezvous d.val) ≤
-        (programEvents hs a).countP (fun x => decide (x.event = e.event)) := by
-    intro hs hsub
-    induction hs with
-    | nil => simp [Trace.arrivals, programEvents]
-    | cons o os ih =>
-      have hih := ih (fun y hy => hsub y (List.mem_cons_of_mem o hy))
-      have ho := hsub o List.mem_cons_self
-      cases o with
-      | segment _ _ _ => simpa [Trace.arrivals, Occurrence.event?, programEvents] using hih
-      | delivered a' t st =>
-        obtain ⟨q', _, htx⟩ := hdel a' t st ho
-        have hnot : (Event.complete t).bump?.map Bump.counter ≠ some (.rendezvous d.val) := by
-          rcases htx with rfl | ⟨_, rfl⟩ <;> simp [Params.dataTx, Params.headerTx, Delivered.transfer, Event.bump?]
-        simp only [Trace.arrivals, List.filterMap_cons, Occurrence.event?, List.countP_cons,
-          programEvents, hnot, and_false, decide_false]
-        exact hih
-      | issued prog x =>
-        have hin := issued_mem_plan run ho
-        unfold Trace.arrivals at hih ⊢
-        simp only [List.filterMap_cons, Occurrence.event?, List.countP_cons]
-        by_cases hpa : prog = a
-        · subst hpa
-          simp only [programEvents, List.filterMap_cons, ↓reduceIte, List.countP_cons]
-          have himp : (x.actor = prog ∧ x.event.bump?.map Bump.counter = some (.rendezvous d.val)) → x.event = e.event := by
-            rintro ⟨_, hbc⟩
-            rcases he with ⟨rfl, rfl⟩ | ⟨s, rfl, rfl⟩
-            · rw [plan_host] at hin
-              rcases hostEmit_cases hin with rfl | rfl
-              · rfl
-              · simp [hostJoin, Event.bump?] at hbc
-            · rw [plan_owner] at hin
-              rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
-              all_goals try simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
-                Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-                Event.bump?] at hbc
-              rfl
-          by_cases hc : x.actor = prog ∧ x.event.bump?.map Bump.counter = some (.rendezvous d.val)
-          · have hx := himp hc
-            rw [decide_eq_true hc, decide_eq_true hx]
-            simp only [↓reduceIte]
-            unfold programEvents at hih
-            exact Nat.add_le_add_right hih 1
-          · simp only [hc, decide_false, Bool.false_eq_true, ↓reduceIte]
-            unfold programEvents at hih
-            by_cases hx : x.event = e.event
-            · simp only [hx, decide_true, ↓reduceIte]; exact Nat.le_succ_of_le hih
-            · simp only [hx, decide_false, Bool.false_eq_true, ↓reduceIte]; exact hih
-        · simp only [programEvents, List.filterMap_cons, hpa, ↓reduceIte]
-          have hnot : ¬ (x.actor = a ∧ x.event.bump?.map Bump.counter = some (.rendezvous d.val)) := by
-            rintro ⟨hact, _⟩
-            have hwithin := owner_within_of_plan hin
-            rw [hact] at hwithin
-            rcases he with ⟨rfl, _⟩ | ⟨s, rfl, _⟩
-            · cases prog with
-              | rank r => simp [hostActor, Agent.within, Agent.rankOf] at hwithin; subst hwithin; exact hpa rfl
-              | cta _ | group _ _ | thread _ _ _ => simp [hostActor, Agent.within, Agent.cta?] at hwithin
-            · unfold plan at hin
-              cases hq' : Params.agentRoute p.W prog with
-              | none =>
-                rw [hq'] at hin
-                cases hr' : hostRank p.W prog with
-                | none => simp [hr'] at hin
-                | some d' =>
-                  rw [hr'] at hin
-                  rcases hostEmit_cases hin with rfl | rfl <;>
-                    simp [hostArrive, hostJoin, hostActor, Delivered.owner] at hact
-              | some q' =>
-                rw [hq'] at hin
-                have hp := Params.owner_of_agentRoute hq'
-                rw [hp] at hwithin
-                simp only [Delivered.owner, Agent.within, Agent.cta?, Option.some.injEq, Cta.mk.injEq,
-                  List.cons.injEq, and_true] at hwithin
-                exact hpa (hp.trans (congrArg Delivered.owner (Prod.ext (Fin.ext hwithin.1) (Fin.ext hwithin.2)).symm))
-          simp only [hnot, decide_false, Bool.false_eq_true, ↓reduceIte]
-          unfold programEvents at hih; exact hih
-  have hle_total : (programEvents f.history a).countP (fun x => decide (x.event = e.event)) ≤ 1 := by
-    obtain ⟨m, hm⟩ := programEvents_prefix run a
-    rw [hm]
-    refine Nat.le_trans (countP_take_le _ m _) ?_
-    rcases he with ⟨rfl, rfl⟩ | ⟨s, rfl, rfl⟩
-    · rw [plan_host]; simp [hostCode, hostArrive, hostJoin]
-    · rw [plan_owner]; unfold ctaCode Params.ctaCode
-      cases hc : p.combine <;> cases hqw : p.withQuiet <;>
-        simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-          Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit]
-  have hsplit : f.history = f.history.take n ++ (.issued a e) :: f.history.drop (n + 1) := by
-    have hlt := (List.getElem?_eq_some_iff.mp hget).1
-    have hv := (List.getElem?_eq_some_iff.mp hget).2
-    conv_lhs => rw [← List.take_append_drop n f.history, List.drop_eq_getElem_cons hlt, hv]
-  have hcnt_split : (programEvents f.history a).countP (fun x => decide (x.event = e.event)) =
-      (programEvents (f.history.take n) a).countP (fun x => decide (x.event = e.event)) + 1 +
-      (programEvents (f.history.drop (n + 1)) a).countP (fun x => decide (x.event = e.event)) := by
-    conv_lhs => rw [hsplit]
-    simp only [programEvents, List.filterMap_append, List.filterMap_cons, ↓reduceIte,
-      List.countP_append, List.countP_cons, decide_true]
-    omega
-  have hzero : (programEvents (f.history.take n) a).countP (fun x => decide (x.event = e.event)) = 0 := by omega
-  have hle := hcount_le (f.history.take n) (fun o ho => List.mem_of_mem_take ho)
-  omega
 
 private theorem roster_discipline {p : Params} {reach : ShmemReach} {w : CellWrites}
     {init : DistState} {cs f}
@@ -2373,15 +2232,8 @@ private theorem roster_discipline {p : Params} {reach : ShmemReach} {w : CellWri
         | none => simp [hr] at hin
         | some d =>
           rw [hr] at hin
-          have hprog := hostActor_of_hostRank hr; subst hprog
-          rcases hostEmit_cases hin with rfl | rfl
-          · simp only [hostArrive, Event.bump?, Option.some.injEq] at hb
-            subst hb; subst hbc
-            refine ⟨rankRosterList p.W d, .atomic .gpu .release, by simp [launch, rankRoster_eq_some],
-              rankRosterList_nodup p.W d, rfl, hostActor_mem_rankRosterList p.W d, rfl, Or.inl ?_⟩
-            rw [← hpreEq]
-            exact arrivals_rendezvous_zero_before_once run hget (Or.inl ⟨rfl, rfl⟩)
-          · simp [hostJoin, Event.bump?] at hb
+          cases hostEmit_cases hin
+          simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire, Event.bump?] at hb
       | some q =>
         rw [hq] at hin
         have hprog := Params.owner_of_agentRoute hq; subst hprog
@@ -2414,7 +2266,8 @@ private theorem roster_discipline {p : Params} {reach : ShmemReach} {w : CellWri
             cases hc : p.combine <;> cases hqw : p.withQuiet <;> simp [hc, hqw] at hkget hklt ⊢
             all_goals interval_cases k <;>
               simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hkget <;>
+                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hkget <;>
               omega
           rcases hcases with rfl | hk2
           · left; simp
@@ -2423,7 +2276,8 @@ private theorem roster_discipline {p : Params} {reach : ShmemReach} {w : CellWri
               rw [hk2]; unfold ctaCode Params.ctaCode
               cases hc : p.combine <;> cases hqw : p.withQuiet <;>
                 simp [Params.arrive, Params.atPhase, Params.issue, Params.fence,
-                  Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit]
+                  Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                  ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release]
             rw [hcnt, List.length_singleton, Nat.mul_one]
             refine ⟨.atomic .cta .acquire, ?_⟩
             have hmemW : Params.atPhase q 1 ∈ programEvents (f.history.take n) (Delivered.owner q) := by
@@ -2442,13 +2296,10 @@ private theorem roster_discipline {p : Params} {reach : ShmemReach} {w : CellWri
         · -- `notify q`: `.word _` is not a barrier
           simp only [Params.notify, GridSignals.notify, Option.some.injEq] at hb
           subst hb; rw [← hbc] at hbar; cases hbar
-        · -- `ctaExit q` on `.rendezvous q.1.val`
-          simp only [ctaExit, Option.some.injEq] at hb
-          subst hb; subst hbc
-          refine ⟨rankRosterList p.W q.1, .atomic .gpu .release, by simp [launch, rankRoster_eq_some],
-            rankRosterList_nodup p.W q.1, rfl, owner_mem_rankRosterList p.W q.1 q.2, rfl, Or.inl ?_⟩
-          rw [← hpreEq]
-          exact arrivals_rendezvous_zero_before_once run hget (Or.inr ⟨q.2, rfl, rfl⟩)
+        · -- `ctaExit q`: `.word (joinWord q.1)` is not a barrier
+          simp only [ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release, Event.bump?,
+            Option.some.injEq] at hb
+          subst hb; rw [← hbc] at hbar; cases hbar
   · -- Wait clause
     intro cmp thr m members hwait hros
     cases o with
@@ -2466,93 +2317,16 @@ private theorem roster_discipline {p : Params} {reach : ShmemReach} {w : CellWri
         | none => simp [hr] at hin
         | some d =>
           rw [hr] at hin
-          have hprog := hostActor_of_hostRank hr; subst hprog
-          rcases hostEmit_cases hin with rfl | rfl
-          · simp [hostArrive] at hwait
-          · simp only [hostJoin, Event.wait.injEq] at hwait
-            obtain ⟨rfl, rfl, rfl, rfl⟩ := hwait
-            simp only [launch, rankRoster_eq_some, Option.some.injEq] at hros
-            subst hros
-            refine ⟨hostActor_mem_rankRosterList p.W d, rfl, ?_⟩
-            -- `hostArrive d` precedes `hostJoin p.W d` in `hostCode p.W d`, so `Trace.arrivals pre (hostActor d) (.rendezvous d.val) = 1`!
-            have hsplitH : f.history = f.history.take n ++ (.issued (hostActor d) (hostJoin p.W d)) :: f.history.drop (n + 1) := by
-              have hlt := (List.getElem?_eq_some_iff.mp hget).1
-              have hv := (List.getElem?_eq_some_iff.mp hget).2
-              conv_lhs => rw [← List.take_append_drop n f.history, List.drop_eq_getElem_cons hlt, hv]
-            have hpeSplit : programEvents f.history (hostActor d) =
-                programEvents (f.history.take n) (hostActor d) ++
-                  hostJoin p.W d :: programEvents (f.history.drop (n + 1)) (hostActor d) := by
-              conv_lhs => rw [hsplitH]
-              simp [programEvents, List.filterMap_append]
-            obtain ⟨k0, hk0⟩ := programEvents_prefix run (hostActor d)
-            rw [hk0, plan_host] at hpeSplit
-            obtain ⟨k, _, hkget, hktake⟩ := take_split_prefix hpeSplit
-            have hk : k = 1 := by
-              have hlt := (List.getElem?_eq_some_iff.mp hkget).1
-              simp [hostCode] at hlt
-              interval_cases k <;> simp [hostCode, hostArrive, hostJoin] at hkget
-              rfl
-            have hpePre : programEvents (f.history.take n) (hostActor d) = [hostArrive d] := by
-              rw [← hktake, hk]; rfl
-            -- Compute `Trace.arrivals pre (hostActor d) (.rendezvous d.val) = 1`
-            have harrEq : Trace.arrivals ((f.history.take n).filterMap Occurrence.event?) (hostActor d) (.rendezvous d.val) =
-                (programEvents (f.history.take n) (hostActor d)).countP (fun e => decide (e.event = (hostArrive d).event)) := by
-              have hstep : ∀ (hs : History), (∀ o' ∈ hs, o' ∈ f.history) →
-                  Trace.arrivals (hs.filterMap Occurrence.event?) (hostActor d) (.rendezvous d.val) =
-                    (programEvents hs (hostActor d)).countP (fun e => decide (e.event = (hostArrive d).event)) := by
-                intro hs hsub
-                induction hs with
-                | nil => rfl
-                | cons o' os' ih =>
-                  have hih := ih (fun y hy => hsub y (List.mem_cons_of_mem o' hy))
-                  have ho' := hsub o' List.mem_cons_self
-                  cases o' with
-                  | segment _ _ _ => simpa [Trace.arrivals, Occurrence.event?, programEvents] using hih
-                  | delivered a' t' st' =>
-                    obtain ⟨q', _, htx⟩ := hdel a' t' st' ho'
-                    have hnot : (Event.complete t').bump?.map Bump.counter ≠ some (.rendezvous d.val) := by
-                      rcases htx with rfl | ⟨_, rfl⟩ <;> simp [Params.dataTx, Params.headerTx, Delivered.transfer, Event.bump?]
-                    simp only [Trace.arrivals, List.filterMap_cons, Occurrence.event?, List.countP_cons,
-                      programEvents, hnot, and_false, decide_false]
-                    exact hih
-                  | issued prog' x' =>
-                    have hin' := issued_mem_plan run ho'
-                    unfold Trace.arrivals at hih ⊢
-                    simp only [List.filterMap_cons, Occurrence.event?, List.countP_cons]
-                    by_cases hpa : prog' = hostActor d
-                    · subst hpa
-                      rw [plan_host] at hin'
-                      simp only [programEvents, List.filterMap_cons, ↓reduceIte, List.countP_cons]
-                      rcases hostEmit_cases hin' with rfl | rfl
-                      · have hbA : (hostArrive d).actor = hostActor d ∧ (hostArrive d).event.bump?.map Bump.counter = some (.rendezvous d.val) := ⟨rfl, rfl⟩
-                        rw [decide_eq_true hbA, decide_eq_true rfl]
-                        simp only [↓reduceIte]
-                        unfold programEvents at hih
-                        exact congrArg (· + 1) hih
-                      · have hnotB : ¬ ((hostJoin p.W d).actor = hostActor d ∧ (hostJoin p.W d).event.bump?.map Bump.counter = some (.rendezvous d.val)) := by
-                          simp [hostJoin, Event.bump?]
-                        have hneEv : (hostJoin p.W d).event ≠ (hostArrive d).event := by simp [hostJoin, hostArrive]
-                        simp only [hnotB, decide_eq_false hneEv, decide_false, Bool.false_eq_true, ↓reduceIte]
-                        unfold programEvents at hih; exact hih
-                    · simp only [programEvents, List.filterMap_cons, hpa, ↓reduceIte]
-                      have hnot : ¬ (x'.actor = hostActor d ∧ x'.event.bump?.map Bump.counter = some (.rendezvous d.val)) := by
-                        rintro ⟨hact, _⟩
-                        have hwithin := owner_within_of_plan hin'
-                        rw [hact] at hwithin
-                        cases prog' with
-                        | rank r => simp [hostActor, Agent.within, Agent.rankOf] at hwithin; subst hwithin; exact hpa rfl
-                        | cta _ | group _ _ | thread _ _ _ => simp [hostActor, Agent.within, Agent.cta?] at hwithin
-                      simp only [hnot, decide_false, Bool.false_eq_true, ↓reduceIte]
-                      unfold programEvents at hih; exact hih
-              exact hstep (f.history.take n) (fun o' ho' => List.mem_of_mem_take ho')
-            dsimp only [hostJoin]
-            rw [← hpreEq, harrEq, hpePre, rankRosterList_length]
-            simp
+          cases hostEmit_cases hin
+          simp only [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire,
+            Event.wait.injEq] at hwait
+          obtain ⟨rfl, _, _, _⟩ := hwait; cases hbar
       | some q =>
         rw [hq] at hin
         have hprog := Params.owner_of_agentRoute hq; subst hprog
         rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
-        all_goals try (simp [Params.arrive, Params.issue, Params.fence, Params.notify, GridSignals.notify, ctaExit] at hwait)
+        all_goals try (simp [Params.arrive, Params.issue, Params.fence, Params.notify, GridSignals.notify,
+          ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hwait)
         · -- `atPhase q 1`
           simp only [Params.atPhase, Event.wait.injEq] at hwait
           obtain ⟨rfl, rfl, rfl, rfl⟩ := hwait
@@ -2579,7 +2353,8 @@ private theorem roster_discipline {p : Params} {reach : ShmemReach} {w : CellWri
             cases hc : p.combine <;> cases hqw : p.withQuiet <;> simp [hc, hqw] at hkget hlt
             all_goals interval_cases k <;>
               simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hkget
+                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hkget
             all_goals rfl
           rw [← hktake, hk]
           simp [ctaCode, Params.ctaCode]
@@ -2612,20 +2387,22 @@ private theorem roster_discipline {p : Params} {reach : ShmemReach} {w : CellWri
             cases hc : p.combine <;> cases hqw : p.withQuiet <;> simp [hc, hqw] at hkget hlt ⊢
             all_goals interval_cases k <;>
               simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hkget
+                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hkget
             all_goals rfl
           rw [← hktake, hk]
           unfold ctaCode Params.ctaCode
           cases hc : p.combine <;> cases hqw : p.withQuiet <;>
             simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit]
+              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+              ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release]
         · -- `waitFor q` on `.word _`: not a barrier
           simp only [Params.waitFor, GridSignals.waitFor, Event.wait.injEq] at hwait
           obtain ⟨rfl, _, _, _⟩ := hwait; cases hbar
 
 /-- Unconditional `SoundLaunch` for the single-scheduler full-grid host-return launch (all 7
-fields, including M2 `RosterDiscipline` for both CTA `.phase` and rank-local `.rendezvous`
-rosters, and `FootprintSound` for every host-return read segment). -/
+fields, including M2 `RosterDiscipline` for CTA `.phase` rosters and `FootprintSound` for every
+host-return read segment). -/
 theorem sound_launch (p : Params) (reach : ShmemReach) (w : CellWrites) :
     SoundLaunch (launch p reach w) where
   localNext _ _ _ _ _ _ := rfl
@@ -2634,9 +2411,9 @@ theorem sound_launch (p : Params) (reach : ShmemReach) (w : CellWrites) :
     cases hr : hostRank p.W a with
     | none => exact readOnlySeg_footprintSound a ∅
     | some d =>
-      by_cases hpc2 : pc = 2
-      · simp only [hpc2, ↓reduceIte]; exact readOnlySeg_footprintSound (hostActor d) (hostReadSet p d)
-      · simp only [hpc2, ↓reduceIte]; exact readOnlySeg_footprintSound a ∅
+      by_cases hpc1 : pc = 1
+      · simp only [hpc1, ↓reduceIte]; exact readOnlySeg_footprintSound (hostActor d) (hostReadSet p d)
+      · simp only [hpc1, ↓reduceIte]; exact readOnlySeg_footprintSound a ∅
   pidLength a c hstart hcta := by
     simp only [launch] at hstart
     split at hstart
@@ -2678,7 +2455,8 @@ theorem sound_launch (p : Params) (reach : ShmemReach) (w : CellWrites) :
           | some d =>
             rw [hr] at hin
             have ha := hostActor_of_hostRank hr; subst ha
-            rcases hostEmit_cases hin with rfl | rfl <;> exact Or.inl rfl
+            cases hostEmit_cases hin
+            exact Or.inl rfl
         | some q =>
           rw [hq] at hin
           have ha := Params.owner_of_agentRoute hq; subst ha
@@ -2717,7 +2495,8 @@ theorem sound_launch (p : Params) (reach : ShmemReach) (w : CellWrites) :
           | none => simp [hr] at hin
           | some d =>
             rw [hr] at hin
-            rcases hostEmit_cases hin with rfl | rfl <;> simp [hostArrive, hostJoin, hostActor] at hown
+            cases hostEmit_cases hin
+            simp [hostJoin, hostActor] at hown
         | some q =>
           have ha := Params.owner_of_agentRoute hq; subst ha
           simp [Delivered.owner, Agent.within, Agent.cta?] at hw
@@ -2806,14 +2585,62 @@ private theorem onlyAddsTo_delivered_all {p : Params} {reach : ShmemReach} {w : 
       | none => simp [hr'] at hin
       | some d' =>
         rw [hr'] at hin
-        rcases hostEmit_cases hin with rfl | rfl <;>
-          simp [Occurrence.onlyAddsTo, Event.onlyAddsTo, hostArrive, hostJoin]
+        cases hostEmit_cases hin
+        simp [Occurrence.onlyAddsTo, Event.onlyAddsTo, hostJoin, joinBookkeeping,
+          CurrentStreamOrder.Bookkeeping.acquire]
     | some q' =>
       rw [hq'] at hin
       rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl <;>
         simp [Occurrence.onlyAddsTo, Event.onlyAddsTo, Params.arrive, Params.atPhase, Params.phaseOf,
           Params.issue, Params.fence, Params.quietWait, Params.notify, Params.waitFor,
-          GridSignals.notify, GridSignals.waitFor, ctaExit]
+          GridSignals.notify, GridSignals.waitFor, ctaExit, joinBookkeeping,
+          CurrentStreamOrder.Bookkeeping.release]
+
+private theorem onlyAddsTo_joinWord_all {p : Params} {reach : ShmemReach} {w : CellWrites}
+    {init : DistState} {cs f}
+    (run : Run (launch p reach w) ((launch p reach w).initial init) cs f)
+    (d : Fin p.W) {u : Occurrence} (hu : u ∈ f.history) :
+    u.onlyAddsTo (.word (joinWord d)) := by
+  cases u with
+  | segment a rs ws =>
+    rcases (segment_classified run).1 a rs ws hu with ⟨_, rfl⟩ | ⟨_, _, _, rfl⟩ <;>
+      (intro q _; simp)
+  | delivered a' t' st' =>
+    obtain ⟨q', _, htx⟩ := (runTicketsAndDelivered run).2 a' t' st' hu
+    constructor
+    · intro b hb hbc
+      rcases htx with rfl | ⟨_, rfl⟩ <;>
+        (simp [Params.dataTx, Params.headerTx, Delivered.transfer] at hb; subst hb; cases hbc)
+    · intro addr hdst hEq
+      have hreg := congrArg Addr.region (Counter.word.inj hEq)
+      rcases htx with rfl | ⟨_, rfl⟩
+      · simp [Params.dataTx, Delivered.transfer, Delivered.dest, payload, List.mem_map] at hdst
+        obtain ⟨_, _, rfl⟩ := hdst; simp [joinWord] at hreg
+      · simp [Params.headerTx, Delivered.transfer, Delivered.dest, headers, List.mem_map] at hdst
+        obtain ⟨_, _, rfl⟩ := hdst; simp [joinWord] at hreg
+  | issued prog e =>
+    have hin := issued_mem_plan run hu
+    unfold plan at hin
+    cases hq' : Params.agentRoute p.W prog with
+    | none =>
+      rw [hq'] at hin
+      cases hr' : hostRank p.W prog with
+      | none => simp [hr'] at hin
+      | some d' =>
+        rw [hr'] at hin
+        cases hostEmit_cases hin
+        simp [Occurrence.onlyAddsTo, Event.onlyAddsTo, hostJoin, joinBookkeeping,
+          CurrentStreamOrder.Bookkeeping.acquire]
+    | some q' =>
+      rw [hq'] at hin
+      rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
+      all_goals try simp [Occurrence.onlyAddsTo, Event.onlyAddsTo, Params.arrive, Params.atPhase,
+        Params.phaseOf, Params.issue, Params.fence, Params.quietWait, Params.waitFor,
+        GridSignals.waitFor, ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release]
+      · simp only [Occurrence.onlyAddsTo, Event.onlyAddsTo, Params.notify, GridSignals.notify]
+        intro hEq
+        have hreg := congrArg Addr.region (Counter.word.inj hEq)
+        simp [GridSignals.word, joinWord] at hreg
 
 private theorem notify_unique_index {p : Params} {reach : ShmemReach} {w : CellWrites}
     {init : DistState} {cs f}
@@ -2829,7 +2656,8 @@ private theorem notify_unique_index {p : Params} {reach : ShmemReach} {w : CellW
     unfold ctaCode Params.ctaCode
     cases hc : p.combine <;> cases hqw : p.withQuiet <;>
       simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-        Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit]
+        Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+        ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release, GridSignals.word, joinWord]
   rw [countP_programEvents_eq] at hle
   have hge : 2 ≤ f.history.countP (fun o => match o with | .issued b x => decide (b = Delivered.owner q) && decide (x.event = (p.notify q).event) | _ => Bool.false) := by
     rcases Nat.lt_or_gt_of_ne hne with hlt | hgt
@@ -2837,22 +2665,26 @@ private theorem notify_unique_index {p : Params} {reach : ShmemReach} {w : CellW
     · exact countP_ge_two_of_indices hgt hj hi (by simp) (by simp)
   omega
 
-/-- Signed M6 `QuietCompletionEdge` + PO + `RoundEdge` + PO: with `withQuiet = true` and
-`FreshSignals`, every NBI data or header delivery `(s, d)` happens-before rank `d`'s host-return
-read segment on every destination cell `addr ∈ t.dst`, under both `.ownRank` and `.global` reach
-(no direct `CountingEdge` HB step; the delivery-to-quiet wait enters only through the signed M6
-`QuietCompletionEdge`). -/
+/-- Signed M6 `QuietCompletionEdge` + B3(b) `CurrentStreamOrder.sourceCompletion` + PO: with
+`withQuiet = true`, `FreshSignals`, `InitializedJoinWords`, and the registered B3(b) premise
+`same_rank_current_stream_order`, every NBI data or header delivery `(s, d)` happens-before
+rank `d`'s host-return read segment on every destination cell `addr ∈ t.dst`, under both
+`.ownRank` and `.global` reach (no direct `CountingEdge` HB step in this file). -/
 theorem delivery_hb_host_read (p : Params) (hqw : p.withQuiet = Bool.true)
     (cap : p.FitsCapacity) (width : 0 < p.H) (reach : ShmemReach) (w : CellWrites)
-    (init : DistState) (hfresh : FreshSignals p init) {cs f}
+    (init : DistState) (hfresh : FreshSignals p init) (hjoin0 : InitializedJoinWords p.W init)
+    {d : Fin p.W}
+    (stream : CurrentStreamOrder.StreamId) (launchAt readAt : Nat)
+    (order : Assumption.same_rank_current_stream_order (joinUse p.combine d stream launchAt readAt))
+    {cs f}
     (run : Run (launch p reach w) ((launch p reach w).initial init) cs f)
-    {d : Fin p.W} {s : Fin p.W} {t : Transfer} {st dIdx rdIdx : Nat} {addr : Addr}
+    {s : Fin p.W} {t : Transfer} {st dIdx rdIdx : Nat} {addr : Addr}
     (htx : t = p.dataTx (s, d) ∨ (p.combine = Bool.false ∧ t = p.headerTx (s, d)))
     (haddr : addr ∈ t.dst)
     (hdel : f.history[dIdx]? = some (.delivered (Delivered.owner (s, d)) t st))
     (hread : f.history[rdIdx]? = some (.segment (hostActor d) (hostReadSet p d) ∅)) :
     dIdx < rdIdx ∧ HB (launch p reach w) f.history addr dIdx rdIdx := by
-  have hord := runCausalOrd cap width hfresh run
+  have hord := runCausalOrd cap width hfresh hjoin0 run
   have hseg := (segment_classified run).2.2
   have hne : hostReadSet p d ≠ ∅ := by
     intro hempty
@@ -2862,9 +2694,22 @@ theorem delivery_hb_host_read (p : Params) (hqw : p.withQuiet = Bool.true)
       · exact Or.inr ⟨hc, s, haddr⟩
     rw [hempty] at hmem; exact hmem
   obtain ⟨_, _, jIdx, hjlt, hjget⟩ := hseg rdIdx d (hostReadSet p d) ∅ hread hne
-  obtain ⟨⟨aIdx, halt, haget⟩, hexits⟩ := hord.exitBeforeJoin jIdx d hjget
-  obtain ⟨eIdx, helt, heget⟩ := hexits s
-  obtain ⟨wIdx, hwlt, hwget⟩ := hord.waitForBeforeExit eIdx (d, s) heget
+  have hexits := hord.exitBeforeJoin jIdx d hjget
+  -- For every CTA `(d, s')` on rank `d`, pick its `ctaExit` index `< jIdx` and preceding `waitFor` index.
+  let eIdxOf : Fin p.W → Nat := fun s' => Classical.choose (hexits s')
+  have heIdxSpec : ∀ s' : Fin p.W, eIdxOf s' < jIdx ∧
+      f.history[eIdxOf s']? = some (.issued (Delivered.owner (d, s')) (ctaExit (d, s'))) :=
+    fun s' => Classical.choose_spec (hexits s')
+  let wIdxOf : Fin p.W → Nat := fun s' =>
+    Classical.choose (hord.waitForBeforeExit (eIdxOf s') (d, s') (heIdxSpec s').2)
+  have hwIdxSpec : ∀ s' : Fin p.W, wIdxOf s' < eIdxOf s' ∧
+      f.history[wIdxOf s']? = some (.issued (Delivered.owner (d, s')) (p.waitFor (d, s'))) :=
+    fun s' => Classical.choose_spec (hord.waitForBeforeExit (eIdxOf s') (d, s') (heIdxSpec s').2)
+  let eIdx := eIdxOf s
+  have helt : eIdx < jIdx := (heIdxSpec s).1
+  let wIdx := wIdxOf s
+  have hwlt : wIdx < eIdx := (hwIdxSpec s).1
+  have hwget : f.history[wIdx]? = some (.issued (Delivered.owner (d, s)) (p.waitFor (d, s))) := (hwIdxSpec s).2
   obtain ⟨rIdx, hrlt, hrget⟩ := hord.notifyBeforeWaitFor wIdx (d, s) hwget
   obtain ⟨qIdx, hqlt, hqget⟩ := hord.quietBeforeNotify hqw rIdx (s, d) hrget
   obtain ⟨⟨d0, hd0lt, st0, hd0get⟩, hhd0⟩ := hord.deliveryBeforeQuiet hqw qIdx (s, d) hqget
@@ -2920,14 +2765,15 @@ theorem delivery_hb_host_read (p : Params) (hqw : p.withQuiet = Bool.true)
         | none => simp [hr'] at hin
         | some d' =>
           rw [hr'] at hin
-          rcases hostEmit_cases hin with rfl | rfl <;>
-            simp [hostArrive, hostJoin, Event.accesses, Bump.accesses] at hacc
+          cases hostEmit_cases hin
+          simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire, Event.accesses] at hacc
+          obtain ⟨rfl, _, _⟩ := hacc; cases hwr
       | some q' =>
         rw [hq'] at hin
         have hp' := Params.owner_of_agentRoute hq'; subst hp'
         rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
         all_goals try simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
-          Params.quietWait, Params.dataTx, Params.headerTx, Delivered.transfer, ctaExit,
+          Params.quietWait, Params.dataTx, Params.headerTx, Delivered.transfer,
           Event.accesses, Bump.accesses] at hacc
         · simp [Params.notify, GridSignals.notify] at hacc
           obtain ⟨_, hword, _⟩ := hacc
@@ -2938,6 +2784,11 @@ theorem delivery_hb_host_read (p : Params) (hqw : p.withQuiet = Bool.true)
           omega
         · simp [Params.waitFor, GridSignals.waitFor] at hacc
           obtain ⟨rfl, _, _⟩ := hacc; cases hwr
+        · simp [ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
+            Event.accesses, Bump.accesses] at hacc
+          obtain ⟨_, hword, _⟩ := hacc
+          have hreg := congrArg Addr.region hword
+          simp [joinWord, GridSignals.word] at hreg
   have hop1 : HB (launch p reach w) f.history addr dIdx wIdx := by
     apply Relation.TransGen.single
     refine ⟨_, _, hdel, hwget, by omega, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ?_)))))⟩
@@ -2962,126 +2813,66 @@ theorem delivery_hb_host_read (p : Params) (hqw : p.withQuiet = Bool.true)
         ⟨.word (GridSignals.word p.bank s d), .shmem .release, .shmem .acquire,
           rfl, rfl,
           ⟨rfl, rfl, Or.inr (by simpa [GridSignals.elected, Agent.rankOf] using haddr_space)⟩⟩⟩⟩
-  -- Hop 2: `wIdx → eIdx` via program order of `Delivered.owner (d, s)`.
-  have hop2 : HB (launch p reach w) f.history addr wIdx eIdx :=
-    .single ⟨_, _, hwget, heget, hwlt, Or.inl ⟨Delivered.owner (d, s), rfl, rfl⟩⟩
-  -- Hop 3: `eIdx → jIdx` via `RoundEdge` on `.rendezvous d.val` (`.atomic .gpu .release`/`.acquire`).
-  have hop3 : HB (launch p reach w) f.history addr eIdx jIdx := by
-    apply Relation.TransGen.single
-    refine ⟨_, _, heget, hjget, helt, Or.inr (Or.inl ?_)⟩
-    refine ⟨.rendezvous d.val, Delivered.owner (d, s), hostActor d,
-      .atomic .gpu .release, .atomic .gpu .acquire, rankRosterList p.W d, 1,
-      trivial, by simp [launch, rankRoster_eq_some], rankRosterList_nodup p.W d,
-      owner_mem_rankRosterList p.W d s, hostActor_mem_rankRosterList p.W d,
-      rfl, Nat.one_pos, helt,
-      by simp [heget, Occurrence.event?, ctaExit],
-      by simp [hjget, Occurrence.event?, hostJoin, rankRosterList_length],
-      ?_, ?_,
-      ⟨rfl, rfl, by simp [Scope.covers, Delivered.owner, hostActor, Agent.rankOf],
-        by simp [Scope.covers, Delivered.owner, hostActor, Agent.rankOf]⟩⟩
-    · -- Only members bump `.rendezvous d.val`, and only with `add 1 (.atomic .gpu .release)`
-      intro u hu ae hae b hb hbc
-      have huMem := List.mem_of_mem_take hu
-      cases u with
-      | segment _ _ _ => simp [Occurrence.event?] at hae
-      | delivered a' t' st' =>
-        simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae; subst hae
-        obtain ⟨q', _, htx'⟩ := (runTicketsAndDelivered run).2 a' t' st' huMem
-        rcases htx' with rfl | ⟨_, rfl⟩ <;>
-          (simp [Params.dataTx, Params.headerTx, Delivered.transfer, Event.bump?] at hb; cases hb; simp at hbc)
-      | issued prog e =>
-        simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae; subst hae
-        have hin := issued_mem_plan run huMem
-        unfold plan at hin
-        cases hq' : Params.agentRoute p.W prog with
-        | none =>
-          rw [hq'] at hin
-          cases hr' : hostRank p.W prog with
-          | none => simp [hr'] at hin
-          | some d' =>
-            rw [hr'] at hin
-            rcases hostEmit_cases hin with rfl | rfl
-            · simp only [hostArrive, Event.bump?, Option.mem_def, Option.some.injEq] at hb; subst hb
-              have hdEq : d' = d := Fin.ext (Counter.rendezvous.inj hbc)
-              subst d'
-              exact ⟨hostActor_mem_rankRosterList p.W d, rfl⟩
-            · simp [hostJoin, Event.bump?] at hb
-        | some q' =>
-          rw [hq'] at hin
-          rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
-          all_goals try (
-            simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
-              Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-              Event.bump?] at hb
-            try (cases hb; simp at hbc)
-            done)
-          simp only [ctaExit, Event.bump?, Option.mem_def, Option.some.injEq] at hb; subst hb
-          have hdEq : q'.1 = d := Fin.ext (Counter.rendezvous.inj hbc)
-          have hqEq : q' = (d, q'.2) := Prod.ext hdEq rfl
-          rw [hqEq]
-          exact ⟨owner_mem_rankRosterList p.W d q'.2, rfl⟩
-    · -- Arrival counts: `arrivals (eIdx + 1) (Delivered.owner (d, s)) = 1` and `∀ who ∈ members, 1 ≤ arrivals jIdx who`
-      dsimp only
-      constructor
-      · have hzero := arrivals_rendezvous_zero_before_once run heget (Or.inr ⟨s, rfl, rfl⟩)
-        have htake_succ : f.history.take (eIdx + 1) = f.history.take eIdx ++ [.issued (Delivered.owner (d, s)) (ctaExit (d, s))] := by
-          have hlt := (List.getElem?_eq_some_iff.mp heget).1
-          have hv := (List.getElem?_eq_some_iff.mp heget).2
-          rw [List.take_succ_eq_append_getElem hlt, hv]
-        rw [htake_succ, List.filterMap_append, List.countP_append]
-        have hpre0 : ((f.history.take eIdx).filterMap Occurrence.event?).countP
-            (fun ae => decide (ae.1 = Delivered.owner (d, s) ∧
-              ae.2.bump? = some ⟨.rendezvous d.val, .add, 1, .atomic .gpu .release⟩)) = 0 := by
-          have hle : ((f.history.take eIdx).filterMap Occurrence.event?).countP
-              (fun ae => decide (ae.1 = Delivered.owner (d, s) ∧
-                ae.2.bump? = some ⟨.rendezvous d.val, .add, 1, .atomic .gpu .release⟩)) ≤
-              Trace.arrivals ((f.history.take eIdx).filterMap Occurrence.event?) (Delivered.owner (d, s)) (.rendezvous d.val) := by
-            unfold Trace.arrivals
-            induction (f.history.take eIdx).filterMap Occurrence.event? with
-            | nil => simp
-            | cons z zs ih =>
-              simp only [List.countP_cons]
-              by_cases h1 : z.1 = Delivered.owner (d, s) ∧ z.2.bump? = some ⟨.rendezvous d.val, .add, 1, .atomic .gpu .release⟩
-              · have h2 : z.1 = Delivered.owner (d, s) ∧ z.2.bump?.map Bump.counter = some (.rendezvous d.val) :=
-                  ⟨h1.1, by rw [h1.2]; rfl⟩
-                rw [decide_eq_true h1, decide_eq_true h2]
-                simp only [↓reduceIte]
-                exact Nat.add_le_add_right ih 1
-              · rw [decide_eq_false h1]
-                simp only [Bool.false_eq_true, ↓reduceIte]
-                by_cases h2 : z.1 = Delivered.owner (d, s) ∧ z.2.bump?.map Bump.counter = some (.rendezvous d.val)
-                · rw [decide_eq_true h2]; simp only [↓reduceIte]; exact Nat.le_succ_of_le ih
-                · rw [decide_eq_false h2]; simp only [Bool.false_eq_true, ↓reduceIte]; exact ih
-          omega
-        rw [hpre0]; simp [Occurrence.event?, ctaExit, Event.bump?]
-      · intro who hwho
-        have hpos_of_idx : ∀ {k : Nat} {e : Emission}, k < jIdx →
-            f.history[k]? = some (.issued who e) →
-            e.actor = who →
-            e.event.bump? = some ⟨.rendezvous d.val, .add, 1, .atomic .gpu .release⟩ →
-            1 ≤ ((f.history.take jIdx).filterMap Occurrence.event?).countP
-              (fun ae => decide (ae.1 = who ∧ ae.2.bump? = some ⟨.rendezvous d.val, .add, 1, .atomic .gpu .release⟩)) := by
-          intro k e hkj hkget hact hbm
-          have hmemT : (who, e.event) ∈ (f.history.take jIdx).filterMap Occurrence.event? := by
-            apply List.mem_filterMap.mpr
-            refine ⟨.issued who e, ?_, by simp [Occurrence.event?, hact]⟩
-            have hgetT : (f.history.take jIdx)[k]? = some (.issued who e) := by
-              rw [List.getElem?_take_of_lt hkj]; exact hkget
-            exact List.mem_of_getElem? hgetT
-          exact List.countP_pos_iff.mpr ⟨(who, e.event), hmemT, by simp [hbm]⟩
-        rcases mem_rankRosterList_iff.mp hwho with rfl | ⟨s', rfl⟩
-        · exact hpos_of_idx halt haget rfl rfl
-        · obtain ⟨eIdx', he'lt, he'get⟩ := hexits s'
-          exact hpos_of_idx he'lt he'get rfl rfl
+  -- Hop 2+3: `wIdx → jIdx` via B3(b) `CurrentStreamOrder.sourceCompletion` on `joinBookkeeping p.W d`!
+  let u := joinUse p.combine d stream launchAt readAt
+  let b := joinBookkeeping p.W d
+  have hbValid : b.Valid u := joinBookkeeping_valid p.combine d stream launchAt readAt order.1.1.symm
+  let g : CurrentStreamOrder.GuardedHistory (launch p reach w) u b (b.plan u) f jIdx := {
+    source := .pinned order hbValid
+    initial := init
+    schedule := cs
+    run := run
+    initialZero := hjoin0 d
+    completionAt := fun a =>
+      match Params.agentRoute p.W a with
+      | some (_, s') => wIdxOf s'
+      | none => 0
+    releaseAt := fun a =>
+      match Params.agentRoute p.W a with
+      | some (_, s') => eIdxOf s'
+      | none => 0
+    beforeRelease := by
+      intro entry hentry
+      obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hentry
+      obtain ⟨s', _, rfl⟩ := List.mem_map.mp ha
+      simp only [Params.agentRoute_owner]
+      exact (hwIdxSpec s').1
+    atCompletion := by
+      intro entry hentry
+      obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hentry
+      obtain ⟨s', _, rfl⟩ := List.mem_map.mp ha
+      simp only [Params.agentRoute_owner]
+      exact ⟨_, (hwIdxSpec s').2, rfl⟩
+    beforeWait := by
+      intro entry hentry
+      obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hentry
+      obtain ⟨s', _, rfl⟩ := List.mem_map.mp ha
+      simp only [Params.agentRoute_owner]
+      exact (heIdxSpec s').1
+    atRelease := by
+      intro entry hentry
+      obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hentry
+      obtain ⟨s', _, rfl⟩ := List.mem_map.mp ha
+      simp only [Params.agentRoute_owner]
+      exact (heIdxSpec s').2
+    atWait := hjget
+  }
+  have hop23 : HB (launch p reach w) f.history addr wIdx jIdx := by
+    have hsc := CurrentStreamOrder.sourceCompletion u b (b.plan u) g
+      (fun x hx => onlyAddsTo_joinWord_all run d (List.mem_of_mem_take hx))
+      addr (Delivered.owner (d, s)) (owner_mem_joinParticipants p.W d s)
+    simpa [g, Params.agentRoute_owner, wIdx] using hsc
   -- Hop 4: `jIdx → rdIdx` via program order of `hostActor d`.
   have hop4 : HB (launch p reach w) f.history addr jIdx rdIdx :=
     .single ⟨_, _, hjget, hread, hjlt, Or.inl ⟨hostActor d, rfl, rfl⟩⟩
-  exact ((hop1.trans hop2).trans hop3).trans hop4
+  exact (hop1.trans hop23).trans hop4
 
-/-! ### Full-grid `DRF`, `no_fault`, and `Safe` (with `withQuiet = true` and `FreshSignals`) -/
+/-! ### Full-grid `DRF`, `no_fault`, and `Safe` (with `withQuiet = true`, `FreshSignals`, `InitializedJoinWords`, and B3(b) `same_rank_current_stream_order`) -/
 
 private inductive AccessClass (p : Params) (addr : Addr) (ka : AccessKind) (ma : Mode) (u : Occurrence) : Prop
   | flagAtomic (hreg : addr.region = "flag") (hm : ∃ o, ma = .shmem o)
+  | joinAtomic (d : Fin p.W) (haddr : addr = joinWord d) (hrank : u.owner.rankOf = d.val)
+      (hm : ∃ o, ma = .atomic .gpu o)
   | srcLoad (hreg : addr.region = "src") (hk : ka = .load)
   | splitSrcLoad (hreg : addr.region = "splits_src") (hk : ka = .load)
   | dataDest (q : Route p.W) (idx st : Nat)
@@ -3106,9 +2897,14 @@ private inductive AccessClass (p : Params) (addr : Addr) (ka : AccessKind) (ma :
 
 /-- Full-grid data-race freedom (`DRF`) including ALL `W` host-return reader actors observing ALL
 delivered payload and header cells across ALL `W × W` routes, under BOTH `.ownRank` and `.global`
-reach, when `withQuiet = true` and `FreshSignals p init`. -/
+reach, when `withQuiet = true`, `FreshSignals`, `InitializedJoinWords`, and B3(b)
+`same_rank_current_stream_order` hold. -/
 theorem drf (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapacity) (width : 0 < p.H)
-    (reach : ShmemReach) (w : CellWrites) (init : DistState) (hfresh : FreshSignals p init) :
+    (reach : ShmemReach) (w : CellWrites) (init : DistState)
+    (hfresh : FreshSignals p init) (hjoin0 : InitializedJoinWords p.W init)
+    (stream : Fin p.W → CurrentStreamOrder.StreamId) (launchAt readAt : Fin p.W → Nat)
+    (orders : ∀ d : Fin p.W,
+      Assumption.same_rank_current_stream_order (joinUse p.combine d (stream d) (launchAt d) (readAt d))) :
     DRF (launch p reach w) init := by
   intro sched f run hrace
   obtain ⟨i, j, x, y, addr, k, k', m, m', hij, hxi, hyj, haccX, haccY, hwr, hnotAt, hnoHB⟩ := hrace
@@ -3141,13 +2937,15 @@ theorem drf (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapacity) 
         | none => simp [hr] at hin
         | some d =>
           rw [hr] at hin
-          rcases hostEmit_cases hin with rfl | rfl <;>
-            simp [hostArrive, hostJoin, Event.accesses, Bump.accesses] at hacc
+          cases hostEmit_cases hin
+          simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire, Event.accesses] at hacc
+          obtain ⟨_, rfl, rfl⟩ := hacc
+          exact .joinAtomic d rfl (by simp [Occurrence.owner, hostJoin, hostActor, Agent.rankOf]) ⟨.acquire, rfl⟩
       | some q =>
         rw [hq] at hin
         rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
         all_goals try (simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
-          Params.quietWait, Params.dataTx, Params.headerTx, Delivered.transfer, ctaExit,
+          Params.quietWait, Params.dataTx, Params.headerTx, Delivered.transfer,
           Event.accesses, Bump.accesses] at hacc)
         · simp [Params.notify, GridSignals.notify, GridSignals.word] at hacc
           obtain ⟨_, rfl, rfl⟩ := hacc
@@ -3155,6 +2953,10 @@ theorem drf (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapacity) 
         · simp [Params.waitFor, GridSignals.waitFor, GridSignals.word] at hacc
           obtain ⟨_, rfl, rfl⟩ := hacc
           exact .flagAtomic rfl ⟨.acquire, rfl⟩
+        · simp [ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
+            Event.accesses, Bump.accesses] at hacc
+          obtain ⟨_, rfl, rfl⟩ := hacc
+          exact .joinAtomic q.1 rfl (by simp [Occurrence.owner, ctaExit, Delivered.owner, Agent.rankOf]) ⟨.release, rfl⟩
     | delivered a t st =>
       obtain ⟨q, rfl, htx⟩ := hdelOk a t st hu
       simp only [Occurrence.access] at hacc
@@ -3174,18 +2976,22 @@ theorem drf (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapacity) 
     subst hx; subst hy
     have := delivery_unique_index run hxi hyj
     omega
-  rcases hcx with ⟨hrx, ox, rfl⟩ | ⟨hrx, rfl⟩ | ⟨hrx, rfl⟩ |
+  rcases hcx with ⟨hrx, ox, rfl⟩ | ⟨dx, hax, hrx, ox, rfl⟩ | ⟨hrx, rfl⟩ | ⟨hrx, rfl⟩ |
       ⟨qx, ix, sx, hix, hax, rfl⟩ | ⟨qx, ix, sx, hix, hax, rfl⟩ |
       ⟨dx, sx, ix, hix, hax, rfl, rfl⟩ | ⟨dx, sx, ix, hcx_, hix, hax, rfl, rfl⟩ <;>
-    rcases hcy with ⟨hry, oy, rfl⟩ | ⟨hry, rfl⟩ | ⟨hry, rfl⟩ |
+    rcases hcy with ⟨hry, oy, rfl⟩ | ⟨dy, hay, hry, oy, rfl⟩ | ⟨hry, rfl⟩ | ⟨hry, rfl⟩ |
       ⟨qy, iy, sy, hiy, hay, rfl⟩ | ⟨qy, iy, sy, hiy, hay, rfl⟩ |
       ⟨dy, sy, iy, hiy, hay, rfl, rfl⟩ | ⟨dy, sy, iy, hcy_, hiy, hay, rfl, rfl⟩
   all_goals try exact hnotAt trivial
   all_goals try (simp [AccessKind.writes] at hwr)
-  all_goals try (rw [hax] at hry; simp [Delivered.dest, payload, headers] at hry)
-  all_goals try (rw [hay] at hrx; simp [Delivered.dest, payload, headers] at hrx)
+  all_goals try (rw [hax] at hry; simp [Delivered.dest, payload, headers, joinWord] at hry)
+  all_goals try (rw [hay] at hrx; simp [Delivered.dest, payload, headers, joinWord] at hrx)
   all_goals try (have := hrx.symm.trans hry; contradiction)
-  all_goals try (have hreg := congrArg Addr.region (hax.symm.trans hay); simp [Delivered.dest, payload, headers] at hreg)
+  all_goals try (have hreg := congrArg Addr.region (hax.symm.trans hay); simp [Delivered.dest, payload, headers, joinWord] at hreg)
+  · -- joinAtomic vs joinAtomic: both `.atomic .gpu _` on the SAME rank `dx = dy`!
+    have hd : dx = dy := joinWord_inj (hax.symm.trans hay)
+    subst hd
+    exact hnotAt ⟨by simp [Scope.covers, hrx, hry], by simp [Scope.covers, hrx, hry]⟩
   · -- dataDest vs dataDest
     have hq := (unique_dest payload hwell width hix hiy (hax.symm.trans hay)).1
     subst hq; exact hno_dup (p.dataTx qx) _ _ sx sy rfl rfl
@@ -3194,7 +3000,8 @@ theorem drf (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapacity) 
     rw [hq] at hxi hix hax
     have hmemDst : addr ∈ (p.dataTx (sy, dy)).dst := by
       rw [hay]; simp [Params.dataTx, Delivered.transfer, List.mem_map, List.mem_range]; exact ⟨iy, hiy, rfl⟩
-    exact hnoHB (delivery_hb_host_read p hqw cap width reach w init hfresh run (Or.inl rfl) hmemDst hxi hyj).2
+    exact hnoHB (delivery_hb_host_read p hqw cap width reach w init hfresh hjoin0
+      (stream dy) (launchAt dy) (readAt dy) (orders dy) run (Or.inl rfl) hmemDst hxi hyj).2
   · -- headerDest vs headerDest
     have hq := (unique_dest headers hwellH (by decide) hix hiy (hax.symm.trans hay)).1
     subst hq; exact hno_dup (p.headerTx qx) _ _ sx sy rfl rfl
@@ -3203,28 +3010,31 @@ theorem drf (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapacity) 
     rw [hq] at hxi hix hax
     have hmemDst : addr ∈ (p.headerTx (sy, dy)).dst := by
       rw [hay]; simp [Params.headerTx, Delivered.transfer, List.mem_map, List.mem_range]; exact ⟨iy, by simpa using hiy, rfl⟩
-    exact hnoHB (delivery_hb_host_read p hqw cap width reach w init hfresh run (Or.inr ⟨hcy_, rfl⟩) hmemDst hxi hyj).2
+    exact hnoHB (delivery_hb_host_read p hqw cap width reach w init hfresh hjoin0
+      (stream dy) (launchAt dy) (readAt dy) (orders dy) run (Or.inr ⟨hcy_, rfl⟩) hmemDst hxi hyj).2
   · -- hostDataRead (at `i`) vs dataDest (at `j`) -> impossible since `delivery_hb_host_read` forces `j < i`!
     have hq := (unique_dest payload hwell width hix hiy (hax.symm.trans hay)).1
     rw [← hq] at hyj hiy hay
     have hmemDst : addr ∈ (p.dataTx (sx, dx)).dst := by
       rw [hax]; simp [Params.dataTx, Delivered.transfer, List.mem_map, List.mem_range]; exact ⟨ix, hix, rfl⟩
-    have hlt := (delivery_hb_host_read p hqw cap width reach w init hfresh run (Or.inl rfl) hmemDst hyj hxi).1
+    have hlt := (delivery_hb_host_read p hqw cap width reach w init hfresh hjoin0
+      (stream dx) (launchAt dx) (readAt dx) (orders dx) run (Or.inl rfl) hmemDst hyj hxi).1
     omega
   · -- hostHeaderRead (at `i`) vs headerDest (at `j`) -> impossible since `delivery_hb_host_read` forces `j < i`!
     have hq := (unique_dest headers hwellH (by decide) hix hiy (hax.symm.trans hay)).1
     rw [← hq] at hyj hiy hay
     have hmemDst : addr ∈ (p.headerTx (sx, dx)).dst := by
       rw [hax]; simp [Params.headerTx, Delivered.transfer, List.mem_map, List.mem_range]; exact ⟨ix, by simpa using hix, rfl⟩
-    have hlt := (delivery_hb_host_read p hqw cap width reach w init hfresh run (Or.inr ⟨hcx_, rfl⟩) hmemDst hyj hxi).1
+    have hlt := (delivery_hb_host_read p hqw cap width reach w init hfresh hjoin0
+      (stream dx) (launchAt dx) (readAt dx) (orders dx) run (Or.inr ⟨hcx_, rfl⟩) hmemDst hyj hxi).1
     omega
 
 /-! ### Fault freedom (`no_fault`), `Safe`, and per-rank host-return point values -/
 
-private theorem flag_not_inFlight {p : Params} {reach : ShmemReach} {w : CellWrites}
+private theorem nonDest_not_inFlight {p : Params} {reach : ShmemReach} {w : CellWrites}
     {init : DistState} {cs f}
     (run : Run (launch p reach w) ((launch p reach w).initial init) cs f) {addr : Addr}
-    (hreg : addr.region = "flag") : ¬ InFlight f.trace addr := by
+    (hnd : addr.region ≠ "dst") (hnh : addr.region ≠ "splits_dst") : ¬ InFlight f.trace addr := by
   rintro ⟨t, hpos, hdst⟩
   have hmem : ∃ z ∈ f.trace, decide (z.2 = Event.initiate t) = Bool.true := by
     apply List.countP_pos_iff.mp
@@ -3247,18 +3057,32 @@ private theorem flag_not_inFlight {p : Params} {reach : ShmemReach} {w : CellWri
       | none => simp [hr] at hin
       | some d =>
         rw [hr] at hin
-        rcases hostEmit_cases hin with rfl | rfl <;> simp [hostArrive, hostJoin] at he
+        cases hostEmit_cases hin
+        simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire] at he
     | some q =>
       rw [hq] at hin
       rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
       all_goals try (simp [Params.arrive, Params.atPhase, Params.fence, Params.quietWait,
-        Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at he)
+        Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+        ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at he)
       · have ht := Event.initiate.inj he; subst ht
         simp [Params.dataTx, Delivered.transfer, Delivered.dest, payload, List.mem_map] at hdst
-        obtain ⟨_, _, rfl⟩ := hdst; simp at hreg
+        obtain ⟨_, _, rfl⟩ := hdst; exact hnd rfl
       · have ht := Event.initiate.inj he; subst ht
         simp [Params.headerTx, Delivered.transfer, Delivered.dest, headers, List.mem_map] at hdst
-        obtain ⟨_, _, rfl⟩ := hdst; simp at hreg
+        obtain ⟨_, _, rfl⟩ := hdst; exact hnh rfl
+
+private theorem flag_not_inFlight {p : Params} {reach : ShmemReach} {w : CellWrites}
+    {init : DistState} {cs f}
+    (run : Run (launch p reach w) ((launch p reach w).initial init) cs f) {addr : Addr}
+    (hreg : addr.region = "flag") : ¬ InFlight f.trace addr :=
+  nonDest_not_inFlight run (by simp [hreg]) (by simp [hreg])
+
+private theorem joinWord_not_inFlight {p : Params} {reach : ShmemReach} {w : CellWrites}
+    {init : DistState} {cs f}
+    (run : Run (launch p reach w) ((launch p reach w).initial init) cs f) {addr : Addr}
+    (hreg : addr.region = "t04_host_join") : ¬ InFlight f.trace addr :=
+  nonDest_not_inFlight run (by simp [hreg]) (by simp [hreg])
 
 private theorem not_pendingFence {p : Params} {reach : ShmemReach} {w : CellWrites}
     {init : DistState} {cs f} {a x}
@@ -3275,21 +3099,22 @@ private theorem not_pendingFence {p : Params} {reach : ShmemReach} {w : CellWrit
       | none => simp [hr] at hx
       | some d =>
         rw [hr] at hx
-        rcases hostEmit_cases hx with rfl | rfl <;> simp [hostArrive, hostJoin] at hev
+        cases hostEmit_cases hx
+        simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire] at hev
     | some q =>
       rw [hq] at hx
       rcases ctaEmit_cases hx with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
       all_goals simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
         Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-        ctaExit] at hev
+        ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hev
 
-/-- Once rank `d`'s `hostJoin` has fired (under `withQuiet = true` and `FreshSignals`), EVERY
-transfer targeting rank `d` has already completed, NO address in `hostReadSet p d` is in flight,
-and EVERY delivered payload and (in dispatch) header cell on rank `d` already equals its staged
-source cell in `f.mem` — even before other ranks finish! -/
+/-- Once rank `d`'s `hostJoin` has fired (under `withQuiet = true`, `FreshSignals`, and
+`InitializedJoinWords`), EVERY transfer targeting rank `d` has already completed, NO address in
+`hostReadSet p d` is in flight, and EVERY delivered payload and (in dispatch) header cell on rank
+`d` already equals its staged source cell in `f.mem` — even before other ranks finish! -/
 theorem host_join_implies_delivered (p : Params) (hqw : p.withQuiet = Bool.true)
     (cap : p.FitsCapacity) (width : 0 < p.H) (reach : ShmemReach) (w : CellWrites)
-    (init : DistState) (hfresh : FreshSignals p init) {cs f}
+    (init : DistState) (hfresh : FreshSignals p init) (hjoin0 : InitializedJoinWords p.W init) {cs f}
     (run : Run (launch p reach w) ((launch p reach w).initial init) cs f)
     {d : Fin p.W} (hjoined : Occurrence.issued (hostActor d) (hostJoin p.W d) ∈ f.history) :
     (∀ s : Fin p.W, (∃ a, (a, Event.complete (p.dataTx (s, d))) ∈ f.trace) ∧
@@ -3301,10 +3126,10 @@ theorem host_join_implies_delivered (p : Params) (hqw : p.withQuiet = Bool.true)
     (p.combine = Bool.false → ∀ (s : Fin p.W) (idx : Nat), idx < (headerLayout p.W p.e).count s d * 1 →
       f.mem.cell (Delivered.dest headers (headerLayout p.W p.e) 1 (p.bank * (p.W * p.e + p.W)) (s, d) idx) =
         init.cell (Delivered.source headers (headerLayout p.W p.e) 1 0 (s, d) idx)) := by
-  have hord := runCausalOrd cap width hfresh run
+  have hord := runCausalOrd cap width hfresh hjoin0 run
   have hval := runValues cap width run
   obtain ⟨jIdx, hjget⟩ := List.mem_iff_getElem?.mp hjoined
-  obtain ⟨_, hexits⟩ := hord.exitBeforeJoin jIdx d hjget
+  have hexits := hord.exitBeforeJoin jIdx d hjget
   have hcomp : ∀ s : Fin p.W, (∃ a, (a, Event.complete (p.dataTx (s, d))) ∈ f.trace) ∧
       (p.combine = Bool.false → ∃ a, (a, Event.complete (p.headerTx (s, d))) ∈ f.trace) := by
     intro s
@@ -3341,14 +3166,16 @@ theorem host_join_implies_delivered (p : Params) (hqw : p.withQuiet = Bool.true)
         | none => simp [hr'] at hin
         | some d' =>
           rw [hr'] at hin
-          rcases hostEmit_cases hin with rfl | rfl <;> simp [hostArrive, hostJoin] at he
+          cases hostEmit_cases hin
+          simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire] at he
       | some q' =>
         rw [hq'] at hin
         have hwell := p.layout_wellFormed cap
         have hwellH := AllToAllLayout.fixedSize_wellFormed p.W (p.e + 1)
         rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨hc', rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
         all_goals try (simp [Params.arrive, Params.atPhase, Params.fence, Params.quietWait,
-          Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at he)
+          Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+          ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at he)
         · have ht := Event.initiate.inj he; subst ht
           simp [Params.dataTx, Delivered.transfer, List.mem_map, List.mem_range] at hdst
           obtain ⟨i1, hi1, haddr1⟩ := hdst
@@ -3388,13 +3215,14 @@ theorem host_join_implies_delivered (p : Params) (hqw : p.withQuiet = Bool.true)
     fun s idx hidx => hval.dstCopied (s, d) idx hidx (hcomp s).1,
     fun hc s idx hidx => hval.headerCopied hc (s, d) idx hidx ((hcomp s).2 hc)⟩
 
-/-- Full-grid fault freedom (`no_fault`) when `withQuiet = true`, `InitializedSignals`, and
-`FreshSignals`: EVERY ready segment (including rank `d`'s non-empty `hostReadSegment` at `pc = 2`!)
-can step without hitting an in-flight address, every waiting group is either enabled or a valid
-`BlockedGroup`, and no pending transfer is a `PendingFault`. -/
+/-- Full-grid fault freedom (`no_fault`) when `withQuiet = true`, `InitializedSignals`,
+`FreshSignals`, and `InitializedJoinWords`: EVERY ready segment (including rank `d`'s non-empty
+`hostReadSegment` at `pc = 1`!) can step without hitting an in-flight address, every waiting group
+is either enabled or a valid `BlockedGroup`, and no pending transfer is a `PendingFault`. -/
 theorem no_fault (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapacity) (width : 0 < p.H)
     (reach : ShmemReach) (w : CellWrites) (init : DistState)
-    (hinit : p.InitializedSignals init) (hfresh : FreshSignals p init) :
+    (hinit : p.InitializedSignals init) (hfresh : FreshSignals p init)
+    (hjoin0 : InitializedJoinWords p.W init) :
     ∀ cs f, Run (launch p reach w) ((launch p reach w).initial init) cs f → ¬ Fault (launch p reach w) f := by
   intro cs f run hfault
   have v := runValues cap width run
@@ -3411,15 +3239,15 @@ theorem no_fault (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapac
         | some d =>
           have ha := hostActor_of_hostRank hr; subst ha
           rw [hr] at hmem
-          by_cases hpc2 : pc = 2
-          · subst hpc2
+          by_cases hpc1 : pc = 1
+          · subst hpc1
             simp only [↓reduceIte, hostReadSegment, Set.union_empty] at hmem
             have hpos := runPosition run (hostActor d)
             rw [hpc, plan_host] at hpos
             have hjoinMem : hostJoin p.W d ∈ programEvents f.history (hostActor d) := by
               rw [hpos.2]; simp [hostCode]
             obtain ⟨jIdx, _, hjget⟩ := mem_history_of_mem_programEvents hjoinMem
-            have hnoInF := (host_join_implies_delivered p hqw cap width reach w init hfresh run
+            have hnoInF := (host_join_implies_delivered p hqw cap width reach w init hfresh hjoin0 run
               (List.mem_of_getElem? hjget)).2.1 addr hmem
             have haccAddr : AccessibleAt Params.symmRegion (hostActor d) addr := by
               rcases hmem with ⟨s, hs⟩ | ⟨_, s, hs⟩
@@ -3428,20 +3256,20 @@ theorem no_fault (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapac
               · simp [Params.headerTx, Delivered.transfer, Delivered.dest, List.mem_map] at hs
                 obtain ⟨_, _, rfl⟩ := hs; exact ⟨trivial, Or.inl rfl⟩
             exact ⟨haccAddr, hnoInF⟩
-          · simp [hpc2] at hmem
+          · simp [hpc1] at hmem
       have hsegOwner : (((launch p reach w).program a).segment pc).agent = a := by
         dsimp only [launch]
         cases hr : hostRank p.W a with
         | none => rfl
         | some d =>
-          by_cases hpc2 : pc = 2
-          · simp only [hpc2, ↓reduceIte, hostReadSegment]; exact (hostActor_of_hostRank hr).symm
-          · simp [hpc2]
+          by_cases hpc1 : pc = 1
+          · simp only [hpc1, ↓reduceIte, hostReadSegment]; exact (hostActor_of_hostRank hr).symm
+          · simp [hpc1]
       have hsegRun : (((launch p reach w).program a).segment pc).run f.mem = some f.mem := by
         dsimp only [launch]
         cases hostRank p.W a with
         | none => rfl
-        | some d => by_cases hpc2 : pc = 2 <;> simp [hpc2, hostReadSegment]
+        | some d => by_cases hpc1 : pc = 1 <;> simp [hpc1, hostReadSegment]
       have hst : step (launch p reach w) f (.agent a)
           { f with
             history := f.history ++ [.segment a
@@ -3467,16 +3295,28 @@ theorem no_fault (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapac
           | none => simp [hr] at hin
           | some d =>
             rw [hr] at hin
-            rcases hostEmit_cases hin with rfl | rfl <;>
-              simp [hostArrive, hostJoin, Event.accesses, Bump.accesses] at hmem
+            cases hostEmit_cases hin
+            simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire,
+              Event.accesses] at hmem
+            obtain ⟨_, rfl, _⟩ := hmem
+            exact joinWord_not_inFlight run rfl
         | some q =>
           rw [hq] at hin
           rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
-          all_goals simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-            Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit,
-            Event.accesses, Bump.accesses, Params.dataTx, Params.headerTx, Delivered.transfer] at hmem
-          all_goals obtain ⟨_, rfl, _⟩ := hmem
-          all_goals exact flag_not_inFlight run rfl
+          · simp [Params.arrive, Params.phaseOf, Event.accesses, Bump.accesses] at hmem
+          · simp [Params.atPhase, Params.phaseOf, Event.accesses] at hmem
+          · simp [Params.issue, Params.dataTx, Delivered.transfer, Event.accesses] at hmem
+          · simp [Params.issue, Params.headerTx, Delivered.transfer, Event.accesses] at hmem
+          · simp [Params.fence, Event.accesses] at hmem
+          · simp [Params.quietWait, Event.accesses] at hmem
+          · simp [Params.atPhase, Params.phaseOf, Event.accesses] at hmem
+          · simp [Params.notify, GridSignals.notify, Event.accesses, Bump.accesses] at hmem
+            rcases hmem with ⟨_, rfl, _⟩; exact flag_not_inFlight run rfl
+          · simp [Params.waitFor, GridSignals.waitFor, Event.accesses] at hmem
+            rcases hmem with ⟨_, rfl, _⟩; exact flag_not_inFlight run rfl
+          · simp [ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
+              Event.accesses, Bump.accesses] at hmem
+            rcases hmem with ⟨_, rfl, _⟩; exact joinWord_not_inFlight run rfl
       have hnoFence := not_pendingFence run hin
       have canFire {mem' pend' ret} (hf : Fire (launch p reach w) f.toMachine x mem' pend' ret) : False := by
         have grp : FireGroup (launch p reach w) a f.toMachine [x]
@@ -3498,11 +3338,12 @@ theorem no_fault (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapac
         | none => simp [hr] at hin
         | some d =>
           rw [hr] at hin
-          rcases hostEmit_cases hin with rfl | rfl
-          · exact canFire (.bump _ _ _ (fun _ => rfl))
-          · by_cases hge : p.W + 1 ≤ Counter.value (launch p reach w).initialCount f.trace (.rendezvous d.val)
-            · exact canFire (.wait _ _ _ _ _ _ rfl hge)
-            · exact blocked rfl rfl rfl hge
+          cases hostEmit_cases hin
+          have hread : f.toMachine.count? (launch p reach w).initialCount (.word (joinWord d)) =
+              some (exitCount p f.history d) := v.joinWordVal hjoin0 d
+          by_cases hge : (joinParticipants p.W d).length ≤ exitCount p f.history d
+          · exact canFire (.wait _ _ _ _ _ _ hread hge)
+          · exact blocked rfl rfl hread hge
       | some q =>
         rw [hq] at hin
         rcases ctaEmit_cases hin with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
@@ -3524,7 +3365,7 @@ theorem no_fault (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapac
           by_cases heq : actual = p.roundCount
           · exact canFire (.wait _ _ _ _ _ actual hread heq)
           · exact blocked rfl rfl hread heq
-        · exact canFire (.bump _ _ _ (fun _ => rfl))
+        · exact canFire (.bump _ _ (exitCount p f.history q.1) (fun _ => v.joinWordVal hjoin0 q.1))
   · have htick := (runTicketsAndDelivered run).1 o ho
     rcases hpf with hacc | ⟨k', addr, m', hmem, hdead⟩ | ⟨b, hb, hop, hnone⟩ | ⟨b, ptr, hb, hcnt, _⟩
     · exact hacc (transfer_accessible htick)
@@ -3545,10 +3386,14 @@ theorem no_fault (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapac
 `reach : ShmemReach` (`.ownRank` or `.global`). -/
 theorem safe (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapacity) (width : 0 < p.H)
     (reach : ShmemReach) (w : CellWrites) (init : DistState)
-    (hinit : p.InitializedSignals init) (hfresh : FreshSignals p init) :
+    (hinit : p.InitializedSignals init) (hfresh : FreshSignals p init)
+    (hjoin0 : InitializedJoinWords p.W init)
+    (stream : Fin p.W → CurrentStreamOrder.StreamId) (launchAt readAt : Fin p.W → Nat)
+    (orders : ∀ d : Fin p.W,
+      Assumption.same_rank_current_stream_order (joinUse p.combine d (stream d) (launchAt d) (readAt d))) :
     Safe (launch p reach w) init :=
-  ⟨sound_launch p reach w, drf p hqw cap width reach w init hfresh,
-   no_fault p hqw cap width reach w init hinit hfresh⟩
+  ⟨sound_launch p reach w, drf p hqw cap width reach w init hfresh hjoin0 stream launchAt readAt orders,
+   no_fault p hqw cap width reach w init hinit hfresh hjoin0⟩
 
 /-! ### Completed-schedule S7 `AllToAllV` and explicit host-return observation -/
 
@@ -3745,13 +3590,17 @@ theorem implements_all_dispatch (p : Params) (hcomb : p.combine = Bool.false)
     (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapacity) (width : 0 < p.H)
     (reach : ShmemReach) (w : CellWrites) (init : DistState)
     (hinit : p.InitializedSignals init) (hfresh : FreshSignals p init)
+    (hjoin0 : InitializedJoinWords p.W init)
+    (stream : Fin p.W → CurrentStreamOrder.StreamId) (launchAt readAt : Fin p.W → Nat)
+    (orders : ∀ d : Fin p.W,
+      Assumption.same_rank_current_stream_order (joinUse p.combine d (stream d) (launchAt d) (readAt d)))
     (staged : HeaderInput p.W p.e p.count init) :
     ImplementsAll (launch p reach w) init fun f =>
       (∀ d : Fin p.W, Occurrence.segment (hostActor d) (hostReadSet p d) ∅ ∈ f.history) ∧
       AllToAllV (compact p.W p.e p.count)
         (Delivered.tensor (H := p.H) init "src")
         (hostPacked p.e p.M p.bank (headerRead f.mem) (Delivered.tensor f.mem "dst")) :=
-  ⟨safe p hqw cap width reach w init hinit hfresh,
+  ⟨safe p hqw cap width reach w init hinit hfresh hjoin0 stream launchAt readAt orders,
    fun _ _ run done_ => completed_dispatch_s7 p hcomb cap width reach w init staged run done_⟩
 
 /-- Full signed `ImplementsAll` for single-scheduler full-grid host-return combine against the
@@ -3765,6 +3614,10 @@ theorem implements_all_combine (pDisp pComb : Params)
     (ep : 0 < pDisp.e) (cap : pDisp.FitsCapacity) (width : 0 < pDisp.H)
     (reachD reachC : ShmemReach) (wD wC : CellWrites) (initD initC : DistState)
     (hinitC : pComb.InitializedSignals initC) (hfreshC : FreshSignals pComb initC)
+    (hjoin0C : InitializedJoinWords pComb.W initC)
+    (streamC : Fin pComb.W → CurrentStreamOrder.StreamId) (launchAtC readAtC : Fin pComb.W → Nat)
+    (ordersC : ∀ d : Fin pComb.W,
+      Assumption.same_rank_current_stream_order (joinUse pComb.combine d (streamC d) (launchAtC d) (readAtC d)))
     (staged : HeaderInput pDisp.W pDisp.e pDisp.count initD)
     {csD fD} (runD : Run (launch pDisp reachD wD) ((launch pDisp reachD wD).initial initD) csD fD)
     (doneD : Complete fD) :
@@ -3778,7 +3631,7 @@ theorem implements_all_combine (pDisp pComb : Params)
   have capC : pComb.FitsCapacity := by
     cases pComb; dsimp only at hW he hM hcnt; subst hW; subst he; subst hM; subst hcnt; exact cap
   have widthC : 0 < pComb.H := hH ▸ width
-  exact ⟨safe pComb hqwC capC widthC reachC wC initC hinitC hfreshC,
+  exact ⟨safe pComb hqwC capC widthC reachC wC initC hinitC hfreshC hjoin0C streamC launchAtC readAtC ordersC,
     fun _ _ runC doneC => completed_combine_s7 pDisp pComb hDisp hComb hW he hM hH hbank hcnt
       ep cap width reachD reachC wD wC initD initC staged runD doneD runC doneC⟩
 
@@ -4031,7 +3884,8 @@ private theorem advance_cta_to_notify {p : Params} (cap : p.FitsCapacity) (width
             cases hc : p.combine <;> cases hqw : p.withQuiet <;> simp [hc, hqw] at hget hlt
             all_goals interval_cases n <;>
               simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hget
+                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hget
             all_goals rfl
           have hge : 1 ≤ Counter.value (launch p reach w).initialCount s₁.trace (Params.phaseOf q) := by
             rw [counter_value_phase hrun₁ q, hseen, hn1]; simp [ctaCode, Params.ctaCode]
@@ -4046,7 +3900,8 @@ private theorem advance_cta_to_notify {p : Params} (cap : p.FitsCapacity) (width
             cases hc : p.combine <;> simp [hc, hqw] at hget hlt ⊢
             all_goals interval_cases n <;>
               simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hget
+                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hget
             all_goals rfl
           have hcomp_of_issued : ∀ (tr : Transfer), Params.issue q tr ∈ (ctaCode p q).take n →
               0 < s₁.trace.countP (fun z => decide (z.2 = Event.complete tr)) := by
@@ -4075,14 +3930,16 @@ private theorem advance_cta_to_notify {p : Params} (cap : p.FitsCapacity) (width
             cases hc : p.combine <;> cases hqw : p.withQuiet <;> simp [hc, hqw] at hget hlt ⊢
             all_goals interval_cases n <;>
               simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hget
+                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hget
             all_goals rfl
           have hge : 2 ≤ Counter.value (launch p reach w).initialCount s₁.trace (Params.phaseOf q) := by
             rw [counter_value_phase hrun₁ q, hseen, hn2]
             unfold ctaCode Params.ctaCode
             cases hc : p.combine <;> cases hqw : p.withQuiet <;>
               simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit]
+                Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release]
           exact hfire_and_drain (.wait _ _ _ _ _ _ rfl hge) (fun _ _ => rfl)
         · exact hfire_and_drain (.bump _ _ 0 (fun h => by cases h)) (fun q' hne => by
             simp only [launch, bumpMem, SignalOp.apply]
@@ -4095,7 +3952,8 @@ private theorem advance_cta_to_notify {p : Params} (cap : p.FitsCapacity) (width
           cases hc : p.combine <;> cases hqw : p.withQuiet <;> simp [hc, hqw] at hget hnlt
           all_goals interval_cases n <;>
             simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hget
+              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+              ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hget
         · -- `ctaExit q` is at index `ctaBaseLen p`, contradicting `hnlt`!
           exfalso
           unfold ctaCode Params.ctaCode at hget
@@ -4103,7 +3961,9 @@ private theorem advance_cta_to_notify {p : Params} (cap : p.FitsCapacity) (width
           cases hc : p.combine <;> cases hqw : p.withQuiet <;> simp [hc, hqw] at hget hnlt
           all_goals interval_cases n <;>
             simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hget
+              Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+              ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
+              GridSignals.word, joinWord] at hget
       cases hpc : s₀.pc (Delivered.owner q) with
       | none =>
         exact ih hrun hp (by simp [hpc])
@@ -4186,7 +4046,7 @@ private theorem advance_cta_to_notify {p : Params} (cap : p.FitsCapacity) (width
             dsimp only [launch] at hsucc
             cases hr : hostRank p.W actor with
             | none => simp [hr] at hsucc; exact hsucc.symm
-            | some d => rw [hr] at hsucc; by_cases hpc2 : pc = 2 <;> simp [hpc2, hostReadSegment] at hsucc <;> exact hsucc.symm
+            | some d => rw [hr] at hsucc; by_cases hpc1 : pc = 1 <;> simp [hpc1, hostReadSegment] at hsucc <;> exact hsucc.symm
           subst hmemEq
           rcases List.mem_append.mp hmem with hold | hnew
           · exact ha hold
@@ -4233,7 +4093,7 @@ private theorem advance_cta_to_notify {p : Params} (cap : p.FitsCapacity) (width
                 rw [hq_] at hin_
                 cases hr_ : hostRank p.W actor with
                 | none => simp [hr_] at hin_
-                | some d_ => rw [hr_] at hin_; rcases hostEmit_cases hin_ with h_ | h_ <;> cases h_
+                | some d_ => rw [hr_] at hin_; have h_ := hostEmit_cases hin_; cases h_
               | some q_ =>
                 rw [hq_] at hin_
                 rcases ctaEmit_cases hin_ with h_ | h_ | h_ | ⟨_, h_⟩ | h_ | ⟨_, h_⟩ | h_ | h_ | h_ | h_ <;> cases h_
@@ -4255,9 +4115,7 @@ private theorem advance_cta_to_notify {p : Params} (cap : p.FitsCapacity) (width
                   | none => simp [hr_] at hin_
                   | some d_ =>
                     rw [hr_] at hin_
-                    rcases hostEmit_cases hin_ with h_ | h_
-                    · cases h_; simp at hc_
-                    · cases h_
+                    have h_ := hostEmit_cases hin_; cases h_
                 | some q_ =>
                   rw [hq_] at hin_
                   rcases ctaEmit_cases hin_ with h_ | h_ | h_ | ⟨_, h_⟩ | h_ | ⟨_, h_⟩ | h_ | h_ | h_ | h_
@@ -4275,7 +4133,17 @@ private theorem advance_cta_to_notify {p : Params} (cap : p.FitsCapacity) (width
                       · exfalso
                         simp only [List.mem_singleton, Occurrence.issued.injEq] at hnew
                         exact hqq (Params.owner_inj ((Params.owner_of_agentRoute hq_).symm.trans hnew.1.symm))
-                  · simp at hc_
+                  · simp [ctaExit] at hc_
+                    subst paddr
+                    simp only [launch, bumpMem, SignalOp.apply, joinBookkeeping]
+                    rw [w.read_other _ _ _ _ (joinWord_ne_flag q_.1 p.bank q.1 q.2)]
+                    rcases List.mem_append.mp hmem with hold | hnew
+                    · exact ha hold
+                    · exfalso
+                      simp only [List.mem_singleton, Occurrence.issued.injEq] at hnew
+                      have hev := congrArg Emission.event hnew.2
+                      simp [Params.notify, GridSignals.notify, ctaExit, joinBookkeeping,
+                        CurrentStreamOrder.Bookkeeping.release, GridSignals.word, joinWord] at hev
     exact go (appendRun run hrun') ⟨[], .nil _⟩ (fun h => by simp [Launch.initial] at h) hnot'
   exact ⟨cs', s', hrun', hp', hnot', hflagEq, hflag', hother', hsub'⟩
 
@@ -4308,7 +4176,8 @@ private theorem advance_list_to_notify {p : Params} (cap : p.FitsCapacity) (widt
 /-- Helper: finish CTA `q` (through `waitFor`, `ctaExit`, and `.finish`) once all signal words hold
 `roundCount` and `pending = []`. -/
 private theorem finish_cta_from_notified {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
-    {reach : ShmemReach} {w : CellWrites} {init : DistState} {cs s}
+    {reach : ShmemReach} {w : CellWrites} {init : DistState} (hjoin0 : InitializedJoinWords p.W init)
+    {cs s}
     (run : Run (launch p reach w) ((launch p reach w).initial init) cs s)
     (hp0 : s.pending = [])
     (hallFlags : ∀ q' : Route p.W, s.mem.cell (GridSignals.word p.bank q'.1 q'.2) = .of .nat p.roundCount)
@@ -4442,7 +4311,8 @@ private theorem finish_cta_from_notified {p : Params} (cap : p.FitsCapacity) (wi
               cases hc : p.combine <;> cases hqw : p.withQuiet <;> simp [hc, hqw] at hget hlt
               all_goals interval_cases n <;>
                 simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                  Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hget
+                  Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                  ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hget
               all_goals rfl
             have hge : 1 ≤ Counter.value (launch p reach w).initialCount s₁.trace (Params.phaseOf q) := by
               rw [counter_value_phase hrun₁ q, hseen, hn1]; simp [ctaCode, Params.ctaCode]
@@ -4456,7 +4326,8 @@ private theorem finish_cta_from_notified {p : Params} (cap : p.FitsCapacity) (wi
               cases hc : p.combine <;> simp [hc, hqw] at hget hlt ⊢
               all_goals interval_cases n <;>
                 simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                  Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hget
+                  Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                  ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hget
               all_goals rfl
             have hcomp_of_issued : ∀ (tr : Transfer), Params.issue q tr ∈ (ctaCode p q).take n →
                 0 < s₁.trace.countP (fun z => decide (z.2 = Event.complete tr)) := by
@@ -4485,14 +4356,16 @@ private theorem finish_cta_from_notified {p : Params} (cap : p.FitsCapacity) (wi
               cases hc : p.combine <;> cases hqw : p.withQuiet <;> simp [hc, hqw] at hget hlt ⊢
               all_goals interval_cases n <;>
                 simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                  Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit] at hget
+                  Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                  ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hget
               all_goals rfl
             have hge : 2 ≤ Counter.value (launch p reach w).initialCount s₁.trace (Params.phaseOf q) := by
               rw [counter_value_phase hrun₁ q, hseen, hn2]
               unfold ctaCode Params.ctaCode
               cases hc : p.combine <;> cases hqw : p.withQuiet <;>
                 simp [Params.arrive, Params.atPhase, Params.issue, Params.fence, Params.quietWait,
-                  Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor, ctaExit]
+                  Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+                  ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release]
             exact hfire (.wait _ _ _ _ _ _ rfl hge) hall₁
           · exact hfire (.bump _ _ 0 (fun h => by cases h)) (fun q' => by
               simp only [launch, bumpMem, SignalOp.apply]
@@ -4506,7 +4379,11 @@ private theorem finish_cta_from_notified {p : Params} (cap : p.FitsCapacity) (wi
               change (s₁.mem.cell (GridSignals.word p.bank q.2 q.1)).readAs .nat = some p.roundCount
               rw [hall₁ (q.2, q.1)]; rfl
             exact hfire (.wait _ _ _ _ _ p.roundCount hread rfl) hall₁
-          · exact hfire (.bump _ _ _ (fun _ => rfl)) hall₁
+          · exact hfire (.bump _ _ (exitCount p s₁.history q.1)
+              (fun _ => (runValues cap width hrun₁).joinWordVal hjoin0 q.1)) (fun q' => by
+              simp only [launch, bumpMem, SignalOp.apply, joinBookkeeping]
+              rw [w.read_other _ _ _ _ (joinWord_ne_flag q.1 p.bank q'.1 q'.2)]
+              exact hall₁ q')
   obtain ⟨cs₁, s₁, hr₁, hp₁, hdone₁, hall₁, hoth₁⟩ :=
     go ((ctaBaseLen p + 1) * 2 + 1) (appendRun run hr₀) hp₀ hall₀ (by
       cases hpc_ : s₀.pc (Delivered.owner q) with
@@ -4519,7 +4396,8 @@ private theorem finish_cta_from_notified {p : Params} (cap : p.FitsCapacity) (wi
     fun b hne => (hoth₁ b hne).trans (hpc₀ b hne)⟩
 
 private theorem finish_list_ctas {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
-    {reach : ShmemReach} {w : CellWrites} {init : DistState} (qs : List (Route p.W)) {cs s}
+    {reach : ShmemReach} {w : CellWrites} {init : DistState} (hjoin0 : InitializedJoinWords p.W init)
+    (qs : List (Route p.W)) {cs s}
     (run : Run (launch p reach w) ((launch p reach w).initial init) cs s)
     (hp0 : s.pending = [])
     (hallFlags : ∀ q' : Route p.W, s.mem.cell (GridSignals.word p.bank q'.1 q'.2) = .of .nat p.roundCount) :
@@ -4529,7 +4407,7 @@ private theorem finish_list_ctas {p : Params} (cap : p.FitsCapacity) (width : 0 
   induction qs generalizing cs s with
   | nil => exact ⟨[], s, .nil _, hp0, (fun _ h => by cases h), fun _ _ => rfl⟩
   | cons q rest ih =>
-    obtain ⟨cs₁, s₁, hr₁, hp₁, hdone₁, hall₁, hoth₁⟩ := finish_cta_from_notified cap width run hp0 hallFlags q
+    obtain ⟨cs₁, s₁, hr₁, hp₁, hdone₁, hall₁, hoth₁⟩ := finish_cta_from_notified cap width hjoin0 run hp0 hallFlags q
     obtain ⟨cs₂, s₂, hr₂, hp₂, hdone₂, hoth₂⟩ := ih (appendRun run hr₁) hp₁ hall₁
     refine ⟨cs₁ ++ cs₂, s₂, appendRun hr₁ hr₂, hp₂, ?_, ?_⟩
     · intro q' hq'
@@ -4542,10 +4420,11 @@ private theorem finish_list_ctas {p : Params} (cap : p.FitsCapacity) (width : 0 
       rw [hoth₂ b (fun q'' hq'' => hb q'' (List.mem_cons_of_mem q hq'')),
           hoth₁ b (hb q List.mem_cons_self)]
 
-/-- Helper: finish host-return actor `d` (through `hostArrive`, `hostJoin`, `hostReadSegment`, and
-`.finish`) once all `W` CTAs on rank `d` have finished and `pending = []`. -/
-private theorem finish_host_actor {p : Params} {reach : ShmemReach} {w : CellWrites}
-    {init : DistState} {cs s}
+/-- Helper: finish host-return actor `d` (through `hostJoin`, `hostReadSegment`, and `.finish`)
+once all `W` CTAs on rank `d` have finished and `pending = []`. -/
+private theorem finish_host_actor {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
+    {reach : ShmemReach} {w : CellWrites} {init : DistState} (hjoin0 : InitializedJoinWords p.W init)
+    {cs s}
     (run : Run (launch p reach w) ((launch p reach w).initial init) cs s)
     (hp0 : s.pending = []) (d : Fin p.W)
     (hctas : ∀ s' : Fin p.W, s.pc (Delivered.owner (d, s')) = none) :
@@ -4558,8 +4437,8 @@ private theorem finish_host_actor {p : Params} {reach : ShmemReach} {w : CellWri
       (∀ s' : Fin p.W, s₁.pc (Delivered.owner (d, s')) = none) →
       (match s₁.pc (hostActor d) with
         | none => 0
-        | some (.ready n) => (3 - n) * 2 + 1
-        | some (.waiting _ _ _) => (3 - (programEvents s₁.history (hostActor d)).length) * 2) ≤ fuel →
+        | some (.ready n) => (2 - n) * 2 + 1
+        | some (.waiting _ _ _) => (2 - (programEvents s₁.history (hostActor d)).length) * 2) ≤ fuel →
       ∃ cs' s', Run (launch p reach w) s₁ cs' s' ∧ s'.pending = [] ∧
         s'.pc (hostActor d) = none ∧
         (∀ b, b ≠ hostActor d → s'.pc b = s₁.pc b) := by
@@ -4572,13 +4451,13 @@ private theorem finish_host_actor {p : Params} {reach : ShmemReach} {w : CellWri
       | some cur =>
         rw [hpc] at hle
         cases cur with
-        | ready n => change (3 - n) * 2 + 1 ≤ 0 at hle; omega
+        | ready n => change (2 - n) * 2 + 1 ≤ 0 at hle; omega
         | waiting x xs cont =>
-          change (3 - (programEvents s₁.history (hostActor d)).length) * 2 ≤ 0 at hle
+          change (2 - (programEvents s₁.history (hostActor d)).length) * 2 ≤ 0 at hle
           have hpos := runPosition hrun₁ (hostActor d)
           rw [hpc, plan_host] at hpos
           obtain ⟨n, e, hget, rfl, rfl, rfl, hseen⟩ := hpos
-          have hlt : n < 2 := by
+          have hlt : n < 1 := by
             have := (List.getElem?_eq_some_iff.mp hget).1; simpa [hostCode] using this
           have hlen : (programEvents s₁.history (hostActor d)).length = n := by
             rw [hseen, List.length_take, Nat.min_eq_left (Nat.le_of_lt (List.getElem?_eq_some_iff.mp hget).1)]
@@ -4599,19 +4478,19 @@ private theorem finish_host_actor {p : Params} {reach : ShmemReach} {w : CellWri
             intro addr hmem
             dsimp only [launch] at hmem
             rw [hostRank_hostActor] at hmem
-            by_cases hn2 : n = 2
-            · simp only [hn2, ↓reduceIte, hostReadSegment, Set.union_empty] at hmem
+            by_cases hn1 : n = 1
+            · simp only [hn1, ↓reduceIte, hostReadSegment, Set.union_empty] at hmem
               refine ⟨?_, not_inFlight_of_pending_nil hrun₁ hp₁ addr⟩
               rcases hmem with ⟨s', hs'⟩ | ⟨_, s', hs'⟩
               · simp [Params.dataTx, Delivered.transfer, Delivered.dest, List.mem_map] at hs'
                 obtain ⟨_, _, rfl⟩ := hs'; exact ⟨trivial, Or.inl rfl⟩
               · simp [Params.headerTx, Delivered.transfer, Delivered.dest, List.mem_map] at hs'
                 obtain ⟨_, _, rfl⟩ := hs'; exact ⟨trivial, Or.inl rfl⟩
-            · simp [hn2] at hmem
+            · simp [hn1] at hmem
           have howner : (((launch p reach w).program (hostActor d)).segment n).agent = hostActor d := by
-            dsimp only [launch]; rw [hostRank_hostActor]; by_cases hn2 : n = 2 <;> simp [hn2, hostReadSegment]
+            dsimp only [launch]; rw [hostRank_hostActor]; by_cases hn1 : n = 1 <;> simp [hn1, hostReadSegment]
           have hrunSeg : (((launch p reach w).program (hostActor d)).segment n).run s₁.mem = some s₁.mem := by
-            dsimp only [launch]; rw [hostRank_hostActor]; by_cases hn2 : n = 2 <;> simp [hn2, hostReadSegment]
+            dsimp only [launch]; rw [hostRank_hostActor]; by_cases hn1 : n = 1 <;> simp [hn1, hostReadSegment]
           have hst := step.segment (l := launch p reach w) hpc rfl howner haccSeg hrunSeg
           cases hget : (plan p (hostActor d))[n]? with
           | none =>
@@ -4639,19 +4518,19 @@ private theorem finish_host_actor {p : Params} {reach : ShmemReach} {w : CellWri
               ih (appendRun hrun₁ (.cons hst (.nil _))) hp₁
                 (fun s' => by dsimp only; rw [Function.update_of_ne (Ne.symm (hostActor_ne_owner d (d, s')))]; exact hctas₁ s')
                 (by
-                  change (3 - n) * 2 + 1 ≤ k + 1 at hle
-                  dsimp only; rw [hpcW]; change (3 - (programEvents _ _).length) * 2 ≤ k; rw [hlenW]; omega)
+                  change (2 - n) * 2 + 1 ≤ k + 1 at hle
+                  dsimp only; rw [hpcW]; change (2 - (programEvents _ _).length) * 2 ≤ k; rw [hlenW]; omega)
             refine ⟨.agent (hostActor d) :: cs₂, s₂, .cons hst hrun₂, hp₂, hdone₂,
               fun b hne => (hoth₂ b hne).trans (by dsimp only; exact Function.update_of_ne hne ..)⟩
         | waiting x xs cont =>
           rw [hpc] at hle
-          change (3 - (programEvents s₁.history (hostActor d)).length) * 2 ≤ k + 1 at hle
+          change (2 - (programEvents s₁.history (hostActor d)).length) * 2 ≤ k + 1 at hle
           obtain ⟨n, e, hget, hxe, rfl, rfl, hseen⟩ := hpos
           subst hxe
           have hlen : (programEvents s₁.history (hostActor d)).length = n := by
             rw [hseen, List.length_take, Nat.min_eq_left (Nat.le_of_lt (List.getElem?_eq_some_iff.mp hget).1)]
           rw [hlen] at hle
-          have hlt2 : n < 2 := by have := (List.getElem?_eq_some_iff.mp hget).1; simpa [hostCode] using this
+          have hlt1 : n < 1 := by have := (List.getElem?_eq_some_iff.mp hget).1; simpa [hostCode] using this
           have hin : x ∈ plan p (hostActor d) := by rw [plan_host]; exact List.mem_of_getElem? hget
           have hwithin := owner_within_of_plan hin
           have hacc := accessible_of_plan hin
@@ -4671,51 +4550,47 @@ private theorem finish_host_actor {p : Params} {reach : ShmemReach} {w : CellWri
             obtain ⟨cs₂, s₂, hrun₂, hp₂, hdone₂, hoth₂⟩ :=
               ih (appendRun hrun₁ (.cons hst (.nil _))) hpend'
                 (fun s' => by dsimp only; rw [Function.update_of_ne (Ne.symm (hostActor_ne_owner d (d, s')))]; exact hctas₁ s')
-                (by dsimp only; rw [Function.update_self]; change (3 - (n + 1)) * 2 + 1 ≤ k; omega)
+                (by dsimp only; rw [Function.update_self]; change (2 - (n + 1)) * 2 + 1 ≤ k; omega)
             refine ⟨.agent (hostActor d) :: cs₂, s₂, .cons hst hrun₂, hp₂, hdone₂,
               fun b hne => (hoth₂ b hne).trans (by dsimp only; exact Function.update_of_ne hne ..)⟩
-          rcases hostEmit_cases (List.mem_of_getElem? hget) with rfl | rfl
-          · exact hfire (.bump _ _ _ (fun _ => rfl)) hp₁
-          · -- `hostJoin p.W d`: `n = 1` so `hostArrive d` ran, and all `W` CTAs on rank `d` finished so every `ctaExit` ran!
-            have hn1 : n = 1 := by
-              interval_cases n <;> simp [hostCode, hostArrive, hostJoin] at hget; rfl
-            have hge : p.W + 1 ≤ Counter.value (launch p reach w).initialCount s₁.trace (.rendezvous d.val) := by
-              rw [counter_value_rendezvous hrun₁ d]
-              have hhost1 : (programEvents s₁.history (hostActor d)).countP
-                  (fun e => decide (e.event = (hostArrive d).event)) = 1 := by
-                rw [hseen, hn1]; simp [hostCode]
-              have hcta1 : ∀ s' : Fin p.W,
-                  (programEvents s₁.history (Delivered.owner (d, s'))).countP
-                    (fun e => decide (e.event = (ctaExit (d, s')).event)) = 1 := by
-                intro s'
-                have hposS := runPosition hrun₁ (Delivered.owner (d, s'))
-                rw [hctas₁ s', plan_owner] at hposS
-                rw [hposS]; unfold ctaCode Params.ctaCode
-                cases hc : p.combine <;> cases hqw : p.withQuiet <;>
-                  simp [Params.arrive, Params.atPhase, Params.issue, Params.fence,
-                    Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify,
-                    GridSignals.waitFor, ctaExit]
-              have hsum : ((List.finRange p.W).map fun s' =>
-                  (programEvents s₁.history (Delivered.owner (d, s'))).countP
-                    (fun e => decide (e.event = (ctaExit (d, s')).event))).sum = p.W := by
-                have hmap : ((List.finRange p.W).map fun s' =>
-                    (programEvents s₁.history (Delivered.owner (d, s'))).countP
-                      (fun e => decide (e.event = (ctaExit (d, s')).event))) =
-                    (List.finRange p.W).map (fun _ => 1) :=
-                  List.map_congr_left (fun s' _ => hcta1 s')
-                rw [hmap]; simp
-              omega
-            exact hfire (.wait _ _ _ _ _ _ rfl hge) hp₁
-  exact go 7 run hp0 hctas (by
+          cases hostEmit_cases (List.mem_of_getElem? hget)
+          -- `hostJoin p.W d`: all `W` CTAs on rank `d` finished so `joinWord d` holds `p.W`!
+          have hcta1 : ∀ s' : Fin p.W,
+              (programEvents s₁.history (Delivered.owner (d, s'))).countP
+                (fun e => decide (e.event = (ctaExit (d, s')).event)) = 1 := by
+            intro s'
+            have hposS := runPosition hrun₁ (Delivered.owner (d, s'))
+            rw [hctas₁ s', plan_owner] at hposS
+            rw [hposS]; unfold ctaCode Params.ctaCode
+            cases hc : p.combine <;> cases hqw : p.withQuiet <;>
+              simp [Params.arrive, Params.atPhase, Params.issue, Params.fence,
+                Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify,
+                GridSignals.waitFor, ctaExit, joinBookkeeping,
+                CurrentStreamOrder.Bookkeeping.release, GridSignals.word, joinWord]
+          have hsum : exitCount p s₁.history d = p.W := by
+            unfold exitCount
+            have hmap : ((List.finRange p.W).map fun s' =>
+                (programEvents s₁.history (Delivered.owner (d, s'))).countP
+                  (fun e => decide (e.event = (ctaExit (d, s')).event))) =
+                (List.finRange p.W).map (fun _ => 1) :=
+              List.map_congr_left (fun s' _ => hcta1 s')
+            rw [hmap]; simp
+          have hread : s₁.toMachine.count? (launch p reach w).initialCount (.word (joinWord d)) = some p.W := by
+            have hv := (runValues cap width hrun₁).joinWordVal hjoin0 d
+            rwa [hsum] at hv
+          have hge : (joinParticipants p.W d).length ≤ p.W := by rw [joinParticipants_length]
+          exact hfire (.wait _ _ _ _ _ p.W hread hge) hp₁
+  exact go 5 run hp0 hctas (by
     cases hpc_ : s.pc (hostActor d) with
     | none => simp
     | some cur =>
       cases cur with
-      | ready n => change (3 - n) * 2 + 1 ≤ 7; omega
-      | waiting _ _ _ => change (3 - _) * 2 ≤ 7; omega)
+      | ready n => change (2 - n) * 2 + 1 ≤ 5; omega
+      | waiting _ _ _ => change (2 - _) * 2 ≤ 5; omega)
 
-private theorem finish_list_hosts {p : Params} {reach : ShmemReach} {w : CellWrites}
-    {init : DistState} (ds : List (Fin p.W)) {cs s}
+private theorem finish_list_hosts {p : Params} (cap : p.FitsCapacity) (width : 0 < p.H)
+    {reach : ShmemReach} {w : CellWrites} {init : DistState} (hjoin0 : InitializedJoinWords p.W init)
+    (ds : List (Fin p.W)) {cs s}
     (run : Run (launch p reach w) ((launch p reach w).initial init) cs s)
     (hp0 : s.pending = [])
     (hctas : ∀ q : Route p.W, s.pc (Delivered.owner q) = none) :
@@ -4727,7 +4602,7 @@ private theorem finish_list_hosts {p : Params} {reach : ShmemReach} {w : CellWri
   | nil => exact ⟨[], s, .nil _, hp0, (fun _ h => by cases h), hctas, fun _ _ => rfl⟩
   | cons d rest ih =>
     obtain ⟨cs₁, s₁, hr₁, hp₁, hdone₁, hoth₁⟩ :=
-      finish_host_actor run hp0 d (fun s' => hctas (d, s'))
+      finish_host_actor cap width hjoin0 run hp0 d (fun s' => hctas (d, s'))
     have hctas₁ : ∀ q : Route p.W, s₁.pc (Delivered.owner q) = none :=
       fun q => (hoth₁ _ (Ne.symm (hostActor_ne_owner d q))).trans (hctas q)
     obtain ⟨cs₂, s₂, hr₂, hp₂, hdone₂, hctas₂, hoth₂⟩ := ih (appendRun run hr₁) hp₁ hctas₁
@@ -4744,9 +4619,10 @@ private theorem finish_list_hosts {p : Params} {reach : ShmemReach} {w : CellWri
 
 /-- Deadlock-freedom (`CanCompleteFromEveryPrefix`, signed #50): every reachable finite prefix
 of the single-scheduler full-grid host-return launch extends to a `Complete` configuration across
-all `W × W` CTAs and all `W` host-return observation actors. -/
+all `W × W` CTAs and all `W` host-return observation actors (given `InitializedJoinWords`). -/
 theorem can_complete_from_every_prefix (p : Params) (cap : p.FitsCapacity) (width : 0 < p.H)
-    (reach : ShmemReach) (w : CellWrites) (init : DistState) :
+    (reach : ShmemReach) (w : CellWrites) (init : DistState)
+    (hjoin0 : InitializedJoinWords p.W init) :
     CanCompleteFromEveryPrefix (launch p reach w) init := by
   intro cs f run
   obtain ⟨r1, f1, hrun1, hf1p, _, _, _⟩ := drain_pending cap width run
@@ -4757,12 +4633,12 @@ theorem can_complete_from_every_prefix (p : Params) (cap : p.FitsCapacity) (widt
     fun q => hallFlags q (RoutedLaunch.mem_grid q.1 q.2)
   have hrun_f2 := appendRun hrun_f1 hrun2
   obtain ⟨r3, f3, hrun3, hf3p, hctasDone, _⟩ :=
-    finish_list_ctas cap width (RoutedLaunch.grid p.W) hrun_f2 hf2p hallF
+    finish_list_ctas cap width hjoin0 (RoutedLaunch.grid p.W) hrun_f2 hf2p hallF
   have hallC : ∀ q : Route p.W, f3.pc (Delivered.owner q) = none :=
     fun q => hctasDone q (RoutedLaunch.mem_grid q.1 q.2)
   have hrun_f3 := appendRun hrun_f2 hrun3
   obtain ⟨r4, g, hrun4, hgp, hhostsDone, hctasG, _⟩ :=
-    finish_list_hosts (List.finRange p.W) hrun_f3 hf3p hallC
+    finish_list_hosts cap width hjoin0 (List.finRange p.W) hrun_f3 hf3p hallC
   refine ⟨r1 ++ r2 ++ r3 ++ r4, g, appendRun (appendRun (appendRun hrun1 hrun2) hrun3) hrun4, ?_, by simp [hgp]⟩
   intro a
   cases hq : Params.agentRoute p.W a with
@@ -4775,14 +4651,19 @@ theorem can_complete_from_every_prefix (p : Params) (cap : p.FitsCapacity) (widt
     | none =>
       exact (unstarted_pc_none (appendRun hrun_f3 hrun4) hq hr).1
 
-/-- Existential completion (`Completes`): with `withQuiet = true` and `FreshSignals`, the
-single-scheduler full-grid host-return launch admits a completing, data-race-free schedule across
-all `W × W` routes and all `W` host-return readers (under BOTH `.ownRank` and `.global`). -/
+/-- Existential completion (`Completes`): with `withQuiet = true`, `FreshSignals`,
+`InitializedJoinWords`, and B3(b) `same_rank_current_stream_order`, the single-scheduler
+full-grid host-return launch admits a completing, data-race-free schedule across all `W × W`
+routes and all `W` host-return readers (under BOTH `.ownRank` and `.global`). -/
 theorem completes (p : Params) (hqw : p.withQuiet = Bool.true) (cap : p.FitsCapacity) (width : 0 < p.H)
-    (reach : ShmemReach) (w : CellWrites) (init : DistState) (hfresh : FreshSignals p init) :
+    (reach : ShmemReach) (w : CellWrites) (init : DistState)
+    (hfresh : FreshSignals p init) (hjoin0 : InitializedJoinWords p.W init)
+    (stream : Fin p.W → CurrentStreamOrder.StreamId) (launchAt readAt : Fin p.W → Nat)
+    (orders : ∀ d : Fin p.W,
+      Assumption.same_rank_current_stream_order (joinUse p.combine d (stream d) (launchAt d) (readAt d))) :
     Completes (launch p reach w) init := by
-  obtain ⟨cs, f, run, done_⟩ := can_complete_from_every_prefix p cap width reach w init [] _ (.nil _)
-  exact ⟨cs, f, run, done_, drf p hqw cap width reach w init hfresh cs f run⟩
+  obtain ⟨cs, f, run, done_⟩ := can_complete_from_every_prefix p cap width reach w init hjoin0 [] _ (.nil _)
+  exact ⟨cs, f, run, done_, drf p hqw cap width reach w init hfresh hjoin0 stream launchAt readAt orders cs f run⟩
 
 /-! ### Full-grid missing-quiet NEGATIVES (`withQuiet = false`) on the EXACT SAME `launch`!
 
@@ -4856,7 +4737,7 @@ not in `"flag"`), then `s.mem.cell addr = init.cell addr` (stale pre-delivery va
 private theorem cell_eq_init_of_undelivered {p : Params} {reach : ShmemReach} {w : CellWrites}
     {init : DistState} {cs s}
     (run : Run (launch p reach w) ((launch p reach w).initial init) cs s)
-    {addr : Addr} (hnotFlag : addr.region ≠ "flag")
+    {addr : Addr} (hnotFlag : addr.region ≠ "flag") (hnotJoin : addr.region ≠ "t04_host_join")
     (hundel : ∀ a t st, Occurrence.delivered a t st ∈ s.history → addr ∉ t.dst) :
     s.mem.cell addr = init.cell addr := by
   have go {u v : Config Nat} {xs} (r : Run (launch p reach w) u xs v)
@@ -4877,7 +4758,7 @@ private theorem cell_eq_init_of_undelivered {p : Params} {reach : ShmemReach} {w
           dsimp only [launch] at hsucc
           cases hr : hostRank p.W actor with
           | none => simp [hr] at hsucc; exact hsucc.symm
-          | some d => rw [hr] at hsucc; by_cases hpc2 : pc = 2 <;> simp [hpc2, hostReadSegment] at hsucc <;> exact hsucc.symm
+          | some d => rw [hr] at hsucc; by_cases hpc1 : pc = 1 <;> simp [hpc1, hostReadSegment] at hsucc <;> exact hsucc.symm
         rw [hmemEq]; exact hu
       | @fire actor x es k final vs atPC _ grp =>
         have hpos := runPosition hrun actor; rw [atPC] at hpos
@@ -4896,7 +4777,7 @@ private theorem cell_eq_init_of_undelivered {p : Params} {reach : ShmemReach} {w
               rw [hq] at hin
               cases hr : hostRank p.W actor with
               | none => simp [hr] at hin
-              | some d => rw [hr] at hin; rcases hostEmit_cases hin with h_ | h_ <;> cases h_
+              | some d => rw [hr] at hin; have h_ := hostEmit_cases hin; cases h_
             | some q =>
               rw [hq] at hin
               rcases ctaEmit_cases hin with h_ | h_ | h_ | ⟨_, h_⟩ | h_ | ⟨_, h_⟩ | h_ | h_ | h_ | h_ <;> cases h_
@@ -4904,7 +4785,7 @@ private theorem cell_eq_init_of_undelivered {p : Params} {reach : ShmemReach} {w
             cases hc : b_.counter with
             | phase _ _ | rendezvous _ | delivered _ => simpa [bumpMem, hc] using hu
             | word paddr =>
-              have hreg : paddr.region = "flag" := by
+              have hreg : paddr.region = "flag" ∨ paddr.region = "t04_host_join" := by
                 unfold plan at hin
                 cases hq : Params.agentRoute p.W actor with
                 | none =>
@@ -4913,17 +4794,19 @@ private theorem cell_eq_init_of_undelivered {p : Params} {reach : ShmemReach} {w
                   | none => simp [hr] at hin
                   | some d =>
                     rw [hr] at hin
-                    rcases hostEmit_cases hin with h_ | h_
-                    · cases h_; simp at hc
-                    · cases h_
+                    have h_ := hostEmit_cases hin; cases h_
                 | some q =>
                   rw [hq] at hin
                   rcases ctaEmit_cases hin with h_ | h_ | h_ | ⟨_, h_⟩ | h_ | ⟨_, h_⟩ | h_ | h_ | h_ | h_
                   all_goals try cases h_
                   · simp [Params.phaseOf] at hc
-                  · simp at hc; subst paddr; rfl
-                  · simp at hc
-              have hne : addr ≠ paddr := fun heq => hnotFlag (heq ▸ hreg)
+                  · simp at hc; subst paddr; exact Or.inl rfl
+                  · simp [ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release] at hc
+                    subst paddr; exact Or.inr rfl
+              have hne : addr ≠ paddr := fun heq => by
+                rcases hreg with h1 | h2
+                · exact hnotFlag (heq ▸ h1)
+                · exact hnotJoin (heq ▸ h2)
               simp only [launch, bumpMem, hc]
               rw [w.read_other _ _ _ _ hne]; exact hu
       | @deliver pre_ post_ o b_ old_ hpend hbound _ _ _ _ _ =>
@@ -4960,12 +4843,13 @@ constructs:
 3. A completing extension `done` (`Complete done`) that STILL has `DataRace`! -/
 private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = Bool.false)
     (cap : p.FitsCapacity) (width : 0 < p.H) (reach : ShmemReach) (w : CellWrites) (init : DistState)
+    (hjoin0 : InitializedJoinWords p.W init)
     (q : Route p.W) (targetTx : Transfer)
     (htx : targetTx = p.dataTx q ∨ (p.combine = Bool.false ∧ targetTx = p.headerTx q))
     (addr : Addr) (haddr : addr ∈ targetTx.dst) :
     (∃ csMid mid o,
       Run (launch p reach w) ((launch p reach w).initial init) csMid mid ∧
-      mid.pc (hostActor q.2) = some (.ready 2) ∧
+      mid.pc (hostActor q.2) = some (.ready 1) ∧
       Occurrence.issued (hostActor q.2) (hostJoin p.W q.2) ∈ mid.history ∧
       o ∈ mid.pending ∧ o.owner = Delivered.owner q ∧ o.transfer = targetTx ∧
       InFlight mid.trace addr ∧
@@ -5025,9 +4909,11 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
         rcases hcl with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
         all_goals simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
           Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-          ctaExit, Event.accesses, Bump.accesses, Params.dataTx, Params.headerTx, Delivered.transfer] at hm
-        all_goals obtain ⟨_, rfl, _⟩ := hm
-        all_goals exact flag_not_inFlight hrun1 rfl
+          ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
+          Event.accesses, Bump.accesses, Params.dataTx, Params.headerTx, Delivered.transfer] at hm
+        · obtain ⟨_, rfl, _⟩ := hm; exact flag_not_inFlight hrun1 rfl
+        · obtain ⟨_, rfl, _⟩ := hm; exact flag_not_inFlight hrun1 rfl
+        · obtain ⟨_, rfl, _⟩ := hm; exact joinWord_not_inFlight hrun1 rfl
       have grp : FireGroup (launch p reach w) (Delivered.owner r) sMid.toMachine [ev]
           ⟨mem', sMid.history ++ [.issued (Delivered.owner r) ev], pend'⟩ [ret] :=
         .cons (accessible_of_plan hin) hnoInF (not_pendingFence hrun1 hin) hf (.nil _)
@@ -5185,14 +5071,15 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
         rw [hoth2 b (fun r'' hr'' => hb r'' (List.mem_cons_of_mem r hr'')),
             hoth1 b (hb r List.mem_cons_self)]
   -- Step C: finish a CTA `r` from `ready (ctaBaseLen p - 1)` through `waitFor r`, `ctaExit r`,
-  -- and `.finish` WITHOUT delivering any pending transfer (and preserving `mem` & `pending`).
+  -- and `.finish` WITHOUT delivering any pending transfer (preserving `"flag"` cells & `pending`).
   have finish_cta_no_deliver (r : Route p.W) {cs0 s0}
       (hrun0 : Run (launch p reach w) ((launch p reach w).initial init) cs0 s0)
       (hpc0 : s0.pc (Delivered.owner r) = some (.ready (ctaBaseLen p - 1)))
       (hflag : s0.mem.cell (GridSignals.word p.bank r.2 r.1) = .of .nat p.roundCount) :
       ∃ cs1 s1, Run (launch p reach w) s0 cs1 s1 ∧
         s1.pc (Delivered.owner r) = none ∧
-        s1.mem = s0.mem ∧
+        (∀ r' : Route p.W, s1.mem.cell (GridSignals.word p.bank r'.1 r'.2) =
+          s0.mem.cell (GridSignals.word p.bank r'.1 r'.2)) ∧
         s1.pending = s0.pending ∧
         (∀ b, b ≠ Delivered.owner r → s1.pc b = s0.pc b) := by
     have step_ev (n : Nat) {cs s} (hr : Run (launch p reach w) ((launch p reach w).initial init) cs s)
@@ -5225,9 +5112,11 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
         rcases hcl with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
         all_goals simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
           Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
-          ctaExit, Event.accesses, Bump.accesses, Params.dataTx, Params.headerTx, Delivered.transfer] at hm
-        all_goals obtain ⟨_, rfl, _⟩ := hm
-        all_goals exact flag_not_inFlight hrun1 rfl
+          ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
+          Event.accesses, Bump.accesses, Params.dataTx, Params.headerTx, Delivered.transfer] at hm
+        · obtain ⟨_, rfl, _⟩ := hm; exact flag_not_inFlight hrun1 rfl
+        · obtain ⟨_, rfl, _⟩ := hm; exact flag_not_inFlight hrun1 rfl
+        · obtain ⟨_, rfl, _⟩ := hm; exact joinWord_not_inFlight hrun1 rfl
       have grp : FireGroup (launch p reach w) (Delivered.owner r) sMid.toMachine [ev]
           ⟨mem', sMid.history ++ [.issued (Delivered.owner r) ev], pend'⟩ [ret] :=
         .cons (accessible_of_plan hin) hnoInF (not_pendingFence hrun1 hin) hf (.nil _)
@@ -5248,7 +5137,8 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
     have hrun1 := appendRun hrun0 hr1
     obtain ⟨s2, hr2, hpc2, hmem2, hpend2⟩ := step_ev (ctaBaseLen p) hrun1
       (by rw [hpc1, Function.update_self, hsub1]) (ctaExit r)
-      (ctaCode_get_exit p r) (.bump _ _ _ (fun _ => rfl))
+      (ctaCode_get_exit p r)
+      (.bump _ _ (exitCount p s1.history r.1) (fun _ => (runValues cap width hrun1).joinWordVal hjoin0 r.1))
     have hgetNone : (plan p (Delivered.owner r))[ctaBaseLen p + 1]? = none := by
       rw [plan_owner, List.getElem?_eq_none_iff, ctaCode_length]
     let s3 : Config Nat :=
@@ -5262,7 +5152,9 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
       simpa [s3, launch, hostRank_owner, hgetNone, Next.cursor] using h
     refine ⟨_, s3, appendRun (appendRun hr1 hr2) (.cons hst3 (.nil _)),
       by simp [s3, Function.update_self], ?_, by simp [s3, hpend2, hpend1], ?_⟩
-    · simp only [s3, hmem2, hmem1, bumpMem]
+    · intro r'
+      simp only [s3, hmem2, hmem1, launch, bumpMem, joinBookkeeping, SignalOp.apply]
+      exact w.read_other _ _ _ _ (joinWord_ne_flag r.1 p.bank r'.1 r'.2)
     · intro b hb
       simp only [s3]
       rw [Function.update_of_ne hb, hpc2, Function.update_of_ne hb, hpc1, Function.update_of_ne hb]
@@ -5273,26 +5165,28 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
       (∀ r : Route p.W, s0.mem.cell (GridSignals.word p.bank r.1 r.2) = .of .nat p.roundCount) →
       ∃ cs1 s1, Run (launch p reach w) s0 cs1 s1 ∧
         (∀ s' ∈ ss, s1.pc (Delivered.owner (q.2, s')) = none) ∧
-        s1.mem = s0.mem ∧
+        (∀ r : Route p.W, s1.mem.cell (GridSignals.word p.bank r.1 r.2) = .of .nat p.roundCount) ∧
         s1.pending = s0.pending ∧
         (∀ b, (∀ s' ∈ ss, b ≠ Delivered.owner (q.2, s')) → s1.pc b = s0.pc b) := by
     intro ss hnd
     induction ss with
     | nil =>
-      intro _ s0 _ _ _
-      exact ⟨[], s0, .nil _, (fun _ h => by cases h), rfl, rfl, fun _ _ => rfl⟩
+      intro _ s0 _ _ hfl0
+      exact ⟨[], s0, .nil _, (fun _ h => by cases h), hfl0, rfl, fun _ _ => rfl⟩
     | cons s' rest ih =>
       rw [List.nodup_cons] at hnd
       intro cs0 s0 hrun0 hpc0 hfl0
-      obtain ⟨cs1, s1, hr1, hdone1, hmem1, hpend1, hoth1⟩ :=
+      obtain ⟨cs1, s1, hr1, hdone1, hflKeep1, hpend1, hoth1⟩ :=
         finish_cta_no_deliver (q.2, s') hrun0 (hpc0 s' List.mem_cons_self) (hfl0 (s', q.2))
       have hpcRest : ∀ s'' ∈ rest, s1.pc (Delivered.owner (q.2, s'')) = some (.ready (ctaBaseLen p - 1)) := by
         intro s'' hs''
         rw [hoth1 _ (fun heq => hnd.1 ((Prod.mk.inj (Params.owner_inj heq)).2 ▸ hs''))]
         exact hpc0 s'' (List.mem_cons_of_mem s' hs'')
-      obtain ⟨cs2, s2, hr2, hdone2, hmem2, hpend2, hoth2⟩ :=
-        ih hnd.2 (appendRun hrun0 hr1) hpcRest (by rw [hmem1]; exact hfl0)
-      refine ⟨cs1 ++ cs2, s2, appendRun hr1 hr2, ?_, hmem2.trans hmem1, hpend2.trans hpend1, ?_⟩
+      have hfl1 : ∀ r : Route p.W, s1.mem.cell (GridSignals.word p.bank r.1 r.2) = .of .nat p.roundCount :=
+        fun r => (hflKeep1 r).trans (hfl0 r)
+      obtain ⟨cs2, s2, hr2, hdone2, hfl2, hpend2, hoth2⟩ :=
+        ih hnd.2 (appendRun hrun0 hr1) hpcRest hfl1
+      refine ⟨cs1 ++ cs2, s2, appendRun hr1 hr2, ?_, hfl2, hpend2.trans hpend1, ?_⟩
       · intro s'' hs''
         rcases List.mem_cons.mp hs'' with rfl | hrest
         · rw [hoth2 (Delivered.owner (q.2, s'')) (fun u hu heq => hnd.1 ((Prod.mk.inj (Params.owner_inj heq.symm)).2 ▸ hu))]; exact hdone1
@@ -5300,7 +5194,7 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
       · intro b hb
         rw [hoth2 b (fun u hu => hb u (List.mem_cons_of_mem s' hu)),
             hoth1 b (hb s' List.mem_cons_self)]
-  -- Step E: build the nodup list of all `W × W` routes and run Steps B -> D -> `hostArrive` -> `hostJoin` -> `drain_except`.
+  -- Step E: build the nodup list of all `W × W` routes and run Steps B -> D -> `hostJoin` -> `drain_except`.
   let allRoutes : List (Route p.W) :=
     (List.finRange p.W).flatMap (fun s => (List.finRange p.W).map (fun d => (s, d)))
   have hallMem : ∀ r : Route p.W, r ∈ allRoutes := by
@@ -5322,114 +5216,73 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
   have hpcHost1 : s1.pc (hostActor q.2) = some (.ready 0) := by
     rw [hoth1 _ (fun r _ => hostActor_ne_owner q.2 r)]
     simp [Launch.initial, launch, hostRank_hostActor]
-  obtain ⟨cs2, s2, hrun2, hdone2, hmem2, hpend2, hoth2⟩ :=
+  obtain ⟨cs2, s2, hrun2, hdone2, _, hpend2, hoth2⟩ :=
     finish_rank_ctas (List.finRange p.W) (List.nodup_finRange p.W) hrun1
       (fun s' _ => hpc1 (q.2, s') (hallMem (q.2, s')))
       (fun r => hfl1 r (hallMem r))
   have hrun02 := appendRun hrun1 hrun2
   have hpcHost2 : s2.pc (hostActor q.2) = some (.ready 0) := by
     rw [hoth2 _ (fun s' _ => hostActor_ne_owner q.2 (q.2, s'))]; exact hpcHost1
-  -- Step `hostActor q.2` through `hostArrive q.2` (pc = 0 -> 1) and `hostJoin p.W q.2` (pc = 1 -> 2),
-  -- preserving `s2.pending` untouched!
+  -- Step `hostActor q.2` through `hostJoin p.W q.2` (pc = 0 -> 1), preserving `s2.pending` untouched!
   let s2a : Config Nat :=
     { s2 with
       history := s2.history ++ [.segment (hostActor q.2) ∅ ∅]
-      pc := Function.update s2.pc (hostActor q.2) (some (.waiting (hostArrive q.2) [] (fun _ => 1))) }
+      pc := Function.update s2.pc (hostActor q.2) (some (.waiting (hostJoin p.W q.2) [] (fun _ => 1))) }
   have hst2a : step (launch p reach w) s2 (.agent (hostActor q.2)) s2a := by
     have h := step.segment (l := launch p reach w) (mem := s2.mem) hpcHost2 rfl
       (by simp [launch, hostRank_hostActor]) (fun _ hm => by simp [launch, hostRank_hostActor] at hm)
       (by simp [launch, hostRank_hostActor])
     simpa [s2a, launch, hostRank_hostActor, plan_host, hostCode, Next.cursor] using h
   have hrun2a := appendRun hrun02 (.cons hst2a (.nil _))
-  have hinArr : hostArrive q.2 ∈ plan p (hostActor q.2) := by rw [plan_host]; simp [hostCode]
-  let s2b : Config Nat :=
-    { s2a with
-      mem := bumpMem (launch p reach w).cells s2a.mem ⟨.rendezvous q.2.val, .add, 1, .atomic .gpu .release⟩ 0
-      history := s2a.history ++ [.issued (hostActor q.2) (hostArrive q.2)]
-      pc := Function.update s2a.pc (hostActor q.2) (some (.ready 1)) }
-  have hst2b : step (launch p reach w) s2a (.agent (hostActor q.2)) s2b := by
-    have grp : FireGroup (launch p reach w) (hostActor q.2) s2a.toMachine [hostArrive q.2]
-        ⟨s2b.mem, s2a.history ++ [.issued (hostActor q.2) (hostArrive q.2)], s2a.pending⟩ [none] :=
-      .cons (accessible_of_plan hinArr)
-        (fun _ _ _ hm => by simp [hostArrive, Event.accesses, Bump.accesses] at hm)
-        (not_pendingFence hrun2a hinArr) (.bump _ _ _ (fun _ => rfl)) (.nil _)
-    have h := step.fire (l := launch p reach w) (s := s2a) (Function.update_self _ _ _)
-      (by simpa using owner_within_of_plan hinArr) grp
-    simpa [s2b] using h
-  have hrun2b := appendRun hrun2a (.cons hst2b (.nil _))
-  let s2c : Config Nat :=
-    { s2b with
-      history := s2b.history ++ [.segment (hostActor q.2) ∅ ∅]
-      pc := Function.update s2b.pc (hostActor q.2) (some (.waiting (hostJoin p.W q.2) [] (fun _ => 2))) }
-  have hst2c : step (launch p reach w) s2b (.agent (hostActor q.2)) s2c := by
-    have hpc2b : s2b.pc (hostActor q.2) = some (.ready 1) := by dsimp only [s2b]; exact Function.update_self ..
-    have h := step.segment (l := launch p reach w) (mem := s2b.mem) hpc2b rfl
-      (by simp [launch, hostRank_hostActor]) (fun _ hm => by simp [launch, hostRank_hostActor] at hm)
-      (by simp [launch, hostRank_hostActor])
-    simpa [s2c, launch, hostRank_hostActor, plan_host, hostCode, Next.cursor] using h
-  have hrun2c := appendRun hrun2b (.cons hst2c (.nil _))
   have hinJoin : hostJoin p.W q.2 ∈ plan p (hostActor q.2) := by rw [plan_host]; simp [hostCode]
-  have hgeJoin : p.W + 1 ≤ Counter.value (launch p reach w).initialCount s2c.trace (.rendezvous q.2.val) := by
-    rw [counter_value_rendezvous hrun2c q.2]
-    have hposHost := runPosition hrun2c (hostActor q.2)
-    rw [show s2c.pc (hostActor q.2) = some (.waiting (hostJoin p.W q.2) [] (fun _ => 2)) by simp [s2c, Function.update_self],
-        plan_host] at hposHost
-    have hhost1 : (programEvents s2c.history (hostActor q.2)).countP
-        (fun e => decide (e.event = (hostArrive q.2).event)) = 1 := by
-      have hlen : (programEvents s2c.history (hostActor q.2)) = (hostCode p.W q.2).take 1 := by
-        obtain ⟨n_, e_, hg_, hxe_, _, _, hseen_⟩ := hposHost
-        subst hxe_
-        have hn1 : n_ = 1 := by
-          cases n_ with
-          | zero => simp [hostCode, hostArrive, hostJoin] at hg_
-          | succ m_ =>
-            cases m_ with
-            | zero => rfl
-            | succ m2 => simp [hostCode] at hg_
-        simpa [hn1] using hseen_
-      rw [hlen]; simp [hostCode]
-    have hcta1 : ∀ s' : Fin p.W,
-        (programEvents s2c.history (Delivered.owner (q.2, s'))).countP
-          (fun e => decide (e.event = (ctaExit (q.2, s')).event)) = 1 := by
-      intro s'
-      have hpcCta : s2c.pc (Delivered.owner (q.2, s')) = none := by
-        have hne : Delivered.owner (q.2, s') ≠ hostActor q.2 := Ne.symm (hostActor_ne_owner q.2 (q.2, s'))
-        simp only [s2c, s2b, s2a, Function.update_of_ne hne]
-        exact hdone2 s' (List.mem_finRange s')
-      have hposS := runPosition hrun2c (Delivered.owner (q.2, s'))
-      rw [hpcCta, plan_owner] at hposS
-      rw [hposS]; unfold ctaCode Params.ctaCode
-      cases hc : p.combine <;> cases hqw : p.withQuiet <;>
-        simp [Params.arrive, Params.atPhase, Params.issue, Params.fence,
-          Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify,
-          GridSignals.waitFor, ctaExit]
-    have hsum : ((List.finRange p.W).map fun s' =>
-        (programEvents s2c.history (Delivered.owner (q.2, s'))).countP
-          (fun e => decide (e.event = (ctaExit (q.2, s')).event))).sum = p.W := by
-      have hmap : ((List.finRange p.W).map fun s' =>
-          (programEvents s2c.history (Delivered.owner (q.2, s'))).countP
-            (fun e => decide (e.event = (ctaExit (q.2, s')).event))) =
-          (List.finRange p.W).map (fun _ => 1) :=
-        List.map_congr_left (fun s' _ => hcta1 s')
-      rw [hmap]; simp
-    omega
+  have hcta1 : ∀ s' : Fin p.W,
+      (programEvents s2a.history (Delivered.owner (q.2, s'))).countP
+        (fun e => decide (e.event = (ctaExit (q.2, s')).event)) = 1 := by
+    intro s'
+    have hpcCta : s2a.pc (Delivered.owner (q.2, s')) = none := by
+      have hne : Delivered.owner (q.2, s') ≠ hostActor q.2 := Ne.symm (hostActor_ne_owner q.2 (q.2, s'))
+      simp only [s2a, Function.update_of_ne hne]
+      exact hdone2 s' (List.mem_finRange s')
+    have hposS := runPosition hrun2a (Delivered.owner (q.2, s'))
+    rw [hpcCta, plan_owner] at hposS
+    rw [hposS]; unfold ctaCode Params.ctaCode
+    cases hc : p.combine <;> cases hqw : p.withQuiet <;>
+      simp [Params.arrive, Params.atPhase, Params.issue, Params.fence,
+        Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify,
+        GridSignals.waitFor, ctaExit, joinBookkeeping,
+        CurrentStreamOrder.Bookkeeping.release, GridSignals.word, joinWord]
+  have hsumJoin : exitCount p s2a.history q.2 = p.W := by
+    unfold exitCount
+    have hmap : ((List.finRange p.W).map fun s' =>
+        (programEvents s2a.history (Delivered.owner (q.2, s'))).countP
+          (fun e => decide (e.event = (ctaExit (q.2, s')).event))) =
+        (List.finRange p.W).map (fun _ => 1) :=
+      List.map_congr_left (fun s' _ => hcta1 s')
+    rw [hmap]; simp
+  have hreadJoin : s2a.toMachine.count? (launch p reach w).initialCount (.word (joinWord q.2)) = some p.W := by
+    have hv := (runValues cap width hrun2a).joinWordVal hjoin0 q.2
+    rwa [hsumJoin] at hv
+  have hgeJoin : (joinParticipants p.W q.2).length ≤ p.W := by rw [joinParticipants_length]
   let s3 : Config Nat :=
-    { s2c with
-      history := s2c.history ++ [.issued (hostActor q.2) (hostJoin p.W q.2)]
-      pc := Function.update s2c.pc (hostActor q.2) (some (.ready 2)) }
-  have hst3 : step (launch p reach w) s2c (.agent (hostActor q.2)) s3 := by
-    have grp : FireGroup (launch p reach w) (hostActor q.2) s2c.toMachine [hostJoin p.W q.2]
-        ⟨s2c.mem, s2c.history ++ [.issued (hostActor q.2) (hostJoin p.W q.2)], s2c.pending⟩ [none] :=
+    { s2a with
+      history := s2a.history ++ [.issued (hostActor q.2) (hostJoin p.W q.2)]
+      pc := Function.update s2a.pc (hostActor q.2) (some (.ready 1)) }
+  have hst3 : step (launch p reach w) s2a (.agent (hostActor q.2)) s3 := by
+    have grp : FireGroup (launch p reach w) (hostActor q.2) s2a.toMachine [hostJoin p.W q.2]
+        ⟨s2a.mem, s2a.history ++ [.issued (hostActor q.2) (hostJoin p.W q.2)], s2a.pending⟩ [some (.of .nat p.W)] :=
       .cons (accessible_of_plan hinJoin)
-        (fun _ _ _ hm => by simp [hostJoin, Event.accesses] at hm)
-        (not_pendingFence hrun2c hinJoin) (.wait _ _ _ _ _ _ rfl hgeJoin) (.nil _)
-    have h := step.fire (l := launch p reach w) (s := s2c) (Function.update_self _ _ _)
+        (fun _ _ _ hm => by
+          simp [hostJoin, joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire, Event.accesses] at hm
+          obtain ⟨_, rfl, _⟩ := hm
+          exact joinWord_not_inFlight hrun2a rfl)
+        (not_pendingFence hrun2a hinJoin) (.wait _ _ _ _ _ p.W hreadJoin hgeJoin) (.nil _)
+    have h := step.fire (l := launch p reach w) (s := s2a) (Function.update_self _ _ _)
       (by simpa using owner_within_of_plan hinJoin) grp
     simpa [s3] using h
-  have hrun3 := appendRun hrun2c (.cons hst3 (.nil _))
+  have hrun3 := appendRun hrun2a (.cons hst3 (.nil _))
   -- Target transfer ticket `o` is STILL in `s3.pending`!
   have ho3 : ∃ o ∈ s3.pending, o.owner = Delivered.owner q ∧ o.transfer = targetTx := by
-    have hpEq : s3.pending = s1.pending := by simp [s3, s2c, s2b, s2a, hpend2]
+    have hpEq : s3.pending = s1.pending := by simp [s3, s2a, hpend2]
     rw [hpEq]
     rcases htx with rfl | ⟨hc, rfl⟩
     · exact hd1 q (hallMem q)
@@ -5439,7 +5292,7 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
   have hrunMid := appendRun hrun3 hrunDr
   obtain ⟨o, hoS3, hoOwn, hoTx⟩ := ho3
   have hoMid : o ∈ mid.pending := hkeepMid o hoS3 hoTx
-  have hpcMid2 : mid.pc (hostActor q.2) = some (.ready 2) := by
+  have hpcMid1 : mid.pc (hostActor q.2) = some (.ready 1) := by
     rw [hpcMid]; simp [s3, Function.update_self]
   have hjoinMid : Occurrence.issued (hostActor q.2) (hostJoin p.W q.2) ∈ mid.history := by
     obtain ⟨suf, hsuf⟩ := run_history_prefix hrunDr
@@ -5463,8 +5316,14 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
       obtain ⟨_, _, rfl⟩ := haddr; simp [payload]
     · simp [Params.headerTx, Delivered.transfer, Delivered.dest, List.mem_map] at haddr
       obtain ⟨_, _, rfl⟩ := haddr; simp [headers]
+  have hnotJoin : addr.region ≠ "t04_host_join" := by
+    rcases htx with rfl | ⟨_, rfl⟩
+    · simp [Params.dataTx, Delivered.transfer, Delivered.dest, List.mem_map] at haddr
+      obtain ⟨_, _, rfl⟩ := haddr; simp [payload]
+    · simp [Params.headerTx, Delivered.transfer, Delivered.dest, List.mem_map] at haddr
+      obtain ⟨_, _, rfl⟩ := haddr; simp [headers]
   have hstale : mid.mem.cell addr = init.cell addr := by
-    apply cell_eq_init_of_undelivered hrunMid hnotFlag
+    apply cell_eq_init_of_undelivered hrunMid hnotFlag hnotJoin
     intro a' t' st' hdel' hmem'
     by_cases hteq : t' = targetTx
     · subst hteq
@@ -5497,17 +5356,17 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
           have hqeq := (unique_dest headers (AllToAllLayout.fixedSize_wellFormed p.W (p.e + 1))
             Nat.zero_lt_one (by simpa using hj2) (by simpa using hj1) heq).1
           exact hteq (congrArg p.headerTx hqeq)
-  -- `Fault (launch p reach w) mid`: `hostActor q.2` at `ready 2` cannot execute `hostReadSegment` because `addr` is `InFlight`!
+  -- `Fault (launch p reach w) mid`: `hostActor q.2` at `ready 1` cannot execute `hostReadSegment` because `addr` is `InFlight`!
   have hfault : Fault (launch p reach w) mid := by
-    refine Or.inl ⟨hostActor q.2, .ready 2, hpcMid2, ?_, trivial⟩
+    refine Or.inl ⟨hostActor q.2, .ready 1, hpcMid1, ?_, trivial⟩
     rintro ⟨nxt, hst⟩
     cases hst with
     | segment atPC hsegEq _ hacc _ =>
-      rw [hpcMid2] at atPC; cases atPC
+      rw [hpcMid1] at atPC; cases atPC
       have hseg := hacc addr (by rw [hsegEq]; simp [launch, hostRank_hostActor, hostReadSegment, haddrRead])
       exact hseg.2 hinFl
-    | fire atPC => rw [hpcMid2] at atPC; cases atPC
-  -- Deliver `o` (leaving `copied.pending = []`!) and immediately step `hostActor q.2` at `pc = 2`!
+    | fire atPC => rw [hpcMid1] at atPC; cases atPC
+  -- Deliver `o` (leaving `copied.pending = []`!) and immediately step `hostActor q.2` at `pc = 1`!
   obtain ⟨pre, post, hpendSplit⟩ := List.mem_iff_append.mp hoMid
   obtain ⟨copied, hstDel, hpCopied, hpcCopied, hhistCopied, _⟩ := deliver_split cap width hrunMid hpendSplit
   have hrunCopied := appendRun hrunMid (.cons hstDel (.nil _))
@@ -5536,8 +5395,8 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
         omega
       have hle := complete_plus_pending_le_one hrunMid targetTx
       omega
-  have hpcCopied2 : copied.pc (hostActor q.2) = some (.ready 2) := by rw [hpcCopied]; exact hpcMid2
-  have hgetHostNone : (plan p (hostActor q.2))[2]? = none := by rw [plan_host]; simp [hostCode]
+  have hpcCopied1 : copied.pc (hostActor q.2) = some (.ready 1) := by rw [hpcCopied]; exact hpcMid1
+  have hgetHostNone : (plan p (hostActor q.2))[1]? = none := by rw [plan_host]; simp [hostCode]
   let raced : Config Nat :=
     { copied with
       history := copied.history ++ [.segment (hostActor q.2) (hostReadSet p q.2) ∅]
@@ -5553,7 +5412,7 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
         obtain ⟨_, _, rfl⟩ := hs'; exact ⟨trivial, Or.inl rfl⟩
       · simp [Params.headerTx, Delivered.transfer, Delivered.dest, List.mem_map] at hs'
         obtain ⟨_, _, rfl⟩ := hs'; exact ⟨trivial, Or.inl rfl⟩
-    have h := step.segment (l := launch p reach w) (mem := copied.mem) hpcCopied2 rfl
+    have h := step.segment (l := launch p reach w) (mem := copied.mem) hpcCopied1 rfl
       (by simp [launch, hostRank_hostActor, hostReadSegment])
       (by simpa [launch, hostRank_hostActor, hostReadSegment] using haccSeg)
       (by simp [launch, hostRank_hostActor, hostReadSegment])
@@ -5569,7 +5428,7 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
     · rw [hhistRaced, List.getElem?_append_right (Nat.le_succ _)]; simp
   have hrunRaced := appendRun hrunCopied (.cons hstRead (.nil _))
   obtain ⟨csDone, done_, hrunDone, hcompDone⟩ :=
-    can_complete_from_every_prefix p cap width reach w init _ raced hrunRaced
+    can_complete_from_every_prefix p cap width reach w init hjoin0 _ raced hrunRaced
   have hraceDone : DataRace (launch p reach w) done_.history := by
     obtain ⟨suf, hsuf⟩ := run_history_prefix hrunDone
     have hhd : done_.history = mid.history ++
@@ -5581,7 +5440,7 @@ private theorem unquiet_core_race_and_fault (p : Params) (hnoQ : p.withQuiet = B
       (b := hostActor q.2) (rs := hostReadSet p q.2) (ws := ∅) _ _ haddr haddrRead
     · rw [hhd, List.getElem?_append_right (Nat.le_refl _)]; simp
     · rw [hhd, List.getElem?_append_right (Nat.le_succ _)]; simp
-  refine ⟨⟨_, mid, o, hrunMid, hpcMid2, hjoinMid, hoMid, hoOwn, hoTx, hinFl, hstale, hfault,
+  refine ⟨⟨_, mid, o, hrunMid, hpcMid1, hjoinMid, hoMid, hoOwn, hoTx, hinFl, hstale, hfault,
     copied, raced, hstDel, hstRead, hhistRaced, hraceRaced, csDone, done_, hrunDone, hcompDone, hraceDone⟩,
     ?_, ?_⟩
   · intro hdrf; exact hdrf _ raced hrunRaced hraceRaced
@@ -5595,10 +5454,11 @@ stale pre-delivery cell at `Delivered.dest payload ... q idx` AND a concrete `Da
 persists in a `Complete` execution! -/
 theorem unquiet_data_race_and_fault (p : Params) (hnoQ : p.withQuiet = Bool.false)
     (cap : p.FitsCapacity) (width : 0 < p.H) (reach : ShmemReach) (w : CellWrites) (init : DistState)
+    (hjoin0 : InitializedJoinWords p.W init)
     (q : Route p.W) (idx : Nat) (hidx : idx < p.layout.count q.1 q.2 * p.H) :
     (∃ csMid mid o,
       Run (launch p reach w) ((launch p reach w).initial init) csMid mid ∧
-      mid.pc (hostActor q.2) = some (.ready 2) ∧
+      mid.pc (hostActor q.2) = some (.ready 1) ∧
       Occurrence.issued (hostActor q.2) (hostJoin p.W q.2) ∈ mid.history ∧
       o ∈ mid.pending ∧ o.owner = Delivered.owner q ∧ o.transfer = p.dataTx q ∧
       InFlight mid.trace (Delivered.dest payload p.layout p.H p.dstBase q idx) ∧
@@ -5617,7 +5477,7 @@ theorem unquiet_data_race_and_fault (p : Params) (hnoQ : p.withQuiet = Bool.fals
     simp [Params.dataTx, Delivered.transfer, List.mem_map, List.mem_range]; exact ⟨idx, hidx, rfl⟩
   obtain ⟨⟨csMid, mid, o, h1, h2, h3, h4, h5, h6, h7, h8, h9, copied, raced, h10, h11, _, h12,
     csDone, done_, h13, h14, h15⟩, hndrf, hnsafe⟩ :=
-    unquiet_core_race_and_fault p hnoQ cap width reach w init q (p.dataTx q) (Or.inl rfl) _ hmem
+    unquiet_core_race_and_fault p hnoQ cap width reach w init hjoin0 q (p.dataTx q) (Or.inl rfl) _ hmem
   exact ⟨⟨csMid, mid, o, h1, h2, h3, h4, h5, h6, h7, h8, h9, copied, raced, h10, h11, h12,
     csDone, done_, h13, h14, h15⟩, hndrf, hnsafe⟩
 
@@ -5628,10 +5488,11 @@ exposes a post-`EQ`/post-`hostJoin` `Fault` with stale pre-delivery header cell 
 theorem unquiet_header_race_and_fault (p : Params) (hcomb : p.combine = Bool.false)
     (hnoQ : p.withQuiet = Bool.false)
     (cap : p.FitsCapacity) (width : 0 < p.H) (reach : ShmemReach) (w : CellWrites) (init : DistState)
+    (hjoin0 : InitializedJoinWords p.W init)
     (q : Route p.W) (idx : Nat) (hidx : idx < p.e + 1) :
     (∃ csMid mid o,
       Run (launch p reach w) ((launch p reach w).initial init) csMid mid ∧
-      mid.pc (hostActor q.2) = some (.ready 2) ∧
+      mid.pc (hostActor q.2) = some (.ready 1) ∧
       Occurrence.issued (hostActor q.2) (hostJoin p.W q.2) ∈ mid.history ∧
       o ∈ mid.pending ∧ o.owner = Delivered.owner q ∧ o.transfer = p.headerTx q ∧
       InFlight mid.trace (Delivered.dest headers (headerLayout p.W p.e) 1 (p.bank * (p.W * p.e + p.W)) q idx) ∧
@@ -5652,9 +5513,279 @@ theorem unquiet_header_race_and_fault (p : Params) (hcomb : p.combine = Bool.fal
     exact ⟨idx, hidx, rfl⟩
   obtain ⟨⟨csMid, mid, o, h1, h2, h3, h4, h5, h6, h7, h8, h9, copied, raced, h10, h11, _, h12,
     csDone, done_, h13, h14, h15⟩, hndrf, hnsafe⟩ :=
-    unquiet_core_race_and_fault p hnoQ cap width reach w init q (p.headerTx q) (Or.inr ⟨hcomb, rfl⟩) _ hmem
+    unquiet_core_race_and_fault p hnoQ cap width reach w init hjoin0 q (p.headerTx q) (Or.inr ⟨hcomb, rfl⟩) _ hmem
   exact ⟨⟨csMid, mid, o, h1, h2, h3, h4, h5, h6, h7, h8, h9, copied, raced, h10, h11, h12,
     csDone, done_, h13, h14, h15⟩, hndrf, hnsafe⟩
+
+/-! ### B3(b) join-bookkeeping negative controls (`join_blocks_before_cta_exit` and `stale_join_allows_premature_host_read`) -/
+
+/-- Negative control 1 on B3(b) join bookkeeping: starting from `InitializedJoinWords` (`joinWord d = 0`),
+once `hostActor d` advances to `waiting (hostJoin p.W d)` before any CTA on rank `d` has exited,
+`hostActor d` is blocked and cannot step (cannot reach `hostReadSegment` prematurely). -/
+theorem join_blocks_before_cta_exit (p : Params) (reach : ShmemReach) (w : CellWrites)
+    (init : DistState) (hjoin0 : InitializedJoinWords p.W init) (d : Fin p.W) :
+    ∃ s, Run (launch p reach w) ((launch p reach w).initial init) [.agent (hostActor d)] s ∧
+      s.pc (hostActor d) = some (.waiting (hostJoin p.W d) [] (fun _ => 1)) ∧
+      ¬ ∃ f', step (launch p reach w) s (.agent (hostActor d)) f' := by
+  let s0 := (launch p reach w).initial init
+  let s1 : Config Nat :=
+    { s0 with
+      history := [.segment (hostActor d) ∅ ∅]
+      pc := Function.update s0.pc (hostActor d) (some (.waiting (hostJoin p.W d) [] (fun _ => 1))) }
+  have hpc0 : s0.pc (hostActor d) = some (.ready 0) := by
+    simp [s0, Launch.initial, launch, hostRank_hostActor]
+  have hst1 : step (launch p reach w) s0 (.agent (hostActor d)) s1 := by
+    have h := step.segment (l := launch p reach w) (mem := s0.mem) hpc0 rfl
+      (by simp [launch, hostRank_hostActor]) (fun _ hm => by simp [launch, hostRank_hostActor] at hm)
+      (by simp [launch, hostRank_hostActor])
+    simpa [s1, s0, Launch.initial, launch, hostRank_hostActor, plan_host, hostCode, Next.cursor] using h
+  refine ⟨s1, .cons hst1 (.nil _), by simp [s1, Function.update_self], ?_⟩
+  rintro ⟨f', hst⟩
+  cases hst with
+  | segment atPC => simp [s1, Function.update_self] at atPC
+  | fire atPC _ grp =>
+    simp [s1, Function.update_self] at atPC
+    obtain ⟨rfl, rfl, _⟩ := atPC
+    cases grp with
+    | cons _ _ _ hf _ =>
+      cases hf with
+      | wait _ _ _ _ _ old hread henabled =>
+        change (init.cell (joinWord d)).readAs .nat = some old at hread
+        rw [hjoin0 d] at hread
+        cases hread
+        change (joinParticipants p.W d).length ≤ 0 at henabled
+        rw [joinParticipants_length] at henabled
+        have := d.isLt
+        omega
+
+/-- Negative control 2 on B3(b) join bookkeeping: even with `withQuiet = true`, if the initial-zero
+bookkeeping precondition is violated by a stale `(init.cell (joinWord q.2)).readAs .nat = some p.W`,
+some run's history contains `hostActor q.2`'s `hostReadSegment` and a delivery of `dataTx q` and has
+a signed `DataRace`; hence `¬ DRF` and `¬ Safe`. -/
+theorem stale_join_allows_premature_host_read (p : Params) (reach : ShmemReach) (w : CellWrites)
+    (init : DistState) (q : Route p.W) (idx : Nat) (hidx : idx < p.layout.count q.1 q.2 * p.H)
+    (hstaleJoin : (init.cell (joinWord q.2)).readAs .nat = some p.W) :
+    (∃ cs f,
+      Run (launch p reach w) ((launch p reach w).initial init) cs f ∧
+      f.pc (hostActor q.2) = none ∧
+      Occurrence.segment (hostActor q.2) (hostReadSet p q.2) ∅ ∈ f.history ∧
+      (∃ st, Occurrence.delivered (Delivered.owner q) (p.dataTx q) st ∈ f.history) ∧
+      DataRace (launch p reach w) f.history) ∧
+    ¬ DRF (launch p reach w) init ∧
+    ¬ Safe (launch p reach w) init := by
+  let l := launch p reach w
+  let s0 := l.initial init
+  have hpcH0 : s0.pc (hostActor q.2) = some (.ready 0) := by
+    simp [s0, l, Launch.initial, launch, hostRank_hostActor]
+  -- Step 1: hostActor q.2 runs empty segment at pc = 0 -> waiting (hostJoin)
+  let s1 : Config Nat :=
+    { s0 with
+      history := [.segment (hostActor q.2) ∅ ∅]
+      pc := Function.update s0.pc (hostActor q.2) (some (.waiting (hostJoin p.W q.2) [] (fun _ => 1))) }
+  have hst1 : step l s0 (.agent (hostActor q.2)) s1 := by
+    have h := step.segment (l := l) (mem := s0.mem) hpcH0 rfl
+      (by simp [l, launch, hostRank_hostActor]) (fun _ hm => by simp [l, launch, hostRank_hostActor] at hm)
+      (by simp [l, launch, hostRank_hostActor])
+    simpa [s1, s0, l, Launch.initial, launch, hostRank_hostActor, plan_host, hostCode, Next.cursor] using h
+  have hrun1 : Run l s0 [.agent (hostActor q.2)] s1 := .cons hst1 (.nil _)
+  -- Step 2: hostActor q.2 fires hostJoin IMMEDIATELY using the stale `joinWord q.2 = p.W`!
+  let s2 : Config Nat :=
+    { s1 with
+      history := s1.history ++ [.issued (hostActor q.2) (hostJoin p.W q.2)]
+      pc := Function.update s1.pc (hostActor q.2) (some (.ready 1)) }
+  have hinJoin : hostJoin p.W q.2 ∈ plan p (hostActor q.2) := by rw [plan_host]; simp [hostCode]
+  have hst2 : step l s1 (.agent (hostActor q.2)) s2 := by
+    have hread : s1.toMachine.count? l.initialCount (.word (joinWord q.2)) = some p.W := hstaleJoin
+    have hge : (joinParticipants p.W q.2).length ≤ p.W := by rw [joinParticipants_length]
+    have grp : FireGroup l (hostActor q.2) s1.toMachine [hostJoin p.W q.2]
+        ⟨s1.mem, s1.history ++ [.issued (hostActor q.2) (hostJoin p.W q.2)], s1.pending⟩ [some (.of .nat p.W)] :=
+      .cons (accessible_of_plan hinJoin)
+        (fun _ addr _ _ => not_inFlight_of_pending_nil hrun1 rfl addr)
+        (not_pendingFence hrun1 hinJoin) (.wait _ _ _ _ _ p.W hread hge) (.nil _)
+    have h := step.fire (l := l) (s := s1) (Function.update_self _ _ _)
+      (by simpa using owner_within_of_plan hinJoin) grp
+    simpa [s2] using h
+  have hrun2 := appendRun hrun1 (.cons hst2 (.nil _))
+  -- Step 3: hostActor q.2 executes hostReadSegment at pc = 1 -> pc = none!
+  let s3 : Config Nat :=
+    { s2 with
+      history := s2.history ++ [.segment (hostActor q.2) (hostReadSet p q.2) ∅]
+      pc := Function.update s2.pc (hostActor q.2) none }
+  have hst3 : step l s2 (.agent (hostActor q.2)) s3 := by
+    have hpc2 : s2.pc (hostActor q.2) = some (.ready 1) := by simp [s2, Function.update_self]
+    have hgetNone : (plan p (hostActor q.2))[1]? = none := by rw [plan_host]; simp [hostCode]
+    have haccSeg : ∀ a' ∈ hostReadSet p q.2 ∪ ∅,
+        AccessibleAt l.symm (hostActor q.2) a' ∧ ¬ InFlight s2.trace a' := by
+      intro a' ha'
+      simp only [Set.union_empty] at ha'
+      refine ⟨?_, not_inFlight_of_pending_nil hrun2 rfl a'⟩
+      rcases ha' with ⟨s', hs'⟩ | ⟨_, s', hs'⟩
+      · simp [Params.dataTx, Delivered.transfer, Delivered.dest, List.mem_map] at hs'
+        obtain ⟨_, _, rfl⟩ := hs'; exact ⟨trivial, Or.inl rfl⟩
+      · simp [Params.headerTx, Delivered.transfer, Delivered.dest, List.mem_map] at hs'
+        obtain ⟨_, _, rfl⟩ := hs'; exact ⟨trivial, Or.inl rfl⟩
+    have h := step.segment (l := l) (mem := s2.mem) hpc2 rfl
+      (by simp [l, launch, hostRank_hostActor, hostReadSegment])
+      (by simpa [l, launch, hostRank_hostActor, hostReadSegment] using haccSeg)
+      (by simp [l, launch, hostRank_hostActor, hostReadSegment])
+    simpa [s3, l, launch, hostRank_hostActor, hostReadSegment, hgetNone, Next.cursor] using h
+  have hrun3 := appendRun hrun2 (.cons hst3 (.nil _))
+  -- Step 4: Now CTA `q` runs `arrive`, `atPhase 1`, `issue (dataTx q)` and delivers `dataTx q`!
+  have step_cta (n : Nat) {cs s} (hr : Run l s0 cs s)
+      (hpc : s.pc (Delivered.owner q) = some (.ready n)) (ev : Emission)
+      (hget : (ctaCode p q)[n]? = some ev)
+      {mem' pend' ret}
+      (hf : Fire l
+        ({ s with
+           history := s.history ++ [.segment (Delivered.owner q) ∅ ∅]
+           pc := Function.update s.pc (Delivered.owner q) (some (.waiting ev [] (fun _ => n + 1))) } : Config Nat).toMachine
+        ev mem' pend' ret) :
+      ∃ s', Run l s [.agent (Delivered.owner q), .agent (Delivered.owner q)] s' ∧
+        s'.pc = Function.update s.pc (Delivered.owner q) (some (.ready (n + 1))) ∧
+        s'.mem = mem' ∧ s'.pending = pend' ∧
+        s'.history = s.history ++ [.segment (Delivered.owner q) ∅ ∅, .issued (Delivered.owner q) ev] := by
+    have hget' : (plan p (Delivered.owner q))[n]? = some ev := by rw [plan_owner]; exact hget
+    let sMid : Config Nat :=
+      { s with
+        history := s.history ++ [.segment (Delivered.owner q) ∅ ∅]
+        pc := Function.update s.pc (Delivered.owner q) (some (.waiting ev [] (fun _ => n + 1))) }
+    have hstA : step l s (.agent (Delivered.owner q)) sMid := by
+      have h := step.segment (l := l) (mem := s.mem) hpc rfl
+        (by simp [l, launch, hostRank_owner]) (fun _ hm => by simp [l, launch, hostRank_owner] at hm)
+        (by simp [l, launch, hostRank_owner])
+      simpa [sMid, l, launch, hostRank_owner, hget', Next.cursor] using h
+    have hrunA := appendRun hr (.cons hstA (.nil _))
+    have hin : ev ∈ plan p (Delivered.owner q) := List.mem_of_getElem? hget'
+    have hnoInF : ∀ k' addr' m', (k', addr', m') ∈ ev.event.accesses → ¬ InFlight sMid.trace addr' := by
+      intro k' addr' m' hm
+      have hcl := ctaEmit_cases (by rwa [plan_owner] at hin)
+      rcases hcl with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | rfl
+      all_goals simp [Params.arrive, Params.atPhase, Params.phaseOf, Params.issue, Params.fence,
+        Params.quietWait, Params.notify, Params.waitFor, GridSignals.notify, GridSignals.waitFor,
+        ctaExit, joinBookkeeping, CurrentStreamOrder.Bookkeeping.release,
+        Event.accesses, Bump.accesses, Params.dataTx, Params.headerTx, Delivered.transfer] at hm
+      · obtain ⟨_, rfl, _⟩ := hm; exact flag_not_inFlight hrunA rfl
+      · obtain ⟨_, rfl, _⟩ := hm; exact flag_not_inFlight hrunA rfl
+      · obtain ⟨_, rfl, _⟩ := hm; exact joinWord_not_inFlight hrunA rfl
+    have grp : FireGroup l (Delivered.owner q) sMid.toMachine [ev]
+        ⟨mem', sMid.history ++ [.issued (Delivered.owner q) ev], pend'⟩ [ret] :=
+      .cons (accessible_of_plan hin) hnoInF (not_pendingFence hrunA hin) hf (.nil _)
+    have hstB := step.fire (l := l) (s := sMid) (Function.update_self _ _ _)
+      (by simpa using owner_within_of_plan hin) grp
+    refine ⟨_, .cons hstA (.cons hstB (.nil _)), ?_, rfl, rfl, by simp [sMid, List.append_assoc]⟩
+    funext b
+    by_cases hb : b = Delivered.owner q
+    · subst hb; simp [sMid, Function.update_self]
+    · simp [sMid, Function.update_of_ne hb]
+  have hpcQ3 : s3.pc (Delivered.owner q) = some (.ready 0) := by
+    have hne : Delivered.owner q ≠ hostActor q.2 := Ne.symm (hostActor_ne_owner q.2 q)
+    simp [s3, s2, s1, s0, l, Launch.initial, launch, Params.agentRoute_owner, Function.update_of_ne hne]
+  obtain ⟨s4, hr4, hpc4, _, hpend4, hhist4⟩ := step_cta 0 hrun3 hpcQ3 (Params.arrive q)
+    (by simp [ctaCode, Params.ctaCode]) (.bump _ _ _ (fun _ => rfl))
+  have hrun4 := appendRun hrun3 hr4
+  have hph1 : 1 ≤ Counter.value l.initialCount s4.trace (Params.phaseOf q) := by
+    rw [counter_value_phase hrun4 q, hhist4]
+    have hmem : Params.arrive q ∈ programEvents (s3.history ++ [.segment (Delivered.owner q) ∅ ∅, .issued (Delivered.owner q) (Params.arrive q)]) (Delivered.owner q) := by
+      simp [programEvents, List.filterMap_append]
+    exact List.countP_pos_iff.mpr ⟨Params.arrive q, hmem, by simp⟩
+  have hseg_tr (s : Config Nat) (c_ : Cursor Nat) :
+      ({ s with
+         history := s.history ++ [.segment (Delivered.owner q) ∅ ∅]
+         pc := Function.update s.pc (Delivered.owner q) (some c_) } : Config Nat).trace = s.trace := by
+    simp [Machine.trace, List.filterMap_append, Occurrence.event?]
+  obtain ⟨s5, hr5, hpc5, _, hpend5, hhist5⟩ := step_cta 1 hrun4 (by rw [hpc4, Function.update_self])
+    (Params.atPhase q 1) (by simp [ctaCode, Params.ctaCode])
+    (.wait _ _ _ _ _ _ rfl (by change 1 ≤ Counter.value _ _ _; rw [hseg_tr]; exact hph1))
+  have hrun5 := appendRun hrun4 hr5
+  obtain ⟨s6, hr6, hpc6, _, hpend6, hhist6⟩ := step_cta 2 hrun5 (by rw [hpc5, Function.update_self])
+    (Params.issue q (p.dataTx q)) (by simp [ctaCode, Params.ctaCode])
+    (.initiate _ _ (by simp [Params.dataTx, Delivered.transfer]))
+  have hrun6 := appendRun hrun5 hr6
+  let o : Outstanding := ⟨Delivered.owner q, p.dataTx q,
+    (s5.history ++ [Occurrence.segment (Delivered.owner q) ∅ ∅]).length, none⟩
+  have hpend6_eq : s6.pending = [o] := by
+    rw [hpend6, hpend5, hpend4]
+    simp [o, s3, s2, s1, s0, Launch.initial, Params.dataTx, Delivered.transfer]
+  -- Deliver `o`!
+  have htick : (∃ q' : Route p.W, o.owner = Delivered.owner q' ∧ o.transfer = p.dataTx q' ∧ o.values = none) ∨
+      (p.combine = Bool.false ∧ ∃ q' : Route p.W, o.owner = Delivered.owner q' ∧ o.transfer = p.headerTx q' ∧ o.values = none) :=
+    Or.inl ⟨q, rfl, rfl, rfl⟩
+  let bComp : Bump := ⟨.delivered (Delivered.owner q), .add, 1, .shmem .release⟩
+  let s7 : Config Nat :=
+    { s6 with
+      mem := deliverMemory w s6.toMachine o bComp (Counter.value l.initialCount s6.trace (.delivered (Delivered.owner q)))
+      pending := []
+      history := s6.history ++ [.delivered (Delivered.owner q) (p.dataTx q) o.start] }
+  have hstDel : step l s6 (.delivery o.start) s7 :=
+    step.deliver (l := l) (s := s6) (pre := []) (post := []) (o := o) (b := bComp)
+      (old := Counter.value l.initialCount s6.trace (.delivered (Delivered.owner q)))
+      hpend6_eq (by simp [o, Params.dataTx, Delivered.transfer, bComp])
+      (fun _ => by simp [Machine.count?, bComp])
+      (fun _ h => by cases h) (fun _ hc => by cases hc)
+      (transfer_accessible htick) (fun _ _ _ _ _ h => by cases h)
+  have hrun7 := appendRun hrun6 (.cons hstDel (.nil _))
+  have hhist7 : s7.history =
+      [.segment (hostActor q.2) ∅ ∅,
+       .issued (hostActor q.2) (hostJoin p.W q.2),
+       .segment (hostActor q.2) (hostReadSet p q.2) ∅,
+       .segment (Delivered.owner q) ∅ ∅,
+       .issued (Delivered.owner q) (Params.arrive q),
+       .segment (Delivered.owner q) ∅ ∅,
+       .issued (Delivered.owner q) (Params.atPhase q 1),
+       .segment (Delivered.owner q) ∅ ∅,
+       .issued (Delivered.owner q) (Params.issue q (p.dataTx q)),
+       .delivered (Delivered.owner q) (p.dataTx q) o.start] := by
+    simp only [s7, hhist6, hhist5, hhist4, s3, s2, s1, List.cons_append, List.nil_append, List.append_assoc]
+  let addr := Delivered.dest payload p.layout p.H p.dstBase q idx
+  have haddrDst : addr ∈ (p.dataTx q).dst := by
+    simp [addr, Params.dataTx, Delivered.transfer, List.mem_map, List.mem_range]; exact ⟨idx, hidx, rfl⟩
+  have haddrRead : addr ∈ hostReadSet p q.2 := Or.inl ⟨q.1, haddrDst⟩
+  have hnoHB : ¬ HB l s7.history addr 2 9 := by
+    have hnoOut : ∀ {a b}, HB l s7.history addr a b → a ≠ 2 := by
+      intro a b h
+      induction h with
+      | @single b hdir =>
+        intro ha; subst ha
+        obtain ⟨x, y, hx, hy, hlt, hkind⟩ := hdir
+        rw [hhist7] at hx hy
+        simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hx
+        subst x
+        rcases hkind with ⟨ag, hpx, hpy⟩ | hround | hinitDel | hsync | hcnt | hbar | hquiet
+        · simp only [Occurrence.program?, Option.some.injEq] at hpx; subst ag
+          have hblt : b < 10 := by
+            have := (List.getElem?_eq_some_iff.mp hy).1; simpa using this
+          interval_cases b <;>
+            (simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hy
+             subst y
+             simp [Occurrence.program?, (hostActor_ne_owner q.2 q).symm] at hpy)
+        · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hsrc, _⟩ := hround
+          rw [hhist7] at hsrc; simp [Occurrence.event?] at hsrc
+        · obtain ⟨_, _, hsrc, _⟩ := hinitDel
+          simp [Occurrence.event?] at hsrc
+        · obtain ⟨_, _, _, _, hsrc, _⟩ := hsync
+          simp [Occurrence.event?] at hsrc
+        · obtain ⟨_, _, _, _, _, _, _, _, _, _, hsrc, _⟩ := hcnt
+          rw [hhist7] at hsrc; simp [Occurrence.event?] at hsrc
+        · obtain ⟨_, _, _, _, _, _, hsrc, _⟩ := hbar
+          rw [hhist7] at hsrc; simp at hsrc
+        · obtain ⟨_, _, _, _, _, _, _, _, hsrc, _⟩ := hquiet
+          rw [hhist7] at hsrc; simp at hsrc
+      | tail _ _ ih => exact ih
+    exact fun hhb => hnoOut hhb rfl
+  have hrace : DataRace l s7.history := by
+    refine ⟨2, 9, .segment (hostActor q.2) (hostReadSet p q.2) ∅,
+      .delivered (Delivered.owner q) (p.dataTx q) o.start, addr, .load, .store, .plain, .plain,
+      by decide, by rw [hhist7]; rfl, by rw [hhist7]; rfl,
+      haddrRead, ?_, by decide, by simp [Mode.AtomicFor], hnoHB⟩
+    simp only [Occurrence.access, Event.accesses, Params.dataTx, Delivered.transfer,
+      List.mem_append, List.mem_map, List.mem_range]
+    exact Or.inl (Or.inl ⟨addr, ⟨idx, hidx, rfl⟩, rfl⟩)
+  have hpcH7 : s7.pc (hostActor q.2) = none := by
+    have hne : hostActor q.2 ≠ Delivered.owner q := hostActor_ne_owner q.2 q
+    simp only [s7, hpc6, hpc5, hpc4, Function.update_of_ne hne, s3, Function.update_self]
+  refine ⟨⟨_, s7, hrun7, hpcH7, by rw [hhist7]; simp, ⟨o.start, by rw [hhist7]; simp⟩, hrace⟩,
+    fun hdrf => hdrf _ s7 hrun7 hrace,
+    fun hsafe => hsafe.2.1 _ s7 hrun7 hrace⟩
 
 /-- In every completed run of the single-scheduler full-grid host-return launch, EVERY rank `d`'s
 non-empty host-return read segment (`hostReadSegment p d`, reading all delivered payload cells
@@ -5663,56 +5794,12 @@ theorem completed_host_read_executed (p : Params) (reach : ShmemReach) (w : Cell
     (init : DistState) {cs f}
     (run : Run (launch p reach w) ((launch p reach w).initial init) cs f)
     (done_ : Complete f) (d : Fin p.W) :
-    Occurrence.segment (hostActor d) (hostReadSet p d) ∅ ∈ f.history := by
-  have go : ∀ {u v : Config Nat} {xs}, Run (launch p reach w) u xs v →
-      (∃ pre, Run (launch p reach w) ((launch p reach w).initial init) pre u) →
-      (∀ d : Fin p.W, u.pc (hostActor d) = none →
-        Occurrence.segment (hostActor d) (hostReadSet p d) ∅ ∈ u.history) →
-      (∀ d : Fin p.W, v.pc (hostActor d) = none →
-        Occurrence.segment (hostActor d) (hostReadSet p d) ∅ ∈ v.history) := by
-    intro u v xs r
-    induction r with
-    | nil => intro _ h; exact h
-    | @cons a b c ch cs' one _ ih =>
-      intro ⟨pre, hpre⟩ ha
-      apply ih ⟨pre ++ [ch], appendRun hpre (.cons one (.nil _))⟩
-      intro d' hpc
-      cases one with
-      | @segment actor pc seg mem atPC hseg _ _ _ =>
-        by_cases hact : actor = hostActor d'
-        · subst hact
-          by_cases hpc2 : pc = 2
-          · subst hpc2
-            simp [hseg, launch, hostRank_hostActor, hostReadSegment]
-          · exfalso
-            have hpos := runPosition hpre (hostActor d')
-            rw [atPC, plan_host] at hpos
-            have hlt : pc < (hostCode p.W d').length := by
-              have hle := hpos.1; simp [hostCode] at hle ⊢; omega
-            have hget : (plan p (hostActor d'))[pc]? = some ((hostCode p.W d')[pc]'hlt) := by
-              rw [plan_host]; exact List.getElem?_eq_getElem hlt
-            dsimp only at hpc
-            rw [Function.update_self] at hpc
-            simp [launch, hget, Next.cursor] at hpc
-        · dsimp only at hpc
-          rw [Function.update_of_ne (Ne.symm hact)] at hpc
-          exact List.mem_append_left _ (ha d' hpc)
-      | @fire actor x es k final vs atPC _ grp =>
-        by_cases hact : actor = hostActor d'
-        · subst hact
-          dsimp only at hpc
-          rw [Function.update_self] at hpc
-          cases hpc
-        · dsimp only at hpc
-          rw [Function.update_of_ne (Ne.symm hact)] at hpc
-          rw [fireHistory grp]
-          exact List.mem_append_left _ (ha d' hpc)
-      | deliver =>
-        exact List.mem_append_left _ (ha d' hpc)
-  exact go run ⟨[], .nil _⟩
-    (fun d' h => by simp [Launch.initial, launch, hostRank_hostActor] at h)
-    d (done_.1 (hostActor d))
+    Occurrence.segment (hostActor d) (hostReadSet p d) ∅ ∈ f.history :=
+  (segment_classified run).2.1 d (done_.1 (hostActor d))
 
+#axiomsClean joinWord_disjoint
+#axiomsClean joinUse_admitted
+#axiomsClean joinBookkeeping_valid
 #axiomsClean sound_launch
 #axiomsClean delivery_hb_host_read
 #axiomsClean drf
@@ -5729,6 +5816,8 @@ theorem completed_host_read_executed (p : Params) (reach : ShmemReach) (w : Cell
 #axiomsClean completes
 #axiomsClean unquiet_data_race_and_fault
 #axiomsClean unquiet_header_race_and_fault
+#axiomsClean join_blocks_before_cta_exit
+#axiomsClean stale_join_allows_premature_host_read
 #axiomsClean completed_host_read_executed
 
 #print_trust_assumptions sound_launch
@@ -5747,6 +5836,8 @@ theorem completed_host_read_executed (p : Params) (reach : ShmemReach) (w : Cell
 #print_trust_assumptions completes
 #print_trust_assumptions unquiet_data_race_and_fault
 #print_trust_assumptions unquiet_header_race_and_fault
+#print_trust_assumptions join_blocks_before_cta_exit
+#print_trust_assumptions stale_join_allows_premature_host_read
 #print_trust_assumptions completed_host_read_executed
 
 end

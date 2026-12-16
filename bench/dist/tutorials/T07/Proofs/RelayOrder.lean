@@ -2,17 +2,21 @@ import bench.dist.tutorials.T07.Kernels
 import bench.dist.tutorials.T07.Proofs.Routing
 import bench.dist.tutorials.T07.Proofs.Concurrent
 import VeriTile.Dist.HB
+import VeriTile.Dist.CurrentStreamOrder.Source
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! Four-path writer classification, relay routing, quoted `await_forward` lowering,
-and five-hop relay happens-before ordering for T07's 2D AllGather.
+/-! Four-path writer classification, relay routing, quoted `await_forward` and
+`put_segment_signal` lowering, and B3(b)-wired six-hop relay happens-before ordering
+for T07's repaired 2D AllGather.
 
 Every `(dst, src)` slice pair in an `n × l` topology falls into exactly one of four
-paths: local bootstrap (`src = dst`), intra-node direct copy (`src/l = dst/l ∧ src ≠ dst`),
-inter-node direct K18 put (`src/l ≠ dst/l ∧ src%l = dst%l`), or two-hop relay through
-`relay = (dst/l) * l + src%l` (`src/l ≠ dst/l ∧ src%l ≠ dst%l`). All synchronization edges
-use standard NVSHMEM release/acquire `SyncEdge.hb_of_readsFrom`, PO, and transfer
-delivery (zero `CountingEdge`s). -/
+paths: local bootstrap (`src = dst`), intra-node direct `put_segment_signal` (`src/l = dst/l ∧ src ≠ dst`),
+inter-node direct K18 `putmem_signal_block` (`src/l ≠ dst/l ∧ src%l = dst%l`), or two-hop relay through
+`relay = (dst/l) * l + src%l` (`src/l ≠ dst/l ∧ src%l ≠ dst%l`) via `await_forward` followed on
+`intranode_ag_stream` by `put_segment_signal`. Inter-rank edges use standard NVSHMEM release/acquire
+`SyncEdge.hb_of_readsFrom` (E-NV8 / E-NV11) and transfer delivery; the same-rank same-stream relay
+handoff (`await_forward` → `put_segment_signal`) uses signed B3(b) `CurrentStreamOrder.sourceCompletion`
+(`same_rank_current_stream_order`). -/
 
 namespace VeriTile.Bench.T07.RelayOrder
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -23,7 +27,7 @@ open private visitWork visitNodes visitNode visitSite lowerSite lowerShmem
   nvSignalOperand operandNat readOperand CallSite.checkedReading CallSite.operandType pointerAddr
   SignalStorage.agrees
   from VeriTile.Dist.Frontend.TritonDist.Segments
-open private remoteWord from VeriTile.Dist.Frontend.TritonDist.Shmem
+open private remoteWord lowerCopy isBlock localCell from VeriTile.Dist.Frontend.TritonDist.Shmem
 
 noncomputable section
 set_option maxHeartbeats 800000
@@ -355,16 +359,362 @@ theorem await_forward_prepare {w r val : Nat} (hr : r < w) (hval : val < 2^64)
       pure, List.nil_append]
     rfl
   refine ⟨_, hprep, rfl, ?_, rfl, ?_⟩
-  · intro st
-    rw [List.nil_append, hpre_eq]
-    simp [stmtsFoot, stmtFoot, opReads, stepStmt, evalOp, Foot.seq]
+  · exact Concurrent.Footprint.all_pure (Concurrent.Footprint.statement_empty 4) _ (by rw [List.nil_append, hpre_eq]; rfl)
   · intro s'
     have hws : (await_forward word).start.wholeSimt = Bool.false := rfl
     have hinv : (await_forward word).start.invalid = Bool.false := rfl
     unfold Cursor.prepare
     simp [hws, hinv, awaitForwardArgs, hcta, hrank, hr, Cursor.enter, visitWork, visitNodes]
 
-/-! ### Five-hop relay happens-before chain (zero `CountingEdge`s) -/
+/-! ### Quoted `put_segment_signal` lowering via `Cursor.prepare` (E-NV8) -/
+
+private abbrev psArg0 : RegName := "__triton_dist_site0_arg0"
+private abbrev psArg1 : RegName := "__triton_dist_site0_arg1"
+private abbrev psArg2 : RegName := "__triton_dist_site0_arg2"
+private abbrev psArg3 : RegName := "__triton_dist_site0_arg3"
+private abbrev psArg4 : RegName := "__triton_dist_site0_arg4"
+private abbrev psArg5 : RegName := "__triton_dist_site0_arg5"
+
+/-- Launch arguments for the quoted `put_segment_signal` helper kernel on `ag` (FP16) and `sig` (i64). -/
+def putSegmentArgs (w elems : Nat) (ag sig : RegionName) (a : Agent) : LaunchArgs where
+  agent := a
+  numRanks := w
+  symmetric := fun name => name == ag || name == sig
+  waitReading := .eq
+  order := fun _ _ => Equiv.refl _
+  wholeCta := Bool.true
+  collectiveReady := fun _ => Bool.true
+  byteRange := fun _ p off bytes =>
+    if off.isNone && p.region == ag && bytes % 2 == 0 && p.offset + bytes / 2 ≤ w * elems then
+      some ((List.range (bytes / 2)).map fun k => { p with offset := p.offset + k })
+    else none
+  signalRegion := fun p =>
+    if p.region == sig && p.offset < w then some (.nvshmem Bool.true) else none
+
+/-- The E-NV8 blocking put-with-signal transfer emitted by quoted `put_segment_signal`. -/
+def putSegmentTransfer (ag sig : RegionName) (fromR src peer elems val : Nat) : Transfer where
+  src := (List.range elems).map fun k => ⟨.global fromR, ag, src * elems + k⟩
+  dst := (List.range elems).map fun k => ⟨.global peer, ag, src * elems + k⟩
+  nbi := Bool.false
+  completion := some ⟨.word ⟨.global peer, sig, src⟩, .set, val, .shmem .release⟩
+
+/-- The event group emitted by quoted `put_segment_signal ag sig`. -/
+def putSegmentGroup (ag sig : RegionName) (fromR src peer elems val : Nat) : SiteGroup where
+  head := .mk (.initiate (putSegmentTransfer ag sig fromR src peer elems val)) none
+  tail := []
+  readLane := none
+
+private def psSite (ag sig : RegionName) : CallSite :=
+  match (put_segment_signal ag sig).nodes with
+  | [_, .site s] => s
+  | _ => ⟨0, .shmem .fence, [], none, none, [], none, Bool.false, []⟩
+
+private def psPre (ag sig : RegionName) : List Stmt :=
+  match (put_segment_signal ag sig).nodes with
+  | [.code ss, _] => ss
+  | _ => []
+
+private theorem operandNat_int (s : BlockState) (site : CallSite) (syn : Lean.Syntax)
+    (name : RegName) (val : Nat)
+    (htype : CallSite.operandType site syn = some ⟨name, .int, []⟩)
+    (hreg : s.regs .int [] name = some (Tile.scalar (val : Int))) :
+    operandNat s site syn = some val := by
+  unfold operandNat
+  rw [htype]
+  have hro : readOperand s ⟨name, .int, []⟩ 0 = some ⟨.int, (val : Int)⟩ := by
+    unfold readOperand; rw [hreg]; rfl
+  simp only [bind, Option.bind_some, guard, List.isEmpty, ite_true, hro]
+  rfl
+
+private theorem list_mapM_symmAt (symm : RegionName → Bool) (ag : RegionName) (hsym : symm ag = Bool.true)
+    (fromR peer base elems : Nat) :
+    ((List.range elems).map fun k => (⟨.global fromR, ag, base + k⟩ : Addr)).mapM (fun addr => symmAt symm addr peer) =
+      some ((List.range elems).map fun k => (⟨.global peer, ag, base + k⟩ : Addr)) := by
+  have go : ∀ xs : List Nat,
+      (xs.map fun k => (⟨.global fromR, ag, base + k⟩ : Addr)).mapM (fun addr => symmAt symm addr peer) =
+        some (xs.map fun k => (⟨.global peer, ag, base + k⟩ : Addr)) := by
+    intro xs
+    induction xs with
+    | nil => rfl
+    | cons k rest ih =>
+      rw [List.map_cons, List.mapM_cons]
+      have hhd : symmAt symm ⟨.global fromR, ag, base + k⟩ peer = some ⟨.global peer, ag, base + k⟩ := by
+        simp [symmAt, hsym]
+      rw [hhd]
+      change (some ⟨.global peer, ag, base + k⟩).bind (fun hd =>
+        ((rest.map fun k => (⟨.global fromR, ag, base + k⟩ : Addr)).mapM (fun addr => symmAt symm addr peer)).bind
+          (fun tl => some (hd :: tl))) = _
+      rw [Option.bind_some, ih, Option.bind_some]
+      rfl
+  exact go (List.range elems)
+
+/-- Executing the quoted `put_segment_signal` kernel through `Cursor.prepare` emits the exact
+E-NV8 NVSHMEM blocking put-with-signal transfer (`putSegmentTransfer`) with empty memory
+footprint, and completes cleanly after firing. -/
+theorem put_segment_signal_prepare {w fromR src peer elems val : Nat}
+    (hfrom : fromR < w) (hsrc : src < w) (hpeer : peer < w) (hval : val < 2^64)
+    (ag sig : RegionName) (hne : ag ≠ sig)
+    (hag : ag.name.toList.head? ≠ some '@') (hsig : sig.name.toList.head? ≠ some '@')
+    {a : Agent} (c : Cta) (hcta : a = .cta c) (hrank : a.rankOf = fromR)
+    (s : BlockState)
+    (hregSrc : s.regs .int [] "src_rank" = some (Tile.scalar (src : Int)))
+    (hregElems : s.regs .int [] "elem_per_rank" = some (Tile.scalar (elems : Int)))
+    (hregSize : s.regs .int [] "size_per_elem" = some (Tile.scalar (2 : Int)))
+    (hregVal : s.regs .int [] "signal_target" = some (Tile.scalar (val : Int)))
+    (hregPeer : s.regs .int [] "peer" = some (Tile.scalar (peer : Int))) :
+    ∃ cut, (put_segment_signal ag sig).start.prepare (putSegmentArgs w elems ag sig a) s = some cut ∧
+      cut.evaluated.state.mem = s.mem ∧
+      Concurrent.Footprint.Empty cut.evaluated.code ∧
+      cut.next = some (putSegmentGroup ag sig fromR src peer elems val,
+        { (put_segment_signal ag sig).start with work := [.code []], returned := none }) ∧
+      ∀ s', ({ (put_segment_signal ag sig).start with work := [.code []], returned := none } : Cursor).prepare
+        (putSegmentArgs w elems ag sig a) s' = some ⟨⟨s', []⟩, none⟩ := by
+  have hnodes : (put_segment_signal ag sig).nodes = [.code (psPre ag sig), .site (psSite ag sig)] := rfl
+  have hpre_eq : psPre ag sig =
+      [.assign .ptr [] psArg0 (.ptrAdd .nil (.ptrBase ag) (.castIntToNat (.mul .int .nil (.ref .int [] "src_rank") (.ref .int [] "elem_per_rank")))),
+       .assign .ptr [] psArg1 (.ptrAdd .nil (.ptrBase ag) (.castIntToNat (.mul .int .nil (.ref .int [] "src_rank") (.ref .int [] "elem_per_rank")))),
+       .assign .int [] psArg2 (.mul .int .nil (.ref .int [] "elem_per_rank") (.ref .int [] "size_per_elem")),
+       .assign .ptr [] psArg3 (.ptrAdd .nil (.ptrBase sig) (.castIntToNat (.ref .int [] "src_rank"))),
+       .assign .int [] psArg4 (.ref .int [] "signal_target"),
+       .assign .int [] psArg5 (.ref .int [] "peer")] := rfl
+  let s1 := s.setReg psArg0 .ptr [] (Tile.scalar (ag, src * elems))
+  let s2 := s1.setReg psArg1 .ptr [] (Tile.scalar (ag, src * elems))
+  let s3 := s2.setReg psArg2 .int [] (Tile.scalar (((elems * 2 : Nat) : Int)))
+  let s4 := s3.setReg psArg3 .ptr [] (Tile.scalar (sig, src))
+  let s5 := s4.setReg psArg4 .int [] (Tile.scalar (val : Int))
+  let s6 := s5.setReg psArg5 .int [] (Tile.scalar (peer : Int))
+  have h1 : stepStmt (.assign .ptr [] psArg0 (.ptrAdd .nil (.ptrBase ag) (.castIntToNat (.mul .int .nil (.ref .int [] "src_rank") (.ref .int [] "elem_per_rank"))))) s = some s1 := by
+    apply stepStmt_assign_eq_some
+    simp only [evalOp, hregSrc, hregElems, Option.bind_some, bind]
+    simp [-Tile.scalar_eta, Tile.ptrAdd, Tile.scalar, Tile.bop, NumericDType.mul]
+    funext _; rw [← Int.natCast_mul, Int.toNat_natCast]
+  have h2 : stepStmt (.assign .ptr [] psArg1 (.ptrAdd .nil (.ptrBase ag) (.castIntToNat (.mul .int .nil (.ref .int [] "src_rank") (.ref .int [] "elem_per_rank"))))) s1 = some s2 := by
+    apply stepStmt_assign_eq_some
+    simp only [evalOp]
+    dsimp only [s1]
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      hregSrc, hregElems]
+    simp [-Tile.scalar_eta, Tile.ptrAdd, Tile.scalar, Tile.bop, NumericDType.mul]
+    funext _; rw [← Int.natCast_mul, Int.toNat_natCast]
+  have h3 : stepStmt (.assign .int [] psArg2 (.mul .int .nil (.ref .int [] "elem_per_rank") (.ref .int [] "size_per_elem"))) s2 = some s3 := by
+    apply stepStmt_assign_eq_some
+    simp only [evalOp]
+    dsimp only [s2, s1]
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      hregElems, hregSize]
+    simp [-Tile.scalar_eta, Tile.scalar, Tile.bop, NumericDType.mul]
+  have h4 : stepStmt (.assign .ptr [] psArg3 (.ptrAdd .nil (.ptrBase sig) (.castIntToNat (.ref .int [] "src_rank")))) s3 = some s4 := by
+    apply stepStmt_assign_eq_some
+    simp only [evalOp]
+    dsimp only [s3, s2, s1]
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hregSrc]
+    simp [-Tile.scalar_eta, Tile.ptrAdd, Tile.scalar]
+  have h5 : stepStmt (.assign .int [] psArg4 (.ref .int [] "signal_target")) s4 = some s5 := by
+    apply stepStmt_assign_eq_some
+    rw [evalOp_ref]
+    dsimp only [s4, s3, s2, s1]
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hregVal]
+  have h6 : stepStmt (.assign .int [] psArg5 (.ref .int [] "peer")) s5 = some s6 := by
+    apply stepStmt_assign_eq_some
+    rw [evalOp_ref]
+    dsimp only [s5, s4, s3, s2, s1]
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hregPeer]
+  have hstep : stepStmts (psPre ag sig) s = some s6 := by
+    rw [hpre_eq]
+    exact (stepStmts.cons_some h1).trans ((stepStmts.cons_some h2).trans ((stepStmts.cons_some h3).trans
+      ((stepStmts.cons_some h4).trans ((stepStmts.cons_some h5).trans ((stepStmts.cons_some h6).trans stepStmts.nil)))))
+  have hno : noAtomicStmts (psPre ag sig) = Bool.true := rfl
+  have hrun : Prefix.run ⟨s, []⟩ (psPre ag sig) = some ⟨s6, [] ++ psPre ag sig⟩ := by
+    rw [Concurrent.prefix_exact]; unfold Concurrent.fastPrefix
+    rw [Concurrent.fold_eq _ (Concurrent.stage_eq 3), hno, hstep]; rfl
+  have hs6_0 : s6.regs .ptr [] psArg0 = some (Tile.scalar (ag, src * elems)) := by
+    dsimp only [s6, s5, s4, s3, s2, s1]
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_same]
+  have hs6_1 : s6.regs .ptr [] psArg1 = some (Tile.scalar (ag, src * elems)) := by
+    dsimp only [s6, s5, s4, s3, s2]
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_same]
+  have hs6_2 : s6.regs .int [] psArg2 = some (Tile.scalar (((elems * 2 : Nat) : Int))) := by
+    dsimp only [s6, s5, s4, s3]
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_same]
+  have hs6_3 : s6.regs .ptr [] psArg3 = some (Tile.scalar (sig, src)) := by
+    dsimp only [s6, s5, s4]
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+      BlockState.setReg_same]
+  have hs6_4 : s6.regs .int [] psArg4 = some (Tile.scalar (val : Int)) := by
+    dsimp only [s6, s5]
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_same]
+  have hs6_5 : s6.regs .int [] psArg5 = some (Tile.scalar (peer : Int)) := BlockState.setReg_same ..
+  have hlow : lowerSite (putSegmentArgs w elems ag sig a)
+      { (put_segment_signal ag sig).start with work := [], returned := none } s6 (psSite ag sig) =
+      some ({ (put_segment_signal ag sig).start with work := [], returned := none },
+            [.emit (putSegmentGroup ag sig fromR src peer elems val)]) := by
+    cases hcall : (psSite ag sig).call with
+    | shmem shcall =>
+      cases shcall with
+      | copy kind synDst synSrc synBytes synPe =>
+        cases kind with
+        | signalBlock nbi synWord synVal op =>
+          have hnbi : nbi = Bool.false := by
+            have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock b _ _ _) _ _ _ _) => some b | _ => none) = some Bool.false := rfl
+            rw [hcall] at h'; exact Option.some.inj h'
+          have hop : op = .set := by
+            have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock _ _ _ o) _ _ _ _) => some o | _ => none) = some .set := rfl
+            rw [hcall] at h'; exact Option.some.inj h'
+          subst hnbi; subst hop
+          have htype0 : CallSite.operandType (psSite ag sig) synDst = some (⟨psArg0, .ptr, []⟩ : ResultRegister) := by
+            have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock _ _ _ _) s0 _ _ _) => CallSite.operandType (psSite ag sig) s0 | _ => none) = some ⟨psArg0, .ptr, []⟩ := rfl
+            rw [hcall] at h'; exact h'
+          have htype1 : CallSite.operandType (psSite ag sig) synSrc = some (⟨psArg1, .ptr, []⟩ : ResultRegister) := by
+            have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock _ _ _ _) _ s1 _ _) => CallSite.operandType (psSite ag sig) s1 | _ => none) = some ⟨psArg1, .ptr, []⟩ := rfl
+            rw [hcall] at h'; exact h'
+          have htype2 : CallSite.operandType (psSite ag sig) synBytes = some (⟨psArg2, .int, []⟩ : ResultRegister) := by
+            have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock _ _ _ _) _ _ s2 _) => CallSite.operandType (psSite ag sig) s2 | _ => none) = some ⟨psArg2, .int, []⟩ := rfl
+            rw [hcall] at h'; exact h'
+          have htype3 : CallSite.operandType (psSite ag sig) synWord = some (⟨psArg3, .ptr, []⟩ : ResultRegister) := by
+            have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock _ s3 _ _) _ _ _ _) => CallSite.operandType (psSite ag sig) s3 | _ => none) = some ⟨psArg3, .ptr, []⟩ := rfl
+            rw [hcall] at h'; exact h'
+          have htype4 : CallSite.operandType (psSite ag sig) synVal = some (⟨psArg4, .int, []⟩ : ResultRegister) := by
+            have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock _ _ s4 _) _ _ _ _) => CallSite.operandType (psSite ag sig) s4 | _ => none) = some ⟨psArg4, .int, []⟩ := rfl
+            rw [hcall] at h'; exact h'
+          have htype5 : CallSite.operandType (psSite ag sig) synPe = some (⟨psArg5, .int, []⟩ : ResultRegister) := by
+            have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock _ _ _ _) _ _ _ s5) => CallSite.operandType (psSite ag sig) s5 | _ => none) = some ⟨psArg5, .int, []⟩ := rfl
+            rw [hcall] at h'; exact h'
+          have hpe : operandNat s6 (psSite ag sig) synPe = some peer :=
+            operandNat_int s6 (psSite ag sig) synPe psArg5 peer htype5 hs6_5
+          have hbytes : operandNat s6 (psSite ag sig) synBytes = some (elems * 2) :=
+            operandNat_int s6 (psSite ag sig) synBytes psArg2 (elems * 2) htype2 hs6_2
+          have hvalOp : nvSignalOperand s6 (psSite ag sig) synVal = some val :=
+            nvSignalOperand_int s6 (psSite ag sig) synVal psArg4 hval htype4 hs6_4
+          have haddrA : ViewName.address a ag (src * elems) = ⟨.global fromR, ag, src * elems⟩ := by
+            rw [viewName_address_plain a ag (src * elems) hag, hrank]
+          have haddrS : ViewName.address a sig src = ⟨.global fromR, sig, src⟩ := by
+            rw [viewName_address_plain a sig src hsig, hrank]
+          have haccA : AccessibleAt (putSegmentArgs w elems ag sig a).symmetric a ⟨.global fromR, ag, src * elems⟩ := by
+            simp [AccessibleAt, Accessible, putSegmentArgs, hrank]
+          have haccS : AccessibleAt (putSegmentArgs w elems ag sig a).symmetric a ⟨.global fromR, sig, src⟩ := by
+            simp [AccessibleAt, Accessible, putSegmentArgs, hrank]
+          have hle : src * elems + elems ≤ w * elems := by
+            have h1 : (src + 1) * elems ≤ w * elems := Nat.mul_le_mul_right elems hsrc
+            rw [Nat.add_mul, one_mul] at h1; exact h1
+          have hnotBV0 : synDst.isOfKind ``shmemByteView = Bool.false := by
+            have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock _ _ _ _) s0 _ _ _) => s0.isOfKind ``shmemByteView | _ => Bool.true) = Bool.false := rfl
+            rw [hcall] at h'; exact h'
+          have hnotBV1 : synSrc.isOfKind ``shmemByteView = Bool.false := by
+            have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock _ _ _ _) _ s1 _ _) => s1.isOfKind ``shmemByteView | _ => Bool.true) = Bool.false := rfl
+            rw [hcall] at h'; exact h'
+          have hbrDst : bytesAt s6 (psSite ag sig) (putSegmentArgs w elems ag sig a) synDst (elems * 2) =
+              some ((List.range elems).map fun k => ⟨.global fromR, ag, src * elems + k⟩) := by
+            have haddr0 : scalarAddress s6 (psSite ag sig) (putSegmentArgs w elems ag sig a) synDst =
+                some ⟨.global fromR, ag, src * elems⟩ := by
+              unfold scalarAddress operandAddress operandValue
+              have hptr : pointerAddr a (MemCell.of .ptr (ag, src * elems)) =
+                  some ⟨.global fromR, ag, src * elems⟩ := by
+                simp [pointerAddr, MemCell.readAs, MemCell.of, haddrA]
+              have hagent : (putSegmentArgs w elems ag sig a).agent = a := rfl
+              simp [htype0, readOperand, hs6_0, hagent, hptr, haccA]
+            unfold bytesAt; rw [hnotBV0]; simp only [Bool.false_eq_true, ↓reduceIte, haddr0, bind, Option.bind_some]
+            have hdiv : elems * 2 / 2 = elems := Nat.mul_div_cancel elems (by decide)
+            have hmod : elems * 2 % 2 = 0 := Nat.mul_mod_left elems 2
+            simp [putSegmentArgs, hdiv, hmod, hle]
+          have hbrSrc : bytesAt s6 (psSite ag sig) (putSegmentArgs w elems ag sig a) synSrc (elems * 2) =
+              some ((List.range elems).map fun k => ⟨.global fromR, ag, src * elems + k⟩) := by
+            have haddr1 : scalarAddress s6 (psSite ag sig) (putSegmentArgs w elems ag sig a) synSrc =
+                some ⟨.global fromR, ag, src * elems⟩ := by
+              unfold scalarAddress operandAddress operandValue
+              have hptr : pointerAddr a (MemCell.of .ptr (ag, src * elems)) =
+                  some ⟨.global fromR, ag, src * elems⟩ := by
+                simp [pointerAddr, MemCell.readAs, MemCell.of, haddrA]
+              have hagent : (putSegmentArgs w elems ag sig a).agent = a := rfl
+              simp [htype1, readOperand, hs6_1, hagent, hptr, haccA]
+            unfold bytesAt; rw [hnotBV1]; simp only [Bool.false_eq_true, ↓reduceIte, haddr1, bind, Option.bind_some]
+            have hdiv : elems * 2 / 2 = elems := Nat.mul_div_cancel elems (by decide)
+            have hmod : elems * 2 % 2 = 0 := Nat.mul_mod_left elems 2
+            simp [putSegmentArgs, hdiv, hmod, hle]
+          have hwordAddr : scalarAddress s6 (psSite ag sig) (putSegmentArgs w elems ag sig a) synWord =
+              some ⟨.global fromR, sig, src⟩ := by
+            unfold scalarAddress operandAddress operandValue
+            have hptr : pointerAddr a (MemCell.of .ptr (sig, src)) =
+                some ⟨.global fromR, sig, src⟩ := by
+              simp [pointerAddr, MemCell.readAs, MemCell.of, haddrS]
+            have hagent : (putSegmentArgs w elems ag sig a).agent = a := rfl
+            simp [htype3, readOperand, hs6_3, hagent, hptr, haccS]
+          have hsigCheck : CallSite.checkedReading (psSite ag sig) (putSegmentArgs w elems ag sig a).signalRegion
+              ⟨.global peer, sig, src⟩ = some (some (.nvshmem Bool.true)) := by
+            have hok : ((psSite ag sig).sourceStorage.all fun x =>
+                x.1 != sig || SignalStorage.agrees x.2 (.nvshmem Bool.true)) = Bool.true := by
+              have hsrcSt : (psSite ag sig).sourceStorage = [(ag, .other), (sig, .i64)] := rfl
+              rw [hsrcSt]
+              have hne' : (ag != sig) = Bool.true := by simp [hne]
+              simp [hne', SignalStorage.agrees]
+            simp only [CallSite.checkedReading, putSegmentArgs, beq_self_eq_true, Bool.true_and,
+              hsrc, decide_true, ↓reduceIte, hok, guard, bind, Option.bind_some, pure]
+          have hsymA : (putSegmentArgs w elems ag sig a).symmetric ag = Bool.true := by simp [putSegmentArgs]
+          have hsymS : (putSegmentArgs w elems ag sig a).symmetric sig = Bool.true := by simp [putSegmentArgs]
+          have hmapPeer := list_mapM_symmAt (putSegmentArgs w elems ag sig a).symmetric ag hsymA fromR peer (src * elems) elems
+          have hallLocal : ((List.range elems).map fun k => (⟨.global fromR, ag, src * elems + k⟩ : Addr)).all
+              (localCell a) = Bool.true := by
+            simp [List.all_map, localCell, hrank]
+          have hisBlock : isBlock a = Bool.true := by rw [hcta]; rfl
+          have hdest : (psSite ag sig).dest = none := rfl
+          have hsymW : symmAt (putSegmentArgs w elems ag sig a).symmetric ⟨.global fromR, sig, src⟩ peer =
+              some ⟨.global peer, sig, src⟩ := by
+            simp [symmAt, hsymS]
+          unfold lowerSite; rw [hcall]; unfold lowerShmem
+          simp only [Shmem.Call.lower, lowerCopy, remoteWord, Option.getD_some,
+            Bool.false_eq_true, ↓reduceIte, hpe, hbytes, hbrDst, hbrSrc,
+            List.length_map, List.length_range, hwordAddr, hvalOp,
+            guard, bind, Option.bind_some, pure]
+          have hagent : (putSegmentArgs w elems ag sig a).agent = a := rfl
+          have hpeCnt : (putSegmentArgs w elems ag sig a).numRanks = w := rfl
+          have hcol : (putSegmentArgs w elems ag sig a).collectiveReady (.copy (.signalBlock Bool.false synWord synVal .set) synDst synSrc synBytes synPe) = Bool.true := rfl
+          simp only [hagent, hpeCnt, hcol, hisBlock, hpeer, Bool.and_self,
+            hrank, hsymW, hallLocal, hmapPeer, hsigCheck, ite_true, Option.bind_some,
+            Option.join_some, Option.map_some, shmemEventWork, hdest]
+          rfl
+        | _ =>
+          have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock ..) ..) => Bool.true | _ => Bool.false) = Bool.true := rfl
+          rw [hcall] at h'; cases h'
+      | _ =>
+        have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock ..) ..) => Bool.true | _ => Bool.false) = Bool.true := rfl
+        rw [hcall] at h'; cases h'
+    | _ =>
+      have h' : (match (psSite ag sig).call with | .shmem (.copy (.signalBlock ..) ..) => Bool.true | _ => Bool.false) = Bool.true := rfl
+      rw [hcall] at h'; cases h'
+  have hctaSome : a.cta?.isSome = Bool.true := by rw [hcta]; rfl
+  have hprep : (put_segment_signal ag sig).start.prepare (putSegmentArgs w elems ag sig a) s =
+      some ⟨⟨s6, [] ++ psPre ag sig⟩,
+        some (putSegmentGroup ag sig fromR src peer elems val,
+          { (put_segment_signal ag sig).start with work := [.code []], returned := none })⟩ := by
+    unfold Cursor.prepare
+    have hws : (put_segment_signal ag sig).start.wholeSimt = Bool.false := rfl
+    have hent : (put_segment_signal ag sig).start.enter s = some s := rfl
+    simp only [hws, Bool.not_false, Bool.true_or, Bool.and_true, putSegmentArgs, hctaSome, hrank, hfrom,
+      decide_true, guard, ite_true, hent, bind, Option.bind_some, pure]
+    change visitWork (putSegmentArgs w elems ag sig a) [.code (put_segment_signal ag sig).nodes] ⟨s, []⟩
+      { (put_segment_signal ag sig).start with work := [], returned := none } = _
+    rw [hnodes]
+    simp only [visitWork, visitNodes, visitNode, hrun, hlow, visitSite, bind, Option.bind_some,
+      pure, List.nil_append]
+    rfl
+  refine ⟨_, hprep, rfl, ?_, rfl, ?_⟩
+  · exact Concurrent.Footprint.all_pure (Concurrent.Footprint.statement_empty 4) _ (by rw [List.nil_append, hpre_eq]; rfl)
+  · intro s'
+    have hws : (put_segment_signal ag sig).start.wholeSimt = Bool.false := rfl
+    have hinv : (put_segment_signal ag sig).start.invalid = Bool.false := rfl
+    unfold Cursor.prepare
+    simp [hws, hinv, putSegmentArgs, hctaSome, hrank, hfrom, Cursor.enter, visitWork, visitNodes]
+
+/-! ### B3(b)-wired six-hop relay happens-before chain (`same_rank_current_stream_order`) -/
 
 /-- Direct PO edge in `HB` for two occurrences by the same agent. -/
 theorem hb_po {l : Launch P} {h : History} {p : Addr} {i j : Nat} {a : Agent}
@@ -407,57 +757,70 @@ theorem hb_shmem_handoff {l : Launch P} {h : History} {p sig : Addr} {i j val : 
     have hnf := hclean k x hk1 hk2 hkx kind mode hacc
     rw [hnf] at hwr; cases hwr
 
-/-- Complete five-hop relay happens-before theorem:
-1. K18 inter-node delivery (`i_k18`) → relay acquire (`i_rwait`) via `SyncEdge.hb_of_readsFrom` on `sig1`,
-2. relay acquire (`i_rwait`) → relay intra-node copy initiate (`i_rinit`) via PO on `aRelay`,
-3. relay copy initiate (`i_rinit`) → relay copy delivery (`i_rdeliv`) via transfer delivery,
-4. relay copy delivery (`i_rdeliv`) → K17 consumer acquire (`i_cwait`) via `SyncEdge.hb_of_readsFrom` on `sig2`,
-5. K17 consumer acquire (`i_cwait`) → K17 consumer GEMM segment (`i_cread`) via PO on `aCons`.
+/-- Complete six-hop B3(b)-wired relay happens-before theorem:
+1. K18 inter-node delivery (`i_k18`) → `await_forward` acquire (`i_rwait`) via `SyncEdge.hb_of_readsFrom` on `sig1` (E-NV8 / E-NV11),
+2. `await_forward` (`i_rwait`) → `put_segment_signal` start marker (`i_rstart`) via signed B3(b) `CurrentStreamOrder.sourceCompletion` (`same_rank_current_stream_order`),
+3. `put_segment_signal` start marker (`i_rstart`) → `put_segment_signal` initiate (`i_rinit`) via PO on `aRelayPut`,
+4. `put_segment_signal` initiate (`i_rinit`) → `put_segment_signal` delivery (`i_rdeliv`) via transfer delivery (E-NV8),
+5. `put_segment_signal` delivery (`i_rdeliv`) → K17 consumer acquire (`i_cwait`) via `SyncEdge.hb_of_readsFrom` on `sig2` (E-NV8 / E-NV11),
+6. K17 consumer acquire (`i_cwait`) → K17 consumer GEMM segment (`i_cread`) via PO on `aCons`.
 
-Yields `HB` for every hop and the full end-to-end `HB l h p i_k18 i_cread` without any `CountingEdge`. -/
-theorem relay_hb_chain {l : Launch P} {h : History} {p sig1 sig2 : Addr}
-    {i_k18 i_rwait i_rinit i_rdeliv i_cwait i_cread init1 val : Nat}
-    {aK18 aRelay aCons : Agent} {t1 t2 : Transfer}
+Yields `HB` for every hop and the full end-to-end `HB l final.history p i_k18 i_cread`. -/
+theorem relay_hb_chain {l : Launch P} {final : Config P} {p sig1 sig2 : Addr}
+    {u : CurrentStreamOrder.Use} {b : CurrentStreamOrder.Bookkeeping} {plan : CurrentStreamOrder.MarkerPlan}
+    {i_k18 i_rwait i_rstart i_rinit i_rdeliv i_cwait i_cread init1 val : Nat}
+    {aK18 aRelayWait aRelayPut aCons : Agent} {t1 t2 : Transfer}
     {res1 res2 : AccessValue} {rd wr : Set Addr}
     (hreach : l.reach = .global)
-    (h1 : h[i_k18]? = some (.delivered aK18 t1 init1))
+    (h1 : final.history[i_k18]? = some (.delivered aK18 t1 init1))
     (hc1 : t1.completion = some ⟨.word sig1, .set, val, .shmem .release⟩)
-    (h2 : h[i_rwait]? = some (.issued aRelay ⟨aRelay, .wait (.word sig1) .eq val (.shmem .acquire), res1⟩))
-    (h3 : h[i_rinit]? = some (.issued aRelay ⟨aRelay, .initiate t2, .noValue⟩))
-    (h4 : h[i_rdeliv]? = some (.delivered aRelay t2 i_rinit))
+    (h2 : final.history[i_rwait]? = some (.issued aRelayWait ⟨aRelayWait, .wait (.word sig1) .eq val (.shmem .acquire), res1⟩))
+    (hguard : CurrentStreamOrder.GuardedHistory l u b plan final i_rstart)
+    (hpart : aRelayWait ∈ b.participants)
+    (hcompAt : hguard.completionAt aRelayWait = i_rwait)
+    (honly : ∀ x ∈ final.history.take i_rstart, x.onlyAddsTo (.word b.word))
+    (hstart : final.history[i_rstart]? = some (.issued aRelayPut ⟨aRelayPut, b.acquire, .noValue⟩))
+    (h3 : final.history[i_rinit]? = some (.issued aRelayPut ⟨aRelayPut, .initiate t2, .noValue⟩))
+    (h4 : final.history[i_rdeliv]? = some (.delivered aRelayPut t2 i_rinit))
     (hc2 : t2.completion = some ⟨.word sig2, .set, val, .shmem .release⟩)
-    (h5 : h[i_cwait]? = some (.issued aCons ⟨aCons, .wait (.word sig2) .eq val (.shmem .acquire), res2⟩))
-    (h6 : h[i_cread]? = some (.segment aCons rd wr))
-    (hlt12 : i_k18 < i_rwait) (hlt23 : i_rwait < i_rinit)
+    (h5 : final.history[i_cwait]? = some (.issued aCons ⟨aCons, .wait (.word sig2) .eq val (.shmem .acquire), res2⟩))
+    (h6 : final.history[i_cread]? = some (.segment aCons rd wr))
+    (hlt12 : i_k18 < i_rwait) (hlt2s : i_rstart < i_rinit)
     (hlt34 : i_rinit < i_rdeliv) (hlt45 : i_rdeliv < i_cwait) (hlt56 : i_cwait < i_cread)
-    (hclean1 : ∀ k x, i_k18 < k → k < i_rwait → h[k]? = some x →
+    (hclean1 : ∀ k x, i_k18 < k → k < i_rwait → final.history[k]? = some x →
       ∀ kind mode, x.access sig1 kind mode → kind.writes = Bool.false)
-    (hclean2 : ∀ k x, i_rdeliv < k → k < i_cwait → h[k]? = some x →
+    (hclean2 : ∀ k x, i_rdeliv < k → k < i_cwait → final.history[k]? = some x →
       ∀ kind mode, x.access sig2 kind mode → kind.writes = Bool.false) :
-    HB l h p i_k18 i_rwait ∧
-    HB l h p i_k18 i_rinit ∧
-    HB l h p i_rdeliv i_cwait ∧
-    HB l h p i_rdeliv i_cread ∧
-    HB l h p i_k18 i_cread := by
-  have hb12 : HB l h p i_k18 i_rwait :=
+    HB l final.history p i_k18 i_rwait ∧
+    HB l final.history p i_rwait i_rstart ∧
+    HB l final.history p i_k18 i_rinit ∧
+    HB l final.history p i_rdeliv i_cwait ∧
+    HB l final.history p i_rdeliv i_cread ∧
+    HB l final.history p i_k18 i_cread := by
+  have hb12 : HB l final.history p i_k18 i_rwait :=
     hb_shmem_handoff hreach h1 hc1 h2 hlt12 hclean1
-  have hb23 : HB l h p i_rwait i_rinit :=
-    hb_po (a := aRelay) h2 h3 hlt23 rfl rfl
-  have hb13 : HB l h p i_k18 i_rinit := hb12.trans hb23
-  have hb34 : HB l h p i_rinit i_rdeliv :=
+  have hb2s : HB l final.history p i_rwait i_rstart := by
+    rw [← hcompAt]
+    exact CurrentStreamOrder.sourceCompletion u b plan hguard honly p aRelayWait hpart
+  have hbs3 : HB l final.history p i_rstart i_rinit :=
+    hb_po (a := aRelayPut) hstart h3 hlt2s rfl rfl
+  have hb13 : HB l final.history p i_k18 i_rinit := (hb12.trans hb2s).trans hbs3
+  have hb34 : HB l final.history p i_rinit i_rdeliv :=
     hb_transfer h3 h4 hlt34 (by simp [Occurrence.event?])
-  have hb45 : HB l h p i_rdeliv i_cwait :=
+  have hb45 : HB l final.history p i_rdeliv i_cwait :=
     hb_shmem_handoff hreach h4 hc2 h5 hlt45 hclean2
-  have hb56 : HB l h p i_cwait i_cread :=
+  have hb56 : HB l final.history p i_cwait i_cread :=
     hb_po (a := aCons) h5 h6 hlt56 rfl rfl
-  have hb46 : HB l h p i_rdeliv i_cread := hb45.trans hb56
-  have hb16 : HB l h p i_k18 i_cread := (hb13.trans hb34).trans hb46
-  exact ⟨hb12, hb13, hb45, hb46, hb16⟩
+  have hb46 : HB l final.history p i_rdeliv i_cread := hb45.trans hb56
+  have hb16 : HB l final.history p i_k18 i_cread := (hb13.trans hb34).trans hb46
+  exact ⟨hb12, hb2s, hb13, hb45, hb46, hb16⟩
 
 #axiomsClean writerPath_spec
 #axiomsClean await_forward_prepare
+#axiomsClean put_segment_signal_prepare
 #axiomsClean hb_shmem_handoff
 #axiomsClean relay_hb_chain
+#print_trust_assumptions put_segment_signal_prepare
 #print_trust_assumptions relay_hb_chain
 
 end

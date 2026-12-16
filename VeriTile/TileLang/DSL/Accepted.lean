@@ -1,6 +1,7 @@
 import VeriTile.TileLang.DSL.Ast
 import VeriTile.TileLang.DSL.Exports
 import VeriTile.TileLang.DSL.Transfer
+import VeriTile.TileLang.DSL.NoncoherentCheck
 
 /-! Executable admission of a manually constructed or quoted source Program. It checks
 the source subset only; type/shape specialization and target-specific contracts
@@ -46,7 +47,13 @@ def syntacticCall (mode : Mode) (name : Name) : Bool :=
   | .str `T field =>
     let low := explicitInstruction field
     (mode != .tileLang || !low) && (exportedNames.contains field ||
-      (mode == .tileScale && (low || ["copy", "atomic_add", "tma_copy", "alloc_shared"].contains field)))
+      (mode == .tileScale && (low || ["copy", "atomic_add", "tma_copy", "alloc_shared",
+        -- #94 (owner 2026-12-10, item 9.17): the TileScale names of #94, #179 (K22–K28 at
+        -- 9ba8a605) and #221 (examples/distributed/allreduce at 71e7145), added in one go
+        "ld", "st", "put_warp", "get_warp", "put_block", "get_block",
+        "wait_eq", "wait_ne", "wait_ge", "wait_le", "wait_gt", "wait_lt",
+        "sync_blocks", "barrier_blocks", "get_rank", "get_num_ranks", "warp_any",
+        "multimem_ld_reduce", "multimem_st", "MultimemReduceOp"].contains field)))
   | _ => name == `math.ceil || sourceIdentifier name
 
 /-- Signed (#83, A3.1). The exclusion list: the pinned exports that the TileLang
@@ -236,7 +243,7 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
     | `T.alloc_fragment | `T.alloc_shared => fits args 2 || fits args 1 [`dtype] ||
         (n == `T.alloc_shared && mode == .tileScale && fits args 2 [`scope])
     | `T.ceildiv | `T.max | `T.min | `T.empty | `T.floordiv => fits args 2
-    | `T.exp2 | `T.const | `T.infinity | `T.alloc_barrier | `T.log2 | `math.ceil => fits args 1
+    | `T.exp2 | `T.const | `T.infinity | `T.alloc_barrier | `T.log2 | `T.erf | `math.ceil => fits args 1
     | `T.if_then_else => fits args 3
     | _ => helpers.any fun h => h.asValue && n == h.name && fits args h.arity
 
@@ -362,14 +369,36 @@ def Value.anyMentionsString : List Value → Bool
   | x :: xs => x.mentionsString || Value.anyMentionsString xs
 end
 
+/-- #1323: the `op` and optional `replication` of `T.alloc_reducer(shape, dtype, op=…,
+replication=…)` at tile-ai/tilelang@35850c06 (`tilelang/language/allocate.py` L291–352).
+Both are keyword-only string literals here: `op` one of the pinned `ReducerOp` values,
+default `"sum"`; `replication` the legacy v1 knob `"all"` or `"none"`, which the pin
+allows only with `sum`, `max` and `min`. -/
+def reducerKeywords? : List Argument → Option (String × Option String)
+  | .pos _ :: .pos _ :: keys => do
+    let literal (k : Name) : Option (Option String) :=
+      match keys.filter (fun | .keyword k' _ => k' == k | _ => false) with
+      | [] => some none
+      | [.keyword _ (.string s)] => some (some s)
+      | _ => none
+    let op := (← literal `op).getD "sum"
+    let rep ← literal `replication
+    guard <| keys.all fun | .keyword k _ => k == `op || k == `replication | _ => false
+    guard <| ["sum", "max", "min", "bitand", "bitor", "bitxor"].contains op
+    guard <| rep.all fun r => (r == "all" || r == "none") && ["sum", "max", "min"].contains op
+    return (op, rep)
+  | _ => none
+
 /-- Coordinator decision Q2 (a′) on #85 (tier A): `T.alloc_local` and `T.alloc_var`
-only as a top-level statement `name = T.alloc_…(…)` of the launch body. -/
+only as a top-level statement `name = T.alloc_…(…)` of the launch body; #1323 adds
+`T.alloc_reducer` in TileLang mode, whose pin is the one `reducerKeywords?` cites. -/
 private def topAllocationOK (m : Mode) (hs : Helpers) : Statement → Bool
   | .assign (.variable n) (.call c args) => sourceIdentifier n && args.all (argOK m .expression hs) &&
     match c with
     | `T.alloc_local => fits args 2 || fits args 1 [`dtype]
     | `T.alloc_var => (fits args 1 || fits args 2 || fits args 1 [`init]) &&
         (args.drop 1).all fun | .pos v | .keyword _ v => !v.mentionsString
+    | `T.alloc_reducer => m == .tileLang && (reducerKeywords? args).isSome
     | _ => false
   | _ => false
 
@@ -450,7 +479,8 @@ private def directOK (m : Mode) (hs : Helpers) (p : Procedure) : Bool := Id.run 
 selected mode, option, outer shape, helper scope/arity, call signatures and all nested
 operands. It does not assert that every admitted construct has executable semantics. -/
 def Program.accepted (p : Program) : Bool := Id.run do
-  unless p.tmaSourcesAccepted && (p.layouts.map (·.name)).Nodup && p.layouts.all LayoutHelper.valid &&
+  unless p.tmaSourcesAccepted && p.noncoherentLoadsAccepted &&
+      (p.layouts.map (·.name)).Nodup && p.layouts.all LayoutHelper.valid &&
       optionsOK (p.jit.getD []) do return false
   let mut hs : Helpers := p.layouts.map fun h => ⟨h.name, 1, true, false⟩
   match p.definition with
@@ -472,5 +502,14 @@ def Program.accepted (p : Program) : Bool := Id.run do
       hs := ⟨mac.name, mac.params.length, returns, true⟩ :: hs
     let [launch] := primFunc.body.dropWhile (staticOK p.mode) | return false
     return launchOK p.mode hs launch
+
+/-- Unsigned (#1593). Every admitted `Program` satisfies the E-TS5 noncoherent-load check
+(latent for `T.ld`-bearing TileScale programs until #1606 admits `T.ld`). -/
+theorem accepted_implies_noncoherentLoadsAccepted (p : Program)
+    (h : p.accepted = true) : p.noncoherentLoadsAccepted = true := by
+  cases hnc : p.noncoherentLoadsAccepted
+  · unfold Program.accepted at h
+    simp [hnc] at h
+  · rfl
 
 end VeriTile.TileLang

@@ -1,0 +1,208 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_bwd_dqkg",
+    "lean": "VeriTile.Bench.Repairs.ChunkBwdDqkg.TypedSource.originalKernel",
+    "source": "bench/tritonbench_g/chunk_bwd_dqkg/chunk_bwd_dqkg.py::chunk_simple_gla_bwd_kernel_dqkg"
+  },
+  "grid": [
+    1,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "T": 66,
+    "K": 5,
+    "V": 5,
+    "BT": 64,
+    "BK": 16,
+    "BV": 16,
+    "NT": 2
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "h",
+      "buffer": "h"
+    },
+    {
+      "parameter": "g",
+      "buffer": "g"
+    },
+    {
+      "parameter": "do",
+      "buffer": "do"
+    },
+    {
+      "parameter": "dh",
+      "buffer": "dh"
+    },
+    {
+      "parameter": "dq",
+      "buffer": "dq"
+    },
+    {
+      "parameter": "dk",
+      "buffer": "dk"
+    },
+    {
+      "parameter": "dg",
+      "buffer": "dg"
+    },
+    {
+      "parameter": "s_k_h",
+      "value": 330
+    },
+    {
+      "parameter": "s_k_t",
+      "value": 5
+    },
+    {
+      "parameter": "s_v_h",
+      "value": 330
+    },
+    {
+      "parameter": "s_v_t",
+      "value": 5
+    },
+    {
+      "parameter": "s_h_h",
+      "value": 50
+    },
+    {
+      "parameter": "s_h_t",
+      "value": 5
+    },
+    {
+      "parameter": "scale",
+      "value": 0.4375
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            66,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_bwd_dqkg-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            66,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_bwd_dqkg-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            66,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_bwd_dqkg-in-v.tensor"
+        },
+        "h": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            10,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_bwd_dqkg-in-h.tensor"
+        },
+        "g": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            66
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_bwd_dqkg-in-g.tensor"
+        },
+        "do": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            66,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_bwd_dqkg-in-do.tensor"
+        },
+        "dh": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            10,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_bwd_dqkg-in-dh.tensor"
+        }
+      },
+      "expected": {
+        "dq": "tests/interp/fixtures/family_c2/chunk_bwd_dqkg-out-dq.tensor",
+        "dk": "tests/interp/fixtures/family_c2/chunk_bwd_dqkg-out-dk.tensor",
+        "dg": "tests/interp/fixtures/family_c2/chunk_bwd_dqkg-out-dg.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "dq",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        66,
+        5
+      ]
+    },
+    {
+      "name": "dk",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        66,
+        5
+      ]
+    },
+    {
+      "name": "dg",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        66
+      ]
+    }
+  ]
+}

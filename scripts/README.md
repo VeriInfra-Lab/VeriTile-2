@@ -173,8 +173,19 @@ tools, export failures, and comparator rejections fail the gate. CI installs
 the same pinned tools through `.github/actions/setup-comparator`.
 
 The VeriTile workflow builds the library and the three worked examples on
-pull requests and main pushes. Its nightly or manual library audit runs the
-full artifact checker. VeriTileBench runs its full corpus build and comparator
+pull requests and nightly (19:07 UTC). Its nightly or manual library audit runs
+the full artifact checker. The fork targets run as one job in
+`.github/workflows/targets.yml` on pull requests and nightly (18:17 UTC). No
+hosted workflow except the website runs on main pushes, and hosted jobs skip
+draft PRs and PRs from `coordinator/`, `agy/` and `codex/` branches, whose heads
+the local gate checks (#1457; `scripts/check_workflows.py` enforces this). On the
+hosted runner, the snapshot build and the fingerprint check leave out the modules in
+`scripts/ci-hosted-skip.txt`, which need more memory than the runner has, and every
+signed module that imports one; they print the list and report those statements as
+skipped on hosted, not passed. The gate machine builds and checks them each night. A pull request whose diff touches any module in the hosted skip closure fails the hosted check in `.github/workflows/core.yml` (`check_frozen_statements.py --check-pr-diff`) and requires `local-gate`.
+The variable that names the list is refused outside GitHub Actions, a list that
+leaves no statement to check fails, and `check_frozen_base.py` lets the list only
+shrink unless the coordinator's override names a new module (`hosted-skip:<module>`). VeriTileBench runs its full corpus build and comparator
 replay daily at 04:00 Asia/Singapore (20:00 UTC) and on manual dispatch.
 
 Local `scripts/bench/audit_tritonbench_g.sh` runs still cover all gates and the whole
@@ -317,12 +328,32 @@ checks, including on main. The parallel section first builds all signed root
 modules and interpreter executables and creates a separate comparator snapshot;
 the fingerprint check, replays, interpreter regressions, and read-only Python/FP
 suites may then overlap (bounded by `VERITILE_GATE_JOBS`; 1 is serial). The
-default five slots dispatch one job from each category in the first wave, so
-long replays cannot delay the start of the Python and FP suites. For several
-simultaneous memory-constrained merge lanes, use `VERITILE_GATE_JOBS=3` (the
-prior gate's default); it reduces overlap but preserves the same verdicts.
+default of four slots (#1456; five before) dispatches the fingerprint, the
+first replay, the interpreter regressions and the FP suite in the first wave;
+the plain Python suites start as soon as one of them ends. For several
+simultaneous memory-constrained merge lanes, use `VERITILE_GATE_JOBS=3`; it
+reduces overlap but preserves the same verdicts.
 Commands are reported in the same order in both modes. The source-mutating
 negative fork-target probes run exclusively after that section.
+
+### Read-only pools (#1456)
+
+The full gate also runs two pools under the same `VERITILE_GATE_JOBS` bound.
+Class A, the checks that run no Lean and no `lake build`, read no `.lake` and
+write no source, runs first, before `check-core-examples.sh`; class B, the Lean
+readers (`lake env lean`, or Python that runs it) that build nothing, runs
+after the last `lake build`, when every `.olean` is final, and before the
+compiled audit. Each class-B job gets `LEAN_NUM_THREADS` (else the CPUs the
+gate may use) divided by the job count. Builds and the source-writing probes
+stay serial. Consecutive serial `lake build` commands run as one Lake call of at
+most `VERITILE_GATE_BUILD_BATCH` targets (default 16; 1 runs each command
+alone); any other command ends such a call. If the call fails, or its log fails
+the per-log `check_test_sorry.py` scan, each of its commands reruns alone, so
+the gate still prints one exit line per command and names the failing one. `scripts/check_tree_clean.sh` runs after class A, after
+`test_fork_targets.py` and after class B, and fails the gate when
+`git status --porcelain` is not empty, so run the gate in a clean checkout of the commit under review.
+A new check joins class A or B only if it builds nothing and writes no file
+outside a temporary directory; `--no-lean` stays serial.
 
 Only a coordinator lane cut from the pinned main commit may request
 `bash scripts/local_gate.sh --lane-base=BASE_SHA`. Before passing this flag,
@@ -344,7 +375,7 @@ toolchain/Lake configuration, frozen table, deletion, aliased or uncertain
 import, or other unknown input forces the complete fingerprint check. The gate explicitly prints the skip reason if it
 is eligible. The frozen-base and witness checks still run. With no flag, on
 main itself, or on any classification error, the complete check runs. The
-staging workflow additionally runs the full fingerprint check on the default
+fork-targets workflow additionally runs the full fingerprint check on the default
 branch every four hours; that is not a skip lane. The full gate also compares
 the source closure with the actual fingerprint program's imported modules
 and uses a temporary built Lean fixture to check linked-build SKIP/RUN

@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "cache_transform_triton",
+    "lean": "VeriTile.Bench.Repairs.CacheTransform.bodyKernel",
+    "source": "bench/tritonbench_g/cache_transform_triton/cache_transform_triton.py::gather_cache_bytes"
+  },
+  "grid": [
+    4
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "COUNT": 16,
+    "ROW_BYTES": 8,
+    "START": 0,
+    "BLOCK": 4
+  },
+  "arguments": [
+    {
+      "parameter": "Cache",
+      "buffer": "Cache"
+    },
+    {
+      "parameter": "Rows",
+      "buffer": "Rows"
+    },
+    {
+      "parameter": "Output",
+      "buffer": "Output"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Cache": {
+          "dtype": "uint8",
+          "shape": [
+            24
+          ],
+          "file": "tests/interp/fixtures/family_b2/cache_transform_triton-in-Cache.tensor"
+        },
+        "Rows": {
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/cache_transform_triton-in-Rows.tensor"
+        }
+      },
+      "expected": {
+        "Output": "tests/interp/fixtures/family_b2/cache_transform_triton-out-Output.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Output",
+      "dtype": "uint8",
+      "shape": [
+        16
+      ]
+    }
+  ]
+}

@@ -38,7 +38,17 @@ EXPECTED_PYTHON = frozenset({"scripts/check_assumption_citers.py",
 SIGNED = {"### A17 `t08_reset_before_peer_write`":
               "403eae4a22616fdb703cb9874c8fcad29b30fcf385b75ee8ad64f66b2c65a0b0",
           "### A18 `t08_read_before_peer_write`":
-              "36062209601678021a70ec9a0b31988acd39d173f73c44de21075e55ec4de3c4"}
+              "36062209601678021a70ec9a0b31988acd39d173f73c44de21075e55ec4de3c4",
+          "### A19 `tilelang_barrier_phase_reading`":
+              "92158a2cc9afe7b7adb475e5ca63e0c5f9d0ecc3b4efda055d786536d8c9fb3a",
+          # D4 (#187): signed by the owner on 2026-12-13 (owner list 13); pinned by owner condition (list 12).
+          "### A21 `d4_ring_signal_fence_cumulative`":
+              "053835662885ac36fadf3d93c85be2ff414e6c7abdb11269945c6099a2bcf119",
+          "### A22 `d4_ring_signal_wait_acquire`":
+              "b721b8d2c941ad4c8fefd9a14fd22d80597ee38eb63e55080406e785e301176a",
+          # D3 (#185): signed by the owner on 2026-12-15 (owner list 36, item 1).
+          "### A23 `d3_signal_wait_acquire`":
+              "932183726e1633beafdae7c04e9b8d1225cecbbc5e63ed995727e880148538af"}
 
 # A top-level command starts a line, after any indentation (Lean accepts an
 # indented declaration), with one of these; any other line (`|` arms, `where`,

@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "reversed_cumsum",
+    "lean": "VeriTile.Bench.Repairs.ReversedCumsum.Kernels.sourceKernel",
+    "source": "bench/tritonbench_g/reversed_cumsum/reversed_cumsum.py::chunk_global_reversed_cumsum_vector_kernel"
+  },
+  "grid": [
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "s_s_h": 15,
+    "s_s_t": 3,
+    "s_s_d": 1,
+    "T": 5,
+    "S": 3,
+    "BT": 4,
+    "BS": 32
+  },
+  "arguments": [
+    {
+      "parameter": "s",
+      "buffer": "s"
+    },
+    {
+      "parameter": "z",
+      "buffer": "z"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "s": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b2/reversed_cumsum-in-s.tensor"
+        }
+      },
+      "expected": {
+        "z": "tests/interp/fixtures/family_b2/reversed_cumsum-out-z.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "z",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5,
+        3
+      ]
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import VeriTile.Dist.Frontend.TritonDist.DistProcedures
+import VeriTile.Dist.Frontend.TritonExt.ProcedureHelpers
 import Mathlib.Tactic.FinCases
 import VeriTile.Meta.StatementAudit
 
@@ -58,6 +59,114 @@ set_option maxHeartbeats 4000000 in
 theorem bothCalls (p : RegionName) (enabled : Bool) : storeCounts (twoCalls p enabled).nodes = 2 := by
   cases enabled <;> rfl'
 #axiomsClean bothCalls
+
+-- #1476 (D3 L170): a Python conditional positional actual whose condition is a
+-- caller Boolean constexpr. Each route selects one arm before the stable-actual
+-- check, so the call is the same as passing that arm directly.
+private def conditionalActual (p : RegionName) (enabled : Bool) : Body :=
+  with_dist_procedures [fill_lanes := fillBinding] in
+  with_triton_signature boolSig in triton {
+    r = dl.rank()
+    w = dl.num_ranks()
+    fill_lanes(p, w if enabled else r, enabled=enabled)
+  }
+
+private def rankActual (p : RegionName) (enabled : Bool) : Body :=
+  with_dist_procedures [fill_lanes := fillBinding] in
+  with_triton_signature boolSig in triton {
+    r = dl.rank()
+    w = dl.num_ranks()
+    fill_lanes(p, r, enabled=enabled)
+  }
+
+private def worldActual (p : RegionName) (enabled : Bool) : Body :=
+  with_dist_procedures [fill_lanes := fillBinding] in
+  with_triton_signature boolSig in triton {
+    r = dl.rank()
+    w = dl.num_ranks()
+    fill_lanes(p, w, enabled=enabled)
+  }
+
+theorem conditionalActual_selects (p : RegionName) :
+    conditionalActual p Bool.true = worldActual p Bool.true ∧
+      conditionalActual p Bool.false = rankActual p Bool.false :=
+  ⟨rfl, rfl⟩
+#axiomsClean conditionalActual_selects
+
+-- A condition that is not a caller constexpr stays a conditional expression,
+-- which is not a stable actual.
+/-- error: distributed source requires stable actuals -/
+#guard_msgs in
+example (p : RegionName) (enabled : Bool) : Body :=
+  with_dist_procedures [fill_lanes := fillBinding] in
+  with_triton_signature boolSig in triton {
+    r = dl.rank()
+    w = dl.num_ranks()
+    fill_lanes(p, w if r == 0 else r, enabled=enabled)
+  }
+
+-- #1534 §5 item 3 (D3 L156, L256, the shared transpose): inlining keeps the
+-- keyword names `mask=` and `other=` of `tl.load`/`tl.store`; only the
+-- callee's locals are renamed, here also one named `mask`.
+private def copySig : CallSignature where
+  pointers := [("src", .i32), ("dst", .i32)]
+  scalars := [("n", .integer)]
+
+private def maskedCopy : SourceProcedure := with_dist_source in
+  with_triton_params (src,dst,n) constexpr_args [] in triton {
+    offs = tl.arange(0, 4)
+    mask = offs < n
+    val = tl.load(src + offs, mask=mask, other=0)
+    tl.store(dst + offs, val, mask=mask)
+  }
+
+private def copyBinding : Binding := { source := maskedCopy, signature := copySig }
+private def tables : CallSignature := {pointers := [("x", .i32), ("y", .i32)]}
+
+private def maskedCopyCall (x y : RegionName) : Body :=
+  with_dist_procedures [masked_copy := copyBinding] in
+  with_triton_signature tables in triton {
+    w = dl.num_ranks()
+    masked_copy(x, y, w)
+  }
+
+-- A keyword value is still source: an unbound name there is refused.
+private def unboundMask : SourceProcedure := with_dist_source in
+  with_triton_params (src,dst,n) constexpr_args [] in triton {
+    offs = tl.arange(0, 4)
+    val = tl.load(src + offs, mask=stray, other=0)
+    tl.store(dst + offs, val)
+  }
+
+/-- error: distributed source references an unbound name: stray -/
+#guard_msgs in
+example (x y : RegionName) : Body :=
+  with_dist_procedures [masked_copy := { source := unboundMask, signature := copySig }] in
+  with_triton_signature tables in triton {
+    w = dl.num_ranks()
+    masked_copy(x, y, w)
+  }
+
+-- #1534 (D3 L155–162 and L254–261): the shared transpose with `world_size = dl.num_ranks()` as
+-- either dimension. `tl.cdiv(world_size, 16)` and `tl.cdiv(world_size, 32)` reach the natural
+-- numerator `(world_size + k) - 1` with a literal `k ≥ 1`, which `CdivNumerator` shows exact.
+private def transposeBinding : Binding where
+  source := VeriTile.Dist.Frontend.TritonExt.ProcedureHelpers.transpose
+  signature := {
+    pointers := [("ptr_x", .i32), ("ptr_y", .i32)]
+    scalars := [("M", .integer), ("N", .integer)]
+    constexpr := ["BLOCK_M", "BLOCK_N"] }
+
+private def splitTables : CallSignature :=
+  {pointers := [("in_splits", .i32), ("trans_in_splits", .i32)], constexpr := ["num_expert_per_rank"]}
+
+private def transposeCalls (in_splits trans_in_splits : RegionName) (num_expert_per_rank : Nat) : Body :=
+  with_checked_dist_procedures [transpose_kernel := transposeBinding] in
+  with_triton_signature splitTables in triton {
+    world_size = dl.num_ranks()
+    transpose_kernel(in_splits, trans_in_splits, num_expert_per_rank, world_size, BLOCK_M=16, BLOCK_N=32)
+    transpose_kernel(trans_in_splits, in_splits, world_size, num_expert_per_rank, BLOCK_M=16, BLOCK_N=32)
+  }
 
 private def cta : Cta := ⟨0, [0]⟩
 private def args (lane : Nat) : LaunchArgs where

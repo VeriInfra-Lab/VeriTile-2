@@ -1,6 +1,7 @@
 """Check pinned D5 (moe_reduce_ar) JIT roots, sync slices, host ABI, and verbatim frontend diagnostics."""
 import ast
 import copy
+import difflib
 import hashlib
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.bench.jit_correspondence import check as check_jit, check_statement_function
 
 FILE = "moe_reduce_ar.py"
+FIXED_FILE = "moe_reduce_ar_fixed.py"
 SOURCE_SHA256 = "7f13c73770968970f8a318148e5c141787fd3518dfdf78bb009a29c996f95f18"
 
 SLICES = {
@@ -292,6 +294,68 @@ def check_all(source, lean, fixture, run_lean=True):
     return stmt_counts
 
 
+def check_repaired(source, fixed_source, counter_lean, consumer_lean):
+    orig_lines = source.splitlines()
+    fixed_lines = fixed_source.splitlines()
+
+    # 1. Exact minimal diff between moe_reduce_ar.py and moe_reduce_ar_fixed.py (body after 3-line header).
+    sm = difflib.SequenceMatcher(None, orig_lines, fixed_lines)
+    changes = [
+        (tag, i1, i2, j1, j2, orig_lines[i1:i2], fixed_lines[j1:j2])
+        for tag, i1, i2, j1, j2 in sm.get_opcodes()
+        if tag != "equal"
+    ]
+    expected_changes = [
+        (
+            "replace", 397, 398, 397, 398,
+            ['        count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")'],
+            ['        count = atomic_add(counter_ptr + group_id, 1, semantic="acq_rel", scope="gpu")'],
+        ),
+        (
+            "replace", 478, 479, 478, 479,
+            ['            count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")'],
+            ['            count = atomic_add(counter_ptr + group_id, 1, semantic="acq_rel", scope="gpu")'],
+        ),
+        (
+            "insert", 615, 615, 615, 616,
+            [],
+            ['        barrier_on_this_grid(grid_barrier_ptr, use_cooperative=use_cooperative)'],
+        ),
+    ]
+    if changes != expected_changes:
+        raise ValueError(f"moe_reduce_ar_fixed.py diff from pinned source is not the exact 3-line repair: {changes}")
+
+    # 2. Verbatim correspondence between moe_reduce_ar_fixed.py's repaired reduce_topk_allreduce_kernel
+    #    and reduceTopkAllreduceFixedBody in Proofs/RepairedSourceConsumer.lean (modulo only
+    #    dtype=tl.bfloat16 and both use_cooperative=True specializations).
+    fixed_kernels = parse_roots(fixed_source)
+    ar_fixed_fn = fixed_kernels["reduce_topk_allreduce_kernel"]
+    ar_fixed_src = textwrap.dedent("\n".join(fixed_lines[ar_fixed_fn.body[0].lineno - 1 : ar_fixed_fn.end_lineno]))
+    if ar_fixed_src.count("dtype=symm_reduce_buffer.dtype.element_ty") != 1:
+        raise ValueError("expected 1 dtype=symm_reduce_buffer.dtype.element_ty in fixed reduce_topk_allreduce_kernel")
+    if ar_fixed_src.count("use_cooperative=use_cooperative") != 2:
+        raise ValueError("expected 2 use_cooperative=use_cooperative calls (pre-publish and post-poll) in fixed reduce_topk_allreduce_kernel")
+    ar_fixed_spec = ar_fixed_src.replace(
+        "dtype=symm_reduce_buffer.dtype.element_ty", "dtype=tl.bfloat16", 1
+    ).replace(
+        "use_cooperative=use_cooperative", "use_cooperative=True", 2
+    )
+    ar_fixed_lean = consumer_lean.split("def reduceTopkAllreduceFixedBody", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0]
+    if nodes(ar_fixed_lean) != nodes(ar_fixed_spec):
+        raise ValueError("reduceTopkAllreduceFixedBody in Proofs/RepairedSourceConsumer.lean differs from moe_reduce_ar_fixed.py beyond the documented specializations")
+
+    # 3. Verbatim correspondence between moe_reduce_ar_fixed.py's repaired elected-thread
+    #    acq_rel producer bodies (lines 398-401 and 479-482 after header, i.e. file lines 401-404 and 482-485)
+    #    and Proofs/CounterRepair.lean.
+    for lean_def, (start, stop) in (("nonPersistentElected", (398, 401)), ("persistentElected", (479, 482))):
+        lean_body = counter_lean.split(f"def {lean_def} ", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0]
+        py_slice = "\n".join(fixed_lines[start - 1 : stop])
+        if 'semantic="acq_rel"' not in py_slice:
+            raise ValueError(f"expected semantic=\"acq_rel\" in fixed {lean_def} slice")
+        if nodes(lean_body) != nodes(py_slice):
+            raise ValueError(f"{lean_def} in Proofs/CounterRepair.lean differs from moe_reduce_ar_fixed.py lines {start}-{stop}")
+
+
 def rejects(label, fn):
     try:
         fn()
@@ -331,22 +395,67 @@ def run_negative_controls(source, lean, fixture):
         fixture, run_lean=False))
 
 
+def run_repaired_negative_controls(source, fixed_source, counter_lean, consumer_lean):
+    def must_replace(text, old, new):
+        out = text.replace(old, new, 1)
+        assert out != text, f"mutation target not found: {old!r}"
+        return out
+
+    # 7. Dropping the inserted pre-publish grid barrier in moe_reduce_ar_fixed.py.
+    rejects("mutated-fixed-drop-pre-barrier-py", lambda: check_repaired(
+        source,
+        must_replace(fixed_source, "        barrier_on_this_grid(grid_barrier_ptr, use_cooperative=use_cooperative)\n", ""),
+        counter_lean, consumer_lean))
+    # 8. Reverting non-persistent producer acq_rel -> release in moe_reduce_ar_fixed.py.
+    rejects("mutated-fixed-revert-acqrel-np-py", lambda: check_repaired(
+        source,
+        must_replace(fixed_source, 'semantic="acq_rel"', 'semantic="release"'),
+        counter_lean, consumer_lean))
+    # 9. Reverting persistent producer acq_rel -> release in moe_reduce_ar_fixed.py.
+    first_idx = fixed_source.index('semantic="acq_rel"')
+    second_idx = fixed_source.index('semantic="acq_rel"', first_idx + 1)
+    reverted_second = fixed_source[:second_idx] + 'semantic="release"' + fixed_source[second_idx + len('semantic="acq_rel"'):]
+    assert reverted_second != fixed_source
+    rejects("mutated-fixed-revert-acqrel-p-py", lambda: check_repaired(
+        source, reverted_second, counter_lean, consumer_lean))
+    # 10. Dropping the pre-publish grid barrier in Proofs/RepairedSourceConsumer.lean.
+    rejects("mutated-fixed-drop-pre-barrier-lean", lambda: check_repaired(
+        source, fixed_source, counter_lean,
+        must_replace(consumer_lean, "      barrier_on_this_grid(grid_barrier_ptr, use_cooperative=True)\n", "")))
+    # 11. Reverting acq_rel -> release in Proofs/CounterRepair.lean.
+    rejects("mutated-fixed-revert-acqrel-lean", lambda: check_repaired(
+        source, fixed_source,
+        must_replace(
+            counter_lean,
+            'count = atomic_add(counter_ptr + group_id, 1, semantic="acq_rel", scope="gpu")',
+            'count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")',
+        ),
+        consumer_lean))
+
+
 def main():
     raw = (HERE / FILE).read_bytes().split(b"\n", 3)[3]
     if hashlib.sha256(raw).hexdigest() != SOURCE_SHA256:
         raise ValueError("vendored moe_reduce_ar.py differs from pinned SHA-256")
     source = raw.decode()
+    fixed_source = (HERE / FIXED_FILE).read_bytes().split(b"\n", 3)[3].decode()
     lean = (HERE / "Kernels.lean").read_text()
     fixture = (HERE / "SourceCases.lean.in").read_text()
+    counter_lean = (HERE / "Proofs" / "CounterRepair.lean").read_text()
+    consumer_lean = (HERE / "Proofs" / "RepairedSourceConsumer.lean").read_text()
     stmt_counts = check_all(source, lean, fixture, run_lean=True)
+    check_repaired(source, fixed_source, counter_lean, consumer_lean)
     run_negative_controls(source, lean, fixture)
+    run_repaired_negative_controls(source, fixed_source, counter_lean, consumer_lean)
     total_sync = sum(len(v) for v in EXPECTED_SYNC.values())
     print(
         f"D5 moe_reduce_ar: 6 JIT roots, {total_sync} sync/token/symm_at sites, "
         f"4 compiled slices, 1 compiled complete consumer body (reduceTopkAllreduceBody), "
+        f"1 repaired listing (moe_reduce_ar_fixed.py, exact 3-line diff) + 2 repaired elected producer bodies "
+        f"+ 1 repaired compiled consumer body (reduceTopkAllreduceFixedBody), "
         f"6 swizzle statements (docstring omitted), "
         f"5 complete verbatim bodies ({sum(stmt_counts.values())} top-level statements), "
-        f"host ABI/order, 5 exact frontend diagnostics, and 6 rejection controls verified."
+        f"host ABI/order, 5 exact frontend diagnostics, and 11 rejection controls verified."
     )
 
 

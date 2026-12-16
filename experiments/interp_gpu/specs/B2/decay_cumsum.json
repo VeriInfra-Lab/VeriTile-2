@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "decay_cumsum",
+    "lean": "VeriTile.Bench.Repairs.DecayCumsum.forwardKernel",
+    "source": "bench/tritonbench_g/decay_cumsum/decay_cumsum.py::fwd_decay_cumsum"
+  },
+  "grid": [
+    2,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BT": 2,
+    "BK": 2,
+    "DK": 4
+  },
+  "arguments": [
+    {
+      "parameter": "g",
+      "buffer": "g"
+    },
+    {
+      "parameter": "g_o",
+      "buffer": "g_o"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 16
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 4
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "B",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "T",
+      "value": 4
+    },
+    {
+      "parameter": "scale",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "g": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum-in-g.tensor"
+        }
+      },
+      "expected": {
+        "g_o": "tests/interp/fixtures/family_b2/decay_cumsum-out-g_o.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "g_o",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        4
+      ]
+    }
+  ]
+}

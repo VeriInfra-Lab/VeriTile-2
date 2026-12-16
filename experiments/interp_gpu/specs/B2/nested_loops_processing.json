@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "nested_loops_processing",
+    "lean": "VeriTile.Bench.Repairs.NestedLoopsProcessing.Kernels.quotedOriginalKernel",
+    "source": "bench/tritonbench_g/nested_loops_processing/nested_loops_processing.py::nested3_repaired"
+  },
+  "grid": [
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {},
+  "arguments": [
+    {
+      "parameter": "in_ptr",
+      "buffer": "in_ptr"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "stride_m",
+      "value": 4
+    },
+    {
+      "parameter": "stride_n",
+      "value": 1
+    },
+    {
+      "parameter": "n_elements",
+      "value": 16
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "in_ptr": {
+          "dtype": "int32",
+          "shape": [
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/nested_loops_processing-in-in_ptr.tensor"
+        },
+        "out_ptr": {
+          "dtype": "int32",
+          "shape": [
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/nested_loops_processing-in-out_ptr.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_b2/nested_loops_processing-out-out_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "int32",
+      "shape": [
+        4,
+        4
+      ]
+    }
+  ]
+}

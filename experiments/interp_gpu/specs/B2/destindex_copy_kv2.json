@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "destindex_copy_kv2",
+    "lean": "VeriTile.Bench.Repairs.DestindexCopyKv2.sourceKernel",
+    "source": "bench/tritonbench_g/destindex_copy_kv2/destindex_copy_kv2.py::_fwd_kernel_destindex_copy_kv"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_DMODEL": 2,
+    "BLOCK_HEAD": 4
+  },
+  "arguments": [
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "Dest_loc",
+      "buffer": "Dest_loc"
+    },
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "stride_k_bs",
+      "value": 6
+    },
+    {
+      "parameter": "stride_k_h",
+      "value": 2
+    },
+    {
+      "parameter": "stride_k_d",
+      "value": 1
+    },
+    {
+      "parameter": "stride_o_bs",
+      "value": 6
+    },
+    {
+      "parameter": "stride_o_h",
+      "value": 2
+    },
+    {
+      "parameter": "stride_o_d",
+      "value": 1
+    },
+    {
+      "parameter": "head_num",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/destindex_copy_kv2-in-K.tensor"
+        },
+        "Dest_loc": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/destindex_copy_kv2-in-Dest_loc.tensor"
+        },
+        "Out": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/destindex_copy_kv2-in-Out.tensor"
+        }
+      },
+      "expected": {
+        "Out": "tests/interp/fixtures/family_b2/destindex_copy_kv2-out-Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Out",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        3,
+        2
+      ]
+    }
+  ]
+}

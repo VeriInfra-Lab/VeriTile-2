@@ -76,6 +76,21 @@ private def checkBuiltinComponents (registrations : Array TrustAssumptionRegistr
     unless body.getUsedConstants.contains component do
       throwError "trust component '{component}' does not occur in '{owner}'"
 
+/-- The converse of `checkBuiltinComponents` (#1301): every opaque proposition
+that the body of a defined owner names is one of its listed components, so a
+theorem that uses only such a guard still reports the owner. Opaque owners
+have no guard. -/
+def checkGuardsAreComponents (owners : Array Name) (components : Array (Name × Name)) :
+    MetaM Unit := do
+  for owner in owners do
+    let some body := (← getConstInfo owner).value? | continue
+    for guard in body.getUsedConstants do
+      let .opaqueInfo info ← getConstInfo guard | continue
+      let isProp ← forallTelescopeReducing info.type fun _ result =>
+        isDefEq result (mkSort .zero)
+      if isProp && !components.contains (owner, guard) then
+        throwError "guard '{guard}' of trust assumption '{owner}' is not a registered component"
+
 def registeredTrustAssumptions : CoreM (Array TrustAssumptionRegistration) := do
   return (← builtinRegistrations.run') ++ trustAssumptionRegistry.getState (← getEnv)
 
@@ -100,7 +115,9 @@ initialize
 -- Validate the built-in metadata at elaboration as well as when queried.
 run_cmd do
   liftCoreM <| (do
-    checkBuiltinComponents (← builtinRegistrations)).run'
+    checkBuiltinComponents (← builtinRegistrations)
+    checkGuardsAreComponents (TrustAssumptions.builtinTrustAssumptionDeclarations.map Prod.fst)
+      TrustAssumptions.builtinTrustAssumptionComponents).run'
 
 private def classLabel : TrustAssumptionClass → String
   | .semanticSource => "semantic source"

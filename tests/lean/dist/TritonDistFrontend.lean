@@ -144,7 +144,7 @@ example (p : RegionName) : Body := triton {
 #guard_msgs in
 run_cmd for (src, suffix) in [
     ("r = dl.rank() tok = dl.wait(p, 1, \"gpu\", \"acquire\", 2)", "expected 'waitValue'"),
-    ("r = dl.rank() libshmem_device.quiet()", "expected '%', '*=', '+=', ',', '-=', '/=', ':', ':=' or '='")] do
+    ("r = dl.rank() libshmem_device.quiet_pe()", "expected '%', '*=', '+=', ',', '-=', '/=', ':', ':=' or '='")] do
   let .error diagnostic := parseBlock (← getEnv) src
     | throwError "unexpected parser acceptance: {src}"
   unless diagnostic.endsWith suffix do
@@ -556,16 +556,15 @@ private def cooperativeBarrier (p : RegionName) : Body := triton {
   barrier_on_this_grid(p, true)
 }
 
-/-- error: barrier_on_this_grid: non-cooperative W4 body is not supported (#800) -/
-#guard_msgs in
+-- W4 (#800): a false flag lowers the body of `unsafe_barrier_on_this_grid`.
 private def nonCooperativeKeyword (p : RegionName) : Body := triton {
   barrier_on_this_grid(p, use_cooperative=false)
+  __syncthreads()
 }
 
-/-- error: barrier_on_this_grid: non-cooperative W4 body is not supported (#800) -/
-#guard_msgs in
 private def nonCooperativePositional (p : RegionName) : Body := triton {
   barrier_on_this_grid(p, false)
+  __syncthreads()
 }
 
 private def nonCooperativeBarrier (p : RegionName) : Body := triton {
@@ -591,15 +590,97 @@ set_option maxRecDepth 8192 in
 theorem gridBarrierRequiresLaunch :
     projectFlat (launchArgs gridCta) 4 (cooperativeBarrier "grid").start default = none := by rfl'
 
--- A false flag still forbids A9 when it is discovered only at projection
--- and the launch supplies cooperative metadata.
-set_option maxRecDepth 8192 in
+/-- Run the cursor, answering its reads in order; the emissions it issues. -/
+private noncomputable def drive (args : LaunchArgs) :
+    Nat → Cursor → BlockState → List MemCell → Option (List Emission)
+  | 0, _, _, _ => none
+  | fuel + 1, pc, state, answers => do
+    let cut ← pc.prepare args state
+    match cut.next with
+    | none => return []
+    | some (g, rest) =>
+      let e := g.head.emission args.agent
+      match g.readLane, answers with
+      | none, _ => return e :: (← drive args fuel (rest.resume g []) cut.evaluated.state answers)
+      | some _, v :: more => return e :: (← drive args fuel (rest.resume g [some v]) cut.evaluated.state more)
+      | some _, [] => none
+
+/-- Two CTAs along axis 0; `pid` is this CTA's program id. -/
+private def gridState (pid : Nat) : BlockState :=
+  { (default : BlockState) with
+    pids := (fun a => if a = 0 then pid else 0)
+    numPids := (fun a => if a = 0 then 2 else 1) }
+
+private def gridWord : Addr := ViewName.address gridCta "grid" 0
+
+/-- The W4 body (L61–L85) with the given addend and number of loads, then the
+caller's own `__syncthreads()`. -/
+private def w4Events (nb loads : Nat) : List Emission :=
+  [⟨gridCta, .bump ⟨.phase ⟨0, [1]⟩ 0, .add, 1, .atomic .cta .release⟩, .noValue⟩,
+   ⟨gridCta, .wait (.phase ⟨0, [1]⟩ 0) .ge 1 (.atomic .cta .acquire), .noValue⟩,
+   ⟨gridCta, .access .update gridWord (.atomic .gpu .release), (AtomicOp.add .nat nb).toValue⟩] ++
+  List.replicate loads ⟨gridCta, .access .load gridWord .plain, .noValue⟩ ++
+  [⟨gridCta, .bump ⟨.phase ⟨0, [1]⟩ 0, .add, 1, .atomic .cta .release⟩, .noValue⟩,
+   ⟨gridCta, .wait (.phase ⟨0, [1]⟩ 0) .ge 2 (.atomic .cta .acquire), .noValue⟩,
+   ⟨gridCta, .bump ⟨.phase ⟨0, [1]⟩ 0, .add, 1, .atomic .cta .release⟩, .noValue⟩,
+   ⟨gridCta, .wait (.phase ⟨0, [1]⟩ 0) .ge 3 (.atomic .cta .acquire), .noValue⟩]
+
+/-- The update returns 0; the first load keeps bit 31 and the second flips it. -/
+private def w4Answers : List MemCell := [.of .nat 0, .of .nat 1, .of .nat (2 ^ 31)]
+
+-- T1: both spellings of a literal false flag project to the W4 body. The
+-- master polls until bit 31 differs, then the closing barrier precedes the
+-- caller's next statement (T5).
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 4000000 in
+theorem gridBarrierW4 :
+    drive (launchArgs gridCta) 12 (nonCooperativeKeyword "grid").start (gridState 0) w4Answers =
+      some (w4Events (2 ^ 31 - 1) 2) ∧
+    drive (launchArgs gridCta) 12 (nonCooperativePositional "grid").start (gridState 0) w4Answers =
+      some (w4Events (2 ^ 31 - 1) 2) := by
+  constructor <;> rfl'
+
+-- T2: the GPU master adds `0x80000000 − (expected − 1)`, every other CTA one.
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 4000000 in
+theorem gridBarrierW4Addend :
+    drive (launchArgs gridCta) 12 (nonCooperativeKeyword "grid").start (gridState 1) w4Answers =
+      some (w4Events 1 2) ∧
+    w4Addend (gridState 0).pids (gridState 0).numPids = some (2 ^ 31 - 1) ∧
+    w4Addend (gridState 1).pids (gridState 1).numPids = some 1 := by
+  refine ⟨by rfl', by decide, by decide⟩
+
+-- A false flag discovered only at projection still forbids A9, even when the
+-- launch supplies cooperative metadata: no rendezvous counter, only the body.
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 4000000 in
 theorem gridBarrierNonCooperative :
-    projectFlat cooperativeArgs 2 (nonCooperativeBarrier "grid").start default = none := by rfl'
+    drive cooperativeArgs 12 (nonCooperativeBarrier "grid").start (gridState 0) w4Answers =
+      some ((w4Events (2 ^ 31 - 1) 2).take 7) := by
+  rfl'
+
+-- T4: what stays unsupported has no projection: a thread agent (no
+-- whole-CTA barrier), a word with a declared signal reading, and (A13) the
+-- CTA program of a kernel with thread programs, which carries A14 handoff
+-- words. The last is driven with the same answers as T1.
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 4000000 in
+theorem gridBarrierW4Unsupported :
+    (nonCooperativeKeyword "grid").start.prepare
+        { launchArgs (.thread ⟨0, [1]⟩ 0 0) with wholeCta := Bool.false, threadCount := 1 }
+        (gridState 0) = none ∧
+    (nonCooperativeKeyword "flag").start.prepare (launchArgs gridCta) (gridState 0) = none ∧
+    drive { launchArgs gridCta with
+        handoffWords := some ⟨Frontend.RegionHandoff.perCta, Frontend.RegionHandoff.perCta_separated⟩ }
+      12 (nonCooperativeKeyword "grid").start (gridState 0) w4Answers = none := by
+  refine ⟨by rfl', by rfl', by rfl'⟩
 
 #print axioms gridBarrierRounds
 #print axioms gridBarrierRequiresLaunch
-#print axioms gridBarrierNonCooperative
+#axiomsClean gridBarrierW4
+#axiomsClean gridBarrierW4Addend
+#axiomsClean gridBarrierNonCooperative
+#axiomsClean gridBarrierW4Unsupported
 
 private def twoFences : Body := triton {
   libshmem_device.fence()
@@ -1446,3 +1527,116 @@ theorem irrelevantWriteSteps :
 
 #print axioms irrelevantWriteSteps
 end VeriTile.Tests.IrrelevantWrite
+
+namespace VeriTile.Tests.SignalWordGuard
+
+open VeriTile.Dist VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+
+private def cta0 : Cta := ⟨0, [0]⟩
+
+private def nvArgs : LaunchArgs :=
+  { agent := .cta cta0, numRanks := 2, symmetric := fun _ => Bool.true
+    signalRegion := fun p =>
+      if p.region = "nvflag" && p.offset = 0 then some (.nvshmem Bool.true)
+      else if p.region = "signal" then some .int64
+      else if p.region = "flag" then some .int32
+      else none
+    waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
+
+private def storeTo (p : RegionName) : Body := triton {
+  tl.store(p, 0)
+  libshmem_device.fence()
+}
+
+private def storeOffsetTo (p : RegionName) (off : Nat) : Body := triton {
+  tl.store(p + $(off), 0)
+  libshmem_device.fence()
+}
+
+private def loadFrom (p : RegionName) : Body := triton {
+  v = tl.load(p, dtype=tl.uint64)
+  libshmem_device.fence()
+}
+
+private def electedThenStore (g dst : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+  }
+  __syncthreads()
+  tl.store(dst, 0)
+}
+
+private def initUint64 (r : RegionName) : BlockState :=
+  (default : BlockState).writeMemTyped .nat r 0 42
+
+-- #1577 item 1 (Option 1B, `projectFlat` guard): upstream `tl.store` on a
+-- declared `.nvshmem` signal word is refused by `projectFlat`.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlStoreOnNvshmemSignalRefused :
+    projectFlat nvArgs 2 (storeTo "nvflag").start default = none := by rfl'
+
+-- Upstream `tl.load` on a declared `.nvshmem` signal word is refused by `projectFlat`.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlLoadOnNvshmemSignalRefused :
+    projectFlat nvArgs 2 (loadFrom "nvflag").start (initUint64 "nvflag") = none := by rfl'
+
+-- Elected `signal_op` SET followed by `__syncthreads()` and CTA `tl.store` on
+-- the same `.nvshmem` signal word is still refused by `projectFlat`.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem electedSignalThenTlStoreOnNvshmemRefused :
+    projectFlat nvArgs 4 (electedThenStore "nvflag" "nvflag").start default = none := by rfl'
+
+-- Pointer-offset `tl.store(g + 0, 0)` on `.nvshmem` offset 0 is refused.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlStoreOffset0OnNvshmemRefused :
+    projectFlat nvArgs 2 (storeOffsetTo "nvflag" 0).start default = none := by rfl'
+
+-- Reverse controls:
+-- (a) `tl.store` on an ordinary non-signal data region projects.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlStoreOnDataAccepted :
+    (projectFlat nvArgs 2 (storeTo "data").start default).isSome = Bool.true := by rfl'
+
+-- (b) `tl.load` on an ordinary non-signal data region projects.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlLoadOnDataAccepted :
+    (projectFlat nvArgs 2 (loadFrom "data").start (initUint64 "data")).isSome = Bool.true := by rfl'
+
+-- (c) `tl.store` on a non-`.nvshmem` (`.int64` / `.int32`) region projects.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlStoreOnNonNvshmemSignalAccepted :
+    (projectFlat nvArgs 2 (storeTo "signal").start default).isSome = Bool.true ∧
+    (projectFlat nvArgs 2 (storeTo "flag").start default).isSome = Bool.true :=
+  ⟨by rfl', by rfl'⟩
+
+-- (d) `tl.store` on a non-`.nvshmem` offset (`nvflag + 1` when only offset 0 is `.nvshmem`) projects.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem tlStoreOffset1OutsideNvshmemAccepted :
+    (projectFlat nvArgs 2 (storeOffsetTo "nvflag" 1).start default).isSome = Bool.true := by rfl'
+
+-- (e) Elected `signal_op` on `.nvshmem` `"nvflag"`, `__syncthreads()`, then `tl.store` on `"data"` projects.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 200000 in
+theorem electedSignalThenTlStoreOnDataAccepted :
+    (projectFlat nvArgs 4 (electedThenStore "nvflag" "data").start default).isSome = Bool.true := by rfl'
+
+#axiomsClean tlStoreOnNvshmemSignalRefused
+#axiomsClean tlLoadOnNvshmemSignalRefused
+#axiomsClean electedSignalThenTlStoreOnNvshmemRefused
+#axiomsClean tlStoreOffset0OnNvshmemRefused
+#axiomsClean tlStoreOnDataAccepted
+#axiomsClean tlLoadOnDataAccepted
+#axiomsClean tlStoreOnNonNvshmemSignalAccepted
+#axiomsClean tlStoreOffset1OutsideNvshmemAccepted
+#axiomsClean electedSignalThenTlStoreOnDataAccepted
+
+end VeriTile.Tests.SignalWordGuard

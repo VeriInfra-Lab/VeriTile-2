@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "spinning_lock_reduction_round_robin",
+    "lean": "VeriTile.Bench.Repairs.SpinningLock.reductionSource",
+    "source": "bench/tritonbench_g/spinning_lock_reduction/spinning_lock_reduction.py::spinning_lock_kernel"
+  },
+  "grid": [
+    6
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE_M": 2,
+    "BLOCK_SIZE_N": 2,
+    "P_NEG": 0,
+    "C_NEG": 0,
+    "LOCK_NEG": 0
+  },
+  "arguments": [
+    {
+      "parameter": "P",
+      "buffer": "P"
+    },
+    {
+      "parameter": "C",
+      "buffer": "C"
+    },
+    {
+      "parameter": "locks",
+      "buffer": "locks"
+    },
+    {
+      "parameter": "num_sms",
+      "value": 6
+    },
+    {
+      "parameter": "k",
+      "value": 3
+    },
+    {
+      "parameter": "M",
+      "value": 3
+    },
+    {
+      "parameter": "N",
+      "value": 11
+    },
+    {
+      "parameter": "stride_cm",
+      "value": 11
+    },
+    {
+      "parameter": "stride_cn",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "P": {
+          "dtype": "fp32",
+          "shape": [
+            24
+          ],
+          "file": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-in-P.tensor"
+        },
+        "C": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            11
+          ],
+          "file": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-in-C.tensor"
+        },
+        "locks": {
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-in-locks.tensor"
+        }
+      },
+      "expected": {
+        "P": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-out-P.tensor",
+        "C": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-out-C.tensor",
+        "locks": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-out-locks.tensor"
+      }
+    },
+    {
+      "class": "special",
+      "inputs": {
+        "P": {
+          "dtype": "fp32",
+          "shape": [
+            24
+          ],
+          "file": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-special-in-P.tensor"
+        },
+        "C": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            11
+          ],
+          "file": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-special-in-C.tensor"
+        },
+        "locks": {
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-special-in-locks.tensor"
+        }
+      },
+      "expected": {
+        "P": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-special-out-P.tensor",
+        "C": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-special-out-C.tensor",
+        "locks": "tests/interp/fixtures/family_c2/spinning_lock_reduction_round_robin-special-out-locks.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "P",
+      "dtype": "fp32",
+      "shape": [
+        24
+      ]
+    },
+    {
+      "name": "C",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        11
+      ]
+    },
+    {
+      "name": "locks",
+      "dtype": "int32",
+      "shape": [
+        6
+      ]
+    }
+  ]
+}

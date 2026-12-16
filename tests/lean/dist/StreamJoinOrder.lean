@@ -13,8 +13,11 @@ structure Streams where
   current : Nat
   reduction : Nat
   p2p : Nat
+  /-- T08's `rs_stream`. -/
+  rs : Nat
 
-inductive Site | scatter | returnFromLoop | p2p | entry
+/-- T06 sites, and `t08Return`: T08:424 `current_stream.wait_stream(rs_stream)` (#1274). -/
+inductive Site | scatter | returnFromLoop | p2p | entry | t08Return
 
 def Site.use (site : Site) (r : Rank) (s : Streams) (history : List HostStep) (cut : Nat) : Use :=
   let (line, src, dst) := match site with
@@ -22,6 +25,7 @@ def Site.use (site : Site) (r : Rank) (s : Streams) (history : List HostStep) (c
     | .returnFromLoop => ("T06:376", s.reduction, s.current)
     | .p2p => ("T06:390", s.current, s.p2p)
     | .entry => ("T06:424", s.current, s.reduction)
+    | .t08Return => ("T08:424", s.rs, s.current)
   ⟨r, ⟨r, src⟩, ⟨r, dst⟩, line, history, cut⟩
 
 structure Checked (u : Use) : Prop where
@@ -52,11 +56,13 @@ theorem t06_346 : RowChecks .scatter := checkRow _
 theorem t06_376 : RowChecks .returnFromLoop := checkRow _
 theorem t06_390 : RowChecks .p2p := checkRow _
 theorem t06_424 : RowChecks .entry := checkRow _
+theorem t08_424 : RowChecks .t08Return := checkRow _
 
 #axiomsClean t06_346
 #axiomsClean t06_376
 #axiomsClean t06_390
 #axiomsClean t06_424
+#axiomsClean t08_424
 
 /-- The opaque guard cannot be instantiated with arbitrary endpoint
 predicates; eligibility alone does not give the guard or authorize a plan. -/
@@ -80,11 +86,21 @@ info: Trust assumptions used by VeriTile.Dist.StreamJoinOrder.SourceHandoff.requ
 #guard_msgs in
 #print_trust_assumptions VeriTile.Dist.StreamJoinOrder.SourceHandoff.requiresOrder
 
+-- #1301: the bare guard is reported under its owner, like `CurrentStreamOrder.ordered`.
+theorem bareOrdered (u : Use) (h : StreamJoinOrder.ordered u) : StreamJoinOrder.ordered u := h
+
+/--
+info: Trust assumptions used by VeriTile.Tests.StreamJoinOrder.bareOrdered:
+  same_rank_stream_join_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Tests.StreamJoinOrder.bareOrdered
+
 /- A host-submission slice of a two-node invocation with one local rank,
 overlap disabled. The context is supplied, as required by #721. The slice
 contains a caller prefix and both ring iterations. The CUDA record/wait
 submissions of each join share a host cut with their own call. -/
-private def streams : Streams := ⟨0, 1, 2⟩
+private def streams : Streams := ⟨0, 1, 2, 3⟩
 private def stream (id : Nat) : StreamId := ⟨0, id⟩
 private def act (site : String) (n : Nat := 0) (r : Rank := 0) : Action :=
   ⟨.cta ⟨r, []⟩, site, n⟩
@@ -124,6 +140,24 @@ example : Checked (useAt .p2p 3) := t06_390 0 streams trace 3 traceIssued (by de
 example : Checked (useAt .scatter 6) := t06_346 0 streams trace 6 traceIssued (by decide) rfl (by decide)
 example : Checked (useAt .returnFromLoop 14) :=
   t06_376 0 streams trace 14 traceIssued (by decide) rfl (by decide)
+
+/- T08 (#1274): call i's reset on `rs_stream` (3), the T08:424 join into the
+current stream (0), then call i+1's T08:391 record, the first later
+current-stream submission. -/
+private def t08Trace : List HostStep := [
+  submit 3 (act "RS:828"), submit 3 (act "RS:830"), join "T08:424" 3 0,
+  submit 0 (act "T08:391/record" 1), submit 0 (act "T08:403-415" 1)]
+
+example : (Site.t08Return.use 0 streams t08Trace 2).covered = [act "RS:828", act "RS:830"] ∧
+    (Site.t08Return.use 0 streams t08Trace 2).firstLater = some (act "T08:391/record" 1) := by
+  decide
+
+private theorem t08TraceIssued : WellIssued t08Trace := by
+  simp [WellIssued, t08Trace, submit, join, act, stream, Agent.rankOf]
+  all_goals rintro s a (⟨rfl, rfl⟩ | ⟨rfl, rfl⟩) <;> rfl
+
+example : Checked (Site.t08Return.use 0 streams t08Trace 2) :=
+  t08_424 0 streams t08Trace 2 t08TraceIssued (by decide) rfl (by decide)
 
 private def book : Bookkeeping :=
   ⟨⟨.global 0, "T06.join", 6⟩, {⟨.global 0, "payload", 0⟩}⟩

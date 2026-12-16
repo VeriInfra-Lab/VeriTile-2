@@ -1,0 +1,206 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "block_sparse_attn",
+    "lean": "VeriTile.Bench.Repairs.BlockSparseAttn.KernelOnly.originalKernel",
+    "source": "bench/tritonbench_g/block_sparse_attn/block_sparse_attn.py::block_sparse_attention_kernel"
+  },
+  "grid": [
+    3,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 2,
+    "EVEN_M": 0,
+    "BLOCK_N": 2,
+    "EVEN_N": 0,
+    "BLOCK_D": 2,
+    "NUM_D_BLOCKS": 2
+  },
+  "arguments": [
+    {
+      "parameter": "out",
+      "buffer": "out"
+    },
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "V",
+      "buffer": "V"
+    },
+    {
+      "parameter": "layout_csr_row_indices",
+      "buffer": "layout_csr_row_indices"
+    },
+    {
+      "parameter": "layout_csr_col_indices",
+      "buffer": "layout_csr_col_indices"
+    },
+    {
+      "parameter": "layout_csr_row_stride_h",
+      "value": 4
+    },
+    {
+      "parameter": "layout_csr_col_stride_h",
+      "value": 6
+    },
+    {
+      "parameter": "num_layout",
+      "value": 2
+    },
+    {
+      "parameter": "softmax_scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "stride_qb",
+      "value": 40
+    },
+    {
+      "parameter": "stride_qh",
+      "value": 20
+    },
+    {
+      "parameter": "stride_qm",
+      "value": 4
+    },
+    {
+      "parameter": "stride_qd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kb",
+      "value": 20
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 20
+    },
+    {
+      "parameter": "stride_kn",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_vb",
+      "value": 20
+    },
+    {
+      "parameter": "stride_vh",
+      "value": 20
+    },
+    {
+      "parameter": "stride_vn",
+      "value": 4
+    },
+    {
+      "parameter": "stride_vd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_ob",
+      "value": 40
+    },
+    {
+      "parameter": "stride_oh",
+      "value": 20
+    },
+    {
+      "parameter": "stride_om",
+      "value": 4
+    },
+    {
+      "parameter": "num_heads",
+      "value": 2
+    },
+    {
+      "parameter": "num_kv_heads",
+      "value": 1
+    },
+    {
+      "parameter": "total_seq_len",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            5,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/block_sparse_attn-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            1,
+            5,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/block_sparse_attn-in-K.tensor"
+        },
+        "V": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            1,
+            5,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/block_sparse_attn-in-V.tensor"
+        },
+        "layout_csr_row_indices": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/block_sparse_attn-in-layout_csr_row_indices.tensor"
+        },
+        "layout_csr_col_indices": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c1/block_sparse_attn-in-layout_csr_col_indices.tensor"
+        }
+      },
+      "expected": {
+        "out": "tests/interp/fixtures/family_c1/block_sparse_attn-out-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        5,
+        4
+      ]
+    }
+  ]
+}

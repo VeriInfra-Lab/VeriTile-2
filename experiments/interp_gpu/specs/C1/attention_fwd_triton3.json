@@ -1,0 +1,221 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "attention_fwd_triton3",
+    "lean": "VeriTile.Bench.Repairs.AttentionFwdTriton3ScalarCast.sourceKernel",
+    "source": "bench/tritonbench_g/attention_fwd_triton3/attention_fwd_triton3.py::_attn_fwd"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "IS_EVEN_M": 0,
+    "IS_EVEN_N": 0,
+    "BLOCK_M": 2,
+    "BLOCK_DMODEL": 2,
+    "BLOCK_N": 2,
+    "END": 1,
+    "INIT": 1,
+    "SLIDING_WINDOW": 0,
+    "COMPLEMENT_SLIDING_WINDOW": 0
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "V",
+      "buffer": "V"
+    },
+    {
+      "parameter": "sm_scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "M",
+      "buffer": "M"
+    },
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "L",
+      "buffer": "L"
+    },
+    {
+      "parameter": "stride_qz",
+      "value": 12
+    },
+    {
+      "parameter": "stride_qh",
+      "value": 6
+    },
+    {
+      "parameter": "stride_qm",
+      "value": 2
+    },
+    {
+      "parameter": "stride_qk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kz",
+      "value": 6
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 6
+    },
+    {
+      "parameter": "stride_kn",
+      "value": 2
+    },
+    {
+      "parameter": "stride_kk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_vz",
+      "value": 6
+    },
+    {
+      "parameter": "stride_vh",
+      "value": 6
+    },
+    {
+      "parameter": "stride_vk",
+      "value": 2
+    },
+    {
+      "parameter": "stride_vn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_oz",
+      "value": 16
+    },
+    {
+      "parameter": "stride_oh",
+      "value": 8
+    },
+    {
+      "parameter": "stride_om",
+      "value": 2
+    },
+    {
+      "parameter": "stride_on",
+      "value": 1
+    },
+    {
+      "parameter": "Z",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "H_KV",
+      "value": 1
+    },
+    {
+      "parameter": "N_CTX",
+      "value": 3
+    },
+    {
+      "parameter": "ROUND_CTX",
+      "value": 4
+    },
+    {
+      "parameter": "NKV_CTX",
+      "value": 3
+    },
+    {
+      "parameter": "sliding_window_offset",
+      "value": 0
+    },
+    {
+      "parameter": "sliding_window_size",
+      "value": 0
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_fwd_triton3-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            1,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_fwd_triton3-in-K.tensor"
+        },
+        "V": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            1,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_fwd_triton3-in-V.tensor"
+        },
+        "L": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_fwd_triton3-in-L.tensor"
+        }
+      },
+      "expected": {
+        "M": "tests/interp/fixtures/family_c1/attention_fwd_triton3-out-M.tensor",
+        "Out": "tests/interp/fixtures/family_c1/attention_fwd_triton3-out-Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "M",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        4
+      ]
+    },
+    {
+      "name": "Out",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        2
+      ]
+    }
+  ]
+}

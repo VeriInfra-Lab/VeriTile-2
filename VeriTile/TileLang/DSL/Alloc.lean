@@ -1,4 +1,5 @@
 import VeriTile.TileLang.DSL.Params
+import VeriTile.TileLang.DSL.TileOps
 import VeriTile.Dist.State
 
 /-! A3.3 (#85): kernel context and allocations.
@@ -20,9 +21,12 @@ an S1 space (`VeriTile/Dist/Space.lean`). The scopes are those of the pinned
 | `T.alloc_barrier` | `shared.barrier` | `barrier c` | CTA |
 | `T.alloc_local` | `local`, "thread-private storage" | `local c t` | thread |
 | `T.alloc_var` | `local.var`, one element | `local c t` (inferred from the scope) | thread |
+| `T.alloc_reducer` (#1323, TileLang mode) | `local.reducer`; `local.fragment` with `replication` | `fragment c` | CTA |
 
-`T.alloc_tmem` stays excluded (user decision p, P2) and `T.alloc_reducer` is
-deferred to #1323 (coordinator decisions Q1 and Q2 on #85; #88 option (b)).
+`T.alloc_tmem` stays excluded (user decision p, P2). A reducer records its `op` and
+`replication`; the pin chooses its physical storage and cross-thread plan, so S1 sees
+the CTA-wide fragment space of the legacy form. `Program.reducerFinalizations` links each
+`T.finalize_reducer` call of the launch body (#88) to the reducer allocation it names.
 
 Both functions fail closed. An allocation that is not a top-level statement
 `name = T.alloc_…(…)` of the launch body (in the prelude, a macro, a loop, a
@@ -56,6 +60,8 @@ inductive AllocForm where
   | «local» (shape dtype : Value)
   | var (dtype : Value) (init : Option Value)
   | barrier (arriveCounts : Value)
+  /-- #1323: a reducer with its pinned `op` and the legacy `replication`, if given. -/
+  | reducer (shape dtype : Value) (op : String) (replication : Option String)
   deriving Repr, BEq
 
 structure Allocation where
@@ -66,12 +72,12 @@ structure Allocation where
 /-- The S1 space of an allocation made by thread `t` of CTA `c`. -/
 def AllocForm.space : AllocForm → Cta → Nat → Space
   | .shared .., c, _ => .shared c
-  | .fragment .., c, _ => .fragment c
+  | .fragment .., c, _ | .reducer .., c, _ => .fragment c
   | .barrier _, c, _ => .barrier c
   | .local .., c, t | .var .., c, t => .local c t
 
 def AllocForm.lifetime : AllocForm → Lifetime
-  | .shared .. | .fragment .. | .barrier _ => .cta
+  | .shared .. | .fragment .. | .barrier _ | .reducer .. => .cta
   | .local .. | .var .. => .thread
 
 theorem AllocForm.lifetime_space (f : AllocForm) (c : Cta) (t : Nat) :
@@ -174,6 +180,9 @@ def form (mode : Mode) : Name → List Argument → Except String AllocForm
     if i.mentionsString then .error "a string operand of T.alloc_var is a scope, not an initializer"
     else .ok (.var d (some i))
   | `T.alloc_barrier, [.pos counts] => .ok (.barrier counts)
+  | `T.alloc_reducer, args@(.pos s :: .pos d :: _) => match mode, reducerKeywords? args with
+    | .tileLang, some (op, rep) => .ok (.reducer s d op rep)
+    | _, _ => .error "T.alloc_reducer takes shape, dtype and literal op= and replication= keywords, in TileLang mode"
   | c, _ => .error s!"{c} with these operands is not an allocation form of #85"
 
 /-- A positive literal thread extent. -/
@@ -253,5 +262,21 @@ def Program.allocations (p : Program) : Except String (List Allocation) := do
   if let some a := out.find? (fun a => bound.count a.name != 1) then
     throw s!"allocated name {a.name} is bound more than once"
   return out
+
+/-- #1323: each `T.finalize_reducer` call of the launch body with the reducer allocation its
+`reducer` operand names. The allocation is unique and not rebound in the body
+(`Program.allocations`). A finalize call in a macro, or one whose reducer is not a name of a
+reducer allocation, is an error. -/
+def Program.reducerFinalizations (p : Program) : Except String (List (Allocation × TileOpCall)) := do
+  let allocs ← p.allocations
+  let finalizes := List.filter (·.contract == `T.finalize_reducer)
+  let inBody := finalizes (← ((← Alloc.parts p).body.flatMap Statement.tileOps).mapM Statement.tileOp)
+  unless inBody.length == (finalizes (← p.tileOps)).length do
+    throw "a T.finalize_reducer outside the launch body"
+  inBody.mapM fun c => do
+    let some (.ident n) := c.operand? `reducer | throw "the reducer operand is not a name"
+    let some a := allocs.find? (fun a => a.name == n && a.form matches .reducer ..)
+      | throw s!"{n} is not a reducer allocation of the launch body"
+    return (a, c)
 
 end VeriTile.TileLang

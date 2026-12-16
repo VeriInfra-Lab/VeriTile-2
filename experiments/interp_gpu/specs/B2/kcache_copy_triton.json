@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "kcache_copy_triton",
+    "lean": "VeriTile.Bench.Repairs.KcacheCopyTriton.Source.quotedOriginalKernel",
+    "source": "bench/tritonbench_g/kcache_copy_triton/kcache_copy_triton.py::_copy_to_kcache_seqlen_n_kernel_repaired"
+  },
+  "grid": [
+    4,
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "HEAD_DIM": 4,
+    "KCACHE_X": 2
+  },
+  "arguments": [
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "KCache",
+      "buffer": "KCache"
+    },
+    {
+      "parameter": "BLOCK_TABLES",
+      "buffer": "BLOCK_TABLES"
+    },
+    {
+      "parameter": "seq_lengths",
+      "buffer": "seq_lengths"
+    },
+    {
+      "parameter": "stride_kt",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kcb",
+      "value": 8
+    },
+    {
+      "parameter": "stride_kch",
+      "value": 8
+    },
+    {
+      "parameter": "stride_kcsplit_x",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kcs",
+      "value": 2
+    },
+    {
+      "parameter": "stride_kcx",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bts",
+      "value": 2
+    },
+    {
+      "parameter": "stride_btb",
+      "value": 1
+    },
+    {
+      "parameter": "block_size",
+      "value": 2
+    },
+    {
+      "parameter": "n_tokens",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            1,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/kcache_copy_triton-in-K.tensor"
+        },
+        "KCache": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            1,
+            2,
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/kcache_copy_triton-in-KCache.tensor"
+        },
+        "BLOCK_TABLES": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/kcache_copy_triton-in-BLOCK_TABLES.tensor"
+        },
+        "seq_lengths": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/kcache_copy_triton-in-seq_lengths.tensor"
+        }
+      },
+      "expected": {
+        "KCache": "tests/interp/fixtures/family_b2/kcache_copy_triton-out-KCache.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "KCache",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        1,
+        2,
+        2,
+        2
+      ]
+    }
+  ]
+}

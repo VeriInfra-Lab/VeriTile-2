@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_gate_recurrence",
+    "lean": "VeriTile.Bench.Repairs.ChunkGateRecurrence.Kernels.forwardKernel",
+    "source": "bench/tritonbench_g/chunk_gate_recurrence/chunk_gate_recurrence.py::_fwd_recurrence"
+  },
+  "grid": [
+    2,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "D_MODEL_K": 128,
+    "D_MODEL_V": 32,
+    "BLOCK_MODEL_K": 64,
+    "BLOCK_MODEL_V": 16,
+    "SEED_B": 8192,
+    "SEED_H": 4096,
+    "SEED_K": 32,
+    "SEED_V": 1
+  },
+  "arguments": [
+    {
+      "parameter": "S",
+      "buffer": "S"
+    },
+    {
+      "parameter": "d",
+      "buffer": "d"
+    },
+    {
+      "parameter": "O",
+      "buffer": "O"
+    },
+    {
+      "parameter": "NUM_HEAD",
+      "value": 2
+    },
+    {
+      "parameter": "NUM_BLOCK",
+      "value": 3
+    },
+    {
+      "parameter": "last_kv",
+      "buffer": "last_kv"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "S": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            128,
+            32
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gate_recurrence-in-S.tensor"
+        },
+        "d": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gate_recurrence-in-d.tensor"
+        },
+        "last_kv": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            128,
+            32
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gate_recurrence-in-last_kv.tensor"
+        }
+      },
+      "expected": {
+        "O": "tests/interp/fixtures/family_c2/chunk_gate_recurrence-out-O.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "O",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        3,
+        128,
+        32
+      ]
+    }
+  ]
+}

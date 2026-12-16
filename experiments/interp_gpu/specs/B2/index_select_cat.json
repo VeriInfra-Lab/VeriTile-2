@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "index_select_cat",
+    "lean": "VeriTile.Bench.Repairs.IndexSelectCat.sourceKernel",
+    "source": "bench/tritonbench_g/index_select_cat/index_select_cat.py::index_select_cat_fwd_kernel_repaired"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE_INDEX": 2,
+    "BLOCK_SIZE_COL": 2
+  },
+  "arguments": [
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    },
+    {
+      "parameter": "source_ptr",
+      "buffer": "source_ptr"
+    },
+    {
+      "parameter": "index_ptr",
+      "buffer": "index_ptr"
+    },
+    {
+      "parameter": "num_indices",
+      "value": 3
+    },
+    {
+      "parameter": "num_cols",
+      "value": 3
+    },
+    {
+      "parameter": "stride0",
+      "value": 3
+    },
+    {
+      "parameter": "stride1",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "source_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b2/index_select_cat-in-source_ptr.tensor"
+        },
+        "index_ptr": {
+          "dtype": "int64",
+          "shape": [
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b2/index_select_cat-in-index_ptr.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_b2/index_select_cat-out-output_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        3
+      ]
+    }
+  ]
+}

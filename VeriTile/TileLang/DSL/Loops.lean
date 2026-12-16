@@ -12,13 +12,13 @@ Python `range` take `(start, stop, step)` with `stop` optional (L190, L298);
 `Persistent` takes `(domain, wave_size, index, group_size=8)` (L83).
 
 `T.Parallel` carries the hook that A5.7 (#101) uses for its non-interference
-obligation. `T.Pipelined` and `T.Persistent` keep their operands as markers that
-A5.8 (#102) erases; the theorem that erasure preserves meaning is A5.8's. -/
+obligation. `T.Pipelined` keeps `num_stages` as a marker that `LoopForm.erasePipelining`
+erases (A5.8, #102). `T.Persistent` keeps its operands as markers; their meaning is #1552. -/
 namespace VeriTile.TileLang
 open Lean
 
-/-- How a loop's iterations are scheduled. The operands of `pipelined` and
-`persistent` are scheduling annotations, not part of the user-level meaning. -/
+/-- How a loop's iterations are scheduled. The operand of `pipelined` is a scheduling
+annotation (A5.8, #102). What the operands of `persistent` mean is #1552. -/
 inductive LoopSchedule where
   | serial
   | parallel
@@ -129,7 +129,7 @@ def LoopForm.parallelObligation? (l : LoopForm) : Option ParallelObligation :=
 
 /-- The A5.8 (#102) marker erasure for pipelining: the same ranges and body as a serial
 loop. `T.Persistent` is not erased here, because one block's persistent loop does not
-visit the whole domain; A5.8 owns its meaning. -/
+visit the whole domain; its meaning is #1552. -/
 def LoopForm.erasePipelining (l : LoopForm) : LoopForm :=
   match l.schedule with
   | .pipelined _ => {l with schedule := .serial}

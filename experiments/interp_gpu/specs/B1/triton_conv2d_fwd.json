@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "triton_conv2d_fwd",
+    "lean": "VeriTile.Bench.Repairs.Conv2d.Pasted.originalKernel",
+    "source": "bench/tritonbench_g/triton_conv2d_fwd/triton_conv2d_fwd.py::conv2d_forward_kernel"
+  },
+  "grid": [
+    2,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "kernel_height": 2,
+    "kernel_width": 2,
+    "stride_height": 1,
+    "stride_width": 1,
+    "padding_height": 1,
+    "padding_width": 1,
+    "groups": 2,
+    "fp16": 0,
+    "tf32": 0,
+    "BLOCK_SIZE_BATCH_HEIGHT_WIDTH": 8,
+    "BLOCK_SIZE_IN_FEAT": 2,
+    "BLOCK_SIZE_OUT_FEAT": 2
+  },
+  "arguments": [
+    {
+      "parameter": "input_pointer",
+      "buffer": "input_pointer"
+    },
+    {
+      "parameter": "weight_pointer",
+      "buffer": "weight_pointer"
+    },
+    {
+      "parameter": "output_pointer",
+      "buffer": "output_pointer"
+    },
+    {
+      "parameter": "batch_dim",
+      "value": 1
+    },
+    {
+      "parameter": "in_feat_dim",
+      "value": 4
+    },
+    {
+      "parameter": "in_height",
+      "value": 3
+    },
+    {
+      "parameter": "in_width",
+      "value": 3
+    },
+    {
+      "parameter": "out_feat_dim",
+      "value": 4
+    },
+    {
+      "parameter": "out_height",
+      "value": 4
+    },
+    {
+      "parameter": "out_width",
+      "value": 4
+    },
+    {
+      "parameter": "input_batch_stride",
+      "value": 36
+    },
+    {
+      "parameter": "input_in_feat_stride",
+      "value": 9
+    },
+    {
+      "parameter": "input_height_stride",
+      "value": 3
+    },
+    {
+      "parameter": "input_width_stride",
+      "value": 1
+    },
+    {
+      "parameter": "weight_out_feat_stride",
+      "value": 8
+    },
+    {
+      "parameter": "weight_in_feat_stride",
+      "value": 4
+    },
+    {
+      "parameter": "weight_height_stride",
+      "value": 2
+    },
+    {
+      "parameter": "weight_width_stride",
+      "value": 1
+    },
+    {
+      "parameter": "output_batch_stride",
+      "value": 64
+    },
+    {
+      "parameter": "output_out_feat_stride",
+      "value": 16
+    },
+    {
+      "parameter": "output_height_stride",
+      "value": 4
+    },
+    {
+      "parameter": "output_width_stride",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "input_pointer": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            4,
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/triton_conv2d_fwd-in-input_pointer.tensor"
+        },
+        "weight_pointer": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            2,
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b1/triton_conv2d_fwd-in-weight_pointer.tensor"
+        }
+      },
+      "expected": {
+        "output_pointer": "tests/interp/fixtures/family_b1/triton_conv2d_fwd-out-output_pointer.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_pointer",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        4,
+        4,
+        4
+      ]
+    }
+  ]
+}

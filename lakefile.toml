@@ -24,6 +24,7 @@ globs = [
   "VeriTile.Meta.EquivDecompose",
   "VeriTile.Meta.FPProve",
   "VeriTile.Meta.Disprove",
+  "VeriTile.Meta.KernelRfl",
   "VeriTile.Spec",
   # Worked-example KERNELS live in bench/examples/ (self-contained example
   # directories can separate kernels and their proofs). The library keeps shared
@@ -511,6 +512,7 @@ globs = [
   "tests.lean.WelfordCallMetadata",
   "tests.lean.WelfordSourceContexts",
   "tests.lean.WhereLiteralDType",
+  "tests.lean.SourceProcedureJitFunctions",
   "tests.lean.InterpReflectSmoke",
   "tests.lean.InterpEvalSmoke",
   "tests.lean.InterpFloatCarrier",
@@ -524,6 +526,7 @@ globs = [
   "tests.lean.equiv.EquivSpecStubs",
   "tests.lean.equiv.JudgmentClients",
   "tests.lean.equiv.SegmentCongruence",
+  "tests.lean.equiv.GridTiles",
   "tests.lean.equiv.CrossFrontendSegments",
   "tests.lean.equiv.JudgmentBlindNat",
   "tests.lean.equiv.FrozenSingle",
@@ -535,10 +538,18 @@ globs = [
   "tests.lean.dist.FrozenCollectives",
   "tests.lean.dist.FrozenStepComm",
   "tests.lean.dist.StepCommCanonicalClient",
+  "tests.lean.dist.StepCommDelivery",
+  "tests.lean.dist.StepCommSim",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.equiv.CellJudgment",
   "tests.lean.equiv.FrozenLaws",
   "tests.lean.equiv.WrongSoftmax",
+  "tests.lean.equiv.OverlapSameRank",
+  "tests.lean.equiv.AgGemmOverlap",
+  "tests.lean.equiv.T07ChunkedOverlap",
+  "tests.lean.equiv.SoftmaxFusion",
+  "tests.lean.equiv.GemmRsOverlap",
+  "tests.lean.equiv.Regression",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
@@ -569,6 +580,7 @@ globs = [
   "tests.lean.dist.T07DirectReturn",
   "tests.lean.dist.T07SupportedShape",
   "tests.lean.dist.T07AllSchedules",
+  "tests.lean.dist.T07FP16Exact",
   "tests.lean.dist.SourceHelperSyntax",
   "tests.lean.InterpFloatCensus",
   "tests.lean.dist.TritonDistSyntax",
@@ -579,9 +591,29 @@ globs = [
   "tests.lean.dist.WarpPremiseC1",
   "tests.lean.dist.LaneSource",
   "tests.lean.dist.D1AllToAllSingle2D",
+  "tests.lean.dist.D1Grid",
+  "tests.lean.dist.D1CopyGrid",
+  "tests.lean.dist.D1Narrow",
+  "tests.lean.dist.D1ReuseCut",
   "tests.lean.dist.D2RepeatedK11",
+  "tests.lean.dist.D2V2FiniteLoopAdapter",
+  "tests.lean.dist.D2Headline",
+  "tests.lean.dist.D2K11Refutation",
+  "tests.lean.dist.D2PerThread",
+  "tests.lean.dist.D2ExchangeRace",
+  "tests.lean.dist.D2ScanLanes",
+  "tests.lean.dist.D2AlignedExtract",
+  "tests.lean.dist.D2AlignedRows",
+  "tests.lean.dist.D3K11FlagReuse",
+  "tests.lean.dist.D3K11FlagReuseOwnRank",
+  "tests.lean.dist.D3RepairedModel",
+  "tests.lean.dist.D3ForwardingModel",
+  "tests.lean.dist.D3ForwardingNoIntraBar",
+  "tests.lean.dist.D3WholeLaunch",
+  "tests.lean.dist.D3LoweredSim",
   "tests.lean.dist.DistProcedures",
   "tests.lean.dist.CheckedLaneScope",
+  "tests.lean.dist.WarpStridedPuts",
   "tests.lean.dist.ProcedureHelpers",
   "tests.lean.dist.ElementHelper",
   "tests.lean.dist.MoeCdiv",
@@ -589,6 +621,9 @@ globs = [
   "tests.lean.dist.MoeDType",
   "tests.lean.dist.MoeReturn",
   "bench.dist.moe.ControlKernels",
+  "bench.dist.GuardedFootprint",
+  "bench.dist.p2p.+",
+  "tests.lean.MetaKernelRfl",
   "tests.lean.dist.PointerCasts",
   "tests.lean.dist.SignalExecution",
   "tests.lean.dist.UnguardedShared",
@@ -606,20 +641,40 @@ globs = [
   "tests.lean.dist.K15CursorLaunch",
   "tests.lean.dist.TypedDistributedPointers",
   "tests.lean.dist.TritonDistSignedIntegers",
+  "tests.lean.dist.IntLiteralStores",
   "tests.lean.dist.TritonDistAtomicBridge",
   "tests.lean.dist.TritonDistLiftedNodes",
   "tests.lean.dist.TritonDistRegions",
   "tests.lean.dist.D4ReadyStore",
   "tests.lean.dist.D4MoeReduceRS",
+  "tests.lean.dist.D4RingConsumer",
+  "tests.lean.dist.D4ConsumerComposition",
+  "tests.lean.dist.D4OtherGeometries",
+  "tests.lean.dist.D4FP16Rounding",
+  "tests.lean.dist.SignalWaitD9Trust",
   "tests.lean.dist.D5MoeReduceAR",
+  "tests.lean.dist.D5RepairedSource",
+  "tests.lean.dist.D5RestCompiled",
+  "tests.lean.dist.D5ScaledRawTransfer",
+  "tests.lean.dist.D5UnifiedScaledLaunch",
+  "tests.lean.dist.D5MultiRank",
+  "tests.lean.dist.D5Rounding",
+  "tests.lean.dist.D6AllgatherGroupGemm",
+  "tests.lean.dist.D6BarrierSite",
+  "tests.lean.dist.D6RoutingKernels",
   "tests.lean.dist.RegionHandoffHB",
   "tests.lean.dist.SegmentSlicing",
   "tests.lean.dist.SegmentBridge",
   "tests.lean.dist.Exec",
   "tests.lean.Dist.EventInstances",
+  "tests.lean.Dist.Litmus",
+  "tests.lean.DistExploreTutorial01",
+  "tests.lean.DistEvalMutants",
+  "tests.lean.DistExplorePutSignal",
   "tests.lean.dist.SegmentFootprint",
   "tests.lean.dist.OfStmtsIndependent",
   "tests.lean.dist.TrustAssumptions",
+  "tests.lean.dist.TileLangSyncWitness",
   "tests.lean.dist.TrustAssumptionCollision",
   "tests.lean.dist.TrustAssumptionDuplicateImports",
   "tests.lean.dist.TrustAssumptionImports",
@@ -653,18 +708,26 @@ globs = [
   "tests.lean.dist.HB",
   "tests.lean.dist.HBAsyncRegression",
   "tests.lean.dist.HBRound",
+  "tests.lean.dist.MbarrierRing",
+  "tests.lean.dist.MbarrierRingS2",
+  "tests.lean.dist.PhaseBarrier",
   "tests.lean.dist.LitC03",
   "tests.lean.dist.Tutorial01",
+  "tests.lean.Dist.Protocol.RingQueue",
   "tests.lean.dist.StorePublication",
   "tests.lean.dist.Commute",
   "tests.lean.dist.WaitMonotone",
   "tests.lean.dist.Judgment",
   "tests.lean.dist.FaultPendingAccess",
   "tests.lean.dist.FaultPendingLifetime",
+  "tests.lean.Dist.Protocol.OneShotFlag",
+  "tests.lean.Dist.Protocol.OneShotFlagAgGemm",
+  "tests.lean.dist.S61TrustPins",
   "tests.lean.dist.BarrierDrainFalsePositive",
   "tests.lean.dist.M6Carryover",
   "tests.lean.dist.M6SilentDeadlock",
   "tests.lean.dist.IssuerCompletionLitmus",
+  "tests.lean.dist.LitC06Run",
   "tests.lean.dist.ShmemSyncGuard",
   "tests.lean.dist.JudgmentBridge",
   "tests.lean.dist.CountingSafety",
@@ -691,6 +754,8 @@ globs = [
   "tests.lean.dist.T01SourceExit",
   "tests.lean.dist.T01WholeBridge",
   "tests.lean.dist.T01WholeJudgment",
+  "tests.lean.dist.T01OriginalRace",
+  "tests.lean.dist.T01WholeAppendixCorrespondence",
   "tests.lean.dist.Tutorial01ItemCursors",
   "tests.lean.dist.Tutorial01ActualPointerWork",
   "tests.lean.dist.Tutorial03Publication",
@@ -702,6 +767,12 @@ globs = [
   "tests.lean.dist.T03DistributedCta",
   "tests.lean.dist.Tutorial03K3Grid",
   "tests.lean.dist.Tutorial03K4Grid",
+  "tests.lean.dist.T03Overlap",
+  "tests.lean.dist.T03OverlapSigned",
+  "tests.lean.dist.T03HostDomain",
+  "tests.lean.dist.T03HostReuse",
+  "tests.lean.dist.T03ChunkedPolling",
+  "tests.lean.dist.T03HostFindings",
   "tests.lean.dist.Tutorial04Repaired",
   "tests.lean.dist.Tutorial04HostLayout",
   "tests.lean.dist.Tutorial04RoutedLaunch",
@@ -717,7 +788,9 @@ globs = [
   "tests.lean.dist.Tutorial04LocalHelpers",
   "tests.lean.dist.Tutorial04FullGrid",
   "tests.lean.dist.Tutorial04QuantSafety",
+  "tests.lean.dist.T04QuantFinalMemory",
   "tests.lean.dist.Tutorial04HostReturnGrid",
+  "tests.lean.dist.Tutorial04WholeLaunch",
   "tests.lean.dist.Tutorial05CAS",
   "tests.lean.dist.Tutorial05K10",
   "tests.lean.dist.Tutorial05Stream",
@@ -769,6 +842,10 @@ globs = [
   "tests.lean.dist.Tutorial06ErasedWorld",
   "tests.lean.dist.Tutorial06ReachableAdmission",
   "tests.lean.dist.Tutorial06ShardBarrier",
+  "tests.lean.dist.Tutorial06ShardBarrierAdmitted",
+  "tests.lean.dist.Tutorial06WholeGrid",
+  "tests.lean.dist.Tutorial06HostShard",
+  "tests.lean.dist.Tutorial06HostStream",
   "tests.lean.dist.Tutorial08Overlap",
   "tests.lean.dist.Tutorial08CounterRepair",
   "tests.lean.dist.Tutorial08MeshHandoff",
@@ -784,6 +861,7 @@ globs = [
   "tests.lean.dist.Tutorial06SourceStages",
   "tests.lean.dist.Tutorial06FourStream",
   "tests.lean.dist.Tutorial06FullHost",
+  "tests.lean.dist.Tutorial06FullHostGrid",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
@@ -806,15 +884,33 @@ globs = [
   "tests.lean.TileLangLoops",
   "tests.lean.TileLangTileOps",
   "tests.lean.TileLangSync",
+  "tests.lean.TileLangMacro",
+  "tests.lean.TileLangErase",
+  "tests.lean.TileLangMultiVersionPipeline",
+  "tests.lean.TileLangUseSwizzle",
+  "tests.lean.TileLangPersistent",
+  "tests.lean.TileLangParallel",
+  "tests.lean.TileLangCopy",
+  "tests.lean.TileLangGemm",
+  "tests.lean.TileLangReduce",
+  "tests.lean.TileLangAtomic",
   "tests.lean.tilelang.ScaleMem",
+  "tests.lean.tilelang.ScaleMultimem",
+  "tests.lean.tilelang.ScaleFrontend",
+  "tests.lean.tilelang.NoncoherentCheck",
   "tests.lean.GridAtomicVacuity",
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
   "tests.lean.dist.Tutorial05PhysicalJudgment",
   "tests.lean.dist.RosterPhaseLag",
   "tests.lean.dist.RankSegment",
+  "tests.lean.dist.Multimem",
   "tests.lean.dist.Tutorial05QuotedLaunch",
   "tests.lean.dist.Tutorial05SourceOrderedRanks",
+  "tests.lean.dist.Tutorial05CappedGrid",
+  "tests.lean.dist.Tutorial05PersistentRoles",
+  "tests.lean.Dist.Protocol.AtomicAccumulate",
+  "tests.lean.GeluFormulaSync",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
@@ -910,6 +1006,8 @@ globs = ["bench.dist.moe.all_to_all_single_2d.+"]
 # rmsnorm_implementation) that take minutes to compile at -O3; keep all bench.tritonbench_g.*
 # modules owned by TritonBenchG at -O0 so A1, A2, and later families compile at -O0 (#947).
 # Do not duplicate bench.tritonbench_g.* globs in another lean_lib without moreLeancArgs = ["-O0"].
+# bench/tritonbench_g is a frozen snapshot of the interpreter corpus, kept out of the
+# library/ dependency view (see library/README.md).
 [[lean_lib]]
 name = "TritonBenchG"
 globs = ["bench.tritonbench_g.+"]
@@ -924,10 +1022,58 @@ name = "NanoGPTGradClip"
 globs = ["bench.nanogpt.grad_clip.+"]
 
 [[lean_lib]]
+name = "NanoGPTAllReduceTritonDist"
+globs = ["bench.nanogpt.allreduce.+"]
+
+[[lean_lib]]
+name = "NanoGPTGenerateTopK"
+globs = ["bench.nanogpt.generate.topk.+"]
+
+[[lean_lib]]
+name = "NanoGPTGenerateSample"
+globs = ["bench.nanogpt.generate.sample.+"]
+
+[[lean_lib]]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
 
 [[lean_lib]]
+name = "InterpFamilyB1"
+globs = ["tests.interp.FamilyB1"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "InterpFamilyB2"
+globs = ["tests.interp.FamilyB2"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "InterpFamilyC1"
+globs = ["tests.interp.FamilyC1"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "InterpFamilyC2"
+globs = ["tests.interp.FamilyC2"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
 name = "MoEAllToAllInterNode"
 globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]
+
+[[lean_lib]]
+name = "MoEAllToAllVdev2DOffset"
+globs = ["bench.dist.moe.all_to_all_vdev_2d_offset.+"]
+
+[[lean_lib]]
+name = "EquivAgGemmOverlap"
+globs = ["bench.equiv.ag_gemm_overlap.+"]
+
+[[lean_lib]]
+name = "EquivSoftmaxFusion"
+globs = ["bench.equiv.softmax_fusion.+"]
+
+[[lean_lib]]
+name = "EquivGemmRsOverlap"
+globs = ["bench.equiv.gemm_rs_overlap.+"]

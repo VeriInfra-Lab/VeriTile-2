@@ -14,16 +14,14 @@ def launch(host, shape, optimize, cols=256, k=64, bn=256, bk=64, sms=132):
     compiled = object()
     kernel.__getitem__.return_value.return_value = compiled
     allocator = Mock()
-    producer, publish, await_forward = MagicMock(), MagicMock(), MagicMock()
-    memcpy = Mock(return_value=(0,))
+    producer, put_segment, await_forward = MagicMock(), MagicMock(), MagicMock()
     bindings = {
         "torch": SimpleNamespace(cuda=device, Tensor=SimpleNamespace),
         "triton": SimpleNamespace(set_allocator=allocator, cdiv=lambda a, b: (a + b - 1) // b),
         "Optional": Optional,
         "nvshmem_device_producer_p2p_put_block_kernel": producer,
-        "publish_ready": publish,
+        "put_segment_signal": put_segment,
         "await_forward": await_forward,
-        "cudart": SimpleNamespace(cudaMemcpyAsync=memcpy, cudaMemcpyKind=SimpleNamespace(cudaMemcpyDefault=0)),
         "kernel_consumer_gemm_persistent": kernel,
     }
     exec(compile(ast.Module(host, []), "<T07 host>", "exec", optimize=optimize), bindings)
@@ -43,7 +41,7 @@ def launch(host, shape, optimize, cols=256, k=64, bn=256, bk=64, sms=132):
             assert device.mock_calls == [call.get_device_properties("cuda")], (shape, device.mock_calls)
         else:
             assert not device.mock_calls, shape
-        assert not any(m.mock_calls for m in (allocator, kernel, producer, memcpy, publish, await_forward, *streams)), shape
+        assert not any(m.mock_calls for m in (allocator, kernel, producer, put_segment, await_forward, *streams)), shape
         return None
     assert result is compiled
     nodes = world // local_size
@@ -51,7 +49,7 @@ def launch(host, shape, optimize, cols=256, k=64, bn=256, bk=64, sms=132):
     assert producer_grid({}) == (nodes - 1,)
     producer.__getitem__.return_value.assert_called_once_with(
         workspace[rank % local_size], flags[rank % local_size], rows * k, 2, 1, rank, local_size, world, num_warps=32)
-    assert memcpy.call_count == publish.__getitem__.return_value.call_count == nodes * (local_size - 1)
+    assert put_segment.__getitem__.return_value.call_count == nodes * (local_size - 1)
     assert await_forward.__getitem__.return_value.call_count == nodes - 1
     args, kwargs = kernel.__getitem__.return_value.call_args
     assert args[3:8] == (world * rows, cols, k, rank, world)

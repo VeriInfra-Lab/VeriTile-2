@@ -1,0 +1,496 @@
+{
+  "id": "v3-pairs-001",
+  "state": "not run",
+  "requests": {"agree": "v3-agree-001", "timing": "v3-timing-001", "dist": "v3-dist-001"},
+  "base": "b888ac17a965772550292d47e9f50cc31cd1afb8",
+  "tickets": [
+    258,
+    260
+  ],
+  "requirements": {
+    "sm": 90,
+    "nodes": 1,
+    "timeout_s": 600,
+    "distributed_launcher": "triton-dist"
+  },
+  "timing": {
+    "warmup": 10,
+    "repeats": 51,
+    "order": [
+      "original",
+      "candidate"
+    ],
+    "statistic": "median_s"
+  },
+  "pairs": [
+    {
+      "id": "V3.1",
+      "theorem": "VeriTile.Bench.Equiv.SoftmaxFusion.four_pass_equiv_fused",
+      "proof": "bench/equiv/softmax_fusion/Equiv.lean",
+      "source": "bench/equiv/softmax_fusion/Kernels.lean",
+      "original": "maxKernel, expKernel, sumKernel, divKernel",
+      "candidate": "fusedKernel",
+      "environment": "triton",
+      "ranks": 1,
+      "agreement_repeats": 1,
+      "cases": [
+        {
+          "id": "V3.1/normal",
+          "params": {
+            "M": 256
+          },
+          "inputs": [
+            {
+              "name": "xReg",
+              "dtype": "fp32",
+              "shape": [
+                256,
+                256
+              ],
+              "gen": {
+                "seed": 3110,
+                "class": "normal"
+              },
+              "sha256": "b785196414c9184501930b66223a6fd17f7312e3d13025c24e2148c0c26dba73"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "yReg",
+              "dtype": "fp32",
+              "shape": [
+                256,
+                256
+              ],
+              "sentinel": "0x7fc0dead"
+            }
+          ],
+          "timed": true
+        },
+        {
+          "id": "V3.1/rows129",
+          "params": {
+            "M": 129
+          },
+          "inputs": [
+            {
+              "name": "xReg",
+              "dtype": "fp32",
+              "shape": [
+                129,
+                256
+              ],
+              "gen": {
+                "seed": 3111,
+                "class": "normal"
+              },
+              "sha256": "7714bc8bce5495fbaedd16b493d7d619eaf222aee3e5f459e59b9d2b207eb6f8"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "yReg",
+              "dtype": "fp32",
+              "shape": [
+                129,
+                256
+              ],
+              "sentinel": "0x7fc0dead"
+            }
+          ],
+          "timed": false
+        },
+        {
+          "id": "V3.1/special",
+          "params": {
+            "M": 256
+          },
+          "inputs": [
+            {
+              "name": "xReg",
+              "dtype": "fp32",
+              "shape": [
+                256,
+                256
+              ],
+              "gen": {
+                "seed": 3112,
+                "class": "special"
+              },
+              "sha256": "93f9175253d44e46677dd9c93e565efd54d971040867fb1f9b7c7fb42f80d48c"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "yReg",
+              "dtype": "fp32",
+              "shape": [
+                256,
+                256
+              ],
+              "sentinel": "0x7fc0dead"
+            }
+          ],
+          "timed": false
+        }
+      ],
+      "launch": {
+        "num_warps": 4,
+        "B": 256,
+        "exp_roundtrip": "fp16",
+        "grid": "[M] per pass"
+      },
+      "proof_sha256": "54cbe77e7f4d30f8f8b7596cab762e4dbc97ecd5ef7ad6956755d20663f1fbd6",
+      "source_sha256": "bc8e08a8fe7f3d764ef5ac0eb07d99dff51e5770c8ad8c108e592dd72c2cadc5"
+    },
+    {
+      "id": "V3.7",
+      "theorem": "VeriTile.Bench.Equiv.AgGemmOverlap.ag_gemm_overlap_equiv_seq",
+      "proof": "bench/equiv/ag_gemm_overlap/Equiv.lean",
+      "source": "bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py",
+      "original": "seqLaunch",
+      "candidate": "GlobalShape.t07Launch",
+      "environment": "triton-dist",
+      "ranks": 2,
+      "agreement_repeats": 5,
+      "cases": [
+        {
+          "id": "V3.7/normal",
+          "params": {
+            "rows": 128
+          },
+          "inputs": [
+            {
+              "name": "A",
+              "dtype": "fp16",
+              "shape": [
+                2,
+                128,
+                64
+              ],
+              "gen": {
+                "seed": 3710,
+                "class": "normal"
+              },
+              "sha256": "4b48dfe16042870fa81be67e57a29c5d31975c887586d17e1d40e4e41d834e64"
+            },
+            {
+              "name": "B",
+              "dtype": "fp16",
+              "shape": [
+                2,
+                128,
+                64
+              ],
+              "gen": {
+                "seed": 3720,
+                "class": "normal"
+              },
+              "sha256": "221acce34b398c98d424fb64e901a4797ba35e8aab6b5a88239215d652902d92"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "C",
+              "dtype": "fp16",
+              "shape": [
+                256,
+                128
+              ],
+              "sentinel": "0x7ead"
+            }
+          ],
+          "timed": false
+        },
+        {
+          "id": "V3.7/boundary",
+          "params": {
+            "rows": 129
+          },
+          "inputs": [
+            {
+              "name": "A",
+              "dtype": "fp16",
+              "shape": [
+                2,
+                129,
+                64
+              ],
+              "gen": {
+                "seed": 3711,
+                "class": "boundary"
+              },
+              "sha256": "f77af8cfa24f8dd33b8e1a8c68a0835b34ace4f251e54a48fb87c55620456f9d"
+            },
+            {
+              "name": "B",
+              "dtype": "fp16",
+              "shape": [
+                2,
+                128,
+                64
+              ],
+              "gen": {
+                "seed": 3721,
+                "class": "boundary"
+              },
+              "sha256": "38a39d1c4e904afc4bc5fd5dc6209ec2524d51352df49ba3efb9232c58231cba"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "C",
+              "dtype": "fp16",
+              "shape": [
+                258,
+                128
+              ],
+              "sentinel": "0x7ead"
+            }
+          ],
+          "timed": false
+        },
+        {
+          "id": "V3.7/special",
+          "params": {
+            "rows": 128
+          },
+          "inputs": [
+            {
+              "name": "A",
+              "dtype": "fp16",
+              "shape": [
+                2,
+                128,
+                64
+              ],
+              "gen": {
+                "seed": 3712,
+                "class": "special"
+              },
+              "sha256": "53b1ee9f5576068c6c514132991cfb6cc2076d035ce117ab51db271e4c31dd38"
+            },
+            {
+              "name": "B",
+              "dtype": "fp16",
+              "shape": [
+                2,
+                128,
+                64
+              ],
+              "gen": {
+                "seed": 3722,
+                "class": "special"
+              },
+              "sha256": "9fcf107248fc985088151994be1580228d84604bcf4eecd951a759e4c82d3da1"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "C",
+              "dtype": "fp16",
+              "shape": [
+                256,
+                128
+              ],
+              "sentinel": "0x7ead"
+            }
+          ],
+          "timed": false
+        }
+      ],
+      "launch": {
+        "N_per_rank": 128,
+        "K": 64,
+        "BLOCK_M": 128,
+        "BLOCK_N": 128,
+        "BLOCK_K": 64,
+        "group_size_m": 8,
+        "num_warps": 8,
+        "num_stages": 3,
+        "ready_value": 1,
+        "NUM_SMS": 2,
+        "grid": "[min(2, ceil(2 * rows / 128))]"
+      },
+      "proof_sha256": "36d06a79fe5df19cca7d4d719070aeacca0c916ea381576d0015bf87abf057d8",
+      "source_sha256": "b65dedaed6d147c6b2a2cc9f7f4512e59feebd652a937872155ea211512e73bf"
+    },
+    {
+      "id": "V3.8",
+      "theorem": "VeriTile.Bench.Equiv.GemmRsOverlap.gemm_rs_overlap_equiv",
+      "proof": "bench/equiv/gemm_rs_overlap/Equiv.lean",
+      "source": "bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter-fixed.py",
+      "original": "seqLaunch",
+      "candidate": "RingHandoff.launch",
+      "environment": "triton-dist",
+      "ranks": 4,
+      "agreement_repeats": 5,
+      "cases": [
+        {
+          "id": "V3.8/normal",
+          "params": {
+            "K": 64
+          },
+          "inputs": [
+            {
+              "name": "A",
+              "dtype": "bf16",
+              "shape": [
+                4,
+                4,
+                64
+              ],
+              "gen": {
+                "seed": 3810,
+                "class": "normal"
+              },
+              "sha256": "5d3e42fad3c4719775bd8118dc0a08fda9aab123a0441a2c4bd5993fc41d93ea"
+            },
+            {
+              "name": "B",
+              "dtype": "bf16",
+              "shape": [
+                4,
+                64,
+                2
+              ],
+              "gen": {
+                "seed": 3820,
+                "class": "normal"
+              },
+              "sha256": "d8da7d1d715154a60da96044f64199ea0e3bb2a297984b3fd9ab6044c33e6022"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "out",
+              "dtype": "bf16",
+              "shape": [
+                128,
+                512
+              ],
+              "sentinel": "0x7fcd"
+            }
+          ],
+          "timed": false
+        },
+        {
+          "id": "V3.8/boundary",
+          "params": {
+            "K": 72
+          },
+          "inputs": [
+            {
+              "name": "A",
+              "dtype": "bf16",
+              "shape": [
+                4,
+                4,
+                72
+              ],
+              "gen": {
+                "seed": 3811,
+                "class": "boundary"
+              },
+              "sha256": "cc740227a48acf306f626914ce70647539168806578d01b7bc530bd62cd25e61"
+            },
+            {
+              "name": "B",
+              "dtype": "bf16",
+              "shape": [
+                4,
+                72,
+                2
+              ],
+              "gen": {
+                "seed": 3821,
+                "class": "boundary"
+              },
+              "sha256": "eb96c915c6272507b345d089a398845a89951877b84f0db7574c3775512e20ea"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "out",
+              "dtype": "bf16",
+              "shape": [
+                128,
+                512
+              ],
+              "sentinel": "0x7fcd"
+            }
+          ],
+          "timed": false
+        },
+        {
+          "id": "V3.8/special",
+          "params": {
+            "K": 64
+          },
+          "inputs": [
+            {
+              "name": "A",
+              "dtype": "bf16",
+              "shape": [
+                4,
+                4,
+                64
+              ],
+              "gen": {
+                "seed": 3812,
+                "class": "special"
+              },
+              "sha256": "ed2650a159c425c6fd59d045b56d40fa3b3ee72a8a06eecd34ecb7fc39f8a559"
+            },
+            {
+              "name": "B",
+              "dtype": "bf16",
+              "shape": [
+                4,
+                64,
+                2
+              ],
+              "gen": {
+                "seed": 3822,
+                "class": "special"
+              },
+              "sha256": "c8a51902d01d6bbfe6c4cb019e198fa4d97e98ba19f15244976c90f298d64454"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "out",
+              "dtype": "bf16",
+              "shape": [
+                128,
+                512
+              ],
+              "sentinel": "0x7fcd"
+            }
+          ],
+          "timed": false
+        }
+      ],
+      "launch": {
+        "logical_rows_per_rank": 1,
+        "logical_columns": 2,
+        "physical_M": 512,
+        "physical_N": 512,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "group_size_m": 8,
+        "num_warps": 8,
+        "num_stages": 3,
+        "NUM_SMS": 8,
+        "grid": [
+          8
+        ],
+        "path": "one-node ring",
+        "binding": "logical 4x2 to 128x256 tiles"
+      },
+      "proof_sha256": "07154b384251e76ae5f23b789fc6da837319d082943df3b0c71b3ae556528e0a",
+      "source_sha256": "d67ddde98c21d3583e2bde0f6898fbfd06a01750c19b2e561ad961e9f3dc9663"
+    }
+  ]
+}

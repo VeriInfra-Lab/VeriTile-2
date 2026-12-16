@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fast_rope_embedding",
+    "lean": "VeriTile.Bench.Repairs.FastRopeEmbedding.Kernels.ropeForKernel",
+    "source": "bench/tritonbench_g/fast_rope_embedding/fast_rope_embedding.py::_rope_embedding"
+  },
+  "grid": [
+    4,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "head_dim": 6,
+    "n_heads": 5,
+    "BACKWARD_PASS": 0,
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "Q_row_stride",
+      "value": 30
+    },
+    {
+      "parameter": "cos",
+      "buffer": "cos"
+    },
+    {
+      "parameter": "cos_row_stride",
+      "value": 3
+    },
+    {
+      "parameter": "sin",
+      "buffer": "sin"
+    },
+    {
+      "parameter": "sin_row_stride",
+      "value": 3
+    },
+    {
+      "parameter": "seqlen",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            30
+          ],
+          "file": "tests/interp/fixtures/family_c2/fast_rope_embedding-in-Q.tensor"
+        },
+        "cos": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c2/fast_rope_embedding-in-cos.tensor"
+        },
+        "sin": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c2/fast_rope_embedding-in-sin.tensor"
+        }
+      },
+      "expected": {
+        "Q": "tests/interp/fixtures/family_c2/fast_rope_embedding-out-Q.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Q",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        30
+      ]
+    }
+  ]
+}

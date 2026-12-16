@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "kv_cache_filling",
+    "lean": "VeriTile.Bench.Repairs.KvCacheFilling.original0Kernel",
+    "source": "bench/tritonbench_g/kv_cache_filling/kv_cache_filling.py::_fill_rows"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "DK": 3,
+    "DV": 2,
+    "CK": 3,
+    "CV": 2,
+    "BK": 4,
+    "BV": 2,
+    "POLICY": 0
+  },
+  "arguments": [
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "V",
+      "buffer": "V"
+    },
+    {
+      "parameter": "KC",
+      "buffer": "KC"
+    },
+    {
+      "parameter": "VC",
+      "buffer": "VC"
+    },
+    {
+      "parameter": "KSZ",
+      "buffer": "KSZ"
+    },
+    {
+      "parameter": "VSZ",
+      "buffer": "VSZ"
+    },
+    {
+      "parameter": "SRC",
+      "buffer": "SRC"
+    },
+    {
+      "parameter": "DST",
+      "buffer": "DST"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_filling-in-K.tensor"
+        },
+        "V": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_filling-in-V.tensor"
+        },
+        "KC": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_filling-in-KC.tensor"
+        },
+        "VC": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_filling-in-VC.tensor"
+        },
+        "KSZ": {
+          "dtype": "fp32",
+          "shape": [
+            1
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_filling-in-KSZ.tensor"
+        },
+        "VSZ": {
+          "dtype": "fp32",
+          "shape": [
+            1
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_filling-in-VSZ.tensor"
+        },
+        "SRC": {
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_filling-in-SRC.tensor"
+        },
+        "DST": {
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_filling-in-DST.tensor"
+        }
+      },
+      "expected": {
+        "KC": "tests/interp/fixtures/family_b2/kv_cache_filling-out-KC.tensor",
+        "VC": "tests/interp/fixtures/family_b2/kv_cache_filling-out-VC.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "KC",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        3
+      ]
+    },
+    {
+      "name": "VC",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        2
+      ]
+    }
+  ]
+}

@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "token_attn_llama2",
+    "lean": "VeriTile.Bench.Repairs.TokenAttnLlama2.FPValue.typedKernel",
+    "source": "bench/tritonbench_g/token_attn_llama2/token_attn_llama2.py::_fwd_kernel_token_att1"
+  },
+  "grid": [
+    2,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_DMODEL": 4,
+    "BLOCK_N": 4
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "sm_scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "B_Loc",
+      "buffer": "B_Loc"
+    },
+    {
+      "parameter": "B_Start_Loc",
+      "buffer": "B_Start_Loc"
+    },
+    {
+      "parameter": "B_Seqlen",
+      "buffer": "B_Seqlen"
+    },
+    {
+      "parameter": "max_input_len",
+      "value": 6
+    },
+    {
+      "parameter": "Att_Out",
+      "buffer": "Att_Out"
+    },
+    {
+      "parameter": "stride_b_loc_b",
+      "value": 6
+    },
+    {
+      "parameter": "stride_b_loc_s",
+      "value": 1
+    },
+    {
+      "parameter": "stride_qbs",
+      "value": 8
+    },
+    {
+      "parameter": "stride_qh",
+      "value": 4
+    },
+    {
+      "parameter": "stride_qd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kbs",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kd",
+      "value": 1
+    },
+    {
+      "parameter": "att_stride_h",
+      "value": 9
+    },
+    {
+      "parameter": "att_stride_bs",
+      "value": 1
+    },
+    {
+      "parameter": "kv_group_num",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/token_attn_llama2-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            10,
+            1,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/token_attn_llama2-in-K.tensor"
+        },
+        "B_Loc": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c1/token_attn_llama2-in-B_Loc.tensor"
+        },
+        "B_Start_Loc": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/token_attn_llama2-in-B_Start_Loc.tensor"
+        },
+        "B_Seqlen": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/token_attn_llama2-in-B_Seqlen.tensor"
+        }
+      },
+      "expected": {
+        "Att_Out": "tests/interp/fixtures/family_c1/token_attn_llama2-out-Att_Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Att_Out",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        9
+      ]
+    }
+  ]
+}

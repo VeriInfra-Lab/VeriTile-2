@@ -61,10 +61,10 @@ variable (s : BlockState) (R : RoundingModel)
 include hN in
 /-- Every output cell of the committed naive kernel reads as 0 through `readMem`. -/
 private theorem naive_out_reads_zero (s' : BlockState) (j : Fin blockSize)
-    (hExec : execR R ((naiveSoftmaxKernel xReg yReg blockSize).toAlgKernel) s = some s') :
+    (hExec : execR R ((naive_softmaxKernel xReg yReg blockSize).toAlgKernel) s = some s') :
     s'.readMem yReg (s.pid * blockSize + j.val) = 0 := by
   obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero hN.ne'
-  simp [execR, naiveSoftmaxKernel, stepStmtsR, stepStmtR, evalOpR.eq_def,
+  simp [execR, naive_softmaxKernel, stepStmtsR, stepStmtR, evalOpR.eq_def,
         Tile.bop, Tile.uop, NumericDType.add, NumericDType.mul, NumericDType.div,
         ComputeExpr.toAlgorithm?, Tile.reduceSumDrop,
         TileShape.axisDim, TileShape.eraseAxis, TileShape.insertAxisIndex] at hExec
@@ -184,9 +184,9 @@ private theorem twoLanes : TileShape.allIndices [2] = [(0, PUnit.unit), (1, PUni
 
 set_option maxHeartbeats 3000000 in
 private theorem correct_first (t : BlockState)
-    (run : execR .triv ((naiveSoftmaxKernel "x" "y" 2).toAlgKernel) zeroInputs = some t) :
+    (run : execR .triv ((naive_softmaxKernel "x" "y" 2).toAlgKernel) zeroInputs = some t) :
     t.mem "y" 0 = MemCell.of .bf16 (FloatDType.bf16.ofReal (1/2)) := by
-  simp [execR, naiveSoftmaxKernel, stepStmtsR, stepStmtR, evalOpR.eq_def,
+  simp [execR, naive_softmaxKernel, stepStmtsR, stepStmtR, evalOpR.eq_def,
         Tile.bop, Tile.uop, NumericDType.add, NumericDType.mul, NumericDType.div,
         ComputeExpr.toAlgorithm?, Tile.reduceSumDrop, TileShape.axisDim,
         TileShape.eraseAxis, TileShape.insertAxisIndex] at run
@@ -242,7 +242,7 @@ theorem wrong_not_cell : ¬ VeriTile.Equiv.CellEquiv (softmaxNaiveIO 2) (wrongIO
   have right := allocation.execR_flatten disjoint unused .triv _ zeroInputs
     (wrong_traceSafeR "x" "y" 2 (by decide) zeroInputs .triv allocation.extent
       (by decide) (by decide)) (wrong_flattenOk "x" "y" 2) rfl
-  change execR _ (allocation.flattenKernel ((naiveSoftmaxKernel "x" "y" 2).toAlgKernel)) _ = _ at hl
+  change execR _ (allocation.flattenKernel ((naive_softmaxKernel "x" "y" 2).toAlgKernel)) _ = _ at hl
   change execR _ (allocation.flattenKernel ((wrongKernel "x" "y" 2).toAlgKernel)) _ = _ at hr
   rw [left, el] at hl
   rw [right, er] at hr

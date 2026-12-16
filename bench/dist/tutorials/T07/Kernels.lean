@@ -42,6 +42,22 @@ def await_forward (word : RegionName) : Body :=
   libshmem_device.signal_wait_until(word, libshmem_device.NVSHMEM_CMP_EQ, value)
 }
 
+def putSegmentSignature : CallSignature where
+  pointers := [("ag_buffer_ptr", .fp16), ("signal_buffer_ptr", .i64)]
+  scalars := [("src_rank", .integer), ("elem_per_rank", .integer), ("size_per_elem", .integer),
+    ("signal_target", .integer), ("peer", .integer)]
+  constexpr := []
+
+def put_segment_signal (ag_buffer_ptr signal_buffer_ptr : RegionName) : Body :=
+    with_triton_signature putSegmentSignature in triton {
+  libshmem_device.putmem_signal_block(
+      ag_buffer_ptr + src_rank * elem_per_rank,
+      ag_buffer_ptr + src_rank * elem_per_rank,
+      elem_per_rank * size_per_elem,
+      signal_buffer_ptr + src_rank,
+      signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer)
+}
+
 /-- K17 computes the rank interval at runtime, before issuing this source wait. -/
 def waitSignature : CallSignature where
   pointers := [("ready_ptr", .i64)]

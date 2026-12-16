@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "kv_cache_copy",
+    "lean": "VeriTile.Bench.Repairs.KvCacheCopy.Source.sourceKernel",
+    "source": "bench/tritonbench_g/kv_cache_copy/kv_cache_copy.py::_copy_to_kvcache_seqlen1_kernel"
+  },
+  "grid": [
+    2,
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "HEAD_DIM": 4,
+    "KCACHE_X": 2
+  },
+  "arguments": [
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "V",
+      "buffer": "V"
+    },
+    {
+      "parameter": "KCache",
+      "buffer": "KCache"
+    },
+    {
+      "parameter": "VCache",
+      "buffer": "VCache"
+    },
+    {
+      "parameter": "BLOCK_TABLES",
+      "buffer": "BLOCK_TABLES"
+    },
+    {
+      "parameter": "context_lengths",
+      "buffer": "context_lengths"
+    },
+    {
+      "parameter": "stride_kt",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_vt",
+      "value": 4
+    },
+    {
+      "parameter": "stride_vh",
+      "value": 4
+    },
+    {
+      "parameter": "stride_vd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kcb",
+      "value": 8
+    },
+    {
+      "parameter": "stride_kch",
+      "value": 8
+    },
+    {
+      "parameter": "stride_kcsplit_x",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kcs",
+      "value": 2
+    },
+    {
+      "parameter": "stride_kcd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_vcb",
+      "value": 8
+    },
+    {
+      "parameter": "stride_vch",
+      "value": 8
+    },
+    {
+      "parameter": "stride_vcs",
+      "value": 4
+    },
+    {
+      "parameter": "stride_vcd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bts",
+      "value": 2
+    },
+    {
+      "parameter": "stride_btb",
+      "value": 1
+    },
+    {
+      "parameter": "block_size",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            1,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_copy-in-K.tensor"
+        },
+        "V": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            1,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_copy-in-V.tensor"
+        },
+        "KCache": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            1,
+            2,
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_copy-in-KCache.tensor"
+        },
+        "VCache": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            1,
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_copy-in-VCache.tensor"
+        },
+        "BLOCK_TABLES": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_copy-in-BLOCK_TABLES.tensor"
+        },
+        "context_lengths": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/kv_cache_copy-in-context_lengths.tensor"
+        }
+      },
+      "expected": {
+        "KCache": "tests/interp/fixtures/family_b2/kv_cache_copy-out-KCache.tensor",
+        "VCache": "tests/interp/fixtures/family_b2/kv_cache_copy-out-VCache.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "KCache",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        1,
+        2,
+        2,
+        2
+      ]
+    },
+    {
+      "name": "VCache",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        1,
+        2,
+        4
+      ]
+    }
+  ]
+}

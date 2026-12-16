@@ -1,0 +1,18 @@
+warning: mathlib: repository '/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/mathlib' has local changes
+warning: batteries: repository '/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/batteries' has local changes
+/tmp/vt988-c1-stack-diagnostic.lean:12:16: error: unexpected token 'true'; expected term
+/tmp/vt988-c1-stack-diagnostic.lean:19:9: error: unexpected token 'false'; expected term
+/tmp/vt988-c1-stack-diagnostic.lean:21:0: error: Missing name after `end`: Expected the current scope name `AllToAllVdev2DOffset`
+
+Hint: To end the current scope `AllToAllVdev2DOffset`, specify its name:
+  end ̲A̲l̲l̲T̲o̲A̲l̲l̲V̲d̲e̲v̲2̲D̲O̲f̲f̲s̲e̲t̲
+/tmp/vt988-c1-stack-diagnostic.lean:25:43: error: unexpected token 'true'; expected term
+/tmp/vt988-c1-stack-diagnostic.lean:64:12: error: unexpected token 'false'; expected term
+/tmp/vt988-c1-stack-diagnostic.lean:72:71: error: unexpected token 'true'; expected term
+/tmp/vt988-c1-stack-diagnostic.lean:73:49: error: unexpected identifier; expected 'lemma'
+/tmp/vt988-c1-stack-diagnostic.lean:76:92: error: unexpected identifier; expected 'lemma'
+/tmp/vt988-c1-stack-diagnostic.lean:84:41: error: unexpected token 'partial'; expected ')'
+/tmp/vt988-c1-stack-diagnostic.lean:84:49: error: unexpected identifier; expected 'lemma'
+/tmp/vt988-c1-stack-diagnostic.lean:87:80: error: unexpected identifier; expected 'lemma'
+VeriTile.Bench.AllToAllVdev2DOffset.cw_trial_phases: axiom footprint ⊆ standard base ✓  ([])
+/tmp/vt988-c1-stack-diagnostic.lean:92:13: error(lean.unknownIdentifier): Unknown constant `original_not_cw_phases`

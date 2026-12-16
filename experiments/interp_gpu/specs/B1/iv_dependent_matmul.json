@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "iv_dependent_matmul",
+    "lean": "VeriTile.Bench.Repairs.IvDependentMatmulDotShape.Kernel.originalKernel",
+    "source": "bench/tritonbench_g/iv_dependent_matmul/iv_dependent_matmul.py::iv_dependent_matmul_kernel_i64"
+  },
+  "grid": [
+    4
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE_M": 2,
+    "BLOCK_SIZE_N": 4,
+    "BLOCK_SIZE_K": 4
+  },
+  "arguments": [
+    {
+      "parameter": "a_ptr",
+      "buffer": "a_ptr"
+    },
+    {
+      "parameter": "b_ptr",
+      "buffer": "b_ptr"
+    },
+    {
+      "parameter": "c_ptr",
+      "buffer": "c_ptr"
+    },
+    {
+      "parameter": "M",
+      "value": 3
+    },
+    {
+      "parameter": "N",
+      "value": 5
+    },
+    {
+      "parameter": "K",
+      "value": 6
+    },
+    {
+      "parameter": "stride_am",
+      "value": 6
+    },
+    {
+      "parameter": "stride_ak",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bk",
+      "value": 5
+    },
+    {
+      "parameter": "stride_bn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_cm",
+      "value": 5
+    },
+    {
+      "parameter": "stride_cn",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "a_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_b1/iv_dependent_matmul-in-a_ptr.tensor"
+        },
+        "b_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            6,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b1/iv_dependent_matmul-in-b_ptr.tensor"
+        }
+      },
+      "expected": {
+        "c_ptr": "tests/interp/fixtures/family_b1/iv_dependent_matmul-out-c_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "c_ptr",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        5
+      ]
+    }
+  ]
+}

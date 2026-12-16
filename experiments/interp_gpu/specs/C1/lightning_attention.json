@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "lightning_attention",
+    "lean": "VeriTile.Bench.Repairs.LightningAttention.KernelOnly.forwardKernel",
+    "source": "bench/tritonbench_g/lightning_attention/lightning_attention.py::_fwd_kernel"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "b": 1,
+    "h": 2,
+    "n": 3,
+    "d": 2,
+    "e": 4,
+    "BLOCK": 2,
+    "NUM_BLOCK": 2,
+    "BLOCK_MODEL": 2
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "query"
+    },
+    {
+      "parameter": "K",
+      "buffer": "key"
+    },
+    {
+      "parameter": "V",
+      "buffer": "value"
+    },
+    {
+      "parameter": "Out",
+      "buffer": "output"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "query": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/lightning_attention-in-query.tensor"
+        },
+        "key": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/lightning_attention-in-key.tensor"
+        },
+        "value": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/lightning_attention-in-value.tensor"
+        }
+      },
+      "expected": {
+        "output": "tests/interp/fixtures/family_c1/lightning_attention-out-output.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ]
+}

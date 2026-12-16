@@ -1,0 +1,245 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fused_recurrent_delta_backward",
+    "lean": "VeriTile.Bench.Repairs.FusedRecurrentDelta.Runtime.backwardKernel",
+    "source": "bench/tritonbench_g/fused_recurrent_delta/fused_recurrent_delta.py::fused_recurrent_bwd_kernel"
+  },
+  "grid": [
+    1,
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "K": 2,
+    "V": 2,
+    "BK": 2,
+    "BV": 2,
+    "USE_INITIAL_STATE": 1,
+    "IS_HEADWISE_BETA": 1,
+    "USE_DH0": 1,
+    "USE_DHT": 1
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "beta",
+      "buffer": "beta"
+    },
+    {
+      "parameter": "dht",
+      "buffer": "dht"
+    },
+    {
+      "parameter": "dh0",
+      "buffer": "dh0"
+    },
+    {
+      "parameter": "do",
+      "buffer": "do"
+    },
+    {
+      "parameter": "dq",
+      "buffer": "dq"
+    },
+    {
+      "parameter": "dk",
+      "buffer": "dk"
+    },
+    {
+      "parameter": "dv",
+      "buffer": "dv"
+    },
+    {
+      "parameter": "dbeta",
+      "buffer": "dbeta"
+    },
+    {
+      "parameter": "h0",
+      "buffer": "h0"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 6
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 6
+    },
+    {
+      "parameter": "NK",
+      "value": 1
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "B",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "T",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-in-v.tensor"
+        },
+        "do": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-in-do.tensor"
+        },
+        "beta": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-in-beta.tensor"
+        },
+        "dht": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-in-dht.tensor"
+        },
+        "h0": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-in-h0.tensor"
+        }
+      },
+      "expected": {
+        "dq": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-out-dq.tensor",
+        "dk": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-out-dk.tensor",
+        "dv": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-out-dv.tensor",
+        "dh0": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-out-dh0.tensor",
+        "dbeta": "tests/interp/fixtures/family_c2/fused_recurrent_delta_backward-out-dbeta.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "dq",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        3,
+        2
+      ]
+    },
+    {
+      "name": "dk",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        3,
+        2
+      ]
+    },
+    {
+      "name": "dv",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        3,
+        2
+      ]
+    },
+    {
+      "name": "dh0",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        2,
+        2
+      ]
+    },
+    {
+      "name": "dbeta",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        1,
+        2,
+        3,
+        2
+      ]
+    }
+  ]
+}

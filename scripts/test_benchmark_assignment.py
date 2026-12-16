@@ -27,7 +27,8 @@ class BenchmarkAssignment(unittest.TestCase):
                 self.assertTrue(task and task not in {".", ".."} and "/" not in task, "invalid task path component")
                 self.assertIn(row["family"], {"A1", "A2", "B1", "B2", "C1", "C2"})
                 self.assertEqual(row["source_at_39f6669c"], f"bench/tritonbench_g/{task}/{task}.py")
-                self.assertIn(row["schedule"], {"sequential", "single-schedule; concurrent follow-up"})
+                self.assertIn(row["schedule"], {"sequential", "single-schedule; concurrent follow-up",
+                                               "three schedules: sequential, round_robin, reducers_first"})
                 self.assertIn(row["i9_3_smoke"], {"0", "1"})
                 if row["i9_3_smoke"] == "1":
                     smoke += 1

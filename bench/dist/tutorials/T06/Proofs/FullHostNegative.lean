@@ -899,6 +899,7 @@ theorem eraseK11Acquire_race (tma : Bool) (x : Inputs) (w : CellWrites) :
     hlt, hi_red, hi_main, Or.inl rfl, Or.inr rfl, Or.inr rfl,
     fun h => h, no_hb_into_fresh_segment hi_main hfresh⟩
 
+/-- Signed (K-T06.2, #160). Deleting only one K11 acquire wait refutes `DRF` on the full host launch. -/
 theorem eraseK11Acquire_not_drf (tma : Bool) (x : Inputs) (w : CellWrites) :
     ¬ DRF (eraseK11Acquire tma w) (setup x bf16ZeroAmbient) := by
   intro hdrf
@@ -3472,7 +3473,7 @@ private theorem sample_ref_3 : SignedOutputs.reference sampleValues 3 = (10 : �
   rw [h2] at h1
   simpa using (Option.some.inj h1).symm
 
-/-- Concrete end-to-end wrong-output counterexample on `eraseWorldBarrier tma w`
+/-- Signed (K-T06.2, #160). Concrete end-to-end wrong-output counterexample on `eraseWorldBarrier tma w`
 for both `tma = false` and `tma = true`: on concrete inputs `[1, 2, 3, 4]`, there is a
 `Complete` run of the full host transcription with only T06:398 removed that computes
 `7` at `FinalFour.output 3` instead of the exact signed S7 reference `10` (and also
@@ -3499,6 +3500,7 @@ theorem eraseWorldBarrier_not_drf (tma : Bool) (x : Inputs) (w : CellWrites) :
   obtain ⟨sched, f, run, _, race⟩ := eraseWorldBarrier_race tma x w
   exact hdrf sched f run race
 
+/-- Signed (K-T06.2, #160). Deleting only T06:398 refutes `ImplementsAll` on the full host launch. -/
 theorem eraseWorldBarrier_not_implementsAll (tma : Bool) (w : CellWrites) :
     ¬ ImplementsAll (eraseWorldBarrier tma w) (setup sampleInputs bf16ZeroAmbient)
         (fun f => SignedOutputs.observation f 3 = some (SignedOutputs.reference sampleValues 3)) := by

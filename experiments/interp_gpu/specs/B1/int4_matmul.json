@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "int4_matmul",
+    "lean": "VeriTile.Bench.Repairs.Int4Matmul.KernelSource.sourceKernel",
+    "source": "bench/tritonbench_g/int4_matmul/int4_matmul.py::matmul_kernel"
+  },
+  "grid": [
+    4,
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE_M": 2,
+    "BLOCK_SIZE_N": 4,
+    "BLOCK_SIZE_K": 8,
+    "GROUP_SIZE_M": 2,
+    "SPLIT_K": 1
+  },
+  "arguments": [
+    {
+      "parameter": "a_ptr",
+      "buffer": "a_ptr"
+    },
+    {
+      "parameter": "b_ptr",
+      "buffer": "b_ptr"
+    },
+    {
+      "parameter": "c_ptr",
+      "buffer": "c_ptr"
+    },
+    {
+      "parameter": "bs_ptr",
+      "buffer": "bs_ptr"
+    },
+    {
+      "parameter": "bzp_ptr",
+      "buffer": "bzp_ptr"
+    },
+    {
+      "parameter": "M",
+      "value": 3
+    },
+    {
+      "parameter": "N",
+      "value": 8
+    },
+    {
+      "parameter": "K",
+      "value": 16
+    },
+    {
+      "parameter": "stride_am",
+      "value": 16
+    },
+    {
+      "parameter": "stride_ak",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bk",
+      "value": 8
+    },
+    {
+      "parameter": "stride_bn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_cm",
+      "value": 8
+    },
+    {
+      "parameter": "stride_cn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bsk",
+      "value": 8
+    },
+    {
+      "parameter": "stride_bsn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bzpk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bzpn",
+      "value": 1
+    },
+    {
+      "parameter": "group_size",
+      "value": 8
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "a_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            16
+          ],
+          "file": "tests/interp/fixtures/family_b1/int4_matmul-in-a_ptr.tensor"
+        },
+        "b_ptr": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            8
+          ],
+          "file": "tests/interp/fixtures/family_b1/int4_matmul-in-b_ptr.tensor"
+        },
+        "bs_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            8
+          ],
+          "file": "tests/interp/fixtures/family_b1/int4_matmul-in-bs_ptr.tensor"
+        },
+        "bzp_ptr": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            1
+          ],
+          "file": "tests/interp/fixtures/family_b1/int4_matmul-in-bzp_ptr.tensor"
+        }
+      },
+      "expected": {
+        "c_ptr": "tests/interp/fixtures/family_b1/int4_matmul-out-c_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "c_ptr",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        8
+      ]
+    }
+  ]
+}

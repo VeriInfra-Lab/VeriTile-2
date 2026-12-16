@@ -513,13 +513,145 @@ example (p : RegionName) : Body := triton {
   libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
 }
 
--- A thread-zero signal alone requires no barrier.
+-- #1577 item 2 (region-free elected-signal after-side check): CTA work after an
+-- elected thread-0 `signal_op` requires a closing CTA `__syncthreads()` or
+-- cooperative `barrier_on_this_grid` (optionally preceded by `quiet()`).
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
 example (p : RegionName) : Body := triton {
   lane = tid(0)
   if lane == 0 {
     libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
   }
   libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- #1577 item 2 probe: elected signal followed by CTA `tl.store` without barrier.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
+example (p q : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  tl.store(q, 0)
+}
+
+-- #1577 item 2 probe: `quiet()` without a closing exit barrier before CTA work.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
+example (p q : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+  tl.store(q, 0)
+}
+
+-- #1577 item 2 probe: trailing `quiet()` after elected release without closing barrier.
+/-- error: TritonDist: thread-0 release with quiet() requires a closing CTA __syncthreads() or cooperative barrier_on_this_grid -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+}
+
+-- #1577 item 2 probe: non-cooperative `barrier_on_this_grid` does not discharge exit.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
+example (p q g : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+  barrier_on_this_grid(g, false)
+  tl.store(q, 0)
+}
+
+-- #1577 item 2 probe: one-armed barrier leaves the else arm unbarriered.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
+example (p q : RegionName) (branch : Nat) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  if $(branch) == 0 {
+    __syncthreads()
+  }
+  tl.store(q, 0)
+}
+
+-- #1577 item 2 probe: loop back-edge without a closing barrier before the next iteration's CTA store.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work -/
+#guard_msgs in
+example (p q : RegionName) : Body := triton {
+  lane = tid(0)
+  for i in range(2) {
+    tl.store(q + i, 1)
+    __syncthreads()
+    if lane == 0 {
+      libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
+-- #1577 item 2 reverse controls:
+-- (a) terminal elected signal with no subsequent CTA work is accepted.
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+-- (b) closing `__syncthreads()` discharges subsequent CTA communication.
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  __syncthreads()
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- (c) A13 reading-3 exit window (`quiet()` then `__syncthreads()`) discharges subsequent CTA work.
+example (p q : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+  __syncthreads()
+  tl.store(q, 0)
+}
+
+-- (d) `quiet()` then cooperative `barrier_on_this_grid` discharges subsequent CTA work.
+example (p q g : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+  barrier_on_this_grid(g, true)
+  tl.store(q, 0)
+}
+
+-- (e) Conditional elected release discharged by a closing `__syncthreads()` before CTA work.
+example (p q : RegionName) (branch : Nat) : Body := triton {
+  lane = tid(0)
+  if $(branch) == 0 {
+    if lane == 0 {
+      libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+  __syncthreads()
+  tl.store(q, 1)
 }
 
 -- A second thread-zero signal does not discharge the first wait.
@@ -553,6 +685,66 @@ example : ((emissions (k4Args 0) 3 (releaseAfterScalar "flag")).map
       .bump ⟨.phase cta 0,.add,1,.atomic .cta .release⟩,
       .wait (.phase cta 0) .ge 1 (.atomic .cta .acquire),
       .bump ⟨.word ⟨.global 1,"flag",0⟩,.set,7,.shmem .release⟩] := by rfl'
+
+-- D3 L147, L149, L306: a `range` loop of signals in the thread-0 branch. Thread 0
+-- issues them in program order, as for the unrolled sequence.
+private def releaseLoop (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  n = tl.program_id(0) + 2
+  if lane == 0 {
+    for i in range(n) {
+      libshmem_device.signal_op(p + i, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
+example : ((emissions (k4Args 0) 8 (releaseLoop "flag")).map
+    (List.map (·.event))) = some [
+      .bump ⟨.phase cta 0,.add,1,.atomic .cta .release⟩,
+      .wait (.phase cta 0) .ge 1 (.atomic .cta .acquire),
+      .bump ⟨.word ⟨.global 1,"flag",0⟩,.set,7,.shmem .release⟩,
+      .bump ⟨.word ⟨.global 1,"flag",1⟩,.set,7,.shmem .release⟩] := by rfl'
+
+-- Reverse control: a loop header that reads the thread index elects no thread.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  if lane == 0 {
+    for i in range(lane + 1) {
+      libshmem_device.signal_op(p + i, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
+-- Reverse control: a loop header that reads CTA memory is refused, as an `if`
+-- condition that does.
+/-- error: TritonDist: thread-0 release operands must not perform a CTA memory access -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  if lane == 0 {
+    for i in range(tl.load(p)) {
+      libshmem_device.signal_op(p + i, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
+-- Reverse control: a store in the loop body is not a signal.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  if lane == 0 {
+    for i in range(2) {
+      tl.store(p + i, 1)
+    }
+  }
+}
 
 -- Decision bm B: the original T04 handoff has no source CTA barrier.
 /-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
@@ -838,6 +1030,165 @@ example (p flag : RegionName) : Body := triton {
   with dl.simt_exec_region() as (lane, size) { st(p + lane, index_base) }
 }
 
+/-! D3 refusal inventory row 3 (#1534): a region in a launch-bounded loop is
+checked a second time from the loop's end flow, where every name the region
+wrote is CTA data. A local bound on both arms of an if/else (the lowered
+`val = a if c else b` of a lane callee), or inside a loop body before its use,
+is not a region input. -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      if lane < 3 { val = rank } else { val = 0 }
+      st(p + lane, val)
+      for k in range(2) {
+        w = rank + k
+        st(p + lane + k, w)
+      }
+    }
+  }
+}
+
+-- The local is CTA memory read before the region binds it.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  val = tl.load(p)
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      st(p + lane, val)
+      if lane < 3 { val = rank } else { val = 0 }
+    }
+  }
+}
+
+-- Bound on one arm only, the earlier trip's register reaches the store.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      if lane < 3 { val = rank }
+      st(p + lane, val)
+    }
+  }
+}
+
+-- A binding inside an inner loop body does not escape it.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      for k in range(2) { w = rank + k }
+      st(p + lane, w)
+    }
+  }
+}
+
+-- An inner loop header reads CTA memory.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  loaded = tl.load(p)
+  with dl.simt_exec_region() as (lane, size) {
+    for k in range(loaded) { st(p + lane + k, 1) }
+  }
+}
+
+/-! Follow-up #1637 (review 7680983268 of #1636): pin the four loop-carried and
+one-arm refusal probes (A, B, F, O) for `freeScoped`. -/
+
+-- Probe A (#1637): loop-carried read at region level inside `for nid`
+-- (reads `w` before rebinding `w = rank + 1`, so trip 2 would read trip 1's lane register).
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  w = rank
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      st(p + lane, w)
+      w = rank + 1
+    }
+  }
+}
+
+-- Probe B (#1637): loop-carried read of CTA data in an inner loop inside the region
+-- (reads `w` before rebinding `w = rank` inside `for k`).
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  w = tl.load(p)
+  with dl.simt_exec_region() as (lane, size) {
+    for k in range(2) {
+      st(p + lane + k, w)
+      w = rank
+    }
+  }
+}
+
+-- Probe F (#1637): if/else whose else arm binds `val` only inside a nested loop;
+-- the loop binding must not leak out of the else arm into the if/else intersection.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  val = tl.load(p)
+  with dl.simt_exec_region() as (lane, size) {
+    if lane < 3 { val = rank } else { for k in range(2) { val = 0 } }
+    st(p + lane, val)
+  }
+}
+
+-- Probe O (#1637): inside the launch loop, an inner loop whose body binds `w` on one arm
+-- only (`if k < 1 { w = rank }`), followed by a use.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  w = rank
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      for k in range(2) {
+        if k < 1 { w = rank + 1 }
+        st(p + lane + k, w)
+      }
+    }
+  }
+}
+
+-- Probe J (#1637, review 7680983268): loop-carried read in an inner loop header
+-- (`for k in range(n)` then `n = rank + 1` inside `for nid`); dropping header reads
+-- in `freeScoped` turns this from refused to silently accepted.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  n = rank
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      for k in range(n) { st(p + lane + k, 1) }
+      n = rank + 1
+    }
+  }
+}
+
 /-- The 1-D source has a scalar alias for the lane. Its other CTA path
 issues the complete signal-carrying put. -/
 private def k3 (p flag : RegionName) (bytes world rank value : Nat) : Body := triton {
@@ -1067,6 +1418,26 @@ example (p : RegionName) : Body := triton {
   st(p + y, $((1 : Nat)))
 }
 
+-- #1523: A14 elects thread 0 only through a name bound by `tid(0)` itself. `u` is
+-- derived from it and no thread has `u == 0`, so CTA 1 must not signal; the
+-- branch is not an elected signal and, without a closing barrier, is refused.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q : RegionName) : Body := triton {
+  t = tid(0)
+  u = t + 1
+  pid = tl.program_id(0)
+  if pid == 0 {
+    with dl.simt_exec_region() as (lane, size) {
+      st(q + lane, 1)
+    }
+  } else {
+    if u == 0 {
+      libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
 -- #1195 (A13): CTA-level __syncthreads() is refused after (or before) a SIMT or implicit
 -- tid region, whether at top level or nested in a loop or branch.
 
@@ -1156,6 +1527,67 @@ example (p : RegionName) : Body := triton {
   if pid == 0 {
     __syncthreads()
   }
+}
+
+-- #974 (#1328 / A13 follow-up): a literal false `barrier_on_this_grid` (positional or
+-- keyword, before or after a SIMT or implicit thread region, or nested in control flow)
+-- is refused at elaboration time beside #1195; runtime-flag callers and cooperative
+-- `true` callers must still elaborate.
+
+/-- error: TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  barrier_on_this_grid(p, false)
+}
+
+/-- error: TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  barrier_on_this_grid(p, use_cooperative=false)
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+}
+
+/-- error: TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  if pid == 0 {
+    for i in range(2) {
+      barrier_on_this_grid(p, false)
+    }
+  }
+}
+
+/-- error: TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  t = tid(0)
+  if t < 2 { st(p + t, 1) }
+  __syncthreads()
+  barrier_on_this_grid(p, use_cooperative=false)
+}
+
+-- #974 T2 (#1354 review): Python-spelled capitalized `False` flag is also refused.
+/-- error: TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  barrier_on_this_grid(p, use_cooperative=False)
+}
+
+-- Positive controls (#974): runtime-flag and cooperative-true callers in a SIMT-region
+-- kernel are not refused at elaboration time.
+example (p : RegionName) : Body := triton {
+  cooperative = false
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  barrier_on_this_grid(p, use_cooperative=cooperative)
+}
+
+example (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  barrier_on_this_grid(p, true)
 }
 
 #axiomsClean d1Projected
@@ -1422,8 +1854,51 @@ theorem secondRound :
       .fence (.shmem .release),Frontend.RegionHandoff.threadExit perCta c] := by
   exact ⟨by rfl',by rfl'⟩
 
+/-! A13 against W4 (#800, #974): a CTA with thread programs cannot use the CTA-level
+barriers of the non-cooperative grid barrier body. A literal false flag is refused at
+elaboration time above; a runtime-flag caller still elaborates and fails closed in
+`lowerW4` at projection time. -/
+
+private def w4AfterRegion (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  cooperative = false
+  with dl.simt_exec_region() as (t,n) { libshmem_device.fence() }
+  barrier_on_this_grid(p, cooperative)
+}
+
+/-- The events a cursor issues, until it finishes (`some true`), has no
+projection (`some false`) or runs out of fuel (`none`). -/
+private noncomputable def issued (args : LaunchArgs) :
+    Nat → Cursor → BlockState → List Event × Option Bool
+  | 0, _, _ => ([], none)
+  | fuel + 1, pc, state =>
+    match pc.prepare args state with
+    | none => ([], some Bool.false)
+    | some cut =>
+      match cut.next with
+      | none => ([], some Bool.true)
+      | some (g, rest) =>
+        let (es, r) := issued args fuel (rest.resume g []) cut.evaluated.state
+        (g.head.event :: es, r)
+
+set_option maxRecDepth 16000 in
+set_option maxHeartbeats 3000000 in
+/-- The CTA program that `regionPrograms` builds, with real A14 handoff words,
+issues its entry and exit handoffs and then has no projection at the W4 site. -/
+theorem w4RegionKernelUnprojected :
+    let c : Cta := ⟨0,[1]⟩
+    let body := w4AfterRegion "grid"
+    ((body.regionPrograms (roleArgs c) 2 initial globalCells ∅ perCta wordsValid
+        (fun _ _ _ _ => ⟨rfl,rfl⟩)).bind (·.head?)).map
+      (fun args => (args.agent, issued args 8 body.start
+        { (default : BlockState) with pids := DistState.programIds c.pid })) =
+      some (.cta c, ([Frontend.RegionHandoff.ctaEntry perCta c,
+        Frontend.RegionHandoff.ctaExit perCta c 1 2], some Bool.false)) := by
+  rfl'
+
 #axiomsClean actualRosters
 #axiomsClean secondRound
+#axiomsClean w4RegionKernelUnprojected
 #axiomsClean regionEvent_sameCta
 
 namespace K4Run

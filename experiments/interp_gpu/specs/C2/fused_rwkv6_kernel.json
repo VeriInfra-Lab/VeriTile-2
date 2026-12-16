@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fused_rwkv6_kernel",
+    "lean": "VeriTile.Bench.Repairs.FusedRwkv6KernelScalarABIChecked.originalKernel",
+    "source": "bench/tritonbench_g/fused_rwkv6_kernel/fused_rwkv6_kernel.py::fused_recurrent_rwkv6_fwd_kernel"
+  },
+  "grid": [
+    2,
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "B": 1,
+    "H": 2,
+    "T": 3,
+    "K": 5,
+    "V": 40,
+    "BK": 8,
+    "BV": 32,
+    "USE_INITIAL_STATE": 1,
+    "STORE_FINAL_STATE": 1,
+    "REVERSE": 0
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "w",
+      "buffer": "w"
+    },
+    {
+      "parameter": "u",
+      "buffer": "u"
+    },
+    {
+      "parameter": "o",
+      "buffer": "o"
+    },
+    {
+      "parameter": "h0",
+      "buffer": "h0"
+    },
+    {
+      "parameter": "ht",
+      "buffer": "ht"
+    },
+    {
+      "parameter": "s_k_h",
+      "value": 15
+    },
+    {
+      "parameter": "s_v_h",
+      "value": 120
+    },
+    {
+      "parameter": "scale",
+      "value": 0.375
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rwkv6_kernel-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rwkv6_kernel-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            40
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rwkv6_kernel-in-v.tensor"
+        },
+        "w": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rwkv6_kernel-in-w.tensor"
+        },
+        "u": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rwkv6_kernel-in-u.tensor"
+        },
+        "h0": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            5,
+            40
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rwkv6_kernel-in-h0.tensor"
+        }
+      },
+      "expected": {
+        "o": "tests/interp/fixtures/family_c2/fused_rwkv6_kernel-out-o.tensor",
+        "ht": "tests/interp/fixtures/family_c2/fused_rwkv6_kernel-out-ht.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "o",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        3,
+        40
+      ]
+    },
+    {
+      "name": "ht",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        5,
+        40
+      ]
+    }
+  ]
+}

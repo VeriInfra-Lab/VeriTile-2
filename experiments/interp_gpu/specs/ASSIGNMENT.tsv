@@ -160,7 +160,7 @@ softmax_reducev	C1	0		sequential	bench/tritonbench_g/softmax_reducev/softmax_red
 softmax_triton1	A2	0		sequential	bench/tritonbench_g/softmax_triton1/softmax_triton1.py
 softmax_triton2	A2	0		sequential	bench/tritonbench_g/softmax_triton2/softmax_triton2.py
 softmax_triton3	A2	0		sequential	bench/tritonbench_g/softmax_triton3/softmax_triton3.py
-spinning_lock_reduction	C2	0		single-schedule; concurrent follow-up	bench/tritonbench_g/spinning_lock_reduction/spinning_lock_reduction.py
+spinning_lock_reduction	C2	0		three schedules: sequential, round_robin, reducers_first	bench/tritonbench_g/spinning_lock_reduction/spinning_lock_reduction.py
 square_matrix	A1	1	square_kernel	sequential	bench/tritonbench_g/square_matrix/square_matrix.py
 streamk_matmul	C2	0		single-schedule; concurrent follow-up	bench/tritonbench_g/streamk_matmul/streamk_matmul.py
 swiglu_backward	A1	0		sequential	bench/tritonbench_g/swiglu_backward/swiglu_backward.py

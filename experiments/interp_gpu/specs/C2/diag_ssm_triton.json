@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "diag_ssm_triton",
+    "lean": "VeriTile.Bench.Repairs.DiagSsmTriton.forwardKernel",
+    "source": "bench/tritonbench_g/diag_ssm_triton/diag_ssm_triton.py::diag_ssm_forward_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 128
+  },
+  "arguments": [
+    {
+      "parameter": "s_ptr",
+      "buffer": "s_ptr"
+    },
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "lambda_ptr",
+      "buffer": "lambda_ptr"
+    },
+    {
+      "parameter": "y_ptr",
+      "buffer": "y_ptr"
+    },
+    {
+      "parameter": "length",
+      "value": 2
+    },
+    {
+      "parameter": "batch_size",
+      "value": 4
+    },
+    {
+      "parameter": "dim",
+      "value": 50
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "s_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            50
+          ],
+          "file": "tests/interp/fixtures/family_c2/diag_ssm_triton-in-s_ptr.tensor"
+        },
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            4,
+            50
+          ],
+          "file": "tests/interp/fixtures/family_c2/diag_ssm_triton-in-x_ptr.tensor"
+        },
+        "lambda_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            50
+          ],
+          "file": "tests/interp/fixtures/family_c2/diag_ssm_triton-in-lambda_ptr.tensor"
+        }
+      },
+      "expected": {
+        "y_ptr": "tests/interp/fixtures/family_c2/diag_ssm_triton-out-y_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "y_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        4,
+        50
+      ]
+    }
+  ]
+}

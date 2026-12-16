@@ -129,6 +129,30 @@ info: Trust assumptions used by usingA13:
 #guard_msgs in
 #print_trust_assumptions usingA13
 
+-- A13 reading 3 (#1476, owner list 18 item 1b): D3 is an affected kernel of A14.
+example : TrustAssumptions.simt_region_handoff.affectedKernels =
+    ["D1 cp_from_recv_buf", "K3", "K4", "D2 all_to_all_v_2d_kernel",
+      "D3 all_to_all_v_2d_inter_node_kernel"] := rfl
+
+-- A13 reading 3 is signed (2026-12-15, owner list 34); reading (b′) is signed
+-- (2026-12-14, owner list 29; D3 row 5, C16 accepted).
+example : TrustAssumptions.simt_region_handoff.sourceOrRationale =
+    ("PrimitiveSources.md A14, signed on #840; lane-source call clause signed on #183 " ++
+     "(2026-12-06); A13 readings 1-2 for lane-source paths signed on #1476 (2026-12-12); " ++
+     "A13 reading 3 for lane-source paths signed on #1534 (2026-12-15) (D3 repairs C8 and C11: thread 0's SET " ++
+     "signals precede, in the CTA's program order, the quiet that immediately follows them). " ++
+     "A13 reading (b′) for lane-source paths signed on #1534 (2026-12-14) (D3 repair C16: a " ++
+     "__syncthreads immediately after thread 0's branch closes the implicit region A14 reads there). " ++
+     "Same-CTA entry and exit handoffs for explicit regions, " ++
+     "source-checked implicit regions and checked lane-source calls at 7908e4ea.") := rfl
+
+-- Reading 4's second assumption (G3, presented for signature with reading 4): the
+-- metadata text carries no status or PR reference, so signing does not change it.
+example : TrustAssumptions.warp_quiet_completes_warp_calls.sourceOrRationale =
+    ("PrimitiveSources.md A14, reading 4 for lane-source paths (warp-strided puts), second " ++
+     "assumption: a warp's earlier warp-scope calls complete only once every thread of that " ++
+     "warp has called quiet. NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged.") := rfl
+
 theorem usingA14 (h : Assumption.simt_region_handoff) : Assumption.simt_region_handoff := h
 
 /--
@@ -148,6 +172,48 @@ info: Trust assumptions used by usingA15:
 -/
 #guard_msgs in
 #print_trust_assumptions usingA15
+
+example : TrustAssumptions.d6_fixed_allgather_gathered.affectedKernels =
+    ["D6 kernel_consumer_m_parallel_scatter_group_gemm"] := rfl
+
+theorem usingA20 (h : Assumption.d6_fixed_allgather_gathered) : Assumption.d6_fixed_allgather_gathered := h
+
+/--
+info: Trust assumptions used by usingA20:
+  d6_fixed_allgather_gathered (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA20
+
+example : TrustAssumptions.d4_ring_signal_fence_cumulative.affectedKernels =
+    ["D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"] := rfl
+
+example : TrustAssumptions.d4_ring_signal_wait_acquire.affectedKernels =
+    ["D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"] := rfl
+
+theorem usingA21A22 (hf : Assumption.d4_ring_signal_fence_cumulative)
+    (hw : Assumption.d4_ring_signal_wait_acquire) :
+    Assumption.d4_ring_signal_fence_cumulative ∧ Assumption.d4_ring_signal_wait_acquire := ⟨hf, hw⟩
+
+/--
+info: Trust assumptions used by usingA21A22:
+  d4_ring_signal_fence_cumulative (semantic source)
+  d4_ring_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA21A22
+
+example : TrustAssumptions.d3_signal_wait_acquire.affectedKernels =
+    ["D3 all_to_all_v_2d_inter_node_kernel"] := rfl
+
+theorem usingA23 (h : Assumption.d3_signal_wait_acquire) : Assumption.d3_signal_wait_acquire := h
+
+/--
+info: Trust assumptions used by usingA23:
+  d3_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA23
 
 example : TrustAssumptions.cuda_warp_shuffle_premise.sourceOrRationale = "PrimitiveSources.md §7 A16" := rfl
 
@@ -417,6 +483,35 @@ error: trust metadata 'VeriTile.Tests.TrustAssumptions.mismatchedMetadata' does 
 -/
 #guard_msgs (error) in
 attribute [trust_assumption mismatchedMetadata] falseFixture
+
+-- #1301: every opaque guard of a defined registry entry must be listed as one
+-- of its components, or a theorem using only the guard would print `none`.
+-- The fixture reuses an existing opaque guard rather than declaring a new one.
+def guardedFixture (u : CurrentStreamOrder.Use) : Prop := True ∧ CurrentStreamOrder.ordered u
+
+def builtinOwners : Array Lean.Name := TrustAssumptions.builtinTrustAssumptionDeclarations.map Prod.fst
+
+/-- The built-in components with the B3(b) join guard left out. -/
+def withoutJoinGuard : Array (Lean.Name × Lean.Name) :=
+  TrustAssumptions.builtinTrustAssumptionComponents.filter (·.2 != ``StreamJoinOrder.ordered)
+
+/--
+error: guard 'VeriTile.Dist.CurrentStreamOrder.ordered' of trust assumption 'VeriTile.Tests.TrustAssumptions.guardedFixture' is not a registered component
+-/
+#guard_msgs (error) in
+run_meta checkGuardsAreComponents #[``guardedFixture] #[]
+
+#guard_msgs in
+run_meta checkGuardsAreComponents #[``guardedFixture] #[(``guardedFixture, ``CurrentStreamOrder.ordered)]
+
+#guard_msgs in
+run_meta checkGuardsAreComponents builtinOwners TrustAssumptions.builtinTrustAssumptionComponents
+
+/--
+error: guard 'VeriTile.Dist.StreamJoinOrder.ordered' of trust assumption 'VeriTile.Dist.Assumption.same_rank_stream_join_order' is not a registered component
+-/
+#guard_msgs (error) in
+run_meta checkGuardsAreComponents builtinOwners withoutJoinGuard
 
 #axiomsClean usingA2AndA9
 #axiomsClean usingTranslation

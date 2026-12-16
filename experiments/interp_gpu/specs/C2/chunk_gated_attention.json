@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_gated_attention",
+    "lean": "VeriTile.Bench.Repairs.ChunkGatedAttention.NativeSource.cumKernel",
+    "source": "bench/tritonbench_g/chunk_gated_attention/chunk_gated_attention.py::chunk_gated_abc_fwd_kernel_cum"
+  },
+  "grid": [
+    16
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "T": 32,
+    "S": 64,
+    "BT": 16,
+    "BS": 16,
+    "BH": 2,
+    "PROGRAM_BASE": 0
+  },
+  "arguments": [
+    {
+      "parameter": "s",
+      "buffer": "s"
+    },
+    {
+      "parameter": "o",
+      "buffer": "o"
+    },
+    {
+      "parameter": "s_s_h",
+      "value": 2048
+    },
+    {
+      "parameter": "s_s_t",
+      "value": 64
+    },
+    {
+      "parameter": "s_s_d",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "s": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            32,
+            64
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gated_attention-in-s.tensor"
+        }
+      },
+      "expected": {
+        "o": "tests/interp/fixtures/family_c2/chunk_gated_attention-out-o.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "o",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        32,
+        64
+      ]
+    }
+  ]
+}

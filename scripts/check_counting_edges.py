@@ -2,7 +2,8 @@
 
 A counting edge on a `.delivered` counter is the delivery-wait route: a wait on the
 issuer's delivery count orders the transfer's delivery before the waiter. One on a
-`.word` counter is a marker edge. The owner's §5.9 Q4 (b) decision (2026-12-07) fixes
+`.word` counter with `.shmem` mode is a `signal` edge (NVSHMEM signal word); any other
+`.word` counter is a `marker` edge. The owner's §5.9 Q4 (b) decision (2026-12-07) fixes
 the reviewed sites: the six delivery and four marker edges of the §5.9 sign package §3,
 plus the other reviewed constructions listed below. A new one fails, and so does a
 listed one that is no longer found. The scan covers `bench/`, `VeriTile/` and the
@@ -36,6 +37,7 @@ SCOPE = ("bench/", "VeriTile/")
 # The definition and its general `CountingEdge.hb` lemma.
 DEFINITION = {("VeriTile/Dist/HB.lean", "VeriTile.Dist.CountingEdge.hb")}
 T06 = "bench/dist/tutorials/T06/"
+T04 = "bench/dist/tutorials/T04/"
 Q4B = "§5.9 sign package §3, owner decision Q4 (b) 2026-12-07"
 ALLOWLIST = {
     (T06 + "Proofs/BarrierOrder.lean", "VeriTile.Bench.T06.WorldBarrier.paired_delivery", "delivery"): Q4B,
@@ -58,6 +60,41 @@ ALLOWLIST = {
         "generic T05 marker-edge lemma used by the K11 BarrierSpec proof; outside §5.9",
     ("bench/dist/tutorials/T05/Proofs/PhysicalHB.lean", "VeriTile.Bench.T05.Aligned.Physical.countingEdge",
      "unclassified"): "transport of an existing edge to the sync-mapped history; keeps its counter, makes no new edge",
+    # Coordinator decision on #1536 (2026-12-12), review on #1539.
+    (T06 + "Proofs/FullHostPadding.lean", "VeriTile.Bench.T06.FullHost.Expanded.Pad.count", "unclassified"):
+        "#1536 FullHost padding: transport of an existing edge through a strictly monotone history embedding; "
+        "same counter, events, comparison and reach; inserted occurrences are empty segments or rank-local "
+        "acquires (Passive.onlyAddsTo)",
+    (T06 + "Proofs/FullHostPadding.lean", "VeriTile.Bench.T06.FullHost.Expanded.Pad.direct", "unclassified"):
+        "#1536 FullHost padding: DirectHB disjunct-wise transport; the CountingEdge disjunct is Pad.count",
+    # Coordinator decision on #1751 (2026-12-15, #1536 precedent), review comment 7727155045.
+    ("bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/RepairedHistOff.lean", "VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.HistEqOff.countingEdge_rev",
+     "unclassified"):
+        "#1534 D3 R rows: transport of an existing model edge to the HistEqOff-related lowered history; "
+        "same positions, events and counter; the window's onlyAddsTo carries over because the lowered "
+        "history writes less; no new edge",
+    ("bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/RepairedHistOff.lean", "VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.HistEqOff.directHB_rev",
+     "unclassified"):
+        "#1534 D3 R rows: DirectHB disjunct-wise transport to the HistEqOff-related lowered history; "
+        "the CountingEdge disjunct is HistEqOff.countingEdge_rev",
+    # owner decision on #1377 (2026-12-10): all four allowed; the two generic transports are private
+    (T04 + "Proofs/WholeCorrect.lean", "VeriTile.Bench.T04.WholeCorrect.counting_transfer", "unclassified"):
+        "#1373, K6 whole/projection only: transport of an existing projection edge to the HistMatch-matched whole "
+        "history; same positions, bump, counter and wait, waiter only the same-rank CTA for the b1 quiet",
+    (T04 + "Proofs/WholeCorrect.lean", "VeriTile.Bench.T04.WholeCorrect.direct_transfer", "delivery"):
+        "#1373, K6 whole/projection only: CountingEdge disjunct of a projection DirectHB passed to counting_transfer",
+    (T04 + "Proofs/WholeDrop.lean", "VeriTile.Bench.T04.WholeDrop.counting_transfer_bwd", "unclassified"):
+        "#1373, K6 whole/projection only: converse transport, whole edge to the matched projection edge, "
+        "used only for the drop-quiet race",
+    (T04 + "Proofs/WholeDrop.lean", "VeriTile.Bench.T04.WholeDrop.direct_transfer_bwd", "delivery"):
+        "#1373, K6 whole/projection only: CountingEdge disjunct of a whole DirectHB passed to counting_transfer_bwd",
+    # Owner decision (2026-12-14, #1562 comment 7685171843, option (a)):
+    # the first entry for an NVSHMEM signal word with multiple senders and EQ (not a marker).
+    ("bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/SourceExactHB.lean",
+     "VeriTile.Bench.MoeAllToAllInterNode.SourceExactHB.hb_meta_counting", "signal"):
+        "#1534 D3 source-exact launch (owner decision 2026-12-14, option (a)): "
+        "the first entry for an NVSHMEM signal word with multiple senders and EQ "
+        "(signal_pad[0], 8 release ADD 1 metadata puts waited EQ 8 at C3 on the destination rank)",
 }
 
 DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*"
@@ -87,7 +124,14 @@ def kind(code, offset):
     """The counter of the anonymous constructor after the construction site."""
     window = code[offset:offset + 600]
     counter = COUNTER.search(window, max(window.find("⟨"), 0))
-    return {"delivered": "delivery", "word": "marker"}[counter[1]] if counter else "unclassified"
+    if not counter:
+        return "unclassified"
+    if counter[1] == "delivered":
+        return "delivery"
+    after = window[counter.end():]
+    end = after.find("⟩")
+    tail = after[:end] if end != -1 else after[:160]
+    return "signal" if re.search(r"\.shmem\b", tail) else "marker"
 
 
 def scope(names, code):
@@ -142,7 +186,7 @@ def main():
     problems = check()
     if problems:
         print("\n".join(problems), file=sys.stderr)
-        print("A new delivery-wait or marker edge needs review under §5.9 Q4 (b) before it is added to ALLOWLIST "
+        print("A new delivery-wait, signal, or marker edge needs review under §5.9 Q4 (b) before it is added to ALLOWLIST "
               "in scripts/check_counting_edges.py with a one-line reason; for a moved or renamed declaration, "
               "update its key.", file=sys.stderr)
         return 1

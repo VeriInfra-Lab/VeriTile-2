@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "bmm_chunk_fwd",
+    "lean": "VeriTile.Bench.Repairs.BmmChunkFwd.originalKernel",
+    "source": "bench/tritonbench_g/bmm_chunk_fwd/bmm_chunk_fwd.py::_bmm_chunk_fwd_kernel_repaired"
+  },
+  "grid": [
+    4,
+    2,
+    4
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "IS_CAUSAL": 0,
+    "HAS_SEQ_IDX": 1,
+    "BLOCK_SIZE_M": 2,
+    "BLOCK_SIZE_N": 2,
+    "BLOCK_SIZE_K": 2
+  },
+  "arguments": [
+    {
+      "parameter": "a_ptr",
+      "buffer": "a_ptr"
+    },
+    {
+      "parameter": "b_ptr",
+      "buffer": "b_ptr"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "seq_idx_ptr",
+      "buffer": "seq_idx_ptr"
+    },
+    {
+      "parameter": "seqlen",
+      "value": 5
+    },
+    {
+      "parameter": "chunk_size",
+      "value": 3
+    },
+    {
+      "parameter": "K",
+      "value": 3
+    },
+    {
+      "parameter": "ngroups",
+      "value": 2
+    },
+    {
+      "parameter": "stride_a_batch",
+      "value": 30
+    },
+    {
+      "parameter": "stride_a_seqlen",
+      "value": 6
+    },
+    {
+      "parameter": "stride_a_head",
+      "value": 3
+    },
+    {
+      "parameter": "stride_ak",
+      "value": 1
+    },
+    {
+      "parameter": "stride_b_batch",
+      "value": 30
+    },
+    {
+      "parameter": "stride_b_seqlen",
+      "value": 6
+    },
+    {
+      "parameter": "stride_b_head",
+      "value": 3
+    },
+    {
+      "parameter": "stride_bk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_out_batch",
+      "value": 36
+    },
+    {
+      "parameter": "stride_out_chunk",
+      "value": 18
+    },
+    {
+      "parameter": "stride_out_head",
+      "value": 9
+    },
+    {
+      "parameter": "stride_outm",
+      "value": 3
+    },
+    {
+      "parameter": "stride_outn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_seq_idx_batch",
+      "value": 5
+    },
+    {
+      "parameter": "stride_seq_idx_seqlen",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "a_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5,
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/bmm_chunk_fwd-in-a_ptr.tensor"
+        },
+        "b_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5,
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/bmm_chunk_fwd-in-b_ptr.tensor"
+        },
+        "seq_idx_ptr": {
+          "dtype": "int64",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b1/bmm_chunk_fwd-in-seq_idx_ptr.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_b1/bmm_chunk_fwd-out-out_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        2,
+        2,
+        3,
+        3
+      ]
+    }
+  ]
+}

@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_linear_attn",
+    "lean": "VeriTile.Bench.Repairs.ChunkLinearAttn.forwardHKernel",
+    "source": "bench/tritonbench_g/chunk_linear_attn/chunk_linear_attn.py::chunk_linear_attn_fwd_kernel_h"
+  },
+  "grid": [
+    2,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "T": 80,
+    "K": 65,
+    "V": 65,
+    "BT": 64,
+    "BK": 64,
+    "BV": 64,
+    "NT": 2,
+    "USE_INITIAL_STATE": 1,
+    "STORE_FINAL_STATE": 1
+  },
+  "arguments": [
+    {
+      "parameter": "k",
+      "buffer": "key"
+    },
+    {
+      "parameter": "v",
+      "buffer": "value"
+    },
+    {
+      "parameter": "h",
+      "buffer": "history"
+    },
+    {
+      "parameter": "h0",
+      "buffer": "initial"
+    },
+    {
+      "parameter": "ht",
+      "buffer": "final"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 5200
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 65
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 5200
+    },
+    {
+      "parameter": "s_vo_t",
+      "value": 65
+    },
+    {
+      "parameter": "s_vo_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_h_h",
+      "value": 8450
+    },
+    {
+      "parameter": "s_h_t",
+      "value": 65
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "key": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            80,
+            65
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn-in-key.tensor"
+        },
+        "value": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            80,
+            65
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn-in-value.tensor"
+        },
+        "initial": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            65,
+            65
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn-in-initial.tensor"
+        }
+      },
+      "expected": {
+        "history": "tests/interp/fixtures/family_c2/chunk_linear_attn-out-history.tensor",
+        "final": "tests/interp/fixtures/family_c2/chunk_linear_attn-out-final.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "history",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        130,
+        65
+      ]
+    },
+    {
+      "name": "final",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        65,
+        65
+      ]
+    }
+  ]
+}

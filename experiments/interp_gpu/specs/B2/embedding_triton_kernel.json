@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "embedding_triton_kernel",
+    "lean": "VeriTile.Bench.Repairs.EmbeddingTritonKernel.sourceKernel",
+    "source": "bench/tritonbench_g/embedding_triton_kernel/embedding_triton_kernel.py::embedding_kernel_repaired"
+  },
+  "grid": [
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "hiden_size": 3,
+    "BLOCK_DMODEL": 4,
+    "BLOCK_N": 64,
+    "BLOCK_NN": 1
+  },
+  "arguments": [
+    {
+      "parameter": "weight",
+      "buffer": "weight"
+    },
+    {
+      "parameter": "input_ids",
+      "buffer": "input_ids"
+    },
+    {
+      "parameter": "out",
+      "buffer": "out"
+    },
+    {
+      "parameter": "vob_start_id",
+      "value": 1
+    },
+    {
+      "parameter": "vob_end_id",
+      "value": 4
+    },
+    {
+      "parameter": "stride_weight_seq",
+      "value": 3
+    },
+    {
+      "parameter": "stride_out_seq",
+      "value": 3
+    },
+    {
+      "parameter": "n_ctx",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "weight": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b2/embedding_triton_kernel-in-weight.tensor"
+        },
+        "input_ids": {
+          "dtype": "int32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b2/embedding_triton_kernel-in-input_ids.tensor"
+        }
+      },
+      "expected": {
+        "out": "tests/interp/fixtures/family_b2/embedding_triton_kernel-out-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out",
+      "dtype": "fp32",
+      "shape": [
+        5,
+        3
+      ]
+    }
+  ]
+}

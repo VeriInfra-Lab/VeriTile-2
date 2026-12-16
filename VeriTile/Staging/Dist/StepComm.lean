@@ -1,13 +1,13 @@
 /- C1 repair (#51): `step_comm_canonical_reachable`, proved.
 
-The signed `step_comm` (JudgmentSpec.lean) is false; two counterexamples are in
+The former C1 `step_comm` (deleted by #51 decision D3 (a)) is false; two counterexamples are in
 tests/lean/dist/StepCommAbstractWriter.lean (an abstract writer that changes
 `numRanks`) and tests/lean/dist/StepCommUnreachableStart.lean (an unreachable
 start whose waiting group puts a fence before a signal). The candidate below
 keeps the conclusion of `step_comm` and adds two premises: the launch writes
 cells with the canonical `putCell`, and the start is reachable from an initial
-configuration. It stays UNSIGNED until the user re-signs C1; `step_comm`
-itself is untouched. It lives here because `Reserves` and `Independent` are
+configuration. It is the signed C1 (bv package 2026-12-05, re-signed in the
+M6 round 2026-12-07). It lives here because `Reserves` and `Independent` are
 staging definitions.
 
 Proof outline. Both choices are agents (a delivery has no reservation), and
@@ -527,7 +527,7 @@ theorem step_transfer {l : Launch P} (sound : SoundLaunch l)
 end StepComm
 
 open StepComm in
-/-- UNSIGNED candidate replacing C1 (#51), proved. The signed `step_comm` is false
+/-- C1 (#51), signed (bv package 2026-12-05; M6 round 2026-12-07), proved. The former `step_comm` is false
 (tests/lean/dist/StepCommAbstractWriter.lean and StepCommUnreachableStart.lean); this
 version adds two premises and keeps its conclusion: the launch writes cells with the
 canonical `putCell`, and the start configuration is reachable from an initial one. -/

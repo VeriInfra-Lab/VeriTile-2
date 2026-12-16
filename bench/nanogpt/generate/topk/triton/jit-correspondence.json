@@ -1,0 +1,45 @@
+[
+  {
+    "python": "bench/nanogpt/generate/topk/triton/topk.py",
+    "lean": "bench/nanogpt/generate/topk/triton/Kernels.lean",
+    "python_function": "topk_filter_kernel",
+    "lean_definition": "topk_filter_kernel",
+    "signature_definition": "filterSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "Logits",
+          "fp32"
+        ],
+        [
+          "Out",
+          "fp32"
+        ]
+      ],
+      "scalars": [
+        [
+          "temperature",
+          "fp32"
+        ],
+        [
+          "top_k",
+          "fp32"
+        ]
+      ],
+      "constexpr": [
+        "V",
+        "BLOCK_V"
+      ],
+      "readPorts": [
+        "Logits"
+      ],
+      "writePorts": [
+        "Out"
+      ]
+    },
+    "expected_call_bindings": {
+      "temperature": "temperature",
+      "top_k": "top_k"
+    }
+  }
+]

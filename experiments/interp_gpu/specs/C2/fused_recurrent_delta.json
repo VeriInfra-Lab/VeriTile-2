@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fused_recurrent_delta",
+    "lean": "VeriTile.Bench.Repairs.FusedRecurrentDelta.Runtime.forwardKernel",
+    "source": "bench/tritonbench_g/fused_recurrent_delta/fused_recurrent_delta.py::fused_recurrent_fwd_kernel"
+  },
+  "grid": [
+    2,
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "K": 5,
+    "V": 10,
+    "BK": 8,
+    "BV": 8,
+    "USE_INITIAL_STATE": 1,
+    "STORE_FINAL_STATE": 1,
+    "IS_HEADWISE_BETA": 0
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "beta",
+      "buffer": "beta"
+    },
+    {
+      "parameter": "o",
+      "buffer": "o"
+    },
+    {
+      "parameter": "h0",
+      "buffer": "h0"
+    },
+    {
+      "parameter": "ht",
+      "buffer": "ht"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 15
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 30
+    },
+    {
+      "parameter": "scale",
+      "value": 0.375
+    },
+    {
+      "parameter": "B",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "T",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            10
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta-in-v.tensor"
+        },
+        "beta": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta-in-beta.tensor"
+        },
+        "h0": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            5,
+            10
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_delta-in-h0.tensor"
+        }
+      },
+      "expected": {
+        "v": "tests/interp/fixtures/family_c2/fused_recurrent_delta-out-v.tensor",
+        "o": "tests/interp/fixtures/family_c2/fused_recurrent_delta-out-o.tensor",
+        "ht": "tests/interp/fixtures/family_c2/fused_recurrent_delta-out-ht.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "v",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        3,
+        10
+      ]
+    },
+    {
+      "name": "o",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        3,
+        10
+      ]
+    },
+    {
+      "name": "ht",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        5,
+        10
+      ]
+    }
+  ]
+}

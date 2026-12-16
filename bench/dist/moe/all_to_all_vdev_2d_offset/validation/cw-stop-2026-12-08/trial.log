@@ -1,0 +1,590 @@
+warning: mathlib: repository '/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/mathlib' has local changes
+warning: batteries: repository '/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/batteries' has local changes
+⚠ [788/1026] Replayed VeriTile.Triton.DSL.Expansion.Common
+warning: VeriTile/Triton/DSL/Expansion/Common.lean:211:29: unused variable `ctx`
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [3359/3448] Replayed VeriTile.Triton.Semantics.EvalOp
+warning: VeriTile/Triton/Semantics/EvalOp.lean:404:8: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp ̵[̵e̵v̵a̵l̵O̵p̵]̵
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:412:8: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [e̵v̵a̵l̵O̵p̵,̵ ̵h]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:608:8: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp ̵[̵e̵v̵a̵l̵O̵p̵]̵
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:613:9: unused variable `hName`
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:623:8: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [e̵v̵a̵l̵O̵p̵,̵ ̵BlockState.setReg]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:630:8: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [e̵v̵a̵l̵O̵p̵,̵ ̵h]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:636:8: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [e̵v̵a̵l̵O̵p̵,̵ ̵hName, h]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:642:8: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [e̵v̵a̵l̵O̵p̵,̵ ̵hName, hDType, h]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:657:9: unused variable `hName`
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:673:14: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [e̵v̵a̵l̵O̵p̵,̵ ̵BlockState.setReg]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:674:14: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [e̵v̵a̵l̵O̵p̵,̵ ̵BlockState.setReg, hShape]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:675:12: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [e̵v̵a̵l̵O̵p̵,̵ ̵BlockState.setReg, hDType]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/EvalOp.lean:676:10: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [e̵v̵a̵l̵O̵p̵,̵ ̵BlockState.setReg, hName]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [3361/3448] Replayed VeriTile.Triton.Semantics.Step
+warning: VeriTile/Triton/Semantics/Step.lean:971:25: 'subst_vars' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Semantics/Step.lean:971:37: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Semantics/Step.lean:992:25: 'subst_vars' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Semantics/Step.lean:992:37: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Semantics/Step.lean:1013:25: 'subst_vars' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Semantics/Step.lean:1013:37: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Semantics/Step.lean:1036:8: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [e̵v̵a̵l̵O̵p̵,̵ ̵Tile.bop, NumericDType.add]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [3370/3448] Replayed VeriTile.Dist.Event.Counter
+warning: VeriTile/Dist/Event/Counter.lean:72:12: try 'simp' instead of 'simpa'
+
+Note: This linter can be disabled with `set_option linter.unnecessarySimpa false`
+⚠ [3384/3448] Replayed VeriTile.Triton.Semantics.BlockPtrEval
+warning: VeriTile/Triton/Semantics/BlockPtrEval.lean:63:71: This simp argument is unused:
+  Option.bind_some
+
+Hint: Omit it from the simp argument list.
+  simp only [List.map_cons, List.mapM_cons, evalOp, Tile.scalar, O̵p̵t̵i̵o̵n̵.̵b̵i̵n̵d̵_̵s̵o̵m̵e̵,̵ ̵ih]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/BlockPtrEval.lean:101:54: This simp argument is unused:
+  Option.bind_some
+
+Hint: Omit it from the simp argument list.
+  simp only [List.map_cons, List.mapM_cons, hc, O̵p̵t̵i̵o̵n̵.̵b̵i̵n̵d̵_̵s̵o̵m̵e̵,̵ ̵Tile.scalar, ih]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Semantics/BlockPtrEval.lean:116:25: This simp argument is unused:
+  Option.bind
+
+Hint: Omit it from the simp argument list.
+  simp only [evalOp, hp,̵ ̵O̵p̵t̵i̵o̵n̵.̵b̵i̵n̵d̵]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [3385/3448] Replayed VeriTile.Triton.Math.Attention
+warning: VeriTile/Triton/Math/Attention.lean:442:46: `Fin.coe_cast` has been deprecated: Use `Fin.val_cast` instead
+⚠ [3392/3448] Replayed VeriTile.Triton.Memory.Flatten
+warning: VeriTile/Triton/Memory/Flatten.lean:1996:44: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, m̵e̵m̵A̵c̵c̵e̵s̵s̵A̵c̵t̵i̵v̵e̵A̵d̵d̵r̵e̵s̵s̵S̵a̵f̵e̵,̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵]̵m̲e̲m̲A̲c̲c̲e̲s̲s̲A̲c̲t̲i̲v̲e̲A̲d̲d̲r̲e̲s̲s̲S̲a̲f̲e̲]̲ at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2004:72: This simp argument is unused:
+  evalOp
+
+Hint: Omit it from the simp argument list.
+  simp [FlatAlloc.flattenAccess, FlatAlloc.flattenMask, e̵v̵a̵l̵O̵p̵,̵evalOp_shiftAdd, IHoff,
+  ̲  ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲hoffs]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2005:20: This simp argument is unused:
+  evalOp_shiftAdd
+
+Hint: Omit it from the simp argument list.
+  simp [FlatAlloc.flattenAccess, FlatAlloc.flattenMask, evalOp, e̵v̵a̵l̵O̵p̵_̵s̵h̵i̵f̵t̵A̵d̵d̵,̵ ̵IHoff, hoffs]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2027:44: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, m̵e̵m̵A̵c̵c̵e̵s̵s̵A̵c̵t̵i̵v̵e̵A̵d̵d̵r̵e̵s̵s̵S̵a̵f̵e̵,̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵]̵m̲e̲m̲A̲c̲c̲e̲s̲s̲A̲c̲t̲i̲v̲e̲A̲d̲d̲r̲e̲s̲s̲S̲a̲f̲e̲]̲ at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2041:20: This simp argument is unused:
+  evalOp_shiftAdd
+
+Hint: Omit it from the simp argument list.
+  simp [FlatAlloc.flattenAccess, FlatAlloc.flattenMask, evalOp, e̵v̵a̵l̵O̵p̵_̵s̵h̵i̵f̵t̵A̵d̵d̵,̵ ̵IHoff, hoffs]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2046:32: This simp argument is unused:
+  evalOp_shiftAdd
+
+Hint: Omit it from the simp argument list.
+  simp [FlatAlloc.flattenAccess, FlatAlloc.flattenMask, evalOp, e̵v̵a̵l̵O̵p̵_̵s̵h̵i̵f̵t̵A̵d̵d̵,̵ ̵IHoff, hoffs,
+  ̲  ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲IHm, hm]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2078:44: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, m̵e̵m̵A̵c̵c̵e̵s̵s̵A̵c̵t̵i̵v̵e̵A̵d̵d̵r̵e̵s̵s̵S̵a̵f̵e̵,̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵]̵m̲e̲m̲A̲c̲c̲e̲s̲s̲A̲c̲t̲i̲v̲e̲A̲d̲d̲r̲e̲s̲s̲S̲a̲f̲e̲]̲ at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2096:20: This simp argument is unused:
+  evalOp_shiftAdd
+
+Hint: Omit it from the simp argument list.
+  simp [FlatAlloc.flattenAccess, FlatAlloc.flattenMask, evalOp, e̵v̵a̵l̵O̵p̵_̵s̵h̵i̵f̵t̵A̵d̵d̵,̵ ̵IHoff, hoffs]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2101:32: This simp argument is unused:
+  evalOp_shiftAdd
+
+Hint: Omit it from the simp argument list.
+  simp [FlatAlloc.flattenAccess, FlatAlloc.flattenMask, evalOp, e̵v̵a̵l̵O̵p̵_̵s̵h̵i̵f̵t̵A̵d̵d̵,̵ ̵IHoff, hoffs,
+  ̲  ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲IHm, hm]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2106:36: This simp argument is unused:
+  evalOp_shiftAdd
+
+Hint: Omit it from the simp argument list.
+  simp [FlatAlloc.flattenAccess, FlatAlloc.flattenMask, evalOp, e̵v̵a̵l̵O̵p̵_̵s̵h̵i̵f̵t̵A̵d̵d̵,̵ ̵IHoff,
+  ̲  ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲ ̲hoffs, IHm, hm, IHo, ho]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2150:58: This simp argument is unused:
+  Region.cast_cast
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵c̵a̵s̵t̵,̵ ̵Region.cast_self]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2150:76: This simp argument is unused:
+  Region.cast_self
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, Region.cast_cast,̵ ̵R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵s̵e̵l̵f̵]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2186:62: This simp argument is unused:
+  Region.cast_cast
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵c̵a̵s̵t̵,̵ ̵Region.cast_self]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2186:80: This simp argument is unused:
+  Region.cast_self
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, Region.cast_cast,̵ ̵R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵s̵e̵l̵f̵]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2241:66: This simp argument is unused:
+  Region.cast_cast
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵c̵a̵s̵t̵,̵ ̵Region.cast_self]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2241:84: This simp argument is unused:
+  Region.cast_self
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, Region.cast_cast,̵ ̵R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵s̵e̵l̵f̵]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2266:44: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, m̵e̵m̵A̵c̵c̵e̵s̵s̵A̵c̵t̵i̵v̵e̵A̵d̵d̵r̵e̵s̵s̵S̵a̵f̵e̵,̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵]̵m̲e̲m̲A̲c̲c̲e̲s̲s̲A̲c̲t̲i̲v̲e̲A̲d̲d̲r̲e̲s̲s̲S̲a̲f̲e̲]̲ at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2276:29: This simp argument is unused:
+  reduceIte
+
+Hint: Omit it from the simp argument list.
+  simp only [r̵e̵d̵u̵c̵e̵I̵t̵e̵,̵ ̵FlatAlloc.trTile, Region.cast_cast, Region.cast_self]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2276:58: This simp argument is unused:
+  Region.cast_cast
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵c̵a̵s̵t̵,̵ ̵Region.cast_self]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2276:76: This simp argument is unused:
+  Region.cast_self
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, Region.cast_cast,̵ ̵R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵s̵e̵l̵f̵]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2303:44: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, m̵e̵m̵A̵c̵c̵e̵s̵s̵A̵c̵t̵i̵v̵e̵A̵d̵d̵r̵e̵s̵s̵S̵a̵f̵e̵,̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵]̵m̲e̲m̲A̲c̲c̲e̲s̲s̲A̲c̲t̲i̲v̲e̲A̲d̲d̲r̲e̲s̲s̲S̲a̲f̲e̲]̲ at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2323:33: This simp argument is unused:
+  reduceIte
+
+Hint: Omit it from the simp argument list.
+  simp only [r̵e̵d̵u̵c̵e̵I̵t̵e̵,̵ ̵FlatAlloc.trTile, Region.cast_cast, Region.cast_self]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2323:62: This simp argument is unused:
+  Region.cast_cast
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵c̵a̵s̵t̵,̵ ̵Region.cast_self]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2323:80: This simp argument is unused:
+  Region.cast_self
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, Region.cast_cast,̵ ̵R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵s̵e̵l̵f̵]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2360:44: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, m̵e̵m̵A̵c̵c̵e̵s̵s̵A̵c̵t̵i̵v̵e̵A̵d̵d̵r̵e̵s̵s̵S̵a̵f̵e̵,̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵]̵m̲e̲m̲A̲c̲c̲e̲s̲s̲A̲c̲t̲i̲v̲e̲A̲d̲d̲r̲e̲s̲s̲S̲a̲f̲e̲]̲ at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2390:37: This simp argument is unused:
+  reduceIte
+
+Hint: Omit it from the simp argument list.
+  simp only [r̵e̵d̵u̵c̵e̵I̵t̵e̵,̵ ̵FlatAlloc.trTile, Region.cast_cast, Region.cast_self]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2390:66: This simp argument is unused:
+  Region.cast_cast
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵c̵a̵s̵t̵,̵ ̵Region.cast_self]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2390:84: This simp argument is unused:
+  Region.cast_self
+
+Hint: Omit it from the simp argument list.
+  simp only [reduceIte, FlatAlloc.trTile, Region.cast_cast,̵ ̵R̵e̵g̵i̵o̵n̵.̵c̵a̵s̵t̵_̵s̵e̵l̵f̵]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2642:27: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2656:27: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Memory/Flatten.lean:2669:27: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Memory/Flatten.lean:3248:19: This simp argument is unused:
+  FlatAlloc.trCarrier_blockPtr_region
+
+Hint: Omit it from the simp argument list.
+  simp only [FlatAlloc.trTile, F̵l̵a̵t̵A̵l̵l̵o̵c̵.̵t̵r̵C̵a̵r̵r̵i̵e̵r̵_̵b̵l̵o̵c̵k̵P̵t̵r̵_̵r̵e̵g̵i̵o̵n̵,̵FlatAlloc.trCarrier_blockPtr_address,
+                     FlatAlloc.trCarrier_blockPtr_inBounds]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:3250:19: This simp argument is unused:
+  FlatAlloc.trCarrier_blockPtr_inBounds
+
+Hint: Omit it from the simp argument list.
+  simp only [FlatAlloc.trTile, FlatAlloc.trCarrier_blockPtr_region,
+                     F̵l̵a̵t̵A̵l̵l̵o̵c̵.̵t̵r̵C̵a̵r̵r̵i̵e̵r̵_̵b̵l̵o̵c̵k̵P̵t̵r̵_̵a̵d̵d̵r̵e̵s̵s̵,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵F̵l̵a̵t̵A̵l̵l̵o̵c̵.̵t̵r̵C̵a̵r̵r̵i̵e̵r̵_̵b̵l̵o̵c̵k̵P̵t̵r̵_̵i̵n̵B̵o̵u̵n̵d̵s̵]̵F̲l̲a̲t̲A̲l̲l̲o̲c̲.̲t̲r̲C̲a̲r̲r̲i̲e̲r̲_̲b̲l̲o̲c̲k̲P̲t̲r̲_̲a̲d̲d̲r̲e̲s̲s̲]̲
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:3252:16: '(
+  funext i
+  simp only [FlatAlloc.trTile, FlatAlloc.trCarrier_blockPtr_region, FlatAlloc.trCarrier_blockPtr_address,
+    FlatAlloc.trCarrier_blockPtr_inBounds])' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Memory/Flatten.lean:3252:16: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: VeriTile/Triton/Memory/Flatten.lean:3974:27: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4000:27: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4025:27: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4062:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4102:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4125:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4179:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4212:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4266:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4304:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4376:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4419:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4505:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4555:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4641:10: This simp argument is unused:
+  Op.PointerAddressesSafeOn
+
+Hint: Omit it from the simp argument list.
+  simp only [MemAccess.ActiveAddressSafe, memAccessActiveAddressSafe,̵
+  ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵ ̵O̵p̵.̵P̵o̵i̵n̵t̵e̵r̵A̵d̵d̵r̵e̵s̵s̵e̵s̵S̵a̵f̵e̵O̵n̵] at haddr
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4708:25: This simp argument is unused:
+  Option.bind_eq_bind
+
+Hint: Omit it from the simp argument list.
+  simp only [Option.bind_e̵q̵_̵b̵i̵n̵d̵,̵ ̵O̵p̵t̵i̵o̵n̵.̵b̵i̵n̵d̵_̵some]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4712:29: This simp argument is unused:
+  Option.bind_eq_bind
+
+Hint: Omit it from the simp argument list.
+  simp only [Option.bind_e̵q̵_̵b̵i̵n̵d̵,̵ ̵O̵p̵t̵i̵o̵n̵.̵b̵i̵n̵d̵_̵some]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4719:33: This simp argument is unused:
+  Option.bind_eq_bind
+
+Hint: Omit it from the simp argument list.
+  simp only [̵O̵p̵t̵i̵o̵n̵.̵b̵i̵n̵d̵_̵e̵q̵_̵b̵i̵n̵d̵,̵ ̵O̵p̵t̵i̵o̵n̵.̵m̵a̵p̵_̵s̵o̵m̵e̵,̵[̲O̲p̲t̲i̲o̲n̲.̲m̲a̲p̲_̲s̲o̲m̲e̲,̲ Option.bind_some]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4933:27: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Memory/Flatten.lean:4974:27: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+warning: VeriTile/Triton/Memory/Flatten.lean:5014:27: 'simp_wf' tactic does nothing
+
+Note: This linter can be disabled with `set_option linter.unusedTactic false`
+ℹ [3398/3448] Replayed VeriTile.Dist.Frontend.TritonDist.Segments
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2295:0: 'VeriTile.Dist.Frontend.TritonDist.blockRangeMask_lane0_active' depends on axioms: [propext, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2296:0: 'VeriTile.Dist.Frontend.TritonDist.blockRangeMask_hasActiveLane' depends on axioms: [propext, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2297:0: 'VeriTile.Dist.Frontend.TritonDist.hasActiveLane_iff_activeLanes_nonempty' depends on axioms: [propext, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2298:0: 'VeriTile.Dist.Frontend.TritonDist.lower_memory_nonempty_iff_hasActiveLane' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2299:0: 'VeriTile.Dist.Frontend.TritonDist.lower_memory_bindingHasActiveLane_iff' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2530:0: 'VeriTile.Dist.Frontend.TritonDist.AtomicOp.apply_add' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2531:0: 'VeriTile.Dist.Frontend.TritonDist.AtomicOp.atElement_self' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2532:0: 'VeriTile.Dist.Frontend.TritonDist.atomicLanes_scalar' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2533:0: 'VeriTile.Dist.Frontend.TritonDist.atomicLanes_identity' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2534:0: 'VeriTile.Dist.Frontend.TritonDist.liftedLanes_regs' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2678:0: '_private.VeriTile.Dist.Frontend.TritonDist.Segments.0.VeriTile.Dist.Frontend.TritonDist.lowerSite_congr' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2717:0: '_private.VeriTile.Dist.Frontend.TritonDist.Segments.0.VeriTile.Dist.Frontend.TritonDist.stepPrefixStmt_eq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2718:0: 'VeriTile.Dist.Frontend.TritonDist.stepPrefixCode_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2746:0: '_private.VeriTile.Dist.Frontend.TritonDist.Segments.0.VeriTile.Dist.Frontend.TritonDist.iterationBindings_regs' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2904:0: 'VeriTile.Dist.Frontend.TritonDist.cutStmts_noAtomic' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2905:0: 'VeriTile.Dist.Frontend.TritonDist.Body.ofKernel_noAtomic' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:2906:0: 'VeriTile.Dist.Frontend.TritonDist.Cursor.prepare_ofKernel_noAtomic' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:3098:0: 'VeriTile.Dist.Frontend.TritonDist.Cursor.prepare_rest_returned_none' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:3355:0: 'VeriTile.Dist.Frontend.TritonDist.LaunchArgs.byteRangeRespects_univ' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:3356:0: 'VeriTile.Dist.Frontend.TritonDist.LaunchArgs.byteRangeRespects_of_static' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:3357:0: 'VeriTile.Dist.Frontend.TritonDist.Cursor.prepare_code_runs' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:3358:0: 'VeriTile.Dist.Frontend.TritonDist.Cursor.prepare_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:3975:0: 'VeriTile.Dist.Frontend.TritonDist.Body.start_validWork' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:3976:0: 'VeriTile.Dist.Frontend.TritonDist.Cursor.resume_validWork' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:3977:0: 'VeriTile.Dist.Frontend.TritonDist.Cursor.prepare_validWork' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:4614:0: 'VeriTile.Dist.Frontend.TritonDist.Body.start_readFree' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:4615:0: 'VeriTile.Dist.Frontend.TritonDist.Cursor.resume_readFree' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:4616:0: 'VeriTile.Dist.Frontend.TritonDist.Cursor.prepare_readFree' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:5215:0: 'VeriTile.Dist.Frontend.TritonDist.WorkRuns.split' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:5216:0: 'VeriTile.Dist.Frontend.TritonDist.liftedLanes_lane' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:5217:0: 'VeriTile.Dist.Frontend.TritonDist.Cursor.prepare_workRuns' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:5958:0: 'VeriTile.Dist.Frontend.TritonDist.evalOp_withRegs' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:5959:0: 'VeriTile.Dist.Frontend.TritonDist.Body.ofKernel_readBack_frame' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:5960:0: 'VeriTile.Dist.Frontend.TritonDist.exec_of_readBack' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: VeriTile/Dist/Frontend/TritonDist/Segments.lean:5961:0: 'VeriTile.Dist.Frontend.TritonDist.liftPrefix_fresh' depends on axioms: [propext, Classical.choice, Quot.sound]
+⚠ [3402/3448] Replayed VeriTile.Triton.DSL.PythonShapeTuples
+warning: VeriTile/Triton/DSL/PythonShapeTuples.lean:69:10: unused variable `indexing`
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+ℹ [3447/3448] Replayed bench.dist.moe.all_to_all_vdev_2d_offset.Kernels
+info: bench/dist/moe/all_to_all_vdev_2d_offset/Kernels.lean:456:0: VeriTile.Bench.AllToAllVdev2DOffset.original_tail_events: axiom footprint ⊆ standard base ✓  ([propext,
+ Quot.sound,
+ Classical.choice])
+info: bench/dist/moe/all_to_all_vdev_2d_offset/Kernels.lean:457:0: VeriTile.Bench.AllToAllVdev2DOffset.repaired_tail_events: axiom footprint ⊆ standard base ✓  ([propext,
+ Quot.sound,
+ Classical.choice])
+✖ [3448/3448] Building bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial (139s)
+trace: .> LEAN_PATH=/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/Cli/.lake/build/lib/lean:/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/batteries/.lake/build/lib/lean:/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/Qq/.lake/build/lib/lean:/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/aesop/.lake/build/lib/lean:/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/proofwidgets/.lake/build/lib/lean:/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/importGraph/.lake/build/lib/lean:/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/LeanSearchClient/.lake/build/lib/lean:/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/plausible/.lake/build/lib/lean:/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/packages/mathlib/.lake/build/lib/lean:/home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/build/lib/lean /home/argustest/.elan/toolchains/leanprover--lean4---v4.29.0/bin/lean /home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/Trial.lean -o /home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/build/lib/lean/bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/Trial.olean -i /home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/build/lib/lean/bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/Trial.ilean -c /home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/build/ir/bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/Trial.c --setup /home/argustest/.codex/worktrees/183-vdev-transcription/VeriTile-2/.lake/build/ir/bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/Trial.setup.json --json
+info: stderr:
+Stack overflow detected. Aborting.
+error: Lean exited with code 134
+Some required targets logged failures:
+- bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial
+error: build failed

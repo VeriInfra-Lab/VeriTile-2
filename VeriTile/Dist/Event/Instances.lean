@@ -250,6 +250,28 @@ theorem warpPhaseId_injective (named : List Nat) : Function.Injective (warpPhase
   unfold warpPhaseId at eq
   omega
 
+/-- Signed (#1362, owner list 9 of 2026-12-12); owner decision Q1 (a) on #89, 2026-12-09. The phase object of the
+whole-block barrier `T.sync_threads()`: one above the phase objects of the launch's
+`warps` warps, which `warpPhaseId named w` gives for `w < warps`. -/
+def blockPhaseId (named : List Nat) (warps : Nat) : Nat := named.foldr max 0 + 1 + warps
+
+/-- Signed (#1362, owner list 9 of 2026-12-12). The block barrier is not the CTA barrier object 0. -/
+theorem blockPhaseId_ne_cta (named : List Nat) (warps : Nat) : blockPhaseId named warps ≠ 0 := by
+  unfold blockPhaseId
+  omega
+
+/-- Signed (#1362, owner list 9 of 2026-12-12). The block barrier is no named barrier of the launch. -/
+theorem blockPhaseId_ne_named {named : List Nat} {id : Nat} (h : id ∈ named) (warps : Nat) :
+    blockPhaseId named warps ≠ id :=
+  warpPhaseId_ne_named h warps
+
+/-- Signed (#1362, owner list 9 of 2026-12-12). The block barrier is no warp barrier of the launch's warps; the
+premise `w < warps` is the one Q1 (a) accepts. -/
+theorem blockPhaseId_ne_warpPhaseId (named : List Nat) {warps w : Nat} (h : w < warps) :
+    blockPhaseId named warps ≠ warpPhaseId named w := by
+  unfold blockPhaseId warpPhaseId
+  omega
+
 private def phaseRound (cta : Cta) (id epoch n : Nat) : Instance :=
   let counter := Counter.phase cta id
   .barrier (.bump ⟨counter, .add, 1, .atomic .cta .release⟩)

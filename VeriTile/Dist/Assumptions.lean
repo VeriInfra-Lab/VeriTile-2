@@ -119,6 +119,33 @@ def t08_reset_before_peer_write : Prop := T08PeerWrite.resetOrdered
 /-- A18, T08 one node: own `scatter_bufs` reads before a peer's next-call writes (PrimitiveSources.md §7 A18). -/
 def t08_read_before_peer_write : Prop := T08PeerWrite.readOrdered
 
+/-- A19. The mbarrier phase, transaction-count and parity-wait reading of base TileLang
+kernel code (PrimitiveSources.md §7 A19; signed 2026-12-12, #1362). -/
+opaque tilelang_barrier_phase_reading : Prop
+
+/-- A20. The fixed D6 path's synchronous `all_gather_into_tensor` leaves the S7.2 allgather in
+the gathered buffer for the consumer launched next on the same stream (PrimitiveSources.md §7 A20). -/
+opaque d6_fixed_allgather_gathered : Prop
+
+/-- A21. In the fixed D4 ring consumer, the last arriver's `fence()` orders the earlier P2P writes
+of every CTA of the launch before its `signal_op`: the writer side (PrimitiveSources.md §7 A21). -/
+opaque d4_ring_signal_fence_cumulative : Prop
+
+/-- A22. In the fixed D4 ring consumer, the peer's loads after `signal_wait_until` and the block
+barrier see the P2P writes delivered before the signal it observed: the reader side
+(PrimitiveSources.md §7 A22). -/
+opaque d4_ring_signal_wait_acquire : Prop
+
+/-- A23. In the repaired D3 kernel, the reads that a thread makes after its own `signal_wait_until`
+see the P2P stores delivered before the signal update it observed: the reader side
+(PrimitiveSources.md §7 A23). -/
+opaque d3_signal_wait_acquire : Prop
+
+/-- Reading 4 (warp-strided puts, #1608; signed 2026-12-15, owner list 34), second assumption: a warp's earlier
+warp-scope calls complete only once every thread of that warp has called `quiet`.
+NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged. -/
+opaque warp_quiet_completes_warp_calls : Prop
+
 end Assumption
 
 namespace TrustAssumptions
@@ -175,7 +202,9 @@ def deepep_v1_volatile_load_relaxed : TrustAssumption :=
 def p2p_native_atomic_supported : TrustAssumption :=
   semantic `p2p_native_atomic_supported Assumption.p2p_native_atomic_supported
     "PrimitiveSources.md §7 A8. cudaDevP2PAttrNativeAtomicSupported is a platform condition, a property of the machine of a run, kept in the semantic-source class."
-    ["K1", "K11", "K15", "K16", "K25", "K26", "K28"]
+    ["K1", "K11", "K15", "K16", "K25", "K26", "K28",
+      "D2 all_to_all_v_2d_kernel", "D4 reduce_topk_reduce_scatter_a2a_intra_node_kernel",
+      "D5 reduce_topk_allreduce_kernel"]
 
 def grid_barrier_cooperative_sync : TrustAssumption :=
   semantic `grid_barrier_cooperative_sync Assumption.grid_barrier_cooperative_sync
@@ -203,7 +232,8 @@ def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : TrustAssumptio
   semantic `same_rank_current_stream_order
     (Assumption.same_rank_current_stream_order u)
     "For any rank r, any actual CUDA stream s of that rank, and any two distinct actions A and B issued by that rank in a source invocation, same-rank current-stream order means that if B starts, A's stream-ordered local work has already completed; the event model may enforce this order in the following cases only: A and B are submitted in that order to the same actual stream s; or A is submitted to s and B is a local host consumer executing after a successful explicit host synchronization independently established to cover the submitted prefix of s containing A. The use must identify the source site, both actions, the issuing rank and the stream, and establish the corresponding ordering condition. Mere host submission or return, equal rank alone, or two calls to a current-stream accessor without establishing the same actual stream do not suffice.\n\nRepresent the admitted local completion-to-start handoff using fresh model-private words belonging to rank r, disjoint from source input, output, payload, synchronization and other live bookkeeping cells, with matching GPU-scope release increments and acquire waits at the specified completion and start boundaries. When completion requires several local participants, the release increments follow the required participants' completion and the wait uses their checked count. These are bookkeeping occurrences only; no source operation or output observation uses the private words. The source operation's own contract determines what its completion means; the premise does not assert eventual completion, progress, a stronger memory-operation contract, or remote transfer completion by itself.\n\nIt orders nothing between ranks. The two endpoints and their private bookkeeping belong to the same issuing rank r, including when an action accesses a peer's address. Any inter-rank edge, collective completion, remote visibility, signal atomicity, release/acquire synchronization or other memory guarantee must be justified independently by the corresponding source operation and model rule. This assumption does not establish race freedom or termination. D4 (concurrent launches on different streams) and Q7 (entry order within a launch) are excluded. No cross-stream edge, including the incoming edge of an explicit wait on another stream, is supplied by this assumption; any such edge requires its own independently justified semantics."
-    ["K10", "K11", "K1", "K12", "Triton-distributed tutorial 01",
+    ["K10", "K11", "K1", "K6", "K12", "Triton-distributed tutorial 01",
+      "Triton-distributed tutorial 04",
       "Triton-distributed tutorial 05", "Triton-distributed tutorial 06",
       "Triton-distributed tutorial 07", "Triton-distributed tutorial 08",
       "D1 all_to_all_single_2d_kernel", "D1 cp_from_recv_buf",
@@ -212,7 +242,7 @@ def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : TrustAssumptio
 def same_rank_stream_join_order (u : StreamJoinOrder.Use) : TrustAssumption :=
   semantic `same_rank_stream_join_order (Assumption.same_rank_stream_join_order u)
     "For any rank r, any two distinct actual CUDA streams s and t of that rank, and a call `t.wait_stream(s)` issued by rank r in a source invocation, same-rank stream-join order means that every operation submitted to s by rank r before the call completes before any operation submitted to t by rank r after the call starts. Operations submitted to s after the call, and operations on t submitted before the call, are not ordered by it. This is the documented behaviour of PyTorch's `torch.cuda.Stream.wait_stream` (\"All future work submitted to this stream will wait until all kernels submitted to a given stream at the time of call complete\"). A use must identify the source line of the call, the two streams, the issuing rank and the submitted prefix of s that the call covers.\n\nRepresent the admitted handoff using fresh model-private words belonging to rank r, disjoint from source input, output, payload, synchronization and other live bookkeeping cells: GPU-scope release increments after the completion of each covered operation of s, and an acquire wait for their checked count before the start of the first later operation of t. Operations submitted to t after that first operation are ordered after it by `same_rank_current_stream_order`; this assumption does not separately provide that order. These are bookkeeping occurrences only; no source operation or output observation uses the private words. The premise does not assert that any covered operation completes, and it does not order operations that the call does not cover.\n\nIt orders nothing between ranks. Both streams, every ordered operation and the private bookkeeping belong to the same issuing rank r, including when an ordered operation accesses a peer's address. Any inter-rank edge, collective completion, remote visibility, signal atomicity, release/acquire synchronization or other memory guarantee must be justified independently by the corresponding source operation and model rule. This assumption does not establish race freedom or termination. D4 (concurrent launches on different streams) and Q7 (entry order within a launch) remain excluded, and the premise gives no ordering through any operation of another rank."
-    ["Triton-distributed tutorial 06"]
+    ["Triton-distributed tutorial 06", "Triton-distributed tutorial 08"]
 
 def documented_atomic_update_lowering : TrustAssumption where
   name := `documented_atomic_update_lowering
@@ -254,14 +284,20 @@ def triton_cta_single_barrier_participant : TrustAssumption :=
       "the CTA is the single participant of Counter.phase c 0 for __syncthreads. " ++
       "Races between threads inside the CTA are not visible at this granularity. " ++
       "A CTA with thread programs cannot also use this CTA-level barrier.")
-    ["K1", "Triton-distributed tutorial 01"]
+    ["K1", "Triton-distributed tutorial 01", "D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"]
 
 def simt_region_handoff : TrustAssumption :=
   semantic `simt_region_handoff Assumption.simt_region_handoff
     ("PrimitiveSources.md A14, signed on #840; lane-source call clause signed on #183 " ++
-     "(2026-12-06). Same-CTA entry and exit handoffs for explicit regions, " ++
+     "(2026-12-06); A13 readings 1-2 for lane-source paths signed on #1476 (2026-12-12); " ++
+     "A13 reading 3 for lane-source paths signed on #1534 (2026-12-15) (D3 repairs C8 and C11: thread 0's SET " ++
+     "signals precede, in the CTA's program order, the quiet that immediately follows them). " ++
+     "A13 reading (b′) for lane-source paths signed on #1534 (2026-12-14) (D3 repair C16: a " ++
+     "__syncthreads immediately after thread 0's branch closes the implicit region A14 reads there). " ++
+     "Same-CTA entry and exit handoffs for explicit regions, " ++
      "source-checked implicit regions and checked lane-source calls at 7908e4ea.")
-    ["D1 cp_from_recv_buf", "K3", "K4", "D2 all_to_all_v_2d_kernel"]
+    ["D1 cp_from_recv_buf", "K3", "K4", "D2 all_to_all_v_2d_kernel",
+      "D3 all_to_all_v_2d_inter_node_kernel"]
 
 def t05_host_scatter_copy : TrustAssumption :=
   semantic `t05_host_scatter_copy Assumption.t05_host_scatter_copy
@@ -283,6 +319,43 @@ def t08_read_before_peer_write : TrustAssumption :=
   semantic `t08_read_before_peer_write Assumption.t08_read_before_peer_write
     "PrimitiveSources.md §7 A18"
     ["Triton-distributed tutorial 08"]
+
+def tilelang_barrier_phase_reading : TrustAssumption :=
+  semantic `tilelang_barrier_phase_reading Assumption.tilelang_barrier_phase_reading
+    "PrimitiveSources.md §7 A19; TileLang 35850c06."
+    ["TileLang example_warp_specialize_gemm_barrierpipe_stage2.py"]
+
+def d6_fixed_allgather_gathered : TrustAssumption :=
+  semantic `d6_fixed_allgather_gathered Assumption.d6_fixed_allgather_gathered
+    ("PrimitiveSources.md §7 A20; Triton-distributed 7908e4ea, allgather_group_gemm_fixed.py " ++
+     "427-433: all_gather_into_tensor(..., async_op=False) before the consumer launch on the same stream.")
+    ["D6 kernel_consumer_m_parallel_scatter_group_gemm"]
+
+def d4_ring_signal_fence_cumulative : TrustAssumption :=
+  semantic `d4_ring_signal_fence_cumulative Assumption.d4_ring_signal_fence_cumulative
+    ("PrimitiveSources.md §7 A21; Triton-distributed 7908e4ea, moe_reduce_rs_fixed.py 724-730: " ++
+     "the acq_rel counter chain carries every CTA's P2P stores to the last arriver's fence() before signal_op.")
+    ["D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"]
+
+def d4_ring_signal_wait_acquire : TrustAssumption :=
+  semantic `d4_ring_signal_wait_acquire Assumption.d4_ring_signal_wait_acquire
+    ("PrimitiveSources.md §7 A22; Triton-distributed 7908e4ea, moe_reduce_rs_fixed.py 689-691 and " ++
+     "moe_utils.py 435: loads after signal_wait_until and __syncthreads() see the P2P stores delivered before the signal.")
+    ["D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"]
+
+def d3_signal_wait_acquire : TrustAssumption :=
+  semantic `d3_signal_wait_acquire Assumption.d3_signal_wait_acquire
+    ("PrimitiveSources.md §7 A23; Triton-distributed 7908e4ea with repair C16 (#1658), " ++
+     "all_to_all_vdev_2d_offset_inter_node_fixed.py 253, 290, 319 and 320: reads after a thread's own " ++
+     "signal_wait_until see the P2P stores delivered before the signal update it observed.")
+    ["D3 all_to_all_v_2d_inter_node_kernel"]
+
+def warp_quiet_completes_warp_calls : TrustAssumption :=
+  semantic `warp_quiet_completes_warp_calls Assumption.warp_quiet_completes_warp_calls
+    ("PrimitiveSources.md A14, reading 4 for lane-source paths (warp-strided puts), second " ++
+     "assumption: a warp's earlier warp-scope calls complete only once every thread of that " ++
+     "warp has called quiet. NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged.")
+    ["D3 all_to_all_v_2d_inter_node_kernel"]
 
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
@@ -308,13 +381,20 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.t05_host_scatter_copy, ``t05_host_scatter_copy),
       (``Assumption.cuda_warp_shuffle_premise, ``cuda_warp_shuffle_premise),
       (``Assumption.t08_reset_before_peer_write, ``t08_reset_before_peer_write),
-      (``Assumption.t08_read_before_peer_write, ``t08_read_before_peer_write)]
+      (``Assumption.t08_read_before_peer_write, ``t08_read_before_peer_write),
+      (``Assumption.tilelang_barrier_phase_reading, ``tilelang_barrier_phase_reading),
+      (``Assumption.d6_fixed_allgather_gathered, ``d6_fixed_allgather_gathered),
+      (``Assumption.d4_ring_signal_fence_cumulative, ``d4_ring_signal_fence_cumulative),
+      (``Assumption.d4_ring_signal_wait_acquire, ``d4_ring_signal_wait_acquire),
+      (``Assumption.d3_signal_wait_acquire, ``d3_signal_wait_acquire),
+      (``Assumption.warp_quiet_completes_warp_calls, ``warp_quiet_completes_warp_calls)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
 A dependency on a component is reported under its owner's registered name
 even when the enclosing proposition is not mentioned. -/
 def builtinTrustAssumptionComponents : Array (Name × Name) :=
   #[ (``Assumption.same_rank_current_stream_order, ``CurrentStreamOrder.ordered),
+     (``Assumption.same_rank_stream_join_order, ``StreamJoinOrder.ordered),
      (``Assumption.t08_reset_before_peer_write, ``T08PeerWrite.resetOrdered),
      (``Assumption.t08_read_before_peer_write, ``T08PeerWrite.readOrdered) ]
 

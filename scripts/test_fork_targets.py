@@ -382,7 +382,7 @@ class ForkTargetGates(unittest.TestCase):
 
     def test_compiled_audit_exempts_an_allowlisted_staging_sorry(self):
         module, _ = self.compiled_fixture('tests/lean', 'import VeriTile.Staging.Dist.JudgmentSpec\n'
-                                          'theorem usesStub : True := have _stub := @VeriTile.Dist.step_comm; trivial\n')
+                                          'theorem usesStub : True := have _stub := @VeriTile.Dist.detRaceFree_complete_eq_canonical; trivial\n')
         accepted = run('check_test_sorry.py', '--compiled', module)
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
         with tempfile.NamedTemporaryFile('w', suffix='.txt') as empty:
@@ -606,6 +606,8 @@ done
     def test_registered_proof_error_fails_gate(self):
         # Exercise the real registry, Lake and gate exit status without replaying unrelated targets.
         env, trace, gate = self.stubs(jobs='1', replay='0')
+        # The Lake stub forwards only the exact new batch, so each build runs as its own call.
+        env['VERITILE_GATE_BUILD_BATCH'] = '1'
         project = trace.parent / 'fixture'
         scripts = project / 'scripts'
         scripts.mkdir(parents=True)
@@ -685,7 +687,7 @@ done
 
     def test_gate_fails_a_job_that_records_no_exit_code(self):
         gate, events = self.stub_gate(kill='VeriTileInterp --replay')
-        self.assertNotEqual(gate.returncode, 0)
+        self.assertEqual(gate.returncode, 1)
         self.assertIn('exit ?  python3 scripts/check_fork_target.py VeriTileInterp --replay\n', gate.stdout)
         self.assertIn('exit 0  python3 scripts/check_fork_target.py VeriTileStaging\n', gate.stdout)
         # The gate stops the orphaned command instead of leaving it running; a slow init may leave it a zombie.
@@ -718,6 +720,20 @@ done
         # pkill -f local_gate.sh also TERMs the job shells and guards, which carry the gate's command line.
         gate, trace = self.replaying_stub_gate(ignore_int=True)
         subprocess.run(['pkill', '-TERM', '-s', str(gate.pid), '-f', 'scripts/local_gate.sh'], check=True)
+        self.assertEqual(gate.wait(timeout=TERM_BOUND), 130)
+        self.assert_replays_end(trace)
+
+    def test_gate_reports_term_when_only_replay_groups_match(self):
+        # Model a by-name TERM that reaches the job shells and their guards
+        # without relying on the main shell's own signal handler.
+        gate, trace = self.replaying_stub_gate(ignore_int=True)
+        replays = [int(line.split()[1]) for line in trace.read_text().splitlines()
+                   if line.startswith('replay ')]
+        groups = {os.getpgid(pid) for pid in replays}
+        self.assertEqual(len(groups), 4)
+        self.assertNotIn(gate.pid, groups)
+        subprocess.run(['pkill', '-TERM', '-s', str(gate.pid), '-g', ','.join(map(str, groups)),
+                        '-f', 'scripts/local_gate.sh'], check=True)
         self.assertEqual(gate.wait(timeout=TERM_BOUND), 130)
         self.assert_replays_end(trace)
 
@@ -1570,6 +1586,39 @@ class FrozenTablesAgainstBase(unittest.TestCase):
                                  text=True, capture_output=True, check=True).stdout.strip()
         accepted = self.check(witness_anchor=pr_head)
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
+    def test_hosted_skip_list_may_only_shrink(self):
+        # Owner decision of 2026-12-11 (list 5, item 5): a widened skip list drops signed statements
+        # from the hosted checks, so a new module needs the coordinator's override.
+        skip = self.repo / 'scripts/ci-hosted-skip.txt'
+        skip.parent.mkdir(exist_ok=True)
+        skip.write_text('# list\nbench.Big\tneeds 30 GiB\n')
+        self.commit()
+        introduced = self.check()  # no list at the merge base: no constraint
+        self.assertEqual(introduced.returncode, 0, introduced.stderr)
+        self.git('checkout', '-q', 'main')
+        self.git('merge', '-q', '--no-edit', 'pr')
+        self.git('checkout', '-q', 'pr')
+        skip.write_text('# list\nbench.Big\tneeds 31 GiB\n')  # a new reason is not a new module
+        self.commit()
+        reasoned = self.check()
+        self.assertEqual(reasoned.returncode, 0, reasoned.stderr)
+        self.assertIn('1 hosted-skip module(s), 0 new', reasoned.stdout)
+        skip.write_text('bench.Big\tneeds 31 GiB\nbench.Other\tneeds 20 GiB\n')
+        self.commit()
+        self.rejects('scripts/ci-hosted-skip.txt: bench.Other: added since merge base')
+        accepted = self.check(override='hosted-skip:bench.Other')
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn('[override] scripts/ci-hosted-skip.txt: bench.Other: added since merge base', accepted.stdout)
+        skip.write_text('# empty now\n')
+        self.commit()
+        shrunk = self.check()
+        self.assertEqual(shrunk.returncode, 0, shrunk.stderr)
+        self.assertIn('0 hosted-skip module(s), 0 new', shrunk.stdout)
+        # Deleting it would let a later PR start a new list without the override.
+        skip.unlink()
+        self.commit()
+        self.rejects('scripts/ci-hosted-skip.txt exists at the merge base')
 
     def test_self_witnessed_growth_requires_override(self):
         # Regression for #1089: adding a name to SELF_WITNESSED fails unless VERITILE_FROZEN_OVERRIDE

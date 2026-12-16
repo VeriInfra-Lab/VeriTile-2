@@ -2893,8 +2893,10 @@ private theorem roundEdge_arrive_ge4 {tma rows cols pid w init s}
     · obtain ⟨ia2, lt2, hia2⟩ := inv.arrBeforeGe4 r i_g hig 2; exact harr_ge1 2 i_g ia2 lt2 hia2
     · obtain ⟨ia3, lt3, hia3⟩ := inv.arrBeforeGe4 r i_g hig 3; exact harr_ge1 3 i_g ia3 lt3 hia3
 
-/-- Unconditional delivery-to-reader HB within one launch from the peer's K12 delivery to the destination's
-K13/K14 reader segment (`Trust assumptions: none`, zero new `CountingEdge`s). -/
+/-- Signed (K-T06.2, #160). Unconditional delivery-to-reader HB within one launch from the peer's K12 delivery to the destination's
+K13/K14 reader segment (`Trust assumptions: none`, zero new `CountingEdge`s). It neither assumes nor proves the
+§5.9 `Call.RunAdmitted`; the host stream order T06:398 → 405–406 is encoded in the launch (release/acquire on the
+synthetic stream cell), not derived from a registered B3(b) use. The row with `RunAdmitted` is #1434. -/
 theorem delivery_hb_reader_unconditional {tma rows cols pid w init cs f}
     (fresh : ∀ r : Fin 4, (init.cell (marker r)).readAs .nat = some 0)
     (run : Run (launch tma rows cols pid w) ((launch tma rows cols pid w).initial init) cs f)
@@ -4284,7 +4286,7 @@ theorem shard_completes {tma rows cols w init srcWords ownWords}
 #axiomsClean shard_completes
 #print_trust_assumptions shard_completes
 
-/-- Complete S4 judgment, an unsigned theorem over the signed S4 predicates (`ImplementsAll ∧ CanCompleteFromEveryPrefix ∧ Completes`)
+/-- Signed (K-T06.2, #160). Complete S4 judgment over the signed S4 predicates (`ImplementsAll ∧ CanCompleteFromEveryPrefix ∧ Completes`)
 for the arbitrary-shard K12 → §5.9 `HostBarrier` → K13/K14 launch: for every dispatch `tma`,
 every runtime shape `rows × cols`, every valid coordinate `u : Coordinate rows cols`, and
 every completed schedule, every coordinate `v` owned by `owner tma u` on every rank `r : Fin 4`
@@ -4774,7 +4776,7 @@ theorem erased_world_barrier_race {tma rows cols w init srcWords ownWords}
 #axiomsClean erased_world_barrier_race
 #print_trust_assumptions erased_world_barrier_race
 
-/-- Deleting T06:398 refutes signed `DRF` on the arbitrary-shard launch for every
+/-- Signed (K-T06.2, #160). Deleting T06:398 refutes signed `DRF` on the arbitrary-shard launch for every
 valid coordinate `u : Coordinate rows cols`. -/
 theorem erased_not_drf {tma rows cols w init srcWords ownWords}
     (u : Coordinate rows cols)

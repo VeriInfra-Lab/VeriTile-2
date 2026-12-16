@@ -172,91 +172,12 @@ reflect_kernel w_geglu_tanh_triton_bwd
 reflect_kernel w_swiglu_triton_bwd
 reflect_kernel w_triton_mul2_inplace
 
-/-! ### Local typed-file execution helpers (FP32/FP64/int32/int64/bool, in-place readback) -/
-
-private structure OutPort where
-  name : RegionName
-  dtype : DType
-  shape : List Nat
-  rowStride : Option Nat := none
-  inPlace : Bool := Bool.false
-
-private def OutPort.offset (port : OutPort) (logical : Nat) : Nat :=
-  match port.rowStride, port.shape with
-  | some stride, [_, cols] => logical / cols * stride + logical % cols
-  | _, _ => logical
-
-private def OutPort.contains (port : OutPort) (physical : Nat) : Bool :=
-  match port.rowStride, port.shape with
-  | some stride, [rows, cols] => physical / stride < rows && physical % stride < cols
-  | _, _ => physical < elementCount port.shape
-
-private def readRawBits (t : Tensor) (i : Nat) : Nat :=
-  let w := t.dtype.width
-  (t.data.extract (i * w) ((i + 1) * w)).data.foldr (fun b n => 256 * n + b.toNat) 0
-
-private def decodeCell (typedFloat : Bool) (t : Tensor) (i : Nat) : FP.Structural.Cell Float :=
-  let bits := readRawBits t i
-  match t.dtype with
-  | .fp32 =>
-    let v := (Float32.ofBits bits.toUInt32).toFloat
-    if typedFloat then .mk .fp32 v else .mk .real v
-  | .fp64 => .mk .real (Float.ofBits bits.toUInt64)
-  | .int32 =>
-    let signed : Int := if bits < 2^31 then Int.ofNat bits else Int.ofNat bits - (2^32 : Int)
-    .mk .int signed
-  | .int64 =>
-    let signed : Int := if bits < 2^63 then Int.ofNat bits else Int.ofNat bits - (2^64 : Int)
-    .mk .int signed
-  | .bool => .mk .bool (bits != 0)
-  | _ => .mk .real Float.nan
-
-private def inputDTypeSupported : DType → Bool
-  | .fp32 | .fp64 | .int32 | .int64 | .bool => Bool.true
-  | _ => Bool.false
-
-private def encodePort (initial : State Float) (s : State Float) (port : OutPort) : Except String Tensor := do
-  let mut bytes := ByteArray.empty
-  for i in [:elementCount port.shape] do
-    let phys := port.offset i
-    let cell ← match s.cells[(port.name, phys)]? with
-      | some c => pure c
-      | none =>
-        if port.inPlace then pure (initial.init port.name phys)
-        else throw s!"missing write to {port.name.name}[{i}]"
-    let bits ← match cell, port.dtype with
-      | .mk .real x, .fp32 | .mk .fp32 x, .fp32 => pure x.toFloat32.toBits.toNat
-      | .mk .real x, .fp64 => pure x.toBits.toNat
-      | .mk .bf16 x, .bf16 => pure (Binary64.bf16Bits x)
-      | .mk .bool b, .bool => pure (if b then 1 else 0)
-      | .mk .int z, .int32 => pure (BitVec.ofInt 32 z).toNat
-      | _, _ => throw s!"unexpected store dtype at {port.name.name}[{i}]"
-    for j in [:port.dtype.width] do bytes := bytes.push (bits >>> (8 * j)).toUInt8
-  return ⟨port.dtype, port.shape, bytes⟩
+/-! ### Typed-file execution through the shared `FileProgram` codec -/
 
 private def runA1 (sourceRounded : Bool) (dims : List Nat) (k : QKernel)
-    (inputs : List (RegionName × Tensor)) (outputs : List OutPort)
-    (initRegs : State Float → State Float := id)
-    (typedFloatInputs : Bool := Bool.false) : Except String (List Tensor) := do
-  unless inputs.all (fun (_, t) => inputDTypeSupported t.dtype) do
-    throw "unsupported input tensor dtype"
-  let baseInitial : State Float := {
-    init := fun region i => Id.run do
-      let some t := inputs.lookup region | return .mk .real Float.nan
-      if i ≥ elementCount t.shape then return .mk .real Float.nan
-      return decodeCell typedFloatInputs t i
-    pids := fun _ => 0, numPids := fun _ => 1
-    undef := fun d _ _ => FP.Structural.defaultValue d }
-  let initial := initRegs baseInitial
-  let s ← if sourceRounded then Binary64.runSourceRoundedGrid k dims initial
-    else do
-      let some st := runGrid Binary64.algebra k dims initial | throw "kernel execution failed"
-      pure st
-  for ((region, i), _) in s.cells.toList do
-    let some port := outputs.find? (·.name == region) |
-      throw s!"write to undeclared output {region.name}"
-    unless port.contains i do throw s!"write outside {region.name} at {i}"
-  outputs.mapM (encodePort initial s)
+    (inputs : List (RegionName × Tensor)) (outputs : List Port) : Except String (List Tensor) :=
+  if sourceRounded then runSourceRoundedFiles dims k inputs outputs
+  else runBinary64Files dims k inputs outputs
 
 private def intSetting (values : List (String × ℚ)) (key : String) : Except String Int := do
   let q ← setting values key
@@ -321,7 +242,7 @@ private def unaryVecEntry (inPort outPort : RegionName)
       throw s!"expected nonempty vector and grid X = ceil({nKey}/{bKey})"
     let [x] := ts | throw "expected one input vector"
     checkInput x .fp32 [n]
-    runA1 sourceRounded dims (kernel n b) [(inPort, x)] [⟨outPort, .fp32, [n], none, Bool.false⟩]
+    runA1 sourceRounded dims (kernel n b) [(inPort, x)] [⟨outPort, .fp32, [n], none⟩]
 
 private def binaryVecEntry (aPort bPort outPort : RegionName)
     (nKey blkKey : String) (blkConstexpr : Bool) (nConstexpr : Bool := Bool.false)
@@ -343,7 +264,7 @@ private def binaryVecEntry (aPort bPort outPort : RegionName)
     let [x, y] := ts | throw "expected two input vectors"
     checkInput x .fp32 [n]
     checkInput y .fp32 [n]
-    runA1 sourceRounded dims (kernel n b) [(aPort, x), (bPort, y)] [⟨outPort, .fp32, [n], none, Bool.false⟩]
+    runA1 sourceRounded dims (kernel n b) [(aPort, x), (bPort, y)] [⟨outPort, .fp32, [n], none⟩]
 
 /-! ### Per-task binders for specialized A1 kernels -/
 
@@ -373,7 +294,7 @@ private def applyPenaltyEntry (kernel : Nat → Nat → Nat → QKernel) : FileE
       [("Logits", logits), ("presence_penalty", pres), ("freqency_penalty", freq),
        ("repetition_penalty", rep), ("p_token_ids", tids), ("p_token_counts", tcnt),
        ("p_cumsum_seq_len", csum)]
-      [⟨"Logits", .fp32, [batch, sb], none, Bool.true⟩]
+      [⟨"Logits", .fp32, [batch, sb], none⟩]
 
 private def dropoutEntry (kernel : Nat → Nat → ℚ → QKernel) : FileEntry where
   inputs := ["x_ptr", "x_keep_ptr"]
@@ -392,7 +313,7 @@ private def dropoutEntry (kernel : Nat → Nat → ℚ → QKernel) : FileEntry 
     checkInput x .fp32 [n]
     checkInput keep .int32 [n]
     runA1 Bool.true dims (kernel n b p) [("x_ptr", x), ("x_keep_ptr", keep)]
-      [⟨"output_ptr", .fp32, [n], none, Bool.false⟩]
+      [⟨"output_ptr", .fp32, [n], none⟩]
 
 private def fifthOrderEntry (kernel : Nat → Nat → Nat → Nat → Nat → QKernel) : FileEntry where
   inputs := ["coord_ptr"]
@@ -414,7 +335,7 @@ private def fifthOrderEntry (kernel : Nat → Nat → Nat → Nat → Nat → QK
     let [coord] := ts | throw "expected coord_ptr"
     checkInput coord .fp32 [rows, 3]
     runA1 Bool.false dims (kernel b cN oN colOff oStride) [("coord_ptr", coord)]
-      [⟨"output_ptr", .fp32, [rows, 11], none, Bool.false⟩]
+      [⟨"output_ptr", .fp32, [rows, 11], none⟩]
 
 private def fusedActivationEntry (kernel : Nat → Nat → Nat → ℚ → Bool → QKernel) : FileEntry where
   inputs := ["x_ptr", "bias_ptr", "in_ptr"]
@@ -436,7 +357,7 @@ private def fusedActivationEntry (kernel : Nat → Nat → Nat → ℚ → Bool 
     checkInput inp .fp32 [xn]
     runA1 Bool.false dims (kernel nw xn b mult useSig)
       [("x_ptr", x), ("bias_ptr", bias), ("in_ptr", inp)]
-      [⟨"x_ptr", .fp32, [xn], none, Bool.true⟩]
+      [⟨"x_ptr", .fp32, [xn], none⟩]
 
 private def isfiniteEntry (kernel : Int → Int → Nat → Nat → Int → Int → QKernel) : FileEntry where
   inputs := ["in0_ptr"]
@@ -454,7 +375,7 @@ private def isfiniteEntry (kernel : Int → Int → Nat → Nat → Int → Int 
     let [x] := ts | throw "expected in0_ptr"
     checkInput x .fp32 [n]
     runA1 Bool.false dims (kernel inS outS n b 0 0) [("in0_ptr", x)]
-      [⟨"out0_ptr", .bool, [n], none, Bool.false⟩]
+      [⟨"out0_ptr", .bool, [n], none⟩]
 
 private def maskedAddEntry (kernel : Nat → ℚ → Nat → QKernel) : FileEntry where
   inputs := ["grad_ptr", "p_ptr", "p_mask_ptr"]
@@ -474,7 +395,7 @@ private def maskedAddEntry (kernel : Nat → ℚ → Nat → QKernel) : FileEntr
     checkInput p .fp32 [n]
     checkInput mask .int32 [n]
     runA1 Bool.true dims (kernel n alpha b) [("grad_ptr", grad), ("p_ptr", p), ("p_mask_ptr", mask)]
-      [⟨"grad_ptr", .fp32, [n], none, Bool.true⟩]
+      [⟨"grad_ptr", .fp32, [n], none⟩]
 
 private def powScalarTensorEntry
     (kernel : ℚ → Int → Int → Int → Int → Nat → Nat → Nat → Nat → Bool → QKernel) : FileEntry where
@@ -503,7 +424,7 @@ private def powScalarTensorEntry
     let [x] := ts | throw "expected in0_ptr"
     checkInput x .fp32 [s0]
     runA1 Bool.false dims (kernel val0 0 0 is0 os0 s0 nt tpc ts0 otc) [("in0_ptr", x)]
-      [⟨"out0_ptr", .fp32, [s0], none, Bool.false⟩] id Bool.true
+      [⟨"out0_ptr", .fp32, [s0], none⟩]
 
 private def reluStridedEntry
     (kernel : Int → Int → Int → Int → Nat → Nat → Nat → Nat → Bool → QKernel) : FileEntry where
@@ -531,7 +452,7 @@ private def reluStridedEntry
     let [x] := ts | throw "expected in0_ptr"
     checkInput x .fp32 [s0]
     runA1 Bool.false dims (kernel 0 0 is0 os0 s0 nt tpc ts0 otc) [("in0_ptr", x)]
-      [⟨"out0_ptr", .fp32, [s0], none, Bool.false⟩] id Bool.true
+      [⟨"out0_ptr", .fp32, [s0], none⟩]
 
 private def seededDropoutEntry
     (kernel : Nat → Int → (b : Nat) → Random.ArangeSizeDomain b → QKernel) : FileEntry where
@@ -541,8 +462,7 @@ private def seededDropoutEntry
   run cfg dims ts := do
     cfg.check ["BLOCK_SIZE"] ["n_elements", "p", "seed"]
     let n ← naturalSetting cfg.scalars "n_elements"
-    let pBits ← fp32BitsSetting cfg.scalars "p"
-    let pVal : Float := (Float32.ofBits pBits.bits.toNat.toUInt32).toFloat
+    let p ← fp32Setting cfg "p"
     let seed ← intSetting cfg.scalars "seed"
     let b ← naturalSetting cfg.constants "BLOCK_SIZE"
     let g ← gridX dims
@@ -551,9 +471,10 @@ private def seededDropoutEntry
       throw "seeded_dropout expects nonempty vector and grid X = ceil(n_elements/BLOCK_SIZE)"
     let [x] := ts | throw "expected x_ptr"
     checkInput x .fp32 [n]
-    runA1 Bool.false dims (kernel n seed b hb) [("x_ptr", x)]
-      [⟨"output_ptr", .fp32, [n], none, Bool.false⟩]
-      (fun st => st.setReg "p" .real [] (fun _ => pVal))
+    -- The body reads the runtime FP32 scalar `p` as a register; bind it before the body.
+    let .mk ins outs body := kernel n seed b hb
+    let k : QKernel := .mk ins outs (.assign .real [] "p" (.compute (.alg .fp32 (.const p))) :: body)
+    runA1 Bool.false dims k [("x_ptr", x)] [⟨"output_ptr", .fp32, [n], none⟩]
 
 private def squareMatrixEntry (kernel : Nat → Nat → Nat → Nat → QKernel) : FileEntry where
   inputs := ["input_ptr"]
@@ -571,7 +492,7 @@ private def squareMatrixEntry (kernel : Nat → Nat → Nat → Nat → QKernel)
     let [x] := ts | throw "expected input_ptr"
     checkInput x .fp32 [rows, inStride]
     runA1 Bool.false dims (kernel cols b inStride outStride) [("input_ptr", x)]
-      [⟨"output_ptr", .fp32, [rows, cols], some outStride, Bool.false⟩]
+      [⟨"output_ptr", .fp32, [rows, cols], some outStride⟩]
 
 private def swigluBackwardEntry
     (kernel : Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Bool → QKernel) : FileEntry where
@@ -600,9 +521,9 @@ private def swigluBackwardEntry
     for t in [x, y, dout] do checkInput t .fp32 [rows, cols]
     runA1 Bool.false dims (kernel sx sy sd so sdx sdy cols b recomp)
       [("X", x), ("Y", y), ("DOUT", dout)]
-      [⟨"OUT", .fp32, [rows, cols], none, Bool.false⟩,
-       ⟨"DX", .fp32, [rows, cols], none, Bool.false⟩,
-       ⟨"DY", .fp32, [rows, cols], none, Bool.false⟩]
+      [⟨"OUT", .fp32, [rows, cols], none⟩,
+       ⟨"DX", .fp32, [rows, cols], none⟩,
+       ⟨"DY", .fp32, [rows, cols], none⟩]
 
 private def swigluFwdEntry (kernel : Nat → Nat → Nat → Nat → Nat → QKernel) : FileEntry where
   inputs := ["X", "Y"]
@@ -622,7 +543,7 @@ private def swigluFwdEntry (kernel : Nat → Nat → Nat → Nat → Nat → QKe
     checkInput x .fp32 [rows, sx]
     checkInput y .fp32 [rows, sy]
     runA1 Bool.false dims (kernel sx sy so cols b) [("X", x), ("Y", y)]
-      [⟨"OUT", .fp32, [rows, cols], some so, Bool.false⟩]
+      [⟨"OUT", .fp32, [rows, cols], some so⟩]
 
 private def swigluTritonEntry (kernel : Nat → Nat → Nat → QKernel) : FileEntry where
   inputs := ["a_ptr", "b_ptr"]
@@ -640,7 +561,7 @@ private def swigluTritonEntry (kernel : Nat → Nat → Nat → QKernel) : FileE
     checkInput a .fp32 [rows, stride]
     checkInput bT .fp32 [rows, stride]
     runA1 Bool.false dims (kernel stride cols b) [("a_ptr", a), ("b_ptr", bT)]
-      [⟨"c_ptr", .fp32, [rows, cols], some stride, Bool.false⟩]
+      [⟨"c_ptr", .fp32, [rows, cols], some stride⟩]
 
 private def uniformSamplingEntry
     (kernel : Nat → Int → Int → Float32Bits → Float32Bits → (b : Nat) → Random.ArangeSizeDomain b → QKernel) :
@@ -661,7 +582,7 @@ private def uniformSamplingEntry
     unless n > 0 && g == (n + 4 * b - 1) / (4 * b) && ts.isEmpty do
       throw "uniform_sampling expects 0 input buffers, N > 0, and grid X = ceil(N/(4*BLOCK))"
     runA1 Bool.false dims (kernel n seed off lo hi b hb) []
-      [⟨"out_ptr", .fp32, [n], none, Bool.false⟩]
+      [⟨"out_ptr", .fp32, [n], none⟩]
 
 private def fifthOrderBwdEntry
     (kernel : Nat → Nat → Nat → Nat → Nat → Nat → Nat → QKernel) : FileEntry where
@@ -690,7 +611,7 @@ private def fifthOrderBwdEntry
     checkInput sgrad .fp32 [rows, 11]
     runA1 Bool.false dims (kernel b cN oN colOff oStride uRS uCS)
       [("coord_ptr", coord), ("coord_grad_ptr", cgrad), ("sph_grad_ptr", sgrad)]
-      [⟨"coord_grad_ptr", .fp32, [rows, 3], none, Bool.true⟩]
+      [⟨"coord_grad_ptr", .fp32, [rows, 3], none⟩]
 
 private def gegluBwdEntry (kernel : Nat → Nat → QKernel) : FileEntry where
   inputs := ["dc", "a", "b"]
@@ -706,7 +627,7 @@ private def gegluBwdEntry (kernel : Nat → Nat → QKernel) : FileEntry where
     let [dcT, aT, bT] := ts | throw "expected dc, a, b"
     for t in [dcT, aT, bT] do checkInput t .fp32 [n]
     runA1 Bool.false dims (kernel n b) [("dc", dcT), ("a", aT), ("b", bT)]
-      [⟨"a", .fp32, [n], none, Bool.true⟩, ⟨"b", .fp32, [n], none, Bool.true⟩]
+      [⟨"a", .fp32, [n], none⟩, ⟨"b", .fp32, [n], none⟩]
 
 private def swigluTritonBwdEntry (kernel : Nat → Nat → Nat → QKernel) : FileEntry where
   inputs := ["dc_ptr", "a_ptr", "b_ptr"]
@@ -723,8 +644,8 @@ private def swigluTritonBwdEntry (kernel : Nat → Nat → Nat → QKernel) : Fi
     let [dcT, aT, bT] := ts | throw "expected dc_ptr, a_ptr, b_ptr"
     for t in [dcT, aT, bT] do checkInput t .fp32 [rows, stride]
     runA1 Bool.false dims (kernel stride cols b) [("dc_ptr", dcT), ("a_ptr", aT), ("b_ptr", bT)]
-      [⟨"a_ptr", .fp32, [rows, cols], some stride, Bool.true⟩,
-       ⟨"b_ptr", .fp32, [rows, cols], some stride, Bool.true⟩]
+      [⟨"a_ptr", .fp32, [rows, cols], some stride⟩,
+       ⟨"b_ptr", .fp32, [rows, cols], some stride⟩]
 
 private def tritonMul2InplaceEntry (kernel : Nat → Nat → QKernel) : FileEntry where
   inputs := ["ptr"]
@@ -740,7 +661,7 @@ private def tritonMul2InplaceEntry (kernel : Nat → Nat → QKernel) : FileEntr
       throw "triton_mul2_inplace expects nonempty vector and grid X = ceil(n_elements/BLOCK_SIZE)"
     let [x] := ts | throw "expected ptr"
     checkInput x .fp32 [n]
-    runA1 Bool.true dims (kernel n b) [("ptr", x)] [⟨"ptr", .fp32, [n], none, Bool.true⟩]
+    runA1 Bool.true dims (kernel n b) [("ptr", x)] [⟨"ptr", .fp32, [n], none⟩]
 
 /-! ### Complete Family A1 registry (24 primary + 4 secondary entrypoints; 2 unsupported in UNSUPPORTED.md) -/
 

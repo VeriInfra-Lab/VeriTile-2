@@ -1,0 +1,102 @@
+[
+  {
+    "operator": "remove-wait",
+    "source": "tests/dist_litmus/a07_queue_tail_release_acquire.py",
+    "sha256": "f12963e4728aca3c1e30fb0f36db3588be5dd7c6db01d83dbf76119c44eda51f",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/tests/dist_litmus/a07_queue_tail_release_acquire.py\n+++ b/tests/dist_litmus/a07_queue_tail_release_acquire.py\n@@ -28,7 +28,6 @@\n                     T.st(tail[0], 1, scope=\"sys\", sem=\"release\", dst_pe=1)\n                 else:\n                     v = T.alloc_var(\"int32\")\n-                    T.wait_ge(tail[0], 1)\n                     T.ld(data[0], v)\n                     out[0] = v\n \n",
+    "status": "signed by the owner on 2026-12-14 under #264",
+    "classification": "real defect",
+    "reason": "The receiver can read the payload before the sender publishes the tail."
+  },
+  {
+    "operator": "narrow-scope",
+    "source": "bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py",
+    "sha256": "70bcc8e9831a1334685df455c598722065c9a67539bf5c8b1a69b1fa809875d2",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n+++ b/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n@@ -112,7 +112,7 @@\n                 # Use `symm_at` to map the data pointer to remote peer rank\n                 dl.symm_at(signal_ptr, peer_rank) + queue_offset,\n                 1,  # The number of signals to wait\n-                \"sys\",  # FIX 1: the flag is written by the peer GPU's consumer\n+                \"gpu\",  # FIX 1: the flag is written by the peer GPU's consumer\n                 \"acquire\",  # The semantic of the wait\n                 waitValue=queue_repeat *\n                 2,  # The value expected, should conform to certain order\n",
+    "status": "signed by the owner on 2026-12-14 under #264",
+    "classification": "real defect",
+    "reason": "The producer's empty wait no longer covers the peer consumer."
+  },
+  {
+    "operator": "omit-fence",
+    "source": "bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py",
+    "sha256": "70bcc8e9831a1334685df455c598722065c9a67539bf5c8b1a69b1fa809875d2",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n+++ b/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n@@ -165,7 +165,6 @@\n             __syncthreads()\n             libshmem_device.fence()\n             # FIX 2: system-scope release of the queue loads before the \"empty\" signal\n-            __fence(\"acq_rel\", \"sys\")\n             dl.notify(\n                 signal_ptr + queue_offset,\n                 rank,  # Notify the signal object on the current rank\n",
+    "status": "signed by the owner on 2026-12-14 under #264",
+    "classification": "surviving mutant, equivalent under the model",
+    "reason": "Under A2 the notify is a system-scope atomic release and under W2 the fence adds no sync edge, so the model accepts the mutant. A hardware defect depends on A2, which is untested."
+  },
+  {
+    "operator": "noncoherent-load",
+    "source": "tests/dist_litmus/a07_queue_tail_release_acquire.py",
+    "sha256": "f12963e4728aca3c1e30fb0f36db3588be5dd7c6db01d83dbf76119c44eda51f",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/tests/dist_litmus/a07_queue_tail_release_acquire.py\n+++ b/tests/dist_litmus/a07_queue_tail_release_acquire.py\n@@ -29,7 +29,7 @@\n                 else:\n                     v = T.alloc_var(\"int32\")\n                     T.wait_ge(tail[0], 1)\n-                    T.ld(data[0], v)\n+                    T.ld(data[0], v, nc=True)\n                     out[0] = v\n \n     return main\n",
+    "status": "signed by the owner on 2026-12-14 under #264",
+    "classification": "violates a source restriction, not detected",
+    "reason": "The nc=True load of peer-written data violates E-TS5. The model lowers it to the same plain load as the control."
+  },
+  {
+    "operator": "early-read",
+    "source": "bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py",
+    "sha256": "70bcc8e9831a1334685df455c598722065c9a67539bf5c8b1a69b1fa809875d2",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n+++ b/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n@@ -151,6 +151,7 @@\n         for i in range(pid, num_inputs, NUM_CONSUMER_SMS):\n             queue_offset = i % queue_size\n             queue_repeat = i // queue_size\n+            data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)\n             token = dl.wait(\n                 signal_ptr +\n                 queue_offset,  # The base *Pointer* of signals at the current rank\n@@ -160,7 +161,6 @@\n                 waitValue=queue_repeat * 2 + 1,  # The value expected\n             )  # This wait ensures that the corresponding position is full\n             queue_ptr = dl.consume_token(queue_ptr, token)\n-            data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)\n             tl.store(output_ptr + i * BLOCK_SIZE + offs, data)\n             __syncthreads()\n             libshmem_device.fence()\n",
+    "status": "signed by the owner on 2026-12-14 under #264",
+    "classification": "real defect",
+    "reason": "The consumer reads the slot before acquiring its full flag."
+  },
+  {
+    "operator": "stage-modulus",
+    "source": "scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt",
+    "sha256": "05f4bf95a2ab5be376ad85d4e2f3db9184bb19677bd61ce24d0c4ae13d34b09b",
+    "baseline_patch": "--- a/scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt\n+++ b/scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt\n@@ -40,7 +40,7 @@\n                 )\n                 T.mbarrier_arrive(mbarrier=mbars[ko % num_stages])\n             with T.ws(0):\n-                T.mbarrier_wait_parity(mbarrier=mbars[ko % num_stages], parity=(ko // num_stages) % num_stages)\n+                T.mbarrier_wait_parity(mbarrier=mbars[ko % num_stages], parity=(ko // num_stages) % 2)\n                 T.gemm(A_shared[ko % num_stages, :, :], B_shared[ko % num_stages, :, :], C_local)\n                 T.mbarrier_arrive(mbarrier=mbars[ko % num_stages + num_stages])\n \n",
+    "mutation_patch": "--- a/scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt\n+++ b/scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt\n@@ -40,7 +40,7 @@\n                 )\n                 T.mbarrier_arrive(mbarrier=mbars[ko % num_stages])\n             with T.ws(0):\n-                T.mbarrier_wait_parity(mbarrier=mbars[ko % num_stages], parity=(ko // num_stages) % 2)\n+                T.mbarrier_wait_parity(mbarrier=mbars[ko % num_stages], parity=(ko // num_stages) % num_stages)\n                 T.gemm(A_shared[ko % num_stages, :, :], B_shared[ko % num_stages, :, :], C_local)\n                 T.mbarrier_arrive(mbarrier=mbars[ko % num_stages + num_stages])\n \n",
+    "status": "signed by the owner on 2026-12-14 under #264",
+    "classification": "benign change",
+    "reason": "With exactly two stages the stage count equals the parity modulus."
+  },
+  {
+    "operator": "global-operand",
+    "source": "experiments/interp_gpu/smoke/tilelang_gemm.py",
+    "sha256": "20eb76d7e8829bf0004b5342e26e70a1fa404c80b55fcaec5c8a70702b45ab76",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/experiments/interp_gpu/smoke/tilelang_gemm.py\n+++ b/experiments/interp_gpu/smoke/tilelang_gemm.py\n@@ -60,7 +60,7 @@\n                     a_tile[i, j] = 0\n             T.copy(b, b_tile)\n             T.clear(c_tile)\n-            T.gemm(a_tile, b_tile, c_tile, transpose_A=False)\n+            T.gemm(a_tile, b, c_tile, transpose_A=False)\n             for i, j in T.Parallel(block_m, n):\n                 if i < m:\n                     out[i, j] = c_tile[i, j]\n",
+    "status": "signed by the owner on 2026-12-14 under #264",
+    "classification": "real defect",
+    "reason": "The same-shaped global B operand violates the GEMM input storage contract."
+  },
+  {
+    "operator": "weaken-release",
+    "source": "tests/dist_litmus/a07_queue_tail_release_acquire.py",
+    "sha256": "f12963e4728aca3c1e30fb0f36db3588be5dd7c6db01d83dbf76119c44eda51f",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/tests/dist_litmus/a07_queue_tail_release_acquire.py\n+++ b/tests/dist_litmus/a07_queue_tail_release_acquire.py\n@@ -25,7 +25,7 @@\n             if T.get_thread_binding() == 0:\n                 if rank == 0:\n                     T.st(data[0], 42, dst_pe=1)\n-                    T.st(tail[0], 1, scope=\"sys\", sem=\"release\", dst_pe=1)\n+                    T.st(tail[0], 1, scope=\"sys\", sem=\"relaxed\", dst_pe=1)\n                 else:\n                     v = T.alloc_var(\"int32\")\n                     T.wait_ge(tail[0], 1)\n",
+    "status": "signed by the owner on 2026-12-14 under #264",
+    "classification": "real defect",
+    "reason": "Weakening the sender's tail publication from release to relaxed breaks the release-acquire synchronizes-with edge to the receiver's wait."
+  },
+  {
+    "operator": "remove-wait",
+    "source": "bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py",
+    "sha256": "70bcc8e9831a1334685df455c598722065c9a67539bf5c8b1a69b1fa809875d2",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n+++ b/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n@@ -151,15 +151,6 @@\n         for i in range(pid, num_inputs, NUM_CONSUMER_SMS):\n             queue_offset = i % queue_size\n             queue_repeat = i // queue_size\n-            token = dl.wait(\n-                signal_ptr +\n-                queue_offset,  # The base *Pointer* of signals at the current rank\n-                1,  # The number of signals to wait\n-                \"sys\",  # FIX 1: the flag is written by the peer GPU's producer\n-                \"acquire\",  # The semantic of the wait\n-                waitValue=queue_repeat * 2 + 1,  # The value expected\n-            )  # This wait ensures that the corresponding position is full\n-            queue_ptr = dl.consume_token(queue_ptr, token)\n             data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)\n             tl.store(output_ptr + i * BLOCK_SIZE + offs, data)\n             __syncthreads()\n",
+    "status": "signed by the owner on 2026-12-15 under #1625",
+    "classification": "real defect",
+    "reason": "Removing the consumer's full wait (and its token consumption) lets the consumer read the queue slot before the producer publishes it."
+  },
+  {
+    "operator": "omit-shmem-fence",
+    "source": "bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py",
+    "sha256": "70bcc8e9831a1334685df455c598722065c9a67539bf5c8b1a69b1fa809875d2",
+    "baseline_patch": "",
+    "mutation_patch": "--- a/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n+++ b/bench/dist/tutorials/T01/01-distributed-notify-wait-fixed.py\n@@ -130,7 +130,6 @@\n                 offs, data)\n             # need a syncthreads to make sure all the data has been sent\n             __syncthreads()\n-            libshmem_device.fence()\n             # FIX 2: system-scope release of the payload stores before the \"full\" signal\n             __fence(\"acq_rel\", \"sys\")\n             # `notify` is also single thread scope, we need to use a different thread from `wait`\n",
+    "status": "signed by the owner on 2026-12-15 under #1626",
+    "classification": "surviving mutant, equivalent under the model",
+    "reason": "Under A2 the notify is a system-scope atomic release, the producer issues a plain remote store rather than an NVSHMEM blocking put, and under D1/D7 libshmem_device.fence() only constrains pending blocking puts before shmem-mode signals without adding a sync edge, so the model accepts the mutant. A hardware defect depends on A2 and the CUDA-fence helper, which are untested. The model is insensitive to this fence; this does not show that the fence can be removed from the real program."
+  }
+]

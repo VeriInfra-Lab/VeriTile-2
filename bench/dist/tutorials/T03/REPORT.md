@@ -25,9 +25,9 @@ Coordinator follow-up on `#153` (from the `#845` review): under A13, the fronten
 2. the CTA phase barrier pair (`__syncthreads()` at `T03:167`),
 3. the CTA's `putmem_signal_block` (`actor = .cta c`).
 
-**Why a per-kernel argument and explicit barrier obligation are required before listing K4 under A13:**
+**Why a per-kernel argument and explicit barrier obligation are required for K4 under A13:**
 - **Whole-CTA participation (observed from source):** Every branch condition enclosing `T03:167` and `T03:169-177` (`peer_local_rank == local_rank` at `T03:134`, `peer_node_id != node_id` at `T03:160`) depends solely on launch constants (`pid`, `rank`, `WORLD_SIZE`, `NNODES`), so all threads of CTA `c` follow the same outer branch and reach `__syncthreads()` (`T03:167`) and `putmem_signal_block` (`T03:169`) uniformly (satisfying E-NV16). The only lane-divergent guard is `if thread_idx == 0:` (`T03:161`), which encloses exclusively the scalar wait (`T03:162-166`) and reconverges before `__syncthreads()` (`T03:167`).
-- **Barrier obligation (model limitation):** In the A13 single-CTA projection, program order already places the thread-0 wait before the CTA put even if `__syncthreads()` at `T03:167` were deleted; the model's program-order edge does not by itself prove that threads `1..num_threads-1` observed thread 0's wait. On hardware, threads `1..num_threads-1` can enter `putmem_signal_block` before thread 0's `signal_wait_until` completes unless `__syncthreads()` at `T03:167` synchronizes all threads of the CTA after thread 0's wait. Therefore, any future K4 proof (`#154`) that uses A13 must retain the source barrier obligation (checked syntactically by `#912`/`Segments.lean`'s thread-0 wait barrier check and explicitly witnessed in `k4_intranode_relay_emits_wait_barrier_put`) and remains subject to the open user question on whether A13's registered reading covers a CTA emitting thread-0-actor events.
+- **Barrier obligation (model limitation):** In the A13 single-CTA projection, program order already places the thread-0 wait before the CTA put even if `__syncthreads()` at `T03:167` were deleted; the model's program-order edge does not by itself prove that threads `1..num_threads-1` observed thread 0's wait. On hardware, threads `1..num_threads-1` can enter `putmem_signal_block` before thread 0's `signal_wait_until` completes unless `__syncthreads()` at `T03:167` synchronizes all threads of the CTA after thread 0's wait. Therefore, any future K4 proof (`#154`) that uses A13 must retain the source barrier obligation (checked syntactically by `#912`/`Segments.lean`'s thread-0 wait barrier check and explicitly witnessed in `k4_intranode_relay_emits_wait_barrier_put`). The owner settled the open question on 2026-12-01 (option (a′)): A13's registered reading covers a CTA emitting thread-0-actor events, with the front end checking the barrier (#860 / PR #872). Adding that coverage sentence to the A13 entry and listing K4 under its affected kernels is left to a separate registry change (sign package T03, question S5 (a)).
 
 ## Typed source and region boundary
 
@@ -49,7 +49,7 @@ For four PEs the [initialization schedule](Proofs/HostInit.lean) gives each rank
 
 At four ranks and two bytes per rank, the [public client](../../../../tests/lean/dist/Tutorial03AllCalls.lean) follows PE0’s PID1 blocking send and PE1’s non-self lane-0 wait. It uses the complete quoted K3 body to extract both selected events at each of the sixteen host values, EQ11 through EQ26. On **every completed two-role schedule** the [memory theorem](Proofs/AllSchedules.lean) gives the two destination bytes, the matching signal, and the frame for every other physical cell. If the input flag differs from the expected count, `publication_before_poll` splits every returned history at the matching PE0 combined delivery and the subsequent PE1 EQ (unique per call in `launch q w`). The public client instantiates this order for EQ26 after arbitrary first-fifteen completed calls. Its pre-set flag control also checks that an EQ can fire on empty history when the input already matches. As a completed-schedule negative control (`unordered_completed_poll_before_delivery` in [AllSchedules.lean](Proofs/AllSchedules.lean), instantiated at EQ11 in `first_unordered_negative` and at post-15-call EQ26 in `last_unordered_negative` in [Tutorial03AllCalls.lean](../../../../tests/lean/dist/Tutorial03AllCalls.lean)), replacing the combined put-signal with a plain blocking `putmem` (no signal attached) plus a separate unordered `SET` admits a completed S4 schedule from a stale flag where PE1’s EQ fires at index 5 while the plain put is still pending and PE1’s destination bytes still hold their stale pre-put values (90 vs PE0’s 1, 2 at EQ11), strictly before plain delivery at index 6 (`PollBeforePlainDelivery`, `¬ PublicationBeforePoll`, `¬ PlainDeliveryBeforePoll`); attempting PE1’s post-EQ read before delivery cannot step in S4 (in-flight destination), and executing that read after delivery produces a signed `DataRace`. The two signed S7 coordinates use the owner bytes in the bank selected for that call.
 
-The proof composes the sixteen calls sequentially, starting each call from the previous two-role run’s completed memory. The host has no barrier between timing calls (T03:240–246), and the cross-PE overlap that the double buffer accommodates remains open. In the fixture both destination banks initially contain 90. After all sixteen calls PE1’s selected bytes are 1, 2 in buf0 and −79, −79 in buf1. Its two flag slots retain 25 and 26. The untouched adjacent owner byte is 3. After arbitrary first-fifteen completions, the slot for the final call holds 24; that value cannot fire EQ26. A completed sequence exists, with an actual delivery followed by the peer EQ on each call. The recording Python test checks the real host’s one owner copy, one reference comparison and 15 timed calls. Earlier two-role, host-round, waiting-lane, and two-CTA relay foundations are archived in [Correct.lean](Correct.lean) (two-byte communication projection), [Tutorial03Publication.lean](../../../../tests/lean/dist/Tutorial03Publication.lean) (original put-split negative example), [HostSignals.lean](Proofs/HostSignals.lean) (first K3 host admission), [HostRounds.lean](Proofs/HostRounds.lean) and [Tutorial03HostRounds.lean](../../../../tests/lean/dist/Tutorial03HostRounds.lean) (epochs 11–13 repeated runs), [Waiting.lean](Proofs/Waiting.lean) (K3/K4 typed waiting lanes including K4 PE3 lane 1023), and [Relay.lean](Proofs/Relay.lean) / [Tutorial03Relay.lean](../../../../tests/lean/dist/Tutorial03Relay.lean) (two-CTA K4 relay run). The single-round 4-rank K3 and K4 CTA grids, global S7, all rank pairs, and arbitrary-prefix progress are proved below; arbitrary sizes and cross-PE overlap remain open.
+The proof composes the sixteen calls sequentially, starting each call from the previous two-role run’s completed memory. The host has no barrier between timing calls (T03:240–246), and this sequential argument does not cover cross-PE overlap. The separate grid extension below covers two adjacent timed calls. In the fixture both destination banks initially contain 90. After all sixteen calls PE1’s selected bytes are 1, 2 in buf0 and −79, −79 in buf1. Its two flag slots retain 25 and 26. The untouched adjacent owner byte is 3. After arbitrary first-fifteen completions, the slot for the final call holds 24; that value cannot fire EQ26. A completed sequence exists, with an actual delivery followed by the peer EQ on each call. The recording Python test checks the real host’s one owner copy, one reference comparison and 15 timed calls. Earlier two-role, host-round, waiting-lane, and two-CTA relay foundations are archived in [Correct.lean](Correct.lean) (two-byte communication projection), [Tutorial03Publication.lean](../../../../tests/lean/dist/Tutorial03Publication.lean) (original put-split negative example), [HostSignals.lean](Proofs/HostSignals.lean) (first K3 host admission), [HostRounds.lean](Proofs/HostRounds.lean) and [Tutorial03HostRounds.lean](../../../../tests/lean/dist/Tutorial03HostRounds.lean) (epochs 11–13 repeated runs), [Waiting.lean](Proofs/Waiting.lean) (K3/K4 typed waiting lanes including K4 PE3 lane 1023), and [Relay.lean](Proofs/Relay.lean) / [Tutorial03Relay.lean](../../../../tests/lean/dist/Tutorial03Relay.lean) (two-CTA K4 relay run). The single-round 4-rank K3 and K4 CTA grids, global S7, all rank pairs, and arbitrary-prefix progress are proved below; arbitrary sizes and cross-PE overlap remain open.
 
 ## Joining the K3 waiting CTA
 
@@ -82,10 +82,132 @@ The [signed scheduling client](../../../../tests/lean/dist/T03WaitingCta.lean) e
 
 ### Explicit scope limits
 
+**Signed** (K-T03.2, [#154](https://github.com/VeriInfra-Lab/VeriTile-2/issues/154), 2026-12-10): `k3_implementsAll`, `k3_completes`, `k3_canCompleteFromEveryPrefix`, `k4_implementsAll`, `k4_completes` and `k4_canCompleteFromEveryPrefix`, on the hand-written `k3Launch`/`k4Launch`. The source-extraction theorems, the other K3Grid/K4Grid theorems and the acceptance negative `unordered_completed_poll_before_delivery` are not signed rows. The limits below are retained limitations of the signed rows; arbitrary sizes and cross-PE round overlap are deferred to [#1433](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433).
+
 - **Geometry and round structure:** `K3Grid` and `K4Grid` prove a single round (`signal_value = 11`) on the 4-rank (2 nodes × 2 local ranks for K4), 2-byte-per-rank (`int8`, no floating-point claim) geometry starting from `InitK3`/`InitK4`. Arbitrary `WORLD_SIZE`, arbitrary `bytes_per_rank`, and concurrent cross-PE overlap of adjacent rounds in the 16-call double-buffered host loop (`T03:240-246`) remain outside these single-round full-grid theorems.
 - **Waiting-thread bound:** Both proofs require `4 ≤ numThreads` (the 4-rank instance of the general `WORLD_SIZE ≤ num_threads` coverage bound noted above).
 - **Host repair dependency and abstract-cell precondition:** `InitK3` and `InitK4` are premises on the abstract `flag` / `buf` cells (`signalAt rank owner = ⟨.global rank, "flag", owner⟩` read as `.nat`, and `byteAt … "buf"`). The composition with the host's physical signed signal words (bank/slot layout in [HostInit.lean](Proofs/HostInit.lean)) is not machine-checked (`K3Grid` and `K4Grid` do not import `HostInit`). Applying these theorems to the repaired host in `03-inter-node-allgather-fixed.py` (rather than the unmodified pinned host's `(1,)` OOB / uninitialized `symm_signals` allocation at `T03:277`) is therefore argued, not proved.
 - **K4 A13 projection and NBI local-completion note:** `K4Grid` retains the source `__syncthreads()` phase barrier (`relayPhase r`) and witnesses its `RoundEdge` on every relay CTA, while remaining subject to the A13 CTA/thread-0 projection scope documented above and the `putmem_signal_nbi_block` local-completion bound (no concurrent overwrite of a rank's own segment).
+
+## Adjacent timed calls on the K3 and K4 grids
+
+[Unsigned extension #1433](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433).
+The [grid](Proofs/HostOverlapLaunch.lean) uses `n` nodes, `l` local ranks,
+`W = n*l` and any byte width. It models the first one or two **timed**
+calls (SET12 on flag0 with buf1, then SET13 on flag1 with buf0).
+One sender CTA issues each packet and one parent CTA per PE joins its
+waiting lanes. K4 includes the NBI first hop and the relay's thread-zero
+wait, singleton phase and blocking put. The local stream counter counts
+the parent and the W−1 issuers. A PE can start its next call without
+waiting for other PEs or for delivery of all its outgoing packets.
+The call offset in a logical PID separates the two incarnations of a CTA.
+
+### Proposed signature for the extension
+
+In `VeriTile.Bench.T03.RoundOrder.Grid`, the three candidate declarations
+in [HostOverlapResult.lean](Proofs/HostOverlapResult.lean) each quantify
+over K3 (`k4 = false`) and K4 (`k4 = true`), either reach and any
+`CellWrites`. None replaces a signed #154 declaration.
+
+| Declaration | Claim |
+| --- | --- |
+| `grid_implementsAll` | The launch is sound, race-free and fault-free on every reachable prefix. Every completion gives the S7 all-gather value of every signed byte in every call, including the local slice. |
+| `grid_completes` | There is a race-free complete run. |
+| `grid_canCompleteFromEveryPrefix` | Every finite prefix admits a finite completing extension. This gives no fairness or bound on scheduling time. |
+
+All three require at most two calls, `W ≤ threads`, [zeroed control
+markers](Proofs/HostOverlapMarkers.lean) and [readable old signal
+words](Proofs/HostOverlapStop.lean) unequal to their own call's count.
+`grid_prefixes` uses coverage for closure of the projected communication
+actions. The byte result additionally requires [Sources](Proofs/HostPacketValues.lean),
+the owner's input slice already present at each selected physical bank.
+NBI source stability follows within this grid. There is no concurrent
+host writer. The model does not derive the initial state from host
+allocation, prove address arithmetic for arbitrary machine integers,
+or model data overwrite after the grid. The launch is hand-built.
+The local stream words, CTA handoff and singleton phase are explicit
+model choices. The source comparisons below check selected paths,
+without a general lowering or SIMT correspondence theorem.
+
+### Evidence and boundaries
+
+- [overlap](Proofs/HostOverlapWitness.lean) delays the
+  initial poll lane of any ordered pair, including a K4 second hop.
+  Both publications have occurred with distinct readable words 12 and
+  13 before the old poll fires. A continuation fires it and completes.
+  With one signal bank, [the earlier two-PE control](../../../../tests/lean/dist/T03OverlapSigned.lean)
+  shows SET13 disabling the delayed EQ12.
+- [T03HostDomain](../../../../tests/lean/dist/T03HostDomain.lean) exercises
+  three bytes on 2 × 2 and 1 × 3 grids at 128 K3 and 1024 K4 threads.
+  It compares selected signature-wrapped senders and poll lanes with
+  their scripts, checks all peer waits in completed runs and exhibits
+  the PE 0 → 2 → 3 relay with −109 and 19 readable before the old poll.
+- **Waiting-thread finding.** [off_roster](../../../../tests/lean/dist/T03Overlap.lean)
+  extracts an actual send from PE 128 (K3, W = 129) or PE 1024 (K4,
+  W = 1025) to PE 0, which lacks a matching lane. This is a coverage
+  failure. [#1643](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1643)
+  tracks the source repair.
+- **Third-call limit ([#1648](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1648)).**
+  The positive result covers at most two timed calls. At `.ownRank`,
+  [`reuse_race`](Proofs/HostRaceReuse.lean#L185) gives a write race
+  if deliveries in two distinct calls on the same remote route write
+  the same byte in a reused payload bank.
+  Ordering for a reused byte cannot return from the destination to its
+  issuer. With positive width and a remote route, any completion of
+  three or more calls would include both writes. Consequently
+  [`reuse_not_completes`](Proofs/HostRaceReuse.lean#L207) rules out
+  a race-free complete run. [T03HostReuse](../../../../tests/lean/dist/T03HostReuse.lean)
+  checks buf1 offsets 0–3 at PE 1 for SET12 and SET14 in both kernels.
+  This does not exhibit a three-call run, decide the `.global` case,
+  or establish a hardware race.
+  A possible follow-up would check a concrete three-call prefix with
+  both deliveries. A protocol repair would need to order reuse after
+  consumption, for example by acknowledging each reused byte back to
+  its next issuer, including the K4 relay. Neither is proved here.
+
+## Polling repair for wider worlds (#1643)
+
+The [chunked variant](03-inter-node-allgather-chunked.py) derives from
+the fixed wrapper above. The [#1433 finding](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433)
+still applies to that wrapper. In its self CTA one thread polls at most
+one peer. At W = 129 for K3 or 1,025 for K4, PE 0 receives a publication
+for which no lane polls.
+
+The repair sets four warps explicitly for K3 and retains 32 for K4.
+With T = 128 or 1,024 threads, every self-CTA lane executes ceil(W/T)
+iterations. Lane t in chunk j polls jT + t when in range and distinct
+from its own rank. Each poll uses the original EQ, signal bank and count.
+Every lane has one final CTA join after the loop. Senders and K4 relay
+waits are unchanged.
+
+[unique_poll](Proofs/ChunkedPolling.lean) proves unique coverage of the
+source segment of every ordered pair at any positive thread count using
+the quotient and remainder. [valid](Proofs/ChunkedPolling.lean) excludes
+self and padding. The [Lean client](../../../../tests/lean/dist/T03ChunkedPolling.lean)
+pairs the original off-roster results with the new second chunk.
+The [CPU replay](test_chunked_polling.py) checks the source delta and
+calls both wrappers with recording primitives. On the 5 × 205 grid it
+checks the send from PE 1,024 through PE 204 to PE 0 and the poll for
+segment 1,024.
+
+Coverage uses natural-number indices. The replay uses four bytes per
+rank and records calls without simulating completion. It does not run the
+fixed-size benchmark, JIT or GPU. No S4 lowering, liveness, payload result
+or signed claim is extended to this variant. The adjacent-call results
+above retain W ≤ threads.
+
+## Mechanized findings for `(1,)` signal allocation (N1) and under-threaded waiting CTAs (N5)
+
+[HostFindings.lean](Proofs/HostFindings.lean) and its zero-`open private` client [T03HostFindings.lean](../../../../tests/lean/dist/T03HostFindings.lean) prove two `model counterexample` (1b) findings in the Lean model of the pinned T03 K3/K4 source (`#axiomsClean`, `Trust assumptions: none`; unsigned, no signed T03 rows modified); these are model-level results and not hardware observations.
+
+- **N1 — `model counterexample` (1b): Host `(1,)` signal buffer OOB (`T03:277`; depends on no registered reading — address/allocation bound only, no scope reading needed):** models the pinned host allocation via the hand-bound constant `hostSignalAllocWords = 1` (`8` bytes for one `int64` word) against the signal accesses emitted by K3 and K4 through `VeriTile.Dist.Frontend.TritonExt.PointerCasts.project` (in the style of `k15_host_n_word_allocation_oob`; classed 1b because the host allocation size is hand-bound rather than extracted from Python by the front end).
+  - **Source connection (verbatim `SourceCases` bodies):** `t03_source_host_signal_oob` proves that the verbatim `SourceCases` K3 and K4 bodies at `WORLD_SIZE = 2` (and `4`, including K4's cross-node NBI put and intra-node relay wait/put) emit `symm_flag[peer]` accesses at word index `peer ≥ 1 = hostSignalAllocWords` whose checked projection returns `.error` under the 1-word host allocation, while the repaired `(WORLD_SIZE,)` allocation returns `.ok`.
+  - **Model launches (1b):** `t03_grid_host_signal_oob` proves for every `WORLD_SIZE ≥ 2` and every complete run of the hand-written `RoundOrder.Grid.launch` (both K3 and K4) that the run executes an OOB signal access (`peer ≥ 1`, failing checked projection under 1 word and passing under `WORLD_SIZE` words), paired with an explicit non-vacuous completing witness (`t03_grid_host_signal_oob_witness`, `WORLD_SIZE = 2`). `k3_host_signal_oob` and `k4_host_signal_oob` prove the same all-completions OOB + positive-contrast + non-vacuity result on the signed 4-rank launches `K3Grid.k3Launch` and `K4Grid.k4Launch` (including K4's relay wait and put on `flag[2]`).
+- **N5 — `model counterexample` (1b): Under-threaded waiting CTA (`WORLD_SIZE > threads`; depends on no registered reading — lane-coverage and double-buffering protocol property on `RoundOrder.Grid.launch`):** extends `#1643`'s arithmetic coverage bound (`wait_coverage_iff` / `T03Overlap.off_roster`) to execution in the hand-written `RoundOrder.Grid.launch` model (both K3 and K4, zero new `reach :=` launch literals). The violating runs below are exhibited on the **scaled-down launch `WORLD_SIZE = 3, threads = 2`** (whereas the pinned kernels launch `128` threads for K3 via Triton's default 4 warps (`T03:99–107`) and `1024` threads for K4 via `num_warps=32` (`T03:190`), so reaching the pinned failure requires `WORLD_SIZE ≥ 129` for K3 or `≥ 1025` for K4, at which scale only the coverage bound `T03Overlap.off_roster` is proved, not a run).
+  - **Source connection (verbatim `SourceCases` bodies):** `t03_source_underthreaded_pe0` shows at `WORLD_SIZE = 3, threads = 2` that the verbatim `SourceCases` bodies emit PE 2's send of `flag[2]` to PE 0 while PE 0's launched waiting lanes (`0` and `1`) never poll `flag[2]` (paired in [T03HostFindings.lean](../../../../tests/lean/dist/T03HostFindings.lean) with `T03Overlap.off_roster` at `129/128` for K3 and `1025/1024` for K4).
+  - **N5a (1b, single-round stale early return at PE 0 on scaled-down `WORLD_SIZE = 3, threads = 2`):** Because PE 0's self CTA skips peers `≥ threads` (`T03:67-78`, `T03:148-155`), PE 0 does not deadlock in 1 round in the model; instead `t03_underthreaded_pe0_early_return` exhibits a complete 1-round run of `RoundOrder.Grid.launch` (`WORLD_SIZE = 3, threads = 2`) where PE 0 returns early with stale pre-kernel data in PE 2's slice, violating `RoundOrder.Grid.Result 1 x f`.
+  - **N5b (1b, double-buffered permanent stuck run & `¬ CanCompleteFromEveryPrefix` on scaled-down `WORLD_SIZE = 3, threads = 2`):** In 3 double-buffered rounds (`rounds = 3`, `WORLD_SIZE = 3, threads = 2`) on `RoundOrder.Grid.launch`, because PE 0 and PE 1 retire Calls 0 and 1 without waiting for PE 2, PE 0 laps PE 2 by two calls and writes Call 2's `SET 14` onto PE 2's `flag0[0]` slot while PE 2's Call 0 waiting lane 0 is parked at `EQ 12`. `t03_underthreaded_doublebuf_stuck` constructs this reachable stuck prefix `g` and proves that on every continuation from `g`, PE 2's Call 0 lane 0 can never step (`¬ step L g' (.agent lane0) u`) and no continuation completes (`¬ Complete g'`), yielding `t03_underthreaded_not_canCompleteFromEveryPrefix` (`¬ CanCompleteFromEveryPrefix`) for both K3 and K4.
+  - **N5c (positive contrast):** `t03_covered_threads_positive` contrasts `threads = 3 ≥ WORLD_SIZE = 3` (2 double-buffered calls), recovering `ImplementsAll`, `CanCompleteFromEveryPrefix`, `Completes`, and verifying PE 0 polls PE 2 on every complete run.
 
 ## Reproduction and scope
 
@@ -94,8 +216,16 @@ From the repository root run:
 ```bash
 python3 -B bench/dist/tutorials/T03/check_sources.py
 python3 -B bench/dist/tutorials/T03/check_host_banks.py
+python3 -B bench/dist/tutorials/T03/test_chunked_polling.py
+lake build tests.lean.dist.T03ChunkedPolling
+lake build bench.dist.tutorials.T03.Proofs.HostFindings tests.lean.dist.T03HostFindings
 lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization tests.lean.dist.Tutorial03AllCalls tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid
+lake build tests.lean.dist.T03HostDomain tests.lean.dist.T03HostReuse
 python3 -B scripts/check_docs.py
 ```
 
 `check_sources.py` verifies the pinned SHA-256, both verbatim bodies and signatures, both existing bare-body ASTs, the four-operand cast-inlining derivation, and the exact repaired host delta. It elaborates both original typed roots and checks that CTA data sent into a lane and a wide-pointer self-cast receive their specific diagnostics. Single-round 4-rank × 2-byte full-grid K3 and K4 correctness is proved in [K3Grid.lean](Proofs/K3Grid.lean) and [K4Grid.lean](Proofs/K4Grid.lean); arbitrary sizes and concurrent multi-round overlap remain outside scope ([#154](https://github.com/VeriInfra-Lab/VeriTile-2/issues/154)).
+
+## Reader side of `signal_wait_until` (decision D9)
+
+The signed rows `k3_implementsAll`, `k4_implementsAll` and `k4_completes` order the delivered payload before the wait's return and the end of the waiting CTA (`k3_implementsAll`, `k4_implementsAll`) or before the relay read after the wait (`k4_completes`). That order is decision D9 of [PrimitiveSources.md](../../../../documents/dist/PrimitiveSources.md), section 6 (owner, 2026-12-14; census [#1583](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1583)): the NVSHMEM 3.6.5 documentation does not name `signal_wait_until` in its Data Consistency passage, and D9 reads it as a wait call there. D9 is not a named assumption, so the trust prints do not show it; they are pinned in [SignalWaitD9Trust.lean](../../../../tests/lean/dist/SignalWaitD9Trust.lean). The installed NVSHMEM implementation was not checked (PrimitiveSources.md, section 10, item 3).

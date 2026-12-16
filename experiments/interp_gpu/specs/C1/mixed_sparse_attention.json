@@ -1,0 +1,247 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "mixed_sparse_attention",
+    "lean": "VeriTile.Bench.Repairs.MixedSparseAttention.Whole002.TypedSource.FP16.sourceKernel",
+    "source": "bench/tritonbench_g/mixed_sparse_attention/mixed_sparse_attention.py::_triton_mixed_sparse_attn_fwd_kernel"
+  },
+  "grid": [
+    3,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 2,
+    "BLOCK_N": 2,
+    "BLOCK_DMODEL": 4
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "V",
+      "buffer": "V"
+    },
+    {
+      "parameter": "seqlens",
+      "buffer": "seqlens"
+    },
+    {
+      "parameter": "sm_scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "block_count",
+      "buffer": "block_count"
+    },
+    {
+      "parameter": "block_offset",
+      "buffer": "block_offset"
+    },
+    {
+      "parameter": "column_count",
+      "buffer": "column_count"
+    },
+    {
+      "parameter": "column_index",
+      "buffer": "column_index"
+    },
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "stride_qz",
+      "value": 40
+    },
+    {
+      "parameter": "stride_qh",
+      "value": 20
+    },
+    {
+      "parameter": "stride_qm",
+      "value": 4
+    },
+    {
+      "parameter": "stride_qk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kz",
+      "value": 40
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 20
+    },
+    {
+      "parameter": "stride_kn",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_vz",
+      "value": 40
+    },
+    {
+      "parameter": "stride_vh",
+      "value": 20
+    },
+    {
+      "parameter": "stride_vn",
+      "value": 4
+    },
+    {
+      "parameter": "stride_vk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_oz",
+      "value": 40
+    },
+    {
+      "parameter": "stride_oh",
+      "value": 20
+    },
+    {
+      "parameter": "stride_om",
+      "value": 4
+    },
+    {
+      "parameter": "stride_ok",
+      "value": 1
+    },
+    {
+      "parameter": "Z",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "N_CTX",
+      "value": 5
+    },
+    {
+      "parameter": "NUM_ROWS",
+      "value": 3
+    },
+    {
+      "parameter": "NNZ_S",
+      "value": 2
+    },
+    {
+      "parameter": "NNZ_V",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            5,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/mixed_sparse_attention-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            5,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/mixed_sparse_attention-in-K.tensor"
+        },
+        "V": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            5,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/mixed_sparse_attention-in-V.tensor"
+        },
+        "seqlens": {
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "file": "tests/interp/fixtures/family_c1/mixed_sparse_attention-in-seqlens.tensor"
+        },
+        "block_count": {
+          "dtype": "int32",
+          "shape": [
+            1,
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c1/mixed_sparse_attention-in-block_count.tensor"
+        },
+        "block_offset": {
+          "dtype": "int32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/mixed_sparse_attention-in-block_offset.tensor"
+        },
+        "column_count": {
+          "dtype": "int32",
+          "shape": [
+            1,
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c1/mixed_sparse_attention-in-column_count.tensor"
+        },
+        "column_index": {
+          "dtype": "int32",
+          "shape": [
+            1,
+            2,
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c1/mixed_sparse_attention-in-column_index.tensor"
+        }
+      },
+      "expected": {
+        "Out": "tests/interp/fixtures/family_c1/mixed_sparse_attention-out-Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Out",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        5,
+        4
+      ]
+    }
+  ]
+}

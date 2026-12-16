@@ -6,31 +6,46 @@ import bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall
 import bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse
 import bench.dist.moe.all_to_all_single_2d.Proofs.Negatives
 
-/-! Public contract surface for MoE D1 (`all_to_all_single_2d`, `#182`).
+/-! Public contract surface for MoE D1 (`all_to_all_single_2d`, `#182`, `#1331`).
 
 Packages the complete S4 + S7 verification suite for the repaired host wrapper
 `all_to_all_single_2d_fixed.py` (`D1:174-205`, device kernels byte-identical to the pin)
-together with source correspondence, the §5.9 `Call.TeamAdmitted` host-history conditions
-(`Call.RunAdmitted` not proved), a model-level composition of two consecutive calls, and two
-negative defect counterexamples:
+together with source correspondence, signed §5.9 `HostBarrier` lowering with proved
+`Call.RunAdmitted` at `.ownRank` for the single call, a model-level composition of two
+consecutive calls, and two negative defect counterexamples:
 
 1. **Single-call correctness (`single_call_correct`)**: for arbitrary `p : Params`
-   (`0 < p.H`, `p.FitsCapacity`), arbitrary `reach : ShmemReach` (including `.ownRank`),
-   arbitrary `w : CellWrites`, and arbitrary `init : DistState`, proves `SoundLaunch`,
-   `DRF` (zero `CountingEdge`s; M6 `BarrierCompletionEdge` + PO), fault freedom,
-   `CanCompleteFromEveryPrefix`, `Completes`, and `ImplementsAll` against signed S7
-   `AllToAllV p.compactLayout` (on `"output"`) and `AllToAllV p.slottedLayout` (on `"recv_buf"`),
-   plus exact physical cell equalities and frame on untouched cells.
+   (`0 < p.H`, `p.FitsCapacity`), arbitrary `w : CellWrites`, and arbitrary `init : DistState`
+   with `SingleCall.FreshMidMarkers p.W init` (the private B3(b) bookkeeping word
+   `HostBarrier.midMarker r` starts at `0`), lowered at `reach = .ownRank` through signed §5.9
+   `HostBarrier` with **distinct proxies** for `D1:184` (`midProxy r = .cta ⟨r, [1]⟩`,
+   `midRound` key 0 → `.rendezvous 1`) and `D1:204` (`trailProxy r = .cta ⟨r, [2]⟩`,
+   `trailRound` key 1 → `.rendezvous 3`), `num_sm = W` sender CTAs (`sendAgent r d = .cta ⟨r, [3 + d]⟩`,
+   1 NBI put per sender CTA: `grid = (num_sm, )` at fixed `D1:179` with the caller argument
+   `num_sm = W`, so the loop at fixed `D1:62` gives each CTA one target), and B3(b)
+   `CurrentStreamOrder.sourceCompletion` (`same_rank_current_stream_order`) on `midProxy r → copyAgent r`
+   (`D1:184 → D1:188`), proves `l.reach = .ownRank`, `SoundLaunch` (M2 `RosterDiscipline` on both
+   `.rendezvous 1` and `.rendezvous 3`), `DRF` (zero new `CountingEdge`s: the private-word
+   counting edge of the B3(b) handoff is built inside the guarded
+   `CurrentStreamOrder.sourceCompletion`), fault freedom,
+   signed §5.9 `Call.RunAdmitted` for BOTH `midCall` (`D1:184`) and `trailCall` (`D1:204`) on
+   every reachable run, `CanCompleteFromEveryPrefix`, `Completes`, and `ImplementsAll` against
+   signed S7 `AllToAllV p.compactLayout` (on `"output"`) and `AllToAllV p.slottedLayout` (on
+   `"recv_buf"`), plus exact physical cell equalities and frame on untouched cells.
+   `#print_trust_assumptions` explicitly reports both B3(b) uses:
+   `same_rank_current_stream_order (semantic source)` (non-vacuous, on `midProxy r → copyAgent r`)
+   and `same_rank_stream_join_order (semantic source)` (from `Call.TeamAdmitted`, vacuous with
+   zero joins).
 2. **Consecutive two-call reuse (`two_call_reuse_correct`)**: for arbitrary `tp : TwoParams`
    (`0 < tp.H`, `tp.p1.FitsCapacity`, `tp.p2.FitsCapacity`) sharing one
    `AllToAllSingle2DContext` (`send_buf` and `recv_buf`) across two consecutive calls with
    independent split matrices `count1` and `count2` (`reach = .global`), proves `SoundLaunch`,
    `DRF` (zero `CountingEdge`s), fault freedom, `CanCompleteFromEveryPrefix`, `Completes`,
    and `ImplementsAll` establishing signed S7 `AllToAllV` for both Call 1 (`"output1"`) and
-   Call 2 (`"output2"`), reused `"recv_buf"` and `"send_buf"`, and frame. This is a
-   composition at the model level: the inter-call order is assumed through `rankAgent` program
-   order and the `.global` rendezvous edge of the trailing barrier, and is not proved for the
-   source (see the scope list below).
+   Call 2 (`"output2"`), reused `"recv_buf"` and `"send_buf"`, and frame. This remains a
+   composition at the model level using the M6 device-barrier stand-in on `rankAgent r`: the
+   inter-call order is assumed through `rankAgent` program order and the `.global` rendezvous
+   edge of the trailing barrier, and is not proved for the source (see the scope list below).
 3. **Source correspondence (`sender_put_from_source`, `copy_inter_3x2_verified`,
    `repaired_copy_skips_k11`)**: lowers the compiled `putmem_nbi_block` site of
    `Kernels.all_to_all_single_2d_kernel` via `Shmem.Call.lower` to `p.putTransfer s d`, with
@@ -40,15 +55,15 @@ negative defect counterexamples:
    and targets `"output"` at 3×2 (the `[1, 3, 2]` execution comparison is a `#guard` check, not
    part of the theorem), and verifies that verbatim `Kernels.cp_from_recv_buf` skips K11
    when `IS_INTRA_NODE = False`.
-4. **§5.9 `Call.TeamAdmitted` (host-history conditions; `Call.RunAdmitted` not proved)
-   (`host_barrier_admitted`)**: proves zero stream joins for both the mid-call (`D1:184`) and
-   trailing (`D1:204`) `nvshmem_barrier_all_on_stream()` calls on proxy `.cta ⟨r, [1]⟩`,
-   `TeamAdmitted` for both (the trust report prints B3(b) `same_rank_stream_join_order`, vacuous
-   with zero joins), exact lowering plan (`Trust assumptions: none`), `.ownRank` pairing bound,
-   fresh host rendezvous counter, and unjoined-stream drop control. These facts are not used by
-   the correctness theorems: `SingleCall.launch` and `TwoCallReuse.launch` lower each barrier
-   directly on `rankAgent r = .cta ⟨r, [0]⟩` via M6 `PendingArrival` + `BarrierCompletionEdge`
-   rather than via the proxy CTA (see the scope list below).
+4. **§5.9 `HostBarrier` host-history admission & plans (`host_barrier_admitted`)**: proves zero
+   stream joins and `TeamAdmitted` for both the mid-call (`D1:184`, `midProxy = .cta ⟨r, [1]⟩`,
+   `.rendezvous 1`) and trailing (`D1:204`, `trailProxy = .cta ⟨r, [2]⟩`, `.rendezvous 3`)
+   `nvshmem_barrier_all_on_stream()` calls (reporting B3(b) `same_rank_stream_join_order`,
+   vacuous with zero joins), exact lowering plans (`allDeliveryWaits W` + M2 rendezvous),
+   counter disjointness (`host_counter_disjoint`, `trail_counter_disjoint`,
+   `mid_ne_trail_counter`), and the unjoined-stream drop control (`unjoined_send_dropped`).
+   `SingleCall.launch` executes both plans directly on their distinct proxies and proves
+   `Call.RunAdmitted` for both on every reachable run inside `single_call_correct`.
 5. **Negative counterexamples (`missing_mid_barrier_defects`,
    `missing_trailing_barrier_defects`)**: for arbitrary `reach : ShmemReach` (including
    `.global`) and arbitrary `w : CellWrites`, constructs complete S4 runs exhibiting both
@@ -60,29 +75,47 @@ negative defect counterexamples:
 ### Honest scope, assumptions, and abstraction boundaries
 - **No floating-point claim**: payload values are observed via dtype-erased S3 real-valued
   BF16 cell projections (`tensor`); D1 performs pure BF16 copy/unpack with no FP arithmetic.
-- **Abstracted per-rank launch (`no, abstract model`)**: models `num_sm = 1` (one stream-ordered
-  agent `rankAgent r` per rank vs multi-CTA `num_sm > 1`); `copyAllSeg` and `stageSendSeg`
-  abstract the tiled `cp_from_recv_buf` and `send_buf.copy_` loops (while `SourceBridge` ties
-  `putTransfer` to compiled `all_to_all_single_2d_kernel` and reflects `cp_from_recv_buf_inter`
-  at 3×2).
-- **M6 stand-in for the host barrier**: the correctness theorems represent the host `nvshmem_barrier_all_on_stream()` by the M6 device-barrier lowering on `rankAgent r` (`num_sm = 1`); the signed text (owner decision of 2026-12-06, item (d), under E-NV13 in `PrimitiveSources.md`) assigns D1's fixed host to §5.9; the §5.9 facts in `HostBarrier.lean` are separate and are not used by the correctness theorems (follow-up #1331).
-- **Source-level assumptions**: `#print_trust_assumptions` prints `none` on the S4/S7 model
-  theorems because the hand-built launch takes its primitives as given. Representing the source
-  rests on `host_barrier_on_stream` (no claim on direct load/store runs; see below),
-  NVSHMEM `putmem_nbi_block` (M1), and same-rank CUDA current-stream order **B3(b)** (encoded
-  as sequential program order of `rankAgent r` in `SingleCall`/`TwoCallReuse`; not a registered
-  B3(b) use in `PrimitiveSources.md`, and not listed in the trust report).
-- **Reach boundary**: single-call DRF holds for every `reach` (including `.ownRank`);
-  two-call reuse fixes `reach = .global` for the cross-rank WAR edge on reused `recv_buf`
-  (while `send_buf` reuse is ordered by the mid barrier's completion of the caller's own puts,
-  round 1, even at `.ownRank`).
+- **Abstracted launches (`no, abstract model`)**:
+  - `SingleCall.launch` models `all_to_all_single_2d_kernel` (`D1:180`) at the caller argument
+    `num_sm = W` (`grid = (num_sm, )`, fixed `D1:179`; the loop
+    `for tgt_rank in range(pid, WORLD_SIZE, npid)` at fixed `D1:62` then gives each CTA one target):
+    each rank launches `W` sender CTAs (`sendAgent r d = .cta ⟨r, [3 + d]⟩`, `1` NBI put per CTA),
+    one unpack agent (`copyAgent r = .cta ⟨r, [0]⟩`), and two distinct §5.9 barrier proxies
+    (`midProxy r = .cta ⟨r, [1]⟩` for `D1:184` and `trailProxy r = .cta ⟨r, [2]⟩` for `D1:204`),
+    with `copyAllSeg` abstracting the tiled `cp_from_recv_buf` loop. General `num_sm ≠ W`
+    (for `num_sm < W`, several NBI puts per sender CTA on one `.delivered` counter) is not modeled.
+  - In `SingleCall`, `trailProxy r` is not stream-ordered after `copyAgent r` (no
+    `D1:188 → D1:204` handoff): the trailing barrier only demonstrates `Call.RunAdmitted` and
+    orders no access. `Post`'s frame excludes the model-private `midMarker` words.
+    `send_buf.copy_` (fixed `D1:177`) is not modeled: `send_buf` is read from `init`.
+  - `TwoCallReuse.launch` remains a model-level composition at `num_sm = 1` using the M6
+    device-barrier stand-in (`PendingArrival` + `BarrierCompletionEdge`) on `rankAgent r`
+    with `copyAllSeg` and `stageSendSeg` abstracting the tiled loops.
+- **B3(b) trust reporting & source-level assumptions**:
+  - On `single_call_correct`, `#print_trust_assumptions` explicitly reports
+    `same_rank_current_stream_order (semantic source)` (from `CurrentStreamOrder.sourceCompletion`
+    on `midProxy r → copyAgent r`, `D1:184 → D1:188`) and
+    `same_rank_stream_join_order (semantic source)` (from `Call.TeamAdmitted`, vacuous with
+    zero joins). Representing the source additionally rests on signed §5.9 `host_barrier_on_stream`
+    (no claim on direct load/store runs; see below) and NVSHMEM `putmem_nbi_block` (M1).
+    The `D1:184 → D1:188` use is registered as the D1 use row
+    `all_to_all_single_2d_fixed.py:184 → 188–203` of `same_rank_current_stream_order` in
+    `PrimitiveSources.md` §7, checked by `d1BarrierToCopy_checked`; `midStreamUse_checked`
+    ties `HostBarrier.midStreamUse` to that client.
+  - On `two_call_reuse_correct`, `#print_trust_assumptions` prints `none` because that
+    model-level launch still uses the M6 stand-in and encodes current-stream order as `rankAgent r`
+    program order.
+- **Reach boundary**: `SingleCall.launch` fixes `reach = .ownRank` (required by signed §5.9
+  `Call.RunAdmitted`); `TwoCallReuse.launch` fixes `reach = .global` for the cross-rank WAR
+  edge on reused `recv_buf` (while `send_buf` reuse is ordered by the mid barrier's completion
+  of the caller's own puts, round 1, even at `.ownRank`).
 - **Two-call reuse is model-level**: the order of rank `d`'s call-1 `recv_buf` reads before a
   peer's call-2 put is assumed, through `rankAgent` program order and the `.global` rendezvous
-  edge of the trailing barrier. The signed §5.9 row declines this order ("Ordering of earlier
-  stream work's reads before a peer's later write (reuse of a buffer after the barrier) ...
-  needs its own named assumption"), and admits only `.ownRank`; a D1 read-before-peer-write
-  assumption of the A18 kind would be needed and does not exist. No source-level buffer reuse
-  is claimed.
+  edge of the trailing barrier (M6 stand-in). The signed §5.9 row declines this order ("Ordering
+  of earlier stream work's reads before a peer's later write (reuse of a buffer after the
+  barrier) ... needs its own named assumption"), and admits only `.ownRank`; a D1
+  read-before-peer-write assumption of the A18 kind would be needed and does not exist. No
+  source-level buffer reuse is claimed.
 - **NVLink direct load/store runs (list `bh`, decided)**: the owner decided on 2026-12-04
   (list `bh`, option (ii); signed §5.9 record in `documents/dist/PrimitiveSources.md`) that
   `host_barrier_on_stream` makes no claim for `NVSHMEMI_JOB_GPU_LDST` or
@@ -101,34 +134,46 @@ open VeriTile.Bench.MoeAllToAllSingle2D.Layout
 abbrev SingleCallParams := Layout.Params
 abbrev TwoCallParams := TwoCallReuse.TwoParams
 noncomputable abbrev SingleCallLaunch := SingleCall.launch
+abbrev SingleCallFreshMidMarkers := SingleCall.FreshMidMarkers
 abbrev SingleCallPost := SingleCall.Post
 noncomputable abbrev TwoCallLaunch := TwoCallReuse.launch
 abbrev TwoCallPost := TwoCallReuse.Post
 noncomputable abbrev NoMidLaunch := Negatives.NoMid.launch
 noncomputable abbrev NoTrailLaunch := Negatives.NoTrail.launch
 
-/-! ## 1. Single-call repaired D1 correctness (arbitrary `reach`, including `.ownRank`) -/
+/-! ## 1. Single-call repaired D1 correctness (signed §5.9 `HostBarrier`, `reach = .ownRank`) -/
 
-/-- Complete S4 + S7 correctness bundle for single-call repaired D1 across every reachable
-prefix and every completed schedule, for arbitrary `p : Params` (`0 < p.H`, `p.FitsCapacity`),
-arbitrary `reach : ShmemReach` (including `.ownRank`), arbitrary `w : CellWrites`, and
-arbitrary `init : DistState` (zero `CountingEdge`s; `#print_trust_assumptions`: `none` on this
-abstract-model theorem; see module docstring for source-level premises). -/
+/-- Complete S4 + S7 correctness bundle for single-call repaired D1 (`num_sm = W`, signed §5.9
+`HostBarrier` with distinct proxies for `D1:184` and `D1:204`, proved `Call.RunAdmitted` for
+both barriers at `reach = .ownRank`, zero new `CountingEdge`s, B3(b) `CurrentStreamOrder` on
+`midProxy r → copyAgent r`). `#print_trust_assumptions` reports
+`same_rank_current_stream_order (semantic source)` and
+`same_rank_stream_join_order (semantic source)`. -/
 theorem single_call_correct (p : Params) (cap : p.FitsCapacity) (width : 0 < p.H)
-    (reach : ShmemReach) (w : CellWrites) (init : DistState) :
-    let l := SingleCall.launch p reach w
+    (w : CellWrites) (init : DistState) (hFresh : SingleCallFreshMidMarkers p.W init)
+    (hOrder : ∀ r : Fin p.W, Assumption.same_rank_current_stream_order (HostBarrier.midStreamUse r.val)) :
+    let l := SingleCall.launch p w
+    l.reach = .ownRank ∧
     SoundLaunch l ∧
     DRF l init ∧
     (∀ sched f, Run l (l.initial init) sched f → ¬ Fault l f) ∧
+    (∀ sched f, Run l (l.initial init) sched f → ∀ r : Fin p.W,
+      (HostBarrier.midCall r.val 0).RunAdmitted (HostBarrier.midTeam p.W 0)
+        (HostBarrier.d1Issued p.W) HostBarrier.midRound l f.history ∧
+      (HostBarrier.trailCall r.val 0).RunAdmitted (HostBarrier.trailTeam p.W 0)
+        (HostBarrier.d1Issued p.W) HostBarrier.trailRound l f.history) ∧
     CanCompleteFromEveryPrefix l init ∧
     Completes l init ∧
     ImplementsAll l init (SingleCall.Post p init) :=
-  ⟨SingleCall.sound p cap width reach w,
-   SingleCall.drf p cap width reach w init,
-   fun _ _ run => SingleCall.no_fault p cap width reach w init run,
-   SingleCall.can_complete_from_every_prefix p cap width reach w init,
-   SingleCall.completes p cap width reach w init,
-   SingleCall.implements_all p cap width reach w init⟩
+  ⟨rfl,
+   SingleCall.sound p cap width w,
+   SingleCall.drf p cap width w init hFresh hOrder,
+   fun _ _ run => SingleCall.no_fault p cap width w init hFresh run,
+   fun _ _ run r => ⟨SingleCall.mid_run_admitted p cap width w init run r,
+     SingleCall.trail_run_admitted p cap width w init run r⟩,
+   SingleCall.can_complete_from_every_prefix p cap width w init hFresh,
+   SingleCall.completes p cap width w init hFresh hOrder,
+   SingleCall.implements_all p cap width w init hFresh hOrder⟩
 
 /-! ## 2. Consecutive two-call reuse of one `AllToAllSingle2DContext` (`reach = .global`) -/
 
@@ -197,31 +242,37 @@ theorem repaired_copy_skips_k11 :
      | _, _ => Bool.false) = Bool.true :=
   SourceBridge.copy_verbatim_skips_k11_when_false
 
-/-! ## 4. §5.9 `Call.TeamAdmitted` (host-history conditions; `Call.RunAdmitted` not proved) -/
+/-! ## 4. §5.9 `HostBarrier` host-history admission & lowering plans -/
 
-/-- §5.9 `Call.TeamAdmitted` (host-history conditions; `Call.RunAdmitted` not proved) for the
-single-stream repaired host wrapper (`all_to_all_single_2d_fixed.py`, `D1:177-204`): zero
-stream joins, `TeamAdmitted` for both mid-call and trailing barriers (the trust report prints
-B3(b) `same_rank_stream_join_order`, vacuous with zero joins), exact lowering plan, and
-unjoined-stream negative control. Not used by `single_call_correct` or
-`two_call_reuse_correct`, which use the M6 stand-in. -/
+/-- §5.9 `Call.TeamAdmitted`, exact lowering plans, counter disjointness, and unjoined-stream
+negative control for the single-stream repaired host wrapper (`all_to_all_single_2d_fixed.py`,
+`D1:177-204`, distinct proxies `.cta ⟨r, [1]⟩` and `.cta ⟨r, [2]⟩` on `.rendezvous 1` and
+`.rendezvous 3`). `SingleCall.launch` executes both plans directly and proves `Call.RunAdmitted`
+for both inside `single_call_correct`; `two_call_reuse_correct` still uses the M6 stand-in. -/
 theorem host_barrier_admitted (W r : Nat) (hr : r < W) :
     (HostBarrier.midCall r 0).joins = [] ∧
     (HostBarrier.trailCall r 0).joins = [] ∧
     (HostBarrier.midCall r 0).TeamAdmitted (HostBarrier.midTeam W 0) (HostBarrier.d1Issued W) ∧
     (HostBarrier.trailCall r 0).TeamAdmitted (HostBarrier.trailTeam W 0) (HostBarrier.d1Issued W) ∧
     (HostBarrier.midCall r 0).plan (HostBarrier.midTeam W 0) (HostBarrier.d1Issued W) HostBarrier.midRound =
-      (List.range W).map (fun k =>
-        Event.wait (.delivered (.cta ⟨k, [0]⟩)) .ge W (.shmem .acquire)) ++
+      HostBarrier.allDeliveryWaits W ++
       [.bump ⟨.rendezvous 1, .add, 1, .shmem .release⟩,
        .wait (.rendezvous 1) .ge W (.shmem .acquire)] ∧
+    (HostBarrier.trailCall r 0).plan (HostBarrier.trailTeam W 0) (HostBarrier.d1Issued W) HostBarrier.trailRound =
+      HostBarrier.allDeliveryWaits W ++
+      [.bump ⟨.rendezvous 3, .add, 1, .shmem .release⟩,
+       .wait (.rendezvous 3) .ge W (.shmem .acquire)] ∧
+    VeriTile.Dist.HostBarrier.counter HostBarrier.midRound ≠
+      VeriTile.Dist.HostBarrier.counter HostBarrier.trailRound ∧
     (HostBarrier.action r "D1:180" ∉ (HostBarrier.midCall r 1).covered ∧
       (HostBarrier.midTeam W 1).flatMap (fun k => k.waits (HostBarrier.d1Issued W)) = []) :=
   ⟨(HostBarrier.midCall_covered_and_no_joins r).2,
    (HostBarrier.trailCall_covered_and_no_joins r).2,
    HostBarrier.midTeam_admitted W r hr,
    HostBarrier.trailTeam_admitted W r hr,
-   HostBarrier.midCall_plan W r (Nat.lt_of_le_of_lt (Nat.zero_le r) hr),
+   HostBarrier.midCall_plan W r,
+   HostBarrier.trailCall_plan W r,
+   HostBarrier.mid_ne_trail_counter,
    HostBarrier.unjoined_send_dropped W r⟩
 
 /-! ## 5. Negative defect counterexamples (arbitrary `reach` and `w : CellWrites`) -/

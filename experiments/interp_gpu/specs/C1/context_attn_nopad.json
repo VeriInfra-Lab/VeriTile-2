@@ -1,0 +1,161 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "context_attn_nopad",
+    "lean": "VeriTile.Bench.Repairs.ContextAttnNopad.originalKernel",
+    "source": "bench/tritonbench_g/context_attn_nopad/context_attn_nopad.py::_fwd_kernel"
+  },
+  "grid": [
+    2,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 2,
+    "BLOCK_DMODEL": 4,
+    "BLOCK_N": 2
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "V",
+      "buffer": "V"
+    },
+    {
+      "parameter": "sm_scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "B_Start_Loc",
+      "buffer": "B_Start_Loc"
+    },
+    {
+      "parameter": "B_Seqlen",
+      "buffer": "B_Seqlen"
+    },
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "stride_qbs",
+      "value": 8
+    },
+    {
+      "parameter": "stride_qh",
+      "value": 4
+    },
+    {
+      "parameter": "stride_qd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kbs",
+      "value": 8
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 4
+    },
+    {
+      "parameter": "stride_kd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_vbs",
+      "value": 8
+    },
+    {
+      "parameter": "stride_vh",
+      "value": 4
+    },
+    {
+      "parameter": "stride_vd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_obs",
+      "value": 8
+    },
+    {
+      "parameter": "stride_oh",
+      "value": 4
+    },
+    {
+      "parameter": "stride_od",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            7,
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_nopad-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            7,
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_nopad-in-K.tensor"
+        },
+        "V": {
+          "dtype": "fp32",
+          "shape": [
+            7,
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_nopad-in-V.tensor"
+        },
+        "B_Start_Loc": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_nopad-in-B_Start_Loc.tensor"
+        },
+        "B_Seqlen": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_nopad-in-B_Seqlen.tensor"
+        }
+      },
+      "expected": {
+        "Out": "tests/interp/fixtures/family_c1/context_attn_nopad-out-Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Out",
+      "dtype": "fp32",
+      "shape": [
+        7,
+        2,
+        4
+      ]
+    }
+  ]
+}

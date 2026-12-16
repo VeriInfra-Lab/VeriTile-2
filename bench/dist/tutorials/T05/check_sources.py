@@ -176,12 +176,12 @@ def run_host(source, dtype, n=2, rows=3, cols=8, rank=1):
 
 
 def lean_launch(kernels, segment):
-    """`ringAt`'s parameter names and the arguments `SourceSegment.statements` passes to it."""
+    """`ringAt`'s parameter names and the arguments `statements` passes to it."""
     params = re.findall(r'^def ringAt \(c_ptr out_ptr : RegionName\) \(([\w ]+) : Nat\) : ComputeKernel :=$',
                         kernels, re.M)
     calls = re.findall(r'^  let \.mk _ _ code := ringAt (.*)$', segment, re.M)
     if len(params) != 1 or len(calls) != 1:
-        raise ValueError('ringAt signature or SourceSegment.statements call changed')
+        raise ValueError('ringAt signature or statements call changed')
     return ['c_ptr', 'out_ptr'] + params[0].split(), calls[0].split()
 
 
@@ -190,11 +190,19 @@ HOSTS = [(2, 3, 2), (3, 2, 3), (4, 1, 2)]
 GRIDS = [(2, 256, 64), (2, 257, 65), (3, 300, 130)]
 
 
+CAPPED = [(rows, cols, sms) for rows, cols in [(256, 128), (256, 256), (257, 129), (512, 385)]
+          for tiles in [((rows + 255) // 256) * ((cols + 127) // 128)]
+          for sms in sorted({1, 3, tiles, tiles + 1})]
+
+
 def lean_host_model():
-    """Evaluate the Lean host copies (`hostCopy_at`: scatterSlot ← inputSlot) and the K10 grid `Whole.tiles`."""
+    """Evaluate the Lean host copies (`hostCopy_at`: scatterSlot ← inputSlot) and both K10 grids."""
     copies = ', '.join(f'model {n} {r} {c} {src}' for n, r, c in HOSTS for src in range(n))
     tiles = ', '.join(f'Whole.tiles {r} {c}' for _, r, c in HOSTS + GRIDS)
+    capped = ', '.join(f'grid ⟨2, {r}, {c}, {sms}⟩' for r, c, sms in CAPPED)
     client = f"""import tests.lean.dist.Tutorial05Whole
+import bench.dist.tutorials.T05.Proofs.CappedGrid
+open VeriTile.Bench.T05.Capped.Persistent
 open VeriTile.Dist VeriTile.Tests.T05Pilot
 def rankOf (a : Addr) : Int := match a.space with | .global r => r | _ => -1
 def regionOf (a : Addr) : String :=
@@ -206,12 +214,12 @@ def model (n rows cols src : Nat) : List ((Int × String × Nat) × (Int × Stri
       let s := inputSlot ⟨src, h⟩ peer i j
       ((rankOf d, regionOf d, d.offset), (rankOf s, regionOf s, s.offset))
   else []
-#eval ([{copies}], [{tiles}])
+#eval ([{copies}], [{tiles}], [{capped}])
 """
     out = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=client, text=True, capture_output=True,
                          cwd=HERE.parents[3], check=True).stdout
-    copies, tiles = ast.literal_eval(out)
-    return copies, dict(zip([(r, c) for _, r, c in HOSTS + GRIDS], tiles))
+    copies, tiles, grids = ast.literal_eval(out)
+    return copies, dict(zip([(r, c) for _, r, c in HOSTS + GRIDS], tiles)), dict(zip(CAPPED, grids, strict=True))
 
 
 def check_host_calls(source, model, launch):
@@ -227,6 +235,8 @@ def check_host_calls(source, model, launch):
                 raise ValueError(f'T05:192–200 copies differ from hostCopySeg at {(n, rows, cols, rank)}')
             if len(args) > len(names) or set(kw) - {'num_warps'} - set(names[len(args):]):
                 raise ValueError('K10 launch passes unexpected arguments')
+            if kw.get('num_warps') != 4:
+                raise ValueError('default K10 launch must use four warps')
             meta = dict(zip(names, args)) | kw
             if grid(meta) != (tiles[rows, cols],):
                 raise ValueError(f'K10 grid {grid(meta)} differs from Whole.tiles {rows} {cols}')
@@ -243,6 +253,29 @@ def check_host_calls(source, model, launch):
         raise ValueError('unused Lean host copies')
 
 
+def check_capped_calls(source, grids, launch):
+    """Compare capped host calls to the reflected CTA and computed Lean grid."""
+    params, args_lean = launch
+    if args_lean != ['"scatter"', '"output"', 'rows', 'cols', 'rank', 'n', '256', '128']:
+        raise ValueError('unexpected capped ringAt arguments in CappedGridRun.statements')
+    for (rows, cols, sms), expected in grids.items():
+        log = Log()
+        stream = object()
+        env = load_host(source, log, 1)
+        inp = Rows(log, 'scatter', 1, 2 * rows, cols)
+        out = Rows(log, 'output', 1, rows, cols)
+        returned = env['ring_reduce'](inp, out, 1, 2, stream, sms)
+        if returned is not out or [e[0] for e in log] != ['reduce', 'allocator', 'launch']:
+            raise ValueError('capped K10 must launch once and return its output')
+        _, grid, args, meta, current = log[-1]
+        if args != (inp, out, rows, cols, 1, 2) or current is not stream:
+            raise ValueError('capped K10 argument or stream mismatch')
+        if meta != {**dict(zip(params[6:], map(int, args_lean[6:]), strict=True)), 'num_warps': 8}:
+            raise ValueError('capped K10 requires a 256 by 128 tile and eight warps')
+        if grid(meta) != (expected,):
+            raise ValueError(f'capped K10 grid differs from Persistent.grid for {(rows, cols, sms)}')
+
+
 def check_divisibility(source):
     """ring_reduce's assert (T05:135) rejects every shape outside the model: M = n·rows rows, rows output rows."""
     for n, total, out in [(2, 7, 3), (3, 7, 2), (2, 6, 4), (2, 6, 2)]:
@@ -257,6 +290,12 @@ def check_divisibility(source):
 
 # Each rewrites the pinned host once; check_host_calls or check_divisibility must reject it.
 MUTATIONS = [
+    ('default warps', 'num_warps=4,', 'num_warps=8,'),
+    ('capped warps', 'num_warps=8,', 'num_warps=4,'),
+    ('capped width', 'BLOCK_SIZE_N=128,', 'BLOCK_SIZE_N=64,'),
+    ('capped height', 'BLOCK_SIZE_M=256,\n                BLOCK_SIZE_N=128,',
+     'BLOCK_SIZE_M=128,\n                BLOCK_SIZE_N=128,'),
+    ('capped grid', 'min(\n            triton.cdiv', 'max(\n            triton.cdiv'),
     ('destination rank', 'scatter_bufs_intra_node[remote_local_rank][', 'scatter_bufs_intra_node[local_rank]['),
     ('destination row slice', 'local_rank * M_per_rank:(local_rank + 1) * M_per_rank, :]',
      'remote_local_rank * M_per_rank:(remote_local_rank + 1) * M_per_rank, :]'),
@@ -274,13 +313,14 @@ MUTATIONS = [
 ]
 
 
-def check_mutations(source, model, launch):
+def check_mutations(source, model, launch, capped):
     for label, old, new in MUTATIONS:
         if source.count(old) != 1:
             raise ValueError(f'mutation anchor changed: {label}')
         mutant = source.replace(old, new)
         try:
             check_host_calls(mutant, model, launch)
+            check_capped_calls(mutant, model[2], capped)
             check_divisibility(mutant)
         except (ValueError, AssertionError):
             continue
@@ -326,12 +366,14 @@ def main():
     model = lean_host_model()
     launch = lean_launch(lean, (HERE/'Proofs/SourceSegment.lean').read_text())
     check_host_calls(fixed, model, launch)
+    capped = lean_launch(lean, (HERE/'Proofs/CappedGridRun.lean').read_text())
+    check_capped_calls(fixed, model[2], capped)
     check_divisibility(fixed)
-    mutants = check_mutations(fixed, model, launch)
+    mutants = check_mutations(fixed, model, launch, capped)
     threads = check_k11_roster(helper)
     print(f'T05 passed: three complete body/ABI checks, both compiled specializations, '
           f'original/fixed host controls, host copies and K10 launch against hostCopySeg/Whole.tiles/ringAt '
-          f'({len(HOSTS)} copy shapes, {len(HOSTS + GRIDS)} grid shapes, all ranks), the T05:135 asserts, '
+          f'({len(HOSTS)} copy shapes, {len(HOSTS + GRIDS)} grid shapes, all ranks), default and capped warps, {len(CAPPED)} capped grids, the T05:135 asserts, '
           f'{mutants}/{mutants} host mutations rejected, and the K11 AOT/source roster ({threads} threads).')
 
 
