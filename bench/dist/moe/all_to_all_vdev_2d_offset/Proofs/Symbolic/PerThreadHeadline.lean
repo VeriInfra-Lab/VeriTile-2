@@ -136,3 +136,9 @@ info: Trust assumptions used by perThread_headline:
 #print_trust_assumptions perThread_headline
 
 end VeriTile.Bench.AllToAllVdev2DOffset.Symbolic.PerThreadHeadline
+
+#stmtSurfaceSubset VeriTile.Bench.AllToAllVdev2DOffset.Symbolic.PerThreadHeadline.perThread_headline ⊆
+  [VeriTile.Bench.AllToAllVdev2DOffset.Symbolic.LaunchModel.Headline,
+   VeriTile.Bench.AllToAllVdev2DOffset.Symbolic.LaunchModel.Params,
+   VeriTile.Bench.AllToAllVdev2DOffset.Symbolic.PerThreadModel.perThreadComp, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.ShmemReach]
