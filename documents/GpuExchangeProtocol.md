@@ -270,6 +270,36 @@ retains an explicit historical replay for four old bundles pinned by both
 request commit and manifest digest. Its single-bundle CLI requires the
 platform evidence even for those inputs.
 
+### A8 decision rule (`p2p_native_atomic_supported`)
+
+For every non-mock GPU test whose ledger row cites [A8](dist/PrimitiveSources.md#a8-p2p_native_atomic_supported)
+(derived from `scripts/census/a8.tsv` and `VeriTile/Dist/Assumptions.lean`:
+`K1`, `K10`–`K16` on intra-node barrier paths, `K25`, `K26`, `K28`, `D2`, `D4`
+A2A, and `D5`, or an explicit `row` / `ledger_row` / `ledger_rows` /
+`assumptions` field on the test), the judge reads
+`meta.json.platform.cudaDevP2PAttrNativeAtomicSupported` for every directed
+peer link `src->dst` that the test uses:
+
+- `K1` (T01): ring peer links `r->(r + 1) % ranks` for `0 <= r < ranks`.
+- Other multi-rank A8 rows: every distinct participating pair `src->dst` for
+  `0 <= src, dst < ranks` (`src != dst`), or the test's explicit `a8_links`
+  list when supplied.
+- Unused links among other visible GPUs are not checked for that test.
+
+Decision rule (`gpurun.platform_facts.a8_link_failures`):
+
+- `true` (CUDA attribute `1`) on every used link passes the A8 check.
+- `false` (CUDA attribute `0`) on any used link fails that test with a message
+  naming `A8` and the failing link (for example `0->1`), even if the output
+  tensors match the reference.
+- A missing `platform` record, missing `cudaDevP2PAttrNativeAtomicSupported`
+  map, or missing entry for any used link fails with a message naming `A8` and
+  the missing link (and `require_platform` rejects the incomplete bundle).
+- Exception: the pinned pre-DL-03 replay (`RECORDED_SUITE` in `experiments/interp_gpu/batches/tutorial-03-06/judge.py`, which includes the T06 batch `internode-logical-rs06-001`) has no platform evidence and is judged without the A8 check. Its A8-citing T06 entries are historical results, not A8-checked passes.
+- Tests whose rows do not cite A8 are unaffected when
+  `cudaDevP2PAttrNativeAtomicSupported` reports `false` (`0`), while still
+  requiring a structurally complete DL-03 platform record.
+
 Criteria of sub-issue I8.2: exact equality for integers, write footprint and NaN / Inf positions; gate `|gpu − ref| ≤ 1e-2 + 1e-2·|ref|`; strict fp32 column `1e-5 + 1e-4·|ref|`. For `agree`, the two GPU outputs are compared with each other under the same criteria, and each with the interpreter. An agent classifies every mismatch first (semantics, tolerance, environment, flaky); the user reviews the classification.
 
 For an `agree` bundle, run
