@@ -1,0 +1,1358 @@
+{
+  "protocol": 1,
+  "batch_id": "moe-reduce-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #1923 (owner list 40 items 14(b) & 16; DL-52): protocol-1 distributed GPU batch exercising both the pinned original and repaired files of D4 (bench/dist/moe/moe_reduce_rs/moe_reduce_rs.py and moe_reduce_rs_fixed.py on both a2a and ring paths) and D5 (bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py and moe_reduce_ar_fixed.py via run_moe_reduce_ar) on one idle NVLink pair (2 H800 sm_90 GPUs, nodes=1, triton-dist at 7908e4ea, 3 fresh repeats per test). Refs #1590, #1517.",
+    "Matching repeats do not show race freedom. Passing outputs on observed GPU schedules establish only numerical agreement on those runs; race freedom rests on the Lean theorems and their stated assumptions and scope boundaries.",
+    "The host reference in judge.py is a numerical check under the comparator's tolerance gate (|gpu - ref| <= 1e-2 + 1e-2 * |ref|) plus bit-identity across the 3 fresh repeats, not an FP claim (FP numerics and rounding belong to #1677-#1691).",
+    "Predicted verdicts for D4 original a2a (d4/original/a2a/{normal,boundary}): pass or fail (schedule-dependent). Model counterexample F08 (stale_flag_allows_early_scatter, Proofs/Negatives.lean) predicts that on Call-2 context reuse (rounds=2), reduce_stream.wait_stream(current_stream) (D4:920) precedes gemm_done_flag.zero_() (D4:945), allowing the consumer to observe stale 1 and scatter uninitialized/stale grouped_gemm_out values into symm_reduce_scatter_buffer (showing as a semantic mismatch or flaky repeats if the race window hits). Model counterexample F07 (original_release_counter_not_drf, Proofs/Negatives.lean) identifies the GPU release-only producer counter ADD (D4:243/324) vs plain counter reset (D4:246/327), which sm_90 L2 coherence commonly masks on hardware.",
+    "Predicted verdicts for D4 original ring (d4/original/ring/{normal,boundary}): pass or fail (schedule-dependent). Same Call-2 stream-capture ready-reset race (F08) and release-only producer counter (F07), plus the ring consumer's release-only system-scope rs_counter ADD (D4:723) and missing libshmem_device.fence() before libshmem_device.signal_op (D4:725; Proofs/CounterRepair.lean, RingConsumerNegative.lean). If F08 or a lagging peer store manifests, outputs fail tolerance/semantics or show flaky repeats; otherwise NVLink/L2 ordering may mask the races and the run passes.",
+    "Predicted verdicts for D5 original allreduce (d5/original/allreduce/{normal,boundary}): pass or fail (schedule-dependent). Model counterexample F09 (source_missing_grid_barrier_race / source_not_drf in Proofs/SourceRace.lean; no_pre_barrier_race_and_wrong_output in Proofs/Negatives.lean) predicts that in reduce_topk_allreduce_kernel (32 CTAs), CTA 0 publishes topk_done_ptr[n_chunk] = 1 (D5:617) without a preceding barrier_on_this_grid, allowing remote CTAs 1..2 to read zero/stale symm_reduce_buffer tiles (D5:640) while local CTAs 1..2 are still writing them (normal has 2 M-tiles, boundary has 3 M-tiles). Undocumented reliance F10 (release-only producer tile counters D5:398/479; unrepaired_counter_not_drf / unrepaired_counter_32_2chunk_not_drf) is typically masked by sm_90 L2 coherence.",
+    "Predicted verdicts for all repaired runs (d4/fixed/{a2a,ring}/{normal,boundary}, d5/fixed/allreduce/{normal,boundary}): pass (bit-identical across all 3 fresh repeats, within comparator tolerance gate against the host reference, cooperative launch_mode verified, and DL-03 + A8 checks satisfied).",
+    "Each test records the exact 10-element int32 launch_mode vector as in moe-coop-launch-002 (grid_x=16, use_cooperative=1 for D4 a2a; grid_x=6, use_cooperative=-1 for D4 ring; grid_x=32, use_cooperative=1 for D5 allreduce). Both D4 and D5 cite A8 (p2p_native_atomic_supported); judge.py enforces DL-03 platform evidence and A8 native P2P atomic support on links 0->1 and 1->0.",
+    "All judging happens on the development side via experiments/interp_gpu/batches/moe-reduce-001/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "d4/original/a2a/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D4",
+        "variant": "original",
+        "path": "a2a",
+        "input_set": "normal",
+        "ntokens": 512,
+        "ntokens_logical": 16,
+        "tok_repeat": 32,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            16,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4010
+          },
+          "sha256": "d7a4c3459691c2f3abc4e50a287a86e3b0bb06eb9c05b35162879a5c21323d01"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4011
+          },
+          "sha256": "98c74376396415b320f03debfe1c10c22d3b04ae1e08bd3c985ff6a1360227e6"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4012,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "bbec2c88955fafc8d20b6a77d8eefaeb4b5a3ad312ae62c9ecac9375aed15500"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4013
+          },
+          "sha256": "f3dee31ddc6a60db66d2f44931733f7838bf5ef58c65a56913e7cbbc064c2fad"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d4/original/a2a/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D4",
+        "variant": "original",
+        "path": "a2a",
+        "input_set": "boundary",
+        "ntokens": 256,
+        "ntokens_logical": 32,
+        "tok_repeat": 8,
+        "topk": 4,
+        "num_experts": 8,
+        "K": 128,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 4,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            32,
+            4,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4020
+          },
+          "sha256": "4b55c24e189ac08f7c3e6f0bac3e921e7066c961043b5dbccff8cbdd5aeca02d"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            128,
+            8
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4021
+          },
+          "sha256": "690b91d23faa670c4c300970659b83b3291a0689afad3c58a7b4e0f8b0276be8"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            32,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4022,
+            "low": 0,
+            "high": 7
+          },
+          "sha256": "a28ade61c25d102d50484b71709c253fce83e7810af1a1802277225c1e2c2d19"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            32,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4023
+          },
+          "sha256": "09266cf9181fa7443d822fc0e8aacdb895d8aa60ad8fe9e798bf22b210a07539"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d4/fixed/a2a/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D4",
+        "variant": "fixed",
+        "path": "a2a",
+        "input_set": "normal",
+        "ntokens": 512,
+        "ntokens_logical": 16,
+        "tok_repeat": 32,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            16,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4010
+          },
+          "sha256": "d7a4c3459691c2f3abc4e50a287a86e3b0bb06eb9c05b35162879a5c21323d01"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4011
+          },
+          "sha256": "98c74376396415b320f03debfe1c10c22d3b04ae1e08bd3c985ff6a1360227e6"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4012,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "bbec2c88955fafc8d20b6a77d8eefaeb4b5a3ad312ae62c9ecac9375aed15500"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4013
+          },
+          "sha256": "f3dee31ddc6a60db66d2f44931733f7838bf5ef58c65a56913e7cbbc064c2fad"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d4/fixed/a2a/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D4",
+        "variant": "fixed",
+        "path": "a2a",
+        "input_set": "boundary",
+        "ntokens": 256,
+        "ntokens_logical": 32,
+        "tok_repeat": 8,
+        "topk": 4,
+        "num_experts": 8,
+        "K": 128,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 4,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            32,
+            4,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4020
+          },
+          "sha256": "4b55c24e189ac08f7c3e6f0bac3e921e7066c961043b5dbccff8cbdd5aeca02d"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            128,
+            8
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4021
+          },
+          "sha256": "690b91d23faa670c4c300970659b83b3291a0689afad3c58a7b4e0f8b0276be8"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            32,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4022,
+            "low": 0,
+            "high": 7
+          },
+          "sha256": "a28ade61c25d102d50484b71709c253fce83e7810af1a1802277225c1e2c2d19"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            32,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4023
+          },
+          "sha256": "09266cf9181fa7443d822fc0e8aacdb895d8aa60ad8fe9e798bf22b210a07539"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d4/original/ring/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D4",
+        "variant": "original",
+        "path": "ring",
+        "input_set": "normal",
+        "ntokens": 512,
+        "ntokens_logical": 16,
+        "tok_repeat": 32,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            16,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4010
+          },
+          "sha256": "d7a4c3459691c2f3abc4e50a287a86e3b0bb06eb9c05b35162879a5c21323d01"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4011
+          },
+          "sha256": "98c74376396415b320f03debfe1c10c22d3b04ae1e08bd3c985ff6a1360227e6"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4012,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "bbec2c88955fafc8d20b6a77d8eefaeb4b5a3ad312ae62c9ecac9375aed15500"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4013
+          },
+          "sha256": "f3dee31ddc6a60db66d2f44931733f7838bf5ef58c65a56913e7cbbc064c2fad"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d4/original/ring/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D4",
+        "variant": "original",
+        "path": "ring",
+        "input_set": "boundary",
+        "ntokens": 256,
+        "ntokens_logical": 32,
+        "tok_repeat": 8,
+        "topk": 4,
+        "num_experts": 8,
+        "K": 128,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 4,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            32,
+            4,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4020
+          },
+          "sha256": "4b55c24e189ac08f7c3e6f0bac3e921e7066c961043b5dbccff8cbdd5aeca02d"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            128,
+            8
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4021
+          },
+          "sha256": "690b91d23faa670c4c300970659b83b3291a0689afad3c58a7b4e0f8b0276be8"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            32,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4022,
+            "low": 0,
+            "high": 7
+          },
+          "sha256": "a28ade61c25d102d50484b71709c253fce83e7810af1a1802277225c1e2c2d19"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            32,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4023
+          },
+          "sha256": "09266cf9181fa7443d822fc0e8aacdb895d8aa60ad8fe9e798bf22b210a07539"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d4/fixed/ring/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D4",
+        "variant": "fixed",
+        "path": "ring",
+        "input_set": "normal",
+        "ntokens": 512,
+        "ntokens_logical": 16,
+        "tok_repeat": 32,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            16,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4010
+          },
+          "sha256": "d7a4c3459691c2f3abc4e50a287a86e3b0bb06eb9c05b35162879a5c21323d01"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4011
+          },
+          "sha256": "98c74376396415b320f03debfe1c10c22d3b04ae1e08bd3c985ff6a1360227e6"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4012,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "bbec2c88955fafc8d20b6a77d8eefaeb4b5a3ad312ae62c9ecac9375aed15500"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4013
+          },
+          "sha256": "f3dee31ddc6a60db66d2f44931733f7838bf5ef58c65a56913e7cbbc064c2fad"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d4/fixed/ring/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D4",
+        "variant": "fixed",
+        "path": "ring",
+        "input_set": "boundary",
+        "ntokens": 256,
+        "ntokens_logical": 32,
+        "tok_repeat": 8,
+        "topk": 4,
+        "num_experts": 8,
+        "K": 128,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 4,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            32,
+            4,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4020
+          },
+          "sha256": "4b55c24e189ac08f7c3e6f0bac3e921e7066c961043b5dbccff8cbdd5aeca02d"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            128,
+            8
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4021
+          },
+          "sha256": "690b91d23faa670c4c300970659b83b3291a0689afad3c58a7b4e0f8b0276be8"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            32,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4022,
+            "low": 0,
+            "high": 7
+          },
+          "sha256": "a28ade61c25d102d50484b71709c253fce83e7810af1a1802277225c1e2c2d19"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            32,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4023
+          },
+          "sha256": "09266cf9181fa7443d822fc0e8aacdb895d8aa60ad8fe9e798bf22b210a07539"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d5/original/allreduce/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D5",
+        "variant": "original",
+        "path": "allreduce",
+        "input_set": "normal",
+        "ntokens": 64,
+        "ntokens_logical": 16,
+        "tok_repeat": 4,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            16,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5010
+          },
+          "sha256": "9d525964e236d3800e4a292468b36de8d7fce99b79620664d6746036130b4cf5"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5011
+          },
+          "sha256": "c9d238f538f2c56907bc36e55594f1ff418ccfa2ad20956d1de9e73ad7f2ea20"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5012,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "06749b5185aa1e4579ce49fbe6a46f398f737287a3573e3040ea80c9f242af43"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5013
+          },
+          "sha256": "b5d39f40ef666299bc1689afba1578d6567713ca004a5c4b27f04808d9831b44"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            64,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d5/original/allreduce/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D5",
+        "variant": "original",
+        "path": "allreduce",
+        "input_set": "boundary",
+        "ntokens": 70,
+        "ntokens_logical": 35,
+        "tok_repeat": 2,
+        "topk": 3,
+        "num_experts": 4,
+        "K": 128,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            35,
+            3,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 5020
+          },
+          "sha256": "23d01355770bcf3a17068a26cc57bfde8cac44ac93ce3522795c882049bfe094"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            128,
+            8
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 5021
+          },
+          "sha256": "a2e62ac209f357f9df75ed6fef4909a8109771596301b0a0ed4c400bc8352da4"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            35,
+            3
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 5022,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "2a121b6a5206375390fc076c08546d37b0777079a18df679e460e05126d9ee9b"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            35,
+            3
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 5023
+          },
+          "sha256": "5111a61421591ae0cebe5666a82cc6a2b05db1cd783b5dd15778f0a8fd2c657f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            70,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d5/fixed/allreduce/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D5",
+        "variant": "fixed",
+        "path": "allreduce",
+        "input_set": "normal",
+        "ntokens": 64,
+        "ntokens_logical": 16,
+        "tok_repeat": 4,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            16,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5010
+          },
+          "sha256": "9d525964e236d3800e4a292468b36de8d7fce99b79620664d6746036130b4cf5"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5011
+          },
+          "sha256": "c9d238f538f2c56907bc36e55594f1ff418ccfa2ad20956d1de9e73ad7f2ea20"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5012,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "06749b5185aa1e4579ce49fbe6a46f398f737287a3573e3040ea80c9f242af43"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5013
+          },
+          "sha256": "b5d39f40ef666299bc1689afba1578d6567713ca004a5c4b27f04808d9831b44"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            64,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d5/fixed/allreduce/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-001/harness.py::run",
+      "launch": {
+        "row": "D5",
+        "variant": "fixed",
+        "path": "allreduce",
+        "input_set": "boundary",
+        "ntokens": 70,
+        "ntokens_logical": 35,
+        "tok_repeat": 2,
+        "topk": 3,
+        "num_experts": 4,
+        "K": 128,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "input_scale": 0.25,
+        "persistent": false
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            35,
+            3,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 5020
+          },
+          "sha256": "23d01355770bcf3a17068a26cc57bfde8cac44ac93ce3522795c882049bfe094"
+        },
+        {
+          "name": "weights",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            128,
+            8
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 5021
+          },
+          "sha256": "a2e62ac209f357f9df75ed6fef4909a8109771596301b0a0ed4c400bc8352da4"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            35,
+            3
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 5022,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "2a121b6a5206375390fc076c08546d37b0777079a18df679e460e05126d9ee9b"
+        },
+        {
+          "name": "expert_weight",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            35,
+            3
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 5023
+          },
+          "sha256": "5111a61421591ae0cebe5666a82cc6a2b05db1cd783b5dd15778f0a8fd2c657f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            70,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    }
+  ]
+}
