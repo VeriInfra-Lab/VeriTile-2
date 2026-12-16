@@ -150,3 +150,25 @@ theorem host_complete_output_matches (g : Cfg) (rd : DL.WaitReading) {cs : Sched
 #print_trust_assumptions hostLocal_judgment
 
 end VeriTile.Bench.T01.Symbolic
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Symbolic.host_complete_output_matches ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter, VeriTile.Bench.T01.Symbolic.Cfg,
+   VeriTile.Bench.T01.Symbolic.OutputMatches, VeriTile.Bench.T01.Symbolic.hostLaunch,
+   VeriTile.Bench.T01.Symbolic.hostState, VeriTile.Dist.Complete, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.Frontend.TritonDist.Cursor,
+   VeriTile.Dist.Frontend.TritonDist.DL.WaitReading, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Machine.mem, VeriTile.Dist.Run, VeriTile.Dist.Schedule]
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Symbolic.hostLocal_judgment ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter, VeriTile.Bench.T01.Fixed.slots,
+   VeriTile.Bench.T01.Symbolic.Cfg, VeriTile.Bench.T01.Symbolic.Cfg.D,
+   VeriTile.Bench.T01.Symbolic.Cfg.n, VeriTile.Bench.T01.Symbolic.HostInit,
+   VeriTile.Bench.T01.Symbolic.Item, VeriTile.Bench.T01.Symbolic.Lane,
+   VeriTile.Bench.T01.Symbolic.OutputMatches, VeriTile.Bench.T01.Symbolic.T01LocalState,
+   VeriTile.Bench.T01.Symbolic.hostLocalLaunch, VeriTile.Bench.T01.Symbolic.inputAddr,
+   VeriTile.Bench.T01.Symbolic.sig, VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.Completes, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.Frontend.TritonDist.DL.WaitReading, VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.Machine.mem, VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.readAs,
+   VeriTile.Triton.MemCell.real, VeriTile.Triton.TileCarrier, VeriTile.Triton.TileDType.nat]

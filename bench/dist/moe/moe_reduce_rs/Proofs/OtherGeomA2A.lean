@@ -1096,3 +1096,14 @@ end
 #axiomsClean a2aGeom_sound
 
 end VeriTile.Bench.MoeReduceRS.OtherGeomA2A
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_sound ⊆
+  [VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nChunks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nPerChunk,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.numRanks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.tokensPerRank,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.topk,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.A2APC,
+   VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.ShmemReach, VeriTile.Dist.SoundLaunch]

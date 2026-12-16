@@ -51,11 +51,26 @@ theorem three_rank_replay (rd : DL.WaitReading) : Replay threeCfg rd 2048 130 :=
 #print_trust_assumptions three_rank_replay
 
 /-- Use the local judgment at the same two entries. -/
-example (rd : DL.WaitReading) :
+theorem local_judgment_entries (rd : DL.WaitReading) :
     Safe (hostLocalLaunch signedCfg rd physicalWriter) (hostState signedCfg) ∧
     Completes (hostLocalLaunch threeCfg rd physicalWriter) (hostState threeCfg) :=
   ⟨(hostLocal_judgment rd (hostInit_hostState signedCfg) (finiteInput_hostState signedCfg)).1.1,
    (hostLocal_judgment rd (hostInit_hostState threeCfg) (finiteInput_hostState threeCfg)).2.1⟩
+
+#axiomsClean local_judgment_entries
+#print_trust_assumptions local_judgment_entries
+
+/-- The completed two-rank run from `hostState` reaches no fault. -/
+theorem completed_run_noFault (rd : DL.WaitReading) :
+    ∃ cs f, Run (hostLaunch signedCfg rd physicalWriter)
+        ((hostLaunch signedCfg rd physicalWriter).initial (hostState signedCfg)) cs f ∧
+      Complete f ∧ ¬ Fault (hostLaunch signedCfg rd physicalWriter) f := by
+  have hinit := hostInit_hostState signedCfg
+  obtain ⟨cs, f, run, done, _⟩ := hostLaunch_completes rd hinit
+  exact ⟨cs, f, run, done, hostLaunch_noFault rd hinit run⟩
+
+#axiomsClean completed_run_noFault
+#print_trust_assumptions completed_run_noFault
 
 end VeriTile.Tests.T01SymbolicRuns
 
