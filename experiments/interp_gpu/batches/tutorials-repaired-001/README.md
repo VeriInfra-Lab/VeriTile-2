@@ -15,7 +15,7 @@ supplies empirical evidence. The five already-announced batches
 | T03 | [03-inter-node-allgather-fixed.py](../../../../bench/dist/tutorials/T03/03-inter-node-allgather-fixed.py), [03-inter-node-allgather-chunked.py](../../../../bench/dist/tutorials/T03/03-inter-node-allgather-chunked.py) | No — `tutorial-03-06` runs unmodified upstream `03-inter-node-allgather.py` | **Included** (`t03/fixed/*`, `t03/chunked/*`) |
 | T04 | [04-deepseek-infer-all2all-fixed.py](../../../../bench/dist/tutorials/T04/04-deepseek-infer-all2all-fixed.py) | No — `tutorial-04-08` runs unmodified upstream `04-deepseek-infer-all2all.py` | **Included** (`t04/fixed/*`) |
 | T05 | [05-intra-node-reduce-scatter-fixed.py](../../../../bench/dist/tutorials/T05/05-intra-node-reduce-scatter-fixed.py) | Yes — `dist-tutorials-002` (`t05/exact_aligned`, `t05/bf16_boundary`) | Already covered |
-| T06 | [06-inter-node-reduce-scatter-fixed.py](../../../../bench/dist/tutorials/T06/06-inter-node-reduce-scatter-fixed.py) | No — `tutorial-03-06` runs unmodified upstream `06-inter-node-reduce-scatter.py` | **Included** (`t06/fixed/*`, A8-checked) |
+| T06 | [06-inter-node-reduce-scatter-fixed.py](../../../../bench/dist/tutorials/T06/06-inter-node-reduce-scatter-fixed.py) | No — `tutorial-03-06` loads only the unmodified upstream `06-inter-node-reduce-scatter.py`; its `harness_context` cases rebuild the context inside the harness with the same node-local index (`rank % local_world_size`), but no case runs the repaired file or its `create_reduce_scater_2d_ctx` | **Included** (`t06/fixed/*`, A8-checked) |
 | T07 | [07-overlapping-allgather-gemm-fixed.py](../../../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py) | Yes — `dist-tutorials-002` (`t07/aligned`, `t07/straddle_boundary`) | Already covered |
 | T08 | [08-overlapping-gemm-reduce-scatter-fixed.py](../../../../bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter-fixed.py) + [reduce_scatter_mesh_fixed.py](../../../../bench/dist/tutorials/T08/reduce_scatter_mesh_fixed.py), [08-overlapping-gemm-reduce-scatter-producer-fixed.py](../../../../bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter-producer-fixed.py) (intermediate producer-only repair), [ring_reduce_scatter_repaired.py](../../../../bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py) | No — `tutorial-04-08` runs unmodified upstream `08-overlapping-gemm-reduce-scatter.py` | **Included** (`t08/mesh_fixed/*`, `t08/ring_repaired/*`) |
 
@@ -34,14 +34,19 @@ logical-node coverage only and never count as physical multi-node runs.
   double-buffered rounds.
 - **T06 (`t06/fixed/one_node`, `t06/fixed/logical_nodes`)**: `06-inter-node-reduce-scatter-fixed.py`
   calling its repaired `create_reduce_scater_2d_ctx` directly under both
-  `triton-dist` and `triton-dist-logical-nodes`. T06 cites A8 (`K12`/`K13`/`K14`),
-  so the judge enforces `cudaDevP2PAttrNativeAtomicSupported` on both directed
-  links (`0->1`, `1->0`).
+  `triton-dist` and `triton-dist-logical-nodes`. On `t06/fixed/one_node` (2 ranks
+  on one node), `rank % local_world_size == rank`, so only `t06/fixed/logical_nodes`
+  (`local_world_size = 1`) exercises the node-local index repair. T06 cites A8
+  (`K12`/`K13`/`K14`), so the judge enforces `cudaDevP2PAttrNativeAtomicSupported`
+  on both directed links (`0->1`, `1->0`).
 - **T08 (`t08/mesh_fixed/*`, `t08/ring_repaired/*`)**:
   - `t08/mesh_fixed/normal` and `t08/mesh_fixed/boundary` run
     `08-overlapping-gemm-reduce-scatter-fixed.py` with `reduce_scatter_mesh_fixed.py`
     (repaired K19 `acq_rel` counter + repaired full-mesh signal zero-init and
-    `wait_for_gemm_shard` device acquire).
+    `wait_for_gemm_shard` device acquire). The intermediate producer-only file
+    `08-overlapping-gemm-reduce-scatter-producer-fixed.py` is not run on its own;
+    its repaired K19 `acq_rel` producer runs in both T08 variants through
+    `08-overlapping-gemm-reduce-scatter-fixed.py`.
   - `t08/ring_repaired/normal` and `t08/ring_repaired/boundary` pair the
     repaired K19 `acq_rel` producer with
     [ring_reduce_scatter_repaired.py](../../../../bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py),
