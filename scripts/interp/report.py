@@ -22,7 +22,7 @@ import json
 import os
 from pathlib import Path
 
-from gpurun.platform_facts import require_platform
+from gpurun.platform_facts import a8_link_failures, require_platform
 
 from . import tensorfile
 from .compare import compare
@@ -85,6 +85,13 @@ def build(request_dir, bundle_dir, references):
         if not test.get('outputs'):
             rows.append({'test': test['id'], 'output': None, 'status': status, 'against': None,
                          'passed': False, 'error': 'no output declared'})
+            continue
+        meta_path = bundle / test['id'] / 'meta.json'
+        meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+        a8_errors = a8_link_failures(batch, test, meta)
+        if a8_errors:
+            rows.append({'test': test['id'], 'output': None, 'status': status, 'against': None,
+                         'passed': False, 'error': '; '.join(a8_errors)})
             continue
         for spec in test['outputs']:
             file = spec['name'] + '.tensor'
