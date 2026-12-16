@@ -303,7 +303,7 @@ def test_ledger_rows(batch, test):
         return ('K1',)
     if test_id.startswith('tutorial02/'):
         return ('K2',)
-    if test_id.startswith('t03/') or batch_id.startswith('internode-logical-ag03') or 'kernel' in launch:
+    if test_id.startswith('t03/') or batch_id.startswith('internode-logical-ag03') or launch.get('kernel') in ('push_1d', 'push_2d'):
         return ('K3', 'K4')
     if test_id.startswith('tutorial04/') or launch.get('tutorial') == '04':
         return ('K6', 'K7')
