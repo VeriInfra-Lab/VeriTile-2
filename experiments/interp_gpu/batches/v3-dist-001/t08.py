@@ -3,7 +3,7 @@
 The Lean equivalence starts at precomputed GEMM tiles. Replication, the
 physical producer, BF16 rounding and the runtime are outside that theorem.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from hashlib import sha256
 import importlib
 import os
@@ -52,7 +52,7 @@ def _ring(rank, sequential, gemm, ready, buf, flags, out, mesh, transport):
                                   flags[s], (rank + 3) % 4, num_warps=4)
 
 
-def run(rank, ranks, inputs, outputs, launch):
+def run(rank, ranks, inputs, outputs, launch, *, timer=None):
     expected = dict(logical_rows_per_rank=1, logical_columns=2, physical_M=512, physical_N=512,
                     BLOCK_M=128, BLOCK_N=256, BLOCK_K=64, group_size_m=8, num_warps=8,
                     num_stages=3, NUM_SMS=8, grid=[8], path='one-node ring')
@@ -78,7 +78,7 @@ def run(rank, ranks, inputs, outputs, launch):
         b = inputs['B'][rank].T.repeat_interleave(256, dim=0).contiguous()
         current = torch.cuda.current_stream()
         consumer = torch.cuda.Stream(priority=-1)
-        for side in ('original', 'candidate'):
+        for side in timer if timer is not None else ('original', 'candidate'):
             # Fresh symmetric memory and cleared flags on every side. The
             # runner provides separate sentinel-filled outputs for each side.
             with ExitStack() as resources:
@@ -94,12 +94,13 @@ def run(rank, ranks, inputs, outputs, launch):
                 counters = torch.zeros((4,), device=a.device, dtype=torch.int32)
                 utils.nvshmem_barrier_all_on_stream(current)
                 consumer.wait_stream(current)
-                producer.gemm_rs_producer_persistent(a, b, gemm, ready, counters, 4, 4, 8,
-                                                     BLOCK_SIZE_M=128, BLOCK_SIZE_N=256, BLOCK_SIZE_K=64,
-                                                     GROUP_SIZE_M=8, STAGES=3)
-                with torch.cuda.stream(consumer):
-                    _ring(rank, side == 'original', gemm, ready, buf, flags, outputs[side], mesh, transport)
-                current.wait_stream(consumer)
+                with timer.measure(side) if timer is not None else nullcontext():
+                    producer.gemm_rs_producer_persistent(a, b, gemm, ready, counters, 4, 4, 8,
+                                                         BLOCK_SIZE_M=128, BLOCK_SIZE_N=256, BLOCK_SIZE_K=64,
+                                                         GROUP_SIZE_M=8, STAGES=3)
+                    with torch.cuda.stream(consumer):
+                        _ring(rank, side == 'original', gemm, ready, buf, flags, outputs[side], mesh, transport)
+                    current.wait_stream(consumer)
                 utils.nvshmem_barrier_all_on_stream(current)
                 current.synchronize()
     finally:
