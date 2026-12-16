@@ -3,9 +3,9 @@
 ## For the owner <!-- 要你看的地方 -->
 
 1. Issue #1859 (owner list 41, item 11) asks to lift the per-CTA source correspondence of `#1819` to one launch-level theorem covering every CTA under every schedule. The decision requested here is whether to sign **one additional theorem**, `VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct`. The theorem is unsigned and sits **beside** the unchanged signed T08 rows (`179–185`); no signed statement, frozen table, or `TargetLedger.md` Result/Connected/Findings cell is modified.
-2. **Source identity (mandatory T08 wording):** `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` is **our own newly written single-CTA fused ring, not the upstream form** from `Triton-distributed@7908e4ea`. It is not wired into the tutorial host path and has never run on a GPU.
+2. **Source identity (mandatory T08 wording):** `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` is **our own newly written single-CTA fused ring, not the upstream form** from `Triton-distributed@7908e4ea`. It is not wired into the tutorial host path; GPU execution is tracked separately under batch `tutorials-repaired-001` (`#1867`/`#1894`) and is not assumed by this theorem.
 3. The 36-CTA launch (`32` post-GEMM producer CTAs + `4` ring CTAs executing verbatim `compiledRingBody` via `agentProgramLocal (ringArgs r)`, with `reach := .ownRank`, zero `.atomic .sys` sites, and zero `CountingEdge`s) proves `ImplementsAll` (`SoundLaunch`, `DRF`, `¬ Fault`, exact S7 `gemmReduceScatter` + untouched-cell frame), `Completes`, and `CanCompleteFromEveryPrefix` under standard axioms only and `#guard_msgs in #print_trust_assumptions` = `none`.
-4. Public client `tests/lean/dist/Tutorial08RepairedRingLaunch.lean` (zero `open private`) instantiates the theorem on a nonzero 4-rank × 2-column fixture with BF16-exact readback (`98, 126, 122, 158, 146, 190, 170, 222`, untouched exterior sentinel `42`) and exercises three load-bearing must-fail negative controls (`dropWaitIn_not_drf`, `dropWaitRed_not_drf`, `dropProdSet_not_completes`) on the same launch and initial state. Evidence base revision: merged `fork/main` [`9242746f9`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/9242746f9325309147b05522bda3d59c2bda41ce) (`Merge pull request #1852`).
+4. Public client `tests/lean/dist/Tutorial08RepairedRingLaunch.lean` (zero `open private`) instantiates the theorem on a nonzero 4-rank × 2-column fixture with BF16-exact readback (`98, 126, 122, 158, 146, 190, 170, 222`, untouched exterior sentinel `42`) and exercises three load-bearing must-fail negative controls (`dropWaitIn_not_drf`, `dropWaitRed_not_drf`, `dropProdSet_not_completes`) on the same launch and initial state. Evidence base revision: merged `fork/main` [`43f54a83f`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/43f54a83f) (`Merge pull request #1885`).
 
 ## Exact candidate
 
@@ -41,7 +41,7 @@ def RepairedRingGemmPost
   (∀ p : Addr, ¬ WrittenByRepairedRing p → final.mem.cell p = init.cell p)
 ```
 
-The launch and ring environment predicate unfold in `Proofs/K21RepairedRingLaunch.lean:279–304`.
+The launch and ring environment predicate unfold verbatim in `Proofs/K21RepairedRingLaunch.lean:280–303` (`ringCursor_prepare` in `K21RepairedRing.lean:3461` proves that on every stage under `ringStageGuard`, `(ringCursor r st).prepare (ringArgs r) b` produces the exact next cursor `ringCursor r st.next` and preserves `ringStageGuard`, so `repairedRingProg r` re-indexes `agentProgramLocal (ringArgs r)` onto the shared 36-CTA PC type `RPC` without altering any reachable cut or transition).
 
 ```lean
 def repairedRingLaunch (w : CellWrites) (vals : Fin 4 → Fin 4 → Bool → ℝ) : Launch RPC where
@@ -60,9 +60,11 @@ def repairedRingLaunch (w : CellWrites) (vals : Fin 4 → Fin 4 → Bool → ℝ
       | some _ => some (.ring .s0WaitIn)
       | none => none
   symm := isFlatSymm
-  cells := w
   reach := .ownRank
+  gridRank _ := 1
+  abstractInitial _ := 0
   roster := ringRoster
+  cells := w
 
 def RepairedRingEnv (s : DistState) : Prop :=
   ∀ r : Fin 4, RingInitEnv r (s.view (ring r))
@@ -148,7 +150,7 @@ Static gate checks verified clean on the branch (zero new frozen rows, zero new 
 
 The proposed statement fingerprint is `9db4140410ea2df895f584adb39ee6cc00f0fc587865b4027e199832e6243637`. The read-only `elaborate` helper of `scripts/check_frozen_statements.py` elaborated this candidate in `bench.dist.tutorials.T08.Proofs.K21RepairedRingProofs` with `jobs=1`, verified every overlapping definition against `documents/dist/FrozenDefinitions.tsv`, and verified the candidate row plus all 63 new definitions on standalone temporary table copies (`TEMP_CLOSURE_VERIFY=PASS`, exit 0). Tracked frozen tables remain untouched.
 
-For reproduction from the repository root on the branch over base `9242746f9`, use `PYTHONPATH=scripts python3 -B` with this input:
+For reproduction from the repository root on the branch over base `43f54a83f`, use `PYTHONPATH=scripts python3 -B` with this input:
 
 ```python
 import check_frozen_statements as f
@@ -163,7 +165,7 @@ for n in sorted(deps.keys() - old.keys()):
     print(n, deps[n])
 ```
 
-Relative to base `9242746f9` (`288` signed statements and `4,945` recorded definitions in `documents/dist/FrozenStatements.tsv` / `FrozenDefinitions.tsv`), of `1,553` reachable definitions, `1,490` already have identical fingerprints and `63` would be newly covered:
+Relative to base `43f54a83f` (`306` signed statements and `5,212` recorded definitions in `documents/dist/FrozenStatements.tsv` / `FrozenDefinitions.tsv`), of `1,553` reachable definitions, `1,490` already have identical fingerprints (`0` changed) and `63` would be newly covered:
 
 | Definition | Proposed SHA-256 |
 | --- | --- |
@@ -233,7 +235,7 @@ Relative to base `9242746f9` (`288` signed statements and `4,945` recorded defin
 
 ### Proposed signing rows and users
 
-The following entries are proposals only. Relative to base `9242746f9`, the next line of `FrozenStatements.tsv` is `297`. Replace `<date>` with the approval date and use the actual append line as the new stable trust ID if another signature lands first.
+The following entries are proposals only. Relative to base `43f54a83f`, the next line of `FrozenStatements.tsv` is `315`. Replace `<date>` with the approval date and use the actual append line as the new stable trust ID if another signature lands first.
 
 **FrozenStatements.tsv** — append one tab-separated row.
 
@@ -252,7 +254,7 @@ VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct	VeriTile.Te
 **SourceTrustPrints.tsv** — add the observed trust print.
 
 ```text
-297	VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct	none
+315	VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct	none
 ```
 
 **SourceTrust.tsv** — append the new signed ID to the K21 `signed_ids` field on line 23 (`179-185,<id>`) beside the unchanged rows `179–185`, retaining the existing K21 source-boundary assumptions and noting that the new row covers our own newly written single-CTA fused ring (`ring_reduce_scatter_repaired.py`, not the upstream form). At signing, synchronize the client count in `scripts/check_source_trust.py` and regenerate the paper table.
