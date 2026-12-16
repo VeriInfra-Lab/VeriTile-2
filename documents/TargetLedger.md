@@ -6,6 +6,8 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 
 ## Rules
 
+**Launch geometry (DL-05, [#274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/274)).** Where host code computes grid dimensions, block/CTA counts, tile parameters, or launch arguments (including K2, K10, K13, D3, and D5), each theorem or model holds for the stated launch geometry taken as a premise (whether fixed or symbolic) and does not verify that the host Python computes that geometry.
+
 **Result values.**
 
 | Value | Meaning |
