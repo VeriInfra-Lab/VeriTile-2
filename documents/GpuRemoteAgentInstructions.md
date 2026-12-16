@@ -18,8 +18,9 @@ You operate one GPU node (H800, sm_90; each request uses at most one NVLink pair
 ## One-time setup
 
 1. Clone `https://github.com/VeriInfra-Lab/VeriTile-2` into a working directory. Check that `gh auth status` shows an account with push access to it.
-2. Create five Python environments, named exactly:
+2. Create six Python environments, named exactly:
    - `triton`: Python, PyTorch, Triton `3.5.1`.
+   - `triton-3.7.1`: Python, PyTorch, standalone Triton `3.7.1` without Triton-distributed. For `fp-fusion-001`, `fp-dot-001` and `fp-subnormal-001`, select one H800 and leave `TRITON_F32_DEFAULT` unset.
    - `triton-dist`: Triton-distributed built from source at commit `7908e4e` with its bundled Triton, NVSHMEM and an MPI launcher.
    - `tilelang`: TileLang built from source at commit `35850c0`.
    - `tilescale`: TileScale built from source at commit `71e7145`. It provides its own `tilelang` import name, so it is never installed beside TileLang.

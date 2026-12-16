@@ -448,3 +448,9 @@ theorem canComplete_of_hostInit (rd : DL.WaitReading) {initial : DistState} (hin
 #print_trust_assumptions canComplete_of_hostInit
 
 end VeriTile.Bench.T01.Symbolic
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Symbolic.canComplete_of_hostInit ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter, VeriTile.Bench.T01.Symbolic.Cfg,
+   VeriTile.Bench.T01.Symbolic.HostInit, VeriTile.Bench.T01.Symbolic.hostLaunch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.DistState,
+   VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Dist.Frontend.TritonDist.DL.WaitReading]
