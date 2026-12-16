@@ -1,6 +1,6 @@
 import bench.dist.tutorials.T06.Proofs.Symbolic.PacketEmission
 import bench.dist.tutorials.T06.Proofs.Symbolic.Final
-import bench.dist.tutorials.T06.Proofs.Symbolic.Delivery
+import bench.dist.tutorials.T06.Proofs.Symbolic.Order
 
 /-! #1811. Exercise both exchange directions, the end of the transfer and the
 full proxy roster. The soundness examples do not assert that a run completes. -/
@@ -89,3 +89,23 @@ example {w s sched f} (run : Run (launch 3 Bool.true 32 128 w)
     ∃ i ticket : Nat, f.history[i]? =
       some (.delivered (sender (L := 3) 4) (packet (L := 3) 4 4096) ticket) :=
   delivered_packet run done 4
+
+-- For either grid, the relevant payload cell belongs to the observing
+-- rank. The acquire reads the one release on the peer's delivery counter.
+example {w s sched f} (run : Run (launch 2 Bool.false 2 2 w)
+    ((launch 2 Bool.false 2 2 w).initial s) sched f) {j : Nat}
+    (wait : f.history[j]? = some (.issued (proxy Bool.false 2 2 3)
+      ⟨proxy Bool.false 2 2 3, waitFor 1, .noValue⟩)) :
+    ∃ i ticket : Nat,
+      f.history[i]? = some (.delivered (sender (L := 2) 1) (packet (L := 2) 1 4) ticket) ∧
+      HB (launch 2 Bool.false 2 2 w) f.history ⟨.global 3, "p2p", 3⟩ i j :=
+  delivery_hb_wait run 3 rfl wait
+
+example {w s sched f} (run : Run (launch 3 Bool.true 32 128 w)
+    ((launch 3 Bool.true 32 128 w).initial s) sched f) (done : Complete f) :
+    ∃ i ticket j : Nat,
+      f.history[i]? = some (.delivered (sender (L := 3) 4) (packet (L := 3) 4 4096) ticket) ∧
+      f.history[j]? = some (.issued (proxy Bool.true 32 128 1)
+        (release (L := 3) Bool.true 32 128 1)) ∧
+      HB (launch 3 Bool.true 32 128 w) f.history ⟨.global 1, "p2p", 8191⟩ i j :=
+  completed_delivery_hb_release run done 1 rfl
