@@ -1,0 +1,17 @@
+{
+  "batch_id": "dist-tutorials-001",
+  "env_mismatch": [],
+  "finished": "2026-12-16T17:27:49Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "88fcd2d4e6712b8e699abc640148193943240d2a",
+  "started": "2026-12-16T17:15:52Z",
+  "tests": {
+    "tutorial01/fixed": "ok",
+    "tutorial01/original": "ok",
+    "tutorial02/cp_engine": "ok",
+    "tutorial02/fixed": "ok",
+    "tutorial02/original": "ok"
+  }
+}
