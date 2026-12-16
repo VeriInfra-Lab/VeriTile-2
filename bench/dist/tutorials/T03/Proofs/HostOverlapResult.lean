@@ -68,3 +68,20 @@ theorem grid_completes (small : rounds ≤ 2) (cover : n*l ≤ threads)
 #print_trust_assumptions grid_completes
 end
 end VeriTile.Bench.T03.RoundOrder.Grid
+
+#stmtSurfaceSubset VeriTile.Bench.T03.RoundOrder.Grid.grid_implementsAll ⊆
+  [VeriTile.Bench.T03.RoundOrder.Grid.Fresh, VeriTile.Bench.T03.RoundOrder.Grid.MarkerZero,
+   VeriTile.Bench.T03.RoundOrder.Grid.Result, VeriTile.Bench.T03.RoundOrder.Grid.Sources,
+   VeriTile.Bench.T03.RoundOrder.Grid.launch, VeriTile.Bench.T03.RoundOrder.Source,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.T03.RoundOrder.Grid.grid_completes ⊆
+  [VeriTile.Bench.T03.RoundOrder.Grid.Fresh, VeriTile.Bench.T03.RoundOrder.Grid.MarkerZero,
+   VeriTile.Bench.T03.RoundOrder.Grid.launch, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.DistState, VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.T03.RoundOrder.Grid.grid_canCompleteFromEveryPrefix ⊆
+  [VeriTile.Bench.T03.RoundOrder.Grid.Fresh, VeriTile.Bench.T03.RoundOrder.Grid.MarkerZero,
+   VeriTile.Bench.T03.RoundOrder.Grid.launch, VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.DistState, VeriTile.Dist.ShmemReach]
