@@ -142,7 +142,7 @@ signature alone. These are proposals for the eventual registry patch.
 | B3-current | A12 clause 1, current stream or covered local host boundary | Move the text and per-use references. Keep the typed guard. |
 | B3-join | A12 clause 2, explicit covered prefix of a different stream | Move the text and per-use references. Keep the typed guard. |
 | A15 | T05 scatter values and footprint | Re-sign the shorter text. The T05 theorem already takes A12. |
-| A20 | Values at the fixed D6 consumer loads | Re-sign the shorter text. Row 239 requires the separate choice below. |
+| A20 | Values at the fixed D6 consumer loads | Re-sign the shorter text. Keep row 239 unchanged. See the separate D6 source bridge below. |
 | A17, A18 | Historical T08 reuse assumptions | Retire the status only. Keep the historical pins for replay. |
 
 ## Signed rows
@@ -157,7 +157,7 @@ statement, not a new central gate. The scan excludes direct source review
 inside D3 and the distributed front end.
 
 Ten signed rows have twelve recorded paths. No row is scheduled for a
-Lean rename in the preferred option. The text signature still changes
+Lean rename under the selected option. The text signature still changes
 the scope description of these uses.
 
 | Line | Current declaration | Dependencies | Action |
@@ -170,15 +170,23 @@ the scope description of these uses.
 | [217](FrozenStatements.tsv#L217) | `VeriTile.Bench.T07.t07_implementsAll` | B3-current=type-transitive | Unchanged. Keep the existing typed use. |
 | [218](FrozenStatements.tsv#L218) | `VeriTile.Bench.T07.AllSchedules.GlobalShape.t07_completes` | B3-current=type-transitive | Unchanged. Keep the existing typed use. |
 | [221](FrozenStatements.tsv#L221) | `VeriTile.Bench.MoeAllToAllSingle2D.single_call_correct` | B3-current=type-direct, B3-join=type-transitive | Unchanged. Keep the existing typed use. |
-| [239](FrozenStatements.tsv#L239) | `VeriTile.Bench.MoeAGGroupGemm.Consumer.consumer_launch` | A20=type-direct | Owner choice. See below. |
+| [239](FrozenStatements.tsv#L239) | `VeriTile.Bench.MoeAGGroupGemm.Consumer.consumer_launch` | A20=type-direct | Unchanged. The source bridge carries the scheduling use. |
 | [241](FrozenStatements.tsv#L241) | `VeriTile.Bench.T06.ShardBarrierAdmitted.delivery_hb_reader_runAdmitted` | B3-join=type-direct | Unchanged. Keep the existing typed use. |
 
-Row 239 mentions A20 but has no scheduling argument. Option (b) retains
-the consumer theorem conditional on the gathered values at the loads
-and requires an independent source bridge for the scheduling clause.
-Option (a) adds a scheduling premise to the theorem and requires a new
-statement, review and signature. Neither option is implemented here.
-Do not infer scheduling from the shorter A20.
+The [owner selected (b)](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1790#issuecomment-7775122631)
+on 2026-12-16 (list 41, item 15). The [D6 ledger](../TargetLedger.md#3-moe)
+keeps the scheduling use in a separate source bridge. On each rank the
+[fixed dispatcher](../../bench/dist/moe/allgather_group_gemm/allgather_group_gemm_fixed.py#L427-L457)
+calls `gather_input` and passes its result to the consumer. The bridge
+must establish that both actions use the same actual current stream
+and that the collective's local output-use contract covers the consumer.
+Proposed A12 clause 4 records this use of clause 1. Host return alone
+does not establish CUDA completion.
+
+Row 239 retains the consumer theorem conditional on the gathered values
+at the loads. Its statement and trust print stay unchanged. The proposed
+shorter A20 supplies only those values. No scheduling proof or new Lean
+premise is added here.
 
 ### Paths
 
@@ -210,7 +218,7 @@ The latter reports the join in a separate Lean probe.
 | 217 | [line 55](SourceTrustPrints.tsv#L55) | B3-current | Keep the existing pins |
 | 218 | [line 56](SourceTrustPrints.tsv#L56) | B3-current | Keep the existing pins |
 | 221 | [line 59](SourceTrustPrints.tsv#L59) | B3-current, B3-join | Keep the existing pins |
-| 239 | [line 77](SourceTrustPrints.tsv#L77) | A20 | Owner choice on the source bridge |
+| 239 | [line 77](SourceTrustPrints.tsv#L77) | A20 | Keep the A20 pin. The scheduling use is separate. |
 | 241 | [line 79](SourceTrustPrints.tsv#L79) | B3-join | Keep the existing pins |
 
 ## Lean uses and trust prints
