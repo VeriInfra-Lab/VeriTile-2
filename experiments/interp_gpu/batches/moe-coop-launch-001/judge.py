@@ -22,6 +22,7 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+from gpurun.platform_facts import a8_link_failures  # noqa: E402
 from interp import tensorfile  # noqa: E402
 
 BATCH_DIR = Path(__file__).resolve().parent
@@ -153,6 +154,8 @@ def judge_bundle(bundle_dir, batch_dir=BATCH_DIR):
         meta = json.loads(meta_path.read_text())
         if meta.get("status") != "ok":
             t_errors.append(f"{tid}: status={meta.get('status')!r} != 'ok'")
+        else:
+            t_errors.extend(f"{tid}: {msg}" for msg in a8_link_failures(batch, test, meta))
         if meta.get("ranks") != ranks:
             t_errors.append(f"{tid}: ranks={meta.get('ranks')!r} != {ranks}")
         if meta.get("launcher") != test["launcher"]:
