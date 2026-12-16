@@ -1,10 +1,13 @@
+import bench.dist.tutorials.T06.Proofs.Symbolic.NoFault
+import bench.dist.tutorials.T06.Proofs.Symbolic.Round
 import bench.dist.tutorials.T06.Proofs.Symbolic.PacketEmission
-import bench.dist.tutorials.T06.Proofs.Symbolic.Final
+import bench.dist.tutorials.T06.Proofs.Symbolic.Outputs
 import bench.dist.tutorials.T06.Proofs.Symbolic.RaceFree
 
 /-! #1811. Exercise both exchange directions, the end of the transfer and the
 full proxy roster. The soundness examples do not assert that a run completes. -/
 open VeriTile VeriTile.Dist
+open VeriTile.Bench.T06 (readBF16)
 open VeriTile.Bench.T06.Symbolic
 open VeriTile.Bench.T06.Symbolic.Grid
 open VeriTile.Bench.T06.WorldBarrier (waitFor arrive issued round)
@@ -144,3 +147,47 @@ example (w : CellWrites) (s : DistState)
     (fresh : ∀ r : Fin 6, (s.cell (marker (L := 3) r)).readAs .nat = some 0) :
     DRF (launch 3 Bool.true 32 128 w) s :=
   whole_grid_drf fresh
+
+open VeriTile.Bench.T05.BF16
+open VeriTile.Bench.T06.ShardReaders (index offset)
+
+example {w s sched f src own}
+    (run : Run (launch 2 Bool.false 2 2 w) ((launch 2 Bool.false 2 2 w).initial s) sched f)
+    (valid : ValidInit (L := 2) 2 2 s src own) (done : Complete f) :
+    readBF16 (f.mem.cell (Readers.output (L := 2) 3 3)) =
+      some (addWords [src 1 3, own 3 3]) :=
+  (completed_words run valid done).1 3 (1,1)
+
+example {w s sched f src own}
+    (run : Run (launch 3 Bool.true 32 128 w) ((launch 3 Bool.true 32 128 w).initial s) sched f)
+    (valid : ValidInit (L := 3) 32 128 s src own) (done : Complete f) :
+    readBF16 (f.mem.cell (Readers.output (L := 3) 1 4095)) =
+      some (addWords [src 4 4095, own 1 4095]) :=
+  (completed_words run valid done).1 1 (31,127)
+
+example {w s sched f src own}
+    (x : GlobalWords 3 32 128) (value : GlobalValues 3 32 128)
+    (finite : ∀ i j u, (x i j u).toRat? = some (value i j u))
+    (loc : LocalExact value) (nodes : NodeExact value)
+    (composed : ComposedIntraNode 32 128 x s src own)
+    (run : Run (launch 3 Bool.true 32 128 w) ((launch 3 Bool.true 32 128 w).initial s) sched f)
+    (done : Complete f) :
+    observation (L := 3) (rows := 32) (cols := 128) f 1 (31,127) =
+      some (reference value 1 (31,127)) :=
+  (completed_s7 x value finite loc nodes composed run done).1 1 (31,127)
+
+-- Neither result needs a witness of completion.
+example {w s sched f src own}
+    (run : Run (launch 2 Bool.false 2 2 w) ((launch 2 Bool.false 2 2 w).initial s) sched f)
+    (valid : ValidInit (L := 2) 2 2 s src own) :
+    ¬ Fault (launch 2 Bool.false 2 2 w) f :=
+  whole_grid_no_fault valid run
+
+example {w s sched f j}
+    (run : Run (launch 3 Bool.true 32 128 w) ((launch 3 Bool.true 32 128 w).initial s) sched f)
+    (wait : f.history[j]? = some (.issued (proxy Bool.true 32 128 1)
+      ⟨proxy Bool.true 32 128 1, waitAll 3, .noValue⟩)) :
+    ∃ i < j, f.history[i]? = some (.issued (proxy Bool.true 32 128 5)
+      ⟨proxy Bool.true 32 128 5, arrive, .noValue⟩) ∧
+      RoundEdge (launch 3 Bool.true 32 128 w) f.history ⟨.global 1,"p2p",8191⟩ i j :=
+  rendezvous_round run 1 rfl wait 5
