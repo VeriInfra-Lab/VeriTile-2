@@ -1502,7 +1502,11 @@ For A1, A2, and A9, affected kernels across the vendored Triton-distributed targ
 A1 is the remainder of the former `scope_order_vocabulary` after the user's
 decision of 2026-11-12. The four strings that the Triton-distributed
 documentation defines moved to D5 and are no longer assumed. The name of the
-remainder was chosen in this revision.
+remainder was chosen in this revision. For the string-to-PTX-qualifier
+vocabulary table covering the front ends and pinned `language_extra.py`
+(limits row DL-10, `#1796`, where the "nothing below PTX is cited" rule is
+relaxed for that item only), see
+[PtxQualifierVocabulary.md](PtxQualifierVocabulary.md).
 
 | Field | Value |
 | --- | --- |
