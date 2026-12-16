@@ -12,8 +12,10 @@ Verifies that:
    whole-directory fallback scan of all `.lean` files under `TritonDist/`), by
    `VeriTile/TileLang/Scale/{Mem,Comm}.lean`, and by
    `VeriTile/TileLang/Ops/Atomic.lean` has a corresponding row in the vocabulary
-   table with non-empty PTX qualifier(s), citation(s), and matching front-end
-   acceptance status.
+   table with non-empty PTX qualifier(s), citation(s), matching front-end
+   acceptance status, expected string-to-PTX qualifier mapping (`EXPECTED_PTX`),
+   and matching `TritonDist` RHS constructor (`Scope.*`, `NotifyScope.*`,
+   `MemOrder.*`).
 4. Every scope and semantic string accepted by pinned `language_extra.py`
    (`ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a`)
    has a row in the table with a citation to `language_extra.py` (`TD-LEC`) and
@@ -55,6 +57,50 @@ PLACEHOLDER_RE = re.compile(r"^(?:[-—–]+|n/?a|none|tbd|todo|\?+)$", re.IGNOR
 LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
 STRING_LIT_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
 PTX_QUAL_RE = re.compile(r"`\.(?:cta|cluster|gpu|sys|gl|relaxed|acquire|release|acq_rel|sc|weak|volatile)`")
+FIRST_BACKTICK_RE = re.compile(r"`([^`]+)`")
+TRITON_DIST_CTOR_RE = re.compile(r"\b(?:Scope|NotifyScope|MemOrder)\.[A-Za-z_]\w*")
+
+# Expected primary PTX qualifier (first backticked token of the PTX cell) for
+# every vocabulary row, or None when the string has no direct PTX qualifier.
+EXPECTED_PTX: dict[tuple[str, str], str | None] = {
+    ("scope", "cta"): ".cta",
+    ("scope", "gpu"): ".gpu",
+    ("scope", "sys"): ".sys",
+    ("scope", "gl"): ".gl",
+    ("scope", "cluster"): ".cluster",
+    ("scope", "intra_node"): ".sys",
+    ("scope", "inter_node"): None,
+    ("scope", ""): None,
+    ("semantic", "relaxed"): ".relaxed",
+    ("semantic", "acquire"): ".acquire",
+    ("semantic", "release"): ".release",
+    ("semantic", "acq_rel"): ".acq_rel",
+    ("semantic", "sc"): ".sc",
+    ("semantic", "weak"): ".weak",
+    ("semantic", "volatile"): ".volatile",
+    ("semantic", "consume"): ".acquire",
+    ("semantic", "seq_cst"): ".acq_rel",
+    ("semantic", ""): None,
+}
+
+# Expected Lean RHS constructors for TritonDist string-matching functions.
+EXPECTED_TRITON_DIST_SCOPE_CTOR: dict[str, str] = {
+    "cta": "Scope.cta",
+    "gpu": "Scope.gpu",
+    "sys": "Scope.sys",
+}
+
+EXPECTED_TRITON_DIST_NOTIFY_SCOPE_CTOR: dict[str, str] = {
+    "intra_node": "NotifyScope.intraNode",
+    "gpu": "NotifyScope.gpu",
+}
+
+EXPECTED_TRITON_DIST_ORDER_CTOR: dict[str, str] = {
+    "relaxed": "MemOrder.relaxed",
+    "acquire": "MemOrder.acquire",
+    "release": "MemOrder.release",
+    "acq_rel": "MemOrder.acqRel",
+}
 
 # Strings accepted (by explicit static_assert, default, or unchecked PTX pass-through)
 # by pinned python/triton_dist/language/extra/cuda/language_extra.py at 7908e4ea.
@@ -166,17 +212,49 @@ MATCH_ARM_RE = re.compile(
 )
 
 
-def extract_match_arm_lhs_strings(block: str) -> list[str]:
-    """Extract string literals appearing on the pattern (LHS) side of `| ... =>` arms."""
-    results: list[str] = []
+def extract_match_arms(block: str) -> list[tuple[list[str], str]]:
+    """Extract (lhs_string_literals, rhs) for non-throwing `| ... =>` arms."""
+    arms: list[tuple[list[str], str]] = []
     for arm in MATCH_ARM_RE.finditer(block):
         lhs = arm.group(1)
         rhs = arm.group(2) if arm.group(2) is not None else arm.group(3)
         if "throwError" in rhs or "throwUnsupported" in rhs:
             continue
-        for lit in STRING_LIT_RE.findall(lhs):
-            results.append(lit)
-    return results
+        lits = STRING_LIT_RE.findall(lhs)
+        if lits:
+            arms.append((lits, rhs))
+    return arms
+
+
+def extract_match_arm_lhs_strings(block: str) -> list[str]:
+    """Extract string literals appearing on the pattern (LHS) side of `| ... =>` arms."""
+    return [lit for lits, _ in extract_match_arms(block) for lit in lits]
+
+
+def check_rhs_constructor(
+    origin: str,
+    lit: str,
+    rhs: str,
+    expected_map: dict[str, str],
+    errors: list[str],
+    seen_ctor_errors: set[tuple[str, str, str, str]] | None = None,
+    file_key: str = "",
+) -> None:
+    """Verify that a TritonDist match arm maps `lit` to the expected Lean constructor."""
+    expected = expected_map.get(lit)
+    if expected is None:
+        return
+    ctors = TRITON_DIST_CTOR_RE.findall(rhs)
+    if ctors != [expected]:
+        got = ", ".join(ctors) if ctors else rhs.strip()
+        dedup_key = (file_key or origin, lit, got, expected)
+        if seen_ctor_errors is not None:
+            if dedup_key in seen_ctor_errors:
+                return
+            seen_ctor_errors.add(dedup_key)
+        errors.append(
+            f"{origin}: string {lit!r} maps to {got!r}, expected {expected!r}"
+        )
 
 
 def extract_list_contains_strings(block: str, var_pattern: str) -> list[str]:
@@ -191,6 +269,7 @@ def extract_list_contains_strings(block: str, var_pattern: str) -> list[str]:
 def extract_triton_dist_strings(root: Path, errors: list[str]) -> list[AcceptedString]:
     """Read-only extraction of all scope/semantic strings in VeriTile/Dist/Frontend/TritonDist/."""
     found: list[AcceptedString] = []
+    seen_ctor_errors: set[tuple[str, str, str, str]] = set()
     td_dir = root / TRITON_DIST_DIR
     if not td_dir.is_dir():
         errors.append(f"missing directory: {TRITON_DIST_DIR}")
@@ -202,20 +281,26 @@ def extract_triton_dist_strings(root: Path, errors: list[str]) -> list[AcceptedS
         errors.append(f"missing front-end file: {DL_LEAN}")
     else:
         dl_code = strip_lean_comments(dl_path.read_text(encoding="utf-8"))
-        for fn_name, kind in (
-            ("waitScope", "scope"),
-            ("waitOrder", "semantic"),
-            ("notifyScope", "scope"),
+        dl_rel = DL_LEAN.as_posix()
+        for fn_name, kind, expected_map in (
+            ("waitScope", "scope", EXPECTED_TRITON_DIST_SCOPE_CTOR),
+            ("waitOrder", "semantic", EXPECTED_TRITON_DIST_ORDER_CTOR),
+            ("notifyScope", "scope", EXPECTED_TRITON_DIST_NOTIFY_SCOPE_CTOR),
         ):
             block = extract_def_block(dl_code, fn_name)
             if not block:
                 errors.append(f"{DL_LEAN}: could not locate `def {fn_name}`")
                 continue
-            vals = extract_match_arm_lhs_strings(block)
-            if not vals:
+            arms = extract_match_arms(block)
+            if not arms:
                 errors.append(f"{DL_LEAN}: extracted no string literals from `{fn_name}`")
-            for v in vals:
-                found.append(AcceptedString(kind, v, "TritonDist", f"{DL_LEAN}:{fn_name}"))
+            for lits, rhs in arms:
+                for v in lits:
+                    origin = f"{DL_LEAN}:{fn_name}"
+                    found.append(AcceptedString(kind, v, "TritonDist", origin))
+                    check_rhs_constructor(
+                        origin, v, rhs, expected_map, errors, seen_ctor_errors, dl_rel
+                    )
 
     # 2. LanguageExtra.lean: scopeTerm, atomicMode, quoteStmt (membar)
     le_path = root / LANGUAGE_EXTRA_LEAN
@@ -223,16 +308,25 @@ def extract_triton_dist_strings(root: Path, errors: list[str]) -> list[AcceptedS
         errors.append(f"missing front-end file: {LANGUAGE_EXTRA_LEAN}")
     else:
         le_code = strip_lean_comments(le_path.read_text(encoding="utf-8"))
-        for fn_name, kind in (("scopeTerm", "scope"), ("atomicMode", "semantic")):
+        le_rel = LANGUAGE_EXTRA_LEAN.as_posix()
+        for fn_name, kind, expected_map in (
+            ("scopeTerm", "scope", EXPECTED_TRITON_DIST_SCOPE_CTOR),
+            ("atomicMode", "semantic", EXPECTED_TRITON_DIST_ORDER_CTOR),
+        ):
             block = extract_def_block(le_code, fn_name)
             if not block:
                 errors.append(f"{LANGUAGE_EXTRA_LEAN}: could not locate `def {fn_name}`")
                 continue
-            vals = extract_match_arm_lhs_strings(block)
-            if not vals:
+            arms = extract_match_arms(block)
+            if not arms:
                 errors.append(f"{LANGUAGE_EXTRA_LEAN}: extracted no string literals from `{fn_name}`")
-            for v in vals:
-                found.append(AcceptedString(kind, v, "TritonDist", f"{LANGUAGE_EXTRA_LEAN}:{fn_name}"))
+            for lits, rhs in arms:
+                for v in lits:
+                    origin = f"{LANGUAGE_EXTRA_LEAN}:{fn_name}"
+                    found.append(AcceptedString(kind, v, "TritonDist", origin))
+                    check_rhs_constructor(
+                        origin, v, rhs, expected_map, errors, seen_ctor_errors, le_rel
+                    )
 
         qstmt_block = extract_def_block(le_code, "quoteStmt")
         if not qstmt_block:
@@ -299,12 +393,42 @@ def extract_triton_dist_strings(root: Path, errors: list[str]) -> list[AcceptedS
             lits = STRING_LIT_RE.findall(lhs)
             if not lits:
                 continue
-            if re.search(r"\b(?:Scope|NotifyScope)\.[A-Za-z_]\w*", rhs):
+            if re.search(r"\bScope\.[A-Za-z_]\w*", rhs):
                 for lit in lits:
                     found.append(AcceptedString("scope", lit, "TritonDist", f"{rel}:scan"))
+                    check_rhs_constructor(
+                        f"{rel}:scan",
+                        lit,
+                        rhs,
+                        EXPECTED_TRITON_DIST_SCOPE_CTOR,
+                        errors,
+                        seen_ctor_errors,
+                        rel,
+                    )
+            if re.search(r"\bNotifyScope\.[A-Za-z_]\w*", rhs):
+                for lit in lits:
+                    found.append(AcceptedString("scope", lit, "TritonDist", f"{rel}:scan"))
+                    check_rhs_constructor(
+                        f"{rel}:scan",
+                        lit,
+                        rhs,
+                        EXPECTED_TRITON_DIST_NOTIFY_SCOPE_CTOR,
+                        errors,
+                        seen_ctor_errors,
+                        rel,
+                    )
             if re.search(r"\bMemOrder\.[A-Za-z_]\w*", rhs):
                 for lit in lits:
                     found.append(AcceptedString("semantic", lit, "TritonDist", f"{rel}:scan"))
+                    check_rhs_constructor(
+                        f"{rel}:scan",
+                        lit,
+                        rhs,
+                        EXPECTED_TRITON_DIST_ORDER_CTOR,
+                        errors,
+                        seen_ctor_errors,
+                        rel,
+                    )
 
     return found
 
@@ -514,6 +638,27 @@ def check(root: Path = ROOT) -> list[str]:
                 errors.append(
                     f"{VOCAB_DOC}: row ({kind!r}, {val!r}) has empty or placeholder {col_name!r}"
                 )
+
+        if key not in EXPECTED_PTX:
+            errors.append(
+                f"{VOCAB_DOC}: row ({kind!r}, {val!r}) is missing from EXPECTED_PTX"
+            )
+        else:
+            expected_ptx = EXPECTED_PTX[key]
+            if expected_ptx is None:
+                if not (ptx_cell.startswith("*(none") or ptx_cell.startswith("*(omitted")):
+                    errors.append(
+                        f"{VOCAB_DOC}: row ({kind!r}, {val!r}) PTX qualifier cell must start with "
+                        f"'*(none' or '*(omitted' (got {ptx_cell!r})"
+                    )
+            else:
+                m_tok = FIRST_BACKTICK_RE.search(ptx_cell)
+                got_tok = m_tok.group(1) if m_tok else None
+                if got_tok != expected_ptx:
+                    errors.append(
+                        f"{VOCAB_DOC}: row ({kind!r}, {val!r}) PTX qualifier cell maps to "
+                        f"{got_tok!r}, expected {expected_ptx!r}"
+                    )
 
         if PTX_QUAL_RE.search(ptx_cell):
             if "PTX ISA" not in cite_cell and "parallel-thread-execution" not in cite_cell:

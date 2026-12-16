@@ -312,6 +312,118 @@ class CheckPtxQualifierVocabTests(unittest.TestCase):
             )
             self.assertEqual(checker.check(root), [])
 
+    def test_m3_mismapped_gpu_ptx_qualifier_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            doc = root / checker.VOCAB_DOC
+            lines = []
+            mutated = False
+            for line in doc.read_text(encoding="utf-8").splitlines():
+                if not mutated and line.startswith("| `scope` | `gpu` |"):
+                    parts = line.split("|")
+                    self.assertIn("`.gpu`", parts[5])
+                    parts[5] = parts[5].replace("`.gpu`", "`.sys`", 1)
+                    line = "|".join(parts)
+                    mutated = True
+                lines.append(line)
+            self.assertTrue(mutated)
+            doc.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            errors = checker.check(root)
+            self.assertTrue(
+                any(
+                    "('scope', 'gpu') PTX qualifier cell maps to '.sys', expected '.gpu'" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+    def test_m4_mismapped_seq_cst_ptx_qualifier_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            doc = root / checker.VOCAB_DOC
+            lines = []
+            mutated = False
+            for line in doc.read_text(encoding="utf-8").splitlines():
+                if not mutated and line.startswith("| `semantic` | `seq_cst` |"):
+                    parts = line.split("|")
+                    self.assertIn("`.acq_rel`", parts[5])
+                    parts[5] = parts[5].replace("`.acq_rel`", "`.relaxed`", 1)
+                    line = "|".join(parts)
+                    mutated = True
+                lines.append(line)
+            self.assertTrue(mutated)
+            doc.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            errors = checker.check(root)
+            self.assertTrue(
+                any(
+                    "('semantic', 'seq_cst') PTX qualifier cell maps to '.relaxed', expected '.acq_rel'" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+    def test_m5_mismapped_wait_scope_constructor_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            dl = root / checker.DL_LEAN
+            text = dl.read_text(encoding="utf-8")
+            self.assertIn('| "gpu" => `(Scope.gpu)', text)
+            dl.write_text(
+                text.replace('| "gpu" => `(Scope.gpu)', '| "gpu" => `(Scope.sys)', 1),
+                encoding="utf-8",
+            )
+            errors = checker.check(root)
+            self.assertTrue(
+                any(
+                    "DL.lean:waitScope: string 'gpu' maps to 'Scope.sys', expected 'Scope.gpu'" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+    def test_m5_dot_shorthand_wait_scope_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            dl = root / checker.DL_LEAN
+            text = dl.read_text(encoding="utf-8")
+            self.assertIn('| "gpu" => `(Scope.gpu)', text)
+            dl.write_text(
+                text.replace('| "gpu" => `(Scope.gpu)', '| "gpu" => `(.sys)', 1),
+                encoding="utf-8",
+            )
+            errors = checker.check(root)
+            self.assertTrue(
+                any(
+                    "DL.lean:waitScope: string 'gpu' maps to" in e and "expected 'Scope.gpu'" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+    def test_none_expected_ptx_cell_mutation_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            doc = root / checker.VOCAB_DOC
+            lines = []
+            mutated = False
+            for line in doc.read_text(encoding="utf-8").splitlines():
+                if not mutated and line.startswith("| `scope` | `inter_node` |"):
+                    parts = line.split("|")
+                    parts[5] = " `.sys` (wrong) "
+                    line = "|".join(parts)
+                    mutated = True
+                lines.append(line)
+            self.assertTrue(mutated)
+            doc.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            errors = checker.check(root)
+            self.assertTrue(
+                any(
+                    "('scope', 'inter_node') PTX qualifier cell must start with '*(none' or '*(omitted'" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
