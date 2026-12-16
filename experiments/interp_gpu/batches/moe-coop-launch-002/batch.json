@@ -1,0 +1,105 @@
+{
+  "protocol": 1,
+  "batch_id": "moe-coop-launch-002",
+  "mode": "dist",
+  "supersedes": "moe-coop-launch-001",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Ticket #1698 (limits DL-13): protocol 1 distributed probe recording cooperative-launch mode on one NVLink pair (2 local ranks, sm_90) for pinned Triton-distributed 7908e4ea MoE kernels that invoke common_ops.barrier_on_this_grid under A9.",
+    "Test d2_v1/coop_launch exercises Pattern A (kernel parameter launch_cooperative_grid: tl.constexpr = False + host **launch_cooperative_grid_options()) via triton_dist.kernels.nvidia.all_to_all_vdev_2d_offset.all_to_all_v_offset_op with grid_size=2 (num_pid != 1 so L273 executes).",
+    "Test d6_copy_barrier/coop_launch exercises Pattern B (kernel parameter use_cooperative: tl.constexpr + host use_cooperative=True and **launch_cooperative_grid_options()) via triton_dist.kernels.nvidia.allgather_group_gemm.MoEAllGatherGroupGEMMTensorParallelContext.copy_and_reset_and_barrier_all_triton (grid=(16,), barrier_on_this_grid at L62 and L82).",
+    "Each rank wraps only the module-level kernel binding in its own process to observe the unmodified launch kwargs and compiled cooperative metadata, prints lines starting `moe-coop-launch rank <r>:`, and writes the 10-element int32 launch_mode vector plus functional output tensors.",
+    "All judging happens on the development side via experiments/interp_gpu/batches/moe-coop-launch-002/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "d2_v1/coop_launch",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-coop-launch-002/harness.py::run_d2_v1",
+      "launch": {
+        "row": "D2",
+        "ne": 2,
+        "tokens_per_split": 2,
+        "token_len": 64,
+        "grid_size": 2,
+        "major_align": 1
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "exchanged",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 2
+    },
+    {
+      "id": "d6_copy_barrier/coop_launch",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-coop-launch-002/harness.py::run_d6_copy_barrier",
+      "launch": {
+        "row": "D6",
+        "rows": 8,
+        "K": 64
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "copied",
+          "dtype": "fp16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "barrier",
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 2
+    }
+  ]
+}
