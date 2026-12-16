@@ -633,6 +633,7 @@ globs = [
   "tests.lean.dist.D4RingConsumer",
   "tests.lean.dist.D4ConsumerComposition",
   "tests.lean.dist.D4OtherGeometries",
+  "tests.lean.dist.D4OtherGeomStepBound",
   "tests.lean.dist.D4FP16Rounding",
   "tests.lean.dist.D4RingPerThread",
   "tests.lean.dist.SignalWaitD9Trust",
