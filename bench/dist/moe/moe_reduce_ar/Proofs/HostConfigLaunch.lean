@@ -7,9 +7,14 @@ import bench.dist.moe.moe_reduce_ar.Proofs.Reference
 
 A separate parametric hand-written model sitting **beside** the 11 signed D5 rows, modelling the
 host launch configuration of `run_moe_reduce_ar` (`moe_reduce_ar_fixed.py:585–693`, pinned
-`D5:670–695`):
-- `BLOCK_SIZE_N = N_per_chunk` (`blocks_n_per_chunk = cdiv N_per_chunk BN = 1`, one N-tile per
-  chunk with `tid_n = 0`),
+`D5:670–695`) under the built-in host premise that `n_chunks` divides `N` and `N // n_chunks` is a
+power of two:
+- The host passes `block_size_n = triton.next_power_of_2(ctx.N // n_chunks)` (pinned `D5:683–685`),
+  while the kernel computes `N_per_chunk = N // N_CHUNKS` (`D5:587`). `HostGeo.N_per_chunk := BN`
+  identifies the two, which matches the source only when `n_chunks` divides `N` and `N // n_chunks`
+  is a power of two (`blocks_n_per_chunk = cdiv N_per_chunk BN = 1`, one N-tile per chunk with
+  `tid_n = 0`). For other `N`, the host's `BLOCK_SIZE_N` exceeds the kernel's `N_per_chunk`, and
+  this model does not cover that configuration.
 - `BLOCK_SIZE_M ≥ 1` (including `BLOCK_SIZE_M > 1`),
 - `ntokens ≥ 1` (including `ntokens > 1` and non-multiples of `BLOCK_SIZE_M`, tiled into
   `M_tiles = cdiv ntokens BLOCK_SIZE_M` with `mask_m := offs_m < ntokens` protecting tail rows
@@ -24,10 +29,17 @@ host launch configuration of `run_moe_reduce_ar` (`moe_reduce_ar_fixed.py:585–
 
 ## Honest boundaries (`no, abstract model`, unsigned)
 This module defines a separate hand-written parametric `Dist.Launch` model sitting beside the 11
-signed D5 rows; no theorem presents any signed D5 row as a special case of this model. Compiled
-multi-token frontend bodies, full GEMM matmul IR (`#882`/`tl.cdiv`/`#1213`), whole-CTA E4
-persistent producer, `#187` reduce-segment reuse, FP32→BF16 rounding in the launch model (DL-65),
-non-cooperative fallback, `#1274` repeated-call reuse, and physical GPU execution remain open.
+signed D5 rows; no theorem presents any signed D5 row as a special case of this model. The model
+omits the kernel's column mask `mask_n = offs_n < N_per_chunk` (`D5:608`, `D5:635`) and fixes one
+N-tile per chunk for every `tileCols?` (whereas the kernel computes
+`blocks_n_per_chunk = tl.cdiv(N_per_chunk, BLOCK_SIZE_N)` at `D5:589`); accordingly,
+`mismatched_bn_breaks_partition` (a Nat-only arithmetic statement), `oversized_bn_overlaps_next_chunk`,
+and `undersized_bn_not_implements_all` are negative controls of the model, which omits `mask_n` and
+fixes one N-tile per chunk, not descriptions of source behavior. Non-power-of-two `N // n_chunks`
+configurations (`BLOCK_SIZE_N > N_per_chunk` with `mask_n`), compiled multi-token frontend bodies,
+full GEMM matmul IR (`#882`/`tl.cdiv`/`#1213`), whole-CTA E4 persistent producer, `#187`
+reduce-segment reuse, FP32→BF16 rounding in the launch model (DL-65), non-cooperative fallback,
+`#1274` repeated-call reuse, and physical GPU execution remain open.
 -/
 
 namespace VeriTile.Bench.MoeReduceAR.HostConfigMultiToken
@@ -96,8 +108,11 @@ theorem lt_cdiv_mul_iff {a b : Nat} (ha : 1 ≤ a) (hb : 1 ≤ b) :
     rw [heq, Nat.mul_mod_left] at hne
     exact hne rfl
 
-/-- Explicit host tile-assignment predicate (`D5:680–682` pinned / `D5:684–686` fixed):
-the host sets `BLOCK_SIZE_N = N_per_chunk`. -/
+/-- Explicit host tile-assignment predicate (`D5:683–685` pinned / `moe_reduce_ar_fixed.py:684–686`):
+the host passes `block_size_n = triton.next_power_of_2(ctx.N // n_chunks)` while the kernel uses
+`N_per_chunk = N // N_CHUNKS` (`D5:587`). Identifying `BN = N_per_chunk` matches the source only
+when `n_chunks` divides `N` and `N // n_chunks` is a power of two; for other `N`, host
+`BLOCK_SIZE_N` exceeds `N_per_chunk` and is not covered by this model. -/
 def IsHostTileConfig (N_per_chunk BN : Nat) : Prop := BN = N_per_chunk
 
 /-- Parametric host-configuration geometry for D5 `moe_reduce_ar` (`D5:670–695`):
@@ -107,7 +122,13 @@ def IsHostTileConfig (N_per_chunk BN : Nat) : Prop := BN = N_per_chunk
 - `K ≥ 1`: expert slots / producer tiles per `(rank, chunk)` (`TOPK`),
 - `BM ≥ 1`: `BLOCK_SIZE_M` (including `BM > 1`),
 - `BN ≥ 1`: `BLOCK_SIZE_N = N_per_chunk` (including `BN > 1`),
-- `P ≥ 1`: consumer CTAs per rank (`NUM_COMM_SM`). -/
+- `P ≥ 1`: consumer CTAs per rank (`NUM_COMM_SM`).
+
+**Host premise built into `HostGeo.N_per_chunk := BN`:** the host passes
+`block_size_n = triton.next_power_of_2(ctx.N // n_chunks)` (`D5:683–685`) while the kernel uses
+`N_per_chunk = N // N_CHUNKS` (`D5:587`). Identifying the two matches the source only when
+`n_chunks` divides `N` and `N // n_chunks` is a power of two; configurations where `BLOCK_SIZE_N`
+exceeds `N_per_chunk` are not covered by this model. -/
 structure HostGeo where
   R : Nat
   C : Nat
@@ -124,7 +145,8 @@ structure HostGeo where
   hBN : 1 ≤ BN
   hP : 1 ≤ P
 
-/-- Columns per chunk `N_per_chunk = BLOCK_SIZE_N` under the host configuration (`D5:684–686`). -/
+/-- Columns per chunk `N_per_chunk := BLOCK_SIZE_N` (`D5:683–685` pinned / `D5:587` kernel),
+matching the source only when `n_chunks` divides `N` and `N // n_chunks` is a power of two. -/
 def HostGeo.N_per_chunk (g : HostGeo) : Nat := g.BN
 
 /-- Total hidden dimension `N = N_CHUNKS * N_per_chunk`. -/
@@ -244,7 +266,7 @@ theorem hostTileAssignment_bijection (g : HostGeo) :
   · intro mTile lr hge tc heq
     have := tc.1.isLt; omega
 
-/-- **Host single-M-tile `pid = 0` specialization (`D5:680–682`):**
+/-- **Host single-M-tile `pid = 0` specialization (`D5:683–685`):**
 Whenever `ntokens ≤ BLOCK_SIZE_M`, `M_tiles = 1`, every valid token in every chunk is owned by
 CTA `pid = 0`, and every CTA `pid ≠ 0` owns zero tiles per chunk. -/
 theorem hostTileAssignment_singleMTile_pid0 (g : HostGeo) (hle : g.ntokens ≤ g.BM) :
@@ -263,10 +285,13 @@ theorem hostTileAssignment_singleMTile_pid0 (g : HostGeo) (hle : g.ntokens ≤ g
     simp [ownerCTA, hm0] at hval
     exact hp hval.symm
 
-/-- **Pure tile-assignment mismatch negative control (`BLOCK_SIZE_N ≠ N_per_chunk`):**
-Under the host's single-N-tile-per-chunk assignment (`tid_n = 0`), whenever `BN ≠ N_per_chunk`
-with `C ≥ 2` chunks, either `BN < N_per_chunk` leaves column `BN` uncovered in every chunk,
-or `BN > N_per_chunk` causes chunk `0` and chunk `1` to write the same global column `N_per_chunk`. -/
+/-- **Natural-number negative control of the model (`BLOCK_SIZE_N ≠ N_per_chunk`):**
+A statement about natural numbers only (not mentioning `hostConfigLaunch`) serving as a negative
+control of the model, which omits `mask_n` (`D5:608`, `D5:635`) and fixes one N-tile per chunk
+(whereas the source masks columns with `mask_n` and computes
+`blocks_n_per_chunk = tl.cdiv(N_per_chunk, BLOCK_SIZE_N)` at `D5:589`). Under that fixed single-tile
+unmasked arithmetic, `BN < N_per_chunk` leaves column `BN` uncovered and `BN > N_per_chunk` collides
+with chunk `1` at `N_per_chunk`. -/
 theorem mismatched_bn_breaks_partition (C N_per_chunk BN : Nat)
     (hC : 2 ≤ C) (hNpc : 1 ≤ N_per_chunk) (hBN : 1 ≤ BN) (hne : BN ≠ N_per_chunk) :
     (BN < N_per_chunk ∧ ∃ lc < N_per_chunk, ∀ lc' < BN, lc' ≠ lc) ∨
@@ -1054,9 +1079,12 @@ theorem consAllReduceSeg_sound (g : HostGeo) (cfg : LaunchCfg)
       simp only [readReal, hEq _ hmem]
     · rfl
 
-/-- Oversized `BLOCK_SIZE_N > N_per_chunk` write-set collision control: chunk `0` and chunk `1`
-both include `reduceCell g r 0 1 0` in their `consLocalReduceSeg` write sets (and `outCell g r 0 1 0`
-in their `consAllReduceSeg` write sets) on CTA `0`! -/
+/-- Negative control of the model, which omits `mask_n` (`D5:608`, `D5:635`) and fixes one N-tile
+per chunk: mutating `tileCols? := some bn'` with `bn' > g.BN` causes chunk `0` and chunk `1` to
+both include `reduceCell g r 0 1 0` in their `consLocalReduceSeg` write sets (and
+`outCell g r 0 1 0` in their `consAllReduceSeg` write sets) on CTA `0`. This is a mutation of the
+unmasked model, not source behavior (in the source, an oversized `BLOCK_SIZE_N` is masked by
+`mask_n = offs_n < N_per_chunk` and does not overlap the next chunk). -/
 theorem oversized_bn_overlaps_next_chunk (g : HostGeo) (hC2 : 2 ≤ g.C)
     (bn' : Nat) (hgt : g.BN < bn') (r : Fin g.R) :
     let cfg : LaunchCfg := { tileCols? := some bn' }
@@ -2228,6 +2256,10 @@ theorem hostConfig_sound (g : HostGeo) (inp : Inputs g) (w : CellWrites) :
 /-- info: Trust assumptions used by mismatched_bn_breaks_partition:
   none -/
 #guard_msgs in #print_trust_assumptions mismatched_bn_breaks_partition
+
+/-- info: Trust assumptions used by tailRow_not_written:
+  none -/
+#guard_msgs in #print_trust_assumptions tailRow_not_written
 
 /-- info: Trust assumptions used by oversized_bn_overlaps_next_chunk:
   none -/

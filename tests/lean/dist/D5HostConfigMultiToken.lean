@@ -28,13 +28,15 @@ rows (none of the signed rows is presented as a special case of these theorems):
        refutes `Completes` and `CanCompleteFromEveryPrefix`.
      - `d5_hostConfig_geo1_neg_dropped_pre_barrier`: dropping the pre-publish grid barrier
        refutes `DRF` and `ImplementsAll`.
-     - `d5_hostConfig_geo1_neg_mismatched_bn`: undersized `BN = 1 < 2` refutes `ImplementsAll`
-       (column `1` keeps stale sentinel `99`), and oversized `BN = 3 > 2` overlaps chunk `0` and
-       chunk `1` at `reduceCell`/`outCell` column `(ch = 1, lc = 0)`.
+     - `d5_hostConfig_geo1_neg_mismatched_bn`: negative control of the model, which omits `mask_n`
+       (`D5:608`, `D5:635`) and fixes one N-tile per chunk (not source behavior): mutating
+       `tileCols? := some 1` (`1 < 2`) refutes `ImplementsAll` (column `1` keeps stale sentinel
+       `99`), and mutating `tileCols? := some 3` (`3 > 2`) overlaps chunk `0` and chunk `1` write
+       sets at `reduceCell` column `(ch = 1, lc = 0)`.
 
 2. **Concrete Instance 2 (`geo2`: `R = 4`, `N_CHUNKS = 3 > 2`, `ntokens = 2`, `BM = 2`,
    `BN = 2 = N_per_chunk`, `K = 2`, `P = 2`; `N = 6`, `M_tiles = 1`, demonstrating the exact
-   `D5:680–682` `pid 0`-per-chunk regime where CTA `0` owns the sole tile per chunk while CTA `1`
+   `D5:683–685` `pid 0`-per-chunk regime where CTA `0` owns the sole tile per chunk while CTA `1`
    owns 0 tiles; all inputs and partial sums exact BF16 integers in `[1, 132] ⊂ [0, 256]`):**
    - `d5_hostConfig_geo2_single_tile_pid0`: `M_tiles = 1`, CTA `0` owns all valid tokens, CTA `1`
      owns zero M-tiles.
@@ -301,10 +303,14 @@ theorem d5_hostConfig_geo1_neg_dropped_pre_barrier :
   ⟨dropped_pre_barrier_not_drf geo1 (by decide) (by decide) sampleInputs1 directWrites sampleInit1_cleared,
    dropped_pre_barrier_not_implements_all geo1 (by decide) (by decide) sampleInputs1 directWrites sampleInit1_cleared⟩
 
-/-- Negative witness 4: mismatched `BLOCK_SIZE_N ≠ N_per_chunk` on `geo1`:
-- Undersized `BN = 1 < 2`: leaves column `1` uncovered (retaining stale sentinel `99` ≠ `40`),
-  refuting `ImplementsAll`;
-- Oversized `BN = 3 > 2`: causes chunk `0` and chunk `1` write sets to overlap on `(ch = 1, lc = 0)`. -/
+/-- Negative witness 4 on `geo1` — negative controls of the model, which omits `mask_n`
+(`D5:608`, `D5:635`) and fixes one N-tile per chunk (not source behavior, where `mask_n` prevents
+next-chunk overlap and `blocks_n_per_chunk = tl.cdiv(N_per_chunk, BLOCK_SIZE_N)` at `D5:589`
+covers undersized `BLOCK_SIZE_N` with more N-tiles):
+- Mutating `tileCols? := some 1` (`1 < 2`): leaves column `1` unwritten (retaining stale sentinel
+  `99` ≠ `40`), refuting `ImplementsAll`;
+- Mutating `tileCols? := some 3` (`3 > 2`): causes chunk `0` and chunk `1` write sets to overlap
+  on `(ch = 1, lc = 0)`. -/
 theorem d5_hostConfig_geo1_neg_mismatched_bn :
     ¬ ImplementsAll (hostConfigLaunch geo1 { tileCols? := some 1 } sampleInputs1 directWrites)
         sampleInit1 (hostConfigPost geo1 sampleInputs1 sampleInit1) ∧
@@ -372,7 +378,7 @@ theorem sampleInit2_cleared : ClearedFlags geo2 sampleInit2 := by
   · simp [sampleInit2, gemmDoneCell, outCell, otherAddr]
   · simp [sampleInit2, topkDoneCell, outCell, otherAddr]
 
-/-- Concrete `D5:680–682` single-tile-per-chunk `pid = 0` check on `geo2` (`ntokens = 2 ≤ 2 = BM`). -/
+/-- Concrete `D5:683–685` single-tile-per-chunk `pid = 0` check on `geo2` (`ntokens = 2 ≤ 2 = BM`). -/
 theorem d5_hostConfig_geo2_single_tile_pid0 :
     geo2.M_tiles = 1 ∧
     (∀ t : Fin geo2.ntokens, ownerCTAOfTok geo2 t = ⟨0, by decide⟩) ∧

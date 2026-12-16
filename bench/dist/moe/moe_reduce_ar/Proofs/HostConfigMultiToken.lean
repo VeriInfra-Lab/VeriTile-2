@@ -5,8 +5,11 @@ import bench.dist.moe.moe_reduce_ar.Proofs.HostConfigInv
 Sitting **beside** the 11 signed D5 rows (none of the signed rows is presented as a special case
 of these theorems), proves the full distributed correctness suite and must-fail negative controls
 for the parametric host-configuration multi-token model `hostConfigLaunch` (`D5:670–695`,
-`BLOCK_SIZE_N = N_per_chunk`, `BLOCK_SIZE_M ≥ 1`, `ntokens ≥ 1` with `M_tiles = cdiv ntokens BM`
-and masked tail rows `tok < ntokens`, `N_CHUNKS ≥ 1`, `R ≥ 2`, `K ≥ 1`, `P ≥ 1`):
+`BLOCK_SIZE_N = N_per_chunk` — matching host `triton.next_power_of_2(ctx.N // n_chunks)` at
+`D5:683–685` and kernel `N // N_CHUNKS` at `D5:587` only when `n_chunks` divides `N` and
+`N // n_chunks` is a power of two; non-power-of-two `BLOCK_SIZE_N > N_per_chunk` is not covered —
+`BLOCK_SIZE_M ≥ 1`, `ntokens ≥ 1` with `M_tiles = cdiv ntokens BM` and masked tail rows
+`tok < ntokens`, `N_CHUNKS ≥ 1`, `R ≥ 2`, `K ≥ 1`, `P ≥ 1`):
 
 - **Zero-`CountingEdge` HB (`hostConfig_hb`)**: producer GEMM store → consumer local-reduce,
   and consumer local-reduce → cross-rank allreduce.
@@ -25,7 +28,12 @@ and masked tail rows `tok < ntokens`, `N_CHUNKS ≥ 1`, `R ≥ 2`, `K ≥ 1`, `P
   3. `dropped_pre_barrier_not_drf` & `dropped_pre_barrier_not_implements_all` (`withPreBarrier = false`,
      any `g` with `g.BM < g.ntokens` and `2 ≤ g.P`).
   4. `undersized_bn_not_implements_all` (`tileCols? = some bn'` with `bn' < g.BN`), alongside
-     `mismatched_bn_breaks_partition` and `oversized_bn_overlaps_next_chunk` in `HostConfigLaunch`.
+     `mismatched_bn_breaks_partition` (Nat-only arithmetic statement) and
+     `oversized_bn_overlaps_next_chunk` in `HostConfigLaunch` — negative controls of the model,
+     which omits `mask_n` (`D5:608`, `D5:635`) and fixes one N-tile per chunk (not source behavior:
+     in the source, `mask_n` prevents oversized `BLOCK_SIZE_N` from overlapping the next chunk, and
+     `blocks_n_per_chunk = tl.cdiv(N_per_chunk, BLOCK_SIZE_N)` at `D5:589` covers undersized
+     `BLOCK_SIZE_N` with more N-tiles).
 -/
 
 namespace VeriTile.Bench.MoeReduceAR.HostConfigMultiToken
@@ -3785,9 +3793,12 @@ theorem dropped_tail_mask_not_implements_all (g : HostGeo) (hrem : g.ntokens % g
   have hnw := (tailRow_not_written g 0 g.tailRow (chZero g) (lcZero g) (g.tailRow_ge_ntokens hrem)).2
   exact hne ((hpost sched final hrun hcomp).2.2.2.2.2.2 _ hnw)
 
-/-- **Negative Control 4 (`tileCols? = some bn'` with `bn' < g.BN`, mismatched `BLOCK_SIZE_N ≠ N_per_chunk`):**
-Undersizing `BLOCK_SIZE_N < N_per_chunk` under the host's single-N-tile-per-chunk assignment leaves
-column `bn'` uncovered in `symm_output_buffer`, refuting `ImplementsAll`. -/
+/-- **Negative Control 4 (`tileCols? = some bn'` with `bn' < g.BN`):**
+Negative control of the model, which omits `mask_n` (`D5:608`, `D5:635`) and fixes one N-tile per
+chunk: mutating `tileCols? := some bn'` with `bn' < g.BN` leaves column `bn'` unwritten in
+`symm_output_buffer`, refuting `ImplementsAll`. This is a mutation of the single-N-tile model, not
+source behavior (in the source, `blocks_n_per_chunk = tl.cdiv(N_per_chunk, BLOCK_SIZE_N)` at
+`D5:589` covers an undersized `BLOCK_SIZE_N` with more N-tiles and leaves no column unwritten). -/
 theorem undersized_bn_not_implements_all (g : HostGeo) (bn' : Nat) (hlt : bn' < g.BN)
     (inp : Inputs g) (w : CellWrites) {init : DistState} (hclr : ClearedFlags g init)
     (hsentinel : init.cell (outCell g 0 0 0 bn') ≠
