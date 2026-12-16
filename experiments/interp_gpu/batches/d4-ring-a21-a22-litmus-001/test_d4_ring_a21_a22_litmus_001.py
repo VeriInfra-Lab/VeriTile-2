@@ -195,6 +195,7 @@ def _make_synthetic_bundle(
     stale_injections=None,
     warmup_injections=None,
     config_override=None,
+    stats_override=None,
     status_override=None,
     drop_env_version=None,
 ):
@@ -285,6 +286,8 @@ def _make_synthetic_bundle(
                         other_mis,
                         warmup_mis,
                     ]
+                    if stats_override is not None:
+                        stats = list(stats_override(tid, rep_idx, rank, stats))
 
                     for name, tensor in (
                         ("topology", _pack_int32(topo)),
@@ -385,9 +388,23 @@ class SourcePinTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing"):
                 harness.verify_pinned_sources(root=Path(tmp))
 
+    def test_verify_pinned_module_checks_triton_dist_utils_sha256(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "utils.py"
+            stub.write_text("# stub triton_dist/utils.py\n")
+            digest = sha256(stub.read_bytes()).hexdigest()
+            mod = types.ModuleType("triton_dist.utils")
+            mod.__file__ = str(stub)
+            self.assertEqual(harness.verify_pinned_module(mod, digest, "triton_dist/utils.py"), digest)
+            with self.assertRaisesRegex(ValueError, "triton_dist/utils.py SHA-256 mismatch"):
+                harness.verify_pinned_module(mod, "0" * 64, "triton_dist/utils.py")
+            no_file_mod = types.ModuleType("triton_dist.utils")
+            with self.assertRaisesRegex(ValueError, "no __file__"):
+                harness.verify_pinned_module(no_file_mod, digest, "triton_dist/utils.py")
+
 
 class HarnessAndKernelTests(unittest.TestCase):
-    def _mock_runtime(self, calls, *, inject_stale_at=None, inject_warmup_err=False):
+    def _mock_runtime(self, calls, utils_file, *, inject_stale_at=None, inject_warmup_err=False):
         """Build fake torch/triton/triton_dist modules that bind real kernels.py signatures."""
         fake_torch = _make_fake_torch(device_idx=0)
         freed = []
@@ -444,6 +461,7 @@ class HarnessAndKernelTests(unittest.TestCase):
         setattr(td_cuda_le, "__fence", lambda *a, **kw: None)
 
         td_utils = types.ModuleType("triton_dist.utils")
+        td_utils.__file__ = str(utils_file)
         td_utils.NVSHMEM_SIGNAL_DTYPE = "uint64"
         td_utils.nvshmem_barrier_all_on_stream = mock.MagicMock()
         td_utils.nvshmem_create_tensor = lambda shape, dtype: fake_torch.zeros(shape, dtype=dtype, device="cuda:0")
@@ -455,6 +473,7 @@ class HarnessAndKernelTests(unittest.TestCase):
             td_utils.initialize_distributed = mock.MagicMock(return_value=grp)
             return grp
 
+        td_mod.utils = td_utils
         modules = {
             "torch": fake_torch,
             "triton": triton_mod,
@@ -472,73 +491,108 @@ class HarnessAndKernelTests(unittest.TestCase):
 
     def test_harness_executes_all_five_variants_cleanly(self):
         batch = judge.build_batch_spec()
-        for test in batch["tests"]:
-            # Use small n_trials for fast pure-Python unit execution while keeping exact flags/CTAs.
-            launch = dict(test["launch"], n_trials=4, n_rounds=4)
-            for rank in (0, 1):
-                with self.subTest(test=test["id"], rank=rank):
-                    calls = []
-                    modules, td_utils, freed, make_group = self._mock_runtime(calls)
-                    make_group(rank)
-                    outputs = {
-                        "topology": _FakeTensor([0] * 6, "int32"),
-                        "config": _FakeTensor([0] * 10, "int32"),
-                        "stats": _FakeTensor([0] * 7, "int64"),
-                        "first_witness": _FakeTensor([0] * 7, "int64"),
-                    }
-                    env = {"WORLD_SIZE": "2", "LOCAL_WORLD_SIZE": "2", "LOCAL_RANK": str(rank)}
-                    sys.modules.pop("d4_ring_a21_a22_litmus_001_kernels", None)
-                    buf = io.StringIO()
-                    with mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, env), \
-                            contextlib.redirect_stdout(buf):
-                        harness.run(rank, 2, {}, outputs, launch)
-                    sys.modules.pop("d4_ring_a21_a22_litmus_001_kernels", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            utils_stub = Path(tmp) / "utils.py"
+            utils_stub.write_text("# stub triton_dist.utils\n")
+            utils_sha = sha256(utils_stub.read_bytes()).hexdigest()
+            for test in batch["tests"]:
+                # Use small n_trials for fast pure-Python unit execution while keeping exact flags/CTAs.
+                launch = dict(test["launch"], n_trials=4, n_rounds=4)
+                for rank in (0, 1):
+                    with self.subTest(test=test["id"], rank=rank):
+                        calls = []
+                        modules, td_utils, freed, make_group = self._mock_runtime(calls, utils_stub)
+                        make_group(rank)
+                        outputs = {
+                            "topology": _FakeTensor([0] * 6, "int32"),
+                            "config": _FakeTensor([0] * 10, "int32"),
+                            "stats": _FakeTensor([0] * 7, "int64"),
+                            "first_witness": _FakeTensor([0] * 7, "int64"),
+                        }
+                        env = {"WORLD_SIZE": "2", "LOCAL_WORLD_SIZE": "2", "LOCAL_RANK": str(rank)}
+                        sys.modules.pop("d4_ring_a21_a22_litmus_001_kernels", None)
+                        buf = io.StringIO()
+                        with mock.patch.dict(sys.modules, modules), \
+                                mock.patch.dict(os.environ, env), \
+                                mock.patch.object(harness, "TRITON_DIST_UTILS_SHA256", utils_sha), \
+                                contextlib.redirect_stdout(buf):
+                            harness.run(rank, 2, {}, outputs, launch)
+                        sys.modules.pop("d4_ring_a21_a22_litmus_001_kernels", None)
 
-                    self.assertEqual(len(calls), 4)
-                    writer_calls = [c for c in calls if c[0] == "d4_litmus_writer_kernel"]
-                    reader_calls = [c for c in calls if c[0] == "d4_litmus_reader_kernel"]
-                    self.assertEqual(len(writer_calls), 2)
-                    self.assertEqual(len(reader_calls), 2)
+                        self.assertEqual(len(calls), 4)
+                        writer_calls = [c for c in calls if c[0] == "d4_litmus_writer_kernel"]
+                        reader_calls = [c for c in calls if c[0] == "d4_litmus_reader_kernel"]
+                        self.assertEqual(len(writer_calls), 2)
+                        self.assertEqual(len(reader_calls), 2)
 
-                    for _, grid, bargs, kw in writer_calls:
-                        self.assertEqual(grid, (launch["writer_ctas"],))
-                        self.assertEqual(bargs["WRITER_COUNTER_ACQ_REL"], launch["writer_counter_acq_rel"])
-                        self.assertEqual(bargs["WRITER_USE_FENCE"], launch["writer_use_fence"])
-                        self.assertEqual(bargs["WRITER_EXTRA_SYS_FENCE"], launch["writer_extra_sys_fence"])
-                        self.assertEqual(kw["num_warps"], 4)
-                    for _, grid, bargs, kw in reader_calls:
-                        self.assertEqual(grid, (launch["reader_ctas"],))
-                        self.assertEqual(bargs["N_TILES"], launch["writer_ctas"])
-                        self.assertEqual(bargs["READER_POST_WAIT_FENCE"], launch["reader_post_wait_fence"])
-                        self.assertEqual(kw["num_warps"], 4)
+                        for _, grid, bargs, kw in writer_calls:
+                            self.assertEqual(grid, (launch["writer_ctas"],))
+                            self.assertEqual(bargs["WRITER_COUNTER_ACQ_REL"], launch["writer_counter_acq_rel"])
+                            self.assertEqual(bargs["WRITER_USE_FENCE"], launch["writer_use_fence"])
+                            self.assertEqual(bargs["WRITER_EXTRA_SYS_FENCE"], launch["writer_extra_sys_fence"])
+                            self.assertEqual(kw["num_warps"], 4)
+                        for _, grid, bargs, kw in reader_calls:
+                            self.assertEqual(grid, (launch["reader_ctas"],))
+                            self.assertEqual(bargs["N_TILES"], launch["writer_ctas"])
+                            self.assertEqual(bargs["READER_POST_WAIT_FENCE"], launch["reader_post_wait_fence"])
+                            self.assertEqual(kw["num_warps"], 4)
 
-                    total_cells = launch["writer_ctas"] * launch["block_size"]
-                    self.assertEqual(outputs["topology"].data, [rank, 2, 2, 1, rank, 0])
-                    self.assertEqual(outputs["config"].data, judge._expected_config(rank, 2, launch))
-                    self.assertEqual(outputs["stats"].data, [8, 8 * total_cells, 0, 0, 0, 0, 0])
-                    self.assertEqual(outputs["first_witness"].data, [-1, -1, -1, -1, -1, -1, -1])
-                    self.assertEqual(len(freed), 3)
-                    td_utils.finalize_distributed.assert_called_once_with()
-                    self.assertIn(f"d4-ring-a21-a22-litmus rank {rank}:", buf.getvalue())
+                        total_cells = launch["writer_ctas"] * launch["block_size"]
+                        self.assertEqual(outputs["topology"].data, [rank, 2, 2, 1, rank, 0])
+                        self.assertEqual(outputs["config"].data, judge._expected_config(rank, 2, launch))
+                        self.assertEqual(outputs["stats"].data, [8, 8 * total_cells, 0, 0, 0, 0, 0])
+                        self.assertEqual(outputs["first_witness"].data, [-1, -1, -1, -1, -1, -1, -1])
+                        self.assertEqual(len(freed), 3)
+                        td_utils.finalize_distributed.assert_called_once_with()
+                        self.assertIn(f"d4-ring-a21-a22-litmus rank {rank}:", buf.getvalue())
+
+    def test_harness_rejects_mismatched_triton_dist_utils_sha256(self):
+        test = judge.build_batch_spec()["tests"][0]
+        launch = dict(test["launch"], n_trials=4, n_rounds=4)
+        with tempfile.TemporaryDirectory() as tmp:
+            utils_stub = Path(tmp) / "utils.py"
+            utils_stub.write_text("# wrong content\n")
+            calls = []
+            modules, td_utils, _freed, make_group = self._mock_runtime(calls, utils_stub)
+            make_group(0)
+            outputs = {
+                "topology": _FakeTensor([0] * 6, "int32"),
+                "config": _FakeTensor([0] * 10, "int32"),
+                "stats": _FakeTensor([0] * 7, "int64"),
+                "first_witness": _FakeTensor([0] * 7, "int64"),
+            }
+            env = {"WORLD_SIZE": "2", "LOCAL_WORLD_SIZE": "2", "LOCAL_RANK": "0"}
+            with mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, env):
+                with self.assertRaisesRegex(ValueError, "triton_dist/utils.py SHA-256 mismatch"):
+                    harness.run(0, 2, {}, outputs, launch)
+            td_utils.initialize_distributed.assert_not_called()
 
     def test_harness_records_stale_witness_when_reader_observes_init_sentinel(self):
         test = judge.build_batch_spec()["tests"][0]
         launch = dict(test["launch"], n_trials=4, n_rounds=4)
-        calls = []
-        modules, _td_utils, _freed, make_group = self._mock_runtime(calls, inject_stale_at=(2, 133))
-        make_group(1)  # rank 1 is reader on rounds 0 and 2
-        outputs = {
-            "topology": _FakeTensor([0] * 6, "int32"),
-            "config": _FakeTensor([0] * 10, "int32"),
-            "stats": _FakeTensor([0] * 7, "int64"),
-            "first_witness": _FakeTensor([0] * 7, "int64"),
-        }
-        env = {"WORLD_SIZE": "2", "LOCAL_WORLD_SIZE": "2", "LOCAL_RANK": "1"}
-        sys.modules.pop("d4_ring_a21_a22_litmus_001_kernels", None)
-        with mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, env), \
-                contextlib.redirect_stdout(io.StringIO()):
-            harness.run(1, 2, {}, outputs, launch)
-        sys.modules.pop("d4_ring_a21_a22_litmus_001_kernels", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            utils_stub = Path(tmp) / "utils.py"
+            utils_stub.write_text("# stub triton_dist.utils\n")
+            utils_sha = sha256(utils_stub.read_bytes()).hexdigest()
+            calls = []
+            modules, _td_utils, _freed, make_group = self._mock_runtime(
+                calls, utils_stub, inject_stale_at=(2, 133)
+            )
+            make_group(1)  # rank 1 is reader on rounds 0 and 2
+            outputs = {
+                "topology": _FakeTensor([0] * 6, "int32"),
+                "config": _FakeTensor([0] * 10, "int32"),
+                "stats": _FakeTensor([0] * 7, "int64"),
+                "first_witness": _FakeTensor([0] * 7, "int64"),
+            }
+            env = {"WORLD_SIZE": "2", "LOCAL_WORLD_SIZE": "2", "LOCAL_RANK": "1"}
+            sys.modules.pop("d4_ring_a21_a22_litmus_001_kernels", None)
+            with mock.patch.dict(sys.modules, modules), \
+                    mock.patch.dict(os.environ, env), \
+                    mock.patch.object(harness, "TRITON_DIST_UTILS_SHA256", utils_sha), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                harness.run(1, 2, {}, outputs, launch)
+            sys.modules.pop("d4_ring_a21_a22_litmus_001_kernels", None)
 
         total_cells = launch["writer_ctas"] * launch["block_size"]
         # Both reader rounds (round 0 and round 2) get the injected stale cell (2, 133)
@@ -721,24 +775,57 @@ class JudgeTests(unittest.TestCase):
             bundle = _make_synthetic_bundle(tmp)
             report = judge.judge_bundle(BATCH_DIR, bundle, request_commit="a" * 40)
             self.assertTrue(report["ok"], report)
-            self.assertIn("cannot prove hardware ordering", report["interpretation_boundary"])
-            self.assertIn("owner decision", report["interpretation_boundary"])
+            boundary = report["interpretation_boundary"]
+            self.assertIn("cannot prove hardware ordering", boundary)
+            self.assertIn("owner decision", boundary)
+            self.assertIn(
+                "A read of the initial value after the signal is a counterexample to the "
+                "litmus pattern's ordering on the recorded GPU, driver, and NVSHMEM "
+                "version; whether and how it bears on A21 or A22 is an owner question.",
+                boundary,
+            )
+            self.assertIn(
+                "if a21_cumulative_fence/no_fence_control is also 'observed_consistent', "
+                "the batch has not shown that it can detect reordering on that platform",
+                boundary,
+            )
+            self.assertNotIn("refute", boundary.lower())
+
+            sens = report["sensitivity"]
+            self.assertEqual(sens["negative_control_id"], "a21_cumulative_fence/no_fence_control")
+            self.assertEqual(sens["negative_control_observation"], "observed_consistent")
+            self.assertEqual(sens["negative_control_stale_init_sentinel_cells"], 0)
+            self.assertFalse(sens["sensitivity_demonstrated"])
+            self.assertEqual(
+                sens["assumption_under_test_observations"],
+                {
+                    "a21_cumulative_fence/fixed": "observed_consistent",
+                    "a22_signal_wait_acquire/no_post_wait_fence": "observed_consistent",
+                    "a21_a22_combined_ring/fixed": "observed_consistent",
+                },
+            )
+            rendered = judge.render_markdown(report)
+            self.assertIn("Sensitivity vs. assumptions under test:", rendered)
+            self.assertIn("a21_cumulative_fence/no_fence_control", rendered)
+            self.assertIn("sensitivity_demonstrated=no", rendered)
+
             for entry in report["tests"]:
                 self.assertEqual(entry["observation"], "observed_consistent")
                 self.assertTrue(entry["ok"])
                 self.assertFalse(entry["refuted"])
                 self.assertEqual(entry["totals"]["stale_cells"], 0)
+                self.assertEqual(entry["totals"]["stale_init_sentinel_cells"], 0)
+                self.assertEqual(entry["totals"]["other_mismatch_cells"], 0)
                 self.assertEqual(entry["totals"]["trials_checked"], 3 * 4 * 1024)
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = judge.main([str(bundle), "--request-commit", "a" * 40])
             self.assertEqual(rc, 0)
 
-    def test_stale_payload_on_assumption_under_test_refutes_and_exits_1(self):
+    def test_stale_init_on_assumption_under_test_records_reordering_and_exits_1(self):
         for tid in (
             "a21_cumulative_fence/fixed",
             "a22_signal_wait_acquire/no_post_wait_fence",
             "a21_a22_combined_ring/fixed",
-            "a22_signal_wait_acquire/with_post_wait_fence_control",
         ):
             with self.subTest(test=tid), tempfile.TemporaryDirectory() as tmp:
                 # rank 1 is reader on round 0 (0->1)
@@ -755,15 +842,94 @@ class JudgeTests(unittest.TestCase):
                 self.assertEqual(entry["totals"]["stale_trials"], 1)
                 self.assertEqual(entry["totals"]["stale_cells"], 1)
                 self.assertEqual(entry["totals"]["stale_init_sentinel_cells"], 1)
+                self.assertEqual(entry["totals"]["other_mismatch_cells"], 0)
                 self.assertEqual(len(entry["first_witnesses"]), 1)
                 w = entry["first_witnesses"][0]
                 self.assertEqual((w["repeat"], w["writer_rank"], w["reader_rank"]), (1, 0, 1))
                 self.assertEqual((w["round_idx"], w["trial_idx"], w["cell_idx"]), (0, 17, 5))
                 self.assertNotEqual(w["observed_value"], w["expected_value"])
                 self.assertEqual(w["observed_value"], w["initial_sentinel"])
+                self.assertEqual(report["sensitivity"]["assumption_under_test_observations"][tid], "observed_reordering")
                 with contextlib.redirect_stdout(io.StringIO()):
                     rc = judge.main([str(bundle)])
                 self.assertEqual(rc, 1)
+
+    def test_stale_init_on_strong_control_reports_control_anomaly(self):
+        tid = "a22_signal_wait_acquire/with_post_wait_fence_control"
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _make_synthetic_bundle(
+                tmp,
+                stale_injections={(tid, 1, 1): {"round_idx": 0, "trial_idx": 17, "cell_idx": 5}},
+            )
+            report = judge.judge_bundle(BATCH_DIR, bundle)
+            self.assertFalse(report["ok"])
+            entry = next(e for e in report["tests"] if e["id"] == tid)
+            self.assertEqual(entry["observation"], "control_anomaly")
+            self.assertFalse(entry["ok"])
+            self.assertFalse(entry["refuted"])
+            self.assertEqual(entry["totals"]["stale_init_sentinel_cells"], 1)
+            self.assertEqual(entry["totals"]["other_mismatch_cells"], 0)
+            self.assertEqual(len(entry["first_witnesses"]), 1)
+            self.assertEqual(report["sensitivity"]["strong_control_observations"][tid], "control_anomaly")
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = judge.main([str(bundle)])
+            self.assertEqual(rc, 1)
+
+    def test_other_mismatch_observed_minus_one_is_protocol_error_not_reordering(self):
+        for tid in (
+            "a21_cumulative_fence/fixed",
+            "a21_cumulative_fence/no_fence_control",
+            "a22_signal_wait_acquire/with_post_wait_fence_control",
+        ):
+            with self.subTest(test=tid), tempfile.TemporaryDirectory() as tmp:
+                bundle = _make_synthetic_bundle(
+                    tmp,
+                    stale_injections={
+                        (tid, 0, 1): {
+                            "round_idx": 0,
+                            "trial_idx": 3,
+                            "cell_idx": 7,
+                            "observed_value": -1,
+                            "stale_trials": 1,
+                            "stale_cells": 1,
+                            "stale_init": 0,
+                        }
+                    },
+                )
+                report = judge.judge_bundle(BATCH_DIR, bundle)
+                self.assertFalse(report["ok"])
+                entry = next(e for e in report["tests"] if e["id"] == tid)
+                self.assertEqual(entry["observation"], "protocol_error")
+                self.assertFalse(entry["ok"])
+                self.assertFalse(entry["refuted"])
+                self.assertEqual(entry["totals"]["stale_init_sentinel_cells"], 0)
+                self.assertEqual(entry["totals"]["other_mismatch_cells"], 1)
+                self.assertTrue(any("other_mismatch_count=1" in e for e in entry["errors"]))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = judge.main([str(bundle)])
+                self.assertEqual(rc, 1)
+
+    def test_truncated_total_trials_checked_fails_with_protocol_error(self):
+        tid = "a21_cumulative_fence/fixed"
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _make_synthetic_bundle(
+                tmp,
+                stats_override=lambda cur_tid, rep, rank, stats: (
+                    [stats[0] - 1] + stats[1:]
+                    if cur_tid == tid and rep == 0 and rank == 0
+                    else stats
+                ),
+            )
+            report = judge.judge_bundle(BATCH_DIR, bundle)
+            self.assertFalse(report["ok"])
+            entry = next(e for e in report["tests"] if e["id"] == tid)
+            self.assertEqual(entry["observation"], "protocol_error")
+            self.assertFalse(entry["ok"])
+            self.assertFalse(entry["refuted"])
+            self.assertTrue(any("total_trials_checked" in e for e in entry["errors"]))
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = judge.main([str(bundle)])
+            self.assertEqual(rc, 1)
 
     def test_stale_payload_on_negative_control_records_reordering_without_failing_bundle(self):
         tid = "a21_cumulative_fence/no_fence_control"
@@ -779,7 +945,12 @@ class JudgeTests(unittest.TestCase):
             self.assertFalse(entry["refuted"])
             self.assertTrue(entry["ok"])
             self.assertEqual(entry["totals"]["stale_cells"], 3)
+            self.assertEqual(entry["totals"]["stale_init_sentinel_cells"], 3)
+            self.assertEqual(entry["totals"]["other_mismatch_cells"], 0)
             self.assertEqual(entry["first_witnesses"][0]["writer_cta_idx"], 2)
+            self.assertEqual(report["sensitivity"]["negative_control_observation"], "observed_reordering")
+            self.assertTrue(report["sensitivity"]["sensitivity_demonstrated"])
+            self.assertIn("sensitivity_demonstrated=yes", judge.render_markdown(report))
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = judge.main([str(bundle)])
             self.assertEqual(rc, 0)

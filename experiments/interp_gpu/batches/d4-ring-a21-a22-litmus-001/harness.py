@@ -59,6 +59,8 @@ PINNED_SOURCES = (
     ("moe_utils.py", MOE_UTILS_REL, MOE_UTILS_SHA256),
 )
 
+TRITON_DIST_UTILS_SHA256 = "d2b8db838d277ad29c0c6634300e856570899f91481a7f0974630a40e54d85ba"
+
 INIT_TAG_BASE = 0x10000000
 WRITE_TAG_BASE = 0x20000000
 ROUND_TAG_STRIDE = 0x01000000
@@ -132,6 +134,14 @@ def verify_pinned_sources(root=ROOT):
     for label, rel, expected in PINNED_SOURCES:
         digests[label] = verify_pinned_file(base / rel, expected, label)
     return digests
+
+
+def verify_pinned_module(module, expected_sha256, label):
+    """Verify an installed Python module's source file matches its pinned SHA-256."""
+    mod_file = getattr(module, "__file__", None)
+    if not mod_file:
+        raise ValueError(f"installed {label} has no __file__ attribute")
+    return verify_pinned_file(Path(mod_file), expected_sha256, label)
 
 
 def encode_flags(writer_use_fence, writer_counter_acq_rel, writer_extra_sys_fence, reader_post_wait_fence):
@@ -246,14 +256,15 @@ def run(rank, ranks, inputs, outputs, launch):
     cfg = validate_launch(rank, ranks, launch)
 
     import torch
-    from triton_dist.utils import (
-        NVSHMEM_SIGNAL_DTYPE,
-        finalize_distributed,
-        initialize_distributed,
-        nvshmem_barrier_all_on_stream,
-        nvshmem_create_tensor,
-        nvshmem_free_tensor_sync,
-    )
+    import triton_dist.utils as td_utils
+
+    verify_pinned_module(td_utils, TRITON_DIST_UTILS_SHA256, "triton_dist/utils.py")
+    NVSHMEM_SIGNAL_DTYPE = td_utils.NVSHMEM_SIGNAL_DTYPE
+    finalize_distributed = td_utils.finalize_distributed
+    initialize_distributed = td_utils.initialize_distributed
+    nvshmem_barrier_all_on_stream = td_utils.nvshmem_barrier_all_on_stream
+    nvshmem_create_tensor = td_utils.nvshmem_create_tensor
+    nvshmem_free_tensor_sync = td_utils.nvshmem_free_tensor_sync
 
     kernels = load_kernels_module()
 

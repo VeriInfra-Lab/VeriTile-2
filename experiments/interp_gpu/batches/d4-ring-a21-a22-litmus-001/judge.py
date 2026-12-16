@@ -5,13 +5,29 @@ Evaluates a completed protocol-1 GPU result bundle for the D4 ring A21/A22
 litmus batch, enforcing DL-03 platform metadata and classifying each test case
 deterministically:
 
-- `observed_consistent`: 0 stale payload observations across all repeats,
-  rounds, trials, and cells (empirical observation only; cannot prove hardware
-  ordering and cannot discharge or narrow A21/A22 without an owner decision).
-- `observed_reordering`: > 0 stale payload observations (recorded with exact
-  trial counts, cell counts, and first-witness values; refutes the tested
-  ordering assumption on the recorded GPU/driver/NVSHMEM platform when observed
-  on an assumption-under-test or strong-control case).
+- `observed_consistent`: 0 stale initial-sentinel observations and 0 protocol
+  errors across all repeats, rounds, trials, and cells. Empirical observation
+  only: cannot prove hardware ordering, cannot discharge or narrow A21/A22
+  without an owner decision, and shows nothing unless the batch's sensitivity
+  is known (if `a21_cumulative_fence/no_fence_control` is also
+  `observed_consistent`, the batch has not shown that it can detect reordering
+  on that platform).
+- `observed_reordering`: > 0 stale initial-sentinel observations
+  (`stale_init_sentinel_cells > 0` with `other_mismatch_cells == 0` and
+  `warmup_mismatch_cells == 0`) on an `assumption_under_test` or
+  `negative_control` case (recorded with exact trial counts, cell counts, and
+  first-witness values). A read of the initial value after the signal is a
+  counterexample to the litmus pattern's ordering on the recorded GPU, driver,
+  and NVSHMEM version; whether and how it bears on A21 or A22 is an owner
+  question.
+- `control_anomaly`: > 0 stale initial-sentinel observations on
+  `a22_signal_wait_acquire/with_post_wait_fence_control` (`role == "strong_control"`).
+  With fences on both sides, a stale read there points to a litmus or platform
+  fault, not to A22's reader-side ordering (`ok=False`, `refuted=False`).
+- `protocol_error`: any non-initial-sentinel payload mismatch
+  (`other_mismatch_cells > 0`, e.g., `-1` fill left by a reader that never
+  loaded), warmup mismatch, trial/cell count mismatch, or config/topology/witness
+  invariant violation (`ok=False`, `refuted=False`).
 
 Usage:
     PYTHONPATH=scripts python3 experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-001/judge.py \\
@@ -21,11 +37,13 @@ Usage:
         --write-batch
 
 Exit codes:
-    0  bundle and DL-03 platform checks pass; no assumption-under-test or
-       strong-control case observed stale payloads or protocol errors
-    1  at least one assumption-under-test or strong-control case observed
-       reordering (`stale_cells > 0`), warmup/config/invariant mismatch, or
-       non-ok GPU status
+    0  bundle and DL-03 platform checks pass; no assumption-under-test case
+       observed reordering, no strong-control case observed a control anomaly,
+       and no case had protocol errors or non-ok GPU status
+    1  at least one assumption-under-test case observed reordering
+       (`stale_init_sentinel_cells > 0`), a strong-control case observed a
+       control anomaly, or any case had a protocol error (`other_mismatch > 0`,
+       warmup/count/config/invariant mismatch) or non-ok GPU status
     2  the request or result bundle is missing, incomplete, corrupt, or fails
        DL-03 platform metadata validation
 """
@@ -58,10 +76,18 @@ REQUIRED_MACHINE_FIELDS = ("python", "cuda", "driver")
 
 INTERPRETATION_BOUNDARY = (
     "Empirical GPU litmus observations only. Zero stale observations "
-    "('observed_consistent') cannot prove hardware ordering and cannot "
-    "discharge or narrow A21 or A22 without an owner decision. A non-zero "
-    "stale observation ('observed_reordering') refutes the tested ordering "
-    "assumption on the recorded GPU, driver, and NVSHMEM version."
+    "('observed_consistent') on the tests under assumption cannot prove "
+    "hardware ordering, cannot discharge or narrow A21 or A22 without an "
+    "owner decision, and show nothing unless the batch's sensitivity is known: "
+    "if a21_cumulative_fence/no_fence_control is also 'observed_consistent', "
+    "the batch has not shown that it can detect reordering on that platform. "
+    "A read of the initial value after the signal is a counterexample to the "
+    "litmus pattern's ordering on the recorded GPU, driver, and NVSHMEM "
+    "version; whether and how it bears on A21 or A22 is an owner question. "
+    "A stale initial-value read on a22_signal_wait_acquire/with_post_wait_fence_control "
+    "('strong_control') is a control anomaly pointing to a litmus or platform "
+    "fault rather than A22; any non-initial-sentinel payload mismatch is a "
+    "protocol error, not reordering."
 )
 
 TEST_CATALOG = (
@@ -174,9 +200,9 @@ def build_batch_spec():
             "Issue #1590 Part 1: protocol-1 GPU litmus batch testing both sides of the D4 ring cross-rank handoff in bench/dist/moe/moe_reduce_rs/moe_reduce_rs_fixed.py: A21 (d4_ring_signal_fence_cumulative, writer side L724-731) and A22 (d4_ring_signal_wait_acquire, reader side L688-691), plus the combined D4 ring pattern and controls.",
             "Run on one idle NVLink pair of two H800 (sm_90) GPUs (nodes=1, gpus=2, env=triton-dist at 7908e4ea) with 3 fresh 2-rank repeats per test case. Each repeat runs 4 alternating-direction rounds (0->1 and 1->0) x 1024 fresh slots (4096 handoff trials per repeat, 12288 trials across 3 repeats) with a race-free pre-trial reader L1 cache-warming handshake.",
             "a21_cumulative_fence/fixed tests A21 in isolation (6 writer CTAs, sys acq_rel counter, last-arriver libshmem_device.fence() + signal_op, paired with a strong reader using __fence('acq_rel', 'sys')). a21_cumulative_fence/no_fence_control is the negative control matching pinned original moe_reduce_rs.py:724-730 (release counter, no writer fence).",
-            "a22_signal_wait_acquire/no_post_wait_fence tests A22 in isolation (strong single-CTA writer with fence() + __fence('acq_rel', 'sys'), paired with a reader running signal_wait_until + __syncthreads() with no post-wait fence). a22_signal_wait_acquire/with_post_wait_fence_control adds an explicit post-wait __fence('acq_rel', 'sys').",
+            "a22_signal_wait_acquire/no_post_wait_fence tests A22 in isolation (strong single-CTA writer with fence() + __fence('acq_rel', 'sys'), paired with a reader running signal_wait_until + __syncthreads() with no post-wait fence). a22_signal_wait_acquire/with_post_wait_fence_control adds an explicit post-wait __fence('acq_rel', 'sys') as a strong control (stale reads there indicate a litmus or platform anomaly, not evidence about A22).",
             "a21_a22_combined_ring/fixed combines both sides directly mirroring moe_reduce_rs_fixed.py:688-731 (6 writer CTAs with acq_rel counter + last-arriver fence() + signal_op; 6 reader CTAs with signal_wait_until + __syncthreads() + multi-thread payload loads).",
-            "Empirical GPU observation only: zero stale observations ('observed_consistent') cannot prove hardware ordering and cannot discharge or narrow A21 or A22 without an owner decision; a non-zero stale observation ('observed_reordering') refutes the tested ordering assumption on the recorded GPU/driver/NVSHMEM version.",
+            "Empirical GPU observation only: zero stale observations ('observed_consistent') on the tests under assumption cannot prove hardware ordering, cannot discharge or narrow A21 or A22 without an owner decision, and show nothing unless the batch's sensitivity is known (if a21_cumulative_fence/no_fence_control is also 'observed_consistent', the batch has not shown that it can detect reordering on that platform). A read of the initial value after the signal is a counterexample to the litmus pattern's ordering on the recorded GPU, driver, and NVSHMEM version; whether and how it bears on A21 or A22 is an owner question. Non-initial-sentinel payload mismatches are reported as protocol errors, and stale initial-value reads on the strong control are reported as control anomalies.",
             "All judging happens offline via experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-001/judge.py with full DL-03 platform metadata validation.",
         ],
         "tests": tests,
@@ -392,6 +418,11 @@ def _check_rank_record(test, rep_idx, rank, topo, cfg, stats, witness):
         errors.append(
             f"{prefix}: stale breakdown mismatch (init={stale_init}, other={other_mismatch}, total={stale_cells})"
         )
+    if other_mismatch > 0:
+        errors.append(
+            f"{prefix}: other_mismatch_count={other_mismatch} != 0 "
+            "(unexpected non-initial-sentinel payload value; protocol error, not reordering)"
+        )
     if (stale_cells == 0) != (stale_trials == 0):
         errors.append(f"{prefix}: inconsistent stale_trials={stale_trials} vs stale_cells={stale_cells}")
 
@@ -418,6 +449,11 @@ def _check_rank_record(test, rep_idx, rank, topo, cfg, stats, witness):
                 errors.append(f"{prefix}: witness initial_sentinel={w_init} != calculated {calc_init}")
             if w_obs == w_exp:
                 errors.append(f"{prefix}: witness observed_value equals expected_value ({w_obs})")
+            if other_mismatch == 0 and w_obs != w_init:
+                errors.append(
+                    f"{prefix}: witness observed_value={w_obs} != initial_sentinel={w_init} "
+                    "despite other_mismatch_count=0"
+                )
 
     return errors
 
@@ -492,14 +528,22 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
                         "initial_sentinel": witness[6],
                     })
 
-        if protocol_errors:
+        if protocol_errors or tot_other_mismatch > 0 or tot_warmup_mismatch > 0:
             observation = "protocol_error"
             refuted = False
             ok = False
-        elif tot_stale_cells == 0:
+        elif tot_stale_init == 0:
             observation = "observed_consistent"
             refuted = False
             ok = True
+        elif role == "strong_control":
+            observation = "control_anomaly"
+            refuted = False
+            ok = False
+            protocol_errors.append(
+                f"{tid}: strong_control observed {tot_stale_init} stale initial-sentinel cell(s) "
+                "despite fences on both sides (points to a litmus or platform fault, not A22)"
+            )
         else:
             observation = "observed_reordering"
             if role == "negative_control":
@@ -539,33 +583,94 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
             },
         })
 
+    neg_control_id = "a21_cumulative_fence/no_fence_control"
+    neg_entry = next((e for e in test_reports if e["id"] == neg_control_id), None)
+    neg_obs = neg_entry["observation"] if neg_entry is not None else "missing"
+    neg_stale_init = (
+        neg_entry["totals"].get("stale_init_sentinel_cells", 0)
+        if neg_entry is not None and isinstance(neg_entry.get("totals"), dict)
+        else 0
+    )
+    assumption_observations = {
+        e["id"]: e["observation"]
+        for e in test_reports
+        if e["role"] == "assumption_under_test"
+    }
+    strong_control_observations = {
+        e["id"]: e["observation"]
+        for e in test_reports
+        if e["role"] == "strong_control"
+    }
+    sensitivity_demonstrated = neg_obs == "observed_reordering"
+    if sensitivity_demonstrated:
+        sensitivity_note = (
+            f"Negative control {neg_control_id} observed reordering "
+            f"({neg_stale_init} stale initial-sentinel cell(s)), showing the batch "
+            "can detect reordering on this platform."
+        )
+    elif neg_obs == "observed_consistent":
+        sensitivity_note = (
+            f"Negative control {neg_control_id} is also 'observed_consistent' "
+            "(0 stale initial-sentinel cells): the batch has not shown that it can "
+            "detect reordering on this platform, so 'observed_consistent' on the "
+            "tests under assumption shows nothing unless sensitivity is known."
+        )
+    else:
+        sensitivity_note = (
+            f"Negative control {neg_control_id} reported '{neg_obs}'; "
+            "batch reordering sensitivity is not established on this platform."
+        )
+
     overall_ok = all(entry["ok"] for entry in test_reports)
     return {
         "batch_id": BATCH_ID,
         "request_commit": manifest.get("request_commit"),
         "ok": overall_ok,
         "interpretation_boundary": INTERPRETATION_BOUNDARY,
+        "sensitivity": {
+            "negative_control_id": neg_control_id,
+            "negative_control_observation": neg_obs,
+            "negative_control_stale_init_sentinel_cells": neg_stale_init,
+            "sensitivity_demonstrated": sensitivity_demonstrated,
+            "assumption_under_test_observations": assumption_observations,
+            "strong_control_observations": strong_control_observations,
+            "note": sensitivity_note,
+        },
         "env": {k: env_info.get(k) for k in ("gpus", "driver", "cuda", "python", "versions")},
         "tests": test_reports,
     }
 
 
 def render_markdown(report):
+    sens = report["sensitivity"]
     lines = [
         f"Batch `{report['batch_id']}` (request commit `{report['request_commit']}`)",
         "",
         f"> {report['interpretation_boundary']}",
         "",
-        "| Test | Role | Assumptions | Observation | Trials | Stale trials | Stale cells | OK |",
-        "| --- | --- | --- | --- | ---: | ---: | ---: | --- |",
+        "Sensitivity vs. assumptions under test:",
+        f"- Negative control `{sens['negative_control_id']}`: `{sens['negative_control_observation']}` "
+        f"(stale_init={sens['negative_control_stale_init_sentinel_cells']}; "
+        f"sensitivity_demonstrated={'yes' if sens['sensitivity_demonstrated'] else 'no'})",
     ]
+    for tid, obs in sens["assumption_under_test_observations"].items():
+        lines.append(f"- Assumption under test `{tid}`: `{obs}`")
+    for tid, obs in sens["strong_control_observations"].items():
+        lines.append(f"- Strong control `{tid}`: `{obs}`")
+    lines.extend([
+        f"- Sensitivity note: {sens['note']}",
+        "",
+        "| Test | Role | Assumptions | Observation | Trials | Stale trials | Stale init | Other mismatch | OK |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
+    ])
     for entry in report["tests"]:
         t = entry["totals"]
         assump = ", ".join(entry["assumptions"])
         lines.append(
             f"| `{entry['id']}` | `{entry['role']}` | {assump} | `{entry['observation']}` | "
             f"{t.get('trials_checked', 0)} | {t.get('stale_trials', 0)} | "
-            f"{t.get('stale_cells', 0)} | {'yes' if entry['ok'] else 'no'} |"
+            f"{t.get('stale_init_sentinel_cells', 0)} | {t.get('other_mismatch_cells', 0)} | "
+            f"{'yes' if entry['ok'] else 'no'} |"
         )
         for w in entry["first_witnesses"]:
             lines.append(
