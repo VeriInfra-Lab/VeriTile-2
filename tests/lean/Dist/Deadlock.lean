@@ -1,4 +1,4 @@
-import VeriTile.Dist.DeadlockEpoch
+import VeriTile.Staging.Dist.DeadlockEpoch
 import tests.lean.Dist.Protocol.RingQueue
 import tests.lean.dist.FetchAddObservation
 
