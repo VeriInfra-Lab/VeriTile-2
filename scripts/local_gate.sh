@@ -434,7 +434,7 @@ else
   # R0 (#1739): the repaired D3 quotation, built once here; check_sources.py reads it from this build.
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.SourceCasesFixed")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D")
-  commands+=("lake build tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1StagedPrefix tests.lean.dist.D1CountedDelivery tests.lean.dist.D1ReuseCut")
+  commands+=("lake build tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1StagedPrefix tests.lean.dist.D1CountedDelivery tests.lean.dist.D1DeliveryCover tests.lean.dist.D1CompletedWaits tests.lean.dist.D1ReuseCut")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace tests.lean.dist.Tutorial02SourceBridge")
   commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
              "lake build bench.dist.tutorials.T03.Proofs.HostRounds tests.lean.dist.Tutorial03HostRounds bench.dist.tutorials.T03.Proofs.AllSchedules tests.lean.dist.Tutorial03AllCalls bench.dist.tutorials.T03.Proofs.HostInit tests.lean.dist.T03Initialization"
@@ -459,7 +459,9 @@ else
   commands+=("lake build bench.dist.tutorials.T07.Proofs.StepBound bench.dist.tutorials.T08.Proofs.StepBound bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.StepBound bench.dist.moe.moe_reduce_rs.Proofs.StepBound")
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.ScaledStepBound bench.dist.moe.moe_reduce_ar.Proofs.UnifiedStepBound tests.lean.dist.FiniteT05 tests.lean.dist.FiniteTrust")
   commands+=("lake build bench.dist.tutorials.T06.Proofs.OtherStepBounds")
+  commands+=("lake build bench.dist.tutorials.T01.Proofs.OwnRank tests.lean.dist.Tutorial01OwnRank")
   commands+=("lake build bench.dist.tutorials.T02.Proofs.OwnRank tests.lean.dist.Tutorial02OwnRank")
+  commands+=("lake build bench.dist.tutorials.T05.Proofs.OwnRank tests.lean.dist.Tutorial05OwnRank")
   commands+=("lake build VeriTile.Staging.Dist.DeadlockSpec VeriTile.Staging.Dist.DeadlockEpoch tests.lean.Dist.Deadlock tests.lean.Dist.DeadlockAtomic")
   commands+=("lake build VeriTile.Dist.RankJob tests.lean.dist.RankJobEarly tests.lean.dist.RankJobMiddle tests.lean.dist.RankJobLate tests.lean.dist.RankJobD6")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.PairReference bench.dist.moe.moe_reduce_ar.Proofs.PairReference")
