@@ -409,14 +409,19 @@ def narrowCompare {α : Type} (M : Algebra α) (p : Option ComputeDType) (d : Fl
     (compare : Option (α → α → Bool)) : Option (α → α → Bool) :=
   compare.map fun test a b => test (widenNarrow M p d a) (widenNarrow M p d b)
 
-/-- Binary address arithmetic stays exact; floating arithmetic is opaque,
-except that bf16 and fp16 arithmetic is fp32 arithmetic between two casts. -/
+/-- Binary address arithmetic stays exact. Floating operations use the backend at their own dtype.
+
+Temporary port deviation (#1733, list 41 item 10). Upstream a1fb905b3
+widens bf16 and fp16 binary operands and comparisons to fp32 and casts
+binary results back. To preserve the frozen fork behavior pending review,
+`numeric`, `numericLt`, `numericLe` and `numericEq` dispatch directly at
+the narrow dtype. The upstream helpers above remain available. -/
 def numeric {α : Type} (M : Algebra α) (p : Option ComputeDType) (op : Binary) :
     {dtype : TileDType} → NumericDType dtype → Value α dtype → Value α dtype → Value α dtype
   | _, .real => M.binary p .real op
   | _, .fp32 => M.binary p .fp32 op
-  | _, .fp16 => narrowBinary M p .fp16 op
-  | _, .bf16 => narrowBinary M p .bf16 op
+  | _, .fp16 => M.binary p .fp16 op
+  | _, .bf16 => M.binary p .bf16 op
   | _, .f8e4 => M.binary p .f8e4 op
   | _, .f8e5 => M.binary p .f8e5 op
   | _, .nat => match op with
@@ -487,8 +492,8 @@ def numericLt {α : Type} (M : Algebra α) (p : Option ComputeDType) :
     {dtype : TileDType} → ComparableDType dtype → Option (Value α dtype → Value α dtype → Bool)
   | _, .real => M.compareLt p .real
   | _, .fp32 => M.compareLt p .fp32
-  | _, .fp16 => narrowCompare M p .fp16 (M.compareLt p .real)
-  | _, .bf16 => narrowCompare M p .bf16 (M.compareLt p .real)
+  | _, .fp16 => M.compareLt p .fp16
+  | _, .bf16 => M.compareLt p .bf16
   | _, .f8e4 => M.compareLt p .f8e4
   | _, .f8e5 => M.compareLt p .f8e5
   | _, .int => some (fun a b => decide (a < b))
@@ -498,8 +503,8 @@ def numericLe {α : Type} (M : Algebra α) (p : Option ComputeDType) :
     {dtype : TileDType} → ComparableDType dtype → Option (Value α dtype → Value α dtype → Bool)
   | _, .real => M.compareLe p .real
   | _, .fp32 => M.compareLe p .fp32
-  | _, .fp16 => narrowCompare M p .fp16 (M.compareLe p .real)
-  | _, .bf16 => narrowCompare M p .bf16 (M.compareLe p .real)
+  | _, .fp16 => M.compareLe p .fp16
+  | _, .bf16 => M.compareLe p .bf16
   | _, .f8e4 => M.compareLe p .f8e4
   | _, .f8e5 => M.compareLe p .f8e5
   | _, .int => some (fun a b => decide (a ≤ b))
@@ -511,8 +516,8 @@ def numericEq {α : Type} (M : Algebra α) (p : Option ComputeDType) :
     {dtype : TileDType} → ComparableDType dtype → Option (Value α dtype → Value α dtype → Bool)
   | _, .real => M.compareEq p .real
   | _, .fp32 => M.compareEq p .fp32
-  | _, .fp16 => narrowCompare M p .fp16 (M.compareEq p .real)
-  | _, .bf16 => narrowCompare M p .bf16 (M.compareEq p .real)
+  | _, .fp16 => M.compareEq p .fp16
+  | _, .bf16 => M.compareEq p .bf16
   | _, .f8e4 => M.compareEq p .f8e4
   | _, .f8e5 => M.compareEq p .f8e5
   | _, .nat => some (fun a b => decide (a = b))
