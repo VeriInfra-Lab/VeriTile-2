@@ -2825,8 +2825,9 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
 
 These points came up while the decisions were applied. Item 3 records the
 claim boundary adopted for [#1694](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1694).
-Item 5 is bounded by [VersionTable.md](VersionTable.md) (#1696). Items 1 and 7
-are decided and stay listed, one as a finding to report and one as a point to revisit.
+Item 5 is bounded by [VersionTable.md](VersionTable.md) (#1696). Item 1 is
+withdrawn: F22 is no longer a finding (owner list 41 item 9). Item 7 is decided and
+stays listed as a point to revisit.
 
 1. **Closed on 2026-12-16.** The four offset loads of K25 and K26 are
    covered by ML2 (I9, #1798). F22 is withdrawn from all finding counts
