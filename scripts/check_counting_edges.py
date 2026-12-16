@@ -77,6 +77,14 @@ ALLOWLIST = {
      "unclassified"):
         "#1534 D3 R rows: DirectHB disjunct-wise transport to the HistEqOff-related lowered history; "
         "the CountingEdge disjunct is HistEqOff.countingEdge_rev",
+    # Coordinator decision on #1703 (2026-12-15, #1536 precedent), review comment 7752102102.
+    ("bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/ComposedWideHB.lean",
+     "VeriTile.Bench.AllToAllVdev2DOffset.Composed.wide_count", "unclassified"):
+        "#1703 D2 composed launch: transport of an existing per-thread edge to the scratch-widened history; "
+        "same counter, no new edge",
+    ("bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/ComposedWideHB.lean",
+     "VeriTile.Bench.AllToAllVdev2DOffset.Composed.wide_direct", "unclassified"):
+        "#1703 D2 composed launch: DirectHB disjunct-wise transport; the CountingEdge disjunct is wide_count",
     # owner decision on #1377 (2026-12-10): all four allowed; the two generic transports are private
     (T04 + "Proofs/WholeCorrect.lean", "VeriTile.Bench.T04.WholeCorrect.counting_transfer", "unclassified"):
         "#1373, K6 whole/projection only: transport of an existing projection edge to the HistMatch-matched whole "
