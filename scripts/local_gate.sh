@@ -103,6 +103,8 @@ commands+=("python3 -B scripts/check_a8_coverage.py")
 commands+=("python3 -B -m unittest discover -s scripts -p test_check_a8_coverage.py")
 commands+=("python3 scripts/gen_finding_records.py --check")
 commands+=("python3 -B -m unittest discover -s scripts -p test_gen_finding_records.py")
+commands+=("python3 -B scripts/check_bench_dist_stmt_surface_subset.py")
+commands+=("python3 -B -m unittest discover -s scripts -p test_check_bench_dist_stmt_surface_subset.py")
 python_suites=()
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
