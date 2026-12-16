@@ -682,3 +682,53 @@ theorem k7_host_launch_correct
 #axiomsClean k7_host_launch_correct
 
 end VeriTile.Bench.T04.Proofs.LocalHelpers
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.LocalHelpers.ceilDivCaller_uses_k5 ⊆
+  [VeriTile.Bench.T04.Proofs.LocalHelpers.ceilDivCaller, VeriTile.Bench.T04.ceil_div,
+   VeriTile.Dist.Frontend.TritonExt.SourceHelpers.ceilDiv, VeriTile.Triton.Broadcast.nil,
+   VeriTile.Triton.ComputeKernel.toAlgKernel, VeriTile.Triton.IntegralDType.int,
+   VeriTile.Triton.Kernel.body, VeriTile.Triton.NumericDType.int, VeriTile.Triton.Op.add,
+   VeriTile.Triton.Op.constInt, VeriTile.Triton.Op.ref, VeriTile.Triton.Op.sub,
+   VeriTile.Triton.Op.tritonDiv, VeriTile.Triton.StatementJitFunction, VeriTile.Triton.Stmt,
+   VeriTile.Triton.Stmt.assign, VeriTile.Triton.TileDType.int]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.LocalHelpers.k5_ceil_div_int_correct ⊆
+  [VeriTile.Bench.T04.Proofs.LocalHelpers.ceilDivCaller, VeriTile.Triton.BlockState,
+   VeriTile.Triton.BlockState.regs, VeriTile.Triton.ComputeKernel.toAlgKernel,
+   VeriTile.Triton.Tile, VeriTile.Triton.Tile.scalar, VeriTile.Triton.TileCarrier,
+   VeriTile.Triton.TileDType.int, VeriTile.Triton.exec]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.LocalHelpers.k5_ceil_div_nat_correct ⊆
+  [VeriTile.Bench.T04.Proofs.LocalHelpers.ceilDivCaller, VeriTile.Triton.BlockState,
+   VeriTile.Triton.BlockState.regs, VeriTile.Triton.ComputeKernel.toAlgKernel,
+   VeriTile.Triton.Tile, VeriTile.Triton.Tile.scalar, VeriTile.Triton.TileDType.int,
+   VeriTile.Triton.exec]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.LocalHelpers.k7_program_exec ⊆
+  [VeriTile.Bench.T04._kernel, VeriTile.Triton.BlockState, VeriTile.Triton.BlockState.mem,
+   VeriTile.Triton.BlockState.pids, VeriTile.Triton.BlockState.readMemValue,
+   VeriTile.Triton.BlockState.regs, VeriTile.Triton.ComputeKernel.toAlgKernel,
+   VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.of, VeriTile.Triton.RegionName,
+   VeriTile.Triton.Tile, VeriTile.Triton.Tile.scalar, VeriTile.Triton.TileCarrier,
+   VeriTile.Triton.TileDType.int, VeriTile.Triton.exec]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.LocalHelpers.k7_grid_correct ⊆
+  [VeriTile.Bench.T04.Proofs.LocalHelpers.gatherIndexSpec,
+   VeriTile.Bench.T04.Proofs.LocalHelpers.k7_grid_correct._proof_1, VeriTile.Bench.T04._kernel,
+   VeriTile.Triton.AlgKernel, VeriTile.Triton.BlockState, VeriTile.Triton.BlockState.mem,
+   VeriTile.Triton.BlockState.readMemValue, VeriTile.Triton.BlockState.regs,
+   VeriTile.Triton.ComputeKernel.toAlgKernel, VeriTile.Triton.Grid, VeriTile.Triton.Grid.mk,
+   VeriTile.Triton.Kernel.GridLaunchedOrdinary, VeriTile.Triton.MemCell,
+   VeriTile.Triton.MemCell.of, VeriTile.Triton.RegionName, VeriTile.Triton.Tile,
+   VeriTile.Triton.Tile.scalar, VeriTile.Triton.TileCarrier, VeriTile.Triton.TileDType.int]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.LocalHelpers.k7_host_launch_correct ⊆
+  [VeriTile.Bench.T04.Proofs.LocalHelpers.gatherIndexSpec,
+   VeriTile.Bench.T04.Proofs.LocalHelpers.k7_host_launch_correct._proof_1,
+   VeriTile.Bench.T04._kernel, VeriTile.Triton.AlgKernel, VeriTile.Triton.BlockState,
+   VeriTile.Triton.BlockState.mem, VeriTile.Triton.BlockState.readMemValue,
+   VeriTile.Triton.BlockState.regs, VeriTile.Triton.ComputeKernel.toAlgKernel,
+   VeriTile.Triton.Grid, VeriTile.Triton.Grid.mk, VeriTile.Triton.Kernel.GridLaunchedOrdinary,
+   VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.of, VeriTile.Triton.RegionName,
+   VeriTile.Triton.Tile, VeriTile.Triton.Tile.scalar, VeriTile.Triton.TileCarrier,
+   VeriTile.Triton.TileDType.int]
