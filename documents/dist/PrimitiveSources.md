@@ -1516,6 +1516,8 @@ remainder was chosen in this revision.
 
 For the string-to-PTX-qualifier vocabulary table covering the front ends and pinned `language_extra.py` (limits row DL-10, `#1796`, where the "nothing below PTX is cited" rule is relaxed for that item only), see [PtxQualifierVocabulary.md](PtxQualifierVocabulary.md).
 
+**Claim boundary (DL-10, [#272](https://github.com/VeriInfra-Lab/VeriTile-2/issues/272)).** Theorems relying on A1 or N5′ (`documented_atomic_update_lowering`, including K11, K19, K21, and D4) prove correctness only under the assumed CUDA C++ meanings of the listed undocumented scope/order strings, atomic return values, and the trusted front-end atomic-update lowering table, not from front-end documentation guarantees or verified compiler/hardware lowering.
+
 ### A2 `notify_atomic_release`
 
 | Field | Value |
@@ -1526,6 +1528,8 @@ For the string-to-PTX-qualifier vocabulary table covering the front ends and pin
 | Statement | `dl.notify(ptr, rank, signal, sig_op, comm_scope)` performs one atomic update of the 64-bit signal word at `ptr` on rank `rank`, with release ordering, by the calling thread: a store of `signal` for `sig_op="set"`, a fetch-add of `signal` for `sig_op="add"`. The scope is the system scope for `comm_scope="intra_node"` and the device scope for `comm_scope="gpu"`. Nothing is assumed for `comm_scope="inter_node"`, and nothing about stores issued by other threads |
 | Source or rationale | The documentation says only "Send a signal to a remote rank" with `sig_op` `"set"` or `"add"` (E-TD2, E-TD3). It states no atomicity, scope or ordering, and it does not list the value `gpu`, which tutorial 08 passes. The examples of TD-SEM and TD-T01 pair `notify` with `wait(..., "acquire")` as the only synchronization between producer and consumer (E-TD10, E-TD11). Without the assumption `notify` falls under W2, and each `notify` races with the matching `wait` |
 | Affected kernels | AST call-graph trace (vendored `bench/dist/`): reached by T01 (`T01:producer_consumer_kernel (intra_node)`); T08 (`T08:kernel_gemm_rs_producer_persistent (gpu)`); none reached from T02, T03, T04, T05, T06, T07, D1, D2, D3, D4, D5, D6. Triton-distributed: Tutorial 01 (two calls, `intra_node`); tutorial 08 (`comm_scope="gpu"`, own rank); external un-vendored `kernels/nvidia/gemm_reduce_scatter.py` is a standalone library mirror with the same call as tutorial 08, not imported by any target. |
+
+**Claim boundary (DL-11, [#272](https://github.com/VeriInfra-Lab/VeriTile-2/issues/272)).** Theorems covering `dl.notify` (K1 and K19) prove synchronization only under the assumed single atomic release update at system or device scope (A2) and do not establish that `dl.notify` is documented or implemented with that atomicity, scope, ordering, or cross-thread store coverage.
 
 **A3 to A8** are the six readings that the user decided on 2026-11-13 to
 register (comment on ticket #37; section 9). They are decisions, not findings.
@@ -1577,6 +1581,8 @@ Both halves retain the source scope and the pair fires in one step.
 The K11 send uses a system-scope relaxed wait and release set.
 The receive uses a system-scope acquire wait and relaxed set.
 See [the decision on #698](https://github.com/VeriInfra-Lab/VeriTile-2/issues/698#issuecomment-7284605695).
+
+**Claim boundary (DL-12, [#272](https://github.com/VeriInfra-Lab/VeriTile-2/issues/272)).** Theorems relying on A3 (K11, K15, K16, every row that calls K11, D5's `moe_reduce_ar.py:624` A3 (a) spin, and D3's two `ld_acquire` spins) prove behavior only when each eligible empty-body spin loop is abstracted as a single blocking event whose failed rounds have no effect, and do not prove loop termination, iteration bounds, or equivalence with hardware spin retries.
 
 ### A4 `sync_threads_group_barrier`
 
@@ -1660,6 +1666,8 @@ warp barriers, so the entry now holds three TileScale barriers.
 | Affected kernels | AST call-graph trace (vendored `bench/dist/`): `barrier_on_this_grid` reached by D2 (`D2:all_to_all_v_2d_kernel`, `D2:all_to_all_v_2d_kernel_v2`); D3 (`D3:all_to_all_v_2d_inter_node_kernel`); D4 (`D4:reduce_topk_reduce_scatter_a2a_intra_node_kernel`); D5 (`D5:reduce_topk_allreduce_kernel`); D6 (`D6:_copy_and_reset_and_barrier_all_kernel`); direct `cooperative_barrier_on_this_grid` (outside A9 wrapper scope) reached by D4 (`moe_utils.calc_gather_scatter_index_v2_kernel`); none reached from T01, T02, T03, T04, T05, T06, T07, T08, D1. The K-M rows of [MoEInventory.md](MoEInventory.md#per-function-census-observed-calls) that call the wrapper are the six kernels above (eleven calls at the TD pin): D2 `all_to_all_v_2d_kernel`, [L273](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py#L273); D2 `all_to_all_v_2d_kernel_v2`, [L359](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py#L359), [L381](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py#L381), [L409](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py#L409); D3 `all_to_all_v_2d_inter_node_kernel`, [L178](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py#L178), [L273](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py#L273), [L308](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py#L308); D4 `reduce_topk_reduce_scatter_a2a_intra_node_kernel`, [L617](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/moe_reduce_rs.py#L617); D5 `reduce_topk_allreduce_kernel`, [L624](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/moe_reduce_ar.py#L624); D6 `_copy_and_reset_and_barrier_all_kernel`, [L62](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L62) and [L82](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L82). The inventory records that the launches of all six pass the cooperative options and does not assume what those return on a device, so that the launch is a cooperative grid is a launch precondition (#1698). Not covered by A9's wrapper-only Statement: the two direct calls of `cooperative_barrier_on_this_grid` in `kernels/nvidia/moe_utils.py` (pin lines 258 and 291; vendored `bench/dist/moe/moe_reduce_rs/moe_utils.py:261,294`), which the AST call graph traces from D4 `run_moe_reduce_rs` → `calc_gather_scatter_index_v2_triton` → `calc_gather_scatter_index_v2_kernel` (unproved input-routing/index helper not covered by or depended on by D4's signed A2A/ring consumer proofs; owned by project owner under `#1590` and `#1698`, see §10 closure table). No tutorial 01 to 08 reaches the wrapper (confirmed by AST trace: `reduce_scatter.reduce_scatter_ring_push_1d_intra_node_rma_kernel` at `RS:434` is unreached by T06/T08). External un-vendored callers outside proof targets occur in `CO` (lines 217 and 224) and non-target files. |
 | Beyond documentation | The ordering itself, and that the Triton implementation has the meaning of the function that its docstring names |
 | Event interface | `Event.bump` and `Event.wait` on one counter of the launch, in an `atomic` mode at scope `gpu` with a release side on the arrival and an acquire side on the return, so that `SyncEdge` holds between any two blocks of the rank. `Counter.rendezvous id` is the nearest kind; its docstring speaks of several ranks, and S2.6 fixes the kind |
+
+**Claim boundary (DL-13, [#1698](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1698)).** Rows that use A9 (D2–D6) hold only for a kernel launched as a cooperative grid, where A9 assumes that `barrier_on_this_grid` is a memory-ordering rendezvous of all blocks of the launch; the non-cooperative fallback is not covered, and the project does not check that the host launches a cooperative grid.
 
 ### A10 `deepep_v1_calls_read_by_main_rows`
 
@@ -1936,6 +1944,8 @@ The T08 row orders only rank r's own streams. D4 and Q7 are excluded. It gives n
 order between a reset on rank r and a peer's later write to the same cells; the
 ring flags and scatter buffers need their own rule ([#1274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1274)).
 
+**Claim boundary (DL-14, [#272](https://github.com/VeriInfra-Lab/VeriTile-2/issues/272)).** Theorems relying on host stream-order or host-handoff premises (A12, B3(b) `same_rank_current_stream_order` and `same_rank_stream_join_order`, A15, A17, and A18, affecting K1, K6, K10–K12, K17, K18, D1, and D6) prove correctness only conditionally on those named bookkeeping premises and do not verify CUDA stream scheduling, driver synchronization, or PyTorch/copy-engine execution.
+
 ### Atomic updates (N5′)
 
 The translation-correctness entry `documented_atomic_update_lowering` (#43,
@@ -2058,6 +2068,8 @@ separates per-lane atomic adds from a subsequent load. Its source
 correspondence in [#189](https://github.com/VeriInfra-Lab/VeriTile-2/issues/189)
 must establish that the whole-CTA view is appropriate for that proof before
 the kernel is listed here.
+
+**Claim boundary (DL-15, [#272](https://github.com/VeriInfra-Lab/VeriTile-2/issues/272)).** In line with the project's CTA-granularity schedule claim (owner list 39 decision 4), theorems and models formulated at whole-CTA or collective-block/warp agent granularity under A13 (K1 and the D4 ring consumer) and decision D4 cover interleavings and race freedom only between the modeled agents and do not verify interleavings finer than CTA granularity, uniform thread participation, or the absence of intra-CTA or intra-warp races.
 
 ### A14 `simt_region_handoff`
 
@@ -2196,6 +2208,8 @@ The `regionPrograms = none` theorems are in `tests/lean/dist/MoeReturn.lean`. Th
 
 Q5(d) release-side litmus candidate: the CTA copies or accumulates before thread zero issues its release, with no separating CTA barrier. The checker must reject this publication path. [Pinned `reduce_scatter.py` lines 318–335](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L318-L335).
 
+**Claim boundary (DL-16, [#272](https://github.com/VeriInfra-Lab/VeriTile-2/issues/272)).** Theorems relying on A14 (K3, K4, D1, D2, and D3) prove CTA-to-thread and thread-to-CTA handoffs only under the assumed entry/exit barrier semantics of explicit, implicit, and lane-source SIMT regions, and do not verify that compiler lowering preserves those IR barriers or matches the launched block size.
+
 ### A15 `t05_host_scatter_copy`
 
 | Field | Value |
@@ -2236,6 +2250,8 @@ assumptions a row means; only the row's name does.
 | Affected kernels | K-M: [D2 `all_to_all_vdev_2d_offset.py`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py) host-launched roots `all_to_all_v_2d_kernel` and `all_to_all_v_2d_kernel_v2` (reaching `single_block_prefix_sum_kernel_scan_scan` and `warp_prefix_sum_kernel`). Explicitly excluded: the `gemm_rs` root ([`gemm_rs_threadblock_swizzle.py:69`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/gemm_rs_threadblock_swizzle.py#L69), uses `__shfl_down_sync_i32`) and `threadblock_swizzle_allgather_gemm_kernel` ([`ag_gemm_threadblock_swizzle.py:52`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/ag_gemm_threadblock_swizzle.py#L52)). |
 | Beyond documentation | 1. **PTX-wrapper-to-CUDA-C++ bridge:** `TD-API` and `TD-SEM` do not document `laneid`, `__shfl_up_sync_i32`, or `__shfl_sync_i32`. Treating the PTX-level wrappers (`%laneid`, `shfl.sync.up.b32` clamp 0, `shfl.sync.idx.b32` clamp 31) as the CUDA C++ intrinsics and lane-ID definition (`CU-PG` §§5.4.6.5–5.4.6.6) is explicitly part of this assumption.<br>2. **`warpSize = 32` and warp index `t / 32`:** fixing `warpSize = 32` and assigning flat 1-D group-zero SIMT thread `t` to warp `t / 32` and lane `t % 32` is beyond Triton-distributed's documentation; CU-PG v13.5 §1.2.2.2 ("threads are organized into groups of 32 threads called warps") and §3.2.2.2 ("each warp contains threads of consecutive, increasing thread IDs with the first warp containing thread 0"; "the warp size, which is equal to 32") are quoted as supporting evidence only (E-CU10).<br>3. **Bit-width discipline in `WarpPremiseOracle`:** `Segments.lean`'s `WarpPremiseOracle` carries Lean `Int` scalars to match the frontend IR's `TileDType.int` scalar registers, whereas `__shfl_up_sync_i32` and `__shfl_sync_i32` transfer 32-bit `i32` values; callers proving arithmetic properties must either work over `BitVec 32` or explicitly state and discharge 32-bit non-overflow. |
 | Event interface | None of its own. Under `LaunchArgs.warpPremise := some oracle`, `lowerWarpPremise` in [`VeriTile/Dist/Frontend/TritonDist/Segments.lean`](../../VeriTile/Dist/Frontend/TritonDist/Segments.lean) emits zero events and zero memory reads, writing only the scalar destination register and incrementing `Cursor.warpStep`. Default M7 lowering (`warpPremise = none`) is unchanged. |
+
+**Claim boundary (DL-17, [#1530](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1530)).** D2 and D3 theorems citing A16 prove prefix-scan behavior only for 32-lane uniform warps with `i32`-range operands under the assumed CUDA-intrinsic behavior of the PTX shuffle and lane-ID wrappers, and do not prove the PTX implementation, warp-size/layout assumptions, non-`i32` values, or excluded shuffle modes.
 
 ### A17 `t08_reset_before_peer_write`
 
@@ -2347,6 +2363,8 @@ In Lean, `Assumption.d6_fixed_allgather_gathered` is the premise `gsrc` of
 and A15, the definition fingerprint of this opaque assumption depends only on its type, so a
 frozen definition row for it gets the same hash (`37361280…0e16`); only the row's name tells
 which assumption it is. A20 adds no row of section 5 and moves no row between treatments.
+
+**Claim boundary (DL-18, [#1446](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1446)).** The D6 consumer theorems prove grouped-GEMM consumer correctness only conditionally on A20 (that synchronous `all_gather_into_tensor` delivers rank-ordered inputs) and the named routing-table premises, and do not prove the upstream all-gather collective, NCCL/stream implementation, or the unverified D6 routing kernels.
 
 ### A21 `d4_ring_signal_fence_cumulative`
 
