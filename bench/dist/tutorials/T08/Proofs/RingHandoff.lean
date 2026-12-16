@@ -1728,9 +1728,12 @@ theorem ring_can_complete_from_every_prefix {w vals init}
 
 /-! ## Top-level `ImplementsAll` and `Completes` judgments -/
 
-/-- Signed (K-T08.2, #165). Full `ImplementsAll` judgment for the 36-actor single-node `N = 4` repaired ring. -/
+/-- Signed (K-T08.2, #165); re-sign candidate (#1800, A24). Full `ImplementsAll` judgment for the
+36-actor single-node `N = 4` repaired ring, carrying A24 (`t08_ring_wait_acquire`) as an explicit
+premise (no proof step uses its content). -/
 theorem ring_implements_all {w vals init}
-    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
+    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     ImplementsAll (launch w vals) init
       (fun f =>
         (∀ (r : Fin 4) (q : Bool),
@@ -1748,9 +1751,12 @@ theorem ring_implements_all {w vals init}
   obtain ⟨hOut, hFrame⟩ := ring_post hClr hEnv run done_
   exact ⟨hOut, hFrame, ring_hb hClr hEnv run done_⟩
 
-/-- Signed (K-T08.2, #165). Full `Completes` judgment (race-free completion exists). -/
+/-- Signed (K-T08.2, #165); re-sign candidate (#1800, A24). Full `Completes` judgment (race-free
+completion exists), carrying A24 (`t08_ring_wait_acquire`) as an explicit premise (no proof step
+uses its content). -/
 theorem ring_completes {w vals init}
-    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
+    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     Completes (launch w vals) init := by
   obtain ⟨sched, final, run, done_⟩ := ring_can_complete_from_every_prefix hClr hEnv [] _ (.nil _)
   exact ⟨sched, final, run, done_, ring_drf hClr hEnv sched final run⟩

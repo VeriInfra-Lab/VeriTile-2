@@ -242,7 +242,8 @@ theorem client_chunked_overlap_t08_reduce (r : Fin 4) (vals : Fin 4 → Fin 4 �
 (`RingHandoff.launch ≡ seqLaunch` under all schedules). -/
 theorem client_gemm_rs_overlap_equiv {K : Nat} (w : CellWrites)
     (A : RankTensor 4 (TileIndex [4 * 1, K])) (B : RankTensor 4 (TileIndex [K, 2]))
-    (init : DistState) (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
+    (init : DistState) (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
+    (hA24 : Assumption.t08_ring_wait_acquire) :
     let ovl := RingHandoff.launch w (gemmVals A B)
     let seq := seqLaunch w (gemmVals A B)
     (SoundLaunch ovl ∧ DRF ovl init ∧ Safe ovl init ∧
@@ -259,7 +260,7 @@ theorem client_gemm_rs_overlap_equiv {K : Nat} (w : CellWrites)
           .of .bf16 (some (gemmReduceScatter (fun r' _ => ringOrder r') A B r
             (⟨0, by decide⟩, colFin q, PUnit.unit))) := by
   intro ovl seq
-  obtain ⟨hOvl, hSeq, hDist, _, hAll⟩ := gemm_rs_overlap_equiv w A B init hClr hEnv
+  obtain ⟨hOvl, hSeq, hDist, _, hAll⟩ := gemm_rs_overlap_equiv w A B init hClr hEnv hA24
   refine ⟨hOvl, hSeq, hDist, fun s₁ f₁ s₂ f₂ r₁ d₁ r₂ d₂ r q => ?_⟩
   obtain ⟨hEq, hRS, _⟩ := (hAll s₁ f₁ s₂ f₂ r₁ d₁ r₂ d₂).1 r q
   exact ⟨hEq, hRS⟩
@@ -272,7 +273,8 @@ theorem client_matches_t08_correct {K : Nat} (w : CellWrites)
     (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
     (stored : ∀ q r, (Overlap.words a b q r).toRat? = some (Overlap.products a b q r))
     (inner : VeriTile.Bench.T06.SignedOutputs.LocalExact (Overlap.products a b))
-    (outer : VeriTile.Bench.T06.SignedOutputs.NodeExact (Overlap.products a b)) :
+    (outer : VeriTile.Bench.T06.SignedOutputs.NodeExact (Overlap.products a b))
+    (hA24 : Assumption.t08_ring_wait_acquire) :
     let ovl := RingHandoff.launch w (gemmVals (Overlap.lhs a) (rhs2 b b))
     let seq := seqLaunch w (gemmVals (Overlap.lhs a) (rhs2 b b))
     DistEquiv ovl seq init observeOutputs ∧
@@ -292,8 +294,8 @@ theorem client_matches_t08_correct {K : Nat} (w : CellWrites)
           (f₁.mem.cell (outAddr r Bool.false)).readAs .bf16 =
             some (VeriTile.Bench.T06.SignedOutputs.observation f₃ r) := by
   intro ovl seq
-  exact ⟨(gemm_rs_overlap_matches_t08_correct w a b b init hClr hEnv).1,
-    gemm_rs_overlap_agrees_with_fourStream w a b tma ambient init hClr hEnv stored inner outer⟩
+  exact ⟨(gemm_rs_overlap_matches_t08_correct w a b b init hClr hEnv hA24).1,
+    gemm_rs_overlap_agrees_with_fourStream w a b tma ambient init hClr hEnv stored inner outer hA24⟩
 
 /-- Genuine overlap contrast: `seqLaunch` forbids any ring transfer or K21 reduction
 while any local GEMM segment on rank `r` has counter `< 2`, whereas `RingHandoff.launch`
@@ -327,7 +329,7 @@ theorem client_overlap_contrast (w : CellWrites) (vals : Fin 4 → Fin 4 → Boo
 /-- Concrete 4-rank nonzero multi-rank equivalence client: verifies all 8 exact
 outputs (`98, 126, 122, 158, 146, 190, 170, 222`, all BF16-representable), `neighborAddr = 42`, and
 the `T08.Overlap.tree` rational fixture (`38, 50, 62, 74`). -/
-theorem client_concrete_nonzero_equiv :
+theorem client_concrete_nonzero_equiv (hA24 : Assumption.t08_ring_wait_acquire) :
     (let ovl := RingHandoff.launch concreteCellWrites concreteVals
      let seq := seqLaunch concreteCellWrites concreteVals
      Safe ovl cleanInit ∧ Safe seq cleanInit ∧
@@ -361,7 +363,7 @@ theorem client_concrete_nonzero_equiv :
        f₁.mem.cell (outAddr ⟨1, by decide⟩ Bool.false) = .of .bf16 (some 50) ∧
        f₁.mem.cell (outAddr ⟨2, by decide⟩ Bool.false) = .of .bf16 (some 62) ∧
        f₁.mem.cell (outAddr ⟨3, by decide⟩ Bool.false) = .of .bf16 (some 74)) :=
-  ⟨concrete_gemm_rs_equiv, concrete_t08_correct_match⟩
+  ⟨concrete_gemm_rs_equiv hA24, concrete_t08_correct_match hA24⟩
 
 /-- Public client instantiation of the no-ready-wait negative control:
 `noWaitLaunch` is well-formed (`SoundLaunch`), has a concrete data race (`¬ DRF`, `¬ Safe`),

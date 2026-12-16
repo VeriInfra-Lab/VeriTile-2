@@ -150,7 +150,7 @@ both the overlapped T08 ring launch (`ovl`) and the non-overlapped sequential la
 `DistEquiv` on `observeOutputs`, agree on all 8 exact nonzero outputs
 (`98, 126, 122, 158, 146, 190, 170, 222`, all BF16-representable) across every pair of complete schedules,
 and preserve `neighborAddr = 42`. -/
-theorem concrete_gemm_rs_equiv :
+theorem concrete_gemm_rs_equiv (hA24 : Assumption.t08_ring_wait_acquire) :
     let ovl := RingHandoff.launch concreteCellWrites concreteVals
     let seq := seqLaunch concreteCellWrites concreteVals
     Safe ovl cleanInit ∧
@@ -176,7 +176,7 @@ theorem concrete_gemm_rs_equiv :
       f₂.mem.cell neighborAddr = .of .nat 42 := by
   intro ovl seq
   obtain ⟨hOvl, hSeq, hDist, _, hAll⟩ :=
-    gemm_rs_overlap_equiv concreteCellWrites concreteA concreteB cleanInit cleanInit_cleared cleanInit_env
+    gemm_rs_overlap_equiv concreteCellWrites concreteA concreteB cleanInit cleanInit_cleared cleanInit_env hA24
   refine ⟨hOvl.2.2.1, hSeq.2.2.1, hOvl.2.2.2.1, hSeq.2.2.2.1, hOvl.2.2.2.2, hSeq.2.2.2.2, hDist, ?_⟩
   intro s₁ f₁ s₂ f₂ r₁ d₁ r₂ d₂
   obtain ⟨hOut, hFr⟩ := hAll s₁ f₁ s₂ f₂ r₁ d₁ r₂ d₂
@@ -208,7 +208,7 @@ def concreteB_rat : Fin 4 → Fin 2 → Rat := fun _ k =>
 
 /-- Exact evaluation of `gemmReduceScatter T08.Overlap.tree` on `(concreteA_rat, concreteB_rat)`:
 rank 0 = `38`, rank 1 = `50`, rank 2 = `62`, rank 3 = `74`. -/
-theorem concrete_t08_correct_match :
+theorem concrete_t08_correct_match (hA24 : Assumption.t08_ring_wait_acquire) :
     let ovl := RingHandoff.launch concreteCellWrites
       (gemmVals (T08.Overlap.lhs concreteA_rat) (rhs2 concreteB_rat concreteB_rat))
     let seq := seqLaunch concreteCellWrites
@@ -225,7 +225,7 @@ theorem concrete_t08_correct_match :
   intro ovl seq
   obtain ⟨hDist, hMatch⟩ :=
     gemm_rs_overlap_matches_t08_correct concreteCellWrites concreteA_rat concreteB_rat concreteB_rat
-      cleanInit cleanInit_cleared cleanInit_env
+      cleanInit cleanInit_cleared cleanInit_env hA24
   refine ⟨hDist, fun s₁ f₁ s₂ f₂ r₁ d₁ r₂ d₂ => ?_⟩
   have hcell : ∀ r : Fin 4,
       f₁.mem.cell (outAddr r Bool.false) =
