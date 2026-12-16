@@ -388,119 +388,119 @@ theorem n8_completes_and_readback :
 #axiomsClean n8_completes_and_readback
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_implements_all:
+info: Trust assumptions used by n4_implements_all:
   t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions n4_implements_all
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_completes:
+info: Trust assumptions used by n4_completes:
   t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions n4_completes
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_can_complete_from_every_prefix:
+info: Trust assumptions used by n4_can_complete_from_every_prefix:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n4_can_complete_from_every_prefix
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_readback_and_frame:
+info: Trust assumptions used by n4_readback_and_frame:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n4_readback_and_frame
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_early_counter_blocked:
+info: Trust assumptions used by n4_early_counter_blocked:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n4_early_counter_blocked
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_early_k21_blocked:
+info: Trust assumptions used by n4_early_k21_blocked:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n4_early_k21_blocked
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_stale_flag_witness:
+info: Trust assumptions used by n4_stale_flag_witness:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n4_stale_flag_witness
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_implements_all:
+info: Trust assumptions used by n2_implements_all:
   t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions n2_implements_all
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_completes:
+info: Trust assumptions used by n2_completes:
   t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions n2_completes
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_can_complete_from_every_prefix:
+info: Trust assumptions used by n2_can_complete_from_every_prefix:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n2_can_complete_from_every_prefix
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_readback_and_frame:
+info: Trust assumptions used by n2_readback_and_frame:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n2_readback_and_frame
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_early_counter_blocked:
+info: Trust assumptions used by n2_early_counter_blocked:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n2_early_counter_blocked
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_early_k21_blocked:
+info: Trust assumptions used by n2_early_k21_blocked:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n2_early_k21_blocked
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_stale_flag_witness:
+info: Trust assumptions used by n2_stale_flag_witness:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n2_stale_flag_witness
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n3_readback_and_frame:
+info: Trust assumptions used by n3_readback_and_frame:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n3_readback_and_frame
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n3_stale_flag_witness:
+info: Trust assumptions used by n3_stale_flag_witness:
   none
 -/
 #guard_msgs in
 #print_trust_assumptions n3_stale_flag_witness
 
 /--
-info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n8_completes_and_readback:
+info: Trust assumptions used by n8_completes_and_readback:
   none
 -/
 #guard_msgs in

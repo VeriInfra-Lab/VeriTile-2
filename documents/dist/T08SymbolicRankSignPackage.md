@@ -2,11 +2,11 @@
 
 ## For the owner <!-- 要你看的地方 -->
 
-1. Issue `#1813` (owner list 40 item 14 (a), under scope decision 3 of list 39) requests symbolic rank-count versions of the K19 and K21 (T08) whole-launch results **beside** the unchanged signed fixed-configuration (`N = 4`) rows (`FrozenStatements.tsv` lines 179–185). The decision requested here is whether to sign **seven additional theorems** in `VeriTile.Bench.T08.RingHandoffN` (unsigned on this draft). The base revision is `fork/main` `c117ceb44`.
+1. Issue `#1813` (owner list 40 item 14 (a), under scope decision 3 of list 39) requests symbolic rank-count versions of the K19 and K21 (T08) whole-launch results **beside** the unchanged signed fixed-configuration (`N = 4`) rows (`FrozenStatements.tsv` lines 179–185). The decision requested here is whether to sign **seven additional theorems** in `VeriTile.Bench.T08.RingHandoffN` (unsigned on this draft). The base revision is `fork/main` `9b16413f5` plus `#1824` (`1d44c682d`, which registers widened A24 `VeriTile.Dist.Assumption.t08_ring_wait_acquire` per owner list 42 item 8 (a); merge `#1824` before `#1833`).
 2. Every existing signed `N = 4` statement (`VeriTile.Bench.T08.RingHandoff.*`) and every recorded definition in `FrozenDefinitions.tsv` is untouched (`check_frozen_base.py --main fork/main` reports 0 changed and 0 new rows). The seven new symbolic-`N` statements sit **beside** the signed fixed-configuration rows and do not replace them.
 3. For any rank count `N : Nat` under the explicit side condition `hN : 2 ≤ N`, the launch places `2 * N * N` repaired K19 producer CTAs and `N` single-node ring consumer CTAs in one `Dist.Launch`, with `putmem_signal_nbi_block` + device-side NVSHMEM acquire wait, verbatim S3 `K21.segment`, symbolic inner GEMM contraction dimension `K : Nat`, 1 row per rank (`M = N * 1`), 2 output columns, and one call starting from cleared flags (repeated calls remain outside scope, tracked in `#1274`). The model does not bound `N` by the GPU count of one node; GPU runs use fixed sizes.
 4. The public client (`tests/lean/dist/Tutorial08RingHandoffN.lean`) instantiates the symbolic statements at `N = 4` (the signed rank count), `N = 2` (minimum valid ring size, exercising the `N - 2 = 0` boundary), `N = 3` (odd rank count with both intermediate `redReg` writeback and final `outReg` writeback), and `N = 8` (8-rank intra-node ring), checking exact S3 real-valued outputs, untouched-cell frame (`42`), early-start blocking, and stale-flag witnesses.
-5. **Coordination note with `#1800` / PR `#1824` (A24 `t08_ring_wait_acquire`):** `A24` is absent from `fork/main` (`c117ceb44`). Accordingly, `#print_trust_assumptions` prints `none` on all seven candidates here (pinned with `#guard_msgs` in both `RingHandoffN.lean` and `Tutorial08RingHandoffN.lean`), matching `RingHandoff` on `fork/main`. Because `ringN_implements_all` and `ringN_completes` cross the same `.shmem .acquire` wait edge as rows 180 and 181, once the owner decides A24 scope (options (a)/(b)/(c) in the PR `#1833` review) and `#1824` lands, this branch will rebase onto `#1824`, add `(_hA24 : Assumption.t08_ring_wait_acquire)` to `ringN_implements_all` and `ringN_completes`, and recompute those two hashes and their witnesses.
+5. **A24 (`t08_ring_wait_acquire`, owner list 42 item 8 (a)):** PR `#1824` (`1d44c682d`, `#1800`) widens A24 (`t08_ring_wait_acquire`, candidate Statement SHA-256 `00962c281cf1397a60c08f7eaf5f719b6be72cc36995c706a0dbb50de8dd8301`) to cover **both** `RingHandoff.launch` (`N = 4`) and `RingHandoffN.launch` (`2 ≤ N`). Consistent with rows 180 and 181, `ringN_implements_all` and `ringN_completes` carry `(_hA24 : Assumption.t08_ring_wait_acquire)` as an explicit premise and print only `t08_ring_wait_acquire (semantic source)` under `#print_trust_assumptions` (pinned with `#guard_msgs` in both `RingHandoffN.lean` and `Tutorial08RingHandoffN.lean`), while the other five symbolic-`N` candidates (`ringN_gemm_reduce_scatter`, `ringN_can_complete_from_every_prefix`, `no_early_ringN_before_counter`, `no_early_k21N_before_delivery`, `stale_inFlagN_allows_early_ring`) remain A24-free (`#print_trust_assumptions`: `none`, also pinned with `#guard_msgs`) with closed A24-free witnesses (`n4_readback_and_frame`, `n2_readback_and_frame`, `n3_readback_and_frame`, and `n8_completes_and_readback` obtain their completing runs from `ringN_can_complete_from_every_prefix`).
 6. **Ledger scope:** Unsigned K19 and K21 notes sit **beside** the unchanged signed `N = 4` rows (`FrozenStatements.tsv` lines 179–185) in `documents/TargetLedger.md`. Retain every other T08 limitation: single call from cleared flags (`#1274`), fused host-loop CTA model (`ring r`, program order standing in for `same_rank_current_stream_order`), `K21` at `num_programs = 1, BLOCK_SIZE = 2, N = 2`, 1 row per rank × 2 output columns, post-GEMM scalar producer cut, S3 exact real `bf16` cells (no floating-point rounding claim), and the fact that the model does not bound `N` by the GPU count of one node (GPU runs use fixed sizes). The repaired kernel is our own newly written single-CTA fused ring (`ring_reduce_scatter_repaired.py`), not the upstream form. Its per-CTA correspondence (`#1314`, `K21RepairedRing.lean`) relates it to the fixed `N = 4` model `RingHandoffLaunch` only. No theorem relates it to the symbolic-`N` launch of this PR. The launch-level theorem is `#1859`.
 
 ## Exact candidates
@@ -36,11 +36,12 @@ theorem ringN_gemm_reduce_scatter {N K : Nat} (hN : 2 ≤ N) (w : CellWrites)
     (∀ p, ¬ WrittenByRing N p → final.mem.cell p = init.cell p)
 ```
 
-### 2. `ringN_implements_all` (`RingHandoffN.lean:1875–1888`)
+### 2. `ringN_implements_all` (`RingHandoffN.lean:1878–1892`)
 
 ```lean
 theorem ringN_implements_all {N : Nat} {hN : 2 ≤ N} {w vals init}
-    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init) :
+    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     ImplementsAll (launch hN w vals) init
       (fun f =>
         (∀ (r : Fin N) (q : Bool),
@@ -55,11 +56,12 @@ theorem ringN_implements_all {N : Nat} {hN : 2 ≤ N} {w vals init}
             ∀ p : Addr, HB (launch hN w vals) f.history p iProd iOut))
 ```
 
-### 3. `ringN_completes` (`RingHandoffN.lean:1895–1897`)
+### 3. `ringN_completes` (`RingHandoffN.lean:1899–1902`)
 
 ```lean
 theorem ringN_completes {N : Nat} {hN : 2 ≤ N} {w vals init}
-    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init) :
+    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     Completes (launch hN w vals) init
 ```
 
@@ -168,20 +170,20 @@ Two launch-definition mutations were tested live via targeted `lake build bench.
 
 - Targeted build: `LEAN_NUM_THREADS=12 lake build bench.dist.tutorials.T08.Proofs.RingHandoffNLaunch bench.dist.tutorials.T08.Proofs.RingHandoffNInv bench.dist.tutorials.T08.Proofs.RingHandoffNStep bench.dist.tutorials.T08.Proofs.RingHandoffN tests.lean.dist.Tutorial08RingHandoffN` exited 0.
 - Axiom & sorry audit: `python3 -B scripts/check_test_sorry.py --compiled tests.lean.dist.Tutorial08RingHandoffN` exited 0 (`[ok] imported 1 test and bench module(s); 0 test axiom declaration(s), all approved; no inherited sorryAx, none in bench`).
-- Every candidate theorem (all 7 in `RingHandoffN.lean`) and every client theorem (all 17 in `Tutorial08RingHandoffN.lean`) passes `#axiomsClean` (`[propext, Quot.sound, Classical.choice]`) and has its `#print_trust_assumptions` output (`none`) pinned with `#guard_msgs` in both `bench/dist/tutorials/T08/Proofs/RingHandoffN.lean` and `tests/lean/dist/Tutorial08RingHandoffN.lean`.
-- Unchanged frozen base: `python3 -B scripts/check_frozen_base.py --main fork/main` exited 0 (288 `FrozenStatements.tsv` rows, 0 new; 4,945 `FrozenDefinitions.tsv` rows, 0 new on `c117ceb44`).
+- Every candidate theorem (all 7 in `RingHandoffN.lean`) and every client theorem (all 17 in `Tutorial08RingHandoffN.lean`) passes `#axiomsClean` (`[propext, Quot.sound, Classical.choice]`) and has its `#print_trust_assumptions` output pinned with `#guard_msgs` in both `bench/dist/tutorials/T08/Proofs/RingHandoffN.lean` and `tests/lean/dist/Tutorial08RingHandoffN.lean`: `t08_ring_wait_acquire (semantic source)` on `ringN_implements_all`, `ringN_completes`, `n4_implements_all`, `n4_completes`, `n2_implements_all`, and `n2_completes`; `none` on the other 5 candidates and 13 client theorems.
+- Unchanged frozen base: `python3 -B scripts/check_frozen_base.py --main fork/main` exited 0 (288 `FrozenStatements.tsv` rows, 0 new; 4,945 `FrozenDefinitions.tsv` rows, 0 new on `9b16413f5`).
 
 ## Proposed frozen closure
 
-Elaborated with `scripts/check_frozen_statements.py` (`jobs=1`) in read-only mode and re-verified on standalone temporary copies of `FrozenStatements.tsv` and `FrozenDefinitions.tsv` (`[ok] 7 frozen statement(s) and 1171 definition(s) under them match their recorded fingerprints`, exit 0), leaving the tracked tables unchanged.
+Elaborated with `scripts/check_frozen_statements.py` (`jobs=1`) in read-only mode against `9b16413f5` + `#1824` (`1d44c682d`), leaving all tracked frozen tables unchanged.
 
 ### Candidate statement fingerprints
 
 | Declaration (`VeriTile.Bench.T08.RingHandoffN.*`) | Proposed SHA-256 |
 | --- | --- |
 | `ringN_gemm_reduce_scatter` | `4fc58d11acaa659e1e2f2055d7b436fcf391e4088055441cdf11ca8e4fa345ee` |
-| `ringN_implements_all` | `00dc30397116c42ee1f465837762ebf8ead46d0b9d311313d9cb5ffb3eae7496` |
-| `ringN_completes` | `4cb7e9060094ec52d643ea8cd9b1fa7d5cf9a7dd5eae1dc771a1362807c7371b` |
+| `ringN_implements_all` | `af8c2b9c8405fdf0ca7cbe0143b13a88322d85052900a3b122a880d3143afcd7` |
+| `ringN_completes` | `db873f5b584e5538e642a4cb672f45e345c01e88cf18b5257bdc773fe958c7f2` |
 | `ringN_can_complete_from_every_prefix` | `713308e7162d1354561e4e3d20c80c74a39da1dfa3b152f78bb1e0a7924b76c8` |
 | `no_early_ringN_before_counter` | `cb446be0ff163cc576a635aefe1fe56c601c82e3f262bdf3f78135b9b70ea356` |
 | `no_early_k21N_before_delivery` | `951163cdd7820d44a37e4c967fa4f134b8a58137b9507c24c232b25fab154dfb` |
@@ -210,9 +212,9 @@ for n in names:
 print("total:", len(deps), "shared:", len(old.keys() & deps.keys()), "new:", len(deps.keys() - old.keys()))
 ```
 
-### Newly covered definitions (55 of 1171 reachable; 1116 already identical)
+### Newly covered definitions (55 `RingHandoffN` + 1 A24 `t08_ring_wait_acquire` from `#1824` = 56 of 1172 reachable; 1116 already identical)
 
-All 55 newly covered definitions are in namespace `VeriTile.Bench.T08.RingHandoffN`. The 1116 shared definitions match `documents/dist/FrozenDefinitions.tsv` at `c117ceb44` byte-for-byte.
+The 55 newly covered definitions in namespace `VeriTile.Bench.T08.RingHandoffN` are listed below, plus `VeriTile.Dist.Assumption.t08_ring_wait_acquire` (`37361280edf605ea4070418342f337d7989bbfd89a1ce7703b4e2549fe150e16`, signed with `#1824`). The 1116 shared definitions match `documents/dist/FrozenDefinitions.tsv` at `9b16413f5` byte-for-byte.
 
 | Definition within `VeriTile.Bench.T08.RingHandoffN` | Proposed SHA-256 |
 | --- | --- |
@@ -274,47 +276,47 @@ All 55 newly covered definitions are in namespace `VeriTile.Bench.T08.RingHandof
 
 ### Proposed signing rows and users
 
-The following entries are proposals only. At `fork/main` `c117ceb44` the last line of `FrozenStatements.tsv` is 296, so the next seven lines are 297–303 (adjust if another signature lands first). Replace `<date>` with the approval date.
+The following entries are proposals only. At `fork/main` `9b16413f5` the last line of `FrozenStatements.tsv` is 296, so the next seven lines are 297–303 (adjust if another signature lands first). Replace `<date>` with the approval date.
 
 **FrozenStatements.tsv** — append seven tab-separated rows:
 
 ```text
 VeriTile.Bench.T08.RingHandoffN.ringN_gemm_reduce_scatter	bench.dist.tutorials.T08.Proofs.RingHandoffN	4fc58d11acaa659e1e2f2055d7b436fcf391e4088055441cdf11ca8e4fa345ee	<date>, list 40 item 14(a) (#1813), tutorial 08 (K19/K21) repaired single-node ring, symbolic rank count N ≥ 2, one call from cleared flags, beside the signed N = 4 rows
-VeriTile.Bench.T08.RingHandoffN.ringN_implements_all	bench.dist.tutorials.T08.Proofs.RingHandoffN	00dc30397116c42ee1f465837762ebf8ead46d0b9d311313d9cb5ffb3eae7496	<date>, list 40 item 14(a) (#1813), tutorial 08 (K19/K21) repaired single-node ring, symbolic rank count N ≥ 2, one call from cleared flags, beside the signed N = 4 rows
-VeriTile.Bench.T08.RingHandoffN.ringN_completes	bench.dist.tutorials.T08.Proofs.RingHandoffN	4cb7e9060094ec52d643ea8cd9b1fa7d5cf9a7dd5eae1dc771a1362807c7371b	<date>, list 40 item 14(a) (#1813), tutorial 08 (K19/K21) repaired single-node ring, symbolic rank count N ≥ 2, one call from cleared flags, beside the signed N = 4 rows
+VeriTile.Bench.T08.RingHandoffN.ringN_implements_all	bench.dist.tutorials.T08.Proofs.RingHandoffN	af8c2b9c8405fdf0ca7cbe0143b13a88322d85052900a3b122a880d3143afcd7	<date>, list 40 item 14(a) (#1813) + list 42 item 8(a) (A24), tutorial 08 (K19/K21) repaired single-node ring, symbolic rank count N ≥ 2, one call from cleared flags, carrying widened A24 t08_ring_wait_acquire, beside the signed N = 4 rows
+VeriTile.Bench.T08.RingHandoffN.ringN_completes	bench.dist.tutorials.T08.Proofs.RingHandoffN	db873f5b584e5538e642a4cb672f45e345c01e88cf18b5257bdc773fe958c7f2	<date>, list 40 item 14(a) (#1813) + list 42 item 8(a) (A24), tutorial 08 (K19/K21) repaired single-node ring, symbolic rank count N ≥ 2, one call from cleared flags, carrying widened A24 t08_ring_wait_acquire, beside the signed N = 4 rows
 VeriTile.Bench.T08.RingHandoffN.ringN_can_complete_from_every_prefix	bench.dist.tutorials.T08.Proofs.RingHandoffN	713308e7162d1354561e4e3d20c80c74a39da1dfa3b152f78bb1e0a7924b76c8	<date>, list 40 item 14(a) (#1813), tutorial 08 (K19/K21) repaired single-node ring, symbolic rank count N ≥ 2, one call from cleared flags, beside the signed N = 4 rows
 VeriTile.Bench.T08.RingHandoffN.no_early_ringN_before_counter	bench.dist.tutorials.T08.Proofs.RingHandoffN	cb446be0ff163cc576a635aefe1fe56c601c82e3f262bdf3f78135b9b70ea356	<date>, list 40 item 14(a) (#1813), tutorial 08 (K19/K21) repaired single-node ring, symbolic rank count N ≥ 2, one call from cleared flags, beside the signed N = 4 rows
 VeriTile.Bench.T08.RingHandoffN.no_early_k21N_before_delivery	bench.dist.tutorials.T08.Proofs.RingHandoffN	951163cdd7820d44a37e4c967fa4f134b8a58137b9507c24c232b25fab154dfb	<date>, list 40 item 14(a) (#1813), tutorial 08 (K19/K21) repaired single-node ring, symbolic rank count N ≥ 2, one call from cleared flags, beside the signed N = 4 rows
 VeriTile.Bench.T08.RingHandoffN.stale_inFlagN_allows_early_ring	bench.dist.tutorials.T08.Proofs.RingHandoffN	869b6da708fd1703d54be6a5744f912eae49b324821508637f6761de41a574bb	<date>, list 40 item 14(a) (#1813), tutorial 08 (K19/K21) repaired single-node ring, symbolic rank count N ≥ 2, one call from cleared flags, beside the signed N = 4 rows
 ```
 
-**FrozenDefinitions.tsv** — add the 55 pairs from the preceding table, prefixing each name with `VeriTile.Bench.T08.RingHandoffN.`. Leave all 1116 shared entries unchanged.
+**FrozenDefinitions.tsv** — add the 55 `VeriTile.Bench.T08.RingHandoffN.*` pairs from the preceding table (with `VeriTile.Dist.Assumption.t08_ring_wait_acquire` already signed by `#1824`). Leave all 1116 shared entries unchanged.
 
-**FrozenWitnesses.tsv** — append seven witness rows in `tests.lean.dist.Tutorial08RingHandoffN`:
+**FrozenWitnesses.tsv** — append seven witness rows in `tests.lean.dist.Tutorial08RingHandoffN` (closed A24-free witnesses for the 5 A24-free statements; shared `hA24 : Assumption.t08_ring_wait_acquire` premise for `n4_implements_all` and `n4_completes`):
 
 ```text
-VeriTile.Bench.T08.RingHandoffN.ringN_gemm_reduce_scatter	VeriTile.Tests.T08RingHandoffN.n4_readback_and_frame	tests.lean.dist.Tutorial08RingHandoffN	On concrete K = 2 fixtures at N = 4 (and N = 2, 3, 8 in n2_readback_and_frame, n3_readback_and_frame, n8_completes_and_readback), every completed run writes exact S7 gemmReduceScatter outputs (e.g. 98..222 at N = 4; 23, 33, 31, 45 at N = 2; 52..112 at N = 3; 532 and 1004 at N = 8) and preserves neighbor cell 42.
-VeriTile.Bench.T08.RingHandoffN.ringN_implements_all	VeriTile.Tests.T08RingHandoffN.n4_implements_all	tests.lean.dist.Tutorial08RingHandoffN	Instantiates ImplementsAll (SoundLaunch, DRF, no Fault, exact ring outputs, frame, and cross-rank HB) at N = 4 and N = 2 (n2_implements_all).
-VeriTile.Bench.T08.RingHandoffN.ringN_completes	VeriTile.Tests.T08RingHandoffN.n4_completes	tests.lean.dist.Tutorial08RingHandoffN	Exhibits a complete race-free run at N = 4 (and N = 2, 3, 8 in n2_completes, n3_readback_and_frame, n8_completes_and_readback).
-VeriTile.Bench.T08.RingHandoffN.ringN_can_complete_from_every_prefix	VeriTile.Tests.T08RingHandoffN.n4_can_complete_from_every_prefix	tests.lean.dist.Tutorial08RingHandoffN	Instantiates CanCompleteFromEveryPrefix at N = 4 and N = 2 (n2_can_complete_from_every_prefix).
-VeriTile.Bench.T08.RingHandoffN.no_early_ringN_before_counter	VeriTile.Tests.T08RingHandoffN.n4_early_counter_blocked	tests.lean.dist.Tutorial08RingHandoffN	Instantiates counter-based early-ring blocking at N = 4 and N = 2 (n2_early_counter_blocked).
-VeriTile.Bench.T08.RingHandoffN.no_early_k21N_before_delivery	VeriTile.Tests.T08RingHandoffN.n4_early_k21_blocked	tests.lean.dist.Tutorial08RingHandoffN	Instantiates delivery-flag K21 blocking at N = 4 and N = 2 (n2_early_k21_blocked).
-VeriTile.Bench.T08.RingHandoffN.stale_inFlagN_allows_early_ring	VeriTile.Tests.T08RingHandoffN.n4_stale_flag_witness	tests.lean.dist.Tutorial08RingHandoffN	With stale ready flag 1, ring 0 forwards pre-store sentinels to rank toRank 0 before any producer steps at N = 4 (99/101 -> rank 3), N = 2 (77/88 -> rank 1, n2_stale_flag_witness), and N = 3 (55/66 -> rank 2, n3_stale_flag_witness).
+VeriTile.Bench.T08.RingHandoffN.ringN_gemm_reduce_scatter	VeriTile.Tests.T08RingHandoffN.n4_readback_and_frame	tests.lean.dist.Tutorial08RingHandoffN	Closed A24-free witness (obtaining its completed run via n4_can_complete_from_every_prefix): on concrete K = 2 fixtures at N = 4 (and N = 2, 3, 8 in n2_readback_and_frame, n3_readback_and_frame, n8_completes_and_readback), every completed run writes exact S7 gemmReduceScatter outputs and preserves neighbor cell 42.
+VeriTile.Bench.T08.RingHandoffN.ringN_implements_all	VeriTile.Tests.T08RingHandoffN.n4_implements_all	tests.lean.dist.Tutorial08RingHandoffN	Carries shared A24 premise hA24: instantiates ImplementsAll (SoundLaunch, DRF, no Fault, exact ring outputs, frame, and cross-rank HB) at N = 4 and N = 2 (n2_implements_all).
+VeriTile.Bench.T08.RingHandoffN.ringN_completes	VeriTile.Tests.T08RingHandoffN.n4_completes	tests.lean.dist.Tutorial08RingHandoffN	Carries shared A24 premise hA24: exhibits a complete race-free run at N = 4 and N = 2 (n2_completes).
+VeriTile.Bench.T08.RingHandoffN.ringN_can_complete_from_every_prefix	VeriTile.Tests.T08RingHandoffN.n4_can_complete_from_every_prefix	tests.lean.dist.Tutorial08RingHandoffN	Closed A24-free witness: instantiates CanCompleteFromEveryPrefix at N = 4 and N = 2 (n2_can_complete_from_every_prefix).
+VeriTile.Bench.T08.RingHandoffN.no_early_ringN_before_counter	VeriTile.Tests.T08RingHandoffN.n4_early_counter_blocked	tests.lean.dist.Tutorial08RingHandoffN	Closed A24-free witness: instantiates counter-based early-ring blocking at N = 4 and N = 2 (n2_early_counter_blocked).
+VeriTile.Bench.T08.RingHandoffN.no_early_k21N_before_delivery	VeriTile.Tests.T08RingHandoffN.n4_early_k21_blocked	tests.lean.dist.Tutorial08RingHandoffN	Closed A24-free witness: instantiates delivery-flag K21 blocking at N = 4 and N = 2 (n2_early_k21_blocked).
+VeriTile.Bench.T08.RingHandoffN.stale_inFlagN_allows_early_ring	VeriTile.Tests.T08RingHandoffN.n4_stale_flag_witness	tests.lean.dist.Tutorial08RingHandoffN	Closed A24-free witness: with stale ready flag 1, ring 0 forwards pre-store sentinels to rank toRank 0 before any producer steps at N = 4 (99/101 -> rank 3), N = 2 (77/88 -> rank 1, n2_stale_flag_witness), and N = 3 (55/66 -> rank 2, n3_stale_flag_witness).
 ```
 
-**SourceTrustPrints.tsv** — append the seven observed trust prints (lines 297–303 at `c117ceb44`):
+**SourceTrustPrints.tsv** — append the seven observed trust prints (lines 297–303 at `9b16413f5`):
 
 ```text
 297	VeriTile.Bench.T08.RingHandoffN.ringN_gemm_reduce_scatter	none
-298	VeriTile.Bench.T08.RingHandoffN.ringN_implements_all	none
-299	VeriTile.Bench.T08.RingHandoffN.ringN_completes	none
+298	VeriTile.Bench.T08.RingHandoffN.ringN_implements_all	t08_ring_wait_acquire (semantic source)
+299	VeriTile.Bench.T08.RingHandoffN.ringN_completes	t08_ring_wait_acquire (semantic source)
 300	VeriTile.Bench.T08.RingHandoffN.ringN_can_complete_from_every_prefix	none
 301	VeriTile.Bench.T08.RingHandoffN.no_early_ringN_before_counter	none
 302	VeriTile.Bench.T08.RingHandoffN.no_early_k21N_before_delivery	none
 303	VeriTile.Bench.T08.RingHandoffN.stale_inFlagN_allows_early_ring	none
 ```
 
-**SourceTrust.tsv** — add `297-303` beside `179-185` on the K19 and K21 rows (`signed_ids` becoming `179-185,297-303`) at signing, keeping all existing source assumptions unchanged (and coordinating with `#1800` / PR `#1824` once the owner decides A24 scope).
+**SourceTrust.tsv** — add `297-303` beside `179-185` on the K19 and K21 rows (`signed_ids` becoming `179-185,297-303`) and add `298-299=registry:A24` beside `180-181=registry:A24` at signing (after `#1824` signs A24).
 
 **Users.** Only `RingHandoffN.lean` and the client `tests/lean/dist/Tutorial08RingHandoffN.lean` reference these candidates. No downstream theorem uses them.
 
