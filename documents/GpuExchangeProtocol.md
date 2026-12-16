@@ -314,11 +314,12 @@ Logical nodes: the launcher `triton-dist-logical-nodes` runs the same pinned `sc
 
 DeepEP port: the launcher `tilescale-deepep` starts `ranks` processes itself, as the port's own test does, with `RANK`, `LOCAL_RANK`, `WORLD_SIZE`, `MASTER_ADDR=127.0.0.1`, a free `MASTER_PORT` and `TILELANG_USE_DISTRIBUTED=1`; NVSHMEM is not used. The harness imports the port from `examples/distributed/deepseek_deepep` of the checkout the environment `tilescale-deepep` was built from, so that environment must be an editable install of that checkout; otherwise the test returns `skipped_env` with that reason. Nothing of the port is copied into this repository.
 
-"Versions" means the software stack installed on the server. The front ends cannot share one Python environment, because Triton-distributed builds its own Triton and TileLang builds its own TVM. TileScale and TileLang both provide the `tilelang` import name and cannot be installed together. The GPU side therefore keeps five named environments and reports every version in `env.json`:
+"Versions" means the software stack installed on the server. The front ends cannot share one Python environment, because Triton-distributed builds its own Triton and TileLang builds its own TVM. TileScale and TileLang both provide the `tilelang` import name and cannot be installed together. The GPU side therefore keeps six named environments and reports every version in `env.json`:
 
 | Environment | Contents | Pinned by the dev side |
 | --- | --- | --- |
-| `triton` | Python, PyTorch, Triton | Triton `3.5.1` |
+| `triton` | Python, PyTorch, Triton (including the historical `seq-full-001` environment) | Triton `3.5.1` |
+| `triton-3.7.1` | Python, PyTorch, standalone Triton on one GPU for [the three FP controls](../experiments/interp_gpu/batches/fp-controls/README.md) | Triton `3.7.1` without Triton-distributed |
 | `triton-dist` | Triton-distributed built from source with its bundled Triton (a patched 3.7.1, not 3.5.1), NVSHMEM, MPI launcher | Triton-distributed `7908e4e` |
 | `tilelang` | TileLang built from source | TileLang `35850c0` |
 | `tilescale` | TileScale built from source | TileScale `71e7145` |
