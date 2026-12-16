@@ -3527,3 +3527,26 @@ theorem intact_excludes_world_race (tma : Bool) (x : Inputs) (w : CellWrites) :
 #print_trust_assumptions eraseWorldBarrier_wrong_output
 
 end VeriTile.Bench.T06.FullHostNegative
+
+#stmtSurfaceSubset VeriTile.Bench.T06.FullHostNegative.eraseWorldBarrier_not_implementsAll ⊆
+  [VeriTile.Bench.T06.FullHost.setup, VeriTile.Bench.T06.FullHostNegative.bf16ZeroAmbient,
+   VeriTile.Bench.T06.FullHostNegative.eraseWorldBarrier,
+   VeriTile.Bench.T06.FullHostNegative.sampleInputs,
+   VeriTile.Bench.T06.FullHostNegative.sampleValues, VeriTile.Bench.T06.SignedOutputs.observation,
+   VeriTile.Bench.T06.SignedOutputs.reference, VeriTile.Dist.CellWrites, VeriTile.Dist.Config,
+   VeriTile.Dist.ImplementsAll]
+
+#stmtSurfaceSubset VeriTile.Bench.T06.FullHostNegative.eraseWorldBarrier_wrong_output ⊆
+  [VeriTile.Bench.T06.FullHost.setup, VeriTile.Bench.T06.FullHostNegative.bf16ZeroAmbient,
+   VeriTile.Bench.T06.FullHostNegative.eraseWorldBarrier,
+   VeriTile.Bench.T06.FullHostNegative.sampleInputs,
+   VeriTile.Bench.T06.FullHostNegative.sampleValues, VeriTile.Bench.T06.SignedOutputs.observation,
+   VeriTile.Bench.T06.SignedOutputs.reference, VeriTile.Dist.CellWrites, VeriTile.Dist.Complete,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DataRace,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.history, VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule]
+
+#stmtSurfaceSubset VeriTile.Bench.T06.FullHostNegative.eraseK11Acquire_not_drf ⊆
+  [VeriTile.Bench.T06.FullHost.setup, VeriTile.Bench.T06.FullHostNegative.bf16ZeroAmbient,
+   VeriTile.Bench.T06.FullHostNegative.eraseK11Acquire, VeriTile.Bench.T06.LocalReduction.Inputs,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.DRF]

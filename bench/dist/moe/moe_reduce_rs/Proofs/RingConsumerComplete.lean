@@ -1729,3 +1729,28 @@ theorem firstCall_completes (keep : Bool) (w : CellWrites)
 end
 end VeriTile.Bench.MoeReduceRS.RingConsumerComplete
 
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.RingConsumerComplete.ring_completes ⊆
+  [VeriTile.Bench.MoeReduceRS.RingConsumerGuards.Inv,
+   VeriTile.Bench.MoeReduceRS.RingConsumerHist.ReadyClear,
+   VeriTile.Bench.MoeReduceRS.RingConsumerHist.SymmSignalClear,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.CounterZero,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.PC,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.RsCounterZero,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.Who,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.Who.agent,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.launch,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.startOf,
+   VeriTile.Dist.Assumption.d4_ring_signal_fence_cumulative,
+   VeriTile.Dist.Assumption.d4_ring_signal_wait_acquire, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState, VeriTile.Dist.DistState.view]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.RingConsumerComplete.ring_can_complete ⊆
+  [VeriTile.Bench.MoeReduceRS.RingConsumerGuards.Inv,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.CounterZero,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.PC,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.RsCounterZero,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.Who,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.Who.agent,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.launch,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.startOf, VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.DistState, VeriTile.Dist.DistState.view]
