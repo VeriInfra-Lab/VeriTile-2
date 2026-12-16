@@ -1,5 +1,6 @@
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedLoweredSim
 import VeriTile.Dist.Meta.PrintTrustAssumptions
+import tests.lean.dist.D3WholeLaunch
 
 /-! # D3 R rows (#1534): pinned trust prints
 
@@ -48,3 +49,105 @@ open VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim
   d3_signal_wait_acquire (semantic source) -/
 #guard_msgs in
 #print_trust_assumptions d3LoweredCaller_R4_canComplete
+
+/-! ## Source-model rows (sign candidates, owner list 41 item 1) -/
+
+/-- info: Trust assumptions used by d3Lowered_R1_safe_onModel:
+  d3_signal_wait_acquire (semantic source) -/
+#guard_msgs in
+#print_trust_assumptions d3Lowered_R1_safe_onModel
+
+/-- info: Trust assumptions used by d3Lowered_R2_implementsAll_onModel:
+  d3_signal_wait_acquire (semantic source) -/
+#guard_msgs in
+#print_trust_assumptions d3Lowered_R2_implementsAll_onModel
+
+/-- info: Trust assumptions used by d3Lowered_R3_completes_onModel:
+  d3_signal_wait_acquire (semantic source) -/
+#guard_msgs in
+#print_trust_assumptions d3Lowered_R3_completes_onModel
+
+/-- info: Trust assumptions used by d3Lowered_R4_canComplete_onModel:
+  d3_signal_wait_acquire (semantic source) -/
+#guard_msgs in
+#print_trust_assumptions d3Lowered_R4_canComplete_onModel
+
+/-- info: Trust assumptions used by d3LoweredCaller_R1_safe_onCaller:
+  d3_signal_wait_acquire (semantic source) -/
+#guard_msgs in
+#print_trust_assumptions d3LoweredCaller_R1_safe_onCaller
+
+/-- info: Trust assumptions used by d3LoweredCaller_R2_implementsAll_onCaller:
+  d3_signal_wait_acquire (semantic source) -/
+#guard_msgs in
+#print_trust_assumptions d3LoweredCaller_R2_implementsAll_onCaller
+
+/-- info: Trust assumptions used by d3LoweredCaller_R3_completes_onCaller:
+  d3_signal_wait_acquire (semantic source) -/
+#guard_msgs in
+#print_trust_assumptions d3LoweredCaller_R3_completes_onCaller
+
+/-- info: Trust assumptions used by d3LoweredCaller_R4_canComplete_onCaller:
+  d3_signal_wait_acquire (semantic source) -/
+#guard_msgs in
+#print_trust_assumptions d3LoweredCaller_R4_canComplete_onCaller
+
+/-! ## Non-vacuity at the fixed 2 × 2 × 2 geometry
+
+Every premise of the eight rows except A23 is met by one concrete instance: `sampleParams`
+(`H = 2`, `maxNumToken = 4`), the minimum buffer sizes, the dirty initial state of
+`D3WholeLaunch` and the `putCellWrites` port. A23 is an opaque registered proposition; given it,
+both launches have a completed race-free run (R3), so R2's `ImplementsAll` is not met vacuously. -/
+
+namespace VeriTile.Tests.Dist.D3LoweredSim
+
+open VeriTile.Dist VeriTile.Triton VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel
+open VeriTile.Bench.MoeAllToAllInterNode.RepairedSourceLaunch
+open VeriTile.Bench.MoeAllToAllInterNode.SourceExactLaunch
+open VeriTile.Bench.MoeAllToAllInterNode.SourceExactProofs
+open VeriTile.Bench.MoeAllToAllInterNode.SourceExactCuts
+open VeriTile.Tests.Dist.D3WholeLaunch (sampleParams sampleHostLaunch dirtySampleInit dirtySampleInit_valid)
+open VeriTile.Tests.FetchAddObservation (putCellWrites)
+
+/-- The `has_input_off = true` host contract at the minimum buffer sizes. -/
+theorem sampleCallerHostLaunch :
+    D3HostLaunch2x2Caller sampleParams 40 8 (7 * (sampleParams.maxNumToken * sampleParams.H)) :=
+  ⟨sampleHostLaunch.host.posTokenLen, le_refl _, le_refl _, le_refl _, sampleHostLaunch.fitsRelay⟩
+
+/-- All eight rows at the sample instance, both reaches. -/
+theorem source_rows_nonvacuous (hA23 : Assumption.d3_signal_wait_acquire) (reach : ShmemReach) :
+    (SoundLaunch (sourceExactSingleLaunch reach sampleParams putCellWrites) ∧
+      DRF (sourceExactSingleLaunch reach sampleParams putCellWrites) dirtySampleInit ∧
+      (∀ sched final, Run (sourceExactSingleLaunch reach sampleParams putCellWrites)
+        ((sourceExactSingleLaunch reach sampleParams putCellWrites).initial dirtySampleInit) sched final →
+        ¬ Fault (sourceExactSingleLaunch reach sampleParams putCellWrites) final)) ∧
+    ImplementsAll (sourceExactSingleLaunch reach sampleParams putCellWrites) dirtySampleInit
+      (ExactPostcondition 1 sampleParams dirtySampleInit) ∧
+    Completes (sourceExactSingleLaunch reach sampleParams putCellWrites) dirtySampleInit ∧
+    CanCompleteFromEveryPrefix (sourceExactSingleLaunch reach sampleParams putCellWrites) dirtySampleInit ∧
+    (SoundLaunch (sourceExactCallerLaunch 1 reach sampleParams putCellWrites) ∧
+      DRF (sourceExactCallerLaunch 1 reach sampleParams putCellWrites) dirtySampleInit ∧
+      (∀ sched final, Run (sourceExactCallerLaunch 1 reach sampleParams putCellWrites)
+        ((sourceExactCallerLaunch 1 reach sampleParams putCellWrites).initial dirtySampleInit) sched final →
+        ¬ Fault (sourceExactCallerLaunch 1 reach sampleParams putCellWrites) final)) ∧
+    ImplementsAll (sourceExactCallerLaunch 1 reach sampleParams putCellWrites) dirtySampleInit
+      (ExactPostcondition 1 sampleParams dirtySampleInit) ∧
+    Completes (sourceExactCallerLaunch 1 reach sampleParams putCellWrites) dirtySampleInit ∧
+    CanCompleteFromEveryPrefix (sourceExactCallerLaunch 1 reach sampleParams putCellWrites) dirtySampleInit :=
+  ⟨d3Lowered_R1_safe_onModel reach _ _ sampleHostLaunch dirtySampleInit_valid hA23,
+   d3Lowered_R2_implementsAll_onModel reach _ _ sampleHostLaunch dirtySampleInit_valid hA23,
+   d3Lowered_R3_completes_onModel reach _ _ sampleHostLaunch dirtySampleInit_valid hA23,
+   d3Lowered_R4_canComplete_onModel reach _ _ sampleHostLaunch dirtySampleInit_valid hA23,
+   d3LoweredCaller_R1_safe_onCaller reach _ _ sampleCallerHostLaunch dirtySampleInit_valid hA23,
+   d3LoweredCaller_R2_implementsAll_onCaller reach _ _ sampleCallerHostLaunch dirtySampleInit_valid hA23,
+   d3LoweredCaller_R3_completes_onCaller reach _ _ sampleCallerHostLaunch dirtySampleInit_valid hA23,
+   d3LoweredCaller_R4_canComplete_onCaller reach _ _ sampleCallerHostLaunch dirtySampleInit_valid hA23⟩
+
+#axiomsClean source_rows_nonvacuous
+
+/-- info: Trust assumptions used by source_rows_nonvacuous:
+  d3_signal_wait_acquire (semantic source) -/
+#guard_msgs in
+#print_trust_assumptions source_rows_nonvacuous
+
+end VeriTile.Tests.Dist.D3LoweredSim
