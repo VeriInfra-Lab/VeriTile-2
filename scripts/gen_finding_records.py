@@ -3272,6 +3272,11 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
             f"| [{r['id']}](#{anchor}) | {r['kernel']} | {_format_class_badge(r)} | {neg_str} | `{r['access_line_source']}` | {thm_str} |"
         )
     lines.append("")
+    lines.append(
+        "F22 (K25/K26 `volatile` offset loads) was withdrawn on #1798 (owner list 40 item 7) "
+        "and retained as [ML2](ModelLimitations.md#ml2-volatile-offset-loads-in-k25-and-k26). Identifiers are never reused."
+    )
+    lines.append("")
     lines.append("---")
     lines.append("")
     lines.append("## Detailed finding records")

@@ -77,6 +77,8 @@ Totals: **32** findings in signed classes (`model counterexample`, `undocumented
 | [N3](#n3) | K19 kernel_gemm_rs_producer_persistent | `source-read defect` (N3 (RS:157 — 6-GPU documented launch assertion)) | no | `manual_source_read` | none — no negative theorem |
 | [N7](#n7) | D3 all_to_all_v_2d_inter_node_kernel | `source-read defect` (no reading (one CTA: first-hop data push only in the `pid != 0` arm)) | no | `python_ast+python_host_ast` | none — no negative theorem |
 
+F22 (K25/K26 `volatile` offset loads) was withdrawn on #1798 (owner list 40 item 7) and retained as [ML2](ModelLimitations.md#ml2-volatile-offset-loads-in-k25-and-k26). Identifiers are never reused.
+
 ---
 
 ## Detailed finding records

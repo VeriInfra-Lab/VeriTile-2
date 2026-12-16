@@ -1,10 +1,10 @@
 # Model limitations of the distributed event model
 
 A model limitation is a place where the signed event model gives an order or an
-outcome that the documentation does not give, and which the owner has decided
-to keep for now rather than change the core. It is not an assumption: no theorem
-takes it as a premise, and `#print_trust_assumptions` does not print it. A
-result that depends on one is still proved in the model, but it is not supported
+outcome that the documentation does not give, or, as in ML2, keeps a source-model
+reading that the pinned lowering does not follow. The owner has decided to keep
+the model unchanged for now. No theorem takes a limitation as an assumption,
+and `#print_trust_assumptions` does not print it. A result that depends on one is still proved in the model, but it is not supported
 by the documentation of record, so a ledger row or a report that cites such a
 result names the limitation. Each limitation has a number that does not change.
 
@@ -66,6 +66,9 @@ Vocabulary as in [LitmusTable.md](LitmusTable.md) and
   [independent review on #1798](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1798#issuecomment-7765171586).
   F22 is withdrawn from the counts and all reports. A7 and
   [LIT-b12](LitmusTable.md) retain their conditional source-model reading.
+- **Direction.** In ML2 the A7 reading is stricter than the pinned lowering.
+  The A6 acquire reading of `T.wait_ne` goes the other way. The pinned spin
+  loop supplies no acquire.
 - **Source model.** At TileScale `9ba8a605`, the offset loads in
   [K25](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/dispatch.py#L431-L434)
   and [K26](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/dispatch.py#L673-L676)

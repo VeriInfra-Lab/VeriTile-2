@@ -44,7 +44,13 @@ class FindingRecordsTests(unittest.TestCase):
         manual = {key for key, rec in self.by_id.items() if rec["access_line_source"] == "manual_source_read"}
         self.assertEqual(manual, {"F21", "F27", "N3"})
         self.assertEqual(self.payload["summary"]["by_access_line_source"]["manual_source_read"], 3)
-        self.assertNotIn("dispatch.py", gfr.render_markdown(self.payload).decode("utf-8"))
+        text = gfr.render_markdown(self.payload).decode("utf-8")
+        self.assertNotIn("dispatch.py", text)
+        self.assertIn(
+            "F22 (K25/K26 `volatile` offset loads) was withdrawn on #1798 (owner list 40 item 7) "
+            "and retained as [ML2](ModelLimitations.md#ml2-volatile-offset-loads-in-k25-and-k26). Identifiers are never reused.",
+            text,
+        )
 
     def test_class_status_and_pending_owner_markings(self) -> None:
         signed_recs = [r for r in self.payload["records"] if r["class_status"] == "signed"]
