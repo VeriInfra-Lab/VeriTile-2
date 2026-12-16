@@ -36,7 +36,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from gpurun import env as gpu_env, run as gpu_run
-from gpurun.platform_facts import require_platform
+from gpurun.platform_facts import a8_link_failures, require_platform
 from interp import gen_inputs, tensorfile
 from interp.compare import compare, decode
 from interp.tensorfile import Tensor
@@ -430,7 +430,23 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None, allowed_states_dir=
                     'observations': key_records,
                 }
 
-        test_entry['verdict'] = 'escalate' if test_entry['outside_model_set'] else 'pass'
+        a8_errors = a8_link_failures(batch, test, meta)
+        if a8_errors:
+            test_entry['a8_failures'] = a8_errors
+            for msg in a8_errors:
+                escalations.append({
+                    'test': test_id,
+                    'tutorial': tutorial,
+                    'reason': 'a8_native_atomic_unsupported',
+                    'message': msg,
+                })
+
+        if test_entry['outside_model_set']:
+            test_entry['verdict'] = 'escalate'
+        elif a8_errors:
+            test_entry['verdict'] = 'fail'
+        else:
+            test_entry['verdict'] = 'pass'
 
     tutorials = {}
     for tutorial_id in sorted(tutorial_tests):
@@ -440,6 +456,8 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None, allowed_states_dir=
             tutorials[tutorial_id] = 'pass'
         elif any(v == 'escalate' for v in verdicts):
             tutorials[tutorial_id] = 'escalate'
+        elif any(v == 'fail' for v in verdicts):
+            tutorials[tutorial_id] = 'fail'
         else:
             tutorials[tutorial_id] = 'not_ok'
 
@@ -475,6 +493,8 @@ def render_report(report):
             f"(GPU status={entry['status']}, ranks={entry['ranks']}, repeats={entry['repeats']}, "
             f"exact_required={entry['exact_required']})"
         )
+        for msg in entry.get('a8_failures', ()):
+            lines.append(f'    {msg}')
         for key, info in sorted(entry['outputs'].items()):
             statuses = []
             for obs in info['observations']:

@@ -91,3 +91,21 @@ theorem t07_implementsAll (g : GlobalShape) (w : CellWrites) {aIn bIn : Nat → 
 
 end
 end VeriTile.Bench.T07
+
+#stmtSurfaceSubset VeriTile.Bench.T07.t07_implementsAll ⊆
+  [VeriTile.Bench.T07.AllSchedules.GlobalShape,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.InitData,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.K, VeriTile.Bench.T07.AllSchedules.GlobalShape.M,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.N,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.RelayStreamOrder,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.T07PC,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.cCell,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.posRows,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.rows,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.t07Launch,
+   VeriTile.Bench.T07.AllSchedules.GlobalShape.w, VeriTile.Bench.T07.specA,
+   VeriTile.Bench.T07.specB, VeriTile.Dist.CellWrites, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.ImplementsAll, VeriTile.Dist.Machine.mem, VeriTile.Dist.allGatherGemm,
+   VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.of, VeriTile.Triton.TileDType.fp16,
+   VeriTile.Triton.TileIndex]
