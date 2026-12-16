@@ -571,6 +571,7 @@ globs = [
   "tests.lean.dist.D1ProxyProgress",
   "tests.lean.dist.D1GridFault",
   "tests.lean.dist.D1GridOutput",
+  "tests.lean.dist.D1GridJudgment",
   "tests.lean.dist.D1ReuseCut",
   "tests.lean.dist.D2RepeatedK11",
   "tests.lean.dist.D2V2FiniteLoopAdapter",
