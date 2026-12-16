@@ -69,6 +69,23 @@ theorem three_readback :
   obtain ⟨f, hf⟩ := completed 4 (by decide) three
   exact ⟨f, hf, hf.2.2.2.2.2.1.1 1 2 (by decide) 1 (by decide)⟩
 
+def four : Params 4 := ⟨2, Bool.false, fun s j => (s + j) % 3, fun s j => 3 * j + s⟩
+def five : Params 5 := ⟨1, Bool.true, fun s j => 1 + (s * j) % 2, fun _ j => 2 * j⟩
+
+/-- Four ranks with T = W, two experts and zero-row tasks. Receiver 2 reads
+the second row of task 6 from send offset 10 on rank 3. -/
+theorem four_readback :
+    ∃ f, Witness 4 (by decide) four f ∧ f.mem.cell (recvCell 2 7) = .of .nat 311 := by
+  obtain ⟨f, hf⟩ := completed 4 (by decide) four
+  exact ⟨f, hf, hf.2.2.2.2.2.1.1 2 6 (by decide) 1 (by decide)⟩
+
+/-- Five ranks and seven thread agents. With rank in row, receiver 4
+reads task 2 from send offset 8 on rank 2. -/
+theorem five_readback :
+    ∃ f, Witness 7 (by decide) five f ∧ f.mem.cell (recvCell 4 2) = .of .nat 209 := by
+  obtain ⟨f, hf⟩ := completed 7 (by decide) five
+  exact ⟨f, hf, hf.2.2.2.2.2.1.1 4 2 (by decide) 0 (by decide)⟩
+
 #axiomsClean completed
 /--
 info: Trust assumptions used by completed:
@@ -90,5 +107,19 @@ info: Trust assumptions used by three_readback:
 -/
 #guard_msgs in
 #print_trust_assumptions three_readback
+#axiomsClean four_readback
+/--
+info: Trust assumptions used by four_readback:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions four_readback
+#axiomsClean five_readback
+/--
+info: Trust assumptions used by five_readback:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions five_readback
 
 end VeriTile.Tests.D2Symbolic
