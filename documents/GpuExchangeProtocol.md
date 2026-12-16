@@ -295,6 +295,7 @@ Decision rule (`gpurun.platform_facts.a8_link_failures`):
 - A missing `platform` record, missing `cudaDevP2PAttrNativeAtomicSupported`
   map, or missing entry for any used link fails with a message naming `A8` and
   the missing link (and `require_platform` rejects the incomplete bundle).
+- Exception: the pinned pre-DL-03 replay (`RECORDED_SUITE` in `experiments/interp_gpu/batches/tutorial-03-06/judge.py`, which includes the T06 batch `internode-logical-rs06-001`) has no platform evidence and is judged without the A8 check. Its A8-citing T06 entries are historical results, not A8-checked passes.
 - Tests whose rows do not cite A8 are unaffected when
   `cudaDevP2PAttrNativeAtomicSupported` reports `false` (`0`), while still
   requiring a structurally complete DL-03 platform record.
