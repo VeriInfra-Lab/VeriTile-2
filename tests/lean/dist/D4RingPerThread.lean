@@ -25,10 +25,10 @@ exact small-integer FP16/BF16-representable nonzero payloads and `reach := .ownR
      `Completes` + `DRF` with concrete nonzero reduced readbacks (`outAddr 4 0 0 0 = 8`,
      `outAddr 4 0 0 3 = 56`, `outAddr 4 1 1 3 = 76`), counter resets, and exterior sentinel `42`.
 3. **Five load-bearing per-thread and cross-rank negative controls (`none`):**
-   - Same-CTA intra-CTA race when `__syncthreads()` #3 (pin 691) is dropped (`T = 2` and `T = 4`).
-   - Same-CTA intra-CTA race when `__syncthreads()` #1 (pin 724) is dropped (`T = 2` and `T = 4`).
-   - Cross-rank dropped `signal_wait_until` (pin 689) race (`T = 2`).
-   - Unrepaired release-only `rs_counter` RMW (`moe_reduce_rs.py:723`) race (`T = 2`).
+   - Same-CTA intra-CTA race when `__syncthreads()` #3 (pinned 688 / `moe_reduce_rs_fixed.py:691`) is dropped (`T = 2` and `T = 4`).
+   - Same-CTA intra-CTA race when `__syncthreads()` #1 (pinned 721 / `moe_reduce_rs_fixed.py:724`) is dropped (`T = 2` and `T = 4`).
+   - Cross-rank dropped `signal_wait_until` (pinned 686 / `moe_reduce_rs_fixed.py:689`) race (`T = 2`).
+   - Unrepaired release-only `rs_counter` RMW (pinned 723 / `moe_reduce_rs.py:726`) race (`T = 2`).
    - Wrong `signal_wait_until` threshold `EQ 2` deadlock (`T = 2`).
 4. **`#axiomsClean`** on every theorem and **`#guard_msgs in #print_trust_assumptions`**
    pinning the exact trust footprint of every headline and client theorem.
@@ -198,39 +198,39 @@ theorem d4_pt_t4_implements_all (persist : Bool)
 
 /-! ## Concrete Multi-Thread Negative Controls (All Zero Trust Assumptions) -/
 
-/-- Control 1 (`T = 2`): dropping `__syncthreads()` #3 (pin 691) causes a same-CTA intra-CTA
+/-- Control 1 (`T = 2`): dropping `__syncthreads()` #3 (pinned 688 / `moe_reduce_rs_fixed.py:691`) causes a same-CTA intra-CTA
 race on sibling thread `t = 1` (invisible to A13 whole-CTA). -/
 theorem d4_pt_t2_neg_no_wait_barrier (persist : Bool) :
     ¬ DRF (negLaunch .noWaitBar 2 persist .ownRank putCellWrites (ptVals 2)) cleanStatePT :=
   ringPerThread_noBarrier_not_drf (T := 2) (hT := by decide) cleanStatePT_cleared
     (cleanStatePT_symmBuf 1 1 0 ⟨1, by decide⟩)
 
-/-- Control 1 (`T = 4`): dropping `__syncthreads()` #3 (pin 691) breaks `DRF` at `T = 4`. -/
+/-- Control 1 (`T = 4`): dropping `__syncthreads()` #3 (pinned 688 / `moe_reduce_rs_fixed.py:691`) breaks `DRF` at `T = 4`. -/
 theorem d4_pt_t4_neg_no_wait_barrier (persist : Bool) :
     ¬ DRF (negLaunch .noWaitBar 4 persist .ownRank putCellWrites (ptVals 4)) cleanStatePT :=
   ringPerThread_noBarrier_not_drf (T := 4) (hT := by decide) cleanStatePT_cleared
     (cleanStatePT_symmBuf 1 1 0 ⟨1, by decide⟩)
 
-/-- Control 2 (`T = 2`): dropping `__syncthreads()` #1 (pin 724) causes a same-CTA intra-CTA
+/-- Control 2 (`T = 2`): dropping `__syncthreads()` #1 (pinned 721 / `moe_reduce_rs_fixed.py:724`) causes a same-CTA intra-CTA
 publication race on lagging sibling thread `t = 1` (recovers dropped negative 2b). -/
 theorem d4_pt_t2_neg_no_pub_barrier (persist : Bool) :
     ¬ DRF (negLaunch .noPubBar 2 persist .ownRank putCellWrites (ptVals 2)) cleanStatePT :=
   ringPerThread_noPubBarrier_not_drf (T := 2) (hT := by decide) cleanStatePT_cleared
     (cleanStatePT_symmBuf 1 1 0 ⟨1, by decide⟩)
 
-/-- Control 2 (`T = 4`): dropping `__syncthreads()` #1 (pin 724) breaks `DRF` at `T = 4`. -/
+/-- Control 2 (`T = 4`): dropping `__syncthreads()` #1 (pinned 721 / `moe_reduce_rs_fixed.py:724`) breaks `DRF` at `T = 4`. -/
 theorem d4_pt_t4_neg_no_pub_barrier (persist : Bool) :
     ¬ DRF (negLaunch .noPubBar 4 persist .ownRank putCellWrites (ptVals 4)) cleanStatePT :=
   ringPerThread_noPubBarrier_not_drf (T := 4) (hT := by decide) cleanStatePT_cleared
     (cleanStatePT_symmBuf 1 1 0 ⟨1, by decide⟩)
 
-/-- Control 3 (`T = 2`): dropping `signal_wait_until` (pin 689) causes a cross-rank data race. -/
+/-- Control 3 (`T = 2`): dropping `signal_wait_until` (pinned 686 / `moe_reduce_rs_fixed.py:689`) causes a cross-rank data race. -/
 theorem d4_pt_t2_neg_dropped_signal (persist : Bool) :
     ¬ DRF (negLaunch .droppedSig 2 persist .ownRank putCellWrites (ptVals 2)) cleanStatePT :=
   ringPerThread_droppedSignal_not_drf (T := 2) (hT := by decide) cleanStatePT_cleared
     (cleanStatePT_symmBuf 1 1 0 ⟨0, by decide⟩)
 
-/-- Control 4 (`T = 2`): unrepaired release-only `rs_counter` RMW (`moe_reduce_rs.py:723`) breaks `DRF`. -/
+/-- Control 4 (`T = 2`): unrepaired release-only `rs_counter` RMW (pinned 723 / `moe_reduce_rs.py:726`) breaks `DRF`. -/
 theorem d4_pt_t2_neg_unrepaired_counter (persist : Bool) :
     ¬ DRF (negLaunch .weakRsCnt 2 persist .ownRank putCellWrites (ptVals 2)) cleanStatePT :=
   ringPerThread_unrepairedCounter_not_drf (T := 2) (hT := by decide) cleanStatePT_cleared

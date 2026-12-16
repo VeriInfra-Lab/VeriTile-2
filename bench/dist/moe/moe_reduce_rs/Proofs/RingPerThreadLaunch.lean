@@ -1282,6 +1282,11 @@ theorem ringPerThread_sound (T : Nat) (persist : Bool) (reach : ShmemReach) (w :
 end
 
 #axiomsClean ringPerThread_sound
-#print_trust_assumptions ringPerThread_sound
+
+/--
+info: Trust assumptions used by ringPerThread_sound:
+  none
+-/
+#guard_msgs in #print_trust_assumptions ringPerThread_sound
 
 end VeriTile.Bench.MoeReduceRS.RingPerThread

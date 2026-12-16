@@ -1919,13 +1919,57 @@ end
 #axiomsClean ringPerThread_completes
 #axiomsClean ringPerThread_implements_all
 
-#print_trust_assumptions ctaRoundEdge_hb
-#print_trust_assumptions ringPerThread_hb
-#print_trust_assumptions ringPerThread_drf
-#print_trust_assumptions ringPerThread_no_fault
-#print_trust_assumptions ringPerThread_safe
-#print_trust_assumptions ringPerThread_can_complete
-#print_trust_assumptions ringPerThread_completes
-#print_trust_assumptions ringPerThread_implements_all
+/--
+info: Trust assumptions used by ctaRoundEdge_hb:
+  none
+-/
+#guard_msgs in #print_trust_assumptions ctaRoundEdge_hb
+
+/--
+info: Trust assumptions used by ringPerThread_hb:
+  d4_ring_signal_fence_cumulative (semantic source)
+  d4_ring_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in #print_trust_assumptions ringPerThread_hb
+
+/--
+info: Trust assumptions used by ringPerThread_drf:
+  d4_ring_signal_fence_cumulative (semantic source)
+  d4_ring_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in #print_trust_assumptions ringPerThread_drf
+
+/--
+info: Trust assumptions used by ringPerThread_no_fault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions ringPerThread_no_fault
+
+/--
+info: Trust assumptions used by ringPerThread_safe:
+  d4_ring_signal_fence_cumulative (semantic source)
+  d4_ring_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in #print_trust_assumptions ringPerThread_safe
+
+/--
+info: Trust assumptions used by ringPerThread_can_complete:
+  none
+-/
+#guard_msgs in #print_trust_assumptions ringPerThread_can_complete
+
+/--
+info: Trust assumptions used by ringPerThread_completes:
+  d4_ring_signal_fence_cumulative (semantic source)
+  d4_ring_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in #print_trust_assumptions ringPerThread_completes
+
+/--
+info: Trust assumptions used by ringPerThread_implements_all:
+  d4_ring_signal_fence_cumulative (semantic source)
+  d4_ring_signal_wait_acquire (semantic source)
+-/
+#guard_msgs in #print_trust_assumptions ringPerThread_implements_all
 
 end VeriTile.Bench.MoeReduceRS.RingPerThread
