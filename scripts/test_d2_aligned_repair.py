@@ -176,7 +176,8 @@ class TestAlignedRepair(unittest.TestCase):
         env = client(REPAIRED)
         # 5 * 429496723 + 32 fits, but the padded start exceeds INT_MAX.
         for w, e in [(0, 2), (1, -1), (2, 3.0), (1, 2**31 - 32),
-                     (5, 429496723), (429496723, 5)]:
+                     (5, 429496723), (429496723, 5),
+                     (33, 65075234), (65075234, 33)]:
             with self.assertRaises(ValueError):
                 context(env, w, e)
         env["nvshmem_create_tensor"].assert_not_called()
@@ -184,6 +185,13 @@ class TestAlignedRepair(unittest.TestCase):
         reverted = client(REPAIRED.replace(BOUND, "partial_elems = 2 * triton.cdiv(world_size * ne, 32)"))
         context(reverted, 5, 429496723)
         reverted["nvshmem_create_tensor"].assert_called()
+        # The row product fits in both orientations. Only the padded column
+        # offset takes this pair past the signed limit.
+        row_only = client(REPAIRED.replace(
+            "if row * cols + col_tile * 32 > limit:", "if row * cols > limit:"
+        ))
+        context(row_only, 33, 65075234)
+        row_only["nvshmem_create_tensor"].assert_called()
 
 
 if __name__ == "__main__":
