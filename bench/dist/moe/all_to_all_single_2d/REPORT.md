@@ -60,6 +60,14 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   split metadata and no-event CTAs. `Grid.launch_wide` proves equality to the signed launch,
   so `Grid.wide_correct` inherits both barrier admissions, safety, progress and both S7 results.
   For `num_sm < W` the routing and thresholds are checked. All-schedule S4 + S7 is still open.
+- [Grid.barriers_admitted](Proofs/GridAdmission.lean) proves §5.9 `Call.RunAdmitted`
+  for the mid and trailing calls on every reachable prefix of `Grid.launch`, for any grid
+  width. The proxy cursor tracks its issued events across segment and fire steps. Each
+  proxy arrives at most once. No pending transfer belongs to either proxy. The trust
+  print includes `same_rank_stream_join_order` through team admission, vacuous here
+  because both join lists are empty. Admission alone implies neither a fired wait
+  nor payload ordering. The two-rank `D1Narrow.admitted_run` client checks admission and
+  actual GE 2 waits on the same completed history. No counting edge is added.
 - [Sender](Proofs/Sender.lean) evaluates the compiler's sender prefix and per-iteration code with
   `stepStmts`. The frontend's `iterationBindings` derives the loop from the registers.
   `lowerSite` receives the actual registers including source, destination, peer and byte count.

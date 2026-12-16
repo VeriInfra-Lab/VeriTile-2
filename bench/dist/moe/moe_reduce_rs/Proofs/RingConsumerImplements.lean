@@ -1114,3 +1114,19 @@ theorem nonzero_implements_all (keep : Bool) (w : CellWrites)
 
 end
 end VeriTile.Bench.MoeReduceRS.RingConsumerImplements
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.RingConsumerImplements.ring_implements_all ⊆
+  [VeriTile.Bench.MoeReduceRS.RingConsumerGuards.Inv,
+   VeriTile.Bench.MoeReduceRS.RingConsumerImplements.RingPost,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.CounterZero,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.PC,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.ReadyZero,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.RsCounterZero,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.SymmSignalZero,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.Who,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.Who.agent,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.launch,
+   VeriTile.Bench.MoeReduceRS.RingConsumerSound.startOf,
+   VeriTile.Dist.Assumption.d4_ring_signal_fence_cumulative,
+   VeriTile.Dist.Assumption.d4_ring_signal_wait_acquire, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.DistState, VeriTile.Dist.DistState.view, VeriTile.Dist.ImplementsAll]
