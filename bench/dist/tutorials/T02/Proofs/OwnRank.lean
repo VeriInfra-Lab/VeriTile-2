@@ -63,14 +63,39 @@ theorem soundAt (r : ShmemReach) (h : SoundLaunch l) : SoundLaunch { l with reac
     fun s cs f run => h.rosters s cs f (runAt (l := { l with reach := r }) l.reach run)⟩
 
 #axiomsClean fireAt
+/--
+info: Trust assumptions used by fireAt:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions fireAt
 #axiomsClean stepAt
+/--
+info: Trust assumptions used by stepAt:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions stepAt
 #axiomsClean runAt
+/--
+info: Trust assumptions used by runAt:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions runAt
 #axiomsClean restoreFault
+/--
+info: Trust assumptions used by restoreFault:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions restoreFault
 #axiomsClean soundAt
+/--
+info: Trust assumptions used by soundAt:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions soundAt
 
 end VeriTile.Dist.ReachTransfer
@@ -108,6 +133,11 @@ private theorem disjoint (w : CellWrites) (s : DistState) (n width : Nat) :
     exact (Nat.ne_of_lt lt) (HInv.once inv _ _ _ _ _ _ _ dx dy)
 
 #axiomsClean disjoint
+/--
+info: Trust assumptions used by disjoint:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions disjoint
 
 /-- Companion to the signed K2 row, for all ranks and widths at own-rank
@@ -143,10 +173,25 @@ theorem repaired_implementsAll_completes (w : CellWrites) (s : DistState)
   exact launch_implementsAll_completes w s x inputs
 
 #axiomsClean launch_implementsAll_completes
+/--
+info: Trust assumptions used by launch_implementsAll_completes:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions launch_implementsAll_completes
 #axiomsClean sourceLaunch_eq
+/--
+info: Trust assumptions used by sourceLaunch_eq:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions sourceLaunch_eq
 #axiomsClean repaired_implementsAll_completes
+/--
+info: Trust assumptions used by repaired_implementsAll_completes:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions repaired_implementsAll_completes
 
 end VeriTile.Bench.T02.RouteB.OwnRank

@@ -53,7 +53,7 @@ def check_links(root, documents):
 # Mixed directories select only the files actually derived from outside code.
 DERIVED_SOURCES = {
     'bench/dist/p2p': ('p2p.py.txt', 'Kernels.lean', 'Partition.lean'),
-    'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', '08-overlapping-gemm-reduce-scatter-producer-fixed.py', '08-overlapping-gemm-reduce-scatter-fixed.py', 'reduce_scatter_mesh_fixed.py', 'Kernels.lean', 'K19.lean', 'K19Repair.lean'),
+    'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', '08-overlapping-gemm-reduce-scatter-producer-fixed.py', '08-overlapping-gemm-reduce-scatter-fixed.py', 'reduce_scatter_mesh_fixed.py', 'ring_reduce_scatter_repaired.py', 'Kernels.lean', 'K19.lean', 'K19Repair.lean'),
     'bench/dist/tutorials/T01': ('01-distributed-notify-wait.py', '01-distributed-notify-wait-fixed.py', 'Kernels.lean'),
     'bench/nanogpt/attention/triton/Forward': ('kernels.py', 'Kernels.lean'),
     'tests/dist_litmus': ('**/*.py',),
@@ -70,11 +70,13 @@ DERIVED_SOURCES = {
     'bench/nanogpt/allreduce/triton_dist': ('allreduce.py', 'Contract.lean'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean', 'FixedConsumer.lean', 'RoutingSources.lean'),
     'bench/dist/moe/all_to_all_vdev_2d_offset': ('all_to_all_vdev_2d_offset.py', 'all_to_all_vdev_2d_offset_fixed.py',
+                                              'all_to_all_vdev_2d_offset_aligned.py',
                                               'SourceCases.lean.in', 'Sources.lean', 'V1.lean', 'RepairedCw.lean'),
     'bench/dist/tutorials/T03': ('03-inter-node-allgather.py', '03-inter-node-allgather-fixed.py',
                                 '03-inter-node-allgather-chunked.py',
                                 'Kernels.lean', 'SourceCases.lean'),
-    'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', 'Kernels.lean', 'SourceCases.lean.in',
+    'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', '04-deepseek-infer-all2all-fixed.py',
+                                 'Kernels.lean', 'SourceCases.lean.in',
                                  'Proofs/HostLayout.lean', 'Proofs/Delivered.lean', 'Proofs/RoutedLaunch.lean', 'check_sources.py'),
     'bench/dist/tutorials/T05': ('05-intra-node-reduce-scatter.py', '05-intra-node-reduce-scatter-fixed.py',
                                 'common_ops_k11.py', 'Kernels.lean', 'SourceCases.lean.in'),

@@ -34,9 +34,24 @@ theorem dispatched :
     exact hx
 
 #axiomsClean direct
+/--
+info: Trust assumptions used by direct:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions direct
 #axiomsClean source
+/--
+info: Trust assumptions used by source:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions source
 #axiomsClean dispatched
+/--
+info: Trust assumptions used by dispatched:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions dispatched
 end VeriTile.Tests.Tutorial02OwnRank
