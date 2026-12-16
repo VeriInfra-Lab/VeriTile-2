@@ -356,6 +356,22 @@ class StrictJudge(unittest.TestCase):
         self.assertEqual(by_id['t06/logical_nodes/harness_context']['verdict'], 'different')
         self.assertEqual(by_id['t06/logical_nodes/harness_context']['outputs']['rank1/reduced'][0]['max_ulp'], 1)
 
+    def test_a8_decision_rule_fails_t06_and_leaves_t03_passing(self):
+        for test in gpurun_run.load_batch(BATCH_DIR)['tests']:
+            self.edit(f"{test['id']}/meta.json",
+                      lambda m: m['platform']['cudaDevP2PAttrNativeAtomicSupported'].update({'0->1': False}))
+        report = t0306_judge.judge_bundle(BATCH_DIR, self.bundle, expected_commit=COMMIT_HEX)
+        self.assertFalse(report['passed'])
+        by_id = {entry['test']: entry for entry in report['results']}
+        for test_id, entry in by_id.items():
+            if test_id.startswith('t03/'):
+                self.assertEqual(entry['verdict'], 'equal')
+            elif test_id == 't06/logical_nodes/tutorial_context':
+                self.assertEqual(entry['verdict'], 'failed as predicted')
+            else:
+                self.assertIn('A8', entry['verdict'])
+                self.assertIn('0->1', entry['verdict'])
+
 
 if __name__ == '__main__':
     unittest.main()

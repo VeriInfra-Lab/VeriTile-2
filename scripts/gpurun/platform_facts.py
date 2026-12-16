@@ -3,11 +3,17 @@
 Only the CUDA probe needs the device host. Parsing and validation are CPU-only.
 See documents/GpuExchangeProtocol.md section 6 for the evidence boundary.
 """
+import csv
 import ctypes
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
 import subprocess
+
+ROOT = Path(__file__).resolve().parents[2]
+_LINK_RE = re.compile(r'^(\d+)->(\d+)$')
+_ROW_RE = re.compile(r'^([KD]\d+)\b')
 
 
 def _pci(text):
@@ -217,6 +223,192 @@ def record(test, meta, env, cache):
             meta['status'] = 'runtime_error'
 
 
+@lru_cache(maxsize=8)
+def a8_citing_rows(root=ROOT):
+    """Return the authoritative set of ledger row IDs that cite A8.
+
+    Combines the pinned 33-statement A8 census (`scripts/census/a8.tsv`) with
+    the `affectedKernels` list of `p2p_native_atomic_supported` in
+    `VeriTile/Dist/Assumptions.lean` (checked for agreement with
+    `documents/dist/PrimitiveSources.md` §7 by `scripts/check_a8_coverage.py`).
+    """
+    base = Path(root).resolve()
+    census_path = base / 'scripts/census/a8.tsv'
+    assumptions_path = base / 'VeriTile/Dist/Assumptions.lean'
+    rows = set()
+
+    with census_path.open(encoding='utf-8', newline='') as handle:
+        reader = csv.reader(handle, delimiter='\t')
+        header = next(reader, None)
+        if header != ['statement', 'ledger_rows', 'kernel_labels']:
+            raise ValueError('invalid A8 census header')
+        for record in reader:
+            if len(record) != 3:
+                raise ValueError('malformed A8 census row')
+            for row in record[1].split(','):
+                row = row.strip()
+                if row:
+                    rows.add(row)
+
+    source = assumptions_path.read_text(encoding='utf-8')
+    matches = re.findall(
+        r'^def p2p_native_atomic_supported : TrustAssumption :=\s+'
+        r'semantic `p2p_native_atomic_supported Assumption\.p2p_native_atomic_supported\s+'
+        r'"[^"\n]*"\s+(\[[^\]]*\])\s*$',
+        source,
+        re.M,
+    )
+    if len(matches) != 1:
+        raise ValueError('expected one literal A8 affectedKernels list in Assumptions.lean')
+    labels = json.loads(matches[0])
+    if not isinstance(labels, list) or not all(isinstance(label, str) and label for label in labels):
+        raise ValueError('invalid Lean A8 affectedKernels list')
+    for label in labels:
+        match = _ROW_RE.match(label.strip())
+        if match:
+            rows.add(match.group(1))
+
+    if not rows:
+        raise ValueError('no A8-citing ledger rows found')
+    return frozenset(rows)
+
+
+def _normalize_rows(value):
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return tuple(part.strip() for part in value.split(',') if part.strip())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        result = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                result.extend(part.strip() for part in item.split(',') if part.strip())
+        return tuple(result)
+    return ()
+
+
+def test_ledger_rows(batch, test):
+    """Resolve the ledger row ID(s) exercised by `test` in `batch`."""
+    launch = test.get('launch') if isinstance(test.get('launch'), dict) else {}
+    for candidate in (test.get('ledger_rows'), test.get('ledger_row'),
+                      test.get('row') if isinstance(test.get('row'), str) else None,
+                      launch.get('row') if isinstance(launch.get('row'), str) else None):
+        explicit = _normalize_rows(candidate)
+        if explicit:
+            return explicit
+
+    batch_id = batch.get('batch_id', '') if isinstance(batch, dict) else ''
+    test_id = test.get('id', '')
+    if test_id.startswith('tutorial01/'):
+        return ('K1',)
+    if test_id.startswith('tutorial02/'):
+        return ('K2',)
+    if test_id.startswith('t03/') or batch_id.startswith('internode-logical-ag03') or 'kernel' in launch:
+        return ('K3', 'K4')
+    if test_id.startswith('tutorial04/') or launch.get('tutorial') == '04':
+        return ('K6', 'K7')
+    if test_id.startswith('t05/') or launch.get('tutorial') == 'T05':
+        return ('K10', 'K11')
+    if test_id.startswith('t06/') or batch_id.startswith('internode-logical-rs06'):
+        if launch.get('barrier') == 'nvshmem':
+            return ()
+        return ('K12', 'K13', 'K14')
+    if test_id.startswith('t07/') or launch.get('tutorial') == 'T07' or test_id.startswith('V3.7/'):
+        return ('K17', 'K18')
+    if test_id.startswith('tutorial08/') or launch.get('tutorial') == '08' or test_id.startswith('V3.8/'):
+        return ('K19', 'K21')
+    if batch_id.startswith('deepep-v1-') or test.get('launcher') == 'tilescale-deepep':
+        return ('K25', 'K26', 'K28')
+    return ()
+
+
+def test_cites_a8(batch, test, *, rows=None, root=ROOT):
+    """Return True iff `test`'s ledger row(s) or explicit assumptions cite A8."""
+    assumptions = test.get('assumptions')
+    if isinstance(assumptions, (list, tuple, set, frozenset)) and 'A8' in assumptions:
+        return True
+    resolved = _normalize_rows(rows) if rows is not None else test_ledger_rows(batch, test)
+    return bool(set(resolved) & a8_citing_rows(root))
+
+
+def test_a8_links(batch, test, *, rows=None):
+    """Return the ordered list of directed peer links (`src->dst`) used by `test`."""
+    launch = test.get('launch') if isinstance(test.get('launch'), dict) else {}
+    explicit = test.get('a8_links') if 'a8_links' in test else launch.get('a8_links')
+    if explicit is not None:
+        if not isinstance(explicit, (list, tuple)) or not explicit:
+            raise ValueError('a8_links must be a non-empty list of directed peer links')
+        links = []
+        for item in explicit:
+            match = _LINK_RE.fullmatch(item) if isinstance(item, str) else None
+            if not match or match.group(1) == match.group(2):
+                raise ValueError(f'invalid directed peer link {item!r}')
+            links.append(item)
+        return links
+
+    ranks = test.get('ranks', 1)
+    if type(ranks) is not int or ranks < 2:
+        return []
+    resolved = set(_normalize_rows(rows) if rows is not None else test_ledger_rows(batch, test))
+    if resolved == {'K1'}:
+        # T01 producer on rank r accesses signal memory on peer (r + 1) % ranks.
+        return [f'{rank}->{(rank + 1) % ranks}' for rank in range(ranks)]
+    return [f'{src}->{dst}' for src in range(ranks) for dst in range(ranks) if src != dst]
+
+
+def a8_link_failures(batch, test, meta, *, rows=None, links=None, root=ROOT):
+    """Check the A8 decision rule for one test.
+
+    For every test whose row cites A8 (`p2p_native_atomic_supported`), reads
+    `meta['platform']['cudaDevP2PAttrNativeAtomicSupported']` for every directed
+    peer link that test uses. A value of `False` (0) or a missing/invalid entry
+    produces a failure message naming A8 and the link.
+    """
+    if test.get('frontend') == 'mock':
+        return []
+    if not test_cites_a8(batch, test, rows=rows, root=root):
+        return []
+    used_links = list(links) if links is not None else test_a8_links(batch, test, rows=rows)
+    if not used_links:
+        return []
+
+    platform = meta.get('platform') if isinstance(meta, dict) else None
+    atomic = platform.get('cudaDevP2PAttrNativeAtomicSupported') if isinstance(platform, dict) else None
+    failures = []
+    for link in used_links:
+        if not isinstance(atomic, dict) or link not in atomic:
+            failures.append(
+                f'A8 (p2p_native_atomic_supported): link {link} missing cudaDevP2PAttrNativeAtomicSupported'
+            )
+            continue
+        value = atomic[link]
+        if value is True or (type(value) is int and value == 1):
+            continue
+        if value is False or (type(value) is int and value == 0):
+            failures.append(
+                f'A8 (p2p_native_atomic_supported): link {link} reports 0 '
+                f'(cudaDevP2PAttrNativeAtomicSupported=0)'
+            )
+        else:
+            failures.append(
+                f'A8 (p2p_native_atomic_supported): link {link} has invalid '
+                f'cudaDevP2PAttrNativeAtomicSupported={value!r}'
+            )
+    return failures
+
+
+def judge_a8_bundle(batch, raw, *, root=ROOT):
+    """Evaluate the A8 decision rule for every test in `batch` against `raw`."""
+    raw = Path(raw)
+    results = {}
+    for test in batch.get('tests', []):
+        name = test['id']
+        meta_path = raw / name / 'meta.json'
+        meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+        results[name] = a8_link_failures(batch, test, meta, root=root)
+    return results
+
+
 def require_platform(batch, raw):
     """Development-side prerequisite for any result consuming GPU evidence."""
     raw = Path(raw)
@@ -228,6 +420,7 @@ def require_platform(batch, raw):
         if test.get('frontend') == 'mock':
             continue
         name = test['id']
+        meta = None
         try:
             meta = json.loads((raw / name / 'meta.json').read_text())
             if meta.get('status') != manifest['tests'][name] or 'platform_error' in meta:
@@ -237,4 +430,9 @@ def require_platform(batch, raw):
                     count = _visible(json.loads((raw / 'env.json').read_text()))
                 _validate(test, meta.get('platform'), count)
         except (AttributeError, KeyError, OSError, ValueError) as error:
-            raise ValueError(f'{name}: invalid platform record ({error})') from error
+            detail = str(error)
+            if isinstance(meta, dict) and meta.get('status') not in ('input_mismatch', 'skipped_env'):
+                missing_a8 = [msg for msg in a8_link_failures(batch, test, meta) if 'missing' in msg]
+                if missing_a8:
+                    detail = f'{detail}; {"; ".join(missing_a8)}'
+            raise ValueError(f'{name}: invalid platform record ({detail})') from error
