@@ -147,9 +147,9 @@ signature alone. These are proposals for the eventual registry patch.
 
 ## Signed rows
 
-The snapshot is the [284-row statement table](FrozenStatements.tsv) at
-`b6ce465af`. An import-closure check excludes 181 rows without an import
-of the relevant premises. The remaining 103 were inspected for premise
+The snapshot is the [288-row statement table](FrozenStatements.tsv) at
+`9344fb783`. An import-closure check excludes 181 rows without an import
+of the relevant premises. The remaining 107 were inspected for premise
 constants through declaration types, definitions and available proof
 bodies. For the five T04 host-return rows the inspection used the signed
 source and hash check. A cached declaration is evidence of the inspected
@@ -197,7 +197,7 @@ Do not infer scheduling from the shorter A20.
 
 ### Ledger trust prints
 
-All 90 records of [the signed-client print snapshot](SourceTrustPrints.tsv)
+All 94 records of [the signed-client print snapshot](SourceTrustPrints.tsv)
 were checked by declaration name. These eight intersect the seven selectors.
 Row 168 is a definition. Row 170 is a helper outside this snapshot.
 The latter reports the join in a separate Lean probe.
@@ -224,10 +224,10 @@ No name in these tables changes. The seven original keys stay available
 for exact replay, including the two archived T08 selectors. Re-run these
 checks when the coordinator applies the registry patch.
 
-Found 145 direct commands and 120 distinct affected file/name pairs in the print list. Checked 759 emitted messages in the available traces. 181 of 497 files with print commands had no usable matching trace. Their explicit pins were included. In 20 of these files the scan found no unpinned standalone command.
-For 45 more the import scan found no path to the selectors.
-The remaining 116 files are listed below so that the coordinator can recheck
-the unguarded prints from a full build before signing. The counts include
+Found 145 direct commands and 147 distinct affected file/name pairs in the print list. Checked 1351 emitted messages in the available traces. 65 of 504 files with print commands had no usable matching trace. Their explicit pins were included. In 19 of these files the scan found no unpinned standalone command.
+For 40 more the import scan found no path to the selectors.
+The remaining 6 D3 clients contain 74 unguarded commands. The coordinator
+needs to check their reports against the full build before signature. The counts include
 files that import a restricted module whose contents were outside the scan.
 
 ### Direct uses
@@ -447,6 +447,18 @@ files that import a restricted module whose contents were outside the scan.
 | [MeshHandoff:204](../../bench/dist/tutorials/T08/Proofs/MeshHandoff.lean#L204) | `committed` | `same_rank_current_stream_order` | trace | Unchanged |
 | [MeshHandoff:203](../../bench/dist/tutorials/T08/Proofs/MeshHandoff.lean#L203) | `ready_to_copy` | `same_rank_current_stream_order` | trace | Unchanged |
 | [MeshPublication:113](../../bench/dist/tutorials/T08/Proofs/MeshPublication.lean#L113) | `scheduled_handoff` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Equiv:166](../../bench/equiv/ag_gemm_overlap/Equiv.lean#L166) | `ag_gemm_overlap_equiv_seq` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Equiv:1339](../../bench/equiv/ag_gemm_overlap/Equiv.lean#L1339) | `example1x2_straddle_equiv_seq` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Equiv:1341](../../bench/equiv/ag_gemm_overlap/Equiv.lean#L1341) | `example1x2_straddle_noWait_not_equiv` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Equiv:1338](../../bench/equiv/ag_gemm_overlap/Equiv.lean#L1338) | `example4x2_equiv_seq` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Equiv:1340](../../bench/equiv/ag_gemm_overlap/Equiv.lean#L1340) | `example4x2_noWait_not_equiv` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Equiv:981](../../bench/equiv/ag_gemm_overlap/Equiv.lean#L981) | `t07_skipWait_not_equiv` | `same_rank_current_stream_order` | trace | Unchanged |
+| [SeqProof:4880](../../bench/equiv/ag_gemm_overlap/SeqProof.lean#L4880) | `seq_completes` | `same_rank_current_stream_order` | trace | Unchanged |
+| [SeqProof:4875](../../bench/equiv/ag_gemm_overlap/SeqProof.lean#L4875) | `seq_drf` | `same_rank_current_stream_order` | trace | Unchanged |
+| [SeqProof:4877](../../bench/equiv/ag_gemm_overlap/SeqProof.lean#L4877) | `seq_implementsAll` | `same_rank_current_stream_order` | trace | Unchanged |
+| [SeqProof:4879](../../bench/equiv/ag_gemm_overlap/SeqProof.lean#L4879) | `seq_implementsAll_spec` | `same_rank_current_stream_order` | trace | Unchanged |
+| [T07ChunkedLink:2342](../../bench/equiv/ag_gemm_overlap/T07ChunkedLink.lean#L2342) | `t07K17PidLayout_agrees_with_t07Launch` | `same_rank_current_stream_order` | trace | Unchanged |
+| [T07ChunkedLink:2344](../../bench/equiv/ag_gemm_overlap/T07ChunkedLink.lean#L2344) | `t07_chunked_agrees_with_t07Launch` | `same_rank_current_stream_order` | trace | Unchanged |
 | [CurrentStreamOrder:129](../../tests/lean/dist/CurrentStreamOrder.lean#L129) | `bareOrdered` | `same_rank_current_stream_order` | pin | Unchanged |
 | [CurrentStreamOrder:151](../../tests/lean/dist/CurrentStreamOrder.lean#L151) | `bothOrdered` | `same_rank_current_stream_order` | pin | Unchanged |
 | [CurrentStreamOrder:545](../../tests/lean/dist/CurrentStreamOrder.lean#L545) | `d1BarrierToCopySourcePlan` | `same_rank_current_stream_order` | pin | Unchanged |
@@ -461,15 +473,16 @@ files that import a restricted module whose contents were outside the scan.
 | [D1AllToAllSingle2D:298](../../tests/lean/dist/D1AllToAllSingle2D.lean#L298) | `source_and_host_barrier_client` | `same_rank_stream_join_order` | trace | Unchanged |
 | [D1Grid:98](../../tests/lean/dist/D1Grid.lean#L98) | `staged_and_complete` | `same_rank_current_stream_order, same_rank_stream_join_order` | trace | Unchanged |
 | [D1Narrow:372](../../tests/lean/dist/D1Narrow.lean#L372) | `admitted_run` | `same_rank_stream_join_order` | trace | Unchanged |
+| [D1ReuseCut:385](../../tests/lean/dist/D1ReuseCut.lean#L385) | `reuse_gap` | `same_rank_stream_join_order` | trace | Unchanged |
 | [D6BarrierSite:193](../../tests/lean/dist/D6BarrierSite.lean#L193) | `barrier_correspondence_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [D6BarrierSite:186](../../tests/lean/dist/D6BarrierSite.lean#L186) | `barrier_launch_values_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [D6BarrierSite:200](../../tests/lean/dist/D6BarrierSite.lean#L200) | `raw_frontend_correspondence_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [D6RoutingKernels:213](../../tests/lean/dist/D6RoutingKernels.lean#L213) | `routing_barrier_launch_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [D6RoutingKernels:206](../../tests/lean/dist/D6RoutingKernels.lean#L206) | `two_atomic_orders_consumer_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
-| [SignalWaitD9Trust:49](../../tests/lean/dist/SignalWaitD9Trust.lean#L49) | `VeriTile.Bench.T04.hostReturn_combine_correct` | `same_rank_current_stream_order` | pin | Unchanged |
-| [SignalWaitD9Trust:42](../../tests/lean/dist/SignalWaitD9Trust.lean#L42) | `VeriTile.Bench.T04.hostReturn_dispatch_correct` | `same_rank_current_stream_order` | pin | Unchanged |
-| [SignalWaitD9Trust:70](../../tests/lean/dist/SignalWaitD9Trust.lean#L70) | `VeriTile.Bench.T07.AllSchedules.GlobalShape.t07_completes` | `same_rank_current_stream_order` | pin | Unchanged |
-| [SignalWaitD9Trust:63](../../tests/lean/dist/SignalWaitD9Trust.lean#L63) | `VeriTile.Bench.T07.t07_implementsAll` | `same_rank_current_stream_order` | pin | Unchanged |
+| [SignalWaitD9Trust:51](../../tests/lean/dist/SignalWaitD9Trust.lean#L51) | `VeriTile.Bench.T04.hostReturn_combine_correct` | `same_rank_current_stream_order` | pin | Unchanged |
+| [SignalWaitD9Trust:44](../../tests/lean/dist/SignalWaitD9Trust.lean#L44) | `VeriTile.Bench.T04.hostReturn_dispatch_correct` | `same_rank_current_stream_order` | pin | Unchanged |
+| [SignalWaitD9Trust:72](../../tests/lean/dist/SignalWaitD9Trust.lean#L72) | `VeriTile.Bench.T07.AllSchedules.GlobalShape.t07_completes` | `same_rank_current_stream_order` | pin | Unchanged |
+| [SignalWaitD9Trust:65](../../tests/lean/dist/SignalWaitD9Trust.lean#L65) | `VeriTile.Bench.T07.t07_implementsAll` | `same_rank_current_stream_order` | pin | Unchanged |
 | [StreamJoinOrder:218](../../tests/lean/dist/StreamJoinOrder.lean#L218) | `VeriTile.Bench.T06.StreamJoins.sourceHandoff` | `same_rank_stream_join_order` | trace | Unchanged |
 | [StreamJoinOrder:83](../../tests/lean/dist/StreamJoinOrder.lean#L83) | `VeriTile.Dist.StreamJoinOrder.SourceHandoff.requiresOrder` | `same_rank_stream_join_order` | pin | Unchanged |
 | [StreamJoinOrder:93](../../tests/lean/dist/StreamJoinOrder.lean#L93) | `VeriTile.Tests.StreamJoinOrder.bareOrdered` | `same_rank_stream_join_order` | pin | Unchanged |
@@ -484,6 +497,13 @@ files that import a restricted module whose contents were outside the scan.
 | [TrustAssumptions:170](../../tests/lean/dist/TrustAssumptions.lean#L170) | `usingA15` | `t05_host_scatter_copy` | pin | Unchanged |
 | [TrustAssumptions:182](../../tests/lean/dist/TrustAssumptions.lean#L182) | `usingA20` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [TrustAssumptions:104](../../tests/lean/dist/TrustAssumptions.lean#L104) | `usingT05CurrentStream` | `t05_current_stream_order` | pin | Unchanged |
+| [Tutorial04HostReturnGrid:487](../../tests/lean/dist/Tutorial04HostReturnGrid.lean#L487) | `combine_and_roundtrip_3rank_hostReturn` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Tutorial04HostReturnGrid:488](../../tests/lean/dist/Tutorial04HostReturnGrid.lean#L488) | `combine_and_roundtrip_3rank_hostReturn_ownRank` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Tutorial04HostReturnGrid:485](../../tests/lean/dist/Tutorial04HostReturnGrid.lean#L485) | `dispatch_3rank_hostReturn` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Tutorial04HostReturnGrid:486](../../tests/lean/dist/Tutorial04HostReturnGrid.lean#L486) | `dispatch_3rank_hostReturn_ownRank` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Tutorial04WholeLaunch:332](../../tests/lean/dist/Tutorial04WholeLaunch.lean#L332) | `guarded_fixture` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Tutorial04WholeLaunch:327](../../tests/lean/dist/Tutorial04WholeLaunch.lean#L327) | `guarded_public` | `same_rank_current_stream_order` | trace | Unchanged |
+| [Tutorial04WholeLaunch:167](../../tests/lean/dist/Tutorial04WholeLaunch.lean#L167) | `whole_dispatch_run` | `same_rank_current_stream_order` | trace | Unchanged |
 | [Tutorial05:73](../../tests/lean/dist/Tutorial05.lean#L73) | `t05` | `t05_current_stream_order, t05_host_scatter_copy` | pin | Unchanged |
 | [Tutorial05CappedGrid:109](../../tests/lean/dist/Tutorial05CappedGrid.lean#L109) | `ordered` | `t05_current_stream_order, t05_host_scatter_copy` | trace | Unchanged |
 | [Tutorial05PhysicalCompletion:274](../../tests/lean/dist/Tutorial05PhysicalCompletion.lean#L274) | `completed_last_word` | `t05_current_stream_order, t05_host_scatter_copy` | trace | Unchanged |
@@ -504,6 +524,13 @@ files that import a restricted module whose contents were outside the scan.
 | [Tutorial08CombinedHandoff:118](../../tests/lean/dist/Tutorial08CombinedHandoff.lean#L118) | `combined_single_call` | `same_rank_current_stream_order` | trace | Unchanged |
 | [Tutorial08MeshHandoff:58](../../tests/lean/dist/Tutorial08MeshHandoff.lean#L58) | `either_order` | `same_rank_current_stream_order` | trace | Unchanged |
 | [Tutorial08ProducerSchedule:48](../../tests/lean/dist/Tutorial08ProducerSchedule.lean#L48) | `both_orders` | `same_rank_current_stream_order` | trace | Unchanged |
+| [AgGemmOverlap:792](../../tests/lean/equiv/AgGemmOverlap.lean#L792) | `client_1x2_straddle_equiv_seq` | `same_rank_current_stream_order` | trace | Unchanged |
+| [AgGemmOverlap:794](../../tests/lean/equiv/AgGemmOverlap.lean#L794) | `client_1x2_straddle_noWait_not_equiv` | `same_rank_current_stream_order` | trace | Unchanged |
+| [AgGemmOverlap:791](../../tests/lean/equiv/AgGemmOverlap.lean#L791) | `client_4x2_equiv_seq` | `same_rank_current_stream_order` | trace | Unchanged |
+| [AgGemmOverlap:793](../../tests/lean/equiv/AgGemmOverlap.lean#L793) | `client_4x2_noWait_not_equiv` | `same_rank_current_stream_order` | trace | Unchanged |
+| [T07ChunkedOverlap:846](../../tests/lean/equiv/T07ChunkedOverlap.lean#L846) | `client_1x2_straddle_k17_pid_split` | `same_rank_current_stream_order` | trace | Unchanged |
+| [T07ChunkedOverlap:847](../../tests/lean/equiv/T07ChunkedOverlap.lean#L847) | `client_4x2_k17_pid_agrees_t07Launch` | `same_rank_current_stream_order` | trace | Unchanged |
+| [T07ChunkedOverlap:853](../../tests/lean/equiv/T07ChunkedOverlap.lean#L853) | `client_4x2_t07_chunked_agrees_t07Launch` | `same_rank_current_stream_order` | trace | Unchanged |
 
 ## Unguarded prints to reconcile before signature
 
@@ -513,119 +540,9 @@ The numbers point to commands, not to declaration headers.
 
 | File | Command lines |
 |---|---|
-| [bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/AlignedExtract.lean](../../bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/AlignedExtract.lean#L340) | 340, 502, 503 |
-| [bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/AlignedLaunch.lean](../../bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/AlignedLaunch.lean#L149) | 149 |
-| [bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/AlignedRows.lean](../../bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/AlignedRows.lean#L203) | 203, 205, 211 |
-| [bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/CollapsedK11Refutation.lean](../../bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/CollapsedK11Refutation.lean#L763) | 763, 765, 767, 769, 771, 773 |
-| [bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/FlagReuse.lean](../../bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/FlagReuse.lean#L740) | 740, 741, 742, 743, 744 |
-| [bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/MetadataHandoff.lean](../../bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/MetadataHandoff.lean#L891) | 891, 892, 893, 894, 895 |
-| [bench/dist/moe/moe_reduce_ar/Proofs/Producer.lean](../../bench/dist/moe/moe_reduce_ar/Proofs/Producer.lean#L158) | 158, 159, 160, 161 |
-| [bench/dist/moe/moe_reduce_ar/Proofs/RawSoundBarrier.lean](../../bench/dist/moe/moe_reduce_ar/Proofs/RawSoundBarrier.lean#L224) | 224, 225, 226, 227, 228, 229, 230, 231 |
-| [bench/dist/moe/moe_reduce_ar/Proofs/Rounding.lean](../../bench/dist/moe/moe_reduce_ar/Proofs/Rounding.lean#L830) | 830, 831, 832, 833, 834, 835, 836, 837, 838, 839, 840, 841, 842 |
-| [bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean](../../bench/dist/moe/moe_reduce_ar/Proofs/SourceRace.lean#L3694) | 3694, 3695 |
-| [bench/dist/moe/moe_reduce_ar/Proofs/UnifiedScaledLaunch.lean](../../bench/dist/moe/moe_reduce_ar/Proofs/UnifiedScaledLaunch.lean#L2233) | 2233 |
-| [bench/dist/moe/moe_reduce_ar/Proofs/UnifiedScaledProofs.lean](../../bench/dist/moe/moe_reduce_ar/Proofs/UnifiedScaledProofs.lean#L1691) | 1691, 1692, 1693, 1694, 1695, 1696 |
-| [bench/dist/moe/moe_reduce_ar/Proofs/UnifiedScaledRawTransfer.lean](../../bench/dist/moe/moe_reduce_ar/Proofs/UnifiedScaledRawTransfer.lean#L1813) | 1813, 1814, 1815, 1816, 1817, 1818, 1819 |
-| [bench/dist/moe/moe_reduce_rs/Proofs/ConsumerComposition.lean](../../bench/dist/moe/moe_reduce_rs/Proofs/ConsumerComposition.lean#L1661) | 1661, 1662, 1663, 1664, 1665, 1666, 1667, 1668, 1669, 1670, 1671, 1672, 1673 |
-| [bench/dist/moe/moe_reduce_rs/Proofs/CounterRepair.lean](../../bench/dist/moe/moe_reduce_rs/Proofs/CounterRepair.lean#L179) | 179, 180 |
-| [bench/dist/moe/moe_reduce_rs/Proofs/FP16Rounding.lean](../../bench/dist/moe/moe_reduce_rs/Proofs/FP16Rounding.lean#L816) | 816, 817, 818, 819, 820, 821, 822 |
-| [bench/dist/moe/moe_reduce_rs/Proofs/RingConsumerImplements.lean](../../bench/dist/moe/moe_reduce_rs/Proofs/RingConsumerImplements.lean#L1110) | 1110, 1111, 1112, 1113 |
-| [bench/dist/moe/moe_reduce_rs/Proofs/RingConsumerNegative.lean](../../bench/dist/moe/moe_reduce_rs/Proofs/RingConsumerNegative.lean#L3482) | 3482, 3483, 3484, 3485, 3486 |
-| [bench/dist/p2p/Kernels.lean](../../bench/dist/p2p/Kernels.lean#L143) | 143 |
-| [bench/dist/tutorials/T01/Negative.lean](../../bench/dist/tutorials/T01/Negative.lean#L98) | 98 |
-| [bench/dist/tutorials/T01/Proofs/OriginalRace.lean](../../bench/dist/tutorials/T01/Proofs/OriginalRace.lean#L223) | 223, 224 |
-| [bench/dist/tutorials/T01/Proofs/Retirement.lean](../../bench/dist/tutorials/T01/Proofs/Retirement.lean#L306) | 306, 362 |
-| [bench/dist/tutorials/T01/Proofs/SecondPublish.lean](../../bench/dist/tutorials/T01/Proofs/SecondPublish.lean#L519) | 519 |
-| [bench/dist/tutorials/T01/Proofs/SecondRetire.lean](../../bench/dist/tutorials/T01/Proofs/SecondRetire.lean#L174) | 174 |
-| [bench/dist/tutorials/T01/Proofs/WholeAppendixCorrespondence.lean](../../bench/dist/tutorials/T01/Proofs/WholeAppendixCorrespondence.lean#L1740) | 1740, 1741, 1742, 1743, 1744 |
-| [bench/dist/tutorials/T03/Proofs/AllSchedules.lean](../../bench/dist/tutorials/T03/Proofs/AllSchedules.lean#L237) | 237, 260, 331, 723 |
-| [bench/dist/tutorials/T03/Proofs/HostInit.lean](../../bench/dist/tutorials/T03/Proofs/HostInit.lean#L259) | 259 |
-| [bench/dist/tutorials/T03/Proofs/Publication.lean](../../bench/dist/tutorials/T03/Proofs/Publication.lean#L271) | 271, 272 |
-| [bench/dist/tutorials/T04/Proofs/HostRow.lean](../../bench/dist/tutorials/T04/Proofs/HostRow.lean#L168) | 168 |
-| [bench/dist/tutorials/T04/Proofs/HostRowQuiet.lean](../../bench/dist/tutorials/T04/Proofs/HostRowQuiet.lean#L169) | 169 |
-| [bench/dist/tutorials/T04/Proofs/WholeDrop.lean](../../bench/dist/tutorials/T04/Proofs/WholeDrop.lean#L242) | 242 |
-| [bench/dist/tutorials/T05/Proofs/PersistentLaunch.lean](../../bench/dist/tutorials/T05/Proofs/PersistentLaunch.lean#L320) | 320, 321 |
-| [bench/dist/tutorials/T05/Proofs/PersistentSegment.lean](../../bench/dist/tutorials/T05/Proofs/PersistentSegment.lean#L212) | 212, 213 |
-| [bench/dist/tutorials/T06/Proofs/ErasedWorld.lean](../../bench/dist/tutorials/T06/Proofs/ErasedWorld.lean#L171) | 171, 173 |
-| [bench/dist/tutorials/T06/Proofs/FullHostGrid.lean](../../bench/dist/tutorials/T06/Proofs/FullHostGrid.lean#L192) | 192, 198, 199, 200, 201 |
-| [bench/dist/tutorials/T06/Proofs/FullHostMasked.lean](../../bench/dist/tutorials/T06/Proofs/FullHostMasked.lean#L63) | 63, 321, 331 |
-| [bench/dist/tutorials/T06/Proofs/FullHostReach.lean](../../bench/dist/tutorials/T06/Proofs/FullHostReach.lean#L181) | 181, 182, 183 |
-| [bench/dist/tutorials/T06/Proofs/HostShardBalance.lean](../../bench/dist/tutorials/T06/Proofs/HostShardBalance.lean#L247) | 247 |
-| [bench/dist/tutorials/T06/Proofs/HostShardDRF.lean](../../bench/dist/tutorials/T06/Proofs/HostShardDRF.lean#L646) | 646 |
-| [bench/dist/tutorials/T06/Proofs/HostShardDelivery.lean](../../bench/dist/tutorials/T06/Proofs/HostShardDelivery.lean#L516) | 516, 518, 520, 522, 524, 526, 528, 530, 532, 534, 536, 538 |
-| [bench/dist/tutorials/T06/Proofs/HostShardEnd.lean](../../bench/dist/tutorials/T06/Proofs/HostShardEnd.lean#L436) | 436, 438, 440, 442, 444, 446, 448, 450, 452 |
-| [bench/dist/tutorials/T06/Proofs/HostShardFired.lean](../../bench/dist/tutorials/T06/Proofs/HostShardFired.lean#L132) | 132, 134, 136, 138 |
-| [bench/dist/tutorials/T06/Proofs/HostShardFiring.lean](../../bench/dist/tutorials/T06/Proofs/HostShardFiring.lean#L105) | 105 |
-| [bench/dist/tutorials/T06/Proofs/HostShardFlags.lean](../../bench/dist/tutorials/T06/Proofs/HostShardFlags.lean#L425) | 425, 427, 429, 431, 433 |
-| [bench/dist/tutorials/T06/Proofs/HostShardHandoff.lean](../../bench/dist/tutorials/T06/Proofs/HostShardHandoff.lean#L442) | 442, 444, 446, 448, 450, 452 |
-| [bench/dist/tutorials/T06/Proofs/HostShardLocal.lean](../../bench/dist/tutorials/T06/Proofs/HostShardLocal.lean#L321) | 321, 323, 325, 327, 329, 331, 333, 335, 337 |
-| [bench/dist/tutorials/T06/Proofs/HostShardMarkers.lean](../../bench/dist/tutorials/T06/Proofs/HostShardMarkers.lean#L273) | 273, 275, 277, 279, 281, 283, 285 |
-| [bench/dist/tutorials/T06/Proofs/HostShardMatch.lean](../../bench/dist/tutorials/T06/Proofs/HostShardMatch.lean#L325) | 325, 326 |
-| [bench/dist/tutorials/T06/Proofs/HostShardOrdered.lean](../../bench/dist/tutorials/T06/Proofs/HostShardOrdered.lean#L28) | 28, 30 |
-| [bench/dist/tutorials/T06/Proofs/HostShardOrders.lean](../../bench/dist/tutorials/T06/Proofs/HostShardOrders.lean#L120) | 120, 122, 124, 126 |
-| [bench/dist/tutorials/T06/Proofs/HostShardPrefix.lean](../../bench/dist/tutorials/T06/Proofs/HostShardPrefix.lean#L135) | 135, 137 |
-| [bench/dist/tutorials/T06/Proofs/HostShardProgress.lean](../../bench/dist/tutorials/T06/Proofs/HostShardProgress.lean#L626) | 626, 628, 630 |
-| [bench/dist/tutorials/T06/Proofs/HostShardReady.lean](../../bench/dist/tutorials/T06/Proofs/HostShardReady.lean#L313) | 313, 315, 317, 319, 321, 323, 325, 327 |
-| [bench/dist/tutorials/T06/Proofs/HostShardResult.lean](../../bench/dist/tutorials/T06/Proofs/HostShardResult.lean#L88) | 88 |
-| [bench/dist/tutorials/T06/Proofs/HostShardSafety.lean](../../bench/dist/tutorials/T06/Proofs/HostShardSafety.lean#L374) | 374, 376, 378, 380 |
-| [bench/dist/tutorials/T06/Proofs/HostShardScatter.lean](../../bench/dist/tutorials/T06/Proofs/HostShardScatter.lean#L439) | 439, 441, 443, 445, 447, 449, 451 |
-| [bench/dist/tutorials/T06/Proofs/HostShardStale.lean](../../bench/dist/tutorials/T06/Proofs/HostShardStale.lean#L155) | 155, 157, 159, 161, 163, 165, 167 |
-| [bench/dist/tutorials/T06/Proofs/HostShardStaleDone.lean](../../bench/dist/tutorials/T06/Proofs/HostShardStaleDone.lean#L97) | 97 |
-| [bench/dist/tutorials/T06/Proofs/HostShardStream.lean](../../bench/dist/tutorials/T06/Proofs/HostShardStream.lean#L243) | 243, 245, 247, 249, 251, 253, 255, 257, 259, 378, 380, 383, 385, 412, 414, 441 |
-| [bench/dist/tutorials/T06/Proofs/HostShardStreamSound.lean](../../bench/dist/tutorials/T06/Proofs/HostShardStreamSound.lean#L552) | 552, 554, 556, 558, 560, 562, 564, 566, 568, 570, 572, 574, 576, 578, 580, 582, 584, 586 |
-| [bench/dist/tutorials/T07/Proofs/Publication.lean](../../bench/dist/tutorials/T07/Proofs/Publication.lean#L269) | 269 |
-| [bench/equiv/ag_gemm_overlap/Equiv.lean](../../bench/equiv/ag_gemm_overlap/Equiv.lean#L166) | 166, 910, 981, 1338, 1339, 1340, 1341 |
-| [bench/equiv/ag_gemm_overlap/SeqLaunch.lean](../../bench/equiv/ag_gemm_overlap/SeqLaunch.lean#L1202) | 1202, 1203 |
-| [bench/equiv/ag_gemm_overlap/SeqProof.lean](../../bench/equiv/ag_gemm_overlap/SeqProof.lean#L4875) | 4875, 4876, 4877, 4878, 4879, 4880 |
-| [bench/equiv/ag_gemm_overlap/T07ChunkedLink.lean](../../bench/equiv/ag_gemm_overlap/T07ChunkedLink.lean#L2337) | 2337, 2338, 2339, 2340, 2341, 2342, 2343, 2344, 2345, 2346, 2347, 2348 |
-| [bench/equiv/gemm_rs_overlap/Concrete.lean](../../bench/equiv/gemm_rs_overlap/Concrete.lean#L319) | 319, 320, 321 |
-| [bench/equiv/gemm_rs_overlap/Equiv.lean](../../bench/equiv/gemm_rs_overlap/Equiv.lean#L1963) | 1963, 1964, 1965, 1966, 1967, 1968, 1969, 1970 |
-| [bench/equiv/gemm_rs_overlap/Negative.lean](../../bench/equiv/gemm_rs_overlap/Negative.lean#L1451) | 1451, 1452, 1453, 1454, 1455 |
-| [bench/equiv/gemm_rs_overlap/Sequential.lean](../../bench/equiv/gemm_rs_overlap/Sequential.lean#L2587) | 2587, 2588, 2589 |
-| [tests/lean/Dist/Protocol/OneShotFlagAgGemm.lean](../../tests/lean/Dist/Protocol/OneShotFlagAgGemm.lean#L131) | 131, 132 |
-| [tests/lean/DistEvalMutants.lean](../../tests/lean/DistEvalMutants.lean#L646) | 646, 679, 680, 681, 682, 683, 684, 685, 686, 687, 688, 689, 690, 691, 692, 693, 694, 695, 696, 697, 698, 699, 700, 701, 702, 703, 704 |
-| [tests/lean/dist/D1CopyGrid.lean](../../tests/lean/dist/D1CopyGrid.lean#L78) | 78, 79, 80 |
-| [tests/lean/dist/D1ReuseCut.lean](../../tests/lean/dist/D1ReuseCut.lean#L162) | 162, 164, 385, 422 |
-| [tests/lean/dist/D2AlignedRows.lean](../../tests/lean/dist/D2AlignedRows.lean#L132) | 132 |
-| [tests/lean/dist/D2K11Refutation.lean](../../tests/lean/dist/D2K11Refutation.lean#L65) | 65, 67, 69, 71, 73 |
-| [tests/lean/dist/D2ScanLanes.lean](../../tests/lean/dist/D2ScanLanes.lean#L474) | 474, 475, 476, 477, 478, 479, 480, 481, 482 |
 | [tests/lean/dist/D3ForwardingModel.lean](../../tests/lean/dist/D3ForwardingModel.lean#L542) | 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552, 553, 554, 555, 556, 557 |
 | [tests/lean/dist/D3ForwardingNoIntraBar.lean](../../tests/lean/dist/D3ForwardingNoIntraBar.lean#L377) | 377, 378, 379, 380, 381, 382, 383, 384, 385, 386, 387 |
 | [tests/lean/dist/D3K11FlagReuse.lean](../../tests/lean/dist/D3K11FlagReuse.lean#L273) | 273, 274, 275, 276, 277, 278, 279 |
 | [tests/lean/dist/D3K11FlagReuseOwnRank.lean](../../tests/lean/dist/D3K11FlagReuseOwnRank.lean#L389) | 389, 390, 391, 392, 393, 394, 395 |
 | [tests/lean/dist/D3RepairedModel.lean](../../tests/lean/dist/D3RepairedModel.lean#L503) | 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516, 517, 518, 519, 520 |
 | [tests/lean/dist/D3WholeLaunch.lean](../../tests/lean/dist/D3WholeLaunch.lean#L705) | 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716, 717, 718, 719 |
-| [tests/lean/dist/D4ReadyStore.lean](../../tests/lean/dist/D4ReadyStore.lean#L126) | 126, 127, 128, 132, 133, 134 |
-| [tests/lean/dist/D4RingConsumer.lean](../../tests/lean/dist/D4RingConsumer.lean#L167) | 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 257, 258 |
-| [tests/lean/dist/D5RepairedSource.lean](../../tests/lean/dist/D5RepairedSource.lean#L225) | 225, 226, 227, 228, 229, 230, 231, 232, 233, 234 |
-| [tests/lean/dist/D5RestCompiled.lean](../../tests/lean/dist/D5RestCompiled.lean#L416) | 416, 417, 418, 419, 420, 421, 422, 423 |
-| [tests/lean/dist/D5ScaledRawTransfer.lean](../../tests/lean/dist/D5ScaledRawTransfer.lean#L259) | 259, 260, 261, 262, 263, 264 |
-| [tests/lean/dist/D5UnifiedScaledLaunch.lean](../../tests/lean/dist/D5UnifiedScaledLaunch.lean#L336) | 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346 |
-| [tests/lean/dist/T01OriginalRace.lean](../../tests/lean/dist/T01OriginalRace.lean#L16) | 16 |
-| [tests/lean/dist/T01WholeAppendixCorrespondence.lean](../../tests/lean/dist/T01WholeAppendixCorrespondence.lean#L204) | 204, 205, 206, 207, 208 |
-| [tests/lean/dist/T01WholeBridge.lean](../../tests/lean/dist/T01WholeBridge.lean#L116) | 116, 118, 120 |
-| [tests/lean/dist/T01WholeJudgment.lean](../../tests/lean/dist/T01WholeJudgment.lean#L152) | 152, 154, 156, 158 |
-| [tests/lean/dist/T03ChunkedPolling.lean](../../tests/lean/dist/T03ChunkedPolling.lean#L30) | 30 |
-| [tests/lean/dist/T03DistributedCta.lean](../../tests/lean/dist/T03DistributedCta.lean#L252) | 252, 254 |
-| [tests/lean/dist/T03HostDomain.lean](../../tests/lean/dist/T03HostDomain.lean#L271) | 271, 273, 275, 277, 279, 281, 283, 285, 287, 290, 292, 294, 296, 298, 300, 303, 305, 307 |
-| [tests/lean/dist/T03HostReuse.lean](../../tests/lean/dist/T03HostReuse.lean#L62) | 62, 64, 66, 68 |
-| [tests/lean/dist/T03Overlap.lean](../../tests/lean/dist/T03Overlap.lean#L210) | 210, 211 |
-| [tests/lean/dist/T03OverlapSigned.lean](../../tests/lean/dist/T03OverlapSigned.lean#L357) | 357, 358 |
-| [tests/lean/dist/T04QuantFinalMemory.lean](../../tests/lean/dist/T04QuantFinalMemory.lean#L587) | 587, 588, 589, 590, 591, 592, 593 |
-| [tests/lean/dist/T07SupportedShape.lean](../../tests/lean/dist/T07SupportedShape.lean#L210) | 210 |
-| [tests/lean/dist/Tutorial03AllCalls.lean](../../tests/lean/dist/Tutorial03AllCalls.lean#L67) | 67, 68, 138, 139, 168 |
-| [tests/lean/dist/Tutorial04FullGrid.lean](../../tests/lean/dist/Tutorial04FullGrid.lean#L226) | 226, 227, 228 |
-| [tests/lean/dist/Tutorial04HostReturnGrid.lean](../../tests/lean/dist/Tutorial04HostReturnGrid.lean#L485) | 485, 486, 487, 488, 489, 490, 491, 492, 493 |
-| [tests/lean/dist/Tutorial04WholeLaunch.lean](../../tests/lean/dist/Tutorial04WholeLaunch.lean#L167) | 167, 168, 169, 170, 327, 332, 333, 334 |
-| [tests/lean/dist/Tutorial05PersistentRoles.lean](../../tests/lean/dist/Tutorial05PersistentRoles.lean#L97) | 97 |
-| [tests/lean/dist/Tutorial06FullHost.lean](../../tests/lean/dist/Tutorial06FullHost.lean#L261) | 261, 262, 263, 264, 265 |
-| [tests/lean/dist/Tutorial06FullHostGrid.lean](../../tests/lean/dist/Tutorial06FullHostGrid.lean#L76) | 76, 77, 78 |
-| [tests/lean/dist/Tutorial06Handoff.lean](../../tests/lean/dist/Tutorial06Handoff.lean#L53) | 53, 55, 56, 77, 211, 212, 213 |
-| [tests/lean/dist/Tutorial06HostShard.lean](../../tests/lean/dist/Tutorial06HostShard.lean#L105) | 105, 107, 109, 111 |
-| [tests/lean/dist/Tutorial06HostStream.lean](../../tests/lean/dist/Tutorial06HostStream.lean#L194) | 194, 196, 198, 200, 202, 204, 206, 208, 210, 212, 214, 216, 218, 220, 222, 256, 258 |
-| [tests/lean/dist/Tutorial08RingHandoff.lean](../../tests/lean/dist/Tutorial08RingHandoff.lean#L346) | 346, 347, 348, 349, 350, 351 |
-| [tests/lean/equiv/AgGemmOverlap.lean](../../tests/lean/equiv/AgGemmOverlap.lean#L791) | 791, 792, 793, 794, 795, 796, 797 |
-| [tests/lean/equiv/GemmRsOverlap.lean](../../tests/lean/equiv/GemmRsOverlap.lean#L403) | 403, 404, 405, 406, 407, 408, 409, 410, 411 |
-| [tests/lean/equiv/T07ChunkedOverlap.lean](../../tests/lean/equiv/T07ChunkedOverlap.lean#L840) | 840, 841, 842, 843, 844, 845, 846, 847, 848, 849, 850, 851, 852, 853, 854, 855 |
-| [tests/lean/tilelang/ScaleFrontend.lean](../../tests/lean/tilelang/ScaleFrontend.lean#L90) | 90, 91, 92 |
-| [tests/lean/tilelang/ScaleMultimem.lean](../../tests/lean/tilelang/ScaleMultimem.lean#L371) | 371, 372, 373 |
