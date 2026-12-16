@@ -4,29 +4,36 @@ import tests.lean.dist.Tutorial08RingHandoff
 import tests.lean.dist.FetchAddObservation
 
 /-!
-# Tutorial 08: Repaired Device Ring Source-to-Model Correspondence Client (#1314)
+# Tutorial 08: Repaired Device Ring Per-CTA Correspondence Client (#1314)
 
-Public client (zero `open private`) instantiating the `#1314` option (b) source-to-model
-correspondence theorems from `K21RepairedRing` across all four ranks `r : Fin 4` together
-with the whole-launch S7 GEMM-reduce-scatter theorem `RingHandoff.ring_gemm_reduce_scatter`:
+Public client (zero `open private`) instantiating the `#1314` option (b) per-CTA
+solo-execution correspondence theorems from `K21RepairedRing` across all four ranks
+`r : Fin 4` alongside the existing signed model theorem
+`RingHandoff.ring_gemm_reduce_scatter`:
 
-- Verifies for every rank `r : Fin 4` that projecting the verbatim compiled
-  `ring_reduce_scatter_fused_kernel` (`K21RepairedRing.compiledRingBody`, compiled from
-  `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py`) via `Cursor.prepare`
-  terminates cleanly after 15 cuts and emits `expectedCompiledEvents r`, whose projection
-  modulo the 2 CTA-local `__syncthreads()` phase-barrier pairs (`isCtaPhaseBarrier r`)
-  and the flat-to-segmented address bijection `toModelAddr` equals literally the 10-event
+- Verifies for every rank `r : Fin 4` that running `runCompiledBody` on the verbatim
+  compiled `ring_reduce_scatter_fused_kernel` (`K21RepairedRing.compiledRingBody`,
+  compiled from `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py`) alone
+  from `ringBlockState` (resuming every wait group with `none` results, with memory
+  changing only through this CTA's own stores) terminates cleanly after 15 cuts and
+  emits `expectedCompiledEvents r`, whose projection modulo the 2 CTA-local
+  `__syncthreads()` phase-barrier pairs (`isCtaPhaseBarrier r`) and the
+  flat-to-segmented address bijection `toModelAddr` equals literally the 10-event
   sequence of `RingHandoffLaunch.ringProg r` (`ringProg_emits_ringProgEvents`).
 - Verifies for every rank `r : Fin 4` and every non-final stage `h : Fin 3` that each
   compiled `putmem_signal_nbi_block` transfer maps via `mapTransferToModel` to
   `RingHandoffLaunch.ringTransfer r h`.
 - Verifies for every rank `r : Fin 4` and every compute stage `k : Fin 3` (stages 1–3)
-  that the K21 loop statements extracted directly from `compiledRingBody.nodes` match
-  `RingHandoffLaunch.ringK21Seg r k` in mapped read/write footprints, `a + b` outputs,
-  and frame preservation.
-- Composes the all-rank source-to-model correspondence with `RingHandoff.ring_gemm_reduce_scatter`
-  on the concrete 4-rank × 4-row × 2-column GEMM fixture from `Tutorial08RingHandoff`.
-- Checks `#axiomsClean` and `#print_trust_assumptions` (`none`) on every client theorem.
+  that the inlined K21 loop statements extracted directly from `compiledRingBody.nodes`
+  match `RingHandoffLaunch.ringK21Seg r k` in mapped read/write footprints, `a + b`
+  outputs, and frame preservation.
+- Pairs (`all_ranks_source_correspondence_and_gemm_rs`) two independent facts in one
+  conjunction: (1) the per-CTA solo-execution correspondence check on `compiledRingBody`
+  and (2) the existing signed model theorem `RingHandoff.ring_gemm_reduce_scatter` on
+  `RingHandoffLaunch` (`launch putCellWrites concreteVals`, which runs `ringProg`, not
+  `compiledRingBody`). There is no theorem about a launch whose ring agents run
+  `compiledRingBody`.
+- Checks `#axiomsClean` and `#print_trust_assumptions` (`none`) on all 4 client theorems.
 -/
 
 namespace VeriTile.Tests.T08RepairedRingSource
@@ -120,10 +127,18 @@ theorem all_ranks_compute_stages_match_ringK21Seg (r : Fin 4) (k : Fin 3) (σ : 
   compiled_compute_matches_ringK21Seg r k σ a0 a1 b0 b1
     hpid hnb hnp hN hInPtr hRedPtr ha0 ha1 hb0 hb1
 
-/-- Combined end-to-end instantiation: for all 4 ranks `r : Fin 4`, the compiled
-`ring_reduce_scatter_fused_kernel` matches `RingHandoffLaunch.ringProg r` and its transfers,
-AND every completed schedule of `launch putCellWrites concreteVals` computes signed S7
-`gemmReduceScatter concreteA concreteB` on all 4 ranks and both columns. -/
+/-- Conjunction of two independent facts:
+(1) for every rank `r : Fin 4`, a per-CTA solo-execution correspondence check
+(`runCompiledBody` from `ringBlockState`, wait groups resumed with `none`, CTA-local
+barrier pairs filtered out, flat addresses mapped via `toModelAddr`, plus transfer
+mapping) matches `compiledRingBody` against `RingHandoffLaunch.ringProg r` and
+`RingHandoffLaunch.ringTransfer r`; and
+(2) the existing signed model theorem `RingHandoff.ring_gemm_reduce_scatter` on
+`RingHandoffLaunch` (`launch putCellWrites concreteVals`, which runs `ringProg`, not
+`compiledRingBody`) yields signed S7 `gemmReduceScatter concreteA concreteB` on all 4
+ranks and both columns.
+No theorem in this file or `K21RepairedRing` states anything about a launch whose ring
+agents execute `compiledRingBody`. -/
 theorem all_ranks_source_correspondence_and_gemm_rs :
     (∀ (r : Fin 4),
       (∃ sFinal,
@@ -159,6 +174,7 @@ theorem all_ranks_source_correspondence_and_gemm_rs :
 #axiomsClean all_ranks_source_correspondence_and_gemm_rs
 
 #print_trust_assumptions all_ranks_compiled_events_match_ringProg
+#print_trust_assumptions all_ranks_transfers_match_ringTransfer
 #print_trust_assumptions all_ranks_compute_stages_match_ringK21Seg
 #print_trust_assumptions all_ranks_source_correspondence_and_gemm_rs
 

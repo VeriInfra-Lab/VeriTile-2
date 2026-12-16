@@ -1,5 +1,8 @@
 # New repaired device ring source for Tutorial 08 (#1300 / #1314 option (b)).
 # NOT part of ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a.
+# Standalone source: `reduce_scatter_ring_fused_op` is not wired into the tutorial
+# host path (which still uses the pinned host ring), and this kernel has not been
+# executed on a GPU.
 #
 # Replaces the pinned host-driven copy-engine + driver-SET/EQ ring in
 # reduce_scatter.py:247-285 (`reduce_scatter_ring_push_1d_intra_node_ce`) with a
@@ -8,7 +11,8 @@
 #     on each local K19 ready flag (`input_flag_ptr[segment]`),
 #   - `libshmem_device.signal_wait_until(..., NVSHMEM_CMP_EQ, 1)` (NVSHMEM acquire)
 #     on each incoming symmetric reduction flag (`symm_reduce_flag_ptr[segment]`),
-#   - the K21 elementwise BF16 add loop (`add_continuous_kernel`, RS:182-191),
+#   - an inlined copy of the K21 elementwise BF16 add loop (`add_continuous_kernel`,
+#     RS:182-191; no AST check compares this copy against `K21.addContinuous`),
 #   - a CTA `__syncthreads()` between the stage-1/2 K21 store to `symm_reduce_ptr`
 #     and the subsequent block-collective `putmem_signal_nbi_block`, and
 #   - `libshmem_device.putmem_signal_nbi_block(..., NVSHMEM_SIGNAL_SET, to_rank)`

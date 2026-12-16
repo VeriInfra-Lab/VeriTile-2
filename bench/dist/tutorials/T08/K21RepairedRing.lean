@@ -9,54 +9,67 @@ import VeriTile.Triton.Semantics.Integer
 import VeriTile.Meta.StatementAudit
 
 /-!
-# Tutorial 08: Repaired Device Ring Source & Source-to-Model Correspondence (#1314)
+# Tutorial 08: Repaired Device Ring Source & Per-CTA Source-to-Model Correspondence (#1314)
 
 Verbatim Lean compilation of `ring_reduce_scatter_fused_kernel` from
 `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` (option (b) of `#1300` /
-`#1314`: a new single-CTA fused device ring kernel, not part of pinned
-`Triton-distributed@7908e4ea`) together with source-to-model correspondence theorems
-connecting its compiled `TritonDist.Body` to `RingHandoffLaunch.ringProg` and
-`K21.addContinuous` / `RingHandoffLaunch.ringK21Seg` for all 4 ranks `r : Fin 4`
-at the `N = 4` ranks, `grid = (1,)`, `N_cols = 2`, `BLOCK_SIZE = 2` geometry.
+`#1314`: a standalone single-CTA fused device ring kernel, not part of pinned
+`Triton-distributed@7908e4ea`, not wired into the tutorial host path, and not yet
+executed on a GPU) together with a per-CTA solo-execution correspondence check
+relating its compiled `TritonDist.Body` to `RingHandoffLaunch.ringProg` and
+`RingHandoffLaunch.ringK21Seg` for all 4 ranks `r : Fin 4` at the `N = 4` ranks,
+`grid = (1,)`, `N_cols = 2`, `BLOCK_SIZE = 2` geometry.
 
-What is proved:
+What is proved (and what is not proved):
 1. **Verbatim compilation (`ringReduceScatterFused`)**: the full Python body of
-   `ring_reduce_scatter_fused_kernel` elaborates directly to a `TritonDist.Body`
-   under `with_triton_signature signature`. `check_sources.py` machine-checks AST
-   and parameter-signature equality against `ring_reduce_scatter_repaired.py` plus
-   mutation rejection controls.
+   `ring_reduce_scatter_fused_kernel` (including an inlined copy of the K21
+   elementwise BF16 add loop from `add_continuous_kernel`, RS:182–191; no AST
+   check compares that inlined copy directly against `K21.addContinuous`)
+   elaborates directly to a `TritonDist.Body` under `with_triton_signature signature`.
+   `check_sources.py` machine-checks AST and parameter-signature equality against
+   `ring_reduce_scatter_repaired.py` plus `exact()` primitive text pins and 6
+   built-in mutation controls.
 2. **Flat-to-segmented address bijection (`toModelAddr` / `fromModelAddr`)**:
    the device kernel indexes contiguous flat buffers `"in"` and `"red"` by
    `segment * N` (required for NVSHMEM `symmAt` to translate `"red"[2*s + q]` to
    the same symmetric offset on `to_rank`), while `RingHandoffLaunch` names each
    segment as a distinct region `inReg s` / `redReg s` at offset `q`. `"out"`,
    `"in_flag"`, and `"red_flag"` share identical physical addresses.
-3. **Exact communication & synchronization event correspondence
+3. **Per-CTA solo-execution event correspondence
    (`compiled_run_corresponds_to_ringProg`, `filter_map_expectedCompiledEvents`,
    `ringProg_emits_ringProgEvents`)**:
    for every rank `r : Fin 4` and arbitrary real BF16 memory values
-   `inVals, redVals : Fin 4 → Bool → ℝ`, projecting `compiledRingBody` via
-   `Cursor.prepare` from `compiledRingBody.start` to termination (`next = none`)
-   executes all 15 cuts and emits exactly 14 events:
+   `inVals, redVals : Fin 4 → Bool → ℝ`, running `runCompiledBody` on
+   `compiledRingBody` alone from `ringBlockState r mem` (resuming every wait
+   group with `none` results, with memory changing only through this CTA's own
+   stores, under `ringArgs r` which assumes `collectiveReady := fun _ => true`,
+   `wholeCta := true`, and a fixed 4-byte `byteRange`) executes all 15 cuts to
+   termination (`next = none`) and emits 14 events:
    - the 10 ring communication/synchronization events of `RingHandoffLaunch.ringProg r`
      (4 `waitInEmit r (segOf r k)`, 3 `waitRedEmit r (segOf r (k+1))`, and 3 `putEmit r h`
      under `mapEventToModel` — identical addresses, `Transfer` `src`/`dst`/`completion`/`nbi`,
      scopes, and memory orders), plus
    - 2 CTA-local `__syncthreads()` phase-barrier pairs on `.phase (ringCta r) 0`
      (stage 1 threshold `1`, stage 2 threshold `2`, 4 events total) inserted between
-     the stage-1/2 K21 store and the subsequent block-collective `putmem_signal_nbi_block`
-     (single-CTA local phase ordering; `RingHandoffLaunch.ringProg` is barrier-free
-     because its single CTA actor `ring r` already orders each `ringK21Seg` before
-     `putEmit` by program order).
-4. **Exact compute-cut correspondence (`compiled_compute_matches_ringK21Seg`)**:
+     the stage-1/2 K21 store and the subsequent block-collective `putmem_signal_nbi_block`,
+     which are filtered out by `isCtaPhaseBarrier r` when matching barrier-free
+     `RingHandoffLaunch.ringProg`.
+4. **Compute-cut correspondence (`compiled_compute_matches_ringK21Seg`)**:
    for every rank `r : Fin 4`, every compute stage `k : Fin 3` (stages 1, 2, 3), and
    arbitrary real values `a0, a1, b0, b1 : ℝ`, the actual `List Stmt` extracted from
    the compiled `Body`'s stage-`(k + 1)` compute cut executes under S3 `Segment.ofStmts`
    with the exact read/write footprints (mapped via `toModelAddr`) and output values
    `a0 + b0, a1 + b1` (plus frame preservation) of `RingHandoffLaunch.ringK21Seg r k`
    and `K21.k21_run_two`.
+5. **No launch-level compiled-body theorem**: no theorem in this file or its client
+   states anything about a `Dist.Launch` whose ring agents execute `compiledRingBody`.
+   `RingHandoff.ring_gemm_reduce_scatter` remains a theorem about `RingHandoffLaunch`
+   (which runs `ringProg`, not `compiledRingBody`). Transferring that model theorem to
+   `compiledRingBody` rests on an argument outside Lean (memory-value independence of
+   emitted groups, dropping CTA-local barrier pairs, region-separation agreement of
+   `toModelAddr`, and solo-to-interleaved execution).
 
-Every theorem passes `#axiomsClean` with `#print_trust_assumptions` = `none`.
+All 5 headline theorems pass `#axiomsClean` and print `#print_trust_assumptions` = `none`.
 -/
 
 namespace VeriTile.Bench.T08.K21RepairedRing
@@ -1468,39 +1481,7 @@ private theorem lowerShmem_eq {args : LaunchArgs} {pc : Cursor} {site : CallSite
     (hbytes : bytesAt s site args = bytesAt t site args) :
     lowerShmem args pc s site call = lowerShmem args pc t site call := by
   unfold lowerShmem
-  have h1 : ∀ (f1 g1 : Lean.Syntax → Option Nat) (f2 g2 : Lean.Syntax → Option Nat)
-      (f3 g3 : Lean.Syntax → Option Addr) (f4 g4 : Lean.Syntax → Nat → Option (List Addr)),
-      f1 = g1 → f2 = g2 → f3 = g3 → f4 = g4 →
-      (let phase := pc.teamPhase + 1
-       let ctx : Shmem.Context := {
-         issuer := args.agent, peCount := args.numRanks, symmetric := args.symmetric
-         evalNat := f1, evalSignalValue := some f2,
-         signalRegion := fun p => (CallSite.checkedReading site args.signalRegion p).join
-         evalByteRange := f4, evalSignalWord := f3, collectiveReady := args.collectiveReady
-         teamRound := some ⟨args.teamKey, phase⟩ }
-       do
-         match ← call.lower ctx with
-         | .event e => return (pc, [← shmemEventWork f4 site call e])
-         | .transfer t =>
-           guard (!t.completesInCall)
-           return (pc, [singleton (.initiate t.transfer)])
-         | .barrier b => return ({ pc with teamPhase := phase }, b.events.map singleton)) =
-      (let phase := pc.teamPhase + 1
-       let ctx : Shmem.Context := {
-         issuer := args.agent, peCount := args.numRanks, symmetric := args.symmetric
-         evalNat := g1, evalSignalValue := some g2,
-         signalRegion := fun p => (CallSite.checkedReading site args.signalRegion p).join
-         evalByteRange := g4, evalSignalWord := g3, collectiveReady := args.collectiveReady
-         teamRound := some ⟨args.teamKey, phase⟩ }
-       do
-         match ← call.lower ctx with
-         | .event e => return (pc, [← shmemEventWork g4 site call e])
-         | .transfer t =>
-           guard (!t.completesInCall)
-           return (pc, [singleton (.initiate t.transfer)])
-         | .barrier b => return ({ pc with teamPhase := phase }, b.events.map singleton)) := by
-    rintro f1 _ f2 _ f3 _ f4 _ rfl rfl rfl rfl; rfl
-  exact h1 _ _ _ _ _ _ _ _ hnat hnv hscalar hbytes
+  rw [hnat, hnv, hscalar, hbytes]
 
 private theorem readOperand_eq {s t : BlockState} {reg : ResultRegister} {lane : Nat}
     (h : s.regs reg.dtype reg.shape reg.name = t.regs reg.dtype reg.shape reg.name) :
@@ -2353,8 +2334,10 @@ theorem compiled_run_corresponds_to_ringProg (r : Fin 4)
 #axiomsClean compiled_compute_matches_ringK21Seg
 #axiomsClean compiled_run_corresponds_to_ringProg
 
+#print_trust_assumptions mapTransferToModel_flatRingTransfer
+#print_trust_assumptions filter_map_expectedCompiledEvents
+#print_trust_assumptions ringProg_emits_ringProgEvents
 #print_trust_assumptions compiled_compute_matches_ringK21Seg
 #print_trust_assumptions compiled_run_corresponds_to_ringProg
-#print_trust_assumptions ringProg_emits_ringProgEvents
 
 end VeriTile.Bench.T08.K21RepairedRing

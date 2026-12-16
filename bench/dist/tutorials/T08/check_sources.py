@@ -294,7 +294,14 @@ def check_repaired_ring():
     lean_source = (HERE / REPAIRED_RING_LEAN).read_text()
     verify_repaired_ring(py_source, lean_source)
 
-    # Built-in mutation rejection controls (each must be rejected with AssertionError).
+    # Built-in mutation rejection controls (each must be rejected with
+    # AssertionError, SyntaxError, or ValueError). Note: the four paired edits
+    # (relaxed, SIGNAL_ADD, to_rank->rank, dropping __syncthreads) mutate Python
+    # and Lean identically and are rejected by the `exact()` primitive text pins
+    # rather than the AST comparison or Lean; the other two (dropping dl.wait in
+    # Lean only, mutating input_flag_ptr .i64->.i32) are rejected by the AST and
+    # CallSignature checks. Semantic changes that match in both Python and Lean
+    # without hitting `exact()` are caught by the Lean proof in K21RepairedRing.lean.
     mutations = [
         (
             "drop dl.wait in Lean quotation",
