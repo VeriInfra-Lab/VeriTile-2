@@ -471,6 +471,56 @@ class Harness(unittest.TestCase):
         self.assertEqual([call.args[0] for call in outputs.__getitem__.call_args_list],
                          ['topology', 'gathered', 'gathered'])
 
+    def test_signal_wait_requests_load_both_pins_and_each_t03_source(self):
+        for version in ('3.6.5', '3.8.0'):
+            name = 'signal-wait-nvshmem-' + version.replace('.', '') + '-001'
+            batch = run.load_batch(judge.BATCHES / name)
+            self.assertEqual(batch['batch_id'], name)
+            self.assertEqual(batch['requires'], {'sm': 90, 'gpus': 4, 'env': 'triton-dist'})
+            expected = [(s, k) for s in ('original', 'fixed', 'chunked') for k in ('push_1d', 'push_2d')]
+            self.assertEqual([(t['launch']['source'], t['launch']['kernel']) for t in batch['tests']], expected)
+            for test in batch['tests']:
+                with self.subTest(version=version, variant=test['id']):
+                    launch = test['launch']
+                    self.assertEqual(launch['nvshmem_library'], version)
+                    self.assertEqual((test['launcher'], test['logical_nodes'], test['ranks'], test['repeats']),
+                                     (judge.LOGICAL, 2, 4, 1))
+                    spec, = test['inputs']
+                    self.assertEqual(gen_inputs.generate(spec['dtype'], spec['shape'], spec['gen']).sha256(),
+                                     spec['sha256'])
+                    self.assertEqual(len(judge.references(test)), 4)
+                    tutorial, x = mock.MagicMock(), mock.MagicMock()
+                    x.numel.return_value = 64
+                    entry = run.load_entry(test['entry'], ROOT)
+                    with mock.patch.object(environment, 'module_version', return_value=version) as package, \
+                            mock.patch.dict(entry.__globals__, definitions=mock.Mock(return_value=tutorial)) as globs:
+                        read = globs['definitions']
+                        torch, utils, *_ = self.call(entry, launch, {'x': x}, tutorial, rank=3, ranks=4, local=2)
+                    package.assert_called_once_with('nvidia-nvshmem-cu12')
+                    suffix = '' if launch['source'] == 'original' else '-' + launch['source']
+                    path = ROOT / 'bench/dist/tutorials/T03' / ('03-inter-node-allgather' + suffix + '.py')
+                    self.assertTrue(path.is_file())
+                    read.assert_called_once_with(path)
+                    self.assertEqual(utils.nvshmem_create_tensor.call_args_list, [
+                        mock.call((64,), torch.int8), *[mock.call((4,), utils.NVSHMEM_SIGNAL_DTYPE)] * 2])
+                    buffer = utils.nvshmem_create_tensor.return_value
+                    self.assertEqual(buffer.fill_.call_args_list, [mock.call(0)] * 2)
+                    getattr(tutorial, 'all_gather_' + launch['kernel']).assert_called_once_with(
+                        tutorial.AllGatherContext.return_value, buffer)
+
+    def test_signal_wait_rejects_mismatched_packages_and_single_node_geometry(self):
+        launch = {'nvshmem_library': '3.8.0', 'kernel': 'push_2d', 'source': 'original'}
+        with mock.patch.object(harness, '_all_gather') as start:
+            for installed in ('3.6.5', None):
+                with mock.patch.object(environment, 'module_version', return_value=installed), \
+                        self.assertRaisesRegex(ValueError, 'expected NVSHMEM package'):
+                    harness.signal_wait(0, 4, {}, {}, launch)
+            with mock.patch.object(environment, 'module_version', return_value='3.8.0'), \
+                    mock.patch.dict(os.environ, WORLD_SIZE='4', LOCAL_WORLD_SIZE='4'), \
+                    self.assertRaisesRegex(ValueError, 'logical-node'):
+                harness.signal_wait(0, 4, {}, {}, launch)
+            start.assert_not_called()
+
     def test_all_gather_as_a_rank_of_two_nodes_of_two(self):
         tutorial, x = mock.MagicMock(), mock.MagicMock()
         x.numel.return_value = 64
