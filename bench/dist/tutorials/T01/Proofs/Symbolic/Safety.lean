@@ -88,3 +88,16 @@ theorem hostLaunch_completes (rd : DL.WaitReading) {initial : DistState} (hinit 
 #print_trust_assumptions hostLaunch_completes
 
 end VeriTile.Bench.T01.Symbolic
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Symbolic.hostLaunch_drf ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter, VeriTile.Bench.T01.Symbolic.Cfg,
+   VeriTile.Bench.T01.Symbolic.HostInit, VeriTile.Bench.T01.Symbolic.hostLaunch,
+   VeriTile.Dist.DRF, VeriTile.Dist.DistState, VeriTile.Dist.Frontend.TritonDist.Cursor,
+   VeriTile.Dist.Frontend.TritonDist.DL.WaitReading]
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Symbolic.hostLaunch_noFault ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter, VeriTile.Bench.T01.Symbolic.Cfg,
+   VeriTile.Bench.T01.Symbolic.HostInit, VeriTile.Bench.T01.Symbolic.hostLaunch,
+   VeriTile.Dist.Config, VeriTile.Dist.DistState, VeriTile.Dist.Fault,
+   VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Dist.Frontend.TritonDist.DL.WaitReading,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Run, VeriTile.Dist.Schedule]

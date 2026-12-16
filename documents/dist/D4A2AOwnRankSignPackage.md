@@ -6,7 +6,7 @@
    - `VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_implements_all`
    - `VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_completes`
    - `VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_can_complete`
-2. All three candidate theorems are unsigned. Their evidence branch is based on `fork/main` commit [`fdcb1ca91`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/fdcb1ca917ea9f4f901d6247ea2e90ad205e8708). No signed file, frozen table, or census table is modified in this draft PR; the coordinator carries the approved ML1 census row on the landing branch per `#1794` coordinator decision `7772715019`.
+2. All three candidate theorems are unsigned. Their evidence branch is based on `fork/main` commit [`8d97036ad`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/8d97036ad61c0b0025fe4052dd2a46bebf0476ac). No signed file, frozen table, or census table is modified in this draft PR; the coordinator carries the approved ML1 census row on the landing branch per `#1794` coordinator decision `7772715019`.
 3. `launchOwnRank` keeps every non-`reach` field of `A2AConsumerSound.launch` definitionally identical and changes only `reach := .ownRank`. All synchronization edges in the D4 A2A race proof are program order or CUDA `.atomic` `ReadsFrom` edges (`counter` `.gpu .acqRel` and `ready` `.gpu`/`.sys .release` to `.gpu .acquire`), with zero `.shmem` edges and zero transfers (`pending = []`, no `initiate` emitted). All three candidate theorems print `none` under `#print_trust_assumptions`, pinned by `#guard_msgs` in both the declaring module and the public client.
 4. Keep all six existing D4 signed rows (`272–277`) unchanged. The three `ownRank` companion rows sit beside signed `.global` rows `275–277` and inherit every D4 A2A model boundary and limit (fixed 2-rank, 1-token/rank, `TOPK = 2`, `N = 1`, `N_CHUNKS = 1` geometry; model GEMM-store segment ahead of compiled repaired producer branches; real-valued FP16 reads without rounding; first-call state with `CounterZero`, `ReadyZero`/`ReadyClear`, and `WordsZero`; A1(a,b), A3(b), A8, A9, A14, D5, D6, D8, and N5′ source conditions).
 
@@ -99,7 +99,7 @@ launch	bench/dist/moe/moe_reduce_rs/Proofs/A2AConsumerOwnRank.lean	VeriTile.Benc
 
 ## Proposed frozen closure
 
-The read-only `elaborate` helper of `scripts/check_frozen_statements.py` elaborated all three candidates in `bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerOwnRank` with `jobs=1` and exited `0` with zero mismatches against `documents/dist/FrozenDefinitions.tsv`. For reproduction from the repository root at base `fdcb1ca91`, run `PYTHONPATH=scripts python3 -B` with:
+The read-only `elaborate` helper of `scripts/check_frozen_statements.py` elaborated all three candidates in `bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerOwnRank` with `jobs=1` and exited `0` with zero mismatches against `documents/dist/FrozenDefinitions.tsv`. For reproduction from the repository root at base `8d97036ad`, run `PYTHONPATH=scripts python3 -B` with:
 
 ```python
 import check_frozen_statements as f
@@ -130,7 +130,7 @@ for n in sorted(deps.keys() - old.keys()):
 
 ### Definition closure diff
 
-Relative to `fdcb1ca91` (`288` signed statements in `FrozenStatements.tsv`, `4,945` recorded definitions in `FrozenDefinitions.tsv`, verified via `python3 -B scripts/check_frozen_base.py --main fork/main` exit `0`):
+Relative to `8d97036ad` (`306` signed statements in `FrozenStatements.tsv`, `5,212` recorded definitions in `FrozenDefinitions.tsv`, verified via `python3 -B scripts/check_frozen_base.py --main fork/main` exit `0`):
 
 - **Total reachable definitions:** `1,741`
 - **Shared unchanged definitions:** `1,740` (all identical to `FrozenDefinitions.tsv`, `0` mismatches)
@@ -142,9 +142,9 @@ Relative to `fdcb1ca91` (`288` signed statements in `FrozenStatements.tsv`, `4,9
 
 ## Proposed signing rows
 
-All rows below are proposals only. At base `fdcb1ca91`, `documents/dist/FrozenStatements.tsv` has `296` lines, so the next append lines are `297–299`. Replace `<date>` with the approval date and use the actual append lines as the stable trust IDs if earlier signatures land first.
+All rows below are proposals only. At base `8d97036ad`, `documents/dist/FrozenStatements.tsv` has `314` lines, so the next append lines are `315–317`. Replace `<date>` with the approval date and use the actual append lines as the stable trust IDs if earlier signatures land first.
 
-**`documents/dist/FrozenStatements.tsv`** — append three tab-separated rows (lines `297–299` at base `fdcb1ca91`):
+**`documents/dist/FrozenStatements.tsv`** — append three tab-separated rows (lines `315–317` at base `8d97036ad`):
 
 ```text
 VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_implements_all	bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerOwnRank	0739f5030dc9b6d0a17d9e7e18a9752e48c67433ab590fc840e6eaf8c7ffa2c0	<date>, #1794 (list 39 item 10(i)), D4 moe_reduce_rs a2a consumer ownRank companion sitting beside unchanged signed .global row 275 (A2AConsumerImplements.a2a_implements_all): launchOwnRank sets reach := .ownRank with all other launch fields definitionally identical to A2AConsumerSound.launch; same repaired producer variants, 2-rank fixed geometry, Post against Reference.output via host torch.sum, and model limits as row 275; #print_trust_assumptions: none
@@ -166,12 +166,12 @@ VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_completes	VeriTile.Tes
 VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_can_complete	VeriTile.Tests.D4A2AConsumerOwnRank.d4_a2a_ownRank_nonzero_can_complete	tests.lean.dist.D4A2AConsumerOwnRank	D4 a2a consumer ownRank companion launch (both producer variants) from installed d4A2aOwnRankNonzeroCall: every reachable finite prefix admits a completing continuation. No premise.
 ```
 
-**`documents/dist/SourceTrustPrints.tsv`** — append three rows (IDs `297–299` at base `fdcb1ca91`):
+**`documents/dist/SourceTrustPrints.tsv`** — append three rows (IDs `315–317` at base `8d97036ad`):
 
 ```text
-297	VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_implements_all	none
-298	VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_completes	none
-299	VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_can_complete	none
+315	VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_implements_all	none
+316	VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_completes	none
+317	VeriTile.Bench.MoeReduceRS.A2AConsumerOwnRank.a2a_ownRank_can_complete	none
 ```
 
 **`documents/dist/SourceTrust.tsv` & `scripts/check_source_trust.py`** — at signing, add the new row IDs to D4's `signed_ids` field (line 27, beside `272-277`), keep all existing D4 source conditions and `272-273=registry:A21,registry:A22` unchanged, synchronize the client count in `scripts/check_source_trust.py`, and regenerate `documents/generated/SourceTrust.md`.
