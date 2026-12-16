@@ -276,6 +276,57 @@ Follow-up [#1507](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1507) build
 - **Same-CTA race control ([D2ExchangeRace.lean](../../../../tests/lean/dist/D2ExchangeRace.lean), #1702).** The two earlier controls refute `Meta.Behaves.before` by violating the required order before grid arrival. They do not exhibit a failure of `drfWithin`. Here the only change on P1 with T = 2 adds `outSplitsCell 0 1` to rank 1 thread 1's exchange destinations in CTA 0. Thread 0 already writes that cell. Both ranks finish the first K11 round. Both rank 1 threads pass the exchange entry waits, then perform adjacent copy segments. Their plain stores have different owners and no intervening synchronization. `race_prefix` gives an actual reachable `DataRace` for every `D2Pre` start. `overlap_not_drf` supplies a common start with `¬ DRF` for the mutation and `DRF` by the original per-thread headline when the partition is restored. `concrete` instantiates `DistState.putCell` and `ownRank`. This unsigned prefix check leaves the collapsed launch and the scan unchanged.
 - **Limits.** The scan step `cta0Last` remains `Collapsed.scanSeg` (the compiled warp-tiled scan is proved separately in `ScanLanes.lean`, #1468). The component is a staged model rather than a compiled source excerpt, and the signed D2 row keeps `"threads collapsed"` until owner sign-off.
 
+## Separate aligned source repair (#1627)
+
+[all_to_all_vdev_2d_offset_aligned.py](all_to_all_vdev_2d_offset_aligned.py) is a **repaired source variant, unsigned; index safety in the checked domain**.
+It derives from the pinned D2 source above, separately from the cw variant. The
+original-domain evidence of #1530 and the signed flat-scan results remain about
+their original programs. This variant has no new Lean, S4, GPU or full-execution result.
+
+The V1 output scan at D2:260–268 takes dimensions `(N,M)`. Write `W` for
+`world_size`, `E` for `ne`, and `(R,C)` for the resulting row and column counts.
+At D2:104–106 an idle warp still has a positive column count. The new guard on
+D2:139–142 requires both a valid tile and an active column for the prior partial
+read and the result store. Both CTA joins remain unconditional. A valid tile
+`t < R * ceil(C/32)` has row `r < R`. Its active column `c < C` places the load
+and result at `r*C+c < R*C`. The partial store and add-back use `t` and, only
+for `t > 0`, `t-1`. First-warp partial accesses use only the active tiles of
+the iteration or the preceding tile (D2:117–135). The flat arm is byte-identical.
+
+The public `create_context` now allocates
+`max(2*ceil(W*E/32), E*ceil(W/32), W*ceil(E/32))` int32 entries. This retains
+D2:563–564 as a lower bound for the reused flat workspace at D2:166 and
+D2:341–358. It covers both transposed shapes even if every row has a short tile.
+The host requires positive Python integer dimensions, 32 warps of 32 lanes
+as launched, and `W*E + 32 ≤ INT32_MAX` for the scan and ceiling intermediates.
+For either orientation the tile count is at most `W*E`, so rounding it up to
+32 tasks also fits. Before the guard, each aligned start increases strictly
+from task to task because the final column tile starts below `C`. The host
+checks the final padded start of each orientation, including its row product.
+Flat starts are multiples of 32 with the last at most `2^31 - 32`, since
+`ceil(W*E/32) ≤ 2^26` and `2^26` is divisible by 32.
+
+Run `python3 -B -m unittest scripts.test_d2_aligned_repair` from the repository
+root. The CPU replay checks both source digests and reverses the edits to
+recover the pinned bytes. It calls the public host functions with inert
+allocations, intercepts the V1 launch and replays the scan's address expressions
+and predicates per thread with dummy payloads. At W=2, alignment 2 and
+`rank_in_row=True`, the original thread 64 for E=2 stores result 4 of 4.
+The repaired thread skips both final accesses. At E=3, thread 65 originally
+stores partial 2 of 2 and now stores 2 of 3. The tests also cover full batches,
+short column tiles, multiple iterations and both layouts. Reverting the guard
+or allocation separately restores the respective fault. Removing the host
+check admits `(W,E) = (5,429496723)` despite a padded start exceeding int32.
+
+### Remaining preconditions for #1627
+
+Split-value accumulation must fit its signed type. Alignment arithmetic must
+be valid, including the row sum, rounding, minimum and delta at D2:125–133.
+Other kernel offsets and buffer sizes, including metadata displacement,
+payload strides, token counts and transfer ranges, need independent bounds.
+The host check covers scan indexing only. The replay checks no computed
+prefix values, inter-thread ordering or transfer completion.
+
 ## Remaining obligations
 
 1. The transcription and c1 trial merged in #988; the coordinator closed #183 and #1097 after the acceptance checks. The c1 trial concerns only source structure. No shared frontend or signed row is modified here; V2 typed root remains deferred by cj. The new site requires the explicit `launch_cooperative_grid=True` premise and all signed A9 launch/mapping conditions.
