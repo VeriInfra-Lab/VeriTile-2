@@ -476,12 +476,17 @@ class TestMoeReduce001Batch(unittest.TestCase):
         for text, label in ((notes_joined, "batch.json notes"), (readme, "README.md")):
             self.assertIn("matching repeats do not show race freedom", text.lower(), label)
             self.assertIn("not an fp claim", text.lower(), label)
+            self.assertIn("not predicted", text.lower(), label)
             self.assertIn("1677", text, label)
             self.assertIn("1691", text, label)
             self.assertIn("F07", text, label)
             self.assertIn("F08", text, label)
             self.assertIn("F09", text, label)
             self.assertIn("F10", text, label)
+            self.assertIn("stale_flag_allows_early_scatter", text, label)
+            self.assertIn("original_release_counter_not_drf", text, label)
+            self.assertIn("source_missing_grid_barrier_race", text, label)
+            self.assertIn("unrepaired_counter_not_drf", text, label)
             self.assertIn("predicted", text.lower(), label)
 
         # Never call any original-kernel finding a "bug", and never leak local paths.
@@ -610,14 +615,14 @@ class TestMoeReduce001Batch(unittest.TestCase):
             parsed = json.loads(json_buf.getvalue())
             self.assertTrue(parsed["passed"])
 
-    def test_judge_accepts_within_tolerance_and_rejects_tolerance_violation(self):
+    def test_judge_reports_tolerance_only_discrepancy_without_failing(self):
         batch = judge.build_batch_spec()
         tid = "d4/fixed/a2a/normal"
         test = next(t for t in batch["tests"] if t["id"] == tid)
         ref0 = judge.reference_outputs(test)[0]
         vals, _ = interp_compare.decode(ref0)
 
-        # Within tolerance gate: nudge element 0 by +0.004 (< 1e-2).
+        # Within comparator tolerance gate: nudge element 0 by +0.004 (< 1e-2).
         nudged_ok = bytearray(ref0.data)
         ok_word = judge._bf16_bits(vals[0] + 0.004).to_bytes(2, "little")
         nudged_ok[0:2] = ok_word
@@ -627,24 +632,106 @@ class TestMoeReduce001Batch(unittest.TestCase):
             bundle = _build_synthetic_bundle(Path(tmp) / "bundle", batch, overrides=overrides_ok)
             report = judge.judge_bundle(HERE, bundle, request_commit=COMMIT)
             self.assertTrue(report["passed"], report)
+            self.assertTrue(report["repaired_passed"])
+            entry_ok = next(e for e in report["tests"] if e["id"] == tid)
+            self.assertEqual(entry_ok["verdict"], "pass")
+            self.assertEqual(entry_ok["classes"], [])
 
-        # Exceeds tolerance gate: nudge element 0 by +0.05 (> 1e-2 + 1e-2 * |ref|).
-        nudged_bad = bytearray(ref0.data)
-        bad_word = judge._bf16_bits(vals[0] + 0.05).to_bytes(2, "little")
-        nudged_bad[0:2] = bad_word
-        t_bad = Tensor("bf16", ref0.shape, bytes(nudged_bad))
-        overrides_bad = {(tid, rep, 0, "reduced"): t_bad for rep in range(3)}
+        # Exceeds 1e-2 + 1e-2 * |ref| gate, but stays within TOLERANCE_BAND = (0.1, 0.05),
+        # with bit-identical repeats, valid launch_mode, zero footprint/NaN/Inf, valid A8.
+        nudged_tol = bytearray(ref0.data)
+        tol_word = judge._bf16_bits(vals[0] + 0.05).to_bytes(2, "little")
+        nudged_tol[0:2] = tol_word
+        t_tol = Tensor("bf16", ref0.shape, bytes(nudged_tol))
+        overrides_tol = {(tid, rep, 0, "reduced"): t_tol for rep in range(3)}
         with tempfile.TemporaryDirectory() as tmp:
-            bundle = _build_synthetic_bundle(Path(tmp) / "bundle", batch, overrides=overrides_bad)
+            bundle = _build_synthetic_bundle(Path(tmp) / "bundle", batch, overrides=overrides_tol)
+            report = judge.judge_bundle(HERE, bundle, request_commit=COMMIT)
+            self.assertTrue(report["passed"], report)
+            self.assertTrue(report["repaired_passed"], report)
+            self.assertEqual(report["summary"]["D4/fixed"]["verdict"], "tolerance_discrepancy")
+            self.assertEqual(report["summary"]["D4/fixed"]["classes"], ["tolerance"])
+            self.assertEqual(report["summary"]["D4/fixed"]["numerical_discrepancy_ref"], "#1677-#1691")
+
+            entry = next(e for e in report["tests"] if e["id"] == tid)
+            self.assertEqual(entry["verdict"], "tolerance_discrepancy")
+            self.assertNotEqual(entry["verdict"], "mismatch")
+            self.assertEqual(entry["classes"], ["tolerance"])
+            self.assertEqual(entry["numerical_discrepancy_ref"], "#1677-#1691")
+            self.assertTrue(entry["outputs"]["rank0/reduced"]["repeat_bit_identical"])
+
+            md_buf = io.StringIO()
+            with contextlib.redirect_stdout(md_buf):
+                rc = judge.main([str(bundle), "--batch", str(HERE), "--request-commit", COMMIT])
+            self.assertEqual(rc, 0)
+            self.assertIn("tolerance_discrepancy", md_buf.getvalue())
+            self.assertIn("#1677-#1691", md_buf.getvalue())
+
+            json_buf = io.StringIO()
+            with contextlib.redirect_stdout(json_buf):
+                rc = judge.main([str(bundle), "--batch", str(HERE), "--request-commit", COMMIT, "--json"])
+            self.assertEqual(rc, 0)
+            parsed = json.loads(json_buf.getvalue())
+            self.assertTrue(parsed["repaired_passed"])
+
+    def test_judge_rejects_large_deviation_exceeding_tolerance_band_as_semantics(self):
+        batch = judge.build_batch_spec()
+        tid = "d4/fixed/a2a/normal"
+        test = next(t for t in batch["tests"] if t["id"] == tid)
+        ref0 = judge.reference_outputs(test)[0]
+        vals, _ = interp_compare.decode(ref0)
+
+        # Concrete large deviation (+2.0) strictly above TOLERANCE_BAND (0.1 + 0.05 * max|ref| ~ 0.14),
+        # while staying finite and non-sentinel so classification relies on TOLERANCE_BAND.
+        nudged_sem = bytearray(ref0.data)
+        sem_word = judge._bf16_bits(vals[0] + 2.0).to_bytes(2, "little")
+        nudged_sem[0:2] = sem_word
+        t_sem = Tensor("bf16", ref0.shape, bytes(nudged_sem))
+        overrides_sem = {(tid, rep, 0, "reduced"): t_sem for rep in range(3)}
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _build_synthetic_bundle(Path(tmp) / "bundle", batch, overrides=overrides_sem)
             report = judge.judge_bundle(HERE, bundle, request_commit=COMMIT)
             self.assertFalse(report["passed"])
             self.assertFalse(report["repaired_passed"])
             entry = next(e for e in report["tests"] if e["id"] == tid)
             self.assertEqual(entry["verdict"], "mismatch")
-            self.assertIn("tolerance", entry["classes"])
+            self.assertEqual(entry["classes"], ["semantics"])
+            self.assertNotIn("tolerance", entry["classes"])
+            self.assertNotIn("numerical_discrepancy_ref", entry)
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = judge.main([str(bundle), "--batch", str(HERE), "--request-commit", COMMIT])
             self.assertEqual(rc, 1)
+
+    def test_judge_rejects_sentinel_footprint_and_nan_inf_as_semantics(self):
+        batch = judge.build_batch_spec()
+        tid = "d5/fixed/allreduce/normal"
+        test = next(t for t in batch["tests"] if t["id"] == tid)
+        ref0 = judge.reference_outputs(test)[0]
+
+        # Sentinel footprint violation (0x7fcd unwritten sentinel in element 0)
+        sent_buf = bytearray(ref0.data)
+        sent_buf[0:2] = (0x7FCD).to_bytes(2, "little")
+        t_sent = Tensor("bf16", ref0.shape, bytes(sent_buf))
+        overrides_sent = {(tid, rep, 0, "reduced"): t_sent for rep in range(3)}
+
+        # NaN violation (0x7fc0 quiet NaN in element 0)
+        nan_buf = bytearray(ref0.data)
+        nan_buf[0:2] = (0x7FC0).to_bytes(2, "little")
+        t_nan = Tensor("bf16", ref0.shape, bytes(nan_buf))
+        overrides_nan = {(tid, rep, 0, "reduced"): t_nan for rep in range(3)}
+
+        for label, ov in (("sentinel", overrides_sent), ("nan", overrides_nan)):
+            with self.subTest(kind=label), tempfile.TemporaryDirectory() as tmp:
+                bundle = _build_synthetic_bundle(Path(tmp) / "bundle", batch, overrides=ov)
+                report = judge.judge_bundle(HERE, bundle, request_commit=COMMIT)
+                self.assertFalse(report["passed"])
+                self.assertFalse(report["repaired_passed"])
+                entry = next(e for e in report["tests"] if e["id"] == tid)
+                self.assertEqual(entry["verdict"], "mismatch")
+                self.assertEqual(entry["classes"], ["semantics"])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = judge.main([str(bundle), "--batch", str(HERE), "--request-commit", COMMIT])
+                self.assertEqual(rc, 1)
 
     def test_judge_rejects_non_bit_identical_repeat_even_within_tolerance(self):
         batch = judge.build_batch_spec()

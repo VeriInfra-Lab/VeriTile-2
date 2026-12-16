@@ -411,7 +411,8 @@ def run_d4(rank, ranks, inputs, outputs, launch):
                     n_chunks=geom["n_chunks"],
                     persistent=geom["persistent"],
                 )
-                # Quiescent point between calls isolates F08 (gemm_done_flag reset order)
+                # Quiescent point between calls isolates D4 ledger row F08
+                # (`stale_flag_allows_early_scatter`: gemm_done_flag reset order)
                 # from unproved cross-rank inter-call buffer/signal reuse.
                 td_utils.nvshmem_barrier_all_on_stream(torch.cuda.current_stream())
                 torch.cuda.synchronize()
