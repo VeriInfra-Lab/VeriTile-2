@@ -31,7 +31,6 @@ def next (a : Agent) : PC → Next PC
 
 def kernel : Launch PC :=
   { FetchAddObservation.launch putCellWrites with
-    reach := .ownRank
     program a := ⟨fun _ => emptySegment a, fun pc _ => next a pc⟩ }
 
 private def Legal (a : Agent) (x : Emission) : Prop :=

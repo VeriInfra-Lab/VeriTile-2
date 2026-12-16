@@ -52,3 +52,24 @@ theorem realized_continues (q : RingQueue) (l : Launch P) (s : DistState)
 #print_trust_assumptions never_stuck
 
 end VeriTile.Dist.Protocol.RingQueue
+
+/--
+info: Trust assumptions used by VeriTile.Dist.Protocol.RingQueue.realized_continues:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Dist.Protocol.RingQueue.realized_continues
+
+/--
+info: Trust assumptions used by VeriTile.Dist.Protocol.RingQueue.continues:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Dist.Protocol.RingQueue.continues
+
+/--
+info: Trust assumptions used by VeriTile.Dist.Protocol.RingQueue.never_stuck:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Dist.Protocol.RingQueue.never_stuck

@@ -26,7 +26,7 @@ def cycle : Launch PC where
     | .done => .finish⟩
   start a := if a = first ∨ a = second then some .start else none
   symm := fun _ => true
-  reach := .ownRank
+  reach := .global
   gridRank := fun _ => 1
   abstractInitial := fun _ => 0
   roster := fun _ => none
