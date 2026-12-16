@@ -657,6 +657,7 @@ globs = [
   "tests.lean.dist.SegmentFootprint",
   "tests.lean.dist.OfStmtsIndependent",
   "tests.lean.dist.TrustAssumptions",
+  "tests.lean.dist.K6FenceProbe",
   "tests.lean.dist.TileLangSyncWitness",
   "tests.lean.dist.TrustAssumptionCollision",
   "tests.lean.dist.TrustAssumptionDuplicateImports",
