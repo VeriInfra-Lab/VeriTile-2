@@ -744,6 +744,7 @@ globs = [
   "tests.lean.dist.T03Overlap",
   "tests.lean.dist.T03OverlapSigned",
   "tests.lean.dist.T03HostDomain",
+  "tests.lean.dist.T03Symbolic",
   "tests.lean.dist.T03HostReuse",
   "tests.lean.dist.T03ChunkedPolling",
   "tests.lean.dist.T03HostFindings",

@@ -433,7 +433,7 @@ else
              "lake build bench.dist.tutorials.T03.Proofs.WaitingCta tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta"
              "lake build bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid"
              "lake build bench.dist.tutorials.T03.Proofs.RoundOrder tests.lean.dist.T03Overlap tests.lean.dist.T03OverlapSigned"
-             "lake build bench.dist.tutorials.T03.Proofs.HostOverlapResult bench.dist.tutorials.T03.Proofs.HostOverlapWitness tests.lean.dist.T03HostDomain tests.lean.dist.T03HostReuse"
+             "lake build bench.dist.tutorials.T03.Proofs.HostOverlapResult bench.dist.tutorials.T03.Proofs.HostOverlapWitness tests.lean.dist.T03HostDomain bench.dist.tutorials.T03.Proofs.SymbolicWitness tests.lean.dist.T03Symbolic tests.lean.dist.T03HostReuse"
              "lake build tests.lean.dist.T03ChunkedPolling"
              "lake build bench.dist.tutorials.T03.Proofs.HostFindings tests.lean.dist.T03HostFindings")
   commands+=("lake build bench.dist.tutorials.T04.Kernels bench.dist.tutorials.T04.QuantKernels bench.dist.tutorials.T04.Proofs.QuantSafety tests.lean.dist.Tutorial04QuantSafety bench.dist.tutorials.T04.Proofs.QuantFinalMemory tests.lean.dist.T04QuantFinalMemory"
