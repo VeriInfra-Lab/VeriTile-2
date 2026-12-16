@@ -537,6 +537,13 @@ info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeo
 #print_trust_assumptions VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_sound
 
 /--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_sound:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_sound
+
+/--
 info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_implements_all:
   none
 -/
