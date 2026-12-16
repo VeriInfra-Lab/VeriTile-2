@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import sys
 
-from gpurun.platform_facts import require_platform
+from gpurun.platform_facts import a8_link_failures, require_platform
 from gpurun.run import load_batch
 from .compare import compare
 from .report import read_if_present
@@ -45,6 +45,13 @@ def build(request_dir, bundle_dir, references=None):
         status = manifest['tests'].get(test['id'], 'not_run')
         if status != 'ok':
             rows.append({'test': test['id'], 'output': None, 'status': status, 'against': None, 'passed': False})
+            continue
+        meta_path = bundle / test['id'] / 'meta.json'
+        meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+        a8_errors = a8_link_failures(batch, test, meta)
+        if a8_errors:
+            rows.append({'test': test['id'], 'output': None, 'status': status, 'against': None,
+                         'passed': False, 'error': '; '.join(a8_errors)})
             continue
         for spec in test['outputs']:
             row = {'test': test['id'], 'output': spec['name'], 'status': status,

@@ -356,6 +356,44 @@ class StrictJudge(unittest.TestCase):
         self.assertEqual(by_id['t06/logical_nodes/harness_context']['verdict'], 'different')
         self.assertEqual(by_id['t06/logical_nodes/harness_context']['outputs']['rank1/reduced'][0]['max_ulp'], 1)
 
+    def test_a8_decision_rule_fails_t06_and_leaves_t03_passing(self):
+        for test in gpurun_run.load_batch(BATCH_DIR)['tests']:
+            self.edit(f"{test['id']}/meta.json",
+                      lambda m: m['platform']['cudaDevP2PAttrNativeAtomicSupported'].update({'0->1': False}))
+        report = t0306_judge.judge_bundle(BATCH_DIR, self.bundle, expected_commit=COMMIT_HEX)
+        self.assertFalse(report['passed'])
+        by_id = {entry['test']: entry for entry in report['results']}
+        for test_id, entry in by_id.items():
+            if test_id.startswith('t03/'):
+                self.assertEqual(entry['verdict'], 'equal')
+            elif test_id == 't06/logical_nodes/tutorial_context':
+                self.assertEqual(entry['verdict'], 'failed as predicted')
+            else:
+                self.assertIn('A8', entry['verdict'])
+                self.assertIn('0->1', entry['verdict'])
+
+    def test_pinned_archive_exempts_t06_from_a8_check(self):
+        self.edit('t06/one_node/harness_context/meta.json',
+                  lambda m: m['platform']['cudaDevP2PAttrNativeAtomicSupported'].update({'0->1': False, '1->0': True}))
+        digest = hashlib.sha256((self.bundle / 'manifest.json').read_bytes()).hexdigest()
+        pins = dict(expected_commit=COMMIT_HEX, expected_manifest_sha256=digest)
+
+        unpatched = t0306_judge.judge_bundle(BATCH_DIR, self.bundle, **pins)
+        self.assertFalse(unpatched['passed'])
+        unpatched_entry = {r['test']: r for r in unpatched['results']}['t06/one_node/harness_context']
+        self.assertIn('A8', unpatched_entry['verdict'])
+        self.assertIn('0->1', unpatched_entry['verdict'])
+        self.assertIn('a8_failures', unpatched_entry)
+        self.assertTrue(unpatched_entry['a8_failures'])
+
+        archive_entry = dict(batch_id=BATCH_DIR.name, request_commit=COMMIT_HEX, manifest_sha256=digest)
+        with mock.patch.object(t0306_judge, 'RECORDED_SUITE', (archive_entry,)):
+            archived = t0306_judge.judge_bundle(BATCH_DIR, self.bundle, **pins)
+        self.assertTrue(archived['passed'])
+        archived_entry = {r['test']: r for r in archived['results']}['t06/one_node/harness_context']
+        self.assertNotIn('a8_failures', archived_entry)
+        self.assertEqual(archived_entry['verdict'], 'equal')
+
 
 if __name__ == '__main__':
     unittest.main()
