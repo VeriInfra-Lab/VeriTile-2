@@ -99,6 +99,8 @@ These registry rows have no direct surface call in the selected roots or belong 
 | TileScale host | Host operation of TileScale | `set_signal`, `wait_eq` |
 | common_ops (host) | Called by tutorial host code | `set_signal`, `wait_eq` |
 
+**Claim boundary (DL-37, [#1476](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1476), [#976](https://github.com/VeriInfra-Lab/VeriTile-2/issues/976)).** Front-end elaboration covers only the supported distributed subset and accepted forms; where a source construct is refused by the front end (including K6's FP8 computed-pointer cast and D3's refused source shapes), the refused path has no machine-checked source-to-event projection or correctness theorem.
+
 ## Reproduce the coverage check
 
 From the repository root, run the following Python block. It rebuilds the set of keys and the distinct-root counts from the committed generated census, including the recorded cross-file edges. A new or missing primitive, a changed count, or a new registry row without a disposition fails the check.

@@ -144,6 +144,21 @@ class Gpurun(unittest.TestCase):
         self.assertEqual(len(environment.mismatches({'nodes': 2}, h800)), 1)
         self.assertEqual(len(environment.mismatches({'env': 'cutile'}, h800)), 1)
 
+    def test_standalone_triton_releases(self):
+        request = {'sm': 90, 'gpus': 1, 'env': 'triton-3.7.1'}
+        previous = dict(request, env='triton')
+        system = {'gpus': [{'name': 'H800', 'sm': 90}] * 2, 'versions': {'triton': '3.7.1'}}
+        old = dict(system, versions={'triton': '3.5.1'})
+        self.assertEqual(environment.mismatches(previous, old), [])
+        self.assertEqual(environment.mismatches(request, system), [])
+        self.assertTrue(environment.mismatches(previous, system))
+        self.assertTrue(environment.mismatches(request, old))
+        for versions in ({}, {'triton': '3.7.1+local'},
+                         {'triton': '3.7.1', 'triton_dist': '3.7.1+git7908e4ea'}):
+            with self.subTest(versions=versions):
+                self.assertTrue(environment.mismatches(request, dict(system, versions=versions)))
+        self.assertTrue(environment.mismatches(dict(request, gpus=2), system))
+
     def test_command_line(self):
         command = [sys.executable, '-m', 'gpurun']
         env = dict(os.environ, PYTHONPATH=str(SCRIPTS))
