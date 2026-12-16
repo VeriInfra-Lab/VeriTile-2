@@ -210,31 +210,96 @@ theorem sample_roles :
     simp [WholeGrid.launch, WholeGrid.isActive_reader Bool.false 2 3 r (pid := 0) (by decide)]
 
 #axiomsClean sample_roles
+/--
+info: Trust assumptions used by sample_roles:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions sample_roles
 
 #axiomsClean k10_of_size
+/--
+info: Trust assumptions used by k10_of_size:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k10_of_size
 #axiomsClean k11_of_size
+/--
+info: Trust assumptions used by k11_of_size:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k11_of_size
 #axiomsClean t05_two_rank
+/--
+info: Trust assumptions used by t05_two_rank:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions t05_two_rank
 #axiomsClean hostJob
+/--
+info: Trust assumptions used by hostJob:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions hostJob
 #axiomsClean shardJob
+/--
+info: Trust assumptions used by shardJob:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions shardJob
 #axiomsClean gridJob
+/--
+info: Trust assumptions used by gridJob:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions gridJob
 #axiomsClean k12_of_size
+/--
+info: Trust assumptions used by k12_of_size:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k12_of_size
 #axiomsClean t06_four_only
+/--
+info: Trust assumptions used by t06_four_only:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions t06_four_only
 #axiomsClean k13_of_size
+/--
+info: Trust assumptions used by k13_of_size:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k13_of_size
 #axiomsClean k14_of_size
+/--
+info: Trust assumptions used by k14_of_size:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k14_of_size
 #axiomsClean t06_host
+/--
+info: Trust assumptions used by t06_host:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions t06_host
 #axiomsClean t06_grid
+/--
+info: Trust assumptions used by t06_grid:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions t06_grid
 
 end VeriTile.Tests.RankJobMiddle

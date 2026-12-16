@@ -99,10 +99,25 @@ theorem d6_two :
     (by decide) (by decide) rfl, rfl, rfl⟩
 
 #axiomsClean d6_job
+/--
+info: Trust assumptions used by d6_job:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions d6_job
 #axiomsClean d6_prepare
+/--
+info: Trust assumptions used by d6_prepare:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions d6_prepare
 #axiomsClean d6_two
+/--
+info: Trust assumptions used by d6_two:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions d6_two
 
 end

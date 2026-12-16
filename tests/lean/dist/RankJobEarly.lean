@@ -53,8 +53,18 @@ theorem k1_fixture (rd : DL.WaitReading) :
   ⟨hostInit_hostState, k1_of_hostInit rd physicalWriter hostInit_hostState⟩
 
 #axiomsClean k1_of_hostInit
+/--
+info: Trust assumptions used by k1_of_hostInit:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k1_of_hostInit
 #axiomsClean k1_fixture
+/--
+info: Trust assumptions used by k1_fixture:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k1_fixture
 end K1
 
@@ -81,8 +91,18 @@ theorem k2_fixture :
   ⟨Example.initialized, k2_of_size (by decide) 2 Example.writer rfl⟩
 
 #axiomsClean k2_of_size
+/--
+info: Trust assumptions used by k2_of_size:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k2_of_size
 #axiomsClean k2_fixture
+/--
+info: Trust assumptions used by k2_fixture:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k2_fixture
 end K2
 
@@ -114,8 +134,18 @@ theorem k3_fixture (reach : ShmemReach) :
   ⟨fixture_initK3, fixture_inputs, k3_of_size 128 reach _ rfl⟩
 
 #axiomsClean k3_of_size
+/--
+info: Trust assumptions used by k3_of_size:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k3_of_size
 #axiomsClean k3_fixture
+/--
+info: Trust assumptions used by k3_fixture:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k3_fixture
 end K3
 
@@ -146,8 +176,18 @@ theorem k4_fixture (reach : ShmemReach) :
   ⟨fixture_initK4, fixture_inputs, k4_of_size 1024 reach _ rfl⟩
 
 #axiomsClean k4_of_size
+/--
+info: Trust assumptions used by k4_of_size:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k4_of_size
 #axiomsClean k4_fixture
+/--
+info: Trust assumptions used by k4_fixture:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k4_fixture
 end K4
 end VeriTile.Tests.RankJobEarly

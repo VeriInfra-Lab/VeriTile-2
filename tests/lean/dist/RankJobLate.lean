@@ -132,18 +132,53 @@ theorem d2_p1 (w : CellWrites) :
 end D2
 
 #axiomsClean t07_jobs
+/--
+info: Trust assumptions used by t07_jobs:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions t07_jobs
 #axiomsClean t07_multiNode
+/--
+info: Trust assumptions used by t07_multiNode:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions t07_multiNode
 #axiomsClean d1_job
+/--
+info: Trust assumptions used by d1_job:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions d1_job
 #axiomsClean d1_three
+/--
+info: Trust assumptions used by d1_three:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions d1_three
 #axiomsClean d2_job
+/--
+info: Trust assumptions used by d2_job:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions d2_job
 #axiomsClean d2_two
+/--
+info: Trust assumptions used by d2_two:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions d2_two
 #axiomsClean d2_p1
+/--
+info: Trust assumptions used by d2_p1:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions d2_p1
 
 end VeriTile.Tests.RankJobLate

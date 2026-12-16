@@ -23,6 +23,11 @@ theorem RankJob.unique_rank {l : Launch P} {s : DistState} (job : RankJob n l s)
   ⟨⟨a.rankOf, job.bounded a active⟩, rfl, fun _ h => Fin.ext h.symm⟩
 
 #axiomsClean RankJob.unique_rank
+/--
+info: Trust assumptions used by RankJob.unique_rank:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions RankJob.unique_rank
 
 end VeriTile.Dist
