@@ -17,6 +17,7 @@ Exit codes:
 """
 import argparse
 import json
+import math
 from pathlib import Path
 import struct
 import subprocess
@@ -55,6 +56,14 @@ def _int_list_to_i32_tensor(vals, shape=None):
     shape = (len(vals),) if shape is None else tuple(shape)
     raw = b''.join(int(v).to_bytes(4, 'little', signed=True) for v in vals)
     return Tensor('int32', shape, raw)
+
+
+def _is_all_nan(tensor):
+    """Return True iff `tensor` is floating-point, non-empty, and every cell is NaN."""
+    if tensor.dtype != 'bf16' and tensor.dtype not in interp_compare.FLOAT_CODES:
+        return False
+    vals, _ = interp_compare.decode(tensor)
+    return bool(vals) and all(math.isnan(v) for v in vals)
 
 
 def build_lean_payload(batch, sample_count=16):
@@ -153,11 +162,12 @@ def _expand_t08_logical(bits_flat, rows_local_logical, cols_logical, row_repeat,
 
 
 def _load_gpu_outputs(bundle_dir, test):
-    """Read distinct observed tensors per `(rank, output_name)` from a GPU result bundle."""
+    """Read `(status, outputs)` per `(rank, output_name)` from a GPU result bundle."""
     tdir = Path(bundle_dir) / test['id']
     meta = json.loads((tdir / 'meta.json').read_text())
-    if meta.get('status') != 'ok':
-        return None
+    status = meta.get('status')
+    if status != 'ok':
+        return status, None
     out = {}
     for rank in range(test['ranks']):
         for spec in test['outputs']:
@@ -168,10 +178,10 @@ def _load_gpu_outputs(bundle_dir, test):
                 for d in digests
             ]
             out[rank, spec['name']] = tensors
-    return out
+    return status, out
 
 
-def _compare_t04_case(test, lean_entry, gpu_outputs=None):
+def _compare_t04_case(test, lean_entry, gpu_outputs=None, gpu_status=None):
     model = batch_judge.model_allowed_outputs(test)
     launch = test['launch']
     m, n, g, topk = launch['M'], launch['N'], launch['G'], launch['topk']
@@ -180,6 +190,14 @@ def _compare_t04_case(test, lean_entry, gpu_outputs=None):
 
     outputs_cmp = {}
     mismatches = []
+
+    if gpu_status is not None and gpu_status != 'ok':
+        mismatches.append({
+            'mode': 'gpu_bundle',
+            'source': 'gpu_bundle',
+            'class': 'runtime',
+            'detail': f'GPU bundle status is {gpu_status!r}',
+        })
 
     for mode_key in ('s4_unquiet', 's4_quiet'):
         mode_data = lean_entry[mode_key]
@@ -210,29 +228,57 @@ def _compare_t04_case(test, lean_entry, gpu_outputs=None):
             }
             for name, ten in interp_tensors.items():
                 refs = model['allowed'][r][name]
+                sentinel = sentinel_by_name.get(name)
+                all_nan = _is_all_nan(ten)
                 ok, category, detail = batch_judge.classify_tensor(
-                    test, name, ten, refs, sentinel_by_name.get(name),
+                    test, name, ten, refs, sentinel,
                 )
                 exact_sha = ten.sha256() in {ref.sha256() for ref in refs}
+                python_ok = ok and exact_sha
+                gpu_ok = True
                 rec = {
                     'interp_sha256': ten.sha256(),
                     'python_allowed_sha256': [ref.sha256() for ref in refs],
                     'exact_sha256_match': exact_sha,
-                    'passed': ok and exact_sha,
-                    'class': None if (ok and exact_sha) else (category or 'semantics'),
+                    'nan_only': all_nan,
+                    'passed': python_ok,
+                    'class': None if python_ok else (category or 'semantics'),
                     'max_abs': detail['checks']['max_abs'],
                     'max_ulp': detail['checks']['max_ulp'],
                 }
                 if gpu_outputs is not None:
                     g_tens = gpu_outputs[r, name]
-                    rec['gpu_exact_sha256_match'] = all(g.sha256() == ten.sha256() for g in g_tens)
+                    gpu_exact = all(g.sha256() == ten.sha256() for g in g_tens)
+                    gpu_cmp = all(
+                        interp_compare.compare(g, ten, sentinel)['passed'] for g in g_tens
+                    )
+                    rec['gpu_exact_sha256_match'] = gpu_exact
+                    rec['gpu_compare_passed'] = gpu_cmp
+                    gpu_ok = gpu_cmp and (all_nan or gpu_exact)
+                    if not gpu_ok:
+                        rec['passed'] = False
+                        rec['class'] = rec['class'] or 'semantics'
+                        mismatches.append({
+                            'mode': mode_key,
+                            'rank': r,
+                            'output': name,
+                            'source': 'gpu_bundle',
+                            'class': 'semantics',
+                            'detail': {
+                                'interp_sha256': ten.sha256(),
+                                'gpu_sha256': [g.sha256() for g in g_tens],
+                                'gpu_exact_sha256_match': gpu_exact,
+                                'gpu_compare_passed': gpu_cmp,
+                            },
+                        })
+                rec['status'] = ('nan_only' if all_nan else 'agree') if rec['passed'] else 'mismatch'
                 outputs_cmp[f'{mode_key}/rank{r}/{name}'] = rec
-                if not rec['passed']:
+                if not python_ok:
                     mismatches.append({
                         'mode': mode_key,
                         'rank': r,
                         'output': name,
-                        'class': rec['class'],
+                        'class': category or 'semantics',
                         'detail': detail,
                     })
 
@@ -256,10 +302,15 @@ def _compare_t04_case(test, lean_entry, gpu_outputs=None):
             'detail': cta_probe,
         })
 
+    all_outputs_nan_only = bool(outputs_cmp) and all(rec['nan_only'] for rec in outputs_cmp.values())
+    status = 'mismatch' if mismatches else ('nan_only' if all_outputs_nan_only else 'agree')
+
     return {
         'id': test['id'],
         'tutorial': '04',
-        'agreement': len(mismatches) == 0,
+        'status': status,
+        'nan_only': all_outputs_nan_only,
+        'agreement': status == 'agree',
         'mismatches': mismatches,
         'k7_admits': lean_entry['k7_admits'],
         'python_schedules_explored': model['schedules_explored'],
@@ -286,7 +337,7 @@ def _compare_t04_case(test, lean_entry, gpu_outputs=None):
     }
 
 
-def _compare_t08_case(test, lean_entry, gpu_outputs=None):
+def _compare_t08_case(test, lean_entry, gpu_outputs=None, gpu_status=None):
     model = batch_judge.model_allowed_outputs(test)
     launch = test['launch']
     m, n = launch['M'], launch['N']
@@ -299,6 +350,14 @@ def _compare_t08_case(test, lean_entry, gpu_outputs=None):
     mismatches = []
     outputs_cmp = {}
 
+    if gpu_status is not None and gpu_status != 'ok':
+        mismatches.append({
+            'mode': 'gpu_bundle',
+            'source': 'gpu_bundle',
+            'class': 'runtime',
+            'detail': f'GPU bundle status is {gpu_status!r}',
+        })
+
     for mode_key in ('reduced_bf16_storage', 'reduced_binary64_unrounded'):
         for r in range(2):
             refs = model['allowed'][r]['reduced']
@@ -310,11 +369,14 @@ def _compare_t08_case(test, lean_entry, gpu_outputs=None):
             interp_shas = [t.sha256() for t in interp_variants]
             per_variant = []
             for ten in interp_variants:
+                all_nan = _is_all_nan(ten)
                 ok, category, detail = batch_judge.classify_tensor(test, 'reduced', ten, refs, sentinel)
                 exact_sha = ten.sha256() in set(ref_shas)
+                gpu_ok = True
                 vrec = {
                     'interp_sha256': ten.sha256(),
                     'exact_sha256_match': exact_sha,
+                    'nan_only': all_nan,
                     'passed': ok,
                     'class': None if ok else category,
                     'max_abs': detail['checks']['max_abs'],
@@ -324,10 +386,17 @@ def _compare_t08_case(test, lean_entry, gpu_outputs=None):
                 }
                 if gpu_outputs is not None:
                     g_tens = gpu_outputs[r, 'reduced']
-                    vrec['gpu_exact_sha256_match'] = all(g.sha256() == ten.sha256() for g in g_tens)
-                    vrec['gpu_compare_passed'] = all(
+                    gpu_exact = all(g.sha256() == ten.sha256() for g in g_tens)
+                    gpu_cmp = all(
                         interp_compare.compare(g, ten, sentinel)['passed'] for g in g_tens
                     )
+                    vrec['gpu_exact_sha256_match'] = gpu_exact
+                    vrec['gpu_compare_passed'] = gpu_cmp
+                    if mode_key == 'reduced_bf16_storage':
+                        gpu_ok = gpu_cmp and (all_nan or gpu_exact)
+                        if not gpu_ok:
+                            vrec['passed'] = False
+                vrec['status'] = ('nan_only' if all_nan else 'agree') if vrec['passed'] else 'mismatch'
                 per_variant.append(vrec)
                 if not ok:
                     mismatches.append({
@@ -337,6 +406,31 @@ def _compare_t08_case(test, lean_entry, gpu_outputs=None):
                         'class': category,
                         'detail': detail,
                     })
+            if gpu_outputs is not None and mode_key == 'reduced_bf16_storage':
+                variant_all_nan = bool(interp_variants) and all(_is_all_nan(v) for v in interp_variants)
+                for g in gpu_outputs[r, 'reduced']:
+                    matched_cmp = any(
+                        interp_compare.compare(g, v, sentinel)['passed'] for v in interp_variants
+                    )
+                    matched_exact = any(g.sha256() == v.sha256() for v in interp_variants)
+                    if not matched_cmp or (not variant_all_nan and not matched_exact):
+                        _, gpu_cat, gpu_detail = batch_judge.classify_tensor(
+                            test, 'reduced', g, interp_variants, sentinel,
+                        )
+                        mismatches.append({
+                            'mode': mode_key,
+                            'rank': r,
+                            'output': 'reduced',
+                            'source': 'gpu_bundle',
+                            'class': gpu_cat or 'tolerance',
+                            'detail': {
+                                'gpu_sha256': g.sha256(),
+                                'interp_sha256': interp_shas,
+                                'gpu_exact_sha256_match': matched_exact,
+                                'gpu_compare_passed': matched_cmp,
+                                'classify': gpu_detail,
+                            },
+                        })
             outputs_cmp[f'{mode_key}/rank{r}/reduced'] = {
                 'interp_allowed_sha256': interp_shas,
                 'python_allowed_sha256': ref_shas,
@@ -385,10 +479,16 @@ def _compare_t08_case(test, lean_entry, gpu_outputs=None):
     if stale['truncated'] or stale['deadlocks'] != 0 or not stale['observed_stale_sentinel']:
         mismatches.append({'mode': 's4_handoff_stale_ready', 'class': 'semantics', 'detail': stale})
 
+    all_variants = [v for out in outputs_cmp.values() for v in out['variants']]
+    all_outputs_nan_only = bool(all_variants) and all(v['nan_only'] for v in all_variants)
+    status = 'mismatch' if mismatches else ('nan_only' if all_outputs_nan_only else 'agree')
+
     return {
         'id': test['id'],
         'tutorial': '08',
-        'agreement': len(mismatches) == 0,
+        'status': status,
+        'nan_only': all_outputs_nan_only,
+        'agreement': status == 'agree',
         'mismatches': mismatches,
         'k19_admits': lean_entry['k19_admits'],
         'k21_admits': lean_entry['k21_admits'],
@@ -409,16 +509,19 @@ def compare_results(batch, lean_data, gpu_bundle=None):
     reports = []
     for test in batch['tests']:
         tid = test['id']
-        gpu_out = _load_gpu_outputs(gpu_bundle, test) if gpu_bundle is not None else None
+        if gpu_bundle is not None:
+            gpu_status, gpu_out = _load_gpu_outputs(gpu_bundle, test)
+        else:
+            gpu_status, gpu_out = None, None
         if test['launch']['tutorial'] == '04':
             if tid not in t04_by_id:
                 raise ValueError(f'missing T04 Lean result for {tid}')
-            reports.append(_compare_t04_case(test, t04_by_id[tid], gpu_outputs=gpu_out))
+            reports.append(_compare_t04_case(test, t04_by_id[tid], gpu_outputs=gpu_out, gpu_status=gpu_status))
         else:
             if tid not in t08_by_id:
                 raise ValueError(f'missing T08 Lean result for {tid}')
-            reports.append(_compare_t08_case(test, t08_by_id[tid], gpu_outputs=gpu_out))
-    passed = all(r['agreement'] for r in reports)
+            reports.append(_compare_t08_case(test, t08_by_id[tid], gpu_outputs=gpu_out, gpu_status=gpu_status))
+    passed = all(r['status'] in ('agree', 'nan_only') for r in reports)
     return {
         'batch_id': batch['batch_id'],
         'passed': passed,
@@ -430,7 +533,7 @@ def render_markdown(report):
     lines = [
         f"VeriTile interpreter comparison for `{report['batch_id']}` (passed={report['passed']})",
         '',
-        '| Test ID | Tutorial | Agreement | Details |',
+        '| Test ID | Tutorial | Status | Details |',
         '| --- | --- | --- | --- |',
     ]
     for t in report['tests']:
@@ -451,14 +554,19 @@ def render_markdown(report):
         else:
             cl = t['s4_handoff_cleared']
             st = t['s4_handoff_stale_ready']
+            lead = (
+                'K19+K21 Binary64 all-NaN (NaN propagation only; no numerical comparison)'
+                if t['nan_only']
+                else 'K19+K21 Binary64 exact match'
+            )
             detail = (
-                f"K19+K21 Binary64 exact match; source_rounded admits={t['k19_admits']['source_rounded']}; "
+                f"{lead}; source_rounded admits={t['k19_admits']['source_rounded']}; "
                 f"bf16_storage⊂python={t['bf16_storage_strict_subset_of_python']}; "
                 f"union==python={t['union_modes_equal_python_allowed_set']}; "
                 f"S4 handoff cleared={cl['complete_schedules']} (truncated={cl['truncated']}), "
                 f"stale_sentinel={st['observed_stale_sentinel']}"
             )
-        status = 'agree' if t['agreement'] else 'MISMATCH'
+        status = {'agree': 'agree', 'nan_only': 'nan_only', 'mismatch': 'MISMATCH'}[t['status']]
         lines.append(f"| `{t['id']}` | T{t['tutorial']} | {status} | {detail} |")
     return '\n'.join(lines)
 
