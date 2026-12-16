@@ -4,6 +4,7 @@ The sequential side waits for both ready words on its consumer stream before
 launching K17. K17 retains its per-tile guards on both sides. The redundant
 checks are a harness-level difference from SeqLaunch.lean's pure GEMM phase.
 """
+from contextlib import nullcontext
 from hashlib import sha256
 import importlib.util
 import os
@@ -39,7 +40,7 @@ def _validate(torch, rank, ranks, inputs, outputs, launch):
             raise ValueError('V3.7 requires matching contiguous FP16 tensors')
 
 
-def run(rank, ranks, inputs, outputs, launch):
+def run(rank, ranks, inputs, outputs, launch, *, timer=None):
     import torch
     import triton
     from triton_dist.utils import (finalize_distributed, initialize_distributed, nvshmem_barrier_all_on_stream,
@@ -63,25 +64,26 @@ def run(rank, ranks, inputs, outputs, launch):
         try:
             ready = nvshmem_create_tensor((ranks,), torch.int64)
             try:
-                for side in ('original', 'candidate'):
+                for side in timer if timer is not None else ('original', 'candidate'):
                     gathered.zero_()
                     ready.zero_()
                     gathered[rank * rows:(rank + 1) * rows].copy_(a)
                     nvshmem_barrier_all_on_stream(current)
-                    t07.publish_ready[(1,)](ready[rank:], value, rank)
-                    producer.wait_stream(current)
-                    with torch.cuda.stream(producer):
-                        t07.put_segment_signal[(1,)](gathered, ready, rank, rows * k,
-                                                     a.element_size(), value, 1 - rank)
-                    if side == 'original':
-                        for peer in range(ranks):
-                            t07.await_forward[(1,)](ready[peer:], value)
-                    t07.kernel_consumer_gemm_persistent[tuple(launch['grid'])](
-                        gathered, b, outputs[side], m, n, k, rank, ranks, ready, comm,
-                        launch['BLOCK_M'], launch['BLOCK_N'], launch['BLOCK_K'], launch['group_size_m'],
-                        False, NUM_SMS=launch['NUM_SMS'], ready_value=value, local_world_size=ranks,
-                        num_stages=launch['num_stages'], num_warps=launch['num_warps'])
-                    current.wait_stream(producer)
+                    with timer.measure(side) if timer is not None else nullcontext():
+                        t07.publish_ready[(1,)](ready[rank:], value, rank)
+                        producer.wait_stream(current)
+                        with torch.cuda.stream(producer):
+                            t07.put_segment_signal[(1,)](gathered, ready, rank, rows * k,
+                                                         a.element_size(), value, 1 - rank)
+                        if side == 'original':
+                            for peer in range(ranks):
+                                t07.await_forward[(1,)](ready[peer:], value)
+                        t07.kernel_consumer_gemm_persistent[tuple(launch['grid'])](
+                            gathered, b, outputs[side], m, n, k, rank, ranks, ready, comm,
+                            launch['BLOCK_M'], launch['BLOCK_N'], launch['BLOCK_K'], launch['group_size_m'],
+                            False, NUM_SMS=launch['NUM_SMS'], ready_value=value, local_world_size=ranks,
+                            num_stages=launch['num_stages'], num_warps=launch['num_warps'])
+                        current.wait_stream(producer)
                     nvshmem_barrier_all_on_stream(current)
                     torch.cuda.synchronize()
             finally:
