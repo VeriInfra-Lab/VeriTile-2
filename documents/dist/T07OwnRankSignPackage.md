@@ -3,7 +3,7 @@
 ### 要你看的地方
 
 1. 本草案在已签 `.global` 行 `217–220` 旁新增 `4` 条 T07（`K17`/`K18`）`ownRank` 伴随定理，拟定行号/ID **`333–336`**（排在 `#1811` `325–329` 与 D4 `#1891` `330–332` 之后；若 `#1811` 签入行数少于 `5` 行则整体下移）。
-2. 基线为 `fork/main` `790a08477`（`FrozenStatements.tsv` `324` 行/`316` 条，`FrozenDefinitions.tsv` `5,452` 行/`5,449` 条，`FrozenWitnesses.tsv` `321` 行，`SourceTrustPrints.tsv` `124` 行至 ID `324`），已签行 `217–220` 与全部冻结表零改动。
+2. 基线为 `fork/main` `5a79ca45e`（`FrozenStatements.tsv` `324` 行/`316` 条，`FrozenDefinitions.tsv` `5,452` 行/`5,449` 条，`FrozenWitnesses.tsv` `321` 行，`SourceTrustPrints.tsv` `124` 行至 ID `324`），已签行 `217–220` 与全部冻结表零改动。
 3. 定义闭包 `1,670` 项：`0` 项变更、`2` 项新增（`launchOwnRank`、`skipWaitLaunchOwnRank`，仅将 `reach` 改为 `.ownRank`）；`4` 条候选定理替换 launch 后与行 `217–220` `Expr.equal` 完全一致，声明与定义指纹均复算一致。
 4. 信任打印与行 `217–220` 匹配：前两条为 `same_rank_current_stream_order`（B3(b) `RelayStreamOrder`），后两条为 `none`；签入时 `SourceTrust.tsv:20–21` 拟更新为 `signed_ids` `217-220,333-336` 与 `lean_premises` `217-218=B3(b):C,333-334=B3(b):C`。
 5. `0` 处 ML1 位点（`check_sys_transfer_launches.py` exit `0`，无 `.atomic .sys`），`0` 处 `CountingEdge`（`check_counting_edges.py` exit `0`）。
@@ -12,7 +12,7 @@
 ## For the owner
 
 1. [Issue #1794](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1794) (`[list 39 10(i)] Visibility reach: try ownRank on the 8 global rows and the D4 A2A launch`) tests whether the T07 (`K17` / `K18`) whole-launch proofs work at `reach := .ownRank` rather than `reach := .global`. The decision requested here is whether to sign **four additional theorems** in `bench.dist.tutorials.T07.Proofs.AllSchedulesOwnRank`, sitting **beside** the four unchanged signed `.global` rows (`documents/dist/FrozenStatements.tsv:217–220`). All four candidate theorems are unsigned.
-2. The evidence base commit is `fork/main` [`790a08477`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/790a08477f6b13b3e7024561dde251762d44f4f7). At that base, `documents/dist/FrozenStatements.tsv` has `324` lines (`316` rows), `documents/dist/SourceTrustPrints.tsv` has `124` lines ending at stable ID `324`, `documents/dist/FrozenWitnesses.tsv` has `321` lines (`316` rows), and `documents/dist/FrozenDefinitions.tsv` has `5,452` lines (`5,449` recorded definitions per `check_frozen_base.py`). Under the coordinator signing order (`#1811` at `325–329`, D4 `#1891` at `330–332`, T07 `#1896` at `333–336`, D5 `#1903` at `337–347`), the proposed rows/IDs here are **`333–336`** (shift down if `#1811` signs fewer rows).
+2. The evidence base commit is `fork/main` [`5a79ca45e`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/5a79ca45ef6b13b3e7024561dde251762d44f4f7). At that base, `documents/dist/FrozenStatements.tsv` has `324` lines (`316` rows), `documents/dist/SourceTrustPrints.tsv` has `124` lines ending at stable ID `324`, `documents/dist/FrozenWitnesses.tsv` has `321` lines (`316` rows), and `documents/dist/FrozenDefinitions.tsv` has `5,452` lines (`5,449` recorded definitions per `check_frozen_base.py`). Under the coordinator signing order (`#1811` at `325–329`, D4 `#1891` at `330–332`, T07 `#1896` at `333–336`, D5 `#1903` at `337–347`), the proposed rows/IDs here are **`333–336`** (shift down if `#1811` signs fewer rows).
 3. `launchOwnRank g w` (`{ g.t07Launch w with reach := .ownRank }`) and `skipWaitLaunchOwnRank g w dst0 pid0` (`{ g.t07SkipWaitLaunch w dst0 pid0 with reach := .ownRank }`) match the signed `.global` launches on every field except `reach := .ownRank`. Every `.shmem .release` → `.shmem .acquire` payload handoff in T07 (`K17` reading delivered `A` cells on `dst`, and `relayWaitAgent` waiting on `relay` before `relayPutAgent` reads delivered `A` cells on `relay`) observes cells on the acquiring agent's own rank (`p.space = .global aAcq.rankOf`), and the same-rank relay stream handoff (`await_forward` → `put_segment_signal` on `relay`) uses GPU-scope atomics through signed B3(b) `same_rank_current_stream_order`. The proof uses **0 `CountingEdge`s** and **0 `.atomic .sys` accesses** (**0 ML1 sites**, `scripts/sys-transfer-launches.tsv` unchanged).
 4. Keep all four existing signed `.global` rows (`217–220`) unchanged. The four new `ownRank` rows sit beside them under the same repaired single-family NVSHMEM model limits (`07-overlapping-allgather-gemm-fixed.py`, Option (a2), S3 real arithmetic with no rounding claim, `swizzleShapeBound`, `InitData` folding in host prologue lines 437–438 and 541–545, independent per-pair intra-node agents, GPU execution outside proof). If signed, the T07 visibility-table entry can record the signed `ownRank` rows beside rows `217–220` so inter-node K17/K18 no longer depends on global visibility.
 
@@ -128,7 +128,7 @@ Trust assumptions used by VeriTile.Bench.T07.AllSchedulesOwnRank.t07_skipWait_fa
   none
 ```
 
-Verification commands executed on the branch (base `790a08477`):
+Verification commands executed on the branch (base `5a79ca45e`):
 
 - `lake build bench.dist.tutorials.T07.Proofs.AllSchedulesOwnRank tests.lean.dist.T07AllSchedulesOwnRank`: exit 0, 0 warnings in both new files.
 - `python3 -B scripts/check_test_sorry.py --compiled tests.lean.dist.T07AllSchedulesOwnRank`: exit 0.
@@ -177,7 +177,7 @@ for n in sorted(deps.keys() - old.keys()):
 
 ### Candidate statement digests
 
-| Proposed `FrozenStatements.tsv` line (at `790a08477`, after `#1811` `325–329` and D4 `#1891` `330–332`) | Candidate theorem | Proposed SHA-256 |
+| Proposed `FrozenStatements.tsv` line (at `5a79ca45e`, after `#1811` `325–329` and D4 `#1891` `330–332`) | Candidate theorem | Proposed SHA-256 |
 | --- | --- | --- |
 | 333 | `VeriTile.Bench.T07.AllSchedulesOwnRank.t07_implementsAll_ownRank` | `675c238fc125a484ab0473bbca27092b29a70b58420cbed216c2dc4d78f9182d` |
 | 334 | `VeriTile.Bench.T07.AllSchedulesOwnRank.t07_completes_ownRank` | `218a1d93c1e04d8906acc5f10e5f72cc4ba6c3facb978d413923131fc3de5596` |
@@ -186,18 +186,18 @@ for n in sorted(deps.keys() - old.keys()):
 
 ### Definition closure diff
 
-Of **1,670** reachable definitions across the four candidates, **1,668** already match `documents/dist/FrozenDefinitions.tsv` byte-for-byte (`5,449` recorded definitions at `790a08477`, 0 mismatches), and **2** definitions are newly covered:
+Of **1,670** reachable definitions across the four candidates, **1,668** already match `documents/dist/FrozenDefinitions.tsv` byte-for-byte (`5,449` recorded definitions at `5a79ca45e`, 0 mismatches), and **2** definitions are newly covered:
 
 | New definition | Proposed SHA-256 |
 | --- | --- |
 | `VeriTile.Bench.T07.AllSchedulesOwnRank.launchOwnRank` | `bea1d1f93adaa46faa80f08b66ae0c6240db89d2ee87b6d0a6eb653bd84cf2cd` |
 | `VeriTile.Bench.T07.AllSchedulesOwnRank.skipWaitLaunchOwnRank` | `5f089dae44e6f3e3fb8ee0225d544c4fc5c0bdf617ffdb335fd6653a05a7944b` |
 
-### Proposed signing rows (at `fork/main` `790a08477`)
+### Proposed signing rows (at `fork/main` `5a79ca45e`)
 
 The entries below are proposals only. Under the coordinator signing order (`#1811` at `325–329`, D4 `#1891` at `330–332`, T07 `#1896` at `333–336`, D5 `#1903` at `337–347`), replace `<date>` with the approval date and shift line numbers / stable trust IDs down accordingly if `#1811` signs fewer rows.
 
-**`documents/dist/FrozenStatements.tsv`** — append 4 tab-separated rows at proposed lines **333–336** (at base `790a08477`, `324` lines, after `#1811` `325–329` and D4 `#1891` `330–332`):
+**`documents/dist/FrozenStatements.tsv`** — append 4 tab-separated rows at proposed lines **333–336** (at base `5a79ca45e`, `324` lines, after `#1811` `325–329` and D4 `#1891` `330–332`):
 
 ```text
 VeriTile.Bench.T07.AllSchedulesOwnRank.t07_implementsAll_ownRank	bench.dist.tutorials.T07.Proofs.AllSchedulesOwnRank	675c238fc125a484ab0473bbca27092b29a70b58420cbed216c2dc4d78f9182d	<date>, #1794, T07 (K17/K18) ownRank companion sitting beside signed row 217 (launchOwnRank, reach := .ownRank, 0 CountingEdges, 0 ML1 sites, B3(b) RelayStreamOrder, S3 real arithmetic)
@@ -206,9 +206,14 @@ VeriTile.Bench.T07.AllSchedulesOwnRank.t07_canCompleteFromEveryPrefix_ownRank	be
 VeriTile.Bench.T07.AllSchedulesOwnRank.t07_skipWait_fails_ownRank	bench.dist.tutorials.T07.Proofs.AllSchedulesOwnRank	266b1aabaf3ce06cbd03822e8e28c7fc5d987049b1e6b0bd345dcfbd52a01724	<date>, #1794, T07 (K17/K18) ownRank companion sitting beside signed row 220 (missing-wait negative on skipWaitLaunchOwnRank, reach := .ownRank, trust none)
 ```
 
-**`documents/dist/FrozenDefinitions.tsv`** — add the 2 new pairs in the table above; leave the 1,668 shared entries unchanged.
+**`documents/dist/FrozenDefinitions.tsv`** — append the 2 new tab-separated rows (leave the 1,668 shared entries unchanged; base `5a79ca45e` holds `5,452` lines / `5,449` recorded definitions):
 
-**`documents/dist/FrozenWitnesses.tsv`** — append 4 tab-separated rows at proposed lines **330–333** (at base `790a08477`, `321` lines, after `#1811` + D4 `#1891`; matching lines 214–217; shift down if `#1811` signs fewer rows):
+```text
+VeriTile.Bench.T07.AllSchedulesOwnRank.launchOwnRank	bea1d1f93adaa46faa80f08b66ae0c6240db89d2ee87b6d0a6eb653bd84cf2cd
+VeriTile.Bench.T07.AllSchedulesOwnRank.skipWaitLaunchOwnRank	5f089dae44e6f3e3fb8ee0225d544c4fc5c0bdf617ffdb335fd6653a05a7944b
+```
+
+**`documents/dist/FrozenWitnesses.tsv`** — append 4 tab-separated rows at proposed lines **330–333** (at base `5a79ca45e`, `321` lines, after `#1811` + D4 `#1891`; matching lines 214–217; shift down if `#1811` signs fewer rows):
 
 ```text
 VeriTile.Bench.T07.AllSchedulesOwnRank.t07_implementsAll_ownRank	VeriTile.Tests.T07AllSchedulesOwnRank.straddle_implementsAll_ownRank	tests.lean.dist.T07AllSchedulesOwnRank	On a single-node 1 x 2 launch at reach := .ownRank (n = 1, l = 2, rows = 129 per rank, BM = 128, N = 128, K = 64, BN = 128, BK = 64, sms = 2, ready token 1; A(r, row, k) = r + 1 at k = 0 and 1 otherwise, B(d, col, k) = d + 1; ready words 1 on self and 0 on peers; C sentinel 73, non-local A sentinel 16, exterior sentinel 97), instantiated with no premise (RelayStreamOrder vacuous on one node). On every completed schedule every in-bounds C cell of both ranks (258 x 128) holds the signed S7.1 allGatherGemm value, overwriting sentinel 73; tile row 1 spans both ranks. The 2 x 2 multi-node instance with K18 and 2-hop relay is multiNode_implementsAll_ownRank, carrying B3(b) RelayStreamOrder.
@@ -217,7 +222,7 @@ VeriTile.Bench.T07.AllSchedulesOwnRank.t07_canCompleteFromEveryPrefix_ownRank	Ve
 VeriTile.Bench.T07.AllSchedulesOwnRank.t07_skipWait_fails_ownRank	VeriTile.Tests.T07AllSchedulesOwnRank.multiNode_skipWait_fails_ownRank	tests.lean.dist.T07AllSchedulesOwnRank	On the 2 x 2 skipWaitLaunchOwnRank at reach := .ownRank (K17 CTA (dst 0, pid 1) skipping its turn-0 source_pe wait), with no premise and trust none: a completed schedule exists in which C[0][128, 0] equals 65 x 16 x 1 = 1040 (non-local A sentinel read before delivery), differing from expectedC = 66 and from the signed S7.1 allGatherGemm value.
 ```
 
-**`documents/dist/SourceTrustPrints.tsv`** — append 4 rows at proposed lines **133–136** (at base `790a08477`, `124` lines ending at ID `324`, after `#1811` + D4 `#1891`; proposed stable IDs **333–336**; shift down if `#1811` signs fewer rows):
+**`documents/dist/SourceTrustPrints.tsv`** — append 4 rows at proposed lines **133–136** (at base `5a79ca45e`, `124` lines ending at ID `324`, after `#1811` + D4 `#1891`; proposed stable IDs **333–336**; shift down if `#1811` signs fewer rows):
 
 ```text
 333	VeriTile.Bench.T07.AllSchedulesOwnRank.t07_implementsAll_ownRank	same_rank_current_stream_order
