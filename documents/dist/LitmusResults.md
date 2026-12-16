@@ -8,6 +8,7 @@ the [minimal source examples](../../tests/dist_litmus/README.md). Run
 [event cuts, outcomes and proofs](../../tests/lean/Dist/Litmus.lean).
 These are manual transcriptions at the event boundary. There is no claim
 of source lowering, GPU execution or progress of a spinning loop here.
+**Claim boundary (DL-55, [#72](https://github.com/VeriInfra-Lab/VeriTile-2/issues/72), [#145](https://github.com/VeriInfra-Lab/VeriTile-2/issues/145), [#146](https://github.com/VeriInfra-Lab/VeriTile-2/issues/146), [#277](https://github.com/VeriInfra-Lab/VeriTile-2/issues/277), [#281](https://github.com/VeriInfra-Lab/VeriTile-2/issues/281)):** The 33 litmus rows validate only hand-transcribed event-level cuts against the model's documented readings; none of them has been checked through front-end lowering or executed on a GPU.
 
 **31 rows agree with the selected readings.** Two discrepancies are recorded.
 Decision F2 excludes LIT-c03 from the accepted race-free scope. The model
