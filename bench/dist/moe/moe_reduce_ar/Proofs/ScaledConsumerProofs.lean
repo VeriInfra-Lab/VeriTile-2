@@ -4989,3 +4989,26 @@ theorem commSM32_2chunk_implements_all (w : CellWrites) {inp : Inputs 32 Bool.tr
 
 end
 end VeriTile.Bench.MoeReduceAR.ScaledConsumer
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaled_implements_all ⊆
+  [VeriTile.Bench.MoeReduceAR.ScaledConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledPC,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledValidInit,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaledLaunch,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaledPost, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState,
+   VeriTile.Dist.ImplementsAll, VeriTile.Dist.Machine.mem]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaled_completes ⊆
+  [VeriTile.Bench.MoeReduceAR.ScaledConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledPC,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledValidInit,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaledLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaled_can_complete_from_every_prefix ⊆
+  [VeriTile.Bench.MoeReduceAR.ScaledConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledPC,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledValidInit,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaledLaunch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.DistState]

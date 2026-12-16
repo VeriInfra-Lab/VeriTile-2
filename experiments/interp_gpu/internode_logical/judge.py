@@ -49,7 +49,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from gpurun.platform_facts import require_platform
+from gpurun.platform_facts import a8_link_failures, require_platform
 from interp import gen_inputs, tensorfile
 from interp.compare import compare, decode
 from interp.tensorfile import Tensor
@@ -139,7 +139,7 @@ def judge(batch_dir, bundle_dir):
     return _judge_outputs(batch, bundle, manifest)
 
 
-def _judge_outputs(batch, bundle, manifest):
+def _judge_outputs(batch, bundle, manifest, *, check_a8=True):
     """Compare outputs after the caller validates the bundle or pins a historical replay."""
     results = []
     for test in batch['tests']:
@@ -159,7 +159,8 @@ def _judge_outputs(batch, bundle, manifest):
             continue
         if status != 'ok':
             continue
-        distinct = json.loads((bundle / test['id'] / 'meta.json').read_text())['distinct']
+        meta = json.loads((bundle / test['id'] / 'meta.json').read_text())
+        distinct = meta['distinct']
         for rank, outputs in references(test).items():
             for spec in test['outputs']:
                 key = f"rank{rank}/{spec['name']}"
@@ -180,7 +181,15 @@ def _judge_outputs(batch, bundle, manifest):
                                     != outputs['gathered'].data[segment * size:(segment + 1) * size]]
                     except (OSError, ValueError) as error:
                         differences.append({'repeats': repeats, 'error': str(error)})
-        entry['verdict'] = 'different' if any(entry['outputs'].values()) else 'equal'
+        a8_errors = a8_link_failures(batch, test, meta) if check_a8 else []
+        if a8_errors:
+            entry['a8_failures'] = a8_errors
+        if any(entry['outputs'].values()):
+            entry['verdict'] = 'different; ' + '; '.join(a8_errors) if a8_errors else 'different'
+        elif a8_errors:
+            entry['verdict'] = 'failed: ' + '; '.join(a8_errors)
+        else:
+            entry['verdict'] = 'equal'
     return results
 
 
