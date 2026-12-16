@@ -1,0 +1,93 @@
+{
+  "protocol": 2,
+  "batch_id": "v3-t07-timing-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "tests": [
+    {
+      "id": "V3.7/normal",
+      "frontend": "triton-dist",
+      "launch": {
+        "N_per_rank": 128,
+        "K": 64,
+        "BLOCK_M": 128,
+        "BLOCK_N": 128,
+        "BLOCK_K": 64,
+        "group_size_m": 8,
+        "num_warps": 8,
+        "num_stages": 3,
+        "ready_value": 1,
+        "NUM_SMS": 2,
+        "grid": [
+          2
+        ],
+        "rows": 128
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            128,
+            64
+          ],
+          "gen": {
+            "seed": 3710,
+            "class": "normal"
+          },
+          "sha256": "4b48dfe16042870fa81be67e57a29c5d31975c887586d17e1d40e4e41d834e64"
+        },
+        {
+          "name": "B",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            128,
+            64
+          ],
+          "gen": {
+            "seed": 3720,
+            "class": "normal"
+          },
+          "sha256": "221acce34b398c98d424fb64e901a4797ba35e8aab6b5a88239215d652902d92"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "original",
+          "dtype": "fp16",
+          "shape": [
+            256,
+            128
+          ],
+          "sentinel": "0x7ead"
+        },
+        {
+          "name": "candidate",
+          "dtype": "fp16",
+          "shape": [
+            256,
+            128
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "repeats": 1,
+      "entry": "experiments/interp_gpu/batches/v3-dist-001/t07.py::run",
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "rank_timing": {
+        "warmup": 10,
+        "repeats": 51
+      }
+    }
+  ]
+}

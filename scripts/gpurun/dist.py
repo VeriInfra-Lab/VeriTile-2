@@ -65,7 +65,7 @@ import tempfile
 import time
 
 from interp import tensorfile
-from . import bundle, platform_facts, run  # run imports this module too: use nothing of it at import time
+from . import bundle, platform_facts, run, timing  # run imports this module too: use nothing of it at import time
 
 OUTPUT_NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*')  # becomes a directory name
 
@@ -178,7 +178,13 @@ def mock_torchrun(ranks, work):
 
 def check_request(batch):
     """Refuse a malformed `dist` request before anything runs."""
+    if batch['protocol'] == 2 and len(batch.get('tests', [])) != 1:
+        raise ValueError('distributed timing needs exactly one test')
     for test in batch.get('tests', []):
+        if batch['protocol'] == 2:
+            timing.check_distributed(batch, test)
+        elif 'rank_timing' in test:
+            raise ValueError('rank_timing requires protocol 2')
         where = f"test {test['id']!r}: "
         if test.get('launcher') not in LAUNCHERS:
             raise ValueError(where + f"launcher {test.get('launcher')!r} is not one of {sorted(LAUNCHERS)}")
@@ -314,12 +320,20 @@ def one_run(test, run_dir, code):
     # None: the rank wrote no exit code (killed, crashed or never started).
     rank_status = [names.get(int(text), 'runtime_error') if text else None for text in left]
     record = {'exit_code': code, 'rank_status': rank_status, 'outputs': {}}
+    if 'rank_timing' in test:
+        record['rank_timing'] = [
+            json.loads(path.read_text()) if path.exists() else None
+            for path in (run_dir / f'rank{i}.json' for i in ranks)]
     if code is None:
         return {**record, 'status': 'timeout'}
     if 'compile_error' in rank_status:
         return {**record, 'status': 'compile_error'}
     if code != 0 or rank_status != ['ok'] * len(ranks):
         return {**record, 'status': 'runtime_error'}
+    if 'rank_timing' in test:
+        if None in record['rank_timing']:
+            return {**record, 'status': 'runtime_error'}
+        return {**record, 'status': 'ok'}
     for rank in ranks:
         for spec in test['outputs']:
             key = f"rank{rank}/{spec['name']}"
@@ -347,6 +361,8 @@ def rank_body(work):
         import torch
         # The mapping of the pinned runtime (initialize_distributed): rank to visible GPU LOCAL_RANK.
         torch.cuda.set_device(int(os.environ['LOCAL_RANK']))
+    if 'rank_timing' in test:
+        return timing.rank_child(work / 'run', test, root, inputs, rank)
     run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
 
 

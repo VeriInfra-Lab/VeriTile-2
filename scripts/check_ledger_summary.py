@@ -11,7 +11,19 @@ Checks performed in default mode:
      identifiers (K11, K12–K14, D1) match those rows exactly.
    - The final Summary row must be `Total`, matching the sum of group rows across
      `Rows` and every result-value column (and the sum across value columns).
-2. Signed lists:
+2. Findings column and Findings summary (#1709):
+   - Every kernel table (`| Kernel | Source | Result | ...`) must carry a
+     `Findings` column.
+   - Each `Findings` cell must be `none`, a paired-row cross-reference
+     `same finding(s) as <ID>` (validating `<ID>` exists and carries counted
+     findings, without double-counting), or one or more top-level `;`-separated
+     entries starting with a backticked recognized finding class
+     (`model counterexample`, `undocumented reliance`, `observed failure`, or
+     `source-read defect`).
+   - The Findings summary table (`| Finding class | Count | Paper bug table | Notes |`)
+     must match the per-class row counts, total count, paper bug-table count
+     (`model counterexample` + `observed failure` only), and named row IDs.
+3. Signed lists:
    - Every `Signed` list / signed declaration claim in the ledger (including
      `**Proved (signed, ...):**`) is parsed and checked against
      `documents/dist/FrozenStatements.tsv` (scoped to the row's linked
@@ -23,7 +35,7 @@ Checks performed in default mode:
      checked against `documents/dist/FrozenDefinitions.tsv`.
    - File-level `<File>.lean` signed claims (e.g. Cross-entropy `Spec.lean`) are
      checked to have at least one row for that module in `FrozenStatements.tsv`.
-3. State line(s):
+4. State line(s):
    - Every `**State.**` line must match
      `**State.** Updated on YYYY-MM-DD against fork \`main\` at \`<sha>\`.`
      with a valid calendar date and (when git metadata is available) a base commit
@@ -50,6 +62,8 @@ BENCH_LINK = re.compile(r'\(\.\./(bench/[^)#\s]+)\.lean(?:#[^)]*)?\)')
 STATE_LINE = re.compile(
     r'^(\*\*State\.\*\* Updated on )(\d{4}-\d{2}-\d{2})( against fork `main` at `)([0-9a-f]{7,40})(`\.)'
 )
+BUG_TABLE_CLASSES = ('model counterexample', 'observed failure')
+SAME_FINDING_RE = re.compile(r'^same findings? as ([KDL]\d+)$')
 
 # Explicit allowlist for bold headings that mention `signed` as negation or prose
 # rather than introducing a list of signed declarations.
@@ -256,6 +270,220 @@ def check_summary(text):
                     errors.append(f"Summary 'Total' `{value}`: states {n}, group sections sum to {expected}")
             if value_sum != stated_rows:
                 errors.append(f"Summary 'Total': value columns sum to {value_sum}, but Rows states {stated_rows}")
+
+    return errors
+
+
+def _split_top_level_semicolons(text):
+    """Split `text` on `;` outside balanced `(...)` and backticks.
+
+    Returns `(parts, error)` where `error` is `None` on valid nesting.
+    """
+    parts = []
+    start = 0
+    depth = 0
+    in_bt = False
+    for i, ch in enumerate(text):
+        if ch == '`':
+            in_bt = not in_bt
+        elif not in_bt:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                if depth == 0:
+                    return [], 'unmatched `)` in Findings cell'
+                depth -= 1
+            elif ch == ';' and depth == 0:
+                parts.append(text[start:i].strip())
+                start = i + 1
+    if in_bt:
+        return [], 'unclosed backtick in Findings cell'
+    if depth != 0:
+        return [], 'unclosed `(` in Findings cell'
+    parts.append(text[start:].strip())
+    return parts, None
+
+
+def parse_findings_cell(cell, allowed_classes):
+    """Parse one `Findings` cell.
+
+    Returns `(classes, cross_ref_target, errors)`.
+    """
+    raw = cell.strip()
+    if not raw:
+        return [], None, ['empty Findings cell (expected `none`, `same finding(s) as <ID>`, or finding entries)']
+    if raw == 'none':
+        return [], None, []
+    same = SAME_FINDING_RE.fullmatch(raw)
+    if same:
+        return [], same.group(1), []
+    parts, split_err = _split_top_level_semicolons(raw)
+    if split_err is not None:
+        return [], None, [split_err]
+    classes = []
+    errors = []
+    for part in parts:
+        if not part:
+            errors.append('empty entry in Findings cell')
+            continue
+        match = re.match(r'^`([^`]*)`', part)
+        if not match:
+            errors.append(f'Findings entry {part!r} must start with a backticked finding class')
+            continue
+        cls = match.group(1)
+        if cls not in allowed_classes:
+            errors.append(
+                f'unknown finding class {cls!r} (allowed: {", ".join(allowed_classes)})'
+            )
+            continue
+        classes.append(cls)
+    return classes, None, errors
+
+
+def check_findings(text):
+    """Verify kernel-table `Findings` cells and the Findings summary table (#1709)."""
+    lines = text.splitlines()
+    found = list(tables(lines))
+    class_legend = next(
+        (body for _, header, body in found if header[:2] == ['Class', 'Meaning']),
+        None,
+    )
+    if not class_legend:
+        return ['no finding-class table `| Class | Meaning | ...`']
+    classes = [row[0].strip('`') for row in class_legend]
+
+    sections = [
+        (lines[heading] if heading is not None else '(no heading)', header, body)
+        for heading, header, body in found
+        if header[:3] == ['Kernel', 'Source', 'Result']
+    ]
+    errors = []
+    actual_counts = {c: 0 for c in classes}
+    rows_by_class = {c: set() for c in classes}
+    row_classes = {}
+    all_row_ids = set()
+    cross_refs = []
+    cross_ref_ids = set()
+
+    for title, header, body in sections:
+        if 'Findings' not in header:
+            errors.append(f'{title}: kernel table is missing a `Findings` column')
+            continue
+        f_idx = header.index('Findings')
+        for row in body:
+            label = row[0] if row else '(empty row)'
+            id_match = re.match(r'^([KDL]\d+)\b', label)
+            row_id = id_match.group(1) if id_match else label
+            if id_match:
+                all_row_ids.add(row_id)
+            if len(row) <= f_idx:
+                errors.append(f'{title}: row {label!r} is missing its `Findings` cell')
+                continue
+            parsed, ref_target, cell_errors = parse_findings_cell(row[f_idx], classes)
+            for err in cell_errors:
+                errors.append(f'{title}: row {label!r}: {err}')
+            if ref_target is not None:
+                cross_refs.append((title, label, row_id, ref_target))
+                cross_ref_ids.add(row_id)
+            else:
+                row_classes[row_id] = parsed
+                for cls in parsed:
+                    actual_counts[cls] += 1
+                    if id_match:
+                        rows_by_class[cls].add(row_id)
+
+    for title, label, row_id, target_id in cross_refs:
+        if target_id == row_id:
+            errors.append(f'{title}: row {label!r}: Findings cross-reference points to itself')
+        elif target_id not in all_row_ids:
+            errors.append(f'{title}: row {label!r}: Findings cross-reference target {target_id!r} not found')
+        elif target_id in cross_ref_ids:
+            errors.append(f'{title}: row {label!r}: Findings cross-reference target {target_id!r} is also a cross-reference')
+        elif not row_classes.get(target_id):
+            errors.append(f'{title}: row {label!r}: Findings cross-reference target {target_id!r} has no counted findings')
+        else:
+            for cls in row_classes[target_id]:
+                rows_by_class[cls].add(row_id)
+
+    summary = next(
+        ((header, body) for _, header, body in found if header[:2] == ['Finding class', 'Count']),
+        None,
+    )
+    if summary is None:
+        errors.append('no Findings summary table with columns `Finding class | Count | ...`')
+        return errors
+
+    header, body = summary
+    total_row = None
+    if body and strip_emphasis(body[-1][0]).lower() == 'total':
+        total_row = body[-1]
+        class_rows = body[:-1]
+    else:
+        class_rows = body
+        errors.append('Findings summary table is missing a `Total` row')
+
+    stated_classes = [row[0].strip('`') for row in class_rows]
+    if stated_classes != classes:
+        errors.append(
+            f'Findings summary classes {stated_classes} do not match expected classes {classes}'
+        )
+
+    bug_table_classes = []
+    stated_sum = 0
+    for row in class_rows:
+        cls = row[0].strip('`')
+        if cls not in actual_counts:
+            continue
+        count_match = re.match(r'^\d+$', strip_emphasis(row[1])) if len(row) > 1 else None
+        if not count_match:
+            errors.append(f'Findings summary `{cls}`: Count cell {row[1]!r} must be an integer')
+            continue
+        stated = int(count_match.group(0))
+        stated_sum += stated
+        actual = actual_counts[cls]
+        if stated != actual:
+            errors.append(f'Findings summary `{cls}`: states {stated}, rows give {actual}')
+        if len(row) >= 3 and row[2].strip().lower().startswith('yes'):
+            bug_table_classes.append(cls)
+        if len(row) >= 4:
+            note_prefix = row[3].split(';', 1)[0]
+            named = ids(note_prefix)
+            if named and named != rows_by_class[cls]:
+                errors.append(
+                    f'Findings summary `{cls}`: names {", ".join(sorted(named, key=natural))},'
+                    f' rows give {", ".join(sorted(rows_by_class[cls], key=natural)) or "none"}'
+                )
+
+    if len(header) >= 3 and tuple(bug_table_classes) != BUG_TABLE_CLASSES:
+        errors.append(
+            f'Findings summary paper bug table classes {bug_table_classes} must be {list(BUG_TABLE_CLASSES)}'
+        )
+
+    if total_row is not None:
+        total_match = re.match(r'^\d+$', strip_emphasis(total_row[1])) if len(total_row) > 1 else None
+        actual_total = sum(actual_counts.values())
+        if not total_match:
+            errors.append("Findings summary 'Total': Count cell must be an integer")
+        else:
+            stated_total = int(total_match.group(0))
+            if stated_total != actual_total:
+                errors.append(
+                    f"Findings summary 'Total': states {stated_total}, rows give {actual_total}"
+                )
+            if stated_total != stated_sum:
+                errors.append(
+                    f"Findings summary 'Total': class counts sum to {stated_sum}, but Total states {stated_total}"
+                )
+        if len(total_row) >= 3:
+            bug_match = re.match(r'^\d+', strip_emphasis(total_row[2]))
+            expected_bug = sum(actual_counts[c] for c in BUG_TABLE_CLASSES if c in actual_counts)
+            if not bug_match:
+                errors.append("Findings summary 'Total': Paper bug table cell must start with a count")
+            elif int(bug_match.group(0)) != expected_bug:
+                errors.append(
+                    f"Findings summary 'Total' paper bug table: states {bug_match.group(0)},"
+                    f' expected {expected_bug}'
+                )
 
     return errors
 
@@ -659,9 +887,10 @@ def update_state_text(text, *, date_str, base_sha):
 
 
 def check(text, *, frozen_statements=None, frozen_definitions=None, repo=ROOT):
-    """Return all mismatch messages for Summary, Signed lists, and State lines."""
+    """Return all mismatch messages for Summary, Findings, Signed lists, and State lines."""
     errors = []
     errors.extend(check_summary(text))
+    errors.extend(check_findings(text))
     errors.extend(check_signed(text, frozen_statements=frozen_statements, frozen_definitions=frozen_definitions))
     errors.extend(check_state(text, repo=repo))
     return errors
@@ -721,10 +950,10 @@ def main(argv=None):
         print(error, file=sys.stderr)
     if errors:
         print(f'{display}: ledger self-check failed ({len(errors)} error(s)); '
-              'recount the Summary table from the Result column, fix Signed names, or run --update-state.',
+              'recount the Summary table from the Result column, fix Findings/Signed entries, or run --update-state.',
               file=sys.stderr)
         return 1
-    print(f'{display}: Summary table (including Total), Signed lists, and State line(s) match.')
+    print(f'{display}: Summary table (including Total), Findings summary, Signed lists, and State line(s) match.')
     return 0
 
 
