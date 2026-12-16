@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from gpurun import env as gpurun_env, run as gpurun_run
-from gpurun.platform_facts import require_platform
+from gpurun.platform_facts import a8_link_failures, require_platform
 from interp import gen_inputs, tensorfile
 from interp.compare import compare, decode
 from interp.tensorfile import Tensor
@@ -421,8 +421,18 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None, allow_mock=False):
                 'observed': observations,
             }
 
+        a8_errors = a8_link_failures(request, test, meta)
+        if a8_errors:
+            entry['a8_failures'] = a8_errors
+            entry['escalate'] = True
+            entry['escalation_reasons'].extend(a8_errors)
+            any_escalation = True
+            all_passed = False
+
         if outside_any:
             entry['verdict'] = 'escalate: outside model-allowed set'
+            if a8_errors:
+                entry['verdict'] += '; ' + '; '.join(a8_errors)
             entry['escalate'] = True
             reason = 'observed GPU output outside model-allowed final-state set'
             if model_info['model_drf'] is False:
@@ -434,10 +444,14 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None, allow_mock=False):
             all_passed = False
         elif entry['flaky']:
             entry['verdict'] = 'escalate: flaky across repeats'
+            if a8_errors:
+                entry['verdict'] += '; ' + '; '.join(a8_errors)
             entry['escalate'] = True
             entry['escalation_reasons'].append('multiple distinct outputs observed across repeats')
             any_escalation = True
             all_passed = False
+        elif a8_errors:
+            entry['verdict'] = 'fail: ' + '; '.join(a8_errors)
         elif model_info['model_drf'] is False:
             entry['verdict'] = 'explorer-match (non-DRF original; reported only)'
         else:
