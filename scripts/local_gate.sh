@@ -43,6 +43,9 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B scripts/check_source_trust.py"
           "python3 -B -m unittest discover -s scripts -p test_check_source_trust.py"
           "python3 scripts/census/check_pointer_roots.py --tables"
+          "python3 -B scripts/bench/check_host_replay.py"
+          "python3 -B scripts/bench/test_check_host_replay.py"
+          "python3 -B scripts/bench/test_host_replay_t08.py"
           "python3 -B -m unittest discover -s site/scripts -p test_record_home_demo.py"
           "python3 scripts/transcribe_tilelang_roots.py --check"
           "python3 -B -m unittest scripts.test_transcribe_tilelang_roots"
@@ -100,6 +103,8 @@ commands+=("python3 -B scripts/check_a8_coverage.py")
 commands+=("python3 -B -m unittest discover -s scripts -p test_check_a8_coverage.py")
 commands+=("python3 scripts/gen_finding_records.py --check")
 commands+=("python3 -B -m unittest discover -s scripts -p test_gen_finding_records.py")
+commands+=("python3 -B scripts/check_bench_dist_stmt_surface_subset.py")
+commands+=("python3 -B -m unittest discover -s scripts -p test_check_bench_dist_stmt_surface_subset.py")
 python_suites=()
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
