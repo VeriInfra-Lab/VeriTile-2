@@ -57,6 +57,7 @@ of [GpuExchangeProtocol §9](../GpuExchangeProtocol.md#9-hardware-and-environmen
 | Environment | `gpurun` pin | `torch` | `triton` | `triton_dist` | `tilelang` | `nvshmem_library` | `nvshmem_bindings` | Bundles (`fork/gpu-results`) |
 | --- | --- | --- | --- | --- | --- | --- | --- | ---: |
 | `triton` | `triton == 3.5.1` | `2.9.1+cu126` | `3.5.1` | `null` | `null` | `3.3.20` (early `env-check-triton-001`: `null`) | `null` | 6 |
+| `triton-3.7.1` | `triton == 3.7.1` (standalone, one GPU) | unobserved | unobserved | unobserved | unobserved | unobserved | unobserved | 0 |
 | `triton-dist` | `triton_dist` contains `git7908e4e` | `2.8.0+cu126` | `3.7.1` | `3.7.1+git7908e4ea` | `null` | `3.6.5` (early `env-check-triton-dist-001`: legacy `nvshmem: "0.3.0"`) | `0.3.0` | 10 |
 | `tilelang` | `tilelang` contains `git35850c0` | `2.9.1+cu126` | `3.5.1` | `null` | `0.1.15+cuda.git35850c06` | `3.3.20` | `null` | 2 |
 | `tilescale` | `tilelang` contains `git71e7145` | `2.9.1+cu126` | `3.5.1` | `null` | `0.0.2+cuda.git71e71457` | `3.3.20` | `null` | 1 |
