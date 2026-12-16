@@ -17,7 +17,7 @@
      - `VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_can_complete_from_every_prefix`
      - `VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_completes`
      - `VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_post`
-2. All eleven candidate theorems are unsigned. Their evidence branch is based on `fork/main` commit [`caaa363c0`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/caaa363c0d75c1ba066184466cf15923499e0fab). No signed file, frozen table, or ML1 census table is modified in this draft PR; the coordinator carries approved ML1 census rows on the landing branch per `#1794` coordinator decision `7772715019`.
+2. All eleven candidate theorems are unsigned. Their evidence branch is based on `fork/main` commit [`6804c91d4`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/6804c91d4). No signed file, frozen table, or ML1 census table is modified in this draft PR; the coordinator carries approved ML1 census rows on the landing branch per `#1794` coordinator decision `7772715019`.
 3. Each companion launch (`unifiedLaunchOwnRank`, `scaledLaunchOwnRank`, `scaledSourceLaunchOwnRank`) keeps every non-`reach` field definitionally identical to its unchanged signed `.global` counterpart (`UnifiedCompiled.unifiedLaunch`, `ScaledConsumer.scaledLaunch`, `ScaledRawTransfer.scaledSourceLaunch`) and sets only `reach := .ownRank`. No reachable history of any of the three D5 launches contains a `.shmem`-mode event or a `.delivered` transfer occurrence (`pending = []`, no `.initiate` emitted); all synchronization edges are program order, intra-rank GPU `.atomic` `RoundEdge`s on `gridBar`, or CUDA `.atomic` `ReadsFrom` / `SyncEdge`s (`gemm_counter`, `gemm_done_flag_ptr`, `topk_done_ptr`). All eleven candidate theorems print `none` under `#print_trust_assumptions`, pinned by `#guard_msgs` in both the declaring module and the public client.
 4. Keep all fifteen existing D5 signed rows (`228–238` and parametric `311–314`) unchanged. The eleven `ownRank` companion rows sit **beside** signed `.global` rows `228–238` and carry every D5 model boundary and limit of rows `228–238` (guarded PC wrappers on compiled cursors for `unifiedLaunchOwnRank` and `scaledLaunchOwnRank`; raw `agentProgram` cursor transfer under `hw` for `scaledSourceLaunchOwnRank` without claiming `SoundLaunch`/`Safe`/`ImplementsAll`; `TOPK = 2`, `ntokens = 1`, `num_ranks = 2`, `BLOCK_SIZE_M = BLOCK_SIZE_N = 1`, `N_CHUNKS ∈ {1, 2}`, `16 ∣ P` source promise for `tl.multiple_of`; cooperative grid barrier rendezvous counter starting at `0`; real-number `.real` carrier without fp32/bf16 rounding; first-call zeroed flags without host prologue proof; A1(a,b), A3(b), A8, A9, A14, D5, D6, D8, N5′, H at D5:673, J at D5:674).
 
@@ -194,7 +194,7 @@ launch	bench/dist/moe/moe_reduce_ar/Proofs/OwnRank.lean	VeriTile.Bench.MoeReduce
 
 ## Proposed frozen closure
 
-The read-only `elaborate` helper of `scripts/check_frozen_statements.py` elaborated all eleven candidates in `bench.dist.moe.moe_reduce_ar.Proofs.OwnRank` and exited `0` with zero mismatches against `documents/dist/FrozenDefinitions.tsv`. For reproduction from the repository root at base `caaa363c0`, run `PYTHONPATH=scripts python3 -B` with:
+The read-only `elaborate` helper of `scripts/check_frozen_statements.py` elaborated all eleven candidates in `bench.dist.moe.moe_reduce_ar.Proofs.OwnRank` and exited `0` with zero mismatches against `documents/dist/FrozenDefinitions.tsv`. For reproduction from the repository root at base `6804c91d4`, run `PYTHONPATH=scripts python3 -B` with:
 
 ```python
 import check_frozen_statements as f
@@ -248,9 +248,9 @@ got, defs, _ = f.elaborate([(n, module) for n in names], jobs=3)
 
 ## Proposed signing rows
 
-All rows below are proposals only. At base `caaa363c0`, `documents/dist/FrozenStatements.tsv` has `314` lines, so the next append lines are `315–325`. Replace `<date>` with the approval date and use the actual append lines as the stable trust IDs if earlier signatures land first.
+All rows below are proposals only. At base `6804c91d4`, `documents/dist/FrozenStatements.tsv` has `324` lines, so the next append lines are `325–335`. Replace `<date>` with the approval date and use the actual append lines as the stable trust IDs if earlier signatures land first.
 
-**`documents/dist/FrozenStatements.tsv`** — append eleven tab-separated rows (lines `315–325` at base `caaa363c0`):
+**`documents/dist/FrozenStatements.tsv`** — append eleven tab-separated rows (lines `325–335` at base `6804c91d4`):
 
 ```text
 VeriTile.Bench.MoeReduceAR.OwnRank.unified_ownRank_implements_all	bench.dist.moe.moe_reduce_ar.Proofs.OwnRank	4d6b3c8c9d35545a78aac7565a3076b63e7f39378258770e8fee9b8f0afd2bdf	<date>, #1794 (list 39 item 10(i)), D5 moe_reduce_ar unified compiled ownRank companion sitting beside unchanged signed .global row 228 (UnifiedCompiled.unified_implements_all): unifiedLaunchOwnRank sets reach := .ownRank with all other launch fields definitionally identical to UnifiedCompiled.unifiedLaunch; same compiled repaired producer/consumer bodies, UnifiedValidInit, unifiedPost, and model limits as row 228; #print_trust_assumptions: none
@@ -290,20 +290,20 @@ VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_completes	VeriTile.Tests
 VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_post	VeriTile.Tests.D5OwnRank.d5_commSM32_2chunk_source_ownRank_all	tests.lean.dist.D5OwnRank	Raw agentProgram scaled D5 consumer ownRank companion launch (reach = .ownRank, P = 32, N_CHUNKS = 2) on putCellWrites (hw by rfl) and concrete sm32C2Init: scaledPost holds on every completed run (paired with d5_commSM32_2chunk_source_ownRank_completed_readback reading back 18, 142, 146, 270 and sentinel 89).
 ```
 
-**`documents/dist/SourceTrustPrints.tsv`** — append eleven rows (IDs `315–325` at base `caaa363c0`):
+**`documents/dist/SourceTrustPrints.tsv`** — append eleven rows (IDs `325–335` at base `6804c91d4`):
 
 ```text
-315	VeriTile.Bench.MoeReduceAR.OwnRank.unified_ownRank_implements_all	none
-316	VeriTile.Bench.MoeReduceAR.OwnRank.unified_ownRank_completes	none
-317	VeriTile.Bench.MoeReduceAR.OwnRank.unified_ownRank_can_complete_from_every_prefix	none
-318	VeriTile.Bench.MoeReduceAR.OwnRank.scaled_ownRank_implements_all	none
-319	VeriTile.Bench.MoeReduceAR.OwnRank.scaled_ownRank_completes	none
-320	VeriTile.Bench.MoeReduceAR.OwnRank.scaled_ownRank_can_complete_from_every_prefix	none
-321	VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_drf	none
-322	VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_no_fault	none
-323	VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_can_complete_from_every_prefix	none
-324	VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_completes	none
-325	VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_post	none
+325	VeriTile.Bench.MoeReduceAR.OwnRank.unified_ownRank_implements_all	none
+326	VeriTile.Bench.MoeReduceAR.OwnRank.unified_ownRank_completes	none
+327	VeriTile.Bench.MoeReduceAR.OwnRank.unified_ownRank_can_complete_from_every_prefix	none
+328	VeriTile.Bench.MoeReduceAR.OwnRank.scaled_ownRank_implements_all	none
+329	VeriTile.Bench.MoeReduceAR.OwnRank.scaled_ownRank_completes	none
+330	VeriTile.Bench.MoeReduceAR.OwnRank.scaled_ownRank_can_complete_from_every_prefix	none
+331	VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_drf	none
+332	VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_no_fault	none
+333	VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_can_complete_from_every_prefix	none
+334	VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_completes	none
+335	VeriTile.Bench.MoeReduceAR.OwnRank.scaledSource_ownRank_post	none
 ```
 
 **`documents/dist/SourceTrust.tsv` & `scripts/check_source_trust.py`** — at signing, add the new row IDs to D5's `signed_ids` field (line 28, beside `228-238,311-314`), keep all existing D5 source conditions unchanged, synchronize the client count in `scripts/check_source_trust.py`, and regenerate `documents/generated/SourceTrust.md`.
