@@ -4,7 +4,7 @@ import bench.dist.tutorials.T03.Proofs.HostOverlapSafety
 import bench.dist.tutorials.T03.Proofs.HostPacketValues
 import bench.dist.tutorials.T03.Proofs.HostRace
 
-/-! Unsigned #1433. One grid for K3 (false) and K4 (true), including
+/-! #1433: three rows signed 2026-12-16. One grid for K3 (false) and K4 (true), including
 two adjacent calls. The host supplies the local slices in both data
 banks, distinct old word values and zeroed control markers. The extra
 control words encode local stream and CTA handoffs, not a global barrier.
@@ -68,3 +68,20 @@ theorem grid_completes (small : rounds ≤ 2) (cover : n*l ≤ threads)
 #print_trust_assumptions grid_completes
 end
 end VeriTile.Bench.T03.RoundOrder.Grid
+
+#stmtSurfaceSubset VeriTile.Bench.T03.RoundOrder.Grid.grid_implementsAll ⊆
+  [VeriTile.Bench.T03.RoundOrder.Grid.Fresh, VeriTile.Bench.T03.RoundOrder.Grid.MarkerZero,
+   VeriTile.Bench.T03.RoundOrder.Grid.Result, VeriTile.Bench.T03.RoundOrder.Grid.Sources,
+   VeriTile.Bench.T03.RoundOrder.Grid.launch, VeriTile.Bench.T03.RoundOrder.Source,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.T03.RoundOrder.Grid.grid_completes ⊆
+  [VeriTile.Bench.T03.RoundOrder.Grid.Fresh, VeriTile.Bench.T03.RoundOrder.Grid.MarkerZero,
+   VeriTile.Bench.T03.RoundOrder.Grid.launch, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.DistState, VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.T03.RoundOrder.Grid.grid_canCompleteFromEveryPrefix ⊆
+  [VeriTile.Bench.T03.RoundOrder.Grid.Fresh, VeriTile.Bench.T03.RoundOrder.Grid.MarkerZero,
+   VeriTile.Bench.T03.RoundOrder.Grid.launch, VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.DistState, VeriTile.Dist.ShmemReach]
