@@ -2425,3 +2425,9 @@ end neg_controls
 #print_trust_assumptions noK11Wait_not_behaves
 
 end VeriTile.Bench.AllToAllVdev2DOffset.PerThreadHeadline
+
+#stmtSurfaceSubset VeriTile.Bench.AllToAllVdev2DOffset.PerThreadHeadline.perThread_headline ⊆
+  [VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Headline,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Params,
+   VeriTile.Bench.AllToAllVdev2DOffset.PerThreadModel.perThreadComp, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.ShmemReach]
