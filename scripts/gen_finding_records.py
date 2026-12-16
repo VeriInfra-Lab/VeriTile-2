@@ -50,12 +50,18 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections import Counter
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
 import textwrap
 from typing import Any
+
+if __package__:
+    from . import check_ledger_summary as ledger
+else:
+    import check_ledger_summary as ledger
 
 ROOT = Path(__file__).resolve().parents[1]
 JSON_OUT = ROOT / "documents/dist/finding_records.json"
@@ -2772,6 +2778,95 @@ def check_ledger_counts(root: Path, summary: dict[str, Any]) -> None:
         )
 
 
+# Most Findings entries use descriptions, not literal record IDs. Identify each
+# independently of its row and position, then compare to the generated records.
+# Include the ID where the ledger names one, so deleting just that ID also fails.
+FINDING_ANCHORS = {
+    "F01": "signal and queue races",
+    "F02": "dispatch bound self-overlap",
+    "N1": "N1 host `(1,)` signal buffer",
+    "N5": "N5 under-threaded waiting CTA",
+    "F04": "scale mask lacks row bound",
+    "F05": "host `n`-word allocation out of bounds",
+    "F06": "missing trailing barrier",
+    "F07": "GPU release-only counters",
+    "F08": "stale flag on reuse",
+    "F09": "missing grid barrier",
+    "F10": "release-only producer counter",
+    "F11": "K-tail masked load",
+    "F14": "default NBI put, fence",
+    "F15": "`ONLINE_QUANT_FP8` signal before fence",
+    "F16": "thread-0 release without",
+    "F17": "`dl.wait` acquire on NVSHMEM-written word",
+    "F18": "host `set_signal` without documented release",
+    "F19": "cross-engine remote visibility",
+    "F20": "original publication",
+    "F21": "original ring driver wait",
+    "F22": "`volatile` loads at `gpu` scope",
+    "F23": "NBI get without `quiet`",
+    "F24": "NBI put, fence, `signal_op` then pull",
+    "F25": "`ld_acquire` on NVSHMEM-written `per_node_data_signal`",
+    "F26": "internode-logical-rs06-001",
+    "F27": "t08-path-001",
+    "F28": "plain `D3:139` `tl.store` flag zeroing",
+    "F29": "`ld_acquire` wait on `exchange_meta_signal`",
+    "F30": "mixed-fabric third-rank visibility",
+    "N2": "(N2): host publication",
+    "N3": "(N3): documented launch",
+    "N6": "`ONLINE_QUANT_FP8` loop assumes",
+    "N7": "one CTA no rank sends the first-hop data push",
+}
+
+
+def check_ledger_rows(root: Path, records: list[dict[str, Any]]) -> None:
+    """Compare (row, finding ID, class) in both directions, including shared rows."""
+    expected = Counter(
+        (row, record["id"], record["class"])
+        for record in records
+        for row in record["kernel"].split()[0].split("/")
+    )
+    lines = (root / "documents/TargetLedger.md").read_text(encoding="utf-8").splitlines()
+    entries = {}
+    aliases = {}
+    for _, header, body in ledger.tables(lines):
+        if header[:3] != ["Kernel", "Source", "Result"]:
+            continue
+        column = header.index("Findings")
+        for cells in body:
+            row_id = re.match(r"^[KDL]\d+\b", cells[0])
+            row = row_id[0] if row_id else cells[0]
+            if row in entries or row in aliases or column >= len(cells):
+                raise ValueError(f"TargetLedger.md: duplicate row or missing Findings cell for {row}")
+            cell = cells[column]
+            classes, alias, errors = ledger.parse_findings_cell(cell, VALID_CLASSES)
+            if errors:
+                raise ValueError(f"TargetLedger.md {row}: {errors}")
+            if alias:
+                aliases[row] = alias
+                continue
+            entries[row] = []
+            if not classes:
+                continue
+            parts, _ = ledger._split_top_level_semicolons(cell)
+            for part, cls in zip(parts, classes, strict=True):
+                matches = [key for key, anchor in FINDING_ANCHORS.items() if anchor in part]
+                cited = re.findall(r"\b[FN]\d+\b", part)
+                if len(matches) != 1 or (cited and cited != matches):
+                    raise ValueError(f"TargetLedger.md {row}: cannot identify finding uniquely: {part}")
+                entries[row].append((matches[0], cls))
+
+    for row, alias in aliases.items():
+        if alias in aliases or not entries.get(alias):
+            raise ValueError(f"TargetLedger.md {row}: no findings to share from {alias}")
+        entries[row] = entries[alias]
+    actual = Counter((row, key, cls) for row, findings in entries.items() for key, cls in findings)
+    if actual != expected:
+        raise ValueError(
+            f"TargetLedger.md Findings mismatch: missing citations {list((expected - actual).elements())}, "
+            f"unmatched citations {list((actual - expected).elements())}"
+        )
+
+
 def generate_records(root: Path = ROOT, specs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Run full mechanical extraction and Lean verification for all 33 findings."""
     use_default_specs = specs is None
@@ -3328,6 +3423,11 @@ def main(argv: list[str] | None = None) -> int:
             f"{s['with_negative_theorem']} with negative theorem, {s['without_negative_theorem']} without)"
         )
         return 0
+
+    try:
+        check_ledger_rows(root, payload["records"])
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
 
     stale: list[str] = []
     for path, expected in ((json_out, expected_json), (md_out, expected_md)):
