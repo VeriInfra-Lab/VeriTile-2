@@ -720,6 +720,7 @@ globs = [
   "tests.lean.dist.Judgment",
   "tests.lean.dist.FaultPendingAccess",
   "tests.lean.dist.FiniteRuns",
+  "tests.lean.dist.FiniteT05",
   "tests.lean.dist.FaultPendingLifetime",
   "tests.lean.Dist.Protocol.OneShotFlag",
   "tests.lean.Dist.Protocol.OneShotFlagAgGemm",
