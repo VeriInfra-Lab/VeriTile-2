@@ -1,3 +1,4 @@
+import VeriTile.Staging.Dist.StepCommSim
 import VeriTile.Staging.Dist.DeadlockSpec
 import tests.lean.dist.FetchAddObservation
 import VeriTile.Dist.Meta.PrintTrustAssumptions
@@ -331,6 +332,97 @@ theorem safe_completes_stuck :
   · simp [good,finish,closed,fired]
   · simp [Machine.count?,bad,finish,closed,fired,park,added,putCellWrites]
   · simp [bad,finish,closed,fired,park,Function.update,first,second,next,Next.cursor,target]
+
+/-- Test the candidate local join condition from #275. A fork may close
+immediately up to delivery-ticket renaming, or after one more step on each
+side. This test does not assert the proposed progress implication. -/
+def ReachableJoin {P} (l : Launch P) (initial : DistState) : Prop :=
+  ∀ {xs s c d u v}, Run l (l.initial initial) xs s → step l s c u → step l s d v →
+    Sim u v ∨ ∃ c' d' u' v', step l u c' u' ∧ step l v d' v' ∧ Sim u' v'
+
+/-- Only a step of the first CTA can change its cursor. -/
+private theorem first_cursor {s t u : Config PC} {c}
+    (move : step kernel s (.agent first) t) (other : step kernel s c u) :
+    u.pc first = s.pc first ∨ u.pc first = t.pc first := by
+  by_cases h : c = .agent first
+  · subst c
+    exact Or.inr (congrArg (fun x : Config PC => x.pc first) (StepComm.step_agent_det other move))
+  left
+  cases other with
+  | @segment a _ _ _ _ _ _ _ _ =>
+    exact Function.update_of_ne (show first ≠ a from fun e => h (congrArg Choice.agent e.symm)) ..
+  | @fire a _ _ _ _ _ _ _ _ =>
+    exact Function.update_of_ne (show first ≠ a from fun e => h (congrArg Choice.agent e.symm)) ..
+  | deliver => rfl
+
+/-- Fire the two outstanding fetch-adds in opposite orders. The first CTA
+on the left either keeps ticket zero or parks at threshold two. On the
+right it either still awaits the add or receives ticket one. No renaming
+of delivery tickets can equate these cursors. -/
+theorem fetchAdd_not_reachableJoin : ¬ ReachableJoin kernel zeroState := by
+  let p := opened start first .start
+  let s := opened p second .start
+  have open₁ : step kernel start (.agent first) p :=
+    .segment (a := first) (pc := PC.start) rfl rfl rfl (by simp [kernel,emptySegment]) rfl
+  have open₂ : step kernel p (.agent second) s :=
+    .segment (a := second) (pc := PC.start)
+      (by simp [p,opened,Function.update,first,second,start,Launch.initial,kernel,
+        FetchAddObservation.launch]) rfl rfl (by simp [kernel,emptySegment]) rfl
+  have reach : Run kernel start [.agent first,.agent second] s :=
+    .cons open₁ (.cons open₂ (.nil _))
+  let bump (x : Config PC) (a : Agent) (old : Nat) :=
+    fired x a (addEvent a) (putCellWrites.put x.mem counter (.of .nat (old + 1))) (.got (.of .nat old))
+  have put {x : Config PC} (inv : Inv x) (a : Agent) (v : Nat)
+      (hpc : x.pc a = some (.waiting (addEvent a) [] afterAdd))
+      (hval : (x.mem.cell counter).readAs .nat = some v) :
+      step kernel x (.agent a) (bump x a v) :=
+    fireOne inv hpc (Or.inl rfl) (.bump _ _ v (fun _ => hval))
+  have leftPC : s.pc first = some (.waiting (addEvent first) [] afterAdd) := by
+    simp [s,p,opened,Function.update,first,second,FetchAddObservation.nextOf,Next.cursor]
+  have rightPC : s.pc second = some (.waiting (addEvent second) [] afterAdd) := by
+    simp [s,opened,FetchAddObservation.nextOf,Next.cursor]
+  have zero : (s.mem.cell counter).readAs .nat = some 0 := by
+    simp [s,p,opened,start,Launch.initial,zeroState]
+  have l := put (invariant reach) first 0 leftPC zero
+  have r := put (invariant reach) second 0 rightPC zero
+  let u := bump s first 0
+  let v := bump s second 0
+  let z : Config PC := { u with
+    history := u.history ++ [segOcc first]
+    pc := Function.update u.pc first ((next first (.got (.of .nat 0))).cursor) }
+  have park₁ : step kernel u (.agent first) z :=
+    .segment (a := first) (pc := PC.got (.of .nat 0)) (by simp [u,bump,fired]) rfl rfl
+      (by simp [kernel,emptySegment]) rfl
+  have add₁ : step kernel v (.agent first) (bump v first 1) :=
+    put (advance (invariant reach) r).1 first 1
+      (by simpa [v,bump,fired,Function.update,first,second] using leftPC)
+      (by simp [bump,fired,putCellWrites])
+  have vu : v.pc first = some (.waiting (addEvent first) [] afterAdd) := by
+    simpa [v,bump,fired,Function.update,first,second] using leftPC
+  have uu : u.pc first = some (.ready (.got (.of .nat 0))) := by simp [u,bump,fired]
+  have zz : z.pc first = some (.waiting (poll first 2) [] (fun _ => .done)) := by
+    simp [z,next,Next.cursor,target]
+  have vv : (bump v first 1).pc first = some (.ready (.got (.of .nat 1))) := by simp [bump,fired]
+  intro join
+  rcases join reach l r with ⟨_,eq,_⟩ | ⟨_,_,_,_,lu,rv,_,eq,_⟩
+  · have e : u.pc first = v.pc first := congrFun eq first
+    rw [uu,vu] at e
+    cases e
+  · have e := congrFun eq first
+    rcases first_cursor park₁ lu with h|h <;> rcases first_cursor add₁ rv with k|k <;>
+      rw [h,k] at e
+    · rw [uu,vu] at e; cases e
+    · rw [uu,vv] at e
+      have clash := congrArg (fun cell : MemCell => cell.readAs .nat)
+        (PC.got.inj (Cursor.ready.inj (Option.some.inj e)))
+      simp at clash
+    · rw [zz,vu] at e; cases e
+    · rw [zz,vv] at e; cases e
+
+#axiomsClean first_cursor
+#print_trust_assumptions first_cursor
+#axiomsClean fetchAdd_not_reachableJoin
+#print_trust_assumptions fetchAdd_not_reachableJoin
 
 #axiomsClean advance
 #print_trust_assumptions advance
