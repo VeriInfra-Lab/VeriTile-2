@@ -160,13 +160,60 @@ theorem k15RoundN_bank1_oob_host_n (N : Nat) (_hN : 2 ≤ N) (epoch target : Nat
 #axiomsClean k15RoundN_flags_within_2n
 #axiomsClean k15RoundN_bank1_oob_host_n
 
+/--
+info: Trust assumptions used by k15CursorLaunchN_sound:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15CursorLaunchN_sound
+
+/--
+info: Trust assumptions used by k15CursorLaunchN_barrier_hb:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15CursorLaunchN_barrier_hb
+
+/--
+info: Trust assumptions used by k15CursorLaunchN_completes:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15CursorLaunchN_completes
+
+/--
+info: Trust assumptions used by k15TwoRoundLaunchN_sound:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15TwoRoundLaunchN_sound
+
+/--
+info: Trust assumptions used by k15TwoRoundN_barrier_hb:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15TwoRoundN_barrier_hb
+
+/--
+info: Trust assumptions used by k15TwoRoundLaunchN_completes:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15TwoRoundLaunchN_completes
+
+/--
+info: Trust assumptions used by k15RoundN_flags_within_2n:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15RoundN_flags_within_2n
+
+/--
+info: Trust assumptions used by k15RoundN_bank1_oob_host_n:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15RoundN_bank1_oob_host_n
 
 end VeriTile.Bench.T06.Proofs.FallbackBarrierN

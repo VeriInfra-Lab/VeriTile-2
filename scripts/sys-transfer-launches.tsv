@@ -58,3 +58,4 @@ sys-completion	tests/lean/dist/HBAsyncRegression.lean	VeriTile.Tests.HBAsyncRegr
 sys-completion	tests/lean/dist/JudgmentVariants.lean	VeriTile.Tests.JudgmentVariants.completionAdd	no: signal-only delivery (empty `dst`), so no delivered data cell; tests the counting edge
 sys-completion	tests/lean/dist/JudgmentVariants.lean	VeriTile.Tests.JudgmentVariants.example	no: negative `onlyAddsTo` examples, no happens-before
 launch	bench/dist/moe/moe_reduce_ar/Proofs/RawSoundBarrier.lean	VeriTile.Bench.MoeReduceAR.RawSoundBarrier.rawLocalCursorLaunch	no: added by #1461/#1465 (D5); `reach := (repairedSourceLaunch w).reach`, and `repairedSourceLaunch` (RepairedSourceConsumer.lean) has `reach := .global`, so no `.ownRank` step
+launch	bench/dist/tutorials/T05/Proofs/SymbolicLaunch.lean	VeriTile.Bench.T05.Symbolic.k11BarrierLaunch	no: K11 at symbolic CTA width (#1810), K11BarrierInv.noInit rules out every transfer initiation, so there is no delivered cell

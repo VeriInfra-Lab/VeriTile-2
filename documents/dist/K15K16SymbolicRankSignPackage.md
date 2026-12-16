@@ -1,7 +1,7 @@
 # K15 / K16 Symbolic-Rank-Count Draft Sign Package (`#1814`)
 
 > **Status:** Draft sign package awaiting coordinator pre-review and owner signature.
-> Tracked `FrozenStatements.tsv`, `FrozenDefinitions.tsv`, `FrozenWitnesses.tsv`, and `TargetLedger.md` are **untouched** by this branch.
+> Base revision: `fork/main` `9b16413f5`. Tracked `FrozenStatements.tsv`, `FrozenDefinitions.tsv`, and `FrozenWitnesses.tsv` are **untouched** by this branch; unsigned K15/K16 notes sit beside the signed `N = 2` rows in `documents/TargetLedger.md`.
 
 ## For the owner
 
@@ -10,14 +10,14 @@ This draft sign package proposes new symbolic-rank-count (`N : Nat`, `hN : 2 ≤
 ### What stays unchanged
 
 - **Ledger status (`findings only`, `#1701` option B, `#1737`):** K15 (`barrier_all_intra_node_non_atomic_block`, `CO:184`) and K16 (`_barrier_all_intra_node_non_atomic_once_block`, `CO:172`) remain `findings only` in [TargetLedger.md](../TargetLedger.md).
-- **Hardware-atomicity boundary (A8 / [PrimitiveSources.md](PrimitiveSources.md) I10):** The model reads K15's system-scope flag accesses as atomic between GPUs, which holds on a platform only under A8. A8 is not a premise of these theorems (`#print_trust_assumptions` prints `none` for all eight declarations and all ten client theorems). On a platform without native P2P atomics (the fallback path that launches K15 in tutorial 06), these theorems do not establish correctness of the tutorial 06 fallback configuration.
+- **Hardware-atomicity boundary (A8 / [PrimitiveSources.md](PrimitiveSources.md) I10):** The model reads K15's system-scope flag accesses as atomic between GPUs, which holds on a platform only under A8. A8 is not a premise of these theorems (`#print_trust_assumptions` prints `none` for all eight declarations and all ten client theorems, pinned with `#guard_msgs` in both `FallbackBarrierN.lean` and `Tutorial06FallbackBarrierN.lean`). On a platform without native P2P atomics (the fallback path that launches K15 in tutorial 06), these theorems do not establish correctness of the tutorial 06 fallback configuration.
 - **Unrepaired T06 host `N`-word allocation finding (`T06:223`, `CO:238-243`):** The shipped T06 host allocates `N` int32 flag words per rank while K15's two K16 banks access `2 * N` words (`[0, N)` then `[N, 2 * N)`). For every `N ≥ 2` and every `r, l : Fin N`, `k15RoundN_bank1_oob_host_n` proves both bank-1 flag accesses fail `Fallback.checkedWord N` while `k15RoundN_flags_within_2n` proves all four flag accesses per round pass `Fallback.checkedWord (2 * N)`.
 
 ### Scope and side conditions
 
 All eight declarations are stated for an arbitrary symbolic rank count `N : Nat` with explicit hypothesis `hN : 2 ≤ N`:
 
-- **Geometry & launch shape:** single node (`local_rank = rank`, `local_world_size = N`), one CTA per rank (`gridRank = 1`), `N` active thread lanes per CTA (`threadCount := N`, higher lanes unlaunched), `reach := .ownRank`, arbitrary `w : CellWrites`.
+- **Geometry & launch shape:** single node (`local_rank = rank`, `local_world_size = N`), one CTA per rank (`gridRank = 1`), `N` active thread lanes per CTA (`threadCount := N`, higher lanes unlaunched), `reach := .ownRank`, arbitrary `w : CellWrites`. The model does not bound `N` by the GPU count of one node; GPU runs use fixed sizes.
 - **Quoted kernel execution:** executes the unrepaired pinned quoted `k15Body "flag" r r N target` (which inlines K16 twice, bank 0 on `[0, N)` and bank 1 on `[N, 2 * N)`) directly via staging `agentProgramLocal`.
 - **Initial-state precondition:** `FlagsInitZeroN N init` requires all `2 * N` int32 flag words on every rank `r : Fin N` to start at `0` in natural signal-word view. As in the signed `N = 2` rows, the model does not enforce buffer allocation extents during execution, so K15's documented `2N`-word precondition appears in the execution theorems as these `2 * N` zero-initialized flag cells.
 - **Two-round sequential launch:** `k15TwoRoundLaunchN N w segs` runs two sequential K15 calls (`target = 1` on CTA phase epoch `0`, `target = 2` on CTA phase epoch `1`) over the same `2 * N` flags, flanked by arbitrary `FootprintSound` non-flag caller segments (`segs : K15CallerSegmentsN N`: `preSeg`, `midSeg`, `postSeg`).
@@ -162,7 +162,7 @@ theorem k15RoundN_bank1_oob_host_n (N : Nat) (_hN : 2 ≤ N) (epoch target : Nat
 
 ## Candidate SHA-256 fingerprints and definition closure
 
-Computed read-only via [check_frozen_statements.py](../../scripts/check_frozen_statements.py) (`--jobs 1`) against standalone temporary copies outside the repository; tracked [FrozenStatements.tsv](FrozenStatements.tsv) and [FrozenDefinitions.tsv](FrozenDefinitions.tsv) remain completely untouched (`check_frozen_base.py --main fork/main`: 0 changed, 0 new rows).
+Computed read-only via [check_frozen_statements.py](../../scripts/check_frozen_statements.py) (`--jobs 1`) against `fork/main` `9b16413f5` on standalone temporary copies outside the repository; tracked [FrozenStatements.tsv](FrozenStatements.tsv) (`288` rows, last line `296`) and [FrozenDefinitions.tsv](FrozenDefinitions.tsv) (`4,945` rows) remain completely untouched (`check_frozen_base.py --main fork/main`: 0 changed, 0 new rows). At `9b16413f5`, the next lines of `FrozenStatements.tsv` are `297–302` (option (a), 6 rows) or `297–304` (option (b), 8 rows).
 
 | Declaration (`VeriTile.Bench.T06.Proofs.FallbackBarrierN.*`) | Candidate SHA-256 | `#axiomsClean` | `#print_trust_assumptions` |
 |---|---|---|---|
@@ -190,7 +190,7 @@ Public client module: [Tutorial06FallbackBarrierN.lean](../../tests/lean/dist/Tu
   - **`N = 3`** (`k15N_oneRound_N3`, `k15N_twoRound_N3`) — odd rank count;
   - **`N = 4`** (`k15N_oneRound_N4`, `k15N_twoRound_N4`) — 4-rank intra-node;
   - **`N = 8`** (`k15N_oneRound_N8`, `k15N_twoRound_N8`) — 8-rank intra-node.
-- All 10 client theorems pass `#axiomsClean` (`⊆ standard base`) and `#print_trust_assumptions` (`none`).
+- All 10 client theorems and all 8 candidate theorems pass `#axiomsClean` (`⊆ standard base`) and have their `#print_trust_assumptions` output (`none`) pinned with `#guard_msgs` in both `FallbackBarrierN.lean` and `Tutorial06FallbackBarrierN.lean`.
 
 ---
 

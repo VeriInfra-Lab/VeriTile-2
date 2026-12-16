@@ -277,15 +277,132 @@ theorem k15N_twoRound_N8 : TwoRoundWitnessProp 8 (by omega) :=
 #axiomsClean k15N_twoRound_N4
 #axiomsClean k15N_twoRound_N8
 
+/--
+info: Trust assumptions used by k15N_oneRound_witness:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15N_oneRound_witness
+
+/--
+info: Trust assumptions used by k15N_twoRound_witness:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15N_twoRound_witness
+
+/--
+info: Trust assumptions used by k15N_oneRound_N2:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15N_oneRound_N2
+
+/--
+info: Trust assumptions used by k15N_oneRound_N3:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15N_oneRound_N3
+
+/--
+info: Trust assumptions used by k15N_oneRound_N4:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15N_oneRound_N4
+
+/--
+info: Trust assumptions used by k15N_oneRound_N8:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15N_oneRound_N8
+
+/--
+info: Trust assumptions used by k15N_twoRound_N2:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15N_twoRound_N2
+
+/--
+info: Trust assumptions used by k15N_twoRound_N3:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15N_twoRound_N3
+
+/--
+info: Trust assumptions used by k15N_twoRound_N4:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15N_twoRound_N4
+
+/--
+info: Trust assumptions used by k15N_twoRound_N8:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions k15N_twoRound_N8
+
+/-! ### Pinned trust prints of the eight symbolic-`N` candidate statements (`#1814`) -/
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_sound:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_sound
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_barrier_hb:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_barrier_hb
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_completes:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_completes
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_sound:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_sound
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundN_barrier_hb:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundN_barrier_hb
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_completes:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_completes
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_flags_within_2n:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_flags_within_2n
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_bank1_oob_host_n:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_bank1_oob_host_n
 
 end VeriTile.Tests.Tutorial06FallbackBarrierN
