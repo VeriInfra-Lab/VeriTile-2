@@ -17,6 +17,8 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 | `event level only` | A merged theorem about the events the kernel emits, for example "initial value plus the sum of all atomic-add payloads, over every order", and no theorem about final memory after concurrent execution. |
 | `not started` | None of the above on `main`. Reports, inventories, GPU runs and open pull requests may exist; the notes name them. |
 
+**Claim boundary (DL-33, [#1314](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1314)).** A proof about a repaired variant (reported under "provable for the repaired version" or under "provable on an abstract model" where the notes say the model is repaired, owner list 39 decision 7) holds only for the variant named in the row's notes and never for the pinned original; for some rows (K19 and K21, whose repaired ring is our own newly written single-CTA fused ring, not the upstream form, and whose standalone source `ring_reduce_scatter_repaired.py` is linked to the signed launch only by an unsigned per-CTA correspondence check; D5's guarded-PC launch model; and, as an inference **(I)**, K6's `with_k6_quiet` splice) the proved variant is a Lean launch or spliced model rather than a standalone Python kernel (GPU validation of every repaired variant is required before submission under owner list 39 decision 6).
+
 **Finding classes** (owner, #1709, owner list 34, 2026-12-15; fourth class `source-read defect` signed by the owner, owner list 38 item 4, 2026-12-15). Each finding of a row has one class, with the reading it depends on, for example `undocumented reliance (D1)`.
 
 | Class | Meaning | Sentence for the paper and this ledger |
@@ -38,6 +40,8 @@ A finding with evidence of several classes takes the strongest: `observed failur
 - **project kernel**: the kernel was written in this repository; there is no third-party source. The notes say whether a machine check ties its Python file to the Lean object.
 - **none**: no Lean object of the kernel exists.
 
+**Claim boundary (DL-35, [#274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/274)).** Only the source slice checked by a row's registered source check is machine-linked to the pinned file, with the front end and source-check scripts as unverified trusted components (currently `Connected = yes` on 5 of the 26 main rows: K5, K7, K8, K9, and K14); on the remaining 21 main rows and any row marked `partial`, `no, hand transcription`, or `no, abstract model`, hand-written launches, histories, host wiring, and unchecked slices are bound by manual inspection only.
+
 **Marks** as elsewhere: a statement with a citation is read in that source; **(I)** marks an inference; **unverified** marks a statement that was not checked.
 
 **Sources.** Kernel rows K1 to K28 and the abbreviations `T01`…`T08`, `CO`, `RS`, `DL`, `DD`, `DC` are those of [EventControlFlow.md](dist/EventControlFlow.md), sections 2 and 4. Pins:
@@ -58,6 +62,16 @@ without identifying affected versions (E-NV25).
 Before submission, run the signal-wait checks on both 3.6.5 and 3.8.0
 ([#1797](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1797)).
 Package versions alone cannot establish which device code ran.
+
+**Rank counts (DL-26, [#1433](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433), [#1472](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472), [#1517](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1517), [#1590](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1590)).** Each signed ledger row holds only for the rank count (or rank-count constraint) stated in its theorem and notes—currently 8 rows symbolic in rank count plus 4 rows rank-independent, with separate parametric models sitting beside signed fixed-rank rows—and makes no claim for other world sizes until the symbolic-in-rank proofs targeted by owner list 39 decision 3 land (fixed configurations are for GPU runs only).
+
+**Data and launch sizes (DL-27, [#1433](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433), [#1472](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472), [#1517](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1517), [#1590](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1590), [#1530](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1530), [#1643](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1643)).** Each signed ledger row holds only for the item, byte, block, CTA, and thread counts stated in its theorem and notes (currently 12 rows complete and 6 partial in size parameters, with separate parametric models sitting beside signed fixed-size rows), and makes no claim for other data sizes, unverified alignment branches, or thread counts until the symbolic-in-size proofs targeted by owner list 39 decision 3 land (fixed configurations are for GPU runs only).
+
+**Call and round counts (DL-28, [#1274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1274), [#1433](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433), [#1648](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1648), [#1472](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472), [#1590](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1590)).** Unless a row explicitly states a multi-call theorem, distributed rows (including K3, K4, K6, K10, K11, K19, K21, D1, and D4) prove only a single call or single round starting from cleared or initialized flags, and do not prove repeated-call flag reuse, buffer reuse, or overlapping consecutive calls.
+
+**Collapsed-thread models (DL-31, [#1702](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1702)).** In line with the CTA-granularity schedule boundary (owner list 39 decision 4): for D2, the signed per-thread theorem `perThread_headline` (DL-31 option 1) runs CTA 0's exchange and both K11 calls with any `T ≥ 2` thread agents without assuming K11's order, but the scan stays one CTA-agent segment, the gets, quiet, grid barrier, writeback and CTA 1 stay one agent per CTA, and no refinement theorem links the per-thread launch to the source or to the collapsed launch; for K6 and D4 this is a declared boundary (owner list 39 item 22): their signed theorems model each CTA's threads as one agent and do not prove the absence of intra-CTA races or equivalence with a per-thread execution.
+
+**Host-loop fusion and synthetic stream cells (DL-34, [#1314](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1314)).** Where a model fuses host launch loops into CTA program order or represents CUDA stream ordering by synthetic private bookkeeping cells (including K12–K14, K17–K21, D1, and D3), the theorem or model covers only that modeled schedule and does not verify the host Python loop or CUDA stream runtime.
 
 ## Summary
 

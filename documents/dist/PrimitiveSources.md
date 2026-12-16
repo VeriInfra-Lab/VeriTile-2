@@ -1384,6 +1384,10 @@ Programming Guide (E-CU7, for `sync_threads`); no row cites PTX.
   `hostReturn_dispatch_correct`, `hostReturn_combine_correct`,
   `t07_implementsAll` and `t07_completes`.
 
+**Claim boundary (DL-21, [#274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/274)):** The `undocumented reliance` findings on K6 and D3 after non-blocking puts followed by `fence` (classified as documentation-level reliance, not confirmed hardware bugs) hold under this weaker reading D1 of the conflicting NVSHMEM 3.6.5 documentation, and do not assert that current NVSHMEM implementations or hardware misorder those puts.
+
+**Claim boundary (DL-20):** Theorems relying on D9 (K3, K4, K6, K17, K18, and D3 models; A22 for the D4 ring and A23 for the D3 R rows are separate explicit premises) prove post-wait payload visibility only under this owner semantic reading of `signal_wait_until` rather than an explicit NVSHMEM 3.6.5 guarantee, and because D9 is a semantic decision rather than a named assumption, `#print_trust_assumptions` does not print it.
+
 **How the readings registered on 2026-11-13 meet the rules above.** A3 to A8
 are in section 7. The items below are inferences from the entries and from
 lines read at the pins (file IDs as in section 7). The points they raised
@@ -2381,6 +2385,8 @@ In plain words: in the fixed ring consumer, thread 0 of each CTA on the receivin
 | Event interface | None of its own. In Lean, `Assumption.d4_ring_signal_wait_acquire` is an `opaque … : Prop` premise `wsrc` of the same D4 ring theorems as A21. As for A15, A20 and A21, no proof uses its content: the front end lowers `signal_wait_until` as a `.wait` with `.shmem .acquire`, which the signed `Mode.Pairs` reading pairs with the `.shmem .release` `signal_op` under `.ownRank`; `symm_hb` and `rf_symm_signal` (`RingConsumerDRF.lean`) take the HB edge from that pairing. The premise makes the dependency visible: `#print_trust_assumptions` reports it on the ring theorems. |
 
 In Lean, `wsrc : Assumption.d4_ring_signal_wait_acquire` sits next to `fsrc` (A21) on every theorem listed under A21, and nowhere else. Its frozen definition row gets the shared hash (`37361280…0e16`) of opaque assumptions. A22 adds no row of section 5 and moves no row between treatments.
+
+**Claim boundary (DL-19, [#1590](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1590)).** The signed D4 ring theorems prove cross-rank payload visibility only under the owner-signed inferred premises A21 (cross-CTA cumulative fence) and A22 (`signal_wait_until` acquire), and do not derive either side from NVSHMEM 3.6.5 documentation or verify hardware NVLink ordering.
 
 ### A23 `d3_signal_wait_acquire`
 
