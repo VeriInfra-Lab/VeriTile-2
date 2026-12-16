@@ -3,7 +3,7 @@
 ## For the owner
 
 1. [Issue #1794](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1794) (`[list 39 10(i)] Visibility reach: try ownRank on the 8 global rows and the D4 A2A launch`) tests whether the T07 (`K17` / `K18`) whole-launch proofs work at `reach := .ownRank` rather than `reach := .global`. The decision requested here is whether to sign **four additional theorems** in `bench.dist.tutorials.T07.Proofs.AllSchedulesOwnRank`, sitting **beside** the four unchanged signed `.global` rows (`documents/dist/FrozenStatements.tsv:217–220`). All four candidate theorems are unsigned.
-2. The evidence base commit is `fork/main` `8d97036ad`. At that base, `documents/dist/FrozenStatements.tsv` has 314 lines (proposed append lines **315–318**), `documents/dist/SourceTrustPrints.tsv` has 114 lines ending at stable ID `314` (proposed append lines **115–118** carrying stable IDs **315–318**), `documents/dist/FrozenWitnesses.tsv` has 311 lines (proposed append lines **312–315**), and `documents/dist/FrozenDefinitions.tsv` has 5,215 lines (5,212 recorded definitions per `check_frozen_base.py`).
+2. The evidence base commit is `fork/main` `caaa363c0`. At that base, `documents/dist/FrozenStatements.tsv` has 314 lines (proposed append lines **315–318**), `documents/dist/SourceTrustPrints.tsv` has 114 lines ending at stable ID `314` (proposed append lines **115–118** carrying stable IDs **315–318**), `documents/dist/FrozenWitnesses.tsv` has 311 lines (proposed append lines **312–315**), and `documents/dist/FrozenDefinitions.tsv` has 5,215 lines (5,212 recorded definitions per `check_frozen_base.py`).
 3. `launchOwnRank g w` (`{ g.t07Launch w with reach := .ownRank }`) and `skipWaitLaunchOwnRank g w dst0 pid0` (`{ g.t07SkipWaitLaunch w dst0 pid0 with reach := .ownRank }`) match the signed `.global` launches on every field except `reach := .ownRank`. Every `.shmem .release` → `.shmem .acquire` payload handoff in T07 (`K17` reading delivered `A` cells on `dst`, and `relayWaitAgent` waiting on `relay` before `relayPutAgent` reads delivered `A` cells on `relay`) observes cells on the acquiring agent's own rank (`p.space = .global aAcq.rankOf`), and the same-rank relay stream handoff (`await_forward` → `put_segment_signal` on `relay`) uses GPU-scope atomics through signed B3(b) `same_rank_current_stream_order`. The proof uses **0 `CountingEdge`s** and **0 `.atomic .sys` accesses** (**0 ML1 sites**, `scripts/sys-transfer-launches.tsv` unchanged).
 4. Keep all four existing signed `.global` rows (`217–220`) unchanged. The four new `ownRank` rows sit beside them under the same repaired single-family NVSHMEM model limits (`07-overlapping-allgather-gemm-fixed.py`, Option (a2), S3 real arithmetic with no rounding claim, `swizzleShapeBound`, `InitData` folding in host prologue lines 437–438 and 541–545, independent per-pair intra-node agents, GPU execution outside proof). If signed, the T07 visibility-table entry can record the signed `ownRank` rows beside rows `217–220` so inter-node K17/K18 no longer depends on global visibility.
 
@@ -119,7 +119,7 @@ Trust assumptions used by VeriTile.Bench.T07.AllSchedulesOwnRank.t07_skipWait_fa
   none
 ```
 
-Verification commands executed on the branch (base `8d97036ad`):
+Verification commands executed on the branch (base `caaa363c0`):
 
 - `lake build bench.dist.tutorials.T07.Proofs.AllSchedulesOwnRank tests.lean.dist.T07AllSchedulesOwnRank`: exit 0, 0 warnings in both new files.
 - `python3 -B scripts/check_test_sorry.py --compiled tests.lean.dist.T07AllSchedulesOwnRank`: exit 0.
@@ -167,7 +167,7 @@ for n in sorted(deps.keys() - old.keys()):
 
 ### Candidate statement digests
 
-| Proposed `FrozenStatements.tsv` line (at `8d97036ad`) | Candidate theorem | Proposed SHA-256 |
+| Proposed `FrozenStatements.tsv` line (at `caaa363c0`) | Candidate theorem | Proposed SHA-256 |
 | --- | --- | --- |
 | 315 | `VeriTile.Bench.T07.AllSchedulesOwnRank.t07_implementsAll_ownRank` | `675c238fc125a484ab0473bbca27092b29a70b58420cbed216c2dc4d78f9182d` |
 | 316 | `VeriTile.Bench.T07.AllSchedulesOwnRank.t07_completes_ownRank` | `218a1d93c1e04d8906acc5f10e5f72cc4ba6c3facb978d413923131fc3de5596` |
@@ -183,7 +183,7 @@ Of **1,670** reachable definitions across the four candidates, **1,668** already
 | `VeriTile.Bench.T07.AllSchedulesOwnRank.launchOwnRank` | `bea1d1f93adaa46faa80f08b66ae0c6240db89d2ee87b6d0a6eb653bd84cf2cd` |
 | `VeriTile.Bench.T07.AllSchedulesOwnRank.skipWaitLaunchOwnRank` | `5f089dae44e6f3e3fb8ee0225d544c4fc5c0bdf617ffdb335fd6653a05a7944b` |
 
-### Proposed signing rows (at `fork/main` `8d97036ad`)
+### Proposed signing rows (at `fork/main` `caaa363c0`)
 
 The entries below are proposals only. Replace `<date>` with the approval date and adjust line numbers / stable trust IDs if another signature lands first.
 
