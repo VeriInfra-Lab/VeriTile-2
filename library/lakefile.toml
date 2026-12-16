@@ -687,6 +687,8 @@ globs = [
   "tests.lean.dist.LitC03",
   "tests.lean.dist.Tutorial01",
   "tests.lean.Dist.Protocol.RingQueue",
+  "tests.lean.Dist.Deadlock",
+  "tests.lean.Dist.DeadlockAtomic",
   "tests.lean.dist.StorePublication",
   "tests.lean.dist.Commute",
   "tests.lean.dist.WaitMonotone",
