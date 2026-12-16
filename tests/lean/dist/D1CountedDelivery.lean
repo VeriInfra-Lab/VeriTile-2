@@ -87,4 +87,28 @@ info: Trust assumptions used by zero_split:
 #guard_msgs in
 #print_trust_assumptions zero_split
 
+/-- The first of two completions happens before the fired GE 2 wait at
+rank 1 even though the intervening SHMEM add rules out reads-from. -/
+theorem counted_pair (m : DistState) :
+    let l := Sender.launch two 1 putCellWrites Sender.ready_shared
+    let a := sendAgent 0 0
+    ∃ f, Run l (l.initial (D1Narrow.initial m)) D1Narrow.schedule f ∧ Complete f ∧
+      D1Narrow.fired l f ∧ Grid.tickets a (f.history.take 21) = [3, 1] ∧
+      ¬ ReadsFrom f.history 4 21 (.delivered a) ∧
+      HB l f.history (recvAddr dst 0) 4 21 := by
+  have witness := reverse_delivery m
+  rw [Sender.launch_shared] at witness ⊢
+  obtain ⟨f, run, done, fired, _, first, _, obs, _, ts, _, nrf⟩ := witness
+  obtain ⟨_, _, _, _, edge⟩ := Grid.delivery_counted run src dst 0 4 21 3
+    (recvAddr dst 0) rfl first obs (by decide)
+  exact ⟨f, run, done, fired, ts, nrf, edge⟩
+
+#axiomsClean counted_pair
+/--
+info: Trust assumptions used by counted_pair:
+  same_rank_stream_join_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions counted_pair
+
 end VeriTile.Tests.D1CountedDelivery
