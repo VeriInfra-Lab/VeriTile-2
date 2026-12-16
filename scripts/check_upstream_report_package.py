@@ -8,7 +8,7 @@ Checks that:
 - no stale "provisional pending #1709" wording remains anywhere in the package;
 - every required tutorial and MoE finding row (K1-K4, K6, K8, K12, K17-K19,
   K21, D1-D6) has an entry, with no duplicate entry IDs and no forbidden
-  excluded entries (K25, K26, F22 pending #1798);
+  excluded entries (K25, K26, F22 withdrawn on #1798);
 - every entry has non-empty pinned source lines, reading, Lean negative (or
   explicit documentation/reading-level none), hardware evidence, valid signed
   DL-60 class (#1709), 'Not sent upstream' owner status, and draft issue
