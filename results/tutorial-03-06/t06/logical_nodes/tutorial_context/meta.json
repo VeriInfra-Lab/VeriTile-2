@@ -1,0 +1,76 @@
+{
+  "distinct": {},
+  "inputs": {
+    "x": {
+      "expected_sha256": "3e462e52ca7151334d565711535a71b17a32dbfb8661ddccd3c1770c0fb15a30",
+      "match": true,
+      "sha256": "3e462e52ca7151334d565711535a71b17a32dbfb8661ddccd3c1770c0fb15a30"
+    }
+  },
+  "launcher": "triton-dist-logical-nodes",
+  "local_ranks": 1,
+  "logical_nodes": 2,
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": [
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ]
+    ]
+  },
+  "ranks": 2,
+  "repeats": 1,
+  "runs": [
+    {
+      "exit_code": null,
+      "outputs": {},
+      "rank_status": [
+        null,
+        "runtime_error"
+      ],
+      "status": "timeout",
+      "wall_time_s": 239.891
+    }
+  ],
+  "status": "timeout",
+  "topology": "logical-nodes",
+  "wall_time_s": 239.891
+}

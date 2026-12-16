@@ -1,0 +1,20 @@
+{
+  "batch_id": "tutorial-03-06",
+  "env_mismatch": [],
+  "finished": "2026-12-16T17:43:02Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "88fcd2d4e6712b8e699abc640148193943240d2a",
+  "started": "2026-12-16T17:35:28Z",
+  "tests": {
+    "t03/logical_nodes/push_1d": "ok",
+    "t03/logical_nodes/push_2d": "ok",
+    "t03/one_node/push_1d": "ok",
+    "t03/one_node/push_2d": "ok",
+    "t06/logical_nodes/harness_context": "ok",
+    "t06/logical_nodes/tutorial_context": "timeout",
+    "t06/one_node/harness_context": "ok",
+    "t06/one_node/tutorial_context": "ok"
+  }
+}
