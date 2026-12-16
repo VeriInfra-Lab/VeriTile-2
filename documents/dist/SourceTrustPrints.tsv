@@ -91,3 +91,6 @@ id	statement	printed_names
 276	VeriTile.Bench.MoeReduceRS.A2AConsumerComplete.a2a_completes	none
 277	VeriTile.Bench.MoeReduceRS.A2AConsumerComplete.a2a_can_complete	none
 293	VeriTile.Bench.AllToAllVdev2DOffset.PerThreadHeadline.perThread_headline	none
+294	VeriTile.Bench.T03.RoundOrder.Grid.grid_implementsAll	none
+295	VeriTile.Bench.T03.RoundOrder.Grid.grid_completes	none
+296	VeriTile.Bench.T03.RoundOrder.Grid.grid_canCompleteFromEveryPrefix	none
