@@ -330,3 +330,29 @@ theorem missing_trailing_barrier_defects (reach : ShmemReach) (w : CellWrites) :
 #print_trust_assumptions missing_trailing_barrier_defects
 
 end VeriTile.Bench.MoeAllToAllSingle2D
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAllToAllSingle2D.single_call_correct ⊆
+  [VeriTile.Bench.MoeAllToAllSingle2D.HostBarrier.d1Issued,
+   VeriTile.Bench.MoeAllToAllSingle2D.HostBarrier.midCall,
+   VeriTile.Bench.MoeAllToAllSingle2D.HostBarrier.midRound,
+   VeriTile.Bench.MoeAllToAllSingle2D.HostBarrier.midStreamUse,
+   VeriTile.Bench.MoeAllToAllSingle2D.HostBarrier.midTeam,
+   VeriTile.Bench.MoeAllToAllSingle2D.HostBarrier.trailCall,
+   VeriTile.Bench.MoeAllToAllSingle2D.HostBarrier.trailRound,
+   VeriTile.Bench.MoeAllToAllSingle2D.HostBarrier.trailTeam,
+   VeriTile.Bench.MoeAllToAllSingle2D.Layout.Params,
+   VeriTile.Bench.MoeAllToAllSingle2D.Layout.Params.FitsCapacity,
+   VeriTile.Bench.MoeAllToAllSingle2D.Layout.Params.H,
+   VeriTile.Bench.MoeAllToAllSingle2D.Layout.Params.W,
+   VeriTile.Bench.MoeAllToAllSingle2D.SingleCall.PC,
+   VeriTile.Bench.MoeAllToAllSingle2D.SingleCall.Post,
+   VeriTile.Bench.MoeAllToAllSingle2D.SingleCall.launch,
+   VeriTile.Bench.MoeAllToAllSingle2D.SingleCallFreshMidMarkers,
+   VeriTile.Dist.Assumption.same_rank_current_stream_order,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DRF,
+   VeriTile.Dist.DistState, VeriTile.Dist.Fault, VeriTile.Dist.HostBarrier.Call.RunAdmitted,
+   VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Launch.reach, VeriTile.Dist.Machine.history, VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule, VeriTile.Dist.ShmemReach, VeriTile.Dist.ShmemReach.ownRank,
+   VeriTile.Dist.SoundLaunch]

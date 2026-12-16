@@ -5497,3 +5497,26 @@ theorem k4_completes (numThreads : Nat) (hT : 4 ≤ numThreads)
 
 end
 end VeriTile.Bench.T03.K4Grid
+
+#stmtSurfaceSubset VeriTile.Bench.T03.K4Grid.k4_implementsAll ⊆
+  [VeriTile.Bench.T03.Byte, VeriTile.Bench.T03.Inputs, VeriTile.Bench.T03.K4Grid.InitK4,
+   VeriTile.Bench.T03.K4Grid.K4GlobalHB, VeriTile.Bench.T03.K4Grid.WrittenByK4,
+   VeriTile.Bench.T03.K4Grid.k4Launch, VeriTile.Bench.T03.K4Grid.relayPhase,
+   VeriTile.Bench.T03.K4Grid.waitCtaId, VeriTile.Bench.T03.Result, VeriTile.Bench.T03.signalAt,
+   VeriTile.Dist.Addr, VeriTile.Dist.CellWrites, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.Counter.value, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.cell, VeriTile.Dist.Frontend.RegionHandoff.Words.entry,
+   VeriTile.Dist.Frontend.RegionHandoff.Words.exit, VeriTile.Dist.Frontend.RegionHandoff.perCta,
+   VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch.initialCount, VeriTile.Dist.Machine.history,
+   VeriTile.Dist.Machine.mem, VeriTile.Dist.Machine.trace, VeriTile.Dist.ShmemReach,
+   VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.of, VeriTile.Triton.MemCell.readAs,
+   VeriTile.Triton.TileCarrier, VeriTile.Triton.TileDType.nat]
+
+#stmtSurfaceSubset VeriTile.Bench.T03.K4Grid.k4_completes ⊆
+  [VeriTile.Bench.T03.K4Grid.InitK4, VeriTile.Bench.T03.K4Grid.k4Launch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState, VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.T03.K4Grid.k4_canCompleteFromEveryPrefix ⊆
+  [VeriTile.Bench.T03.K4Grid.InitK4, VeriTile.Bench.T03.K4Grid.k4Launch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.DistState,
+   VeriTile.Dist.ShmemReach]

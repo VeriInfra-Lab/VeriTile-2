@@ -1458,3 +1458,9 @@ theorem full_sound (tma : Bool) (w : CellWrites) : SoundLaunch (launch tma w) wh
 #print_trust_assumptions full_sound
 
 end VeriTile.Bench.T06.FullHost
+
+#stmtSurfaceSubset VeriTile.Bench.T06.FullHost.k11_matches_source ⊆
+  [VeriTile.Bench.T06.FullHost.k11BodyGroups, VeriTile.Bench.T06.FullHost.k11Cta,
+   VeriTile.Bench.T06.FullHost.retargetGroup, VeriTile.Bench.T06.LocalReduction.localRank,
+   VeriTile.Bench.T06.LocalReduction.node, VeriTile.Bench.T06.NativeBank.issuedGroups,
+   VeriTile.Bench.T06.NativeSite.Placement.mk, VeriTile.Tests.E2ReadsFromDetermined.Group]
