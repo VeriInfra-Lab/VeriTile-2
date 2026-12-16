@@ -186,7 +186,8 @@ theorem complete_sites (p : Params) (reach : ShmemReach) (w : CellWrites) (init 
   · intro dispatch
     refine ⟨atStep 3, inc (by decide), inc (by simp [fenceIdx, dispatch]), hit 3 _ ?_⟩
     unfold Params.ctaCode
-    rw [dispatch] <;> rfl
+    rw [dispatch]
+    rfl
 
 /-- Instantiate the proposed reading at the actual shared fence site.
 Participation is required only there. A transfer whose destination is
@@ -215,6 +216,37 @@ theorem completed_deliveries (p : Params) (reach : ShmemReach) (w : CellWrites) 
       exact ⟨u,uj,hu⟩
   obtain ⟨d,dk,hd⟩ := delivery_before_set p q ord t tx uj jk hu hj hk calls dst
   exact ⟨u,d,uj,dk,hu,hd⟩
+
+/-- Positive control for the trace filter, not a complete schedule.
+The two-PE header can be delivered *after* the fence and before the SET.
+All three events match the antecedent with the elected thread as caller. -/
+theorem header_after_fence :
+    let h : History := [.issued writer (issue headerPut), .issued writer fence,
+      .delivered writer headerPut 0, .issued writer notify]
+    Ordered (fun j a => j = 1 ∧ a = writerLane) h ∧
+      ∃ d, 1 < d ∧ d < 3 ∧ h[d]? = some (.delivered writer headerPut 0) := by
+  intro h
+  refine ⟨?_, 2, by decide, by decide, rfl⟩
+  intro i j k a b caller t word value pe ij jk hi _ hk _ _ _ part _ _
+  obtain ⟨rfl,rfl⟩ := part
+  have zero : i = 0 := by omega
+  subst i
+  change some (writer, Event.initiate headerPut) = some (a, Event.initiate t) at hi
+  obtain ⟨ha,ht⟩ := Prod.mk.inj (Option.some.inj hi)
+  have et := Event.initiate.inj ht
+  subst a t
+  by_cases eq : k = 2
+  · subst k
+    cases hk
+  · exact ⟨2,by omega,rfl⟩
+
+#axiomsClean header_after_fence
+/--
+info: Trust assumptions used by header_after_fence:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions header_after_fence
 
 #axiomsClean program_sites
 /--
