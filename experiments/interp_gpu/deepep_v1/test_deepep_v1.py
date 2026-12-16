@@ -361,6 +361,17 @@ class Judge(unittest.TestCase):
         self.edit(weighted['id'] + '/meta.json', lambda meta: meta.update(status='timeout'))
         self.assertEqual(self.verdicts(), {'intranode/identity': 'different', 'intranode/rank_weighted': 'not judged'})
 
+    def test_a8_decision_rule_fails_deepep_when_link_reports_zero(self):
+        identity, _ = TESTS
+        self.edit(identity['id'] + '/meta.json',
+                  lambda meta: meta['platform']['cudaDevP2PAttrNativeAtomicSupported'].update({'0->1': False}))
+        results = {entry['test']: entry for entry in judge.judge(BATCH, self.bundle)}
+        self.assertEqual(results['intranode/identity']['verdict'], 'different')
+        self.assertEqual(results['intranode/rank_weighted']['verdict'], 'equal')
+        self.assertTrue(any('A8' in m and '0->1' in m for m in results['intranode/identity']['a8_failures']))
+        self.assertIn('A8', judge.render(list(results.values())))
+        self.assertIn('0->1', judge.render(list(results.values())))
+
 
 class Harness(unittest.TestCase):
     def test_calls_the_port_in_the_order_of_its_test(self):
