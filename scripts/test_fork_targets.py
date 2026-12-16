@@ -687,7 +687,7 @@ done
 
     def test_gate_fails_a_job_that_records_no_exit_code(self):
         gate, events = self.stub_gate(kill='VeriTileInterp --replay')
-        self.assertNotEqual(gate.returncode, 0)
+        self.assertEqual(gate.returncode, 1)
         self.assertIn('exit ?  python3 scripts/check_fork_target.py VeriTileInterp --replay\n', gate.stdout)
         self.assertIn('exit 0  python3 scripts/check_fork_target.py VeriTileStaging\n', gate.stdout)
         # The gate stops the orphaned command instead of leaving it running; a slow init may leave it a zombie.
@@ -720,6 +720,20 @@ done
         # pkill -f local_gate.sh also TERMs the job shells and guards, which carry the gate's command line.
         gate, trace = self.replaying_stub_gate(ignore_int=True)
         subprocess.run(['pkill', '-TERM', '-s', str(gate.pid), '-f', 'scripts/local_gate.sh'], check=True)
+        self.assertEqual(gate.wait(timeout=TERM_BOUND), 130)
+        self.assert_replays_end(trace)
+
+    def test_gate_reports_term_when_only_replay_groups_match(self):
+        # Model a by-name TERM that reaches the job shells and their guards
+        # without relying on the main shell's own signal handler.
+        gate, trace = self.replaying_stub_gate(ignore_int=True)
+        replays = [int(line.split()[1]) for line in trace.read_text().splitlines()
+                   if line.startswith('replay ')]
+        groups = {os.getpgid(pid) for pid in replays}
+        self.assertEqual(len(groups), 4)
+        self.assertNotIn(gate.pid, groups)
+        subprocess.run(['pkill', '-TERM', '-s', str(gate.pid), '-g', ','.join(map(str, groups)),
+                        '-f', 'scripts/local_gate.sh'], check=True)
         self.assertEqual(gate.wait(timeout=TERM_BOUND), 130)
         self.assert_replays_end(trace)
 
