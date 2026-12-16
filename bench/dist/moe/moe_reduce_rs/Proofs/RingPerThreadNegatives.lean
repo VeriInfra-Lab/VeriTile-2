@@ -7,18 +7,18 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 Five must-fail negative controls (`#axiomsClean`, `#print_trust_assumptions: none`)
 demonstrating that the per-thread D4 ring model genuinely catches both intra-CTA and
-cross-rank synchronization bugs:
+cross-rank synchronization mutations:
 
 1. `ringPerThread_noBarrier_not_drf`: drops `__syncthreads()` #3 (pinned 688 / `moe_reduce_rs_fixed.py:691`, post-`signal_wait_until`).
    Sibling thread `t = 1` of rank 1 CTA `0` races on `symmBufAddr T 1 1 0 1` against rank 0
-   thread `(0, 0, 1)` — an intra-CTA race invisible to the A13 collapsed-CTA reading!
+   thread `(0, 0, 1)` — a cross-rank race exposed by a missing intra-CTA `__syncthreads()` (invisible to the A13 whole-CTA reading)!
 2. `ringPerThread_noPubBarrier_not_drf`: drops `__syncthreads()` #1 (pinned 721 / `moe_reduce_rs_fixed.py:724`, pre-`rs_counter`
-   publish). Recovers dropped negative 2b from `REPORT.md:176`: thread 0 publishes `rs_counter`
+   publish; the arrival is replaced by a `.shmem .release` fence emission, which only adds ordering). Recovers dropped negative 2b from `REPORT.md:176`: thread 0 publishes `rs_counter`
    and `symm_signal` before lagging sibling thread `t = 1` completes `r0Compute`, racing with
    rank 1 thread `(1, 0, 1)`'s `r1Compute`.
 3. `ringPerThread_droppedSignal_not_drf`: drops `signal_wait_until` (pinned 686 / `moe_reduce_rs_fixed.py:689`) on thread 0.
 4. `ringPerThread_unrepairedCounter_not_drf`: weakens `rs_counter` RMW from `.atomic .sys .acqRel`
-   to `.atomic .sys .release` (original pinned 723 / `moe_reduce_rs.py:726` bug).
+   to `.atomic .sys .release` (pinned 723 / `moe_reduce_rs.py:726`, the release-only counter of D4's `model counterexample` finding).
 5. `ringPerThread_stuckWait_not_can_complete`: wrong `signal_wait_until` threshold `EQ 2`
    deadlocks thread 0 and starves sibling threads at `__syncthreads()` #3.
 -/
@@ -1373,9 +1373,9 @@ private theorem mem_split_at {α : Type} {h h0 : List α} {x : α}
     have := List.getElem_mem (l := h.drop h0.length) (n := i - h0.length) (by simp; omega)
     simpa [List.getElem_drop, show h0.length + (i - h0.length) = i by omega] using this
 
-/-! ## 4. Control 1: Same-CTA Intra-CTA Race when `__syncthreads()` #3 (pinned 688) Is Dropped -/
+/-! ## 4. Control 1: Cross-Rank Race Exposed by Missing Intra-CTA `__syncthreads()` #3 (pinned 688) -/
 
-/-- **Control 1 (same-CTA intra-CTA race, invisible to A13 whole-CTA):**
+/-- **Control 1 (cross-rank race exposed by a missing intra-CTA `__syncthreads()`, invisible to the A13 whole-CTA reading):**
 Dropping `__syncthreads()` #3 (pinned 688 / `moe_reduce_rs_fixed.py:691`, between thread 0's `signal_wait_until` and all-thread
 `r1Compute`) allows non-zero sibling thread `t = 1` of rank 1 CTA `0` to read
 `symmBufAddr T 1 1 0 1` before rank 0 thread `(0, 0, 1)` writes it — breaking `DRF` for every
@@ -1564,11 +1564,11 @@ theorem ringPerThread_noBarrier_not_drf {T : Nat} {hT : 2 ≤ T} {persist : Bool
      by simp [Occurrence.access, ringR0Occ, peer],
      .inr rfl, by simp [Mode.AtomicFor], hnhb⟩
 
-/-! ## 5. Control 2: Same-CTA Intra-CTA Race when `__syncthreads()` #1 (pinned 721) Is Dropped -/
+/-! ## 5. Control 2: Cross-Rank Race Exposed by Missing Intra-CTA `__syncthreads()` #1 (pinned 721) -/
 
-/-- **Control 2 (same-CTA intra-CTA missing-publication-barrier race; recovers dropped
+/-- **Control 2 (cross-rank race exposed by a missing intra-CTA `__syncthreads()`, invisible to the A13 whole-CTA reading; recovers dropped
 negative 2b from `REPORT.md:176`):**
-Dropping `__syncthreads()` #1 (pinned 721 / `moe_reduce_rs_fixed.py:724`, between `r0Compute` and thread 0's `rs_counter` RMW)
+Dropping `__syncthreads()` #1 (pinned 721 / `moe_reduce_rs_fixed.py:724`, between `r0Compute` and thread 0's `rs_counter` RMW; the arrival is replaced by a `.shmem .release` fence emission, which only adds ordering)
 allows rank 0 thread 0 of CTAs `0` and `1` to publish `symmSigAddr 1 1 = 1` before lagging
 sibling thread `(0, 0, 1)` runs `r0Compute`. Rank 1 thread `(1, 0, 1)` then reads
 `symmBufAddr T 1 1 0 1` before `(0, 0, 1)` writes it — breaking `DRF` for every `T ≥ 2`! -/
@@ -2089,9 +2089,9 @@ theorem ringPerThread_droppedSignal_not_drf {T : Nat} {hT : 2 ≤ T} {persist : 
      by simp [Occurrence.access, ringR0Occ, peer],
      .inr rfl, by simp [Mode.AtomicFor], hnhb⟩
 
-/-! ## 7. Control 4: Weakened Release-Only `rs_counter` RMW (pinned 723 / `moe_reduce_rs.py:726` bug) -/
+/-! ## 7. Control 4: Weakened Release-Only `rs_counter` RMW (pinned 723 / `moe_reduce_rs.py:726`, D4 `model counterexample` finding) -/
 
-/-- **Control 4 (original pinned 723 / `moe_reduce_rs.py:726` release-only `rs_counter` RMW bug):**
+/-- **Control 4 (pinned 723 / `moe_reduce_rs.py:726`, the release-only `rs_counter` RMW of D4's `model counterexample` finding):**
 When `rs_counter` uses `.atomic .sys .release` instead of `.atomic .sys .acqRel`, CTA `(0, 1)`'s
 last-arriver RMW has `acquireOf? = none`, severing the causal chain from CTA `(0, 0)`'s
 `r0Compute` write of `symmBufAddr T 1 1 0 0` to rank 1 CTA `(1, 0)`'s `r1Compute` load —

@@ -25,8 +25,8 @@ exact small-integer FP16/BF16-representable nonzero payloads and `reach := .ownR
      `Completes` + `DRF` with concrete nonzero reduced readbacks (`outAddr 4 0 0 0 = 8`,
      `outAddr 4 0 0 3 = 56`, `outAddr 4 1 1 3 = 76`), counter resets, and exterior sentinel `42`.
 3. **Five load-bearing per-thread and cross-rank negative controls (`none`):**
-   - Same-CTA intra-CTA race when `__syncthreads()` #3 (pinned 688 / `moe_reduce_rs_fixed.py:691`) is dropped (`T = 2` and `T = 4`).
-   - Same-CTA intra-CTA race when `__syncthreads()` #1 (pinned 721 / `moe_reduce_rs_fixed.py:724`) is dropped (`T = 2` and `T = 4`).
+   - Cross-rank race exposed by a missing intra-CTA `__syncthreads()` #3 (pinned 688 / `moe_reduce_rs_fixed.py:691`) (invisible to the A13 whole-CTA reading; `T = 2` and `T = 4`).
+   - Cross-rank race exposed by a missing intra-CTA `__syncthreads()` #1 (pinned 721 / `moe_reduce_rs_fixed.py:724`; arrival replaced by a `.shmem .release` fence emission, which only adds ordering) (invisible to the A13 whole-CTA reading; `T = 2` and `T = 4`).
    - Cross-rank dropped `signal_wait_until` (pinned 686 / `moe_reduce_rs_fixed.py:689`) race (`T = 2`).
    - Unrepaired release-only `rs_counter` RMW (pinned 723 / `moe_reduce_rs.py:726`) race (`T = 2`).
    - Wrong `signal_wait_until` threshold `EQ 2` deadlock (`T = 2`).
@@ -198,8 +198,8 @@ theorem d4_pt_t4_implements_all (persist : Bool)
 
 /-! ## Concrete Multi-Thread Negative Controls (All Zero Trust Assumptions) -/
 
-/-- Control 1 (`T = 2`): dropping `__syncthreads()` #3 (pinned 688 / `moe_reduce_rs_fixed.py:691`) causes a same-CTA intra-CTA
-race on sibling thread `t = 1` (invisible to A13 whole-CTA). -/
+/-- Control 1 (`T = 2`): dropping `__syncthreads()` #3 (pinned 688 / `moe_reduce_rs_fixed.py:691`) causes a cross-rank race
+exposed by a missing intra-CTA `__syncthreads()` on sibling thread `t = 1` (invisible to the A13 whole-CTA reading). -/
 theorem d4_pt_t2_neg_no_wait_barrier (persist : Bool) :
     ¬ DRF (negLaunch .noWaitBar 2 persist .ownRank putCellWrites (ptVals 2)) cleanStatePT :=
   ringPerThread_noBarrier_not_drf (T := 2) (hT := by decide) cleanStatePT_cleared
@@ -211,8 +211,8 @@ theorem d4_pt_t4_neg_no_wait_barrier (persist : Bool) :
   ringPerThread_noBarrier_not_drf (T := 4) (hT := by decide) cleanStatePT_cleared
     (cleanStatePT_symmBuf 1 1 0 ⟨1, by decide⟩)
 
-/-- Control 2 (`T = 2`): dropping `__syncthreads()` #1 (pinned 721 / `moe_reduce_rs_fixed.py:724`) causes a same-CTA intra-CTA
-publication race on lagging sibling thread `t = 1` (recovers dropped negative 2b). -/
+/-- Control 2 (`T = 2`): dropping `__syncthreads()` #1 (pinned 721 / `moe_reduce_rs_fixed.py:724`; arrival replaced by a `.shmem .release` fence emission, which only adds ordering) causes a cross-rank race
+exposed by a missing intra-CTA `__syncthreads()` on lagging sibling thread `t = 1` (invisible to the A13 whole-CTA reading; recovers dropped negative 2b). -/
 theorem d4_pt_t2_neg_no_pub_barrier (persist : Bool) :
     ¬ DRF (negLaunch .noPubBar 2 persist .ownRank putCellWrites (ptVals 2)) cleanStatePT :=
   ringPerThread_noPubBarrier_not_drf (T := 2) (hT := by decide) cleanStatePT_cleared
