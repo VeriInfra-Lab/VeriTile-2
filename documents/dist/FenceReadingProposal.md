@@ -14,9 +14,15 @@ a separate signature. No entry here registers an assumption or changes a rule.
 | Conflicting evidence | [E-NV3, L-NV10](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/mem-model.html) says “Non-blocking operations are not ordered by calls to nvshmem_fence.” The next sentence points to quiet. |
 | Consequence | In [LIT-c05](LitmusTable.md), under D1 a reader can observe the signal without a delivery guarantee for the payload. Under the proposed reading, the same issuer orders delivery before its signal on the target PE. The reader still needs a matching wait with the required visibility. |
 
+This record concerns the manual itself. The kernel-level reliance on the
+stronger fence reading is already counted as F14 (K6) and F24 (D3) in the
+[finding records](finding_records.json). If the owner signs this record
+as a separate finding, the total rises from 32 to 33. It does not add a
+K6 or D3 finding.
+
 The [evidence index](PrimitiveSources.md#42-nvshmem) records both sides at
 the same version. A proof under an extra premise cannot resolve the manual's
-internal disagreement. Count the discrepancy once. Do not count a model
+internal disagreement. Do not count a model
 counterexample on an original kernel or an observed GPU failure from this
 evidence.
 
@@ -53,7 +59,7 @@ assume the conclusion. Keep the weak execution and its negative control.
 | D1, default | The NBI payload and header puts at T04:233–247 do not gain delivery order from the fence at T04:261. The existing signed data and header race controls remove issuer quiet from the repaired variant. The original body has additional CTA issues. |
 | Optional, conditional | If the thread responsible for the put also fences and then updates the same PE, this reading places delivery before that update. An earlier signal at T04:249–258 is outside the rule. The thread-0 publication still requires the issuer argument and CTA synchronization. The unsigned client establishes index order under the explicit filter. |
 
-DL-21 should keep both readings visible and link this single finding.
+DL-21 should keep both readings visible and link this proposal.
 The choice of reading does not settle the first-use signal value,
 the equality-wait hazard on reuse, the FP8 column mask, or any D3 claim.
 
@@ -80,6 +86,6 @@ delivery ticket matching the initiation index. It does not imply a
 signed happens-before edge, race freedom or progress.
 
 On the two-barrier dispatch control `weak_dispatch` places data and
-header issue at indices 5 and 7, the fence at 9 and SET at 15, with
-neither delivery yet in the prefix. Counting thread zero as a fence
+header issue at indices 5 and 7, the fence at 9 and SET at 15, before
+the header delivery. Counting thread zero as a fence
 participant excludes that prefix under the stronger reading.

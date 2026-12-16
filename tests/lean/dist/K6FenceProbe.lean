@@ -87,7 +87,7 @@ theorem delivery_before_set (p : Params) (q : Delivered.Route p.W)
     all_goals obtain ⟨_, _, rfl⟩ := dst; rfl
 
 set_option maxHeartbeats 450000 in
-/-- The weak execution issues the fence, then SET, without a delivery.
+/-- The weak execution issues the fence, then SET, before the header delivery.
 This is a negative test for any proposed order that recognizes the
 elected lane as a caller of the source's collective fence. -/
 theorem weak_dispatch (w : CellWrites) (s : DistState) :
