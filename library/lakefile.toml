@@ -581,6 +581,7 @@ globs = [
   "tests.lean.dist.D2AlignedRows",
   "tests.lean.dist.D2AlignedExec",
   "tests.lean.dist.D2AlignedBounds",
+  "tests.lean.dist.D2AlignedInput",
   "tests.lean.dist.D3K11FlagReuse",
   "tests.lean.dist.D3K11FlagReuseOwnRank",
   "tests.lean.dist.D3RepairedModel",
