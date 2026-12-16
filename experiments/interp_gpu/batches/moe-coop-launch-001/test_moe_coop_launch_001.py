@@ -23,6 +23,7 @@ for p in (str(SCRIPTS), str(ROOT), str(BATCH_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from experiments.interp_gpu.smoke.platform_fixture import platform_record  # noqa: E402
 from gpurun import run as gpurun_run  # noqa: E402
 from interp import tensorfile  # noqa: E402
 import harness  # noqa: E402
@@ -122,11 +123,13 @@ def _write_tensor_blob(test_dir, rank, name, tensor):
     return digest
 
 
-def _make_synthetic_bundle(root, *, d2_lm_override=None, d6_lm_override=None, omit_done=False, bad_barrier=False):
+def _make_synthetic_bundle(root, *, d2_lm_override=None, d6_lm_override=None, omit_done=False, bad_barrier=False,
+                           atomic_override=None, drop_platform_for=()):
     bundle = Path(root)
     bundle.mkdir(parents=True, exist_ok=True)
     batch = json.loads((BATCH_DIR / "batch.json").read_text())
     (bundle / "manifest.json").write_text(json.dumps({"batch_id": batch["batch_id"], "protocol": 1}))
+    (bundle / "env.json").write_text(json.dumps({"gpus": [{"sm": 90}, {"sm": 90}]}))
     if not omit_done:
         (bundle / "DONE").write_text("ok\n")
 
@@ -157,12 +160,18 @@ def _make_synthetic_bundle(root, *, d2_lm_override=None, d6_lm_override=None, om
                         bar = [0, 0]
                     outputs[f"rank{r}/barrier"] = _write_tensor_blob(tdir, r, "barrier", _write_pack_int64(bar))
             runs.append({"status": "ok", "rank_status": ["ok", "ok"], "outputs": outputs})
-        (tdir / "meta.json").write_text(json.dumps({
+        meta = {
             "status": "ok",
             "ranks": test["ranks"],
             "launcher": test["launcher"],
             "runs": runs,
-        }))
+        }
+        if tid not in drop_platform_for:
+            platform = platform_record(test)
+            if atomic_override is not None:
+                platform["cudaDevP2PAttrNativeAtomicSupported"] = dict(atomic_override)
+            meta["platform"] = platform
+        (tdir / "meta.json").write_text(json.dumps(meta))
     return bundle
 
 
@@ -331,6 +340,38 @@ class JudgeTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertTrue(any("DONE" in e for e in report["errors"]))
             self.assertTrue(any("barrier" in e for e in report["errors"]))
+
+    def test_a8_decision_rule_d2_attribute_1_0_missing_and_d6_unaffected(self):
+        # Attribute 0 on 0->1 fails D2 (cites A8) naming A8 and 0->1, while D6 (non-A8) still passes.
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _make_synthetic_bundle(tmp, atomic_override={"0->1": False, "1->0": True})
+            ok, report = judge.judge_bundle(bundle)
+            self.assertFalse(ok)
+            self.assertFalse(report["tests"]["d2_v1/coop_launch"]["ok"])
+            self.assertTrue(
+                any("A8" in e and "0->1" in e and "reports 0" in e for e in report["tests"]["d2_v1/coop_launch"]["errors"])
+            )
+            self.assertTrue(report["tests"]["d6_copy_barrier/coop_launch"]["ok"])
+
+        # Missing attribute for 0->1 fails D2 naming A8 and 0->1.
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _make_synthetic_bundle(tmp, atomic_override={"1->0": True})
+            ok, report = judge.judge_bundle(bundle)
+            self.assertFalse(ok)
+            self.assertFalse(report["tests"]["d2_v1/coop_launch"]["ok"])
+            self.assertTrue(
+                any("A8" in e and "0->1" in e and "missing" in e for e in report["tests"]["d2_v1/coop_launch"]["errors"])
+            )
+
+        # Missing platform record entirely fails D2 naming A8 and 0->1.
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _make_synthetic_bundle(tmp, drop_platform_for=("d2_v1/coop_launch",))
+            ok, report = judge.judge_bundle(bundle)
+            self.assertFalse(ok)
+            self.assertFalse(report["tests"]["d2_v1/coop_launch"]["ok"])
+            self.assertTrue(
+                any("A8" in e and "0->1" in e and "missing" in e for e in report["tests"]["d2_v1/coop_launch"]["errors"])
+            )
 
 
 if __name__ == "__main__":
