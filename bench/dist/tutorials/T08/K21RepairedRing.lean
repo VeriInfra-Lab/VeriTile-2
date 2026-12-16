@@ -9,16 +9,21 @@ import VeriTile.Triton.Semantics.Integer
 import VeriTile.Meta.StatementAudit
 
 /-!
-# Tutorial 08: Repaired Device Ring Source & Per-CTA Source-to-Model Correspondence (#1314)
+# Tutorial 08: Repaired Device Ring Source & Per-CTA Single-Cut Exports (#1314, #1859)
 
 Verbatim Lean compilation of `ring_reduce_scatter_fused_kernel` from
 `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` (option (b) of `#1300` /
-`#1314`: a standalone single-CTA fused device ring kernel, not part of pinned
-`Triton-distributed@7908e4ea`, not wired into the tutorial host path, and not yet
-executed on a GPU) together with a per-CTA solo-execution correspondence check
-relating its compiled `TritonDist.Body` to `RingHandoffLaunch.ringProg` and
-`RingHandoffLaunch.ringK21Seg` for all 4 ranks `r : Fin 4` at the `N = 4` ranks,
-`grid = (1,)`, `N_cols = 2`, `BLOCK_SIZE = 2` geometry.
+`#1314`: our own newly written standalone single-CTA fused device ring kernel, not
+the upstream form from pinned `Triton-distributed@7908e4ea`, not wired into the
+tutorial host path, and not executed on a GPU) together with both:
+- the per-CTA solo-execution correspondence check (`#1314`) relating its compiled
+  `TritonDist.Body` to `RingHandoffLaunch.ringProg` and `RingHandoffLaunch.ringK21Seg`
+  for all 4 ranks `r : Fin 4` at `N = 4` ranks, `grid = (1,)`, `N_cols = 2`,
+  `BLOCK_SIZE = 2`, and
+- the 15-cut single-step `Cursor.prepare` export (`ringCursor_prepare`, `#1859`) over
+  arbitrary memory and local register guards (`RingInitEnv`, `RingLiveRegs`), consumed
+  by `Proofs/K21RepairedRingLaunch.lean` to prove the launch-level theorems sitting
+  beside the unchanged signed T08 rows (`179–185`).
 
 What is proved (and what is not proved):
 1. **Verbatim compilation (`ringReduceScatterFused`)**: the full Python body of
@@ -428,9 +433,36 @@ private theorem evalOp_load_bf16_ptr_mask {sh : TileShape} (ptr : Op .ptr sh)
     dsimp only [Option.bind_some]
     cases evalOp mask s <;> rfl
 
+/-- Real value read from a BF16 memory cell by total `BlockState.readMemValue .bf16`
+(equals `x` when `s.mem reg off = .of .bf16 (some x)`, and `0` on mismatched cells). -/
+noncomputable def readBf16Real (s : BlockState) (reg : RegionName) (off : Nat) : ℝ :=
+  match (s.mem reg off).readAs .bf16 with
+  | some value => FloatDType.bf16.storeValue value
+  | none => 0
+
+theorem readMemValue_bf16_eq_some (s : BlockState) (reg : RegionName) (off : Nat) :
+    s.readMemValue .bf16 reg off = some (readBf16Real s reg off) := by
+  change s.readMemAs .bf16 reg off = some (readBf16Real s reg off)
+  unfold BlockState.readMemAs readBf16Real
+  cases h : (s.mem reg off).readAs FloatDType.bf16.toTileDType with
+  | none =>
+      have h' : (s.mem reg off).readAs .bf16 = none := h
+      rw [h']; rfl
+  | some v =>
+      have h' : (s.mem reg off).readAs .bf16 = some v := h
+      rw [h']; rfl
+
+theorem readBf16Real_of_mem {s : BlockState} {reg : RegionName} {off : Nat} {x : ℝ}
+    (h : s.mem reg off = .of .bf16 (some x)) : readBf16Real s reg off = x := by
+  unfold readBf16Real; rw [h]; rfl
+
+private theorem readMemValue_bf16_of_mem {s : BlockState} {reg : RegionName} {off : Nat} {x : ℝ}
+    (h : s.mem reg off = .of .bf16 (some x)) : s.readMemValue .bf16 reg off = some x := by
+  rw [readMemValue_bf16_eq_some, readBf16Real_of_mem h]
+
 /-- Helper: symbolic S3 execution + exact footprint of the compiled K21 loop (`k21InPlaceStmts`
 or `k21OutStmts`) on any `BlockState` with `pid = 0`, `n_blocks = 1`, `num_pid = 1`, `N = 2`,
-`in_seg_ptr = ("in", 2*seg)`, `red_seg_ptr = ("red", 2*seg)`, and arbitrary BF16 cells
+`in_seg_ptr = ("in", 2*seg)`, `red_seg_ptr = ("red", 2*seg)`, and arbitrary total BF16 reads
 `a0, a1` at `"in"[2*seg, 2*seg+1]` and `b0, b1` at `"red"[2*seg, 2*seg+1]`. -/
 private theorem step_k21_loop_core (outToOut : Bool) (seg : Fin 4) (s0 : BlockState)
     (a0 a1 b0 b1 : ℝ)
@@ -440,10 +472,10 @@ private theorem step_k21_loop_core (outToOut : Bool) (seg : Fin 4) (s0 : BlockSt
     (hN : s0.regs .int [] "N" = some (Tile.scalar (2 : Int)))
     (hInPtr : s0.regs .ptr [] "in_seg_ptr" = some (Tile.scalar (⟨"in"⟩, 2 * seg.val)))
     (hRedPtr : s0.regs .ptr [] "red_seg_ptr" = some (Tile.scalar (⟨"red"⟩, 2 * seg.val)))
-    (ha0 : s0.mem "in" (2 * seg.val) = .of .bf16 (some a0))
-    (ha1 : s0.mem "in" (2 * seg.val + 1) = .of .bf16 (some a1))
-    (hb0 : s0.mem "red" (2 * seg.val) = .of .bf16 (some b0))
-    (hb1 : s0.mem "red" (2 * seg.val + 1) = .of .bf16 (some b1)) :
+    (ha0 : s0.readMemValue .bf16 "in" (2 * seg.val) = some a0)
+    (ha1 : s0.readMemValue .bf16 "in" (2 * seg.val + 1) = some a1)
+    (hb0 : s0.readMemValue .bf16 "red" (2 * seg.val) = some b0)
+    (hb1 : s0.readMemValue .bf16 "red" (2 * seg.val + 1) = some b1) :
     let stmts := if outToOut then k21OutStmts else k21InPlaceStmts
     let dstReg : RegionName := if outToOut then "out" else "red"
     let dstOff : Nat := if outToOut then 0 else 2 * seg.val
@@ -543,11 +575,6 @@ private theorem step_k21_loop_core (outToOut : Bool) (seg : Fin 4) (s0 : BlockSt
       (.castIntToNat (.ref .int [2] "offs"))) s5 =
       some ⟨fun i => (⟨"red"⟩, 2 * seg.val + i.1.val)⟩ := by
     rw [evalOp_ptrAdd_scalarL, evalOp_ref, hRedPtr5, hOffsNat5]; rfl
-  have hrm : ∀ (st : BlockState) (reg : RegionName) (off : Nat) (x : ℝ),
-      st.mem reg off = .of .bf16 (some x) → st.readMemValue .bf16 reg off = some x := by
-    intro st reg off x hx
-    change st.readMemAs .bf16 reg off = some x
-    unfold BlockState.readMemAs; rw [hx]; rfl
   have hlhs : evalOp (.load .bf16
       (.ptr (.ptrAdd .scalarL (.ref .ptr [] "in_seg_ptr") (.castIntToNat (.ref .int [2] "offs"))))
       (.mask (.ref .bool [2] "mask"))) s3 = some tLhs := by
@@ -555,8 +582,8 @@ private theorem step_k21_loop_core (outToOut : Bool) (seg : Fin 4) (s0 : BlockSt
     simp only [Option.bind_some, Option.some.injEq]
     ext i; rcases i with ⟨⟨val, hlt⟩, ⟨⟩⟩
     interval_cases val
-    · exact hrm s3 "in" (2 * seg.val) a0 ha0
-    · exact hrm s3 "in" (2 * seg.val + 1) a1 ha1
+    · exact ha0
+    · exact ha1
   have hrhs : evalOp (.load .bf16
       (.ptr (.ptrAdd .scalarL (.ref .ptr [] "red_seg_ptr") (.castIntToNat (.ref .int [2] "offs"))))
       (.mask (.ref .bool [2] "mask"))) s4 = some tRhs := by
@@ -564,8 +591,8 @@ private theorem step_k21_loop_core (outToOut : Bool) (seg : Fin 4) (s0 : BlockSt
     simp only [Option.bind_some, Option.some.injEq]
     ext i; rcases i with ⟨⟨val, hlt⟩, ⟨⟩⟩
     interval_cases val
-    · exact hrm s4 "red" (2 * seg.val) b0 hb0
-    · exact hrm s4 "red" (2 * seg.val + 1) b1 hb1
+    · exact hb0
+    · exact hb1
   have hsum : evalOp (.add .bf16 (.consSame .nil) (.ref .bf16 [2] "lhs") (.ref .bf16 [2] "rhs")) s5 = some tSum := by
     have hl5 : s5.regs .bf16 [2] "lhs" = some tLhs := by
       rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact BlockState.setReg_same ..
@@ -810,8 +837,10 @@ theorem compiled_compute_matches_ringK21Seg (r : Fin 4) (k : Fin 3) (σ : DistSt
     exact h
   have hcore := step_k21_loop_core isLast seg (σ.view (ring r)) a0 a1 b0 b1
     hpid hnb hnp hN hInPtr hRedPtr
-    (by rw [hmem _ _ (hViewIn _)]; exact ha0) (by rw [hmem _ _ (hViewIn _)]; exact ha1)
-    (by rw [hmem _ _ (hViewRed _)]; exact hb0) (by rw [hmem _ _ (hViewRed _)]; exact hb1)
+    (readMemValue_bf16_of_mem (by rw [hmem _ _ (hViewIn _)]; exact ha0))
+    (readMemValue_bf16_of_mem (by rw [hmem _ _ (hViewIn _)]; exact ha1))
+    (readMemValue_bf16_of_mem (by rw [hmem _ _ (hViewRed _)]; exact hb0))
+    (readMemValue_bf16_of_mem (by rw [hmem _ _ (hViewRed _)]; exact hb1))
   obtain ⟨hrunStmts, hfoot⟩ := hcore
   set sEnd := _
   let σ' := σ.setView (ring r) sEnd
@@ -1200,7 +1229,9 @@ private theorem step_k21_inplace_cut (r : Fin 4) (seg : Fin 4) (phase : Nat)
         cursorAfterSyncBump r (phase + 1) remStages waits) := by
   intro tLhs tRhs mem'
   have hk21 := (step_k21_loop_core Bool.false seg sCond a0 a1 b0 b1
-    hpid hnb hnp hN hInPtr hRedPtr ha0 ha1 hb0 hb1).1
+    hpid hnb hnp hN hInPtr hRedPtr
+    (readMemValue_bf16_of_mem ha0) (readMemValue_bf16_of_mem ha1)
+    (readMemValue_bf16_of_mem hb0) (readMemValue_bf16_of_mem hb1)).1
   simp only [Bool.false_eq_true, ↓reduceIte] at hk21
   have hk21p : stepPrefixCode k21InPlaceStmts sCond = some (afterK21State sCond tLhs tRhs mem') := by
     rw [stepPrefixCode_eq]; exact hk21
@@ -1248,7 +1279,9 @@ private theorem step_k21_out_cut (r : Fin 4) (phase : Nat)
       cut.next = none := by
   intro tLhs tRhs mem'
   have hk21 := (step_k21_loop_core Bool.true r sCond a0 a1 b0 b1
-    hpid hnb hnp hN hInPtr hRedPtr ha0 ha1 hb0 hb1).1
+    hpid hnb hnp hN hInPtr hRedPtr
+    (readMemValue_bf16_of_mem ha0) (readMemValue_bf16_of_mem ha1)
+    (readMemValue_bf16_of_mem hb0) (readMemValue_bf16_of_mem hb1)).1
   simp only [↓reduceIte] at hk21
   have hk21p : stepPrefixCode k21OutStmts sCond = some (afterK21State sCond tLhs tRhs mem') := by
     rw [stepPrefixCode_eq]; exact hk21
@@ -1268,7 +1301,7 @@ private theorem step_k21_out_cut (r : Fin 4) (phase : Nat)
     List.nil_append, hbranchTrue, Tile.scalar, hnoAtK21, hk21p]
 
 /-- Live scalar & pointer register invariant carried across ring stages `k : Fin 4`. -/
-private structure RingLiveRegs (r k : Fin 4) (s : BlockState) : Prop where
+structure RingLiveRegs (r k : Fin 4) (s : BlockState) : Prop where
   rank : s.regs .int [] "rank" = some (Tile.scalar (r.val : Int))
   numRanks : s.regs .int [] "num_ranks" = some (Tile.scalar (4 : Int))
   nVal : s.regs .int [] "N" = some (Tile.scalar (2 : Int))
@@ -2334,10 +2367,1194 @@ theorem compiled_run_corresponds_to_ringProg (r : Fin 4)
 #axiomsClean compiled_compute_matches_ringK21Seg
 #axiomsClean compiled_run_corresponds_to_ringProg
 
+/--
+info: Trust assumptions used by mapTransferToModel_flatRingTransfer:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions mapTransferToModel_flatRingTransfer
+
+/--
+info: Trust assumptions used by filter_map_expectedCompiledEvents:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions filter_map_expectedCompiledEvents
+
+/--
+info: Trust assumptions used by ringProg_emits_ringProgEvents:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions ringProg_emits_ringProgEvents
+
+/--
+info: Trust assumptions used by compiled_compute_matches_ringK21Seg:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions compiled_compute_matches_ringK21Seg
+
+/--
+info: Trust assumptions used by compiled_run_corresponds_to_ringProg:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions compiled_run_corresponds_to_ringProg
+
+/-! ## Single-cut `Cursor.prepare` exports for launch-level verification (#1859)
+
+Exports all 15 cuts of `compiledRingBody` individually over arbitrary memory and
+purely local (`MemFree`) register guards, so `Proofs/K21RepairedRingLaunch.lean`
+can place the verbatim compiled body directly inside a 36-actor `Dist.Launch`
+via `agentProgramLocal (ringArgs r)`. -/
+
+/-- The 15 sequential cuts of `compiledRingBody` (`ring_reduce_scatter_fused_kernel`). -/
+inductive RingStage where
+  | s0WaitIn
+  | s0Put
+  | s1WaitIn
+  | s1WaitRed
+  | s1K21SyncBump
+  | s1SyncWait
+  | s1Put
+  | s2WaitIn
+  | s2WaitRed
+  | s2K21SyncBump
+  | s2SyncWait
+  | s2Put
+  | s3WaitIn
+  | s3WaitRed
+  | s3K21Out
+  deriving DecidableEq
+
+/-- Successor stage along the 15-cut linear execution of `compiledRingBody`. -/
+def RingStage.next : RingStage → RingStage
+  | .s0WaitIn => .s0Put
+  | .s0Put => .s1WaitIn
+  | .s1WaitIn => .s1WaitRed
+  | .s1WaitRed => .s1K21SyncBump
+  | .s1K21SyncBump => .s1SyncWait
+  | .s1SyncWait => .s1Put
+  | .s1Put => .s2WaitIn
+  | .s2WaitIn => .s2WaitRed
+  | .s2WaitRed => .s2K21SyncBump
+  | .s2K21SyncBump => .s2SyncWait
+  | .s2SyncWait => .s2Put
+  | .s2Put => .s3WaitIn
+  | .s3WaitIn => .s3WaitRed
+  | .s3WaitRed => .s3K21Out
+  | .s3K21Out => .s3K21Out
+
+/-- Flat-buffer `putmem_signal_nbi_block` emission for rank `r` at stage `h : Fin 3`. -/
+def flatPutEmit (r : Fin 4) (h : Fin 3) : Emission :=
+  ⟨ring r, .initiate (flatRingTransfer r h), .noValue⟩
+
+/-- CTA-local `__syncthreads()` phase-barrier arrival on `ringCta r`. -/
+def syncBumpEmit (r : Fin 4) : Emission :=
+  ⟨ring r, .bump ⟨.phase (ringCta r) 0, .add, 1, .atomic .cta .release⟩, .noValue⟩
+
+/-- CTA-local `__syncthreads()` phase-barrier wait for `round` on `ringCta r`. -/
+def syncWaitEmit (r : Fin 4) (round : Nat) : Emission :=
+  ⟨ring r, .wait (.phase (ringCta r) 0) .ge round (.atomic .cta .acquire), .noValue⟩
+
+/-- Exact `SiteGroup` emitted at each of the 15 cuts of `compiledRingBody`. -/
+def ringStageGroup (r : Fin 4) : RingStage → Option SiteGroup
+  | .s0WaitIn => some { head := .mk (waitInEmit r (segOf r ⟨0, by decide⟩)).event none }
+  | .s0Put => some { head := .mk (.initiate (flatRingTransfer r ⟨0, by decide⟩)) none }
+  | .s1WaitIn => some { head := .mk (waitInEmit r (segOf r ⟨1, by decide⟩)).event none }
+  | .s1WaitRed => some { head := .mk (waitRedEmit r (segOf r ⟨1, by decide⟩)).event none }
+  | .s1K21SyncBump => some { head := .mk (syncBumpEmit r).event none }
+  | .s1SyncWait => some { head := .mk (syncWaitEmit r 1).event none }
+  | .s1Put => some { head := .mk (.initiate (flatRingTransfer r ⟨1, by decide⟩)) none }
+  | .s2WaitIn => some { head := .mk (waitInEmit r (segOf r ⟨2, by decide⟩)).event none }
+  | .s2WaitRed => some { head := .mk (waitRedEmit r (segOf r ⟨2, by decide⟩)).event none }
+  | .s2K21SyncBump => some { head := .mk (syncBumpEmit r).event none }
+  | .s2SyncWait => some { head := .mk (syncWaitEmit r 2).event none }
+  | .s2Put => some { head := .mk (.initiate (flatRingTransfer r ⟨2, by decide⟩)) none }
+  | .s3WaitIn => some { head := .mk (waitInEmit r (segOf r ⟨3, by decide⟩)).event none }
+  | .s3WaitRed => some { head := .mk (waitRedEmit r (segOf r ⟨3, by decide⟩)).event none }
+  | .s3K21Out => none
+
+/-- Exact `Emission` emitted at each of the 15 cuts of `compiledRingBody`. -/
+def ringStageEmit (r : Fin 4) (st : RingStage) : Option Emission :=
+  match st with
+  | .s0WaitIn => some (waitInEmit r (segOf r ⟨0, by decide⟩))
+  | .s0Put => some (flatPutEmit r ⟨0, by decide⟩)
+  | .s1WaitIn => some (waitInEmit r (segOf r ⟨1, by decide⟩))
+  | .s1WaitRed => some (waitRedEmit r (segOf r ⟨1, by decide⟩))
+  | .s1K21SyncBump => some (syncBumpEmit r)
+  | .s1SyncWait => some (syncWaitEmit r 1)
+  | .s1Put => some (flatPutEmit r ⟨1, by decide⟩)
+  | .s2WaitIn => some (waitInEmit r (segOf r ⟨2, by decide⟩))
+  | .s2WaitRed => some (waitRedEmit r (segOf r ⟨2, by decide⟩))
+  | .s2K21SyncBump => some (syncBumpEmit r)
+  | .s2SyncWait => some (syncWaitEmit r 2)
+  | .s2Put => some (flatPutEmit r ⟨2, by decide⟩)
+  | .s3WaitIn => some (waitInEmit r (segOf r ⟨3, by decide⟩))
+  | .s3WaitRed => some (waitRedEmit r (segOf r ⟨3, by decide⟩))
+  | .s3K21Out => none
+
+private noncomputable def phase0Pair (r : Fin 4) (n : Nat) : Cursor × BlockState :=
+  match takeCuts (ringArgs r) compiledRingBody.start (ringBlockState r (fun _ _ => .of .nat 0)) n with
+  | some (_, pc, st) => (pc, st)
+  | none => (compiledRingBody.start, ringBlockState r (fun _ _ => .of .nat 0))
+
+/-- Initial launch-register environment for rank `r`'s fused ring CTA (`grid = (1,)`,
+`rank = r`, `num_ranks = 4`, `N = 2`, arbitrary memory and undef oracle). -/
+structure RingInitEnv (r : Fin 4) (s : BlockState) : Prop where
+  regs : s.regs = (ringBlockState r (fun _ _ => .of .nat 0)).regs
+  pids : s.pids = DistState.programIds [0]
+  numPids : s.numPids = fun _ => 1
+
+/-- Purely local (`MemFree`) register guard for each of the 15 cuts of `compiledRingBody`.
+Cuts 0–3 carry the memory-independent phase-0 register file; cuts 4–14 carry `RingLiveRegs`. -/
+def ringStageGuard (r : Fin 4) (st : RingStage) (s : BlockState) : Prop :=
+  match st with
+  | .s0WaitIn => RingInitEnv r s
+  | .s0Put => s.regs = (phase0Pair r 1).2.regs ∧ s.pids = DistState.programIds [0] ∧ s.numPids = fun _ => 1
+  | .s1WaitIn => s.regs = (phase0Pair r 2).2.regs ∧ s.pids = DistState.programIds [0] ∧ s.numPids = fun _ => 1
+  | .s1WaitRed => s.regs = (phase0Pair r 3).2.regs ∧ s.pids = DistState.programIds [0] ∧ s.numPids = fun _ => 1
+  | .s1K21SyncBump | .s1SyncWait | .s1Put | .s2WaitIn => RingLiveRegs r ⟨1, by decide⟩ s
+  | .s2WaitRed | .s2K21SyncBump | .s2SyncWait | .s2Put | .s3WaitIn => RingLiveRegs r ⟨2, by decide⟩ s
+  | .s3WaitRed | .s3K21Out => RingLiveRegs r ⟨3, by decide⟩ s
+
+theorem ringStageGuard_memFree (r : Fin 4) (st : RingStage) {b1 b2 : BlockState}
+    (hr : b1.regs = b2.regs) (hp : b1.pids = b2.pids) (hn : b1.numPids = b2.numPids) :
+    ringStageGuard r st b1 ↔ ringStageGuard r st b2 := by
+  cases st <;> simp only [ringStageGuard]
+  · constructor <;> rintro ⟨h1, h2, h3⟩
+    · exact ⟨hr ▸ h1, hp ▸ h2, hn ▸ h3⟩
+    · exact ⟨hr.symm ▸ h1, hp.symm ▸ h2, hn.symm ▸ h3⟩
+  · simp [hr, hp, hn]
+  · simp [hr, hp, hn]
+  · simp [hr, hp, hn]
+  all_goals
+    constructor <;> intro h
+    · exact ⟨hr ▸ h.rank, hr ▸ h.numRanks, hr ▸ h.nVal, hr ▸ h.toRank, hr ▸ h.pid,
+        hr ▸ h.nBlocks, hr ▸ h.numPid, hr ▸ h.stage, hr ▸ h.segment, hr ▸ h.inPtr, hr ▸ h.redPtr⟩
+    · exact ⟨hr.symm ▸ h.rank, hr.symm ▸ h.numRanks, hr.symm ▸ h.nVal, hr.symm ▸ h.toRank,
+        hr.symm ▸ h.pid, hr.symm ▸ h.nBlocks, hr.symm ▸ h.numPid, hr.symm ▸ h.stage,
+        hr.symm ▸ h.segment, hr.symm ▸ h.inPtr, hr.symm ▸ h.redPtr⟩
+
+private def curAfterSyncWait (phase : Nat) (remNow waits : List Nat) : Cursor where
+  work := [.code afterSyncNodes, .code [], .code [], .iterations (remNow.map stageBindStmt) loopBodyNodes, .code []]
+  ctaPhase := phase
+  waits := waits
+
+private def curAfterPut (phase : Nat) (remNow waits : List Nat) : Cursor where
+  work := [.code [], .code [], .code [], .iterations (remNow.map stageBindStmt) loopBodyNodes, .code []]
+  ctaPhase := phase
+  waits := waits
+
+private def curAfterWaitIn (phase : Nat) (remAfter waits : List Nat) : Cursor where
+  work := [.finishWait 0,
+    .code [.code [.assign .nat [] "__triton_dist_site0_result" (.constNat 0)]],
+    .code (loopBodyNodes.drop 2),
+    .iterations (remAfter.map stageBindStmt) loopBodyNodes,
+    .code []]
+  ctaPhase := phase
+  waits := waits
+
+/-- Exact `Cursor` of `compiledRingBody` at each of the 15 cuts (`ringCursor r .s0WaitIn = compiledRingBody.start`). -/
+noncomputable def ringCursor (r : Fin 4) : RingStage → Cursor
+  | .s0WaitIn => compiledRingBody.start
+  | .s0Put => (phase0Pair r 1).1
+  | .s1WaitIn => (phase0Pair r 2).1
+  | .s1WaitRed => (phase0Pair r 3).1
+  | .s1K21SyncBump => cursorAtK21 0 [2, 3] [0, 0]
+  | .s1SyncWait => cursorAfterSyncBump r 1 [2, 3] [0, 0]
+  | .s1Put => curAfterSyncWait 1 [2, 3] [0, 0]
+  | .s2WaitIn => curAfterPut 1 [2, 3] [0, 0]
+  | .s2WaitRed => curAfterWaitIn 1 [3] [0, 0]
+  | .s2K21SyncBump => cursorAtK21 1 [3] [0, 0, 0]
+  | .s2SyncWait => cursorAfterSyncBump r 2 [3] [0, 0, 0]
+  | .s2Put => curAfterSyncWait 2 [3] [0, 0, 0]
+  | .s3WaitIn => curAfterPut 2 [3] [0, 0, 0]
+  | .s3WaitRed => curAfterWaitIn 2 [] [0, 0, 0]
+  | .s3K21Out => cursorAtK21 2 [] [0, 0, 0, 0]
+
+theorem ringArgs_byteRangeRespects (r : Fin 4) (Q : Set BlockCell) :
+    (ringArgs r).ByteRangeRespects Q :=
+  LaunchArgs.byteRangeRespects_of_static (ringArgs r) _ (fun _ => rfl) Q
+
+theorem ringStageGroup_resume (r : Fin 4) (st : RingStage) (g : SiteGroup)
+    (hg : ringStageGroup r st = some g) (vs : List (Option MemCell)) :
+    (ringCursor r st.next).resume g vs = ringCursor r st.next := by
+  cases st <;> simp only [ringStageGroup, Option.some.injEq] at hg <;>
+    (try cases hg) <;> rfl
+
+theorem ringCursor_enter (r : Fin 4) (st : RingStage) (b : BlockState) :
+    (ringCursor r st).enter b = some b := by
+  have h1 : (phase0Pair r 1).1.invalid = Bool.false ∧ (phase0Pair r 1).1.returned = none := by
+    fin_cases r <;> constructor <;> rfl'
+  have h2 : (phase0Pair r 2).1.invalid = Bool.false ∧ (phase0Pair r 2).1.returned = none := by
+    fin_cases r <;> constructor <;> rfl'
+  have h3 : (phase0Pair r 3).1.invalid = Bool.false ∧ (phase0Pair r 3).1.returned = none := by
+    fin_cases r <;> constructor <;> rfl'
+  cases st <;> simp only [ringCursor, Cursor.enter, compiledRingBody, Body.start,
+    cursorAtK21, cursorAfterSyncBump, curAfterSyncWait, curAfterPut, curAfterWaitIn,
+    h1.1, h1.2, h2.1, h2.2, h3.1, h3.2, Bool.not_false, guard, pure, Bind.bind, Option.bind, ↓reduceIte]
+
+/-- Pure-op check for `stmtsFoot = (∅, ∅)` on non-K21 prefix code. -/
+private def isPureOp : {d : TileDType} → {sh : TileShape} → Op d sh → Bool
+  | _, _, .const _ => Bool.true
+  | _, _, .constFloat _ _ => Bool.true
+  | _, _, .constNat _ => Bool.true
+  | _, _, .constInt _ => Bool.true
+  | _, _, .constBool _ => Bool.true
+  | _, _, .programId _ => Bool.true
+  | _, _, .numPrograms _ => Bool.true
+  | _, _, .ref _ _ _ => Bool.true
+  | _, _, .ptrBase _ => Bool.true
+  | _, _, .full _ e => isPureOp e
+  | _, _, .castNatToInt e => isPureOp e
+  | _, _, .castIntToNat e => isPureOp e
+  | _, _, .add _ _ a b => isPureOp a && isPureOp b
+  | _, _, .sub _ _ a b => isPureOp a && isPureOp b
+  | _, _, .mul _ _ a b => isPureOp a && isPureOp b
+  | _, _, .div _ _ a b => isPureOp a && isPureOp b
+  | _, _, .floorDiv _ _ a b => isPureOp a && isPureOp b
+  | _, _, .mod _ _ a b => isPureOp a && isPureOp b
+  | _, _, .eq _ _ a b => isPureOp a && isPureOp b
+  | _, _, .lt _ _ a b => isPureOp a && isPureOp b
+  | _, _, .ptrAdd _ a b => isPureOp a && isPureOp b
+  | _, _, .where c t f => isPureOp c && isPureOp t && isPureOp f
+  | _, _, _ => Bool.false
+
+private def isPureAssignCode : List Stmt → Bool
+  | [] => Bool.true
+  | .assign _ _ _ e :: rest => isPureOp e && isPureAssignCode rest
+  | _ :: _ => Bool.false
+
+set_option maxHeartbeats 800000 in
+private theorem opReads_of_isPureOp {d : TileDType} {sh : TileShape} (e : Op d sh) (s : BlockState)
+    (h : isPureOp e = Bool.true) : opReads e s = ∅ := by
+  suffices ∀ n {d : TileDType} {sh : TileShape} (e : Op d sh),
+      sizeOf e ≤ n → isPureOp e = Bool.true → opReads e s = ∅ from this (sizeOf e) e (Nat.le_refl _) h
+  intro n
+  induction n with
+  | zero => intro d sh e hsz; cases e <;> simp at hsz
+  | succ n ih =>
+    intro d sh e hsz h
+    cases e with
+    | const _ => simp only [opReads]
+    | constFloat _ _ => simp only [opReads]
+    | constNat _ => simp only [opReads]
+    | constInt _ => simp only [opReads]
+    | constBool _ => simp only [opReads]
+    | programId _ => simp only [opReads]
+    | numPrograms _ => simp only [opReads]
+    | ref _ _ _ => simp only [opReads]
+    | ptrBase _ => simp only [opReads]
+    | «full» _ a => simp only [opReads]; exact ih a (by simp at hsz; omega) h
+    | castNatToInt a => simp only [opReads]; exact ih a (by simp at hsz; omega) h
+    | castIntToNat a => simp only [opReads]; exact ih a (by simp at hsz; omega) h
+    | add _ _ a b =>
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+        simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
+    | sub _ _ a b =>
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+        simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
+    | mul _ _ a b =>
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+        simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
+    | div _ _ a b =>
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+        simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
+    | floorDiv _ _ a b =>
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+        simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
+    | mod _ _ a b =>
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+        simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
+    | eq _ _ a b =>
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+        simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
+    | lt _ _ a b =>
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+        simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
+    | ptrAdd _ a b =>
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+        simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
+    | «where» c t f =>
+        obtain ⟨hct, hf⟩ := Bool.and_eq_true_iff.mp h
+        obtain ⟨hc, ht⟩ := Bool.and_eq_true_iff.mp hct
+        simp only [opReads]
+        rw [ih c (by simp at hsz; omega) hc, ih t (by simp at hsz; omega) ht,
+            ih f (by simp at hsz; omega) hf, Set.empty_union, Set.empty_union]
+    | _ => exact Bool.noConfusion h
+
+private theorem stmtsFoot_of_isPureAssignCode : ∀ (code : List Stmt) (s : BlockState),
+    isPureAssignCode code = Bool.true → stmtsFoot code s = (∅, ∅)
+  | [], _, _ => by simp [stmtsFoot]
+  | .assign _ _ _ e :: rest, s, h => by
+      simp only [isPureAssignCode, Bool.and_eq_true] at h
+      simp only [stmtsFoot, stmtFoot, opReads_of_isPureOp e s h.1, Foot.seq, Set.empty_union]
+      cases hst : stepStmt (.assign _ _ _ e) s with
+      | none => simp
+      | some s' =>
+        have hr := stmtsFoot_of_isPureAssignCode rest s' h.2
+        simp [hr]
+
+private theorem stmtsFoot_stageCond_append (rest : List Stmt) (s0 sCond : BlockState)
+    (hstep : stepPrefixCode stageCondStmts s0 = some sCond) :
+    stmtsFoot (stageCondStmts ++ rest) s0 = stmtsFoot rest sCond := by
+  have hst : stageCondStmts = [.assign .bool [] stageCondName
+      (.eq .int .nil (.ref .int [] "stage") (.sub .int .nil (.ref .int [] "num_ranks") (.constInt 1)))] := rfl
+  rw [hst] at hstep ⊢
+  have h1 : stepStmt (.assign .bool [] stageCondName
+      (.eq .int .nil (.ref .int [] "stage") (.sub .int .nil (.ref .int [] "num_ranks") (.constInt 1)))) s0 =
+      some sCond := by
+    simp only [stepPrefixCode, stepPrefixStmt, Bind.bind, Option.bind, pure] at hstep
+    cases he : evalOp (.eq .int .nil (.ref .int [] "stage") (.sub .int .nil (.ref .int [] "num_ranks") (.constInt 1))) s0 with
+    | none => rw [he] at hstep; cases hstep
+    | some v =>
+      rw [he] at hstep; simp only [Option.some.injEq] at hstep
+      unfold stepStmt; rw [he]; simp [hstep]
+  simp only [List.singleton_append, stmtsFoot, h1, stmtFoot, Foot.seq]
+  have hop : opReads (.eq .int .nil (.ref .int [] "stage") (.sub .int .nil (.ref .int [] "num_ranks") (.constInt 1))) s0 = ∅ :=
+    opReads_of_isPureOp _ s0 rfl
+  rw [hop]; simp
+
+private theorem blockState_eq_with_mem_undef {b s0 : BlockState}
+    (hr : b.regs = s0.regs) (hp : b.pids = s0.pids) (hn : b.numPids = s0.numPids) :
+    b = { s0 with mem := b.mem, undef := b.undef } := by
+  cases b; cases s0; simp only at hr hp hn; subst hr; subst hp; subst hn; rfl
+
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 4000000 in
+private theorem phase0_single_cut_summary (r : Fin 4) (n : Fin 4)
+    (m : RegionName → Nat → MemCell) (u : RegionName → Nat → ℝ) :
+    let pc := (phase0Pair r n.val).1
+    let st0 := { (phase0Pair r n.val).2 with mem := m, undef := u }
+    (pc.prepare (ringArgs r) st0).map (fun cut =>
+      (cut.next, cut.evaluated.state.regs, cut.evaluated.state.pids, cut.evaluated.state.numPids,
+       cut.evaluated.state.mem, isPureAssignCode cut.evaluated.code)) =
+    some (
+      (ringStageGroup r (match n.val with | 0 => .s0WaitIn | 1 => .s0Put | 2 => .s1WaitIn | _ => .s1WaitRed)).map
+        (fun g => (g, ringCursor r (match n.val with | 0 => .s0Put | 1 => .s1WaitIn | 2 => .s1WaitRed | _ => .s1K21SyncBump))),
+      (phase0Pair r (n.val + 1)).2.regs,
+      DistState.programIds [0],
+      fun _ => 1,
+      m,
+      Bool.true) := by
+  fin_cases r <;> fin_cases n <;> rfl'
+
+private theorem phase0Pair4_live (r : Fin 4) :
+    RingLiveRegs r ⟨1, by decide⟩ (phase0Pair r 4).2 := by
+  obtain ⟨st4, htc, hlive, _⟩ := phase0_cuts r (fun _ _ => .of .nat 0)
+  unfold phase0Pair
+  rw [htc]
+  exact hlive
+
+private theorem phase0_single_cut (r : Fin 4) (n : Fin 4) (b : BlockState)
+    (hr : b.regs = (phase0Pair r n.val).2.regs)
+    (hp : b.pids = DistState.programIds [0])
+    (hn : b.numPids = fun _ => 1) :
+    let st : RingStage := match n.val with | 0 => .s0WaitIn | 1 => .s0Put | 2 => .s1WaitIn | _ => .s1WaitRed
+    ∃ cut, (ringCursor r st).prepare (ringArgs r) b = some cut ∧
+      cut.next = (ringStageGroup r st).map (fun g => (g, ringCursor r st.next)) ∧
+      ringStageGuard r st.next cut.evaluated.state ∧
+      cut.evaluated.state.mem = b.mem ∧
+      stmtsFoot cut.evaluated.code b = (∅, ∅) := by
+  intro st
+  have hp0 : (phase0Pair r n.val).2.pids = DistState.programIds [0] ∧
+      (phase0Pair r n.val).2.numPids = fun _ => 1 := by
+    fin_cases r <;> fin_cases n <;> constructor <;> rfl'
+  have hbEq : b = { (phase0Pair r n.val).2 with mem := b.mem, undef := b.undef } :=
+    blockState_eq_with_mem_undef hr (hp.trans hp0.1.symm) (hn.trans hp0.2.symm)
+  have hsum := phase0_single_cut_summary r n b.mem b.undef
+  dsimp only at hsum
+  cases hprep : (phase0Pair r n.val).1.prepare (ringArgs r) { (phase0Pair r n.val).2 with mem := b.mem, undef := b.undef } with
+  | none => rw [hprep] at hsum; cases hsum
+  | some cut =>
+    rw [hprep] at hsum
+    simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hsum
+    obtain ⟨hnext, hregs, hpids, hnum, hmem, hpure⟩ := hsum
+    have hpcEq : ringCursor r st = (phase0Pair r n.val).1 := by
+      fin_cases n <;> rfl
+    rw [hpcEq, hbEq]
+    refine ⟨cut, hprep, ?_, ?_, hmem, stmtsFoot_of_isPureAssignCode cut.evaluated.code _ hpure⟩
+    · fin_cases n <;> exact hnext
+    · fin_cases n
+      · exact ⟨hregs, hpids, hnum⟩
+      · exact ⟨hregs, hpids, hnum⟩
+      · exact ⟨hregs, hpids, hnum⟩
+      · have hp4 : (phase0Pair r 4).2.pids = DistState.programIds [0] ∧
+            (phase0Pair r 4).2.numPids = fun _ => 1 := by
+          fin_cases r <;> constructor <;> rfl'
+        exact (ringStageGuard_memFree r .s1K21SyncBump hregs (hpids.trans hp4.1.symm) (hnum.trans hp4.2.symm)).mpr
+          (phase0Pair4_live r)
+
+/-- Single-cut step for `s1K21SyncBump` (`h = 0`) and `s2K21SyncBump` (`h = 1`) on arbitrary `b.mem`. -/
+private theorem cut_k21_inplace_any (r : Fin 4) (h : Fin 2) (b : BlockState)
+    (hlive : RingLiveRegs r ⟨h.val + 1, by omega⟩ b) :
+    let st : RingStage := if h.val = 0 then .s1K21SyncBump else .s2K21SyncBump
+    let seg := segOf r ⟨h.val + 1, by omega⟩
+    let a0 := readBf16Real b "in" (2 * seg.val)
+    let a1 := readBf16Real b "in" (2 * seg.val + 1)
+    let b0 := readBf16Real b "red" (2 * seg.val)
+    let b1 := readBf16Real b "red" (2 * seg.val + 1)
+    ∃ cut, (ringCursor r st).prepare (ringArgs r) b = some cut ∧
+      cut.next = (ringStageGroup r st).map (fun g => (g, ringCursor r st.next)) ∧
+      ringStageGuard r st.next cut.evaluated.state ∧
+      stmtsFoot cut.evaluated.code b =
+        ({(⟨"in"⟩, 2 * seg.val), (⟨"in"⟩, 2 * seg.val + 1), (⟨"red"⟩, 2 * seg.val), (⟨"red"⟩, 2 * seg.val + 1)},
+         {(⟨"red"⟩, 2 * seg.val), (⟨"red"⟩, 2 * seg.val + 1)}) ∧
+      cut.evaluated.state.mem "red" (2 * seg.val) = .of .bf16 (some (a0 + b0)) ∧
+      cut.evaluated.state.mem "red" (2 * seg.val + 1) = .of .bf16 (some (a1 + b1)) ∧
+      (∀ (reg : RegionName) (off : Nat), (reg, off) ≠ (⟨"red"⟩, 2 * seg.val) → (reg, off) ≠ (⟨"red"⟩, 2 * seg.val + 1) →
+        cut.evaluated.state.mem reg off = b.mem reg off) := by
+  intro st seg a0 a1 b0 b1
+  obtain ⟨hcond, hbf, hliveC, hmemC⟩ := evalStageCond_of_live hlive
+  have hbf' : (b.setReg stageCondName .bool [] (Tile.scalar (decide ((h.val + 1) = 3)))).regs .bool [] stageCondName =
+      some (Tile.scalar Bool.false) := by
+    have : decide (h.val + 1 = 3) = Bool.false := by fin_cases h <;> rfl
+    rw [← this]; exact hbf
+  set sCond := b.setReg stageCondName .bool [] (Tile.scalar (decide (h.val + 1 = 3)))
+  have hrm : ∀ reg off, sCond.readMemValue .bf16 reg off = some (readBf16Real b reg off) := by
+    intro reg off
+    change sCond.readMemAs .bf16 reg off = _
+    rw [← readMemValue_bf16_eq_some b reg off]
+    rfl
+  have hcore := step_k21_loop_core Bool.false seg sCond a0 a1 b0 b1
+    hliveC.pid hliveC.nBlocks hliveC.numPid hliveC.nVal hliveC.inPtr hliveC.redPtr
+    (hrm "in" (2 * seg.val)) (hrm "in" (2 * seg.val + 1))
+    (hrm "red" (2 * seg.val)) (hrm "red" (2 * seg.val + 1))
+  simp only [Bool.false_eq_true, ↓reduceIte] at hcore
+  let tLhs : Tile .bf16 [2] := ⟨fun i => if i.1.val = 0 then some a0 else some a1⟩
+  let tRhs : Tile .bf16 [2] := ⟨fun i => if i.1.val = 0 then some b0 else some b1⟩
+  let mem' :=
+    ((sCond.writeMemTyped .bf16 "red" (2 * seg.val) (some (a0 + b0)))
+      |>.writeMemTyped .bf16 "red" (2 * seg.val + 1) (some (a1 + b1))).mem
+  have hk21p : stepPrefixCode k21InPlaceStmts sCond = some (afterK21State sCond tLhs tRhs mem') := by
+    rw [stepPrefixCode_eq]; exact hcore.1
+  have hcondStmts : afterWaitRedNodes =
+      [.code stageCondStmts,
+       .branch stageCondName [.code k21OutStmts] (.code k21InPlaceStmts :: .site site4CallSite :: afterSyncNodes)] := rfl
+  have hnoAtCond : noAtomicStmts stageCondStmts = Bool.true := rfl
+  have hnoAtK21 : noAtomicStmts k21InPlaceStmts = Bool.true := rfl
+  let remStages : List Nat := if h.val = 0 then [2, 3] else [3]
+  let waits : List Nat := if h.val = 0 then [0, 0] else [0, 0, 0]
+  have hprep : (ringCursor r st).prepare (ringArgs r) b =
+      some ⟨⟨afterK21State sCond tLhs tRhs mem', stageCondStmts ++ k21InPlaceStmts⟩,
+        some ({ head := .mk (syncBumpEmit r).event none },
+          cursorAfterSyncBump r (h.val + 1) remStages waits)⟩ := by
+    have hcur : ringCursor r st = cursorAtK21 h.val remStages waits := by
+      fin_cases h <;> rfl
+    rw [hcur, cursor_prepare_ring r _ _ rfl rfl rfl]
+    simp only [cursorAtK21, hcondStmts,
+      visitWork_code, visitNodes_cons, visitNode_code, visitNode_branch, visitNode_site,
+      Prefix.run, hnoAtCond, show stepPrefixCode stageCondStmts b = some sCond from hcond,
+      guard, pure, Bind.bind, Option.bind, ↓reduceIte,
+      List.nil_append, hbf', Tile.scalar, Bool.false_eq_true,
+      hnoAtK21, hk21p, lowerSite4_any, visitSite_emit, List.cons_append,
+      cursorAfterSyncBump, syncBumpEmit]
+  refine ⟨_, hprep, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · fin_cases h <;> rfl
+  · have hliveAfter := hliveC.afterK21 tLhs tRhs mem'
+    fin_cases h <;> exact hliveAfter
+  · rw [stmtsFoot_stageCond_append _ _ _ hcond]
+    exact hcore.2
+  · simp only [afterK21State, mem', BlockState.writeMemTyped, BlockState.writeMemAs]
+    simp; rfl
+  · simp only [afterK21State, mem', BlockState.writeMemTyped, BlockState.writeMemAs]
+    simp; rfl
+  · intro reg off hne0 hne1
+    simp only [afterK21State, mem', BlockState.writeMemTyped, BlockState.writeMemAs]
+    have c0 : ¬ (reg = "red" ∧ off = 2 * seg.val) := fun ⟨hr, ho⟩ => hne0 (Prod.ext hr ho)
+    have c1 : ¬ (reg = "red" ∧ off = 2 * seg.val + 1) := fun ⟨hr, ho⟩ => hne1 (Prod.ext hr ho)
+    simp [c0, c1, hmemC]
+
+/-- Single-cut step for `s3K21Out` on arbitrary `b.mem`. -/
+private theorem cut_k21_out_any (r : Fin 4) (b : BlockState)
+    (hlive : RingLiveRegs r ⟨3, by decide⟩ b) :
+    let a0 := readBf16Real b "in" (2 * r.val)
+    let a1 := readBf16Real b "in" (2 * r.val + 1)
+    let b0 := readBf16Real b "red" (2 * r.val)
+    let b1 := readBf16Real b "red" (2 * r.val + 1)
+    ∃ cut, (ringCursor r .s3K21Out).prepare (ringArgs r) b = some cut ∧
+      cut.next = none ∧
+      ringStageGuard r .s3K21Out cut.evaluated.state ∧
+      stmtsFoot cut.evaluated.code b =
+        ({(⟨"in"⟩, 2 * r.val), (⟨"in"⟩, 2 * r.val + 1), (⟨"red"⟩, 2 * r.val), (⟨"red"⟩, 2 * r.val + 1)},
+         {(⟨"out"⟩, 0), (⟨"out"⟩, 1)}) ∧
+      cut.evaluated.state.mem "out" 0 = .of .bf16 (some (a0 + b0)) ∧
+      cut.evaluated.state.mem "out" 1 = .of .bf16 (some (a1 + b1)) ∧
+      (∀ (reg : RegionName) (off : Nat), (reg, off) ≠ (⟨"out"⟩, 0) → (reg, off) ≠ (⟨"out"⟩, 1) →
+        cut.evaluated.state.mem reg off = b.mem reg off) := by
+  intro a0 a1 b0 b1
+  obtain ⟨hcond, hbt, hliveC, hmemC⟩ := evalStageCond_of_live hlive
+  set sCond := b.setReg stageCondName .bool [] (Tile.scalar Bool.true)
+  have hseg3 : segOf r ⟨3, by decide⟩ = r := segOf_last r
+  have hInP : sCond.regs .ptr [] "in_seg_ptr" = some (Tile.scalar (⟨"in"⟩, 2 * r.val)) := by
+    have h0 := hliveC.inPtr; rw [hseg3] at h0; exact h0
+  have hRedP : sCond.regs .ptr [] "red_seg_ptr" = some (Tile.scalar (⟨"red"⟩, 2 * r.val)) := by
+    have h0 := hliveC.redPtr; rw [hseg3] at h0; exact h0
+  have hrm : ∀ reg off, sCond.readMemValue .bf16 reg off = some (readBf16Real b reg off) := by
+    intro reg off
+    change sCond.readMemAs .bf16 reg off = _
+    rw [← readMemValue_bf16_eq_some b reg off]
+    rfl
+  have hcore := step_k21_loop_core Bool.true r sCond a0 a1 b0 b1
+    hliveC.pid hliveC.nBlocks hliveC.numPid hliveC.nVal hInP hRedP
+    (hrm "in" (2 * r.val)) (hrm "in" (2 * r.val + 1))
+    (hrm "red" (2 * r.val)) (hrm "red" (2 * r.val + 1))
+  simp only [↓reduceIte] at hcore
+  let tLhs : Tile .bf16 [2] := ⟨fun i => if i.1.val = 0 then some a0 else some a1⟩
+  let tRhs : Tile .bf16 [2] := ⟨fun i => if i.1.val = 0 then some b0 else some b1⟩
+  let mem' :=
+    ((sCond.writeMemTyped .bf16 "out" 0 (some (a0 + b0)))
+      |>.writeMemTyped .bf16 "out" 1 (some (a1 + b1))).mem
+  have hk21p : stepPrefixCode k21OutStmts sCond = some (afterK21State sCond tLhs tRhs mem') := by
+    rw [stepPrefixCode_eq]; exact hcore.1
+  have hcondStmts : afterWaitRedNodes =
+      [.code stageCondStmts,
+       .branch stageCondName [.code k21OutStmts] (.code k21InPlaceStmts :: afterK21InPlaceNodes)] := rfl
+  have hnoAtCond : noAtomicStmts stageCondStmts = Bool.true := rfl
+  have hnoAtK21 : noAtomicStmts k21OutStmts = Bool.true := rfl
+  have hbt' : sCond.regs .bool [] stageCondName = some (Tile.scalar Bool.true) := hbt
+  have hprep : (ringCursor r .s3K21Out).prepare (ringArgs r) b =
+      some ⟨⟨afterK21State sCond tLhs tRhs mem', stageCondStmts ++ k21OutStmts⟩, none⟩ := by
+    rw [ringCursor, cursor_prepare_ring r _ _ rfl rfl rfl]
+    simp only [cursorAtK21, hcondStmts, List.map_nil,
+      visitWork_code, visitWork_iterations, visitWork_nil, visitIterations_nil,
+      visitNodes_cons, visitNodes_nil, visitNode_code, visitNode_branch,
+      Prefix.run, hnoAtCond, show stepPrefixCode stageCondStmts b = some sCond from hcond,
+      guard, pure, Bind.bind, Option.bind, ↓reduceIte,
+      List.nil_append, hbt', Tile.scalar, hnoAtK21, hk21p]
+  refine ⟨_, hprep, rfl, hliveC.afterK21 tLhs tRhs mem', ?_, ?_, ?_, ?_⟩
+  · rw [stmtsFoot_stageCond_append _ _ _ hcond]
+    exact hcore.2
+  · simp only [afterK21State, mem', BlockState.writeMemTyped, BlockState.writeMemAs]
+    simp; rfl
+  · simp only [afterK21State, mem', BlockState.writeMemTyped, BlockState.writeMemAs]
+    simp; rfl
+  · intro reg off hne0 hne1
+    simp only [afterK21State, mem', BlockState.writeMemTyped, BlockState.writeMemAs]
+    have c0 : ¬ (reg = "out" ∧ off = 0) := fun ⟨hr, ho⟩ => hne0 (Prod.ext hr ho)
+    have c1 : ¬ (reg = "out" ∧ off = 1) := fun ⟨hr, ho⟩ => hne1 (Prod.ext hr ho)
+    simp [c0, c1]; rfl
+
+/-- Single-cut step for `s1SyncWait` (`h = 0`) and `s2SyncWait` (`h = 1`). -/
+private theorem cut_syncWait_any (r : Fin 4) (h : Fin 2) (b : BlockState)
+    (hlive : RingLiveRegs r ⟨h.val + 1, by omega⟩ b) :
+    let st : RingStage := if h.val = 0 then .s1SyncWait else .s2SyncWait
+    ∃ cut, (ringCursor r st).prepare (ringArgs r) b = some cut ∧
+      cut.next = (ringStageGroup r st).map (fun g => (g, ringCursor r st.next)) ∧
+      ringStageGuard r st.next cut.evaluated.state ∧
+      cut.evaluated.state.mem = b.mem ∧
+      stmtsFoot cut.evaluated.code b = (∅, ∅) := by
+  fin_cases h
+  · have hprep : (ringCursor r .s1SyncWait).prepare (ringArgs r) b =
+        some ⟨⟨b, []⟩, (ringStageGroup r .s1SyncWait).map (fun g => (g, ringCursor r .s1Put))⟩ := by
+      rw [ringCursor, cursor_prepare_ring r _ _ rfl rfl rfl]
+      simp only [cursorAfterSyncBump, visitWork_emit, curAfterSyncWait, ringStageGroup, syncWaitEmit, ringCursor]
+      rfl
+    exact ⟨_, hprep, rfl, hlive, rfl, by simp [stmtsFoot]⟩
+  · have hprep : (ringCursor r .s2SyncWait).prepare (ringArgs r) b =
+        some ⟨⟨b, []⟩, (ringStageGroup r .s2SyncWait).map (fun g => (g, ringCursor r .s2Put))⟩ := by
+      rw [ringCursor, cursor_prepare_ring r _ _ rfl rfl rfl]
+      simp only [cursorAfterSyncBump, visitWork_emit, curAfterSyncWait, ringStageGroup, syncWaitEmit, ringCursor]
+      rfl
+    exact ⟨_, hprep, rfl, hlive, rfl, by simp [stmtsFoot]⟩
+
+/-- Single-cut step for `s1Put` (`h = 0`) and `s2Put` (`h = 1`). -/
+private theorem cut_put_any (r : Fin 4) (h : Fin 2) (b : BlockState)
+    (hlive : RingLiveRegs r ⟨h.val + 1, by omega⟩ b) :
+    let st : RingStage := if h.val = 0 then .s1Put else .s2Put
+    ∃ cut, (ringCursor r st).prepare (ringArgs r) b = some cut ∧
+      cut.next = (ringStageGroup r st).map (fun g => (g, ringCursor r st.next)) ∧
+      ringStageGuard r st.next cut.evaluated.state ∧
+      cut.evaluated.state.mem = b.mem ∧
+      stmtsFoot cut.evaluated.code b = (∅, ∅) := by
+  intro st
+  let sPrev := segOf r ⟨h.val + 1, by omega⟩
+  let sB1 := b.setReg "__triton_dist_site5_arg0" .ptr [] (Tile.scalar (⟨"red"⟩, 2 * sPrev.val))
+  let sB2 := sB1.setReg "__triton_dist_site5_arg1" .ptr [] (Tile.scalar (⟨"red"⟩, 2 * sPrev.val))
+  let sB3 := sB2.setReg "__triton_dist_site5_arg2" .int [] (Tile.scalar (4 : Int))
+  let sB4 := sB3.setReg "__triton_dist_site5_arg3" .ptr [] (Tile.scalar (⟨"red_flag"⟩, sPrev.val))
+  let sB5 := sB4.setReg "__triton_dist_site5_arg4" .nat [] (Tile.scalar (1 : Nat))
+  let sB6 := sB5.setReg "__triton_dist_site5_arg5" .int [] (Tile.scalar ((toRank r).val : Int))
+  let codeB := match afterSyncNodes with | [.code ss, _] => ss | _ => []
+  have hB_code : stepPrefixCode codeB b = some sB6 := by
+    change stepPrefixCode [
+      .assign .ptr [] "__triton_dist_site5_arg0" (.ptrAdd .nil (.ref .ptr [] "red_seg_ptr") (.constNat 0)),
+      .assign .ptr [] "__triton_dist_site5_arg1" (.ptrAdd .nil (.ref .ptr [] "red_seg_ptr") (.constNat 0)),
+      .assign .int [] "__triton_dist_site5_arg2" (.mul .int .nil (.ref .int [] "N") (.constInt 2)),
+      .assign .ptr [] "__triton_dist_site5_arg3" (.ptrAdd .nil (.ptrBase (d := .real) ("red_flag" : RegionName)) (.castIntToNat (.ref .int [] "segment"))),
+      .assign .nat [] "__triton_dist_site5_arg4" (.constNat 1),
+      .assign .int [] "__triton_dist_site5_arg5" (.ref .int [] "to_rank")
+    ] b = some sB6
+    have e0 : evalOp (.ptrAdd .nil (.ref .ptr [] "red_seg_ptr") (.constNat 0)) b = some (Tile.scalar (⟨"red"⟩, 2 * sPrev.val)) := by
+      rw [evalOp_ptrAdd_nil, evalOp_ref, hlive.redPtr, evalOp_constNat]
+      simp only [Option.bind_some, Tile.scalar, Nat.add_zero]; rfl
+    have e1 : evalOp (.ptrAdd .nil (.ref .ptr [] "red_seg_ptr") (.constNat 0)) sB1 = some (Tile.scalar (⟨"red"⟩, 2 * sPrev.val)) := by
+      rw [evalOp_ptrAdd_nil, evalOp_ref, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hlive.redPtr, evalOp_constNat]
+      simp only [Option.bind_some, Tile.scalar, Nat.add_zero]; rfl
+    have e2 : evalOp (.mul .int .nil (.ref .int [] "N") (.constInt 2)) sB2 = some (Tile.scalar (4 : Int)) := by
+      rw [evalOp_mul, evalOp_ref,
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hlive.nVal]
+      rw [show evalOp (.constInt 2) sB2 = some (Tile.scalar (2 : Int)) from by rw [evalOp]]; rfl
+    have e3 : evalOp (.ptrAdd .nil (.ptrBase (d := .real) ("red_flag" : RegionName)) (.castIntToNat (.ref .int [] "segment"))) sB3 =
+        some (Tile.scalar (⟨"red_flag"⟩, sPrev.val)) := by
+      rw [evalOp_ptrAdd_nil, evalOp_ptrBase_region, evalOp_castIntToNat, evalOp_ref,
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hlive.segment]
+      simp only [Option.bind_some, Tile.scalar, Int.toNat_natCast, Nat.zero_add]; rfl
+    have e4 : evalOp (.constNat 1) sB4 = some (Tile.scalar (1 : Nat)) := evalOp_constNat 1 sB4
+    have e5 : evalOp (.ref .int [] "to_rank") sB5 = some (Tile.scalar ((toRank r).val : Int)) := by
+      rw [evalOp_ref,
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hlive.toRank]
+    rw [stepPrefixCode, stepPrefixStmt, e0]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sB1 = _
+    rw [stepPrefixCode, stepPrefixStmt, e1]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sB2 = _
+    rw [stepPrefixCode, stepPrefixStmt, e2]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sB3 = _
+    rw [stepPrefixCode, stepPrefixStmt, e3]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sB4 = _
+    rw [stepPrefixCode, stepPrefixStmt, e4]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sB5 = _
+    rw [stepPrefixCode, stepPrefixStmt, e5]; dsimp only [Bind.bind, Option.bind, pure]; rfl
+  have ha0 : sB6.regs .ptr [] "__triton_dist_site5_arg0" = some (Tile.scalar (⟨"red"⟩, 2 * sPrev.val)) := by
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+    exact BlockState.setReg_same ..
+  have ha1 : sB6.regs .ptr [] "__triton_dist_site5_arg1" = some (Tile.scalar (⟨"red"⟩, 2 * sPrev.val)) := by
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+    exact BlockState.setReg_same ..
+  have ha2 : sB6.regs .int [] "__triton_dist_site5_arg2" = some (Tile.scalar (4 : Int)) := by
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+    exact BlockState.setReg_same ..
+  have ha3 : sB6.regs .ptr [] "__triton_dist_site5_arg3" = some (Tile.scalar (⟨"red_flag"⟩, sPrev.val)) := by
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+    exact BlockState.setReg_same ..
+  have ha4 : sB6.regs .nat [] "__triton_dist_site5_arg4" = some (Tile.scalar (1 : Nat)) := by
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+    exact BlockState.setReg_same ..
+  have ha5 : sB6.regs .int [] "__triton_dist_site5_arg5" = some (Tile.scalar ((toRank r).val : Int)) :=
+    BlockState.setReg_same ..
+  let remNow : List Nat := if h.val = 0 then [2, 3] else [3]
+  let waits : List Nat := if h.val = 0 then [0, 0] else [0, 0, 0]
+  have hlowB : lowerSite (ringArgs r)
+      { work := [], ctaPhase := h.val + 1, waits := waits } sB6 site5CallSite =
+      some ({ work := [], ctaPhase := h.val + 1, waits := waits },
+            [Work.emit { head := .mk (.initiate (flatRingTransfer r ⟨h.val + 1, by omega⟩)) none }]) := by
+    have heq : lowerSite (ringArgs r)
+        { work := [], ctaPhase := h.val + 1, waits := waits } sB6 site5CallSite =
+        lowerSite (ringArgs r)
+        { work := [], ctaPhase := h.val + 1, waits := waits } (site5State r h) site5CallSite := by
+      change lowerShmem .. = lowerShmem ..
+      exact lowerShmem_eq_of_operands (fun _ _ _ => rfl) fun reg hmem => by
+        rw [site5_operandTypes] at hmem
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+        rcases hmem with rfl | rfl | rfl | rfl | rfl | rfl
+        · rw [ha0]; fin_cases r <;> fin_cases h <;> rfl
+        · rw [ha1]; fin_cases r <;> fin_cases h <;> rfl
+        · rw [ha2]; fin_cases r <;> fin_cases h <;> rfl
+        · rw [ha3]; fin_cases r <;> fin_cases h <;> rfl
+        · rw [ha4]; fin_cases r <;> fin_cases h <;> rfl
+        · rw [ha5]; fin_cases r <;> fin_cases h <;> rfl
+    rw [heq, lowerSite5_concrete]
+  have hB6_keep : ∀ dt sh name,
+      name ≠ "__triton_dist_site5_arg0" → name ≠ "__triton_dist_site5_arg1" →
+      name ≠ "__triton_dist_site5_arg2" → name ≠ "__triton_dist_site5_arg3" →
+      name ≠ "__triton_dist_site5_arg4" → name ≠ "__triton_dist_site5_arg5" →
+      sB6.regs dt sh name = b.regs dt sh name := by
+    intro dt sh name h0 h1 h2 h3 h4 h5
+    change ((((((b.setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).regs dt sh name = _
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h5, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h4,
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h3, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h2,
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h1, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h0]
+  have hliveB : RingLiveRegs r ⟨h.val + 1, by omega⟩ sB6 := {
+    rank := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.rank
+    numRanks := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.numRanks
+    nVal := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.nVal
+    toRank := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.toRank
+    pid := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.pid
+    nBlocks := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.nBlocks
+    numPid := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.numPid
+    stage := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.stage
+    segment := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.segment
+    inPtr := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.inPtr
+    redPtr := by rw [hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.redPtr
+  }
+  have hAS : afterSyncNodes = [.code codeB, .site site5CallSite] := rfl
+  have hnoAtB : noAtomicStmts codeB = Bool.true := rfl
+  have hpureB : isPureAssignCode codeB = Bool.true := rfl
+  have hprep : (ringCursor r st).prepare (ringArgs r) b =
+      some ⟨⟨sB6, [] ++ codeB⟩, some ({ head := .mk (.initiate (flatRingTransfer r ⟨h.val + 1, by omega⟩)) none },
+        curAfterPut (h.val + 1) remNow waits)⟩ := by
+    have hcur : ringCursor r st = curAfterSyncWait (h.val + 1) remNow waits := by fin_cases h <;> rfl
+    rw [hcur, cursor_prepare_ring r _ _ rfl rfl rfl]
+    simp only [curAfterSyncWait, hAS, visitWork_code, visitNodes_cons, visitNode_code, visitNode_site,
+      Prefix.run, hnoAtB, hB_code, guard, pure, Bind.bind, Option.bind, ↓reduceIte, hlowB,
+      visitSite_emit, curAfterPut]
+    rfl
+  refine ⟨_, hprep, ?_, ?_, rfl, stmtsFoot_of_isPureAssignCode _ b hpureB⟩
+  · fin_cases h <;> rfl
+  · fin_cases h <;> exact hliveB
+
+/-- Single-cut step for `s2WaitIn` (`h = 0`) and `s3WaitIn` (`h = 1`). -/
+private theorem cut_waitIn_any (r : Fin 4) (h : Fin 2) (b : BlockState)
+    (hlive : RingLiveRegs r ⟨h.val + 1, by omega⟩ b) :
+    let st : RingStage := if h.val = 0 then .s2WaitIn else .s3WaitIn
+    ∃ cut, (ringCursor r st).prepare (ringArgs r) b = some cut ∧
+      cut.next = (ringStageGroup r st).map (fun g => (g, ringCursor r st.next)) ∧
+      ringStageGuard r st.next cut.evaluated.state ∧
+      cut.evaluated.state.mem = b.mem ∧
+      stmtsFoot cut.evaluated.code b = (∅, ∅) := by
+  intro st
+  let sCur := segOf r ⟨h.val + 2, by omega⟩
+  let sC0 := b.setReg "stage" .int [] (Tile.scalar ((h.val + 2 : Nat) : Int))
+  let sC1 := sC0.setReg "segment" .int [] (Tile.scalar (sCur.val : Int))
+  let sC2 := sC1.setReg "seg_off" .int [] (Tile.scalar ((2 * sCur.val : Nat) : Int))
+  let sC3 := sC2.setReg "in_seg_ptr" .ptr [] (Tile.scalar (⟨"in"⟩, 2 * sCur.val))
+  let sC4 := sC3.setReg "red_seg_ptr" .ptr [] (Tile.scalar (⟨"red"⟩, 2 * sCur.val))
+  let sC5 := sC4.setReg "__triton_dist_site0_arg0" .ptr [] (Tile.scalar (⟨"in_flag"⟩, sCur.val))
+  let sC6 := sC5.setReg "__triton_dist_site0_arg1" .nat [] (Tile.scalar (1 : Nat))
+  let sC7 := sC6.setReg "__triton_dist_site0_arg2" .nat [] (Tile.scalar (1 : Nat))
+  let codeC := match loopBodyNodes with | .code ss :: _ => ss | _ => []
+  have hC_code : stepPrefixCode codeC sC0 = some sC7 := by
+    change stepPrefixCode [
+      .assign .int [] "segment" (Op.truncMod .nil (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) (.ref .int [] "num_ranks")),
+      .assign .int [] "seg_off" (.mul .int .nil (.ref .int [] "segment") (.ref .int [] "N")),
+      .assign .ptr [] "in_seg_ptr" (.ptrAdd .nil (.ptrBase (d := .real) ("in" : RegionName)) (.castIntToNat (.ref .int [] "seg_off"))),
+      .assign .ptr [] "red_seg_ptr" (.ptrAdd .nil (.ptrBase (d := .real) ("red" : RegionName)) (.castIntToNat (.ref .int [] "seg_off"))),
+      .assign .ptr [] "__triton_dist_site0_arg0" (.ptrAdd .nil (.ptrBase (d := .real) ("in_flag" : RegionName)) (.castIntToNat (.ref .int [] "segment"))),
+      .assign .nat [] "__triton_dist_site0_arg1" (.constNat 1),
+      .assign .nat [] "__triton_dist_site0_arg2" (.constNat 1)
+    ] sC0 = some sC7
+    have hRkC0 : sC0.regs .int [] "rank" = some (Tile.scalar (r.val : Int)) := by
+      rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact hlive.rank
+    have hNRC0 : sC0.regs .int [] "num_ranks" = some (Tile.scalar (4 : Int)) := by
+      rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact hlive.numRanks
+    have hNC1 : sC1.regs .int [] "N" = some (Tile.scalar (2 : Int)) := by
+      rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact hlive.nVal
+    have e0 : evalOp (Op.truncMod .nil (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) (.ref .int [] "num_ranks")) sC0 =
+        some (Tile.scalar (sCur.val : Int)) := by
+      have hnum : evalOp (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) sC0 =
+          some (Tile.scalar (((r.val + (h.val + 2) + 1 : Nat) : Int))) := by
+        rw [evalOp_add, evalOp_add, evalOp_ref, hRkC0, evalOp_ref, BlockState.setReg_same]
+        rw [show evalOp (.constInt 1) sC0 = some (Tile.scalar (1 : Int)) from by rw [evalOp]]
+        fin_cases r <;> fin_cases h <;> rfl
+      have hden : evalOp (.ref .int [] "num_ranks") sC0 = some (Tile.scalar (4 : Int)) := by
+        rw [evalOp_ref, hNRC0]
+      rw [eval_truncMod_of_eq .nil _ _ sC0 _ _ hnum hden]; fin_cases r <;> fin_cases h <;> rfl
+    have e1 : evalOp (.mul .int .nil (.ref .int [] "segment") (.ref .int [] "N")) sC1 =
+        some (Tile.scalar ((2 * sCur.val : Nat) : Int)) := by
+      rw [evalOp_mul, evalOp_ref, BlockState.setReg_same, evalOp_ref, hNC1]; fin_cases r <;> fin_cases h <;> rfl
+    have e2 : evalOp (.ptrAdd .nil (.ptrBase (d := .real) ("in" : RegionName)) (.castIntToNat (.ref .int [] "seg_off"))) sC2 =
+        some (Tile.scalar (⟨"in"⟩, 2 * sCur.val)) := by
+      rw [evalOp_ptrAdd_nil, evalOp_ptrBase_region, evalOp_castIntToNat, evalOp_ref, BlockState.setReg_same]
+      simp only [Option.bind_some, Tile.scalar, Int.toNat_natCast, Nat.zero_add]
+    have e3 : evalOp (.ptrAdd .nil (.ptrBase (d := .real) ("red" : RegionName)) (.castIntToNat (.ref .int [] "seg_off"))) sC3 =
+        some (Tile.scalar (⟨"red"⟩, 2 * sCur.val)) := by
+      rw [evalOp_ptrAdd_nil, evalOp_ptrBase_region, evalOp_castIntToNat, evalOp_ref,
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_same]
+      simp only [Option.bind_some, Tile.scalar, Int.toNat_natCast, Nat.zero_add]
+    have e4 : evalOp (.ptrAdd .nil (.ptrBase (d := .real) ("in_flag" : RegionName)) (.castIntToNat (.ref .int [] "segment"))) sC4 =
+        some (Tile.scalar (⟨"in_flag"⟩, sCur.val)) := by
+      rw [evalOp_ptrAdd_nil, evalOp_ptrBase_region, evalOp_castIntToNat, evalOp_ref,
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_same]
+      simp only [Option.bind_some, Tile.scalar, Int.toNat_natCast, Nat.zero_add]
+    have e5 : evalOp (.constNat 1) sC5 = some (Tile.scalar (1 : Nat)) := evalOp_constNat 1 sC5
+    have e6 : evalOp (.constNat 1) sC6 = some (Tile.scalar (1 : Nat)) := evalOp_constNat 1 sC6
+    rw [stepPrefixCode, stepPrefixStmt, e0]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sC1 = _
+    rw [stepPrefixCode, stepPrefixStmt, e1]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sC2 = _
+    rw [stepPrefixCode, stepPrefixStmt, e2]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sC3 = _
+    rw [stepPrefixCode, stepPrefixStmt, e3]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sC4 = _
+    rw [stepPrefixCode, stepPrefixStmt, e4]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sC5 = _
+    rw [stepPrefixCode, stepPrefixStmt, e5]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sC6 = _
+    rw [stepPrefixCode, stepPrefixStmt, e6]; dsimp only [Bind.bind, Option.bind, pure]; rfl
+  let remAfter : List Nat := if h.val = 0 then [3] else []
+  let remNow : List Nat := (h.val + 2) :: remAfter
+  let waits : List Nat := if h.val = 0 then [0, 0] else [0, 0, 0]
+  have hc0 : sC7.regs .ptr [] "__triton_dist_site0_arg0" = some (Tile.scalar (⟨"in_flag"⟩, sCur.val)) := by
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+    exact BlockState.setReg_same ..
+  have hc1 : sC7.regs .nat [] "__triton_dist_site0_arg1" = some (Tile.scalar (1 : Nat)) := by
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact BlockState.setReg_same ..
+  have hc2 : sC7.regs .nat [] "__triton_dist_site0_arg2" = some (Tile.scalar (1 : Nat)) :=
+    BlockState.setReg_same ..
+  have hlowC : lowerSite (ringArgs r)
+      { work := [], ctaPhase := h.val + 1, waits := waits } sC7 site0CallSite =
+      some ({ work := [], ctaPhase := h.val + 1, waits := waits },
+            [Work.emit { head := .mk (waitInEmit r sCur).event none },
+             .finishWait 0,
+             .code [.code [.assign .nat [] "__triton_dist_site0_result" (.constNat 0)]]]) := by
+    have heq : lowerSite (ringArgs r)
+        { work := [], ctaPhase := h.val + 1, waits := waits } sC7 site0CallSite =
+        lowerSite (ringArgs r)
+        { work := [], ctaPhase := h.val + 1, waits := waits } (site0State r h) site0CallSite := by
+      change lowerDL .. = lowerDL ..
+      apply lowerDL_eq_of_operands
+      intro reg hmem
+      rw [site0_operandTypes] at hmem
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+      rcases hmem with rfl | rfl | rfl
+      · rw [hc0]; fin_cases r <;> fin_cases h <;> rfl
+      · rw [hc1]; fin_cases r <;> fin_cases h <;> rfl
+      · rw [hc2]; fin_cases r <;> fin_cases h <;> rfl
+    rw [heq, lowerSite0_concrete]
+  have hC7_keep : ∀ dt sh name,
+      name ≠ "stage" → name ≠ "segment" → name ≠ "seg_off" → name ≠ "in_seg_ptr" → name ≠ "red_seg_ptr" →
+      name ≠ "__triton_dist_site0_arg0" → name ≠ "__triton_dist_site0_arg1" → name ≠ "__triton_dist_site0_arg2" →
+      sC7.regs dt sh name = b.regs dt sh name := by
+    intro dt sh name h1 h2 h3 h4 h5 h6 h7 h8
+    change ((((((((b.setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).regs dt sh name = _
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h8, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h7,
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h6, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h5,
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h4, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h3,
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h2, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h1]
+  have hliveC : RingLiveRegs r ⟨h.val + 2, by omega⟩ sC7 := {
+    rank := by rw [hC7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.rank
+    numRanks := by rw [hC7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.numRanks
+    nVal := by rw [hC7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.nVal
+    toRank := by rw [hC7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.toRank
+    pid := by rw [hC7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.pid
+    nBlocks := by rw [hC7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.nBlocks
+    numPid := by rw [hC7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.numPid
+    stage := by
+      rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+      exact BlockState.setReg_same ..
+    segment := by
+      rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+      exact BlockState.setReg_same ..
+    inPtr := by
+      rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+      exact BlockState.setReg_same ..
+    redPtr := by
+      rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+      exact BlockState.setReg_same ..
+  }
+  have hLB : loopBodyNodes = .code codeC :: .site site0CallSite :: loopBodyNodes.drop 2 := rfl
+  have hnoAtC : noAtomicStmts codeC = Bool.true := rfl
+  have hBind : stepPrefixCode [stageBindStmt (h.val + 2)] b = some sC0 := by
+    simp only [stepPrefixCode, stepPrefixStmt, stageBindStmt, Bind.bind, Option.bind]
+    rw [show evalOp (.constInt ((h.val + 2 : Nat) : Int)) b = some (Tile.scalar ((h.val + 2 : Nat) : Int)) from by rw [evalOp]]
+  have hprep : (ringCursor r st).prepare (ringArgs r) b =
+      some ⟨⟨sC7, [stageBindStmt (h.val + 2)] ++ codeC⟩,
+        some ({ head := .mk (waitInEmit r sCur).event none },
+          curAfterWaitIn (h.val + 1) remAfter waits)⟩ := by
+    have hcur : ringCursor r st = curAfterPut (h.val + 1) remNow waits := by fin_cases h <;> rfl
+    have hrem : remNow.map stageBindStmt = stageBindStmt (h.val + 2) :: remAfter.map stageBindStmt := rfl
+    rw [hcur, cursor_prepare_ring r _ _ rfl rfl rfl]
+    simp only [curAfterPut, hrem, visitWork_code, visitWork_iterations, visitNodes_nil, visitIterations_cons,
+      Prefix.run, guard, pure, Bind.bind, Option.bind, List.nil_append, ↓reduceIte,
+      show noAtomicStmts [stageBindStmt (h.val + 2)] = Bool.true from rfl, hBind]
+    rw [hLB]
+    simp only [visitNodes_cons, visitNode_code, visitNode_site, Prefix.run, hnoAtC, hC_code,
+      guard, pure, Bind.bind, Option.bind, ↓reduceIte, hlowC, visitSite_emit,
+      List.cons_append, List.nil_append, curAfterWaitIn]
+    rfl
+  have hpureC : isPureAssignCode ([stageBindStmt (h.val + 2)] ++ codeC) = Bool.true := by
+    fin_cases h <;> rfl
+  refine ⟨_, hprep, ?_, ?_, rfl, stmtsFoot_of_isPureAssignCode _ b hpureC⟩
+  · fin_cases h <;> rfl
+  · fin_cases h <;> exact hliveC
+
+/-- Single-cut step for `s2WaitRed` (`h = 0`) and `s3WaitRed` (`h = 1`). -/
+private theorem cut_waitRed_any (r : Fin 4) (h : Fin 2) (b : BlockState)
+    (hlive : RingLiveRegs r ⟨h.val + 2, by omega⟩ b) :
+    let st : RingStage := if h.val = 0 then .s2WaitRed else .s3WaitRed
+    ∃ cut, (ringCursor r st).prepare (ringArgs r) b = some cut ∧
+      cut.next = (ringStageGroup r st).map (fun g => (g, ringCursor r st.next)) ∧
+      ringStageGuard r st.next cut.evaluated.state ∧
+      cut.evaluated.state.mem = b.mem ∧
+      stmtsFoot cut.evaluated.code b = (∅, ∅) := by
+  intro st
+  let sCur := segOf r ⟨h.val + 2, by omega⟩
+  let sD0 := b.setReg "__triton_dist_site0_result" .nat [] (Tile.scalar (0 : Nat))
+  let sD1 := sD0.setReg "token" .nat [] (Tile.scalar (0 : Nat))
+  let sD2 := sD1.setReg "__triton_dist_site1_arg0" .ptr [] (Tile.scalar (⟨"in"⟩, 2 * sCur.val))
+  let sD3 := sD2.setReg "__triton_dist_site1_result" .ptr [] (Tile.scalar (⟨"in"⟩, 2 * sCur.val))
+  let sD4 := sD3.setReg "in_seg_ptr" .ptr [] (Tile.scalar (⟨"in"⟩, 2 * sCur.val))
+  let sD5 := sD4.setReg "__triton_dist_control_4_0_12_condition" .bool [] (Tile.scalar Bool.false)
+  let sD6 := sD5.setReg "__triton_dist_site3_arg0" .ptr [] (Tile.scalar (⟨"red_flag"⟩, sCur.val))
+  let sD7 := sD6.setReg "__triton_dist_site3_arg1" .nat [] (Tile.scalar (1 : Nat))
+  let codeD1 := match loopBodyNodes.drop 2 with | .code ss :: _ => ss | _ => []
+  let codeD2 := match loopBodyNodes.drop 4 with | .code ss :: _ => ss | _ => []
+  let codeD3 := match loopBodyNodes.drop 5 with | [.branch _ _ (.code ss :: _)] => ss | _ => []
+  have hD_pre1 : stepPrefixCode codeD1 sD0 = some sD2 := by
+    change stepPrefixCode [
+      .assign .nat [] "token" (.ref .nat [] "__triton_dist_site0_result"),
+      .assign .ptr [] "__triton_dist_site1_arg0" (.ref .ptr [] "in_seg_ptr")
+    ] sD0 = some sD2
+    have e0 : evalOp (.ref .nat [] "__triton_dist_site0_result") sD0 = some (Tile.scalar (0 : Nat)) := by
+      rw [evalOp_ref, BlockState.setReg_same]
+    have e1 : evalOp (.ref .ptr [] "in_seg_ptr") sD1 = some (Tile.scalar (⟨"in"⟩, 2 * sCur.val)) := by
+      rw [evalOp_ref, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hlive.inPtr]
+    rw [stepPrefixCode, stepPrefixStmt, e0]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sD1 = _
+    rw [stepPrefixCode, stepPrefixStmt, e1]; dsimp only [Bind.bind, Option.bind, pure]; rfl
+  have hD_preBr : stepPrefixCode codeD2 sD3 = some sD5 := by
+    change stepPrefixCode [
+      .assign .ptr [] "in_seg_ptr" (.ref .ptr [] "__triton_dist_site1_result"),
+      .assign .bool [] "__triton_dist_control_4_0_12_condition" (.eq .int .nil (.ref .int [] "stage") (.constInt 0))
+    ] sD3 = some sD5
+    have e0 : evalOp (.ref .ptr [] "__triton_dist_site1_result") sD3 = some (Tile.scalar (⟨"in"⟩, 2 * sCur.val)) := by
+      rw [evalOp_ref, BlockState.setReg_same]
+    have e1 : evalOp (.eq .int .nil (.ref .int [] "stage") (.constInt 0)) sD4 = some (Tile.scalar Bool.false) := by
+      rw [evalOp_eq_int, evalOp_ref,
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hlive.stage]
+      rw [show evalOp (.constInt 0) sD4 = some (Tile.scalar (0 : Int)) from by rw [evalOp]]
+      fin_cases h <;> rfl
+    rw [stepPrefixCode, stepPrefixStmt, e0]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sD4 = _
+    rw [stepPrefixCode, stepPrefixStmt, e1]; dsimp only [Bind.bind, Option.bind, pure]; rfl
+  have hD_pre3 : stepPrefixCode codeD3 sD5 = some sD7 := by
+    change stepPrefixCode [
+      .assign .ptr [] "__triton_dist_site3_arg0" (.ptrAdd .nil (.ptrBase (d := .real) ("red_flag" : RegionName)) (.castIntToNat (.ref .int [] "segment"))),
+      .assign .nat [] "__triton_dist_site3_arg1" (.constNat 1)
+    ] sD5 = some sD7
+    have e0 : evalOp (.ptrAdd .nil (.ptrBase (d := .real) ("red_flag" : RegionName)) (.castIntToNat (.ref .int [] "segment"))) sD5 =
+        some (Tile.scalar (⟨"red_flag"⟩, sCur.val)) := by
+      rw [evalOp_ptrAdd_nil, evalOp_ptrBase_region, evalOp_castIntToNat, evalOp_ref,
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          hlive.segment]
+      simp only [Option.bind_some, Tile.scalar, Int.toNat_natCast, Nat.zero_add]; rfl
+    have e1 : evalOp (.constNat 1) sD6 = some (Tile.scalar (1 : Nat)) := evalOp_constNat 1 sD6
+    rw [stepPrefixCode, stepPrefixStmt, e0]; dsimp only [Bind.bind, Option.bind, pure]
+    change stepPrefixCode _ sD6 = _
+    rw [stepPrefixCode, stepPrefixStmt, e1]; dsimp only [Bind.bind, Option.bind, pure]; rfl
+  have hd0 : sD7.regs .ptr [] "__triton_dist_site3_arg0" = some (Tile.scalar (⟨"red_flag"⟩, sCur.val)) := by
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact BlockState.setReg_same ..
+  have hd1 : sD7.regs .nat [] "__triton_dist_site3_arg1" = some (Tile.scalar (1 : Nat)) :=
+    BlockState.setReg_same ..
+  have hD2_ref : sD2.regs .ptr [] "__triton_dist_site1_arg0" = some (Tile.scalar (⟨"in"⟩, 2 * sCur.val)) :=
+    BlockState.setReg_same ..
+  have hD5_cond : sD5.regs .bool [] "__triton_dist_control_4_0_12_condition" = some (Tile.scalar Bool.false) :=
+    BlockState.setReg_same ..
+  let remAfter : List Nat := if h.val = 0 then [3] else []
+  let waits : List Nat := if h.val = 0 then [0, 0] else [0, 0, 0]
+  have hlowD : lowerSite (ringArgs r)
+      { work := [], ctaPhase := h.val + 1, waits := 0 :: waits } sD7 site3CallSite =
+      some ({ work := [], ctaPhase := h.val + 1, waits := 0 :: waits },
+            [Work.emit { head := .mk (waitRedEmit r sCur).event none }]) := by
+    have heq : lowerSite (ringArgs r)
+        { work := [], ctaPhase := h.val + 1, waits := 0 :: waits } sD7 site3CallSite =
+        lowerSite (ringArgs r)
+        { work := [], ctaPhase := h.val + 1, waits := 0 :: waits } (site3State r h) site3CallSite := by
+      change lowerShmem .. = lowerShmem ..
+      exact lowerShmem_eq_of_operands (fun _ _ _ => rfl) fun reg hmem => by
+        rw [site3_operandTypes] at hmem
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+        rcases hmem with rfl | rfl
+        · rw [hd0]; fin_cases r <;> fin_cases h <;> rfl
+        · rw [hd1]; fin_cases r <;> fin_cases h <;> rfl
+    rw [heq, lowerSite3_concrete]
+  have hD7_keep : ∀ dt sh name,
+      name ≠ "__triton_dist_site0_result" → name ≠ "token" →
+      name ≠ "__triton_dist_site1_arg0" → name ≠ "__triton_dist_site1_result" →
+      name ≠ "in_seg_ptr" → name ≠ "__triton_dist_control_4_0_12_condition" →
+      name ≠ "__triton_dist_site3_arg0" → name ≠ "__triton_dist_site3_arg1" →
+      sD7.regs dt sh name = b.regs dt sh name := by
+    intro dt sh name h0 h1 h2 h3 h4 h5 h6 h7
+    change ((((((((b.setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).setReg _ _ _ _).regs dt sh name = _
+    rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h7, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h6,
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h5, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h4,
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h3, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h2,
+        BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h1, BlockState.setReg_ne_name _ _ _ _ _ _ _ _ h0]
+  have hliveD : RingLiveRegs r ⟨h.val + 2, by omega⟩ sD7 := {
+    rank := by rw [hD7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.rank
+    numRanks := by rw [hD7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.numRanks
+    nVal := by rw [hD7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.nVal
+    toRank := by rw [hD7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.toRank
+    pid := by rw [hD7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.pid
+    nBlocks := by rw [hD7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.nBlocks
+    numPid := by rw [hD7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.numPid
+    stage := by rw [hD7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.stage
+    segment := by rw [hD7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.segment
+    inPtr := by
+      rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
+          BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]
+      exact BlockState.setReg_same ..
+    redPtr := by rw [hD7_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)]; exact hlive.redPtr
+  }
+  have hDrop2 : loopBodyNodes.drop 2 =
+      .code codeD1 :: .site site1CallSite :: .code codeD2 ::
+      [match loopBodyNodes.drop 5 with | [x] => x | _ => .code []] := rfl
+  have hBr5 : (match loopBodyNodes.drop 5 with | [x] => x | _ => .code []) =
+      .branch "__triton_dist_control_4_0_12_condition"
+        (match loopBodyNodes.drop 5 with | [.branch _ y _] => y | _ => [])
+        (.code codeD3 :: .site site3CallSite :: afterWaitRedNodes) := rfl
+  have hCons : stepPrefixCode [.assign .ptr [] "__triton_dist_site1_result" (.ref .ptr [] "__triton_dist_site1_arg0")] sD2 =
+      some sD3 := by
+    simp only [stepPrefixCode, stepPrefixStmt, evalOp_ref, hD2_ref, Bind.bind, Option.bind]; rfl
+  let fullCodeD :=
+    ((([.assign .nat [] "__triton_dist_site0_result" (.constNat 0)] ++ codeD1) ++
+      [.assign .ptr [] "__triton_dist_site1_result" (.ref .ptr [] "__triton_dist_site1_arg0")]) ++ codeD2) ++ codeD3
+  have hprep : (ringCursor r st).prepare (ringArgs r) b =
+      some ⟨⟨sD7, fullCodeD⟩,
+        some ({ head := .mk (waitRedEmit r sCur).event none },
+          cursorAtK21 (h.val + 1) remAfter (0 :: waits))⟩ := by
+    have hcur : ringCursor r st = curAfterWaitIn (h.val + 1) remAfter waits := by fin_cases h <;> rfl
+    rw [hcur, cursor_prepare_ring r _ _ rfl rfl rfl]
+    simp only [curAfterWaitIn, visitWork_finishWait, visitWork_code, visitNodes_cons, visitNodes_nil, visitNode_code,
+      Prefix.run, guard, pure, Bind.bind, Option.bind, List.nil_append, ↓reduceIte,
+      show noAtomicStmts [.assign .nat [] "__triton_dist_site0_result" (.constNat 0)] = Bool.true from rfl,
+      show stepPrefixCode [.assign .nat [] "__triton_dist_site0_result" (.constNat 0)] b = some sD0 from by
+        simp only [stepPrefixCode, stepPrefixStmt, evalOp_constNat, Bind.bind, Option.bind]; rfl]
+    rw [hDrop2]
+    simp only [visitNodes_cons, visitNode_code, visitNode_site, Prefix.run, hD_pre1, guard, pure,
+      Bind.bind, Option.bind, ↓reduceIte,
+      show noAtomicStmts codeD1 = Bool.true from rfl,
+      lowerSite1_any r { work := [], ctaPhase := h.val + 1, waits := 0 :: waits } waits sD2 rfl,
+      visitSite_code, visitSite_nil,
+      show noAtomicStmts [.assign .ptr [] "__triton_dist_site1_result" (.ref .ptr [] "__triton_dist_site1_arg0")] = Bool.true from rfl,
+      hCons, show noAtomicStmts codeD2 = Bool.true from rfl, hD_preBr]
+    rw [hBr5]
+    simp only [visitNodes_cons, visitNode_branch, visitNode_code, visitNode_site,
+      hD5_cond, Tile.scalar, Bool.false_eq_true, ↓reduceIte,
+      Prefix.run, hD_pre3, guard, pure, Bind.bind, Option.bind,
+      show noAtomicStmts codeD3 = Bool.true from rfl, hlowD,
+      visitSite_emit, List.cons_append, cursorAtK21, fullCodeD]
+    rfl
+  have hpureD : isPureAssignCode fullCodeD = Bool.true := rfl
+  refine ⟨_, hprep, ?_, ?_, rfl, stmtsFoot_of_isPureAssignCode _ b hpureD⟩
+  · fin_cases h <;> rfl
+  · fin_cases h <;> exact hliveD
+
+/-- Master single-cut `Cursor.prepare` theorem covering all 15 cuts of `compiledRingBody`
+(`ring_reduce_scatter_fused_kernel`, our own newly written single-CTA fused ring) across
+all 4 ranks `r : Fin 4` and arbitrary `BlockState` memory under the `MemFree` local guard
+`ringStageGuard r st b`. -/
+theorem ringCursor_prepare (r : Fin 4) (st : RingStage) (b : BlockState)
+    (hg : ringStageGuard r st b) :
+    ∃ cut, (ringCursor r st).prepare (ringArgs r) b = some cut ∧
+      cut.next = (ringStageGroup r st).map (fun g => (g, ringCursor r st.next)) ∧
+      ringStageGuard r st.next cut.evaluated.state ∧
+      (match st with
+      | .s1K21SyncBump =>
+          let seg := segOf r ⟨1, by decide⟩
+          stmtsFoot cut.evaluated.code b =
+            ({(⟨"in"⟩, 2 * seg.val), (⟨"in"⟩, 2 * seg.val + 1), (⟨"red"⟩, 2 * seg.val), (⟨"red"⟩, 2 * seg.val + 1)},
+             {(⟨"red"⟩, 2 * seg.val), (⟨"red"⟩, 2 * seg.val + 1)}) ∧
+          cut.evaluated.state.mem "red" (2 * seg.val) =
+            .of .bf16 (some (readBf16Real b "in" (2 * seg.val) + readBf16Real b "red" (2 * seg.val))) ∧
+          cut.evaluated.state.mem "red" (2 * seg.val + 1) =
+            .of .bf16 (some (readBf16Real b "in" (2 * seg.val + 1) + readBf16Real b "red" (2 * seg.val + 1))) ∧
+          (∀ (reg : RegionName) (off : Nat), (reg, off) ≠ (⟨"red"⟩, 2 * seg.val) → (reg, off) ≠ (⟨"red"⟩, 2 * seg.val + 1) →
+            cut.evaluated.state.mem reg off = b.mem reg off)
+      | .s2K21SyncBump =>
+          let seg := segOf r ⟨2, by decide⟩
+          stmtsFoot cut.evaluated.code b =
+            ({(⟨"in"⟩, 2 * seg.val), (⟨"in"⟩, 2 * seg.val + 1), (⟨"red"⟩, 2 * seg.val), (⟨"red"⟩, 2 * seg.val + 1)},
+             {(⟨"red"⟩, 2 * seg.val), (⟨"red"⟩, 2 * seg.val + 1)}) ∧
+          cut.evaluated.state.mem "red" (2 * seg.val) =
+            .of .bf16 (some (readBf16Real b "in" (2 * seg.val) + readBf16Real b "red" (2 * seg.val))) ∧
+          cut.evaluated.state.mem "red" (2 * seg.val + 1) =
+            .of .bf16 (some (readBf16Real b "in" (2 * seg.val + 1) + readBf16Real b "red" (2 * seg.val + 1))) ∧
+          (∀ (reg : RegionName) (off : Nat), (reg, off) ≠ (⟨"red"⟩, 2 * seg.val) → (reg, off) ≠ (⟨"red"⟩, 2 * seg.val + 1) →
+            cut.evaluated.state.mem reg off = b.mem reg off)
+      | .s3K21Out =>
+          stmtsFoot cut.evaluated.code b =
+            ({(⟨"in"⟩, 2 * r.val), (⟨"in"⟩, 2 * r.val + 1), (⟨"red"⟩, 2 * r.val), (⟨"red"⟩, 2 * r.val + 1)},
+             {(⟨"out"⟩, 0), (⟨"out"⟩, 1)}) ∧
+          cut.evaluated.state.mem "out" 0 =
+            .of .bf16 (some (readBf16Real b "in" (2 * r.val) + readBf16Real b "red" (2 * r.val))) ∧
+          cut.evaluated.state.mem "out" 1 =
+            .of .bf16 (some (readBf16Real b "in" (2 * r.val + 1) + readBf16Real b "red" (2 * r.val + 1))) ∧
+          (∀ (reg : RegionName) (off : Nat), (reg, off) ≠ (⟨"out"⟩, 0) → (reg, off) ≠ (⟨"out"⟩, 1) →
+            cut.evaluated.state.mem reg off = b.mem reg off)
+      | _ => cut.evaluated.state.mem = b.mem ∧ stmtsFoot cut.evaluated.code b = (∅, ∅)) := by
+  cases st with
+  | s0WaitIn =>
+    obtain ⟨h1, h2, h3⟩ := hg
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := phase0_single_cut r ⟨0, by decide⟩ b h1 h2 h3
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s0Put =>
+    obtain ⟨h1, h2, h3⟩ := hg
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := phase0_single_cut r ⟨1, by decide⟩ b h1 h2 h3
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s1WaitIn =>
+    obtain ⟨h1, h2, h3⟩ := hg
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := phase0_single_cut r ⟨2, by decide⟩ b h1 h2 h3
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s1WaitRed =>
+    obtain ⟨h1, h2, h3⟩ := hg
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := phase0_single_cut r ⟨3, by decide⟩ b h1 h2 h3
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s1K21SyncBump =>
+    obtain ⟨cut, hp, hn, hg', hf, hm0, hm1, hfr⟩ := cut_k21_inplace_any r ⟨0, by decide⟩ b hg
+    exact ⟨cut, hp, hn, hg', hf, hm0, hm1, hfr⟩
+  | s1SyncWait =>
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := cut_syncWait_any r ⟨0, by decide⟩ b hg
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s1Put =>
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := cut_put_any r ⟨0, by decide⟩ b hg
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s2WaitIn =>
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := cut_waitIn_any r ⟨0, by decide⟩ b hg
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s2WaitRed =>
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := cut_waitRed_any r ⟨0, by decide⟩ b hg
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s2K21SyncBump =>
+    obtain ⟨cut, hp, hn, hg', hf, hm0, hm1, hfr⟩ := cut_k21_inplace_any r ⟨1, by decide⟩ b hg
+    exact ⟨cut, hp, hn, hg', hf, hm0, hm1, hfr⟩
+  | s2SyncWait =>
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := cut_syncWait_any r ⟨1, by decide⟩ b hg
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s2Put =>
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := cut_put_any r ⟨1, by decide⟩ b hg
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s3WaitIn =>
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := cut_waitIn_any r ⟨1, by decide⟩ b hg
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s3WaitRed =>
+    obtain ⟨cut, hp, hn, hg', hm, hf⟩ := cut_waitRed_any r ⟨1, by decide⟩ b hg
+    exact ⟨cut, hp, hn, hg', hm, hf⟩
+  | s3K21Out =>
+    obtain ⟨cut, hp, hn, hg', hf, hm0, hm1, hfr⟩ := cut_k21_out_any r b hg
+    exact ⟨cut, hp, hn, hg', hf, hm0, hm1, hfr⟩
+
+#axiomsClean ringCursor_prepare
+
+/--
+info: Trust assumptions used by ringCursor_prepare:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions ringCursor_prepare
 
 end VeriTile.Bench.T08.K21RepairedRing
