@@ -14,7 +14,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 _LINK_RE = re.compile(r'^(\d+)->(\d+)$')
 _ROW_RE = re.compile(r'^([KD]\d+)\b')
-# nvidia-smi underlines the GPU0 header and row label of `topo -m` even when piped (#1861).
+# piped `nvidia-smi topo -m` starts its header with an ANSI underline, so the first header token is `\x1b[4mGPU0` (#1861).
 _ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 
 
