@@ -1261,6 +1261,10 @@ structure D3HostLaunch2x2Caller (p : Params) (splitMetaNumel signalBufNumel data
   signalBufBound : signalBufNumel ≥ 2 * 2 + 2 * 2
   /-- Host-checked H2 (`fixed.py:416, 489`). -/
   dataMetaBound : dataMetaNumel ≥ (2 + 1 + 4) * (p.maxNumToken * p.H)
+  /-- Unchecked by host (owner list 42 item 1 (b), as `D3HostLaunch.offsetsFitI32`): the int32 token
+  offsets (`fixed.py:140, 229, 297, 298, 337`) stay below `2^31` given P11;
+  `max(nnodes + 1, world_size) · max_num_token ≤ 2^31 − 1` at `nnodes = 2`, `world_size = 4`. -/
+  offsetsFitI32 : max (2 + 1) 4 * p.maxNumToken ≤ 2 ^ 31 - 1
   /-- P8: the relay slots fit (`max_num_token`). -/
   fitsRelay : p.FitsRelay
 
@@ -1794,34 +1798,46 @@ theorem sourceExactCaller_not_loweredSim (K : Nat) (hK : 0 < K) (reach : ShmemRe
   rw [h₁, sourceExact_seg_build K reach p w 0 hpc] at hs
   exact callerBuildMetaSeg_not_strict 0 hs
 
-/-- **R1 on the source model (`has_input_off = true`; sign candidate, owner list 41 item 1).** Proved on an abstract model: 2 nodes × 2 ranks × 2 CTAs; the metadata put is issued by the CTA proxy, not a warp; the local compute segment is abstract; the launch is not derived from source by the front end. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. On `sourceExactCallerLaunch`, the model with scan 2 replaced by the `has_input_off = true` scan 2 (`in_offsets` left to the caller, put sources still from `Params.sendOffset`), every run is safe: `SoundLaunch`, `DRF`, no `Fault`. -/
+-- `CallerInOffsetsExclusivePrefix` is a premise by owner list 42 item 1 (a); no proof step uses it.
+set_option linter.unusedVariables false in
+/-- **R1 on the source model (`has_input_off = true`; sign candidate, owner list 41 item 1).** Proved on an abstract model: 2 nodes × 2 ranks × 2 CTAs; the metadata put is issued by the CTA proxy, not a warp; the local compute segment is abstract; the launch is not derived from source by the front end. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. On `sourceExactCallerLaunch`, the model with scan 2 replaced by the `has_input_off = true` scan 2 (`in_offsets` left to the caller, put sources still from `Params.sendOffset`). `CallerInOffsetsExclusivePrefix` is a premise (owner list 42 item 1 (a)): the kernel reads send offsets from `in_offsets`, the model does not, and the row states a result only for caller offsets that are an exclusive prefix sum, every run is safe: `SoundLaunch`, `DRF`, no `Fault`. -/
 theorem d3LoweredCaller_R1_safe_onCaller (reach : ShmemReach) (p : Params) (w : CellWrites)
     {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire) :
+    {init : DistState} (hinit : ValidInit p init) (hcaller : CallerInOffsetsExclusivePrefix p init)
+    (hA23 : Assumption.d3_signal_wait_acquire) :
     SoundLaunch (sourceExactCallerLaunch 1 reach p w) ∧ DRF (sourceExactCallerLaunch 1 reach p w) init ∧
       (∀ sched final, Run (sourceExactCallerLaunch 1 reach p w)
         ((sourceExactCallerLaunch 1 reach p w).initial init) sched final →
         ¬ Fault (sourceExactCallerLaunch 1 reach p w) final) :=
   d3LoweredCaller_R1_safe _ reach p w hhost hinit hA23 (sourceExactCaller_loweredSimOff 1 reach p w)
 
-/-- **R2 on the source model (`has_input_off = true`; sign candidate, owner list 41 item 1).** Proved on an abstract model: 2 nodes × 2 ranks × 2 CTAs; the metadata put is issued by the CTA proxy, not a warp; the local compute segment is abstract; the launch is not derived from source by the front end. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. On `sourceExactCallerLaunch`, the model with scan 2 replaced by the `has_input_off = true` scan 2 (`in_offsets` left to the caller, put sources still from `Params.sendOffset`): `ImplementsAll` against `ExactPostcondition` (signed S7 `AllToAllV p.compactLayout` per expert). The postcondition never mentions `in_offsets`. -/
+-- `CallerInOffsetsExclusivePrefix` is a premise by owner list 42 item 1 (a); no proof step uses it.
+set_option linter.unusedVariables false in
+/-- **R2 on the source model (`has_input_off = true`; sign candidate, owner list 41 item 1).** Proved on an abstract model: 2 nodes × 2 ranks × 2 CTAs; the metadata put is issued by the CTA proxy, not a warp; the local compute segment is abstract; the launch is not derived from source by the front end. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. On `sourceExactCallerLaunch`, the model with scan 2 replaced by the `has_input_off = true` scan 2 (`in_offsets` left to the caller, put sources still from `Params.sendOffset`). `CallerInOffsetsExclusivePrefix` is a premise (owner list 42 item 1 (a)): the kernel reads send offsets from `in_offsets`, the model does not, and the row states a result only for caller offsets that are an exclusive prefix sum: `ImplementsAll` against `ExactPostcondition` (signed S7 `AllToAllV p.compactLayout` per expert). The postcondition never mentions `in_offsets`. -/
 theorem d3LoweredCaller_R2_implementsAll_onCaller (reach : ShmemReach) (p : Params) (w : CellWrites)
     {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire) :
+    {init : DistState} (hinit : ValidInit p init) (hcaller : CallerInOffsetsExclusivePrefix p init)
+    (hA23 : Assumption.d3_signal_wait_acquire) :
     ImplementsAll (sourceExactCallerLaunch 1 reach p w) init (ExactPostcondition 1 p init) :=
   d3LoweredCaller_R2_implementsAll _ reach p w hhost hinit hA23 (sourceExactCaller_loweredSimOff 1 reach p w)
 
-/-- **R3 on the source model (`has_input_off = true`; sign candidate, owner list 41 item 1).** Proved on an abstract model: 2 nodes × 2 ranks × 2 CTAs; the metadata put is issued by the CTA proxy, not a warp; the local compute segment is abstract; the launch is not derived from source by the front end. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. On `sourceExactCallerLaunch`, the model with scan 2 replaced by the `has_input_off = true` scan 2 (`in_offsets` left to the caller, put sources still from `Params.sendOffset`): a race-free completing run exists. -/
+-- `CallerInOffsetsExclusivePrefix` is a premise by owner list 42 item 1 (a); no proof step uses it.
+set_option linter.unusedVariables false in
+/-- **R3 on the source model (`has_input_off = true`; sign candidate, owner list 41 item 1).** Proved on an abstract model: 2 nodes × 2 ranks × 2 CTAs; the metadata put is issued by the CTA proxy, not a warp; the local compute segment is abstract; the launch is not derived from source by the front end. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. On `sourceExactCallerLaunch`, the model with scan 2 replaced by the `has_input_off = true` scan 2 (`in_offsets` left to the caller, put sources still from `Params.sendOffset`). `CallerInOffsetsExclusivePrefix` is a premise (owner list 42 item 1 (a)): the kernel reads send offsets from `in_offsets`, the model does not, and the row states a result only for caller offsets that are an exclusive prefix sum: a race-free completing run exists. -/
 theorem d3LoweredCaller_R3_completes_onCaller (reach : ShmemReach) (p : Params) (w : CellWrites)
     {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire) :
+    {init : DistState} (hinit : ValidInit p init) (hcaller : CallerInOffsetsExclusivePrefix p init)
+    (hA23 : Assumption.d3_signal_wait_acquire) :
     Completes (sourceExactCallerLaunch 1 reach p w) init :=
   d3LoweredCaller_R3_completes _ reach p w hhost hinit hA23 (sourceExactCaller_loweredSimOff 1 reach p w)
 
-/-- **R4 on the source model (`has_input_off = true`; sign candidate, owner list 41 item 1).** Proved on an abstract model: 2 nodes × 2 ranks × 2 CTAs; the metadata put is issued by the CTA proxy, not a warp; the local compute segment is abstract; the launch is not derived from source by the front end. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. On `sourceExactCallerLaunch`, the model with scan 2 replaced by the `has_input_off = true` scan 2 (`in_offsets` left to the caller, put sources still from `Params.sendOffset`): every reachable prefix extends to completion. -/
+-- `CallerInOffsetsExclusivePrefix` is a premise by owner list 42 item 1 (a); no proof step uses it.
+set_option linter.unusedVariables false in
+/-- **R4 on the source model (`has_input_off = true`; sign candidate, owner list 41 item 1).** Proved on an abstract model: 2 nodes × 2 ranks × 2 CTAs; the metadata put is issued by the CTA proxy, not a warp; the local compute segment is abstract; the launch is not derived from source by the front end. A23 `d3_signal_wait_acquire` is a premise (signed A23 row); no proof step uses its content. On `sourceExactCallerLaunch`, the model with scan 2 replaced by the `has_input_off = true` scan 2 (`in_offsets` left to the caller, put sources still from `Params.sendOffset`). `CallerInOffsetsExclusivePrefix` is a premise (owner list 42 item 1 (a)): the kernel reads send offsets from `in_offsets`, the model does not, and the row states a result only for caller offsets that are an exclusive prefix sum: every reachable prefix extends to completion. -/
 theorem d3LoweredCaller_R4_canComplete_onCaller (reach : ShmemReach) (p : Params) (w : CellWrites)
     {sm sb dm : Nat} (hhost : D3HostLaunch2x2Caller p sm sb dm)
-    {init : DistState} (hinit : ValidInit p init) (hA23 : Assumption.d3_signal_wait_acquire) :
+    {init : DistState} (hinit : ValidInit p init) (hcaller : CallerInOffsetsExclusivePrefix p init)
+    (hA23 : Assumption.d3_signal_wait_acquire) :
     CanCompleteFromEveryPrefix (sourceExactCallerLaunch 1 reach p w) init :=
   d3LoweredCaller_R4_canComplete _ reach p w hhost hinit hA23 (sourceExactCaller_loweredSimOff 1 reach p w)
 
@@ -1930,6 +1946,7 @@ end VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim
 #stmtSurfaceSubset VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.d3LoweredCaller_R1_safe_onCaller ⊆
   [VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel.Params,
    VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel.ValidInit,
+   VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.CallerInOffsetsExclusivePrefix,
    VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.D3HostLaunch2x2Caller,
    VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.sourceExactCallerLaunch,
    VeriTile.Dist.Assumption.d3_signal_wait_acquire,
@@ -1947,6 +1964,7 @@ end VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim
 #stmtSurfaceSubset VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.d3LoweredCaller_R2_implementsAll_onCaller ⊆
   [VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel.Params,
    VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel.ValidInit,
+   VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.CallerInOffsetsExclusivePrefix,
    VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.D3HostLaunch2x2Caller,
    VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.sourceExactCallerLaunch,
    VeriTile.Bench.MoeAllToAllInterNode.SourceExactLaunch.ExactPostcondition,
@@ -1959,6 +1977,7 @@ end VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim
 #stmtSurfaceSubset VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.d3LoweredCaller_R3_completes_onCaller ⊆
   [VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel.Params,
    VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel.ValidInit,
+   VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.CallerInOffsetsExclusivePrefix,
    VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.D3HostLaunch2x2Caller,
    VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.sourceExactCallerLaunch,
    VeriTile.Dist.Assumption.d3_signal_wait_acquire,
@@ -1970,6 +1989,7 @@ end VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim
 #stmtSurfaceSubset VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.d3LoweredCaller_R4_canComplete_onCaller ⊆
   [VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel.Params,
    VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel.ValidInit,
+   VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.CallerInOffsetsExclusivePrefix,
    VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.D3HostLaunch2x2Caller,
    VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim.sourceExactCallerLaunch,
    VeriTile.Dist.Assumption.d3_signal_wait_acquire,
