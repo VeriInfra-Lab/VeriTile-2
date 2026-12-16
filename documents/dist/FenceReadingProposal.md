@@ -4,9 +4,9 @@ Unsigned text for [#1799](https://github.com/VeriInfra-Lab/VeriTile-2/issues/179
 Owner list 39 item 11 keeps D1 as the default. The proposed reading requires
 a separate signature. No entry here registers an assumption or changes a rule.
 
-## One finding about the documentation
+## The documentation discrepancy
 
-| Field | Finding |
+| Field | Record |
 |---|---|
 | ID | #1799, NVSHMEM 3.6.5, non-blocking put followed by a fence |
 | Class | `undocumented reliance` (D1), under the [#1709 classification](../TargetLedger.md). The reliance is on the stronger guarantee. |
@@ -16,9 +16,10 @@ a separate signature. No entry here registers an assumption or changes a rule.
 
 This record concerns the manual itself. The kernel-level reliance on the
 stronger fence reading is already counted as F14 (K6) and F24 (D3) in the
-[finding records](finding_records.json). If the owner signs this record
-as a separate finding, the total rises from 32 to 33. It does not add a
-K6 or D3 finding.
+[finding records](finding_records.json). The owner decides whether this record
+is (a) a separate finding, which raises the total from 32 to 33, or
+(b) evidence folded into F14 and F24, which leaves the total at 32.
+Either way it adds no K6 or D3 finding.
 
 The [evidence index](PrimitiveSources.md#42-nvshmem) records both sides at
 the same version. A proof under an extra premise cannot resolve the manual's
