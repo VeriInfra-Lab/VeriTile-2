@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check DL-09's ledger census and generate the paper table (#1697).
 
-The default static check compares with the versioned 90-print snapshot.
+The default static check compares with the versioned 91-print snapshot.
 After building the signed clients, independently replay the actual prints:
   python3 scripts/check_source_trust.py --probe > /tmp/source-trust.lean
   lake env lean /tmp/source-trust.lean > /tmp/source-trust.log
@@ -108,8 +108,8 @@ def check(table, snapshot, frozen, ledger, document, log=None):
             raise ValueError(f"duplicate snapshot entry {number} {name}")
         by_name[name] = names
         prints[int(number)] = set() if names == "none" else {alias[x] for x in names.split(",")}
-    if len(prints) != 90 or by_name.keys() != clients(frozen).keys():
-        raise ValueError("snapshot does not cover the 90 signed distributed clients")
+    if len(prints) != 91 or by_name.keys() != clients(frozen).keys():
+        raise ValueError("snapshot does not cover the 91 signed distributed clients")
     if log is not None:
         actual = raw_prints(log)
         diff = sorted(n for n in by_name.keys() | actual.keys() if by_name.get(n) != actual.get(n))
@@ -197,7 +197,7 @@ def main(root=ROOT, argv=None):
         (root / EXPORT).write_text(result)
     elif (root / EXPORT).read_text() != result:
         raise ValueError(f"stale {EXPORT}, run {parser.prog} --write")
-    print("Source trust: 26 ledger rows, 90 signed clients, paper table current")
+    print("Source trust: 26 ledger rows, 91 signed clients, paper table current")
 
 
 if __name__ == "__main__":
