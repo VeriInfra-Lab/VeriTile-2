@@ -49,13 +49,21 @@ def Observed (width t off : Nat) (v : Int) (sh : Shuffle) (cells : CellWrites) :
     s.pc (lane t) = some (.ready (afterRead v))
 
 set_option maxHeartbeats 1200000 in
-private theorem run_cut {width t off : Nat} (ht : t < 1024) (sh : Shuffle) (cells : CellWrites)
+/-- The fired load leaves the evaluated prefix in the lane view. The resumed
+cursor carries the integer result and no transfer is pending. -/
+theorem run_loaded {width t off : Nat} (ht : t < 1024) (sh : Shuffle) (cells : CellWrites)
     (out : Prefix)
     (cut : (start 32).prepare (args cta width (oracle sh) t) ((state width).view (lane t)) =
       some ⟨out, some (loadSiteGroup (loadId Bool.false) ⟨.global 0, "out", off⟩,
         resumePC Bool.false "loc" "psum" 2 storage)⟩)
     (mem : out.state.mem = ((state width).view (lane t)).mem) :
-    Observed width t off (Int.ofNat (off + 1)) sh cells := by
+    ∃ s rs ws,
+      Run (launch width sh cells) ((launch width sh cells).initial (state width))
+        [.agent (lane t), .agent (lane t)] s ∧
+      s.history = [.segment (lane t) rs ws, .issued (lane t) (readAt t off)] ∧
+      s.mem.cell ⟨.global 0, "out", off⟩ = .of .int (Int.ofNat (off + 1)) ∧
+      s.pc (lane t) = some (.ready (afterRead (Int.ofNat (off + 1)))) ∧
+      s.pending = [] ∧ s.mem.view (lane t) = out.state := by
   let a := args cta width (oracle sh) t
   let l := launch width sh cells
   let init := l.initial (state width)
@@ -114,9 +122,21 @@ private theorem run_cut {width t off : Nat} (ht : t < 1024) (sh : Shuffle) (cell
     · simp [PendingFence, mid]
   have fire := step.fire (s := mid) (k := k) (by simp [mid])
     (by intro x hx; obtain rfl := List.mem_singleton.mp hx; rfl) fired
-  refine ⟨_, _, _, .cons st (.cons fire (.nil _)), rfl, value, ?_⟩
-  simp only [Function.update_self, value]
-  rfl
+  refine ⟨_, _, _, .cons st (.cons fire (.nil _)), rfl, value, ?_, rfl, ?_⟩
+  · simp only [Function.update_self, value]
+    rfl
+  · exact DistState.view_setView_after_stepStmts (a := lane t) (c := cta) rfl
+      (state width) out.code hr
+
+private theorem run_cut {width t off : Nat} (ht : t < 1024) (sh : Shuffle) (cells : CellWrites)
+    (out : Prefix)
+    (cut : (start 32).prepare (args cta width (oracle sh) t) ((state width).view (lane t)) =
+      some ⟨out, some (loadSiteGroup (loadId Bool.false) ⟨.global 0, "out", off⟩,
+        resumePC Bool.false "loc" "psum" 2 storage)⟩)
+    (mem : out.state.mem = ((state width).view (lane t)).mem) :
+    Observed width t off (Int.ofNat (off + 1)) sh cells := by
+  obtain ⟨s, rs, ws, run, history, value, pc, _, _⟩ := run_loaded ht sh cells out cut mem
+  exact ⟨s, rs, ws, run, history, value, pc⟩
 
 /-- From the compiled entry to a fired load on the signed machine.
 The cell at index i stores i+1, so distinct indices give distinct results. -/
@@ -140,6 +160,14 @@ theorem last_input (sh : Shuffle) (cells : CellWrites) :
 theorem full_last_input (sh : Shuffle) (cells : CellWrites) :
     Observed 32 1023 1023 1024 sh cells :=
   (active_run (width := 32) (t := 1023) (by decide) (by decide) (by decide) sh cells).2
+
+#axiomsClean run_loaded
+/--
+info: Trust assumptions used by run_loaded:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions run_loaded
 
 #axiomsClean run_cut
 /--
