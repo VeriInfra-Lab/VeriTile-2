@@ -70,7 +70,7 @@ theorem three_readback :
   exact ⟨f, hf, hf.2.2.2.2.2.1.1 1 2 (by decide) 1 (by decide)⟩
 
 def four : Params 4 := ⟨2, Bool.false, fun s j => (s + j) % 3, fun s j => 3 * j + s⟩
-def five : Params 5 := ⟨1, Bool.true, fun s j => 1 + (s * j) % 2, fun _ j => 2 * j⟩
+def five : Params 5 := ⟨2, Bool.true, fun s j => 1 + (s * j) % 2, fun _ j => 2 * j⟩
 
 /-- Four ranks with T = W, two experts and zero-row tasks. Receiver 2 reads
 the second row of task 6 from send offset 10 on rank 3. -/
@@ -79,12 +79,12 @@ theorem four_readback :
   obtain ⟨f, hf⟩ := completed 4 (by decide) four
   exact ⟨f, hf, hf.2.2.2.2.2.1.1 2 6 (by decide) 1 (by decide)⟩
 
-/-- Five ranks and seven thread agents. With rank in row, receiver 4
-reads task 2 from send offset 8 on rank 2. -/
+/-- Five ranks, seven thread agents and two experts on the rank-in-row route.
+Receiver 4 reads task 7 (peer 2, expert 1) from send offset 18 on rank 2. -/
 theorem five_readback :
-    ∃ f, Witness 7 (by decide) five f ∧ f.mem.cell (recvCell 4 2) = .of .nat 209 := by
+    ∃ f, Witness 7 (by decide) five f ∧ f.mem.cell (recvCell 4 8) = .of .nat 219 := by
   obtain ⟨f, hf⟩ := completed 7 (by decide) five
-  exact ⟨f, hf, hf.2.2.2.2.2.1.1 4 2 (by decide) 0 (by decide)⟩
+  exact ⟨f, hf, hf.2.2.2.2.2.1.1 4 7 (by decide) 0 (by decide)⟩
 
 #axiomsClean completed
 /--
