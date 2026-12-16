@@ -89,6 +89,11 @@ structure RowRegs (b : Bool) (width t : Nat) (s : BlockState) : Prop where
   lane : s.regs .nat [] (reg b "lane_id") = some (Tile.scalar (t % 32))
   len : s.regs .int [] (reg b "valid_len") = some (Tile.scalar (width : Int))
   task : s.regs .int [] (reg b "warp_task_id") = some (Tile.scalar ((t / 32 : Nat) : Int))
+  warp : s.regs .nat [] (reg b "warp_id") = some (Tile.scalar (t / 32))
+  tiles : s.regs .int [] (reg b "num_tiles_per_row") = some (Tile.scalar 1)
+  total : s.regs .int [] (reg b "total_tiles") = some (Tile.scalar 32)
+  batch : s.regs .int [] (reg b "i") = some (Tile.scalar 0)
+  start : s.regs .int [] (reg b "tile_start_flat") = some (Tile.scalar ((t / 32 * width : Nat) : Int))
 
 /-- Live registers at the start of the compiled shuffle suffix. -/
 structure Live (b : Bool) (width t : Nat) (v : Int) (s : BlockState) : Prop
@@ -98,7 +103,6 @@ structure Live (b : Bool) (width t : Nat) (v : Int) (s : BlockState) : Prop
 private structure Selected (b : Bool) (width t : Nat) (outs : RegionName) (s : BlockState) : Prop
     extends RowRegs b width t s where
   ptr : s.regs .ptr [] "out_splits" = some (Tile.scalar (outs, 0))
-  start : s.regs .int [] (reg b "tile_start_flat") = some (Tile.scalar ((t / 32 * width : Nat) : Int))
 
 set_option maxHeartbeats 1600000 in
 private theorem run_header (h : Ready b width t outs ev.state)
@@ -151,7 +155,8 @@ private theorem run_header (h : Ready b width t outs ev.state)
     rw [stepPrefixCode_assign (v := Tile.scalar Bool.true) (by
       simp [s6, BlockState.setReg])]
     rfl
-  · refine ⟨⟨?_,?_,?_⟩,?_,?_⟩ <;> simp [s7,s6,s5,s4,s3,s2,s1,BlockState.setReg,h.lane,h.ptr]
+  · refine ⟨?_, by simp [s7,s6,s5,s4,s3,s2,s1,BlockState.setReg,h.ptr]⟩
+    constructor <;> simp [s7,s6,s5,s4,s3,s2,s1,BlockState.setReg,h.lane,h.warp,h.tiles,h.total,h.batch]
 
 private theorem run_mask {entered : Prefix} (sel : Selected b width t outs entered.state) :
     ∃ out, Prefix.run entered (mask b) = some out ∧
@@ -172,7 +177,9 @@ private theorem run_mask {entered : Prefix} (sel : Selected b width t outs enter
       · have hi : ¬ ((t : Int) % 32 < (width : Int)) := by omega
         rw [decide_eq_false hc, decide_eq_false hi])]
     rfl
-  · refine ⟨⟨?_,?_,?_⟩,?_,?_⟩ <;> simp [s, BlockState.setReg, sel.lane, sel.ptr, sel.start, sel.len, sel.task]
+  · refine ⟨?_, by simp [s, BlockState.setReg, sel.ptr]⟩
+    constructor <;> simp [s, BlockState.setReg, sel.lane, sel.len, sel.task, sel.warp,
+      sel.tiles, sel.total, sel.batch, sel.start]
 
 private theorem run_address {m : Prefix} (sel : Selected b width t outs m.state) :
     ∃ out, Prefix.run m (addressCode b) = some out ∧
@@ -182,7 +189,9 @@ private theorem run_address {m : Prefix} (sel : Selected b width t outs m.state)
   let v : Tile .ptr [] := Tile.scalar (outs,offset width t)
   let s := m.state.setReg (siteReg (loadId b) "_arg0") .ptr [] v
   refine ⟨⟨s,m.code ++ addressCode b⟩, ?_, by simp [s,v,BlockState.setReg], rfl, ?_⟩
-  case refine_2 => constructor <;> simp [s, BlockState.setReg, sel.lane, sel.len, sel.task]
+  case refine_2 =>
+    constructor <;> simp [s, BlockState.setReg, sel.lane, sel.len, sel.task, sel.warp,
+      sel.tiles, sel.total, sel.batch, sel.start]
   apply prefixRun_eq (by rfl)
   unfold addressCode
   rw [stepPrefixCode_assign (v := v) (by
@@ -308,7 +317,9 @@ private theorem inactive_live (h : Ready b width t outs ev.state)
     rw [stepPrefixCode_assign (evalOp_cast0Int32Op m.state)]
     rfl
   refine ⟨row,out,hrow,valid,?_,mmem.trans rmem,?_⟩
-  · refine ⟨⟨?_,?_,?_⟩,?_⟩ <;> simp [out,BlockState.setReg,regs.lane,regs.len,regs.task]
+  · refine ⟨?_, by simp [out, BlockState.setReg]⟩
+    constructor <;> simp [out, BlockState.setReg, regs.lane, regs.len, regs.task, regs.warp,
+      regs.tiles, regs.total, regs.batch, regs.start]
   intro later
   simp [beginRow, visitNodes, visitNode, hm, hmval, zero]
 
@@ -382,7 +393,8 @@ private theorem read_cell_frame {P} (l : Launch P) (m : Machine) (a : Agent) (q 
     rw [stepPrefixCode_assign (v := Tile.scalar v) (by simp [s',BlockState.setReg])]
     rfl
   · intro width t regs
-    constructor <;> simp [out,s',BlockState.setReg,regs.lane,regs.len,regs.task]
+    constructor <;> simp [out, s', BlockState.setReg, regs.lane, regs.len, regs.task, regs.warp,
+      regs.tiles, regs.total, regs.batch, regs.start]
 
 theorem read_cell {P} (l : Launch P) (m : Machine) (a : Agent) (q : Addr)
     (typed : (m.mem.cell q).1 = .int) (b : Bool)
