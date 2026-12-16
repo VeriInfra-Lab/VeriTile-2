@@ -62,6 +62,7 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest scripts.test_jit_correspondence"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_aligned_indices.py"
+          "python3 -B -m unittest scripts.test_d2_aligned_repair"
           "python3 scripts/gen_trust_report.py --check"
           "python3 -B -m unittest scripts.test_gen_trust_report"
           "python3 scripts/check_frozen_base.py"
@@ -265,6 +266,7 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.SourceExit tests.lean.dist.T01SourceExit"
              "lake build bench.dist.tutorials.T01.Proofs.WholeBridge tests.lean.dist.T01WholeBridge"
              "lake build bench.dist.tutorials.T01.Proofs.WholeJudgment tests.lean.dist.T01WholeJudgment"
+             "lake build tests.lean.dist.T01SymbolicEntry tests.lean.dist.T01SymbolicRuns"
              "lake build bench.dist.tutorials.T01.Proofs.WholeAppendixCorrespondence tests.lean.dist.T01WholeAppendixCorrespondence"
              "lake build bench.dist.tutorials.T01.Proofs.Retirement"
              "lake build bench.dist.tutorials.T01.Proofs.SecondTurn"
@@ -447,6 +449,7 @@ else
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "lake build bench.dist.tutorials.T04.Proofs.LocalHelpers tests.lean.dist.Tutorial04LocalHelpers"
              "lake build bench.dist.tutorials.T04.Proofs.HostReturnGrid bench.dist.tutorials.T04.Contract bench.dist.tutorials.T04.Correct tests.lean.dist.Tutorial04FullGrid tests.lean.dist.Tutorial04HostReturnGrid bench.dist.tutorials.T04.Proofs.WholeLaunch bench.dist.tutorials.T04.Proofs.WholePath bench.dist.tutorials.T04.Proofs.WholeView bench.dist.tutorials.T04.Proofs.WholeStageCore bench.dist.tutorials.T04.Proofs.WholeStageRow0 bench.dist.tutorials.T04.Proofs.WholeStageRow1 bench.dist.tutorials.T04.Proofs.WholeStageRow2 bench.dist.tutorials.T04.Proofs.WholeStageRow3 bench.dist.tutorials.T04.Proofs.WholeStageRow4 bench.dist.tutorials.T04.Proofs.WholeStage bench.dist.tutorials.T04.Proofs.WholeStageCopy0Row0 bench.dist.tutorials.T04.Proofs.WholeStageCopy0Row1 bench.dist.tutorials.T04.Proofs.WholeStageCopy0Row2 bench.dist.tutorials.T04.Proofs.WholeStageCopy0Row3 bench.dist.tutorials.T04.Proofs.WholeStageCopy0Row4 bench.dist.tutorials.T04.Proofs.WholeStageCopy1Row0 bench.dist.tutorials.T04.Proofs.WholeStageCopy1Row1 bench.dist.tutorials.T04.Proofs.WholeStageCopy1Row2 bench.dist.tutorials.T04.Proofs.WholeStageCopy1Row3 bench.dist.tutorials.T04.Proofs.WholeStageCopy1Row4 bench.dist.tutorials.T04.Proofs.WholeStageCopy0 bench.dist.tutorials.T04.Proofs.WholeStageCopy1 bench.dist.tutorials.T04.Proofs.WholeStageCopy bench.dist.tutorials.T04.Proofs.WholeInit bench.dist.tutorials.T04.Proofs.WholeSim bench.dist.tutorials.T04.Proofs.WholeCorrect bench.dist.tutorials.T04.Proofs.WholeDrop tests.lean.dist.Tutorial04WholeLaunch")
+  commands+=("lake build VeriTile.Staging.Dist.DeadlockSpec VeriTile.Staging.Dist.DeadlockEpoch tests.lean.Dist.Deadlock tests.lean.Dist.DeadlockAtomic")
   commands+=("lake build VeriTile.Dist.RankJob tests.lean.dist.RankJobEarly tests.lean.dist.RankJobMiddle tests.lean.dist.RankJobLate tests.lean.dist.RankJobD6")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"

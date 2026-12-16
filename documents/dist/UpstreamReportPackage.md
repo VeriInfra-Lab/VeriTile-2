@@ -14,7 +14,7 @@
 
 **Explicit do-not-report note (refuted `K18` claim):** An earlier hypothesis of a compile-time `uint64` signal-pointer defect in `K18` (`putmem_signal_block` with an `int64` pointer) was **refuted** by source inspection and compile-only H800 testing (`signal-pointer-compile-001`, `#898`/`#935`). Do **not** file an upstream bug for that claim; see entry [`K18`](#k18--nvshmem_device_producer_p2p_put_block_kernel-t07-refuted-uint64-claim--surrounding-launch-gaps).
 
-**Explicit do-not-report note (K25/K26 `volatile`-read finding `F22`, `#1798`):** Per owner list 39 item 15 and owner list 40 item 7, the DeepEP `K25`/`K26` `volatile`-read finding (`F22`) is withdrawn from the counts and from every upstream report list: the independent PTX 9.5 re-check (`volatile` as system-scope relaxed) on `#1798` confirmed the withdrawal on 2026-12-16, and the finding is kept as a source-model limitation. The ledger and finding-record cleanup is a separate change. Do **not** add `K25`/`K26` `F22` to any upstream filing.
+**Explicit do-not-report note (K25/K26 `volatile`-read finding `F22`, `#1798`):** Per owner list 39 item 15 and owner list 40 item 7, the DeepEP `K25`/`K26` `volatile`-read finding (`F22`) is withdrawn from the counts and from every upstream report list: the independent PTX 9.5 re-check (`volatile` as system-scope relaxed) on `#1798` confirmed the withdrawal on 2026-12-16, and the finding is kept as a source-model limitation. The ledger and finding-record cleanup landed in #1836. Do **not** add `K25`/`K26` `F22` to any upstream filing.
 
 ## Summary table
 
@@ -50,7 +50,7 @@
 - `source-read defect`: **1** (`K10-T05-host`)
 - **Total entries:** **21** (17 required tutorial/MoE kernel rows + 4 host-side / helper / documentation entries; DeepEP `K25`/`K26` `F22` is explicitly excluded per `#1798`)
 
-These are per-entry counts. The ledger's per-finding counts (`TargetLedger.md`, Findings summary) are 12 / 15 / 2 / 4 = 33 on `main`, and 32 once the `F22` withdrawal lands (`undocumented reliance` 15 → 14).
+These are per-entry counts. The ledger's per-finding counts (`TargetLedger.md`, Findings summary) are 12 / 14 / 2 / 4 = 32 on `main` after the `F22` withdrawal (#1798, `undocumented reliance` 15 → 14).
 
 *Reconciliation with [`TargetLedger.md`](../TargetLedger.md) and [`FindingRecords.md`](FindingRecords.md):* Each entry above takes its strongest signed DL-60 class for its bundled kernel/host findings. The four ledger-counted `source-read defect` findings (`N6` on `K6`, `N2` on `K17`/`K18`, `N3` on `K19`/`T08-host-ring`, `N7` on `D3`) and multi-finding `undocumented reliance` records (`F24`/`F25`/`F29`/`F30` on `D3`, `F10` on `D5`) are reported inside their parent kernel entries, `K10-T05-host` and `TD-SEM` are supplementary host/documentation entries outside the kernel-row finding counts, and DeepEP `K25`/`K26` `F22` is withdrawn (owner list 40 item 7, `#1798`).
 
