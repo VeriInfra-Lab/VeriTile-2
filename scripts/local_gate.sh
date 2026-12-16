@@ -698,10 +698,16 @@ alive() { kill -0 $$ 2>/dev/null && [[ $(ps -o stat= -p $$ 2>/dev/null) != Z* ]]
 # Runs in job $2's group beside its shell $1. When the gate dies, or the shell dies without
 # recording an exit code, the guard TERMs its own group, and so the command left in it.
 guard() {
-  # Neither the stop's INT nor a TERM by name (pkill -f local_gate.sh), which also hits the job shell, ends the guard.
-  trap "" INT TERM
+  # Stay alive on a by-name TERM. The job shell can die before recording
+  # its result even if the gate itself never handles TERM (see #1784).
+  local index=$2
+  trap "" INT
+  trap ': > "$log/$index.term"' TERM
   while alive && kill -0 "$1" 2>/dev/null; do sleep 1; done
-  alive && [ -s "$log/$2.exit" ] || kill -TERM 0
+  if ! alive || [ ! -s "$log/$index.exit" ]; then
+    trap "" TERM  # Do not count our own cleanup signal as a cancellation.
+    kill -TERM 0
+  fi
 }
 # Print the commands before index $1 in command order; all of them have finished. A job that
 # died before recording its exit code prints `exit ?` and fails the gate too, and the gate waits
@@ -710,7 +716,11 @@ report() {
   local code
   while [ "$next" -lt "$1" ]; do
     code=$(cat "$log/$next.exit" 2>/dev/null)
-    [ -n "$code" ] || [ -z "${pids[$next]:-}" ] || halt 0 "-${pids[$next]}"
+    if [ -z "$code" ] && [ -n "${pids[$next]:-}" ]; then
+      halt 0 "-${pids[$next]}"
+      # The guard records an external TERM before stopping its group.
+      [ ! -e "$log/$next.term" ] || exit 130
+    fi
     unset "pids[$next]"
     echo "exit ${code:-?}  ${commands[$next]}"
     if [ -e "$log/$next.skip" ]; then
