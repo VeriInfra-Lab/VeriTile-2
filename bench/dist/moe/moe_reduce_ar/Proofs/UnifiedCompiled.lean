@@ -7282,3 +7282,26 @@ theorem unified_completes_both_orders (persistent swapped : Bool) (inp : Inputs)
 
 end
 end VeriTile.Bench.MoeReduceAR.UnifiedCompiled
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.UnifiedCompiled.unified_implements_all ⊆
+  [VeriTile.Bench.MoeReduceAR.RepairedSourceConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.UnifiedCompiled.UnifiedPC,
+   VeriTile.Bench.MoeReduceAR.UnifiedCompiled.UnifiedValidInit,
+   VeriTile.Bench.MoeReduceAR.UnifiedCompiled.unifiedLaunch,
+   VeriTile.Bench.MoeReduceAR.UnifiedCompiled.unifiedPost, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState,
+   VeriTile.Dist.ImplementsAll, VeriTile.Dist.Machine.mem]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.UnifiedCompiled.unified_completes ⊆
+  [VeriTile.Bench.MoeReduceAR.RepairedSourceConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.UnifiedCompiled.UnifiedPC,
+   VeriTile.Bench.MoeReduceAR.UnifiedCompiled.UnifiedValidInit,
+   VeriTile.Bench.MoeReduceAR.UnifiedCompiled.unifiedLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.UnifiedCompiled.unified_can_complete_from_every_prefix ⊆
+  [VeriTile.Bench.MoeReduceAR.RepairedSourceConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.UnifiedCompiled.UnifiedPC,
+   VeriTile.Bench.MoeReduceAR.UnifiedCompiled.UnifiedValidInit,
+   VeriTile.Bench.MoeReduceAR.UnifiedCompiled.unifiedLaunch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.DistState]

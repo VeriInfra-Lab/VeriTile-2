@@ -3669,3 +3669,30 @@ theorem host_local_judgment (rd : DL.WaitReading) :
 #print_trust_assumptions host_local_judgment
 
 end VeriTile.Bench.T01.Fixed.WholeJudgment
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Fixed.WholeJudgment.hostLocal_judgment ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter,
+   VeriTile.Bench.T01.Fixed.Generations.terminalValue, VeriTile.Bench.T01.Fixed.OutputMatches,
+   VeriTile.Bench.T01.Fixed.PayloadTrace.Item, VeriTile.Bench.T01.Fixed.PayloadTrace.Lane,
+   VeriTile.Bench.T01.Fixed.PayloadTrace.inputAddr, VeriTile.Bench.T01.Fixed.SlotProtocol.sig,
+   VeriTile.Bench.T01.Fixed.WholeBridge.HostInit,
+   VeriTile.Bench.T01.Fixed.WholeJudgment.T01LocalState,
+   VeriTile.Bench.T01.Fixed.WholeJudgment.hostLocalLaunch, VeriTile.Bench.T01.Fixed.slots,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.Completes, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.Frontend.TritonDist.DL.WaitReading, VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.Machine.mem, VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.readAs,
+   VeriTile.Triton.MemCell.real, VeriTile.Triton.TileCarrier, VeriTile.Triton.TileDType.nat]
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Fixed.WholeJudgment.hostLaunch_drf ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter,
+   VeriTile.Bench.T01.Fixed.Execution.hostLaunch, VeriTile.Bench.T01.Fixed.WholeBridge.HostInit,
+   VeriTile.Dist.DRF, VeriTile.Dist.DistState, VeriTile.Dist.Frontend.TritonDist.Cursor,
+   VeriTile.Dist.Frontend.TritonDist.DL.WaitReading]
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Fixed.WholeJudgment.hostLaunch_noFault ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter,
+   VeriTile.Bench.T01.Fixed.Execution.hostLaunch, VeriTile.Bench.T01.Fixed.WholeBridge.HostInit,
+   VeriTile.Dist.Config, VeriTile.Dist.DistState, VeriTile.Dist.Fault,
+   VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Dist.Frontend.TritonDist.DL.WaitReading,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Run, VeriTile.Dist.Schedule]
