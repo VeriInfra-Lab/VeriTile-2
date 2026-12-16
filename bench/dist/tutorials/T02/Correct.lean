@@ -148,3 +148,10 @@ theorem launchInst :
 end Example
 
 end VeriTile.Bench.T02.RouteB
+
+#stmtSurfaceSubset VeriTile.Bench.T02.RouteB.launch_implementsAll_completes ⊆
+  [VeriTile.Bench.T02.RouteB.Inputs, VeriTile.Bench.T02.RouteB.Job,
+   VeriTile.Bench.T02.RouteB.Result, VeriTile.Bench.T02.RouteB.launch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.Machine.mem,
+   VeriTile.Dist.RankTensor]

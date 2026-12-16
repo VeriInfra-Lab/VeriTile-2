@@ -334,3 +334,15 @@ theorem firstCall_implements_all (keep : Bool) (w : CellWrites) :
 
 end
 end VeriTile.Bench.MoeReduceRS.A2AConsumerImplements
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.A2AConsumerImplements.a2a_implements_all ⊆
+  [VeriTile.Bench.MoeReduceRS.A2AConsumerCounter.CounterZero,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerGuards.Inv,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerImplements.Post,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerImplements.ReadyZero,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.PC, VeriTile.Bench.MoeReduceRS.A2AConsumerSound.Who,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.Who.agent,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.launch,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerSound.startOf,
+   VeriTile.Bench.MoeReduceRS.A2AConsumerWords.WordsZero, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.DistState, VeriTile.Dist.DistState.view, VeriTile.Dist.ImplementsAll]

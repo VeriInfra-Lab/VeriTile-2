@@ -352,6 +352,35 @@ class JudgeEndToEndTests(unittest.TestCase):
                 with self.subTest(allow_mock=allow_mock), self.assertRaisesRegex(ValueError, 'invalid platform record'):
                     judge.judge_bundle(batch_dir, bundle_dir, request_commit=self.COMMIT, allow_mock=allow_mock)
 
+    def test_a8_decision_rule_fails_k1_and_leaves_k2_passing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            batch_dir, bundle_dir = self._run_mock_bundle(Path(tmp))
+            self._promote_to_gpu_fixture(batch_dir, bundle_dir)
+            # Attribute 0 on 1->0 fails K1 (tutorial01/*) naming A8 and 1->0, leaving K2 (tutorial02/*) unaffected.
+            for test_id in ('tutorial01/original', 'tutorial01/fixed',
+                            'tutorial02/original', 'tutorial02/fixed', 'tutorial02/cp_engine'):
+                path = bundle_dir / test_id / 'meta.json'
+                meta = json.loads(path.read_text())
+                meta['platform']['cudaDevP2PAttrNativeAtomicSupported']['1->0'] = False
+                path.write_text(json.dumps(meta))
+            report = judge.judge_bundle(batch_dir, bundle_dir, request_commit=self.COMMIT)
+            self.assertFalse(report['passed'])
+            by_id = {t['test']: t for t in report['tests']}
+            for k1_id in ('tutorial01/original', 'tutorial01/fixed'):
+                self.assertTrue(by_id[k1_id]['escalate'])
+                self.assertIn('A8', by_id[k1_id]['verdict'])
+                self.assertIn('1->0', by_id[k1_id]['verdict'])
+            self.assertFalse(by_id['tutorial02/fixed']['escalate'])
+            self.assertEqual(by_id['tutorial02/fixed']['verdict'], 'pass')
+            self.assertEqual(by_id['tutorial02/cp_engine']['verdict'], 'pass')
+            # Missing 1->0 entry rejects the bundle naming A8 and 1->0.
+            path = bundle_dir / 'tutorial01/fixed/meta.json'
+            meta = json.loads(path.read_text())
+            del meta['platform']['cudaDevP2PAttrNativeAtomicSupported']['1->0']
+            path.write_text(json.dumps(meta))
+            with self.assertRaisesRegex(ValueError, r'platform.*A8.*1->0'):
+                judge.judge_bundle(batch_dir, bundle_dir, request_commit=self.COMMIT)
+
     def _replace_output(self, bundle_dir, test_id, key, new_tensor, repeat_indices=None):
         """Replace stored output tensor (and update meta.json digests cleanly) to simulate a GPU outcome."""
         test_dir = bundle_dir / test_id
