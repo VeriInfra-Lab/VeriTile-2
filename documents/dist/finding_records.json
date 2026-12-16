@@ -3,12 +3,12 @@
   "issue": "#1708 (DL-58)",
   "classification_source": "#1709 (DL-60) — signed 3-class wording (PR #1737, TargetLedger.md:20-26) + T03 N1/N5 1b counterexamples (PR #1742) + 4th class `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4), PR #1743/#1765/#1770)",
   "summary": {
-    "total": 33,
-    "signed_classes_total": 33,
+    "total": 32,
+    "signed_classes_total": 32,
     "pending_owner": 0,
     "by_class": {
       "model counterexample": 12,
-      "undocumented reliance": 15,
+      "undocumented reliance": 14,
       "observed failure": 2,
       "source-read defect": 4
     },
@@ -17,10 +17,10 @@
       "1b": 8
     },
     "with_negative_theorem": 12,
-    "without_negative_theorem": 21,
+    "without_negative_theorem": 20,
     "paper_bug_table": 14,
     "by_access_line_source": {
-      "manual_source_read": 4,
+      "manual_source_read": 3,
       "python_ast": 9,
       "python_ast+python_host_ast": 2,
       "python_host_ast": 4,
@@ -1822,60 +1822,6 @@
       "theorem_name": null,
       "launch": null,
       "notes": "Original `reduce_scatter.py` is not vendored in this repository (only `reduce_scatter_mesh_fixed.py` is vendored), so lines `RS:270, 273, 276-280` are explicitly recorded as `manual_source_citation` from `TargetLedger.md` and `T08/REPORT.md`."
-    },
-    {
-      "id": "F22",
-      "kernel": "K25/K26 dispatch_main / cached_dispatch_main",
-      "class": "undocumented reliance",
-      "class_status": "signed",
-      "class_subtype": null,
-      "reading": "E-CU2",
-      "has_negative_theorem": false,
-      "access_line_source": "manual_source_read",
-      "pin": {
-        "repo": "tile-ai/tilescale",
-        "commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
-        "upstream_path": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
-        "vendored_path": null,
-        "display": "tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084 examples/distributed/deepseek_deepep/intranode/dispatch.py"
-      },
-      "conflicting_accesses": [
-        {
-          "role": "K25 `dispatch_main` two `volatile` offset-handshake loads (default `gpu` scope vs remote GPU store)",
-          "operation": "volatile load at gpu scope (DD:432, DD:434)",
-          "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
-          "vendored_file": null,
-          "lines": [
-            432,
-            434
-          ],
-          "line_display": "432-434",
-          "snippet": "two volatile loads of offset handshake defaulting to gpu scope (DD:432, DD:434)",
-          "typed_body": null,
-          "derivation": "manual_source_citation"
-        },
-        {
-          "role": "K26 `cached_dispatch_main` corresponding two `volatile` offset-handshake loads",
-          "operation": "volatile load at gpu scope (DD:674, DD:676)",
-          "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
-          "vendored_file": null,
-          "lines": [
-            674,
-            676
-          ],
-          "line_display": "674-676",
-          "snippet": "two volatile loads of offset handshake defaulting to gpu scope (DD:674, DD:676)",
-          "typed_body": null,
-          "derivation": "manual_source_citation"
-        }
-      ],
-      "cell": null,
-      "cell_note": "n/a (no Lean object of the DeepEP offset handshake exists; undocumented reliance under E-CU2)",
-      "schedule": null,
-      "schedule_note": "n/a (no negative theorem — undocumented reliance)",
-      "theorem_name": null,
-      "launch": null,
-      "notes": "Shared finding on K25/K26 (deduplicated across rows). TileScale DeepEP `dispatch.py` is not vendored in this repository, so lines `DD:432, 434, 674, 676` are explicitly marked `manual_source_citation`."
     },
     {
       "id": "F23",
