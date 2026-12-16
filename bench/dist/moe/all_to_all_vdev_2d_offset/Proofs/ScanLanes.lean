@@ -3681,4 +3681,30 @@ theorem v1_executed_scan_allToAllV {ι : Type}
 
 end VeriTile.Bench.AllToAllVdev2DOffset.ScanLanes
 
-
+#stmtSurfaceSubset VeriTile.Bench.AllToAllVdev2DOffset.ScanLanes.v1_executed_scan_allToAllV ⊆
+  [VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route,
+   VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route.E,
+   VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route.W,
+   VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route.exclScan,
+   VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route.layout,
+   VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route.localOffSpec,
+   VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route.nsplits,
+   VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route.outSplits,
+   VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route.pull,
+   VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route.rankInRow,
+   VeriTile.Bench.AllToAllVdev2DOffset.OffsetLayout.Route.v1Order,
+   VeriTile.Bench.AllToAllVdev2DOffset.ScanExec.IsGlobalRegionName,
+   VeriTile.Bench.AllToAllVdev2DOffset.ScanExec.ScanConfig,
+   VeriTile.Bench.AllToAllVdev2DOffset.ScanExec.ScanConfig.ofV1,
+   VeriTile.Bench.AllToAllVdev2DOffset.ScanExec.ScanOraclePremiseI32,
+   VeriTile.Bench.AllToAllVdev2DOffset.ScanI32.FitsI32,
+   VeriTile.Bench.AllToAllVdev2DOffset.ScanLanes.ScanCursor,
+   VeriTile.Bench.AllToAllVdev2DOffset.ScanLanes.ScanInitState,
+   VeriTile.Bench.AllToAllVdev2DOffset.ScanLanes.memTable,
+   VeriTile.Bench.AllToAllVdev2DOffset.ScanLanes.scanLanesLaunch, VeriTile.Dist.AllToAllV,
+   VeriTile.Dist.Assumption.cuda_warp_shuffle_premise, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Complete, VeriTile.Dist.Config, VeriTile.Dist.Cta, VeriTile.Dist.Cta.pid,
+   VeriTile.Dist.Cta.rank, VeriTile.Dist.DistState,
+   VeriTile.Dist.Frontend.TritonDist.WarpPremiseOracle, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Rank, VeriTile.Dist.RankTensor, VeriTile.Dist.Run, VeriTile.Dist.Schedule,
+   VeriTile.Dist.ShmemReach, VeriTile.Triton.RegionName, VeriTile.Triton.SourceDType]

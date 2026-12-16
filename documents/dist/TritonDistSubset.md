@@ -47,6 +47,8 @@ Each registry key uses its section of [PrimitiveSources](PrimitiveSources.md#5-t
 | `shmem.signal_wait_until` | `libshmem_device.signal_wait_until(p, cmp, value)` | Wait on the signal word with shmem acquire. Signal writers only. An assignment binds the observed uint64 word. The cursor requires an eight-byte cell and a natural-tagged result from the scheduler. The typed pointer view also reads signed int64 storage bit-for-bit. | E-NV11, E-NV12, E-NV21 | 4 | #80 |
 | `tl.atomic_add` | `tl.atomic_add(p, value, mask=…, sem=…, scope=…)`<br>`tl.atomic_add(p, value, sem=…, scope=…)` | Masked, per-element access update in atomic scope/order; return old value for the binding form. | E-TR1; A1(d) | 2 | #81 |
 
+For the string-to-PTX-qualifier vocabulary table (limits row DL-10, `#1796`), see [PtxQualifierVocabulary.md](PtxQualifierVocabulary.md).
+
 ## Event parameters and recorded decisions
 
 - Each accepted memory order and scope pair uses the operation’s own registry entry. The default for `ld/st` is GPU/relaxed. The target forms bind `tl.atomic_add` and `atomic_add` results to the **previous** value. Only mask-true lanes emit an event. A2.1 checks vocabulary and argument shape; the implementing tickets validate operands, literals, launch conditions, and active masks.

@@ -2149,3 +2149,22 @@ theorem full_s7 (tma : Bool) (x : Inputs) (w : CellWrites) (ambient : DistState)
 #print_trust_assumptions full_s7
 
 end VeriTile.Bench.T06.FullHost
+
+#stmtSurfaceSubset VeriTile.Bench.T06.FullHost.full_judgment ⊆
+  [VeriTile.Bench.T05.BF16.Word, VeriTile.Bench.T06.FinalFour.output,
+   VeriTile.Bench.T06.FullHost.launch, VeriTile.Bench.T06.FullHost.setup,
+   VeriTile.Bench.T06.LocalReduction.Inputs, VeriTile.Bench.T06.SerialCopy.flagsZero,
+   VeriTile.Bench.T06.SignedOutputs.result, VeriTile.Bench.T06.readBF16,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.cell, VeriTile.Dist.ImplementsAll, VeriTile.Dist.Machine.mem]
+
+#stmtSurfaceSubset VeriTile.Bench.T06.FullHost.full_s7 ⊆
+  [VeriTile.Bench.T06.FullHost.launch, VeriTile.Bench.T06.FullHost.setup,
+   VeriTile.Bench.T06.LocalReduction.Inputs, VeriTile.Bench.T06.SerialCopy.flagsZero,
+   VeriTile.Bench.T06.SignedOutputs.LocalExact, VeriTile.Bench.T06.SignedOutputs.NodeExact,
+   VeriTile.Bench.T06.SignedOutputs.observation, VeriTile.Bench.T06.SignedOutputs.reference,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState,
+   VeriTile.Dist.ImplementsAll, VeriTile.Dist.Machine.mem, VeriTile.Triton.FP.Format.bf16,
+   VeriTile.Triton.FP.Value.toRat?]

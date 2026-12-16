@@ -387,3 +387,23 @@ info: Trust assumptions used by source_ordered_launch:
 #print_trust_assumptions source_ordered_launch
 
 end VeriTile.Bench.T05.BF16
+
+#stmtSurfaceSubset VeriTile.Bench.T05.BF16.source_model ⊆
+  [VeriTile.Bench.T05.SourceSegment.sourceLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch,
+   VeriTile.Dist.Machine.mem, VeriTile.Dist.RankTensor, VeriTile.Tests.T05Pilot.Output,
+   VeriTile.Tests.T05Pilot.Whole.Initial]
+
+#stmtSurfaceSubset VeriTile.Bench.T05.BF16.source_ordered_launch ⊆
+  [Rat.cast, VeriTile.Bench.T05.BF16.ExactOrder, VeriTile.Bench.T05.BF16.Word,
+   VeriTile.Bench.T05.BF16.WordOutput, VeriTile.Bench.T05.SourceSegment.sourceLaunch,
+   VeriTile.Dist.Assumption.p2p_native_atomic_supported,
+   VeriTile.Dist.Assumption.spin_wait_one_blocking_event,
+   VeriTile.Dist.Assumption.t05_current_stream_order,
+   VeriTile.Dist.Assumption.t05_host_scatter_copy, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch,
+   VeriTile.Dist.Machine.mem, VeriTile.Tests.T05Pilot.Coordinate, VeriTile.Tests.T05Pilot.Output,
+   VeriTile.Tests.T05Pilot.Whole.Initial, VeriTile.Tests.T05Pilot.senders,
+   VeriTile.Triton.FP.Format.bf16, VeriTile.Triton.FP.Value.toRat?]
