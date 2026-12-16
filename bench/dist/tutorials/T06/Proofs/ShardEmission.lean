@@ -120,3 +120,7 @@ theorem emitted_general (r : Fin 4) (rows cols : Nat) :
 #axiomsClean emitted_general
 #print_trust_assumptions emitted_general
 end VeriTile.Bench.T06.Shard
+
+#stmtSurfaceSubset VeriTile.Bench.T06.Shard.emitted_general ⊆
+  [VeriTile.Bench.T06.Shard.packet, VeriTile.Bench.T06.Shard.sourceCut, VeriTile.Dist.Event,
+   VeriTile.Dist.Event.initiate]

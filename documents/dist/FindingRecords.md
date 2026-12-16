@@ -4,10 +4,10 @@
 
 **Ticket:** [#1708](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1708) (`[limits DL-58]`) · **Machine-readable source:** [`finding_records.json`](finding_records.json) · **Generator:** [`scripts/gen_finding_records.py`](../../scripts/gen_finding_records.py)
 
-This document is the single unified finding-record catalogue covering **33** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **33** findings in the four signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, `observed failure`, signed through PR #1737; `source-read defect`, signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4)) and **0** pending owner. Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
+This document is the single unified finding-record catalogue covering **32** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **32** findings in the four signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, `observed failure`, signed through PR #1737; `source-read defect`, signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4)) and **0** pending owner. Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
 
 - For all **12** findings with a merged Lean negative theorem (`model counterexample`, classes `1a` and `1b`), pinned source lines are derived mechanically by `scripts/gen_finding_records.py` (zero hardcoded source line numbers): for all `1a` findings and for `1b` findings with a compiled typed body, device-side statement-to-pinned-line maps are derived from the selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored pinned upstream source file; companion host-level sites outside `@triton.jit` kernels (`N1`, `F05`, `F08`) are mapped from the vendored Python host AST (`python_host_ast`), and `F28` (D3 `.plainZero`, where the front end currently refuses the full D3 entry) is mapped from the vendored pinned Python AST (`python_ast`).
-- All **21** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`, TileScale DeepEP `dispatch.py`), lines are explicitly marked `manual_source_citation`.
+- All **20** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`), lines are explicitly marked `manual_source_citation`.
 - Every cited Lean theorem, launch, and typed-body `def` is located live by content anchor (exact qualified namespace + declaration kind, or unique typed-body `def_name` + AST-matched statement) in its cited `.lean` file, and signed status is read directly from [`FrozenStatements.tsv`](FrozenStatements.tsv). Volatile `.lean` line numbers are omitted from committed artifacts so unrelated edits in cited `.lean` files do not churn the gate.
 
 ## What this catalogue does not establish
@@ -19,28 +19,28 @@ This document is the single unified finding-record catalogue covering **33** cou
 
 ## Summary
 
-Totals: **33** findings in signed classes (`model counterexample`, `undocumented reliance`, `observed failure`, `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) plus **0** pending owner = **33**.
+Totals: **32** findings in signed classes (`model counterexample`, `undocumented reliance`, `observed failure`, `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) plus **0** pending owner = **32**.
 
 | DL-60 class | Class status | Count | Negative theorem? | In paper bug table? |
 | --- | --- | ---: | --- | --- |
 | `model counterexample` (`1a`: 4, `1b`: 8) | signed | 12 | yes (all 12) | yes |
-| `undocumented reliance` | signed | 15 | no | no (listed separately) |
+| `undocumented reliance` | signed | 14 | no | no (listed separately) |
 | `observed failure` | signed | 2 | no | yes |
 | `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4); N6, N2, N3, N7) | signed | 4 | no (on `main`) | no (unless upgraded) |
-| **Total** | **33 signed + 0 pending owner = 33** | **33** | **12 with / 21 without** | **14 in bug table** |
+| **Total** | **32 signed + 0 pending owner = 32** | **32** | **12 with / 20 without** | **14 in bug table** |
 
 ### Access-to-line derivation breakdown
 
 | `access_line_source` | Findings | Meaning |
 | --- | ---: | --- |
-| `manual_source_read` | 4 | External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`, TileScale `dispatch.py`) |
+| `manual_source_read` | 3 | External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`) |
 | `python_ast` | 9 | Kernel sites extracted mechanically from vendored pinned Python AST (no compiled Lean typed body of the pinned entry) |
 | `python_ast+python_host_ast` | 2 | Kernel and host sites extracted mechanically from vendored pinned Python AST (no negative theorem) |
 | `python_host_ast` | 4 | Host-level sites extracted mechanically from vendored pinned Python AST (no negative theorem) |
 | `typed_body_script` | 11 | All listed accesses extracted mechanically from Lean typed `triton { ... }` body -> pinned Python AST |
 | `typed_body_script+python_host_ast` | 3 | Device accesses extracted from Lean typed body -> Python AST; host/auxiliary sites extracted from vendored Python AST |
 
-## Index of all 33 findings
+## Index of all 32 findings
 
 | ID | Kernel | Class | Negative theorem | Access-line source | Primary theorem(s) |
 | --- | --- | --- | --- | --- | --- |
@@ -65,7 +65,6 @@ Totals: **33** findings in signed classes (`model counterexample`, `undocumented
 | [F19](#f19) | K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel | `undocumented reliance` (NVSHMEM 3.6.5) | no | `python_host_ast` | none — no negative theorem |
 | [F20](#f20) | K19 kernel_gemm_rs_producer_persistent | `undocumented reliance` (CUDA memory model) | no | `typed_body_script` | none — no negative theorem |
 | [F21](#f21) | K21 add_continuous_kernel | `undocumented reliance` (PrimitiveSources §5.9) | no | `manual_source_read` | none — no negative theorem |
-| [F22](#f22) | K25/K26 dispatch_main / cached_dispatch_main | `undocumented reliance` (E-CU2) | no | `manual_source_read` | none — no negative theorem |
 | [F23](#f23) | D2 all_to_all_v_2d_kernel, _v2 and helpers | `undocumented reliance` (E-NV6, D7) | no | `python_ast` | none — no negative theorem |
 | [F24](#f24) | D3 all_to_all_v_2d_inter_node_kernel | `undocumented reliance` (LIT-c05; D1, D7) | no | `python_ast` | none — no negative theorem |
 | [F25](#f25) | D3 all_to_all_v_2d_inter_node_kernel | `undocumented reliance` (LIT-b07, E-NV12) | no | `python_ast` | none — no negative theorem |
@@ -77,6 +76,8 @@ Totals: **33** findings in signed classes (`model counterexample`, `undocumented
 | [N2](#n2) | K17/K18 kernel_consumer_gemm_persistent / nvshmem_device_producer_p2p_put_block_kernel | `source-read defect` (N2 (T07 REPORT:16 — Python host call arity/type mismatch)) | no | `python_host_ast` | none — no negative theorem |
 | [N3](#n3) | K19 kernel_gemm_rs_producer_persistent | `source-read defect` (N3 (RS:157 — 6-GPU documented launch assertion)) | no | `manual_source_read` | none — no negative theorem |
 | [N7](#n7) | D3 all_to_all_v_2d_inter_node_kernel | `source-read defect` (no reading (one CTA: first-hop data push only in the `pid != 0` arm)) | no | `python_ast+python_host_ast` | none — no negative theorem |
+
+F22 (K25/K26 `volatile` offset loads) was withdrawn on #1798 (owner list 40 item 7) and retained as [ML2](ModelLimitations.md#ml2-volatile-offset-loads-in-k25-and-k26). Identifiers are never reused.
 
 ---
 
@@ -544,25 +545,6 @@ Totals: **33** findings in signed classes (`model counterexample`, `undocumented
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
 - **Notes:** Original `reduce_scatter.py` is not vendored in this repository (only `reduce_scatter_mesh_fixed.py` is vendored), so lines `RS:270, 273, 276-280` are explicitly recorded as `manual_source_citation` from `TargetLedger.md` and `T08/REPORT.md`.
-
-### F22
-
-- **Kernel:** K25/K26 dispatch_main / cached_dispatch_main
-- **Class:** `undocumented reliance` (E-CU2)
-- **Class status:** `signed`
-- **Has negative theorem:** `false`
-- **Access-line source:** `manual_source_read`
-- **Pin:** `tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084` · `examples/distributed/deepseek_deepep/intranode/dispatch.py` (external, not vendored in this repo)
-- **Conflicting accesses / defect sites:**
-  - **K25 `dispatch_main` two `volatile` offset-handshake loads (default `gpu` scope vs remote GPU store)** — `examples/distributed/deepseek_deepep/intranode/dispatch.py:432-434` [`manual_source_citation`]: `volatile load at gpu scope (DD:432, DD:434)`
-    - Source: `two volatile loads of offset handshake defaulting to gpu scope (DD:432, DD:434)`
-  - **K26 `cached_dispatch_main` corresponding two `volatile` offset-handshake loads** — `examples/distributed/deepseek_deepep/intranode/dispatch.py:674-676` [`manual_source_citation`]: `volatile load at gpu scope (DD:674, DD:676)`
-    - Source: `two volatile loads of offset handshake defaulting to gpu scope (DD:674, DD:676)`
-- **Cell:** `null` — n/a (no Lean object of the DeepEP offset handshake exists; undocumented reliance under E-CU2)
-- **Schedule:** `null` — n/a (no negative theorem — undocumented reliance)
-- **Lean theorem(s):** `none — no negative theorem`
-- **Launch:** `n/a (no Lean launch — no negative theorem)`
-- **Notes:** Shared finding on K25/K26 (deduplicated across rows). TileScale DeepEP `dispatch.py` is not vendored in this repository, so lines `DD:432, 434, 674, 676` are explicitly marked `manual_source_citation`.
 
 ### F23
 

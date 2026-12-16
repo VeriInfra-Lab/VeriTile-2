@@ -290,7 +290,7 @@ def judge_bundle(batch_dir, bundle_dir, expected_commit=None, expected_manifest_
             'results': entries,
         }
 
-    judged = logical_judge._judge_outputs(batch, Path(bundle_dir), manifest)
+    judged = logical_judge._judge_outputs(batch, Path(bundle_dir), manifest, check_a8=not archived)
     by_id = {test['id']: test for test in batch['tests']}
     for entry in judged:
         test = by_id[entry['test']]

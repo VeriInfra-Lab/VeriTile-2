@@ -358,9 +358,11 @@ def d3_signal_wait_acquire : TrustAssumption :=
 
 def t08_ring_wait_acquire : TrustAssumption :=
   semantic `t08_ring_wait_acquire Assumption.t08_ring_wait_acquire
-    ("PrimitiveSources.md §7 A24; T08 repaired single-node N = 4 ring model (no repaired Python/device source file; " ++
-     "RingHandoffLaunch.lean waitRedEmit): K21 loads and subsequent ring-put reads after the model's " ++
-     ".shmem .acquire wait on red_flag[r, s] see the peer payload writes delivered before the signal.")
+    ("PrimitiveSources.md §7 A24; T08 repaired single-node N = 4 ring model (RingHandoffLaunch.lean " ++
+     "waitRedEmit, related by per-CTA correspondence K21RepairedRing.compiled_run_corresponds_to_ringProg " ++
+     "to line 77 of our own newly written single-CTA fused ring ring_reduce_scatter_repaired.py, not " ++
+     "the upstream form; launch-level theorem is #1859): K21 loads and subsequent ring-put reads after " ++
+     "the .shmem .acquire wait on red_flag[r, s] see peer payload writes delivered before the signal.")
     ["K21"]
 
 def warp_quiet_completes_warp_calls : TrustAssumption :=

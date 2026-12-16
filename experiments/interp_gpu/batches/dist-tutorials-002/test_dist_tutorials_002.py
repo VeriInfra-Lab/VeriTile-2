@@ -390,6 +390,58 @@ class DistTutorials002Tests(unittest.TestCase):
             with self.assertRaisesRegex(judge.BundleError, 'platform'):
                 judge.judge_bundle(BATCH_DIR, bundle, request_commit=COMMIT)
 
+    def test_a8_decision_rule_attribute_1_0_and_missing(self):
+        # Attribute 1 (True) passes both T05 (A8) and T07 (non-A8).
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / 'attr1'
+            build_bundle(bundle, self.batch, self.references)
+            report = judge.judge_bundle(BATCH_DIR, bundle, request_commit=COMMIT)
+            self.assertTrue(report['passed'])
+            self.assertEqual(report['tutorials'], {'T05': 'pass', 'T07': 'pass'})
+
+        # Attribute 0 (False) on 0->1 fails T05 tests naming A8 and 0->1, while T07 stays pass.
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / 'attr0'
+            build_bundle(bundle, self.batch, self.references)
+            for test in self.batch['tests']:
+                path = bundle / test['id'] / 'meta.json'
+                meta = json.loads(path.read_text())
+                meta['platform']['cudaDevP2PAttrNativeAtomicSupported']['0->1'] = False
+                path.write_text(json.dumps(meta))
+            report = judge.judge_bundle(BATCH_DIR, bundle, request_commit=COMMIT)
+            self.assertFalse(report['passed'])
+            self.assertEqual(report['tutorials'], {'T05': 'fail', 'T07': 'pass'})
+            by_id = {entry['id']: entry for entry in report['tests']}
+            for t05_id in ('t05/exact_aligned', 't05/bf16_boundary'):
+                self.assertEqual(by_id[t05_id]['verdict'], 'fail')
+                self.assertTrue(any('A8' in m and '0->1' in m and 'reports 0' in m for m in by_id[t05_id]['a8_failures']))
+            for t07_id in ('t07/aligned', 't07/straddle_boundary'):
+                self.assertEqual(by_id[t07_id]['verdict'], 'pass')
+                self.assertNotIn('a8_failures', by_id[t07_id])
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = judge.main([str(bundle), '--request-commit', COMMIT])
+            self.assertEqual(code, 1)
+            self.assertIn('A8', out.getvalue())
+            self.assertIn('0->1', out.getvalue())
+
+        # Missing attribute for 0->1 fails with exit 2 naming platform, A8, and 0->1.
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / 'missing'
+            build_bundle(bundle, self.batch, self.references)
+            path = bundle / 't05/exact_aligned/meta.json'
+            meta = json.loads(path.read_text())
+            del meta['platform']['cudaDevP2PAttrNativeAtomicSupported']['0->1']
+            path.write_text(json.dumps(meta))
+            with self.assertRaisesRegex(judge.BundleError, r'platform.*A8.*0->1'):
+                judge.judge_bundle(BATCH_DIR, bundle, request_commit=COMMIT)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = judge.main([str(bundle), '--request-commit', COMMIT])
+            self.assertEqual(code, 2)
+            self.assertIn('A8', err.getvalue())
+            self.assertIn('0->1', err.getvalue())
+
     def test_missing_and_corrupt_bundle_rejected_with_exit_2(self):
         # 1. Missing DONE
         with tempfile.TemporaryDirectory() as tmp:

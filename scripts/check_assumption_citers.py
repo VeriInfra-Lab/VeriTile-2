@@ -51,7 +51,7 @@ SIGNED = {"### A17 `t08_reset_before_peer_write`":
               "932183726e1633beafdae7c04e9b8d1225cecbbc5e63ed995727e880148538af",
           # T08 (#1800): drafted for owner signature (owner list 39, item 20, T08 option (b)).
           "### A24 `t08_ring_wait_acquire`":
-              "8227ecd3343b2adc38402246e62492015bd237165d0b472f85d8087904edf701"}
+              "25e7f6c1a31d782f8ad6f23b4a68619f8790c7e20f255efa5d27043346ddbee6"}
 
 # A top-level command starts a line, after any indentation (Lean accepts an
 # indented declaration), with one of these; any other line (`|` arms, `where`,

@@ -1894,3 +1894,88 @@ theorem stale_inFlag_allows_early_ring (w : CellWrites) (vals : Fin 4 → Fin 4 
 
 end
 end VeriTile.Bench.T08.RingHandoff
+
+#stmtSurfaceSubset VeriTile.Bench.T08.RingHandoff.ring_gemm_reduce_scatter ⊆
+  [VeriTile.Bench.T08.RingHandoff.ClearedRingFlags, VeriTile.Bench.T08.RingHandoff.PC,
+   VeriTile.Bench.T08.RingHandoff.RingK21Env, VeriTile.Bench.T08.RingHandoff.WrittenByRing,
+   VeriTile.Bench.T08.RingHandoff.colFin, VeriTile.Bench.T08.RingHandoff.launch,
+   VeriTile.Bench.T08.RingHandoff.outAddr, VeriTile.Bench.T08.RingHandoff.ringOrder,
+   VeriTile.Dist.Addr, VeriTile.Dist.CellWrites, VeriTile.Dist.Complete, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.mem, VeriTile.Dist.RankTensor,
+   VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Dist.gemm, VeriTile.Dist.gemmReduceScatter,
+   VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.of, VeriTile.Triton.TileDType.bf16,
+   VeriTile.Triton.TileIndex]
+
+#stmtSurfaceSubset VeriTile.Bench.T08.RingHandoff.ring_implements_all ⊆
+  [VeriTile.Bench.T08.RingHandoff.ClearedRingFlags, VeriTile.Bench.T08.RingHandoff.PC,
+   VeriTile.Bench.T08.RingHandoff.RingK21Env, VeriTile.Bench.T08.RingHandoff.WrittenByRing,
+   VeriTile.Bench.T08.RingHandoff.inAddr, VeriTile.Bench.T08.RingHandoff.launch,
+   VeriTile.Bench.T08.RingHandoff.outAddr, VeriTile.Bench.T08.RingHandoff.prod,
+   VeriTile.Bench.T08.RingHandoff.redAddr, VeriTile.Bench.T08.RingHandoff.ring,
+   VeriTile.Bench.T08.RingHandoff.ringOrder, VeriTile.Dist.Addr,
+   VeriTile.Dist.Assumption.t08_ring_wait_acquire, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.cell, VeriTile.Dist.HB, VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.Machine.history, VeriTile.Dist.Machine.mem, VeriTile.Dist.Occurrence,
+   VeriTile.Dist.Occurrence.segment, VeriTile.Dist.ReduceOrder.eval, VeriTile.Triton.MemCell,
+   VeriTile.Triton.MemCell.of, VeriTile.Triton.TileDType.bf16]
+
+#stmtSurfaceSubset VeriTile.Bench.T08.RingHandoff.ring_completes ⊆
+  [VeriTile.Bench.T08.RingHandoff.ClearedRingFlags, VeriTile.Bench.T08.RingHandoff.PC,
+   VeriTile.Bench.T08.RingHandoff.RingK21Env, VeriTile.Bench.T08.RingHandoff.launch,
+   VeriTile.Dist.Assumption.t08_ring_wait_acquire, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState]
+
+#stmtSurfaceSubset VeriTile.Bench.T08.RingHandoff.ring_can_complete_from_every_prefix ⊆
+  [VeriTile.Bench.T08.RingHandoff.ClearedRingFlags, VeriTile.Bench.T08.RingHandoff.PC,
+   VeriTile.Bench.T08.RingHandoff.RingK21Env, VeriTile.Bench.T08.RingHandoff.launch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.DistState]
+
+#stmtSurfaceSubset VeriTile.Bench.T08.RingHandoff.no_early_ring_before_counter ⊆
+  [VeriTile.Bench.T08.RingHandoff.ClearedRingFlags, VeriTile.Bench.T08.RingHandoff.PC,
+   VeriTile.Bench.T08.RingHandoff.PC.ringPut0, VeriTile.Bench.T08.RingHandoff.PC.ringWaitIn,
+   VeriTile.Bench.T08.RingHandoff.RingK21Env, VeriTile.Bench.T08.RingHandoff.cntAddr,
+   VeriTile.Bench.T08.RingHandoff.inAddr, VeriTile.Bench.T08.RingHandoff.inFlagAddr,
+   VeriTile.Bench.T08.RingHandoff.launch,
+   VeriTile.Bench.T08.RingHandoff.no_early_ring_before_counter._proof_1,
+   VeriTile.Bench.T08.RingHandoff.no_early_ring_before_counter._proof_2,
+   VeriTile.Bench.T08.RingHandoff.outAddr, VeriTile.Bench.T08.RingHandoff.redAddr,
+   VeriTile.Bench.T08.RingHandoff.ring, VeriTile.Bench.T08.RingHandoff.ringTransfer,
+   VeriTile.Bench.T08.RingHandoff.segOf, VeriTile.Bench.T08.RingHandoff.waitInEmit,
+   VeriTile.Dist.Addr, VeriTile.Dist.Agent, VeriTile.Dist.CellWrites, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.pc, VeriTile.Dist.Config.toMachine, VeriTile.Dist.Cursor,
+   VeriTile.Dist.Cursor.ready, VeriTile.Dist.Cursor.waiting, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.cell, VeriTile.Dist.Emission, VeriTile.Dist.Event,
+   VeriTile.Dist.Event.initiate, VeriTile.Dist.Fire, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Machine.history, VeriTile.Dist.Machine.mem, VeriTile.Dist.Occurrence,
+   VeriTile.Dist.Occurrence.event?, VeriTile.Dist.Occurrence.segment, VeriTile.Dist.Outstanding,
+   VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.of,
+   VeriTile.Triton.MemCell.readAs, VeriTile.Triton.TileCarrier, VeriTile.Triton.TileDType.nat]
+
+#stmtSurfaceSubset VeriTile.Bench.T08.RingHandoff.no_early_k21_before_delivery ⊆
+  [VeriTile.Bench.T08.RingHandoff.ClearedRingFlags, VeriTile.Bench.T08.RingHandoff.PC,
+   VeriTile.Bench.T08.RingHandoff.RingK21Env, VeriTile.Bench.T08.RingHandoff.inAddr,
+   VeriTile.Bench.T08.RingHandoff.launch,
+   VeriTile.Bench.T08.RingHandoff.no_early_k21_before_delivery._proof_1,
+   VeriTile.Bench.T08.RingHandoff.outAddr, VeriTile.Bench.T08.RingHandoff.redAddr,
+   VeriTile.Bench.T08.RingHandoff.redFlagAddr, VeriTile.Bench.T08.RingHandoff.ring,
+   VeriTile.Bench.T08.RingHandoff.segOf, VeriTile.Bench.T08.RingHandoff.waitRedEmit,
+   VeriTile.Dist.Addr, VeriTile.Dist.CellWrites, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.Fire, VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.history,
+   VeriTile.Dist.Machine.mem, VeriTile.Dist.Occurrence, VeriTile.Dist.Occurrence.segment,
+   VeriTile.Dist.Outstanding, VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Triton.MemCell,
+   VeriTile.Triton.MemCell.of, VeriTile.Triton.TileCarrier, VeriTile.Triton.TileDType.nat]
+
+#stmtSurfaceSubset VeriTile.Bench.T08.RingHandoff.stale_inFlag_allows_early_ring ⊆
+  [VeriTile.Bench.T08.RingHandoff.PC, VeriTile.Bench.T08.RingHandoff.PC.prodStore,
+   VeriTile.Bench.T08.RingHandoff.inAddr, VeriTile.Bench.T08.RingHandoff.inFlagAddr,
+   VeriTile.Bench.T08.RingHandoff.launch, VeriTile.Bench.T08.RingHandoff.prod,
+   VeriTile.Bench.T08.RingHandoff.redAddr, VeriTile.Bench.T08.RingHandoff.redFlagAddr,
+   VeriTile.Bench.T08.RingHandoff.segOf, VeriTile.Dist.CellWrites, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.pc, VeriTile.Dist.Config.toMachine, VeriTile.Dist.Cursor,
+   VeriTile.Dist.Cursor.ready, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.mem, VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule, VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.of,
+   VeriTile.Triton.TileCarrier, VeriTile.Triton.TileDType.bf16, VeriTile.Triton.TileDType.nat]

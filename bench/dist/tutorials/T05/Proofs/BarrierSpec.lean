@@ -4231,3 +4231,9 @@ theorem noCtaCuts (r : Fin 2) (t : Fin 128) (s₀ : BlockState) :
     simp only [noCtaGroups, act, if_false]
 
 end VeriTile.Bench.T05.BarrierSpec
+
+#stmtSurfaceSubset VeriTile.Bench.T05.BarrierSpec.k11BarrierLaunch_correct ⊆
+  [VeriTile.Bench.T05.BarrierSpec.K11BarrierState, VeriTile.Bench.T05.BarrierSpec.K11Initial,
+   VeriTile.Bench.T05.BarrierSpec.K11Post, VeriTile.Bench.T05.BarrierSpec.k11BarrierLaunch,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.Completes, VeriTile.Dist.DistState,
+   VeriTile.Dist.ImplementsAll]
