@@ -784,3 +784,15 @@ theorem complete_output_matches (rd : DL.WaitReading) {initial : DistState} (hin
 #print_trust_assumptions complete_output_matches
 
 end VeriTile.Bench.T01.Symbolic
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Symbolic.complete_output_matches ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter, VeriTile.Bench.T01.Symbolic.Cfg,
+   VeriTile.Bench.T01.Symbolic.Cfg.D, VeriTile.Bench.T01.Symbolic.Cfg.n,
+   VeriTile.Bench.T01.Symbolic.HostInit, VeriTile.Bench.T01.Symbolic.Item,
+   VeriTile.Bench.T01.Symbolic.Lane, VeriTile.Bench.T01.Symbolic.OutputMatches,
+   VeriTile.Bench.T01.Symbolic.hostLaunch, VeriTile.Bench.T01.Symbolic.inputAddr,
+   VeriTile.Dist.Complete, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Dist.Frontend.TritonDist.DL.WaitReading,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.mem, VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule, VeriTile.Triton.MemCell, VeriTile.Triton.MemCell.real]
