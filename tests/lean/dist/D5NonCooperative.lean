@@ -7,10 +7,18 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-! # Public Client for D5 `moe_reduce_ar` Non-Cooperative Fallback (`use_cooperative=False`, `#1517` Part 8)
 
 Zero `open private`. Exercises only public exports of:
-- `bench.dist.moe.moe_reduce_ar.Proofs.NonCooperativeW4` (compiled W4 + W1 `¬ DRF` model
-  counterexample and positive solo-CTA / 2-CTA W4 projection),
-- `bench.dist.moe.moe_reduce_ar.Proofs.NonCooperativeModel` (positive atomic-acquire software
-  grid barrier model `nonCoopAtomicLaunch` sitting beside the 11 unchanged signed D5 rows),
+- `bench.dist.moe.moe_reduce_ar.Proofs.NonCooperativeW4` (W1+W4 model race (`¬ DRF`, not a `#1709`
+  finding): on a 1b hand transcription of the repo-local repaired slice at `use_cooperative=False`,
+  a configuration the pinned host does not launch (`D5:690` passes `True`), the W1 reading of
+  `ld_acquire` as a plain load makes the master's poll race with another CTA's atomic arrival on
+  `grid_barrier_ptr[0]` — following from the reading, not from D5; no hardware claim — together
+  with positive solo-CTA / 2-CTA W4 projection),
+- `bench.dist.moe.moe_reduce_ar.Proofs.NonCooperativeModel` (separate hand-written abstract model
+  `nonCoopAtomicLaunch` sitting beside the 11 unchanged signed D5 rows; it reads `ld_acquire` as a
+  GPU-scope acquire atomic load (`.atomic .gpu .acquire`), which is stronger than the registered W1
+  reading (W1 reads `ld_acquire` as a plain load), so its `DRF`/`ImplementsAll`/`Completes`/
+  `CanCompleteFromEveryPrefix` results are conditional on that extra unregistered premise and are
+  not a proof of the fallback under the registry),
 - `bench.dist.moe.moe_reduce_ar.Proofs.NonCooperativeNegatives` (4 load-bearing must-fail
   negative controls). -/
 
@@ -32,9 +40,9 @@ theorem otherAddr_not_written (P : Nat) : ¬ WrittenByNonCoop P otherAddr := by
   generalize hq : otherAddr = q at h
   cases h <;> simp [otherAddr, reduceCell, topkDoneCell, gridWord, outCell] at hq
 
-/-! ### 1. Compiled W4 + W1 model counterexample (`use_cooperative=False`) & solo-CTA projection -/
+/-! ### 1. W1+W4 model race (not a `#1709` finding; `use_cooperative=False`) & solo-CTA projection -/
 
-/-- Compiled W4 + W1 model counterexample (`¬ DRF`) instantiated at `P = 2`, `P = 4`, and
+/-- W1+W4 model race (not a `#1709` finding; `¬ DRF`) instantiated at `P = 2`, `P = 4`, and
 `P = 32` (`NUM_COMM_SM`), together with solo-CTA W4 projection and the Barrier-2 bit-31 flip. -/
 theorem d5_nonCoop_compiled_w4_counterexamples :
     ¬ DRF (nonCoopSourceLaunch 2) (w4InitState 2) ∧

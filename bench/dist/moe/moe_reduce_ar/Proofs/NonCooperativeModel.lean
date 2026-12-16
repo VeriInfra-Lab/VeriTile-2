@@ -12,11 +12,17 @@ A separate parametric hand-written abstract model sitting **beside** the 11 unch
 
 Models the repaired D5 two-barrier consumer protocol (`pre-publish` + `post-wait`, `2` ranks × `P`
 CTAs per rank, `1 ≤ P ≤ 2^31`, `1` chunk, `TOPK = 2`, `N = P` columns, `reach := .ownRank`, zero
-new ML1 sites, zero `CountingEdge`s, zero `.rendezvous`/`.phase` counters) when the non-cooperative
-grid barrier polls `grid_barrier_ptr` with **`.atomic .gpu .acquire`** (instead of W1's `.plain`
-load), using the exact `w4Addend` addends (`nb = 2^31 - (P - 1)` on pid `0`, `1` on pid `> 0`) and
-bit-31 flip detection (`w4Polling`) across **both** barriers (`0 → 2^31` on Barrier 1, and
-`2^31 → 2^32` on Barrier 2, with `(2^31 ^^^ 2^32) &&& 2^31 ≠ 0`).
+new ML1 sites, zero `CountingEdge`s, zero `.rendezvous`/`.phase` counters) when `nonCoopAtomicLaunch`
+reads `ld_acquire` on `grid_barrier_ptr` as a GPU-scope acquire atomic load (`.atomic .gpu .acquire`),
+using the exact `w4Addend` addends (`nb = 2^31 - (P - 1)` on pid `0`, `1` on pid `> 0`) and bit-31
+flip detection (`w4Polling`) across **both** barriers (`0 → 2^31` on Barrier 1, and `2^31 → 2^32` on
+Barrier 2, with `(2^31 ^^^ 2^32) &&& 2^31 ≠ 0`).
+
+**Extra unregistered premise on `ld_acquire`:** Reading `ld_acquire` as a GPU-scope acquire atomic
+load (`.atomic .gpu .acquire`) is **stronger than the registered W1 reading** (W1 reads `ld_acquire`
+as a plain load). Consequently, the `DRF`, `ImplementsAll`, `Completes`, `CanCompleteFromEveryPrefix`,
+and related results proved for `nonCoopAtomicLaunch` below are **conditional on that extra unregistered
+premise** and are **not a proof of the fallback under the registry**.
 
 ## Main results (`nonCoopAtomicLaunch P hP hPmax inp w`)
 - `nonCoopAtomic_sound`: unconditional 7-field `SoundLaunch` (including M2 `RosterDiscipline`);
@@ -30,6 +36,11 @@ bit-31 flip detection (`w4Polling`) across **both** barriers (`0 → 2^31` on Ba
 - `nonCoopAtomic_bf16_exact`: software nearest-even BF16 exactness under representability premises.
 
 ## Explicit limits (`no, abstract model`, unsigned)
+- **Extra unregistered premise:** `nonCoopAtomicLaunch` reads `ld_acquire` as a GPU-scope acquire
+  atomic load (`.atomic .gpu .acquire`), which is stronger than the registered W1 reading (W1 reads
+  `ld_acquire` as a plain load); its `DRF`/`ImplementsAll`/`Completes`/`CanCompleteFromEveryPrefix`
+  results are conditional on that extra unregistered premise and are not a proof of the fallback
+  under the registry.
 - Real-valued S3 cells (no hardware FP rounding claim; `nonCoopAtomic_bf16_exact` is a software
   nearest-even reference under explicit representability hypotheses).
 - Separate hand-written abstract model sitting **beside** the 11 unchanged signed D5 rows (not a

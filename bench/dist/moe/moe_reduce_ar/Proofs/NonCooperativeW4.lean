@@ -1,6 +1,6 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_ar.py:563-642
+-- Source: bench/dist/moe/moe_reduce_ar/moe_reduce_ar_fixed.py:566-647 (repo-local repaired variant of ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_ar.py:563-642; full body lines 585-647, sync slice lines 619-628; 1b hand transcription, not AST-checked by check_sources.py)
 -- Licence: MIT
--- Changes: transcribe non-cooperative (`use_cooperative=False`) specialization of repaired `reduce_topk_allreduce_kernel` (`moe_reduce_ar_fixed.py:566-647`) and its synchronization slice (`moe_reduce_ar_fixed.py:616-625`), and prove W4+W1 compiled `¬ DRF` model counterexample and solo-CTA projection
+-- Changes: 1b hand transcription of the non-cooperative (`use_cooperative=False`) specialization of the repo-local repaired `reduce_topk_allreduce_kernel` (`bench/dist/moe/moe_reduce_ar/moe_reduce_ar_fixed.py:566-647`, full body lines 585-647) and its synchronization slice (`moe_reduce_ar_fixed.py:619-628`), proving the W1+W4 model race (`¬ DRF`, not a `#1709` finding) and solo-CTA projection
 import bench.dist.moe.moe_reduce_ar.Kernels
 import VeriTile.Staging.Dist.TritonDistProgram
 import VeriTile.Dist.Judgment
@@ -8,7 +8,7 @@ import VeriTile.Dist.Explore.Exhaustive
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! # Compiled W4 + W1 Model Counterexample for D5 Non-Cooperative Fallback (`use_cooperative=False`, `#1517` Part 8)
+/-! # Compiled W1 + W4 Model Race for D5 Non-Cooperative Fallback (`use_cooperative=False`, `#1517` Part 8)
 
 Sits **beside** the 11 unchanged signed D5 rows (`228–238`) and the signed `#1788` parametric D5 rows.
 
@@ -29,17 +29,22 @@ lowers `unsafe_barrier_on_this_grid(grid_barrier_ptr)` (nvidia `common_ops.py:61
 - **Positive solo-CTA and 2-CTA W4 projection:** `w4_solo_projection` and `w4_two_cta_projection`
   confirm `arFixedNonCoopSyncBody` lowers via `lowerW4` with `nb = 2^31 - (P - 1)` on pid `0`
   and `nb = 1` on pid `> 0`, and terminates polling once bit 31 flips.
-- **Compiled W4 + W1 model counterexample (`¬ DRF`, parametric for all `2 ≤ P ≤ 2^31`):**
+- **W1+W4 model race (not a `#1709` finding; `¬ DRF`, parametric for all `2 ≤ P ≤ 2^31`):**
   On `nonCoopSourceLaunch P` (`agentProgram`, `reach := .ownRank`, `cooperativeGrid := none`,
   `wholeCta := true`, `handoffWords := none`), `compiled_w4_grid_barrier_race` exhibits a concrete
   14-step reachable `Run` of compiled `arFixedNonCoopSyncBody` with a signed `DataRace` on
   `⟨.global 0, "grid_barrier_ptr", 0⟩` between CTA `0`'s W1 plain load
   `.access .load gridWord .plain` and CTA `1`'s atomic release update
   `.access .update gridWord (.atomic .gpu .release)`, yielding `compiled_w4_not_drf` (`¬ DRF`).
-  This is a **model counterexample under W1 + W4** (where W1 lowers `ld_acquire` as a plain load),
-  not a hardware observation.
-- Also transcribes `reduceTopkAllreduceFixedNonCoopBody` (full `moe_reduce_ar_fixed.py:566–647`
-  specialized to `dtype=tl.bfloat16` and `use_cooperative=False`) verifying full-body elaboration. -/
+  W1+W4 model race (not a `#1709` finding): on a hand transcription of the repaired slice at
+  `use_cooperative=False`, a configuration the pinned host does not launch (`D5:690` passes
+  `True`), the W1 reading of `ld_acquire` as a plain load makes the master's poll race with
+  another CTA's atomic arrival on `grid_barrier_ptr[0]`. The race follows from the reading, not
+  from D5; no hardware claim.
+- Also transcribes `reduceTopkAllreduceFixedNonCoopBody` (repo-local repaired variant
+  `bench/dist/moe/moe_reduce_ar/moe_reduce_ar_fixed.py:566–647`, full body lines `585–647`,
+  specialized to `dtype=tl.bfloat16` and `use_cooperative=False`; 1b hand transcription, not
+  AST-checked by `check_sources.py`) verifying full-body elaboration. -/
 
 namespace VeriTile.Bench.MoeReduceAR.NonCooperative
 
@@ -54,14 +59,17 @@ set_option linter.unusedVariables false
 section
 open scoped VeriTile.Dist.Frontend.TritonDist
 
-/-- Call signature for the repaired D5 synchronization slice (`moe_reduce_ar_fixed.py:616–625`)
-specialized to `use_cooperative=False`. -/
+/-- Call signature for the repo-local repaired D5 synchronization slice
+(`bench/dist/moe/moe_reduce_ar/moe_reduce_ar_fixed.py:619–628`; 1b hand transcription, not
+AST-checked by `check_sources.py`) specialized to `use_cooperative=False`. -/
 def arFixedNonCoopSyncSig : CallSignature where
   pointers := [("topk_done_ptr", .i64), ("grid_barrier_ptr", .i32)]
   scalars := [("pid", .integer), ("n_chunk", .integer), ("num_ranks", .integer)]
 
-/-- Repaired D5 synchronization slice (`moe_reduce_ar_fixed.py:616–625`) specialized to
-`use_cooperative=False` at both `barrier_on_this_grid` calls (pre-publish and post-poll). -/
+/-- Repo-local repaired D5 synchronization slice
+(`bench/dist/moe/moe_reduce_ar/moe_reduce_ar_fixed.py:619–628`; 1b hand transcription, not
+AST-checked by `check_sources.py`) specialized to `use_cooperative=False` at both
+`barrier_on_this_grid` calls (pre-publish and post-poll). -/
 def arFixedNonCoopSyncBody (topk_done_ptr grid_barrier_ptr : RegionName) : Body :=
   with_triton_signature arFixedNonCoopSyncSig in triton {
   barrier_on_this_grid(grid_barrier_ptr, use_cooperative=False)
@@ -76,9 +84,11 @@ def arFixedNonCoopSyncBody (topk_done_ptr grid_barrier_ptr : RegionName) : Body 
   barrier_on_this_grid(grid_barrier_ptr, use_cooperative=False)
 }
 
-/-- Complete repaired `reduce_topk_allreduce_kernel` body (`moe_reduce_ar_fixed.py:566–647`)
-specialized to `dtype=tl.bfloat16` and `use_cooperative=False` at both `barrier_on_this_grid`
-sites, confirming full-kernel elaboration under the non-cooperative fallback. -/
+/-- Complete repo-local repaired `reduce_topk_allreduce_kernel` body
+(`bench/dist/moe/moe_reduce_ar/moe_reduce_ar_fixed.py:566–647`, full body lines `585–647`;
+1b hand transcription, not AST-checked by `check_sources.py`) specialized to `dtype=tl.bfloat16`
+and `use_cooperative=False` at both `barrier_on_this_grid` sites, confirming full-kernel
+elaboration under the non-cooperative fallback. -/
 def reduceTopkAllreduceFixedNonCoopBody
     (grouped_gemm_out_ptr symm_reduce_buffer symm_output_buffer
      gemm_done_flag_ptr topk_done_ptr grid_barrier_ptr : RegionName)
@@ -373,7 +383,7 @@ theorem w4_two_cta_projection :
       some (w4BarrierEmissions ⟨0, [1]⟩ 1 2) := by
   constructor <;> rfl'
 
-/-! ### Section 4: Compiled W4 + W1 `¬ DRF` model counterexample (parametric `2 ≤ P ≤ 2^31`) -/
+/-! ### Section 4: Compiled W1 + W4 model race (`¬ DRF`, not a `#1709` finding; parametric `2 ≤ P ≤ 2^31`) -/
 
 /-- Direct `CellWrites` updating `DistState.cell` directly. -/
 def physWrites : CellWrites where
@@ -902,16 +912,20 @@ private theorem w4_race_of_history (P : Nat) :
   · simp [Occurrence.access, em_add1, Event.accesses]
   · simp [Mode.AtomicFor]
 
-/-- **Compiled W4 + W1 model counterexample (`DataRace`, parametric for all `2 ≤ P ≤ 2^31`):**
+/-- **W1+W4 model race (not a `#1709` finding; `DataRace`, parametric for all `2 ≤ P ≤ 2^31`):**
 Under VeriTile's signed W4 + W1 frontend projection (`agentProgram` / `lowerW4`), a multi-CTA
 launch (`P ≥ 2` CTAs on rank `0`, `reach := .ownRank`, `cooperativeGrid := none`) of compiled
-`arSyncNonCoop` (`moe_reduce_ar_fixed.py:616–625` specialized to `use_cooperative=False`) reaches
-a 14-step `Run` exhibiting a signed `DataRace` on `grid_barrier_ptr[0]` between:
+`arSyncNonCoop` (1b hand transcription of repo-local repaired `moe_reduce_ar_fixed.py:619–628`
+specialized to `use_cooperative=False`, not AST-checked by `check_sources.py`) reaches a 14-step
+`Run` exhibiting a signed `DataRace` on `grid_barrier_ptr[0]` between:
 - CTA `0`'s W1 plain load `.access .load (gridWord 0) .plain` (history index `7`), and
 - CTA `1`'s atomic release update `.access .update (gridWord 0) (.atomic .gpu .release)` (index `13`).
 
-This is a **model counterexample under W1 + W4** (where W1 lowers `ld_acquire` as a plain load),
-not a hardware observation. -/
+W1+W4 model race (not a `#1709` finding): on a hand transcription of the repaired slice at
+`use_cooperative=False`, a configuration the pinned host does not launch (`D5:690` passes `True`),
+the W1 reading of `ld_acquire` as a plain load makes the master's poll race with another CTA's
+atomic arrival on `grid_barrier_ptr[0]`. The race follows from the reading, not from D5; no
+hardware claim. -/
 theorem compiled_w4_grid_barrier_race {P : Nat} (hP : 2 ≤ P) (hPmax : P ≤ w4HighBit) :
     ∃ sched final,
       Run (nonCoopSourceLaunch P) ((nonCoopSourceLaunch P).initial (w4InitState P)) sched final ∧
@@ -1217,16 +1231,17 @@ theorem compiled_w4_grid_barrier_race {P : Nat} (hP : 2 ≤ P) (hPmax : P ≤ w4
   rw [hhist]
   exact w4_race_of_history P
 
-/-- **Compiled W4 + W1 model counterexample (`¬ DRF`, parametric `2 ≤ P ≤ 2^31`):**
+/-- **W1+W4 model race (not a `#1709` finding; `¬ DRF`, parametric `2 ≤ P ≤ 2^31`):**
 under VeriTile's signed W1 + W4 projection, `arSyncNonCoop` (`use_cooperative=False`)
-violates `DRF` on `grid_barrier_ptr[0]` for every multi-CTA launch (`2 ≤ P ≤ 2^31`). -/
+violates `DRF` on `grid_barrier_ptr[0]` for every multi-CTA launch (`2 ≤ P ≤ 2^31`);
+the race follows from the W1 plain-load reading of `ld_acquire`, not from D5 (no hardware claim). -/
 theorem compiled_w4_not_drf {P : Nat} (hP : 2 ≤ P) (hPmax : P ≤ w4HighBit) :
     ¬ DRF (nonCoopSourceLaunch P) (w4InitState P) := by
   intro hdrf
   obtain ⟨sched, final, hrun, hrace⟩ := compiled_w4_grid_barrier_race hP hPmax
   exact hdrf sched final hrun hrace
 
-/-- Concrete `P = 2` corollary of the compiled W4 + W1 model counterexample. -/
+/-- Concrete `P = 2` corollary of the W1+W4 model race (not a `#1709` finding). -/
 theorem compiled_w4_not_drf_p2 :
     ¬ DRF (nonCoopSourceLaunch 2) (w4InitState 2) :=
   compiled_w4_not_drf (by omega) (by decide)
