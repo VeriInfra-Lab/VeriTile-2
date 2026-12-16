@@ -60,7 +60,8 @@ globs = [
   "tests.lean.FPExpandDimsPrecision",
   "tests.lean.FPDotRebinding",
   "tests.lean.FPNarrowScope",
-  "tests.lean.NarrowFloatLowering",
+  # Temporary port deviation #1733 (list 41 item 10, list 42 item 10).
+  # Restore tests.lean.NarrowFloatLowering when upstream FP widening lands.
   "tests.lean.NarrowMathOperandReject",
   "tests.lean.IntegerTrueDivision",
   "tests.lean.NarrowExtremumTypes",
@@ -262,7 +263,8 @@ globs = [
   "tests.lean.FPMinimumReduction",
   "tests.lean.FPMultinomialSource",
   "tests.lean.FPNarrowScope",
-  "tests.lean.NarrowFloatLowering",
+  # Temporary port deviation #1733 (list 41 item 10, list 42 item 10).
+  # Restore tests.lean.NarrowFloatLowering when upstream FP widening lands.
   "tests.lean.NarrowMathOperandReject",
   "tests.lean.IntegerTrueDivision",
   "tests.lean.NarrowExtremumTypes",

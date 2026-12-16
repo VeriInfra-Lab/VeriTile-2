@@ -415,7 +415,9 @@ Temporary port deviation (#1733, list 41 item 10). Upstream a1fb905b3
 widens bf16 and fp16 binary operands and comparisons to fp32 and casts
 binary results back. To preserve the frozen fork behavior pending review,
 `numeric`, `numericLt`, `numericLe` and `numericEq` dispatch directly at
-the narrow dtype. The upstream helpers above remain available. -/
+the narrow dtype. The upstream helpers above remain available.
+Under list 42 item 10, NarrowFloatLowering keeps the upstream expectations
+and stays out of both regression targets until the upstream FP work lands. -/
 def numeric {α : Type} (M : Algebra α) (p : Option ComputeDType) (op : Binary) :
     {dtype : TileDType} → NumericDType dtype → Value α dtype → Value α dtype → Value α dtype
   | _, .real => M.binary p .real op
