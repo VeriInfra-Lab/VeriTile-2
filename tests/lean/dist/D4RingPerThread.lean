@@ -40,6 +40,8 @@ thread-0 elected cross-rank synchronization under A21 (`d4_ring_signal_fence_cum
 A22 (`d4_ring_signal_wait_acquire`).
 -/
 
+namespace VeriTile.Tests.D4RingPerThread
+
 section
 
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Bench
@@ -426,3 +428,5 @@ info: Trust assumptions used by d4_pt_t2_neg_stuck_wait:
 -/
 #guard_msgs in
 #print_trust_assumptions d4_pt_t2_neg_stuck_wait
+
+end VeriTile.Tests.D4RingPerThread
