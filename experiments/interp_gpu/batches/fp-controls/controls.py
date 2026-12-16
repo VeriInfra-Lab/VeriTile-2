@@ -47,6 +47,7 @@ def request(name):
                 cfg = dict(case["launch"], control=mode, compile_options=OPTIONS[mode])
                 tests.append(dict(case, id=mode + "/" + case["id"], entry=ENTRY, launch=cfg))
     return dict(base, batch_id=name, tests=tests,
+                requires=dict(base["requires"], env="triton-3.7.1"),
                 notes=["H800. Record the effective options. Judge on the development side."])
 
 
