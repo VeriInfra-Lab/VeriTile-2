@@ -4,7 +4,7 @@ import bench.dist.tutorials.T03.Proofs.HostOverlapSafety
 import bench.dist.tutorials.T03.Proofs.HostPacketValues
 import bench.dist.tutorials.T03.Proofs.HostRace
 
-/-! Unsigned #1433. One grid for K3 (false) and K4 (true), including
+/-! #1433: three rows signed 2026-12-16. One grid for K3 (false) and K4 (true), including
 two adjacent calls. The host supplies the local slices in both data
 banks, distinct old word values and zeroed control markers. The extra
 control words encode local stream and CTA handoffs, not a global barrier.

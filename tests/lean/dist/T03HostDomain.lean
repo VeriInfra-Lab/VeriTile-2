@@ -4,7 +4,7 @@ import bench.dist.tutorials.T03.Proofs.HostRounds
 import tests.lean.dist.FetchAddObservation
 import bench.dist.tutorials.T03.Proofs.K4Grid
 
-/-! Unsigned #1433. Two adjacent calls on three-byte slices. In the 2 × 2
+/-! #1433 signed-row witness `pinned_grids`. Two adjacent calls on three-byte slices. In the 2 × 2
 grid, PE 0 sends to PE 3 through PE 2 for K4. In the 1 × 3 grid all
 paths are local to one node. A peer byte initially holds -1. -/
 namespace VeriTile.Tests.T03HostDomain
