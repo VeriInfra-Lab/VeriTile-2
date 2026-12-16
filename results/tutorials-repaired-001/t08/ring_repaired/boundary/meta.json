@@ -1,0 +1,186 @@
+{
+  "distinct": {
+    "rank0/reduced": {
+      "cf8486564d81f93f98795766267fd6c415188c4138e4c96c2e5e46dcc4d81026": 3
+    },
+    "rank0/topology": {
+      "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea": 3
+    },
+    "rank1/reduced": {
+      "8b2c34b0969a1fe00c5dcddd00ccc5c4ee334de6d1b809eeadbc6df241202551": 3
+    },
+    "rank1/topology": {
+      "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a": 3
+    }
+  },
+  "inputs": {
+    "A": {
+      "expected_sha256": "79cb387bd5d26c98f94a4f23ccbe925bd670233ed30a23f95922a2dc1b95b7a4",
+      "match": true,
+      "sha256": "79cb387bd5d26c98f94a4f23ccbe925bd670233ed30a23f95922a2dc1b95b7a4"
+    },
+    "B": {
+      "expected_sha256": "7680106fb7a8d0beb34efff0d41ca030af4687b1f2729e49d2b3610d8f64fd78",
+      "match": true,
+      "sha256": "7680106fb7a8d0beb34efff0d41ca030af4687b1f2729e49d2b3610d8f64fd78"
+    }
+  },
+  "launcher": "triton-dist",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": [
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ],
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ],
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ]
+    ]
+  },
+  "ranks": 2,
+  "repeats": 3,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/reduced": "cf8486564d81f93f98795766267fd6c415188c4138e4c96c2e5e46dcc4d81026",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/reduced": "8b2c34b0969a1fe00c5dcddd00ccc5c4ee334de6d1b809eeadbc6df241202551",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 18.399
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/reduced": "cf8486564d81f93f98795766267fd6c415188c4138e4c96c2e5e46dcc4d81026",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/reduced": "8b2c34b0969a1fe00c5dcddd00ccc5c4ee334de6d1b809eeadbc6df241202551",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 14.094
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/reduced": "cf8486564d81f93f98795766267fd6c415188c4138e4c96c2e5e46dcc4d81026",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/reduced": "8b2c34b0969a1fe00c5dcddd00ccc5c4ee334de6d1b809eeadbc6df241202551",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 14.494
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 46.987
+}
