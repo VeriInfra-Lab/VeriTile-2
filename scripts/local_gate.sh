@@ -442,7 +442,7 @@ else
   commands+=("lake build bench.dist.tutorials.T01.Proofs.StepBound bench.dist.tutorials.T02.Proofs.StepBound bench.dist.tutorials.T04.Proofs.QuantStepBound bench.dist.tutorials.T05.Proofs.K10StepBound bench.dist.tutorials.T05.Proofs.K10Progress bench.dist.tutorials.T05.Proofs.K11StepBound bench.dist.tutorials.T05.Proofs.K11Progress bench.dist.tutorials.T06.Proofs.StepBound bench.dist.moe.all_to_all_single_2d.Proofs.StepBound")
   commands+=("lake build bench.dist.tutorials.T03.Proofs.StepBound bench.dist.tutorials.T04.Proofs.StepBound")
   commands+=("lake build bench.dist.tutorials.T07.Proofs.StepBound bench.dist.tutorials.T08.Proofs.StepBound bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.StepBound bench.dist.moe.moe_reduce_rs.Proofs.StepBound")
-  commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.ScaledStepBound bench.dist.moe.moe_reduce_ar.Proofs.UnifiedStepBound tests.lean.dist.FiniteT05")
+  commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.ScaledStepBound bench.dist.moe.moe_reduce_ar.Proofs.UnifiedStepBound tests.lean.dist.FiniteT05 tests.lean.dist.FiniteTrust")
   commands+=("lake build bench.dist.tutorials.T06.Proofs.OtherStepBounds")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
