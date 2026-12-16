@@ -38,7 +38,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from gpurun.platform_facts import require_platform
+from gpurun.platform_facts import a8_link_failures, require_platform
 from interp import gen_inputs, tensorfile
 from interp.compare import compare, decode
 from interp.tensorfile import Tensor
@@ -138,7 +138,8 @@ def judge(batch_dir, bundle_dir):
         results.append(entry)
         if status != 'ok':
             continue
-        distinct = json.loads((bundle / test['id'] / 'meta.json').read_text())['distinct']
+        meta = json.loads((bundle / test['id'] / 'meta.json').read_text())
+        distinct = meta['distinct']
         for rank, outputs in references(test).items():
             for spec in test['outputs']:
                 key = f"rank{rank}/{spec['name']}"
@@ -154,6 +155,11 @@ def judge(batch_dir, bundle_dir):
                                                          **{name: checks[name] for name in CHECKS}})
                     except (OSError, ValueError) as error:
                         entry['differences'].append({'output': key, 'repeats': repeats, 'error': str(error)})
+        a8_errors = a8_link_failures(batch, test, meta)
+        if a8_errors:
+            entry['a8_failures'] = a8_errors
+            for msg in a8_errors:
+                entry['differences'].append({'output': 'platform/A8', 'error': msg})
         entry['verdict'] = 'different' if entry['differences'] else 'equal'
     return results
 

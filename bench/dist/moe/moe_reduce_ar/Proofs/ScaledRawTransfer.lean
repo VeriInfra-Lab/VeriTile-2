@@ -831,3 +831,47 @@ theorem commSM32_2chunk_source_post (w : CellWrites) {inp : Inputs 32 Bool.true}
 
 end
 end VeriTile.Bench.MoeReduceAR.ScaledRawTransfer
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_drf ⊆
+  [VeriTile.Bench.MoeReduceAR.ScaledConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledValidInit,
+   VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSourceLaunch, VeriTile.Dist.Addr,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.CellWrites.put, VeriTile.Dist.DRF,
+   VeriTile.Dist.DistState, VeriTile.Dist.DistState.numRanks,
+   VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Triton.MemCell]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_no_fault ⊆
+  [VeriTile.Bench.MoeReduceAR.ScaledConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledValidInit,
+   VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSourceLaunch, VeriTile.Dist.Addr,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.CellWrites.put, VeriTile.Dist.Config,
+   VeriTile.Dist.DistState, VeriTile.Dist.DistState.numRanks, VeriTile.Dist.Fault,
+   VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Dist.Launch.initial, VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule, VeriTile.Triton.MemCell]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_can_complete_from_every_prefix ⊆
+  [VeriTile.Bench.MoeReduceAR.ScaledConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledValidInit,
+   VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSourceLaunch, VeriTile.Dist.Addr,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.CellWrites.put, VeriTile.Dist.DistState, VeriTile.Dist.DistState.numRanks,
+   VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Triton.MemCell]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_completes ⊆
+  [VeriTile.Bench.MoeReduceAR.ScaledConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledValidInit,
+   VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSourceLaunch, VeriTile.Dist.Addr,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.CellWrites.put, VeriTile.Dist.Completes,
+   VeriTile.Dist.DistState, VeriTile.Dist.DistState.numRanks,
+   VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Triton.MemCell]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_post ⊆
+  [VeriTile.Bench.MoeReduceAR.ScaledConsumer.Inputs,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.ScaledValidInit,
+   VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaledPost,
+   VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSourceLaunch, VeriTile.Dist.Addr,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.CellWrites.put, VeriTile.Dist.Complete,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.numRanks, VeriTile.Dist.Frontend.TritonDist.Cursor,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.mem, VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule, VeriTile.Triton.MemCell]
