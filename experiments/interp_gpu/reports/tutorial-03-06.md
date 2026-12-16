@@ -18,6 +18,14 @@ No second physical node is arranged for this project (user decision, 2026-11-12;
 
 All four batches below ran on the single-node NVIDIA H800 PCIe (`sm_90`, `nodes=1`) server with CUDA `12.6`, driver `565.57.01`, Python `3.11.17`, PyTorch `2.8.0+cu126`, Triton `3.7.1`, `triton_dist` `3.7.1+git7908e4ea`, NVSHMEM library `3.6.5`, and NVSHMEM bindings `0.3.0`. Each bundle was re-verified on the development side with [judge.py](../batches/tutorial-03-06/judge.py) (`--suite-ref fork/gpu-results`), checking `DONE`, manifest digest, request commit, environment pins, `nodes == 1`, topology labels, regenerated input hashes, per-repeat output hashes, and exact byte equality against standard-library references (zero tolerance; all BF16 sums have magnitude ≤ 256 and are exact in BF16).
 
+| Family | Bit-identical | Within-tolerance | Failed |
+| --- | ---: | ---: | ---: |
+| Tutorial 03 (`ag03`) | 8 | 0 | 0 |
+| Tutorial 06 (`rs06`) | 5 | 0 | 1 |
+| Total | 13 | 0 | 1 |
+
+The single failed Tutorial 06 run is the predicted host-index `IndexError`/`timeout` on unmodified `logical_nodes/tutorial_context`.
+
 | Batch | Issue | Test ID | Ranks | Launcher / Topology | Coverage class | GPU status | Repeats | Wall (s) | Dev-side verdict |
 | --- | --- | --- | ---: | --- | --- | --- | ---: | ---: | --- |
 | [`internode-logical-ag03-001`](../batches/internode-logical-ag03-001/batch.json) | [#434](https://github.com/VeriInfra-Lab/VeriTile-2/issues/434) | `one_node/push_1d` | 2 | `triton-dist` / none | `single_node_control` | `ok` | 2 | 36.547 | `equal` (exact) |

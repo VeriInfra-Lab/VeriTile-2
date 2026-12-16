@@ -74,7 +74,37 @@ LAUNCH_BINDINGS = [
 ]
 
 
-def check_launch(source, lean):
+# Root form of the repaired quotation (D3 inventory rows 0 and 6, #1534; coordinator tier A,
+# 2026-12-15): the two launch flags the host fixes are root lets instead of binders (the D2
+# RepairedCw precedent), the launch premise nnodes > 0 (P1, accepted 2026-12-12) guards the
+# kernel, and the declaration raises maxHeartbeats for the four specializations. check_launch
+# accepts exactly these names as missing binders; any other parameter drift is still refused.
+ROOT_LETS = [("launch_cooperative_grid", "Bool.true"), ("profiling", "Bool.false")]
+ROOT_PREMISE = "launch_positive [nnodes]"
+ROOT_FORM = [
+    ("    (launch_cooperative_grid has_input_off profiling : Bool) (num_warps",
+     "    (has_input_off : Bool) (num_warps"),
+    ("    Body :=\n  with_checked_dist_procedures [\n",
+     "    Body :=\n" + "".join(f"  let {name} : Bool := {value}\n" for name, value in ROOT_LETS)
+     + "  with_checked_dist_procedures [\n"),
+    ("      transpose_kernel := transposeBinding] in\n",
+     f"      transpose_kernel := transposeBinding] {ROOT_PREMISE} in\n"),
+]
+ROOT_HEARTBEATS = "set_option maxHeartbeats 240000000 in\n"
+
+
+def enable_root_form(fixture_body):
+    for old, new in ROOT_FORM:
+        if fixture_body.count(old) != 1:
+            raise ValueError("root form: quotation text not found once")
+        fixture_body = fixture_body.replace(old, new, 1)
+    if fixture_body.count(READING3_DEF) != 1:
+        raise ValueError("root form: kernel definition not found once in the quotation")
+    return fixture_body.replace(READING3_DEF, ROOT_HEARTBEATS + READING3_DEF, 1)
+
+
+def check_launch(source, lean, root_form=False):
+    check_warp_count(source)
     functions = {node.name: node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)}
     kernel = functions[KERNEL]
     names = [arg.arg for arg in kernel.args.args]
@@ -93,7 +123,14 @@ def check_launch(source, lean):
     for name in ("rank_in_row", "launch_cooperative_grid", "has_input_off", "profiling"):
         binder_types[name] = "Bool"
     binder_types["stage"] = "Int"
-    expected_args = [("payloadType", "SourceDType"), *((name, binder_types[name]) for name in names)]
+    lets = re.findall(r"\blet\s+(\w+)\s*:\s*Bool\s*:=\s*(\S+)\n", header)
+    premises = re.findall(r"\blaunch_positive\s*\[[^\]]*\]", header)
+    if len(re.findall(r"\blet\b", header)) != len(lets) or lets != (ROOT_LETS if root_form else []) \
+            or premises != ([ROOT_PREMISE] if root_form else []):
+        raise ValueError("Lean root lets or launch premise differ from the listed root form")
+    fixed = {name for name, _ in lets}
+    expected_args = [("payloadType", "SourceDType"),
+                     *((name, binder_types[name]) for name in names if name not in fixed)]
     if lean_args != expected_args:
         raise ValueError("Lean kernel parameter order or type differs from the pinned ABI")
     constexpr = [arg.arg for arg in kernel.args.args
@@ -139,6 +176,7 @@ def lean_errors(text):
 
 
 def check_diagnostics(fixture, expected="profiler recording requires ENABLE_PROFILING=False"):
+    """Pin the original quotation's first refusal."""
     returncode, errors = lean_errors(fixture)
     # #1476 step 1: the fixture binds the two pinned callees (D2's scan,
     # imported at D3 L40, and the shared transpose) with the checked procedure
@@ -149,10 +187,40 @@ def check_diagnostics(fixture, expected="profiler recording requires ENABLE_PROF
     # accept L164, and repeated `pid == 0` tests take the known arm. The first
     # refusal of the complete entry is now the profiler flag: the checked adapter accepts only a statically
     # false ENABLE_PROFILING, and the fixture keeps `profiling` a parameter.
-    # Pin the exact message.
+    # Pin the exact message. The repaired quotation fixes it by its root form (ROOT_FORM).
     if returncode != 1 or errors != [expected]:
         raise ValueError(f"unexpected full-source results: {returncode}, {errors}")
 
+
+# R0 (#1739, coordinator decision tier A): the gate builds the repaired quotation once as this
+# module (scripts/local_gate.sh), so the check reads its elaboration instead of re-elaborating it.
+FIXED_MODULE = "bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.SourceCasesFixed"
+
+
+def check_fixed_module(fixture, module):
+    """The compiled module is the checked fixture byte for byte."""
+    if module != fixture:
+        raise ValueError("SourceCasesFixed.lean differs from the checked SourceCasesFixed.lean.in")
+
+
+def fixed_module_controls(fixture):
+    """A one-byte drift between the module and the fixture is refused."""
+    drifted = fixture[:-1] + bytes([fixture[-1] ^ 1])
+    if not rejected(lambda: check_fixed_module(fixture, drifted), "differs from the checked"):
+        raise AssertionError("fixed module control accepted: one-byte drift")
+    return 1
+
+
+def read_fixed_module():
+    """Lake built the module from its current text (a build with errors leaves no trace), and its
+    kernel is read from the .olean."""
+    if subprocess.run(["lake", "build", "--no-build", FIXED_MODULE], cwd=ROOT,
+                      capture_output=True, check=False).returncode:
+        raise ValueError(f"{FIXED_MODULE} is not built from its current text; run its lake build first")
+    returncode, errors = lean_errors(f"import {FIXED_MODULE}\n"
+                                     f"#check @VeriTile.Bench.MoeAllToAllInterNode.{KERNEL}\n")
+    if returncode != 0 or errors:
+        raise ValueError(f"repaired quotation module does not provide the kernel: {returncode}, {errors}")
 
 L170_ARM = "world_size if rank_in_row else num_expert_per_rank"
 L171_ARM = "num_expert_per_rank if rank_in_row else world_size"
@@ -252,7 +320,8 @@ READER_POLL = ("            if src_node != node_id:\n"
 PAD_OFFS = "        offs = tl.arange(0, sig_pad_len)\n"
 PAD_ZERO = "        tl.store(signal_pad + offs, 0)\n"
 CAS_CLEAR = "        tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))\n"
-PE_BARRIER = "        libshmem_device.barrier_all_block()\n        if not rank_in_row:\n"
+# C8's window: the quiet and CTA barrier right after the zeroing branch (A13 reading 3).
+ZERO_WINDOW = "        libshmem_device.quiet()\n        __syncthreads()\n"
 PUSH_PUT_END = '                    tgt_relay,\n                )\n            membar(scope="gl")\n'
 FORWARD = (
     "        for fwd_src_node in range(nnodes):\n"
@@ -280,6 +349,7 @@ FWD_GET = ("                fwd_buffer + tl.cast((tgt_local_rank * nnodes + src_
            "                                     tl.int64) * token_len_elem_i64,\n"
            "                tl.cast(split_val, tl.int64) * token_len_bytes_i64,\n"
            "                rank,\n")
+TOKENS_END = "            st(send_recv_num_tokens + stage * 2 + 1, num_recv_tokens, scope='gpu', semantic='release')\n"
 PULL_SOURCE = ("                transfer_buffer + tl.cast(src_node * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64,\n"
                "                tl.cast(split_val, tl.int64) * token_len_bytes_i64,\n"
                "                tgt_transfer_rank,\n")
@@ -309,18 +379,21 @@ REPAIRS = [
     # C7: issuer quiet before the closing grid rendezvous.
     ("C7", "L308", [(GRID + "    if pid == 0:\n", QUIET + GRID + "    if pid == 0:\n")]),
     # C8 (owner (9) item 7, Q4 (b)): thread 0 zeroes every signal word with
-    # signal_op SET; quiet completes the SETs before the L142 PE barrier. The
-    # plain vector store goes: it cleared only the CAS words, whose one user C15
-    # deletes (owner 2026-12-11, #1451 Q-a (b)). Its index vector `offs` (L141)
-    # goes with it, as it had no other use (owner 2026-12-13, A13 reading 3).
+    # signal_op SET. The plain vector store goes: it cleared only the CAS words,
+    # whose one user C15 deletes (owner 2026-12-11, #1451 Q-a (b)). Its index
+    # vector `offs` (L141) goes with it, as it had no other use (owner
+    # 2026-12-13, A13 reading 3). The zeroing is followed immediately by a quiet,
+    # which completes the SETs, and a CTA barrier, before the L140 store and the
+    # L142 PE barrier (owner 2026-12-13 list 18 item 1a: entry (b) of reading 3
+    # takes entry (a)'s one-quiet window).
     ("C8", "L139-142", [
         (PAD_OFFS + PAD_ZERO,
          "        if thread_idx == 0:\n"
          "            for zero_word in range(1 + nnodes):\n"
          "                libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"
          "            for zero_word in range(local_world_size):\n"
-         "                libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"),
-        (PE_BARRIER, "        libshmem_device.quiet()\n" + PE_BARRIER)]),
+         "                libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"
+         + ZERO_WINDOW)]),
     # C9: names for the relay's descriptor words (the per_node_offsets
     # parameter's region, unused by the pin, grown to 2 * nsplits by H1), the
     # reader's forward words (spare signal-pad words) and the forward slots
@@ -365,6 +438,13 @@ REPAIRS = [
     # barrier. Not a defect fix: after C11 it orders no data. Applied after C4
     # and C11, which insert before it. The L273 `.sys` membar stays.
     ("C15", "L272", [(CAS, "")]),
+    # C16 (owner list 24, 2026-12-14: probe as a deviation; accepted in owner list 29;
+    # #1534 row 5, option (b')): a CTA barrier right
+    # after thread 0's token-count branch, where the pinned CAS block barrier that C15
+    # deletes ended with one. Not a defect fix: the CTA work after it does not touch
+    # send_recv_num_tokens. The front end requires it as the closing barrier of the
+    # thread-0 implicit region (A14), read as that region's closer on a lane-source path.
+    ("C16", "L271", [(TOKENS_END, TOKENS_END + "        __syncthreads()\n")]),
     # H1: the descriptor region (C9/C10) needs 2 * nsplits words.
     ("H1", "L360, L369, L437", [
         ("        assert self.split_meta_buf.numel() >= 9 * self.nsplits\n",
@@ -388,7 +468,7 @@ REPAIRS = [
 ]
 HOST = {"H1", "H2"}
 # Non-repair changes: front-end spellings that fix no defect and leave the
-# program unchanged. Listed apart from C1-C15/H1-H2, applied after them.
+# program unchanged. Listed apart from C1-C16/H1-H2, applied after them.
 CAST = "(tl.cast(nsplits, tl.int32) - 1)"
 NON_REPAIRS = [
     # N1 (#1534 refusal 3, coordinator decision 3c): the front end lowers
@@ -423,11 +503,79 @@ FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) an
                  "SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its "
                  "reader with put, quiet and signal, the reader waits on its own words and reads its own memory, "
                  "host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted "
-                 "(owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py); "
+                 "(owner 2026-12-11, #1451 Q-a (b)), a CTA barrier closing thread 0's token-count branch in its place "
+                 "(#1534 row 5; a deviation, probed under owner list 24 and accepted by the owner in list 29, 2026-12-14) (C1-C16, H1-H2 in check_sources.py); "
                  "non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L267-271, "
                  "rank_major_in_splits chosen once at L137 (L155 dropped)")
-FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 and non-repairs N1-N2 in check_sources.py); "
-                         "the two pinned callees bound as checked procedures")
+FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C16 and non-repairs N1-N2 in check_sources.py); "
+                         "the two pinned callees bound as checked procedures; reading 4 enabled (READING4_OPTION); "
+                         "root form (ROOT_FORM): cooperative launch and disabled profiling as root lets, "
+                         "launch premise nnodes > 0, maxHeartbeats 240000000")
+# Reading 4 (warp-strided puts, D3 decision page §5 item 2; clause 134fba6c…, signed 2026-12-15): the
+# repaired quotation is one of the two places scripts/check_implicit_region_exceptions.py
+# allows the option. It is a Lean-only change of the quotation, not of the source.
+READING4_OPTION = "set_option tritonDist.warpStridedPuts true in\n"
+READING4_DEF = f"def {KERNEL}\n"
+# The positive control of reading 4 is this source block (fixed L195-L214), verbatim.
+READING4_TEST = ROOT / "tests/lean/dist/WarpStridedPuts.lean"
+READING4_LOOP = (195, 214)
+
+
+def enable_reading4(fixture_body):
+    if fixture_body.count(READING4_DEF) != 1:
+        raise ValueError("reading 4: kernel definition not found once in the quotation")
+    return fixture_body.replace(READING4_DEF, READING4_OPTION + READING4_DEF, 1)
+
+
+def check_warp_count(source):
+    """Reading 4 cover condition (i): the kernel declares a constexpr named exactly
+    `num_warps`, the launch passes `num_warps=32` once, and nothing selects warp
+    specialization (which overrides the warp count). That the CTA then has
+    `num_warps` warps is Triton's launcher, an assumption (A14 lists the
+    launched block size as not checked)."""
+    tree = ast.parse(source)
+    kernel = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == KERNEL)
+    constexpr = [arg.arg for arg in kernel.args.args
+                 if arg.annotation is not None and ast.unparse(arg.annotation) == "tl.constexpr"]
+    if constexpr.count("num_warps") != 1:
+        raise ValueError("reading 4: the kernel must declare the constexpr parameter num_warps once")
+    launches = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Subscript) and ast.unparse(node.func.value) == KERNEL]
+    passed = [ast.unparse(kw.value) for call in launches for kw in call.keywords if kw.arg == "num_warps"]
+    if len(launches) != 1 or passed != ["32"]:
+        raise ValueError("reading 4: the launch must pass num_warps=32 once")
+    special = {"warp_specialize", "num_consumer_groups", "num_buffers_warp_spec"}
+    if any(isinstance(node, ast.keyword) and node.arg in special for node in ast.walk(tree)):
+        raise ValueError("reading 4: warp specialization would override the warp count")
+
+
+def check_reading4_control(fixed):
+    """The positive control in the test file is the fixed source's exchange loop."""
+    first, last = READING4_LOOP
+    block = "\n".join(fixed.split("\n")[first - 1:last]) + "\n"
+    if not block.startswith("    if pid == 0:\n        for tgt_rank in range(warp_id, world_size, num_warps):"):
+        raise ValueError("reading 4: fixed L195-L214 is no longer the warp-strided exchange loop")
+    test = READING4_TEST.read_text()
+    start = test.find("def d3Exchange ")
+    if start < 0 or block not in test[start:test.find("\ndef ", start + 1)]:
+        raise ValueError("reading 4: the positive control no longer quotes fixed L195-L214 verbatim")
+
+
+def reading4_controls(fixed):
+    """Each mutation of the launch or the kernel is refused by check_warp_count."""
+    body = split_header(fixed)[1]
+    cases = [
+        (body.replace("        num_warps=32,\n", "        num_warps=16,\n", 1), "num_warps=32 once"),
+        (body.replace("        num_warps=32,\n", "", 1), "num_warps=32 once"),
+        (body.replace("    num_warps: tl.constexpr = 32,\n", "    n_warps: tl.constexpr = 32,\n", 1),
+         "constexpr parameter num_warps"),
+        (body.replace("        num_warps=32,\n", "        num_warps=32,\n        warp_specialize=True,\n", 1),
+         "warp specialization"),
+    ]
+    for text, reason in cases:
+        if text == body or not rejected(lambda: check_warp_count(text), reason):
+            raise AssertionError(f"reading 4 launch control accepted: {reason}")
+    return len(cases)
 
 
 def apply_repairs(text, skip=None, host=True):
@@ -439,6 +587,79 @@ def apply_repairs(text, skip=None, host=True):
                 raise ValueError(f"{name}: original text not found exactly once")
             text = text.replace(old, new, 1)
     return text
+
+
+# A13 reading 3 (#1476, C8 and C11; signed 2026-12-15, owner list 34): the repaired quotation is one of the
+# places scripts/check_implicit_region_exceptions.py allows the option. It is a Lean-only change
+# of the quotation, not of the source.
+READING3_OPTION = ("-- A13 reading 3 (#1476, C8 and C11; signed 2026-12-15, owner list 34); Coverage allowlist in\n"
+                   "-- scripts/check_implicit_region_exceptions.py.\n"
+                   "set_option tritonDist.a13Reading3 true in\n")
+READING3_DEF = f"def {KERNEL}\n"
+
+
+def enable_reading3(fixture_body):
+    if fixture_body.count(READING3_DEF) != 1:
+        raise ValueError("reading 3: kernel definition not found once in the quotation")
+    return fixture_body.replace(READING3_DEF, READING3_OPTION + READING3_DEF, 1)
+
+
+# A13 reading (b′) (D3 row 5, C16; owner list 24, 2026-12-14: probe as a deviation; signed
+# with C16 accepted in owner list 29): the repaired quotation is one of the places
+# scripts/check_implicit_region_exceptions.py allows the option. A Lean-only change of the quotation.
+READINGB5_OPTION = ("-- A13 reading (b′) (D3 row 5, C16; signed 2026-12-14, owner list 29); Coverage allowlist in\n"
+                    "-- scripts/check_implicit_region_exceptions.py.\n"
+                    "set_option tritonDist.a13ReadingB5 true in\n")
+# The positive control of reading (b′) is this source block (fixed L268-L290), verbatim.
+READINGB5_TEST = ROOT / "tests/lean/dist/CheckedLaneScope.lean"
+READINGB5_BLOCK = (268, 290)
+
+
+def enable_reading_b5(fixture_body):
+    if fixture_body.count(READING3_DEF) != 1:
+        raise ValueError("reading (b′): kernel definition not found once in the quotation")
+    return fixture_body.replace(READING3_DEF, READINGB5_OPTION + READING3_DEF, 1)
+
+
+def check_reading_b5_control(fixed):
+    """The positive control in the test file is the fixed source's token-count branch with its
+    C16 barrier, between the D2 scan's closing barrier and the relay wait."""
+    first, last = READINGB5_BLOCK
+    lines = fixed.split("\n")[first - 1:last]
+    block = "\n".join(lines) + "\n"
+    if (lines[0] != "        __syncthreads()" or lines[1] != "        single_block_prefix_sum_kernel_scan_scan("
+            or lines[11] != "        if thread_idx == 0:" or lines[20] != "        __syncthreads()"):
+        raise ValueError("reading (b′): fixed L268-L290 is no longer the scan, the token-count branch and C16")
+    test = READINGB5_TEST.read_text()
+    start = test.find("def d3TokenCloser ")
+    if start < 0 or block not in test[start:test.find("\ndef ", start + 1)]:
+        raise ValueError("reading (b′): the positive control no longer quotes fixed L268-L290 verbatim")
+
+
+def root_form_controls(fixed, fixed_fixture):
+    """check_launch accepts only the listed root lets and premise: each mutation is refused."""
+    body = split_header(fixed)[1]
+    lets = "".join(f"  let {name} : Bool := {value}\n" for name, value in ROOT_LETS)
+    cases = [
+        # An unlisted parameter turned into a root let, and one dropped outright.
+        (fixed_fixture.replace("    (has_input_off : Bool) (num_warps", "    (num_warps", 1)
+         .replace(lets, lets + "  let has_input_off : Bool := Bool.false\n", 1), "root lets"),
+        (fixed_fixture.replace("    (has_input_off : Bool) (num_warps", "    (num_warps", 1), "parameter order"),
+        (fixed_fixture.replace("let profiling : Bool := Bool.false", "let profiling : Bool := Bool.true", 1),
+         "root lets"),
+        (fixed_fixture.replace("  let launch_cooperative_grid : Bool := Bool.true\n", "", 1), "root lets"),
+        (fixed_fixture.replace("    (has_input_off : Bool) (num_warps",
+                               "    (launch_cooperative_grid has_input_off : Bool) (num_warps", 1),
+         "parameter order"),
+        (fixed_fixture.replace(f" {ROOT_PREMISE} in", " in", 1), "launch premise"),
+        (fixed_fixture.replace(ROOT_PREMISE, "launch_positive [world_size]", 1), "launch premise"),
+    ]
+    for text, reason in cases:
+        if text == fixed_fixture or not rejected(lambda: check_launch(body, text, root_form=True), reason):
+            raise AssertionError(f"root form control accepted: {reason}")
+    if not rejected(lambda: check_launch(body, fixed_fixture), "root form"):
+        raise AssertionError("root form accepted without the root-form flag")
+    return len(cases) + 1
 
 
 def split_header(text):
@@ -511,7 +732,8 @@ def verify_repair_semantics(source):
     if (walk_calls(kernel, "ld_acquire") or walk_calls(kernel, "dl.symm_at")
             or any(isinstance(n, ast.While) for n in ast.walk(kernel))):
         raise ValueError("a plain or peer-word poll remains")  # C3, C6
-    # C8: no plain store reaches a signal word; thread 0 zeroes them with SET; quiet before the PE barrier.
+    # C8: no plain store reaches a signal word; thread 0 zeroes them with SET; the
+    # branch is followed immediately by a quiet and a CTA barrier, before the PE barrier.
     setup = next(s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
                  and any(is_call(t, "libshmem_device.barrier_all_block") for t in s.body))
     # Every name bound to a signal-pad address (signal_pad and its aliases at L133);
@@ -520,7 +742,8 @@ def verify_repair_semantics(source):
                             and len(s.targets) == 1 and ast.unparse(s.value).split(" + ")[0] == "signal_pad"}
     stores = [ast.unparse(c) for name in ("tl.store", "st") for c in walk_calls(kernel, name)
               if c.args and ast.unparse(c.args[0]).split(" + ")[0] in pad]
-    zero = [s for s in setup.body if isinstance(s, ast.If) and ast.unparse(s.test) == "thread_idx == 0"]
+    zero = [s for s in setup.body if isinstance(s, ast.If) and ast.unparse(s.test) == "thread_idx == 0"
+            and walk_calls(s, "libshmem_device.signal_op")]
     pe = next(i for i, t in enumerate(setup.body) if is_call(t, "libshmem_device.barrier_all_block"))
     want = ["for zero_word in range(1 + nnodes):\n    libshmem_device.signal_op(signal_pad + zero_word, 0, "
             "libshmem_device.NVSHMEM_SIGNAL_SET, rank)",
@@ -528,8 +751,11 @@ def verify_repair_semantics(source):
             "libshmem_device.NVSHMEM_SIGNAL_SET, rank)"]
     if (stores
             or len(zero) != 1 or [ast.unparse(s) for s in zero[0].body] != want
-            or setup.body.index(zero[0]) > pe or not is_call(setup.body[pe - 1], "libshmem_device.quiet")):
-        raise ValueError("signal words must be zeroed by signal_op SET and completed before the PE barrier")
+            or not (setup.body.index(zero[0]) + 2 < pe
+                    and is_call(setup.body[setup.body.index(zero[0]) + 1], "libshmem_device.quiet")
+                    and is_call(setup.body[setup.body.index(zero[0]) + 2], "__syncthreads"))):
+        raise ValueError("signal words must be zeroed by signal_op SET, followed immediately by a quiet and a CTA "
+                         "barrier before the PE barrier")
     # C2 + C10: the pushed data and both descriptors precede the push quiet, then a CTA barrier, then the signal.
     tail, k = signal_tail(kernel, "per_node_data_signal + node_id")
     puts_completed_before(tail, k, "the relay signal must follow every pushing thread's quiet and a CTA barrier")
@@ -545,6 +771,20 @@ def verify_repair_semantics(source):
                                      "libshmem_device.NVSHMEM_CMP_EQ", "2 * world_size"):
         raise ValueError("CTA 0 must first wait on the metadata word with a SHMEM-family wait")  # C3
     block = cta0[0].body
+    tokens = [i for i, t in enumerate(block) if isinstance(t, ast.If) and ast.unparse(t.test) == "thread_idx == 0"
+              and any(ast.unparse(c.args[0]).startswith("send_recv_num_tokens") for c in walk_calls(t, "st"))]
+    if len(tokens) != 1 or tokens[0] + 1 >= len(block) or not is_call(block[tokens[0] + 1], "__syncthreads"):
+        raise ValueError("thread 0's token-count branch must be followed immediately by a CTA barrier")  # C16
+    # C16 is not a defect fix: no CTA work after the branch names send_recv_num_tokens or an alias of it.
+    roots, size = {"send_recv_num_tokens"}, 0
+    while size != len(roots):
+        size = len(roots)
+        roots |= {n.id for a in ast.walk(kernel) if isinstance(a, ast.Assign)
+                  and any(isinstance(v, ast.Name) and v.id in roots for v in ast.walk(a.value))
+                  for t in a.targets for n in ast.walk(t) if isinstance(n, ast.Name)}
+    later = block[tokens[0] + 1:] + body[body.index(cta0[0]) + 1:]
+    if any(isinstance(n, ast.Name) and n.id in roots for s in later for n in ast.walk(s)):
+        raise ValueError("no CTA work after thread 0's token-count branch may name send_recv_num_tokens")  # C16
     waits = [i for i, t in enumerate(block) if is_wait_loop(t, "range(nnodes)", "per_node_data_signal",
                                                             "libshmem_device.NVSHMEM_CMP_GE", "num_pid - 1")]
     if len(waits) != 1:
@@ -591,6 +831,15 @@ def verify_repair_semantics(source):
                 if isinstance(n, ast.Name) and id(n) not in remote} & metadata
         if used:
             raise ValueError(f"exchanged metadata used before the SHMEM-family wait: {sorted(used)}")
+    # C11's window (A13 reading 3, owner list 18 item 1e): the signal branch is the last
+    # statement of CTA 0's `if pid == 0` block, and the next kernel statement, outside
+    # that block, is the issuer's quiet, followed immediately by the grid barrier.
+    # Checked last: the second P8 control reads metadata at that spot.
+    after_cta0 = body.index(cta0[0]) + 1
+    if (fk != len(block) - 1 or not is_call(body[after_cta0], "libshmem_device.quiet")
+            or not is_call(body[after_cta0 + 1], "barrier_on_this_grid")):
+        raise ValueError("the forward signal must end CTA 0's block, followed immediately by the issuer's quiet "
+                         "and the grid barrier")
 
 
 def verify_host(source):
@@ -611,6 +860,45 @@ def verify_host(source):
         raise ValueError("host forward slots differ")  # H2
 
 
+# D3 Result launch premise (owner lists 23 item 16 and 24 item 4): the five metadata
+# parameters are the slices [2k*n, (2k+2)*n), n = nsplits, of one split_meta_buf of
+# 10 * n words (fixed L403-L407, L476; launch L574-L578), and transfer_buffer is all of
+# data_meta_buf, of which input is one slice (L420-L422; launch L586-L587). The front end
+# takes distinct pointer parameters to be disjoint (reading 4, and reading 5 if adopted); every
+# access staying in its own slice is the premise itself and is not checked here.
+SEGMENTS = ["in_splits_offsets", "trans_in_splits_offsets", "recv_splits_offsets",
+            "out_splits_offsets", "per_node_offsets"]
+SEGMENT_STMTS = [f"self.{name} = self.split_meta_buf[{f'{2 * k} * self.nsplits' if k else '0'}:"
+                 f"{2 * k + 2} * self.nsplits]" for k, name in enumerate(SEGMENTS)]
+DATA_STMTS = ["self.send_data = self.data_meta_buf[self.nnodes * self.max_recv_elem_per_rank:(self.nnodes + 1) * "
+              "self.max_recv_elem_per_rank]", "self.transfer_buffer = self.data_meta_buf"]
+
+
+def check_segments(source):
+    """Each metadata slice, send_data and transfer_buffer is assigned exactly once, as pinned."""
+    assigned = [ast.unparse(node) for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Attribute) and t.attr in {*SEGMENTS, "send_data", "transfer_buffer"}
+                        for t in node.targets)]
+    if sorted(assigned) != sorted(SEGMENT_STMTS + DATA_STMTS):
+        raise ValueError("host segment slicing differs from the launch premise")
+
+
+def segment_controls(fixed):
+    """An overlapping slice or a second binding of a segment is refused."""
+    body = split_header(fixed)[1]
+    cases = [
+        body.replace("self.split_meta_buf[2 * self.nsplits:4 * self.nsplits]",
+                     "self.split_meta_buf[0:2 * self.nsplits]", 1),
+        body.replace("        self.local_store_offset =",
+                     "        self.recv_splits_offsets = self.in_splits_offsets\n        self.local_store_offset =", 1),
+        body.replace("self.transfer_buffer = self.data_meta_buf\n", "self.transfer_buffer = self.send_data\n", 1),
+    ]
+    for text in cases:
+        if text == body or not rejected(lambda: check_segments(text), "segment slicing"):
+            raise AssertionError("host segment control accepted")
+    return len(cases)
+
+
 def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
     header, body = split_header(fixed)
     pinned_header, pinned = split_header(original)
@@ -620,11 +908,11 @@ def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
         raise ValueError("repaired source differs from the listed repairs")
     fixture_header, fixture_body = split_header(fixture)
     if split_header(fixed_fixture) != ([*fixture_header[:2], f"-- Changes: {FIXED_FIXTURE_CHANGES}"],
-                                       apply_repairs(fixture_body, host=False)):
+                                       enable_reading4(enable_reading3(enable_reading_b5(enable_root_form(apply_repairs(fixture_body, host=False)))))):
         raise ValueError("repaired quotation differs from the listed repairs")
     verify_repair_semantics(body)
     verify_host(body)
-    check_launch(body, fixed_fixture)
+    check_launch(body, fixed_fixture, root_form=True)
     return check(body, lean + "\n" + fixed_fixture, KERNEL, KERNEL, "interNodeSignature", SIGNATURE)
 
 
@@ -644,7 +932,8 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
                "C7": "follow the issuer's quiet", "C8": "zeroed by signal_op SET",
                "C9": "names differ", "C10": "size and relay offset", "C11": "expected one signal on fwd_signal",
                "C12": "own forward words", "C13": "own forward slots", "C14": "own metadata word",
-               "C15": "CAS barrier must be deleted", "H1": "descriptor region",
+               "C15": "CAS barrier must be deleted", "C16": "token-count branch must be followed immediately",
+               "H1": "descriptor region",
                "H2": "forward slots differ"}
     for name, *_ in REPAIRS:
         check_ = verify_host if name in HOST else verify_repair_semantics
@@ -656,6 +945,8 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
     # M6 and M6b put the removed `offs` back before the C8 branch, with a clear through it.
     ZERO_BRANCH = "        if thread_idx == 0:\n            for zero_word in range(1 + nnodes):\n"
     fwd_quiet = "                )\n        libshmem_device.quiet()\n        __syncthreads()\n        if thread_idx == 0:\n"
+    # M7-M8 (owner list 18 item 1d) put work into C8's window; M9 (item 1e) into C11's.
+    zero_window = ZERO_WINDOW + "        last_stage"
     mutations = [
         # M1: C2's quiet moved before the push loop, so the puts are no longer completed before the signal.
         ("M1", body.replace('            membar(scope="gl")\n            libshmem_device.quiet()\n',
@@ -680,6 +971,21 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
                              + "        tl.store(intra_barrier_signal + offs, 0, mask=offs < local_world_size)\n"
                              + ZERO_BRANCH, 1),
          "zeroed by signal_op SET"),
+        # M7: a data-dependent branch between the zeroing branch and its quiet.
+        ("M7", body.replace(zero_window, "        if ld(in_splits) > 0:\n            tl.store(send_recv_num_tokens, 0)\n"
+                            + zero_window, 1), "zeroed by signal_op SET"),
+        # M8: an ordinary write by thread 0 between the quiet and the CTA barrier.
+        ("M8", body.replace(zero_window, zero_window.replace(
+            "        __syncthreads()\n", "        if thread_idx == 0:\n            tl.store(send_recv_num_tokens, 0)\n"
+            "        __syncthreads()\n"), 1), "zeroed by signal_op SET"),
+        # M9: a scalar binding after the forward signal, inside CTA 0's block (before the quiet outside it).
+        ("M9", body.replace(FORWARD, FORWARD + "        fwd_done = 1\n", 1), "followed immediately by the issuer's quiet"),
+        # M10 (delta pre-review R1): CTA 0 reads a token count after C16's barrier, so C16 would
+        # order more than thread 0's own stores; the disjointness check refuses it.
+        ("M10", body.replace("        __syncthreads()\n        for relay_src_node in range(nnodes):\n",
+                             "        __syncthreads()\n        tokens_probe = ld(send_recv_num_tokens + stage * 2)\n"
+                             "        for relay_src_node in range(nnodes):\n", 1),
+         "may name send_recv_num_tokens"),
     ]
     for label, text, reason in mutations:
         if text == body or not rejected(lambda: verify_repair_semantics(text), reason):
@@ -773,9 +1079,16 @@ def check_repaired_slices(fixed, cuts_lean, neg_lean):
     if c8_s != unparse_stmts(zero_if.body):
         raise ValueError("c8ZeroSlice does not match fixed C8 signal_op SET loops")
 
-    # 2. openPeBarSlice: C8 quiet + opening PE barrier (fixed L153-154)
-    if unparse_stmts(slice_stmts(cuts_lean, "openPeBarSlice")) != unparse_stmts(setup.body[pe_idx - 1:pe_idx + 1]):
-        raise ValueError("openPeBarSlice does not match fixed L153-154")
+    # 2. openPeBarSlice: C8 quiet + opening PE barrier (fixed L150, L154). Between them stand
+    # exactly C8's CTA barrier and the local stage reset (#1621); the slice leaves them out, as
+    # c11QuietSignalSlice leaves out C11's CTA barrier.
+    q_idx = setup.body.index(zero_if) + 1
+    if unparse_stmts(slice_stmts(cuts_lean, "openPeBarSlice")) != unparse_stmts([setup.body[q_idx], setup.body[pe_idx]]):
+        raise ValueError("openPeBarSlice does not match fixed L150, L154")
+    if unparse_stmts(setup.body[q_idx + 1:pe_idx]) != [
+            "__syncthreads()", "last_stage = (stage + total_stages - 1) % total_stages",
+            "tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)"]:
+        raise ValueError("openPeBarSlice: fixed L151-153 between C8's quiet and the PE barrier changed")
 
     # 3. gr1Slice: C1 quiet + GR1 (cooperative True) + membar("gl") (fixed L190-192)
     gr1_src = [norm_src(ast.unparse(s), [("launch_cooperative_grid", "True")])
@@ -877,8 +1190,38 @@ def check_repaired_slices(fixed, cuts_lean, neg_lean):
     return 14
 
 
+READING3_QUOTES = (
+    # (test declaration, C8 or C11 block of the fixed source; each must occur once)
+    ("r3C8Repaired", r"    if pid == 0:\n        if thread_idx == 0:\n            for zero_word in range\(1 \+ nnodes\):\n"
+                     r"(?:.*\n)*?        __syncthreads\(\)\n"),
+    ("r3C11Repaired", r"        libshmem_device\.quiet\(\)\n        __syncthreads\(\)\n        if thread_idx == 0:\n"
+                      r"            for fwd_local_rank in range\(local_world_size\):\n(?:.*\n)*?"
+                      r"    barrier_on_this_grid\(grid_barrier_signal, launch_cooperative_grid\)\n"),
+)
+
+
+def check_reading3_quotes(fixed, tests_lean):
+    """The accepted A13 reading 3 tests quote the fixed C8 and C11 blocks verbatim (owner list 19)."""
+    lines = []
+    for name, pattern in READING3_QUOTES:
+        found = list(re.finditer(pattern, fixed))
+        if len(found) != 1:
+            raise ValueError(f"{name}: expected one block in the fixed source, found {len(found)}")
+        block = found[0].group(0)
+        match = re.search(rf"\bdef {name}\b[\s\S]*?\btriton \{{\n([\s\S]*?)\n  \}}", tests_lean)
+        if not match or block not in match.group(1) + "\n":
+            raise ValueError(f"{name}: the test no longer quotes the fixed block verbatim")
+        first = fixed.count("\n", 0, found[0].start()) + 1
+        lines.append(f"{name} L{first}-L{first + block.count(chr(10)) - 1}")
+    # Control: a changed C11 loop header in the source must fail the pin.
+    changed = fixed.replace("for fwd_local_rank in range(local_world_size):", "for fwd_local_rank in range(nnodes):", 1)
+    if changed == fixed or not rejected(lambda: check_reading3_quotes(changed, tests_lean), "r3C11Repaired"):
+        raise AssertionError("reading-3 quote control accepted: C11 loop header changed")
+    return lines
+
+
 def repaired_slice_controls(fixed, cuts_lean, neg_lean):
-    """Three rejection controls on check_repaired_slices."""
+    """Four rejection controls on check_repaired_slices."""
     no_c11_quiet = cuts_lean.replace("    libshmem_device.quiet()\n    for fwd_local_rank",
                                      "    for fwd_local_rank", 1)
     no_c4_wait = cuts_lean.replace(
@@ -898,7 +1241,17 @@ def repaired_slice_controls(fixed, cuts_lean, neg_lean):
             lambda: check_repaired_slices(fixed, c_text, n_text), reason
         ):
             raise AssertionError(f"repaired-slice control accepted: {label}")
-    return len(cases)
+    # C8 in its order before #1621: the stage reset, then quiet directly before the PE barrier.
+    old_c8 = fixed.replace(
+        "        libshmem_device.quiet()\n        __syncthreads()\n"
+        "        last_stage = (stage + total_stages - 1) % total_stages\n"
+        "        tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)\n",
+        "        last_stage = (stage + total_stages - 1) % total_stages\n"
+        "        tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)\n"
+        "        libshmem_device.quiet()\n", 1)
+    if old_c8 == fixed or not rejected(lambda: check_repaired_slices(old_c8, cuts_lean, neg_lean), "openPeBarSlice"):
+        raise AssertionError("repaired-slice control accepted: C8 quiet after the stage reset")
+    return len(cases) + 1
 
 
 def main():
@@ -929,20 +1282,39 @@ def main():
     fixed_fixture = (HERE / "SourceCasesFixed.lean.in").read_text()
     repaired = verify_fixed(original, fixed, fixture, fixed_fixture, lean)
     controls = repair_controls(original, fixed, fixture, fixed_fixture, lean)
-    check_diagnostics(fixed_fixture)
+    check_segments(split_header(fixed)[1])
+    segment_ctl = segment_controls(fixed)
+    check_fixed_module((HERE / "SourceCasesFixed.lean.in").read_bytes(), (HERE / "SourceCasesFixed.lean").read_bytes())
+    module_controls = fixed_module_controls((HERE / "SourceCasesFixed.lean.in").read_bytes())
+    read_fixed_module()
+    check_reading4_control(fixed)
+    check_reading_b5_control(fixed)
+    launch_controls = reading4_controls(fixed)
+    root_controls = root_form_controls(fixed, fixed_fixture)
     print(f"Repaired source: {len(REPAIRS)} listed repairs, {repaired['statements']} top-level statements match "
           f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and every signal, "
-          f"SHMEM-family waits, signal words zeroed by SET, the relay forwards after its own wait, the reader waits "
+          f"SHMEM-family waits, signal words zeroed by SET with a quiet and a CTA barrier right after, the relay forwards after its own wait, the reader waits "
           f"on its own words and reads its own memory, metadata read only after the wait (P8); host buffers grown; "
-          f"no L272 CAS barrier and no plain store to a signal word (C15).")
+          f"no L272 CAS barrier and no plain store to a signal word (C15); a CTA barrier right after thread 0's "
+          f"token-count branch (C16).")
     print(f"Non-repair changes: {len(NON_REPAIRS)} listed, not defect fixes: "
           + "; ".join(f"{name} ({where})" for name, where, _ in NON_REPAIRS)
           + " (N1: explicit int32 cast of nsplits in `p + nsplits - 1`; N2: constexpr table choice at L137 "
             "instead of the L155 runtime-arm rebinding) for the front end (#1534); program unchanged.")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
-          f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
-    print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
-          "every repair site follows it.")
+          f"M7-M9 (work in the C8 and C11 windows), M10 (a later read of send_recv_num_tokens), M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
+    print(f"Reading 4 cover condition (i): constexpr num_warps declared once, launch num_warps=32 once, "
+          f"no warp specialization; {launch_controls} launch mutations refused; the positive control in "
+          f"{READING4_TEST.relative_to(ROOT)} quotes fixed L195-L214 verbatim.")
+    print(f"Reading (b′): the positive control d3TokenCloser in {READINGB5_TEST.relative_to(ROOT)} quotes "
+          f"fixed L268-L290 (the D2 scan, the token-count branch, C16 and the relay wait) verbatim.")
+    print(f"Launch premise: {len(SEGMENTS)} metadata slices of split_meta_buf, send_data and transfer_buffer "
+          f"bound once as pinned (fixed L403-L407, L420-L422); {segment_ctl} host mutations refused.")
+    print(f"Root form: {', '.join(name for name, _ in ROOT_LETS)} as root lets ({', '.join(v for _, v in ROOT_LETS)}), "
+          f"{ROOT_PREMISE}, maxHeartbeats 240000000; {root_controls} parameter-drift controls refused.")
+    print(f"Repaired Lean module: SourceCasesFixed.lean is SourceCasesFixed.lean.in byte for byte "
+          f"({module_controls} one-byte drift control refused); Lake built it from that text without errors "
+          f"(all four rank_in_row/has_input_off specializations) and its kernel is read from the module.")
 
     cuts_lean = (HERE / "Proofs/RepairedSourceCuts.lean").read_text()
     neg_lean = (HERE / "Proofs/RepairedSourceNegative.lean").read_text()
@@ -951,6 +1323,8 @@ def main():
     print(f"Compiled repaired slices (#1534): {slice_count} compiled slices (11 verbatim + 3 specialized) in Proofs/RepairedSourceCuts.lean "
           f"(plus C2 negative control hop1PushTailNoQuietSlice in Proofs/RepairedSourceNegative.lean) match "
           f"all_to_all_vdev_2d_offset_inter_node_fixed.py; {slice_controls} slice rejection controls rejected.")
+    quotes = check_reading3_quotes(fixed, (ROOT / "tests/lean/dist/CheckedLaneScope.lean").read_text())
+    print(f"A13 reading 3: accepted tests quote the fixed blocks verbatim ({', '.join(quotes)}); 1 control rejected.")
 
 
 if __name__ == "__main__":

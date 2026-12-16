@@ -6,25 +6,59 @@ documents/GpuExchangeProtocol.md: `request_dir` holds `batch.json`,
 the development-side reference outputs, either as a directory with
 `<test-id>/<name>.tensor` files or as a mapping `{test id: {name: Tensor}}`.
 
-The result is JSON-serialisable: `batch_id`, `passed` and `rows`. A test whose
-status is `ok` gets one row per output and reference it is compared with:
-`reference`, and `torch` when the bundle holds `ref/<name>.tensor`. Any other
-status gives a single non-passing row with `output: None`, even with no
-declared outputs. An ok test without declared outputs also gets a non-passing row.
-A missing tensor or no reference gives a non-passing output
-row. Nothing from the bundle is taken as a verdict. `render` turns the result
-into Markdown.
+The result is JSON-serialisable: `batch_id`, `passed`, `families`, `summary`
+and `rows`. `families` reports mutually exclusive counts of `bit_identical`,
+`within_tolerance` and `failed` rows per family (derived from the first `/`
+prefix of `test['id']`, or `batch_id` when no `/` is present); `summary` gives
+the batch-wide totals. A test whose status is `ok` gets one row per output and
+reference it is compared with: `reference`, and `torch` when the bundle holds
+`ref/<name>.tensor`. Any other status gives a single non-passing row with
+`output: None`, even with no declared outputs. An ok test without declared
+outputs also gets a non-passing row. A missing tensor or no reference gives a
+non-passing output row. Nothing from the bundle is taken as a verdict. `render`
+turns the result into Markdown, including the per-family summary table.
 """
 import json
 import os
 from pathlib import Path
 
+from gpurun.platform_facts import require_platform
+
 from . import tensorfile
 from .compare import compare
 
 COLUMNS = ('footprint', 'exact', 'nan_inf', 'gate', 'strict', 'max_abs', 'max_rel', 'max_ulp')
+SUMMARY_HEADER = ('Family', 'Bit-identical', 'Within-tolerance', 'Failed')
 HEADER = ('Test', 'Output', 'GPU status', 'Against', 'Footprint', 'Exact', 'NaN / Inf', 'Gate 1e-2',
           'Strict fp32', 'Max abs', 'Max rel', 'Max ULP', 'Result')
+
+
+def family_of(test_id, batch_id):
+    return test_id.split('/', 1)[0] if '/' in test_id else batch_id
+
+
+def classify_row(row):
+    """Classify one report row into 'bit_identical', 'within_tolerance', or 'failed'."""
+    if not row['passed']:
+        return 'failed'
+    return 'bit_identical' if row.get('bit_identical') else 'within_tolerance'
+
+
+def summarize_families(rows, batch_id):
+    """Count bit-identical, within-tolerance and failed rows per family."""
+    order, buckets = [], {}
+    totals = {'bit_identical': 0, 'within_tolerance': 0, 'failed': 0}
+    for row in rows:
+        family = row.get('family') or family_of(row['test'], batch_id)
+        if family not in buckets:
+            order.append(family)
+            buckets[family] = {'family': family, 'bit_identical': 0, 'within_tolerance': 0, 'failed': 0}
+        bucket = classify_row(row)
+        buckets[family][bucket] += 1
+        totals[bucket] += 1
+    families = [buckets[family] for family in order]
+    totals['total'] = sum(totals.values())
+    return families, totals
 
 
 def read_if_present(path):
@@ -41,6 +75,7 @@ def build(request_dir, bundle_dir, references):
     manifest = json.loads((bundle / 'manifest.json').read_text())
     if manifest['batch_id'] != batch['batch_id']:
         raise ValueError(f"the bundle is for batch {manifest['batch_id']!r}, not {batch['batch_id']!r}")
+    require_platform(batch, bundle)
     rows = []
     for test in batch['tests']:
         status = manifest['tests'].get(test['id'], 'not_run')
@@ -70,7 +105,9 @@ def build(request_dir, bundle_dir, references):
                          for against, tensor in found.items()]
             except (ValueError, NotImplementedError) as error:
                 rows.append({**row, 'error': str(error)})
-    return {'batch_id': batch['batch_id'], 'passed': bool(rows) and all(row['passed'] for row in rows), 'rows': rows}
+    families, summary = summarize_families(rows, batch['batch_id'])
+    return {'batch_id': batch['batch_id'], 'passed': bool(rows) and all(row['passed'] for row in rows),
+            'families': families, 'summary': summary, 'rows': rows}
 
 
 def cell(value):
@@ -81,13 +118,23 @@ def cell(value):
 
 def render(report):
     verdict = {True: 'pass', False: 'FAIL'}
-    lines = [f"## Batch `{report['batch_id']}`: {verdict[report['passed']]}", '',
-             '| ' + ' | '.join(HEADER) + ' |', '|' + ' --- |' * len(HEADER)]
+    lines = [f"## Batch `{report['batch_id']}`: {verdict[report['passed']]}", '']
+    families = report.get('families')
+    summary = report.get('summary')
+    if families is None or summary is None:
+        families, summary = summarize_families(report['rows'], report['batch_id'])
+    lines += ['| ' + ' | '.join(SUMMARY_HEADER) + ' |', '|' + ' --- |' * len(SUMMARY_HEADER)]
+    for item in families:
+        lines.append(f"| {item['family']} | {item['bit_identical']} | {item['within_tolerance']} | {item['failed']} |")
+    lines.append(f"| Total | {summary['bit_identical']} | {summary['within_tolerance']} | {summary['failed']} |")
+    lines += ['', '| ' + ' | '.join(HEADER) + ' |', '|' + ' --- |' * len(HEADER)]
     for row in report['rows']:
         result = verdict[row['passed']] + (f": {row['error']}" if 'error' in row else '')
         cells = [row['test'], cell(row['output']), row['status'], row['against'] or '-',
                  *(cell(row.get(column)) for column in COLUMNS), result]
         lines.append('| ' + ' | '.join(cells) + ' |')
-    lines += ['', 'The check columns count violating elements. Footprint, Exact, NaN / Inf and Gate decide the '
-              'result; Strict fp32 and the error figures are reported only.']
+    lines += ['', 'The family table separates bit-identical (exact raw tensor bytes), within-tolerance '
+              '(passing without byte equality) and failed rows. The check columns count violating elements. '
+              'Footprint, Exact, NaN / Inf and Gate decide the result; Strict fp32 and the error figures are '
+              'reported only.']
     return '\n'.join(lines) + '\n'

@@ -8,6 +8,13 @@
 
 Branch `gpu-results` (commit `a1e06c7ea`, request commit `e9f584b00a8f10640282c0aded32fca52e552651`, executed `2026-12-06T05:54:56Z`–`05:58:07Z`) already holds empirical evidence for Tutorial 08 from batch [t08-path-001](../batches/t08-path-001/batch.json) on 4× NVIDIA H800 PCIe (`sm_90`, CUDA `12.6`, driver `565.57.01`, Python `3.11.17`, PyTorch `2.8.0+cu126`, Triton `3.7.1`, `triton_dist 3.7.1+git7908e4ea`, `nvshmem_library 3.6.5`, `nvshmem_bindings 0.3.0`). See also [GpuInterNodeRuns.md](../../../documents/GpuInterNodeRuns.md).
 
+| Family | Bit-identical | Within-tolerance | Failed |
+| --- | ---: | ---: | ---: |
+| Tutorial 08 (`t08-path-001`) | 0 | 4 | 2 |
+| Total | 0 | 4 | 2 |
+
+These 4 `ok` runs passed Tutorial 08's own `assert_close(atol=6e-2, rtol=6e-2)` check (six times looser than the protocol's `1e-2` gate) with no raw-byte comparison against a reference tensor (`reference.kind == "none"`); the 2 `Failed` runs are the predicted `runtime_error` failures on `logical_nodes/forced_ring` and `logical_nodes/forced_ring_heap_2e9`.
+
 | Test in `t08-path-001` | Launcher / ranks | GPU status | Observed behaviour |
 | --- | --- | --- | --- |
 | `one_node/tutorial` | `triton-dist`, 4 ranks | `ok` | All 4 ranks reported `has_fullmesh_nvlink()=False`; all 120 calls entered `reduce_scatter_for_each_node_ring` (`nnodes=1`) and passed T08's built-in `assert_close(atol=6e-2, rtol=6e-2)`. |

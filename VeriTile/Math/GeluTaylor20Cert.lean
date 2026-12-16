@@ -14,8 +14,12 @@ Two halves:
 `geluError_mid_taylor20_cert_standalone` packages the two halves into the
 shape consumed by `Examples.ApproxGeLU`. This file intentionally avoids
 importing `VeriTile.Examples.ApproxGeLU` so the math content stays
-self-contained; `approxGeLUScalarForCert` mirrors the kernel-side
-`approxGeLUScalar` and must be kept in sync if the kernel formula changes.
+self-contained; consistency between `exactGeLUScalarForCert` /
+`approxGeLUScalarForCert` and their counterparts in
+`VeriTile.Examples.ApproxGeLU.Kernel` (as well as the Taylor-20 polynomial
+copy in `VeriTile.Examples.ApproxGeLU.Certified`) is checked by
+`scripts/check_gelu_formula_sync.py` (in `scripts/local_gate.sh`) and
+definitionally in `tests/lean/GeluFormulaSync.lean`.
 -/
 
 import Mathlib.Analysis.SpecialFunctions.Sigmoid
@@ -32,8 +36,9 @@ noncomputable def exactGeLUScalarForCert (x : ℝ) : ℝ :=
 /-- Tanh-style approximate GeLU scalar function used by the Triton kernel.
 
 Mirror of `approxGeLUScalar` in `Examples.ApproxGeLU`. `tanh` is represented
-as `2 * sigmoid (2u) - 1`, matching the embedded kernel expression. Keep this
-in sync if the kernel-side formula or its constants change.
+as `2 * sigmoid (2u) - 1`, matching the embedded kernel expression. Kept in
+sync with `VeriTile.Examples.ApproxGeLU.Kernel` by
+`scripts/check_gelu_formula_sync.py` and `tests/lean/GeluFormulaSync.lean`.
 -/
 noncomputable def approxGeLUScalarForCert (x : ℝ) : ℝ :=
   let x3 := x * x * x

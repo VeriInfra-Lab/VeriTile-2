@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:69-311
 -- Licence: MIT
--- Changes: transcribed to Lean; complete repaired device body (C1-C15 and non-repairs N1-N2 in check_sources.py); the two pinned callees bound as checked procedures
+-- Changes: transcribed to Lean; complete repaired device body (C1-C16 and non-repairs N1-N2 in check_sources.py); the two pinned callees bound as checked procedures; reading 4 enabled (READING4_OPTION); root form (ROOT_FORM): cooperative launch and disabled profiling as root lets, launch premise nnodes > 0, maxHeartbeats 240000000
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels
 import bench.dist.moe.all_to_all_vdev_2d_offset.Kernels
 import VeriTile.Dist.Frontend.TritonDist.Segments
@@ -30,6 +30,14 @@ def transposeBinding : Binding where
   source := transposeSource
   signature := transposeSignature
 
+set_option maxHeartbeats 240000000 in
+-- A13 reading (b′) (D3 row 5, C16; signed 2026-12-14, owner list 29); Coverage allowlist in
+-- scripts/check_implicit_region_exceptions.py.
+set_option tritonDist.a13ReadingB5 true in
+-- A13 reading 3 (#1476, C8 and C11; signed 2026-12-15, owner list 34); Coverage allowlist in
+-- scripts/check_implicit_region_exceptions.py.
+set_option tritonDist.a13Reading3 true in
+set_option tritonDist.warpStridedPuts true in
 def all_to_all_v_2d_inter_node_kernel
     (payloadType : SourceDType)
     (profiler_buf in_splits_offsets trans_in_splits_offsets recv_splits_offsets out_splits_offsets
@@ -38,11 +46,13 @@ def all_to_all_v_2d_inter_node_kernel
     (signal_pad grid_barrier_signal input output transfer_buffer : RegionName)
     (max_num_token sig_pad_len : Nat) (rank_in_row : Bool)
     (token_len_elem local_world_size num_expert_per_rank : Nat)
-    (launch_cooperative_grid has_input_off profiling : Bool) (num_warps MAJOR_ALIGN COPY_BLOCK_SIZE : Nat) :
+    (has_input_off : Bool) (num_warps MAJOR_ALIGN COPY_BLOCK_SIZE : Nat) :
     Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  let profiling : Bool := Bool.false
   with_checked_dist_procedures [
       single_block_prefix_sum_kernel_scan_scan := VeriTile.Bench.AllToAllVdev2DOffset.prefixBinding,
-      transpose_kernel := transposeBinding] in
+      transpose_kernel := transposeBinding] launch_positive [nnodes] in
   with_triton_signature (interNodeSignature payloadType) in triton {
     profiler = Profiler.create(
         profiler_buffer=profiler_buf,
@@ -91,9 +101,10 @@ def all_to_all_v_2d_inter_node_kernel
                 libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
             for zero_word in range(local_world_size):
                 libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
+        libshmem_device.quiet()
+        __syncthreads()
         last_stage = (stage + total_stages - 1) % total_stages
         tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)
-        libshmem_device.quiet()
         libshmem_device.barrier_all_block()
         if not rank_in_row:
             transpose_kernel(
@@ -228,6 +239,7 @@ def all_to_all_v_2d_inter_node_kernel
             num_recv_tokens = tl.cast(num_recv_tokens, tl.int32)
             st(send_recv_num_tokens + stage * 2, num_send_tokens, scope='gpu', semantic='release')
             st(send_recv_num_tokens + stage * 2 + 1, num_recv_tokens, scope='gpu', semantic='release')
+        __syncthreads()
         for relay_src_node in range(nnodes):
             libshmem_device.signal_wait_until(per_node_data_signal + relay_src_node, libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)
         for fwd_src_node in range(nnodes):

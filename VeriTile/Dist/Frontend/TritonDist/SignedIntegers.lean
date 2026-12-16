@@ -183,17 +183,57 @@ private def signedStoreLiteral (int32Roots int64Roots : List Name) (s : Syntax) 
   let typed ← `(tritonExpr| $($signed:term))
   return s.setArgs (s.getArgs.map fun arg => if arg == v.raw then typed.raw else arg)
 
+/-- A Python int literal in `[-2^63, 2^64)`, possibly negated or parenthesized.
+Triton rejects literals outside that range ("Nonrepresentable integer"); they are
+left to the base expander. -/
+private partial def intLiteral? (v : Operand) : Option Int :=
+  match v with
+  | `(tritonExpr| ($x:tritonExpr)) => intLiteral? x
+  | `(tritonExpr| $n:num) => if n.getNat < 2^64 then some n.getNat else none
+  | `(tritonExpr| -$x:tritonExpr) =>
+    match x with
+    | `(tritonExpr| $n:num) => if n.getNat ≤ 2^63 then some (-(n.getNat : Int)) else none
+    | _ => none
+  | _ => none
+
+/-- The value Triton stores for literal `k` into an integer element of dtype `dt`.
+Triton types `k` as the first of int32/uint32/int64/uint64 that holds it (`to_tensor`),
+and the store casts it to the element type (`int_cast`): sign- or zero-extend, or
+truncate, so the stored value is `k mod 2^w` read in the element's signedness.
+- int8/int16/int32 (`intToSigned w`) and uint8/16/32/64 (`intToUnsigned w`) already
+  wrap any `Int` to `w` bits: e.g. `0xffffffff` (uint32) into int32 is `-1`, `255`
+  into int8 is `-1`, and `-1` into uint32 is `2^32 - 1`.
+- int64: `tl.cast(_, tl.int64)` of an `Int` is the identity, so wrap here. Only
+  `k ∈ [2^63, 2^64)` (typed uint64, same-width cast) is out of int64 range. -/
+private def storedLiteral (dt : TSyntax `tritonDType) (k : Int) : Int :=
+  match dt with
+  | `(tritonDType| tl.int64) => if 2^63 ≤ k then k - 2^64 else k
+  | _ => k
+
+/-- The integer element dtypes of the typed tl.store adapter. -/
+private def integerStorage (dt : TSyntax `tritonDType) : Bool :=
+  match dt with
+  | `(tritonDType| tl.int8) | `(tritonDType| tl.int16) | `(tritonDType| tl.int32)
+  | `(tritonDType| tl.int64) | `(tritonDType| tl.uint8) | `(tritonDType| tl.uint16)
+  | `(tritonDType| tl.uint32) | `(tritonDType| tl.uint64) => Bool.true
+  | _ => Bool.false
+
 /-- Rebuild only subtraction nodes that would otherwise saturate as Nat. -/
 private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax := do
   if s.getKind == choiceKind then return s.setArgs (← s.getArgs.mapM (expression facts))
   -- The typed tl.store adapter has already inferred the destination dtype.
-  -- Preserve a Python int source instead of introducing an opaque real-to-int cast.
-  if let `(tritonExpr| tl.implicit_store_cast($n:num, tl.int32)) := s then
-    if n.getNat < 2^31 then
-      -- A bare Lean antiquotation in a payload position defaults to a real
-      -- store. Keep the signed storage cast around the already signed literal.
-      let signed ← `(($n:num : Int))
-      return (← `(tritonExpr| tl.cast($($signed:term), tl.int32))).raw
+  -- Preserve a Python int source instead of introducing an opaque real-to-int cast:
+  -- `Op.floatToInt` never steps in `evalOp`, so the store would block (#1534).
+  if let `(tritonExpr| tl.implicit_store_cast($v:tritonExpr, $dt:tritonDType)) := s then
+    if integerStorage dt then
+      if let some k := intLiteral? v then
+        let k := storedLiteral dt k
+        let lit := Syntax.mkNumLit (toString k.natAbs)
+        let signed ← if k < 0 then `((-$lit:num : Int)) else `(($lit:num : Int))
+        -- A bare Lean antiquotation in a payload position defaults to a real
+        -- store. The storage cast wraps to the element width; for int64,
+        -- `storedLiteral` has already applied Triton's wrap.
+        return (← `(tritonExpr| tl.cast($($signed:term), $dt:tritonDType))).raw
   if let `(tritonExpr| $lhs:tritonExpr - $rhs:tritonExpr) := s then
     let name := nameOf? lhs
     if name.any facts.uncertain.contains then
@@ -368,7 +408,9 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       int32Pointers := (if pointerRooted facts.int32Pointers rhs then [name] else []) ++ facts.int32Pointers.erase name
       int64Pointers := (if pointerRooted facts.int64Pointers rhs then [name] else []) ++ facts.int64Pointers.erase name
       indices := (if index then [name] else []) ++ facts.indices.erase name
-      uncertain := (if uncertain then [name] else []) ++ facts.uncertain.erase name
+      -- Drop every stale entry: `uncertain` can hold duplicates (#1584 re-review), and
+      -- `erase` removed only the first, so a later rebinding stayed refused.
+      uncertain := (if uncertain then [name] else []) ++ facts.uncertain.filter (· != name)
       written := name :: facts.written
       zero := (if isZero then [name] else []) ++ facts.zero.erase name
       atLeast := facts.atLeast.filter fun (x, c) => x != name && c != name

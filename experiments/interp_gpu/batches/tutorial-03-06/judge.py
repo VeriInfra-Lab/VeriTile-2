@@ -42,6 +42,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from gpurun import env as gpurun_env, run as gpurun_run  # noqa: E402
+from gpurun.platform_facts import require_platform
 from interp import gen_inputs  # noqa: E402
 
 
@@ -246,6 +247,15 @@ def judge_bundle(batch_dir, bundle_dir, expected_commit=None, expected_manifest_
         batch, bundle_dir, expected_commit=expected_commit, expected_manifest_sha256=expected_manifest_sha256
     )
 
+    # Only the explicit pre-DL-03 suite has both a pinned request commit
+    # and a pinned manifest digest checked above. It has no platform evidence.
+    archived = any(item['batch_id'] == batch['batch_id']
+                   and item['request_commit'] == expected_commit
+                   and item['manifest_sha256'] == expected_manifest_sha256
+                   for item in RECORDED_SUITE)
+    if not archived:
+        require_platform(batch, bundle_dir)
+
     metas = {}
     for test in batch['tests']:
         metas[test['id']] = validate_test_meta(batch, test, manifest, bundle_dir)
@@ -280,7 +290,7 @@ def judge_bundle(batch_dir, bundle_dir, expected_commit=None, expected_manifest_
             'results': entries,
         }
 
-    judged = logical_judge.judge(batch_dir, bundle_dir)
+    judged = logical_judge._judge_outputs(batch, Path(bundle_dir), manifest)
     by_id = {test['id']: test for test in batch['tests']}
     for entry in judged:
         test = by_id[entry['test']]
@@ -379,6 +389,7 @@ def main(argv=None):
 
     if args.suite_dir or args.suite_ref:
         summary = judge_recorded_suite(suite_dir=args.suite_dir, git_ref=args.suite_ref)
+        print('Historical replay only. No DL-03 platform evidence was recorded.')
         for report in summary['batches']:
             print(render_bundle(report))
         print(f"Hardware boundary: {summary['hardware_reason']}")

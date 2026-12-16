@@ -3,6 +3,12 @@
 The primary launch is selected from the Python and Lean sources pinned by
 the C1 rows of [ASSIGNMENT.tsv](../ASSIGNMENT.tsv).
 
+Note (2026-12-14): Owner question `#1430` has since been answered as **mixed**
+(softmax/attention/similar kernels use a rounding FP16 encoder, documented as
+RNE of a binary64 result; see
+[InterpInterface.md §5](../../../../documents/InterpInterface.md#5-agreement-reporting-boundary-fp-06-and-fp16-output-codec-1430)),
+with implementation deferred to the next interpreter batch.
+
 | Task | Reason |
 | --- | --- |
 | `attention_kernel` | Both pinned entrypoints take FP16 or BF16 `Q`, `K`, `V` and output storage (`Storage.fp16`/`Storage.bf16` in the Lean signature; the Python wrapper rejects any other dtype). Since #1391 the shared file codec in `VeriTile/Interp/Run/FileProgram.lean` decodes FP16 and BF16 inputs and encodes BF16 outputs, but it copies FP16 outputs only when they are exact, so the FP16 instantiation needs FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. The BF16 instantiation is within the codec but has not been registered or run. |

@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import sys
 
+from gpurun.platform_facts import require_platform
 from gpurun.run import load_batch
 from .compare import compare
 from .report import read_if_present
@@ -38,6 +39,7 @@ def build(request_dir, bundle_dir, references=None):
     manifest = json.loads((bundle / 'manifest.json').read_text())
     if (manifest.get('batch_id'), manifest.get('mode'), manifest.get('protocol')) != (batch['batch_id'], 'agree', 1):
         raise ValueError('the result manifest does not match the agree request')
+    require_platform(batch, bundle)
     rows = []
     for test in batch['tests']:
         status = manifest['tests'].get(test['id'], 'not_run')

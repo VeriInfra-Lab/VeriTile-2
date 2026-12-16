@@ -14,7 +14,7 @@ import time
 import traceback
 
 from interp import gen_inputs, tensorfile
-from . import agree, bundle, dist, env as environment, timing
+from . import agree, bundle, dist, env as environment, platform_facts, timing
 
 ROOT = Path(__file__).resolve().parents[2]
 MODES = ('env-check', 'compare', 'dist', 'timing', 'agree')
@@ -30,7 +30,8 @@ def now():
 
 def load_batch(batch_dir):
     batch = json.loads((Path(batch_dir) / 'batch.json').read_text())
-    if batch.get('protocol') != 1:
+    if type(batch.get('protocol')) is not int or (batch['protocol'] != 1 and not (
+            batch['protocol'] == 2 and batch.get('mode') == 'dist')):
         raise ValueError(f"unsupported protocol {batch.get('protocol')!r}")
     if batch.get('mode') not in MODES:
         raise ValueError(f"mode {batch.get('mode')!r} is not supported by this gpurun; supported: {MODES}")
@@ -87,7 +88,9 @@ def run_test(test, timeout_s, test_dir, root, mode='compare'):
         with (work / 'stdout').open('wb') as out, (work / 'stderr').open('wb') as err:
             # Its own session, so a timeout also kills compilers and launchers it started.
             process = subprocess.Popen([sys.executable, '-m', 'gpurun', '_child', str(work)], cwd=root,
-                                       env=child_env(), stdout=out, stderr=err, start_new_session=True)
+                                       # The parent owns cleanup even after a child timeout.
+                                       env=dict(child_env(), TMPDIR=str(work.resolve())),
+                                       stdout=out, stderr=err, start_new_session=True)
             try:
                 code = process.wait(timeout=timeout_s)
             except subprocess.TimeoutExpired:
@@ -122,8 +125,9 @@ def run_batch(batch_dir, out_dir, env=None, root=ROOT):
     bundle.write_json(out_dir / 'env.json', env)
     requires = batch.get('requires', {})
     reasons = environment.mismatches(requires, env)
-    manifest = {'batch_id': batch['batch_id'], 'protocol': 1, 'mode': batch['mode'],
+    manifest = {'batch_id': batch['batch_id'], 'protocol': batch['protocol'], 'mode': batch['mode'],
                 'request_commit': request_commit(root), 'started': now(), 'env_mismatch': reasons, 'tests': {}}
+    platform_cache = {}
     deadline = time.monotonic() + BATCH_WALL_S
     for test in batch.get('tests', []) if batch['mode'] != 'env-check' else []:
         test_dir = out_dir / test['id']
@@ -145,6 +149,7 @@ def run_batch(batch_dir, out_dir, env=None, root=ROOT):
                     meta = run_test(test, timeout_s, test_dir, root, batch['mode'])
             except Exception:  # one broken test must not stop the batch
                 meta = {'status': 'runtime_error', 'runner_error': bundle.scrub(traceback.format_exc(), root)}
+        platform_facts.record(test, meta, env, platform_cache)
         bundle.write_json(test_dir / 'meta.json', meta)
         manifest['tests'][test['id']] = meta['status']
     manifest['finished'] = now()

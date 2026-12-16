@@ -1,0 +1,34 @@
+statement	ledger_rows	kernel_labels
+VeriTile.Bench.T01.Fixed.WholeBridge.complete_output_matches	K1	K1
+VeriTile.Bench.T01.Fixed.WholeBridge.host_complete_output_matches	K1	K1
+VeriTile.Bench.T01.Fixed.WholeBridge.canComplete_of_hostInit	K1	K1
+VeriTile.Bench.T01.Fixed.WholeJudgment.hostLocal_judgment	K1	K1
+VeriTile.Bench.T01.Fixed.WholeJudgment.hostLaunch_drf	K1	K1
+VeriTile.Bench.T01.Fixed.WholeJudgment.hostLaunch_noFault	K1	K1
+VeriTile.Bench.T05.BF16.source_model	K10	K11
+VeriTile.Bench.T05.BF16.source_ordered_launch	K10	K11
+VeriTile.Bench.T05.BarrierSpec.k11BarrierLaunch_correct	K11	K11
+VeriTile.Bench.T06.FullHost.full_judgment	K12,K13,K14	K11
+VeriTile.Bench.T06.FullHost.full_s7	K12,K13,K14	K11
+VeriTile.Bench.T06.FullHost.k11_matches_source	K12,K13,K14	K11
+VeriTile.Bench.T06.FullHostNegative.eraseWorldBarrier_not_implementsAll	K12,K13,K14	K11
+VeriTile.Bench.T06.FullHostNegative.eraseWorldBarrier_wrong_output	K12,K13,K14	K11
+VeriTile.Bench.T06.FullHostNegative.eraseK11Acquire_not_drf	K12,K13,K14	K11
+VeriTile.Bench.T06.Proofs.FallbackBarrier.k15CursorLaunch_barrier_hb	K15,K16	K15,K16
+VeriTile.Bench.T06.Proofs.FallbackBarrier.k15TwoRound_barrier_hb	K15,K16	K15,K16
+VeriTile.Bench.T06.Proofs.FallbackBarrier.k15TwoRoundLaunch_sound	K15,K16	K15,K16
+VeriTile.Bench.AllToAllVdev2DOffset.FinalMemory.headline	D2	D2 all_to_all_v_2d_kernel
+VeriTile.Bench.MoeReduceRS.A2AConsumerImplements.a2a_implements_all	D4	D4 reduce_topk_reduce_scatter_a2a_intra_node_kernel
+VeriTile.Bench.MoeReduceRS.A2AConsumerComplete.a2a_completes	D4	D4 reduce_topk_reduce_scatter_a2a_intra_node_kernel
+VeriTile.Bench.MoeReduceRS.A2AConsumerComplete.a2a_can_complete	D4	D4 reduce_topk_reduce_scatter_a2a_intra_node_kernel
+VeriTile.Bench.MoeReduceAR.UnifiedCompiled.unified_implements_all	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.MoeReduceAR.UnifiedCompiled.unified_completes	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.MoeReduceAR.UnifiedCompiled.unified_can_complete_from_every_prefix	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaled_implements_all	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaled_completes	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.MoeReduceAR.ScaledConsumer.scaled_can_complete_from_every_prefix	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_drf	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_no_fault	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_can_complete_from_every_prefix	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_completes	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_post	D5	D5 reduce_topk_allreduce_kernel

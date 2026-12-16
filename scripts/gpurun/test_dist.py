@@ -19,6 +19,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS.parent))
 from experiments.interp_gpu.internode_logical import harness
 from experiments.interp_gpu.smoke import tutorial01 as tutorial
+from experiments.interp_gpu.smoke.platform_fixture import platform_record
 from gpurun import dist, env as environment, run
 from interp import tensorfile
 
@@ -408,6 +409,10 @@ class OriginalTutorialSmoke(unittest.TestCase):
             cpu_env = env_path.read_text()
             env_path.write_text(json.dumps({'nodes': 1, 'gpus': [{'sm': 90}] * 2,
                 'versions': {'triton_dist': '3.7.1+git7908e4ea'}}))
+            meta.write_text(json.dumps(fresh))
+            with self.assertRaisesRegex(ValueError, 'invalid platform record'):
+                tutorial.judge(tutorial.BATCH, out, 'e' * 40)
+            fresh['platform'] = platform_record(real['tests'][0])
             meta.write_text(json.dumps(fresh))
             self.assertEqual(tutorial.judge(tutorial.BATCH, out, 'e' * 40), refs)
             cli = subprocess.run([sys.executable, tutorial.__file__, str(out), 'e' * 40],
