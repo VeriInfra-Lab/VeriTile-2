@@ -162,7 +162,7 @@ class RegistryMutationTests(unittest.TestCase):
         )
         self.assertIn(partly_open_old, self.document)
         mut_partly = self.document.replace(
-            "| Empirical inventory recorded in `#1700`; unrun K15/K16 fallback owned by GPU operator / project owner (§10 item 7); unrun K24/K26 cached-dispatch path owned by project owner / `#179`; unrun K-M/A9 batches owned by GPU operator / `#1698`; queued `dist-tutorials-002` owned by `#144`. |",
+            "| Empirical inventory recorded in `#1700`; unrun K15/K16 fallback owned by GPU operator / project owner (§10 item 7); unrun K24/K26 cached-dispatch path owned by project owner / `#179`; unrun K-M/A9 batches owned by GPU operator / `#1698`; `dist-tutorials-002` ran (#1863). |",
             "| Unassigned follow-up. |",
             1,
         )
