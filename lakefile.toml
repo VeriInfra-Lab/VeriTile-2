@@ -832,6 +832,7 @@ globs = [
   "tests.lean.dist.Tutorial06LocalReduction",
   "tests.lean.dist.Tutorial06FinalSchedule",
   "tests.lean.dist.Tutorial06FourFinal",
+  "tests.lean.dist.T06SymbolicGrid",
   "tests.lean.dist.Tutorial06SourcePipeline",
   "tests.lean.dist.Tutorial06SignedOutputs",
   "tests.lean.dist.Tutorial06Stream",

@@ -1,0 +1,54 @@
+import bench.dist.tutorials.T06.Proofs.Symbolic.PacketEmission
+import bench.dist.tutorials.T06.Proofs.Symbolic.Final
+import bench.dist.tutorials.T06.Proofs.Symbolic.Roster
+
+/-! #1811. Exercise both exchange directions, the end of the transfer and the
+full proxy roster. The soundness examples do not assert that a run completes. -/
+open VeriTile VeriTile.Dist
+open VeriTile.Bench.T06.Symbolic
+open VeriTile.Bench.T06.Symbolic.Grid
+open VeriTile.Bench.T06.WorldBarrier (waitFor arrive issued round)
+open VeriTile.Bench.T06.WholeGrid (proxy)
+
+example : sourceCut (L := 2) 1 2 2 =
+    some (some (.initiate (VeriTile.Tests.T06Put.k12 1 4 2 0 4))) := by
+  rw [emitted_general, packet_eq_k12]
+  rfl
+
+example : (packet (L := 2) 1 4).dst[3]? = some ⟨.global 3, "p2p", 3⟩ ∧
+    (packet (L := 2) 3 4).dst[3]? = some ⟨.global 1, "p2p", 7⟩ := by decide
+
+example : sourceCut (L := 3) 4 2 3 =
+    some (some (.initiate (VeriTile.Tests.T06Put.k12 4 6 3 0 6))) := by
+  rw [emitted_general, packet_eq_k12]
+  rfl
+
+example : (packet (L := 3) 4 6).src[0]? = some ⟨.global 4, "rs_per_node", 0⟩ ∧
+    (packet (L := 3) 4 6).dst[5]? = some ⟨.global 1, "p2p", 11⟩ ∧
+    (packet (L := 3) 4 6).dst[6]? = none ∧
+    (packet (L := 3) 1 6).src[5]? = some ⟨.global 1, "rs_per_node", 11⟩ ∧
+    (packet (L := 3) 1 6).dst[5]? = some ⟨.global 4, "p2p", 5⟩ := by decide
+
+example (w : CellWrites) : SoundLaunch (launch 2 Bool.false 2 2 w) :=
+  whole_grid_sound 2 Bool.false 2 2 w
+
+example (w : CellWrites) : SoundLaunch (launch 3 Bool.true 32 128 w) :=
+  whole_grid_sound 3 Bool.true 32 128 w
+
+example : (call Bool.true 32 128 4).plan (world 3 Bool.true 32 128) issued round =
+    [waitFor 0, waitFor 1, waitFor 2, waitFor 3, waitFor 4, waitFor 5, arrive,
+     .wait (.rendezvous 1) .ge 6 (.shmem .acquire)] :=
+  call_plan 3 Bool.true 32 128 4
+
+example (w : CellWrites) : (launch 3 Bool.true 32 128 w).roster (.rendezvous 1) =
+    some ([0,1,2,3,4,5].map (proxy Bool.true 32 128)) := by rfl
+
+example {w s sched f} (run : Run (launch 3 Bool.true 32 128 w)
+    ((launch 3 Bool.true 32 128 w).initial s) sched f)
+    (joins : ∀ k ∈ world 3 Bool.true 32 128, ∀ u ∈ k.joins, Assumption.same_rank_stream_join_order u) :
+    (call Bool.true 32 128 4).RunAdmitted (world 3 Bool.true 32 128) issued round
+      (launch 3 Bool.true 32 128 w) f.history :=
+  whole_grid_reachable_admission (L := 3) 4 run joins
+
+#check Grid.s7_at (L := 2)
+#check Grid.s7_at (L := 3)
