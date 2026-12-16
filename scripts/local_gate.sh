@@ -304,6 +304,7 @@ else
              "lake build tests.lean.dist.SegmentFootprint"
              "lake build tests.lean.dist.OfStmtsIndependent"
              "lake build tests.lean.dist.TrustAssumptions"
+             "lake build tests.lean.dist.K6FenceProbe"
              "lake build tests.lean.dist.TileLangSyncWitness"
              "lake build tests.lean.dist.TrustAssumptionDuplicateImports"
              "lake build tests.lean.dist.TrustAssumptionImports"

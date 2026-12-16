@@ -51,8 +51,35 @@ assume the conclusion. Keep the weak execution and its negative control.
 | Reading | Consequence at K6 |
 |---|---|
 | D1, default | The NBI payload and header puts at T04:233–247 do not gain delivery order from the fence at T04:261. The existing signed data and header race controls remove issuer quiet from the repaired variant. The original body has additional CTA issues. |
-| Optional, conditional | If the thread responsible for the put also fences and then updates the same PE, this reading places delivery before that update. An earlier signal at T04:249–258 is outside the rule. The thread-0 publication still requires the issuer argument and CTA synchronization. No strong-reading K6 theorem is claimed here. |
+| Optional, conditional | If the thread responsible for the put also fences and then updates the same PE, this reading places delivery before that update. An earlier signal at T04:249–258 is outside the rule. The thread-0 publication still requires the issuer argument and CTA synchronization. The unsigned client establishes index order under the explicit filter. |
 
 DL-21 should keep both readings visible and link this single finding.
 The choice of reading does not settle the first-use signal value,
 the equality-wait hazard on reuse, the FP8 column mask, or any D3 claim.
+
+## Independent K6 client
+
+[The checked client](../../tests/lean/dist/K6FenceProbe.lean) keeps the
+reading as an explicit hypothesis on histories pending signature.
+The client names the K6 trace predicate and attaches test-only metadata
+for the trust printer. Both strong results report the semantic-source
+premise. The weak control needs none. No production module imports the
+client. The built-in registry stays unchanged. At signature, replace
+the test metadata with the signed entry and connect its interpretation
+to the trace predicate. The opaque proposition alone implies no order.
+
+The CTA initiates the put and emits the fence. Thread zero signals.
+`different_actors` checks the difference and `FenceCovers` membership.
+The source fence at T04:261 is outside the thread-zero branch.
+Participation at that fence is still explicit in `delivery_before_set`.
+`complete_sites` recovers the put, fence and SET positions from the actual
+program projection in every complete grid run. `completed_deliveries`
+uses the proposed ordering at that fence with participation explicit.
+The conclusion covers nonempty transfers to the same peer, with a
+delivery ticket matching the initiation index. It does not imply a
+signed happens-before edge, race freedom or progress.
+
+On the two-barrier dispatch control `weak_dispatch` places data and
+header issue at indices 5 and 7, the fence at 9 and SET at 15, with
+neither delivery yet in the prefix. Counting thread zero as a fence
+participant excludes that prefix under the stronger reading.
