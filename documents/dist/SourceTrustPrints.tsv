@@ -100,3 +100,15 @@ id	statement	printed_names
 300	VeriTile.Bench.T01.Symbolic.hostLocal_judgment	none
 301	VeriTile.Bench.T01.Symbolic.hostLaunch_drf	none
 302	VeriTile.Bench.T01.Symbolic.hostLaunch_noFault	none
+303	VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_sound	none
+304	VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_can_complete	none
+305	VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_implements_all	d4_ring_signal_fence_cumulative,d4_ring_signal_wait_acquire
+306	VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_completes	d4_ring_signal_fence_cumulative,d4_ring_signal_wait_acquire
+307	VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_sound	none
+308	VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_can_complete	none
+309	VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_implements_all	none
+310	VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_completes	none
+311	VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_sound	none
+312	VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_can_complete_from_every_prefix	none
+313	VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_implements_all	none
+314	VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_completes	none
