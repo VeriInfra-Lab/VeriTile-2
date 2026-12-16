@@ -460,6 +460,9 @@ else
   commands+=("lake build bench.dist.tutorials.T02.Proofs.OwnRank tests.lean.dist.Tutorial02OwnRank")
   commands+=("lake build VeriTile.Staging.Dist.DeadlockSpec VeriTile.Staging.Dist.DeadlockEpoch tests.lean.Dist.Deadlock tests.lean.Dist.DeadlockAtomic")
   commands+=("lake build VeriTile.Dist.RankJob tests.lean.dist.RankJobEarly tests.lean.dist.RankJobMiddle tests.lean.dist.RankJobLate tests.lean.dist.RankJobD6")
+  commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.PairReference bench.dist.moe.moe_reduce_ar.Proofs.PairReference")
+  commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.PairLaunch bench.dist.moe.moe_reduce_ar.Proofs.PairPost")
+  commands+=("lake build tests.lean.dist.GeometryPair")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
              "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion tests.lean.dist.Tutorial05PhysicalJudgment tests.lean.dist.Tutorial05QuotedLaunch tests.lean.dist.Tutorial05SourceOrderedRanks"
