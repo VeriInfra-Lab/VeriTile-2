@@ -1384,9 +1384,9 @@ Programming Guide (E-CU7, for `sync_threads`); no row cites PTX.
   `hostReturn_dispatch_correct`, `hostReturn_combine_correct`,
   `t07_implementsAll` and `t07_completes`.
 
-**Claim boundary (DL-21, [#274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/274)):** The undefined-behavior findings on K6 and D3 after non-blocking puts followed by `fence` hold under this weaker reading D1 of the conflicting NVSHMEM 3.6.5 documentation, and do not assert that current NVSHMEM implementations or hardware misorder those puts.
+**Claim boundary (DL-21, [#274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/274)):** The `undocumented reliance` findings on K6 and D3 after non-blocking puts followed by `fence` (classified as documentation-level reliance, not confirmed hardware bugs) hold under this weaker reading D1 of the conflicting NVSHMEM 3.6.5 documentation, and do not assert that current NVSHMEM implementations or hardware misorder those puts.
 
-**Claim boundary (DL-20):** Theorems relying on D9 (K3, K4, K6, K17, K18, and D3 models) prove post-wait payload visibility only under this owner semantic reading of `signal_wait_until` rather than an explicit NVSHMEM 3.6.5 guarantee, and because D9 is a semantic decision rather than a named assumption, `#print_trust_assumptions` does not print it.
+**Claim boundary (DL-20):** Theorems relying on D9 (K3, K4, K6, K17, K18, and D3 models; A22 for the D4 ring and A23 for the D3 R rows are separate explicit premises) prove post-wait payload visibility only under this owner semantic reading of `signal_wait_until` rather than an explicit NVSHMEM 3.6.5 guarantee, and because D9 is a semantic decision rather than a named assumption, `#print_trust_assumptions` does not print it.
 
 **How the readings registered on 2026-11-13 meet the rules above.** A3 to A8
 are in section 7. The items below are inferences from the entries and from
