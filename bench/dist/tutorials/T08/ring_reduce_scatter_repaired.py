@@ -1,3 +1,6 @@
+# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py:182-191,247-285
+# Licence: MIT
+# Changes: patched against the pinned source; replace the host-driven ring (reduce_scatter.py:247-285) with a new single-CTA fused device ring kernel (#1314 option (b)) whose K21 add loop is an inlined copy of add_continuous_kernel (reduce_scatter.py:182-191).
 # New repaired device ring source for Tutorial 08 (#1300 / #1314 option (b)).
 # NOT part of ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a.
 # Standalone source: `reduce_scatter_ring_fused_op` is not wired into the tutorial
