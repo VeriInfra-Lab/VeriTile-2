@@ -4,11 +4,11 @@
 the [pair manifest](../speedup/manifest.json) and [request plan](../speedup/README.md)
 with [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258). The three requests are prepared for review. **No pair has a GPU verdict or a measured speedup.**
 
-| Pair and Lean equivalence | Request ID | Planned agreement outputs | GPU agreement | Paired timing |
-| --- | --- | --- | --- | --- |
-| V3.1 [four_pass_equiv_fused](../softmax_fusion/Equiv.lean#L352) | `v3-agree-001`, `v3-timing-001` | 3 cases × 1 rank × 1 repeat | not run | not run |
-| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | `v3-dist-001` | 3 cases × 2 ranks × 5 repeats | not run | not timed (protocol v1, #1640) |
-| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | `v3-dist-001` | 3 cases × 4 ranks × 5 repeats | waiting for hardware | not timed (protocol v1, #1640) |
+| Pair and Lean equivalence | Request ID | Planned agreement outputs | GPU agreement | Interpreter reference | Paired timing |
+| --- | --- | --- | --- | --- | --- |
+| V3.1 [four_pass_equiv_fused](../softmax_fusion/Equiv.lean#L352) | `v3-agree-001`, `v3-timing-001` | 3 cases × 1 rank × 1 repeat | not run | pending (follow-up ticket) | not run |
+| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | `v3-dist-001` | 3 cases × 2 ranks × 5 repeats | not run | pending (follow-up ticket) | not timed (protocol v1, #1640) |
+| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | `v3-dist-001` | 3 cases × 4 ranks × 5 repeats | waiting for hardware | pending (follow-up ticket) | not timed (protocol v1, #1640) |
 
 V3.1 uses `rows129` as its second full-row count. Partial tiles are out of
 scope for this unmasked kernel. Both V3.7 sides run the repaired T07 GEMM.
@@ -23,7 +23,14 @@ GPU mapping goes back to #258. A separate four-GPU allocation is required.
    shapes, dtypes and statuses. A failed or absent side, rank or repeat stays
    incomplete. Check that each expected output element was written. Matching
    sentinel-only tensors can agree with each other without writing anything.
-2. Require interpreter outputs for every case and rank. Compare candidate
+2. First compare the two GPU sides. Record a pair match as **pair agreement,
+   no interpreter reference**. A mismatch is a finding and blocks the pair's
+   speedup use until explained. An independent producer is pending for all
+   three pairs. V3.1 needs the exact FP16 round trip. V3.7 and V3.8 need
+   per-rank shapes, including the physical replication for V3.8.
+
+   For three-way agreement, require interpreter outputs for every case and rank.
+   Compare candidate
    against original and each against that independent reference, as specified
    by [protocol §7](../../../documents/GpuExchangeProtocol.md#7-judging-dev-side-only).
    For a version-1 `agree` bundle use
@@ -53,8 +60,18 @@ GPU mapping goes back to #258. A separate four-GPU allocation is required.
 
 From the repository root, render the unrun table with
 `PYTHONPATH=scripts python3 -B experiments/interp_gpu/batches/v3_judge.py`.
-After the coordinator returns the three unmodified GPU bundles, point
-the judge at the merged request revision and independent interpreter tensors.
+After the coordinator returns the three unmodified GPU bundles, use the
+merged request revision to judge the pairs.
+
+```sh
+PYTHONPATH=scripts python3 -B experiments/interp_gpu/batches/v3_judge.py \
+  --request-commit "$MERGED_SHA" \
+  --agree "$AGREEMENT" --timing "$TIMING" --dist "$DISTRIBUTED"
+```
+
+The judge prints `pair match only` for a match in this mode. Withhold every
+ratio until independent references are available and the owner signs off.
+Once the reference producer is approved, rerun with its tensors.
 
 ```sh
 PYTHONPATH=scripts python3 -B experiments/interp_gpu/batches/v3_judge.py \

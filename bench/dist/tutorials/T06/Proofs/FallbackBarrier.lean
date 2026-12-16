@@ -4244,3 +4244,48 @@ theorem k15TwoRoundLaunch_sound (w : CellWrites) (segs : K15CallerSegments) :
 #axiomsClean k15TwoRoundLaunch_sound
 
 end VeriTile.Bench.T06.Proofs.FallbackBarrier
+
+#stmtSurfaceSubset VeriTile.Bench.T06.Proofs.FallbackBarrier.k15CursorLaunch_barrier_hb ⊆
+  [VeriTile.Bench.T06.Proofs.FallbackBarrier.FlagsInitZero,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.flagAddr,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15RoundEm,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15_five_hop_hb._proof_1,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15_five_hop_hb._proof_4,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.laneAgent, VeriTile.Dist.Addr, VeriTile.Dist.Agent,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.Complete, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.HB, VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.history,
+   VeriTile.Dist.Machine.mem, VeriTile.Dist.Occurrence, VeriTile.Dist.Occurrence.issued,
+   VeriTile.Dist.Occurrence.program?, VeriTile.Dist.Run, VeriTile.Dist.Schedule,
+   VeriTile.Tests.K15CursorLaunch.K15State, VeriTile.Tests.K15CursorLaunch.k15CursorLaunch,
+   VeriTile.Triton.MemCell.readAs, VeriTile.Triton.TileCarrier, VeriTile.Triton.TileDType.nat]
+
+#stmtSurfaceSubset VeriTile.Bench.T06.Proofs.FallbackBarrier.k15TwoRound_barrier_hb ⊆
+  [VeriTile.Bench.T06.Proofs.FallbackBarrier.FlagsInitZero,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.K15CallerSegments,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.K15CallerSegments.midSeg,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.K15CallerSegments.postSeg,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.K15CallerSegments.preSeg,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.K15TwoRoundState,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.SegmentAt,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.flagAddr,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15RoundEm,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15Round_flags_within_2n._proof_1,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15Round_flags_within_2n._proof_3,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15Round_flags_within_2n._proof_4,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15TwoRoundLaunch,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15_five_hop_hb._proof_1,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15_five_hop_hb._proof_4,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.laneAgent, VeriTile.Dist.Addr, VeriTile.Dist.Agent,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.Complete, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.HB, VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.history,
+   VeriTile.Dist.Machine.mem, VeriTile.Dist.Occurrence, VeriTile.Dist.Occurrence.issued,
+   VeriTile.Dist.Occurrence.program?, VeriTile.Dist.Run, VeriTile.Dist.Schedule,
+   VeriTile.Triton.MemCell.readAs, VeriTile.Triton.TileCarrier, VeriTile.Triton.TileDType.nat]
+
+#stmtSurfaceSubset VeriTile.Bench.T06.Proofs.FallbackBarrier.k15TwoRoundLaunch_sound ⊆
+  [VeriTile.Bench.T06.Proofs.FallbackBarrier.K15CallerSegments,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.K15TwoRoundState,
+   VeriTile.Bench.T06.Proofs.FallbackBarrier.k15TwoRoundLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.SoundLaunch]

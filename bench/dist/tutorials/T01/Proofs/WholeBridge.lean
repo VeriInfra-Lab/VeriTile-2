@@ -3526,3 +3526,28 @@ theorem host_completes (rd : DL.WaitReading) :
 #axiomsClean host_completes
 
 end VeriTile.Bench.T01.Fixed.WholeBridge
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Fixed.WholeBridge.complete_output_matches ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter,
+   VeriTile.Bench.T01.Fixed.Execution.hostLaunch, VeriTile.Bench.T01.Fixed.OutputMatches,
+   VeriTile.Bench.T01.Fixed.PayloadTrace.Item, VeriTile.Bench.T01.Fixed.PayloadTrace.Lane,
+   VeriTile.Bench.T01.Fixed.PayloadTrace.inputAddr, VeriTile.Bench.T01.Fixed.WholeBridge.HostInit,
+   VeriTile.Dist.Complete, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell, VeriTile.Dist.Frontend.TritonDist.Cursor,
+   VeriTile.Dist.Frontend.TritonDist.DL.WaitReading, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Machine.mem, VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Triton.MemCell,
+   VeriTile.Triton.MemCell.real]
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Fixed.WholeBridge.host_complete_output_matches ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter,
+   VeriTile.Bench.T01.Fixed.Execution.hostLaunch, VeriTile.Bench.T01.Fixed.Execution.hostState,
+   VeriTile.Bench.T01.Fixed.OutputMatches, VeriTile.Dist.Complete, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.Frontend.TritonDist.Cursor,
+   VeriTile.Dist.Frontend.TritonDist.DL.WaitReading, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Machine.mem, VeriTile.Dist.Run, VeriTile.Dist.Schedule]
+
+#stmtSurfaceSubset VeriTile.Bench.T01.Fixed.WholeBridge.canComplete_of_hostInit ⊆
+  [VeriTile.Bench.T01.Fixed.ConsumerOutput.physicalWriter,
+   VeriTile.Bench.T01.Fixed.Execution.hostLaunch, VeriTile.Bench.T01.Fixed.WholeBridge.HostInit,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.DistState,
+   VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Dist.Frontend.TritonDist.DL.WaitReading]

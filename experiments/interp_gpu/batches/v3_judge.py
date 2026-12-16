@@ -1,4 +1,4 @@
-"""Read protocol-v1 bundles and print the V3 table. Use --request-commit for any results.
+"""Read protocol-v1 and distributed timing bundles and print the V3 table. Use --request-commit for any results.
 
 Pass the coordinator's 40-digit merged request commit. Without --references,
 verdicts compare only the two GPU sides and no ratio is emitted. Reference
@@ -16,7 +16,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
 from gpurun import env
-from gpurun.platform_facts import require_platform
+from gpurun.platform_facts import a8_link_failures, require_platform
 from interp import tensorfile
 from interp.compare_pair import compare_pair
 import v3_batches as batches
@@ -105,7 +105,7 @@ def replicated(tensor):
                for index in range(128 * 512))
 
 
-def judge(path, test, meta, case, references):
+def judge(path, test, meta, case, references, request=None):
     spec = case['outputs'][0]
     first = None
     checked = set()
@@ -133,6 +133,10 @@ def judge(path, test, meta, case, references):
                 first = first or f'{comparison} {bad} ({location})'
     if any(len(values) != 1 for values in meta.get('distinct', {}).values()):
         first = 'flaky' + (f', {first}' if first else '')
+    a8_errors = a8_link_failures(request or {}, test, meta)
+    if a8_errors:
+        a8_text = '; '.join(a8_errors)
+        first = f'{first}; {a8_text}' if first else a8_text
     if first:
         return 'finding — ' + first
     return 'agree' if references else 'pair match only'
@@ -152,6 +156,40 @@ def medians(test, meta):
         require(value == record['median_s'], f'{side} incorrect median')
         values.append(value)
     return values
+
+
+def rank_samples(test, meta, machine):
+    n = test['ranks']
+    require(meta['ranks'] == n and meta['launcher'] == test['launcher'] and len(meta['runs']) == 1,
+            'invalid distributed timing launch')
+    run = meta['runs'][0]
+    records = run['rank_timing']
+    require(run['status'] == 'ok' and run['exit_code'] == 0 and run['rank_status'] == ['ok'] * n
+            and isinstance(records, list) and len(records) == n, 'missing rank timing')
+    for rank, record in enumerate(records):
+        require(type(record['rank']) is int and record['rank'] == rank and record['ranks'] == n
+                and record['device_model'] == machine['gpus'][rank]['name']
+                and record['launch'] == test['launch'] and record['order'] == list(SIDES)
+                and record['active'] is None and set(record['timing']) == set(SIDES),
+                'invalid timing rank, model, launch or order')
+        for field, key in [('warmup', 'warmup_wall_times_s'), ('repeats', 'wall_times_s')]:
+            count = test['rank_timing'][field]
+            require(record[field] == count, 'wrong timing count')
+            for side in SIDES:
+                samples = record['timing'][side][key]
+                require(isinstance(samples, list) and len(samples) == count and all(
+                    type(x) in (int, float) and math.isfinite(x) and x > 0 for x in samples),
+                    f'{side} invalid rank {key}')
+    return records
+
+
+def rank_summary(records):
+    """Take the slowest rank per side and iteration before computing quantiles."""
+    summaries = []
+    for side in SIDES:
+        samples = sorted(map(max, zip(*(r['timing'][side]['wall_times_s'] for r in records))))
+        summaries.append((samples[25], samples[12], samples[38]))
+    return summaries
 
 
 def build(paths, references=None, request_commit=None):
@@ -180,9 +218,33 @@ def build(paths, references=None, request_commit=None):
             elif mode == 'timing':
                 times = medians(test, meta)
             else:
-                verdict = judge(path, test, meta, cases[key], references)
+                verdict = judge(path, test, meta, cases[key], references, request=request)
                 results[mode, key] = verdict
                 passed &= verdict in ('agree', 'pair match only')
+    ranked = {}
+    for option, request in batches.rank_requests(plan):
+        if not (path := paths.get(option)):
+            continue
+        test, = request['tests']
+        key, batch = test['id'], request['batch_id']
+        batches.check(batches.HERE / batch, request)
+        manifest, machine = load_bundle(path, request, request_commit)
+        meta = test_meta(path, manifest, test)
+        notes.append(f'- `{batch}` at `{request_commit}`, {test["ranks"]} ranks — ' +
+                     json.dumps({k: machine.get(k) for k in ('gpus', 'driver', 'cuda', 'python', 'versions', 'os')},
+                                sort_keys=True))
+        if meta['status'] != 'ok':
+            passed = False
+            notes.append(f'- {key} timing: {meta["status"]}')
+            continue
+        records = rank_samples(test, meta, machine)
+        if 'dist' in environments:
+            # V3.7 uses only the first two devices of the four-rank agreement batch.
+            _, previous = environments['dist']
+            require(dict(previous, gpus=previous['gpus'][:test['ranks']])
+                    == dict(machine, gpus=machine['gpus'][:test['ranks']]),
+                    'distributed agreement and timing environments differ')
+        ranked[key] = (batch, records)
     table = ['| Case | Request ID | Lean theorem | GPU agreement | Original / candidate median (s) | Ratio |',
              '| --- | --- | --- | --- | --- | --- |']
     for pair in plan['pairs']:
@@ -195,6 +257,18 @@ def build(paths, references=None, request_commit=None):
             ids = [batches.IDS[mode]]
             if mode == 'dist':
                 measured = ratio = 'not timed (protocol v1, #1640)'
+                if key in ranked:
+                    batch, records = ranked[key]
+                    ids.append(batch)
+                    measured = ratio = 'withheld'
+                    if all(results.get((mode, c['id'])) in ('agree', 'pair match only') for c in pair['cases']):
+                        summaries = rank_summary(records)
+                        measured = ' / '.join(f'{x:.9g}' for x, _, _ in summaries)
+                        quartiles = ' / '.join(f'[{lo:.9g}, {hi:.9g}]' for _, lo, hi in summaries)
+                        notes.append(f'- {key} original / candidate p25–p75 (s): {quartiles}')
+                        if complete:
+                            ratio = f'{summaries[0][0] / summaries[1][0]:.5g}×'
+                            notes.append(f'- {key} measured ratio only, pending #258 owner sign-off.')
             elif case['timed']:
                 ids.append(batches.IDS['timing'])
                 measured = results.get(('timing', key), 'not run')
@@ -215,7 +289,7 @@ def build(paths, references=None, request_commit=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in (*batches.IDS, 'references'):
+    for option in (*batches.IDS, *batches.RANK_REQUESTS, 'references'):
         parser.add_argument('--' + option, type=Path)
     parser.add_argument('--request-commit', help='40-digit merged request commit from the coordinator')
     options = vars(parser.parse_args(argv))

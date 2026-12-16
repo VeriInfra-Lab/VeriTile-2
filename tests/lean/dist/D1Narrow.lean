@@ -1,3 +1,4 @@
+import bench.dist.moe.all_to_all_single_2d.Proofs.GridAdmission
 import bench.dist.moe.all_to_all_single_2d.Proofs.CopyGrid
 import bench.dist.moe.all_to_all_single_2d.Proofs.Staging
 import tests.lean.dist.FetchAddObservation
@@ -351,6 +352,24 @@ theorem tagged_run :
     (post.2.2.1 zero one 0 (by decide) zero).trans ((atInput zero 2 (by decide)).trans ?_),
     (post.2.2.1 one one 0 (by decide) one).trans ((atInput one 5 (by decide)).trans ?_)⟩ <;>
     copy_kernel_rfl
+
+/-- On the completed narrow run both §5.9 calls are admitted on the very
+history that records the shared-counter GE 2 waits and copy acquires. -/
+theorem admitted_run (m : DistState) :
+    let l := Sender.launch two 1 putCellWrites Sender.ready_shared
+    ∃ f, Run l (l.initial (initial m)) schedule f ∧ Complete f ∧ fired l f ∧
+      ∀ r : Fin two.W,
+        (HostBarrier.midCall r 0).RunAdmitted (HostBarrier.midTeam two.W 0)
+          (Grid.issued two.W 1) HostBarrier.midRound l f.history ∧
+        (HostBarrier.trailCall r 0).RunAdmitted (HostBarrier.trailTeam two.W 0)
+          (Grid.issued two.W 1) HostBarrier.trailRound l f.history := by
+  obtain ⟨f, run, done, waits, _⟩ := narrow_run m
+  refine ⟨f, run, done, waits, ?_⟩
+  rw [Sender.launch_shared] at run ⊢
+  exact Grid.barriers_admitted two 1 putCellWrites _ run
+
+#axiomsClean admitted_run
+#print_trust_assumptions admitted_run
 
 #axiomsClean narrow_run
 #print_trust_assumptions narrow_run
