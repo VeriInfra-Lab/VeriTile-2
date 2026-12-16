@@ -1,6 +1,6 @@
 import bench.dist.tutorials.T06.Proofs.Symbolic.PacketEmission
 import bench.dist.tutorials.T06.Proofs.Symbolic.Final
-import bench.dist.tutorials.T06.Proofs.Symbolic.Order
+import bench.dist.tutorials.T06.Proofs.Symbolic.RaceFree
 
 /-! #1811. Exercise both exchange directions, the end of the transfer and the
 full proxy roster. The soundness examples do not assert that a run completes. -/
@@ -109,3 +109,38 @@ example {w s sched f} (run : Run (launch 3 Bool.true 32 128 w)
         (release (L := 3) Bool.true 32 128 1)) ∧
       HB (launch 3 Bool.true 32 128 w) f.history ⟨.global 1, "p2p", 8191⟩ i j :=
   completed_delivery_hb_release run done 1 rfl
+
+-- PID 0 has an initiation before its acquire. The other client uses
+-- a nonzero reader PID. Both check ordering at the last cell in the peer slice.
+example : 1 < VeriTile.Bench.T06.WholeGrid.numReaders Bool.true 32 128 := by decide
+
+example {w s sched f} (run : Run (launch 2 Bool.false 2 2 w)
+    ((launch 2 Bool.false 2 2 w).initial s) sched f)
+    (fresh : ∀ r : Fin 4, (s.cell (marker (L := 2) r)).readAs .nat = some 0)
+    {k : Nat} (hit : f.history[k]? = some (readerOcc (L := 2) Bool.false 2 2 0 3)) :
+    ∃ d ticket : Nat,
+      f.history[d]? = some (.delivered (sender (L := 2) 1) (packet (L := 2) 1 4) ticket) ∧
+      HB (launch 2 Bool.false 2 2 w) f.history ⟨.global 3, "p2p", 3⟩ d k := by
+  obtain ⟨d, ticket, del, hb⟩ := reader_order run fresh (by decide) 3 0 hit
+  exact ⟨d, ticket, del, hb _ rfl⟩
+
+example {w s sched f} (run : Run (launch 3 Bool.true 32 128 w)
+    ((launch 3 Bool.true 32 128 w).initial s) sched f)
+    (fresh : ∀ r : Fin 6, (s.cell (marker (L := 3) r)).readAs .nat = some 0)
+    {k : Nat} (hit : f.history[k]? = some (readerOcc (L := 3) Bool.true 32 128 1 1)) :
+    ∃ d ticket : Nat,
+      f.history[d]? = some (.delivered (sender (L := 3) 4) (packet (L := 3) 4 4096) ticket) ∧
+      HB (launch 3 Bool.true 32 128 w) f.history ⟨.global 1, "p2p", 8191⟩ d k := by
+  obtain ⟨d, ticket, del, hb⟩ := reader_order run fresh (by decide) 1 1 hit
+  exact ⟨d, ticket, del, hb _ rfl⟩
+
+-- No completed-run or numerical hypothesis is needed for prefix DRF.
+example (w : CellWrites) (s : DistState)
+    (fresh : ∀ r : Fin 4, (s.cell (marker (L := 2) r)).readAs .nat = some 0) :
+    DRF (launch 2 Bool.false 2 2 w) s :=
+  whole_grid_drf fresh
+
+example (w : CellWrites) (s : DistState)
+    (fresh : ∀ r : Fin 6, (s.cell (marker (L := 3) r)).readAs .nat = some 0) :
+    DRF (launch 3 Bool.true 32 128 w) s :=
+  whole_grid_drf fresh
