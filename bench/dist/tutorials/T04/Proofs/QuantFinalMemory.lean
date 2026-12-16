@@ -3182,3 +3182,49 @@ end K8
 #print_trust_assumptions quant_pinned_launch_not_implementsAll
 
 end VeriTile.Bench.T04.Proofs.QuantFinalMemory
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_fixed_launch_final_memory ⊆
+  [VeriTile.Bench.T04.Proofs.QuantFinalMemory.PlainRegion,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.QuantInit,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.QuantPost,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.quantFixedLaunch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch, VeriTile.Dist.Rank,
+   VeriTile.Dist.ShmemReach, VeriTile.Triton.MemCell, VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_fixed_host_launch_final_memory ⊆
+  [VeriTile.Bench.T04.Proofs.QuantFinalMemory.PlainRegion,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.QuantInit,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.QuantPost,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.quantFixedLaunch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch, VeriTile.Dist.Rank,
+   VeriTile.Dist.ShmemReach, VeriTile.Triton.MemCell, VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_fixed_launch_sound ⊆
+  [VeriTile.Bench.T04.Proofs.QuantFinalMemory.quantFixedLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Rank, VeriTile.Dist.ShmemReach, VeriTile.Dist.SoundLaunch,
+   VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.QuantFinalMemory.dequant_launch_final_memory ⊆
+  [VeriTile.Bench.T04.Proofs.QuantFinalMemory.DequantInit,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.DequantPost,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.PlainRegion,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.dequantLaunch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch, VeriTile.Dist.Rank,
+   VeriTile.Dist.ShmemReach, VeriTile.Triton.MemCell, VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.QuantFinalMemory.dequant_host_launch_final_memory ⊆
+  [VeriTile.Bench.T04.Proofs.QuantFinalMemory.DequantInit,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.DequantPost,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.PlainRegion,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.dequantLaunch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch, VeriTile.Dist.Rank,
+   VeriTile.Dist.ShmemReach, VeriTile.Triton.MemCell, VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.Proofs.QuantFinalMemory.dequant_launch_sound ⊆
+  [VeriTile.Bench.T04.Proofs.QuantFinalMemory.dequantLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Rank, VeriTile.Dist.ShmemReach, VeriTile.Dist.SoundLaunch,
+   VeriTile.Triton.RegionName]

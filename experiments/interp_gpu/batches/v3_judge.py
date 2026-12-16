@@ -16,7 +16,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
 from gpurun import env
-from gpurun.platform_facts import require_platform
+from gpurun.platform_facts import a8_link_failures, require_platform
 from interp import tensorfile
 from interp.compare_pair import compare_pair
 import v3_batches as batches
@@ -105,7 +105,7 @@ def replicated(tensor):
                for index in range(128 * 512))
 
 
-def judge(path, test, meta, case, references):
+def judge(path, test, meta, case, references, request=None):
     spec = case['outputs'][0]
     first = None
     checked = set()
@@ -133,6 +133,10 @@ def judge(path, test, meta, case, references):
                 first = first or f'{comparison} {bad} ({location})'
     if any(len(values) != 1 for values in meta.get('distinct', {}).values()):
         first = 'flaky' + (f', {first}' if first else '')
+    a8_errors = a8_link_failures(request or {}, test, meta)
+    if a8_errors:
+        a8_text = '; '.join(a8_errors)
+        first = f'{first}; {a8_text}' if first else a8_text
     if first:
         return 'finding — ' + first
     return 'agree' if references else 'pair match only'
@@ -214,7 +218,7 @@ def build(paths, references=None, request_commit=None):
             elif mode == 'timing':
                 times = medians(test, meta)
             else:
-                verdict = judge(path, test, meta, cases[key], references)
+                verdict = judge(path, test, meta, cases[key], references, request=request)
                 results[mode, key] = verdict
                 passed &= verdict in ('agree', 'pair match only')
     ranked = {}

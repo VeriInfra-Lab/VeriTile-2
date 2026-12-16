@@ -583,3 +583,92 @@ theorem guardedLaunch_combine_correct (bank rcD rcC : Nat) (count : Nat → Nat 
 #print_trust_assumptions guardedLaunch_dispatch_correct
 #print_trust_assumptions guardedLaunch_combine_correct
 end VeriTile.Bench.T04
+
+#stmtSurfaceSubset VeriTile.Bench.T04.hostReturn_dispatch_correct ⊆
+  [VeriTile.Bench.T04.Delivered.headerRead, VeriTile.Bench.T04.Delivered.tensor,
+   VeriTile.Bench.T04.FreshSignals, VeriTile.Bench.T04.GridCompleted.Params.FitsCapacity,
+   VeriTile.Bench.T04.GridCompleted.Params.InitializedSignals, VeriTile.Bench.T04.GridParams,
+   VeriTile.Bench.T04.HeaderInput, VeriTile.Bench.T04.HostLayout.compact,
+   VeriTile.Bench.T04.HostLayout.hostPacked, VeriTile.Bench.T04.InitializedJoinWords,
+   VeriTile.Bench.T04.dispatchParams, VeriTile.Bench.T04.hostActor, VeriTile.Bench.T04.hostReadSet,
+   VeriTile.Bench.T04.hostReturnLaunch, VeriTile.Bench.T04.joinUse, VeriTile.Dist.Addr,
+   VeriTile.Dist.AllToAllV, VeriTile.Dist.Assumption.same_rank_current_stream_order,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.CurrentStreamOrder.StreamId,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch,
+   VeriTile.Dist.Launch.reach, VeriTile.Dist.Machine.history, VeriTile.Dist.Machine.mem,
+   VeriTile.Dist.Occurrence, VeriTile.Dist.Occurrence.segment, VeriTile.Dist.ShmemReach,
+   VeriTile.Triton.Region.mk, VeriTile.Triton.TileDType.real]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.hostReturn_combine_correct ⊆
+  [VeriTile.Bench.T04.Delivered.headerRead, VeriTile.Bench.T04.Delivered.tensor,
+   VeriTile.Bench.T04.FreshSignals, VeriTile.Bench.T04.GridCompleted.Params.FitsCapacity,
+   VeriTile.Bench.T04.GridCompleted.Params.InitializedSignals, VeriTile.Bench.T04.GridParams,
+   VeriTile.Bench.T04.HeaderInput, VeriTile.Bench.T04.HostLayout.combine,
+   VeriTile.Bench.T04.HostLayout.compact, VeriTile.Bench.T04.HostLayout.hostPacked,
+   VeriTile.Bench.T04.InitializedJoinWords, VeriTile.Bench.T04.combineParams,
+   VeriTile.Bench.T04.dispatchParams, VeriTile.Bench.T04.hostActor, VeriTile.Bench.T04.hostReadSet,
+   VeriTile.Bench.T04.hostReturnLaunch, VeriTile.Bench.T04.joinUse, VeriTile.Dist.Addr,
+   VeriTile.Dist.AllToAllLayout, VeriTile.Dist.AllToAllLayout.transpose, VeriTile.Dist.AllToAllV,
+   VeriTile.Dist.Assumption.same_rank_current_stream_order,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Complete,
+   VeriTile.Dist.Completes, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.CurrentStreamOrder.StreamId, VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.Launch, VeriTile.Dist.Launch.initial, VeriTile.Dist.Launch.reach,
+   VeriTile.Dist.Machine.history, VeriTile.Dist.Machine.mem, VeriTile.Dist.Occurrence,
+   VeriTile.Dist.Occurrence.segment, VeriTile.Dist.Run, VeriTile.Dist.Schedule,
+   VeriTile.Dist.ShmemReach, VeriTile.Triton.Region.mk, VeriTile.Triton.TileDType.real]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.hostReturn_roundTrip_correct ⊆
+  [VeriTile.Bench.T04.Delivered.tensor, VeriTile.Bench.T04.GridCompleted.Params.FitsCapacity,
+   VeriTile.Bench.T04.HeaderInput, VeriTile.Bench.T04.HostLayout.compact,
+   VeriTile.Bench.T04.HostLayout.rows, VeriTile.Bench.T04.combineParams,
+   VeriTile.Bench.T04.dispatchParams, VeriTile.Bench.T04.hostReturnLaunch,
+   VeriTile.Dist.AllToAllLayout.sendOffset, VeriTile.Dist.CellWrites, VeriTile.Dist.Complete,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.mem, VeriTile.Dist.RankTensor,
+   VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Dist.ShmemReach, VeriTile.Triton.Region.mk,
+   VeriTile.Triton.TileDType.real]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.hostReturn_unquiet_data_race ⊆
+  [VeriTile.Bench.T04.Delivered.Route, VeriTile.Bench.T04.Delivered.dest,
+   VeriTile.Bench.T04.Delivered.owner, VeriTile.Bench.T04.Delivered.payload,
+   VeriTile.Bench.T04.GridCompleted.Params.FitsCapacity, VeriTile.Bench.T04.GridCompleted.Params.H,
+   VeriTile.Bench.T04.GridCompleted.Params.W, VeriTile.Bench.T04.GridCompleted.Params.dataTx,
+   VeriTile.Bench.T04.GridCompleted.Params.dstBase, VeriTile.Bench.T04.GridCompleted.Params.layout,
+   VeriTile.Bench.T04.GridCompleted.Params.withQuiet, VeriTile.Bench.T04.GridParams,
+   VeriTile.Bench.T04.InitializedJoinWords, VeriTile.Bench.T04.hostActor,
+   VeriTile.Bench.T04.hostJoin, VeriTile.Bench.T04.hostReturnLaunch, VeriTile.Dist.Agent,
+   VeriTile.Dist.AllToAllLayout.count, VeriTile.Dist.CellWrites, VeriTile.Dist.Choice.agent,
+   VeriTile.Dist.Choice.delivery, VeriTile.Dist.Complete, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.pc, VeriTile.Dist.Config.toMachine, VeriTile.Dist.Cursor,
+   VeriTile.Dist.Cursor.ready, VeriTile.Dist.DRF, VeriTile.Dist.DataRace, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.cell, VeriTile.Dist.Fault, VeriTile.Dist.InFlight,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.history, VeriTile.Dist.Machine.mem,
+   VeriTile.Dist.Machine.pending, VeriTile.Dist.Machine.trace, VeriTile.Dist.Occurrence,
+   VeriTile.Dist.Occurrence.issued, VeriTile.Dist.Outstanding, VeriTile.Dist.Outstanding.owner,
+   VeriTile.Dist.Outstanding.start, VeriTile.Dist.Outstanding.transfer, VeriTile.Dist.Run,
+   VeriTile.Dist.Safe, VeriTile.Dist.Schedule, VeriTile.Dist.ShmemReach, VeriTile.Dist.Transfer,
+   VeriTile.Dist.step, VeriTile.Triton.MemCell]
+
+#stmtSurfaceSubset VeriTile.Bench.T04.hostReturn_unquiet_header_race ⊆
+  [VeriTile.Bench.T04.Delivered.Route, VeriTile.Bench.T04.Delivered.dest,
+   VeriTile.Bench.T04.Delivered.headerLayout, VeriTile.Bench.T04.Delivered.headers,
+   VeriTile.Bench.T04.Delivered.owner, VeriTile.Bench.T04.GridCompleted.Params.FitsCapacity,
+   VeriTile.Bench.T04.GridCompleted.Params.H, VeriTile.Bench.T04.GridCompleted.Params.W,
+   VeriTile.Bench.T04.GridCompleted.Params.bank, VeriTile.Bench.T04.GridCompleted.Params.combine,
+   VeriTile.Bench.T04.GridCompleted.Params.e, VeriTile.Bench.T04.GridCompleted.Params.headerTx,
+   VeriTile.Bench.T04.GridCompleted.Params.withQuiet, VeriTile.Bench.T04.GridParams,
+   VeriTile.Bench.T04.InitializedJoinWords, VeriTile.Bench.T04.hostActor,
+   VeriTile.Bench.T04.hostJoin, VeriTile.Bench.T04.hostReturnLaunch, VeriTile.Dist.Agent,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.Choice.agent, VeriTile.Dist.Choice.delivery,
+   VeriTile.Dist.Complete, VeriTile.Dist.Config, VeriTile.Dist.Config.pc,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.Cursor, VeriTile.Dist.Cursor.ready,
+   VeriTile.Dist.DRF, VeriTile.Dist.DataRace, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.cell, VeriTile.Dist.Fault, VeriTile.Dist.InFlight,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.history, VeriTile.Dist.Machine.mem,
+   VeriTile.Dist.Machine.pending, VeriTile.Dist.Machine.trace, VeriTile.Dist.Occurrence,
+   VeriTile.Dist.Occurrence.issued, VeriTile.Dist.Outstanding, VeriTile.Dist.Outstanding.owner,
+   VeriTile.Dist.Outstanding.start, VeriTile.Dist.Outstanding.transfer, VeriTile.Dist.Run,
+   VeriTile.Dist.Safe, VeriTile.Dist.Schedule, VeriTile.Dist.ShmemReach, VeriTile.Dist.Transfer,
+   VeriTile.Dist.step, VeriTile.Triton.MemCell]
