@@ -55,8 +55,8 @@ class SourceTrust(unittest.TestCase):
     def test_missing_shared_result(self):
         self.reject(0, "K13\t191-200,241-246", "K13\t191-200,242-246", "K13: invalid printed")
 
-    def test_no_signed_d3(self):
-        self.reject(0, "D3\t-\t", "D3\t221\t", "D3: invalid signed scope")
+    def test_d3_signed_scope(self):
+        self.reject(0, "D3\t297-304\t", "D3\t-\t", "D3: invalid signed scope")
 
     def test_stale_export(self):
         with tempfile.TemporaryDirectory() as tmp:
