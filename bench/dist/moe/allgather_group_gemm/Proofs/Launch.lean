@@ -648,3 +648,34 @@ info: Trust assumptions used by launch_values:
 
 
 end VeriTile.Bench.MoeAGGroupGemm.Consumer
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAGGroupGemm.Consumer.consumer_launch ⊆
+  [VeriTile.Bench.MoeAGGroupGemm.Consumer.HostLaunch,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.LaunchBuffers,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.bufOf,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.consumerLaunch,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.tbl, VeriTile.Bench.MoeAGGroupGemm.Consumer.wOf,
+   VeriTile.Bench.MoeAGGroupGemm.Gathered, VeriTile.Bench.MoeAGGroupGemm.RoutingTables,
+   VeriTile.Bench.MoeAGGroupGemm.Shape, VeriTile.Bench.MoeAGGroupGemm.Shape.K,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.M, VeriTile.Bench.MoeAGGroupGemm.Shape.bk,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.rows, VeriTile.Bench.MoeAGGroupGemm.Shape.topk,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.w, VeriTile.Bench.MoeAGGroupGemm.expected,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.gridAgent, VeriTile.Dist.Addr, VeriTile.Dist.Addr.mk,
+   VeriTile.Dist.Assumption.d6_fixed_allgather_gathered, VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.Completes, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DRF, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.cell, VeriTile.Dist.DistState.view, VeriTile.Dist.Fault,
+   VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Machine.mem, VeriTile.Dist.Rank, VeriTile.Dist.RankTensor, VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule, VeriTile.Dist.ShmemReach, VeriTile.Dist.SoundLaunch,
+   VeriTile.Dist.Space.global, VeriTile.Triton.BlockState.numPids, VeriTile.Triton.MemCell,
+   VeriTile.Triton.MemCell.of, VeriTile.Triton.RegionName, VeriTile.Triton.TileDType.fp16]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAGGroupGemm.Consumer.source_launch_body ⊆
+  [VeriTile.Bench.MoeAGGroupGemm.Consumer.postStmts,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.preStmts, VeriTile.Bench.MoeAGGroupGemm.Consumer.topCond,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.topStmts, VeriTile.Bench.MoeAGGroupGemm.Fixed.kernel,
+   VeriTile.Dist.Frontend.TritonDist.Body.nodes, VeriTile.Dist.Frontend.TritonDist.CallSite,
+   VeriTile.Dist.Frontend.TritonDist.Node, VeriTile.Dist.Frontend.TritonDist.Node.branch,
+   VeriTile.Dist.Frontend.TritonDist.Node.code, VeriTile.Dist.Frontend.TritonDist.Node.site,
+   VeriTile.Triton.RegionName]

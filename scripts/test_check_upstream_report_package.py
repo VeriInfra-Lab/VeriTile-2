@@ -14,12 +14,14 @@ import check_upstream_report_package as mod
 
 
 def _minimal_valid_package() -> str:
-    header = (
-        '# Upstream report package (test)\n\n'
-        'Status: `Not sent upstream — awaiting owner decision`\n\n'
-        f'> {mod.CLAIM_BOUNDARY}\n\n'
-        'Provisional DL-60 classes pending `#1709`.\n\n'
+    classes = (
+        'model counterexample',
+        'undocumented reliance',
+        'observed failure',
+        'source-read defect',
     )
+    by_class: dict[str, list[str]] = {c: [] for c in classes}
+    summary_rows = []
     sections = []
     for idx, rid in enumerate(mod.REQUIRED_IDS):
         lean_line = (
@@ -27,18 +29,44 @@ def _minimal_valid_package() -> str:
             if idx == 0
             else 'none (documentation/reading-level only)'
         )
-        cls = ('model counterexample', 'undocumented reliance', 'observed failure')[idx % 3]
+        cls = classes[idx % len(classes)]
+        by_class[cls].append(rid)
+        summary_rows.append(
+            f'| `{rid}` | `kernel_{rid}` | `tutorials/sample.py:{10 + idx}` | `{cls}` | No | none | Not sent upstream |'
+        )
         sections.append(
             f'### {rid} — Sample finding {rid}\n\n'
             f'- **Kernel & pinned source:** `kernel_{rid}` in `tutorials/sample.py:{10 + idx}`.\n'
             f'- **Reading it depends on:** D1 / D5.\n'
             f'- **Lean negative theorem:** {lean_line}\n'
             f'- **Hardware evidence:** none / not run.\n'
-            f'- **Provisional DL-60 class (#1709):** `{cls}` (provisional pending `#1709`).\n'
+            f'- **DL-60 class (#1709):** `{cls}` (signed `#1709`).\n'
             f'- **Owner-decision status:** Not sent upstream — awaiting owner decision\n'
             f'- **Draft issue summary & minimal reproducer:** Sample summary for {rid}.\n'
         )
-    return header + '\n'.join(sections)
+    header = (
+        '# Upstream report package (test)\n\n'
+        'Status: `Not sent upstream — awaiting owner decision`\n\n'
+        f'> {mod.CLAIM_BOUNDARY}\n\n'
+        'Signed DL-60 four-value classification (`#1709`, closed via `#1770`/`#1778`).\n\n'
+        'Explicit do-not-report guard: DeepEP K25/K26 finding `F22` stays out pending `#1798`.\n\n'
+    )
+    summary_table = (
+        '## Summary table\n\n'
+        '| Entry | Kernel / site | Pinned source | DL-60 class (`#1709`) | Signed? | Hardware | Owner status |\n'
+        '| --- | --- | --- | --- | --- | --- | --- |\n'
+        + '\n'.join(summary_rows)
+        + '\n\n'
+    )
+    count_lines = [
+        '### Counts by DL-60 class (`#1709`)\n',
+    ]
+    for cls in classes:
+        id_list = ', '.join(f'`{rid}`' for rid in by_class[cls])
+        count_lines.append(f'- `{cls}`: **{len(by_class[cls])}** ({id_list})')
+    count_lines.append(f'- **Total entries:** **{len(mod.REQUIRED_IDS)}** (fixture)\n')
+    counts_block = '\n'.join(count_lines) + '\n---\n\n## Findings\n\n'
+    return header + summary_table + counts_block + '\n'.join(sections)
 
 
 class UpstreamReportPackageTests(unittest.TestCase):
@@ -62,9 +90,23 @@ class UpstreamReportPackageTests(unittest.TestCase):
     def test_live_repository_package_passes(self) -> None:
         errors, stats = mod.check_package(mod.ROOT)
         self.assertEqual(errors, [])
-        self.assertGreaterEqual(stats['entries'], len(mod.REQUIRED_IDS))
+        self.assertEqual(stats['entries'], 21)
         self.assertGreater(stats['checked_theorems'], 0)
-        self.assertEqual(sum(stats['class_counts'].values()), stats['entries'])
+        self.assertEqual(
+            stats['class_counts'],
+            {
+                'model counterexample': 11,
+                'undocumented reliance': 7,
+                'observed failure': 2,
+                'source-read defect': 1,
+            },
+        )
+        text = (mod.ROOT / mod.PACKAGE).read_text(encoding='utf-8')
+        self.assertIn('#1797', text)
+        self.assertIn('#1798', text)
+        self.assertIn('F22', text)
+        self.assertIn('owner list 39 item 8', text)
+        self.assertNotIn('provisional', text.lower())
 
     def test_minimal_fixture_passes(self) -> None:
         with self._build_fixture(_minimal_valid_package()) as td:
@@ -98,7 +140,7 @@ class UpstreamReportPackageTests(unittest.TestCase):
             '- **Reading it depends on:** D5.\n'
             '- **Lean negative theorem:** none (documentation/reading-level only)\n'
             '- **Hardware evidence:** none / not run.\n'
-            '- **Provisional DL-60 class (#1709):** `model counterexample`\n'
+            '- **DL-60 class (#1709):** `model counterexample`\n'
             '- **Owner-decision status:** Not sent upstream\n'
             '- **Draft issue summary & minimal reproducer:** dup\n'
         )
@@ -107,10 +149,83 @@ class UpstreamReportPackageTests(unittest.TestCase):
             self.assertTrue(any("duplicate entry ID 'K1'" in e for e in errors), errors)
 
     def test_invalid_dl60_class_fails(self) -> None:
-        text = _minimal_valid_package().replace('`model counterexample`', '`confirmed bug`', 1)
+        text = _minimal_valid_package().replace(
+            '- **DL-60 class (#1709):** `model counterexample`',
+            '- **DL-60 class (#1709):** `confirmed bug`',
+            1,
+        )
         with self._build_fixture(text) as td:
             errors, _ = mod.check_package(Path(td))
             self.assertTrue(any('invalid DL-60 class' in e for e in errors), errors)
+
+    def test_stale_provisional_wording_fails(self) -> None:
+        cases = (
+            'Provisional DL-60 class (`#1709`)',
+            'provisional pending `#1709`',
+            'pending #1709',
+            '### Provisional counts by DL-60 class',
+        )
+        for sample in cases:
+            with self.subTest(sample=sample):
+                text = _minimal_valid_package() + '\nNote: ' + sample + '\n'
+                with self._build_fixture(text) as td:
+                    errors, _ = mod.check_package(Path(td))
+                    self.assertTrue(
+                        any('stale provisional DL-60 wording' in e for e in errors),
+                        errors,
+                    )
+
+    def test_missing_f22_guard_fails(self) -> None:
+        text = _minimal_valid_package().replace('`F22` stays out pending `#1798`', 'no exclusion')
+        with self._build_fixture(text) as td:
+            errors, _ = mod.check_package(Path(td))
+            self.assertTrue(any('F22 / #1798' in e for e in errors), errors)
+
+    def test_forbidden_excluded_entry_fails(self) -> None:
+        for fid in ('K25', 'K26', 'F22'):
+            with self.subTest(entry=fid):
+                text = _minimal_valid_package() + (
+                    f'\n### {fid} — Excluded finding\n'
+                    '- **Kernel & pinned source:** `dispatch_main` in `dispatch.py:432`.\n'
+                    '- **Reading it depends on:** E-CU2.\n'
+                    '- **Lean negative theorem:** none (documentation/reading-level only)\n'
+                    '- **Hardware evidence:** none / not run.\n'
+                    '- **DL-60 class (#1709):** `undocumented reliance`\n'
+                    '- **Owner-decision status:** Not sent upstream\n'
+                    '- **Draft issue summary & minimal reproducer:** excluded\n'
+                )
+                with self._build_fixture(text) as td:
+                    errors, _ = mod.check_package(Path(td))
+                    self.assertTrue(
+                        any(f'forbidden excluded entry {fid!r}' in e for e in errors),
+                        errors,
+                    )
+
+    def test_summary_table_class_mismatch_fails(self) -> None:
+        text = _minimal_valid_package().replace(
+            '| `K1` | `kernel_K1` | `tutorials/sample.py:10` | `model counterexample` |',
+            '| `K1` | `kernel_K1` | `tutorials/sample.py:10` | `undocumented reliance` |',
+            1,
+        )
+        with self._build_fixture(text) as td:
+            errors, _ = mod.check_package(Path(td))
+            self.assertTrue(
+                any("Summary table class for 'K1'" in e for e in errors),
+                errors,
+            )
+
+    def test_counts_section_mismatch_fails(self) -> None:
+        text = _minimal_valid_package().replace(
+            '- **Total entries:** **17**',
+            '- **Total entries:** **18**',
+            1,
+        )
+        with self._build_fixture(text) as td:
+            errors, _ = mod.check_package(Path(td))
+            self.assertTrue(
+                any('Total entries=18' in e for e in errors),
+                errors,
+            )
 
     def test_nonexistent_lean_theorem_fails(self) -> None:
         text = _minimal_valid_package().replace('`demo_thm`', '`nonexistent_thm`', 1)
@@ -131,7 +246,11 @@ class UpstreamReportPackageTests(unittest.TestCase):
             self.assertTrue(any('FrozenStatements.tsv' in e for e in errors), errors)
 
     def test_missing_source_line_number_fails(self) -> None:
-        text = _minimal_valid_package().replace('tutorials/sample.py:10', 'tutorials/sample.py', 1)
+        text = _minimal_valid_package().replace(
+            '- **Kernel & pinned source:** `kernel_K1` in `tutorials/sample.py:10`.',
+            '- **Kernel & pinned source:** `kernel_K1` in `tutorials/sample.py`.',
+            1,
+        )
         with self._build_fixture(text) as td:
             errors, _ = mod.check_package(Path(td))
             self.assertTrue(any('has no line reference' in e for e in errors), errors)

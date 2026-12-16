@@ -2,12 +2,12 @@
 
 ## For the owner <!-- 要你看的地方 -->
 
-1. Issue `#1813` (owner list 40 item 14 (a), under scope decision 3 of list 39) requests symbolic rank-count versions of the K19 and K21 (T08) whole-launch results **beside** the unchanged signed fixed-configuration (`N = 4`) rows (`FrozenStatements.tsv` lines 179–185). The decision requested here is whether to sign **seven additional theorems** in `VeriTile.Bench.T08.RingHandoffN` (unsigned on this draft). The base revision is `fork/main` `b0373cdf8`.
+1. Issue `#1813` (owner list 40 item 14 (a), under scope decision 3 of list 39) requests symbolic rank-count versions of the K19 and K21 (T08) whole-launch results **beside** the unchanged signed fixed-configuration (`N = 4`) rows (`FrozenStatements.tsv` lines 179–185). The decision requested here is whether to sign **seven additional theorems** in `VeriTile.Bench.T08.RingHandoffN` (unsigned on this draft). The base revision is `fork/main` `c117ceb44`.
 2. Every existing signed `N = 4` statement (`VeriTile.Bench.T08.RingHandoff.*`) and every recorded definition in `FrozenDefinitions.tsv` is untouched (`check_frozen_base.py --main fork/main` reports 0 changed and 0 new rows). The seven new symbolic-`N` statements sit **beside** the signed fixed-configuration rows and do not replace them.
-3. For any rank count `N : Nat` under the explicit side condition `hN : 2 ≤ N`, the launch places `2 * N * N` repaired K19 producer CTAs and `N` single-node ring consumer CTAs in one `Dist.Launch`, with `putmem_signal_nbi_block` + device-side NVSHMEM acquire wait, verbatim S3 `K21.segment`, symbolic inner GEMM contraction dimension `K : Nat`, 1 row per rank (`M = N * 1`), 2 output columns, and one call starting from cleared flags (repeated calls remain outside scope, tracked in `#1274`).
+3. For any rank count `N : Nat` under the explicit side condition `hN : 2 ≤ N`, the launch places `2 * N * N` repaired K19 producer CTAs and `N` single-node ring consumer CTAs in one `Dist.Launch`, with `putmem_signal_nbi_block` + device-side NVSHMEM acquire wait, verbatim S3 `K21.segment`, symbolic inner GEMM contraction dimension `K : Nat`, 1 row per rank (`M = N * 1`), 2 output columns, and one call starting from cleared flags (repeated calls remain outside scope, tracked in `#1274`). The model does not bound `N` by the GPU count of one node; GPU runs use fixed sizes.
 4. The public client (`tests/lean/dist/Tutorial08RingHandoffN.lean`) instantiates the symbolic statements at `N = 4` (the signed rank count), `N = 2` (minimum valid ring size, exercising the `N - 2 = 0` boundary), `N = 3` (odd rank count with both intermediate `redReg` writeback and final `outReg` writeback), and `N = 8` (8-rank intra-node ring), checking exact S3 real-valued outputs, untouched-cell frame (`42`), early-start blocking, and stale-flag witnesses.
-5. **Coordination note with `#1800` (A24 `t08_ring_wait_acquire`):** `A24` is not yet on `fork/main` (`b0373cdf8`). Accordingly, `#print_trust_assumptions` prints `none` on all seven candidates here, matching `RingHandoff` on `fork/main`. If `#1800` lands before signing, the coordinator/owner may decide whether to also add the explicit `t08_ring_wait_acquire` premise to `ringN_implements_all` and `ringN_completes` (matching rows 180–181).
-6. **Ledger scope after signature:** Keep all seven existing `N = 4` signatures (`FrozenStatements.tsv` lines 179–185) unchanged; add the seven symbolic `N ≥ 2` rows beside them on K19 and K21 in `documents/TargetLedger.md`. Retain every other T08 limitation: single call from cleared flags (`#1274`), fused host-loop CTA model (`ring r`, program order standing in for `same_rank_current_stream_order`), `K21` at `num_programs = 1, BLOCK_SIZE = 2, N = 2`, 1 row per rank × 2 output columns, post-GEMM scalar producer cut, S3 exact real `bf16` cells (no floating-point rounding claim), and no device-side/Python source file for the repaired ring.
+5. **Coordination note with `#1800` / PR `#1824` (A24 `t08_ring_wait_acquire`):** `A24` is absent from `fork/main` (`c117ceb44`). Accordingly, `#print_trust_assumptions` prints `none` on all seven candidates here (pinned with `#guard_msgs` in both `RingHandoffN.lean` and `Tutorial08RingHandoffN.lean`), matching `RingHandoff` on `fork/main`. Because `ringN_implements_all` and `ringN_completes` cross the same `.shmem .acquire` wait edge as rows 180 and 181, once the owner decides A24 scope (options (a)/(b)/(c) in the PR `#1833` review) and `#1824` lands, this branch will rebase onto `#1824`, add `(_hA24 : Assumption.t08_ring_wait_acquire)` to `ringN_implements_all` and `ringN_completes`, and recompute those two hashes and their witnesses.
+6. **Ledger scope:** Unsigned K19 and K21 notes sit **beside** the unchanged signed `N = 4` rows (`FrozenStatements.tsv` lines 179–185) in `documents/TargetLedger.md`. Retain every other T08 limitation: single call from cleared flags (`#1274`), fused host-loop CTA model (`ring r`, program order standing in for `same_rank_current_stream_order`), `K21` at `num_programs = 1, BLOCK_SIZE = 2, N = 2`, 1 row per rank × 2 output columns, post-GEMM scalar producer cut, S3 exact real `bf16` cells (no floating-point rounding claim), and the fact that the model does not bound `N` by the GPU count of one node (GPU runs use fixed sizes). The repaired kernel is our own newly written single-CTA fused ring (`ring_reduce_scatter_repaired.py`), not the upstream form. Its per-CTA correspondence (`#1314`, `K21RepairedRing.lean`) relates it to the fixed `N = 4` model `RingHandoffLaunch` only. No theorem relates it to the symbolic-`N` launch of this PR. The launch-level theorem is `#1859`.
 
 ## Exact candidates
 
@@ -168,8 +168,8 @@ Two launch-definition mutations were tested live via targeted `lake build bench.
 
 - Targeted build: `LEAN_NUM_THREADS=12 lake build bench.dist.tutorials.T08.Proofs.RingHandoffNLaunch bench.dist.tutorials.T08.Proofs.RingHandoffNInv bench.dist.tutorials.T08.Proofs.RingHandoffNStep bench.dist.tutorials.T08.Proofs.RingHandoffN tests.lean.dist.Tutorial08RingHandoffN` exited 0.
 - Axiom & sorry audit: `python3 -B scripts/check_test_sorry.py --compiled tests.lean.dist.Tutorial08RingHandoffN` exited 0 (`[ok] imported 1 test and bench module(s); 0 test axiom declaration(s), all approved; no inherited sorryAx, none in bench`).
-- Every candidate theorem and every client theorem passes `#axiomsClean` (`[propext, Quot.sound, Classical.choice]`) and prints `Trust assumptions used by <name>: none`.
-- Unchanged frozen base: `python3 -B scripts/check_frozen_base.py --main fork/main` exited 0 (284 `FrozenStatements.tsv` rows, 0 new; 4,869 `FrozenDefinitions.tsv` rows, 0 new).
+- Every candidate theorem (all 7 in `RingHandoffN.lean`) and every client theorem (all 17 in `Tutorial08RingHandoffN.lean`) passes `#axiomsClean` (`[propext, Quot.sound, Classical.choice]`) and has its `#print_trust_assumptions` output (`none`) pinned with `#guard_msgs` in both `bench/dist/tutorials/T08/Proofs/RingHandoffN.lean` and `tests/lean/dist/Tutorial08RingHandoffN.lean`.
+- Unchanged frozen base: `python3 -B scripts/check_frozen_base.py --main fork/main` exited 0 (288 `FrozenStatements.tsv` rows, 0 new; 4,945 `FrozenDefinitions.tsv` rows, 0 new on `c117ceb44`).
 
 ## Proposed frozen closure
 
@@ -212,7 +212,7 @@ print("total:", len(deps), "shared:", len(old.keys() & deps.keys()), "new:", len
 
 ### Newly covered definitions (55 of 1171 reachable; 1116 already identical)
 
-All 55 newly covered definitions are in namespace `VeriTile.Bench.T08.RingHandoffN`. The 1116 shared definitions match `documents/dist/FrozenDefinitions.tsv` at `b0373cdf8` byte-for-byte.
+All 55 newly covered definitions are in namespace `VeriTile.Bench.T08.RingHandoffN`. The 1116 shared definitions match `documents/dist/FrozenDefinitions.tsv` at `c117ceb44` byte-for-byte.
 
 | Definition within `VeriTile.Bench.T08.RingHandoffN` | Proposed SHA-256 |
 | --- | --- |
@@ -274,7 +274,7 @@ All 55 newly covered definitions are in namespace `VeriTile.Bench.T08.RingHandof
 
 ### Proposed signing rows and users
 
-The following entries are proposals only. At `fork/main` `b0373cdf8` the next line of `FrozenStatements.tsv` is 293 (so the seven rows would occupy lines 293–299; adjust if another signature lands first). Replace `<date>` with the approval date.
+The following entries are proposals only. At `fork/main` `c117ceb44` the last line of `FrozenStatements.tsv` is 296, so the next seven lines are 297–303 (adjust if another signature lands first). Replace `<date>` with the approval date.
 
 **FrozenStatements.tsv** — append seven tab-separated rows:
 
@@ -302,20 +302,20 @@ VeriTile.Bench.T08.RingHandoffN.no_early_k21N_before_delivery	VeriTile.Tests.T08
 VeriTile.Bench.T08.RingHandoffN.stale_inFlagN_allows_early_ring	VeriTile.Tests.T08RingHandoffN.n4_stale_flag_witness	tests.lean.dist.Tutorial08RingHandoffN	With stale ready flag 1, ring 0 forwards pre-store sentinels to rank toRank 0 before any producer steps at N = 4 (99/101 -> rank 3), N = 2 (77/88 -> rank 1, n2_stale_flag_witness), and N = 3 (55/66 -> rank 2, n3_stale_flag_witness).
 ```
 
-**SourceTrustPrints.tsv** — append the seven observed trust prints (lines 293–299 at `b0373cdf8`):
+**SourceTrustPrints.tsv** — append the seven observed trust prints (lines 297–303 at `c117ceb44`):
 
 ```text
-293	VeriTile.Bench.T08.RingHandoffN.ringN_gemm_reduce_scatter	none
-294	VeriTile.Bench.T08.RingHandoffN.ringN_implements_all	none
-295	VeriTile.Bench.T08.RingHandoffN.ringN_completes	none
-296	VeriTile.Bench.T08.RingHandoffN.ringN_can_complete_from_every_prefix	none
-297	VeriTile.Bench.T08.RingHandoffN.no_early_ringN_before_counter	none
-298	VeriTile.Bench.T08.RingHandoffN.no_early_k21N_before_delivery	none
-299	VeriTile.Bench.T08.RingHandoffN.stale_inFlagN_allows_early_ring	none
+297	VeriTile.Bench.T08.RingHandoffN.ringN_gemm_reduce_scatter	none
+298	VeriTile.Bench.T08.RingHandoffN.ringN_implements_all	none
+299	VeriTile.Bench.T08.RingHandoffN.ringN_completes	none
+300	VeriTile.Bench.T08.RingHandoffN.ringN_can_complete_from_every_prefix	none
+301	VeriTile.Bench.T08.RingHandoffN.no_early_ringN_before_counter	none
+302	VeriTile.Bench.T08.RingHandoffN.no_early_k21N_before_delivery	none
+303	VeriTile.Bench.T08.RingHandoffN.stale_inFlagN_allows_early_ring	none
 ```
 
-**SourceTrust.tsv** — add `293-299` beside `179-185` on the K19 and K21 rows (`signed_ids` becoming `179-185,293-299`) at signing, keeping all existing source assumptions unchanged (and coordinating with `#1800` if A24 lands first).
+**SourceTrust.tsv** — add `297-303` beside `179-185` on the K19 and K21 rows (`signed_ids` becoming `179-185,297-303`) at signing, keeping all existing source assumptions unchanged (and coordinating with `#1800` / PR `#1824` once the owner decides A24 scope).
 
 **Users.** Only `RingHandoffN.lean` and the client `tests/lean/dist/Tutorial08RingHandoffN.lean` reference these candidates. No downstream theorem uses them.
 
-This package requests seven new statements beside the seven signed `N = 4` statements. It records no signature, updates no frozen table, and makes no ledger change.
+This package requests seven new statements beside the seven signed `N = 4` statements. It records no signature and updates no frozen table; unsigned K19 and K21 notes sit beside the signed `N = 4` rows in `documents/TargetLedger.md`.

@@ -1,6 +1,6 @@
-# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:90,143-180,233-276,357,395-396,572-633
+# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:73,90,143-180,233-276,357,395-396,572-633
 # Licence: MIT
-# Changes: rewritten as a minimal example; compare the host expressions and BF16 control flow against the pinned tutorial; add mutation controls.
+# Changes: rewritten as a minimal example; compare the host expressions, BF16 control flow, and repaired source file against the pinned tutorial; add mutation controls.
 """Check the pinned T04 kernels: complete bodies, folded K6 launches and their repairs, frontend diagnostics and host launches."""
 import ast
 import copy
@@ -51,6 +51,41 @@ DIAGNOSTICS = [
 QUANT = ('_quant_kernel', '_dequant_kernel')
 SCALE_MASK = 357  # K8's scale mask; K9 writes the row-bounded form at T04:395-396
 K9_SCALE_MASK = 395
+# Exact quoted edits from 04-deepseek-infer-all2all.py to 04-deepseek-infer-all2all-fixed.py:
+# (1-based original line number, expected original line, replacement lines).
+FIXED_FILE = '04-deepseek-infer-all2all-fixed.py'
+FIXED_EDITS = (
+    (
+        73,
+        'from triton_dist.language.extra.language_extra import tid\n',
+        ('from triton_dist.language.extra.language_extra import tid, __syncthreads\n',),
+    ),
+    (
+        PUT,
+        '    libshmem_device.putmem_nbi_block(\n',
+        (
+            '    __syncthreads()\n',
+            '    libshmem_device.putmem_nbi_block(\n',
+        ),
+    ),
+    (
+        FENCE,
+        '    libshmem_device.fence()\n',
+        (
+            '    libshmem_device.fence()\n',
+            '    libshmem_device.quiet()\n',
+            '    __syncthreads()\n',
+        ),
+    ),
+    (
+        SCALE_MASK,
+        '        scale_mask = tl.arange(0, UNROLL_FACTOR)[None, :] < NUM_GROUPS - i\n',
+        (
+            '        scale_mask = off_m[:, None] < m and (tl.arange(\n',
+            '            0, UNROLL_FACTOR)[None, :] < NUM_GROUPS - i)\n',
+        ),
+    ),
+)
 
 
 def function(module, name):
@@ -175,6 +210,53 @@ def check_quiet_bodies(kernels, quiet_bodies):
         original.body.insert(fences[0] + 1, ast.parse('libshmem_device.quiet()').body[0])
         if ast.dump(actual) != ast.dump(original):
             raise ValueError(f'{name}: expected the sole b1 edit to be a per-thread quiet after the fence')
+
+
+def derive_fixed_source(original):
+    """Apply the exact quoted T04 repairs to the pinned tutorial and return the expected fixed text."""
+    lines = original.splitlines(keepends=True)
+    out = []
+    edits = {lineno: (old, new) for lineno, old, new in FIXED_EDITS}
+    for lineno, line in enumerate(lines, 1):
+        if lineno in edits:
+            old, new = edits.pop(lineno)
+            if line != old:
+                raise ValueError(f'T04:{lineno}: expected {old!r}, got {line!r}')
+            out.extend(new)
+        else:
+            out.append(line)
+    if edits:
+        raise ValueError(f'T04 fixed edits not matched: {sorted(edits)}')
+    return ''.join(out)
+
+
+def check_fixed_source(original, orig_module, fixed_text, kernels, quant, quiet_bodies):
+    """Check 04-deepseek-infer-all2all-fixed.py against the pinned original and the repaired Lean models."""
+    expected_text = derive_fixed_source(original)
+    if fixed_text != expected_text:
+        raise ValueError(f'{FIXED_FILE} differs from the exact quoted T04 repairs')
+    fixed_mod = ast.parse(fixed_text)
+    imports = [
+        n for n in fixed_mod.body
+        if isinstance(n, ast.ImportFrom) and n.module == 'triton_dist.language.extra.language_extra'
+    ]
+    if len(imports) != 1 or [a.name for a in imports[0].names] != ['tid', '__syncthreads']:
+        raise ValueError(f'{FIXED_FILE}: expected `from triton_dist.language.extra.language_extra import tid, __syncthreads`')
+    k6_fixed = function(fixed_mod, A2A)
+    for definition, mode in FOLDED.items():
+        folded = fold(k6_fixed.body, {'MODE': mode, 'ONLINE_QUANT_FP8': False})
+        _, b1_body = quotation(quiet_bodies, definition + '_b1', raw_python=True)
+        if ast.dump(ast.Module(body=folded, type_ignores=[])) != ast.dump(ast.parse(dedent(b1_body))):
+            raise ValueError(f'{FIXED_FILE}: folded {definition} does not match IssuerQuiet.{definition}_b1')
+        quiets = [i for i, stmt in enumerate(folded) if ast.unparse(stmt) == 'libshmem_device.quiet()']
+        if len(quiets) != 1:
+            raise ValueError(f'{FIXED_FILE}: expected one unconditional libshmem_device.quiet() in {definition}')
+        without_quiet = folded[:quiets[0]] + folded[quiets[0] + 1:]
+        require(check(as_source(k6_fixed, without_quiet), kernels, A2A, definition + '_repaired', *ABI[A2A]))
+    require(check(fixed_text, quant, '_quant_kernel', '_quant_kernel_fixed', *ABI['_quant_kernel']))
+    for unchanged in ('ceil_div', '_kernel', '_dequant_kernel'):
+        if ast.dump(function(orig_module, unchanged)) != ast.dump(function(fixed_mod, unchanged)):
+            raise ValueError(f'{FIXED_FILE}: unexpectedly modified {unchanged}')
 
 
 def bound(call, fn, extra):
@@ -306,6 +388,24 @@ def main():
         original, module, quant[:quant.rindex(bounded)] + bare + quant[quant.rindex(bounded) + len(bounded):]))
     quiet_bodies = (HERE / 'Proofs' / 'IssuerQuiet.lean').read_text()
     check_quiet_bodies(kernels, quiet_bodies)
+    fixed_text = (HERE / FIXED_FILE).read_text()
+    check_fixed_source(original, module, fixed_text, kernels, quant, quiet_bodies)
+    rejects('fixed missing __syncthreads import', lambda: check_fixed_source(
+        original, module, fixed_text.replace('import tid, __syncthreads', 'import tid', 1), kernels, quant, quiet_bodies))
+    rejects('fixed missing entry __syncthreads', lambda: check_fixed_source(
+        original, module, fixed_text.replace('    __syncthreads()\n    libshmem_device.putmem_nbi_block(\n',
+                                             '    libshmem_device.putmem_nbi_block(\n', 1),
+        kernels, quant, quiet_bodies))
+    rejects('fixed missing issuer quiet', lambda: check_fixed_source(
+        original, module, fixed_text.replace('    libshmem_device.quiet()\n', '', 1), kernels, quant, quiet_bodies))
+    rejects('fixed missing exit __syncthreads', lambda: check_fixed_source(
+        original, module, fixed_text.replace('    libshmem_device.quiet()\n    __syncthreads()\n',
+                                             '    libshmem_device.quiet()\n', 1),
+        kernels, quant, quiet_bodies))
+    rejects('fixed K8 scale_mask missing row bound', lambda: check_fixed_source(
+        original, module, fixed_text.replace(bounded, bare, 1), kernels, quant, quiet_bodies))
+    rejects('fixed unrequested EQ-to-GE change', lambda: check_fixed_source(
+        original, module, fixed_text.replace('NVSHMEM_CMP_EQ', 'NVSHMEM_CMP_GE', 1), kernels, quant, quiet_bodies))
     quiet = '    libshmem_device.quiet()\n'
     for name, occurrence in FOLDED.items():
         pos = quiet_bodies.index(quiet) if occurrence == 0 else quiet_bodies.rindex(quiet)
@@ -348,7 +448,8 @@ def main():
         original, module, fixture[:last] + barrier + fixture[last + len('    libshmem_device.fence()\n'):], kernels))
     check_diagnostics(fixture)
     print('T04 passed: 4 complete body/ABI checks, the compiled K7, K8, K8 fixed and K9, 2 folded K6 launches as rejected source '
-          'programs and their compiled repaired launches, K5, 5 host launches, 9 original and 3 K8/K9 rejection controls, both b1 source splices, 6 b1/host rejection controls, the BF16 host read points and '
+          'programs and their compiled repaired launches, K5, 5 host launches, 9 original and 3 K8/K9 rejection controls, both b1 source splices, '
+          f'{FIXED_FILE} correspondence and 6 repaired-source rejection controls, 6 b1/host rejection controls, the BF16 host read points and '
           f'{len(DIAGNOSTICS)} exact frontend diagnostics.')
 
 

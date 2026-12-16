@@ -22,13 +22,14 @@ concrete configurations:
   both early-start blocking theorems, and the stale-flag negative witness
   (sentinels `77`, `88` copied to rank `1 = toRank 0`).
 - **`N = 3`** (odd ring size, `K = 2`, exercising both intermediate `redReg`
-  writeback and final `outReg` writeback): verifies `ImplementsAll`, `Completes`,
-  `CanCompleteFromEveryPrefix`, exact S7 `gemmReduceScatter` readback
-  (`52, 70, 67, 91, 82, 112`), untouched-cell frame (`42`), early-start blocking,
-  and the stale-flag witness (sentinels `55`, `66` copied to rank `2 = toRank 0`).
-- **`N = 8`** (8-rank intra-node ring, `K = 2`): verifies `ImplementsAll`,
-  `Completes`, `CanCompleteFromEveryPrefix`, and concrete S7 `gemmReduceScatter`
-  readback on rank `0` and rank `7`.
+  writeback and final `outReg` writeback): proves `n3_readback_and_frame`
+  (a completed run with exact S7 `gemmReduceScatter` readback
+  `52, 70, 67, 91, 82, 112` and untouched-cell frame `42`) and
+  `n3_stale_flag_witness` (sentinels `55`, `66` copied to rank `2 = toRank 0`).
+- **`N = 8`** (8-rank intra-node ring, `K = 2`): proves
+  `n8_completes_and_readback` (a completed run with concrete S7
+  `gemmReduceScatter` readback on rank `0` column `0` (`532`) and rank `4`
+  column `1` (`1004`), plus untouched-cell frame `42`).
 -/
 
 namespace VeriTile.Tests.T08RingHandoffN
@@ -386,23 +387,175 @@ theorem n8_completes_and_readback :
 #axiomsClean n3_stale_flag_witness
 #axiomsClean n8_completes_and_readback
 
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_implements_all:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n4_implements_all
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_completes:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n4_completes
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_can_complete_from_every_prefix:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n4_can_complete_from_every_prefix
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_readback_and_frame:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n4_readback_and_frame
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_early_counter_blocked:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n4_early_counter_blocked
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_early_k21_blocked:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n4_early_k21_blocked
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n4_stale_flag_witness:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n4_stale_flag_witness
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_implements_all:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n2_implements_all
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_completes:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n2_completes
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_can_complete_from_every_prefix:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n2_can_complete_from_every_prefix
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_readback_and_frame:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n2_readback_and_frame
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_early_counter_blocked:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n2_early_counter_blocked
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_early_k21_blocked:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n2_early_k21_blocked
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n2_stale_flag_witness:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n2_stale_flag_witness
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n3_readback_and_frame:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n3_readback_and_frame
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n3_stale_flag_witness:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n3_stale_flag_witness
+
+/--
+info: Trust assumptions used by VeriTile.Tests.T08RingHandoffN.n8_completes_and_readback:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions n8_completes_and_readback
+
+/-! ### Pinned trust prints of the seven symbolic-`N` candidate statements (`#1813`) -/
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_gemm_reduce_scatter:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.ringN_gemm_reduce_scatter
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_implements_all:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.ringN_implements_all
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_completes:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.ringN_completes
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_can_complete_from_every_prefix:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.ringN_can_complete_from_every_prefix
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.no_early_ringN_before_counter:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.no_early_ringN_before_counter
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.no_early_k21N_before_delivery:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.no_early_k21N_before_delivery
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.stale_inFlagN_allows_early_ring:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.stale_inFlagN_allows_early_ring
 
 end
 end VeriTile.Tests.T08RingHandoffN

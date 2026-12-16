@@ -2018,16 +2018,81 @@ theorem stale_inFlagN_allows_early_ring {N : Nat} (hN : 2 ≤ N) (w : CellWrites
 #axiomsClean ringN_completes
 #axiomsClean stale_inFlagN_allows_early_ring
 
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.no_early_ringN_before_counter:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions no_early_ringN_before_counter
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.no_early_k21N_before_delivery:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions no_early_k21N_before_delivery
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_hb:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions ringN_hb
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_drf:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions ringN_drf
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_no_fault:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions ringN_no_fault
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_post:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions ringN_post
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_gemm_reduce_scatter:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions ringN_gemm_reduce_scatter
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_can_complete_from_every_prefix:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions ringN_can_complete_from_every_prefix
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_implements_all:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions ringN_implements_all
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_completes:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions ringN_completes
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.stale_inFlagN_allows_early_ring:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions stale_inFlagN_allows_early_ring
 
 end
