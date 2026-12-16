@@ -1,6 +1,6 @@
 import bench.dist.tutorials.T06.Proofs.Symbolic.PacketEmission
 import bench.dist.tutorials.T06.Proofs.Symbolic.Final
-import bench.dist.tutorials.T06.Proofs.Symbolic.Roster
+import bench.dist.tutorials.T06.Proofs.Symbolic.Delivery
 
 /-! #1811. Exercise both exchange directions, the end of the transfer and the
 full proxy roster. The soundness examples do not assert that a run completes. -/
@@ -52,3 +52,40 @@ example {w s sched f} (run : Run (launch 3 Bool.true 32 128 w)
 
 #check Grid.s7_at (L := 2)
 #check Grid.s7_at (L := 3)
+
+-- The positions below refer to the scheduler history, including interleaved
+-- deliveries and segments. The final issuer wait precedes the local arrival.
+example {w s sched f} (run : Run (launch 2 Bool.false 2 2 w)
+    ((launch 2 Bool.false 2 2 w).initial s) sched f) (done : Complete f) :
+    let a := proxy Bool.false 2 2 1
+    ∃ i j : Nat, i < j ∧ f.history[i]? = some (.issued a ⟨a, waitFor 3, .noValue⟩) ∧
+      f.history[j]? = some (.issued a ⟨a, arrive, .noValue⟩) := by
+  obtain ⟨p, inc, waits, arr, _⟩ := completed_proxy run done 1
+  exact ⟨p 3, p 4, inc (by decide), waits 3, arr⟩
+
+example {w s sched f} (run : Run (launch 3 Bool.true 32 128 w)
+    ((launch 3 Bool.true 32 128 w).initial s) sched f) (done : Complete f) :
+    let a := proxy Bool.true 32 128 4
+    ∃ i j k : Nat, i < j ∧ j < k ∧
+      f.history[i]? = some (.issued a ⟨a, waitFor 5, .noValue⟩) ∧
+      f.history[j]? = some (.issued a ⟨a, .wait (.rendezvous 1) .ge 6 (.shmem .acquire), .noValue⟩) ∧
+      f.history[k]? = some (.issued a (release (L := 3) Bool.true 32 128 4)) := by
+  obtain ⟨p, inc, waits, _, team, rel⟩ := completed_proxy run done 4
+  exact ⟨p 5, p 7, p 8, inc (by decide), inc (by decide), waits 5, team, rel⟩
+
+example {w s sched f} (run : Run (launch 3 Bool.true 32 128 w)
+    ((launch 3 Bool.true 32 128 w).initial s) sched f) (done : Complete f) :
+    ∃ i : Nat, f.history[i]? = some (.issued (sender (L := 3) 4)
+      ⟨sender (L := 3) 4, .initiate (packet (L := 3) 4 4096), .noValue⟩) :=
+  (completed_endpoints run done 4).1
+
+example {w s sched f} (run : Run (launch 2 Bool.false 2 2 w)
+    ((launch 2 Bool.false 2 2 w).initial s) sched f) (done : Complete f) :
+    deliveries (sender (L := 2) 1) f.history = [packet (L := 2) 1 4] :=
+  (completed_packets run done 1).2
+
+example {w s sched f} (run : Run (launch 3 Bool.true 32 128 w)
+    ((launch 3 Bool.true 32 128 w).initial s) sched f) (done : Complete f) :
+    ∃ i ticket : Nat, f.history[i]? =
+      some (.delivered (sender (L := 3) 4) (packet (L := 3) 4 4096) ticket) :=
+  delivered_packet run done 4
