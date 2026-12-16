@@ -2,12 +2,16 @@
 
 [Issue #144](https://github.com/VeriInfra-Lab/VeriTile-2/issues/144) · [Batch](../batches/dist-tutorials-002/batch.json) · [Harness](../batches/dist-tutorials-002/harness.py) · [Judge](../batches/dist-tutorials-002/judge.py) · [Unit tests](../batches/dist-tutorials-002/test_dist_tutorials_002.py)
 
-Status: **Awaiting GPU-side execution.** The protocol 1 `dist` manifest, per-rank
-launch harness, development-side offline judge, and unit tests are ready in this
-repository (`Refs #144`). No `results/dist-tutorials-002` bundle exists on
-`gpu-results` yet. Once merged to `main`, GPU execution is triggered by opening
-a `[gpu] dist-tutorials-002` announcement issue with label `gpu:request` under
-the [GPU exchange protocol](../../../documents/GpuExchangeProtocol.md).
+Status: **Judged: all 4 tests pass under the batch judge, with no escalation**
+([GPU issue #1863](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1863),
+coordinator GPU judgement (delegated), 2026-12-16). The bundle
+[`results/dist-tutorials-002`](https://github.com/VeriInfra-Lab/VeriTile-2/tree/c97288df65cf6f2f4e097f94d3d3bdb16455dcf7/results/dist-tutorials-002) is on `gpu-results` commit
+`c97288df65cf6f2f4e097f94d3d3bdb16455dcf7`, request commit
+`88fcd2d4e6712b8e699abc640148193943240d2a`. T05 matches its reference bitwise;
+T07 matches its reference within the protocol comparator's tolerance, not
+bitwise. Nothing in this bundle is called a bug. The result is recorded in
+[GPU result](#gpu-result-dist-tutorials-002) and the
+[verdict table](#current-verdict-table).
 
 ## Scope and pinned tutorial sources
 
@@ -103,14 +107,48 @@ the development side (never on the GPU server):
   repeat is recorded under `outside_model_set` with full comparison diagnostics
   and triggers `escalate: true` for user review.
 
+## GPU result (`dist-tutorials-002`)
+
+- **Result bundle:** [`results/dist-tutorials-002`](https://github.com/VeriInfra-Lab/VeriTile-2/tree/c97288df65cf6f2f4e097f94d3d3bdb16455dcf7/results/dist-tutorials-002) on `gpu-results`
+  commit `c97288df65cf6f2f4e097f94d3d3bdb16455dcf7` (23 files, `DONE` present,
+  manifest SHA-256 `ae1ab890b23b90046898347866bf90b36c0e658390790888716d336d64bd8591`).
+  All 8 tensor file names equal the SHA-256 of their contents.
+- **Request:** announcement commit `88fcd2d4e6712b8e699abc640148193943240d2a`.
+  `batch.json`, `harness.py`, `judge.py` and `scripts/gpurun/` are
+  byte-identical at that commit and at the `main` this report was written on.
+- **Run:** 2026-12-16, 17:28:59 to 17:34:06 UTC; 2 ranks on one NVLink pair of
+  one physical node, 5 fresh repeats per test, every repeat on both ranks
+  exited 0 (13.8 s to 28.1 s each against `timeout_s` 600). Manifest
+  `env_mismatch` and `limits_exceeded` are empty.
+- **Environment (`env.json`):** 2 × NVIDIA H800 PCIe (`sm_90`), `nodes` 1,
+  CUDA 12.6, driver 565.57.01, Python 3.11.17, torch 2.8.0+cu126, Triton 3.7.1,
+  `triton_dist` 3.7.1+git7908e4ea, NVSHMEM library 3.6.5, NVSHMEM bindings 0.3.0.
+- **Platform record (DL-03, `meta.json.platform`):** present in all 4 tests, no
+  `platform_error`. Devices `[0, 1]`; `cudaDevP2PAttrNativeAtomicSupported` is
+  `true` for 0->1 and 1->0; `nvlink` is 8 for 0->1 and 1->0. `gpurun
+  check-platform` on the bundle passes (exit 0). Both `t05/*` tests cite A8,
+  which both links satisfy; the `t07/*` tests do not cite A8.
+- **Judge:** `judge.py <bundle> --request-commit 88fcd2d4e6712b8e699abc640148193943240d2a`
+  reports `Tutorial verdicts: T05=pass, T07=pass` and
+  `Overall passed: True | Escalate to user: False`, and exits 0. It ran without
+  `--allowed-states`, so the allowed set is the single state from the signed
+  all-schedules theorems. Every output had one distinct value across repeats.
+- **No original run.** All 4 cases are repaired variants. There is no original
+  run because the T05 original raises `NameError` when imported and the T07
+  original is broken (mixed signal families and host-helper arity errors; see
+  [Scope](#scope-and-pinned-tutorial-sources)). The coordinator's tier-A
+  reading on [#144](https://github.com/VeriInfra-Lab/VeriTile-2/issues/144)
+  (2026-12-16) takes "as C-I4.1" as the same protocol and judging, not as a
+  requirement for an unchanged original run.
+
 ## Current verdict table
 
 | Tutorial | Test ID | GPU status | Distinct observed | Verdict | Escalation |
 | --- | --- | --- | --- | --- | --- |
-| T05 | `t05/exact_aligned` | pending GPU run | — | pending | — |
-| T05 | `t05/bf16_boundary` | pending GPU run | — | pending | — |
-| T07 | `t07/aligned` | pending GPU run | — | pending | — |
-| T07 | `t07/straddle_boundary` | pending GPU run | — | pending | — |
+| T05 | `t05/exact_aligned` | `ok`, 5/5 repeats | 1 per rank | **pass**: bitwise on both ranks (`exact_bytes` true, max abs 0, 0 ULP) | no |
+| T05 | `t05/bf16_boundary` | `ok`, 5/5 repeats | 1 per rank | **pass**: comparator, and also bitwise on both ranks (0 ULP) | no |
+| T07 | `t07/aligned` | `ok`, 5/5 repeats | 1 per rank | **pass** within tolerance, not bitwise: rank 0 max abs 0.0078, max 8 ULP; rank 1 max abs 0.0039, max 10 ULP; `footprint`/`nan_inf`/`gate` 0 | no |
+| T07 | `t07/straddle_boundary` | `ok`, 5/5 repeats | 1 per rank | **pass** within tolerance, not bitwise: rank 0 max abs 0.0156, max 2 ULP; rank 1 max abs 0.0156, max 7 ULP; `footprint`/`nan_inf`/`gate` 0 | no |
 
 ## Offline verification and replay
 
@@ -120,10 +158,14 @@ Run the unit tests on the development host:
 PYTHONPATH=scripts python3 -m unittest experiments/interp_gpu/batches/dist-tutorials-002/test_dist_tutorials_002.py
 ```
 
-Once a GPU result bundle is published at `results/dist-tutorials-002` on
-`gpu-results`, judge it on the development host:
+To replay the judgement of `dist-tutorials-002` (#1863), check out request
+commit `88fcd2d4e6712b8e699abc640148193943240d2a`, extract
+`results/dist-tutorials-002` from `gpu-results` commit
+`c97288df65cf6f2f4e097f94d3d3bdb16455dcf7`, and run:
 
 ```sh
+PYTHONPATH=scripts python3 -m gpurun check-platform \
+    experiments/interp_gpu/batches/dist-tutorials-002 <path-to-results/dist-tutorials-002>
 PYTHONPATH=scripts python3 experiments/interp_gpu/batches/dist-tutorials-002/judge.py \
-    <path-to-results/dist-tutorials-002> --request-commit <40-hex-commit-sha>
+    <path-to-results/dist-tutorials-002> --request-commit 88fcd2d4e6712b8e699abc640148193943240d2a
 ```
