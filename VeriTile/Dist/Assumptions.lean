@@ -141,10 +141,11 @@ see the P2P stores delivered before the signal update it observed: the reader si
 (PrimitiveSources.md §7 A23). -/
 opaque d3_signal_wait_acquire : Prop
 
-/-- A24. In the T08 single-node repaired ring model (`RingHandoffLaunch.lean`), the K21 loads
-and subsequent ring-put reads that `ring r` makes after its `.shmem .acquire` wait on
-`red_flag[r, s]` see the peer's `putmem_signal_nbi_block` payload writes delivered before the
-signal update it observed: the reader side (PrimitiveSources.md §7 A24). -/
+/-- A24. In both T08 single-node repaired ring models (`RingHandoffLaunch.lean` for fixed `N = 4`
+and `RingHandoffNLaunch.lean` for symbolic `2 ≤ N`), the K21 loads and subsequent ring-put reads
+that `ring r` makes after its `.shmem .acquire` wait on `red_flag[r, s]` see the peer's
+`putmem_signal_nbi_block` payload writes delivered before the signal update it observed: the
+reader side (PrimitiveSources.md §7 A24). -/
 opaque t08_ring_wait_acquire : Prop
 
 /-- Reading 4 (warp-strided puts, #1608; signed 2026-12-15, owner list 34), second assumption: a warp's earlier
@@ -358,11 +359,13 @@ def d3_signal_wait_acquire : TrustAssumption :=
 
 def t08_ring_wait_acquire : TrustAssumption :=
   semantic `t08_ring_wait_acquire Assumption.t08_ring_wait_acquire
-    ("PrimitiveSources.md §7 A24; T08 repaired single-node N = 4 ring model (RingHandoffLaunch.lean " ++
-     "waitRedEmit, related by per-CTA correspondence K21RepairedRing.compiled_run_corresponds_to_ringProg " ++
-     "to line 77 of our own newly written single-CTA fused ring ring_reduce_scatter_repaired.py, not " ++
-     "the upstream form; launch-level theorem is #1859): K21 loads and subsequent ring-put reads after " ++
-     "the .shmem .acquire wait on red_flag[r, s] see peer payload writes delivered before the signal.")
+    ("PrimitiveSources.md §7 A24; T08 repaired single-node ring models (fixed N = 4 " ++
+     "RingHandoffLaunch.lean and symbolic 2 ≤ N RingHandoffNLaunch.lean waitRedEmit; " ++
+     "our own newly written single-CTA fused ring ring_reduce_scatter_repaired.py, not the " ++
+     "upstream form, has per-CTA correspondence K21RepairedRing.compiled_run_corresponds_to_ringProg " ++
+     "to RingHandoffLaunch only and no theorem relating it to RingHandoffNLaunch; launch-level " ++
+     "theorem is #1859): K21 loads and subsequent ring-put reads after the .shmem .acquire wait " ++
+     "on red_flag[r, s] see peer payload writes delivered before the signal.")
     ["K21"]
 
 def warp_quiet_completes_warp_calls : TrustAssumption :=

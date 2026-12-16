@@ -130,8 +130,8 @@ STATEMENT_HASHES: dict[str, str] = {
     "A21": "053835662885ac36fadf3d93c85be2ff414e6c7abdb11269945c6099a2bcf119",
     "A22": "b721b8d2c941ad4c8fefd9a14fd22d80597ee38eb63e55080406e785e301176a",
     "A23": "932183726e1633beafdae7c04e9b8d1225cecbbc5e63ed995727e880148538af",
-    # T08 (#1800): drafted for owner signature (owner list 39, item 20, T08 option (b)).
-    "A24": "25e7f6c1a31d782f8ad6f23b4a68619f8790c7e20f255efa5d27043346ddbee6",
+    # T08 (#1800 / #1813): drafted for owner signature (owner list 39 item 20, T08 option (b); widened per owner list 42 item 8 (a)).
+    "A24": "00962c281cf1397a60c08f7eaf5f719b6be72cc36995c706a0dbb50de8dd8301",
 }
 
 A14_SUBCLAUSES: tuple[tuple[str, str, str], ...] = (
