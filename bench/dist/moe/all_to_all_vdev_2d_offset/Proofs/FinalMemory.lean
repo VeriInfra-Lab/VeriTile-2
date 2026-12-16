@@ -1253,3 +1253,9 @@ end final
 #print_trust_assumptions p1_headline
 
 end VeriTile.Bench.AllToAllVdev2DOffset.FinalMemory
+
+#stmtSurfaceSubset VeriTile.Bench.AllToAllVdev2DOffset.FinalMemory.headline ⊆
+  [VeriTile.Bench.AllToAllVdev2DOffset.Collapsed.comp,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Headline,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Params, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.ShmemReach]
