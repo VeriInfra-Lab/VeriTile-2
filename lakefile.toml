@@ -594,6 +594,7 @@ globs = [
   "tests.lean.dist.D1Grid",
   "tests.lean.dist.D1CopyGrid",
   "tests.lean.dist.D1Narrow",
+  "tests.lean.dist.D1StagedPrefix",
   "tests.lean.dist.D1CountedDelivery",
   "tests.lean.dist.D1ReuseCut",
   "tests.lean.dist.D2RepeatedK11",
