@@ -10668,3 +10668,29 @@ info: Trust assumptions used by dropped_prod_publish_not_completes:
 #print_trust_assumptions dropped_prod_publish_not_completes
 
 end VeriTile.Bench.MoeReduceAR.MultiRank
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_sound ⊆
+  [VeriTile.Bench.MoeReduceAR.MultiRank.Geo, VeriTile.Bench.MoeReduceAR.MultiRank.Inputs,
+   VeriTile.Bench.MoeReduceAR.MultiRank.PC,
+   VeriTile.Bench.MoeReduceAR.MultiRank.repMultiRankLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.ShmemReach, VeriTile.Dist.SoundLaunch]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_can_complete_from_every_prefix ⊆
+  [VeriTile.Bench.MoeReduceAR.MultiRank.ClearedFlags, VeriTile.Bench.MoeReduceAR.MultiRank.Geo,
+   VeriTile.Bench.MoeReduceAR.MultiRank.Inputs, VeriTile.Bench.MoeReduceAR.MultiRank.PC,
+   VeriTile.Bench.MoeReduceAR.MultiRank.repMultiRankLaunch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.DistState,
+   VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_implements_all ⊆
+  [VeriTile.Bench.MoeReduceAR.MultiRank.ClearedFlags, VeriTile.Bench.MoeReduceAR.MultiRank.Geo,
+   VeriTile.Bench.MoeReduceAR.MultiRank.Inputs, VeriTile.Bench.MoeReduceAR.MultiRank.PC,
+   VeriTile.Bench.MoeReduceAR.MultiRank.multiRankPost,
+   VeriTile.Bench.MoeReduceAR.MultiRank.repMultiRankLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_completes ⊆
+  [VeriTile.Bench.MoeReduceAR.MultiRank.ClearedFlags, VeriTile.Bench.MoeReduceAR.MultiRank.Geo,
+   VeriTile.Bench.MoeReduceAR.MultiRank.Inputs, VeriTile.Bench.MoeReduceAR.MultiRank.PC,
+   VeriTile.Bench.MoeReduceAR.MultiRank.repMultiRankLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState, VeriTile.Dist.ShmemReach]
