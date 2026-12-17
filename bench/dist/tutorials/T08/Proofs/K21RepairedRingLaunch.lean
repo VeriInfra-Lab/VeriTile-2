@@ -5,12 +5,11 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Meta.StatementAudit
 
 /-!
-# Tutorial 08: Repaired Single-CTA Fused Ring Launch & `SoundLaunch` (#1859)
+# Tutorial 08: Launch & `SoundLaunch` for Our Own Newly Written Single-CTA Fused Ring, Not the Upstream Form (#1859)
 
-Builds the single 36-actor `Dist.Launch` (`repairedRingLaunch`) for Tutorial 08's
-repaired single-node `N = 4` ring (**our own newly written single-CTA fused ring**
-`bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py`, not the upstream form
-from pinned `Triton-distributed@7908e4ea`), sitting **beside** the unchanged signed
+Builds the single 36-actor `Dist.Launch` (`repairedRingLaunch`) for **our own newly written
+single-CTA fused ring, not the upstream form** (`bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py`,
+not part of pinned `Triton-distributed@7908e4ea`), sitting **beside** the unchanged signed
 T08 model rows (`179–185`, `RingHandoffLaunch.lean` / `RingHandoff.lean`):
 
 - **32 repaired K19 post-GEMM producer CTAs (`prod r s q`):** store each rank/segment/column

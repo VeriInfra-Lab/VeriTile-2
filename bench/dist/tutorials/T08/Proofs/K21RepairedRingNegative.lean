@@ -1,7 +1,7 @@
 import bench.dist.tutorials.T08.Proofs.K21RepairedRingProofs
 
 /-!
-# Tutorial 08: Load-Bearing Must-Fail Negative Controls for Repaired Single-CTA Fused Ring (#1859)
+# Tutorial 08: Load-Bearing Must-Fail Negative Controls for Our Own Newly Written Single-CTA Fused Ring, Not the Upstream Form (#1859)
 
 Three load-bearing must-fail negative controls on the exact same launch
 (`repairedRingLaunch w vals`, `reach := .ownRank`) and exact same admissible initial

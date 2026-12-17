@@ -1,7 +1,7 @@
 import bench.dist.tutorials.T08.Proofs.K21RepairedRingInv
 
 /-!
-# Tutorial 08: Step Preservation (`rep_inv_step`, `rep_run_inv`) for Repaired Single-CTA Fused Ring (#1859)
+# Tutorial 08: Step Preservation (`rep_inv_step`, `rep_run_inv`) for Our Own Newly Written Single-CTA Fused Ring, Not the Upstream Form (#1859)
 
 Proves that every S4 step (`step.segment`, `step.fire`, `step.deliver`) of
 `repairedRingLaunch w vals` (`reach := .ownRank`) preserves `RepInvAt w vals init`,

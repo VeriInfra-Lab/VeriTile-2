@@ -3,7 +3,7 @@ import tests.lean.dist.Tutorial08RingHandoff
 import tests.lean.dist.FetchAddObservation
 
 /-!
-# Tutorial 08: Launch-Level Public Client for Repaired Single-CTA Fused Ring (#1859)
+# Tutorial 08: Launch-Level Public Client for Our Own Newly Written Single-CTA Fused Ring, Not the Upstream Form (#1859)
 
 Zero-`open private` public client instantiating the single launch-level theorem
 `VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct` and all three

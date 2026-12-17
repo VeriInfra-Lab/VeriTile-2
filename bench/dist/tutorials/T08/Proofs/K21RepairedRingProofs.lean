@@ -2,7 +2,7 @@ import bench.dist.tutorials.T08.Proofs.K21RepairedRingStep
 import bench.dist.tutorials.T08.Proofs.RingHandoff
 
 /-!
-# Tutorial 08: Launch-Level Theorems for Repaired Single-CTA Fused Ring (#1859)
+# Tutorial 08: Launch-Level Theorems for Our Own Newly Written Single-CTA Fused Ring, Not the Upstream Form (#1859)
 
 Proves all launch-level distributed correctness, safety, and progress theorems for
 `repairedRingLaunch w vals` (`reach := .ownRank`), whose 4 ring consumer CTAs execute
@@ -1474,9 +1474,9 @@ theorem repairedRing_gemm_reduce_scatter (w : CellWrites)
     rw [hS7, gemmReduceScatter_eq_sum_of_covers _ A B r ⟨0, by decide⟩ (colFin q) (ringOrder_covers r)]
   exact ⟨h1.trans (by rw [hS7]), h1.trans (by rw [hSum])⟩
 
-/-- **Single combined launch-level root theorem** for Tutorial 08's repaired single-CTA fused
-ring (`ring_reduce_scatter_fused_kernel`, our own newly written single-CTA fused ring, not
-the upstream form), sitting **beside** the unchanged signed T08 model rows (`179–185`):
+/-- **Single combined launch-level root theorem** for our own newly written single-CTA fused
+ring, not the upstream form (`ring_reduce_scatter_fused_kernel`), sitting **beside** the
+unchanged signed T08 model rows (`179–185`):
 
 Over every schedule of all 36 CTAs (32 K19 flat-buffer producers + 4 verbatim-compiled
 `compiledRingBody` single-CTA fused ring consumers under `reach := .ownRank`, `symm := isFlatSymm`,
@@ -1563,3 +1563,19 @@ info: Trust assumptions used by repairedRing_launch_correct:
 
 end
 end VeriTile.Bench.T08.K21RepairedRingLaunch
+
+#stmtSurfaceSubset VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct ⊆
+  [VeriTile.Bench.T08.K21RepairedRingLaunch.RPC,
+   VeriTile.Bench.T08.K21RepairedRingLaunch.RepairedRingEnv,
+   VeriTile.Bench.T08.K21RepairedRingLaunch.RepairedRingGemmPost,
+   VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRingLaunch,
+   VeriTile.Bench.T08.RingHandoff.ClearedRingFlags,
+   VeriTile.Bench.T08.RingHandoff.colFin,
+   VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes,
+   VeriTile.Dist.DistState,
+   VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.RankTensor,
+   VeriTile.Dist.gemm,
+   VeriTile.Triton.TileIndex]

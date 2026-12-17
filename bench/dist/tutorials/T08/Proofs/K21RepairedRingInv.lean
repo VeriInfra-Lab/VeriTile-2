@@ -2,7 +2,7 @@ import bench.dist.tutorials.T08.Proofs.K21RepairedRingLaunch
 import bench.dist.tutorials.T08.Proofs.RingHandoffInv
 
 /-!
-# Tutorial 08: All-Schedule Invariant & Step Preservation for Repaired Single-CTA Fused Ring (#1859)
+# Tutorial 08: All-Schedule Invariant & Step Preservation for Our Own Newly Written Single-CTA Fused Ring, Not the Upstream Form (#1859)
 
 Establishes the discrete phase abstraction `RepInvState`, reachable-prefix invariant
 `RepInvAt`, step preservation `rep_inv_step`, and `rep_run_inv` for the 36-actor

@@ -1,11 +1,32 @@
-# T08 repaired single-CTA fused ring launch · one proposed signature
+# T08 launch-level theorem for our own newly written single-CTA fused ring, not the upstream form · one proposed signature
 
 ## For the owner <!-- 要你看的地方 -->
 
-1. Issue #1859 (owner list 41, item 11) asks to lift the per-CTA source correspondence of `#1819` to one launch-level theorem covering every CTA under every schedule. The decision requested here is whether to sign **one additional theorem**, `VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct`. The theorem is unsigned and sits **beside** the unchanged signed T08 rows (`179–185`); no signed statement, frozen table, or `TargetLedger.md` Result/Connected/Findings cell is modified.
-2. **Source identity (mandatory T08 wording):** `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` is **our own newly written single-CTA fused ring, not the upstream form** from `Triton-distributed@7908e4ea`. It is not wired into the tutorial host path; GPU execution is tracked separately under batch `tutorials-repaired-001` (`#1867`/`#1894`) and is not assumed by this theorem.
-3. The 36-CTA launch (`32` post-GEMM producer CTAs + `4` ring CTAs executing verbatim `compiledRingBody` via `agentProgramLocal (ringArgs r)`, with `reach := .ownRank`, zero `.atomic .sys` sites, and zero `CountingEdge`s) proves `ImplementsAll` (`SoundLaunch`, `DRF`, `¬ Fault`, exact S7 `gemmReduceScatter` + untouched-cell frame), `Completes`, and `CanCompleteFromEveryPrefix` under standard axioms only and `#guard_msgs in #print_trust_assumptions` = `none`.
-4. Public client `tests/lean/dist/Tutorial08RepairedRingLaunch.lean` (zero `open private`) instantiates the theorem on a nonzero 4-rank × 2-column fixture with BF16-exact readback (`98, 126, 122, 158, 146, 190, 170, 222`, untouched exterior sentinel `42`) and exercises three load-bearing must-fail negative controls (`dropWaitIn_not_drf`, `dropWaitRed_not_drf`, `dropProdSet_not_completes`) on the same launch and initial state. Evidence base revision: merged `fork/main` [`43f54a83f`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/43f54a83f) (`Merge pull request #1885`).
+1. Issue #1859 (owner list 41, item 11) asks to lift the per-CTA source correspondence of `#1819` to one launch-level theorem covering every CTA under every schedule. The decision requested here is whether to sign **one additional theorem**, `VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct` (proposed `FrozenStatements.tsv` row **`356`** after D5 `337–347` and `#1882` option (b) `348–355`; use **`354`** if `#1882` takes option (a), or **`348`** if `#1898` lands before `#1882`). The theorem is unsigned and sits **beside** the unchanged signed T08 rows (`179–185`); no signed statement, frozen table, or `TargetLedger.md` Result/Connected/Findings cell is modified.
+2. **Source identity (mandatory T08 wording):** `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` is **our own newly written single-CTA fused ring, not the upstream form** from `Triton-distributed@7908e4ea` (tied to `K21RepairedRing.lean` via `bench/dist/tutorials/T08/check_sources.py`). It is not wired into the tutorial host path, and this `N = 4` launch is not run on a GPU (the separate 2-rank empirical H800 run in `tutorials-repaired-001`, `#1867`/`#1894`, is empirical evidence only and is not assumed by this theorem).
+3. **Owner Decision 1 — A24 (`Assumption.t08_ring_wait_acquire`, widened in Draft `#1824`):** `repairedRing_launch_correct` prints `#print_trust_assumptions: none` (it omits `Assumption.t08_ring_wait_acquire`), while relying on **D9** at the compiled `signal_wait_until` (`.shmem` acquire on `red_flag`; `dropWaitRed_not_drf` shows the wait carries `DRF`). The widened A24 draft in `#1824` lists Affected kernels `RingHandoff.launch` and `RingHandoffN.launch` only and defers the launch-level theorem to `#1859`.
+   - **Option (a) (Recommended):** Widen A24 once more before it is signed to add `repairedRingLaunch`, and add `(_hA24 : Assumption.t08_ring_wait_acquire)` to `repairedRing_launch_correct`. `#1898` then merges after `#1824`, recomputes its statement SHA-256 fingerprint, and passes the witness through the registered-premise path.
+   - **Option (b):** Sign without A24, adding an explicit exception sentence in the frozen note explaining why this launch-level row omits `Assumption.t08_ring_wait_acquire` despite relying on D9 at the compiled wait.
+4. **Owner Decision 2 — A13 Affected kernels and D8 (whole-CTA barrier collapse, DL-31):** Each ring CTA's `__syncthreads()` is modelled as a whole-CTA single-participant phase barrier (`wholeCta := true`, 1-member `ringRoster`), which is the **A13** / **D8** reading under collapsed-thread limit **DL-31**.
+   - **Recommended (matching the D4 ring consumer precedent, owner list 13 item 2):** Add our own newly written single-CTA fused ring (`repairedRingLaunch`) to **A13**'s Affected kernels upon signing.
+5. **Launch scope, public client, and base revision:** The 36-CTA launch (`32` hand-written post-GEMM producer CTAs `flatProdProg` + `4` ring CTAs executing verbatim `compiledRingBody` via `agentProgramLocal (ringArgs r)`, with `reach := .ownRank`, no `.atomic .sys` site, and zero `CountingEdge`s) proves `ImplementsAll` (`SoundLaunch`, `DRF`, `¬ Fault`, exact S7 `gemmReduceScatter` + untouched-cell frame), `Completes`, and `CanCompleteFromEveryPrefix` under standard axioms only, with `#guard_msgs in #print_trust_assumptions` = `none` and `#stmtSurfaceSubset` verified. Public client `tests/lean/dist/Tutorial08RepairedRingLaunch.lean` (zero `open private`) instantiates the theorem on a nonzero 4-rank × 2-column fixture with BF16-exact readback (`98, 126, 122, 158, 146, 190, 170, 222`, untouched exterior sentinel `42`) and exercises three load-bearing must-fail negative controls (`dropWaitIn_not_drf`, `dropWaitRed_not_drf`, `dropProdSet_not_completes`) on the same launch and initial state. Evidence base revision: merged `fork/main` [`ef5724611`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/ef57246111c0e4f774746bae43a150be4096f49a) (`Merge pull request #1930 from VeriInfra-Lab/agy/1922-moe-coop-launch-003`; frozen tables unchanged from `5a79ca45e`).
+
+## Owner decisions
+
+Two open owner decisions govern the final signed text and registry entries for this theorem; the branch leaves `#1824` and the tracked signed/registry tables untouched pending confirmation.
+
+### Decision 1 — A24 (`Assumption.t08_ring_wait_acquire`)
+
+`repairedRing_launch_correct` has `#print_trust_assumptions: none` (it does not mention `Assumption.t08_ring_wait_acquire`), while relying on **D9** at the compiled `signal_wait_until` (`.shmem` acquire on `red_flag`; `dropWaitRed_not_drf` shows that the wait carries `DRF`). The widened A24 draft in `#1824` states that its Affected kernels are `RingHandoff.launch` and `RingHandoffN.launch` only and defers the launch-level theorem to `#1859`.
+
+- **Option (a) (Recommended):** Widen A24 once more before it is signed to add `repairedRingLaunch`, and add `(_hA24 : Assumption.t08_ring_wait_acquire)` to `repairedRing_launch_correct`. `#1898` then merges after `#1824`, recomputes its statement SHA-256 fingerprint, and passes the witness through the registered-premise path.
+- **Option (b):** Sign without A24, adding an explicit exception sentence in the frozen note explaining why this launch-level row omits `Assumption.t08_ring_wait_acquire` despite relying on D9 at the compiled wait.
+
+### Decision 2 — A13 Affected kernels and D8 (whole-CTA barrier collapse, DL-31)
+
+Under collapsed-thread limit **DL-31**, each ring CTA's `__syncthreads()` is modelled as a whole-CTA single-participant phase barrier (`wholeCta := true`, 1-member `ringRoster`), matching the **A13** / **D8** whole-CTA reading rather than per-thread SIMT scheduling.
+
+- **Recommended (matching the D4 ring consumer precedent, owner list 13 item 2):** Add the T08 newly written single-CTA fused ring (`repairedRingLaunch`) to **A13**'s Affected kernels upon signing.
 
 ## Exact candidate
 
@@ -41,7 +62,7 @@ def RepairedRingGemmPost
   (∀ p : Addr, ¬ WrittenByRepairedRing p → final.mem.cell p = init.cell p)
 ```
 
-The launch and ring environment predicate unfold verbatim in `Proofs/K21RepairedRingLaunch.lean:280–303` (`ringCursor_prepare` in `K21RepairedRing.lean:3461` proves that on every stage under `ringStageGuard`, `(ringCursor r st).prepare (ringArgs r) b` produces the exact next cursor `ringCursor r st.next` and preserves `ringStageGuard`, so `repairedRingProg r` re-indexes `agentProgramLocal (ringArgs r)` onto the shared 36-CTA PC type `RPC` without altering any reachable cut or transition).
+The launch and ring environment predicate unfold verbatim in `Proofs/K21RepairedRingLaunch.lean:278–302` (`ringCursor_prepare` in `K21RepairedRing.lean`, line 3461 on this branch, proves that on every stage under `ringStageGuard`, `(ringCursor r st).prepare (ringArgs r) b` produces the exact next cursor `ringCursor r st.next` and preserves `ringStageGuard`, so `repairedRingProg r` re-indexes `agentProgramLocal (ringArgs r)` onto the shared 36-CTA PC type `RPC` without altering any reachable cut or transition).
 
 ```lean
 def repairedRingLaunch (w : CellWrites) (vals : Fin 4 → Fin 4 → Bool → ℝ) : Launch RPC where
@@ -73,22 +94,24 @@ def RepairedRingEnv (s : DistState) : Prop :=
 ### Domain and guarantees
 
 - **Inputs and preconditions.** The theorem quantifies over any `CellWrites` instance `w`, any 4-rank real-valued matrices `A : RankTensor 4 (TileIndex [4 * 1, 2])` and `B : RankTensor 4 (TileIndex [2, 2])`, and any initial `DistState` `init` satisfying `ClearedRingFlags init` (zero input/reduction flags and producer counters) and `RepairedRingEnv init` (each ring CTA's compiled argument registers match `RingInitEnv r`). No hypothesis is restated in the conclusion.
-- **Launch structure.** `repairedRingLaunch` has 36 active CTAs: 32 post-GEMM producer CTAs (`flatProdProg`, storing each rank's segment scalar into the flat symmetric input buffer `flatInAddr`, performing a `.gpu` `acq_rel` counter RMW, and setting the rank's input-ready flag with `.gpu` `release` when the counter reaches 2) and 4 single-CTA fused ring CTAs (`repairedRingProg r`), each running `compiledRingBody` directly via `agentProgramLocal (ringArgs r)`. The launch sets `reach := .ownRank`, uses `.shmem` / `.gpu` / `.cta` operations only (zero `.atomic .sys` ML1 sites, zero `CountingEdge`s), and assigns each ring CTA a 1-member `ringRoster` for the two CTA-local `__syncthreads()` phase-barrier rounds.
-- **Safety and final memory.** `ImplementsAll` bundles `SoundLaunch` (disjoint/sound footprints, valid `reach := .ownRank`, and two-round `__syncthreads()` `RosterDiscipline`), `DRF` (including NBI source-lifetime safety across all 12 `putmem_signal_nbi_block` transfers), `¬ Fault`, and the postcondition `RepairedRingGemmPost`: on every completed run under every schedule, all 8 output cells (`outAddr r q`, `r : Fin 4`, `q : Bool`) hold the exact signed S7 `gemmReduceScatter` value (and explicit cross-rank/contraction sum) in dtype-erased S3 `bf16` cells, and every cell outside `WrittenByRepairedRing` retains its initial value.
+- **Launch structure.** `repairedRingLaunch` has 36 active CTAs: 32 hand-written post-GEMM producer CTAs (`flatProdProg`, storing each rank's segment scalar into the flat symmetric input buffer `flatInAddr`, performing a `.gpu` `acq_rel` counter RMW, and setting the rank's input-ready flag with `.gpu` `release` when the counter reaches 2) and 4 single-CTA fused ring CTAs (`repairedRingProg r`), each running `compiledRingBody` directly via `agentProgramLocal (ringArgs r)`. The launch sets `reach := .ownRank`, uses `.shmem` / `.gpu` / `.cta` operations only (no `.atomic .sys` site, zero `CountingEdge`s), and assigns each ring CTA a 1-member `ringRoster` for the two CTA-local `__syncthreads()` phase-barrier rounds (A13/D8, DL-31).
+- **Safety and final memory.** `ImplementsAll` bundles `SoundLaunch` (disjoint/sound footprints, valid `reach := .ownRank`, and two-round `__syncthreads()` `RosterDiscipline`), `DRF` (including NBI source-lifetime safety across all 12 `putmem_signal_nbi_block` transfers), `¬ Fault`, and the postcondition `RepairedRingGemmPost`: on every completed run under every schedule, all 8 output cells (`outAddr r q`, `r : Fin 4`, `q : Bool`) hold the exact signed S7 `gemmReduceScatter` value (and explicit cross-rank/contraction sum) in real-valued S3 `bf16` cells, and every cell outside `WrittenByRepairedRing` retains its initial value.
 - **Progress.** `Completes` exhibits a complete race-free execution from `init`; `CanCompleteFromEveryPrefix` proves that every reachable finite prefix can be completed to a terminal state.
 
 ### Proof dependencies and source boundary
 
-`K21RepairedRing.lean` compiles `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` (`ring_reduce_scatter_fused_kernel`, `grid = (1,)`, `BLOCK_SIZE = 2`, `N = 2`) verbatim into `compiledRingBody` and proves `ringCursor_prepare`, establishing that from any `DistState` satisfying `RingInitEnv r` and `ringStageGuard`, stepping `agentProgramLocal (ringArgs r)` matches the compiled cursor transitions (waits, `putmem_signal_nbi_block` transfers, `__syncthreads()` barrier rounds, and K21 in-place/output reductions) on all 4 ranks. `Proofs/K21RepairedRingLaunch.lean` builds `repairedRingLaunch` directly over `compiledRingBody` and proves `repairedRing_sound_launch`. `Proofs/K21RepairedRingInv.lean`, `Proofs/K21RepairedRingStep.lean`, and `Proofs/K21RepairedRingProofs.lean` establish the global multi-CTA invariant, step preservation, `DRF`, `¬ Fault`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll`, `repairedRing_gemm_reduce_scatter`, and `repairedRing_launch_correct`.
+`K21RepairedRing.lean` compiles `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` (`ring_reduce_scatter_fused_kernel`, `grid = (1,)`, `BLOCK_SIZE = 2`, `N = 2`) verbatim into `compiledRingBody` (tied via `bench/dist/tutorials/T08/check_sources.py`) and proves `ringCursor_prepare`, establishing that from any `DistState` satisfying `RingInitEnv r` and `ringStageGuard`, stepping `agentProgramLocal (ringArgs r)` matches the compiled cursor transitions (waits, `putmem_signal_nbi_block` transfers, `__syncthreads()` barrier rounds, and K21 in-place/output reductions) on all 4 ranks. `Proofs/K21RepairedRingLaunch.lean` builds `repairedRingLaunch` directly over `compiledRingBody` and proves `repairedRing_sound_launch`. `Proofs/K21RepairedRingInv.lean`, `Proofs/K21RepairedRingStep.lean`, and `Proofs/K21RepairedRingProofs.lean` establish the global multi-CTA invariant, step preservation, `DRF`, `¬ Fault`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll`, `repairedRing_gemm_reduce_scatter`, and `repairedRing_launch_correct`.
 
-The following scope boundaries and limits are part of the proposed reading.
+The following scope boundaries and limits are part of the proposed reading and are carried directly in the proposed `FrozenStatements.tsv` note.
 
-- **Newly written non-upstream kernel.** `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` is **our own newly written single-CTA fused ring, not the upstream form** from `Triton-distributed@7908e4ea`. It is not wired into the tutorial host path and has never been executed on a GPU.
+- **Newly written non-upstream kernel.** `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` is **our own newly written single-CTA fused ring, not the upstream form** from `Triton-distributed@7908e4ea`, tied to `K21RepairedRing.lean` via `bench/dist/tutorials/T08/check_sources.py`. It is not wired into the tutorial host path, and this `N = 4` launch is not run on a GPU (separate 2-rank empirical H800 run in `tutorials-repaired-001`, `#1894`, is not assumed).
 - **Sits beside unchanged signed rows `179–185`.** The existing signed T08 rows (`VeriTile.Bench.T08.RingHandoff.*`, rows `179–185` in `FrozenStatements.tsv`) remain unchanged and retain their original option (a) model scope.
-- **Fixed launch geometry and inlined K21 loop.** The launch covers `N = 4` ranks, `grid = (1,)`, `N = 2`, `BLOCK_SIZE = 2` (2 BF16 elements = 4 bytes per segment). The add loop inside `ring_reduce_scatter_repaired.py` is an inlined copy of K21's add loop (`RS:182–191`) rather than an AST-checked import of `K21.addContinuous`.
+- **Hand-written producer model.** The 32 producers are a hand-written model (`flatProdProg`, starting from the post-GEMM store; K19 GEMM math is checked separately in `K19.lean` and `ProducerMath.lean`).
+- **Whole-CTA barrier collapse (A13/D8, DL-31).** Each ring CTA is modelled as one whole-CTA agent (`wholeCta := true`, 1-member `ringRoster`) for its two `__syncthreads()` phase-barrier rounds (see Owner Decision 2).
 - **`ringArgs` environment assumptions.** `ringArgs` fixes `collectiveReady := fun _ => true`, 4-byte `byteRange`, and `wholeCta := true`.
-- **Producer cut, arithmetic, and single-call scope.** Each producer CTA starts at the post-GEMM scalar store (`flatProdStoreSeg`; K19 GEMM math is checked separately in `K19.lean` and `ProducerMath.lean`). S3 `bf16` cells store exact mathematical reals with no floating-point rounding claim. The launch covers one call from cleared flags (repeated calls are tracked in `#1274`).
-- **Source-boundary assumptions.** A `#print_trust_assumptions` output of `none` certifies Lean proof terms only; hardware/runtime interpretation of `.shmem` NBI puts, `.gpu` acquire/release waits, `__syncthreads()` phase barriers, and `reach := .ownRank` remains subject to the documented T08 source-boundary conditions (`documents/dist/SourceTrust.tsv:23`).
+- **Fixed launch geometry, single call, and inlined K21 loop.** The launch covers fixed `N = 4` ranks, `grid = (1,)`, `BLOCK_SIZE = 2` (2 BF16 elements = 4 bytes per segment), and a single call from cleared flags (repeated calls are tracked in `#1274`). The inlined K21 accumulation loop inside `ring_reduce_scatter_repaired.py` is not AST-checked against `K21.addContinuous`.
+- **Arithmetic.** S3 `bf16` cells store real values with no IEEE/BF16 hardware rounding claim.
+- **Source-boundary assumptions.** A `#print_trust_assumptions` output of `none` certifies Lean proof terms only; hardware/runtime interpretation of `.shmem` NBI puts, `.gpu` acquire/release waits, compiled `.shmem` `signal_wait_until` (D9 / Owner Decision 1 on A24), `__syncthreads()` phase barriers (A13/D8 / Owner Decision 2), and `reach := .ownRank` remains subject to the documented T08 source-boundary conditions (`documents/dist/SourceTrust.tsv:23`).
 
 ## Non-vacuity and negative controls through the public client
 
@@ -115,7 +138,7 @@ These negative theorems are gate controls and remain unsigned.
 
 ## Verification record
 
-All bench and client modules build cleanly with `LEAN_NUM_THREADS=12 lake build` (exit 0, 0 errors, 0 warnings in all new and modified files). Every `#axiomsClean` theorem in all touched/new bench modules and in the public client carries a matching `#guard_msgs in #print_trust_assumptions` pin printing `none` (standard Lean axioms `[propext, Classical.choice, Quot.sound]` only; zero `sorry`, `admit`, `axiom`, `native_decide`, or `implemented_by`):
+All bench and client modules build cleanly with `LEAN_NUM_THREADS=12 lake build` (exit 0, 0 errors, 0 warnings in all new and modified files). `bench/dist/tutorials/T08/Proofs/K21RepairedRingProofs.lean` includes the active `#stmtSurfaceSubset` gate for `VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct` (`scripts/check_bench_dist_stmt_surface_subset.py` passes with `118` checked across `48` modules and `0` errors on a temporary copy of `FrozenStatements.tsv` with the candidate row appended). Every `#axiomsClean` theorem in all touched/new bench modules and in the public client carries a matching `#guard_msgs in #print_trust_assumptions` pin printing `none` (standard Lean axioms `[propext, Classical.choice, Quot.sound]` only; zero `sorry`, `admit`, `axiom`, `native_decide`, or `implemented_by`):
 
 | Module | Theorem | `#axiomsClean` | `#guard_msgs in #print_trust_assumptions` |
 | --- | --- | --- | --- |
@@ -144,13 +167,13 @@ All bench and client modules build cleanly with `LEAN_NUM_THREADS=12 lake build`
 | `Tutorial08RepairedRingLaunch` | `concrete_repaired_ring_completed_readback` | pass | `none` |
 | `Tutorial08RepairedRingLaunch` | `concrete_repaired_ring_negatives` | pass | `none` |
 
-Static gate checks verified clean on the branch (zero new frozen rows, zero new ML1 `.atomic .sys` launches, zero new `CountingEdge`s, zero sorry/axioms, clean source AST/ABI/mutation checks, clean docs and ledger summary). No GPU run was part of these checks.
+Static gate checks verified clean on the branch (zero new frozen rows via `scripts/check_frozen_base.py --main fork/main`, `scripts/check_source_trust.py` and `test_check_source_trust.py` exit `0`, zero new `.atomic .sys` launches, zero new `CountingEdge`s, zero sorry/axioms via `scripts/check_test_sorry.py`, clean source AST/ABI/mutation checks, clean `scripts/local_gate.sh --no-lean`, and candidate-only temporary-table checks passing `check_frozen_statements.py` (`[ok] 1 frozen statement(s) and 1553 definition(s)`) and `check_frozen_witnesses.py` (`[ok] 1 witnessed`)). No GPU run was part of these checks.
 
 ## Proposed frozen closure
 
-The proposed statement fingerprint is `9db4140410ea2df895f584adb39ee6cc00f0fc587865b4027e199832e6243637`. The read-only `elaborate` helper of `scripts/check_frozen_statements.py` elaborated this candidate in `bench.dist.tutorials.T08.Proofs.K21RepairedRingProofs` with `jobs=1`, verified every overlapping definition against `documents/dist/FrozenDefinitions.tsv`, and verified the candidate row plus all 63 new definitions on standalone temporary table copies (`TEMP_CLOSURE_VERIFY=PASS`, exit 0). Tracked frozen tables remain untouched.
+The proposed statement fingerprint on `ef5724611` is `9db4140410ea2df895f584adb39ee6cc00f0fc587865b4027e199832e6243637` (if Owner Decision 1 selects A24 option (a), recompute this SHA-256 fingerprint after adding `(_hA24 : Assumption.t08_ring_wait_acquire)` to `repairedRing_launch_correct`). The read-only `elaborate` helper of `scripts/check_frozen_statements.py` elaborated this candidate in `bench.dist.tutorials.T08.Proofs.K21RepairedRingProofs` with `jobs=1`, verified every overlapping definition against `documents/dist/FrozenDefinitions.tsv`, and verified the candidate row plus all `1,553` reachable definitions via `scripts/check_frozen_statements.py` on temporary copies (`[ok] 1 frozen statement(s) and 1553 definition(s) under them match their recorded fingerprints`, exit 0). Tracked frozen tables remain untouched.
 
-For reproduction from the repository root on the branch over base `43f54a83f`, use `PYTHONPATH=scripts python3 -B` with this input:
+For reproduction from the repository root on the branch over base `ef5724611` (`ef57246111c0e4f774746bae43a150be4096f49a`), use `PYTHONPATH=scripts python3 -B` with this input:
 
 ```python
 import check_frozen_statements as f
@@ -165,7 +188,7 @@ for n in sorted(deps.keys() - old.keys()):
     print(n, deps[n])
 ```
 
-Relative to base `43f54a83f` (`306` signed statements and `5,212` recorded definitions in `documents/dist/FrozenStatements.tsv` / `FrozenDefinitions.tsv`), of `1,553` reachable definitions, `1,490` already have identical fingerprints (`0` changed) and `63` would be newly covered:
+Relative to `fork/main` base `ef5724611` (`FrozenStatements.tsv`: `324` lines / `316` signed statements; `FrozenDefinitions.tsv`: `5,452` lines / `5,449` definitions; `FrozenWitnesses.tsv`: `321` lines; `SourceTrustPrints.tsv`: `124` lines / `122` distributed clients; identical table counts to `5a79ca45e`), of `1,553` reachable definitions, `1,490` match recorded fingerprints (`0` changed) and `63` would be newly covered:
 
 | Definition | Proposed SHA-256 |
 | --- | --- |
@@ -235,29 +258,29 @@ Relative to base `43f54a83f` (`306` signed statements and `5,212` recorded defin
 
 ### Proposed signing rows and users
 
-The following entries are proposals only. Relative to base `43f54a83f`, the next line of `FrozenStatements.tsv` is `315`. Replace `<date>` with the approval date and use the actual append line as the new stable trust ID if another signature lands first.
+The following entries are proposals only. Relative to `fork/main` base `ef5724611` (`FrozenStatements.tsv` at `324` lines / `316` signed statements, unchanged from `5a79ca45e`), the proposed `FrozenStatements.tsv` row is **`356`** (after D5 `337–347` and `#1882` option (b) `348–355`); use **`354`** if `#1882` takes option (a), or **`348`** if `#1898` lands before `#1882`. Replace `<date>` with the signing date and use the actual append line as the stable trust ID. If Owner Decision 1 selects A24 option (a), recompute the statement SHA-256 fingerprint after adding `(_hA24 : Assumption.t08_ring_wait_acquire)` and record the resulting print in `SourceTrustPrints.tsv`; if Owner Decision 1 selects option (b), append the A24 omission exception sentence to the `FrozenStatements.tsv` note.
 
 **FrozenStatements.tsv** — append one tab-separated row.
 
 ```text
-VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct	bench.dist.tutorials.T08.Proofs.K21RepairedRingProofs	9db4140410ea2df895f584adb39ee6cc00f0fc587865b4027e199832e6243637	<date>, owner list 41 item 11 (#1859), T08 newly written single-CTA fused ring (not upstream), launch-level ImplementsAll + Completes + CanCompleteFromEveryPrefix over compiledRingBody beside unchanged rows 179-185
+VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct	bench.dist.tutorials.T08.Proofs.K21RepairedRingProofs	9db4140410ea2df895f584adb39ee6cc00f0fc587865b4027e199832e6243637	<date>, owner list 41 item 11 (#1859), launch-level ImplementsAll + Completes + CanCompleteFromEveryPrefix over compiledRingBody beside unchanged rows 179-185; our own newly written single-CTA fused ring, not the upstream form (ring_reduce_scatter_repaired.py, tied via bench/dist/tutorials/T08/check_sources.py); 32 producers are a hand-written model (flatProdProg, starting from the post-GEMM store); ring CTA modelled as one whole-CTA agent (wholeCta := true, 1-member ringRoster, A13/D8, DL-31); collectiveReady := fun _ => true; fixed N = 4, grid = (1,), BLOCK_SIZE = 2, single call from cleared flags; real-valued BF16 cells (no IEEE/BF16 hardware rounding); not run on GPU at N = 4 (separate 2-rank empirical H800 run in tutorials-repaired-001 / #1894 is not assumed); inlined K21 accumulation loop is not AST-checked against K21.addContinuous
 ```
 
-**FrozenDefinitions.tsv** — add the 63 definition/SHA-256 pairs in the preceding table. Leave the 1,490 shared entries unchanged.
+**FrozenDefinitions.tsv** — add the `63` definition/SHA-256 pairs in the preceding table (recomputed if A24 option (a) is selected). Leave the `1,490` shared entries unchanged.
 
 **FrozenWitnesses.tsv** — add one row referencing the public client witness.
 
 ```text
-VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct	VeriTile.Tests.T08RepairedRingLaunch.concrete_repaired_ring_completed_readback	tests.lean.dist.Tutorial08RepairedRingLaunch	On the four-rank K = 2 nonzero fixture (A p (r,k) = 1+p+r+2*k, B p (k,c) = 1+p+k+c) from cleared flags and RingInitEnv registers, the 36-CTA launch over compiledRingBody satisfies ImplementsAll, Completes, and CanCompleteFromEveryPrefix, and a completed race-free run reads back all eight nonzero BF16-exact outputs (98, 126, 122, 158, 146, 190, 170, 222) and untouched exterior sentinel 42. Real-valued S3 cells; no floating-point rounding claim.
+VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct	VeriTile.Tests.T08RepairedRingLaunch.concrete_repaired_ring_completed_readback	tests.lean.dist.Tutorial08RepairedRingLaunch	On the four-rank K = 2 nonzero fixture (A p (r,k) = 1+p+r+2*k, B p (k,c) = 1+p+k+c) from cleared flags and RingInitEnv registers, the 36-CTA launch over compiledRingBody satisfies ImplementsAll, Completes, and CanCompleteFromEveryPrefix, and a completed race-free run reads back all eight nonzero BF16-exact outputs (98, 126, 122, 158, 146, 190, 170, 222) and untouched exterior sentinel 42. Real-valued S3 cells; no IEEE/BF16 hardware rounding claim.
 ```
 
-**SourceTrustPrints.tsv** — add the observed trust print.
+**SourceTrustPrints.tsv** — add the observed trust print (using row `356`, or `354` / `348` per landing order; replace `none` with `Assumption.t08_ring_wait_acquire` if A24 option (a) is selected).
 
 ```text
-315	VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct	none
+356	VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct	none
 ```
 
-**SourceTrust.tsv** — append the new signed ID to the K21 `signed_ids` field on line 23 (`179-185,<id>`) beside the unchanged rows `179–185`, retaining the existing K21 source-boundary assumptions and noting that the new row covers our own newly written single-CTA fused ring (`ring_reduce_scatter_repaired.py`, not the upstream form). At signing, synchronize the client count in `scripts/check_source_trust.py` and regenerate the paper table.
+**SourceTrust.tsv** — append the new signed ID to the K21 `signed_ids` field on line 23 (`179-185,<id>`) beside the unchanged rows `179–185`, retaining the existing K21 source-boundary assumptions, recording A13/D8 (per Owner Decision 2) and A24 (per Owner Decision 1), and noting that the new row covers our own newly written single-CTA fused ring (`ring_reduce_scatter_repaired.py`, not the upstream form). At signing, update the distributed client count in `scripts/check_source_trust.py` (`122` → `123` on `ef5724611`, identical to `5a79ca45e`, adjusted for earlier landings) and regenerate the paper table.
 
 **Users.** Only `tests/lean/dist/Tutorial08RepairedRingLaunch.lean` instantiates `repairedRing_launch_correct`. No downstream theorem depends on it.
 
