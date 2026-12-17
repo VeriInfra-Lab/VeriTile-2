@@ -130,7 +130,7 @@ STATEMENT_HASHES: dict[str, str] = {
     "A21": "053835662885ac36fadf3d93c85be2ff414e6c7abdb11269945c6099a2bcf119",
     "A22": "b721b8d2c941ad4c8fefd9a14fd22d80597ee38eb63e55080406e785e301176a",
     "A23": "932183726e1633beafdae7c04e9b8d1225cecbbc5e63ed995727e880148538af",
-    # T08 (#1800 / #1794 / #1813 / #1859): drafted for owner signature (owner list 39 item 20, T08 option (b); widened per owner list 42 item 8 (a), owner list 43 item 10 option (a), and owner list 45 item 12 D1 (a)).
+    # T08 (#1800 / #1794 / #1813 / #1859): signed by the owner on 2026-12-17 (owner list 45 item 12); drafted under owner list 39 item 20, T08 option (b); widened per owner list 42 item 8 (a), owner list 43 item 10 option (a), and owner list 45 item 12 D1 (a)).
     "A24": "356a3d1878436de0295e602c558980ec6d029b0813534ad5bea20b02ab9a1249",
 }
 
