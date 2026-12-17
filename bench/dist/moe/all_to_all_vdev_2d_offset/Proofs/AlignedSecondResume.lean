@@ -20,21 +20,21 @@ open private visitWork visitNodes visitNode Prefix.run
   from VeriTile.Dist.Frontend.TritonDist.Segments
 open private reg_eq from bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedLoad
 
-def loaded (i : Fin 32) (v : Int) :=
-  secondResume.resume (loadSiteGroup secondId (slotAddr i)) [some (.of .int v)]
+def loaded (A : Nat) (i : Fin 32) (v : Int) :=
+  (secondResume A).resume (loadSiteGroup secondId (slotAddr i)) [some (.of .int v)]
 
-theorem second_enter {i : Fin 32} {s : BlockState} (ready : SecondReady i s)
+theorem second_enter {A : Nat} {i : Fin 32} {s : BlockState} (ready : SecondReady i s)
     (o : WarpPremiseOracle) (v : Int) :
-    ∃ out : Prefix, (loaded i v).prepare (args cta 2 o i.val) s =
-        visitWork (args cta 2 o i.val) secondWork out secondPC ∧
-      SecondReady i out.state ∧ out.state.regs .int [] dest = s.regs .int [] dest ∧
+    ∃ out : Prefix, (loaded A i v).prepare (args cta 2 o i.val) s =
+        visitWork (args cta 2 o i.val) (secondWork A) out secondPC ∧
+      SecondReady i out.state ∧ carried Bool.false out.state.regs = carried Bool.false s.regs ∧
       out.state.mem = s.mem ∧
       out.state.regs .int [] (reg Bool.false "val") = some (Tile.scalar v) := by
   let s' := s.setReg (siteReg secondId "_result") .int [] (Tile.scalar v)
   let out : Prefix := ⟨s'.setReg (reg Bool.false "val") .int [] (Tile.scalar v),secondResult⟩
-  have enter : (loaded i v).enter s = some s' := by
+  have enter : (loaded A i v).enter s = some s' := by
     unfold loaded
-    rw [ScanIter.cursor_resume_loadSiteGroup (pc := secondResume) rfl]
+    rw [ScanIter.cursor_resume_loadSiteGroup (pc := secondResume A) rfl]
     exact ScanIter.cursor_enter_int_scalar (v := v) (r := siteReg secondId "_result") rfl rfl
   have run : Prefix.run ⟨s',[]⟩ secondResult = some out := by
     apply prefixRun_eq (by rfl)
@@ -49,11 +49,11 @@ theorem second_enter {i : Fin 32} {s : BlockState} (ready : SecondReady i s)
   · have ht : i.val < 1024 := by omega
     simp [Cursor.prepare, args, Agent.cta?, Agent.rankOf, cta, ht, enter]
     change visitWork (args cta 2 o i.val) (.code [.code secondResult] ::
-      secondWork) ⟨s', []⟩ secondPC = _
+      secondWork A) ⟨s', []⟩ secondPC = _
     simp [visitWork, visitNodes, visitNode, run, args]
   · constructor <;> simp [out,s',BlockState.setReg,reg_eq,sep,ready.lane,ready.batch,
       ready.num,ready.tiles]
-  · simp [dest,out,s',BlockState.setReg,reg_eq,sep]
+  · simp [carried,out,s',BlockState.setReg,reg_eq,sep]
 
 #axiomsClean second_enter
 /--

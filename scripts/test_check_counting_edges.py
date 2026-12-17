@@ -79,6 +79,17 @@ class CountingEdges(unittest.TestCase):
         listed = {(FILE, "marker_edge", "marker"): "test", **ALLOWED}
         self.assertEqual(self.problems(EDGE + MARKER.replace("CountingEdge.hb e", "e.hb"), listed), [])
 
+    def test_expected_count_per_key(self):
+        # One key matched twice, as in the D1 sites: the result type and the `have` ascription.
+        text = EDGE + ("theorem twice : CountingEdge l h p i j := by\n"
+                       "  have e : CountingEdge l h p i j := ⟨a,e,b,.word w,1,?_⟩\n  exact e\n")
+        key = (FILE, "twice", "marker")
+        self.assertEqual(self.problems(text, {key: ("test", 2), **ALLOWED}), [])
+        self.assertEqual(self.problems(text, {key: "test", **ALLOWED}),
+                         [f"{FILE}:6: unreviewed marker counting edge in twice"])
+        self.assertEqual(self.problems(text, {key: ("test", 3), **ALLOWED}),
+                         [f"{FILE}: allowlisted marker counting edge in twice not found"])
+
     def test_shmem_signal_word_not_classed_as_marker(self):
         sig = ("theorem sig_edge : HB l h p i j := by\n"
                "  have e : CountingEdge l h p i j := ⟨a,e,b,.word w,1,.shmem .release,.eq,8,.shmem .acquire,?_⟩\n"
