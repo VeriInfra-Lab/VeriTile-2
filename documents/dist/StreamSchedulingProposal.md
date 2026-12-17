@@ -4,12 +4,12 @@ This is a proposal for [PrimitiveSources §7](PrimitiveSources.md#7-named-assump
 
 ## 要你看的地方
 
-1. 以主线 `2a4b7a91e` 为清点基准。请审阅下方三份新声明、两条退役标记和对应哈希。七份旧声明供逐字对照，现行登记表、冻结表及 Lean 名称保持不变。
+1. 以主线 `5b4111531` 为清点基准。请审阅下方三份新声明、两条退役标记和对应哈希。七份旧声明供逐字对照，现行登记表、冻结表及 Lean 名称保持不变。
 2. A12 合并同一流的排程和跨流显式等待，保留两条 B3(b) 的类型入口、证据和使用表。排程只覆盖同一秩提交的工作，不提供跨秩同步。
 3. 第 3 款覆盖该秩提交的每次复制，包括写入其他秩缓冲区的复制。第 166 行保留排程和数据两项前提。跨秩的 CAS 仍需独立论证。
 4. 第 4 款把固定 D6 分派器在同一流提交的事实从 A20 移入 A12。按清单 41 第 15 项 (b)，独立源码衔接引用该事实，并核对集合通信的输出使用条件。第 239 行只依赖加载值，不证明排程。
 5. A17 和 A18 只改状态，保留历史文本与哈希。同一启动内的两轮不证明跨调用复用。
-6. 基准版本的 316 条声明中有 10 条涉及这些前提，共 12 条路径。签署前须复查第 325–347 行，特别是第 344 行和 T07 的本秩证明。D3 信任打印已由协调者复核。
+6. 基准版本的 334 条声明中有 12 条涉及这些前提，共 14 条路径。新增的第 328、329 行通过 RelayStreamOrder 依赖 B3-current。140 条签署客户端记录里有 10 条引用相关前提。签署前复查后续新增行，包括 #1860 的准入声明。D3 信任打印已由协调者复核。
 
 ## Proposed changes
 
@@ -161,8 +161,8 @@ signature alone. These are proposals for the eventual registry patch.
 
 ## Signed rows
 
-At `2a4b7a91e`, [FrozenStatements.tsv](FrozenStatements.tsv) has 324 lines,
-including eight header lines and 316 declarations. Lines 9–296 are
+At `5b4111531`, [FrozenStatements.tsv](FrozenStatements.tsv) has 342 lines,
+including eight header lines and 334 declarations. Lines 9–296 are
 unchanged from the earlier 288-declaration inspection. Its import
 check excluded 181 entries. The other 107 were checked through types,
 definitions and available proof bodies, with source and hash checks
@@ -172,10 +172,17 @@ The [coordinator's extended Lean probe](https://github.com/VeriInfra-Lab/VeriTil
 on `ca343aac2` checked lines 289–324, overlapping the earlier scan by
 eight lines. None of those 36 declarations reached a selector by type
 or proof. Positive controls detected A20 at 239 and the join selector
-and ordered predicate at 241. The statement and trust snapshots are
-identical on the two bases.
+and ordered predicate at 241. The earlier statement and trust records are unchanged through line 324.
 
-Ten signed rows have twelve recorded paths. No row is scheduled for a
+The 18 additional statements on lines 325–342 all have signed-client
+records. Two cite a selector. On lines 328 and 329 the explicit
+`g.RelayStreamOrder` premise unfolds to B3-current. Both
+[the statement checks and the pinned trust reports](../../bench/dist/tutorials/T07/Proofs/AllSchedulesOwnRank.lean#L1116)
+record this dependency. The other 16 records cite none of the seven
+selectors. The extension uses the signed snapshot and source checks,
+without a fresh traversal of the Lean proof terms.
+
+Twelve signed rows have fourteen recorded paths. No row is scheduled for a
 Lean rename under the selected option. The text signature still changes
 the scope description of these uses.
 
@@ -191,10 +198,12 @@ the scope description of these uses.
 | [221](FrozenStatements.tsv#L221) | `VeriTile.Bench.MoeAllToAllSingle2D.single_call_correct` | B3-current=type-direct, B3-join=type-transitive | Unchanged. Keep the existing typed use. |
 | [239](FrozenStatements.tsv#L239) | `VeriTile.Bench.MoeAGGroupGemm.Consumer.consumer_launch` | A20=type-direct | Unchanged. The source bridge carries the scheduling use. |
 | [241](FrozenStatements.tsv#L241) | `VeriTile.Bench.T06.ShardBarrierAdmitted.delivery_hb_reader_runAdmitted` | B3-join=type-direct | Unchanged. Keep the existing typed use. |
+| [328](FrozenStatements.tsv#L328) | `VeriTile.Bench.T07.AllSchedulesOwnRank.t07_implementsAll_ownRank` | B3-current=type-transitive | Unchanged. Keep the existing typed use. |
+| [329](FrozenStatements.tsv#L329) | `VeriTile.Bench.T07.AllSchedulesOwnRank.t07_completes_ownRank` | B3-current=type-transitive | Unchanged. Keep the existing typed use. |
 
 **Signing-base check.** Re-run the census on the landing base for
-lines 325–347. Check T07 own-rank uses for B3-current. If the proposed
-numbering lands, [#1860](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1900)
+any new lines after 342. If the proposed
+numbering lands, [#1860 / PR #1900](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1900)
 adds a type-direct B3-join use on line 344,
 `VeriTile.Bench.T06.Nodes.Grid.whole_grid_reachable_admission`,
 with the print `same_rank_stream_join_order (semantic source)`.
@@ -214,7 +223,9 @@ Host return alone does not establish CUDA completion.
 Row 239 retains the consumer theorem conditional on the gathered values
 at the loads. Its statement and trust print stay unchanged. The proposed
 shorter A20 supplies only those values. No scheduling proof or new Lean
-premise is added here.
+premise is added here. Clause 4 has no Lean consumer yet. The future
+source bridge must use clause 4 and the collective output-use contract
+without citing A20 as a premise.
 
 ### Paths
 
@@ -230,11 +241,13 @@ premise is added here.
 - Row 221, B3-join. `VeriTile.Bench.MoeAllToAllSingle2D.single_call_correct -> VeriTile.Dist.HostBarrier.Call.RunAdmitted -> VeriTile.Dist.HostBarrier.Call.TeamAdmitted -> VeriTile.Dist.HostBarrier.Call.TeamAdmitted.mk -> VeriTile.Dist.HostBarrier.Call.Admitted -> VeriTile.Dist.HostBarrier.Call.Admitted.mk -> VeriTile.Dist.Assumption.same_rank_stream_join_order`
 - Row 239, A20. `VeriTile.Bench.MoeAGGroupGemm.Consumer.consumer_launch -> VeriTile.Dist.Assumption.d6_fixed_allgather_gathered`
 - Row 241, B3-join. `VeriTile.Bench.T06.ShardBarrierAdmitted.delivery_hb_reader_runAdmitted -> VeriTile.Dist.Assumption.same_rank_stream_join_order`
+- Row 328, B3-current. `VeriTile.Bench.T07.AllSchedulesOwnRank.t07_implementsAll_ownRank -> VeriTile.Bench.T07.AllSchedules.GlobalShape.RelayStreamOrder -> VeriTile.Dist.Assumption.same_rank_current_stream_order`
+- Row 329, B3-current. `VeriTile.Bench.T07.AllSchedulesOwnRank.t07_completes_ownRank -> VeriTile.Bench.T07.AllSchedules.GlobalShape.RelayStreamOrder -> VeriTile.Dist.Assumption.same_rank_current_stream_order`
 
 ### Ledger trust prints
 
-All 122 records of [the signed-client print snapshot](SourceTrustPrints.tsv)
-were checked by declaration name. These eight intersect the seven selectors.
+All 140 records of [the signed-client print snapshot](SourceTrustPrints.tsv)
+were checked by declaration name. These ten intersect the seven selectors.
 Row 168 is a definition. Row 170 is a helper outside this snapshot.
 The latter reports the join in a separate Lean probe.
 
@@ -248,6 +261,8 @@ The latter reports the join in a separate Lean probe.
 | 221 | [line 59](SourceTrustPrints.tsv#L59) | B3-current, B3-join | Keep the existing pins |
 | 239 | [line 77](SourceTrustPrints.tsv#L77) | A20 | Keep the A20 pin. The scheduling use is separate. |
 | 241 | [line 79](SourceTrustPrints.tsv#L79) | B3-join | Keep the existing pins |
+| 328 | [line 128](SourceTrustPrints.tsv#L128) | B3-current | Keep the existing pins |
+| 329 | [line 129](SourceTrustPrints.tsv#L129) | B3-current | Keep the existing pins |
 
 ## Lean uses and trust prints
 
@@ -260,16 +275,20 @@ No name in these tables changes. The seven original keys stay available
 for exact replay, including the two archived T08 selectors. Re-run these
 checks when the coordinator applies the registry patch.
 
-The scan found 173 direct commands and 179 distinct affected
-file/name pairs. It includes 20 additional files since the earlier census,
-with 28 direct uses and 30 affected expected messages. In particular
+The scan found 202 direct commands and 221 affected file/name pairs.
+The latest pass adds 29 direct uses and 42 affected pinned reports.
+The three unguarded reports in the newly added
+[HostShardProgress](../../bench/dist/tutorials/T06/Proofs/HostShardProgress.lean#L717)
+print no assumptions in the build of the same file at `63bd1eb7b`.
+The previous pass added 20 files with 28 direct uses and 30 affected
+expected messages. In particular
 the [T06 grid example](../../tests/lean/dist/T06SymbolicGrid.lean#L50)
 takes the join directly. It is anonymous and has no trust print of its own.
 [GridDelivery](../../bench/dist/moe/all_to_all_single_2d/Proofs/GridDelivery.lean)
 and [D1CountedDelivery](../../tests/lean/dist/D1CountedDelivery.lean)
 appear through their expected reports.
 
-The earlier inspection read 1351 emitted messages. For the refresh,
+The earlier inspection read 1351 emitted messages. For that earlier refresh,
 the scan rechecked the source locations of the earlier trace hits,
 rescanned pinned messages and inspected 210 trace messages matching
 command lines and names in changed files with unguarded prints.
@@ -456,6 +475,35 @@ trace when both identify the same declaration. The three T06 reports named
 | [Tutorial06WholeGrid:900](../../tests/lean/dist/Tutorial06WholeGrid.lean#L900) | `VeriTile.Tests.T06WholeGrid.end_to_end_composed_with_signed_t05` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
 | [Tutorial08CombinedHandoff:42](../../tests/lean/dist/Tutorial08CombinedHandoff.lean#L42) | `VeriTile.Tests.T08CombinedHandoff.combined_single_call` | `same_rank_current_stream_order` | Unchanged |
 | [Tutorial08MeshHandoff:22](../../tests/lean/dist/Tutorial08MeshHandoff.lean#L22) | `VeriTile.Tests.T08MeshHandoff.either_order` | `same_rank_current_stream_order` | Unchanged |
+| [RoutingInt32Bridge:1991](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingInt32Bridge.lean#L1991) | `VeriTile.Bench.MoeAGGroupGemm.Int32Bridge.routing_swizzle_i32_to_consumer_launch` | `d6_fixed_allgather_gathered` | Unchanged |
+| [RoutingInt32Bridge:2057](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingInt32Bridge.lean#L2057) | `VeriTile.Bench.MoeAGGroupGemm.Int32Bridge.routing_swizzle_i32_to_consumer_barrier_launch` | `d6_fixed_allgather_gathered` | Unchanged |
+| [RoutingInt32Bridge:2210](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingInt32Bridge.lean#L2210) | `VeriTile.Bench.MoeAGGroupGemm.Int32Bridge.demo_int32_consumer_launch_values` | `d6_fixed_allgather_gathered` | Unchanged |
+| [RoutingStreamHandoff:5160](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L5160) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.hb_k1_to_k2` | `same_rank_current_stream_order` | Unchanged |
+| [RoutingStreamHandoff:5234](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L5234) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.hb_k2_to_cons` | `same_rank_current_stream_order` | Unchanged |
+| [RoutingStreamHandoff:5307](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L5307) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.hb_k1_seg_to_k2_seg` | `same_rank_current_stream_order` | Unchanged |
+| [RoutingStreamHandoff:5358](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L5358) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.hb_k2_seg_to_cons_seg` | `same_rank_current_stream_order` | Unchanged |
+| [RoutingStreamHandoff:5396](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L5396) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.routing_stream_drf` | `same_rank_current_stream_order` | Unchanged |
+| [RoutingStreamHandoff:6782](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L6782) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.routing_stream_handoff_launch` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [RoutingStreamHandoff:6887](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L6887) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.routing_stream_handoff_discharges_consumer_launch` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [RoutingStreamHandoff:7039](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L7039) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.routing_stream_handoff_host_launch` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [RoutingStreamHandoff:7107](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L7107) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.routing_stream_handoff_host_discharges_consumer_launch` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [RoutingStreamWitness:200](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamWitness.lean#L200) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.demo_routing_stream_handoff` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [RoutingStreamWitness:326](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamWitness.lean#L326) | `VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.demo_routing_stream_handoff_host` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [SwizzleHostBound:239](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L239) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.routing_swizzle_host_to_consumer_launch` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleHostBound:298](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L298) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.routing_swizzle_host_to_consumer_barrier_launch` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleHostBound:356](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L356) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.swizzle_host_atomic_order_independent_consumer_output` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleHostBound:541](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L541) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.demo_host_swizzle_consumer_launch_values` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleHostBound:611](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L611) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.demo_host_swizzle_barrier_launch_values` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleHostBound:735](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L735) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.swizzle_host_two_atomic_orders_distinct_tiledM_same_output` | `d6_fixed_allgather_gathered` | Unchanged |
+| [D6RoutingInt32Bridge:61](../../tests/lean/dist/D6RoutingInt32Bridge.lean#L61) | `VeriTile.Tests.D6RoutingInt32Bridge.int32_consumer_launch_instance` | `d6_fixed_allgather_gathered` | Unchanged |
+| [D6RoutingStreamHandoff:61](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L61) | `VeriTile.Tests.D6RoutingStreamHandoff.routing_stream_handoff_launch_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [D6RoutingStreamHandoff:122](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L122) | `VeriTile.Tests.D6RoutingStreamHandoff.routing_stream_discharges_consumer_launch_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [D6RoutingStreamHandoff:202](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L202) | `VeriTile.Tests.D6RoutingStreamHandoff.routing_stream_handoff_host_launch_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [D6RoutingStreamHandoff:260](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L260) | `VeriTile.Tests.D6RoutingStreamHandoff.routing_stream_host_discharges_consumer_launch_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [D6RoutingStreamHandoff:338](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L338) | `VeriTile.Tests.D6RoutingStreamHandoff.demo_routing_stream_handoff_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [D6RoutingStreamHandoff:365](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L365) | `VeriTile.Tests.D6RoutingStreamHandoff.demo_routing_stream_handoff_host_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | Unchanged |
+| [D6SwizzleHostBound:75](../../tests/lean/dist/D6SwizzleHostBound.lean#L75) | `VeriTile.Tests.D6SwizzleHostBound.swizzle_host_demo_consumer_and_barrier_instance` | `d6_fixed_allgather_gathered` | Unchanged |
+| [D6SwizzleHostBound:103](../../tests/lean/dist/D6SwizzleHostBound.lean#L103) | `VeriTile.Tests.D6SwizzleHostBound.swizzle_host_two_atomic_orders_instance` | `d6_fixed_allgather_gathered` | Unchanged |
 
 ### Trust output
 
@@ -640,6 +688,48 @@ trace when both identify the same declaration. The three T06 reports named
 | [T07ChunkedOverlap:846](../../tests/lean/equiv/T07ChunkedOverlap.lean#L846) | `client_1x2_straddle_k17_pid_split` | `same_rank_current_stream_order` | trace | Unchanged |
 | [T07ChunkedOverlap:847](../../tests/lean/equiv/T07ChunkedOverlap.lean#L847) | `client_4x2_k17_pid_agrees_t07Launch` | `same_rank_current_stream_order` | trace | Unchanged |
 | [T07ChunkedOverlap:853](../../tests/lean/equiv/T07ChunkedOverlap.lean#L853) | `client_4x2_t07_chunked_agrees_t07Launch` | `same_rank_current_stream_order` | trace | Unchanged |
+| [RoutingInt32Bridge:2141](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingInt32Bridge.lean#L2141) | `routing_swizzle_i32_to_consumer_launch` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [RoutingInt32Bridge:2148](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingInt32Bridge.lean#L2148) | `routing_swizzle_i32_to_consumer_barrier_launch` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [RoutingInt32Bridge:2683](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingInt32Bridge.lean#L2683) | `demo_int32_consumer_launch_values` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [RoutingStreamHandoff:7014](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L7014) | `routing_stream_handoff_launch` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [RoutingStreamHandoff:7022](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L7022) | `routing_stream_handoff_discharges_consumer_launch` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [RoutingStreamHandoff:7189](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L7189) | `routing_stream_handoff_host_launch` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [RoutingStreamHandoff:7197](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamHandoff.lean#L7197) | `routing_stream_handoff_host_discharges_consumer_launch` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [RoutingStreamWitness:311](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamWitness.lean#L311) | `demo_routing_stream_handoff` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [RoutingStreamWitness:438](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingStreamWitness.lean#L438) | `demo_routing_stream_handoff_host` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [SwizzleHostBound:454](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L454) | `routing_swizzle_host_to_consumer_launch` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleHostBound:461](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L461) | `routing_swizzle_host_to_consumer_barrier_launch` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleHostBound:468](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L468) | `swizzle_host_atomic_order_independent_consumer_output` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleHostBound:871](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L871) | `demo_host_swizzle_consumer_launch_values` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleHostBound:878](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L878) | `demo_host_swizzle_barrier_launch_values` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleHostBound:892](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleHostBound.lean#L892) | `swizzle_host_two_atomic_orders_distinct_tiledM_same_output` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [AllSchedulesOwnRank:1116](../../bench/dist/tutorials/T07/Proofs/AllSchedulesOwnRank.lean#L1116) | `t07_implementsAll_ownRank` | `same_rank_current_stream_order` | pin | Unchanged |
+| [AllSchedulesOwnRank:1123](../../bench/dist/tutorials/T07/Proofs/AllSchedulesOwnRank.lean#L1123) | `t07_completes_ownRank` | `same_rank_current_stream_order` | pin | Unchanged |
+| [AllSchedulesOwnRank:1151](../../bench/dist/tutorials/T07/Proofs/AllSchedulesOwnRank.lean#L1151) | `t07_relay_hb_ownRank` | `same_rank_current_stream_order` | pin | Unchanged |
+| [D6RoutingInt32Bridge:142](../../tests/lean/dist/D6RoutingInt32Bridge.lean#L142) | `int32_consumer_launch_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [D6RoutingStreamHandoff:446](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L446) | `routing_stream_handoff_launch_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [D6RoutingStreamHandoff:454](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L454) | `routing_stream_discharges_consumer_launch_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [D6RoutingStreamHandoff:462](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L462) | `routing_stream_handoff_host_launch_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [D6RoutingStreamHandoff:470](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L470) | `routing_stream_host_discharges_consumer_launch_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [D6RoutingStreamHandoff:478](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L478) | `demo_routing_stream_handoff_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [D6RoutingStreamHandoff:486](../../tests/lean/dist/D6RoutingStreamHandoff.lean#L486) | `demo_routing_stream_handoff_host_instance` | `d6_fixed_allgather_gathered, same_rank_current_stream_order` | pin | Unchanged |
+| [D6SwizzleHostBound:149](../../tests/lean/dist/D6SwizzleHostBound.lean#L149) | `swizzle_host_demo_consumer_and_barrier_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [D6SwizzleHostBound:156](../../tests/lean/dist/D6SwizzleHostBound.lean#L156) | `swizzle_host_two_atomic_orders_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [T07AllSchedulesOwnRank:508](../../tests/lean/dist/T07AllSchedulesOwnRank.lean#L508) | `multiNode_implementsAll_ownRank` | `same_rank_current_stream_order` | pin | Unchanged |
+| [T07AllSchedulesOwnRank:515](../../tests/lean/dist/T07AllSchedulesOwnRank.lean#L515) | `multiNode_completes_ownRank` | `same_rank_current_stream_order` | pin | Unchanged |
+| [T07AllSchedulesOwnRank:536](../../tests/lean/dist/T07AllSchedulesOwnRank.lean#L536) | `multiNode_relay_hb_0_to_3_ownRank` | `same_rank_current_stream_order` | pin | Unchanged |
+| [T07AllSchedulesOwnRank:543](../../tests/lean/dist/T07AllSchedulesOwnRank.lean#L543) | `straddle_implementsAll_ownRank` | `same_rank_current_stream_order` | pin | Unchanged |
+| [T07AllSchedulesOwnRank:550](../../tests/lean/dist/T07AllSchedulesOwnRank.lean#L550) | `straddle_completes_ownRank` | `same_rank_current_stream_order` | pin | Unchanged |
+| [T07AllSchedulesOwnRank:571](../../tests/lean/dist/T07AllSchedulesOwnRank.lean#L571) | `VeriTile.Bench.T07.AllSchedulesOwnRank.t07_implementsAll_ownRank` | `same_rank_current_stream_order` | pin | Unchanged |
+| [T07AllSchedulesOwnRank:578](../../tests/lean/dist/T07AllSchedulesOwnRank.lean#L578) | `VeriTile.Bench.T07.AllSchedulesOwnRank.t07_completes_ownRank` | `same_rank_current_stream_order` | pin | Unchanged |
+| [Tutorial08PlanSequence:444](../../tests/lean/dist/Tutorial08PlanSequence.lean#L444) | `Call.singleton_iff` | `same_rank_stream_join_order` | pin | Unchanged |
+| [Tutorial08PlanSequence:476](../../tests/lean/dist/Tutorial08PlanSequence.lean#L476) | `two_calls` | `same_rank_stream_join_order` | pin | Unchanged |
+| [Tutorial08PlanSequence:484](../../tests/lean/dist/Tutorial08PlanSequence.lean#L484) | `empty_prefix` | `same_rank_stream_join_order` | pin | Unchanged |
+| [Tutorial08PlanSequence:492](../../tests/lean/dist/Tutorial08PlanSequence.lean#L492) | `between_calls_rejected` | `same_rank_stream_join_order` | pin | Unchanged |
+| [Tutorial08PlanSequence:500](../../tests/lean/dist/Tutorial08PlanSequence.lean#L500) | `late_arrival_rejected` | `same_rank_stream_join_order` | pin | Unchanged |
+| [Tutorial08PlanSequence:508](../../tests/lean/dist/Tutorial08PlanSequence.lean#L508) | `foreign_counter_rejected` | `same_rank_stream_join_order` | pin | Unchanged |
+| [Tutorial08PlanSequence:516](../../tests/lean/dist/Tutorial08PlanSequence.lean#L516) | `doubled_rejected` | `same_rank_stream_join_order` | pin | Unchanged |
+| [Tutorial08PlanSequence:524](../../tests/lean/dist/Tutorial08PlanSequence.lean#L524) | `repeated_cut_rejected` | `same_rank_stream_join_order` | pin | Unchanged |
 
 ## D3 trust prints reconciled
 
