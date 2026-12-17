@@ -10,7 +10,7 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-! Unsigned (#1575). Generalized multi-producer, `.shmem`/`.sys`-wait chunked overlap.
 
 Generalizes the signed single-producer `.atomic .sys` `.eq 1` `Chunked.overlap` law
-(`VeriTile.Staging.Equiv.EquivLibSpec.Chunked`, signed in #244/#1565) along two axes
+(`VeriTile.Equiv.Chunked`, signed in #244/#1565) along two axes
 needed by distributed AllGather-GEMM front ends such as Tutorial 07:
 
 1. **Many concurrent producers:** a `MultiLayout` carries a `producers : List Cta` roster,

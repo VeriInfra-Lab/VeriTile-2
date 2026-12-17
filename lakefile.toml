@@ -653,6 +653,8 @@ globs = [
   "tests.lean.dist.D3ForwardingNoIntraBar",
   "tests.lean.dist.D3WholeLaunch",
   "tests.lean.dist.D3LoweredSim",
+  "tests.lean.dist.D3SplitRange",
+  "tests.lean.dist.D3SplitRangeClient",
   "tests.lean.dist.DistProcedures",
   "tests.lean.dist.CheckedLaneScope",
   "tests.lean.dist.WarpStridedPuts",
@@ -954,6 +956,7 @@ globs = [
   "tests.lean.dist.Tutorial06FullHostGrid",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
+  "tests.lean.dist.NanoGPTAllReduceTritonDist",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
   "tests.lean.InterpBridgeCensus",
   "tests.lean.dist.P2PTransferViews",

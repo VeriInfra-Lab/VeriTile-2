@@ -11,6 +11,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 SOURCE = HERE / "allreduce.py"
+REPAIRED = HERE / "allreduce_repaired.py"
 RING = ROOT / "bench/dist/tutorials/T06/reduce_scatter_final.py"
 PIN = "8e1c869d83acdbcdbd2ed75bbe091105e9e955a9dd8271e87789eae614c45b56"
 HEADER_LINES = 3
@@ -52,15 +53,28 @@ ROOTS = {
 }
 SYNC = {name for _, sites in ROOTS.values() for _, name in sites}
 
-# The one-shot push reduction: in = symmetric buffer, begin_idx = rank, NUM_SPLITS = world_size.
+# The one-shot push reductions: begin_idx = rank, NUM_SPLITS / num_splits = world_size.
 ONE_SHOT_REDUCE = ("kernel_ring_reduce_non_tma(symm_buffer_ptr, output_ptr, n_elements, rank, "
                    "world_size, BLOCK_SIZE=BLOCK_SIZE)")
-# Ring order of the helper, transcribed as `ringSegment`/`ringOrder` in Contract.lean.
+ONE_SHOT_TMA_REDUCE = ("kernel_ring_reduce_tma(symm_recv_ptr, output_ptr, M, N, rank, world_size, "
+                       "BLOCK_SIZE_M=BLOCK_SIZE_REDUCE_M, BLOCK_SIZE_N=BLOCK_SIZE_REDUCE_N)")
+# Ring order of both helpers, transcribed as `ringSegment`/`ringOrder` in Contract.lean.
 RING_ORDER = [
     "segment = (begin_idx + 1) % NUM_SPLITS",
     "for i in range(1, NUM_SPLITS):",
     "segment = (i + begin_idx + 1) % NUM_SPLITS",
     "accum += data",
+]
+TMA_RING_ORDER = [
+    "cur_rank = (begin_idx + 1) % num_splits",
+    "for i in range(1, num_splits):",
+    "cur_rank = (i + begin_idx + 1) % num_splits",
+    "accum += data",
+]
+# Exact 0-based line indices (inside the pinned body) where Q1(a) inserts `__syncthreads()`.
+REPAIRED_INSERTIONS = [
+    (372, "    __syncthreads()"),
+    (429, "    __syncthreads()"),
 ]
 DISPATCH = {
     "OneShot": "allreduce_one_shot_push_intra_node",
@@ -96,10 +110,14 @@ def check_one_shot(roots):
     calls = [ast.unparse(n) for n in ast.walk(roots["allreduce_one_shot_push_intra_node_kernel"])
              if isinstance(n, ast.Call) and ast.unparse(n.func) == "kernel_ring_reduce_non_tma"]
     assert calls == [ONE_SHOT_REDUCE], f"one-shot reduction call {calls}"
+    tma_calls = [ast.unparse(n) for n in ast.walk(roots["allreduce_one_shot_tma_push_intra_node_kernel"])
+                 if isinstance(n, ast.Call) and ast.unparse(n.func) == "kernel_ring_reduce_tma"]
+    assert tma_calls == [ONE_SHOT_TMA_REDUCE], f"one-shot TMA reduction call {tma_calls}"
 
 
 def check_ring(text):
-    helper = next(f for f in ast.parse(text).body
+    parsed = ast.parse(text).body
+    helper = next(f for f in parsed
                   if isinstance(f, ast.FunctionDef) and f.name == "kernel_ring_reduce_non_tma")
     assert [a.arg for a in helper.args.args][:5] == [
         "in_ptr", "out_ptr", "elems_per_rank", "begin_idx", "NUM_SPLITS"], "helper parameters"
@@ -108,6 +126,37 @@ def check_ring(text):
     for wanted in RING_ORDER:
         assert wanted in lines[at:], f"ring order: missing {wanted!r}"
         at = lines.index(wanted, at) + 1
+
+    tma_helper = next(f for f in parsed
+                      if isinstance(f, ast.FunctionDef) and f.name == "kernel_ring_reduce_tma")
+    assert [a.arg for a in tma_helper.args.args][:6] == [
+        "c_ptr", "out_ptr", "M_per_rank", "N", "begin_idx", "num_splits"], "TMA helper parameters"
+    tma_lines = [line.strip() for line in ast.unparse(tma_helper).splitlines()]
+    at = 0
+    for wanted in TMA_RING_ORDER:
+        assert wanted in tma_lines[at:], f"TMA ring order: missing {wanted!r}"
+        at = tma_lines.index(wanted, at) + 1
+
+
+def check_auto_select(tree):
+    fn = next(f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "get_auto_allreduce_method")
+    body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+    assert len(body) == 3, f"get_auto_allreduce_method expected 3 statements, got {len(body)}"
+    assert isinstance(body[0], ast.If) and ast.unparse(body[0].test) == "is_nvshmem_multimem_supported()"
+    assert isinstance(body[1], ast.If) and ast.unparse(body[1].test) == "has_tma() and nbytes < 16 * 1024"
+    assert ast.unparse(body[1].body) == "return AllReduceMethod.OneShot_TMA"
+    assert ast.unparse(body[2]) == "return AllReduceMethod.OneShot"
+
+
+def check_repaired(orig_body, rep_text):
+    rep_body = rep_text.split("\n", HEADER_LINES)[HEADER_LINES]
+    expected_lines = orig_body.splitlines()
+    for offset, (idx, line) in enumerate(REPAIRED_INSERTIONS):
+        assert expected_lines[idx + offset].startswith("    if thread_idx < world_size:"), (
+            f"expected guarded wait at line {idx}, found {expected_lines[idx + offset]!r}")
+        expected_lines.insert(idx + offset, line)
+    expected = "\n".join(expected_lines) + ("\n" if orig_body.endswith("\n") else "")
+    assert rep_body == expected, "allreduce_repaired.py must differ from allreduce.py only by Q1(a) __syncthreads()"
 
 
 def check_dispatch(tree):
@@ -118,25 +167,34 @@ def check_dispatch(tree):
     assert found == DISPATCH, f"dispatch table {found}"
 
 
-def run(text, ring):
-    tree = ast.parse(pinned_body(text))
+def run(text, ring, repaired=None):
+    orig_body = pinned_body(text)
+    tree = ast.parse(orig_body)
     roots = check_roots(tree)
     check_one_shot(roots)
+    check_auto_select(tree)
     check_dispatch(tree)
     check_ring(ring)
+    if repaired is not None:
+        check_repaired(orig_body, repaired)
 
 
-def self_test(text, ring):
+def self_test(text, ring, repaired):
     mutations = [
         ("digest", text.replace("barrier_on_this_grid(grid_barrier_ptr, use_cooperative)\n\n    # all-gather",
-                                "barrier_on_this_grid(grid_barrier_ptr, use_cooperative)\n    # all-gather", 1), ring),
-        ("begin_idx", None, None),
+                                "barrier_on_this_grid(grid_barrier_ptr, use_cooperative)\n    # all-gather", 1), ring, repaired),
+        ("begin_idx", None, None, None),
         ("ring step", text, ring.replace("segment = (i + begin_idx + 1) % NUM_SPLITS",
-                                         "segment = (i + begin_idx) % NUM_SPLITS", 1)),
+                                         "segment = (i + begin_idx) % NUM_SPLITS", 1), repaired),
         ("ring bound", text, ring.replace("for i in range(1, NUM_SPLITS):",
-                                          "for i in range(1, NUM_SPLITS - 1):", 1)),
+                                          "for i in range(1, NUM_SPLITS - 1):", 1), repaired),
+        ("tma ring step", text, ring.replace("cur_rank = (i + begin_idx + 1) % num_splits",
+                                             "cur_rank = (i + begin_idx) % num_splits", 1), repaired),
+        ("repaired missing sync", text, ring,
+         repaired.replace("    __syncthreads()\n    if thread_idx < world_size:",
+                          "    if thread_idx < world_size:", 1)),
     ]
-    for label, mutated, mring in mutations:
+    for label, mutated, mring, mrep in mutations:
         if label == "begin_idx":
             # Bypass the digest to exercise the AST check on its own.
             tree = ast.parse(pinned_body(text).replace(
@@ -148,9 +206,9 @@ def self_test(text, ring):
                 print(f"self-test {label}: rejected")
                 continue
             raise SystemExit(f"self-test {label}: accepted")
-        assert mutated != text or mring != ring, f"self-test {label}: mutation did not apply"
+        assert mutated != text or mring != ring or mrep != repaired, f"self-test {label}: mutation did not apply"
         try:
-            run(mutated, mring)
+            run(mutated, mring, mrep)
         except AssertionError:
             print(f"self-test {label}: rejected")
             continue
@@ -159,13 +217,15 @@ def self_test(text, ring):
 
 def main():
     text = SOURCE.read_text()
+    repaired = REPAIRED.read_text()
     ring = RING.read_text()
-    run(text, ring)
+    run(text, ring, repaired)
     print(f"allreduce.py: pin ok, {len(ROOTS)} JIT roots, "
           f"{sum(len(s) for _, s in ROOTS.values())} synchronization sites, dispatch table ok")
-    print("one-shot push reduces with begin_idx = rank, NUM_SPLITS = world_size; ring order ok")
+    print("allreduce_repaired.py: exact Q1(a) diff (+2 __syncthreads() in OneShot and OneShot_TMA) ok")
+    print("one-shot push and one-shot TMA push reduce with begin_idx = rank, world_size; ring orders ok; auto-select ok")
     if "--self-test" in sys.argv:
-        self_test(text, ring)
+        self_test(text, ring, repaired)
 
 
 if __name__ == "__main__":

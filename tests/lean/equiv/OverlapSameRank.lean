@@ -1,4 +1,4 @@
-import VeriTile.Staging.Equiv.EquivLibSpec
+import VeriTile.Equiv.Chunked
 import VeriTile.Meta.StatementAudit
 
 /-! Same-rank client of `Chunked.overlap` (#244, owner list 9 item 6, V18-S1 (d1)).

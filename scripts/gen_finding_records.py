@@ -32,12 +32,12 @@ What this script does NOT establish:
   their declared namespaces, but their theorem statements are not parsed or
   checked against the selected accesses, cell, or schedule.
 - For ``1b`` findings (``N1``, ``N5``, ``F05``, ``F06``, ``F28``, ``F07``, ``F08``,
-  ``F11``), the theorem holds on a hand-written model, not a front-end typed body:
-  for ``N1``, ``N5``, ``F05``, ``F06``, ``F07``, ``F08``, ``F11`` (transcribed fixed
-  consumer), there is no mechanical link between the hand-written model and the
-  typed body; for ``F28`` (D3 ``.plainZero``), no compiled Lean typed body of the
-  pinned D3 entry exists yet (the front end refuses ``SourceCases.lean.in`` at
-  ``Profiler.create``, #1476), so its pinned source lines come from the vendored
+  ``F11``, ``F31``, ``F32``, ``F33``), the theorem holds on a hand-written model, not a
+  front-end typed body: for ``N1``, ``N5``, ``F05``, ``F06``, ``F07``, ``F08``, ``F11``
+  (transcribed fixed consumer), there is no mechanical link between the hand-written
+  model and the typed body; for ``F28`` (D3 ``.plainZero``) and ``F31``/``F32``/``F33``
+  (nanoGPT DDP gradient allreduce Q2(b)-excluded methods), no compiled Lean typed body
+  of the pinned entry exists yet, so their pinned source lines come from the vendored
   Python AST with no mechanical link to the hand-written model.
 - Localisation from a refuting run or failed proof to a source line is not
   automatic.
@@ -91,16 +91,16 @@ SOURCE_READ_DEFECT_QUALIFIER = "signed by the owner, owner list 38 item 4, 2026-
 PENDING_OWNER_QUALIFIER = "pending owner text approval"
 
 EXPECTED_COUNTS = {
-    "model counterexample": 12,
+    "model counterexample": 15,
     "undocumented reliance": 14,
     "observed failure": 2,
     "source-read defect": 4,
-    "signed_classes_total": 32,
+    "signed_classes_total": 35,
     "pending_owner": 0,
-    "total": 32,
-    "with_negative_theorem": 12,
+    "total": 35,
+    "with_negative_theorem": 15,
     "without_negative_theorem": 20,
-    "paper_bug_table": 14,
+    "paper_bug_table": 17,
 }
 
 
@@ -1634,6 +1634,240 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "between the hand-written model and the transcribed `FixedConsumer.lean` typed body."
             ),
         },
+        {
+            "id": "F31",
+            "kernel": "DDP gradient allreduce (allreduce_one_shot_multimem_intra_node_kernel)",
+            "class": "model counterexample",
+            "class_subtype": "1b",
+            "reading": "W1 (plain replica access, arbitrary reach); not auto-selected on two H800s",
+            "pin": {
+                "repo": TRITON_DIST_REPO,
+                "commit": TRITON_DIST_SHA,
+                "upstream_path": "python/triton_dist/kernels/nvidia/allreduce.py",
+                "vendored_path": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+            },
+            "access_specs": [
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Writer (CTA `pid != 0` plain `tl.store` copying input shard into `symm_in_ptr` before any grid barrier)",
+                    "operation": "tl.store(symm_in_ptr + offs, val, mask=mask) (plain)",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_one_shot_multimem_intra_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "tl.store", "must_contain": ["symm_in_ptr + offs"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Inter-rank barrier executed by `pid == 0` BEFORE `barrier_on_this_grid`",
+                    "operation": "barrier_all_intra_node_atomic_cas_block(rank, rank, WORLD_SIZE, symm_signal_ptr)",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_one_shot_multimem_intra_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "barrier_all_intra_node_atomic_cas_block", "must_contain": ["symm_signal_ptr"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Grid barrier placed AFTER `barrier_all` (too late to order CTA `pid != 0`'s `symm_in_ptr` store before remote ranks exit `barrier_all`)",
+                    "operation": "barrier_on_this_grid(grid_barrier_ptr, use_cooperative)",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_one_shot_multimem_intra_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "barrier_on_this_grid", "occurrence": 0},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Conflicting remote rank read of `symm_in_ptr` via multimem (modeled under W1 as plain replica load)",
+                    "operation": "multimem_ld_reduce_v4(data_mc_ptr + idx * VEC_SIZE)",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_one_shot_multimem_intra_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "multimem_ld_reduce_v4", "must_contain": ["data_mc_ptr"]},
+                },
+            ],
+            "cell": "mmSymmInCell = ⟨.global 0, mmSymmInReg, 1⟩ (rank 0 `symm_in_ptr` shard written by rank 0 CTA 1 and read by rank 1 CTA 0)",
+            "cell_note": None,
+            "schedule": (
+                "On hand-written 2-rank × 2-CTA `oneShotMMLaunch reach` from `mmInit` (arbitrary `reach`): rank 0 CTA 0 "
+                "and rank 1 CTA 0 execute `mmBarCounter` (`barrier_all`) before rank 0 CTA 1 finishes `mmWriteSeg`, "
+                "leaving rank 1 CTA 0's plain load (`mmReadSeg`) concurrent with rank 0 CTA 1's plain store (`mmWriteSeg`) "
+                "on `mmSymmInCell` (`DataRace`, `¬ DRF`)."
+            ),
+            "schedule_note": None,
+            "theorems": [
+                ("oneShotMultimem_missing_preBarrier_dataRace", "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.oneShotMultimem_missing_preBarrier_dataRace", "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean"),
+                ("oneShotMultimem_missing_preBarrier_not_drf", "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.oneShotMultimem_missing_preBarrier_not_drf", "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean"),
+            ],
+            "launch": {
+                "name": "oneShotMMLaunch",
+                "qualified_name": "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.oneShotMMLaunch",
+                "file": "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean",
+                "parameters": "oneShotMMLaunch reach (hand-written 1b 2-rank × 2-CTA S4 model of AR:623-647, arbitrary `reach`, `mmInit`)",
+            },
+            "notes": (
+                "Counted under owner list 45 item 18 (option (a)); not auto-selected on two H800s (Q2(b)-excluded, blocked on `#65`). "
+                "Classed `1b` (`#print_trust_assumptions: none`, unsigned): `oneShotMultimem_missing_preBarrier_dataRace` and "
+                "`oneShotMultimem_missing_preBarrier_not_drf` run on the hand-written S4 model `oneShotMMLaunch`, with pinned "
+                "source lines extracted mechanically from the vendored pinned Python AST (`python_ast`) and no mechanical link "
+                "to the hand-written model. Depends on reading W1 (plain replica access, arbitrary `reach`); not a hardware observation (DL-59)."
+            ),
+        },
+        {
+            "id": "F32",
+            "kernel": "DDP gradient allreduce (allreduce_two_shot_push_intra_node_kernel)",
+            "class": "model counterexample",
+            "class_subtype": "1b",
+            "reading": "no registered reading (arbitrary reach); not auto-selected on two H800s",
+            "pin": {
+                "repo": TRITON_DIST_REPO,
+                "commit": TRITON_DIST_SHA,
+                "upstream_path": "python/triton_dist/kernels/nvidia/allreduce.py",
+                "vendored_path": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+            },
+            "access_specs": [
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Ceiling-division chunk size `elem_per_rank = tl.cdiv(n_elements, world_size)` making `world_size * elem_per_rank > n_elements` when `¬ (world_size ∣ n_elements)`",
+                    "operation": "elem_per_rank = tl.cdiv(n_elements, world_size)",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_two_shot_push_intra_node_kernel",
+                    "selector": {"kind": "assign", "target": "elem_per_rank", "must_contain": ["tl.cdiv"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Receive buffer base `symm_recv_ptr = symm_out_ptr + n_elements` overlapping rank `world_size - 1`'s `symm_out` slice",
+                    "operation": "symm_recv_ptr = symm_out_ptr + n_elements",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_two_shot_push_intra_node_kernel",
+                    "selector": {"kind": "assign", "target": "symm_recv_ptr", "must_contain": ["symm_out_ptr + n_elements"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Ring reduction concurrently reading `symm_recv_ptr` and writing `symm_out_ptr + elem_per_rank * rank` on aliased cell `symm_out[n_elements] = symm_recv[0]`",
+                    "operation": "kernel_ring_reduce_non_tma(symm_recv_ptr, symm_out_ptr + elem_per_rank * rank, ...)",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_two_shot_push_intra_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "kernel_ring_reduce_non_tma", "must_contain": ["symm_recv_ptr"]},
+                },
+            ],
+            "cell": "tsAliasCell = ⟨.global 1, tsSymmReg, 3⟩ (aliased cell `symm_out[n] = symm_recv[0]`, represented at `W = 2, n = 3, s = cdiv 3 2 = 2` with kernel `BLOCK_SIZE = 1`, or host-launched sizes with `n - s*(W - 1) ≥ BLOCK_SIZE` such as `W = 2, n = 2*B + 1`)",
+            "cell_note": None,
+            "schedule": (
+                "Backed by `twoShot_cdiv_oob_and_overlap` (all `W ≥ 2`, `¬ (W ∣ n)`: every rank's put of chunk `peer = W - 1` at `AR:477-480`, "
+                "source `input_ptr + peer * elem_per_rank`, reads `input[(W - 1)*s, W*s)` past `n`, and rank `W - 1`'s `symm_out` slice overlaps "
+                "`symm_recv = symm_out + n`) and `twoShot_w2_n3_witness` (`W = 2, n = 3`), on hand-written 2-CTA `twoShotOverlapLaunch reach` from "
+                "`mmInit` (arbitrary `reach`): CTA 0 reads `tsAliasCell` (`symm_recv[0]`) while CTA 1 writes `tsAliasCell` (`symm_out[n]`) without "
+                "intervening synchronization inside `kernel_ring_reduce_non_tma` (`DataRace`, `¬ DRF`). The 2-CTA model stands for the kernel with "
+                "`BLOCK_SIZE = 1` at `n = 3`, or for host-launched sizes with `n - s*(W - 1) ≥ BLOCK_SIZE` (e.g., `W = 2, n = 2*B + 1, s = B + 1`, "
+                "where CTA 1 writes `symm_out[n]` in block 1 while CTA 0 reads `symm_recv[0]` in block 0); at `n = 3` with the host's `BLOCK_SIZE` "
+                "(`AR:772`, `≥ 64`), both accesses fall in CTA 0 in program order."
+            ),
+            "schedule_note": None,
+            "theorems": [
+                ("twoShot_overlap_dataRace", "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShot_overlap_dataRace", "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean"),
+                ("twoShot_overlap_not_drf", "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShot_overlap_not_drf", "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean"),
+                ("twoShot_cdiv_oob_and_overlap", "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShot_cdiv_oob_and_overlap", "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean"),
+                ("twoShot_w2_n3_witness", "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShot_w2_n3_witness", "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean"),
+            ],
+            "launch": {
+                "name": "twoShotOverlapLaunch",
+                "qualified_name": "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShotOverlapLaunch",
+                "file": "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean",
+                "parameters": "twoShotOverlapLaunch reach (hand-written 1b 2-CTA S4 model of aliased `symm_out[n] = symm_recv[0]`, representing the kernel with `BLOCK_SIZE = 1` at `W = 2, n = 3` or host-launched sizes with `n - s*(W - 1) ≥ BLOCK_SIZE`; at `n = 3` with host `BLOCK_SIZE`, both accesses fall in CTA 0; arbitrary `reach`, `mmInit`)",
+            },
+            "notes": (
+                "Counted under owner list 45 item 18 (option (a)); not auto-selected on two H800s (Q2(b)-excluded, never auto-selected). "
+                "Classed `1b` (`#print_trust_assumptions: none`, unsigned): `twoShot_overlap_dataRace` and `twoShot_overlap_not_drf` "
+                "run on the hand-written S4 model `twoShotOverlapLaunch` (backed by `twoShot_cdiv_oob_and_overlap` and `twoShot_w2_n3_witness`), "
+                "which stands for the kernel with `BLOCK_SIZE = 1` at `n = 3` or host-launched sizes with `n - s*(W - 1) ≥ BLOCK_SIZE` (at `n = 3` "
+                "with host `BLOCK_SIZE`, both accesses fall in CTA 0), with pinned source lines extracted mechanically from the vendored pinned "
+                "Python AST (`python_ast`) and no mechanical link to the hand-written model. Depends on no registered reading (holds for arbitrary "
+                "`reach`); not a hardware observation (DL-59)."
+            ),
+        },
+        {
+            "id": "F33",
+            "kernel": "DDP gradient allreduce (allreduce_double_tree_intra_node_kernel)",
+            "class": "model counterexample",
+            "class_subtype": "1b",
+            "reading": "reach .ownRank (D9, E-NV10); not auto-selected on two H800s",
+            "pin": {
+                "repo": TRITON_DIST_REPO,
+                "commit": TRITON_DIST_SHA,
+                "upstream_path": "python/triton_dist/kernels/nvidia/allreduce.py",
+                "vendored_path": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+            },
+            "access_specs": [
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Writer (root rank 1 plain `tl.store` of reduced data to its local `symm_input_ptr` on `tree_b` at `W = 2`)",
+                    "operation": "tl.store(symm_input_ptr + offsets, x, mask=mask) (plain)",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_double_tree_intra_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "tl.store", "must_contain": ["symm_input_ptr + offsets"], "occurrence": 0},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Down-pass release signal from root rank 1 to child rank 0 (`tree_child0`) without `fence`/`quiet`",
+                    "operation": "libshmem_device.signal_op(symm_signal_ptr + chunk_id * world_size + rank, SIGNAL_VALUE, libshmem_device.NVSHMEM_SIGNAL_SET, tree_child0)",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_double_tree_intra_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "libshmem_device.signal_op", "must_contain": ["tree_child0"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Down-pass acquire wait by child rank 0 on parent signal word (`tree_parent`)",
+                    "operation": "libshmem_device.signal_wait_until(symm_signal_ptr + chunk_id * world_size + tree_parent, libshmem_device.NVSHMEM_CMP_EQ, SIGNAL_VALUE)",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_double_tree_intra_node_kernel",
+                    "selector": {"kind": "call_stmt", "callee": "libshmem_device.signal_wait_until", "must_contain": ["tree_parent"]},
+                },
+                {
+                    "mode": "python_ast",
+                    "derivation": "python_ast",
+                    "role": "Conflicting down-pass plain remote pull by child rank 0 via `remote_ptr` from root rank 1's `.global 1` buffer (no `SyncEdge` under `reach = .ownRank`)",
+                    "operation": "tl.load(tree_parent_input_ptr + offsets, mask=mask) (plain remote pull)",
+                    "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
+                    "py_scope": "allreduce_double_tree_intra_node_kernel",
+                    "selector": {"kind": "call_expr", "callee": "tl.load", "must_contain": ["tree_parent_input_ptr"]},
+                },
+            ],
+            "cell": "dtChildBufCell = ⟨.global 1, dtSymmBufReg, 0⟩ (root rank 1 local `symm_input_ptr` buffer pulled by child rank 0 via `remote_ptr` in the down-pass of `tree_b` at `W = 2`)",
+            "cell_note": None,
+            "schedule": (
+                "On hand-written 2-rank `doubleTreeOwnRankLaunch` (`reach = .ownRank`, `dtInit`), matching the down-pass of `tree_b` at `W = 2` "
+                "(`AR:291`, `AR:324`, `AR:303`, `AR:312`): root rank 1 writes its local `symm_input_ptr` (`dtChildBufCell`, `AR:291`) and sends "
+                "`signal_op` (`.shmem .release`, `AR:324`) to child rank 0; child rank 0 completes `signal_wait_until` (`.shmem .acquire`, `AR:303`) "
+                "and pulls rank 1's buffer via `remote_ptr` (`AR:312`). (The up-pass remote-pull sites `AR:287,289` follow the same pattern once an "
+                "interior child exists at `W ≥ 4`.) By `doubleTree_ownRank_no_syncEdge` (`SyncEdge.shmem_ownRank`), the signal pair yields no "
+                "`SyncEdge` for `.global 1` under `reach = .ownRank`, giving a 5-step S4 `DataRace` and `¬ DRF`."
+            ),
+            "schedule_note": None,
+            "theorems": [
+                ("doubleTree_ownRank_no_syncEdge", "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.doubleTree_ownRank_no_syncEdge", "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean"),
+                ("doubleTree_ownRank_dataRace", "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.doubleTree_ownRank_dataRace", "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean"),
+                ("doubleTree_ownRank_not_drf", "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.doubleTree_ownRank_not_drf", "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean"),
+            ],
+            "launch": {
+                "name": "doubleTreeOwnRankLaunch",
+                "qualified_name": "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.doubleTreeOwnRankLaunch",
+                "file": "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean",
+                "parameters": "doubleTreeOwnRankLaunch (hand-written 1b 2-rank S4 model of the `tree_b` down-pass `AR:291,303,312,324` at `W = 2`, `reach = .ownRank`, `dtInit`; up-pass `AR:287,289` requires an interior child at `W ≥ 4`)",
+            },
+            "notes": (
+                "Counted under owner list 45 item 18 (option (a)); not auto-selected on two H800s (Q2(b)-excluded, prototype, never auto-selected). "
+                "Classed `1b` (`#print_trust_assumptions: none`, unsigned): `doubleTree_ownRank_no_syncEdge`, `doubleTree_ownRank_dataRace`, "
+                "and `doubleTree_ownRank_not_drf` run on the hand-written S4 model `doubleTreeOwnRankLaunch` (matching the down-pass of `tree_b` at "
+                "`W = 2`: `AR:291,303,312,324`; up-pass `AR:287,289` requires an interior child at `W ≥ 4`), with pinned source lines extracted "
+                "mechanically from the vendored pinned Python AST (`python_ast`) and no mechanical link to the hand-written model. Counterexample "
+                "under the `.ownRank` visibility reading only (D9, E-NV10); not a hardware observation (DL-59)."
+            ),
+        },
         # --- 2. UNDOCUMENTED RELIANCE (14 findings, has_negative_theorem = false) ---
         {
             "id": "F10",
@@ -2780,7 +3014,17 @@ FINDING_ANCHORS = {
     "N3": "(N3): documented launch",
     "N6": "`ONLINE_QUANT_FP8` loop assumes",
     "N7": "one CTA no rank sends the first-hop data push",
+    "F31": "oneShotMultimem_missing_preBarrier_dataRace",
+    "F32": "twoShot_overlap_dataRace",
+    "F33": "doubleTree_ownRank_dataRace",
 }
+
+
+def _record_ledger_rows(kernel_label: str) -> list[str]:
+    m = re.match(r"^([KDL]\d+(?:/[KDL]\d+)*)\b", kernel_label)
+    if m:
+        return m.group(1).split("/")
+    return [kernel_label.split(" (", 1)[0]]
 
 
 def check_ledger_rows(root: Path, records: list[dict[str, Any]]) -> None:
@@ -2788,7 +3032,7 @@ def check_ledger_rows(root: Path, records: list[dict[str, Any]]) -> None:
     expected = Counter(
         (row, record["id"], record["class"])
         for record in records
-        for row in record["kernel"].split()[0].split("/")
+        for row in _record_ledger_rows(record["kernel"])
     )
     lines = (root / "documents/TargetLedger.md").read_text(encoding="utf-8").splitlines()
     entries = {}
@@ -3182,7 +3426,8 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         "the selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored "
         "pinned upstream source file; companion host-level sites outside `@triton.jit` kernels (`N1`, `F05`, `F08`) are mapped from "
         "the vendored Python host AST (`python_host_ast`), and `F28` (D3 `.plainZero`, where the front end currently refuses the full D3 entry) "
-        "is mapped from the vendored pinned Python AST (`python_ast`)."
+        "plus `F31`, `F32`, `F33` (nanoGPT DDP gradient allreduce Q2(b)-excluded methods) "
+        "are mapped from the vendored pinned Python AST (`python_ast`)."
     )
     lines.append(
         f"- All **{summary['without_negative_theorem']}** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and "
@@ -3210,11 +3455,12 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         "declared namespaces, but their theorem statements are not parsed or checked against the selected accesses, cell, or schedule."
     )
     lines.append(
-        "- **No mechanical link for `1b` findings:** For `1b` findings (`N1`, `N5`, `F05`, `F06`, `F28`, `F07`, `F08`, `F11`), "
+        "- **No mechanical link for `1b` findings:** For `1b` findings (`N1`, `N5`, `F05`, `F06`, `F28`, `F07`, `F08`, `F11`, `F31`, `F32`, `F33`), "
         "the theorem holds on a hand-written model rather than a front-end compiled launch: for `N1`, `N5`, `F05`, `F06`, `F07`, "
         "`F08`, `F11` (where `F11` uses the transcribed fixed consumer), the typed body is a front-end object with no mechanical "
-        "link between the hand-written model and the typed body; for `F28` (D3 `.plainZero`), no compiled Lean typed body of the "
-        "pinned D3 entry exists yet (the front end refuses `SourceCases.lean.in` at `Profiler.create`, `#1476`), so its pinned "
+        "link between the hand-written model and the typed body; for `F28` (D3 `.plainZero`, where the front end refuses "
+        "`SourceCases.lean.in` at `Profiler.create`, `#1476`) and `F31`/`F32`/`F33` (nanoGPT DDP gradient allreduce "
+        "Q2(b)-excluded methods), no compiled Lean typed body of the pinned entry exists yet, so their pinned "
         "source lines come from the vendored Python AST with no mechanical link to the hand-written model."
     )
     lines.append(
