@@ -1,29 +1,34 @@
 import bench.nanogpt.allreduce.triton_dist.Proofs.Correct
 
 /-!
-# Lean Witnesses for Candidate Findings 1–4 (`REPORT.md`, K-N.23, #220)
+# Lean Witnesses for Counted Findings 1, 2, 4 and Candidate Finding 3 (`REPORT.md`, K-N.23, #220)
 
-All four candidate findings live in methods excluded by Q2(b) (not selected by
-`get_auto_allreduce_method` on two H800 PCIe GPUs; multimem kernels also remain
-blocked on `#65`). Each finding is recorded here with a machine-checked theorem
-(zero axioms, zero trust assumptions):
+All four items live in methods excluded by Q2(b) (not auto-selected on two H800 PCIe GPUs;
+multimem kernels also remain blocked on `#65`). Per owner list 45 item 18 (option (a)),
+Findings 1, 2, and 4 are counted (`F31`–`F33`); Finding 3 stays an uncounted candidate.
+Pinned upstream line numbers (`AR:n`) follow `REPORT.md`. Each item carries a machine-checked
+theorem (zero axioms, zero trust assumptions):
 
-1. **Finding 1 (`OneShot_Multimem`, `AR:606-660`, blocked on `#65`):**
+1. **Finding 1 (`OneShot_Multimem`, `AR:603-657`, blocked on `#65`):**
    `oneShotMultimem_missing_preBarrier_dataRace` / `_not_drf`: S4 model counterexample
    (arbitrary `reach`) showing that running `barrier_all` before `barrier_on_this_grid`
-   (`AR:637-642`) permits rank 1 to read rank 0's `symm_in` cell before rank 0's CTA 1
+   (`AR:634-639`) permits rank 1 to read rank 0's `symm_in` cell before rank 0's CTA 1
    writes it (under W1 plain replica access).
-2. **Finding 2 (`TwoShot`, `AR:451-528`, never auto-selected):**
-   `twoShot_cdiv_oob_and_overlap` (all `W ≥ 2`, `¬ (W ∣ n)`), `twoShot_w2_n3_witness`,
-   and `twoShot_overlap_dataRace` / `_not_drf` on the aliased cell `symm_out[n] = symm_recv[0]`.
-3. **Finding 3 (`TwoShot_Multimem_ST`, `AR:532-601`, deprecated & blocked on `#65`):**
+2. **Finding 2 (`TwoShot`, `AR:448-525`, never auto-selected):**
+   `twoShot_cdiv_oob_and_overlap` (all `W ≥ 2`, `¬ (W ∣ n)`: every rank's put of chunk
+   `peer = W - 1` at `AR:477-480` reads `input[(W - 1)*s, W*s)` past `n`, and rank `W - 1`'s
+   `symm_out` slice overlaps `symm_recv = symm_out + n`), `twoShot_w2_n3_witness`, and
+   `twoShot_overlap_dataRace` / `_not_drf` on the aliased cell `symm_out[n] = symm_recv[0]`
+   (2-CTA model standing for kernel `BLOCK_SIZE = 1` at `n = 3` or host-launched sizes with
+   `n - s*(W - 1) ≥ BLOCK_SIZE`; at `n = 3` with host `BLOCK_SIZE`, both accesses fall in CTA 0).
+3. **Finding 3 (`TwoShot_Multimem_ST`, `AR:529-598`, deprecated & blocked on `#65`, uncounted):**
    `twoShotMultimemSt_dropped_tiles` (all `W ≥ 2`, `¬ (W ∣ totalTiles)`) and
    `twoShotMultimemSt_w2_t3_witness`.
-4. **Finding 4 (`DoubleTree`, `AR:219-333`, prototype & never auto-selected):**
+4. **Finding 4 (`DoubleTree`, `AR:216-330`, prototype & never auto-selected):**
    `doubleTree_ownRank_no_syncEdge` (from `SyncEdge.shmem_ownRank`) and
-   `doubleTree_ownRank_dataRace` / `_not_drf`: S4 model counterexample at `reach = .ownRank`
-   (undocumented reliance on cross-PE remote-memory visibility after `signal_op` /
-   `signal_wait_until`; matches `PrimitiveSources.md` D9 and E-NV10).
+   `doubleTree_ownRank_dataRace` / `_not_drf`: S4 model counterexample under `reach = .ownRank`
+   only, matching the `tree_b` down-pass at `W = 2` (`AR:291,303,312,324`; up-pass `AR:287,289`
+   needs an interior child at `W ≥ 4`; matches `PrimitiveSources.md` D9 and E-NV10).
 -/
 
 namespace VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs
@@ -296,9 +301,12 @@ private def twoShotOverlapProg (_a : Agent) : AgentProgram TwoShotOverlapPC wher
     | .cta1WriteOut3 => tsWriteSeg
   next _ _ := .finish
 
-/-- S4 operational model of the `W = 2, n = 3` `TwoShot` overlap on rank 1 inside
-`kernel_ring_reduce_non_tma` (`AR:493`): CTA 0 reads `symm_recv[0]` (flat offset 3) while
-CTA 1 writes `symm_out[3]` (the exact same flat offset 3). -/
+/-- 2-CTA S4 operational model of the `TwoShot` overlap on rank 1 inside
+`kernel_ring_reduce_non_tma` (`AR:494`): CTA 0 reads `symm_recv[0]` while CTA 1 writes the
+aliased cell `symm_out[n]`. Stands for the kernel with `BLOCK_SIZE = 1` at `W = 2, n = 3`
+(flat offset 3), or for host-launched sizes with `n - s*(W - 1) ≥ BLOCK_SIZE` (e.g., `W = 2,
+n = 2*B + 1`, where CTA 1 writes `symm_out[n]` in block 1 while CTA 0 reads `symm_recv[0]`
+in block 0). At `n = 3` with the host's `BLOCK_SIZE` (`AR:772`), both accesses fall in CTA 0. -/
 def twoShotOverlapLaunch (reach : ShmemReach) : Launch TwoShotOverlapPC where
   gridRank := fun _ => 1
   symm := fun r => r == tsAliasedReg
@@ -456,9 +464,12 @@ private def doubleTreeProg (a : Agent) : AgentProgram DoubleTreePC where
     | .parentWait => .emitGroup dtWaitSig [] (fun _ => .parentPull)
     | .parentPull => .finish
 
-/-- Minimal 2-rank up-pass S4 model of `DoubleTree` (`AR:288-302`) under `reach = .ownRank`:
-child (rank 1) writes `dtChildCell` (in `.global 1`) and signals `dtParentSig` (in `.global 0`);
-parent (rank 0) waits on `dtParentSig` and pulls `dtChildCell` via `remote_ptr`. -/
+/-- Minimal 2-rank S4 model of `DoubleTree` under `reach = .ownRank` only, matching the
+down-pass of `tree_b` at `W = 2` (`AR:291,303,312,324`): root rank 1 writes `dtChildCell`
+(`symm_input_ptr` in `.global 1`, `AR:291`) and signals `dtParentSig` (in `.global 0`, `AR:324`);
+child rank 0 waits on `dtParentSig` (`AR:303`) and pulls `dtChildCell` via `remote_ptr` (`AR:312`).
+(The up-pass remote-pull sites `AR:287,289` follow the same pattern once an interior child exists
+at `W ≥ 4`.) -/
 def doubleTreeOwnRankLaunch : Launch DoubleTreePC where
   gridRank := fun _ => 1
   symm := fun r => r == dtDataReg || r == dtSigReg

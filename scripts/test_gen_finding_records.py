@@ -166,9 +166,9 @@ class FindingRecordsTests(unittest.TestCase):
             ],
             "F33": [
                 ("python/triton_dist/kernels/nvidia/allreduce.py", [291, 291], "python_ast"),
-                ("python/triton_dist/kernels/nvidia/allreduce.py", [297, 298], "python_ast"),
-                ("python/triton_dist/kernels/nvidia/allreduce.py", [267, 268], "python_ast"),
-                ("python/triton_dist/kernels/nvidia/allreduce.py", [287, 287], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [324, 325], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [303, 304], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [312, 312], "python_ast"),
             ],
         }
         self.assertEqual(len(expected_lines), 15)

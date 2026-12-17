@@ -1752,13 +1752,17 @@ def build_finding_specs() -> list[dict[str, Any]]:
                     "selector": {"kind": "call_stmt", "callee": "kernel_ring_reduce_non_tma", "must_contain": ["symm_recv_ptr"]},
                 },
             ],
-            "cell": "tsAliasCell = ⟨.global 1, tsSymmReg, 3⟩ (aliased cell `symm_out[3] = symm_recv[0]` at `W = 2, n = 3, s = cdiv 3 2 = 2`)",
+            "cell": "tsAliasCell = ⟨.global 1, tsSymmReg, 3⟩ (aliased cell `symm_out[n] = symm_recv[0]`, represented at `W = 2, n = 3, s = cdiv 3 2 = 2` with kernel `BLOCK_SIZE = 1`, or host-launched sizes with `n - s*(W - 1) ≥ BLOCK_SIZE` such as `W = 2, n = 2*B + 1`)",
             "cell_note": None,
             "schedule": (
-                "Backed by `twoShot_cdiv_oob_and_overlap` (all `W ≥ 2`, `¬ (W ∣ n)`) and `twoShot_w2_n3_witness` (`W = 2, n = 3`), "
-                "on hand-written 2-CTA `twoShotOverlapLaunch reach` from `mmInit` (arbitrary `reach`): CTA 0 reads "
-                "`tsAliasCell` (`symm_recv[0]`) while CTA 1 writes `tsAliasCell` (`symm_out[3]`) without intervening "
-                "synchronization inside `kernel_ring_reduce_non_tma` (`DataRace`, `¬ DRF`)."
+                "Backed by `twoShot_cdiv_oob_and_overlap` (all `W ≥ 2`, `¬ (W ∣ n)`: every rank's put of chunk `peer = W - 1` at `AR:477-480`, "
+                "source `input_ptr + peer * elem_per_rank`, reads `input[(W - 1)*s, W*s)` past `n`, and rank `W - 1`'s `symm_out` slice overlaps "
+                "`symm_recv = symm_out + n`) and `twoShot_w2_n3_witness` (`W = 2, n = 3`), on hand-written 2-CTA `twoShotOverlapLaunch reach` from "
+                "`mmInit` (arbitrary `reach`): CTA 0 reads `tsAliasCell` (`symm_recv[0]`) while CTA 1 writes `tsAliasCell` (`symm_out[n]`) without "
+                "intervening synchronization inside `kernel_ring_reduce_non_tma` (`DataRace`, `¬ DRF`). The 2-CTA model stands for the kernel with "
+                "`BLOCK_SIZE = 1` at `n = 3`, or for host-launched sizes with `n - s*(W - 1) ≥ BLOCK_SIZE` (e.g., `W = 2, n = 2*B + 1, s = B + 1`, "
+                "where CTA 1 writes `symm_out[n]` in block 1 while CTA 0 reads `symm_recv[0]` in block 0); at `n = 3` with the host's `BLOCK_SIZE` "
+                "(`AR:772`, `≥ 64`), both accesses fall in CTA 0 in program order."
             ),
             "schedule_note": None,
             "theorems": [
@@ -1771,14 +1775,16 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "name": "twoShotOverlapLaunch",
                 "qualified_name": "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShotOverlapLaunch",
                 "file": "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean",
-                "parameters": "twoShotOverlapLaunch reach (hand-written 1b 2-CTA S4 model of aliased `symm_out[3] = symm_recv[0]` at W = 2, n = 3, arbitrary `reach`, `mmInit`)",
+                "parameters": "twoShotOverlapLaunch reach (hand-written 1b 2-CTA S4 model of aliased `symm_out[n] = symm_recv[0]`, representing the kernel with `BLOCK_SIZE = 1` at `W = 2, n = 3` or host-launched sizes with `n - s*(W - 1) ≥ BLOCK_SIZE`; at `n = 3` with host `BLOCK_SIZE`, both accesses fall in CTA 0; arbitrary `reach`, `mmInit`)",
             },
             "notes": (
                 "Counted under owner list 45 item 18 (option (a)); not auto-selected on two H800s (Q2(b)-excluded, never auto-selected). "
                 "Classed `1b` (`#print_trust_assumptions: none`, unsigned): `twoShot_overlap_dataRace` and `twoShot_overlap_not_drf` "
                 "run on the hand-written S4 model `twoShotOverlapLaunch` (backed by `twoShot_cdiv_oob_and_overlap` and `twoShot_w2_n3_witness`), "
-                "with pinned source lines extracted mechanically from the vendored pinned Python AST (`python_ast`) and no mechanical link "
-                "to the hand-written model. Depends on no registered reading (holds for arbitrary `reach`); not a hardware observation (DL-59)."
+                "which stands for the kernel with `BLOCK_SIZE = 1` at `n = 3` or host-launched sizes with `n - s*(W - 1) ≥ BLOCK_SIZE` (at `n = 3` "
+                "with host `BLOCK_SIZE`, both accesses fall in CTA 0), with pinned source lines extracted mechanically from the vendored pinned "
+                "Python AST (`python_ast`) and no mechanical link to the hand-written model. Depends on no registered reading (holds for arbitrary "
+                "`reach`); not a hardware observation (DL-59)."
             ),
         },
         {
@@ -1797,7 +1803,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 {
                     "mode": "python_ast",
                     "derivation": "python_ast",
-                    "role": "Writer (child rank plain `tl.store` to its local `symm_input_ptr`)",
+                    "role": "Writer (root rank 1 plain `tl.store` of reduced data to its local `symm_input_ptr` on `tree_b` at `W = 2`)",
                     "operation": "tl.store(symm_input_ptr + offsets, x, mask=mask) (plain)",
                     "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
                     "py_scope": "allreduce_double_tree_intra_node_kernel",
@@ -1806,39 +1812,40 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 {
                     "mode": "python_ast",
                     "derivation": "python_ast",
-                    "role": "Child release signal to parent without `fence`/`quiet`",
-                    "operation": "libshmem_device.signal_op(symm_signal_ptr + chunk_id * world_size + rank, SIGNAL_VALUE, libshmem_device.NVSHMEM_SIGNAL_SET, tree_parent)",
+                    "role": "Down-pass release signal from root rank 1 to child rank 0 (`tree_child0`) without `fence`/`quiet`",
+                    "operation": "libshmem_device.signal_op(symm_signal_ptr + chunk_id * world_size + rank, SIGNAL_VALUE, libshmem_device.NVSHMEM_SIGNAL_SET, tree_child0)",
                     "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
                     "py_scope": "allreduce_double_tree_intra_node_kernel",
-                    "selector": {"kind": "call_stmt", "callee": "libshmem_device.signal_op", "must_contain": ["tree_parent"]},
+                    "selector": {"kind": "call_stmt", "callee": "libshmem_device.signal_op", "must_contain": ["tree_child0"]},
                 },
                 {
                     "mode": "python_ast",
                     "derivation": "python_ast",
-                    "role": "Parent acquire wait on child signal word",
-                    "operation": "libshmem_device.signal_wait_until(symm_signal_ptr + chunk_id * world_size + tree_child0, libshmem_device.NVSHMEM_CMP_EQ, SIGNAL_VALUE)",
+                    "role": "Down-pass acquire wait by child rank 0 on parent signal word (`tree_parent`)",
+                    "operation": "libshmem_device.signal_wait_until(symm_signal_ptr + chunk_id * world_size + tree_parent, libshmem_device.NVSHMEM_CMP_EQ, SIGNAL_VALUE)",
                     "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
                     "py_scope": "allreduce_double_tree_intra_node_kernel",
-                    "selector": {"kind": "call_stmt", "callee": "libshmem_device.signal_wait_until", "must_contain": ["tree_child0"]},
+                    "selector": {"kind": "call_stmt", "callee": "libshmem_device.signal_wait_until", "must_contain": ["tree_parent"]},
                 },
                 {
                     "mode": "python_ast",
                     "derivation": "python_ast",
-                    "role": "Conflicting parent plain remote pull via `remote_ptr` from child's `.global child` buffer (no `SyncEdge` under `reach = .ownRank`)",
-                    "operation": "tl.load(tree_child0_input_ptr + offsets, mask=mask) (plain remote pull)",
+                    "role": "Conflicting down-pass plain remote pull by child rank 0 via `remote_ptr` from root rank 1's `.global 1` buffer (no `SyncEdge` under `reach = .ownRank`)",
+                    "operation": "tl.load(tree_parent_input_ptr + offsets, mask=mask) (plain remote pull)",
                     "py_file": "bench/nanogpt/allreduce/triton_dist/allreduce.py",
                     "py_scope": "allreduce_double_tree_intra_node_kernel",
-                    "selector": {"kind": "call_expr", "callee": "tl.load", "must_contain": ["tree_child0_input_ptr"]},
+                    "selector": {"kind": "call_expr", "callee": "tl.load", "must_contain": ["tree_parent_input_ptr"]},
                 },
             ],
-            "cell": "dtChildBufCell = ⟨.global 1, dtSymmBufReg, 0⟩ (child rank 1 local `symm_input_ptr` buffer pulled by parent rank 0 via `remote_ptr`)",
+            "cell": "dtChildBufCell = ⟨.global 1, dtSymmBufReg, 0⟩ (root rank 1 local `symm_input_ptr` buffer pulled by child rank 0 via `remote_ptr` in the down-pass of `tree_b` at `W = 2`)",
             "cell_note": None,
             "schedule": (
-                "On hand-written 2-rank `doubleTreeOwnRankLaunch` (`reach = .ownRank`, `dtInit`): child rank 1 writes "
-                "`dtChildBufCell` and sends `signal_op` (`.shmem .release`) to parent rank 0; parent rank 0 completes "
-                "`signal_wait_until` (`.shmem .acquire`) and pulls `dtChildBufCell` via plain load. By "
-                "`doubleTree_ownRank_no_syncEdge` (`SyncEdge.shmem_ownRank`), the signal pair yields no `SyncEdge` for "
-                "`.global 1` under `reach = .ownRank`, giving a 5-step S4 `DataRace` and `¬ DRF`."
+                "On hand-written 2-rank `doubleTreeOwnRankLaunch` (`reach = .ownRank`, `dtInit`), matching the down-pass of `tree_b` at `W = 2` "
+                "(`AR:291`, `AR:324`, `AR:303`, `AR:312`): root rank 1 writes its local `symm_input_ptr` (`dtChildBufCell`, `AR:291`) and sends "
+                "`signal_op` (`.shmem .release`, `AR:324`) to child rank 0; child rank 0 completes `signal_wait_until` (`.shmem .acquire`, `AR:303`) "
+                "and pulls rank 1's buffer via `remote_ptr` (`AR:312`). (The up-pass remote-pull sites `AR:287,289` follow the same pattern once an "
+                "interior child exists at `W ≥ 4`.) By `doubleTree_ownRank_no_syncEdge` (`SyncEdge.shmem_ownRank`), the signal pair yields no "
+                "`SyncEdge` for `.global 1` under `reach = .ownRank`, giving a 5-step S4 `DataRace` and `¬ DRF`."
             ),
             "schedule_note": None,
             "theorems": [
@@ -1850,14 +1857,15 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "name": "doubleTreeOwnRankLaunch",
                 "qualified_name": "VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.doubleTreeOwnRankLaunch",
                 "file": "bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean",
-                "parameters": "doubleTreeOwnRankLaunch (hand-written 1b 2-rank S4 model of AR:267-302 at `reach = .ownRank`, `dtInit`)",
+                "parameters": "doubleTreeOwnRankLaunch (hand-written 1b 2-rank S4 model of the `tree_b` down-pass `AR:291,303,312,324` at `W = 2`, `reach = .ownRank`, `dtInit`; up-pass `AR:287,289` requires an interior child at `W ≥ 4`)",
             },
             "notes": (
                 "Counted under owner list 45 item 18 (option (a)); not auto-selected on two H800s (Q2(b)-excluded, prototype, never auto-selected). "
                 "Classed `1b` (`#print_trust_assumptions: none`, unsigned): `doubleTree_ownRank_no_syncEdge`, `doubleTree_ownRank_dataRace`, "
-                "and `doubleTree_ownRank_not_drf` run on the hand-written S4 model `doubleTreeOwnRankLaunch`, with pinned source lines "
-                "extracted mechanically from the vendored pinned Python AST (`python_ast`) and no mechanical link to the hand-written model. "
-                "Depends on the `.ownRank` visibility reading (D9, E-NV10); not a hardware observation (DL-59)."
+                "and `doubleTree_ownRank_not_drf` run on the hand-written S4 model `doubleTreeOwnRankLaunch` (matching the down-pass of `tree_b` at "
+                "`W = 2`: `AR:291,303,312,324`; up-pass `AR:287,289` requires an interior child at `W ≥ 4`), with pinned source lines extracted "
+                "mechanically from the vendored pinned Python AST (`python_ast`) and no mechanical link to the hand-written model. Counterexample "
+                "under the `.ownRank` visibility reading only (D9, E-NV10); not a hardware observation (DL-59)."
             ),
         },
         # --- 2. UNDOCUMENTED RELIANCE (14 findings, has_negative_theorem = false) ---
