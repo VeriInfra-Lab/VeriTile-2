@@ -618,6 +618,7 @@ globs = [
   "tests.lean.dist.D1MixedFault",
   "tests.lean.dist.D1MixedRace",
   "tests.lean.dist.D1Admission",
+  "tests.lean.dist.D1HostBounds",
   "tests.lean.dist.D1StageGrid",
   "tests.lean.dist.D1StageExecution",
   "tests.lean.dist.D1StageSuffix",

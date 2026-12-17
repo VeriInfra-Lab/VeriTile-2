@@ -75,16 +75,17 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   source check, the CTA-wide put takes E-NV16 uniform participation as given.
   For `W = 2`, `M = H = 2`, splits `[[1,2],[2,1]]` and `num_sm = 1,3`, every physical CTA
   lowers successfully. The resulting sender programs give exactly the model launch in each
-  case. This specialization evaluates metadata before the S4 run. It does not lower arbitrary
-  shapes, prove a `Cursor.prepare` translation, or replace the aggregate copy with the
-  `W` compiled copy CTAs.
+  case. This specialization evaluates metadata before the S4 run. The later
+  [route derivation](Proofs/SenderRoutes.lean) generalizes the operand calculation.
+  The launch uses a derived transfer table. No stepwise simulation of the sender's
+  `Cursor.prepare` is claimed.
 - [CopyGrid](Proofs/CopyGrid.lean) runs the inter-node receive root through the frontend
   cursor for both CTAs on each of these two ranks, with the full 1024×2 mask.
   For either serial order per rank, `agrees_finite` matches the aggregate copy on finite
   BF16 cells. Given slotted S7, `compact` proves compact S7 and preserves the output
   beyond index 5. The [client](../../../../tests/lean/dist/D1CopyGrid.lean) distinguishes
-  the compact offset from the slot and detects a missing CTA. Neither arbitrary split
-  sizes nor an S4 schedule interleaving the compiled copy CTAs is covered.
+  the compact offset from the slot and detects a missing CTA. This example uses a serial order.
+  The later [distributed receiver](Proofs/ReceiveJudgment.lean) allows interleavings.
 - [Staging](Proofs/Staging.lean) executes `stageSendSeg` at fixed D1:177 once per rank
   before starting the S4 launch. The input covers `totalSend × H` cells on each rank.
   Both S7 conclusions refer to the original `input_tensor`, with arbitrary initial send data.
@@ -96,6 +97,26 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   proxy plans and the copy acquire occur in a completed run, and remote and self rows return
   17 and 43. The [owner decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472#issuecomment-7685170940)
   retains the single-call scope. No signed theorem, reach, or trust text changes.
+
+[Mixed.combined_correct](Proofs/MixedAdmittedCall.lean) covers one staged
+call with distributed receivers in a single history. For any positive SM count,
+the two proxy plans are admitted on all prefixes. Completion, prefix extension
+and the output claim use the two local B3(b) handoffs, from staging to the
+issuing CTAs and from the middle proxy to the receiving CTAs. The latter still
+requires the stream-order premise for each CTA. The signed model gives no
+cross-call ordering through the trailing proxy.
+
+[Mixed.host_call](Proofs/MixedHostBounds.lean) specializes this result to
+the wrapper's block sizes and the exact staged row count. It checks the
+D1:58–66 BF16 operands against the allocations at fixed D1:129–130 and
+nonnegative int32. Every rank stages at most M rows in total. For two or more
+ranks the padded receive extent already bounds twice a split in elements.
+One rank needs a separate byte bound. The [client](../../../../tests/lean/dist/D1HostBounds.lean)
+runs four ranks with M = 4, H = 2 and two issuers per rank. Both proxies
+fire at count two and the destination changes from 7 to 90. The older
+five-rank client exercises the model only. Its 16 staged rows exceed M = 7.
+The new checks concern arithmetic and the model. They do not execute the
+Python wrapper, inspect tensor storage or establish an overflow on a device.
 
 The [narrow-grid replay](../../../../tests/lean/dist/D1Narrow.lean) has two ranks
 and one sender CTA per rank. It starts with cleared private markers and
@@ -176,7 +197,7 @@ lake build bench.dist.moe.all_to_all_single_2d.Kernels \
   bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse \
   bench.dist.moe.all_to_all_single_2d.Proofs.Negatives \
   bench.dist.moe.all_to_all_single_2d.Contract \
-  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1ReuseCut tests.lean.dist.D1ReceiveHeight
+  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1HostBounds tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1ReuseCut tests.lean.dist.D1ReceiveHeight
 python3 -B scripts/check_docs.py
 python3 -B scripts/check_counting_edges.py
 python3 -B scripts/check_ledger_summary.py
