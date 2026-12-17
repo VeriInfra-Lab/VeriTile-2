@@ -26,7 +26,7 @@ def NextRound (s : Config Cursor) (w i : Fin 32) : Prop :=
 
 structure Gathering (s f : Config Cursor) (k : Nat) : Prop where
   cells : f.mem.cell = s.mem.cell
-  target : ∀ t, (f.mem.view (lane t)).regs .int [] dest = (s.mem.view (lane t)).regs .int [] dest
+  target : ∀ t, carried Bool.false (f.mem.view (lane t)).regs = carried Bool.false (s.mem.view (lane t)).regs
   before : ∀ t < k, f.pc (lane t) = some (.ready (barrier2 t))
   after : ∀ t, k ≤ t → f.pc (lane t) = s.pc (lane t) ∧
     (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs
@@ -84,8 +84,8 @@ theorem next_barrier (clean : Clean (kernel x cells) s 1024)
     (startRound : ∀ w i, NextRound s w i) :
     ∃ cs f, Run (kernel x cells) s cs f ∧ Clean (kernel x cells) f 2048 ∧
       f.mem.cell = s.mem.cell ∧
-      (∀ t, (f.mem.view (lane t)).regs .int [] dest =
-        (s.mem.view (lane t)).regs .int [] dest) ∧
+      (∀ t, carried Bool.false (f.mem.view (lane t)).regs =
+        carried Bool.false (s.mem.view (lane t)).regs) ∧
       ∀ t < 1024, Waited2 f t ∧ f.pc (lane t) = some (.ready (released2 t)) := by
   obtain ⟨_,m,left,cm,mid⟩ := gather clean startRound 1024 le_rfl
   obtain ⟨_,f,right,cf,mem,regs,allWait⟩ := cross2 cm mid.before

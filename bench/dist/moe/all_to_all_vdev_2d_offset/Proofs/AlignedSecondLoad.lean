@@ -1,3 +1,4 @@
+import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedCarry
 import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedPass
 
 /-! D2 (#1530). The next cut of the compiled one-batch scan after the
@@ -96,7 +97,7 @@ private theorem run_header (h : SecondInput w i s) :
     ∃ out, Prefix.run ⟨s, []⟩ header = some out ∧
       out.state.regs .bool [] (ctrl ++ "_condition") = some (Tile.scalar (decide (w.val = 0))) ∧
       SecondReady i out.state ∧ out.state.mem = s.mem ∧
-      out.state.regs .int [] dest = s.regs .int [] dest := by
+      carried Bool.false out.state.regs = carried Bool.false s.regs := by
   let a := s.setReg (reg Bool.false "num_tiles_this_iter") .int [] (Tile.scalar 32)
   let b := a.setReg (ctrl ++ "_condition") .bool [] (Tile.scalar (decide (w.val = 0)))
   refine ⟨⟨b, header⟩, ?_, by simp [b, BlockState.setReg], ?_, rfl, ?_⟩
@@ -112,13 +113,13 @@ private theorem run_header (h : SecondInput w i s) :
         -Tile.scalar_eta, Tile.scalar])]
     rfl
   · constructor <;> simp [b, a, BlockState.setReg, h.lane, h.batch, h.tiles]
-  · simp [b, a, BlockState.setReg, dest]
+  · simp [b, a, BlockState.setReg, carried]
 
 private theorem run_guard (h : SecondReady i ev.state) :
     ∃ out, Prefix.run ev guardCode = some out ∧
       out.state.regs .bool [] (ctrl ++ "_0_0_condition") = some (Tile.scalar Bool.true) ∧
       SecondReady i out.state ∧ out.state.mem = ev.state.mem ∧
-      out.state.regs .int [] dest = ev.state.regs .int [] dest := by
+      carried Bool.false out.state.regs = carried Bool.false ev.state.regs := by
   let a := ev.state.setReg (ctrl ++ "_0_0_condition") .bool [] (Tile.scalar Bool.true)
   refine ⟨⟨a, ev.code ++ guardCode⟩, ?_, by simp [a, BlockState.setReg], ?_, rfl, ?_⟩
   · apply prefixRun_eq (by rfl)
@@ -128,13 +129,13 @@ private theorem run_guard (h : SecondReady i ev.state) :
       simp [evalOp, h.lane, h.num, Tile.cop, ComparableDType.lt, -Tile.scalar_eta, Tile.scalar, hi])]
     rfl
   · constructor <;> simp [a, BlockState.setReg, h.lane, h.batch, h.tiles, h.num]
-  · simp [a, BlockState.setReg, dest]
+  · simp [a, BlockState.setReg, carried]
 
 private theorem run_pointer (h : SecondReady i ev.state) :
     ∃ out, Prefix.run ev pointerCode = some out ∧
       out.state.regs .ptr [] (siteReg secondId "_arg0") = some (Tile.scalar (("psum" : RegionName), i.val)) ∧
       SecondReady i out.state ∧ out.state.mem = ev.state.mem ∧
-      out.state.regs .int [] dest = ev.state.regs .int [] dest := by
+      carried Bool.false out.state.regs = carried Bool.false ev.state.regs := by
   let a := ev.state.setReg (siteReg secondId "_arg0") .ptr [] (Tile.scalar (("psum" : RegionName), i.val))
   refine ⟨⟨a, ev.code ++ pointerCode⟩, ?_, by simp [a, BlockState.setReg], ?_, rfl, ?_⟩
   · apply prefixRun_eq (by rfl)
@@ -144,7 +145,7 @@ private theorem run_pointer (h : SecondReady i ev.state) :
         -Tile.scalar_eta, Tile.scalar, tile_ptrAdd_raw0])]
     rfl
   · constructor <;> simp [a, BlockState.setReg, h.lane, h.batch, h.tiles, h.num]
-  · simp [a, BlockState.setReg, dest]
+  · simp [a, BlockState.setReg, carried]
 
 private theorem enter_second {t : Nat} (o : WarpPremiseOracle) (ht : t < 1024) :
     released.prepare (args cta 2 o t) s = visitWork (args cta 2 o t)
@@ -159,7 +160,7 @@ theorem second_load (o : WarpPremiseOracle) (h : SecondInput 0 i s) :
     ∃ out : Prefix, released.prepare (args cta 2 o i.val) s =
       some ⟨out, some (loadSiteGroup secondId (slotAddr i), secondResume)⟩ ∧
       out.state.mem = s.mem ∧ SecondReady i out.state ∧
-      out.state.regs .int [] dest = s.regs .int [] dest := by
+      carried Bool.false out.state.regs = carried Bool.false s.regs := by
   obtain ⟨r, hr, valid, live, mr, tr⟩ := run_header h
   have enabled : r.state.regs .bool [] (ctrl ++ "_condition") = some (Tile.scalar Bool.true) := valid
   obtain ⟨m, hm, active, ready, mm, tm⟩ := run_guard live
@@ -201,7 +202,7 @@ theorem second_skip (o : WarpPremiseOracle) (h : SecondInput w i s) (hw : w.val 
     ∃ out : Prefix, released.prepare (args cta 2 o (tid w i)) s =
       some ⟨out, some (secondArrival, secondBarrier)⟩ ∧
       out.state.mem = s.mem ∧ SecondReady i out.state ∧
-      out.state.regs .int [] dest = s.regs .int [] dest := by
+      carried Bool.false out.state.regs = carried Bool.false s.regs := by
   obtain ⟨r, hr, valid, live, mr, tr⟩ := run_header h
   rw [decide_eq_false hw] at valid
   have ht : tid w i < 1024 := by unfold tid; omega

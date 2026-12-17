@@ -51,8 +51,8 @@ theorem arrive2 {x : Input} {cells : CellWrites} {s : Config Cursor} {j : Nat}
         s.pc (lane (tid w i)) = some (.ready released)) :
     ∃ f, Run (kernel x cells) s [.agent (lane (tid w i)),.agent (lane (tid w i))] f ∧
       Clean (kernel x cells) f (j+1) ∧ f.pc (lane (tid w i)) = some (.ready (barrier2 (tid w i))) ∧
-      (f.mem.view (lane (tid w i))).regs .int [] dest =
-        (s.mem.view (lane (tid w i))).regs .int [] dest ∧
+      carried Bool.false (f.mem.view (lane (tid w i))).regs =
+        carried Bool.false (s.mem.view (lane (tid w i))).regs ∧
       Others (tid w i) s f ∧ f.mem.cell = s.mem.cell := by
   let o := AlignedOracle.oracle Bool.false x
   by_cases zero : w.val = 0

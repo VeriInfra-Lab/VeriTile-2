@@ -27,7 +27,7 @@ theorem second_enter {i : Fin 32} {s : BlockState} (ready : SecondReady i s)
     (o : WarpPremiseOracle) (v : Int) :
     ∃ out : Prefix, (loaded i v).prepare (args cta 2 o i.val) s =
         visitWork (args cta 2 o i.val) secondWork out secondPC ∧
-      SecondReady i out.state ∧ out.state.regs .int [] dest = s.regs .int [] dest ∧
+      SecondReady i out.state ∧ carried Bool.false out.state.regs = carried Bool.false s.regs ∧
       out.state.mem = s.mem ∧
       out.state.regs .int [] (reg Bool.false "val") = some (Tile.scalar v) := by
   let s' := s.setReg (siteReg secondId "_result") .int [] (Tile.scalar v)
@@ -53,7 +53,7 @@ theorem second_enter {i : Fin 32} {s : BlockState} (ready : SecondReady i s)
     simp [visitWork, visitNodes, visitNode, run, args]
   · constructor <;> simp [out,s',BlockState.setReg,reg_eq,sep,ready.lane,ready.batch,
       ready.num,ready.tiles]
-  · simp [dest,out,s',BlockState.setReg,reg_eq,sep]
+  · simp [carried,out,s',BlockState.setReg,reg_eq,sep]
 
 #axiomsClean second_enter
 /--

@@ -30,8 +30,7 @@ theorem second_barrier {m : DistState} {x : Input} {width : Nat} {counts : Nat �
       Run l s ds f ∧ Clean l f 2048 ∧ Inputs width x f.mem ∧
       (∀ i : Fin 32, f.mem.cell (slotAddr i) =
         .of .int (Route.rowStart 2 width counts (i.val + 1) : Int)) ∧
-      (∀ w i, (f.mem.view (lane (tid w i))).regs .int [] dest =
-        some (Tile.scalar (total (x w) i.val))) ∧
+      (∀ w i, OutputRegs width w i (total (x w) i.val) (f.mem.view (lane (tid w i)))) ∧
       ∀ t < 1024, Waited2 f t ∧ f.pc (lane t) = some (.ready (released2 t)) := by
   obtain ⟨a,s,b,r,left,wait,_,middle,cl,input,slots,rest,targets⟩ :=
     through_rows cells h mc head init
@@ -55,8 +54,7 @@ theorem second_barrier {m : DistState} {x : Input} {width : Nat} {counts : Nat �
     rw [mem]
     exact (slots i).1
   · intro w i
-    rw [regs]
-    exact targets w i
+    exact (targets w i).of_carried (regs _)
 
 #axiomsClean second_barrier
 /--

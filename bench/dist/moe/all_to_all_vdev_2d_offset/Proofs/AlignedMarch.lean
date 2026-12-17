@@ -35,8 +35,8 @@ theorem scan_lane (h : Domain width x) (mc : Represents width counts x)
       f.mem.cell (slotAddr i) = .of .int (Route.rowStart 2 width counts (i.val+1) : Int) ∧
       (∀ p, p ≠ slotAddr i → f.mem.cell p = s.mem.cell p) ∧ Others i.val s f ∧
       f.pc (lane i.val) = some (.ready afterSecondStore) ∧
-      (f.mem.view (lane i.val)).regs .int [] dest =
-        (s.mem.view (lane i.val)).regs .int [] dest := by
+      carried Bool.false (f.mem.view (lane i.val)).regs =
+        carried Bool.false (s.mem.view (lane i.val)).regs := by
   obtain ⟨ev,first,frame,ready,saved⟩ :=
     second_load (AlignedOracle.oracle Bool.false x) pc.2
   obtain ⟨m,left,cm,pm,view,other,_cells⟩ :=
@@ -57,7 +57,7 @@ def PhaseResult (s f : Config Cursor) (counts : Nat → Nat) (width : Nat) (k : 
   (∀ p, (∀ i : Fin 32, i.val < k → p ≠ slotAddr i) → f.mem.cell p = s.mem.cell p) ∧
   (∀ t, k ≤ t → f.pc (lane t) = s.pc (lane t) ∧
     (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs) ∧
-  (∀ t, (f.mem.view (lane t)).regs .int [] dest = (s.mem.view (lane t)).regs .int [] dest)
+  (∀ t, carried Bool.false (f.mem.view (lane t)).regs = carried Bool.false (s.mem.view (lane t)).regs)
 
 /-- A single execution, one load and store per lane, with the other warps
 undisturbed. The bindings at phase entry are a hypothesis. -/

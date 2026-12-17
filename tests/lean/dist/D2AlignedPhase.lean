@@ -109,7 +109,7 @@ theorem both_rounds :
     simp only [Finset.mem_range] at hj
     rw [dif_pos (show j < 32 by omega)]
     exact if_pos (show j < 17 by omega)
-  have target := targets 0 16
+  have target := (targets 0 16).target
   change (f.mem.view (lane 16)).regs .int [] dest = some (Tile.scalar (total (x 0) 16)) at target
   rw [sum] at target
   exact ⟨⟨_,u,append left short,cu.2.2,pc,off _ _ _⟩,

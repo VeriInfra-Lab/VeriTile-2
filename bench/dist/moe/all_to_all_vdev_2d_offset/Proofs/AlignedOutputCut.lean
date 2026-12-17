@@ -21,14 +21,6 @@ open private tile_ptrAdd_raw0 from bench.dist.moe.all_to_all_vdev_2d_offset.Proo
 set_option maxRecDepth 16000
 set_option maxHeartbeats 1200000
 
-structure OutputRegs (width : Nat) (w i : Fin 32) (v : Int) (s : BlockState) : Prop where
-  lane : s.regs .nat [] (reg Bool.false "lane_id") = some (Tile.scalar i.val)
-  len : s.regs .int [] (reg Bool.false "valid_len") = some (Tile.scalar (width : Int))
-  task : s.regs .int [] (reg Bool.false "warp_task_id") = some (Tile.scalar (w.val : Int))
-  base : s.regs .int [] (reg Bool.false "tile_start_flat") =
-    some (Tile.scalar ((w.val * width : Nat) : Int))
-  target : s.regs .int [] (reg Bool.false "prefix_target") = some (Tile.scalar v)
-
 def outputPC (t : Nat) : Cursor :=
   {secondPC with ctaPhase := 2, warpStep := if t < 32 then 43 else 6}
 

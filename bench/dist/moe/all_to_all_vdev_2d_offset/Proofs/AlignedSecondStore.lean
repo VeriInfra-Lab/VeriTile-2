@@ -1,3 +1,4 @@
+import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedCarry
 import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedBatch
 
 /-! D2 (#1530). Warp zero executes the 32 indexed row adjustments
@@ -29,9 +30,11 @@ def secondStoreId := (scanLayout Bool.false).siteBase + 19 + 20
 
 private def countReg := reg Bool.false "num_tiles_this_iter"
 
-private def saved (s : BlockState) := (s.mem, s.regs .int [] dest, s.regs .int [] countReg)
+private def saved (s : BlockState) := (s.mem, carried Bool.false s.regs, s.regs .int [] countReg)
 
-private def away (r : RegName) := decide (dest ≠ r ∧ countReg ≠ r)
+private def away (r : RegName) := decide
+  (dest ≠ r ∧ countReg ≠ r ∧ reg Bool.false "lane_id" ≠ r ∧ reg Bool.false "valid_len" ≠ r ∧
+    reg Bool.false "warp_task_id" ≠ r ∧ reg Bool.false "tile_start_flat" ≠ r)
 
 private def keeps : Stmt → Bool
   | .assign _ _ r _ => away r
@@ -44,11 +47,12 @@ private theorem keep_one {stmt : Stmt} {s t : BlockState}
   have assign {d sh} {r : RegName} {e : Op d sh}
       (ok : away r = Bool.true) (hit : stepStmt (.assign d sh r e) s = some t) :
       saved t = saved s := by
-    obtain ⟨h₁,h₂⟩ := of_decide_eq_true ok
+    obtain ⟨h₁,h₂,h₃,h₄,h₅,h₆⟩ := of_decide_eq_true ok
+    unfold dest at h₁
     rw [stepStmt] at hit
     obtain ⟨v,_,last⟩ := Option.bind_eq_some_iff.mp hit
     cases last
-    simp [saved,BlockState.setReg,h₁,h₂]
+    simp [saved,carried,BlockState.setReg,h₁,h₂,h₃,h₄,h₅,h₆]
   unfold keeps at free
   split at free
   · exact assign free run
@@ -271,7 +275,7 @@ theorem second_store (o : WarpPremiseOracle) (i : Fin 32) (width : Nat) (x : Nat
     (tiles : ev.state.regs .int [] (reg Bool.false "num_tiles_this_iter") =
       some (Tile.scalar (32 : Int))) :
     ∃ out : Prefix, out.state.mem = ev.state.mem ∧
-      out.state.regs .int [] dest = ev.state.regs .int [] dest ∧
+      carried Bool.false out.state.regs = carried Bool.false ev.state.regs ∧
       visitNodes (AlignedEntry.args cta 2 o i.val) storeRest ev endStart =
         some (Advance.cut out (storeSiteGroup secondStoreId (slotAddr i)
           (rows 2 o (site Bool.false) 11 (initial width x) 32 i))

@@ -38,7 +38,7 @@ theorem to_store {width : Nat} {x : Input} {counts : Nat → Nat}
       (loaded i (total (x i) width)).prepare (args cta 2 o i.val) s =
         some ⟨out, some (storeSiteGroup secondStoreId (slotAddr i)
           (Route.rowStart 2 width counts (i.val + 1) : Int), afterSecondStore)⟩ ∧
-      out.state.mem = s.mem ∧ out.state.regs .int [] dest = s.regs .int [] dest := by
+      out.state.mem = s.mem ∧ carried Bool.false out.state.regs = carried Bool.false s.regs := by
   intro o
   rw [← (row_sums h mc i).1]
   obtain ⟨ev,enter,regs,keep,mem,val⟩ := second_enter ready o (sums x i)

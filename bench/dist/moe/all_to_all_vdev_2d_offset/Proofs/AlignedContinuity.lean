@@ -73,8 +73,7 @@ theorem through_rows {m : DistState} (cells : CellWrites) (h : Domain width x)
         f.pc (lane i.val) = some (.ready afterSecondStore)) ∧
       (∀ w i : Fin 32, w.val ≠ 0 → SecondInput w i (f.mem.view (lane (tid w i))) ∧
         f.pc (lane (tid w i)) = some (.ready released)) ∧
-      ∀ w i, (f.mem.view (lane (tid w i))).regs .int [] dest =
-        some (Tile.scalar (total (x w) i.val)) := by
+      ∀ w i, OutputRegs width w i (total (x w) i.val) (f.mem.view (lane (tid w i))) := by
   obtain ⟨cs,s,run,clean,input,wait,slots,live⟩ := released_controls cells h init
   have ready : ∀ i, PhaseReady s i := by
     intro i
@@ -92,8 +91,11 @@ theorem through_rows {m : DistState} (cells : CellWrites) (h : Domain width x)
     cases hwi
     constructor <;> rw [regs] <;> assumption
   · intro w i
-    rw [target]
-    exact (live w i).2.2
+    have r := (live w i).2.1
+    have task : tid w i / 32 = w.val := by unfold tid; omega
+    exact OutputRegs.of_carried (s := s.mem.view (lane (tid w i)))
+      ⟨(live w i).1.lane,r.len,by rw [r.task,task],by rw [r.start,task],(live w i).2.2⟩
+      (target _)
 
 #axiomsClean to_second
 /--
