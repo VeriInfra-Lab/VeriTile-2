@@ -27,3 +27,18 @@ class Corpus(unittest.TestCase):
                          table, lean)
         with self.assertRaisesRegex(ValueError, "revision"):
             corpus.check(manifest.replace(corpus.quotes.PIN, "old"), table, lean)
+
+    def test_other_clients(self):
+        inputs = (corpus.CENSUS.read_text(encoding="utf-8"),
+                  corpus.TABLE.read_text(encoding="utf-8"), corpus.quotes.OUTPUT.read_bytes())
+        files = dict(corpus.client_sources())
+        corpus.check(*inputs, files.items())
+        for client in corpus.COPIES:
+            path, _ = client.split("::")
+            changed = files[path].replace("num_stages = 2;", "num_stages = 3;", 1)
+            self.assertNotEqual(changed, files[path])
+            with self.subTest(client), self.assertRaisesRegex(ValueError, "pinned root 9"):
+                corpus.check(*inputs, {**files, path: changed}.items())
+        files["extra.lean"] = files["tests/lean/TileLangSync.lean"]
+        with self.assertRaisesRegex(ValueError, "unregistered copy"):
+            corpus.check(*inputs, files.items())
