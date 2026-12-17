@@ -245,3 +245,220 @@ theorem counter_disjoint {deviceKeys : List Nat} {round : TeamRound}
     omega
 
 end VeriTile.Dist.HostBarrier
+
+/-! ## Repeated calls on one host counter (#1274, unsigned)
+
+The first call is phase 1 of the counter. Count every barrier of this agent
+on this counter from the start of the modelled history. As in §5.9 the
+caller supplies the whole team and the transfer roster. Zero initialization
+is the separate roster obligation. No ordering of peer flag reuse is implied. -/
+
+namespace VeriTile.Dist.HostBarrier
+
+/-- Require distinct dynamic submissions, even on different streams. Apply
+this check before expanding joins. The same submission can be reached through
+several joins without constituting a second submission. -/
+def Call.DistinctActions (b : Call) (issued : Issued) : Prop :=
+  (((b.history.flatMap (·.submitted)).map Prod.snd).filter
+    (fun x => (issued x).any fun e => 0 < e.2)).Nodup
+
+/-- Position of the first matching departure of this proxy in a suffix,
+or the length of the suffix if this call has not departed. -/
+def Call.departAt (b : Call) (key size phase : Nat) (h : List Occurrence) : Nat :=
+  h.findIdx fun
+    | .issued a e => a == b.proxy && e.actor == b.proxy &&
+        e.event == .wait (counter ⟨key, phase⟩) .ge (phase * size) (.shmem .acquire)
+    | _ => Bool.false
+
+/-- The history of the proxy's next call starts immediately after its last
+departure. An unfinished call leaves an empty suffix for every later call. -/
+def Call.afterCalls (b : Call) (key size : Nat) : Nat → List Occurrence → List Occurrence
+  | 0, h => h
+  | n+1, h =>
+      let rest := b.afterCalls key size n h
+      rest.drop (b.departAt key size (n+1) rest + 1)
+
+/-- (dⱼ) for phase `prior + 1`. Keep the actor condition on all of `h`.
+Local program events and empty segments are checked from the previous
+departure through this call's arrive, even on a prefix of the plan. -/
+def Call.RunsPlanAt (b : Call) (team : List Call) (issued : Issued) (key prior : Nat)
+    (h : List Occurrence) : Prop :=
+  (∀ (i : Nat) a (e : Emission), h[i]? = some (.issued a e) → e.actor = b.proxy → a = b.proxy) ∧
+    b.RunsPlanFirst (b.plan team issued ⟨key, prior+1⟩) (b.afterCalls key team.length prior h)
+
+/-- At most one barrier arrival and, if present, a program arrival on this
+host counter. Count by actor, including any transfer completion that bumps
+a barrier. The final interval extends to the end of the history, so no
+extra arrival is possible even after the last departure. -/
+def Call.ArrivalWindow (b : Call) (key size prior : Nat) (last : Bool)
+    (h : List Occurrence) : Prop :=
+  let rest := b.afterCalls key size prior h
+  let window := if last then rest else rest.take (b.departAt key size (prior+1) rest)
+  barrierArrivals b.proxy window ≤ 1 ∧
+    (barrierArrivals b.proxy window = 0 ∨
+      .bump ⟨counter ⟨key, prior+1⟩, .add, 1, .shmem .release⟩ ∈ agentEvents b.proxy window)
+
+/-- Each PE has one history and stream. Its barrier submissions advance.
+The launch roster below fixes the same ordered list of proxies for every
+team, and each admitted proxy's rank identifies its PE. -/
+def Call.Earlier (xs ys : List Call) : Prop :=
+  ∀ x ∈ xs, ∀ y ∈ ys, x.rank = y.rank →
+    x.history = y.history ∧ x.stream = y.stream ∧ x.callAt < y.callAt
+
+/-- Admission for a nonempty sequence of team calls, with one shared
+`issued` map. A pair selects one participating call and its entire team.
+`later` lists phases 2 onward. Prefixes need not reach any departure.
+The singleton law is for run histories, where deliveries have initiators. -/
+def Call.RunAdmittedSeq {P : Type} (d : Call) (team : List Call)
+    (later : List (Call × List Call)) (issued : Issued) (key : Nat)
+    (l : Launch P) (h : List Occurrence) : Prop :=
+  let phases := (d, team) :: later
+  l.reach = .ownRank ∧
+  (phases.map Prod.snd).Pairwise Call.Earlier ∧
+  ∀ p ∈ phases.zipIdx,
+    let members := p.1.2
+    p.1.1.TeamAdmitted members issued ∧
+    l.roster (counter ⟨key, p.2+1⟩) = some (members.map (·.proxy)) ∧
+    ∀ b ∈ members, b.DistinctActions issued ∧
+      b.RunsPlanAt members issued key p.2 h ∧
+      b.ArrivalWindow key members.length p.2 (p.2 == later.length) h
+
+/- An arbitrary occurrence list could start with a forged delivery which
+bumps another barrier. On an actual run, a proxy that has never initiated
+a transfer has no delivery. -/
+private def IdleUntilPut (a : Agent) (s : Machine) : Prop :=
+  (∃ p t, Occurrence.issued p ⟨a, .initiate t, .noValue⟩ ∈ s.history) ∨
+  ((∀ o ∈ s.pending, o.owner ≠ a) ∧
+    ∀ t i, Occurrence.delivered a t i ∉ s.history)
+
+private theorem idle_fire {P} {l : Launch P} {a p : Agent} {s f : Machine} {xs vs}
+    (evs : FireGroup l p s xs f vs) (ok : IdleUntilPut a s) : IdleUntilPut a f := by
+  induction evs with
+  | nil => exact ok
+  | @cons s x mem pending v xs final vs _ _ _ fire _ ih =>
+    apply ih
+    rcases ok with ⟨p', t, h⟩ | ⟨hp, hd⟩
+    · exact .inl ⟨p', t, List.mem_append_left _ h⟩
+    by_cases acts : ∃ t, x = ⟨a, .initiate t, .noValue⟩
+    · obtain ⟨t, rfl⟩ := acts
+      exact .inl ⟨p, t, List.mem_append_right _ (List.mem_singleton_self _)⟩
+    refine .inr ⟨?_, fun t i => by simp [hd]⟩
+    cases fire with
+    | initiate b t _ =>
+      intro o ho
+      rcases List.mem_cons.mp ho with rfl | old
+      · exact fun eq => acts ⟨t, by change b = a at eq; rw [eq]⟩
+      · exact hp _ old
+    | _ => exact hp
+
+private theorem idle_run {P} {l : Launch P} {a : Agent} {s f : Config P} {cs}
+    (run : Run l s cs f) (ok : IdleUntilPut a s.toMachine) : IdleUntilPut a f.toMachine := by
+  induction run with
+  | nil => exact ok
+  | cons st _ ih =>
+    apply ih
+    cases st with
+    | fire _ _ evs => exact idle_fire evs ok
+    | segment =>
+      rcases ok with ⟨p, t, h⟩ | ⟨hp, hd⟩
+      · exact .inl ⟨p, t, List.mem_append_left _ h⟩
+      · exact .inr ⟨hp, fun t i => by simp [hd]⟩
+    | @deliver pre post o _ _ pending =>
+      rcases ok with ⟨p, t, h⟩ | ⟨hp, hd⟩
+      · exact .inl ⟨p, t, List.mem_append_left _ h⟩
+      have ne := hp o (by rw [pending]; simp)
+      refine .inr ⟨fun old mem => hp old ?_, fun t i => by simp [hd, Ne.symm ne]⟩
+      rw [pending]
+      simpa only [List.mem_append, List.mem_cons] using
+        (List.mem_append.mp mem).imp_right (Or.inr (a := old = o))
+
+/-- Before the plan's first arrival only delivery waits can have issued.
+This also rules out any proxy-owned delivery in a history built by `Run`. -/
+private theorem no_arrive {P} {l : Launch P} {σ : DistState} {cs} {f : Config P}
+    {b : Call} {team : List Call} {issued : Issued} {key : Nat}
+    (run : Run l (l.initial σ) cs f)
+    (first : b.RunsPlanFirst (b.plan team issued ⟨key, 1⟩) f.history)
+    (missing : .bump ⟨counter ⟨key, 1⟩, .add, 1, .shmem .release⟩ ∉
+      agentEvents b.proxy f.history) : barrierArrivals b.proxy f.history = 0 := by
+  let waits := team.flatMap (·.waits issued)
+  let arr := Event.bump ⟨counter ⟨key, 1⟩, .add, 1, .shmem .release⟩
+  have shape : b.plan team issued ⟨key, 1⟩ =
+      waits ++ [arr, .wait (counter ⟨key, 1⟩) .ge (1 * team.length) (.shmem .acquire)] := rfl
+  have prior (i : Nat) (e : Emission) (hx : f.history[i]? = some (.issued b.proxy e))
+      (le : (agentEvents b.proxy (f.history.take i)).length ≤ waits.length) :
+      (agentEvents b.proxy (f.history.take i)).length < waits.length ∧ e.event ∈ waits := by
+    have guard := first.2 i _ hx rfl
+    rw [shape, List.length_append] at guard
+    have eq := (guard (by simp; omega)).2
+    rcases le.eq_or_lt with same | lt
+    · rw [same, List.getElem?_append_right (le_refl _), Nat.sub_self] at eq
+      have hit : arr = e.event := Option.some.inj eq
+      apply False.elim (missing ?_)
+      exact List.mem_filterMap.mpr ⟨_, List.mem_of_getElem? hx, by simp [hit, arr]⟩
+    · rw [List.getElem?_append_left lt] at eq
+      exact ⟨lt, List.mem_of_getElem? eq⟩
+  have len (i) (hi : i ≤ f.history.length) :
+      (agentEvents b.proxy (f.history.take i)).length ≤ waits.length := by
+    induction i with
+    | zero => simp [agentEvents]
+    | succ i ih =>
+      have lt : i < f.history.length := hi
+      specialize ih (by omega)
+      rw [List.take_succ_eq_append_getElem lt, agentEvents, List.filterMap_append, ← agentEvents]
+      cases hx : f.history[i] with
+      | issued a e =>
+        by_cases eq : a = b.proxy
+        · subst a
+          have shorter := (prior i e (by simp [lt, hx]) ih).1
+          simpa using shorter
+        · simpa [eq] using ih
+      | _ => simpa using ih
+  have only (p : Agent) (e : Emission) (he : Occurrence.issued p e ∈ f.history)
+      (eq : e.actor = b.proxy) : ∃ c cmp n m, e.event = .wait c cmp n m := by
+    obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp he
+    have same := first.1 _ _ _ hi eq
+    subst p
+    obtain ⟨k, _, h⟩ := List.mem_flatMap.mp
+      (prior i e hi (len i (List.getElem?_eq_some_iff.mp hi).1.le)).2
+    obtain ⟨a, _, wait⟩ := List.mem_filterMap.mp h
+    split at wait
+    · exact ⟨_, _, _, _, (Option.some.inj wait).symm⟩
+    · cases wait
+  have idle : IdleUntilPut b.proxy f.toMachine := idle_run run (.inr (by simp [Launch.initial]))
+  rcases idle with ⟨p, t, mem⟩ | ⟨_, noDelivery⟩
+  · obtain ⟨_, _, _, _, impossible⟩ := only p _ mem rfl
+    cases impossible
+  rw [barrierArrivals, List.countP_eq_zero]
+  intro x hx
+  obtain ⟨o, mem, eq⟩ := List.mem_filterMap.mp hx
+  cases o with
+  | segment => cases eq
+  | delivered a t i =>
+    cases eq
+    have ne : a ≠ b.proxy := fun h => noDelivery t i (h ▸ mem)
+    simp [ne]
+  | issued p e =>
+    cases eq
+    by_cases acts : e.actor = b.proxy
+    · obtain ⟨_, _, _, _, w⟩ := only p e mem acts
+      simp [w, Event.bump?]
+    · simp [acts]
+
+/-- At phase one on a run history the new singleton admission adds exactly
+the obligation to distinguish dynamic submissions carrying transfers. -/
+theorem Call.singleton_iff {P} {l : Launch P} {σ : DistState} {cs} {f : Config P}
+    (run : Run l (l.initial σ) cs f) (d : Call) (team : List Call) (issued : Issued) (key : Nat) :
+    d.RunAdmittedSeq team [] issued key l f.history ↔
+      d.RunAdmitted team issued ⟨key, 1⟩ l f.history ∧ ∀ b ∈ team, b.DistinctActions issued := by
+  simp only [Call.RunAdmittedSeq, List.map_cons, List.map_nil, List.pairwise_singleton,
+    List.zipIdx_cons, List.zipIdx_nil, List.forall_mem_singleton, true_and]
+  constructor
+  · rintro ⟨reach, adm, roster, each⟩
+    exact ⟨⟨adm, fun b hb => (each b hb).2.1.2, reach, roster, fun b hb => (each b hb).2.2.1⟩,
+      fun b hb => (each b hb).1⟩
+  · rintro ⟨⟨adm, first, reach, roster, le⟩, distinct⟩
+    refine ⟨reach, adm, roster, fun b hb => ⟨distinct b hb, ⟨(first b hb).1, first b hb⟩,
+      le b hb, ?_⟩⟩
+    exact or_iff_not_imp_right.mpr (no_arrive run (first b hb))
+
+end VeriTile.Dist.HostBarrier
