@@ -202,3 +202,7 @@ info: Trust assumptions used by emitted_general:
 #print_trust_assumptions emitted_general
 
 end VeriTile.Bench.T06.Symbolic
+
+#stmtSurfaceSubset VeriTile.Bench.T06.Symbolic.emitted_general ⊆
+  [VeriTile.Bench.T06.Symbolic.packet, VeriTile.Bench.T06.Symbolic.sourceCut, VeriTile.Dist.Event,
+   VeriTile.Dist.Event.initiate]
