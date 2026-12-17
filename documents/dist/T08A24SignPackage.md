@@ -2,7 +2,7 @@
 
 ## For the owner <!-- 要你看的地方 -->
 
-1. [List 39, item 20](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1800) selected T08 option (b), owner list 42 item 8 (a) widened A24 **`t08_ring_wait_acquire`** to both model launches, and **owner list 43 item 10 option (a)** widened A24 to cover all **three** T08 single-node repaired ring launches: the fixed `N = 4` model launch (`VeriTile.Bench.T08.RingHandoff.launch`, rows 180 and 181 here), the symbolic `2 ≤ N` model launch (`VeriTile.Bench.T08.RingHandoffN.launch`, `ringN_implements_all` and `ringN_completes` in [#1813](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1813)), and the fixed `N = 4` compiled-body launch (`VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRingLaunch`, `repairedRing_launch_correct` in [#1859](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1859), our own newly written single-CTA fused ring, not the upstream form; merge order `#1824` → `#1833` → `#1898`). Checked against merged `fork/main` base commit `2a4b7a91e` (`2a4b7a91e3b6102becc856dceef50f6157615c9a`; baseline tables: 324 statement lines / 316 rows, 5,452 definition lines / 5,449 defs, 122 signed distributed rows in `SourceTrustPrints.tsv`), the decisions requested here are whether to sign:
+1. [List 39, item 20](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1800) selected T08 option (b), owner list 42 item 8 (a) widened A24 **`t08_ring_wait_acquire`** to both model launches, and **owner list 43 item 10 option (a)** widened A24 to cover all **three** T08 single-node repaired ring launches: the fixed `N = 4` model launch (`VeriTile.Bench.T08.RingHandoff.launch`, rows 180 and 181 here), the symbolic `2 ≤ N` model launch (`VeriTile.Bench.T08.RingHandoffN.launch`, `ringN_implements_all` and `ringN_completes` in [#1813](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1813)), and the fixed `N = 4` compiled-body launch (`VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRingLaunch`, `repairedRing_launch_correct` in [#1859](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1859), our own newly written single-CTA fused ring, not the upstream form; merge order `#1824` → `#1833` → `#1898`). Checked against merged `fork/main` base commit `1de563542` (`1de5635423be3fe6f983f52435884c20fe52ca2e`; baseline tables: 324 statement lines / 316 rows, 5,452 definition lines / 5,449 defs, 122 signed distributed rows in `SourceTrustPrints.tsv`), the decisions requested here are whether to sign:
    - the widened A24 `Statement` text below (UTF-8, no trailing LF, SHA-256 `484b088871fcdd851818b27756e269fd1a6e1f9b3a21b25bf147b764d463e3d8`),
    - the two re-signed `N = 4` statement rows 180 (`1d5cecbca73f09ab740f4752e2cdd8c24c80f0ef11b5ca112f7564e39d123691`) and 181 (`3c09a0e6e6876b040a03fa0c27ed6b65704e2b6345ef4dcd8c1cfdaa5a920754`),
    - the one new definition row `VeriTile.Dist.Assumption.t08_ring_wait_acquire` (`37361280edf605ea4070418342f337d7989bbfd89a1ce7703b4e2549fe150e16`, the shared hash of opaque `Prop` assumptions), and
@@ -14,7 +14,7 @@
 ### 要你看的地方
 
 1. **A24 扩围（清单 43 第 10 项方案 (a)）：** `t08_ring_wait_acquire` 覆盖全部三个 T08 单节点修复环启动（且仅覆盖这三个启动）——固定 `N = 4` 模型启动 `RingHandoff.launch`（第 180–181 行）、符号 `2 ≤ N` 模型启动 `RingHandoffN.launch`（`#1813`），以及直接运行 `compiledRingBody` 的固定 `N = 4` 启动 `K21RepairedRingLaunch.repairedRingLaunch`（`#1859`，our own newly written single-CTA fused ring, not the upstream form）。携带 A24 前提的定理总数由 4 条变为 5 条（新增 `repairedRing_launch_correct`）。
-2. **需签字的四项内容（基线 `fork/main` `2a4b7a91e`，324 行 / 316 条声明、5,452 行 / 5,449 条定义、122 条已签分布式记录）：**
+2. **需签字的四项内容（基线 `fork/main` `1de563542`，324 行 / 316 条声明、5,452 行 / 5,449 条定义、122 条已签分布式记录）：**
    - 扩围后的 A24 `Statement` 文本（SHA-256 `484b088871fcdd851818b27756e269fd1a6e1f9b3a21b25bf147b764d463e3d8`）；
    - 第 180 行（`1d5cecbca73f09ab740f4752e2cdd8c24c80f0ef11b5ca112f7564e39d123691`）和第 181 行（`3c09a0e6e6876b040a03fa0c27ed6b65704e2b6345ef4dcd8c1cfdaa5a920754`）的声明哈希（与前版完全一致）；
    - 1 条新定义 `VeriTile.Dist.Assumption.t08_ring_wait_acquire`（`37361280edf605ea4070418342f337d7989bbfd89a1ce7703b4e2549fe150e16`）；
@@ -126,13 +126,13 @@ Trust assumptions used by VeriTile.Tests.TrustAssumptions.usingA24:
   t08_ring_wait_acquire (semantic source)
 ```
 
-## Proposed frozen table updates (recomputed on table copies against `fork/main` `2a4b7a91e`)
+## Proposed frozen table updates (recomputed on table copies against `fork/main` `1de563542`)
 
-All hashes below were computed using the read-only `elaborate` helper of `scripts/check_frozen_statements.py` against the built branch merged with `fork/main` commit `2a4b7a91e` (`2a4b7a91e3b6102becc856dceef50f6157615c9a`; 324 statement lines / 316 rows, 5,452 definition lines / 5,449 defs, 122 signed distributed rows in `SourceTrustPrints.tsv`), without modifying any tracked frozen table.
+All hashes below were computed using the read-only `elaborate` helper of `scripts/check_frozen_statements.py` against the built branch merged with `fork/main` commit `1de563542` (`1de5635423be3fe6f983f52435884c20fe52ca2e`; 324 statement lines / 316 rows, 5,452 definition lines / 5,449 defs, 122 signed distributed rows in `SourceTrustPrints.tsv`), without modifying any tracked frozen table.
 
 ### `documents/dist/FrozenStatements.tsv` (rows 179–185)
 
-| Row | Declaration | Old SHA-256 (`fork/main` `2a4b7a91e`) | Candidate SHA-256 | Disposition |
+| Row | Declaration | Old SHA-256 (`fork/main` `1de563542`) | Candidate SHA-256 | Disposition |
 | --- | --- | --- | --- | --- |
 | 179 | `VeriTile.Bench.T08.RingHandoff.ring_gemm_reduce_scatter` | `93096081fd179593605b115c25aa4890ecadd5005409a88e11ef1b35e020d71a` | `93096081fd179593605b115c25aa4890ecadd5005409a88e11ef1b35e020d71a` | Unchanged |
 | 180 | `VeriTile.Bench.T08.RingHandoff.ring_implements_all` | `419a78f455352fb8dd634c3c447f206213276d227d3029d64a6b4420a88b8ceb` | `1d5cecbca73f09ab740f4752e2cdd8c24c80f0ef11b5ca112f7564e39d123691` | **Re-sign (adds A24)** |
@@ -192,9 +192,9 @@ Running the `check_frozen_witnesses.py` Lean checker against all 7 T08 rows with
 
 ## Proposed `TargetLedger.md` K21 wording
 
-The branch updates [`documents/TargetLedger.md`](../TargetLedger.md) K21 (and the T08 launch-geometries table) on top of `fork/main` (`2a4b7a91e`, preserving `main`'s DL-49 sentence in K20) to remove `"no trust assumptions in the model"` and record the widened 3-launch A24 scope under owner list 43 item 10 option (a):
+The branch updates [`documents/TargetLedger.md`](../TargetLedger.md) K21 (and the T08 launch-geometries table) on top of `fork/main` (`1de563542`, preserving `main`'s DL-49 sentence in K20) to remove `"no trust assumptions in the model"` and record the widened 3-launch A24 scope under owner list 43 item 10 option (a):
 
-- **Before (`fork/main` `2a4b7a91e`, K21 Notes):**
+- **Before (`fork/main` `1de563542`, K21 Notes):**
   > `ring_implements_all`, and `ring_completes` with zero `CountingEdge`s and no trust assumptions in the model (`#print_trust_assumptions` prints `none` on all 11 headline theorems of the Lean model only) …
 - **After (K21 Notes, drafted for signature; remove `"drafted for owner signature"` upon sign-off):**
   > `ring_implements_all`, and `ring_completes` with zero `CountingEdge`s; rows 180 (`ring_implements_all`) and 181 (`ring_completes`) carry A24 (`t08_ring_wait_acquire`, drafted for owner signature under [#1800](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1800)) as an explicit premise for the model's `.shmem .acquire` signal wait (`#print_trust_assumptions` prints `t08_ring_wait_acquire` on rows 180 and 181, and `none` on rows 179 and 182–185) … under owner list 43 item 10 option (a), A24 (`t08_ring_wait_acquire`, drafted under [#1800](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1800)) covers all three T08 single-node repaired ring launches: `RingHandoff.launch` (`N = 4`), `RingHandoffN.launch` (`2 ≤ N`, [#1813](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1813)), and `K21RepairedRingLaunch.repairedRingLaunch` ([#1859](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1859), our own newly written single-CTA fused ring, not the upstream form).
