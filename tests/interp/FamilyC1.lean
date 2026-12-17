@@ -971,7 +971,7 @@ private def attentionKernelEntry :=
       ("Z", 1), ("H", 1), ("N_CTX", 3), ("P_SEQ", 0)] }
   [⟨"Q", .fp16, [1, 1, 3, 16], none⟩, ⟨"K", .fp16, [1, 1, 3, 16], none⟩,
     ⟨"V", .fp16, [1, 1, 3, 16], none⟩, ⟨"B0", .fp16, [1, 1, 3, 128], none⟩]
-  [⟨"Out", .fp16, [1, 1, 3, 16], none⟩]
+  [⟨"Out", .fp16, [1, 1, 3, 16], none⟩] (fp16 := .rne)
 
 #guard entry_matches% attentionKernel attentionKernelEntry with s =>
   VeriTile.Bench.Repairs.AttentionKernel.Whole001.TypedSource.originalKernel .fp16
@@ -1007,7 +1007,7 @@ private def attentionAlignedEntry :=
       ("Z", 1), ("H", 1), ("N_CTX", 3), ("P_SEQ", 0)] }
   [⟨"Q", .fp16, [1, 1, 3, 16], none⟩, ⟨"K", .fp16, [1, 1, 3, 16], none⟩,
     ⟨"V", .fp16, [1, 1, 3, 16], none⟩, ⟨"B0", .fp16, [1, 1, 3, 128], none⟩]
-  [⟨"Out", .fp16, [1, 1, 3, 16], none⟩]
+  [⟨"Out", .fp16, [1, 1, 3, 16], none⟩] (fp16 := .rne)
 
 #guard entry_matches% attentionAligned attentionAlignedEntry with s =>
   VeriTile.Bench.Repairs.AttentionKernelAligned.Pasted.originalHalfKernel
@@ -1043,7 +1043,7 @@ private def attentionLlamaEntry :=
       ("start_position", 0)] }
   [⟨"Q", .fp16, [1, 1, 3, 16], none⟩, ⟨"K", .fp16, [1, 1, 3, 16], none⟩,
     ⟨"V", .fp16, [1, 1, 3, 16], none⟩]
-  [⟨"Out", .fp16, [1, 1, 3, 16], none⟩]
+  [⟨"Out", .fp16, [1, 1, 3, 16], none⟩] (fp16 := .rne)
 
 #guard entry_matches% attentionLlama attentionLlamaEntry with s =>
   VeriTile.Bench.Repairs.AttentionLlamaScalarABIChecked.halfKernel
@@ -1077,7 +1077,7 @@ private def attentionForwardEntry :=
   [⟨"Q", .fp32, [1, 1, 3, 96], none⟩, ⟨"K", .fp32, [1, 1, 3, 96], none⟩,
     ⟨"V", .fp32, [1, 1, 3, 96], none⟩, ⟨"Q_scale", .fp32, [1, 1, 1], none⟩,
     ⟨"K_scale", .fp32, [1, 1, 1], none⟩]
-  [⟨"Out", .fp16, [1, 1, 3, 96], none⟩]
+  [⟨"Out", .fp16, [1, 1, 3, 96], none⟩] (fp16 := .rne)
 
 #guard entry_matches% attentionForward attentionForwardEntry with s =>
   VeriTile.Bench.Repairs.AttentionForwardTriton.originalKernel
@@ -1110,7 +1110,7 @@ private def attnFwdCausalEntry :=
   [⟨"Q", .fp32, [1, 1, 3, 128], none⟩, ⟨"K", .fp32, [1, 1, 3, 128], none⟩,
     ⟨"V", .fp32, [1, 1, 3, 128], none⟩, ⟨"Q_scale", .fp32, [1, 1, 1], none⟩,
     ⟨"K_scale", .fp32, [1, 1, 1], none⟩]
-  [⟨"Out", .fp16, [1, 1, 3, 128], none⟩]
+  [⟨"Out", .fp16, [1, 1, 3, 128], none⟩] (fp16 := .rne)
 
 #guard entry_matches% attnFwdCausal attnFwdCausalEntry with s =>
   VeriTile.Bench.Repairs.AttnFwdCausal.TypedSource.repairedKernel
