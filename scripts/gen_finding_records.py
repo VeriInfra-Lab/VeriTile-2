@@ -783,6 +783,10 @@ def verify_lean_decl(
 
 def build_finding_specs() -> list[dict[str, Any]]:
     """Declarative specification of all 32 counted findings (zero hardcoded lines for vendored code)."""
+    fence_note = (
+        "NVSHMEM 3.6.5 gives conflicting guarantees for NBI put/fence ordering (E-NV1 versus E-NV3/L-NV10). "
+        "Owner list 43 item 17(b) counts this as shared evidence for F14 and F24 (#1799)."
+    )
     return [
         # --- 1. MODEL COUNTEREXAMPLES (12 findings: 4 class 1a, 8 class 1b) ---
         {
@@ -1745,6 +1749,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "launch": None,
             "notes": (
                 "Under #1709, classified as `undocumented reliance (LIT-c05; D1, D7)` on the pinned source (also citing E-NV3). "
+                f"{fence_note} "
                 "Cross-reference only (not double-counted): on the two-barrier-repaired variant without `quiet`, signed 1b "
                 "`hostReturn_unquiet_data_race` / `hostReturn_unquiet_header_race` (`T04/Correct.lean`) and unsigned "
                 "`whole_unquiet_racy` exhibit the unquiet race under D1."
@@ -2164,7 +2169,10 @@ def build_finding_specs() -> list[dict[str, Any]]:
             "schedule_note": "n/a (no negative theorem — undocumented reliance)",
             "theorems": None,
             "launch": None,
-            "notes": "Matches the LIT-c05 pattern (NBI put, fence, signal_op then pull) under D1/D7.",
+            "notes": (
+                "Matches the LIT-c05 pattern (NBI put, fence, signal_op then pull) under D1/D7. "
+                f"{fence_note}"
+            ),
         },
         {
             "id": "F25",
