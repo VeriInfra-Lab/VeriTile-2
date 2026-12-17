@@ -116,6 +116,9 @@ ALLOWLIST = {
      "unclassified"):
         "#1794 D5 ownRank companion: DirectHB disjunct-wise transport between launches that differ only in reach, "
         "on histories without .shmem events; same counter, events and comparison; no new edge",
+    # Coordinator decision on #1860 (2026-12-16 19:43 UTC, tier A, option (a)), landing entry from PR #1900.
+    (T06 + "Proofs/Nodes/Order.lean", "VeriTile.Bench.T06.Nodes.Grid.delivery_hb_wait", "delivery"):
+        "Section 5.9 Q4(b): SHMEM release add, acquire GE wait at N-1, add-only interval, destination rank, no new rule",
 }
 
 DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*"

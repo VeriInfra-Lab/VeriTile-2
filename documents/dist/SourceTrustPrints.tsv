@@ -149,3 +149,8 @@ id	statement	printed_names
 349	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_flags_within_2n	none
 350	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_bank1_oob_host_n	none
 351	VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_step_bound	none
+352	VeriTile.Bench.T06.Nodes.emitted_general	none
+353	VeriTile.Bench.T06.Nodes.Grid.whole_grid_reachable_admission	same_rank_stream_join_order
+354	VeriTile.Bench.T06.Nodes.Grid.whole_grid_delivery_hb_reader	none
+355	VeriTile.Bench.T06.Nodes.Grid.whole_grid_implements_all	none
+356	VeriTile.Bench.T06.Nodes.Grid.whole_grid_implements_s7	none
