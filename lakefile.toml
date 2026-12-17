@@ -609,6 +609,7 @@ globs = [
   "tests.lean.dist.D1ReceiveGrid",
   "tests.lean.dist.D1ReceiverAgents",
   "tests.lean.dist.D1ReceiverSchedules",
+  "tests.lean.dist.D1ReceiverProgress",
   "tests.lean.dist.D1StageGrid",
   "tests.lean.dist.D1ReceiveHeight",
   "tests.lean.dist.D1ReuseCut",
