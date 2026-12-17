@@ -81,7 +81,7 @@ theorem first_barrier {width : Nat} {x : Input} {m : DistState}
     exact inv.stored w (by omega)
   · intro w i
     rw [passed.regs]
-    exact (inv.passed w i (by unfold tid; omega)).2
+    exact (inv.passed w i (by unfold tid; omega)).2.1
 
 #axiomsClean sweep
 /--

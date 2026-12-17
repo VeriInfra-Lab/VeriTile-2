@@ -1,18 +1,15 @@
-import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedMarch
-import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedSweep
+import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedBoth
 import tests.lean.dist.FetchAddObservation
 
 /-! #1530. Seventeen ones per row force a one-cell shift each time.
-The first barrier is reached by all 1024 lanes. For the second run we
-install five control registers for warp zero at that cut. This fixture
-does not yet show the preceding code retained those five bindings. -/
+The same run passes the first barrier in all 1024 lanes, then commits
+the 32 aligned row ends without any intervention at the barrier. -/
 
 namespace VeriTile.Tests.D2AlignedPhase
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Bench.AllToAllVdev2DOffset
 open AlignedBatch AlignedRow
 open AlignedLaunch (cta lane)
-open AlignedExec (reg)
 open AlignedFirstRun (initial)
 open VeriTile.Tests.FetchAddObservation (putCellWrites)
 
@@ -53,49 +50,23 @@ theorem example_domain : Domain 17 x ∧ Represents 17 ones x ∧
     rw [if_pos hi]
     rfl
 
-def bind (regs : RegFile) (t : Nat) : RegFile :=
-  let b : BlockState := { (default : BlockState) with regs := regs }
-  let b := b.setReg (reg Bool.false "i") .int [] (Tile.scalar 0)
-  let b := b.setReg (reg Bool.false "total_tiles") .int [] (Tile.scalar 32)
-  let b := b.setReg (reg Bool.false "num_tiles_per_row") .int [] (Tile.scalar 1)
-  let b := b.setReg (reg Bool.false "warp_id") .nat [] (Tile.scalar 0)
-  (b.setReg (reg Bool.false "lane_id") .nat [] (Tile.scalar t)).regs
-
-def atCut (s : Config Cursor) : Config Cursor :=
-  { s with mem := { s.mem with context := fun a =>
-      let c := s.mem.context a
-      match a with
-      | .thread _ 0 t => if t < 32 then { c with regs := bind c.regs t } else c
-      | _ => c } }
-
-theorem bindings (s : Config Cursor) (i : Fin 32) :
-    SecondInput 0 i ((atCut s).mem.view (lane i.val)) := by
-  have regs : ((atCut s).mem.view (lane i.val)).regs =
-      bind (s.mem.context (lane i.val)).regs i.val := by
-    change ((atCut s).mem.context (lane i.val)).regs = _
-    simp only [atCut,lane,i.isLt,↓reduceIte]
-  constructor <;> rw [regs] <;> simp [bind,BlockState.setReg,reg,ScanExtract.scanLayout]
-
 /-- The second lane reads 17 and contributes an aligned end of 36.
 All 32 updates are in one execution. The last store includes all 32 gaps. -/
 theorem shifted :
     let l := kernel x putCellWrites
     ∃ cs s ds f, Run l (l.initial fixture) cs s ∧
       (∀ t < 1024, Waited s t) ∧ s.mem.cell (slotAddr 1) = .of .int 17 ∧
-      Run l (atCut s) ds f ∧ f.mem.cell (slotAddr 0) = .of .int 18 ∧
+      Run l s ds f ∧ f.mem.cell (slotAddr 0) = .of .int 18 ∧
       f.mem.cell (slotAddr 1) = .of .int 36 ∧ f.mem.cell (slotAddr 31) = .of .int 576 ∧
       f.mem.cell (slotAddr 31) ≠ .of .int 544 ∧
       f.pc (lane 31) = some (.ready afterSecondStore) ∧
       f.pc (lane 32) = some (.ready released) ∧
       f.mem.cell (source 17 0 0) = .of .int 1 := by
   obtain ⟨h,mc,head,init⟩ := example_domain
-  obtain ⟨cs,s,left,clean,inputs,wait,slots,_⟩ := first_barrier putCellWrites h init
-  have ready : ∀ i, PhaseReady (atCut s) i :=
-    fun i => ⟨(wait i.val (by omega)).2,bindings s i⟩
-  obtain ⟨ds,f,right,_,done,frame,still,_⟩ :=
-    scan_warp (s := atCut s) (cells := putCellWrites) h mc head clean ready slots 32 le_rfl
+  obtain ⟨cs,s,ds,f,left,wait,slots,right,_,inputs,done,still,_⟩ :=
+    through_rows putCellWrites h mc head init
   have value (i : Fin 32) : f.mem.cell (slotAddr i) =
-      .of .int (OffsetLayout.Route.rowStart 2 17 ones (i.val + 1) : Int) := (done i i.isLt).1
+      .of .int (OffsetLayout.Route.rowStart 2 17 ones (i.val + 1) : Int) := (done i).1
   have endValue : f.mem.cell (slotAddr 31) = .of .int 576 := value 31
   have diff : (576 : Int) ≠ 544 := by decide
   have gap : f.mem.cell (slotAddr 31) ≠ .of .int 544 := by
@@ -107,10 +78,51 @@ theorem shifted :
       rw [(row_sums h mc 1).2]
       rfl
     rw [slots,hs]
-  refine ⟨cs,s,ds,f,left,fun t ht => (wait t ht).1,first,right,value 0,value 1,endValue,
-    gap,(done 31 (by decide)).2,(still 32 le_rfl).1.trans (wait 32 (by decide)).2,?_⟩
-  rw [frame _ (by intros; simp [source,slotAddr])]
-  exact inputs 0 0 (by decide)
+  exact ⟨cs,s,ds,f,left,wait,first,right,value 0,value 1,endValue,gap,(done 31).2,
+    (still 1 0 (by decide)).2,inputs 0 0 (by decide)⟩
+
+/-- Same counter, new threshold. Warp zero has consumed 43 steps and
+the other warps only six. Both continuations preserve the partials. -/
+theorem both_rounds :
+    let l := kernel x putCellWrites
+    (∃ cs u, Run l (l.initial fixture) cs u ∧
+      Counter.value l.initialCount u.trace (.phase cta 0) = 2047 ∧
+      u.pc (lane 0) = some (.ready (barrier2 0)) ∧
+      ¬ Fire l u.toMachine (secondPending.head.emission (lane 0)) u.mem u.pending none) ∧
+    ∃ cs f, Run l (l.initial fixture) cs f ∧
+      Counter.value l.initialCount f.trace (.phase cta 0) = 2048 ∧
+      (∀ t < 1024, Waited2 f t) ∧
+      f.pc (lane 31) = some (.ready (released2 31)) ∧
+      f.pc (lane 32) = some (.ready (released2 32)) ∧
+      (released2 31).warpStep = 43 ∧ (released2 32).warpStep = 6 ∧
+      f.mem.cell (slotAddr 31) = .of .int 576 ∧
+      (f.mem.view (lane 16)).regs .int [] dest = some (Tile.scalar (16 : Int)) := by
+  obtain ⟨h,mc,head,init⟩ := example_domain
+  obtain ⟨cs,s,ds,f,left,_,⟨es,u,short,cu,pc,off⟩,right,cf,_,slots,targets,waited⟩ :=
+    second_barrier putCellWrites h mc head init
+  have sum : total (x 0) 16 = 16 := by
+    unfold total
+    have e : (∑ _j ∈ Finset.range 16, (1 : Int)) = 16 := by simp
+    rw [← e]
+    refine Finset.sum_congr rfl ?_
+    intro j hj
+    simp only [Finset.mem_range] at hj
+    rw [dif_pos (show j < 32 by omega)]
+    exact if_pos (show j < 17 by omega)
+  have target := targets 0 16
+  change (f.mem.view (lane 16)).regs .int [] dest = some (Tile.scalar (total (x 0) 16)) at target
+  rw [sum] at target
+  exact ⟨⟨_,u,append left short,cu.2.2,pc,off _ _ _⟩,
+    _,f,append left right,cf.2.2,fun t ht => (waited t ht).1,
+    (waited 31 (by decide)).2,(waited 32 (by decide)).2,rfl,rfl,slots 31,target⟩
+
+#axiomsClean both_rounds
+/--
+info: Trust assumptions used by both_rounds:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions both_rounds
 
 #axiomsClean example_domain
 /--
@@ -119,14 +131,6 @@ info: Trust assumptions used by example_domain:
 -/
 #guard_msgs in
 #print_trust_assumptions example_domain
-
-#axiomsClean bindings
-/--
-info: Trust assumptions used by bindings:
-  none
--/
-#guard_msgs in
-#print_trust_assumptions bindings
 
 #axiomsClean shifted
 /--

@@ -168,7 +168,11 @@ theorem advance (rank : cta.rank < n) (pid : cta.pid.length = 1)
   change visitNodes (args cta n o (warp.val * 32 + lane.val)) (arm b st) start bodyPC =
     some (Advance.more out AlignedPartial.pc) at hit
   refine ⟨out, ?_, inc, (same _ _ _).trans live.val, (same _ _ _).trans lh,
-    (same _ _ _).trans live.len, (same _ _ _).trans wh⟩
+    (same _ _ _).trans live.len, (same _ _ _).trans wh,
+    ⟨(same _ _ _).trans live.lane, (same _ _ _).trans live.len,
+     (same _ _ _).trans live.task, (same _ _ _).trans live.warp,
+     (same _ _ _).trans live.tiles, (same _ _ _).trans live.total,
+     (same _ _ _).trans live.batch, (same _ _ _).trans live.start⟩⟩
   rw [split]
   simp [visitNodes, visitNode, run, yes, hit]
 
