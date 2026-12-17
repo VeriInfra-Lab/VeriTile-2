@@ -31,10 +31,12 @@ followed by `nvshmem_barrier_all_on_stream`, matching single-call scope Q6(a) an
 before being imported or executed.
 """
 from hashlib import sha256
+import importlib
 import importlib.util
 import os
 from pathlib import Path
 import sys
+import types
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -47,6 +49,18 @@ T08_ORIGINAL_SHA256 = 'af627854762a23bc2e6e07dc88d5370efc45c5c905d5c50d63f500f8f
 
 # Pinned installed upstream consumer from Triton-distributed@7908e4ea.
 TD_REDUCE_SCATTER_SHA256 = '3704556b50fe5341945b02b1ff28735fdea13e15f08c53f45d647ae9b89ee423'
+
+
+def import_installed_module(module_name):
+    """Import an installed module by dotted name without package-attribute shadowing."""
+    mod = importlib.import_module(module_name)
+    if not isinstance(mod, types.ModuleType):
+        raise ImportError(
+            f'{module_name} resolved to non-module object {type(mod).__name__}'
+        )
+    if not getattr(mod, '__file__', None):
+        raise ImportError(f'{module_name} has no __file__ source path')
+    return mod
 
 
 def verify_pinned_file(path, expected_sha256, label):
@@ -148,12 +162,14 @@ def run(rank, ranks, inputs, outputs, launch):
 
     import torch
     from triton_dist import nv_utils
-    import triton_dist.kernels.nvidia.reduce_scatter as rs
     from triton_dist.utils import (
         finalize_distributed,
         initialize_distributed,
         nvshmem_barrier_all_on_stream,
     )
+
+    # Import by dotted name to avoid package-attribute shadowing on `triton_dist.kernels.nvidia`.
+    rs = import_installed_module('triton_dist.kernels.nvidia.reduce_scatter')
 
     # Verify the installed upstream consumer before loading either T08 variant.
     verify_pinned_file(

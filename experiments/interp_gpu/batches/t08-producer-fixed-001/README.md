@@ -19,7 +19,9 @@ but did not run the intermediate producer-only repaired file on its own.
 This batch runs all 4 tests under protocol 1 on **one NVLink pair** (`sm_90`,
 `gpus=2`, `nodes=1`, `env="triton-dist"` at pinned commit `7908e4ea`), with
 `ranks=2`, `launcher="triton-dist"`, `repeats=3` fresh 2-rank launches per test,
-and an explicit **per-test timeout** `timeout_s=240` (batch ceiling `timeout_s=600`)
+and an explicit **per-test timeout** `timeout_s=240` (overriding the batch-level
+default per-test timeout `timeout_s=600`, since `timeout_s` bounds all repeats of
+a single test per [`GpuExchangeProtocol.md`](../../../../documents/GpuExchangeProtocol.md))
 so a hang is killed by `gpurun` and recorded as `status="timeout"` (`liveness`)
 rather than waited on:
 
@@ -35,6 +37,15 @@ The `M=256, N=512, BLOCK_M=128, BLOCK_N=256` geometry gives `M_per_rank=128`
 chunk's `workspace` last-arriver counter (`val == 0` vs `val == 1`)—the exact
 K19 multi-CTA boundary where `producer-fixed.py` changes `tl.atomic_add` from
 `sem="release"` to `sem="acq_rel"`.
+
+## Predicted Verdicts & References
+
+| Test ID | Predicted verdict | Lean / ledger references & caveats |
+| --- | --- | --- |
+| `t08/producer_fixed/normal` | **`pass`** | [`TargetLedger.md`](../../../../documents/TargetLedger.md) **K19** row (repaired `sem="acq_rel"` last-arriver counter at [`08-overlapping-gemm-reduce-scatter-producer-fixed.py`](../../../../bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter-producer-fixed.py) line 279; single-call cleared-flag scope, owner Q6(a), [`T08/REPORT.md`](../../../../bench/dist/tutorials/T08/REPORT.md)) and **K13** / **K21** consumer rows for the unmodified upstream `reduce_scatter_for_each_node` consumer path (`nnodes=1`, `has_fullmesh_nvlink()=True`, `kernel_ring_reduce_tma` K13). A `pass` on hardware does **not** discharge the open upstream consumer W1/E-TD17 host-driver wait (`RS:566–579`) or peer-memory DMA visibility edge (`RS:573–579` → `RS:608` → `RS:612`), nor prove race freedom. |
+| `t08/producer_fixed/boundary` | **`pass`** | Same **K19** (repaired `acq_rel` counter at `08-overlapping-gemm-reduce-scatter-producer-fixed.py:279`) and **K13** / **K21** consumer rows in [`TargetLedger.md`](../../../../documents/TargetLedger.md) and [`T08/REPORT.md`](../../../../bench/dist/tutorials/T08/REPORT.md) for the unmodified upstream `reduce_scatter_for_each_node` consumer path (`nnodes=1`, `has_fullmesh_nvlink()=True`), exercising `K_local=72` (non-multiple of `BLOCK_K=64`) and `boundary` BF16 inputs. Same W1/DMA and race-freedom caveats apply. |
+| `t08/original/normal` | **`pass`** (as in [`tutorial-04-08`](../tutorial-04-08/batch.json), `#1865`) | [`TargetLedger.md`](../../../../documents/TargetLedger.md) **K19** row (`undocumented reliance`, release-only counter `sem="release"` at `T08:276` in [`08-overlapping-gemm-reduce-scatter.py`](../../../../bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter.py)) and **K13** / **K21** consumer rows (`reduce_scatter_for_each_node`, `nnodes=1`, `has_fullmesh_nvlink()=True`). Explicitly: a `pass` on hardware does **not** discharge the K19 `undocumented reliance` or W1/DMA consumer gaps (`sm_90` L2/NVLink ordering commonly masks both). |
+| `t08/original/boundary` | **`pass`** (as in [`tutorial-04-08`](../tutorial-04-08/batch.json), `#1865`) | Same **K19** (`undocumented reliance`, release-only counter at `T08:276`) and **K13** / **K21** consumer rows in [`TargetLedger.md`](../../../../documents/TargetLedger.md) and [`T08/REPORT.md`](../../../../bench/dist/tutorials/T08/REPORT.md) on `K_local=72` (`boundary` BF16 inputs). Explicitly: a `pass` on hardware does **not** discharge the K19 `undocumented reliance` or W1/DMA consumer gaps. |
 
 ## Consumer path executed by `producer-fixed.py`
 

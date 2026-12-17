@@ -301,7 +301,16 @@ class HarnessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid T08 geometry'):
             harness.run(0, 2, {}, {}, dict(base, K_local=63))
 
-    def _run_mock_variant(self, test_id, rank, fullmesh=True, local_world_size='2', tamper_rs=False, wrong_bind=False):
+    def _run_mock_variant(
+        self,
+        test_id,
+        rank,
+        fullmesh=True,
+        local_world_size='2',
+        tamper_rs=False,
+        wrong_bind=False,
+        shadow_rs_attr=False,
+    ):
         batch = gpurun_run.load_batch(HERE)
         test = next(t for t in batch['tests'] if t['id'] == test_id)
         variant = test['launch']['variant']
@@ -369,7 +378,13 @@ class HarnessTests(unittest.TestCase):
             td_pkg.utils = td_utils
             td_pkg.kernels = td_kernels
             td_kernels.nvidia = td_nvidia
-            td_nvidia.reduce_scatter = td_rs
+            if shadow_rs_attr:
+                def _shadowing_reduce_scatter(*_args, **_kwargs):
+                    raise AssertionError('shadowing function attribute must not be treated as submodule')
+
+                td_nvidia.reduce_scatter = _shadowing_reduce_scatter
+            else:
+                td_nvidia.reduce_scatter = td_rs
 
             inputs = {s['name']: FakeTensor(s['shape'], s['dtype'], (s['name'],)) for s in test['inputs']}
             outputs = {s['name']: FakeTensor(s['shape'], s['dtype'], (s['name'],)) for s in test['outputs']}
@@ -431,6 +446,89 @@ class HarnessTests(unittest.TestCase):
             self._run_mock_variant('t08/producer_fixed/normal', 0, wrong_bind=True)
         with self.assertRaisesRegex(ValueError, 'requires single-node'):
             self._run_mock_variant('t08/producer_fixed/normal', 0, local_world_size='1')
+
+    def test_harness_run_handles_shadowed_reduce_scatter_submodule(self):
+        # Package-level function attribute `triton_dist.kernels.nvidia.reduce_scatter`
+        # shadows the submodule in `sys.modules["triton_dist.kernels.nvidia.reduce_scatter"]`.
+        for test_id, rank in (
+            ('t08/producer_fixed/normal', 0),
+            ('t08/original/normal', 1),
+        ):
+            with self.subTest(test_id=test_id, rank=rank):
+                seen, outputs, td_utils, stdout = self._run_mock_variant(
+                    test_id, rank, shadow_rs_attr=True
+                )
+                self.assertEqual(seen['reset_before_call'], 1)
+                self.assertTrue(seen['ctx'].freed)
+                td_utils.finalize_distributed.assert_called_once_with()
+                self.assertEqual(outputs['topology'].copied_from, [rank, 2, 2, 1, rank, rank])
+                self.assertIsNotNone(outputs['reduced'].copied_from)
+                self.assertIn('consumer_path=reduce_scatter_for_each_node', stdout)
+
+        # Guards in `import_installed_module` reject non-module objects and modules without `__file__`.
+        fake_no_file = types.ModuleType('fake_no_file_mod')
+        with patch.dict(sys.modules, {'fake_non_mod': lambda: None, 'fake_no_file_mod': fake_no_file}):
+            with self.assertRaisesRegex(ImportError, 'non-module'):
+                harness.import_installed_module('fake_non_mod')
+            with self.assertRaisesRegex(ImportError, 'no __file__'):
+                harness.import_installed_module('fake_no_file_mod')
+
+    def test_harness_run_rejects_tampered_tutorial_before_execution(self):
+        batch = gpurun_run.load_batch(HERE)
+        for test_id, path_attr in (
+            ('t08/producer_fixed/normal', 'T08_PRODUCER_FIXED_PATH'),
+            ('t08/original/normal', 'T08_ORIGINAL_PATH'),
+        ):
+            with self.subTest(test_id=test_id):
+                test = next(t for t in batch['tests'] if t['id'] == test_id)
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_path = Path(tmp)
+                    rs_file = tmp_path / 'reduce_scatter.py'
+                    rs_file.write_text('# upstream reduce_scatter stub\n')
+                    rs_sha = sha256(rs_file.read_bytes()).hexdigest()
+
+                    marker = tmp_path / 'executed.flag'
+                    tampered_t08 = tmp_path / f'{test["launch"]["variant"]}_tampered.py'
+                    tampered_t08.write_text(
+                        'from pathlib import Path\n'
+                        f'Path({str(marker)!r}).write_text("executed")\n'
+                        'raise RuntimeError("tampered tutorial must not execute")\n'
+                    )
+
+                    fake_torch = MagicMock()
+                    td_pkg = types.ModuleType('triton_dist')
+                    td_kernels = types.ModuleType('triton_dist.kernels')
+                    td_nvidia = types.ModuleType('triton_dist.kernels.nvidia')
+                    td_rs = types.ModuleType('triton_dist.kernels.nvidia.reduce_scatter')
+                    td_rs.__file__ = str(rs_file)
+                    td_rs.create_reduce_scater_2d_ctx = object()
+                    td_rs.reduce_scatter_2d_op = object()
+                    td_nv_utils = MagicMock()
+                    td_utils = MagicMock()
+                    td_pkg.nv_utils = td_nv_utils
+                    td_pkg.utils = td_utils
+                    td_pkg.kernels = td_kernels
+                    td_kernels.nvidia = td_nvidia
+                    td_nvidia.reduce_scatter = td_rs
+
+                    inputs = {s['name']: FakeTensor(s['shape'], s['dtype'], (s['name'],)) for s in test['inputs']}
+                    outputs = {s['name']: FakeTensor(s['shape'], s['dtype'], (s['name'],)) for s in test['outputs']}
+
+                    with patch.dict(sys.modules, {
+                        'torch': fake_torch,
+                        'triton_dist': td_pkg,
+                        'triton_dist.utils': td_utils,
+                        'triton_dist.nv_utils': td_nv_utils,
+                        'triton_dist.kernels': td_kernels,
+                        'triton_dist.kernels.nvidia': td_nvidia,
+                        'triton_dist.kernels.nvidia.reduce_scatter': td_rs,
+                    }), patch.object(harness, 'TD_REDUCE_SCATTER_SHA256', rs_sha), \
+                       patch.object(harness, path_attr, tampered_t08):
+                        with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                            harness.run(0, 2, inputs, outputs, test['launch'])
+
+                    self.assertFalse(marker.exists(), 'tampered tutorial module executed before SHA-256 check')
+                    td_utils.initialize_distributed.assert_not_called()
 
 
 class JudgePassAndNegativeTests(unittest.TestCase):
