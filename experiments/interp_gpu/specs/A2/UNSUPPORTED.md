@@ -3,14 +3,12 @@
 The primary launch is selected from the Python and Lean sources pinned by
 the A2 rows of [ASSIGNMENT.tsv](../ASSIGNMENT.tsv).
 
-Note (2026-12-14): Owner question `#1430` has since been answered as **mixed**
-(see [InterpInterface.md §5](../../../../documents/InterpInterface.md#5-agreement-reporting-boundary-fp-06-and-fp16-output-codec-1430));
-implementation of the FP16 rounding path is deferred to the next interpreter
-batch.
+Fixed binary64 A2/C1 launches can now use direct FP16 result rounding
+([#1430](../../../../documents/InterpInterface.md#5-agreement-reporting-boundary-fp-06-and-fp16-output-codec-1430)).
 
 | Task | Reason |
 | --- | --- |
-| `llama_ff_triton` | The selected Python `ff_llama` has FP16 input, weights and output in the ordinary branch. Its FP8 branch still uses FP16 activations and results, with int8 storage reinterpreted as FP8 for the weights. Since #1391 the shared file codec in `VeriTile/Interp/Run/FileProgram.lean` decodes FP16 and int8 inputs, but it copies FP16 outputs only when they are exact, so the computed FP16 results need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. The FP8 branch also needs an F8 decoder, which the codec does not have. The permitted binary64 fallback changes arithmetic, not the input/output ABI; an FP32 buffer would not exercise either source entry. |
+| `llama_ff_triton` | The [pinned `ff_llama`](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/llama_ff_triton/llama_ff_triton.py) computes `tl.extra.cuda.libdevice.pow(a.to(tl.float32), 2)` before the FP16 store. The ordinary FP16-weight launch (M=2, N=3, K=4, blocks 16×16×64, EPS=1e-6) reflects but fails in `runCli`. The binary64 algebra inherits the absent `CAlgebra.libdevicePowi` operation. In a diagnostic run only, supplying the square for exponent 2 matched all six independently computed FP16 outputs. The byte-weight branch would also need FP8 decoding. |
 | `rmsnorm_triton` | The pinned `rmsnorm_triton` calls `tl.extra.cuda.libdevice.pow(x.to(tl.float32), 2)` during the variance loop. It reflects to `QOp.libdevicePowi`. The binary64 algebra inherits the failing `CAlgebra.libdevicePowi` default, and source-rounded admission also rejects this operation. |
 | `triton_argmax` | The primary `argmax_kernel_repaired` needs the value and index from `tl.max(..., return_indices=True)`. `QOp.indexedMaxValue` and the corresponding floating argmax use `CAlgebra.indexedMax`, which the binary64 carrier leaves unimplemented. Its scalar path's first stage also uses floating indexed maximum. |
 | `max_reduction_dim` | Secondary entrypoint `max_kernel` (`VeriTile.Bench.Repairs.MaxReduction.dimensionKernel`) of `max_reduction` needs both values and indices from `tl.max(inp_vals, axis=1, return_indices=True)`, which reflects to `QOp.indexedMaxValue` and `QOp.argMax` via `CAlgebra.indexedMax`; the binary64 carrier leaves `CAlgebra.indexedMax` unimplemented and source-rounded admission also rejects it. |

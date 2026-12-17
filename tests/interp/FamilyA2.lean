@@ -128,7 +128,8 @@ def fixedEntry (k : QKernel) (dims : List Nat) (settings : Settings)
       for (port, t) in inputs.zip ts do checkInput t port.dtype port.shape
       let tensors := inputs.map (·.name) |>.zip ts
       if rounded then runSourceRoundedFiles dims k tensors outputs
-      else runBinary64Files dims k tensors outputs }
+      -- A2/C1 round only at the final binary64-to-FP16 file boundary.
+      else runBinary64Files dims k tensors outputs (fp16 := .rne) }
 
 def constRat (s : Settings) (key : String) : ℚ :=
   (s.constants.lookup key).getD 0
