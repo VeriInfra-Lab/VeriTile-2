@@ -1,0 +1,21 @@
+{
+  "inputs": {},
+  "outputs": {
+    "out/after.tensor": "2a504d4a37df3257c066583b15acfe04c1d5ee4c60788d65bc0e0961793f2401",
+    "out/before.tensor": "2a504d4a37df3257c066583b15acfe04c1d5ee4c60788d65bc0e0961793f2401",
+    "out/rows.tensor": "e456cc88e6f715ccd8dc9cecd961ddf073bb52850ea7c7b01b1024c41c96f898",
+    "out/source.tensor": "7aac507490df327db6f20e46cf8860ca97be6e9ba0f5b11e613620ae28d40dfd",
+    "out/splits.tensor": "a85a203ac8675a38e87ab4a1576f00aa4c1202257b74cf778ad3994065aab02d"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 3.872
+}

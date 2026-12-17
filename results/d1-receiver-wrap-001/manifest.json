@@ -1,0 +1,14 @@
+{
+  "batch_id": "d1-receiver-wrap-001",
+  "env_mismatch": [],
+  "finished": "2026-12-17T05:03:01Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "0aae830d3837c6f323d2c43e0cca8b07846dc3e2",
+  "started": "2026-12-17T05:02:52Z",
+  "tests": {
+    "receiver/candidate": "ok",
+    "receiver/control": "ok"
+  }
+}
