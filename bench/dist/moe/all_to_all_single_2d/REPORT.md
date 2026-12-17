@@ -59,7 +59,11 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   exactly one transfer and the additional CTAs emit none. The S4 projection omits read-only
   split metadata and no-event CTAs. `Grid.launch_wide` proves equality to the signed launch,
   so `Grid.wide_correct` inherits both barrier admissions, safety, progress and both S7 results.
-  For `num_sm < W` the routing and thresholds are checked. All-schedule S4 + S7 is still open.
+  For `num_sm < W` the routing and thresholds are checked. With the compiled receiver CTAs in
+  place of the aggregate copy, [Shadow.correct](Proofs/ReceiveJudgment.lean) (staged input) and
+  [Combined.Mixed.correct](Proofs/MixedJudgment.lean) (original input) prove race freedom,
+  progress from every prefix, `Completes` and both S7 layouts for any `num_sm > 0`, under B3(b)
+  premises; see the D1 ledger row.
 - [Grid.barriers_admitted](Proofs/GridAdmission.lean) proves §5.9 `Call.RunAdmitted`
   for the mid and trailing calls on every reachable prefix of `Grid.launch`, for any grid
   width. The proxy cursor tracks its issued events across segment and fire steps. Each
@@ -90,7 +94,11 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   Both S7 conclusions refer to the original `input_tensor`, with arbitrary initial send data.
   `marker_plan` separately selects the B3(b) handoff to each sender given the corresponding
   `same_rank_current_stream_order`. No host-copy release or acquire is inserted into the
-  S4 suffix. A proof covering the copy and sender in one history remains open.
+  S4 suffix. The copy and sender run in one history in [Combined.Mixed.execute](Proofs/MixedAll.lean)
+  (every finite prefix extends to completion with both layouts). [Combined.Mixed.extend](Proofs/MixedFault.lean)
+  excludes faults on every such prefix, [Combined.Mixed.correct](Proofs/MixedJudgment.lean) adds race
+  freedom under B3(b) premises, and [Mixed.receiver_correct and Mixed.combined_correct](Proofs/MixedAdmittedCall.lean) add
+  §5.9 `Call.RunAdmitted`. Scope: one own-rank call; no physical termination or buffer-reuse claim.
 - The [client](../../../../tests/lean/dist/D1Grid.lean) checks two puts sharing a threshold
   of two. On the three-CTA grid, one CTA per rank is idle, stale send data 7 becomes 17, both
   proxy plans and the copy acquire occur in a completed run, and remote and self rows return
