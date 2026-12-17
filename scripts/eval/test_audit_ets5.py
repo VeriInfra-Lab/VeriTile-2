@@ -31,6 +31,36 @@ class SourceAudit(unittest.TestCase):
             edited.write_text(mutant, encoding="utf-8")
             check(edited, 1, f"{edited}:32: E-TS5: noncoherent T.ld on data may overlap a peer write at line 27\n")
 
+    def test_all_e2_sources(self):
+        expected = {
+            mutate.TAIL: ["remove-wait", "noncoherent-load", "weaken-release"],
+            mutate.BARRIER: ["stage-modulus"],
+            mutate.GEMM: ["global-operand"],
+            mutate.QUEUE: ["narrow-scope", "omit-fence", "early-read", "remove-wait", "omit-shmem-fence"],
+        }
+        seen = []
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.py"
+            for op, path, base, mutant, *_ in mutate.variants():
+                seen.append((path, op))
+                for label, text in [("original", base), (op, mutant)]:
+                    with self.subTest(path=path, label=label):
+                        source.write_text(text, encoding="utf-8")
+                        result = subprocess.run(
+                            [sys.executable, "-B", "-m", "scripts.eval.audit_ets5", str(source)],
+                            cwd=mutate.ROOT, text=True, capture_output=True)
+                        if path == mutate.QUEUE:  # T01 is Triton, outside E-TS5.
+                            self.assertEqual((result.returncode, result.stdout), (2, ""))
+                            self.assertIn("no T.Kernel found", result.stderr)
+                        elif label == "noncoherent-load":
+                            self.assertEqual(result.returncode, 1)
+                            self.assertEqual(result.stderr, "")
+                            self.assertEqual(result.stdout, f"{source}:32: E-TS5: noncoherent T.ld on data "
+                                                           "may overlap a peer write at line 27\n")
+                        else:
+                            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertCountEqual(seen, [(p, op) for p, ops in expected.items() for op in ops])
+
     def test_a09_and_coherent_control(self):
         path = mutate.ROOT / "tests/dist_litmus/a09_nc_load_of_peer_written_word.py"
         source = path.read_text(encoding="utf-8")
@@ -63,9 +93,11 @@ class SourceAudit(unittest.TestCase):
                       "T.put_warp(src, T.address_of(data[0]), 4, 1)",
                       "T.put_block(src, T.address_of(data[0]), 4, 1)",
                       "T.multimem_st(src, data)", "T.atomic_add(data[0], 1, dst_pe=1)",
+                      "T.atomic_addx2(data[0], 1, dst_pe=1)",
                       "T.copy(src, data, dst_pe=1)", "T.st(pointer(), 42, dst_pe=1)"):
             with self.subTest(write=write):
                 self.assertTrue(audit(kernel(write, load)))
+        self.assertEqual(audit(kernel("T.atomic_addx2(data[0], 1, dst_pe=-1)", load)), [])
         self.assertTrue(audit(kernel("T.st(data[0], 42, dst_pe=1)", "T.ld(data[0], v, nc=flag)")))
 
     def test_unsupported_inputs_do_not_pass_silently(self):

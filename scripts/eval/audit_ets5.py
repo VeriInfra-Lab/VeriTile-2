@@ -96,7 +96,7 @@ class Kernel(ast.NodeVisitor):
                 self.loads.append((node.lineno, buffer(arg(node, "src", 0), self.bindings),
                                    remote(arg(node, "src_pe", 6))))
             return
-        if name in ("st", "atomic_add"):
+        if name in ("st", "atomic_add", "atomic_addx2"):
             dst = arg(node, "dst", 0)
             peer = remote(arg(node, "dst_pe", 5 if name == "st" else 6))
         elif name in ("copy", "tma_copy", "put_block", "put_warp"):
