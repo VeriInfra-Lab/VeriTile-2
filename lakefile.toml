@@ -697,6 +697,7 @@ globs = [
   "tests.lean.dist.RankJobD6",
   "tests.lean.dist.D6RoutingKernels",
   "tests.lean.dist.D6SwizzleKernel",
+  "tests.lean.dist.D6SwizzleHostBound",
   "tests.lean.dist.RegionHandoffHB",
   "tests.lean.dist.SegmentSlicing",
   "tests.lean.dist.SegmentBridge",
