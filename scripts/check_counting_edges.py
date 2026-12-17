@@ -39,6 +39,7 @@ DEFINITION = {("VeriTile/Dist/HB.lean", "VeriTile.Dist.CountingEdge.hb")}
 T06 = "bench/dist/tutorials/T06/"
 T04 = "bench/dist/tutorials/T04/"
 Q4B = "§5.9 sign package §3, owner decision Q4 (b) 2026-12-07"
+# A value is a reason (one expected match) or (reason, n) for a declaration the scan matches n times.
 ALLOWLIST = {
     (T06 + "Proofs/BarrierOrder.lean", "VeriTile.Bench.T06.WorldBarrier.paired_delivery", "delivery"): Q4B,
     (T06 + "Proofs/BarrierSweep.lean", "VeriTile.Bench.T06.WorldBarrier.delivery_acquired", "delivery"): Q4B,
@@ -116,6 +117,24 @@ ALLOWLIST = {
      "unclassified"):
         "#1794 D5 ownRank companion: DirectHB disjunct-wise transport between launches that differ only in reach, "
         "on histories without .shmem events; same counter, events and comparison; no new edge",
+    # Coordinator decision on #1472 (2026-12-17, tier A, option (a)), site reviews of #2010 and #2019.
+    ("bench/dist/moe/all_to_all_single_2d/Proofs/ReceiveStreamOrder.lean",
+     "VeriTile.Bench.MoeAllToAllSingle2D.Receive.Distributed.Shadow.delivery_worker_hb", "delivery"): (
+        "#1472 D1 distributed receivers, staged input: delivery before the fired mid-call GE wait on the same "
+        "physical issuer's full delivery count; add-only window from delivery_only_adds; B3(b) handoff to the "
+        "receiving CTA through sourceCompletion (midUse); observer-local cells at .ownRank; §5.9 Call.RunAdmitted "
+        "on this launch is #2024 (Mixed.receiver_correct), not this declaration; this staged-input launch has no "
+        "D1:177 copy, and where the §5.9 copy route (D1:177 copy, B3(b) mark, counted put) is present, in the "
+        "combined launch, it is unused by the proof (case split in MixedRace.drf); two matches (statement and "
+        "construction)", 2),
+    ("bench/dist/moe/all_to_all_single_2d/Proofs/MixedStream.lean",
+     "VeriTile.Bench.MoeAllToAllSingle2D.Receive.Distributed.Combined.Mixed.delivery_worker_hb", "delivery"): (
+        "#1472 D1 combined launch from unstaged input: same edge as Shadow.delivery_worker_hb; add-only window "
+        "from Index.adds over the erased staging actions; orders only the counted transfer's payload, not the "
+        "D1:177 copy (staging to delivery is B3(b), program order and initiation-to-delivery); observer-local "
+        "cells at .ownRank; §5.9 Call.RunAdmitted on this launch is #2024 (Mixed.combined_correct), not this "
+        "declaration; the §5.9 copy route (D1:177 copy, B3(b) mark, counted put) is present in the launch but "
+        "unused by the proof (case split in MixedRace.drf); two matches (statement and construction)", 2),
 }
 
 DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*"
@@ -195,7 +214,7 @@ def scan(root=ROOT):
 
 def check(root=ROOT, allowlist=ALLOWLIST):
     found, lines = scan(root)
-    expected = Counter(allowlist.keys())
+    expected = Counter({key: value[1] if isinstance(value, tuple) else 1 for key, value in allowlist.items()})
     problems = [f"{f}:{lines[f, d, k]}: unreviewed {k} counting edge in {d}"
                 for (f, d, k), n in sorted((found - expected).items())]
     problems += [f"{f}: allowlisted {k} counting edge in {d} not found"
