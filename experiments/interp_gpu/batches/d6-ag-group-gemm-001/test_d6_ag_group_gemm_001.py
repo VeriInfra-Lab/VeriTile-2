@@ -749,6 +749,46 @@ class RoutingAndJudgeTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             _write_synthetic_bundle(tmp, batch, per_test_mutator=mutate)
+            ok, report = judge.judge_bundle(HERE, tmp)
+            self.assertFalse(ok)
+            entry = next(e for e in report['tests'] if e['id'] == 'd6/repaired/normal')
+            self.assertEqual(entry['verdict'], 'mismatch')
+            self.assertIn('value_mismatch', entry['classes'])
+            self.assertNotIn('tolerance', entry['classes'])
+            rc = judge.main([tmp, '--batch', str(HERE)])
+            self.assertEqual(rc, 1)
+
+    def test_judge_rejects_plus_one_on_large_ref_element(self):
+        """A +1.0 integer error on an element with |ref| >= 100 must fail (exact byte comparison)."""
+        batch = judge.build_batch_spec()
+        observed_ref = []
+
+        def mutate(tid, rep, rank, outs, base, launch):
+            if tid == 'd6/repaired/boundary' and rank == 1:
+                count = len(outs['c'].data) // 2
+                vals = list(struct.unpack(f'<{count}e', outs['c'].data))
+                idx = max(range(count), key=lambda i: abs(vals[i]))
+                if not observed_ref:
+                    observed_ref.append((idx, vals[idx]))
+                raw = bytearray(outs['c'].data)
+                raw[2 * idx:2 * idx + 2] = struct.pack('<e', vals[idx] + 1.0)
+                outs = dict(outs, c=Tensor('fp16', outs['c'].shape, bytes(raw)))
+            return outs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_synthetic_bundle(tmp, batch, per_test_mutator=mutate)
+            self.assertTrue(observed_ref)
+            self.assertGreaterEqual(abs(observed_ref[0][1]), 100.0)
+            ok, report = judge.judge_bundle(HERE, tmp)
+            self.assertFalse(ok)
+            entry = next(e for e in report['tests'] if e['id'] == 'd6/repaired/boundary')
+            self.assertEqual(entry['verdict'], 'mismatch')
+            self.assertIn('value_mismatch', entry['classes'])
+            self.assertNotIn('tolerance', entry['classes'])
+            comp = entry['ranks']['rank1']['gemm']['comparisons'][0]['checks']
+            self.assertFalse(comp['byte_exact'])
+            self.assertEqual(comp['mismatched_elements'], 1)
+            self.assertEqual(comp['max_abs'], 1.0)
             rc = judge.main([tmp, '--batch', str(HERE)])
             self.assertEqual(rc, 1)
 

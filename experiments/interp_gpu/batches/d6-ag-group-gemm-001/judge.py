@@ -15,9 +15,13 @@ Checks enforced:
   - At least 3 fresh 2-rank repeats per test, with strict repeat bit-identity
     (`len(distinct) == 1`) on grouped-GEMM output `c`, `ntiles`, `expert_ids`,
     `launch_mode`, and expected-refusal status `refusal`.
-  - Grouped-GEMM output `c` compared against a deterministic host grouped-GEMM
-    reference through `scripts/interp/compare.py`'s tolerance gate (numerical
-    check only; NOT an FP claim — FP belongs to `#1677-#1691`).
+  - Grouped-GEMM output `c` compared byte-for-byte against a deterministic exact
+    host grouped-GEMM reference. Because inputs `A` and `B` are integers in
+    `[-2, 2]` with `K <= 192` (every product, partial sum, and output has
+    magnitude at most `768 < 2048`), the computation is exact in FP16 with zero
+    rounding; any byte difference is a value mismatch (`value_mismatch`, exit 1,
+    reported with `max_abs`), and tolerance classes are not used (FP rounding
+    claims belong to `#1677-#1691`).
   - Captured routing tables (`sorted_token_ids`, `expert_ids`, `tiled_m`,
     `ntiles`) verified on every distinct observed repeat against a deterministic
     host routing reference respecting relaxed-atomic intra-bucket permutations
@@ -60,7 +64,7 @@ if str(SCRIPTS) not in sys.path:
 
 from gpurun import env as gpurun_env, run as gpurun_run  # noqa: E402
 from gpurun.platform_facts import a8_link_failures, require_platform  # noqa: E402
-from interp import compare as interp_compare, gen_inputs, tensorfile  # noqa: E402
+from interp import gen_inputs, tensorfile  # noqa: E402
 from interp.tensorfile import Tensor  # noqa: E402
 
 BATCH_ID = 'd6-ag-group-gemm-001'
@@ -71,7 +75,6 @@ REQUIRED_VERSIONS = ('torch', 'triton', 'triton_dist', 'nvshmem_library', 'nvshm
 REQUIRED_MACHINE_FIELDS = ('python', 'cuda', 'driver')
 INT32_SENTINEL = -2147483648  # 0x80000000
 MIN_REPEATS = 3
-TOLERANCE_BAND = (0.1, 0.05)
 
 
 class BundleError(ValueError):
@@ -216,9 +219,9 @@ def build_batch_spec():
         'timeout_s': 600,
         'notes': [
             'Issue #1943 (owner list 40 item 16; owner list 39 decision 6; DL-52 #1929; Refs #1446, #1922): protocol-1 distributed batch running the full forward host entry (routing kernels calc_sorted_gather_index_kernel + threadblock_swizzle_ag_moe_kernel, gather, and grouped-GEMM consumer) of D6 original (bench/dist/moe/allgather_group_gemm/allgather_group_gemm.py) and repaired (bench/dist/moe/allgather_group_gemm/allgather_group_gemm_fixed.py) on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=triton-dist at 7908e4ea, 3 fresh repeats per test).',
-            'Inputs A and B are generated as int8 values in [-2, 2] and cast to FP16 so every input, product, partial sum, and final dot product (magnitude <= 768 < 2048 for K <= 192) is exactly representable in FP16. The host grouped-GEMM reference comparison uses the comparator tolerance gate as a numerical check only, NOT an FP claim (FP claims belong to #1677-#1691).',
+            'Inputs A and B are generated as int8 values in [-2, 2] and cast to FP16 so every input, product, partial sum, and final dot product (magnitude <= 768 < 2048 for K <= 192) is exactly representable in FP16. Because the computation is exact with zero rounding, judge.py compares grouped-GEMM output c byte-for-byte against the host reference (any difference is a value_mismatch failure reported with max_abs; tolerance classes are not used; FP rounding claims belong to #1677-#1691).',
             'Predicted verdict -- d6/original/normal (M=512, N=128, K=128=2*BLOCK_K, elems_per_rank=16384=2*8192) and d6/original/boundary (M=260, N=144, K=192=3*BLOCK_K, elems_per_rank=12480>8192): observational pass or stale-payload mismatch on H800. Under D6 ledger row finding (I) (allgather_group_gemm.py:65-70, 81-82; allgather.py:121-123), intra-node full-mesh pull can read a remote shard before nonzero CTA 1 finishes copying its block because only CTA 0 enters the all-PE barrier before the peer pull; original also relies on undocumented host-driver signal writes polled by device-scope acquire (I6/W2). A pass shows nothing about race freedom.',
-            'Predicted verdict -- d6/repaired/normal (M=512, N=128, K=128=2*BLOCK_K) and d6/repaired/boundary (M=260, N=144, K=192=3*BLOCK_K): expected pass (numerical match under comparator gate, bit-identical c/ntiles/expert_ids/launch_mode across 3 repeats, and valid routing tables). Repaired host (allgather_group_gemm_fixed.py:427-433, 440-441, 578-585) gathers synchronously on the compute stream before routing and indexed GEMM (consumer proved under A20 d6_fixed_allgather_gathered; Part 1 routing proved on functional model; Part 2 external swizzle open under #1446). A pass shows nothing about race freedom.',
+            'Predicted verdict -- d6/repaired/normal (M=512, N=128, K=128=2*BLOCK_K) and d6/repaired/boundary (M=260, N=144, K=192=3*BLOCK_K): expected pass (exact byte-for-byte match on c against the host reference, bit-identical c/ntiles/expert_ids/launch_mode across 3 repeats, and valid routing tables). Repaired host (allgather_group_gemm_fixed.py:427-435, 440-441, 578-585) gathers synchronously on the compute stream before routing and indexed GEMM (consumer proved under A20 d6_fixed_allgather_gathered; Part 1 routing proved on functional model; Part 2 external swizzle open under #1446). A pass shows nothing about race freedom.',
             'Predicted verdict -- d6/repaired/refusal_k_not_div_bk (M=256, N=128, K=96, BLOCK_K=64): expected clean refusal (ValueError "BLOCK_K must divide K: ..." raised at allgather_group_gemm_fixed.py:441 before routing or consumer launch, recorded deterministically in output tensor refusal). Exercises the #190 Q2 (b1) guard addressing D6 ledger model counterexample tail_undef_changes_output.',
             'All judging happens on the development side via experiments/interp_gpu/batches/d6-ag-group-gemm-001/judge.py.',
         ],
@@ -539,10 +542,58 @@ def _check_refusal(values, *, test_id, rank, ranks, k_dim, block_k):
     return []
 
 
-def _max_finite_abs(tensor):
-    vals, _ = interp_compare.decode(tensor)
-    finite = [abs(v) for v in vals if math.isfinite(v)]
-    return max(finite, default=0.0)
+def _compare_exact_fp16(gpu_c, ref_c, sentinel_hex):
+    """Compare an FP16 grouped-GEMM output tensor byte-for-byte against the exact host reference."""
+    if gpu_c.dtype != 'fp16' or ref_c.dtype != 'fp16' or gpu_c.shape != ref_c.shape:
+        return {
+            'passed': False,
+            'byte_exact': False,
+            'mismatched_elements': None,
+            'sentinel_elements': None,
+            'nan_inf': None,
+            'max_abs': math.inf,
+            'reason': f'dtype/shape mismatch: got ({gpu_c.dtype}, {gpu_c.shape}) vs ({ref_c.dtype}, {ref_c.shape})',
+        }
+    if gpu_c.data == ref_c.data:
+        return {
+            'passed': True,
+            'byte_exact': True,
+            'mismatched_elements': 0,
+            'sentinel_elements': 0,
+            'nan_inf': 0,
+            'max_abs': 0.0,
+        }
+    count = len(ref_c.data) // 2
+    sentinel_bits = int(sentinel_hex, 16)
+    gpu_bits = struct.unpack(f'<{count}H', gpu_c.data)
+    ref_bits = struct.unpack(f'<{count}H', ref_c.data)
+    gpu_vals = struct.unpack(f'<{count}e', gpu_c.data)
+    ref_vals = struct.unpack(f'<{count}e', ref_c.data)
+    mismatched = 0
+    sentinel_count = 0
+    nan_inf = 0
+    max_abs = 0.0
+    for gb, rb, gv, rv in zip(gpu_bits, ref_bits, gpu_vals, ref_vals):
+        if gb == sentinel_bits:
+            sentinel_count += 1
+        if not math.isfinite(gv):
+            nan_inf += 1
+        if gb != rb:
+            mismatched += 1
+            if math.isfinite(gv) and math.isfinite(rv):
+                diff = abs(gv - rv)
+                if diff > max_abs:
+                    max_abs = diff
+            else:
+                max_abs = math.inf
+    return {
+        'passed': False,
+        'byte_exact': False,
+        'mismatched_elements': mismatched,
+        'sentinel_elements': sentinel_count,
+        'nan_inf': nan_inf,
+        'max_abs': max_abs,
+    }
 
 
 def _load_json(path, label):
@@ -784,33 +835,26 @@ def _judge_execution_test(test, meta, loaded, regen_inputs):
             ),
         }
 
-        # Compare grouped-GEMM output c against host grouped-GEMM reference under comparator tolerance gate.
+        # Compare grouped-GEMM output c byte-for-byte against the exact host grouped-GEMM reference.
         ref_c = host_grouped_gemm_reference(regen_inputs['A'], regen_inputs['B'], regen_inputs['topk_ids'], rank)
         c_sentinel = next(s['sentinel'] for s in test['outputs'] if s['name'] == 'c')
         c_digests = list(meta['distinct'][f'rank{rank}/c'].keys())
         c_checks_all = []
         for digest in c_digests:
             gpu_c = loaded[f'rank{rank}/c', digest]
-            checks = interp_compare.compare(gpu_c, ref_c, c_sentinel)
+            checks = _compare_exact_fp16(gpu_c, ref_c, c_sentinel)
             c_checks_all.append({'sha256': digest, 'checks': checks})
             if not checks['passed']:
-                if (checks['footprint'] or 0) > 0 or (checks['nan_inf'] or 0) > 0:
-                    classes.add('semantics')
-                else:
-                    scale = _max_finite_abs(ref_c)
-                    limit = TOLERANCE_BAND[0] + TOLERANCE_BAND[1] * scale
-                    if math.isfinite(checks['max_abs']) and checks['max_abs'] <= limit:
-                        classes.add('tolerance')
-                    else:
-                        classes.add('semantics')
+                classes.add('value_mismatch')
                 r_errors.append(
-                    f"{test['id']} rank {rank}: c failed comparator gate "
-                    f"(footprint={checks['footprint']}, nan_inf={checks['nan_inf']}, "
-                    f"gate={checks['gate']}, max_abs={checks['max_abs']}, max_ulp={checks['max_ulp']})"
+                    f"{test['id']} rank {rank}: c byte-for-byte mismatch against exact host reference "
+                    f"(mismatched_elements={checks['mismatched_elements']}, "
+                    f"sentinel_elements={checks['sentinel_elements']}, "
+                    f"nan_inf={checks['nan_inf']}, max_abs={checks['max_abs']})"
                 )
         r_report['gemm'] = {
             'ref_sha256': ref_c.sha256(),
-            'numerical_check_only': True,
+            'exact_byte_comparison': True,
             'comparisons': c_checks_all,
         }
 
@@ -955,7 +999,7 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
         'batch_id': BATCH_ID,
         'ok': all_ok,
         'request_commit': manifest.get('request_commit'),
-        'caveat': 'A GPU pass shows nothing about race freedom; grouped-GEMM comparison is a numerical check, not an FP claim.',
+        'caveat': 'A GPU pass shows nothing about race freedom; exact integer inputs make FP16 grouped-GEMM exact so c is checked byte-for-byte (FP rounding claims belong to #1677-#1691).',
         'tests': test_reports,
     }
 

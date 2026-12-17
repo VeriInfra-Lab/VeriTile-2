@@ -29,36 +29,41 @@ digest of every vendored D6 file and every imported `triton_dist` support module
 
 ### Repaired line ranges (`allgather_group_gemm_fixed.py` vs `allgather_group_gemm.py`)
 
-- `allgather_group_gemm_fixed.py:427-433`: adds `gather_input(a, ctx)` checking
+- `allgather_group_gemm_fixed.py:427-435`: adds `gather_input(a, ctx)` checking
   default process-group rank/size and running synchronous
   `torch.distributed.all_gather_into_tensor(..., async_op=False)` on the current
   compute stream.
-- `allgather_group_gemm_fixed.py:440-441` (replacing `allgather_group_gemm.py:431-451`, `464`, `498-500`):
+- `allgather_group_gemm_fixed.py:440-441` (replacing `allgather_group_gemm.py:431-452`, `464`, `498-501`):
   replaces the asynchronous bootstrap/communication-stream producer and post-launch
   stream joins with `local_ag_buffer = gather_input(a, ctx)` followed by the
   `#190` Q2 (b1) guard `if ctx.K % ctx.BLOCK_K != 0: raise ValueError(...)` before
   routing and consumer launch.
-- `allgather_group_gemm_fixed.py:578-585` (replacing `allgather_group_gemm.py:594-606`):
+- `allgather_group_gemm_fixed.py:578-585` (removing `allgather_group_gemm.py:597-598` and `602-605`):
   removes the `segment_start`/`segment_end` loads, `dl.wait(..., "gpu", "acquire")`,
   the following `__syncthreads()`, and `dl.consume_token` from
   `kernel_consumer_m_parallel_scatter_group_gemm` while retaining the ABI argument
   list.
 
-## Inputs, numerical check, and race-freedom caveat
+## Inputs, exact comparison, `launch_mode` layout, and race-freedom caveat
 
 - Inputs `A` and `B` are generated as `int8` integers in `[-2, 2]` and cast to
   `fp16` on device (`input_cast="fp16"`), so every input, product, partial sum,
   and final dot product (magnitude at most `192 * 4 = 768 < 2048`) is exactly
-  representable in FP16.
-- [judge.py](judge.py) compares the grouped-GEMM output `c` against a
-  deterministic host grouped-GEMM reference under
-  [compare.py](../../../../scripts/interp/compare.py)'s tolerance gate. This is a
-  numerical check only, **not** an FP claim (FP claims belong to `#1677-#1691`).
+  representable in FP16 with zero rounding.
+- [judge.py](judge.py) compares the grouped-GEMM output `c` **byte-for-byte**
+  against a deterministic exact host grouped-GEMM reference. Because the integer
+  inputs make the computation exact, any byte difference cannot be rounding and
+  is reported as a `value_mismatch` failure (with `max_abs`, exit `1`); tolerance
+  classes are not used in this batch (FP rounding claims belong to `#1677-#1691`).
 - [judge.py](judge.py) also checks bit-identity across all 3 fresh repeats on
   `c`, `ntiles`, `expert_ids`, `launch_mode`, and `refusal`, and checks the
   captured routing tables (`sorted_token_ids`, `expert_ids`, `tiled_m`, `ntiles`)
   on every repeat against a deterministic host routing reference respecting
   relaxed-atomic intra-bucket permutations.
+- **Note on `launch_mode` layout:** in this batch `launch_mode` is an 8-element
+  `int32` vector `(rank, world_size, all_gather_method, variant_code, triton_major,
+  triton_minor, support_cooperative, options_cooperative)`, distinct from the
+  10-element `launch_mode` vector recorded by `moe-coop-launch-002`.
 - **A GPU pass shows nothing about race freedom.** Passing tests on H800 never
   establish schedule-universal race freedom for either the original or repaired
   code.
@@ -69,8 +74,8 @@ digest of every vendored D6 file and every imported `triton_dist` support module
 | --- | --- | --- | --- |
 | `d6/original/normal` | `original` | `ntokens_per_rank=128` (`M=512`), `N=128`, `K=128` (`2*BK`), `elems_per_rank=16384` (`2*8192`) | **Observational pass or stale-payload mismatch.** D6 ledger row finding (I) ([TargetLedger.md](../../../../documents/TargetLedger.md), [REPORT.md](../../../../bench/dist/moe/allgather_group_gemm/REPORT.md)): intra-node full-mesh pull may read before nonzero CTA 1 finishes copying (`allgather_group_gemm.py:65-70, 81-82`; `allgather.py:121-123`); original also relies on undocumented host-driver writes polled by device-scope acquire (`I6/W2`). A pass shows nothing about race freedom. |
 | `d6/original/boundary` | `original` | `ntokens_per_rank=65` (`M=260`), `N=144` (N-tail), `K=192` (`3*BK`), `elems_per_rank=12480` (`> 8192`, partial CTA-1 block) | **Observational pass or stale-payload mismatch.** Same D6 finding (I) and `I6/W2` caveats as `d6/original/normal`, plus non-divisible `M`, N-tail masking, and 3 K-tiles (`BK \| K`). A pass shows nothing about race freedom. |
-| `d6/repaired/normal` | `repaired` | `ntokens_per_rank=128` (`M=512`), `N=128`, `K=128` (`2*BK`) | **Predicted pass.** Synchronous same-stream `all_gather_into_tensor` before routing and indexed GEMM (`allgather_group_gemm_fixed.py:427-441, 578-585`); consumer proved under A20 `d6_fixed_allgather_gathered` and named premises (`RoutingTables`, `HostLaunch`, `LaunchBuffers`), Part 1 routing proved on functional model, Part 2 external swizzle open under `#1446`. Numerical check only; a pass shows nothing about race freedom. |
-| `d6/repaired/boundary` | `repaired` | `ntokens_per_rank=65` (`M=260`), `N=144` (N-tail), `K=192` (`3*BK`, `BK \| K`) | **Predicted pass.** Same repaired path on non-divisible `M`, N-tail, and 3-tile `K` where `BK \| K`. Numerical check only; a pass shows nothing about race freedom. |
+| `d6/repaired/normal` | `repaired` | `ntokens_per_rank=128` (`M=512`), `N=128`, `K=128` (`2*BK`) | **Predicted pass.** Synchronous same-stream `all_gather_into_tensor` before routing and indexed GEMM (`allgather_group_gemm_fixed.py:427-435, 440-441, 578-585`); consumer proved under A20 `d6_fixed_allgather_gathered` and named premises (`RoutingTables`, `HostLaunch`, `LaunchBuffers`), Part 1 routing proved on functional model, Part 2 external swizzle open under `#1446`. Exact byte-for-byte check on integer-exact FP16 inputs; a pass shows nothing about race freedom. |
+| `d6/repaired/boundary` | `repaired` | `ntokens_per_rank=65` (`M=260`), `N=144` (N-tail), `K=192` (`3*BK`, `BK \| K`) | **Predicted pass.** Same repaired path on non-divisible `M`, N-tail, and 3-tile `K` where `BK \| K`. Exact byte-for-byte check on integer-exact FP16 inputs; a pass shows nothing about race freedom. |
 | `d6/repaired/refusal_k_not_div_bk` | `repaired_refusal` | `ntokens_per_rank=64` (`M=256`), `N=128`, `K=96` (`BK=64` does not divide `K`) | **Predicted expected refusal.** Repaired host raises `ValueError("BLOCK_K must divide K: ...")` at `allgather_group_gemm_fixed.py:441` before routing or consumer launch (`sort_calls=0`, `consumer_calls=0`), recorded deterministically in `refusal`. Exercises `#190` Q2 (b1) guard for D6 `model counterexample` `tail_undef_changes_output`. |
 
 ## Offline judging and self-test
