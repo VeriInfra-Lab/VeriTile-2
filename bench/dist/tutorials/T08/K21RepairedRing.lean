@@ -13,9 +13,9 @@ import VeriTile.Meta.StatementAudit
 
 Verbatim Lean compilation of `ring_reduce_scatter_fused_kernel` from
 `bench/dist/tutorials/T08/ring_reduce_scatter_repaired.py` (option (b) of `#1300` /
-`#1314`: our own newly written standalone single-CTA fused device ring kernel, not
-the upstream form from pinned `Triton-distributed@7908e4ea`, not wired into the
-tutorial host path, and not executed on a GPU) together with both:
+`#1314`: our own newly written single-CTA fused ring, not the upstream form from
+pinned `Triton-distributed@7908e4ea`, not wired into the tutorial host path, and
+not executed on a GPU) together with both:
 - the per-CTA solo-execution correspondence check (`#1314`) relating its compiled
   `TritonDist.Body` to `RingHandoffLaunch.ringProg` and `RingHandoffLaunch.ringK21Seg`
   for all 4 ranks `r : Fin 4` at `N = 4` ranks, `grid = (1,)`, `N_cols = 2`,

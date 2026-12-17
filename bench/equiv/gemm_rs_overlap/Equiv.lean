@@ -1557,7 +1557,8 @@ theorem gemm_rs_overlap_equiv {K : Nat} (w : CellWrites)
     (A : RankTensor 4 (TileIndex [4 * 1, K]))
     (B : RankTensor 4 (TileIndex [K, 2]))
     (init : DistState)
-    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
+    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
+    (hA24 : Assumption.t08_ring_wait_acquire) :
     let ovl := RingHandoff.launch w (gemmVals A B)
     let seq := seqLaunch w (gemmVals A B)
     (SoundLaunch ovl ∧ DRF ovl init ∧ Safe ovl init ∧
@@ -1585,7 +1586,7 @@ theorem gemm_rs_overlap_equiv {K : Nat} (w : CellWrites)
   intro ovl seq
   have hOvlSafe : Safe ovl init :=
     ⟨sound_launch w (gemmVals A B), ring_drf hClr hEnv, fun _ _ r => ring_no_fault hClr hEnv r⟩
-  have hOvlComp : Completes ovl init := ring_completes hClr hEnv
+  have hOvlComp : Completes ovl init := ring_completes hClr hEnv hA24
   have hSeqSafe : Safe seq init := seq_safe hClr hEnv
   have hSeqComp : Completes seq init := seq_completes hClr hEnv
   have hAllEq : ∀ sched₁ f₁ sched₂ f₂,
@@ -1643,7 +1644,8 @@ on all 4 ranks — the exact mathematical specification certified by
 `T08.Overlap.consumer_gemm_reduce_scatter`! -/
 theorem gemm_rs_overlap_matches_t08_correct {K : Nat} (w : CellWrites)
     (a : Fin 4 → Fin 4 → Fin K → Rat) (b0 b1 : Fin 4 → Fin K → Rat)
-    (init : DistState) (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
+    (init : DistState) (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
+    (hA24 : Assumption.t08_ring_wait_acquire) :
     let ovl := RingHandoff.launch w (gemmVals (T08.Overlap.lhs a) (rhs2 b0 b1))
     let seq := seqLaunch w (gemmVals (T08.Overlap.lhs a) (rhs2 b0 b1))
     DistEquiv ovl seq init observeOutputs ∧
@@ -1657,7 +1659,7 @@ theorem gemm_rs_overlap_matches_t08_correct {K : Nat} (w : CellWrites)
             (T08.Overlap.lhs a) (T08.Overlap.rhs b0) r (⟨0, by decide⟩, ⟨0, by decide⟩, PUnit.unit)))) := by
   intro ovl seq
   obtain ⟨_, _, hDist, _, hAllEq⟩ :=
-    gemm_rs_overlap_equiv w (T08.Overlap.lhs a) (rhs2 b0 b1) init hClr hEnv
+    gemm_rs_overlap_equiv w (T08.Overlap.lhs a) (rhs2 b0 b1) init hClr hEnv hA24
   refine ⟨hDist, fun s₁ f₁ s₂ f₂ r₁ d₁ r₂ d₂ r => ?_⟩
   obtain ⟨hEq, _, hSum⟩ := (hAllEq s₁ f₁ s₂ f₂ r₁ d₁ r₂ d₂).1 r Bool.false
   refine ⟨hEq, hSum.trans ?_⟩
@@ -1678,7 +1680,8 @@ theorem gemm_rs_overlap_agrees_with_fourStream {K : Nat} (w : CellWrites)
     (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
     (stored : ∀ q r, (T08.Overlap.words a b q r).toRat? = some (T08.Overlap.products a b q r))
     (inner : VeriTile.Bench.T06.SignedOutputs.LocalExact (T08.Overlap.products a b))
-    (outer : VeriTile.Bench.T06.SignedOutputs.NodeExact (T08.Overlap.products a b)) :
+    (outer : VeriTile.Bench.T06.SignedOutputs.NodeExact (T08.Overlap.products a b))
+    (hA24 : Assumption.t08_ring_wait_acquire) :
     let ovl := RingHandoff.launch w (gemmVals (T08.Overlap.lhs a) (rhs2 b b))
     let seq := seqLaunch w (gemmVals (T08.Overlap.lhs a) (rhs2 b b))
     ∃ s₀ s₁ p s,
@@ -1699,7 +1702,7 @@ theorem gemm_rs_overlap_agrees_with_fourStream {K : Nat} (w : CellWrites)
   intro ovl seq
   obtain ⟨s₀, s₁, p, s, hexec, himp, hcomp⟩ :=
     T08.Overlap.consumer_gemm_reduce_scatter a b tma w ambient stored inner outer
-  obtain ⟨_, hmatch⟩ := gemm_rs_overlap_matches_t08_correct w a b b init hClr hEnv
+  obtain ⟨_, hmatch⟩ := gemm_rs_overlap_matches_t08_correct w a b b init hClr hEnv hA24
   refine ⟨s₀, s₁, p, s, hexec, hcomp, fun s₁' f₁ s₂' f₂ s₃' f₃ r₁ d₁ r₂ d₂ r₃ d₃ r => ?_⟩
   obtain ⟨hEq, hVal⟩ := hmatch s₁' f₁ s₂' f₂ r₁ d₁ r₂ d₂ r
   have hObs := himp.2 s₃' f₃ r₃ d₃ r

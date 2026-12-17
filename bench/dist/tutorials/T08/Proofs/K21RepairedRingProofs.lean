@@ -24,8 +24,9 @@ the verbatim compiled `K21RepairedRing.compiledRingBody` (`ring_reduce_scatter_f
   `ImplementsAll`, `Completes`, and `CanCompleteFromEveryPrefix` for S7 `gemmReduceScatter`.
 
 Every headline theorem passes `#axiomsClean` (standard axioms only) and pins
-`#guard_msgs in #print_trust_assumptions` = `none` with zero `CountingEdge`s and
-zero ML1 `.atomic .sys` sites.
+`#guard_msgs in #print_trust_assumptions` (`t08_ring_wait_acquire (semantic source)` on
+`repairedRing_launch_correct` per owner list 43 item 10 option (a), and `none` on the
+A24-free auxiliary theorems) with zero `CountingEdge`s and zero ML1 `.atomic .sys` sites.
 -/
 
 namespace VeriTile.Bench.T08.K21RepairedRingLaunch
@@ -1483,10 +1484,13 @@ Over every schedule of all 36 CTAs (32 K19 flat-buffer producers + 4 verbatim-co
 single call from cleared flags `ClearedRingFlags init` and launch registers `RepairedRingEnv init`),
 establishes `ImplementsAll` (yielding `Safe`, `SoundLaunch`, `DRF`, `¬ Fault`, exact S7
 `gemmReduceScatter` outputs on all 4 ranks × 2 columns, and untouched-cell frame),
-`Completes`, and `CanCompleteFromEveryPrefix`. Zero trust assumptions (`none`). -/
+`Completes`, and `CanCompleteFromEveryPrefix`. Carries A24 (`Assumption.t08_ring_wait_acquire`,
+owner list 43 item 10 option (a)) as an explicit semantic-source premise for the compiled
+`.shmem .acquire` signal wait on `redFlagAddr r s`. -/
 theorem repairedRing_launch_correct (w : CellWrites)
     (A : RankTensor 4 (TileIndex [4 * 1, 2])) (B : RankTensor 4 (TileIndex [2, 2]))
-    (init : DistState) (hClr : ClearedRingFlags init) (hEnv : RepairedRingEnv init) :
+    (init : DistState) (hClr : ClearedRingFlags init) (hEnv : RepairedRingEnv init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     let vals : Fin 4 → Fin 4 → Bool → ℝ :=
       fun p s q => gemm (A p) (B p) (finProdFinEquiv (s, ⟨0, by decide⟩), colFin q, PUnit.unit)
     ImplementsAll (repairedRingLaunch w vals) init (RepairedRingGemmPost A B init) ∧
@@ -1556,7 +1560,7 @@ info: Trust assumptions used by repairedRing_gemm_reduce_scatter:
 
 /--
 info: Trust assumptions used by repairedRing_launch_correct:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions repairedRing_launch_correct
@@ -1571,6 +1575,7 @@ end VeriTile.Bench.T08.K21RepairedRingLaunch
    VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRingLaunch,
    VeriTile.Bench.T08.RingHandoff.ClearedRingFlags,
    VeriTile.Bench.T08.RingHandoff.colFin,
+   VeriTile.Dist.Assumption.t08_ring_wait_acquire,
    VeriTile.Dist.CanCompleteFromEveryPrefix,
    VeriTile.Dist.CellWrites,
    VeriTile.Dist.Completes,

@@ -51,6 +51,7 @@ theorem active (width : Nat) (w i : Fin 32) (s : BlockState) (x : Fin 32 → War
       ∃ out : Prefix, out.state.mem = cut.state.mem ∧
         out.state.regs .int [] (reg Bool.false "prefix_target") =
           some (Tile.scalar (total (x w) i.val)) ∧
+        RowRegs Bool.false width t out.state ∧
         (afterRead (x w i)).prepare a cut.state = some ⟨out, some (if i.val + 1 = width then
           (storeSiteGroup (AlignedPartial.storeId Bool.false) ⟨.global 0, "psum", w.val⟩
             (total (x w) width), after) else
@@ -79,8 +80,8 @@ theorem active (width : Nat) (w i : Fin 32) (s : BlockState) (x : Fin 32 → War
     commute := fun σ p q u v h => σ.putCell_commute h u v }
   let l := launch 2 (AlignedOracle.oracle Bool.false x).shuffle cells
   let m : Machine := { mem := { state 2 with cell := fun _ => .of .int (x w i) } }
-  obtain ⟨out, mem, target, result⟩ := (resume l m rfl rfl).2
-  refine ⟨cut, first, frame, out, mem.trans frame.symm, target, ?_⟩
+  obtain ⟨out, mem, target, held, result⟩ := (resume l m rfl rfl).2
+  refine ⟨cut, first, frame, out, mem.trans frame.symm, target, held, ?_⟩
   split
   · next last =>
       rw [if_pos last] at result
@@ -101,6 +102,7 @@ theorem masked (width : Nat) (w i : Fin 32) (s : BlockState) (x : Fin 32 → War
     ∃ out : Prefix, out.state.mem = s.mem ∧
       out.state.regs .int [] (reg Bool.false "prefix_target") =
         some (Tile.scalar (total (x w) i.val)) ∧
+      RowRegs Bool.false width t out.state ∧
       (start 32).prepare a s = some ⟨out, some (arrival cta,
         nextPC cta Bool.false "loc" "psum" 2 storage)⟩ := by
   intro t a
@@ -108,9 +110,9 @@ theorem masked (width : Nat) (w i : Fin 32) (s : BlockState) (x : Fin 32 → War
   have runs := AlignedCompiled.row .bf16 "prof" "in" "out" "loc" "psum" "sig" "recv" "send"
     16 32 2 Bool.true Bool.false cta 2 width w i s x (by decide) rfl (by decide) hw nn lim pad
     (by rw [regs]; rfl) (by rw [regs]; rfl) (by rw [regs]; rfl)
-  obtain ⟨out, mem, target, result⟩ := runs.2 outside
+  obtain ⟨out, mem, target, held, result⟩ := runs.2 outside
   rw [if_neg (show i.val + 1 ≠ width by omega), AlignedArrival.visit ht] at result
-  exact ⟨out, mem, target, result⟩
+  exact ⟨out, mem, target, held, result⟩
 
 #axiomsClean first_mem
 /--

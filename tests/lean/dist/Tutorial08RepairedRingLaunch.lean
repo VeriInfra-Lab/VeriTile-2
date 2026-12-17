@@ -34,7 +34,10 @@ model rows (`179–185`, `RingHandoff.lean`).
   - `¬ DRF (dropWaitRedLaunch putCellWrites concreteVals) cleanRepairedInit`
   - `¬ Completes (dropProdSetLaunch putCellWrites concreteVals) cleanRepairedInit`
 - Every theorem in this client carries `#axiomsClean` and
-  `#guard_msgs in #print_trust_assumptions` (`none`).
+  `#guard_msgs in #print_trust_assumptions` (`t08_ring_wait_acquire (semantic source)`
+  on `concrete_repaired_ring_launch_judgments`, `concrete_repaired_ring_completed_readback`,
+  and `concrete_repaired_ring_negatives` per owner list 43 item 10 option (a); `none` on
+  the precondition/frame helpers).
 -/
 
 namespace VeriTile.Tests.T08RepairedRingLaunch
@@ -110,7 +113,7 @@ private theorem concrete_sum_eq' (r : Fin 4) (q : Bool) :
 /-- Concrete launch-level distributed judgment (`SoundLaunch`, `DRF`, `¬ Fault`, `Safe`,
 `ImplementsAll`, `Completes`, `CanCompleteFromEveryPrefix`) for the 36-actor launch whose
 4 ring consumer CTAs execute the verbatim compiled `K21RepairedRing.compiledRingBody`. -/
-theorem concrete_repaired_ring_launch_judgments :
+theorem concrete_repaired_ring_launch_judgments (hA24 : Assumption.t08_ring_wait_acquire) :
     SoundLaunch (repairedRingLaunch putCellWrites concreteVals) ∧
     DRF (repairedRingLaunch putCellWrites concreteVals) cleanRepairedInit ∧
     (∀ sched final,
@@ -126,7 +129,7 @@ theorem concrete_repaired_ring_launch_judgments :
     CanCompleteFromEveryPrefix (repairedRingLaunch putCellWrites concreteVals) cleanRepairedInit := by
   obtain ⟨hImp, hComp, hCan⟩ :=
     repairedRing_launch_correct putCellWrites concreteA concreteB cleanRepairedInit
-      cleanRepairedInit_cleared cleanRepairedInit_env
+      cleanRepairedInit_cleared cleanRepairedInit_env hA24
   refine ⟨hImp.1.1, hImp.1.2.1, hImp.1.2.2, ⟨hImp.1, fun sched final hrun hdone => ?_⟩, hComp, hCan⟩
   obtain ⟨hOut, hFrame⟩ := hImp.2 sched final hrun hdone
   refine ⟨fun r q => ?_, ?_⟩
@@ -138,7 +141,7 @@ from `cleanRepairedInit`: reads back all 8 BF16-exact S7 `gemmReduceScatter` out
 (`98, 126, 122, 158, 146, 190, 170, 222`, under dtype-erased S3 real semantics; no hardware
 floating-point rounding claim) and preserves the untouched exterior sentinel
 `neighborAddr = 42`. -/
-theorem concrete_repaired_ring_completed_readback :
+theorem concrete_repaired_ring_completed_readback (hA24 : Assumption.t08_ring_wait_acquire) :
     ∃ sched final,
       Run (repairedRingLaunch putCellWrites concreteVals)
         ((repairedRingLaunch putCellWrites concreteVals).initial cleanRepairedInit) sched final ∧
@@ -154,7 +157,7 @@ theorem concrete_repaired_ring_completed_readback :
       final.mem.cell (outAddr ⟨3, by decide⟩ Bool.true)  = .of .bf16 (some 222) ∧
       final.mem.cell neighborAddr = .of .nat 42 := by
   obtain ⟨_, _, _, hImp, ⟨sched, final, hrun, hdone, hnr⟩, _⟩ :=
-    concrete_repaired_ring_launch_judgments
+    concrete_repaired_ring_launch_judgments hA24
   obtain ⟨hOut, hFrame⟩ := hImp.2 sched final hrun hdone
   exact ⟨sched, final, hrun, hdone, hnr,
     by simpa [expectedOut] using hOut ⟨0, by decide⟩ Bool.false,
@@ -170,13 +173,13 @@ theorem concrete_repaired_ring_completed_readback :
 /-- All three load-bearing must-fail negative controls instantiated on the exact same
 `cleanRepairedInit` for which `repairedRingLaunch putCellWrites concreteVals` satisfies
 `DRF` and `Completes`. -/
-theorem concrete_repaired_ring_negatives :
+theorem concrete_repaired_ring_negatives (hA24 : Assumption.t08_ring_wait_acquire) :
     DRF (repairedRingLaunch putCellWrites concreteVals) cleanRepairedInit ∧
     Completes (repairedRingLaunch putCellWrites concreteVals) cleanRepairedInit ∧
     ¬ DRF (dropWaitInLaunch putCellWrites concreteVals) cleanRepairedInit ∧
     ¬ DRF (dropWaitRedLaunch putCellWrites concreteVals) cleanRepairedInit ∧
     ¬ Completes (dropProdSetLaunch putCellWrites concreteVals) cleanRepairedInit := by
-  obtain ⟨_, hDrf, _, _, hComp, _⟩ := concrete_repaired_ring_launch_judgments
+  obtain ⟨_, hDrf, _, _, hComp, _⟩ := concrete_repaired_ring_launch_judgments hA24
   exact ⟨hDrf, hComp,
     dropWaitIn_not_drf cleanRepairedInit_cleared cleanRepairedInit_env,
     dropWaitRed_not_drf cleanRepairedInit_cleared cleanRepairedInit_env,
@@ -204,15 +207,15 @@ theorem concrete_repaired_ring_negatives :
 #guard_msgs in #print_trust_assumptions cleanRepairedInit_env
 
 /-- info: Trust assumptions used by concrete_repaired_ring_launch_judgments:
-  none -/
+  t08_ring_wait_acquire (semantic source) -/
 #guard_msgs in #print_trust_assumptions concrete_repaired_ring_launch_judgments
 
 /-- info: Trust assumptions used by concrete_repaired_ring_completed_readback:
-  none -/
+  t08_ring_wait_acquire (semantic source) -/
 #guard_msgs in #print_trust_assumptions concrete_repaired_ring_completed_readback
 
 /-- info: Trust assumptions used by concrete_repaired_ring_negatives:
-  none -/
+  t08_ring_wait_acquire (semantic source) -/
 #guard_msgs in #print_trust_assumptions concrete_repaired_ring_negatives
 
 end
