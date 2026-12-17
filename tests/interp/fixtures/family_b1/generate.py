@@ -16,6 +16,18 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
+# File-interface launches without a seq-full-001 GPU reference.
+EXTRA_TASKS = {
+    "matmul_dequant_int4",
+    "matmul_dequantize",
+    "matmul_dequantize_int4",
+    "matmul_dequantize_s2",
+    "matmul_leakyrelu",
+    "matmul_leakyrelu_fp8",
+    "matmul_persistent_triton",
+    "matmul_triton_autotune",
+    "triton_matmul",
+}
 sys.path.insert(0, str(ROOT))
 from scripts.interp.tensorfile import Tensor
 
@@ -36,8 +48,10 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs, *,
             for extent in shape:
                 count *= extent
             assert len(values) == count, (task, port)
-            files[path] = Tensor(dtype, tuple(shape),
-                                 struct.pack(f"<{count}{CODES[dtype]}", *values)).to_bytes()
+            payload = struct.pack(f"<{count}{CODES[dtype]}", *values)
+            if role == "out" and dtype == "fp16" and struct.unpack(f"<{count}e", payload) != tuple(values):
+                raise ValueError(f"{task}.{port} needs rounding and cannot use the exact FP16 route")
+            files[path] = Tensor(dtype, tuple(shape), payload).to_bytes()
             descriptors[port] = {"dtype": dtype, "shape": shape, "file": path.relative_to(ROOT).as_posix()}
         return descriptors
 
@@ -68,7 +82,8 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs, *,
             for name, desc in output_desc.items()
         ],
     }
-    files[ROOT / f"experiments/interp_gpu/specs/B1/{task}.json"] = (json.dumps(spec, indent=2) + "\n").encode()
+    group = "fixture_specs" if task in EXTRA_TASKS else "specs"
+    files[ROOT / f"experiments/interp_gpu/{group}/B1/{task}.json"] = (json.dumps(spec, indent=2) + "\n").encode()
     return files
 
 
@@ -477,12 +492,13 @@ def clear_upper():
                 source_task="bmm_chunk_fwd")
 
 
-def unpack_int4():
-    # Form both axes of packed nibbles independently of the kernel's shifts.
-    def pack(values):
-        word = sum(v << (4 * i) for i, v in enumerate(values))
-        return word if word < 2**31 else word - 2**32
+def pack(values):
+    """Form packed nibbles independently of the kernel's shifts."""
+    word = sum(v << (4 * i) for i, v in enumerate(values))
+    return word if word < 2**31 else word - 2**32
 
+
+def unpack_int4():
     files = {}
     for seed, task in enumerate(("matmul_dequant_int4", "matmul_dequantize"), 1):
         w = [[(3 * i + j + seed) % 16 for j in range(8)] for i in range(16)]
@@ -525,7 +541,71 @@ def standalone_rbe():
                 source_task="rms_rbe_matmul")
 
 
-TASKS = [standalone_rbe, unpack_int4, clear_upper, matmul_triton1, matmul_triton2, matmul_kernel, iv_dependent_matmul,
+def half_gemms():
+    """The optional Leaky ReLU is off. Use positive dot products in those fixtures."""
+    files = {}
+    configs = [
+        ("matmul_leakyrelu", "TritonBenchG.MatmulLeakyrelu.Pasted", "fp16"),
+        ("matmul_leakyrelu_fp8", "Repairs.MatmulLeakyreluFp8ScalarCast.Pasted", "fp32"),
+        ("matmul_triton_autotune", "TritonBenchG.MatmulTritonAutotune.Pasted", "fp16"),
+        ("matmul_persistent_triton", "Repairs.MatmulPersistentTritonScalarCast.TypedSource", "fp16"),
+        ("triton_matmul", "TritonBenchG.TritonMatmul.Repair.Source", "fp16"),
+    ]
+    for seed, (task, namespace, dtype) in enumerate(configs):
+        persistent = task == "matmul_persistent_triton"
+        leaky = task not in ("triton_matmul", "matmul_persistent_triton")
+        function = {"triton_matmul": "matmul_kernel_repaired",
+                    "matmul_persistent_triton": "matmul_kernel_persistent"}.get(task, "matmul_kernel")
+        declaration = ".rawKernel" if task == "triton_matmul" else ".originalKernel"
+        constants = {"BLOCK_SIZE_M": 2, "BLOCK_SIZE_N": 4, "BLOCK_SIZE_K": 4, "GROUP_SIZE_M": 2}
+        a, b = grid_values(3, 6, seed), grid_values(6, 5, seed+1)
+        if persistent:
+            constants["NUM_SMS"] = 2
+        if leaky:
+            constants["ACTIVATION"] = 0  # The source compares to "leaky_relu". Select the default branch.
+            a = [[abs(x) + 1 for x in row] for row in a]
+            b = [[abs(x) + 1 for x in row] for row in b]
+        c = flatten(matmul(a, b))
+        if leaky:
+            assert min(c) > 0
+        files |= case(task, function, "VeriTile.Bench." + namespace + declaration, [2 if persistent else 4],
+                      constants, ["a_ptr", "b_ptr", "c_ptr", *zip(GEMM_ARGS, [3, 5, 6, 6, 1, 5, 1, 5, 1])],
+                      {"a_ptr": (dtype, [3, 6], flatten(a)), "b_ptr": (dtype, [6, 5], flatten(b))},
+                      {"c_ptr": ("fp16", [3, 5], c)})
+    return files
+
+
+def fused_int4():
+    files = {}
+    for seed, task in enumerate(("matmul_dequant_int4", "matmul_dequantize_int4", "matmul_dequantize",
+                                 "matmul_dequantize_s2"), 1):
+        split = task == "matmul_dequantize_s2"
+        decl = {"matmul_dequantize": "MatmulDequantize.Body.original_matmul4_kernel",
+                "matmul_dequantize_s2": "MatmulDequantize.Body.original_matmul_kernel"}.get(
+                    task, "MatmulDequantizeInt4.Source.originalKernel")
+        scale, zero = ("bs_ptr", "bzp_ptr") if split else ("scales_ptr", "zeros_ptr")
+        extras = (["stride_bsk", "stride_bsn", "stride_bzpk", "stride_bzpn", "group_size"] if split else
+                  ["stride_scales_g", "stride_scales_n", "stride_zeros_g", "stride_zeros_n", "groupsize"])
+        a = grid_values(3, 16, seed + 2)
+        w = [[(3 * i + j + seed) % 16 for j in range(8)] for i in range(16)]
+        zeros = [[(7 * g + 2 * j + seed) % 16 for j in range(8)] for g in range(2)]
+        scales = [[(1 + g + j) / 8 for j in range(8)] for g in range(2)]
+        packed = [pack(w[g*8+i][j] for i in range(8)) for g in range(2) for j in range(8)]
+        b = [[(w[i][j] - zeros[i//8][j]) * scales[i//8][j] for j in range(8)] for i in range(16)]
+        constants = {"BLOCK_SIZE_M": 2, "BLOCK_SIZE_N": 8, "BLOCK_SIZE_K": 8, "GROUP_SIZE_M": 2}
+        constants.update({"SPLIT_K": 1} if split else {"NO_GROUPS": 0})
+        files |= case(task, "matmul_kernel" if split else "matmul4_kernel", "VeriTile.Bench.TritonBenchG." + decl,
+                      [2, 1] if split else [2], constants,
+                      ["a_ptr", "b_ptr", "c_ptr", scale, zero, *zip(GEMM_ARGS, [3,8,16,16,1,8,1,8,1]),
+                       *zip(extras, [8,1,1,1,8])],
+                      {"a_ptr": ("fp16", [3,16], flatten(a)), "b_ptr": ("int32", [2,8], packed),
+                       scale: ("fp16", [2,8], flatten(scales)), zero: ("int32", [2,1], [pack(z) for z in zeros])},
+                      {"c_ptr": ("fp16", [3,8], flatten(matmul(a, b)))},
+                      source_task="matmul_dequantize" if split else task)
+    return files
+
+
+TASKS = [half_gemms, fused_int4, standalone_rbe, unpack_int4, clear_upper, matmul_triton1, matmul_triton2, matmul_kernel, iv_dependent_matmul,
          batched_vecmat_mult, matrix_vector_multip,
          bmm_optimized, int4_matmul, bmm_chunk_fwd, bmm_chunk_bwd, triton_conv2d_fwd,
          dequantize_matmul, fp4_to_bf16, bgmv_expand_slice, bgmv_shrink_kernel, lora_expand_gemv,

@@ -105,6 +105,11 @@ PROP_PREMISE_EXEMPT = types.MappingProxyType({
         'on every join use of ShardBarrier.world 0, a registered semantic trust assumption (Admitted and the '
         'opaque ordered). VeriTile.Tests.T06ShardBarrierAdmitted.t06_shard_world_joins_checked proves the '
         'Admitted half; ordered is opaque, so Lean has no closed instance (owner, #1434 Route 1, 2026-12-11).',
+    ('VeriTile.Bench.T06.Nodes.Grid.whole_grid_reachable_admission', 'VeriTile.Tests.T06Nodes.three_six_ranks_admission'):
+        'three_six_ranks_admission takes the premises order3 and order6: B3(b) same_rank_stream_join_order '
+        'on every join use of Nodes.Grid.world 3 L for L = 1 and L = 2, a registered semantic trust assumption '
+        '(Admitted and the opaque ordered). VeriTile.Tests.T06Nodes.world_joins_admitted proves the Admitted '
+        'half; ordered is opaque, so Lean has no closed instance (owner list 43 item 7 and list 44 item 8, 2026-12-17).',
 })
 
 LEAN = r'''

@@ -532,8 +532,26 @@ word waits, the K12 sends, the four world joins and all reader acquires.
 [The frame](Proofs/HostShardFrame.lean) compares every prefix with the
 initialized state. It excludes only the stream markers, native flags,
 scatter and reduction cells, own and delivered slices and reader outputs.
-The two local sweeps per rank remain aggregate actions. This gives no
-physical tile schedule, hardware termination or whole-grid call admission.
+The outer launch retains one step per local dispatch. At each reachable
+scatter or reduction PC, [the thread refinement](Proofs/HostShardThreadRun.lean)
+instantiates a [separate sweep launch](Proofs/HostShardSweep.lean) with
+`k + 1` threads. A worker owns a contiguous range of flat indices.
+[The range proof](Proofs/HostShardRanges.lean) couples the two input words,
+result and optional own-slice copy at each reduction index. [Dispatch
+matching](Proofs/HostShardDispatch.lean) uses the native join to identify
+those values with the quoted reader at that step.
+
+`Sweep.threaded_grid` retains the native safety, completion, prefix extension
+and frame results under projection. Every sweep admits a completion.
+All its thread schedules are race free, every prefix preserves untouched
+cells and every completion gives exactly the projected next memory.
+The [2×3 client](../../../../tests/lean/dist/Tutorial06NativeGrid.lean)
+uses two nonempty ranges per sweep and reads 10 after the waits.
+[Duplicating the first range](Proofs/HostShardOverlap.lean) lets two
+different threads race on the first scatter word. The refinement allows
+arbitrary thread order within a dispatch. It excludes interleaving an
+outside step with an unfinished sweep. It gives no physical tile schedule,
+hardware termination or whole-grid call admission.
 
 Two independent changes to that same launch have checked consequences.
 
