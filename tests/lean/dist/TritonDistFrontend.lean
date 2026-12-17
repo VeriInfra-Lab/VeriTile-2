@@ -1563,6 +1563,7 @@ private def electedThenStore (g dst : RegionName) : Body := triton {
   if lane == 0 {
     libshmem_device.signal_op(g, 1, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
   }
+  libshmem_device.quiet()
   __syncthreads()
   tl.store(dst, 0)
 }
@@ -1583,12 +1584,12 @@ set_option maxHeartbeats 200000 in
 theorem tlLoadOnNvshmemSignalRefused :
     projectFlat nvArgs 2 (loadFrom "nvflag").start (initUint64 "nvflag") = none := by rfl'
 
--- Elected `signal_op` SET followed by `__syncthreads()` and CTA `tl.store` on
+-- Elected `signal_op` SET followed by `quiet()`, `__syncthreads()`, and CTA `tl.store` on
 -- the same `.nvshmem` signal word is still refused by `projectFlat`.
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 200000 in
 theorem electedSignalThenTlStoreOnNvshmemRefused :
-    projectFlat nvArgs 4 (electedThenStore "nvflag" "nvflag").start default = none := by rfl'
+    projectFlat nvArgs 5 (electedThenStore "nvflag" "nvflag").start default = none := by rfl'
 
 -- Pointer-offset `tl.store(g + 0, 0)` on `.nvshmem` offset 0 is refused.
 set_option maxRecDepth 8192 in
@@ -1623,11 +1624,11 @@ set_option maxHeartbeats 200000 in
 theorem tlStoreOffset1OutsideNvshmemAccepted :
     (projectFlat nvArgs 2 (storeOffsetTo "nvflag" 1).start default).isSome = Bool.true := by rfl'
 
--- (e) Elected `signal_op` on `.nvshmem` `"nvflag"`, `__syncthreads()`, then `tl.store` on `"data"` projects.
+-- (e) Elected `signal_op` on `.nvshmem` `"nvflag"`, `quiet()`, `__syncthreads()`, then `tl.store` on `"data"` projects.
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 200000 in
 theorem electedSignalThenTlStoreOnDataAccepted :
-    (projectFlat nvArgs 4 (electedThenStore "nvflag" "data").start default).isSome = Bool.true := by rfl'
+    (projectFlat nvArgs 5 (electedThenStore "nvflag" "data").start default).isSome = Bool.true := by rfl'
 
 #axiomsClean tlStoreOnNvshmemSignalRefused
 #axiomsClean tlLoadOnNvshmemSignalRefused

@@ -581,6 +581,7 @@ example (p q : RegionName) (branch : Nat) : Body := triton {
   if lane == 0 {
     libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
   }
+  libshmem_device.quiet()
   if $(branch) == 0 {
     __syncthreads()
   }
@@ -610,12 +611,13 @@ example (p : RegionName) : Body := triton {
   }
 }
 
--- (b) closing `__syncthreads()` discharges subsequent CTA communication.
+-- (b) `quiet()` then closing `__syncthreads()` discharges subsequent CTA communication (#1654 option B).
 example (p : RegionName) : Body := triton {
   lane = tid(0)
   if lane == 0 {
     libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
   }
+  libshmem_device.quiet()
   __syncthreads()
   libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
 }
@@ -642,7 +644,37 @@ example (p q g : RegionName) : Body := triton {
   tl.store(q, 0)
 }
 
--- (e) Conditional elected release discharged by a closing `__syncthreads()` before CTA work.
+-- (e) Conditional elected release discharged by `quiet()` then closing `__syncthreads()` before CTA work (#1654 option B).
+example (p q : RegionName) (branch : Nat) : Body := triton {
+  lane = tid(0)
+  if $(branch) == 0 {
+    if lane == 0 {
+      libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+  libshmem_device.quiet()
+  __syncthreads()
+  tl.store(q, 1)
+}
+
+-- #1654 (DL-38 option B) negative probes: every non-final 2B `signal_op` requires `quiet()`
+-- before the closing barrier or before any subsequent `signal_op`.
+
+-- Non-terminal `signal_op` -> `__syncthreads()` (no `quiet()`) -> `putmem_signal_block` (former (b) shape).
+/-- error: TritonDist: thread-0 release requires libshmem_device.quiet() before the closing CTA __syncthreads() or cooperative barrier_on_this_grid -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  __syncthreads()
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- Conditional elected release -> `__syncthreads()` (no `quiet()`) -> `tl.store` (former (e) shape).
+/-- error: TritonDist: thread-0 release requires libshmem_device.quiet() before the closing CTA __syncthreads() or cooperative barrier_on_this_grid -/
+#guard_msgs in
 example (p q : RegionName) (branch : Nat) : Body := triton {
   lane = tid(0)
   if $(branch) == 0 {
@@ -652,6 +684,100 @@ example (p q : RegionName) (branch : Nat) : Body := triton {
   }
   __syncthreads()
   tl.store(q, 1)
+}
+
+-- Conditional `quiet()` leaves the else arm unquieted before `__syncthreads()`.
+/-- error: TritonDist: thread-0 release requires libshmem_device.quiet() before the closing CTA __syncthreads() or cooperative barrier_on_this_grid -/
+#guard_msgs in
+example (p q : RegionName) (branch : Nat) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  if $(branch) == 0 {
+    libshmem_device.quiet()
+  }
+  __syncthreads()
+  tl.store(q, 1)
+}
+
+-- Two consecutive elected `signal_op` branches with no `quiet()` + closing barrier between them.
+/-- error: TritonDist: thread-0 release requires libshmem_device.quiet() and a closing CTA __syncthreads() or cooperative barrier_on_this_grid before another signal_op -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  if lane == 0 {
+    libshmem_device.signal_op(p, 8, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+-- Two `signal_op` calls inside one `if lane == 0` branch.
+/-- error: TritonDist: thread-0 release requires libshmem_device.quiet() and a closing CTA __syncthreads() or cooperative barrier_on_this_grid before another signal_op -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    libshmem_device.signal_op(p, 8, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+-- A `range(2)` loop with an elected `signal_op` and `__syncthreads()` (no `quiet()`).
+/-- error: TritonDist: thread-0 release requires libshmem_device.quiet() before the closing CTA __syncthreads() or cooperative barrier_on_this_grid -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  for i in range(2) {
+    if lane == 0 {
+      libshmem_device.signal_op(p + i, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+    __syncthreads()
+  }
+}
+
+-- A `range(2)` loop with an elected `signal_op` and no `quiet()` or barrier (refused on back-edge).
+/-- error: TritonDist: thread-0 release requires libshmem_device.quiet() and a closing CTA __syncthreads() or cooperative barrier_on_this_grid before another signal_op -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  for i in range(2) {
+    if lane == 0 {
+      libshmem_device.signal_op(p + i, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
+-- #1654 (DL-38 option B) positive controls:
+-- Two elected `signal_op` branches separated by `quiet(); __syncthreads()` are accepted.
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.quiet()
+  __syncthreads()
+  if lane == 0 {
+    libshmem_device.signal_op(p, 8, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+-- Conditional elected `signal_op` followed by `quiet(); __syncthreads()` and a second terminal
+-- elected `signal_op` is accepted.
+example (p : RegionName) (branch : Nat) : Body := triton {
+  lane = tid(0)
+  if $(branch) == 0 {
+    if lane == 0 {
+      libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+  libshmem_device.quiet()
+  __syncthreads()
+  if lane == 0 {
+    libshmem_device.signal_op(p, 8, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
 }
 
 -- A second thread-zero signal does not discharge the first wait.
@@ -686,9 +812,12 @@ example : ((emissions (k4Args 0) 3 (releaseAfterScalar "flag")).map
       .wait (.phase cta 0) .ge 1 (.atomic .cta .acquire),
       .bump ⟨.word ⟨.global 1,"flag",0⟩,.set,7,.shmem .release⟩] := by rfl'
 
--- D3 L147, L149, L306: a `range` loop of signals in the thread-0 branch. Thread 0
--- issues them in program order, as for the unrolled sequence.
-private def releaseLoop (p : RegionName) : Body := triton {
+-- #1654 (DL-38 option B): an unquieted `range` loop of `signal_op` calls inside a
+-- single 2B thread-0 branch is refused (A13 reading 3 still admits such loops when
+-- checked by `CheckedLaneScope` with `quiet(); __syncthreads()`).
+/-- error: TritonDist: thread-0 release requires libshmem_device.quiet() and a closing CTA __syncthreads() or cooperative barrier_on_this_grid before another signal_op -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
   lane = tid(0)
   __syncthreads()
   n = tl.program_id(0) + 2
@@ -699,12 +828,24 @@ private def releaseLoop (p : RegionName) : Body := triton {
   }
 }
 
-example : ((emissions (k4Args 0) 8 (releaseLoop "flag")).map
+-- A `range` loop of waits in the thread-0 branch (no `signal_op`) remains accepted by `threadSignalTree`.
+private def waitLoop (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  n = tl.program_id(0) + 2
+  if lane == 0 {
+    for i in range(n) {
+      libshmem_device.signal_wait_until(p + i, libshmem_device.NVSHMEM_CMP_EQ, 7)
+    }
+  }
+}
+
+example : ((emissions (k4Args 0) 8 (waitLoop "flag")).map
     (List.map (·.event))) = some [
       .bump ⟨.phase cta 0,.add,1,.atomic .cta .release⟩,
       .wait (.phase cta 0) .ge 1 (.atomic .cta .acquire),
-      .bump ⟨.word ⟨.global 1,"flag",0⟩,.set,7,.shmem .release⟩,
-      .bump ⟨.word ⟨.global 1,"flag",1⟩,.set,7,.shmem .release⟩] := by rfl'
+      .wait (.word ⟨.global 0,"flag",0⟩) .eq 7 (.shmem .acquire),
+      .wait (.word ⟨.global 0,"flag",1⟩) .eq 7 (.shmem .acquire)] := by rfl'
 
 -- Reverse control: a loop header that reads the thread index elects no thread.
 /-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
