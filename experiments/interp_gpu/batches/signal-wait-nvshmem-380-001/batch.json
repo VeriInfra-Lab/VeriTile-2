@@ -6,12 +6,12 @@
   "requires": {
     "sm": 90,
     "gpus": 4,
-    "env": "triton-dist"
+    "env": "triton-dist-nvshmem-380"
   },
   "timeout_s": 600,
   "notes": [
     "Run on one H800 host, with two NVLink pairs as in internode-logical-ag03-2x2-001.",
-    "Use the triton-dist build at 7908e4ea built with NVSHMEM 3.8.0. The harness checks package metadata only. Record the build and device-library evidence separately.",
+    "Use triton-dist-nvshmem-380 at 7908e4ea built with NVSHMEM 3.8.0. The harness checks package metadata only. Record evidence for the build headers, device code and loaded host library separately.",
     "These are device waits under logical nodes. K4 forwards remote data after waiting. No inter-host transport is exercised.",
     "Original, fixed and chunked kernel sources use the same safe host setup with four zeroed signal words per bank. The fixed source changes only the host. The original one-word allocation is excluded.",
     "Use internode_logical/judge.py to check all 64 bytes and the topology on every rank. The result is a hardware observation only."
