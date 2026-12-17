@@ -63,7 +63,7 @@ private def fp16Value (bits : Nat) : Float :=
   else if e == 0 then sign * Float.scaleB (Float.ofNat m) (-24)
   else sign * Float.scaleB (Float.ofNat (1024 + m)) ((e : Int) - 25)
 
-/-- Matmul fixtures must be exact. Only the transcendental families opt in to rounding. -/
+/-- Matmul fixtures must be exact. Individual non-matmul entries may opt in to rounding. -/
 inductive FP16Output where
   | exact | rne
 

@@ -1,10 +1,11 @@
 """Generate B1 launch specs and tensor fixtures from independent CPU formulas.
 
-Except for the rotary case, inputs are small integers or dyadic values. Each product and sum
-below is exact and the FP32 results do not depend on the accumulation order.
+The matmul fixtures use small integers or dyadic values. Each product and sum
+is exact and the FP32 results do not depend on the accumulation order.
 FP16 inputs and the FP16 casts inside the LoRA kernels hold such values too, so
 an FP16 rounding would not change them. The rotary case uses binary64
-transcendentals and rounds only the fixture output to FP32.
+transcendentals and rounds only the fixture output to FP32. Rowwise
+dequantization rounds the host scalar to FP32 and the result directly to FP16.
 """
 
 import argparse
@@ -18,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 # File-interface launches without a seq-full-001 GPU reference.
 EXTRA_TASKS = {
+    "dequantize_rowwise",
     "matmul_dequant_int4",
     "matmul_dequantize",
     "matmul_dequantize_int4",
@@ -605,7 +607,29 @@ def fused_int4():
     return files
 
 
-TASKS = [half_gemms, fused_int4, standalone_rbe, unpack_int4, clear_upper, matmul_triton1, matmul_triton2, matmul_kernel, iv_dependent_matmul,
+def dequantize_rowwise():
+    """The padded lane is masked on both rows of this 2 × 3 input."""
+    def fp32(x):
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+
+    x = [-127, 0, 64, 127, -127, 1]
+    scales = [2.0, 1 + 3 * 2**-11]
+    inv = 1.0 / 127
+    values = [scales[i // 3] * v * fp32(inv) for i, v in enumerate(x)]
+    # 127 * fp32(inv) = 1 - 2^-28. At index 3 the product lies just below
+    # a half-precision midpoint. An FP32 detour lands exactly on the tie.
+    direct = struct.pack("<6e", *values)
+    if direct[6:8] != b"\x01\x3c" or struct.pack("<e", fp32(values[3])) != b"\x02\x3c":
+        raise ValueError("dequantize_rowwise no longer distinguishes direct and double rounding")
+    return case("dequantize_rowwise", "_dequantize_rowwise_repaired",
+                "VeriTile.Bench.Repairs.DequantizeRowwise.bodyKernel", [2],
+                {"BLOCK_SIZE": 3, "P2": 4},
+                ["x_ptr", "state_x", "output_ptr", ("inv_127", inv), ("n_elements", len(x))],
+                {"x_ptr": ("int8", [2, 3], x), "state_x": ("fp32", [2], scales)},
+                {"output_ptr": ("fp16", [2, 3], struct.unpack("<6e", direct))})
+
+
+TASKS = [dequantize_rowwise, half_gemms, fused_int4, standalone_rbe, unpack_int4, clear_upper, matmul_triton1, matmul_triton2, matmul_kernel, iv_dependent_matmul,
          batched_vecmat_mult, matrix_vector_multip,
          bmm_optimized, int4_matmul, bmm_chunk_fwd, bmm_chunk_bwd, triton_conv2d_fwd,
          dequantize_matmul, fp4_to_bf16, bgmv_expand_slice, bgmv_shrink_kernel, lora_expand_gemv,
