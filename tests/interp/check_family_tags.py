@@ -26,6 +26,8 @@ import subprocess
 import sys
 import tempfile
 
+from family_specs import family_specs
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from scripts.interp import tensorfile
@@ -87,7 +89,7 @@ def check(item):
 def main():
     items = []
     for family in FAMILIES:
-        for path in sorted((ROOT / "experiments/interp_gpu/specs" / family).glob("*.json")):
+        for path in family_specs(family):
             spec = json.loads(path.read_text())
             items.extend((path, spec, port) for port in [None, *spec["input_classes"][0]["inputs"]])
     with ThreadPoolExecutor(max_workers=12) as pool:
