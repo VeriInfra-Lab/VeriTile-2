@@ -18,24 +18,24 @@ set_option maxHeartbeats 1400000
 open AlignedFire (Clean)
 open OffsetLayout
 
-theorem second_barrier {m : DistState} {x : Input} {width : Nat} {counts : Nat → Nat}
-    (cells : CellWrites) (h : Domain width x) (mc : Represents width counts x)
-    (head : AlignedBounds.Headroom 2 width counts) (init : Entry width x m) :
-    let l := kernel x cells
+theorem second_barrier {A : Nat} {m : DistState} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {width : Nat} {counts : Nat → Nat}
+    (ha : 1 < A) (cells : CellWrites) (h : Domain width x) (mc : Represents width counts x)
+    (head : AlignedBounds.Headroom A width counts) (init : Entry width x m) :
+    let l := kernel A x cells
     ∃ cs s ds f, Run l (l.initial m) cs s ∧ (∀ t < 1024, Waited s t) ∧
       (∃ es u, Run l s es u ∧ Clean l u 2047 ∧
-        u.pc (lane 0) = some (.ready (barrier2 0)) ∧
+        u.pc (lane 0) = some (.ready (barrier2 A 0)) ∧
         ∀ m' pend v, ¬ Fire l u.toMachine
           (secondPending.head.emission (lane 0)) m' pend v) ∧
       Run l s ds f ∧ Clean l f 2048 ∧ Inputs width x f.mem ∧
       (∀ i : Fin 32, f.mem.cell (slotAddr i) =
-        .of .int (Route.rowStart 2 width counts (i.val + 1) : Int)) ∧
-      (∀ w i, (f.mem.view (lane (tid w i))).regs .int [] dest =
-        some (Tile.scalar (total (x w) i.val))) ∧
-      ∀ t < 1024, Waited2 f t ∧ f.pc (lane t) = some (.ready (released2 t)) := by
+        .of .int (Route.rowStart A width counts (i.val + 1) : Int)) ∧
+      (∀ w i, OutputRegs width w i (total (x w) i.val) (f.mem.view (lane (tid w i)))) ∧
+      ∀ t < 1024, Waited2 f t ∧ f.pc (lane t) = some (.ready (released2 A t)) := by
   obtain ⟨a,s,b,r,left,wait,_,middle,cl,input,slots,rest,targets⟩ :=
-    through_rows cells h mc head init
-  have ready : ∀ w i, NextRound r w i := by
+    through_rows ha cells h mc head init
+  have ready : ∀ w i, NextRound A r w i := by
     intro w i
     unfold NextRound
     split
@@ -55,8 +55,7 @@ theorem second_barrier {m : DistState} {x : Input} {width : Nat} {counts : Nat �
     rw [mem]
     exact (slots i).1
   · intro w i
-    rw [regs]
-    exact targets w i
+    exact (targets w i).of_carried (regs _)
 
 #axiomsClean second_barrier
 /--
