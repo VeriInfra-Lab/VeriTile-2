@@ -681,6 +681,7 @@ globs = [
   "tests.lean.dist.D4A2AConsumerOwnRank",
   "tests.lean.dist.D4ConsumerComposition",
   "tests.lean.dist.D4OtherGeometries",
+  "tests.lean.dist.D4OtherGeomStepBound",
   "tests.lean.dist.D4FP16Rounding",
   "tests.lean.dist.D4RingPerThread",
   "tests.lean.dist.D4OtherGeomRingPerThread",
