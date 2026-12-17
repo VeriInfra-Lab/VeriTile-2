@@ -140,19 +140,19 @@ open AlignedLaunch AlignedExtract.Control ScanWitnesses
 /-- In the two-rank, three-expert case a signed segment actually runs and
 reaches the load of the last split. No wait or store is assumed to fire. -/
 example :
-    let L := launch 3 thirdTileShuffle scanCellWrites
+    let L := launch 3 thirdTileShuffle scanCellWrites 2
     ∃ s hd k, Run L (L.initial (state 3)) [.agent (lane 65)] s ∧
       s.pc (lane 65) = some (.waiting hd [] k) ∧
       hd.event = .access .load ⟨.global 0, "out", 5⟩ (.atomic .gpu .relaxed) :=
-  reaches_first (by decide : 65 < 1024) (last_input_start _)
+  reaches_first (A := 2) (by decide : 65 < 1024) (last_input_start _)
 
 example :
-    let L := launch 2 thirdTileShuffle scanCellWrites
+    let L := launch 2 thirdTileShuffle scanCellWrites 2
     ∃ s hd k, Run L (L.initial (state 2)) [.agent (lane 64)] s ∧
       s.pc (lane 64) = some (.waiting hd [] k) ∧ hd.event = arrival :=
-  reaches_first (by decide : 64 < 1024) (invalid_tile_start _ _)
+  reaches_first (A := 2) (by decide : 64 < 1024) (invalid_tile_start _ _)
 
-example : (launch 2 thirdTileShuffle scanCellWrites).start (lane 1024) = none := by
+example : (launch 2 thirdTileShuffle scanCellWrites 2).start (lane 1024) = none := by
   simp [launch, lane]
 
 end Launch

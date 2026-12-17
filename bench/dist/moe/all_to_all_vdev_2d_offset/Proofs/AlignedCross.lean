@@ -20,19 +20,20 @@ open AlignedFire (Clean)
 def Waited (s : Config Cursor) (t : Nat) : Prop :=
   Occurrence.issued (lane t) ((pending cta).head.emission (lane t)) ∈ s.history
 
-structure Passing (s f : Config Cursor) (k : Nat) : Prop where
+structure Passing (A : Nat) (s f : Config Cursor) (k : Nat) : Prop where
   cells : f.mem.cell = s.mem.cell
   regs : ∀ t, (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs
-  before : ∀ t < k, Waited f t ∧ f.pc (lane t) = some (.ready released)
-  after : ∀ t < 1024, k ≤ t → f.pc (lane t) = some (.ready barrier)
+  before : ∀ t < k, Waited f t ∧ f.pc (lane t) = some (.ready (released A))
+  after : ∀ t < 1024, k ≤ t → f.pc (lane t) = some (.ready (barrier A))
 
 theorem split_tid (t : Nat) (ht : t < 1024) : ∃ w i, t = tid w i :=
   ⟨⟨t / 32, by omega⟩, ⟨t % 32, by omega⟩, by simp only [tid]; omega⟩
 
-theorem cross {width : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor}
-    (clean : Clean (kernel x cells) s 1024) (inv : Inv width x 1024 s)
+theorem cross {A width : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor}
+    (clean : Clean (kernel A x cells) s 1024) (inv : Inv A width x 1024 s)
     (k : Nat) (hk : k ≤ 1024) :
-    ∃ cs f, Run (kernel x cells) s cs f ∧ Clean (kernel x cells) f 1024 ∧ Passing s f k := by
+    ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f 1024 ∧ Passing A s f k := by
   induction k with
   | zero =>
     refine ⟨[],s,.nil _,clean,rfl,fun _ => rfl,fun t lt => (Nat.not_lt_zero _ lt).elim,?_⟩
