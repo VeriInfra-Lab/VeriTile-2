@@ -96,7 +96,7 @@ private theorem store (width : Nat) (i : Fin 32) (hw : 16 ≤ width ∧ width �
     simp only [input, if_pos active, show w.val = 31 by rfl, offsetEq, Nat.cast_add, Nat.cast_one]
   have endRow := (resume (launch width (o width).shuffle cells) m (by rw [read]; rfl)
     (by rw [read, value]; rfl)).2
-  obtain ⟨out, mem, target, result⟩ := endRow
+  obtain ⟨out, mem, target, _, result⟩ := endRow
   rw [if_pos last, read, q] at result
   have sums : total (input width w) i.val = excl ∧ total (input width w) width = incl := by
     have h₁ := checksum width i.val hw.2 (by omega)
@@ -128,7 +128,7 @@ theorem masked :
     (by decide) rfl (by decide) (by decide)
     (fun j => by unfold input; split <;> omega) (bounded _ (by decide))
     (fun j h => by simp [input, Nat.not_lt.mpr h]) rfl rfl rfl
-  obtain ⟨out,_,excl,skip⟩ := both.2 (by decide)
+  obtain ⟨out,_,excl,_,skip⟩ := both.2 (by decide)
   rw [if_neg (by decide)] at skip
   have result : total (input 16 w) (16 : Fin 32).val = 8072 := by
     have h := checksum 16 16 (by decide) le_rfl

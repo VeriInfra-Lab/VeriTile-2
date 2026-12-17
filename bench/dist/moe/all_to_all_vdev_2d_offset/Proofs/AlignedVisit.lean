@@ -35,7 +35,7 @@ theorem visit {width : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor}
   have ht : tid w i < 1024 := by unfold tid; omega
   obtain ⟨pc,regs⟩ := prev.future (tid w i) ht le_rfl
   by_cases active : i.val < width
-  · obtain ⟨cut,load,frame,out,frame',target,result⟩ := AlignedCuts.active width w i _
+  · obtain ⟨cut,load,frame,out,frame',target,held,result⟩ := AlignedCuts.active width w i _
       x h.range (h.nonneg w) (h.fits w) (h.pad w) regs active
     obtain ⟨m,left,cm,pm,view,others,same⟩ :=
       read clean pc (prev.inputs w i active) load frame
@@ -52,7 +52,7 @@ theorem visit {width : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor}
       refine ⟨_,f,append left (append mid right),cf,prev.advance h.range ⟨pf,?_⟩
         (others.trans (others'.trans others'')) ?_⟩
       · rw [regf,regn]
-        exact target
+        exact ⟨target,out.state,rfl,held⟩
       · refine ⟨fun p ne => ?_,fun _ => ?_,fun ne => (ne last).elim⟩
         · rw [cells',rest p ne,same]
         · rw [cells',value]
@@ -61,13 +61,13 @@ theorem visit {width : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor}
       refine ⟨_,f,append left right,cf,prev.advance h.range ⟨pf,?_⟩
         (others.trans others') (unchanged last (cells'.trans same))⟩
       rw [regf]
-      exact target
-  · obtain ⟨out,mem,target,result⟩ := AlignedCuts.masked width w i _
+      exact ⟨target,out.state,rfl,held⟩
+  · obtain ⟨out,mem,target,held,result⟩ := AlignedCuts.masked width w i _
       x h.range (h.nonneg w) (h.fits w) (h.pad w) regs (by omega)
     obtain ⟨f,run,cf,pf,regf,others,cells'⟩ := arrive clean pc (.inl rfl) result mem
     refine ⟨_,f,run,cf,prev.advance h.range ⟨pf,?_⟩ others (unchanged (by omega) cells')⟩
     rw [regf]
-    exact target
+    exact ⟨target,out.state,rfl,held⟩
 
 #axiomsClean unchanged
 /--

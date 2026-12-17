@@ -55,6 +55,7 @@ def Result (a : LaunchArgs) (b : Bool) (loc psum : RegionName) (A : Nat) (st : S
     (mem : RegionName → Nat → MemCell) (r : Option CutResult) : Prop :=
   ∃ out : Prefix, out.state.mem = mem ∧ out.state.regs .int [] (reg b "prefix_target") =
       some (Tile.scalar (total x lane.val)) ∧
+    RowRegs b width (warp.val * 32 + lane.val) out.state ∧
     (if lane.val + 1 = width then
       r = some ⟨out, some (storeSiteGroup (AlignedPartial.storeId b)
         (ViewName.address a.agent psum warp.val) (total x width),
@@ -73,11 +74,11 @@ theorem execute (rank : cta.rank < n) (pid : cta.pid.length = 1)
       (visitWork a (shuffleWork b loc psum A st) ev bodyPC) := by
   intro a
   obtain ⟨mid, hit, ready⟩ := AlignedWarp.advance rank pid loc psum A st o lo hi x nn lim oracle live
-  obtain ⟨out, mem, excl, done⟩ := AlignedPartial.suffix ready cta n o loc psum A st
+  obtain ⟨out, mem, excl, regs, done⟩ := AlignedPartial.suffix ready cta n o loc psum A st
   have whole := append_more hit ((rowRest b loc psum A st).drop 2)
   rw [List.take_append_drop, done] at whole
   rw [prefix_sum, add_sub_cancel_right] at excl
-  refine ⟨out, mem.trans (AlignedShuffleMem.preserved hit), excl, ?_⟩
+  refine ⟨out, mem.trans (AlignedShuffleMem.preserved hit), excl, regs, ?_⟩
   unfold shuffleWork
   rw [visitWork]
   dsimp only [a]
