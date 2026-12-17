@@ -178,6 +178,7 @@ globs = [
   "tests.lean.AlgorithmProgramIO",
   "tests.lean.AlgorithmScheduledIO",
   "tests.lean.BackendMemory",
+  "tests.lean.BackwardGenericConcreteBridge",
   "tests.lean.BinaryPowerConstants",
   "tests.lean.BinaryPureJitFunctions",
   "tests.lean.BinaryPureJitReference",
