@@ -482,6 +482,8 @@ else
              "lake build tests.lean.dist.T06Nodes"
              "lake build tests.lean.dist.T06NodesJoin"
              "lake build tests.lean.dist.T06NodesTagged"
+             "lake build tests.lean.dist.T06SymbolicJoin"
+             "lake build tests.lean.dist.T06SymbolicWitness"
              "lake build bench.dist.tutorials.T06.Proofs.BarrierOrder tests.lean.dist.Tutorial06BarrierOrder bench.dist.tutorials.T06.Proofs.ReturnToReader tests.lean.dist.Tutorial06Stream"
              "lake build bench.dist.tutorials.T06.Proofs.Placement tests.lean.dist.Tutorial06Placement"
              "lake build bench.dist.tutorials.T06.Proofs.SourcePipeline tests.lean.dist.Tutorial06SourcePipeline"

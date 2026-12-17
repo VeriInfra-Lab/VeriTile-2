@@ -859,6 +859,8 @@ globs = [
   "tests.lean.dist.T06Nodes",
   "tests.lean.dist.T06NodesJoin",
   "tests.lean.dist.T06NodesTagged",
+  "tests.lean.dist.T06SymbolicJoin",
+  "tests.lean.dist.T06SymbolicWitness",
   "tests.lean.dist.Tutorial06SourcePipeline",
   "tests.lean.dist.Tutorial06SignedOutputs",
   "tests.lean.dist.Tutorial06Stream",
