@@ -549,6 +549,7 @@ globs = [
   "tests.lean.dist.T07DirectReturn",
   "tests.lean.dist.T07SupportedShape",
   "tests.lean.dist.T07AllSchedules",
+  "tests.lean.dist.T07AllSchedulesOwnRank",
   "tests.lean.dist.T07FP16Exact",
   "tests.lean.dist.SourceHelperSyntax",
   "tests.lean.InterpFloatCensus",
