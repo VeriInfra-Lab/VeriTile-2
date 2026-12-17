@@ -1,0 +1,13 @@
+{
+  "batch_id": "fp-subnormal-001",
+  "env_mismatch": [],
+  "finished": "2026-12-17T07:52:03Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "9841961a8bcc535a46089753900f2829e4227537",
+  "started": "2026-12-17T07:52:01Z",
+  "tests": {
+    "subnormal": "ok"
+  }
+}
