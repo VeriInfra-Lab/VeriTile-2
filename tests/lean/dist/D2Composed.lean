@@ -130,8 +130,24 @@ theorem reject_overflow :
 #axiomsClean remote_run
 #axiomsClean reject_overflow
 #print_trust_assumptions remote_run
-#print_trust_assumptions composed_correct
-#print_trust_assumptions scan_fired
+/--
+info: Trust assumptions used by VeriTile.Bench.AllToAllVdev2DOffset.Composed.composed_correct:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.AllToAllVdev2DOffset.Composed.composed_correct
+/--
+info: Trust assumptions used by VeriTile.Bench.AllToAllVdev2DOffset.Composed.footprint_covers:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.AllToAllVdev2DOffset.Composed.footprint_covers
+/--
+info: Trust assumptions used by VeriTile.Bench.AllToAllVdev2DOffset.Composed.scan_fired:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.AllToAllVdev2DOffset.Composed.scan_fired
 #print_trust_assumptions wide_get_fired
 
 end

@@ -164,3 +164,6 @@ id	statement	printed_names
 364	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_step_bound	none
 365	VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound	none
 366	VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_step_bound	none
+367	VeriTile.Bench.AllToAllVdev2DOffset.Composed.composed_correct	none
+368	VeriTile.Bench.AllToAllVdev2DOffset.Composed.footprint_covers	none
+369	VeriTile.Bench.AllToAllVdev2DOffset.Composed.scan_fired	none
