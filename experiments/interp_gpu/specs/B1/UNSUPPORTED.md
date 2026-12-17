@@ -10,9 +10,15 @@ They are outside the fixed GPU inventory for `seq-full-001`.
 Under [#1430](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1430),
 matmul launches keep the exact FP16 file encoder. The
 [generator](../../../../tests/interp/fixtures/family_b1/generate.py) checks the
-independent result against an FP16 round trip before writing any expected FP16
+independent GEMM result against an FP16 round trip before writing the expected
 tensor. The [file test](../../../../tests/interp/check_family_b1.py) also submits
 an inexact product to the registered GEMM and checks that it is rejected.
+
+The elementwise [rowwise dequantization](../../fixture_specs/B1/dequantize_rowwise.json) opts into
+direct binary64-to-FP16 rounding under [#2072](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2072).
+The host passes 1/127 as FP32. For input 127 and scale 1 + 3 × 2⁻¹¹, the
+binary64 result rounds to `0x3c01`. An intermediate FP32 conversion would
+land on a midpoint and produce `0x3c02`.
 
 The new fixtures cover specific JIT specializations in the binary64 carrier.
 They do not establish arbitrary-input agreement, autotuner choices or GPU
@@ -26,7 +32,6 @@ Exact FP16 copying does not supply any of these operations.
 
 | Task | Reason |
 | --- | --- |
-| `dequantize_rowwise` | The host supplies 1/127. As an FP32 argument this is 2113665/2²⁸. With `x_ptr[0] = -127` and scale 2 the binary64 product is −1.9999999925494194. The exact file encoder rejects it at `output_ptr[0]`. |
 | `f8_conversion_utils` | `kernel_f8_to_f16` reads F8 (E4M3 or E5M2) `X`, and the shared codec has no F8 decoder. Its FP16 `Y` output would be an exact copy. |
 | `int8_dequant_matmul` | The int8 dot in `_int8_matmul_rowwise_dequantize` needs `CAlgebra.integerDot`, unavailable on the binary64 carrier before the FP16 store to `C`. |
 | `int8_matmul_kernel` | The codec decodes uint8 `b_ptr` and encodes int32 `c_ptr`, but the interpreter does not run the body. `.to(tl.int8)` of FP32 `a` needs `CAlgebra.floatToInt`, and the int8 `tl.dot` needs `CAlgebra.integerDot`; the binary64 carrier provides neither. A probe that supplied both still failed, so a further unidentified limit remains. |

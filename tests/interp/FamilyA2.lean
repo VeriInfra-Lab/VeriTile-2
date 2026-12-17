@@ -112,7 +112,7 @@ def bindScalars : QKernel → List (RegName × Int) → List (RegName × ℚ) �
 /-- Register one concrete launch of a pinned benchmark. Shape and parameter
 checks keep a manifest from silently replaying a different specialization. -/
 def fixedEntry (k : QKernel) (dims : List Nat) (settings : Settings)
-    (inputs outputs : List Port) : FileEntry :=
+    (inputs outputs : List Port) (fp16 : FP16Output := .exact) : FileEntry :=
   let rounded := Binary64.sourceRoundedAdmits k
   { inputs := inputs.map (·.name)
     outputs := outputs.map (·.name)
@@ -128,8 +128,7 @@ def fixedEntry (k : QKernel) (dims : List Nat) (settings : Settings)
       for (port, t) in inputs.zip ts do checkInput t port.dtype port.shape
       let tensors := inputs.map (·.name) |>.zip ts
       if rounded then runSourceRoundedFiles dims k tensors outputs
-      -- A2/C1 round only at the final binary64-to-FP16 file boundary.
-      else runBinary64Files dims k tensors outputs (fp16 := .rne) }
+      else runBinary64Files dims k tensors outputs (fp16 := fp16) }
 
 def constRat (s : Settings) (key : String) : ℚ :=
   (s.constants.lookup key).getD 0
@@ -390,7 +389,7 @@ private def elabEntryMatches (k entry s : Ident) (body : Term) (cond? : Option T
   let entryName ← realizeGlobalConstNoOverloadWithInfo entry
   let some kVal := (← getConstInfo kName).value? | return ← fail "kernel has no definition"
   let some entryVal := (← getConstInfo entryName).value? | return ← fail "entry has no definition"
-  unless entryVal.getAppFn.isConstOf ``fixedEntry && entryVal.getAppArgs.size == 5 do
+  unless entryVal.getAppFn.isConstOf ``fixedEntry && entryVal.getAppArgs.size == 6 do
     return ← fail "entry is not a direct fixedEntry application"
   let entryArgs := entryVal.getAppArgs
   let kExpr := entryArgs[0]!

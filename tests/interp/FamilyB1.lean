@@ -1,3 +1,4 @@
+import bench.tritonbench_g.dequantize_rowwise.Kernels
 import bench.tritonbench_g.matmul_leakyrelu.Kernels
 import bench.tritonbench_g.matmul_leakyrelu_fp8.Kernels
 import bench.tritonbench_g.matmul_triton_autotune.Kernels
@@ -49,7 +50,7 @@ private def bindIntegers (names : List String) (s : Settings) : QKernel → QKer
 /-- One registered launch. The carrier is source-rounded exactly when the
 instantiated mirror passes `sourceRoundedAdmits`, and binary64 otherwise. -/
 private def launchEntry (registered : Settings) (dims : List Nat) (inputs outputs : List Port)
-    (kernel : Settings → QKernel) : FileEntry :=
+    (kernel : Settings → QKernel) (fp16 : FP16Output := .exact) : FileEntry :=
   let k := kernel registered
   let rounded := Binary64.sourceRoundedAdmits k
   { inputs := inputs.map (·.name)
@@ -66,7 +67,7 @@ private def launchEntry (registered : Settings) (dims : List Nat) (inputs output
       for (port, t) in inputs.zip ts do checkInput t port.dtype port.shape
       let tensors := inputs.map (·.name) |>.zip ts
       if rounded then runSourceRoundedFiles dims k tensors outputs
-      else runBinary64Files dims k tensors outputs }
+      else runBinary64Files dims k tensors outputs (fp16 := fp16) }
 
 /-- Bind the named runtime FP32 scalars of `s` (registered FP32 values) before the source body. -/
 private def bindFP32 (names : List String) (s : Settings) : QKernel → QKernel
@@ -713,8 +714,34 @@ def splitHalf : ComputeKernel :=
 
 reflect_kernel splitHalf
 
+/-! ### Rowwise dequantization (#2072)
+
+The host passes 1/127 as an FP32 argument. The file CLI receives the decimal
+printed by Python. Only this elementwise B1 launch rounds its FP16 output. -/
+
+def rowwise (cols padded : Nat) : ComputeKernel :=
+  VeriTile.Bench.Repairs.DequantizeRowwise.bodyKernel "x_ptr" "state_x" "output_ptr" cols padded
+
+reflect_kernel rowwise
+
+private def rowwiseLaunch : Settings :=
+  { constants := [("BLOCK_SIZE", 3), ("P2", 4)]
+    scalars := [("inv_127", 0.007874015748031496), ("n_elements", 6)] }
+
+private def inv127 : ℚ := 2113665 / 268435456
+
+#guard fp32Setting rowwiseLaunch "inv_127" == .ok inv127
+
+private def rowwiseEntry := launchEntry (fp16 := .rne) rowwiseLaunch [2]
+  [⟨"x_ptr", .int8, [2, 3], none⟩, ⟨"state_x", .fp32, [2], none⟩]
+  [⟨"output_ptr", .fp16, [2, 3], none⟩] fun s =>
+    bindIntegers ["n_elements"] s <|
+      bindFP32 ["inv_127"] { scalars := [("inv_127", inv127)] } <|
+        rowwise.mirror (nat s.constants "BLOCK_SIZE") (nat s.constants "P2")
+
 def entries : List (String × String × FileEntry) :=
-  [("matmul_leakyrelu", "VeriTile.Bench.TritonBenchG.MatmulLeakyrelu.Pasted.originalKernel",
+  [("dequantize_rowwise", "VeriTile.Bench.Repairs.DequantizeRowwise.bodyKernel", rowwiseEntry),
+   ("matmul_leakyrelu", "VeriTile.Bench.TritonBenchG.MatmulLeakyrelu.Pasted.originalKernel",
     halfGemm leakyHalf.mirror .fp16 [("ACTIVATION", 0)]),
    ("matmul_leakyrelu_fp8", "VeriTile.Bench.Repairs.MatmulLeakyreluFp8ScalarCast.Pasted.originalKernel",
     halfGemm leakySingle.mirror .fp32 [("ACTIVATION", 0)]),
