@@ -1,0 +1,622 @@
+{
+  "protocol": 1,
+  "batch_id": "d6-ag-group-gemm-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #1943 (owner list 40 item 16; owner list 39 decision 6; DL-52 #1929; Refs #1446, #1922): protocol-1 distributed batch running the full forward host entry (routing kernels calc_sorted_gather_index_kernel + threadblock_swizzle_ag_moe_kernel, gather, and grouped-GEMM consumer) of D6 original (bench/dist/moe/allgather_group_gemm/allgather_group_gemm.py) and repaired (bench/dist/moe/allgather_group_gemm/allgather_group_gemm_fixed.py) on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=triton-dist at 7908e4ea, 3 fresh repeats per test).",
+    "Inputs A and B are generated as int8 values in [-2, 2] and cast to FP16 so every input, product, partial sum, and final dot product (magnitude <= 768 < 2048 for K <= 192) is exactly representable in FP16. Because the computation is exact with zero rounding, judge.py compares grouped-GEMM output c byte-for-byte against the host reference (any difference is a value_mismatch failure reported with max_abs; tolerance classes are not used; FP rounding claims belong to #1677-#1691).",
+    "Predicted verdict -- d6/original/normal (M=512, N=128, K=128=2*BLOCK_K, elems_per_rank=16384=2*8192) and d6/original/boundary (M=260, N=144, K=192=3*BLOCK_K, elems_per_rank=12480>8192): observational pass or stale-payload mismatch on H800. Under D6 ledger row finding (I) (allgather_group_gemm.py:65-70, 81-82; allgather.py:121-123), intra-node full-mesh pull can read a remote shard before nonzero CTA 1 finishes copying its block because only CTA 0 enters the all-PE barrier before the peer pull; original also relies on undocumented host-driver signal writes polled by device-scope acquire (I6/W2). A pass shows nothing about race freedom.",
+    "Predicted verdict -- d6/repaired/normal (M=512, N=128, K=128=2*BLOCK_K) and d6/repaired/boundary (M=260, N=144, K=192=3*BLOCK_K): expected pass (exact byte-for-byte match on c against the host reference, bit-identical c/ntiles/expert_ids/launch_mode across 3 repeats, and valid routing tables). Repaired host (allgather_group_gemm_fixed.py:427-435, 440-441, 578-585) gathers synchronously on the compute stream before routing and indexed GEMM (consumer proved under A20 d6_fixed_allgather_gathered; Part 1 routing proved on functional model; Part 2 external swizzle open under #1446). A pass shows nothing about race freedom.",
+    "Predicted verdict -- d6/repaired/refusal_k_not_div_bk (M=256, N=128, K=96, BLOCK_K=64): expected clean refusal (ValueError \"BLOCK_K must divide K: ...\" raised at allgather_group_gemm_fixed.py:441 before routing or consumer launch, recorded deterministically in output tensor refusal). Exercises the #190 Q2 (b1) guard addressing D6 ledger model counterexample tail_undef_changes_output.",
+    "All judging happens on the development side via experiments/interp_gpu/batches/d6-ag-group-gemm-001/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "d6/original/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d6-ag-group-gemm-001/harness.py::run",
+      "launch": {
+        "row": "D6",
+        "variant": "original",
+        "ntokens_per_rank": 128,
+        "N_per_rank": 128,
+        "K": 128,
+        "num_experts": 4,
+        "topk": 2,
+        "BLOCK_M": 128,
+        "BLOCK_N": 128,
+        "BLOCK_K": 64,
+        "GROUP_SIZE_M": 8,
+        "stages": 3,
+        "num_warps": 8,
+        "input_cast": "fp16"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6101,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "56b180153d41307ec43645edb6634a4d9af96c0dee291c80fed4b284fcf05829"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            128,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6102,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "8e5e3efda2633ead830fc8a400c2afcc94a35e0b9ed0316d4726bd00c51dea02"
+        },
+        {
+          "name": "topk_ids",
+          "dtype": "int32",
+          "shape": [
+            256,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6103,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "e06e8acb440f4a055203b845617db38cc307d2c55a846f1c1ebfbc49c0e145dd"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "c",
+          "dtype": "fp16",
+          "shape": [
+            512,
+            128
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "sorted_token_ids",
+          "dtype": "int32",
+          "shape": [
+            1024
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "expert_ids",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "tiled_m",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "ntiles",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d6/original/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d6-ag-group-gemm-001/harness.py::run",
+      "launch": {
+        "row": "D6",
+        "variant": "original",
+        "ntokens_per_rank": 65,
+        "N_per_rank": 144,
+        "K": 192,
+        "num_experts": 4,
+        "topk": 2,
+        "BLOCK_M": 128,
+        "BLOCK_N": 128,
+        "BLOCK_K": 64,
+        "GROUP_SIZE_M": 8,
+        "stages": 3,
+        "num_warps": 8,
+        "input_cast": "fp16"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            65,
+            192
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6201,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "be762fac9c6f686c1c2593361e2768b078323481fd822f1f65cc81254c8687e9"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            192,
+            144
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6202,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "39f911ae003c9ea1d99cddbf3a61fb3af7c76717697e1b07c2ffa5b534230bbf"
+        },
+        {
+          "name": "topk_ids",
+          "dtype": "int32",
+          "shape": [
+            130,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6203,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "c8a4737b944b84a7a707f8ef72ac5718d1902df8e6e6d227967dffea2d9df0b1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "c",
+          "dtype": "fp16",
+          "shape": [
+            260,
+            144
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "sorted_token_ids",
+          "dtype": "int32",
+          "shape": [
+            896
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "expert_ids",
+          "dtype": "int32",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "tiled_m",
+          "dtype": "int32",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "ntiles",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d6/repaired/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d6-ag-group-gemm-001/harness.py::run",
+      "launch": {
+        "row": "D6",
+        "variant": "repaired",
+        "ntokens_per_rank": 128,
+        "N_per_rank": 128,
+        "K": 128,
+        "num_experts": 4,
+        "topk": 2,
+        "BLOCK_M": 128,
+        "BLOCK_N": 128,
+        "BLOCK_K": 64,
+        "GROUP_SIZE_M": 8,
+        "stages": 3,
+        "num_warps": 8,
+        "input_cast": "fp16"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6101,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "56b180153d41307ec43645edb6634a4d9af96c0dee291c80fed4b284fcf05829"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            128,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6102,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "8e5e3efda2633ead830fc8a400c2afcc94a35e0b9ed0316d4726bd00c51dea02"
+        },
+        {
+          "name": "topk_ids",
+          "dtype": "int32",
+          "shape": [
+            256,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6103,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "e06e8acb440f4a055203b845617db38cc307d2c55a846f1c1ebfbc49c0e145dd"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "c",
+          "dtype": "fp16",
+          "shape": [
+            512,
+            128
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "sorted_token_ids",
+          "dtype": "int32",
+          "shape": [
+            1024
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "expert_ids",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "tiled_m",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "ntiles",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d6/repaired/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d6-ag-group-gemm-001/harness.py::run",
+      "launch": {
+        "row": "D6",
+        "variant": "repaired",
+        "ntokens_per_rank": 65,
+        "N_per_rank": 144,
+        "K": 192,
+        "num_experts": 4,
+        "topk": 2,
+        "BLOCK_M": 128,
+        "BLOCK_N": 128,
+        "BLOCK_K": 64,
+        "GROUP_SIZE_M": 8,
+        "stages": 3,
+        "num_warps": 8,
+        "input_cast": "fp16"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            65,
+            192
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6201,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "be762fac9c6f686c1c2593361e2768b078323481fd822f1f65cc81254c8687e9"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            192,
+            144
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6202,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "39f911ae003c9ea1d99cddbf3a61fb3af7c76717697e1b07c2ffa5b534230bbf"
+        },
+        {
+          "name": "topk_ids",
+          "dtype": "int32",
+          "shape": [
+            130,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6203,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "c8a4737b944b84a7a707f8ef72ac5718d1902df8e6e6d227967dffea2d9df0b1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "c",
+          "dtype": "fp16",
+          "shape": [
+            260,
+            144
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "sorted_token_ids",
+          "dtype": "int32",
+          "shape": [
+            896
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "expert_ids",
+          "dtype": "int32",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "tiled_m",
+          "dtype": "int32",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "ntiles",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d6/repaired/refusal_k_not_div_bk",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d6-ag-group-gemm-001/harness.py::run",
+      "launch": {
+        "row": "D6",
+        "variant": "repaired_refusal",
+        "ntokens_per_rank": 64,
+        "N_per_rank": 128,
+        "K": 96,
+        "num_experts": 4,
+        "topk": 2,
+        "BLOCK_M": 128,
+        "BLOCK_N": 128,
+        "BLOCK_K": 64,
+        "GROUP_SIZE_M": 8,
+        "stages": 3,
+        "num_warps": 8,
+        "input_cast": "fp16"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            64,
+            96
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6301,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "a356664042250ab9264659b826177aefa4c96e8c491add6be1eec2224f40f150"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            96,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6302,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "38164a351c707b229f135206437bf0a4a45e052fe39ed70143eee5ee9a810234"
+        },
+        {
+          "name": "topk_ids",
+          "dtype": "int32",
+          "shape": [
+            128,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6303,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "bdfe23c794427a692bef9576f3d0702a2412561be59f7bf814dbd03fba4f0a6f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "refusal",
+          "dtype": "int32",
+          "shape": [
+            9
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    }
+  ]
+}
