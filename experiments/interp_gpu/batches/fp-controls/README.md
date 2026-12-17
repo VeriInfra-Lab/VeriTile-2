@@ -25,9 +25,11 @@ the syntax tree. Neither sweep attributes a discrepancy to a particular instruct
 From the repository root, `python3 experiments/interp_gpu/batches/fp-controls/controls.py --check`
 regenerates all three requests in memory and verifies their tracked copies.
 Dispatch each request separately under the [GPU exchange protocol](../../../../documents/GpuExchangeProtocol.md).
-Use Triton 3.5.1 on H800 and leave `TRITON_F32_DEFAULT` unset. The
-[backend options](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/third_party/nvidia/backend/compiler.py)
-and [dot keyword](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py)
+Use the standalone `triton-3.7.1` environment on one H800 and leave
+`TRITON_F32_DEFAULT` unset. The original `seq-full-001` evidence remains on
+Triton 3.5.1. The
+[backend options](https://github.com/triton-lang/triton/blob/f797708c0626e5f9840ca5b0a98790e2c7cb09ad/third_party/nvidia/backend/compiler.py#L117-L123)
+and [dot keyword](https://github.com/triton-lang/triton/blob/f797708c0626e5f9840ca5b0a98790e2c7cb09ad/python/triton/language/core.py#L2028-L2052)
 control different parts of compilation.
 
 - `env.json` records the Triton version. Each `meta.json` carries the requested
