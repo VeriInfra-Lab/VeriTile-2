@@ -52,7 +52,7 @@ Every wrong value is a round-1 value; no wrong value is zero, a sentinel, or a r
 
 ## Pinned sources
 
-Before launch, [harness.py](../batches/moe-a2a-002/harness.py) hashes the 4 vendored repository files and the installed `triton_dist` `7908e4ea` modules against its pins and raises on mismatch. It loads the installed submodules through `importlib.import_module` and checks `ModuleType` and `__file__` (the `#1961` fix). Every repeat exited `0` with no traceback in any log, so all pins matched at run time (inferred from the exit codes). On the development side, all 4 repository copies at `9841961a8` hash to these exact digests; the 2 installed-module pins were verified on the GPU host at runtime and not re-hashed locally.
+Before launch, [harness.py](../batches/moe-a2a-002/harness.py) hashes the 4 vendored repository files and the installed `triton_dist` `7908e4ea` modules against its pins and raises on mismatch. It loads the installed submodules through `importlib.import_module` and checks `ModuleType` and `__file__` (the `#1961` fix). Every repeat exited `0` with no traceback in any log, so all pins matched at run time (inferred from the exit codes). On the development side, all 4 repository copies at `9841961a8` hash to these exact digests; the 2 installed-module pins matched at run time (inferred from the exit codes) and were not re-hashed locally.
 
 | Row | Role | Source | SHA-256 |
 | --- | --- | --- | --- |
