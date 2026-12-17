@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "matmul_dequantize_int4",
+    "lean": "VeriTile.Bench.TritonBenchG.MatmulDequantizeInt4.Source.originalKernel",
+    "source": "bench/tritonbench_g/matmul_dequantize_int4/matmul_dequantize_int4.py::matmul4_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE_M": 2,
+    "BLOCK_SIZE_N": 8,
+    "BLOCK_SIZE_K": 8,
+    "GROUP_SIZE_M": 2,
+    "NO_GROUPS": 0
+  },
+  "arguments": [
+    {
+      "parameter": "a_ptr",
+      "buffer": "a_ptr"
+    },
+    {
+      "parameter": "b_ptr",
+      "buffer": "b_ptr"
+    },
+    {
+      "parameter": "c_ptr",
+      "buffer": "c_ptr"
+    },
+    {
+      "parameter": "scales_ptr",
+      "buffer": "scales_ptr"
+    },
+    {
+      "parameter": "zeros_ptr",
+      "buffer": "zeros_ptr"
+    },
+    {
+      "parameter": "M",
+      "value": 3
+    },
+    {
+      "parameter": "N",
+      "value": 8
+    },
+    {
+      "parameter": "K",
+      "value": 16
+    },
+    {
+      "parameter": "stride_am",
+      "value": 16
+    },
+    {
+      "parameter": "stride_ak",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bk",
+      "value": 8
+    },
+    {
+      "parameter": "stride_bn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_cm",
+      "value": 8
+    },
+    {
+      "parameter": "stride_cn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_scales_g",
+      "value": 8
+    },
+    {
+      "parameter": "stride_scales_n",
+      "value": 1
+    },
+    {
+      "parameter": "stride_zeros_g",
+      "value": 1
+    },
+    {
+      "parameter": "stride_zeros_n",
+      "value": 1
+    },
+    {
+      "parameter": "groupsize",
+      "value": 8
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "a_ptr": {
+          "dtype": "fp16",
+          "shape": [
+            3,
+            16
+          ],
+          "file": "tests/interp/fixtures/family_b1/matmul_dequantize_int4-in-a_ptr.tensor"
+        },
+        "b_ptr": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            8
+          ],
+          "file": "tests/interp/fixtures/family_b1/matmul_dequantize_int4-in-b_ptr.tensor"
+        },
+        "scales_ptr": {
+          "dtype": "fp16",
+          "shape": [
+            2,
+            8
+          ],
+          "file": "tests/interp/fixtures/family_b1/matmul_dequantize_int4-in-scales_ptr.tensor"
+        },
+        "zeros_ptr": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            1
+          ],
+          "file": "tests/interp/fixtures/family_b1/matmul_dequantize_int4-in-zeros_ptr.tensor"
+        }
+      },
+      "expected": {
+        "c_ptr": "tests/interp/fixtures/family_b1/matmul_dequantize_int4-out-c_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "c_ptr",
+      "dtype": "fp16",
+      "shape": [
+        3,
+        8
+      ]
+    }
+  ]
+}

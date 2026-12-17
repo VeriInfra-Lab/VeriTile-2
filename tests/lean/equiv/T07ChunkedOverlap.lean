@@ -1,12 +1,12 @@
 import VeriTile.Equiv.ChunkedMulti
 import bench.equiv.ag_gemm_overlap.T07ChunkedLink
-import VeriTile.Staging.Equiv.EquivLibSpec
+import VeriTile.Equiv.Chunked
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! Unsigned (#1575). Public client (zero `open private`) for:
 1. Backward specialization of signed `Chunked.Layout` / `Chunked.overlap`
-   (`VeriTile.Staging.Equiv.EquivLibSpec`, signed in #244/#1565) into the generalized
+   (`VeriTile.Equiv.Chunked`, signed in #244/#1565) into the generalized
    multi-producer / `.shmem`-wait `ChunkedMulti.MultiLayout` (`VeriTile.Equiv.ChunkedMulti`),
    with literal `Launch Nat` equality and concrete witness on `Chunked.Example.layout`.
 2. Front-end chunk-layout link from Tutorial 07's actual `g.t07Launch` started producer CTAs

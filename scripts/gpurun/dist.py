@@ -51,6 +51,7 @@ Result of a test:
 Host names never come from a request. A launcher that needs them reads
 `hosts()` (the operator's `GPURUN_HOSTS`), and they are removed from the logs.
 """
+from hashlib import sha256
 import importlib.util
 import json
 import os
@@ -157,12 +158,23 @@ def tilescale_deepep(test, work):
     return ['bash', '-c', '\n'.join(script), sys.executable, '-m', 'gpurun', '_rank', str(work)]
 
 
+def tilescale_a07(test, work):
+    """The TileScale 71e71457 request has its own host launcher."""
+    script = Path(__file__).resolve().parents[2] / 'experiments/interp_gpu/batches/tilescale-mutants-001/launcher.py'
+    host = {name: sha256((script.parent / name).read_bytes()).hexdigest()
+            for name in ('harness.py', 'launcher.py', 'modules.json')}
+    if test['launch'].get('host') != host:
+        raise ValueError('A07 host files differ from request')
+    return [sys.executable, str(script), str(work)]
+
+
 def mock(test, work):
     """CPU launcher of the self-test."""
     return [sys.executable, '-m', 'gpurun', '_mock_torchrun', str(test['ranks']), str(work)]
 
 
-LAUNCHERS = {'triton-dist': triton_dist, LOGICAL: logical_nodes, DEEPEP: tilescale_deepep, 'mock': mock}
+LAUNCHERS = {'triton-dist': triton_dist, LOGICAL: logical_nodes, DEEPEP: tilescale_deepep,
+             'tilescale-a07': tilescale_a07, 'mock': mock}
 
 
 def mock_torchrun(ranks, work):
@@ -191,6 +203,10 @@ def check_request(batch):
         for field in ('ranks', 'repeats'):
             if type(test.get(field)) is not int or test[field] < 1:
                 raise ValueError(where + f'{field} must be a positive integer')
+        if test['launcher'] == 'tilescale-a07' and (
+                test['ranks'] != 2 or test['frontend'] != 'tilescale'
+                or batch['requires'].get('env') != 'tilescale' or batch['requires'].get('gpus') != 2):
+            raise ValueError(where + 'A07 needs two ranks in the tilescale environment')
         logical = test.get('logical_nodes')
         if test['launcher'] != LOGICAL and logical is not None:
             raise ValueError(where + f'logical_nodes needs the launcher {LOGICAL!r}')

@@ -1,5 +1,5 @@
 import bench.equiv.gemm_rs_overlap.Concrete
-import VeriTile.Staging.Equiv.EquivLibSpec
+import VeriTile.Equiv.Chunked
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 

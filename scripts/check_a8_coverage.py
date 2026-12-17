@@ -23,14 +23,14 @@ GROUPS = {
     "K10": (2, {"K11"}),
     "K11": (1, {"K11"}),
     "K12,K13,K14": (6, {"K11"}),
-    "K15,K16": (3, {"K15", "K16"}),
+    "K15,K16": (19, {"K15", "K16"}),
     "D2": (1, {"D2 all_to_all_v_2d_kernel"}),
     "D4": (3, {"D4 reduce_topk_reduce_scatter_a2a_intra_node_kernel"}),
     "D5": (11, {"D5 reduce_topk_allreduce_kernel"}),
 }
 COUNTS = {key: count for key, (count, _) in GROUPS.items()}
-# §7 A8 Affected kernels, from "The 33" through the final scope exclusion.
-APPLICABILITY_SHA256 = "b56422ab5f21b5469c3bd481ad978e63ed816f78e398c7a8eba6f93ad6839b60"
+# §7 A8 Affected kernels, from "The 49" through the final scope exclusion.
+APPLICABILITY_SHA256 = "f0086aadc9ae187c2d0cbe2e1e04a459c729575ac0da23462b0fc83ce3d8cfd8"
 
 
 def registry_labels(document):
@@ -42,7 +42,7 @@ def registry_labels(document):
     if len(cells) != 1:
         raise ValueError("expected one A8 Affected kernels cell")
     # The census sentence also mentions ledger rows that are not kernel labels.
-    labels, marker, rest = cells[0].partition("The 33 signed statements listed by name")
+    labels, marker, rest = cells[0].partition("The 49 signed statements listed by name")
     if hashlib.sha256((marker + rest).encode("utf-8")).hexdigest() != APPLICABILITY_SHA256:
         raise ValueError("missing or changed A8 applicability sentence")
     return set(re.findall(r"\bK\d+\b", labels)) | {
@@ -99,7 +99,7 @@ def check(census, frozen, ledger, document, source):
                     key in {"K1", "D2"} or not kernels <= labels):
                 raise ValueError(f"{name}: missing A8 coverage for {key}")
     if counts != COUNTS:
-        raise ValueError(f"expected the 33 A8 statements by ledger group, found {dict(counts)}")
+        raise ValueError(f"expected the 49 A8 statements by ledger group, found {dict(counts)}")
     if required - labels:
         raise ValueError(f"missing required A8 labels: {sorted(required - labels)}")
 
@@ -116,4 +116,4 @@ if __name__ == "__main__":
         check(*inputs(ROOT))
     except (OSError, ValueError, IndexError, csv.Error) as error:
         sys.exit(f"A8 coverage: {error}")
-    print("A8 applicability: 33 signed statements covered, §7 and Lean labels agree")
+    print("A8 applicability: 49 signed statements covered, §7 and Lean labels agree")
