@@ -4,15 +4,18 @@ Covers:
 1. Shadowed-submodule resolution: `importlib.import_module` resolves the submodule
    `types.ModuleType` object even when the parent package exports a same-named
    function (e.g. `triton_dist.kernels.nvidia.reduce_scatter`, `triton_dist.utils`).
-2. End-to-end shadowed-submodule checks and an AST guard over every unannounced
-   batch harness under `experiments/interp_gpu/batches/`.
-3. Tampered-source checks invoking each unannounced harness entrypoint (`run()` /
-   `launch()`) so that removing or bypassing any unannounced harness loader's
-   SHA-256 check turns at least one test RED.
+2. End-to-end shadowed-submodule checks and a fail-closed AST guard scanning every
+   non-test Python file across all batch directories under
+   `experiments/interp_gpu/batches/` minus an explicit `ANNOUNCED_BATCH_EXCEPTIONS`
+   table of frozen announced `[gpu]` batches.
+3. Tampered-source checks invoking each harness entrypoint (`run()` / `launch()` /
+   `run_d2_v1()` / `run_d6_copy_barrier()`) for unannounced loaders and for the six
+   announced hash checks not otherwise covered by batch-local suites, so removing
+   or bypassing any harness loader's SHA-256 check turns at least one test RED
+   without editing any announced batch directory.
 """
 import ast
 import contextlib
-from hashlib import sha256
 import importlib
 import importlib.util
 import io
@@ -36,19 +39,118 @@ from gpurun import run as gpurun_run  # noqa: E402
 from test_v3_batches import batch as v3_batch, runtime as v3_runtime, tensor as v3_tensor  # noqa: E402
 from test_v3_judge import Tile, bindings as v3_bindings  # noqa: E402
 
-# Unannounced batch harnesses under `experiments/interp_gpu/batches/` covered by the #1989 sweep.
-# Announced batches (those with a `[gpu] <batch-id>` issue, including `#1998`
-# `d4-ring-a21-a22-litmus-001`) are intentionally untouched.
-UNANNOUNCED_HARNESS_FILES = (
-    'fp-controls/controls.py',
-    'fp-controls/subnormal.py',
+# Frozen announced batch directories under `experiments/interp_gpu/batches/` mapped to
+# their `[gpu] <batch-id>` announcement issue numbers. The AST guard derives its scan
+# set dynamically from all batch directories minus this explicit exception table so any
+# newly added unannounced batch fails closed.
+# Notably, `t08-producer-fixed-001` (#2015) has already run (`ok=4`) and is frozen with
+# `from triton_dist import nv_utils` at `harness.py:164`; `fp-controls` serves the
+# announced batches `fp-fusion-001` (#2021), `fp-dot-001` (#2022), and `fp-subnormal-001`
+# (#2023) and is frozen at `fork/main` (`subnormal.py` keeps `import triton.language as tl`);
+# `moe-a2a-002` (#2014), `d1-receiver-wrap-001` (#2004), and `d4-ring-a21-a22-litmus-001`
+# (#1998) are also announced and untouched.
+ANNOUNCED_BATCH_EXCEPTIONS = {
+    'd1-receiver-wrap-001': 2004,
+    'd4-ring-a21-a22-litmus-001': 1998,
+    'd6-ag-group-gemm-001': 1986,
+    'deepep-v1-intranode-001': 427,
+    'deepep-v1-intranode-002': 457,
+    'deepep-v1-variant-intranode-001': 711,
+    'deepep-v1-variant-intranode-002': 716,
+    'deepep-v1-variant-intranode-003': 717,
+    'dist-env-check': 393,
+    'dist-env-check-002': 414,
+    'dist-env-check-003': 429,
+    'dist-tutorials-001': 1862,
+    'dist-tutorials-002': 1863,
+    'env-check-multinode-001': 394,
+    'env-check-tilelang-001': 377,
+    'env-check-tilescale-001': 378,
+    'env-check-tilescale-deepep-001': 415,
+    'env-check-triton-001': 364,
+    'env-check-triton-dist-001': 376,
+    'fp-controls': (2021, 2022, 2023),
+    'fp-dot-001': 2022,
+    'fp-fusion-001': 2021,
+    'fp-subnormal-001': 2023,
+    'internode-logical-ag03-001': 434,
+    'internode-logical-ag03-2x2-001': 466,
+    'internode-logical-env-001': 416,
+    'internode-logical-env-002': 430,
+    'internode-logical-rs06-001': 435,
+    'internode-logical-rs06-2x2-002': 511,
+    'moe-a2a-001': 1961,
+    'moe-a2a-002': 2014,
+    'moe-coop-launch-001': 1861,
+    'moe-coop-launch-002': 1909,
+    'moe-coop-launch-003': 1955,
+    'moe-reduce-001': 1962,
+    'seq-full-001': 1597,
+    'seq-smoke-001': 1532,
+    'signal-pointer-compile-001': 935,
+    'signal-wait-nvshmem-365-001': 1895,
+    'smoke-triton-001': 373,
+    'smoke-triton-002': 392,
+    'smoke-triton-003': 413,
+    't08-path-001': 1204,
+    't08-producer-fixed-001': 2015,
+    'tilelang-gemm-smoke-002': 1533,
+    'timing-smoke-001': 1149,
+    'tutorial-03-06': 1864,
+    'tutorial-04-08': 1865,
+    'tutorial01-original-smoke-001': 650,
+    'tutorials-repaired-001': 1894,
+}
+
+EXPECTED_UNANNOUNCED_HARNESS_FILES = {
     'v3-agree-001/softmax.py',
     'v3-dist-001/t07.py',
     'v3-dist-001/t08.py',
     'v3-dist-001/t08_transport.py',
-)
+}
 
 INSTALLED_PACKAGE_ROOTS = ('triton_dist', 'triton', 'tilelang')
+INSTALLED_PARENT_PACKAGES = (
+    'triton_dist',
+    'triton_dist.kernels',
+    'triton_dist.kernels.nvidia',
+    'triton_dist.language',
+    'triton_dist.language.extra',
+    'triton',
+    'triton.language',
+    'triton.language.extra',
+    'triton.language.extra.cuda',
+    'tilelang',
+)
+
+
+def _find_attribute_submodule_import_violations(
+    batches_root,
+    announced_exceptions=ANNOUNCED_BATCH_EXCEPTIONS,
+):
+    """Scan all non-test `.py` files in non-announced batch dirs for attribute submodule imports."""
+    scanned = []
+    violations = []
+    for batch_dir in sorted(batches_root.iterdir()):
+        if not batch_dir.is_dir() or batch_dir.name in announced_exceptions:
+            continue
+        for path in sorted(batch_dir.rglob('*.py')):
+            if path.name.startswith('test_'):
+                continue
+            rel = path.relative_to(batches_root).as_posix()
+            scanned.append(rel)
+            tree = ast.parse(path.read_text(), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if '.' in alias.name and alias.name.split('.', 1)[0] in INSTALLED_PACKAGE_ROOTS:
+                            violations.append(f'{rel}:{node.lineno}: import {alias.name}')
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ''
+                    if mod in INSTALLED_PARENT_PACKAGES:
+                        names = ', '.join(a.name for a in node.names)
+                        violations.append(f'{rel}:{node.lineno}: from {mod} import {names}')
+    return scanned, violations
 
 
 def _load_module_from_path(module_name, path):
@@ -118,32 +220,39 @@ class ShadowedSubmoduleTests(unittest.TestCase):
                 importlib.invalidate_caches()
 
     def test_unannounced_harnesses_avoid_attribute_based_submodule_imports(self):
-        """AST guard: no unannounced batch harness loads an installed submodule via a parent attribute."""
-        violations = []
-        for rel in UNANNOUNCED_HARNESS_FILES:
-            path = BATCHES / rel
-            tree = ast.parse(path.read_text(), filename=str(path))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if '.' in alias.name and alias.name.split('.', 1)[0] in INSTALLED_PACKAGE_ROOTS:
-                            violations.append(f'{rel}:{node.lineno}: import {alias.name}')
-                elif isinstance(node, ast.ImportFrom):
-                    mod = node.module or ''
-                    if mod in (
-                        'triton_dist',
-                        'triton_dist.kernels',
-                        'triton_dist.kernels.nvidia',
-                        'triton_dist.language',
-                        'triton_dist.language.extra',
-                        'triton',
-                        'triton.language',
-                        'triton.language.extra',
-                        'triton.language.extra.cuda',
-                    ):
-                        names = ', '.join(a.name for a in node.names)
-                        violations.append(f'{rel}:{node.lineno}: from {mod} import {names}')
+        """Fail-closed AST guard: no non-announced batch file loads an installed submodule via parent attributes."""
+        batch_dirs = {d.name for d in BATCHES.iterdir() if d.is_dir()}
+        self.assertTrue(
+            set(ANNOUNCED_BATCH_EXCEPTIONS).issubset(batch_dirs),
+            f'unknown announced batch exceptions: {sorted(set(ANNOUNCED_BATCH_EXCEPTIONS) - batch_dirs)}',
+        )
+        scanned, violations = _find_attribute_submodule_import_violations(BATCHES)
+        self.assertTrue(
+            EXPECTED_UNANNOUNCED_HARNESS_FILES.issubset(scanned),
+            f'missing expected unannounced harnesses from scan: '
+            f'{sorted(EXPECTED_UNANNOUNCED_HARNESS_FILES - set(scanned))}',
+        )
         self.assertEqual(violations, [])
+
+    def test_ast_guard_fails_closed_on_new_unannounced_batch(self):
+        """A hypothetical new batch dir with attribute-based submodule imports is caught automatically."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_batches = Path(tmp)
+            new_batch = tmp_batches / 'new-unannounced-batch-001'
+            new_batch.mkdir()
+            (new_batch / 'harness.py').write_text(
+                'from triton_dist import nv_utils\n'
+                'import triton_dist.kernels.nvidia.reduce_scatter as rs\n'
+            )
+            scanned, violations = _find_attribute_submodule_import_violations(tmp_batches)
+        self.assertEqual(scanned, ['new-unannounced-batch-001/harness.py'])
+        self.assertEqual(
+            violations,
+            [
+                'new-unannounced-batch-001/harness.py:1: from triton_dist import nv_utils',
+                'new-unannounced-batch-001/harness.py:2: import triton_dist.kernels.nvidia.reduce_scatter',
+            ],
+        )
 
     def test_v3_t07_and_t08_run_with_shadowed_triton_dist_submodules(self):
         """V3 T07 and T08 harnesses resolve triton_dist submodules even when shadowed on parent packages."""
@@ -186,8 +295,8 @@ class ShadowedSubmoduleTests(unittest.TestCase):
         self.assertGreater(len(t08_calls), 0)
         t08_mods['triton_dist.utils'].finalize_distributed.assert_called_once_with()
 
-    def test_softmax_and_subnormal_resolve_shadowed_triton_submodules(self):
-        """Unannounced Triton harnesses resolve `triton.language` and `libdevice` under parent shadowing."""
+    def test_softmax_resolves_shadowed_triton_submodules(self):
+        """Unannounced Triton harness resolves `triton.language` and `libdevice` under parent shadowing."""
         mods = v3_runtime([])
         mods['triton'].language = _shadow_fn
         mods['triton.language.extra.cuda'].libdevice = _shadow_fn
@@ -196,48 +305,119 @@ class ShadowedSubmoduleTests(unittest.TestCase):
             self.assertIs(softmax.tl, mods['triton.language'])
             self.assertIs(softmax.libdevice, mods['triton.language.extra.cuda.libdevice'])
 
-        subnormal = _load_module_from_path('_sweep_fp_subnormal_shadow', BATCHES / 'fp-controls/subnormal.py')
-        triton_mod = types.ModuleType('triton')
-        triton_lang = types.ModuleType('triton.language')
-        triton_mod.language = _shadow_fn
-        meta = types.SimpleNamespace(
-            enable_fp_fusion=True,
-            default_dot_input_precision='tf32',
-            num_warps=4,
-            num_stages=2,
-        )
-        launched = []
-
-        class _FakeKernel:
-            def __init__(self, fn):
-                self.fn = fn
-
-            def __getitem__(self, grid):
-                def _call(*args, **kwargs):
-                    launched.append((self.fn.__name__, grid, kwargs))
-                    return types.SimpleNamespace(metadata=meta)
-                return _call
-
-        triton_mod.jit = lambda fn: _FakeKernel(fn)
-        fake_torch = types.SimpleNamespace(
-            int32='int32',
-            float32='float32',
-            tensor=lambda data, dtype, device: types.SimpleNamespace(view=lambda dt: (data, dt, device)),
-        )
-        outputs = {'add': types.SimpleNamespace(device='cuda:0'),
-                   'mul': None, 'exp': None, 'dot_default': None, 'dot_ieee': None}
-        spec = subnormal.test()
-        with mock.patch.dict(os.environ, TRITON_F32_DEFAULT=''), \
-                mock.patch.dict(sys.modules, {'torch': fake_torch, 'triton': triton_mod,
-                                              'triton.language': triton_lang}), \
-                contextlib.redirect_stdout(io.StringIO()):
-            subnormal.launch({}, outputs, spec['launch'])
-        self.assertIs(subnormal.tl, triton_lang)
-        self.assertEqual(len(launched), 1)
-
 
 class TamperedPinnedSourceRunTests(unittest.TestCase):
-    """Every unannounced harness loader with pinned source hashes must raise in `run()`/`launch()` on tampering."""
+    """Every harness loader with pinned source hashes must raise in `run()`/`launch()` on tampering."""
+
+    def _assert_moe_coop_tamper_rejected(self, batch_name, *, mock_load_pinned_module=False):
+        mod_name = f'_sweep_{batch_name.replace("-", "_")}_tamper'
+        harness = _load_module_from_path(mod_name, BATCHES / f'{batch_name}/harness.py')
+        cases = (
+            (
+                'run_d2_v1',
+                harness.run_d2_v1,
+                {'exchanged': types.SimpleNamespace(device='cuda:0')},
+                {'row': 'D2', 'ne': 2, 'tokens_per_split': 2, 'token_len': 64,
+                 'grid_size': 2, 'major_align': 1},
+            ),
+            (
+                'run_d6_copy_barrier',
+                harness.run_d6_copy_barrier,
+                {'copied': types.SimpleNamespace(device='cuda:0')},
+                {'row': 'D6', 'rows': 8, 'K': 64},
+            ),
+        )
+        env = {'LOCAL_WORLD_SIZE': '2', 'LOCAL_RANK': '0'}
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            tampered_utils = tmp_dir / 'utils.py'
+            tampered_common = tmp_dir / 'common_ops.py'
+            tampered_d2 = tmp_dir / 'all_to_all_vdev_2d_offset.py'
+            tampered_d6 = tmp_dir / 'allgather_group_gemm.py'
+            for p in (tampered_utils, tampered_common, tampered_d2, tampered_d6):
+                p.write_bytes(b'# tampered pinned module\n')
+
+            for entry_name, entry_fn, outputs, launch in cases:
+                with self.subTest(entry=entry_name):
+                    fake_torch = types.ModuleType('torch')
+                    fake_triton = types.ModuleType('triton')
+                    fake_triton.__version__ = '3.0.0'
+
+                    td_pkg = types.ModuleType('triton_dist')
+                    td_utils = types.ModuleType('triton_dist.utils')
+                    td_utils.__file__ = str(tampered_utils)
+                    td_utils.support_launch_cooperative_grid = mock.Mock(return_value=True)
+                    td_utils.launch_cooperative_grid_options = mock.Mock(
+                        return_value={'launch_cooperative_grid': True}
+                    )
+                    td_utils.initialize_distributed = mock.Mock(
+                        side_effect=AssertionError('entered distributed init after bypassed hash check')
+                    )
+                    td_utils.finalize_distributed = mock.Mock()
+
+                    kernels_pkg = types.ModuleType('triton_dist.kernels')
+                    nvidia_pkg = types.ModuleType('triton_dist.kernels.nvidia')
+                    common_ops = types.ModuleType('triton_dist.kernels.nvidia.common_ops')
+                    common_ops.__file__ = str(tampered_common)
+                    d2_mod = types.ModuleType('triton_dist.kernels.nvidia.all_to_all_vdev_2d_offset')
+                    d2_mod.__file__ = str(tampered_d2)
+                    d6_mod = types.ModuleType('triton_dist.kernels.nvidia.allgather_group_gemm')
+                    d6_mod.__file__ = str(tampered_d6)
+
+                    td_pkg.utils = td_utils
+                    td_pkg.kernels = kernels_pkg
+                    kernels_pkg.nvidia = nvidia_pkg
+                    nvidia_pkg.common_ops = common_ops
+                    nvidia_pkg.all_to_all_vdev_2d_offset = d2_mod
+                    nvidia_pkg.allgather_group_gemm = d6_mod
+
+                    mods = {
+                        'torch': fake_torch,
+                        'triton': fake_triton,
+                        'triton_dist': td_pkg,
+                        'triton_dist.utils': td_utils,
+                        'triton_dist.kernels': kernels_pkg,
+                        'triton_dist.kernels.nvidia': nvidia_pkg,
+                        'triton_dist.kernels.nvidia.common_ops': common_ops,
+                        'triton_dist.kernels.nvidia.all_to_all_vdev_2d_offset': d2_mod,
+                        'triton_dist.kernels.nvidia.allgather_group_gemm': d6_mod,
+                    }
+                    with contextlib.ExitStack() as stack:
+                        stack.enter_context(mock.patch.dict(sys.modules, mods))
+                        stack.enter_context(mock.patch.dict(os.environ, env))
+                        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                        load_mock = None
+                        if mock_load_pinned_module:
+                            load_mock = stack.enter_context(
+                                mock.patch.object(
+                                    harness,
+                                    'load_pinned_module',
+                                    side_effect=AssertionError(
+                                        'entered load_pinned_module after bypassed verify_pinned_module'
+                                    ),
+                                )
+                            )
+                        with self.assertRaisesRegex(
+                            ValueError,
+                            r'installed triton_dist/utils\.py differs from Triton-distributed 7908e4ea',
+                        ):
+                            entry_fn(0, 2, {}, outputs, launch)
+                        if load_mock is not None:
+                            load_mock.assert_not_called()
+                    td_utils.initialize_distributed.assert_not_called()
+
+    def _seq_full_stub_tensors(self):
+        def _fake_fp32_vec5():
+            return types.SimpleNamespace(
+                shape=(5,),
+                dtype='float32',
+                is_contiguous=lambda: True,
+            )
+
+        fake_torch = types.SimpleNamespace(float32='float32')
+        inputs = {'in_ptr0': _fake_fp32_vec5(), 'in_ptr1': _fake_fp32_vec5()}
+        outputs = {'out_ptr': _fake_fp32_vec5()}
+        return fake_torch, inputs, outputs
 
     def test_v3_t07_run_raises_on_tampered_tutorial(self):
         test = next(t for t in v3_batch('dist')['tests'] if t['id'] == 'V3.7/normal')
@@ -311,6 +491,102 @@ class TamperedPinnedSourceRunTests(unittest.TestCase):
                     mock.patch.object(ctl, 'SEQ', tmp_seq):
                 with self.assertRaisesRegex(ValueError, 'seq-full-001 changed: launch.py'):
                     ctl.launch({}, {}, {'control': 'default', 'compile_options': {}})
+
+    def test_d1_receiver_wrap_001_run_raises_on_tampered_source(self):
+        d1_mod = _load_module_from_path(
+            '_sweep_d1_receiver_wrap_001_tamper',
+            BATCHES / 'd1-receiver-wrap-001/harness.py',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tampered = Path(tmp) / 'all_to_all_single_2d.py'
+            tampered.write_bytes(b'# tampered D1 receiver module\n')
+
+            fake_torch = types.SimpleNamespace(
+                bfloat16='bfloat16',
+                full=mock.Mock(
+                    side_effect=AssertionError('allocated GPU buffer after bypassed check_source')
+                ),
+            )
+            td_pkg = types.ModuleType('triton_dist')
+            kernels_pkg = types.ModuleType('triton_dist.kernels')
+            nvidia_pkg = types.ModuleType('triton_dist.kernels.nvidia')
+            a2a_mod = types.ModuleType('triton_dist.kernels.nvidia.all_to_all_single_2d')
+            a2a_mod.__file__ = str(tampered)
+            td_pkg.kernels = kernels_pkg
+            kernels_pkg.nvidia = nvidia_pkg
+            nvidia_pkg.all_to_all_single_2d = a2a_mod
+
+            mods = {
+                'torch': fake_torch,
+                'triton_dist': td_pkg,
+                'triton_dist.kernels': kernels_pkg,
+                'triton_dist.kernels.nvidia': nvidia_pkg,
+                'triton_dist.kernels.nvidia.all_to_all_single_2d': a2a_mod,
+            }
+            outputs = {'after': types.SimpleNamespace(device='cuda:0')}
+            launch = {'count': d1_mod.MAX_M, 'hidden_dim': 2}
+            with mock.patch.dict(sys.modules, mods), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, 'D1 differs from Triton-distributed 7908e4ea'):
+                    d1_mod.run({}, outputs, launch)
+            fake_torch.full.assert_not_called()
+
+    def test_moe_coop_launch_001_run_raises_on_tampered_installed_module(self):
+        self._assert_moe_coop_tamper_rejected('moe-coop-launch-001')
+
+    def test_moe_coop_launch_002_run_raises_on_tampered_installed_module(self):
+        self._assert_moe_coop_tamper_rejected('moe-coop-launch-002')
+
+    def test_moe_coop_launch_003_run_raises_on_tampered_installed_module(self):
+        self._assert_moe_coop_tamper_rejected('moe-coop-launch-003', mock_load_pinned_module=True)
+
+    def test_seq_full_001_run_raises_on_tampered_spec(self):
+        seq_mod = _load_module_from_path(
+            '_sweep_seq_full_001_spec_tamper',
+            BATCHES / 'seq-full-001/launch.py',
+        )
+        key = 'A1/add_example'
+        fake_torch, inputs, outputs = self._seq_full_stub_tensors()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_specs = Path(tmp)
+            spec_dst = tmp_specs / f'{key}.json'
+            spec_dst.parent.mkdir(parents=True, exist_ok=True)
+            spec_dst.write_bytes((seq_mod.SPECS / f'{key}.json').read_bytes() + b'\n')
+            with mock.patch.dict(sys.modules, {'torch': fake_torch}), \
+                    mock.patch.object(seq_mod, 'SPECS', tmp_specs), \
+                    mock.patch.object(
+                        seq_mod,
+                        'load',
+                        side_effect=AssertionError('loaded kernel after bypassed spec_sha256 check'),
+                    ) as load_mock:
+                with self.assertRaisesRegex(ValueError, f'{key}: changed launch specification'):
+                    seq_mod.run(inputs, outputs, {'spec': key, 'initial': {}})
+                load_mock.assert_not_called()
+
+    def test_seq_full_001_run_raises_on_tampered_kernel_source(self):
+        seq_mod = _load_module_from_path(
+            '_sweep_seq_full_001_source_tamper',
+            BATCHES / 'seq-full-001/launch.py',
+        )
+        key = 'A1/add_example'
+        fake_torch, inputs, outputs = self._seq_full_stub_tensors()
+        real_spec_path = seq_mod.SPECS / f'{key}.json'
+        real_spec = json.loads(real_spec_path.read_text())
+        rel_src = real_spec['kernel']['source'].split('::', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp).resolve()
+            src_dst = tmp_root / rel_src
+            src_dst.parent.mkdir(parents=True, exist_ok=True)
+            src_dst.write_bytes((seq_mod.ROOT / rel_src).read_bytes() + b'\n# tampered\n')
+            with mock.patch.dict(sys.modules, {'torch': fake_torch}), \
+                    mock.patch.object(seq_mod, 'ROOT', tmp_root), \
+                    mock.patch.object(
+                        seq_mod,
+                        'load',
+                        side_effect=AssertionError('loaded kernel after bypassed source_sha256 check'),
+                    ) as load_mock:
+                with self.assertRaisesRegex(ValueError, f'{key}: changed kernel source'):
+                    seq_mod.run(inputs, outputs, {'spec': key, 'initial': {}})
+                load_mock.assert_not_called()
 
 
 if __name__ == '__main__':

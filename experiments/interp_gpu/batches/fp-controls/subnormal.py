@@ -1,5 +1,4 @@
 """FP-15. Report observations on FP32 words, without inferring a device-wide policy."""
-import importlib
 import json
 import os
 import struct
@@ -54,7 +53,7 @@ def launch(inputs, outputs, launch):
     global tl
     import torch
     import triton
-    tl = importlib.import_module('triton.language')
+    import triton.language as tl
 
     if inputs or launch != test()['launch']:
         raise ValueError('unexpected subnormal request')
