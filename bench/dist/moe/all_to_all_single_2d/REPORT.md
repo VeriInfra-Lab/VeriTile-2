@@ -59,7 +59,12 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   exactly one transfer and the additional CTAs emit none. The S4 projection omits read-only
   split metadata and no-event CTAs. `Grid.launch_wide` proves equality to the signed launch,
   so `Grid.wide_correct` inherits both barrier admissions, safety, progress and both S7 results.
-  For `num_sm < W` the routing and thresholds are checked. All-schedule S4 + S7 is still open.
+  [Grid.grid_correct](Proofs/GridJudgment.lean) covers every positive SM count,
+  including `num_sm < W`, at `.ownRank` with the aggregate copy. It gives both
+  admissions, DRF, no fault, completion from every prefix and both S7 layouts
+  under `FitsCapacity`, positive H, fresh middle markers and B3(b) for the
+  local handoff. [Sender.compiled_correct](Proofs/SenderJudgment.lean) carries
+  this result to the compiled sender table given W ≤ 2³¹ and send totals < 2³¹.
 - [Grid.barriers_admitted](Proofs/GridAdmission.lean) proves §5.9 `Call.RunAdmitted`
   for the mid and trailing calls on every reachable prefix of `Grid.launch`, for any grid
   width. The proxy cursor tracks its issued events across segment and fire steps. Each
@@ -90,7 +95,21 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   Both S7 conclusions refer to the original `input_tensor`, with arbitrary initial send data.
   `marker_plan` separately selects the B3(b) handoff to each sender given the corresponding
   `same_rank_current_stream_order`. No host-copy release or acquire is inserted into the
-  S4 suffix. A proof covering the copy and sender in one history remains open.
+  S4 suffix of this model. Separately, [StagedPrefix.compiled_entry](Proofs/StageOrdered.lean)
+  runs the copies and active sender acquires with zeroed staging markers in
+  any rank permutation under the sender bounds. It restores the grid PCs,
+  with local ordering conditional on B3(b). This prefix stops before the puts.
+  The [two-rank client](../../../../tests/lean/dist/D1StagedPrefix.lean)
+  checks one 68-step schedule through both S7 results with the aggregate copy.
+- With the staged memory as the initial state, [Receive.Distributed.execute](Proofs/ReceiveExecution.lean)
+  runs the compiled receive CTAs between the two barriers in any serial
+  permutation. [Shadow.compiled](Proofs/ReceiveShadowPost.lean) gives both S7
+  values and the output frame for every completed interleaving.
+  [Shadow.extend](Proofs/ReceiveFault.lean) excludes faults and extends
+  every reachable prefix to completion. These worker results require
+  a positive SM count, the sender bounds, capacity, fresh middle markers,
+  immutable transposed counts, positive tile height R, 0 < H ≤ cols and
+  (W·M + R − 1)·H < 2³¹. They do not establish DRF for the worker launch.
 - The [client](../../../../tests/lean/dist/D1Grid.lean) checks two puts sharing a threshold
   of two. On the three-CTA grid, one CTA per rank is idle, stale send data 7 becomes 17, both
   proxy plans and the copy acquire occur in a completed run, and remote and self rows return
