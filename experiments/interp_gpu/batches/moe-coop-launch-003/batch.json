@@ -1,0 +1,107 @@
+{
+  "protocol": 1,
+  "batch_id": "moe-coop-launch-003",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Ticket #1922 (owner list 40 item 16; Refs #1698, #1909): protocol 1 distributed probe recording cooperative-launch selection on one NVLink pair (2 local ranks, sm_90, triton-dist at 7908e4ea) for the repository's repaired D2 and D6 MoE source files.",
+    "Scope boundary: this batch records launch selection only. It does not measure residency or the ordering meaning of the grid barrier.",
+    "supersedes is null because moe-coop-launch-002 stays valid for the original pinned Triton-distributed modules.",
+    "Test d2_v1/coop_launch loads bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset_fixed.py (pinned by SHA-256) and exercises Pattern A (kernel parameter launch_cooperative_grid: tl.constexpr = False + host **launch_cooperative_grid_options() at L696) via all_to_all_v_offset_op with grid_size=2 (num_pid != 1 so L273 and the repaired L292 barrier_on_this_grid before the L293-L295 source_offset write-back loop execute).",
+    "Test d6_copy_barrier/coop_launch loads bench/dist/moe/allgather_group_gemm/allgather_group_gemm_fixed.py (pinned by SHA-256) and exercises Pattern B (kernel parameter use_cooperative: tl.constexpr + host use_cooperative=True at L345 and **launch_cooperative_grid_options() at L346) via MoEAllGatherGroupGEMMTensorParallelContext.copy_and_reset_and_barrier_all_triton (grid=(16,), barrier_on_this_grid at L65 and L85).",
+    "Each rank verifies the pinned SHA-256 of the repaired source file plus triton_dist/utils.py and triton_dist/kernels/nvidia/common_ops.py, wraps only the loaded module's kernel binding in its own process to observe unmodified launch kwargs and compiled cooperative metadata, prints lines starting `moe-coop-launch rank <r>:`, and writes the 10-element int32 launch_mode vector plus functional output tensors checked against exact closed forms.",
+    "All judging happens on the development side via experiments/interp_gpu/batches/moe-coop-launch-003/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "d2_v1/coop_launch",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-coop-launch-003/harness.py::run_d2_v1",
+      "launch": {
+        "row": "D2",
+        "ne": 2,
+        "tokens_per_split": 2,
+        "token_len": 64,
+        "grid_size": 2,
+        "major_align": 1
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "exchanged",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 2
+    },
+    {
+      "id": "d6_copy_barrier/coop_launch",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-coop-launch-003/harness.py::run_d6_copy_barrier",
+      "launch": {
+        "row": "D6",
+        "rows": 8,
+        "K": 64
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "copied",
+          "dtype": "fp16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "barrier",
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 2
+    }
+  ]
+}
