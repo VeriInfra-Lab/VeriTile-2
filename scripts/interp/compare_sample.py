@@ -21,7 +21,9 @@ def compare_sample(gpu, ref, u, cdf, *, atol=GATE[0], rtol=GATE[1]):
     """Judge pairwise agreement, without reproducing either side's RNG.
 
     Top-k masking can leave zero-mass bins between neighbouring tokens.
-    Only a flat CDF gives the two choices a shared boundary. Apply the
+    Distinct choices must both have positive mass in the reference CDF.
+    This also rejects bins rounded to zero by underflow. Identical indices
+    still agree. Only a flat intervening CDF gives a shared boundary. Apply the
     float tolerance to the draw, never to the intervening probability.
     On a tie the strict inverse CDF in #226 selects the upper token.
     """
@@ -39,6 +41,8 @@ def compare_sample(gpu, ref, u, cdf, *, atol=GATE[0], rtol=GATE[1]):
         return True
     lo, hi = sorted((gpu, ref))
     boundary = cdf[lo]
+    if boundary == (cdf[lo - 1] if lo else 0) or cdf[hi] == cdf[hi - 1]:
+        return False
     if boundary != cdf[hi - 1]:
         return False
     return abs(u - boundary) <= atol + rtol * boundary

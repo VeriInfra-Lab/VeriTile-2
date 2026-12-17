@@ -1,4 +1,5 @@
 """Exercise the same-draw comparator and its command-line entry point."""
+from itertools import accumulate, permutations, product
 import json
 import math
 from pathlib import Path
@@ -33,6 +34,33 @@ class SampleComparison(unittest.TestCase):
         self.assertFalse(compare_sample(1, 4, 0.52, cdf))
         self.assertFalse(compare_sample(0, 4, 0.125, cdf))
 
+    def test_masked_endpoints(self):
+        for cdf, masked, other, draw in [
+            ([0.5, 0.5, 1.0], 1, 0, 0.5),
+            ([0.5, 0.5, 1.0], 1, 2, 0.5),
+            ([0.5, 0.5, 0.5, 1.0], 1, 3, 0.5),
+            ([0, 1], 0, 1, 0),
+            ([1, 1], 1, 0, math.nextafter(1, 0)),
+        ]:
+            self.assertTrue(compare_sample(masked, masked, draw, cdf))
+            self.assertFalse(compare_sample(masked, other, draw, cdf))
+            self.assertFalse(compare_sample(other, masked, draw, cdf))
+
+    def test_small_distributions(self):
+        # Independent oracle using bin weights, with four units across six bins.
+        for weights in product(range(5), repeat=6):
+            if sum(weights) != 4:
+                continue
+            cdf = [x / 4 for x in accumulate(weights)]
+            for gpu, ref in permutations(range(6), 2):
+                lo, hi = sorted((gpu, ref))
+                neighbours = (weights[lo] > 0 and weights[hi] > 0
+                              and sum(weights[lo + 1:hi]) == 0)
+                for step in range(8):
+                    expected = neighbours and step == 2 * sum(weights[:lo + 1])
+                    self.assertEqual(compare_sample(gpu, ref, step / 8, cdf, atol=0, rtol=0),
+                                     expected, (weights, gpu, ref, step))
+
     def test_last_representable_draw_inside_tolerance(self):
         def agrees(draw):
             return compare_sample(0, 1, draw, [0.5, 1.0], atol=1/64, rtol=0)
@@ -62,6 +90,8 @@ class SampleComparison(unittest.TestCase):
                 ([0.5, 1.0], 1, 2),
                 ([0.5, 0.5, 1.0], 0.5, 0),
                 ([0.5, 0.501, 1.0], 0.5, 1),
+                ([0, 1.0], 0, 1),
+                ([1.0, 1.0], 0.999, 1),
             ]:
                 path.write_text(json.dumps(dict(gpu=len(cdf) - 1, ref=0, u=u, cdf=cdf)))
                 result = subprocess.run(
