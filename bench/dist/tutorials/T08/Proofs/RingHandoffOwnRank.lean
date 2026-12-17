@@ -1519,8 +1519,9 @@ theorem ring_gemm_reduce_scatter_ownRank {K : Nat} (w : CellWrites)
 at `reach := .ownRank`: full `ImplementsAll` judgment (`SoundLaunch`, `DRF`, fault freedom,
 S7 `ringOrder` outputs, and untouched-cell frame). Drops the 3rd postcondition conjunct of
 signed row 180 (`∀ (s r' : Fin 4) (q : Bool), ..., ∀ p : Addr, HB ... f.history p iProd iOut`),
-which is strictly `.global`-only when `r' ≠ s` across multi-hop `.shmem` edges under
-`Mode.Pairs .ownRank`; same-rank producer-to-K21 `HB` and per-hop own-rank `HB` hold separately
+which is not proved at `.ownRank`: `Mode.Pairs .ownRank` restricts each `.shmem` edge to
+cells of the acquiring rank, so the row-180 proof route does not carry over; same-rank
+producer-to-K21 `HB` and per-hop own-rank `HB` hold separately
 in `ring_same_rank_hb_ownRank` and `ring_hop_hb_ownRank`. -/
 theorem ring_implements_all_ownRank {w vals init}
     (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :

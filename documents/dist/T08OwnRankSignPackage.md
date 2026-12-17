@@ -2,21 +2,21 @@
 
 ### 要你看的地方
 
-1. 按 `#1794` 决定（选项 (a)），本草案在已签 `.global` 行 `179–185` 旁新增 `7` 条 T08（`K19`/`K21`）`ownRank` 伴随定理，行号按协调者签字顺序分配为 **`<ID_1>..<ID_7>`**（当前 `main` `57dd8fa54` 已包含 D4/T07/D5 `325–342` 并止于第 `342` 行）。
-2. 基线为 `fork/main` `57dd8fa54`（`FrozenStatements.tsv` `342` 行/`334` 条，`FrozenDefinitions.tsv` `5,458` 行/`5,455` 条，`FrozenWitnesses.tsv` `339` 行，`SourceTrustPrints.tsv` `142` 行/`140` 条至 ID `342`）；全部已签行 `179–185` 与冻结表零改动。
+1. 按 `#1794` 决定（选项 (a)），本草案在已签 `.global` 行 `179–185` 旁新增 `7` 条 T08（`K19`/`K21`）`ownRank` 伴随定理，行号按协调者签字顺序分配为 **`<OWN_1>..<OWN_7>`**（当前 `main` `1a3604f58` 已包含 D4/T07/D5 `325–342` 并止于第 `342` 行）。
+2. 基线为 `fork/main` `1a3604f58`（`FrozenStatements.tsv` `342` 行/`334` 条，`FrozenDefinitions.tsv` `5,458` 行/`5,455` 条，`FrozenWitnesses.tsv` `339` 行，`SourceTrustPrints.tsv` `142` 行/`140` 条至 ID `342`）；全部已签行 `179–185` 与冻结表零改动。
 3. 行 `180`（`ring_implements_all`）伴随定理 `ring_implements_all_ownRank` **移除了原后置条件的第 3 个合取项**（跨 rank 全地址 happens-before `∀ (s r' : Fin 4) (q : Bool), ..., ∀ p : Addr, HB ... f.history p iProd iOut`），原因是该合取项在 `.ownRank` 下未证明：`Mode.Pairs .ownRank` 将每条 `.shmem` 同步边限制在接收方本 rank 的单元上（`p.space = .global b.rankOf`），因此行 `180` 的多跳证明路径无法直接沿用；`DRF`、无故障及 S7 `ringOrder` 输出与 frame 均完整保留，同 rank 及单跳 own-rank `HB` 另由辅助定理 `ring_same_rank_hb_ownRank` 与 `ring_hop_hb_ownRank` 证出。
 4. 其余 `6` 条伴随定理（对应行 `179, 181–185`）除将 `launch` 替换为 `launchOwnRank`（仅置 `reach := .ownRank`）外与原声明完全一致；定义闭包 `1,170` 项中 `1,169` 项与 `FrozenDefinitions.tsv` 字节一致（`0` 变更），仅新增 `1` 项定义（`launchOwnRank`）。
-5. 全部 `7` 条候选定理与 `6` 条客户端见证定理均通过 `#axiomsClean`，且 `#print_trust_assumptions` 经 `#guard_msgs` 固定为 `none`（与行 `179–185` 一致；签入时 `SourceTrust.tsv:22–23` 拟将 `signed_ids` 追加 `,<ID_1>-<ID_7>`）；`0` 处 ML1 位点，`0` 处 `CountingEdge`。
-6. 与开放中的 `#1824`（A24）交互说明：本草案基于 `#1824` 合入前的 `fork/main` `57dd8fa54`；行 `180–181` 伴随定理是否携带 `(_hA24 : Assumption.t08_ring_wait_acquire)`（决策 D1）及是否保留同 rank `r' = s` 合取项（决策 D2）待签字人决定后按答复更新。
+5. 全部 `7` 条候选定理与 `6` 条客户端见证定理均通过 `#axiomsClean`，且 `#print_trust_assumptions` 经 `#guard_msgs` 固定为 `none`（与行 `179–185` 一致；签入时 `SourceTrust.tsv:22–23` 拟将 `signed_ids` 追加 `,<OWN_1>-<OWN_7>`）；`0` 处 ML1 位点，`0` 处 `CountingEdge`。
+6. 与开放中的 `#1824`（A24）交互说明：本草案基于 `#1824` 合入前的 `fork/main` `1a3604f58`；行 `180–181` 伴随定理是否携带 `(_hA24 : Assumption.t08_ring_wait_acquire)`（决策 D1）及是否保留同 rank `r' = s` 合取项（决策 D2）待签字人决定后按答复更新。
 7. 保留全部 T08 单次清零调用模型边界与局限（单节点 `N = 4`、`2` 列、S3 实数算术无浮点舍入声明、手工融合单 CTA 环模型；对照用的 `ring_reduce_scatter_repaired.py` 属于 our own newly written single-CTA fused ring, not the upstream form）；零 `open private` 公共客户端提供全部 `7` 条伴随定理的非空具体见证。
 
 ## For the owner
 
 1. [Issue #1794](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1794) (`[list 39 10(i)] Visibility reach: try ownRank on the 8 global rows and the D4 A2A launch`) tests whether the T08 (`K19` / `K21`, signed rows `179–185`) single-node `N = 4` repaired ring proofs work at `reach := .ownRank` rather than `reach := .global`. Following Option (a) on `#1794`, this draft package proposes **seven additional theorems** in `bench.dist.tutorials.T08.Proofs.RingHandoffOwnRank`, sitting **beside** the seven unchanged signed `.global` rows (`documents/dist/FrozenStatements.tsv:179–185`). All seven candidate theorems are unsigned.
-2. The evidence base commit is `fork/main` [`57dd8fa54`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/57dd8fa54796e322586fffa0ae1a9207cbd905ab). At that base, `documents/dist/FrozenStatements.tsv` has `342` lines (`334` rows, ending at line `342` after D4/T07/D5 own-rank rows `325–342`), `documents/dist/SourceTrustPrints.tsv` has `142` lines (`140` prints ending at stable ID `342`), `documents/dist/FrozenWitnesses.tsv` has `339` lines (`334` rows), and `documents/dist/FrozenDefinitions.tsv` has `5,458` lines (`5,455` recorded definitions per `check_frozen_base.py`). The seven proposed rows/IDs are assigned in the coordinator's signing order as **`<ID_1>..<ID_7>`**.
+2. The evidence base commit is `fork/main` [`1a3604f58`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/1a3604f58796e322586fffa0ae1a9207cbd905ab). At that base, `documents/dist/FrozenStatements.tsv` has `342` lines (`334` rows, ending at line `342` after D4/T07/D5 own-rank rows `325–342`), `documents/dist/SourceTrustPrints.tsv` has `142` lines (`140` prints ending at stable ID `342`), `documents/dist/FrozenWitnesses.tsv` has `339` lines (`334` rows), and `documents/dist/FrozenDefinitions.tsv` has `5,458` lines (`5,455` recorded definitions per `check_frozen_base.py`). The seven proposed rows/IDs are assigned in the coordinator's signing order as **`<OWN_1>..<OWN_7>`**.
 3. `launchOwnRank w vals` (`{ launch w vals with reach := .ownRank }`) matches `RingHandoff.launch w vals` on every field except `reach := .ownRank`. All producer-to-consumer publication edges (`prodStore` → `prodRmw` → `prodSet` → `waitIn`) use GPU-scope atomics on the same rank `r` (reach-independent under `Mode.Pairs`), and every cross-rank ring delivery handoff (`ringTransfer (fromRank r) k` → `waitRedEmit r s` → `K21`) synchronizes on `redAddr r s q`, which lies on the acquiring agent's own rank (`p.space = .global (ring r).rankOf`). The proof uses **0 `CountingEdge`s** (`scripts/check_counting_edges.py` exit `0`) and **0 `.atomic .sys` accesses** (**0 ML1 sites**, `scripts/check_sys_transfer_launches.py` exit `0`, `scripts/sys-transfer-launches.tsv` unchanged).
 4. **Row 180 companion (`ring_implements_all_ownRank`) — what was removed and why:** signed row `180` (`RingHandoff.ring_implements_all`) carries a 3rd postcondition conjunct `∀ (s r' : Fin 4) (q : Bool), ∃ (iProd iOut : Nat), iProd < iOut ∧ f.history[iProd]? = some (.segment (prod r' s q) ∅ {inAddr r' s q}) ∧ f.history[iOut]? = some (.segment (ring s) ... {outAddr s Bool.false, outAddr s Bool.true}) ∧ ∀ p : Addr, HB ... f.history p iProd iOut`. That conjunct is not proved at `.ownRank`: `Mode.Pairs .ownRank` restricts each `.shmem` edge to cells of the acquiring rank (`p.space = .global b.rankOf`), so the row-180 proof route does not carry over. `ring_implements_all_ownRank` therefore removes that 3rd conjunct while keeping `Safe` (`SoundLaunch`, `DRF`, fault freedom), S7 `ringOrder` outputs on all 4 ranks and both columns, and untouched-cell frame. That removed conjunct is unused by `DRF`, `noFault`, or output/frame correctness; same-rank producer-to-K21 `HB` (`ring_same_rank_hb_ownRank`) and per-hop own-rank delivery-to-K21 `HB` (`ring_hop_hb_ownRank`, for `p.space = .global r.val`) are proved as auxiliary theorems in the same module.
-5. **Interaction with `#1824` (A24):** this draft package is based on `fork/main` (`57dd8fa54`) prior to `#1824` (which proposes registering A24 on T08 rows `180–181`). If `#1824` lands before or alongside this package, the companions of rows `180` and `181` (`ring_implements_all_ownRank` and `ring_completes_ownRank`) can take `(_hA24 : Assumption.t08_ring_wait_acquire)` identically to `#1824` without changing any proof step.
+5. **Interaction with `#1824` (A24):** this draft package is based on `fork/main` (`1a3604f58`) prior to `#1824` (which proposes registering A24 on T08 rows `180–181`). If `#1824` lands before or alongside this package, the companions of rows `180` and `181` (`ring_implements_all_ownRank` and `ring_completes_ownRank`) can take `(_hA24 : Assumption.t08_ring_wait_acquire)` identically to `#1824` without changing any proof step.
 6. Keep all seven existing signed `.global` rows (`179–185`) unchanged. The seven new `ownRank` rows sit **beside** them under the same repaired single-node `N = 4` model limits (one call starting from cleared flags per Q6 (a); repeated calls remain outside scope in `#1274`; fixed `4`-rank × `4`-segment × `2`-column geometry; producers start at post-GEMM scalar stores `prodStoreSeg`; K21 with its own constexpr `N = 2` (`num_programs = 1, BLOCK_SIZE = 2`); fused device-CTA ring model standing in for host stream order so a host-driven deployment requires `same_rank_current_stream_order`; dtype-erased S3 real arithmetic with no floating-point rounding claim; the separate standalone `#1314` kernel `ring_reduce_scatter_repaired.py` is our own newly written single-CTA fused ring, not the upstream form, and on `main` carries a per-CTA solo-execution correspondence check (a launch-level theorem is proposed in `#1859` / PR `#1898`).)
 
 ## Exact candidates
@@ -231,27 +231,27 @@ for n in sorted(deps.keys() - old.keys()):
 
 | Proposed `FrozenStatements.tsv` line (assigned in signing order) | Signed `.global` counterpart | Candidate theorem | Proposed SHA-256 |
 | --- | --- | --- | --- |
-| `<ID_1>` | Row 179 | `VeriTile.Bench.T08.RingHandoffOwnRank.ring_gemm_reduce_scatter_ownRank` | `d028acc60de6221857bbcb941ed5a83758c1d3690263ad1996f5bdbc284e3c47` |
-| `<ID_2>` | Row 180 | `VeriTile.Bench.T08.RingHandoffOwnRank.ring_implements_all_ownRank` | `4ff9fc85b30ceb483dc0778de8b715222c52d4d047a7c9de777b750e5301ea89` |
-| `<ID_3>` | Row 181 | `VeriTile.Bench.T08.RingHandoffOwnRank.ring_completes_ownRank` | `fa5e4b5cfe390ffd3684f93f943c19fdca44051b08e812c0ab01752f2cb31575` |
-| `<ID_4>` | Row 182 | `VeriTile.Bench.T08.RingHandoffOwnRank.ring_can_complete_from_every_prefix_ownRank` | `2909298ad994f1b5133a39ec143698f83dfe5f87fc76042d37ccef0baed39585` |
-| `<ID_5>` | Row 183 | `VeriTile.Bench.T08.RingHandoffOwnRank.no_early_ring_before_counter_ownRank` | `70912db5102b1745b2e1d34a93d789ca63cdcb551f49482f9213d0e84b639342` |
-| `<ID_6>` | Row 184 | `VeriTile.Bench.T08.RingHandoffOwnRank.no_early_k21_before_delivery_ownRank` | `faf19e0f211a5157cf705864202040095dae7eb34b543daff886558460e673d7` |
-| `<ID_7>` | Row 185 | `VeriTile.Bench.T08.RingHandoffOwnRank.stale_inFlag_allows_early_ring_ownRank` | `5dcc8e193d2f4532f26468b95058cd4742f8f4f8bd4d1cb0af93afba1005b55c` |
+| `<OWN_1>` | Row 179 | `VeriTile.Bench.T08.RingHandoffOwnRank.ring_gemm_reduce_scatter_ownRank` | `d028acc60de6221857bbcb941ed5a83758c1d3690263ad1996f5bdbc284e3c47` |
+| `<OWN_2>` | Row 180 | `VeriTile.Bench.T08.RingHandoffOwnRank.ring_implements_all_ownRank` | `4ff9fc85b30ceb483dc0778de8b715222c52d4d047a7c9de777b750e5301ea89` |
+| `<OWN_3>` | Row 181 | `VeriTile.Bench.T08.RingHandoffOwnRank.ring_completes_ownRank` | `fa5e4b5cfe390ffd3684f93f943c19fdca44051b08e812c0ab01752f2cb31575` |
+| `<OWN_4>` | Row 182 | `VeriTile.Bench.T08.RingHandoffOwnRank.ring_can_complete_from_every_prefix_ownRank` | `2909298ad994f1b5133a39ec143698f83dfe5f87fc76042d37ccef0baed39585` |
+| `<OWN_5>` | Row 183 | `VeriTile.Bench.T08.RingHandoffOwnRank.no_early_ring_before_counter_ownRank` | `70912db5102b1745b2e1d34a93d789ca63cdcb551f49482f9213d0e84b639342` |
+| `<OWN_6>` | Row 184 | `VeriTile.Bench.T08.RingHandoffOwnRank.no_early_k21_before_delivery_ownRank` | `faf19e0f211a5157cf705864202040095dae7eb34b543daff886558460e673d7` |
+| `<OWN_7>` | Row 185 | `VeriTile.Bench.T08.RingHandoffOwnRank.stale_inFlag_allows_early_ring_ownRank` | `5dcc8e193d2f4532f26468b95058cd4742f8f4f8bd4d1cb0af93afba1005b55c` |
 
 ### Definition closure diff
 
-Of **1,170** reachable definitions across the seven candidates, **1,169** match `documents/dist/FrozenDefinitions.tsv` byte-for-byte (`5,455` recorded definitions at `57dd8fa54`, `0` mismatches), and **1** definition is newly covered:
+Of **1,170** reachable definitions across the seven candidates, **1,169** match `documents/dist/FrozenDefinitions.tsv` byte-for-byte (`5,455` recorded definitions at `1a3604f58`, `0` mismatches), and **1** definition is newly covered:
 
 | New definition | Proposed SHA-256 |
 | --- | --- |
 | `VeriTile.Bench.T08.RingHandoffOwnRank.launchOwnRank` | `a5142b6d8048a8e6be284337c4ee9af5476697a3ba406aa631f4192f2bb5d7e8` |
 
-### Proposed signing rows (at `fork/main` `57dd8fa54`)
+### Proposed signing rows (at `fork/main` `1a3604f58`)
 
-The entries below are proposals only. Replace `<date>` with the signing date and `<ID_1>..<ID_7>` with the assigned `FrozenStatements.tsv` append lines in the coordinator's signing order (on `57dd8fa54`, `FrozenStatements.tsv` has `342` lines / `334` rows, ending at line `342`).
+The entries below are proposals only. Replace `<date>` with the signing date and `<OWN_1>..<OWN_7>` with the assigned `FrozenStatements.tsv` append lines in the coordinator's signing order (on `1a3604f58`, `FrozenStatements.tsv` has `342` lines / `334` rows, ending at line `342`).
 
-**`documents/dist/FrozenStatements.tsv`** — append 7 tab-separated rows at assigned lines **`<ID_1>..<ID_7>`**:
+**`documents/dist/FrozenStatements.tsv`** — append 7 tab-separated rows at assigned lines **`<OWN_1>..<OWN_7>`**:
 
 ```text
 VeriTile.Bench.T08.RingHandoffOwnRank.ring_gemm_reduce_scatter_ownRank	bench.dist.tutorials.T08.Proofs.RingHandoffOwnRank	d028acc60de6221857bbcb941ed5a83758c1d3690263ad1996f5bdbc284e3c47	<date>, #1794 Option (a), T08 (K19/K21) ownRank companion sitting beside signed row 179 (single-node N = 4 repaired ring on launchOwnRank, reach := .ownRank, one call from cleared flags, S7 gemmReduceScatter and frame, trust none)
@@ -263,13 +263,13 @@ VeriTile.Bench.T08.RingHandoffOwnRank.no_early_k21_before_delivery_ownRank	bench
 VeriTile.Bench.T08.RingHandoffOwnRank.stale_inFlag_allows_early_ring_ownRank	bench.dist.tutorials.T08.Proofs.RingHandoffOwnRank	5dcc8e193d2f4532f26468b95058cd4742f8f4f8bd4d1cb0af93afba1005b55c	<date>, #1794 Option (a), T08 (K19/K21) ownRank companion sitting beside signed row 185 (stale-flag negative witness on launchOwnRank, reach := .ownRank, trust none)
 ```
 
-**`documents/dist/FrozenDefinitions.tsv`** — append 1 new tab-separated row (leave the 1,169 shared entries unchanged; base `57dd8fa54` holds `5,458` lines / `5,455` recorded definitions):
+**`documents/dist/FrozenDefinitions.tsv`** — append 1 new tab-separated row (leave the 1,169 shared entries unchanged; base `1a3604f58` holds `5,458` lines / `5,455` recorded definitions):
 
 ```text
 VeriTile.Bench.T08.RingHandoffOwnRank.launchOwnRank	a5142b6d8048a8e6be284337c4ee9af5476697a3ba406aa631f4192f2bb5d7e8
 ```
 
-**`documents/dist/FrozenWitnesses.tsv`** — append 7 tab-separated rows (base `57dd8fa54` holds `339` lines / `334` rows):
+**`documents/dist/FrozenWitnesses.tsv`** — append 7 tab-separated rows (base `1a3604f58` holds `339` lines / `334` rows):
 
 ```text
 VeriTile.Bench.T08.RingHandoffOwnRank.ring_gemm_reduce_scatter_ownRank	VeriTile.Tests.T08RingHandoffOwnRank.concrete_ring_judgments_ownRank	tests.lean.dist.Tutorial08RingHandoffOwnRank	On a four-rank fixture at reach := .ownRank with K = 2 where every rank and both contraction lanes contribute distinct nonzero products (A p (r,k) = 1+p+r+2*k, B p (k,c) = 1+p+k+c), from cleared flags and the K21 registers, every completed run leaves 98, 126, 122, 158, 146, 190, 170, 222 in the eight output cells (rank 0..3, column 0/1; every input, intermediate, and output is BF16-representable), equal to signed gemmReduceScatter and to the cross-rank sum, and the untouched neighbour cell keeps 42. Real-valued S3 cells; no floating-point rounding claim.
@@ -281,18 +281,18 @@ VeriTile.Bench.T08.RingHandoffOwnRank.no_early_k21_before_delivery_ownRank	VeriT
 VeriTile.Bench.T08.RingHandoffOwnRank.stale_inFlag_allows_early_ring_ownRank	VeriTile.Tests.T08RingHandoffOwnRank.concrete_stale_flag_negative_ownRank	tests.lean.dist.Tutorial08RingHandoffOwnRank	With a stale ready word 1 and pre-store sentinels 99/101 under launchOwnRank, ring 0 forwards 99 and 101 into rank 3's reduction buffer and sets redFlag = 1 before any producer steps.
 ```
 
-**`documents/dist/SourceTrustPrints.tsv`** — append 7 rows with stable IDs `<ID_1>..<ID_7>` matching the assigned `FrozenStatements.tsv` append lines (base `57dd8fa54` holds `142` lines / `140` prints ending at ID `342`):
+**`documents/dist/SourceTrustPrints.tsv`** — append 7 rows with stable IDs `<OWN_1>..<OWN_7>` matching the assigned `FrozenStatements.tsv` append lines (base `1a3604f58` holds `142` lines / `140` prints ending at ID `342`):
 
 ```text
-<ID_1>	VeriTile.Bench.T08.RingHandoffOwnRank.ring_gemm_reduce_scatter_ownRank	none
-<ID_2>	VeriTile.Bench.T08.RingHandoffOwnRank.ring_implements_all_ownRank	none
-<ID_3>	VeriTile.Bench.T08.RingHandoffOwnRank.ring_completes_ownRank	none
-<ID_4>	VeriTile.Bench.T08.RingHandoffOwnRank.ring_can_complete_from_every_prefix_ownRank	none
-<ID_5>	VeriTile.Bench.T08.RingHandoffOwnRank.no_early_ring_before_counter_ownRank	none
-<ID_6>	VeriTile.Bench.T08.RingHandoffOwnRank.no_early_k21_before_delivery_ownRank	none
-<ID_7>	VeriTile.Bench.T08.RingHandoffOwnRank.stale_inFlag_allows_early_ring_ownRank	none
+<OWN_1>	VeriTile.Bench.T08.RingHandoffOwnRank.ring_gemm_reduce_scatter_ownRank	none
+<OWN_2>	VeriTile.Bench.T08.RingHandoffOwnRank.ring_implements_all_ownRank	none
+<OWN_3>	VeriTile.Bench.T08.RingHandoffOwnRank.ring_completes_ownRank	none
+<OWN_4>	VeriTile.Bench.T08.RingHandoffOwnRank.ring_can_complete_from_every_prefix_ownRank	none
+<OWN_5>	VeriTile.Bench.T08.RingHandoffOwnRank.no_early_ring_before_counter_ownRank	none
+<OWN_6>	VeriTile.Bench.T08.RingHandoffOwnRank.no_early_k21_before_delivery_ownRank	none
+<OWN_7>	VeriTile.Bench.T08.RingHandoffOwnRank.stale_inFlag_allows_early_ring_ownRank	none
 ```
 
-**`documents/dist/SourceTrust.tsv`** — on lines `22` (K19) and `23` (K21), append `,<ID_1>-<ID_7>` to `signed_ids` (`179-185,<ID_1>-<ID_7>` in coordinator signing order); `in_trust_print` (`-`) remains unchanged unless `#1824` (A24) lands first and owner decision D1 selects option (a).
+**`documents/dist/SourceTrust.tsv`** — on lines `22` (K19) and `23` (K21), append `,<OWN_1>-<OWN_7>` to `signed_ids` (`179-185,<OWN_1>-<OWN_7>` in coordinator signing order); `in_trust_print` (`-`) remains unchanged unless `#1824` (A24) lands first and owner decision D1 selects option (a).
 
 This draft sign package records no signature and modifies no frozen table.
