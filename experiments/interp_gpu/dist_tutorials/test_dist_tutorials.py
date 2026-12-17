@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline unit tests for `dist-tutorials-001` (#143): no GPU, torch, or NVSHMEM required."""
 import copy
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import types
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -152,102 +154,186 @@ class BatchManifestTests(unittest.TestCase):
 
 
 class HarnessTests(unittest.TestCase):
+    @staticmethod
+    def _write_stub_utils(tmp_dir, content=b'# stub triton_dist/utils.py\n'):
+        path = Path(tmp_dir) / 'utils.py'
+        path.write_bytes(content)
+        return path, sha256(content).hexdigest()
+
     def test_t01_harness_abi_and_cleanup_both_variants(self):
-        for variant in ('original', 'fixed'):
-            for rank in range(2):
-                with self.subTest(variant=variant, rank=rank):
-                    runtime = mock.MagicMock()
-                    torch = mock.MagicMock()
-                    runtime.initialize_distributed.return_value = SimpleNamespace(rank=lambda: rank, size=lambda: 2)
-                    queue, signal = mock.Mock(), mock.Mock()
-                    runtime.nvshmem_create_tensor.side_effect = [queue, signal]
-                    kernel = mock.MagicMock()
-                    inputs = {'send0': object(), 'send1': object()}
-                    outputs = {'received': object(), 'signal': mock.Mock()}
-                    launch = {'variant': variant, **harness.T01_DEFAULTS}
-                    with mock.patch.dict(sys.modules, {'torch': torch, 'triton_dist.utils': runtime}), \
-                            mock.patch.dict(os.environ, {'LOCAL_WORLD_SIZE': '2'}), \
-                            mock.patch.object(harness, 'pinned_t01_kernel', return_value=kernel) as loader:
-                        harness.run_tutorial01(rank, 2, inputs, outputs, launch)
-                    loader.assert_called_once_with(variant)
-                    kernel.__getitem__.assert_called_once_with((20,))
-                    kernel.__getitem__.return_value.assert_called_once_with(
-                        rank, 2, inputs[f'send{rank}'], outputs['received'],
-                        2025, queue, signal, 32, 128, 16, 4, num_warps=4,
-                    )
-                    queue.fill_.assert_called_once_with(-1)
-                    signal.fill_.assert_called_once_with(0)
-                    outputs['signal'].copy_.assert_called_once_with(signal)
-                    self.assertEqual(runtime.nvshmem_barrier_all_on_stream.call_count, 2)
-                    self.assertEqual(runtime.nvshmem_free_tensor_sync.call_args_list,
-                                     [mock.call(signal), mock.call(queue)])
-                    runtime.finalize_distributed.assert_called_once()
+        with tempfile.TemporaryDirectory() as tmp:
+            utils_path, utils_sha = self._write_stub_utils(tmp)
+            for variant in ('original', 'fixed'):
+                for rank in range(2):
+                    with self.subTest(variant=variant, rank=rank):
+                        runtime = mock.MagicMock()
+                        runtime.__file__ = str(utils_path)
+                        torch = mock.MagicMock()
+                        runtime.initialize_distributed.return_value = SimpleNamespace(rank=lambda: rank, size=lambda: 2)
+                        queue, signal = mock.Mock(), mock.Mock()
+                        runtime.nvshmem_create_tensor.side_effect = [queue, signal]
+                        kernel = mock.MagicMock()
+                        inputs = {'send0': object(), 'send1': object()}
+                        outputs = {'received': object(), 'signal': mock.Mock()}
+                        launch = {'variant': variant, **harness.T01_DEFAULTS}
+                        with mock.patch.dict(sys.modules, {'torch': torch, 'triton_dist.utils': runtime}), \
+                                mock.patch.dict(os.environ, {'LOCAL_WORLD_SIZE': '2'}), \
+                                mock.patch.object(harness, 'UTILS_SHA256', utils_sha), \
+                                mock.patch.object(harness, 'pinned_t01_kernel', return_value=kernel) as loader:
+                            harness.run_tutorial01(rank, 2, inputs, outputs, launch)
+                        loader.assert_called_once_with(variant)
+                        kernel.__getitem__.assert_called_once_with((20,))
+                        kernel.__getitem__.return_value.assert_called_once_with(
+                            rank, 2, inputs[f'send{rank}'], outputs['received'],
+                            2025, queue, signal, 32, 128, 16, 4, num_warps=4,
+                        )
+                        queue.fill_.assert_called_once_with(-1)
+                        signal.fill_.assert_called_once_with(0)
+                        outputs['signal'].copy_.assert_called_once_with(signal)
+                        self.assertEqual(runtime.nvshmem_barrier_all_on_stream.call_count, 2)
+                        self.assertEqual(runtime.nvshmem_free_tensor_sync.call_args_list,
+                                         [mock.call(signal), mock.call(queue)])
+                        runtime.finalize_distributed.assert_called_once()
 
     def test_t01_harness_cleans_up_on_kernel_error(self):
-        runtime = mock.MagicMock()
-        torch = mock.MagicMock()
-        runtime.initialize_distributed.return_value = SimpleNamespace(rank=lambda: 0, size=lambda: 2)
-        queue, signal = mock.Mock(), mock.Mock()
-        runtime.nvshmem_create_tensor.side_effect = [queue, signal]
-        kernel = mock.MagicMock()
-        kernel.__getitem__.return_value.side_effect = RuntimeError('launch boom')
-        with mock.patch.dict(sys.modules, {'torch': torch, 'triton_dist.utils': runtime}), \
-                mock.patch.dict(os.environ, {'LOCAL_WORLD_SIZE': '2'}), \
-                mock.patch.object(harness, 'pinned_t01_kernel', return_value=kernel):
-            with self.assertRaisesRegex(RuntimeError, 'launch boom'):
-                harness.run_tutorial01(0, 2, {'send0': object(), 'send1': object()},
-                                       {'received': object(), 'signal': mock.Mock()},
-                                       {'variant': 'fixed', **harness.T01_DEFAULTS})
-        self.assertEqual(runtime.nvshmem_free_tensor_sync.call_args_list, [mock.call(signal), mock.call(queue)])
-        runtime.finalize_distributed.assert_called_once()
+        with tempfile.TemporaryDirectory() as tmp:
+            utils_path, utils_sha = self._write_stub_utils(tmp)
+            runtime = mock.MagicMock()
+            runtime.__file__ = str(utils_path)
+            torch = mock.MagicMock()
+            runtime.initialize_distributed.return_value = SimpleNamespace(rank=lambda: 0, size=lambda: 2)
+            queue, signal = mock.Mock(), mock.Mock()
+            runtime.nvshmem_create_tensor.side_effect = [queue, signal]
+            kernel = mock.MagicMock()
+            kernel.__getitem__.return_value.side_effect = RuntimeError('launch boom')
+            with mock.patch.dict(sys.modules, {'torch': torch, 'triton_dist.utils': runtime}), \
+                    mock.patch.dict(os.environ, {'LOCAL_WORLD_SIZE': '2'}), \
+                    mock.patch.object(harness, 'UTILS_SHA256', utils_sha), \
+                    mock.patch.object(harness, 'pinned_t01_kernel', return_value=kernel):
+                with self.assertRaisesRegex(RuntimeError, 'launch boom'):
+                    harness.run_tutorial01(0, 2, {'send0': object(), 'send1': object()},
+                                           {'received': object(), 'signal': mock.Mock()},
+                                           {'variant': 'fixed', **harness.T01_DEFAULTS})
+            self.assertEqual(runtime.nvshmem_free_tensor_sync.call_args_list, [mock.call(signal), mock.call(queue)])
+            runtime.finalize_distributed.assert_called_once()
 
     def test_t02_harness_abi_all_variants(self):
-        for variant, ranks in (('original', 2), ('fixed', 2), ('cp_engine', 2), ('fixed', 4)):
-            with self.subTest(variant=variant, ranks=ranks):
-                rank = ranks - 1
-                runtime = mock.MagicMock()
-                torch = mock.MagicMock()
-                runtime.initialize_distributed.return_value = SimpleNamespace(rank=lambda: rank, size=lambda: ranks)
-                ag_bufs = [mock.MagicMock() for _ in range(ranks)]
-                sig_bufs = [mock.MagicMock() for _ in range(ranks)]
-                runtime.nvshmem_create_tensors.side_effect = [ag_bufs, sig_bufs]
-                mod = mock.MagicMock()
-                local_slice = mock.Mock()
-                local_slice.element_size.return_value = 2
-                x_input = mock.MagicMock()
-                x_input.__getitem__.return_value = local_slice
-                outputs = {'gathered': mock.Mock(), 'signal': mock.Mock()}
-                launch = {'variant': variant, 'M': 512, 'N': 512, 'signal_target': 1}
-                with mock.patch.dict(sys.modules, {'torch': torch, 'triton_dist.utils': runtime}), \
-                        mock.patch.dict(os.environ, {'LOCAL_WORLD_SIZE': str(ranks)}), \
-                        mock.patch.object(harness, 'pinned_t02_module', return_value=mod) as loader:
-                    harness.run_tutorial02(rank, ranks, {'x': x_input}, outputs, launch)
-                loader.assert_called_once_with(variant)
-                ag_bufs[rank].copy_.assert_called_once_with(outputs['gathered'])
-                sig_bufs[rank].fill_.assert_called_once_with(0)
-                if variant == 'cp_engine':
-                    mod.cp_engine_producer_all_gather_full_mesh_pull.assert_called_once_with(
-                        rank, ranks, local_slice, ag_bufs, torch.cuda.current_stream.return_value, sig_bufs
-                    )
-                    sig_bufs[rank].__getitem__.assert_not_called()
-                else:
-                    expected_dispatch = ranks if variant == 'original' else ranks - 1
-                    if variant == 'fixed':
-                        sig_bufs[rank].__getitem__.assert_called_once_with(rank)
-                        sig_bufs[rank].__getitem__.return_value.fill_.assert_called_once_with(1)
-                    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            utils_path, utils_sha = self._write_stub_utils(tmp)
+            for variant, ranks in (('original', 2), ('fixed', 2), ('cp_engine', 2), ('fixed', 4)):
+                with self.subTest(variant=variant, ranks=ranks):
+                    rank = ranks - 1
+                    runtime = mock.MagicMock()
+                    runtime.__file__ = str(utils_path)
+                    torch = mock.MagicMock()
+                    runtime.initialize_distributed.return_value = SimpleNamespace(rank=lambda: rank, size=lambda: ranks)
+                    ag_bufs = [mock.MagicMock() for _ in range(ranks)]
+                    sig_bufs = [mock.MagicMock() for _ in range(ranks)]
+                    runtime.nvshmem_create_tensors.side_effect = [ag_bufs, sig_bufs]
+                    mod = mock.MagicMock()
+                    local_slice = mock.Mock()
+                    local_slice.element_size.return_value = 2
+                    x_input = mock.MagicMock()
+                    x_input.__getitem__.return_value = local_slice
+                    outputs = {'gathered': mock.Mock(), 'signal': mock.Mock()}
+                    launch = {'variant': variant, 'M': 512, 'N': 512, 'signal_target': 1}
+                    with mock.patch.dict(sys.modules, {'torch': torch, 'triton_dist.utils': runtime}), \
+                            mock.patch.dict(os.environ, {'LOCAL_WORLD_SIZE': str(ranks)}), \
+                            mock.patch.object(harness, 'UTILS_SHA256', utils_sha), \
+                            mock.patch.object(harness, 'pinned_t02_module', return_value=mod) as loader:
+                        harness.run_tutorial02(rank, ranks, {'x': x_input}, outputs, launch)
+                    loader.assert_called_once_with(variant)
+                    ag_bufs[rank].copy_.assert_called_once_with(outputs['gathered'])
+                    sig_bufs[rank].fill_.assert_called_once_with(0)
+                    if variant == 'cp_engine':
+                        mod.cp_engine_producer_all_gather_full_mesh_pull.assert_called_once_with(
+                            rank, ranks, local_slice, ag_bufs, torch.cuda.current_stream.return_value, sig_bufs
+                        )
                         sig_bufs[rank].__getitem__.assert_not_called()
-                    k = mod.nvshmem_device_producer_all_gather_2d_put_block_kernel
-                    k.__getitem__.assert_called_once_with((ranks,))
-                    k.__getitem__.return_value.assert_called_once_with(
-                        ag_bufs[rank], sig_bufs[rank], (512 // ranks) * 512, 2, 1, rank, ranks, expected_dispatch
+                    else:
+                        expected_dispatch = ranks if variant == 'original' else ranks - 1
+                        if variant == 'fixed':
+                            sig_bufs[rank].__getitem__.assert_called_once_with(rank)
+                            sig_bufs[rank].__getitem__.return_value.fill_.assert_called_once_with(1)
+                        else:
+                            sig_bufs[rank].__getitem__.assert_not_called()
+                        k = mod.nvshmem_device_producer_all_gather_2d_put_block_kernel
+                        k.__getitem__.assert_called_once_with((ranks,))
+                        k.__getitem__.return_value.assert_called_once_with(
+                            ag_bufs[rank], sig_bufs[rank], (512 // ranks) * 512, 2, 1, rank, ranks, expected_dispatch
+                        )
+                    outputs['gathered'].copy_.assert_called_once_with(ag_bufs[rank])
+                    outputs['signal'].copy_.assert_called_once_with(sig_bufs[rank])
+                    self.assertEqual(runtime.nvshmem_barrier_all_on_stream.call_count, 2)
+                    self.assertEqual(runtime.nvshmem_free_tensor_sync.call_args_list,
+                                     [mock.call(sig_bufs[rank]), mock.call(ag_bufs[rank])])
+                    runtime.finalize_distributed.assert_called_once()
+
+    def test_verify_pinned_module_and_tampered_triton_dist_utils_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            utils_path, utils_sha = self._write_stub_utils(tmp, b'# tampered triton_dist/utils.py\n')
+            td_pkg = types.ModuleType('triton_dist')
+            td_pkg.utils = lambda *_a, **_k: (_ for _ in ()).throw(
+                AssertionError('parent attribute must not shadow triton_dist.utils')
+            )
+            td_utils = types.ModuleType('triton_dist.utils')
+            td_utils.__file__ = str(utils_path)
+            td_utils.NVSHMEM_SIGNAL_DTYPE = 'int64'
+            td_utils.initialize_distributed = mock.Mock(
+                side_effect=AssertionError('entered distributed init after bypassed verify_pinned_module')
+            )
+            td_utils.finalize_distributed = mock.Mock()
+            td_utils.nvshmem_barrier_all_on_stream = mock.Mock()
+            td_utils.nvshmem_create_tensor = mock.Mock()
+            td_utils.nvshmem_create_tensors = mock.Mock()
+            td_utils.nvshmem_free_tensor_sync = mock.Mock()
+
+            self.assertEqual(harness.verify_pinned_module(td_utils, utils_sha, 'triton_dist/utils.py'), utils_sha)
+            with self.assertRaisesRegex(ValueError, r'installed triton_dist/utils\.py differs from Triton-distributed 7908e4ea'):
+                harness.verify_pinned_module(td_utils, harness.UTILS_SHA256, 'triton_dist/utils.py')
+            no_file = types.ModuleType('triton_dist.utils')
+            no_file.__file__ = None
+            with self.assertRaisesRegex(ValueError, 'no inspectable source file'):
+                harness.verify_pinned_module(no_file, harness.UTILS_SHA256, 'triton_dist/utils.py')
+            missing_file = types.ModuleType('triton_dist.utils')
+            missing_file.__file__ = str(Path(tmp) / 'missing_utils.py')
+            with self.assertRaisesRegex(ValueError, 'source file not found'):
+                harness.verify_pinned_module(missing_file, harness.UTILS_SHA256, 'triton_dist/utils.py')
+
+            mods = {'torch': mock.MagicMock(), 'triton_dist': td_pkg, 'triton_dist.utils': td_utils}
+            with mock.patch.dict(sys.modules, mods), \
+                    mock.patch.dict(os.environ, {'LOCAL_WORLD_SIZE': '2'}), \
+                    mock.patch.object(
+                        harness, 'pinned_t01_kernel',
+                        side_effect=AssertionError('loaded T01 kernel after bypassed verify_pinned_module'),
+                    ) as t01_loader, \
+                    mock.patch.object(
+                        harness, 'pinned_t02_module',
+                        side_effect=AssertionError('loaded T02 module after bypassed verify_pinned_module'),
+                    ) as t02_loader:
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r'installed triton_dist/utils\.py differs from Triton-distributed 7908e4ea',
+                ):
+                    harness.run_tutorial01(
+                        0, 2,
+                        {'send0': object(), 'send1': object()},
+                        {'received': object(), 'signal': mock.Mock()},
+                        {'variant': 'fixed', **harness.T01_DEFAULTS},
                     )
-                outputs['gathered'].copy_.assert_called_once_with(ag_bufs[rank])
-                outputs['signal'].copy_.assert_called_once_with(sig_bufs[rank])
-                self.assertEqual(runtime.nvshmem_barrier_all_on_stream.call_count, 2)
-                self.assertEqual(runtime.nvshmem_free_tensor_sync.call_args_list,
-                                 [mock.call(sig_bufs[rank]), mock.call(ag_bufs[rank])])
-                runtime.finalize_distributed.assert_called_once()
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r'installed triton_dist/utils\.py differs from Triton-distributed 7908e4ea',
+                ):
+                    harness.run_tutorial02(
+                        0, 2,
+                        {'x': mock.MagicMock()},
+                        {'gathered': mock.Mock(), 'signal': mock.Mock()},
+                        {'variant': 'fixed', 'M': 512, 'N': 512, 'signal_target': 1},
+                    )
+                t01_loader.assert_not_called()
+                t02_loader.assert_not_called()
+            td_utils.initialize_distributed.assert_not_called()
 
     def test_tampered_source_rejected_before_loading_code(self):
         with tempfile.TemporaryDirectory() as tmp:

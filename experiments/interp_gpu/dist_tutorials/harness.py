@@ -19,16 +19,21 @@ Source binding:
 No tutorial source is copied here and no original tutorial is edited. Both tutorial 01 files
 run `main()` unconditionally at top level, so every source file is loaded via `definitions()`,
 which executes only top-level imports, classes and function definitions while preserving the
-original file path and AST line numbers for Triton JIT source inspection.
+original file path and AST line numbers for Triton JIT source inspection. The installed
+`triton_dist/utils.py` runtime module is also verified by exact SHA-256 (`UTILS_SHA256`,
+Triton-distributed `7908e4ea`) via `verify_pinned_module` before loading or using it.
 """
 import ast
 from hashlib import sha256
+import importlib
 import os
 from pathlib import Path
 import sys
 import types
 
 ROOT = Path(__file__).resolve().parents[3]
+
+UTILS_SHA256 = 'd2b8db838d277ad29c0c6634300e856570899f91481a7f0974630a40e54d85ba'
 
 T01_ORIGINAL_NAME = '01-distributed-notify-wait.py'
 T01_ORIGINAL_SHA256 = 'e14944ca567312c74923e3fd5750301c3a6914a034f8c3c37d7c742dd384c913'
@@ -70,6 +75,23 @@ def definitions(path):
     sys.modules[module.__name__] = module
     exec(compile(tree, str(path), 'exec'), module.__dict__)
     return module
+
+
+def verify_pinned_module(module, expected_sha256, label):
+    """Verify an installed runtime module matches Triton-distributed 7908e4ea."""
+    mod_file = getattr(module, '__file__', None)
+    if not mod_file:
+        raise ValueError(f'installed {label} has no inspectable source file (__file__)')
+    path = Path(mod_file)
+    if not path.is_file():
+        raise ValueError(f'installed {label} source file not found at {path.name}')
+    actual = sha256(path.read_bytes()).hexdigest()
+    if actual != expected_sha256:
+        raise ValueError(
+            f'installed {label} differs from Triton-distributed 7908e4ea: '
+            f'expected {expected_sha256}, got {actual}'
+        )
+    return actual
 
 
 def _checked_definitions(path, expected_sha256, label):
@@ -118,8 +140,8 @@ def _check_intranode_ranks(rank, ranks):
         raise ValueError(f'intra-node tutorial requires LOCAL_WORLD_SIZE == {ranks}, got {local_world}')
 
 
-def run_tutorial01(rank, ranks, inputs, outputs, launch):
-    """Run Tutorial 01 (`original` or `fixed`) on `ranks` intra-node GPUs."""
+def _run_tutorial01(rank, ranks, inputs, outputs, launch, *, kernel_loader=None):
+    """Run Tutorial 01 (`original`, `fixed`, or an explicit pinned mutant loader) on `ranks` intra-node GPUs."""
     _check_intranode_ranks(rank, ranks)
     variant = launch.get('variant')
     if variant not in ('original', 'fixed'):
@@ -137,12 +159,19 @@ def run_tutorial01(rank, ranks, inputs, outputs, launch):
     if send_key not in inputs or 'received' not in outputs or 'signal' not in outputs:
         raise ValueError(f'tutorial 01 requires input {send_key!r} and outputs received, signal')
 
-    kernel = pinned_t01_kernel(variant)
-
     import torch
-    from triton_dist.utils import (NVSHMEM_SIGNAL_DTYPE, finalize_distributed, initialize_distributed,
-                                   nvshmem_barrier_all_on_stream, nvshmem_create_tensor,
-                                   nvshmem_free_tensor_sync)
+
+    td_utils = importlib.import_module('triton_dist.utils')
+    verify_pinned_module(td_utils, UTILS_SHA256, 'triton_dist/utils.py')
+    NVSHMEM_SIGNAL_DTYPE = td_utils.NVSHMEM_SIGNAL_DTYPE
+    finalize_distributed = td_utils.finalize_distributed
+    initialize_distributed = td_utils.initialize_distributed
+    nvshmem_barrier_all_on_stream = td_utils.nvshmem_barrier_all_on_stream
+    nvshmem_create_tensor = td_utils.nvshmem_create_tensor
+    nvshmem_free_tensor_sync = td_utils.nvshmem_free_tensor_sync
+
+    loader = pinned_t01_kernel if kernel_loader is None else kernel_loader
+    kernel = loader(variant)
 
     group = initialize_distributed()
     try:
@@ -181,6 +210,11 @@ def run_tutorial01(rank, ranks, inputs, outputs, launch):
         finalize_distributed()
 
 
+def run_tutorial01(rank, ranks, inputs, outputs, launch):
+    """Run Tutorial 01 (`original` or `fixed`) on `ranks` intra-node GPUs."""
+    return _run_tutorial01(rank, ranks, inputs, outputs, launch)
+
+
 def run_tutorial02(rank, ranks, inputs, outputs, launch):
     """Run Tutorial 02 (`original`, `fixed`, or `cp_engine`) on `ranks` intra-node GPUs."""
     _check_intranode_ranks(rank, ranks)
@@ -197,12 +231,18 @@ def run_tutorial02(rank, ranks, inputs, outputs, launch):
     if 'x' not in inputs or 'gathered' not in outputs or 'signal' not in outputs:
         raise ValueError('tutorial 02 requires input x and outputs gathered, signal')
 
-    mod = pinned_t02_module(variant)
-
     import torch
-    from triton_dist.utils import (NVSHMEM_SIGNAL_DTYPE, finalize_distributed, initialize_distributed,
-                                   nvshmem_barrier_all_on_stream, nvshmem_create_tensors,
-                                   nvshmem_free_tensor_sync)
+
+    td_utils = importlib.import_module('triton_dist.utils')
+    verify_pinned_module(td_utils, UTILS_SHA256, 'triton_dist/utils.py')
+    NVSHMEM_SIGNAL_DTYPE = td_utils.NVSHMEM_SIGNAL_DTYPE
+    finalize_distributed = td_utils.finalize_distributed
+    initialize_distributed = td_utils.initialize_distributed
+    nvshmem_barrier_all_on_stream = td_utils.nvshmem_barrier_all_on_stream
+    nvshmem_create_tensors = td_utils.nvshmem_create_tensors
+    nvshmem_free_tensor_sync = td_utils.nvshmem_free_tensor_sync
+
+    mod = pinned_t02_module(variant)
 
     m_per_rank = rows // ranks
     local_data = inputs['x'][rank]
