@@ -1915,6 +1915,23 @@ theorem scoreVariant_correct {M D B N : Nat} (r : ScoreVariantRegions)
   · intro p q; rw [hOut r.score (hNot _ (by simp))]; exact inputs.scoreLoaded p q
   · intro p q; rw [hOut r.scoreGrad (hNot _ (by simp))]; exact inputs.scoreGradLoaded p q
 
+/-- Computed stateful atomic trace of a single program run of
+`scoreVariantKernel` (row 122). -/
+theorem scoreVariant_run_trace {M D B N : Nat} (r : ScoreVariantRegions)
+    (visible : Fin M → Fin (B * N) → Bool)
+    (score scoreGrad : Fin M → Fin (B * N) → ℝ)
+    (x : Tensors M D B N) (s : BlockState) (i : GridIndex (tokenGrid N))
+    (inputs : ScoreVariantInputs r visible score scoreGrad x s)
+    (run : Kernel.ProgramRun (scoreVariantKernel r x) (tokenGrid N) s i) :
+    run.trace = scoreVariantEvents r.base visible score scoreGrad x i := by
+  obtain ⟨_, htr, _, _⟩ := trace_and_tail_of_snapshot (scoreVariantKernel r x) 37 r.base
+    visible score scoreGrad x s i (scoreVariant_drop37 r x) (scoreVariant_pure37 r x)
+    (scoreVariant_prefix_snapshot r visible score scoreGrad x (s.withGridIndex i)
+      (tokenOf i) (withGridIndex_pids_zero s i)
+      ⟨⟨inputs.base.q, inputs.base.k, inputs.base.v, inputs.base.dO, inputs.base.lse⟩,
+        inputs.mask, inputs.scoreLoaded, inputs.scoreGradLoaded⟩)
+  exact congrArg Prod.fst (Option.some.inj (run.h_trace.symm.trans htr))
+
 /-! ### Row 123: Concrete ALiBi backward theorem -/
 
 private theorem alibi_prefix_snapshot
@@ -2113,6 +2130,22 @@ theorem alibi_correct {M D B N : Nat} (r : Regions) (qStart : Nat) (slope : ℝ)
     fun a => by rw [hOut r.v (hNot _ (by simp))]; exact inputs.v a,
     fun a => by rw [hOut r.dO (hNot _ (by simp))]; exact inputs.dO a,
     fun a => by rw [hOut r.lse (hNot _ (by simp))]; exact inputs.lse a⟩
+
+/-- Computed stateful atomic trace of a single program run of `alibiKernel`
+(row 123). -/
+theorem alibi_run_trace {M D B N : Nat} (r : Regions) (qStart : Nat) (slope : ℝ)
+    (x : Tensors M D B N) (s : BlockState) (i : GridIndex (tokenGrid N))
+    (inputs : Inputs r x s)
+    (run : Kernel.ProgramRun (alibiKernel r qStart slope x) (tokenGrid N) s i) :
+    run.trace = scoreVariantEvents r allVisible
+      (alibiScore qStart slope x.q x.k x.scale) unitScoreGrad x i := by
+  obtain ⟨_, htr, _, _⟩ := trace_and_tail_of_snapshot (alibiKernel r qStart slope x) 36 r
+    allVisible (alibiScore qStart slope x.q x.k x.scale) unitScoreGrad x s i
+    (alibi_drop36 r qStart slope x) (alibi_pure36 r qStart slope x)
+    (alibi_prefix_snapshot r qStart slope x (s.withGridIndex i)
+      (tokenOf i) (withGridIndex_pids_zero s i)
+      ⟨inputs.q, inputs.k, inputs.v, inputs.dO, inputs.lse⟩)
+  exact congrArg Prod.fst (Option.some.inj (run.h_trace.symm.trans htr))
 
 /-! ### Row 124: Concrete sliding-window backward theorem -/
 
@@ -2342,6 +2375,22 @@ theorem slidingWindow_correct {M D B N : Nat} (r : Regions) (qStart window : Nat
     fun a => by rw [hOut r.dO (hNot _ (by simp))]; exact inputs.dO a,
     fun a => by rw [hOut r.lse (hNot _ (by simp))]; exact inputs.lse a⟩
 
+/-- Computed stateful atomic trace of a single program run of
+`slidingWindowKernel` (row 124). -/
+theorem slidingWindow_run_trace {M D B N : Nat} (r : Regions) (qStart window : Nat)
+    (x : Tensors M D B N) (s : BlockState) (i : GridIndex (tokenGrid N))
+    (inputs : Inputs r x s)
+    (run : Kernel.ProgramRun (slidingWindowKernel r qStart window x) (tokenGrid N) s i) :
+    run.trace = scoreVariantEvents r (slidingVisible window qStart)
+      (dotScore x.q x.k x.scale) unitScoreGrad x i := by
+  obtain ⟨_, htr, _, _⟩ := trace_and_tail_of_snapshot (slidingWindowKernel r qStart window x) 38 r
+    (slidingVisible window qStart) (dotScore x.q x.k x.scale) unitScoreGrad x s i
+    (slidingWindow_drop38 r qStart window x) (slidingWindow_pure38 r qStart window x)
+    (slidingWindow_prefix_snapshot r qStart window x (s.withGridIndex i)
+      (tokenOf i) (withGridIndex_pids_zero s i)
+      ⟨inputs.q, inputs.k, inputs.v, inputs.dO, inputs.lse⟩)
+  exact congrArg Prod.fst (Option.some.inj (run.h_trace.symm.trans htr))
+
 /-! ### Row 125: Concrete softcap backward theorem -/
 
 private theorem softcap_prefix_snapshot
@@ -2501,6 +2550,24 @@ theorem softcap_correct {M D B N : Nat} (r : Regions) (softcap : ℝ)
     fun a => by rw [hOut r.v (hNot _ (by simp))]; exact inputs.v a,
     fun a => by rw [hOut r.dO (hNot _ (by simp))]; exact inputs.dO a,
     fun a => by rw [hOut r.lse (hNot _ (by simp))]; exact inputs.lse a⟩
+
+/-- Computed stateful atomic trace of a single program run of `softcapKernel`
+(row 125). -/
+theorem softcap_run_trace {M D B N : Nat} (r : Regions) (softcap : ℝ)
+    (x : Tensors M D B N) (s : BlockState) (i : GridIndex (tokenGrid N))
+    (inputs : Inputs r x s)
+    (run : Kernel.ProgramRun (softcapKernel r softcap x) (tokenGrid N) s i) :
+    run.trace = scoreVariantEvents r allVisible
+      (softcapDotScore softcap x.q x.k x.scale)
+      (softcapScoreGrad softcap x.q x.k x.scale) x i := by
+  obtain ⟨_, htr, _, _⟩ := trace_and_tail_of_snapshot (softcapKernel r softcap x) 34 r
+    allVisible (softcapDotScore softcap x.q x.k x.scale)
+    (softcapScoreGrad softcap x.q x.k x.scale) x s i
+    (softcap_drop34 r softcap x) (softcap_pure34 r softcap x)
+    (softcap_prefix_snapshot r softcap x (s.withGridIndex i)
+      (tokenOf i) (withGridIndex_pids_zero s i)
+      ⟨inputs.q, inputs.k, inputs.v, inputs.dO, inputs.lse⟩)
+  exact congrArg Prod.fst (Option.some.inj (run.h_trace.symm.trans htr))
 
 /-! ### Row 126: Concrete combined ALiBi + sliding-window + softcap backward theorem -/
 
@@ -2833,6 +2900,31 @@ theorem alibiSlidingSoftcap_correct {M D B N : Nat} (r : Regions)
     fun a => by rw [hOut r.v (hNot _ (by simp))]; exact inputs.v a,
     fun a => by rw [hOut r.dO (hNot _ (by simp))]; exact inputs.dO a,
     fun a => by rw [hOut r.lse (hNot _ (by simp))]; exact inputs.lse a⟩
+
+/-- Computed stateful atomic trace of a single program run of
+`alibiSlidingSoftcapKernel` (row 126). -/
+theorem alibiSlidingSoftcap_run_trace {M D B N : Nat} (r : Regions)
+    (qStart window : Nat) (slope softcap : ℝ)
+    (x : Tensors M D B N) (s : BlockState) (i : GridIndex (tokenGrid N))
+    (inputs : Inputs r x s)
+    (run : Kernel.ProgramRun (alibiSlidingSoftcapKernel r qStart window slope softcap x)
+      (tokenGrid N) s i) :
+    let baseScore := alibiScore qStart slope x.q x.k x.scale
+    run.trace = scoreVariantEvents r (slidingVisible window qStart)
+      (fun p q => softcapScore softcap (baseScore p q))
+      (softcapScoreGradOf softcap baseScore) x i := by
+  let baseScore := alibiScore qStart slope x.q x.k x.scale
+  obtain ⟨_, htr, _, _⟩ := trace_and_tail_of_snapshot
+    (alibiSlidingSoftcapKernel r qStart window slope softcap x) 45 r
+    (slidingVisible window qStart)
+    (fun p q => softcapScore softcap (baseScore p q))
+    (softcapScoreGradOf softcap baseScore) x s i
+    (alibiSlidingSoftcap_drop45 r qStart window slope softcap x)
+    (alibiSlidingSoftcap_pure45 r qStart window slope softcap x)
+    (alibiSlidingSoftcap_prefix_snapshot r qStart window slope softcap x
+      (s.withGridIndex i) (tokenOf i) (withGridIndex_pids_zero s i)
+      ⟨inputs.q, inputs.k, inputs.v, inputs.dO, inputs.lse⟩)
+  exact congrArg Prod.fst (Option.some.inj (run.h_trace.symm.trans htr))
 
 /-! ### Non-vacuous nonzero satisfying instances (rows 122–126) and negative checks -/
 
@@ -3676,10 +3768,15 @@ theorem alibiSlidingSoftcap_skip_last_block
 
 #axiomsClean scoreVariantEvents_sum
 #axiomsClean scoreVariant_correct
+#axiomsClean scoreVariant_run_trace
 #axiomsClean alibi_correct
+#axiomsClean alibi_run_trace
 #axiomsClean slidingWindow_correct
+#axiomsClean slidingWindow_run_trace
 #axiomsClean softcap_correct
+#axiomsClean softcap_run_trace
 #axiomsClean alibiSlidingSoftcap_correct
+#axiomsClean alibiSlidingSoftcap_run_trace
 #axiomsClean sv_lse_matches_forward
 #axiomsClean scoreVariant_nonzero_instance
 #axiomsClean scoreVariant_wrong_scoreGrad_changes_dq

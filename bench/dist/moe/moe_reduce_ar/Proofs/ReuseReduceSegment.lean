@@ -1,5 +1,6 @@
 import bench.dist.moe.moe_reduce_rs.Kernels
 import bench.dist.moe.moe_reduce_rs.Proofs.Reference
+import bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerCuts
 import bench.dist.moe.moe_reduce_ar.Proofs.Reference
 import bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumer
 import VeriTile.Staging.Dist.TritonDistProgram
@@ -48,6 +49,8 @@ namespace VeriTile.Bench.MoeReduceAR.ReuseReduceSegment
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Bench.MoeReduceAR
 open VeriTile.Bench.MoeReduceAR.ScaledConsumer
+open VeriTile.Bench.MoeReduceRS.RingConsumerCuts
+  (shiftAccess shiftOp shiftLeafStmt shiftMidStmt shiftTopStmt shiftNode shiftBody bodyCode)
 open scoped BigOperators
 
 set_option linter.unusedVariables false
@@ -98,68 +101,18 @@ def d4ReduceBody : Body :=
   VeriTile.Bench.MoeReduceRS.reduceTopkNoBiasBody
     "grouped_gemm_out_ptr" "symm_reduce_buffer" 2 1 1
 
-/-- Purely structural base-pointer shift on `MemAccess` (matching `RingConsumerCuts.shiftAccess`). -/
-def shiftAccess (shifts : RegionName → Nat) {d : TileDType} {sh : TileShape} :
-    MemAccess d sh → MemAccess d sh
-  | .region r off =>
-    if shifts r = 0 then .region r off
-    else
-      match sh, off with
-      | [], off => .region r (.add .nat .nil off (.constNat (shifts r)))
-      | _ :: _, off => .region r (.add .nat .scalarR off (.constNat (shifts r)))
-  | a => a
-
-/-- Purely structural base-pointer shift on `Op`. -/
-def shiftOp (shifts : RegionName → Nat) {d : TileDType} {sh : TileShape} : Op d sh → Op d sh
-  | .ptrBase r =>
-    if shifts r = 0 then .ptrBase r
-    else .ptrAdd .nil (.ptrBase r) (.constNat (shifts r))
-  | .ptrAdd bc p off => .ptrAdd bc (shiftOp shifts p) off
-  | .load dt acc mask => .load dt (shiftAccess shifts acc) mask
-  | e => e
-
-/-- Purely structural base-pointer shift on leaf statements. -/
-def shiftLeafStmt (shifts : RegionName → Nat) : Stmt → Stmt
-  | .assign d sh n e => .assign d sh n (shiftOp shifts e)
-  | .store d sh acc v m => .store d sh (shiftAccess shifts acc) (shiftOp shifts v) m
-  | st => st
-
-/-- Purely structural base-pointer shift on mid-level `forRange` loops. -/
-def shiftMidStmt (shifts : RegionName → Nat) : Stmt → Stmt
-  | .forRange idx a b c body => .forRange idx a b c (body.map (shiftLeafStmt shifts))
-  | st => shiftLeafStmt shifts st
-
-/-- Purely structural base-pointer shift on top-level `forRangeInt` loops. -/
-def shiftTopStmt (shifts : RegionName → Nat) : Stmt → Stmt
-  | .forRangeInt idx a b c body => .forRangeInt idx a b c (body.map (shiftMidStmt shifts))
-  | st => shiftMidStmt shifts st
-
-/-- Purely structural base-pointer shift on a `Node`. -/
-def shiftNode (shifts : RegionName → Nat) : Node → Node
-  | .code stmts => .code (stmts.map (shiftTopStmt shifts))
-  | n => n
-
-/-- Apply call-site base-pointer offsets (`ptr + chunkBase`) to a compiled `Body`. -/
-def shiftBody (shifts : RegionName → Nat) (b : Body) : Body :=
-  { b with nodes := b.nodes.map (shiftNode shifts) }
-
 /-- Base-pointer shift table for chunk base offset `chunkBase = n_chunk * N_per_chunk`. -/
 def chunkShift (chunkBase : Nat) (reg : RegionName) : Nat :=
   if reg == "grouped_gemm_out_ptr" || reg == "symm_reduce_buffer" then chunkBase else 0
 
-/-- D4's compiled `reduceTopkNoBiasBody` shifted by `chunkBase` on its two payload pointers.
-At `chunkBase = 0`, this is literally `d4ReduceBody` (`d4ChunkBody_zero`). -/
+/-- D4's compiled `reduceTopkNoBiasBody` shifted by `chunkBase` on its two payload pointers
+using D4's `RingConsumerCuts.shiftBody`. At `chunkBase = 0`, this is literally `d4ReduceBody`
+(`d4ChunkBody_zero`). -/
 def d4ChunkBody (chunkBase : Nat) : Body :=
   shiftBody (chunkShift chunkBase) d4ReduceBody
 
 /-- At `chunkBase = 0`, `d4ChunkBody 0` is definitionally `d4ReduceBody` (zero shift). -/
 theorem d4ChunkBody_zero : d4ChunkBody 0 = d4ReduceBody := rfl
-
-/-- Statement list of a single-code-node `Body`. -/
-def bodyCode (b : Body) : List Stmt :=
-  match b.nodes with
-  | [.code stmts] => stmts
-  | _ => []
 
 /-- Launch arguments for executing `d4ChunkBody` on CTA `(r, pid)`. -/
 def d4ReduceArgs (r : Fin 2) (pid : Nat) : LaunchArgs where
