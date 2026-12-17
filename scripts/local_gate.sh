@@ -412,6 +412,7 @@ else
              "lake build bench.dist.tutorials.T06.Proofs.FlatShard bench.dist.tutorials.T06.Proofs.ShardReaders tests.lean.dist.Tutorial06ShardReaders"
              "lake build bench.dist.tutorials.T06.Proofs.FallbackBarrier tests.lean.dist.Tutorial06FallbackBarrier"
              "lake build bench.dist.tutorials.T06.Proofs.FallbackBarrierN tests.lean.dist.Tutorial06FallbackBarrierN"
+             "lake build bench.dist.tutorials.T06.Proofs.FallbackBarrierNJudgments tests.lean.dist.Tutorial06FallbackBarrierNJudgments"
              "lake build tests.lean.dist.Tutorial06Order"
              "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier tests.lean.dist.HostBarrierPrefix"
              "lake build tests.lean.dist.StorePublication"
