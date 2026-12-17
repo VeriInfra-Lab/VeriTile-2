@@ -34,22 +34,27 @@ evidence.
 | Class | Semantic source, optional |
 | Default | Disabled. Retain D1 and the existing LIT-c05 result. |
 | Affected use | The K6 NBI put followed by fence and a later signal to the same peer, subject to the issuer condition. The coordinator owns the separate D3 application. |
-| Statement SHA-256 | `f8c9f05ec36febda538a5e039d53ec8eba184715fb365b41d2f59703d3504ac4` over the UTF-8 paragraph below without its final line break. |
+| Statement SHA-256 | `700bea6366f4fec0d90ee257f50fe48e7d97112bc278e14e0938fe1dd1487938` over the UTF-8 paragraph below without its final line break. |
 
-An opt-in reading of a same-thread NVSHMEM sequence at the version-of-record 3.6.5. Consider a non-blocking put P, a call F to nvshmem_fence, and a later update U to a symmetric data object. If the same issuing thread posts P before F and U after F, and P and U target the same PE, then P's delivery at that PE precedes the effect of U there. This includes an update by signal_op. The ordering concerns delivery at that PE only. F need not complete P before returning. This premise supplies no edge between issuing threads, no CTA barrier, no remote reader acquire, no ordering to another PE and no guarantee of progress.
+An opt-in reading of a same-thread NVSHMEM sequence at the version-of-record 3.6.5. Consider a non-blocking put P, a call F to nvshmem_fence, and a later update U to a symmetric data object. For a CTA-collective put or fence, each participating thread counts as an issuer of that operation under D4 and D7. Participation must be established at the particular put and fence occurrences. If the same issuing thread posts P before F and U after F, and P and U target the same PE, then P's delivery at that PE precedes the effect of U there. This includes an update by signal_op. The ordering concerns delivery at that PE only. In the K6 model a put targets one PE and the whole transfer is delivered as a unit. F need not complete P before returning. This premise supplies no edge between issuing threads, no CTA barrier, no remote reader acquire, no ordering to another PE and no guarantee of progress.
 
-Proposed declaration in the assumption namespace after signature:
+The proposed registration attaches once to the existing transparent
+history predicate in [the K6 client](../../bench/dist/K6FenceReading.lean).
+Its full name is
+`VeriTile.Bench.K6FenceReading.fenced_nbi_delivery_before_same_pe_update`.
+At signing, replace the draft metadata on that predicate with the signed
+metadata. Do not introduce a second constant or trust entry with this name.
 
-```lean
-opaque fenced_nbi_delivery_before_same_pe_update : Prop
-```
+The proposed scope includes the text above and both definitions below.
+Their namespace is `VeriTile.Bench.K6FenceReading`. The first hash covers
+the elaborated type and the second covers the definition including its body.
 
-This proposed opaque declaration names the source guarantee. The
-[independent Lean client](../../bench/dist/K6FenceReading.lean) exposes its
-K6 interpretation as a transparent predicate on histories. No proof can
-obtain a delivery fact from a bare opaque proposition. The signature
-package must retain the link to the explicit trace condition and replace
-the client's draft metadata when registering the premise.
+| Definition | Statement SHA-256 | Definition SHA-256 |
+|---|---|---|
+| `fenced_nbi_delivery_before_same_pe_update` | `87b1328317fd9f0ae7448bcff49d087dcc49992b865bc1b58db63394cefa944c` | `78baa5423dec0a2707a339c4d16e6b8b488630e3b803a4771f6f66ee7e6689e4` |
+| `Participates` | `30d46135a6ca2cb2f9b8ff5cbbddc1732895571f3f6b46c3ac8f5de2fb357f42` | `7a308f84a27c090165cfaffb4b7a13dd7df899fb65b4c7ee96629bac3f54dc5b` |
+
+The owner may instead sign the text alone and leave the K6 interpretation unsigned.
 
 ## Proposed DL-21 and K6 wording
 
@@ -95,8 +100,10 @@ either reach, given capacity, positive width and initialized host join
 words. Starting from an empty pending queue, it takes an enabled program
 step and delivers any new packet immediately. The K6 step bound limits
 these choices. The trust report names the predicate for both
-`completed_deliveries` and `strong_run`. The first assumes it. The
-second proves it in the conclusion and assumes no delivery order.
+`completed_deliveries` and `strong_run`. Only the first assumes it. The
+second proves it in the conclusion and assumes no delivery order. The trust
+printer also lists the predicate when a probe proves or refutes it, including
+`weak_excluded`, `header_after_fence` and `dispatch_without_quiet`.
 
 [The probe](../../tests/lean/dist/K6FenceProbe.lean) exercises the interface.
 
