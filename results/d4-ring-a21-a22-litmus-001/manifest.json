@@ -1,0 +1,17 @@
+{
+  "batch_id": "d4-ring-a21-a22-litmus-001",
+  "env_mismatch": [],
+  "finished": "2026-12-17T04:25:29Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "1de5635423be3fe6f983f52435884c20fe52ca2e",
+  "started": "2026-12-17T04:21:04Z",
+  "tests": {
+    "a21_a22_combined_ring/fixed": "ok",
+    "a21_cumulative_fence/fixed": "ok",
+    "a21_cumulative_fence/no_fence_control": "ok",
+    "a22_signal_wait_acquire/no_post_wait_fence": "ok",
+    "a22_signal_wait_acquire/with_post_wait_fence_control": "ok"
+  }
+}
