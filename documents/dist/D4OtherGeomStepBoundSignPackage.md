@@ -6,8 +6,8 @@
 2. 两条定理采用与已签行 304/308 相同的初始清零前提（`ClearedRingFlags G s₀` / `ClearedA2AFlags G s₀`），对任意 `G : D4Geom`、任意 `persist`/`reach`/`CellWrites`/`vals` 均成立，且 `#print_trust_assumptions` 均为 `none`（不依赖 A21/A22；经 `#guard_msgs` 固定）。
 3. 借助反例不可逾越的计数感知幽灵度量（每个计数器组至多一个最后到达者），精确闭式上界为：Ring `G.numRanks * (G.nChunks * (3 * G.numProdPerChunk + 2) + G.numRingCtas * (4 * G.nChunks * G.numRanks + 1) + 4 * G.nChunks * G.numRanks)`；A2A `G.numRanks * (G.nChunks * (3 * G.numProdPerChunk + 2) + G.numA2ACtas * (2 * G.nChunks + 3) + 4 * G.numRanks + 4)`。
 4. 门禁检查的未签名伴随定理证明每条完成运行（`Complete f`）的步数**严格等于**上述上界（`ringGeom_complete_steps`、`a2aGeom_complete_steps`），并借助已签名第 304 / 308 行（`ringGeom_can_complete` / `a2aGeom_can_complete`）对任意合法几何 `G : D4Geom` 符号化证明达到上界且形式反驳 `上界 - 1`（`ringGeom_step_bound_sharp`、`a2aGeom_step_bound_sharp`）；零 `open private` 的公共客户端 `tests/lean/dist/D4OtherGeomStepBound.lean` 给出 4-rank（`geom4x6`：Ring 达到 `984` 并形式反驳 `≤ 983`，A2A 达到 `592` 并形式反驳 `≤ 591`）与 2-rank（`geom2Ring`：Ring 达到 `68 ≤ 120` 并反驳 `≤ 67`，A2A 达到 `50 ≤ 104` 并反驳 `≤ 49`）的完成运行见证。
-5. 冻结闭包审计（基线 `fork/main` `2a4b7a91e`）：452 个可达定义全部存在于 `FrozenDefinitions.tsv` 且 SHA-256 完全一致（**0 个变更、0 个新增定义行**）；两组 `- 1` 实测变异均使 `lake build` 返回 exit 1，且在语义上被上述精确等式定理、符号化紧致性定理与客户端反驳定理共同证伪。
-6. 按约定顺序（`#1898` 占第 356 行、`#1952` 占第 357 行），本包拟将两行追加至 `FrozenStatements.tsv` 第 **358（Ring）–359（A2A）** 行（若 `#1882` 选选项 (a) 则第 353 行后顺减 2 为 **356–357** 行；签名人以实际追加行号为准），同步更新 `FrozenWitnesses.tsv`、`SourceTrustPrints.tsv`（ID `358`、`359`，均为 `none`；`#1882` 选项 (a) 下为 `356`、`357`）、`SourceTrust.tsv` 第 27 行 D4 `signed_ids`（追加 `,358-359`，选项 (a) 下为 `,356-357`）与 `scripts/check_source_trust.py` 计数（`+2`）；两行签名说明均载明 `separate parametric model; each actor a whole CTA, one launch` 及未签名伴随定理的紧致性归属。
+5. 冻结闭包审计（基线 `fork/main` `57dd8fa54`）：452 个可达定义全部存在于 `FrozenDefinitions.tsv` 且 SHA-256 完全一致（**0 个变更、0 个新增定义行**）；两组 `- 1` 实测变异均使 `lake build` 返回 exit 1，且在语义上被上述精确等式定理、符号化紧致性定理与客户端反驳定理共同证伪。
+6. 按签署实际顺序追加（当前基线 `57dd8fa54` 上 `FrozenStatements.tsv` 末尾为第 342 行，下一空行为第 343 行），本包拟将两行追加至签署时接下来的两个追加行（若紧接当前基线签署则为第 **343（Ring）–344（A2A）** 行），同步更新 `FrozenWitnesses.tsv`、`SourceTrustPrints.tsv`（与实际追加行号同 ID，均为 `none`）、`SourceTrust.tsv` 第 27 行 D4 `signed_ids`（当前为 `272-277,303-310,325-327`，追加新行 ID）与 `scripts/check_source_trust.py` 计数（`140 → 142`，按实际前置签署顺增 `+2`）；两行签名说明均载明 `separate parametric model; each actor a whole CTA, one launch` 及未签名伴随定理的紧致性归属。
 
 ## Exact candidates
 
@@ -96,7 +96,7 @@ Two single-line mutations were tested directly against `bench/dist/moe/moe_reduc
 
 ## Proposed frozen closure
 
-Evaluated on `fork/main` base `2a4b7a91e` (`2a4b7a91e3b6102becc856dceef50f6157615c9a`) using the read-only `elaborate` helper of `scripts/check_frozen_statements.py` (`jobs=1`):
+Evaluated on `fork/main` base `57dd8fa54` (`57dd8fa54796e322586fffa0ae1a9207cbd905ab`) using the read-only `elaborate` helper of `scripts/check_frozen_statements.py` (`jobs=1`):
 
 | Candidate statement | Declaring module | Proposed statement SHA-256 | Trust print |
 | --- | --- | --- | --- |
@@ -124,19 +124,19 @@ print("reachable:", len(deps), "new:", len(deps.keys() - old.keys()))
 
 Of **452** reachable definitions across both statements, all **452** exist in `documents/dist/FrozenDefinitions.tsv` with identical SHA-256 digests (**0 mismatches, 0 newly covered definitions**).
 
-### Proposed signing rows on `fork/main` (`2a4b7a91e`)
+### Proposed signing rows on `fork/main` (`57dd8fa54`)
 
-Baseline counts on `2a4b7a91e` (`2a4b7a91e3b6102becc856dceef50f6157615c9a`):
-- `documents/dist/FrozenStatements.tsv`: 324 lines (316 signed statement rows); in the agreed order (`#1898` = 356, `#1952` = 357), proposed rows **358 (ring) and 359 (A2A)** (under `#1882` option (a), agreed numbering after row 353 shifts down by 2 to **356–357**; signer uses the actual append lines at signing).
-- `documents/dist/FrozenDefinitions.tsv`: 5,452 lines (5,449 recorded definition rows); **0 new rows**.
-- `documents/dist/FrozenWitnesses.tsv`: 321 lines (316 witness rows); two rows appended at signing.
-- `documents/dist/SourceTrustPrints.tsv`: 124 lines (122 recorded trust-print rows); proposed IDs **358**, **359** (or **356**, **357** under `#1882` option (a); signer uses actual append lines), both `none`.
-- `documents/dist/SourceTrust.tsv`: D4 is on line **27** (`signed_ids = 272-277,303-310`).
-- `scripts/check_source_trust.py`: expected signed distributed client count increases by **`+2`** at signing (`122` on `2a4b7a91e`, adjusted for signatures landing before this package).
+Baseline counts on `57dd8fa54` (`57dd8fa54796e322586fffa0ae1a9207cbd905ab`):
+- `documents/dist/FrozenStatements.tsv`: 342 lines (334 signed statement rows, last line 342); proposed rows are the **next two append lines at signing** (`343` ring and `344` A2A if nothing else signs first).
+- `documents/dist/FrozenDefinitions.tsv`: 5,458 lines (5,455 recorded definition rows); **0 new rows**.
+- `documents/dist/FrozenWitnesses.tsv`: 339 lines (334 witness rows); two rows appended at signing.
+- `documents/dist/SourceTrustPrints.tsv`: 142 lines (140 recorded trust-print rows, last ID 342); proposed IDs match the next two append lines (`343`, `344` if nothing else signs first), both `none`.
+- `documents/dist/SourceTrust.tsv`: D4 is on line **27** (`signed_ids = 272-277,303-310,325-327`).
+- `scripts/check_source_trust.py`: expected signed distributed client count increases by **`+2`** at signing (`140 → 142` on `57dd8fa54`, adjusted for any signatures landing before this package).
 
 Replace `<date>` with the signing date and use actual append line IDs at signing.
 
-**FrozenStatements.tsv** — append two tab-separated rows (proposed lines **358–359**; **356–357** under `#1882` option (a); signer uses actual append lines):
+**FrozenStatements.tsv** — append two tab-separated rows at the next two append lines at signing (lines **343–344** on `57dd8fa54` if nothing else signs first):
 
 ```text
 VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound	bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomStepBound	43f7ed302269c527425741b6aa30b8d6e58150a6cff1bbaa0ded73713c1d591e	<date>, D4 exact parametric step bound (#1938, list 40 item 14(b)), D4 moe_reduce_rs repaired ring launch, separate parametric model; each actor a whole CTA, one launch: every admissible D4Geom (at least two ranks, positive dimensions), either persistence choice, either reach, arbitrary CellWrites and vals, cleared ring flags (ClearedRingFlags): every run has length at most numRanks * (nChunks * (3 * numProdPerChunk + 2) + numRingCtas * (4 * nChunks * numRanks + 1) + 4 * nChunks * numRanks) (attainment and sharpness at every geometry by the gate-checked, unsigned ringGeom_complete_steps and ringGeom_step_bound_sharp (from signed row 304) and client witnesses in D4OtherGeomStepBound.lean: 68 at 2 ranks, 984 at geom4x6); zero A21/A22 trust assumptions (none); sits beside the gate-checked, unsigned #1802 bound (120, RingConsumerComplete.run_length_le) on the signed two-rank compiled launch (rows 272–274) and signed parametric rows 303–306 with no launch, memory, event or execution correspondence to the compiled rows; no execution-time or scheduler-fairness claim (DL-42)
@@ -152,16 +152,16 @@ VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound	VeriTile.Tests.D4Ot
 VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_step_bound	VeriTile.Tests.D4OtherGeomStepBound.d4_geom4x6_a2a_step_bound	tests.lean.dist.D4OtherGeomStepBound	4 ranks × 3 tokens, top-2, 2 chunks, 2 producers/chunk, 6 ring CTAs and 16 A2A CTAs per rank (geom4x6), own-rank reach, putCellWrites, either persistence choice: every all-to-all run from zeroState 4 has length at most 592, a completed run attains 592, and 591 is formally refuted, with zero A21/A22.
 ```
 
-**SourceTrustPrints.tsv** — append two rows (proposed IDs **358–359**; **356–357** under `#1882` option (a); signer uses actual append lines):
+**SourceTrustPrints.tsv** — append two rows with IDs equal to the actual append lines (`343`, `344` on `57dd8fa54` if nothing else signs first):
 
 ```text
-358	VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound	none
-359	VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_step_bound	none
+343	VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound	none
+344	VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_step_bound	none
 ```
 
-**SourceTrust.tsv** — on line 27 (`D4`), append `,358-359` to `signed_ids` (or `,356-357` under `#1882` option (a); signer uses actual append lines), keeping `272-273,305-306=registry:A21,registry:A22` unchanged (both new rows print `none`).
+**SourceTrust.tsv** — on line 27 (`D4`, `signed_ids = 272-277,303-310,325-327`), append `,<new>` (e.g., `,343-344` if nothing else signs first) to `signed_ids`, keeping `272-273,305-306=registry:A21,registry:A22` unchanged (both new rows print `none`).
 
-**scripts/check_source_trust.py** — increment the expected signed distributed client count by `+2` at signing.
+**scripts/check_source_trust.py** — increment the expected signed distributed client count by `+2` at signing (`140 → 142` on `57dd8fa54`, adjusted for any intervening signatures).
 
 **Users.** Only `OtherGeomStepBound.lean` (its two-rank specializations) and `tests/lean/dist/D4OtherGeomStepBound.lean` reference these two candidates. No downstream theorem depends on them.
 

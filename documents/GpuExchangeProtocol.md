@@ -262,6 +262,12 @@ Before judging a new GPU bundle run
 `PYTHONPATH=scripts python3 -m gpurun check-platform REQUEST BUNDLE`
 and stop on failure. The compare, agree, V3 and standalone GPU judges call
 `gpurun.platform_facts.require_platform(batch, raw)` directly.
+For NVSHMEM batches, a test that stops on its first repeat with `runtime_error`
+before NVSHMEM initializes (valid base GPU platform record, no `platform_error`,
+no outputs, and `nvshmem_transport: [null]`) is classified as `runtime_error` for
+that test only instead of rejecting the whole bundle, provided every `ok` test
+and every test that reached NVSHMEM carries a full strict DL-03 record and at
+least one executed NVSHMEM test in the bundle reached NVSHMEM.
 A complete record can include negative measurements. Check the required
 pairs and assumptions of each row separately. A pre-DL-03 archive can be
 replayed with the tools at its recorded request commit. It cannot establish
@@ -332,8 +338,9 @@ A polling loop (every 5 minutes while idle) lists open issues with `gpu:request`
 Hardware (decided on 2026-11-12; the multi-node arrangement ended the same day):
 
 - **Single node**: one node with H800 GPUs (sm_90), NVLink-connected in pairs. A request (label `gpu:request`) uses at most one pair: `compare`, `agree` and `timing` batches use one GPU; `dist` and `litmus` batches use two, with NVSHMEM and two local processes.
-  - **Exception (user decision, 2026-11-13)**: the two batches `internode-logical-ag03-2x2-001` and `internode-logical-rs06-2x2-002`, and no other, use four GPUs: two NVLink pairs, made visible in the order pair, pair (the two GPUs of one pair, then the two of another, for example `CUDA_VISIBLE_DEVICES=0,1,2,3` where 0–1 and 2–3 are pairs). Each states `requires.gpus: 4`. Their four ranks run as two logical nodes of two ranks, and that order gives each logical node one pair (below). Every other request stays at one pair. The reason and what the two batches reach are in [GpuInterNodeRuns.md](GpuInterNodeRuns.md).
+  - **Exception (user decision, 2026-11-13)**: the two batches `internode-logical-ag03-2x2-001` and `internode-logical-rs06-2x2-002` use four GPUs: two NVLink pairs, made visible in the order pair, pair (the two GPUs of one pair, then the two of another, for example `CUDA_VISIBLE_DEVICES=0,1,2,3` where 0–1 and 2–3 are pairs). Each states `requires.gpus: 4`. Their four ranks run as two logical nodes of two ranks, and that order gives each logical node one pair (below). The reason and what the two batches reach are in [GpuInterNodeRuns.md](GpuInterNodeRuns.md).
   - **Exception (owner's decision, 2026-12-06, decision list cq, question 7)**: the batch `t08-path-001` may use four GPUs. Idle GPUs are preferred; if four idle GPUs are not available, they may be shared with other workloads. The four are two NVLink pairs, made visible in the order pair, pair, as above. The batch states `requires.gpus: 4`. Its `one_node/` tests run four ranks on one node, and its `logical_nodes/` tests run two logical nodes of two ranks.
+  - **Signal-wait exception (owner list 43, item 11).** `signal-wait-nvshmem-365-002` and `signal-wait-nvshmem-380-001` require four idle H800s on one host. Make the two NVLink pairs visible in pair order before `check-env`. No sharing or two-rank fallback. The 3.6.5 rerun follows the failed allocation in [#1895](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1895). The 3.8.0 comparison gets a separate request after the rerun and the isolated build check in [GPU setup](GpuRemoteAgentInstructions.md#one-time-setup).
 - **Multi node**: none. The collaborator's cluster is no longer available (user decision, 2026-11-12), so no request needs more than one physical node and the `multinode:*` labels are not used. Programs written for several nodes run on the one node as logical nodes (below). Transport between hosts (network cards, RDMA) is outside what the project models or tests. If logical nodes cannot be made to run, the inter-node code paths are proved and reported as not run.
 
 Node count: the operator sets `GPURUN_NODES`, the number of nodes `gpurun` may use (default 1). `env.json` reports it as `nodes`; a batch whose `requires.nodes` exceeds it returns `skipped_env`, so a multi-node request returns `skipped_env` on the H800 node. A launcher that must name hosts reads them only from the operator's `GPURUN_HOSTS` (comma-separated, this node first); `gpurun` removes these names from the logs. A program written for several nodes may still run on one node through a reduced path; such a run is reported as single-node coverage and never as an inter-node result (see the inter-node hardware ticket).
@@ -344,18 +351,21 @@ Logical nodes: the launcher `triton-dist-logical-nodes` runs the same pinned `sc
 
 DeepEP port: the launcher `tilescale-deepep` starts `ranks` processes itself, as the port's own test does, with `RANK`, `LOCAL_RANK`, `WORLD_SIZE`, `MASTER_ADDR=127.0.0.1`, a free `MASTER_PORT` and `TILELANG_USE_DISTRIBUTED=1`; NVSHMEM is not used. The harness imports the port from `examples/distributed/deepseek_deepep` of the checkout the environment `tilescale-deepep` was built from, so that environment must be an editable install of that checkout; otherwise the test returns `skipped_env` with that reason. Nothing of the port is copied into this repository.
 
-"Versions" means the software stack installed on the server. The front ends cannot share one Python environment, because Triton-distributed builds its own Triton and TileLang builds its own TVM. TileScale and TileLang both provide the `tilelang` import name and cannot be installed together. The GPU side therefore keeps six named environments and reports every version in `env.json`:
+"Versions" means the software stack installed on the server. The front ends cannot share one Python environment, because Triton-distributed builds its own Triton and TileLang builds its own TVM. TileScale and TileLang both provide the `tilelang` import name and cannot be installed together. The protocol defines seven named environments. The GPU side reports every version in `env.json`:
 
 | Environment | Contents | Pinned by the dev side |
 | --- | --- | --- |
 | `triton` | Python, PyTorch, Triton (including the historical `seq-full-001` environment) | Triton `3.5.1` |
 | `triton-3.7.1` | Python, PyTorch, standalone Triton on one GPU for [the three FP controls](../experiments/interp_gpu/batches/fp-controls/README.md) | Triton `3.7.1` without Triton-distributed |
 | `triton-dist` | Triton-distributed built from source with its bundled Triton (a patched 3.7.1, not 3.5.1), NVSHMEM, MPI launcher | Triton-distributed `7908e4e` |
+| `triton-dist-nvshmem-380` | Separate editable Triton-distributed build for `signal-wait-nvshmem-380-001`, bundled Triton and MPI launcher | Triton-distributed `7908e4e` and `nvshmem_library == 3.8.0` |
 | `tilelang` | TileLang built from source | TileLang `35850c0` |
 | `tilescale` | TileScale built from source | TileScale `71e7145` |
 | `tilescale-deepep` | TileScale built from source on the branch of the DeepEP version 1 port | TileScale `9ba8a60` |
 
-Recorded but not pinned by the dev side: GPU driver, CUDA toolkit, Python, PyTorch, NVSHMEM (the library `nvidia-nvshmem-cu12` as `nvshmem_library` and the Python bindings `nvshmem4py-cu12` as `nvshmem_bindings`; their version numbers are unrelated) and OS release. The first `env-check` batch reports them; from then on a change of any of them is a new `env.json` and is reported in the next result. A batch whose pinned version does not match returns `skipped_env`.
+For the two signal-wait batches the harness additionally checks the requested library package version (3.6.5 or 3.8.0). The operator supplies separate evidence for the selected header, linked device code and loaded host library. Preserve the original `triton-dist` build when preparing `triton-dist-nvshmem-380`.
+
+Except for the pins above, the following versions are recorded: GPU driver, CUDA toolkit, Python, PyTorch, NVSHMEM (the library `nvidia-nvshmem-cu12` as `nvshmem_library` and the Python bindings `nvshmem4py-cu12` as `nvshmem_bindings`; their version numbers are unrelated) and OS release. The first `env-check` batch reports them; from then on a change of any of them is a new `env.json` and is reported in the next result. A batch whose pinned version does not match returns `skipped_env`.
 
 ## 10. Limits
 

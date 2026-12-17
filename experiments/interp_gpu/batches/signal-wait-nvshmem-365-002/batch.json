@@ -1,0 +1,315 @@
+{
+  "protocol": 1,
+  "batch_id": "signal-wait-nvshmem-365-002",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 4,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Run on one H800 host, with two NVLink pairs as in internode-logical-ag03-2x2-001.",
+    "Use the triton-dist build at 7908e4ea built with NVSHMEM 3.6.5. The harness checks package metadata only. Record the build and device-library evidence separately.",
+    "These are device waits under logical nodes. K4 forwards remote data after waiting. No inter-host transport is exercised.",
+    "Original, fixed and chunked kernel sources use the same safe host setup with four zeroed signal words per bank. The fixed source changes only the host. The original one-word allocation is excluded.",
+    "Use internode_logical/judge.py to check all 64 bytes and the topology on every rank. The result is a hardware observation only."
+  ],
+  "tests": [
+    {
+      "id": "original/push_1d",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::signal_wait",
+      "launch": {
+        "kernel": "push_1d",
+        "nvshmem_library": "3.6.5",
+        "source": "original"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "e7dbc37ca408aa79d667169e9a2bbf875e980a01428c6216fbd7ab4a17b5019f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gathered",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 1
+    },
+    {
+      "id": "original/push_2d",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::signal_wait",
+      "launch": {
+        "kernel": "push_2d",
+        "nvshmem_library": "3.6.5",
+        "source": "original"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "e7dbc37ca408aa79d667169e9a2bbf875e980a01428c6216fbd7ab4a17b5019f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gathered",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 1
+    },
+    {
+      "id": "fixed/push_1d",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::signal_wait",
+      "launch": {
+        "kernel": "push_1d",
+        "nvshmem_library": "3.6.5",
+        "source": "fixed"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "e7dbc37ca408aa79d667169e9a2bbf875e980a01428c6216fbd7ab4a17b5019f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gathered",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 1
+    },
+    {
+      "id": "fixed/push_2d",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::signal_wait",
+      "launch": {
+        "kernel": "push_2d",
+        "nvshmem_library": "3.6.5",
+        "source": "fixed"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "e7dbc37ca408aa79d667169e9a2bbf875e980a01428c6216fbd7ab4a17b5019f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gathered",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 1
+    },
+    {
+      "id": "chunked/push_1d",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::signal_wait",
+      "launch": {
+        "kernel": "push_1d",
+        "nvshmem_library": "3.6.5",
+        "source": "chunked"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "e7dbc37ca408aa79d667169e9a2bbf875e980a01428c6216fbd7ab4a17b5019f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gathered",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 1
+    },
+    {
+      "id": "chunked/push_2d",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/internode_logical/harness.py::signal_wait",
+      "launch": {
+        "kernel": "push_2d",
+        "nvshmem_library": "3.6.5",
+        "source": "chunked"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1
+          },
+          "sha256": "e7dbc37ca408aa79d667169e9a2bbf875e980a01428c6216fbd7ab4a17b5019f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gathered",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 1
+    }
+  ]
+}

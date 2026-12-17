@@ -159,6 +159,25 @@ class Gpurun(unittest.TestCase):
                 self.assertTrue(environment.mismatches(request, dict(system, versions=versions)))
         self.assertTrue(environment.mismatches(dict(request, gpus=2), system))
 
+    def test_signal_wait_nvshmem_380_environment(self):
+        request = {'env': 'triton-dist-nvshmem-380', 'sm': 90, 'gpus': 4}
+        stack = {'triton_dist': '3.7.1+git7908e4ea', 'nvshmem_library': '3.8.0',
+                 'nvshmem_bindings': '0.3.0'}
+        host = {'gpus': [{'sm': 90}] * 4, 'versions': stack}
+        self.assertEqual(environment.mismatches(request, host), [])
+        for key, bad in [('triton_dist', '3.7.1+gitffffffff'), ('triton_dist', None),
+                         ('nvshmem_library', '3.6.5'), ('nvshmem_library', '3.7.2'),
+                         ('nvshmem_library', '3.8.0+local'), ('nvshmem_library', None)]:
+            with self.subTest(key=key, bad=bad):
+                versions = {**stack, key: bad}
+                mismatch = environment.mismatches(request, dict(host, versions=versions))
+                self.assertEqual(len(mismatch), 1)
+                self.assertIn(key, mismatch[0])
+                self.assertIn(str(bad), mismatch[0])
+        # Historical requests still pin only the Triton-distributed build.
+        old = dict(host, versions=dict(stack, nvshmem_library='3.6.5'))
+        self.assertEqual(environment.mismatches(dict(request, env='triton-dist'), old), [])
+
     def test_command_line(self):
         command = [sys.executable, '-m', 'gpurun']
         env = dict(os.environ, PYTHONPATH=str(SCRIPTS))
@@ -239,6 +258,71 @@ class SignalCompileTests(unittest.TestCase):
                             with self.assertRaisesRegex(ValueError, 'differs from Triton-distributed'):
                                 entry({}, {}, test['launch'])
                         warmup.assert_called_once()
+
+
+class InstalledModuleImportTests(unittest.TestCase):
+    def test_import_installed_module_beats_parent_attribute_shadowing(self):
+        """A parent package exporting a same-named function must not shadow its submodule."""
+        import importlib
+        import types
+        from unittest.mock import patch
+
+        pkg_name = '_veritile_shadow_probe_pkg'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pkg = root / pkg_name
+            nv = pkg / 'kernels' / 'nvidia'
+            nv.mkdir(parents=True)
+            (pkg / '__init__.py').write_text('from .utils import utils\n')
+            (pkg / 'utils.py').write_text('def utils():\n    return "shadow"\nSENTINEL = "utils-mod"\n')
+            (pkg / 'kernels' / '__init__.py').write_text('')
+            (nv / '__init__.py').write_text('from .reduce_scatter import reduce_scatter\n')
+            (nv / 'reduce_scatter.py').write_text(
+                'def reduce_scatter():\n    return "shadow"\nSENTINEL = "rs-mod"\n'
+            )
+
+            saved = {k: sys.modules.pop(k) for k in list(sys.modules)
+                     if k == pkg_name or k.startswith(pkg_name + '.')}
+            sys.path.insert(0, str(root))
+            try:
+                importlib.invalidate_caches()
+                # Confirm the Python hazard: attribute lookup on the parent package binds the function.
+                ns = {}
+                exec(
+                    f'import {pkg_name}.kernels.nvidia.reduce_scatter as via_import_as\n'
+                    f'from {pkg_name} import utils as via_from_parent\n',
+                    ns,
+                )
+                self.assertFalse(isinstance(ns['via_import_as'], types.ModuleType))
+                self.assertTrue(callable(ns['via_import_as']))
+                self.assertFalse(isinstance(ns['via_from_parent'], types.ModuleType))
+                self.assertTrue(callable(ns['via_from_parent']))
+
+                # Shared helper resolves the actual submodule objects with their on-disk __file__.
+                rs_mod = run.import_installed_module(f'{pkg_name}.kernels.nvidia.reduce_scatter')
+                utils_mod = run.import_installed_module(f'{pkg_name}.utils')
+                self.assertIsInstance(rs_mod, types.ModuleType)
+                self.assertIsInstance(utils_mod, types.ModuleType)
+                self.assertEqual(Path(rs_mod.__file__).resolve(), (nv / 'reduce_scatter.py').resolve())
+                self.assertEqual(Path(utils_mod.__file__).resolve(), (pkg / 'utils.py').resolve())
+                self.assertEqual(rs_mod.SENTINEL, 'rs-mod')
+                self.assertEqual(utils_mod.SENTINEL, 'utils-mod')
+            finally:
+                sys.path.remove(str(root))
+                for k in list(sys.modules):
+                    if k == pkg_name or k.startswith(pkg_name + '.'):
+                        del sys.modules[k]
+                sys.modules.update(saved)
+                importlib.invalidate_caches()
+
+        # Non-module and file-less module rejections.
+        no_file_mod = types.ModuleType('_veritile_no_file_mod')
+        with patch.dict(sys.modules, {'_veritile_non_mod': lambda: None, '_veritile_no_file_mod': no_file_mod}):
+            with self.assertRaisesRegex(TypeError, 'non-module'):
+                run.import_installed_module('_veritile_non_mod')
+            with self.assertRaisesRegex(ValueError, '__file__'):
+                run.import_installed_module('_veritile_no_file_mod')
+            self.assertIs(run.import_installed_module('_veritile_no_file_mod', require_file=False), no_file_mod)
 
 
 if __name__ == '__main__':

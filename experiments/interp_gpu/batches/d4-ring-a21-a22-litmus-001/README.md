@@ -24,11 +24,11 @@ Empirical GPU litmus observations only:
 - **Strong control anomaly (`control_anomaly`)**: a stale initial-value read on
   `a22_signal_wait_acquire/with_post_wait_fence_control` (`strong_control`),
   which has fences on both sides, points to a litmus or platform fault rather
-  than A22's reader-side ordering (`ok=false`, `refuted=false`).
+  than A22's reader-side ordering (`ok=false`, `counterexample_observed=false`).
 - **Protocol error (`protocol_error`)**: any non-initial-sentinel payload
   mismatch (`other_mismatch_cells > 0`, e.g., `-1` fill left by a reader that
   never loaded), warmup mismatch, or count/config invariant violation is
-  reported as a protocol error (`ok=false`, `refuted=false`), never as
+  reported as a protocol error (`ok=false`, `counterexample_observed=false`), never as
   reordering.
 - This batch does not alter A21, A22, Lean proofs, `PrimitiveSources.md`,
   `SourceTrust.tsv`, `TargetLedger.md`, or any existing GPU batch.
