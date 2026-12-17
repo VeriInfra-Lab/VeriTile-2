@@ -22,11 +22,13 @@ Sibling public client (**zero `open private`**) for `OtherGeomStepBound`:
      with zero A21/A22.
 2. **2-rank specialization attained witnesses & sharpness refutations (`geom2Ring`):**
    - Ring (`d4_geom2_ring_step_bound`): every run from `zeroState 2` has `cs.length ≤ 68`
-     (`68 ≤ 120`, the `#1802` fixed bound of `RingConsumerComplete.run_length_le`), a completed
-     run attains `cs.length = 68`, and `¬ ∀ cs f, Run ... → cs.length ≤ 67`.
+     (`68 ≤ 120`, the gate-checked, unsigned `#1802` bound `120`, `RingConsumerComplete.run_length_le`,
+     on the signed two-rank compiled launch, rows 272–274), a completed run attains `cs.length = 68`,
+     and `¬ ∀ cs f, Run ... → cs.length ≤ 67`.
    - A2A (`d4_geom2_a2a_step_bound`): every run from `zeroState 2` has `cs.length ≤ 50`
-     (`50 ≤ 104`, the `#1802` fixed bound of `A2AConsumerMeasure.run_length_le`), a completed
-     run attains `cs.length = 50`, and `¬ ∀ cs f, Run ... → cs.length ≤ 49`.
+     (`50 ≤ 104`, the gate-checked, unsigned `#1802` bound `104`, `A2AConsumerMeasure.run_length_le`,
+     on the signed two-rank compiled launch, rows 275–277), a completed run attains `cs.length = 50`,
+     and `¬ ∀ cs f, Run ... → cs.length ≤ 49`.
 3. **`#axiomsClean`** and **`#guard_msgs in #print_trust_assumptions`** pinning `none` on
    all headline, exactness-companion, and client theorems.
 -/
@@ -270,6 +272,13 @@ info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeo
 #print_trust_assumptions VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_complete_steps
 
 /--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound_sharp:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound_sharp
+
+/--
 info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound_twoRanks:
   none
 -/
@@ -289,6 +298,13 @@ info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_
 -/
 #guard_msgs in
 #print_trust_assumptions VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_complete_steps
+
+/--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_step_bound_sharp:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_step_bound_sharp
 
 /--
 info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_step_bound_twoRanks:

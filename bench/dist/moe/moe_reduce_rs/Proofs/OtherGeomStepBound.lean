@@ -1,6 +1,8 @@
 import VeriTile.Dist.FiniteRuns
 import bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomRingStep
+import bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomRingProofs
 import bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomA2AStep
+import bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomA2AProofs
 
 /-!
 # D4 (`moe_reduce_rs`) Issue #1938: Exact Parametric Step Bounds for `OtherGeomRing` and `OtherGeomA2A`
@@ -17,9 +19,11 @@ Proves exact, attained scheduler-choice bounds (`cs.length ≤ ...` for every ru
   counter group charges the last-arriver extra steps (`2` per `(r, ch)` producer counter, `4`
   per `(r, ch, rid)` ring `rs_counter`, `2` per rank `r` A2A grid barrier) **at most once**
   across the group, rather than per actor. Every `step` drops the ghost remaining-step measure
-  by **exact `1`**, and every `Complete` configuration has measure `0`, yielding both the
-  closed-form upper bound (`ringGeom_step_bound`, `a2aGeom_step_bound`) and exact equality on
-  every completed run (`ringGeom_complete_steps`, `a2aGeom_complete_steps`).
+  by **exact `1`**, and every `Complete` configuration has measure `0`, yielding the
+  closed-form upper bounds (`ringGeom_step_bound`, `a2aGeom_step_bound`), exact equality on
+  every completed run (`ringGeom_complete_steps`, `a2aGeom_complete_steps`), and symbolic
+  attainment + `bound - 1` refutation at every admissible `G : D4Geom`
+  (`ringGeom_step_bound_sharp`, `a2aGeom_step_bound_sharp`).
 * **Zero A21/A22 trust assumptions:** `#print_trust_assumptions` prints `none` for every
   theorem in this module.
 * **Geometry dependence:** Each tile computation (`prodStoreSeg`, `ringComputeSeg`,
@@ -27,8 +31,10 @@ Proves exact, attained scheduler-choice bounds (`cs.length ≤ ...` for every ru
   exact choice count is closed in `(G.numRanks, G.nChunks, G.numProdPerChunk, G.numRingCtas)`
   for ring and `(G.numRanks, G.nChunks, G.numProdPerChunk, G.numA2ACtas)` for A2A, independent
   of `G.tokensPerRank`, `G.topk`, `G.nPerChunk`, `G.blockM`, and `G.blockN`.
-* **Relation to signed two-rank rows:** These bounds sit beside the signed two-rank compiled
-  bounds (`RingConsumerComplete.run_length_le ≤ 120`, `A2AConsumerMeasure.run_length_le ≤ 104`)
+* **Relation to signed two-rank rows:** These bounds sit beside the gate-checked, unsigned
+  `#1802` bound (`120`, `RingConsumerComplete.run_length_le`) on the signed two-rank compiled
+  launch (rows `272–274`), beside the gate-checked, unsigned `#1802` bound (`104`,
+  `A2AConsumerMeasure.run_length_le`) on the signed two-rank compiled launch (rows `275–277`),
   and beside the signed parametric rows (`303–310`); no launch, memory, event, or execution
   correspondence is claimed between the parametric whole-CTA launches and the compiled
   two-rank slices.
@@ -1275,11 +1281,42 @@ theorem ringGeom_complete_steps (G : D4Geom) (persist : Bool) (reach : ShmemReac
     simp [hp0, hs0, hb0]
   omega
 
+/-- Symbolic attainment and sharpness companion (gate-checked, unsigned): for every admissible
+`G : D4Geom`, both `persist` modes, every `reach`, every `CellWrites`, any `vals`, and every
+cleared initial state `s₀` (`ClearedRingFlags G s₀`), a completed run attains the exact
+`ringGeom_step_bound` formula and `bound - 1` is formally refuted (from signed row 304
+`ringGeom_can_complete` on the empty prefix together with `ringGeom_complete_steps`). -/
+theorem ringGeom_step_bound_sharp (G : D4Geom) (persist : Bool) (reach : ShmemReach) (w : CellWrites)
+    (vals : Fin G.numRanks → Fin G.numRanks → Fin G.tokensPerRank →
+      Fin G.topk → Fin G.nChunks → Fin G.nPerChunk → ℝ)
+    (s₀ : DistState) (hclr : ClearedRingFlags G s₀) :
+    (∃ cs f, Run (ringLaunch G persist reach w vals)
+      ((ringLaunch G persist reach w vals).initial s₀) cs f ∧
+      Complete f ∧
+      cs.length =
+        G.numRanks * (G.nChunks * (3 * G.numProdPerChunk + 2) +
+          G.numRingCtas * (4 * G.nChunks * G.numRanks + 1) + 4 * G.nChunks * G.numRanks)) ∧
+    (¬ ∀ cs f, Run (ringLaunch G persist reach w vals)
+      ((ringLaunch G persist reach w vals).initial s₀) cs f →
+      cs.length ≤
+        G.numRanks * (G.nChunks * (3 * G.numProdPerChunk + 2) +
+          G.numRingCtas * (4 * G.nChunks * G.numRanks + 1) + 4 * G.nChunks * G.numRanks) - 1) := by
+  obtain ⟨cs, f, hrun, hcomp⟩ := ringGeom_can_complete G persist reach w vals s₀ hclr [] _ (.nil _)
+  have hexact := ringGeom_complete_steps G persist reach w vals s₀ hclr hrun hcomp
+  have hpos : 0 < G.numRanks * (G.nChunks * (3 * G.numProdPerChunk + 2) +
+      G.numRingCtas * (4 * G.nChunks * G.numRanks + 1) + 4 * G.nChunks * G.numRanks) :=
+    Nat.mul_pos (by have := G.hRanks; omega)
+      (Nat.add_pos_left (Nat.add_pos_left (Nat.mul_pos G.hChunks (by omega)) _) _)
+  refine ⟨⟨cs, f, hrun, hcomp, hexact⟩, fun hle => ?_⟩
+  have := hle cs f hrun
+  omega
+
 /-- Two-rank specialization of `ringGeom_step_bound` matching the actor counts of the signed
-two-rank compiled ring launch (`numRanks = 2`, `nChunks = 1`, `numProdPerChunk = 2`,
+two-rank compiled ring launch (rows 272–274; `numRanks = 2`, `nChunks = 1`, `numProdPerChunk = 2`,
 `numRingCtas = 2`): every run from `ClearedRingFlags G s₀` has at most `68` scheduler choices
-(attained by every completed run via `ringGeom_complete_steps`), which is at most the `#1802`
-fixed bound `120` of `RingConsumerComplete.run_length_le`. -/
+(attained by every completed run via `ringGeom_complete_steps`), which is at most the gate-checked,
+unsigned `#1802` bound (`120`, `RingConsumerComplete.run_length_le`) on the signed two-rank
+compiled launch (rows 272–274). -/
 theorem ringGeom_step_bound_twoRanks (G : D4Geom)
     (hR : G.numRanks = 2) (hC : G.nChunks = 1) (hP : G.numProdPerChunk = 2) (hRC : G.numRingCtas = 2)
     (persist : Bool) (reach : ShmemReach) (w : CellWrites)
@@ -1297,6 +1334,7 @@ end
 
 #axiomsClean ringGeom_step_bound
 #axiomsClean ringGeom_complete_steps
+#axiomsClean ringGeom_step_bound_sharp
 #axiomsClean ringGeom_step_bound_twoRanks
 
 /--
@@ -1312,6 +1350,13 @@ info: Trust assumptions used by ringGeom_complete_steps:
 -/
 #guard_msgs in
 #print_trust_assumptions ringGeom_complete_steps
+
+/--
+info: Trust assumptions used by ringGeom_step_bound_sharp:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions ringGeom_step_bound_sharp
 
 /--
 info: Trust assumptions used by ringGeom_step_bound_twoRanks:
@@ -2339,11 +2384,41 @@ theorem a2aGeom_complete_steps (G : D4Geom) (persist : Bool) (reach : ShmemReach
     simp [hp0, hs0, hb0]
   omega
 
+/-- Symbolic attainment and sharpness companion (gate-checked, unsigned): for every admissible
+`G : D4Geom`, both `persist` modes, every `reach`, every `CellWrites`, any `vals`, and every
+cleared initial state `s₀` (`ClearedA2AFlags G s₀`), a completed run attains the exact
+`a2aGeom_step_bound` formula and `bound - 1` is formally refuted (from signed row 308
+`a2aGeom_can_complete` on the empty prefix together with `a2aGeom_complete_steps`). -/
+theorem a2aGeom_step_bound_sharp (G : D4Geom) (persist : Bool) (reach : ShmemReach) (w : CellWrites)
+    (vals : Fin G.numRanks → Fin G.numRanks → Fin G.tokensPerRank →
+      Fin G.topk → Fin G.nChunks → Fin G.nPerChunk → ℝ)
+    (s₀ : DistState) (hclr : ClearedA2AFlags G s₀) :
+    (∃ cs f, Run (a2aLaunch G persist reach w vals)
+      ((a2aLaunch G persist reach w vals).initial s₀) cs f ∧
+      Complete f ∧
+      cs.length =
+        G.numRanks * (G.nChunks * (3 * G.numProdPerChunk + 2) +
+          G.numA2ACtas * (2 * G.nChunks + 3) + 4 * G.numRanks + 4)) ∧
+    (¬ ∀ cs f, Run (a2aLaunch G persist reach w vals)
+      ((a2aLaunch G persist reach w vals).initial s₀) cs f →
+      cs.length ≤
+        G.numRanks * (G.nChunks * (3 * G.numProdPerChunk + 2) +
+          G.numA2ACtas * (2 * G.nChunks + 3) + 4 * G.numRanks + 4) - 1) := by
+  obtain ⟨cs, f, hrun, hcomp⟩ := a2aGeom_can_complete G persist reach w vals s₀ hclr [] _ (.nil _)
+  have hexact := a2aGeom_complete_steps G persist reach w vals s₀ hclr hrun hcomp
+  have hpos : 0 < G.numRanks * (G.nChunks * (3 * G.numProdPerChunk + 2) +
+      G.numA2ACtas * (2 * G.nChunks + 3) + 4 * G.numRanks + 4) :=
+    Nat.mul_pos (by have := G.hRanks; omega) (by omega)
+  refine ⟨⟨cs, f, hrun, hcomp, hexact⟩, fun hle => ?_⟩
+  have := hle cs f hrun
+  omega
+
 /-- Two-rank specialization of `a2aGeom_step_bound` matching the CTA count of the signed
-two-rank compiled A2A launch (`numRanks = 2`, `nChunks = 1`, `numProdPerChunk = 2`,
+two-rank compiled A2A launch (rows 275–277; `numRanks = 2`, `nChunks = 1`, `numProdPerChunk = 2`,
 `numA2ACtas = 1`): every run from `ClearedA2AFlags G s₀` has at most `50` scheduler choices
-(attained by every completed run via `a2aGeom_complete_steps`), which is at most the `#1802`
-fixed bound `104` of `A2AConsumerMeasure.run_length_le`. -/
+(attained by every completed run via `a2aGeom_complete_steps`), which is at most the gate-checked,
+unsigned `#1802` bound (`104`, `A2AConsumerMeasure.run_length_le`) on the signed two-rank
+compiled launch (rows 275–277). -/
 theorem a2aGeom_step_bound_twoRanks (G : D4Geom)
     (hR : G.numRanks = 2) (hC : G.nChunks = 1) (hP : G.numProdPerChunk = 2) (hAC : G.numA2ACtas = 1)
     (persist : Bool) (reach : ShmemReach) (w : CellWrites)
@@ -2361,6 +2436,7 @@ end
 
 #axiomsClean a2aGeom_step_bound
 #axiomsClean a2aGeom_complete_steps
+#axiomsClean a2aGeom_step_bound_sharp
 #axiomsClean a2aGeom_step_bound_twoRanks
 
 /--
@@ -2376,6 +2452,13 @@ info: Trust assumptions used by a2aGeom_complete_steps:
 -/
 #guard_msgs in
 #print_trust_assumptions a2aGeom_complete_steps
+
+/--
+info: Trust assumptions used by a2aGeom_step_bound_sharp:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions a2aGeom_step_bound_sharp
 
 /--
 info: Trust assumptions used by a2aGeom_step_bound_twoRanks:
