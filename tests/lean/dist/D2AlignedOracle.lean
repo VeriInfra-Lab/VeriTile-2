@@ -50,6 +50,45 @@ theorem other_answers :
   exact offsets_with_shuffle (by decide : 1 < 5) ⟨17,32,Bool.true⟩ (fun _ _ => 1) 0
     alt alt_keys putCellWrites h rfl mc head init
 
+private def sentinel : DistState :=
+  { fixture with cell := fun q =>
+      if q.region = "out" then .of .int 1 else .of .int (-7) }
+
+/-- The first offset of the second row is untouched through both waits,
+then written. Check both first out-of-range cells and the same offset
+on the other rank in the very same noncanonical execution. -/
+theorem preserved_guards :
+    let l := AlignedLaunch.launch 32 alt putCellWrites 5
+    ∃ cs s ds u es f, Run l (l.initial sentinel) cs s ∧ (∀ t < 1024, Waited s t) ∧
+      Run l s ds u ∧ (∀ t < 1024, Waited2 u t) ∧ Run l u es f ∧ Complete f ∧
+      s.mem.cell ⟨.global 0,"loc",17⟩ = .of .int (-7) ∧
+      u.mem.cell ⟨.global 0,"loc",17⟩ = .of .int (-7) ∧
+      f.mem.cell ⟨.global 0,"loc",17⟩ = .of .int 20 ∧
+      f.mem.cell ⟨.global 0,"loc",544⟩ = .of .int (-7) ∧
+      f.mem.cell ⟨.global 0,"psum",32⟩ = .of .int (-7) ∧
+      f.mem.cell ⟨.global 1,"loc",17⟩ = .of .int (-7) := by
+  obtain ⟨h,mc,_,_⟩ := example_domain
+  have init : Entry 17 x sentinel := by
+    refine ⟨rfl,?_,fun _ _ => rfl⟩
+    intro w i hi
+    unfold x
+    rw [if_pos hi]
+    rfl
+  have head : AlignedBounds.Headroom 5 17 ones := by unfold AlignedBounds.Headroom; decide
+  obtain ⟨cs,s,ds,u,es,f,frame,a,one,b,two,c,done,stored⟩ :=
+    offsets_with_shuffle_framed (by decide : 1 < 5) ⟨17,32,Bool.true⟩ (fun _ _ => 1) 0
+      alt alt_keys putCellWrites h rfl mc head init
+  refine ⟨cs,s,ds,u,es,f,a,one,b,two,c,done,?_,?_,stored 17 (by decide),?_,?_,?_⟩
+  · exact frame.first ⟨.global 0,"loc",17⟩ (by intro i; simp [slotAddr])
+  · exact frame.second ⟨.global 0,"loc",17⟩ (by intro i; simp [slotAddr])
+  · exact frame.last ⟨.global 0,"loc",544⟩ (by intro i; simp [slotAddr]) (by
+      intro k hk
+      change k < 544 at hk
+      simp [show 544 ≠ k by omega])
+  · exact frame.last ⟨.global 0,"psum",32⟩ (by intro i; simp [slotAddr,show 32 ≠ i.val by omega])
+      (by intros; simp)
+  · exact frame.last ⟨.global 1,"loc",17⟩ (by intro i; simp [slotAddr]) (by intros; simp)
+
 private def wrong : AlignedLaunch.Shuffle
   | .index, s, t, 11 => (oracle Bool.false x 5).shuffle .index s t 11 + 1
   | k, s, t, j => (oracle Bool.false x 5).shuffle k s t j
@@ -89,6 +128,14 @@ info: Trust assumptions used by other_answers:
 -/
 #guard_msgs in
 #print_trust_assumptions other_answers
+
+#axiomsClean preserved_guards
+/--
+info: Trust assumptions used by preserved_guards:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions preserved_guards
 
 #axiomsClean wrong_source
 /--

@@ -290,11 +290,14 @@ Owner decision on [#1430](https://github.com/VeriInfra-Lab/VeriTile-2/issues/143
   as for BF16, documented explicitly as *"RNE of a binary64 result, may differ
   by 1 ULP from fp32-intermediate hardware results"*.
 
-The default remains exact. The fixed A2/C1 binary64 registrations pass
-`FP16Output.rne` to `runBinary64Files`. For cells written by the kernel this
-converts binary64 directly to binary16, preserving signed zero, rounding
-subnormals with a 2⁻²⁴ quantum, overflowing to signed infinity and canonicalizing
-NaNs to `0x7e00`. Untouched in-place cells retain their input bits. Arithmetic,
+The default remains exact. The five C1 attention launches with FP16 output
+and the B1 [rowwise dequantization](../experiments/interp_gpu/fixture_specs/B1/dequantize_rowwise.json)
+explicitly pass `FP16Output.rne` to `runBinary64Files`. The A2/C1 helper and
+C2's separate private helper both default to exact. For cells written by the
+kernel, the rounding encoder converts binary64 directly to binary16, preserving
+signed zero, rounding subnormals with a 2⁻²⁴ quantum, overflowing to signed
+infinity and canonicalizing NaNs to `0x7e00`. Untouched in-place cells retain
+their input bits. Arithmetic,
 intermediate casts and source-rounded admission are unchanged. The ULP example
 above describes a possible rounding difference, with no error bound on a GPU
 run. The per-family specs and unsupported tables record the tested launches and

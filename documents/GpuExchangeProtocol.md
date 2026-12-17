@@ -89,6 +89,7 @@ It runs only `PYTHONPATH=scripts python -m gpurun run <batch> --out <result-dir>
 - Output buffers are pre-filled with `sentinel` so the write footprint can be checked exactly.
 - A `dist` test adds `"ranks": 2, "launcher": "triton-dist", "repeats": 5` and has no reference. It runs as `ranks` processes, one GPU each. `entry` names a per-rank harness `run(rank, ranks, inputs, outputs, launch)`, called once in every rank: same inputs for every rank, its own sentinel-filled outputs on its own GPU; the harness starts and stops the distributed runtime. Every repeat is a fresh launch; `timeout_s` bounds all repeats of the test together and kills every rank; the first repeat that fails ends the test with that repeat's status.
 - A `dist` test with `"launcher": "triton-dist-logical-nodes"` also states `"logical_nodes": <n>`, at least 2 and a divisor of `ranks`: its ranks start on the one physical node as n logical nodes of `ranks / n` local ranks each (section 9). `requires.nodes` is not raised for it. With any other launcher the field is refused.
+- A `dist` test with `"launcher": "tilescale-a07"` uses the [A07 request's host launcher](../experiments/interp_gpu/batches/tilescale-mutants-001/launcher.py) for exactly two local ranks in the `tilescale` environment (TileScale `71e71457`). The launcher enables distributed support and leaves NVSHMEM disabled.
 - A `dist` test with `"launcher": "tilescale-deepep"` runs the DeepEP version 1 port of TileScale: one process per rank on the one node, without NVSHMEM, meeting over TCP on the loopback address at a port that is free at launch (section 9).
 
 Modes:
@@ -99,7 +100,7 @@ Modes:
 | `compare` | `reference.kind`: `none` or `torch` (a torch callable run on the same GPU) | Kernel outputs, and reference outputs when asked |
 | `agree` | `pair: { original, candidate }`, same inputs | Outputs of both kernels (verifiable-optimization line) |
 | `timing` | `pair: { original, candidate }`, `warmup`, `repeats` | Separate warm-up and measured wall-time lists and each kernel's median; no speedup or comparison |
-| `dist` | `ranks`, `launcher` (`triton-dist`, `triton-dist-logical-nodes` or `tilescale-deepep`), `logical_nodes` (the second launcher only), `repeats` | Per repeat: status, each rank's status, sha256 of each output of each rank; one full copy of every distinct output with the number of repeats that produced it |
+| `dist` | `ranks`, `launcher` (`triton-dist`, `triton-dist-logical-nodes`, `tilescale-a07` or `tilescale-deepep`), `logical_nodes` (the second launcher only), `repeats` | Per repeat: status, each rank's status, sha256 of each output of each rank; one full copy of every distinct output with the number of repeats that produced it |
 | `litmus` | `repeats` (large) | Histogram of observed outcomes |
 
 ### Agreement requests and results

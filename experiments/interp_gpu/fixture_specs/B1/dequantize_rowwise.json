@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "dequantize_rowwise",
+    "lean": "VeriTile.Bench.Repairs.DequantizeRowwise.bodyKernel",
+    "source": "bench/tritonbench_g/dequantize_rowwise/dequantize_rowwise.py::_dequantize_rowwise_repaired"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 3,
+    "P2": 4
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "state_x",
+      "buffer": "state_x"
+    },
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    },
+    {
+      "parameter": "inv_127",
+      "value": 0.007874015748031496
+    },
+    {
+      "parameter": "n_elements",
+      "value": 6
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "int8",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/dequantize_rowwise-in-x_ptr.tensor"
+        },
+        "state_x": {
+          "dtype": "fp32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b1/dequantize_rowwise-in-state_x.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_b1/dequantize_rowwise-out-output_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "fp16",
+      "shape": [
+        2,
+        3
+      ]
+    }
+  ]
+}
