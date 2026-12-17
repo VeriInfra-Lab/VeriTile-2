@@ -19,8 +19,8 @@ semantics); no floating-point rounding claim is made.
 Every headline theorem passes `#axiomsClean` (standard base
 `[propext, Quot.sound, Classical.choice]`) with zero `CountingEdge`s;
 `ringN_implements_all` and `ringN_completes` carry the explicit A24 premise
-`Assumption.t08_ring_wait_acquire` (widened under owner list 43 item 10 option (a)
-to all three T08 single-node repaired ring launches), while all other headline
+`Assumption.t08_ring_wait_acquire` (widened under owner list 45 item 12 D1 (a)
+to all four T08 single-node repaired ring launches), while all other headline
 theorems print `Trust assumptions: none`.
 -/
 

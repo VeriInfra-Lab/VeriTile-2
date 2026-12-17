@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from scripts.bench.a14_variants import BACKEND, D1, INPUTS, MOE, pinned, render
+from scripts.bench.a14_variants import BACKEND, D1, D2, INPUTS, MOE, pinned, render
 
 
 def functions(tree):
@@ -71,11 +71,29 @@ class TestA14(unittest.TestCase):
                     killed += 1
             expected = 2 if name.startswith(D1) else 6
             self.assertEqual(killed, expected)
-            for a, b in (("num_warps=32", "num_warps=4"),
-                         ("num_threads() == 1024", "num_threads() == 128"),
+            for a, b in (("num_threads() == 1024", "num_threads() == 128"),
                          ("num_warps() == 32", "num_warps() == 4")):
                 with self.assertRaises(ValueError):
                     check(name, source.replace(a, b, 1))
+
+    def test_launch_warps(self):
+        # D2 lists the V2 launch before V1. Only V1 has the A14 guard.
+        for name, kernel in ((D1 + "_fixed", "all_to_all_single_2d_kernel"),
+                             (D1 + "_fixed", "cp_from_recv_buf"),
+                             (D2 + "_fixed", "all_to_all_v_2d_kernel"),
+                             (D2 + "_aligned", "all_to_all_v_2d_kernel")):
+            with self.subTest(source=name, kernel=kernel):
+                source = render(name)
+                warp_arg, = (kw for call in ast.walk(ast.parse(source))
+                             if isinstance(call, ast.Call) and isinstance(call.func, ast.Subscript)
+                             and ast.unparse(call.func.value) == kernel
+                             for kw in call.keywords if kw.arg == "num_warps")
+                lines = source.splitlines(keepends=True)
+                i = warp_arg.lineno - 1
+                self.assertEqual(lines[i].count("num_warps=32"), 1)
+                lines[i] = lines[i].replace("num_warps=32", "num_warps=4")
+                with self.assertRaisesRegex(ValueError, "^expected 32 launch warps$"):
+                    check(name, "".join(lines))
 
     def test_backend_pin(self):
         with TemporaryDirectory() as temp:
