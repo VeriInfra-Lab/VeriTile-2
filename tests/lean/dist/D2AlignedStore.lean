@@ -48,7 +48,7 @@ theorem full_row (cells : CellWrites) :
 theorem adjacent :
     ∃ out : Prefix, out.state.regs .int [] (reg Bool.false "prefix_target") =
       some (Tile.scalar (8072 : Int)) ∧
-      (start 32).prepare (args cta 16 (oracle (sh 16)) 1008) ((state 16).view (lane 1008)) =
+      (start 32 2).prepare (args cta 16 (oracle (sh 16)) 1008) ((state 16).view (lane 1008)) =
         some ⟨out, some (arrival cta, nextPC cta Bool.false "loc" "psum" 2 storage)⟩ := by
   obtain ⟨out,excl,skip⟩ := D2AlignedWarp.masked
   exact ⟨out,excl,skip.trans (AlignedArrival.visit (t := 1008) (by decide)

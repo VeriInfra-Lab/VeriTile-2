@@ -18,8 +18,8 @@ def initial (width : Nat) : BlockState :=
 def oracle (sh : Shuffle) : WarpPremiseOracle :=
   { laneId := fun _ t _ => t % 32, shuffle := sh }
 
-noncomputable def launch (width : Nat) (sh : Shuffle) (cells : CellWrites) : Launch Cursor :=
-  { AlignedLaunch.launch 32 sh cells with
+noncomputable def launch (width : Nat) (sh : Shuffle) (cells : CellWrites) (A : Nat) : Launch Cursor :=
+  { AlignedLaunch.launch 32 sh cells A with
     program := fun a => agentProgramLocal { args cta width (oracle sh) 0 with agent := a } }
 
 def state (width : Nat) : DistState where
@@ -29,8 +29,8 @@ def state (width : Nat) : DistState where
 
 def storage := v1SourceStorage .bf16 "prof" "in" "out" "loc" "psum" "sig" "recv" "send"
 
-def afterRead (v : Int) : Cursor :=
-  { resumePC Bool.false "loc" "psum" 2 storage with
+def afterRead (v : Int) (A : Nat) : Cursor :=
+  { resumePC Bool.false "loc" "psum" A storage with
     returned := some (⟨siteReg (loadId Bool.false) "_result", .int, []⟩, [(0, .of .int v)]) }
 
 def readAt (t off : Nat) : Emission :=
@@ -38,53 +38,53 @@ def readAt (t off : Nat) : Emission :=
 
 set_option maxRecDepth 12000
 
-/-- The complete observable prefix of the scheduled lane, including both
+/-- The complete observable prefix of the scheduled lane at A = 2, including both
 the address and the concrete integer saved for the next segment. -/
 def Observed (width t off : Nat) (v : Int) (sh : Shuffle) (cells : CellWrites) : Prop :=
   ∃ s rs ws,
-    Run (launch width sh cells) ((launch width sh cells).initial (state width))
+    Run (launch width sh cells 2) ((launch width sh cells 2).initial (state width))
       [.agent (lane t), .agent (lane t)] s ∧
     s.history = [.segment (lane t) rs ws, .issued (lane t) (readAt t off)] ∧
     s.mem.cell ⟨.global 0, "out", off⟩ = .of .int v ∧
-    s.pc (lane t) = some (.ready (afterRead v))
+    s.pc (lane t) = some (.ready (afterRead v 2))
 
 set_option maxHeartbeats 1200000 in
 /-- The fired load leaves the evaluated prefix in the lane view. The resumed
 cursor carries the integer result and no transfer is pending. -/
-theorem run_loaded {width t off : Nat} (ht : t < 1024) (sh : Shuffle) (cells : CellWrites)
+theorem run_loaded {A width t off : Nat} (ht : t < 1024) (sh : Shuffle) (cells : CellWrites)
     (out : Prefix)
-    (cut : (start 32).prepare (args cta width (oracle sh) t) ((state width).view (lane t)) =
+    (cut : (start 32 A).prepare (args cta width (oracle sh) t) ((state width).view (lane t)) =
       some ⟨out, some (loadSiteGroup (loadId Bool.false) ⟨.global 0, "out", off⟩,
-        resumePC Bool.false "loc" "psum" 2 storage)⟩)
+        resumePC Bool.false "loc" "psum" A storage)⟩)
     (mem : out.state.mem = ((state width).view (lane t)).mem) :
     ∃ s rs ws,
-      Run (launch width sh cells) ((launch width sh cells).initial (state width))
+      Run (launch width sh cells A) ((launch width sh cells A).initial (state width))
         [.agent (lane t), .agent (lane t)] s ∧
       s.history = [.segment (lane t) rs ws, .issued (lane t) (readAt t off)] ∧
       s.mem.cell ⟨.global 0, "out", off⟩ = .of .int (Int.ofNat (off + 1)) ∧
-      s.pc (lane t) = some (.ready (afterRead (Int.ofNat (off + 1)))) ∧
+      s.pc (lane t) = some (.ready (afterRead (Int.ofNat (off + 1)) A)) ∧
       s.pending = [] ∧ s.mem.view (lane t) = out.state := by
   let a := args cta width (oracle sh) t
-  let l := launch width sh cells
+  let l := launch width sh cells A
   let init := l.initial (state width)
-  let seg := (agentProgramLocal a).segment (start 32)
+  let seg := (agentProgramLocal a).segment (start 32 A)
   let post := (state width).setView (lane t) out.state
   let p : Addr := ⟨.global 0, "out", off⟩
   let g := loadSiteGroup (loadId Bool.false) p
-  let rest := resumePC Bool.false "loc" "psum" 2 storage
+  let rest := resumePC Bool.false "loc" "psum" A storage
   let k := rest.resume g
   let h := readAt t off
-  have hs : l.start (lane t) = some (start 32) := by
+  have hs : l.start (lane t) = some (start 32 A) := by
     simp [l, launch, AlignedLaunch.launch, lane, ht]
   have hprog : l.program (lane t) = agentProgramLocal a := rfl
-  have hp : prepareLocal a (start 32) (state width) = some ⟨out, some (g,rest)⟩ := cut
-  have hent : enterDist a (start 32) (state width) = some (state width) := rfl
-  have hr := Cursor.prepare_code_runs cut (show (start 32).enter ((state width).view (lane t)) =
+  have hp : prepareLocal a (start 32 A) (state width) = some ⟨out, some (g,rest)⟩ := cut
+  have hent : enterDist a (start 32 A) (state width) = some (state width) := rfl
+  have hr := Cursor.prepare_code_runs cut (show (start 32 A).enter ((state width).view (lane t)) =
     some ((state width).view (lane t)) from rfl)
   have hrun : seg.run (state width) = some post := by
     simp [seg, agentProgramLocal, hp, hent, Segment.ofStmts]
     exact ⟨out.state,hr,rfl⟩
-  have next : (l.program (lane t)).next (start 32) init.mem = .emitGroup h [] k := by
+  have next : (l.program (lane t)).next (start 32 A) init.mem = .emitGroup h [] k := by
     rw [hprog]
     simp [init, Launch.initial, agentProgramLocal, hp]
     exact ⟨rfl,rfl,rfl⟩
@@ -93,7 +93,7 @@ theorem run_loaded {width t off : Nat} (ht : t < 1024) (sh : Shuffle) (cells : C
     history := [.segment (lane t) (seg.reads init.mem) (seg.writes init.mem)]
     pc := Function.update init.pc (lane t) (some (.waiting h [] k)) }
   have st : step l init (.agent (lane t)) mid := by
-    have st := step.segment (l := l) (s := init) (a := lane t) (pc := start 32) (seg := seg)
+    have st := step.segment (l := l) (s := init) (a := lane t) (pc := start 32 A) (seg := seg)
       (by simp [init, Launch.initial, hs]) (by rw [hprog]) rfl
       (by
         intro q hq
@@ -130,12 +130,12 @@ theorem run_loaded {width t off : Nat} (ht : t < 1024) (sh : Shuffle) (cells : C
 
 private theorem run_cut {width t off : Nat} (ht : t < 1024) (sh : Shuffle) (cells : CellWrites)
     (out : Prefix)
-    (cut : (start 32).prepare (args cta width (oracle sh) t) ((state width).view (lane t)) =
+    (cut : (start 32 2).prepare (args cta width (oracle sh) t) ((state width).view (lane t)) =
       some ⟨out, some (loadSiteGroup (loadId Bool.false) ⟨.global 0, "out", off⟩,
         resumePC Bool.false "loc" "psum" 2 storage)⟩)
     (mem : out.state.mem = ((state width).view (lane t)).mem) :
     Observed width t off (Int.ofNat (off + 1)) sh cells := by
-  obtain ⟨s, rs, ws, run, history, value, pc, _, _⟩ := run_loaded ht sh cells out cut mem
+  obtain ⟨s, rs, ws, run, history, value, pc, _, _⟩ := run_loaded (A := 2) ht sh cells out cut mem
   exact ⟨s, rs, ws, run, history, value, pc⟩
 
 /-- From the compiled entry to a fired load on the signed machine.
