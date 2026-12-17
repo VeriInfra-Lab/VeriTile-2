@@ -920,6 +920,7 @@ globs = [
   "tests.lean.TileLangSync",
   "tests.lean.TileLangMacro",
   "tests.lean.TileLangErase",
+  "tests.lean.TileLangEraseGemm",
   "tests.lean.TileLangMultiVersionPipeline",
   "tests.lean.TileLangUseSwizzle",
   "tests.lean.TileLangPersistent",
