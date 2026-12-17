@@ -1,4 +1,5 @@
 import bench.dist.moe.allgather_group_gemm.Proofs.RoutingStreamLaunch
+import bench.dist.moe.allgather_group_gemm.Proofs.SwizzleHostBound
 
 /-! # D6 Routing-to-Consumer Stream-Ordered Memory Handoff (`#1945`)
 
@@ -22,11 +23,14 @@ Discharges the four routing-to-consumer memory handoff premises (`hsorted_mem`, 
 
 ### Trust accounting
 - Headline theorems (`routing_stream_handoff_launch`,
-  `routing_stream_handoff_discharges_consumer_launch`, `demo_routing_stream_handoff`):
+  `routing_stream_handoff_discharges_consumer_launch`, `routing_stream_handoff_host_launch`,
+  `routing_stream_handoff_host_discharges_consumer_launch`, `demo_routing_stream_handoff`,
+  `demo_routing_stream_handoff_host`):
   `#axiomsClean` + `#print_trust_assumptions` reports **only** A20
   (`d6_fixed_allgather_gathered`) and B3(b) (`same_rank_current_stream_order`).
 - Must-fail negative theorems (`dropped_k1_phase_barrier_not_drf`,
-  `dropped_stream_order_not_drf`): `#axiomsClean` + `#print_trust_assumptions` reports `none`.
+  `dropped_stream_order_not_drf`, `dropped_k1_to_k2_stream_order_not_drf`):
+  `#axiomsClean` + `#print_trust_assumptions` reports `none`.
 
 ### Scope boundaries
 1. This module sits **beside** the signed D6 theorems (`Consumer.consumer_launch`,
@@ -7021,5 +7025,180 @@ info: Trust assumptions used by routing_stream_handoff_discharges_consumer_launc
 -/
 #guard_msgs in
 #print_trust_assumptions routing_stream_handoff_discharges_consumer_launch
+
+/-! ## Section 5: Host-Launch Corollaries Discharging `hpow2` via `ntilesPad_le_hostNtilesNextPow2` -/
+
+/-- **Host-launch corollary of `routing_stream_handoff_launch` without `hpow2`** (`#2031`,
+sitting **beside** `routing_stream_handoff_launch` and the unchanged signed D6 rows):
+instantiates `NTILES_NEXT_POW_OF_2 := hostNtilesNextPow2 cfg`
+(`allgather_group_gemm_fixed.py:216, 230, 255`) and discharges `hpow2` internally via
+`ntilesPad_le_hostNtilesNextPow2`.
+
+Trust footprint: ONLY **A20 (`d6_fixed_allgather_gathered`)** and **B3(b)
+(`same_rank_current_stream_order`)**. -/
+theorem routing_stream_handoff_host_launch
+    (σ₀ : DistState) (rank : Rank) (streamId : Nat)
+    (cfg : RoutingConfig) (K bk : Nat) (posBk : 0 < bk)
+    (B : StreamBuffers)
+    (BN G N sam sak sbe sbk sbn scm scn : Nat)
+    (swizRank localTpSize : Nat)
+    (schedHist schedScatter : List (Fin cfg.M))
+    (schedSwiz : List (Fin (ntilesFrom cfg
+      (runCalcSortedGatherIndex cfg (topkOf cfg B rank σ₀)
+        (readCellInt σ₀ rank B.sorted) schedHist schedScatter).1)))
+    (x : RankTensor cfg.tpSize (Fin cfg.rows × Fin K)) (r : Fin cfg.tpSize)
+    (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
+    (hB : B.Valid)
+    (hvalid : ValidTopkIds cfg (topkOf cfg B rank σ₀))
+    (hswizRank : swizRank < cfg.tpSize)
+    (hposL : 0 < localTpSize) (hdvd : localTpSize ∣ cfg.tpSize)
+    (hHist : IsAtomicSchedule cfg.M schedHist)
+    (hScatter : IsAtomicSchedule cfg.M schedScatter)
+    (hSwiz : IsAtomicSchedule (ntilesFrom cfg
+      (runCalcSortedGatherIndex cfg (topkOf cfg B rank σ₀)
+        (readCellInt σ₀ rank B.sorted) schedHist schedScatter).1) schedSwiz)
+    (hzero1 : (σ₀.cell (streamWord1 B rank)).readAs .nat = some 0)
+    (hzero2 : (σ₀.cell (streamWord2 B rank)).readAs .nat = some 0)
+    (host : HostLaunch (cfg.toShape K bk posBk) BN G N scm scn)
+    (hgrid : ∀ p < cfg.numBlockM * ((N + BN - 1) / BN),
+      (σ₀.view (gridAgent rank p)).numPids 0 = cfg.numBlockM * ((N + BN - 1) / BN))
+    (hgather : Gathered (cfg.toShape K bk posBk) x r (bufOf (σ₀.view (gridAgent rank 0)) B.a sam sak))
+    (gsrc : Assumption.d6_fixed_allgather_gathered)
+    (order12 : ∀ i : Fin 2, Assumption.same_rank_current_stream_order
+      (use12 rank (cfg.numBlockM * ((N + BN - 1) / BN)) streamId i))
+    (order23 : ∀ p, p < cfg.numBlockM * ((N + BN - 1) / BN) →
+      Assumption.same_rank_current_stream_order
+        (use23 rank (cfg.numBlockM * ((N + BN - 1) / BN)) streamId p)) :
+    let g := cfg.toShape K bk posBk
+    let res := runRoutingAndSwizzle cfg (topkOf cfg B rank σ₀) (readCellInt σ₀ rank B.sorted)
+      (staleSwizOf σ₀ rank B) swizRank localTpSize (hostNtilesNextPow2 cfg) schedHist schedScatter schedSwiz
+    let l := routingConsumerLaunch cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+      swizRank localTpSize (hostNtilesNextPow2 cfg) schedHist schedScatter (schedSwiz.map Fin.val)
+      rank symm reach w
+    SoundLaunch l ∧ DRF l σ₀ ∧ (∀ sched f, Run l (l.initial σ₀) sched f → ¬ Fault l f) ∧
+    ImplementsAll l σ₀ (fun f =>
+      (∀ p, tbl (f.mem.view (gridAgent rank p)) B.sorted = res.1 ∧
+            tbl (f.mem.view (gridAgent rank p)) B.tiled = res.2.tiledM ∧
+            tbl (f.mem.view (gridAgent rank p)) B.experts = res.2.expertIds ∧
+            tbl (f.mem.view (gridAgent rank p)) B.ntiles 0 = (res.2.ntiles : Int)) ∧
+      (∀ (t : Fin g.M) (n : Nat), n < N → f.mem.cell ⟨.global rank, B.c, t.val * scm + n * scn⟩ =
+        MemCell.of .fp16 (some (expected g x r (wOf (σ₀.view (gridAgent rank 0)) B.b sbe sbk sbn)
+          (topkOf cfg B rank σ₀) t n))) ∧
+      (∀ y : Addr, (y.space ≠ .global rank ∨ ¬ WritableRegion B y.region) → f.mem.cell y = σ₀.cell y) ∧
+      (∀ y : Addr, y.space = .global rank → y.region = B.c →
+        (∀ (t : Fin g.M) (n : Nat), n < N → y ≠ ⟨.global rank, B.c, t.val * scm + n * scn⟩) →
+        f.mem.cell y = σ₀.cell y)) ∧
+    CanCompleteFromEveryPrefix l σ₀ ∧ Completes l σ₀ :=
+  routing_stream_handoff_launch σ₀ rank streamId cfg K bk posBk B
+    BN G N sam sak sbe sbk sbn scm scn swizRank localTpSize (hostNtilesNextPow2 cfg)
+    schedHist schedScatter schedSwiz x r symm reach w
+    hB hvalid hswizRank hposL hdvd (ntilesPad_le_hostNtilesNextPow2 cfg (topkOf cfg B rank σ₀) hvalid)
+    hHist hScatter hSwiz hzero1 hzero2 host hgrid hgather gsrc order12 order23
+
+/-- **Host-launch corollary of `routing_stream_handoff_discharges_consumer_launch` without `hpow2`**
+(`#2031`, sitting **beside** `routing_stream_handoff_discharges_consumer_launch` and the unchanged
+signed D6 rows): instantiates `NTILES_NEXT_POW_OF_2 := hostNtilesNextPow2 cfg` and discharges
+`hpow2` internally via `ntilesPad_le_hostNtilesNextPow2`, firing both
+`SwizzleKernel.routing_swizzle_to_consumer_launch` and
+`SwizzleKernel.routing_swizzle_to_consumer_barrier_launch` at every post-K2 pre-consumer cut.
+
+Trust footprint: ONLY **A20 (`d6_fixed_allgather_gathered`)** and **B3(b)
+(`same_rank_current_stream_order`)**. -/
+theorem routing_stream_handoff_host_discharges_consumer_launch
+    (σ₀ : DistState) (rank : Rank) (streamId : Nat)
+    (cfg : RoutingConfig) (K bk : Nat) (posBk : 0 < bk)
+    (B : StreamBuffers) (bar : RegionName)
+    (BN G N sam sak sbe sbk sbn scm scn : Nat)
+    (swizRank localTpSize : Nat)
+    (schedHist schedScatter : List (Fin cfg.M))
+    (schedSwiz : List (Fin (ntilesFrom cfg
+      (runCalcSortedGatherIndex cfg (topkOf cfg B rank σ₀)
+        (readCellInt σ₀ rank B.sorted) schedHist schedScatter).1)))
+    (x : RankTensor cfg.tpSize (Fin cfg.rows × Fin K)) (r : Fin cfg.tpSize)
+    (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
+    (hB : B.Valid)
+    (hvalid : ValidTopkIds cfg (topkOf cfg B rank σ₀))
+    (hswizRank : swizRank < cfg.tpSize)
+    (hposL : 0 < localTpSize) (hdvd : localTpSize ∣ cfg.tpSize)
+    (hHist : IsAtomicSchedule cfg.M schedHist)
+    (hScatter : IsAtomicSchedule cfg.M schedScatter)
+    (hSwiz : IsAtomicSchedule (ntilesFrom cfg
+      (runCalcSortedGatherIndex cfg (topkOf cfg B rank σ₀)
+        (readCellInt σ₀ rank B.sorted) schedHist schedScatter).1) schedSwiz)
+    (hzero1 : (σ₀.cell (streamWord1 B rank)).readAs .nat = some 0)
+    (hzero2 : (σ₀.cell (streamWord2 B rank)).readAs .nat = some 0)
+    (host : HostLaunch (cfg.toShape K bk posBk) BN G N scm scn)
+    (hgrid : ∀ p < cfg.numBlockM * ((N + BN - 1) / BN),
+      (σ₀.view (gridAgent rank p)).numPids 0 = cfg.numBlockM * ((N + BN - 1) / BN))
+    (hgather : Gathered (cfg.toShape K bk posBk) x r (bufOf (σ₀.view (gridAgent rank 0)) B.a sam sak))
+    (gsrc : Assumption.d6_fixed_allgather_gathered)
+    (order12 : ∀ i : Fin 2, Assumption.same_rank_current_stream_order
+      (use12 rank (cfg.numBlockM * ((N + BN - 1) / BN)) streamId i))
+    (order23 : ∀ p, p < cfg.numBlockM * ((N + BN - 1) / BN) →
+      Assumption.same_rank_current_stream_order
+        (use23 rank (cfg.numBlockM * ((N + BN - 1) / BN)) streamId p)) :
+    let g := cfg.toShape K bk posBk
+    let gridSize := cfg.numBlockM * ((N + BN - 1) / BN)
+    let res := runRoutingAndSwizzle cfg (topkOf cfg B rank σ₀) (readCellInt σ₀ rank B.sorted)
+      (staleSwizOf σ₀ rank B) swizRank localTpSize (hostNtilesNextPow2 cfg) schedHist schedScatter schedSwiz
+    let lStream := routingConsumerLaunch cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+      swizRank localTpSize (hostNtilesNextPow2 cfg) schedHist schedScatter (schedSwiz.map Fin.val)
+      rank symm reach w
+    let lCons := consumerLaunch B.a B.b B.c B.sorted B.experts B.tiled B.ntiles
+      cfg.tileSizeM BN g.bk G g.topk g.M N g.K sam sak sbe sbk sbn scm scn rank gridSize symm reach w
+    let lBar := barrierLaunch B.a B.b B.c bar B.sorted B.experts B.tiled B.segS B.segE B.ntiles
+      cfg.tileSizeM BN g.bk G g.topk g.M N g.K sam sak sbe sbk sbn scm scn rank gridSize symm reach w
+    DRF lStream σ₀ ∧
+    (∃ sched f, Run lStream (lStream.initial σ₀) sched f ∧
+      (∀ i : Fin 2, f.pc (k1Thread rank gridSize i) = none) ∧
+      (∀ i : Fin 2, f.pc (k2Thread rank gridSize i) = none) ∧
+      (∀ p < gridSize, f.pc (gridAgent rank p) = some (.ready .consStreamWait))) ∧
+    (∀ sched f, Run lStream (lStream.initial σ₀) sched f →
+      (∀ i : Fin 2, f.pc (k2Thread rank gridSize i) = none) →
+      (∀ p < gridSize, f.pc (gridAgent rank p) ≠ none) →
+      tbl (f.mem.view (gridAgent rank 0)) B.sorted = res.1 ∧
+      tbl (f.mem.view (gridAgent rank 0)) B.tiled = res.2.tiledM ∧
+      tbl (f.mem.view (gridAgent rank 0)) B.experts = res.2.expertIds ∧
+      tbl (f.mem.view (gridAgent rank 0)) B.ntiles 0 = (res.2.ntiles : Int) ∧
+      (SoundLaunch lCons ∧ DRF lCons f.mem ∧ (∀ s fc, Run lCons (lCons.initial f.mem) s fc → ¬ Fault lCons fc) ∧
+        ImplementsAll lCons f.mem (fun fc =>
+          (∀ (t : Fin g.M) (n : Nat), n < N → fc.mem.cell ⟨.global rank, B.c, t.val * scm + n * scn⟩ =
+            MemCell.of .fp16 (some (expected g x r (wOf (σ₀.view (gridAgent rank 0)) B.b sbe sbk sbn)
+              (topkOf cfg B rank σ₀) t n))) ∧
+          (∀ y : Addr, (∀ (t : Fin g.M) (n : Nat), n < N → y ≠ ⟨.global rank, B.c, t.val * scm + n * scn⟩) →
+            fc.mem.cell y = f.mem.cell y)) ∧
+        CanCompleteFromEveryPrefix lCons f.mem ∧ Completes lCons f.mem) ∧
+      (SoundLaunch lBar ∧ DRF lBar f.mem ∧ (∀ s fb, Run lBar (lBar.initial f.mem) s fb → ¬ Fault lBar fb) ∧
+        ImplementsAll lBar f.mem (fun fb =>
+          (∀ (t : Fin g.M) (n : Nat), n < N → fb.mem.cell ⟨.global rank, B.c, t.val * scm + n * scn⟩ =
+            MemCell.of .fp16 (some (expected g x r (wOf (σ₀.view (gridAgent rank 0)) B.b sbe sbk sbn)
+              (topkOf cfg B rank σ₀) t n))) ∧
+          (∀ y : Addr, (∀ (t : Fin g.M) (n : Nat), n < N → y ≠ ⟨.global rank, B.c, t.val * scm + n * scn⟩) →
+            fb.mem.cell y = f.mem.cell y)) ∧
+        CanCompleteFromEveryPrefix lBar f.mem ∧ Completes lBar f.mem)) :=
+  routing_stream_handoff_discharges_consumer_launch σ₀ rank streamId cfg K bk posBk B bar
+    BN G N sam sak sbe sbk sbn scm scn swizRank localTpSize (hostNtilesNextPow2 cfg)
+    schedHist schedScatter schedSwiz x r symm reach w
+    hB hvalid hswizRank hposL hdvd (ntilesPad_le_hostNtilesNextPow2 cfg (topkOf cfg B rank σ₀) hvalid)
+    hHist hScatter hSwiz hzero1 hzero2 host hgrid hgather gsrc order12 order23
+
+#axiomsClean routing_stream_handoff_host_launch
+#axiomsClean routing_stream_handoff_host_discharges_consumer_launch
+
+/--
+info: Trust assumptions used by routing_stream_handoff_host_launch:
+  d6_fixed_allgather_gathered (semantic source)
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions routing_stream_handoff_host_launch
+
+/--
+info: Trust assumptions used by routing_stream_handoff_host_discharges_consumer_launch:
+  d6_fixed_allgather_gathered (semantic source)
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions routing_stream_handoff_host_discharges_consumer_launch
 
 end VeriTile.Bench.MoeAGGroupGemm.StreamHandoff

@@ -1,24 +1,32 @@
 import bench.dist.moe.allgather_group_gemm.Proofs.RoutingStreamHandoff
 
 /-!
-# D6 Routing-to-Consumer Stream Handoff: Concrete Instance & Must-Fail Negatives (`#1945`)
+# D6 Routing-to-Consumer Stream Handoff: Concrete Instance & Must-Fail Negatives (`#1945`, `#2031`)
 
 Provides:
-1. **`demo_routing_stream_handoff`**: non-vacuous concrete end-to-end instance on `demoCfg`
-   starting from stale routing buffers (`sorted = 99`, `experts/tiled/segS/segE = 77`, `ntiles = 0`,
-   scratch `= 55`, stale output `c = 999`), crossing all 8 intra-CTA `__syncthreads()` `RoundEdge`
-   barriers and both B3(b) stream handoffs, yielding non-identity `tiled_m = [1, 0, 2]`, `ntiles = 3`,
-   and exact nonzero FP16 consumer output `c = [2, 3, 4, 10]`.
+1. **`demo_routing_stream_handoff`** and **`demo_routing_stream_handoff_host`** (without `hpow2`,
+   via `routing_stream_handoff_host_launch` / `ntilesPad_le_hostNtilesNextPow2`): non-vacuous
+   concrete end-to-end instances on `demoCfg` starting from stale routing buffers (`sorted = 99`,
+   `experts/tiled/segS/segE = 77`, `ntiles = 0`, scratch `= 55`, stale output `c = 999`), crossing
+   all 8 intra-CTA `__syncthreads()` `RoundEdge` barriers and both B3(b) stream handoffs, yielding
+   non-identity `tiled_m = [1, 0, 2]`, `ntiles = 3`, and exact nonzero FP16 consumer output
+   `c = [2, 3, 4, 10]`.
    Trust footprint: ONLY **A20 (`d6_fixed_allgather_gathered`)** and **B3(b)
    (`same_rank_current_stream_order`)**.
 2. **`dropped_k1_phase_barrier_not_drf`**: must-fail negative control dropping K1's 4th CTA
    `__syncthreads()` barrier (`.phase k1Cta 3`, between Phase 4 padding and Phase 5 scatter) —
-   constructs a reachable `Run` on `demoCfg` exhibiting BOTH a `DataRace` (`¬ DRF`) on `sorted[0]`
+   constructs a reachable `Run` on `demoCfg` exhibiting BOTH a `DataRace` (`¬ DRF`) on `sorted[2]`
    and corrupted routing handoff (`sorted[0] = -1 ≠ 0`). Trust assumptions: `none`.
 3. **`dropped_stream_order_not_drf`**: must-fail negative control dropping consumer CTA 0's
    B3(b) `same_rank_current_stream_order` wait (`streamAcq book2`) — constructs a reachable `Run`
    on `demoCfg` exhibiting BOTH a `DataRace` (`¬ DRF`) on `ntiles[0]` and corrupted consumer
    output (`c[0] = 999 ≠ 2` after CTA 0 completes). Trust assumptions: `none`.
+4. **`dropped_k1_to_k2_stream_order_not_drf`**: must-fail negative control dropping K2's
+   B3(b) `same_rank_current_stream_order` wait (`streamAcq book1`) while retaining unconditional
+   `SoundLaunch` (`routingConsumerLaunchNoStream1_sound`) — constructs a reachable `Run` on
+   `demoCfg` exhibiting BOTH a `DataRace` (`¬ DRF`) on K1→K2 handoff buffer `hist[0]` and
+   corrupted K2 swizzle output (`ntiles[0] = 110 ≠ 3 = demoSwizRes.2.ntiles`).
+   Trust assumptions: `none`.
 -/
 
 namespace VeriTile.Bench.MoeAGGroupGemm.StreamHandoff
@@ -306,6 +314,133 @@ info: Trust assumptions used by demo_routing_stream_handoff:
 -/
 #guard_msgs in
 #print_trust_assumptions demo_routing_stream_handoff
+
+/-- **Non-vacuous concrete host-launch stream-ordered witness on `demoCfg` WITHOUT `hpow2`**
+(`#2031`, sitting **beside** `demo_routing_stream_handoff`): derived directly via
+`routing_stream_handoff_host_launch` with `NTILES_NEXT_POW_OF_2 := hostNtilesNextPow2 demoCfg`
+(discharging `hpow2` via `ntilesPad_le_hostNtilesNextPow2`), yielding non-identity
+`tiled_m = [1, 0, 2]`, `ntiles = 3`, and exact nonzero FP16 consumer output `c = [2, 3, 4, 10]`.
+
+Trust footprint: ONLY **A20 (`d6_fixed_allgather_gathered`)** and **B3(b)
+(`same_rank_current_stream_order`)**. -/
+theorem demo_routing_stream_handoff_host
+    (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
+    (gsrc : Assumption.d6_fixed_allgather_gathered)
+    (order12 : ∀ i : Fin 2, Assumption.same_rank_current_stream_order
+      (use12 0 (demoCfg.numBlockM * ((1 + 1 - 1) / 1)) 0 i))
+    (order23 : ∀ p, p < demoCfg.numBlockM * ((1 + 1 - 1) / 1) →
+      Assumption.same_rank_current_stream_order
+        (use23 0 (demoCfg.numBlockM * ((1 + 1 - 1) / 1)) 0 p)) :
+    let l := routingConsumerLaunch demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+      1 2 (hostNtilesNextPow2 demoCfg) demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w
+    SoundLaunch l ∧ DRF l demoStreamInitState ∧
+    (∀ sched f, Run l (l.initial demoStreamInitState) sched f → ¬ Fault l f) ∧
+    CanCompleteFromEveryPrefix l demoStreamInitState ∧ Completes l demoStreamInitState ∧
+    (∀ sched f, Run l (l.initial demoStreamInitState) sched f → Complete f →
+      tbl (f.mem.view (gridAgent 0 0)) demoStreamBuffers.tiled 0 = 1 ∧
+      tbl (f.mem.view (gridAgent 0 0)) demoStreamBuffers.tiled 1 = 0 ∧
+      tbl (f.mem.view (gridAgent 0 0)) demoStreamBuffers.tiled 2 = 2 ∧
+      tbl (f.mem.view (gridAgent 0 0)) demoStreamBuffers.ntiles 0 = 3 ∧
+      f.mem.cell ⟨.global 0, demoStreamBuffers.c, 0⟩ = MemCell.of .fp16 (some 2) ∧
+      f.mem.cell ⟨.global 0, demoStreamBuffers.c, 1⟩ = MemCell.of .fp16 (some 3) ∧
+      f.mem.cell ⟨.global 0, demoStreamBuffers.c, 2⟩ = MemCell.of .fp16 (some 4) ∧
+      f.mem.cell ⟨.global 0, demoStreamBuffers.c, 3⟩ = MemCell.of .fp16 (some 10)) := by
+  dsimp only
+  have hv : ∀ p, (demoStreamInitState.view (gridAgent 0 p)).mem = demoStreamBlockState.mem :=
+    view_single_mem demoStreamBlockState
+  let x : RankTensor demoCfg.tpSize (Fin demoCfg.rows × Fin 1) :=
+    fun q ik => bufOf demoStreamBlockState demoStreamBuffers.a 1 1 (finProdFinEquiv (q, ik.1)).val ik.2.val
+  let pe0 : Fin demoCfg.tpSize := ⟨0, by decide⟩
+  have hsched_eq : ntilesFrom demoCfg
+      (runCalcSortedGatherIndex demoCfg (topkOf demoCfg demoStreamBuffers 0 demoStreamInitState)
+        (readCellInt demoStreamInitState 0 demoStreamBuffers.sorted) demoSchedA demoSchedA).1 =
+      ntilesFrom demoCfg
+        (runCalcSortedGatherIndex demoCfg demoTopkIds demoStale demoSchedA demoSchedA).1 := by
+    rw [demoInit_topk, demoInit_sorted]
+  let swizSched' : List (Fin (ntilesFrom demoCfg
+      (runCalcSortedGatherIndex demoCfg (topkOf demoCfg demoStreamBuffers 0 demoStreamInitState)
+        (readCellInt demoStreamInitState 0 demoStreamBuffers.sorted) demoSchedA demoSchedA).1)) :=
+    demoSwizSched.map (Fin.cast hsched_eq.symm)
+  have hmap_val : swizSched'.map Fin.val = demoSwizSched.map Fin.val := by
+    show (demoSwizSched.map (Fin.cast hsched_eq.symm)).map Fin.val = demoSwizSched.map Fin.val
+    rw [List.map_map]
+    congr 1
+  have hSwiz' : IsAtomicSchedule _ swizSched' := by
+    refine ⟨?_, fun t => ?_⟩
+    · have hnd := demoSwizSched_isAtomic.1
+      exact hnd.map (fun _ _ h => Fin.ext (by simpa using congrArg Fin.val h))
+    · have hmem := demoSwizSched_isAtomic.2 (t.cast hsched_eq)
+      exact List.mem_map.mpr ⟨t.cast hsched_eq, hmem, Fin.ext rfl⟩
+  have hgather : Gathered (demoCfg.toShape 1 1 Nat.one_pos) x pe0
+      (bufOf (demoStreamInitState.view (gridAgent 0 0)) demoStreamBuffers.a 1 1) := by
+    rw [bufOf_congr (hv 0)]
+    exact gathered_of_buf (demoCfg.toShape 1 1 Nat.one_pos) pe0 _
+  have hmain := routing_stream_handoff_host_launch demoStreamInitState 0 0 demoCfg 1 1 Nat.one_pos
+    demoStreamBuffers 1 1 1 1 1 1 1 1 1 1 1 2 demoSchedA demoSchedA swizSched'
+    x pe0 symm reach w
+    demoStreamBuffers_valid
+    (by rw [demoInit_topk]; exact demoTopkIds_valid)
+    (by decide) (by decide) (by decide)
+    demoSchedA_isAtomic demoSchedA_isAtomic hSwiz'
+    demoInit_zero1 demoInit_zero2 demoInit_host demoInit_grid hgather gsrc order12 order23
+  rw [hmap_val] at hmain
+  obtain ⟨hS, hD, hNF, hImpl, hCan, hComp⟩ := hmain
+  refine ⟨hS, hD, hNF, hCan, hComp, fun sched f hrun hdone => ?_⟩
+  obtain ⟨htbls, hcell, _, _⟩ := hImpl.2 sched f hrun hdone
+  obtain ⟨_, hT, _, hN⟩ := htbls 0
+  have hres_eq : runRoutingAndSwizzle demoCfg (topkOf demoCfg demoStreamBuffers 0 demoStreamInitState)
+      (readCellInt demoStreamInitState 0 demoStreamBuffers.sorted)
+      (staleSwizOf demoStreamInitState 0 demoStreamBuffers) 1 2 (hostNtilesNextPow2 demoCfg)
+      demoSchedA demoSchedA swizSched' =
+      demoSwizRes := by
+    rw [demo_hostNtilesNextPow2_eq]
+    unfold demoSwizRes runRoutingAndSwizzle
+    dsimp only [swizSched']
+    generalize htk : topkOf demoCfg demoStreamBuffers 0 demoStreamInitState = tk at hsched_eq ⊢
+    generalize hsr : readCellInt demoStreamInitState 0 demoStreamBuffers.sorted = sr at hsched_eq ⊢
+    obtain rfl : tk = demoTopkIds := htk.symm.trans demoInit_topk
+    obtain rfl : sr = demoStale := hsr.symm.trans demoInit_sorted
+    rw [demoInit_staleSwiz]
+    have hmap_id : demoSwizSched.map (Fin.cast hsched_eq.symm) = demoSwizSched := by
+      simp
+    rw [hmap_id]
+  rw [hres_eq] at hT hN
+  have hval : ∀ t : Fin (demoCfg.toShape 1 1 Nat.one_pos).M,
+      expected (demoCfg.toShape 1 1 Nat.one_pos) x pe0
+        (wOf (demoStreamInitState.view (gridAgent 0 0)) demoStreamBuffers.b 1 1 1)
+        (topkOf demoCfg demoStreamBuffers 0 demoStreamInitState) t 0 =
+        ((t.val : ℝ) + 2) * (if demoTopkIds t.val = 0 then 1 else 2) := by
+    intro t
+    rw [wOf_congr (hv 0), demoInit_topk, expected, gemmSum]
+    simp only [show (demoCfg.toShape 1 1 Nat.one_pos).K = 1 from rfl, Finset.range_one,
+      Finset.sum_singleton, dif_pos Nat.one_pos]
+    have hg : allGather x pe0 ((demoCfg.toShape 1 1 Nat.one_pos).tokenRow t, ⟨0, Nat.one_pos⟩) =
+        bufOf demoStreamBlockState demoStreamBuffers.a 1 1
+          ((demoCfg.toShape 1 1 Nat.one_pos).tokenRow t).val 0 :=
+      (gathered_of_buf (demoCfg.toShape 1 1 Nat.one_pos) pe0 (bufOf demoStreamBlockState demoStreamBuffers.a 1 1)
+        ((demoCfg.toShape 1 1 Nat.one_pos).tokenRow t) ⟨0, Nat.one_pos⟩).symm
+    refine congrArg₂ (· * ·) (hg.trans ?_) ?_
+    · simp [bufOf, demoInit_memVal_a, Shape.tokenRow, RoutingConfig.toShape, demoCfg]
+    · simp [wOf, demoInit_memVal_b]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [hT]; exact demoSwizRes_vals.2.1
+  · rw [hT]; exact demoSwizRes_vals.2.2.1
+  · rw [hT]; exact demoSwizRes_vals.2.2.2.1
+  · rw [hN, demoSwizRes_vals.1]; rfl
+  · have h0 := hcell ⟨0, by decide⟩ 0 (by decide); rw [hval] at h0; norm_num [demoTopkIds] at h0; exact h0
+  · have h1 := hcell ⟨1, by decide⟩ 0 (by decide); rw [hval] at h1; norm_num [demoTopkIds] at h1; exact h1
+  · have h2 := hcell ⟨2, by decide⟩ 0 (by decide); rw [hval] at h2; norm_num [demoTopkIds] at h2; exact h2
+  · have h3 := hcell ⟨3, by decide⟩ 0 (by decide); rw [hval] at h3; norm_num [demoTopkIds] at h3; exact h3
+
+#axiomsClean demo_routing_stream_handoff_host
+
+/--
+info: Trust assumptions used by demo_routing_stream_handoff_host:
+  d6_fixed_allgather_gathered (semantic source)
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions demo_routing_stream_handoff_host
 
 /-! ## Section 2: General Negative-Control Helpers (`not_hb_succ_segments`, `run_transfer`) -/
 
@@ -1691,6 +1826,669 @@ info: Trust assumptions used by dropped_stream_order_not_drf:
 -/
 #guard_msgs in
 #print_trust_assumptions dropped_stream_order_not_drf
+
+/-! ## Section 5: Must-Fail Negative 3 — Dropping K1→K2 B3(b) Stream Order (`streamAcq book1`) -/
+
+/-- Negative-control launch `routingConsumerLaunchNoStream1`: identical to `routingConsumerLaunch`
+except Kernel 2's threads drop their B3(b) `same_rank_current_stream_order` wait (`streamAcq book1`)
+and start directly at `.k2Phase1` while preserving all CTA barriers, programs, and rosters. -/
+noncomputable def routingConsumerLaunchNoStream1
+    (cfg : RoutingConfig) (K bk : Nat) (B : StreamBuffers)
+    (BN G N sam sak sbe sbk sbn scm scn : Nat)
+    (swizRank localTpSize ntilesNextPow2 : Nat)
+    (schedHist schedScatter : List (Fin cfg.M)) (schedSwizNat : List Nat)
+    (rank : Rank) (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) :
+    Launch StreamPC :=
+  let gridSize := cfg.numBlockM * ((N + BN - 1) / BN)
+  let base := routingConsumerLaunch cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+    swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w
+  { base with
+    start := fun a =>
+      if a = k2Thread rank gridSize 0 ∨ a = k2Thread rank gridSize 1 then some .k2Phase1
+      else base.start a }
+
+private theorem fire_congr_start {P : Type} {l : Launch P} {s' : Agent → Option P}
+    {m : Machine} {x : Emission} {mem : DistState} {pending : List Outstanding} {v : Option MemCell}
+    (h : Fire { l with start := s' } m x mem pending v) :
+    Fire l m x mem pending v := by
+  have hinit : ({ l with start := s' }).initialCount = l.initialCount := by
+    funext c; cases c <;> rfl
+  cases h with
+  | load a p m => exact Fire.load a p m
+  | store a p m v => exact Fire.store a p m v
+  | update a p m f => exact Fire.update a p m f
+  | fence a m => exact Fire.fence a m
+  | wait a c cmp n m old hread hen => rw [hinit] at hread; exact Fire.wait a c cmp n m old hread hen
+  | bump a b old hread => rw [hinit] at hread; exact Fire.bump a b old hread
+  | discardAdd a p n m old hread => rw [hinit] at hread; exact Fire.discardAdd a p n m old hread
+  | initiate a t hsz => exact Fire.initiate a t hsz
+
+private theorem fireGroup_congr_start {P : Type} {l : Launch P} {s' : Agent → Option P}
+    {a : Agent} {m final : Machine} {es : List Emission} {vs : List (Option MemCell)}
+    (h : FireGroup { l with start := s' } a m es final vs) :
+    FireGroup l a m es final vs := by
+  induction h with
+  | nil m => exact FireGroup.nil m
+  | cons hacc havail hord hf _ ih =>
+    exact FireGroup.cons hacc havail hord (fire_congr_start hf) ih
+
+private theorem step_congr_start {P : Type} {l : Launch P} {s' : Agent → Option P}
+    {c₁ c₂ : Config P} {ch : Choice}
+    (h : step { l with start := s' } c₁ ch c₂) :
+    step l c₁ ch c₂ := by
+  have hinit : ({ l with start := s' }).initialCount = l.initialCount := by
+    funext c; cases c <;> rfl
+  cases h with
+  | segment atPC code own acc succ => exact step.segment atPC code own acc succ
+  | fire atPC own ev => exact step.fire atPC own (fireGroup_congr_start ev)
+  | deliver hout hbd hcnt hord hdisj hacc hfr =>
+    exact step.deliver hout hbd (fun ha => by rw [← hinit]; exact hcnt ha) hord hdisj hacc hfr
+
+private theorem fire_to_start {P : Type} {l : Launch P} {s' : Agent → Option P}
+    {m : Machine} {x : Emission} {mem : DistState} {pending : List Outstanding} {v : Option MemCell}
+    (h : Fire l m x mem pending v) :
+    Fire { l with start := s' } m x mem pending v := by
+  have hinit : ({ l with start := s' }).initialCount = l.initialCount := by
+    funext c; cases c <;> rfl
+  cases h with
+  | load a p m => exact Fire.load a p m
+  | store a p m v => exact Fire.store a p m v
+  | update a p m f => exact Fire.update a p m f
+  | fence a m => exact Fire.fence a m
+  | wait a c cmp n m old hread hen => exact Fire.wait a c cmp n m old (by rw [hinit]; exact hread) hen
+  | bump a b old hread => exact Fire.bump a b old (fun ha => by rw [hinit]; exact hread ha)
+  | discardAdd a p n m old hread => exact Fire.discardAdd a p n m old (by rw [hinit]; exact hread)
+  | initiate a t hsz => exact Fire.initiate a t hsz
+
+private theorem fireGroup_to_start {P : Type} {l : Launch P} {s' : Agent → Option P}
+    {a : Agent} {m final : Machine} {es : List Emission} {vs : List (Option MemCell)}
+    (h : FireGroup l a m es final vs) :
+    FireGroup { l with start := s' } a m es final vs := by
+  induction h with
+  | nil m => exact FireGroup.nil m
+  | cons hacc havail hord hf _ ih =>
+    exact FireGroup.cons hacc havail hord (fire_to_start hf) ih
+
+private theorem step_to_start {P : Type} {l : Launch P} {s' : Agent → Option P}
+    {c₁ c₂ : Config P} {ch : Choice}
+    (h : step l c₁ ch c₂) :
+    step { l with start := s' } c₁ ch c₂ := by
+  have hinit : ({ l with start := s' }).initialCount = l.initialCount := by
+    funext c; cases c <;> rfl
+  cases h with
+  | segment atPC code own acc succ => exact step.segment atPC code own acc succ
+  | fire atPC own ev => exact step.fire atPC own (fireGroup_to_start ev)
+  | deliver hout hbd hcnt hord hdisj hacc hfr =>
+    exact step.deliver hout hbd (fun ha => by rw [hinit]; exact hcnt ha) hord hdisj hacc hfr
+
+private theorem run_congr_start {P : Type} {l : Launch P} {s' : Agent → Option P}
+    {c₁ c₂ : Config P} {cs : Schedule}
+    (h : Run { l with start := s' } c₁ cs c₂) :
+    Run l c₁ cs c₂ := by
+  induction h with
+  | nil s => exact Run.nil s
+  | cons hst _ ih => exact Run.cons (step_congr_start hst) ih
+
+private theorem run_to_start {P : Type} {l : Launch P} {s' : Agent → Option P}
+    {c₁ c₂ : Config P} {cs : Schedule}
+    (h : Run l c₁ cs c₂) :
+    Run { l with start := s' } c₁ cs c₂ := by
+  induction h with
+  | nil s => exact Run.nil s
+  | cons hst _ ih => exact Run.cons (step_to_start hst) ih
+
+private theorem pcInv_init_noStream1 (cfg : RoutingConfig) (K bk : Nat) (B : StreamBuffers)
+    (BN G N sam sak sbe sbk sbn scm scn swizRank localTpSize ntilesNextPow2 : Nat)
+    (schedHist schedScatter : List (Fin cfg.M)) (schedSwizNat : List Nat)
+    (rank : Rank) (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
+    (s : DistState) :
+    let gridSize := cfg.numBlockM * ((N + BN - 1) / BN)
+    let l₀ := routingConsumerLaunch cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+      swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w
+    let l := routingConsumerLaunchNoStream1 cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+      swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w
+    PCInvAt B rank gridSize l₀ (l.initial s) ⟨fun _ => 0, fun _ => 2, fun _ _ => 0⟩ where
+  s1_le _ := Nat.zero_le _
+  s2_le _ := by change 2 ≤ 21; decide
+  sc_le _ _ := Nat.zero_le _
+  pc_k1 i := by
+    simp only [Launch.initial, routingConsumerLaunchNoStream1, routingConsumerLaunch,
+      k1Thread_ne_k2Thread, or_self, ↓reduceIte]
+    rcases Fin.eq_zero_or_eq_succ i with rfl | ⟨q, rfl⟩
+    · simp [k1Cursor]
+    · obtain rfl : q = 0 := Subsingleton.elim q 0
+      simp [Fin.succ_zero_eq_one, k1Cursor]
+  pc_k2 i := by
+    simp only [Launch.initial, routingConsumerLaunchNoStream1]
+    rcases Fin.eq_zero_or_eq_succ i with rfl | ⟨q, rfl⟩
+    · simp [k2Cursor]
+    · obtain rfl : q = 0 := Subsingleton.elim q 0
+      simp [Fin.succ_zero_eq_one, k2Cursor]
+  pc_cons p hp := by
+    have h1 : gridAgent rank p ≠ k2Thread rank (cfg.numBlockM * ((N + BN - 1) / BN)) 0 :=
+      (k2Thread_ne_gridAgent rank (cfg.numBlockM * ((N + BN - 1) / BN)) p 0).symm
+    have h2 : gridAgent rank p ≠ k2Thread rank (cfg.numBlockM * ((N + BN - 1) / BN)) 1 :=
+      (k2Thread_ne_gridAgent rank (cfg.numBlockM * ((N + BN - 1) / BN)) p 1).symm
+    have h3 : gridAgent rank p ≠ k1Thread rank (cfg.numBlockM * ((N + BN - 1) / BN)) 0 :=
+      (k1Thread_ne_gridAgent rank (cfg.numBlockM * ((N + BN - 1) / BN)) p 0).symm
+    have h4 : gridAgent rank p ≠ k1Thread rank (cfg.numBlockM * ((N + BN - 1) / BN)) 1 :=
+      (k1Thread_ne_gridAgent rank (cfg.numBlockM * ((N + BN - 1) / BN)) p 1).symm
+    simp only [Launch.initial, routingConsumerLaunchNoStream1, routingConsumerLaunch,
+      h1, h2, h3, h4, or_self, ↓reduceIte]
+    simp [gridAgent, gridCta, consCursor, hp]
+  pc_other a h0 h1 h2 h3 hc := by
+    simp only [Launch.initial, routingConsumerLaunchNoStream1, routingConsumerLaunch,
+      h0, h1, h2, h3, or_self, ↓reduceIte]
+    cases a with
+    | cta c =>
+      dsimp only
+      split_ifs with h
+      · obtain ⟨hr, p, hp, hpid⟩ := h
+        exfalso; apply hc p hp
+        cases c; simp only at hr hpid; subst hr hpid; rfl
+      · rfl
+    | _ => rfl
+  pending_nil := rfl
+  owner_eq _ hx := by simp [Launch.initial] at hx
+  k1_arrivals _ b := by simp [Launch.initial, Config.toMachine, Machine.trace, Trace.arrivals]
+  k2_arrivals _ b := by
+    have hlt : ¬ (4 * b.val + 4 ≤ 2) := by omega
+    simp [Launch.initial, Config.toMachine, Machine.trace, Trace.arrivals, hlt]
+  k1_bar_count b := by
+    simp [Launch.initial, Config.toMachine, Machine.trace, Counter.value, Launch.initialCount,
+      routingConsumerLaunch]
+  k2_bar_count b := by
+    have hlt : ¬ (4 * b.val + 4 ≤ 2) := by omega
+    simp [Launch.initial, Config.toMachine, Machine.trace, Counter.value, Launch.initialCount,
+      routingConsumerLaunch, hlt]
+  k1_bar_order _ _ h := by dsimp only at h; omega
+  k2_bar_order _ _ h := by dsimp only at h; omega
+  roster_disc := by
+    intro pre x post heq
+    simp [Launch.initial, Config.toMachine, Machine.trace] at heq
+
+private theorem pcInv_run_noStream1 (cfg : RoutingConfig) (K bk : Nat) (B : StreamBuffers)
+    (BN G N sam sak sbe sbk sbn scm scn swizRank localTpSize ntilesNextPow2 : Nat)
+    (schedHist schedScatter : List (Fin cfg.M)) (schedSwizNat : List Nat)
+    (rank : Rank) (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
+    (s : DistState) {sched : Schedule} {f : Config StreamPC}
+    (hrun : Run (routingConsumerLaunchNoStream1 cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+      swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w)
+      ((routingConsumerLaunchNoStream1 cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+        swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w).initial s)
+      sched f) :
+    PCInv B rank (cfg.numBlockM * ((N + BN - 1) / BN))
+      (routingConsumerLaunch cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+        swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w) f := by
+  have hrun₀ := run_congr_start hrun
+  have go : ∀ {c₁ c₂ : Config StreamPC} {cs : Schedule},
+      Run (routingConsumerLaunch cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+        swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w) c₁ cs c₂ →
+      PCInv B rank (cfg.numBlockM * ((N + BN - 1) / BN))
+        (routingConsumerLaunch cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+          swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w) c₁ →
+      PCInv B rank (cfg.numBlockM * ((N + BN - 1) / BN))
+        (routingConsumerLaunch cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+          swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w) c₂ := by
+    intro c₁ c₂ cs hr
+    induction hr with
+    | nil => exact id
+    | cons hst _ ih =>
+      rintro ⟨st, hi⟩
+      exact ih (pcInv_step cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+        swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w hi hst)
+  exact go hrun₀ ⟨_, pcInv_init_noStream1 cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+    swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w s⟩
+
+/-- `routingConsumerLaunchNoStream1` remains structurally sound (`SoundLaunch`) unconditionally
+even after dropping K2's B3(b) stream wait (`streamAcq book1`): all footprints, barrier rosters,
+thread paths, and launch metadata stay valid (zero trust assumptions). -/
+theorem routingConsumerLaunchNoStream1_sound
+    (cfg : RoutingConfig) (K bk : Nat) (B : StreamBuffers)
+    (BN G N sam sak sbe sbk sbn scm scn swizRank localTpSize ntilesNextPow2 : Nat)
+    (schedHist schedScatter : List (Fin cfg.M)) (schedSwizNat : List Nat)
+    (rank : Rank) (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) :
+    SoundLaunch (routingConsumerLaunchNoStream1 cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+      swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w) where
+  localNext := (routingConsumerLaunch_sound cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+    swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w).localNext
+  footprints := (routingConsumerLaunch_sound cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+    swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w).footprints
+  pidLength a c hstart hcta := by
+    dsimp only [routingConsumerLaunchNoStream1] at hstart ⊢
+    split_ifs at hstart with hk2
+    · rcases hk2 with rfl | rfl <;>
+        (simp [k2Thread, k2Cta, Agent.cta?] at hcta; subst hcta; rfl)
+    · exact (routingConsumerLaunch_sound cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+        swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w).pidLength
+        a c hstart hcta
+  groups := (routingConsumerLaunch_sound cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+    swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w).groups
+  nestedPath s sched f hrun x hx y hy a hpx hpy := by
+    obtain ⟨_, hinv⟩ := pcInv_run_noStream1 cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+      swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w s hrun
+    have hox := hinv.owner_eq x hx a hpx
+    have hoy := hinv.owner_eq y hy a hpy
+    rw [hox, hoy]; left; cases a <;> simp [Agent.within, Agent.cta?, Agent.rankOf]
+  uniqueThreadPath s sched f hrun x hx y hy c g t hox hoy a b hpx hpy := by
+    obtain ⟨_, hinv⟩ := pcInv_run_noStream1 cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+      swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w s hrun
+    have ea := hinv.owner_eq x hx a hpx
+    have eb := hinv.owner_eq y hy b hpy
+    exact ea.symm.trans (hox.trans (hoy.symm.trans eb))
+  rosters s sched f hrun := by
+    obtain ⟨_, hinv⟩ := pcInv_run_noStream1 cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+      swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w s hrun
+    have hinit : (routingConsumerLaunchNoStream1 cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+        swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w).initialCount =
+        (routingConsumerLaunch cfg K bk B BN G N sam sak sbe sbk sbn scm scn
+          swizRank localTpSize ntilesNextPow2 schedHist schedScatter schedSwizNat rank symm reach w).initialCount := by
+      funext c; cases c <;> rfl
+    intro pre x post heq c hc
+    obtain ⟨h1, h2⟩ := hinv.roster_disc pre x post heq c hc
+    refine ⟨fun b hb hbc => ?_, h2⟩
+    obtain ⟨members, m, hros, hnd, h0, hmem, hbeq, harr⟩ := h1 b hb hbc
+    exact ⟨members, m, hros, hnd, by rw [hinit]; exact h0, hmem, hbeq, harr⟩
+
+#axiomsClean routingConsumerLaunchNoStream1_sound
+
+/--
+info: Trust assumptions used by routingConsumerLaunchNoStream1_sound:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions routingConsumerLaunchNoStream1_sound
+
+private theorem k2_seg_not_writes_ntilesTmp (idx : Fin 2) (pc : StreamPC)
+    (hne1 : idx = 0 → pc ≠ .k2Phase1) (σ : DistState)
+    (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) :
+    (⟨.global 0, demoStreamBuffers.ntilesTmp, 0⟩ : Addr) ∉
+      (((routingConsumerLaunch demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+        1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w).program
+        (k2Thread 0 3 idx)).segment pc).writes σ := by
+  have h3 : demoCfg.numBlockM * ((1 + 1 - 1) / 1) = 3 := rfl
+  rcases Fin.eq_zero_or_eq_succ idx with rfl | ⟨q, rfl⟩
+  · simp only [routingConsumerLaunch, h3,
+      (k1Thread_ne_k2Thread 0 3 0 0).symm, (k1Thread_ne_k2Thread 0 3 1 0).symm, ↓reduceIte]
+    cases pc
+    all_goals first
+      | exact absurd rfl (hne1 rfl)
+      | simp [k2Phase3Seg, k2Phase5Seg, noopSeg, cellSeg, regionRange, demoStreamBuffers]
+  · obtain rfl : q = 0 := Subsingleton.elim q 0
+    simp only [Fin.succ_zero_eq_one, routingConsumerLaunch, h3,
+      (k1Thread_ne_k2Thread 0 3 0 1).symm, (k1Thread_ne_k2Thread 0 3 1 1).symm,
+      (k2Thread_0_ne_1 0 3).symm, ↓reduceIte]
+    cases pc <;> simp [k2Phase2Seg, k2Phase4Seg, noopSeg, cellSeg, regionRange, demoStreamBuffers]
+
+/-- **Must-Fail Negative Theorem 3 (`#2031`): dropping the K1→K2 B3(b)
+`same_rank_current_stream_order` wait (`streamAcq book1`) on Kernel 2 keeps the launch structurally
+sound (`SoundLaunch`) yet causes BOTH a formal `DataRace` (`¬ DRF`) on the K1→K2 handoff buffer
+`hist[0]` AND corrupted K2 swizzle output (`ntiles[0] = 110 ≠ 3 = demoSwizRes.2.ntiles`)!** -/
+theorem dropped_k1_to_k2_stream_order_not_drf
+    (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) :
+    let l := routingConsumerLaunchNoStream1 demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+      1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w
+    SoundLaunch l ∧
+    ¬ DRF l demoStreamInitState ∧
+    ∃ sched f, Run l (l.initial demoStreamInitState) sched f ∧
+      DataRace l f.history ∧
+      readCellInt f.mem 0 demoStreamBuffers.ntiles 0 = 110 ∧
+      readCellInt f.mem 0 demoStreamBuffers.ntiles 0 ≠ (demoSwizRes.2.ntiles : Int) := by
+  dsimp only
+  let l₀ := routingConsumerLaunch demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+    1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w
+  let l := routingConsumerLaunchNoStream1 demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+    1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w
+  have hsound : SoundLaunch l :=
+    routingConsumerLaunchNoStream1_sound demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+      1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w
+  have h3 : demoCfg.numBlockM * ((1 + 1 - 1) / 1) = 3 := rfl
+  let f₀ : Config StreamPC := l.initial demoStreamInitState
+  have hinv₀ : PCInvAt demoStreamBuffers 0 3 l₀ f₀ ⟨fun _ => 0, fun _ => 2, fun _ _ => 0⟩ :=
+    pcInv_init_noStream1 demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+      1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w demoStreamInitState
+  have hnoI₀ : ∀ y ∈ f₀.trace, ∀ t, y.2 ≠ .initiate t := by
+    simp [f₀, Launch.initial, Config.toMachine, Machine.trace]
+  -- Step 1: K2 thread 0 runs `.k2Phase1` FIRST, reading stale `hist = 55` and writing `ntilesTmp[0] = 110`!
+  set seg0 := k2Phase1Seg demoCfg demoStreamBuffers 0 3
+  have hpc0 : f₀.pc (k2Thread 0 3 0) = some (.ready .k2Phase1) := by
+    have h := hinv₀.pc_k2 0; simpa [k2Cursor] using h
+  have hcode0 : (l₀.program (k2Thread 0 3 0)).segment .k2Phase1 = seg0 := by
+    simp [l₀, routingConsumerLaunch, h3,
+      (k1Thread_ne_k2Thread 0 3 0 0).symm, (k1Thread_ne_k2Thread 0 3 1 0).symm, seg0]
+  obtain ⟨mem1, hmem1⟩ : ∃ m, seg0.run f₀.mem = some m := ⟨_, rfl⟩
+  let f1 : Config StreamPC := { f₀ with
+    mem := mem1
+    history := f₀.history ++ [.segment (k2Thread 0 3 0) (seg0.reads f₀.mem) (seg0.writes f₀.mem)]
+    pc := Function.update f₀.pc (k2Thread 0 3 0) (((l₀.program (k2Thread 0 3 0)).next .k2Phase1 f₀.mem).cursor) }
+  have hstep0 : step l₀ f₀ (.agent (k2Thread 0 3 0)) f1 :=
+    step.segment hpc0 hcode0 rfl (fun p hp => by
+      refine ⟨accessibleAt_own_global symm _ p ?_, not_inFlight_of_no_initiate hnoI₀ p⟩
+      simp only [seg0, k2Phase1Seg, cellSeg, Set.mem_union, regionRange, Set.mem_setOf_eq] at hp
+      repeat' (first | (rcases hp with hp | hp) | exact hp.1)) hmem1
+  have hf0_mem : f₀.mem = demoStreamInitState := rfl
+  have hhist_stale : histOf demoCfg demoStreamBuffers 0 f₀.mem =
+      fun r e => if r < 2 ∧ e < 2 then 55 else 0 := by
+    rw [hf0_mem]
+    funext r e
+    unfold histOf readCellNat readCellInt cellInt
+    change (if r < 2 ∧ e < 2 then _ else 0) = _
+    split_ifs with hre
+    · have hplain_h : PlainRegion demoStreamBuffers.hist :=
+        demoStreamBuffers_valid.plain _ (by simp [StreamBuffers.allRegions])
+      rw [demoInit_cell demoStreamBuffers.hist hplain_h]
+      simp [demoStreamMem, demoStreamBuffers, MemCell.of, MemCell.readAs]
+    · rfl
+  have hntTmp1 : readCellNat mem1 0 demoStreamBuffers.ntilesTmp 0 = 110 := by
+    have h := (k2Phase1_mem demoStreamBuffers_valid hmem1).2.2.1
+    rw [h, hhist_stale]
+    decide
+  have hnoI1 : ∀ y ∈ f1.trace, ∀ t, y.2 ≠ .initiate t := by
+    intro y hy; simp only [f1, Config.toMachine, Machine.trace, List.filterMap_append, List.filterMap_cons,
+      Occurrence.event?, List.filterMap_nil, List.append_nil] at hy; exact hnoI₀ y hy
+  -- Step 2: K1 thread 0 runs `.k1Phase1` SECOND, writing `hist[0..3] := 0` (racing with K2's read on `hist[0]`)!
+  set seg1 := k1Phase1Seg demoCfg demoStreamBuffers 0 3
+  have hpc1 : f1.pc (k1Thread 0 3 0) = some (.ready .k1Phase1) := by
+    simp only [f1, Function.update_of_ne (k1Thread_ne_k2Thread 0 3 0 0)]
+    have h := hinv₀.pc_k1 0; simpa [k1Cursor] using h
+  have hcode1 : (l₀.program (k1Thread 0 3 0)).segment .k1Phase1 = seg1 := by
+    simp [l₀, routingConsumerLaunch, h3, seg1]
+  obtain ⟨mem2, hmem2⟩ : ∃ m, seg1.run mem1 = some m := ⟨_, rfl⟩
+  let f2 : Config StreamPC := { f1 with
+    mem := mem2
+    history := f1.history ++ [.segment (k1Thread 0 3 0) (seg1.reads mem1) (seg1.writes mem1)]
+    pc := Function.update f1.pc (k1Thread 0 3 0) (((l₀.program (k1Thread 0 3 0)).next .k1Phase1 mem1).cursor) }
+  have hstep1 : step l₀ f1 (.agent (k1Thread 0 3 0)) f2 :=
+    step.segment hpc1 hcode1 rfl (fun p hp => by
+      refine ⟨accessibleAt_own_global symm _ p ?_, not_inFlight_of_no_initiate hnoI1 p⟩
+      simp only [seg1, k1Phase1Seg, cellSeg, Set.mem_union, Set.mem_empty_iff_false, false_or,
+        regionRange, Set.mem_setOf_eq] at hp
+      exact hp.1) hmem2
+  have hntTmp2 : readCellNat mem2 0 demoStreamBuffers.ntilesTmp 0 = 110 := by
+    have hfr := (k1Phase1_mem hmem2).2.1 ⟨.global 0, demoStreamBuffers.ntilesTmp, 0⟩
+      (Or.inr (demoStreamBuffers_valid.ne_of_idx 14 8))
+    rw [readCellNat_eq_of_cell hfr]
+    exact hntTmp1
+  have hnoI2 : ∀ y ∈ f2.trace, ∀ t, y.2 ≠ .initiate t := by
+    intro y hy; simp only [f2, Config.toMachine, Machine.trace, List.filterMap_append, List.filterMap_cons,
+      Occurrence.event?, List.filterMap_nil, List.append_nil] at hy; exact hnoI1 y hy
+  -- Obtain `PCInvAt` on `f2` via `pcInv_step` twice, with `st2.s2 0 = 3` and `st2.s2 1 = 2`!
+  obtain ⟨st1, hinv1⟩ := pcInv_step demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+    1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w hinv₀ hstep0
+  obtain ⟨st2, hinv2⟩ := pcInv_step demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+    1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w hinv1 hstep1
+  have hs20_eq3 : st2.s2 0 = 3 := by
+    have hpc20 : f2.pc (k2Thread 0 3 0) = k2Cursor demoStreamBuffers 0 3 0 3 := by
+      simp only [f2, Function.update_of_ne (k1Thread_ne_k2Thread 0 3 0 0).symm,
+        f1, Function.update_self, l₀, routingConsumerLaunch, h3,
+        (k1Thread_ne_k2Thread 0 3 0 0).symm, (k1Thread_ne_k2Thread 0 3 1 0).symm,
+        ↓reduceIte, k2Next, Next.cursor, k2Cursor]
+    have h := (hinv2.pc_k2 0).symm.trans hpc20
+    have e := congrArg pcStageK2 h
+    rw [pcStageK2_cursor demoStreamBuffers 0 _ 0 (hinv2.s2_le 0),
+        pcStageK2_cursor demoStreamBuffers 0 3 0 (by decide)] at e
+    exact e
+  have hs21_eq2 : st2.s2 1 = 2 := by
+    have hpc21 : f2.pc (k2Thread 0 3 1) = k2Cursor demoStreamBuffers 0 3 1 2 := by
+      simp only [f2, Function.update_of_ne (k1Thread_ne_k2Thread 0 3 0 1).symm,
+        f1, Function.update_of_ne (k2Thread_0_ne_1 0 3).symm]
+      exact hinv₀.pc_k2 1
+    have h := (hinv2.pc_k2 1).symm.trans hpc21
+    have e := congrArg pcStageK2 h
+    rw [pcStageK2_cursor demoStreamBuffers 0 _ 1 (hinv2.s2_le 1),
+        pcStageK2_cursor demoStreamBuffers 0 3 1 (by decide)] at e
+    exact e
+  -- Now run ONLY K2 threads through barriers 0..3 and phases 2..4 to `(s2 0 = 18, s2 1 = 18)`,
+  -- preserving `ntilesTmp[0] = 110` and the first two history entries at indices `0` and `1`!
+  have hrec : ∀ m (f : Config StreamPC) (st : PCStages 3),
+      (36 - st.s2 0 - st.s2 1) ≤ m →
+      3 ≤ st.s2 0 → 2 ≤ st.s2 1 → st.s2 0 ≤ 18 → st.s2 1 ≤ 18 →
+      PCInvAt demoStreamBuffers 0 3 l₀ f st →
+      readCellNat f.mem 0 demoStreamBuffers.ntilesTmp 0 = 110 →
+      f.history[0]? = some (.segment (k2Thread 0 3 0) (seg0.reads f₀.mem) (seg0.writes f₀.mem)) →
+      f.history[1]? = some (.segment (k1Thread 0 3 0) (seg1.reads mem1) (seg1.writes mem1)) →
+      (∀ y ∈ f.trace, ∀ t, y.2 ≠ .initiate t) →
+      ∃ rest g, Run l₀ f rest g ∧
+        g.pc (k2Thread 0 3 0) = some (.ready .k2Phase5) ∧
+        readCellNat g.mem 0 demoStreamBuffers.ntilesTmp 0 = 110 ∧
+        g.history[0]? = some (.segment (k2Thread 0 3 0) (seg0.reads f₀.mem) (seg0.writes f₀.mem)) ∧
+        g.history[1]? = some (.segment (k1Thread 0 3 0) (seg1.reads mem1) (seg1.writes mem1)) ∧
+        (∀ y ∈ g.trace, ∀ t, y.2 ≠ .initiate t) := by
+    intro m
+    induction m with
+    | zero =>
+      intro f st hm hge0 hge1 hle0 hle1 hpcInv hntTmp hg0 hg1 hnoI
+      have h18_0 : st.s2 0 = 18 := by omega
+      exact ⟨[], f, Run.nil f, by rw [hpcInv.pc_k2 0, h18_0]; rfl, hntTmp, hg0, hg1, hnoI⟩
+    | succ m ih =>
+      intro f st hm hge0 hge1 hle0 hle1 hpcInv hntTmp hg0 hg1 hnoI
+      by_cases hk2 : st.s2 0 < 18 ∨ st.s2 1 < 18
+      · have hpick : ∃ idx : Fin 2, st.s2 idx < 18 ∧ ∀ j : Fin 2, st.s2 idx ≤ st.s2 j := by
+          by_cases hle : st.s2 0 ≤ st.s2 1
+          · refine ⟨0, by omega, fun j => ?_⟩
+            rcases Fin.eq_zero_or_eq_succ j with rfl | ⟨q, rfl⟩
+            · exact le_refl _
+            · obtain rfl : q = 0 := Subsingleton.elim q 0; exact hle
+          · refine ⟨1, by omega, fun j => ?_⟩
+            rcases Fin.eq_zero_or_eq_succ j with rfl | ⟨q, rfl⟩
+            · omega
+            · obtain rfl : q = 0 := Subsingleton.elim q 0; exact le_refl _
+        obtain ⟨idx, hlt18, hmin⟩ := hpick
+        have hge2_idx : 2 ≤ st.s2 idx := by
+          rcases Fin.eq_zero_or_eq_succ idx with rfl | ⟨q, rfl⟩
+          · omega
+          · obtain rfl : q = 0 := Subsingleton.elim q 0; rw [Fin.succ_zero_eq_one]; exact hge1
+        have hcur_ne : k2Cursor demoStreamBuffers 0 3 idx (st.s2 idx) ≠ none := by
+          have hc : st.s2 idx = 2 ∨ st.s2 idx = 3 ∨ st.s2 idx = 4 ∨ st.s2 idx = 5 ∨ st.s2 idx = 6 ∨
+              st.s2 idx = 7 ∨ st.s2 idx = 8 ∨ st.s2 idx = 9 ∨ st.s2 idx = 10 ∨ st.s2 idx = 11 ∨
+              st.s2 idx = 12 ∨ st.s2 idx = 13 ∨ st.s2 idx = 14 ∨ st.s2 idx = 15 ∨ st.s2 idx = 16 ∨
+              st.s2 idx = 17 := by omega
+          rcases hc with h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h <;> simp [k2Cursor, h]
+        have hex : ∃ cur, f.pc (k2Thread 0 3 idx) = some cur := by
+          rw [hpcInv.pc_k2 idx]
+          cases hc : k2Cursor demoStreamBuffers 0 3 idx (st.s2 idx) with
+          | none => exact absurd hc hcur_ne
+          | some cur => exact ⟨cur, rfl⟩
+        obtain ⟨cur, atPC⟩ := hex
+        have hlen2 : 1 < f.history.length := by
+          cases hlen : f.history[1]? with
+          | none => rw [hg1] at hlen; cases hlen
+          | some _ => exact (List.getElem?_eq_some_iff.mp hlen).1
+        have hstep_ex : ∃ f', step l₀ f (.agent (k2Thread 0 3 idx)) f' ∧
+            readCellNat f'.mem 0 demoStreamBuffers.ntilesTmp 0 = 110 ∧
+            f'.history[0]? = some (.segment (k2Thread 0 3 0) (seg0.reads f₀.mem) (seg0.writes f₀.mem)) ∧
+            f'.history[1]? = some (.segment (k1Thread 0 3 0) (seg1.reads mem1) (seg1.writes mem1)) ∧
+            f'.pc (k2Thread 0 3 idx) = k2Cursor demoStreamBuffers 0 3 idx (st.s2 idx + 1) ∧
+            (∀ j : Fin 2, j ≠ idx → f'.pc (k2Thread 0 3 j) = f.pc (k2Thread 0 3 j)) := by
+          cases cur with
+          | ready pc =>
+            have hcur := (hpcInv.pc_k2 idx).symm.trans atPC
+            obtain ⟨_, _, hnext⟩ := k2_seg_cursor demoStreamBuffers 0 3 idx (hpcInv.s2_le idx) hcur
+            obtain ⟨f', hf'⟩ := k2_ready_can_step (cfg := demoCfg) (K := 1) (bk := 1) (B := demoStreamBuffers)
+              (BN := 1) (G := 1) (N := 1) (sam := 1) (sak := 1) (sbe := 1) (sbk := 1) (sbn := 1)
+              (scm := 1) (scn := 1) (swizRank := 1) (localTpSize := 2) (ntilesNextPow2 := 4)
+              (schedHist := demoSchedA) (schedScatter := demoSchedA) (schedSwizNat := demoSwizSched.map Fin.val)
+              (rank := 0) (symm := symm) (reach := reach) (w := w) hnoI atPC
+            cases hf' with
+            | @segment _ _ seg mem' atPC' hcode hown hacc hrun =>
+              rw [h3] at atPC'; rw [atPC] at atPC'; cases atPC'
+              have hne1 : idx = 0 → pc ≠ .k2Phase1 := by
+                intro hi heq; subst hi heq
+                have hc : st.s2 0 = 3 ∨ st.s2 0 = 4 ∨ st.s2 0 = 5 ∨ st.s2 0 = 6 ∨ st.s2 0 = 7 ∨
+                    st.s2 0 = 8 ∨ st.s2 0 = 9 ∨ st.s2 0 = 10 ∨ st.s2 0 = 11 ∨ st.s2 0 = 12 ∨
+                    st.s2 0 = 13 ∨ st.s2 0 = 14 ∨ st.s2 0 = 15 ∨ st.s2 0 = 16 ∨ st.s2 0 = 17 := by omega
+                rcases hc with h|h|h|h|h|h|h|h|h|h|h|h|h|h|h <;> simp [k2Cursor, h] at hcur
+              have hnt' : readCellNat mem' 0 demoStreamBuffers.ntilesTmp 0 = 110 := by
+                have hsound0 := (routingConsumerLaunch_sound demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+                  1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w).footprints
+                  (k2Thread 0 3 idx) pc
+                rw [h3] at hcode; rw [← hcode] at hsound0
+                have hnotw : (⟨.global 0, demoStreamBuffers.ntilesTmp, 0⟩ : Addr) ∉ seg.writes f.mem := by
+                  rw [hcode]; exact k2_seg_not_writes_ntilesTmp idx pc hne1 f.mem symm reach w
+                rw [readCellNat_eq_of_cell (hsound0.frame f.mem mem' hrun _ hnotw)]
+                exact hntTmp
+              refine ⟨_, step.segment atPC hcode hown hacc hrun, hnt',
+                by rw [getElem?_append_old (by omega)]; exact hg0,
+                by rw [getElem?_append_old hlen2]; exact hg1, ?_, ?_⟩
+              · simp only [Function.update_self]
+                have heq : (l₀.program (k2Thread 0 3 idx)).next pc f.mem =
+                    k2Next demoStreamBuffers 0 3 (k2Thread 0 3 idx) pc := by
+                  rcases Fin.eq_zero_or_eq_succ idx with rfl | ⟨q, rfl⟩
+                  · simp [l₀, routingConsumerLaunch, h3,
+                      (k1Thread_ne_k2Thread 0 3 0 0).symm, (k1Thread_ne_k2Thread 0 3 1 0).symm]
+                  · obtain rfl : q = 0 := Subsingleton.elim q 0
+                    simp [l₀, routingConsumerLaunch, h3,
+                      (k1Thread_ne_k2Thread 0 3 0 1).symm, (k1Thread_ne_k2Thread 0 3 1 1).symm,
+                      (k2Thread_0_ne_1 0 3).symm]
+                rw [heq]; exact hnext
+              · intro j hne; simp only [Function.update_of_ne (fun e => hne (k2Thread_inj e))]
+            | fire atPC' _ _ => rw [h3] at atPC'; rw [atPC] at atPC'; cases atPC'
+          | waiting h t k =>
+            have hcur := (hpcInv.pc_k2 idx).symm.trans atPC
+            have hnopf : ∀ e : Emission, ¬ PendingFence f.toMachine e := fun e => by
+              rintro (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> simp [Config.toMachine, hpcInv.pending_nil] at ho
+            have hwithin : ∀ e : Emission, e.actor = k2Thread 0 3 idx →
+                ∀ y ∈ [e], y.actor.within (k2Thread 0 3 idx) := by
+              intro e he y hy; simp only [List.mem_singleton] at hy; subst hy; rw [he]; simp [k2Thread, Agent.within]
+            rcases k2_wait_shape demoStreamBuffers 0 3 idx (hpcInv.s2_le idx) hcur with
+              ⟨hs, rfl, rfl, hk⟩ | ⟨b₀, hs, rfl, rfl, hk⟩ | ⟨b₀, hs, rfl, rfl, hk⟩ | ⟨hs, rfl, rfl, hk⟩
+            · omega
+            · have fg := FireGroup.cons (l := l₀) (program := k2Thread 0 3 idx)
+                (x := barArrive (k2Thread 0 3 idx) (k2Cta 0 3) b₀.val)
+                (by intro k' p' m' h'; simp [barArrive, Event.accesses, Bump.accesses] at h')
+                (fun _ p _ _ => not_inFlight_of_no_initiate hnoI p) (hnopf _)
+                (Fire.bump _ _ _ (fun _ => rfl)) (FireGroup.nil _)
+              refine ⟨_, step.fire atPC (hwithin _ rfl) fg, hntTmp,
+                by show (f.history ++ _)[0]? = _; rw [getElem?_append_old (by omega)]; exact hg0,
+                by show (f.history ++ _)[1]? = _; rw [getElem?_append_old hlen2]; exact hg1,
+                by simp only [Function.update_self]; exact hk _,
+                fun j hne => by simp only [Function.update_of_ne (fun e => hne (k2Thread_inj e))]⟩
+            · have hge2 : 2 ≤ Counter.value l₀.initialCount f.trace (.phase (k2Cta 0 3) b₀.val) := by
+                have hcnt := hpcInv.k2_bar_count b₀
+                change 2 ≤ Counter.value l₀.initialCount f.trace (.phase (k2Cta 0 3) b₀.val)
+                rw [hcnt]
+                have h0 : 4 * b₀.val + 4 ≤ st.s2 0 := by have := hmin 0; omega
+                have h1 : 4 * b₀.val + 4 ≤ st.s2 1 := by have := hmin 1; omega
+                simp [h0, h1]
+              have fg := FireGroup.cons (l := l₀) (program := k2Thread 0 3 idx)
+                (x := barWait (k2Thread 0 3 idx) (k2Cta 0 3) b₀.val)
+                (by intro k' p' m' h'; simp [barWait, Event.accesses] at h')
+                (fun _ p _ _ => not_inFlight_of_no_initiate hnoI p) (hnopf _)
+                (Fire.wait _ _ .ge 2 _ _ rfl hge2) (FireGroup.nil _)
+              refine ⟨_, step.fire atPC (hwithin _ rfl) fg, hntTmp,
+                by show (f.history ++ _)[0]? = _; rw [getElem?_append_old (by omega)]; exact hg0,
+                by show (f.history ++ _)[1]? = _; rw [getElem?_append_old hlen2]; exact hg1,
+                by simp only [Function.update_self]; exact hk _,
+                fun j hne => by simp only [Function.update_of_ne (fun e => hne (k2Thread_inj e))]⟩
+            · omega
+        obtain ⟨f', hstep, hnt', hg0', hg1', hpc2_idx, hpc2_ne⟩ := hstep_ex
+        obtain ⟨st', hpcInv'⟩ := pcInv_step demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+          1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w hpcInv hstep
+        have hs2_idx : st'.s2 idx = st.s2 idx + 1 := by
+          have h := (hpcInv'.pc_k2 idx).symm.trans hpc2_idx
+          have e := congrArg pcStageK2 h
+          rw [pcStageK2_cursor demoStreamBuffers 0 _ idx (hpcInv'.s2_le idx),
+              pcStageK2_cursor demoStreamBuffers 0 3 idx (by omega)] at e; exact e
+        have hs2_ne : ∀ j : Fin 2, j ≠ idx → st'.s2 j = st.s2 j := by
+          intro j hne
+          have h := (hpcInv'.pc_k2 j).symm.trans ((hpc2_ne j hne).trans (hpcInv.pc_k2 j))
+          have e := congrArg pcStageK2 h
+          rw [pcStageK2_cursor demoStreamBuffers 0 _ j (hpcInv'.s2_le j),
+              pcStageK2_cursor demoStreamBuffers 0 3 j (hpcInv.s2_le j)] at e; exact e
+        have hge0' : 3 ≤ st'.s2 0 := by
+          rcases Fin.eq_zero_or_eq_succ idx with rfl | ⟨q, rfl⟩
+          · rw [hs2_idx]; omega
+          · obtain rfl : q = 0 := Subsingleton.elim q 0
+            rw [hs2_ne 0 (by decide)]; exact hge0
+        have hge1' : 2 ≤ st'.s2 1 := by
+          rcases Fin.eq_zero_or_eq_succ idx with rfl | ⟨q, rfl⟩
+          · rw [hs2_ne 1 (by decide)]; exact hge1
+          · obtain rfl : q = 0 := Subsingleton.elim q 0
+            rw [Fin.succ_zero_eq_one] at hs2_idx; rw [hs2_idx]; omega
+        have hle0' : st'.s2 0 ≤ 18 := by
+          rcases Fin.eq_zero_or_eq_succ idx with rfl | ⟨q, rfl⟩
+          · rw [hs2_idx]; omega
+          · obtain rfl : q = 0 := Subsingleton.elim q 0
+            rw [hs2_ne 0 (by decide)]; exact hle0
+        have hle1' : st'.s2 1 ≤ 18 := by
+          rcases Fin.eq_zero_or_eq_succ idx with rfl | ⟨q, rfl⟩
+          · rw [hs2_ne 1 (by decide)]; exact hle1
+          · obtain rfl : q = 0 := Subsingleton.elim q 0
+            rw [Fin.succ_zero_eq_one] at hs2_idx hlt18; rw [hs2_idx]; omega
+        have hm' : 36 - st'.s2 0 - st'.s2 1 ≤ m := by
+          rcases Fin.eq_zero_or_eq_succ idx with rfl | ⟨q, rfl⟩
+          · rw [hs2_idx, hs2_ne 1 (by decide)]; omega
+          · obtain rfl : q = 0 := Subsingleton.elim q 0
+            rw [Fin.succ_zero_eq_one] at hs2_idx hs2_ne hlt18
+            rw [hs2_idx, hs2_ne 0 (by decide)]; omega
+        have hnoI' := routing_stream_no_initiate_step hpcInv hnoI hstep
+        obtain ⟨rest, g, hrest, g1, g2, g3, g4, g5⟩ :=
+          ih f' st' hm' hge0' hge1' hle0' hle1' hpcInv' hnt' hg0' hg1' hnoI'
+        exact ⟨.agent (k2Thread 0 3 idx) :: rest, g, Run.cons hstep hrest, g1, g2, g3, g4, g5⟩
+      · exact ih f st (by omega) hge0 hge1 hle0 hle1 hpcInv hntTmp hg0 hg1 hnoI
+  obtain ⟨rest, g, hrest, hpc_p5, hntTmp_g, hg0, hg1, hnoI_g⟩ :=
+    hrec 31 f2 st2 (by omega) (by omega) (by omega) (by omega) (by omega) hinv2 hntTmp2
+      (by simp [f2, f1, f₀, Launch.initial])
+      (by simp [f2, f1, f₀, Launch.initial])
+      hnoI2
+  -- Final step: K2 thread 0 runs `.k2Phase5`, publishing corrupted `ntiles[0] = 110`!
+  set seg5 := k2Phase5Seg demoCfg demoStreamBuffers 1 2 4 (demoSwizSched.map Fin.val) 0 3
+  have hcode5 : (l₀.program (k2Thread 0 3 0)).segment .k2Phase5 = seg5 := by
+    simp [l₀, routingConsumerLaunch, h3,
+      (k1Thread_ne_k2Thread 0 3 0 0).symm, (k1Thread_ne_k2Thread 0 3 1 0).symm, seg5]
+  obtain ⟨mem_end, hmem_end⟩ : ∃ m, seg5.run g.mem = some m := ⟨_, rfl⟩
+  let gEnd : Config StreamPC := { g with
+    mem := mem_end
+    history := g.history ++ [.segment (k2Thread 0 3 0) (seg5.reads g.mem) (seg5.writes g.mem)]
+    pc := Function.update g.pc (k2Thread 0 3 0) (((l₀.program (k2Thread 0 3 0)).next .k2Phase5 g.mem).cursor) }
+  have hstep5 : step l₀ g (.agent (k2Thread 0 3 0)) gEnd :=
+    step.segment hpc_p5 hcode5 rfl (fun p hp => by
+      refine ⟨accessibleAt_own_global symm _ p ?_, not_inFlight_of_no_initiate hnoI_g p⟩
+      simp only [seg5, k2Phase5Seg, cellSeg, Set.mem_union, regionRange, Set.mem_setOf_eq] at hp
+      repeat' (first | (rcases hp with hp | hp) | exact hp.1)) hmem_end
+  have hrun₀ : Run l₀ f₀ ([.agent (k2Thread 0 3 0), .agent (k1Thread 0 3 0)] ++ rest ++ [.agent (k2Thread 0 3 0)]) gEnd :=
+    run_append (Run.cons hstep0 (Run.cons hstep1 hrest)) (Run.cons hstep5 (Run.nil gEnd))
+  have hrun_l : Run l (l.initial demoStreamInitState)
+      ([.agent (k2Thread 0 3 0), .agent (k1Thread 0 3 0)] ++ rest ++ [.agent (k2Thread 0 3 0)]) gEnd :=
+    run_to_start hrun₀
+  have hlen_g : 1 < g.history.length := by
+    cases hlen : g.history[1]? with
+    | none => rw [hg1] at hlen; cases hlen
+    | some _ => exact (List.getElem?_eq_some_iff.mp hlen).1
+  have hget0 : gEnd.history[0]? = some (.segment (k2Thread 0 3 0) (seg0.reads f₀.mem) (seg0.writes f₀.mem)) := by
+    simp only [gEnd]; rw [getElem?_append_old (by omega)]; exact hg0
+  have hget1 : gEnd.history[1]? = some (.segment (k1Thread 0 3 0) (seg1.reads mem1) (seg1.writes mem1)) := by
+    simp only [gEnd]; rw [getElem?_append_old hlen_g]; exact hg1
+  have hr0 : (⟨.global 0, demoStreamBuffers.hist, 0⟩ : Addr) ∈ seg0.reads f₀.mem := by
+    simp only [seg0, k2Phase1Seg, cellSeg, regionRange, Set.mem_setOf_eq]
+    exact ⟨trivial, trivial, by decide⟩
+  have hw1 : (⟨.global 0, demoStreamBuffers.hist, 0⟩ : Addr) ∈ seg1.writes mem1 := by
+    simp only [seg1, k1Phase1Seg, cellSeg, regionRange, Set.mem_setOf_eq]
+    exact ⟨trivial, trivial, by decide⟩
+  have hrace : DataRace l gEnd.history :=
+    ⟨0, 1, _, _, ⟨.global 0, demoStreamBuffers.hist, 0⟩, .load, .store, .plain, .plain,
+      Nat.zero_lt_one, hget0, hget1,
+      segment_access_iff.mpr ⟨rfl, Or.inl ⟨rfl, hr0⟩⟩,
+      segment_access_iff.mpr ⟨rfl, Or.inr ⟨rfl, hw1⟩⟩,
+      Or.inr rfl, by simp [Mode.AtomicFor],
+      not_hb_succ_segments (k1Thread_ne_k2Thread 0 3 0 0).symm hget0 hget1⟩
+  have hnt_corrupt : readCellInt gEnd.mem 0 demoStreamBuffers.ntiles 0 = 110 := by
+    have h := (k2Phase5_mem demoStreamBuffers_valid hmem_end).1
+    change readCellInt mem_end 0 demoStreamBuffers.ntiles 0 = 110
+    rw [h, hntTmp_g]; rfl
+  have hnt_ne : readCellInt gEnd.mem 0 demoStreamBuffers.ntiles 0 ≠ (demoSwizRes.2.ntiles : Int) := by
+    rw [hnt_corrupt, demoSwizRes_vals.1]; decide
+  exact ⟨hsound, fun hdrf => hdrf _ gEnd hrun_l hrace,
+    _, gEnd, hrun_l, hrace, hnt_corrupt, hnt_ne⟩
+
+#axiomsClean dropped_k1_to_k2_stream_order_not_drf
+
+/--
+info: Trust assumptions used by dropped_k1_to_k2_stream_order_not_drf:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions dropped_k1_to_k2_stream_order_not_drf
 
 end VeriTile.Bench.MoeAGGroupGemm.StreamHandoff
 
