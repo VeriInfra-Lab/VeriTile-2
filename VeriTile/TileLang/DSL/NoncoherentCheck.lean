@@ -412,10 +412,12 @@ private def summarizeCallWrite (w : WriteSummary) (callee : Name) (args : List A
   -- T.atom_add(target, value, scope="gpu", sem="relaxed") (comm.py:122 at 71e71457, no dst_pe)
   | `T.atom_add =>
       w.recordLocalWrite callee (paramArg? args `target 0)
-  -- T.atomic_add(dst, value, ..., dst_pe=-1) (atomic.py at 71e71457)
-  | `T.atomic_add =>
+  -- TS-ATOM at 71e71457, atomic.py:185–195 and :304. The paired form
+  -- omits memory_order and both TMA options before dst_pe.
+  | `T.atomic_add | `T.atomic_addx2 =>
       let dstOpt := paramArg? args `dst 0
-      if anyRemotePe (keywordArgs args `dst_pe) then
+      let peIndex := if callee == `T.atomic_addx2 then 3 else 6
+      if anyRemotePe (allParamArgs args `dst_pe peIndex) then
         w.recordPeerWrite callee dstOpt
       else
         w.recordLocalWrite callee dstOpt
