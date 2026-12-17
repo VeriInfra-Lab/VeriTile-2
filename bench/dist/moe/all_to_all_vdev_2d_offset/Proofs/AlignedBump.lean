@@ -3,7 +3,7 @@ import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedSegment
 import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedFire
 
 /-! #1530. Commit the CTA arrival of one lane in an existing schedule.
-The resulting cursor has the acquire wait at its head. -/
+The bump resumes the exact cursor returned by the prepared cut. -/
 
 namespace VeriTile.Bench.AllToAllVdev2DOffset.AlignedBatch
 open VeriTile VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -24,13 +24,13 @@ def Returned (pc : Cursor) : Prop :=
     pc.returned = some (⟨r,.int,[]⟩, [(0,.of .int v)])
 
 theorem arrive {x : Input} {cells : CellWrites} {s : Config Cursor} {t j : Nat}
-    {pc : Cursor} {out : Prefix} (clean : Clean (kernel x cells) s j)
+    {pc next : Cursor} {out : Prefix} (clean : Clean (kernel x cells) s j)
     (ready : s.pc (lane t) = some (.ready pc)) (ret : Returned pc)
     (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x) t)
-      (s.mem.view (lane t)) = some ⟨out,some (arrival cta,barrier)⟩)
+      (s.mem.view (lane t)) = some ⟨out,some (arrival cta,next)⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :
     ∃ f, Run (kernel x cells) s [.agent (lane t),.agent (lane t)] f ∧
-      Clean (kernel x cells) f (j+1) ∧ f.pc (lane t) = some (.ready barrier) ∧
+      Clean (kernel x cells) f (j+1) ∧ f.pc (lane t) = some (.ready next) ∧
       (f.mem.view (lane t)).regs = out.state.regs ∧ Others t s f ∧ f.mem.cell = s.mem.cell := by
   let l := kernel x cells
   obtain ⟨m,rs,ws,issue,hist,pend,wait,same,view,other⟩ := AlignedSegment.issue
