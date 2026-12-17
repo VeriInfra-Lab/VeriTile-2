@@ -1,17 +1,36 @@
 # K15 / K16 Symbolic-Rank-Count Draft Sign Package (`#1814`)
 
-> **Status:** Draft sign package awaiting coordinator pre-review and owner signature.
-> Base revision: `fork/main` `9b16413f5`. Tracked `FrozenStatements.tsv`, `FrozenDefinitions.tsv`, and `FrozenWitnesses.tsv` are **untouched** by this branch; unsigned K15/K16 notes sit beside the signed `N = 2` rows in `documents/TargetLedger.md`.
+> **Status:** Draft sign package prepared on `fork/main` [`ef5724611`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/ef57246111c0e4f774746bae43a150be4096f49a) (full SHA `ef57246111c0e4f774746bae43a150be4096f49a`), reflecting pre-review items F1–F5 on PR `#1882`. Tracked `FrozenStatements.tsv`, `FrozenDefinitions.tsv`, `FrozenWitnesses.tsv`, `SourceTrust.tsv`, `SourceTrustPrints.tsv`, `scripts/check_source_trust.py`, `scripts/census/a8.tsv`, and `scripts/check_a8_coverage.py` are **untouched** by this branch; unsigned K15/K16 notes sit beside the signed `N = 2` rows in [TargetLedger.md](../TargetLedger.md).
+
+### 要你看的地方
+
+1. **基准与范围**：本方案基于 `fork/main` `ef5724611`，在 [FallbackBarrierN.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierN.lean) 中提出针对任意符号秩数 `N ≥ 2` 的 K15/K16 整启动定理，与 [FrozenStatements.tsv](FrozenStatements.tsv) 中保持不变的 `N = 2` 已签行 `214–216` **并列**存放。
+2. **决策 1（签署候选集合与行号）**：请确认签署 **方案 (b) 全部 8 条**（含符号 `2N` 越界/合规两条发现定理；在 D5 行 `337–347` 之后对应行号 **`348–355`**）还是 **方案 (a) 6 条整启动定理**（行号 **`348–353`**，将 2 条越界/合规发现定理保持门禁检查）。若 `#1898` 先合入则整体 `+1`，若队列中在途签署包有变化则按实际追加行号顺延。
+3. **决策 2（账本状态保持不变）**：确认 K15（`CO:184`）与 K16（`CO:172`）在 [TargetLedger.md](../TargetLedger.md) 中继续保持 `findings only`（沿用 `#1701` 选项 B 与 `#1737` 决议），硬件原子性边界 A8（[PrimitiveSources.md](PrimitiveSources.md) I10）及未修复的 T06 宿主机 `N` 字分配 bank-1 越界发现均不变。
+4. **决策 3（A8 普查范围）**：请决定新签行是否纳入 `scripts/census/a8.tsv`（预审提出并核验的建议：**纳入**，将 `K15,K16` 计数由 `3` 更新为 `11`（方案 b）或 `9`（方案 a），并同步更新 `PrimitiveSources.md` 第 1653 行 A8 普查句及其在 `scripts/check_a8_coverage.py` 中的 SHA-256；若不纳入，因 K15 账本行已具名 A8，脚本仍可通过但普查不再覆盖全部 K15/K16 已签行）。
+5. **`N = 2` 独立启动项说明（无形式蕴含）**：`k15CursorLaunchN N w` 与 `k15TwoRoundLaunchN N w segs` 是独立于已签 `k15CursorLaunch w` / `k15TwoRoundLaunch w segs` 的 Lean 项，状态类型不同（`K15StateN 2` 与 `K15State`、`K15TwoRoundStateN 2` 与 `K15TwoRoundState` 非定义相等），故符号 `N = 2` 实例**不**形式蕴含已签行 `214–216`；但 `N = 2` 下通道参数、名册、发射序列、地址、主体与 `FlagsInitZeroN 2` 均按 `rfl`/`Iff.rfl` 一致。建议仅在文档中明示并列关系，不额外增加桥接定理。
+6. **签署日表项更新清单**：本分支未修改任何受控表，下文第 7 节给出全部签署日精确拟改项：`FrozenStatements.tsv`、`FrozenDefinitions.tsv`（0 条既有定义变更；方案 (b) 新增 `135` 条，方案 (a) 新增 `37` 条）、`FrozenWitnesses.tsv`、`SourceTrust.tsv`、`SourceTrustPrints.tsv`、`scripts/check_source_trust.py`（已签分布式客户端计数 `122` → `130` 或 `128`）、`documents/generated/SourceTrust.md`，以及（若采纳决策 3）A8 普查三处文件。
+7. **声明表面与信任假设核验**：全部 8 条候选定理均带 `#axiomsClean`（仅标准公理）、`#guard_msgs` 锁定的 `#print_trust_assumptions`（输出 `none`）以及 `#stmtSurfaceSubset`（附加 8 行到临时 `FrozenStatements.tsv` 副本后 `check_bench_dist_stmt_surface_subset.py` 全部通过；A3、A8、D5、D8 源码语义边界不变）。
+8. **非空公有客户端与见证**：[Tutorial06FallbackBarrierN.lean](../../tests/lean/dist/Tutorial06FallbackBarrierN.lean) 零 `open private`，在 `N = 2, 3, 4, 8` 上构造完整运行见证，通过 `check_test_sorry.py` 与临时副本 `check_frozen_witnesses.py`（8 条全部通过见证检查）。
+
+---
 
 ## For the owner
 
-This draft sign package proposes new symbolic-rank-count (`N : Nat`, `hN : 2 ≤ N`) K15/K16 whole-launch theorems in [FallbackBarrierN.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierN.lean), sitting **beside** the three unchanged signed fixed-configuration (`N = 2`) rows in [FrozenStatements.tsv](FrozenStatements.tsv) (`k15CursorLaunch_barrier_hb`, `k15TwoRound_barrier_hb`, `k15TwoRoundLaunch_sound`). The signed `N = 2` rows and their defining modules (`FallbackBarrier.lean`, `K15CursorLaunch.lean`) are untouched.
+This draft sign package proposes new symbolic-rank-count (`N : Nat`, `hN : 2 ≤ N`) K15/K16 whole-launch theorems in [FallbackBarrierN.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierN.lean), sitting **beside** the three unchanged signed fixed-configuration (`N = 2`) rows in [FrozenStatements.tsv](FrozenStatements.tsv) (`214–216`: `k15CursorLaunch_barrier_hb`, `k15TwoRound_barrier_hb`, `k15TwoRoundLaunch_sound`). The signed `N = 2` rows and their defining modules (`FallbackBarrier.lean`, `K15CursorLaunch.lean`) are untouched.
 
 ### What stays unchanged
 
-- **Ledger status (`findings only`, `#1701` option B, `#1737`):** K15 (`barrier_all_intra_node_non_atomic_block`, `CO:184`) and K16 (`_barrier_all_intra_node_non_atomic_once_block`, `CO:172`) remain `findings only` in [TargetLedger.md](../TargetLedger.md).
-- **Hardware-atomicity boundary (A8 / [PrimitiveSources.md](PrimitiveSources.md) I10):** The model reads K15's system-scope flag accesses as atomic between GPUs, which holds on a platform only under A8. A8 is not a premise of these theorems (`#print_trust_assumptions` prints `none` for all eight declarations and all ten client theorems, pinned with `#guard_msgs` in both `FallbackBarrierN.lean` and `Tutorial06FallbackBarrierN.lean`). On a platform without native P2P atomics (the fallback path that launches K15 in tutorial 06), these theorems do not establish correctness of the tutorial 06 fallback configuration.
+- **Ledger status (`findings only`, `#1701` option B, `#1737`):** K15 (`barrier_all_intra_node_non_atomic_block`, `CO:184`, [TargetLedger.md](../TargetLedger.md) line 131) and K16 (`_barrier_all_intra_node_non_atomic_once_block`, `CO:172`, [TargetLedger.md](../TargetLedger.md) line 132) remain `findings only`.
+- **Hardware-atomicity and source-reading boundaries (`registry:A3`, `registry:A8`, `decision:D5`, `decision:D8`):** The model reads K15's system-scope flag accesses as atomic between GPUs (which holds on a platform only under A8, [PrimitiveSources.md](PrimitiveSources.md) I10), wait conditions under A3, release/acquire ordering under D5, and CTA block barrier synchronization under D8. A8 is not a premise of these theorems (`#print_trust_assumptions` prints `none` for all eight declarations and all ten client theorems, pinned with `#guard_msgs` in both `FallbackBarrierN.lean` and `Tutorial06FallbackBarrierN.lean`). On a platform without native P2P atomics (the fallback path that launches K15 in tutorial 06), these theorems do not establish correctness of the tutorial 06 fallback configuration.
 - **Unrepaired T06 host `N`-word allocation finding (`T06:223`, `CO:238-243`):** The shipped T06 host allocates `N` int32 flag words per rank while K15's two K16 banks access `2 * N` words (`[0, N)` then `[N, 2 * N)`). For every `N ≥ 2` and every `r, l : Fin N`, `k15RoundN_bank1_oob_host_n` proves both bank-1 flag accesses fail `Fallback.checkedWord N` while `k15RoundN_flags_within_2n` proves all four flag accesses per round pass `Fallback.checkedWord (2 * N)`.
+
+### Relation to signed `N = 2` rows (separate launch terms)
+
+- **Separate Lean terms:** `k15CursorLaunchN N w : Launch (K15StateN N)` and `k15TwoRoundLaunchN N w segs : Launch (K15TwoRoundStateN N)` are separate Lean terms from the signed `k15CursorLaunch w : Launch K15State` and `k15TwoRoundLaunch w segs : Launch K15TwoRoundState`.
+- **No formal implication of rows `214–216`:** Their state types differ (`K15StateN 2 = K15State` and `K15TwoRoundStateN 2 = K15TwoRoundState` are not definitionally equal, so `rfl` fails), so the symbolic `N = 2` instance does **not** formally imply signed rows `214–216`.
+- **Component agreement at `N = 2` and `Body` tie for any `0 < N`:** At `N = 2`, the lane args (`k15LaneArgsN 2 r l = k15LaneArgs r l`), CTA phase rosters (`(k15Roster r).map (List.map (·.agent)) = some (k15CtaRosterN 2 r)`), emissions (`k15RoundEmN 2 epoch target r l k = k15RoundEm epoch target r l k`), flag addresses (`flagAddrN r i = flagAddr r i`), thread agents (`laneAgentN r l = laneAgent r l`), and zero-initialization predicate (`FlagsInitZeroN 2 init ↔ FlagsInitZero init`) agree with the signed `N = 2` definitions by `rfl` / `Iff.rfl`. In addition, for any `0 < N`, supporting theorems `k15ThreadArgsN` and `k15CheckedRosterN` in [FallbackBarrierNLaunch.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierNLaunch.lean) tie the hand-built lane args and CTA rosters to `Body.threadArgs` and `Body.checkedThreadArgs` on `k15Body "flag" r r N target` (not part of the candidate theorem statements).
+- **Bridge theorem (optional):** A formal bridge theorem between the `N = 2` launches is optional. Recommendation (proposed and verified by the pre-review): text documentation only, matching that the new symbolic rows sit beside rows `214–216` rather than being presented as instances of them.
 
 ### Scope and side conditions
 
@@ -26,9 +45,11 @@ All eight declarations are stated for an arbitrary symbolic rank count `N : Nat`
 ### Decisions for the owner
 
 1. **Candidate set to sign:**
-   - **(a) Sign all 6 whole-launch rows** (`k15CursorLaunchN_sound`, `k15CursorLaunchN_barrier_hb`, `k15CursorLaunchN_completes`, `k15TwoRoundLaunchN_sound`, `k15TwoRoundN_barrier_hb`, `k15TwoRoundLaunchN_completes`) and keep the 2 extent/host-OOB finding theorems (`k15RoundN_flags_within_2n`, `k15RoundN_bank1_oob_host_n`) gate-checked like their `N = 2` counterparts; or
-   - **(b) Sign all 8 rows** including the two symbolic extent / host-OOB finding theorems.
+   - **(b) Sign all 8 rows** including the two symbolic extent / host-OOB finding theorems (`k15RoundN_flags_within_2n`, `k15RoundN_bank1_oob_host_n`) — proposed lines **`348–355`** after D5 `337–347` (add `+1` if `#1898` lands first, or shift down accordingly if in-flight packages change); or
+   - **(a) Sign the 6 whole-launch rows** (`k15CursorLaunchN_sound`, `k15CursorLaunchN_barrier_hb`, `k15CursorLaunchN_completes`, `k15TwoRoundLaunchN_sound`, `k15TwoRoundN_barrier_hb`, `k15TwoRoundLaunchN_completes`) — proposed lines **`348–353`** — and keep the 2 extent/host-OOB finding theorems gate-checked like their `N = 2` counterparts.
 2. **Ledger status:** Confirm K15 and K16 remain `findings only` (keeping the `#1701` option B / `#1737` disposition intact).
+3. **A8 census (`scripts/census/a8.tsv`, `documents/dist/PrimitiveSources.md`, `scripts/check_a8_coverage.py`):** Decide whether the new signed rows join the A8 census (recommended, proposed and verified by the pre-review: include them, raising `K15,K16` from `3` to `11` under option (b) or `9` under option (a), and updating the A8 applicability sentence and its SHA-256; see §7 below).
+4. **Separate `N = 2` launch term note:** Confirm text-only documentation (no formal bridge theorem to rows `214–216`).
 
 ---
 
@@ -36,6 +57,8 @@ All eight declarations are stated for an arbitrary symbolic rank count `N : Nat`
 
 Module: `bench.dist.tutorials.T06.Proofs.FallbackBarrierN` ([FallbackBarrierN.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierN.lean)).
 Supporting modules: [FallbackBarrierNLaunch.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierNLaunch.lean), [FallbackBarrierNOneRound.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierNOneRound.lean), [FallbackBarrierNTwoRound.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierNTwoRound.lean).
+
+All eight declarations carry `#axiomsClean`, `#guard_msgs`-pinned `#print_trust_assumptions` (`none`), and `#stmtSurfaceSubset` in `FallbackBarrierN.lean`.
 
 ### 1. `k15CursorLaunchN_sound`
 
@@ -162,21 +185,31 @@ theorem k15RoundN_bank1_oob_host_n (N : Nat) (_hN : 2 ≤ N) (epoch target : Nat
 
 ## Candidate SHA-256 fingerprints and definition closure
 
-Computed read-only via [check_frozen_statements.py](../../scripts/check_frozen_statements.py) (`--jobs 1`) against `fork/main` `9b16413f5` on standalone temporary copies outside the repository; tracked [FrozenStatements.tsv](FrozenStatements.tsv) (`288` rows, last line `296`) and [FrozenDefinitions.tsv](FrozenDefinitions.tsv) (`4,945` rows) remain completely untouched (`check_frozen_base.py --main fork/main`: 0 changed, 0 new rows). At `9b16413f5`, the next lines of `FrozenStatements.tsv` are `297–302` (option (a), 6 rows) or `297–304` (option (b), 8 rows).
+Recomputed read-only via [check_frozen_statements.py](../../scripts/check_frozen_statements.py) (`elaborate` + standalone `--tsv` / `--definitions`, `--jobs 1`) against `fork/main` `ef5724611` on temporary copies outside the repository. Tracked tables on `ef5724611` remain completely untouched (`check_frozen_base.py --main fork/main`: `316` statement rows, `0` new; `5,449` definition rows, `0` new):
 
-| Declaration (`VeriTile.Bench.T06.Proofs.FallbackBarrierN.*`) | Candidate SHA-256 | `#axiomsClean` | `#print_trust_assumptions` |
-|---|---|---|---|
-| `k15CursorLaunchN_sound` | `a970732011375a47f42fbc679e3ee362e289b0e5c59fcb2936f107dcf0198933` | standard base only | `none` |
-| `k15CursorLaunchN_barrier_hb` | `d21a40957be3e08be5f0c8daeed8774b2fe39c70ef956f0df42dd7a9b5a377fe` | standard base only | `none` |
-| `k15CursorLaunchN_completes` | `800a9887897d69cb3912d39ae7cf04cdb36ce0b60d0666535e807bb5e6dfa0cb` | standard base only | `none` |
-| `k15TwoRoundLaunchN_sound` | `90a5a31fade37e42f8725ef92bbe115e3f454403df5359d344b081ea83c2b6b9` | standard base only | `none` |
-| `k15TwoRoundN_barrier_hb` | `dbbfa0fb6bbc79a652c9e4fb0c8a0a8b2975795b4007aa34112d576896b568b6` | standard base only | `none` |
-| `k15TwoRoundLaunchN_completes` | `7ecec4494f7dc679132d0d2df1bf82d72b0c770ae46d16a7eb2fbb43f9db13f5` | standard base only | `none` |
-| `k15RoundN_flags_within_2n` | `d0fc311a5eec62c4d8ba61553a6e28200b21d8ec583fec2786c790eedc33d5bc` | standard base only | `none` |
-| `k15RoundN_bank1_oob_host_n` | `8f5de2992f2fa095e6b32469911a1c581b79d8ccbc2f611c906052d4c8da2afb` | standard base only | `none` |
+- [FrozenStatements.tsv](FrozenStatements.tsv): `324` lines (`316` signed rows, last line `324`).
+- [FrozenDefinitions.tsv](FrozenDefinitions.tsv): `5,452` lines (`5,449` recorded definitions).
+- [FrozenWitnesses.tsv](FrozenWitnesses.tsv): `321` lines.
+- [SourceTrustPrints.tsv](SourceTrustPrints.tsv): `124` lines (`122` signed distributed clients, ending at stable ID `324`).
+- [a8.tsv](../../scripts/census/a8.tsv): `34` lines (`33` A8-covered signed statements).
 
-- **Standalone check result:** `[ok] 8 frozen statement(s) and 1604 definition(s) under them match their recorded fingerprints` (`--jobs 1`, 0 FAIL).
-- **Comparison against tracked `FrozenDefinitions.tsv`:** 1,469 existing tracked definitions reused with identical SHA-256 digests; **0 existing definitions changed**; 135 new definitions introduced across the 8-row closure (new `FallbackBarrierN` definitions plus `Fallback`/`PointerCasts` definitions referenced by `k15RoundN_flags_within_2n` and `k15RoundN_bank1_oob_host_n`).
+Directly on `ef5724611`, the next line of `FrozenStatements.tsv` is `325`. Following in-flight sign packages through D5 (`337–347`), the proposed append lines and stable trust IDs are **`348–355`** (option (b), 8 rows) or **`348–353`** (option (a), 6 rows); add `+1` if `#1898` lands first, and shift down accordingly if in-flight packages change.
+
+| Proposed ID (after D5 `337–347`) | Declaration (`VeriTile.Bench.T06.Proofs.FallbackBarrierN.*`) | Candidate SHA-256 | `#axiomsClean` | `#print_trust_assumptions` (`#guard_msgs`) | `#stmtSurfaceSubset` |
+|---|---|---|---|---|---|
+| `348` | `k15CursorLaunchN_sound` | `a970732011375a47f42fbc679e3ee362e289b0e5c59fcb2936f107dcf0198933` | standard base only | `none` | pass |
+| `349` | `k15CursorLaunchN_barrier_hb` | `d21a40957be3e08be5f0c8daeed8774b2fe39c70ef956f0df42dd7a9b5a377fe` | standard base only | `none` | pass |
+| `350` | `k15CursorLaunchN_completes` | `800a9887897d69cb3912d39ae7cf04cdb36ce0b60d0666535e807bb5e6dfa0cb` | standard base only | `none` | pass |
+| `351` | `k15TwoRoundLaunchN_sound` | `90a5a31fade37e42f8725ef92bbe115e3f454403df5359d344b081ea83c2b6b9` | standard base only | `none` | pass |
+| `352` | `k15TwoRoundN_barrier_hb` | `dbbfa0fb6bbc79a652c9e4fb0c8a0a8b2975795b4007aa34112d576896b568b6` | standard base only | `none` | pass |
+| `353` | `k15TwoRoundLaunchN_completes` | `7ecec4494f7dc679132d0d2df1bf82d72b0c770ae46d16a7eb2fbb43f9db13f5` | standard base only | `none` | pass |
+| `354` | `k15RoundN_flags_within_2n` | `d0fc311a5eec62c4d8ba61553a6e28200b21d8ec583fec2786c790eedc33d5bc` | standard base only | `none` | pass |
+| `355` | `k15RoundN_bank1_oob_host_n` | `8f5de2992f2fa095e6b32469911a1c581b79d8ccbc2f611c906052d4c8da2afb` | standard base only | `none` | pass |
+
+- **Standalone check result (option (b), 8 rows):** `[ok] 8 frozen statement(s) and 1604 definition(s) under them match their recorded fingerprints` (`--jobs 1`, exit 0). Against tracked `FrozenDefinitions.tsv` (`5,449` defs): `1,469` existing definitions reused with identical SHA-256 digests; **`0` existing definitions changed**; **`135` new definitions** (`37` in `FallbackBarrierN`, plus `98` in `Fallback.checkedWord` / `PointerCasts` / `VeriTile.Triton.instDecidableEqSourceDType` referenced by `k15RoundN_flags_within_2n` and `k15RoundN_bank1_oob_host_n`).
+- **Closure summary (option (a), 6 whole-launch rows):** `1,487` reachable definitions; `1,450` existing definitions reused with identical SHA-256 digests; **`0` existing definitions changed**; **`37` new definitions** (all in `FallbackBarrierN`).
+- **`#stmtSurfaceSubset` check (temporary copy with all 8 rows appended):** `scripts/check_bench_dist_stmt_surface_subset.py` reports `125` `bench/dist/` statements across `48` modules, `0` errors (all 8 new rows pass).
+- **Witness check (candidate-only temporary copy):** `scripts/check_frozen_witnesses.py` reports `[ok] 8 witnessed signed rows and 0 reasoned legacy exemptions; 0 pending rows owe a witness; 0 closed rows witness themselves`.
 
 ---
 
@@ -194,9 +227,18 @@ Public client module: [Tutorial06FallbackBarrierN.lean](../../tests/lean/dist/Tu
 
 ---
 
-## Proposed `FrozenWitnesses.tsv` rows (for coordinator on signing)
+## §7. Proposed sign-day table updates (coordinator on signing)
 
-If signed, each candidate row is witnessed by `tests.lean.dist.Tutorial06FallbackBarrierN` (e.g. `k15N_oneRound_N4` / `k15N_twoRound_N4` or `k15N_oneRound_N8` / `k15N_twoRound_N8`, plus standalone `N = 2` and `N = 3` instances):
+All entries below are **proposals only**; none of these tracked tables or check scripts are modified on this Draft branch. Replace `<date>` with the sign date and adjust proposed IDs `348–355` (option (b)) / `348–353` (option (a)) to the actual append lines of `FrozenStatements.tsv` at sign time (add `+1` if `#1898` lands first, or shift down accordingly if in-flight packages change).
+
+### 7.1 `documents/dist/FrozenStatements.tsv` and `documents/dist/FrozenDefinitions.tsv`
+
+- **`FrozenStatements.tsv`:** Append the 8 candidate rows (option (b), lines `348–355`) or first 6 candidate rows (option (a), lines `348–353`) with module `bench.dist.tutorials.T06.Proofs.FallbackBarrierN` and the SHA-256 fingerprints in the table above.
+- **`FrozenDefinitions.tsv`:** Add the `135` newly covered definitions (option (b)) or `37` newly covered definitions (option (a)) produced by `check_frozen_statements.elaborate`; leave all `1,469` / `1,450` shared entries unchanged (`0` changed).
+
+### 7.2 `documents/dist/FrozenWitnesses.tsv`
+
+Append all 8 rows for option (b) (or the first 6 rows for option (a)):
 
 ```tsv
 VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_sound	VeriTile.Tests.Tutorial06FallbackBarrierN.k15N_oneRound_N4	tests.lean.dist.Tutorial06FallbackBarrierN	Symbolic-N single-round K15 cursor launch instantiated concretely at N = 4 (with standalone instances also at N = 2, 3, 8): SoundLaunch, complete run from k15ZeroInitN 4, all 8 flag words on all 4 ranks end at 1, cross-rank HB between rank 0 and rank 3, and bank-1 checkedWord 4 OOB vs checkedWord 8 acceptance.
@@ -208,6 +250,59 @@ VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_completes	VeriTile
 VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_flags_within_2n	VeriTile.Tests.Tutorial06FallbackBarrierN.k15N_oneRound_N4	tests.lean.dist.Tutorial06FallbackBarrierN	Concrete N = 4 single-round instance (and N = 2, 3, 8): all four flag accesses per round pass checkedWord (2 * N).
 VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_bank1_oob_host_n	VeriTile.Tests.Tutorial06FallbackBarrierN.k15N_oneRound_N4	tests.lean.dist.Tutorial06FallbackBarrierN	Concrete N = 4 single-round instance (and N = 2, 3, 8): both bank-1 flag accesses fail checkedWord N while passing checkedWord (2 * N).
 ```
+
+### 7.3 `documents/dist/SourceTrust.tsv`
+
+On `ef5724611`, lines 18–19 of [SourceTrust.tsv](SourceTrust.tsv) are:
+
+```tsv
+K15	214-216	-	registry:A3,registry:A8,decision:D5,decision:D8	-	A3 A8 D5 D8 through two K16 rounds. Fallback launch under the documented flag-storage hypothesis, no platform-selection claim.
+K16	214-216	-	registry:A3,registry:A8,decision:D5,decision:D8	-	A3 wait, A8 peer word, D5 release/acquire, D8 CTA. Helper in K15, no second independent signed launch.
+```
+
+Proposed sign-day update: append the new signed IDs to `signed_ids` on both K15 and K16 (`214-216,348-355` for option (b), or `214-216,348-353` for option (a), adjusted to actual append lines). Keep `in_trust_print` (`-`), `in_text_only` (`registry:A3,registry:A8,decision:D5,decision:D8`), and `contrast_only` (`-`) unchanged, and note the separate symbolic-`N` (`N ≥ 2`) rows sitting beside `214-216` in `scope`.
+
+### 7.4 `documents/dist/SourceTrustPrints.tsv`
+
+Append the 8 rows (option (b)) or first 6 rows (option (a)) to [SourceTrustPrints.tsv](SourceTrustPrints.tsv) (adjusting leading stable IDs to match the exact append lines in `FrozenStatements.tsv`):
+
+```tsv
+348	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_sound	none
+349	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_barrier_hb	none
+350	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_completes	none
+351	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_sound	none
+352	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundN_barrier_hb	none
+353	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_completes	none
+354	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_flags_within_2n	none
+355	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_bank1_oob_host_n	none
+```
+
+### 7.5 `scripts/check_source_trust.py` and `documents/generated/SourceTrust.md`
+
+- On `ef5724611`, [check_source_trust.py](../../scripts/check_source_trust.py) pins `122` signed distributed clients (`len(prints) != 122` at lines 111–112, docstring line 4, and status line 197).
+- Proposed sign-day update: bump the expected client count by `+8` (to `130` relative to `ef5724611`, option (b)) or `+6` (to `128` relative to `ef5724611`, option (a)), accounting for any intervening signed clients landed before sign-day; update [test_check_source_trust.py](../../scripts/test_check_source_trust.py) if needed; replay trust prints with `--probe` / `--prints`; and regenerate [SourceTrust.md](../generated/SourceTrust.md) via `python3 scripts/check_source_trust.py --write`.
+
+### 7.6 A8 census (`scripts/census/a8.tsv`, `documents/dist/PrimitiveSources.md`, `scripts/check_a8_coverage.py`)
+
+**Owner decision:** decide whether the new K15/K16 rows join the A8 applicability census.
+
+- **Recommended (proposed and verified by the pre-review) — include the new rows in the A8 census:**
+  1. **`scripts/census/a8.tsv`:** Append all 8 rows (option (b)) or the first 6 rows (option (a)) with `ledger_rows = K15,K16` and `kernel_labels = K15,K16`:
+     ```tsv
+     VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_sound	K15,K16	K15,K16
+     VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_barrier_hb	K15,K16	K15,K16
+     VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_completes	K15,K16	K15,K16
+     VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_sound	K15,K16	K15,K16
+     VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundN_barrier_hb	K15,K16	K15,K16
+     VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_completes	K15,K16	K15,K16
+     VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_flags_within_2n	K15,K16	K15,K16
+     VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_bank1_oob_host_n	K15,K16	K15,K16
+     ```
+  2. **`documents/dist/PrimitiveSources.md` §7 A8 `Affected kernels` (line 1653):** Relative to `ef5724611` (`33` signed statements, SHA-256 `b56422ab5f21b5469c3bd481ad978e63ed816f78e398c7a8eba6f93ad6839b60`), update the census sentence from `"The 33 signed statements listed by name..."` (`the three statements of T06.Proofs.FallbackBarrier`) to:
+     - **Option (b) (`41` signed statements on `ef5724611`):** `"The 41 signed statements listed by name..."` with `the three statements of \`T06.Proofs.FallbackBarrier\` and the eight statements of \`T06.Proofs.FallbackBarrierN\`` (sentence SHA-256 `7596032308bdf4b91b3e7569bf21085267cc2b7e196ceb28d16270c3fe4d3bfc`); or
+     - **Option (a) (`39` signed statements on `ef5724611`):** `"The 39 signed statements listed by name..."` with `the three statements of \`T06.Proofs.FallbackBarrier\` and the six whole-launch statements of \`T06.Proofs.FallbackBarrierN\`` (sentence SHA-256 `bcc3bbaa394a917768e0da3dce7be76ac8bfb05280c0af7c856362447e04ab0d`).
+  3. **`scripts/check_a8_coverage.py`:** Update `GROUPS["K15,K16"]` (line 26) from `(3, {"K15", "K16"})` to `(11, {"K15", "K16"})` (option (b)) or `(9, {"K15", "K16"})` (option (a)); update `APPLICABILITY_SHA256` (line 33), the partition prefix at line 45 (`"The 41 signed statements listed by name"` or `"The 39 signed statements listed by name"`), and the count messages at lines 102 and 119 (recomputing total and SHA-256 if intervening A8 rows land before sign-day).
+- **Alternative (keep A8 census at `33`):** Leave `scripts/census/a8.tsv`, `PrimitiveSources.md`, and `scripts/check_a8_coverage.py` unchanged. Because the K15 and K16 ledger rows name A8, `scripts/check_a8_coverage.py` passes either way, while the `a8.tsv` sentence does not list the new `FallbackBarrierN` rows.
 
 ---
 
