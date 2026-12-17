@@ -29,6 +29,11 @@ from interp.tensorfile import Tensor
 AG03, RS06 = 'internode-logical-ag03-001', 'internode-logical-rs06-001'
 AG03_2X2, RS06_2X2 = 'internode-logical-ag03-2x2-001', 'internode-logical-rs06-2x2-001'  # 2 logical nodes of 2 ranks
 RS06_NVSHMEM = 'internode-logical-rs06-2x2-002'
+SIGNAL_WAIT = {
+    'signal-wait-nvshmem-365-001': ('3.6.5', 'triton-dist'),
+    'signal-wait-nvshmem-365-002': ('3.6.5', 'triton-dist'),
+    'signal-wait-nvshmem-380-001': ('3.8.0', 'triton-dist-nvshmem-380'),
+}
 RANKS = {AG03: 2, RS06: 2, AG03_2X2: 4, RS06_2X2: 4, RS06_NVSHMEM: 4}
 TESTS = {name: json.loads((judge.BATCHES / name / 'batch.json').read_text())['tests'] for name in RANKS}
 ONE_NODE = {'ranks': 2, 'launcher': 'triton-dist'}
@@ -118,23 +123,32 @@ class Batches(unittest.TestCase):
             bound = max(abs(given['gen'].get('low', -100)), abs(given['gen'].get('high', 100)))
             self.assertLessEqual(ranks * bound, 256)
 
+    def test_signal_wait_rerun_changes_only_the_batch_id(self):
+        original, rerun = 'signal-wait-nvshmem-365-001', 'signal-wait-nvshmem-365-002'
+        request = (judge.BATCHES / original / 'batch.json').read_bytes()
+        self.assertEqual((judge.BATCHES / rerun / 'batch.json').read_bytes(),
+                         request.replace(original.encode(), rerun.encode(), 1))
+
     def test_gpurun_runs_the_four_rank_tests_on_four_gpus_and_not_on_two(self):
-        def h800(count):
-            return {'gpus': [{'name': 'H800', 'sm': 90}] * count, 'versions': {'triton_dist': '3.7.1+git7908e4ea'}}
+        def h800(count, version):
+            return {'gpus': [{'name': 'H800', 'sm': 90}] * count,
+                    'versions': {'triton_dist': '3.7.1+git7908e4ea', 'nvshmem_library': version}}
         with mock.patch.object(dist, 'launch_script', return_value=Path('/td/scripts/launch.sh')):
-            for name in (AG03_2X2, RS06_2X2, RS06_NVSHMEM):
+            for name in (AG03_2X2, RS06_2X2, RS06_NVSHMEM, *SIGNAL_WAIT):
+                version = SIGNAL_WAIT[name][0] if name in SIGNAL_WAIT else '3.6.5'
                 batch = run.load_batch(judge.BATCHES / name)
                 with mock.patch.dict(os.environ, {'CUDA_VISIBLE_DEVICES': '2,3,4,5'}):  # pair, pair
-                    self.assertEqual(environment.mismatches(batch['requires'], h800(4)), [])
-                    self.assertEqual([dist.refusals(test, h800(4), 1) for test in batch['tests']], [[]] * len(batch['tests']))
+                    self.assertEqual(environment.mismatches(batch['requires'], h800(4, version)), [])
+                    self.assertEqual([dist.refusals(test, h800(4, version), 1) for test in batch['tests']],
+                                     [[]] * len(batch['tests']))
                     script = dist.logical_nodes(batch['tests'][-1], Path('/work'))[2]
                     for node, pair in enumerate(('2,3', '4,5')):  # each logical node holds one pair
                         self.assertIn(f'CUDA_VISIBLE_DEVICES={pair} ARNOLD_WORKER_NUM=2 ARNOLD_ID={node} ', script)
                 with mock.patch.dict(os.environ, {'CUDA_VISIBLE_DEVICES': '4,5'}):
-                    self.assertEqual(environment.mismatches(batch['requires'], h800(2)),
+                    self.assertEqual(environment.mismatches(batch['requires'], h800(2, version)),
                                      ["needs 4 GPU(s) with sm_90; found [90, 90]"])
                     for test in batch['tests']:
-                        self.assertIn('needs 4 GPUs, one per rank; 2 visible', dist.refusals(test, h800(2), 1))
+                        self.assertIn('needs 4 GPUs, one per rank; 2 visible', dist.refusals(test, h800(2, version), 1))
 
     def test_the_one_predicted_failure_is_last_and_bounded(self):
         self.assertFalse(any(judge.predicted_failure(test) for name in (AG03, AG03_2X2, RS06_2X2) for test in TESTS[name]))
@@ -472,15 +486,14 @@ class Harness(unittest.TestCase):
                          ['topology', 'gathered', 'gathered'])
 
     def test_signal_wait_requests_load_both_pins_and_each_t03_source(self):
-        for version in ('3.6.5', '3.8.0'):
-            name = 'signal-wait-nvshmem-' + version.replace('.', '') + '-001'
+        for name, (version, env) in SIGNAL_WAIT.items():
             batch = run.load_batch(judge.BATCHES / name)
             self.assertEqual(batch['batch_id'], name)
-            self.assertEqual(batch['requires'], {'sm': 90, 'gpus': 4, 'env': 'triton-dist'})
+            self.assertEqual(batch['requires'], {'sm': 90, 'gpus': 4, 'env': env})
             expected = [(s, k) for s in ('original', 'fixed', 'chunked') for k in ('push_1d', 'push_2d')]
             self.assertEqual([(t['launch']['source'], t['launch']['kernel']) for t in batch['tests']], expected)
             for test in batch['tests']:
-                with self.subTest(version=version, variant=test['id']):
+                with self.subTest(batch=name, variant=test['id']):
                     launch = test['launch']
                     self.assertEqual(launch['nvshmem_library'], version)
                     self.assertEqual((test['launcher'], test['logical_nodes'], test['ranks'], test['repeats']),
