@@ -22,7 +22,16 @@ class SampleComparison(unittest.TestCase):
             self.assertTrue(compare_sample(a, b, 0.514, cdf))
             self.assertFalse(compare_sample(a, b, 0.52, cdf))
             self.assertFalse(compare_sample(a, b, 0.25, cdf))
-        self.assertFalse(compare_sample(2, 0, 0.5, [0.5, 0.5, 1.0]))
+
+    def test_neighbours_in_the_support(self):
+        for lo, hi in [(0, 2), (2, 0)]:
+            self.assertTrue(compare_sample(lo, hi, 0.5, [0.5, 0.5, 1.0], atol=0, rtol=0))
+            # Even one ULP of intervening probability separates the choices.
+            self.assertFalse(compare_sample(lo, hi, 0.5, [0.5, math.nextafter(0.5, 1), 1.0]))
+        cdf = [0.125, 0.5, 0.5, 0.5, 1.0]
+        self.assertTrue(compare_sample(1, 4, 0.514, cdf))
+        self.assertFalse(compare_sample(1, 4, 0.52, cdf))
+        self.assertFalse(compare_sample(0, 4, 0.125, cdf))
 
     def test_last_representable_draw_inside_tolerance(self):
         def agrees(draw):
@@ -47,8 +56,14 @@ class SampleComparison(unittest.TestCase):
     def test_planted_off_by_one(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "sample.json"
-            for u, code in [(0.499, 0), (0.375, 1), (1, 2)]:
-                path.write_text(json.dumps(dict(gpu=1, ref=0, u=u, cdf=[0.5, 1.0])))
+            for cdf, u, code in [
+                ([0.5, 1.0], 0.499, 0),
+                ([0.5, 1.0], 0.375, 1),
+                ([0.5, 1.0], 1, 2),
+                ([0.5, 0.5, 1.0], 0.5, 0),
+                ([0.5, 0.501, 1.0], 0.5, 1),
+            ]:
+                path.write_text(json.dumps(dict(gpu=len(cdf) - 1, ref=0, u=u, cdf=cdf)))
                 result = subprocess.run(
                     [sys.executable, "-B", "-m", "scripts.interp.compare_sample", str(path)],
                     cwd=ROOT, text=True, capture_output=True)

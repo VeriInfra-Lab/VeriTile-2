@@ -20,9 +20,10 @@ def _finite(x):
 def compare_sample(gpu, ref, u, cdf, *, atol=GATE[0], rtol=GATE[1]):
     """Judge pairwise agreement, without reproducing either side's RNG.
 
-    For adjacent bins i and i+1 only cdf[i] separates the two choices.
-    Apply the ordinary float gate to that boundary. The draw belongs to
-    the upper bin on an exact tie under the strict inverse CDF in #226.
+    Top-k masking can leave zero-mass bins between neighbouring tokens.
+    Only a flat CDF gives the two choices a shared boundary. Apply the
+    float tolerance to the draw, never to the intervening probability.
+    On a tie the strict inverse CDF in #226 selects the upper token.
     """
     if not _finite(u) or not 0 <= u < 1:
         raise ValueError("expected a finite draw in [0, 1)")
@@ -36,9 +37,10 @@ def compare_sample(gpu, ref, u, cdf, *, atol=GATE[0], rtol=GATE[1]):
         raise ValueError("expected two in-range integer indices")
     if gpu == ref:
         return True
-    if abs(gpu - ref) != 1:
+    lo, hi = sorted((gpu, ref))
+    boundary = cdf[lo]
+    if boundary != cdf[hi - 1]:
         return False
-    boundary = cdf[min(gpu, ref)]
     return abs(u - boundary) <= atol + rtol * boundary
 
 
