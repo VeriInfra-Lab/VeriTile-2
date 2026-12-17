@@ -2,8 +2,8 @@ import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedBatch
 import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedSegment
 import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedFire
 
-/-! D2 (#1530). Issue and fire the aligned row's scalar load or its
-partial-sum store. Both two-step runs preserve the first barrier count
+/-! D2 (#1530). Issue and fire a scalar load or a partial-sum
+store in either scan phase. Both two-step runs preserve the first barrier count
 and the other lanes' cursors and registers. -/
 
 namespace VeriTile.Bench.AllToAllVdev2DOffset.AlignedBatch
@@ -19,29 +19,29 @@ set_option maxHeartbeats 1400000
 variable {x : Input} {cells : CellWrites} {s : Config Cursor} {t j : Nat}
   {v : Int} {out : Prefix}
 
-/-- The next segment will consume the word actually read from the input
-cell. The lane view still reflects the preceding segment at this point. -/
-theorem read {off : Nat}
+theorem load_cell {off id : Nat} {region : RegionName} {pc next : Cursor}
     (clean : Clean (kernel x cells) s j)
-    (ready : s.pc (lane t) = some (.ready (start 32)))
-    (value : s.mem.cell ⟨.global 0,"out",off⟩ = .of .int v)
-    (cut : (start 32).prepare (args cta 2 (AlignedOracle.oracle Bool.false x) t)
-      (s.mem.view (lane t)) = some ⟨out,some (loadSiteGroup (loadId Bool.false) ⟨.global 0,"out",off⟩,
-        resumePC Bool.false "loc" "psum" 2 storage)⟩)
+    (ready : s.pc (lane t) = some (.ready pc))
+    (ret : pc.returned = none)
+    (value : s.mem.cell ⟨.global 0,region,off⟩ = .of .int v)
+    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x) t)
+      (s.mem.view (lane t)) = some ⟨out,some (loadSiteGroup id ⟨.global 0,region,off⟩,
+        next)⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :
     ∃ f, Run (kernel x cells) s [.agent (lane t),.agent (lane t)] f ∧
-      Clean (kernel x cells) f j ∧ f.pc (lane t) = some (.ready (afterRead v)) ∧
+      Clean (kernel x cells) f j ∧ f.pc (lane t) = some (.ready (next.resume (loadSiteGroup id ⟨.global 0,region,off⟩)
+        [some (.of .int v)])) ∧
       f.mem.view (lane t) = out.state ∧ Others t s f ∧ f.mem.cell = s.mem.cell := by
   let l := kernel x cells
   obtain ⟨m,rs,ws,issue,hist,pend,wait,same,view,other⟩ := AlignedSegment.issue
-    (l := l) rfl (fun _ => rfl) ready clean.2.1 (.inl rfl) rfl cut mem
+    (l := l) rfl (fun _ => rfl) ready clean.2.1 (.inl ret) rfl cut mem
   have eq : m.trace = s.trace := by simp [Machine.trace,hist,Occurrence.event?]
-  let q : Addr := ⟨.global 0,"out",off⟩
-  let e := (loadSiteGroup (loadId Bool.false) q).head.emission (lane t)
+  let q : Addr := ⟨.global 0,region,off⟩
+  let e := (loadSiteGroup id q).head.emission (lane t)
   have access : e.event.AccessibleBy l.symm e.actor := by
     intro kind p mode h
     obtain ⟨rfl,rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
-    exact accessibleAt_global_symmAll (a := lane t) (r := "out") (off := off)
+    exact ⟨True.intro, Or.inl rfl⟩
   have fired : Fire l m.toMachine e m.mem m.pending (some (.of .int v)) := by
     have load : m.mem.cell q = .of .int v := (congrFun same q).trans value
     rw [← load]
@@ -56,25 +56,24 @@ theorem read {off : Nat}
     rw [post,rest i ne]
     exact other i ne
 
-/-- The store writes the designated warp slot and no other cell.
-The returned cursor is ready to prepare the first CTA arrival. -/
-theorem write {w : Fin 32} {incl : Int}
+theorem store_cell {id : Nat} {pc next : Cursor} {w : Fin 32} {incl : Int}
     (clean : Clean (kernel x cells) s j)
-    (ready : s.pc (lane t) = some (.ready (afterRead v)))
-    (cut : (afterRead v).prepare (args cta 2 (AlignedOracle.oracle Bool.false x) t)
-      (s.mem.view (lane t)) = some ⟨out,some (storeSiteGroup (AlignedPartial.storeId Bool.false)
-        (slotAddr w) incl, AlignedStoreRun.after)⟩)
+    (ready : s.pc (lane t) = some (.ready pc))
+    (ret : ∃ (r : RegName) (u : Int), pc.returned = some (⟨r,.int,[]⟩, [(0,.of .int u)]))
+    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x) t)
+      (s.mem.view (lane t)) = some ⟨out,some (storeSiteGroup id
+        (slotAddr w) incl, next)⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :
     ∃ f, Run (kernel x cells) s [.agent (lane t),.agent (lane t)] f ∧
-      Clean (kernel x cells) f j ∧ f.pc (lane t) = some (.ready AlignedStoreRun.after) ∧
+      Clean (kernel x cells) f j ∧ f.pc (lane t) = some (.ready next) ∧
       (f.mem.view (lane t)).regs = out.state.regs ∧ Others t s f ∧
       f.mem.cell (slotAddr w) = .of .int incl ∧ ∀ p, p ≠ slotAddr w → f.mem.cell p = s.mem.cell p := by
   let l := kernel x cells
   obtain ⟨m,rs,ws,issue,hist,pend,wait,same,view,other⟩ := AlignedSegment.issue
     (l := l) rfl (fun _ => rfl) ready clean.2.1
-      (.inr ⟨ScanBridge.siteReg (loadId Bool.false) "_result",v,rfl⟩) rfl cut mem
+      (.inr ret) rfl cut mem
   have eq : m.trace = s.trace := by simp [Machine.trace,hist,Occurrence.event?]
-  let e := (storeSiteGroup (AlignedPartial.storeId Bool.false) (slotAddr w) incl).head.emission (lane t)
+  let e := (storeSiteGroup id (slotAddr w) incl).head.emission (lane t)
   have access : e.event.AccessibleBy l.symm e.actor := by
     intro kind p mode h
     obtain ⟨rfl,rfl,rfl⟩ := Prod.mk.inj (List.mem_singleton.mp h)
@@ -97,6 +96,55 @@ theorem write {w : Fin 32} {incl : Int}
   · rw [post,cells.read_same]
   · intro p ne
     rw [post,cells.read_other _ _ _ _ ne,same]
+
+/-- The next segment will consume the word actually read from the input
+cell. The lane view still reflects the preceding segment at this point. -/
+theorem read {off : Nat}
+    (clean : Clean (kernel x cells) s j)
+    (ready : s.pc (lane t) = some (.ready (start 32)))
+    (value : s.mem.cell ⟨.global 0,"out",off⟩ = .of .int v)
+    (cut : (start 32).prepare (args cta 2 (AlignedOracle.oracle Bool.false x) t)
+      (s.mem.view (lane t)) = some ⟨out,some (loadSiteGroup (loadId Bool.false) ⟨.global 0,"out",off⟩,
+        resumePC Bool.false "loc" "psum" 2 storage)⟩)
+    (mem : out.state.mem = (s.mem.view (lane t)).mem) :
+    ∃ f, Run (kernel x cells) s [.agent (lane t),.agent (lane t)] f ∧
+      Clean (kernel x cells) f j ∧ f.pc (lane t) = some (.ready (afterRead v)) ∧
+      f.mem.view (lane t) = out.state ∧ Others t s f ∧ f.mem.cell = s.mem.cell := by
+  exact load_cell (region := "out") (id := loadId Bool.false) (next := resumePC Bool.false
+    "loc" "psum" 2 storage) clean ready rfl value cut mem
+
+/-- The store writes the designated warp slot and no other cell.
+The returned cursor is ready to prepare the first CTA arrival. -/
+theorem write {w : Fin 32} {incl : Int}
+    (clean : Clean (kernel x cells) s j)
+    (ready : s.pc (lane t) = some (.ready (afterRead v)))
+    (cut : (afterRead v).prepare (args cta 2 (AlignedOracle.oracle Bool.false x) t)
+      (s.mem.view (lane t)) = some ⟨out,some (storeSiteGroup (AlignedPartial.storeId Bool.false)
+        (slotAddr w) incl, AlignedStoreRun.after)⟩)
+    (mem : out.state.mem = (s.mem.view (lane t)).mem) :
+    ∃ f, Run (kernel x cells) s [.agent (lane t),.agent (lane t)] f ∧
+      Clean (kernel x cells) f j ∧ f.pc (lane t) = some (.ready AlignedStoreRun.after) ∧
+      (f.mem.view (lane t)).regs = out.state.regs ∧ Others t s f ∧
+      f.mem.cell (slotAddr w) = .of .int incl ∧ ∀ p, p ≠ slotAddr w → f.mem.cell p = s.mem.cell p := by
+  exact store_cell (id := AlignedPartial.storeId Bool.false) clean ready
+    ⟨ScanBridge.siteReg (loadId Bool.false) "_result",v,rfl⟩ cut mem
+
+
+#axiomsClean load_cell
+/--
+info: Trust assumptions used by load_cell:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions load_cell
+
+#axiomsClean store_cell
+/--
+info: Trust assumptions used by store_cell:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions store_cell
 
 #axiomsClean read
 /--
