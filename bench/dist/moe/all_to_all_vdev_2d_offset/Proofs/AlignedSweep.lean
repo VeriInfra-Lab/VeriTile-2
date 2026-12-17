@@ -24,15 +24,20 @@ structure Entry (width : Nat) (x : Input) (m : DistState) : Prop where
   inputs : Inputs width x m
   regs : ∀ t < 1024, (m.view (lane t)).regs = (initial width).regs
 
-theorem sweep {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
+/-- At either barrier cut, only rank zero's 32 partials may have changed. -/
+def SlotFrame (m n : DistState) : Prop :=
+  ∀ q, (∀ i : Fin 32, q ≠ slotAddr i) → n.cell q = m.cell q
+
+theorem sweep_framed {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
     [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {m : DistState}
     (h : Domain width x) (init : Entry width x m) (k : Nat) (hk : k ≤ 1024) :
     let l := kernel A x cells
-    ∃ cs f, Run l (l.initial m) cs f ∧ Clean l f k ∧ Inv A width x k f := by
+    ∃ cs, ∃ f : Config Cursor, SlotFrame m f.mem ∧
+      Run l (l.initial m) cs f ∧ Clean l f k ∧ Inv A width x k f := by
   intro l
   induction k with
   | zero =>
-    refine ⟨[],l.initial m,.nil _,⟨rfl,?_,rfl⟩,init.inputs,?_,?_,?_⟩
+    refine ⟨[],l.initial m,fun _ _ => rfl,.nil _,⟨rfl,?_,rfl⟩,init.inputs,?_,?_,?_⟩
     · rintro _ ⟨tr,pend,_⟩
       exact Nat.lt_irrefl 0 pend
     · intro t ht _
@@ -43,10 +48,18 @@ theorem sweep {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
       have := h.range
       omega
   | succ k ih =>
-    obtain ⟨_,s,run,clean,prev⟩ := ih (by omega)
+    obtain ⟨_,s,before,run,clean,prev⟩ := ih (by omega)
     obtain ⟨w,i,rfl⟩ := split_tid k hk
-    obtain ⟨_,f,more,cf,inv⟩ := visit ha h w i clean prev
-    exact ⟨_,f,append run more,cf,inv⟩
+    obtain ⟨_,f,away,more,cf,inv⟩ := visit_framed ha h w i clean prev
+    exact ⟨_,f,fun q ne => (away q (ne w)).trans (before q ne),append run more,cf,inv⟩
+
+theorem sweep {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {m : DistState}
+    (h : Domain width x) (init : Entry width x m) (k : Nat) (hk : k ≤ 1024) :
+    let l := kernel A x cells
+    ∃ cs f, Run l (l.initial m) cs f ∧ Clean l f k ∧ Inv A width x k f := by
+  obtain ⟨cs,f,_,rest⟩ := sweep_framed ha (cells := cells) h init k hk
+  exact ⟨cs,f,rest⟩
 
 /-- The penultimate configuration already has 1023 lanes at the barrier.
 The phase wait is disabled there even for lane zero. -/
@@ -85,6 +98,14 @@ theorem first_barrier {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
   · intro w i
     rw [passed.regs]
     exact (inv.passed w i (by unfold tid; omega)).2.1
+
+#axiomsClean sweep_framed
+/--
+info: Trust assumptions used by sweep_framed:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions sweep_framed
 
 #axiomsClean sweep
 /--
