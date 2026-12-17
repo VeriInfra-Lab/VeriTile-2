@@ -25,8 +25,10 @@ freedom (`ring_drf_ownRank`) holds at `reach := .ownRank` with zero
 
 Proves all seven `ownRank` companion theorems sitting beside signed rows 179–185:
 - `ring_gemm_reduce_scatter_ownRank` (beside row 179),
-- `ring_implements_all_ownRank` (beside row 180, dropping the `.global`-only
-  cross-rank `∀ p : Addr, HB ... iProd iOut` 3rd postcondition conjunct),
+- `ring_implements_all_ownRank` (beside row 180, dropping the 3rd postcondition
+  conjunct `∀ p : Addr, HB ... iProd iOut`, not proved at `.ownRank`: `Mode.Pairs .ownRank`
+  restricts each `.shmem` edge to cells of the acquiring rank, so the row-180 proof route
+  does not carry over),
 - `ring_completes_ownRank` (beside row 181),
 - `ring_can_complete_from_every_prefix_ownRank` (beside row 182),
 - `no_early_ring_before_counter_ownRank` (beside row 183),
