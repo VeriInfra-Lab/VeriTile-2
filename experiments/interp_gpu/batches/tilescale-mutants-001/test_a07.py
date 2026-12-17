@@ -146,6 +146,24 @@ class A07(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(mod, '0' * 64, 'sample')
 
+    def test_runtime_inventory(self):
+        runtime = run.load_entry('harness.py::runtime', HERE)
+        pins = json.loads((HERE / 'modules.json').read_text())
+        modules = {name: SimpleNamespace(__name__=name) for name in pins}
+        seen = {}
+
+        def verify(module, digest, name):
+            self.assertIs(module, modules[name])
+            seen[name] = digest
+
+        fake = SimpleNamespace(import_module=modules.__getitem__)
+        with patch.dict(runtime.__globals__, importlib=fake, verify_pinned_module=verify):
+            self.assertEqual(runtime(), (modules['tilelang'], modules['tilelang.distributed.host']))
+            self.assertEqual(seen, pins)
+            modules['tilelang.jit'] = modules['tilelang']
+            with self.assertRaisesRegex(ValueError, 'inventory'):
+                runtime()
+
     def test_verdicts(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

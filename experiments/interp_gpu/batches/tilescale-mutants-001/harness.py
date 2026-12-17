@@ -57,9 +57,29 @@ def verify_pinned_module(module, digest, name):
 
 def runtime():
     pins = json.loads((HERE / 'modules.json').read_text())
-    for name, digest in pins.items():
-        verify_pinned_module(importlib.import_module(name), digest, name)
-    return sys.modules['tilelang'], sys.modules['tilelang.distributed.host']
+    modules = (
+        importlib.import_module('tilelang'),
+        importlib.import_module('tilelang.jit'),
+        importlib.import_module('tilelang.distributed'),
+        importlib.import_module('tilelang.distributed.allocator'),
+        importlib.import_module('tilelang.distributed.host'),
+        importlib.import_module('tilelang.distributed.shared_memory'),
+        importlib.import_module('tilelang.distributed.tensor'),
+        importlib.import_module('tilelang.distributed.topology'),
+        importlib.import_module('tilelang.utils.tensor'),
+        importlib.import_module('tilelang.utils.target'),
+        importlib.import_module('tilelang.language'),
+        importlib.import_module('tilelang.language.distributed'),
+        importlib.import_module('tilelang.language.distributed.common'),
+        importlib.import_module('tilelang.language.distributed.comm'),
+        importlib.import_module('tilelang.language.distributed.sync'),
+    )
+    by_name = {module.__name__: module for module in modules}
+    if by_name.keys() != pins.keys():
+        raise ValueError('TileScale module inventory drift')
+    for name, module in by_name.items():
+        verify_pinned_module(module, pins[name], name)
+    return by_name['tilelang'], by_name['tilelang.distributed.host']
 
 
 class A07CompileError(Exception):
