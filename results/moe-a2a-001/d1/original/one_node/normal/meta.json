@@ -1,0 +1,49 @@
+{
+  "distinct": {},
+  "inputs": {
+    "tokens_r0": {
+      "expected_sha256": "173c8b24505734a079255444eecf5366c4e93801ec00d546061436f8530dfec1",
+      "match": true,
+      "sha256": "173c8b24505734a079255444eecf5366c4e93801ec00d546061436f8530dfec1"
+    },
+    "tokens_r1": {
+      "expected_sha256": "e5d4562788684f7a4d23c733d01bdbc2141caa6c18003b346303686bfa90e2b1",
+      "match": true,
+      "sha256": "e5d4562788684f7a4d23c733d01bdbc2141caa6c18003b346303686bfa90e2b1"
+    }
+  },
+  "launcher": "triton-dist",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": [
+      null
+    ]
+  },
+  "ranks": 2,
+  "repeats": 3,
+  "runs": [
+    {
+      "exit_code": 1,
+      "outputs": {},
+      "rank_status": [
+        "runtime_error",
+        "runtime_error"
+      ],
+      "status": "runtime_error",
+      "wall_time_s": 10.787
+    }
+  ],
+  "status": "runtime_error",
+  "wall_time_s": 10.787
+}

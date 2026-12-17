@@ -1,0 +1,24 @@
+{
+  "batch_id": "moe-a2a-001",
+  "env_mismatch": [],
+  "finished": "2026-12-17T01:30:02Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "375e8d908b64b151f728b689393660bc0966cbe3",
+  "started": "2026-12-17T01:22:47Z",
+  "tests": {
+    "d1/fixed/logical_nodes/boundary": "ok",
+    "d1/fixed/logical_nodes/normal": "ok",
+    "d1/fixed/one_node/boundary": "ok",
+    "d1/fixed/one_node/normal": "ok",
+    "d1/original/logical_nodes/boundary": "runtime_error",
+    "d1/original/logical_nodes/normal": "runtime_error",
+    "d1/original/one_node/boundary": "runtime_error",
+    "d1/original/one_node/normal": "runtime_error",
+    "d2/aligned/boundary": "ok",
+    "d2/aligned/normal": "ok",
+    "d2/original/boundary": "ok",
+    "d2/original/normal": "ok"
+  }
+}
