@@ -6,7 +6,7 @@
 2. 两条定理采用与已签行 304/308 相同的初始清零前提（`ClearedRingFlags G s₀` / `ClearedA2AFlags G s₀`），对任意 `G : D4Geom`、任意 `persist`/`reach`/`CellWrites`/`vals` 均成立，且 `#print_trust_assumptions` 均为 `none`（不依赖 A21/A22；经 `#guard_msgs` 固定）。
 3. 借助反例不可逾越的计数感知幽灵度量（每个计数器组至多一个最后到达者），精确闭式上界为：Ring `G.numRanks * (G.nChunks * (3 * G.numProdPerChunk + 2) + G.numRingCtas * (4 * G.nChunks * G.numRanks + 1) + 4 * G.nChunks * G.numRanks)`；A2A `G.numRanks * (G.nChunks * (3 * G.numProdPerChunk + 2) + G.numA2ACtas * (2 * G.nChunks + 3) + 4 * G.numRanks + 4)`。
 4. 门禁检查的未签名伴随定理（`ringGeom_complete_steps`、`a2aGeom_complete_steps`）证明每条完成运行（`Complete f`）的步数**严格等于**上述上界；零 `open private` 的公共客户端 `tests/lean/dist/D4OtherGeomStepBound.lean` 给出 4-rank（`geom4x6`：Ring 达到 `984` 并形式反驳 `≤ 983`，A2A 达到 `592` 并形式反驳 `≤ 591`）与 2-rank（`geom2Ring`：Ring 达到 `68 ≤ 120` 并反驳 `≤ 67`，A2A 达到 `50 ≤ 104` 并反驳 `≤ 49`）的完成运行见证。
-5. 冻结闭包审计（基线 `fork/main` `375e8d908`）：452 个可达定义全部存在于 `FrozenDefinitions.tsv` 且 SHA-256 完全一致（**0 个变更、0 个新增定义行**）；两组 `- 1` 实测变异均使 `lake build` 返回 exit 1，且在语义上被上述精确等式定理与客户端反驳定理共同证伪。
+5. 冻结闭包审计（基线 `fork/main` `ca343aac2`）：452 个可达定义全部存在于 `FrozenDefinitions.tsv` 且 SHA-256 完全一致（**0 个变更、0 个新增定义行**）；两组 `- 1` 实测变异均使 `lake build` 返回 exit 1，且在语义上被上述精确等式定理与客户端反驳定理共同证伪。
 6. 按约定合入顺序（#1898 占第 356 行，#1952 占第 357 行），批准签名后拟将两行追加至 `FrozenStatements.tsv` 第 **358（Ring）–359（A2A）** 行（若 D4 先于 D5 则为 357–358 行），同步更新 `FrozenWitnesses.tsv`、`SourceTrustPrints.tsv`（ID `358`、`359`，均为 `none`）、`SourceTrust.tsv` 第 27 行 D4 `signed_ids`（追加 `,358-359`）与 `scripts/check_source_trust.py` 计数（`+2`）；两行签名说明均载明 `separate parametric model; each actor a whole CTA, one launch` 及未签名伴随定理的紧致性归属。
 
 ## Exact candidates
@@ -96,7 +96,7 @@ Two single-line mutations were tested directly against `bench/dist/moe/moe_reduc
 
 ## Proposed frozen closure
 
-Evaluated on `fork/main` base `375e8d908` (`375e8d908b64b151f728b689393660bc0966cbe3`) using the read-only `elaborate` helper of `scripts/check_frozen_statements.py` (`jobs=1`):
+Evaluated on `fork/main` base `ca343aac2` (`ca343aac2ccc4375926347f6bab7af621de5697f`) using the read-only `elaborate` helper of `scripts/check_frozen_statements.py` (`jobs=1`):
 
 | Candidate statement | Declaring module | Proposed statement SHA-256 | Trust print |
 | --- | --- | --- | --- |
@@ -124,15 +124,15 @@ print("reachable:", len(deps), "new:", len(deps.keys() - old.keys()))
 
 Of **452** reachable definitions across both statements, all **452** exist in `documents/dist/FrozenDefinitions.tsv` with identical SHA-256 digests (**0 mismatches, 0 newly covered definitions**).
 
-### Proposed signing rows on `fork/main` (`375e8d908`)
+### Proposed signing rows on `fork/main` (`ca343aac2`)
 
-Baseline counts on `375e8d908` (`375e8d908b64b151f728b689393660bc0966cbe3`):
+Baseline counts on `ca343aac2` (`ca343aac2ccc4375926347f6bab7af621de5697f`):
 - `documents/dist/FrozenStatements.tsv`: 324 lines (316 signed statement rows); in the agreed landing sequence (`#1898` = 356, `#1952` = 357), proposed rows **358 (ring) and 359 (A2A)** (or **357–358** if D4 precedes D5).
 - `documents/dist/FrozenDefinitions.tsv`: 5,452 lines (5,449 recorded definition rows); **0 new rows**.
 - `documents/dist/FrozenWitnesses.tsv`: 321 lines (316 witness rows); two rows appended at signing.
 - `documents/dist/SourceTrustPrints.tsv`: 124 lines (122 recorded trust-print rows); proposed IDs **358**, **359** (or **357–358** if D4 precedes D5), both `none`.
 - `documents/dist/SourceTrust.tsv`: D4 is on line **27** (`signed_ids = 272-277,303-310`).
-- `scripts/check_source_trust.py`: expected signed distributed client count increases by **`+2`** at signing (`122` on `375e8d908`, adjusted for signatures landing before this package).
+- `scripts/check_source_trust.py`: expected signed distributed client count increases by **`+2`** at signing (`122` on `ca343aac2`, adjusted for signatures landing before this package).
 
 Replace `<date>` with the approval date and adjust line IDs if the landing order changes.
 
