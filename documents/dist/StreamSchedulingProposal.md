@@ -2,6 +2,15 @@
 
 This is a proposal for [PrimitiveSources §7](PrimitiveSources.md#7-named-assumptions). It has no effect on proof obligations. Owner list 39 item 10(e) selected the consolidation. The coordinator must pre-review the exact text before owner signature.
 
+## 要你看的地方
+
+1. 以主线 `2a4b7a91e` 为清点基准。请审阅下方三份新声明、两条退役标记和对应哈希。七份旧声明供逐字对照，现行登记表、冻结表及 Lean 名称保持不变。
+2. A12 合并同一流的排程和跨流显式等待，保留两条 B3(b) 的类型入口、证据和使用表。排程只覆盖同一秩提交的工作，不提供跨秩同步。
+3. 第 3 款覆盖该秩提交的每次复制，包括写入其他秩缓冲区的复制。第 166 行保留排程和数据两项前提。跨秩的 CAS 仍需独立论证。
+4. 第 4 款把固定 D6 分派器在同一流提交的事实从 A20 移入 A12。按清单 41 第 15 项 (b)，独立源码衔接引用该事实，并核对集合通信的输出使用条件。第 239 行只依赖加载值，不证明排程。
+5. A17 和 A18 只改状态，保留历史文本与哈希。同一启动内的两轮不证明跨调用复用。
+6. 基准版本的 316 条声明中有 10 条涉及这些前提，共 12 条路径。签署前须复查第 325–347 行，特别是第 344 行和 T07 的本秩证明。D3 信任打印已由协调者复核。
+
 ## Proposed changes
 
 Replace the A12 Statement with the four clauses below. Keep the existing source links, environment evidence and per-use tables for both B3(b) entries under A12. Replace the two former headings with pointers to clauses 1 and 2. Count the three entries once. The T05 and D6 applications use clause 1. Retain the existing A12 marker layout, lane counts, PIDs and negative controls. The join continues to require its own checked trace.
@@ -10,20 +19,25 @@ Replace the A15 and A20 Statements as shown. In the A15 event interface keep the
 
 Place the retirement notices in the A17 and A18 Status fields. Keep their archived Statements verbatim. The existing six-entry citation allowlist in [the checker](../../scripts/check_assumption_citers.py) admits only guards, wrappers and registrations. Two rounds inside a launch do not prove reuse between calls. See the [T08 report](../../bench/dist/tutorials/T08/REPORT.md) and [ledger](../TargetLedger.md).
 
+All existing `#guard_msgs` trust pins stay in place. The
+[Triton-distributed revision](https://github.com/ByteDance-Seed/Triton-distributed/tree/7908e4ea9010bb2238f9f05b28c904fd4b71c60a)
+is external to this repository. Retain the PyTorch stream documentation and
+environment evidence under A12 when moving the per-use tables.
+
 ## Exact texts
 
 Hashes cover UTF-8 text inside each block without its final line break. The old text comes from the registry checker's Statement extractor, including the paragraph breaks in each B3(b) quote. Retirement hashes cover the proposed notices only. The archived Statement hashes do not change.
 
 ### A12 · proposed Statement
 
-SHA-256 `5f928da0908a506e20a3746b36cdcfed8d4cfa7916468c8e20bf03fcc7609b9c`
+SHA-256 `4a2ab7eba19869cae59411f68ad99751fd3b9de58433fd4f7bbd2d81a4968b53`
 
 ```text
 For a source invocation, a rank r can rely on the following local stream-scheduling handoffs only. Each use identifies its source site, the issuing rank, the actual streams, the actions and the completion and start boundaries. All endpoints belong to r, including operations on peer addresses.
 
 1. Current stream. If distinct actions A and B are submitted in that order to the same actual CUDA stream of r, B starts only after A's stream-ordered local work completes. A local host consumer B may instead follow a successful explicit host synchronization independently established to cover the prefix containing A. Mere submission, host return, rank equality or two current-stream queries without an identity proof do not suffice.
 2. Stream join. For two distinct actual CUDA streams s and t of r, a call to `t.wait_stream(s)` by r covers every operation r submitted to s before that call. Each must complete before the first subsequent submission on t starts. Later operations on t follow by clause 1. The join gives no order for later submissions on s or earlier submissions on t. Each use identifies the call and covered prefix. No other incoming cross-stream edge is supplied.
-3. T05 use of clause 1. On the ordinary path at Triton-distributed `7908e4ea9010bb2238f9f05b28c904fd4b71c60a`, each rank submits its peer copies, K11 and K10 to one local stream. Every local copy completes before that rank's K11 lanes start. All those lanes return from the final CTA barrier before its K10 tiles start. The system-scope CAS release/acquire between ranks requires its own justification.
+3. T05 use of clause 1. On the ordinary path at Triton-distributed `7908e4ea9010bb2238f9f05b28c904fd4b71c60a`, each rank submits its peer copies, K11 and K10 to one local stream. Every copy that rank submitted completes before that rank's K11 lanes start. All those lanes return from the final CTA barrier before its K10 tiles start. The system-scope CAS release/acquire between ranks requires its own justification.
 4. Fixed D6 use of clause 1. Each rank calls `torch.distributed.all_gather_into_tensor` with `async_op=False` in `gather_input` and submits `kernel_consumer_m_parallel_scatter_group_gemm` on that same current stream using the gathered buffer. Output use on that stream follows the collective's local output-use contract. The function returning to the host does not establish CUDA completion. A20 separately states the values at the consumer loads.
 
 For an event-model handoff use initially zero, fresh private words of r, disjoint from source inputs, outputs, payload, synchronization and all other live bookkeeping. Each required participant releases a GPU-scope increment after its local completion. Before the first covered local start, a GPU-scope acquire waits for the checked count. For a join count every covered dynamic completion. The T05 copy engine releases one increment for its finished loop and each K11 lane releases one after the CTA wait, on separate words for the two handoffs. Neither source operations nor observations use the words. A value-only consumer theorem has no synthesized scheduling edge.
@@ -147,14 +161,19 @@ signature alone. These are proposals for the eventual registry patch.
 
 ## Signed rows
 
-The snapshot is the [288-row statement table](FrozenStatements.tsv) at
-`9344fb783`. An import-closure check excludes 181 rows without an import
-of the relevant premises. The remaining 107 were inspected for premise
-constants through declaration types, definitions and available proof
-bodies. For the five T04 host-return rows the inspection used the signed
-source and hash check. A cached declaration is evidence of the inspected
-statement, not a new central gate. The scan excludes direct source review
-inside D3 and the distributed front end.
+At `2a4b7a91e`, [FrozenStatements.tsv](FrozenStatements.tsv) has 324 lines,
+including eight header lines and 316 declarations. Lines 9–296 are
+unchanged from the earlier 288-declaration inspection. Its import
+check excluded 181 entries. The other 107 were checked through types,
+definitions and available proof bodies, with source and hash checks
+for the five T04 host-return entries.
+
+The [coordinator's extended Lean probe](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1837#issuecomment-7793338637)
+on `ca343aac2` checked lines 289–324, overlapping the earlier scan by
+eight lines. None of those 36 declarations reached a selector by type
+or proof. Positive controls detected A20 at 239 and the join selector
+and ordered predicate at 241. The statement and trust snapshots are
+identical on the two bases.
 
 Ten signed rows have twelve recorded paths. No row is scheduled for a
 Lean rename under the selected option. The text signature still changes
@@ -173,15 +192,24 @@ the scope description of these uses.
 | [239](FrozenStatements.tsv#L239) | `VeriTile.Bench.MoeAGGroupGemm.Consumer.consumer_launch` | A20=type-direct | Unchanged. The source bridge carries the scheduling use. |
 | [241](FrozenStatements.tsv#L241) | `VeriTile.Bench.T06.ShardBarrierAdmitted.delivery_hb_reader_runAdmitted` | B3-join=type-direct | Unchanged. Keep the existing typed use. |
 
+**Signing-base check.** Re-run the census on the landing base for
+lines 325–347. Check T07 own-rank uses for B3-current. If the proposed
+numbering lands, [#1860](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1900)
+adds a type-direct B3-join use on line 344,
+`VeriTile.Bench.T06.Nodes.Grid.whole_grid_reachable_admission`,
+with the print `same_rank_stream_join_order (semantic source)`.
+Unchanged. Keep the existing typed use. These prospective lines are
+outside the current totals.
+
 The [owner selected (b)](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1790#issuecomment-7775122631)
 on 2026-12-16 (list 41, item 15). The [D6 ledger](../TargetLedger.md#3-moe)
 keeps the scheduling use in a separate source bridge. On each rank the
 [fixed dispatcher](../../bench/dist/moe/allgather_group_gemm/allgather_group_gemm_fixed.py#L427-L457)
-calls `gather_input` and passes its result to the consumer. The bridge
-must establish that both actions use the same actual current stream
-and that the collective's local output-use contract covers the consumer.
-Proposed A12 clause 4 records this use of clause 1. Host return alone
-does not establish CUDA completion.
+calls `gather_input` and passes its result to the consumer. Proposed A12
+clause 4 carries the pinned same-stream submission fact from the old A20.
+The separate source bridge cites this fact and must show that the
+consumer uses that collective's output under the local output-use contract.
+Host return alone does not establish CUDA completion.
 
 Row 239 retains the consumer theorem conditional on the gathered values
 at the loads. Its statement and trust print stay unchanged. The proposed
@@ -205,7 +233,7 @@ premise is added here.
 
 ### Ledger trust prints
 
-All 94 records of [the signed-client print snapshot](SourceTrustPrints.tsv)
+All 122 records of [the signed-client print snapshot](SourceTrustPrints.tsv)
 were checked by declaration name. These eight intersect the seven selectors.
 Row 168 is a definition. Row 170 is a helper outside this snapshot.
 The latter reports the join in a separate Lean probe.
@@ -232,11 +260,24 @@ No name in these tables changes. The seven original keys stay available
 for exact replay, including the two archived T08 selectors. Re-run these
 checks when the coordinator applies the registry patch.
 
-Found 145 direct commands and 147 distinct affected file/name pairs in the print list. Checked 1351 emitted messages in the available traces. 65 of 504 files with print commands had no usable matching trace. Their explicit pins were included. In 19 of these files the scan found no unpinned standalone command.
-For 40 more the import scan found no path to the selectors.
-The remaining 6 D3 clients contain 74 unguarded commands. The coordinator
-needs to check their reports against the full build before signature. The counts include
-files that import a restricted module whose contents were outside the scan.
+The scan found 173 direct commands and 179 distinct affected
+file/name pairs. It includes 20 additional files since the earlier census,
+with 28 direct uses and 30 affected expected messages. In particular
+the [T06 grid example](../../tests/lean/dist/T06SymbolicGrid.lean#L50)
+takes the join directly. It is anonymous and has no trust print of its own.
+[GridDelivery](../../bench/dist/moe/all_to_all_single_2d/Proofs/GridDelivery.lean)
+and [D1CountedDelivery](../../tests/lean/dist/D1CountedDelivery.lean)
+appear through their expected reports.
+
+The earlier inspection read 1351 emitted messages. For the refresh,
+the scan rechecked the source locations of the earlier trace hits,
+rescanned pinned messages and inspected 210 trace messages matching
+command lines and names in changed files with unguarded prints.
+30 more such files have no import path to a use of a selector
+outside the assumption and stream-order definitions. The coordinator
+reviewed D3 separately below. The tables use a pin in preference to a
+trace when both identify the same declaration. The three T06 reports named
+`reachable_admission` refer to distinct namespaces and appear separately.
 
 ### Direct uses
 
@@ -267,11 +308,20 @@ files that import a restricted module whose contents were outside the scan.
 | [Contract:152](../../bench/dist/moe/all_to_all_single_2d/Contract.lean#L152) | `VeriTile.Bench.MoeAllToAllSingle2D.single_call_correct` | `same_rank_current_stream_order` | Unchanged |
 | [Contract:334](../../bench/dist/moe/all_to_all_single_2d/Contract.lean#L334) | `#stmtSurfaceSubset VeriTile.Bench.MoeAllToAllSingle2D.single_call_correct` | `same_rank_current_stream_order` | Unchanged |
 | [Grid:198](../../bench/dist/moe/all_to_all_single_2d/Proofs/Grid.lean#L198) | `VeriTile.Bench.MoeAllToAllSingle2D.Grid.wide_correct` | `same_rank_current_stream_order` | Unchanged |
+| [GridJudgment:19](../../bench/dist/moe/all_to_all_single_2d/Proofs/GridJudgment.lean#L19) | `VeriTile.Bench.MoeAllToAllSingle2D.Grid.drf` | `same_rank_current_stream_order` | Unchanged |
+| [GridJudgment:139](../../bench/dist/moe/all_to_all_single_2d/Proofs/GridJudgment.lean#L139) | `VeriTile.Bench.MoeAllToAllSingle2D.Grid.grid_correct` | `same_rank_current_stream_order` | Unchanged |
+| [GridStreamOrder:20](../../bench/dist/moe/all_to_all_single_2d/Proofs/GridStreamOrder.lean#L20) | `VeriTile.Bench.MoeAllToAllSingle2D.Grid.delivery_copy_order` | `same_rank_current_stream_order` | Unchanged |
 | [HostBarrier:168](../../bench/dist/moe/all_to_all_single_2d/Proofs/HostBarrier.lean#L168) | `VeriTile.Bench.MoeAllToAllSingle2D.HostBarrier.midMarker_plan` | `same_rank_current_stream_order` | Unchanged |
+| [ReceiveReplay:16](../../bench/dist/moe/all_to_all_single_2d/Proofs/ReceiveReplay.lean#L16) | `VeriTile.Bench.MoeAllToAllSingle2D.Receive.replay` | `same_rank_current_stream_order` | Unchanged |
+| [SenderJudgment:12](../../bench/dist/moe/all_to_all_single_2d/Proofs/SenderJudgment.lean#L12) | `VeriTile.Bench.MoeAllToAllSingle2D.Sender.compiled_correct` | `same_rank_current_stream_order` | Unchanged |
+| [SenderJudgment:29](../../bench/dist/moe/all_to_all_single_2d/Proofs/SenderJudgment.lean#L29) | `VeriTile.Bench.MoeAllToAllSingle2D.Sender.compiled_staged` | `same_rank_current_stream_order` | Unchanged |
 | [SingleCall:4023](../../bench/dist/moe/all_to_all_single_2d/Proofs/SingleCall.lean#L4023) | `VeriTile.Bench.MoeAllToAllSingle2D.SingleCall.delivery_hb_copyAll` | `same_rank_current_stream_order` | Unchanged |
 | [SingleCall:4175](../../bench/dist/moe/all_to_all_single_2d/Proofs/SingleCall.lean#L4175) | `VeriTile.Bench.MoeAllToAllSingle2D.SingleCall.drf` | `same_rank_current_stream_order` | Unchanged |
 | [SingleCall:4812](../../bench/dist/moe/all_to_all_single_2d/Proofs/SingleCall.lean#L4812) | `VeriTile.Bench.MoeAllToAllSingle2D.SingleCall.completes` | `same_rank_current_stream_order` | Unchanged |
 | [SingleCall:4844](../../bench/dist/moe/all_to_all_single_2d/Proofs/SingleCall.lean#L4844) | `VeriTile.Bench.MoeAllToAllSingle2D.SingleCall.implements_all` | `same_rank_current_stream_order` | Unchanged |
+| [StageOrdered:25](../../bench/dist/moe/all_to_all_single_2d/Proofs/StageOrdered.lean#L25) | `VeriTile.Bench.MoeAllToAllSingle2D.StagedPrefix.ordered_entry` | `same_rank_current_stream_order` | Unchanged |
+| [StageOrdered:66](../../bench/dist/moe/all_to_all_single_2d/Proofs/StageOrdered.lean#L66) | `VeriTile.Bench.MoeAllToAllSingle2D.StagedPrefix.compiled_entry` | `same_rank_current_stream_order` | Unchanged |
+| [StagedPrefix:51](../../bench/dist/moe/all_to_all_single_2d/Proofs/StagedPrefix.lean#L51) | `VeriTile.Bench.MoeAllToAllSingle2D.StagedPrefix.ordered_put` | `same_rank_current_stream_order` | Unchanged |
 | [Staging:23](../../bench/dist/moe/all_to_all_single_2d/Proofs/Staging.lean#L23) | `VeriTile.Bench.MoeAllToAllSingle2D.Staging.marker_plan` | `same_rank_current_stream_order` | Unchanged |
 | [Staging:97](../../bench/dist/moe/all_to_all_single_2d/Proofs/Staging.lean#L97) | `VeriTile.Bench.MoeAllToAllSingle2D.Staging.staged_correct` | `same_rank_current_stream_order` | Unchanged |
 | [BarrierSite:2055](../../bench/dist/moe/allgather_group_gemm/Proofs/BarrierSite.lean#L2055) | `VeriTile.Bench.MoeAGGroupGemm.Consumer.consumer_barrier_launch` | `d6_fixed_allgather_gathered` | Unchanged |
@@ -286,6 +336,12 @@ files that import a restricted module whose contents were outside the scan.
 | [RoutingKernels:1315](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingKernels.lean#L1315) | `VeriTile.Bench.MoeAGGroupGemm.Routing.routing_to_consumer_barrier_launch` | `d6_fixed_allgather_gathered` | Unchanged |
 | [RoutingKernels:1366](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingKernels.lean#L1366) | `VeriTile.Bench.MoeAGGroupGemm.Routing.atomic_order_independent_consumer_output` | `d6_fixed_allgather_gathered` | Unchanged |
 | [RoutingKernels:1610](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingKernels.lean#L1610) | `VeriTile.Bench.MoeAGGroupGemm.Routing.demo_two_atomic_orders_distinct_tables_same_output` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleKernel:1188](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1188) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.routing_swizzle_to_consumer_launch` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleKernel:1252](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1252) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.routing_swizzle_to_consumer_barrier_launch` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleKernel:1318](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1318) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.swizzle_atomic_order_independent_consumer_output` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleKernel:1538](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1538) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.demo_swizzle_consumer_launch_values` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleKernel:1606](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1606) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.demo_swizzle_barrier_launch_values` | `d6_fixed_allgather_gathered` | Unchanged |
+| [SwizzleKernel:1748](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1748) | `VeriTile.Bench.MoeAGGroupGemm.Swizzle.swizzle_two_atomic_orders_distinct_tiledM_same_output` | `d6_fixed_allgather_gathered` | Unchanged |
 | [Correct:223](../../bench/dist/tutorials/T04/Correct.lean#L223) | `VeriTile.Bench.T04.hostReturn_dispatch_correct` | `same_rank_current_stream_order` | Unchanged |
 | [Correct:257](../../bench/dist/tutorials/T04/Correct.lean#L257) | `VeriTile.Bench.T04.hostReturn_combine_correct` | `same_rank_current_stream_order` | Unchanged |
 | [Correct:427](../../bench/dist/tutorials/T04/Correct.lean#L427) | `VeriTile.Bench.T04.wholeLaunch_dispatch_correct` | `same_rank_current_stream_order` | Unchanged |
@@ -306,6 +362,7 @@ files that import a restricted module whose contents were outside the scan.
 | [Correct:364](../../bench/dist/tutorials/T05/Correct.lean#L364) | `VeriTile.Bench.T05.BF16.source_ordered_launch` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
 | [Correct:398](../../bench/dist/tutorials/T05/Correct.lean#L398) | `#stmtSurfaceSubset VeriTile.Bench.T05.BF16.source_ordered_launch` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
 | [CappedGridLaunch:123](../../bench/dist/tutorials/T05/Proofs/CappedGridLaunch.lean#L123) | `VeriTile.Bench.T05.Capped.source_ordered_launch` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
+| [OwnRank:135](../../bench/dist/tutorials/T05/Proofs/OwnRank.lean#L135) | `VeriTile.Bench.T05.BF16.OwnRank.source_ordered_launch` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
 | [Contract:72](../../bench/dist/tutorials/T06/Contract.lean#L72) | `VeriTile.Bench.T06.WorldBarrier.admitted` | `same_rank_stream_join_order` | Unchanged |
 | [ReachableAdmission:119](../../bench/dist/tutorials/T06/Proofs/ReachableAdmission.lean#L119) | `VeriTile.Bench.T06.WorldBarrier.admission_of` | `same_rank_stream_join_order` | Unchanged |
 | [ReachableAdmission:136](../../bench/dist/tutorials/T06/Proofs/ReachableAdmission.lean#L136) | `VeriTile.Bench.T06.WorldBarrier.reachable_admission` | `same_rank_stream_join_order` | Unchanged |
@@ -317,6 +374,8 @@ files that import a restricted module whose contents were outside the scan.
 | [ShardBarrier:2954](../../bench/dist/tutorials/T06/Proofs/ShardBarrier.lean#L2954) | `VeriTile.Bench.T06.ShardBarrier.delivery_hb_reader` | `same_rank_current_stream_order, same_rank_stream_join_order` | Unchanged |
 | [ShardBarrierAdmitted:211](../../bench/dist/tutorials/T06/Proofs/ShardBarrierAdmitted.lean#L211) | `VeriTile.Bench.T06.ShardBarrierAdmitted.delivery_hb_reader_runAdmitted` | `same_rank_stream_join_order` | Unchanged |
 | [ShardBarrierAdmitted:263](../../bench/dist/tutorials/T06/Proofs/ShardBarrierAdmitted.lean#L263) | `#stmtSurfaceSubset VeriTile.Bench.T06.ShardBarrierAdmitted.delivery_hb_reader_runAdmitted` | `same_rank_stream_join_order` | Unchanged |
+| [Roster:141](../../bench/dist/tutorials/T06/Proofs/Symbolic/Roster.lean#L141) | `VeriTile.Bench.T06.Symbolic.Grid.whole_grid_reachable_admission` | `same_rank_stream_join_order` | Unchanged |
+| [World:53](../../bench/dist/tutorials/T06/Proofs/Symbolic/World.lean#L53) | `VeriTile.Bench.T06.Symbolic.Grid.team_admitted` | `same_rank_stream_join_order` | Unchanged |
 | [WholeGrid:196](../../bench/dist/tutorials/T06/Proofs/WholeGrid.lean#L196) | `VeriTile.Bench.T06.WholeGrid.team_admitted` | `same_rank_stream_join_order` | Unchanged |
 | [WholeGrid:1245](../../bench/dist/tutorials/T06/Proofs/WholeGrid.lean#L1245) | `VeriTile.Bench.T06.WholeGrid.whole_grid_reachable_admission` | `same_rank_stream_join_order` | Unchanged |
 | [StreamJoins:55](../../bench/dist/tutorials/T06/StreamJoins.lean#L55) | `VeriTile.Bench.T06.StreamJoins.sourceHandoff` | `same_rank_stream_join_order` | Unchanged |
@@ -341,11 +400,19 @@ files that import a restricted module whose contents were outside the scan.
 | [CurrentStreamOrder:844](../../tests/lean/dist/CurrentStreamOrder.lean#L844) | `VeriTile.Tests.CurrentStreamOrder.t05GuardedEdge` | `same_rank_current_stream_order` | Unchanged |
 | [D1AllToAllSingle2D:84](../../tests/lean/dist/D1AllToAllSingle2D.lean#L84) | `VeriTile.Tests.D1AllToAllSingle2D.single_call_3rank_ownRank_client` | `same_rank_current_stream_order` | Unchanged |
 | [D1Grid:68](../../tests/lean/dist/D1Grid.lean#L68) | `VeriTile.Tests.D1Grid.staged_and_complete` | `same_rank_current_stream_order` | Unchanged |
+| [D1GridJudgment:19](../../tests/lean/dist/D1GridJudgment.lean#L19) | `VeriTile.Tests.D1GridJudgment.shared_judgment` | `same_rank_current_stream_order` | Unchanged |
+| [D1GridJudgment:30](../../tests/lean/dist/D1GridJudgment.lean#L30) | `VeriTile.Tests.D1GridJudgment.observed_outputs` | `same_rank_current_stream_order` | Unchanged |
+| [D1ReceiveGrid:56](../../tests/lean/dist/D1ReceiveGrid.lean#L56) | `VeriTile.Tests.D1ReceiveGrid.staged` | `same_rank_current_stream_order` | Unchanged |
+| [D1SenderRoutes:61](../../tests/lean/dist/D1SenderRoutes.lean#L61) | `VeriTile.Tests.D1SenderRoutes.staged_run` | `same_rank_current_stream_order` | Unchanged |
+| [D1StageGrid:36](../../tests/lean/dist/D1StageGrid.lean#L36) | `VeriTile.Tests.D1StageGrid.staged` | `same_rank_current_stream_order` | Unchanged |
+| [D1StagedPrefix:146](../../tests/lean/dist/D1StagedPrefix.lean#L146) | `VeriTile.Tests.D1StagedPrefix.tagged_run` | `same_rank_current_stream_order` | Unchanged |
 | [D6BarrierSite:66](../../tests/lean/dist/D6BarrierSite.lean#L66) | `VeriTile.Tests.Dist.D6BarrierSite.barrier_launch_values_instance` | `d6_fixed_allgather_gathered` | Unchanged |
 | [D6BarrierSite:119](../../tests/lean/dist/D6BarrierSite.lean#L119) | `VeriTile.Tests.Dist.D6BarrierSite.barrier_correspondence_instance` | `d6_fixed_allgather_gathered` | Unchanged |
 | [D6BarrierSite:142](../../tests/lean/dist/D6BarrierSite.lean#L142) | `VeriTile.Tests.Dist.D6BarrierSite.raw_frontend_correspondence_instance` | `d6_fixed_allgather_gathered` | Unchanged |
 | [D6RoutingKernels:88](../../tests/lean/dist/D6RoutingKernels.lean#L88) | `VeriTile.Tests.Dist.D6RoutingKernels.two_atomic_orders_consumer_instance` | `d6_fixed_allgather_gathered` | Unchanged |
 | [D6RoutingKernels:117](../../tests/lean/dist/D6RoutingKernels.lean#L117) | `VeriTile.Tests.Dist.D6RoutingKernels.routing_barrier_launch_instance` | `d6_fixed_allgather_gathered` | Unchanged |
+| [D6SwizzleKernel:106](../../tests/lean/dist/D6SwizzleKernel.lean#L106) | `VeriTile.Tests.D6SwizzleKernel.swizzle_demo_consumer_and_barrier_instance` | `d6_fixed_allgather_gathered` | Unchanged |
+| [D6SwizzleKernel:133](../../tests/lean/dist/D6SwizzleKernel.lean#L133) | `VeriTile.Tests.D6SwizzleKernel.swizzle_two_atomic_orders_instance` | `d6_fixed_allgather_gathered` | Unchanged |
 | [HostBarrier:74](../../tests/lean/dist/HostBarrier.lean#L74) | `example` | `same_rank_stream_join_order` | Unchanged |
 | [HostBarrier:363](../../tests/lean/dist/HostBarrier.lean#L363) | `VeriTile.Tests.HostBarrier.fixture_team_admitted` | `same_rank_stream_join_order` | Unchanged |
 | [HostBarrier:376](../../tests/lean/dist/HostBarrier.lean#L376) | `example` | `same_rank_stream_join_order` | Unchanged |
@@ -355,6 +422,7 @@ files that import a restricted module whose contents were outside the scan.
 | [StreamJoinOrder:69](../../tests/lean/dist/StreamJoinOrder.lean#L69) | `example` | `same_rank_stream_join_order` | Unchanged |
 | [StreamJoinOrder:79](../../tests/lean/dist/StreamJoinOrder.lean#L79) | `example` | `same_rank_stream_join_order` | Unchanged |
 | [StreamJoinOrder:90](../../tests/lean/dist/StreamJoinOrder.lean#L90) | `VeriTile.Tests.StreamJoinOrder.bareOrdered` | `StreamJoinOrder.ordered` | Unchanged |
+| [T06SymbolicGrid:50](../../tests/lean/dist/T06SymbolicGrid.lean#L50) | `example` | `same_rank_stream_join_order` | Unchanged |
 | [TrustAssumptions:98](../../tests/lean/dist/TrustAssumptions.lean#L98) | `example` | `t05_current_stream_order` | Unchanged |
 | [TrustAssumptions:100](../../tests/lean/dist/TrustAssumptions.lean#L100) | `VeriTile.Tests.TrustAssumptions.usingT05CurrentStream` | `t05_current_stream_order` | Unchanged |
 | [TrustAssumptions:165](../../tests/lean/dist/TrustAssumptions.lean#L165) | `example` | `t05_host_scatter_copy` | Unchanged |
@@ -374,6 +442,7 @@ files that import a restricted module whose contents were outside the scan.
 | [Tutorial04WholeLaunch:293](../../tests/lean/dist/Tutorial04WholeLaunch.lean#L293) | `VeriTile.Tests.Tutorial04WholeLaunch.guarded_public` | `same_rank_current_stream_order` | Unchanged |
 | [Tutorial05:58](../../tests/lean/dist/Tutorial05.lean#L58) | `VeriTile.Tests.T05Pilot.Whole.OrdinaryInvocation` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
 | [Tutorial05CappedGrid:97](../../tests/lean/dist/Tutorial05CappedGrid.lean#L97) | `VeriTile.Tests.T05CappedClient.ordered` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
+| [Tutorial05OwnRank:56](../../tests/lean/dist/Tutorial05OwnRank.lean#L56) | `VeriTile.Tests.Tutorial05OwnRank.ordered_run` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
 | [Tutorial05PhysicalCompletion:139](../../tests/lean/dist/Tutorial05PhysicalCompletion.lean#L139) | `VeriTile.Tests.T05PhysicalCompletion.registered_last_word` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
 | [Tutorial05PhysicalJudgment:144](../../tests/lean/dist/Tutorial05PhysicalJudgment.lean#L144) | `VeriTile.Bench.T05.BF16.PhysicalClient.tail_readback` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
 | [Tutorial05PhysicalJudgment:174](../../tests/lean/dist/Tutorial05PhysicalJudgment.lean#L174) | `VeriTile.Bench.T05.BF16.PhysicalClient.pilot_tail_readback` | `t05_current_stream_order, t05_host_scatter_copy` | Unchanged |
@@ -396,14 +465,24 @@ files that import a restricted module whose contents were outside the scan.
 | [Contract:323](../../bench/dist/moe/all_to_all_single_2d/Contract.lean#L323) | `single_call_correct` | `same_rank_current_stream_order, same_rank_stream_join_order` | trace | Unchanged |
 | [Grid:221](../../bench/dist/moe/all_to_all_single_2d/Proofs/Grid.lean#L221) | `wide_correct` | `same_rank_current_stream_order, same_rank_stream_join_order` | trace | Unchanged |
 | [GridAdmission:345](../../bench/dist/moe/all_to_all_single_2d/Proofs/GridAdmission.lean#L345) | `barriers_admitted` | `same_rank_stream_join_order` | trace | Unchanged |
+| [GridDelivery:307](../../bench/dist/moe/all_to_all_single_2d/Proofs/GridDelivery.lean#L307) | `delivery_counted` | `same_rank_stream_join_order` | pin | Unchanged |
+| [GridJudgment:161](../../bench/dist/moe/all_to_all_single_2d/Proofs/GridJudgment.lean#L161) | `drf` | `same_rank_current_stream_order, same_rank_stream_join_order` | pin | Unchanged |
+| [GridJudgment:170](../../bench/dist/moe/all_to_all_single_2d/Proofs/GridJudgment.lean#L170) | `grid_correct` | `same_rank_current_stream_order, same_rank_stream_join_order` | pin | Unchanged |
+| [GridStreamOrder:77](../../bench/dist/moe/all_to_all_single_2d/Proofs/GridStreamOrder.lean#L77) | `delivery_copy_order` | `same_rank_current_stream_order, same_rank_stream_join_order` | pin | Unchanged |
 | [HostBarrier:483](../../bench/dist/moe/all_to_all_single_2d/Proofs/HostBarrier.lean#L483) | `midMarker_plan` | `same_rank_current_stream_order` | trace | Unchanged |
 | [HostBarrier:484](../../bench/dist/moe/all_to_all_single_2d/Proofs/HostBarrier.lean#L484) | `midTeam_admitted` | `same_rank_stream_join_order` | trace | Unchanged |
 | [HostBarrier:486](../../bench/dist/moe/all_to_all_single_2d/Proofs/HostBarrier.lean#L486) | `trailTeam_admitted` | `same_rank_stream_join_order` | trace | Unchanged |
+| [ReceiveReplay:34](../../bench/dist/moe/all_to_all_single_2d/Proofs/ReceiveReplay.lean#L34) | `replay` | `same_rank_current_stream_order, same_rank_stream_join_order` | pin | Unchanged |
+| [SenderJudgment:53](../../bench/dist/moe/all_to_all_single_2d/Proofs/SenderJudgment.lean#L53) | `compiled_correct` | `same_rank_current_stream_order, same_rank_stream_join_order` | pin | Unchanged |
+| [SenderJudgment:62](../../bench/dist/moe/all_to_all_single_2d/Proofs/SenderJudgment.lean#L62) | `compiled_staged` | `same_rank_current_stream_order, same_rank_stream_join_order` | pin | Unchanged |
 | [SingleCall:4910](../../bench/dist/moe/all_to_all_single_2d/Proofs/SingleCall.lean#L4910) | `completes` | `same_rank_current_stream_order` | trace | Unchanged |
 | [SingleCall:4907](../../bench/dist/moe/all_to_all_single_2d/Proofs/SingleCall.lean#L4907) | `drf` | `same_rank_current_stream_order` | trace | Unchanged |
 | [SingleCall:4911](../../bench/dist/moe/all_to_all_single_2d/Proofs/SingleCall.lean#L4911) | `implements_all` | `same_rank_current_stream_order` | trace | Unchanged |
 | [SingleCall:4905](../../bench/dist/moe/all_to_all_single_2d/Proofs/SingleCall.lean#L4905) | `mid_run_admitted` | `same_rank_stream_join_order` | trace | Unchanged |
 | [SingleCall:4906](../../bench/dist/moe/all_to_all_single_2d/Proofs/SingleCall.lean#L4906) | `trail_run_admitted` | `same_rank_stream_join_order` | trace | Unchanged |
+| [StageOrdered:97](../../bench/dist/moe/all_to_all_single_2d/Proofs/StageOrdered.lean#L97) | `compiled_entry` | `same_rank_current_stream_order` | pin | Unchanged |
+| [StageOrdered:89](../../bench/dist/moe/all_to_all_single_2d/Proofs/StageOrdered.lean#L89) | `ordered_entry` | `same_rank_current_stream_order` | pin | Unchanged |
+| [StagedPrefix:91](../../bench/dist/moe/all_to_all_single_2d/Proofs/StagedPrefix.lean#L91) | `ordered_put` | `same_rank_current_stream_order` | pin | Unchanged |
 | [Staging:162](../../bench/dist/moe/all_to_all_single_2d/Proofs/Staging.lean#L162) | `marker_plan` | `same_rank_current_stream_order` | trace | Unchanged |
 | [Staging:163](../../bench/dist/moe/all_to_all_single_2d/Proofs/Staging.lean#L163) | `staged_correct` | `same_rank_current_stream_order, same_rank_stream_join_order` | trace | Unchanged |
 | [BarrierSite:3724](../../bench/dist/moe/allgather_group_gemm/Proofs/BarrierSite.lean#L3724) | `barrier_launch_values` | `d6_fixed_allgather_gathered` | pin | Unchanged |
@@ -417,6 +496,12 @@ files that import a restricted module whose contents were outside the scan.
 | [RoutingKernels:1713](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingKernels.lean#L1713) | `demo_two_atomic_orders_distinct_tables_same_output` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [RoutingKernels:1432](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingKernels.lean#L1432) | `routing_to_consumer_barrier_launch` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [RoutingKernels:1425](../../bench/dist/moe/allgather_group_gemm/Proofs/RoutingKernels.lean#L1425) | `routing_to_consumer_launch` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleKernel:1929](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1929) | `demo_swizzle_barrier_launch_values` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleKernel:1922](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1922) | `demo_swizzle_consumer_launch_values` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleKernel:1424](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1424) | `routing_swizzle_to_consumer_barrier_launch` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleKernel:1417](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1417) | `routing_swizzle_to_consumer_launch` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleKernel:1431](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1431) | `swizzle_atomic_order_independent_consumer_output` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [SwizzleKernel:1936](../../bench/dist/moe/allgather_group_gemm/Proofs/SwizzleKernel.lean#L1936) | `swizzle_two_atomic_orders_distinct_tiledM_same_output` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [Correct:584](../../bench/dist/tutorials/T04/Correct.lean#L584) | `guardedLaunch_combine_correct` | `same_rank_current_stream_order` | trace | Unchanged |
 | [Correct:583](../../bench/dist/tutorials/T04/Correct.lean#L583) | `guardedLaunch_dispatch_correct` | `same_rank_current_stream_order` | trace | Unchanged |
 | [Correct:510](../../bench/dist/tutorials/T04/Correct.lean#L510) | `hostReturn_combine_correct` | `same_rank_current_stream_order` | trace | Unchanged |
@@ -439,11 +524,16 @@ files that import a restricted module whose contents were outside the scan.
 | [Correct:243](../../bench/dist/tutorials/T05/Correct.lean#L243) | `valid_output_on_completion` | `t05_current_stream_order, t05_host_scatter_copy` | trace | Unchanged |
 | [Correct:344](../../bench/dist/tutorials/T05/Correct.lean#L344) | `valid_output_on_physical_completion` | `t05_current_stream_order, t05_host_scatter_copy` | trace | Unchanged |
 | [CappedGridLaunch:142](../../bench/dist/tutorials/T05/Proofs/CappedGridLaunch.lean#L142) | `source_ordered_launch` | `t05_current_stream_order, t05_host_scatter_copy` | trace | Unchanged |
-| [ReachableAdmission:145](../../bench/dist/tutorials/T06/Proofs/ReachableAdmission.lean#L145) | `reachable_admission` | `same_rank_stream_join_order` | trace | Unchanged |
+| [OwnRank:185](../../bench/dist/tutorials/T05/Proofs/OwnRank.lean#L185) | `source_ordered_launch` | `t05_current_stream_order, t05_host_scatter_copy` | pin | Unchanged |
+| [ReachableAdmission:188](../../bench/dist/tutorials/T06/Proofs/ReachableAdmission.lean#L188) | `VeriTile.Bench.T06.FourStream.reachable_admission` | `same_rank_stream_join_order` | trace | Unchanged |
+| [ReachableAdmission:168](../../bench/dist/tutorials/T06/Proofs/ReachableAdmission.lean#L168) | `VeriTile.Bench.T06.ReturnToReader.reachable_admission` | `same_rank_stream_join_order` | trace | Unchanged |
+| [ReachableAdmission:145](../../bench/dist/tutorials/T06/Proofs/ReachableAdmission.lean#L145) | `VeriTile.Bench.T06.WorldBarrier.reachable_admission` | `same_rank_stream_join_order` | trace | Unchanged |
 | [ReturnToReader:362](../../bench/dist/tutorials/T06/Proofs/ReturnToReader.lean#L362) | `marker_plan` | `same_rank_current_stream_order` | trace | Unchanged |
 | [ShardBarrier:3021](../../bench/dist/tutorials/T06/Proofs/ShardBarrier.lean#L3021) | `delivery_hb_reader` | `same_rank_current_stream_order, same_rank_stream_join_order` | trace | Unchanged |
 | [ShardBarrier:887](../../bench/dist/tutorials/T06/Proofs/ShardBarrier.lean#L887) | `reachable_admission` | `same_rank_stream_join_order` | trace | Unchanged |
 | [ShardBarrierAdmitted:258](../../bench/dist/tutorials/T06/Proofs/ShardBarrierAdmitted.lean#L258) | `delivery_hb_reader_runAdmitted` | `same_rank_stream_join_order` | trace | Unchanged |
+| [Roster:233](../../bench/dist/tutorials/T06/Proofs/Symbolic/Roster.lean#L233) | `whole_grid_reachable_admission` | `same_rank_stream_join_order` | pin | Unchanged |
+| [World:96](../../bench/dist/tutorials/T06/Proofs/Symbolic/World.lean#L96) | `team_admitted` | `same_rank_stream_join_order` | pin | Unchanged |
 | [WholeGrid:1312](../../bench/dist/tutorials/T06/Proofs/WholeGrid.lean#L1312) | `whole_grid_reachable_admission` | `same_rank_stream_join_order` | trace | Unchanged |
 | [Correct:90](../../bench/dist/tutorials/T07/Correct.lean#L90) | `t07_implementsAll` | `same_rank_current_stream_order` | trace | Unchanged |
 | [FP16Exact:946](../../bench/dist/tutorials/T07/FP16Exact.lean#L946) | `t07_implementsAll_fp16_exact` | `same_rank_current_stream_order` | pin | Unchanged |
@@ -479,14 +569,24 @@ files that import a restricted module whose contents were outside the scan.
 | [D1AllToAllSingle2D:301](../../tests/lean/dist/D1AllToAllSingle2D.lean#L301) | `midStreamUse_checked` | `same_rank_current_stream_order` | trace | Unchanged |
 | [D1AllToAllSingle2D:296](../../tests/lean/dist/D1AllToAllSingle2D.lean#L296) | `single_call_3rank_ownRank_client` | `same_rank_current_stream_order, same_rank_stream_join_order` | trace | Unchanged |
 | [D1AllToAllSingle2D:298](../../tests/lean/dist/D1AllToAllSingle2D.lean#L298) | `source_and_host_barrier_client` | `same_rank_stream_join_order` | trace | Unchanged |
+| [D1CountedDelivery:108](../../tests/lean/dist/D1CountedDelivery.lean#L108) | `counted_pair` | `same_rank_stream_join_order` | pin | Unchanged |
+| [D1CountedDelivery:217](../../tests/lean/dist/D1CountedDelivery.lean#L217) | `counted_triple` | `same_rank_stream_join_order` | pin | Unchanged |
 | [D1Grid:98](../../tests/lean/dist/D1Grid.lean#L98) | `staged_and_complete` | `same_rank_current_stream_order, same_rank_stream_join_order` | trace | Unchanged |
+| [D1GridJudgment:59](../../tests/lean/dist/D1GridJudgment.lean#L59) | `observed_outputs` | `same_rank_current_stream_order, same_rank_stream_join_order` | pin | Unchanged |
+| [D1GridJudgment:50](../../tests/lean/dist/D1GridJudgment.lean#L50) | `shared_judgment` | `same_rank_current_stream_order, same_rank_stream_join_order` | pin | Unchanged |
 | [D1Narrow:372](../../tests/lean/dist/D1Narrow.lean#L372) | `admitted_run` | `same_rank_stream_join_order` | trace | Unchanged |
+| [D1ReceiveGrid:101](../../tests/lean/dist/D1ReceiveGrid.lean#L101) | `staged` | `same_rank_current_stream_order, same_rank_stream_join_order` | pin | Unchanged |
 | [D1ReuseCut:385](../../tests/lean/dist/D1ReuseCut.lean#L385) | `reuse_gap` | `same_rank_stream_join_order` | trace | Unchanged |
+| [D1SenderRoutes:115](../../tests/lean/dist/D1SenderRoutes.lean#L115) | `staged_run` | `same_rank_current_stream_order, same_rank_stream_join_order` | pin | Unchanged |
+| [D1StageGrid:83](../../tests/lean/dist/D1StageGrid.lean#L83) | `staged` | `same_rank_current_stream_order` | pin | Unchanged |
+| [D1StagedPrefix:203](../../tests/lean/dist/D1StagedPrefix.lean#L203) | `tagged_run` | `same_rank_current_stream_order` | pin | Unchanged |
 | [D6BarrierSite:193](../../tests/lean/dist/D6BarrierSite.lean#L193) | `barrier_correspondence_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [D6BarrierSite:186](../../tests/lean/dist/D6BarrierSite.lean#L186) | `barrier_launch_values_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [D6BarrierSite:200](../../tests/lean/dist/D6BarrierSite.lean#L200) | `raw_frontend_correspondence_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [D6RoutingKernels:213](../../tests/lean/dist/D6RoutingKernels.lean#L213) | `routing_barrier_launch_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [D6RoutingKernels:206](../../tests/lean/dist/D6RoutingKernels.lean#L206) | `two_atomic_orders_consumer_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [D6SwizzleKernel:203](../../tests/lean/dist/D6SwizzleKernel.lean#L203) | `swizzle_demo_consumer_and_barrier_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
+| [D6SwizzleKernel:210](../../tests/lean/dist/D6SwizzleKernel.lean#L210) | `swizzle_two_atomic_orders_instance` | `d6_fixed_allgather_gathered` | pin | Unchanged |
 | [SignalWaitD9Trust:51](../../tests/lean/dist/SignalWaitD9Trust.lean#L51) | `VeriTile.Bench.T04.hostReturn_combine_correct` | `same_rank_current_stream_order` | pin | Unchanged |
 | [SignalWaitD9Trust:44](../../tests/lean/dist/SignalWaitD9Trust.lean#L44) | `VeriTile.Bench.T04.hostReturn_dispatch_correct` | `same_rank_current_stream_order` | pin | Unchanged |
 | [SignalWaitD9Trust:72](../../tests/lean/dist/SignalWaitD9Trust.lean#L72) | `VeriTile.Bench.T07.AllSchedules.GlobalShape.t07_completes` | `same_rank_current_stream_order` | pin | Unchanged |
@@ -514,6 +614,7 @@ files that import a restricted module whose contents were outside the scan.
 | [Tutorial04WholeLaunch:167](../../tests/lean/dist/Tutorial04WholeLaunch.lean#L167) | `whole_dispatch_run` | `same_rank_current_stream_order` | trace | Unchanged |
 | [Tutorial05:73](../../tests/lean/dist/Tutorial05.lean#L73) | `t05` | `t05_current_stream_order, t05_host_scatter_copy` | pin | Unchanged |
 | [Tutorial05CappedGrid:109](../../tests/lean/dist/Tutorial05CappedGrid.lean#L109) | `ordered` | `t05_current_stream_order, t05_host_scatter_copy` | trace | Unchanged |
+| [Tutorial05OwnRank:85](../../tests/lean/dist/Tutorial05OwnRank.lean#L85) | `ordered_run` | `t05_current_stream_order, t05_host_scatter_copy` | pin | Unchanged |
 | [Tutorial05PhysicalCompletion:274](../../tests/lean/dist/Tutorial05PhysicalCompletion.lean#L274) | `completed_last_word` | `t05_current_stream_order, t05_host_scatter_copy` | trace | Unchanged |
 | [Tutorial05PhysicalCompletion:161](../../tests/lean/dist/Tutorial05PhysicalCompletion.lean#L161) | `registered_last_word` | `t05_current_stream_order, t05_host_scatter_copy` | trace | Unchanged |
 | [Tutorial05PhysicalJudgment:189](../../tests/lean/dist/Tutorial05PhysicalJudgment.lean#L189) | `pilot_tail_readback` | `t05_current_stream_order, t05_host_scatter_copy` | trace | Unchanged |
@@ -540,11 +641,13 @@ files that import a restricted module whose contents were outside the scan.
 | [T07ChunkedOverlap:847](../../tests/lean/equiv/T07ChunkedOverlap.lean#L847) | `client_4x2_k17_pid_agrees_t07Launch` | `same_rank_current_stream_order` | trace | Unchanged |
 | [T07ChunkedOverlap:853](../../tests/lean/equiv/T07ChunkedOverlap.lean#L853) | `client_4x2_t07_chunked_agrees_t07Launch` | `same_rank_current_stream_order` | trace | Unchanged |
 
-## Unguarded prints to reconcile before signature
+## D3 trust prints reconciled
 
-This list deliberately overestimates which prints could cite a selector.
-Keep the names. A changed report requires separate review.
-The numbers point to commands, not to declaration headers.
+The [coordinator's build on ca343aac2](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1837#issuecomment-7793338637)
+checked all 74 unguarded prints below. None cites a selector.
+D3LoweredSim adds 17 guarded prints and no unguarded print.
+None of these clients requires a change. The numbers below point to
+commands. No D3 source was changed.
 
 | File | Command lines |
 |---|---|
