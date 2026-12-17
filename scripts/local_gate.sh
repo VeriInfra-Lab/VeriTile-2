@@ -50,6 +50,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest discover -s site/scripts -p test_record_home_demo.py"
           "python3 scripts/transcribe_tilelang_roots.py --check"
           "python3 -B -m unittest scripts.test_transcribe_tilelang_roots"
+          "python3 -B scripts/tilelang/check_correspondence_corpus.py"
+          "python3 -B -m unittest scripts.tilelang.test_correspondence_corpus"
           "python3 scripts/generate_tilelang_surface.py --check"
           "python3 -B -m unittest scripts.test_generate_tilelang_surface"
           "python3 scripts/generate_tilelang_precedence.py --check"
@@ -329,6 +331,7 @@ else
              "lake build tests.lean.TileLangManualAcceptance"
              "python3 scripts/generate_tilelang_surface.py --check --check-accepted"
              "lake build tests.lean.TileLangPinnedRoots"
+             "lake build tests.lean.tilelang.Frontend"
              "lake build VeriTile.TileLang.DSL.Params"
              "python3 scripts/transcribe_tilelang_roots.py --check-typed"
              "lake build tests.lean.TileLangPrecedence"
@@ -451,7 +454,7 @@ else
   # R0 (#1739): the repaired D3 quotation, built once here; check_sources.py reads it from this build.
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.SourceCasesFixed")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D")
-  commands+=("lake build tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1StagedPrefix tests.lean.dist.D1CountedDelivery tests.lean.dist.D1DeliveryCover tests.lean.dist.D1CompletedWaits tests.lean.dist.D1SendDrain tests.lean.dist.D1ProxyProgress tests.lean.dist.D1GridFault tests.lean.dist.D1GridOutput tests.lean.dist.D1GridJudgment tests.lean.dist.D1SenderPrelude tests.lean.dist.D1SenderRoutes tests.lean.dist.D1ReceiveEntry tests.lean.dist.D1ReceiveGrid tests.lean.dist.D1ReceiverAgents tests.lean.dist.D1ReceiverSchedules tests.lean.dist.D1ReceiverProgress tests.lean.dist.D1StageGrid tests.lean.dist.D1ReceiveHeight tests.lean.dist.D1ReuseCut")
+  commands+=("lake build tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1StagedPrefix tests.lean.dist.D1CountedDelivery tests.lean.dist.D1DeliveryCover tests.lean.dist.D1CompletedWaits tests.lean.dist.D1SendDrain tests.lean.dist.D1ProxyProgress tests.lean.dist.D1GridFault tests.lean.dist.D1GridOutput tests.lean.dist.D1GridJudgment tests.lean.dist.D1SenderPrelude tests.lean.dist.D1SenderRoutes tests.lean.dist.D1ReceiveEntry tests.lean.dist.D1ReceiveGrid tests.lean.dist.D1ReceiverAgents tests.lean.dist.D1ReceiverSchedules tests.lean.dist.D1ReceiverProgress tests.lean.dist.D1ReceiverRace tests.lean.dist.D1Combined tests.lean.dist.D1Mixed tests.lean.dist.D1MixedFault tests.lean.dist.D1MixedRace tests.lean.dist.D1Admission tests.lean.dist.D1StageGrid tests.lean.dist.D1StageExecution tests.lean.dist.D1StageSuffix tests.lean.dist.D1StageOverlap tests.lean.dist.D1StageMidRun tests.lean.dist.D1StagePayload tests.lean.dist.D1ReceiveHeight tests.lean.dist.D1ReuseCut")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace tests.lean.dist.Tutorial02SourceBridge")
   commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
              "lake build bench.dist.tutorials.T03.Proofs.HostRounds tests.lean.dist.Tutorial03HostRounds bench.dist.tutorials.T03.Proofs.AllSchedules tests.lean.dist.Tutorial03AllCalls bench.dist.tutorials.T03.Proofs.HostInit tests.lean.dist.T03Initialization"
@@ -480,7 +483,7 @@ else
   commands+=("lake build bench.dist.tutorials.T02.Proofs.OwnRank tests.lean.dist.Tutorial02OwnRank")
   commands+=("lake build bench.dist.tutorials.T05.Proofs.OwnRank tests.lean.dist.Tutorial05OwnRank")
   commands+=("lake build VeriTile.Staging.Dist.DeadlockSpec VeriTile.Staging.Dist.DeadlockEpoch tests.lean.Dist.Deadlock tests.lean.Dist.DeadlockAtomic")
-  commands+=("lake build VeriTile.Dist.RankJob tests.lean.dist.RankJobEarly tests.lean.dist.RankJobMiddle tests.lean.dist.RankJobLate tests.lean.dist.RankJobD6 tests.lean.dist.RankJobT04 tests.lean.dist.RankJobT06T08 tests.lean.dist.RankJobD4D5")
+  commands+=("lake build VeriTile.Dist.RankJob tests.lean.dist.RankJobEarly tests.lean.dist.RankJobMiddle tests.lean.dist.RankJobLate tests.lean.dist.RankJobD6 tests.lean.dist.RankJobT04 tests.lean.dist.RankJobT06T08 tests.lean.dist.RankJobD4D5 tests.lean.dist.RankJobD3")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.PairReference bench.dist.moe.moe_reduce_ar.Proofs.PairReference")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.PairLaunch bench.dist.moe.moe_reduce_ar.Proofs.PairPost")
   commands+=("lake build tests.lean.dist.GeometryPair")
