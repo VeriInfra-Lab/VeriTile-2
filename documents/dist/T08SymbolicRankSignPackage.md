@@ -2,7 +2,7 @@
 
 ## For the owner <!-- 要你看的地方 -->
 
-1. Issue `#1813` (owner list 40 item 14 (a), under scope decision 3 of list 39) requests symbolic rank-count versions of the K19 and K21 (T08) whole-launch results **beside** the unchanged signed fixed-configuration (`N = 4`) rows (`FrozenStatements.tsv` lines 179–185). The decision requested here is whether to sign **seven additional theorems** in `VeriTile.Bench.T08.RingHandoffN` (unsigned on this branch). Checked against merged `fork/main` base commit `57dd8fa54` (`57dd8fa54796e322586fffa0ae1a9207cbd905ab`; baseline tables: 342 statement lines / 334 rows, 5,458 definition lines / 5,455 defs, 140 prints) plus stacked `#1824` (`6c82e9c19`, which registers widened A24 `VeriTile.Dist.Assumption.t08_ring_wait_acquire` under owner list 43 item 10 option (a); merge order `#1824` → `#1833` → `#1898` → `#1963`).
+1. Issue `#1813` (owner list 40 item 14 (a), under scope decision 3 of list 39) requests symbolic rank-count versions of the K19 and K21 (T08) whole-launch results **beside** the unchanged signed fixed-configuration (`N = 4`) rows (`FrozenStatements.tsv` lines 179–185). The decision requested here is whether to sign **seven additional theorems** in `VeriTile.Bench.T08.RingHandoffN` (unsigned on this branch). Checked against merged `fork/main` base commit `1a3604f58` (`1a3604f58796e322586fffa0ae1a9207cbd905ab`; baseline tables: 342 statement lines / 334 rows, 5,458 definition lines / 5,455 defs, 140 prints) plus stacked `#1824` (`6c82e9c19`, which registers widened A24 `VeriTile.Dist.Assumption.t08_ring_wait_acquire` under owner list 43 item 10 option (a); merge order `#1824` → `#1833` → `#1898` → `#1963`).
 2. Every existing signed `N = 4` statement (`VeriTile.Bench.T08.RingHandoff.*`) and every recorded definition in `FrozenDefinitions.tsv` is untouched (`check_frozen_base.py --main fork/main` reports 0 changed and 0 new rows). The seven new symbolic-`N` statements sit **beside** the signed fixed-configuration rows and do not replace them.
 3. For any rank count `N : Nat` under the explicit side condition `hN : 2 ≤ N`, the launch places `2 * N * N` repaired K19 producer CTAs and `N` single-node ring consumer CTAs in one `Dist.Launch`, with `putmem_signal_nbi_block` + device-side NVSHMEM acquire wait, verbatim S3 `K21.segment`, symbolic inner GEMM contraction dimension `K : Nat`, 1 row per rank (`M = N * 1`), 2 output columns, and one call starting from cleared flags (repeated calls remain outside scope, tracked in `#1274`). The model does not bound `N` by the GPU count of one node; GPU runs use fixed sizes.
 4. The public client (`tests/lean/dist/Tutorial08RingHandoffN.lean`) instantiates the symbolic statements at `N = 4` (the signed rank count), `N = 2` (minimum valid ring size, exercising the `N - 2 = 0` boundary), `N = 3` (odd rank count with both intermediate `redReg` writeback and final `outReg` writeback), and `N = 8` (8-rank intra-node ring), checking exact S3 real-valued outputs, untouched-cell frame (`42`), early-start blocking, and stale-flag witnesses.
@@ -11,9 +11,9 @@
 
 ### 要你看的地方
 
-1. **符号进程数新增 7 条定理（清单 40 第 14 项 (a)，`#1813`）：** 在不改动、不替换既有已签 `N = 4` 行（`FrozenStatements.tsv` 第 179–185 行）的前提下，并列新增 7 条 `RingHandoffN` 定理（`2 ≤ N`，不设单节点 GPU 上界，GPU 实测仍用固定规模）。基线为 `fork/main` `57dd8fa54`（342 行 / 334 条声明，5,458 行 / 5,455 条定义，140 条分布式打印记录）叠加 `#1824` `6c82e9c19`，合并顺序为 `#1824` → `#1833` → `#1898` → `#1963`。
+1. **符号进程数新增 7 条定理（清单 40 第 14 项 (a)，`#1813`）：** 在不改动、不替换既有已签 `N = 4` 行（`FrozenStatements.tsv` 第 179–185 行）的前提下，并列新增 7 条 `RingHandoffN` 定理（`2 ≤ N`，不设单节点 GPU 上界，GPU 实测仍用固定规模）。基线为 `fork/main` `1a3604f58`（342 行 / 334 条声明，5,458 行 / 5,455 条定义，140 条分布式打印记录）叠加 `#1824` `6c82e9c19`，合并顺序为 `#1824` → `#1833` → `#1898` → `#1963`。
 2. **扩围 A24 一致性（清单 43 第 10 项方案 (a)）：** `#1824` 将 A24（`t08_ring_wait_acquire`，Statement SHA-256 `484b088871fcdd851818b27756e269fd1a6e1f9b3a21b25bf147b764d463e3d8`）扩围覆盖全部三个 T08 单节点修复环启动（`RingHandoff.launch`、`RingHandoffN.launch`、`repairedRingLaunch`；修复环为 our own newly written single-CTA fused ring, not the upstream form）。仅 `ringN_implements_all` 与 `ringN_completes` 携带 `_hA24`，其余 5 条与对应见证均为 `none`，全部由 `#guard_msgs` 与 `#stmtSurfaceSubset` 锁定。
-3. **行号与闭合定义：** 7 条候选按协调者签字顺序占用接下来的 7 个追加行 `<ID_1>..<ID_7>`（`main` `57dd8fa54` 末尾为第 342 行，下一空行为第 343 行；第 2、3 条在 `SourceTrust.tsv` 中标注 `<ID_2>-<ID_3>=registry:A24`）。7 条声明哈希全部复现，既有定义 0 变更，新增 55 条 `RingHandoffN.*` 定义（外加 `#1824` 的 1 条 A24 定义）。
+3. **行号与闭合定义：** 7 条候选按协调者签字顺序占用接下来的 7 个追加行 `<ID_1>..<ID_7>`（`main` `1a3604f58` 末尾为第 342 行，下一空行为第 343 行；第 2、3 条在 `SourceTrust.tsv` 中标注 `<ID_2>-<ID_3>=registry:A24`）。7 条声明哈希全部复现，既有定义 0 变更，新增 55 条 `RingHandoffN.*` 定义（外加 `#1824` 的 1 条 A24 定义）。
 4. **账本范围保留：** 保留全部既有 T08 限制（单次清零标志调用、融合单 CTA 环模型、S3 实数 `bf16` 无浮点舍入声明），且单 CTA 源码对应（`#1314`）仅对应固定 `N = 4` 模型，不对应符号 `N` 模型，启动级定理见 `#1859`。
 
 ## Exact candidates
@@ -179,11 +179,11 @@ Two launch-definition mutations were tested live via targeted `lake build bench.
 - Axiom & sorry audit: `python3 -B scripts/check_test_sorry.py --compiled tests.lean.dist.Tutorial08RingHandoffN` exited 0 (`[ok] imported 1 test and bench module(s); 0 test axiom declaration(s), all approved; no inherited sorryAx, none in bench`).
 - Every candidate theorem (all 7 in `RingHandoffN.lean`) and every client theorem (all 17 in `Tutorial08RingHandoffN.lean`) passes `#axiomsClean` (`[propext, Quot.sound, Classical.choice]`) and has its `#print_trust_assumptions` output pinned with `#guard_msgs` in both `bench/dist/tutorials/T08/Proofs/RingHandoffN.lean` and `tests/lean/dist/Tutorial08RingHandoffN.lean`: `t08_ring_wait_acquire (semantic source)` on `ringN_implements_all`, `ringN_completes`, `n4_implements_all`, `n4_completes`, `n2_implements_all`, and `n2_completes`; `none` on the other 5 candidates and 13 client theorems.
 - Statement-surface gate: all 7 candidate theorems carry active `#stmtSurfaceSubset` commands in `bench/dist/tutorials/T08/Proofs/RingHandoffN.lean` (including `VeriTile.Dist.Assumption.t08_ring_wait_acquire` in the allowlists of `ringN_implements_all` and `ringN_completes`), passing Lean elaboration (`✓`) and `scripts/check_bench_dist_stmt_surface_subset.py` with 0 errors on a temporary `FrozenStatements.tsv` copy containing the 7 rows.
-- Unchanged frozen base: `python3 -B scripts/check_frozen_base.py --main fork/main` exited 0 (334 `FrozenStatements.tsv` rows / 342 lines, 0 new; 5,455 `FrozenDefinitions.tsv` rows / 5,458 lines, 0 new on `57dd8fa54`).
+- Unchanged frozen base: `python3 -B scripts/check_frozen_base.py --main fork/main` exited 0 (334 `FrozenStatements.tsv` rows / 342 lines, 0 new; 5,455 `FrozenDefinitions.tsv` rows / 5,458 lines, 0 new on `1a3604f58`).
 
 ## Proposed frozen closure
 
-Elaborated with `scripts/check_frozen_statements.py` (`jobs=1`) in read-only mode against `fork/main` `57dd8fa54` + `#1824` (`6c82e9c19`), leaving all tracked frozen tables unchanged.
+Elaborated with `scripts/check_frozen_statements.py` (`jobs=1`) in read-only mode against `fork/main` `1a3604f58` + `#1824` (`6c82e9c19`), leaving all tracked frozen tables unchanged.
 
 ### Candidate statement fingerprints
 
@@ -222,7 +222,7 @@ print("total:", len(deps), "shared:", len(old.keys() & deps.keys()), "new:", len
 
 ### Newly covered definitions (55 `RingHandoffN` + 1 A24 `t08_ring_wait_acquire` from `#1824` = 56 of 1172 reachable; 1116 identical in `FrozenDefinitions.tsv`)
 
-The 55 newly covered definitions in namespace `VeriTile.Bench.T08.RingHandoffN` are listed below, plus `VeriTile.Dist.Assumption.t08_ring_wait_acquire` (`37361280edf605ea4070418342f337d7989bbfd89a1ce7703b4e2549fe150e16`, signed with `#1824`). The 1116 shared definitions match `documents/dist/FrozenDefinitions.tsv` at `57dd8fa54` byte-for-byte.
+The 55 newly covered definitions in namespace `VeriTile.Bench.T08.RingHandoffN` are listed below, plus `VeriTile.Dist.Assumption.t08_ring_wait_acquire` (`37361280edf605ea4070418342f337d7989bbfd89a1ce7703b4e2549fe150e16`, signed with `#1824`). The 1116 shared definitions match `documents/dist/FrozenDefinitions.tsv` at `1a3604f58` byte-for-byte.
 
 | Definition within `VeriTile.Bench.T08.RingHandoffN` | Proposed SHA-256 |
 | --- | --- |
@@ -284,7 +284,7 @@ The 55 newly covered definitions in namespace `VeriTile.Bench.T08.RingHandoffN` 
 
 ### Proposed signing rows and users
 
-The following entries are proposals only. On `fork/main` `57dd8fa54`, `FrozenStatements.tsv` has 342 lines (334 statement rows, ending at row 342); these seven rows append in the coordinator's signing order as **`<ID_1>..<ID_7>`** (next seven append lines at signing, starting at 343 if signed first). Replace `<date>` and `<ID_1>..<ID_7>` at signing.
+The following entries are proposals only. On `fork/main` `1a3604f58`, `FrozenStatements.tsv` has 342 lines (334 statement rows, ending at row 342); these seven rows append in the coordinator's signing order as **`<ID_1>..<ID_7>`** (next seven append lines at signing, starting at 343 if signed first). Replace `<date>` and `<ID_1>..<ID_7>` at signing.
 
 **FrozenStatements.tsv** — append seven tab-separated rows:
 
