@@ -1,0 +1,38 @@
+{
+  "compile_options": {
+    "enable_fp_fusion": false
+  },
+  "inputs": {
+    "gateReg": {
+      "expected_sha256": "e161a190aebbbfba475199592e6fc169eb292fd5e7d939b743446b336586f261",
+      "match": true,
+      "sha256": "e161a190aebbbfba475199592e6fc169eb292fd5e7d939b743446b336586f261"
+    },
+    "residualReg": {
+      "expected_sha256": "848567a38337a3ff17b86f2f02432fc7959004c7b4ec30559d0073680fac56ab",
+      "match": true,
+      "sha256": "848567a38337a3ff17b86f2f02432fc7959004c7b4ec30559d0073680fac56ab"
+    },
+    "xReg": {
+      "expected_sha256": "0bd6899a8eca7c1feeb8fb2bb5061a1eb841a9da85cb3c2e299c3b1cfcf968e6",
+      "match": true,
+      "sha256": "0bd6899a8eca7c1feeb8fb2bb5061a1eb841a9da85cb3c2e299c3b1cfcf968e6"
+    }
+  },
+  "outputs": {
+    "out/outReg.tensor": "d5a4ba8734c5cb73e1a3147523d464ba248f05efa07dfc6b59922ba321adad73",
+    "out/siluReg.tensor": "d54dd34ce4df28d1f455bbfe17b84af0626135333815955ae31654ce73be46fe",
+    "out/zReg.tensor": "00ec700e40dd757db8bb4dd45ade7cd077b6263dcc10c5842e17d7336f5024fa"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.469
+}

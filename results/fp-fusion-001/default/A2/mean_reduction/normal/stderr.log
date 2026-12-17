@@ -1,0 +1,12 @@
+<repo>/bench/tritonbench_g/mean_reduction/mean_reduction.py:21: UserWarning: Logical operators 'and' and 'or' are deprecated for non-scalar tensors; please use '&' or '|' instead
+  mask = row_mask and col_mask
+UserWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/bench/tritonbench_g/mean_reduction/mean_reduction.py:21: UserWarning: Logical operators 'and' and 'or' are deprecated for non-scalar tensors; please use '&' or '|' instead
+  mask = row_mask and col_mask
+UserWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/bench/tritonbench_g/mean_reduction/mean_reduction.py:21: UserWarning: Logical operators 'and' and 'or' are deprecated for non-scalar tensors; please use '&' or '|' instead
+  mask = row_mask and col_mask
+UserWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/bench/tritonbench_g/mean_reduction/mean_reduction.py:21: UserWarning: Logical operators 'and' and 'or' are deprecated for non-scalar tensors; please use '&' or '|' instead
+  mask = row_mask and col_mask
+UserWarning: Enable tracemalloc to get the object allocation traceback

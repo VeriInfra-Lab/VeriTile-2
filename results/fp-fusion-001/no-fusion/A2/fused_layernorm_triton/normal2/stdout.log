@@ -1,0 +1,1 @@
+FP_CONTROL {"kernel": "triton_red_fused_native_layer_norm_0", "mode": "no-fusion", "enable_fp_fusion": false, "default_dot_input_precision": "tf32", "num_warps": 4, "num_stages": 3}

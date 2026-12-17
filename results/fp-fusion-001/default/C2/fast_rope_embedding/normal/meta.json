@@ -1,0 +1,34 @@
+{
+  "compile_options": {},
+  "inputs": {
+    "Q": {
+      "expected_sha256": "93ff6ec308c7cb42dbe06c02f96d09eeef12fd49bc35755951b6bc835c461df4",
+      "match": true,
+      "sha256": "93ff6ec308c7cb42dbe06c02f96d09eeef12fd49bc35755951b6bc835c461df4"
+    },
+    "cos": {
+      "expected_sha256": "de6c368993281fdf149604bf8cecd9e14df8f57df5c905332a3335938bdcc553",
+      "match": true,
+      "sha256": "de6c368993281fdf149604bf8cecd9e14df8f57df5c905332a3335938bdcc553"
+    },
+    "sin": {
+      "expected_sha256": "36af61d4bcf220ad99722d07307ab3dd68dd1a5a51a79e2f24c0daf22e084636",
+      "match": true,
+      "sha256": "36af61d4bcf220ad99722d07307ab3dd68dd1a5a51a79e2f24c0daf22e084636"
+    }
+  },
+  "outputs": {
+    "out/Q.tensor": "d64ea2dd08fa79b8eb6a3b7e18f97049197ac70f9efb9f836f13d967092b6ca6"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.519
+}

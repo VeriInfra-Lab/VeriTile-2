@@ -1,0 +1,2 @@
+FP_CONTROL {"kernel": "spinning_lock_kernel", "mode": "default", "enable_fp_fusion": true, "default_dot_input_precision": "tf32", "num_warps": 4, "num_stages": 3}
+FP_CONTROL {"kernel": "spinning_lock_kernel", "mode": "default", "enable_fp_fusion": true, "default_dot_input_precision": "tf32", "num_warps": 4, "num_stages": 3}

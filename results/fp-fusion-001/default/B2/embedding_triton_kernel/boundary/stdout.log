@@ -1,0 +1,1 @@
+FP_CONTROL {"kernel": "embedding_kernel_repaired", "mode": "default", "enable_fp_fusion": true, "default_dot_input_precision": "tf32", "num_warps": 4, "num_stages": 3}

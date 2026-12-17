@@ -1,0 +1,24 @@
+{
+  "compile_options": {},
+  "inputs": {
+    "input_ptr": {
+      "expected_sha256": "5356a51ee6aa496cfe332c5fdff8e2873e55c5673bb5e4c5592a783bd5788437",
+      "match": true,
+      "sha256": "5356a51ee6aa496cfe332c5fdff8e2873e55c5673bb5e4c5592a783bd5788437"
+    }
+  },
+  "outputs": {
+    "out/output_ptr.tensor": "5d0a5e82513b21aa5c634791512a1d46fea1f80a9bbd2eb02267fdba08587ae3"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.47
+}

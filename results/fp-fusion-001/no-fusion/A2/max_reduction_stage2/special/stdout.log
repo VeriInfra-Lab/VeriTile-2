@@ -1,0 +1,1 @@
+FP_CONTROL {"kernel": "max_kernel_2", "mode": "no-fusion", "enable_fp_fusion": false, "default_dot_input_precision": "tf32", "num_warps": 4, "num_stages": 3}

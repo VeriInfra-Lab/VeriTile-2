@@ -1,0 +1,1 @@
+FP_CONTROL {"kernel": "index_select_cat_bwd_repaired_kernel", "mode": "no-fusion", "enable_fp_fusion": false, "default_dot_input_precision": "tf32", "num_warps": 4, "num_stages": 3}

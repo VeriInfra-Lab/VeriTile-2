@@ -1,0 +1,1 @@
+FP_CONTROL {"kernel": "var_len_copy_kernel_triton_repaired", "mode": "no-fusion", "enable_fp_fusion": false, "default_dot_input_precision": "tf32", "num_warps": 4, "num_stages": 3}

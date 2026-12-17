@@ -1,0 +1,20 @@
+{
+  "compile_options": {},
+  "inputs": {},
+  "outputs": {
+    "out/C.tensor": "746b2ec444efcd8ad8c584a5284bcb891d00d3d648ddf2204e5951c38c642a3f",
+    "out/P.tensor": "284f95b3bc2f28c64a2005a283617c44f316bb71021375d86cfd9ff785623a9b",
+    "out/locks.tensor": "0ff4b8c82f58f7ee776077a972bd468ac18b5ecab40f421c78b71268950b3504"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.569
+}

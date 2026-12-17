@@ -1,0 +1,20 @@
+{
+  "compile_options": {
+    "enable_fp_fusion": false
+  },
+  "inputs": {},
+  "outputs": {
+    "out/out_ptr.tensor": "6a7ee0c1da4c5f90efd05908d65773e9d62c3abbb0208024350f1b93acbf0202"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.62
+}

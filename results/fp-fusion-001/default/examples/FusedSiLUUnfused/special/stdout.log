@@ -1,0 +1,3 @@
+FP_CONTROL {"kernel": "silu_gate", "mode": "default", "enable_fp_fusion": true, "default_dot_input_precision": "tf32", "num_warps": 4, "num_stages": 3}
+FP_CONTROL {"kernel": "silu_activation", "mode": "default", "enable_fp_fusion": true, "default_dot_input_precision": "tf32", "num_warps": 4, "num_stages": 3}
+FP_CONTROL {"kernel": "silu_residual", "mode": "default", "enable_fp_fusion": true, "default_dot_input_precision": "tf32", "num_warps": 4, "num_stages": 3}

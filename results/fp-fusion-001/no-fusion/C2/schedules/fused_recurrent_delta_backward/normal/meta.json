@@ -1,0 +1,55 @@
+{
+  "compile_options": {
+    "enable_fp_fusion": false
+  },
+  "inputs": {
+    "beta": {
+      "expected_sha256": "af2fce51d91001f392b2cf4309965506d591d3e2110d277d7bdd70272f755792",
+      "match": true,
+      "sha256": "af2fce51d91001f392b2cf4309965506d591d3e2110d277d7bdd70272f755792"
+    },
+    "dht": {
+      "expected_sha256": "f9542fe78deaffa539e2f5dccf96ca484e20f08f1ef2dfa1c6b4459ca4b1ab57",
+      "match": true,
+      "sha256": "f9542fe78deaffa539e2f5dccf96ca484e20f08f1ef2dfa1c6b4459ca4b1ab57"
+    },
+    "do": {
+      "expected_sha256": "d021019122bf02b056c8b48fa4afd1db1a8c8c7ee8d92ec3157f303d75494428",
+      "match": true,
+      "sha256": "d021019122bf02b056c8b48fa4afd1db1a8c8c7ee8d92ec3157f303d75494428"
+    },
+    "k": {
+      "expected_sha256": "0061dcc1ae2c4813b2c80cf4906dc7d75771d8cea73eb04f7fb418825d322d98",
+      "match": true,
+      "sha256": "0061dcc1ae2c4813b2c80cf4906dc7d75771d8cea73eb04f7fb418825d322d98"
+    },
+    "q": {
+      "expected_sha256": "1dd03e7ab7993d331fdbbe0472764123cd389c1a3e31c9e075f5dd2a22f3590d",
+      "match": true,
+      "sha256": "1dd03e7ab7993d331fdbbe0472764123cd389c1a3e31c9e075f5dd2a22f3590d"
+    },
+    "v": {
+      "expected_sha256": "7d1e599b688caa1f90f7478489bed3b2484fcfaca8729c3be3df661335fbeec1",
+      "match": true,
+      "sha256": "7d1e599b688caa1f90f7478489bed3b2484fcfaca8729c3be3df661335fbeec1"
+    }
+  },
+  "outputs": {
+    "out/dbeta.tensor": "c25b90c32be890fe3f16531485244439253c3b620b295bc7ecd54fbc8f17971f",
+    "out/dh0.tensor": "0e5115988e3b306b793c4b556ce1b6010cfa69abab955dc183d98e7d35e49792",
+    "out/dk.tensor": "b64277583ab7042e64a48c59aa811831003bd86a1b311d1682a1dfc8f03f039d",
+    "out/dq.tensor": "7a6592051f90a2084b59a7123dfcf0d1759c3f584c6e0671026549837180934d",
+    "out/dv.tensor": "8c39b42987acb7c177af7f36f86966860f6c28f26d32a8e0548be5886f5b5d2c"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.619
+}

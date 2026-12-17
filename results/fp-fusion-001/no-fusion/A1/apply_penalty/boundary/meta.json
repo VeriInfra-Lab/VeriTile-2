@@ -1,0 +1,36 @@
+{
+  "compile_options": {
+    "enable_fp_fusion": false
+  },
+  "inputs": {
+    "freqency_penalty": {
+      "expected_sha256": "f5ad97b266b62f6a8d0548215317479763bec60243ca31ac010e924e2a30ad96",
+      "match": true,
+      "sha256": "f5ad97b266b62f6a8d0548215317479763bec60243ca31ac010e924e2a30ad96"
+    },
+    "presence_penalty": {
+      "expected_sha256": "cbaaee5fec0fa9b1366c97e6a4e9afb0dc9010549bc6ea876fc13dd3d8655340",
+      "match": true,
+      "sha256": "cbaaee5fec0fa9b1366c97e6a4e9afb0dc9010549bc6ea876fc13dd3d8655340"
+    },
+    "repetition_penalty": {
+      "expected_sha256": "9c928320f8e02d3261fffb6fb91b04688ff1e2caf403e598b73767bcbaacdde0",
+      "match": true,
+      "sha256": "9c928320f8e02d3261fffb6fb91b04688ff1e2caf403e598b73767bcbaacdde0"
+    }
+  },
+  "outputs": {
+    "out/Logits.tensor": "09f8d968df8cc85517be67c73f9a842d6e60942444580e37d5bc57b9fabb40ca"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.469
+}
