@@ -12,24 +12,24 @@ open AlignedFire (Clean)
 def Waited2 (s : Config Cursor) (t : Nat) : Prop :=
   Occurrence.issued (lane t) (secondPending.head.emission (lane t)) ∈ s.history
 
-private structure Passing2 (s f : Config Cursor) (k : Nat) : Prop where
+private structure Passing2 (A : Nat) (s f : Config Cursor) (k : Nat) : Prop where
   cells : f.mem.cell = s.mem.cell
   regs : ∀ t, (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs
-  before : ∀ t < k, Waited2 f t ∧ f.pc (lane t) = some (.ready (released2 t))
-  after : ∀ t < 1024, k ≤ t → f.pc (lane t) = some (.ready (barrier2 t))
+  before : ∀ t < k, Waited2 f t ∧ f.pc (lane t) = some (.ready (released2 A t))
+  after : ∀ t < 1024, k ≤ t → f.pc (lane t) = some (.ready (barrier2 A t))
 
 /-- A run from the full arrival count with every lane at its second
 barrier. The history contains each fired acquire and all registers
 and memory cells are preserved through this crossing. -/
-theorem cross2 {x : Input} {cells : CellWrites} {s : Config Cursor}
-    (clean : Clean (kernel x cells) s 2048)
-    (ready : ∀ t < 1024, s.pc (lane t) = some (.ready (barrier2 t))) :
-    ∃ cs f, Run (kernel x cells) s cs f ∧ Clean (kernel x cells) f 2048 ∧
+theorem cross2 {A : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor}
+    (clean : Clean (kernel A x cells) s 2048)
+    (ready : ∀ t < 1024, s.pc (lane t) = some (.ready (barrier2 A t))) :
+    ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f 2048 ∧
       f.mem.cell = s.mem.cell ∧
       (∀ t, (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs) ∧
-      ∀ t < 1024, Waited2 f t ∧ f.pc (lane t) = some (.ready (released2 t)) := by
-  suffices advance : ∀ k ≤ 1024, ∃ cs f, Run (kernel x cells) s cs f ∧
-      Clean (kernel x cells) f 2048 ∧ Passing2 s f k by
+      ∀ t < 1024, Waited2 f t ∧ f.pc (lane t) = some (.ready (released2 A t)) := by
+  suffices advance : ∀ k ≤ 1024, ∃ cs f, Run (kernel A x cells) s cs f ∧
+      Clean (kernel A x cells) f 2048 ∧ Passing2 A s f k by
     obtain ⟨cs, f, run, cf, h⟩ := advance 1024 le_rfl
     exact ⟨cs, f, run, cf, h.cells, h.regs, h.before⟩
   intro k hk

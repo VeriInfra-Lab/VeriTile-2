@@ -29,8 +29,8 @@ def state (width : Nat) : DistState where
 
 def storage := v1SourceStorage .bf16 "prof" "in" "out" "loc" "psum" "sig" "recv" "send"
 
-def afterRead (v : Int) : Cursor :=
-  { resumePC Bool.false "loc" "psum" 2 storage with
+def afterRead (v : Int) (A : Nat := 2) : Cursor :=
+  { resumePC Bool.false "loc" "psum" A storage with
     returned := some (⟨siteReg (loadId Bool.false) "_result", .int, []⟩, [(0, .of .int v)]) }
 
 def readAt (t off : Nat) : Emission :=

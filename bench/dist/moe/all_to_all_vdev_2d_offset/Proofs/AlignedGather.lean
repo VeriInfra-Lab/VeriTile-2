@@ -19,24 +19,24 @@ set_option maxHeartbeats 1400000
 
 open AlignedFire (Clean)
 
-def NextRound (s : Config Cursor) (w i : Fin 32) : Prop :=
-  if w.val = 0 then s.pc (lane (tid w i)) = some (.ready afterSecondStore)
+def NextRound (A : Nat) (s : Config Cursor) (w i : Fin 32) : Prop :=
+  if w.val = 0 then s.pc (lane (tid w i)) = some (.ready (afterSecondStore A))
   else SecondInput w i (s.mem.view (lane (tid w i))) ∧
-    s.pc (lane (tid w i)) = some (.ready released)
+    s.pc (lane (tid w i)) = some (.ready (released A))
 
-structure Gathering (s f : Config Cursor) (k : Nat) : Prop where
+structure Gathering (A : Nat) (s f : Config Cursor) (k : Nat) : Prop where
   cells : f.mem.cell = s.mem.cell
   target : ∀ t, carried Bool.false (f.mem.view (lane t)).regs = carried Bool.false (s.mem.view (lane t)).regs
-  before : ∀ t < k, f.pc (lane t) = some (.ready (barrier2 t))
+  before : ∀ t < k, f.pc (lane t) = some (.ready (barrier2 A t))
   after : ∀ t, k ≤ t → f.pc (lane t) = s.pc (lane t) ∧
     (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs
 
 variable {s : Config Cursor} {x : Input} {cells : CellWrites}
 
-theorem gather (clean : Clean (kernel x cells) s 1024)
-    (startRound : ∀ w i, NextRound s w i) (k : Nat) (hk : k ≤ 1024) :
-    ∃ cs f, Run (kernel x cells) s cs f ∧ Clean (kernel x cells) f (1024 + k) ∧
-      Gathering s f k := by
+theorem gather {A : Nat} (clean : Clean (kernel A x cells) s 1024)
+    (startRound : ∀ w i, NextRound A s w i) (k : Nat) (hk : k ≤ 1024) :
+    ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f (1024 + k) ∧
+      Gathering A s f k := by
   induction k with
   | zero =>
     exact ⟨[],s,.nil _,clean,rfl,fun _ => rfl,fun _ h => (Nat.not_lt_zero _ h).elim,
@@ -44,7 +44,7 @@ theorem gather (clean : Clean (kernel x cells) s 1024)
   | succ k ih =>
     obtain ⟨_,m,left,cm,prev⟩ := ih (by omega)
     obtain ⟨w,i,rfl⟩ := split_tid k hk
-    have ready : NextRound m w i := by
+    have ready : NextRound A m w i := by
       obtain ⟨p,r⟩ := prev.after (tid w i) le_rfl
       have old := startRound w i
       unfold NextRound at *
@@ -71,22 +71,22 @@ theorem gather (clean : Clean (kernel x cells) s 1024)
       have old := prev.after t (by omega)
       exact ⟨active.1.trans old.1,active.2.trans old.2⟩
 
-theorem short_one (clean : Clean (kernel x cells) s 1024)
-    (startRound : ∀ w i, NextRound s w i) :
-    ∃ cs f, Run (kernel x cells) s cs f ∧ Clean (kernel x cells) f 2047 ∧
-      f.pc (lane 0) = some (.ready (barrier2 0)) ∧
-      ∀ m pend v, ¬ Fire (kernel x cells) f.toMachine
+theorem short_one {A : Nat} (clean : Clean (kernel A x cells) s 1024)
+    (startRound : ∀ w i, NextRound A s w i) :
+    ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f 2047 ∧
+      f.pc (lane 0) = some (.ready (barrier2 A 0)) ∧
+      ∀ m pend v, ¬ Fire (kernel A x cells) f.toMachine
         (secondPending.head.emission (lane 0)) m pend v := by
   obtain ⟨cs,f,run,cf,kept⟩ := gather clean startRound 1023 (by decide)
   exact ⟨cs,f,run,cf,kept.before 0 (by decide),fun _ _ _ => early_wait2 cf (by decide)⟩
 
-theorem next_barrier (clean : Clean (kernel x cells) s 1024)
-    (startRound : ∀ w i, NextRound s w i) :
-    ∃ cs f, Run (kernel x cells) s cs f ∧ Clean (kernel x cells) f 2048 ∧
+theorem next_barrier {A : Nat} (clean : Clean (kernel A x cells) s 1024)
+    (startRound : ∀ w i, NextRound A s w i) :
+    ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f 2048 ∧
       f.mem.cell = s.mem.cell ∧
       (∀ t, carried Bool.false (f.mem.view (lane t)).regs =
         carried Bool.false (s.mem.view (lane t)).regs) ∧
-      ∀ t < 1024, Waited2 f t ∧ f.pc (lane t) = some (.ready (released2 t)) := by
+      ∀ t < 1024, Waited2 f t ∧ f.pc (lane t) = some (.ready (released2 A t)) := by
   obtain ⟨_,m,left,cm,mid⟩ := gather clean startRound 1024 le_rfl
   obtain ⟨_,f,right,cf,mem,regs,allWait⟩ := cross2 cm mid.before
   exact ⟨_,f,append left right,cf,mem.trans mid.cells,fun t => by rw [regs,mid.target],allWait⟩

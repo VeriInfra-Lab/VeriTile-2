@@ -24,14 +24,14 @@ private theorem output_prefix (h : Domain width x) (mc : Represents width counts
 
 /-- The previous row contributes its padded end. Warp zero skips the
 load. The local prefix, carry and their sum all fit signed i32. -/
-theorem output_layout (h : Domain width x) (mc : Represents width counts x)
-    (head : Headroom 2 width counts) (w i : Fin 32) (active : i.val < width) :
+theorem output_layout {A : Nat} (ha : 1 < A) (h : Domain width x) (mc : Represents width counts x)
+    (head : Headroom A width counts) (w i : Fin 32) (active : i.val < width) :
     let v := total (x w) i.val
-    let carry := if w.val = 0 then 0 else (Route.rowStart 2 width counts w.val : Int)
-    v + carry = (Route.alignedScan 2 width counts (w.val * width + i.val) : Int) ∧
+    let carry := if w.val = 0 then 0 else (Route.rowStart A width counts w.val : Int)
+    v + carry = (Route.alignedScan A width counts (w.val * width + i.val) : Int) ∧
       FitsI32 v ∧ FitsI32 carry ∧ FitsI32 (v + carry) := by
-  have carry : (if w.val = 0 then 0 else (Route.rowStart 2 width counts w.val : Int)) =
-      (Route.rowStart 2 width counts w.val : Int) := by
+  have carry : (if w.val = 0 then 0 else (Route.rowStart A width counts w.val : Int)) =
+      (Route.rowStart A width counts w.val : Int) := by
     split
     · next hw => simp [hw, Route.rowStart]
     · rfl
@@ -40,7 +40,7 @@ theorem output_layout (h : Domain width x) (mc : Represents width counts x)
   refine ⟨?_, ?_⟩
   · obtain ⟨q,r⟩ := divmod_of (q := w.val) active
     rw [Route.alignedScan, q, r, Nat.cast_add, add_comm]
-  · have last := end_le (by decide : 1 < 2) width counts w
+  · have last := end_le ha width counts w
     have local_le := scan_mono (fun c => counts (w.val * width + c)) active.le
     unfold Headroom AlignedRows.total at head
     unfold AlignedRows.total at last
@@ -49,14 +49,14 @@ theorem output_layout (h : Domain width x) (mc : Represents width counts x)
 
 /-- Specialise the store value to the receiver layout for an exchange
 whose output counts are represented in this batch. -/
-theorem output_spec (p : Route) (input : Nat → Nat → Nat) (d : Nat) {x : Input}
+theorem output_spec {A : Nat} (ha : 1 < A) (p : Route) (input : Nat → Nat → Nat) (d : Nat) {x : Input}
     (h : Domain p.M x) (mc : Represents p.M (p.outSplits input d) x)
-    (head : Headroom 2 p.M (p.outSplits input d)) (w i : Fin 32) (active : i.val < p.M) :
+    (head : Headroom A p.M (p.outSplits input d)) (w i : Fin 32) (active : i.val < p.M) :
     let v := total (x w) i.val
-    let carry := if w.val = 0 then 0 else (Route.rowStart 2 p.M (p.outSplits input d) w.val : Int)
-    v + carry = (p.localOffSpec 2 input d (w.val * p.M + i.val) : Int) ∧
-      FitsI32 v ∧ FitsI32 carry ∧ FitsI32 (v + carry) :=
-  output_layout h mc head w i active
+    let carry := if w.val = 0 then 0 else (Route.rowStart A p.M (p.outSplits input d) w.val : Int)
+    v + carry = (p.localOffSpec A input d (w.val * p.M + i.val) : Int) ∧
+      FitsI32 v ∧ FitsI32 carry ∧ FitsI32 (v + carry) := by
+  simpa only [Route.localOffSpec, if_neg (not_le.mpr ha)] using output_layout ha h mc head w i active
 
 /-- The active output stores have distinct destinations. -/
 theorem output_addr_inj {w i w' i' : Fin 32} (a : i.val < width) (b : i'.val < width)

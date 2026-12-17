@@ -24,36 +24,36 @@ open ScanBridge (siteReg)
 variable {width : Nat} {x : Input} {counts : Nat → Nat}
   {s : Config Cursor} {cells : CellWrites}
 
-def PhaseReady (s : Config Cursor) (i : Fin 32) : Prop :=
-  s.pc (lane i.val) = some (.ready released) ∧ SecondInput 0 i (s.mem.view (lane i.val))
+def PhaseReady (A : Nat) (s : Config Cursor) (i : Fin 32) : Prop :=
+  s.pc (lane i.val) = some (.ready (released A)) ∧ SecondInput 0 i (s.mem.view (lane i.val))
 
-theorem scan_lane (h : Domain width x) (mc : Represents width counts x)
-    (head : AlignedBounds.Headroom 2 width counts)
-    (clean : Clean (kernel x cells) s 1024) (i : Fin 32) (pc : PhaseReady s i)
+theorem scan_lane {A : Nat} (ha : 1 < A) (h : Domain width x) (mc : Represents width counts x)
+    (head : AlignedBounds.Headroom A width counts)
+    (clean : Clean (kernel A x cells) s 1024) (i : Fin 32) (pc : PhaseReady A s i)
     (partialSum : s.mem.cell (slotAddr i) = .of .int (total (x i) width)) :
-    ∃ cs f, Run (kernel x cells) s cs f ∧ Clean (kernel x cells) f 1024 ∧
-      f.mem.cell (slotAddr i) = .of .int (Route.rowStart 2 width counts (i.val+1) : Int) ∧
+    ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f 1024 ∧
+      f.mem.cell (slotAddr i) = .of .int (Route.rowStart A width counts (i.val+1) : Int) ∧
       (∀ p, p ≠ slotAddr i → f.mem.cell p = s.mem.cell p) ∧ Others i.val s f ∧
-      f.pc (lane i.val) = some (.ready afterSecondStore) ∧
+      f.pc (lane i.val) = some (.ready (afterSecondStore A)) ∧
       carried Bool.false (f.mem.view (lane i.val)).regs =
         carried Bool.false (s.mem.view (lane i.val)).regs := by
   obtain ⟨ev,first,frame,ready,saved⟩ :=
-    second_load (AlignedOracle.oracle Bool.false x) pc.2
+    second_load (A := A) (AlignedOracle.oracle Bool.false x A) pc.2
   obtain ⟨m,left,cm,pm,view,other,_cells⟩ :=
-    load_cell (region := "psum") (off := i.val) (id := secondId) (next := secondResume)
+    load_cell (region := "psum") (off := i.val) (id := secondId) (next := secondResume A)
       clean pc.1 rfl partialSum first frame
-  obtain ⟨out,cut,frame',saved'⟩ := to_store h mc head ready
+  obtain ⟨out,cut,frame',saved'⟩ := to_store ha h mc head ready
   rw [← view] at cut frame'
   obtain ⟨f,right,cf,pf,rf,rest,stored,others⟩ :=
-    store_cell (id := secondStoreId) (w := i) (pc := loaded i (total (x i) width))
+    store_cell (id := secondStoreId) (w := i) (pc := loaded A i (total (x i) width))
       cm pm ⟨siteReg secondId "_result",_,rfl⟩ cut frame'
   exact ⟨_,f,append left right,cf,stored,fun p ne => (others p ne).trans (congrFun _cells p),
     other.trans rest,pf,by rw [rf]; exact saved'.trans saved⟩
 
-def PhaseResult (s f : Config Cursor) (counts : Nat → Nat) (width : Nat) (k : Nat) : Prop :=
+def PhaseResult (A : Nat) (s f : Config Cursor) (counts : Nat → Nat) (width : Nat) (k : Nat) : Prop :=
   (∀ i : Fin 32, i.val < k →
-    f.mem.cell (slotAddr i) = .of .int (Route.rowStart 2 width counts (i.val+1) : Int) ∧
-    f.pc (lane i.val) = some (.ready afterSecondStore)) ∧
+    f.mem.cell (slotAddr i) = .of .int (Route.rowStart A width counts (i.val+1) : Int) ∧
+    f.pc (lane i.val) = some (.ready (afterSecondStore A))) ∧
   (∀ p, (∀ i : Fin 32, i.val < k → p ≠ slotAddr i) → f.mem.cell p = s.mem.cell p) ∧
   (∀ t, k ≤ t → f.pc (lane t) = s.pc (lane t) ∧
     (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs) ∧
@@ -61,13 +61,13 @@ def PhaseResult (s f : Config Cursor) (counts : Nat → Nat) (width : Nat) (k : 
 
 /-- A single execution, one load and store per lane, with the other warps
 undisturbed. The bindings at phase entry are a hypothesis. -/
-theorem scan_warp (h : Domain width x) (mc : Represents width counts x)
-    (head : AlignedBounds.Headroom 2 width counts)
-    (clean : Clean (kernel x cells) s 1024) (ready : ∀ i, PhaseReady s i)
+theorem scan_warp {A : Nat} (ha : 1 < A) (h : Domain width x) (mc : Represents width counts x)
+    (head : AlignedBounds.Headroom A width counts)
+    (clean : Clean (kernel A x cells) s 1024) (ready : ∀ i, PhaseReady A s i)
     (slots : ∀ i, s.mem.cell (slotAddr i) = .of .int (total (x i) width))
     (k : Nat) (hk : k ≤ 32) :
-    ∃ cs f, Run (kernel x cells) s cs f ∧ Clean (kernel x cells) f 1024 ∧
-      PhaseResult s f counts width k := by
+    ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f 1024 ∧
+      PhaseResult A s f counts width k := by
   induction k with
   | zero =>
     exact ⟨[],s,.nil _,clean,fun _ h => (Nat.not_lt_zero _ h).elim,fun _ _ => rfl,
@@ -76,7 +76,7 @@ theorem scan_warp (h : Domain width x) (mc : Represents width counts x)
     let i : Fin 32 := ⟨k,hk⟩
     obtain ⟨_,m,left,cm,before,mem,afterReg,target⟩ := ih (by omega)
     obtain ⟨pc,regs⟩ := afterReg k le_rfl
-    have live : PhaseReady m i := by
+    have live : PhaseReady A m i := by
       refine ⟨pc.trans (ready i).1,?_⟩
       obtain ⟨a,b,c,d,e⟩ := (ready i).2
       constructor <;> rw [show i.val = k from rfl,regs] <;> assumption
@@ -84,7 +84,7 @@ theorem scan_warp (h : Domain width x) (mc : Represents width counts x)
       refine (mem _ ?_).trans (slots i)
       intro j hj
       simp [slotAddr,i,show k ≠ j.val by omega]
-    obtain ⟨_,f,right,cf,value,same,other,hit,kept⟩ := scan_lane h mc head cm i live cell
+    obtain ⟨_,f,right,cf,value,same,other,hit,kept⟩ := scan_lane ha h mc head cm i live cell
     refine ⟨_,f,append left right,cf,?_,?_,?_,?_⟩
     · intro j hj
       by_cases eq : j = i

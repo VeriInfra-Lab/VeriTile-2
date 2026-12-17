@@ -32,16 +32,16 @@ def outputResult : List Stmt :=
   [.assign .int [] (reg Bool.false "prefix_target") (.add .int .nil
     (.ref .int [] (reg Bool.false "prefix_target")) (.ref .int [] (siteReg outputId "_result")))]
 
-def outputStore : List Node :=
-  match secondBody.drop 3 with
+def outputStore (A : Nat) : List Node :=
+  match (secondBody A).drop 3 with
   | _ :: .branch _ yes _ :: _ => yes.drop 2
   | _ => []
 
-def outputTail : List Work := .code [] :: (bodyWork Bool.false "loc" "psum" 2 storage).tail
-def outputWork : List Work := .code outputStore :: outputTail
+def outputTail (A : Nat) : List Work := .code [] :: (bodyWork Bool.false "loc" "psum" A storage).tail
+def outputWork (A : Nat) : List Work := .code (outputStore A) :: outputTail A
 
-def outputResume (t : Nat) : Cursor :=
-  {outputPC t with work := .code [.code outputResult] :: outputWork}
+def outputResume (A t : Nat) : Cursor :=
+  {outputPC t with work := .code [.code outputResult] :: outputWork A}
 
 private def outCtrl := ((scanLayout Bool.false).ctrl ++ "_1_3") ++ "_0_11"
 
@@ -61,9 +61,9 @@ private def address : List Stmt :=
 private def previous : List Node :=
   [.code address, .site (mkLoadSite outputId storage), .code outputResult]
 
-private theorem split_output : secondBody.drop 3 =
+private theorem split_output {A : Nat} : (secondBody A).drop 3 =
     [.code validity,.branch (outCtrl ++ "_condition")
-      (.code positive :: .branch (outCtrl ++ "_0_0_condition") previous [] :: outputStore) []] := rfl
+      (.code positive :: .branch (outCtrl ++ "_0_0_condition") previous [] :: outputStore A) []] := rfl
 
 private theorem reg_ctrl (r suffix : String) : reg Bool.false r ≠ outCtrl ++ suffix := by
   intro e
@@ -77,7 +77,7 @@ private theorem reg_site (r : String) : reg Bool.false r ≠ siteReg outputId "_
 
 attribute [local simp] reg_ctrl reg_site
 
-variable {width : Nat} {w i : Fin 32} {v : Int} {s : BlockState} {ev : Prefix}
+variable {A width : Nat} {w i : Fin 32} {v : Int} {s : BlockState} {ev : Prefix}
 
 private theorem valid_lane (h : OutputRegs width w i v s) :
     ∃ out, Prefix.run ⟨s, []⟩ validity = some out ∧
@@ -122,24 +122,24 @@ private theorem address_row (h : OutputRegs width w i v ev.state) :
   · constructor <;> simp [a,BlockState.setReg,h.lane,h.len,h.task,h.base,h.target]
 
 private theorem enter_output (o : WarpPremiseOracle) {t : Nat} (ht : t < 1024) :
-    (released2 t).prepare (args cta 2 o t) s = visitWork (args cta 2 o t)
-      (.code (secondBody.drop 3) :: (bodyWork Bool.false "loc" "psum" 2 storage).tail)
+    (released2 A t).prepare (args cta 2 o t) s = visitWork (args cta 2 o t)
+      (.code ((secondBody A).drop 3) :: (bodyWork Bool.false "loc" "psum" A storage).tail)
       ⟨s,[]⟩ (outputPC t) := by
-  have enter : (released2 t).enter s = some s := rfl
+  have enter : (released2 A t).enter s = some s := rfl
   simp [Cursor.prepare,args,Agent.cta?,Agent.rankOf,cta,ht,enter]
   rfl
 
 /-- The loop has no remaining iterations or nodes outside the output arm. -/
 theorem visit_output_tail (a : LaunchArgs) (ev : Prefix) (pc : Cursor) :
-    visitWork a outputTail ev pc = some ⟨ev,none⟩ := by
+    visitWork a (outputTail A) ev pc = some ⟨ev,none⟩ := by
   simp [outputTail,bodyWork,visitWork,visitNodes,visitIterations]
 
 /-- An active lane in a later row first requests the preceding slot.
 This cut precedes the read and makes no assumption on its result. -/
 theorem output_load (o : WarpPremiseOracle) (h : OutputRegs width w i v s)
     (hw : 0 < w.val) (active : i.val < width) :
-    ∃ out : Prefix, (released2 (tid w i)).prepare (args cta 2 o (tid w i)) s =
-        some ⟨out,some (loadSiteGroup outputId (previousSlot w),outputResume (tid w i))⟩ ∧
+    ∃ out : Prefix, (released2 A (tid w i)).prepare (args cta 2 o (tid w i)) s =
+        some ⟨out,some (loadSiteGroup outputId (previousSlot w),outputResume A (tid w i))⟩ ∧
       out.state.mem = s.mem ∧ OutputRegs width w i v out.state := by
   obtain ⟨a,first,yes,m1,ha⟩ := valid_lane h
   obtain ⟨b,test,prior,m2,hb⟩ := positive_row ha
@@ -157,8 +157,8 @@ theorem output_load (o : WarpPremiseOracle) (h : OutputRegs width w i v s)
 /-- The first row needs no preceding slot and proceeds directly to the store. -/
 theorem output_zero (o : WarpPremiseOracle) (h : OutputRegs width 0 i v s)
     (active : i.val < width) :
-    ∃ out : Prefix, (released2 (tid 0 i)).prepare (args cta 2 o (tid 0 i)) s =
-        visitWork (args cta 2 o (tid 0 i)) outputWork out (outputPC (tid 0 i)) ∧
+    ∃ out : Prefix, (released2 A (tid 0 i)).prepare (args cta 2 o (tid 0 i)) s =
+        visitWork (args cta 2 o (tid 0 i)) (outputWork A) out (outputPC (tid 0 i)) ∧
       out.state.mem = s.mem ∧ OutputRegs width 0 i v out.state := by
   obtain ⟨a,first,yes,m1,ha⟩ := valid_lane h
   obtain ⟨b,test,prior,m2,hb⟩ := positive_row ha
@@ -166,7 +166,7 @@ theorem output_zero (o : WarpPremiseOracle) (h : OutputRegs width 0 i v s)
   rw [decide_eq_false (by decide : ¬ 0 < (0 : Fin 32).val)] at prior
   refine ⟨b,?_,m2.trans m1,hb⟩
   rw [enter_output o (by unfold tid; omega),split_output]
-  cases result : visitNodes (args cta 2 o (tid 0 i)) outputStore b (outputPC (tid 0 i)) with
+  cases result : visitNodes (args cta 2 o (tid 0 i)) (outputStore A) b (outputPC (tid 0 i)) with
   | none => simp [visitWork,visitNodes,visitNode,first,yes,test,prior,outputWork,result]
   | some action =>
     cases action <;> simp [visitWork,visitNodes,visitNode,first,yes,test,prior,outputWork,
@@ -175,7 +175,7 @@ theorem output_zero (o : WarpPremiseOracle) (h : OutputRegs width 0 i v s)
 /-- A masked lane finishes without requesting a load or store. -/
 theorem output_masked (o : WarpPremiseOracle) (h : OutputRegs width w i v s)
     (outside : width ≤ i.val) :
-    ∃ out : Prefix, (released2 (tid w i)).prepare (args cta 2 o (tid w i)) s =
+    ∃ out : Prefix, (released2 A (tid w i)).prepare (args cta 2 o (tid w i)) s =
         some ⟨out,none⟩ ∧ out.state.mem = s.mem ∧ OutputRegs width w i v out.state := by
   obtain ⟨out,first,yes,mem,live⟩ := valid_lane h
   rw [decide_eq_false (not_lt.mpr outside)] at yes

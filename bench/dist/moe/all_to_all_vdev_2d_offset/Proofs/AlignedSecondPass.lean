@@ -13,12 +13,12 @@ open AlignedEntry (args)
 set_option maxRecDepth 16000
 
 /-- Warp zero ran the row-total scan. The other warps skipped it. -/
-def barrier2 (t : Nat) : Cursor :=
-  { secondBarrier with warpStep := if t < 32 then 43 else 6 }
+def barrier2 (A : Nat) (t : Nat) : Cursor :=
+  { secondBarrier A with warpStep := if t < 32 then 43 else 6 }
 
 /-- Only the pending wait is removed before phase three. -/
-def released2 (t : Nat) : Cursor :=
-  { barrier2 t with work := (barrier2 t).work.tail }
+def released2 (A : Nat) (t : Nat) : Cursor :=
+  { barrier2 A t with work := (barrier2 A t).work.tail }
 
 /-- No choice of returned value, memory or pending list lets this wait
 fire before the CTA counter reaches its threshold. -/
@@ -36,21 +36,21 @@ theorem early_wait2 {l : Launch Cursor} {s : Config Cursor} {j t : Nat}
 set_option maxHeartbeats 1400000 in
 /-- At the threshold, issue and fire the actual acquire for this lane.
 The counter and data stay unchanged. Other lanes retain their cursors. -/
-theorem pass2 {x : Input} {cells : CellWrites} {s : Config Cursor} {t : Nat}
-    (ht : t < 1024) (pc : s.pc (lane t) = some (.ready (barrier2 t)))
-    (clean : AlignedFire.Clean (kernel x cells) s 2048) :
-    ∃ f rs ws, Run (kernel x cells) s [.agent (lane t), .agent (lane t)] f ∧
+theorem pass2 {A : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor} {t : Nat}
+    (ht : t < 1024) (pc : s.pc (lane t) = some (.ready (barrier2 A t)))
+    (clean : AlignedFire.Clean (kernel A x cells) s 2048) :
+    ∃ f rs ws, Run (kernel A x cells) s [.agent (lane t), .agent (lane t)] f ∧
       f.history = s.history ++ [.segment (lane t) rs ws,
         .issued (lane t) (secondPending.head.emission (lane t))] ∧
-      AlignedFire.Clean (kernel x cells) f 2048 ∧ f.mem.cell = s.mem.cell ∧
+      AlignedFire.Clean (kernel A x cells) f 2048 ∧ f.mem.cell = s.mem.cell ∧
       (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs ∧
-      Others t s f ∧ f.pc (lane t) = some (.ready (released2 t)) := by
-  let l := kernel x cells
-  let o := AlignedOracle.oracle Bool.false x
+      Others t s f ∧ f.pc (lane t) = some (.ready (released2 A t)) := by
+  let l := kernel A x cells
+  let o := AlignedOracle.oracle Bool.false x A
   let e := secondPending.head.emission (lane t)
   have prog : l.program (lane t) = agentProgramLocal (args cta 2 o t) := rfl
-  have cut : (barrier2 t).prepare (args cta 2 o t) (s.mem.view (lane t)) =
-      some ⟨⟨s.mem.view (lane t), []⟩, some (secondPending, released2 t)⟩ := by
+  have cut : (barrier2 A t).prepare (args cta 2 o t) (s.mem.view (lane t)) =
+      some ⟨⟨s.mem.view (lane t), []⟩, some (secondPending, released2 A t)⟩ := by
     simp [Cursor.prepare, args, Agent.cta?, Agent.rankOf, cta, ht]
     rfl
   obtain ⟨mid, rs, ws, first, h1, pend, waiting, mem, view, others⟩ :=

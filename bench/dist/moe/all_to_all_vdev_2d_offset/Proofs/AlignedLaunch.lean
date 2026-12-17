@@ -16,14 +16,14 @@ abbrev cta : Cta := ⟨0, [0]⟩
 abbrev lane (t : Nat) : Agent := .thread cta 0 t
 abbrev Shuffle := LanguageExtra.Shuffle → Nat → Nat → Nat → Int
 
-def start (E : Nat) : Cursor :=
+def start (E : Nat) (A : Nat := 2) : Cursor :=
   { work := [.code (v1CompiledAlignedNodes .bf16 "prof" "in" "out" "loc" "psum" "sig"
-      "recv" "send" 16 E 2 32 Bool.true Bool.false)], wholeSimt := Bool.true }
+      "recv" "send" 16 E A 32 Bool.true Bool.false)], wholeSimt := Bool.true }
 
-noncomputable def launch (E : Nat) (sh : Shuffle) (cells : CellWrites) : Launch Cursor where
+noncomputable def launch (E : Nat) (sh : Shuffle) (cells : CellWrites) (A : Nat := 2) : Launch Cursor where
   program a := agentProgramLocal { args 0 sh with agent := a }
   start a := match a with
-    | .thread c 0 t => if c = cta ∧ t < 1024 then some (start E) else none
+    | .thread c 0 t => if c = cta ∧ t < 1024 then some (start E A) else none
     | _ => none
   symm _ := Bool.true
   -- Match the flat D2 ScanWitnesses launch. Both prefixes are local to rank zero.

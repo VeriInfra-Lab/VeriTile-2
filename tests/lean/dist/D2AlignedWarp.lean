@@ -21,7 +21,7 @@ set_option maxHeartbeats 1800000
 private def input (width : Nat) (w i : Fin 32) : Int :=
   if i.val < width then ↑(w.val * width + i.val + 1) else 0
 
-private def o (width : Nat) := AlignedOracle.oracle Bool.false (input width)
+private def o (width : Nat) := AlignedOracle.oracle Bool.false (input width) 2
 private abbrev w : Fin 32 := 31
 
 private theorem bounded (width : Nat) (hi : width ≤ 32) :

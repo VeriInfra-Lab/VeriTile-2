@@ -27,7 +27,7 @@ theorem row (payloadType : SourceDType)
     (hn : s.regs .nat [] "N" = some (Tile.scalar 32))
     (ptr : s.regs .ptr [] "out_splits" = some (Tile.scalar (outs, 0))) :
     let t := warp.val * 32 + lane.val
-    let a := args cta n (oracle b x) t
+    let a := args cta n (oracle b x A) t
     let st := v1SourceStorage payloadType prof ins outs loc psum sig recv send
     let q := address cta outs width t
     let g := loadSiteGroup (loadId b) q
@@ -49,30 +49,30 @@ theorem row (payloadType : SourceDType)
   have ht : t < 1024 := by unfold t; omega
   have laneId : t % 32 = lane.val := by unfold t; omega
   obtain ⟨ev, ready, mem, prepared⟩ := compiled_entry_mem payloadType prof ins outs loc psum
-    sig recv send stride E A rankInRow b cta n (oracle b x) width t s rank ht ha hw rfl hm hn ptr
+    sig recv send stride E A rankInRow b cta n (oracle b x A) width t s rank ht ha hw rfl hm hn ptr
   have range : 0 < width ∧ width ≤ 32 := ⟨by omega, hw.2⟩
   have continueRow {out : Prefix} (live : Live b width t (x warp lane) out.state)
       (frame : out.state.mem = s.mem) :
       finish (visitWork a (shuffleWork b loc psum A st) out bodyPC) := by
-    have step := AlignedRow.execute (ev := out) (lane := lane) rank pid loc psum A st (oracle b x)
-      hw.1 hw.2 (x warp) nn lim (stages b x warp) live
+    have step := AlignedRow.execute (ev := out) (lane := lane) rank pid loc psum A st (oracle b x A)
+      hw.1 hw.2 (x warp) nn lim (stages b x warp A) live
     rw [frame] at step
     exact step
   constructor
   · intro active
     obtain ⟨bound, cut, before, regs, hit⟩ := active_load_regs ready range ht
-      (by omega) cta n (oracle b x) loc psum A st
+      (by omega) cta n (oracle b x A) loc psum A st
     refine ⟨bound, cut, prepared.trans hit, ?_⟩
     intro l m typed cell
     obtain ⟨fire,v,read,entered,out,enter,run,live,frame⟩ :=
       read_cell_live l m (.thread cta 0 t) q typed b loc psum A st cut.state regs
     have eq := Option.some.inj (read.symm.trans cell)
     subst v
-    exact ⟨fire, (AlignedResume.prepared (o := oracle b x) rank ht enter run).symm ▸
+    exact ⟨fire, (AlignedResume.prepared (o := oracle b x A) rank ht enter run).symm ▸
       continueRow (out := out) live (frame.trans (before.trans mem))⟩
   · intro masked
     obtain ⟨out, live, frame, skip⟩ := inactive_work_live ready range ht
-      (by omega) cta n (oracle b x) loc psum A st
+      (by omega) cta n (oracle b x A) loc psum A st
     have eq : first = _ := prepared.trans skip
     rw [eq]
     apply continueRow (out := out) _ (frame.trans mem)

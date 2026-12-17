@@ -16,21 +16,21 @@ open private cells from bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedS
 set_option maxRecDepth 16000
 set_option maxHeartbeats 1400000
 
-variable {x : Input} {cw : CellWrites} {s : Config Cursor} {t : Nat}
+variable {A : Nat} {x : Input} {cw : CellWrites} {s : Config Cursor} {t : Nat}
   {width : Nat} {w i : Fin 32} {v : Int} {pc : Cursor} {out : Prefix}
 
 /-- Run the last segment of the masked or post-store path. The lack of
 a next site makes the actual agent program retire this lane. -/
-private theorem output_halt (clean : Clean (kernel x cw) s 2048)
+private theorem output_halt (clean : Clean (kernel A x cw) s 2048)
     (ready : s.pc (lane t) = some (.ready pc)) (ret : pc.returned = none)
     (enter : pc.enter (s.mem.view (lane t)) = some (s.mem.view (lane t)))
-    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x) t)
+    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x A) t)
       (s.mem.view (lane t)) = some ⟨out, none⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :
-    ∃ f, Run (kernel x cw) s [.agent (lane t)] f ∧ Clean (kernel x cw) f 2048 ∧
+    ∃ f, Run (kernel A x cw) s [.agent (lane t)] f ∧ Clean (kernel A x cw) f 2048 ∧
       f.pc (lane t) = none ∧ f.mem.cell = s.mem.cell := by
-  let a := args cta 2 (AlignedOracle.oracle Bool.false x) t
-  let l := kernel x cw
+  let a := args cta 2 (AlignedOracle.oracle Bool.false x A) t
+  let l := kernel A x cw
   let seg := (agentProgramLocal a).segment pc
   let post := s.mem.setView (lane t) out.state
   have hp : prepareLocal a pc s.mem = some ⟨out, none⟩ := cut
@@ -60,20 +60,20 @@ private theorem output_halt (clean : Clean (kernel x cw) s 2048)
 
 /-- Issue the address and value computed by the cursor, fire the actual
 store, and retire. The cell equalities use both CellWrites readback laws. -/
-private theorem output_commit (clean : Clean (kernel x cw) s 2048)
+private theorem output_commit (clean : Clean (kernel A x cw) s 2048)
     (ready : s.pc (lane (tid w i)) = some (.ready pc))
     (ret : pc.returned = none ∨ ∃ (r : RegName) (u : Int),
       pc.returned = some (⟨r, .int, []⟩, [(0, .of .int u)]))
-    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x) (tid w i))
+    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x A) (tid w i))
       (s.mem.view (lane (tid w i))) = some ⟨out, some
-        (storeSiteGroup outputStoreId (outputAddr width w i) v, outputNext (tid w i))⟩)
+        (storeSiteGroup outputStoreId (outputAddr width w i) v, outputNext A (tid w i))⟩)
     (mem : out.state.mem = (s.mem.view (lane (tid w i))).mem) :
-    ∃ f, Run (kernel x cw) s
+    ∃ f, Run (kernel A x cw) s
         [.agent (lane (tid w i)), .agent (lane (tid w i)), .agent (lane (tid w i))] f ∧
-      Clean (kernel x cw) f 2048 ∧ f.pc (lane (tid w i)) = none ∧
+      Clean (kernel A x cw) f 2048 ∧ f.pc (lane (tid w i)) = none ∧
       f.mem.cell (outputAddr width w i) = .of .int v ∧
       ∀ q, q ≠ outputAddr width w i → f.mem.cell q = s.mem.cell q := by
-  let l := kernel x cw
+  let l := kernel A x cw
   let t := tid w i
   let q := outputAddr width w i
   obtain ⟨m, rs, ws, issue, hist, pend, wait, same, _, _⟩ := AlignedSegment.issue
@@ -88,14 +88,14 @@ private theorem output_commit (clean : Clean (kernel x cw) s 2048)
     .store (lane t) q (.atomic .gpu .relaxed) (.of .int v)
   obtain ⟨g, fire, hist', empty, atPC, post, _⟩ :=
     AlignedFire.one wait rfl (pend.trans clean.1) (eq.symm ▸ clean.2.1) access fired
-  have parked : g.pc (lane t) = some (.ready (outputNext t)) := atPC
+  have parked : g.pc (lane t) = some (.ready (outputNext A t)) := atPC
   have good : Clean l g 2048 := by
     apply AlignedFire.advance (t := t) (rs := rs) (ws := ws) (e := e) clean _ empty .access
     rw [hist', hist, List.append_assoc]
     rfl
   have ht : t < 1024 := by unfold t tid; omega
   obtain ⟨f, finish, done, stopped, frame⟩ :=
-    output_halt good parked rfl rfl (output_finish _ ht _) rfl
+    output_halt good parked rfl rfl (output_finish (A := A) _ ht _) rfl
   refine ⟨f, .cons issue (.cons fire finish), done, stopped, ?_, ?_⟩
   · rw [frame, post, cw.read_same]
   · intro p ne
@@ -119,9 +119,9 @@ private theorem group_regs {l : Launch Cursor} {a : Agent} {m n : Machine}
     split <;> first | rfl | exact frame _ _ _
 
 private theorem segment_regs {m n : DistState} (a : Agent) (ne : a ≠ lane t)
-    (run : ((kernel x cw).program (lane t) |>.segment pc).run m = some n) :
+    (run : ((kernel A x cw).program (lane t) |>.segment pc).run m = some n) :
     (n.view a).regs = (m.view a).regs := by
-  let arg := args cta 2 (AlignedOracle.oracle Bool.false x) t
+  let arg := args cta 2 (AlignedOracle.oracle Bool.false x A) t
   change ((agentProgramLocal arg).segment pc).run m = some n at run
   simp only [agentProgramLocal, Segment.ofStmts] at run
   obtain ⟨cut, _, more⟩ := Option.bind_eq_some_iff.mp run
@@ -143,7 +143,7 @@ private theorem segment_regs {m n : DistState} (a : Agent) (ne : a ≠ lane t)
 
 /-- A schedule that only advances one lane of this launch preserves
 all other agents' cursors and visible registers, including other CTAs. -/
-theorem output_frame {cs : Schedule} {f : Config Cursor} (run : Run (kernel x cw) s cs f)
+theorem output_frame {cs : Schedule} {f : Config Cursor} (run : Run (kernel A x cw) s cs f)
     (only : ∀ c ∈ cs, c = .agent (lane t)) (a : Agent) (ne : a ≠ lane t) :
     f.pc a = s.pc a ∧ (f.mem.view a).regs = (s.mem.view a).regs := by
   induction run with
@@ -168,11 +168,11 @@ def outputChoices (width : Nat) (w i : Fin 32) : Schedule :=
 /-- From a released lane, run to termination. A masked lane preserves
 all cells. Warp zero writes its local prefix directly. Other active
 warps first fire the load from the previous row's partial-sum slot. -/
-theorem output_run_all (clean : Clean (kernel x cw) s 2048)
-    (pc : s.pc (lane (tid w i)) = some (.ready (released2 (tid w i))))
+theorem output_run_all (clean : Clean (kernel A x cw) s 2048)
+    (pc : s.pc (lane (tid w i)) = some (.ready (released2 A (tid w i))))
     (regs : OutputRegs width w i v (s.mem.view (lane (tid w i)))) (add : Int)
     (previous : 0 < w.val → s.mem.cell (previousSlot w) = .of .int add) :
-    ∃ f, Run (kernel x cw) s (outputChoices width w i) f ∧ Clean (kernel x cw) f 2048 ∧
+    ∃ f, Run (kernel A x cw) s (outputChoices width w i) f ∧ Clean (kernel A x cw) f 2048 ∧
       f.pc (lane (tid w i)) = none ∧ (∀ a, a ≠ lane (tid w i) → f.pc a = s.pc a ∧ (f.mem.view a).regs = (s.mem.view a).regs) ∧
       (∀ q, q ≠ outputAddr width w i → f.mem.cell q = s.mem.cell q) ∧
       (i.val < width → f.mem.cell (outputAddr width w i) =
@@ -181,31 +181,31 @@ theorem output_run_all (clean : Clean (kernel x cw) s 2048)
   have only : ∀ c ∈ outputChoices width w i, c = .agent (lane (tid w i)) := by
     intro c hc
     exact (List.mem_replicate.mp hc).2
-  let o := AlignedOracle.oracle Bool.false x
+  let o := AlignedOracle.oracle Bool.false x A
   by_cases active : i.val < width
   · by_cases zero : w.val = 0
     · have eq : w = 0 := Fin.ext zero
       subst w
-      obtain ⟨out, cut, mem⟩ := output_store_zero o regs active
+      obtain ⟨out, cut, mem⟩ := output_store_zero (A := A) o regs active
       obtain ⟨f, run, good, stop, value, frame⟩ :=
         output_commit clean pc (.inl rfl) cut mem
-      have mov : Run (kernel x cw) s (outputChoices width 0 i) f := by
+      have mov : Run (kernel A x cw) s (outputChoices width 0 i) f := by
         simp only [outputChoices, if_pos active, if_pos zero]
         exact run
       exact ⟨f, mov, good, stop, output_frame mov only, frame, fun _ => value,
         fun h => (active.not_ge h).elim⟩
     · have pos : 0 < w.val := by omega
-      obtain ⟨out, cut, mem, kept⟩ := output_load o regs pos active
+      obtain ⟨out, cut, mem, kept⟩ := output_load (A := A) o regs pos active
       obtain ⟨mid, read, safe, next, view, _, same⟩ :=
         load_cell (region := "psum") (off := w.val - 1) (id := outputId)
-          (next := outputResume (tid w i)) clean pc rfl (previous pos) cut mem
+          (next := outputResume A (tid w i)) clean pc rfl (previous pos) cut mem
       have live : OutputRegs width w i v (mid.mem.view (lane (tid w i))) := view.symm ▸ kept
-      have loaded : mid.pc (lane (tid w i)) = some (.ready (outputLoaded w i add)) := next
-      obtain ⟨result, write, keep⟩ := output_store o live add
+      have loaded : mid.pc (lane (tid w i)) = some (.ready (outputLoaded A w i add)) := next
+      obtain ⟨result, write, keep⟩ := output_store (A := A) o live add
       obtain ⟨f, run, good, stop, value, frame⟩ :=
         output_commit safe loaded (.inr ⟨ScanBridge.siteReg outputId "_result", add, rfl⟩)
           write keep
-      have mov : Run (kernel x cw) s (outputChoices width w i) f := by
+      have mov : Run (kernel A x cw) s (outputChoices width w i) f := by
         simp only [outputChoices, if_pos active, if_neg zero]
         exact append read run
       refine ⟨f, mov, good, stop, output_frame mov only, ?_, ?_,
@@ -215,20 +215,20 @@ theorem output_run_all (clean : Clean (kernel x cw) s 2048)
       · intro _
         rw [if_neg zero]
         exact value
-  · obtain ⟨out, cut, mem, _⟩ := output_masked o regs (not_lt.mp active)
+  · obtain ⟨out, cut, mem, _⟩ := output_masked (A := A) o regs (not_lt.mp active)
     obtain ⟨f, run, good, stop, frame⟩ := output_halt clean pc rfl rfl cut mem
-    have mov : Run (kernel x cw) s (outputChoices width w i) f := by
+    have mov : Run (kernel A x cw) s (outputChoices width w i) f := by
       simp only [outputChoices, if_neg active]
       exact run
     exact ⟨f, mov, good, stop, output_frame mov only, fun q _ => congrFun frame q,
       fun h => (active h).elim, fun _ => frame⟩
 
 /-- Lane-indexed form for composing a sweep over the 1024 lanes. -/
-theorem output_run (clean : Clean (kernel x cw) s 2048)
-    (pc : s.pc (lane (tid w i)) = some (.ready (released2 (tid w i))))
+theorem output_run (clean : Clean (kernel A x cw) s 2048)
+    (pc : s.pc (lane (tid w i)) = some (.ready (released2 A (tid w i))))
     (regs : OutputRegs width w i v (s.mem.view (lane (tid w i)))) (add : Int)
     (previous : 0 < w.val → s.mem.cell (previousSlot w) = .of .int add) :
-    ∃ cs f, Run (kernel x cw) s cs f ∧ Clean (kernel x cw) f 2048 ∧
+    ∃ cs f, Run (kernel A x cw) s cs f ∧ Clean (kernel A x cw) f 2048 ∧
       f.pc (lane (tid w i)) = none ∧ Others (tid w i) s f ∧
       (∀ q, q ≠ outputAddr width w i → f.mem.cell q = s.mem.cell q) ∧
       (i.val < width → f.mem.cell (outputAddr width w i) =

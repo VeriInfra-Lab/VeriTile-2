@@ -23,16 +23,16 @@ def Returned (pc : Cursor) : Prop :=
   pc.returned = none ∨ ∃ (r : RegName) (v : Int),
     pc.returned = some (⟨r,.int,[]⟩, [(0,.of .int v)])
 
-theorem arrive {x : Input} {cells : CellWrites} {s : Config Cursor} {t j : Nat}
-    {pc next : Cursor} {out : Prefix} (clean : Clean (kernel x cells) s j)
+theorem arrive {A : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor} {t j : Nat}
+    {pc next : Cursor} {out : Prefix} (clean : Clean (kernel A x cells) s j)
     (ready : s.pc (lane t) = some (.ready pc)) (ret : Returned pc)
-    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x) t)
+    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x A) t)
       (s.mem.view (lane t)) = some ⟨out,some (arrival cta,next)⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :
-    ∃ f, Run (kernel x cells) s [.agent (lane t),.agent (lane t)] f ∧
-      Clean (kernel x cells) f (j+1) ∧ f.pc (lane t) = some (.ready next) ∧
+    ∃ f, Run (kernel A x cells) s [.agent (lane t),.agent (lane t)] f ∧
+      Clean (kernel A x cells) f (j+1) ∧ f.pc (lane t) = some (.ready next) ∧
       (f.mem.view (lane t)).regs = out.state.regs ∧ Others t s f ∧ f.mem.cell = s.mem.cell := by
-  let l := kernel x cells
+  let l := kernel A x cells
   obtain ⟨m,rs,ws,issue,hist,pend,wait,same,view,other⟩ := AlignedSegment.issue
     (l := l) rfl (fun _ => rfl) ready clean.2.1 ret rfl cut mem
   have eq : m.trace = s.trace := by simp [Machine.trace,hist,Occurrence.event?]

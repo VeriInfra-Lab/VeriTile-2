@@ -23,9 +23,9 @@ private theorem remains_idle {l : Launch Cursor} {s f : Config Cursor} {cs : Sch
       · exact (Function.update_of_ne eq _ _).trans idle
     | deliver => exact idle
 
-private theorem retired {x : Input} {cw : CellWrites} {m : DistState} {cs} {f : Config Cursor}
-    (run : Run (kernel x cw) ((kernel x cw).initial m) cs f)
-    (cl : Clean (kernel x cw) f 2048) (stopped : ∀ t < 1024, f.pc (lane t) = none) :
+private theorem retired {A : Nat} {x : Input} {cw : CellWrites} {m : DistState} {cs} {f : Config Cursor}
+    (run : Run (kernel A x cw) ((kernel A x cw).initial m) cs f)
+    (cl : Clean (kernel A x cw) f 2048) (stopped : ∀ t < 1024, f.pc (lane t) = none) :
     Complete f := by
   refine ⟨?_,by simp [cl.1]⟩
   intro a
@@ -44,21 +44,21 @@ private theorem retired {x : Input} {cw : CellWrites} {m : DistState} {cs} {f : 
 
 /-- Both waits and the terminal state belong to one schedule. No
 hardware or arbitrary interleaving property is asserted. -/
-theorem complete_scan {m : DistState} {x : Input} {width : Nat} {counts : Nat → Nat}
+theorem complete_scan {A : Nat} (ha : 1 < A) {m : DistState} {x : Input} {width : Nat} {counts : Nat → Nat}
     (cells : CellWrites) (h : Domain width x) (mc : Represents width counts x)
-    (head : AlignedBounds.Headroom 2 width counts) (init : Entry width x m) :
-    let l := kernel x cells
+    (head : AlignedBounds.Headroom A width counts) (init : Entry width x m) :
+    let l := kernel A x cells
     ∃ cs s ds u es f, Run l (l.initial m) cs s ∧ (∀ t < 1024, Waited s t) ∧
       Run l s ds u ∧ (∀ t < 1024, Waited2 u t) ∧ Run l u es f ∧
       Complete f ∧ Clean l f 2048 ∧ Inputs width x f.mem ∧
       (∀ i : Fin 32, f.mem.cell (slotAddr i) =
-        .of .int (Route.rowStart 2 width counts (i.val + 1) : Int)) ∧
+        .of .int (Route.rowStart A width counts (i.val + 1) : Int)) ∧
       ∀ w i : Fin 32, i.val < width → f.mem.cell (outputAddr width w i) =
-        .of .int (Route.alignedScan 2 width counts (w.val * width + i.val) : Int) := by
+        .of .int (Route.alignedScan A width counts (w.val * width + i.val) : Int) := by
   obtain ⟨cs,s,ds,u,first,one,_,second,cu,input,slots,regs,two⟩ :=
-    second_barrier cells h mc head init
+    second_barrier ha cells h mc head init
   obtain ⟨es,f,last,cf,stopped,stored,frame⟩ :=
-    output_sweep h mc head cu slots (fun t ht => (two t ht).2) regs
+    output_sweep ha h mc head cu slots (fun t ht => (two t ht).2) regs
   have done := retired (append first (append second last)) cf stopped
   refine ⟨cs,s,ds,u,es,f,first,one,second,fun t ht => (two t ht).1,last,done,cf,?_,?_,stored⟩
   · intro w i hi
@@ -71,15 +71,15 @@ theorem complete_scan {m : DistState} {x : Input} {width : Nat} {counts : Nat �
 /-- Composition for a receiver whose output counts match the batch.
 The scan is local to rank zero in a two-rank launch. The layout
 parameters describe the input table, independently of this launch. -/
-theorem complete_offsets (p : Route) (input : Nat → Nat → Nat) (d : Nat)
+theorem complete_offsets {A : Nat} (ha : 1 < A) (p : Route) (input : Nat → Nat → Nat) (d : Nat)
     {m : DistState} {x : Input} (cells : CellWrites) (h : Domain p.M x)
     (hn : p.nsplits = 32 * p.M) (mc : Represents p.M (p.outSplits input d) x)
-    (head : AlignedBounds.Headroom 2 p.M (p.outSplits input d)) (init : Entry p.M x m) :
-    let l := kernel x cells
+    (head : AlignedBounds.Headroom A p.M (p.outSplits input d)) (init : Entry p.M x m) :
+    let l := kernel A x cells
     ∃ cs f, Run l (l.initial m) cs f ∧ Complete f ∧
       ∀ k < p.nsplits, f.mem.cell ⟨.global 0,"loc",k⟩ =
-        .of .int (p.localOffSpec 2 input d k : Int) := by
-  obtain ⟨_,_,_,_,_,f,a,_,b,_,c,done,_,_,_,stored⟩ := complete_scan cells h mc head init
+        .of .int (p.localOffSpec A input d k : Int) := by
+  obtain ⟨_,_,_,_,_,f,a,_,b,_,c,done,_,_,_,stored⟩ := complete_scan ha cells h mc head init
   refine ⟨_,f,append a (append b c),done,?_⟩
   intro k hk
   rw [hn] at hk
@@ -91,7 +91,7 @@ theorem complete_offsets (p : Route) (input : Nat → Nat → Nat) (d : Nat)
   have result := stored w i (Nat.mod_lt k pos)
   unfold outputAddr at result
   rw [eq] at result
-  exact result
+  simpa only [Route.localOffSpec, if_neg (not_le.mpr ha)] using result
 
 #axiomsClean remains_idle
 /--

@@ -23,8 +23,8 @@ def vector (width : Nat) (w j : Fin 32) : Int :=
 
 def sh (width : Nat) : Shuffle := (AlignedOracle.oracle Bool.false (vector width)).shuffle
 
-def after : Cursor :=
-  { AlignedPartial.pc with work := [.code [], .code []] ++ tailWork Bool.false "loc" "psum" 2 storage }
+def after (A : Nat := 2) : Cursor :=
+  { AlignedPartial.pc with work := [.code [], .code []] ++ tailWork Bool.false "loc" "psum" A storage }
 
 def Committed (width t off warp : Nat) (excl incl : Int) (cells : CellWrites) : Prop :=
   let l := launch width (sh width) cells

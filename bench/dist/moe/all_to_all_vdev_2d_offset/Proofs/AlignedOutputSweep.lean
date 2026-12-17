@@ -11,14 +11,14 @@ open OffsetLayout AlignedRow
 open AlignedLaunch (lane)
 open AlignedFire (Clean)
 
-private structure Swept (width : Nat) (counts : Nat → Nat)
+private structure Swept (A width : Nat) (counts : Nat → Nat)
     (s f : Config Cursor) (k : Nat) : Prop where
   stopped : ∀ t < k, f.pc (lane t) = none
   future : ∀ t < 1024, k ≤ t → f.pc (lane t) = s.pc (lane t) ∧
     (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs
   stored : ∀ w i : Fin 32, i.val < width → tid w i < k →
     f.mem.cell (outputAddr width w i) = .of .int
-      (Route.alignedScan 2 width counts (w.val * width + i.val) : Int)
+      (Route.alignedScan A width counts (w.val * width + i.val) : Int)
   frame : ∀ q, (∀ w i : Fin 32, i.val < width → q ≠ outputAddr width w i) →
     f.mem.cell q = s.mem.cell q
 
@@ -26,21 +26,21 @@ set_option maxHeartbeats 1400000 in
 /-- From the second barrier's released cursors, one run retires all
 1024 lanes and commits every active local offset. The frame is relative
 to the start of this phase, including the preceding partial sums. -/
-theorem output_sweep {width : Nat} {x : Input} {counts : Nat → Nat} {cw : CellWrites}
+theorem output_sweep {A width : Nat} (ha : 1 < A) {x : Input} {counts : Nat → Nat} {cw : CellWrites}
     {s : Config Cursor} (h : Domain width x) (mc : Represents width counts x)
-    (head : AlignedBounds.Headroom 2 width counts) (clean : Clean (kernel x cw) s 2048)
+    (head : AlignedBounds.Headroom A width counts) (clean : Clean (kernel A x cw) s 2048)
     (slots : ∀ i : Fin 32, s.mem.cell (slotAddr i) =
-      .of .int (Route.rowStart 2 width counts (i.val + 1) : Int))
-    (ready : ∀ t < 1024, s.pc (lane t) = some (.ready (released2 t)))
+      .of .int (Route.rowStart A width counts (i.val + 1) : Int))
+    (ready : ∀ t < 1024, s.pc (lane t) = some (.ready (released2 A t)))
     (regs : ∀ w i, OutputRegs width w i (total (x w) i.val) (s.mem.view (lane (tid w i)))) :
-    ∃ cs f, Run (kernel x cw) s cs f ∧ Clean (kernel x cw) f 2048 ∧
+    ∃ cs f, Run (kernel A x cw) s cs f ∧ Clean (kernel A x cw) f 2048 ∧
       (∀ t < 1024, f.pc (lane t) = none) ∧
       (∀ w i : Fin 32, i.val < width → f.mem.cell (outputAddr width w i) =
-        .of .int (Route.alignedScan 2 width counts (w.val * width + i.val) : Int)) ∧
+        .of .int (Route.alignedScan A width counts (w.val * width + i.val) : Int)) ∧
       ∀ q, (∀ w i : Fin 32, i.val < width → q ≠ outputAddr width w i) →
         f.mem.cell q = s.mem.cell q := by
-  suffices advance : ∀ k ≤ 1024, ∃ cs f, Run (kernel x cw) s cs f ∧
-      Clean (kernel x cw) f 2048 ∧ Swept width counts s f k by
+  suffices advance : ∀ k ≤ 1024, ∃ cs f, Run (kernel A x cw) s cs f ∧
+      Clean (kernel A x cw) f 2048 ∧ Swept A width counts s f k by
     obtain ⟨cs, f, run, cf, inv⟩ := advance 1024 le_rfl
     exact ⟨cs, f, run, cf, inv.stopped, fun w i a => inv.stored w i a (by unfold tid; omega),
       inv.frame⟩
@@ -62,7 +62,7 @@ theorem output_sweep {width : Nat} {x : Input} {counts : Nat → Nat} {cw : Cell
       · exact r.base
       · exact r.target
     have previous (pos : 0 < w.val) :
-        m.mem.cell (previousSlot w) = .of .int (Route.rowStart 2 width counts w.val : Int) := by
+        m.mem.cell (previousSlot w) = .of .int (Route.rowStart A width counts w.val : Int) := by
       rw [inv.frame _ (by simp [previousSlot, slotAddr, outputAddr])]
       unfold previousSlot
       rw [slots]
@@ -85,7 +85,7 @@ theorem output_sweep {width : Nat} {x : Input} {counts : Nat → Nat} {cw : Cell
         have ib : b = i := Fin.ext (by omega)
         subst a b
         rw [write active]
-        have value := (output_layout h mc head w i active).1
+        have value := (output_layout ha h mc head w i active).1
         by_cases zero : w.val = 0 <;> simp [zero] at value ⊢ <;> rw [value]
       · have old := inv.stored a b active (by omega)
         by_cases on : i.val < width

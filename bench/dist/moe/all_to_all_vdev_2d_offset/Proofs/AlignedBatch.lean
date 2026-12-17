@@ -18,10 +18,10 @@ set_option maxHeartbeats 1400000
 
 abbrev Input := Fin 32 → WarpVec Int
 
-noncomputable def kernel (x : Input) (cells : CellWrites) : Launch Cursor :=
-  AlignedLaunch.launch 32 (AlignedOracle.oracle Bool.false x).shuffle cells
+noncomputable def kernel (A : Nat) (x : Input) (cells : CellWrites) : Launch Cursor :=
+  AlignedLaunch.launch 32 (AlignedOracle.oracle Bool.false x A).shuffle cells A
 
-def barrier := nextPC cta Bool.false "loc" "psum" 2 storage
+def barrier (A : Nat) : Cursor := nextPC cta Bool.false "loc" "psum" A storage
 def slotAddr (r : Fin 32) : Addr := ⟨.global 0,"psum",r.val⟩
 def source (width : Nat) (w i : Fin 32) : Addr := ⟨.global 0,"out",w.val * width + i.val⟩
 def tid (w i : Fin 32) := w.val * 32 + i.val
@@ -36,12 +36,12 @@ structure Domain (width : Nat) (x : Input) : Prop where
 def Inputs (width : Nat) (x : Input) (m : DistState) : Prop :=
   ∀ w i : Fin 32, i.val < width → m.cell (source width w i) = .of .int (x w i)
 
-def Fresh (width : Nat) (s : Config Cursor) (t : Nat) : Prop :=
-  s.pc (lane t) = some (.ready (start 32)) ∧
+def Fresh (A width : Nat) (s : Config Cursor) (t : Nat) : Prop :=
+  s.pc (lane t) = some (.ready (start 32 A)) ∧
   (s.mem.view (lane t)).regs = (initial width).regs
 
-def Parked (width : Nat) (x : Input) (s : Config Cursor) (w i : Fin 32) : Prop :=
-  s.pc (lane (tid w i)) = some (.ready barrier) ∧
+def Parked (A width : Nat) (x : Input) (s : Config Cursor) (w i : Fin 32) : Prop :=
+  s.pc (lane (tid w i)) = some (.ready (barrier A)) ∧
   (s.mem.view (lane (tid w i))).regs .int [] dest = some (Tile.scalar (total (x w) i.val)) ∧
   ∃ b : BlockState, (s.mem.view (lane (tid w i))).regs = b.regs ∧ RowRegs Bool.false width (tid w i) b
 
@@ -58,17 +58,17 @@ def Effect (width : Nat) (x : Input) (w i : Fin 32) (s f : Config Cursor) : Prop
   (i.val + 1 = width → f.mem.cell (slotAddr w) = .of .int (total (x w) width)) ∧
   (i.val + 1 ≠ width → f.mem.cell = s.mem.cell)
 
-structure Inv (width : Nat) (x : Input) (j : Nat) (s : Config Cursor) : Prop where
+structure Inv (A width : Nat) (x : Input) (j : Nat) (s : Config Cursor) : Prop where
   inputs : Inputs width x s.mem
-  future : ∀ t < 1024, j ≤ t → Fresh width s t
-  passed : ∀ w i, tid w i < j → Parked width x s w i
+  future : ∀ t < 1024, j ≤ t → Fresh A width s t
+  passed : ∀ w i, tid w i < j → Parked A width x s w i
   stored : ∀ w : Fin 32, w.val * 32 + width ≤ j →
     s.mem.cell (slotAddr w) = .of .int (total (x w) width)
 
-theorem Inv.advance {width : Nat} {x : Input} {w i : Fin 32} {s f : Config Cursor}
-    (hw : 16 ≤ width ∧ width ≤ 32) (prev : Inv width x (tid w i) s) (park : Parked width x f w i)
+theorem Inv.advance {A width : Nat} {x : Input} {w i : Fin 32} {s f : Config Cursor}
+    (hw : 16 ≤ width ∧ width ≤ 32) (prev : Inv A width x (tid w i) s) (park : Parked A width x f w i)
     (other : Others (tid w i) s f) (mem : Effect width x w i s f) :
-    Inv width x (tid w i + 1) f := by
+    Inv A width x (tid w i + 1) f := by
   constructor
   · intro a b h
     rw [mem.1 _ (by simp [source,slotAddr])]

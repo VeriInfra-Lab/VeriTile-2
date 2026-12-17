@@ -38,18 +38,18 @@ structure SecondReady (i : Fin 32) (s : BlockState) : Prop where
 
 def secondPC : Cursor := { AlignedPartial.pc with ctaPhase := 1 }
 def secondId := (scanLayout Bool.false).siteBase + 19 + 12
-def secondBody := (afterRow Bool.false "loc" "psum" 2 storage).tail
-def secondBodyYes : List Node :=
-  match secondBody with
+def secondBody (A : Nat) := (afterRow Bool.false "loc" "psum" A storage).tail
+def secondBodyYes (A : Nat) : List Node :=
+  match secondBody A with
   | _ :: .branch _ yes _ :: _ => yes
   | _ => []
 
 def secondResult : List Stmt :=
   [.assign .int [] (reg Bool.false "val") (.ref .int [] (siteReg secondId "_result"))]
-def secondTail : List Work :=
-  .code (secondBody.drop 2) :: (bodyWork Bool.false "loc" "psum" 2 storage).tail
-def secondWork : List Work := .code (secondBodyYes.drop 2) :: secondTail
-def secondResume : Cursor := { secondPC with work := .code [.code secondResult] :: secondWork }
+def secondTail (A : Nat) : List Work :=
+  .code ((secondBody A).drop 2) :: (bodyWork Bool.false "loc" "psum" A storage).tail
+def secondWork (A : Nat) : List Work := .code ((secondBodyYes A).drop 2) :: secondTail A
+def secondResume (A : Nat) : Cursor := { secondPC with work := .code [.code secondResult] :: secondWork A }
 
 private def ctrl := ((scanLayout Bool.false).ctrl ++ "_1_3") ++ "_0_9"
 private def header : List Stmt :=
@@ -72,12 +72,12 @@ private def pointerCode : List Stmt :=
         (.mul .int .nil (.ref .int [] (reg Bool.false "i")) (.castNatToInt (.constNat 32)))
         (.castNatToInt (.ref .nat [] (reg Bool.false "lane_id"))))))]
 
-private theorem split_second : secondBody =
+private theorem split_second {A : Nat} : secondBody A =
     .code header :: .branch (ctrl ++ "_condition")
       (.code guardCode :: .branch (ctrl ++ "_0_0_condition")
         [.code pointerCode, .site (mkLoadSite secondId storage), .code secondResult]
-        [.code (AlignedLoad.maskedCode Bool.false)] :: secondBodyYes.drop 2)
-      [] :: secondBody.drop 2 := by rfl
+        [.code (AlignedLoad.maskedCode Bool.false)] :: (secondBodyYes A).drop 2)
+      [] :: (secondBody A).drop 2 := by rfl
 
 private theorem second_ctrl (r s : String) : reg Bool.false r ≠ ctrl ++ s := by
   intro e
@@ -147,18 +147,18 @@ private theorem run_pointer (h : SecondReady i ev.state) :
   · constructor <;> simp [a, BlockState.setReg, h.lane, h.batch, h.tiles, h.num]
   · simp [a, BlockState.setReg, carried]
 
-private theorem enter_second {t : Nat} (o : WarpPremiseOracle) (ht : t < 1024) :
-    released.prepare (args cta 2 o t) s = visitWork (args cta 2 o t)
-      (.code secondBody :: (bodyWork Bool.false "loc" "psum" 2 storage).tail) ⟨s, []⟩ secondPC := by
-  have enter : released.enter s = some s := rfl
+private theorem enter_second {A : Nat} {t : Nat} (o : WarpPremiseOracle) (ht : t < 1024) :
+    (released A).prepare (args cta 2 o t) s = visitWork (args cta 2 o t)
+      (.code (secondBody A) :: (bodyWork Bool.false "loc" "psum" A storage).tail) ⟨s, []⟩ secondPC := by
+  have enter : (released A).enter s = some s := rfl
   simp [Cursor.prepare, args, Agent.cta?, Agent.rankOf, cta, ht, enter]
   rfl
 
 /-- Warp zero reads one partial sum per lane. The load has not fired at
 this cut. Its continuation retains the assignment and the whole scan. -/
-theorem second_load (o : WarpPremiseOracle) (h : SecondInput 0 i s) :
-    ∃ out : Prefix, released.prepare (args cta 2 o i.val) s =
-      some ⟨out, some (loadSiteGroup secondId (slotAddr i), secondResume)⟩ ∧
+theorem second_load {A : Nat} (o : WarpPremiseOracle) (h : SecondInput 0 i s) :
+    ∃ out : Prefix, (released A).prepare (args cta 2 o i.val) s =
+      some ⟨out, some (loadSiteGroup secondId (slotAddr i), secondResume A)⟩ ∧
       out.state.mem = s.mem ∧ SecondReady i out.state ∧
       carried Bool.false out.state.regs = carried Bool.false s.regs := by
   obtain ⟨r, hr, valid, live, mr, tr⟩ := run_header h
@@ -183,11 +183,11 @@ def secondPending : SiteGroup :=
     tail := [], readLane := none }
 
 /-- Warps that skip the second scan have not advanced their shuffle index. -/
-def secondBarrier : Cursor :=
+def secondBarrier (A : Nat) : Cursor :=
   { secondPC with
     ctaPhase := 2
-    work := .emit secondPending :: .code (secondBody.drop 3) ::
-      (bodyWork Bool.false "loc" "psum" 2 storage).tail }
+    work := .emit secondPending :: .code ((secondBody A).drop 3) ::
+      (bodyWork Bool.false "loc" "psum" A storage).tail }
 
 private theorem lower_second_sync {t : Nat} (o : WarpPremiseOracle)
     (ht : t < 1024) (id : Nat) (state : BlockState) :
@@ -198,16 +198,16 @@ private theorem lower_second_sync {t : Nat} (o : WarpPremiseOracle)
   exact ⟨rfl, rfl⟩
 
 /-- The inactive warps reach the next barrier without a partial-sum read. -/
-theorem second_skip (o : WarpPremiseOracle) (h : SecondInput w i s) (hw : w.val ≠ 0) :
-    ∃ out : Prefix, released.prepare (args cta 2 o (tid w i)) s =
-      some ⟨out, some (secondArrival, secondBarrier)⟩ ∧
+theorem second_skip {A : Nat} (o : WarpPremiseOracle) (h : SecondInput w i s) (hw : w.val ≠ 0) :
+    ∃ out : Prefix, (released A).prepare (args cta 2 o (tid w i)) s =
+      some ⟨out, some (secondArrival, secondBarrier A)⟩ ∧
       out.state.mem = s.mem ∧ SecondReady i out.state ∧
       carried Bool.false out.state.regs = carried Bool.false s.regs := by
   obtain ⟨r, hr, valid, live, mr, tr⟩ := run_header h
   rw [decide_eq_false hw] at valid
   have ht : tid w i < 1024 := by unfold tid; omega
   let id := (scanLayout Bool.false).siteBase + 19 + 21
-  have split : secondBody.drop 2 = .site (mkSyncSite id storage) :: secondBody.drop 3 := rfl
+  have split : (secondBody A).drop 2 = .site (mkSyncSite id storage) :: (secondBody A).drop 3 := rfl
   have cut := lower_second_sync o ht id r.state
   refine ⟨r, ?_, mr, live, tr⟩
   rw [enter_second o ht, split_second, split]

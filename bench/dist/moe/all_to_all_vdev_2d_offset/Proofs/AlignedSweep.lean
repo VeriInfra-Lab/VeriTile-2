@@ -24,10 +24,10 @@ structure Entry (width : Nat) (x : Input) (m : DistState) : Prop where
   inputs : Inputs width x m
   regs : ∀ t < 1024, (m.view (lane t)).regs = (initial width).regs
 
-theorem sweep {width : Nat} {x : Input} {cells : CellWrites} {m : DistState}
+theorem sweep {A : Nat} (ha : 1 < A) {width : Nat} {x : Input} {cells : CellWrites} {m : DistState}
     (h : Domain width x) (init : Entry width x m) (k : Nat) (hk : k ≤ 1024) :
-    let l := kernel x cells
-    ∃ cs f, Run l (l.initial m) cs f ∧ Clean l f k ∧ Inv width x k f := by
+    let l := kernel A x cells
+    ∃ cs f, Run l (l.initial m) cs f ∧ Clean l f k ∧ Inv A width x k f := by
   intro l
   induction k with
   | zero =>
@@ -44,32 +44,32 @@ theorem sweep {width : Nat} {x : Input} {cells : CellWrites} {m : DistState}
   | succ k ih =>
     obtain ⟨_,s,run,clean,prev⟩ := ih (by omega)
     obtain ⟨w,i,rfl⟩ := split_tid k hk
-    obtain ⟨_,f,more,cf,inv⟩ := visit h w i clean prev
+    obtain ⟨_,f,more,cf,inv⟩ := visit ha h w i clean prev
     exact ⟨_,f,append run more,cf,inv⟩
 
 /-- The penultimate configuration already has 1023 lanes at the barrier.
 The phase wait is disabled there even for lane zero. -/
-theorem before_last {width : Nat} {x : Input} {m : DistState}
+theorem before_last {A : Nat} (ha : 1 < A) {width : Nat} {x : Input} {m : DistState}
     (cells : CellWrites) (h : Domain width x) (init : Entry width x m) :
-    let l := kernel x cells
+    let l := kernel A x cells
     ∃ cs s, Run l (l.initial m) cs s ∧ Clean l s 1023 ∧
-      s.pc (lane 0) = some (.ready barrier) ∧ Fresh width s 1023 ∧
+      s.pc (lane 0) = some (.ready (barrier A)) ∧ Fresh A width s 1023 ∧
       ∀ m' pend v, ¬ Fire l s.toMachine ((pending cta).head.emission (lane 0)) m' pend v := by
-  obtain ⟨cs,s,run,cl,inv⟩ := sweep (cells := cells) h init 1023 (by decide)
+  obtain ⟨cs,s,run,cl,inv⟩ := sweep ha (cells := cells) h init 1023 (by decide)
   exact ⟨cs,s,run,cl,(inv.passed 0 0 (by decide)).1,inv.future 1023 (by decide) le_rfl,
     fun _ _ _ => early_wait cl (by decide)⟩
 
 /-- All waits fire in the same execution. The 32 row totals and all
 1024 padded exclusive sums are visible at the phase-two entry. -/
-theorem first_barrier {width : Nat} {x : Input} {m : DistState}
+theorem first_barrier {A : Nat} (ha : 1 < A) {width : Nat} {x : Input} {m : DistState}
     (cells : CellWrites) (h : Domain width x) (init : Entry width x m) :
-    let l := kernel x cells
+    let l := kernel A x cells
     ∃ cs f, Run l (l.initial m) cs f ∧ Clean l f 1024 ∧ Inputs width x f.mem ∧
-      (∀ t < 1024, Waited f t ∧ f.pc (lane t) = some (.ready released)) ∧
+      (∀ t < 1024, Waited f t ∧ f.pc (lane t) = some (.ready (released A))) ∧
       (∀ w, f.mem.cell (slotAddr w) = .of .int (total (x w) width)) ∧
       (∀ w i, (f.mem.view (lane (tid w i))).regs .int [] dest =
         some (Tile.scalar (total (x w) i.val))) := by
-  obtain ⟨_,s,run,cl,inv⟩ := sweep (cells := cells) h init 1024 le_rfl
+  obtain ⟨_,s,run,cl,inv⟩ := sweep ha (cells := cells) h init 1024 le_rfl
   obtain ⟨_,f,right,cf,passed⟩ := cross cl inv 1024 le_rfl
   refine ⟨_,f,append run right,cf,?_,passed.before,?_,?_⟩
   · intro w i hi
