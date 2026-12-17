@@ -865,6 +865,8 @@ globs = [
   "tests.lean.dist.Tutorial08RepairedRingSource",
   "tests.lean.dist.Tutorial08ProducerSchedule",
   "tests.lean.dist.Tutorial08CombinedHandoff",
+  "tests.lean.dist.Tutorial0408InterpCompare",
+  "tests.lean.dist.TutorialsRepaired001InterpCompare",
   "tests.lean.dist.Tutorial06HostCopyRun",
   "tests.lean.dist.Tutorial06SignedStream",
   "tests.lean.dist.Tutorial06ScatterCut",
