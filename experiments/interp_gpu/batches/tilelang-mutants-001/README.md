@@ -9,6 +9,17 @@ Only the coordinator announces a merged request. No GPU result is attached.
 | `stage-modulus` | Consumer parity uses `% 2` | Consumer parity uses `% num_stages`, as in the pinned file | M=N=128, K=256, blocks 128×128×64, 256 threads. Four iterations reuse both stages and exercise both parities. Torch FP16 matrix product. |
 | `global-operand` | Tail GEMM consumes the shared `b_tile` | It consumes the same-shaped global `b` | The smoke case M=63, N=128, K=32, block M=64, 128 threads keeps a predicated row. FP16 accumulation, Torch FP32 product copied to FP16. |
 
+## Predictions before the run
+
+- `stage-modulus` should give `no_trigger`. The Python constant `num_stages`
+  is 2, so both expressions compute the same parity. Investigate any mismatch
+  as a harness or platform problem before drawing a kernel conclusion.
+- `global-operand` violates the GEMM storage contract. Expect `compile_rejected`,
+  or `no_trigger` if TileLang accepts global B. The global and shared copies
+  hold the same values, so neither outcome establishes a numerical error.
+
+## Source pins
+
 The pinned [stage example](../../../../scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt)
 comes from [TileLang under MIT](../../../../THIRD_PARTY_NOTICES.md).
 The [tail example](../../smoke/tilelang_gemm.py) is a VeriTile probe.

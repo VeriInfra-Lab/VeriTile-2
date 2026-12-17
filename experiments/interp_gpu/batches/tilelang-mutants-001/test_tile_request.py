@@ -113,7 +113,7 @@ class TileRequestTest(unittest.TestCase):
             fake["tilelang"].compile = lambda kernel: fail
             self.assertEqual(run.child_main(None, child), 1)
 
-    def bundle(self, raw, changes):
+    def bundle(self, raw, changes, *, tagged=True):
         statuses = {}
         for name, test in self.cases.items():
             path = raw / name
@@ -135,16 +135,17 @@ class TileRequestTest(unittest.TestCase):
                     meta["outputs"][file] = tensorfile.write(path / file, t)
             if status == "compile_error":
                 meta["exit_code"] = run.COMPILE_ERROR_EXIT
-                (path / "stderr.log").write_text("E1CompileRejected: TileLang preparation failed\n")
+                message = "E1CompileRejected: TileLang preparation failed" if tagged else "OtherCompileError"
+                (path / "stderr.log").write_text(message + "\n")
             write_json(path / "meta.json", meta)
         write_json(raw / "manifest.json", dict(batch_id=tile_request.BATCH, protocol=1, mode="compare",
                    env_mismatch=[], limits_exceeded=[], request_commit=SHA, tests=statuses))
         write_json(raw / "env.json", dict(gpus=[dict(sm=90)], versions=dict(tilelang="git35850c0")))
         (raw / "DONE").touch()
 
-    def cli(self, changes, code, commit=SHA):
+    def cli(self, changes, code, commit=SHA, *, tagged=True):
         with TemporaryDirectory() as tmp:
-            self.bundle(Path(tmp), changes)
+            self.bundle(Path(tmp), changes, tagged=tagged)
             cmd = [sys.executable, "-B", str(HERE / "judge.py"), tmp, "--request-commit", commit]
             proc = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(proc.returncode, code, proc.stderr)
@@ -165,6 +166,26 @@ class TileRequestTest(unittest.TestCase):
         self.assertEqual(rows["stage-modulus"]["status"], "control_failed")
         self.assertEqual(rows["global-operand"]["status"], "runtime_error")
         self.cli({}, 2, "b" * 40)
+
+    def test_ambiguous(self):
+        # All three numbers are exact FP16 values. The tolerance at 1 is 0.02.
+        rows = self.cli({"stage-modulus/control": ("ok", 1 + 1/64, 1),
+                         "stage-modulus/mutant": ("ok", 1 + 2/64, 1)}, 1)
+        row = rows["stage-modulus"]
+        self.assertTrue(row["control"]["vs_torch"]["passed"])
+        self.assertTrue(row["vs_control"]["passed"])
+        self.assertFalse(row["mutant"]["vs_torch"]["passed"])
+        self.assertEqual((row["status"], row["compared"], row["triggers"]), ("ambiguous", 0, None))
+
+    def test_reference_drift(self):
+        row = self.cli({"global-operand/mutant": ("ok", 2, 2)}, 1)["global-operand"]
+        self.assertTrue(row["mutant"]["vs_torch"]["passed"])
+        self.assertEqual((row["status"], row["compared"], row["triggers"]), ("reference_drift", 0, None))
+
+    def test_untagged(self):
+        rows = self.cli({"global-operand/mutant": ("compile_error", None, None)}, 1, tagged=False)
+        row = rows["global-operand"]
+        self.assertEqual((row["status"], row["compared"], row["triggers"]), ("compile_error", 0, None))
 
     def test_reject_incomplete(self):
         # Avoid regenerating four large tensors for every damaged copy.
