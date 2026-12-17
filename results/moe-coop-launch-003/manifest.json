@@ -1,0 +1,14 @@
+{
+  "batch_id": "moe-coop-launch-003",
+  "env_mismatch": [],
+  "finished": "2026-12-17T00:09:45Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "ef57246111c0e4f774746bae43a150be4096f49a",
+  "started": "2026-12-17T00:08:35Z",
+  "tests": {
+    "d2_v1/coop_launch": "ok",
+    "d6_copy_barrier/coop_launch": "ok"
+  }
+}
