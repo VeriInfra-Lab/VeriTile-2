@@ -98,7 +98,9 @@ class Kernel(ast.NodeVisitor):
             return
         if name in ("st", "atomic_add", "atomic_addx2"):
             dst = arg(node, "dst", 0)
-            peer = remote(arg(node, "dst_pe", 5 if name == "st" else 6))
+            # TS-ATOM at 71e71457, atomic.py:185-195 and :304.
+            pe_index = {"st": 5, "atomic_add": 6, "atomic_addx2": 3}[name]
+            peer = remote(arg(node, "dst_pe", pe_index))
         elif name in ("copy", "tma_copy", "put_block", "put_warp"):
             dst = arg(node, "dst", 1)
             peer = remote(arg(node, "dst_pe", 3 if name.startswith("put_") else None))

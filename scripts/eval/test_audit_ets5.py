@@ -94,10 +94,14 @@ class SourceAudit(unittest.TestCase):
                       "T.put_block(src, T.address_of(data[0]), 4, 1)",
                       "T.multimem_st(src, data)", "T.atomic_add(data[0], 1, dst_pe=1)",
                       "T.atomic_addx2(data[0], 1, dst_pe=1)",
+                      "T.atomic_addx2(data[0], 1, False, 1)",
+                      "T.atomic_add(data[0], 1, None, False, False, False, 1)",
                       "T.copy(src, data, dst_pe=1)", "T.st(pointer(), 42, dst_pe=1)"):
             with self.subTest(write=write):
                 self.assertTrue(audit(kernel(write, load)))
-        self.assertEqual(audit(kernel("T.atomic_addx2(data[0], 1, dst_pe=-1)", load)), [])
+        for local in ("T.atomic_addx2(data[0], 1, dst_pe=-1)", "T.atomic_addx2(data[0], 1, True)",
+                      "T.atomic_add(data[0], 1, None, True)"):
+            self.assertEqual(audit(kernel(local, load)), [])
         self.assertTrue(audit(kernel("T.st(data[0], 42, dst_pe=1)", "T.ld(data[0], v, nc=flag)")))
 
     def test_unsupported_inputs_do_not_pass_silently(self):
