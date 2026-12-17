@@ -141,14 +141,15 @@ see the P2P stores delivered before the signal update it observed: the reader si
 (PrimitiveSources.md §7 A23). -/
 opaque d3_signal_wait_acquire : Prop
 
-/-- A24. Across all three T08 single-node repaired ring launches (`RingHandoff.launch` in
-`RingHandoffLaunch.lean` for fixed `N = 4`, `RingHandoffN.launch` in `RingHandoffNLaunch.lean` for
-symbolic `2 ≤ N`, and `K21RepairedRingLaunch.repairedRingLaunch` in `K21RepairedRingLaunch.lean` for
-fixed `N = 4` compiled-body execution of our own newly written single-CTA fused ring, not the
-upstream form), the K21 / inlined-loop loads and subsequent ring-put reads that `ring r` makes after
-its `.shmem .acquire` wait on `redFlagAddr r s` see the peer's `putmem_signal_nbi_block` payload
-writes delivered before the signal update it observed: the reader side
-(PrimitiveSources.md §7 A24). -/
+/-- A24. Across all four T08 single-node repaired ring launches (`RingHandoff.launch` in
+`RingHandoffLaunch.lean` for fixed `N = 4` `.global`, `RingHandoffOwnRank.launchOwnRank` in
+`RingHandoffOwnRank.lean` for fixed `N = 4` `.ownRank` `#1794`, `RingHandoffN.launch` in
+`RingHandoffNLaunch.lean` for symbolic `2 ≤ N`, and `K21RepairedRingLaunch.repairedRingLaunch` in
+`K21RepairedRingLaunch.lean` for fixed `N = 4` compiled-body execution of our own newly written
+single-CTA fused ring, not the upstream form), the K21 / inlined-loop loads and subsequent ring-put
+reads that `ring r` makes after its `.shmem .acquire` wait on `redFlagAddr r s` see the peer's
+`putmem_signal_nbi_block` payload writes delivered before the signal update it observed: the reader
+side (PrimitiveSources.md §7 A24). -/
 opaque t08_ring_wait_acquire : Prop
 
 /-- Reading 4 (warp-strided puts, #1608; signed 2026-12-15, owner list 34), second assumption: a warp's earlier
@@ -362,10 +363,11 @@ def d3_signal_wait_acquire : TrustAssumption :=
 
 def t08_ring_wait_acquire : TrustAssumption :=
   semantic `t08_ring_wait_acquire Assumption.t08_ring_wait_acquire
-    ("PrimitiveSources.md §7 A24; T08 single-node repaired ring launches — fixed N = 4 " ++
-     "RingHandoff.launch, symbolic 2 ≤ N RingHandoffN.launch (#1813), and fixed N = 4 " ++
-     "compiled-body K21RepairedRingLaunch.repairedRingLaunch (#1859, running compiledRingBody " ++
-     "via agentProgramLocal (ringArgs r) for our own newly written single-CTA fused ring, " ++
+    ("PrimitiveSources.md §7 A24; T08 single-node repaired ring launches — fixed N = 4 .global " ++
+     "RingHandoff.launch, fixed N = 4 .ownRank RingHandoffOwnRank.launchOwnRank (#1794), " ++
+     "symbolic 2 ≤ N RingHandoffN.launch (#1813), and fixed N = 4 compiled-body " ++
+     "K21RepairedRingLaunch.repairedRingLaunch (#1859, running compiledRingBody via " ++
+     "agentProgramLocal (ringArgs r) for our own newly written single-CTA fused ring, " ++
      "not the upstream form; ring_reduce_scatter_repaired.py:77): K21 / inlined-loop loads " ++
      "and subsequent putmem_signal_nbi_block reads after the .shmem .acquire signal wait on " ++
      "redFlagAddr r s see peer payload writes delivered before the signal.")
