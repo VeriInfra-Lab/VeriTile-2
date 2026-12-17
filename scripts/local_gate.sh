@@ -130,6 +130,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d6-ag-group-gemm-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t08-producer-fixed-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_harness_sweep.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t04-fp8-001 -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -479,7 +480,7 @@ else
   commands+=("lake build bench.dist.tutorials.T02.Proofs.OwnRank tests.lean.dist.Tutorial02OwnRank")
   commands+=("lake build bench.dist.tutorials.T05.Proofs.OwnRank tests.lean.dist.Tutorial05OwnRank")
   commands+=("lake build VeriTile.Staging.Dist.DeadlockSpec VeriTile.Staging.Dist.DeadlockEpoch tests.lean.Dist.Deadlock tests.lean.Dist.DeadlockAtomic")
-  commands+=("lake build VeriTile.Dist.RankJob tests.lean.dist.RankJobEarly tests.lean.dist.RankJobMiddle tests.lean.dist.RankJobLate tests.lean.dist.RankJobD6")
+  commands+=("lake build VeriTile.Dist.RankJob tests.lean.dist.RankJobEarly tests.lean.dist.RankJobMiddle tests.lean.dist.RankJobLate tests.lean.dist.RankJobD6 tests.lean.dist.RankJobT04 tests.lean.dist.RankJobT06T08")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.PairReference bench.dist.moe.moe_reduce_ar.Proofs.PairReference")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.PairLaunch bench.dist.moe.moe_reduce_ar.Proofs.PairPost")
   commands+=("lake build tests.lean.dist.GeometryPair")
@@ -521,6 +522,7 @@ else
              "lake build bench.dist.tutorials.T07.Proofs.AllSchedulesOwnRank tests.lean.dist.T07AllSchedulesOwnRank"
              "lake build bench.dist.tutorials.T07.FP16Exact tests.lean.dist.T07FP16Exact")
   commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.K21 bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap bench.dist.tutorials.T08.K19Repair bench.dist.tutorials.T08.Proofs.CounterPublication tests.lean.dist.Tutorial08CounterRepair bench.dist.tutorials.T08.Proofs.MeshHandoff bench.dist.tutorials.T08.Proofs.ScatterBarrier tests.lean.dist.Tutorial08MeshHandoff bench.dist.tutorials.T08.Proofs.ProducerRun bench.dist.tutorials.T08.Proofs.PublicationFootprint bench.dist.tutorials.T08.Proofs.MeshPublication tests.lean.dist.Tutorial08ProducerSchedule bench.dist.tutorials.T08.Proofs.RingReuse tests.lean.dist.Tutorial08RingReuse bench.dist.tutorials.T08.Proofs.RingReuseN tests.lean.dist.Tutorial08RingReuseN4 bench.dist.tutorials.T08.Proofs.CombinedHandoff tests.lean.dist.Tutorial08CombinedHandoff bench.dist.tutorials.T08.Proofs.RingHandoffLaunch bench.dist.tutorials.T08.Proofs.RingHandoffInv bench.dist.tutorials.T08.Proofs.RingHandoffStep bench.dist.tutorials.T08.Proofs.RingHandoff tests.lean.dist.Tutorial08RingHandoff bench.dist.tutorials.T08.K21RepairedRing tests.lean.dist.Tutorial08RepairedRingSource tests.lean.dist.Tutorial0408InterpCompare tests.lean.dist.TutorialsRepaired001InterpCompare")
+  commands+=("lake build tests.lean.dist.Tutorial08PlanSequence")
   commands+=("lake build NanoGPTLayerNorm")
   commands+=("lake build NanoGPTAdamW")
   commands+=("lake build NanoGPTCausalForward")
