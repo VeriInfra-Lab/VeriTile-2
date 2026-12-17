@@ -241,5 +241,70 @@ class SignalCompileTests(unittest.TestCase):
                         warmup.assert_called_once()
 
 
+class InstalledModuleImportTests(unittest.TestCase):
+    def test_import_installed_module_beats_parent_attribute_shadowing(self):
+        """A parent package exporting a same-named function must not shadow its submodule."""
+        import importlib
+        import types
+        from unittest.mock import patch
+
+        pkg_name = '_veritile_shadow_probe_pkg'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pkg = root / pkg_name
+            nv = pkg / 'kernels' / 'nvidia'
+            nv.mkdir(parents=True)
+            (pkg / '__init__.py').write_text('from .utils import utils\n')
+            (pkg / 'utils.py').write_text('def utils():\n    return "shadow"\nSENTINEL = "utils-mod"\n')
+            (pkg / 'kernels' / '__init__.py').write_text('')
+            (nv / '__init__.py').write_text('from .reduce_scatter import reduce_scatter\n')
+            (nv / 'reduce_scatter.py').write_text(
+                'def reduce_scatter():\n    return "shadow"\nSENTINEL = "rs-mod"\n'
+            )
+
+            saved = {k: sys.modules.pop(k) for k in list(sys.modules)
+                     if k == pkg_name or k.startswith(pkg_name + '.')}
+            sys.path.insert(0, str(root))
+            try:
+                importlib.invalidate_caches()
+                # Confirm the Python hazard: attribute lookup on the parent package binds the function.
+                ns = {}
+                exec(
+                    f'import {pkg_name}.kernels.nvidia.reduce_scatter as via_import_as\n'
+                    f'from {pkg_name} import utils as via_from_parent\n',
+                    ns,
+                )
+                self.assertFalse(isinstance(ns['via_import_as'], types.ModuleType))
+                self.assertTrue(callable(ns['via_import_as']))
+                self.assertFalse(isinstance(ns['via_from_parent'], types.ModuleType))
+                self.assertTrue(callable(ns['via_from_parent']))
+
+                # Shared helper resolves the actual submodule objects with their on-disk __file__.
+                rs_mod = run.import_installed_module(f'{pkg_name}.kernels.nvidia.reduce_scatter')
+                utils_mod = run.import_installed_module(f'{pkg_name}.utils')
+                self.assertIsInstance(rs_mod, types.ModuleType)
+                self.assertIsInstance(utils_mod, types.ModuleType)
+                self.assertEqual(Path(rs_mod.__file__).resolve(), (nv / 'reduce_scatter.py').resolve())
+                self.assertEqual(Path(utils_mod.__file__).resolve(), (pkg / 'utils.py').resolve())
+                self.assertEqual(rs_mod.SENTINEL, 'rs-mod')
+                self.assertEqual(utils_mod.SENTINEL, 'utils-mod')
+            finally:
+                sys.path.remove(str(root))
+                for k in list(sys.modules):
+                    if k == pkg_name or k.startswith(pkg_name + '.'):
+                        del sys.modules[k]
+                sys.modules.update(saved)
+                importlib.invalidate_caches()
+
+        # Non-module and file-less module rejections.
+        no_file_mod = types.ModuleType('_veritile_no_file_mod')
+        with patch.dict(sys.modules, {'_veritile_non_mod': lambda: None, '_veritile_no_file_mod': no_file_mod}):
+            with self.assertRaisesRegex(TypeError, 'non-module'):
+                run.import_installed_module('_veritile_non_mod')
+            with self.assertRaisesRegex(ValueError, '__file__'):
+                run.import_installed_module('_veritile_no_file_mod')
+            self.assertIs(run.import_installed_module('_veritile_no_file_mod', require_file=False), no_file_mod)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,6 @@
 """Run one request directory and write its result bundle."""
 from datetime import datetime, timezone
+import importlib
 import importlib.util
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import time
 import traceback
+import types
 
 from interp import gen_inputs, tensorfile
 from . import agree, bundle, dist, env as environment, platform_facts, timing
@@ -160,6 +162,23 @@ def run_batch(batch_dir, out_dir, env=None, root=ROOT):
 
 
 # ---- child process: one test, isolated so that a crash or a hang stays local ----
+
+def import_installed_module(module_name, *, require_file=True):
+    """Import an installed submodule by dotted name without parent-package attribute shadowing.
+
+    `import a.b.c as x` and `from a.b import c` resolve `c` through attribute lookup on `a.b`,
+    which returns a same-named function if `a.b.__init__` exports one. `importlib.import_module`
+    resolves the submodule object directly in `sys.modules`.
+    """
+    module = importlib.import_module(module_name)
+    if not isinstance(module, types.ModuleType):
+        raise TypeError(
+            f'installed {module_name} resolved to non-module object {type(module).__name__}'
+        )
+    if require_file and not getattr(module, '__file__', None):
+        raise ValueError(f'installed {module_name} has no __file__ source path')
+    return module
+
 
 def load_entry(entry, root):
     relative, _, name = entry.partition('::')
