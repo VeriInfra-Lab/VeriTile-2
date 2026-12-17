@@ -21,7 +21,7 @@ set_option maxHeartbeats 1800000
 private def input (width : Nat) (w i : Fin 32) : Int :=
   if i.val < width then ↑(w.val * width + i.val + 1) else 0
 
-private def o (width : Nat) := AlignedOracle.oracle Bool.false (input width)
+private def o (width : Nat) := AlignedOracle.oracle Bool.false (input width) 2
 private abbrev w : Fin 32 := 31
 
 private theorem bounded (width : Nat) (hi : width ≤ 32) :
@@ -57,7 +57,7 @@ def Store (width : Nat) (i : Fin 32) (off excl incl : Nat) (cells : CellWrites) 
   let pc := resumePC Bool.false "loc" "psum" 2 storage
   Observed width t off (off+1 : Nat) (o width).shuffle cells ∧
   ∃ (cut out : Prefix) (next : Cursor),
-    (start 32).prepare a s = some ⟨cut, some (g,pc)⟩ ∧
+    (start 32 2).prepare a s = some ⟨cut, some (g,pc)⟩ ∧
     (pc.resume g [some (.of .int (↑off+1))]).prepare a cut.state =
       some ⟨out, some (storeSiteGroup (AlignedPartial.storeId Bool.false)
         ⟨.global 0, "psum", 31⟩ incl, next)⟩ ∧
@@ -85,7 +85,7 @@ private theorem store (width : Nat) (i : Fin 32) (hw : 16 ≤ width ∧ width �
     (fun j => by unfold input; split <;> omega) (bounded _ hw.2)
     (fun j h => by simp [input, Nat.not_lt.mpr h]) rfl rfl rfl
   obtain ⟨_, cut, first, resume⟩ := runs.1 active
-  let m := ((launch width (o width).shuffle cells).initial (state width)).toMachine
+  let m := ((launch width (o width).shuffle cells 2).initial (state width)).toMachine
   have q : address cta "out" width (w.val * 32 + i.val) = ⟨.global 0,"out",off⟩ := by
     unfold address
     rw [offEq]
@@ -94,7 +94,7 @@ private theorem store (width : Nat) (i : Fin 32) (hw : 16 ≤ width ∧ width �
     rw [q, ← Nat.cast_one (R := Int), ← Nat.cast_add]; rfl
   have value : input width w i = ↑off + 1 := by
     simp only [input, if_pos active, show w.val = 31 by rfl, offsetEq, Nat.cast_add, Nat.cast_one]
-  have endRow := (resume (launch width (o width).shuffle cells) m (by rw [read]; rfl)
+  have endRow := (resume (launch width (o width).shuffle cells 2) m (by rw [read]; rfl)
     (by rw [read, value]; rfl)).2
   obtain ⟨out, mem, target, _, result⟩ := endRow
   rw [if_pos last, read, q] at result
@@ -120,7 +120,7 @@ theorem masked :
     let s := (state 16).view (lane 1008)
     ∃ out : Prefix, out.state.regs .int [] (reg Bool.false "prefix_target") =
       some (Tile.scalar (8072 : Int)) ∧
-      (start 32).prepare a s = visitWork a (tailWork Bool.false "loc" "psum" 2 storage)
+      (start 32 2).prepare a s = visitWork a (tailWork Bool.false "loc" "psum" 2 storage)
         out AlignedPartial.pc := by
   intro a s
   have both := AlignedCompiled.row .bf16 "prof" "in" "out" "loc" "psum" "sig" "recv" "send"

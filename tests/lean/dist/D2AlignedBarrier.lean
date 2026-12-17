@@ -39,17 +39,17 @@ theorem entry (width : Nat) : Entry width (vector width) (fixture width) := by
   rfl
 
 theorem disabled :
-    let l := kernel (vector 16) putCellWrites
+    let l := kernel 2 (vector 16) putCellWrites
     ∃ cs s, Run l (l.initial (fixture 16)) cs s ∧
       Counter.value l.initialCount s.trace (.phase cta 0) = 1023 ∧
-      s.pc (lane 0) = some (.ready barrier) ∧
+      s.pc (lane 0) = some (.ready (barrier 2)) ∧
       ¬ Fire l s.toMachine ((AlignedArrival.pending cta).head.emission (lane 0))
         s.mem s.pending none := by
-  obtain ⟨cs,s,run,cl,pc,_,stop⟩ := before_last putCellWrites (domain 16 (by decide)) (entry 16)
+  obtain ⟨cs,s,run,cl,pc,_,stop⟩ := before_last (by decide : 1 < 2) putCellWrites (domain 16 (by decide)) (entry 16)
   exact ⟨cs,s,run,cl.2.2,pc,stop _ _ _⟩
 
 theorem padded :
-    let l := kernel (vector 16) putCellWrites
+    let l := kernel 2 (vector 16) putCellWrites
     ∃ cs f, Run l (l.initial (fixture 16)) cs f ∧
       Counter.value l.initialCount f.trace (.phase cta 0) = 1024 ∧
       (∀ t < 1024, Waited f t) ∧
@@ -57,7 +57,7 @@ theorem padded :
       (f.mem.view (lane 1007)).regs .int [] dest = some (Tile.scalar (7560 : Int)) ∧
       (f.mem.view (lane 1008)).regs .int [] dest = some (Tile.scalar (8072 : Int)) := by
   obtain ⟨cs,f,run,clean,_,allWait,stores,regs⟩ :=
-    first_barrier putCellWrites (domain 16 (by decide)) (entry 16)
+    first_barrier (by decide : 1 < 2) putCellWrites (domain 16 (by decide)) (entry 16)
   have pre : total (vector 16 31) 15 = 7560 := by
     have e : 2 * total (vector 16 31) 15 = 15120 := checksum 16 15 (by decide) (by decide)
     omega
@@ -68,12 +68,12 @@ theorem padded :
     pre ▸ regs 31 15,inc ▸ regs 31 16⟩
 
 theorem all_active :
-    let l := kernel (vector 32) putCellWrites
+    let l := kernel 2 (vector 32) putCellWrites
     ∃ cs f, Run l (l.initial (fixture 32)) cs f ∧ Waited f 1023 ∧
-      f.pc (lane 1023) = some (.ready released) ∧
+      f.pc (lane 1023) = some (.ready (released 2)) ∧
       f.mem.cell ⟨.global 0,"psum",31⟩ = .of .int 32272 := by
   obtain ⟨cs,f,run,_,_,allWait,stores,_⟩ :=
-    first_barrier putCellWrites (domain 32 (by decide)) (entry 32)
+    first_barrier (by decide : 1 < 2) putCellWrites (domain 32 (by decide)) (entry 32)
   have inc : total (vector 32 31) 32 = 32272 := by
     have e : 2 * total (vector 32 31) 32 = 64544 := checksum 32 32 (by decide) (by decide)
     omega

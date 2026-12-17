@@ -65,6 +65,11 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   under `FitsCapacity`, positive H, fresh middle markers and B3(b) for the
   local handoff. [Sender.compiled_correct](Proofs/SenderJudgment.lean) carries
   this result to the compiled sender table given W ≤ 2³¹ and send totals < 2³¹.
+  With the compiled receiver CTAs in
+  place of the aggregate copy, [Shadow.correct](Proofs/ReceiveJudgment.lean) (staged input) and
+  [Combined.Mixed.correct](Proofs/MixedJudgment.lean) (original input) prove race freedom,
+  progress from every prefix, `Completes` and both S7 layouts for any `num_sm > 0`, under B3(b)
+  premises; see the D1 ledger row.
 - [Grid.barriers_admitted](Proofs/GridAdmission.lean) proves §5.9 `Call.RunAdmitted`
   for the mid and trailing calls on every reachable prefix of `Grid.launch`, for any grid
   width. The proxy cursor tracks its issued events across segment and fire steps. Each
@@ -101,6 +106,11 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   with local ordering conditional on B3(b). This prefix stops before the puts.
   The [two-rank client](../../../../tests/lean/dist/D1StagedPrefix.lean)
   checks one 68-step schedule through both S7 results with the aggregate copy.
+  The copy and sender run in one history in [Combined.Mixed.execute](Proofs/MixedAll.lean)
+  (every finite prefix extends to completion with both layouts). [Combined.Mixed.extend](Proofs/MixedFault.lean)
+  excludes faults on every such prefix, [Combined.Mixed.correct](Proofs/MixedJudgment.lean) adds race
+  freedom under B3(b) premises, and [Mixed.receiver_correct and Mixed.combined_correct](Proofs/MixedAdmittedCall.lean) add
+  §5.9 `Call.RunAdmitted`. Scope: one own-rank call; no physical termination or buffer-reuse claim.
 - With the staged memory as the initial state, [Receive.Distributed.execute](Proofs/ReceiveExecution.lean)
   runs the compiled receive CTAs between the two barriers in any serial
   permutation. [Shadow.compiled](Proofs/ReceiveShadowPost.lean) gives both S7
@@ -109,7 +119,8 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   every reachable prefix to completion. These worker results require
   a positive SM count, the sender bounds, capacity, fresh middle markers,
   immutable transposed counts, positive tile height R, 0 < H ≤ cols and
-  (W·M + R − 1)·H < 2³¹. They do not establish DRF for the worker launch.
+  (W·M + R − 1)·H < 2³¹. The DRF result uses the additional B3(b) premises
+  of `Shadow.correct` above.
 - The [client](../../../../tests/lean/dist/D1Grid.lean) checks two puts sharing a threshold
   of two. On the three-CTA grid, one CTA per rank is idle, stale send data 7 becomes 17, both
   proxy plans and the copy acquire occur in a completed run, and remote and self rows return

@@ -1,0 +1,10 @@
+families	source	git_blob	jit_root	lean	correspondence	admission
+K-N	examples/flash_attention/example_mha_bwd_bhsd.py	34e8fefc51bbcf64dc05d9d6e47f6e3ee3381102	flashattn_fwd	tests/lean/TileLangPinnedRoots.lean::pinnedRoot1	AST round trip	accepted
+K-N	examples/flash_attention/example_mha_bwd_bhsd.py	34e8fefc51bbcf64dc05d9d6e47f6e3ee3381102	flashattn_bwd_preprocess	tests/lean/TileLangPinnedRoots.lean::pinnedRoot2	AST round trip	accepted
+K-N	examples/flash_attention/example_mha_bwd_bhsd.py	34e8fefc51bbcf64dc05d9d6e47f6e3ee3381102	flashattn_bwd_postprocess	tests/lean/TileLangPinnedRoots.lean::pinnedRoot3	AST round trip	accepted
+K-N	examples/flash_attention/example_mha_bwd_bhsd.py	34e8fefc51bbcf64dc05d9d6e47f6e3ee3381102	flashattn_bwd	tests/lean/TileLangPinnedRoots.lean::pinnedRoot4	AST round trip	accepted
+K-N	examples/flash_attention/example_mha_fwd_bhsd.py	4007365418b58f7c435244939025cc91a33d1c9f	flashattn	tests/lean/TileLangPinnedRoots.lean::pinnedRoot5	AST round trip	accepted
+K-M	examples/fusedmoe/example_fusedmoe_tilelang.py	a8c78c7674b78a6589daf1c90b6c99dca4c61792	moe_forward_tilelang_shared	tests/lean/TileLangPinnedRoots.lean::pinnedRoot6	AST round trip	excluded by T1: two top-level launches
+K-M	examples/fusedmoe/example_fusedmoe_tilelang.py	a8c78c7674b78a6589daf1c90b6c99dca4c61792	moe_forward_tilelang_routed	tests/lean/TileLangPinnedRoots.lean::pinnedRoot7	AST round trip	excluded by T1: two top-level launches
+K-N,V3	examples/gemm/example_gemm.py	b432ffd59e4173704ea820c78593a029a71e81ca	matmul	tests/lean/TileLangPinnedRoots.lean::pinnedRoot8	AST round trip	accepted
+V3	examples/warp_specialize/example_warp_specialize_gemm_barrierpipe_stage2.py	a8010ca7cd95430d18317aa9b62800e4d5b0e9b6	matmul	tests/lean/TileLangPinnedRoots.lean::pinnedRoot9,VeriTile/Dist/MbarrierRingS2.lean::root9Program,tests/lean/TileLangSync.lean::barrierpipe	AST round trip	accepted

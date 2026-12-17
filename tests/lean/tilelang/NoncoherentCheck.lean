@@ -479,6 +479,77 @@ private def peerAtomicAddNc : Program := tilescale {
   }
 }
 
+/-- #2051. The E-TS5 diagnostic identifies the actual paired atomic
+writer, independently of any other TileScale admission condition. -/
+private def peerAtomicAddx2Nc : Program := tilescale {
+  def atomic_addx2_then_nc_load(): {
+    @T.prim_func def main(
+      data: T.Tensor((2,), "int32"),
+      out: T.Tensor((1,), "int32")
+    ): {
+      with T.Kernel(1, threads=32) as bx: {
+        T.atomic_addx2(data[0], 1, dst_pe=1);
+        v = T.alloc_var("int32");
+        T.ld(data[0], v, nc=True);
+        out[0] = v
+      }
+    };
+    return main
+  }
+}
+
+theorem pairedAtomic_rejected :
+    peerAtomicAddx2Nc.accepted = false ∧
+    peerAtomicAddx2Nc.noncoherentLoadsAccepted = false ∧
+    peerAtomicAddx2Nc.noncoherentViolations =
+      [⟨`main, some `data, true, false, .peerWrittenBuffer `T.atomic_addx2⟩] ∧
+    peerAtomicAddx2Nc.checkNoncoherentLoads.isOk = false := by
+  decide +kernel
+
+#axiomsClean pairedAtomic_rejected
+/--
+info: Trust assumptions used by pairedAtomic_rejected:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions pairedAtomic_rejected
+
+private def positionalAtomicNc : Program := tilescale {
+  def positional_atomic_then_nc_load(): {
+    @T.prim_func def main(
+      a: T.Tensor((2,), "int32"),
+      b: T.Tensor((1,), "int32"),
+      localBuf: T.Tensor((2,), "int32")
+    ): {
+      with T.Kernel(1, threads=32) as bx: {
+        T.atomic_addx2(a[0], 1, False, 1);
+        T.atomic_add(b[0], 1, "relaxed", False, False, False, 1);
+        T.atomic_addx2(localBuf[0], 1, True);
+        T.atomic_addx2(localBuf[0], 1, False, -1);
+        v = T.alloc_var("int32");
+        T.ld(a[0], v, nc=True);
+        T.ld(b[0], v, nc=True);
+        T.ld(localBuf[0], v, nc=True)
+      }
+    };
+    return main
+  }
+}
+
+theorem atomicPositions_checked :
+    positionalAtomicNc.noncoherentViolations =
+      [⟨`main, some `a, true, false, .peerWrittenBuffer `T.atomic_addx2⟩,
+       ⟨`main, some `b, true, false, .peerWrittenBuffer `T.atomic_add⟩] := by
+  decide +kernel
+
+#axiomsClean atomicPositions_checked
+/--
+info: Trust assumptions used by atomicPositions_checked:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions atomicPositions_checked
+
 private def unresolvedLoadBufferProg : Program :=
   ⟨.tileScale, [], none, .factory ⟨`f, [], []⟩ []
     ⟨`main, [], [.kernel [.pos (.integer 1)] [`bx]
