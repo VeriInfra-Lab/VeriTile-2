@@ -1,11 +1,11 @@
 # K15 / K16 Symbolic-Rank-Count Judgments Draft Sign Package (`#1940`)
 
-> **Status:** Draft sign package checked against `fork/main` [`57dd8fa54`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/57dd8fa54796e322586fffa0ae1a9207cbd905ab) (full SHA `57dd8fa54796e322586fffa0ae1a9207cbd905ab`) and **stacked on Draft PR `#1882`** (head `f4c0618db`, branch `agy/1814-k15-k16-symbolic-ranks`); this PR merges sequentially following `#1882`. Tracked `FrozenStatements.tsv`, `FrozenDefinitions.tsv`, `FrozenWitnesses.tsv`, `SourceTrust.tsv`, `SourceTrustPrints.tsv`, `scripts/check_source_trust.py`, `scripts/census/a8.tsv`, `scripts/check_a8_coverage.py`, and `documents/TargetLedger.md` are **untouched** by this branch (proposed K15/K16 ledger Notes text is carried in the PR body to avoid conflict with `#1882`).
+> **Status:** Draft sign package checked against `fork/main` [`1a3604f58`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/1a3604f58796e322586fffa0ae1a9207cbd905ab) (full SHA `1a3604f58796e322586fffa0ae1a9207cbd905ab`) and **stacked on Draft PR `#1882`** (head `f4c0618db`, branch `agy/1814-k15-k16-symbolic-ranks`); this PR merges sequentially following `#1882`. Tracked `FrozenStatements.tsv`, `FrozenDefinitions.tsv`, `FrozenWitnesses.tsv`, `SourceTrust.tsv`, `SourceTrustPrints.tsv`, `scripts/check_source_trust.py`, `scripts/census/a8.tsv`, `scripts/check_a8_coverage.py`, and `documents/TargetLedger.md` are **untouched** by this branch (proposed K15/K16 ledger Notes text is carried in the PR body to avoid conflict with `#1882`).
 
 ### 要你看的地方
 
-1. **基准与叠放关系**：本方案按 `fork/main` `57dd8fa54` 核验并叠放于草案 PR `#1882`（`f4c0618db`）之上（须在 `#1882` 合入后再合入）；在独立新模块 [FallbackBarrierNJudgments.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierNJudgments.lean) 中为 `#1882` 的符号秩数 `N ≥ 2` 启动项（`k15CursorLaunchN N w` 与 `k15TwoRoundLaunchN N w segs`）补齐四类判定：`DRF`、`¬ Fault`、`CanCompleteFromEveryPrefix` 与精确步数上界（`17 * N * N`、`33 * N * N`），与 [FrozenStatements.tsv](FrozenStatements.tsv) 中保持不变的 `N = 2` 已签行 `214–216` **并列**存放。
-2. **决策 1（签署 8 条符号判定候选定理）**：请确认签署下文全部 **8 条**判定定理（单轮 4 条、两轮 4 条；按签署实际顺序紧接 `#1882` 所追加行之后的接下来 **8 个追加行**——在基线 `57dd8fa54` 上 `FrozenStatements.tsv` 末尾为第 342 行、下一空行为第 343 行：若 `#1882` 方案 (b) 占 `343–350` 则本包为 **`351–358`**，若 `#1882` 方案 (a) 占 `343–348` 则本包为 **`349–356`**），其余精确长度/锐度见证与 `N = 2` 数值对照定理保持门禁检查、不入已签表。
+1. **基准与叠放关系**：本方案按 `fork/main` `1a3604f58` 核验并叠放于草案 PR `#1882`（`f4c0618db`）之上（须在 `#1882` 合入后再合入）；在独立新模块 [FallbackBarrierNJudgments.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierNJudgments.lean) 中为 `#1882` 的符号秩数 `N ≥ 2` 启动项（`k15CursorLaunchN N w` 与 `k15TwoRoundLaunchN N w segs`）补齐四类判定：`DRF`、`¬ Fault`、`CanCompleteFromEveryPrefix` 与精确步数上界（`17 * N * N`、`33 * N * N`），与 [FrozenStatements.tsv](FrozenStatements.tsv) 中保持不变的 `N = 2` 已签行 `214–216` **并列**存放。
+2. **决策 1（签署 8 条符号判定候选定理）**：请确认签署下文全部 **8 条**判定定理（单轮 4 条、两轮 4 条；按签署实际顺序紧接 `#1882` 所追加行之后的接下来 **8 个追加行**——在基线 `1a3604f58` 上 `FrozenStatements.tsv` 末尾为第 342 行、下一空行为第 343 行：若 `#1882` 方案 (b) 占 `343–350` 则本包为 **`351–358`**，若 `#1882` 方案 (a) 占 `343–348` 则本包为 **`349–356`**），其余精确长度/锐度见证与 `N = 2` 数值对照定理保持门禁检查、不入已签表。
 3. **决策 2（账本状态与发现保持不变）**：确认 K15（`CO:184`）与 K16（`CO:172`）继续保持 `findings only`（`#1701` 选项 B、`#1737`）；T06 宿主机 `N` 字分配 bank-1 越界发现（`k15RoundN_bank1_oob_host_n`）以及 A3、A8（[PrimitiveSources.md](PrimitiveSources.md) I10）、D5、D8 与无浮点/无溢出边界（A13、DL-42 不适用）均保持不变。
 4. **决策 3（两轮最小调用段前提）**：两轮步数上界 `k15TwoRoundLaunchN_step_bound` 不附加额外段前提；两轮 `¬ Fault` 与 `CanCompleteFromEveryPrefix` 复用 `#1882` 的 `segs.Total`；两轮 `DRF` 引入最小前提 `K15CallerSegmentsN.PhaseDisjoint`（调用段不读标志字、且同阶段不同通道不冲突；跨阶段 `pre → mid → post` 读写由两轮 K15 屏障的 `HB` 排序，无需额外限制）。
 5. **精确步数上界与 `#1802` `N = 2` 对照**：通过精确燃料守恒证明，单轮任意运行步数 `≤ 17 * N * N`（每次完整运行恰达 `17 * N * N`）、两轮任意运行步数 `≤ 33 * N * N`（每次完整运行恰达 `33 * N * N`）；在 `N = 2` 时分别为 `68` 与 `132`，与 `#1802` 的 `k15_single_bound`（`68`）及 `k15_double_bound`（`132`）完全一致，并配有门禁检查的锐度见证与 `bound - 1` 形式反驳（含 `N = 3` 的 `153/152`、`297/296` 与 `N = 4` 的 `272/271`、`528/527`）。
@@ -41,7 +41,7 @@ This draft sign package is stacked on Draft PR `#1882` (`f4c0618db`) and propose
 
 ### Decisions for the owner
 
-1. **Candidate set to sign:** Confirm signing all **8** judgment theorems in `FallbackBarrierNJudgments.lean` at the **next 8 append lines after `#1882`'s rows at signing** (on `57dd8fa54`, where `FrozenStatements.tsv` ends at line 342 and the next free line is 343: lines **`351–358`** if `#1882` option (b) signs first at `343–350`, or **`349–356`** under `#1882` option (a) at `343–348`). Keep the eight sharpness/exactness/`N = 2` comparison companion theorems gate-checked and unsigned.
+1. **Candidate set to sign:** Confirm signing all **8** judgment theorems in `FallbackBarrierNJudgments.lean` at the **next 8 append lines after `#1882`'s rows at signing** (on `1a3604f58`, where `FrozenStatements.tsv` ends at line 342 and the next free line is 343: lines **`351–358`** if `#1882` option (b) signs first at `343–350`, or **`349–356`** under `#1882` option (a) at `343–348`). Keep the eight sharpness/exactness/`N = 2` comparison companion theorems gate-checked and unsigned.
 2. **Ledger status:** Confirm K15 and K16 remain `findings only` (`#1701` option B, `#1737`), with the proposed ledger Notes text in the PR body.
 3. **A8 census (`scripts/census/a8.tsv`, `documents/dist/PrimitiveSources.md`, `scripts/check_a8_coverage.py`):** Decide whether the 8 new signed rows join the A8 applicability census alongside `#1882`'s rows (recommended: include them, raising `K15,K16` by `+8` and updating the A8 applicability sentence and its SHA-256; see §7.6).
 
@@ -133,7 +133,7 @@ theorem k15TwoRoundLaunchN_step_bound (N : Nat) (_hN : 2 ≤ N) (w : CellWrites)
 
 ## Candidate SHA-256 fingerprints and definition closure
 
-Computed read-only via [check_frozen_statements.py](../../scripts/check_frozen_statements.py) (`elaborate` + standalone `--tsv` / `--definitions`, `--jobs 1`) against `fork/main` `57dd8fa54` on temporary copies outside the repository (all 8 fingerprints unchanged from `2a4b7a91e`). Tracked tables on `57dd8fa54` remain untouched (`check_frozen_base.py --main fork/main`: `334` statement rows, `0` new; `5,455` definition rows, `0` new):
+Computed read-only via [check_frozen_statements.py](../../scripts/check_frozen_statements.py) (`elaborate` + standalone `--tsv` / `--definitions`, `--jobs 1`) against `fork/main` `1a3604f58` on temporary copies outside the repository (all 8 fingerprints unchanged from `2a4b7a91e`). Tracked tables on `1a3604f58` remain untouched (`check_frozen_base.py --main fork/main`: `334` statement rows, `0` new; `5,455` definition rows, `0` new):
 
 - [FrozenStatements.tsv](FrozenStatements.tsv): `342` lines (`334` signed rows, last line `342`, next free line `343`).
 - [FrozenDefinitions.tsv](FrozenDefinitions.tsv): `5,458` lines (`5,455` recorded definitions).
@@ -141,9 +141,9 @@ Computed read-only via [check_frozen_statements.py](../../scripts/check_frozen_s
 - [SourceTrustPrints.tsv](SourceTrustPrints.tsv): `142` lines (`140` signed distributed clients, ending at stable ID `342`).
 - [a8.tsv](../../scripts/census/a8.tsv): `34` lines (`33` A8-covered signed statements).
 
-Proposed rows are the **next 8 append lines after `#1882`'s rows at signing** (forecast on `57dd8fa54`: `351–358` if `#1882` option (b) signs first at `343–350`, or `349–356` under `#1882` option (a) at `343–348`; exact IDs are assigned by actual append order at sign-day).
+Proposed rows are the **next 8 append lines after `#1882`'s rows at signing** (forecast on `1a3604f58`: `351–358` if `#1882` option (b) signs first at `343–350`, or `349–356` under `#1882` option (a) at `343–348`; exact IDs are assigned by actual append order at sign-day).
 
-| Proposed append slot (after `#1882`; `351–358` / `349–356` forecast on `57dd8fa54`) | Declaration (`VeriTile.Bench.T06.Proofs.FallbackBarrierN.*`) | Candidate SHA-256 | `#axiomsClean` | `#print_trust_assumptions` (`#guard_msgs`) | `#stmtSurfaceSubset` |
+| Proposed append slot (after `#1882`; `351–358` / `349–356` forecast on `1a3604f58`) | Declaration (`VeriTile.Bench.T06.Proofs.FallbackBarrierN.*`) | Candidate SHA-256 | `#axiomsClean` | `#print_trust_assumptions` (`#guard_msgs`) | `#stmtSurfaceSubset` |
 |---|---|---|---|---|---|
 | `+1` (`351` / `349`) | `k15CursorLaunchN_drf` | `9ea5fc9fe41be1c5ee900ca47326e17c4405435251727788651d1cd74c202174` | standard base only | `none` | pass |
 | `+2` (`352` / `350`) | `k15CursorLaunchN_no_fault` | `8f03be263d944bff7583e8855aaee15cb988297809c6b26688c7f73db1c005ad` | standard base only | `none` | pass |
@@ -154,7 +154,7 @@ Proposed rows are the **next 8 append lines after `#1882`'s rows at signing** (f
 | `+7` (`357` / `355`) | `k15TwoRoundLaunchN_can_complete_from_every_prefix` | `4e9fa510861c4551497a1f8d513677505340f7dfa3276e30b8c3affc30115427` | standard base only | `none` | pass |
 | `+8` (`358` / `356`) | `k15TwoRoundLaunchN_step_bound` | `f44727ceb8d9735d133264a2ba6130aeaf766eda142e2842986dc73924684e98` | standard base only | `none` | pass |
 
-- **Standalone check result (candidate-only temp copy):** `[ok] 8 frozen statement(s) and 1491 definition(s) under them match their recorded fingerprints` (`--jobs 1`, exit 0). Against tracked `FrozenDefinitions.tsv` on `57dd8fa54` (`5,455` defs): `1,455` existing definitions reused with identical SHA-256 digests; **`0` existing definitions changed**; `36` new definitions relative to `fork/main`, of which `34` are shared with `#1882`'s `FallbackBarrierN` closure and only **`2`** are new beyond `#1882` (`VeriTile.Bench.T06.Proofs.FallbackBarrierN.K15CallerSegmentsN.PhaseDisjoint` and `VeriTile.Bench.T06.Proofs.FallbackBarrierN.K15CallerSegmentsN.PhaseDisjoint.mk`).
+- **Standalone check result (candidate-only temp copy):** `[ok] 8 frozen statement(s) and 1491 definition(s) under them match their recorded fingerprints` (`--jobs 1`, exit 0). Against tracked `FrozenDefinitions.tsv` on `1a3604f58` (`5,455` defs): `1,455` existing definitions reused with identical SHA-256 digests; **`0` existing definitions changed**; `36` new definitions relative to `fork/main`, of which `34` are shared with `#1882`'s `FallbackBarrierN` closure and only **`2`** are new beyond `#1882` (`VeriTile.Bench.T06.Proofs.FallbackBarrierN.K15CallerSegmentsN.PhaseDisjoint` and `VeriTile.Bench.T06.Proofs.FallbackBarrierN.K15CallerSegmentsN.PhaseDisjoint.mk`).
 - **`#stmtSurfaceSubset` check:** all 8 candidate rows carry `#stmtSurfaceSubset` (`⊆ allowlist ✓`) and pass `scripts/check_bench_dist_stmt_surface_subset.py` (`0` errors).
 - **Witness check (candidate-only temporary copy):** `scripts/check_frozen_witnesses.py` verifies all 8 candidate rows against `Tutorial06FallbackBarrierNJudgments.lean` (`0` errors; zero unapproved `Prop` premises, zero `sorryAx`).
 
@@ -175,7 +175,7 @@ Public client module: [Tutorial06FallbackBarrierNJudgments.lean](../../tests/lea
 
 ## §7. Proposed sign-day table updates (coordinator on signing)
 
-All entries below are **proposals only**; none of these tracked tables or check scripts are modified on this Draft branch. Replace `<date>` with the sign date and use the next 8 actual append lines of `FrozenStatements.tsv` directly after `#1882`'s rows at sign-day (forecast on `57dd8fa54`: `351–358` under `#1882` opt. (b), or `349–356` under `#1882` opt. (a)).
+All entries below are **proposals only**; none of these tracked tables or check scripts are modified on this Draft branch. Replace `<date>` with the sign date and use the next 8 actual append lines of `FrozenStatements.tsv` directly after `#1882`'s rows at sign-day (forecast on `1a3604f58`: `351–358` under `#1882` opt. (b), or `349–356` under `#1882` opt. (a)).
 
 ### 7.1 `documents/dist/FrozenStatements.tsv` and `documents/dist/FrozenDefinitions.tsv`
 
@@ -190,7 +190,7 @@ All entries below are **proposals only**; none of these tracked tables or check 
     `<date>, K15/K16 symbolic-N two-round judgments (#1940, stacked on #1882/#1814), separate symbolic-N (N ≥ 2) two-round sequential cursor launch k15TwoRoundLaunchN N w segs (same scope limits as #1882; K15/K16 remain findings only, host N-word OOB finding intact, A3/A8/D5/D8 boundaries, trust print none, integer words only) under FlagsInitZeroN N init and segs.Total.`
   - `k15TwoRoundLaunchN_step_bound`:
     `<date>, K15/K16 symbolic-N two-round step bound (#1940, #1786, stacked on #1882/#1814), separate symbolic-N (N ≥ 2) two-round sequential cursor launch k15TwoRoundLaunchN N w segs under FlagsInitZeroN N init (arbitrary segs : K15CallerSegmentsN N; same scope limits as #1882; K15/K16 remain findings only, host N-word OOB finding intact, A3/A8/D5/D8 boundaries, trust print none, integer words only): every run has length ≤ 33 * N * N (132 at N = 2, numerically equal to the unsigned #1802 k15_double_bound on the separate N = 2 launch); sharpness by the gate-checked, unsigned k15TwoRoundLaunchN_complete_length, k15TwoRoundLaunchN_step_bound_attained, and k15TwoRoundLaunchN_step_bound_sharp.`
-- **`FrozenDefinitions.tsv`:** Add the `2` newly covered definitions beyond `#1882` (`K15CallerSegmentsN.PhaseDisjoint` and `K15CallerSegmentsN.PhaseDisjoint.mk`; `36` relative to `57dd8fa54` alone) produced by `check_frozen_statements.elaborate`; leave all `1,455` shared entries from `57dd8fa54` unchanged (`0` changed).
+- **`FrozenDefinitions.tsv`:** Add the `2` newly covered definitions beyond `#1882` (`K15CallerSegmentsN.PhaseDisjoint` and `K15CallerSegmentsN.PhaseDisjoint.mk`; `36` relative to `1a3604f58` alone) produced by `check_frozen_statements.elaborate`; leave all `1,455` shared entries from `1a3604f58` unchanged (`0` changed).
 
 ### 7.2 `documents/dist/FrozenWitnesses.tsv`
 
@@ -209,26 +209,26 @@ VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_step_bound	VeriTil
 
 ### 7.3 `documents/dist/SourceTrust.tsv`
 
-Proposed sign-day update on lines 18–19 ([SourceTrust.tsv](SourceTrust.tsv), where K15/K16 `signed_ids` on `57dd8fa54` is `214-216`): append the 8 new signed IDs (the next 8 append lines after `#1882`'s rows; forecast `351–358` under `#1882` opt. (b) or `349–356` under `#1882` opt. (a)) to `signed_ids` on both K15 and K16. Keep `in_trust_print` (`-`), `in_text_only` (`registry:A3,registry:A8,decision:D5,decision:D8`), and `contrast_only` (`-`) unchanged.
+Proposed sign-day update on lines 18–19 ([SourceTrust.tsv](SourceTrust.tsv), where K15/K16 `signed_ids` on `1a3604f58` is `214-216`): append the 8 new signed IDs (the next 8 append lines after `#1882`'s rows; forecast `351–358` under `#1882` opt. (b) or `349–356` under `#1882` opt. (a)) to `signed_ids` on both K15 and K16. Keep `in_trust_print` (`-`), `in_text_only` (`registry:A3,registry:A8,decision:D5,decision:D8`), and `contrast_only` (`-`) unchanged.
 
 ### 7.4 `documents/dist/SourceTrustPrints.tsv`
 
-Append the 8 rows to [SourceTrustPrints.tsv](SourceTrustPrints.tsv) with leading stable IDs equal to the exact append lines in `FrozenStatements.tsv` (shown with the `351–358` forecast on `57dd8fa54` after `#1882` opt. (b); `349–356` under opt. (a)):
+Append the 8 rows to [SourceTrustPrints.tsv](SourceTrustPrints.tsv) with leading stable IDs equal to the exact append lines in `FrozenStatements.tsv` (shown with the `351–358` forecast on `1a3604f58` after `#1882` opt. (b); `349–356` under opt. (a)):
 
 ```tsv
-351	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_drf	none
-352	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_no_fault	none
-353	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_can_complete_from_every_prefix	none
-354	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_step_bound	none
-355	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_drf	none
-356	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_no_fault	none
-357	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_can_complete_from_every_prefix	none
-358	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_step_bound	none
+<ID+1>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_drf	none
+<ID+2>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_no_fault	none
+<ID+3>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_can_complete_from_every_prefix	none
+<ID+4>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_step_bound	none
+<ID+5>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_drf	none
+<ID+6>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_no_fault	none
+<ID+7>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_can_complete_from_every_prefix	none
+<ID+8>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_step_bound	none
 ```
 
 ### 7.5 `scripts/check_source_trust.py` and `documents/generated/SourceTrust.md`
 
-- On `57dd8fa54`, [check_source_trust.py](../../scripts/check_source_trust.py) pins `140` signed distributed clients (`len(prints) != 140`).
+- On `1a3604f58`, [check_source_trust.py](../../scripts/check_source_trust.py) pins `140` signed distributed clients (`len(prints) != 140`).
 - Proposed sign-day update: bump the expected client count to `140 + (#1882's rows) + 8` (`156` under `#1882`(b) or `154` under `#1882`(a), accounting for any intervening signed clients); replay trust prints with `--probe` / `--prints`; and regenerate [SourceTrust.md](../generated/SourceTrust.md) via `python3 scripts/check_source_trust.py --write`.
 
 ### 7.6 A8 census (`scripts/census/a8.tsv`, `documents/dist/PrimitiveSources.md`, `scripts/check_a8_coverage.py`)
@@ -247,9 +247,9 @@ Append the 8 rows to [SourceTrustPrints.tsv](SourceTrustPrints.tsv) with leading
      VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_can_complete_from_every_prefix	K15,K16	K15,K16
      VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_step_bound	K15,K16	K15,K16
      ```
-  2. **`documents/dist/PrimitiveSources.md` §7 A8 `Affected kernels` (line 1653):** Relative to `57dd8fa54` (`33` signed statements, SHA-256 `b56422ab5f21b5469c3bd481ad978e63ed816f78e398c7a8eba6f93ad6839b60`, unchanged since `2a4b7a91e`), update the census sentence to:
-     - **Combined with `#1882` opt. (b) (`49` signed statements on `57dd8fa54`, `K15,K16 = 19`):** `"The 49 signed statements listed by name..."` with ``the three statements of `T06.Proofs.FallbackBarrier`, the eight statements of `T06.Proofs.FallbackBarrierN`, and the eight statements of `T06.Proofs.FallbackBarrierNJudgments` `` (sentence SHA-256 `f0086aadc9ae187c2d0cbe2e1e04a459c729575ac0da23462b0fc83ce3d8cfd8`); or
-     - **Combined with `#1882` opt. (a) (`47` signed statements on `57dd8fa54`, `K15,K16 = 17`):** `"The 47 signed statements listed by name..."` with ``the three statements of `T06.Proofs.FallbackBarrier`, the six whole-launch statements of `T06.Proofs.FallbackBarrierN`, and the eight statements of `T06.Proofs.FallbackBarrierNJudgments` `` (sentence SHA-256 `5263e1bdf3d82ff3c2bb04694f21f487567f0b95f67fc2f31c3ec8ce5af9064c`).
+  2. **`documents/dist/PrimitiveSources.md` §7 A8 `Affected kernels` (line 1653):** Relative to `1a3604f58` (`33` signed statements, SHA-256 `b56422ab5f21b5469c3bd481ad978e63ed816f78e398c7a8eba6f93ad6839b60`, unchanged since `2a4b7a91e`), update the census sentence to:
+     - **Combined with `#1882` opt. (b) (`49` signed statements on `1a3604f58`, `K15,K16 = 19`):** `"The 49 signed statements listed by name..."` with ``the three statements of `T06.Proofs.FallbackBarrier`, the eight statements of `T06.Proofs.FallbackBarrierN`, and the eight statements of `T06.Proofs.FallbackBarrierNJudgments` `` (sentence SHA-256 `f0086aadc9ae187c2d0cbe2e1e04a459c729575ac0da23462b0fc83ce3d8cfd8`); or
+     - **Combined with `#1882` opt. (a) (`47` signed statements on `1a3604f58`, `K15,K16 = 17`):** `"The 47 signed statements listed by name..."` with ``the three statements of `T06.Proofs.FallbackBarrier`, the six whole-launch statements of `T06.Proofs.FallbackBarrierN`, and the eight statements of `T06.Proofs.FallbackBarrierNJudgments` `` (sentence SHA-256 `5263e1bdf3d82ff3c2bb04694f21f487567f0b95f67fc2f31c3ec8ce5af9064c`).
   3. **`scripts/check_a8_coverage.py`:** Update `GROUPS["K15,K16"]` from `(3, {"K15", "K16"})` to `(19, {"K15", "K16"})` (with `#1882` opt. (b)) or `(17, {"K15", "K16"})` (with `#1882` opt. (a)), along with `APPLICABILITY_SHA256`, partition prefix, and count messages (recomputing if intervening A8 rows land).
 - **Alternative (exclude from `a8.tsv`):** Leave `scripts/census/a8.tsv`, `PrimitiveSources.md`, and `scripts/check_a8_coverage.py` unchanged; `scripts/check_a8_coverage.py` passes either way because K15 and K16 ledger rows name A8.
 

@@ -14,12 +14,11 @@ a separate signature. No entry here registers an assumption or changes a rule.
 | Conflicting evidence | [E-NV3, L-NV10](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/mem-model.html) says “Non-blocking operations are not ordered by calls to nvshmem_fence.” The next sentence points to quiet. |
 | Consequence | In [LIT-c05](LitmusTable.md), under D1 a reader can observe the signal without a delivery guarantee for the payload. Under the proposed reading, the same issuer orders delivery before its signal on the target PE. The reader still needs a matching wait with the required visibility. |
 
-This record concerns the manual itself. The kernel-level reliance on the
-stronger fence reading is already counted as F14 (K6) and F24 (D3) in the
-[finding records](finding_records.json). The owner decides whether this record
-is (a) a separate finding, which raises the total from 32 to 33, or
-(b) evidence folded into F14 and F24, which leaves the total at 32.
-Either way it adds no K6 or D3 finding.
+Owner list 43 item 17(b) (2026-12-17, [coordinator
+record](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1#issuecomment-7803499654))
+counts this discrepancy as shared evidence for [F14 (K6)](FindingRecords.md#f14)
+and [F24 (D3)](FindingRecords.md#f24). Both remain undocumented reliance.
+The [finding records](finding_records.json) still contain 32 findings.
 
 The [evidence index](PrimitiveSources.md#42-nvshmem) records both sides at
 the same version. A proof under an extra premise cannot resolve the manual's
@@ -35,30 +34,34 @@ evidence.
 | Class | Semantic source, optional |
 | Default | Disabled. Retain D1 and the existing LIT-c05 result. |
 | Affected use | The K6 NBI put followed by fence and a later signal to the same peer, subject to the issuer condition. The coordinator owns the separate D3 application. |
-| Statement SHA-256 | `f8c9f05ec36febda538a5e039d53ec8eba184715fb365b41d2f59703d3504ac4` over the UTF-8 paragraph below without its final line break. |
+| Statement SHA-256 | `700bea6366f4fec0d90ee257f50fe48e7d97112bc278e14e0938fe1dd1487938` over the UTF-8 paragraph below without its final line break. |
 
-An opt-in reading of a same-thread NVSHMEM sequence at the version-of-record 3.6.5. Consider a non-blocking put P, a call F to nvshmem_fence, and a later update U to a symmetric data object. If the same issuing thread posts P before F and U after F, and P and U target the same PE, then P's delivery at that PE precedes the effect of U there. This includes an update by signal_op. The ordering concerns delivery at that PE only. F need not complete P before returning. This premise supplies no edge between issuing threads, no CTA barrier, no remote reader acquire, no ordering to another PE and no guarantee of progress.
+An opt-in reading of a same-thread NVSHMEM sequence at the version-of-record 3.6.5. Consider a non-blocking put P, a call F to nvshmem_fence, and a later update U to a symmetric data object. For a CTA-collective put or fence, each participating thread counts as an issuer of that operation under D4 and D7. Participation must be established at the particular put and fence occurrences. If the same issuing thread posts P before F and U after F, and P and U target the same PE, then P's delivery at that PE precedes the effect of U there. This includes an update by signal_op. The ordering concerns delivery at that PE only. In the K6 model a put targets one PE and the whole transfer is delivered as a unit. F need not complete P before returning. This premise supplies no edge between issuing threads, no CTA barrier, no remote reader acquire, no ordering to another PE and no guarantee of progress.
 
-Proposed declaration in the assumption namespace after signature:
+The proposed registration attaches once to the existing transparent
+history predicate in [the K6 client](../../bench/dist/K6FenceReading.lean).
+Its full name is
+`VeriTile.Bench.K6FenceReading.fenced_nbi_delivery_before_same_pe_update`.
+At signing, replace the draft metadata on that predicate with the signed
+metadata. Do not introduce a second constant or trust entry with this name.
 
-```lean
-opaque fenced_nbi_delivery_before_same_pe_update : Prop
-```
+The proposed scope includes the text above and both definitions below.
+Their namespace is `VeriTile.Bench.K6FenceReading`. The first hash covers
+the elaborated type and the second covers the definition including its body.
 
-A proof using this reading must expose the premise in its type and in
-`#print_trust_assumptions`. An opaque proposition alone cannot derive
-a new ordering fact from a run of the current semantics. The application
-must also identify the relevant put, fence, target, update and delivery
-in the trace, and explicitly specify the additional ordering relation
-used under the premise. An unrestricted implication to race freedom would
-assume the conclusion. Keep the weak execution and its negative control.
+| Definition | Statement SHA-256 | Definition SHA-256 |
+|---|---|---|
+| `fenced_nbi_delivery_before_same_pe_update` | `87b1328317fd9f0ae7448bcff49d087dcc49992b865bc1b58db63394cefa944c` | `78baa5423dec0a2707a339c4d16e6b8b488630e3b803a4771f6f66ee7e6689e4` |
+| `Participates` | `30d46135a6ca2cb2f9b8ff5cbbddc1732895571f3f6b46c3ac8f5de2fb357f42` | `7a308f84a27c090165cfaffb4b7a13dd7df899fb65b4c7ee96629bac3f54dc5b` |
+
+The owner may instead sign the text alone and leave the K6 interpretation unsigned.
 
 ## Proposed DL-21 and K6 wording
 
 | Reading | Consequence at K6 |
 |---|---|
 | D1, default | The NBI payload and header puts at T04:233–247 do not gain delivery order from the fence at T04:261. The existing signed data and header race controls remove issuer quiet from the repaired variant. The original body has additional CTA issues. |
-| Optional, conditional | If the thread responsible for the put also fences and then updates the same PE, this reading places delivery before that update. An earlier signal at T04:249–258 is outside the rule. The thread-0 publication still requires the issuer argument and CTA synchronization. The unsigned client establishes index order under the explicit filter. |
+| Optional, conditional | On a complete two-barrier grid run satisfying the same-issuer, same-PE premise, each nonempty payload or dispatch-header delivery precedes its CTA's later SET. Thread zero participates in the collective put and the unconditional CTA fence. The earlier FP8 signal at T04:249–258 is outside the reading. |
 
 DL-21 should keep both readings visible and link this proposal.
 The choice of reading does not settle the first-use signal value,
@@ -66,27 +69,51 @@ the equality-wait hazard on reuse, the FP8 column mask, or any D3 claim.
 
 ## Independent K6 client
 
-[The checked client](../../tests/lean/dist/K6FenceProbe.lean) keeps the
-reading as an explicit hypothesis on histories pending signature.
-The client names the K6 trace predicate and attaches test-only metadata
-for the trust printer. Both strong results report the semantic-source
-premise. The weak control needs none. No production module imports the
-client. The built-in registry stays unchanged. At signature, replace
-the test metadata with the signed entry and connect its interpretation
-to the trace predicate. The opaque proposition alone implies no order.
+Import `bench.dist.K6FenceReading`. The production interface in
+`VeriTile.Bench.K6FenceReading` takes
+`fenced_nbi_delivery_before_same_pe_update h` explicitly. This unsigned
+predicate checks all matching NBI put, fence and elected SET triples in
+`h`. It requires delivery at the target PE before SET with the issue
+index as the delivery ticket. There is no separate untagged order premise.
+The module attaches draft metadata for itself and importing clients.
+The built-in registry stays unchanged.
 
 The CTA initiates the put and emits the fence. Thread zero signals.
-`different_actors` checks the difference and `FenceCovers` membership.
-The source fence at T04:261 is outside the thread-zero branch.
-Participation at that fence is still explicit in `delivery_before_set`.
-`complete_sites` recovers the put, fence and SET positions from the actual
-program projection in every complete grid run. `completed_deliveries`
-uses the proposed ordering at that fence with participation explicit.
-The conclusion covers nonempty transfers to the same peer, with a
-delivery ticket matching the initiation index. It does not imply a
-signed happens-before edge, race freedom or progress.
+`different_actors` checks both the distinct actors and the elected lane's
+membership in the collective via `FenceCovers`. In the
+[pinned source](../../bench/dist/tutorials/T04/04-deepseek-infer-all2all.py#L261),
+the fence at T04:261 precedes the thread-zero branch at T04:262.
+`Participates` interprets that CTA event for its own thread zero.
+`elected_participates` discharges this condition at the exact fence
+occurrence. No caller-supplied participation map or sibling-thread
+coverage is used. This concerns the CTA projection, with no claim about
+physical per-thread lowering.
 
-On the two-barrier dispatch control `weak_dispatch` places data and
-header issue at indices 5 and 7, the fence at 9 and SET at 15, before
-the header delivery. Counting thread zero as a fence
-participant excludes that prefix under the stronger reading.
+`complete_sites` recovers the put, fence and SET locations on each route
+in every completed `HostReturnGrid` run. `completed_deliveries` uses the
+named premise at these locations, for both dispatch and combine and with
+either setting of issuer quiet. It establishes history order only. It
+adds no signed happens-before edge, race freedom or progress guarantee.
+
+`strong_run` constructs a complete schedule satisfying the predicate for
+either reach, given capacity, positive width and initialized host join
+words. Starting from an empty pending queue, it takes an enabled program
+step and delivers any new packet immediately. The K6 step bound limits
+these choices. The trust report names the predicate for both
+`completed_deliveries` and `strong_run`. Only the first assumes it. The
+second proves it in the conclusion and assumes no delivery order. The trust
+printer also lists the predicate when a probe proves or refutes it, including
+`weak_excluded`, `header_after_fence` and `dispatch_without_quiet`.
+
+[The probe](../../tests/lean/dist/K6FenceProbe.lean) exercises the interface.
+
+- `dispatch_without_quiet` instantiates a two-rank grid at width 128 and
+  own-rank reach. The packet and header on route 0 → 1 arrive before
+  SET. The reciprocal EQ and host observation both execute. The final
+  payload and header cells change from 7 to 41 and from 99 to 1.
+- `weak_dispatch` places data and header issue at indices 5 and 7, the
+  fence at 9 and SET at 15 with no header delivery in the prefix.
+  `weak_excluded` proves this run fails the extra predicate.
+- `header_after_fence` accepts a four-event history in which delivery
+  occurs between fence and SET. This checks the filter alone and shows
+  why immediate delivery is only a scheduling choice for the witness.
