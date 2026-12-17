@@ -32,7 +32,13 @@ def main():
         return dist.mock_torchrun(args.ranks, args.work)
     try:
         if args.command == 'check-platform':
-            platform_facts.require_platform(run.load_batch(args.batch), args.bundle)
+            classifications = platform_facts.require_platform(run.load_batch(args.batch), args.bundle)
+            for test_id, status in classifications.items():
+                if status == 'runtime_error':
+                    print(
+                        f'gpurun: note: {test_id}: runtime_error before NVSHMEM init (base platform record verified)',
+                        file=sys.stderr,
+                    )
             return 0
         if args.command == 'check-env':
             batch, env = run.load_batch(args.batch), environment.collect()

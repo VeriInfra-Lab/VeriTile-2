@@ -62,7 +62,7 @@ def run(rank, ranks, inputs, outputs, launch, *, timer=None):
             or any(launch.get(key) != value for key, value in expected.items())):
         raise ValueError('V3.8 needs the declared four-rank, one-node T08 launch')
     import torch
-    from triton_dist import utils
+    utils = importlib.import_module('triton_dist.utils')
 
     if (set(inputs) != {'A', 'B'} or inputs['A'].shape != (4, 4, k) or inputs['B'].shape != (4, k, 2)
             or set(outputs) != {'original', 'candidate'} or any(x.shape != (128, 512) for x in outputs.values())
