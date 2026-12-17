@@ -1,10 +1,12 @@
 """V3.1, matching bench/equiv/softmax_fusion/Kernels.lean on full FP32 rows."""
 from functools import lru_cache
+import importlib
 
 import torch
 import triton
-import triton.language as tl
-import triton.language.extra.cuda.libdevice as libdevice
+
+tl = importlib.import_module('triton.language')
+libdevice = importlib.import_module('triton.language.extra.cuda.libdevice')
 
 
 @triton.jit

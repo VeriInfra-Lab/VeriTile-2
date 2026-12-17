@@ -153,12 +153,14 @@ The [pinned caller](https://github.com/ByteDance-Seed/Triton-distributed/blob/79
 
 [Receive.host_skipped](Proofs/ReceiveHeight.lean) computes the launch shape from H using the six shifts of [Triton's helper](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/__init__.py#L72-L82) and D1:186–187. At H = 2 the width is 2 and the height is 1024. For W = 2 and MAX_M = 2³¹ − 1023, the [Lean client](../../../../tests/lean/dist/D1ReceiveHeight.lean) checks CTA zero on splits `[count, 0]`.
 
-| count | Compiled model |
-| --- | --- |
-| 2³¹ − 1024 | The loop header gives 2097151 iterations. Completion of this copy is unchecked. |
-| 2³¹ − 1023 | The signed numerator wraps. The bound is −2097152. The CTA finishes with memory unchanged, including output word zero (−127 with source 1). |
+The [one-device batch](../../../../experiments/interp_gpu/batches/d1-receiver-wrap-001/batch.json) launches the pinned receiver directly on one H800 with the optional barrier disabled. The two-slot test bypasses the wrapper, its default intra-node selection and transport. The [coordinator’s judgment on #2004](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2004#issuecomment-7797975073) confirms the predicted skip for this synthetic split. The [result bundle](https://github.com/VeriInfra-Lab/VeriTile-2/tree/782590b36f18b4176a9f1149e8bc9a13792364c9/results/d1-receiver-wrap-001) records twelve sampled rows per case after synchronization.
 
-The [one-device batch](../../../../experiments/interp_gpu/batches/d1-receiver-wrap-001/batch.json) isolates the original receiver with the optional barrier disabled. The two-slot test bypasses the wrapper, its default intra-node selection and transport. Compare synchronized row zero first. The other probes sample the sign boundary, tail and negative padding because multiplying a large row by H can overflow independently. Compilation failures, timeouts and device errors cannot establish a skipped copy. GPU confirmation is pending. This candidate is excluded from the finding count.
+| count | Compiled model | H800 observation |
+| --- | --- | --- |
+| 2³¹ − 1024 | The loop header gives 2097151 iterations. | Row zero changed from (−127, −127) to (1, 2). The expected destinations at the sign boundary and last valid row stayed unchanged. |
+| 2³¹ − 1023 | The signed numerator wraps. The bound is −2097152. The CTA finishes with memory unchanged, including output word zero (−127 with source 1). | All twelve samples remained unchanged, including (−127, −127) at row zero. |
+
+The control also shows a separate placement effect. Row 2³⁰ − 1 copied correctly. Rows 2³⁰ and 2³¹ − 1025 retained the sentinel. At the corresponding negative offsets, rows −2³⁰ and −1025 received the values from the source padding at those offsets. This is consistent with signed 32-bit `row × H` wrapping in both views, outside the `ReceiveWhole` address bounds. The [judge](../../../../experiments/interp_gpu/batches/d1-receiver-wrap-001/judge.py) treats these samples as informational. The observation is uncounted and does not change the skip verdict. The hardware evidence covers only the probes in this direct launch.
 
 ## Reproduction and scope
 
