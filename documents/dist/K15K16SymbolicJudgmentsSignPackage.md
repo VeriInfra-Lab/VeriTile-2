@@ -1,10 +1,10 @@
 # K15 / K16 Symbolic-Rank-Count Judgments Draft Sign Package (`#1940`)
 
-> **Status:** Draft sign package checked against `fork/main` [`1a3604f58`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/1a3604f58796e322586fffa0ae1a9207cbd905ab) (full SHA `1a3604f58796e322586fffa0ae1a9207cbd905ab`) and **stacked on Draft PR `#1882`** (head `f4c0618db`, branch `agy/1814-k15-k16-symbolic-ranks`); this PR merges sequentially following `#1882`. Tracked `FrozenStatements.tsv`, `FrozenDefinitions.tsv`, `FrozenWitnesses.tsv`, `SourceTrust.tsv`, `SourceTrustPrints.tsv`, `scripts/check_source_trust.py`, `scripts/census/a8.tsv`, `scripts/check_a8_coverage.py`, and `documents/TargetLedger.md` are **untouched** by this branch (proposed K15/K16 ledger Notes text is carried in the PR body to avoid conflict with `#1882`).
+> **Status:** Draft sign package checked against `fork/main` [`1a3604f58`](https://github.com/VeriInfra-Lab/VeriTile-2/commit/1a3604f5882ce2961ce3e7f3a030c7d8a9cbf664) (full SHA `1a3604f5882ce2961ce3e7f3a030c7d8a9cbf664`) and **stacked on Draft PR `#1882`** (head `ead7ed87b`, branch `agy/1814-k15-k16-symbolic-ranks`); this PR merges sequentially following `#1882`. Tracked `FrozenStatements.tsv`, `FrozenDefinitions.tsv`, `FrozenWitnesses.tsv`, `SourceTrust.tsv`, `SourceTrustPrints.tsv`, `scripts/check_source_trust.py`, `scripts/census/a8.tsv`, `scripts/check_a8_coverage.py`, and `documents/TargetLedger.md` are **untouched** by this branch (proposed K15/K16 ledger Notes text is carried in the PR body to avoid conflict with `#1882`).
 
 ### 要你看的地方
 
-1. **基准与叠放关系**：本方案按 `fork/main` `1a3604f58` 核验并叠放于草案 PR `#1882`（`f4c0618db`）之上（须在 `#1882` 合入后再合入）；在独立新模块 [FallbackBarrierNJudgments.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierNJudgments.lean) 中为 `#1882` 的符号秩数 `N ≥ 2` 启动项（`k15CursorLaunchN N w` 与 `k15TwoRoundLaunchN N w segs`）补齐四类判定：`DRF`、`¬ Fault`、`CanCompleteFromEveryPrefix` 与精确步数上界（`17 * N * N`、`33 * N * N`），与 [FrozenStatements.tsv](FrozenStatements.tsv) 中保持不变的 `N = 2` 已签行 `214–216` **并列**存放。
+1. **基准与叠放关系**：本方案按 `fork/main` `1a3604f58` 核验并叠放于草案 PR `#1882`（`ead7ed87b`）之上（须在 `#1882` 合入后再合入）；在独立新模块 [FallbackBarrierNJudgments.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierNJudgments.lean) 中为 `#1882` 的符号秩数 `N ≥ 2` 启动项（`k15CursorLaunchN N w` 与 `k15TwoRoundLaunchN N w segs`）补齐四类判定：`DRF`、`¬ Fault`、`CanCompleteFromEveryPrefix` 与精确步数上界（`17 * N * N`、`33 * N * N`），与 [FrozenStatements.tsv](FrozenStatements.tsv) 中保持不变的 `N = 2` 已签行 `214–216` **并列**存放。
 2. **决策 1（签署 8 条符号判定候选定理）**：请确认签署下文全部 **8 条**判定定理（单轮 4 条、两轮 4 条；按签署实际顺序紧接 `#1882` 所追加行之后的接下来 **8 个追加行**——在基线 `1a3604f58` 上 `FrozenStatements.tsv` 末尾为第 342 行、下一空行为第 343 行：若 `#1882` 方案 (b) 占 `343–350` 则本包为 **`351–358`**，若 `#1882` 方案 (a) 占 `343–348` 则本包为 **`349–356`**），其余精确长度/锐度见证与 `N = 2` 数值对照定理保持门禁检查、不入已签表。
 3. **决策 2（账本状态与发现保持不变）**：确认 K15（`CO:184`）与 K16（`CO:172`）继续保持 `findings only`（`#1701` 选项 B、`#1737`）；T06 宿主机 `N` 字分配 bank-1 越界发现（`k15RoundN_bank1_oob_host_n`）以及 A3、A8（[PrimitiveSources.md](PrimitiveSources.md) I10）、D5、D8 与无浮点/无溢出边界（A13、DL-42 不适用）均保持不变。
 4. **决策 3（两轮最小调用段前提）**：两轮步数上界 `k15TwoRoundLaunchN_step_bound` 不附加额外段前提；两轮 `¬ Fault` 与 `CanCompleteFromEveryPrefix` 复用 `#1882` 的 `segs.Total`；两轮 `DRF` 引入最小前提 `K15CallerSegmentsN.PhaseDisjoint`（调用段不读标志字、且同阶段不同通道不冲突；跨阶段 `pre → mid → post` 读写由两轮 K15 屏障的 `HB` 排序，无需额外限制）。
@@ -17,7 +17,7 @@
 
 ## For the owner
 
-This draft sign package is stacked on Draft PR `#1882` (`f4c0618db`) and proposes eight symbolic-rank-count (`N : Nat`, `hN : 2 ≤ N`) K15/K16 judgment theorems in [FallbackBarrierNJudgments.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierNJudgments.lean), lifting `DRF`, fault freedom (`¬ Fault`), prefix completion (`CanCompleteFromEveryPrefix`), and exact step bounds (`17 * N * N` and `33 * N * N`) onto `#1882`'s symbolic-`N` launches (`k15CursorLaunchN N w` and `k15TwoRoundLaunchN N w segs`) under the documented `2N`-word zero-initialized flag precondition (`FlagsInitZeroN N init`). These rows sit **beside** the unchanged signed fixed-configuration (`N = 2`) rows in [FrozenStatements.tsv](FrozenStatements.tsv) (`214–216`) and beside `#1882`'s symbolic-`N` `SoundLaunch` / `barrier_hb` / `completes` rows in `FallbackBarrierN.lean`. None of `#1882`'s modules, `FallbackBarrier.lean`, `K15CursorLaunch.lean`, or `OtherStepBounds.lean` are modified.
+This draft sign package is stacked on Draft PR `#1882` (`ead7ed87b`) and proposes eight symbolic-rank-count (`N : Nat`, `hN : 2 ≤ N`) K15/K16 judgment theorems in [FallbackBarrierNJudgments.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierNJudgments.lean), lifting `DRF`, fault freedom (`¬ Fault`), prefix completion (`CanCompleteFromEveryPrefix`), and exact step bounds (`17 * N * N` and `33 * N * N`) onto `#1882`'s symbolic-`N` launches (`k15CursorLaunchN N w` and `k15TwoRoundLaunchN N w segs`) under the documented `2N`-word zero-initialized flag precondition (`FlagsInitZeroN N init`). These rows sit **beside** the unchanged signed fixed-configuration (`N = 2`) rows in [FrozenStatements.tsv](FrozenStatements.tsv) (`214–216`) and beside `#1882`'s symbolic-`N` `SoundLaunch` / `barrier_hb` / `completes` rows in `FallbackBarrierN.lean`. None of `#1882`'s modules, `FallbackBarrier.lean`, `K15CursorLaunch.lean`, or `OtherStepBounds.lean` are modified.
 
 ### What stays unchanged
 
@@ -209,21 +209,21 @@ VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_step_bound	VeriTil
 
 ### 7.3 `documents/dist/SourceTrust.tsv`
 
-Proposed sign-day update on lines 18–19 ([SourceTrust.tsv](SourceTrust.tsv), where K15/K16 `signed_ids` on `1a3604f58` is `214-216`): append the 8 new signed IDs (the next 8 append lines after `#1882`'s rows; forecast `351–358` under `#1882` opt. (b) or `349–356` under `#1882` opt. (a)) to `signed_ids` on both K15 and K16. Keep `in_trust_print` (`-`), `in_text_only` (`registry:A3,registry:A8,decision:D5,decision:D8`), and `contrast_only` (`-`) unchanged.
+Proposed sign-day update on lines 18–19 ([SourceTrust.tsv](SourceTrust.tsv), where K15/K16 `signed_ids` on `1a3604f58` is `214-216`): append the 8 new signed IDs `<K15J_1>-<K15J_8>` (the next 8 append lines immediately after `#1882`'s last row `<K15_8>` under `#1882` opt. (b) or `<K15_6>` under opt. (a); forecast `351–358` / `349–356` on `1a3604f58`) to `signed_ids` on both K15 and K16. Keep `in_trust_print` (`-`), `in_text_only` (`registry:A3,registry:A8,decision:D5,decision:D8`), and `contrast_only` (`-`) unchanged.
 
 ### 7.4 `documents/dist/SourceTrustPrints.tsv`
 
-Append the 8 rows to [SourceTrustPrints.tsv](SourceTrustPrints.tsv) with leading stable IDs equal to the exact append lines in `FrozenStatements.tsv` (shown with the `351–358` forecast on `1a3604f58` after `#1882` opt. (b); `349–356` under opt. (a)):
+Append the 8 rows to [SourceTrustPrints.tsv](SourceTrustPrints.tsv) with leading stable IDs `<K15J_1>..<K15J_8>` equal to the next 8 append lines in `FrozenStatements.tsv` immediately after `#1882`'s last row (`<K15_8>` under `#1882` opt. (b) or `<K15_6>` under opt. (a); forecast `351–358` / `349–356` on `1a3604f58`):
 
 ```tsv
-<ID+1>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_drf	none
-<ID+2>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_no_fault	none
-<ID+3>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_can_complete_from_every_prefix	none
-<ID+4>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_step_bound	none
-<ID+5>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_drf	none
-<ID+6>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_no_fault	none
-<ID+7>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_can_complete_from_every_prefix	none
-<ID+8>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_step_bound	none
+<K15J_1>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_drf	none
+<K15J_2>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_no_fault	none
+<K15J_3>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_can_complete_from_every_prefix	none
+<K15J_4>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_step_bound	none
+<K15J_5>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_drf	none
+<K15J_6>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_no_fault	none
+<K15J_7>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_can_complete_from_every_prefix	none
+<K15J_8>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_step_bound	none
 ```
 
 ### 7.5 `scripts/check_source_trust.py` and `documents/generated/SourceTrust.md`
