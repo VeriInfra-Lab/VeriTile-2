@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from family_specs import family_specs
+
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = ROOT / "experiments/interp_gpu/specs"
 GENERATOR = ROOT / "tests/interp/fixtures/family_c1/generate.py"
@@ -46,7 +48,7 @@ def check_coverage(specs):
 
 
 def main():
-    specs = sorted((SPECS / "C1").glob("*.json"))
+    specs = family_specs("C1")
     if not specs:
         raise SystemExit("Family C1 has no launch specs")
     check_coverage(specs)

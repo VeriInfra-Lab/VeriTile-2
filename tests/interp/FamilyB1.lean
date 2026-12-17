@@ -1,3 +1,8 @@
+import bench.tritonbench_g.matmul_leakyrelu.Kernels
+import bench.tritonbench_g.matmul_leakyrelu_fp8.Kernels
+import bench.tritonbench_g.matmul_triton_autotune.Kernels
+import bench.tritonbench_g.matmul_persistent_triton.Kernels
+import bench.tritonbench_g.triton_matmul.Kernels
 import bench.tritonbench_g.rms_rbe_matmul.Kernels
 import bench.tritonbench_g.matmul_dequantize.Kernels
 import VeriTile.Interp.Reflect
@@ -629,8 +634,105 @@ private def standaloneRbeEntry :=
     [1, 4] [⟨"x_ptr", .fp32, [1,3,5], none⟩] [⟨"out_ptr", .fp32, [1,3,5], none⟩]
     fun _ => standaloneRbe.mirror
 
+/-! ### Exact FP16 outputs (#1430)
+
+Fixed specializations only. ACTIVATION = 0 means the optional activation is off,
+the same branch as the default empty source string. The copies use the default exact encoder. -/
+
+private def halfGemm (kernel : QKernel) (dtype : DType)
+    (extra : List (String × ℚ)) (grid : Nat := 4) : FileEntry :=
+  launchEntry
+    { constants := [("BLOCK_SIZE_M", 2), ("BLOCK_SIZE_N", 4), ("BLOCK_SIZE_K", 4),
+                    ("GROUP_SIZE_M", 2)] ++ extra
+      scalars := gemmScalars gemmNames 3 5 6 }
+    [grid] [⟨"a_ptr", dtype, [3,6], none⟩, ⟨"b_ptr", dtype, [6,5], none⟩]
+    [⟨"c_ptr", .fp16, [3,5], none⟩] fun _ => kernel
+
+def leakyHalf : ComputeKernel :=
+  VeriTile.Bench.TritonBenchG.MatmulLeakyrelu.Pasted.originalKernel .fp16
+    "a_ptr" "b_ptr" "c_ptr" 3 5 6 6 1 5 1 5 1 2 4 4 2 ""
+
+reflect_kernel leakyHalf
+
+def leakySingle : ComputeKernel :=
+  VeriTile.Bench.Repairs.MatmulLeakyreluFp8ScalarCast.Pasted.originalKernel
+    "a_ptr" "b_ptr" "c_ptr" 3 5 6 6 1 5 1 5 1 2 4 4 2 ""
+
+reflect_kernel leakySingle
+
+def autotunedHalf : ComputeKernel :=
+  VeriTile.Bench.TritonBenchG.MatmulTritonAutotune.Pasted.originalKernel .fp16
+    "a_ptr" "b_ptr" "c_ptr" 3 5 6 6 1 5 1 5 1 2 4 4 2 ""
+
+reflect_kernel autotunedHalf
+
+def persistentHalf : ComputeKernel :=
+  VeriTile.Bench.Repairs.MatmulPersistentTritonScalarCast.TypedSource.originalKernel .fp16
+    "a_ptr" "b_ptr" "c_ptr" 3 5 6 6 1 5 1 5 1 2 4 4 2 2
+
+reflect_kernel persistentHalf
+
+def tritonHalf : ComputeKernel :=
+  VeriTile.Bench.TritonBenchG.TritonMatmul.Repair.Source.rawKernel .fp16
+    "a_ptr" "b_ptr" "c_ptr" 2 4 4 2
+
+reflect_kernel tritonHalf
+
+private def fusedInt4 (kernel : QKernel) (split : Bool := Bool.false) : FileEntry :=
+  let (scale, zero, names) := if split then
+    ("bs_ptr", "bzp_ptr", ["stride_bsk", "stride_bsn", "stride_bzpk", "stride_bzpn", "group_size"])
+    else ("scales_ptr", "zeros_ptr",
+          ["stride_scales_g", "stride_scales_n", "stride_zeros_g", "stride_zeros_n", "groupsize"])
+  launchEntry
+    { constants := [("BLOCK_SIZE_M", 2), ("BLOCK_SIZE_N", 8), ("BLOCK_SIZE_K", 8),
+                    ("GROUP_SIZE_M", 2), (if split then "SPLIT_K" else "NO_GROUPS", if split then 1 else 0)]
+      scalars := gemmScalars gemmNames 3 8 16 ++ scalarList names [8, 1, 1, 1, 8] }
+    (if split then [2, 1] else [2])
+    [⟨"a_ptr", .fp16, [3,16], none⟩, ⟨"b_ptr", .int32, [2,8], none⟩,
+     ⟨scale, .fp16, [2,8], none⟩, ⟨zero, .int32, [2,1], none⟩]
+    [⟨"c_ptr", .fp16, [3,8], none⟩] fun _ => kernel
+
+def packedHalf : ComputeKernel :=
+  VeriTile.Bench.TritonBenchG.MatmulDequantizeInt4.Source.originalKernel .fp16
+    "a_ptr" "b_ptr" "c_ptr" "scales_ptr" "zeros_ptr"
+    3 8 16 16 1 8 1 8 1 8 1 1 1 8 2 8 8 2 Bool.false
+
+reflect_kernel packedHalf
+
+def dequantHalf : ComputeKernel :=
+  VeriTile.Bench.TritonBenchG.MatmulDequantize.Body.original_matmul4_kernel .fp16
+    "a_ptr" "b_ptr" "c_ptr" "scales_ptr" "zeros_ptr"
+    3 8 16 16 1 8 1 8 1 8 1 1 1 8 2 8 8 2 Bool.false
+
+reflect_kernel dequantHalf
+
+def splitHalf : ComputeKernel :=
+  VeriTile.Bench.TritonBenchG.MatmulDequantize.Body.original_matmul_kernel .fp16
+    "a_ptr" "b_ptr" "c_ptr" "bs_ptr" "bzp_ptr"
+    3 8 16 16 1 8 1 8 1 8 1 1 1 8 2 8 8 2 1
+
+reflect_kernel splitHalf
+
 def entries : List (String × String × FileEntry) :=
-  [("matmul_triton1", "VeriTile.Bench.Repairs.MatmulTriton1.Kernel.bodyKernel", matmulTriton1Entry),
+  [("matmul_leakyrelu", "VeriTile.Bench.TritonBenchG.MatmulLeakyrelu.Pasted.originalKernel",
+    halfGemm leakyHalf.mirror .fp16 [("ACTIVATION", 0)]),
+   ("matmul_leakyrelu_fp8", "VeriTile.Bench.Repairs.MatmulLeakyreluFp8ScalarCast.Pasted.originalKernel",
+    halfGemm leakySingle.mirror .fp32 [("ACTIVATION", 0)]),
+   ("matmul_triton_autotune", "VeriTile.Bench.TritonBenchG.MatmulTritonAutotune.Pasted.originalKernel",
+    halfGemm autotunedHalf.mirror .fp16 [("ACTIVATION", 0)]),
+   ("matmul_persistent_triton", "VeriTile.Bench.Repairs.MatmulPersistentTritonScalarCast.TypedSource.originalKernel",
+    halfGemm persistentHalf.mirror .fp16 [("NUM_SMS", 2)] 2),
+   ("triton_matmul", "VeriTile.Bench.TritonBenchG.TritonMatmul.Repair.Source.rawKernel",
+    halfGemm (bindIntegers gemmNames { scalars := gemmScalars gemmNames 3 5 6 } tritonHalf.mirror) .fp16 []),
+   ("matmul_dequantize_int4", "VeriTile.Bench.TritonBenchG.MatmulDequantizeInt4.Source.originalKernel",
+    fusedInt4 packedHalf.mirror),
+   ("matmul_dequant_int4", "VeriTile.Bench.TritonBenchG.MatmulDequantizeInt4.Source.originalKernel",
+    fusedInt4 packedHalf.mirror),
+   ("matmul_dequantize", "VeriTile.Bench.TritonBenchG.MatmulDequantize.Body.original_matmul4_kernel",
+    fusedInt4 dequantHalf.mirror),
+   ("matmul_dequantize_s2", "VeriTile.Bench.TritonBenchG.MatmulDequantize.Body.original_matmul_kernel",
+    fusedInt4 splitHalf.mirror Bool.true),
+   ("matmul_triton1", "VeriTile.Bench.Repairs.MatmulTriton1.Kernel.bodyKernel", matmulTriton1Entry),
    ("matmul_triton2", "VeriTile.Bench.Repairs.MatmulTriton2.KernelOnly.bodyKernel", matmulTriton2Entry),
    ("matmul_kernel", "VeriTile.Bench.Repairs.MatmulKernel.KernelSource.typedKernel", matmulKernelEntry),
    ("iv_dependent_matmul", "VeriTile.Bench.Repairs.IvDependentMatmulDotShape.Kernel.originalKernel",
