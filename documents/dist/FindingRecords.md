@@ -4,9 +4,9 @@
 
 **Ticket:** [#1708](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1708) (`[limits DL-58]`) · **Machine-readable source:** [`finding_records.json`](finding_records.json) · **Generator:** [`scripts/gen_finding_records.py`](../../scripts/gen_finding_records.py)
 
-This document is the single unified finding-record catalogue covering **32** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **32** findings in the four signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, `observed failure`, signed through PR #1737; `source-read defect`, signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4)) and **0** pending owner. Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
+This document is the single unified finding-record catalogue covering **35** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **35** findings in the four signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, `observed failure`, signed through PR #1737; `source-read defect`, signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4)) and **0** pending owner. Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
 
-- For all **12** findings with a merged Lean negative theorem (`model counterexample`, classes `1a` and `1b`), pinned source lines are derived mechanically by `scripts/gen_finding_records.py` (zero hardcoded source line numbers): for all `1a` findings and for `1b` findings with a compiled typed body, device-side statement-to-pinned-line maps are derived from the selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored pinned upstream source file; companion host-level sites outside `@triton.jit` kernels (`N1`, `F05`, `F08`) are mapped from the vendored Python host AST (`python_host_ast`), and `F28` (D3 `.plainZero`, where the front end currently refuses the full D3 entry) is mapped from the vendored pinned Python AST (`python_ast`).
+- For all **15** findings with a merged Lean negative theorem (`model counterexample`, classes `1a` and `1b`), pinned source lines are derived mechanically by `scripts/gen_finding_records.py` (zero hardcoded source line numbers): for all `1a` findings and for `1b` findings with a compiled typed body, device-side statement-to-pinned-line maps are derived from the selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored pinned upstream source file; companion host-level sites outside `@triton.jit` kernels (`N1`, `F05`, `F08`) are mapped from the vendored Python host AST (`python_host_ast`), and `F28` (D3 `.plainZero`, where the front end currently refuses the full D3 entry) plus `F31`, `F32`, `F33` (nanoGPT DDP gradient allreduce Q2(b)-excluded methods) are mapped from the vendored pinned Python AST (`python_ast`).
 - All **20** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`), lines are explicitly marked `manual_source_citation`.
 - Every cited Lean theorem, launch, and typed-body `def` is located live by content anchor (exact qualified namespace + declaration kind, or unique typed-body `def_name` + AST-matched statement) in its cited `.lean` file, and signed status is read directly from [`FrozenStatements.tsv`](FrozenStatements.tsv). Volatile `.lean` line numbers are omitted from committed artifacts so unrelated edits in cited `.lean` files do not churn the gate.
 
@@ -14,33 +14,33 @@ This document is the single unified finding-record catalogue covering **32** cou
 
 - **Hand-written selectors, cells, and schedules:** The `selector` naming which typed-body statement is a conflicting access, the `cell`, and the `schedule` are hand-written per finding in `scripts/gen_finding_records.py`; the script derives only the statement-to-pinned-line map.
 - **Unchecked theorem statements:** Cited Lean theorem and launch names are verified to exist uniquely under their declared namespaces, but their theorem statements are not parsed or checked against the selected accesses, cell, or schedule.
-- **No mechanical link for `1b` findings:** For `1b` findings (`N1`, `N5`, `F05`, `F06`, `F28`, `F07`, `F08`, `F11`), the theorem holds on a hand-written model rather than a front-end compiled launch: for `N1`, `N5`, `F05`, `F06`, `F07`, `F08`, `F11` (where `F11` uses the transcribed fixed consumer), the typed body is a front-end object with no mechanical link between the hand-written model and the typed body; for `F28` (D3 `.plainZero`), no compiled Lean typed body of the pinned D3 entry exists yet (the front end refuses `SourceCases.lean.in` at `Profiler.create`, `#1476`), so its pinned source lines come from the vendored Python AST with no mechanical link to the hand-written model.
+- **No mechanical link for `1b` findings:** For `1b` findings (`N1`, `N5`, `F05`, `F06`, `F28`, `F07`, `F08`, `F11`, `F31`, `F32`, `F33`), the theorem holds on a hand-written model rather than a front-end compiled launch: for `N1`, `N5`, `F05`, `F06`, `F07`, `F08`, `F11` (where `F11` uses the transcribed fixed consumer), the typed body is a front-end object with no mechanical link between the hand-written model and the typed body; for `F28` (D3 `.plainZero`, where the front end refuses `SourceCases.lean.in` at `Profiler.create`, `#1476`) and `F31`/`F32`/`F33` (nanoGPT DDP gradient allreduce Q2(b)-excluded methods), no compiled Lean typed body of the pinned entry exists yet, so their pinned source lines come from the vendored Python AST with no mechanical link to the hand-written model.
 - **No automatic localisation:** Localisation from a refuting run or failed proof to a source line is not automatic.
 
 ## Summary
 
-Totals: **32** findings in signed classes (`model counterexample`, `undocumented reliance`, `observed failure`, `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) plus **0** pending owner = **32**.
+Totals: **35** findings in signed classes (`model counterexample`, `undocumented reliance`, `observed failure`, `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) plus **0** pending owner = **35**.
 
 | DL-60 class | Class status | Count | Negative theorem? | In paper bug table? |
 | --- | --- | ---: | --- | --- |
-| `model counterexample` (`1a`: 4, `1b`: 8) | signed | 12 | yes (all 12) | yes |
+| `model counterexample` (`1a`: 4, `1b`: 11) | signed | 15 | yes (all 15) | yes |
 | `undocumented reliance` | signed | 14 | no | no (listed separately) |
 | `observed failure` | signed | 2 | no | yes |
 | `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4); N6, N2, N3, N7) | signed | 4 | no (on `main`) | no (unless upgraded) |
-| **Total** | **32 signed + 0 pending owner = 32** | **32** | **12 with / 20 without** | **14 in bug table** |
+| **Total** | **35 signed + 0 pending owner = 35** | **35** | **15 with / 20 without** | **17 in bug table** |
 
 ### Access-to-line derivation breakdown
 
 | `access_line_source` | Findings | Meaning |
 | --- | ---: | --- |
 | `manual_source_read` | 3 | External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`) |
-| `python_ast` | 9 | Kernel sites extracted mechanically from vendored pinned Python AST (no compiled Lean typed body of the pinned entry) |
+| `python_ast` | 12 | Kernel sites extracted mechanically from vendored pinned Python AST (no compiled Lean typed body of the pinned entry) |
 | `python_ast+python_host_ast` | 2 | Kernel and host sites extracted mechanically from vendored pinned Python AST (no negative theorem) |
 | `python_host_ast` | 4 | Host-level sites extracted mechanically from vendored pinned Python AST (no negative theorem) |
 | `typed_body_script` | 11 | All listed accesses extracted mechanically from Lean typed `triton { ... }` body -> pinned Python AST |
 | `typed_body_script+python_host_ast` | 3 | Device accesses extracted from Lean typed body -> Python AST; host/auxiliary sites extracted from vendored Python AST |
 
-## Index of all 32 findings
+## Index of all 35 findings
 
 | ID | Kernel | Class | Negative theorem | Access-line source | Primary theorem(s) |
 | --- | --- | --- | --- | --- | --- |
@@ -56,6 +56,9 @@ Totals: **32** findings in signed classes (`model counterexample`, `undocumented
 | [F08](#f08) | D4 moe_reduce_rs kernels | `model counterexample` (1b; no reading, host stream-wait vs flag-zero order) | yes | `typed_body_script+python_host_ast` | `stale_flag_allows_early_scatter` |
 | [F09](#f09) | D5 moe_reduce_ar kernels | `model counterexample` (1a; E-CU2 (scaled-down launch)) | yes | `typed_body_script` | `source_missing_grid_barrier_race`, `source_not_drf` |
 | [F11](#f11) | D6 allgather_group_gemm kernels | `model counterexample` (1b; no reading, Triton masked-load undefined-lane semantics) | yes | `typed_body_script` | `tail_undef_changes_output` |
+| [F31](#f31) | DDP gradient allreduce (allreduce_one_shot_multimem_intra_node_kernel) | `model counterexample` (1b; W1 (plain replica access, arbitrary reach); not auto-selected on two H800s) | yes | `python_ast` | `oneShotMultimem_missing_preBarrier_dataRace`, `oneShotMultimem_missing_preBarrier_not_drf` |
+| [F32](#f32) | DDP gradient allreduce (allreduce_two_shot_push_intra_node_kernel) | `model counterexample` (1b; no registered reading (arbitrary reach); not auto-selected on two H800s) | yes | `python_ast` | `twoShot_overlap_dataRace`, `twoShot_overlap_not_drf` (+2) |
+| [F33](#f33) | DDP gradient allreduce (allreduce_double_tree_intra_node_kernel) | `model counterexample` (1b; reach .ownRank (D9, E-NV10); not auto-selected on two H800s) | yes | `python_ast` | `doubleTree_ownRank_no_syncEdge`, `doubleTree_ownRank_dataRace` (+1) |
 | [F10](#f10) | D5 moe_reduce_ar kernels | `undocumented reliance` (D5) | no | `typed_body_script` | none — no negative theorem |
 | [F14](#f14) | K6 all_to_all_kernel | `undocumented reliance` (LIT-c05; D1, D7) | no | `python_ast` | none — no negative theorem |
 | [F15](#f15) | K6 all_to_all_kernel | `undocumented reliance` (D1) | no | `python_ast` | none — no negative theorem |
@@ -364,6 +367,82 @@ F22 (K25/K26 `volatile` offset loads) was withdrawn on #1798 (owner list 40 item
   - [`VeriTile.Bench.MoeAGGroupGemm.tail_undef_changes_output`](../../bench/dist/moe/allgather_group_gemm/Proofs/Lane.lean) (`theorem` in `bench/dist/moe/allgather_group_gemm/Proofs/Lane.lean`, gate-checked, unsigned)
 - **Launch:** [`VeriTile.Bench.MoeAGGroupGemm.laneValue`](../../bench/dist/moe/allgather_group_gemm/Contract.lean) (`def` in `bench/dist/moe/allgather_group_gemm/Contract.lean`) — Hand-written K-loop model `laneValue` for any `g : Shape` with `¬ KTileDivides g` (concrete witness in `tests/lean/dist/D6AllgatherGroupGemm.lean`: 2 PEs, K=3, BLOCK_SIZE_K=2)
 - **Notes:** `FixedConsumer.lean` transcribes the consumer K-loop verbatim from the pinned source (where the two loads appear at upstream lines 606-607; `REPORT.md` cited 587-588 from the shortened fixed file). Theorem `tail_undef_changes_output` is proved on the 1b hand-written `laneValue` model, with no mechanical link between the hand-written model and the transcribed `FixedConsumer.lean` typed body.
+
+### F31
+
+- **Kernel:** DDP gradient allreduce (allreduce_one_shot_multimem_intra_node_kernel)
+- **Class:** `model counterexample` (1b; W1 (plain replica access, arbitrary reach); not auto-selected on two H800s)
+- **Class status:** `signed`
+- **Has negative theorem:** `true`
+- **Access-line source:** `python_ast`
+- **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/allreduce.py` (vendored: [`bench/nanogpt/allreduce/triton_dist/allreduce.py`](../../bench/nanogpt/allreduce/triton_dist/allreduce.py))
+- **Conflicting accesses / defect sites:**
+  - **Writer (CTA `pid != 0` plain `tl.store` copying input shard into `symm_in_ptr` before any grid barrier)** — `python/triton_dist/kernels/nvidia/allreduce.py:629` [`python_ast`]: `tl.store(symm_in_ptr + offs, val, mask=mask) (plain)`
+    - Source: `tl.store(symm_in_ptr + offs, val, mask=mask)`
+  - **Inter-rank barrier executed by `pid == 0` BEFORE `barrier_on_this_grid`** — `python/triton_dist/kernels/nvidia/allreduce.py:634` [`python_ast`]: `barrier_all_intra_node_atomic_cas_block(rank, rank, WORLD_SIZE, symm_signal_ptr)`
+    - Source: `barrier_all_intra_node_atomic_cas_block(rank, rank, WORLD_SIZE, symm_signal_ptr)`
+  - **Grid barrier placed AFTER `barrier_all` (too late to order CTA `pid != 0`'s `symm_in_ptr` store before remote ranks exit `barrier_all`)** — `python/triton_dist/kernels/nvidia/allreduce.py:639` [`python_ast`]: `barrier_on_this_grid(grid_barrier_ptr, use_cooperative)`
+    - Source: `barrier_on_this_grid(grid_barrier_ptr, use_cooperative)  # zero_ signal here`
+  - **Conflicting remote rank read of `symm_in_ptr` via multimem (modeled under W1 as plain replica load)** — `python/triton_dist/kernels/nvidia/allreduce.py:646` [`python_ast`]: `multimem_ld_reduce_v4(data_mc_ptr + idx * VEC_SIZE)`
+    - Source: `val0, val1, val2, val3 = multimem_ld_reduce_v4(data_mc_ptr + idx * VEC_SIZE)`
+- **Cell:** ``mmSymmInCell = ⟨.global 0, mmSymmInReg, 1⟩ (rank 0 `symm_in_ptr` shard written by rank 0 CTA 1 and read by rank 1 CTA 0)``
+- **Schedule:** On hand-written 2-rank × 2-CTA `oneShotMMLaunch reach` from `mmInit` (arbitrary `reach`): rank 0 CTA 0 and rank 1 CTA 0 execute `mmBarCounter` (`barrier_all`) before rank 0 CTA 1 finishes `mmWriteSeg`, leaving rank 1 CTA 0's plain load (`mmReadSeg`) concurrent with rank 0 CTA 1's plain store (`mmWriteSeg`) on `mmSymmInCell` (`DataRace`, `¬ DRF`).
+- **Lean theorem(s):**
+  - [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.oneShotMultimem_missing_preBarrier_dataRace`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`theorem` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.oneShotMultimem_missing_preBarrier_not_drf`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`theorem` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.oneShotMMLaunch`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`def` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`) — oneShotMMLaunch reach (hand-written 1b 2-rank × 2-CTA S4 model of AR:623-647, arbitrary `reach`, `mmInit`)
+- **Notes:** Counted under owner list 45 item 18 (option (a)); not auto-selected on two H800s (Q2(b)-excluded, blocked on `#65`). Classed `1b` (`#print_trust_assumptions: none`, unsigned): `oneShotMultimem_missing_preBarrier_dataRace` and `oneShotMultimem_missing_preBarrier_not_drf` run on the hand-written S4 model `oneShotMMLaunch`, with pinned source lines extracted mechanically from the vendored pinned Python AST (`python_ast`) and no mechanical link to the hand-written model. Depends on reading W1 (plain replica access, arbitrary `reach`); not a hardware observation (DL-59).
+
+### F32
+
+- **Kernel:** DDP gradient allreduce (allreduce_two_shot_push_intra_node_kernel)
+- **Class:** `model counterexample` (1b; no registered reading (arbitrary reach); not auto-selected on two H800s)
+- **Class status:** `signed`
+- **Has negative theorem:** `true`
+- **Access-line source:** `python_ast`
+- **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/allreduce.py` (vendored: [`bench/nanogpt/allreduce/triton_dist/allreduce.py`](../../bench/nanogpt/allreduce/triton_dist/allreduce.py))
+- **Conflicting accesses / defect sites:**
+  - **Ceiling-division chunk size `elem_per_rank = tl.cdiv(n_elements, world_size)` making `world_size * elem_per_rank > n_elements` when `¬ (world_size ∣ n_elements)`** — `python/triton_dist/kernels/nvidia/allreduce.py:464` [`python_ast`]: `elem_per_rank = tl.cdiv(n_elements, world_size)`
+    - Source: `elem_per_rank = tl.cdiv(n_elements, world_size)`
+  - **Receive buffer base `symm_recv_ptr = symm_out_ptr + n_elements` overlapping rank `world_size - 1`'s `symm_out` slice** — `python/triton_dist/kernels/nvidia/allreduce.py:466` [`python_ast`]: `symm_recv_ptr = symm_out_ptr + n_elements`
+    - Source: `symm_recv_ptr = symm_out_ptr + n_elements`
+  - **Ring reduction concurrently reading `symm_recv_ptr` and writing `symm_out_ptr + elem_per_rank * rank` on aliased cell `symm_out[n_elements] = symm_recv[0]`** — `python/triton_dist/kernels/nvidia/allreduce.py:494-501` [`python_ast`]: `kernel_ring_reduce_non_tma(symm_recv_ptr, symm_out_ptr + elem_per_rank * rank, ...)`
+    - Source: `kernel_ring_reduce_non_tma( symm_recv_ptr, symm_out_ptr + elem_per_rank * rank, elem_per_rank, rank, world_size, BLOCK_SIZE=BLOCK_SIZE, )`
+- **Cell:** ``tsAliasCell = ⟨.global 1, tsSymmReg, 3⟩ (aliased cell `symm_out[3] = symm_recv[0]` at `W = 2, n = 3, s = cdiv 3 2 = 2`)``
+- **Schedule:** Backed by `twoShot_cdiv_oob_and_overlap` (all `W ≥ 2`, `¬ (W ∣ n)`) and `twoShot_w2_n3_witness` (`W = 2, n = 3`), on hand-written 2-CTA `twoShotOverlapLaunch reach` from `mmInit` (arbitrary `reach`): CTA 0 reads `tsAliasCell` (`symm_recv[0]`) while CTA 1 writes `tsAliasCell` (`symm_out[3]`) without intervening synchronization inside `kernel_ring_reduce_non_tma` (`DataRace`, `¬ DRF`).
+- **Lean theorem(s):**
+  - [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShot_overlap_dataRace`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`theorem` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShot_overlap_not_drf`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`theorem` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShot_cdiv_oob_and_overlap`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`theorem` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShot_w2_n3_witness`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`theorem` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.twoShotOverlapLaunch`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`def` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`) — twoShotOverlapLaunch reach (hand-written 1b 2-CTA S4 model of aliased `symm_out[3] = symm_recv[0]` at W = 2, n = 3, arbitrary `reach`, `mmInit`)
+- **Notes:** Counted under owner list 45 item 18 (option (a)); not auto-selected on two H800s (Q2(b)-excluded, never auto-selected). Classed `1b` (`#print_trust_assumptions: none`, unsigned): `twoShot_overlap_dataRace` and `twoShot_overlap_not_drf` run on the hand-written S4 model `twoShotOverlapLaunch` (backed by `twoShot_cdiv_oob_and_overlap` and `twoShot_w2_n3_witness`), with pinned source lines extracted mechanically from the vendored pinned Python AST (`python_ast`) and no mechanical link to the hand-written model. Depends on no registered reading (holds for arbitrary `reach`); not a hardware observation (DL-59).
+
+### F33
+
+- **Kernel:** DDP gradient allreduce (allreduce_double_tree_intra_node_kernel)
+- **Class:** `model counterexample` (1b; reach .ownRank (D9, E-NV10); not auto-selected on two H800s)
+- **Class status:** `signed`
+- **Has negative theorem:** `true`
+- **Access-line source:** `python_ast`
+- **Pin:** `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a` · `python/triton_dist/kernels/nvidia/allreduce.py` (vendored: [`bench/nanogpt/allreduce/triton_dist/allreduce.py`](../../bench/nanogpt/allreduce/triton_dist/allreduce.py))
+- **Conflicting accesses / defect sites:**
+  - **Writer (child rank plain `tl.store` to its local `symm_input_ptr`)** — `python/triton_dist/kernels/nvidia/allreduce.py:291` [`python_ast`]: `tl.store(symm_input_ptr + offsets, x, mask=mask) (plain)`
+    - Source: `tl.store(symm_input_ptr + offsets, x, mask=mask)`
+  - **Child release signal to parent without `fence`/`quiet`** — `python/triton_dist/kernels/nvidia/allreduce.py:297-298` [`python_ast`]: `libshmem_device.signal_op(symm_signal_ptr + chunk_id * world_size + rank, SIGNAL_VALUE, libshmem_device.NVSHMEM_SIGNAL_SET, tree_parent)`
+    - Source: `libshmem_device.signal_op(symm_signal_ptr + chunk_id * world_size + rank, SIGNAL_VALUE, libshmem_device.NVSHMEM_SIGNAL_SET, tree_parent)`
+  - **Parent acquire wait on child signal word** — `python/triton_dist/kernels/nvidia/allreduce.py:267-268` [`python_ast`]: `libshmem_device.signal_wait_until(symm_signal_ptr + chunk_id * world_size + tree_child0, libshmem_device.NVSHMEM_CMP_EQ, SIGNAL_VALUE)`
+    - Source: `libshmem_device.signal_wait_until(symm_signal_ptr + chunk_id * world_size + tree_child0, libshmem_device.NVSHMEM_CMP_EQ, SIGNAL_VALUE)`
+  - **Conflicting parent plain remote pull via `remote_ptr` from child's `.global child` buffer (no `SyncEdge` under `reach = .ownRank`)** — `python/triton_dist/kernels/nvidia/allreduce.py:287` [`python_ast`]: `tl.load(tree_child0_input_ptr + offsets, mask=mask) (plain remote pull)`
+    - Source: `x += tl.load(tree_child0_input_ptr + offsets, mask=mask)`
+- **Cell:** ``dtChildBufCell = ⟨.global 1, dtSymmBufReg, 0⟩ (child rank 1 local `symm_input_ptr` buffer pulled by parent rank 0 via `remote_ptr`)``
+- **Schedule:** On hand-written 2-rank `doubleTreeOwnRankLaunch` (`reach = .ownRank`, `dtInit`): child rank 1 writes `dtChildBufCell` and sends `signal_op` (`.shmem .release`) to parent rank 0; parent rank 0 completes `signal_wait_until` (`.shmem .acquire`) and pulls `dtChildBufCell` via plain load. By `doubleTree_ownRank_no_syncEdge` (`SyncEdge.shmem_ownRank`), the signal pair yields no `SyncEdge` for `.global 1` under `reach = .ownRank`, giving a 5-step S4 `DataRace` and `¬ DRF`.
+- **Lean theorem(s):**
+  - [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.doubleTree_ownRank_no_syncEdge`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`theorem` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.doubleTree_ownRank_dataRace`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`theorem` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`, gate-checked, unsigned)
+  - [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.doubleTree_ownRank_not_drf`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`theorem` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`, gate-checked, unsigned)
+- **Launch:** [`VeriTile.Bench.NanoGPT.AllReduceTritonDist.Proofs.doubleTreeOwnRankLaunch`](../../bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean) (`def` in `bench/nanogpt/allreduce/triton_dist/Proofs/Findings.lean`) — doubleTreeOwnRankLaunch (hand-written 1b 2-rank S4 model of AR:267-302 at `reach = .ownRank`, `dtInit`)
+- **Notes:** Counted under owner list 45 item 18 (option (a)); not auto-selected on two H800s (Q2(b)-excluded, prototype, never auto-selected). Classed `1b` (`#print_trust_assumptions: none`, unsigned): `doubleTree_ownRank_no_syncEdge`, `doubleTree_ownRank_dataRace`, and `doubleTree_ownRank_not_drf` run on the hand-written S4 model `doubleTreeOwnRankLaunch`, with pinned source lines extracted mechanically from the vendored pinned Python AST (`python_ast`) and no mechanical link to the hand-written model. Depends on the `.ownRank` visibility reading (D9, E-NV10); not a hardware observation (DL-59).
 
 ### F10
 

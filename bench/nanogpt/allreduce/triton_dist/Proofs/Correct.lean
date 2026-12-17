@@ -1563,27 +1563,29 @@ theorem implementsAll (G : Geom) (nbi : Bool) (w : CellWrites) (init : DistState
 /-! ## Specialized Headline Theorems for Q2(b) Methods (`OneShot` & `OneShot_TMA`) -/
 
 /-- Repaired `OneShot` (`allreduce_one_shot_push_intra_node_kernel` with Q1(a) `__syncthreads()`,
-`nbi = false`, 1D block tiling, selected on two H800 PCIe GPUs for `nbytes ≥ 16 KiB`). -/
-theorem oneShot_repaired_implementsAll (W numCtas blockN nElems : Nat)
-    (hW : 0 < W) (hCtas : 0 < numCtas) (hBlock : 0 < blockN) (hElems : 0 < nElems)
+`nbi = false`, 1D block tiling `Geom.oneShot1D W numCtas nElems blockSize`, selected on two H800 PCIe GPUs
+for `nbytes ≥ 16 KiB`). -/
+theorem oneShot_repaired_implementsAll (W numCtas nElems blockSize : Nat)
+    (hW : 0 < W) (hCtas : 0 < numCtas) (hElems : 0 < nElems) (hBlock : 0 < blockSize)
     (w : CellWrites) (init : DistState) :
-    let G := Geom.oneShot1D W numCtas blockN nElems hW hCtas hBlock hElems
+    let G := Geom.oneShot1D W numCtas nElems blockSize hW hCtas hElems hBlock
     ImplementsAll (launch G false w) init (OutputSumSpec G init) ∧
     CanCompleteFromEveryPrefix (launch G false w) init ∧
     Completes (launch G false w) init :=
-  let G := Geom.oneShot1D W numCtas blockN nElems hW hCtas hBlock hElems
+  let G := Geom.oneShot1D W numCtas nElems blockSize hW hCtas hElems hBlock
   ⟨implementsAll G false w init, canComplete G false w init, completes G false w init⟩
 
 /-- Repaired `OneShot_TMA` (`allreduce_one_shot_tma_push_intra_node_kernel` with Q1(a) `__syncthreads()`,
-`nbi = true`, 2D block tiling, selected on two H800 PCIe GPUs for `nbytes < 16 KiB`). -/
-theorem oneShotTMA_repaired_implementsAll (W numCtas blockM blockN M N : Nat)
-    (hW : 0 < W) (hCtas : 0 < numCtas) (hBM : 0 < blockM) (hBN : 0 < blockN)
-    (hM : 0 < M) (hN : 0 < N) (w : CellWrites) (init : DistState) :
-    let G := Geom.oneShotTMA2D W numCtas blockM blockN M N hW hCtas hBM hBN hM hN
+`nbi = true`, 2D block tiling `Geom.oneShotTMA2D W numCtas M N blockM blockN`, selected on two H800 PCIe GPUs
+for `nbytes < 16 KiB`). -/
+theorem oneShotTMA_repaired_implementsAll (W numCtas M N blockM blockN : Nat)
+    (hW : 0 < W) (hCtas : 0 < numCtas) (hM : 0 < M) (hN : 0 < N)
+    (hBM : 0 < blockM) (hBN : 0 < blockN) (w : CellWrites) (init : DistState) :
+    let G := Geom.oneShotTMA2D W numCtas M N blockM blockN hW hCtas hM hN hBM hBN
     ImplementsAll (launch G true w) init (OutputSumSpec G init) ∧
     CanCompleteFromEveryPrefix (launch G true w) init ∧
     Completes (launch G true w) init :=
-  let G := Geom.oneShotTMA2D W numCtas blockM blockN M N hW hCtas hBM hBN hM hN
+  let G := Geom.oneShotTMA2D W numCtas M N blockM blockN hW hCtas hM hN hBM hBN
   ⟨implementsAll G true w init, canComplete G true w init, completes G true w init⟩
 
 /-! ## Concrete Non-Vacuous 2-H800 (`W = 2`) Witnesses -/
@@ -1612,11 +1614,20 @@ def twoH800Init (G : Geom) (_hW2 : G.W = 2) : DistState :=
       else MemCell.of .nat 0
     context := fun _ => plainAgentCtx }
 
-/-- Concrete non-vacuous witness for `OneShot` on 2 H800s: every completing run writes `4`
-(and DDP mean `2`) to every output cell on both ranks, and a completing run exists. -/
+/-- Concrete non-vacuous multi-CTA witness for `OneShot` on 2 H800s
+(`Geom.oneShot1D 2 2 4 2`: `W = 2`, `numCtas = 2`, `nElems = 4`, `blockSize = 2`,
+element owners `[0, 0, 1, 1]` so both CTA 0 and CTA 1 own output elements):
+every completing run writes `4` (and DDP mean `2`) to every output cell on both ranks,
+and a completing run exists. -/
 theorem oneShot_twoH800_witness :
-    let G := Geom.oneShot1D 2 2 2 4 (by omega) (by omega) (by omega) (by omega)
+    let G := Geom.oneShot1D 2 2 4 2 (by omega) (by omega) (by omega) (by omega)
     let init := twoH800Init G rfl
+    G.nElems = 4 ∧
+    (List.finRange G.nElems).map (fun e => (G.ownerCta e).val) = [0, 0, 1, 1] ∧
+    G.ownerCta ⟨0, by simp [G, Geom.oneShot1D]⟩ = ⟨0, by simp [G, Geom.oneShot1D]⟩ ∧
+    G.ownerCta ⟨1, by simp [G, Geom.oneShot1D]⟩ = ⟨0, by simp [G, Geom.oneShot1D]⟩ ∧
+    G.ownerCta ⟨2, by simp [G, Geom.oneShot1D]⟩ = ⟨1, by simp [G, Geom.oneShot1D]⟩ ∧
+    G.ownerCta ⟨3, by simp [G, Geom.oneShot1D]⟩ = ⟨1, by simp [G, Geom.oneShot1D]⟩ ∧
     ImplementsAll (launch G false plainCellWrites) init (OutputSumSpec G init) ∧
     Completes (launch G false plainCellWrites) init ∧
     (∀ sched final, Run (launch G false plainCellWrites) ((launch G false plainCellWrites).initial init) sched final →
@@ -1624,9 +1635,12 @@ theorem oneShot_twoH800_witness :
         final.mem.cell (outputAddr G r e) = MemCell.real 4 ∧
         cellReal (final.mem.cell (outputAddr G r e)) / 2 = 2) := by
   intro G init
-  have ⟨himp, _, hcomp⟩ := oneShot_repaired_implementsAll 2 2 2 4
+  have ⟨himp, _, hcomp⟩ := oneShot_repaired_implementsAll 2 2 4 2
     (by omega) (by omega) (by omega) (by omega) plainCellWrites init
-  refine ⟨himp, hcomp, fun sched final run done r e => ?_⟩
+  refine ⟨rfl, by decide,
+    Fin.ext (by simp [G, Geom.oneShot1D]), Fin.ext (by simp [G, Geom.oneShot1D]),
+    Fin.ext (by simp [G, Geom.oneShot1D]), Fin.ext (by simp [G, Geom.oneShot1D]),
+    himp, hcomp, fun sched final run done r e => ?_⟩
   have ⟨_, hsum, _⟩ := himp.2 sched final run done r e
   have h4 : (∑ q : Fin 2, inputTensor G init q e) = 4 := by
     rw [Fin.sum_univ_two]
@@ -1636,11 +1650,20 @@ theorem oneShot_twoH800_witness :
     hsum.trans (congrArg MemCell.real h4)
   exact ⟨hval, by rw [hval]; simp [cellReal]; norm_num⟩
 
-/-- Concrete non-vacuous witness for `OneShot_TMA` on 2 H800s (`2×2` matrix, `1×2` TMA blocks):
-every completing run writes `4` (and DDP mean `2`) to every output cell on both ranks. -/
+/-- Concrete non-vacuous multi-CTA witness for `OneShot_TMA` on 2 H800s
+(`Geom.oneShotTMA2D 2 2 2 2 1 2`: `W = 2`, `numCtas = 2`, `M = 2`, `N = 2`,
+`blockM = 1`, `blockN = 2`, `nElems = 4`, element owners `[0, 0, 1, 1]` so both CTA 0
+and CTA 1 own output elements): every completing run writes `4` (and DDP mean `2`) to
+every output cell on both ranks, and a completing run exists. -/
 theorem oneShotTMA_twoH800_witness :
-    let G := Geom.oneShotTMA2D 2 2 1 2 2 2 (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)
+    let G := Geom.oneShotTMA2D 2 2 2 2 1 2 (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)
     let init := twoH800Init G rfl
+    G.nElems = 4 ∧
+    (List.finRange G.nElems).map (fun e => (G.ownerCta e).val) = [0, 0, 1, 1] ∧
+    G.ownerCta ⟨0, by simp [G, Geom.oneShotTMA2D]⟩ = ⟨0, by simp [G, Geom.oneShotTMA2D]⟩ ∧
+    G.ownerCta ⟨1, by simp [G, Geom.oneShotTMA2D]⟩ = ⟨0, by simp [G, Geom.oneShotTMA2D]⟩ ∧
+    G.ownerCta ⟨2, by simp [G, Geom.oneShotTMA2D]⟩ = ⟨1, by simp [G, Geom.oneShotTMA2D]⟩ ∧
+    G.ownerCta ⟨3, by simp [G, Geom.oneShotTMA2D]⟩ = ⟨1, by simp [G, Geom.oneShotTMA2D]⟩ ∧
     ImplementsAll (launch G true plainCellWrites) init (OutputSumSpec G init) ∧
     Completes (launch G true plainCellWrites) init ∧
     (∀ sched final, Run (launch G true plainCellWrites) ((launch G true plainCellWrites).initial init) sched final →
@@ -1648,9 +1671,12 @@ theorem oneShotTMA_twoH800_witness :
         final.mem.cell (outputAddr G r e) = MemCell.real 4 ∧
         cellReal (final.mem.cell (outputAddr G r e)) / 2 = 2) := by
   intro G init
-  have ⟨himp, _, hcomp⟩ := oneShotTMA_repaired_implementsAll 2 2 1 2 2 2
+  have ⟨himp, _, hcomp⟩ := oneShotTMA_repaired_implementsAll 2 2 2 2 1 2
     (by omega) (by omega) (by omega) (by omega) (by omega) (by omega) plainCellWrites init
-  refine ⟨himp, hcomp, fun sched final run done r e => ?_⟩
+  refine ⟨rfl, by decide,
+    Fin.ext (by simp [G, Geom.oneShotTMA2D]), Fin.ext (by simp [G, Geom.oneShotTMA2D]),
+    Fin.ext (by simp [G, Geom.oneShotTMA2D]), Fin.ext (by simp [G, Geom.oneShotTMA2D]),
+    himp, hcomp, fun sched final run done r e => ?_⟩
   have ⟨_, hsum, _⟩ := himp.2 sched final run done r e
   have h4 : (∑ q : Fin 2, inputTensor G init q e) = 4 := by
     rw [Fin.sum_univ_two]
