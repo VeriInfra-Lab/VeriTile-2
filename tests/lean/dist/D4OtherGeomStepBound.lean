@@ -6,26 +6,29 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Meta.StatementAudit
 
 /-!
-# D4 (`moe_reduce_rs`) Issue #1938: Public Client for Parametric Step Bounds
+# D4 (`moe_reduce_rs`) Issue #1938: Public Client for Exact Parametric Step Bounds
 
 Sibling public client (**zero `open private`**) for `OtherGeomStepBound`:
 
-1. **4-rank non-vacuous witnesses (`geom4x6`):** `numRanks = 4`, `tokensPerRank = 3`,
-   `topk = 2`, `nChunks = 2`, `nPerChunk = 2`, `numProdPerChunk = 2`, `numRingCtas = 6`,
-   `numA2ACtas = 16`, `reach = .ownRank`, `putCellWrites`, both `persist` values:
-   - Ring (`d4_geom4x6_ring_step_bound`): every run has `cs.length ≤ 1640`, and an actual
-     non-empty completed run exists (`1 ≤ cs.length ∧ cs.length ≤ 1640`), with zero A21/A22.
-   - A2A (`d4_geom4x6_a2a_step_bound`): every run has `cs.length ≤ 728`, and an actual
-     non-empty completed run exists (`1 ≤ cs.length ∧ cs.length ≤ 728`), with zero A21/A22.
-2. **2-rank specialization witnesses (`geom2Ring`, `geom2A2A`):**
-   - Ring (`d4_geom2_ring_step_bound`): every run has `cs.length ≤ 88` (`88 ≤ 120`, the
-     `#1802` fixed bound of `RingConsumerComplete.run_length_le`), with a non-empty completed
-     run.
-   - A2A (`d4_geom2_a2a_step_bound`): every run has `cs.length ≤ 54` (`54 ≤ 104`, the
-     `#1802` fixed bound of `A2AConsumerMeasure.run_length_le`), with a non-empty completed
-     run.
+1. **4-rank non-vacuous attained witnesses & sharpness refutations (`geom4x6`):**
+   `numRanks = 4`, `tokensPerRank = 3`, `topk = 2`, `nChunks = 2`, `nPerChunk = 2`,
+   `numProdPerChunk = 2`, `numRingCtas = 6`, `numA2ACtas = 16`, `reach = .ownRank`,
+   `putCellWrites`, both `persist` values:
+   - Ring (`d4_geom4x6_ring_step_bound`): every run from `zeroState 4` has `cs.length ≤ 984`,
+     an actual completed run attains `cs.length = 984`, and `¬ ∀ cs f, Run ... → cs.length ≤ 983`,
+     with zero A21/A22.
+   - A2A (`d4_geom4x6_a2a_step_bound`): every run from `zeroState 4` has `cs.length ≤ 592`,
+     an actual completed run attains `cs.length = 592`, and `¬ ∀ cs f, Run ... → cs.length ≤ 591`,
+     with zero A21/A22.
+2. **2-rank specialization attained witnesses & sharpness refutations (`geom2Ring`):**
+   - Ring (`d4_geom2_ring_step_bound`): every run from `zeroState 2` has `cs.length ≤ 68`
+     (`68 ≤ 120`, the `#1802` fixed bound of `RingConsumerComplete.run_length_le`), a completed
+     run attains `cs.length = 68`, and `¬ ∀ cs f, Run ... → cs.length ≤ 67`.
+   - A2A (`d4_geom2_a2a_step_bound`): every run from `zeroState 2` has `cs.length ≤ 50`
+     (`50 ≤ 104`, the `#1802` fixed bound of `A2AConsumerMeasure.run_length_le`), a completed
+     run attains `cs.length = 50`, and `¬ ∀ cs f, Run ... → cs.length ≤ 49`.
 3. **`#axiomsClean`** and **`#guard_msgs in #print_trust_assumptions`** pinning `none` on
-   all headline and client theorems.
+   all headline, exactness-companion, and client theorems.
 -/
 
 namespace VeriTile.Tests.D4OtherGeomStepBound
@@ -75,9 +78,9 @@ def geom4x6 : D4Geom where
   hRingCtas := by decide
   hA2ACtas := by decide
 
-/-- 2-rank geometry matching the actor counts of the signed two-rank compiled ring launch
+/-- 2-rank geometry matching the actor counts of the signed two-rank compiled launches
 (`numRanks = 2`, `tokensPerRank = 1`, `topk = 2`, `nChunks = 1`, `nPerChunk = 1`,
-`numProdPerChunk = 2`, `numRingCtas = 2`). -/
+`numProdPerChunk = 2`, `numRingCtas = 2`, `numA2ACtas = 1`). -/
 def geom2Ring : D4Geom where
   numRanks := 2
   tokensPerRank := 1
@@ -123,122 +126,127 @@ def unitVals (G : D4Geom) :
       Fin G.topk → Fin G.nChunks → Fin G.nPerChunk → ℝ :=
   fun _ _ _ _ _ _ => 1
 
-private theorem ring_complete_nonempty (G : D4Geom) (persist : Bool) (reach : ShmemReach)
-    (w : CellWrites) (vals : Fin G.numRanks → Fin G.numRanks → Fin G.tokensPerRank →
-      Fin G.topk → Fin G.nChunks → Fin G.nPerChunk → ℝ)
-    (s₀ : DistState) {cs : Schedule} {f : Config (RingPC G)}
-    (run : Run (ringLaunch G persist reach w vals)
-      ((ringLaunch G persist reach w vals).initial s₀) cs f)
-    (hcomp : Complete f) :
-    1 ≤ cs.length := by
-  cases run with
-  | nil =>
-    have hnone := hcomp.1 (prodAgent G ⟨0, G.numRanks_pos⟩ ⟨0, G.nChunks_pos⟩ ⟨0, G.numProd_pos⟩)
-    change (Launch.initial (ringLaunch G persist reach w vals) s₀).pc
-      (RingWho.prod ⟨0, G.numRanks_pos⟩ ⟨0, G.nChunks_pos⟩ ⟨0, G.numProd_pos⟩).agent = none at hnone
-    simp [Launch.initial, ringLaunch, ringWho?_agent] at hnone
-  | cons _ _ => simp
+/-! ## 4-Rank Non-Vacuous Attained Witnesses & Sharpness Refutations (`geom4x6`, `reach = .ownRank`) -/
 
-private theorem a2a_complete_nonempty (G : D4Geom) (persist : Bool) (reach : ShmemReach)
-    (w : CellWrites) (vals : Fin G.numRanks → Fin G.numRanks → Fin G.tokensPerRank →
-      Fin G.topk → Fin G.nChunks → Fin G.nPerChunk → ℝ)
-    (s₀ : DistState) {cs : Schedule} {f : Config (A2APC G)}
-    (run : Run (a2aLaunch G persist reach w vals)
-      ((a2aLaunch G persist reach w vals).initial s₀) cs f)
-    (hcomp : Complete f) :
-    1 ≤ cs.length := by
-  cases run with
-  | nil =>
-    have hnone := hcomp.1 (prodAgent G ⟨0, G.numRanks_pos⟩ ⟨0, G.nChunks_pos⟩ ⟨0, G.numProd_pos⟩)
-    change (Launch.initial (a2aLaunch G persist reach w vals) s₀).pc
-      (A2AWho.prod ⟨0, G.numRanks_pos⟩ ⟨0, G.nChunks_pos⟩ ⟨0, G.numProd_pos⟩).agent = none at hnone
-    simp [Launch.initial, a2aLaunch, a2aWho?_agent] at hnone
-  | cons _ _ => simp
-
-/-! ## 4-Rank Non-Vacuous Step-Bound Witnesses (`geom4x6`, `reach = .ownRank`) -/
-
-/-- Non-vacuous 4-rank Ring step-bound witness (`geom4x6`, `reach = .ownRank`, both `persist`,
-zero A21/A22): every run from `zeroState 4` has at most `1640` scheduler choices, and a
-non-empty completed run (`1 ≤ cs.length ≤ 1640`) exists. -/
+/-- Non-vacuous 4-rank Ring exact step-bound witness (`geom4x6`, `reach = .ownRank`, both
+`persist`, zero A21/A22): every run from `zeroState 4` has at most `984` scheduler choices,
+an actual completed run attains `cs.length = 984`, and `983` is formally refuted. -/
 theorem d4_geom4x6_ring_step_bound (persist : Bool) :
     (∀ cs f, Run (ringLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6))
       ((ringLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)).initial (zeroState 4)) cs f →
-      cs.length ≤ 1640) ∧
+      cs.length ≤ 984) ∧
     (∃ cs f, Run (ringLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6))
       ((ringLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)).initial (zeroState 4)) cs f ∧
-      Complete f ∧ 1 ≤ cs.length ∧ cs.length ≤ 1640) := by
+      Complete f ∧ cs.length = 984) ∧
+    (¬ ∀ cs f, Run (ringLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6))
+      ((ringLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)).initial (zeroState 4)) cs f →
+      cs.length ≤ 983) := by
+  have hclr := zeroState_clearedRing geom4x6
   have hall : ∀ cs f,
       Run (ringLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6))
         ((ringLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)).initial (zeroState 4)) cs f →
-      cs.length ≤ 1640 := fun cs f run =>
-    ringGeom_step_bound geom4x6 persist .ownRank putCellWrites (unitVals geom4x6) (zeroState 4) run
+      cs.length ≤ 984 := fun cs f run =>
+    ringGeom_step_bound geom4x6 persist .ownRank putCellWrites (unitVals geom4x6) (zeroState 4) hclr run
   obtain ⟨cs, f, hrun, hcomp⟩ :=
     ringGeom_can_complete geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)
-      (zeroState 4) (zeroState_clearedRing geom4x6) [] _ (.nil _)
-  exact ⟨hall, cs, f, hrun, hcomp, ring_complete_nonempty _ _ _ _ _ _ hrun hcomp, hall cs f hrun⟩
+      (zeroState 4) hclr [] _ (.nil _)
+  have hexact : cs.length = 984 :=
+    ringGeom_complete_steps geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)
+      (zeroState 4) hclr hrun hcomp
+  refine ⟨hall, ⟨cs, f, hrun, hcomp, hexact⟩, fun hle => ?_⟩
+  have := hle cs f hrun
+  omega
 
-/-- Non-vacuous 4-rank A2A step-bound witness (`geom4x6`, `reach = .ownRank`, both `persist`,
-zero A21/A22): every run from `zeroState 4` has at most `728` scheduler choices, and a
-non-empty completed run (`1 ≤ cs.length ≤ 728`) exists. -/
+/-- Non-vacuous 4-rank A2A exact step-bound witness (`geom4x6`, `reach = .ownRank`, both
+`persist`, zero A21/A22): every run from `zeroState 4` has at most `592` scheduler choices,
+an actual completed run attains `cs.length = 592`, and `591` is formally refuted. -/
 theorem d4_geom4x6_a2a_step_bound (persist : Bool) :
     (∀ cs f, Run (a2aLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6))
       ((a2aLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)).initial (zeroState 4)) cs f →
-      cs.length ≤ 728) ∧
+      cs.length ≤ 592) ∧
     (∃ cs f, Run (a2aLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6))
       ((a2aLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)).initial (zeroState 4)) cs f ∧
-      Complete f ∧ 1 ≤ cs.length ∧ cs.length ≤ 728) := by
+      Complete f ∧ cs.length = 592) ∧
+    (¬ ∀ cs f, Run (a2aLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6))
+      ((a2aLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)).initial (zeroState 4)) cs f →
+      cs.length ≤ 591) := by
+  have hclr := zeroState_clearedA2A geom4x6
   have hall : ∀ cs f,
       Run (a2aLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6))
         ((a2aLaunch geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)).initial (zeroState 4)) cs f →
-      cs.length ≤ 728 := fun cs f run =>
-    a2aGeom_step_bound geom4x6 persist .ownRank putCellWrites (unitVals geom4x6) (zeroState 4) run
+      cs.length ≤ 592 := fun cs f run =>
+    a2aGeom_step_bound geom4x6 persist .ownRank putCellWrites (unitVals geom4x6) (zeroState 4) hclr run
   obtain ⟨cs, f, hrun, hcomp⟩ :=
     a2aGeom_can_complete geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)
-      (zeroState 4) (zeroState_clearedA2A geom4x6) [] _ (.nil _)
-  exact ⟨hall, cs, f, hrun, hcomp, a2a_complete_nonempty _ _ _ _ _ _ hrun hcomp, hall cs f hrun⟩
+      (zeroState 4) hclr [] _ (.nil _)
+  have hexact : cs.length = 592 :=
+    a2aGeom_complete_steps geom4x6 persist .ownRank putCellWrites (unitVals geom4x6)
+      (zeroState 4) hclr hrun hcomp
+  refine ⟨hall, ⟨cs, f, hrun, hcomp, hexact⟩, fun hle => ?_⟩
+  have := hle cs f hrun
+  omega
 
-/-! ## 2-Rank Specialization Witnesses (Comparison with `#1802`: 88 ≤ 120, 54 ≤ 104) -/
+/-! ## 2-Rank Specialization Attained Witnesses & Sharpness Refutations (68 ≤ 120, 50 ≤ 104) -/
 
 /-- Two-rank Ring specialization witness (`geom2Ring`, `reach = .ownRank`, both `persist`,
-zero A21/A22): every run has `cs.length ≤ 88` (`88 ≤ 120`) and a non-empty completed run exists. -/
+zero A21/A22): every run has `cs.length ≤ 68` (`68 ≤ 120`), an actual completed run attains
+`cs.length = 68`, and `67` is formally refuted. -/
 theorem d4_geom2_ring_step_bound (persist : Bool) :
     (∀ cs f, Run (ringLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring))
       ((ringLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)).initial (zeroState 2)) cs f →
-      cs.length ≤ 88 ∧ 88 ≤ 120) ∧
+      cs.length ≤ 68 ∧ 68 ≤ 120) ∧
     (∃ cs f, Run (ringLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring))
       ((ringLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)).initial (zeroState 2)) cs f ∧
-      Complete f ∧ 1 ≤ cs.length ∧ cs.length ≤ 88) := by
+      Complete f ∧ cs.length = 68) ∧
+    (¬ ∀ cs f, Run (ringLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring))
+      ((ringLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)).initial (zeroState 2)) cs f →
+      cs.length ≤ 67) := by
+  have hclr := zeroState_clearedRing geom2Ring
   have hall : ∀ cs f,
       Run (ringLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring))
         ((ringLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)).initial (zeroState 2)) cs f →
-      cs.length ≤ 88 ∧ 88 ≤ 120 := fun cs f run =>
+      cs.length ≤ 68 ∧ 68 ≤ 120 := fun cs f run =>
     ringGeom_step_bound_twoRanks geom2Ring rfl rfl rfl rfl persist .ownRank putCellWrites
-      (unitVals geom2Ring) (zeroState 2) run
+      (unitVals geom2Ring) (zeroState 2) hclr run
   obtain ⟨cs, f, hrun, hcomp⟩ :=
     ringGeom_can_complete geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)
-      (zeroState 2) (zeroState_clearedRing geom2Ring) [] _ (.nil _)
-  exact ⟨hall, cs, f, hrun, hcomp, ring_complete_nonempty _ _ _ _ _ _ hrun hcomp, (hall cs f hrun).1⟩
+      (zeroState 2) hclr [] _ (.nil _)
+  have hexact : cs.length = 68 :=
+    ringGeom_complete_steps geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)
+      (zeroState 2) hclr hrun hcomp
+  refine ⟨hall, ⟨cs, f, hrun, hcomp, hexact⟩, fun hle => ?_⟩
+  have := hle cs f hrun
+  omega
 
-/-- Two-rank A2A specialization witness (`geom2Ring`, which has `numA2ACtas = 1`, `reach = .ownRank`,
-both `persist`, zero A21/A22): every run has `cs.length ≤ 54` (`54 ≤ 104`) and a non-empty
-completed run exists. -/
+/-- Two-rank A2A specialization witness (`geom2Ring`, which has `numA2ACtas = 1`,
+`reach = .ownRank`, both `persist`, zero A21/A22): every run has `cs.length ≤ 50`
+(`50 ≤ 104`), an actual completed run attains `cs.length = 50`, and `49` is formally refuted. -/
 theorem d4_geom2_a2a_step_bound (persist : Bool) :
     (∀ cs f, Run (a2aLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring))
       ((a2aLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)).initial (zeroState 2)) cs f →
-      cs.length ≤ 54 ∧ 54 ≤ 104) ∧
+      cs.length ≤ 50 ∧ 50 ≤ 104) ∧
     (∃ cs f, Run (a2aLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring))
       ((a2aLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)).initial (zeroState 2)) cs f ∧
-      Complete f ∧ 1 ≤ cs.length ∧ cs.length ≤ 54) := by
+      Complete f ∧ cs.length = 50) ∧
+    (¬ ∀ cs f, Run (a2aLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring))
+      ((a2aLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)).initial (zeroState 2)) cs f →
+      cs.length ≤ 49) := by
+  have hclr := zeroState_clearedA2A geom2Ring
   have hall : ∀ cs f,
       Run (a2aLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring))
         ((a2aLaunch geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)).initial (zeroState 2)) cs f →
-      cs.length ≤ 54 ∧ 54 ≤ 104 := fun cs f run =>
+      cs.length ≤ 50 ∧ 50 ≤ 104 := fun cs f run =>
     a2aGeom_step_bound_twoRanks geom2Ring rfl rfl rfl rfl persist .ownRank putCellWrites
-      (unitVals geom2Ring) (zeroState 2) run
+      (unitVals geom2Ring) (zeroState 2) hclr run
   obtain ⟨cs, f, hrun, hcomp⟩ :=
     a2aGeom_can_complete geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)
-      (zeroState 2) (zeroState_clearedA2A geom2Ring) [] _ (.nil _)
-  exact ⟨hall, cs, f, hrun, hcomp, a2a_complete_nonempty _ _ _ _ _ _ hrun hcomp, (hall cs f hrun).1⟩
+      (zeroState 2) hclr [] _ (.nil _)
+  have hexact : cs.length = 50 :=
+    a2aGeom_complete_steps geom2Ring persist .ownRank putCellWrites (unitVals geom2Ring)
+      (zeroState 2) hclr hrun hcomp
+  refine ⟨hall, ⟨cs, f, hrun, hcomp, hexact⟩, fun hle => ?_⟩
+  have := hle cs f hrun
+  omega
 
 /-! ## Axiom and Trust Audits -/
 
@@ -255,6 +263,13 @@ info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeo
 #print_trust_assumptions VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound
 
 /--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_complete_steps:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_complete_steps
+
+/--
 info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound_twoRanks:
   none
 -/
@@ -267,6 +282,13 @@ info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_
 -/
 #guard_msgs in
 #print_trust_assumptions VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_step_bound
+
+/--
+info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_complete_steps:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_complete_steps
 
 /--
 info: Trust assumptions used by VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_step_bound_twoRanks:
