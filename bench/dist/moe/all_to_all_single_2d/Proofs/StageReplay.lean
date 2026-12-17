@@ -18,20 +18,20 @@ theorem step_shift {c} (pre : Markers h)
     (move : step (Grid.launch p sms w) f c g) :
     step (prepend p (Grid.launch p sms w)) (resume h f) (shiftChoice h.length c) (resume h g) := by
   let base := Grid.launch p sms w
-  let full := prepend p base
+  let stagedLaunch := prepend p base
   cases move with
   | @segment a pc seg mem atPC code own access success =>
     obtain ⟨segEq,nextEq⟩ := same_program run atPC
-    have lifted := step.segment (l := full) (s := resume h f) (a := a) (pc := pc)
+    have lifted := step.segment (l := stagedLaunch) (s := resume h f) (a := a) (pc := pc)
       (seg := seg) (mem := mem) atPC (code.trans segEq.symm) own
       (fun q hit => ⟨(access q hit).1,mt (flight pre f.toMachine q).mp (access q hit).2⟩) success
-    simp only [full,base,nextEq] at lifted
+    simp only [stagedLaunch,base,nextEq] at lifted
     simpa only [resume,extend,shiftChoice,List.map_append,List.map_singleton,shiftEvent,
       List.append_assoc] using lifted
   | @fire a x xs k final values atPC owned events =>
     exact step.fire atPC owned (group_shift pre events)
   | @deliver left right o b old pending bound read ord disjoint access free =>
-    have lifted := step.deliver (l := full) (s := resume h f)
+    have lifted := step.deliver (l := stagedLaunch) (s := resume h f)
       (pre := left.map (shiftTicket h.length)) (post := right.map (shiftTicket h.length))
       (o := shiftTicket h.length o) (b := b) (old := old)
       (by simp only [resume,extend,pending,List.map_append,List.map_cons])
