@@ -262,6 +262,12 @@ Before judging a new GPU bundle run
 `PYTHONPATH=scripts python3 -m gpurun check-platform REQUEST BUNDLE`
 and stop on failure. The compare, agree, V3 and standalone GPU judges call
 `gpurun.platform_facts.require_platform(batch, raw)` directly.
+For NVSHMEM batches, a test that stops on its first repeat with `runtime_error`
+before NVSHMEM initializes (valid base GPU platform record, no `platform_error`,
+no outputs, and `nvshmem_transport: [null]`) is classified as `runtime_error` for
+that test only instead of rejecting the whole bundle, provided every `ok` test
+and every test that reached NVSHMEM carries a full strict DL-03 record and at
+least one executed NVSHMEM test in the bundle reached NVSHMEM.
 A complete record can include negative measurements. Check the required
 pairs and assumptions of each row separately. A pre-DL-03 archive can be
 replayed with the tools at its recorded request commit. It cannot establish
