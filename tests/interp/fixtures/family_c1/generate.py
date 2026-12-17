@@ -22,6 +22,14 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
+# File-interface launches without a seq-full-001 GPU reference.
+EXTRA_TASKS = {
+    "attention_forward_triton",
+    "attention_kernel",
+    "attention_kernel_aligned",
+    "attention_llama",
+    "attn_fwd_causal",
+}
 sys.path.insert(0, str(ROOT))
 from scripts.interp.tensorfile import Tensor
 
@@ -96,7 +104,8 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs, ca
             for name, desc in output_desc.items()
         ],
     }
-    files[ROOT / f"experiments/interp_gpu/specs/C1/{task}.json"] = (
+    group = "fixture_specs" if task in EXTRA_TASKS else "specs"
+    files[ROOT / f"experiments/interp_gpu/{group}/C1/{task}.json"] = (
         json.dumps(spec, indent=2) + "\n").encode()
     return files
 

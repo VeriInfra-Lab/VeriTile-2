@@ -16,6 +16,18 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
+# File-interface launches without a seq-full-001 GPU reference.
+EXTRA_TASKS = {
+    "matmul_dequant_int4",
+    "matmul_dequantize",
+    "matmul_dequantize_int4",
+    "matmul_dequantize_s2",
+    "matmul_leakyrelu",
+    "matmul_leakyrelu_fp8",
+    "matmul_persistent_triton",
+    "matmul_triton_autotune",
+    "triton_matmul",
+}
 sys.path.insert(0, str(ROOT))
 from scripts.interp.tensorfile import Tensor
 
@@ -70,7 +82,8 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs, *,
             for name, desc in output_desc.items()
         ],
     }
-    files[ROOT / f"experiments/interp_gpu/specs/B1/{task}.json"] = (json.dumps(spec, indent=2) + "\n").encode()
+    group = "fixture_specs" if task in EXTRA_TASKS else "specs"
+    files[ROOT / f"experiments/interp_gpu/{group}/B1/{task}.json"] = (json.dumps(spec, indent=2) + "\n").encode()
     return files
 
 

@@ -4,6 +4,9 @@ The primary launch is selected from the Python and Lean sources pinned by
 the B1 rows of [ASSIGNMENT.tsv](../ASSIGNMENT.tsv), at
 `VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f`.
 
+The [additional B1 launches](../../fixture_specs/B1) run in the file interface tests.
+They are outside the fixed GPU inventory for `seq-full-001`.
+
 Under [#1430](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1430),
 matmul launches keep the exact FP16 file encoder. The
 [generator](../../../../tests/interp/fixtures/family_b1/generate.py) checks the
@@ -58,7 +61,7 @@ numbers below refer to the same VeriTileBench pin as the primary table.
 | --- | --- |
 | `bmm_chunk_fwd._clear_causal_upper` | [In-place launch](bmm_chunk_fwd_clear_upper.json) with distinct nonzero inputs above and below the diagonal. |
 | `matmul_dequant_int4.dequantize_kernel` and `matmul_dequantize.dequantize_kernel` | [First](matmul_dequant_int4_unpack.json) and [second](matmul_dequantize_unpack.json) FP32 launches share the same body, checked by AST. Both support the selected 64×32 specialization. The former file has no separate `matmul_kernel` declaration. |
-| `matmul_dequantize.matmul_kernel` | The [S2 launch](matmul_dequantize_s2.json) checks the direct store with `SPLIT_K = 1`. The atomic branch has no fixture here. |
+| `matmul_dequantize.matmul_kernel` | The [S2 launch](../../fixture_specs/B1/matmul_dequantize_s2.json) checks the direct store with `SPLIT_K = 1`. The atomic branch has no fixture here. |
 | `int8_matmul_quantization.matmul_kernel` | Both dot operands are int8. The binary64 carrier lacks `CAlgebra.integerDot` even for caller-provided FP32 output. |
 | `rms_matmul_rbe.rms_matmul_rbe_qkv` | All three projections call the RMS callee and need the missing `CAlgebra.libdevicePowi` operation. |
 | `rms_rbe_matmul.rbe_triton` and `get_freq_multi_tokens` | The [rotary launch](rms_rbe_matmul_rotary.json) calls the frequency helper at line 47. The helper returns two tensors to its caller and has no separate grid or output pointer. |
