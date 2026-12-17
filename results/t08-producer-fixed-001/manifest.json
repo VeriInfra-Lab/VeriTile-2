@@ -1,0 +1,16 @@
+{
+  "batch_id": "t08-producer-fixed-001",
+  "env_mismatch": [],
+  "finished": "2026-12-17T06:34:32Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "9841961a8bcc535a46089753900f2829e4227537",
+  "started": "2026-12-17T06:31:28Z",
+  "tests": {
+    "t08/original/boundary": "ok",
+    "t08/original/normal": "ok",
+    "t08/producer_fixed/boundary": "ok",
+    "t08/producer_fixed/normal": "ok"
+  }
+}
