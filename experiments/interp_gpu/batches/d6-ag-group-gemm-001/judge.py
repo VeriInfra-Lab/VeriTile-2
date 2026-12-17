@@ -457,8 +457,8 @@ def host_grouped_gemm_reference(a_tensor, b_tensor, topk_ids_tensor, rank):
     Inputs `A` (`[ranks, ntokens_per_rank, K]`, int8) and `B`
     (`[ranks, num_experts, K, N_per_rank]`, int8) hold small integers cast
     exactly to FP16 on device. This reference computes the exact dot product
-    per `(slot, col)` and packs it as little-endian FP16 for numerical gating
-    via `scripts/interp/compare.py` (not an FP claim).
+    per `(slot, col)` and packs it as little-endian FP16 for the exact
+    byte-for-byte comparison of `c` (FP rounding claims belong to `#1677-#1691`).
     """
     cache_key = (a_tensor.sha256(), b_tensor.sha256(), topk_ids_tensor.sha256(), rank)
     cached = _GEMM_REF_CACHE.get(cache_key)
