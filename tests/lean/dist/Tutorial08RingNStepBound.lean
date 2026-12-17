@@ -7,7 +7,11 @@ import tests.lean.dist.Tutorial08RingHandoffN
 
 Public sibling client (zero `open private`) instantiating
 `VeriTile.Bench.T08.RingHandoffN.ringN_step_bound` (`cs.length ≤ 15 * N * N - 4 * N`)
-and the companion gate-checked exactness theorem `ringN_completed_length` at:
+and the companion gate-checked exactness, symbolic attainment, and symbolic sharpness
+theorems (`ringN_completed_length`, `ringN_step_bound_attained`, `ringN_step_bound_sharp`) at:
+- **Symbolic `N ≥ 2`**: public instantiation of `ringN_step_bound_attained` (conjoined with
+  `ringN_step_bound`) and `ringN_step_bound_sharp` for arbitrary `hN : 2 ≤ N`, `w`, `vals`,
+  and `init` satisfying `ClearedRingFlags N init` and `RingK21Env N init`.
 - **`N = 3`** (primary witness): non-vacuous completed run attaining `123` choices
   (`15 * 3 * 3 - 4 * 3 = 123`), together with a formal sharpness refutation
   `¬ ∀ cs f, Run ... → cs.length ≤ 122`.
@@ -111,12 +115,35 @@ theorem n2_step_bound_sharp :
   have hle := hall cs f hrun
   omega
 
+/-- Public symbolic attainment check: for every `N ≥ 2` under `ClearedRingFlags` and
+`RingK21Env`, exercises `ringN_step_bound_attained` together with `ringN_step_bound`. -/
+theorem symbolic_step_bound_attained {N : Nat} (hN : 2 ≤ N) (w : CellWrites)
+    (vals : Fin N → Fin N → Bool → ℝ) (init : DistState)
+    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init) :
+    ∃ cs f,
+      Run (launch hN w vals) ((launch hN w vals).initial init) cs f ∧
+      Complete f ∧ cs.length = 15 * N * N - 4 * N ∧ cs.length ≤ 15 * N * N - 4 * N := by
+  obtain ⟨cs, f, hrun, hdone, heq⟩ := ringN_step_bound_attained hN w vals init hClr hEnv
+  exact ⟨cs, f, hrun, hdone, heq, ringN_step_bound hN w vals init hrun⟩
+
+/-- Public symbolic sharpness check: for every `N ≥ 2` under `ClearedRingFlags` and
+`RingK21Env`, exercises `ringN_step_bound_sharp`. -/
+theorem symbolic_step_bound_sharp {N : Nat} (hN : 2 ≤ N) (w : CellWrites)
+    (vals : Fin N → Fin N → Bool → ℝ) (init : DistState)
+    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init) :
+    ¬ (∀ cs f,
+        Run (launch hN w vals) ((launch hN w vals).initial init) cs f →
+        cs.length ≤ 15 * N * N - 4 * N - 1) :=
+  ringN_step_bound_sharp hN w vals init hClr hEnv
+
 #axiomsClean n3_step_bound_witness
 #axiomsClean n3_step_bound_sharp
 #axiomsClean n4_step_bound_witness
 #axiomsClean n4_step_bound_sharp
 #axiomsClean n2_step_bound_witness
 #axiomsClean n2_step_bound_sharp
+#axiomsClean symbolic_step_bound_attained
+#axiomsClean symbolic_step_bound_sharp
 
 /--
 info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_step_bound:
@@ -166,6 +193,34 @@ info: Trust assumptions used by n2_step_bound_sharp:
 -/
 #guard_msgs in
 #print_trust_assumptions n2_step_bound_sharp
+
+/--
+info: Trust assumptions used by symbolic_step_bound_attained:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions symbolic_step_bound_attained
+
+/--
+info: Trust assumptions used by symbolic_step_bound_sharp:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions symbolic_step_bound_sharp
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_step_bound_attained:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.ringN_step_bound_attained
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffN.ringN_step_bound_sharp:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoffN.ringN_step_bound_sharp
 
 end
 

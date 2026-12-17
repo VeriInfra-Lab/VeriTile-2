@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T08.Proofs.RingHandoffNLaunch
+import bench.dist.tutorials.T08.Proofs.RingHandoffN
 
 /-! #1941. An exact symbolic-`N` (`2 ≤ N`) scheduler-choice run-length bound for the
 repaired Tutorial 08 single-node ring launch (`RingHandoffN.launch`), sitting beside
@@ -144,18 +144,6 @@ private def CntExact {N : Nat} (s : Config (PC N)) : Prop :=
     .of .nat (prodRmwDone (s.pc (prod r s' Bool.false)) + prodRmwDone (s.pc (prod r s' Bool.true)))
 
 /-! ### Counter-cell preservation by non-RMW operations -/
-
-private theorem inAddr_ne_cntAddr {N : Nat} (r1 s1 r2 s2 : Fin N) (q : Bool) :
-    inAddr r1 s1 q ≠ cntAddr r2 s2 := by
-  intro h
-  have hreg := congrArg (fun a : Addr => a.region.name.toList) h
-  simp [inAddr, inReg, cntAddr] at hreg
-
-private theorem redAddr_ne_cntAddr {N : Nat} (r1 s1 r2 s2 : Fin N) (q : Bool) :
-    redAddr r1 s1 q ≠ cntAddr r2 s2 := by
-  intro h
-  have hreg := congrArg (fun a : Addr => a.region.name.toList) h
-  simp [redAddr, redReg, cntAddr] at hreg
 
 private theorem inFlagAddr_ne_cntAddr {N : Nat} (r1 s1 r2 s2 : Fin N) :
     inFlagAddr r1 s1 ≠ cntAddr r2 s2 := by
@@ -1046,6 +1034,36 @@ theorem ringN_completed_length {N : Nat} (hN : 2 ≤ N) (w : CellWrites)
     rw [h1, h2, hpendEmpty]; rfl
   omega
 
+/-- Symbolic attainment under `ClearedRingFlags` and `RingK21Env`: for every `N ≥ 2`,
+there exists a completed run of `launch hN w vals` from `(launch hN w vals).initial init`
+whose length attains `15 * N * N - 4 * N` with equality (from `#1833`'s
+`ringN_can_complete_from_every_prefix` applied to `Run.nil`, followed by
+`ringN_completed_length`). -/
+theorem ringN_step_bound_attained {N : Nat} (hN : 2 ≤ N) (w : CellWrites)
+    (vals : Fin N → Fin N → Bool → ℝ) (init : DistState)
+    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init) :
+    ∃ cs f,
+      Run (launch hN w vals) ((launch hN w vals).initial init) cs f ∧
+      Complete f ∧ cs.length = 15 * N * N - 4 * N := by
+  obtain ⟨cs, f, hrun, hdone⟩ :=
+    ringN_can_complete_from_every_prefix (hN := hN) (w := w) (vals := vals) hClr hEnv [] _ (.nil _)
+  exact ⟨cs, f, hrun, hdone, ringN_completed_length hN w vals init hClr hrun hdone⟩
+
+/-- Symbolic sharpness under `ClearedRingFlags` and `RingK21Env`: for every `N ≥ 2`,
+no uniform bound `≤ 15 * N * N - 4 * N - 1` holds for all runs of `launch hN w vals`
+from `(launch hN w vals).initial init`. -/
+theorem ringN_step_bound_sharp {N : Nat} (hN : 2 ≤ N) (w : CellWrites)
+    (vals : Fin N → Fin N → Bool → ℝ) (init : DistState)
+    (hClr : ClearedRingFlags N init) (hEnv : RingK21Env N init) :
+    ¬ (∀ cs f,
+        Run (launch hN w vals) ((launch hN w vals).initial init) cs f →
+        cs.length ≤ 15 * N * N - 4 * N - 1) := by
+  intro hall
+  obtain ⟨cs, f, hrun, _, heq⟩ := ringN_step_bound_attained hN w vals init hClr hEnv
+  have hle := hall cs f hrun
+  have hsq : 15 * N * 2 ≤ 15 * N * N := Nat.mul_le_mul_left (15 * N) hN
+  omega
+
 /-- Concrete specialization at `N = 4`: `15 * 4 * 4 - 4 * 4 = 224`. -/
 theorem ringN_step_bound_four (w : CellWrites)
     (vals : Fin 4 → Fin 4 → Bool → ℝ) (init : DistState)
@@ -1079,6 +1097,8 @@ theorem ringN_step_bound_four_le_256 (w : CellWrites)
 #axiomsClean run_exact
 #axiomsClean ringN_step_bound
 #axiomsClean ringN_completed_length
+#axiomsClean ringN_step_bound_attained
+#axiomsClean ringN_step_bound_sharp
 #axiomsClean ringN_step_bound_four
 #axiomsClean ringN_step_bound_four_le_256
 
@@ -1095,6 +1115,20 @@ info: Trust assumptions used by ringN_completed_length:
 -/
 #guard_msgs in
 #print_trust_assumptions ringN_completed_length
+
+/--
+info: Trust assumptions used by ringN_step_bound_attained:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions ringN_step_bound_attained
+
+/--
+info: Trust assumptions used by ringN_step_bound_sharp:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions ringN_step_bound_sharp
 
 /--
 info: Trust assumptions used by ringN_step_bound_four:
