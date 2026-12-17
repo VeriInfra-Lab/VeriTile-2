@@ -770,11 +770,21 @@ class HarnessAndKernelTests(unittest.TestCase):
 
 
 class JudgeTests(unittest.TestCase):
+    def _assert_no_refuted_key_anywhere(self, obj):
+        if isinstance(obj, dict):
+            self.assertNotIn("refuted", obj)
+            for value in obj.values():
+                self._assert_no_refuted_key_anywhere(value)
+        elif isinstance(obj, list):
+            for item in obj:
+                self._assert_no_refuted_key_anywhere(item)
+
     def test_passing_bundle_observed_consistent(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle = _make_synthetic_bundle(tmp)
             report = judge.judge_bundle(BATCH_DIR, bundle, request_commit="a" * 40)
             self.assertTrue(report["ok"], report)
+            self._assert_no_refuted_key_anywhere(report)
             boundary = report["interpretation_boundary"]
             self.assertIn("cannot prove hardware ordering", boundary)
             self.assertIn("owner decision", boundary)
@@ -812,11 +822,22 @@ class JudgeTests(unittest.TestCase):
             for entry in report["tests"]:
                 self.assertEqual(entry["observation"], "observed_consistent")
                 self.assertTrue(entry["ok"])
-                self.assertFalse(entry["refuted"])
+                self.assertIn("counterexample_observed", entry)
+                self.assertIs(entry["counterexample_observed"], False)
+                self.assertNotIn("refuted", entry)
                 self.assertEqual(entry["totals"]["stale_cells"], 0)
                 self.assertEqual(entry["totals"]["stale_init_sentinel_cells"], 0)
                 self.assertEqual(entry["totals"]["other_mismatch_cells"], 0)
                 self.assertEqual(entry["totals"]["trials_checked"], 3 * 4 * 1024)
+            json_buf = io.StringIO()
+            with contextlib.redirect_stdout(json_buf):
+                rc = judge.main([str(bundle), "--request-commit", "a" * 40, "--json"])
+            self.assertEqual(rc, 0)
+            parsed_json = json.loads(json_buf.getvalue())
+            self._assert_no_refuted_key_anywhere(parsed_json)
+            for entry in parsed_json["tests"]:
+                self.assertIs(entry["counterexample_observed"], False)
+                self.assertNotIn("refuted", entry)
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = judge.main([str(bundle), "--request-commit", "a" * 40])
             self.assertEqual(rc, 0)
@@ -835,9 +856,11 @@ class JudgeTests(unittest.TestCase):
                 )
                 report = judge.judge_bundle(BATCH_DIR, bundle)
                 self.assertFalse(report["ok"])
+                self._assert_no_refuted_key_anywhere(report)
                 entry = next(e for e in report["tests"] if e["id"] == tid)
                 self.assertEqual(entry["observation"], "observed_reordering")
-                self.assertTrue(entry["refuted"])
+                self.assertIs(entry["counterexample_observed"], True)
+                self.assertNotIn("refuted", entry)
                 self.assertFalse(entry["ok"])
                 self.assertEqual(entry["totals"]["stale_trials"], 1)
                 self.assertEqual(entry["totals"]["stale_cells"], 1)
@@ -863,10 +886,12 @@ class JudgeTests(unittest.TestCase):
             )
             report = judge.judge_bundle(BATCH_DIR, bundle)
             self.assertFalse(report["ok"])
+            self._assert_no_refuted_key_anywhere(report)
             entry = next(e for e in report["tests"] if e["id"] == tid)
             self.assertEqual(entry["observation"], "control_anomaly")
             self.assertFalse(entry["ok"])
-            self.assertFalse(entry["refuted"])
+            self.assertIs(entry["counterexample_observed"], False)
+            self.assertNotIn("refuted", entry)
             self.assertEqual(entry["totals"]["stale_init_sentinel_cells"], 1)
             self.assertEqual(entry["totals"]["other_mismatch_cells"], 0)
             self.assertEqual(len(entry["first_witnesses"]), 1)
@@ -898,10 +923,12 @@ class JudgeTests(unittest.TestCase):
                 )
                 report = judge.judge_bundle(BATCH_DIR, bundle)
                 self.assertFalse(report["ok"])
+                self._assert_no_refuted_key_anywhere(report)
                 entry = next(e for e in report["tests"] if e["id"] == tid)
                 self.assertEqual(entry["observation"], "protocol_error")
                 self.assertFalse(entry["ok"])
-                self.assertFalse(entry["refuted"])
+                self.assertIs(entry["counterexample_observed"], False)
+                self.assertNotIn("refuted", entry)
                 self.assertEqual(entry["totals"]["stale_init_sentinel_cells"], 0)
                 self.assertEqual(entry["totals"]["other_mismatch_cells"], 1)
                 self.assertTrue(any("other_mismatch_count=1" in e for e in entry["errors"]))
@@ -922,10 +949,12 @@ class JudgeTests(unittest.TestCase):
             )
             report = judge.judge_bundle(BATCH_DIR, bundle)
             self.assertFalse(report["ok"])
+            self._assert_no_refuted_key_anywhere(report)
             entry = next(e for e in report["tests"] if e["id"] == tid)
             self.assertEqual(entry["observation"], "protocol_error")
             self.assertFalse(entry["ok"])
-            self.assertFalse(entry["refuted"])
+            self.assertIs(entry["counterexample_observed"], False)
+            self.assertNotIn("refuted", entry)
             self.assertTrue(any("total_trials_checked" in e for e in entry["errors"]))
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = judge.main([str(bundle)])
@@ -940,9 +969,11 @@ class JudgeTests(unittest.TestCase):
             )
             report = judge.judge_bundle(BATCH_DIR, bundle)
             self.assertTrue(report["ok"], report)
+            self._assert_no_refuted_key_anywhere(report)
             entry = next(e for e in report["tests"] if e["id"] == tid)
             self.assertEqual(entry["observation"], "observed_reordering")
-            self.assertFalse(entry["refuted"])
+            self.assertIs(entry["counterexample_observed"], False)
+            self.assertNotIn("refuted", entry)
             self.assertTrue(entry["ok"])
             self.assertEqual(entry["totals"]["stale_cells"], 3)
             self.assertEqual(entry["totals"]["stale_init_sentinel_cells"], 3)
@@ -961,8 +992,11 @@ class JudgeTests(unittest.TestCase):
             bundle = _make_synthetic_bundle(tmp, warmup_injections={(tid, 0, 1): 4})
             report = judge.judge_bundle(BATCH_DIR, bundle)
             self.assertFalse(report["ok"])
+            self._assert_no_refuted_key_anywhere(report)
             entry = next(e for e in report["tests"] if e["id"] == tid)
             self.assertEqual(entry["observation"], "protocol_error")
+            self.assertIs(entry["counterexample_observed"], False)
+            self.assertNotIn("refuted", entry)
             self.assertTrue(any("warmup_mismatch_count=4" in e for e in entry["errors"]))
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = judge.main([str(bundle)])
@@ -1001,16 +1035,22 @@ class JudgeTests(unittest.TestCase):
             )
             report = judge.judge_bundle(BATCH_DIR, bundle)
             self.assertFalse(report["ok"])
+            self._assert_no_refuted_key_anywhere(report)
             entry = next(e for e in report["tests"] if e["id"] == "a21_cumulative_fence/fixed")
             self.assertEqual(entry["observation"], "protocol_error")
+            self.assertIs(entry["counterexample_observed"], False)
+            self.assertNotIn("refuted", entry)
             self.assertTrue(any("config" in e for e in entry["errors"]))
 
         with tempfile.TemporaryDirectory() as tmp:
             bundle = _make_synthetic_bundle(tmp, status_override={"a21_a22_combined_ring/fixed": "timeout"})
             report = judge.judge_bundle(BATCH_DIR, bundle)
             self.assertFalse(report["ok"])
+            self._assert_no_refuted_key_anywhere(report)
             entry = next(e for e in report["tests"] if e["id"] == "a21_a22_combined_ring/fixed")
             self.assertEqual(entry["observation"], "non_ok_status")
+            self.assertIs(entry["counterexample_observed"], False)
+            self.assertNotIn("refuted", entry)
 
 
 if __name__ == "__main__":
