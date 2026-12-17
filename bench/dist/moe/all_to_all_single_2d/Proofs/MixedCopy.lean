@@ -93,7 +93,7 @@ theorem copy (r : Fin p.W) (rel : Rel p (Grid.launch p sms w) f g)
       subst seg
       cases success
       refine copy_update r rel (.inl zero) (fun _ off _ =>
-        p.stageSendState_cell_frame _ _ _ off) rfl (rel.log.stage _ (.inl rfl)) ?_
+        p.stageSendState_cell_frame _ _ _ off) rfl (rel.log.stage _ (.inl rfl) (.work r (p.totalSend r * p.H))) ?_
         (fun _ ne => Function.update_of_ne ne _ _)
       simp only [Function.update_self,Combined.launch,decode_none (roleOf_copy r),roleOf_copy,
         prepend]
@@ -108,7 +108,7 @@ theorem copy (r : Fin p.W) (rel : Rel p (Grid.launch p sms w) f g)
       subst seg
       cases success
       refine copy_update r rel (.inr rfl) (fun _ _ _ => rfl) rfl
-        (rel.log.stage _ (.inl rfl)) ?_ (fun _ ne => Function.update_of_ne ne _ _)
+        (rel.log.stage _ (.inl rfl) (.idle _)) ?_ (fun _ ne => Function.update_of_ne ne _ _)
       simp only [Function.update_self,Combined.launch,decode_none (roleOf_copy r),roleOf_copy]
       exact .inr (.inr ⟨.inr rfl,ready⟩)
   | @fire _ h t k final vs pc own events =>
@@ -123,7 +123,7 @@ theorem copy (r : Fin p.W) (rel : Rel p (Grid.launch p sms w) f g)
         subst old
         refine copy_update r rel (.inl zero)
           (fun _ _ ne => w.read_other _ _ _ _ ne) rfl
-          (rel.log.stage _ (.inr ⟨copyAgentOf r,r,.inl rfl⟩)) ?_
+          (rel.log.stage _ (.inr ⟨copyAgentOf r,r,.inl rfl⟩) (.release r)) ?_
           (fun _ ne => Function.update_of_ne ne _ _)
         simp only [Function.update_self]
         refine .inr (.inr ⟨.inl rfl,?_,?_⟩)

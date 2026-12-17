@@ -53,6 +53,17 @@ def Position (p : Params) (base : Launch PC) (m n : DistState) (a : Agent)
     y = some (.ready q) ∧ Early (p := p) s pid q x) ∨
   (∃ r : Fin p.W, a = copyAgentOf r ∧ y = none ∧ Local p r m n x)
 
+/-- Erased segments are either empty or a copy to the issuing rank's
+send range. Erased events access only the local staging marker. -/
+inductive Extra (W : Nat) : Occurrence → Prop where
+  | work (r : Fin W) (n : Nat) : Extra W (.segment (copyAgentOf r)
+      {q | ∃ i < n, q = regAddr r "input_tensor" i} {q | ∃ i < n, q = sendAddr r i})
+  | idle (a : Agent) : Extra W (.segment a ∅ ∅)
+  | release (r : Fin W) :
+      Extra W (.issued (copyAgentOf r) ⟨copyAgentOf r,(book r).release,.noValue⟩)
+  | acquire (r i : Fin W) :
+      Extra W (.issued (sendAgentOf r i) ⟨sendAgentOf r i,(book r).acquire,.noValue⟩)
+
 inductive Log (W : Nat) : History → History → Prop where
   | nil : Log W [] []
   | keep {h k} (m : Log W h k) (x : Occurrence) : Log W (h ++ [x]) (k ++ [x])
@@ -60,7 +71,7 @@ inductive Log (W : Nat) : History → History → Prop where
       Log W (h ++ [.delivered a t i]) (k ++ [.delivered a t j])
   | stage {h k} (m : Log W h k) (x : Occurrence)
       (event : x.event? = none ∨ ∃ a r,
-        x.event? = some (a,(book r).release) ∨ x.event? = some (a,(book r).acquire)) :
+        x.event? = some (a,(book r).release) ∨ x.event? = some (a,(book r).acquire)) (extra : Extra W x) :
       Log W (h ++ [x]) k
 
 structure Rel (p : Params) (base : Launch PC) (f g : Config PC) : Prop where

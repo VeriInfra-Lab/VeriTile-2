@@ -44,7 +44,7 @@ theorem early_step {u : Config PC} (rel : Rel p (Grid.launch p sms w) f g)
       subst seg
       have eq : f.mem = mem := Option.some.inj ok
       subst mem
-      refine ⟨rel.same,rel.source,rel.pending,rel.live,rel.log.stage _ (.inl rfl),?_⟩
+      refine ⟨rel.same,rel.source,rel.pending,rel.live,rel.log.stage _ (.inl rfl) (.idle _),?_⟩
       intro a
       by_cases same : a = sendAgentOf s pid
       · subst a
@@ -68,7 +68,7 @@ theorem early_step {u : Config PC} (rel : Rel p (Grid.launch p sms w) f g)
       | wait _ _ _ _ _ v read enabled =>
         have data := acquired rel s (v := v) read enabled
         refine ⟨rel.same,rel.source,rel.pending,rel.live,
-          rel.log.stage _ (.inr ⟨_,s,.inr rfl⟩),?_⟩
+          rel.log.stage _ (.inr ⟨_,s,.inr rfl⟩) (.acquire s pid),?_⟩
         intro a
         by_cases same : a = sendAgentOf s pid
         · subst a

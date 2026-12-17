@@ -53,7 +53,7 @@ theorem Log.counter (m : Log W x.history y.history) (initial : Counter → Nat) 
   | keep m a ih => simp only [List.filterMap_append,List.foldl_append,ih]
   | deliver m a t i j ih =>
     simp only [List.filterMap_append,List.foldl_append,ih]; rfl
-  | stage m e ev ih =>
+  | stage m e ev _ ih =>
     rw [List.filterMap_append,List.foldl_append,ih]
     rcases ev with h | ⟨a,r,h|h⟩
     · simp [h]
@@ -73,7 +73,7 @@ theorem Log.flight (m : Log W x.history y.history) (q : Addr) :
       | keep m a ih => simp only [List.filterMap_append,List.countP_append,ih]
       | deliver m a t i j ih =>
         simp only [List.filterMap_append,List.countP_append,ih]; rfl
-      | stage m a ev ih =>
+      | stage m a ev _ ih =>
         rw [List.filterMap_append,List.countP_append,ih]
         rcases ev with h | ⟨b,r,h|h⟩
         · simp [h]
