@@ -1,0 +1,243 @@
+{
+  "distinct": {
+    "rank0/c": {
+      "68f1138578e40491115926e4e279b5a45be4f4ee945d51fcaf98d2d163e63a81": 3
+    },
+    "rank0/expert_ids": {
+      "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3": 3
+    },
+    "rank0/launch_mode": {
+      "352d3288900f9d368e2033c11ec1529bfb2b96bde56f19ca3779d02d6bff9c49": 3
+    },
+    "rank0/ntiles": {
+      "c36a8aaf4ecb9828d0353ff64ce302774bd14284877bd9012851a3c56b126986": 3
+    },
+    "rank0/sorted_token_ids": {
+      "3cdabe5aaec290ff29cb281e2a0a89c6a284535f23e5cd00e3bdb10cec4a84ae": 1,
+      "622f194f4bbadcecae05480d7a32b722ac2fedd28f5e7b1a6181cdbaf0ca8eef": 1,
+      "9300688a11e1e142a4337a104563360721e2378e79d1c61477b391ca02092120": 1
+    },
+    "rank0/tiled_m": {
+      "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3": 3
+    },
+    "rank1/c": {
+      "727379df65f73596f965635c422587c405ac36f12ae2b1706fbfb84063f81706": 3
+    },
+    "rank1/expert_ids": {
+      "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3": 3
+    },
+    "rank1/launch_mode": {
+      "2f82e4d916d98d1860df03d2e8a0e357b6b51d6e233e98f67f8562385f394b8e": 3
+    },
+    "rank1/ntiles": {
+      "c36a8aaf4ecb9828d0353ff64ce302774bd14284877bd9012851a3c56b126986": 3
+    },
+    "rank1/sorted_token_ids": {
+      "11fa26d6150458bb26b13b4076657670cb9b5778fc7607608d255a027480ab38": 1,
+      "2627b3c24498367cc7e24fce375b83b80be8a0fa71eb5f49e94aa4c78f8ab44f": 1,
+      "7cc41dc31a025f5009753b42d50114f78c8d4e61603d466cfdbd79d466c6d96e": 1
+    },
+    "rank1/tiled_m": {
+      "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3": 3
+    }
+  },
+  "inputs": {
+    "A": {
+      "expected_sha256": "be762fac9c6f686c1c2593361e2768b078323481fd822f1f65cc81254c8687e9",
+      "match": true,
+      "sha256": "be762fac9c6f686c1c2593361e2768b078323481fd822f1f65cc81254c8687e9"
+    },
+    "B": {
+      "expected_sha256": "39f911ae003c9ea1d99cddbf3a61fb3af7c76717697e1b07c2ffa5b534230bbf",
+      "match": true,
+      "sha256": "39f911ae003c9ea1d99cddbf3a61fb3af7c76717697e1b07c2ffa5b534230bbf"
+    },
+    "topk_ids": {
+      "expected_sha256": "c8a4737b944b84a7a707f8ef72ac5718d1902df8e6e6d227967dffea2d9df0b1",
+      "match": true,
+      "sha256": "c8a4737b944b84a7a707f8ef72ac5718d1902df8e6e6d227967dffea2d9df0b1"
+    }
+  },
+  "launcher": "triton-dist",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": [
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ],
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ],
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ]
+    ]
+  },
+  "ranks": 2,
+  "repeats": 3,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/c": "68f1138578e40491115926e4e279b5a45be4f4ee945d51fcaf98d2d163e63a81",
+        "rank0/expert_ids": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3",
+        "rank0/launch_mode": "352d3288900f9d368e2033c11ec1529bfb2b96bde56f19ca3779d02d6bff9c49",
+        "rank0/ntiles": "c36a8aaf4ecb9828d0353ff64ce302774bd14284877bd9012851a3c56b126986",
+        "rank0/sorted_token_ids": "622f194f4bbadcecae05480d7a32b722ac2fedd28f5e7b1a6181cdbaf0ca8eef",
+        "rank0/tiled_m": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3",
+        "rank1/c": "727379df65f73596f965635c422587c405ac36f12ae2b1706fbfb84063f81706",
+        "rank1/expert_ids": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3",
+        "rank1/launch_mode": "2f82e4d916d98d1860df03d2e8a0e357b6b51d6e233e98f67f8562385f394b8e",
+        "rank1/ntiles": "c36a8aaf4ecb9828d0353ff64ce302774bd14284877bd9012851a3c56b126986",
+        "rank1/sorted_token_ids": "7cc41dc31a025f5009753b42d50114f78c8d4e61603d466cfdbd79d466c6d96e",
+        "rank1/tiled_m": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 15.044
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/c": "68f1138578e40491115926e4e279b5a45be4f4ee945d51fcaf98d2d163e63a81",
+        "rank0/expert_ids": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3",
+        "rank0/launch_mode": "352d3288900f9d368e2033c11ec1529bfb2b96bde56f19ca3779d02d6bff9c49",
+        "rank0/ntiles": "c36a8aaf4ecb9828d0353ff64ce302774bd14284877bd9012851a3c56b126986",
+        "rank0/sorted_token_ids": "3cdabe5aaec290ff29cb281e2a0a89c6a284535f23e5cd00e3bdb10cec4a84ae",
+        "rank0/tiled_m": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3",
+        "rank1/c": "727379df65f73596f965635c422587c405ac36f12ae2b1706fbfb84063f81706",
+        "rank1/expert_ids": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3",
+        "rank1/launch_mode": "2f82e4d916d98d1860df03d2e8a0e357b6b51d6e233e98f67f8562385f394b8e",
+        "rank1/ntiles": "c36a8aaf4ecb9828d0353ff64ce302774bd14284877bd9012851a3c56b126986",
+        "rank1/sorted_token_ids": "11fa26d6150458bb26b13b4076657670cb9b5778fc7607608d255a027480ab38",
+        "rank1/tiled_m": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 14.243
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/c": "68f1138578e40491115926e4e279b5a45be4f4ee945d51fcaf98d2d163e63a81",
+        "rank0/expert_ids": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3",
+        "rank0/launch_mode": "352d3288900f9d368e2033c11ec1529bfb2b96bde56f19ca3779d02d6bff9c49",
+        "rank0/ntiles": "c36a8aaf4ecb9828d0353ff64ce302774bd14284877bd9012851a3c56b126986",
+        "rank0/sorted_token_ids": "9300688a11e1e142a4337a104563360721e2378e79d1c61477b391ca02092120",
+        "rank0/tiled_m": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3",
+        "rank1/c": "727379df65f73596f965635c422587c405ac36f12ae2b1706fbfb84063f81706",
+        "rank1/expert_ids": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3",
+        "rank1/launch_mode": "2f82e4d916d98d1860df03d2e8a0e357b6b51d6e233e98f67f8562385f394b8e",
+        "rank1/ntiles": "c36a8aaf4ecb9828d0353ff64ce302774bd14284877bd9012851a3c56b126986",
+        "rank1/sorted_token_ids": "2627b3c24498367cc7e24fce375b83b80be8a0fa71eb5f49e94aa4c78f8ab44f",
+        "rank1/tiled_m": "1b0512af44ab261eb144eb98801e9eb9232d48fb022b90c9d905c4aaec5badb3"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 14.442
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 43.729
+}
