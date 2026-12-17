@@ -38,8 +38,8 @@ class SourceTrust(unittest.TestCase):
             self.assertEqual(st.ledger_ids(text, {}), {tag})
 
     def test_missing_trust_print_entry(self):
-        self.reject(0, "166=registry:A3,registry:A8,", "166=registry:A3,",
-                    "K10: trust print mismatch at 166")
+        self.reject(0, "166,378=registry:A3,registry:A8,", "166,378=registry:A3,",
+                    "K10: trust print mismatch at 378")
 
     def test_corrupted_snapshot(self):
         self.reject(1, "p2p_native_atomic_supported,", "", "K10: trust print mismatch at 166")

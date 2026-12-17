@@ -164,3 +164,15 @@ id	statement	printed_names
 364	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_step_bound	none
 365	VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_step_bound	none
 366	VeriTile.Bench.MoeReduceRS.OtherGeomA2A.a2aGeom_step_bound	none
+367	VeriTile.Bench.AllToAllVdev2DOffset.Composed.composed_correct	none
+368	VeriTile.Bench.AllToAllVdev2DOffset.Composed.footprint_covers	none
+369	VeriTile.Bench.AllToAllVdev2DOffset.Composed.scan_fired	none
+370	VeriTile.Bench.T01.Fixed.OwnRank.complete_output_matches	none
+371	VeriTile.Bench.T01.Fixed.OwnRank.host_complete_output_matches	none
+372	VeriTile.Bench.T01.Fixed.OwnRank.canComplete_of_hostInit	none
+373	VeriTile.Bench.T01.Fixed.OwnRank.hostLaunch_drf	none
+374	VeriTile.Bench.T01.Fixed.OwnRank.hostLaunch_noFault	none
+375	VeriTile.Bench.T01.Fixed.OwnRank.hostLocal_judgment	none
+376	VeriTile.Bench.T02.RouteB.OwnRank.launch_implementsAll_completes	none
+377	VeriTile.Bench.T05.BF16.OwnRank.source_model	none
+378	VeriTile.Bench.T05.BF16.OwnRank.source_ordered_launch	p2p_native_atomic_supported,spin_wait_one_blocking_event,t05_current_stream_order,t05_host_scatter_copy
