@@ -295,7 +295,7 @@ def triton_cta_single_barrier_participant : TrustAssumption :=
       "the CTA is the single participant of Counter.phase c 0 for __syncthreads. " ++
       "Races between threads inside the CTA are not visible at this granularity. " ++
       "A CTA with thread programs cannot also use this CTA-level barrier.")
-    ["K1", "Triton-distributed tutorial 01", "D4 reduce_topk_reduce_scatter_ring_intra_node_kernel"]
+    ["K1", "Triton-distributed tutorial 01", "D4 reduce_topk_reduce_scatter_ring_intra_node_kernel", "K21"]
 
 def simt_region_handoff : TrustAssumption :=
   semantic `simt_region_handoff Assumption.simt_region_handoff
