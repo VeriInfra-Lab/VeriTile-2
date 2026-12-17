@@ -12,19 +12,22 @@ every rank and both contraction lanes:
 
 - Checks `(launchOwnRank putCellWrites concreteVals).reach = .ownRank`.
 - Verifies `ImplementsAll` (`SoundLaunch`, `DRF`, `noFault`, S7 `ringOrder`
-  outputs, and untouched-cell frame via `ring_implements_all_ownRank`), S7
-  `gemmReduceScatter` (`ring_gemm_reduce_scatter_ownRank`), `Completes`
-  (`ring_completes_ownRank`), and `CanCompleteFromEveryPrefix`
-  (`ring_can_complete_from_every_prefix_ownRank`).
+  outputs, untouched-cell frame, and same-rank `HB` via
+  `ring_implements_all_ownRank`, carrying widened A24 `t08_ring_wait_acquire`),
+  S7 `gemmReduceScatter` (`ring_gemm_reduce_scatter_ownRank`, closed A24-free
+  witness `concrete_ring_gemm_reduce_scatter_ownRank`), `Completes`
+  (`ring_completes_ownRank`, carrying widened A24 `t08_ring_wait_acquire`), and
+  `CanCompleteFromEveryPrefix` (`ring_can_complete_from_every_prefix_ownRank`,
+  closed A24-free witness `concrete_ring_can_complete_ownRank`).
 - Reads back all 8 final S3 `bf16` output cells (`98, 126, 122, 158, 146, 190,
   170, 222`, every input, product, partial sum, and readback exact in BF16;
   dtype-erased S3 real semantics with no floating-point rounding claim) plus
   untouched neighbor preservation (`42`).
 - Exhibits concrete own-rank `HB` witnesses on every completed schedule:
   same-rank producer store (`prod 3 3 false`) to `ring 3`'s final K21 output
-  write (`ring_same_rank_hb_ownRank`) and incoming stage-2 ring delivery
-  (`ring 0 → ring 3`) to `ring 3`'s final K21 output write for every rank-3
-  cell (`ring_hop_hb_ownRank`).
+  write (extracted directly from the 3rd conjunct of `ring_implements_all_ownRank`)
+  and incoming stage-2 ring delivery (`ring 0 → ring 3`) to `ring 3`'s final K21
+  output write for every rank-3 cell (`ring_hop_hb_ownRank`).
 - Instantiates all three negative/impossibility companions at `reach := .ownRank`:
   `no_early_ring_before_counter_ownRank` (at the initial state, across all
   reachable prefixes with counter `< 2`, and on a closed two-step counter-1 run),
@@ -129,9 +132,11 @@ private theorem concrete_sum_eq (r : Fin 4) (q : Bool) :
     norm_num
 
 /-- Concrete full distributed judgment (`reach = .ownRank`, `ImplementsAll`, `Completes`,
-and `CanCompleteFromEveryPrefix`, plus same-rank and per-hop own-rank `HB` witnesses)
-for the 4-rank × 2-column fixture at `reach := .ownRank`. -/
-theorem concrete_ring_judgments_ownRank :
+and `CanCompleteFromEveryPrefix`, plus same-rank `HB` extracted directly from the 3rd conjunct
+of `ring_implements_all_ownRank` and per-hop own-rank `HB` witness) for the 4-rank × 2-column
+fixture at `reach := .ownRank`, carrying widened A24 (`t08_ring_wait_acquire`) shared with
+`ring_implements_all_ownRank` and `ring_completes_ownRank`. -/
+theorem concrete_ring_judgments_ownRank (hA24 : Assumption.t08_ring_wait_acquire) :
     (launchOwnRank putCellWrites concreteVals).reach = .ownRank ∧
     ImplementsAll (launchOwnRank putCellWrites concreteVals) cleanInit
       (fun f =>
@@ -162,14 +167,15 @@ theorem concrete_ring_judgments_ownRank :
     Completes (launchOwnRank putCellWrites concreteVals) cleanInit ∧
     CanCompleteFromEveryPrefix (launchOwnRank putCellWrites concreteVals) cleanInit := by
   have hImp := ring_implements_all_ownRank (w := putCellWrites) (vals := concreteVals)
-    cleanInit_cleared cleanInit_k21Env
+    cleanInit_cleared cleanInit_k21Env hA24
   refine ⟨launchOwnRank_reach putCellWrites concreteVals,
     ⟨hImp.1, fun sched final run done_ => ?_⟩,
-    ring_completes_ownRank cleanInit_cleared cleanInit_k21Env,
+    ring_completes_ownRank cleanInit_cleared cleanInit_k21Env hA24,
     ring_can_complete_from_every_prefix_ownRank cleanInit_cleared cleanInit_k21Env⟩
+  obtain ⟨_, _, hSameHBAll⟩ := hImp.2 sched final run done_
   obtain ⟨hOut, hFrame⟩ := ring_gemm_reduce_scatter_ownRank putCellWrites concreteA concreteB cleanInit
     cleanInit_cleared cleanInit_k21Env run done_
-  have hSameHB := ring_same_rank_hb_ownRank cleanInit_cleared cleanInit_k21Env run done_ ⟨3, by decide⟩ Bool.false
+  have hSameHB := hSameHBAll ⟨3, by decide⟩ Bool.false
   have hHopHB := ring_hop_hb_ownRank cleanInit_cleared cleanInit_k21Env run done_ ⟨3, by decide⟩ ⟨2, by decide⟩
   have hs3 : segOf ⟨3, by decide⟩ ⟨3, by decide⟩ = ⟨3, by decide⟩ := by decide
   simp only [hs3, ↓reduceIte] at hHopHB
@@ -177,11 +183,39 @@ theorem concrete_ring_judgments_ownRank :
   · rw [(hOut r q).2, concrete_sum_eq r q]
   · rw [hFrame neighborAddr neighbor_not_written]; simp [cleanInit]
 
+/-- Closed (zero-premise, no A24) concrete witness for `ring_gemm_reduce_scatter_ownRank`
+(companion of row 179): exhibits a completed run of `launchOwnRank` from cleared flags (via
+`ring_can_complete_from_every_prefix_ownRank`) on which `ring_gemm_reduce_scatter_ownRank`
+yields all 8 final S3 `bf16` output cells equal to `expectedOut r q` (`98, 126, 122, 158,
+146, 190, 170, 222`) and preserves the untouched neighbor cell at `42`. -/
+theorem concrete_ring_gemm_reduce_scatter_ownRank :
+    ∃ sched final,
+      Run (launchOwnRank putCellWrites concreteVals)
+        ((launchOwnRank putCellWrites concreteVals).initial cleanInit) sched final ∧
+      Complete final ∧
+      (∀ (r : Fin 4) (q : Bool),
+        final.mem.cell (outAddr r q) = .of .bf16 (some (expectedOut r q))) ∧
+      final.mem.cell neighborAddr = .of .nat 42 := by
+  obtain ⟨sched, final, run, done_⟩ :=
+    ring_can_complete_from_every_prefix_ownRank (w := putCellWrites) (vals := concreteVals)
+      cleanInit_cleared cleanInit_k21Env [] _ (.nil _)
+  obtain ⟨hOut, hFrame⟩ := ring_gemm_reduce_scatter_ownRank putCellWrites concreteA concreteB cleanInit
+    cleanInit_cleared cleanInit_k21Env run done_
+  refine ⟨sched, final, run, done_, fun r q => ?_, ?_⟩
+  · rw [(hOut r q).2, concrete_sum_eq r q]
+  · rw [hFrame neighborAddr neighbor_not_written]; simp [cleanInit]
+
+/-- Closed (zero-premise, no A24) concrete witness for `ring_can_complete_from_every_prefix_ownRank`
+(companion of row 182): every reachable prefix of `launchOwnRank` can complete. -/
+theorem concrete_ring_can_complete_ownRank :
+    CanCompleteFromEveryPrefix (launchOwnRank putCellWrites concreteVals) cleanInit :=
+  ring_can_complete_from_every_prefix_ownRank cleanInit_cleared cleanInit_k21Env
+
 /-- Concrete witness of a completed run at `reach := .ownRank` whose 8 final S3 `bf16` output cells
 hold the S7 real-valued sums (`98, 126, 122, 158, 146, 190, 170, 222`, all BF16-representable;
 dtype-erased S3 real semantics, no floating-point rounding claim) and whose untouched neighbor
-stays `42`. -/
-theorem concrete_completed_readback_ownRank :
+stays `42`, carrying widened A24 (`t08_ring_wait_acquire`) shared with `ring_completes_ownRank`. -/
+theorem concrete_completed_readback_ownRank (hA24 : Assumption.t08_ring_wait_acquire) :
     ∃ sched final,
       Run (launchOwnRank putCellWrites concreteVals)
         ((launchOwnRank putCellWrites concreteVals).initial cleanInit) sched final ∧
@@ -195,7 +229,7 @@ theorem concrete_completed_readback_ownRank :
       final.mem.cell (outAddr ⟨3, by decide⟩ Bool.false) = .of .bf16 (some 170) ∧
       final.mem.cell (outAddr ⟨3, by decide⟩ Bool.true)  = .of .bf16 (some 222) ∧
       final.mem.cell neighborAddr = .of .nat 42 := by
-  obtain ⟨_, hImp, ⟨sched, final, run, done_, _⟩, _⟩ := concrete_ring_judgments_ownRank
+  obtain ⟨_, hImp, ⟨sched, final, run, done_, _⟩, _⟩ := concrete_ring_judgments_ownRank hA24
   obtain ⟨hOut, hFrame, _, _⟩ := hImp.2 sched final run done_
   exact ⟨sched, final, run, done_,
     by simpa [expectedOut] using hOut ⟨0, by decide⟩ Bool.false,
@@ -352,6 +386,8 @@ theorem concrete_stale_flag_negative_ownRank :
   exact stale_inFlag_allows_early_ring_ownRank putCellWrites concreteVals staleInit 99 101 hFlag hS0 hS1
 
 #axiomsClean concrete_ring_judgments_ownRank
+#axiomsClean concrete_ring_gemm_reduce_scatter_ownRank
+#axiomsClean concrete_ring_can_complete_ownRank
 #axiomsClean concrete_completed_readback_ownRank
 #axiomsClean concrete_initial_blocked_ownRank
 #axiomsClean concrete_stage0_no_early_initiate_ownRank
@@ -360,14 +396,28 @@ theorem concrete_stale_flag_negative_ownRank :
 
 /--
 info: Trust assumptions used by concrete_ring_judgments_ownRank:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions concrete_ring_judgments_ownRank
 
 /--
-info: Trust assumptions used by concrete_completed_readback_ownRank:
+info: Trust assumptions used by concrete_ring_gemm_reduce_scatter_ownRank:
   none
+-/
+#guard_msgs in
+#print_trust_assumptions concrete_ring_gemm_reduce_scatter_ownRank
+
+/--
+info: Trust assumptions used by concrete_ring_can_complete_ownRank:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions concrete_ring_can_complete_ownRank
+
+/--
+info: Trust assumptions used by concrete_completed_readback_ownRank:
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions concrete_completed_readback_ownRank
@@ -409,14 +459,14 @@ info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffOwnRank.ring_gemm_
 
 /--
 info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffOwnRank.ring_implements_all_ownRank:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions VeriTile.Bench.T08.RingHandoffOwnRank.ring_implements_all_ownRank
 
 /--
 info: Trust assumptions used by VeriTile.Bench.T08.RingHandoffOwnRank.ring_completes_ownRank:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions VeriTile.Bench.T08.RingHandoffOwnRank.ring_completes_ownRank

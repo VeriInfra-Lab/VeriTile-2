@@ -25,19 +25,24 @@ freedom (`ring_drf_ownRank`) holds at `reach := .ownRank` with zero
 
 Proves all seven `ownRank` companion theorems sitting beside signed rows 179–185:
 - `ring_gemm_reduce_scatter_ownRank` (beside row 179),
-- `ring_implements_all_ownRank` (beside row 180, dropping the 3rd postcondition
-  conjunct `∀ p : Addr, HB ... iProd iOut`, not proved at `.ownRank`: `Mode.Pairs .ownRank`
-  restricts each `.shmem` edge to cells of the acquiring rank, so the row-180 proof route
-  does not carry over),
-- `ring_completes_ownRank` (beside row 181),
+- `ring_implements_all_ownRank` (beside row 180; carries widened A24
+  `t08_ring_wait_acquire` per owner list 45 item 12 D1 (a), and keeps the same-rank
+  happens-before half `∀ (s : Fin 4) (q : Bool), ..., ∀ p : Addr, HB ... iProd iOut`
+  directly as its 3rd postcondition conjunct per owner list 45 item 12 D2 (a),
+  omitting only the cross-rank `r' ≠ s` part not proved at `.ownRank`:
+  `Mode.Pairs .ownRank` restricts each `.shmem` edge to cells of the acquiring rank,
+  so the row-180 proof route does not carry over),
+- `ring_completes_ownRank` (beside row 181; carries widened A24
+  `t08_ring_wait_acquire` per owner list 45 item 12 D1 (a)),
 - `ring_can_complete_from_every_prefix_ownRank` (beside row 182),
 - `no_early_ring_before_counter_ownRank` (beside row 183),
 - `no_early_k21_before_delivery_ownRank` (beside row 184),
 - `stale_inFlag_allows_early_ring_ownRank` (beside row 185),
 together with auxiliary own-rank theorems `sound_launch_ownRank`, `ring_drf_ownRank`,
 `ring_no_fault_ownRank`, `ring_post_ownRank`, `ring_same_rank_hb_ownRank`, and
-`ring_hop_hb_ownRank`. All theorems pass `#axiomsClean` and print `none` under
-`#print_trust_assumptions`.
+`ring_hop_hb_ownRank`. All theorems pass `#axiomsClean`; `ring_implements_all_ownRank`
+and `ring_completes_ownRank` print `t08_ring_wait_acquire (semantic source)` under
+`#print_trust_assumptions`, while all other theorems print `none`.
 -/
 
 namespace VeriTile.Bench.T08.RingHandoffOwnRank
@@ -1517,22 +1522,35 @@ theorem ring_gemm_reduce_scatter_ownRank {K : Nat} (w : CellWrites)
 
 /-- Candidate companion sitting beside signed row 180 (`RingHandoff.ring_implements_all`),
 at `reach := .ownRank`: full `ImplementsAll` judgment (`SoundLaunch`, `DRF`, fault freedom,
-S7 `ringOrder` outputs, and untouched-cell frame). Drops the 3rd postcondition conjunct of
-signed row 180 (`∀ (s r' : Fin 4) (q : Bool), ..., ∀ p : Addr, HB ... f.history p iProd iOut`),
-which is not proved at `.ownRank`: `Mode.Pairs .ownRank` restricts each `.shmem` edge to
-cells of the acquiring rank, so the row-180 proof route does not carry over; same-rank
-producer-to-K21 `HB` and per-hop own-rank `HB` hold separately
-in `ring_same_rank_hb_ownRank` and `ring_hop_hb_ownRank`. -/
+S7 `ringOrder` outputs, untouched-cell frame, and same-rank producer-to-K21 `HB`), carrying
+widened A24 (`t08_ring_wait_acquire`) as an explicit premise (owner list 45 item 12 D1 (a);
+no proof step uses its content). Per owner list 45 item 12 D2 (a), keeps the same-rank
+happens-before half (`r' = s`, proved via `ring_same_rank_hb_ownRank`) directly as the 3rd
+postcondition conjunct, omitting only the cross-rank `r' ≠ s` part of signed row 180 (not
+proved at `.ownRank`: `Mode.Pairs .ownRank` restricts each `.shmem` edge to cells of the
+acquiring rank, so the row-180 proof route does not carry over; per-hop own-rank `HB` holds
+separately in `ring_hop_hb_ownRank`). -/
 theorem ring_implements_all_ownRank {w vals init}
-    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
+    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     ImplementsAll (launchOwnRank w vals) init
       (fun f =>
         (∀ (r : Fin 4) (q : Bool),
           f.mem.cell (outAddr r q) = .of .bf16 (some ((ringOrder r).eval (fun p => vals p r q)))) ∧
-        (∀ p, ¬ WrittenByRing p → f.mem.cell p = init.cell p)) := by
+        (∀ p, ¬ WrittenByRing p → f.mem.cell p = init.cell p) ∧
+        (∀ (s : Fin 4) (q : Bool),
+          ∃ (iProd iOut : Nat),
+            iProd < iOut ∧
+            f.history[iProd]? = some (.segment (prod s s q) ∅ {inAddr s s q}) ∧
+            f.history[iOut]? = some (.segment (ring s)
+              {inAddr s s Bool.false, inAddr s s Bool.true, redAddr s s Bool.false, redAddr s s Bool.true}
+              {outAddr s Bool.false, outAddr s Bool.true}) ∧
+            ∀ p : Addr, HB (launchOwnRank w vals) f.history p iProd iOut)) := by
   refine ⟨⟨sound_launch_ownRank w vals, ring_drf_ownRank hClr hEnv,
       fun _ _ run => ring_no_fault_ownRank hClr hEnv run⟩,
-    fun _ _ run done_ => ring_post_ownRank hClr hEnv run done_⟩
+    fun _ _ run done_ => ?_⟩
+  obtain ⟨hOut, hFrame⟩ := ring_post_ownRank hClr hEnv run done_
+  exact ⟨hOut, hFrame, ring_same_rank_hb_ownRank hClr hEnv run done_⟩
 
 /-- Candidate companion sitting beside signed row 182 (`RingHandoff.ring_can_complete_from_every_prefix`),
 at `reach := .ownRank`: deadlock freedom of the 4-rank cyclic ring from every reachable prefix. -/
@@ -1542,9 +1560,12 @@ theorem ring_can_complete_from_every_prefix_ownRank {w vals init}
   canCompleteFromEveryPrefix_withReach.mpr (ring_can_complete_from_every_prefix hClr hEnv)
 
 /-- Candidate companion sitting beside signed row 181 (`RingHandoff.ring_completes`),
-at `reach := .ownRank`: a complete, race-free execution exists from `ClearedRingFlags ∧ RingK21Env`. -/
+at `reach := .ownRank`: a complete, race-free execution exists from `ClearedRingFlags ∧ RingK21Env`,
+carrying widened A24 (`t08_ring_wait_acquire`) as an explicit premise (owner list 45 item 12 D1 (a);
+no proof step uses its content). -/
 theorem ring_completes_ownRank {w vals init}
-    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
+    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     Completes (launchOwnRank w vals) init := by
   obtain ⟨sched, final, run, done_⟩ :=
     ring_can_complete_from_every_prefix_ownRank hClr hEnv [] _ (.nil _)
@@ -1575,14 +1596,14 @@ info: Trust assumptions used by ring_gemm_reduce_scatter_ownRank:
 
 /--
 info: Trust assumptions used by ring_implements_all_ownRank:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions ring_implements_all_ownRank
 
 /--
 info: Trust assumptions used by ring_completes_ownRank:
-  none
+  t08_ring_wait_acquire (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions ring_completes_ownRank
@@ -1648,17 +1669,22 @@ end VeriTile.Bench.T08.RingHandoffOwnRank
 #stmtSurfaceSubset VeriTile.Bench.T08.RingHandoffOwnRank.ring_implements_all_ownRank ⊆
   [VeriTile.Bench.T08.RingHandoff.ClearedRingFlags, VeriTile.Bench.T08.RingHandoff.PC,
    VeriTile.Bench.T08.RingHandoff.RingK21Env, VeriTile.Bench.T08.RingHandoff.WrittenByRing,
-   VeriTile.Bench.T08.RingHandoff.outAddr, VeriTile.Bench.T08.RingHandoff.ringOrder,
+   VeriTile.Bench.T08.RingHandoff.inAddr, VeriTile.Bench.T08.RingHandoff.outAddr,
+   VeriTile.Bench.T08.RingHandoff.prod, VeriTile.Bench.T08.RingHandoff.redAddr,
+   VeriTile.Bench.T08.RingHandoff.ring, VeriTile.Bench.T08.RingHandoff.ringOrder,
    VeriTile.Bench.T08.RingHandoffOwnRank.launchOwnRank, VeriTile.Dist.Addr,
-   VeriTile.Dist.CellWrites, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
-   VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell, VeriTile.Dist.ImplementsAll,
-   VeriTile.Dist.Machine.mem, VeriTile.Dist.ReduceOrder.eval, VeriTile.Triton.MemCell,
+   VeriTile.Dist.Assumption.t08_ring_wait_acquire, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.cell, VeriTile.Dist.HB, VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.Machine.history, VeriTile.Dist.Machine.mem, VeriTile.Dist.Occurrence,
+   VeriTile.Dist.Occurrence.segment, VeriTile.Dist.ReduceOrder.eval, VeriTile.Triton.MemCell,
    VeriTile.Triton.MemCell.of, VeriTile.Triton.TileDType.bf16]
 
 #stmtSurfaceSubset VeriTile.Bench.T08.RingHandoffOwnRank.ring_completes_ownRank ⊆
   [VeriTile.Bench.T08.RingHandoff.ClearedRingFlags, VeriTile.Bench.T08.RingHandoff.PC,
    VeriTile.Bench.T08.RingHandoff.RingK21Env,
-   VeriTile.Bench.T08.RingHandoffOwnRank.launchOwnRank, VeriTile.Dist.CellWrites,
+   VeriTile.Bench.T08.RingHandoffOwnRank.launchOwnRank,
+   VeriTile.Dist.Assumption.t08_ring_wait_acquire, VeriTile.Dist.CellWrites,
    VeriTile.Dist.Completes, VeriTile.Dist.DistState]
 
 #stmtSurfaceSubset VeriTile.Bench.T08.RingHandoffOwnRank.ring_can_complete_from_every_prefix_ownRank ⊆

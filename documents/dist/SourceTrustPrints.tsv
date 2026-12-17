@@ -15,8 +15,8 @@ id	statement	printed_names
 177	VeriTile.Bench.T01.Fixed.WholeJudgment.hostLaunch_drf	none
 178	VeriTile.Bench.T01.Fixed.WholeJudgment.hostLaunch_noFault	none
 179	VeriTile.Bench.T08.RingHandoff.ring_gemm_reduce_scatter	none
-180	VeriTile.Bench.T08.RingHandoff.ring_implements_all	none
-181	VeriTile.Bench.T08.RingHandoff.ring_completes	none
+180	VeriTile.Bench.T08.RingHandoff.ring_implements_all	t08_ring_wait_acquire
+181	VeriTile.Bench.T08.RingHandoff.ring_completes	t08_ring_wait_acquire
 182	VeriTile.Bench.T08.RingHandoff.ring_can_complete_from_every_prefix	none
 183	VeriTile.Bench.T08.RingHandoff.no_early_ring_before_counter	none
 184	VeriTile.Bench.T08.RingHandoff.no_early_k21_before_delivery	none

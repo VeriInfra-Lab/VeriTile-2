@@ -489,7 +489,7 @@
         "path": "one-node ring",
         "binding": "logical 4x2 to 128x256 tiles"
       },
-      "proof_sha256": "07154b384251e76ae5f23b789fc6da837319d082943df3b0c71b3ae556528e0a",
+      "proof_sha256": "3a8006b4eeabe1770642abccbd8c538648afef552b1b30fc9ecec9b5a27297e1",
       "source_sha256": "d67ddde98c21d3583e2bde0f6898fbfd06a01750c19b2e561ad961e9f3dc9663"
     }
   ]
