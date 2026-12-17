@@ -516,3 +516,37 @@ rank 0's first join marker from 0 to 128. On any nonempty shard, the
 real join fires before scatter and the reduction read races the scatter
 write. Initializing it to 127 instead blocks that witness.
 No signed result or ledger classification changes.
+
+## Native K11 through the last reader on one grid (#1531, unsigned)
+
+[Stream.native_grid](Proofs/HostShardNativeGrid.lean) uses the #1612
+launch and host order above. For two nodes with two ranks each, any
+shard dimensions and either dispatch, it gives prefix extension, an
+actual race-free completion, safety and the S7 output at every coordinate
+of every rank on every completion. The numeric premises are finite BF16
+inputs and exact local and inter-node prefixes. No intra-node output or
+prescribed completion order is supplied. The theorem checks every K11
+start and phase wait in both rounds, the sending and receiving lanes'
+word waits, the K12 sends, the four world joins and all reader acquires.
+
+[The frame](Proofs/HostShardFrame.lean) compares every prefix with the
+initialized state. It excludes only the stream markers, native flags,
+scatter and reduction cells, own and delivered slices and reader outputs.
+The two local sweeps per rank remain aggregate actions. This gives no
+physical tile schedule, hardware termination or whole-grid call admission.
+
+Two independent changes to that same launch have checked consequences.
+
+- [Remove the first-round receive wait](Proofs/HostShardDropAcquire.lean)
+  in rank 1 lane 0, retaining its reset. On a nonempty shard the local
+  reduction can race rank 0's scatter.
+- [Delete the world join](Proofs/HostShardDropWorld.lean) from every
+  proxy, retaining the local copy wait and reader release. On a nonempty
+  shard with at least two reader CTAs per rank, a prefix can submit all
+  four transfers without delivering any. Rank 0's second reader passes
+  its marker and reaches a ready-segment fault on an in-flight address.
+  The signed semantics permits no read of that address at this point.
+
+[Closed clients](../../../../tests/lean/dist/Tutorial06NativeGrid.lean)
+exercise both deletions and a completing intact run on a 257 × 65 TMA
+grid and a 2 × 3 flat grid. Both read back 10 in rank 3's final cell.
