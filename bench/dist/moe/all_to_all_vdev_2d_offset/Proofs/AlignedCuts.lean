@@ -80,7 +80,7 @@ theorem active {A : Nat} (ha : 1 < A) (width : Nat) (w i : Fin 32) (s : BlockSta
     read_other := fun σ p q v h => σ.cell_putCell_ne h v
     local_frame := by intro σ p v a; cases a <;> rfl
     commute := fun σ p q u v h => σ.putCell_commute h u v }
-  let l := launch 2 reading.sh cells
+  let l := launch 2 reading.sh cells A
   let m : Machine := { mem := { state 2 with cell := fun _ => .of .int (x w i) } }
   obtain ⟨out, mem, target, held, result⟩ := (resume l m rfl rfl).2
   refine ⟨cut, first, frame, out, mem.trans frame.symm, target, held, ?_⟩

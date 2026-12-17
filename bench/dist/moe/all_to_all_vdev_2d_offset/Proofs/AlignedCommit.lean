@@ -29,22 +29,22 @@ set_option maxHeartbeats 1200000 in
 /-- Two scheduler choices from a successful post-load cut. Empty pending
 and clear transfer history are stated separately for the input configuration.
 The continuation is exactly the cursor returned by preparation. -/
-theorem run_cut {width t warp : Nat} {sh : Shuffle} {cells : CellWrites}
+theorem run_cut {A width t warp : Nat} {sh : Shuffle} {cells : CellWrites}
     {incl v : Int} {s : Config Cursor} {out : Prefix} {next : Cursor}
-    (ready : s.pc (lane t) = some (.ready (afterRead v)))
+    (ready : s.pc (lane t) = some (.ready (afterRead v A)))
     (empty : s.pending = []) (clear : ∀ q, ¬ InFlight s.trace q)
-    (cut : (afterRead v).prepare (args cta width (oracle sh) t) (s.mem.view (lane t)) =
+    (cut : (afterRead v A).prepare (args cta width (oracle sh) t) (s.mem.view (lane t)) =
       some ⟨out, some (storeSiteGroup (AlignedPartial.storeId Bool.false)
         ⟨.global 0, "psum", warp⟩ incl, next)⟩) :
     ∃ f rs ws,
-      Run (launch width sh cells) s [.agent (lane t), .agent (lane t)] f ∧
+      Run (launch width sh cells A) s [.agent (lane t), .agent (lane t)] f ∧
       f.history = s.history ++ [.segment (lane t) rs ws, .issued (lane t) (storeAt t warp incl)] ∧
       f.mem.cell ⟨.global 0, "psum", warp⟩ = .of .int incl ∧
       f.pending = [] ∧ f.pc (lane t) = some (.ready next) ∧
       (f.mem.view (lane t)).regs = out.state.regs := by
   let a := args cta width (oracle sh) t
-  let l := launch width sh cells
-  let seg := (agentProgramLocal a).segment (afterRead v)
+  let l := launch width sh cells A
+  let seg := (agentProgramLocal a).segment (afterRead v A)
   let r := siteReg (loadId Bool.false) "_result"
   let entered := (s.mem.view (lane t)).setReg r .int [] (Tile.scalar v)
   let start := s.mem.setView (lane t) entered
@@ -54,12 +54,12 @@ theorem run_cut {width t warp : Nat} {sh : Shuffle} {cells : CellWrites}
   let k := next.resume g
   let h := storeAt t warp incl
   have hprog : l.program (lane t) = agentProgramLocal a := rfl
-  have hp : prepareLocal a (afterRead v) s.mem = some ⟨out, some (g, next)⟩ := cut
-  have entry : (afterRead v).enter (s.mem.view (lane t)) = some entered :=
+  have hp : prepareLocal a (afterRead v A) s.mem = some ⟨out, some (g, next)⟩ := cut
+  have entry : (afterRead v A).enter (s.mem.view (lane t)) = some entered :=
     ScanIter.cursor_enter_int_scalar (r := r) (v := v) rfl rfl
-  have hent : enterDist a (afterRead v) s.mem = some start := by
+  have hent : enterDist a (afterRead v A) s.mem = some start := by
     change (do
-      let b ← (afterRead v).enter (s.mem.view (lane t))
+      let b ← (afterRead v A).enter (s.mem.view (lane t))
       pure (s.mem.setView (lane t) b)) = some start
     rw [entry]
     rfl
@@ -69,7 +69,7 @@ theorem run_cut {width t warp : Nat} {sh : Shuffle} {cells : CellWrites}
   have hrun : seg.run s.mem = some post := by
     simp [seg, agentProgramLocal, hp, hent, Segment.ofStmts]
     exact ⟨out.state, hr, rfl⟩
-  have hn : (l.program (lane t)).next (afterRead v) s.mem = .emitGroup h [] k := by
+  have hn : (l.program (lane t)).next (afterRead v A) s.mem = .emitGroup h [] k := by
     rw [hprog]
     simp [agentProgramLocal, hp]
     exact ⟨rfl, rfl, rfl⟩
@@ -78,7 +78,7 @@ theorem run_cut {width t warp : Nat} {sh : Shuffle} {cells : CellWrites}
     history := s.history ++ [.segment (lane t) (seg.reads s.mem) (seg.writes s.mem)]
     pc := Function.update s.pc (lane t) (some (.waiting h [] k)) }
   have st : step l s (.agent (lane t)) mid := by
-    have st := step.segment (l := l) (s := s) (a := lane t) (pc := afterRead v) (seg := seg)
+    have st := step.segment (l := l) (s := s) (a := lane t) (pc := afterRead v A) (seg := seg)
       ready (by rw [hprog]) rfl
       (by
         intro q hq

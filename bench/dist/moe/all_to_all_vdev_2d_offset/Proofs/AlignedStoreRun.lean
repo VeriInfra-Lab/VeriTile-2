@@ -3,7 +3,7 @@ import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedCommit
 import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedArrival
 
 /-! #1530. Four scheduler choices for one last active lane, starting at
-the compiled V1 scan. Its load, shuffle segment and partial-sum write are
+the compiled V1 scan at A = 2. Its load, shuffle segment and partial-sum write are
 in the same run. The next arrival is prepared, not issued. -/
 
 namespace VeriTile.Bench.AllToAllVdev2DOffset.AlignedStoreRun
@@ -21,13 +21,13 @@ set_option maxHeartbeats 1600000
 def vector (width : Nat) (w j : Fin 32) : Int :=
   if j.val < width then ↑(w.val * width + j.val + 1) else 0
 
-def sh (width : Nat) : Shuffle := (AlignedOracle.oracle Bool.false (vector width)).shuffle
+def sh (width : Nat) : Shuffle := (AlignedOracle.oracle Bool.false (vector width) 2).shuffle
 
-def after (A : Nat := 2) : Cursor :=
+def after (A : Nat) : Cursor :=
   { AlignedPartial.pc with work := [.code [], .code []] ++ tailWork Bool.false "loc" "psum" A storage }
 
 def Committed (width t off warp : Nat) (excl incl : Int) (cells : CellWrites) : Prop :=
-  let l := launch width (sh width) cells
+  let l := launch width (sh width) cells 2
   let a := lane t
   ∃ f rs ws rs' ws',
     Run l (l.initial (state width)) [.agent a, .agent a, .agent a, .agent a] f ∧
@@ -35,13 +35,13 @@ def Committed (width t off warp : Nat) (excl incl : Int) (cells : CellWrites) : 
       .issued a (AlignedCommit.storeAt t warp incl)] ∧
     f.mem.cell ⟨.global 0, "psum", warp⟩ = .of .int incl ∧
     (f.mem.view a).regs .int [] (reg Bool.false "prefix_target") = some (Tile.scalar excl) ∧
-    f.pending = [] ∧ f.pc a = some (.ready after) ∧
-    after.prepare (args cta width (oracle (sh width)) t) (f.mem.view a) =
+    f.pending = [] ∧ f.pc a = some (.ready (after 2)) ∧
+    (after 2).prepare (args cta width (oracle (sh width)) t) (f.mem.view a) =
       some ⟨⟨f.mem.view a, []⟩, some (arrival cta, nextPC cta Bool.false "loc" "psum" 2 storage)⟩
 
 private theorem cut_mem {width t off : Nat} {out : Prefix} (hw : 16 ≤ width ∧ width ≤ 32)
     (ht : t < 1024) (active : t % 32 < width)
-    (hit : (start 32).prepare (args cta width (oracle (sh width)) t) ((state width).view (lane t)) =
+    (hit : (start 32 2).prepare (args cta width (oracle (sh width)) t) ((state width).view (lane t)) =
       some ⟨out, some (loadSiteGroup (loadId Bool.false) ⟨.global 0, "out", off⟩,
         resumePC Bool.false "loc" "psum" 2 storage)⟩) :
     out.state.mem = ((state width).view (lane t)).mem := by
@@ -67,22 +67,22 @@ private theorem append_two {P} {l : Launch P} {s m f : Config P} {a : Agent}
 private theorem lift {width t off warp : Nat} {excl incl : Int}
     (hw : 16 ≤ width ∧ width ≤ 32) (ht : t < 1024) (active : t % 32 < width)
     (cells : CellWrites) (cut out : Prefix)
-    (first : (start 32).prepare (args cta width (oracle (sh width)) t) ((state width).view (lane t)) =
+    (first : (start 32 2).prepare (args cta width (oracle (sh width)) t) ((state width).view (lane t)) =
       some ⟨cut, some (loadSiteGroup (loadId Bool.false) ⟨.global 0, "out", off⟩,
         resumePC Bool.false "loc" "psum" 2 storage)⟩)
-    (second : (afterRead (Int.ofNat (off+1))).prepare
+    (second : (afterRead (Int.ofNat (off+1)) 2).prepare
       (args cta width (oracle (sh width)) t) cut.state = some ⟨out,
-        some (storeSiteGroup (AlignedPartial.storeId Bool.false) ⟨.global 0, "psum", warp⟩ incl, after)⟩)
+        some (storeSiteGroup (AlignedPartial.storeId Bool.false) ⟨.global 0, "psum", warp⟩ incl, after 2)⟩)
     (target : out.state.regs .int [] (reg Bool.false "prefix_target") = some (Tile.scalar excl)) :
     Committed width t off warp excl incl cells := by
   obtain ⟨s,rs,ws,left,hist,_,pc,empty,view⟩ :=
-    run_loaded ht (sh width) cells cut first (cut_mem hw ht active first)
+    run_loaded (A := 2) ht (sh width) cells cut first (cut_mem hw ht active first)
   have clear : ∀ q, ¬ InFlight s.trace q := by
     rintro q ⟨tr,htr,_⟩
     simp [Machine.trace,hist,Occurrence.event?,Transfer.pending,readAt] at htr
   rw [← view] at second
   obtain ⟨f,rs',ws',right,hist',value,empty',pc',regs⟩ :=
-    AlignedCommit.run_cut (cells := cells) pc empty clear second
+    AlignedCommit.run_cut (A := 2) (cells := cells) pc empty clear second
   refine ⟨f,rs,ws,rs',ws',append_two left right,?_,value,?_,empty',pc',?_⟩
   · rw [hist',hist]; rfl
   · rw [regs]; exact target
@@ -119,7 +119,7 @@ theorem last (width : Nat) (w i : Fin 32) (hw : 16 ≤ width ∧ width ≤ 32)
     (fun j => by unfold vector; split <;> omega) (fits _ hw.2 _)
     (fun j h => by simp [vector, Nat.not_lt.mpr h]) rfl rfl rfl
   obtain ⟨_, cut, first, resume⟩ := runs.1 active
-  let l := launch width (sh width) cells
+  let l := launch width (sh width) cells 2
   let m := (l.initial (state width)).toMachine
   have q : address cta "out" width (w.val * 32 + i.val) = ⟨.global 0,"out",off⟩ := by
     unfold address offset

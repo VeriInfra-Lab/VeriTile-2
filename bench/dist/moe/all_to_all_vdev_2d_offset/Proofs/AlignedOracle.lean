@@ -32,7 +32,7 @@ def second (b : Bool) (input : Fin 32 → WarpVec Int) (site t step : Nat) : Int
     exactShflUp (2 ^ j) (windowSumInt j (sums input)) ⟨t % 32, Nat.mod_lt t (by decide)⟩
   else 0
 
-def oracle (b : Bool) (input : Fin 32 → WarpVec Int) (A : Nat := 2) : WarpPremiseOracle where
+def oracle (b : Bool) (input : Fin 32 → WarpVec Int) (A : Nat) : WarpPremiseOracle where
   laneId := fun _ t _ => t % 32
   shuffle := fun kind site t step =>
     match kind with
@@ -55,7 +55,7 @@ def oracle (b : Bool) (input : Fin 32 → WarpVec Int) (A : Nat := 2) : WarpPrem
 
 /-- The lane-id call consumes step zero. The first shuffle uses step
 one and the first helper site at offset 5 from the aligned loop base. -/
-theorem stages (b : Bool) (input : Fin 32 → WarpVec Int) (w : Fin 32) (A : Nat := 2) :
+theorem stages (b : Bool) (input : Fin 32 → WarpVec Int) (w : Fin 32) (A : Nat) :
     ∀ j < 5, CudaShflUpWarpStepI32 w.val ((scanLayout b).siteBase + 19 + 5 + j)
       (1 + j) (2 ^ j) (windowSumInt j (input w)) (oracle b input A) := by
   intro j hj _ l
@@ -65,7 +65,7 @@ theorem stages (b : Bool) (input : Fin 32 → WarpVec Int) (w : Fin 32) (A : Nat
     Nat.le_add_right, hj, and_self, ↓reduceIte, exactShflUp]
 
 /-- At warp step six, five more up-shuffles scan the partial sums. -/
-theorem second_stages (b : Bool) (input : Fin 32 → WarpVec Int) (A : Nat := 2) :
+theorem second_stages (b : Bool) (input : Fin 32 → WarpVec Int) (A : Nat) :
     ∀ j < 5, CudaShflUpWarpStepI32 0 ((scanLayout b).siteBase + 19 + 13 + j)
       (6 + j) (2 ^ j) (windowSumInt j (sums input)) (oracle b input A) := by
   intro j hj _ l
