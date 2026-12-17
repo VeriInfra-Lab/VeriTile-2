@@ -127,4 +127,86 @@ theorem order10_serial : pipelineSteps 2 2 [1, 0] [0, 1] = serialSteps 2 2 := by
 #print_trust_assumptions writeRead_pipelined_ne_serial
 #print_trust_assumptions eraseAnnotateLayout_runSteps
 
+/-! ### Source-accepted `order` narrowing (#102 Q5c (i′), unsigned) -/
+
+-- Source-accepted orders: exact length `k` and distinct values (`inject_pipeline.cc:3238-3247, 3619, 3626`).
+#guard decide (ValidOrder 2 [0, 1])
+#guard decide (ValidOrder 2 [1, 0])
+#guard decide (ValidOrder 3 [0, 2, 5])
+#guard pipelineStepsChecked 2 2 [0, 1] [0, 1] == some [(0, 0), (1, 0), (0, 1), (1, 1)]
+#guard pipelineStepsChecked 2 3 [0, 1, 2] [0, 0, 1] ==
+  some [(0, 0), (0, 1), (1, 0), (1, 1), (0, 2), (1, 2)]
+
+-- Rejected by Q5c (i′): duplicate `order` values or wrong `order`/`stage` length.
+#guard !decide (ValidOrder 2 [0, 0])
+#guard pipelineStepsChecked 2 2 [0, 0] [0, 1] == none
+#guard pipelineStepsChecked 2 3 [0, 1, 0] [0, 0, 1] == none
+#guard pipelineStepsChecked 2 2 [0] [0, 1] == none
+#guard pipelineStepsChecked 2 2 [] [0, 1] == none
+#guard pipelineStepsChecked 2 2 [0, 1, 2] [0, 1] == none
+#guard pipelineStepsChecked 2 2 [0, 1] [0] == none
+#guard pipelineStepsChecked 2 2 [0, 1] [0, 1, 2] == none
+
+/-- Checked witness using `pipelineStepsChecked_eq_serial` on `twoBuf` with source-accepted
+`order = [0, 1]`, `stage = [0, 1]`. -/
+theorem twoBufPipelinedChecked :
+    runSteps twoBuf (pipelineSteps 2 2 [0, 1] [0, 1]) ((0, 0), []) =
+    runSteps twoBuf (serialSteps 2 2) ((0, 0), []) :=
+  pipelineStepsChecked_eq_serial _ 2 2 [0, 1] [0, 1]
+    ((pipelineStepsChecked_eq_some_iff 2 2 [0, 1] [0, 1] _).mpr ⟨by decide, rfl⟩)
+    (by
+      rw [stage01_schedule]
+      intro x y hxy hyx
+      have hs : serialSteps 2 2 = [(0, 0), (0, 1), (1, 0), (1, 1)] := by decide
+      rw [hs] at hyx
+      have key : ∀ x ∈ [(0, 0), (1, 0), (0, 1), (1, 1)], ∀ y ∈ [(0, 0), (1, 0), (0, 1), (1, 1)],
+          [x, y].Sublist [(0, 0), (1, 0), (0, 1), (1, 1)] →
+          [y, x].Sublist [(0, 0), (0, 1), (1, 0), (1, 1)] → x = (1, 0) ∧ y = (0, 1) := by decide
+      obtain ⟨rfl, rfl⟩ := key x (hxy.subset (by simp)) y (hxy.subset (by simp)) hxy hyx
+      intro s; obtain ⟨⟨b0, b1⟩, o⟩ := s; simp [twoBuf]) _
+
+/-- Negative theorem: duplicate `order = [0, 0]` is rejected by `pipelineStepsChecked`. -/
+theorem dupOrder_rejected : pipelineStepsChecked 2 2 [0, 0] [0, 1] = none := by
+  rw [pipelineStepsChecked_eq_none_iff]
+  decide
+
+/-- Negative theorem: short `order = [0]` (missing entry) is rejected by `pipelineStepsChecked`. -/
+theorem shortOrder_rejected : pipelineStepsChecked 2 2 [0] [0, 1] = none := by
+  rw [pipelineStepsChecked_eq_none_iff]
+  decide
+
+#axiomsClean validOrder_range
+#axiomsClean validStageOrder_identity
+#axiomsClean pipelineKey_inj_of_validOrder
+#axiomsClean pipelineSteps_unique_of_validOrder
+#axiomsClean pipelineStepsChecked_eq_some_iff
+#axiomsClean pipelineStepsChecked_eq_none_iff
+#axiomsClean pipelineStepsChecked_identity
+#axiomsClean pipelineStepsChecked_eq_serial
+#axiomsClean writeRead_stage10_fails_obligation
+#axiomsClean twoBufPipelinedChecked
+#axiomsClean dupOrder_rejected
+#axiomsClean shortOrder_rejected
+
+/--
+info: Trust assumptions used by pipelineKey_inj_of_validOrder:
+  none
+-/
+#guard_msgs in #print_trust_assumptions pipelineKey_inj_of_validOrder
+/--
+info: Trust assumptions used by pipelineSteps_unique_of_validOrder:
+  none
+-/
+#guard_msgs in #print_trust_assumptions pipelineSteps_unique_of_validOrder
+/--
+info: Trust assumptions used by pipelineStepsChecked_eq_serial:
+  none
+-/
+#guard_msgs in #print_trust_assumptions pipelineStepsChecked_eq_serial
+/--
+info: Trust assumptions used by writeRead_stage10_fails_obligation:
+  none
+-/
+#guard_msgs in #print_trust_assumptions writeRead_stage10_fails_obligation
+
 end TileLangEraseTests

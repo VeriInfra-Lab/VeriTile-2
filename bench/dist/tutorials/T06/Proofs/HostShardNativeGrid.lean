@@ -2,8 +2,9 @@ import bench.dist.tutorials.T06.Proofs.HostShardFrame
 import bench.dist.tutorials.T06.Proofs.HostShardOrdered
 
 /-! Unsigned #1531. One 2×2 native-flag schedule for either dispatch and
-arbitrary shard dimensions. Local scatter and reduction sweeps remain
-aggregate segments. The host order is the one encoded in Stream.launch. -/
+arbitrary shard dimensions. Stream.launch supplies the outer dispatch
+boundaries. Sweep.threaded_grid (#2071) refines its aggregate local segments
+by independent threads without changing the outer schedule. -/
 namespace VeriTile.Bench.T06.HostShard.Stream
 open VeriTile.Dist
 open WholeGrid (GlobalWords GlobalValues LocalExact NodeExact)
