@@ -24,7 +24,10 @@ Uses only public exports (zero `open private`) of
    `d6_fixed_allgather_gathered`.
 4. `swizzle_host_dropped_num_experts_negative_instance`: dropping `+ num_experts` from
    `hostNtilesPadApprox` on `demoCfg` yields `2 < 3 = ntilesPad` and refutes both `SwizzlePerm`
-   and `RoutingTables`, with zero trust assumptions. -/
+   and `RoutingTables`, with zero trust assumptions.
+5. `tritonNextPowerOf2_eq_nextPowerOfTwo_instance`: confirms `tritonNextPowerOf2` agrees with the
+   front end's `if n = 0 then 0 else Nat.nextPowerOfTwo n` for every `n : Nat` (plus concrete
+   spot-checks at `0, 1, 2, 3, 4, 5, 6`), with zero trust assumptions. -/
 
 namespace VeriTile.Tests.D6SwizzleHostBound
 
@@ -133,10 +136,37 @@ theorem swizzle_host_dropped_num_experts_negative_instance :
         resBad.2.tiledM resBad.1 resBad.2.expertIds demoTopkIds :=
   dropped_num_experts_violates_hpow2_and_fails
 
+/-- `tritonNextPowerOf2` agrees with the front end's `if n = 0 then 0 else Nat.nextPowerOfTwo n`
+for every `n : Nat` (`tritonNextPowerOf2_eq_nextPowerOfTwo`), with concrete spot-checks at
+`0, 1, 2, 3, 4, 5, 6` and zero trust assumptions. -/
+theorem tritonNextPowerOf2_eq_nextPowerOfTwo_instance :
+    (∀ n : Nat, tritonNextPowerOf2 n = if n = 0 then 0 else Nat.nextPowerOfTwo n) ∧
+    tritonNextPowerOf2 0 = 0 ∧
+    Nat.nextPowerOfTwo 1 = 1 ∧
+    Nat.nextPowerOfTwo 2 = 2 ∧
+    Nat.nextPowerOfTwo 3 = 4 ∧
+    Nat.nextPowerOfTwo 4 = 4 ∧
+    Nat.nextPowerOfTwo 5 = 8 ∧
+    Nat.nextPowerOfTwo 6 = 8 := by
+  refine ⟨tritonNextPowerOf2_eq_nextPowerOfTwo, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simpa using (tritonNextPowerOf2_eq_nextPowerOfTwo 1).symm.trans
+      (tritonNextPowerOf2_eq_pow (k := 0) (by decide) (by decide) (Or.inl rfl))
+  · simpa using (tritonNextPowerOf2_eq_nextPowerOfTwo 2).symm.trans
+      (tritonNextPowerOf2_eq_pow (k := 1) (by decide) (by decide) (Or.inr (by decide)))
+  · simpa using (tritonNextPowerOf2_eq_nextPowerOfTwo 3).symm.trans
+      (tritonNextPowerOf2_eq_pow (k := 2) (by decide) (by decide) (Or.inr (by decide)))
+  · simpa using (tritonNextPowerOf2_eq_nextPowerOfTwo 4).symm.trans
+      (tritonNextPowerOf2_eq_pow (k := 2) (by decide) (by decide) (Or.inr (by decide)))
+  · simpa using (tritonNextPowerOf2_eq_nextPowerOfTwo 5).symm.trans
+      (tritonNextPowerOf2_eq_pow (k := 3) (by decide) (by decide) (Or.inr (by decide)))
+  · simpa using (tritonNextPowerOf2_eq_nextPowerOfTwo 6).symm.trans
+      (tritonNextPowerOf2_eq_pow (k := 3) (by decide) (by decide) (Or.inr (by decide)))
+
 #axiomsClean swizzle_host_bound_and_routingTables_instance
 #axiomsClean swizzle_host_demo_consumer_and_barrier_instance
 #axiomsClean swizzle_host_two_atomic_orders_instance
 #axiomsClean swizzle_host_dropped_num_experts_negative_instance
+#axiomsClean tritonNextPowerOf2_eq_nextPowerOfTwo_instance
 
 /--
 info: Trust assumptions used by swizzle_host_bound_and_routingTables_instance:
@@ -165,5 +195,12 @@ info: Trust assumptions used by swizzle_host_dropped_num_experts_negative_instan
 -/
 #guard_msgs in
 #print_trust_assumptions swizzle_host_dropped_num_experts_negative_instance
+
+/--
+info: Trust assumptions used by tritonNextPowerOf2_eq_nextPowerOfTwo_instance:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions tritonNextPowerOf2_eq_nextPowerOfTwo_instance
 
 end VeriTile.Tests.D6SwizzleHostBound
