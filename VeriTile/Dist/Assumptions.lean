@@ -359,13 +359,13 @@ def d3_signal_wait_acquire : TrustAssumption :=
 
 def t08_ring_wait_acquire : TrustAssumption :=
   semantic `t08_ring_wait_acquire Assumption.t08_ring_wait_acquire
-    ("PrimitiveSources.md §7 A24; T08 repaired single-node ring models (fixed N = 4 " ++
-     "RingHandoffLaunch.lean and symbolic 2 ≤ N RingHandoffNLaunch.lean waitRedEmit; " ++
-     "our own newly written single-CTA fused ring ring_reduce_scatter_repaired.py, not the " ++
-     "upstream form, has per-CTA correspondence K21RepairedRing.compiled_run_corresponds_to_ringProg " ++
-     "to RingHandoffLaunch only and no theorem relating it to RingHandoffNLaunch; launch-level " ++
-     "theorem is #1859): K21 loads and subsequent ring-put reads after the .shmem .acquire wait " ++
-     "on red_flag[r, s] see peer payload writes delivered before the signal.")
+    ("PrimitiveSources.md §7 A24; T08 single-node repaired ring launches — fixed N = 4 " ++
+     "RingHandoff.launch, symbolic 2 ≤ N RingHandoffN.launch (#1813), and fixed N = 4 " ++
+     "compiled-body K21RepairedRingLaunch.repairedRingLaunch (#1859, running compiledRingBody " ++
+     "via agentProgramLocal (ringArgs r) for our own newly written single-CTA fused ring, " ++
+     "not the upstream form; ring_reduce_scatter_repaired.py:77): K21 / inlined-loop loads " ++
+     "and subsequent putmem_signal_nbi_block reads after the .shmem .acquire signal wait on " ++
+     "redFlagAddr r s see peer payload writes delivered before the signal.")
     ["K21"]
 
 def warp_quiet_completes_warp_calls : TrustAssumption :=

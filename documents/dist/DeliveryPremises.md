@@ -13,7 +13,9 @@ Recall that `ImplementsAll` says nothing about runs that never complete (a deadl
 leaves its postcondition vacuous), and `Completes` is existential. A failure that
 only blocks delivery is therefore invisible to `Safe` and `ImplementsAll` unless it
 is a `Fault`; `CanCompleteFromEveryPrefix` is the judgment that rules out a stuck
-bound transfer.
+bound transfer. **Claim boundary (DL-41, [#275](https://github.com/VeriInfra-Lab/VeriTile-2/issues/275), [#276](https://github.com/VeriInfra-Lab/VeriTile-2/issues/276)):** On rows whose theorems establish only `ImplementsAll` and `Completes` without `CanCompleteFromEveryPrefix` (K2, K10, and K11, and the K12–K14 staged and stream judgments; the T06 full-host launch of K12–K14 does prove `CanCompleteFromEveryPrefix` in `FullHost.full_deadlock_free`), correctness is proved only for runs that complete and at least one completing run is shown to exist, leaving non-completing schedules and deadlock freedom outside the claim.
+
+**Claim boundary (DL-43, [#270](https://github.com/VeriInfra-Lab/VeriTile-2/issues/270)).** Every claim of correctness "over all schedules" quantifies only over complete interleavings of the signed event model at CTA granularity (or the coarser agent granularity stated in the row, owner list 39 decision 4), and does not cover interleavings finer than the granularity stated in that row, compiler instruction reordering, or microarchitectural execution outside the event model.
 
 ## Premise table
 
@@ -85,6 +87,8 @@ the same cell, then `barrier_all_block`; `old_fault` is the `Fault` before M6,
 after the arrival can be delivered before it, because `step.deliver` waits for no agent,
 so M6 does not stall a run whose transfers are deliverable; the exceptions are a word
 signal's `counter` read and an NBI source read at delivery, which the move can change.
+
+**Claim boundary (DL-42, [#275](https://github.com/VeriInfra-Lab/VeriTile-2/issues/275), [#276](https://github.com/VeriInfra-Lab/VeriTile-2/issues/276)).** Even where `CanCompleteFromEveryPrefix` is proved, it establishes only that every reachable finite prefix admits a completing continuation in the event model with abstracted spin loops (A3), and proves no scheduler fairness, no termination of every schedule, and no execution-time bound.
 
 An agent with a cursor reaches only live spaces (`Config.live_of_accessible`): whatever
 an actor inside it may access is live, so the accesses that `step.segment` and
