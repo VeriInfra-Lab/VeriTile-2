@@ -1,7 +1,10 @@
 """V3.8's two GPU operations at the repaired T08 ring handoff."""
+import importlib
+
 import triton_dist
-from triton_dist.language.extra import libshmem_device
 from triton_dist.language.extra.language_extra import tid, __syncthreads
+
+libshmem_device = importlib.import_module('triton_dist.language.extra.libshmem_device')
 
 
 @triton_dist.jit

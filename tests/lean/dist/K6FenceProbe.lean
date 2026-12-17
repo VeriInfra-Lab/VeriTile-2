@@ -1,90 +1,18 @@
-import bench.dist.tutorials.T04.Proofs.HostReturnGrid
+import bench.dist.K6FenceReading
 import bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery
+import tests.lean.dist.FetchAddObservation
 import VeriTile.Dist.Meta.PrintTrustAssumptions
+import Mathlib.Tactic.FinCases
 
-/-! #1799. Unsigned client of the two-barrier K6 path. The proposed
-reading is a hypothesis about allowed histories. The test metadata below
-is confined to this client and its importers. No built-in entry or edge
-is added to the signed execution semantics. -/
+/-! #1799. Test the independent K6 client without editing T04 or the
+built-in assumption registry. The imported module supplies the draft metadata. -/
 namespace VeriTile.Tests.K6FenceProbe
-open VeriTile.Dist VeriTile.Triton VeriTile.Bench.T04
+open VeriTile.Dist VeriTile.Triton VeriTile.Bench.T04 VeriTile.Bench.K6FenceReading
 open GridCompleted (Params)
-open private programEvents Position runPosition from bench.dist.tutorials.T04.Proofs.HostReturnGrid
-
-theorem complete_program (p : Params) (reach : ShmemReach) (w : CellWrites) (init : DistState)
-    {cs f} (run : Run (HostReturnGrid.launch p reach w)
-      ((HostReturnGrid.launch p reach w).initial init) cs f) (done : Complete f)
-    (q : Delivered.Route p.W) :
-    programEvents f.history (Delivered.owner q) = p.ctaCode q ++ [HostReturnGrid.ctaExit q] := by
-  have h := runPosition run (Delivered.owner q)
-  rw [done.1, HostReturnGrid.plan_owner] at h
-  exact h
-
-theorem different_actors (p : Params) (q : Delivered.Route p.W) (t : Transfer) :
-    (Params.issue q t).actor = (Params.fence q).actor ∧
-    (Params.fence q).actor ≠ (p.notify q).actor ∧
-    FenceCovers (p.notify q).actor (Params.issue q t).actor := by
-  refine ⟨rfl, ?_, Or.inr ⟨Params.ctaOf q, 0, 0, rfl, rfl⟩⟩
-  intro h
-  change Agent.cta (Params.ctaOf q) = Agent.thread (Params.ctaOf q) 0 0 at h
-  cases h
-
-/-- A separate, source-justified fence-participation map is needed.
-A projection by literal event actor fails on the unquiet control. -/
-def Ordered (participates : Nat → Agent → Prop) (h : History) : Prop :=
-  ∀ (i j k : Nat) (a b caller : Agent) (t : Transfer) (word : Addr) (value pe : Nat),
-    i < j → j < k →
-    (h[i]? >>= Occurrence.event?) = some (a, .initiate t) →
-    (h[j]? >>= Occurrence.event?) = some (b, .fence (.shmem .release)) →
-    (h[k]? >>= Occurrence.event?) = some
-      (caller, .bump ⟨.word word, .set, value, .shmem .release⟩) →
-    t.nbi = Bool.true → FenceCovers caller a → FenceCovers caller b → participates j caller →
-    word.space = .global pe → (∃ p ∈ t.dst, p.space = .global pe) →
-    ∃ d < k, h[d]? = some (.delivered a t i)
-
-/-- Test-only interpretation of the proposed opt-in reading, restricted
-to the K6 NBI / fence / SET pattern. No proof of this predicate is assumed
-for arbitrary runs of the default model. -/
-def fenced_nbi_delivery_before_same_pe_update (part : Nat → Agent → Prop) (h : History) : Prop :=
-  Ordered part h
-
-/-- Exercise the same trust printer as the production registry without
-changing the built-in assumptions. Replace this test metadata at sign-off. -/
-def fenceMetadata (part : Nat → Agent → Prop) (h : History) : TrustAssumption where
-  name := `fenced_nbi_delivery_before_same_pe_update
-  statement := fenced_nbi_delivery_before_same_pe_update part h
-  sourceOrRationale := "Unsigned #1799 client only. E-NV1 and E-NV3 disagree on fence ordering."
-  affectedKernels := ["K6"]
-  assumptionClass := .semanticSource
-
-attribute [trust_assumption fenceMetadata] fenced_nbi_delivery_before_same_pe_update
-
+open VeriTile.Tests.FetchAddObservation (putCellWrites)
 open SignalBeforeDelivery
 open private fenceTurn announceTurn announced secondReturn secondArrival fenced beforeFence
   firstReturn firstArrival localStep snapshot fired opening from bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery
-
-/-- K6 consumer of the additional relation: no scheduling or delivery
-fact is hidden in the premise saying the caller participated at the fence. -/
-theorem delivery_before_set (p : Params) (q : Delivered.Route p.W)
-    {part : Nat → Agent → Prop} {h : History}
-    (order : fenced_nbi_delivery_before_same_pe_update part h)
-    (t : Transfer) (tx : t = p.dataTx q ∨ (p.combine = Bool.false ∧ t = p.headerTx q))
-    {i j k : Nat} (hij : i < j) (hjk : j < k)
-    (hi : h[i]? = some (.issued (Delivered.owner q) (Params.issue q t)))
-    (hj : h[j]? = some (.issued (Delivered.owner q) (Params.fence q)))
-    (hk : h[k]? = some (.issued (Delivered.owner q) (p.notify q)))
-    (calls : part j (GridSignals.elected q.1 q.2)) {cell : Addr} (dst : cell ∈ t.dst) :
-    ∃ d < k, h[d]? = some (.delivered (Delivered.owner q) t i) := by
-  have hnbi : t.nbi = Bool.true := by rcases tx with rfl | ⟨_, rfl⟩ <;> rfl
-  refine order i j k (Delivered.owner q) (Delivered.owner q)
-    (GridSignals.elected q.1 q.2) t (GridSignals.word p.bank q.1 q.2)
-    p.roundCount q.2.val hij hjk
-    (by rw [hi]; rfl) (by rw [hj]; rfl) (by rw [hk]; rfl) hnbi
-    (different_actors p q t).2.2 (different_actors p q t).2.2 calls rfl ?_
-  · refine ⟨cell, dst, ?_⟩
-    rcases tx with rfl | ⟨_, rfl⟩ <;>
-      simp only [Params.dataTx, Params.headerTx, Delivered.transfer, List.mem_map] at dst
-    all_goals obtain ⟨_, _, rfl⟩ := dst; rfl
 
 set_option maxHeartbeats 450000 in
 /-- The weak execution issues the fence, then SET, before the header delivery.
@@ -97,7 +25,7 @@ theorem weak_dispatch (w : CellWrites) (s : DistState) :
       f.history[7]? = some (.issued writer (issue headerPut)) ∧
       f.history[9]? = some (.issued writer fence) ∧
       f.history[15]? = some (.issued writer notify) ∧
-      (∀ part : Nat → Agent → Prop, part 9 writerLane → ¬ Ordered part f.history) := by
+      (∀ d : Nat, f.history[d]? ≠ some (.delivered writer headerPut 7)) := by
   obtain ⟨_, h⟩ := fenceTurn Bool.true w s
   have hw := announceTurn Bool.true w s
   have happ {l : Launch Nat} {u v z : Config Nat} {xs ys : Schedule}
@@ -109,127 +37,46 @@ theorem weak_dispatch (w : CellWrites) (s : DistState) :
   simp only [announced,secondReturn,secondArrival,fenced,localStep,beforeFence,snapshot,
     firstReturn,firstArrival,Launch.initial,fired,opening,↓reduceIte,List.nil_append,List.cons_append]
   refine ⟨rfl,rfl,rfl,rfl,?_⟩
-  intro part cov ord
-  obtain ⟨d, hd, he⟩ := ord 7 9 15 writer writer writerLane headerPut flag 2 1
-    (by decide) (by decide) rfl rfl rfl rfl
-    (Or.inr ⟨⟨0,[1]⟩, 0, 0, rfl, rfl⟩)
-    (Or.inr ⟨⟨0,[1]⟩, 0, 0, rfl, rfl⟩) cov rfl
-    ⟨addr 1 "splits_dst" 0, by simp [headerPut], rfl⟩
+  intro d he
   have bad := List.mem_of_getElem? he
   simp at bad
 
-/-- Project by *program*, retaining the full emission. In particular an
-elected thread's SET and the CTA's puts need not have the same actor. -/
-private theorem program_sites (h : History) (a : Agent) :
-    ∃ atStep : Nat → Nat, StrictMono atStep ∧
-      ∀ n x, (programEvents h a)[n]? = some x →
-        h[atStep n]? = some (.issued a x) := by
-  induction h with
-  | nil => exact ⟨id, strictMono_id, by simp [programEvents]⟩
-  | cons o h ih =>
-    obtain ⟨p,inc,hit⟩ := ih
-    by_cases own : ∃ x, o = .issued a x
-    · obtain ⟨x,rfl⟩ := own
-      refine ⟨fun i => Nat.casesOn i 0 (fun j => p j + 1), ?_, ?_⟩
-      · intro i j lt
-        cases i <;> cases j
-        · omega
-        · exact Nat.succ_pos _
-        · omega
-        · exact Nat.succ_lt_succ (inc (Nat.lt_of_succ_lt_succ lt))
-      · intro i e
-        have eq : programEvents (.issued a x :: h) a = x :: programEvents h a := by
-          simp [programEvents]
-        rw [eq]
-        cases i with
-        | zero =>
-          intro he
-          cases Option.some.inj he
-          rfl
-        | succ i => exact hit i e
-    · have eq : programEvents (o :: h) a = programEvents h a := by
-        cases o with
-        | issued b x =>
-          have ne : b ≠ a := by rintro rfl; exact own ⟨x, rfl⟩
-          simp [programEvents, ne]
-        | _ => rfl
-      refine ⟨fun i => p i + 1, fun _ _ hlt => Nat.succ_lt_succ (inc hlt), ?_⟩
-      rw [eq]
-      exact hit
+/-- The actual default prefix fails the extra condition at the elected
+thread. The test does not choose an arbitrary participation function. -/
+theorem weak_excluded (w : CellWrites) (s : DistState) :
+    ∃ cs f, Run (SignalBeforeDelivery.launch Bool.true w)
+      ((SignalBeforeDelivery.launch Bool.true w).initial s) cs f ∧
+      ¬ fenced_nbi_delivery_before_same_pe_update f.history := by
+  obtain ⟨cs,f,run,_,head,fencedAt,published,absent⟩ := weak_dispatch w s
+  refine ⟨cs,f,run,?_⟩
+  intro ord
+  obtain ⟨d,_,hd⟩ := ord 7 9 15 writer writer writerLane headerPut flag 2 1
+    (by decide) (by decide) (by rw [head]; rfl) (by rw [fencedAt]; rfl)
+    (by rw [published]; rfl) rfl (Or.inr ⟨⟨0,[1]⟩,0,0,rfl,rfl⟩)
+    (Or.inr ⟨⟨0,[1]⟩,0,0,rfl,rfl⟩) ⟨⟨0,[1]⟩,rfl,fencedAt⟩ rfl
+    ⟨addr 1 "splits_dst" 0, by simp [headerPut], rfl⟩
+  exact absent d hd
 
-/-- In a complete K6 history the data put and, for dispatch, the
-header put precede a common fence and SET. Both quiet settings are
-covered. This is an issue-order statement, with no delivery premise. -/
-theorem complete_sites (p : Params) (reach : ShmemReach) (w : CellWrites) (init : DistState)
-    {cs f} (run : Run (HostReturnGrid.launch p reach w)
-      ((HostReturnGrid.launch p reach w).initial init) cs f) (done : Complete f)
-    (q : Delivered.Route p.W) :
-    ∃ i j k : Nat, i < j ∧ j < k ∧
-      f.history[i]? = some (.issued (Delivered.owner q) (Params.issue q (p.dataTx q))) ∧
-      f.history[j]? = some (.issued (Delivered.owner q) (Params.fence q)) ∧
-      f.history[k]? = some (.issued (Delivered.owner q) (p.notify q)) ∧
-      (p.combine = Bool.false → ∃ u : Nat, i < u ∧ u < j ∧
-        f.history[u]? = some (.issued (Delivered.owner q) (Params.issue q (p.headerTx q)))) := by
-  obtain ⟨atStep,inc,hit⟩ := program_sites f.history (Delivered.owner q)
-  rw [complete_program p reach w init run done q] at hit
-  let fenceIdx : Nat := if p.combine then 3 else 4
-  let setIdx := fenceIdx + (if p.withQuiet then 4 else 3)
-  have ij : 2 < fenceIdx := by unfold fenceIdx; split <;> decide
-  have jk : fenceIdx < setIdx := by unfold setIdx; split <;> omega
-  refine ⟨atStep 2, atStep fenceIdx, atStep setIdx, inc ij, inc jk,
-    hit 2 _ ?_, hit fenceIdx _ ?_, hit setIdx _ ?_, ?_⟩
-  · rfl
-  · unfold fenceIdx Params.ctaCode
-    cases p.combine <;> cases p.withQuiet <;> rfl
-  · unfold setIdx fenceIdx Params.ctaCode
-    cases p.combine <;> cases p.withQuiet <;> rfl
-  · intro dispatch
-    refine ⟨atStep 3, inc (by decide), inc (by simp [fenceIdx, dispatch]), hit 3 _ ?_⟩
-    unfold Params.ctaCode
-    rw [dispatch]
-    rfl
-
-/-- Instantiate the proposed reading at the actual shared fence site.
-Participation is required only there. A transfer whose destination is
-empty makes no same-PE delivery claim. -/
-theorem completed_deliveries (p : Params) (reach : ShmemReach) (w : CellWrites) (init : DistState)
-    {cs f} (run : Run (HostReturnGrid.launch p reach w)
-      ((HostReturnGrid.launch p reach w).initial init) cs f) (done : Complete f)
-    (q : Delivered.Route p.W) {part : Nat → Agent → Prop}
-    (ord : fenced_nbi_delivery_before_same_pe_update part f.history) :
-    ∃ j k : Nat, j < k ∧
-      f.history[j]? = some (.issued (Delivered.owner q) (Params.fence q)) ∧
-      f.history[k]? = some (.issued (Delivered.owner q) (p.notify q)) ∧
-      (part j (GridSignals.elected q.1 q.2) →
-        ∀ t : Transfer, (t = p.dataTx q ∨ (p.combine = Bool.false ∧ t = p.headerTx q)) →
-          ∀ cell ∈ t.dst, ∃ i d : Nat, i < j ∧ d < k ∧
-            f.history[i]? = some (.issued (Delivered.owner q) (Params.issue q t)) ∧
-            f.history[d]? = some (.delivered (Delivered.owner q) t i)) := by
-  obtain ⟨i,j,k,ij,jk,hi,hj,hk,head⟩ := complete_sites p reach w init run done q
-  refine ⟨j,k,jk,hj,hk,?_⟩
-  intro calls t tx cell dst
-  obtain ⟨u,uj,hu⟩ : ∃ u < j,
-      f.history[u]? = some (.issued (Delivered.owner q) (Params.issue q t)) := by
-    rcases tx with rfl | ⟨dispatch,rfl⟩
-    · exact ⟨i,ij,hi⟩
-    · obtain ⟨u,_,uj,hu⟩ := head dispatch
-      exact ⟨u,uj,hu⟩
-  obtain ⟨d,dk,hd⟩ := delivery_before_set p q ord t tx uj jk hu hj hk calls dst
-  exact ⟨u,d,uj,dk,hu,hd⟩
-
-/-- Positive control for the trace filter, not a complete schedule.
-The two-PE header can be delivered *after* the fence and before the SET.
-All three events match the antecedent with the elected thread as caller. -/
+/-- A trace-only control accepts a header delivered after the fence
+and before SET. The predicate does not require immediate delivery. -/
 theorem header_after_fence :
     let h : History := [.issued writer (issue headerPut), .issued writer fence,
       .delivered writer headerPut 0, .issued writer notify]
-    Ordered (fun j a => j = 1 ∧ a = writerLane) h ∧
+    fenced_nbi_delivery_before_same_pe_update h ∧
       ∃ d, 1 < d ∧ d < 3 ∧ h[d]? = some (.delivered writer headerPut 0) := by
   intro h
   refine ⟨?_, 2, by decide, by decide, rfl⟩
-  intro i j k a b caller t word value pe ij jk hi _ hk _ _ _ part _ _
-  obtain ⟨rfl,rfl⟩ := part
-  have zero : i = 0 := by omega
+  intro i j k a b caller t word value pe ij jk hi hj hk _ _ _ _ _ _
+  have le : k < 4 := by
+    by_contra ge
+    rw [List.getElem?_eq_none (Nat.le_of_not_lt ge)] at hk
+    cases hk
+  have j1 : j = 1 := by
+    by_contra ne
+    have : j = 2 := by omega
+    subst j
+    cases hj
+  have i0 : i = 0 := by omega
   subst i
   change some (writer, Event.initiate headerPut) = some (a, Event.initiate t) at hi
   obtain ⟨ha,ht⟩ := Prod.mk.inj (Option.some.inj hi)
@@ -238,63 +85,70 @@ theorem header_after_fence :
   by_cases eq : k = 2
   · subst k
     cases hk
-  · exact ⟨2,by omega,rfl⟩
+  · exact ⟨2, by omega, rfl⟩
 
-#axiomsClean header_after_fence
-/--
-info: Trust assumptions used by header_after_fence:
-  none
--/
-#guard_msgs in
-#print_trust_assumptions header_after_fence
+private def dispatch : Params := ⟨Bool.false,Bool.false,2,1,1,128,1,2,fun _ _ => 1⟩
 
-#axiomsClean program_sites
-/--
-info: Trust assumptions used by program_sites:
-  none
--/
-#guard_msgs in
-#print_trust_assumptions program_sites
+private noncomputable def input : DistState :=
+  { (DistState.single default) with
+    numRanks := 2
+    cell := fun x =>
+      match x.space, x.region with
+      | .global _, "flag" | .global _, "t04_host_join" => .of .nat 0
+      | .global _, "splits_src" => .of .int (if x.offset = 1 then 0 else 1)
+      | .global _, "splits_dst" => .of .int 99
+      | .global 0, "src" => .of .bf16 (some 41)
+      | .global 1, "src" => .of .bf16 (some 53)
+      | _, _ => .of .bf16 (some 7) }
 
-#axiomsClean complete_sites
-/--
-info: Trust assumptions used by complete_sites:
-  none
--/
-#guard_msgs in
-#print_trust_assumptions complete_sites
-
-#axiomsClean completed_deliveries
-/--
-info: Trust assumptions used by completed_deliveries:
-  fenced_nbi_delivery_before_same_pe_update (semantic source)
--/
-#guard_msgs in
-#print_trust_assumptions completed_deliveries
-
-#axiomsClean complete_program
-/--
-info: Trust assumptions used by complete_program:
-  none
--/
-#guard_msgs in
-#print_trust_assumptions complete_program
-
-#axiomsClean different_actors
-/--
-info: Trust assumptions used by different_actors:
-  none
--/
-#guard_msgs in
-#print_trust_assumptions different_actors
-
-#axiomsClean delivery_before_set
-/--
-info: Trust assumptions used by delivery_before_set:
-  fenced_nbi_delivery_before_same_pe_update (semantic source)
--/
-#guard_msgs in
-#print_trust_assumptions delivery_before_set
+set_option maxRecDepth 4096 in
+/-- Two ranks, nonempty payload and header, no issuer quiet. Both
+deliveries precede SET on 0 → 1. The reciprocal EQ and host read fire,
+and the payload and header cells replace their distinct sentinels. -/
+theorem dispatch_without_quiet :
+    let p := dispatch
+    let q : Delivered.Route 2 := (0,1)
+    let l := HostReturnGrid.launch p .ownRank putCellWrites
+    ∃ cs f, Run l (l.initial input) cs f ∧ Complete f ∧
+      fenced_nbi_delivery_before_same_pe_update f.history ∧
+      (∃ i u j k d e : Nat, i < j ∧ u < j ∧ j < k ∧ d < k ∧ e < k ∧
+        f.history[i]? = some (.issued (Delivered.owner q) (Params.issue q (p.dataTx q))) ∧
+        f.history[u]? = some (.issued (Delivered.owner q) (Params.issue q (p.headerTx q))) ∧
+        f.history[j]? = some (.issued (Delivered.owner q) (Params.fence q)) ∧
+        Participates f.history j (GridSignals.elected q.1 q.2) ∧
+        f.history[k]? = some (.issued (Delivered.owner q) (p.notify q)) ∧
+        f.history[d]? = some (.delivered (Delivered.owner q) (p.dataTx q) i) ∧
+        f.history[e]? = some (.delivered (Delivered.owner q) (p.headerTx q) u)) ∧
+      .issued (Delivered.owner (q.2,q.1)) (p.waitFor (q.2,q.1)) ∈ f.history ∧
+      .segment (HostReturnGrid.hostActor q.2) (HostReturnGrid.hostReadSet p q.2) ∅ ∈ f.history ∧
+      input.cell ⟨.global 1,"dst",256⟩ = .of .bf16 (some 7) ∧
+      input.cell ⟨.global 1,"splits_dst",4⟩ = .of .int 99 ∧
+      f.mem.cell ⟨.global 1,"dst",256⟩ = .of .bf16 (some 41) ∧
+      f.mem.cell ⟨.global 1,"splits_dst",4⟩ = .of .int 1 := by
+  intro p q l
+  have cap : p.FitsCapacity := by
+    intro s d
+    change Fin 2 at s d
+    fin_cases d <;> rfl
+  have width : 0 < p.H := by decide
+  obtain ⟨cs,f,run,done,admitted⟩ :=
+    strong_run p cap width .ownRank putCellWrites input (fun _ => rfl)
+  obtain ⟨j,k,jk,fenceAt,setAt,ordered⟩ :=
+    completed_deliveries p _ _ _ run done q admitted
+  obtain ⟨i,d,ij,dk,issueD,gotD⟩ := ordered (p.dataTx q) (.inl rfl)
+    ⟨.global 1,"dst",256⟩ (by
+      unfold Params.dataTx Delivered.transfer
+      exact List.mem_map.mpr ⟨0,List.mem_range.mpr (by decide),rfl⟩)
+  obtain ⟨u,e,uj,ek,issueH,gotH⟩ := ordered (p.headerTx q) (.inr ⟨rfl,rfl⟩)
+    ⟨.global 1,"splits_dst",4⟩ (by
+      unfold Params.headerTx Delivered.transfer
+      exact List.mem_map.mpr ⟨0,List.mem_range.mpr (by decide),rfl⟩)
+  obtain ⟨_,_,waitAt⟩ := wait_fired p _ _ _ run done (q.2,q.1)
+  obtain ⟨obs,data,head⟩ := HostReturnGrid.completed_cells p cap width _ _ _ run done
+  exact ⟨cs,f,run,done,admitted,
+    ⟨i,u,j,k,d,e,ij,uj,jk,dk,ek,issueD,issueH,fenceAt,elected_participates q fenceAt,
+      setAt,gotD,gotH⟩, List.mem_of_getElem? waitAt, obs q.2, rfl, rfl,
+    data q 0 (by decide),head rfl q 0 (by decide)⟩
 
 #axiomsClean weak_dispatch
 /--
@@ -303,5 +157,29 @@ info: Trust assumptions used by weak_dispatch:
 -/
 #guard_msgs in
 #print_trust_assumptions weak_dispatch
+
+#axiomsClean weak_excluded
+/--
+info: Trust assumptions used by weak_excluded:
+  fenced_nbi_delivery_before_same_pe_update (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions weak_excluded
+
+#axiomsClean header_after_fence
+/--
+info: Trust assumptions used by header_after_fence:
+  fenced_nbi_delivery_before_same_pe_update (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions header_after_fence
+
+#axiomsClean dispatch_without_quiet
+/--
+info: Trust assumptions used by dispatch_without_quiet:
+  fenced_nbi_delivery_before_same_pe_update (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions dispatch_without_quiet
 
 end VeriTile.Tests.K6FenceProbe
