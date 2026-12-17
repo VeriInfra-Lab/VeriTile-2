@@ -115,6 +115,25 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             facts._links(['0000:0a:00.0', '0000:0b:00.0'], INVENTORY, MATRIX.replace('NV4', 'N/A'))
 
+    def test_ansi_underlined_gpu0_in_topology(self):
+        # #1861: piped `nvidia-smi topo -m` starts its header with an ANSI underline, so the first
+        # header token is `\x1b[4mGPU0`; the row labels stay plain (the traced shape).
+        inventory = '0, 00000000:0A:00.0\n1, 00000000:0B:00.0'
+        matrix = ('\t\x1b[4mGPU0\tGPU1\tCPU Affinity\tNUMA Affinity\x1b[0m\n'
+                  'GPU0\t X \tNV18\t0-47\t0\n'
+                  'GPU1\tNV18\t X \t0-47\t0\n')
+        self.assertEqual(facts._links(['0000:0b:00.0', '0000:0a:00.0'], inventory, matrix),
+                         {'0->1': 18, '1->0': 18})
+
+    def test_ansi_underlined_row_labels_in_topology(self):
+        # Not the traced shape: escapes on the row labels as well are stripped the same way.
+        inventory = '0, 00000000:0A:00.0\n1, 00000000:0B:00.0'
+        matrix = ('\t\x1b[4mGPU0\tGPU1\tCPU Affinity\tNUMA Affinity\x1b[0m\n'
+                  '\x1b[4mGPU0\x1b[0m\t X \tNV18\t0-47\t0\n'
+                  '\x1b[4mGPU1\x1b[0m\tNV18\t X \t0-47\t0\n')
+        self.assertEqual(facts._links(['0000:0b:00.0', '0000:0a:00.0'], inventory, matrix),
+                         {'0->1': 18, '1->0': 18})
+
     def test_one_participant_two_visible_gpus(self):
         data = self.request(self.single, 'compare')
         with mock.patch.object(run, 'run_test', return_value={'status': 'ok'}), \

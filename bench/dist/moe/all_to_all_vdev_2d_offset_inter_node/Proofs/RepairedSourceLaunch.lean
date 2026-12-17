@@ -107,6 +107,12 @@ structure D3HostLaunch (nnodes localWorldSize worldSize numExpertPerRank nsplits
   `data_meta_buf.numel() ≥ (nnodes + 1 + world_size) * (max_recv_tokens_per_rank * token_len_elem)`. -/
   dataMetaBound :
     dataMetaNumel ≥ (nnodes + 1 + worldSize) * (maxRecvTokensPerRank * tokenLenElem)
+  /-- Unchecked by host (owner list 42 item 1 (b); bound re-derived in the #1868 review): the int32
+  token offsets `(nnodes + 1) * max_num_token` (`fixed.py:140`), `node_id * max_num_token + per_node_off_val`
+  (`fixed.py:229`), the forward offsets (`fixed.py:297, 298`) and `fixed.py:337` stay below `2^31` given P11;
+  the exact bound is `max(nnodes + 1, world_size) · max_num_token ≤ 2^31 − 1`
+  (`max_num_token = max_recv_tokens_per_rank`, `fixed.py:589`). -/
+  offsetsFitI32 : max (nnodes + 1) worldSize * maxRecvTokensPerRank ≤ 2 ^ 31 - 1
   /-- Host-set (`fixed.py:595`): `launch_cooperative_grid = True` (required for `barrier_on_this_grid`). -/
   coopEq : launchCooperativeGrid = Bool.true
   /-- Unchecked / caller-chosen (`fixed.py:626`): `MAJOR_ALIGN = 1`. -/
@@ -181,8 +187,10 @@ structure D3HostLaunch2x2 (p : Params) (splitMetaNumel signalBufNumel dataMetaNu
 
 /-- Canonical witness builder for `D3HostLaunch2x2` when the host allocates the exact minimum
 buffer sizes (`10 * 4 = 40` split-meta words, `2 * 2 + 2 * 2 = 8` signal words,
-`(2 + 1 + 4) * (p.maxNumToken * p.H)` data-meta elements) and `p.H > 0`, `p.FitsRelay`. -/
-theorem D3HostLaunch2x2.canonical (p : Params) (hH : 0 < p.H) (hfit : p.FitsRelay) :
+`(2 + 1 + 4) * (p.maxNumToken * p.H)` data-meta elements) and `p.H > 0`, `p.FitsRelay`, and the
+int32 offset bound `max 3 4 * p.maxNumToken ≤ 2^31 − 1`. -/
+theorem D3HostLaunch2x2.canonical (p : Params) (hH : 0 < p.H) (hfit : p.FitsRelay)
+    (hi32 : max (2 + 1) 4 * p.maxNumToken ≤ 2 ^ 31 - 1) :
     D3HostLaunch2x2 p 40 8 (7 * (p.maxNumToken * p.H)) :=
   ⟨{ posWorld := by omega
      posLocalWorld := by omega
@@ -198,6 +206,7 @@ theorem D3HostLaunch2x2.canonical (p : Params) (hH : 0 < p.H) (hfit : p.FitsRela
      splitMetaBound := le_refl _
      signalBufBound := le_refl _
      dataMetaBound := le_refl _
+     offsetsFitI32 := hi32
      coopEq := rfl
      majorAlignOne := rfl
      rankInRowTrue := rfl

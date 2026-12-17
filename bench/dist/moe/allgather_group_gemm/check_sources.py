@@ -13,6 +13,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 PIN = "7908e4ea9010bb2238f9f05b28c904fd4b71c60a"
 FILE = "allgather_group_gemm.py"
+SWIZZLE_FILE = "threadblock_swizzle_ag_moe_triton.py"
+SWIZZLE_SHA256 = "3c410b39955401dd862d757281191962eb8f08cb5ef8a23a04acfd101f46a81f"
 KERNEL = "kernel_consumer_m_parallel_scatter_group_gemm"
 SYNC = {"dl.wait", "dl.consume_token", "__syncthreads", "tl.atomic_add", "libshmem_device.barrier_all_block",
         "barrier_on_this_grid"}
@@ -21,6 +23,13 @@ SITE_LINES = {"_copy_and_reset_and_barrier_all_kernel": (61,62,81,82),
               KERNEL: (596,600,601,602), "moe_grouped_gemm_kernel": (),
               "moe_grouped_gemm_persistent_kernel_slow": (), "moe_grouped_gemm_persistent_kernel": (),
               "moe_grouped_gemm_persistent_tma_kernel": ()}
+SWIZZLE_SITE_LINES = {
+    "local_segment_to_local_stage": (),
+    "segment_to_stage": (),
+    "get_tile_stage": (),
+    "bisect_right_with_offset_kernel": (),
+    "threadblock_swizzle_ag_moe_kernel": (166, 182, 183, 185, 191, 197, 206),
+}
 
 
 def src(file):
@@ -37,7 +46,10 @@ def nodes(code):
 
 
 def quote(lean, label):
-    return nodes(lean.split(f"def {label} ", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0])
+    for sep in (f"def {label} ", f"def {label}\n"):
+        if sep in lean:
+            return nodes(lean.split(sep, 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0])
+    raise KeyError(f"definition {label} not found")
 
 
 def calls(fn):
@@ -155,6 +167,105 @@ def check(source, fixed):
     return jit_roots(source)
 
 
+def check_swizzle(swizzle_source, fixed):
+    """Check #1446 Part 2 vendored swizzle source, quoted phases, and host launch."""
+    jits = jit_roots(swizzle_source)
+    assert jits.keys() == SWIZZLE_SITE_LINES.keys(), "swizzle JIT roots changed"
+    for name, fn in jits.items():
+        assert tuple(c.lineno for c in calls(fn) if ast.unparse(c.func) in SYNC) == SWIZZLE_SITE_LINES[name], \
+            f"swizzle sync sites changed in {name}"
+    sys.path.insert(0, str(ROOT))
+    from scripts.bench.jit_correspondence import call_signature, check_statement_function
+    swiz_lean = (HERE / "SwizzleSources.lean").read_text()
+    # Check local_segment_to_local_stage via shared statement-function checker.
+    start = swiz_lean.index("def localStageFn :")
+    decl = swiz_lean[start:swiz_lean.index("\n}", start) + 2]
+    comparison = check_statement_function(swizzle_source, decl, "local_segment_to_local_stage", "localStageFn")
+    assert comparison["status"] == "PASS" and comparison["statements"] == 1, f"localStageFn mismatch: {comparison}"
+    # Check call signatures.
+    assert call_signature(swiz_lean, "swizzleSig") == {
+        "pointers": [
+            ["ntokens_by_rank_by_expert_ptr", "i32"], ["expert_id_ptr", "i32"],
+            ["tiled_m_ptr", "i32"], ["segment_start_ptr", "i32"],
+            ["segment_end_ptr", "i32"], ["ntiles_ptr", "i32"],
+            ["ntokens_by_expert_by_rank_acc_ptr", "i32"], ["ntiles_by_expert_acc_ptr", "i32"],
+            ["ntiles_by_expert_by_stage_ptr", "i32"], ["ntiles_by_expert_by_stage_acc_ptr", "i32"],
+        ],
+        "scalars": [["rank", "i32"]],
+        "constexpr": ["N_EXPERTS", "TP_SIZE", "LOCAL_TP_SIZE", "NTILES_NEXT_POW_OF_2", "BLOCK_SIZE_M", "DEBUG"],
+    }, "threadblock_swizzle_ag_moe_kernel call signature changed"
+    assert call_signature(swiz_lean, "tileIdxSig") == {
+        "pointers": [],
+        "scalars": [["ntiles", "i32"]],
+        "constexpr": ["NTILES_NEXT_POW_OF_2"],
+    }, "tileIdxSig changed"
+    assert call_signature(swiz_lean, "stageHistAtomicSig") == {
+        "pointers": [
+            ["ntiles_by_expert_by_stage_ptr", "i32"],
+            ["expert_id_in_ptr", "i32"],
+            ["stage_in_ptr", "i32"],
+        ],
+        "scalars": [["ntiles", "i32"]],
+        "constexpr": ["TP_SIZE", "NTILES_NEXT_POW_OF_2"],
+    }, "stageHistAtomicSig changed"
+    assert call_signature(swiz_lean, "swizzleScatterSig") == {
+        "pointers": [
+            ["ntiles_by_expert_by_stage_acc_ptr", "i32"],
+            ["expert_id_ptr", "i32"], ["tiled_m_ptr", "i32"],
+            ["segment_start_ptr", "i32"], ["segment_end_ptr", "i32"],
+            ["expert_id_in_ptr", "i32"], ["stage_in_ptr", "i32"],
+            ["off_by_expert_in_ptr", "i32"], ["off_in_expert_in_stage_in_ptr", "i32"],
+            ["segment_start_in_ptr", "i32"], ["segment_end_in_ptr", "i32"],
+        ],
+        "scalars": [["ntiles", "i32"]],
+        "constexpr": ["TP_SIZE", "NTILES_NEXT_POW_OF_2"],
+    }, "swizzleScatterSig changed"
+    swiz_body = jits["threadblock_swizzle_ag_moe_kernel"].body
+    # Phase 1 setup + load (upstream L138-149, body[2:13]).
+    assert quote(swiz_lean, "setupLoadTwoByTwo") == [ast.dump(x) for x in swiz_body[2:13]], \
+        "swizzle setupLoadTwoByTwo changed"
+    # Tile index + mask + CTA barrier (upstream L163-166, body[21:24]).
+    assert quote(swiz_lean, "tileIndexPhase") == [ast.dump(x) for x in swiz_body[21:24]], \
+        "swizzle tileIndexPhase changed"
+    # Stage-histogram zero + CTA barrier (upstream L138-145 + L181-182, body[2:10] + body[26:28]).
+    assert quote(swiz_lean, "stageHistZeroTwoByTwo") == [ast.dump(x) for x in swiz_body[2:10] + swiz_body[26:28]], \
+        "swizzle stageHistZeroTwoByTwo changed"
+    # Stage-histogram relaxed atomic_add phase (upstream L163-164 + L182-185, body[21:23] + body[27:30]),
+    # with phase-input loads for (expert_id, stage) and keyword order normalized (mask before sem/scope).
+    atomic_quoted = quote(swiz_lean, "stageHistAtomicPhase")
+    assert len(atomic_quoted) == 7, f"unexpected stageHistAtomicPhase length {len(atomic_quoted)}"
+    assert atomic_quoted[:2] == [ast.dump(x) for x in swiz_body[21:23]], "stageHistAtomicPhase prelude changed"
+    atomic_stmt = ast.parse(ast.unparse(swiz_body[28])).body[0]
+    assert isinstance(atomic_stmt, ast.Assign) and isinstance(atomic_stmt.value, ast.Call)
+    kw_by_name = {kw.arg: kw for kw in atomic_stmt.value.keywords}
+    assert set(kw_by_name.keys()) == {"mask", "sem", "scope"}, "unexpected atomic_add keywords"
+    atomic_stmt.value.keywords = [kw_by_name["mask"], kw_by_name["sem"], kw_by_name["scope"]]
+    assert atomic_quoted[4:] == [ast.dump(swiz_body[27]), ast.dump(atomic_stmt), ast.dump(swiz_body[29])], \
+        "stageHistAtomicPhase body changed"
+    # Swizzle scatter phase (upstream L163-164 + L199-211, body[21:23] + body[35:42]),
+    # with 6 phase-input loads for intermediate tile-indexed registers.
+    scatter_quoted = quote(swiz_lean, "swizzleScatterPhase")
+    assert len(scatter_quoted) == 15, f"unexpected swizzleScatterPhase length {len(scatter_quoted)}"
+    assert scatter_quoted[:2] == [ast.dump(x) for x in swiz_body[21:23]], "swizzleScatterPhase prelude changed"
+    assert scatter_quoted[8:] == [ast.dump(x) for x in swiz_body[35:42]], "swizzleScatterPhase body changed"
+    # Verify host launch in sort_topk_ids_align_block_size supplies ntiles_next_pow_of_2, DEBUG=False, and num_warps.
+    sort_helper, = [f for f in ast.parse(fixed).body if getattr(f, "name", "") == "sort_topk_ids_align_block_size"]
+    swiz_launch, = [c for c in calls(sort_helper) if ast.unparse(c.func) == "threadblock_swizzle_ag_moe_kernel[1,]"]
+    assert [ast.unparse(a) for a in swiz_launch.args] == [
+        "ntokens_by_rank_by_expert", "expert_idx", "tile_index", "segment_start", "segment_end",
+        "ntiles_pad_gpu", "ntokens_by_expert_by_rank_acc", "ntiles_by_expert_acc",
+        "ntiles_by_expert_by_stage", "ntiles_by_expert_by_stage_acc",
+        "rank", "num_experts", "num_ranks", "num_local_ranks", "ntiles_next_pow_of_2",
+    ], "threadblock_swizzle_ag_moe_kernel positional launch args changed"
+    launch_kws = {kw.arg: ast.unparse(kw.value) for kw in swiz_launch.keywords}
+    assert launch_kws == {
+        "BLOCK_SIZE_M": "block_size",
+        "DEBUG": "False",
+        "num_warps": "swizzle_num_warps",
+    }, f"threadblock_swizzle_ag_moe_kernel keyword launch args changed: {launch_kws}"
+    return jits
+
+
 def check_writers(checkout):
     path = "python/triton_dist/kernels/nvidia/allgather.py"
     upstream = subprocess.check_output(["git", "-C", checkout, "show", f"{PIN}:{path}"], text=True)
@@ -261,9 +372,11 @@ def main():
     if args.collective_worker:
         collective_worker()
         return
-    source, fixed = src(FILE), src("allgather_group_gemm_fixed.py")
+    source, fixed, swizzle_source = src(FILE), src("allgather_group_gemm_fixed.py"), src(SWIZZLE_FILE)
     assert hashlib.sha256(source.encode()).hexdigest() == "b8e743943486dd1b73f5eeec599d1242510ec29ea95e9ace13233cf9af963b3a"
+    assert hashlib.sha256(swizzle_source.encode()).hexdigest() == SWIZZLE_SHA256
     kernels = check(source, fixed)
+    check_swizzle(swizzle_source, fixed)
     if args.checkout:
         check_writers(args.checkout)
     if args.whole:
@@ -271,7 +384,7 @@ def main():
             if name != "swizzle_2d":
                 print(name, probe_whole(fn, source), flush=True)
         print("fixed consumer", probe_whole(jit_roots(fixed)[KERNEL], fixed), flush=True)
-    print("8 original JITs, complete two-rank bootstrap, complete swizzle, original GEMM wait and complete fixed consumer checked.")
+    print("8 original JITs, 5 vendored swizzle JITs, complete two-rank bootstrap, complete swizzle, original GEMM wait, complete fixed consumer, routing phases and swizzle phases checked.")
 
 
 if __name__ == "__main__":

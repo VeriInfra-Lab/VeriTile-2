@@ -18,6 +18,13 @@ from interp import tensorfile
 
 
 class Controls(unittest.TestCase):
+    def test_request_environments(self):
+        self.assertEqual(json.loads(ctl.pinned("batch.json"))["requires"]["env"], "triton")
+        for name in (ctl.FUSION, ctl.DOT, ctl.TINY):
+            with self.subTest(batch=name):
+                self.assertEqual(run.load_batch(ctl.BATCHES / name)["requires"],
+                                 {"sm": 90, "gpus": 1, "env": "triton-3.7.1"})
+
     def test_request_pairs(self):
         base = json.loads(ctl.pinned("batch.json"))["tests"]
         for name, expected, second in ((ctl.FUSION, base, "no-fusion"),
@@ -83,7 +90,7 @@ class Controls(unittest.TestCase):
             batch = ctl.request(ctl.DOT)
             manifest = dict(mode="compare", protocol=1, batch_id=ctl.DOT, tests={},
                             request_commit="revision", limits_exceeded=[], env_mismatch=[])
-            env = {"gpus": [{"name": "H800", "sm": 90}], "versions": {"triton": "3.5.1"}}
+            env = {"gpus": [{"name": "H800", "sm": 90}], "versions": {"triton": "3.7.1"}}
             bundle.write_json(raw / "env.json", env)
             (raw / "DONE").touch()
             hashes = {}
@@ -121,6 +128,10 @@ class Controls(unittest.TestCase):
                 def check():
                     return judge.judge(ctl.DOT, raw, refs, "revision")
 
+                bundle.write_json(raw / "env.json", dict(env, versions={"triton": "3.5.1"}))
+                with self.assertRaisesRegex(ValueError, "incompatible environment"):
+                    check()
+                bundle.write_json(raw / "env.json", env)
                 result = check()
                 self.assertFalse(result["passed"])
                 self.assertEqual(result["per_setting"]["default"]["mismatches"], 2)

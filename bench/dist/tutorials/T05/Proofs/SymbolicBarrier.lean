@@ -963,3 +963,9 @@ theorem k11BarrierLaunch_correct (threads : Nat) (n : Nat) (fits : n ≤ threads
 #print_trust_assumptions k11BarrierLaunch_correct
 
 end VeriTile.Bench.T05.Symbolic
+
+#stmtSurfaceSubset VeriTile.Bench.T05.Symbolic.k11BarrierLaunch_correct ⊆
+  [VeriTile.Bench.T05.BarrierSpec.K11Initial, VeriTile.Bench.T05.Symbolic.K11BarrierState,
+   VeriTile.Bench.T05.Symbolic.K11Post,
+   VeriTile.Bench.T05.Symbolic.k11BarrierLaunch, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll]

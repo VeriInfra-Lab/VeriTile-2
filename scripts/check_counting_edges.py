@@ -85,6 +85,12 @@ ALLOWLIST = {
     ("bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/ComposedWideHB.lean",
      "VeriTile.Bench.AllToAllVdev2DOffset.Composed.wide_direct", "unclassified"):
         "#1703 D2 composed launch: DirectHB disjunct-wise transport; the CountingEdge disjunct is wide_count",
+    # Coordinator decision on #1472 (2026-12-16, tier A), site review on #1845.
+    ("bench/dist/moe/all_to_all_single_2d/Proofs/GridDelivery.lean",
+     "VeriTile.Bench.MoeAllToAllSingle2D.Grid.delivery_counted", "delivery"):
+        "#1472 D1 shared issuer, one launch: a delivery before the fired mid-call GE wait on the same physical "
+        "issuer's full delivery count; add-only window from delivery_only_adds; both §5.9 admissions kept; "
+        "observer-local cells at .ownRank",
     # owner decision on #1377 (2026-12-10): all four allowed; the two generic transports are private
     (T04 + "Proofs/WholeCorrect.lean", "VeriTile.Bench.T04.WholeCorrect.counting_transfer", "unclassified"):
         "#1373, K6 whole/projection only: transport of an existing projection edge to the HistMatch-matched whole "
@@ -103,6 +109,9 @@ ALLOWLIST = {
         "#1534 D3 source-exact launch (owner decision 2026-12-14, option (a)): "
         "the first entry for an NVSHMEM signal word with multiple senders and EQ "
         "(signal_pad[0], 8 release ADD 1 metadata puts waited EQ 8 at C3 on the destination rank)",
+    # Coordinator decision on #1794 (2026-12-16 13:42 UTC, tier A), landing entry from #1841.
+    ("bench/dist/tutorials/T05/Proofs/OwnRank.lean", "VeriTile.Bench.T05.BF16.OwnRank.direct", "unclassified"):
+        "#1794 K10 transports an existing DirectHB counting disjunct to ownRank, preserving endpoints, counter and history under no SHMEM acquire",
 }
 
 DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*"

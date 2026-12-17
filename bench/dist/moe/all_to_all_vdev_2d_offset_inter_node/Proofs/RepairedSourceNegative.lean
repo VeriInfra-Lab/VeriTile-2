@@ -123,7 +123,7 @@ theorem repairedSlice_noIntraNeg_positive (reach : ShmemReach) (w : CellWrites) 
   have host : D3HostLaunch2x2 noIntraNegParams 40 8
       (7 * (noIntraNegParams.maxNumToken * noIntraNegParams.H)) :=
     D3HostLaunch2x2.canonical noIntraNegParams (by decide)
-      (by intro s tn; fin_cases s <;> fin_cases tn <;> decide)
+      (by intro s tn; fin_cases s <;> fin_cases tn <;> decide) (by decide)
   have hb := repairedSlice_single_bundle reach noIntraNegParams w host noIntraNegInit_valid
   exact ⟨hb.1, hb.2.1, hb.2.2.2.1, hb.2.2.2.2.1, hb.2.2.2.2.2⟩
 
