@@ -130,7 +130,7 @@ theorem last (width : Nat) (w i : Fin 32) (hw : 16 ≤ width ∧ width ≤ 32)
       .of .int (Int.ofNat (off+1)) := by rw [q]; rfl
   have value : vector width w i = Int.ofNat (off+1) := if_pos active
   have endRow := (resume l m (by rw [read]; rfl) (by rw [read, value]; rfl)).2
-  obtain ⟨out, _, target, result⟩ := endRow
+  obtain ⟨out, _, target, _, result⟩ := endRow
   rw [if_pos isLast, read, q] at result
   rw [q] at first
   exact lift hw ht (by unfold t; omega) cells cut out first result target

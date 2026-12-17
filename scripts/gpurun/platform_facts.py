@@ -166,7 +166,7 @@ def read_transports(directory, count):
             for rank in range(count)]
 
 
-def _validate(test, facts, visible):
+def _validate_base(test, facts, visible):
     count = test.get('ranks', 1)
     if not isinstance(facts, dict) or type(count) is not int or not 1 <= count <= visible:
         raise ValueError('missing platform facts')
@@ -185,13 +185,38 @@ def _validate(test, facts, visible):
         raise ValueError('asymmetric NVLink topology')
     if 'nvshmem_transport' not in facts:
         raise ValueError('missing NVSHMEM applicability')
+    return count
+
+
+def _validate_nvshmem(test, runs, count):
+    if (not isinstance(runs, list) or not runs or len(runs) != test['repeats']
+            or any(not isinstance(row, list) or len(row) != count or
+                   any(not _rank_valid(item, rank, count) for rank, item in enumerate(row))
+                   for row in runs)):
+        raise ValueError('missing NVSHMEM rank or repeat')
+
+
+def _is_early_nvshmem_runtime_error(test, meta, facts):
+    """True iff an NVSHMEM test stopped on repeat 0 with runtime_error before NVSHMEM initialized."""
+    if not uses_nvshmem(test) or meta.get('status') != 'runtime_error':
+        return False
+    if facts.get('nvshmem_transport') != [None]:
+        return False
+    if meta.get('distinct'):
+        return False
+    runs = meta.get('runs')
+    if runs is not None:
+        if (not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], dict)
+                or runs[0].get('status') != 'runtime_error' or runs[0].get('outputs')):
+            return False
+    return True
+
+
+def _validate(test, facts, visible):
+    count = _validate_base(test, facts, visible)
     runs = facts['nvshmem_transport']
     if uses_nvshmem(test):
-        if (not isinstance(runs, list) or not runs or len(runs) != test['repeats']
-                or any(not isinstance(row, list) or len(row) != count or
-                       any(not _rank_valid(item, rank, count) for rank, item in enumerate(row))
-                       for row in runs)):
-            raise ValueError('missing NVSHMEM rank or repeat')
+        _validate_nvshmem(test, runs, count)
     elif runs is not None:
         raise ValueError('unexpected NVSHMEM transport')
 
@@ -412,25 +437,53 @@ def judge_a8_bundle(batch, raw, *, root=ROOT):
 
 
 def require_platform(batch, raw):
-    """Development-side prerequisite for any result consuming GPU evidence."""
+    """Development-side prerequisite for any result consuming GPU evidence.
+
+    Returns a per-test classification map (`ok`, `runtime_error`, or `skipped`).
+    An NVSHMEM test that stopped on repeat 0 with `runtime_error` before NVSHMEM
+    initialized (valid base GPU platform record, no `platform_error`, no outputs,
+    `nvshmem_transport == [None]`) is classified as `runtime_error` for that test
+    only instead of rejecting the whole bundle, provided every `ok` test and every
+    test that reached NVSHMEM carries a full strict DL-03 record and at least one
+    executed NVSHMEM test in the bundle reached NVSHMEM.
+    """
     raw = Path(raw)
     manifest = json.loads((raw / 'manifest.json').read_text())
     if manifest.get('batch_id') != batch['batch_id'] or not (raw / 'DONE').is_file():
         raise ValueError('wrong or incomplete platform bundle')
     count = None
+    classifications = {}
+    nvshmem_executed = 0
+    nvshmem_reached = 0
     for test in batch.get('tests', []):
-        if test.get('frontend') == 'mock':
-            continue
         name = test['id']
+        if test.get('frontend') == 'mock':
+            classifications[name] = 'skipped'
+            continue
         meta = None
         try:
             meta = json.loads((raw / name / 'meta.json').read_text())
             if meta.get('status') != manifest['tests'][name] or 'platform_error' in meta:
                 raise ValueError('inconsistent or missing platform evidence')
-            if meta['status'] not in ('input_mismatch', 'skipped_env'):
-                if count is None:
-                    count = _visible(json.loads((raw / 'env.json').read_text()))
-                _validate(test, meta.get('platform'), count)
+            if meta['status'] in ('input_mismatch', 'skipped_env'):
+                classifications[name] = 'skipped'
+                continue
+            if count is None:
+                count = _visible(json.loads((raw / 'env.json').read_text()))
+            facts = meta.get('platform')
+            ranks = _validate_base(test, facts, count)
+            if uses_nvshmem(test):
+                nvshmem_executed += 1
+                if _is_early_nvshmem_runtime_error(test, meta, facts):
+                    classifications[name] = 'runtime_error'
+                else:
+                    _validate_nvshmem(test, facts['nvshmem_transport'], ranks)
+                    nvshmem_reached += 1
+                    classifications[name] = 'ok'
+            else:
+                if facts['nvshmem_transport'] is not None:
+                    raise ValueError('unexpected NVSHMEM transport')
+                classifications[name] = 'ok'
         except (AttributeError, KeyError, OSError, ValueError) as error:
             detail = str(error)
             if isinstance(meta, dict) and meta.get('status') not in ('input_mismatch', 'skipped_env'):
@@ -438,3 +491,6 @@ def require_platform(batch, raw):
                 if missing_a8:
                     detail = f'{detail}; {"; ".join(missing_a8)}'
             raise ValueError(f'{name}: invalid platform record ({detail})') from error
+    if nvshmem_executed > 0 and nvshmem_reached == 0:
+        raise ValueError('invalid platform bundle (no NVSHMEM test reached NVSHMEM initialization)')
+    return classifications
