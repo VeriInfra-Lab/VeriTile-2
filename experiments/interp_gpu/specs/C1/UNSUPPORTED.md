@@ -3,19 +3,27 @@
 The primary launch is selected from the Python and Lean sources pinned by
 the C1 rows of [ASSIGNMENT.tsv](../ASSIGNMENT.tsv).
 
-Note (2026-12-14): Owner question `#1430` has since been answered as **mixed**
-(softmax/attention/similar kernels use a rounding FP16 encoder, documented as
-RNE of a binary64 result; see
-[InterpInterface.md §5](../../../../documents/InterpInterface.md#5-agreement-reporting-boundary-fp-06-and-fp16-output-codec-1430)),
-with implementation deferred to the next interpreter batch.
+## FP16 launch coverage (#1430)
 
-| Task | Reason |
-| --- | --- |
-| `attention_kernel` | Both pinned entrypoints take FP16 or BF16 `Q`, `K`, `V` and output storage (`Storage.fp16`/`Storage.bf16` in the Lean signature; the Python wrapper rejects any other dtype). Since #1391 the shared file codec in `VeriTile/Interp/Run/FileProgram.lean` decodes FP16 and BF16 inputs and encodes BF16 outputs, but it copies FP16 outputs only when they are exact, so the FP16 instantiation needs FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. The BF16 instantiation is within the codec but has not been registered or run. |
-| `attention_kernel_aligned` | `_fwd_kernel_aligned_fp16` and `_fwd_kernel_aligned_bf16` take FP16 or BF16 `Q`, `K`, `V`, `B0` and `Out`. The shared file codec decodes both since #1391, but the FP16 kernel's computed `Out` needs FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. The BF16 kernel is within the codec but has not been registered or run. |
-| `attention_llama` | The pinned kernel takes FP16 `Q`, `K`, `V` and `Out` (the Python wrapper also accepts int8 `K`/`V` bytes). The shared file codec decodes FP16 and int8 inputs since #1391, but the computed FP16 `Out` needs FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. |
-| `attention_forward_triton` | The primary `originalKernel` stores `acc.to(Out.type.element_ty)` into FP16 `Out` storage (`("Out",.fp16)` in the Lean signature), and the shared file codec (`resultTensor` in `VeriTile/Interp/Run/FileProgram.lean`) copies FP16 outputs only when they are exact, so the computed `Out` needs FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. Its `tl.dot(p, v, out_dtype=tl.float16)` is no longer a blocker: the binary64 carrier accepts an `out_dtype` naming the result channel since #1384. No launch was registered, so the kernel was not run. |
-| `attn_fwd_causal` | The primary `repairedKernel` stores computed values into FP16 `Out` storage, which need FP16 rounding (see `attention_forward_triton`). Its `tl.dot(p, v, out_dtype=tl.float16)` is no longer a blocker: the binary64 carrier accepts an `out_dtype` naming the result channel since #1384. No launch was registered, so the kernel was not run. |
+The five FP16-output launches round each binary64 result once at file
+output, as described in
+[InterpInterface.md §5](../../../../documents/InterpInterface.md#5-agreement-reporting-boundary-fp-06-and-fp16-output-codec-1430).
+Each uses three live rows and checks every output cell against a CPU reference.
+
+- [attention_kernel](attention_kernel.json) and
+  [attention_kernel_aligned](attention_kernel_aligned.json) use FP16 with
+  a 128-column relative bias. Only the first kernel scales the bias by
+  log₂(e). Both specialize the dtype constexpr to FP16. The BF16 variants
+  remain outside these launches.
+- [attention_llama](attention_llama.json) takes causal FP16 K and V at start
+  position zero. The FP8 byte variant remains outside this launch.
+- [attention_forward_triton](attention_forward_triton.json) and
+  [attn_fwd_causal](attn_fwd_causal.json) use FP32 inputs, FP16 output and
+  head widths 96 and 128 respectively. The second launch applies a causal mask.
+
+All five exercise 16 × 16 kernel tiles. The last three specialize the JIT
+entry independently of the wrappers' larger blocks. These interpreter checks
+establish no GPU launch or hardware rounding claim.
 
 ## Backward launch coverage (#900)
 

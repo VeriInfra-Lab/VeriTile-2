@@ -3,12 +3,12 @@
 Each reference transcribes the selected kernel's arithmetic order in Python.
 `R` is the carrier's rounding: `f32` after every FP32 operation for
 `source-rounded`, the identity (binary64 arithmetic) for `binary64`. Results
-are stored as FP32, which rounds binary64 values once.
+are stored as FP32, BF16 or FP16, with a single rounding on binary64 output.
 
 The binary64 carrier treats FP16/BF16 casts as exact, so the `flash_attn`,
 `triton_attention`, `attention_fwd_triton2`, `attn_fwd_triton` and
 `mixed_sparse_attention` fixtures do not reproduce GPU FP16 rounding. A BF16
-output is the binary64 result rounded once to BF16.
+output rounds once to BF16. FP16 output uses direct binary64 RNE (struct "e").
 
 Needs Python 3.11 or later (`math.exp2`).
 """
@@ -59,7 +59,7 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs, ca
             if dtype == "bf16":
                 payload = struct.pack(f"<{len(values)}H", *map(bf16_bits, values))
             else:
-                code = {"fp32": "f", "int32": "i", "int64": "q"}[dtype]
+                code = {"fp16": "e", "fp32": "f", "int32": "i", "int64": "q"}[dtype]
                 payload = struct.pack(f"<{len(values)}{code}", *values)
             files[path] = Tensor(dtype, tuple(shape), payload).to_bytes()
             descriptors[port] = {"dtype": dtype, "shape": shape,
@@ -1237,7 +1237,77 @@ def mixed_sparse_attention(carrier):
                 {"Out": fp32(shape, out)}, carrier)
 
 
+def half_attention(task, carrier):
+    # One tile with three live rows. Keep the 96/128 masks and head widths
+    # of the scaled kernels. Use smaller kernel-level tiles than the wrappers.
+    assert carrier == "binary64"
+    biased = task in ("attention_kernel", "attention_kernel_aligned")
+    llama = task == "attention_llama"
+    causal = task == "attn_fwd_causal" or llama
+    width = 16 if biased or llama else 128 if causal else 96
+    shape = [1, 1, 3, width]
+    dtype = "fp16" if biased or llama else "fp32"
+    q, k, v = [[((i * mul + 2 * (i // width) + seed) % 11 - 5) / 8
+                for i in range(3 * width)] for mul, seed in ((3, 2), (2, 4), (5, 1))]
+    inputs = {name: (dtype, shape, data) for name, data in zip(("Q", "K", "V"), (q, k, v))}
+    strides = [(f"stride_{key}", value) for key, value in zip(
+        "qz qh qm qk kz kh kn kk vz vh vk vn oz oh om on".split(), [3*width, 3*width, width, 1]*4)]
+    grid = [1, 1, 1]
+    params = ["Q", "K", "V"]
+    constants = {"BLOCK_M": 16, "BLOCK_N": 16}
+    if biased:
+        bias = [((i + i // 128) % 7 - 3) / 4 for i in range(3 * 128)]
+        inputs["B0"] = ("fp16", [1, 1, 3, 128], bias)
+        params += ["B0", ("sm_scale", 0.5), "Out", *strides,
+                   ("stride_b0z", 384), ("stride_b0h", 384), ("stride_b0m", 128),
+                   ("Z", 1), ("H", 1), ("N_CTX", 3), ("P_SEQ", 0)]
+        constants.update(BIAS_LAST_SIZE=64, B0_NUMEL=128, BLOCK_DMODEL=width)
+        if task == "attention_kernel":
+            function, decl = "_fwd_kernel_aligned", "AttentionKernel.Whole001.TypedSource.originalKernel"
+        else:
+            function, decl = "_fwd_kernel_aligned_fp16", "AttentionKernelAligned.Pasted.originalHalfKernel"
+    elif llama:
+        grid = [1, 1]
+        params += [("sm_scale", 0.5), "Out", *strides, ("N_HEAD", 1),
+                   ("H", 3), ("N_CTX", 3), ("start_position", 0)]
+        constants.update(IS_CAUSAL=1, BLOCK_DMODEL=width, USE_FP8=0)
+        function, decl = "_fwd_kernel", "AttentionLlamaScalarABIChecked.halfKernel"
+    else:
+        inputs["Q_scale"] = fp32([1, 1, 1], [0.5])
+        inputs["K_scale"] = fp32([1, 1, 1], [0.25])
+        params += ["Q_scale", "K_scale", "Out", *strides, ("Z", 1), ("H", 1), ("N_CTX", 3)]
+        constants.update(HEAD_DIM=width, STAGE=3 if causal else 1)
+        function = "_attn_fwd"
+        decl = ("AttnFwdCausal.TypedSource.repairedKernel" if causal else
+                "AttentionForwardTriton.originalKernel")
+
+    result = []
+    for row in range(3):
+        logits = []
+        for col in range(row+1 if causal else 3):
+            dot = sum(q[width*row+j] * k[width*col+j] for j in range(width))
+            if biased:
+                # The two pinned kernels differ on scaling the relative bias.
+                relative = bias[128*row] + bias[128*row+64+col]
+                logits.append(dot * 0.5 * 1.44269504 +
+                              relative * (1.44269504 if task == "attention_kernel" else 1))
+            else:
+                logits.append(dot * 0.5 * (1 if llama else 0.25))
+        exp = math.exp if llama else math.exp2
+        weights = [exp(score - max(logits)) for score in logits]
+        for j in range(width):
+            result.append(sum(w * v[width*i+j] for i, w in enumerate(weights)) / sum(weights))
+
+    return case(task, function, decl, grid, constants, params, inputs,
+                {"Out": ("fp16", shape, result)}, carrier)
+
+
 CASES = {
+    "attention_kernel": lambda carrier: half_attention("attention_kernel", carrier),
+    "attention_kernel_aligned": lambda carrier: half_attention("attention_kernel_aligned", carrier),
+    "attention_llama": lambda carrier: half_attention("attention_llama", carrier),
+    "attention_forward_triton": lambda carrier: half_attention("attention_forward_triton", carrier),
+    "attn_fwd_causal": lambda carrier: half_attention("attn_fwd_causal", carrier),
     "flash_decode2_llama": lambda carrier: flash_decode_stage2(
         "flash_decode2_llama", "_fwd_kernel_flash_decode_stage2", "FlashDecode2.llamaKernel", 4, carrier),
     "flash_decode2_phi": lambda carrier: flash_decode_stage2(
@@ -1268,6 +1338,11 @@ CASES = {
 
 # The carrier each registration selects (`Binary64.sourceRoundedAdmits`).
 CARRIERS = {
+    "attention_kernel": "binary64",
+    "attention_kernel_aligned": "binary64",
+    "attention_llama": "binary64",
+    "attention_forward_triton": "binary64",
+    "attn_fwd_causal": "binary64",
     "flash_decode2_llama": "binary64",
     "flash_decode2_phi": "binary64",
     "token_attn_llama2": "binary64",
