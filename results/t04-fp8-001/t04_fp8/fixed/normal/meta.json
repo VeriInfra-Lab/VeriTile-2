@@ -1,0 +1,258 @@
+{
+  "distinct": {
+    "rank0/combined": {
+      "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d": 3
+    },
+    "rank0/dispatch_splits": {
+      "65b7e96f495742967dcab4d63b02e438a4ee04ffaebf983a6b4b906cf6e9cd68": 3
+    },
+    "rank0/gather_index": {
+      "f8a174aa193a732eda88a1c7062a37bbece355c4d40f0813f82e053c74a0d3a6": 3
+    },
+    "rank0/pytorch_ref": {
+      "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d": 3
+    },
+    "rank0/quant_dequant": {
+      "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d": 3
+    },
+    "rank0/quant_scale_guard": {
+      "2c8fa8fde8b02b547b27f339e2a1861706e043868c5a38615ee8479183e952d5": 3
+    },
+    "rank0/quant_scales": {
+      "bfcc8e1d184a11e85ed0f5893715d3b4aed03c0d05e46b07c29ab0c61436f405": 3
+    },
+    "rank0/topology": {
+      "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea": 3
+    },
+    "rank1/combined": {
+      "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1": 3
+    },
+    "rank1/dispatch_splits": {
+      "52514a32d6e877f36855ea441f32303e4ad81226449a233f8e2d5b683694824a": 3
+    },
+    "rank1/gather_index": {
+      "379f27f0b57f7c2331146611b2cbb2d41fe0aa8e7f01af2421ca4761a9a206d6": 3
+    },
+    "rank1/pytorch_ref": {
+      "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1": 3
+    },
+    "rank1/quant_dequant": {
+      "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1": 3
+    },
+    "rank1/quant_scale_guard": {
+      "2c8fa8fde8b02b547b27f339e2a1861706e043868c5a38615ee8479183e952d5": 3
+    },
+    "rank1/quant_scales": {
+      "1e3796f9b089f042fc58bc0f8fa20a2536bb0f18b7b1b67630ae6f0aa1e401b9": 3
+    },
+    "rank1/topology": {
+      "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a": 3
+    }
+  },
+  "inputs": {
+    "exp_indices": {
+      "expected_sha256": "eda705811f5587c9890a9f04a39d162a5884ee72999799a78f0ee1f510f5dd77",
+      "match": true,
+      "sha256": "eda705811f5587c9890a9f04a39d162a5884ee72999799a78f0ee1f510f5dd77"
+    },
+    "token_codes": {
+      "expected_sha256": "01739a777b8fc342d3d0836eac3e7b3a1b866deaad44d94c387acb5556409fa9",
+      "match": true,
+      "sha256": "01739a777b8fc342d3d0836eac3e7b3a1b866deaad44d94c387acb5556409fa9"
+    }
+  },
+  "launcher": "triton-dist",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": [
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ],
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ],
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ]
+    ]
+  },
+  "ranks": 2,
+  "repeats": 3,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/combined": "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d",
+        "rank0/dispatch_splits": "65b7e96f495742967dcab4d63b02e438a4ee04ffaebf983a6b4b906cf6e9cd68",
+        "rank0/gather_index": "f8a174aa193a732eda88a1c7062a37bbece355c4d40f0813f82e053c74a0d3a6",
+        "rank0/pytorch_ref": "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d",
+        "rank0/quant_dequant": "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d",
+        "rank0/quant_scale_guard": "2c8fa8fde8b02b547b27f339e2a1861706e043868c5a38615ee8479183e952d5",
+        "rank0/quant_scales": "bfcc8e1d184a11e85ed0f5893715d3b4aed03c0d05e46b07c29ab0c61436f405",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/combined": "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1",
+        "rank1/dispatch_splits": "52514a32d6e877f36855ea441f32303e4ad81226449a233f8e2d5b683694824a",
+        "rank1/gather_index": "379f27f0b57f7c2331146611b2cbb2d41fe0aa8e7f01af2421ca4761a9a206d6",
+        "rank1/pytorch_ref": "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1",
+        "rank1/quant_dequant": "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1",
+        "rank1/quant_scale_guard": "2c8fa8fde8b02b547b27f339e2a1861706e043868c5a38615ee8479183e952d5",
+        "rank1/quant_scales": "1e3796f9b089f042fc58bc0f8fa20a2536bb0f18b7b1b67630ae6f0aa1e401b9",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 38.488
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/combined": "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d",
+        "rank0/dispatch_splits": "65b7e96f495742967dcab4d63b02e438a4ee04ffaebf983a6b4b906cf6e9cd68",
+        "rank0/gather_index": "f8a174aa193a732eda88a1c7062a37bbece355c4d40f0813f82e053c74a0d3a6",
+        "rank0/pytorch_ref": "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d",
+        "rank0/quant_dequant": "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d",
+        "rank0/quant_scale_guard": "2c8fa8fde8b02b547b27f339e2a1861706e043868c5a38615ee8479183e952d5",
+        "rank0/quant_scales": "bfcc8e1d184a11e85ed0f5893715d3b4aed03c0d05e46b07c29ab0c61436f405",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/combined": "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1",
+        "rank1/dispatch_splits": "52514a32d6e877f36855ea441f32303e4ad81226449a233f8e2d5b683694824a",
+        "rank1/gather_index": "379f27f0b57f7c2331146611b2cbb2d41fe0aa8e7f01af2421ca4761a9a206d6",
+        "rank1/pytorch_ref": "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1",
+        "rank1/quant_dequant": "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1",
+        "rank1/quant_scale_guard": "2c8fa8fde8b02b547b27f339e2a1861706e043868c5a38615ee8479183e952d5",
+        "rank1/quant_scales": "1e3796f9b089f042fc58bc0f8fa20a2536bb0f18b7b1b67630ae6f0aa1e401b9",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 14.897
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/combined": "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d",
+        "rank0/dispatch_splits": "65b7e96f495742967dcab4d63b02e438a4ee04ffaebf983a6b4b906cf6e9cd68",
+        "rank0/gather_index": "f8a174aa193a732eda88a1c7062a37bbece355c4d40f0813f82e053c74a0d3a6",
+        "rank0/pytorch_ref": "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d",
+        "rank0/quant_dequant": "336e0f3e09cb529d8caffb230da36865ff6170071f3470c8b58f36a7776afe8d",
+        "rank0/quant_scale_guard": "2c8fa8fde8b02b547b27f339e2a1861706e043868c5a38615ee8479183e952d5",
+        "rank0/quant_scales": "bfcc8e1d184a11e85ed0f5893715d3b4aed03c0d05e46b07c29ab0c61436f405",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/combined": "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1",
+        "rank1/dispatch_splits": "52514a32d6e877f36855ea441f32303e4ad81226449a233f8e2d5b683694824a",
+        "rank1/gather_index": "379f27f0b57f7c2331146611b2cbb2d41fe0aa8e7f01af2421ca4761a9a206d6",
+        "rank1/pytorch_ref": "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1",
+        "rank1/quant_dequant": "2ca29bdd41a7fb0467d4eaa1693f75d34ac0877a61c56880b43b121e69d37ec1",
+        "rank1/quant_scale_guard": "2c8fa8fde8b02b547b27f339e2a1861706e043868c5a38615ee8479183e952d5",
+        "rank1/quant_scales": "1e3796f9b089f042fc58bc0f8fa20a2536bb0f18b7b1b67630ae6f0aa1e401b9",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 14.646
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 68.031
+}
