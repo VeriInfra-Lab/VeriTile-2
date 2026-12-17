@@ -5,7 +5,7 @@
 ### 要你看的地方
 
 1. **基准与范围**：本方案基于 `fork/main` `1a3604f58`，在 [FallbackBarrierN.lean](../../bench/dist/tutorials/T06/Proofs/FallbackBarrierN.lean) 中提出针对任意符号秩数 `N ≥ 2` 的 K15/K16 整启动定理，与 [FrozenStatements.tsv](FrozenStatements.tsv) 中保持不变的 `N = 2` 已签行 `214–216` **并列**存放。
-2. **决策 1（签署候选集合与行号）**：请确认签署 **方案 (b) 全部 8 条**（含符号 `2N` 越界/合规两条发现定理；签署时按实际追加顺序占用 `FrozenStatements.tsv` 接下来的 8 行 `<ID_1>..<ID_8>`，若在 `1a3604f58` 上紧接着签署则预测为 `343–350`）还是 **方案 (a) 6 条整启动定理**（占用接下来的 6 行 `<ID_1>..<ID_6>`，若紧接着签署则预测为 `343–348`，将 2 条越界/合规发现定理保持门禁检查）。实际行号一律以签署时追加行为准。
+2. **决策 1（签署候选集合与行号）**：请确认签署 **方案 (b) 全部 8 条**（含符号 `2N` 越界/合规两条发现定理；签署时按实际追加顺序占用 `FrozenStatements.tsv` 接下来的 8 行 `<K15_1>..<K15_8>`，若在 `1a3604f58` 上紧接着签署则预测为 `343–350`）还是 **方案 (a) 6 条整启动定理**（占用接下来的 6 行 `<K15_1>..<K15_6>`，若紧接着签署则预测为 `343–348`，将 2 条越界/合规发现定理保持门禁检查）。实际行号一律以签署时追加行为准。
 3. **决策 2（账本状态保持不变）**：确认 K15（`CO:184`）与 K16（`CO:172`）在 [TargetLedger.md](../TargetLedger.md) 中继续保持 `findings only`（沿用 `#1701` 选项 B 与 `#1737` 决议），硬件原子性边界 A8（[PrimitiveSources.md](PrimitiveSources.md) I10）及未修复的 T06 宿主机 `N` 字分配 bank-1 越界发现均不变。
 4. **决策 3（A8 普查范围）**：请决定新签行是否纳入 `scripts/census/a8.tsv`（预审提出并核验的建议：**纳入**，将 `K15,K16` 计数由 `3` 更新为 `11`（方案 b）或 `9`（方案 a），并同步更新 `PrimitiveSources.md` 第 1653 行 A8 普查句及其在 `scripts/check_a8_coverage.py` 中的 SHA-256；若不纳入，因 K15 账本行已具名 A8，脚本仍可通过但普查不再覆盖全部 K15/K16 已签行）。
 5. **`N = 2` 独立启动项说明（无形式蕴含）**：`k15CursorLaunchN N w` 与 `k15TwoRoundLaunchN N w segs` 是独立于已签 `k15CursorLaunch w` / `k15TwoRoundLaunch w segs` 的 Lean 项，状态类型不同（`K15StateN 2` 与 `K15State`、`K15TwoRoundStateN 2` 与 `K15TwoRoundState` 非定义相等），故符号 `N = 2` 实例**不**形式蕴含已签行 `214–216`；但 `N = 2` 下通道参数、名册、发射序列、地址、主体与 `FlagsInitZeroN 2` 均按 `rfl`/`Iff.rfl` 一致。建议仅在文档中明示并列关系，不额外增加桥接定理。
@@ -45,8 +45,8 @@ All eight declarations are stated for an arbitrary symbolic rank count `N : Nat`
 ### Decisions for the owner
 
 1. **Candidate set to sign:**
-   - **(b) Sign all 8 rows** including the two symbolic extent / host-OOB finding theorems (`k15RoundN_flags_within_2n`, `k15RoundN_bank1_oob_host_n`) — the next 8 append lines `<ID_1>..<ID_8>` at signing (forecast `343–350` if signed next on `1a3604f58`); or
-   - **(a) Sign the 6 whole-launch rows** (`k15CursorLaunchN_sound`, `k15CursorLaunchN_barrier_hb`, `k15CursorLaunchN_completes`, `k15TwoRoundLaunchN_sound`, `k15TwoRoundN_barrier_hb`, `k15TwoRoundLaunchN_completes`) — the next 6 append lines `<ID_1>..<ID_6>` at signing (forecast `343–348` if signed next on `1a3604f58`) — and keep the 2 extent/host-OOB finding theorems gate-checked like their `N = 2` counterparts.
+   - **(b) Sign all 8 rows** including the two symbolic extent / host-OOB finding theorems (`k15RoundN_flags_within_2n`, `k15RoundN_bank1_oob_host_n`) — the next 8 append lines `<K15_1>..<K15_8>` at signing (forecast `343–350` if signed next on `1a3604f58`); or
+   - **(a) Sign the 6 whole-launch rows** (`k15CursorLaunchN_sound`, `k15CursorLaunchN_barrier_hb`, `k15CursorLaunchN_completes`, `k15TwoRoundLaunchN_sound`, `k15TwoRoundN_barrier_hb`, `k15TwoRoundLaunchN_completes`) — the next 6 append lines `<K15_1>..<K15_6>` at signing (forecast `343–348` if signed next on `1a3604f58`) — and keep the 2 extent/host-OOB finding theorems gate-checked like their `N = 2` counterparts.
 2. **Ledger status:** Confirm K15 and K16 remain `findings only` (keeping the `#1701` option B / `#1737` disposition intact).
 3. **A8 census (`scripts/census/a8.tsv`, `documents/dist/PrimitiveSources.md`, `scripts/check_a8_coverage.py`):** Decide whether the new signed rows join the A8 census (recommended, proposed and verified by the pre-review: include them, raising `K15,K16` from `3` to `11` under option (b) or `9` under option (a), and updating the A8 applicability sentence and its SHA-256; see §7 below).
 4. **Separate `N = 2` launch term note:** Confirm text-only documentation (no formal bridge theorem to rows `214–216`).
@@ -193,18 +193,18 @@ Recomputed read-only via [check_frozen_statements.py](../../scripts/check_frozen
 - [SourceTrustPrints.tsv](SourceTrustPrints.tsv): `142` lines (`140` signed distributed clients, ending at stable ID `342`).
 - [a8.tsv](../../scripts/census/a8.tsv): `34` lines (`33` A8-covered signed statements).
 
-Row numbers are assigned in actual signing append order as the next 8 lines `<ID_1>..<ID_8>` (option (b)) or the next 6 lines `<ID_1>..<ID_6>` (option (a)) appended to `FrozenStatements.tsv` at signing (forecast `343–350` under option (b) or `343–348` under option (a) if signed next on `1a3604f58`).
+Row numbers are assigned in actual signing append order as the next 8 lines `<K15_1>..<K15_8>` (option (b)) or the next 6 lines `<K15_1>..<K15_6>` (option (a)) appended to `FrozenStatements.tsv` at signing (forecast `343–350` under option (b) or `343–348` under option (a) if signed next on `1a3604f58`).
 
 | Placeholder ID (next 8 / 6 append lines) | Declaration (`VeriTile.Bench.T06.Proofs.FallbackBarrierN.*`) | Candidate SHA-256 | `#axiomsClean` | `#print_trust_assumptions` (`#guard_msgs`) | `#stmtSurfaceSubset` |
 |---|---|---|---|---|---|
-| `<ID_1>` | `k15CursorLaunchN_sound` | `a970732011375a47f42fbc679e3ee362e289b0e5c59fcb2936f107dcf0198933` | standard base only | `none` | pass |
-| `<ID_2>` | `k15CursorLaunchN_barrier_hb` | `d21a40957be3e08be5f0c8daeed8774b2fe39c70ef956f0df42dd7a9b5a377fe` | standard base only | `none` | pass |
-| `<ID_3>` | `k15CursorLaunchN_completes` | `800a9887897d69cb3912d39ae7cf04cdb36ce0b60d0666535e807bb5e6dfa0cb` | standard base only | `none` | pass |
-| `<ID_4>` | `k15TwoRoundLaunchN_sound` | `90a5a31fade37e42f8725ef92bbe115e3f454403df5359d344b081ea83c2b6b9` | standard base only | `none` | pass |
-| `<ID_5>` | `k15TwoRoundN_barrier_hb` | `dbbfa0fb6bbc79a652c9e4fb0c8a0a8b2975795b4007aa34112d576896b568b6` | standard base only | `none` | pass |
-| `<ID_6>` | `k15TwoRoundLaunchN_completes` | `7ecec4494f7dc679132d0d2df1bf82d72b0c770ae46d16a7eb2fbb43f9db13f5` | standard base only | `none` | pass |
-| `<ID_7>` | `k15RoundN_flags_within_2n` | `d0fc311a5eec62c4d8ba61553a6e28200b21d8ec583fec2786c790eedc33d5bc` | standard base only | `none` | pass |
-| `<ID_8>` | `k15RoundN_bank1_oob_host_n` | `8f5de2992f2fa095e6b32469911a1c581b79d8ccbc2f611c906052d4c8da2afb` | standard base only | `none` | pass |
+| `<K15_1>` | `k15CursorLaunchN_sound` | `a970732011375a47f42fbc679e3ee362e289b0e5c59fcb2936f107dcf0198933` | standard base only | `none` | pass |
+| `<K15_2>` | `k15CursorLaunchN_barrier_hb` | `d21a40957be3e08be5f0c8daeed8774b2fe39c70ef956f0df42dd7a9b5a377fe` | standard base only | `none` | pass |
+| `<K15_3>` | `k15CursorLaunchN_completes` | `800a9887897d69cb3912d39ae7cf04cdb36ce0b60d0666535e807bb5e6dfa0cb` | standard base only | `none` | pass |
+| `<K15_4>` | `k15TwoRoundLaunchN_sound` | `90a5a31fade37e42f8725ef92bbe115e3f454403df5359d344b081ea83c2b6b9` | standard base only | `none` | pass |
+| `<K15_5>` | `k15TwoRoundN_barrier_hb` | `dbbfa0fb6bbc79a652c9e4fb0c8a0a8b2975795b4007aa34112d576896b568b6` | standard base only | `none` | pass |
+| `<K15_6>` | `k15TwoRoundLaunchN_completes` | `7ecec4494f7dc679132d0d2df1bf82d72b0c770ae46d16a7eb2fbb43f9db13f5` | standard base only | `none` | pass |
+| `<K15_7>` | `k15RoundN_flags_within_2n` | `d0fc311a5eec62c4d8ba61553a6e28200b21d8ec583fec2786c790eedc33d5bc` | standard base only | `none` | pass |
+| `<K15_8>` | `k15RoundN_bank1_oob_host_n` | `8f5de2992f2fa095e6b32469911a1c581b79d8ccbc2f611c906052d4c8da2afb` | standard base only | `none` | pass |
 
 - **Standalone check result (option (b), 8 rows):** `[ok] 8 frozen statement(s) and 1604 definition(s) under them match their recorded fingerprints` (`--jobs 1`, exit 0). Against tracked `FrozenDefinitions.tsv` (`5,455` defs on `1a3604f58`; `5,449` at initial closure check): `1,469` existing definitions reused with identical SHA-256 digests; **`0` existing definitions changed**; **`135` new definitions** (`37` in `FallbackBarrierN`, plus `98` in `Fallback.checkedWord` / `PointerCasts` / `VeriTile.Triton.instDecidableEqSourceDType` referenced by `k15RoundN_flags_within_2n` and `k15RoundN_bank1_oob_host_n`).
 - **Closure summary (option (a), 6 whole-launch rows):** `1,487` reachable definitions; `1,450` existing definitions reused with identical SHA-256 digests; **`0` existing definitions changed**; **`37` new definitions** (all in `FallbackBarrierN`).
@@ -229,11 +229,11 @@ Public client module: [Tutorial06FallbackBarrierN.lean](../../tests/lean/dist/Tu
 
 ## §7. Proposed sign-day table updates (coordinator on signing)
 
-All entries below are **proposals only**; none of these tracked tables or check scripts are modified on this Draft branch. Replace `<date>` with the sign date and assign `<ID_1>..<ID_8>` (option (b)) or `<ID_1>..<ID_6>` (option (a)) to the next 8 or 6 lines appended to `FrozenStatements.tsv` at signing (forecast `343–350` / `343–348` if signed next on `1a3604f58`).
+All entries below are **proposals only**; none of these tracked tables or check scripts are modified on this Draft branch. Replace `<date>` with the sign date and assign `<K15_1>..<K15_8>` (option (b)) or `<K15_1>..<K15_6>` (option (a)) to the next 8 or 6 lines appended to `FrozenStatements.tsv` at signing (forecast `343–350` / `343–348` if signed next on `1a3604f58`).
 
 ### 7.1 `documents/dist/FrozenStatements.tsv` and `documents/dist/FrozenDefinitions.tsv`
 
-- **`FrozenStatements.tsv`:** Append the 8 candidate rows (option (b), next 8 append lines `<ID_1>..<ID_8>`) or first 6 candidate rows (option (a), next 6 append lines `<ID_1>..<ID_6>`) with module `bench.dist.tutorials.T06.Proofs.FallbackBarrierN` and the SHA-256 fingerprints in the table above.
+- **`FrozenStatements.tsv`:** Append the 8 candidate rows (option (b), next 8 append lines `<K15_1>..<K15_8>`) or first 6 candidate rows (option (a), next 6 append lines `<K15_1>..<K15_6>`) with module `bench.dist.tutorials.T06.Proofs.FallbackBarrierN` and the SHA-256 fingerprints in the table above.
 - **`FrozenDefinitions.tsv`:** Add the `135` newly covered definitions (option (b)) or `37` newly covered definitions (option (a)) produced by `check_frozen_statements.elaborate`; leave all `1,469` / `1,450` shared entries unchanged (`0` changed).
 
 ### 7.2 `documents/dist/FrozenWitnesses.tsv`
@@ -260,21 +260,21 @@ K15	214-216	-	registry:A3,registry:A8,decision:D5,decision:D8	-	A3 A8 D5 D8 thro
 K16	214-216	-	registry:A3,registry:A8,decision:D5,decision:D8	-	A3 wait, A8 peer word, D5 release/acquire, D8 CTA. Helper in K15, no second independent signed launch.
 ```
 
-Proposed sign-day update: append the new signed IDs to `signed_ids` on both K15 and K16 (`214-216,<ID_1>-<ID_8>` for option (b), or `214-216,<ID_1>-<ID_6>` for option (a), using the actual append lines at signing). Keep `in_trust_print` (`-`), `in_text_only` (`registry:A3,registry:A8,decision:D5,decision:D8`), and `contrast_only` (`-`) unchanged, and note the separate symbolic-`N` (`N ≥ 2`) rows sitting beside `214-216` in `scope`.
+Proposed sign-day update: append the new signed IDs to `signed_ids` on both K15 and K16 (`214-216,<K15_1>-<K15_8>` for option (b), or `214-216,<K15_1>-<K15_6>` for option (a), using the actual append lines at signing). Keep `in_trust_print` (`-`), `in_text_only` (`registry:A3,registry:A8,decision:D5,decision:D8`), and `contrast_only` (`-`) unchanged, and note the separate symbolic-`N` (`N ≥ 2`) rows sitting beside `214-216` in `scope`.
 
 ### 7.4 `documents/dist/SourceTrustPrints.tsv`
 
 Append the 8 rows (option (b)) or first 6 rows (option (a)) to [SourceTrustPrints.tsv](SourceTrustPrints.tsv) (adjusting leading stable IDs to match the exact append lines in `FrozenStatements.tsv`):
 
 ```tsv
-<ID_1>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_sound	none
-<ID_2>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_barrier_hb	none
-<ID_3>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_completes	none
-<ID_4>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_sound	none
-<ID_5>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundN_barrier_hb	none
-<ID_6>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_completes	none
-<ID_7>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_flags_within_2n	none
-<ID_8>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_bank1_oob_host_n	none
+<K15_1>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_sound	none
+<K15_2>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_barrier_hb	none
+<K15_3>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_completes	none
+<K15_4>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_sound	none
+<K15_5>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundN_barrier_hb	none
+<K15_6>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_completes	none
+<K15_7>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_flags_within_2n	none
+<K15_8>	VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_bank1_oob_host_n	none
 ```
 
 ### 7.5 `scripts/check_source_trust.py` and `documents/generated/SourceTrust.md`
