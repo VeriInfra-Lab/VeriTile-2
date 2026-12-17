@@ -46,6 +46,7 @@ open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Bench.MoeReduceAR
 open VeriTile.Bench.MoeReduceAR.RepairedSourceConsumer (gBumpGrid gWaitGrid gridBar)
 open VeriTile.Bench.MoeReduceAR.ScaledConsumer
+open VeriTile.Bench.MoeReduceRS.RingConsumerCuts (bodyCode)
 
 set_option linter.unusedVariables false
 

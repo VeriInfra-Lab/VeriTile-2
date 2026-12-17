@@ -391,3 +391,298 @@ class A8DecisionRule(unittest.TestCase):
             self.assertEqual(len(failures), 1)
             self.assertIn('A8', failures[0])
             self.assertIn('0->1', failures[0])
+
+
+class EarlyRuntimeErrorPlatformCheck(unittest.TestCase):
+    """Issue #1977: one early runtime_error before NVSHMEM init must not reject a whole bundle."""
+
+    def _valid_rank(self, ranks=2):
+        return {'names': ['P2P'], 'reach': [[15] for _ in range(ranks)], 'bitmap': 1}
+
+    def _valid_transport(self, repeats=3, ranks=2):
+        return [[self._valid_rank(ranks) for _ in range(ranks)] for _ in range(repeats)]
+
+    def _base_platform(self, transport, *, devices=(0, 1)):
+        pairs = [f'{i}->{j}' for i in devices for j in devices if i != j]
+        return {
+            'devices': list(devices),
+            'cudaDevP2PAttrNativeAtomicSupported': dict.fromkeys(pairs, True),
+            'nvlink': dict.fromkeys(pairs, 8),
+            'nvshmem_transport': transport,
+        }
+
+    def _test_spec(self, test_id, *, launcher='triton-dist', ranks=2, repeats=3, assumptions=None):
+        spec = {
+            'id': test_id,
+            'frontend': 'triton-dist',
+            'launcher': launcher,
+            'ranks': ranks,
+            'repeats': repeats,
+            'inputs': [],
+            'outputs': [],
+        }
+        if launcher == 'triton-dist-logical-nodes':
+            spec['logical_nodes'] = 2
+        if assumptions is not None:
+            spec['assumptions'] = list(assumptions)
+        return spec
+
+    def _ok_meta(self, test):
+        ranks = test['ranks']
+        repeats = test['repeats']
+        meta = {
+            'status': 'ok',
+            'ranks': ranks,
+            'launcher': test['launcher'],
+            'repeats': repeats,
+            'runs': [
+                {'status': 'ok', 'exit_code': 0, 'rank_status': ['ok'] * ranks, 'outputs': {}, 'wall_time_s': 1.0}
+                for _ in range(repeats)
+            ],
+            'distinct': {},
+            'platform': self._base_platform(self._valid_transport(repeats, ranks)),
+        }
+        if test['launcher'] == 'triton-dist-logical-nodes':
+            meta.update(topology='logical-nodes', logical_nodes=test['logical_nodes'],
+                        local_ranks=ranks // test['logical_nodes'])
+        return meta
+
+    def _early_error_meta(self, test, *, status='runtime_error', transport='EARLY', runs='EARLY', distinct=None):
+        ranks = test['ranks']
+        meta = {
+            'status': status,
+            'ranks': ranks,
+            'launcher': test['launcher'],
+            'repeats': test['repeats'],
+            'distinct': {} if distinct is None else distinct,
+            'platform': self._base_platform([None] if transport == 'EARLY' else transport),
+        }
+        if runs == 'EARLY':
+            meta['runs'] = [{
+                'status': status,
+                'exit_code': 1,
+                'rank_status': [status] * ranks,
+                'outputs': {},
+                'wall_time_s': 10.0,
+            }]
+        elif runs is not None:
+            meta['runs'] = runs
+        if test['launcher'] == 'triton-dist-logical-nodes':
+            meta.update(topology='logical-nodes', logical_nodes=test['logical_nodes'],
+                        local_ranks=ranks // test['logical_nodes'])
+        return meta
+
+    def _write_bundle(self, root, tests, metas):
+        root = Path(root)
+        batch_dir = root / 'request'
+        raw_dir = root / 'raw'
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        batch = {'protocol': 1, 'batch_id': 'early-err-synthetic', 'mode': 'dist', 'tests': tests}
+        (batch_dir / 'batch.json').write_text(json.dumps(batch))
+        (raw_dir / 'env.json').write_text(json.dumps({'gpus': [{'sm': 90}, {'sm': 90}]}))
+        manifest_tests = {}
+        for test in tests:
+            tid = test['id']
+            tdir = raw_dir / tid
+            tdir.mkdir(parents=True, exist_ok=True)
+            meta = metas[tid]
+            (tdir / 'meta.json').write_text(json.dumps(meta))
+            manifest_tests[tid] = meta['status']
+        (raw_dir / 'manifest.json').write_text(json.dumps({
+            'protocol': 1,
+            'batch_id': batch['batch_id'],
+            'mode': 'dist',
+            'tests': manifest_tests,
+        }))
+        (raw_dir / 'DONE').write_text('')
+        return batch, batch_dir, raw_dir
+
+    def _run_cli(self, batch_dir, raw_dir):
+        return subprocess.run(
+            [sys.executable, '-m', 'gpurun', 'check-platform', batch_dir, raw_dir],
+            env=run.child_env(), capture_output=True, text=True,
+        )
+
+    def test_mixed_bundle_early_runtime_error_allows_judging_ok_tests(self):
+        tests = [
+            self._test_spec('d1/original/one_node/normal', assumptions=['A8']),
+            self._test_spec('d1/original/logical_nodes/normal', launcher='triton-dist-logical-nodes'),
+            self._test_spec('d1/fixed/one_node/normal'),
+            self._test_spec('d2/original/normal'),
+        ]
+        metas = {
+            'd1/original/one_node/normal': self._early_error_meta(tests[0]),
+            'd1/original/logical_nodes/normal': self._early_error_meta(tests[1]),
+            'd1/fixed/one_node/normal': self._ok_meta(tests[2]),
+            'd2/original/normal': self._ok_meta(tests[3]),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            batch, batch_dir, raw_dir = self._write_bundle(tmp, tests, metas)
+            result = facts.require_platform(batch, raw_dir)
+            self.assertEqual(result, {
+                'd1/original/one_node/normal': 'runtime_error',
+                'd1/original/logical_nodes/normal': 'runtime_error',
+                'd1/fixed/one_node/normal': 'ok',
+                'd2/original/normal': 'ok',
+            })
+            cli = self._run_cli(batch_dir, raw_dir)
+            self.assertEqual(cli.returncode, 0, cli.stderr)
+            self.assertIn('d1/original/one_node/normal', cli.stderr)
+            self.assertIn('d1/original/logical_nodes/normal', cli.stderr)
+            self.assertNotIn('d1/fixed/one_node/normal', cli.stderr)
+
+    def test_all_early_runtime_error_bundle_zero_nvshmem_reached_fails(self):
+        t0 = self._test_spec('d1/original/one_node/normal')
+        t1 = self._test_spec('d1/original/one_node/boundary')
+        cases = (
+            ('all_early_runtime_error', [t0, t1], {
+                t0['id']: self._early_error_meta(t0),
+                t1['id']: self._early_error_meta(t1),
+            }),
+            ('early_error_plus_skipped_env', [t0, t1], {
+                t0['id']: self._early_error_meta(t0),
+                t1['id']: {'status': 'skipped_env', 'reasons': ['needs 4 GPUs']},
+            }),
+        )
+        for label, tests, metas in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                batch, batch_dir, raw_dir = self._write_bundle(tmp, tests, metas)
+                with self.assertRaisesRegex(ValueError, 'platform'):
+                    facts.require_platform(batch, raw_dir)
+                cli = self._run_cli(batch_dir, raw_dir)
+                self.assertEqual(cli.returncode, 2, cli.stderr)
+                self.assertIn('platform', cli.stderr)
+
+    def test_ok_test_with_null_or_partial_nvshmem_still_fails(self):
+        t_good = self._test_spec('d2/original/normal')
+        t_bad = self._test_spec('d1/fixed/one_node/normal')
+        valid_row = [self._valid_rank(), self._valid_rank()]
+        bad_transports = (
+            ('null_list', [None]),
+            ('null_in_repeat_2', [valid_row, None, valid_row]),
+            ('missing_repeat', [valid_row, valid_row]),
+            ('missing_rank', [[self._valid_rank()], valid_row, valid_row]),
+            ('none_scalar', None),
+        )
+        for label, bad_transport in bad_transports:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                bad_meta = self._ok_meta(t_bad)
+                bad_meta['platform']['nvshmem_transport'] = bad_transport
+                batch, batch_dir, raw_dir = self._write_bundle(
+                    tmp, [t_good, t_bad], {t_good['id']: self._ok_meta(t_good), t_bad['id']: bad_meta},
+                )
+                with self.assertRaisesRegex(ValueError, 'missing NVSHMEM rank or repeat'):
+                    facts.require_platform(batch, raw_dir)
+                cli = self._run_cli(batch_dir, raw_dir)
+                self.assertEqual(cli.returncode, 2)
+
+    def test_runtime_error_after_nvshmem_init_or_malformed_still_fails(self):
+        t_good = self._test_spec('d2/original/normal')
+        t_err = self._test_spec('d1/original/one_node/normal')
+        valid_row = [self._valid_rank(), self._valid_rank()]
+        cases = (
+            ('partial_rank_after_init', self._early_error_meta(t_err, transport=[[self._valid_rank()]])),
+            ('one_valid_repeat_of_three', self._early_error_meta(t_err, transport=[valid_row])),
+            ('repeat1_ok_repeat2_null', self._early_error_meta(
+                t_err,
+                transport=[valid_row, None],
+                runs=[
+                    {'status': 'ok', 'exit_code': 0, 'rank_status': ['ok', 'ok'], 'outputs': {}, 'wall_time_s': 1.0},
+                    {'status': 'runtime_error', 'exit_code': 1, 'rank_status': ['runtime_error', 'runtime_error'],
+                     'outputs': {}, 'wall_time_s': 1.0},
+                ],
+            )),
+            ('outputs_recorded_in_run', self._early_error_meta(
+                t_err,
+                runs=[{'status': 'runtime_error', 'exit_code': 1, 'rank_status': ['runtime_error', 'runtime_error'],
+                       'outputs': {'rank0/y': 'a' * 64}, 'wall_time_s': 1.0}],
+            )),
+            ('distinct_non_empty', self._early_error_meta(t_err, distinct={'rank0/y': {'a' * 64: 1}})),
+            ('none_scalar_transport', self._early_error_meta(t_err, transport=None)),
+            ('empty_transport_list', self._early_error_meta(t_err, transport=[])),
+            ('two_null_repeats', self._early_error_meta(t_err, transport=[None, None])),
+            ('timeout_with_null', self._early_error_meta(t_err, status='timeout')),
+            ('compile_error_with_null', self._early_error_meta(t_err, status='compile_error')),
+        )
+        for label, bad_meta in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                batch, batch_dir, raw_dir = self._write_bundle(
+                    tmp, [t_good, t_err], {t_good['id']: self._ok_meta(t_good), t_err['id']: bad_meta},
+                )
+                with self.assertRaisesRegex(ValueError, 'invalid platform record'):
+                    facts.require_platform(batch, raw_dir)
+                cli = self._run_cli(batch_dir, raw_dir)
+                self.assertEqual(cli.returncode, 2)
+
+    def test_early_runtime_error_still_requires_base_gpu_platform_facts(self):
+        t_good = self._test_spec('d2/original/normal')
+        t_err = self._test_spec('d1/original/one_node/normal', assumptions=['A8'])
+        mutations = (
+            ('missing_platform', lambda m: m.pop('platform'), 'platform'),
+            ('platform_error_flag', lambda m: m.update(platform_error='probe failed'), 'inconsistent or missing'),
+            ('missing_nvlink', lambda m: m['platform'].pop('nvlink'), 'nvlink'),
+            ('asymmetric_nvlink', lambda m: m['platform']['nvlink'].update({'0->1': 0}), 'asymmetric NVLink'),
+            ('missing_a8_link', lambda m: m['platform']['cudaDevP2PAttrNativeAtomicSupported'].pop('0->1'), r'A8.*0->1'),
+            ('wrong_devices', lambda m: m['platform'].update(devices=[0]), 'participant list'),
+        )
+        for label, mutate, pattern in mutations:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                bad_meta = self._early_error_meta(t_err)
+                mutate(bad_meta)
+                batch, _, raw_dir = self._write_bundle(
+                    tmp, [t_good, t_err], {t_good['id']: self._ok_meta(t_good), t_err['id']: bad_meta},
+                )
+                with self.assertRaisesRegex(ValueError, pattern):
+                    facts.require_platform(batch, raw_dir)
+
+    def test_all_skipped_env_nvshmem_bundle_still_passes(self):
+        t0 = self._test_spec('d1/original/one_node/normal')
+        metas = {t0['id']: {'status': 'skipped_env', 'reasons': ['needs 2 nodes']}}
+        with tempfile.TemporaryDirectory() as tmp:
+            batch, batch_dir, raw_dir = self._write_bundle(tmp, [t0], metas)
+            self.assertEqual(facts.require_platform(batch, raw_dir), {t0['id']: 'skipped'})
+            self.assertEqual(self._run_cli(batch_dir, raw_dir).returncode, 0)
+
+    def test_end_to_end_runner_mixed_early_runtime_error_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            batch_dir = root / 'request'
+            raw_dir = root / 'raw'
+            batch_dir.mkdir()
+            tests = [
+                self._test_spec('early_fail', repeats=3),
+                self._test_spec('passes_ok', repeats=3),
+            ]
+            batch = {'protocol': 1, 'batch_id': 'e2e-early-err', 'mode': 'dist', 'tests': tests}
+            (batch_dir / 'batch.json').write_text(json.dumps(batch))
+
+            def fake_launcher(test, work):
+                writes = []
+                if test['id'] == 'early_fail':
+                    for rank in range(test['ranks']):
+                        writes.append(f'Path({str(work / "run" / f"rank{rank}.exit")!r}).write_text("1")')
+                    writes.append('raise SystemExit(1)')
+                else:
+                    for rank in range(test['ranks']):
+                        for name, content in [(f'rank{rank}.exit', '0'), (f'nvshmem-{rank}.log', trace(rank))]:
+                            writes.append(f'Path({str(work / "run" / name)!r}).write_text({content!r})')
+                return [sys.executable, '-c', 'from pathlib import Path\n' + '\n'.join(writes)]
+
+            env = {'gpus': [{'sm': 90}, {'sm': 90}]}
+            with mock.patch.dict(dist.LAUNCHERS, {'triton-dist': fake_launcher}), \
+                    mock.patch.object(dist, 'launch_script', return_value='mock'), \
+                    mock.patch.object(facts, '_runtime', return_value=FakeCuda()), \
+                    mock.patch.object(facts, '_smi', side_effect=[INVENTORY, MATRIX]):
+                self.assertEqual(run.run_batch(batch_dir, raw_dir, env=env, root=root), 0)
+
+            early_meta = json.loads((raw_dir / 'early_fail/meta.json').read_text())
+            self.assertEqual(early_meta['status'], 'runtime_error')
+            self.assertEqual(early_meta['platform']['nvshmem_transport'], [None])
+            self.assertEqual(len(early_meta['runs']), 1)
+
+            result = facts.require_platform(batch, raw_dir)
+            self.assertEqual(result, {'early_fail': 'runtime_error', 'passes_ok': 'ok'})
+            cli = self._run_cli(batch_dir, raw_dir)
+            self.assertEqual(cli.returncode, 0, cli.stderr)
+            self.assertIn('early_fail', cli.stderr)

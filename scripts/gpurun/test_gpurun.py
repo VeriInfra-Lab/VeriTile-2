@@ -159,6 +159,25 @@ class Gpurun(unittest.TestCase):
                 self.assertTrue(environment.mismatches(request, dict(system, versions=versions)))
         self.assertTrue(environment.mismatches(dict(request, gpus=2), system))
 
+    def test_signal_wait_nvshmem_380_environment(self):
+        request = {'env': 'triton-dist-nvshmem-380', 'sm': 90, 'gpus': 4}
+        stack = {'triton_dist': '3.7.1+git7908e4ea', 'nvshmem_library': '3.8.0',
+                 'nvshmem_bindings': '0.3.0'}
+        host = {'gpus': [{'sm': 90}] * 4, 'versions': stack}
+        self.assertEqual(environment.mismatches(request, host), [])
+        for key, bad in [('triton_dist', '3.7.1+gitffffffff'), ('triton_dist', None),
+                         ('nvshmem_library', '3.6.5'), ('nvshmem_library', '3.7.2'),
+                         ('nvshmem_library', '3.8.0+local'), ('nvshmem_library', None)]:
+            with self.subTest(key=key, bad=bad):
+                versions = {**stack, key: bad}
+                mismatch = environment.mismatches(request, dict(host, versions=versions))
+                self.assertEqual(len(mismatch), 1)
+                self.assertIn(key, mismatch[0])
+                self.assertIn(str(bad), mismatch[0])
+        # Historical requests still pin only the Triton-distributed build.
+        old = dict(host, versions=dict(stack, nvshmem_library='3.6.5'))
+        self.assertEqual(environment.mismatches(dict(request, env='triton-dist'), old), [])
+
     def test_command_line(self):
         command = [sys.executable, '-m', 'gpurun']
         env = dict(os.environ, PYTHONPATH=str(SCRIPTS))
