@@ -751,6 +751,50 @@ example (p : RegionName) : Body := triton {
 }
 
 -- #1654 (DL-38 option B) positive controls:
+-- P1: terminal elected `signal_op` followed only by a closing `__syncthreads()` (no subsequent CTA work or `signal_op`) is accepted.
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  __syncthreads()
+}
+
+-- P1 (cooperative barrier): terminal elected `signal_op` followed only by cooperative `barrier_on_this_grid` is accepted.
+example (p g : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  barrier_on_this_grid(g, true)
+}
+
+-- P1 + CTA work: terminal-looking `signal_op` + `__syncthreads()` followed by `tl.store` is refused (no `quiet()`).
+/-- error: TritonDist: thread-0 release requires libshmem_device.quiet() before the closing CTA __syncthreads() or cooperative barrier_on_this_grid -/
+#guard_msgs in
+example (p q : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  __syncthreads()
+  tl.store(q, 1)
+}
+
+-- P1 + second elected `signal_op`: `signal_op` + `__syncthreads()` (no `quiet()`) followed by a second `signal_op` is refused.
+/-- error: TritonDist: thread-0 release requires libshmem_device.quiet() before the closing CTA __syncthreads() or cooperative barrier_on_this_grid -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  __syncthreads()
+  if lane == 0 {
+    libshmem_device.signal_op(p, 8, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
 -- Two elected `signal_op` branches separated by `quiet(); __syncthreads()` are accepted.
 example (p : RegionName) : Body := triton {
   lane = tid(0)

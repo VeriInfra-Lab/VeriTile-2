@@ -117,14 +117,18 @@ Vocabulary as in [LitmusTable.md](LitmusTable.md) and
     program order only and cannot race or reorder.
 - **Direction and NVSHMEM specification.** Here the model is strictly stronger
   than NVSHMEM 3.6.5 (same direction as ML1). In
-  [PrimitiveSources.md](PrimitiveSources.md), E-NV10 and E-NV12 record
-  `nvshmemx_signal_op` atomicity, E-NV1–E-NV3 record `nvshmem_fence`,
-  `nvshmem_quiet`, and the NVSHMEM 3.6.5 memory-ordering rules, and E-NV8
-  records that without a memory-ordering operation there is no implied ordering
-  between a signal update and another operation. Without an intervening
-  `nvshmem_fence` or `nvshmem_quiet`, NVSHMEM 3.6.5 does not order two remote
-  signal updates from one PE to the same word (nor an unquieted `signal_op`
-  before a subsequent `putmem_signal_*`).
+  [PrimitiveSources.md](PrimitiveSources.md), E-NV10 and E-NV12 record only
+  `nvshmemx_signal_op` atomicity ("atomically updates `sig_addr` with `signal`
+  using operation `sig_op` on the specified PE"), E-NV1–E-NV3 record
+  `nvshmem_fence`, `nvshmem_quiet`, and the NVSHMEM 3.6.5 memory-ordering
+  rules, and E-NV8 quotes NVSHMEM 3.6.5 `nvshmem_put_signal`: *"Without a
+  memory-ordering operation, there is no implied ordering between the signal
+  update of a put-with-signal routine and another data transfer."* Under the
+  documentation rule of [PrimitiveSources.md](PrimitiveSources.md) §1 (no
+  unstated guarantee holds), NVSHMEM 3.6.5 states no ordering between two
+  remote signal updates from one PE to the same word (nor between an unquieted
+  `signal_op` and a subsequent `putmem_signal_*`) without an intervening
+  `nvshmem_fence` or `nvshmem_quiet`.
 - **Front-end guard (option B).** On the region-free elected-signal (2B) path
   (`threadZeroStatements` / `checkElectedReleaseExit` in
   [`Segments.lean`](../../VeriTile/Dist/Frontend/TritonDist/Segments.lean)),
@@ -132,7 +136,10 @@ Vocabulary as in [LitmusTable.md](LitmusTable.md) and
   closing CTA `__syncthreads()` or cooperative `barrier_on_this_grid` before
   any subsequent CTA work or subsequent `signal_op`, and a single 2B elected
   branch may issue at most one `signal_op` per execution path. A single
-  terminal `signal_op` (as in T04 K6) stays accepted. A13 reading 3
+  terminal `signal_op` stays accepted whether bare (as in T04 K6) or followed
+  only by a closing CTA `__syncthreads()` or cooperative
+  `barrier_on_this_grid` with no subsequent CTA work or elected branch. A13
+  reading 3
   ([`CheckedLaneScope.lean`](../../VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean))
   already requires `quiet()` and a closing barrier after each elected signal
   branch; plain CTA `signal_op` calls outside 2B remain governed by the core
