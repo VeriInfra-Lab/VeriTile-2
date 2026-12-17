@@ -2,10 +2,10 @@
 
 ### 要你看的地方
 
-1. **决策事项与堆叠顺序：** 对应 `#1941`（list 40 第 14(a) 项，源起 list 39 第 10(a) 项），提请审阅并决定是否在 `VeriTile.Bench.T08.RingHandoffN` 中新签 **1 条**符号秩数 `N ≥ 2` 的调度步数上界定理 `ringN_step_bound`（本草稿不修改任何冻结表）。基线参照 `fork/main` `57dd8fa54`（`FrozenStatements.tsv` 342 行 / 334 条声明、`FrozenDefinitions.tsv` 5,458 行 / 5,455 条定义、`SourceTrustPrints.tsv` 140 条打印记录）；本 PR 堆叠在未合并的 `#1833`（`10cad8c8f`）之上，而 `#1833` 堆叠在未合并的 `#1824`（`6c82e9c19`，清单 43 第 10 项方案 (a) 扩围 A24）之上，按合入顺序 `#1824` → `#1833` → `#1898` → 本 PR，行号使用协调者签字顺序占位符 `<ID>`。
+1. **决策事项与堆叠顺序：** 对应 `#1941`（list 40 第 14(a) 项，源起 list 39 第 10(a) 项），提请审阅并决定是否在 `VeriTile.Bench.T08.RingHandoffN` 中新签 **1 条**符号秩数 `N ≥ 2` 的调度步数上界定理 `ringN_step_bound`（本草稿不修改任何冻结表）。基线参照 `fork/main` `1a3604f58`（`FrozenStatements.tsv` 342 行 / 334 条声明、`FrozenDefinitions.tsv` 5,458 行 / 5,455 条定义、`SourceTrustPrints.tsv` 140 条打印记录）；本 PR 堆叠在未合并的 `#1833`（`10cad8c8f`）之上，而 `#1833` 堆叠在未合并的 `#1824`（`6c82e9c19`，清单 43 第 10 项方案 (a) 扩围 A24）之上，按合入顺序 `#1824` → `#1833` → `#1898` → 本 PR，行号使用协调者签字顺序占位符 `<ID>`。
 2. **并列位置、精确闭式上界与符号紧性：** 新定理并列于已签固定四秩行（`FrozenStatements.tsv:179–185`）与 `#1802` 的固定四秩上界 `RingHandoff.ring_step_bound`（`≤ 256`）之旁，不改动任何已签行。对任意 `hN : 2 ≤ N`，`RingHandoffN.launch hN w vals` 包含 `2 * N * N` 个修复后的 K19 生产者 CTA、`N` 个单节点环消费者 CTA 与 `N * (N - 1)` 次 NBI 传输；任意有限运行长度不超过 **`15 * N * N - 4 * N`** 个调度选择（无需初始化或清零标志前提，且不依赖 `K`）。在 `ClearedRingFlags` 与 `RingK21Env` 下，由门禁检查但未签名的三条伴随定理证明对所有 `N ≥ 2` 的符号精确可达与不可再降：`ringN_completed_length`（每个完整运行恰好取到 `15 * N * N - 4 * N`）、`ringN_step_bound_attained`（由 `#1833` 的 `ringN_can_complete_from_every_prefix` 构造完整运行并取到等号）与 `ringN_step_bound_sharp`（形式化反驳任意 `≤ 15 * N * N - 4 * N - 1` 统一上界）。
 3. **与 `#1802` 在 `N = 4` 的算术对照：** 在 `N = 4` 时，`15 * 4 * 4 - 4 * 4 = 224 ≤ 256`（由未签名伴随定理 `ringN_step_bound_four` 与 `ringN_step_bound_four_le_256` 给出），比 `#1802` 的固定四秩上界 `256` 严格少 `32 = 2 * 4 * 4`。差值源于共享计数器 `cntAddr r s`：每对 `(r, s)` 的两个生产者中至多一个读到旧值 `1` 并执行 2 步 `.prodSet`（合计 `8 * N * N`），而 `#1802` 的势能对每个生产者独立预留 `5` 步（合计 `10 * N * N`）。
-4. **信任打印与零新增定义：** 候选定理 `ringN_step_bound` 不依赖 A24（`t08_ring_wait_acquire`）或任何其他信任假设；`#print_trust_assumptions` 输出 `none`（在证明模块与公开客户端均用 `#guard_msgs` 锁定），且全部定理通过 `#axiomsClean` 与 `#stmtSurfaceSubset`。可达定义共 `1092` 项：其中 `1047` 项与 `fork/main` `57dd8fa54` 的 `FrozenDefinitions.tsv` 逐字节一致（`0` 项变更），其余 `45` 项均属于 `#1833` 的 `RingHandoffNLaunch` 定义集，本 PR 自身新增 `0` 项定义。
+4. **信任打印与零新增定义：** 候选定理 `ringN_step_bound` 不依赖 A24（`t08_ring_wait_acquire`）或任何其他信任假设；`#print_trust_assumptions` 输出 `none`（在证明模块与公开客户端均用 `#guard_msgs` 锁定），且全部定理通过 `#axiomsClean` 与 `#stmtSurfaceSubset`。可达定义共 `1092` 项：其中 `1047` 项与 `fork/main` `1a3604f58` 的 `FrozenDefinitions.tsv` 逐字节一致（`0` 项变更），其余 `45` 项均属于 `#1833` 的 `RingHandoffNLaunch` 定义集，本 PR 自身新增 `0` 项定义。
 5. **符号与具体非空见证及紧性反驳：** 公开客户端 `tests/lean/dist/Tutorial08RingNStepBound.lean`（零 `open private`，全部定理无 A24 依赖且 `#print_trust_assumptions` 经 `#guard_msgs` 锁定为 `none`）公开实例化了符号 `N ≥ 2` 的可达与紧性检查（`symbolic_step_bound_attained`、`symbolic_step_bound_sharp`），并在 `N = 3`（主见证 `n3_step_bound_witness`，长度恰好 `123`）、`N = 4`（长度恰好 `224 ≤ 256`）与 `N = 2`（边界 `N - 2 = 0`，长度恰好 `52`）给出完整运行见证，分别形式化反驳上界减一（`n3_step_bound_sharp` 反驳 `≤ 122`、`n4_step_bound_sharp` 反驳 `≤ 223`、`n2_step_bound_sharp` 反驳 `≤ 51`）。将候选定理上界改为 `15 * N * N - 4 * N - 1` 的实时 RED 变异导致 `lake build` 以退出码 `1` 失败。
 6. **边界、注册表决议与排除范围：** 保持整 CTA 粒度（符合 D8 / A13，与 DL-31 边界一致，无线程级内部交错证明）与单次清零标志调用边界；修复环模型对应 our own newly written single-CTA fused ring, not the upstream form，且其中 K21 with its own constexpr `N = 2` (`num_programs = 1, BLOCK_SIZE = 2`)（区别于外层符号秩数 `N ≥ 2`）。本上界仅约束抽象自旋循环事件模型（A3）中的有限调度选择次数，不构成公平性、挂钟时间或硬件前向进度结论（DL-42），且不涉及 `fence`/`quiet`（D7）或释放通知（A2）之外的新原语假设。重复调用（`#1274`）、mesh 路径上界、硬件单节点 GPU 上限以及源码到符号 `N` 启动模型的对应（`#1859`）均在本签名范围之外。
 7. **使用者与表项更新：** 仅 `RingNStepBound.lean` 与 `tests/lean/dist/Tutorial08RingNStepBound.lean` 引用本候选定理，无下游依赖。在 `#1824` 与 `#1833` 落库之后，向 `FrozenStatements.tsv`、`FrozenWitnesses.tsv` 与 `SourceTrustPrints.tsv` 各追加 1 行（按签字顺序 `#1824` → `#1833` → `#1898` → `#1963` 分配，记为 `<ID>`），在 `SourceTrust.tsv` 的 K19 与 K21 行并列追加 `<ID>`（不新增 A24 标注），同步更新 `scripts/check_source_trust.py` 的分布式客户端计数，并在 `documents/TargetLedger.md` 的 K19/K21 Notes 追加本条说明（本草稿不改动 `documents/TargetLedger.md`）。
@@ -14,8 +14,8 @@
 
 ## Context and stacking
 
-- **Reference base (`fork/main`):** `57dd8fa54` (`57dd8fa54796e322586fffa0ae1a9207cbd905ab`), where `documents/dist/FrozenStatements.tsv` has `342` lines (`334` statement rows), `documents/dist/FrozenDefinitions.tsv` has `5458` lines (`5455` definition rows), and `scripts/check_source_trust.py` checks `140` signed distributed clients.
-- **Stacking chain:** This PR (`#1941`) is stacked on open draft PR `#1833` (`10cad8c8f`), which merges revised open draft PR `#1824` (`6c82e9c19`, owner list 43 item 10 option (a) widened A24) and `fork/main` `57dd8fa54`. Merge order is `#1824` → `#1833` → `#1898` → this PR.
+- **Reference base (`fork/main`):** `1a3604f58` (`1a3604f58796e322586fffa0ae1a9207cbd905ab`), where `documents/dist/FrozenStatements.tsv` has `342` lines (`334` statement rows), `documents/dist/FrozenDefinitions.tsv` has `5458` lines (`5455` definition rows), and `scripts/check_source_trust.py` checks `140` signed distributed clients.
+- **Stacking chain:** This PR (`#1941`) is stacked on open draft PR `#1833` (`10cad8c8f`), which merges revised open draft PR `#1824` (`6c82e9c19`, owner list 43 item 10 option (a) widened A24) and `fork/main` `1a3604f58`. Merge order is `#1824` → `#1833` → `#1898` → this PR.
 - **Placement:** One new theorem in `bench/dist/tutorials/T08/Proofs/RingNStepBound.lean` sitting **beside** the signed fixed-configuration `N = 4` T08 rows (`FrozenStatements.tsv:179–185`) and beside `#1802`'s four-rank step bound `VeriTile.Bench.T08.RingHandoff.ring_step_bound` (`bench/dist/tutorials/T08/Proofs/StepBound.lean:150`). No tracked frozen table, `documents/TargetLedger.md`, or existing `#1824`/`#1833` file is modified.
 
 ## Exact candidate
@@ -100,7 +100,7 @@ Mutated `ringN_step_bound` in `bench/dist/tutorials/T08/Proofs/RingNStepBound.le
 
 ## Proposed frozen closure
 
-Elaborated with `scripts/check_frozen_statements.py` (`jobs=1`) in read-only mode on the stacked tree (`10cad8c8f` + this PR) and compared against `documents/dist/FrozenDefinitions.tsv` at `fork/main` `57dd8fa54` (`5458` lines / `5455` defs), leaving all tracked frozen tables unchanged.
+Elaborated with `scripts/check_frozen_statements.py` (`jobs=1`) in read-only mode on the stacked tree (`10cad8c8f` + this PR) and compared against `documents/dist/FrozenDefinitions.tsv` at `fork/main` `1a3604f58` (`5458` lines / `5455` defs), leaving all tracked frozen tables unchanged.
 
 ### Candidate statement fingerprint
 
@@ -110,13 +110,13 @@ Elaborated with `scripts/check_frozen_statements.py` (`jobs=1`) in read-only mod
 
 ### Reachable definition inventory (`1092` total; `1047` identical; `45` from `#1833`; `0` new in this PR)
 
-- **Shared with `fork/main` `57dd8fa54`:** `1047` of `1092` reachable definitions match `documents/dist/FrozenDefinitions.tsv` byte-for-byte (`0` changed).
+- **Shared with `fork/main` `1a3604f58`:** `1047` of `1092` reachable definitions match `documents/dist/FrozenDefinitions.tsv` byte-for-byte (`0` changed).
 - **From `#1833` (`RingHandoffNLaunch.lean`):** `45` definitions in namespace `VeriTile.Bench.T08.RingHandoffN` (`PC`, `PC.casesOn`, `PC.ctorIdx`, `PC.prodSet`, `PC.prodStop`, `PC.prodStore`, `PC.rec`, `PC.ringPut0`, `PC.ringRunK21`, `PC.ringWaitIn`, `PC.ringWaitRed`, `addOne`, `binTag`, `cntAddr`, `colOff`, `idleSeg`, `inAddr`, `inFlagAddr`, `inReg`, `isSymm`, `launch`, `outReg`, `prod`, `prodAfterRmw`, `prodCta`, `prodLookup`, `prodProg`, `prodRmwEmit`, `prodSetEmit`, `prodStoreSeg`, `putEmit`, `redAddr`, `redFlagAddr`, `redReg`, `ring`, `ringCta`, `ringK21Seg`, `ringLookup`, `ringProg`, `ringTransfer`, `segOf`, `toRank`, `unusedProg`, `waitInEmit`, `waitRedEmit`), a strict subset of the `55` `RingHandoffN` definitions covered by `#1833` with identical hashes.
 - **Newly introduced by this PR (`#1941`):** `0` definitions.
 
 ### Proposed signing rows and updates (after `#1824` and `#1833` land)
 
-All entries below are proposals only. Replace `<date>` with the signing date and `<ID>` with the assigned `FrozenStatements.tsv` append line number in signing order (`#1824` → `#1833` → `#1898` → `#1963`; on `fork/main` `57dd8fa54`, `FrozenStatements.tsv` has `342` lines / `334` statement rows, ending at line `342`).
+All entries below are proposals only. Replace `<date>` with the signing date and `<ID>` with the assigned `FrozenStatements.tsv` append line number in signing order (`#1824` → `#1833` → `#1898` → `#1963`; on `fork/main` `1a3604f58`, `FrozenStatements.tsv` has `342` lines / `334` statement rows, ending at line `342`).
 
 **`documents/dist/FrozenStatements.tsv`** — append one tab-separated row:
 
@@ -140,7 +140,7 @@ VeriTile.Bench.T08.RingHandoffN.ringN_step_bound	VeriTile.Tests.T08RingNStepBoun
 
 **`documents/dist/SourceTrust.tsv`** — append `,<ID>` to `signed_ids` on the `K19` and `K21` rows (beside `179-185` and `#1833`'s 7 IDs); no change to `in_trust_print` because `ringN_step_bound` prints `none`.
 
-**`scripts/check_source_trust.py`** — increment the signed distributed-client snapshot count by `+1` over the pre-sign total (`140` on `fork/main` `57dd8fa54`, adjusted for `#1833`, `#1898`, and any earlier landings), and regenerate `documents/generated/SourceTrust.md` on signing.
+**`scripts/check_source_trust.py`** — increment the signed distributed-client snapshot count by `+1` over the pre-sign total (`140` on `fork/main` `1a3604f58`, adjusted for `#1833`, `#1898`, and any earlier landings), and regenerate `documents/generated/SourceTrust.md` on signing.
 
 **Users.** Only `RingNStepBound.lean` and `tests/lean/dist/Tutorial08RingNStepBound.lean` reference `ringN_step_bound`. No downstream theorem depends on it.
 
