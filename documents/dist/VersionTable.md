@@ -51,16 +51,20 @@ bundle's `env.json`; they never define or strengthen formal semantics
 All 25 `env.json` bundles on `fork/gpu-results` share `NVIDIA H800 PCIe`
 (`sm_90`), `nodes: 1` (omitted in the 5 earliest pre-node-field bundles),
 CUDA `12.6`, driver `565.57.01`, Python `3.11.17`, `Ubuntu 20.04.6 LTS`, and
-kernel `5.15.0-70-generic`. They partition into the five named environments
-of [GpuExchangeProtocol §9](../GpuExchangeProtocol.md#9-hardware-and-environments):
+kernel `5.15.0-70-generic`. They cover five of the seven named environments
+in [GpuExchangeProtocol §9](../GpuExchangeProtocol.md#9-hardware-and-environments):
 
 | Environment | `gpurun` pin | `torch` | `triton` | `triton_dist` | `tilelang` | `nvshmem_library` | `nvshmem_bindings` | Bundles (`fork/gpu-results`) |
 | --- | --- | --- | --- | --- | --- | --- | --- | ---: |
 | `triton` | `triton == 3.5.1` | `2.9.1+cu126` | `3.5.1` | `null` | `null` | `3.3.20` (early `env-check-triton-001`: `null`) | `null` | 6 |
+| `triton-3.7.1` | `triton == 3.7.1` (standalone, one GPU) | unobserved | unobserved | unobserved | unobserved | unobserved | unobserved | 0 |
 | `triton-dist` | `triton_dist` contains `git7908e4e` | `2.8.0+cu126` | `3.7.1` | `3.7.1+git7908e4ea` | `null` | `3.6.5` (early `env-check-triton-dist-001`: legacy `nvshmem: "0.3.0"`) | `0.3.0` | 10 |
+| `triton-dist-nvshmem-380` | `triton_dist` contains `git7908e4e` and `nvshmem_library == 3.8.0` | unobserved | unobserved | unobserved | unobserved | unobserved | unobserved | 0 |
 | `tilelang` | `tilelang` contains `git35850c0` | `2.9.1+cu126` | `3.5.1` | `null` | `0.1.15+cuda.git35850c06` | `3.3.20` | `null` | 2 |
 | `tilescale` | `tilelang` contains `git71e7145` | `2.9.1+cu126` | `3.5.1` | `null` | `0.0.2+cuda.git71e71457` | `3.3.20` | `null` | 1 |
 | `tilescale-deepep` | `tilelang` contains `git9ba8a60` | `2.9.1+cu126` | `3.5.1` | `null` | `0.1.7.post1+cuda.git9ba8a605` | `3.3.20` | `null` | 6 |
+
+The two zero-bundle rows are requested environments outside this observation set. The `triton-dist-nvshmem-380` row is reserved for [the 3.8.0 comparison](../../experiments/interp_gpu/batches/signal-wait-nvshmem-380-001/batch.json). The [3.6.5 rerun](../../experiments/interp_gpu/batches/signal-wait-nvshmem-365-002/batch.json) uses the existing `triton-dist` build. Both require independent header, device-code and host-library evidence under the [GPU setup instructions](../GpuRemoteAgentInstructions.md#one-time-setup).
 
 ## Verification
 

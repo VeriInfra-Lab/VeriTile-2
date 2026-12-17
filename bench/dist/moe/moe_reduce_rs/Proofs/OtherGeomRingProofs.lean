@@ -2296,3 +2296,44 @@ end
 #axiomsClean ringGeom_bf16_exact_coordinate
 
 end VeriTile.Bench.MoeReduceRS.OtherGeomRing
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_can_complete ⊆
+  [VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nChunks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nPerChunk,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.numRanks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.tokensPerRank,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.topk,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.ClearedRingFlags,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.RingPC,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringLaunch, VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.DistState, VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_implements_all ⊆
+  [VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nChunks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nPerChunk,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.numRanks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.tokensPerRank,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.topk,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.ClearedRingFlags,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.RingGeomPost,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.RingPC,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringLaunch,
+   VeriTile.Dist.Assumption.d4_ring_signal_fence_cumulative,
+   VeriTile.Dist.Assumption.d4_ring_signal_wait_acquire, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll, VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringGeom_completes ⊆
+  [VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nChunks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.nPerChunk,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.numRanks,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.tokensPerRank,
+   VeriTile.Bench.MoeReduceRS.OtherGeom.D4Geom.topk,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.ClearedRingFlags,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.RingPC,
+   VeriTile.Bench.MoeReduceRS.OtherGeomRing.ringLaunch,
+   VeriTile.Dist.Assumption.d4_ring_signal_fence_cumulative,
+   VeriTile.Dist.Assumption.d4_ring_signal_wait_acquire, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState, VeriTile.Dist.ShmemReach]

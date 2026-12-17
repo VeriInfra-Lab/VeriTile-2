@@ -9,7 +9,9 @@ import subprocess
 # environment name -> (module, text its version must contain, exact match)
 PINS = {
     'triton': ('triton', '3.5.1', True),
+    'triton-3.7.1': ('triton', '3.7.1', True),
     'triton-dist': ('triton_dist', 'git7908e4e', False),
+    'triton-dist-nvshmem-380': ('triton_dist', 'git7908e4e', False),
     'tilelang': ('tilelang', 'git35850c0', False),
     'tilescale': ('tilelang', 'git71e7145', False),
     'tilescale-deepep': ('tilelang', 'git9ba8a60', False),
@@ -88,6 +90,17 @@ def mismatches(requires, env):
         reasons.append(f"needs {max(wanted, 1)} GPU(s)" + (f' with sm_{sm}' if sm is not None else '')
                        + f"; found {[g.get('sm') for g in env.get('gpus', [])]}")
     name = requires.get('env')
+    if name == 'triton-3.7.1':
+        if wanted != 1:
+            reasons.append("triton-3.7.1 requires a single-GPU request")
+        # Triton-distributed bundles a patched Triton with the same release number.
+        if env.get('versions', {}).get('triton_dist') is not None:
+            reasons.append("triton-3.7.1 requires standalone Triton without triton-dist")
+    if name == 'triton-dist-nvshmem-380':
+        # This checks the library distribution, not the independently versioned bindings.
+        library = env.get('versions', {}).get('nvshmem_library')
+        if library != '3.8.0':
+            reasons.append(f"environment {name!r} pins nvshmem_library == 3.8.0; found {library}")
     if name is not None:
         if name not in PINS:
             reasons.append(f'unknown environment {name!r}')

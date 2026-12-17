@@ -1,13 +1,13 @@
 # Floating-point controls on H800
 
 These are the three GPU requests for [#1676](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1676).
-Measurements are pending. Only a return at the pinned request revision can supply them.
+All three have accepted H800 returns at request commit `9841961a8` (see the linked reports below).
 
-| Request | Cases | Comparison |
-| --- | ---: | --- |
-| [fp-fusion-001](../fp-fusion-001/batch.json) | 1,012 | Every GPU case from [seq-full-001](../seq-full-001/batch.json), once with the Triton default and once with `enable_fp_fusion=False`. |
-| [fp-dot-001](../fp-dot-001/batch.json) | 4 | Both normal and boundary inputs of `C2/chunk_bwd_dqkg`, each with default precision and explicit `input_precision="ieee"`. |
-| [fp-subnormal-001](../fp-subnormal-001/batch.json) | 1 | FP32 add, multiply, exponential and two dot precisions in the same launch. |
+| Request | Cases | Comparison | Report |
+| --- | ---: | --- | --- |
+| [fp-fusion-001](../fp-fusion-001/batch.json) | 1,012 | Every GPU case from [seq-full-001](../seq-full-001/batch.json), once with the Triton default and once with `enable_fp_fusion=False`. | [fp-fusion-001.md](../../reports/fp-fusion-001.md) ([#2021](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2021)) |
+| [fp-dot-001](../fp-dot-001/batch.json) | 4 | Both normal and boundary inputs of `C2/chunk_bwd_dqkg`, each with default precision and explicit `input_precision="ieee"`. | [fp-dot-001.md](../../reports/fp-dot-001.md) ([#2022](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2022)) |
+| [fp-subnormal-001](../fp-subnormal-001/batch.json) | 1 | FP32 add, multiply, exponential and two dot precisions in the same launch. | [fp-subnormal-001.md](../../reports/fp-subnormal-001.md) ([#2023](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2023)) |
 
 The fusion sweep covers the 506 inputs of 170 GPU-bound specializations. The
 55 unbound entries in [the binding inventory](../seq-full-001/bindings.json)
@@ -25,9 +25,11 @@ the syntax tree. Neither sweep attributes a discrepancy to a particular instruct
 From the repository root, `python3 experiments/interp_gpu/batches/fp-controls/controls.py --check`
 regenerates all three requests in memory and verifies their tracked copies.
 Dispatch each request separately under the [GPU exchange protocol](../../../../documents/GpuExchangeProtocol.md).
-Use Triton 3.5.1 on H800 and leave `TRITON_F32_DEFAULT` unset. The
-[backend options](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/third_party/nvidia/backend/compiler.py)
-and [dot keyword](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py)
+Use the standalone `triton-3.7.1` environment on one H800 and leave
+`TRITON_F32_DEFAULT` unset. The original `seq-full-001` evidence remains on
+Triton 3.5.1. The
+[backend options](https://github.com/triton-lang/triton/blob/f797708c0626e5f9840ca5b0a98790e2c7cb09ad/third_party/nvidia/backend/compiler.py#L117-L123)
+and [dot keyword](https://github.com/triton-lang/triton/blob/f797708c0626e5f9840ca5b0a98790e2c7cb09ad/python/triton/language/core.py#L2028-L2052)
 control different parts of compilation.
 
 - `env.json` records the Triton version. Each `meta.json` carries the requested

@@ -116,13 +116,36 @@ def report_topology(torch, group, outputs):
     return world, local
 
 
+def signal_wait(rank, ranks, inputs, outputs, launch):
+    """K3/K4 on two logical nodes (#1797). Reject a mismatched distribution before GPU work."""
+    from pathlib import Path
+    from gpurun.env import module_version
+    variants = {'original': '03-inter-node-allgather.py',
+                'fixed': '03-inter-node-allgather-fixed.py',
+                'chunked': '03-inter-node-allgather-chunked.py'}
+    requested = launch['nvshmem_library']
+    observed = module_version('nvidia-nvshmem-cu12')
+    if requested not in ('3.6.5', '3.8.0') or observed != requested:
+        raise ValueError(f'expected NVSHMEM package {requested}, found {observed}')
+    if (ranks != 4 or int(os.environ['WORLD_SIZE']) != ranks or int(os.environ['LOCAL_WORLD_SIZE']) != 2
+            or launch['kernel'] not in ('push_1d', 'push_2d')):
+        raise ValueError('expected 2 × 2 logical-node K3 or K4')
+    path = Path(__file__).resolve().parents[3] / 'bench/dist/tutorials/T03' / variants[launch['source']]
+    print(f'{path.name} with NVSHMEM package {observed}', flush=True)
+    _all_gather(rank, inputs, outputs, launch, path)
+
+
 def all_gather(rank, ranks, inputs, outputs, launch):
+    _all_gather(rank, inputs, outputs, launch, tutorial_file('03-inter-node-allgather.py'))
+
+
+def _all_gather(rank, inputs, outputs, launch, path):
     import torch
     from triton_dist.utils import (NVSHMEM_SIGNAL_DTYPE, finalize_distributed, initialize_distributed,
                                    nvshmem_barrier_all_on_stream, nvshmem_create_tensor, nvshmem_free_tensor_sync)
     group = initialize_distributed()  # selects GPU LOCAL_RANK; the torch process group over all ranks, then NVSHMEM
     world, local = report_topology(torch, group, outputs)
-    tutorial = definitions(tutorial_file('03-inter-node-allgather.py'))
+    tutorial = definitions(path)
 
     x = inputs['x']
     segment = x.numel() // world

@@ -1,0 +1,139 @@
+{
+  "protocol": 1,
+  "batch_id": "d1-receiver-wrap-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Ticket #1936. One GPU with about 40 GB free. Each test runs the pinned cp_from_recv_buf kernel in a fresh child, without communication or a peer barrier.",
+    "Both use BF16, H=2, MAX_M=2147482625, grid=(2,), num_warps=32 and int32 splits [count, 0]. The two counts straddle the signed limit for count + BLOCK_SIZE_M - 1.",
+    "rows gives signed offsets from each view. source, before and after contain BF16 pairs at those offsets. The output starts at -127 in both columns. Row zero tests the first copy before any large-index multiplication.",
+    "Inspect rows around 2^30 and negative guard rows separately. An int32 offset product can wrap in either case. The harness reserves 2^31 BF16 elements of headroom per allocation.",
+    "Only successful synchronized outputs are observations. Check each status independently. A timeout, compile or runtime fault, or unavailable environment provides no copy result."
+  ],
+  "tests": [
+    {
+      "id": "receiver/control",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d1-receiver-wrap-001/harness.py::run",
+      "launch": {
+        "count": 2147482624,
+        "hidden_dim": 2
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "rows",
+          "dtype": "int64",
+          "shape": [
+            12
+          ],
+          "sentinel": "0x8000000000000000"
+        },
+        {
+          "name": "splits",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "source",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            2
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "before",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            2
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "after",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            2
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "receiver/candidate",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d1-receiver-wrap-001/harness.py::run",
+      "launch": {
+        "count": 2147482625,
+        "hidden_dim": 2
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "rows",
+          "dtype": "int64",
+          "shape": [
+            12
+          ],
+          "sentinel": "0x8000000000000000"
+        },
+        {
+          "name": "splits",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "source",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            2
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "before",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            2
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "after",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            2
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    }
+  ]
+}

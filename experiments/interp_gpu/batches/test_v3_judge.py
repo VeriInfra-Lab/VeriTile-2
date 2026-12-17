@@ -61,6 +61,7 @@ def bindings(calls, rank):
     modules = runtime(calls)
     modules['triton'].cdiv.side_effect = lambda a, b: (a + b - 1) // b
     for key in ('nvshmem.bindings', 'nvshmem.bindings.nvshmem', 'triton_dist.kernels.nvidia.common_ops',
+                'triton_dist.language.extra.libshmem_device',
                 'triton_dist.language.extra.language_extra', 'triton_dist.profiler_utils'):
         parent, name = key.rsplit('.', 1)
         modules[key] = MagicMock()
