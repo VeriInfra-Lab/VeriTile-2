@@ -23,11 +23,11 @@ deterministically:
 - `control_anomaly`: > 0 stale initial-sentinel observations on
   `a22_signal_wait_acquire/with_post_wait_fence_control` (`role == "strong_control"`).
   With fences on both sides, a stale read there points to a litmus or platform
-  fault, not to A22's reader-side ordering (`ok=False`, `refuted=False`).
+  fault, not to A22's reader-side ordering (`ok=False`, `counterexample_observed=False`).
 - `protocol_error`: any non-initial-sentinel payload mismatch
   (`other_mismatch_cells > 0`, e.g., `-1` fill left by a reader that never
   loaded), warmup mismatch, trial/cell count mismatch, or config/topology/witness
-  invariant violation (`ok=False`, `refuted=False`).
+  invariant violation (`ok=False`, `counterexample_observed=False`).
 
 Usage:
     PYTHONPATH=scripts python3 experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-001/judge.py \\
@@ -481,7 +481,7 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
                 "gpu_status": status,
                 "observation": "skipped_env" if status == "skipped_env" else "non_ok_status",
                 "ok": False,
-                "refuted": False,
+                "counterexample_observed": False,
                 "errors": [f"{tid}: GPU status is {status!r} != 'ok'"],
                 "totals": {},
                 "first_witnesses": [],
@@ -530,15 +530,15 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
 
         if protocol_errors or tot_other_mismatch > 0 or tot_warmup_mismatch > 0:
             observation = "protocol_error"
-            refuted = False
+            counterexample_observed = False
             ok = False
         elif tot_stale_init == 0:
             observation = "observed_consistent"
-            refuted = False
+            counterexample_observed = False
             ok = True
         elif role == "strong_control":
             observation = "control_anomaly"
-            refuted = False
+            counterexample_observed = False
             ok = False
             protocol_errors.append(
                 f"{tid}: strong_control observed {tot_stale_init} stale initial-sentinel cell(s) "
@@ -547,10 +547,10 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
         else:
             observation = "observed_reordering"
             if role == "negative_control":
-                refuted = False
+                counterexample_observed = False
                 ok = True
             else:
-                refuted = True
+                counterexample_observed = True
                 ok = False
 
         platform = meta.get("platform", {})
@@ -564,7 +564,7 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
             "repeats": test["repeats"],
             "observation": observation,
             "ok": ok,
-            "refuted": refuted,
+            "counterexample_observed": counterexample_observed,
             "errors": protocol_errors,
             "totals": {
                 "trials_checked": tot_trials,

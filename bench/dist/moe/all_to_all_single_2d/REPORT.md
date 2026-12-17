@@ -147,6 +147,21 @@ no ordering edge to under signed §5.9 at `.ownRank`. The checked race
 exposes this gap in the model. It does not establish a race in the
 repaired source. Only the single call is signed.
 
+## Receiver ceiling candidate (#1936)
+
+The [pinned caller](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/test/nvidia/test_all_to_all_single_2d.py#L120-L128) allocates CUDA `int32` input splits and an output tensor with the same dtype via `zeros_like`. The exchange fills that tensor. The [benchmark](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/test/nvidia/test_all_to_all_single_2d.py#L132-L140) uses CPU lists for its torch reference and passes the original tensors to [forward](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/test/nvidia/test_all_to_all_single_2d.py#L49-L58). The [wrapper](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L161-L172) checks lengths without requiring a dtype. It [passes output_splits directly](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L186-L204) to the [receiver loads and ceiling division](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L95-L112). This establishes an int32 caller. Its random generator draws positive counts strictly below `M // WORLD_SIZE`, so the extreme pair below is synthetic.
+
+[Receive.host_skipped](Proofs/ReceiveHeight.lean) computes the launch shape from H using the six shifts of [Triton's helper](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/__init__.py#L72-L82) and D1:186–187. At H = 2 the width is 2 and the height is 1024. For W = 2 and MAX_M = 2³¹ − 1023, the [Lean client](../../../../tests/lean/dist/D1ReceiveHeight.lean) checks CTA zero on splits `[count, 0]`.
+
+The [one-device batch](../../../../experiments/interp_gpu/batches/d1-receiver-wrap-001/batch.json) launches the pinned receiver directly on one H800 with the optional barrier disabled. The two-slot test bypasses the wrapper, its default intra-node selection and transport. The [coordinator’s judgment on #2004](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2004#issuecomment-7797975073) confirms the predicted skip for this synthetic split. The [result bundle](https://github.com/VeriInfra-Lab/VeriTile-2/tree/782590b36f18b4176a9f1149e8bc9a13792364c9/results/d1-receiver-wrap-001) records twelve sampled rows per case after synchronization.
+
+| count | Compiled model | H800 observation |
+| --- | --- | --- |
+| 2³¹ − 1024 | The loop header gives 2097151 iterations. | Row zero changed from (−127, −127) to (1, 2). The expected destinations at the sign boundary and last valid row stayed unchanged. |
+| 2³¹ − 1023 | The signed numerator wraps. The bound is −2097152. The CTA finishes with memory unchanged, including output word zero (−127 with source 1). | All twelve samples remained unchanged, including (−127, −127) at row zero. |
+
+The control also shows a separate placement effect. Row 2³⁰ − 1 copied correctly. Rows 2³⁰ and 2³¹ − 1025 retained the sentinel. At the corresponding negative offsets, rows −2³⁰ and −1025 received the values from the source padding at those offsets. This is consistent with signed 32-bit `row × H` wrapping in both views, outside the `ReceiveWhole` address bounds. The [judge](../../../../experiments/interp_gpu/batches/d1-receiver-wrap-001/judge.py) treats these samples as informational. The observation is uncounted and does not change the skip verdict. The hardware evidence covers only the probes in this direct launch.
+
 ## Reproduction and scope
 
 From the repository root run:
@@ -161,7 +176,7 @@ lake build bench.dist.moe.all_to_all_single_2d.Kernels \
   bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse \
   bench.dist.moe.all_to_all_single_2d.Proofs.Negatives \
   bench.dist.moe.all_to_all_single_2d.Contract \
-  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1ReuseCut
+  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1ReuseCut tests.lean.dist.D1ReceiveHeight
 python3 -B scripts/check_docs.py
 python3 -B scripts/check_counting_edges.py
 python3 -B scripts/check_ledger_summary.py

@@ -40,9 +40,10 @@ def Fresh (width : Nat) (s : Config Cursor) (t : Nat) : Prop :=
   s.pc (lane t) = some (.ready (start 32)) ∧
   (s.mem.view (lane t)).regs = (initial width).regs
 
-def Parked (x : Input) (s : Config Cursor) (w i : Fin 32) : Prop :=
+def Parked (width : Nat) (x : Input) (s : Config Cursor) (w i : Fin 32) : Prop :=
   s.pc (lane (tid w i)) = some (.ready barrier) ∧
-  (s.mem.view (lane (tid w i))).regs .int [] dest = some (Tile.scalar (total (x w) i.val))
+  (s.mem.view (lane (tid w i))).regs .int [] dest = some (Tile.scalar (total (x w) i.val)) ∧
+  ∃ b : BlockState, (s.mem.view (lane (tid w i))).regs = b.regs ∧ RowRegs Bool.false width (tid w i) b
 
 def Others (t : Nat) (s f : Config Cursor) : Prop :=
   ∀ j, j ≠ t → f.pc (lane j) = s.pc (lane j) ∧
@@ -60,12 +61,12 @@ def Effect (width : Nat) (x : Input) (w i : Fin 32) (s f : Config Cursor) : Prop
 structure Inv (width : Nat) (x : Input) (j : Nat) (s : Config Cursor) : Prop where
   inputs : Inputs width x s.mem
   future : ∀ t < 1024, j ≤ t → Fresh width s t
-  passed : ∀ w i, tid w i < j → Parked x s w i
+  passed : ∀ w i, tid w i < j → Parked width x s w i
   stored : ∀ w : Fin 32, w.val * 32 + width ≤ j →
     s.mem.cell (slotAddr w) = .of .int (total (x w) width)
 
 theorem Inv.advance {width : Nat} {x : Input} {w i : Fin 32} {s f : Config Cursor}
-    (hw : 16 ≤ width ∧ width ≤ 32) (prev : Inv width x (tid w i) s) (park : Parked x f w i)
+    (hw : 16 ≤ width ∧ width ≤ 32) (prev : Inv width x (tid w i) s) (park : Parked width x f w i)
     (other : Others (tid w i) s f) (mem : Effect width x w i s f) :
     Inv width x (tid w i + 1) f := by
   constructor

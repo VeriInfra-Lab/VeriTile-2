@@ -249,17 +249,15 @@ def run(rank, ranks, inputs, outputs, launch):
 
     import torch
     import triton
-    import triton_dist.utils as td_utils
-    from triton_dist.utils import (
-        NVSHMEM_SIGNAL_DTYPE,
-        finalize_distributed,
-        initialize_distributed,
-        nvshmem_barrier_all_on_stream,
-        nvshmem_create_tensor,
-        nvshmem_free_tensor_sync,
-    )
 
+    td_utils = importlib.import_module("triton_dist.utils")
     verify_pinned_module(td_utils, UTILS_SHA256, "triton_dist/utils.py")
+    NVSHMEM_SIGNAL_DTYPE = td_utils.NVSHMEM_SIGNAL_DTYPE
+    finalize_distributed = td_utils.finalize_distributed
+    initialize_distributed = td_utils.initialize_distributed
+    nvshmem_barrier_all_on_stream = td_utils.nvshmem_barrier_all_on_stream
+    nvshmem_create_tensor = td_utils.nvshmem_create_tensor
+    nvshmem_free_tensor_sync = td_utils.nvshmem_free_tensor_sync
     if variant == "fixed":
         mod = load_pinned_module(
             T04_FIXED_PATH,

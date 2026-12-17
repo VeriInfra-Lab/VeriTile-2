@@ -1,0 +1,1701 @@
+{
+  "protocol": 1,
+  "batch_id": "moe-a2a-002",
+  "mode": "dist",
+  "supersedes": "moe-a2a-001",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 900,
+  "notes": [
+    "Issue #1976 (supersedes moe-a2a-001 from #1942 / #1961; owner list 40 item 16, owner list 39 decision 6, DL-52 in #1929; Refs #1942, #1961, #1929, #1922): fixes only the harness installed-submodule loading defect in moe-a2a-001/harness.py (loading triton_dist submodules via importlib.import_module so a same-named function exported on triton_dist.kernels.nvidia cannot shadow the submodule) while keeping all 12 tests, inputs, shapes, source SHA-256 pins, timeout, repeats, judge rules, and predicted verdicts unchanged on one NVLink pair (sm_90, gpus=2, nodes=1, env=triton-dist at 7908e4ea), with normal and boundary exact-integer payloads (no floating-point claim; FP belongs to #1677-#1691), 3 fresh repeats per test, and 2 consecutive context-reused rounds per repeat.",
+    "Matching repeats do not show race freedom. A single-host NVLink run observes only specific hardware schedules and cannot rule out missing completion edges, cross-round buffer overwrite races, or out-of-bounds accesses absorbed into CUDA allocator slabs.",
+    "D1 logical-nodes boundary: bench/dist/moe/all_to_all_single_2d/all_to_all_single_2d.py (original) chooses IS_INTRA_NODE = (world_size <= local_world_size) at D1:180-185, while create_all_to_all_single_2d_context (D1:145-158) hardcodes local_world_size=8. The harness constructs AllToAllSingle2DContext(..., local_world_size=LOCAL_WORLD_SIZE) directly so triton-dist-logical-nodes (logical_nodes=2, LOCAL_WORLD_SIZE=1) exercises IS_INTRA_NODE=False on both original and repaired D1, while triton-dist (LOCAL_WORLD_SIZE=2) exercises original IS_INTRA_NODE=True (K11 under A8) vs repaired unconditional IS_INTRA_NODE=False. Logical-node runs on one NVLink pair cover control flow only and cannot exercise physical inter-host NIC/RDMA/IBGDA transport; NVSHMEM still uses P2P/NVLink on one host, and per the 2026-12-04 owner decision (list bh option (ii), PrimitiveSources.md host_barrier_on_stream) the signed model makes no source-level claim on NVSHMEMI_JOB_GPU_LDST direct load/store runs.",
+    "Predicted verdicts for original tests (references in documents/TargetLedger.md D1/D2 rows and bench/dist/moe/*/REPORT.md): (1) d1/original/one_node/{normal,boundary}: pass or mismatch (flaky/payload) \u2014 D1 findings 1 & 2 (D1:67, 93-94, 174-205; Proofs/Negatives.lean missing_trailing_barrier_defects, NoTrail.missing_trailing_barrier_not_drf; K11 reused across 2 rounds under A8; #664 risk R4); (2) d1/original/logical_nodes/{normal,boundary}: pass or mismatch (flaky/payload) \u2014 D1 finding 2 (IS_INTRA_NODE=False issues mid barrier D1:185 but omits trailing barrier between rounds; Proofs/Negatives.lean missing_trailing_barrier_defects); (3) d2/original/normal (MAJOR_ALIGN=1): pass \u2014 flat scan is in the signed D2 domain (A8 K11, A9 cooperative grid_size=2), while missing quiet after D2:291 (E-NV6/D7 undocumented reliance) and inter-round send_data retention remain unproved; (4) d2/original/boundary (ne=3, MAJOR_ALIGN=4): runtime_error or slab-absorbed pass \u2014 #1530/#1627 (Proofs/AlignedLaunch.lean, check_aligned_indices.py): partial_sum_buf[2] is smaller than total_tiles=3 (valid warp 2 writes partial_sum_ptr[2] out-of-bounds) and idle warps 3..31 lack is_valid_tile at D2:139 (reading partial_sum_ptr[2..30] and writing local_offset_buf[6..63] out-of-bounds; PyTorch 512-byte CUDA slabs may absorb the writes unless trapped or sanitized).",
+    "Predicted verdicts for repaired tests: d1/fixed/{one_node,logical_nodes}/{normal,boundary} (all_to_all_single_2d_fixed.py L183-184, L204; signed Contract.single_call_correct, unsigned model-level Contract.two_call_reuse_correct) and d2/aligned/{normal,boundary} (all_to_all_vdev_2d_offset_aligned.py L142, L533-556, L572, L593; TargetLedger 'Separate D2 aligned-scan variant (#1627)') are predicted to pass with exact reference equality and bit-identical repeats; matching repeats do not show race freedom.",
+    "Every test records the 10-element int32 launch_mode vector matching moe-coop-launch-002. All judging happens on the development side via experiments/interp_gpu/batches/moe-a2a-002/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "d1/original/one_node/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D1",
+        "variant": "original",
+        "rounds": 2,
+        "hidden_dim": 64,
+        "max_m": 16,
+        "num_sm": 2,
+        "max_out_rows": 8,
+        "splits_r0": [
+          [
+            3,
+            5
+          ],
+          [
+            5,
+            3
+          ]
+        ],
+        "splits_r1": [
+          [
+            6,
+            2
+          ],
+          [
+            2,
+            6
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1101,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "173c8b24505734a079255444eecf5366c4e93801ec00d546061436f8530dfec1"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1102,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "e5d4562788684f7a4d23c733d01bdbc2141caa6c18003b346303686bfa90e2b1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "copy_launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d1_path",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "assumptions": [
+        "A8"
+      ]
+    },
+    {
+      "id": "d1/original/one_node/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D1",
+        "variant": "original",
+        "rounds": 2,
+        "hidden_dim": 48,
+        "max_m": 16,
+        "num_sm": 1,
+        "max_out_rows": 8,
+        "splits_r0": [
+          [
+            0,
+            5
+          ],
+          [
+            3,
+            2
+          ]
+        ],
+        "splits_r1": [
+          [
+            4,
+            1
+          ],
+          [
+            2,
+            3
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            5,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 1111,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "c7039787f590b696d7c418e8fb17ea1c5b8248f7e678778f3413627afcfee719"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            5,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 1112,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "0a479d141d549e5f4e3f07b42cc6a03405d7f4e623be70dee95e2d5abc0c40ec"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "copy_launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d1_path",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "assumptions": [
+        "A8"
+      ]
+    },
+    {
+      "id": "d1/original/logical_nodes/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D1",
+        "variant": "original",
+        "rounds": 2,
+        "hidden_dim": 64,
+        "max_m": 16,
+        "num_sm": 2,
+        "max_out_rows": 8,
+        "splits_r0": [
+          [
+            3,
+            5
+          ],
+          [
+            5,
+            3
+          ]
+        ],
+        "splits_r1": [
+          [
+            6,
+            2
+          ],
+          [
+            2,
+            6
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1101,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "173c8b24505734a079255444eecf5366c4e93801ec00d546061436f8530dfec1"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1102,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "e5d4562788684f7a4d23c733d01bdbc2141caa6c18003b346303686bfa90e2b1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "copy_launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d1_path",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "repeats": 3,
+      "logical_nodes": 2
+    },
+    {
+      "id": "d1/original/logical_nodes/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D1",
+        "variant": "original",
+        "rounds": 2,
+        "hidden_dim": 48,
+        "max_m": 16,
+        "num_sm": 1,
+        "max_out_rows": 8,
+        "splits_r0": [
+          [
+            0,
+            5
+          ],
+          [
+            3,
+            2
+          ]
+        ],
+        "splits_r1": [
+          [
+            4,
+            1
+          ],
+          [
+            2,
+            3
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            5,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 1111,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "c7039787f590b696d7c418e8fb17ea1c5b8248f7e678778f3413627afcfee719"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            5,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 1112,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "0a479d141d549e5f4e3f07b42cc6a03405d7f4e623be70dee95e2d5abc0c40ec"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "copy_launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d1_path",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "repeats": 3,
+      "logical_nodes": 2
+    },
+    {
+      "id": "d1/fixed/one_node/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D1",
+        "variant": "fixed",
+        "rounds": 2,
+        "hidden_dim": 64,
+        "max_m": 16,
+        "num_sm": 2,
+        "max_out_rows": 8,
+        "splits_r0": [
+          [
+            3,
+            5
+          ],
+          [
+            5,
+            3
+          ]
+        ],
+        "splits_r1": [
+          [
+            6,
+            2
+          ],
+          [
+            2,
+            6
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1101,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "173c8b24505734a079255444eecf5366c4e93801ec00d546061436f8530dfec1"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1102,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "e5d4562788684f7a4d23c733d01bdbc2141caa6c18003b346303686bfa90e2b1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "copy_launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d1_path",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d1/fixed/one_node/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D1",
+        "variant": "fixed",
+        "rounds": 2,
+        "hidden_dim": 48,
+        "max_m": 16,
+        "num_sm": 1,
+        "max_out_rows": 8,
+        "splits_r0": [
+          [
+            0,
+            5
+          ],
+          [
+            3,
+            2
+          ]
+        ],
+        "splits_r1": [
+          [
+            4,
+            1
+          ],
+          [
+            2,
+            3
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            5,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 1111,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "c7039787f590b696d7c418e8fb17ea1c5b8248f7e678778f3413627afcfee719"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            5,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 1112,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "0a479d141d549e5f4e3f07b42cc6a03405d7f4e623be70dee95e2d5abc0c40ec"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "copy_launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d1_path",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d1/fixed/logical_nodes/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D1",
+        "variant": "fixed",
+        "rounds": 2,
+        "hidden_dim": 64,
+        "max_m": 16,
+        "num_sm": 2,
+        "max_out_rows": 8,
+        "splits_r0": [
+          [
+            3,
+            5
+          ],
+          [
+            5,
+            3
+          ]
+        ],
+        "splits_r1": [
+          [
+            6,
+            2
+          ],
+          [
+            2,
+            6
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1101,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "173c8b24505734a079255444eecf5366c4e93801ec00d546061436f8530dfec1"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1102,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "e5d4562788684f7a4d23c733d01bdbc2141caa6c18003b346303686bfa90e2b1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "copy_launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d1_path",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "repeats": 3,
+      "logical_nodes": 2
+    },
+    {
+      "id": "d1/fixed/logical_nodes/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D1",
+        "variant": "fixed",
+        "rounds": 2,
+        "hidden_dim": 48,
+        "max_m": 16,
+        "num_sm": 1,
+        "max_out_rows": 8,
+        "splits_r0": [
+          [
+            0,
+            5
+          ],
+          [
+            3,
+            2
+          ]
+        ],
+        "splits_r1": [
+          [
+            4,
+            1
+          ],
+          [
+            2,
+            3
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            5,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 1111,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "c7039787f590b696d7c418e8fb17ea1c5b8248f7e678778f3413627afcfee719"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            5,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 1112,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "0a479d141d549e5f4e3f07b42cc6a03405d7f4e623be70dee95e2d5abc0c40ec"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "copy_launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d1_path",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "repeats": 3,
+      "logical_nodes": 2
+    },
+    {
+      "id": "d2/original/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D2",
+        "variant": "original",
+        "rounds": 2,
+        "ne": 2,
+        "k": 4,
+        "token_len": 64,
+        "major_align": 1,
+        "grid_size": 2,
+        "overflow_factor": 2,
+        "max_out_tokens": 12,
+        "splits_r0": [
+          [
+            [
+              2,
+              1
+            ],
+            [
+              3,
+              2
+            ]
+          ],
+          [
+            [
+              1,
+              3
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        ],
+        "splits_r1": [
+          [
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ]
+          ],
+          [
+            [
+              3,
+              1
+            ],
+            [
+              1,
+              3
+            ]
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 2101,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "8908292afb9065cca6682192052936da8bc279145216e33cbbe73e92d6372336"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 2102,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "cd2bb386bca962c9b4d35b87240f8a87e546ea156bd09bb60de7d1e0295c2258"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d2_meta",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r0",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r1",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d2/original/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D2",
+        "variant": "original",
+        "rounds": 2,
+        "ne": 3,
+        "k": 4,
+        "token_len": 64,
+        "major_align": 4,
+        "grid_size": 2,
+        "overflow_factor": 2,
+        "max_out_tokens": 16,
+        "splits_r0": [
+          [
+            [
+              0,
+              1,
+              2
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          [
+            [
+              0,
+              2,
+              1
+            ],
+            [
+              2,
+              1,
+              0
+            ]
+          ]
+        ],
+        "splits_r1": [
+          [
+            [
+              2,
+              1,
+              0
+            ],
+            [
+              0,
+              2,
+              1
+            ]
+          ],
+          [
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              0,
+              1,
+              2
+            ]
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            6,
+            64
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 2111,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "c65ce07738872540be37ec7f3a826f2ed8059e4f63e6e05b13e41225bd89942c"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            6,
+            64
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 2112,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "80c012ed4ee21e592d546a2a34cd5cffd29e9dc7775706ce96fac9bd4d63ee58"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d2_meta",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r0",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r1",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d2/aligned/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D2",
+        "variant": "aligned",
+        "rounds": 2,
+        "ne": 2,
+        "k": 4,
+        "token_len": 64,
+        "major_align": 1,
+        "grid_size": 2,
+        "overflow_factor": 2,
+        "max_out_tokens": 12,
+        "splits_r0": [
+          [
+            [
+              2,
+              1
+            ],
+            [
+              3,
+              2
+            ]
+          ],
+          [
+            [
+              1,
+              3
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        ],
+        "splits_r1": [
+          [
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ]
+          ],
+          [
+            [
+              3,
+              1
+            ],
+            [
+              1,
+              3
+            ]
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 2101,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "8908292afb9065cca6682192052936da8bc279145216e33cbbe73e92d6372336"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 2102,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "cd2bb386bca962c9b4d35b87240f8a87e546ea156bd09bb60de7d1e0295c2258"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d2_meta",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r0",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r1",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "d2/aligned/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-002/harness.py::run",
+      "launch": {
+        "row": "D2",
+        "variant": "aligned",
+        "rounds": 2,
+        "ne": 3,
+        "k": 4,
+        "token_len": 64,
+        "major_align": 4,
+        "grid_size": 2,
+        "overflow_factor": 2,
+        "max_out_tokens": 16,
+        "splits_r0": [
+          [
+            [
+              0,
+              1,
+              2
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          [
+            [
+              0,
+              2,
+              1
+            ],
+            [
+              2,
+              1,
+              0
+            ]
+          ]
+        ],
+        "splits_r1": [
+          [
+            [
+              2,
+              1,
+              0
+            ],
+            [
+              0,
+              2,
+              1
+            ]
+          ],
+          [
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              0,
+              1,
+              2
+            ]
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            6,
+            64
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 2111,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "c65ce07738872540be37ec7f3a826f2ed8059e4f63e6e05b13e41225bd89942c"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            6,
+            64
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 2112,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "80c012ed4ee21e592d546a2a34cd5cffd29e9dc7775706ce96fac9bd4d63ee58"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d2_meta",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r0",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r1",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    }
+  ]
+}
