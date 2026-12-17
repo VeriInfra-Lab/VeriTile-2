@@ -6,6 +6,7 @@ checks are a harness-level difference from SeqLaunch.lean's pure GEMM phase.
 """
 from contextlib import nullcontext
 from hashlib import sha256
+import importlib
 import importlib.util
 import os
 from pathlib import Path
@@ -43,8 +44,12 @@ def _validate(torch, rank, ranks, inputs, outputs, launch):
 def run(rank, ranks, inputs, outputs, launch, *, timer=None):
     import torch
     import triton
-    from triton_dist.utils import (finalize_distributed, initialize_distributed, nvshmem_barrier_all_on_stream,
-                                   nvshmem_create_tensor, nvshmem_free_tensor_sync)
+    td_utils = importlib.import_module('triton_dist.utils')
+    finalize_distributed = td_utils.finalize_distributed
+    initialize_distributed = td_utils.initialize_distributed
+    nvshmem_barrier_all_on_stream = td_utils.nvshmem_barrier_all_on_stream
+    nvshmem_create_tensor = td_utils.nvshmem_create_tensor
+    nvshmem_free_tensor_sync = td_utils.nvshmem_free_tensor_sync
 
     _validate(torch, rank, ranks, inputs, outputs, launch)
     t07 = _tutorial()
