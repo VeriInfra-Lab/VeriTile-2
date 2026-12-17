@@ -27,7 +27,8 @@ private theorem unchanged {width : Nat} {x : Input} {w i : Fin 32} {s f : Config
 
 /-- A lane's full contribution to the first barrier. Each issued event
 takes two scheduler choices, including the preceding local segment. -/
-theorem visit {A : Nat} (ha : 1 < A) {width : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor}
+theorem visit {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor}
     (h : Domain width x) (w i : Fin 32)
     (clean : Clean (kernel A x cells) s (tid w i)) (prev : Inv A width x (tid w i) s) :
     ∃ cs f, Run (kernel A x cells) s cs f ∧
@@ -46,7 +47,7 @@ theorem visit {A : Nat} (ha : 1 < A) {width : Nat} {x : Input} {cells : CellWrit
       obtain ⟨n,mid,cn,pn,regn,others',value,rest⟩ :=
         write (w := w) cm pm result frame'
       have hit := AlignedArrival.after_store (cta := cta) (n := 2) (by decide) ht
-        Bool.false "loc" "psum" A storage (AlignedOracle.oracle Bool.false x A)
+        Bool.false "loc" "psum" A storage reading.values
         (slotAddr w) (total (x w) width) [] (n.mem.view (lane (tid w i)))
       obtain ⟨f,right,cf,pf,regf,others'',cells'⟩ := arrive cn pn (.inl rfl) hit rfl
       refine ⟨_,f,append left (append mid right),cf,prev.advance h.range ⟨pf,?_⟩

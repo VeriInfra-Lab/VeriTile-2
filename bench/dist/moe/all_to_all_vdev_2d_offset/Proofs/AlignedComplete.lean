@@ -23,7 +23,8 @@ private theorem remains_idle {l : Launch Cursor} {s f : Config Cursor} {cs : Sch
       · exact (Function.update_of_ne eq _ _).trans idle
     | deliver => exact idle
 
-private theorem retired {A : Nat} {x : Input} {cw : CellWrites} {m : DistState} {cs} {f : Config Cursor}
+private theorem retired {A : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cw : CellWrites} {m : DistState} {cs} {f : Config Cursor}
     (run : Run (kernel A x cw) ((kernel A x cw).initial m) cs f)
     (cl : Clean (kernel A x cw) f 2048) (stopped : ∀ t < 1024, f.pc (lane t) = none) :
     Complete f := by
@@ -44,7 +45,8 @@ private theorem retired {A : Nat} {x : Input} {cw : CellWrites} {m : DistState} 
 
 /-- Both waits and the terminal state belong to one schedule. No
 hardware or arbitrary interleaving property is asserted. -/
-theorem complete_scan {A : Nat} (ha : 1 < A) {m : DistState} {x : Input} {width : Nat} {counts : Nat → Nat}
+theorem complete_scan {A : Nat} (ha : 1 < A) {m : DistState} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {width : Nat} {counts : Nat → Nat}
     (cells : CellWrites) (h : Domain width x) (mc : Represents width counts x)
     (head : AlignedBounds.Headroom A width counts) (init : Entry width x m) :
     let l := kernel A x cells
@@ -71,16 +73,19 @@ theorem complete_scan {A : Nat} (ha : 1 < A) {m : DistState} {x : Input} {width 
 /-- Composition for a receiver whose output counts match the batch.
 The scan is local to rank zero in a two-rank launch. The layout
 parameters describe the input table, independently of this launch. -/
-theorem complete_offsets {A : Nat} (ha : 1 < A) (p : Route) (input : Nat → Nat → Nat) (d : Nat)
-    {m : DistState} {x : Input} (cells : CellWrites) (h : Domain p.M x)
+theorem complete_offsets_with_waits {A : Nat} (ha : 1 < A) (p : Route) (input : Nat → Nat → Nat) (d : Nat)
+    {m : DistState} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] (cells : CellWrites) (h : Domain p.M x)
     (hn : p.nsplits = 32 * p.M) (mc : Represents p.M (p.outSplits input d) x)
     (head : AlignedBounds.Headroom A p.M (p.outSplits input d)) (init : Entry p.M x m) :
     let l := kernel A x cells
-    ∃ cs f, Run l (l.initial m) cs f ∧ Complete f ∧
+    ∃ cs s ds u es f, Run l (l.initial m) cs s ∧ (∀ t < 1024, Waited s t) ∧
+      Run l s ds u ∧ (∀ t < 1024, Waited2 u t) ∧ Run l u es f ∧ Complete f ∧
       ∀ k < p.nsplits, f.mem.cell ⟨.global 0,"loc",k⟩ =
         .of .int (p.localOffSpec A input d k : Int) := by
-  obtain ⟨_,_,_,_,_,f,a,_,b,_,c,done,_,_,_,stored⟩ := complete_scan ha cells h mc head init
-  refine ⟨_,f,append a (append b c),done,?_⟩
+  obtain ⟨cs,s,ds,u,es,f,a,one,b,two,c,done,_,_,_,stored⟩ :=
+    complete_scan ha cells h mc head init
+  refine ⟨cs,s,ds,u,es,f,a,one,b,two,c,done,?_⟩
   intro k hk
   rw [hn] at hk
   have pos : 0 < p.M := lt_of_lt_of_le (by decide : 0 < 16) h.range.1
@@ -92,6 +97,27 @@ theorem complete_offsets {A : Nat} (ha : 1 < A) (p : Route) (input : Nat → Nat
   unfold outputAddr at result
   rw [eq] at result
   simpa only [Route.localOffSpec, if_neg (not_le.mpr ha)] using result
+
+theorem complete_offsets {A : Nat} (ha : 1 < A) (p : Route) (input : Nat → Nat → Nat) (d : Nat)
+    {m : DistState} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] (cells : CellWrites) (h : Domain p.M x)
+    (hn : p.nsplits = 32 * p.M) (mc : Represents p.M (p.outSplits input d) x)
+    (head : AlignedBounds.Headroom A p.M (p.outSplits input d)) (init : Entry p.M x m) :
+    let l := kernel A x cells
+    ∃ cs f, Run l (l.initial m) cs f ∧ Complete f ∧
+      ∀ k < p.nsplits, f.mem.cell ⟨.global 0,"loc",k⟩ =
+        .of .int (p.localOffSpec A input d k : Int) := by
+  obtain ⟨_,_,_,_,_,f,a,_,b,_,c,done,result⟩ :=
+    complete_offsets_with_waits ha p input d cells h hn mc head init
+  exact ⟨_,f,append a (append b c),done,result⟩
+
+#axiomsClean complete_offsets_with_waits
+/--
+info: Trust assumptions used by complete_offsets_with_waits:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions complete_offsets_with_waits
 
 #axiomsClean remains_idle
 /--

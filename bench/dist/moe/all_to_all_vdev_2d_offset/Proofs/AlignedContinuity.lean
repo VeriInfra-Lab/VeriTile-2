@@ -31,7 +31,8 @@ theorem to_second {s : BlockState} {w i : Fin 32}
 /-- A single history supplies the wait and control fields for every
 thread. In particular no assumption is made about the five bindings at
 the second phase entry. -/
-theorem released_controls {A : Nat} {m : DistState} (ha : 1 < A) (cells : CellWrites) (h : Domain width x)
+theorem released_controls {A : Nat}
+    [reading : AlignedOracle.Reading Bool.false A x] {m : DistState} (ha : 1 < A) (cells : CellWrites) (h : Domain width x)
     (init : Entry width x m) :
     let l := kernel A x cells
     ∃ cs f, Run l (l.initial m) cs f ∧ Clean l f 1024 ∧ Inputs width x f.mem ∧
@@ -60,7 +61,8 @@ theorem released_controls {A : Nat} {m : DistState} (ha : 1 < A) (cells : CellWr
 
 /-- Consecutive runs with the same middle configuration. Every final
 partial slot and each lane's local exclusive prefix coexist. -/
-theorem through_rows {A : Nat} {m : DistState} (ha : 1 < A) (cells : CellWrites) (h : Domain width x)
+theorem through_rows {A : Nat}
+    [reading : AlignedOracle.Reading Bool.false A x] {m : DistState} (ha : 1 < A) (cells : CellWrites) (h : Domain width x)
     (mc : Represents width counts x) (head : AlignedBounds.Headroom A width counts)
     (init : Entry width x m) :
     let l := kernel A x cells

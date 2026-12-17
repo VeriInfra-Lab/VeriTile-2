@@ -44,7 +44,8 @@ private theorem stored_arrival {A : Nat} (o : WarpPremiseOracle) {t : Nat} (ht :
 
 /-- The two scheduler choices commit exactly one arrival, retaining
 the exclusive target, other lanes' registers and all memory cells. -/
-theorem arrive2 {A : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor} {j : Nat}
+theorem arrive2 {A : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor} {j : Nat}
     (clean : Clean (kernel A x cells) s j) (w i : Fin 32)
     (ready : if w.val = 0 then s.pc (lane (tid w i)) = some (.ready (afterSecondStore A))
       else SecondInput w i (s.mem.view (lane (tid w i))) ∧
@@ -54,7 +55,7 @@ theorem arrive2 {A : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor} {
       carried Bool.false (f.mem.view (lane (tid w i))).regs =
         carried Bool.false (s.mem.view (lane (tid w i))).regs ∧
       Others (tid w i) s f ∧ f.mem.cell = s.mem.cell := by
-  let o := AlignedOracle.oracle Bool.false x A
+  let o := reading.values
   by_cases zero : w.val = 0
   · rw [if_pos zero] at ready
     have lt : tid w i < 32 := by unfold tid; omega

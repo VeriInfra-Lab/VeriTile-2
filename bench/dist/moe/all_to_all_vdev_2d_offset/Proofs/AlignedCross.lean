@@ -29,7 +29,8 @@ structure Passing (A : Nat) (s f : Config Cursor) (k : Nat) : Prop where
 theorem split_tid (t : Nat) (ht : t < 1024) : ∃ w i, t = tid w i :=
   ⟨⟨t / 32, by omega⟩, ⟨t % 32, by omega⟩, by simp only [tid]; omega⟩
 
-theorem cross {A width : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor}
+theorem cross {A width : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor}
     (clean : Clean (kernel A x cells) s 1024) (inv : Inv A width x 1024 s)
     (k : Nat) (hk : k ≤ 1024) :
     ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f 1024 ∧ Passing A s f k := by

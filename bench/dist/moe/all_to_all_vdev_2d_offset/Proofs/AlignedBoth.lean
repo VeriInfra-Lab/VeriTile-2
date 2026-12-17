@@ -18,7 +18,8 @@ set_option maxHeartbeats 1400000
 open AlignedFire (Clean)
 open OffsetLayout
 
-theorem second_barrier {A : Nat} {m : DistState} {x : Input} {width : Nat} {counts : Nat → Nat}
+theorem second_barrier {A : Nat} {m : DistState} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {width : Nat} {counts : Nat → Nat}
     (ha : 1 < A) (cells : CellWrites) (h : Domain width x) (mc : Represents width counts x)
     (head : AlignedBounds.Headroom A width counts) (init : Entry width x m) :
     let l := kernel A x cells

@@ -34,7 +34,8 @@ theorem early_wait {l : Launch Cursor} {s : Config Cursor} {j t : Nat}
 set_option maxHeartbeats 1400000 in
 /-- At the threshold, issue and fire the actual acquire for this lane.
 The counter and data stay unchanged. Other lanes retain their cursors. -/
-theorem pass {A : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor} {t : Nat}
+theorem pass {A : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor} {t : Nat}
     (ht : t < 1024) (pc : s.pc (lane t) = some (.ready (barrier A)))
     (clean : AlignedFire.Clean (kernel A x cells) s 1024) :
     ∃ f rs ws, Run (kernel A x cells) s [.agent (lane t), .agent (lane t)] f ∧
@@ -44,7 +45,7 @@ theorem pass {A : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor} {t :
       (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs ∧
       Others t s f ∧ f.pc (lane t) = some (.ready (released A)) := by
   let l := kernel A x cells
-  let o := AlignedOracle.oracle Bool.false x A
+  let o := reading.values
   let e := (pending cta).head.emission (lane t)
   have prog : l.program (lane t) = agentProgramLocal (args cta 2 o t) := rfl
   have cut : (barrier A).prepare (args cta 2 o t) (s.mem.view (lane t)) =

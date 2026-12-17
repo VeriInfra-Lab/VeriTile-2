@@ -21,7 +21,8 @@ private structure Passing2 (A : Nat) (s f : Config Cursor) (k : Nat) : Prop wher
 /-- A run from the full arrival count with every lane at its second
 barrier. The history contains each fired acquire and all registers
 and memory cells are preserved through this crossing. -/
-theorem cross2 {A : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor}
+theorem cross2 {A : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor}
     (clean : Clean (kernel A x cells) s 2048)
     (ready : ∀ t < 1024, s.pc (lane t) = some (.ready (barrier2 A t))) :
     ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f 2048 ∧

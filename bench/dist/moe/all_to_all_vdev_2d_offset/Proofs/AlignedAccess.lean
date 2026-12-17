@@ -16,7 +16,8 @@ open AlignedFire (Clean)
 set_option maxRecDepth 16000
 set_option maxHeartbeats 1400000
 
-variable {A : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor} {t j : Nat}
+variable {A : Nat} {x : Input} [reading : AlignedOracle.Reading Bool.false A x]
+   {cells : CellWrites} {s : Config Cursor} {t j : Nat}
   {v : Int} {out : Prefix}
 
 theorem load_cell {off id : Nat} {region : RegionName} {pc next : Cursor}
@@ -24,7 +25,7 @@ theorem load_cell {off id : Nat} {region : RegionName} {pc next : Cursor}
     (ready : s.pc (lane t) = some (.ready pc))
     (ret : pc.returned = none)
     (value : s.mem.cell ⟨.global 0,region,off⟩ = .of .int v)
-    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x A) t)
+    (cut : pc.prepare (args cta 2 reading.values t)
       (s.mem.view (lane t)) = some ⟨out,some (loadSiteGroup id ⟨.global 0,region,off⟩,
         next)⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :
@@ -60,7 +61,7 @@ theorem store_cell {id : Nat} {pc next : Cursor} {w : Fin 32} {incl : Int}
     (clean : Clean (kernel A x cells) s j)
     (ready : s.pc (lane t) = some (.ready pc))
     (ret : ∃ (r : RegName) (u : Int), pc.returned = some (⟨r,.int,[]⟩, [(0,.of .int u)]))
-    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x A) t)
+    (cut : pc.prepare (args cta 2 reading.values t)
       (s.mem.view (lane t)) = some ⟨out,some (storeSiteGroup id
         (slotAddr w) incl, next)⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :
@@ -103,7 +104,7 @@ theorem read {off : Nat}
     (clean : Clean (kernel A x cells) s j)
     (ready : s.pc (lane t) = some (.ready (start 32 A)))
     (value : s.mem.cell ⟨.global 0,"out",off⟩ = .of .int v)
-    (cut : (start 32 A).prepare (args cta 2 (AlignedOracle.oracle Bool.false x A) t)
+    (cut : (start 32 A).prepare (args cta 2 reading.values t)
       (s.mem.view (lane t)) = some ⟨out,some (loadSiteGroup (loadId Bool.false) ⟨.global 0,"out",off⟩,
         resumePC Bool.false "loc" "psum" A storage)⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :
@@ -118,7 +119,7 @@ The returned cursor is ready to prepare the first CTA arrival. -/
 theorem write {w : Fin 32} {incl : Int}
     (clean : Clean (kernel A x cells) s j)
     (ready : s.pc (lane t) = some (.ready (afterRead v A)))
-    (cut : (afterRead v A).prepare (args cta 2 (AlignedOracle.oracle Bool.false x A) t)
+    (cut : (afterRead v A).prepare (args cta 2 reading.values t)
       (s.mem.view (lane t)) = some ⟨out,some (storeSiteGroup (AlignedPartial.storeId Bool.false)
         (slotAddr w) incl, (AlignedStoreRun.after A))⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :

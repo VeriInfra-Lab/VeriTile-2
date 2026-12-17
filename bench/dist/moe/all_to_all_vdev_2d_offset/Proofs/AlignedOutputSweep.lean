@@ -26,7 +26,8 @@ set_option maxHeartbeats 1400000 in
 /-- From the second barrier's released cursors, one run retires all
 1024 lanes and commits every active local offset. The frame is relative
 to the start of this phase, including the preceding partial sums. -/
-theorem output_sweep {A width : Nat} (ha : 1 < A) {x : Input} {counts : Nat → Nat} {cw : CellWrites}
+theorem output_sweep {A width : Nat} (ha : 1 < A) {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {counts : Nat → Nat} {cw : CellWrites}
     {s : Config Cursor} (h : Domain width x) (mc : Represents width counts x)
     (head : AlignedBounds.Headroom A width counts) (clean : Clean (kernel A x cw) s 2048)
     (slots : ∀ i : Fin 32, s.mem.cell (slotAddr i) =

@@ -18,13 +18,14 @@ set_option maxRecDepth 16000
 set_option maxHeartbeats 1600000
 
 private theorem first_mem {A : Nat} (ha : 1 < A) (width : Nat) (w i : Fin 32) (s : BlockState)
-    (x : Fin 32 → WarpVec Int) (hw : 16 ≤ width ∧ width ≤ 32)
+    (x : Fin 32 → WarpVec Int)
+    [reading : AlignedOracle.Reading Bool.false A x] (hw : 16 ≤ width ∧ width ≤ 32)
     (regs : s.regs = (initial width).regs) (inside : i.val < width)
     {cut : Prefix} {next}
-    (hit : (start 32 A).prepare (args cta 2 (AlignedOracle.oracle Bool.false x A)
+    (hit : (start 32 A).prepare (args cta 2 reading.values
       (w.val * 32 + i.val)) s = some ⟨cut,next⟩) : cut.state.mem = s.mem := by
   let t := w.val * 32 + i.val
-  let o := AlignedOracle.oracle Bool.false x A
+  let o := reading.values
   have ht : t < 1024 := by unfold t; omega
   obtain ⟨ev,ready,mem,entry⟩ := compiled_entry_mem .bf16 "prof" "in" "out" "loc" "psum"
     "sig" "recv" "send" 16 32 A Bool.true Bool.false cta 2 o width t s
@@ -39,12 +40,13 @@ private theorem first_mem {A : Nat} (ha : 1 < A) (width : Nat) (w i : Fin 32) (s
 only the last active lane next requests a partial store. The other active
 lanes prepare the arrival directly. -/
 theorem active {A : Nat} (ha : 1 < A) (width : Nat) (w i : Fin 32) (s : BlockState) (x : Fin 32 → WarpVec Int)
+    [reading : AlignedOracle.Reading Bool.false A x]
     (hw : 16 ≤ width ∧ width ≤ 32) (nn : ∀ j, 0 ≤ x w j)
     (lim : warpTotalInt (x w) < (2 ^ 31 : Int))
     (pad : ∀ j : Fin 32, width ≤ j.val → x w j = 0)
     (regs : s.regs = (initial width).regs) (inside : i.val < width) :
     let t := w.val * 32 + i.val
-    let a := args cta 2 (AlignedOracle.oracle Bool.false x A) t
+    let a := args cta 2 reading.values t
     ∃ cut : Prefix, (start 32 A).prepare a s = some ⟨cut, some (loadSiteGroup (loadId Bool.false)
         ⟨.global 0, "out", w.val * width + i.val⟩, resumePC Bool.false "loc" "psum" A storage)⟩ ∧
       cut.state.mem = s.mem ∧
@@ -78,7 +80,7 @@ theorem active {A : Nat} (ha : 1 < A) (width : Nat) (w i : Fin 32) (s : BlockSta
     read_other := fun σ p q v h => σ.cell_putCell_ne h v
     local_frame := by intro σ p v a; cases a <;> rfl
     commute := fun σ p q u v h => σ.putCell_commute h u v }
-  let l := launch 2 (AlignedOracle.oracle Bool.false x A).shuffle cells
+  let l := launch 2 reading.sh cells
   let m : Machine := { mem := { state 2 with cell := fun _ => .of .int (x w i) } }
   obtain ⟨out, mem, target, held, result⟩ := (resume l m rfl rfl).2
   refine ⟨cut, first, frame, out, mem.trans frame.symm, target, held, ?_⟩
@@ -93,12 +95,13 @@ theorem active {A : Nat} (ha : 1 < A) (width : Nat) (w i : Fin 32) (s : BlockSta
 /-- A masked lane neither loads a split nor stores the warp total. Its
 first cut is the same arrival with the exclusive prefix still live. -/
 theorem masked {A : Nat} (ha : 1 < A) (width : Nat) (w i : Fin 32) (s : BlockState) (x : Fin 32 → WarpVec Int)
+    [reading : AlignedOracle.Reading Bool.false A x]
     (hw : 16 ≤ width ∧ width ≤ 32) (nn : ∀ j, 0 ≤ x w j)
     (lim : warpTotalInt (x w) < (2 ^ 31 : Int))
     (pad : ∀ j : Fin 32, width ≤ j.val → x w j = 0)
     (regs : s.regs = (initial width).regs) (outside : width ≤ i.val) :
     let t := w.val * 32 + i.val
-    let a := args cta 2 (AlignedOracle.oracle Bool.false x A) t
+    let a := args cta 2 reading.values t
     ∃ out : Prefix, out.state.mem = s.mem ∧
       out.state.regs .int [] (reg Bool.false "prefix_target") =
         some (Tile.scalar (total (x w) i.val)) ∧

@@ -16,7 +16,8 @@ open private cells from bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedS
 set_option maxRecDepth 16000
 set_option maxHeartbeats 1400000
 
-variable {A : Nat} {x : Input} {cw : CellWrites} {s : Config Cursor} {t : Nat}
+variable {A : Nat} {x : Input} [reading : AlignedOracle.Reading Bool.false A x]
+   {cw : CellWrites} {s : Config Cursor} {t : Nat}
   {width : Nat} {w i : Fin 32} {v : Int} {pc : Cursor} {out : Prefix}
 
 /-- Run the last segment of the masked or post-store path. The lack of
@@ -24,12 +25,12 @@ a next site makes the actual agent program retire this lane. -/
 private theorem output_halt (clean : Clean (kernel A x cw) s 2048)
     (ready : s.pc (lane t) = some (.ready pc)) (ret : pc.returned = none)
     (enter : pc.enter (s.mem.view (lane t)) = some (s.mem.view (lane t)))
-    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x A) t)
+    (cut : pc.prepare (args cta 2 reading.values t)
       (s.mem.view (lane t)) = some ⟨out, none⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :
     ∃ f, Run (kernel A x cw) s [.agent (lane t)] f ∧ Clean (kernel A x cw) f 2048 ∧
       f.pc (lane t) = none ∧ f.mem.cell = s.mem.cell := by
-  let a := args cta 2 (AlignedOracle.oracle Bool.false x A) t
+  let a := args cta 2 reading.values t
   let l := kernel A x cw
   let seg := (agentProgramLocal a).segment pc
   let post := s.mem.setView (lane t) out.state
@@ -64,7 +65,7 @@ private theorem output_commit (clean : Clean (kernel A x cw) s 2048)
     (ready : s.pc (lane (tid w i)) = some (.ready pc))
     (ret : pc.returned = none ∨ ∃ (r : RegName) (u : Int),
       pc.returned = some (⟨r, .int, []⟩, [(0, .of .int u)]))
-    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x A) (tid w i))
+    (cut : pc.prepare (args cta 2 reading.values (tid w i))
       (s.mem.view (lane (tid w i))) = some ⟨out, some
         (storeSiteGroup outputStoreId (outputAddr width w i) v, outputNext A (tid w i))⟩)
     (mem : out.state.mem = (s.mem.view (lane (tid w i))).mem) :
@@ -121,7 +122,7 @@ private theorem group_regs {l : Launch Cursor} {a : Agent} {m n : Machine}
 private theorem segment_regs {m n : DistState} (a : Agent) (ne : a ≠ lane t)
     (run : ((kernel A x cw).program (lane t) |>.segment pc).run m = some n) :
     (n.view a).regs = (m.view a).regs := by
-  let arg := args cta 2 (AlignedOracle.oracle Bool.false x A) t
+  let arg := args cta 2 reading.values t
   change ((agentProgramLocal arg).segment pc).run m = some n at run
   simp only [agentProgramLocal, Segment.ofStmts] at run
   obtain ⟨cut, _, more⟩ := Option.bind_eq_some_iff.mp run
@@ -181,7 +182,7 @@ theorem output_run_all (clean : Clean (kernel A x cw) s 2048)
   have only : ∀ c ∈ outputChoices width w i, c = .agent (lane (tid w i)) := by
     intro c hc
     exact (List.mem_replicate.mp hc).2
-  let o := AlignedOracle.oracle Bool.false x A
+  let o := reading.values
   by_cases active : i.val < width
   · by_cases zero : w.val = 0
     · have eq : w = 0 := Fin.ext zero

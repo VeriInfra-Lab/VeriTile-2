@@ -24,7 +24,8 @@ structure Entry (width : Nat) (x : Input) (m : DistState) : Prop where
   inputs : Inputs width x m
   regs : ∀ t < 1024, (m.view (lane t)).regs = (initial width).regs
 
-theorem sweep {A : Nat} (ha : 1 < A) {width : Nat} {x : Input} {cells : CellWrites} {m : DistState}
+theorem sweep {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {m : DistState}
     (h : Domain width x) (init : Entry width x m) (k : Nat) (hk : k ≤ 1024) :
     let l := kernel A x cells
     ∃ cs f, Run l (l.initial m) cs f ∧ Clean l f k ∧ Inv A width x k f := by
@@ -49,7 +50,8 @@ theorem sweep {A : Nat} (ha : 1 < A) {width : Nat} {x : Input} {cells : CellWrit
 
 /-- The penultimate configuration already has 1023 lanes at the barrier.
 The phase wait is disabled there even for lane zero. -/
-theorem before_last {A : Nat} (ha : 1 < A) {width : Nat} {x : Input} {m : DistState}
+theorem before_last {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {m : DistState}
     (cells : CellWrites) (h : Domain width x) (init : Entry width x m) :
     let l := kernel A x cells
     ∃ cs s, Run l (l.initial m) cs s ∧ Clean l s 1023 ∧
@@ -61,7 +63,8 @@ theorem before_last {A : Nat} (ha : 1 < A) {width : Nat} {x : Input} {m : DistSt
 
 /-- All waits fire in the same execution. The 32 row totals and all
 1024 padded exclusive sums are visible at the phase-two entry. -/
-theorem first_barrier {A : Nat} (ha : 1 < A) {width : Nat} {x : Input} {m : DistState}
+theorem first_barrier {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {m : DistState}
     (cells : CellWrites) (h : Domain width x) (init : Entry width x m) :
     let l := kernel A x cells
     ∃ cs f, Run l (l.initial m) cs f ∧ Clean l f 1024 ∧ Inputs width x f.mem ∧

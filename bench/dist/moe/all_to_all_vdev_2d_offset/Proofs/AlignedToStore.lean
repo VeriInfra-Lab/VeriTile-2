@@ -30,10 +30,11 @@ open private append_more from bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Al
 def afterSecondStore (A : Nat) : Cursor :=
   { rowEndPC with warpStep := 43, work := [.code [],.code []] ++ secondTail A }
 
-theorem to_store {A width : Nat} {x : Input} {counts : Nat → Nat}
+theorem to_store {A width : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {counts : Nat → Nat}
     {i : Fin 32} {s : BlockState} (ha : 1 < A) (h : Domain width x) (mc : Represents width counts x)
     (head : AlignedBounds.Headroom A width counts) (ready : SecondReady i s) :
-    let o := AlignedOracle.oracle Bool.false x A
+    let o := reading.values
     ∃ out : Prefix,
       (loaded A i (total (x i) width)).prepare (args cta 2 o i.val) s =
         some ⟨out, some (storeSiteGroup secondStoreId (slotAddr i)
@@ -46,7 +47,7 @@ theorem to_store {A width : Nat} {x : Input} {counts : Nat → Nat}
   obtain ⟨mid,first,entry,len,keep',mem'⟩ :=
     second_warp (b := Bool.false) (cta := cta) (n := 2) (ev := ev) (i := i)
       (by decide) rfl "loc" "psum" A storage o (sums x) nn lim
-      (AlignedOracle.second_stages Bool.false x A) val regs.batch regs.tiles regs.num regs.lane
+      reading.keys.totals val regs.batch regs.tiles regs.num regs.lane
   rw [scan_sums h mc _ i.isLt] at entry
   obtain ⟨out,mem'',keep'',last⟩ := second_store ha o i width counts valid mid entry len
   have endValue : rows A o (site Bool.false) 11 (AlignedRows.initial width counts) 32 i =

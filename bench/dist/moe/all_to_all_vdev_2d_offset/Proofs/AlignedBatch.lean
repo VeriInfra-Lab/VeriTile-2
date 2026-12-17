@@ -18,8 +18,9 @@ set_option maxHeartbeats 1400000
 
 abbrev Input := Fin 32 → WarpVec Int
 
-noncomputable def kernel (A : Nat) (x : Input) (cells : CellWrites) : Launch Cursor :=
-  AlignedLaunch.launch 32 (AlignedOracle.oracle Bool.false x A).shuffle cells A
+noncomputable def kernel (A : Nat) (x : Input) (cells : CellWrites)
+    [reading : AlignedOracle.Reading Bool.false A x] : Launch Cursor :=
+  AlignedLaunch.launch 32 reading.sh cells A
 
 def barrier (A : Nat) : Cursor := nextPC cta Bool.false "loc" "psum" A storage
 def slotAddr (r : Fin 32) : Addr := ⟨.global 0,"psum",r.val⟩

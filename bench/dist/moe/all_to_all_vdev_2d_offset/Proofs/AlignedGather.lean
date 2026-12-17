@@ -33,7 +33,8 @@ structure Gathering (A : Nat) (s f : Config Cursor) (k : Nat) : Prop where
 
 variable {s : Config Cursor} {x : Input} {cells : CellWrites}
 
-theorem gather {A : Nat} (clean : Clean (kernel A x cells) s 1024)
+theorem gather {A : Nat}
+    [reading : AlignedOracle.Reading Bool.false A x] (clean : Clean (kernel A x cells) s 1024)
     (startRound : ∀ w i, NextRound A s w i) (k : Nat) (hk : k ≤ 1024) :
     ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f (1024 + k) ∧
       Gathering A s f k := by
@@ -71,7 +72,8 @@ theorem gather {A : Nat} (clean : Clean (kernel A x cells) s 1024)
       have old := prev.after t (by omega)
       exact ⟨active.1.trans old.1,active.2.trans old.2⟩
 
-theorem short_one {A : Nat} (clean : Clean (kernel A x cells) s 1024)
+theorem short_one {A : Nat}
+    [reading : AlignedOracle.Reading Bool.false A x] (clean : Clean (kernel A x cells) s 1024)
     (startRound : ∀ w i, NextRound A s w i) :
     ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f 2047 ∧
       f.pc (lane 0) = some (.ready (barrier2 A 0)) ∧
@@ -80,7 +82,8 @@ theorem short_one {A : Nat} (clean : Clean (kernel A x cells) s 1024)
   obtain ⟨cs,f,run,cf,kept⟩ := gather clean startRound 1023 (by decide)
   exact ⟨cs,f,run,cf,kept.before 0 (by decide),fun _ _ _ => early_wait2 cf (by decide)⟩
 
-theorem next_barrier {A : Nat} (clean : Clean (kernel A x cells) s 1024)
+theorem next_barrier {A : Nat}
+    [reading : AlignedOracle.Reading Bool.false A x] (clean : Clean (kernel A x cells) s 1024)
     (startRound : ∀ w i, NextRound A s w i) :
     ∃ cs f, Run (kernel A x cells) s cs f ∧ Clean (kernel A x cells) f 2048 ∧
       f.mem.cell = s.mem.cell ∧

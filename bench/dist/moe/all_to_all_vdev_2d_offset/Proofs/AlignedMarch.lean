@@ -27,7 +27,8 @@ variable {width : Nat} {x : Input} {counts : Nat → Nat}
 def PhaseReady (A : Nat) (s : Config Cursor) (i : Fin 32) : Prop :=
   s.pc (lane i.val) = some (.ready (released A)) ∧ SecondInput 0 i (s.mem.view (lane i.val))
 
-theorem scan_lane {A : Nat} (ha : 1 < A) (h : Domain width x) (mc : Represents width counts x)
+theorem scan_lane {A : Nat}
+    [reading : AlignedOracle.Reading Bool.false A x] (ha : 1 < A) (h : Domain width x) (mc : Represents width counts x)
     (head : AlignedBounds.Headroom A width counts)
     (clean : Clean (kernel A x cells) s 1024) (i : Fin 32) (pc : PhaseReady A s i)
     (partialSum : s.mem.cell (slotAddr i) = .of .int (total (x i) width)) :
@@ -38,7 +39,7 @@ theorem scan_lane {A : Nat} (ha : 1 < A) (h : Domain width x) (mc : Represents w
       carried Bool.false (f.mem.view (lane i.val)).regs =
         carried Bool.false (s.mem.view (lane i.val)).regs := by
   obtain ⟨ev,first,frame,ready,saved⟩ :=
-    second_load (A := A) (AlignedOracle.oracle Bool.false x A) pc.2
+    second_load (A := A) reading.values pc.2
   obtain ⟨m,left,cm,pm,view,other,_cells⟩ :=
     load_cell (region := "psum") (off := i.val) (id := secondId) (next := secondResume A)
       clean pc.1 rfl partialSum first frame
@@ -61,7 +62,8 @@ def PhaseResult (A : Nat) (s f : Config Cursor) (counts : Nat → Nat) (width : 
 
 /-- A single execution, one load and store per lane, with the other warps
 undisturbed. The bindings at phase entry are a hypothesis. -/
-theorem scan_warp {A : Nat} (ha : 1 < A) (h : Domain width x) (mc : Represents width counts x)
+theorem scan_warp {A : Nat}
+    [reading : AlignedOracle.Reading Bool.false A x] (ha : 1 < A) (h : Domain width x) (mc : Represents width counts x)
     (head : AlignedBounds.Headroom A width counts)
     (clean : Clean (kernel A x cells) s 1024) (ready : ∀ i, PhaseReady A s i)
     (slots : ∀ i, s.mem.cell (slotAddr i) = .of .int (total (x i) width))

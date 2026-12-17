@@ -23,10 +23,11 @@ def Returned (pc : Cursor) : Prop :=
   pc.returned = none ∨ ∃ (r : RegName) (v : Int),
     pc.returned = some (⟨r,.int,[]⟩, [(0,.of .int v)])
 
-theorem arrive {A : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor} {t j : Nat}
+theorem arrive {A : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor} {t j : Nat}
     {pc next : Cursor} {out : Prefix} (clean : Clean (kernel A x cells) s j)
     (ready : s.pc (lane t) = some (.ready pc)) (ret : Returned pc)
-    (cut : pc.prepare (args cta 2 (AlignedOracle.oracle Bool.false x A) t)
+    (cut : pc.prepare (args cta 2 reading.values t)
       (s.mem.view (lane t)) = some ⟨out,some (arrival cta,next)⟩)
     (mem : out.state.mem = (s.mem.view (lane t)).mem) :
     ∃ f, Run (kernel A x cells) s [.agent (lane t),.agent (lane t)] f ∧
