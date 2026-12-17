@@ -2,14 +2,14 @@
 
 ### 要你看的地方
 
-1. 对应 #1939（owner list 40 item 14(b)）：请求审议是否签署 **1 条新增定理** `VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_step_bound`；基准为 `fork/main` `5a79ca45e`。
+1. 对应 #1939（owner list 40 item 14(b)）：请求审议是否签署 **1 条新增定理** `VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_step_bound`；基准为 `fork/main` `ef5724611`。
 2. 结论针对已签署的参数化多卡 D5 模型 `repMultiRankLaunch`（行 311–314，PR #1805 已合并，#1788 已关闭），置于已签署行**旁侧**，不修改任何已签署语句、冻结定义或两卡 D5 行（228–238）。
 3. 对任意几何 `g : Geo`（`R ≥ 2, C ≥ 1, T ≥ 1, K ≥ 1, P ≥ 1`）、任意 `Inputs g` / `ShmemReach` / `CellWrites` 及 `ClearedFlags g init`，每条有限执行的前缀步数满足精确上界 `g.R * g.C * (3 * g.K + 2) + g.R * (g.P * (10 * g.C + 1) + 2 * g.C * (g.R + 1))`。
-4. 该上界严格紧致：每条完成的执行长度恰好等于该上界（`multiRank_complete_steps`），且公开客户端在 `R = 4`（`geo4`，上界 `312`）与 `R = 8`（`geo8`，上界 `384`）均给出非空完成见证与减一反证（`311` / `383` 不可成立）。
+4. 该上界的紧致性由同模块内未签署、门禁检查的 `multiRank_complete_steps` 与 `multiRank_step_bound_sharp` 证明（每条完成执行的长度等于该上界），且公开客户端在 `R = 4`（`geo4`，上界 `312`）与 `R = 8`（`geo8`，上界 `384`）均给出非空完成见证与减一反证（`311` / `383` 不可成立）。
 5. 复用 #1802（已合并）在 `VeriTile/Dist/FiniteRuns.lean:23–31` 提供的 `Run.length_le_of_decreasing` 与 `CanCompleteFromEveryPrefix.complete_of_no_step`；不使用任何公平性、时间或硬件前进假设。
-6. 信任打印经 `#guard_msgs` 钉死且全部为 `none`，公理足迹仅含 `[propext, Quot.sound, Classical.choice]`；语句涉及的 406 条可达定义全部已在 `FrozenDefinitions.tsv` 中存在且指纹一致（**0 条新增定义**）。
-7. 保持所有现有模型边界：手写抽象整 CTA 模型（按 D8 / A13 与 D5 已有源假设 A1、A3、A8、A9、A14、D5、D6、N5′ 解读），不建立到源码或两卡行的精化；`g.T` 不出现在步数上界中，因每个数据段在单步内处理全部 `g.T` 个 token。
-8. 若签署，在 `FrozenStatements.tsv`（当前 324 行）末尾追加第 **325** 行、在 `FrozenWitnesses.tsv`（当前 321 行）追加第 322 行、在 `SourceTrustPrints.tsv`（当前 124 行）追加 ID **325**（`none`），并将 `SourceTrust.tsv` 第 28 行 D5 的 `signed_ids` 同步为 `228-238,311-314,325`（同时更新 `scripts/check_source_trust.py` 的 122→123 计数）。
+6. 信任打印经 `#guard_msgs` 钉死且全部为 `none`，公理足迹仅含 `[propext, Quot.sound, Classical.choice]`；语句涉及的 406 条可达定义全部在 `FrozenDefinitions.tsv` 中存在且指纹一致（**0 条新增定义**）。
+7. 保持所有现有模型边界：独立参数化抽象整 CTA 模型、单次启动、每 CTA 单段覆盖全部 `g.T` 个 token（因此 `g.T` 不出现在步数上界中；按 D8 / A13 与 D5 已有源假设 A1、A3、A8、A9、A14、D5、D6、N5′ 解读），不建立到源码或两卡行的精化。
+8. 若签署，按既有队列顺位（`#1898` 拟占第 356 行）拟在 `FrozenStatements.tsv`（`ef5724611` 上共 324 行）占第 **357** 行（若 `#1953` 先于本 PR 签署则顺延为第 **359** 行），在 `FrozenWitnesses.tsv` 追加对应见证行，在 `SourceTrustPrints.tsv` 追加 ID **357**（`none`），并将 `SourceTrust.tsv` 第 28 行 D5 的 `signed_ids` 同步为 `228-238,311-314,357`（同时在签署时将 `scripts/check_source_trust.py` 计数 `+1`）。
 
 ## Exact candidate
 
@@ -100,7 +100,7 @@ VeriTile.Tests.D5MultiRankStepBound.r8_complete_of_no_step: [propext, Quot.sound
 
 ## Proposed frozen closure
 
-The proposed statement SHA-256 fingerprint is `c622ae4f543b94f2592c3f818791693a67c03b63883b5c33538879bd6bfb4d00`, computed with the read-only `elaborate` helper of `scripts/check_frozen_statements.py` (1 worker) against `fork/main` `5a79ca45e`.
+The proposed statement SHA-256 fingerprint is `c622ae4f543b94f2592c3f818791693a67c03b63883b5c33538879bd6bfb4d00`, recomputed with the read-only `elaborate` helper of `scripts/check_frozen_statements.py` (1 worker) against `fork/main` `ef5724611` (`ef57246111c0e4f774746bae43a150be4096f49a`).
 
 ```python
 import check_frozen_statements as f
@@ -113,33 +113,33 @@ assert all(old[n] == deps[n] for n in old.keys() & deps.keys())
 print(rows[name], len(deps), len(deps.keys() - old.keys()))
 ```
 
-Of **406** reachable definitions, all **406** already appear in `documents/dist/FrozenDefinitions.tsv` with identical SHA-256 fingerprints, and **0** new definitions are added. Relative to `fork/main` `5a79ca45e`, `python3 -B scripts/check_frozen_base.py --main fork/main` reports 316 statement rows (324 lines in `FrozenStatements.tsv`) and 5,449 definition rows (5,452 lines in `FrozenDefinitions.tsv`).
+Of **406** reachable definitions, all **406** appear in `documents/dist/FrozenDefinitions.tsv` with identical SHA-256 fingerprints, and **0** new definitions are added. Relative to `fork/main` `ef5724611`, `python3 -B scripts/check_frozen_base.py --main fork/main` reports 316 statement rows (324 lines in `FrozenStatements.tsv`) and 5,449 definition rows (5,452 lines in `FrozenDefinitions.tsv`).
 
 ### Proposed signing rows and users
 
-The following entries are proposals only. At `5a79ca45e`, the next line of `documents/dist/FrozenStatements.tsv` is **325** (324 lines present), `documents/dist/FrozenWitnesses.tsv` is **322** (321 lines present), and `documents/dist/SourceTrustPrints.tsv` is **125** (124 lines present, 122 distributed clients). Replace `<date>` with the approval date and adjust line numbers if another signature lands first.
+The following entries are proposals only. On `fork/main` `ef5724611`, `documents/dist/FrozenStatements.tsv` ends at line 324 (316 signed statements) and the in-flight signing order fills lines `325–356` (ending with `#1898` at 356). Proposed position for `#1952`: **`FrozenStatements.tsv` row 357** and **`SourceTrustPrints.tsv` ID 357** (if `#1953` precedes `#1952`, shift to row **359**; adjust line IDs to the actual append line at signing and replace `<date>` with the approval date).
 
-**FrozenStatements.tsv** — append one tab-separated row (proposed line **325**):
+**FrozenStatements.tsv** — append one tab-separated row (proposed row **357**, or **359** if `#1953` lands first):
 
 ```text
-VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_step_bound	bench.dist.moe.moe_reduce_ar.Proofs.MultiRankStepBound	c622ae4f543b94f2592c3f818791693a67c03b63883b5c33538879bd6bfb4d00	<date>, D5 parametric MultiRank step bound (#1939, owner list 40 item 14(b)), beside signed parametric D5 MultiRank rows 311–314 and signed two-rank D5 rows 228–238: every MultiRank.Geo (R ≥ 2, C ≥ 1, T ≥ 1, K ≥ 1, P ≥ 1), Inputs g, ShmemReach, CellWrites, from ClearedFlags g init: every finite run of repMultiRankLaunch has sched.length ≤ g.R * g.C * (3 * g.K + 2) + g.R * (g.P * (10 * g.C + 1) + 2 * g.C * (g.R + 1)) (sharp; event-model scheduler choices only, no fairness, time bound, hardware progress, rounding, or refinement to source or two-rank launches)
+VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_step_bound	bench.dist.moe.moe_reduce_ar.Proofs.MultiRankStepBound	c622ae4f543b94f2592c3f818791693a67c03b63883b5c33538879bd6bfb4d00	<date>, D5 parametric MultiRank step bound (#1939, owner list 40 item 14(b)), separate parametric model; each actor a whole CTA, one launch, one segment per CTA step (so g.T does not appear), beside signed parametric D5 MultiRank rows 311–314 and signed two-rank D5 rows 228–238: every MultiRank.Geo (R ≥ 2, C ≥ 1, T ≥ 1, K ≥ 1, P ≥ 1), Inputs g, ShmemReach, CellWrites, from ClearedFlags g init: every finite run of repMultiRankLaunch has sched.length ≤ g.R * g.C * (3 * g.K + 2) + g.R * (g.P * (10 * g.C + 1) + 2 * g.C * (g.R + 1)) (sharpness proved by the gate-checked, unsigned multiRank_step_bound_sharp and multiRank_complete_steps; event-model scheduler choices only, no fairness, time bound, hardware progress, rounding, or refinement to source or two-rank launches)
 ```
 
-**FrozenDefinitions.tsv** — **no rows added** (0 new definitions; all 406 reachable definitions already match).
+**FrozenDefinitions.tsv** — **no rows added** (0 new definitions; all 406 reachable definitions match).
 
-**FrozenWitnesses.tsv** — append one row (proposed line **322**):
+**FrozenWitnesses.tsv** — append one row:
 
 ```text
 VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_step_bound	VeriTile.Tests.D5MultiRankStepBound.r4_ownRank_witness	tests.lean.dist.D5MultiRankStepBound	4 ranks, 2 chunks, 2 tokens, top-2, 2 CTAs (geo4) with sampleInputs4 from sampleInit4 (ClearedFlags), own-rank reach, directWrites: exhibits a completed run with sched.length = 312 matching the exact step bound (companion r8_ownRank_witness attains 384 on geo8; r4_bound_not_311 and r8_bound_not_383 refute bound - 1).
 ```
 
-**SourceTrustPrints.tsv** — append one row (proposed line **125**, ID **325**):
+**SourceTrustPrints.tsv** — append one row (proposed ID **357**, matching the `FrozenStatements.tsv` append line):
 
 ```text
-325	VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_step_bound	none
+357	VeriTile.Bench.MoeReduceAR.MultiRank.multiRank_step_bound	none
 ```
 
-**SourceTrust.tsv** — update D5 (`documents/dist/SourceTrust.tsv:28`) `signed_ids` from `228-238,311-314` to `228-238,311-314,325`. Retain all existing D5 source assumptions unchanged. At signing, update the distributed-client count check in `scripts/check_source_trust.py` from `122` to `123`.
+**SourceTrust.tsv** — update D5 (`documents/dist/SourceTrust.tsv:28`) `signed_ids` to append `,357` (`228-238,311-314` → `228-238,311-314,357`, adjusted to actual append line). Retain all existing D5 source assumptions unchanged. At signing, increment the distributed-client count check in `scripts/check_source_trust.py` by `+1` (`122` on `ef5724611`, adjusted for earlier landings).
 
 **Users.** Only `tests/lean/dist/D5MultiRankStepBound.lean` uses the candidate. No signed theorem depends on it.
 
