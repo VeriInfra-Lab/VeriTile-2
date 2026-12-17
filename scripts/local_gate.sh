@@ -500,6 +500,7 @@ else
              "lake build tests.lean.dist.T06SymbolicGrid"
              "lake build tests.lean.dist.T06Nodes"
              "lake build tests.lean.dist.T06NodesJoin"
+             "lake build tests.lean.dist.T06OrderedJoin"
              "lake build tests.lean.dist.T06NodesTagged"
              "lake build tests.lean.dist.T06SymbolicJoin"
              "lake build tests.lean.dist.T06SymbolicWitness"

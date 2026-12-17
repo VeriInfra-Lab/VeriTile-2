@@ -866,6 +866,7 @@ globs = [
   "tests.lean.dist.T06SymbolicGrid",
   "tests.lean.dist.T06Nodes",
   "tests.lean.dist.T06NodesJoin",
+  "tests.lean.dist.T06OrderedJoin",
   "tests.lean.dist.T06NodesTagged",
   "tests.lean.dist.T06SymbolicJoin",
   "tests.lean.dist.T06SymbolicWitness",
