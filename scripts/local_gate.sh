@@ -424,6 +424,8 @@ else
              "lake build tests.lean.dist.Tutorial06Put tests.lean.dist.Tutorial06Shard"
              "lake build bench.dist.tutorials.T06.Proofs.FlatShard bench.dist.tutorials.T06.Proofs.ShardReaders tests.lean.dist.Tutorial06ShardReaders"
              "lake build bench.dist.tutorials.T06.Proofs.FallbackBarrier tests.lean.dist.Tutorial06FallbackBarrier"
+             "lake build bench.dist.tutorials.T06.Proofs.FallbackBarrierN tests.lean.dist.Tutorial06FallbackBarrierN"
+             "lake build bench.dist.tutorials.T06.Proofs.FallbackBarrierNJudgments tests.lean.dist.Tutorial06FallbackBarrierNJudgments"
              "lake build tests.lean.dist.Tutorial06Order"
              "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier tests.lean.dist.HostBarrierPrefix"
              "lake build tests.lean.dist.StorePublication"
@@ -440,6 +442,7 @@ else
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.RingPerThreadLaunch bench.dist.moe.moe_reduce_rs.Proofs.RingPerThreadInv bench.dist.moe.moe_reduce_rs.Proofs.RingPerThreadProofs bench.dist.moe.moe_reduce_rs.Proofs.RingPerThreadNegatives tests.lean.dist.D4RingPerThread")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomRingPerThreadLaunch bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomRingPerThreadInv bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomRingPerThreadStep bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomRingPerThreadDRF bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomRingPerThreadProofs bench.dist.moe.moe_reduce_rs.Proofs.OtherGeomRingPerThreadNegatives tests.lean.dist.D4OtherGeomRingPerThread")
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.Producer bench.dist.moe.moe_reduce_ar.Proofs.CounterRepair bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol bench.dist.moe.moe_reduce_ar.Proofs.RepairedSourceConsumer bench.dist.moe.moe_reduce_ar.Proofs.RepairedDistributed bench.dist.moe.moe_reduce_ar.Proofs.Negatives bench.dist.moe.moe_reduce_ar.Proofs.RawSoundBarrier bench.dist.moe.moe_reduce_ar.Proofs.UnifiedCompiled bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumer bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumerProofs tests.lean.dist.D5MoeReduceAR tests.lean.dist.D5RepairedSource tests.lean.dist.D5RestCompiled bench.dist.moe.moe_reduce_ar.Proofs.ScaledRawTransfer tests.lean.dist.D5ScaledRawTransfer bench.dist.moe.moe_reduce_ar.Proofs.UnifiedScaledLaunch bench.dist.moe.moe_reduce_ar.Proofs.UnifiedScaledInv bench.dist.moe.moe_reduce_ar.Proofs.UnifiedScaledProofs bench.dist.moe.moe_reduce_ar.Proofs.UnifiedScaledRawTransfer tests.lean.dist.D5UnifiedScaledLaunch bench.dist.moe.moe_reduce_ar.Proofs.MultiRank tests.lean.dist.D5MultiRank")
+  commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.MultiRankStepBound tests.lean.dist.D5MultiRankStepBound")
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.Rounding tests.lean.dist.D5Rounding")
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.HostConfigLaunch bench.dist.moe.moe_reduce_ar.Proofs.HostConfigInv bench.dist.moe.moe_reduce_ar.Proofs.HostConfigMultiToken tests.lean.dist.D5HostConfigMultiToken")
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.NonCooperativeW4 bench.dist.moe.moe_reduce_ar.Proofs.NonCooperativeModel bench.dist.moe.moe_reduce_ar.Proofs.NonCooperativeNegatives tests.lean.dist.D5NonCooperative")
@@ -502,6 +505,9 @@ else
              "lake build bench.dist.tutorials.T06.Proofs.HostOrder"
              "lake build bench.dist.tutorials.T06.Contract tests.lean.dist.HostBarrierPrefixT06 bench.dist.tutorials.T06.Proofs.WorldRun bench.dist.tutorials.T06.Proofs.BarrierSweep bench.dist.tutorials.T06.Proofs.CompletedEvents bench.dist.tutorials.T06.Proofs.PhysicalValues bench.dist.tutorials.T06.Proofs.RaceFree bench.dist.tutorials.T06.Proofs.PhaseSafety bench.dist.tutorials.T06.Proofs.Fallback bench.dist.tutorials.T06.Proofs.FinalOutput bench.dist.tutorials.T06.Correct tests.lean.dist.Tutorial06Correct bench.dist.tutorials.T06.Proofs.FinalSchedule tests.lean.dist.Tutorial06FinalSchedule bench.dist.tutorials.T06.Proofs.FinalFour tests.lean.dist.Tutorial06FourFinal"
              "lake build tests.lean.dist.T06SymbolicGrid"
+             "lake build tests.lean.dist.T06Nodes"
+             "lake build tests.lean.dist.T06NodesJoin"
+             "lake build tests.lean.dist.T06NodesTagged"
              "lake build bench.dist.tutorials.T06.Proofs.BarrierOrder tests.lean.dist.Tutorial06BarrierOrder bench.dist.tutorials.T06.Proofs.ReturnToReader tests.lean.dist.Tutorial06Stream"
              "lake build bench.dist.tutorials.T06.Proofs.Placement tests.lean.dist.Tutorial06Placement"
              "lake build bench.dist.tutorials.T06.Proofs.SourcePipeline tests.lean.dist.Tutorial06SourcePipeline"

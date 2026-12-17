@@ -135,6 +135,9 @@ ALLOWLIST = {
         "cells at .ownRank; §5.9 Call.RunAdmitted on this launch is #2024 (Mixed.combined_correct), not this "
         "declaration; the §5.9 copy route (D1:177 copy, B3(b) mark, counted put) is present in the launch but "
         "unused by the proof (case split in MixedRace.drf); two matches (statement and construction)", 2),
+    # Coordinator decision on #1860 (2026-12-16 19:43 UTC, tier A, option (a)), landing entry from PR #1900.
+    (T06 + "Proofs/Nodes/Order.lean", "VeriTile.Bench.T06.Nodes.Grid.delivery_hb_wait", "delivery"):
+        "Section 5.9 Q4(b): SHMEM release add, acquire GE wait at N-1, add-only interval, destination rank, no new rule",
 }
 
 DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*"
