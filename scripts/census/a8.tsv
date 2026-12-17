@@ -32,3 +32,11 @@ VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_no_fault	D5	D5 reduce_
 VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_can_complete_from_every_prefix	D5	D5 reduce_topk_allreduce_kernel
 VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_completes	D5	D5 reduce_topk_allreduce_kernel
 VeriTile.Bench.MoeReduceAR.ScaledRawTransfer.scaledSource_post	D5	D5 reduce_topk_allreduce_kernel
+VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_sound	K15,K16	K15,K16
+VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_barrier_hb	K15,K16	K15,K16
+VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15CursorLaunchN_completes	K15,K16	K15,K16
+VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_sound	K15,K16	K15,K16
+VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundN_barrier_hb	K15,K16	K15,K16
+VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15TwoRoundLaunchN_completes	K15,K16	K15,K16
+VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_flags_within_2n	K15,K16	K15,K16
+VeriTile.Bench.T06.Proofs.FallbackBarrierN.k15RoundN_bank1_oob_host_n	K15,K16	K15,K16
