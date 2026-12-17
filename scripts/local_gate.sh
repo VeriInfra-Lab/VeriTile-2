@@ -527,7 +527,7 @@ else
   commands+=("lake build tests.lean.GeluFormulaSync")
   commands+=("lake build NanoGPTLinear")
   commands+=("lake build NanoGPTGradClip")
-  commands+=("lake build NanoGPTAllReduceTritonDist")
+  commands+=("lake build NanoGPTAllReduceTritonDist tests.lean.dist.NanoGPTAllReduceTritonDist")
   commands+=("lake build NanoGPTCrossEntropy")
   commands+=("lake build NanoGPTGenerateTopK")
   commands+=("lake build NanoGPTGenerateSample")

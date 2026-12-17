@@ -2,69 +2,111 @@
 
 Ticket [#220](https://github.com/VeriInfra-Lab/VeriTile-2/issues/220). Pinned source: `ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a`, [`python/triton_dist/kernels/nvidia/allreduce.py`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allreduce.py) (1209 lines; SHA-256 `8e1c869d83acdbcdbd2ed75bbe091105e9e955a9dd8271e87789eae614c45b56`), copied unmodified in [allreduce.py](allreduce.py) below a three-line attribution header. `AR:n` is line `n` of the pin; `RS:n` is line `n` of the pinned [`reduce_scatter.py`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py).
 
-**State.** Transcription, inventory and value contract. No theorem relates any of the seven kernels to a launch, a schedule or memory; the all-schedules proof the ticket asks for is open.
+**State.** Value contract ([Contract.lean](Contract.lean)), Q1(a) repaired source ([allreduce_repaired.py](allreduce_repaired.py)), Route B CTA-level S4 distributed-judgment proofs ([Proofs/Launch.lean](Proofs/Launch.lean), [Proofs/Invariant.lean](Proofs/Invariant.lean), [Proofs/Step.lean](Proofs/Step.lean), [Proofs/Correct.lean](Proofs/Correct.lean), [Correct.lean](Correct.lean)), operational negative examples ([Proofs/Negatives.lean](Proofs/Negatives.lean)), and machine-checked witnesses for all four candidate findings ([Proofs/Findings.lean](Proofs/Findings.lean)) for the two Q2(b) auto-selected methods on two H800 PCIe GPUs (`OneShot` and `OneShot_TMA`). All theorems are `#axiomsClean` with `#print_trust_assumptions: none`. Multimem kernels remain blocked on [#65](https://github.com/VeriInfra-Lab/VeriTile-2/issues/65); TileScale ([#221](https://github.com/VeriInfra-Lab/VeriTile-2/issues/221)) is separate.
 
-## Target
+## Owner decisions (list 31 item 5)
 
-nanoGPT wraps the model in `DDP`, which averages gradients over ranks ([KernelMap part 10](../../../../documents/nanogpt/KernelMap.md#10-ddp-gradient-allreduce)). `all_reduce` (`AR:1130-1209`) returns the **sum**; the division by the world size is not in this file. [Contract.lean](Contract.lean) transcribes the reduction order of `kernel_ring_reduce_non_tma` (`RS:639-662`) as a signed S7.3 `ReduceOrder` and proves:
+- **Q1(a) — Repaired source variant; unmodified original is a refused source `(I)`.** The fork front end refuses the verbatim `allreduce_one_shot_push_intra_node_kernel` (`AR:373`) and `allreduce_one_shot_tma_push_intra_node_kernel` (`AR:430`) under A14 condition 1 because the block-level `putmem_signal(_nbi)_block` loop precedes the thread-guarded `if thread_idx < world_size: signal_wait_until(...)` without a separating `__syncthreads()`. Under Q1(a), A14 condition 1 is **not** relaxed: [allreduce_repaired.py](allreduce_repaired.py) adds exactly one `__syncthreads()` immediately before `if thread_idx < world_size:` in each of those two kernels (`AR:373` and `AR:430`), while [allreduce.py](allreduce.py) remains unmodified and pinned and is recorded as a refused source with no defect found `(I)` (as for K6 bm (B)).
+- **Q2(b) — Two-H800 PCIe auto-selected scope.** `get_auto_allreduce_method(nbytes)` (`AR:1102-1127`) checks `is_nvshmem_multimem_supported()` first, then `has_tma()`. On the project's two H800 PCIe GPUs (Hopper `sm_90`, NVLink pairs, no third-generation NVSwitch; [MultimemSources.md](../../../../documents/dist/MultimemSources.md) NV-PTR requires Hopper+ and third-generation NVSwitch/NVLink4), `is_nvshmem_multimem_supported()` is `False` and `has_tma()` is `True`. Auto-selection therefore dispatches exclusively to:
+  1. **`OneShot_TMA`** (`allreduce_one_shot_tma_push_intra_node_kernel`, `AR:388-444`) for `nbytes < 16 KiB` (`putmem_signal_nbi_block` + `kernel_ring_reduce_tma`, 2D block tiling);
+  2. **`OneShot`** (`allreduce_one_shot_push_intra_node_kernel`, `AR:333-384`) for `nbytes >= 16 KiB` (`putmem_signal_block` + `kernel_ring_reduce_non_tma`, 1D block tiling).
 
-- `ringOrder_leaves`: rank `r` of `n` adds segments `(i + r + 1) % n` for `i = 0, …, n − 1`, starting from segment `(r + 1) % n` without a leading zero (`RS:651-659`);
+## Target and value contract
+
+nanoGPT wraps the model in `DDP`, which averages gradients over ranks ([KernelMap part 10](../../../../documents/nanogpt/KernelMap.md#10-ddp-gradient-allreduce)). `all_reduce` (`AR:1130-1209`) returns the **sum**; the division by the world size is not in this file. [Contract.lean](Contract.lean) transcribes the reduction order of `kernel_ring_reduce_non_tma` (`RS:639-662`) — and [check_sources.py](check_sources.py) checks that `kernel_ring_reduce_tma` (`RS:585-636`) uses the identical ring step `(i + begin_idx + 1) % NUM_SPLITS` over `range(1, NUM_SPLITS)` starting from `(begin_idx + 1) % NUM_SPLITS` — as a signed S7.3 `ReduceOrder` and proves:
+
+- `ringOrder_leaves`: rank `r` of `n` adds segments `(i + r + 1) % n` for `i = 0, …, n − 1`, starting from segment `(r + 1) % n` without a leading zero (`RS:651-659`, `RS:609-630`);
 - `ringOrder_covers`: that order visits every rank exactly once;
 - `ring_allReduce_eq_sum`: with that order on every rank and element, the S7.3 `allReduce` is the sum over ranks;
 - `ddpMean_eq`: the DDP target `ddpMean` (the sum divided by `n`) is `(∑ q, x q i) / n`.
 
-All four are `#axiomsClean`; `#print_trust_assumptions` prints `none` for the last two. `Example` checks the order `[2, 0, 1]` for rank 1 of 3, gives the mean 3 of the gradients 1, 2, 6, and `shortRing_wrong` shows that a ring stopping one step early (`range(1, NUM_SPLITS - 1)`) omits the rank's own segment and gives a different sum on two ranks. The statements are over real numbers: no floating-point claim, and none about the order-dependent BF16 or FP16 rounding of `accum += data`.
+All four are `#axiomsClean`; `#print_trust_assumptions` prints `none`. `Example.shortRing_wrong` shows that a ring stopping one step early (`range(1, NUM_SPLITS - 1)`) omits the rank's own segment and gives a different sum on two ranks. The statements are over real numbers: no floating-point claim, and none about order-dependent BF16 or FP16 rounding of `accum += data`.
 
-## Kernels and host entry points
+## Kernels, Q2(b) scope, and reasons for excluded methods
 
-`all_reduce` selects the method (`AR:1102-1127`): multimem methods when `is_nvshmem_multimem_supported()` (two-shot multimem above 64 KiB, one-shot multimem otherwise), else one-shot TMA below 16 KiB when TMA is available, else one-shot push. Inputs larger than the workspace are cut into chunks, one launch per chunk (`AR:1192-1207`). All seven kernels are intra-node.
+All seven kernels in `allreduce.py` are intra-node; inputs larger than the workspace are cut into chunks, one launch per chunk (`AR:1192-1207`).
 
-| Method | Host wrapper | Kernel | Data path |
-| --- | --- | --- | --- |
-| `OneShot` | `AR:686-731` | `allreduce_one_shot_push_intra_node_kernel` `AR:333-384` | every rank puts its input into slot `rank` of every peer's symmetric buffer (self included), waits for all `world_size` signals, then `kernel_ring_reduce_non_tma` with `begin_idx = rank` |
-| `OneShot_TMA` | `AR:798-845` | `allreduce_one_shot_tma_push_intra_node_kernel` `AR:388-444` | as `OneShot`, with `putmem_signal_nbi_block` and `kernel_ring_reduce_tma` |
-| `TwoShot` | `AR:734-795` | `allreduce_two_shot_push_intra_node_kernel` `AR:448-525` | scatter of chunk `peer` to `peer`, local ring reduce of the own chunk, allgather of the reduced chunks, copy to `out_ptr` |
-| `TwoShot_Multimem_ST` | `AR:1031-1099` (deprecated) | `allreduce_two_shot_multimem_st_intra_node_kernel` `AR:529-598` | scatter by put, per-tile reduction, broadcast by `multimem_st_b64` |
-| `OneShot_Multimem` | `AR:848-892` | `allreduce_one_shot_multimem_intra_node_kernel` `AR:603-657` | copy of the input into the symmetric buffer inside the kernel, intra-node barrier, `multimem_ld_reduce_v4` into `out_ptr` |
-| `TwoShot_Multimem` | `AR:969-1028` | `allreduce_two_shot_multimem_intra_node_kernel` `AR:661-683` | in-place: `multimem_ld_reduce_v4` of the own shard, `multimem_st_b64` to every rank |
-| `DoubleTree` | `AR:895-966` (prototype) | `allreduce_double_tree_intra_node_kernel` `AR:216-330` | two binary trees, children's chunks pulled up with `remote_ptr`, result pulled down |
+| Method | Host wrapper | Kernel | Q2(b) status | Reason / disposition |
+| --- | --- | --- | --- | --- |
+| `OneShot` | `AR:686-731` | `allreduce_one_shot_push_intra_node_kernel` `AR:333-384` | **Proved (Q1(a) repaired, Route B)** | Auto-selected on two H800 PCIe GPUs for `nbytes >= 16 KiB` (`nbi = false`, 1D tiling). Original refused under A14 condition 1 (no defect found `(I)`). |
+| `OneShot_TMA` | `AR:798-845` | `allreduce_one_shot_tma_push_intra_node_kernel` `AR:388-444` | **Proved (Q1(a) repaired, Route B)** | Auto-selected on two H800 PCIe GPUs for `nbytes < 16 KiB` (`nbi = true`, 2D tiling). Original refused under A14 condition 1 (no defect found `(I)`). |
+| `OneShot_Multimem` | `AR:848-892` | `allreduce_one_shot_multimem_intra_node_kernel` `AR:603-657` | **Excluded (Q2(b)) & blocked on #65** | Requires `is_nvshmem_multimem_supported() == True` (NVSwitch/NVLS, absent on two H800 PCIe GPUs); also blocked on S6.6 multimem pattern ([#65](https://github.com/VeriInfra-Lab/VeriTile-2/issues/65)). Finding 1 witnessed in `Proofs/Findings.lean`. |
+| `TwoShot_Multimem` | `AR:969-1028` | `allreduce_two_shot_multimem_intra_node_kernel` `AR:661-683` | **Excluded (Q2(b)) & blocked on #65** | Requires `is_nvshmem_multimem_supported() == True` (NVSwitch/NVLS, absent on two H800 PCIe GPUs); also blocked on [#65](https://github.com/VeriInfra-Lab/VeriTile-2/issues/65). |
+| `TwoShot_Multimem_ST` | `AR:1031-1099` | `allreduce_two_shot_multimem_st_intra_node_kernel` `AR:529-598` | **Excluded (Q2(b)), deprecated & blocked on #65** | Never selected by `get_auto_allreduce_method`, explicitly deprecated in source (`AR:1041`, `AR:1065`), and requires multimem ([#65](https://github.com/VeriInfra-Lab/VeriTile-2/issues/65)). Finding 3 witnessed in `Proofs/Findings.lean`. |
+| `TwoShot` | `AR:734-795` | `allreduce_two_shot_push_intra_node_kernel` `AR:448-525` | **Excluded (Q2(b))** | Never selected by `get_auto_allreduce_method` (`AR:1102-1127`); only reachable by explicit manual `method=AllReduceMethod.TwoShot`. Finding 2 witnessed in `Proofs/Findings.lean`. |
+| `DoubleTree` | `AR:895-966` | `allreduce_double_tree_intra_node_kernel` `AR:216-330` | **Excluded (Q2(b)), prototype** | Never selected by `get_auto_allreduce_method` (`AR:1102-1127`); explicitly marked prototype in source (`AR:917`). Finding 4 witnessed in `Proofs/Findings.lean`. |
 
-## Synchronization inventory
+## Synchronization inventory and source checks
 
-[check_sources.py](check_sources.py) checks the pin, the seven JIT roots with their line spans, the 68 call sites below, the dispatch table, and that the one-shot push kernel calls `kernel_ring_reduce_non_tma(symm_buffer_ptr, output_ptr, n_elements, rank, world_size, BLOCK_SIZE=BLOCK_SIZE)`. It reads the helper from the unmodified T06 copy [reduce_scatter_final.py](../../../dist/tutorials/T06/reduce_scatter_final.py) and checks the three order lines that `Contract.lean` transcribes. `--self-test` mutates the pin, `begin_idx`, the ring step and the ring bound, and each mutation is rejected. Semantics of the primitives: [PrimitiveSources.md](../../../../documents/dist/PrimitiveSources.md) and [MultimemSources.md](../../../../documents/dist/MultimemSources.md).
+[check_sources.py](check_sources.py) checks:
+- the unmodified SHA-256 and line count of [allreduce.py](allreduce.py);
+- that [allreduce_repaired.py](allreduce_repaired.py) differs from [allreduce.py](allreduce.py) solely by the attribution header and the two Q1(a) `__syncthreads()` insertions right before `if thread_idx < world_size:` in `OneShot` and `OneShot_TMA`;
+- the seven JIT roots, 68 synchronization call sites, and dispatch table (`AR:1102-1127`);
+- that `OneShot` calls `kernel_ring_reduce_non_tma` (`begin_idx = rank`) and `OneShot_TMA` calls `kernel_ring_reduce_tma` (`begin_idx = rank`), and that both helpers in [reduce_scatter_final.py](../../../dist/tutorials/T06/reduce_scatter_final.py) use the ring order transcribed in [Contract.lean](Contract.lean);
+- `--self-test` applies six mutations (pin hash, `allreduce_repaired.py` diff, `begin_idx`, non-TMA ring step, non-TMA ring bound, TMA ring step) and confirms every mutation is rejected.
 
 | Kernel | Sites (line, call) |
 | --- | --- |
-| one-shot push | 357 `barrier_all_block` (CTA 0, after zeroing `world_size` signal words); 359 `barrier_on_this_grid`; 363 `putmem_signal_block` SET 1 on `signal[rank]` of each peer; 374 `signal_wait_until` EQ 1 by threads `< world_size`; 375 `__syncthreads`; 377 ring reduce |
-| one-shot TMA | 415, 416, 420 (`_nbi`), 431, 432 as one-shot push; 435 `kernel_ring_reduce_tma` |
+| one-shot push | 357 `barrier_all_block` (CTA 0, after zeroing `world_size` signal words); 359 `barrier_on_this_grid`; 363 `putmem_signal_block` SET 1 on `signal[rank]` of each peer; *(Q1(a) repair adds `__syncthreads` here)*; 374 `signal_wait_until` EQ 1 by threads `< world_size`; 375 `__syncthreads`; 377 ring reduce |
+| one-shot TMA | 415, 416, 420 (`_nbi`), *(Q1(a) repair adds `__syncthreads` here)*, 431, 432 as one-shot push; 435 `kernel_ring_reduce_tma` |
 | two-shot push | 472 `barrier_all_block` (CTA 0, after zeroing `2 * world_size` words); 473 grid barrier; 478 put of chunk `peer`; 489 wait on all `world_size` first-shot signals; 490; 491 `fence`; 494 ring reduce into the own chunk of `symm_out`; 502 grid barrier; 508 put of the reduced own chunk; 519 wait on the `world_size − 1` peer signals; 520; 521 `fence`; 525 `copy_continuous_kernel` |
 | two-shot multimem st | 555, 556; 561 put; 572 wait; 574; 587 `__syncthreads` per tile; 590 `remote_mc_ptr`; 593, 594 `multimem_st_b64`; 596 grid barrier; 598 `barrier_all_block` |
 | one-shot multimem | 634 or 636 intra-node barrier (CTA 0, by `HAS_ATOMIC_CAS`); 639 grid barrier when `num_pid != 1`; 641 `remote_mc_ptr`; 646 `multimem_ld_reduce_v4`; 651 grid barrier; 655 `signal_op` SET `phase`; 656 wait EQ `phase`; 657 |
 | two-shot multimem | 667 `remote_mc_ptr`; 671 `barrier_all_block`; 672 grid barrier; 677 `multimem_ld_reduce_v4`; 678, 679 `multimem_st_b64`; 681 grid barrier; 683 `barrier_all_block` |
 | double tree | 248, 253, 258 `remote_ptr`; 267, 272 waits on children; 269, 274; 295, 297 `signal_op` to parent; 303 wait on parent; 305; 322, 324, 327, 329 `signal_op` to children |
 
-## Candidate findings (not proved)
+## Route B distributed-judgment proofs (`OneShot` and `OneShot_TMA`)
 
-Each item below is read from the source; none has a Lean counterexample yet.
+`Proofs/Launch.lean` defines a single parametric Route B (per-cell) CTA-level launch `launch G nbi w` covering arbitrary rank count `W > 0`, arbitrary CTA count `numCtas > 0`, arbitrary element count `nElems > 0`, arbitrary total element ownership map `ownerCta : Fin nElems → Fin numCtas`, both `nbi = false` (`OneShot`, 1D block tiling `Geom.oneShot1D`) and `nbi = true` (`OneShot_TMA`, 2D block tiling `Geom.oneShotTMA2D`), and any signed `CellWrites`:
 
-1. **(I) One-shot multimem: input copy not ordered before the cross-rank barrier.** The host passes `x` as `in_ptr` (`AR:878`), so every CTA copies its tiles of the input into `symm_in_ptr` (`AR:623-629`). CTA 0 then enters the intra-node barrier (`AR:631-636`) with no grid barrier before it; the grid barrier comes after (`AR:639`). A peer can leave the barrier, pass its own grid barrier and `multimem_ld_reduce_v4` this rank's `symm_in_ptr` (`AR:646`) while this rank's CTAs other than 0 still store into it. This has the shape of the D5 finding 1 ([moe_reduce_ar REPORT](../../../dist/moe/moe_reduce_ar/REPORT.md)). With one CTA (`num_pid == 1`) the copy precedes the barrier in program order.
-2. **(I) Two-shot push with `n_elements` not divisible by `world_size`.** `elem_per_rank = tl.cdiv(n_elements, world_size)` (`AR:464`); the put of chunk `peer = world_size − 1` reads `input_ptr` up to `world_size * elem_per_rank > n_elements` (`AR:478-486`), and the reduced chunk of the last rank, `symm_out[(world_size − 1) * elem_per_rank, world_size * elem_per_rank)` (`AR:494-501`), overlaps the start of `symm_recv = symm_out + n_elements` (`AR:466`), which the same kernel reads. The host asserts no divisibility (`AR:763-770`).
-3. **(I) Two-shot multimem st: tiles dropped.** `tiles_per_rank = num_total_tiles // world_size` (`AR:545`) floors; when `cdiv(n_elements, BLOCK_SIZE)` is not a multiple of `world_size`, the last tiles are neither reduced nor broadcast. The method is deprecated in its docstring.
-4. **(I) Double tree: `signal_op` after plain stores.** A node with children stores its partial sums (`AR:291`), runs `__syncthreads` and has thread 0 `signal_op` its parent (`AR:295-298`); the parent loads that buffer through `remote_ptr` (`AR:287`, `AR:289`) after its waits (`AR:267`, `AR:272`). No `fence` or `quiet` lies between the stores and the signal; whether `signal_op` alone orders them is to be read in PrimitiveSources. The host calls the method a prototype.
+1. CTA 0 on each rank `r` zeros `symmSigAddr G r src` for all `src : Fin W`, then executes `barrier_all_block` (`barAllCounter`, `.shmem .release`/`.acquire`, roster of all rank CTA 0s).
+2. All CTAs on rank `r` synchronize via `barrier_on_this_grid` (`gridBarCounter r`, `.atomic .gpu .release`/`.acquire`).
+3. Each CTA `pid` initiates `putTransfer G nbi r peer` (`.set 1` `.shmem .release` on `symmSigAddr G peer r`) for its assigned strided peers `peer % numCtas == pid` (`AR:360`, `AR:418`).
+4. Each CTA executes the Q1(a) pre-wait `__syncthreads()` (`preWaitPhaseCounter G r pid`), waits `signal_wait_until(..., EQ, 1)` on every `symmSigAddr G r src` (`src : Fin W`), and executes the post-wait `__syncthreads()` (`postWaitPhaseCounter G r pid`).
+5. Each CTA runs `reduceSeg G r pid`, evaluating `ringOrder G.W r` over `symmBufAddr G r src e` into `outputAddr G r e` for every element `e` with `G.ownerCta e = pid`.
+
+### Proved theorems (`Proofs/Correct.lean`, re-exported in `Correct.lean`, client in `tests/lean/dist/NanoGPTAllReduceTritonDist.lean`)
+
+Every headline theorem below is `#axiomsClean` with `#print_trust_assumptions: none`, uses **zero `CountingEdge`s** and **zero `.atomic .sys` transfers** (all `HB` chains use only PO, `RoundEdge`, delivery, and `SyncEdge.hb_of_readsFrom`), and carries zero `open private`:
+
+- `Proofs.soundLaunch`: `SoundLaunch (launch G nbi w)` (all 7 fields, including `RosterDiscipline` on every reachable trace).
+- `Proofs.noFault`: no reachable configuration satisfies `Fault` (including all four `PendingFault` cases).
+- `Proofs.canComplete`: `CanCompleteFromEveryPrefix (launch G nbi w) init` (proved via `canComplete_of_bounded` using a strictly decreasing ghost budget and ruling out incomplete terminal states).
+- `Proofs.drf`: `DRF (launch G nbi w) init` across every reachable finite prefix and interleaving.
+- `Proofs.safe` and `Proofs.completes`: `Safe` and `Completes`.
+- `Proofs.implementsAll`: `ImplementsAll (launch G nbi w) init (OutputSumSpec G init)`, proving that in every completed schedule, for every rank `r` and element `e`, `outputAddr G r e` equals `MemCell.real (allReduce (fun q _ => ringOrder G.W q) (inputTensor G init) r e) = MemCell.real (∑ q, inputTensor G init q e)` (via `ring_allReduce_eq_sum`), and dividing by `G.W` yields `ddpMean` (via `ddpMean_eq`).
+- `Proofs.oneShot_repaired_implementsAll` & `Proofs.oneShotTMA_repaired_implementsAll`: specialized headline theorems for `Geom.oneShot1D` (`nbi = false`) and `Geom.oneShotTMA2D` (`nbi = true`).
+- `Proofs.oneShot_twoH800_witness` & `Proofs.oneShotTMA_twoH800_witness`: concrete non-vacuous 2-H800 (`W = 2`) witnesses with inputs `(1, 3)` producing sum `4` and DDP mean `2` on every output cell of both ranks.
+
+### Operational negative examples (`Proofs/Negatives.lean`)
+
+In addition to `Example.shortRing_wrong` in `Contract.lean`:
+
+- **Dropped `signal_wait_until` (`noWaitLaunch`):** `noWait_race_and_wrong_output`, `noWait_not_drf`, `noWait_not_implementsAll` exhibit a concrete 2-rank completing run where rank 0 reduces `symmBufAddr 0 1 0` before rank 1's put delivers, creating a `DataRace` and writing the wrong output `1 ≠ 3` on inputs `(1, 2)`.
+- **Dropped `barrier_all_block` (`noBarAllLaunch`):** `noBarAll_dataRace`, `noBarAll_not_drf` exhibit a concrete 2-rank run where rank 0's plain `resetSigSeg` races with rank 1's `.shmem .release` put signal delivery on `symmSigAddr 0 1`.
+
+### Model scope, readings, and limits
+
+- **Hand-written Route B abstract model (DL-30, DL-33, DL-35):** `launch G nbi w` is a hand-written CTA-level Route B model of `allreduce_repaired.py`, not compiled from the Python AST through the front end (the front end still lacks `dtype.element_ty.primitive_bitwidth`, generic `tl.cast`, and inlined `kernel_ring_reduce_*` lowering). It models one single launch (DL-28), abstracts each CTA as a single agent (DL-31; intra-CTA thread interleavings around `__syncthreads` are not modeled), and evaluates real arithmetic (no floating-point rounding claim).
+- **D2 intra-node visibility (`reach := .global`):** The kernel resets `symm_signal_ptr` in-kernel with a plain store (`AR:355`, `AR:413`) followed by `barrier_all_block()`. Under `Mode.Pairs`, the `RoundEdge` on `barrier_all_block` orders rank `dst`'s plain reset of `symmSigAddr dst src` before rank `src`'s delivery to `symmSigAddr dst src` under `reach = .global` (the D2 NVLink-only intra-node reading matching `intra_node` in the kernel name). By contrast, the post-barrier payload edge (`putTransfer` delivery → `signal_wait_until` → `reduce`) orders `symmBufAddr dst src e` in `.global dst` for observer `dst`, which holds under both `.global` and `.ownRank` (subject to D9 / DL-20, NVSHMEM 3.6.5 vs 3.8.0 wrapper visibility in [PrimitiveSources.md](../../../../documents/dist/PrimitiveSources.md#10-still-open)).
+- **Chunking & DDP division:** Host workspace chunking (`AR:1192-1207`) and PyTorch DDP's division by `world_size` are outside the device kernel (connected arithmetically by `ddpMean_eq`).
+
+## Candidate findings 1–4 (all in Q2(b)-excluded methods)
+
+Every candidate finding from the initial source inventory lies in a method excluded by Q2(b) and is now backed by a machine-checked Lean theorem in [Proofs/Findings.lean](Proofs/Findings.lean) (`#axiomsClean`, `#print_trust_assumptions: none`):
+
+1. **`OneShot_Multimem` (`AR:603-657`, excluded by Q2(b), blocked on #65) — model counterexample (1b, W1 plain replica access, arbitrary `reach`):** `oneShotMultimem_missing_preBarrier_dataRace` and `oneShotMultimem_missing_preBarrier_not_drf` exhibit a reachable 8-step S4 run on a 2-rank × 2-CTA model (`oneShotMMLaunch`) where CTA 0 on rank 0 enters `barrier_all` before CTA 1 copies its tile to `symm_in_ptr` (`AR:623-639` places `barrier_on_this_grid` after `barrier_all`), allowing rank 1 CTA 0 to read `symm_in` concurrently with rank 0 CTA 1's plain store (holds for both `.global` and `.ownRank`; `num_pid == 1` has no multi-CTA race). Not a hardware observation (DL-59).
+2. **`TwoShot` (`AR:448-525`, excluded by Q2(b), never auto-selected) — arithmetic OOB/overlap + S4 model counterexample (1b, arbitrary `reach`):** `twoShot_cdiv_oob_and_overlap` proves for every `W ≥ 2` and `¬ (W ∣ n)` that `s = cdiv n W` (`AR:464`) satisfies `n < W * s` (rank `W - 1`'s `putmem_signal_block` reads past `input_ptr[0..n)`) and `n ≤ W * s - 1` (rank `W - 1`'s `symm_out` slice overlaps `symm_recv = symm_out + n`, `AR:466`). `twoShot_w2_n3_witness` instantiates `W = 2, n = 3` (`s = 2`, offset `3` aliases `symm_recv[0]`), and `twoShot_overlap_dataRace` / `twoShot_overlap_not_drf` exhibit a 2-CTA S4 `DataRace` on that aliased cell inside `kernel_ring_reduce_non_tma` (`AR:494`).
+3. **`TwoShot_Multimem_ST` (`AR:529-598`, excluded by Q2(b), deprecated `AR:1041,1065`, blocked on #65) — arithmetic witness:** `twoShotMultimemSt_dropped_tiles` proves for every `W ≥ 2` and `¬ (W ∣ totalTiles)` that `tiles_per_rank = totalTiles // W` (`AR:545`) satisfies `W * tiles_per_rank < totalTiles` and leaves tile `totalTiles - 1` visited by no rank (`twoShotMultimemSt_w2_t3_witness` for `W = 2, totalTiles = 3`).
+4. **`DoubleTree` (`AR:216-330`, excluded by Q2(b), prototype `AR:917`, never auto-selected) — model counterexample under `.ownRank` / undocumented reliance (D9, E-NV10):** `doubleTree_ownRank_no_syncEdge` (from `SyncEdge.shmem_ownRank`) proves that under `reach = .ownRank`, a child's `signal_op` (`.shmem .release`) to a parent's `signal_wait_until` (`.shmem .acquire`) provides no `SyncEdge` for the child's remote buffer (`.global child`) pulled via `remote_ptr` (`AR:287,289`); `doubleTree_ownRank_dataRace` and `doubleTree_ownRank_not_drf` exhibit the resulting 5-step S4 `DataRace` at `reach = .ownRank`. This reflects the undocumented reliance on remote-memory visibility without `fence`/`quiet` ([PrimitiveSources.md](../../../../documents/dist/PrimitiveSources.md) D9, E-NV10) and is not a confirmed hardware defect.
 
 ## Front-end status
 
-A probe of the verbatim one-shot push body with the fork front end (on `main` at `97d72bffc`; not part of the gate) stopped at, in order: `tl.constexpr(input_ptr.dtype.element_ty.primitive_bitwidth) // 8` (`AR:349`); `tl.cast(symm_buffer_ptr, input_ptr.dtype)` (`AR:351`; the opt-in PayloadForms cast accepts only `tl.float8e4nv`); and, with those two specialized away, the guarded wait `if thread_idx < world_size:` (`AR:373`), refused with "implicit region requires a separating __syncthreads after CTA work" because the block put precedes it without a barrier. The helper call to `kernel_ring_reduce_non_tma` was not reached. The multimem kernels need the S6.6 multimem pattern ([#65](https://github.com/VeriInfra-Lab/VeriTile-2/issues/65), open).
-
-## Open on #220
-
-- a compiled or hand-transcribed launch of at least one kernel (one-shot push first), with `DRF`, `Completes` and the all-schedules result `ring_allReduce_eq_sum` on every rank, and a negative example;
-- a Lean counterexample or a dismissal for each candidate finding above;
-- the remaining kernels, or a recorded reason to leave a method out of the DDP target.
+A probe of the verbatim one-shot push body with the fork front end (on `main` at `97d72bffc`; not part of the gate) stopped at, in order: `tl.constexpr(input_ptr.dtype.element_ty.primitive_bitwidth) // 8` (`AR:349`); `tl.cast(symm_buffer_ptr, input_ptr.dtype)` (`AR:351`; the opt-in PayloadForms cast accepts only `tl.float8e4nv`); and, with those two specialized away, the guarded wait `if thread_idx < world_size:` (`AR:373`), refused under A14 condition 1 ("implicit region requires a separating `__syncthreads` after CTA work") because the block put precedes it without a barrier. The Q1(a) repair in [allreduce_repaired.py](allreduce_repaired.py) resolves that barrier check; full front-end lowering of the helper calls and `tl.cast` remains outside the current Route B model. The multimem kernels remain blocked on [#65](https://github.com/VeriInfra-Lab/VeriTile-2/issues/65).
 
 ## Reproduction
 
 ```bash
 python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test
-lake build NanoGPTAllReduceTritonDist
+lake build NanoGPTAllReduceTritonDist tests.lean.dist.NanoGPTAllReduceTritonDist
 ```
