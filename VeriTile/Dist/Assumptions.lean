@@ -141,6 +141,17 @@ see the P2P stores delivered before the signal update it observed: the reader si
 (PrimitiveSources.md §7 A23). -/
 opaque d3_signal_wait_acquire : Prop
 
+/-- A24. Across all four T08 single-node repaired ring launches (`RingHandoff.launch` in
+`RingHandoffLaunch.lean` for fixed `N = 4` `.global`, `RingHandoffOwnRank.launchOwnRank` in
+`RingHandoffOwnRank.lean` for fixed `N = 4` `.ownRank` `#1794`, `RingHandoffN.launch` in
+`RingHandoffNLaunch.lean` for symbolic `2 ≤ N`, and `K21RepairedRingLaunch.repairedRingLaunch` in
+`K21RepairedRingLaunch.lean` for fixed `N = 4` compiled-body execution of our own newly written
+single-CTA fused ring, not the upstream form), the K21 / inlined-loop loads and subsequent ring-put
+reads that `ring r` makes after its `.shmem .acquire` wait on `redFlagAddr r s` see the peer's
+`putmem_signal_nbi_block` payload writes delivered before the signal update it observed: the reader
+side (PrimitiveSources.md §7 A24). -/
+opaque t08_ring_wait_acquire : Prop
+
 /-- Reading 4 (warp-strided puts, #1608; signed 2026-12-15, owner list 34), second assumption: a warp's earlier
 warp-scope calls complete only once every thread of that warp has called `quiet`.
 NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged. -/
@@ -350,6 +361,18 @@ def d3_signal_wait_acquire : TrustAssumption :=
      "signal_wait_until see the P2P stores delivered before the signal update it observed.")
     ["D3 all_to_all_v_2d_inter_node_kernel"]
 
+def t08_ring_wait_acquire : TrustAssumption :=
+  semantic `t08_ring_wait_acquire Assumption.t08_ring_wait_acquire
+    ("PrimitiveSources.md §7 A24; T08 single-node repaired ring launches — fixed N = 4 .global " ++
+     "RingHandoff.launch, fixed N = 4 .ownRank RingHandoffOwnRank.launchOwnRank (#1794), " ++
+     "symbolic 2 ≤ N RingHandoffN.launch (#1813), and fixed N = 4 compiled-body " ++
+     "K21RepairedRingLaunch.repairedRingLaunch (#1859, running compiledRingBody via " ++
+     "agentProgramLocal (ringArgs r) for our own newly written single-CTA fused ring, " ++
+     "not the upstream form; ring_reduce_scatter_repaired.py:77): K21 / inlined-loop loads " ++
+     "and subsequent putmem_signal_nbi_block reads after the .shmem .acquire signal wait on " ++
+     "redFlagAddr r s see peer payload writes delivered before the signal.")
+    ["K21"]
+
 def warp_quiet_completes_warp_calls : TrustAssumption :=
   semantic `warp_quiet_completes_warp_calls Assumption.warp_quiet_completes_warp_calls
     ("PrimitiveSources.md A14, reading 4 for lane-source paths (warp-strided puts), second " ++
@@ -387,6 +410,7 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.d4_ring_signal_fence_cumulative, ``d4_ring_signal_fence_cumulative),
       (``Assumption.d4_ring_signal_wait_acquire, ``d4_ring_signal_wait_acquire),
       (``Assumption.d3_signal_wait_acquire, ``d3_signal_wait_acquire),
+      (``Assumption.t08_ring_wait_acquire, ``t08_ring_wait_acquire),
       (``Assumption.warp_quiet_completes_warp_calls, ``warp_quiet_completes_warp_calls)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.

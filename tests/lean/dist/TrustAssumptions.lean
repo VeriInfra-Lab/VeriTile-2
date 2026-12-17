@@ -215,6 +215,17 @@ info: Trust assumptions used by usingA23:
 #guard_msgs in
 #print_trust_assumptions usingA23
 
+example : TrustAssumptions.t08_ring_wait_acquire.affectedKernels = ["K21"] := rfl
+
+theorem usingA24 (h : Assumption.t08_ring_wait_acquire) : Assumption.t08_ring_wait_acquire := h
+
+/--
+info: Trust assumptions used by usingA24:
+  t08_ring_wait_acquire (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA24
+
 example : TrustAssumptions.cuda_warp_shuffle_premise.sourceOrRationale = "PrimitiveSources.md §7 A16" := rfl
 
 example : TrustAssumptions.cuda_warp_shuffle_premise.affectedKernels = ["K-M D2"] := rfl
