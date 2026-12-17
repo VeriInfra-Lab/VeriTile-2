@@ -686,6 +686,7 @@ globs = [
   "tests.lean.dist.D5Rounding",
   "tests.lean.dist.D5HostConfigMultiToken",
   "tests.lean.dist.D5NonCooperative",
+  "tests.lean.dist.D5ReuseReduceSegment",
   "tests.lean.dist.D6AllgatherGroupGemm",
   "tests.lean.dist.D6BarrierSite",
   "tests.lean.dist.RankJobEarly",
