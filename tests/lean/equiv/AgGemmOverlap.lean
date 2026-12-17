@@ -1,5 +1,5 @@
 import bench.equiv.ag_gemm_overlap.Equiv
-import VeriTile.Staging.Equiv.EquivLibSpec
+import VeriTile.Equiv.Chunked
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! Public client for **#255 (V3.7): AG+GEMM ≡ allgather then GEMM** (zero `open private`).

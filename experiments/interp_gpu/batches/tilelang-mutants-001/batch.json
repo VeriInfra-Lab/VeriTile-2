@@ -1,0 +1,244 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-mutants-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "One visible H800, TileLang 35850c0. Run each entry in its own process.",
+    "The global B operand may fail compilation. Preserve the logs and run all tests."
+  ],
+  "tests": [
+    {
+      "id": "stage-modulus/control",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-mutants-001/tile_request.py::run",
+      "launch": {
+        "operator": "stage-modulus",
+        "variant": "control",
+        "source_sha256": "05f4bf95a2ab5be376ad85d4e2f3db9184bb19677bd61ce24d0c4ae13d34b09b",
+        "entry_sha256": "11ac77e9b3752055fa4e894a4697b6babd6b7452c77010b81cf3503551928143"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "4b39e9ee23d4890919e2cb9043b7628b8071075a02bcd793f986d9fa1b96bd2c"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            256,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "441e3c468f75bbf04cf22446b65a8fc2fb4e283e3c77a64da1c347b281a04929"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            128
+          ],
+          "sentinel": "0x7e01"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-mutants-001/tile_request.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "stage-modulus/mutant",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-mutants-001/tile_request.py::run",
+      "launch": {
+        "operator": "stage-modulus",
+        "variant": "mutant",
+        "source_sha256": "05f4bf95a2ab5be376ad85d4e2f3db9184bb19677bd61ce24d0c4ae13d34b09b",
+        "entry_sha256": "b156eed33c78b79f076d60e22b5b140c80eb89d25cc3f781ea1df51c74d7fb9e"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "4b39e9ee23d4890919e2cb9043b7628b8071075a02bcd793f986d9fa1b96bd2c"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            256,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "441e3c468f75bbf04cf22446b65a8fc2fb4e283e3c77a64da1c347b281a04929"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            128
+          ],
+          "sentinel": "0x7e01"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-mutants-001/tile_request.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "global-operand/control",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-mutants-001/tile_request.py::run",
+      "launch": {
+        "operator": "global-operand",
+        "variant": "control",
+        "source_sha256": "20eb76d7e8829bf0004b5342e26e70a1fa404c80b55fcaec5c8a70702b45ab76",
+        "entry_sha256": "aaf7ff87aeef36db551b9800ee615181d4508d053a3a87405e1cd98a94f6f782",
+        "block_m": 64,
+        "dtype": "float16",
+        "accum": "float16"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            63,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "e840e09d6465ee81883e2141822e9e8a60f5919a70ba6faf1eb882604570265f"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            63,
+            128
+          ],
+          "sentinel": "0x7e01"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-mutants-001/tile_request.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "global-operand/mutant",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-mutants-001/tile_request.py::run",
+      "launch": {
+        "operator": "global-operand",
+        "variant": "mutant",
+        "source_sha256": "20eb76d7e8829bf0004b5342e26e70a1fa404c80b55fcaec5c8a70702b45ab76",
+        "entry_sha256": "a2ac635c4975e29cb35343f4aa746146280979c98b4f023198dde2cd45fd0160",
+        "block_m": 64,
+        "dtype": "float16",
+        "accum": "float16"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            63,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "e840e09d6465ee81883e2141822e9e8a60f5919a70ba6faf1eb882604570265f"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            63,
+            128
+          ],
+          "sentinel": "0x7e01"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-mutants-001/tile_request.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}

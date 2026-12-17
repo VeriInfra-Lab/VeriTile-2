@@ -1,4 +1,4 @@
-import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedRow
+import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedCarry
 
 /-! #1530. Warp zero scans a full batch of partial sums at the compiled
 second-phase sites. Batch zero skips the prior-batch load and enters
@@ -193,7 +193,7 @@ theorem second_warp (rank : cta.rank < n) (pid : cta.pid.length = 1)
         some (Advance.more out rowEndPC) ∧
       AlignedExec.Entry b i (AlignedRow.total x (i.val + 1)) out.state ∧
       out.state.regs .int [] (reg b "num_tiles_this_iter") = some (Tile.scalar (32 : Int)) ∧
-      out.state.regs .int [] (reg b "prefix_target") = ev.state.regs .int [] (reg b "prefix_target") ∧
+      carried b out.state.regs = carried b ev.state.regs ∧
       out.state.mem = ev.state.mem := by
   obtain ⟨mid, hit, inc, mem, same⟩ := second_arm (ev := ev) (i := i) rank pid st o x nn lim oracle val len lane
   have sum : windowSumInt 5 x i = AlignedRow.total x (i.val + 1) := by
@@ -230,7 +230,7 @@ theorem second_warp (rank : cta.rank < n) (pid : cta.pid.length = 1)
   refine ⟨out, ?_, ⟨⟨?_, ?_, ?_, ?_⟩, ?_, ?_, ?_⟩, ?_, ?_, mem⟩
   · rw [split_warp, append_more hit]
     simp [visitNodes, visitNode, first, no, last]
-  all_goals simp [out, s5, s4, s3, s2, s1, BlockState.setReg, same, batch, tiles, len, lane]
+  all_goals simp [carried, out, s5, s4, s3, s2, s1, BlockState.setReg, same, batch, tiles, len, lane]
 
 #axiomsClean distinct
 /--

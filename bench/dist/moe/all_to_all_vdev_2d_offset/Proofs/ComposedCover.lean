@@ -175,3 +175,38 @@ theorem footprint_covers (b : Shape) (P : Params) (r : Fin 2) (port : ScanPort P
 #axiomsClean footprint_covers
 end
 end VeriTile.Bench.AllToAllVdev2DOffset.Composed
+
+#stmtSurfaceSubset VeriTile.Bench.AllToAllVdev2DOffset.Composed.footprint_covers ⊆
+  [VeriTile.Bench.AllToAllVdev2DOffset.Composed.InRange,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.ScanPort,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.Shape,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.Shape.threads,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.Shape.two,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.laneInput,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.lanes,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.launch,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.wide,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Params,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.cta,
+   VeriTile.Bench.AllToAllVdev2DOffset.ScanLanes.ScanCursor,
+   VeriTile.Dist.AccessKind,
+   VeriTile.Dist.AccessKind.load,
+   VeriTile.Dist.AccessKind.store,
+   VeriTile.Dist.Addr,
+   VeriTile.Dist.AgentProgram.segment,
+   VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState,
+   VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Launch.program,
+   VeriTile.Dist.Machine.history,
+   VeriTile.Dist.Mode,
+   VeriTile.Dist.Occurrence,
+   VeriTile.Dist.Occurrence.access,
+   VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule,
+   VeriTile.Dist.Segment,
+   VeriTile.Dist.Segment.reads,
+   VeriTile.Dist.Segment.writes,
+   VeriTile.Dist.ShmemReach]

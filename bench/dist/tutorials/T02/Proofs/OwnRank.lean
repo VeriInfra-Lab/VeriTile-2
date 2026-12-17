@@ -195,3 +195,27 @@ info: Trust assumptions used by repaired_implementsAll_completes:
 #print_trust_assumptions repaired_implementsAll_completes
 
 end VeriTile.Bench.T02.RouteB.OwnRank
+
+#stmtSurfaceSubset VeriTile.Bench.T02.RouteB.OwnRank.launch_implementsAll_completes ⊆
+  [VeriTile.Bench.T02.RouteB.Inputs,
+   VeriTile.Bench.T02.RouteB.Job,
+   VeriTile.Bench.T02.RouteB.Result,
+   VeriTile.Bench.T02.RouteB.launch,
+   VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes,
+   VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState,
+   VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.Launch,
+   VeriTile.Dist.Launch.abstractInitial,
+   VeriTile.Dist.Launch.cells,
+   VeriTile.Dist.Launch.gridRank,
+   VeriTile.Dist.Launch.mk,
+   VeriTile.Dist.Launch.program,
+   VeriTile.Dist.Launch.roster,
+   VeriTile.Dist.Launch.start,
+   VeriTile.Dist.Launch.symm,
+   VeriTile.Dist.Machine.mem,
+   VeriTile.Dist.RankTensor,
+   VeriTile.Dist.ShmemReach.ownRank]

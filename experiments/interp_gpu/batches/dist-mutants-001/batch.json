@@ -1,0 +1,409 @@
+{
+  "protocol": 1,
+  "batch_id": "dist-mutants-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 900,
+  "notes": [
+    "One idle H800 NVLink pair. Run the fixed T01 control and five E.1 single-site mutants.",
+    "Each test requests five fresh two-rank launches. A failed repeat stops that test.",
+    "Missing waits and weaker ordering may cause hangs or wrong outputs. Preserve all statuses."
+  ],
+  "tests": [
+    {
+      "id": "tutorial01/fixed",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/dist_tutorials/harness.py::run_tutorial01",
+      "launch": {
+        "variant": "fixed",
+        "num_inputs": 2025,
+        "queue_size": 32,
+        "block_size": 128,
+        "num_producer_sms": 16,
+        "num_consumer_sms": 4,
+        "num_warps": 4
+      },
+      "inputs": [
+        {
+          "name": "send0",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14300
+          },
+          "sha256": "9e3a7a450b34d165632841db0839619ec01096764f9864b9a227abc1a2e5ea59"
+        },
+        {
+          "name": "send1",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14301
+          },
+          "sha256": "2aef67fac31f7bbeb137fda27b7bbe5479597c5419011d1c52d7e46b7da3de89"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "received",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            32
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "tutorial01/narrow-scope",
+      "frontend": "triton-dist",
+      "entry": "scripts/interp/mutant_table.py::run_mutant",
+      "launch": {
+        "num_inputs": 2025,
+        "queue_size": 32,
+        "block_size": 128,
+        "num_producer_sms": 16,
+        "num_consumer_sms": 4,
+        "num_warps": 4,
+        "operator": "narrow-scope",
+        "mutant_sha256": "cf4b9f747e83d2eabc02a6c4bda8db09b02fde134afbfd82c67c624f036acd36"
+      },
+      "inputs": [
+        {
+          "name": "send0",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14300
+          },
+          "sha256": "9e3a7a450b34d165632841db0839619ec01096764f9864b9a227abc1a2e5ea59"
+        },
+        {
+          "name": "send1",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14301
+          },
+          "sha256": "2aef67fac31f7bbeb137fda27b7bbe5479597c5419011d1c52d7e46b7da3de89"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "received",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            32
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "tutorial01/omit-fence",
+      "frontend": "triton-dist",
+      "entry": "scripts/interp/mutant_table.py::run_mutant",
+      "launch": {
+        "num_inputs": 2025,
+        "queue_size": 32,
+        "block_size": 128,
+        "num_producer_sms": 16,
+        "num_consumer_sms": 4,
+        "num_warps": 4,
+        "operator": "omit-fence",
+        "mutant_sha256": "c25461eafae33634152a828ece2f6afce68ba0bf408d6e3a1614c84466386a11"
+      },
+      "inputs": [
+        {
+          "name": "send0",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14300
+          },
+          "sha256": "9e3a7a450b34d165632841db0839619ec01096764f9864b9a227abc1a2e5ea59"
+        },
+        {
+          "name": "send1",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14301
+          },
+          "sha256": "2aef67fac31f7bbeb137fda27b7bbe5479597c5419011d1c52d7e46b7da3de89"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "received",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            32
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "tutorial01/early-read",
+      "frontend": "triton-dist",
+      "entry": "scripts/interp/mutant_table.py::run_mutant",
+      "launch": {
+        "num_inputs": 2025,
+        "queue_size": 32,
+        "block_size": 128,
+        "num_producer_sms": 16,
+        "num_consumer_sms": 4,
+        "num_warps": 4,
+        "operator": "early-read",
+        "mutant_sha256": "244931d7c434778fefe51b89411b3f385d2348e25894ece91a27c7ac787c69fa"
+      },
+      "inputs": [
+        {
+          "name": "send0",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14300
+          },
+          "sha256": "9e3a7a450b34d165632841db0839619ec01096764f9864b9a227abc1a2e5ea59"
+        },
+        {
+          "name": "send1",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14301
+          },
+          "sha256": "2aef67fac31f7bbeb137fda27b7bbe5479597c5419011d1c52d7e46b7da3de89"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "received",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            32
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "tutorial01/remove-wait",
+      "frontend": "triton-dist",
+      "entry": "scripts/interp/mutant_table.py::run_mutant",
+      "launch": {
+        "num_inputs": 2025,
+        "queue_size": 32,
+        "block_size": 128,
+        "num_producer_sms": 16,
+        "num_consumer_sms": 4,
+        "num_warps": 4,
+        "operator": "remove-wait",
+        "mutant_sha256": "65516d2a782f1086dd733f5cdf515ef9e9bd6d8598b94b6ef3fce6b436d8d138"
+      },
+      "inputs": [
+        {
+          "name": "send0",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14300
+          },
+          "sha256": "9e3a7a450b34d165632841db0839619ec01096764f9864b9a227abc1a2e5ea59"
+        },
+        {
+          "name": "send1",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14301
+          },
+          "sha256": "2aef67fac31f7bbeb137fda27b7bbe5479597c5419011d1c52d7e46b7da3de89"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "received",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            32
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    },
+    {
+      "id": "tutorial01/omit-shmem-fence",
+      "frontend": "triton-dist",
+      "entry": "scripts/interp/mutant_table.py::run_mutant",
+      "launch": {
+        "num_inputs": 2025,
+        "queue_size": 32,
+        "block_size": 128,
+        "num_producer_sms": 16,
+        "num_consumer_sms": 4,
+        "num_warps": 4,
+        "operator": "omit-shmem-fence",
+        "mutant_sha256": "f0a8bf7518242801134b34cedc7f69f5fe710bfb0ab9b00888b7bc530daf5556"
+      },
+      "inputs": [
+        {
+          "name": "send0",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14300
+          },
+          "sha256": "9e3a7a450b34d165632841db0839619ec01096764f9864b9a227abc1a2e5ea59"
+        },
+        {
+          "name": "send1",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 14301
+          },
+          "sha256": "2aef67fac31f7bbeb137fda27b7bbe5479597c5419011d1c52d7e46b7da3de89"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "received",
+          "dtype": "fp32",
+          "shape": [
+            259200
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "signal",
+          "dtype": "int64",
+          "shape": [
+            32
+          ],
+          "sentinel": "0x8000000000000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5
+    }
+  ]
+}

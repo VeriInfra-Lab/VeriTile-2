@@ -7,8 +7,9 @@ Integer file input ports (int8, int32, int64, uint8) preserve their values; a si
 `nat` must hold only non-negative values. Bool inputs decode as `bool`. Input cell tags are derived from the
 mirror's load dtypes (or verified against an explicit FP32 tag choice) so a dtype-tag mismatch fails loudly
 instead of silently reading `Cell.read`'s default.
-Encoding checks the output dtype and shape independently of the arithmetic algebra. FP16 and integer outputs
-are exact copies: a value the storage type cannot hold fails rather than being rounded or wrapped. An output
+Encoding checks the output dtype and shape independently of the arithmetic algebra. Integer outputs
+and the default FP16 path require representable values. A registration can select direct binary64-to-FP16
+rounding at file output (#1430). An output
 port that is also an input tensor is in place: each cell the kernel leaves unwritten keeps the input bytes. -/
 namespace VeriTile.Interp.Run
 open VeriTile.Triton
@@ -62,8 +63,34 @@ private def fp16Value (bits : Nat) : Float :=
   else if e == 0 then sign * Float.scaleB (Float.ofNat m) (-24)
   else sign * Float.scaleB (Float.ofNat (1024 + m)) ((e : Int) - 25)
 
-/-- FP16 storage bits of a value that FP16 represents exactly, and `none` for
-any other value: this codec copies FP16 values and never rounds them. -/
+/-- Matmul fixtures must be exact. Individual non-matmul entries may opt in to rounding. -/
+inductive FP16Output where
+  | exact | rne
+
+/-- Direct binary64 to binary16, nearest with ties to even. Rounding through FP32
+can lose the low bits that distinguish a value from an exact halfway case. -/
+private def fp16RNE (x : Float) : Nat :=
+  let b := x.toBits.toNat
+  let sign := (b >>> 63) * 0x8000
+  let e := (b >>> 52) % 2048
+  let m := b % 2^52
+  if x.isNaN then 0x7e00
+  else if e ≥ 1023 + 16 then sign + 0x7c00
+  else if e < 1023 - 25 then sign
+  else
+    -- At exponent -14 and above, keep the hidden bit and ten fraction bits.
+    -- Smaller exponents use a fixed subnormal quantum of 2^-24.
+    let minNormal : Nat := 1023 - 14
+    let shift := 42 + (minNormal - e)
+    let significand := 2^52 + m
+    let kept := significand >>> shift
+    let dropped := significand % 2^shift
+    let half := 2^(shift - 1)
+    let inc := if dropped > half || (dropped == half && kept % 2 == 1) then 1 else 0
+    -- Addition propagates carries at the normal boundary and into infinity.
+    sign + (e - minNormal) * 1024 + kept + inc
+
+/-- FP16 encoding only when the value is exactly representable. -/
 private def fp16Bits? (x : Float) : Option Nat :=
   let f := x.toFloat32
   if !x.isNaN && f.toFloat != x then none else
@@ -87,6 +114,15 @@ private def fp16Bits? (x : Float) : Option Nat :=
   fun b => fp16Bits? (fp16Value b) == some b
 #guard fp16Bits? 0.1 == none
 #guard fp16Bits? 65520 == none
+
+#guard fp16RNE (1 + Float.scaleB 1 (-11)) == 0x3c00
+#guard fp16RNE (1 + Float.scaleB 3 (-11)) == 0x3c02
+#guard fp16RNE (1 + Float.scaleB 1 (-11) + Float.scaleB 1 (-40)) == 0x3c01
+#guard fp16RNE (Float.scaleB 1 (-25)) == 0 && fp16RNE (Float.scaleB (-1) (-25)) == 0x8000
+#guard fp16RNE (Float.scaleB 3 (-25)) == 2 && fp16RNE (Float.scaleB 2047 (-25)) == 0x400
+#guard fp16RNE (-65519) == 0xfbff && fp16RNE 65520 == 0x7c00
+#guard fp16RNE (Float.ofBits 0x8000000000000000) == 0x8000
+#guard fp16RNE Float.nan == 0x7e00 && fp16RNE (-1 / 0) == 0xfc00
 
 private def decode (tag : TileDType) (t : Tensor) (i : Nat) : FP.Structural.Cell Float :=
   let bits := readBits t i
@@ -472,7 +508,7 @@ private def intBits (port : Port) (i : Nat) (z : Int) : Except String Nat := do
   unless lo ≤ z && z < hi do throw s!"{port.name.name}[{i}] = {z} is outside {repr port.dtype}"
   return (BitVec.ofInt w z).toNat
 
-private def resultTensor (inputs : List (RegionName × Tensor)) (s : State Float) (port : Port) :
+private def resultTensor (fp16 : FP16Output) (inputs : List (RegionName × Tensor)) (s : State Float) (port : Port) :
     Except String Tensor := do
   let mut bytes := ByteArray.empty
   for i in [:elementCount port.shape] do
@@ -489,9 +525,12 @@ private def resultTensor (inputs : List (RegionName × Tensor)) (s : State Float
         | .mk .real x, .fp64 => pure x.toBits.toNat
         | .mk .bf16 x, .bf16 => pure (Binary64.bf16Bits x)
         | .mk .fp16 x, .fp16 =>
-          match fp16Bits? x with
-          | some b => pure b
-          | none => throw s!"{port.name.name}[{i}] is not an FP16 value; FP16 outputs are exact copies"
+          match fp16 with
+          | .rne => pure (fp16RNE x)
+          | .exact =>
+            match fp16Bits? x with
+            | some b => pure b
+            | none => throw s!"{port.name.name}[{i}] is not an FP16 value; FP16 outputs are exact copies"
         | .mk .bool b, .bool => pure (if b then 1 else 0)
         | .mk .int z, _ => intBits port i z
         | .mk .nat n, _ => intBits port i n
@@ -501,7 +540,8 @@ private def resultTensor (inputs : List (RegionName × Tensor)) (s : State Float
 
 private def runFiles (execute : QKernel → List Nat → State Float → Except String (State Float))
     (dims : List Nat) (k : QKernel) (inputs : List (RegionName × Tensor))
-    (outputs : List Port) (typedFP32 : Option Bool) : Except String (List Tensor) := do
+    (outputs : List Port) (typedFP32 : Option Bool) (fp16 : FP16Output := .exact) :
+    Except String (List Tensor) := do
   unless inputs.all (fun (_,t) => inputSupported t.dtype) do throw inputStorageError
   let inputTags ← resolveInputTags k inputs typedFP32
   let initial : State Float := {
@@ -516,23 +556,24 @@ private def runFiles (execute : QKernel → List Nat → State Float → Except 
   for ((region,i),_) in s.cells.toList do
     let some port := outputs.find? (·.name == region) | throw s!"write to undeclared output {region.name}"
     unless port.contains i do throw s!"write outside {region.name} at {i}"
-  outputs.mapM (resultTensor inputs s)
+  outputs.mapM (resultTensor fp16 inputs s)
 
 def runFloatFiles (algebra : CAlgebra Float) (dims : List Nat) (k : QKernel)
     (inputs : List (RegionName × Tensor)) (outputs : List Port)
-    (typedFP32 : Option Bool := none) : Except String (List Tensor) :=
+    (typedFP32 : Option Bool := none) (fp16 : FP16Output := .exact) : Except String (List Tensor) :=
   runFiles (fun kernel grid initial =>
     do
       let some s := runGrid algebra kernel grid initial | throw "kernel execution failed"
-      return s) dims k inputs outputs typedFP32
+      return s) dims k inputs outputs typedFP32 fp16
 
 def runSourceRoundedFiles (dims : List Nat) (k : QKernel) (inputs : List (RegionName × Tensor))
     (outputs : List Port) (typedFP32 : Option Bool := none) : Except String (List Tensor) :=
   runFiles Binary64.runSourceRoundedGrid dims k inputs outputs typedFP32
 
 def runBinary64Files (dims : List Nat) (k : QKernel) (inputs : List (RegionName × Tensor))
-    (outputs : List Port) (typedFP32 : Option Bool := none) : Except String (List Tensor) :=
-  runFloatFiles Binary64.algebra dims k inputs outputs typedFP32
+    (outputs : List Port) (typedFP32 : Option Bool := none) (fp16 : FP16Output := .exact) :
+    Except String (List Tensor) :=
+  runFloatFiles Binary64.algebra dims k inputs outputs typedFP32 fp16
 
 -- The checked file entry rejects even an unsupported operation that a false
 -- branch would otherwise hide; without admission this launch would succeed.
@@ -672,7 +713,9 @@ private def secondCellKernel : QKernel := .mk ["out"] ["out"] [
     [⟨"out", .fp64, [1], none⟩] == .ok [fp64ScalarTensor 0.333251953125]
 #guard runBinary64Files [1] (toRealKernel .bf16) [("x", bytesTensor .bf16 2 [0xbfc1])]
     [⟨"out", .fp64, [1], none⟩] == .ok [fp64ScalarTensor (-1.5078125)]
--- An FP16 value the output cannot hold exactly fails instead of rounding.
+-- The same inexact result is rejected by default and rounded only by opt-in.
+#guard runBinary64Files [1] fp16StoreKernel [("x", fp32ScalarTensor 0.1)] [⟨"out", .fp16, [1], none⟩]
+  (fp16 := .rne) == .ok [bytesTensor .fp16 2 [0x2e66]]
 #guard runBinary64Files [1] fp16StoreKernel [("x", fp32ScalarTensor 0.1)] [⟨"out", .fp16, [1], none⟩] ==
   .error "out[0] is not an FP16 value; FP16 outputs are exact copies"
 -- int8 and uint8 inputs keep their values; integer outputs are exact and range-checked.

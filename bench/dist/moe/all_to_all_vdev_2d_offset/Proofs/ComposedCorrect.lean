@@ -77,3 +77,35 @@ theorem scan_fired {init sc f} (hp : D2Pre P init)
 #axiomsClean scan_fired
 end
 end VeriTile.Bench.AllToAllVdev2DOffset.Composed
+
+#stmtSurfaceSubset VeriTile.Bench.AllToAllVdev2DOffset.Composed.composed_correct ⊆
+  [VeriTile.Bench.AllToAllVdev2DOffset.Composed.Fits,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.Shape,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.composedLaunch,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.D2Pre,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.DataContract,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Params,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Postcondition,
+   VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes,
+   VeriTile.Dist.DistState,
+   VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.Launch,
+   VeriTile.Dist.ShmemReach]
+
+#stmtSurfaceSubset VeriTile.Bench.AllToAllVdev2DOffset.Composed.scan_fired ⊆
+  [VeriTile.Bench.AllToAllVdev2DOffset.Composed.Fits,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.ScanAt,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.Shape,
+   VeriTile.Bench.AllToAllVdev2DOffset.Composed.composedLaunch,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.D2Pre,
+   VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Params,
+   VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Complete,
+   VeriTile.Dist.Config,
+   VeriTile.Dist.DistState,
+   VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule,
+   VeriTile.Dist.ShmemReach]

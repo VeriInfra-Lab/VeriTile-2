@@ -25,17 +25,17 @@ class FindingRecordsTests(unittest.TestCase):
 
     def test_summary_counts_match_dl60(self) -> None:
         s = self.payload["summary"]
-        self.assertEqual(s["total"], 32)
-        self.assertEqual(s["signed_classes_total"], 32)
+        self.assertEqual(s["total"], 35)
+        self.assertEqual(s["signed_classes_total"], 35)
         self.assertEqual(s["pending_owner"], 0)
-        self.assertEqual(s["by_class"]["model counterexample"], 12)
+        self.assertEqual(s["by_class"]["model counterexample"], 15)
         self.assertEqual(s["by_class"]["undocumented reliance"], 14)
         self.assertEqual(s["by_class"]["observed failure"], 2)
         self.assertEqual(s["by_class"]["source-read defect"], 4)
-        self.assertEqual(s["model_counterexample_subtypes"], {"1a": 4, "1b": 8})
-        self.assertEqual(s["with_negative_theorem"], 12)
+        self.assertEqual(s["model_counterexample_subtypes"], {"1a": 4, "1b": 11})
+        self.assertEqual(s["with_negative_theorem"], 15)
         self.assertEqual(s["without_negative_theorem"], 20)
-        self.assertEqual(s["paper_bug_table"], 14)
+        self.assertEqual(s["paper_bug_table"], 17)
 
     def test_volatile_offset_loads_withdrawn(self) -> None:
         # #1798 retires F22 without reassigning the other manual citations.
@@ -55,7 +55,7 @@ class FindingRecordsTests(unittest.TestCase):
     def test_class_status_and_pending_owner_markings(self) -> None:
         signed_recs = [r for r in self.payload["records"] if r["class_status"] == "signed"]
         pending_recs = [r for r in self.payload["records"] if r["class_status"] == "pending owner"]
-        self.assertEqual(len(signed_recs), 32)
+        self.assertEqual(len(signed_recs), 35)
         self.assertEqual(pending_recs, [])
         # Owner list 38 item 4 (2026-12-15): K19 N4 is a candidate again; D3 one CTA added under owner list 36.
         srd = [r["id"] for r in signed_recs if r["class"] == "source-read defect"]
@@ -65,7 +65,7 @@ class FindingRecordsTests(unittest.TestCase):
             self.assertIn(r["class"], gfr.SIGNED_CLASSES)
 
         md = gfr.MD_OUT.read_text(encoding="utf-8")
-        self.assertIn("32 signed + 0 pending owner = 32", md)
+        self.assertIn("35 signed + 0 pending owner = 35", md)
         self.assertIn(gfr.SOURCE_READ_DEFECT_QUALIFIER, md)
         for lineno, line in enumerate(md.splitlines(), 1):
             if "source-read defect" in line:
@@ -84,7 +84,7 @@ class FindingRecordsTests(unittest.TestCase):
         self.assertIn("no mechanical link between the hand-written model and the typed body", boundary_sec)
         self.assertIn("Localisation from a refuting run or failed proof to a source line is not automatic", boundary_sec)
 
-        for fid in ("N1", "N5", "F05", "F06", "F28", "F07", "F08", "F11"):
+        for fid in ("N1", "N5", "F05", "F06", "F28", "F07", "F08", "F11", "F31", "F32", "F33"):
             rec = self.by_id[fid]
             self.assertEqual(rec["class_subtype"], "1b", fid)
             self.assertIn("no mechanical link", rec["notes"], fid)
@@ -153,8 +153,25 @@ class FindingRecordsTests(unittest.TestCase):
                 ("python/triton_dist/kernels/nvidia/allgather_group_gemm.py", [606, 606], "typed_body_script"),
                 ("python/triton_dist/kernels/nvidia/allgather_group_gemm.py", [607, 607], "typed_body_script"),
             ],
+            "F31": [
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [629, 629], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [634, 634], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [639, 639], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [646, 646], "python_ast"),
+            ],
+            "F32": [
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [464, 464], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [466, 466], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [494, 501], "python_ast"),
+            ],
+            "F33": [
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [291, 291], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [324, 325], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [303, 304], "python_ast"),
+                ("python/triton_dist/kernels/nvidia/allreduce.py", [312, 312], "python_ast"),
+            ],
         }
-        self.assertEqual(len(expected_lines), 12)
+        self.assertEqual(len(expected_lines), 15)
         for fid, expected in expected_lines.items():
             rec = self.by_id[fid]
             self.assertTrue(rec["has_negative_theorem"], fid)
@@ -288,7 +305,7 @@ class FindingRecordsTests(unittest.TestCase):
         self.assertEqual(gfr.MD_OUT.read_bytes(), expected_md)
         # Round-trip JSON validity
         parsed = json.loads(gfr.JSON_OUT.read_text(encoding="utf-8"))
-        self.assertEqual(len(parsed["records"]), 32)
+        self.assertEqual(len(parsed["records"]), 35)
 
     def test_red_typed_body_mutation_breaks_ast_match(self) -> None:
         """RED check: perturbing a typed body statement must fail AST matching against pinned Python."""
@@ -486,7 +503,7 @@ class FindingRecordsTests(unittest.TestCase):
                 cwd=ROOT,
             )
             self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-            self.assertIn("32 finding records verified", res.stdout)
+            self.assertIn("35 finding records verified", res.stdout)
 
     def test_red_renamed_lean_decl_fails_check(self) -> None:
         """RED check: renaming a cited Lean theorem must fail `--check`."""
@@ -606,9 +623,9 @@ class FindingRecordsTests(unittest.TestCase):
             self._copy_referenced_files_to_temp(tmp_root)
             ledger_path = tmp_root / "documents/TargetLedger.md"
             ledger_text = ledger_path.read_text(encoding="utf-8")
-            self.assertIn("| `model counterexample` | 12 |", ledger_text)
+            self.assertIn("| `model counterexample` | 15 |", ledger_text)
             ledger_path.write_text(
-                ledger_text.replace("| `model counterexample` | 12 |", "| `model counterexample` | 11 |", 1),
+                ledger_text.replace("| `model counterexample` | 15 |", "| `model counterexample` | 14 |", 1),
                 encoding="utf-8",
             )
             res = subprocess.run(
@@ -635,7 +652,7 @@ class FindingRecordsTests(unittest.TestCase):
             cwd=ROOT,
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assertIn("32 finding records verified", res.stdout)
+        self.assertIn("35 finding records verified", res.stdout)
 
 
 if __name__ == "__main__":

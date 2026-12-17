@@ -1,7 +1,8 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/matmul_dequant_int4/Kernels.lean:1-71
 -- Licence: MIT
--- Changes: patched against the pinned source, added provenance header and stripped trailing whitespace; omitted the unused fused-kernel import and its overview
+-- Changes: patched against the pinned source, added provenance header and stripped trailing whitespace; omitted the overview
 import VeriTile.Triton.DSL.PackedIntegerPromotion
+import bench.tritonbench_g.matmul_dequantize_int4.Kernels
 namespace VeriTile.Bench.TritonBenchG.MatmulDequantInt4.Body
 open VeriTile.Triton
 noncomputable section

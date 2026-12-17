@@ -53,18 +53,18 @@ theorem example_domain : Domain 17 x ∧ Represents 17 ones x ∧
 /-- The second lane reads 17 and contributes an aligned end of 36.
 All 32 updates are in one execution. The last store includes all 32 gaps. -/
 theorem shifted :
-    let l := kernel x putCellWrites
+    let l := kernel 2 x putCellWrites
     ∃ cs s ds f, Run l (l.initial fixture) cs s ∧
       (∀ t < 1024, Waited s t) ∧ s.mem.cell (slotAddr 1) = .of .int 17 ∧
       Run l s ds f ∧ f.mem.cell (slotAddr 0) = .of .int 18 ∧
       f.mem.cell (slotAddr 1) = .of .int 36 ∧ f.mem.cell (slotAddr 31) = .of .int 576 ∧
       f.mem.cell (slotAddr 31) ≠ .of .int 544 ∧
-      f.pc (lane 31) = some (.ready afterSecondStore) ∧
-      f.pc (lane 32) = some (.ready released) ∧
+      f.pc (lane 31) = some (.ready (afterSecondStore 2)) ∧
+      f.pc (lane 32) = some (.ready (released 2)) ∧
       f.mem.cell (source 17 0 0) = .of .int 1 := by
   obtain ⟨h,mc,head,init⟩ := example_domain
   obtain ⟨cs,s,ds,f,left,wait,slots,right,_,inputs,done,still,_⟩ :=
-    through_rows putCellWrites h mc head init
+    through_rows (A := 2) (by decide) putCellWrites h mc head init
   have value (i : Fin 32) : f.mem.cell (slotAddr i) =
       .of .int (OffsetLayout.Route.rowStart 2 17 ones (i.val + 1) : Int) := (done i).1
   have endValue : f.mem.cell (slotAddr 31) = .of .int 576 := value 31
@@ -84,22 +84,22 @@ theorem shifted :
 /-- Same counter, new threshold. Warp zero has consumed 43 steps and
 the other warps only six. Both continuations preserve the partials. -/
 theorem both_rounds :
-    let l := kernel x putCellWrites
+    let l := kernel 2 x putCellWrites
     (∃ cs u, Run l (l.initial fixture) cs u ∧
       Counter.value l.initialCount u.trace (.phase cta 0) = 2047 ∧
-      u.pc (lane 0) = some (.ready (barrier2 0)) ∧
+      u.pc (lane 0) = some (.ready (barrier2 2 0)) ∧
       ¬ Fire l u.toMachine (secondPending.head.emission (lane 0)) u.mem u.pending none) ∧
     ∃ cs f, Run l (l.initial fixture) cs f ∧
       Counter.value l.initialCount f.trace (.phase cta 0) = 2048 ∧
       (∀ t < 1024, Waited2 f t) ∧
-      f.pc (lane 31) = some (.ready (released2 31)) ∧
-      f.pc (lane 32) = some (.ready (released2 32)) ∧
-      (released2 31).warpStep = 43 ∧ (released2 32).warpStep = 6 ∧
+      f.pc (lane 31) = some (.ready (released2 2 31)) ∧
+      f.pc (lane 32) = some (.ready (released2 2 32)) ∧
+      (released2 2 31).warpStep = 43 ∧ (released2 2 32).warpStep = 6 ∧
       f.mem.cell (slotAddr 31) = .of .int 576 ∧
       (f.mem.view (lane 16)).regs .int [] dest = some (Tile.scalar (16 : Int)) := by
   obtain ⟨h,mc,head,init⟩ := example_domain
   obtain ⟨cs,s,ds,f,left,_,⟨es,u,short,cu,pc,off⟩,right,cf,_,slots,targets,waited⟩ :=
-    second_barrier putCellWrites h mc head init
+    second_barrier (A := 2) (by decide) putCellWrites h mc head init
   have sum : total (x 0) 16 = 16 := by
     unfold total
     have e : (∑ _j ∈ Finset.range 16, (1 : Int)) = 16 := by simp
@@ -109,7 +109,7 @@ theorem both_rounds :
     simp only [Finset.mem_range] at hj
     rw [dif_pos (show j < 32 by omega)]
     exact if_pos (show j < 17 by omega)
-  have target := targets 0 16
+  have target := (targets 0 16).target
   change (f.mem.view (lane 16)).regs .int [] dest = some (Tile.scalar (total (x 0) 16)) at target
   rw [sum] at target
   exact ⟨⟨_,u,append left short,cu.2.2,pc,off _ _ _⟩,

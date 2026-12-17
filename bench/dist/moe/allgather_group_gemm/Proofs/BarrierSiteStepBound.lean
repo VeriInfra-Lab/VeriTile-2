@@ -1602,3 +1602,96 @@ info: Trust assumptions used by rawFrontendLaunch_step_bound_sharp:
 #print_trust_assumptions rawFrontendLaunch_step_bound_sharp
 
 end VeriTile.Bench.MoeAGGroupGemm.Consumer
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAGGroupGemm.Consumer.barrierLaunch_run_length_le ⊆
+  [VeriTile.Bench.MoeAGGroupGemm.Consumer.BarrierPC,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.barrierLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Choice, VeriTile.Dist.Config, VeriTile.Dist.DistState,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Rank, VeriTile.Dist.Run, VeriTile.Dist.Schedule,
+   VeriTile.Dist.ShmemReach, VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAGGroupGemm.Consumer.rawFrontendLaunch_run_length_le ⊆
+  [VeriTile.Bench.MoeAGGroupGemm.Consumer.rawFrontendLaunch, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Choice, VeriTile.Dist.Config, VeriTile.Dist.DistState,
+   VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Dist.Launch.initial, VeriTile.Dist.Rank,
+   VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Dist.ShmemReach, VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAGGroupGemm.Consumer.barrierLaunch_exact_steps ⊆
+  [VeriTile.Bench.MoeAGGroupGemm.Consumer.BarrierPC,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.barrierLaunch,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.tbl,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.PlainRegion,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.gridAgent, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Choice, VeriTile.Dist.Complete, VeriTile.Dist.Config, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.view, VeriTile.Dist.Launch.initial, VeriTile.Dist.Rank,
+   VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Dist.ShmemReach,
+   VeriTile.Triton.BlockState.numPids, VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAGGroupGemm.Consumer.rawFrontendLaunch_exact_steps ⊆
+  [VeriTile.Bench.MoeAGGroupGemm.Consumer.rawFrontendLaunch,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.tbl,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.PlainRegion,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.gridAgent, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Choice, VeriTile.Dist.Complete, VeriTile.Dist.Config, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.view, VeriTile.Dist.Frontend.TritonDist.Cursor,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Rank, VeriTile.Dist.Run, VeriTile.Dist.Schedule,
+   VeriTile.Dist.ShmemReach, VeriTile.Triton.BlockState.numPids, VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAGGroupGemm.Consumer.barrierLaunch_exists_complete_exact ⊆
+  [VeriTile.Bench.MoeAGGroupGemm.Consumer.BarrierPC,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.HostLaunch,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.LaunchBuffers,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.barrierLaunch,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.tbl, VeriTile.Bench.MoeAGGroupGemm.RoutingTables,
+   VeriTile.Bench.MoeAGGroupGemm.Shape, VeriTile.Bench.MoeAGGroupGemm.Shape.K,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.M, VeriTile.Bench.MoeAGGroupGemm.Shape.bk,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.topk,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.gridAgent, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Choice, VeriTile.Dist.Complete, VeriTile.Dist.Config, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.view, VeriTile.Dist.Launch, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Rank, VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Dist.ShmemReach,
+   VeriTile.Triton.BlockState.numPids, VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAGGroupGemm.Consumer.rawFrontendLaunch_exists_complete_exact ⊆
+  [VeriTile.Bench.MoeAGGroupGemm.Consumer.HostLaunch,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.LaunchBuffers,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.rawFrontendLaunch,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.tbl, VeriTile.Bench.MoeAGGroupGemm.RoutingTables,
+   VeriTile.Bench.MoeAGGroupGemm.Shape, VeriTile.Bench.MoeAGGroupGemm.Shape.K,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.M, VeriTile.Bench.MoeAGGroupGemm.Shape.bk,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.topk,
+   VeriTile.Bench.T04.Proofs.QuantFinalMemory.gridAgent, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Choice, VeriTile.Dist.Complete, VeriTile.Dist.Config, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.view, VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Dist.Launch,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Rank, VeriTile.Dist.Run, VeriTile.Dist.Schedule,
+   VeriTile.Dist.ShmemReach, VeriTile.Triton.BlockState.numPids, VeriTile.Triton.RegionName]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAGGroupGemm.Consumer.barrierLaunch_step_bound_sharp ⊆
+  [VeriTile.Bench.MoeAGGroupGemm.Consumer.BarrierPC,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.barrierLaunch,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.expertsR,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.ntilesR,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.sortedR,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.tiledR,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.valState, VeriTile.Bench.MoeAGGroupGemm.Shape.K,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.M, VeriTile.Bench.MoeAGGroupGemm.Shape.bk,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.topk, VeriTile.Bench.MoeAGGroupGemm.fixture,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.Choice, VeriTile.Dist.Complete, VeriTile.Dist.Config,
+   VeriTile.Dist.DistState.single, VeriTile.Dist.Launch, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Rank, VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Dist.ShmemReach,
+   VeriTile.Triton.Region.mk, VeriTile.Triton.RegionName, VeriTile.Triton.TileDType.real]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeAGGroupGemm.Consumer.rawFrontendLaunch_step_bound_sharp ⊆
+  [VeriTile.Bench.MoeAGGroupGemm.Consumer.expertsR,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.ntilesR,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.rawFrontendLaunch,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.sortedR,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.tiledR,
+   VeriTile.Bench.MoeAGGroupGemm.Consumer.valState, VeriTile.Bench.MoeAGGroupGemm.Shape.K,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.M, VeriTile.Bench.MoeAGGroupGemm.Shape.bk,
+   VeriTile.Bench.MoeAGGroupGemm.Shape.topk, VeriTile.Bench.MoeAGGroupGemm.fixture,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.Choice, VeriTile.Dist.Complete, VeriTile.Dist.Config,
+   VeriTile.Dist.DistState.single, VeriTile.Dist.Frontend.TritonDist.Cursor, VeriTile.Dist.Launch,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Rank, VeriTile.Dist.Run, VeriTile.Dist.Schedule,
+   VeriTile.Dist.ShmemReach, VeriTile.Triton.Region.mk, VeriTile.Triton.RegionName,
+   VeriTile.Triton.TileDType.real]

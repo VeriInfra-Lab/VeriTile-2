@@ -2,7 +2,7 @@ import bench.equiv.softmax_fusion.Kernels
 import bench.equiv.softmax_fusion.Exec
 import bench.equiv.softmax_fusion.Frames
 import bench.equiv.softmax_fusion.Equiv
-import VeriTile.Staging.Equiv.EquivLibSpec
+import VeriTile.Equiv.Fusion
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
