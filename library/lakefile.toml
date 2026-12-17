@@ -576,6 +576,7 @@ globs = [
   "tests.lean.dist.D1SenderRoutes",
   "tests.lean.dist.D1ReceiveEntry",
   "tests.lean.dist.D1ReceiveGrid",
+  "tests.lean.dist.D1ReceiverAgents",
   "tests.lean.dist.D1StageGrid",
   "tests.lean.dist.D1ReuseCut",
   "tests.lean.dist.D2RepeatedK11",
