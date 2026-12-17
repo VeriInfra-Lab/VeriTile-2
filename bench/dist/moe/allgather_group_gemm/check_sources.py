@@ -250,6 +250,15 @@ def check_swizzle(swizzle_source, fixed):
     assert scatter_quoted[8:] == [ast.dump(x) for x in swiz_body[35:42]], "swizzleScatterPhase body changed"
     # Verify host launch in sort_topk_ids_align_block_size supplies ntiles_next_pow_of_2, DEBUG=False, and num_warps.
     sort_helper, = [f for f in ast.parse(fixed).body if getattr(f, "name", "") == "sort_topk_ids_align_block_size"]
+    sort_assigns = {
+        ast.unparse(stmt.targets[0]): ast.unparse(stmt.value)
+        for stmt in sort_helper.body
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+    }
+    assert sort_assigns.get("ntiles_pad_approx") == "triton.cdiv(ntokens * topk, block_size) + num_experts", \
+        f"ntiles_pad_approx formula changed: {sort_assigns.get('ntiles_pad_approx')}"
+    assert sort_assigns.get("ntiles_next_pow_of_2") == "triton.next_power_of_2(ntiles_pad_approx)", \
+        f"ntiles_next_pow_of_2 formula changed: {sort_assigns.get('ntiles_next_pow_of_2')}"
     swiz_launch, = [c for c in calls(sort_helper) if ast.unparse(c.func) == "threadblock_swizzle_ag_moe_kernel[1,]"]
     assert [ast.unparse(a) for a in swiz_launch.args] == [
         "ntokens_by_rank_by_expert", "expert_idx", "tile_index", "segment_start", "segment_end",
