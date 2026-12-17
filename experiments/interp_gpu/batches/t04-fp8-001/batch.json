@@ -1,0 +1,562 @@
+{
+  "protocol": 1,
+  "batch_id": "t04-fp8-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #1965 (list 40 item 16): protocol-1 distributed GPU batch for Tutorial 04 FP8 mode (ONLINE_QUANT_FP8=True) on both bench/dist/tutorials/T04/04-deepseek-infer-all2all-fixed.py (repaired) and bench/dist/tutorials/T04/04-deepseek-infer-all2all.py (pinned original control).",
+    "Runs on one idle NVLink pair of H800 (sm_90, gpus=2, nodes=1, env=triton-dist at pinned commit 7908e4ea9010bb2238f9f05b28c904fd4b71c60a). Every test launches 3 fresh 2-rank repeats with an explicit per-test timeout_s=300 (batch timeout_s=600).",
+    "Inputs are exact FP8-representable BF16 values derived from pinned int8 codes in [1, 15] with exact power-of-two per-group scales in {0.125, 0.25, 0.5, 1.0} and anchor \u00b1448*scale at column 0 of each 128-element group. The quantize -> transfer -> dequantize round trip is exact bit-for-bit in BF16 (no tolerance band, no floating-point accuracy claim; FP accuracy belongs to #1677-#1691).",
+    "K8 (_quant_kernel) guard-region check: a contiguous [m + 16, 4] float32 buffer is initialized to 999.0 (0x4479c000), its leading m-row slice is passed as out_scale, and the trailing 16 rows are recorded in quant_scale_guard. At m=18 (boundary, m % 16 == 2 != 0), fixed K8 keeps every guard element unchanged while original K8 exercises quant_host_stores_past_out_scale by overwriting guard rows 0..13 (backing rows 18..31) with 0.0 inside the allocated backing buffer.",
+    "Functional round-trip + guard-region check on one NVLink pair only: passing runs do not establish race freedom, physical multi-node behavior, or floating-point accuracy. All judging happens on the development side via experiments/interp_gpu/batches/t04-fp8-001/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "t04_fp8/fixed/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t04-fp8-001/harness.py::run",
+      "ledger_rows": [
+        "K6",
+        "K7",
+        "K8",
+        "K9"
+      ],
+      "launch": {
+        "tutorial": "04",
+        "variant": "fixed",
+        "case": "normal",
+        "M": 8,
+        "N": 512,
+        "G": 4,
+        "topk": 2,
+        "rounds": 3,
+        "guard_rows": 16,
+        "online_quant_fp8": true
+      },
+      "inputs": [
+        {
+          "name": "token_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4801,
+            "low": 1,
+            "high": 15
+          },
+          "sha256": "01739a777b8fc342d3d0836eac3e7b3a1b866deaad44d94c387acb5556409fa9"
+        },
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            2,
+            8,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4810,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "eda705811f5587c9890a9f04a39d162a5884ee72999799a78f0ee1f510f5dd77"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gather_index",
+          "dtype": "int32",
+          "shape": [
+            16
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_splits",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "pytorch_ref",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "combined",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "quant_dequant",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "quant_scales",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "quant_scale_guard",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "t04_fp8/fixed/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t04-fp8-001/harness.py::run",
+      "ledger_rows": [
+        "K6",
+        "K7",
+        "K8",
+        "K9"
+      ],
+      "launch": {
+        "tutorial": "04",
+        "variant": "fixed",
+        "case": "boundary",
+        "M": 9,
+        "N": 512,
+        "G": 4,
+        "topk": 2,
+        "rounds": 3,
+        "guard_rows": 16,
+        "online_quant_fp8": true
+      },
+      "inputs": [
+        {
+          "name": "token_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            9,
+            512
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4802,
+            "low": 1,
+            "high": 15
+          },
+          "sha256": "d8d69c41cb5c19ad7a012c7e3245bc29d524401b4bbb8c61c70d37c8dbf9451c"
+        },
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            2,
+            9,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4811,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "06f344f730cc234ab27115de8cec6dfc1d570ae2468c6bfc8a6d314de4d78a1a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gather_index",
+          "dtype": "int32",
+          "shape": [
+            18
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_splits",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "pytorch_ref",
+          "dtype": "bf16",
+          "shape": [
+            18,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "combined",
+          "dtype": "bf16",
+          "shape": [
+            18,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "quant_dequant",
+          "dtype": "bf16",
+          "shape": [
+            18,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "quant_scales",
+          "dtype": "fp32",
+          "shape": [
+            18,
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "quant_scale_guard",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "t04_fp8/original/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t04-fp8-001/harness.py::run",
+      "ledger_rows": [
+        "K6",
+        "K7",
+        "K8",
+        "K9"
+      ],
+      "launch": {
+        "tutorial": "04",
+        "variant": "original",
+        "case": "normal",
+        "M": 8,
+        "N": 512,
+        "G": 4,
+        "topk": 2,
+        "rounds": 3,
+        "guard_rows": 16,
+        "online_quant_fp8": true
+      },
+      "inputs": [
+        {
+          "name": "token_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4801,
+            "low": 1,
+            "high": 15
+          },
+          "sha256": "01739a777b8fc342d3d0836eac3e7b3a1b866deaad44d94c387acb5556409fa9"
+        },
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            2,
+            8,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4810,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "eda705811f5587c9890a9f04a39d162a5884ee72999799a78f0ee1f510f5dd77"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gather_index",
+          "dtype": "int32",
+          "shape": [
+            16
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_splits",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "pytorch_ref",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "combined",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "quant_dequant",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "quant_scales",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "quant_scale_guard",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "t04_fp8/original/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t04-fp8-001/harness.py::run",
+      "ledger_rows": [
+        "K6",
+        "K7",
+        "K8",
+        "K9"
+      ],
+      "launch": {
+        "tutorial": "04",
+        "variant": "original",
+        "case": "boundary",
+        "M": 9,
+        "N": 512,
+        "G": 4,
+        "topk": 2,
+        "rounds": 3,
+        "guard_rows": 16,
+        "online_quant_fp8": true
+      },
+      "inputs": [
+        {
+          "name": "token_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            9,
+            512
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4802,
+            "low": 1,
+            "high": 15
+          },
+          "sha256": "d8d69c41cb5c19ad7a012c7e3245bc29d524401b4bbb8c61c70d37c8dbf9451c"
+        },
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            2,
+            9,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 4811,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "06f344f730cc234ab27115de8cec6dfc1d570ae2468c6bfc8a6d314de4d78a1a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gather_index",
+          "dtype": "int32",
+          "shape": [
+            18
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_splits",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "pytorch_ref",
+          "dtype": "bf16",
+          "shape": [
+            18,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "combined",
+          "dtype": "bf16",
+          "shape": [
+            18,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "quant_dequant",
+          "dtype": "bf16",
+          "shape": [
+            18,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "quant_scales",
+          "dtype": "fp32",
+          "shape": [
+            18,
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "quant_scale_guard",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    }
+  ]
+}

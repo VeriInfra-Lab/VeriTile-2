@@ -11,6 +11,7 @@ PINS = {
     'triton': ('triton', '3.5.1', True),
     'triton-3.7.1': ('triton', '3.7.1', True),
     'triton-dist': ('triton_dist', 'git7908e4e', False),
+    'triton-dist-nvshmem-380': ('triton_dist', 'git7908e4e', False),
     'tilelang': ('tilelang', 'git35850c0', False),
     'tilescale': ('tilelang', 'git71e7145', False),
     'tilescale-deepep': ('tilelang', 'git9ba8a60', False),
@@ -95,6 +96,11 @@ def mismatches(requires, env):
         # Triton-distributed bundles a patched Triton with the same release number.
         if env.get('versions', {}).get('triton_dist') is not None:
             reasons.append("triton-3.7.1 requires standalone Triton without triton-dist")
+    if name == 'triton-dist-nvshmem-380':
+        # This checks the library distribution, not the independently versioned bindings.
+        library = env.get('versions', {}).get('nvshmem_library')
+        if library != '3.8.0':
+            reasons.append(f"environment {name!r} pins nvshmem_library == 3.8.0; found {library}")
     if name is not None:
         if name not in PINS:
             reasons.append(f'unknown environment {name!r}')
