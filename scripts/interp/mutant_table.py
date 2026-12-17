@@ -1,7 +1,6 @@
 """Build the T01 request and compare E.2 with GPU outcomes for #147."""
 import argparse
 from hashlib import sha256
-import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -79,9 +78,6 @@ def run_mutant(rank, ranks, inputs, outputs, launch):
     op = launch['operator']
     source, _ = sources()[mutate.QUEUE, op]
     judge.require(ranks == 2 and launch == arguments(op, source), 'unexpected mutant or geometry')
-    spec = importlib.util.spec_from_file_location('mutant_host', harness.__file__)
-    host = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(host)
     with tempfile.TemporaryDirectory() as tmp:
         # Triton's JIT needs an inspectable file through the end of the launch.
         path = Path(tmp) / f'{op}.py'
@@ -91,8 +87,11 @@ def run_mutant(rank, ranks, inputs, outputs, launch):
             mod = harness._checked_definitions(path, launch['mutant_sha256'], op)
             return mod.producer_consumer_kernel
 
-        host.pinned_t01_kernel = load
-        host.run_tutorial01(rank, ranks, inputs, outputs, dict(judge.T01_GEOMETRY, variant='fixed'))
+        harness._run_tutorial01(
+            rank, ranks, inputs, outputs,
+            dict(judge.T01_GEOMETRY, variant='fixed'),
+            kernel_loader=load,
+        )
 
 
 def counts(report, bundle):
@@ -156,6 +155,7 @@ def verify():
 def self_test():
     """No GPU imports or result publication. Exercise both rank entry and repeat aggregation."""
     import os
+    import types
     from types import SimpleNamespace
     from unittest import TestCase, mock
     from experiments.interp_gpu.dist_tutorials.test_dist_tutorials import MOCK_KERNELS, _small_mock_batch
@@ -167,28 +167,67 @@ def self_test():
     check.assertEqual(table().count('| rejected '), 6)
     check.assertEqual(table().count('`remove-wait`'), 2)
     check.assertNotIn('0/5', table())
-    for test in batch['tests'][1:]:
-        entry = run.load_entry(test['entry'], ROOT)
-        launch = test['launch']
-        with check.assertRaisesRegex(ValueError, 'unexpected mutant'):
-            entry(0, 2, {}, {}, dict(launch, mutant_sha256='0' * 64))
-        for rank in range(2):
-            runtime = mock.MagicMock()
-            runtime.initialize_distributed.return_value = SimpleNamespace(rank=lambda: rank, size=lambda: 2)
-            kernel = mock.MagicMock()
-            seen = []
+    with tempfile.TemporaryDirectory() as utils_tmp:
+        stub_utils = Path(utils_tmp) / 'utils.py'
+        stub_bytes = b'# stub triton_dist/utils.py\n'
+        stub_utils.write_bytes(stub_bytes)
+        stub_sha = sha256(stub_bytes).hexdigest()
+        tampered_utils = Path(utils_tmp) / 'tampered_utils.py'
+        tampered_utils.write_bytes(b'# tampered triton_dist/utils.py\n')
 
-            def capture(path):
-                seen.append(path.read_bytes())
-                return SimpleNamespace(producer_consumer_kernel=kernel)
+        for test in batch['tests'][1:]:
+            entry = run.load_entry(test['entry'], ROOT)
+            launch = test['launch']
+            with check.assertRaisesRegex(ValueError, 'unexpected mutant'):
+                entry(0, 2, {}, {}, dict(launch, mutant_sha256='0' * 64))
 
-            with mock.patch.dict(sys.modules, {'torch': mock.Mock(), 'triton_dist.utils': runtime}), \
+            bad_pkg = types.ModuleType('triton_dist')
+            bad_pkg.utils = lambda *_a, **_k: (_ for _ in ()).throw(
+                AssertionError('parent attribute must not shadow triton_dist.utils')
+            )
+            bad_runtime = types.ModuleType('triton_dist.utils')
+            bad_runtime.__file__ = str(tampered_utils)
+            bad_runtime.NVSHMEM_SIGNAL_DTYPE = 'int64'
+            bad_runtime.initialize_distributed = mock.Mock(
+                side_effect=AssertionError('entered distributed init after bypassed verify_pinned_module')
+            )
+            bad_runtime.finalize_distributed = mock.Mock()
+            bad_runtime.nvshmem_barrier_all_on_stream = mock.Mock()
+            bad_runtime.nvshmem_create_tensor = mock.Mock()
+            bad_runtime.nvshmem_free_tensor_sync = mock.Mock()
+            with mock.patch.dict(sys.modules, {'torch': mock.Mock(), 'triton_dist': bad_pkg,
+                                               'triton_dist.utils': bad_runtime}), \
                     mock.patch.dict(os.environ, {'LOCAL_WORLD_SIZE': '2'}), \
-                    mock.patch.object(harness, 'definitions', side_effect=capture):
-                entry(rank, 2, {f'send{rank}': object()}, {'received': object(), 'signal': mock.Mock()}, launch)
-            check.assertEqual(seen, [variants[mutate.QUEUE, launch['operator']][0]])
-            kernel.__getitem__.return_value.assert_called_once()
-            runtime.finalize_distributed.assert_called_once()
+                    mock.patch.object(
+                        harness, 'definitions',
+                        side_effect=AssertionError('loaded mutant kernel after bypassed verify_pinned_module'),
+                    ):
+                with check.assertRaisesRegex(
+                    ValueError,
+                    r'installed triton_dist/utils\.py differs from Triton-distributed 7908e4ea',
+                ):
+                    entry(0, 2, {'send0': object()}, {'received': object(), 'signal': mock.Mock()}, launch)
+            bad_runtime.initialize_distributed.assert_not_called()
+
+            for rank in range(2):
+                runtime = mock.MagicMock()
+                runtime.__file__ = str(stub_utils)
+                runtime.initialize_distributed.return_value = SimpleNamespace(rank=lambda: rank, size=lambda: 2)
+                kernel = mock.MagicMock()
+                seen = []
+
+                def capture(path):
+                    seen.append(path.read_bytes())
+                    return SimpleNamespace(producer_consumer_kernel=kernel)
+
+                with mock.patch.dict(sys.modules, {'torch': mock.Mock(), 'triton_dist.utils': runtime}), \
+                        mock.patch.dict(os.environ, {'LOCAL_WORLD_SIZE': '2'}), \
+                        mock.patch.object(harness, 'UTILS_SHA256', stub_sha), \
+                        mock.patch.object(harness, 'definitions', side_effect=capture):
+                    entry(rank, 2, {f'send{rank}': object()}, {'received': object(), 'signal': mock.Mock()}, launch)
+                check.assertEqual(seen, [variants[mutate.QUEUE, launch['operator']][0]])
+                kernel.__getitem__.return_value.assert_called_once()
+                runtime.finalize_distributed.assert_called_once()
 
     # Tiny CPU-only protocol fixture. Perturb both outputs on both ranks in
     # the first repeat only. A per-output count would incorrectly yield 4/2.

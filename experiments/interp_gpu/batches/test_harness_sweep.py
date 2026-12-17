@@ -1,4 +1,4 @@
-"""Shared harness-sweep tests for Issues #1989 and #2056 (CPU-only, no GPU or Triton needed).
+"""Shared harness-sweep tests for Issues #1989, #2056, and #2070 (CPU-only, no GPU or Triton needed).
 
 Covers:
 1. Shadowed-submodule resolution: `importlib.import_module` resolves the submodule
@@ -8,16 +8,20 @@ Covers:
    non-test Python file across all batch directories under
    `experiments/interp_gpu/batches/` minus an explicit `ANNOUNCED_BATCH_EXCEPTIONS`
    table of frozen announced `[gpu]` batches.
-3. Fail-closed AST guard (#2056) requiring that every imported `triton_dist` /
-   `triton_dist.*` module in every non-exempt batch file passes through
+3. Fail-closed AST guard (#2056, #2070) requiring that every imported `triton_dist` /
+   `triton_dist.*` module in every non-exempt batch file, every non-test `.py` file
+   under `scripts/interp/`, and every non-exempt external GPU harness referenced by
+   `experiments/interp_gpu/batches/*/batch.json` (including
+   `experiments/interp_gpu/dist_tutorials/harness.py`) passes through
    `verify_pinned_module` with a statically resolved 64-hex SHA-256 digest before
    any use (including all existing `verify_pinned_module` harnesses on `main` and
-   any newly added batch such as `t04-fp8-001`).
+   any newly added batch such as `t04-fp8-001` or `dist-mutants-001`).
 4. Tampered-source checks invoking each harness entrypoint (`run()` / `launch()` /
-   `run_d2_v1()` / `run_d6_copy_barrier()`) for unannounced loaders and for the six
-   announced hash checks not otherwise covered by batch-local suites, so removing
-   or bypassing any harness loader's SHA-256 check turns at least one test RED
-   without editing any announced batch directory.
+   `run_d2_v1()` / `run_d6_copy_barrier()` / `run_tutorial01()` / `run_tutorial02()` /
+   `run_mutant()`) for unannounced loaders and for the announced hash checks not
+   otherwise covered by batch-local suites, so removing or bypassing any harness
+   loader's SHA-256 check turns at least one test RED without editing any announced
+   batch directory.
 """
 import ast
 import contextlib
@@ -37,6 +41,7 @@ from unittest import mock
 BATCHES = Path(__file__).resolve().parent
 ROOT = BATCHES.parents[2]
 SCRIPTS = ROOT / 'scripts'
+INTERP_SCRIPTS = SCRIPTS / 'interp'
 for _p in (str(SCRIPTS), str(BATCHES)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -211,6 +216,46 @@ EXPECTED_PINNED_TRITON_DIST_HARNESSES = {
     'moe-coop-launch-002/harness.py',
     'moe-coop-launch-003/harness.py',
     'moe-reduce-001/harness.py',
+}
+
+# Legacy external GPU entry files referenced by announced `batch.json` manifests outside
+# `experiments/interp_gpu/batches/` that predate `verify_pinned_module`.
+# `experiments/interp_gpu/dist_tutorials/harness.py` and every non-test file under
+# `scripts/interp/` (including `scripts/interp/mutant_table.py`) are checked fail-closed
+# with zero exemptions (#2070).
+LEGACY_UNPINNED_EXTERNAL_ENTRY_FILES = {
+    'experiments/interp_gpu/deepep_v1/dispatch_variant.py': (
+        'announced #711/#716/#717: DeepEP CUDA variant uses dynamic importlib.import_module '
+        'for local intranode module (not triton_dist)'
+    ),
+    'experiments/interp_gpu/internode_logical/harness.py': (
+        'announced #434/#435/#466/#511/#1864/#1895: predates verify_pinned_module '
+        '(imports triton_dist.utils / common_ops directly)'
+    ),
+    'experiments/interp_gpu/smoke/dist_logical_nodes.py': (
+        'announced #416/#430: env smoke predates verify_pinned_module '
+        '(from triton_dist.utils import ...)'
+    ),
+    'experiments/interp_gpu/smoke/dist_runtime.py': (
+        'announced #393/#414/#429: env smoke predates verify_pinned_module '
+        '(from triton_dist.utils import ...)'
+    ),
+    'experiments/interp_gpu/smoke/tutorial01.py': (
+        'announced #650: smoke predates verify_pinned_module '
+        '(from triton_dist.utils import ...)'
+    ),
+    'experiments/interp_gpu/smoke/tutorial08_path.py': (
+        'announced #1204: smoke predates verify_pinned_module '
+        '(imports triton_dist.nv_utils and reduce_scatter directly)'
+    ),
+}
+
+EXPECTED_PINNED_EXTERNAL_TRITON_DIST_HARNESSES = {
+    'experiments/interp_gpu/dist_tutorials/harness.py',
+}
+
+EXPECTED_INTERP_HARNESS_FILES = {
+    'scripts/interp/mutant_table.py',
 }
 
 
@@ -1049,6 +1094,57 @@ def _find_unpinned_triton_dist_import_violations(
     return checked_with_triton_dist, violations
 
 
+def _find_unpinned_triton_dist_in_interp_scripts(interp_root, repo_root=ROOT):
+    """Scan every non-test `.py` file under `scripts/interp/` for unpinned `triton_dist` imports."""
+    scanned = []
+    checked_with_triton_dist = []
+    violations = []
+    for path in sorted(interp_root.rglob('*.py')):
+        if path.name.startswith('test_'):
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        scanned.append(rel)
+        tree = ast.parse(path.read_text(), filename=str(path))
+        saw_triton_dist, file_violations = _check_triton_dist_pinning_in_tree(tree, rel)
+        if saw_triton_dist:
+            checked_with_triton_dist.append(rel)
+        violations.extend(file_violations)
+    return scanned, checked_with_triton_dist, violations
+
+
+def _find_unpinned_triton_dist_in_external_batch_entries(
+    batches_root,
+    repo_root=ROOT,
+    legacy_exemptions=LEGACY_UNPINNED_EXTERNAL_ENTRY_FILES,
+):
+    """Scan every non-exempt external `.py` entry referenced by any `batches/*/batch.json`."""
+    external_rels = set()
+    for manifest_path in sorted(batches_root.glob('*/batch.json')):
+        data = json.loads(manifest_path.read_text())
+        for test in data.get('tests', []):
+            entry = test.get('entry', '')
+            if '::' not in entry:
+                continue
+            rel = entry.split('::', 1)[0]
+            if not rel.startswith('experiments/interp_gpu/batches/'):
+                external_rels.add(rel)
+
+    scanned = []
+    checked_with_triton_dist = []
+    violations = []
+    for rel in sorted(external_rels):
+        if rel in legacy_exemptions:
+            continue
+        path = repo_root / rel
+        scanned.append(rel)
+        tree = ast.parse(path.read_text(), filename=str(path))
+        saw_triton_dist, file_violations = _check_triton_dist_pinning_in_tree(tree, rel)
+        if saw_triton_dist:
+            checked_with_triton_dist.append(rel)
+        violations.extend(file_violations)
+    return scanned, checked_with_triton_dist, violations
+
+
 def _load_module_from_path(module_name, path):
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
@@ -1484,6 +1580,90 @@ class TamperedPinnedSourceRunTests(unittest.TestCase):
                     seq_mod.run(inputs, outputs, {'spec': key, 'initial': {}})
                 load_mock.assert_not_called()
 
+    def test_dist_tutorials_and_mutant_table_reject_tampered_triton_dist_utils(self):
+        """T01/T02 shared host harness and `scripts/interp/mutant_table.py::run_mutant` reject tampered `triton_dist.utils`."""
+        dist_harness = _load_module_from_path(
+            '_sweep_dist_tutorials_harness_tamper',
+            ROOT / 'experiments/interp_gpu/dist_tutorials/harness.py',
+        )
+        run_mutant = gpurun_run.load_entry('scripts/interp/mutant_table.py::run_mutant', ROOT)
+        shared_harness = sys.modules['experiments.interp_gpu.dist_tutorials.harness']
+        mutant_batch = json.loads((BATCHES / 'dist-mutants-001/batch.json').read_text())
+        mutant_launch = next(
+            t['launch'] for t in mutant_batch['tests']
+            if t['entry'] == 'scripts/interp/mutant_table.py::run_mutant'
+        )
+        env = {'LOCAL_WORLD_SIZE': '2', 'LOCAL_RANK': '0'}
+        with tempfile.TemporaryDirectory() as tmp:
+            tampered_utils = Path(tmp) / 'utils.py'
+            tampered_utils.write_bytes(b'# tampered triton_dist/utils.py\n')
+
+            cases = (
+                (
+                    'dist_tutorials/harness.py::run_tutorial01',
+                    dist_harness.run_tutorial01,
+                    {'send0': object(), 'send1': object()},
+                    {'received': object(), 'signal': mock.Mock()},
+                    {'variant': 'fixed', **dist_harness.T01_DEFAULTS},
+                    dist_harness,
+                    'pinned_t01_kernel',
+                ),
+                (
+                    'dist_tutorials/harness.py::run_tutorial02',
+                    dist_harness.run_tutorial02,
+                    {'x': mock.MagicMock()},
+                    {'gathered': mock.Mock(), 'signal': mock.Mock()},
+                    {'variant': 'fixed', 'M': 512, 'N': 512, 'signal_target': 1},
+                    dist_harness,
+                    'pinned_t02_module',
+                ),
+                (
+                    'scripts/interp/mutant_table.py::run_mutant',
+                    run_mutant,
+                    {'send0': object()},
+                    {'received': object(), 'signal': mock.Mock()},
+                    mutant_launch,
+                    shared_harness,
+                    'definitions',
+                ),
+            )
+            for label, entry_fn, inputs, outputs, launch, guard_mod, guard_attr in cases:
+                with self.subTest(entry=label):
+                    td_pkg = types.ModuleType('triton_dist')
+                    td_pkg.utils = _shadow_fn
+                    td_utils = types.ModuleType('triton_dist.utils')
+                    td_utils.__file__ = str(tampered_utils)
+                    td_utils.NVSHMEM_SIGNAL_DTYPE = 'int64'
+                    td_utils.initialize_distributed = mock.Mock(
+                        side_effect=AssertionError('entered distributed init after bypassed verify_pinned_module')
+                    )
+                    td_utils.finalize_distributed = mock.Mock()
+                    td_utils.nvshmem_barrier_all_on_stream = mock.Mock()
+                    td_utils.nvshmem_create_tensor = mock.Mock()
+                    td_utils.nvshmem_create_tensors = mock.Mock()
+                    td_utils.nvshmem_free_tensor_sync = mock.Mock()
+                    mods = {
+                        'torch': mock.MagicMock(),
+                        'triton_dist': td_pkg,
+                        'triton_dist.utils': td_utils,
+                    }
+                    with mock.patch.dict(sys.modules, mods), \
+                            mock.patch.dict(os.environ, env), \
+                            mock.patch.object(
+                                guard_mod,
+                                guard_attr,
+                                side_effect=AssertionError(
+                                    f'entered {guard_attr} after bypassed verify_pinned_module'
+                                ),
+                            ) as loader_mock:
+                        with self.assertRaisesRegex(
+                            ValueError,
+                            r'installed triton_dist/utils\.py differs from Triton-distributed 7908e4ea',
+                        ):
+                            entry_fn(0, 2, inputs, outputs, launch)
+                        loader_mock.assert_not_called()
+                    td_utils.initialize_distributed.assert_not_called()
+
 
 class PinnedTritonDistModuleTests(unittest.TestCase):
     """Every non-exempt harness importing a `triton_dist` module must pass it to `verify_pinned_module`."""
@@ -1894,6 +2074,95 @@ def run():
             violations,
             [
                 "t04-fp8-001/harness.py:3: imported 'triton_dist.utils' as 'td_utils' "
+                "without verify_pinned_module"
+            ],
+        )
+
+    def test_interp_scripts_and_external_batch_entries_verify_pinned_triton_dist_modules(self):
+        """Fail-closed AST guard across `scripts/interp/` and all external `batch.json` entries (#2070)."""
+        missing_exempt = [
+            rel for rel in sorted(LEGACY_UNPINNED_EXTERNAL_ENTRY_FILES)
+            if not (ROOT / rel).is_file()
+        ]
+        self.assertEqual(missing_exempt, [], f'stale legacy external exemption entries: {missing_exempt}')
+
+        interp_scanned, _interp_td, interp_violations = _find_unpinned_triton_dist_in_interp_scripts(
+            INTERP_SCRIPTS, ROOT
+        )
+        self.assertTrue(
+            EXPECTED_INTERP_HARNESS_FILES.issubset(interp_scanned),
+            f'missing expected scripts/interp harnesses from scan: '
+            f'{sorted(EXPECTED_INTERP_HARNESS_FILES - set(interp_scanned))}',
+        )
+        self.assertEqual(interp_violations, [])
+
+        ext_scanned, ext_checked_td, ext_violations = _find_unpinned_triton_dist_in_external_batch_entries(
+            BATCHES, ROOT
+        )
+        self.assertTrue(
+            EXPECTED_INTERP_HARNESS_FILES.issubset(ext_scanned),
+            f'missing expected scripts/interp entries from batch.json scan: '
+            f'{sorted(EXPECTED_INTERP_HARNESS_FILES - set(ext_scanned))}',
+        )
+        self.assertTrue(
+            EXPECTED_PINNED_EXTERNAL_TRITON_DIST_HARNESSES.issubset(ext_checked_td),
+            f'missing expected pinned external triton_dist harnesses from scan: '
+            f'{sorted(EXPECTED_PINNED_EXTERNAL_TRITON_DIST_HARNESSES - set(ext_checked_td))}',
+        )
+        self.assertEqual(ext_violations, [])
+
+    def test_pinning_guard_fails_closed_on_new_interp_script(self):
+        """A new non-test file under `scripts/interp/` importing `triton_dist` without pinning fails closed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            interp_dir = tmp_root / 'scripts/interp'
+            interp_dir.mkdir(parents=True)
+            (interp_dir / 'gpu_helper.py').write_text(
+                'import importlib\n'
+                'def run():\n'
+                '    td_utils = importlib.import_module("triton_dist.utils")\n'
+                '    return td_utils.initialize_distributed()\n'
+            )
+            scanned, checked_td, violations = _find_unpinned_triton_dist_in_interp_scripts(
+                interp_dir, tmp_root
+            )
+        self.assertEqual(scanned, ['scripts/interp/gpu_helper.py'])
+        self.assertEqual(checked_td, ['scripts/interp/gpu_helper.py'])
+        self.assertEqual(
+            violations,
+            [
+                "scripts/interp/gpu_helper.py:3: imported 'triton_dist.utils' as 'td_utils' "
+                "without verify_pinned_module"
+            ],
+        )
+
+    def test_pinning_guard_fails_closed_on_new_external_batch_entry(self):
+        """A `batch.json` referencing an unpinned external harness outside `batches/` fails closed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            tmp_batches = tmp_root / 'experiments/interp_gpu/batches'
+            new_batch = tmp_batches / 'new-ext-batch-001'
+            new_batch.mkdir(parents=True)
+            ext_dir = tmp_root / 'experiments/interp_gpu/new_host'
+            ext_dir.mkdir(parents=True)
+            (ext_dir / 'harness.py').write_text(
+                'import importlib\n'
+                'def run():\n'
+                '    td_utils = importlib.import_module("triton_dist.utils")\n'
+                '    return td_utils.initialize_distributed()\n'
+            )
+            (new_batch / 'batch.json').write_text(json.dumps({
+                'tests': [{'id': 't1', 'entry': 'experiments/interp_gpu/new_host/harness.py::run'}],
+            }))
+            scanned, checked_td, violations = _find_unpinned_triton_dist_in_external_batch_entries(
+                tmp_batches, tmp_root
+            )
+        self.assertEqual(scanned, ['experiments/interp_gpu/new_host/harness.py'])
+        self.assertEqual(checked_td, ['experiments/interp_gpu/new_host/harness.py'])
+        self.assertEqual(
+            violations,
+            [
+                "experiments/interp_gpu/new_host/harness.py:3: imported 'triton_dist.utils' as 'td_utils' "
                 "without verify_pinned_module"
             ],
         )
