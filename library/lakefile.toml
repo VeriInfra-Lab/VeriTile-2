@@ -580,6 +580,7 @@ globs = [
   "tests.lean.dist.D1ReceiverSchedules",
   "tests.lean.dist.D1ReceiverProgress",
   "tests.lean.dist.D1ReceiverRace",
+  "tests.lean.dist.D1Combined",
   "tests.lean.dist.D1StageGrid",
   "tests.lean.dist.D1StageExecution",
   "tests.lean.dist.D1StageSuffix",
