@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 
+from family_specs import family_specs
+
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = ROOT / "experiments/interp_gpu/specs"
 GENERATOR = ROOT / "tests/interp/fixtures/family_b1/generate.py"
@@ -57,7 +59,7 @@ def body(task, function):
 
 def check_exact_copy():
     """An exact-input GEMM can still produce an inexact half, which must be rejected."""
-    spec = json.loads((SPECS / "B1/triton_matmul.json").read_text())
+    spec = json.loads((SPECS.parent / "fixture_specs/B1/triton_matmul.json").read_text())
     flags = ["--carrier", spec["launch"]["carrier"], "--grid", ",".join(map(str, spec["grid"]))]
     for key, value in spec["constexpr"].items():
         flags.extend(["--constexpr", f"{key}={value}"])
@@ -86,7 +88,7 @@ def main():
         raise SystemExit("Family B1 fused int4 bodies no longer share a mirror")
     if body("matmul_dequant_int4", "dequantize_kernel") != body("matmul_dequantize", "dequantize_kernel"):
         raise SystemExit("Family B1 standalone dequantization bodies no longer share a mirror")
-    specs = sorted((SPECS / "B1").glob("*.json"))
+    specs = family_specs("B1")
     if not specs:
         raise SystemExit("Family B1 has no launch specs")
     check_coverage(specs)
