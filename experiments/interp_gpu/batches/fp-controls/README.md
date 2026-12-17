@@ -1,13 +1,13 @@
 # Floating-point controls on H800
 
 These are the three GPU requests for [#1676](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1676).
-Measurements are pending. Only a return at the pinned request revision can supply them.
+All three have accepted H800 returns at request commit `9841961a8` (see the linked reports below).
 
-| Request | Cases | Comparison |
-| --- | ---: | --- |
-| [fp-fusion-001](../fp-fusion-001/batch.json) | 1,012 | Every GPU case from [seq-full-001](../seq-full-001/batch.json), once with the Triton default and once with `enable_fp_fusion=False`. |
-| [fp-dot-001](../fp-dot-001/batch.json) | 4 | Both normal and boundary inputs of `C2/chunk_bwd_dqkg`, each with default precision and explicit `input_precision="ieee"`. |
-| [fp-subnormal-001](../fp-subnormal-001/batch.json) | 1 | FP32 add, multiply, exponential and two dot precisions in the same launch. |
+| Request | Cases | Comparison | Report |
+| --- | ---: | --- | --- |
+| [fp-fusion-001](../fp-fusion-001/batch.json) | 1,012 | Every GPU case from [seq-full-001](../seq-full-001/batch.json), once with the Triton default and once with `enable_fp_fusion=False`. | [fp-fusion-001.md](../../reports/fp-fusion-001.md) ([#2021](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2021)) |
+| [fp-dot-001](../fp-dot-001/batch.json) | 4 | Both normal and boundary inputs of `C2/chunk_bwd_dqkg`, each with default precision and explicit `input_precision="ieee"`. | [fp-dot-001.md](../../reports/fp-dot-001.md) ([#2022](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2022)) |
+| [fp-subnormal-001](../fp-subnormal-001/batch.json) | 1 | FP32 add, multiply, exponential and two dot precisions in the same launch. | [fp-subnormal-001.md](../../reports/fp-subnormal-001.md) ([#2023](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2023)) |
 
 The fusion sweep covers the 506 inputs of 170 GPU-bound specializations. The
 55 unbound entries in [the binding inventory](../seq-full-001/bindings.json)

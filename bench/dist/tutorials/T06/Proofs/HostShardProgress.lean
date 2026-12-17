@@ -135,18 +135,20 @@ private def Go (g : Shape) (s : Config Nat) (e : Event) : Prop :=
   | _ => True
 
 private theorem go_blocked {h t k}
-    (z : Ended g x ambient s)
+    (safe : ¬ Fault (launch g) s)
+    (stuck : ∀ u, ¬ step (launch g) s (.agent a) u)
+    (clear : ¬ PendingFence s.toMachine h)
     (pos : s.pc a = some (.waiting h t k)) (cas : CASGroup h t) :
     ¬ Go g s h.event := by
   intro enabled
   have blocked : BlockedGroup (launch g) a s.toMachine (h::t) := by
     by_contra unblocked
-    exact z.safe (.inl ⟨a,_,pos,fun ⟨u,st⟩ => z.stop _ u st,fun h => unblocked h.2⟩)
+    exact safe (.inl ⟨a,_,pos,fun ⟨u,st⟩ => stuck u st,fun h => unblocked h.2⟩)
   obtain ⟨pre,y,post,v,vs,eq,fg,_,_,fence|⟨c,cmp,n,m,old,_,wait,read,bad⟩⟩ := blocked
   · cases pre with
     | nil =>
       cases fg
-      simp [PendingFence,z.idle] at fence
+      cases eq; exact clear fence
     | cons first tail =>
       cases eq
       rcases cas with empty | ⟨a',p,i,j,sc,rd,wr,hf,ht,_⟩
@@ -157,7 +159,7 @@ private theorem go_blocked {h t k}
       | cons _ _ _ f rest =>
         cases f
         cases rest
-        simp [PendingFence,z.idle] at fence
+        cases ht.1; simp [PendingFence] at fence
   · cases pre with
     | nil =>
       cases fg
@@ -179,16 +181,44 @@ private def Follow (g : Shape) (s : Config Nat) (a : Agent) (pre : List Event)
   (s.pc a = none ∧ events a s.history = pre ++ logOf gs) ∨
   ∃ i h t, gs[i]? = some (h,t) ∧ events a s.history = pre ++ logOf (gs.take i) ∧ ¬ Go g s h.event
 
+private theorem followAt {gs seg} {m cs}
+    (run : Run (launch g) ((launch g).initial m) cs s)
+    (safe : ¬ Fault (launch g) s)
+    (stuck : ∀ u, ¬ step (launch g) s (.agent a) u)
+    (clear : ∀ h t, (h,t) ∈ gs → ¬ PendingFence s.toMachine h)
+    (start_ : (launch g).start a = some 0) (prog : (launch g).program a = path seg gs) :
+    Follow g s a [] gs := by
+  rcases (trace_of_path start_ prog run).1 with ⟨fin,hist⟩|⟨i,hist,pos|⟨h,t,get,pos⟩⟩
+  · exact .inl ⟨fin,hist⟩
+  · exact (safe (.inl ⟨a,_,pos,fun ⟨u,st⟩ => stuck u st,trivial⟩)).elim
+  have next : ((launch g).program a).next i s.mem = .emitGroup h t (fun _ => i+1) := by
+    rw [prog]; simp [path,get]
+  exact .inr ⟨i,h,t,get,hist,go_blocked safe stuck (clear h t (List.mem_of_getElem? get)) pos ((sound g).groups _ _ _ _ _ _ next).1⟩
+
+
 private theorem cursor (z : Ended g x ambient s) {gs seg}
     (start_ : (launch g).start a = some 0) (prog : (launch g).program a = path seg gs) :
     Follow g s a [] gs := by
-  obtain ⟨cs,run⟩ := z.reaches
-  rcases (trace_of_path start_ prog run).1 with ⟨fin,hist⟩|⟨i,hist,pos|⟨h,t,get,pos⟩⟩
-  · exact .inl ⟨fin,hist⟩
-  · exact (z.safe (.inl ⟨a,_,pos,fun ⟨u,st⟩ => z.stop _ u st,trivial⟩)).elim
-  have next : ((launch g).program a).next i s.mem = .emitGroup h t (fun _ => i+1) := by
-    rw [prog]; simp [path,get]
-  exact .inr ⟨i,h,t,get,hist,go_blocked z pos ((sound g).groups _ _ _ _ _ _ next).1⟩
+  obtain ⟨_,run⟩ := z.reaches
+  exact followAt run z.safe (z.stop _) (by simp [PendingFence,z.idle]) start_ prog
+
+/-- The producers can reach the end of the second local copy even if we
+do not schedule a delivery, world proxy or separate reader CTA. -/
+inductive Worker (g : Shape) : Agent → Prop where
+  | scatter (r) : Worker g (main g r)
+  | reduction (r) : Worker g (reduce g r)
+  | send (r) : Worker g (Shard.sender r)
+  | lane (r e t) : Worker g (k11Lane r e t)
+
+private structure LocalCut (g : Shape) (x : GlobalWords g.rows g.cols)
+    (ambient : DistState) (s : Config Nat) : Prop where
+  reaches : ∃ cs, Run (launch g) ((launch g).initial (boot g x ambient)) cs s
+  follow : ∀ {a gs seg}, Worker g a → (launch g).start a = some 0 →
+    (launch g).program a = path seg gs →
+    (∀ h t, (h,t) ∈ gs → ¬ PendingFence s.toMachine h) → Follow g s a [] gs
+
+private def Ended.cut (z : Ended g x ambient s) : LocalCut g x ambient s :=
+  ⟨z.reaches,fun _ start_ prog _ => cursor z start_ prog⟩
 
 variable {pre : List Event} {gs : List Group} {grp : Group}
 
@@ -217,19 +247,19 @@ open LocalReduction
 open private find_event from bench.dist.tutorials.T06.Proofs.HostShardDelivery
 open private earlier_send from bench.dist.tutorials.T06.Proofs.HostShardFlags
 
-private theorem occurrence (z : Ended g x ambient s) {ev} (mem : ev ∈ events a s.history) :
+private theorem occurrence (z : LocalCut g x ambient s) {ev} (mem : ev ∈ events a s.history) :
     ∃ i : Nat, (s.history[i]? >>= Occurrence.event?) = some (a,ev) := by
   obtain ⟨cs,run⟩ := z.reaches
   obtain ⟨k,_,hit⟩ := find_event (a:=a) (e:=ev) (j:=s.history.length) run (by simpa using mem)
   exact ⟨k,hit⟩
 
-private theorem logged (z : Ended g x ambient s) {p} (hit : (relEm a p).event ∈ events a s.history) :
+private theorem logged (z : LocalCut g x ambient s) {p} (hit : (relEm a p).event ∈ events a s.history) :
     a ∈ writers p s.history := by
   obtain ⟨i,ev⟩ := occurrence z hit
   obtain ⟨o,at_,got⟩ := Option.bind_eq_some_iff.mp ev
   exact List.mem_filterMap.mpr ⟨o,List.mem_of_getElem? at_,(writer_iff ..).mpr got⟩
 
-private theorem once (z : Ended g x ambient s) {p} (prod : Producer g p a)
+private theorem once (z : LocalCut g x ambient s) {p} (prod : Producer g p a)
     (hit : (relEm a p).event ∈ events a s.history) (b : Agent) :
     Go g s (acqEm b p 1).event := by
   obtain ⟨cs,run⟩ := z.reaches
@@ -253,7 +283,7 @@ private theorem lane_inj (r : Fin 4) (e : Fin 2) : Function.Injective (k11Lane r
   intro i j eq
   exact Fin.ext (Agent.thread.inj eq).2.2
 
-private theorem joined (z : Ended g x ambient s) (r : Fin 4) (e : Fin 2)
+private theorem joined (z : LocalCut g x ambient s) (r : Fin 4) (e : Fin 2)
     (ret : ∀ t, (relEm (k11Lane r e t) (k11Done r e)).event ∈ events (k11Lane r e t) s.history)
     (b : Agent) : Go g s (acqEm b (k11Done r e) 128).event := by
   obtain ⟨cs,run⟩ := z.reaches
@@ -292,7 +322,7 @@ private theorem barrier_count {l : Launch Nat} {tr : Trace} {c : Counter}
         · simpa [arrivals,hb,same] using ih
   exact go _ (List.prefix_refl _)
 
-private theorem all_arrived (z : Ended g x ambient s) {n} {c : Counter} (hc : c.IsBarrier)
+private theorem all_arrived (z : LocalCut g x ambient s) {n} {c : Counter} (hc : c.IsBarrier)
     (who : Fin n → Agent) (inj : Function.Injective who) (m m' : Mode)
     (ret : ∀ t, Event.bump ⟨c,.add,1,m⟩ ∈ events (who t) s.history) :
     Go g s (.wait c .ge n m') := by
@@ -321,7 +351,7 @@ private def Balanced (s : Config Nat) : Prop :=
     v ≤ 1 ∧ v + (∑ e : Fin 2, if did s (k11RecvSetEm n d t e) then 1 else 0) =
       (∑ e : Fin 2, if did s (k11SendSetEm n d t e) then 1 else 0)
 
-private theorem counted (z : Ended g x ambient s) {i} {em : Emission}
+private theorem counted (z : LocalCut g x ambient s) {i} {em : Emission}
     (hit : atEm s.history i em) (ne : ∀ tr, em.event ≠ .complete tr) :
     did s em := by
   obtain ⟨cs,run⟩ := z.reaches
@@ -337,7 +367,7 @@ private theorem counted (z : Ended g x ambient s) {i} {em : Emission}
     have same := Prod.mk.inj (Option.some.inj ev)
     simp [← own,same]
 
-private theorem earlier_recv (z : Ended g x ambient s) {n d t}
+private theorem earlier_recv (z : LocalCut g x ambient s) {n d t}
     (late : did s (k11RecvSetEm n d t 1)) : did s (k11RecvSetEm n d t 0) := by
   obtain ⟨cs,run⟩ := z.reaches
   obtain ⟨j,reset⟩ := occurrence z late
@@ -356,7 +386,7 @@ private theorem earlier_recv (z : Ended g x ambient s) {n d t}
 /-- A blocked sender has no SET of this round in the log. In round zero
 the next round cannot have sent either. In round one the previous reset
 cancels the previous send. Either way the flag is zero. -/
-private theorem send_enabled (z : Ended g x ambient s) (balance : Balanced s)
+private theorem send_enabled (z : LocalCut g x ambient s) (balance : Balanced s)
     (n d t e : Fin 2) (old : e = 1 → did s (k11RecvSetEm n d t 0))
     (fresh : ¬ did s (k11SendSetEm n d t e)) :
     Go g s (FullHost.k11Send (rankAt n t) e d).1.event := by
@@ -382,7 +412,7 @@ private theorem send_enabled (z : Ended g x ambient s) (balance : Balanced s)
 /-- Once this round has sent, a receiver still at the wait must see one.
 A later reset would need its own reset first. The bit capacity excludes
 a second unconsumed publication. -/
-private theorem recv_enabled (z : Ended g x ambient s) (balance : Balanced s)
+private theorem recv_enabled (z : LocalCut g x ambient s) (balance : Balanced s)
     (n d t e : Fin 2) (old : e = 1 → did s (k11SendSetEm n d t 0))
     (sent : did s (k11SendSetEm n d t e)) (fresh : ¬ did s (k11RecvSetEm n d t e)) :
     Go g s (FullHost.k11Recv (rankAt n d) e t).1.event := by
@@ -407,7 +437,7 @@ private def Started (g : Shape) (s : Config Nat) (e : Fin 2) :=
 private def Finished (s : Config Nat) (e : Fin 2) :=
   ∀ (r : Fin 4) (t : Fin 128), s.pc (k11Lane r e t) = none
 
-private theorem lane_finished (z : Ended g x ambient s) {e} (fin : Finished s e)
+private theorem lane_finished (z : LocalCut g x ambient s) {e} (fin : Finished s e)
     (r : Fin 4) (t : Fin 128) :
     events (k11Lane r e t) s.history = logOf (FullHost.roleGroups (.k11 r e t)) := by
   obtain ⟨_,run⟩ := z.reaches
@@ -416,7 +446,17 @@ private theorem lane_finished (z : Ended g x ambient s) {e} (fin : Finished s e)
   · exact whole
   · simp [fin r t] at live
 
-private theorem sent (z : Ended g x ambient s) (balance : Balanced s) {e}
+private theorem clearLane (r e t) (m : Machine) :
+    ∀ h tl, (h,tl) ∈ FullHost.roleGroups (.k11 r e t) → ¬ PendingFence m h := by
+  simp only [FullHost.roleGroups,FullHost.k11BodyGroups]
+  split <;> intro h tl mem <;>
+    simp only [FullHost.k11Send,FullHost.k11Recv,FullHost.k11Arrive,FullHost.k11Wait,
+      List.cons_append,List.nil_append,List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at mem
+  · rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩ <;>
+      simp [relEm,acqEm,PendingFence]
+  · rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩ <;> simp [relEm,acqEm,PendingFence]
+
+private theorem sent (z : LocalCut g x ambient s) (balance : Balanced s) {e}
     (start_ : Started g s e) (prev : e = 1 → Finished s 0)
     (n d t : Fin 2) :
     Follow g s (k11Lane (rankAt n t) e (small d))
@@ -429,8 +469,8 @@ private theorem sent (z : Ended g x ambient s) (balance : Balanced s) {e}
     change _ ∈ events (k11Lane (rankAt n d) 0 (small t)) _
     rw [lane_finished z (prev eq)]
     simp [logOf,FullHost.roleGroups,FullHost.k11BodyGroups,small,t.isLt,FullHost.k11Recv_snd_head]
-  have p := cursor z (participants g (rankAt n t) e (small d)).1
-    (native_code g (rankAt n t) e (small d))
+  have p := z.follow (.lane _ _ _) (participants g (rankAt n t) e (small d)).1
+    (native_code g (rankAt n t) e (small d)) (clearLane _ _ _ _)
   simp only [FullHost.roleGroups,FullHost.k11BodyGroups,show (small d).val < 2 from d.isLt,
     dif_pos,List.cons_append,List.nil_append] at p
   have p' := p.next (fun _ => once z (.start _ _) (start_ _) _)
@@ -446,7 +486,7 @@ private theorem sent (z : Ended g x ambient s) (balance : Balanced s) {e}
   rw [FullHost.k11Send_snd_head] at p''
   exact p''
 
-private theorem reached_phase (z : Ended g x ambient s) (balance : Balanced s) {e}
+private theorem reached_phase (z : LocalCut g x ambient s) (balance : Balanced s) {e}
     (start_ : Started g s e) (prev : e = 1 → Finished s 0)
     (r : Fin 4) (u : Fin 128) :
     ∃ pre, Follow g s (k11Lane r e u) (pre ++ [(k11Arrive r e u).1.event])
@@ -469,13 +509,13 @@ private theorem reached_phase (z : Ended g x ambient s) (balance : Balanced s) {
       rw [seen]
       simp [k11RecvSetEm,k11SendSetEm,opened,acqEm,available,FullHost.k11Send]))
     exact ⟨_,ok.next (fun _ => trivial)⟩
-  · have p := cursor z (participants g r e u).1 (native_code g r e u)
+  · have p := z.follow (.lane _ _ _) (participants g r e u).1 (native_code g r e u) (clearLane _ _ _ _)
     simp only [FullHost.roleGroups,FullHost.k11BodyGroups,dif_neg active,
       List.cons_append,List.nil_append] at p
     have q := p.next (fun _ => once z (.start _ _) (start_ _) _)
     exact ⟨_,q.next (fun _ => trivial)⟩
 
-private theorem finish_round (z : Ended g x ambient s) (balance : Balanced s) {e}
+private theorem finish_round (z : LocalCut g x ambient s) (balance : Balanced s) {e}
     (start_ : Started g s e) (prev : e = 1 → Finished s 0) : Finished s e := by
   intro r u
   have passed (t : Fin 128) :
@@ -488,15 +528,19 @@ private theorem finish_round (z : Ended g x ambient s) (balance : Balanced s) {e
     _ (.atomic .cta .acquire) passed
   exact ((p.next (fun _ => wait)).next (fun _ => trivial)).done
 
-private theorem done_marker (z : Ended g x ambient s) {e} (fin : Finished s e)
+private theorem done_marker (z : LocalCut g x ambient s) {e} (fin : Finished s e)
     (r : Fin 4) (a : Agent) : Go g s (acqEm a (k11Done r e) 128).event := by
   refine joined z r e (fun t => ?_) a
   rw [lane_finished z fin]
   simp [logOf,FullHost.roleGroups]
 
-private theorem both_rounds (z : Ended g x ambient s) (balance : Balanced s) :
+private theorem both_rounds (z : LocalCut g x ambient s) (balance : Balanced s) :
     (∀ e, Finished s e) ∧ ∀ r, s.pc (main g r) = none := by
-  have mains r := cursor z (hosts g r).1 (hosts g r).2.1
+  have mains r := z.follow (.scatter r) (hosts g r).1 (hosts g r).2.1
+    (by
+      intro h t mem
+      simp only [List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at mem
+      rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩ <;> simp [relEm,acqEm,PendingFence])
   have first r := (mains r).next (fun _ => trivial)
   have a : Started g s 0 := fun r => (first r).mem (.head _)
   have f := finish_round z balance a (fun eq => by cases eq)
@@ -518,9 +562,13 @@ private structure Submitted (g : Shape) (s : Config Nat) : Prop where
   sent : ∀ r, .initiate (Shard.packet r g.size) ∈ events (Shard.sender r) s.history
   rest : ∀ r, ∃ pre, Follow g s (Shard.sender r) pre (tailGroups g r)
 
-private theorem submit (z : Ended g x ambient s) (finished : ∀ e, Finished s e) :
+private theorem submit (z : LocalCut g x ambient s) (finished : ∀ e, Finished s e) :
     Submitted g s := by
-  have reduced r := ((cursor z (hosts g r).2.2.1 (hosts g r).2.2.2).next
+  have reduced r := ((z.follow (.reduction r) (hosts g r).2.2.1 (hosts g r).2.2.2
+    (by
+      intro h t mem
+      simp only [List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at mem
+      rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩ <;> simp [relEm,acqEm,PendingFence])).next
     (fun _ => done_marker z (finished 0) r _)).next (fun _ => trivial)
   have launched (r : Fin 4) := once z (.reduced r) ((reduced r).mem
     (List.mem_append_right _ (.head _))) (Shard.sender r)
@@ -529,7 +577,15 @@ private theorem submit (z : Ended g x ambient s) (finished : ∀ e, Finished s e
         ([(acqEm (Shard.sender r) (k12Start r) 1,[]),
           (⟨Shard.sender r,.initiate (Shard.packet r g.size),.noValue⟩,[]),
           (relEm (Shard.sender r) (k12Issued r),[])] ++ tailGroups g r) :=
-    cursor z (issuer g r).1 (issuer g r).2
+    z.follow (.send r) (issuer g r).1 (issuer g r).2
+      (by
+        intro h t mem
+        unfold tailGroups at mem
+        split at mem <;>
+          simp only [List.cons_append,List.nil_append,List.mem_cons,List.not_mem_nil,or_false,Prod.mk.injEq] at mem
+        · rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩ <;>
+            simp [relEm,acqEm,WholeGrid.acquire,CurrentStreamOrder.Bookkeeping.acquire,PendingFence]
+        · rcases mem with ⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩ <;> simp [relEm,acqEm,PendingFence])
   have sent r := (((issuers r).next (fun _ => launched r)).next
     (fun _ => trivial)).next (fun _ => trivial)
   have submitted r := once z (.submitted r) ((sent r).mem
@@ -538,6 +594,41 @@ private theorem submit (z : Ended g x ambient s) (finished : ∀ e, Finished s e
     (fun _ => done_marker z (finished 1) r _)).next (fun _ => trivial)
   exact ⟨fun r => (copied r).done,fun r => (copied r).mem (List.mem_append_right _ (.head _)),
     fun r => (sent r).mem (.tail _ (.head _)),fun r => ⟨_,sent r⟩⟩
+
+/-- Hold back the delivery engine, the four world proxies and all
+nonzero reader PIDs. The scripts of the remaining agents have finite work.
+They still produce the local copies and issue all four transfers. -/
+theorem before_world (g : Shape) (x : GlobalWords g.rows g.cols) (ambient : DistState) :
+    ∃ cs s, Run (launch g) ((launch g).initial (boot g x ambient)) cs s ∧
+      (∀ d ∈ cs, ∃ a, d = .agent a ∧ Worker g a) ∧
+      ∀ r : Fin 4, (∃ n, (s.mem.cell (redDone r)).readAs .nat = some n ∧ 1 ≤ n) ∧
+        .initiate (Shard.packet r g.size) ∈ events (Shard.sender r) s.history := by
+  let P := fun n => ∃ cs s, Run (launch g) ((launch g).initial (boot g x ambient)) cs s ∧
+    (∀ d ∈ cs, ∃ a, d = .agent a ∧ Worker g a) ∧ work g s = n
+  have existsP : ∃ n, P n := ⟨_,[],_,.nil _,by simp,rfl⟩
+  obtain ⟨cs,s,run,actors,minimal⟩ := Nat.find_spec existsP
+  have stuck {a} (ha : Worker g a) (u) (st : step (launch g) s (.agent a) u) : False := by
+    refine Nat.find_min existsP (minimal ▸ dec run st : work g u < Nat.find existsP)
+      ⟨_,_,appendRuns' run (.cons st (.nil _)),?_,rfl⟩
+    intro d hd
+    rcases List.mem_append.mp hd with hit | hit
+    · exact actors d hit
+    · cases List.mem_singleton.mp hit; exact ⟨_,rfl,ha⟩
+  have z : LocalCut g x ambient s :=
+    ⟨⟨_,run⟩,fun ha start_ prog clear => followAt run (no_fault run) (stuck ha) clear start_ prog⟩
+  have p := submit z (both_rounds z (fun n d t => flag_balance run n d t)).1
+  refine ⟨_,_,run,actors,fun r => ⟨?_,p.sent r⟩⟩
+  have prod : Producer g (redDone r) (reduce g r) := .copied r
+  exact ⟨_,(tallied run prod.marker (prod.zero x ambient)).count,
+    List.length_pos_of_mem (logged z (p.published r))⟩
+
+#axiomsClean before_world
+/--
+info: Trust assumptions used by before_world:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions before_world
 
 open WorldBarrier (waitFor waitAll arrive)
 
@@ -564,7 +655,7 @@ private theorem arrived (z : Ended g x ambient s) (p : Submitted g s) (r : Fin 4
     unfold barrier at pos
     rw [WholeGrid.script_proxy] at pos
     exact pos
-  have ready := line.next (fun _ => once z (.copied r) (p.published r) _)
+  have ready := line.next (fun _ => once z.cut (.copied r) (p.published r) _)
   have a0 := ready.next (fun _ => delivery z p 0)
   have a1 := a0.next (fun _ => delivery z p 1)
   have a2 := a1.next (fun _ => delivery z p 2)
@@ -578,7 +669,7 @@ private theorem released (z : Ended g x ambient s) (p : Submitted g s) (r : Fin 
     obtain ⟨_,line⟩ := arrived z p q
     exact line.mem (List.mem_append_right _ (.head _))
   have enabled : Go g s waitAll :=
-    all_arrived z (c:=.rendezvous 1) trivial (barrier g)
+    all_arrived z.cut (c:=.rendezvous 1) trivial (barrier g)
       (fun _ _ eq => WholeGrid.proxy_inj eq) (.shmem .release) (.shmem .acquire) passed
   obtain ⟨_,line⟩ := arrived z p r
   have last := (line.next (fun _ => enabled)).next (fun _ => trivial)
@@ -587,9 +678,9 @@ private theorem released (z : Ended g x ambient s) (p : Submitted g s) (r : Fin 
 theorem complete (z : Ended g x ambient s) : Complete s := by
   obtain ⟨_,run⟩ := z.reaches
   have balance : Balanced s := fun n d t => flag_balance run n d t
-  obtain ⟨fin,mains⟩ := both_rounds z balance
-  have p := submit z fin
-  have readers (r : Fin 4) (a : Agent) := once z (.released r) (released z p r).2 a
+  obtain ⟨fin,mains⟩ := both_rounds z.cut balance
+  have p := submit z.cut fin
+  have readers (r : Fin 4) (a : Agent) := once z.cut (.released r) (released z p r).2 a
   refine ⟨fun a => ?_,by simp [z.idle]⟩
   cases classify g a with
   | off _ dead =>
