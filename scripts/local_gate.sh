@@ -50,6 +50,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest discover -s site/scripts -p test_record_home_demo.py"
           "python3 scripts/transcribe_tilelang_roots.py --check"
           "python3 -B -m unittest scripts.test_transcribe_tilelang_roots"
+          "python3 -B scripts/tilelang/check_correspondence_corpus.py"
+          "python3 -B -m unittest scripts.tilelang.test_correspondence_corpus"
           "python3 scripts/generate_tilelang_surface.py --check"
           "python3 -B -m unittest scripts.test_generate_tilelang_surface"
           "python3 scripts/generate_tilelang_precedence.py --check"
@@ -330,6 +332,7 @@ else
              "lake build tests.lean.TileLangManualAcceptance"
              "python3 scripts/generate_tilelang_surface.py --check --check-accepted"
              "lake build tests.lean.TileLangPinnedRoots"
+             "lake build tests.lean.tilelang.Frontend"
              "lake build VeriTile.TileLang.DSL.Params"
              "python3 scripts/transcribe_tilelang_roots.py --check-typed"
              "lake build tests.lean.TileLangPrecedence"
@@ -481,7 +484,7 @@ else
   commands+=("lake build bench.dist.tutorials.T02.Proofs.OwnRank tests.lean.dist.Tutorial02OwnRank")
   commands+=("lake build bench.dist.tutorials.T05.Proofs.OwnRank tests.lean.dist.Tutorial05OwnRank")
   commands+=("lake build VeriTile.Staging.Dist.DeadlockSpec VeriTile.Staging.Dist.DeadlockEpoch tests.lean.Dist.Deadlock tests.lean.Dist.DeadlockAtomic")
-  commands+=("lake build VeriTile.Dist.RankJob tests.lean.dist.RankJobEarly tests.lean.dist.RankJobMiddle tests.lean.dist.RankJobLate tests.lean.dist.RankJobD6 tests.lean.dist.RankJobT04 tests.lean.dist.RankJobT06T08 tests.lean.dist.RankJobD4D5")
+  commands+=("lake build VeriTile.Dist.RankJob tests.lean.dist.RankJobEarly tests.lean.dist.RankJobMiddle tests.lean.dist.RankJobLate tests.lean.dist.RankJobD6 tests.lean.dist.RankJobT04 tests.lean.dist.RankJobT06T08 tests.lean.dist.RankJobD4D5 tests.lean.dist.RankJobD3")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.PairReference bench.dist.moe.moe_reduce_ar.Proofs.PairReference")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.PairLaunch bench.dist.moe.moe_reduce_ar.Proofs.PairPost")
   commands+=("lake build tests.lean.dist.GeometryPair")
