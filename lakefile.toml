@@ -704,6 +704,7 @@ globs = [
   "tests.lean.dist.RankJobMiddle",
   "tests.lean.dist.RankJobLate",
   "tests.lean.dist.RankJobD6",
+  "tests.lean.dist.RankJobT06T08",
   "tests.lean.dist.D6RoutingKernels",
   "tests.lean.dist.D6SwizzleKernel",
   "tests.lean.dist.D6RoutingInt32Bridge",
