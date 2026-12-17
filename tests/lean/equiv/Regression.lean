@@ -1,5 +1,7 @@
 import VeriTile.Equiv
 import VeriTile.Equiv.Reorder
+import VeriTile.Equiv.Fusion
+import VeriTile.Equiv.Chunked
 import VeriTile.Staging.Equiv.EquivLibSpec
 import tests.lean.equiv.JudgmentClients
 import tests.lean.equiv.JudgmentBlindNat
@@ -16,8 +18,8 @@ table in `documents/equiv/EquivalenceLibrary.md` lists exactly these names
 Part 2 pins the statement of every negative example: each is restated verbatim and proved
 by the named theorem, so weakening a negative (for example to `True`, or dropping a
 conjunct) also fails the build. Private definitions of the source modules are reached with
-`open private`; the names of the staging module are qualified by their namespace, because
-several of its namespaces reuse the same private names. The negatives are not signed as roots
+`open private`; names are qualified by namespace where several examples reuse the same
+private names. The negatives are not signed as roots
 (#240 F-S2 (a), #241, #244 V18-S2 (a)), so these pins are their only guard. -/
 
 set_option autoImplicit false
@@ -198,7 +200,7 @@ section V14
 open private ReadWriteAlias.g ReadWriteAlias.idx ReadWriteAlias.out ReadWriteAlias.k
   ReadWriteAlias.state ReadWriteAlias.overwrite ReadWriteAlias.increment ReadWriteAlias.runVisits
   AliasFusion.grid AliasFusion.overwrite AliasFusion.increment AliasFusion.fused AliasFusion.cell0
-  AliasFusion.obs from VeriTile.Staging.Equiv.EquivLibSpec
+  AliasFusion.obs from VeriTile.Equiv.Fusion
 
 example (s : BlockState) :
     (∀ i, LocalEffect (visit .triv AliasFusion.overwrite s i) ∅ (AliasFusion.cell0 i)) ∧
@@ -241,7 +243,7 @@ end V14
 
 section V15
 open private FiveCellTiling.kernel FiveCellTiling.grid FiveCellTiling.floorGrid FiveCellTiling.zeros
-  FiveCellTiling.out FiveCellTiling.ref FiveCellTiling.window from VeriTile.Staging.Equiv.EquivLibSpec
+  FiveCellTiling.out FiveCellTiling.ref FiveCellTiling.window from VeriTile.Equiv.Fusion
 
 example :
     ¬ Nonempty (Tiling .triv FiveCellTiling.kernel FiveCellTiling.floorGrid FiveCellTiling.zeros
@@ -282,7 +284,7 @@ end V16
 section V18
 open Dist.Protocol Chunked
 open private Chunked.OverlapRegression.w Chunked.OverlapRegression.s Chunked.OverlapRegression.l
-  from VeriTile.Staging.Equiv.EquivLibSpec
+  from VeriTile.Equiv.Chunked
 
 example :
     Example.layout.Valid (Examples.exampleEnv Chunked.OverlapRegression.w) Chunked.OverlapRegression.s ∧

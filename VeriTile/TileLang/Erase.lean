@@ -176,4 +176,167 @@ theorem eraseAnnotateLayout_runSteps (run : TileOpCall → σ → σ)
     runSteps run (eraseAnnotateLayout calls) s = runSteps run calls s :=
   runSteps_filter_of_skip run _ (fun c hc => skip c (by simpa using hc)) calls s
 
+/-! ### Source-accepted `order` narrowing (#102 Q5c (i′), unsigned)
+
+Owner decision (2026-12-13, list 19 item 11, Q5c option (i′)): narrow `order` to the values the
+pinned TileLang source (`tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc`) accepts,
+without altering the frozen definitions (`pipelineKey`, `pipelineSteps`) or signed rows
+(`pipelineSteps_eq_serial`, `runSteps_eq_of_perm`) above.
+
+Pinned source validation (after filtering replayable scalar `Bind` statements in
+`src/transform/pipeline_planning.cc:338-361, 1079-1114`):
+* `src/transform/inject_pipeline.cc:3615-3637` and `pipeline_planning.cc:359, 933-934`:
+  `pipeline_orders.size() == k` and `pipeline_stages.size() == k`, matching the `k` scheduled
+  statements of the loop body.
+* `src/transform/inject_pipeline.cc:3236-3247` (`ValidatePipelineBody`):
+  `ICHECK(!used_orders.count(order))` ("Two statements in the software pipeline cannot have the
+  same order"), requiring every scheduled statement's `order` entry to be distinct (`order.Nodup`).
+* `src/transform/inject_pipeline.cc:1234-1243` (`BuildPipeline`): sorts `(anno.order, block)` from
+  the unordered map `pipeline_info_` with `std::sort(..., lhs.first < rhs.first)`; distinctness
+  of `order` makes the emitted schedule uniquely determined without depending on sort stability.
+
+Every definition and theorem in this section is unsigned and sits beside the frozen R2/R3 rows. -/
+
+/-- Unsigned (#102 Q5c (i′)). Source-accepted `order` list for a `k`-statement pipeline body:
+exactly `k` entries (`inject_pipeline.cc:3619, 3626`) with no duplicate order value
+(`ValidatePipelineBody`, `inject_pipeline.cc:3238-3247`). -/
+def ValidOrder (k : Nat) (order : List Nat) : Prop :=
+  order.length = k ∧ order.Nodup
+
+instance (k : Nat) (order : List Nat) : Decidable (ValidOrder k order) :=
+  inferInstanceAs (Decidable (order.length = k ∧ order.Nodup))
+
+/-- Unsigned (#102 Q5c (i′)). Source-accepted `(order, stage)` pair for a `k`-statement body:
+`order` satisfies `ValidOrder k` and `stage` has length `k` (`inject_pipeline.cc:3619, 3626`). -/
+def ValidStageOrder (k : Nat) (order stage : List Nat) : Prop :=
+  ValidOrder k order ∧ stage.length = k
+
+instance (k : Nat) (order stage : List Nat) : Decidable (ValidStageOrder k order stage) :=
+  inferInstanceAs (Decidable (ValidOrder k order ∧ stage.length = k))
+
+/-- Unsigned (#102 Q5c (i′)). Checked pipeline schedule: returns `some (pipelineSteps n k order stage)`
+when `(order, stage)` is accepted by the pinned source (`ValidStageOrder k order stage`), and
+`none` when `order` has duplicate entries or `order`/`stage` has the wrong length. -/
+def pipelineStepsChecked (n k : Nat) (order stage : List Nat) : Option (List (Nat × Nat)) :=
+  if ValidStageOrder k order stage then some (pipelineSteps n k order stage) else none
+
+/-- Unsigned (#102 Q5c (i′)). The identity order `[0, …, k - 1]` is source-accepted. -/
+theorem validOrder_range (k : Nat) : ValidOrder k (List.range k) :=
+  ⟨List.length_range, List.nodup_range⟩
+
+/-- Unsigned (#102 Q5c (i′)). The identity schedule `(List.range k, List.replicate k 0)` is
+source-accepted. -/
+theorem validStageOrder_identity (k : Nat) :
+    ValidStageOrder k (List.range k) (List.replicate k 0) :=
+  ⟨validOrder_range k, List.length_replicate⟩
+
+private theorem nodup_getElem_inj {α : Type} :
+    ∀ {l : List α}, l.Nodup → ∀ {i j : Nat} (hi : i < l.length) (hj : j < l.length),
+      l[i] = l[j] → i = j
+  | [], _, _, _, hi, _, _ => absurd hi (Nat.not_lt_zero _)
+  | a :: t, hnd, i, j, hi, hj, heq => by
+    obtain ⟨ha, ht⟩ := List.nodup_cons.mp hnd
+    cases i with
+    | zero =>
+      cases j with
+      | zero => rfl
+      | succ j' =>
+        simp only [List.getElem_cons_zero, List.getElem_cons_succ] at heq
+        exact absurd (heq ▸ List.getElem_mem (Nat.lt_of_succ_lt_succ hj)) ha
+    | succ i' =>
+      cases j with
+      | zero =>
+        simp only [List.getElem_cons_zero, List.getElem_cons_succ] at heq
+        exact absurd (heq.symm ▸ List.getElem_mem (Nat.lt_of_succ_lt_succ hi)) ha
+      | succ j' =>
+        simp only [List.getElem_cons_succ] at heq
+        exact congrArg Nat.succ (nodup_getElem_inj ht (Nat.lt_of_succ_lt_succ hi)
+          (Nat.lt_of_succ_lt_succ hj) heq)
+
+/-- Unsigned (#102 Q5c (i′)). Under `ValidOrder k order`, no two distinct steps in a `k`-statement
+loop body share a `pipelineKey` (so tie-breaking never fires). -/
+theorem pipelineKey_inj_of_validOrder {k : Nat} {order stage : List Nat}
+    (ho : ValidOrder k order) {x y : Nat × Nat} (hx : x.2 < k) (hy : y.2 < k)
+    (h : pipelineKey order stage x = pipelineKey order stage y) : x = y := by
+  obtain ⟨hlen, hnd⟩ := ho
+  have hx' : x.2 < order.length := by omega
+  have hy' : y.2 < order.length := by omega
+  have h1 : x.1 + stage.getD x.2 0 = y.1 + stage.getD y.2 0 := congrArg Prod.fst h
+  have h2 : order.getD x.2 0 = order.getD y.2 0 := congrArg Prod.snd h
+  rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD,
+    List.getElem?_eq_getElem hx', List.getElem?_eq_getElem hy'] at h2
+  simp only [Option.getD_some] at h2
+  have hj : x.2 = y.2 := nodup_getElem_inj hnd hx' hy' h2
+  have hi : x.1 = y.1 := by rw [hj] at h1; omega
+  exact Prod.ext hi hj
+
+/-- Unsigned (#102 Q5c (i′)). Under `ValidOrder k order`, every `keyLe`-sorted permutation of
+`serialSteps n k` equals `pipelineSteps n k order stage`: the schedule is uniquely determined
+without relying on sort stability (matching `inject_pipeline.cc:1238` `std::sort`). -/
+theorem pipelineSteps_unique_of_validOrder {n k : Nat} {order stage : List Nat}
+    (ho : ValidOrder k order) {l : List (Nat × Nat)}
+    (hp : l.Perm (serialSteps n k))
+    (hs : l.Pairwise fun x y => keyLe (pipelineKey order stage x) (pipelineKey order stage y)) :
+    l = pipelineSteps n k order stage := by
+  have hmem_lt : ∀ a ∈ serialSteps n k, a.2 < k := by
+    intro a ha
+    unfold serialSteps at ha
+    simp only [List.mem_flatMap, List.mem_map, List.mem_range] at ha
+    rcases ha with ⟨_, _, _, hj, rfl⟩
+    exact hj
+  refine List.Perm.eq_of_pairwise ?_ hs (pipelineSteps_sorted n k order stage)
+    (hp.trans (pipelineSteps_perm n k order stage).symm)
+  intro a b ha hb hab hba
+  have ha_ser : a ∈ serialSteps n k := hp.subset ha
+  have hb_ser : b ∈ serialSteps n k := (pipelineSteps_perm n k order stage).subset hb
+  have hkey : pipelineKey order stage a = pipelineKey order stage b := by
+    simp only [keyLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hab hba
+    exact Prod.ext (by omega) (by omega)
+  exact pipelineKey_inj_of_validOrder ho (hmem_lt a ha_ser) (hmem_lt b hb_ser) hkey
+
+/-- Unsigned (#102 Q5c (i′)). Characterization of `pipelineStepsChecked = some l`. -/
+theorem pipelineStepsChecked_eq_some_iff (n k : Nat) (order stage : List Nat)
+    (l : List (Nat × Nat)) :
+    pipelineStepsChecked n k order stage = some l ↔
+      ValidStageOrder k order stage ∧ l = pipelineSteps n k order stage := by
+  unfold pipelineStepsChecked
+  by_cases h : ValidStageOrder k order stage
+  · simp [h, eq_comm]
+  · simp [h]
+
+/-- Unsigned (#102 Q5c (i′)). Characterization of `pipelineStepsChecked = none`. -/
+theorem pipelineStepsChecked_eq_none_iff (n k : Nat) (order stage : List Nat) :
+    pipelineStepsChecked n k order stage = none ↔ ¬ ValidStageOrder k order stage := by
+  unfold pipelineStepsChecked
+  by_cases h : ValidStageOrder k order stage <;> simp [h]
+
+/-- Unsigned (#102 Q5c (i′)). Checked identity schedule equals `some (serialSteps n k)`. -/
+theorem pipelineStepsChecked_identity (n k : Nat) :
+    pipelineStepsChecked n k (List.range k) (List.replicate k 0) = some (serialSteps n k) := by
+  rw [pipelineStepsChecked_eq_some_iff]
+  exact ⟨validStageOrder_identity k, (pipelineSteps_identity n k).symm⟩
+
+/-- Unsigned (#102 Q5c (i′)). Checked obligation theorem: for any source-accepted `(order, stage)`
+schedule, if every pair run in opposite order to the serial loop commutes, the pipelined loop
+gives the serial loop's result. -/
+theorem pipelineStepsChecked_eq_serial (run : Nat × Nat → σ → σ) (n k : Nat)
+    (order stage : List Nat) {sched : List (Nat × Nat)}
+    (hchk : pipelineStepsChecked n k order stage = some sched)
+    (h : ∀ x y, [x, y].Sublist sched → [y, x].Sublist (serialSteps n k) → Commutes run x y)
+    (s : σ) :
+    runSteps run sched s = runSteps run (serialSteps n k) s := by
+  obtain ⟨_, rfl⟩ := (pipelineStepsChecked_eq_some_iff n k order stage sched).mp hchk
+  exact pipelineSteps_eq_serial run n k order stage h s
+
+/-- Unsigned (#102). Under `stage = [1, 0]` (reordering a dependent write-then-read pair within
+each iteration), the `writeRead` body fails the commutation obligation of `pipelineSteps_eq_serial`
+(even though `(order, stage) = ([0, 1], [1, 0])` satisfies `ValidStageOrder 2`). -/
+theorem writeRead_stage10_fails_obligation :
+    ValidStageOrder 2 [0, 1] [1, 0] ∧
+    ¬ ∀ x y, [x, y].Sublist (pipelineSteps 2 2 [0, 1] [1, 0]) →
+      [y, x].Sublist (serialSteps 2 2) → Commutes writeRead x y := by
+  refine ⟨by decide, fun h => ?_⟩
+  have hc := h (0, 1) (0, 0) (by rw [pipelineSteps_writeRead]; decide) (by decide) (0, [])
+  revert hc; decide
+
 end VeriTile.TileLang.Erase

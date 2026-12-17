@@ -69,13 +69,18 @@ theorem raw_eq (h : Domain width x) (mc : Represents width counts x) :
   unfold total
   rw [Finset.sum_range_succ, dif_pos l.isLt]
 
-theorem second_bounds (h : Domain width x) (mc : Represents width counts x)
-    (head : Headroom 2 width counts) :
-    let o := AlignedOracle.oracle Bool.false x
+theorem second_bounds {A : Nat}
+    [reading : AlignedOracle.Reading Bool.false A x] (ha : 1 < A) (h : Domain width x) (mc : Represents width counts x)
+    (head : Headroom A width counts) :
+    let o := reading.values
     (∀ i, 0 ≤ sums x i) ∧ warpTotalInt (sums x) < (2^31 : Int) ∧
-    AlignedRows.Valid 2 o (site Bool.false) 11 (AlignedRows.initial width counts) 32 ∧
-    SafeRows 2 o (site Bool.false) 11 width counts := by
-  have ready := safe_rows (by decide : 1 < 2) head (aligned_indices x _ _ (raw_eq h mc))
+    AlignedRows.Valid A o (site Bool.false) 11 (AlignedRows.initial width counts) 32 ∧
+    SafeRows A o (site Bool.false) 11 width counts := by
+  have keys : AlignedBounds.IndexPremise A reading.values (site Bool.false) 11 width counts := by
+    intro k
+    rw [← raw_eq h mc]
+    exact reading.keys.adjust k
+  have ready := safe_rows ha head keys
   refine ⟨?_,?_,ready⟩
   · intro i
     rw [(row_sums h mc i).1, (row_sums h mc i).2]

@@ -20,19 +20,19 @@ open private visitWork visitNodes visitNode visitSite lowerSite lowerExtra
 set_option maxRecDepth 16000
 set_option maxHeartbeats 1400000
 
-private theorem stored_arrival (o : WarpPremiseOracle) {t : Nat} (ht : t < 32)
+private theorem stored_arrival {A : Nat} (o : WarpPremiseOracle) {t : Nat} (ht : t < 32)
     (s : BlockState) :
-    afterSecondStore.prepare (args cta 2 o t) s =
-      some ⟨⟨s,[]⟩,some (secondArrival,barrier2 t)⟩ := by
+    (afterSecondStore A).prepare (args cta 2 o t) s =
+      some ⟨⟨s,[]⟩,some (secondArrival,barrier2 A t)⟩ := by
   let pc := { secondPC with warpStep := 43 }
   let id := (scanLayout Bool.false).siteBase + 19 + 21
   have bound : t < 1024 := by omega
-  have enter : afterSecondStore.enter s = some s := rfl
-  have start : afterSecondStore.prepare (args cta 2 o t) s =
-      visitWork (args cta 2 o t) (.code [] :: .code [] :: secondTail) ⟨s,[]⟩ pc := by
+  have enter : (afterSecondStore A).enter s = some s := rfl
+  have start : (afterSecondStore A).prepare (args cta 2 o t) s =
+      visitWork (args cta 2 o t) (.code [] :: .code [] :: secondTail A) ⟨s,[]⟩ pc := by
     simp [Cursor.prepare, args, Agent.cta?, Agent.rankOf, cta, bound, enter]
     rfl
-  have split : secondBody.drop 2 = .site (mkSyncSite id storage) :: secondBody.drop 3 := rfl
+  have split : (secondBody A).drop 2 = .site (mkSyncSite id storage) :: (secondBody A).drop 3 := rfl
   have cut : lowerSite (args cta 2 o t) pc s (mkSyncSite id storage) =
       some ({pc with ctaPhase := 2}, [.emit secondArrival, .emit secondPending]) := by
     simp [lowerSite, lowerExtra, mkSyncSite, args, pc, secondPC, AlignedPartial.pc, bodyPC,
@@ -44,28 +44,29 @@ private theorem stored_arrival (o : WarpPremiseOracle) {t : Nat} (ht : t < 32)
 
 /-- The two scheduler choices commit exactly one arrival, retaining
 the exclusive target, other lanes' registers and all memory cells. -/
-theorem arrive2 {x : Input} {cells : CellWrites} {s : Config Cursor} {j : Nat}
-    (clean : Clean (kernel x cells) s j) (w i : Fin 32)
-    (ready : if w.val = 0 then s.pc (lane (tid w i)) = some (.ready afterSecondStore)
+theorem arrive2 {A : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor} {j : Nat}
+    (clean : Clean (kernel A x cells) s j) (w i : Fin 32)
+    (ready : if w.val = 0 then s.pc (lane (tid w i)) = some (.ready (afterSecondStore A))
       else SecondInput w i (s.mem.view (lane (tid w i))) ∧
-        s.pc (lane (tid w i)) = some (.ready released)) :
-    ∃ f, Run (kernel x cells) s [.agent (lane (tid w i)),.agent (lane (tid w i))] f ∧
-      Clean (kernel x cells) f (j+1) ∧ f.pc (lane (tid w i)) = some (.ready (barrier2 (tid w i))) ∧
-      (f.mem.view (lane (tid w i))).regs .int [] dest =
-        (s.mem.view (lane (tid w i))).regs .int [] dest ∧
+        s.pc (lane (tid w i)) = some (.ready (released A))) :
+    ∃ f, Run (kernel A x cells) s [.agent (lane (tid w i)),.agent (lane (tid w i))] f ∧
+      Clean (kernel A x cells) f (j+1) ∧ f.pc (lane (tid w i)) = some (.ready (barrier2 A (tid w i))) ∧
+      carried Bool.false (f.mem.view (lane (tid w i))).regs =
+        carried Bool.false (s.mem.view (lane (tid w i))).regs ∧
       Others (tid w i) s f ∧ f.mem.cell = s.mem.cell := by
-  let o := AlignedOracle.oracle Bool.false x
+  let o := reading.values
   by_cases zero : w.val = 0
   · rw [if_pos zero] at ready
     have lt : tid w i < 32 := by unfold tid; omega
-    have cut := stored_arrival o lt (s.mem.view (lane (tid w i)))
+    have cut := stored_arrival (A := A) o lt (s.mem.view (lane (tid w i)))
     obtain ⟨f,run,post,pc,regs,rest,mem⟩ := arrive clean ready (.inl rfl) cut rfl
     exact ⟨f,run,post,pc,by rw [regs],rest,mem⟩
   · rw [if_neg zero] at ready
-    obtain ⟨out,cut,frame,_,keep⟩ := second_skip o ready.1 zero
+    obtain ⟨out,cut,frame,_,keep⟩ := second_skip (A := A) o ready.1 zero
     obtain ⟨f,run,post,pc,regs,rest,mem⟩ := arrive clean ready.2 (.inl rfl) cut frame
     have notFirst : ¬ tid w i < 32 := by unfold tid; omega
-    have same : barrier2 (tid w i) = secondBarrier := by
+    have same : barrier2 A (tid w i) = secondBarrier A := by
       unfold barrier2
       rw [if_neg notFirst]
       rfl

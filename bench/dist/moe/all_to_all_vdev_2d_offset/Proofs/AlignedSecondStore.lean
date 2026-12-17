@@ -1,3 +1,4 @@
+import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedCarry
 import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedBatch
 
 /-! D2 (#1530). Warp zero executes the 32 indexed row adjustments
@@ -29,9 +30,11 @@ def secondStoreId := (scanLayout Bool.false).siteBase + 19 + 20
 
 private def countReg := reg Bool.false "num_tiles_this_iter"
 
-private def saved (s : BlockState) := (s.mem, s.regs .int [] dest, s.regs .int [] countReg)
+private def saved (s : BlockState) := (s.mem, carried Bool.false s.regs, s.regs .int [] countReg)
 
-private def away (r : RegName) := decide (dest ≠ r ∧ countReg ≠ r)
+private def away (r : RegName) := decide
+  (dest ≠ r ∧ countReg ≠ r ∧ reg Bool.false "lane_id" ≠ r ∧ reg Bool.false "valid_len" ≠ r ∧
+    reg Bool.false "warp_task_id" ≠ r ∧ reg Bool.false "tile_start_flat" ≠ r)
 
 private def keeps : Stmt → Bool
   | .assign _ _ r _ => away r
@@ -44,11 +47,12 @@ private theorem keep_one {stmt : Stmt} {s t : BlockState}
   have assign {d sh} {r : RegName} {e : Op d sh}
       (ok : away r = Bool.true) (hit : stepStmt (.assign d sh r e) s = some t) :
       saved t = saved s := by
-    obtain ⟨h₁,h₂⟩ := of_decide_eq_true ok
+    obtain ⟨h₁,h₂,h₃,h₄,h₅,h₆⟩ := of_decide_eq_true ok
+    unfold dest at h₁
     rw [stepStmt] at hit
     obtain ⟨v,_,last⟩ := Option.bind_eq_some_iff.mp hit
     cases last
-    simp [saved,BlockState.setReg,h₁,h₂]
+    simp [saved,carried,BlockState.setReg,h₁,h₂,h₃,h₄,h₅,h₆]
   unfold keeps at free
   split at free
   · exact assign free run
@@ -93,11 +97,11 @@ private theorem keep_code {ev out : Prefix} {ss : List Stmt}
       exact (ih more b run).trans (keep_one one first)
     · contradiction
 
-private theorem inner_frame {i k : Fin 32} {ev out : Prefix} {v : Int}
+private theorem inner_frame {A : Nat} {i k : Fin 32} {ev out : Prefix} {v : Int}
     (o : WarpPremiseOracle) (pc : Cursor)
     (h : Live Bool.false i v ev.state)
-    (run : visitIterations (visitNodes (args cta 2 o i) (body Bool.false 2 storage))
-      (body Bool.false 2 storage) [bindK Bool.false k.val] ev pc =
+    (run : visitIterations (visitNodes (args cta 2 o i) (body Bool.false A storage))
+      (body Bool.false A storage) [bindK Bool.false k.val] ev pc =
         some (Advance.more out {pc with warpStep := pc.warpStep + 1})) :
     saved out.state = saved ev.state := by
   obtain ⟨bound,tested,ready,hb,ht,hc,hi,hp⟩ := prepare_index (k := k) h
@@ -114,7 +118,7 @@ private theorem inner_frame {i k : Fin 32} {ev out : Prefix} {v : Int}
     (keep_code (by rfl) fill).trans ((keep_code (by rfl) hi).trans
       ((keep_code (by rfl) ht).trans (keep_code (by rfl) hb)))
   dsimp only [write,r,x] at fill
-  cases ha : Prefix.run mid (adjust Bool.false 2) with
+  cases ha : Prefix.run mid (adjust Bool.false A) with
   | none =>
     simp [visitIterations,hb,body,visitNodes,visitNode,ht,hc,hi,
       lowerSite_index hp.mask hp.data hp.src,writeCode,visitSite,fill,ha] at run
@@ -124,14 +128,14 @@ private theorem inner_frame {i k : Fin 32} {ev out : Prefix} {v : Int}
     subst out
     exact (keep_code (by rfl) ha).trans frame
 
-private theorem loop_frame {i : Fin 32} {width : Nat} {x : Nat → Nat}
+private theorem loop_frame {A : Nat} (ha : 1 < A) {i : Fin 32} {width : Nat} {x : Nat → Nat}
     (o : WarpPremiseOracle)
-    (valid : Valid 2 o (site Bool.false) endStart.warpStep (initial width x) 32)
+    (valid : Valid A o (site Bool.false) endStart.warpStep (initial width x) 32)
     (remaining k : Nat) (count : k + remaining = 32) (ev out : Prefix)
     (h : Live Bool.false i
-      (rows 2 o (site Bool.false) endStart.warpStep (initial width x) k i) ev.state)
-    (run : visitIterations (visitNodes (args cta 2 o i) (body Bool.false 2 storage))
-      (body Bool.false 2 storage) ((List.range' k remaining).map (bindK Bool.false))
+      (rows A o (site Bool.false) endStart.warpStep (initial width x) k i) ev.state)
+    (run : visitIterations (visitNodes (args cta 2 o i) (body Bool.false A storage))
+      (body Bool.false A storage) ((List.range' k remaining).map (bindK Bool.false))
       ev {endStart with warpStep := endStart.warpStep + k} =
         some (Advance.more out {endStart with warpStep := endStart.warpStep + 32})) :
     saved out.state = saved ev.state := by
@@ -145,8 +149,8 @@ private theorem loop_frame {i : Fin 32} {width : Nat} {x : Nat → Nat}
   | succ m ih =>
     have hk : k < 32 := by omega
     obtain ⟨bound,next,hb,hv,live,_⟩ :=
-      visit_round (k := ⟨k,hk⟩) cta 2 o storage endStart (by decide) valid h
-    have step := inner_frame (k := ⟨k,hk⟩) (out := next) o
+      visit_round (k := ⟨k,hk⟩) cta 2 o storage endStart ha valid h
+    have step := inner_frame (A := A) (k := ⟨k,hk⟩) (out := next) o
       {endStart with warpStep := endStart.warpStep + k} h (by
         rw [visitIterations,hb]
         simp only [Bind.bind, Option.bind_some, hv]
@@ -156,22 +160,22 @@ private theorem loop_frame {i : Fin 32} {width : Nat} {x : Nat → Nat}
     simp only [Bind.bind,Option.bind_some,hv] at run
     exact (ih (k+1) (by omega) next live run).trans step
 
-private theorem row_end {i : Fin 32} {width : Nat} {x : Nat → Nat}
+private theorem row_end {A : Nat} (ha : 1 < A) {i : Fin 32} {width : Nat} {x : Nat → Nat}
     (o : WarpPremiseOracle)
-    (valid : Valid 2 o (site Bool.false) endStart.warpStep (initial width x) 32)
+    (valid : Valid A o (site Bool.false) endStart.warpStep (initial width x) 32)
     (ev : Prefix) (h : Entry Bool.false i (initial width x i) ev.state) :
     ∃ out, visitNodes (args cta 2 o i)
-      [rowEndLoop (scanLayout Bool.false) 2 32 storage] ev endStart =
+      [rowEndLoop (scanLayout Bool.false) A 32 storage] ev endStart =
         some (Advance.more out {endStart with warpStep := 43}) ∧
       saved out.state = saved ev.state ∧
-      Live Bool.false i (rows 2 o (site Bool.false) 11 (initial width x) 32 i) out.state := by
-  obtain ⟨out,done,live⟩ := visitNodes_rowEndLoop cta 2 o storage endStart (by decide) valid ev h
+      Live Bool.false i (rows A o (site Bool.false) 11 (initial width x) 32 i) out.state := by
+  obtain ⟨out,done,live⟩ := visitNodes_rowEndLoop cta 2 o storage endStart ha valid ev h
   refine ⟨out,done,?_,live⟩
-  apply loop_frame o valid 32 0 rfl ev out h.toLive
-  have he : rowEndLoop (scanLayout Bool.false) 2 32 storage =
+  apply loop_frame ha o valid 32 0 rfl ev out h.toLive
+  have he : rowEndLoop (scanLayout Bool.false) A 32 storage =
       .loop (reg Bool.false "k")
         (.intRange (ctrl Bool.false ++ "_start") (ctrl Bool.false ++ "_stop")
-          (ctrl Bool.false ++ "_step")) (body Bool.false 2 storage) := rfl
+          (ctrl Bool.false ++ "_step")) (body Bool.false A storage) := rfl
   rw [he,visitNodes,visitNode,bindings h] at done
   simp only [Bind.bind,Option.bind_some] at done
   obtain ⟨step,run,rest⟩ := Option.bind_eq_some_iff.mp done
@@ -198,8 +202,8 @@ private def writeArgs : List Stmt :=
    .assign .int [] (siteReg secondStoreId "_arg1") (.ref .int [] (reg Bool.false "prefix_inclusive"))]
 
 /-- The suffix of warp zero's phase-two branch after the second inclusive scan. -/
-def storeRest : List Node :=
-  match alignedLoopBody (scanLayout Bool.false) "loc" "psum" 2 32 storage with
+def storeRest (A : Nat) : List Node :=
+  match alignedLoopBody (scanLayout Bool.false) "loc" "psum" A 32 storage with
   | _ :: _ :: _ :: _ :: .branch _ yes _ :: _ => (yes.drop 2).drop 5
   | _ => []
 
@@ -265,25 +269,25 @@ private theorem operands {i : Fin 32} {v : Int} {ev : Prefix}
 
 /-- A warp-zero lane requests its aligned row end in its own partial
 slot at the next compiled cut. No delivery is assumed here. -/
-theorem second_store (o : WarpPremiseOracle) (i : Fin 32) (width : Nat) (x : Nat → Nat)
-    (valid : Valid 2 o (site Bool.false) 11 (initial width x) 32)
+theorem second_store {A : Nat} (ha : 1 < A) (o : WarpPremiseOracle) (i : Fin 32) (width : Nat) (x : Nat → Nat)
+    (valid : Valid A o (site Bool.false) 11 (initial width x) 32)
     (ev : Prefix) (h : Entry Bool.false i (initial width x i) ev.state)
     (tiles : ev.state.regs .int [] (reg Bool.false "num_tiles_this_iter") =
       some (Tile.scalar (32 : Int))) :
     ∃ out : Prefix, out.state.mem = ev.state.mem ∧
-      out.state.regs .int [] dest = ev.state.regs .int [] dest ∧
-      visitNodes (AlignedEntry.args cta 2 o i.val) storeRest ev endStart =
+      carried Bool.false out.state.regs = carried Bool.false ev.state.regs ∧
+      visitNodes (AlignedEntry.args cta 2 o i.val) (storeRest A) ev endStart =
         some (Advance.cut out (storeSiteGroup secondStoreId (slotAddr i)
-          (rows 2 o (site Bool.false) 11 (initial width x) 32 i))
+          (rows A o (site Bool.false) 11 (initial width x) 32 i))
             {endStart with warpStep := 43, work := [.code [],.code []]}) := by
-  obtain ⟨mid,done,frame,live⟩ := row_end o valid ev h
+  obtain ⟨mid,done,frame,live⟩ := row_end ha o valid ev h
   obtain ⟨tested,out,test,cond,fill,same,ptr,val⟩ :=
     operands live ((congrArg (fun p => p.2.2) frame).trans tiles)
   have preserved := same.trans frame
   refine ⟨out,congrArg Prod.fst preserved,congrArg (fun p => p.2.1) preserved,?_⟩
   let tail : List Node := [.code enabled,.branch check
     [.code writeArgs,.site (mkStoreSite secondStoreId storage)] []]
-  have split : storeRest = [rowEndLoop (scanLayout Bool.false) 2 32 storage] ++ tail := rfl
+  have split : storeRest A = [rowEndLoop (scanLayout Bool.false) A 32 storage] ++ tail := rfl
   have cut := lower_end (o := o) (pc := {endStart with warpStep := 43}) ptr val
   rw [split]
   change visitNodes (args cta 2 o i) _ _ _ = _

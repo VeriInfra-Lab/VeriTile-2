@@ -536,3 +536,364 @@ info: Trust assumptions used by distinct_submissions:
 #print_trust_assumptions distinct_submissions
 
 end VeriTile.Tests.T08PlanSequence
+
+/-! ## Counted transfers at two consecutive host barriers (#2057)
+
+A separate two-PE fixture exercises the delivery part of §5.9. PE 0
+submits one unsignalled one-cell put before each barrier on the same
+stream. Both proxies execute both plans. The launch starts with zero
+abstract counters. This is a model client, with no T08 data-path claim. -/
+
+namespace VeriTile.Tests.T08PlanSequence.Counted
+open VeriTile.Dist VeriTile.Dist.HostBarrier
+open VeriTile.Dist.CurrentStreamOrder (Action)
+open VeriTile.Dist.StreamJoinOrder (HostStep)
+open VeriTile.Bench.T08.RingReuse (proxy arrival depart)
+
+def writer : Agent := .cta ⟨0, [0]⟩
+def src : Addr := ⟨.global 0, "send", 0⟩
+def dst : Addr := ⟨.global 1, "receive", 0⟩
+def put : Transfer :=
+  ⟨[src], [dst], Bool.true, some ⟨.delivered writer, .add, 1, .shmem .release⟩⟩
+
+private def submit (r : Nat) (a : Agent) (site : String) (n : Nat) : HostStep :=
+  ⟨[(⟨r, 0⟩, ⟨a, site, n⟩)], none⟩
+
+def localCall (n : Nat) : Call :=
+  ⟨0, ⟨0, 0⟩, "barrier",
+   [submit 0 writer "put" 1, submit 0 (proxy 0) "barrier" 1,
+    submit 0 writer "put" 2, submit 0 (proxy 0) "barrier" 2], 2 * n - 1, proxy 0⟩
+
+def peerCall (n : Nat) : Call :=
+  ⟨1, ⟨1, 0⟩, "barrier",
+   [submit 1 (proxy 1) "barrier" 1, submit 1 (proxy 1) "barrier" 2], n - 1, proxy 1⟩
+
+def team (n : Nat) := [localCall n, peerCall n]
+def sends : Issued := fun a => if a.site = "put" then [(writer, 1)] else []
+def delivered (n : Nat) : Event := .wait (.delivered writer) .ge n (.shmem .acquire)
+
+private def code (a : Agent) : List Event :=
+  if a = writer then [.initiate put, .initiate put]
+  else
+    let b := if a = proxy 0 then localCall else peerCall
+    (b 1).plan (team 1) sends ⟨0, 1⟩ ++ (b 2).plan (team 2) sends ⟨0, 2⟩
+
+def launch (w : CellWrites) : Launch Nat where
+  program a := ⟨fun _ => ⟨a, some, fun _ => ∅, fun _ => ∅⟩,
+    fun pc _ => match (code a)[pc]? with
+      | some e => .emitGroup ⟨a, e, .noValue⟩ [] (fun _ => pc+1)
+      | none => .finish⟩
+  start a := if a = writer ∨ a = proxy 0 ∨ a = proxy 1 then some 0 else none
+  symm := fun r => r == "receive"
+  reach := .ownRank
+  gridRank := fun _ => 2
+  abstractInitial := fun _ => 0
+  roster c := if c = .rendezvous 1 then some [proxy 0, proxy 1] else none
+  cells := w
+
+private def pair (a : Agent) (e : Event) : History :=
+  [.segment a ∅ ∅, .issued a ⟨a, e, .noValue⟩]
+
+private def phaseLog (ticket n : Nat) : History :=
+  pair writer (.initiate put) ++ [.delivered writer put ticket] ++
+  pair (proxy 0) (delivered n) ++ pair (proxy 1) (delivered n) ++
+  pair (proxy 0) arrival ++ pair (proxy 1) arrival ++
+  pair (proxy 0) (depart (2*n)) ++ pair (proxy 1) (depart (2*n))
+
+def history : History := phaseLog 1 1 ++ phaseLog 16 2 ++
+  [.segment writer ∅ ∅, .segment (proxy 0) ∅ ∅, .segment (proxy 1) ∅ ∅]
+
+private def Proper : Occurrence → Prop
+  | .segment _ r w => r = ∅ ∧ w = ∅
+  | .issued a e => e.actor = a
+  | .delivered .. => True
+
+private theorem proper : ∀ x ∈ history, Proper x := by
+  simp [history, phaseLog, pair, Proper]
+
+private theorem owner {h : History} (hp : ∀ x ∈ h, Proper x) (p : Agent)
+    (i : Nat) (a : Agent) (e : Emission) (eq : h[i]? = some (.issued a e))
+    (act : e.actor = p) : a = p :=
+  (show e.actor = a from hp _ (List.mem_of_getElem? eq)).symm.trans act
+
+private theorem first_events (b : Call) (h : History) (plan : List Event)
+    (hp : ∀ x ∈ h, Proper x) (pre : plan <+: agentEvents b.proxy h) :
+    b.RunsPlanFirst plan h := by
+  refine ⟨owner hp _, ?_⟩
+  intro i x hx prog lt
+  have good := hp x (List.mem_of_getElem? hx)
+  cases x with
+  | delivered => trivial
+  | segment => exact good
+  | issued a e =>
+    have eq : a = b.proxy := Option.some.inj prog
+    subst eq
+    refine ⟨good, ?_⟩
+    let n := (agentEvents b.proxy (h.take i)).length
+    have bound : n < plan.length := by unfold n; omega
+    calc
+      plan[n]? = (agentEvents b.proxy h)[n]? := by
+        obtain ⟨tail, ht⟩ := pre
+        rw [← ht, List.getElem?_append_left bound]
+      _ = some e.event := by
+        have split : h = h.take i ++ .issued b.proxy e :: h.drop (i+1) := by
+          obtain ⟨lt, hi⟩ := List.getElem?_eq_some_iff.mp hx
+          simpa only [List.drop_eq_getElem_cons lt, hi] using (List.take_append_drop i h).symm
+        rw [split, agentEvents, List.filterMap_append, ← agentEvents,
+          List.getElem?_append_right (le_refl _)]
+        simp
+
+private theorem part (b : Call) (ms : List Call) (j : Nat)
+    (pre : b.plan ms sends ⟨0, j+1⟩ <+: agentEvents b.proxy (b.afterCalls 0 ms.length j history)) :
+    b.RunsPlanAt ms sends 0 j history := by
+  refine ⟨owner proper _, first_events _ _ _ ?_ pre⟩
+  intro x hx
+  apply proper
+  clear pre
+  induction j with
+  | zero => exact hx
+  | succ j ih => exact ih (List.mem_of_mem_drop hx)
+
+private theorem admitted (w : CellWrites) :
+    (localCall 1).RunAdmittedSeq (team 1) [(localCall 2, team 2)] sends 0 (launch w) history := by
+  simp only [Call.RunAdmittedSeq, List.map_cons, List.map_nil, List.pairwise_cons,
+    List.Pairwise.nil, List.zipIdx_cons, List.zipIdx_nil, List.forall_mem_cons,
+    List.not_mem_nil, false_implies, implies_true, and_true]
+  refine ⟨rfl, ?_, ⟨?_, rfl, ?_⟩, ?_, rfl, ?_⟩
+  · simp [Call.Earlier, team, localCall, peerCall]
+  · refine ⟨List.mem_cons_self .., ?_, ?_⟩
+    · change [0,1].Nodup; decide
+    · simp only [team, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+      constructor
+      · exact ⟨rfl, ⟨[1], rfl⟩, ⟨⟨proxy 0, "barrier", 1⟩, by decide⟩,
+          (fun _ h => by cases h), by decide, by decide⟩
+      · exact ⟨rfl, ⟨[1], rfl⟩, ⟨⟨proxy 1, "barrier", 1⟩, by decide⟩,
+          (fun _ h => by cases h), by decide, by decide⟩
+  · simp only [team, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+    constructor <;> exact ⟨by unfold Call.DistinctActions; decide,
+      part _ _ _ ⟨[delivered 2, arrival, depart 4], rfl⟩, by unfold Call.ArrivalWindow; decide⟩
+  · refine ⟨List.mem_cons_self .., ?_, ?_⟩
+    · change [0,1].Nodup; decide
+    · simp only [team, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+      constructor
+      · exact ⟨rfl, ⟨[1], rfl⟩, ⟨⟨proxy 0, "barrier", 2⟩, by decide⟩,
+          (fun _ h => by cases h), by decide, by decide⟩
+      · exact ⟨rfl, ⟨[1], rfl⟩, ⟨⟨proxy 1, "barrier", 2⟩, by decide⟩,
+          (fun _ h => by cases h), by decide, by decide⟩
+  · simp only [team, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+    constructor <;> exact ⟨by unfold Call.DistinctActions; decide,
+      part _ _ _ ⟨[], rfl⟩, by unfold Call.ArrivalWindow; decide⟩
+
+private def parked (s : Config Nat) (a : Agent) (pc : Nat) (e : Event) : Config Nat :=
+  { s with history := s.history ++ [.segment a ∅ ∅],
+           pc := Function.update s.pc a (some (.waiting ⟨a, e, .noValue⟩ [] (fun _ => pc+1))) }
+
+private def advanced (s : Config Nat) (a : Agent) (pc : Nat) (e : Event) : Config Nat :=
+  { s with history := s.history ++ pair a e,
+           pc := Function.update s.pc a (some (.ready (pc+1))) }
+
+private theorem park {w : CellWrites} {s : Config Nat} {a : Agent} {pc : Nat} {e : Event}
+    (ready : s.pc a = some (.ready pc)) (atPC : (code a)[pc]? = some e) :
+    step (launch w) s (.agent a) (parked s a pc e) := by
+  convert step.segment (l := launch w) ready rfl rfl (by simp [launch]) rfl using 1
+  simp [launch, parked, atPC, Next.cursor]
+
+private def queued (s : Config Nat) (pc : Nat) : Config Nat :=
+  { advanced s writer pc (.initiate put) with
+    pending := [⟨writer, put, s.history.length+1, none⟩] }
+
+private def copied (w : CellWrites) (s : Config Nat) (pc : Nat) : Config Nat :=
+  { advanced s writer pc (.initiate put) with
+    mem := w.put s.mem dst (s.mem.cell src)
+    history := s.history ++ pair writer (.initiate put) ++
+      [.delivered writer put (s.history.length+1)] }
+
+private theorem send {w : CellWrites} {s : Config Nat} (pc : Nat)
+    (ready : s.pc writer = some (.ready pc)) (atPC : (code writer)[pc]? = some (.initiate put))
+    (empty : s.pending = []) :
+    Run (launch w) s [.agent writer, .agent writer] (queued s pc) := by
+  refine .cons (park ready atPC) (.cons ?_ (.nil _))
+  convert step.fire (l := launch w) (s := parked s writer pc (.initiate put)) (a := writer)
+    (h := ⟨writer, .initiate put, .noValue⟩) (t := []) (k := fun _ => pc+1)
+    (by simp [parked]) (by simp [writer, Agent.within, Agent.cta?])
+    (.cons (by simp [Event.AccessibleBy, Event.accesses, put]) (by simp [Event.accesses, put])
+      (by simp [PendingFence, parked, empty]) (.initiate _ _ rfl) (.nil _)) using 1
+  simp [parked, queued, advanced, pair, Function.update_idem, List.append_assoc, empty, put]
+
+private theorem deliver {w : CellWrites} {s : Config Nat} (pc : Nat)
+    (empty : s.pending = [])
+    (count : (queued s pc).count? (launch w).initialCount (.delivered writer) = some pc) :
+    step (launch w) (queued s pc) (.delivery (s.history.length+1)) (copied w s pc) := by
+  have acc : (Event.complete put).AccessibleBy (launch w).symm writer := by
+    intro k p m h
+    change (k,p,m) ∈ [(.store,dst,.plain), (.load,src,.plain)] at h
+    simp at h
+    rcases h with ⟨_,rfl,_⟩ | ⟨_,rfl,_⟩
+    · exact ⟨trivial, Or.inr rfl⟩
+    · exact ⟨trivial, Or.inl rfl⟩
+  convert step.deliver (l := launch w) (s := queued s pc) (pre := []) (post := [])
+    (o := ⟨writer, put, s.history.length+1, none⟩)
+    (b := ⟨.delivered writer, .add, 1, .shmem .release⟩) (old := pc)
+    rfl rfl (fun _ => count) (by simp) (fun _ h => by cases h) acc (by simp) using 1
+  simp only [copied, advanced, empty]
+  rfl
+
+private theorem advance {w : CellWrites} {s : Config Nat} {f : Config Nat} {cs : Schedule}
+    (r pc : Nat) (e : Event) (ready : s.pc (proxy r) = some (.ready pc))
+    (atPC : (code (proxy r))[pc]? = some e) (empty : s.pending = [])
+    (noAccess : e.accesses = [])
+    (ok : Fire (launch w) (parked s (proxy r) pc e).toMachine
+      ⟨proxy r, e, .noValue⟩ s.mem s.pending none)
+    (rest : Run (launch w) (advanced s (proxy r) pc e) cs f) :
+    Run (launch w) s (.agent (proxy r) :: .agent (proxy r) :: cs) f := by
+  refine .cons (park ready atPC) (.cons ?_ rest)
+  convert step.fire (l := launch w) (s := parked s (proxy r) pc e) (a := proxy r)
+    (h := ⟨proxy r, e, .noValue⟩) (t := []) (k := fun _ => pc+1)
+    (by simp [parked]) (by simp [proxy, Agent.within, Agent.cta?])
+    (.cons (by simp [Event.AccessibleBy, noAccess]) (by simp [noAccess])
+      (by simp [PendingFence, parked, empty]) ok (.nil _)) using 1
+  simp [parked, advanced, pair, Function.update_idem, List.append_assoc]
+
+private theorem thenRun {l : Launch Nat} {s t u} {cs ds}
+    (p : Run l s cs t) (q : Run l t ds u) : Run l s (cs ++ ds) u := by
+  induction p with
+  | nil => exact q
+  | cons h _ ih => exact .cons h (ih q)
+
+private def phaseSteps (ticket : Nat) : Schedule :=
+  [.agent writer, .agent writer, .delivery ticket,
+   .agent (proxy 0), .agent (proxy 0), .agent (proxy 1), .agent (proxy 1),
+   .agent (proxy 0), .agent (proxy 0), .agent (proxy 1), .agent (proxy 1),
+   .agent (proxy 0), .agent (proxy 0), .agent (proxy 1), .agent (proxy 1)]
+
+private def phase (w : CellWrites) (s : Config Nat) (pc : Nat) : Config Nat :=
+  let z := copied w s pc
+  let wait := delivered (pc + 1)
+  let dep := depart (2 * (pc + 1))
+  let x := advanced (advanced z (proxy 0) (pc*3) wait) (proxy 1) (pc*3) wait
+  let y := advanced (advanced x (proxy 0) (pc*3+1) arrival) (proxy 1) (pc*3+1) arrival
+  advanced (advanced y (proxy 0) (pc*3+2) dep) (proxy 1) (pc*3+2) dep
+
+private def stopped (s : Config Nat) (a : Agent) : Config Nat :=
+  { s with pc := Function.update s.pc a none, history := s.history ++ [.segment a ∅ ∅] }
+
+private theorem stop {w : CellWrites} {s : Config Nat} {f : Config Nat} {cs : Schedule}
+    (a : Agent) (pc : Nat) (ready : s.pc a = some (.ready pc)) (last : (code a)[pc]? = none)
+    (rest : Run (launch w) (stopped s a) cs f) :
+    Run (launch w) s (.agent a :: cs) f := by
+  refine .cons ?_ rest
+  convert step.segment (l := launch w) ready rfl rfl (by simp [launch]) rfl using 1
+  simp [launch, stopped, last, Next.cursor]
+
+private def initial (w : CellWrites) (σ : DistState) := (launch w).initial σ
+private def finished (s : Config Nat) :=
+  stopped (stopped (stopped s writer) (proxy 0)) (proxy 1)
+
+def schedule : Schedule :=
+  phaseSteps 1 ++ phaseSteps 16 ++ [.agent writer, .agent (proxy 0), .agent (proxy 1)]
+
+set_option maxRecDepth 4000 in
+set_option maxHeartbeats 1200000 in
+private theorem run_first (w : CellWrites) (σ : DistState) :
+    Run (launch w) (initial w σ) (phaseSteps 1) (phase w (initial w σ) 0) := by
+  refine thenRun (send 0 rfl rfl rfl) (.cons (deliver 0 rfl rfl) ?_)
+  refine advance 0 0 (delivered 1) rfl rfl rfl rfl (.wait _ _ _ _ _ 1 rfl (le_refl _)) ?_
+  refine advance 1 0 (delivered 1) rfl rfl rfl rfl (.wait _ _ _ _ _ 1 rfl (le_refl _)) ?_
+  refine advance 0 1 arrival rfl rfl rfl rfl (.bump _ _ 0 (fun _ => rfl)) ?_
+  refine advance 1 1 arrival rfl rfl rfl rfl (.bump _ _ 1 (fun _ => rfl)) ?_
+  refine advance 0 2 (depart 2) rfl rfl rfl rfl (.wait _ _ _ _ _ 2 rfl (le_refl _)) ?_
+  exact advance 1 2 (depart 2) rfl rfl rfl rfl (.wait _ _ _ _ _ 2 rfl (le_refl _)) (.nil _)
+
+set_option maxRecDepth 4000 in
+set_option maxHeartbeats 1600000 in
+private theorem run_second (w : CellWrites) (σ : DistState) :
+    let s := phase w (initial w σ) 0
+    Run (launch w) s (phaseSteps 16) (phase w s 1) := by
+  intro s
+  refine thenRun (send 1 rfl rfl rfl) (.cons (deliver 1 rfl rfl) ?_)
+  refine advance 0 3 (delivered 2) rfl rfl rfl rfl (.wait _ _ _ _ _ 2 rfl (le_refl _)) ?_
+  refine advance 1 3 (delivered 2) rfl rfl rfl rfl (.wait _ _ _ _ _ 2 rfl (le_refl _)) ?_
+  refine advance 0 4 arrival rfl rfl rfl rfl (.bump _ _ 2 (fun _ => rfl)) ?_
+  refine advance 1 4 arrival rfl rfl rfl rfl (.bump _ _ 3 (fun _ => rfl)) ?_
+  refine advance 0 5 (depart 4) rfl rfl rfl rfl (.wait _ _ _ _ _ 4 rfl (le_refl _)) ?_
+  exact advance 1 5 (depart 4) rfl rfl rfl rfl (.wait _ _ _ _ _ 4 rfl (le_refl _)) (.nil _)
+
+set_option maxRecDepth 4000 in
+set_option maxHeartbeats 1600000 in
+/-- The second put is pending. The first completion is insufficient for
+the second delivery wait, even on the receiving PE. -/
+theorem second_wait_blocks (w : CellWrites) (σ : DistState) :
+    ∃ mid, Run (launch w) ((launch w).initial σ)
+        (phaseSteps 1 ++ [.agent writer, .agent writer, .agent (proxy 1)]) mid ∧
+      mid.count? (launch w).initialCount (.delivered writer) = some 1 ∧
+      (¬ ∃ z, step (launch w) mid (.agent (proxy 1)) z) := by
+  refine ⟨_, thenRun (run_first w σ) (thenRun (send 1 rfl rfl rfl)
+    (.cons (park (a := proxy 1) (pc := 3) (e := delivered 2) rfl rfl) (.nil _))), rfl, ?_⟩
+  have empty : (delivered 2).accesses = [] := rfl
+  exact step_not_enabled_of_blocked
+    (h := ⟨proxy 1, delivered 2, .noValue⟩) (t := []) (k := fun _ => 3+1) rfl
+    ⟨[], ⟨proxy 1, delivered 2, .noValue⟩, [], _, [], rfl, .nil _,
+      by simp [Event.AccessibleBy, empty], by simp [empty],
+      Or.inr ⟨_, _, _, _, 1, rfl, rfl, rfl, by simp [Cmp.holds]⟩⟩
+
+set_option maxRecDepth 4000 in
+set_option maxHeartbeats 1800000 in
+/-- Two real deliveries and four fired delivery waits. The exact history
+also records both proxy departures at 2 and both at 4. -/
+theorem two_calls_counted (w : CellWrites) (σ : DistState) :
+    let l := launch w
+    ∃ f, Run l (l.initial σ) schedule f ∧ Complete f ∧ f.history = history ∧
+      f.mem.cell dst = σ.cell src ∧
+      f.count? l.initialCount (.delivered writer) = some 2 ∧
+      f.count? l.initialCount (.rendezvous 1) = some 4 ∧
+      (∀ r < 2, agentEvents (proxy r) f.history =
+        [delivered 1, arrival, depart 2, delivered 2, arrival, depart 4]) ∧
+      (localCall 1).RunAdmittedSeq (team 1) [(localCall 2, team 2)] sends 0 l f.history := by
+  intro l
+  let s := phase w (phase w (initial w σ) 0) 1
+  have hist : (finished s).history = history := by
+    simp only [finished, stopped, s, phase, copied, advanced, initial, Launch.initial,
+      history, phaseLog, pair, List.length_append, List.length_cons, List.length_nil,
+      List.nil_append, List.append_assoc]
+    rfl
+  have empty : (finished s).pending = [] := by
+    simp only [finished, stopped, s, phase, copied, advanced, initial, Launch.initial]
+  refine ⟨finished s, thenRun (thenRun (run_first w σ) (run_second w σ)) ?_,
+    ⟨?_, by simp [empty]⟩, hist, ?_, ?_, ?_, ?_, ?_⟩
+  · exact stop writer 2 rfl rfl (stop (proxy 0) 6 rfl rfl (stop (proxy 1) 6 rfl rfl (.nil _)))
+  · intro a
+    by_cases hw : a = writer
+    · subst a; rfl
+    by_cases h0 : a = proxy 0
+    · subst a; rfl
+    by_cases h1 : a = proxy 1
+    · subst a; rfl
+    simp only [finished, stopped, s, phase, copied, advanced, Function.update_of_ne hw,
+      Function.update_of_ne h0, Function.update_of_ne h1]
+    simp [initial, Launch.initial, launch, hw, h0, h1]
+  · change (w.put _ dst ((w.put σ dst (σ.cell src)).cell src)).cell dst = _
+    rw [w.read_same, w.read_other _ _ _ _ (by decide : src ≠ dst)]
+  · simp only [Machine.count?, Machine.trace, hist]; rfl
+  · simp only [Machine.count?, Machine.trace, hist]; rfl
+  · rw [hist]
+    intro r hr
+    interval_cases r <;> rfl
+  · rw [hist]; exact admitted w
+
+#axiomsClean second_wait_blocks
+/--
+info: Trust assumptions used by second_wait_blocks:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions second_wait_blocks
+
+#axiomsClean two_calls_counted
+/--
+info: Trust assumptions used by two_calls_counted:
+  same_rank_stream_join_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions two_calls_counted
+
+end VeriTile.Tests.T08PlanSequence.Counted

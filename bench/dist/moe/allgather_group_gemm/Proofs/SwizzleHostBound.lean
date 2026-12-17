@@ -18,7 +18,7 @@ ntiles_next_pow_of_2 = triton.next_power_of_2(ntiles_pad_approx)
 1. **Host formula and arithmetic discharge (`#print_trust_assumptions`: `none`)**:
    - `tritonNextPowerOf2`, `hostNtilesPadApprox`, `hostNtilesNextPow2`: Lean definitions matching
      `sort_topk_ids_align_block_size` (and `VeriTile.Dist.Frontend.TritonExt.Constexpr` for
-     `next_power_of_2`).
+     `next_power_of_2`, linked by `tritonNextPowerOf2_eq_nextPowerOfTwo`).
    - `hostNtilesPadApprox_eq_numBlockM_add_one`: proves
      `hostNtilesPadApprox cfg = cdiv M BM + E = cfg.numBlockM + 1`.
    - `numBlockM_add_one_le_hostNtilesNextPow2` and `ntilesPad_le_hostNtilesNextPow2`: combine
@@ -55,7 +55,8 @@ open VeriTile.Bench.T04.Proofs.QuantFinalMemory
 /-! ## Section 1: Host `NTILES_NEXT_POW_OF_2` definition and arithmetic bound -/
 
 /-- Host `triton.next_power_of_2(n)` (`python/triton/__init__.py:72-82`, matching
-`VeriTile.Dist.Frontend.TritonExt.Constexpr`: `0` at `0`, least power of two `≥ n` for `n > 0`). -/
+`VeriTile.Dist.Frontend.TritonExt.Constexpr`: `0` at `0`, least power of two `≥ n` for `n > 0`;
+linked to the front end's `Nat.nextPowerOfTwo` branch by `tritonNextPowerOf2_eq_nextPowerOfTwo`). -/
 def tritonNextPowerOf2 (n : Nat) : Nat :=
   if n = 0 then 0 else 2 ^ Nat.clog 2 n
 
@@ -109,6 +110,51 @@ theorem tritonNextPowerOf2_eq_pow {n k : Nat} (hn : 0 < n) (hle : n ≤ 2 ^ k)
       omega
   omega
 
+private def nextPowerOfTwoLoop (n : Nat) : Nat :=
+  go 1 (by decide)
+where
+  go (power : Nat) (h : power > 0) : Nat :=
+    if power < n then
+      go (power * 2) (Nat.mul_pos h (by decide))
+    else
+      power
+  termination_by n - power
+  decreasing_by apply Nat.nextPowerOfTwo_dec <;> assumption
+
+private theorem nextPowerOfTwo_eq_loop (n : Nat) :
+    Nat.nextPowerOfTwo n = nextPowerOfTwoLoop n := by
+  with_unfolding_all rfl
+
+private theorem nextPowerOfTwoLoop_go_pow_eq_pow_clog (n k : Nat) (hk : k ≤ Nat.clog 2 n) :
+    nextPowerOfTwoLoop.go n (2 ^ k) (Nat.pow_pos (by decide)) = 2 ^ Nat.clog 2 n := by
+  unfold nextPowerOfTwoLoop.go
+  split
+  · next hlt =>
+    have hnotle : ¬ (Nat.clog 2 n ≤ k) := by
+      intro hle
+      have hpow : n ≤ 2 ^ k := (Nat.clog_le_iff_le_pow (by decide)).mp hle
+      omega
+    have hk1 : k + 1 ≤ Nat.clog 2 n := by omega
+    simpa only [← Nat.pow_succ] using nextPowerOfTwoLoop_go_pow_eq_pow_clog n (k + 1) hk1
+  · next hge =>
+    have hle : Nat.clog 2 n ≤ k := (Nat.clog_le_iff_le_pow (by decide)).mpr (Nat.le_of_not_lt hge)
+    have heq : k = Nat.clog 2 n := by omega
+    rw [heq]
+termination_by Nat.clog 2 n - k
+decreasing_by omega
+
+/-- Exact agreement between `tritonNextPowerOf2` and the front end's `next_power_of_2` evaluation in
+`VeriTile.Dist.Frontend.TritonExt.Constexpr` (`if n == 0 then 0 else n.toNat.nextPowerOfTwo`):
+`0` at `0`, and `Nat.nextPowerOfTwo n` for every `n > 0`. -/
+theorem tritonNextPowerOf2_eq_nextPowerOfTwo (n : Nat) :
+    tritonNextPowerOf2 n = if n = 0 then 0 else Nat.nextPowerOfTwo n := by
+  unfold tritonNextPowerOf2
+  split
+  · rfl
+  · rw [nextPowerOfTwo_eq_loop]
+    unfold nextPowerOfTwoLoop
+    exact (nextPowerOfTwoLoop_go_pow_eq_pow_clog n 0 (Nat.zero_le _)).symm
+
 theorem hostNtilesPadApprox_pos (cfg : RoutingConfig) : 0 < hostNtilesPadApprox cfg := by
   unfold hostNtilesPadApprox
   have hE := cfg.posExperts
@@ -157,11 +203,19 @@ theorem ntilesPad_le_hostNtilesNextPow2 (cfg : RoutingConfig) (topkIds : Nat →
 
 #axiomsClean le_tritonNextPowerOf2
 #axiomsClean tritonNextPowerOf2_isPowerOfTwo
+#axiomsClean tritonNextPowerOf2_eq_nextPowerOfTwo
 #axiomsClean hostNtilesPadApprox_eq_numBlockM_add_one
 #axiomsClean hostNtilesNextPow2_isPowerOfTwo
 #axiomsClean numBlockM_add_one_le_hostNtilesNextPow2
 #axiomsClean ntilesPad_lt_hostNtilesNextPow2
 #axiomsClean ntilesPad_le_hostNtilesNextPow2
+
+/--
+info: Trust assumptions used by tritonNextPowerOf2_eq_nextPowerOfTwo:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions tritonNextPowerOf2_eq_nextPowerOfTwo
 
 /--
 info: Trust assumptions used by numBlockM_add_one_le_hostNtilesNextPow2:
