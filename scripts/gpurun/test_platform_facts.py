@@ -686,3 +686,70 @@ class EarlyRuntimeErrorPlatformCheck(unittest.TestCase):
             cli = self._run_cli(batch_dir, raw_dir)
             self.assertEqual(cli.returncode, 0, cli.stderr)
             self.assertIn('early_fail', cli.stderr)
+
+    def _timeout_meta(self, test, *, runs, transport):
+        ranks = test['ranks']
+        return {
+            'status': 'timeout',
+            'ranks': ranks,
+            'launcher': test['launcher'],
+            'repeats': test['repeats'],
+            'runs': runs,
+            'distinct': {},
+            'platform': self._base_platform(transport),
+        }
+
+    def test_timeout_after_nvshmem_init_validates_executed_repeats(self):
+        t_ok = self._test_spec('tutorial01/fixed', repeats=5, assumptions=['A8'])
+        t_to = self._test_spec('tutorial01/remove-wait', repeats=5, assumptions=['A8'])
+        valid_row = [self._valid_rank(), self._valid_rank()]
+        ok_run = {'status': 'ok', 'exit_code': 0, 'rank_status': ['ok', 'ok'], 'outputs': {}, 'wall_time_s': 17.0}
+        to_run = {'status': 'timeout', 'exit_code': None, 'rank_status': [None, None], 'outputs': {}, 'wall_time_s': 898.8}
+        cases = (
+            ('first_repeat_timeout', [to_run], [valid_row]),
+            ('second_repeat_timeout', [ok_run, to_run], [valid_row, valid_row]),
+            ('deadline_between_repeats', [ok_run, ok_run], [valid_row, valid_row]),
+        )
+        for label, runs_list, transport in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                metas = {
+                    t_ok['id']: self._ok_meta(t_ok),
+                    t_to['id']: self._timeout_meta(t_to, runs=runs_list, transport=transport),
+                }
+                batch, batch_dir, raw_dir = self._write_bundle(tmp, [t_ok, t_to], metas)
+                result = facts.require_platform(batch, raw_dir)
+                self.assertEqual(result, {t_ok['id']: 'ok', t_to['id']: 'timeout'})
+                cli = self._run_cli(batch_dir, raw_dir)
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                self.assertIn(t_to['id'], cli.stderr)
+                self.assertNotIn(t_ok['id'], cli.stderr)
+
+    def test_timeout_nvshmem_mismatched_or_invalid_records_still_fail(self):
+        t_ok = self._test_spec('tutorial01/fixed', repeats=5, assumptions=['A8'])
+        t_to = self._test_spec('tutorial01/remove-wait', repeats=5, assumptions=['A8'])
+        valid_row = [self._valid_rank(), self._valid_rank()]
+        ok_run = {'status': 'ok', 'exit_code': 0, 'rank_status': ['ok', 'ok'], 'outputs': {}, 'wall_time_s': 17.0}
+        to_run = {'status': 'timeout', 'exit_code': None, 'rank_status': [None, None], 'outputs': {}, 'wall_time_s': 898.8}
+        err_run = {'status': 'runtime_error', 'exit_code': 1, 'rank_status': ['runtime_error', 'runtime_error'],
+                   'outputs': {}, 'wall_time_s': 1.0}
+        cases = (
+            ('zero_transport_rows', [to_run], []),
+            ('null_transport_row', [to_run], [None]),
+            ('extra_transport_row', [to_run], [valid_row, valid_row]),
+            ('missing_executed_transport_row', [ok_run, to_run], [valid_row]),
+            ('missing_rank_in_executed_row', [to_run], [[self._valid_rank()]]),
+            ('empty_runs_list', [], [valid_row]),
+            ('all_five_ok_but_timeout_status', [ok_run] * 5, [valid_row] * 5),
+            ('runtime_error_run_with_timeout_status', [err_run], [valid_row]),
+        )
+        for label, runs_list, transport in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                metas = {
+                    t_ok['id']: self._ok_meta(t_ok),
+                    t_to['id']: self._timeout_meta(t_to, runs=runs_list, transport=transport),
+                }
+                batch, batch_dir, raw_dir = self._write_bundle(tmp, [t_ok, t_to], metas)
+                with self.assertRaisesRegex(ValueError, 'invalid platform record'):
+                    facts.require_platform(batch, raw_dir)
+                cli = self._run_cli(batch_dir, raw_dir)
+                self.assertEqual(cli.returncode, 2)

@@ -188,12 +188,28 @@ def _validate_base(test, facts, visible):
     return count
 
 
-def _validate_nvshmem(test, runs, count):
-    if (not isinstance(runs, list) or not runs or len(runs) != test['repeats']
+def _validate_nvshmem(test, runs, count, expected_repeats=None):
+    expected = test['repeats'] if expected_repeats is None else expected_repeats
+    if (not isinstance(runs, list) or not runs or len(runs) != expected
             or any(not isinstance(row, list) or len(row) != count or
                    any(not _rank_valid(item, rank, count) for rank, item in enumerate(row))
                    for row in runs)):
         raise ValueError('missing NVSHMEM rank or repeat')
+
+
+def _executed_timeout_repeats(test, meta):
+    """Return executed repeat count iff an NVSHMEM test stopped with `timeout`, else None."""
+    if not uses_nvshmem(test) or meta.get('status') != 'timeout':
+        return None
+    runs = meta.get('runs')
+    if (not isinstance(runs, list) or not runs or len(runs) > test['repeats']
+            or any(not isinstance(item, dict) for item in runs)):
+        return None
+    if all(item.get('status') == 'ok' for item in runs[:-1]) and runs[-1].get('status') == 'timeout':
+        return len(runs)
+    if len(runs) < test['repeats'] and all(item.get('status') == 'ok' for item in runs):
+        return len(runs)
+    return None
 
 
 def _is_early_nvshmem_runtime_error(test, meta, facts):
@@ -439,13 +455,16 @@ def judge_a8_bundle(batch, raw, *, root=ROOT):
 def require_platform(batch, raw):
     """Development-side prerequisite for any result consuming GPU evidence.
 
-    Returns a per-test classification map (`ok`, `runtime_error`, or `skipped`).
-    An NVSHMEM test that stopped on repeat 0 with `runtime_error` before NVSHMEM
-    initialized (valid base GPU platform record, no `platform_error`, no outputs,
-    `nvshmem_transport == [None]`) is classified as `runtime_error` for that test
-    only instead of rejecting the whole bundle, provided every `ok` test and every
-    test that reached NVSHMEM carries a full strict DL-03 record and at least one
-    executed NVSHMEM test in the bundle reached NVSHMEM.
+    Returns a per-test classification map (`ok`, `runtime_error`, `timeout`, or
+    `skipped`). An NVSHMEM test that stopped on repeat 0 with `runtime_error`
+    before NVSHMEM initialized (valid base GPU platform record, no
+    `platform_error`, no outputs, `nvshmem_transport == [None]`) is classified
+    as `runtime_error` for that test only instead of rejecting the whole bundle,
+    provided every `ok` test and every test that reached NVSHMEM carries a full
+    strict DL-03 record and at least one executed NVSHMEM test in the bundle
+    reached NVSHMEM. An NVSHMEM test that stopped with `timeout` after
+    initializing NVSHMEM is validated against the repeats it actually executed
+    (`len(meta['runs'])`) and classified as `timeout`.
     """
     raw = Path(raw)
     manifest = json.loads((raw / 'manifest.json').read_text())
@@ -476,6 +495,13 @@ def require_platform(batch, raw):
                 nvshmem_executed += 1
                 if _is_early_nvshmem_runtime_error(test, meta, facts):
                     classifications[name] = 'runtime_error'
+                elif meta['status'] == 'timeout':
+                    executed = _executed_timeout_repeats(test, meta)
+                    if executed is None:
+                        raise ValueError('inconsistent timeout repeat record')
+                    _validate_nvshmem(test, facts['nvshmem_transport'], ranks, expected_repeats=executed)
+                    nvshmem_reached += 1
+                    classifications[name] = 'timeout'
                 else:
                     _validate_nvshmem(test, facts['nvshmem_transport'], ranks)
                     nvshmem_reached += 1
