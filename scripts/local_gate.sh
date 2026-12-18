@@ -388,6 +388,7 @@ else
              "lake build EquivSoftmaxFusion tests.lean.equiv.SoftmaxFusion"
              "lake build EquivLayerNormFusion"
              "lake build EquivGemmRsOverlap tests.lean.equiv.GemmRsOverlap"
+             "lake build EquivGemmSplitK"
              "lake build EquivGemmParams tests.lean.equiv.GemmParams"
              "lake build EquivGemmWarpSpecialized tests.lean.equiv.GemmWarpSpecialized"
              "lake build tests.lean.equiv.Regression"

@@ -1121,6 +1121,10 @@ name = "EquivGemmRsOverlap"
 globs = ["bench.equiv.gemm_rs_overlap.+"]
 
 [[lean_lib]]
+name = "EquivGemmSplitK"
+globs = ["bench.equiv.gemm_split_k.+"]
+
+[[lean_lib]]
 name = "TileScaleMoEReduceRS"
 globs = ["bench.tilelang.moe.moe_reduce_rs.+"]
 
