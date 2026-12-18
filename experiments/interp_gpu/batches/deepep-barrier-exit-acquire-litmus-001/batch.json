@@ -1,0 +1,350 @@
+{
+  "protocol": 1,
+  "batch_id": "deepep-barrier-exit-acquire-litmus-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale-deepep"
+  },
+  "timeout_s": 900,
+  "notes": [
+    "Issue #2132 (owner list 46 item 5): protocol-1 GPU litmus batch testing the candidate finding on DeepEP T.barrier_blocks exit acquire (LIT-b11; in-kernel handoff of K23 DD:70 only; the cross-kernel handoffs K23 DD:99 and K24 DD:208 are not exercised).",
+    "Pinned TileScale commit: 9ba8a605d347f600a95d0275e2639cb00122c084 (env=tilescale-deepep, launcher=tilescale-deepep, src/tl_templates/cuda/sync.h SHA-256=2e582f954447acefdedacabeffe035f859c55e4ed2210e093f421e054009edbf, ldst.h SHA-256=0f0a0d5d9a964422b7c22e5333234fd6737cd0fd20524c1c5bd226b18a78da2e, intranode/dispatch.py SHA-256=39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb).",
+    "Run on one idle NVLink pair of two H800 (sm_90) GPUs (nodes=1, gpus=2) with 3 fresh 2-rank repeats per test case. Each repeat executes 4 alternating-direction rounds (0->1 and 1->0) x 4096 fresh non-reused trials x 32 32-byte L1 sectors (7 payload words + 1 read-only anchor word per sector) = 16384 handoff trials per repeat (49152 trials, 11010048 payload cell observations across 3 repeats).",
+    "Pre-run prediction (committed before GPU execution): (1) lit_b11_direct/plain_exit and lit_b11_l1_stress/plain_exit use pinned T.barrier_blocks with plain exit (no exit acquire fence): stale initial-sentinel reads are possible -> observed_inconsistent if stale_init > 0 while paired acquire_exit_control has 0 stale reads (reproduces candidate), or observed_consistent if stale_init == 0 (leaves candidate unconfirmed). (2) lit_b11_direct/acquire_exit_control and lit_b11_l1_stress/acquire_exit_control insert T.fence_sys() + T.sync_threads() immediately after T.barrier_blocks: predicted 0 stale reads (observed_consistent); any stale read is reported as unavailable (control_anomaly) and invalidates paired comparison. (3) lit_b11_l1_stress/sync_blocks_control replaces T.barrier_blocks with T.sync_blocks (tl::barrier_blocks<false>, no entry or exit fence) as a sensitivity control where stale reads (observed_inconsistent) are expected.",
+    "GPU runner command: PYTHONPATH=scripts python -m gpurun run experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001 --out <work>/results/deepep-barrier-exit-acquire-litmus-001",
+    "Offline judge commands: PYTHONPATH=scripts python3 -m gpurun check-platform experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001 <bundle-dir> && PYTHONPATH=scripts python3 experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001/judge.py <bundle-dir> --request-commit <40-hex>",
+    "CPU self-test command: python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001 -p 'test_*.py' -v",
+    "Neutral claim boundary: empirical GPU observations only; no ledger row changes until the result is judged."
+  ],
+  "tests": [
+    {
+      "id": "lit_b11_direct/plain_exit",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001/harness.py::run",
+      "launch": {
+        "variant": "direct_plain_exit",
+        "family": "lit_b11_direct",
+        "role": "candidate_under_test",
+        "prediction": "observed_inconsistent_possible_or_observed_consistent",
+        "source_ref": "tests/dist_litmus/b11_barrier_blocks_then_load.py; dispatch.py:66-75,99,208; sync.h:156-185",
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "sync_h_sha256": "2e582f954447acefdedacabeffe035f859c55e4ed2210e093f421e054009edbf",
+        "num_ctas": 1,
+        "threads": 128,
+        "n_sectors": 32,
+        "sector_words": 8,
+        "n_trials": 4096,
+        "n_rounds": 4,
+        "writer_delay_step": 0,
+        "use_barrier_blocks": true,
+        "exit_acquire_fence": false,
+        "enable_l1_stress": false
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "config",
+          "dtype": "int32",
+          "shape": [
+            11
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "stats",
+          "dtype": "int64",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        },
+        {
+          "name": "first_witness",
+          "dtype": "int64",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale-deepep",
+      "repeats": 3
+    },
+    {
+      "id": "lit_b11_direct/acquire_exit_control",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001/harness.py::run",
+      "launch": {
+        "variant": "direct_acquire_exit_control",
+        "family": "lit_b11_direct",
+        "role": "strong_control",
+        "prediction": "observed_consistent",
+        "source_ref": "sync.h:156-185 + T.fence_sys() + T.sync_threads()",
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "sync_h_sha256": "2e582f954447acefdedacabeffe035f859c55e4ed2210e093f421e054009edbf",
+        "num_ctas": 1,
+        "threads": 128,
+        "n_sectors": 32,
+        "sector_words": 8,
+        "n_trials": 4096,
+        "n_rounds": 4,
+        "writer_delay_step": 0,
+        "use_barrier_blocks": true,
+        "exit_acquire_fence": true,
+        "enable_l1_stress": false
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "config",
+          "dtype": "int32",
+          "shape": [
+            11
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "stats",
+          "dtype": "int64",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        },
+        {
+          "name": "first_witness",
+          "dtype": "int64",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale-deepep",
+      "repeats": 3
+    },
+    {
+      "id": "lit_b11_l1_stress/plain_exit",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001/harness.py::run",
+      "launch": {
+        "variant": "l1_stress_plain_exit",
+        "family": "lit_b11_l1_stress",
+        "role": "candidate_under_test",
+        "prediction": "observed_inconsistent_possible_or_observed_consistent",
+        "source_ref": "sync.h:156-185 + co-resident non-racing sector-anchor L1 warming",
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "sync_h_sha256": "2e582f954447acefdedacabeffe035f859c55e4ed2210e093f421e054009edbf",
+        "num_ctas": 264,
+        "threads": 128,
+        "n_sectors": 32,
+        "sector_words": 8,
+        "n_trials": 4096,
+        "n_rounds": 4,
+        "writer_delay_step": 8,
+        "use_barrier_blocks": true,
+        "exit_acquire_fence": false,
+        "enable_l1_stress": true
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "config",
+          "dtype": "int32",
+          "shape": [
+            11
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "stats",
+          "dtype": "int64",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        },
+        {
+          "name": "first_witness",
+          "dtype": "int64",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale-deepep",
+      "repeats": 3
+    },
+    {
+      "id": "lit_b11_l1_stress/acquire_exit_control",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001/harness.py::run",
+      "launch": {
+        "variant": "l1_stress_acquire_exit_control",
+        "family": "lit_b11_l1_stress",
+        "role": "strong_control",
+        "prediction": "observed_consistent",
+        "source_ref": "sync.h:156-185 + T.fence_sys() + T.sync_threads() + co-resident non-racing sector-anchor L1 warming",
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "sync_h_sha256": "2e582f954447acefdedacabeffe035f859c55e4ed2210e093f421e054009edbf",
+        "num_ctas": 264,
+        "threads": 128,
+        "n_sectors": 32,
+        "sector_words": 8,
+        "n_trials": 4096,
+        "n_rounds": 4,
+        "writer_delay_step": 8,
+        "use_barrier_blocks": true,
+        "exit_acquire_fence": true,
+        "enable_l1_stress": true
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "config",
+          "dtype": "int32",
+          "shape": [
+            11
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "stats",
+          "dtype": "int64",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        },
+        {
+          "name": "first_witness",
+          "dtype": "int64",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale-deepep",
+      "repeats": 3
+    },
+    {
+      "id": "lit_b11_l1_stress/sync_blocks_control",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001/harness.py::run",
+      "launch": {
+        "variant": "l1_stress_sync_blocks_control",
+        "family": "lit_b11_l1_stress",
+        "role": "negative_control",
+        "prediction": "observed_inconsistent_expected_sensitivity_check",
+        "source_ref": "sync.h:156-185 tl::barrier_blocks<false> (T.sync_blocks sensitivity control)",
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "sync_h_sha256": "2e582f954447acefdedacabeffe035f859c55e4ed2210e093f421e054009edbf",
+        "num_ctas": 264,
+        "threads": 128,
+        "n_sectors": 32,
+        "sector_words": 8,
+        "n_trials": 4096,
+        "n_rounds": 4,
+        "writer_delay_step": 8,
+        "use_barrier_blocks": false,
+        "exit_acquire_fence": false,
+        "enable_l1_stress": true
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "config",
+          "dtype": "int32",
+          "shape": [
+            11
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "stats",
+          "dtype": "int64",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        },
+        {
+          "name": "first_witness",
+          "dtype": "int64",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale-deepep",
+      "repeats": 3
+    }
+  ]
+}
