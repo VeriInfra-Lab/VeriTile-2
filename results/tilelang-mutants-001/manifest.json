@@ -1,0 +1,16 @@
+{
+  "batch_id": "tilelang-mutants-001",
+  "env_mismatch": [],
+  "finished": "2026-12-18T13:34:57Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "923c13ba945be16bcc1a0c530fdefc73c4581c27",
+  "started": "2026-12-18T13:34:42Z",
+  "tests": {
+    "global-operand/control": "ok",
+    "global-operand/mutant": "compile_error",
+    "stage-modulus/control": "ok",
+    "stage-modulus/mutant": "ok"
+  }
+}

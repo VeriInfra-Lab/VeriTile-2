@@ -1,0 +1,85 @@
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilelang-mutants-001/tile_request.py", line 109, in run
+    kernel = module.prepare(inputs, outputs, launch)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-qwkwwdc_/tmpy239_0gf/tile_probe.py", line 106, in prepare
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-qwkwwdc_/tmpy239_0gf/tile_probe.py", line 69, in tail_gemm
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 168, in compile
+    return cached(
+           ^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/cache/__init__.py", line 91, in cached
+    return cache.cached(
+           ^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/cache/kernel_cache.py", line 428, in cached
+    kernel = JITKernel(
+             ^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 145, in __init__
+    adapter = self._compile_and_create_adapter(func, out_idx)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 285, in _compile_and_create_adapter
+    self.artifact = self._compile_artifact(tilelang_func, pass_configs, compile_metadata)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 326, in _compile_artifact
+    artifact = lower_with_context(
+               ^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/engine/lower.py", line 171, in lower_with_context
+    return _lower_with_context_impl(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/engine/lower.py", line 190, in _lower_with_context_impl
+    host_mod, device_mod, params, target, target_host = lower_to_host_device_ir(
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/engine/lower.py", line 142, in lower_to_host_device_ir
+    mod = context.lower(mod)
+          ^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/backend/module.py", line 214, in lower
+    return self.module.lower(mod, self.target)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/backend/module.py", line 115, in lower
+    return self.get_pipeline(target).lower(mod, target)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/backend/pass_pipeline/pipeline.py", line 31, in lower
+    return self._lower(mod, target)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/cuda/pipeline.py", line 171, in CUDAPassPipelineBody
+    mod = CUDAPassPipelineBodyPrologue(mod, target)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/cuda/pipeline.py", line 134, in CUDAPassPipelineBodyPrologue
+    mod = tilelang.transform.LayoutInference()(mod)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/tvm/python/tvm/ir/transform.py", line 171, in __call__
+    return _ffi_transform_api.RunPass(self, mod)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "python/tvm_ffi/cython/function.pxi", line 968, in tvm_ffi.core.Function.__call__
+  File "<unknown>", line 0, in tvm::transform::Pass::operator()(tvm::IRModule) const
+  File "<unknown>", line 0, in tvm::transform::Pass::operator()(tvm::IRModule, tvm::transform::PassContext const&) const
+  File "<unknown>", line 0, in tvm::tirx::transform::PrimFuncPassNode::operator()(tvm::IRModule, tvm::transform::PassContext const&) const
+  File "<unknown>", line 0, in tvm::tl::LayoutInferencer::Substitute(tvm::tirx::PrimFunc)
+  File "<unknown>", line 0, in tvm::tl::BufferUseDefCollector::Run()
+  File "<unknown>", line 0, in tvm::tl::BufferUseDefCollector::RunInferStep(int, tvm::tl::InferLevel, bool, tvm::ffi::Map<tvm::tirx::Buffer, tvm::tl::Layout, void>&, tvm::ffi::Map<tvm::tirx::Buffer, tvm::tl::Layout, void> const&, std::deque<int, std::allocator<int> >&, std::vector<bool, std::allocator<bool> >&, int)
+  File "<unknown>", line 0, in tvm::tl::GemmNode::InferLayout(tvm::tl::LayoutInferArgs const&, tvm::tl::InferLevel) const
+  File "<unknown>", line 0, in TVMFFIPyCallback(void*, TVMFFIAny const*, int, TVMFFIAny*)
+  File "<unknown>", line 0, in TVMFFIPyCallManager::ForwardPyErrorToFFI()
+  File "<unknown>", line 0, in TVMFFICyErrorSetRaisedFromPyError(_object*)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/tileop/gemm/__init__.py", line 15, in gemm_infer_layout
+    return gemm.infer_layout(target, thread_nums)
+    
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/tileop/gemm/__init__.py", line 105, in infer_layout
+    return impl_class(self).infer_layout(target, thread_nums)
+    
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/cuda/op/gemm/gemm_mma.py", line 69, in infer_layout
+    raise ValueError(f"Unsupported gemm combination, A: {self.A.scope()}, B: {self.B.scope()}")
+    
+ValueError: Unsupported gemm combination, A: shared.dyn, B: global
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/run.py", line 268, in child
+    call_entry(test, root, entry, inputs, work / kind)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilelang-mutants-001/tile_request.py", line 111, in run
+    raise E1CompileRejected("TileLang preparation failed") from exc
+gpurun_entry_tile_request.E1CompileRejected: TileLang preparation failed
