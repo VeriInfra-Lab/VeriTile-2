@@ -65,9 +65,18 @@ The 3.6.5 and 3.7.2 device wrappers have no visibility call after the wait
 ([#1694, header comparison](dist/PrimitiveSources.md#10-still-open)).
 The 3.8.0 wrapper adds that call and the release notes record a visibility fix
 without identifying affected versions (E-NV25).
-Before submission, run the signal-wait checks on both 3.6.5 and 3.8.0
-([#1797](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1797)).
-Package versions alone cannot establish which device code ran.
+Both four-GPU T03 signal-wait batches—`signal-wait-nvshmem-365-002` (`b6db17306`,
+[#2028](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2028)) and
+`signal-wait-nvshmem-380-002` (`fa3a2be0b`,
+[#2193](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2193),
+[report](../experiments/interp_gpu/reports/signal-wait-nvshmem-380-002.md))—showed
+no failure observed on either version (all 6 tests equal on all 4 ranks and all
+48 tensors byte-identical across versions; [#1797](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1797)).
+This leaves the 3.6.5 class unchanged (`undocumented reliance`); upstream
+Triton-distributed `7908e4ea9` pins `nvidia-nvshmem-cu12==3.6.5` in
+`python/setup.py` and the 3.8.0 environment was built editable with `--no-deps`,
+so the 3.8.0 run is a library-swap comparison rather than an upstream-supported
+configuration. Package versions alone cannot establish which device code ran.
 
 **Rank counts (DL-26, [#1433](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1433), [#1472](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472), [#1517](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1517), [#1590](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1590)).** Each signed ledger row holds only for the rank count (or rank-count constraint) stated in its theorem and notes—currently 14 rows with a signed statement symbolic in rank count (K2, K6, K10, K11, K17, K18, D1 and D6; and K1, K3, K4, D2, D4 and D5 through separate statements, FrozenStatements rows 294–314 and 324, that sit beside their signed fixed-rank rows and are not presented as instances of them), 4 rows rank-independent (K5, K7–K9) and 8 rows with a fixed rank count (K12–K16, K19, K21, D3)—and makes no claim for other world sizes until the symbolic-in-rank proofs targeted by owner list 39 decision 3 land (fixed configurations are for GPU runs only).
 

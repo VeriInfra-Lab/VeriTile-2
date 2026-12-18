@@ -2941,7 +2941,16 @@ stays listed as a point to revisit.
    signal-wait wrappers lack the post-wait visibility call present in 3.8.0.
    Payload proofs rely on the 3.6.5 manual as read under D9, with A22 explicit
    for D4. We make no claim that a particular NVSHMEM binary implements that
-   contract.
+   contract. In the four-GPU T03 comparison pair
+   (`signal-wait-nvshmem-365-002` at `b6db17306`, #2028, and
+   `signal-wait-nvshmem-380-002` at `fa3a2be0b`, #2193;
+   [report](../../experiments/interp_gpu/reports/signal-wait-nvshmem-380-002.md)),
+   no failure was observed on either version (all 6 tests equal on all 4 ranks
+   and all 48 tensors byte-identical), with no class change (`undocumented
+   reliance` for 3.6.5); upstream Triton-distributed `7908e4ea9` pins
+   `nvidia-nvshmem-cu12==3.6.5` in `python/setup.py` and the 3.8.0 environment
+   was built editable with `--no-deps`, so the 3.8.0 run is a library-swap
+   comparison rather than an upstream-supported configuration.
 4. **Global visibility: conflict within 3.6.5.** The two readings are (a)
    retain D2's NVLink-only exception from the manual, or (b) weaken visibility
    to source/destination only following the release limitation. The following
