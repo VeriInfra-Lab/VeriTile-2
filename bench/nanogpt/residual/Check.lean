@@ -20,8 +20,13 @@ for nanoGPT residual addition and dropout at `p = 0` (K-N.15, #212).
    with a subtraction mutant kernel (`wrongSubKernel`).
 3. **Concrete TileLang multi-CTA witness** (`witness_tilelang_grid`):
    `N = 4` (same 4 nonzero dyadic-FP32 elements) run in reversed CTA order `[3, 2, 1, 0]`
-   under any `RoundingModel R`, verifying all 4 outputs and frame preservation on an
-   unrelated region.
+   under any `RoundingModel R`, verifying all 4 outputs and frame preservation on `Out[4]`.
+   Because `tlInput4` is keyed by offset only (`X = Y = xs4`), `witness_tilelang_grid` alone
+   does not distinguish `X[b] + Y[b]` from `X[b] + X[b]` or `2 * Y[b]` (the universal
+   `residual_add_grid` rules those out). The asymmetric specialization
+   `witness_tilelang_grid_asymmetric` takes `s`, `hx`, and `hy` as hypotheses rather than
+   constructing a concrete state (building one would require ``(`X).toString ≠ (`Y).toString``,
+   which the Lean kernel cannot reduce).
 4. **Concrete dropout negative controls** (`witness_dropout_pos_fails_id`):
    At `p = 1/4` on nonzero input `x = 3/2`, training-mode dropout is NOT the identity
    on either a dropped lane (`0 ≠ 3/2`) or a kept lane (`2 ≠ 3/2`), whereas at `p = 0`
@@ -72,7 +77,7 @@ theorem triton_and_tilelang_agree_on_spec
   obtain ⟨hexTr, hallTr⟩ := residual_grid xReg yReg outReg numBlocks B hB sTr xs ys hxTr hyTr
   obtain ⟨sFinalTl, hRunTl, hOutTl, _⟩ :=
     residual_add_grid RoundingModel.triv (numBlocks * B) hBound
-      (residualAddKernel_fastMath (numBlocks * B)) xs ys order hnodup hcovers sTl hrTl hxTl hyTl
+      xs ys order hnodup hcovers sTl hrTl hxTl hyTl
   refine ⟨hexTr, fun sFinalTr hLaunch => ⟨sFinalTl, hRunTl, fun i => ?_⟩⟩
   have hTr := (hallTr sFinalTr hLaunch).2.1 i
   have hTl := hOutTl i
@@ -236,11 +241,13 @@ private theorem revOrder4_nodup : revOrder4.Nodup := by decide
 private theorem revOrder4_covers (i : Fin 4) : i ∈ revOrder4 := by
   fin_cases i <;> decide
 
-/-- Non-vacuous multi-CTA TileLang grid witness (`N = 4`, reversed schedule `[3, 2, 1, 0]`,
+/-- Closed multi-CTA TileLang grid witness (`N = 4`, reversed schedule `[3, 2, 1, 0]`,
 zero state hypotheses): holds for every `RoundingModel R`, writes `[3, -4, 1/2, 8]`
 (through `Expr.storeCell R`) into `Out[0..3]`, preserves the out-of-slice guard cell
 `Out[4] = 42`, and strictly disagrees with both dropping the residual branch (`3 ≠ 3/2`)
-and subtracting (`3 ≠ 0`). -/
+and subtracting (`3 ≠ 0`). Because `tlInput4` is keyed by offset only (`X` and `Y` hold the
+same vector `xs4`), this closed witness alone does not distinguish `X[b] + Y[b]` from
+`X[b] + X[b]` or `2 * Y[b]`; the universal theorem `residual_add_grid` rules those out. -/
 theorem witness_tilelang_grid (R : RoundingModel) :
     ∃ sFinal, runGrid R 4 revOrder4 tlInput4 = .ok sFinal ∧
       (∀ i : Fin 4, sFinal.cell (addr `Out i.val) =
@@ -249,7 +256,7 @@ theorem witness_tilelang_grid (R : RoundingModel) :
       expectedDoubled4 0 ≠ xs4 0 ∧
       expectedDoubled4 0 ≠ xs4 0 - xs4 0 := by
   obtain ⟨sFinal, hRun, hOut, hFrame⟩ :=
-    residual_add_grid R 4 (by decide) (residualAddKernel_fastMath 4)
+    residual_add_grid R 4 (by decide)
       xs4 xs4 revOrder4 revOrder4_nodup revOrder4_covers tlInput4 (by decide) tlInput4_x tlInput4_y
   refine ⟨sFinal, hRun, fun i => by rw [hOut i, residualAdd_xs4_xs4 i], ?_, ?_, ?_⟩
   · rw [hFrame (addr `Out 4) (fun i h => by
@@ -259,9 +266,12 @@ theorem witness_tilelang_grid (R : RoundingModel) :
   · norm_num [expectedDoubled4, xs4]
   · norm_num [expectedDoubled4, xs4]
 
-/-- Asymmetric multi-CTA TileLang witness (`xs4 = [3/2, -2, 1/4, 4]`, `ys4 = [1/2, 3, -3/4, 1]`):
-for any `DistState` holding `xs4` in `X[0..3]` and `ys4` in `Y[0..3]`, the reversed schedule
-`[3, 2, 1, 0]` writes `[2, 1, -1/2, 5]` to `Out[0..3]` and preserves `Out[4]`. -/
+/-- Conditional asymmetric multi-CTA TileLang specialization (`xs4 = [3/2, -2, 1/4, 4]`,
+`ys4 = [1/2, 3, -3/4, 1]`): for any `DistState` holding `xs4` in `X[0..3]` and `ys4` in `Y[0..3]`,
+the reversed schedule `[3, 2, 1, 0]` writes `[2, 1, -1/2, 5]` to `Out[0..3]` and preserves `Out[4]`.
+This theorem takes the state and its cell equations as hypotheses rather than constructing a
+concrete state, because constructing one requires ``(`X).toString ≠ (`Y).toString``, which the
+Lean kernel cannot reduce (`#guard` checks it above). -/
 theorem witness_tilelang_grid_asymmetric (R : RoundingModel) (s : DistState)
     (hr : 0 < s.numRanks)
     (hx : ∀ i : Fin 4, s.cell (addr `X i.val) = .of .fp32 (some (xs4 i)))
@@ -271,7 +281,7 @@ theorem witness_tilelang_grid_asymmetric (R : RoundingModel) (s : DistState)
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (expected4 i))) ∧
       sFinal.cell (addr `Out 4) = s.cell (addr `Out 4) := by
   obtain ⟨sFinal, hRun, hOut, hFrame⟩ :=
-    residual_add_grid R 4 (by decide) (residualAddKernel_fastMath 4)
+    residual_add_grid R 4 (by decide)
       xs4 ys4 revOrder4 revOrder4_nodup revOrder4_covers s hr hx hy
   refine ⟨sFinal, hRun, fun i => by rw [hOut i, residualAdd_xs4_ys4 i], ?_⟩
   exact hFrame (addr `Out 4) (fun i h => by

@@ -13,13 +13,15 @@ nanoGPT `3adf61e`:
   `resid_dropout` in `CausalSelfAttention`, `dropout` in `MLP`), with `train.py` L55
   default `dropout = 0.0`.
 
-PyTorch 2.8 `torch.nn.Dropout(p)`:
+PyTorch 2.8 `torch.nn.Dropout(p)` and the specification's dropout model:
 - During training, zeroes each element independently with probability `p` (Bernoulli
   keep probability `1 - p`) and scales kept elements by `1 / (1 - p)`.
 - During evaluation (`training = false`), computes the identity function.
-- At `p = 0`, every uniform threshold draw `u ∈ [0, 1)` satisfies `p ≤ u`, so every
-  lane is kept with scale `1 / (1 - 0) = 1`; thus dropout at `p = 0` is the identity
-  in both training and evaluation modes, and `x + dropout(y, p = 0) = x + y`.
+- `bernoulliKeep p u := decide (p ≤ u)` is this specification's own keep rule (matching
+  PyTorch's keep probability `1 - p`, where PyTorch compares against `1 - p`); only its
+  `p = 0` behavior — keeping every uniform draw `u ∈ [0, 1)` with scale `1 / (1 - 0) = 1` —
+  is relied on for the identity theorems, which prove `dropout` at `p = 0` is the identity
+  for the spec model (not PyTorch's runtime).
 
 Claim boundary: real-arithmetic semantics; IEEE-754 floating-point rounding bounds
 are tracked separately (#1677–#1691). Dropout with `p > 0` is tracked separately
@@ -53,8 +55,9 @@ noncomputable def dropout {n : Nat} (training : Bool) (p : ℝ) (keep : Fin n �
   dropoutCell training p (keep i) (x i)
 
 /-- Bernoulli keep indicator from a uniform draw `u ∈ [0, 1)`: keep iff `p ≤ u`.
-At `p = 0`, every draw `u ≥ 0` (including every Philox `Random.randReal` draw in `[0, 1)`)
-is kept. -/
+This is the model's own keep rule (same Bernoulli distribution as PyTorch's `u < 1 - p`);
+only its `p = 0` behavior — keeping every draw `u ≥ 0`, including every Philox
+`Random.randReal` draw in `[0, 1)` — is relied on. -/
 noncomputable def bernoulliKeep (p u : ℝ) : Bool :=
   decide (p ≤ u)
 

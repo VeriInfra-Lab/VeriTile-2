@@ -30,15 +30,25 @@ training and evaluation modes.
   per-CTA `Program.evalFloatThread` correctness (`residual_add_cta`), arbitrary-order
   whole-grid composition (`residual_add_grid`, `residual_add_dropout_zero_grid`), and negative
   control (`sub_expr_fails_spec`).
-- [Check.lean](Check.lean): cross-frontend agreement (`triton_and_tilelang_agree_on_spec`),
-  non-vacuous multi-block/multi-CTA concrete witnesses (`witness_triton_grid`,
-  `witness_tilelang_grid`), negative controls (`witness_triton_sub_fails`,
-  `witness_dropout_p0_vs_pos`), and `#axiomsClean` / `#print_trust_assumptions` audits.
+- [Check.lean](Check.lean): cross-frontend agreement (`triton_and_tilelang_agree_on_spec`,
+  under `RoundingModel.triv`), closed multi-block/multi-CTA concrete witnesses
+  (`witness_triton_grid`, `witness_tilelang_grid`), conditional asymmetric TileLang
+  specialization (`witness_tilelang_grid_asymmetric`, which takes `s`/`hx`/`hy` as
+  hypotheses because the Lean kernel cannot reduce ``(`X).toString ≠ (`Y).toString``),
+  negative controls (`witness_triton_sub_fails`, `witness_dropout_p0_vs_pos`), and
+  `#axiomsClean` / `#print_trust_assumptions` audits. Note that `witness_tilelang_grid`
+  uses offset-keyed `tlInput4` (`X = Y`), so it alone does not distinguish `X[b] + Y[b]`
+  from `X[b] + X[b]` or `2 * Y[b]` (the universal `residual_add_grid` rules those out).
 
 ## Claim boundaries
 
 - Real-arithmetic semantics: Triton executes over exact reals; TileLang evaluates floating
   expressions over exact reals with store rounding abstracted via `RoundingModel R`.
+  Cross-frontend agreement (`triton_and_tilelang_agree_on_spec`) holds only under
+  `RoundingModel.triv`.
+- Dropout at `p = 0` is proved for the specification's own dropout model
+  (`bernoulliKeep p u := decide (p ≤ u)`, same distribution as PyTorch's `u < 1 - p`,
+  with only its `p = 0` behavior relied on), not for PyTorch's runtime.
 - IEEE-754 floating-point rounding error bounds are tracked separately (#1677–#1691).
 - Non-zero dropout (`p > 0`) is tracked separately under K-N.16 (#213) and K-N.28 (#225).
 - No claim is made about GPU hardware execution or PyTorch's runtime RNG stream.

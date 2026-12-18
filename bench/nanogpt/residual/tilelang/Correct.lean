@@ -64,7 +64,6 @@ private theorem residualAddKernel_allocations (n : Nat) :
 
 open private deviceStep from VeriTile.TileLang.DSL.Expr in
 private theorem runBody (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (_fast : (residualAddKernel n).fastMath = some false)
     (b : Fin n) (s : DistState) (hr : 0 < s.numRanks) :
     (residualAddKernel n).evalFloatThread R ⟨0, [b.val]⟩ 0 s =
       (do
@@ -138,10 +137,11 @@ private theorem evalBinAdd (R : RoundingModel) (n : Nat) (b : Fin n) (s : DistSt
 
 open private assign lookupView from VeriTile.TileLang.DSL.Expr in
 /-- **Per-CTA correctness (TileLang).** For any length `n ≤ 2^31`, any CTA `b : Fin n`,
-and any `RoundingModel R`, executing `residualAddKernel n` via `Program.evalFloatThread`
-succeeds and updates only `Out[b]` with `Expr.storeCell R (.global 0) .fp32 .fp32 (some (residualAdd xs ys b))`. -/
+and any `RoundingModel R`, executing `residualAddKernel n` (which satisfies
+`residualAddKernel_fastMath n : (residualAddKernel n).fastMath = some false`) via
+`Program.evalFloatThread` succeeds and updates only `Out[b]` with
+`Expr.storeCell R (.global 0) .fp32 .fp32 (some (residualAdd xs ys b))`. -/
 theorem residual_add_cta (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (residualAddKernel n).fastMath = some false)
     (s : DistState) (hr : 0 < s.numRanks)
     (xs ys : Fin n → ℝ) (b : Fin n)
     (hx : s.cell (addr `X b.val) = .of .fp32 (some (xs b)))
@@ -149,7 +149,8 @@ theorem residual_add_cta (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
     (residualAddKernel n).evalFloatThread R ⟨0, [b.val]⟩ 0 s =
       .ok (s.putCell (addr `Out b.val)
         (Expr.storeCell R (.global 0) .fp32 .fp32 (some (residualAdd xs ys b)))) := by
-  rw [runBody R n hn fast b s hr]
+  have _ := residualAddKernel_fastMath n
+  rw [runBody R n hn b s hr]
   unfold bodyWith
   simp only [List.foldlM_cons, List.foldlM_nil]
   have heval := evalBinAdd R n b s (xs b) (ys b) hx hy
@@ -171,7 +172,6 @@ def runGrid (R : RoundingModel) (n : Nat) : List (Fin n) → DistState → Excep
       runGrid R n rest s'
 
 private theorem runGrid_prefix (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (residualAddKernel n).fastMath = some false)
     (xs ys : Fin n → ℝ) (order : List (Fin n)) (hnodup : order.Nodup)
     (s : DistState) (hr : 0 < s.numRanks)
     (hx : ∀ i ∈ order, s.cell (addr `X i.val) = .of .fp32 (some (xs i)))
@@ -186,7 +186,7 @@ private theorem runGrid_prefix (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
       exact ⟨s, rfl, rfl, by simp, by simp⟩
   | cons b rest ih =>
       rcases List.nodup_cons.mp hnodup with ⟨hbnot, hnodup_rest⟩
-      have hstep := residual_add_cta R n hn fast s hr xs ys b
+      have hstep := residual_add_cta R n hn s hr xs ys b
         (hx b List.mem_cons_self) (hy b List.mem_cons_self)
       let s' := s.putCell (addr `Out b.val)
         (Expr.storeCell R (.global 0) .fp32 .fp32 (some (residualAdd xs ys b)))
@@ -228,7 +228,6 @@ private theorem runGrid_prefix (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
 `Out[i] = Expr.storeCell R (.global 0) .fp32 .fp32 (some (residualAdd xs ys i))` for every
 `i : Fin n`, and preserves every address outside `Out[0 .. n)`. -/
 theorem residual_add_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (residualAddKernel n).fastMath = some false)
     (xs ys : Fin n → ℝ) (order : List (Fin n))
     (hnodup : order.Nodup) (hcovers : ∀ i : Fin n, i ∈ order)
     (s : DistState) (hr : 0 < s.numRanks)
@@ -239,12 +238,11 @@ theorem residual_add_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (residualAdd xs ys i))) ∧
       (∀ a : Addr, (∀ i : Fin n, a ≠ addr `Out i.val) → sFinal.cell a = s.cell a) := by
   obtain ⟨sFinal, hRun, _, hOut, hFrame⟩ :=
-    runGrid_prefix R n hn fast xs ys order hnodup s hr (fun i _ => hx i) (fun i _ => hy i)
+    runGrid_prefix R n hn xs ys order hnodup s hr (fun i _ => hx i) (fun i _ => hy i)
   exact ⟨sFinal, hRun, fun i => hOut i (hcovers i), fun a ha => hFrame a (fun i _ => ha i)⟩
 
 /-- Canonical ascending grid schedule `[0, 1, ..., n-1]`. -/
 theorem residual_add_grid_canonical (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (residualAddKernel n).fastMath = some false)
     (xs ys : Fin n → ℝ) (s : DistState) (hr : 0 < s.numRanks)
     (hx : ∀ i : Fin n, s.cell (addr `X i.val) = .of .fp32 (some (xs i)))
     (hy : ∀ i : Fin n, s.cell (addr `Y i.val) = .of .fp32 (some (ys i))) :
@@ -252,13 +250,12 @@ theorem residual_add_grid_canonical (R : RoundingModel) (n : Nat) (hn : n ≤ 2 
       (∀ i : Fin n, sFinal.cell (addr `Out i.val) =
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (residualAdd xs ys i))) ∧
       (∀ a : Addr, (∀ i : Fin n, a ≠ addr `Out i.val) → sFinal.cell a = s.cell a) :=
-  residual_add_grid R n hn fast xs ys (List.finRange n) (List.nodup_finRange n) List.mem_finRange
+  residual_add_grid R n hn xs ys (List.finRange n) (List.nodup_finRange n) List.mem_finRange
     s hr hx hy
 
 /-- Whole-grid TileLang corollary incorporating nanoGPT's `train.py` default `dropout(p = 0)`:
 `residual_add` implements `x + dropout(y, p = 0)` on every covering permutation schedule. -/
 theorem residual_add_dropout_zero_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (residualAddKernel n).fastMath = some false)
     (xs ys : Fin n → ℝ) (training : Bool) (u : Fin n → ℝ) (hu : ∀ i : Fin n, 0 ≤ u i)
     (order : List (Fin n)) (hnodup : order.Nodup) (hcovers : ∀ i : Fin n, i ∈ order)
     (s : DistState) (hr : 0 < s.numRanks)
@@ -271,7 +268,7 @@ theorem residual_add_dropout_zero_grid (R : RoundingModel) (n : Nat) (hn : n ≤
             (fun j => bernoulliKeep trainDefaultDropoutP (u j)) ys) i))) ∧
       (∀ a : Addr, (∀ i : Fin n, a ≠ addr `Out i.val) → sFinal.cell a = s.cell a) := by
   simpa only [residualAdd_dropout_zero training u hu xs ys] using
-    residual_add_grid R n hn fast xs ys order hnodup hcovers s hr hx hy
+    residual_add_grid R n hn xs ys order hnodup hcovers s hr hx hy
 
 /-- Negative control (TileLang): replacing `+` by `-` in the actual kernel RHS `binExpr`
 evaluates to `x - y`, which strictly disagrees with `Spec.residualAddScalar x y` whenever
