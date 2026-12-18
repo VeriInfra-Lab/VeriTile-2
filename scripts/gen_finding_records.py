@@ -92,14 +92,14 @@ PENDING_OWNER_QUALIFIER = "pending owner text approval"
 
 EXPECTED_COUNTS = {
     "model counterexample": 14,
-    "undocumented reliance": 14,
+    "undocumented reliance": 15,
     "observed failure": 3,
     "source-read defect": 4,
-    "signed_classes_total": 35,
+    "signed_classes_total": 36,
     "pending_owner": 0,
-    "total": 35,
+    "total": 36,
     "with_negative_theorem": 15,
-    "without_negative_theorem": 20,
+    "without_negative_theorem": 21,
     "paper_bug_table": 17,
 }
 
@@ -2562,6 +2562,58 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "noting the owner's pending counting choice on whether `LIT-c08` stays separate from `LIT-c05`."
             ),
         },
+        {
+            "id": "F34",
+            "kernel": "K23 notify_dispatch_main",
+            "class": "undocumented reliance",
+            "class_subtype": None,
+            "reading": "LIT-b11, E-TS7, E-TS8, E-TS19, A10",
+            "pin": {
+                "repo": "tile-ai/tilescale",
+                "commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+                "upstream_path": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+                "vendored_path": None,
+            },
+            "access_specs": [
+                {
+                    "mode": "manual",
+                    "role": "Pre-barrier remote stores to `per_rank_buffer` and `per_expert_buffer`",
+                    "operation": "T.st(per_rank_buffer[rank, tx], ..., dst_pe=tx) and T.st(per_expert_buffer[rank, i], ..., dst_pe=tx)",
+                    "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+                    "lines": [66, 68],
+                    "snippet": "Block-0 threads `tx < num_ranks` write rank and expert counts to peer buffers before `DD:70` (`EventControlFlow.md` section 5).",
+                },
+                {
+                    "mode": "manual",
+                    "role": "In-kernel `T.barrier_blocks` with system-scope release on entry and no acquire on exit",
+                    "operation": "T.barrier_blocks(barrier_signal)",
+                    "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+                    "lines": [70, 70],
+                    "snippet": "T.barrier_blocks(barrier_signal) (DD:70; pinned tl::barrier_blocks<true> has entry memory_fence_sys() and plain exit).",
+                },
+                {
+                    "mode": "manual",
+                    "role": "Post-barrier plain loads of peer-written `per_rank_buffer` and `per_expert_buffer`",
+                    "operation": "plain reads of per_rank_buffer (DD:75) and per_expert_buffer (DD:84)",
+                    "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+                    "lines": [75, 84],
+                    "snippet": "Block 0 reads peer-written rank and expert counts after DD:70 with no intervening acquire fence (`EventControlFlow.md` section 5).",
+                },
+            ],
+            "cell": None,
+            "cell_note": "n/a (no kernel-level Lean negative theorem on pinned DeepEP K23; `LIT-b11` reports a race in 12/12 model schedules under `TileScaleSubset.md` and `E-TS7`/`E-TS8`/`E-TS19`/`A10`)",
+            "schedule": None,
+            "schedule_note": "n/a (no kernel negative theorem — class 甲 `undocumented reliance` per owner list 48 item 2, #2132)",
+            "theorems": None,
+            "launch": None,
+            "notes": (
+                "Scoped strictly to K23's in-kernel `DD:70` handoff (owner list 48 item 2, #2132): weak outcome reproduced on GPU by `LIT-b11` "
+                "in `deepep-barrier-exit-acquire-litmus-001` (#2149, `gpu-results` `52cd430fe`: 40,319/49,152 stale trials under L1 stress; "
+                "0/49,152 in direct shape). Not an observed failure of DeepEP because the DeepEP kernels did not run. Fix: an acquire fence "
+                "after the `barrier_blocks` exit (`acquire_exit_control` showed 0 of 49,152 stale reads). K23 `DD:99` -> K25 and K24 `DD:208` -> K26 "
+                "stay stated boundaries. Original `dispatch.py` is unvendored, so `DD:66-68`, `DD:70`, `DD:75-84` are marked `manual_source_citation`."
+            ),
+        },
         # --- 3. OBSERVED FAILURES (2 findings, has_negative_theorem = false) ---
         {
             "id": "F26",
@@ -3025,6 +3077,7 @@ FINDING_ANCHORS = {
     "F31": "oneShotMultimem_missing_preBarrier_dataRace",
     "F32": "twoShot_overlap_dataRace",
     "F33": "doubleTree_ownRank_dataRace",
+    "F34": "`DD:70` `T.barrier_blocks` exit has no acquire",
 }
 
 
@@ -3473,7 +3526,7 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         f"`source-read defect` ({SOURCE_READ_DEFECT_QUALIFIER})) "
         "are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. "
         "Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); "
-        "where the pinned file is unvendored (`reduce_scatter.py`), lines are explicitly marked `manual_source_citation`."
+        "where the pinned file is unvendored (`reduce_scatter.py`; TileScale `intranode/dispatch.py`), lines are explicitly marked `manual_source_citation`."
     )
     lines.append(
         "- Every cited Lean theorem, launch, and typed-body `def` is located live by content anchor (exact qualified namespace "
@@ -3547,7 +3600,7 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         "python_ast": "Kernel sites extracted mechanically from vendored pinned Python AST (no compiled Lean typed body of the pinned entry)",
         "python_ast+python_host_ast": "Kernel and host sites extracted mechanically from vendored pinned Python AST (no negative theorem)",
         "python_host_ast": "Host-level sites extracted mechanically from vendored pinned Python AST (no negative theorem)",
-        "manual_source_read": "External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`)",
+        "manual_source_read": "External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`; TileScale `intranode/dispatch.py`)",
     }
     for src, cnt in summary["by_access_line_source"].items():
         lines.append(f"| `{src}` | {cnt} | {source_meanings.get(src, src)} |")

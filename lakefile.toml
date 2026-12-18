@@ -951,6 +951,7 @@ globs = [
   "tests.lean.dist.Tutorial08RingReuse",
   "tests.lean.dist.Tutorial08RingReuseN4",
   "tests.lean.dist.Tutorial08PlanSequence",
+  "tests.lean.dist.HostBarrierSingletonWitness",
   "tests.lean.dist.Tutorial08RingHandoff",
   "tests.lean.dist.Tutorial08RingHandoffOwnRank",
   "tests.lean.dist.Tutorial08RepairedRingSource",
