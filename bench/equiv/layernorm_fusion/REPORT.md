@@ -29,9 +29,12 @@ for `x`, `γ`, `β` and `y`.
 `BlocksIndependent` and `AllOrdersSucceed` for both launches and compares
 **all** active typed cells with `GridEquiv.of_tiles`. `grid_readback` also
 frames every gap between rows for every legal order. The judgment uses the
-total memory and real arithmetic operations of `execR`. It gives no IEEE
-intermediate arithmetic guarantee, hardware address bounds, speedup, or
-compiler conformance result.
+total memory and real arithmetic operations of `execR`. The two algorithms
+compute their statistics in real arithmetic here. IEEE arithmetic can round
+the intermediate results of the two passes and Welford's recurrence
+differently. The quantifier over `RoundingModel` concerns only the BF16
+output rounding. Hardware address bounds, speedup and compiler conformance
+are outside this result.
 
 ## Witness and negative control
 

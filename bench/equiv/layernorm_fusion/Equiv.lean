@@ -136,9 +136,33 @@ theorem missing_epsilon :
 #axiomsClean layernorm_grid
 #axiomsClean fixture_readback
 #axiomsClean missing_epsilon
+
+/--
+info: Trust assumptions used by grid_readback:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions grid_readback
+
+/--
+info: Trust assumptions used by layernorm_grid:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions layernorm_grid
+
+/--
+info: Trust assumptions used by fixture_readback:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions fixture_readback
+
+/--
+info: Trust assumptions used by missing_epsilon:
+  none
+-/
+#guard_msgs in
 #print_trust_assumptions missing_epsilon
 
 end
