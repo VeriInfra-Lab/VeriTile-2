@@ -21,8 +21,9 @@ private def model : Algebra Nat where
   reduceMax := fun _ _ _ _ _ => 0
   reduceSum := fun _ _ _ _ _ => 0
   dot := fun _ {_} {_} {_} {_} _ _ => some (fun _ => 0)
-  -- The matrix kernels request input_precision="ieee", a separate backend operation.
-  dotWithOptions := fun _ _ {_} {_} {_} {_} _ _ => some (fun _ => 0)
+  -- Both pinned matrix kernels request IEEE input precision explicitly.
+  dotWithOptions := fun _ options {_} {_} {_} {_} _ _ =>
+    if options = { inputPrecision := some "ieee" } then some (fun _ => 0) else none
 
 private def initial : State Nat where
   mem := fun _ _ => .mk .real 0
