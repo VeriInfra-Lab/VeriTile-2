@@ -15,7 +15,7 @@
 
 The [signed proposals](../../eval/mutants/proposals.json) contain ten rows from #264, #1625 and #1626. The [E.2 tally](../../../documents/MutationOperators.md) is six rejections, two surviving mutants under the model, one benign control and one undetected source restriction. The two `remove-wait` rows have different source files.
 
-Request `923c13ba945be16bcc1a0c530fdefc73c4581c27`. Fixed control `0/5`.
+Request `923c13ba945be16bcc1a0c530fdefc73c4581c27`. Fixed control 0/5.
 
 | Source | E.1 operator | E.2 verdict | Counterexample | GPU triggers / runs |
 | --- | --- | --- | --- | --- |

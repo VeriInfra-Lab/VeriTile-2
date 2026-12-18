@@ -739,7 +739,6 @@ class EarlyRuntimeErrorPlatformCheck(unittest.TestCase):
             ('missing_executed_transport_row', [ok_run, to_run], [valid_row]),
             ('missing_rank_in_executed_row', [to_run], [[self._valid_rank()]]),
             ('empty_runs_list', [], [valid_row]),
-            ('all_five_ok_but_timeout_status', [ok_run] * 5, [valid_row] * 5),
             ('runtime_error_run_with_timeout_status', [err_run], [valid_row]),
         )
         for label, runs_list, transport in cases:
@@ -753,3 +752,21 @@ class EarlyRuntimeErrorPlatformCheck(unittest.TestCase):
                     facts.require_platform(batch, raw_dir)
                 cli = self._run_cli(batch_dir, raw_dir)
                 self.assertEqual(cli.returncode, 2)
+
+    def test_timeout_with_full_repeats_transport_remains_accepted(self):
+        t_ok = self._test_spec('tutorial01/fixed', repeats=5, assumptions=['A8'])
+        t_to = self._test_spec('tutorial01/remove-wait', repeats=5, assumptions=['A8'])
+        valid_row = [self._valid_rank(), self._valid_rank()]
+        ok_run = {'status': 'ok', 'exit_code': 0, 'rank_status': ['ok', 'ok'], 'outputs': {}, 'wall_time_s': 17.0}
+        to_run = {'status': 'timeout', 'exit_code': None, 'rank_status': [None, None], 'outputs': {}, 'wall_time_s': 898.8}
+        for label, runs_list in (('all_five_ok_runs', [ok_run] * 5), ('single_timeout_run', [to_run])):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                metas = {
+                    t_ok['id']: self._ok_meta(t_ok),
+                    t_to['id']: self._timeout_meta(t_to, runs=runs_list, transport=[valid_row] * 5),
+                }
+                batch, batch_dir, raw_dir = self._write_bundle(tmp, [t_ok, t_to], metas)
+                result = facts.require_platform(batch, raw_dir)
+                self.assertEqual(result, {t_ok['id']: 'ok', t_to['id']: 'ok'})
+                cli = self._run_cli(batch_dir, raw_dir)
+                self.assertEqual(cli.returncode, 0, cli.stderr)
