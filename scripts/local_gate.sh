@@ -141,6 +141,8 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-mutants-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t04-fp8-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-mutants-001 -p test_*.py")
+python_suites+=("python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/adamw/tilelang -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -170,8 +172,6 @@ else
             "python3 bench/dist/tutorials/T08/check_ring_reuse.py"
             "python3 bench/dist/tutorials/T08/check_ring_reuse_n4.py"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton"
-            "python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --self-test"
-            "python3 -B -m unittest discover -s bench/nanogpt/adamw/tilelang -p test_*.py"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Forward --check"
             "python3 -B bench/nanogpt/attention/triton/Forward/test_host_launch.py"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Backward --check"

@@ -1155,6 +1155,7 @@ theorem coupledL2_eval_fails_spec (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 
 #print_trust_assumptions adamw_grid
 #print_trust_assumptions coupledL2_eval
 #print_trust_assumptions coupledL2_first_ne_adamw
+#print_trust_assumptions coupledL2_second_ne_adamw
 #print_trust_assumptions coupledL2_param_ne_adamw
 #print_trust_assumptions coupledL2_preStore_eval_fails_spec
 #print_trust_assumptions coupledL2_eval_fails_spec

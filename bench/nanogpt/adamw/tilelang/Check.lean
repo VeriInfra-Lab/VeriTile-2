@@ -78,6 +78,13 @@ private def baseState : DistState :=
 
 /-! ### Exact dyadic witness parameters -/
 
+private noncomputable def sepOpts : Options where
+  lr := 1 / 4
+  beta1 := 1 / 2
+  beta2 := 3 / 4
+  eps := 4
+  weightDecay := 1 / 2
+
 private noncomputable def testOpts : Options where
   lr := 1 / 4
   beta1 := 1 / 2
@@ -163,42 +170,47 @@ private theorem singleState_inputs (hid : InputDisjoint) (o : Options) (step ran
 
 /-! ### Concrete per-CTA positive witnesses -/
 
-/-- Concrete rank-2 (decayed) per-CTA witness: `p = 2, g = 1, m = 0, v = 0`,
-`lr = 1/4, wd = 1/2, beta1 = 1/2, beta2 = 1/2, eps = 1, step = 1` produces
-`P[0] = 13/8`, `M[0] = 1/2`, `V[0] = 1/2`. -/
+/-- Concrete rank-2 (decayed) separating per-CTA witness:
+`p = 2, g = 2, m = 0, v = 4`, `lr = 1/4, wd = 1/2, beta1 = 1/2, beta2 = 3/4, eps = 4, step = 1`
+(distinct `beta1 ≠ beta2`, `corr1 = 1/2 ≠ 1/4 = corr2`, `g = 2 ≠ 4 = g^2`, and distinct outputs
+`M[0] = 1 ≠ 4 = V[0]`) produces `P[0] = 27/16`, `M[0] = 1`, `V[0] = 4`. -/
 theorem witness_adamw_rank2 (R : RoundingModel) (hid : InputDisjoint) :
-    (adamwBound 1).evalFloatThread R ⟨0, [0]⟩ 0 (singleState testOpts 1 2 ⟨2, 0, 0⟩ 1) =
-      .ok (writeCell R (singleState testOpts 1 2 ⟨2, 0, 0⟩ 1) 0 ⟨13 / 8, 1 / 2, 1 / 2⟩) := by
-  obtain ⟨hp, hg, hm, hv, hcfg⟩ := singleState_inputs hid testOpts 1 2 ⟨2, 0, 0⟩ 1
-  have h := adamw_eval R 1 (by decide) (singleState testOpts 1 2 ⟨2, 0, 0⟩ 1) (by decide)
-    ⟨0, by decide⟩ testOpts 1 2 ⟨2, 0, 0⟩ 1 hp hg hm hv hcfg
-  have hupd : update testOpts 1 2 ⟨2, 0, 0⟩ 1 = ⟨13 / 8, 1 / 2, 1 / 2⟩ := by
-    simp only [update, groupDecay, testOpts]
-    norm_num
+    (adamwBound 1).evalFloatThread R ⟨0, [0]⟩ 0 (singleState sepOpts 1 2 ⟨2, 0, 4⟩ 2) =
+      .ok (writeCell R (singleState sepOpts 1 2 ⟨2, 0, 4⟩ 2) 0 ⟨27 / 16, 1, 4⟩) := by
+  obtain ⟨hp, hg, hm, hv, hcfg⟩ := singleState_inputs hid sepOpts 1 2 ⟨2, 0, 4⟩ 2
+  have h := adamw_eval R 1 (by decide) (singleState sepOpts 1 2 ⟨2, 0, 4⟩ 2) (by decide)
+    ⟨0, by decide⟩ sepOpts 1 2 ⟨2, 0, 4⟩ 2 hp hg hm hv hcfg
+  have hupd : update sepOpts 1 2 ⟨2, 0, 4⟩ 2 = ⟨27 / 16, 1, 4⟩ := by
+    simp only [update, groupDecay, sepOpts]
+    have hsqrt16 : Real.sqrt (16 : ℝ) = 4 := by
+      rw [show (16 : ℝ) = 4 ^ 2 by norm_num, Real.sqrt_sq (by norm_num)]
+    norm_num [hsqrt16]
   simpa [hupd] using h
 
-/-- Concrete rank-1 (no-decay) per-CTA witness on the same input: produces
-`P[0] = 15/8`, `M[0] = 1/2`, `V[0] = 1/2` (differing from rank-2 by `lr * wd * p = 1/4`). -/
+/-- Concrete rank-1 (no-decay) separating per-CTA witness on the same input: produces
+`P[0] = 31/16`, `M[0] = 1`, `V[0] = 4` (differing from rank-2 by `lr * wd * p = 1/4`). -/
 theorem witness_adamw_rank1_no_decay (R : RoundingModel) (hid : InputDisjoint) :
-    (adamwBound 1).evalFloatThread R ⟨0, [0]⟩ 0 (singleState testOpts 1 1 ⟨2, 0, 0⟩ 1) =
-      .ok (writeCell R (singleState testOpts 1 1 ⟨2, 0, 0⟩ 1) 0 ⟨15 / 8, 1 / 2, 1 / 2⟩) := by
-  obtain ⟨hp, hg, hm, hv, hcfg⟩ := singleState_inputs hid testOpts 1 1 ⟨2, 0, 0⟩ 1
-  have h := adamw_eval_no_decay R 1 (by decide) (singleState testOpts 1 1 ⟨2, 0, 0⟩ 1)
-    (by decide) ⟨0, by decide⟩ testOpts 1 (by decide : 1 < 2) ⟨2, 0, 0⟩ 1 hp hg hm hv hcfg
-  have hupd : update { testOpts with weightDecay := 0 } 1 1 ⟨2, 0, 0⟩ 1 =
-      ⟨15 / 8, 1 / 2, 1 / 2⟩ := by
-    simp only [update, groupDecay, testOpts]
-    norm_num
+    (adamwBound 1).evalFloatThread R ⟨0, [0]⟩ 0 (singleState sepOpts 1 1 ⟨2, 0, 4⟩ 2) =
+      .ok (writeCell R (singleState sepOpts 1 1 ⟨2, 0, 4⟩ 2) 0 ⟨31 / 16, 1, 4⟩) := by
+  obtain ⟨hp, hg, hm, hv, hcfg⟩ := singleState_inputs hid sepOpts 1 1 ⟨2, 0, 4⟩ 2
+  have h := adamw_eval_no_decay R 1 (by decide) (singleState sepOpts 1 1 ⟨2, 0, 4⟩ 2)
+    (by decide) ⟨0, by decide⟩ sepOpts 1 (by decide : 1 < 2) ⟨2, 0, 4⟩ 2 hp hg hm hv hcfg
+  have hupd : update { sepOpts with weightDecay := 0 } 1 1 ⟨2, 0, 4⟩ 2 =
+      ⟨31 / 16, 1, 4⟩ := by
+    simp only [update, groupDecay, sepOpts]
+    have hsqrt16 : Real.sqrt (16 : ℝ) = 4 := by
+      rw [show (16 : ℝ) = 4 ^ 2 by norm_num, Real.sqrt_sq (by norm_num)]
+    norm_num [hsqrt16]
   simpa [hupd] using h
 
 /-! ### Concrete 2-element whole-grid witnesses (canonical `[0, 1]` and reversed `[1, 0]`) -/
 
 private noncomputable def gridOld : Fin 2 → Cell
-  | ⟨0, _⟩ => ⟨2, 0, 0⟩
-  | ⟨1, _⟩ => ⟨4, 1, 1⟩
+  | ⟨0, _⟩ => ⟨2, 0, 4⟩
+  | ⟨1, _⟩ => ⟨4, 2, 0⟩
 
 private noncomputable def gridGrad : Fin 2 → ℝ
-  | ⟨0, _⟩ => 1
+  | ⟨0, _⟩ => 2
   | ⟨1, _⟩ => 0
 
 private noncomputable def gridState : DistState :=
@@ -206,19 +218,19 @@ private noncomputable def gridState : DistState :=
     cell := fun a =>
       if a = addr `P_in 0 then .of .fp32 (some 2)
       else if a = addr `P_in 1 then .of .fp32 (some 4)
-      else if a = addr `G 0 then .of .fp32 (some 1)
+      else if a = addr `G 0 then .of .fp32 (some 2)
       else if a = addr `G 1 then .of .fp32 (some 0)
       else if a = addr `M 0 then .of .fp32 (some 0)
-      else if a = addr `M 1 then .of .fp32 (some 1)
-      else if a = addr `V 0 then .of .fp32 (some 0)
-      else if a = addr `V 1 then .of .fp32 (some 1)
+      else if a = addr `M 1 then .of .fp32 (some 2)
+      else if a = addr `V 0 then .of .fp32 (some 4)
+      else if a = addr `V 1 then .of .fp32 (some 0)
       else if a = addr `Cfg 0 then .of .fp32 (some (1 / 4))
       else if a = addr `Cfg 1 then .of .fp32 (some (1 / 2))
       else if a = addr `Cfg 2 then .of .fp32 (some (1 / 2))
-      else if a = addr `Cfg 3 then .of .fp32 (some (1 / 2))
+      else if a = addr `Cfg 3 then .of .fp32 (some (3 / 4))
       else if a = addr `Cfg 4 then .of .fp32 (some (1 / 2))
-      else if a = addr `Cfg 5 then .of .fp32 (some (1 / 2))
-      else if a = addr `Cfg 6 then .of .fp32 (some 1)
+      else if a = addr `Cfg 5 then .of .fp32 (some (1 / 4))
+      else if a = addr `Cfg 6 then .of .fp32 (some 4)
       else .of .fp32 (some 7) }
 
 private theorem gridState_inputs (hid : InputDisjoint) :
@@ -226,7 +238,7 @@ private theorem gridState_inputs (hid : InputDisjoint) :
     (∀ j : Fin 2, gridState.cell (addr `G j.val) = .of .fp32 (some (gridGrad j))) ∧
     (∀ j : Fin 2, gridState.cell (addr `M j.val) = .of .fp32 (some (gridOld j).first)) ∧
     (∀ j : Fin 2, gridState.cell (addr `V j.val) = .of .fp32 (some (gridOld j).second)) ∧
-    CfgMatches gridState testOpts 1 2 := by
+    CfgMatches gridState sepOpts 1 2 := by
   have hd := hid.toRegionDisjoint
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro j; fin_cases j
@@ -243,52 +255,55 @@ private theorem gridState_inputs (hid : InputDisjoint) :
     · simp [gridState, gridOld, ne_reg hid.PinV.symm, ne_reg hid.GV.symm, ne_reg hd.MV.symm,
         ne_off (by decide : 1 ≠ 0)]
   · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · simp [gridState, testOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
+    · simp [gridState, sepOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
         ne_reg hd.CfgM, ne_reg hd.CfgV]
-    · simp [gridState, testOpts, groupDecay, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
+    · simp [gridState, sepOpts, groupDecay, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
         ne_reg hd.CfgM, ne_reg hd.CfgV, ne_off (by decide : 1 ≠ 0)]
-    · simp [gridState, testOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
+    · simp [gridState, sepOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
         ne_reg hd.CfgM, ne_reg hd.CfgV, ne_off (by decide : 2 ≠ 0), ne_off (by decide : 2 ≠ 1)]
-    · simp [gridState, testOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
+    · simp [gridState, sepOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
         ne_reg hd.CfgM, ne_reg hd.CfgV, ne_off (by decide : 3 ≠ 0), ne_off (by decide : 3 ≠ 1),
         ne_off (by decide : 3 ≠ 2)]
-    · simp only [gridState, testOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
+    · simp only [gridState, sepOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
         ne_reg hd.CfgM, ne_reg hd.CfgV, ne_off (by decide : 4 ≠ 0), ne_off (by decide : 4 ≠ 1),
         ne_off (by decide : 4 ≠ 2), ne_off (by decide : 4 ≠ 3), ↓reduceIte]
       norm_num
-    · simp only [gridState, testOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
+    · simp only [gridState, sepOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
         ne_reg hd.CfgM, ne_reg hd.CfgV, ne_off (by decide : 5 ≠ 0), ne_off (by decide : 5 ≠ 1),
         ne_off (by decide : 5 ≠ 2), ne_off (by decide : 5 ≠ 3), ne_off (by decide : 5 ≠ 4), ↓reduceIte]
       norm_num
-    · simp [gridState, testOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
+    · simp [gridState, sepOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
         ne_reg hd.CfgM, ne_reg hd.CfgV, ne_off (by decide : 6 ≠ 0), ne_off (by decide : 6 ≠ 1),
         ne_off (by decide : 6 ≠ 2), ne_off (by decide : 6 ≠ 3), ne_off (by decide : 6 ≠ 4),
         ne_off (by decide : 6 ≠ 5)]
 
 private theorem gridStep_0 :
-    tensorStep testOpts 1 2 gridOld gridGrad ⟨0, by decide⟩ = ⟨13 / 8, 1 / 2, 1 / 2⟩ := by
-  simp only [tensorStep, update, groupDecay, testOpts, gridOld, gridGrad]
-  norm_num
+    tensorStep sepOpts 1 2 gridOld gridGrad ⟨0, by decide⟩ = ⟨27 / 16, 1, 4⟩ := by
+  simp only [tensorStep, update, groupDecay, sepOpts, gridOld, gridGrad]
+  have hsqrt16 : Real.sqrt (16 : ℝ) = 4 := by
+    rw [show (16 : ℝ) = 4 ^ 2 by norm_num, Real.sqrt_sq (by norm_num)]
+  norm_num [hsqrt16]
 
 private theorem gridStep_1 :
-    tensorStep testOpts 1 2 gridOld gridGrad ⟨1, by decide⟩ = ⟨27 / 8, 1 / 2, 1 / 2⟩ := by
-  simp only [tensorStep, update, groupDecay, testOpts, gridOld, gridGrad]
+    tensorStep sepOpts 1 2 gridOld gridGrad ⟨1, by decide⟩ = ⟨27 / 8, 1, 0⟩ := by
+  simp only [tensorStep, update, groupDecay, sepOpts, gridOld, gridGrad]
   norm_num
 
 /-- Concrete 2-element canonical whole-grid witness (`[0, 1]`):
-verifies `P[0] = 13/8, P[1] = 27/8, M[0] = M[1] = 1/2, V[0] = V[1] = 1/2`,
+verifies `P[0] = 27/16, P[1] = 27/8, M[0] = 1, M[1] = 1, V[0] = 4, V[1] = 0`
+(separating `beta1 ≠ beta2`, `corr1 ≠ corr2`, `g ≠ g^2`, and `M ≠ V` on both lanes),
 plus untouched sentinels `P[2]`, `M[2]`, `V[2]`, `P_in[0]`, `G[0]`, and `Other[0]`. -/
 theorem witness_adamw_grid_2 (R : RoundingModel) (hid : InputDisjoint)
     (hOP : (`Other).toString ≠ (`P).toString)
     (hOM : (`Other).toString ≠ (`M).toString)
     (hOV : (`Other).toString ≠ (`V).toString) :
     ∃ sFinal, runAdamWSchedule R 2 (List.finRange 2) gridState = .ok sFinal ∧
-      sFinal.cell (addr `P 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (13 / 8)) ∧
+      sFinal.cell (addr `P 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (27 / 16)) ∧
       sFinal.cell (addr `P 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (27 / 8)) ∧
-      sFinal.cell (addr `M 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (1 / 2)) ∧
-      sFinal.cell (addr `M 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (1 / 2)) ∧
-      sFinal.cell (addr `V 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (1 / 2)) ∧
-      sFinal.cell (addr `V 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (1 / 2)) ∧
+      sFinal.cell (addr `M 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 1) ∧
+      sFinal.cell (addr `M 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 1) ∧
+      sFinal.cell (addr `V 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 4) ∧
+      sFinal.cell (addr `V 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 0) ∧
       sFinal.cell (addr `P 2) = gridState.cell (addr `P 2) ∧
       sFinal.cell (addr `M 2) = gridState.cell (addr `M 2) ∧
       sFinal.cell (addr `V 2) = gridState.cell (addr `V 2) ∧
@@ -298,7 +313,7 @@ theorem witness_adamw_grid_2 (R : RoundingModel) (hid : InputDisjoint)
   obtain ⟨hp, hg, hm, hv, hcfg⟩ := gridState_inputs hid
   have hd := hid.toRegionDisjoint
   obtain ⟨sFinal, hrun, hout, hframe⟩ :=
-    adamw_grid R 2 (by decide) hd gridState (by decide) testOpts 1 2 gridOld gridGrad
+    adamw_grid R 2 (by decide) hd gridState (by decide) sepOpts 1 2 gridOld gridGrad
       hp hg hm hv hcfg
   obtain ⟨hP0, hM0, hV0⟩ := hout ⟨0, by decide⟩
   obtain ⟨hP1, hM1, hV1⟩ := hout ⟨1, by decide⟩
@@ -319,12 +334,12 @@ theorem witness_adamw_grid_2_reversed (R : RoundingModel) (hid : InputDisjoint)
     (hOM : (`Other).toString ≠ (`M).toString)
     (hOV : (`Other).toString ≠ (`V).toString) :
     ∃ sFinal, runAdamWSchedule R 2 [⟨1, by decide⟩, ⟨0, by decide⟩] gridState = .ok sFinal ∧
-      sFinal.cell (addr `P 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (13 / 8)) ∧
+      sFinal.cell (addr `P 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (27 / 16)) ∧
       sFinal.cell (addr `P 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (27 / 8)) ∧
-      sFinal.cell (addr `M 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (1 / 2)) ∧
-      sFinal.cell (addr `M 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (1 / 2)) ∧
-      sFinal.cell (addr `V 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (1 / 2)) ∧
-      sFinal.cell (addr `V 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (1 / 2)) ∧
+      sFinal.cell (addr `M 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 1) ∧
+      sFinal.cell (addr `M 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 1) ∧
+      sFinal.cell (addr `V 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 4) ∧
+      sFinal.cell (addr `V 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 0) ∧
       sFinal.cell (addr `Other 0) = gridState.cell (addr `Other 0) := by
   obtain ⟨hp, hg, hm, hv, hcfg⟩ := gridState_inputs hid
   have hd := hid.toRegionDisjoint
@@ -332,7 +347,7 @@ theorem witness_adamw_grid_2_reversed (R : RoundingModel) (hid : InputDisjoint)
   have hcov : ∀ j : Fin 2, j ∈ ([⟨1, by decide⟩, ⟨0, by decide⟩] : List (Fin 2)) := by
     intro j; fin_cases j <;> simp
   obtain ⟨sFinal, hrun, hout, hframe⟩ :=
-    adamw_grid_schedule R 2 (by decide) hd _ hnd hcov gridState (by decide) testOpts 1 2
+    adamw_grid_schedule R 2 (by decide) hd _ hnd hcov gridState (by decide) sepOpts 1 2
       gridOld gridGrad hp hg hm hv hcfg
   obtain ⟨hP0, hM0, hV0⟩ := hout ⟨0, by decide⟩
   obtain ⟨hP1, hM1, hV1⟩ := hout ⟨1, by decide⟩
