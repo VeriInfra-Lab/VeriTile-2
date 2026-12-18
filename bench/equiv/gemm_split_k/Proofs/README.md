@@ -38,7 +38,9 @@ possible at a split output. It assumes no independence between those writes.
   reads existing FP32 values unchanged and selects ordinary FP32 addition for
   the arithmetic part of the discarded-result atomic. This is a model choice.
   The conclusion gives no claim of bitwise identity, actual atomic rounding,
-  absence of flush-to-zero, global error bound or measured speedup.
+  absence of flush-to-zero, global error bound or measured speedup. The
+  reduction order is represented here only by the term tree of this fixed
+  K = 4 two-partial split; this does not answer #17.
 - [Interleaving.lean](Interleaving.lean). The signed block evaluator runs
   one complete block at a time. `serial_nonAtomic` proves it cannot detect
   lost updates here. `LostUpdate.not_distEquiv` instead uses the signed
@@ -53,21 +55,13 @@ possible at a split output. It assumes no independence between those writes.
 
 ## Reproduction
 
-From the repository root, until the coordinator registers the Lake glob and
-gate targets for this directory, compile the five owned modules in dependency
-order.
+From the repository root, build the registered library target and run the
+compiled sorry and local correspondence/judge checks:
 
 ```bash
-lake build VeriTile.Triton.DSL VeriTile.Triton.DSL.CallSignature VeriTile.Triton.Float.Erasure \
-  VeriTile.Equiv.Grid VeriTile.Dist.Protocol.Basic VeriTile.Triton.Float.TermModel \
-  VeriTile.Triton.Float.ReportedAdmission
-d=bench/equiv/gemm_split_k
-mkdir -p ".lake/build/lib/lean/$d/Proofs"
-for f in Kernels Proofs/Orders RealCorrect Proofs/Interleaving FPEquiv; do
-  lake env lean -o ".lake/build/lib/lean/$d/$f.olean" "$d/$f.lean" || exit 1
-done
+lake build EquivGemmSplitK
 python3 -B scripts/check_test_sorry.py --compiled bench.equiv.gemm_split_k.{Kernels,Proofs.Orders,RealCorrect,Proofs.Interleaving,FPEquiv}
-PYTHONPATH=.:scripts python3 -B "$d/judge.py"
+PYTHONPATH=.:scripts python3 -B bench/equiv/gemm_split_k/judge.py
 ```
 
 The last command compares the three bodies and call signatures, checks that

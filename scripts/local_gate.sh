@@ -385,6 +385,7 @@ else
              "lake build bench.equiv.ag_gemm_overlap.SeqLaunch bench.equiv.ag_gemm_overlap.SeqProof bench.equiv.ag_gemm_overlap.Equiv bench.equiv.ag_gemm_overlap.T07ChunkedLink tests.lean.equiv.AgGemmOverlap tests.lean.equiv.T07ChunkedOverlap"
              "lake build EquivSoftmaxFusion tests.lean.equiv.SoftmaxFusion"
              "lake build EquivGemmRsOverlap tests.lean.equiv.GemmRsOverlap"
+             "lake build EquivGemmSplitK"
              "lake build EquivGemmParams tests.lean.equiv.GemmParams"
              "lake build EquivGemmWarpSpecialized tests.lean.equiv.GemmWarpSpecialized"
              "lake build tests.lean.equiv.Regression"
