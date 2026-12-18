@@ -1,3 +1,5 @@
+import bench.dist.tutorials.T06.Proofs.HostShardThreadRun
+import bench.dist.tutorials.T06.Proofs.HostShardOverlap
 import bench.dist.tutorials.T06.Proofs.HostShardNativeGrid
 import bench.dist.tutorials.T06.Proofs.HostShardDropAcquire
 import bench.dist.tutorials.T06.Proofs.HostShardDropWorld
@@ -64,5 +66,58 @@ info: Trust assumptions used by tiled_grid:
 -/
 #guard_msgs in
 #print_trust_assumptions tiled_grid
+
+/-! #2071. The 2×3 client uses two distinct, nonempty worker ranges in
+each local sweep and reads the last coordinate after both native rounds. -/
+open HostShard.Stream.Sweep
+
+private def two : Shape := ⟨Bool.false,2,3,putCellWrites⟩
+
+theorem two_threads :
+    let g := two
+    let l := launch g
+    let m := boot g tensorWords bf16ZeroAmbient
+    (∀ d : Stage, let j := workers g 0 1 d
+      j.launch.start (lane 0 0) = some () ∧ j.launch.start (lane 0 1) = some () ∧
+      (∃ p, p ∈ j.writes (lane 0 0)) ∧ (∃ p, p ∈ j.writes (lane 0 1)) ∧
+      DRF j.launch m ∧ ∃ cs f, Run j.launch (j.launch.initial m) cs f ∧ Complete f) ∧
+    (∃ cs f, ThreadRun g 1 (l.initial m) cs f ∧ Complete f ∧
+      NativeWaits f ∧ g.Fired f.history ∧
+      WholeGrid.observation (rows := g.rows) (cols := g.cols) f 3 (⟨1,by decide⟩,⟨2,by decide⟩) = some (10 : ℝ)) ∧
+    ¬ DRF (overlap g).launch m := by
+  intro g l m
+  have proof := threaded_grid g 1 tensorWords bf16ZeroAmbient vals
+    (fun q _ _ => by unfold tensorWords vals sampleInputs sampleValues; fin_cases q <;> decide +kernel)
+    sample_inner sample_outer
+  refine ⟨?_,?_,overlapping_scatter g (by decide) m⟩
+  · intro d j
+    have run := (independent g 0 1 d).refines m
+    refine ⟨?_,?_,?_,?_,run.1,run.2.1⟩
+    · simp [j,Job.launch,workers]; exact ⟨0,by decide,rfl⟩
+    · simp [j,Job.launch,workers]; exact ⟨1,by decide,rfl⟩
+    · cases d with
+      | scatterRound e =>
+        refine ⟨scatter (n := two.size) e (0,0,⟨0,by decide⟩),⟨(0,0,⟨0,by decide⟩),by fin_cases e <;> decide +kernel,rfl⟩,?_⟩
+        fin_cases e <;> decide +kernel
+      | early => exact ⟨result (n := two.size) 0 (0,⟨0,by decide⟩),⟨_,rfl⟩,by decide +kernel⟩
+      | late => exact ⟨result (n := two.size) 1 (0,⟨0,by decide⟩),.inl ⟨_,rfl⟩,by decide +kernel⟩
+    · cases d with
+      | scatterRound e =>
+        refine ⟨scatter (n := two.size) e (0,0,⟨5,by decide⟩),⟨(0,0,⟨5,by decide⟩),by fin_cases e <;> decide +kernel,rfl⟩,?_⟩
+        fin_cases e <;> decide +kernel
+      | early => exact ⟨result (n := two.size) 0 (0,⟨5,by decide⟩),⟨_,rfl⟩,by decide +kernel⟩
+      | late => exact ⟨result (n := two.size) 1 (0,⟨5,by decide⟩),.inl ⟨_,rfl⟩,by decide +kernel⟩
+  · obtain ⟨cs,f,run,done,_⟩ := proof.2.1
+    obtain ⟨waits,⟨fired,out⟩,_⟩ := proof.2.2.1.2 cs f run done
+    refine ⟨cs,f,(proof.2.2.2.2 cs f run).1,done,waits,fired,?_⟩
+    rw [out,ref_ten]
+
+#axiomsClean two_threads
+/--
+info: Trust assumptions used by two_threads:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions two_threads
 
 end VeriTile.Tests.T06NativeGrid

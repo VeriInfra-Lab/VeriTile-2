@@ -91,14 +91,14 @@ class LedgerSummary(unittest.TestCase):
 
     def test_wrong_and_missing_total_row_fail(self):
         text = LEDGER.read_text()
-        total = '| Total | 59 | 16 | 12 | 8 | 5 | 2 | 16 |'
+        total = '| Total | 59 | 16 | 13 | 8 | 5 | 2 | 15 |'
         self.assertIn(total, text)
-        wrong_rows = text.replace(total, '| Total | 58 | 16 | 12 | 8 | 5 | 2 | 16 |', 1)
+        wrong_rows = text.replace(total, '| Total | 58 | 16 | 13 | 8 | 5 | 2 | 15 |', 1)
         errors = check_summary(wrong_rows)
         self.assertTrue(any("Summary 'Total' Rows: states 58, group sections sum to 59" in e for e in errors))
         self.assertTrue(any("Summary 'Total': value columns sum to 59, but Rows states 58" in e for e in errors))
 
-        wrong_col = text.replace(total, '| Total | 59 | 15 | 12 | 8 | 5 | 2 | 16 |', 1)
+        wrong_col = text.replace(total, '| Total | 59 | 15 | 13 | 8 | 5 | 2 | 15 |', 1)
         errors = check_summary(wrong_col)
         self.assertTrue(any("Summary 'Total' `provable as written`: states 15, group sections sum to 16" in e
                             for e in errors))
@@ -158,6 +158,21 @@ class LedgerSummary(unittest.TestCase):
                 ('stmt', 'ring_implements_all'),
                 ('stmt', 'ring_gemm_reduce_scatter'),
                 ('stmt', 'no_early_ring_before_counter'),
+                ('stmt', 'ringN_gemm_reduce_scatter'),
+                ('stmt', 'ringN_implements_all'),
+                ('stmt', 'ringN_completes'),
+                ('stmt', 'ringN_can_complete_from_every_prefix'),
+                ('stmt', 'no_early_ringN_before_counter'),
+                ('stmt', 'no_early_k21N_before_delivery'),
+                ('stmt', 'stale_inFlagN_allows_early_ring'),
+                ('stmt', 'ringN_step_bound'),
+                ('stmt', 'ring_gemm_reduce_scatter_ownRank'),
+                ('stmt', 'ring_implements_all_ownRank'),
+                ('stmt', 'ring_completes_ownRank'),
+                ('stmt', 'ring_can_complete_from_every_prefix_ownRank'),
+                ('stmt', 'no_early_ring_before_counter_ownRank'),
+                ('stmt', 'no_early_k21_before_delivery_ownRank'),
+                ('stmt', 'stale_inFlag_allows_early_ring_ownRank'),
             ],
         )
         for old, new in [

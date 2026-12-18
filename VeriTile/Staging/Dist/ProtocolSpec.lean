@@ -2,6 +2,7 @@
 reserved for #61–#64. The judgments and execution relation are those of S4.1. -/
 import VeriTile.Staging.Dist.JudgmentSpec
 import VeriTile.Dist.Roster
+import VeriTile.Dist.Protocol.Basic
 import VeriTile.Triton.Concurrency.Atomic
 
 namespace VeriTile.Dist.Protocol
@@ -29,9 +30,6 @@ def nextAction (a : Agent) (encode : List Instr → P) : List Instr → Next P
       match results with
       | [some v] => encode (store dst v :: rest)
       | _ => encode []
-
-/-- Protocol action boundaries run an identity segment owned by the participant. -/
-def idleSegment (a : Agent) : Segment := ⟨a, some, fun _ => ∅, fun _ => ∅⟩
 
 /-- A copy's second instruction uses the value observed at its first, even
 when another agent could write the source between these choices. -/
@@ -472,32 +470,6 @@ theorem Outcome.safety (h : Outcome l s post) :
     SoundLaunch l ∧ DRF l s ∧ ∀ sched final, Run l (l.initial s) sched final → ¬ Fault l final :=
   h.1.1
 
-namespace Examples
-
-/-- The concrete S1.5 cell store used by the small clients below. -/
-def writes : CellWrites where
-  put := DistState.putCell
-  read_same := DistState.cell_putCell
-  read_other := fun s p q v h => s.cell_putCell_ne h v
-  local_frame := by intro s p v a; cases a <;> rfl
-  commute := fun s p q u v h => s.putCell_commute h u v
-
-def exampleState : DistState where
-  numRanks := 2
-  cell _ := .of .nat 0
-  context _ := ⟨fun _ _ _ => none, fun _ _ => 0, fun _ => 1⟩
-
-def exampleEnv (w : CellWrites) : Launch Unit where
-  program a := ⟨fun _ => idleSegment a, fun _ _ => .finish⟩
-  start _ := none
-  symm _ := true
-  reach := .global
-  gridRank _ := 1
-  abstractInitial _ := 0
-  roster _ := none
-  cells := w
-
-end Examples
 open Examples
 
 /- A finite source replay carries a real Run certificate. The generic

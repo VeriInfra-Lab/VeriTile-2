@@ -59,7 +59,7 @@ class A8Coverage(unittest.TestCase):
                      "A8 applicability sentence")
 
     def test_missing_census_entry(self):
-        self.rejects(0, self.data[0].rsplit("\n", 2)[0], "expected the 33")
+        self.rejects(0, self.data[0].rsplit("\n", 2)[0], "expected the 49")
 
     def test_duplicate_census_entry(self):
         lines = self.data[0].splitlines()

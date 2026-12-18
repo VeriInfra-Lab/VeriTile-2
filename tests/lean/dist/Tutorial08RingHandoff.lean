@@ -131,8 +131,9 @@ private theorem concrete_sum_eq (r : Fin 4) (q : Bool) :
     norm_num
 
 /-- Concrete full distributed judgment (`ImplementsAll`, `Completes`, and
-`CanCompleteFromEveryPrefix`) for the 4-rank × 2-column fixture. -/
-theorem concrete_ring_judgments :
+`CanCompleteFromEveryPrefix`) for the 4-rank × 2-column fixture, carrying A24
+(`t08_ring_wait_acquire`) shared with `ring_implements_all` and `ring_completes`. -/
+theorem concrete_ring_judgments (hA24 : Assumption.t08_ring_wait_acquire) :
     ImplementsAll (launch putCellWrites concreteVals) cleanInit
       (fun f =>
         (∀ (r : Fin 4) (q : Bool),
@@ -150,9 +151,9 @@ theorem concrete_ring_judgments :
           ∀ p : Addr, HB (launch putCellWrites concreteVals) f.history p iProd iOut)) ∧
     Completes (launch putCellWrites concreteVals) cleanInit ∧
     CanCompleteFromEveryPrefix (launch putCellWrites concreteVals) cleanInit := by
-  have hImp := ring_implements_all (w := putCellWrites) (vals := concreteVals) cleanInit_cleared cleanInit_k21Env
+  have hImp := ring_implements_all (w := putCellWrites) (vals := concreteVals) cleanInit_cleared cleanInit_k21Env hA24
   refine ⟨⟨hImp.1, fun sched final run done_ => ?_⟩,
-    ring_completes cleanInit_cleared cleanInit_k21Env,
+    ring_completes cleanInit_cleared cleanInit_k21Env hA24,
     ring_can_complete_from_every_prefix cleanInit_cleared cleanInit_k21Env⟩
   obtain ⟨hOut, hFrame⟩ := ring_gemm_reduce_scatter putCellWrites concreteA concreteB cleanInit
     cleanInit_cleared cleanInit_k21Env run done_
@@ -161,11 +162,38 @@ theorem concrete_ring_judgments :
   · rw [(hOut r q).2, concrete_sum_eq r q]
   · rw [hFrame neighborAddr neighbor_not_written]; simp [cleanInit]
 
+/-- Closed (zero-premise, no A24) concrete witness for `ring_gemm_reduce_scatter` (row 179):
+exhibits a completed run of the 4-rank × 2-column fixture from cleared flags (via
+`ring_can_complete_from_every_prefix`) on which `ring_gemm_reduce_scatter` yields all 8 final
+S3 `bf16` output cells equal to `expectedOut r q` (`98, 126, 122, 158, 146, 190, 170, 222`)
+and preserves the untouched neighbor cell at `42`. -/
+theorem concrete_ring_gemm_reduce_scatter :
+    ∃ sched final,
+      Run (launch putCellWrites concreteVals) ((launch putCellWrites concreteVals).initial cleanInit) sched final ∧
+      Complete final ∧
+      (∀ (r : Fin 4) (q : Bool),
+        final.mem.cell (outAddr r q) = .of .bf16 (some (expectedOut r q))) ∧
+      final.mem.cell neighborAddr = .of .nat 42 := by
+  obtain ⟨sched, final, run, done_⟩ :=
+    ring_can_complete_from_every_prefix (w := putCellWrites) (vals := concreteVals)
+      cleanInit_cleared cleanInit_k21Env [] _ (.nil _)
+  obtain ⟨hOut, hFrame⟩ := ring_gemm_reduce_scatter putCellWrites concreteA concreteB cleanInit
+    cleanInit_cleared cleanInit_k21Env run done_
+  refine ⟨sched, final, run, done_, fun r q => ?_, ?_⟩
+  · rw [(hOut r q).2, concrete_sum_eq r q]
+  · rw [hFrame neighborAddr neighbor_not_written]; simp [cleanInit]
+
+/-- Closed (zero-premise, no A24) concrete witness for `ring_can_complete_from_every_prefix`
+(row 182): every reachable prefix of the 4-rank × 2-column fixture can complete. -/
+theorem concrete_ring_can_complete :
+    CanCompleteFromEveryPrefix (launch putCellWrites concreteVals) cleanInit :=
+  ring_can_complete_from_every_prefix cleanInit_cleared cleanInit_k21Env
+
 /-- Concrete witness of a completed run whose 8 final S3 `bf16` output cells hold
 the S7 real-valued sums (`98, 126, 122, 158, 146, 190, 170, 222`, all BF16-representable;
 dtype-erased S3 real semantics, no floating-point rounding claim) and whose untouched
-neighbor stays `42`. -/
-theorem concrete_completed_readback :
+neighbor stays `42`, carrying A24 (`t08_ring_wait_acquire`) shared with `ring_completes`. -/
+theorem concrete_completed_readback (hA24 : Assumption.t08_ring_wait_acquire) :
     ∃ sched final,
       Run (launch putCellWrites concreteVals) ((launch putCellWrites concreteVals).initial cleanInit) sched final ∧
       Complete final ∧
@@ -178,7 +206,7 @@ theorem concrete_completed_readback :
       final.mem.cell (outAddr ⟨3, by decide⟩ Bool.false) = .of .bf16 (some 170) ∧
       final.mem.cell (outAddr ⟨3, by decide⟩ Bool.true)  = .of .bf16 (some 222) ∧
       final.mem.cell neighborAddr = .of .nat 42 := by
-  obtain ⟨hImp, ⟨sched, final, run, done_, _⟩, _⟩ := concrete_ring_judgments
+  obtain ⟨hImp, ⟨sched, final, run, done_, _⟩, _⟩ := concrete_ring_judgments hA24
   obtain ⟨hOut, hFrame, _⟩ := hImp.2 sched final run done_
   exact ⟨sched, final, run, done_,
     by simpa [expectedOut] using hOut ⟨0, by decide⟩ Bool.false,
@@ -337,18 +365,98 @@ theorem concrete_stale_flag_negative :
   exact stale_inFlag_allows_early_ring putCellWrites concreteVals staleInit 99 101 hFlag hS0 hS1
 
 #axiomsClean concrete_ring_judgments
+#axiomsClean concrete_ring_gemm_reduce_scatter
+#axiomsClean concrete_ring_can_complete
 #axiomsClean concrete_completed_readback
 #axiomsClean concrete_initial_blocked
 #axiomsClean concrete_stage0_no_early_initiate
 #axiomsClean concrete_counter1_blocked
 #axiomsClean concrete_stale_flag_negative
 
+/--
+info: Trust assumptions used by concrete_ring_judgments:
+  t08_ring_wait_acquire (semantic source)
+-/
+#guard_msgs in
 #print_trust_assumptions concrete_ring_judgments
+
+/--
+info: Trust assumptions used by concrete_ring_gemm_reduce_scatter:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions concrete_ring_gemm_reduce_scatter
+
+/--
+info: Trust assumptions used by concrete_ring_can_complete:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions concrete_ring_can_complete
+
+/--
+info: Trust assumptions used by concrete_completed_readback:
+  t08_ring_wait_acquire (semantic source)
+-/
+#guard_msgs in
 #print_trust_assumptions concrete_completed_readback
+
 #print_trust_assumptions concrete_initial_blocked
 #print_trust_assumptions concrete_stage0_no_early_initiate
 #print_trust_assumptions concrete_counter1_blocked
 #print_trust_assumptions concrete_stale_flag_negative
 
 end
+
+/-! ### Pinned trust prints of the seven T08 sign rows (rows 179–185, #1800) -/
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoff.ring_gemm_reduce_scatter:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoff.ring_gemm_reduce_scatter
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoff.ring_implements_all:
+  t08_ring_wait_acquire (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoff.ring_implements_all
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoff.ring_completes:
+  t08_ring_wait_acquire (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoff.ring_completes
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoff.ring_can_complete_from_every_prefix:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoff.ring_can_complete_from_every_prefix
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoff.no_early_ring_before_counter:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoff.no_early_ring_before_counter
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoff.no_early_k21_before_delivery:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoff.no_early_k21_before_delivery
+
+/--
+info: Trust assumptions used by VeriTile.Bench.T08.RingHandoff.stale_inFlag_allows_early_ring:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Bench.T08.RingHandoff.stale_inFlag_allows_early_ring
+
 end VeriTile.Tests.T08RingHandoff

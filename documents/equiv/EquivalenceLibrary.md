@@ -21,10 +21,10 @@ are not signed as roots of their own (#240 F-S2 (a), #241, #244 V18-S2 (a)), so 
 guarded only by its restatement in the regression target.
 
 "Signed" means the statement has a row in `documents/dist/FrozenStatements.tsv`;
-"unsigned" means the owner has not signed it yet. `fusion`, `tiling` and
-`Chunked.overlap` are signed in the staging module `VeriTile.Staging.Equiv.EquivLibSpec`;
-their move to a main target (#1547) keeps every name, so it leaves this table and the
-regression target unchanged.
+"unsigned" means the owner has not signed it yet. The signed `fusion` and `tiling`
+are in `VeriTile.Equiv.Fusion`, and `Chunked.overlap` is in
+`VeriTile.Equiv.Chunked`. The move from staging (#1547) preserves all
+declaration names, including the regression target's negative examples.
 
 **Floating-point reading** (owner, #242 option (a), owner list 34, 2026-12-15). In V0
 floating-point arithmetic is exact: `ComputeDType.eraseDType` maps `.fp32` to `.real`,
