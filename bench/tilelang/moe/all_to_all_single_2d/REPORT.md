@@ -22,7 +22,7 @@ Pinned TileScale (`71e71457d40ed6e6a2dad297936bfdbff21d104b`, API pin) has no `a
 TileScale front-end admission (`#1606`, lowering parsed `tilescale { ... }` communication calls inside `Program.accepted`) is owner-deferred. Therefore:
 
 1. Both `@T.prim_func` factories (`all_to_all_single_2d_send` and `cp_from_recv_buf`) are quoted verbatim through the public `tilescale { ... }` parser in [Kernels.lean](Kernels.lean) (`sendProgram`, `recvProgram`), checked for exact Python AST correspondence and `71e71457` call conventions against [all_to_all_single_2d_tilescale.py](all_to_all_single_2d_tilescale.py) by [check_sources.py](check_sources.py) (with 8 single-edit rejection controls), and checked against the E-TS5 noncoherent-load gate (`programs_noncoherent_ok`).
-2. The S4 distributed `Launch` (`launchCfg` / `launch` in [Kernels.lean](Kernels.lean)) is a **hand-written transcription** checked against [all_to_all_single_2d_tilescale.py](all_to_all_single_2d_tilescale.py) and tied to the parsed AST calls through kernel-proved theorems `parsed_sync_calls_lower` and `put_block_lowers_to_plain_ld_st` (zero `#guard`-only claims).
+2. The S4 distributed `Launch` (`launchCfg` / `launch` in [Kernels.lean](Kernels.lean)) is a **hand-written transcription**, reviewed by hand against [all_to_all_single_2d_tilescale.py](all_to_all_single_2d_tilescale.py); [check_sources.py](check_sources.py) checks the `tilescale { ... }` quotations against that file, and kernel-proved theorems `parsed_sync_calls_lower` and `put_block_lowers_to_plain_ld_st` tie the quoted calls to the emitted events (zero `#guard`-only claims).
 
 ## Data flow matching D1
 
@@ -65,7 +65,7 @@ All primitive readings refer to [PrimitiveSources.md §5.5](../../../../document
 
 ## Scope limits and deferred work
 
-- **Owner-deferred TileScale admission (`#1606`):** `launchCfg` is a hand-written S4 transcription checked against [all_to_all_single_2d_tilescale.py](all_to_all_single_2d_tilescale.py) by [check_sources.py](check_sources.py) and tied to the parsed `T.st`/`T.wait_eq`/`T.put_block` calls by AST inspection; automated lowering from `tilescale { ... }` to `Dist.Launch` awaits `#1606`.
+- **Owner-deferred TileScale admission (`#1606`):** `launchCfg` is a hand-written transcription, reviewed by hand against [all_to_all_single_2d_tilescale.py](all_to_all_single_2d_tilescale.py); [check_sources.py](check_sources.py) checks the `tilescale { ... }` quotations against that file, and `parsed_sync_calls_lower` / `put_block_lowers_to_plain_ld_st` tie the quoted calls to the emitted events. Automated lowering from `tilescale { ... }` to `Dist.Launch` awaits `#1606`.
 - **Single-node peer-visible memory (E-TS1, A8):** TileScale peer operations cover intra-node CUDA IPC/VMM peer-visible allocations only, and cross-GPU system-scope atomics require platform support A8 (`p2p_native_atomic_supported`).
 - **CTA-level abstraction (A5(a)):** `launch` models one CTA per `(s, d)` route (`NUM_SM = W`), with each `T.put_block` lowered to sequential per-cell plain load/store emissions; intra-CTA thread interleavings around `T.sync_threads()` (A5(a)) and `NUM_SM < W` multi-peer loops are not modeled here.
 - **Single-call scope and dtype erasure:** single-call execution from cleared flags (`FreshFlags`); no floating-point arithmetic is performed (BF16 payload copy is observed through dtype-erased real projections).
