@@ -810,6 +810,7 @@ globs = [
   "tests.lean.dist.M6Carryover",
   "tests.lean.dist.M6SilentDeadlock",
   "tests.lean.dist.IssuerCompletionLitmus",
+  "tests.lean.dist.LitmusTileLang",
   "tests.lean.dist.LitC06Run",
   "tests.lean.dist.ShmemSyncGuard",
   "tests.lean.dist.JudgmentBridge",
