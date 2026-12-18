@@ -42,8 +42,7 @@ theorem elected_participates {W : Nat} (q : Delivered.Route W) {h : History} {j 
     Participates h j (GridSignals.elected q.1 q.2) :=
   ⟨Params.ctaOf q, rfl, fence⟩
 
-/-- Unsigned interpretation of the optional reading for the K6
-NBI / CTA fence / elected SET pattern. This is the sole order premise.
+/-- K6 interpretation of A25 for the NBI / CTA fence / elected SET pattern. This is the sole order premise.
 A successful delivery has to name the original issue ticket. -/
 def fenced_nbi_delivery_before_same_pe_update (h : History) : Prop :=
   ∀ (i j k : Nat) (a b caller : Agent) (t : Transfer) (word : Addr) (value pe : Nat),
@@ -56,13 +55,11 @@ def fenced_nbi_delivery_before_same_pe_update (h : History) : Prop :=
     word.space = .global pe → (∃ p ∈ t.dst, p.space = .global pe) →
     ∃ d < k, h[d]? = some (.delivered a t i)
 
-/-- The owner's signature is pending. Attach metadata to the actual
-production premise here and in importing clients. At sign-off replace this local
-attribute with the signed registration. -/
+/-- Owner list 45 item 14 (#1799). Optional K6 reading, registered once. -/
 def fenceMetadata (h : History) : TrustAssumption where
   name := `fenced_nbi_delivery_before_same_pe_update
   statement := fenced_nbi_delivery_before_same_pe_update h
-  sourceOrRationale := "Unsigned #1799. E-NV1 and E-NV3 disagree on fence ordering."
+  sourceOrRationale := "PrimitiveSources.md §7 A25"
   affectedKernels := ["K6"]
   assumptionClass := .semanticSource
 
