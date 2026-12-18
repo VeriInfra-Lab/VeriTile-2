@@ -64,6 +64,7 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest scripts.test_benchmark_assignment"
           "python3 -B -m unittest scripts.test_jit_correspondence"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py"
+          "python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset/check_sources.py --self-test"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_aligned_indices.py"
           "python3 -B -m unittest scripts.test_d2_aligned_repair"
           "python3 -B -m unittest scripts.test_a14_variants"
@@ -175,6 +176,7 @@ else
             "python3 -B bench/nanogpt/linear/triton/test_source.py"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check"
             "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test"
+            "python3 -B bench/tilelang/moe/moe_reduce_rs/check_sources.py --self-test"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"
@@ -364,6 +366,7 @@ else
              "lake build tests.lean.tilelang.ScaleMultimem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.tilelang.NoncoherentCheck"
+             "lake build TileScaleMoEReduceRS"
              "lake build tests.lean.GridAtomicVacuity"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
@@ -371,6 +374,7 @@ else
              "lake build tests.lean.dist.StepCommDelivery"
              "lake build tests.lean.dist.StepCommSim"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
+             "lake build tests.lean.dist.ReductionOrderPrototype"
              "lake build tests.lean.Dist.Protocol.AtomicAccumulate"
              "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments tests.lean.equiv.GridTiles"
                "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenDist tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenAccessSymm tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
@@ -379,6 +383,7 @@ else
              "lake build bench.equiv.ag_gemm_overlap.SeqLaunch bench.equiv.ag_gemm_overlap.SeqProof bench.equiv.ag_gemm_overlap.Equiv bench.equiv.ag_gemm_overlap.T07ChunkedLink tests.lean.equiv.AgGemmOverlap tests.lean.equiv.T07ChunkedOverlap"
              "lake build EquivSoftmaxFusion tests.lean.equiv.SoftmaxFusion"
              "lake build EquivGemmRsOverlap tests.lean.equiv.GemmRsOverlap"
+             "lake build EquivGemmParams tests.lean.equiv.GemmParams"
              "lake build tests.lean.equiv.Regression"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
@@ -557,6 +562,7 @@ else
   commands+=("lake build NanoGPTCrossEntropy")
   commands+=("lake build NanoGPTGenerateTopK")
   commands+=("lake build NanoGPTGenerateSample")
+  commands+=("lake build TileScaleAllToAllVdev2DOffset")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do

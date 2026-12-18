@@ -1479,9 +1479,11 @@ were open in the first form of this block; the user decided each on
 
 ## 7. Named assumptions
 
-These entries and the separate translation-correctness entry N5′
-(`documented_atomic_update_lowering`, #43 and #608) are registered in
-`VeriTile/Dist/Assumptions.lean`. N5′ is narrowed by #82 (S3); see
+All entries except A25 are registered in `VeriTile/Dist/Assumptions.lean`,
+including the translation-correctness entry N5′
+(`documented_atomic_update_lowering`, #43 and #608). A25 is registered once by a
+`trust_assumption` attribute in `bench/dist/K6FenceReading.lean`.
+N5′ is narrowed by #82 (S3); see
 "Atomic updates (N5′)" below. Import
 `VeriTile.Dist.Meta.PrintTrustAssumptions` and run `#print_trust_assumptions T`
 to see the names and classes of the registered assumptions reached from
@@ -2462,6 +2464,19 @@ In plain words: in all four T08 single-node repaired ring launches — the fixed
 | Event interface | None of its own. In Lean, `Assumption.t08_ring_wait_acquire` is an `opaque … : Prop` premise `_hA24` of seven theorems across the four launches: `RingHandoff.ring_implements_all` (row 180) and `RingHandoff.ring_completes` (row 181) in `bench/dist/tutorials/T08/Proofs/RingHandoff.lean`, `RingHandoffOwnRank.ring_implements_all_ownRank` and `RingHandoffOwnRank.ring_completes_ownRank` in `bench/dist/tutorials/T08/Proofs/RingHandoffOwnRank.lean` (#1794), `RingHandoffN.ringN_implements_all` and `RingHandoffN.ringN_completes` in `bench/dist/tutorials/T08/Proofs/RingHandoffN.lean` (#1813), and `repairedRing_launch_correct` in `bench/dist/tutorials/T08/Proofs/K21RepairedRingProofs.lean` (#1859). As for A22 and A23, no proof step uses its content: in the three model launches, `waitRedEmit` is a `.wait` with `.shmem .acquire` that the signed `Mode.Pairs` reading pairs with the `.shmem .release` completion bump of `ringTransfer` under `.global`/`.ownRank` (`ring_drf`/`ring_hb`, `ring_drf_ownRank`/`ring_same_rank_hb_ownRank`/`ring_hop_hb_ownRank`, and `ringN_drf`/`ringN_hb`); in `repairedRingLaunch`, the compiled `signal_wait_until` is a `.wait` with `.shmem .acquire` on `redFlagAddr r s` that `Mode.Pairs` pairs with the `.shmem .release` completion (`.set 1`) of `flatRingTransfer` under `.ownRank`. The premise makes the dependency visible: `#print_trust_assumptions` reports `t08_ring_wait_acquire` on those seven theorems (and `none` on the remaining five theorems of each model launch). |
 
 In Lean, `Assumption.t08_ring_wait_acquire` is registered as an `opaque … : Prop`; rows 180 (`ring_implements_all`) and 181 (`ring_completes`), their fixed `N = 4` `.ownRank` companions `ring_implements_all_ownRank` and `ring_completes_ownRank` (#1794), their symbolic-`N` counterparts `ringN_implements_all` and `ringN_completes` (#1813), and the compiled-body launch theorem `repairedRing_launch_correct` (#1859) take it as an explicit premise, while rows 179 and 182–185 (and their five `.ownRank` and five symbolic-`N` counterparts) do not. Its frozen definition row (`37361280…0e16`, the shared hash of opaque `Prop` assumptions) comes with the owner-signed commit, as A22's came with the D4 sign commit. A24 adds no row of section 5 and moves no row between treatments.
+
+### A25 `fenced_nbi_delivery_before_same_pe_update`
+
+| Field | Value |
+| --- | --- |
+| Name | `fenced_nbi_delivery_before_same_pe_update` |
+| Class | semantic source |
+| Status | Optional. Owner approval on 2026-12-17 (list 45 item 14, #1799, 甲) covers this text and both [K6 definitions](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1799#issuecomment-7808264361). Statement SHA-256 `700bea6366f4fec0d90ee257f50fe48e7d97112bc278e14e0938fe1dd1487938`. |
+| Statement | An opt-in reading of a same-thread NVSHMEM sequence at the version-of-record 3.6.5. Consider a non-blocking put P, a call F to nvshmem_fence, and a later update U to a symmetric data object. For a CTA-collective put or fence, each participating thread counts as an issuer of that operation under D4 and D7. Participation must be established at the particular put and fence occurrences. If the same issuing thread posts P before F and U after F, and P and U target the same PE, then P's delivery at that PE precedes the effect of U there. This includes an update by signal_op. The ordering concerns delivery at that PE only. In the K6 model a put targets one PE and the whole transfer is delivered as a unit. F need not complete P before returning. This premise supplies no edge between issuing threads, no CTA barrier, no remote reader acquire, no ordering to another PE and no guarantee of progress. |
+| Source or rationale | NVSHMEM 3.6.5, E-NV1 and E-NV3 (L-NV10) disagree. D1 remains the default. |
+| Affected kernels | K6 only, two-barrier history at the elected SET (#2034). |
+| Beyond documentation | E-NV1 supports this order, while E-NV3 denies it for non-blocking puts. The premise is explicit in the K6 client. It supplies no remote acquire. |
+| Event interface | No new step. The transparent history predicate `VeriTile.Bench.K6FenceReading.fenced_nbi_delivery_before_same_pe_update` uses `Participates` at the CTA fence. In `completed_deliveries` the matching delivery precedes the elected SET. The earlier FP8 signal is outside this result. |
 
 ## 8. Counts
 

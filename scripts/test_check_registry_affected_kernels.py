@@ -86,6 +86,7 @@ class RegistryMutationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.document = (reg.ROOT / reg.PRIMITIVE_SOURCES).read_bytes().decode("utf-8")
+        cls.client = (reg.ROOT / reg.K6_CLIENT).read_text(encoding="utf-8")
         cls.assumptions = (reg.ROOT / reg.ASSUMPTIONS_LEAN).read_text(encoding="utf-8")
         cls.graph = reg.build_call_graph(reg.ROOT)
 
@@ -103,7 +104,7 @@ class RegistryMutationTests(unittest.TestCase):
         target = "The property belongs to the platform and does not follow from the string `sys`"
         mutated = self.document.replace(target, target + " ", 1)
         self.assertNotEqual(mutated, self.document)
-        errs = reg.check_statement_hashes(mutated, self.assumptions)
+        errs = reg.check_statement_hashes(mutated, self.assumptions, self.client)
         self.assertTrue(any("A8" in e and "Statement SHA-256 mismatch" in e for e in errs), errs)
 
     def test_broken_a8_recorded_hash_pin_rejected(self) -> None:
@@ -111,20 +112,20 @@ class RegistryMutationTests(unittest.TestCase):
         bad_hash = ("0" if a8_hash[0] != "0" else "1") + a8_hash[1:]
         mutated = self.document.replace(a8_hash, bad_hash, 1)
         self.assertNotEqual(mutated, self.document)
-        errs = reg.check_statement_hashes(mutated, self.assumptions)
+        errs = reg.check_statement_hashes(mutated, self.assumptions, self.client)
         self.assertTrue(any("A8" in e and "recorded metadata hash pin" in e for e in errs), errs)
 
     def test_mutated_a14_main_block_rejected(self) -> None:
         target = "when one CTA's source path reaches a `dl.simt_exec_region`"
         mutated = self.document.replace(target, target.replace("reaches", "hits"), 1)
         self.assertNotEqual(mutated, self.document)
-        errs = reg.check_statement_hashes(mutated, self.assumptions)
+        errs = reg.check_statement_hashes(mutated, self.assumptions, self.client)
         self.assertTrue(any("A14" in e and "Statement SHA-256 mismatch" in e for e in errs), errs)
 
     def test_mutated_b3b_and_n5_blockquotes_rejected(self) -> None:
         mut_b3b = self.document.replace("Mere host submission or return,", "Mere host submission,", 1)
         self.assertNotEqual(mut_b3b, self.document)
-        errs_b3b = reg.check_statement_hashes(mut_b3b, self.assumptions)
+        errs_b3b = reg.check_statement_hashes(mut_b3b, self.assumptions, self.client)
         self.assertTrue(any("same_rank_current_stream_order" in e for e in errs_b3b), errs_b3b)
 
         mut_n5 = self.document.replace(
@@ -133,18 +134,62 @@ class RegistryMutationTests(unittest.TestCase):
             1,
         )
         self.assertNotEqual(mut_n5, self.document)
-        errs_n5 = reg.check_statement_hashes(mut_n5, self.assumptions)
+        errs_n5 = reg.check_statement_hashes(mut_n5, self.assumptions, self.client)
         self.assertTrue(any("N5" in e and "Statement SHA-256 mismatch" in e for e in errs_n5), errs_n5)
 
     def test_unpinned_section7_entry_rejected(self) -> None:
         injected = "\n### A99 `fake_unpinned_assumption`\n\n| Field | Value |\n| --- | --- |\n| Statement | Fake |\n"
         mutated = self.document.replace("\n## 8. Counts\n", injected + "\n## 8. Counts\n", 1)
-        errs = reg.check_statement_hashes(mutated, self.assumptions)
+        errs = reg.check_statement_hashes(mutated, self.assumptions, self.client)
         self.assertTrue(any("A99" in e and "missing Statement SHA-256 pin" in e for e in errs), errs)
+
+    def test_a25_requires_the_single_k6_attribute(self) -> None:
+        target = "fenced_nbi_delivery_before_same_pe_update"
+        attr = f"attribute [trust_assumption fenceMetadata] {target}"
+        for original, change in (
+            (attr, ""),
+            (attr, f"-- {attr}"),
+            (attr, attr.replace(target, "Participates")),
+            (attr, f"{attr}\n{attr}"),
+            ("namespace VeriTile.Bench.K6FenceReading", "namespace Elsewhere"),
+            (f"statement := {target} h", "statement := True"),
+            ("PrimitiveSources.md §7 A25", "PrimitiveSources.md §7 A24"),
+            ('affectedKernels := ["K6"]', 'affectedKernels := ["K6", "D3"]'),
+            ("assumptionClass := .semanticSource", "assumptionClass := .translationCorrectness"),
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(self.client.count(original), 1)
+                errors = reg.check_statement_hashes(
+                    self.document, self.assumptions, self.client.replace(original, change))
+                self.assertTrue(any("A25" in e for e in errors), errors)
+
+    def test_a25_pins_both_definition_bodies(self) -> None:
+        for name, original, change in (
+            ("Participates", "caller = .thread c 0 0", "caller = .thread c 0 1"),
+            ("fenced_nbi_delivery_before_same_pe_update", "i < j → j < k", "i ≤ j → j < k"),
+            ("Participates", ".release),.noValue⟩)\n\ntheorem elected_participates",
+             ".release),.noValue⟩)\n\n    ∨ True\n\ntheorem elected_participates"),
+        ):
+            with self.subTest(name=name, change=change):
+                self.assertEqual(self.client.count(original), 1)
+                errors = reg.check_statement_hashes(
+                    self.document, self.assumptions, self.client.replace(original, change))
+                self.assertTrue(any(f"A25: {name} source SHA-256 mismatch" in e for e in errors), errors)
+
+    def test_a25_rejects_renaming_and_duplicate_builtin(self) -> None:
+        name = "fenced_nbi_delivery_before_same_pe_update"
+        for field in ("### A25", "| Name |"):
+            text = self.document.replace(f"{field} `{name}`", f"{field} `other`")
+            errors = reg.check_statement_hashes(text, self.assumptions, self.client)
+            self.assertTrue(any("A25" in e for e in errors), errors)
+        duplicate = self.assumptions.replace(
+            "``Assumption.p2p_native_atomic_supported", f"``Assumption.{name}, ``Assumption.p2p_native_atomic_supported", 1)
+        errors = reg.check_statement_hashes(self.document, duplicate, self.client)
+        self.assertTrue(any("A25" in e and "built-in" in e for e in errors), errors)
 
     def test_missing_lean_registration_rejected(self) -> None:
         mutated_lean = self.assumptions.replace("``Assumption.p2p_native_atomic_supported", "``Assumption.removed_a8", 1)
-        errs = reg.check_statement_hashes(self.document, mutated_lean)
+        errs = reg.check_statement_hashes(self.document, mutated_lean, self.client)
         self.assertTrue(any("p2p_native_atomic_supported" in e and "missing from" in e for e in errs), errs)
 
     def test_reintroduced_not_checked_text_rejected(self) -> None:
@@ -198,7 +243,7 @@ class RegistryMutationTests(unittest.TestCase):
                     (tmp_root / reg.PRIMITIVE_SOURCES).write_text(mutated, encoding="utf-8")
                     (tmp_root / "VeriTile/Dist").mkdir(parents=True)
                     (tmp_root / reg.ASSUMPTIONS_LEAN).write_text(self.assumptions, encoding="utf-8")
-                    for rel in reg.VENDORED_MODULES.values():
+                    for rel in [reg.K6_CLIENT, *reg.VENDORED_MODULES.values()]:
                         dst = tmp_root / rel
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         dst.write_bytes((reg.ROOT / rel).read_bytes())

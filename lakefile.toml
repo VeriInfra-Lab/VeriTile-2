@@ -550,6 +550,7 @@ globs = [
   "tests.lean.equiv.T07ChunkedOverlap",
   "tests.lean.equiv.SoftmaxFusion",
   "tests.lean.equiv.GemmRsOverlap",
+  "tests.lean.equiv.GemmParams",
   "tests.lean.equiv.Regression",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
@@ -756,6 +757,7 @@ globs = [
   "tests.lean.dist.CountMonotoneVacuous",
   "tests.lean.dist.NonWordObservation",
   "tests.lean.dist.FetchAddObservation",
+  "tests.lean.dist.ReductionOrderPrototype",
   "tests.lean.dist.StepCommAbstractWriter",
   "tests.lean.dist.StepCommUnreachableStart",
   "tests.lean.dist.WordCounterCheck",
@@ -1183,3 +1185,15 @@ globs = ["bench.equiv.softmax_fusion.+"]
 [[lean_lib]]
 name = "EquivGemmRsOverlap"
 globs = ["bench.equiv.gemm_rs_overlap.+"]
+
+[[lean_lib]]
+name = "TileScaleMoEReduceRS"
+globs = ["bench.tilelang.moe.moe_reduce_rs.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllVdev2DOffset"
+globs = ["bench.tilelang.moe.all_to_all_vdev_2d_offset.+"]
+
+[[lean_lib]]
+name = "EquivGemmParams"
+globs = ["bench.equiv.gemm_params.+"]

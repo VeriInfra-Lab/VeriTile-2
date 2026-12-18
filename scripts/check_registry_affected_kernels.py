@@ -13,12 +13,13 @@ Verifies three properties of ``documents/dist/PrimitiveSources.md``:
    match the live AST trace byte for byte.
 2. **SHA-256 hash pins for every signed assumption Statement in §7:**
    Discovers every ``### `` assumption entry in ``## 7. Named assumptions``
-   (A1-A24, both B3(b) entries, and N5'), verifies that every entry has a pinned
+   (A1–A25, both B3(b) entries, and N5'), verifies that every entry has a pinned
    SHA-256 digest matching its unmodified Statement text, verifies that the
    digest recorded in the entry's metadata (``Status``, ``Text identity``, or
    header line, never inside ``Statement``) matches the pinned digest, and
-   verifies that every §7 assumption is registered in
-   ``VeriTile/Dist/Assumptions.lean`` (``builtinTrustAssumptionDeclarations``).
+   checks both A25 definition sources and the K6 client attribute in ``bench/dist/K6FenceReading.lean``.
+   A25 has no ``Assumptions.lean`` entry. Every other §7 assumption must appear
+   in ``VeriTile/Dist/Assumptions.lean`` (``builtinTrustAssumptionDeclarations``).
 3. **Closure of the §10 "Not checked" list:**
    Checks that the stale text-search disclaimer and unowned "Not checked in this
    revision:" paragraph are gone and that the §10 closure table assigns an
@@ -35,9 +36,15 @@ from pathlib import Path
 import re
 import sys
 
+if __package__:
+    from .bench.audit_source import _LEAN_DECLARATION, _lean_namespace_at, lean_code_mask
+else:
+    from bench.audit_source import _LEAN_DECLARATION, _lean_namespace_at, lean_code_mask
+
 ROOT = Path(__file__).resolve().parents[1]
 PRIMITIVE_SOURCES = "documents/dist/PrimitiveSources.md"
 ASSUMPTIONS_LEAN = "VeriTile/Dist/Assumptions.lean"
+K6_CLIENT = "bench/dist/K6FenceReading.lean"
 
 # Vendored pinned Triton-distributed benchmark and helper sources in bench/dist/.
 # reduce_scatter_mesh_fixed.py is the full vendored reduce_scatter.py with only
@@ -133,6 +140,8 @@ STATEMENT_HASHES: dict[str, str] = {
     "A23": "932183726e1633beafdae7c04e9b8d1225cecbbc5e63ed995727e880148538af",
     # T08 (#1800 / #1794 / #1813 / #1859): signed by the owner on 2026-12-17 (owner list 45 item 12); drafted under owner list 39 item 20, T08 option (b); widened per owner list 42 item 8 (a), owner list 43 item 10 option (a), and owner list 45 item 12 D1 (a)).
     "A24": "356a3d1878436de0295e602c558980ec6d029b0813534ad5bea20b02ab9a1249",
+    # K6 (#1799 / #2034): owner list 45 item 14 (甲) covers the text and both definitions.
+    "A25": "700bea6366f4fec0d90ee257f50fe48e7d97112bc278e14e0938fe1dd1487938",
 }
 
 A14_SUBCLAUSES: tuple[tuple[str, str, str], ...] = (
@@ -569,7 +578,63 @@ def _registered_lean_assumptions(assumptions_lean: str) -> set[str]:
     return set(re.findall(r"``Assumption\.(\w+)", block))
 
 
-def check_statement_hashes(document: str, assumptions_lean: str) -> list[str]:
+# #1799, 甲. Source pins permit a no-Lean gate. The independent elaborated
+# hashes are recorded in documents/dist/FenceReadingProposal.md.
+A25_SOURCES = {
+    "Participates": "76c2c2e3e436caa8b9793b456a24d607734e33803b22b96692f426010935a028",
+    "fenced_nbi_delivery_before_same_pe_update":
+        "07cb7c739d2a1e1778472ccc443a30f5bf4d0b87f2a0aab627f09754638197c6",
+}
+
+
+def _check_a25(heading: str, body: str, client: str, registered: set[str]) -> list[str]:
+    """A25 is a single attribute on the K6 history predicate, outside the built-in list."""
+    name = "fenced_nbi_delivery_before_same_pe_update"
+    if (heading != f"### A25 `{name}`"
+            or re.findall(r"^\| Name \| (.*) \|$", body, re.M) != [f"`{name}`"]):
+        return ["A25: expected the K6 history predicate in the heading and Name cell"]
+    if name in registered:
+        return ["A25: the K6 attribute must not also be registered as a built-in"]
+
+    # Pin the declaration and its attribute together. The mask preserves offsets
+    # while excluding comments and string literals from the command search.
+    code = lean_code_mask(client)
+    # Use the next command as the boundary. A blank line inside a body
+    # cannot hide a continuation. Hash the unmasked source, excluding
+    # inter-declaration whitespace and comments such as the next docstring.
+    command = re.compile(_LEAN_DECLARATION, re.M)
+    for declaration, digest in A25_SOURCES.items():
+        found = list(re.finditer(rf"^def {re.escape(declaration)}\b", code, re.M))
+        if len(found) != 1 or _lean_namespace_at(code, found[0].start()) != ("VeriTile.Bench.K6FenceReading",):
+            return [f"A25: expected one definition of {declaration} in the K6 namespace"]
+        following = command.search(code, found[0].end())
+        end = len(code[:following.start() if following else None].rstrip())
+        source = client[found[0].start():end]
+        actual = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        if actual != digest:
+            return [f"A25: {declaration} source SHA-256 mismatch (got {actual}, expected {digest})"]
+
+    defs = list(re.finditer(r"^def fenceMetadata\b", code, re.M))
+    if len(defs) != 1 or len(re.findall(r"\btrust_assumption\b", code)) != 1:
+        return [f"A25: expected one fenceMetadata registration in {K6_CLIENT}"]
+    start = defs[0].start()
+    if _lean_namespace_at(code, start) != ("VeriTile.Bench.K6FenceReading",):
+        return ["A25: fenceMetadata is outside the K6 namespace"]
+    expected = f"""def fenceMetadata (h : History) : TrustAssumption where
+  name := `{name}
+  statement := {name} h
+  sourceOrRationale := "PrimitiveSources.md §7 A25"
+  affectedKernels := ["K6"]
+  assumptionClass := .semanticSource
+
+attribute [trust_assumption fenceMetadata] {name}
+"""
+    if not client.startswith(expected, start):
+        return [f"A25: unexpected metadata or attribute target in {K6_CLIENT}"]
+    return []
+
+
+def check_statement_hashes(document: str, assumptions_lean: str, k6_client: str) -> list[str]:
     """Verify SHA-256 pins and Lean registrations for every §7 assumption."""
     errors: list[str] = []
     seen_keys: set[str] = set()
@@ -583,7 +648,9 @@ def check_statement_hashes(document: str, assumptions_lean: str) -> list[str]:
             continue
         seen_keys.add(key)
 
-        if lean_name not in registered:
+        if key == "A25":
+            errors.extend(_check_a25(heading, body, k6_client, registered))
+        elif lean_name not in registered:
             errors.append(f"{heading}: Lean assumption {lean_name!r} missing from {ASSUMPTIONS_LEAN}")
 
         if key not in STATEMENT_HASHES:
@@ -710,7 +777,7 @@ def check_all(root: Path = ROOT) -> list[str]:
     graph = build_call_graph(root)
     return (
         check_affected_kernels(document, graph)
-        + check_statement_hashes(document, assumptions_lean)
+        + check_statement_hashes(document, assumptions_lean, (root / K6_CLIENT).read_text(encoding="utf-8"))
         + check_not_checked_closure(document)
     )
 
