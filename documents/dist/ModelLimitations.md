@@ -89,3 +89,63 @@ Vocabulary as in [LitmusTable.md](LitmusTable.md) and
   the same int32 word. Peer virtual aliases, platform support and compiled
   binaries remain unchecked. This gives no kernel correctness claim and
   leaves the relaxed head stores (`DD:511, 740`, G2) open.
+
+## ML3. Standalone `signal_op` executes synchronously in program order (`Fire.bump`)
+
+- **Decision.** Owner list 45 item 17, 2026-12-17, on
+  [#1654](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1654) (DL-38):
+  option B. Keep `Fire.bump` synchronous without changing frozen core
+  semantics; tighten the region-free elected-signal (2B) front-end guard in
+  [`Segments.lean`](../../VeriTile/Dist/Frontend/TritonDist/Segments.lean) so
+  every non-final 2B `signal_op` requires `libshmem_device.quiet()` before the
+  closing CTA `__syncthreads()` or cooperative `barrier_on_this_grid` and
+  before any subsequent `signal_op`, while keeping a single terminal
+  `signal_op` accepted as in T04 K6.
+- **What the model does.**
+  - [`Shmem.lean`](../../VeriTile/Dist/Frontend/TritonDist/Shmem.lean)
+    (lines 157–162) lowers `.signalOp` directly to a non-transfer bump event
+    `Result.event (.bump ⟨.word word, op, value, .shmem .release⟩)` rather than
+    an asynchronous `Transfer`.
+  - [`Exec.lean`](../../VeriTile/Dist/Exec.lean) (lines 143–146) executes
+    `Fire.bump` immediately against `s.mem` via `bumpMem`, leaves `s.pending`
+    unchanged, and appends `.issued a x` to `s.history`. Because standalone
+    `signal_op` never enters `s.pending`, `PendingFence` cannot reorder two
+    standalone `signal_op` updates issued by one agent.
+  - [`HB.lean`](../../VeriTile/Dist/HB.lean) (line 139) places same-agent
+    emissions in program order (`DirectHB`), so two unquieted, unfenced
+    standalone `signal_op` updates by one agent to the same word execute in
+    program order only and cannot race or reorder.
+- **Direction and NVSHMEM specification.** Here the model is strictly stronger
+  than NVSHMEM 3.6.5 (same direction as ML1). In
+  [PrimitiveSources.md](PrimitiveSources.md), E-NV10 and E-NV12 record only
+  `nvshmemx_signal_op` atomicity ("atomically updates `sig_addr` with `signal`
+  using operation `sig_op` on the specified PE"), E-NV1–E-NV3 record
+  `nvshmem_fence`, `nvshmem_quiet`, and the NVSHMEM 3.6.5 memory-ordering
+  rules, and E-NV8 quotes NVSHMEM 3.6.5 `nvshmem_put_signal`: *"Without a
+  memory-ordering operation, there is no implied ordering between the signal
+  update of a put-with-signal routine and another data transfer."* Under the
+  documentation rule of [PrimitiveSources.md](PrimitiveSources.md) §1 (no
+  unstated guarantee holds), NVSHMEM 3.6.5 states no ordering between two
+  remote signal updates from one PE to the same word (nor between an unquieted
+  `signal_op` and a subsequent `putmem_signal_*`) without an intervening
+  `nvshmem_fence` or `nvshmem_quiet`.
+- **Front-end guard (option B).** On the region-free elected-signal (2B) path
+  (`threadZeroStatements` / `checkElectedReleaseExit` in
+  [`Segments.lean`](../../VeriTile/Dist/Frontend/TritonDist/Segments.lean)),
+  every non-final `signal_op` requires `libshmem_device.quiet()` followed by a
+  closing CTA `__syncthreads()` or cooperative `barrier_on_this_grid` before
+  any subsequent CTA work or subsequent `signal_op`, and a single 2B elected
+  branch may issue at most one `signal_op` per execution path. A single
+  terminal `signal_op` stays accepted whether bare (as in T04 K6) or followed
+  only by a closing CTA `__syncthreads()` or cooperative
+  `barrier_on_this_grid` with no subsequent CTA work or elected branch. A13
+  reading 3
+  ([`CheckedLaneScope.lean`](../../VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean))
+  already requires `quiet()` and a closing barrier after each elected signal
+  branch; plain CTA `signal_op` calls outside 2B remain governed by the core
+  synchronous `Fire.bump` rule recorded here.
+- **Signed-row census (2026-12-17).** `0 / 334` signed rows in
+  [`FrozenStatements.tsv`](FrozenStatements.tsv) depend on the relative order
+  of two unquieted same-agent signal updates to the same word. Only Tutorial 04
+  K6 uses the 2B elected-signal path, and each K6 CTA issues a single terminal
+  `signal_op` per launch to its own `(peer, word)`.
