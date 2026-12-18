@@ -25,7 +25,7 @@ executes the compiled `moe_gather_ar_grouped_gemm_persistent_kernel` body (`d5Pe
 2. **Instance 2 (`P = 2, N_CHUNKS = 2, N = 4, K = 3, BK = 2`, scaled `hasScale = Bool.true`,
    `undefVal = 999`)**:
    - Full judgment suite + exact nonzero scaled `A * B * A_scale` numeric readbacks
-     (`cols 0..3 = 239, 389, 539, 689`) and exterior sentinel `73`.
+     (`cols 0..3 = 160, 262, 364, 466`) and exterior sentinel `73`.
 3. **Instance 3 (`P = 32, N_CHUNKS = 2, NUM_COMM_SM = 32, N = 64, K = 3, BK = 2`,
    `undefVal = 999`)**:
    - Full judgment suite + exact nonzero numeric readbacks (`cols 0, 63 = 95, 167`) and exterior
@@ -375,7 +375,7 @@ def cfg2 : PersistConfig :=
   mkPersistCfg 2 (by decide) Bool.true 3 2 (by decide) (by decide) (by decide) Bool.true
 
 noncomputable def sVal2 (r : Fin 2) (row : Nat) : ℝ :=
-  ((r.val + 2 * row + 2 : Nat) : ℝ)
+  ((2 ^ (r.val + row) : Nat) : ℝ)
 
 noncomputable def init2 : DistState :=
   mkPersistInit cfg2 gather1 expertOf1 aVal1 bVal1 sVal2 999
@@ -404,10 +404,10 @@ theorem d5_persist2_scaled_numeric_readback
       ((persistentUnifiedLaunch cfg2 putCellWrites).initial init2) sched final)
     (hcomp : Complete final) :
     (∀ dst : Fin 2,
-      final.mem.cell (outCell dst.val 0) = .of .bf16 (some (239 : ℝ)) ∧
-      final.mem.cell (outCell dst.val 1) = .of .bf16 (some (389 : ℝ)) ∧
-      final.mem.cell (outCell dst.val 2) = .of .bf16 (some (539 : ℝ)) ∧
-      final.mem.cell (outCell dst.val 3) = .of .bf16 (some (689 : ℝ))) ∧
+      final.mem.cell (outCell dst.val 0) = .of .bf16 (some (160 : ℝ)) ∧
+      final.mem.cell (outCell dst.val 1) = .of .bf16 (some (262 : ℝ)) ∧
+      final.mem.cell (outCell dst.val 2) = .of .bf16 (some (364 : ℝ)) ∧
+      final.mem.cell (outCell dst.val 3) = .of .bf16 (some (466 : ℝ))) ∧
     (∀ (r : Fin 2) (ch : Fin (chunkCount Bool.true)),
       final.mem.cell (cntCell r.val ch.val) = .of .int 0 ∧
       final.mem.cell (gemmDoneCell r.val ch.val) = .of .nat 1) ∧
