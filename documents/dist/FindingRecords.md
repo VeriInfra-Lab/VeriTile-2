@@ -6,8 +6,8 @@
 
 This document is the single unified finding-record catalogue covering **35** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **35** findings in the four signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, `observed failure`, signed through PR #1737; `source-read defect`, signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4)) and **0** pending owner. Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
 
-- For all **15** findings with a merged Lean negative theorem (`model counterexample`, classes `1a` and `1b`), pinned source lines are derived mechanically by `scripts/gen_finding_records.py` (zero hardcoded source line numbers): for all `1a` findings and for `1b` findings with a compiled typed body, device-side statement-to-pinned-line maps are derived from the selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored pinned upstream source file; companion host-level sites outside `@triton.jit` kernels (`N1`, `F05`, `F08`) are mapped from the vendored Python host AST (`python_host_ast`), and `F28` (D3 `.plainZero`, where the front end currently refuses the full D3 entry) plus `F31`, `F32`, `F33` (nanoGPT DDP gradient allreduce Q2(b)-excluded methods) are mapped from the vendored pinned Python AST (`python_ast`).
-- All **20** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`), lines are explicitly marked `manual_source_citation`.
+- For all **15** findings with a merged Lean negative theorem (14 `model counterexample`, classes `1a` and `1b`, plus 1 `observed failure` also backed by merged Lean negative theorem(s): F04), pinned source lines are derived mechanically by `scripts/gen_finding_records.py` (zero hardcoded source line numbers): for all `1a` findings, `F04`, and `1b` findings with a compiled typed body, device-side statement-to-pinned-line maps are derived from the selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored pinned upstream source file; companion host-level sites outside `@triton.jit` kernels (`N1`, `F05`, `F08`) are mapped from the vendored Python host AST (`python_host_ast`), and `F28` (D3 `.plainZero`, where the front end currently refuses the full D3 entry) plus `F31`, `F32`, `F33` (nanoGPT DDP gradient allreduce Q2(b)-excluded methods) are mapped from the vendored pinned Python AST (`python_ast`).
+- All **20** findings without a merged negative theorem (`undocumented reliance`, `observed failure` without a negative theorem, and `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`), lines are explicitly marked `manual_source_citation`.
 - Every cited Lean theorem, launch, and typed-body `def` is located live by content anchor (exact qualified namespace + declaration kind, or unique typed-body `def_name` + AST-matched statement) in its cited `.lean` file, and signed status is read directly from [`FrozenStatements.tsv`](FrozenStatements.tsv). Volatile `.lean` line numbers are omitted from committed artifacts so unrelated edits in cited `.lean` files do not churn the gate.
 
 ## What this catalogue does not establish
@@ -23,9 +23,9 @@ Totals: **35** findings in signed classes (`model counterexample`, `undocumented
 
 | DL-60 class | Class status | Count | Negative theorem? | In paper bug table? |
 | --- | --- | ---: | --- | --- |
-| `model counterexample` (`1a`: 4, `1b`: 11) | signed | 15 | yes (all 15) | yes |
+| `model counterexample` (`1a`: 3, `1b`: 11) | signed | 14 | yes (all 14) | yes |
 | `undocumented reliance` | signed | 14 | no | no (listed separately) |
-| `observed failure` | signed | 2 | no | yes |
+| `observed failure` | signed | 3 | 1 of 3 (F04; F26, F27 have none) | yes |
 | `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4); N6, N2, N3, N7) | signed | 4 | no (on `main`) | no (unless upgraded) |
 | **Total** | **35 signed + 0 pending owner = 35** | **35** | **15 with / 20 without** | **17 in bug table** |
 
@@ -48,7 +48,7 @@ Totals: **35** findings in signed classes (`model counterexample`, `undocumented
 | [F02](#f02) | K2 nvshmem_device_producer_all_gather_2d_put_block_kernel | `model counterexample` (1a; no reading) | yes | `typed_body_script` | `original_twoRank_race`, `original_not_drf` |
 | [N1](#n1) | K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel | `model counterexample` (1b; no reading (#1742, cb18ce073)) | yes | `typed_body_script+python_host_ast` | `t03_grid_host_signal_oob`, `k3_host_signal_oob` (+3) |
 | [N5](#n5) | K3/K4 all_gather_push_1d_kernel / all_gather_push_2d_kernel | `model counterexample` (1b; no reading (#1742, cb18ce073)) | yes | `typed_body_script` | `t03_underthreaded_pe0_early_return`, `t03_underthreaded_doublebuf_stuck` (+3) |
-| [F04](#f04) | K8 _quant_kernel | `model counterexample` (1a; no reading (memory safety / frame preservation)) | yes | `typed_body_script` | `quant_host_stores_past_out_scale`, `quant_stores_past_out_scale` (+3) |
+| [F04](#f04) | K8 _quant_kernel | `observed failure` (t04-fp8-001 (gpu-results 9486970d3; also model counterexample 1a, no reading — memory safety / frame preservation)) | yes | `typed_body_script` | `quant_host_stores_past_out_scale`, `quant_stores_past_out_scale` (+3) |
 | [F05](#f05) | K15/K16 barrier_all_intra_node_non_atomic_block / _barrier_all_intra_node_non_atomic_once_block | `model counterexample` (1b; no reading, does not depend on A8) | yes | `typed_body_script+python_host_ast` | `k15_host_n_word_allocation_oob`, `host_extent_client` (+1) |
 | [F06](#f06) | D1 all_to_all_single_2d_kernel, cp_from_recv_buf | `model counterexample` (1b; no reading, arbitrary ShmemReach) | yes | `typed_body_script` | `missing_trailing_barrier_defects`, `missing_trailing_barrier_witness` (+1) |
 | [F28](#f28) | D3 all_to_all_v_2d_inter_node_kernel | `model counterexample` (1b; reach .ownRank under D2) | yes | `python_ast` | `plainZero_ownRank_race_and_not_drf`, `d3_plainZero_ownRank_race_client` |
@@ -189,7 +189,7 @@ F22 (K25/K26 `volatile` offset loads) was withdrawn on #1798 (owner list 40 item
 ### F04
 
 - **Kernel:** K8 _quant_kernel
-- **Class:** `model counterexample` (1a; no reading (memory safety / frame preservation))
+- **Class:** `observed failure` (t04-fp8-001 (gpu-results 9486970d3; also model counterexample 1a, no reading — memory safety / frame preservation))
 - **Class status:** `signed`
 - **Has negative theorem:** `true`
 - **Access-line source:** `typed_body_script`
@@ -208,7 +208,7 @@ F22 (K25/K26 `volatile` offset loads) was withdrawn on #1798 (owner list 40 item
   - [`VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_pinned_launch_clobbers_oob`](../../bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean) (`theorem` in `bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean`, gate-checked, unsigned)
   - [`VeriTile.Bench.T04.Proofs.QuantFinalMemory.quant_pinned_launch_not_implementsAll`](../../bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean) (`theorem` in `bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean`, gate-checked, unsigned)
 - **Launch:** [`VeriTile.Bench.T04.Proofs.QuantFinalMemory.quantPinnedLaunch`](../../bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean) (`def` in `bench/dist/tutorials/T04/Proofs/QuantFinalMemory.lean`) — quantPinnedLaunch out outScale t N G BM rank gridSize symm reach w (and host launch BM=16, FP8_GSIZE=128, grid=cdiv(m, 16)) for any m % BM != 0, 0 < G <= N
-- **Notes:** Non-race out-of-bounds write defect (no pair of racing CTAs; the single program `pid = m / BM` writes outside `out_scale`). Tutorial default call site (`T04:629-630`) happens to use `m = 64` (a multiple of 16), masking the bug.
+- **Notes:** Observed on GPU in `t04-fp8-001` (#2068, `gpu-results` commit `9486970d3`, 2x H800 PCIe `sm_90`, 3 repeats x 3 rounds): at `m = 18` (`N = 512`), `t04_fp8/original/boundary` returned `mismatch` (`guard_overwritten`, `overwritten_as_modeled`) with guard rows 0-13 (56 of 64 guard cells, starting at `out_scale[72]`) overwritten to `0.0` on both ranks while rows 14-15 stayed `999.0`, and repaired `04-deepseek-infer-all2all-fixed.py` passed bit-exact with all 64 guard cells untouched. Under #1709, the finding takes the strongest class (`observed failure`) while retaining its 1a merged Lean negative theorems alongside the hardware evidence. Non-race out-of-bounds write defect (no pair of racing CTAs; the single program `pid = m / BM` writes outside `out_scale`). The store lands in a harness-allocated guard region (no claim of live-data corruption under the upstream host's own allocation); tutorial default call site (`T04:629-630`) uses `m = 64` (a multiple of 16), masking the defect.
 
 ### F05
 

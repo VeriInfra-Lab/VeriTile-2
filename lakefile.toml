@@ -731,6 +731,7 @@ globs = [
   "tests.lean.dist.D6RoutingKernels",
   "tests.lean.dist.D6SwizzleKernel",
   "tests.lean.dist.D6RoutingInt32Bridge",
+  "tests.lean.dist.D6ConsumerInt32Bridge",
   "tests.lean.dist.D6SwizzleHostBound",
   "tests.lean.dist.D6RoutingStreamHandoff",
   "tests.lean.dist.RegionHandoffHB",
