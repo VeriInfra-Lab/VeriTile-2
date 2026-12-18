@@ -1,20 +1,23 @@
 import bench.nanogpt.gelu.tilelang.Correct
 
-/-! Concrete non-vacuous witnesses and negative controls for #211
+/-! Concrete witnesses and negative controls for #211
 (exact-erf GELU forward and backward in TileLang).
 
 Exercises:
 1. Executable front-end shape/bounds checks via `Program.evalExprThread`
    for both `forwardBound 2` and `backwardBound 2` (in-bounds CTAs succeed;
    out-of-bounds CTA and thread fail).
-2. Executable `#guard` verification of the region-name distinctness premises.
-3. Concrete per-CTA witnesses (`witness_forward_zero`, `witness_backward_zero`,
-   `witness_backward_deriv_one`) with zero aliasing hypotheses.
-4. Concrete 2-element whole-grid witnesses in both canonical `[0, 1]` and
-   reversed `[1, 0]` CTA schedules, verifying `Out[0..1]`, `DX[0..1]`, and
-   untouched sentinel cells `Out[2]`, `DX[2]`, `Other[0]`.
-5. Concrete pre-store negative controls (`witness_backward_drop_density_at_1_2`,
-   `witness_backward_pos_exponent_at_1_2`, `witness_tanh_not_exact`). -/
+2. Executable `#guard` verification of the remaining region-name distinctness
+   premises (Lean 4's kernel cannot reduce `Name.toString`).
+3. Closed concrete forward and negative-control witnesses with zero region-name
+   premises (`witness_forward_zero`, `witness_forward_grid_2_reversed`,
+   `witness_backward_drop_density_at_1_2`, `witness_tanh_not_exact`).
+4. Concrete witnesses conditional on `#guard`-checked region-name premises:
+   `witness_forward_grid_2` (depends only on `hOutOther` for the unrelated region
+   frame check), `witness_backward_zero`, `witness_backward_deriv_one`,
+   `witness_backward_grid_2`, `witness_backward_grid_2_reversed`, and
+   `witness_backward_pos_exponent_at_1_2` (depend on `#guard`-checked distinctness
+   premises for regions sharing offsets `0` and `1`). -/
 namespace VeriTile.Bench.NanoGPT.GELU.TileLang.Tests
 open VeriTile.Dist VeriTile.TileLang VeriTile.Triton
 open VeriTile.Bench.NanoGPT.GELU
@@ -25,11 +28,12 @@ example : backwardKernel.accepted = Bool.true := by with_unfolding_all rfl
 example : forwardKernel.fastMath = some Bool.false := by with_unfolding_all rfl
 example : backwardKernel.fastMath = some Bool.false := by with_unfolding_all rfl
 
--- Executable verification of region-name distinctness premises used by whole-grid theorems.
-#guard (`X).toString != (`Out).toString
-#guard (`X).toString != (`DX).toString
-#guard (`DY).toString != (`DX).toString
+-- Executable verification of remaining region-name distinctness premises
+-- (compiled evaluation only; Lean 4's kernel cannot reduce `Name.toString`).
 #guard (`Consts).toString != (`DX).toString
+#guard (`X).toString != (`DY).toString
+#guard (`X).toString != (`Consts).toString
+#guard (`DY).toString != (`Consts).toString
 #guard (`Out).toString != (`Other).toString
 #guard (`DX).toString != (`Other).toString
 
@@ -49,7 +53,7 @@ private def baseState : DistState :=
 #guard ((backwardBound 2).evalExprThread ⟨0, [2]⟩ 0 baseState (some shapeOnly)).toOption.isNone
 #guard ((backwardBound 2).evalExprThread ⟨0, [0]⟩ 1 baseState (some shapeOnly)).toOption.isNone
 
-/-! ### Concrete per-CTA witnesses (zero aliasing hypotheses) -/
+/-! ### Concrete per-CTA witnesses -/
 
 private noncomputable def singleInput (v g : ℝ) : DistState :=
   { DistState.single default with
@@ -60,16 +64,17 @@ private noncomputable def singleInput (v g : ℝ) : DistState :=
       else if a = addr `Consts 1 then .of .fp32 (some Real.pi)
       else .of .fp32 (some 0) }
 
-/-- Concrete forward witness at `x = 0`: stores `forward 0 = 0` to `Out[0]`. -/
+/-- Closed concrete forward witness at `x = 0`: stores `forward 0 = 0` to `Out[0]`. -/
 theorem witness_forward_zero (R : RoundingModel) :
     (forwardBound 1).evalFloatThread R ⟨0, [0]⟩ 0 (singleInput 0 6) =
       .ok ((singleInput 0 6).putCell (addr `Out 0)
         (Expr.storeCell R (.global 0) .fp32 .fp32 (some 0))) := by
-  have h := forward_eval R 1 (by decide) rfl (singleInput 0 6) (by decide) ⟨0, by decide⟩ 0
+  have h := forward_eval R 1 (by decide) (singleInput 0 6) (by decide) ⟨0, by decide⟩ 0
     (by simp [singleInput])
   simpa [forward_eq] using h
 
-/-- Concrete backward witness at `x = 0, dy = 6`: stores `backward 0 6 = 3` to `DX[0]`. -/
+/-- Concrete backward witness at `x = 0, dy = 6` (conditional on `#guard`-checked
+region-name premises `hXDY`, `hXC`, `hDYC`): stores `backward 0 6 = 3` to `DX[0]`. -/
 theorem witness_backward_zero (R : RoundingModel)
     (hXDY : (`X).toString ≠ (`DY).toString)
     (hXC : (`X).toString ≠ (`Consts).toString)
@@ -85,7 +90,7 @@ theorem witness_backward_zero (R : RoundingModel)
   have h6 : addr `Consts 1 ≠ addr `Consts 0 := fun heq => by
     have := congrArg Addr.offset heq
     simp [addr] at this
-  have h := backward_eval R 1 (by decide) rfl (singleInput 0 6) (by decide) ⟨0, by decide⟩ 0 6
+  have h := backward_eval R 1 (by decide) (singleInput 0 6) (by decide) ⟨0, by decide⟩ 0 6
     (by simp [singleInput])
     (by simp [singleInput, h1])
     (by simp [singleInput, h2, h3])
@@ -93,7 +98,8 @@ theorem witness_backward_zero (R : RoundingModel)
   have hval : backward 0 6 = 3 := by norm_num [backward, normalCdf]
   simpa [hval] using h
 
-/-- Concrete derivative-linked backward witness at `x = 1, dy = 2`. -/
+/-- Concrete derivative-linked backward witness at `x = 1, dy = 2` (conditional on
+`#guard`-checked region-name premises `hXDY`, `hXC`, `hDYC`). -/
 theorem witness_backward_deriv_one (R : RoundingModel)
     (hXDY : (`X).toString ≠ (`DY).toString)
     (hXC : (`X).toString ≠ (`Consts).toString)
@@ -109,7 +115,7 @@ theorem witness_backward_deriv_one (R : RoundingModel)
   have h6 : addr `Consts 1 ≠ addr `Consts 0 := fun heq => by
     have := congrArg Addr.offset heq
     simp [addr] at this
-  exact backward_eval_deriv R 1 (by decide) rfl (singleInput 1 2) (by decide) ⟨0, by decide⟩ 1 2
+  exact backward_eval_deriv R 1 (by decide) (singleInput 1 2) (by decide) ⟨0, by decide⟩ 1 2
     (by simp [singleInput])
     (by simp [singleInput, h1])
     (by simp [singleInput, h2, h3])
@@ -165,9 +171,10 @@ private theorem gridInput_consts
     have := congrArg Addr.offset h; simp [addr] at this
   exact ⟨by simp [gridInput, hcx, hcdy], by simp [gridInput, hcx, hcdy, h10]⟩
 
-/-- Concrete 2-element whole-grid forward witness (canonical order `[0, 1]`). -/
+/-- Concrete 2-element whole-grid forward witness (canonical order `[0, 1]`):
+no `X`/`Out` premise is needed; only `hOutOther` (checked by `#guard`) is needed for
+the unrelated-region sentinel `Other[0]`. -/
 theorem witness_forward_grid_2 (R : RoundingModel)
-    (hXOut : (`X).toString ≠ (`Out).toString)
     (hOutOther : (`Out).toString ≠ (`Other).toString) :
     ∃ sFinal, runForwardSchedule R 2 (List.finRange 2) gridInput = .ok sFinal ∧
       sFinal.cell (addr `Out 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 0) ∧
@@ -175,7 +182,7 @@ theorem witness_forward_grid_2 (R : RoundingModel)
       sFinal.cell (addr `Out 2) = gridInput.cell (addr `Out 2) ∧
       sFinal.cell (addr `Other 0) = gridInput.cell (addr `Other 0) := by
   obtain ⟨sFinal, hrun, hout, hframe⟩ :=
-    forward_grid R 2 (by decide) rfl hXOut gridInput (by decide) xs2 gridInput_x
+    forward_grid R 2 (by decide) gridInput (by decide) xs2 gridInput_x
   refine ⟨sFinal, hrun, ?_, ?_, ?_, ?_⟩
   · simpa [xs2, forward_eq] using hout ⟨0, by decide⟩
   · simpa [xs2] using hout ⟨1, by decide⟩
@@ -186,27 +193,32 @@ theorem witness_forward_grid_2 (R : RoundingModel)
   · exact hframe (addr `Other 0) (fun j h =>
       hOutOther (congrArg (fun a => a.region.name) h).symm)
 
-/-- Concrete 2-element whole-grid forward witness in reversed CTA order `[1, 0]`,
-demonstrating schedule independence. -/
-theorem witness_forward_grid_2_reversed (R : RoundingModel)
-    (hXOut : (`X).toString ≠ (`Out).toString) :
+/-- Closed concrete 2-element whole-grid forward witness in reversed CTA order `[1, 0]`
+(zero region-name premises), verifying `Out[0..1]` and out-of-slice sentinel `Out[2]`. -/
+theorem witness_forward_grid_2_reversed (R : RoundingModel) :
     ∃ sFinal, runForwardSchedule R 2 [⟨1, by decide⟩, ⟨0, by decide⟩] gridInput = .ok sFinal ∧
       sFinal.cell (addr `Out 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 0) ∧
-      sFinal.cell (addr `Out 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (forward 1)) := by
+      sFinal.cell (addr `Out 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (forward 1)) ∧
+      sFinal.cell (addr `Out 2) = gridInput.cell (addr `Out 2) := by
+  have hnodup : ([⟨1, by decide⟩, ⟨0, by decide⟩] : List (Fin 2)).Nodup := by decide
   have hcov : ∀ j : Fin 2, j ∈ ([⟨1, by decide⟩, ⟨0, by decide⟩] : List (Fin 2)) := by
     intro j; fin_cases j <;> simp
-  obtain ⟨sFinal, hrun, hout, _⟩ :=
-    forward_grid_schedule R 2 (by decide) rfl hXOut _ hcov gridInput (by decide) xs2 gridInput_x
-  exact ⟨sFinal, hrun, by simpa [xs2, forward_eq] using hout ⟨0, by decide⟩,
-    by simpa [xs2] using hout ⟨1, by decide⟩⟩
+  obtain ⟨sFinal, hrun, hout, hframe⟩ :=
+    forward_grid_schedule R 2 (by decide) _ hnodup hcov gridInput (by decide) xs2 gridInput_x
+  refine ⟨sFinal, hrun, by simpa [xs2, forward_eq] using hout ⟨0, by decide⟩,
+    by simpa [xs2] using hout ⟨1, by decide⟩, ?_⟩
+  exact hframe (addr `Out 2) (fun j h => by
+    have := congrArg Addr.offset h
+    simp [addr] at this
+    omega)
 
-/-- Concrete 2-element whole-grid backward witness (canonical order `[0, 1]`). -/
+/-- Concrete 2-element whole-grid backward witness (canonical order `[0, 1]`),
+conditional on `#guard`-checked region-name premises (`hXDX` and `hDYDX` are no longer
+needed). -/
 theorem witness_backward_grid_2 (R : RoundingModel)
     (hXDY : (`X).toString ≠ (`DY).toString)
     (hXC : (`X).toString ≠ (`Consts).toString)
     (hDYC : (`DY).toString ≠ (`Consts).toString)
-    (hXDX : (`X).toString ≠ (`DX).toString)
-    (hDYDX : (`DY).toString ≠ (`DX).toString)
     (hCDX : (`Consts).toString ≠ (`DX).toString)
     (hDXOther : (`DX).toString ≠ (`Other).toString) :
     ∃ sFinal, runBackwardSchedule R 2 (List.finRange 2) gridInput = .ok sFinal ∧
@@ -216,7 +228,7 @@ theorem witness_backward_grid_2 (R : RoundingModel)
       sFinal.cell (addr `Other 0) = gridInput.cell (addr `Other 0) := by
   obtain ⟨hc0, hc1⟩ := gridInput_consts hXC hDYC
   obtain ⟨sFinal, hrun, hdx, hframe⟩ :=
-    backward_grid R 2 (by decide) rfl hXDX hDYDX hCDX gridInput (by decide) xs2 dys2
+    backward_grid R 2 (by decide) hCDX gridInput (by decide) xs2 dys2
       gridInput_x (gridInput_dy hXDY) hc0 hc1
   refine ⟨sFinal, hrun, ?_, ?_, ?_, ?_⟩
   · have h0 := hdx ⟨0, by decide⟩
@@ -231,22 +243,22 @@ theorem witness_backward_grid_2 (R : RoundingModel)
       hDXOther (congrArg (fun a => a.region.name) h).symm)
 
 /-- Concrete 2-element whole-grid backward witness in reversed CTA order `[1, 0]`,
-demonstrating schedule independence. -/
+conditional on `#guard`-checked region-name premises (`hXDX` and `hDYDX` are no longer
+needed). -/
 theorem witness_backward_grid_2_reversed (R : RoundingModel)
     (hXDY : (`X).toString ≠ (`DY).toString)
     (hXC : (`X).toString ≠ (`Consts).toString)
     (hDYC : (`DY).toString ≠ (`Consts).toString)
-    (hXDX : (`X).toString ≠ (`DX).toString)
-    (hDYDX : (`DY).toString ≠ (`DX).toString)
     (hCDX : (`Consts).toString ≠ (`DX).toString) :
     ∃ sFinal, runBackwardSchedule R 2 [⟨1, by decide⟩, ⟨0, by decide⟩] gridInput = .ok sFinal ∧
       sFinal.cell (addr `DX 0) = Expr.storeCell R (.global 0) .fp32 .fp32 (some 3) ∧
       sFinal.cell (addr `DX 1) = Expr.storeCell R (.global 0) .fp32 .fp32 (some (backward 1 2)) := by
+  have hnodup : ([⟨1, by decide⟩, ⟨0, by decide⟩] : List (Fin 2)).Nodup := by decide
   have hcov : ∀ j : Fin 2, j ∈ ([⟨1, by decide⟩, ⟨0, by decide⟩] : List (Fin 2)) := by
     intro j; fin_cases j <;> simp
   obtain ⟨hc0, hc1⟩ := gridInput_consts hXC hDYC
   obtain ⟨sFinal, hrun, hdx, _⟩ :=
-    backward_grid_schedule R 2 (by decide) rfl hXDX hDYDX hCDX _ hcov gridInput (by decide)
+    backward_grid_schedule R 2 (by decide) hCDX _ hnodup hcov gridInput (by decide)
       xs2 dys2 gridInput_x (gridInput_dy hXDY) hc0 hc1
   have hval : backward 0 6 = 3 := by norm_num [backward, normalCdf]
   exact ⟨sFinal, hrun, by simpa [xs2, dys2, hval] using hdx ⟨0, by decide⟩,
@@ -254,18 +266,20 @@ theorem witness_backward_grid_2_reversed (R : RoundingModel)
 
 /-! ### Concrete negative-control witnesses -/
 
-/-- Concrete negative control at `x = 1, dy = 2`: dropping `x * density` disagrees with `backward 1 2`. -/
+/-- Closed concrete negative control at `x = 1, dy = 2`: dropping `x * density` disagrees
+with `backward 1 2`. -/
 theorem witness_backward_drop_density_at_1_2 (R : RoundingModel) :
     2 * normalCdf 1 ≠ backward 1 2 :=
-  (backward_drop_density_wrong R rfl baseState 1 2 (by norm_num) (by norm_num)).2.2
+  (backward_drop_density_wrong R baseState 1 2 (by norm_num) (by norm_num)).2.2
 
-/-- Concrete negative control at `x = 1`: flipping the Gaussian exponent sign disagrees with `normalDensity 1`. -/
+/-- Concrete negative control at `x = 1` (conditional on `#guard`-checked `hXC`, `hDYC`):
+flipping the Gaussian exponent sign disagrees with `normalDensity 1`. -/
 theorem witness_backward_pos_exponent_at_1_2 (R : RoundingModel)
     (hXC : (`X).toString ≠ (`Consts).toString)
     (hDYC : (`DY).toString ≠ (`Consts).toString) :
     Real.exp ((1 : ℝ) * 1 / 2) / (Real.sqrt 2 * Real.sqrt Real.pi) ≠ normalDensity 1 := by
   obtain ⟨hc0, hc1⟩ := gridInput_consts hXC hDYC
-  exact (backward_pos_exponent_wrong R rfl gridInput 1 2 (by norm_num) hc0 hc1).2.2
+  exact (backward_pos_exponent_wrong R gridInput 1 2 (by norm_num) hc0 hc1).2.2
 
 /-- Concrete negative control: PyTorch's exact-constant tanh GELU and third-order matched
 tanh GELU both differ from the exact-erf forward kernel's pre-store function. -/

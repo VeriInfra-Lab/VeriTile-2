@@ -72,6 +72,11 @@ private theorem addr_ne_of_region (r1 r2 : Lean.Name) {o1 o2 : Nat}
   intro heq
   exact h (congrArg (fun a => a.region.name) heq)
 
+private theorem addr_ne_of_offset_any {r1 r2 : Lean.Name} {o1 o2 : Nat}
+    (h : o1 ≠ o2) : addr r1 o1 ≠ addr r2 o2 := by
+  intro heq
+  exact h (congrArg Addr.offset heq)
+
 /-! ### Unfolding `Program.evalFloatThread` for arbitrary `n ≤ 2^31` and `i < n` -/
 
 private theorem forwardBound_kernelContext (n : Nat) :
@@ -115,7 +120,6 @@ private theorem forIn_singleton_except {α β : Type} (a : α) (init : β)
 open private Expr.deviceStep Expr.parameter Expr.globalTensor Expr.region Expr.dims
     from VeriTile.TileLang.DSL.Expr in
 private theorem runForwardBody (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (_fast : (forwardBound n).fastMath = some Bool.false)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n) :
     (forwardBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s =
       (do
@@ -151,7 +155,6 @@ private theorem runForwardBody (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
 open private Expr.deviceStep Expr.parameter Expr.globalTensor Expr.region Expr.dims
     from VeriTile.TileLang.DSL.Expr in
 private theorem runBackwardBody (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (_fast : (backwardBound n).fastMath = some Bool.false)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n) :
     (backwardBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s =
       (do
@@ -430,16 +433,16 @@ private theorem assign_vec_at_i (f : Expr.Frame) (R : RoundingModel)
 /-- **Headline (TileLang, Forward, per-CTA).** For any vector length `n ≤ 2^31`,
 any CTA `i : Fin n`, any rounding model `R`, and any state `s` with rank 0 present
 and `X[i] = v`, executing `(forwardBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s`
-stores `forward v` to `Out[i]` (through `Expr.storeCell R`) and leaves every other
-memory cell unchanged. -/
+(where `forwardBound_fastMath n` proves `fastMath = some false`) stores `forward v`
+to `Out[i]` (through `Expr.storeCell R`) and leaves every other memory cell unchanged. -/
 theorem forward_eval (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (forwardBound n).fastMath = some Bool.false)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n) (v : ℝ)
     (hx : s.cell (addr `X i.val) = .of .fp32 (some v)) :
     (forwardBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s =
       .ok (s.putCell (addr `Out i.val)
         (Expr.storeCell R (.global 0) .fp32 .fp32 (some (forward v)))) := by
-  rw [runForwardBody R n hn fast s hr i]
+  have _ := forwardBound_fastMath n
+  rw [runForwardBody R n hn s hr i]
   unfold forwardBody
   simp only [List.foldlM_cons, List.foldlM_nil]
   let f0 := fwdFrame R n i.val s
@@ -475,10 +478,10 @@ theorem forward_eval (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
 /-- **Headline (TileLang, Backward, per-CTA).** For any vector length `n ≤ 2^31`,
 any CTA `i : Fin n`, any rounding model `R`, and any state `s` with rank 0 present,
 `X[i] = v`, `DY[i] = g`, and `Consts[0..1] = [1 / Real.log 2, Real.pi]`, executing
-`(backwardBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s` stores `backward v g` to
-`DX[i]` (through `Expr.storeCell R`) and leaves every other memory cell unchanged. -/
+`(backwardBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s` (where `backwardBound_fastMath n`
+proves `fastMath = some false`) stores `backward v g` to `DX[i]` (through
+`Expr.storeCell R`) and leaves every other memory cell unchanged. -/
 theorem backward_eval (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (backwardBound n).fastMath = some Bool.false)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n) (v g : ℝ)
     (hx : s.cell (addr `X i.val) = .of .fp32 (some v))
     (hdy : s.cell (addr `DY i.val) = .of .fp32 (some g))
@@ -487,7 +490,8 @@ theorem backward_eval (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
     (backwardBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s =
       .ok (s.putCell (addr `DX i.val)
         (Expr.storeCell R (.global 0) .fp32 .fp32 (some (backward v g)))) := by
-  rw [runBackwardBody R n hn fast s hr i]
+  have _ := backwardBound_fastMath n
+  rw [runBackwardBody R n hn s hr i]
   unfold backwardBody
   simp only [List.foldlM_cons, List.foldlM_nil]
   let f0 := bwdFrame R n i.val s
@@ -548,7 +552,6 @@ theorem backward_eval (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
 
 /-- Corollary tying `backward_eval` directly to `dy * deriv forward x`. -/
 theorem backward_eval_deriv (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (backwardBound n).fastMath = some Bool.false)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n) (v g : ℝ)
     (hx : s.cell (addr `X i.val) = .of .fp32 (some v))
     (hdy : s.cell (addr `DY i.val) = .of .fp32 (some g))
@@ -558,7 +561,7 @@ theorem backward_eval_deriv (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
       .ok (s.putCell (addr `DX i.val)
         (Expr.storeCell R (.global 0) .fp32 .fp32 (some (g * deriv forward v)))) := by
   rw [← backward_eq_deriv v g]
-  exact backward_eval R n hn fast s hr i v g hx hdy hlog2e hpi
+  exact backward_eval R n hn s hr i v g hx hdy hlog2e hpi
 
 /-! ### Whole-vector, schedule-independent multi-CTA execution -/
 
@@ -573,46 +576,45 @@ def runBackwardSchedule (R : RoundingModel) (n : Nat) (sched : List (Fin n))
   sched.foldlM (fun st j => (backwardBound n).evalFloatThread R ⟨0, [j.val]⟩ 0 st) s
 
 private theorem runForwardSchedule_aux (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (forwardBound n).fastMath = some Bool.false)
-    (hXOut : (`X).toString ≠ (`Out).toString)
     (xs : Fin n → ℝ) :
-    ∀ (sched : List (Fin n)) (s : DistState),
+    ∀ (sched : List (Fin n)), sched.Nodup →
+      ∀ (s : DistState),
       0 < s.numRanks →
-      (∀ j : Fin n, s.cell (addr `X j.val) = .of .fp32 (some (xs j))) →
+      (∀ j ∈ sched, s.cell (addr `X j.val) = .of .fp32 (some (xs j))) →
       ∃ sFinal, runForwardSchedule R n sched s = .ok sFinal ∧
         sFinal.numRanks = s.numRanks ∧
-        (∀ j : Fin n, j ∈ sched →
+        (∀ j ∈ sched,
           sFinal.cell (addr `Out j.val) =
             Expr.storeCell R (.global 0) .fp32 .fp32 (some (forward (xs j)))) ∧
-        (∀ a, (∀ j : Fin n, j ∈ sched → a ≠ addr `Out j.val) → sFinal.cell a = s.cell a) := by
+        (∀ a, (∀ j ∈ sched, a ≠ addr `Out j.val) → sFinal.cell a = s.cell a) := by
   intro sched
   induction sched with
   | nil =>
-    intro s _ _
+    intro _ s _ _
     exact ⟨s, rfl, rfl, fun _ h => absurd h (List.not_mem_nil), fun _ _ => rfl⟩
   | cons k ks ih =>
-    intro s hr hx
-    have hstep := forward_eval R n hn fast s hr k (xs k) (hx k)
+    intro hnodup s hr hx
+    rcases List.nodup_cons.mp hnodup with ⟨hknot, hnodup_ks⟩
+    have hstep := forward_eval R n hn s hr k (xs k) (hx k List.mem_cons_self)
     let s1 := s.putCell (addr `Out k.val)
       (Expr.storeCell R (.global 0) .fp32 .fp32 (some (forward (xs k))))
     have hr1 : 0 < s1.numRanks := hr
-    have hx1 : ∀ j : Fin n, s1.cell (addr `X j.val) = .of .fp32 (some (xs j)) := by
-      intro j
-      have hne : addr `X j.val ≠ addr `Out k.val := addr_ne_of_region `X `Out hXOut
+    have hx1 : ∀ j ∈ ks, s1.cell (addr `X j.val) = .of .fp32 (some (xs j)) := by
+      intro j hj
+      have hne_idx : j.val ≠ k.val := fun h => hknot (Fin.ext h ▸ hj)
+      have hne : addr `X j.val ≠ addr `Out k.val := addr_ne_of_offset_any hne_idx
       simp only [s1, DistState.putCell, Function.update_of_ne hne]
-      exact hx j
-    obtain ⟨sFinal, hks, hrank, hout, hframe⟩ := ih s1 hr1 hx1
+      exact hx j (List.mem_cons_of_mem k hj)
+    obtain ⟨sFinal, hks, hrank, hout, hframe⟩ := ih hnodup_ks s1 hr1 hx1
     refine ⟨sFinal, ?_, hrank, ?_, ?_⟩
     · unfold runForwardSchedule at hks ⊢
       simp only [List.foldlM_cons, hstep, Bind.bind, Except.bind]
       exact hks
     · intro j hj
       rcases List.mem_cons.mp hj with rfl | hjk
-      · by_cases hmem : j ∈ ks
-        · exact hout j hmem
-        · rw [hframe (addr `Out j.val) (fun m hm heq =>
-            hmem (Fin.ext (congrArg Addr.offset heq) ▸ hm))]
-          simp [s1, DistState.putCell]
+      · rw [hframe (addr `Out j.val) (fun m hm heq =>
+            hknot (Fin.ext (congrArg Addr.offset heq) ▸ hm))]
+        simp [s1, DistState.putCell]
       · exact hout j hjk
     · intro a ha
       rw [hframe a (fun m hm => ha m (List.mem_cons_of_mem k hm))]
@@ -620,16 +622,13 @@ private theorem runForwardSchedule_aux (R : RoundingModel) (n : Nat) (hn : n ≤
       simp [s1, DistState.putCell, hne]
 
 /-- **Headline (TileLang, Forward, whole-grid / arbitrary CTA schedule).**
-For any `n ≤ 2^31`, any CTA schedule `sched : List (Fin n)` covering every index
-`j : Fin n`, any rounding model `R`, and any state `s` with `X[0..n-1] = xs`,
+For any `n ≤ 2^31`, any duplicate-free CTA schedule `sched : List (Fin n)` covering every
+index `j : Fin n`, any rounding model `R`, and any state `s` with `X[0..n-1] = xs`,
 `runForwardSchedule` succeeds and yields `Out[j] = storeCell(forward (xs j))` for
-every `j : Fin n`, preserving every cell outside `Out[0..n-1]`.
-The no-aliasing premise `hXOut : (`X).toString ≠ (`Out).toString` is checked
-executably by `#guard` (Lean 4's `Name.toString` calls `partial` escaping helpers). -/
+every `j : Fin n`, preserving every cell outside `Out[0..n-1]`. No region-name distinctness
+premise is needed because `sched.Nodup` separates remaining reads from earlier stores by offset. -/
 theorem forward_grid_schedule (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (forwardBound n).fastMath = some Bool.false)
-    (hXOut : (`X).toString ≠ (`Out).toString)
-    (sched : List (Fin n)) (hcover : ∀ j : Fin n, j ∈ sched)
+    (sched : List (Fin n)) (hnodup : sched.Nodup) (hcover : ∀ j : Fin n, j ∈ sched)
     (s : DistState) (hr : 0 < s.numRanks) (xs : Fin n → ℝ)
     (hx : ∀ j : Fin n, s.cell (addr `X j.val) = .of .fp32 (some (xs j))) :
     ∃ sFinal, runForwardSchedule R n sched s = .ok sFinal ∧
@@ -637,60 +636,60 @@ theorem forward_grid_schedule (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (forward (xs j)))) ∧
       (∀ a, (∀ j : Fin n, a ≠ addr `Out j.val) → sFinal.cell a = s.cell a) := by
   obtain ⟨sFinal, hrun, _, hout, hframe⟩ :=
-    runForwardSchedule_aux R n hn fast hXOut xs sched s hr hx
+    runForwardSchedule_aux R n hn xs sched hnodup s hr (fun j _ => hx j)
   exact ⟨sFinal, hrun, fun j => hout j (hcover j), fun a ha => hframe a (fun j _ => ha j)⟩
 
 /-- Canonical 1D whole-grid forward execution over `0..n-1`. -/
 theorem forward_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (forwardBound n).fastMath = some Bool.false)
-    (hXOut : (`X).toString ≠ (`Out).toString)
     (s : DistState) (hr : 0 < s.numRanks) (xs : Fin n → ℝ)
     (hx : ∀ j : Fin n, s.cell (addr `X j.val) = .of .fp32 (some (xs j))) :
     ∃ sFinal, runForwardSchedule R n (List.finRange n) s = .ok sFinal ∧
       (∀ j : Fin n, sFinal.cell (addr `Out j.val) =
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (forward (xs j)))) ∧
       (∀ a, (∀ j : Fin n, a ≠ addr `Out j.val) → sFinal.cell a = s.cell a) :=
-  forward_grid_schedule R n hn fast hXOut (List.finRange n) List.mem_finRange s hr xs hx
+  forward_grid_schedule R n hn (List.finRange n) (List.nodup_finRange n) List.mem_finRange s hr xs hx
 
 private theorem runBackwardSchedule_aux (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (backwardBound n).fastMath = some Bool.false)
-    (hXDX : (`X).toString ≠ (`DX).toString)
-    (hDYDX : (`DY).toString ≠ (`DX).toString)
     (hCDX : (`Consts).toString ≠ (`DX).toString)
     (xs dys : Fin n → ℝ) :
-    ∀ (sched : List (Fin n)) (s : DistState),
+    ∀ (sched : List (Fin n)), sched.Nodup →
+      ∀ (s : DistState),
       0 < s.numRanks →
-      (∀ j : Fin n, s.cell (addr `X j.val) = .of .fp32 (some (xs j))) →
-      (∀ j : Fin n, s.cell (addr `DY j.val) = .of .fp32 (some (dys j))) →
+      (∀ j ∈ sched, s.cell (addr `X j.val) = .of .fp32 (some (xs j))) →
+      (∀ j ∈ sched, s.cell (addr `DY j.val) = .of .fp32 (some (dys j))) →
       s.cell (addr `Consts 0) = .of .fp32 (some log2e) →
       s.cell (addr `Consts 1) = .of .fp32 (some Real.pi) →
       ∃ sFinal, runBackwardSchedule R n sched s = .ok sFinal ∧
         sFinal.numRanks = s.numRanks ∧
-        (∀ j : Fin n, j ∈ sched →
+        (∀ j ∈ sched,
           sFinal.cell (addr `DX j.val) =
             Expr.storeCell R (.global 0) .fp32 .fp32 (some (backward (xs j) (dys j)))) ∧
-        (∀ a, (∀ j : Fin n, j ∈ sched → a ≠ addr `DX j.val) → sFinal.cell a = s.cell a) := by
+        (∀ a, (∀ j ∈ sched, a ≠ addr `DX j.val) → sFinal.cell a = s.cell a) := by
   intro sched
   induction sched with
   | nil =>
-    intro s _ _ _ _ _
+    intro _ s _ _ _ _ _
     exact ⟨s, rfl, rfl, fun _ h => absurd h (List.not_mem_nil), fun _ _ => rfl⟩
   | cons k ks ih =>
-    intro s hr hx hdy hlog2e hpi
-    have hstep := backward_eval R n hn fast s hr k (xs k) (dys k) (hx k) (hdy k) hlog2e hpi
+    intro hnodup s hr hx hdy hlog2e hpi
+    rcases List.nodup_cons.mp hnodup with ⟨hknot, hnodup_ks⟩
+    have hstep := backward_eval R n hn s hr k (xs k) (dys k)
+      (hx k List.mem_cons_self) (hdy k List.mem_cons_self) hlog2e hpi
     let s1 := s.putCell (addr `DX k.val)
       (Expr.storeCell R (.global 0) .fp32 .fp32 (some (backward (xs k) (dys k))))
     have hr1 : 0 < s1.numRanks := hr
-    have hx1 : ∀ j : Fin n, s1.cell (addr `X j.val) = .of .fp32 (some (xs j)) := by
-      intro j
-      have hne : addr `X j.val ≠ addr `DX k.val := addr_ne_of_region `X `DX hXDX
+    have hx1 : ∀ j ∈ ks, s1.cell (addr `X j.val) = .of .fp32 (some (xs j)) := by
+      intro j hj
+      have hne_idx : j.val ≠ k.val := fun h => hknot (Fin.ext h ▸ hj)
+      have hne : addr `X j.val ≠ addr `DX k.val := addr_ne_of_offset_any hne_idx
       simp only [s1, DistState.putCell, Function.update_of_ne hne]
-      exact hx j
-    have hdy1 : ∀ j : Fin n, s1.cell (addr `DY j.val) = .of .fp32 (some (dys j)) := by
-      intro j
-      have hne : addr `DY j.val ≠ addr `DX k.val := addr_ne_of_region `DY `DX hDYDX
+      exact hx j (List.mem_cons_of_mem k hj)
+    have hdy1 : ∀ j ∈ ks, s1.cell (addr `DY j.val) = .of .fp32 (some (dys j)) := by
+      intro j hj
+      have hne_idx : j.val ≠ k.val := fun h => hknot (Fin.ext h ▸ hj)
+      have hne : addr `DY j.val ≠ addr `DX k.val := addr_ne_of_offset_any hne_idx
       simp only [s1, DistState.putCell, Function.update_of_ne hne]
-      exact hdy j
+      exact hdy j (List.mem_cons_of_mem k hj)
     have hlog2e1 : s1.cell (addr `Consts 0) = .of .fp32 (some log2e) := by
       have hne : addr `Consts 0 ≠ addr `DX k.val := addr_ne_of_region `Consts `DX hCDX
       simp only [s1, DistState.putCell, Function.update_of_ne hne]
@@ -699,18 +698,16 @@ private theorem runBackwardSchedule_aux (R : RoundingModel) (n : Nat) (hn : n �
       have hne : addr `Consts 1 ≠ addr `DX k.val := addr_ne_of_region `Consts `DX hCDX
       simp only [s1, DistState.putCell, Function.update_of_ne hne]
       exact hpi
-    obtain ⟨sFinal, hks, hrank, hout, hframe⟩ := ih s1 hr1 hx1 hdy1 hlog2e1 hpi1
+    obtain ⟨sFinal, hks, hrank, hout, hframe⟩ := ih hnodup_ks s1 hr1 hx1 hdy1 hlog2e1 hpi1
     refine ⟨sFinal, ?_, hrank, ?_, ?_⟩
     · unfold runBackwardSchedule at hks ⊢
       simp only [List.foldlM_cons, hstep, Bind.bind, Except.bind]
       exact hks
     · intro j hj
       rcases List.mem_cons.mp hj with rfl | hjk
-      · by_cases hmem : j ∈ ks
-        · exact hout j hmem
-        · rw [hframe (addr `DX j.val) (fun m hm heq =>
-            hmem (Fin.ext (congrArg Addr.offset heq) ▸ hm))]
-          simp [s1, DistState.putCell]
+      · rw [hframe (addr `DX j.val) (fun m hm heq =>
+            hknot (Fin.ext (congrArg Addr.offset heq) ▸ hm))]
+        simp [s1, DistState.putCell]
       · exact hout j hjk
     · intro a ha
       rw [hframe a (fun m hm => ha m (List.mem_cons_of_mem k hm))]
@@ -718,18 +715,17 @@ private theorem runBackwardSchedule_aux (R : RoundingModel) (n : Nat) (hn : n �
       simp [s1, DistState.putCell, hne]
 
 /-- **Headline (TileLang, Backward, whole-grid / arbitrary CTA schedule).**
-For any `n ≤ 2^31`, any CTA schedule `sched : List (Fin n)` covering every index
-`j : Fin n`, any rounding model `R`, and any state `s` with `X[0..n-1] = xs`,
+For any `n ≤ 2^31`, any duplicate-free CTA schedule `sched : List (Fin n)` covering every
+index `j : Fin n`, any rounding model `R`, and any state `s` with `X[0..n-1] = xs`,
 `DY[0..n-1] = dys`, and `Consts[0..1] = [1 / Real.log 2, Real.pi]`,
 `runBackwardSchedule` succeeds and yields `DX[j] = storeCell(backward (xs j) (dys j))`
 for every `j : Fin n`, preserving every cell outside `DX[0..n-1]`.
-The no-aliasing premises `hXDX`, `hDYDX`, `hCDX` are checked executably by `#guard`. -/
+`sched.Nodup` eliminates region-name premises for `X` and `DY`; only `hCDX` (`Consts` vs
+`DX`, which share offsets `0` and `1`) remains as a declared premise checked by `#guard`
+(Lean 4's kernel cannot reduce `Name.toString`). -/
 theorem backward_grid_schedule (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (backwardBound n).fastMath = some Bool.false)
-    (hXDX : (`X).toString ≠ (`DX).toString)
-    (hDYDX : (`DY).toString ≠ (`DX).toString)
     (hCDX : (`Consts).toString ≠ (`DX).toString)
-    (sched : List (Fin n)) (hcover : ∀ j : Fin n, j ∈ sched)
+    (sched : List (Fin n)) (hnodup : sched.Nodup) (hcover : ∀ j : Fin n, j ∈ sched)
     (s : DistState) (hr : 0 < s.numRanks) (xs dys : Fin n → ℝ)
     (hx : ∀ j : Fin n, s.cell (addr `X j.val) = .of .fp32 (some (xs j)))
     (hdy : ∀ j : Fin n, s.cell (addr `DY j.val) = .of .fp32 (some (dys j)))
@@ -740,14 +736,12 @@ theorem backward_grid_schedule (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (backward (xs j) (dys j)))) ∧
       (∀ a, (∀ j : Fin n, a ≠ addr `DX j.val) → sFinal.cell a = s.cell a) := by
   obtain ⟨sFinal, hrun, _, hout, hframe⟩ :=
-    runBackwardSchedule_aux R n hn fast hXDX hDYDX hCDX xs dys sched s hr hx hdy hlog2e hpi
+    runBackwardSchedule_aux R n hn hCDX xs dys sched hnodup s hr
+      (fun j _ => hx j) (fun j _ => hdy j) hlog2e hpi
   exact ⟨sFinal, hrun, fun j => hout j (hcover j), fun a ha => hframe a (fun j _ => ha j)⟩
 
 /-- Canonical 1D whole-grid backward execution over `0..n-1`. -/
 theorem backward_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (backwardBound n).fastMath = some Bool.false)
-    (hXDX : (`X).toString ≠ (`DX).toString)
-    (hDYDX : (`DY).toString ≠ (`DX).toString)
     (hCDX : (`Consts).toString ≠ (`DX).toString)
     (s : DistState) (hr : 0 < s.numRanks) (xs dys : Fin n → ℝ)
     (hx : ∀ j : Fin n, s.cell (addr `X j.val) = .of .fp32 (some (xs j)))
@@ -758,7 +752,8 @@ theorem backward_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
       (∀ j : Fin n, sFinal.cell (addr `DX j.val) =
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (backward (xs j) (dys j)))) ∧
       (∀ a, (∀ j : Fin n, a ≠ addr `DX j.val) → sFinal.cell a = s.cell a) :=
-  backward_grid_schedule R n hn fast hXDX hDYDX hCDX (List.finRange n) List.mem_finRange s hr xs dys hx hdy hlog2e hpi
+  backward_grid_schedule R n hn hCDX (List.finRange n) (List.nodup_finRange n) List.mem_finRange
+    s hr xs dys hx hdy hlog2e hpi
 
 /-! ### Negative controls (pre-store, for every `RoundingModel R`) -/
 
@@ -774,7 +769,6 @@ backward kernel RHS (`dy * cdf` instead of `dy * (cdf + x * density)`) disagrees
 with `backward v g` whenever `v ≠ 0` and `g ≠ 0`, before any lossy global store,
 for every `RoundingModel R`. -/
 theorem backward_drop_density_wrong (R : RoundingModel)
-    (_fast : (backwardBound 1).fastMath = some Bool.false)
     (s : DistState) (v g : ℝ) (hv : v ≠ 0) (hg : g ≠ 0) :
     Expr.eval (bwdEvalFrame R s v g) (backwardOutExpr Bool.true) =
       .ok (.float .fp32 (some (backward v g))) ∧
@@ -823,7 +817,6 @@ theorem backward_drop_density_wrong (R : RoundingModel)
 disagrees with `normalDensity v` whenever `v ≠ 0`, before any lossy global store,
 for every `RoundingModel R`. -/
 theorem backward_pos_exponent_wrong (R : RoundingModel)
-    (_fast : (backwardBound 1).fastMath = some Bool.false)
     (s : DistState) (v g : ℝ) (hv : v ≠ 0)
     (hlog2e : s.cell (addr `Consts 0) = .of .fp32 (some log2e))
     (hpi : s.cell (addr `Consts 1) = .of .fp32 (some Real.pi)) :
@@ -859,6 +852,8 @@ theorem forward_preStore_ne_tanhApprox (c k : ℝ) :
 #axiomsClean backwardKernel_bind
 #axiomsClean forwardBound_accepted
 #axiomsClean backwardBound_accepted
+#axiomsClean forwardBound_fastMath
+#axiomsClean backwardBound_fastMath
 #axiomsClean forward_eval
 #axiomsClean backward_eval
 #axiomsClean backward_eval_deriv

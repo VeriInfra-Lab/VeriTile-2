@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
-"""Source, typed-object round-trip, and bound-structure correspondence checker
-for TileLang exact-erf GELU forward and backward (`bench/nanogpt/gelu/tilelang`, #211).
+"""Source AST check plus typed round trip and bound-structure check (hand-written
+expectation; no exported TIR) for TileLang exact-erf GELU forward and backward
+(`bench/nanogpt/gelu/tilelang`, #211).
+
+Note: this script does NOT run exported-TIR correspondence
+(`scripts/tilelang/tir_correspondence.py` against TVM TIR exported from the TileLang
+frontend); its `--typed` mode performs a typed round trip of the elaborated Lean
+`Program` back to Python AST and checks the bound `N = 37` structure against a
+hand-written expected dictionary.
 
 Modes:
 - Default (pure Python, Class A gate):
@@ -22,7 +29,7 @@ Modes:
   2. Binds `N := 37` via `Program.bind`, checks `accepted = true`,
      `fastMath = some false`, `Program.signature` buffer names/shapes/dtypes,
      launch domain (`blockIdx.x = 37`, `threads = 1`), and ordered body statements
-     against the expected TIR-level structure for both kernels.
+     against a hand-written expected structure dictionary (no exported TIR).
   3. Verifies negative mutations of the bound structure are rejected.
 """
 from __future__ import annotations
@@ -327,7 +334,7 @@ def main : IO Unit := do
 
 
 def _extract_bound_structure(entry: dict) -> dict:
-    """Normalize an instantiated bound Lean Program into TIR-level structure."""
+    """Normalize an instantiated bound Lean Program into a plain structure dictionary."""
     if entry["accepted"] is not True:
         raise ValueError(f"{entry['label']}: bound program is not accepted")
     if entry["fastMath"] is not False:
@@ -462,7 +469,7 @@ def main() -> int:
     parser.add_argument(
         "--typed",
         action="store_true",
-        help="run elaborated Lean Program typed-round-trip and N=37 bound-structure checks",
+        help="run typed round trip and bound-structure check (hand-written expectation; no exported TIR)",
     )
     args = parser.parse_args()
 
@@ -472,7 +479,7 @@ def main() -> int:
     if args.typed:
         report = check_typed()
         print(
-            "TileLang GELU typed round-trip & N=37 bound structure correspondence: PASS "
+            "TileLang GELU typed round trip & N=37 bound-structure check (hand-written expectation; no exported TIR): PASS "
             f"({', '.join(report)})"
         )
     elif args.self_test:
