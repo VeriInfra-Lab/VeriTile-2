@@ -25,11 +25,11 @@ E-TS8, E-TS19, A10; [`EventControlFlow.md`](../../../../documents/dist/EventCont
 sections 3, 4.2, and 5; [`DeepEPInventory.md`](../../../../documents/dist/DeepEPInventory.md)
 section 4.2):
 
-- **Exact K23 CTA geometry, zero helper CTAs:** launches `num_ranks + 1 = 3`
+- **K23 CTA geometry, zero helper CTAs:** launches `num_ranks + 1 = 3`
   blocks of `128` threads (4 warps × 32 threads, matching `DD:30, 55`). There
   are **no helper CTAs beyond those K23 itself launches** and no artificial
   L1-warming loops.
-- **Same buffers, same barrier, same post-exit loads:**
+- **K23-shaped buffers, barrier, and post-exit loads (see deviations below):**
   - Block `0` (`bx == 0`, `DD:59–99`) executes `DD:61` `T.sync_blocks`, writes
     peer and local counts via `DD:66–68` `T.st(per_rank_buffer[rank, tx], ..., dst_pe=tx)`
     and `T.st(per_expert_buffer[rank, e], ..., dst_pe=tx)` (`per_rank_buffer`
@@ -45,6 +45,27 @@ section 4.2):
     `is_token_in_rank` and compute the inclusive per-channel prefix sums in
     `channel_prefix_matrix` with `T.sync_threads()` (`DD:114`). They never touch
     `per_rank_buffer`, `per_expert_buffer`, or any barrier tensor.
+- **Deviations from K23 (`notify_dispatch_main` in `dispatch.py`):**
+  1. **Three barrier tensors instead of one:** K23 uses a single `barrier_signal`
+     tensor for `DD:61`, `DD:70`, and `DD:99` (`EventControlFlow.md`, K23 table).
+     This batch uses three separate barrier tensors (`start_barrier`,
+     `handoff_barrier`, and `end_barrier`).
+  2. **Read-only `per_rank_buffer` and omitted host-polled counter write:** In
+     K23, `DD:75` reads and writes `per_rank_buffer` (under `L-count DD:74`) and
+     `DD:76-77` writes the host-polled counter. This batch reads the two
+     `per_rank_buffer` words and writes their sum to a sink, leaving out both
+     the `per_rank_buffer` write-back and the host-polled counter write.
+  3. **In-kernel 50,000-step loop with a fenced `DD:99` trial boundary:** K23
+     runs once per launch, and the next handoff occurs after a kernel boundary.
+     This batch loops `50,000` consecutive steps inside a single launch and adds
+     `T.fence_sys()` + `T.sync_threads()` after `DD:99` as a trial boundary so
+     `DD:70` is isolated as the sole barrier without an exit acquire.
+  4. **Document-transcribed kernels (checkout pin does not check transcription
+     fidelity):** The kernels were written from the `DD:` line references in the
+     repository documents (`EventControlFlow.md`, `DeepEPInventory.md`) because
+     the development host has no local copy of `dispatch.py`. The GPU-side
+     SHA-256 check verifies the pinned TileScale `9ba8a605` checkout (`sync.h`,
+     `ldst.h`, `dispatch.py`), not the fidelity of this transcription.
 - **Why a faithful K23-shaped multi-trial kernel rather than launching pinned
   `notify_dispatch_main` in a Python loop:**
   1. The development host does not contain a local copy of
@@ -77,11 +98,16 @@ section 4.2):
 - **`observed_consistent`** (0 stale prior-value reads across all repeats,
   rounds, trials, and peer cells, with 0 other/self/auxiliary mismatches and 0
   A8/protocol errors) on `k23_dd70/plain_exit` cannot prove hardware ordering;
-  it yields an empirical 95% confidence upper bound (rule of three `3 / N`) of
-  **`1.50e-6`** per directed peer handoff (`3 / 2,000,000`) and **`3.00e-6`**
-  per bidirectional K23 step (`3 / 1,000,000`) on the recorded GPU, driver, and
-  pinned TileScale `9ba8a605` template, while class 甲 (`undocumented reliance`)
-  remains in effect unless the coordinator records otherwise.
+  it yields a per-trial empirical 95% confidence upper bound (rule of three
+  `3 / N`) of **`1.50e-6`** per directed peer handoff (`3 / 2,000,000`) and
+  **`3.00e-6`** per bidirectional K23 step (`3 / 1,000,000`) on the recorded
+  GPU, driver, and pinned TileScale `9ba8a605` template, while class 甲
+  (`undocumented reliance`) remains in effect unless the coordinator records
+  otherwise. This bound is per trial and assumes independent trials; because the
+  `50,000` steps of a round share one kernel launch, SM placement, and timing
+  and are therefore correlated, the **`20` fresh launches** (`5` repeats × `4`
+  rounds) are the only independent units, giving a launch-level rule-of-three
+  95% upper bound of **`3 / 20` (`0.15`)** if no stale read is seen.
 - **`observed_inconsistent`** (`stale_prior_cells > 0` — either a stale initial
   sentinel or a stale value from an earlier trial — with
   `other_mismatch_cells == 0`, `self_mismatch_cells == 0`,
