@@ -1,0 +1,13 @@
+{
+  "batch_id": "v3-timing-001",
+  "env_mismatch": [],
+  "finished": "2026-12-18T13:27:55Z",
+  "limits_exceeded": [],
+  "mode": "timing",
+  "protocol": 1,
+  "request_commit": "923c13ba945be16bcc1a0c530fdefc73c4581c27",
+  "started": "2026-12-18T13:27:51Z",
+  "tests": {
+    "V3.1/normal": "ok"
+  }
+}
