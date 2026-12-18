@@ -87,7 +87,13 @@ INTERPRETATION_BOUNDARY = (
     "acquire-exit strong control, any non-initial-sentinel payload mismatch, "
     "any warmup/anchor mismatch, or any A8/DL-03/GPU execution failure is "
     "reported as 'unavailable' and invalidates comparison. No ledger rows are "
-    "changed by this batch."
+    "changed by this batch. Scope: every test hands data over inside one kernel "
+    "launch, as at K23 DD:70 (the LIT-b11 shape). The cross-kernel handoffs K23 "
+    "DD:99 → K25 and K24 DD:208 → K26 are not exercised: a kernel boundary lies "
+    "between their barrier exit and the later accesses. A reproduction here "
+    "confirms the missing exit acquire for the in-kernel handoff of K23 DD:70 "
+    "only. The DD:99 and DD:208 handoffs, and with them K24, stay candidate "
+    "findings whatever this batch observes."
 )
 
 TEST_CATALOG = (
@@ -213,7 +219,7 @@ def build_batch_spec():
         },
         "timeout_s": 900,
         "notes": [
-            "Issue #2132 (owner list 46 item 5): protocol-1 GPU litmus batch testing the candidate finding on DeepEP T.barrier_blocks exit acquire (LIT-b11; K23 DD:70, DD:99; K24 DD:208).",
+            "Issue #2132 (owner list 46 item 5): protocol-1 GPU litmus batch testing the candidate finding on DeepEP T.barrier_blocks exit acquire (LIT-b11; in-kernel handoff of K23 DD:70 only; the cross-kernel handoffs K23 DD:99 and K24 DD:208 are not exercised).",
             f"Pinned TileScale commit: {harness.TILESCALE_COMMIT} (env=tilescale-deepep, launcher=tilescale-deepep, src/tl_templates/cuda/sync.h SHA-256={harness.SYNC_H_SHA256}, ldst.h SHA-256={harness.LDST_H_SHA256}, intranode/dispatch.py SHA-256={harness.DISPATCH_PY_SHA256}).",
             "Run on one idle NVLink pair of two H800 (sm_90) GPUs (nodes=1, gpus=2) with 3 fresh 2-rank repeats per test case. Each repeat executes 4 alternating-direction rounds (0->1 and 1->0) x 4096 fresh non-reused trials x 32 32-byte L1 sectors (7 payload words + 1 read-only anchor word per sector) = 16384 handoff trials per repeat (49152 trials, 11010048 payload cell observations across 3 repeats).",
             "Pre-run prediction (committed before GPU execution): (1) lit_b11_direct/plain_exit and lit_b11_l1_stress/plain_exit use pinned T.barrier_blocks with plain exit (no exit acquire fence): stale initial-sentinel reads are possible -> observed_inconsistent if stale_init > 0 while paired acquire_exit_control has 0 stale reads (reproduces candidate), or observed_consistent if stale_init == 0 (leaves candidate unconfirmed). (2) lit_b11_direct/acquire_exit_control and lit_b11_l1_stress/acquire_exit_control insert T.fence_sys() + T.sync_threads() immediately after T.barrier_blocks: predicted 0 stale reads (observed_consistent); any stale read is reported as unavailable (control_anomaly) and invalidates paired comparison. (3) lit_b11_l1_stress/sync_blocks_control replaces T.barrier_blocks with T.sync_blocks (tl::barrier_blocks<false>, no entry or exit fence) as a sensitivity control where stale reads (observed_inconsistent) are expected.",

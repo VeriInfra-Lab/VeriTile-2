@@ -19,6 +19,8 @@ zeroed metadata to K25/K26 across their final `T.barrier_blocks`. The event-leve
 litmus [`LIT-b11`](../../../../tests/dist_litmus/b11_barrier_blocks_then_load.py)
 formalizes this pattern and finds a data race in 12 of 12 schedules (`#2077`).
 
+Scope: every test hands data over inside one kernel launch, as at K23 `DD:70` (the LIT-b11 shape). The cross-kernel handoffs K23 `DD:99` → K25 and K24 `DD:208` → K26 are not exercised: a kernel boundary lies between their barrier exit and the later accesses. A reproduction here confirms the missing exit acquire for the in-kernel handoff of K23 `DD:70` only. The `DD:99` and `DD:208` handoffs, and with them K24, stay candidate findings whatever this batch observes.
+
 Empirical protocol-1 GPU observations only:
 
 - **`observed_inconsistent`** on a `plain_exit` variant (`stale_init_sentinel_cells > 0`
@@ -92,6 +94,8 @@ introducing any data race on payload words (`words 1..7`).
 | `lit_b11_l1_stress/plain_exit` | `candidate_under_test` | `T.barrier_blocks` | none | on (`264`) | Stale reads possible (`observed_inconsistent` or `observed_consistent`) | `observed_inconsistent` (reproduces candidate if paired control is `observed_consistent`) | `observed_consistent` (no reproduction; candidate stays unconfirmed) |
 | `lit_b11_l1_stress/acquire_exit_control` | `strong_control` | `T.barrier_blocks` | `T.fence_sys()` + `T.sync_threads()` | on (`264`) | 0 stale reads (`observed_consistent`) | `unavailable` (`control_anomaly`; invalidates paired comparison) | `observed_consistent` (control valid) |
 | `lit_b11_l1_stress/sync_blocks_control` | `negative_control` | `T.sync_blocks` | none | on (`264`) | Stale reads expected (`observed_inconsistent`, sensitivity check) | `observed_inconsistent` (batch stale-read sensitivity demonstrated) | `observed_consistent` (batch sensitivity not demonstrated on this platform) |
+
+The `sync_blocks_control` also removes the writer's entry release, so its stale reads may come from the writer side. A stale read there shows that the harness can detect stale values on this platform. It does not show that the reader-side window tested by the `plain_exit` variants was exercised.
 
 ## Commands
 
