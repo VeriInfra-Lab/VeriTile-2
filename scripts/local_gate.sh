@@ -368,6 +368,7 @@ else
              "lake build tests.lean.TileLangGemm"
              "lake build tests.lean.TileLangReduce"
              "lake build tests.lean.TileLangAtomic"
+             "lake build tests.lean.tilelang.A5SignWitnesses"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleMultimem"
              "lake build tests.lean.tilelang.ScaleFrontend"

@@ -974,6 +974,7 @@ globs = [
   "tests.lean.TileLangGemm",
   "tests.lean.TileLangReduce",
   "tests.lean.TileLangAtomic",
+  "tests.lean.tilelang.A5SignWitnesses",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.tilelang.ScaleMultimem",
   "tests.lean.tilelang.ScaleFrontend",
