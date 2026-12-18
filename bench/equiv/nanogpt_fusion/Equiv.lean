@@ -37,8 +37,9 @@ and single-pass fused matmul-epilogue kernels for two pairs from the K-N.1 map:
      fails equivalence against both `fusedLinearResidualAlg` and the two-pass
      pipeline on a concrete non-degenerate 2×2×2 witness.
    - `neg_pair1_tanh_gelu_not_equiv`: substituting the cubic-tanh GELU epilogue
-     fails whole-grid equivalence against exact-erf Linear → GELU (reusing
-     `GELU.tanh_not_exact` and `GELU.pytorch_tanh_not_exact`).
+     fails whole-grid equivalence against exact-erf Linear → GELU on the
+     explicit concrete counterexample state `tanhCounterexampleState`
+     (`z₀ = 7`), alongside `GELU.pytorch_tanh_not_exact`.
 -/
 
 namespace VeriTile.Bench.Equiv.NanoGPTFusion
@@ -745,55 +746,145 @@ def diagInputState (z0 : ℝ) : BlockState :=
         else MemCell.real 0
       else MemCell.real 0 }
 
-/-- **Negative Control 3 (Tanh-GELU epilogue ≠ exact-erf GELU):** Reuses
-`VeriTile.Bench.NanoGPT.GELU.tanh_not_exact` and `pytorch_tanh_not_exact` to
-prove that substituting the cubic-tanh GELU epilogue (`fusedLinearTanhGeluAlg`)
-breaks whole-grid equivalence against both `fusedLinearGeluAlg` and the two-pass
-Linear → exact-erf GELU pipeline, and that PyTorch's `nn.GELU(approximate='tanh')`
-differs from nanoGPT's exact-erf GELU spec. -/
+/-- Concrete 2×2×2 counterexample state feeding `z₀ = 7` into cell `(0, 0)` of
+the Linear pre-activation (`X = [[7, 0], [0, 1]]`, `W = I₂`, `b = [0, 0]`). At
+`z₀ = 7`, `approxGeLUScalar 7 ≠ GELU.forward 7` because `1 - tanh u` decays
+cubically (`< 2 * exp(-35.6)`) whereas `1 - realErf (7 / √2)` decays quadratically
+(`> (1 / 2) * exp(-31)`). -/
+def tanhCounterexampleState : BlockState := diagInputState 7
+
+private theorem approxGeLUScalar_seven_ne_forward :
+    VeriTile.Examples.approxGeLUScalar 7 ≠ VeriTile.Bench.NanoGPT.GELU.forward 7 := by
+  rw [VeriTile.Bench.NanoGPT.GELU.approxGeLUScalar_eq_tanhApprox]
+  intro hEq
+  set c : ℝ := 7978845608028654 / 10000000000000000
+  set k : ℝ := 44715 / 1000000
+  set u : ℝ := c * (7 + k * (7 : ℝ) ^ 3)
+  set y : ℝ := 7 / Real.sqrt 2
+  have hTeq : Real.tanh u = VeriTile.Math.realErf y := by
+    change 1 / 2 * 7 * (1 + Real.tanh u) = 1 / 2 * 7 * (1 + VeriTile.Math.realErf y) at hEq
+    exact add_left_cancel (mul_left_cancel₀ (by norm_num : (1 / 2 : ℝ) * 7 ≠ 0) hEq)
+  have hu_gt : (178 : ℝ) / 10 < u := by
+    dsimp only [u, c, k]
+    norm_num
+  have htanh_gap : 1 - Real.tanh u < 2 * Real.exp (-((356 : ℝ) / 10)) := by
+    rw [Real.tanh_eq_sinh_div_cosh, Real.sinh_eq, Real.cosh_eq]
+    have hpos : (0 : ℝ) < Real.exp u + Real.exp (-u) := by positivity
+    have hstep1 : 1 - (Real.exp u - Real.exp (-u)) / 2 / ((Real.exp u + Real.exp (-u)) / 2) =
+        2 * Real.exp (-u) / (Real.exp u + Real.exp (-u)) := by
+      field_simp [hpos.ne']
+      ring
+    rw [hstep1]
+    have hlt_den : Real.exp u < Real.exp u + Real.exp (-u) := by linarith [Real.exp_pos (-u)]
+    have hstep2 : 2 * Real.exp (-u) / (Real.exp u + Real.exp (-u)) < 2 * Real.exp (-u) / Real.exp u :=
+      div_lt_div_of_pos_left (by positivity) (Real.exp_pos u) hlt_den
+    have hstep3 : 2 * Real.exp (-u) / Real.exp u = 2 * Real.exp (-(2 * u)) := by
+      rw [mul_div_assoc, ← Real.exp_sub]
+      congr 2; ring
+    have hstep4 : Real.exp (-(2 * u)) < Real.exp (-((356 : ℝ) / 10)) :=
+      Real.exp_lt_exp.mpr (by linarith)
+    linarith
+  have hy_pos : 0 < y := div_pos (by norm_num) (Real.sqrt_pos.mpr (by norm_num))
+  have hsqrt2_gt : (14 : ℝ) / 10 < Real.sqrt 2 := by
+    rw [Real.lt_sqrt (by norm_num)]
+    norm_num
+  have hy_lt5 : y < 5 := by
+    dsimp only [y]
+    rw [div_lt_iff₀ (Real.sqrt_pos.mpr (by norm_num))]
+    linarith
+  have herf_gap : (1 / 2 : ℝ) * Real.exp (-31) < 1 - VeriTile.Math.realErf y := by
+    rw [VeriTile.Math.one_sub_realErf_eq hy_pos.le]
+    have hsub : Set.Ioc y (y + 1 / 2) ⊆ Set.Ioi y := fun _ ht => ht.1
+    have hmono1 : ∫ t in Set.Ioc y (y + 1 / 2), VeriTile.Math.gaussianKernel t ≤
+        ∫ t in Set.Ioi y, VeriTile.Math.gaussianKernel t :=
+      MeasureTheory.setIntegral_mono_set
+        (VeriTile.Math.integrableOn_gaussianKernel_Ioi y)
+        (Filter.Eventually.of_forall fun t => VeriTile.Math.gaussianKernel_nonneg t)
+        (Filter.Eventually.of_forall fun t ht => hsub ht)
+    have hmono2 : ∫ _ in Set.Ioc y (y + 1 / 2), Real.exp (-31) ≤
+        ∫ t in Set.Ioc y (y + 1 / 2), VeriTile.Math.gaussianKernel t := by
+      refine MeasureTheory.setIntegral_mono_on
+        (MeasureTheory.integrableOn_const (hs := by simp [Real.volume_Ioc]))
+        (VeriTile.Math.integrable_gaussianKernel.integrableOn)
+        measurableSet_Ioc ?_
+      intro t ht
+      have ht0 : 0 ≤ t := le_trans hy_pos.le ht.1.le
+      have ht1 : t ≤ (11 : ℝ) / 2 := by linarith [ht.2, hy_lt5]
+      have htsq : t * t ≤ 31 := by nlinarith
+      unfold VeriTile.Math.gaussianKernel
+      exact Real.exp_le_exp.mpr (by linarith)
+    have hconst_int : ∫ _ in Set.Ioc y (y + 1 / 2), Real.exp (-31) =
+        (1 / 2 : ℝ) * Real.exp (-31) := by
+      rw [MeasureTheory.setIntegral_const, MeasureTheory.Measure.real, Real.volume_Ioc,
+        show y + 1 / 2 - y = (1 / 2 : ℝ) by ring,
+        ENNReal.toReal_ofReal (by norm_num), smul_eq_mul]
+    have hcoeff : (1 : ℝ) < 2 / Real.sqrt Real.pi := by
+      have hsq : Real.sqrt Real.pi < 2 := by
+        rw [Real.sqrt_lt' (by norm_num)]
+        linarith [Real.pi_lt_four]
+      rw [one_lt_div (Real.sqrt_pos.mpr Real.pi_pos)]
+      exact hsq
+    have hint_ge : (1 / 2 : ℝ) * Real.exp (-31) ≤ ∫ t in Set.Ioi y, VeriTile.Math.gaussianKernel t := by
+      linarith [hconst_int, hmono2, hmono1]
+    have hpos_int : (0 : ℝ) < ∫ t in Set.Ioi y, VeriTile.Math.gaussianKernel t :=
+      lt_of_lt_of_le (by positivity) hint_ge
+    nlinarith
+  have hsep : 2 * Real.exp (-((356 : ℝ) / 10)) < (1 / 2 : ℝ) * Real.exp (-31) := by
+    have hexp : (4 : ℝ) < Real.exp ((46 : ℝ) / 10) := by
+      linarith [Real.add_one_le_exp ((46 : ℝ) / 10)]
+    have hmul := mul_lt_mul_of_pos_right hexp
+      (mul_pos (by norm_num : (0 : ℝ) < 1 / 2) (Real.exp_pos (-((356 : ℝ) / 10))))
+    have hL : (4 : ℝ) * (1 / 2 * Real.exp (-((356 : ℝ) / 10))) = 2 * Real.exp (-((356 : ℝ) / 10)) := by ring
+    have hR : Real.exp ((46 : ℝ) / 10) * (1 / 2 * Real.exp (-((356 : ℝ) / 10))) =
+        (1 / 2 : ℝ) * Real.exp (-31) := by
+      rw [mul_left_comm, ← Real.exp_add]
+      congr 2; norm_num
+    linarith
+  rw [hTeq] at htanh_gap
+  exact lt_irrefl _ (htanh_gap.trans (hsep.trans herf_gap))
+
+/-- **Negative Control 3 (Tanh-GELU epilogue ≠ exact-erf GELU):** Directly
+exhibits the explicit concrete 2×2×2 counterexample state
+`tanhCounterexampleState` (`X = [[7, 0], [0, 1]]`, `W = I₂`, `b = [0, 0]`,
+cell `(0, 0)` pre-activation `z₀ = 7`), where substituting the cubic-tanh GELU
+epilogue (`fusedLinearTanhGeluAlg`) disagrees with both `fusedLinearGeluAlg`
+and the two-pass Linear → exact-erf GELU pipeline, alongside
+`VeriTile.Bench.NanoGPT.GELU.pytorch_tanh_not_exact`. -/
 theorem neg_pair1_tanh_gelu_not_equiv :
-    (∃ s : BlockState,
-      ¬ GridEquiv .triv (fusedLinearGeluAlg 2 2 2 Bool.true) (fusedLinearTanhGeluAlg 2 2 2 Bool.true)
-        (.grid (matrixGrid 2 2)) (.grid (matrixGrid 2 2)) s (observeMatrix ⟨"y"⟩ 2 2) ∧
+    (¬ GridEquiv .triv (fusedLinearGeluAlg 2 2 2 Bool.true) (fusedLinearTanhGeluAlg 2 2 2 Bool.true)
+        (.grid (matrixGrid 2 2)) (.grid (matrixGrid 2 2)) tanhCounterexampleState (observeMatrix ⟨"y"⟩ 2 2) ∧
       ¬ (∀ out,
         TwoPassOutput .triv (linearToScratchAlg 2 2 2 Bool.true) geluPassAlg
-          (matrixGrid 2 2) (flatGrid 2 2) s (observeMatrix ⟨"y"⟩ 2 2) out ↔
+          (matrixGrid 2 2) (flatGrid 2 2) tanhCounterexampleState (observeMatrix ⟨"y"⟩ 2 2) out ↔
         GridOutput .triv (fusedLinearTanhGeluAlg 2 2 2 Bool.true)
-          (.grid (matrixGrid 2 2)) s (observeMatrix ⟨"y"⟩ 2 2) out)) ∧
+          (.grid (matrixGrid 2 2)) tanhCounterexampleState (observeMatrix ⟨"y"⟩ 2 2) out)) ∧
     VeriTile.Bench.NanoGPT.GELU.tanhApprox (Real.sqrt (2 / Real.pi)) (44715 / 1000000) ≠
       VeriTile.Bench.NanoGPT.GELU.forward := by
-  refine ⟨?_, VeriTile.Bench.NanoGPT.GELU.pytorch_tanh_not_exact⟩
-  have hneFn := VeriTile.Bench.NanoGPT.GELU.tanh_not_exact
-  have hex : ∃ z0 : ℝ, VeriTile.Examples.approxGeLUScalar z0 ≠ VeriTile.Bench.NanoGPT.GELU.forward z0 := by
-    by_contra hAll
-    push Not at hAll
-    exact hneFn (funext hAll)
-  obtain ⟨z0, hz0⟩ := hex
-  refine ⟨diagInputState z0, ?_, ?_⟩
-  · let outE := expectedLinearGeluMatrix 2 2 2 2 Bool.true (diagInputState z0).mem
+  refine ⟨⟨?_, ?_⟩, VeriTile.Bench.NanoGPT.GELU.pytorch_tanh_not_exact⟩
+  · let outE := expectedLinearGeluMatrix 2 2 2 2 Bool.true tanhCounterexampleState.mem
     have hE : GridOutput .triv (fusedLinearGeluAlg 2 2 2 Bool.true) (.grid (matrixGrid 2 2))
-        (diagInputState z0) (observeMatrix ⟨"y"⟩ 2 2) outE :=
-      (fusedLinearGelu_gridOutput_iff 2 2 2 2 Bool.true (diagInputState z0) outE).mpr rfl
-    have hval00 : linearVal (diagInputState z0).mem 2 2 Bool.true 0 0 = z0 := by
-      simp [linearVal, dotSumMem, diagInputState, readCell, BlockState.readMem,
+        tanhCounterexampleState (observeMatrix ⟨"y"⟩ 2 2) outE :=
+      (fusedLinearGelu_gridOutput_iff 2 2 2 2 Bool.true tanhCounterexampleState outE).mpr rfl
+    have hval00 : linearVal tanhCounterexampleState.mem 2 2 Bool.true 0 0 = 7 := by
+      simp [linearVal, dotSumMem, tanhCounterexampleState, diagInputState, readCell, BlockState.readMem,
         MemCell.real, MemCell.of, MemCell.readAs, Fin.sum_univ_succ]
     intro hEq
-    have hT := (fusedLinearTanhGelu_gridOutput_iff 2 2 2 2 Bool.true (diagInputState z0) outE).mp ((hEq outE).mp hE)
+    have hT := (fusedLinearTanhGelu_gridOutput_iff 2 2 2 2 Bool.true tanhCounterexampleState outE).mp ((hEq outE).mp hE)
     have hcell := congrFun (congrFun hT ⟨0, by decide⟩) ⟨0, by decide⟩
     simp only [outE, expectedLinearGeluMatrix, expectedLinearTanhGeluMatrix, hval00] at hcell
-    exact hz0 (memCell_real_inj hcell).symm
-  · let outE := expectedLinearGeluMatrix 2 2 2 2 Bool.true (diagInputState z0).mem
+    exact approxGeLUScalar_seven_ne_forward (memCell_real_inj hcell).symm
+  · let outE := expectedLinearGeluMatrix 2 2 2 2 Bool.true tanhCounterexampleState.mem
     have hTwo : TwoPassOutput .triv (linearToScratchAlg 2 2 2 Bool.true) geluPassAlg
-        (matrixGrid 2 2) (flatGrid 2 2) (diagInputState z0) (observeMatrix ⟨"y"⟩ 2 2) outE :=
-      (pair1_twoPassOutput_iff 2 2 2 2 Bool.true (diagInputState z0) outE).mpr rfl
-    have hval00 : linearVal (diagInputState z0).mem 2 2 Bool.true 0 0 = z0 := by
-      simp [linearVal, dotSumMem, diagInputState, readCell, BlockState.readMem,
+        (matrixGrid 2 2) (flatGrid 2 2) tanhCounterexampleState (observeMatrix ⟨"y"⟩ 2 2) outE :=
+      (pair1_twoPassOutput_iff 2 2 2 2 Bool.true tanhCounterexampleState outE).mpr rfl
+    have hval00 : linearVal tanhCounterexampleState.mem 2 2 Bool.true 0 0 = 7 := by
+      simp [linearVal, dotSumMem, tanhCounterexampleState, diagInputState, readCell, BlockState.readMem,
         MemCell.real, MemCell.of, MemCell.readAs, Fin.sum_univ_succ]
     intro hEq
-    have hT := (fusedLinearTanhGelu_gridOutput_iff 2 2 2 2 Bool.true (diagInputState z0) outE).mp ((hEq outE).mp hTwo)
+    have hT := (fusedLinearTanhGelu_gridOutput_iff 2 2 2 2 Bool.true tanhCounterexampleState outE).mp ((hEq outE).mp hTwo)
     have hcell := congrFun (congrFun hT ⟨0, by decide⟩) ⟨0, by decide⟩
     simp only [outE, expectedLinearGeluMatrix, expectedLinearTanhGeluMatrix, hval00] at hcell
-    exact hz0 (memCell_real_inj hcell).symm
+    exact approxGeLUScalar_seven_ne_forward (memCell_real_inj hcell).symm
 
 /-! ## Axiom and trust-assumption audits on every headline theorem -/
 

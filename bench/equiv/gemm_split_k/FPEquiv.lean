@@ -128,6 +128,15 @@ theorem fp32_cell
   exact h j
 
 #axiomsClean gemm_splitK_fp32
+
+/--
+info: FP assumptions used by fp32_cell:
+---
+info:   add_assoc
+---
+info:   add_commute
+-/
+#guard_msgs in
 #print_fp_assumptions fp32_cell
 
 
