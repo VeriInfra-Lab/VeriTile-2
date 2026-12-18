@@ -1,0 +1,659 @@
+{
+  "protocol": 1,
+  "batch_id": "moe-reduce-002",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2085 (candidate from #2073): protocol-1 single-node distributed GPU batch exercising D5 (bench/dist/moe/moe_reduce_ar/moe_reduce_ar.py original and moe_reduce_ar_fixed.py repaired, nonpersistent producer moe_gather_ar_grouped_gemm_kernel with BLOCK_SIZE_K=64 and masked K-tail loads without other=) on one idle NVLink pair of two H800 sm_90 GPUs (nodes=1, gpus=2, env=triton-dist at pinned commit 7908e4ea9010bb2238f9f05b28c904fd4b71c60a, 3 fresh repeats per test, rounds=2 per repeat).",
+    "Each variant runs a K=64 control (K % 64 == 0, zero masked-off K-tail lanes) and two K-tail cases: K=72 (72 % 64 == 8, 16-byte-aligned row stride, 56 masked-off K-tail lanes) and K=65 (65 % 64 == 1, 2-byte-aligned row stride, 63 masked-off K-tail lanes).",
+    "Inputs are deterministic exact {-1.0, +1.0} BF16 integers constructed from pinned {0, 1} int8 codes with expert_weight=1.0, keeping every intermediate GEMM product, top-k sum, and cross-rank allreduce output an exact integer in [8, 160] representable bit-for-bit in BF16 with zero rounding ambiguity.",
+    "With ntokens=32, N=512, n_chunks=2, reduce_topk_allreduce_kernel uses block_size_m=32 and block_size_n=256 (1 local-reduction tile on CTA 0), isolating K-tail masked-load behavior cleanly on both original and repaired D5 files.",
+    "Empirical GPU observation only on the recorded H800 sm_90 platform and Triton-distributed 7908e4ea build. An 'observed_consistent' outcome shows only that the observed runs matched the zero-filled K-tail reference; it does not define Triton undefined-lane semantics or discharge the Lean BLOCK_SIZE_K | K precondition across other compiler builds or hardware. An 'observed_inconsistent' outcome records that at least one K % 64 != 0 run differed from the zero-filled reference while the K = 64 control passed.",
+    "All judging happens offline via experiments/interp_gpu/batches/moe-reduce-002/judge.py with DL-03 platform metadata and A8 P2P native-atomic checks."
+  ],
+  "tests": [
+    {
+      "id": "d5/original/control_k64",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-002/harness.py::run",
+      "ledger_rows": [
+        "D5"
+      ],
+      "launch": {
+        "row": "D5",
+        "variant": "original",
+        "path": "allreduce",
+        "role": "control",
+        "case": "control_k64",
+        "input_set": "normal",
+        "ntokens": 32,
+        "ntokens_logical": 16,
+        "tok_repeat": 2,
+        "topk": 2,
+        "num_experts": 4,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "persistent": false,
+        "K": 64
+      },
+      "inputs": [
+        {
+          "name": "x_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            16,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6400,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "27823fca3a866778d8c4839004d080feccfdd503345c4adff4090a947efa32cb"
+        },
+        {
+          "name": "w_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6401,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "c816a1281179505e2325cf72298489179db608f8961c8b052d4241b9e56eadbb"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6402,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "0aedbfcfb2406ec06ab2c849c3536e6ff9f489ffd69910f98b89792153874315"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "d5/original/ktail_k72",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-002/harness.py::run",
+      "ledger_rows": [
+        "D5"
+      ],
+      "launch": {
+        "row": "D5",
+        "variant": "original",
+        "path": "allreduce",
+        "role": "ktail",
+        "case": "ktail_k72",
+        "input_set": "boundary",
+        "ntokens": 32,
+        "ntokens_logical": 16,
+        "tok_repeat": 2,
+        "topk": 2,
+        "num_experts": 4,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "persistent": false,
+        "K": 72
+      },
+      "inputs": [
+        {
+          "name": "x_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            16,
+            2,
+            72
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6500,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "9532cb3f4135fea2787f5008cbc392586ef1960ea22720b5508059bdca8b5415"
+        },
+        {
+          "name": "w_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            72,
+            8
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6501,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "4bfac22407c8e3facf94820812740bf1c64b676de3b9f520cdaf34d198a14cca"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6502,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "638d26d200bfd1c2e67c53a37b9375f8d60d7d9aadd5e2a6de97c9e647a4857b"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "d5/original/ktail_k65",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-002/harness.py::run",
+      "ledger_rows": [
+        "D5"
+      ],
+      "launch": {
+        "row": "D5",
+        "variant": "original",
+        "path": "allreduce",
+        "role": "ktail",
+        "case": "ktail_k65",
+        "input_set": "boundary",
+        "ntokens": 32,
+        "ntokens_logical": 16,
+        "tok_repeat": 2,
+        "topk": 2,
+        "num_experts": 4,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "persistent": false,
+        "K": 65
+      },
+      "inputs": [
+        {
+          "name": "x_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            16,
+            2,
+            65
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6600,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "f8417098564b090224b8cfd43ebd22fd5b25788f33f80dd0ff543aaa1d1f77fd"
+        },
+        {
+          "name": "w_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            65,
+            8
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6601,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "e171d1ba9f4dc4e3ea8af20e957285e86d6ce332e42a087a88f8c37e948159e4"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6602,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "cc2e13255d8592d4a71e193b61538c17b3e11db4cb9ce64eed9bb0e89f4b6aed"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "d5/fixed/control_k64",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-002/harness.py::run",
+      "ledger_rows": [
+        "D5"
+      ],
+      "launch": {
+        "row": "D5",
+        "variant": "fixed",
+        "path": "allreduce",
+        "role": "control",
+        "case": "control_k64",
+        "input_set": "normal",
+        "ntokens": 32,
+        "ntokens_logical": 16,
+        "tok_repeat": 2,
+        "topk": 2,
+        "num_experts": 4,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "persistent": false,
+        "K": 64
+      },
+      "inputs": [
+        {
+          "name": "x_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            16,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6400,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "27823fca3a866778d8c4839004d080feccfdd503345c4adff4090a947efa32cb"
+        },
+        {
+          "name": "w_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6401,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "c816a1281179505e2325cf72298489179db608f8961c8b052d4241b9e56eadbb"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6402,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "0aedbfcfb2406ec06ab2c849c3536e6ff9f489ffd69910f98b89792153874315"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "d5/fixed/ktail_k72",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-002/harness.py::run",
+      "ledger_rows": [
+        "D5"
+      ],
+      "launch": {
+        "row": "D5",
+        "variant": "fixed",
+        "path": "allreduce",
+        "role": "ktail",
+        "case": "ktail_k72",
+        "input_set": "boundary",
+        "ntokens": 32,
+        "ntokens_logical": 16,
+        "tok_repeat": 2,
+        "topk": 2,
+        "num_experts": 4,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "persistent": false,
+        "K": 72
+      },
+      "inputs": [
+        {
+          "name": "x_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            16,
+            2,
+            72
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6500,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "9532cb3f4135fea2787f5008cbc392586ef1960ea22720b5508059bdca8b5415"
+        },
+        {
+          "name": "w_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            72,
+            8
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6501,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "4bfac22407c8e3facf94820812740bf1c64b676de3b9f520cdaf34d198a14cca"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6502,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "638d26d200bfd1c2e67c53a37b9375f8d60d7d9aadd5e2a6de97c9e647a4857b"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "d5/fixed/ktail_k65",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-reduce-002/harness.py::run",
+      "ledger_rows": [
+        "D5"
+      ],
+      "launch": {
+        "row": "D5",
+        "variant": "fixed",
+        "path": "allreduce",
+        "role": "ktail",
+        "case": "ktail_k65",
+        "input_set": "boundary",
+        "ntokens": 32,
+        "ntokens_logical": 16,
+        "tok_repeat": 2,
+        "topk": 2,
+        "num_experts": 4,
+        "N": 512,
+        "N_logical": 8,
+        "col_repeat": 64,
+        "n_chunks": 2,
+        "rounds": 2,
+        "persistent": false,
+        "K": 65
+      },
+      "inputs": [
+        {
+          "name": "x_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            16,
+            2,
+            65
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6600,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "f8417098564b090224b8cfd43ebd22fd5b25788f33f80dd0ff543aaa1d1f77fd"
+        },
+        {
+          "name": "w_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            65,
+            8
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6601,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "e171d1ba9f4dc4e3ea8af20e957285e86d6ce332e42a087a88f8c37e948159e4"
+        },
+        {
+          "name": "chosen_experts",
+          "dtype": "int32",
+          "shape": [
+            2,
+            16,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6602,
+            "low": 0,
+            "high": 3
+          },
+          "sha256": "cc2e13255d8592d4a71e193b61538c17b3e11db4cb9ce64eed9bb0e89f4b6aed"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    }
+  ]
+}
