@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/attention_fwd_triton3/Kernels.lean:1-359
 -- Licence: MIT
--- Changes: recover guarded mask bindings within their constexpr scopes
+-- Changes: patched against the pinned source; recover guarded mask bindings within their constexpr scopes
 import bench.tritonbench_g.PortCalls
 import VeriTile.Triton.DSL.GuardedJitFunctions
 namespace VeriTile.Bench.Repairs.AttentionFwdTriton3ScalarCast

@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/ksoftmax_triton/Kernels.lean:1-113
 -- Licence: MIT
--- Changes: use the host-validated mask cases at the forward join
+-- Changes: patched against the pinned source; use the host-validated mask cases at the forward join
 import bench.tritonbench_g.PortCalls
 import VeriTile.Triton.DSL.OptionalStringConstants
 

@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/fused_layernorm_triton/Kernels.lean:1-184
 -- Licence: MIT
--- Changes: instantiate the Welford step at the original input dimensions
+-- Changes: patched against the pinned source; instantiate the Welford step at the original input dimensions
 import bench.tritonbench_g.PortCalls
 import VeriTile.Triton.DSL.WelfordCallMetadata
 import bench.tritonbench_g.fused_layernorm_triton.Proofs.Support.SourceTypes

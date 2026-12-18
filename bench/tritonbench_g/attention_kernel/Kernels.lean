@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/attention_kernel/Kernels.lean:1-259
 -- Licence: MIT
--- Changes: bind the output constexpr to the actual input/output storage
+-- Changes: patched against the pinned source; bind the output constexpr to the actual input/output storage
 import bench.tritonbench_g.attention_kernel.Proofs.Support.SourceTypes
 import VeriTile.Triton.DSL.OutputDTypeMetadata
 import VeriTile.Meta.StatementAudit

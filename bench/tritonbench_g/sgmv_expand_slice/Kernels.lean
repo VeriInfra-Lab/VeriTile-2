@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/sgmv_expand_slice/Kernels.lean:1-624
 -- Licence: MIT
--- Changes: specialize the host-derived CAST_TYPE before elaborating the dot
+-- Changes: patched against the pinned source; specialize the host-derived CAST_TYPE before elaborating the dot
 import bench.tritonbench_g.PortCalls
 import bench.tritonbench_g.sgmv_expand_slice.Proofs.Support.SourceTypes
 import VeriTile.Triton.DSL.SignedSingleArgumentRange

@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/kldiv_triton/Kernels.lean:1-163
 -- Licence: MIT
--- Changes: keep the scalar reduction local to its branch
+-- Changes: patched against the pinned source; keep the scalar reduction local to its branch
 import bench.tritonbench_g.PortCalls
 import VeriTile.Triton
 import VeriTile.Triton.DSL.CallSignature

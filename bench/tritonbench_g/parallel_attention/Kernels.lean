@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/parallel_attention/Kernels.lean:1-465
 -- Licence: MIT
--- Changes: separate query registers from the following key/value procedure
+-- Changes: patched against the pinned source; separate query registers from the following key/value procedure
 import bench.tritonbench_g.PortCalls
 import VeriTile.Triton.DSL.ProcedureJitFunctions
 import VeriTile.Triton.Float.Structural
