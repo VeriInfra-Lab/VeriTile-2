@@ -1,11 +1,12 @@
 import VeriTile.Equiv.SegmentCongruence
 import VeriTile.Equiv.Reorder
+import VeriTile.Triton.DSL
 import VeriTile.TileLang.DSL.Syntax
 import VeriTile.TileLang.DSL.Lower
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! #247 (V2.2): Cross-front-end comparison adapters, positive Triton/TileLang
+/-! #247 (V2.2): Cross-front-end comparison kernels, positive Triton/TileLang
 pairs, and reduction-order separation theorems.
 
 This module belongs to the main fork target `VeriTileEquiv` and imports nothing
@@ -15,19 +16,20 @@ from `VeriTile.Staging.*`. The four frozen V2.1 declarations
 `VeriTile/Staging/Equiv/CrossFrontendSpec.lean` (with the unsigned segment and
 distributed helpers in `VeriTile/Staging/Equiv/CrossFrontendSegments.lean`) so
 that `documents/dist/FrozenStatements.tsv` and `FrozenWitnesses.tsv` are not
-modified; moving those declarations into this module (as in commits `c2cf63d53`
-and `02221ab17`) is a clean coordinator-authorized follow-up. The public client
-`tests/lean/equiv/CrossFrontend.lean` instantiates those frozen interfaces
-directly against every adapter and counterexample proved here.
+modified. The public client `tests/lean/equiv/CrossFrontend.lean` keeps the
+`FrontendSemantics` / `Projection` adapters private and instantiates those
+frozen interfaces against every kernel pair and counterexample proved here,
+with source semantics defined by lowering (adequacy by construction; no
+independent source-level semantics or TIR correspondence is claimed).
 
 Contents:
-1. **Same-algorithm pair (`tritonCopy` vs `tilelangCopy`):** a concrete Triton
-   `ComputeKernel` and a concrete `tilelang { ... }` `Program` that both lower
+1. **Same-algorithm pair (`tritonCopy` vs `tilelangCopy`):** a `triton { ... }`
+   program (`ComputeKernel`) and a `tilelang { ... }` `Program` that both lower
    to the exact same `AlgKernel` (`sharedCopyKernel`), reading `X[pid]` and
    storing the int32-wrapped value into `Y[pid]`.
 2. **Distinct-but-agreeing sequential segments (`tilelangRedundantStore` vs
-   `tritonSingleStore`):** a concrete `tilelang { ... }` `Program` and a
-   concrete Triton `ComputeKernel` that lower to distinct `AlgKernel`s sharing
+   `tritonSingleStore`):** a `tilelang { ... }` `Program` and a `triton { ... }`
+   program (`ComputeKernel`) that lower to distinct `AlgKernel`s sharing
    a prefix `[storeIntY 7]` whose middle segments `[storeIntY 7]` and `[]`
    disagree on an arbitrary state (`segZeroState`) yet agree at every state
    reachable after the prefix, yielding `GridEquiv` via `GridEquiv.segment_congr`.
@@ -36,19 +38,23 @@ Contents:
    pair (`tilelangCopy` vs `tritonSingleStore`) whose distributed segments
    disagree globally (at `distInitZero`) yet agree at `distInitSeven`
    (yielding `DistEquiv` via `DistEquiv.segment_congr`).
-4. **Required acceptance negative example (reduction order without `R`):**
-   left-associated `((x₀ + x₁) + x₂)` versus right-associated `(x₀ + (x₁ + x₂))`
-   over three lanes.
-   - Under exact reals (`RoundingModel.triv`), the two rounded kernels satisfy
-     `GridEquiv` on every `BlockState`.
-   - Under the concrete non-associative rounding model `floorModel`, they fail
-     `GridEquiv` at `halves3State` (`x = (0, 1/2, 1/2)`): left stores `0` and
-     right stores `1`.
-   - In the structural rule-table semantics (`TermEq` / `Spec.Equiv`), the two
-     reduction orders are provably **not** related under the empty rule table
-     `[]` (`¬ TermEq [] leftTerm3 rightTerm3` and
-     `¬ Spec.Equiv leftReduceIO rightReduceIO []`), whereas adding the reported
-     FP32 associativity rule `R = [reportedRule]` relates them. -/
+4. **Reduction-order separation (`leftTree3 = ((x₀ + x₁) + x₂)` vs
+   `rightTree3 = (x₀ + (x₁ + x₂))` over three lanes):**
+   - Operational `RoundingModel` / `GridEquiv` layer (no IEEE or bitwise claim):
+     under exact real arithmetic (`RoundingModel.triv`), the two rounded kernels
+     satisfy `GridEquiv` on every `BlockState`. Under `SixLanes.floorModel`—a
+     non-associative stand-in that rounds the FP32 channel down to the integer
+     grid while keeping the real channel exact (not IEEE fp32/bf16 rounding)—
+     they fail `GridEquiv` at `halves3State` (`x = (0, 1/2, 1/2)`): left stores
+     `0` and right stores `1`.
+   - Structural rule-table layer (`TermEq` / `Spec.Equiv` on `leftTerm3` /
+     `rightTerm3` and the `KernelIO₁` pair `leftReduceIO` / `rightReduceIO`):
+     under the empty rule table `[]`, these terms and `KernelIO₁` specs are
+     provably not related (`¬ TermEq [] leftTerm3 rightTerm3` and
+     `¬ Spec.Equiv leftReduceIO rightReduceIO []`). Given validated evidence for
+     `fp32_add_assoc` (`Spec.EvidenceValidated reportedRule.rule
+     reportedRule.evidence`, an explicit opaque hypothesis not displayed by
+     `#print_trust_assumptions`), `R = [reportedRule]` relates them. -/
 
 namespace VeriTile.Equiv.CrossFrontend
 open VeriTile.Triton VeriTile.Dist VeriTile.Equiv
@@ -78,9 +84,15 @@ def copyIntStmt : Stmt :=
 def sharedCopyKernel : AlgKernel :=
   ⟨["X", "Y"], ["Y"], [copyIntStmt]⟩
 
-/-- Matching Triton `ComputeKernel` exposing the same ports and `int32` copy body. -/
+/-- Matching Triton program written in the public `triton { ... }` DSL.
+Loading as `tl.int64` and narrowing with `.to(tl.int32)` emits the exact same
+`Op.intToSigned 32` wrap on load that TileLang's `T.int32` tensor read emits,
+so both front ends lower to the identical `AlgKernel` (`sharedCopyKernel`). -/
 def tritonCopy : ComputeKernel :=
-  .mk ["X", "Y"] ["Y"] [.alg copyIntStmt]
+  (fun X Y : RegionName => triton {
+    tl.ports inputs=[X, Y], outputs=[Y]
+    tl.store(Y + tl.program_id(0), tl.load(X + tl.program_id(0), dtype=tl.int64).to(tl.int32))
+  }) "X" "Y"
 
 /-- `tilelangCopy` lowers through `TileLang.Program.lower` to `sharedCopyKernel`. -/
 theorem tilelangCopy_lowers :
@@ -89,7 +101,8 @@ theorem tilelangCopy_lowers :
 
 /-- `tritonCopy` lowers through `ComputeKernel.toAlgorithm?` to the exact same `sharedCopyKernel`. -/
 theorem tritonCopy_lowers :
-    tritonCopy.toAlgorithm? = .ok sharedCopyKernel := rfl
+    tritonCopy.toAlgorithm? = .ok sharedCopyKernel := by
+  with_unfolding_all rfl
 
 /-- Signed 32-bit two's-complement wrap matching `Op.intToSigned 32`. -/
 def wrapInt32 (x : Int) : Int :=
@@ -150,9 +163,13 @@ def tilelangRedundantStore : TileLang.Program := tilelang {
   }
 }
 
-/-- Triton program performing the trimmed single store `Y[b] = 7`. -/
+/-- Triton program written in the public `triton { ... }` DSL performing the
+trimmed single integer store `Y[pid] = 7` (lowering to `[storeIntY 7]`). -/
 def tritonSingleStore : ComputeKernel :=
-  .mk ["Y"] ["Y"] [.alg (storeIntY 7)]
+  (fun Y : RegionName => triton {
+    tl.ports inputs=[Y], outputs=[Y]
+    tl.store(Y + tl.program_id(0), tl.cast($((7 : Int)), tl.int64))
+  }) "Y"
 
 /-- Lowered `AlgKernel` of `tilelangRedundantStore`: prefix `[storeIntY 7]` + middle `[storeIntY 7]`. -/
 def tilelangRedundantKernel : AlgKernel :=
@@ -167,7 +184,8 @@ theorem tilelangRedundantStore_lowers :
   with_unfolding_all rfl
 
 theorem tritonSingleStore_lowers :
-    tritonSingleStore.toAlgorithm? = .ok tritonSingleKernel := rfl
+    tritonSingleStore.toAlgorithm? = .ok tritonSingleKernel := by
+  with_unfolding_all rfl
 
 /-- Initial state with all cells initialized to `int` `0`. -/
 def segZeroState : BlockState :=
@@ -449,22 +467,29 @@ theorem distPair_not_equiv_at_zero :
   have hCell := congrArg (fun f : Fin 1 → MemCell => (f ⟨0, by decide⟩).readAs .int) hEq
   simp [BlockState.writeMemTyped, distInitZero, segZeroState, default_pids_zero] at hCell
 
-/-! ### 4. Required acceptance negative example: reduction order without `R`
+/-! ### 4. Reduction-order separation (`leftTree3` vs `rightTree3`)
 
 Two 3-lane reduction trees differing only in association:
 - `leftTree3`:  `((x₀ + x₁) + x₂)`
 - `rightTree3`: `(x₀ + (x₁ + x₂))`
 
-We prove separation in both layers:
-(a) Operational `RoundingModel` / `GridEquiv` layer (used directly by `CrossFrontendEquiv`):
-    both rounded kernels agree under exact reals (`RoundingModel.triv`) on every
-    `BlockState`, and disagree under the concrete non-associative `floorModel`
-    at `halves3State` (`x = (0, 1/2, 1/2)`).
-(b) Structural rule-table `TermEq` / `Spec.Equiv` layer:
-    without rule `R` (empty table `[]`), the two reduction orders are provably
-    not related (`¬ TermEq [] leftTerm3 rightTerm3` and
-    `¬ Spec.Equiv leftReduceIO rightReduceIO []`); adding `R = [reportedRule]`
-    (`fp32_add_assoc`) relates them. -/
+We prove separation in two distinct layers (no IEEE or bitwise claim):
+(a) Operational `RoundingModel` / `GridEquiv` layer (used directly by
+    `CrossFrontendEquiv`, which has no rule-table parameter):
+    both rounded kernels agree under exact real arithmetic (`RoundingModel.triv`)
+    on every `BlockState`, and disagree under `SixLanes.floorModel`—a
+    non-associative stand-in that rounds the FP32 channel down to the integer
+    grid while keeping the real channel exact (not IEEE fp32/bf16 rounding)—at
+    `halves3State` (`x = (0, 1/2, 1/2)`).
+(b) Structural rule-table layer (`TermEq` / `Spec.Equiv` on `leftTerm3` /
+    `rightTerm3` and the `KernelIO₁` pair `leftReduceIO` / `rightReduceIO`,
+    separate from the operational `Projection` layer):
+    under the empty rule table `[]`, these terms and `KernelIO₁` specs are
+    provably not related (`¬ TermEq [] leftTerm3 rightTerm3` and
+    `¬ Spec.Equiv leftReduceIO rightReduceIO []`). Given validated evidence for
+    `fp32_add_assoc` (`Spec.EvidenceValidated reportedRule.rule
+    reportedRule.evidence`, an explicit opaque premise not displayed by
+    `#print_trust_assumptions`), `R = [reportedRule]` relates them. -/
 
 /-- Left-associated 3-lane reduction tree `((x₀ + x₁) + x₂)`. -/
 def leftTree3 : ReductionTree 3 :=
@@ -514,14 +539,17 @@ theorem reductionOrder_triv_execR_eq (s : BlockState) :
   rw [SixLanes.roundValue_triv, SixLanes.roundValue_triv]
   rw [realValue_leaves (fun i : Fin 3 => s.readMem "x" i.val) (show leftTree3.leaves = rightTree3.leaves from rfl)]
 
-/-- Positive `GridEquiv` under `RoundingModel.triv` for every `BlockState`. -/
+/-- Positive `GridEquiv` under exact real arithmetic (`RoundingModel.triv`) for
+every `BlockState` (no IEEE or bitwise claim). -/
 theorem reductionOrder_triv_gridEquiv (s : BlockState) :
     GridEquiv .triv (roundedReduceKernel leftTree3) (roundedReduceKernel rightTree3)
       .single .single s (fun m (i : Fin 1) n => m (["y"].get i) n) := by
   intro out
   simp only [ambientOutput, reductionOrder_triv_execR_eq]
 
-/-- Under `floorModel`, `leftTree3` evaluates to `0` on `halves3State`, while `rightTree3` evaluates to `1`. -/
+/-- Under `SixLanes.floorModel` (which rounds the FP32 channel down to the integer
+grid while keeping the real channel exact; not IEEE fp32/bf16 rounding), `leftTree3`
+evaluates to `0` on `halves3State`, while `rightTree3` evaluates to `1`. -/
 theorem reductionOrder_floor_values :
     SixLanes.roundValue SixLanes.floorModel (fun i => halves3State.readMem "x" i.val) leftTree3 = 0 ∧
     SixLanes.roundValue SixLanes.floorModel (fun i => halves3State.readMem "x" i.val) rightTree3 = 1 := by
@@ -531,7 +559,8 @@ theorem reductionOrder_floor_values :
     norm_num
   )
 
-/-- Negative `GridEquiv` under non-associative rounding `floorModel` at `halves3State`. -/
+/-- Negative `GridEquiv` under the non-associative stand-in `SixLanes.floorModel`
+(integer-grid floor on the FP32 channel, not IEEE rounding) at `halves3State`. -/
 theorem reductionOrder_floor_not_gridEquiv :
     ¬ GridEquiv SixLanes.floorModel (roundedReduceKernel leftTree3) (roundedReduceKernel rightTree3)
       .single .single halves3State (fun m (i : Fin 1) n => m (["y"].get i) n) := by
@@ -560,8 +589,8 @@ def leftTerm3 : Term (Fin 3) :=
 def rightTerm3 : Term (Fin 3) :=
   (rightTree3.expand (fun i => .leaf i) (.leaf 0)).eval
 
-/-- Required negative theorem (term level): without an associativity rule `R`,
-`leftTerm3` and `rightTerm3` are NOT related by `TermEq []`. -/
+/-- Negative theorem in the structural term layer: without an associativity rule
+(empty table `[]`), `leftTerm3` and `rightTerm3` are not related by `TermEq []`. -/
 theorem reductionOrder_not_termEq_without_R :
     ¬ TermEq ([] : Spec.Assumptions ComputeStmt) leftTerm3 rightTerm3 := by
   intro h
@@ -569,8 +598,10 @@ theorem reductionOrder_not_termEq_without_R :
   simp [leftTerm3, rightTerm3, leftTree3, rightTree3, ReductionTree.expand,
     SumTree.eval, Term.add] at eq
 
-/-- Positive counterpart (term level): adding the reported FP32 associativity rule
-`reportedRule` relates `leftTerm3` and `rightTerm3`. -/
+/-- Positive counterpart in the structural term layer: given validated evidence
+for `fp32_add_assoc` (`Spec.EvidenceValidated reportedRule.rule
+reportedRule.evidence`, an explicit opaque hypothesis), `TermEq [reportedRule]`
+relates `leftTerm3` and `rightTerm3`. -/
 theorem reductionOrder_termEq_with_R
     (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence) :
     TermEq [reportedRule] leftTerm3 rightTerm3 :=
@@ -590,7 +621,9 @@ private def rightPlan3 : ReductionPlan 3 where
   padding := 0
   valid := by decide
 
-/-- Positive `Spec.Equiv` with the reported FP32 associativity rule `R = [reportedRule]`. -/
+/-- Positive `Spec.Equiv` on the `KernelIO₁` pair `leftReduceIO` / `rightReduceIO`
+given validated evidence for `fp32_add_assoc` (`Spec.EvidenceValidated
+reportedRule.rule reportedRule.evidence`, an explicit opaque hypothesis). -/
 theorem reductionOrder_specEquiv_with_R
     (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence) :
     Spec.Equiv leftReduceIO rightReduceIO [reportedRule] :=
@@ -598,8 +631,8 @@ theorem reductionOrder_specEquiv_with_R
     Nat.one_pos rfl (exposesTree leftPlan3 rightPlan3)
     (reportedAssociation (.input 0) (.input 1) (.input 2) evidence)
 
-/-- Negative `Spec.Equiv`: without `R` (empty rule table `[]`), `leftReduceIO` and
-`rightReduceIO` are NOT `Spec.Equiv`. -/
+/-- Negative `Spec.Equiv` on the `KernelIO₁` pair `leftReduceIO` / `rightReduceIO`:
+under the empty rule table `[]`, `leftReduceIO` and `rightReduceIO` are not `Spec.Equiv`. -/
 theorem reductionOrder_not_specEquiv_without_R :
     ¬ Spec.Equiv leftReduceIO rightReduceIO [] := by
   intro h
