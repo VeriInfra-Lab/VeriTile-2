@@ -701,6 +701,7 @@ globs = [
   "tests.lean.dist.D4FP16Rounding",
   "tests.lean.dist.D4RingPerThread",
   "tests.lean.dist.D4OtherGeomRingPerThread",
+  "tests.lean.dist.D4CompiledGemmProducer",
   "tests.lean.dist.SignalWaitD9Trust",
   "tests.lean.dist.D5MoeReduceAR",
   "tests.lean.dist.D5RepairedSource",
