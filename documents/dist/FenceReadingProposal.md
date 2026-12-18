@@ -1,7 +1,7 @@
 # Optional same-PE delivery order for non-blocking puts
 
 This file records the reviewed package for [#1799](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1799).
-Owner list 45 item 14 (甲) covers the text and both K6 definitions below.
+Signed by the owner on 2026-12-17 (owner list 45 item 14, 甲): the text and both K6 definitions below.
 [Registry entry A25](PrimitiveSources.md#a25-fenced_nbi_delivery_before_same_pe_update)
 is optional. Owner list 39 item 11 keeps D1 as the default.
 
