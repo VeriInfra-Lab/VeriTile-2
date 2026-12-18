@@ -128,6 +128,21 @@ class CheckedInManifest(unittest.TestCase):
         tutorials = sorted(row['path'][10:12] for row in rows if row['path'].startswith('tutorials/') and row['family'] == 'K-T')
         self.assertEqual(tutorials, ['01', '02', '03', '04', '05', '06', '07', '08'])
 
+    def test_rows_without_file_match_minimal_syntax_doc(self):
+        rows = report.read_manifest((HERE / 'targets.tsv').read_text(encoding='utf-8'))
+        expected_table = '\n'.join(report.table(
+            ['family', 'front end', 'source', 'reason'],
+            sorted([row['family'], row['front_end'],
+                    f"`{report.checkout(row, 12)}`" if row['commit'] else row['url'] or 'none',
+                    report.cell(row['note'])] for row in rows if not row['path'])))
+        doc = (HERE.parents[1] / 'documents/census/MinimalSyntax.md').read_text(encoding='utf-8')
+        _, marker, generated = doc.partition(report.MARKER)
+        self.assertTrue(marker)
+        _, found, rest = generated.partition('## Rows without a file\n\n')
+        self.assertTrue(found)
+        actual_table = rest.split('\n## ', 1)[0]
+        self.assertEqual(actual_table, expected_table)
+
 
 if __name__ == '__main__':
     unittest.main()
