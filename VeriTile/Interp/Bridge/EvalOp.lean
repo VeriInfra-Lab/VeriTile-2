@@ -522,23 +522,7 @@ theorem evalOp_bridge (s : Structural.State (WithBot ℝ)) :
       simp only [AllNodes] at h
       rw [Structural.evalOp_unfold]; simp only [evalOp]; rw [← evalOp_bridge s a h.2 p]
       cases w <;> cases w' <;> (cases SE p a s <;> rfl)
-  | _, _, .negFloat w a, h, p => by
-      simp only [AllNodes] at h
-      rw [Structural.evalOp_unfold]; simp only [evalOp]; rw [← evalOp_bridge s a h.2 p]
-      -- Over realAlgebra the narrow casts are identities. Subtraction
-      -- from zero agrees with negation on finite values and preserves ⊥.
-      have neg (x : WithBot ℝ) :
-          WithBot.realSub ((0 : ℝ) : WithBot ℝ) x = WithBot.map (fun y => -y) x := by
-        cases x
-        · rfl
-        · rename_i y
-          exact congrArg (fun z : ℝ => (z : WithBot ℝ)) (zero_sub y)
-      cases SE p a s with
-      | none => rfl
-      | some v =>
-          refine congrArg some (Tile.ext fun i => ?_)
-          cases w <;> exact neg (v i)
-  | _, _, .absFloat w a, h, p => by
+  | _, _, .negFloat w a, h, p | _, _, .absFloat w a, h, p => by
       simp only [AllNodes] at h
       rw [Structural.evalOp_unfold]; simp only [evalOp]; rw [← evalOp_bridge s a h.2 p]
       cases w <;> (cases SE p a s <;> rfl)

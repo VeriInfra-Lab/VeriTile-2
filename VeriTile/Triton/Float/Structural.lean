@@ -603,7 +603,7 @@ noncomputable def evalOp {α : Type} [Inhabited α] (M : Algebra α) (p : Option
       else none
   | .negFloat dtype e, s => do
       let v ← evalOp M p e s
-      return fun i => ofFloat dtype (floatNegate M p dtype (toFloat dtype (v i)))
+      return fun i => ofFloat dtype (M.unary p (.neg dtype) (toFloat dtype (v i)))
   | .absFloat dtype e, s => do
       let v ← evalOp M p e s
       return fun i => ofFloat dtype (M.unary p (.abs dtype) (toFloat dtype (v i)))
@@ -660,10 +660,10 @@ noncomputable def evalOp {α : Type} [Inhabited α] (M : Algebra α) (p : Option
   | .minPosInf a, s => return (M.unary p .minPosInf) ∘ (← evalOp M p a s)
   | .max2 bc a b, s => return bop (M.binary p .real .max) bc (← evalOp M p a s) (← evalOp M p b s)
   | .maximumFloat dtype bc a b, s =>
-      return bop (fun x y => ofFloat dtype (floatMaximum M p dtype
+      return bop (fun x y => ofFloat dtype (M.binary p dtype .max
         (toFloat dtype x) (toFloat dtype y))) bc (← evalOp M p a s) (← evalOp M p b s)
   | .minimumFloat dtype bc a b, s => do
-      let minimum ← floatMinimum M p dtype
+      let minimum ← M.minimum p dtype
       let va ← evalOp M p a s
       let vb ← evalOp M p b s
       return bop (fun x y => ofFloat dtype
