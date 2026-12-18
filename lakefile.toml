@@ -1210,3 +1210,7 @@ globs = ["bench.tilelang.deepep_v1.+"]
 [[lean_lib]]
 name = "EquivGemmWarpSpecialized"
 globs = ["bench.equiv.gemm_warp_specialized.+"]
+
+[[lean_lib]]
+name = "TileScaleDeepEPV1Combine"
+globs = ["bench.tilelang.deepep_v1_combine.+"]
