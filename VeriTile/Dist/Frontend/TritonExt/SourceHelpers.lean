@@ -124,6 +124,10 @@ private def warpBody (args : Array Argument) (dst : Ident) : Rewrite (Array Synt
   let mut out := #[]
   for (formal, value) in actuals do
     let arg ← fresh
+    -- Match the Int carrier of the helper's +=. On the signed input this is
+    -- an identity on the emitted operand, preserving the plain addition.
+    let value ← if formal == "value" then `(tritonExpr| tl.cast($value:tritonExpr, tl.int64))
+      else pure value
     out := out.push (← `(tritonStmt| $arg:ident = $value:tritonExpr)).raw
     names := (formal.toName, arg) :: names
   for name in [`i,`val] do
@@ -151,6 +155,12 @@ private partial def lower (s : Syntax) (constants : List Name) : Rewrite (Array 
           alt.isOfKind ``StatementJitFunctions.helperCall then
         return ← lower alt constants
     return ← lower s[0]! constants
+  -- The inlined prefix scan also joins its initial signed zero with the
+  -- mathematical Int result of the scan. Preserve the inner narrowing Op.
+  if let `(tritonStmt| $dst:ident = tl.cast(0, tl.int32)) := s then
+    let name := dst.getId.eraseMacroScopes.toString
+    if name.startsWith "vt_dist_proc_" && name.endsWith "_prefix_target" then
+      return #[(← `(tritonStmt| $dst:ident = tl.cast(tl.cast(0, tl.int32), tl.int64))).raw]
   if let `(tritonStmt| $dst:ident = $fn:ident($args:statementJitArgument,*)) := s then
     if fn.getId.eraseMacroScopes == `warp_prefix_sum_kernel then
       return ← warpBody args.getElems dst
