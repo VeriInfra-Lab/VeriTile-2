@@ -519,6 +519,7 @@ globs = [
   "tests.lean.equiv.T07ChunkedOverlap",
   "tests.lean.equiv.SoftmaxFusion",
   "tests.lean.equiv.GemmRsOverlap",
+  "tests.lean.equiv.GemmParams",
   "tests.lean.equiv.Regression",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
@@ -1109,3 +1110,7 @@ globs = ["bench.equiv.softmax_fusion.+"]
 [[lean_lib]]
 name = "EquivGemmRsOverlap"
 globs = ["bench.equiv.gemm_rs_overlap.+"]
+
+[[lean_lib]]
+name = "EquivGemmParams"
+globs = ["bench.equiv.gemm_params.+"]
