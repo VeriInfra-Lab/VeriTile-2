@@ -4,17 +4,22 @@
 Checks that:
 - documents/dist/UpstreamReportPackage.md exists and states the verbatim DL-51
   claim boundary, the 'Not sent upstream' banner, the signed DL-60 (#1709)
-  four-value classification notice, and the F22 (#1798) exclusion guard;
+  four-value classification notice, the owner list 47 item 3(c) upstream HEAD
+  audit (5faca681), and the F22 (#1798) exclusion guard;
+- the package explicitly records F26 (T06:202) and F27 (RS:540) as already
+  fixed upstream at 5faca681 and excluded from filing;
 - no stale "provisional pending #1709" wording remains anywhere in the package;
-- every required tutorial and MoE finding row (K1-K4, K6, K8, K12, K17-K19,
-  K21, D1-D6) has an entry, with no duplicate entry IDs and no forbidden
-  excluded entries (K25, K26, F22 withdrawn on #1798);
-- every entry has non-empty pinned source lines, reading, Lean negative (or
-  explicit documentation/reading-level none), hardware evidence, valid signed
-  DL-60 class (#1709), 'Not sent upstream' owner status, and draft issue
-  summary;
-- the Summary table and Counts by DL-60 class (#1709) section match the
-  detailed entries and per-class counts exactly;
+- every required tutorial, MoE, and DDP allreduce finding row (K1-K4, K6, K8,
+  K12, K17-K19, K21, D1-D6, DDP-allreduce) has an entry, with no duplicate
+  entry IDs and no forbidden excluded entries (K25, K26, F22 withdrawn on
+  #1798; standalone F26, F27 fixed upstream at 5faca681);
+- every entry has non-empty pinned source lines, upstream HEAD (5faca681)
+  file & line reference, reading, Lean negative (or explicit
+  documentation/reading-level none), hardware evidence, valid signed DL-60
+  class (#1709), 'Not sent upstream' owner status, and draft issue summary;
+- the Summary table (including its Upstream HEAD (5faca681) column) and
+  Counts by DL-60 class (#1709) section match the detailed entries and
+  per-class counts exactly;
 - every cited Lean theorem name actually exists in its cited .lean file, and
   every cited FrozenStatements.tsv declaration appears in FrozenStatements.tsv;
 - no local host paths or upstream-write commands appear in the package.
@@ -36,10 +41,14 @@ CLAIM_BOUNDARY = (
     'none has been reported to or confirmed by the kernel authors.'
 )
 NOT_SENT_BANNER = 'Not sent upstream'
+UPSTREAM_HEAD_SHORT = '5faca681'
+UPSTREAM_HEAD_FULL = '5faca681ba50fd6ac5fc7e99db6b885cdd0add2b'
+UPSTREAM_HEAD_FIELD = f'Upstream file & line today ({UPSTREAM_HEAD_SHORT})'
 REQUIRED_IDS = (
     'K1', 'K2', 'K3', 'K4', 'K6', 'K8', 'K12',
     'K17', 'K18', 'K19', 'K21',
     'D1', 'D2', 'D3', 'D4', 'D5', 'D6',
+    'DDP-allreduce',
 )
 VALID_CLASSES = frozenset({
     'model counterexample',
@@ -52,6 +61,8 @@ FORBIDDEN_ENTRY_IDS = frozenset({
     'K26',
     'F22',
     'K25-K26',
+    'F26',
+    'F27',
 })
 
 HEADING_RE = re.compile(r'^###\s+([A-Za-z0-9_-]+)\s+[—-]\s+(.+)$')
@@ -81,9 +92,12 @@ UPSTREAM_WRITE_CMD_RE = re.compile(
     r'\b(?:gh\s+(?:issue\s+create|pr\s+create|api)|git\s+push|curl)\b',
     re.IGNORECASE,
 )
+FORK_REL_LINK_RE = re.compile(r'\]\(\.\./\.\./')
+BUG_TABLE_CLASSES = frozenset({'model counterexample', 'observed failure'})
 
 REQUIRED_FIELDS = (
     'Kernel & pinned source',
+    UPSTREAM_HEAD_FIELD,
     'Reading it depends on',
     'Lean negative theorem',
     'Hardware evidence',
@@ -147,6 +161,26 @@ def parse_entries(text: str) -> tuple[list[tuple[str, dict[str, str]]], list[str
     return entries, errors
 
 
+def parse_fixed_upstream_section(text: str) -> tuple[str | None, list[str]]:
+    """Extract the `## Already fixed upstream at 5faca681...` section body."""
+    lines = text.splitlines()
+    start_idx = None
+    for idx, line in enumerate(lines):
+        if line.startswith('## Already fixed upstream') and UPSTREAM_HEAD_SHORT in line:
+            start_idx = idx + 1
+            break
+    if start_idx is None:
+        return None, [
+            f'missing `## Already fixed upstream at `{UPSTREAM_HEAD_SHORT}`...` section'
+        ]
+    body_lines: list[str] = []
+    for idx in range(start_idx, len(lines)):
+        if lines[idx].startswith('## '):
+            break
+        body_lines.append(lines[idx])
+    return '\n'.join(body_lines), []
+
+
 def parse_summary_table(text: str) -> tuple[list[tuple[str, str]], list[str]]:
     """Parse `## Summary table` rows as `(entry_id, dl60_class)` pairs."""
     lines = text.splitlines()
@@ -172,6 +206,13 @@ def parse_summary_table(text: str) -> tuple[list[tuple[str, str]], list[str]]:
     headers = [c.strip() for c in lines[header_idx].strip().split('|')[1:-1]]
     if 'Entry' not in headers:
         return [], ['Summary table missing `Entry` column']
+    head_col = None
+    for idx, h in enumerate(headers):
+        if UPSTREAM_HEAD_SHORT in h and 'Upstream HEAD' in h:
+            head_col = idx
+            break
+    if head_col is None:
+        return [], [f'Summary table missing `Upstream HEAD ({UPSTREAM_HEAD_SHORT})` column']
     class_col = None
     for idx, h in enumerate(headers):
         if h in ('DL-60 class (`#1709`)', 'DL-60 class (#1709)'):
@@ -187,8 +228,11 @@ def parse_summary_table(text: str) -> tuple[list[tuple[str, str]], list[str]]:
         if not line.startswith('|'):
             break
         cols = [c.strip() for c in line.strip().split('|')[1:-1]]
-        if len(cols) <= max(entry_col, class_col):
+        if len(cols) <= max(entry_col, class_col, head_col):
             errors.append(f'line {idx + 1}: malformed Summary table row')
+            continue
+        if not cols[head_col]:
+            errors.append(f'line {idx + 1}: Summary table empty Upstream HEAD cell')
             continue
         eid_match = CLASS_RE.match(cols[entry_col])
         cls_match = CLASS_RE.match(cols[class_col])
@@ -272,6 +316,22 @@ def check_package(
         errors.append(f'{rel}: missing signed DL-60 (#1709) notice in header')
     if 'F22' not in header or '#1798' not in header:
         errors.append(f'{rel}: missing F22 / #1798 do-not-report guard in header')
+    if UPSTREAM_HEAD_FULL not in header:
+        errors.append(
+            f'{rel}: missing audited upstream HEAD commit {UPSTREAM_HEAD_FULL!r} in header'
+        )
+    if 'owner list 47 item 3' not in header.lower():
+        errors.append(f'{rel}: missing owner list 47 item 3(c) send-scope notice in header')
+
+    fixed_body, fixed_errors = parse_fixed_upstream_section(text)
+    errors.extend(f'{rel}: {err}' for err in fixed_errors)
+    if fixed_body is not None:
+        for fixed_id in ('F26', 'F27'):
+            if fixed_id not in fixed_body:
+                errors.append(
+                    f'{rel}: Already-fixed-upstream section missing {fixed_id!r} exclusion record'
+                )
+
     stale_match = STALE_PROVISIONAL_RE.search(text)
     if stale_match:
         errors.append(
@@ -300,7 +360,8 @@ def check_package(
     for entry_id, fields in entries:
         if entry_id in FORBIDDEN_ENTRY_IDS:
             errors.append(
-                f'{rel}: forbidden excluded entry {entry_id!r} must stay out of the report package (F22 / #1798)'
+                f'{rel}: forbidden excluded entry {entry_id!r} must stay out of the report package '
+                f'(withdrawn F22 / #1798 or fixed upstream F26/F27)'
             )
             continue
         if entry_id in seen_ids:
@@ -316,9 +377,26 @@ def check_package(
         if source_val and not SOURCE_LINE_RE.search(source_val):
             errors.append(f'{rel}: entry {entry_id} source field has no line reference')
 
+        head_val = fields.get(UPSTREAM_HEAD_FIELD, '')
+        if head_val:
+            if UPSTREAM_HEAD_SHORT not in head_val:
+                errors.append(
+                    f'{rel}: entry {entry_id} {UPSTREAM_HEAD_FIELD!r} must cite {UPSTREAM_HEAD_SHORT!r}'
+                )
+            if not SOURCE_LINE_RE.search(head_val):
+                errors.append(
+                    f'{rel}: entry {entry_id} {UPSTREAM_HEAD_FIELD!r} has no line reference'
+                )
+
         owner_val = fields.get('Owner-decision status', '')
         if owner_val and NOT_SENT_BANNER not in owner_val:
             errors.append(f'{rel}: entry {entry_id} owner status must state {NOT_SENT_BANNER!r}')
+
+        draft_val = fields.get('Draft issue summary & minimal reproducer', '')
+        if draft_val and FORK_REL_LINK_RE.search(draft_val):
+            errors.append(
+                f'{rel}: entry {entry_id} draft issue block contains fork-internal relative link'
+            )
 
         class_val = fields.get('DL-60 class (#1709)', '')
         class_match = CLASS_RE.match(class_val)
@@ -332,6 +410,10 @@ def check_package(
             class_counts[cls_name] += 1
             entry_classes[entry_id] = cls_name
             ids_by_class[cls_name].append(entry_id)
+            if cls_name in BUG_TABLE_CLASSES and draft_val and '*Evidence:*' not in draft_val:
+                errors.append(
+                    f'{rel}: entry {entry_id} ({cls_name}) draft issue block missing `*Evidence:*` line'
+                )
 
         lean_val = fields.get('Lean negative theorem', '')
         if lean_val:
@@ -382,7 +464,8 @@ def check_package(
         for eid, s_cls in summary_rows:
             if eid in FORBIDDEN_ENTRY_IDS:
                 errors.append(
-                    f'{rel}: Summary table contains forbidden excluded entry {eid!r} (F22 / #1798)'
+                    f'{rel}: Summary table contains forbidden excluded entry {eid!r} '
+                    f'(withdrawn F22 / #1798 or fixed upstream F26/F27)'
                 )
                 continue
             if eid in summary_seen:
