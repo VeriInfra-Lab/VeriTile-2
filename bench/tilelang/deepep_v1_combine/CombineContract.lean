@@ -10,9 +10,10 @@ Concrete two-rank (`WORLD_SIZE = 2`) distributed S4 launch `twoRankCombineLaunch
 sites) modeling DeepEP v1 intranode K28 (`combine_main`, `DC:119–352`) in the G2(a) + G3 (`#636`
 CTA-scope shared-array) variant:
 
-- **Stated start-state precondition (`PostK27Boundary`):** Channel head/tail words start at `0`,
-  `send_head` is rewritten per K27 (`DC:40–69`), and post-expert rows are ready. No proof relies
-  on `T.barrier_blocks` exit acquire (E-TS19).
+- **Boundary record (`PostK27Boundary`, fields set by hand; no source reading is checked — not
+  evidence for K27):** Records the assumed pre-K28 setup (channel head/tail words start at `0`,
+  `twoRankSendHead` rewritten, and specification-level `MoEDispatch ... twoRankRecv`). No proof
+  relies on `T.barrier_blocks` exit acquire (E-TS19).
 - **Singleton event groups & `SoundLaunch`:** Every step emits exactly one S4 event (`CASGroup h []`),
   `gridRank _ := 1` matches every CTA's 1-element `pid`, and `combineSoundLaunch v` proves
   `SoundLaunch (twoRankCombineLaunch v)` for every `v : CombineVariant`.
@@ -32,11 +33,14 @@ CTA-scope shared-array) variant:
 
 ## Honesty Note on Kernel-Proved vs Optional Compiled `#guard` Sanity Checks
 
-- `combineSoundLaunch`, `combineExplorable`, `combineReduceSound`, `twoRankCombine_completes_witness`
-  (a kernel-checked two-rank completing run), the three single-change corrupt-run witnesses
-  (`droppedCtaSharedSync_corrupt_witness`, `droppedHeadRelease_corrupt_witness`,
-  `droppedTailAcquire_corrupt_witness`), and `nonSymmetric_no_complete_runs` are **kernel-proved**
-  here.
+- `combineSoundLaunch`, `combineExplorable`, `combineReduceSound`, `expectedCombineObs_implies_moeCombine`,
+  `twoRankCombine_completes_witness` (a kernel-checked two-rank completing run whose S4 final state
+  satisfies `combineOfState f.mem = moeCombine twoRankOrder twoRankBack`), the three single-change
+  dropped-wait corrupt-run witnesses (`droppedCtaSharedSync_corrupt_witness`,
+  `droppedRoomWait_corrupt_witness`, `droppedTailAcquire_corrupt_witness`), the non-symmetric heap
+  fault control (`nonSymmetric_no_complete_runs`), and the two single-change memory-mode `¬ DRF`
+  controls (`unrepairedHeadMode_not_drf` for G2(a) `DC:265` relaxed, and
+  `unrepairedCtaSharedMode_not_drf` for G3 `#636` plain shared arrays) are **kernel-proved** here.
 - Unconditional kernel-checked `DRF`, `¬ Fault`, `Safe`, `ImplementsAll`, `Completes`, and
   `CanCompleteFromEveryPrefix` on the full 7-agent singleton-event launch
   `twoRankCombineLaunch repairedVariant` are proved in `Proofs.lean` (zero `#guard`-conditional
@@ -90,22 +94,23 @@ def warpRetired (r : Nat) : Addr := ⟨.shared (recvCta r), "warp_retired", 0⟩
 /-- Rank-local combined output cell `recv_x[tok]` on rank `r`. -/
 def recvOut (r tok : Nat) : Addr := ⟨.global r, "recv_x", tok⟩
 
-/-- Variant knobs toggling the repaired G2(a)+G3 protocol vs its 4 **single-change** negative
-controls and per-channel exhaustive exploration slices. -/
+/-- Variant knobs toggling the repaired G2(a)+G3 protocol vs its 6 **single-change** negative
+controls (3 dropped-wait controls, 1 non-symmetric heap fault control, and 2 memory-mode `¬ DRF`
+controls) and per-channel exhaustive exploration slices. -/
 structure CombineVariant where
-  /-- Single-change toggle for G3 (`#636`): when `false`, drops `recvW0_0`'s CTA-acquire waits
-  on `warp_retired` and `warp_channel_head_idx` before advancing `channel_head_idx` for token 0
-  (`DC:247/261/262`), modeling unmodified plain shared-array accesses without changing any other
-  step. -/
+  /-- Single-change **dropped-wait** control: when `false`, drops `recvW0_0`'s waits on
+  `warp_retired` and `warp_channel_head_idx` before advancing `channel_head_idx` for token 0
+  (`DC:247/261/262`), without changing any other step. (This is a dropped-wait control; the
+  unmodified G3 plain memory-mode control is `ctaSharedPlain := true` below.) -/
   ctaSharedSync : Bool := Bool.true
-  /-- Single-change toggle for G2(a) room wait: when `false`, drops `sender1`'s `DC:175`
-  `wait_ge (channelHead 0) >= 1` room check on 1-slot ring reuse (corresponding to unmodified
-  relaxed `DC:265` lacking a release `SyncEdge` in `Kernels.lean`), without changing any other
-  step. -/
+  /-- Single-change **dropped-wait** control: when `false`, drops `sender1`'s `DC:175`
+  `wait_ge (channelHead 0) >= 1` room wait on 1-slot ring reuse, without changing any other step.
+  (This is a dropped-wait control; the unmodified G2(a) relaxed memory-mode control is
+  `headStoreRelaxed := true` below.) -/
   roomWaitSync : Bool := Bool.true
-  /-- Single-change toggle for cross-rank `DC:253` `sys` acquire on `channel_tail_idx`: when
-  `false`, drops `recvW0_0`'s `wait_ge (channelTail 0) >= 1` on token 0 without changing any
-  other step. -/
+  /-- Single-change **dropped-wait** control for cross-rank `DC:253` `sys` acquire on
+  `channel_tail_idx`: when `false`, drops `recvW0_0`'s `wait_ge (channelTail 0) >= 1` on token 0
+  without changing any other step. -/
   tailAcquireSync : Bool := Bool.true
   /-- Single-change toggle for symmetric heap visibility (`true` for NVLink-mapped symmetric
   buffers; `false` triggers a symmetric-heap access fault). -/
@@ -114,18 +119,37 @@ structure CombineVariant where
   includeRank0 : Bool := Bool.true
   /-- Include Channel `0 → 1` (Rank 0 sender → Rank 1 2-warp receiver CTA). -/
   includeRank1 : Bool := Bool.true
+  /-- Single-change memory-mode control for G2(a) (`DC:265`): when `true`, changes ONLY
+  `recvW0_0`'s stores to `channelHead 0` (`DC:265`) from `.atomic .sys .release` to
+  `.atomic .sys .relaxed`, matching unmodified G2(a) memory mode. -/
+  headStoreRelaxed : Bool := Bool.false
+  /-- Single-change memory-mode control for G3 (`#636`): when `true`, changes ONLY the G3
+  shared-array accesses on `warpHead 0` and `warpRetired 0` (`recvW1_0`/`recvW2_0` stores and
+  `recvW0_0` waits) from `.atomic .cta .release` / `.atomic .cta .acquire` to `.plain`, matching
+  unmodified G3 memory mode. -/
+  ctaSharedPlain : Bool := Bool.false
   deriving DecidableEq, Repr
 
 /-- Full two-rank repaired G2(a) + G3 launch (both channels active, 7 agents). -/
 def repairedVariant : CombineVariant := {}
-/-- Single-change negative control 1: drop G3 CTA shared-array acquire waits (`DC:247/261/262`). -/
+/-- Single-change negative control 1 (dropped-wait): drop `recvW0_0`'s waits on `warp_retired` and
+`warp_channel_head_idx` before token-0 head advance. -/
 def droppedCtaSharedSyncVariant : CombineVariant := { ctaSharedSync := Bool.false }
-/-- Single-change negative control 2: drop G2(a) `DC:175` room wait on 1-slot ring reuse. -/
-def droppedHeadReleaseVariant : CombineVariant := { roomWaitSync := Bool.false }
-/-- Single-change negative control 3: drop `DC:253` cross-rank `sys` acquire on `channel_tail_idx`. -/
+/-- Single-change negative control 2 (dropped-wait): drop `sender1`'s `DC:175` room wait on 1-slot
+ring reuse. -/
+def droppedRoomWaitVariant : CombineVariant := { roomWaitSync := Bool.false }
+/-- Single-change negative control 3 (dropped-wait): drop `recvW0_0`'s `DC:253` wait on
+`channel_tail_idx`. -/
 def droppedTailAcquireVariant : CombineVariant := { tailAcquireSync := Bool.false }
-/-- Single-change negative control 4: disable symmetric heap (`symmetric := false`). -/
+/-- Single-change negative control 4 (heap fault): disable symmetric heap (`symmetric := false`). -/
 def nonSymmetricVariant : CombineVariant := { symmetric := Bool.false }
+/-- Single-change negative control 5 (G2(a) unmodified memory mode): change ONLY `DC:265`
+(`recvW0_0`'s store to `channelHead 0`) from `.atomic .sys .release` to `.atomic .sys .relaxed`. -/
+def unrepairedHeadModeVariant : CombineVariant := { headStoreRelaxed := Bool.true }
+/-- Single-change negative control 6 (G3 `#636` unmodified memory mode): change ONLY the G3
+shared-array accesses on `warpHead 0` and `warpRetired 0` (`recvW1_0`/`recvW2_0` stores and
+`recvW0_0` waits) from `.atomic .cta .release` / `.atomic .cta .acquire` to `.plain`. -/
+def unrepairedCtaSharedModeVariant : CombineVariant := { ctaSharedPlain := Bool.true }
 
 /-- Per-channel exhaustive exploration slices (each is a cross-rank Rank 0 ↔ Rank 1 launch). -/
 def ringReuseChannelVariant : CombineVariant := { includeRank1 := Bool.false }
@@ -164,14 +188,21 @@ def scriptRecvW0_0 (v : CombineVariant) : List Step :=
      else [])
     ++ [fun _ => ⟨recvW0_0, .access .store (sharedTail 0) (.atomic .cta .release), .store (.of .nat 1)⟩]
     ++ (if v.ctaSharedSync then
-          [ fun _ => ⟨recvW0_0, .wait (.word (warpRetired 0)) .ge 1 (.atomic .cta .acquire), .noValue⟩,
-            fun _ => ⟨recvW0_0, .wait (.word (warpHead 0)) .ge 1 (.atomic .cta .acquire), .noValue⟩ ]
+          [ fun _ => ⟨recvW0_0, .wait (.word (warpRetired 0)) .ge 1
+              (if v.ctaSharedPlain then .plain else .atomic .cta .acquire), .noValue⟩,
+            fun _ => ⟨recvW0_0, .wait (.word (warpHead 0)) .ge 1
+              (if v.ctaSharedPlain then .plain else .atomic .cta .acquire), .noValue⟩ ]
         else [])
-    ++ [ fun _ => ⟨recvW0_0, .access .store (channelHead 0) (.atomic .sys .release), .store (.of .nat 1)⟩,
+    ++ [ fun _ => ⟨recvW0_0, .access .store (channelHead 0)
+           (if v.headStoreRelaxed then .atomic .sys .relaxed else .atomic .sys .release),
+           .store (.of .nat 1)⟩,
          fun _ => ⟨recvW0_0, .wait (.word (channelTail 0)) .ge 2 (.atomic .sys .acquire), .noValue⟩,
          fun _ => ⟨recvW0_0, .access .store (sharedTail 0) (.atomic .cta .release), .store (.of .nat 2)⟩,
-         fun _ => ⟨recvW0_0, .wait (.word (warpRetired 0)) .ge 2 (.atomic .cta .acquire), .noValue⟩,
-         fun _ => ⟨recvW0_0, .access .store (channelHead 0) (.atomic .sys .release), .store (.of .nat 2)⟩ ]
+         fun _ => ⟨recvW0_0, .wait (.word (warpRetired 0)) .ge 2
+           (if v.ctaSharedPlain then .plain else .atomic .cta .acquire), .noValue⟩,
+         fun _ => ⟨recvW0_0, .access .store (channelHead 0)
+           (if v.headStoreRelaxed then .atomic .sys .relaxed else .atomic .sys .release),
+           .store (.of .nat 2)⟩ ]
   else []
 
 /-- Receiver warp 1 on Rank 0 (`DC:284, 312, 318, 343–345, 350`): reduces token `(0, 0)`
@@ -181,8 +212,10 @@ def scriptRecvW1_0 (v : CombineVariant) : List Step :=
     [ fun _ => ⟨recvW1_0, .wait (.word (sharedTail 0)) .ge 1 (.atomic .cta .acquire), .noValue⟩,
       fun _ => ⟨recvW1_0, .access .load (channelSlot 0) .plain, .noValue⟩,
       fun loaded => ⟨recvW1_0, .access .store (recvOut 0 0) .plain, .store (addNatCell 1 loaded)⟩,
-      fun _ => ⟨recvW1_0, .access .store (warpHead 0) (.atomic .cta .release), .store (.of .nat 1)⟩,
-      fun _ => ⟨recvW1_0, .access .store (warpRetired 0) (.atomic .cta .release), .store (.of .nat 1)⟩ ]
+      fun _ => ⟨recvW1_0, .access .store (warpHead 0)
+        (if v.ctaSharedPlain then .plain else .atomic .cta .release), .store (.of .nat 1)⟩,
+      fun _ => ⟨recvW1_0, .access .store (warpRetired 0)
+        (if v.ctaSharedPlain then .plain else .atomic .cta .release), .store (.of .nat 1)⟩ ]
   else []
 
 /-- Receiver warp 2 on Rank 0 (`DC:284, 312, 318, 343–345, 350`): reduces token `(0, 1)`
@@ -192,8 +225,10 @@ def scriptRecvW2_0 (v : CombineVariant) : List Step :=
     [ fun _ => ⟨recvW2_0, .wait (.word (sharedTail 0)) .ge 2 (.atomic .cta .acquire), .noValue⟩,
       fun _ => ⟨recvW2_0, .access .load (channelSlot 0) .plain, .noValue⟩,
       fun loaded => ⟨recvW2_0, .access .store (recvOut 0 1) .plain, .store (addNatCell 0 loaded)⟩,
-      fun _ => ⟨recvW2_0, .access .store (warpHead 0) (.atomic .cta .release), .store (.of .nat 2)⟩,
-      fun _ => ⟨recvW2_0, .access .store (warpRetired 0) (.atomic .cta .release), .store (.of .nat 2)⟩ ]
+      fun _ => ⟨recvW2_0, .access .store (warpHead 0)
+        (if v.ctaSharedPlain then .plain else .atomic .cta .release), .store (.of .nat 2)⟩,
+      fun _ => ⟨recvW2_0, .access .store (warpRetired 0)
+        (if v.ctaSharedPlain then .plain else .atomic .cta .release), .store (.of .nat 2)⟩ ]
   else []
 
 /-- Sender on Rank 0 (`DC:175, 189, 218`): sends token `(1, 0)` (`2`) to Rank 1's ring buffer. -/
@@ -297,7 +332,7 @@ private theorem combineScript_props (v : CombineVariant) (a : Agent) (n : Nat)
     (m : Option MemCell) (mk : Step) (h : (combineScript v a)[n]? = some mk) :
     (mk m).actor = a ∧ (mk m).event.bump? = none ∧ ∀ t, (mk m).event ≠ .initiate t := by
   have hmem : mk ∈ combineScript v a := List.mem_of_getElem? h
-  rcases v with ⟨cta, head, tail, sym, r0, r1⟩
+  rcases v with ⟨cta, head, tail, sym, r0, r1, headRlx, ctaPl⟩
   unfold combineScript at hmem
   split_ifs at hmem with h1 h2 h3 h4 h5 h6 h7
   · subst h1; unfold scriptSender1 at hmem
@@ -488,7 +523,10 @@ def initialCombineState : DistState :=
      (recvOut 0 0, 99), (recvOut 0 1, 99), (recvOut 1 0, 99), (recvOut 1 1, 99)]
   cells.foldl (fun s c => s.putCell c.1 (.of .nat c.2)) (DistState.single default)
 
-/-- Explicit `PostK27Boundary 2 2` witness satisfied by `initialCombineState`. -/
+/-- Hand-populated `PostK27Boundary 2 2` boundary record (fields set by hand; no source reading
+is checked; NOT evidence for K27). Note that `dispatchOutputsVisible` is a statement about the
+specification tensor (`MoEDispatch twoRankRouting twoRankRows twoRankTokens twoRankRecv`), not
+about S4 memory. -/
 def initialPostK27Boundary : PostK27Boundary 2 2 where
   channelIndicesZeroed :=
     (initialCombineState.cell (channelHead 0)).readAs .nat = some 0 ∧
@@ -498,6 +536,9 @@ def initialPostK27Boundary : PostK27Boundary 2 2 where
   sendHeadRewritten := twoRankSendHead 0 1 0 = -2 ∧ twoRankSendHead 1 1 0 = -2
   dispatchOutputsVisible := MoEDispatch twoRankRouting twoRankRows twoRankTokens twoRankRecv
 
+/-- Checks the three hand-populated fields of the `initialPostK27Boundary` boundary record (not
+evidence for K27; `dispatchOutputsVisible` is about the specification tensor `twoRankRecv`, not
+S4 memory). -/
 theorem initialCombineState_satisfies_postK27Boundary :
     initialPostK27Boundary.channelIndicesZeroed ∧
     initialPostK27Boundary.sendHeadRewritten ∧
@@ -515,6 +556,24 @@ def expectedCombineObs : Observation :=
    ("out1_0", some 8), ("out1_1", some 6),
    ("head0", some 2), ("tail0", some 2),
    ("head1", some 1), ("tail1", some 1)]
+
+/-- Read the real-valued combined output tensor `recv_x` out of an S4 `DistState`. -/
+noncomputable def combineOfState (s : DistState) : RankTensor 2 (Fin 2 × Unit) :=
+  fun r idx => (((s.cell (recvOut r.val idx.1.val)).readAs .nat).getD 0 : ℝ)
+
+/-- If a final S4 configuration `f` matches `expectedCombineObs`, then its physical `recv_x`
+cells (`combineOfState f.mem`) equal the signed specification tensor
+`moeCombine twoRankOrder twoRankBack` (and hence match `moeCombine_of_moeDispatch`). -/
+theorem expectedCombineObs_implies_moeCombine (f : Config PC)
+    (hObs : observe combineObs f = expectedCombineObs) :
+    combineOfState f.mem = moeCombine twoRankOrder twoRankBack := by
+  simp only [observe, combineObs, expectedCombineObs, List.map, List.cons.injEq,
+    Prod.mk.injEq, true_and, and_true] at hObs
+  rcases hObs with ⟨h00, h01, h10, h11, _⟩
+  funext s ⟨t, ⟨⟩⟩
+  rw [twoRankCombine_roundtrip_moeCombine_of_moeDispatch.2 s t]
+  fin_cases s <;> fin_cases t <;>
+    simp [combineOfState, twoRankExpectedCombineNat, h00, h01, h10, h11]
 
 def expectedRingReuseChannelObs : Observation :=
   [("out0_0", some 4), ("out0_1", some 5),
@@ -608,9 +667,10 @@ def repairedCompleteSchedule : List Agent :=
   doN recvW0_0 2 ++ [recvW0_0] ++
   rank1ChannelSchedule
 
-/-- Corrupt schedule for single-change `droppedCtaSharedSyncVariant` (unmodified G3: warp 0
-advances `channel_head_idx` before reduction warp 1 reads token 0, letting Rank 1's sender
-overwrite slot 0 with `5`, producing `out0_0 = 6 ≠ 4`). -/
+/-- Corrupt schedule for single-change dropped-wait control `droppedCtaSharedSyncVariant`:
+dropping `recvW0_0`'s waits on `warp_retired` and `warp_channel_head_idx` lets warp 0 advance
+`channel_head_idx` before reduction warp 1 reads token 0, letting Rank 1's sender overwrite slot 0
+with `5`, producing `out0_0 = 6 ≠ 4`. -/
 def droppedCtaSharedSyncSchedule : List Agent :=
   doN sender1 3 ++
   doN recvW0_0 2 ++
@@ -622,10 +682,10 @@ def droppedCtaSharedSyncSchedule : List Agent :=
   doN recvW0_0 2 ++ [recvW0_0] ++
   rank1ChannelSchedule
 
-/-- Corrupt schedule for single-change `droppedHeadReleaseVariant` (dropped G2(a) `DC:175` room
-wait on token 1: Rank 1's sender immediately overwrites slot 0 with `5` before Rank 0 reads
-token 0, producing `out0_0 = 6 ≠ 4`). -/
-def droppedHeadReleaseSchedule : List Agent :=
+/-- Corrupt schedule for single-change dropped-wait control `droppedRoomWaitVariant`: dropping
+`sender1`'s `DC:175` room wait on 1-slot ring reuse lets Rank 1's sender immediately overwrite
+slot 0 with `5` before Rank 0 reads token 0, producing `out0_0 = 6 ≠ 4`. -/
+def droppedRoomWaitSchedule : List Agent :=
   doN sender1 5 ++ [sender1] ++
   doN recvW0_0 2 ++
   doN recvW1_0 5 ++ [recvW1_0] ++
@@ -634,9 +694,9 @@ def droppedHeadReleaseSchedule : List Agent :=
   doN recvW0_0 2 ++ [recvW0_0] ++
   rank1ChannelSchedule
 
-/-- Corrupt schedule for single-change `droppedTailAcquireVariant` (dropped `DC:253` `sys` acquire
-on `channel_tail_idx`: Rank 0 reads stale sentinel `99` before Rank 1 writes slot 0, producing
-`out0_0 = 100 ≠ 4`). -/
+/-- Corrupt schedule for single-change dropped-wait control `droppedTailAcquireVariant`: dropping
+`recvW0_0`'s `DC:253` wait on `channel_tail_idx` lets Rank 0 read stale sentinel `99` before Rank 1
+writes slot 0, producing `out0_0 = 100 ≠ 4`. -/
 def droppedTailAcquireSchedule : List Agent :=
   doN recvW0_0 1 ++
   doN recvW1_0 5 ++ [recvW1_0] ++
@@ -660,29 +720,30 @@ def corruptStaleSentinelObs : Observation :=
    ("head0", some 2), ("tail0", some 2),
    ("head1", some 1), ("tail1", some 1)]
 
-/-! ## Headline Theorems: Completing Witness and 4 Single-Change Negative Controls -/
+/-! ## Headline Theorems: Completing Witness and 6 Single-Change Negative Controls -/
 
 /-- Kernel-checked two-rank completing run witness for `twoRankCombineLaunch repairedVariant`:
 reaches a `Complete` final state whose `combineObs` matches `expectedCombineObs` and whose
-four token outputs match signed `VeriTile.Dist.moeCombine_of_moeDispatch`. -/
+physical S4 output cells satisfy `combineOfState f.mem = moeCombine twoRankOrder twoRankBack`. -/
 theorem twoRankCombine_completes_witness :
     ∃ cs f,
       Run (twoRankCombineLaunch repairedVariant)
         ((twoRankCombineLaunch repairedVariant).initial initialCombineState) cs f ∧
       Complete f ∧
       observe combineObs f = expectedCombineObs ∧
-      (∀ s t, moeCombine twoRankOrder twoRankBack s (t, ()) =
-        (twoRankExpectedCombineNat s t : ℝ)) := by
+      combineOfState f.mem = moeCombine twoRankOrder twoRankBack := by
   have hcheck : replayReachesObs repairedVariant repairedCompleteSchedule expectedCombineObs = Bool.true := by
     decide +kernel
   obtain ⟨f, hrun, hfin, hobs⟩ :=
     replayReachesObs_sound repairedVariant repairedCompleteSchedule expectedCombineObs hcheck
   exact ⟨repairedCompleteSchedule.map .agent, f, hrun, hfin, hobs,
-    twoRankCombine_roundtrip_moeCombine_of_moeDispatch.2⟩
+    expectedCombineObs_implies_moeCombine f hobs⟩
 
-/-- Single-change negative control 1 (G3 unmodified shared-array accesses): kernel-checked
-complete run on the full two-rank launch where premature head release causes Rank 1's sender
-to overwrite slot 0 before Rank 0 reduction warp 1 reads token 0 (`out0_0 = 6 ≠ 4`). -/
+/-- Single-change negative control 1 (dropped-wait): dropping `recvW0_0`'s waits on `warp_retired`
+and `warp_channel_head_idx` yields a kernel-checked complete run on the full two-rank launch where
+premature head advance lets Rank 1's sender overwrite slot 0 before Rank 0 reduction warp 1 reads
+token 0 (`out0_0 = 6 ≠ 4`). (For the unmodified G3 plain memory-mode control, see
+`unrepairedCtaSharedMode_not_drf`.) -/
 theorem droppedCtaSharedSync_corrupt_witness :
     ∃ cs f,
       Run (twoRankCombineLaunch droppedCtaSharedSyncVariant)
@@ -698,27 +759,28 @@ theorem droppedCtaSharedSync_corrupt_witness :
   exact ⟨droppedCtaSharedSyncSchedule.map .agent, f, hrun, hfin, hobs, by
     rw [hobs]; decide⟩
 
-/-- Single-change negative control 2 (G2(a) dropped `DC:175` room wait on 1-slot ring reuse):
-kernel-checked complete run on the full two-rank launch where Rank 1's sender overwrites slot 0
-with token 1 before Rank 0 consumes token 0 (`out0_0 = 6 ≠ 4`). -/
-theorem droppedHeadRelease_corrupt_witness :
+/-- Single-change negative control 2 (dropped-wait): dropping `sender1`'s `DC:175` room wait on
+1-slot ring reuse yields a kernel-checked complete run on the full two-rank launch where Rank 1's
+sender overwrites slot 0 with token 1 before Rank 0 consumes token 0 (`out0_0 = 6 ≠ 4`). (For the
+unmodified G2(a) relaxed memory-mode control, see `unrepairedHeadMode_not_drf`.) -/
+theorem droppedRoomWait_corrupt_witness :
     ∃ cs f,
-      Run (twoRankCombineLaunch droppedHeadReleaseVariant)
-        ((twoRankCombineLaunch droppedHeadReleaseVariant).initial initialCombineState) cs f ∧
+      Run (twoRankCombineLaunch droppedRoomWaitVariant)
+        ((twoRankCombineLaunch droppedRoomWaitVariant).initial initialCombineState) cs f ∧
       Complete f ∧
       observe combineObs f = corruptOverwriteObs ∧
       observe combineObs f ≠ expectedCombineObs := by
-  have hcheck : replayReachesObs droppedHeadReleaseVariant
-      droppedHeadReleaseSchedule corruptOverwriteObs = Bool.true := by
+  have hcheck : replayReachesObs droppedRoomWaitVariant
+      droppedRoomWaitSchedule corruptOverwriteObs = Bool.true := by
     decide +kernel
-  obtain ⟨f, hrun, hfin, hobs⟩ := replayReachesObs_sound droppedHeadReleaseVariant
-    droppedHeadReleaseSchedule corruptOverwriteObs hcheck
-  exact ⟨droppedHeadReleaseSchedule.map .agent, f, hrun, hfin, hobs, by
+  obtain ⟨f, hrun, hfin, hobs⟩ := replayReachesObs_sound droppedRoomWaitVariant
+    droppedRoomWaitSchedule corruptOverwriteObs hcheck
+  exact ⟨droppedRoomWaitSchedule.map .agent, f, hrun, hfin, hobs, by
     rw [hobs]; decide⟩
 
-/-- Single-change negative control 3 (dropped cross-rank `DC:253` `sys` acquire on
-`channel_tail_idx`): kernel-checked complete run on the full two-rank launch where Rank 0 reads
-stale sentinel `99` before Rank 1 writes slot 0 (`out0_0 = 100 ≠ 4`). -/
+/-- Single-change negative control 3 (dropped-wait): dropping `recvW0_0`'s `DC:253` wait on
+`channel_tail_idx` yields a kernel-checked complete run on the full two-rank launch where Rank 0
+reads stale sentinel `99` before Rank 1 writes slot 0 (`out0_0 = 100 ≠ 4`). -/
 theorem droppedTailAcquire_corrupt_witness :
     ∃ cs f,
       Run (twoRankCombineLaunch droppedTailAcquireVariant)
@@ -755,5 +817,340 @@ theorem nonSymmetric_no_complete_runs :
   simp only [combineReport] at hFinals
   rw [hFinals] at hMem
   cases hMem
+
+/-! ## Single-Change Memory-Mode Negative Controls (`¬ DRF` for Unmodified G2(a) and G3) -/
+
+private def modeNoRelease : Mode → Bool
+  | .plain => Bool.true
+  | .atomic _ o => !o.releases
+  | .shmem o => !o.releases
+
+private def modeCtaOnly : Mode → Bool
+  | .atomic .cta _ => Bool.true
+  | _ => Bool.false
+
+private theorem not_modePairs_of_noRelease {reach : ShmemReach} {p : Addr} {a b : Agent}
+    {m m' : Mode} (hm : modeNoRelease m = Bool.true) : ¬ Mode.Pairs reach p a b m m' := by
+  cases m with
+  | plain => cases m' <;> simp [Mode.Pairs]
+  | atomic sc o =>
+    cases m' <;> simp [Mode.Pairs]
+    intro hRel; simp [modeNoRelease, hRel] at hm
+  | shmem o =>
+    cases m' <;> simp [Mode.Pairs]
+    intro hRel; simp [modeNoRelease, hRel] at hm
+
+private theorem cta_eq_of_modePairs_ctaOnly {reach : ShmemReach} {p : Addr} {a b : Agent}
+    {m m' : Mode} (hm : modeCtaOnly m = Bool.true) (hp : Mode.Pairs reach p a b m m') :
+    a.cta? = b.cta? := by
+  cases m with
+  | plain => simp [modeCtaOnly] at hm
+  | shmem _ => simp [modeCtaOnly] at hm
+  | atomic sc o =>
+    cases sc with
+    | cta =>
+      cases m' with
+      | plain => simp [Mode.Pairs] at hp
+      | shmem _ => simp [Mode.Pairs] at hp
+      | atomic sc' o' => exact hp.2.2.1.2
+    | gpu => simp [modeCtaOnly] at hm
+    | sys => simp [modeCtaOnly] at hm
+
+private theorem no_hb_out_of_pred {l : Launch PC} {h : History} {p : Addr}
+    (P : Agent → Prop)
+    (hActor : ∀ y ∈ h, ∀ eb, y.event? = some eb → y.program? = some eb.1)
+    (hClosed : ∀ x ∈ h, ∀ a, x.program? = some a → P a →
+      (∀ ea, x.event? = some ea →
+        ea.1 = a ∧ ea.2.bump? = none ∧ (∀ t, ea.2 ≠ .initiate t) ∧
+        (∀ (c : Counter) (m m' : Mode) (eb : Agent × Event),
+          ea.2.releaseOf? = some (c, m) → Mode.Pairs l.reach p ea.1 eb.1 m m' → P eb.1)) ∧
+      (∀ b t st, x ≠ .delivered b t st))
+    {i j : Nat} {xi xj : Occurrence} {a : Agent}
+    (hi : h[i]? = some xi) (hpi : xi.program? = some a) (hPa : P a)
+    (hj : h[j]? = some xj) (hHB : HB l h p i j) :
+    ∃ b, xj.program? = some b ∧ P b := by
+  have step_closed : ∀ {u v : Nat} {xu xv : Occurrence} {au : Agent},
+      h[u]? = some xu → xu.program? = some au → P au → h[v]? = some xv →
+      DirectHB l h p u v → ∃ av, xv.program? = some av ∧ P av := by
+    intro u v xu xv au hu hpu hPau hv d
+    rcases d with ⟨x, y, hx, hy, -, hEdge⟩
+    rw [hu] at hx; cases hx
+    rw [hv] at hy; cases hy
+    have hcl := hClosed xu (List.mem_of_getElem? hu) au hpu hPau
+    rcases hEdge with ⟨c, hpx, hpy⟩ | hRound | ⟨c, t, hInit, _⟩ |
+      ⟨ea, eb, c, m, hEv, hEvY, hRel, _, hSync⟩ | hCount | hBar | hQuiet
+    · rw [hpu] at hpx; cases hpx; exact ⟨au, hpy, hPau⟩
+    · rcases hRound with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hAt, _⟩
+      rw [hu] at hAt
+      have hBump := (hcl.1 _ hAt).2.1
+      simp [Event.bump?] at hBump
+    · exact absurd rfl ((hcl.1 _ hInit).2.2.1 t)
+    · obtain ⟨_, m1, m2, hr1, _, hPairs⟩ := hSync
+      have hPb := (hcl.1 ea hEv).2.2.2 _ m1 m2 eb hr1 hPairs
+      exact ⟨eb.1, hActor xv (List.mem_of_getElem? hv) eb hEvY, hPb⟩
+    · rcases hCount with ⟨_, _, _, _, _, _, _, _, _, _, hAt, hBump, _⟩
+      rw [hu] at hAt
+      have := (hcl.1 _ hAt).2.1; rw [hBump] at this; cases this
+    · rcases hBar with ⟨ca, t, st, _, _, _, hDel, _⟩
+      rw [hu] at hDel; cases hDel; exact absurd rfl (hcl.2 ca t st)
+    · rcases hQuiet with ⟨ca, t, st, _, _, _, _, _, hDel, _⟩
+      rw [hu] at hDel; cases hDel; exact absurd rfl (hcl.2 ca t st)
+  induction hHB generalizing xj with
+  | single d => exact step_closed hi hpi hPa hj d
+  | tail _ d ih =>
+    have ⟨xm, _, hm, _, _, _⟩ := d
+    obtain ⟨am, hpm, hPam⟩ := ih hm
+    exact step_closed hm hpm hPam hj d
+
+/-- 30-move normal in-order prefix on Channel `1 → 0` through `sender1`'s slot-reuse store of `5`
+to `channelSlot 0`, used by both memory-mode `¬ DRF` controls. -/
+private def racePrefixSchedule : List Agent :=
+  doN sender1 3 ++
+  doN recvW0_0 2 ++
+  doN recvW1_0 5 ++
+  doN recvW0_0 3 ++
+  doN sender1 2
+
+private def isIssuedLoadPlain (a : Agent) (p : Addr) : Option Occurrence → Bool
+  | some (.issued a' ⟨b, .access .load p' .plain, .noValue⟩) =>
+    decide (a' = a) && decide (b = a) && decide (p' = p)
+  | _ => Bool.false
+
+private def isIssuedStorePlainNat (a : Agent) (p : Addr) (n : Nat) : Option Occurrence → Bool
+  | some (.issued a' ⟨b, .access .store p' .plain, .store val⟩) =>
+    decide (a' = a) && decide (b = a) && decide (p' = p) && decide (val.readAs .nat = some n)
+  | _ => Bool.false
+
+private def occActorOk : Occurrence → Bool
+  | .segment _ _ _ => Bool.true
+  | .issued a e => decide (e.actor = a)
+  | .delivered _ _ _ => Bool.false
+
+private def eventReleaseOk (allowCta : Bool) (e : Event) : Bool :=
+  match e.releaseOf? with
+  | none => Bool.true
+  | some (_, m) => modeNoRelease m || (allowCta && modeCtaOnly m)
+
+private def occClosedOk (inSet : Agent → Bool) (allowCta : Bool) : Occurrence → Bool
+  | .segment _ _ _ => Bool.true
+  | .issued a e =>
+    if inSet a then
+      decide (e.actor = a) && e.event.bump?.isNone &&
+      (match e.event with | .initiate _ => Bool.false | _ => Bool.true) &&
+      eventReleaseOk allowCta e.event
+    else Bool.true
+  | .delivered _ _ _ => Bool.false
+
+private def unrepairedHeadModeCheck : Bool :=
+  match replaySchedule unrepairedHeadModeVariant racePrefixSchedule
+      ((twoRankCombineLaunch unrepairedHeadModeVariant).initial initialCombineState) with
+  | some f =>
+    isIssuedLoadPlain recvW1_0 (channelSlot 0) f.history[13]? &&
+    isIssuedStorePlainNat sender1 (channelSlot 0) 5 f.history[29]? &&
+    f.history.all occActorOk &&
+    f.history.all (occClosedOk (fun a => decide (a.cta? = some (recvCta 0))) Bool.true)
+  | none => Bool.false
+
+private theorem unrepairedHeadModeCheck_true : unrepairedHeadModeCheck = Bool.true := by
+  decide +kernel
+
+private def unrepairedCtaSharedModeCheck : Bool :=
+  match replaySchedule unrepairedCtaSharedModeVariant racePrefixSchedule
+      ((twoRankCombineLaunch unrepairedCtaSharedModeVariant).initial initialCombineState) with
+  | some f =>
+    isIssuedLoadPlain recvW1_0 (channelSlot 0) f.history[13]? &&
+    isIssuedStorePlainNat sender1 (channelSlot 0) 5 f.history[29]? &&
+    f.history.all occActorOk &&
+    f.history.all (occClosedOk (fun a => decide (a = recvW1_0)) Bool.false)
+  | none => Bool.false
+
+private theorem unrepairedCtaSharedModeCheck_true : unrepairedCtaSharedModeCheck = Bool.true := by
+  decide +kernel
+
+/-- Single-change negative control 5 (G2(a) unmodified memory mode: `headStoreRelaxed := true`,
+changing ONLY `DC:265` `recvW0_0` store to `channelHead 0` from `.atomic .sys .release` to
+`.atomic .sys .relaxed`): kernel-proved `¬ DRF` on the full 7-agent launch, exhibiting a concrete
+cross-rank `DataRace` on `channelSlot 0` between `recvW1_0`'s plain load and `sender1`'s plain
+slot-reuse store of `5` because no `HB` edge leaves `recvCta 0`. -/
+theorem unrepairedHeadMode_not_drf :
+    ¬ DRF (twoRankCombineLaunch unrepairedHeadModeVariant) initialCombineState := by
+  intro hDRF
+  have hc := unrepairedHeadModeCheck_true
+  unfold unrepairedHeadModeCheck at hc
+  cases hRep : replaySchedule unrepairedHeadModeVariant racePrefixSchedule
+      ((twoRankCombineLaunch unrepairedHeadModeVariant).initial initialCombineState) with
+  | none => simp [hRep] at hc
+  | some f =>
+    simp only [hRep, Bool.and_eq_true, List.all_eq_true] at hc
+    obtain ⟨⟨⟨h13B, h29B⟩, hActAll⟩, hClsAll⟩ := hc
+    have hRun := replaySchedule_sound unrepairedHeadModeVariant racePrefixSchedule hRep
+    cases h13 : f.history[13]? with
+    | none => simp [h13, isIssuedLoadPlain] at h13B
+    | some x13 =>
+      cases x13 with
+      | segment _ _ _ | delivered _ _ _ => simp [h13, isIssuedLoadPlain] at h13B
+      | issued a13 e13 =>
+        rcases e13 with ⟨b13, ev13, d13⟩
+        cases ev13 <;> simp [h13, isIssuedLoadPlain] at h13B
+        rename_i ak13 p13 m13
+        cases ak13 <;> cases m13 <;> cases d13 <;> simp at h13B
+        rcases h13B with ⟨⟨rfl, rfl⟩, rfl⟩
+        cases h29 : f.history[29]? with
+        | none => simp [h29, isIssuedStorePlainNat] at h29B
+        | some x29 =>
+          cases x29 with
+          | segment _ _ _ | delivered _ _ _ => simp [h29, isIssuedStorePlainNat] at h29B
+          | issued a29 e29 =>
+            rcases e29 with ⟨b29, ev29, d29⟩
+            cases ev29 <;> simp [h29, isIssuedStorePlainNat] at h29B
+            rename_i ak29 p29 m29
+            cases ak29 <;> cases m29 <;> cases d29 <;> simp at h29B
+            rcases h29B with ⟨⟨⟨rfl, rfl⟩, rfl⟩, _⟩
+            apply hDRF _ f hRun
+            refine ⟨13, 29, _, _, channelSlot 0, .load, .store, .plain, .plain,
+              by omega, h13, h29,
+              by simp [Occurrence.access, Event.accesses],
+              by simp [Occurrence.access, Event.accesses],
+              Or.inr rfl, ?_, ?_⟩
+            · rintro ⟨_, _, _, _, h, _⟩
+            · intro hHB
+              have hActor : ∀ y ∈ f.history, ∀ eb, y.event? = some eb → y.program? = some eb.1 := by
+                intro y hy eb hev
+                have ha := hActAll y hy
+                cases y with
+                | segment => simp [Occurrence.event?] at hev
+                | delivered => simp [occActorOk] at ha
+                | issued a e =>
+                  simp only [occActorOk, decide_eq_true_eq] at ha
+                  simp only [Occurrence.event?, Option.some.injEq] at hev
+                  subst hev
+                  simp [Occurrence.program?, ha]
+              have hClosed : ∀ x ∈ f.history, ∀ a, x.program? = some a → a.cta? = some (recvCta 0) →
+                  (∀ ea, x.event? = some ea →
+                    ea.1 = a ∧ ea.2.bump? = none ∧ (∀ t, ea.2 ≠ .initiate t) ∧
+                    (∀ (c : Counter) (m m' : Mode) (eb : Agent × Event),
+                      ea.2.releaseOf? = some (c, m) →
+                      Mode.Pairs (twoRankCombineLaunch unrepairedHeadModeVariant).reach (channelSlot 0)
+                        ea.1 eb.1 m m' → eb.1.cta? = some (recvCta 0))) ∧
+                  (∀ b t st, x ≠ .delivered b t st) := by
+                intro x hx a hpx hcta
+                have hb := hClsAll x hx
+                cases x with
+                | segment =>
+                  exact ⟨fun _ he => (by cases he), fun _ _ _ h => (by cases h)⟩
+                | delivered => simp [occClosedOk] at hb
+                | issued a' e =>
+                  simp only [Occurrence.program?, Option.some.injEq] at hpx
+                  subst hpx
+                  simp only [occClosedOk, hcta, decide_true, ↓reduceIte, Bool.and_eq_true,
+                    decide_eq_true_eq, Option.isNone_iff_eq_none] at hb
+                  obtain ⟨⟨⟨heact, hnobump⟩, hnoinit⟩, hrelok⟩ := hb
+                  refine ⟨fun ea hea => ?_, fun _ _ _ h => by cases h⟩
+                  simp only [Occurrence.event?, Option.some.injEq] at hea
+                  subst hea
+                  refine ⟨heact, hnobump, fun t ht => ?_, fun c m m' eb hrel hpairs => ?_⟩
+                  · dsimp only at ht; rw [ht] at hnoinit; cases hnoinit
+                  · simp only [eventReleaseOk, hrel, Bool.true_and, Bool.or_eq_true] at hrelok
+                    rcases hrelok with hnr | hctaOnly
+                    · exact absurd hpairs (not_modePairs_of_noRelease hnr)
+                    · have heq := cta_eq_of_modePairs_ctaOnly hctaOnly hpairs
+                      rw [← heq, heact]; exact hcta
+              obtain ⟨b, hpb, hctaB⟩ := no_hb_out_of_pred (fun a => a.cta? = some (recvCta 0))
+                hActor hClosed h13 rfl (by simp [recvW1_0, Agent.cta?]) h29 hHB
+              simp only [Occurrence.program?, Option.some.injEq] at hpb
+              subst hpb
+              simp [sender1, sendCta, recvCta, Agent.cta?] at hctaB
+
+/-- Single-change negative control 6 (G3 `#636` unmodified memory mode: `ctaSharedPlain := true`,
+changing ONLY the G3 shared-array accesses on `warpHead 0` and `warpRetired 0` from CTA
+release/acquire to `.plain`): kernel-proved `¬ DRF` on the full 7-agent launch, exhibiting a
+concrete `DataRace` on `channelSlot 0` between `recvW1_0`'s plain load and `sender1`'s plain
+slot-reuse store of `5` because `recvW1_0`'s plain stores form no outgoing `HB` edge. -/
+theorem unrepairedCtaSharedMode_not_drf :
+    ¬ DRF (twoRankCombineLaunch unrepairedCtaSharedModeVariant) initialCombineState := by
+  intro hDRF
+  have hc := unrepairedCtaSharedModeCheck_true
+  unfold unrepairedCtaSharedModeCheck at hc
+  cases hRep : replaySchedule unrepairedCtaSharedModeVariant racePrefixSchedule
+      ((twoRankCombineLaunch unrepairedCtaSharedModeVariant).initial initialCombineState) with
+  | none => simp [hRep] at hc
+  | some f =>
+    simp only [hRep, Bool.and_eq_true, List.all_eq_true] at hc
+    obtain ⟨⟨⟨h13B, h29B⟩, hActAll⟩, hClsAll⟩ := hc
+    have hRun := replaySchedule_sound unrepairedCtaSharedModeVariant racePrefixSchedule hRep
+    cases h13 : f.history[13]? with
+    | none => simp [h13, isIssuedLoadPlain] at h13B
+    | some x13 =>
+      cases x13 with
+      | segment _ _ _ | delivered _ _ _ => simp [h13, isIssuedLoadPlain] at h13B
+      | issued a13 e13 =>
+        rcases e13 with ⟨b13, ev13, d13⟩
+        cases ev13 <;> simp [h13, isIssuedLoadPlain] at h13B
+        rename_i ak13 p13 m13
+        cases ak13 <;> cases m13 <;> cases d13 <;> simp at h13B
+        rcases h13B with ⟨⟨rfl, rfl⟩, rfl⟩
+        cases h29 : f.history[29]? with
+        | none => simp [h29, isIssuedStorePlainNat] at h29B
+        | some x29 =>
+          cases x29 with
+          | segment _ _ _ | delivered _ _ _ => simp [h29, isIssuedStorePlainNat] at h29B
+          | issued a29 e29 =>
+            rcases e29 with ⟨b29, ev29, d29⟩
+            cases ev29 <;> simp [h29, isIssuedStorePlainNat] at h29B
+            rename_i ak29 p29 m29
+            cases ak29 <;> cases m29 <;> cases d29 <;> simp at h29B
+            rcases h29B with ⟨⟨⟨rfl, rfl⟩, rfl⟩, _⟩
+            apply hDRF _ f hRun
+            refine ⟨13, 29, _, _, channelSlot 0, .load, .store, .plain, .plain,
+              by omega, h13, h29,
+              by simp [Occurrence.access, Event.accesses],
+              by simp [Occurrence.access, Event.accesses],
+              Or.inr rfl, ?_, ?_⟩
+            · rintro ⟨_, _, _, _, h, _⟩
+            · intro hHB
+              have hActor : ∀ y ∈ f.history, ∀ eb, y.event? = some eb → y.program? = some eb.1 := by
+                intro y hy eb hev
+                have ha := hActAll y hy
+                cases y with
+                | segment => simp [Occurrence.event?] at hev
+                | delivered => simp [occActorOk] at ha
+                | issued a e =>
+                  simp only [occActorOk, decide_eq_true_eq] at ha
+                  simp only [Occurrence.event?, Option.some.injEq] at hev
+                  subst hev
+                  simp [Occurrence.program?, ha]
+              have hClosed : ∀ x ∈ f.history, ∀ a, x.program? = some a → a = recvW1_0 →
+                  (∀ ea, x.event? = some ea →
+                    ea.1 = a ∧ ea.2.bump? = none ∧ (∀ t, ea.2 ≠ .initiate t) ∧
+                    (∀ (c : Counter) (m m' : Mode) (eb : Agent × Event),
+                      ea.2.releaseOf? = some (c, m) →
+                      Mode.Pairs (twoRankCombineLaunch unrepairedCtaSharedModeVariant).reach (channelSlot 0)
+                        ea.1 eb.1 m m' → eb.1 = recvW1_0)) ∧
+                  (∀ b t st, x ≠ .delivered b t st) := by
+                intro x hx a hpx haEq
+                subst haEq
+                have hb := hClsAll x hx
+                cases x with
+                | segment =>
+                  exact ⟨fun _ he => (by cases he), fun _ _ _ h => (by cases h)⟩
+                | delivered => simp [occClosedOk] at hb
+                | issued a' e =>
+                  simp only [Occurrence.program?, Option.some.injEq] at hpx
+                  subst hpx
+                  simp only [occClosedOk, decide_true, ↓reduceIte, Bool.and_eq_true,
+                    decide_eq_true_eq, Option.isNone_iff_eq_none] at hb
+                  obtain ⟨⟨⟨heact, hnobump⟩, hnoinit⟩, hrelok⟩ := hb
+                  refine ⟨fun ea hea => ?_, fun _ _ _ h => by cases h⟩
+                  simp only [Occurrence.event?, Option.some.injEq] at hea
+                  subst hea
+                  refine ⟨heact, hnobump, fun t ht => ?_, fun c m m' eb hrel hpairs => ?_⟩
+                  · dsimp only at ht; rw [ht] at hnoinit; cases hnoinit
+                  · simp only [eventReleaseOk, hrel, Bool.false_and, Bool.or_false] at hrelok
+                    exact absurd hpairs (not_modePairs_of_noRelease hrelok)
+              obtain ⟨b, hpb, hbEq⟩ := no_hb_out_of_pred (fun a => a = recvW1_0)
+                hActor hClosed h13 rfl rfl h29 hHB
+              simp only [Occurrence.program?, Option.some.injEq] at hpb
+              subst hpb
+              simp [sender1, recvW1_0, sendCta, recvCta] at hbEq
 
 end VeriTile.Bench.TileScaleDeepEPV1Combine.Contract

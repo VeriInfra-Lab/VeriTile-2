@@ -11,8 +11,10 @@ Zero-`open private` public client exercising:
    `twoRankCombine_all_complete_runs_unconditional`, `twoRankCombine_implementsAll`,
    `twoRankCombine_completes`, and `twoRankCombine_canCompleteFromEveryPrefix`;
 2. Optional compiled `#guard` sanity checks of `VeriTile.Dist.Explore` on single-channel slices
-   and all four single-change negative controls (compiled `#guard` evaluation only; zero theorems
-   depend on `#guard` results);
+   and the four behavioral/fault single-change negative controls (compiled `#guard` evaluation
+   only; zero theorems depend on `#guard` results), alongside kernel-checked `¬ DRF` theorems for
+   the two single-change memory-mode negative controls (`unrepairedHeadMode_not_drf` for G2(a)
+   and `unrepairedCtaSharedMode_not_drf` for G3);
 3. The `moeCombine_of_moeDispatch` round-trip witness and exact IEEE BF16 / FP32 witness;
 4. 100% `#axiomsClean` and `#guard_msgs in #print_trust_assumptions` (`none`) on every public
    theorem of `Kernels`, `CombineContract`, `Proofs`, and `Client`.
@@ -41,20 +43,22 @@ fault-freedom, and liveness guarantees are proved unconditionally in the Lean ke
   let r := combineReport peerRank1ChannelVariant Bool.true
   !r.truncated && r.finals == [expectedPeerRank1ChannelObs] && r.deadlocks.isEmpty && r.schedules ≥ 1
 
--- Single-change negative control 1 (G3 unmodified plain/relaxed shared-array accesses on
--- `warp_channel_head_idx` / `warp_retired`): exhaustive search on the ring-reuse channel observes
--- corrupt overwrite `out0_0 = 6 ≠ 4` alongside `out0_0 = 4`. (Full two-rank corrupt run is also
--- kernel-proved in `droppedCtaSharedSync_corrupt_witness`.)
+-- Single-change negative control 1 (dropped-wait: drop `recvW0_0`'s waits on
+-- `warp_retired` / `warp_channel_head_idx` before token-0 head advance): exhaustive search on
+-- the ring-reuse channel observes corrupt overwrite `out0_0 = 6 ≠ 4` alongside `out0_0 = 4`.
+-- (Full two-rank corrupt run is kernel-proved in `droppedCtaSharedSync_corrupt_witness`; the
+-- single-change G3 plain memory-mode control is kernel-proved in `unrepairedCtaSharedMode_not_drf`.)
 #guard
   let r := combineReport { droppedCtaSharedSyncVariant with includeRank1 := Bool.false } Bool.true
   !r.truncated && r.finals.length > 1 &&
     r.finals.any fun o => o.contains ("out0_0", some 6)
 
--- Single-change negative control 2 (G2(a) dropped `DC:175` room wait on 1-slot ring reuse):
--- exhaustive search observes corrupt overwrite `out0_0 = 6 ≠ 4`. (Full two-rank corrupt run is
--- also kernel-proved in `droppedHeadRelease_corrupt_witness`.)
+-- Single-change negative control 2 (dropped-wait: drop `sender1`'s `DC:175` room wait on 1-slot
+-- ring reuse): exhaustive search observes corrupt overwrite `out0_0 = 6 ≠ 4`. (Full two-rank
+-- corrupt run is kernel-proved in `droppedRoomWait_corrupt_witness`; the single-change G2(a)
+-- relaxed memory-mode control is kernel-proved in `unrepairedHeadMode_not_drf`.)
 #guard
-  let r := combineReport { droppedHeadReleaseVariant with includeRank1 := Bool.false } Bool.true
+  let r := combineReport { droppedRoomWaitVariant with includeRank1 := Bool.false } Bool.true
   !r.truncated && r.finals.length > 1 &&
     r.finals.any fun o => o.contains ("out0_0", some 6)
 
@@ -74,9 +78,10 @@ fault-freedom, and liveness guarantees are proved unconditionally in the Lean ke
 
 /-! ## Public Client Instantiation of Headline Theorems -/
 
-/-- Public client check instantiating the K22/K27 stated boundaries, `SoundLaunch`, unconditional
-kernel-checked `Safe` (`DRF` + `¬ Fault`), `ImplementsAll`, `Completes`, `CanCompleteFromEveryPrefix`,
-and signed `moeCombine_of_moeDispatch` round-trip on the full 7-agent two-rank combine launch. -/
+/-- Public client check instantiating the K22/K27 boundary records, `SoundLaunch`, unconditional
+kernel-checked `Safe` (`DRF` + `¬ Fault`), `ImplementsAll` (connecting `combineOfState f.mem`
+directly to signed `moeCombine twoRankOrder twoRankBack`), `Completes`, and
+`CanCompleteFromEveryPrefix` on the full 7-agent two-rank combine launch. -/
 theorem client_deepep_v1_combine_summary :
     (k22Boundary 2 2).distEvents = [] ∧
     (k22Boundary 2 2).hasSourceIntraCtaBarrier = Bool.false ∧
@@ -84,16 +89,14 @@ theorem client_deepep_v1_combine_summary :
     SoundLaunch (twoRankCombineLaunch repairedVariant) ∧
     Safe (twoRankCombineLaunch repairedVariant) initialCombineState ∧
     ImplementsAll (twoRankCombineLaunch repairedVariant) initialCombineState
-      (fun f => observe combineObs f = expectedCombineObs) ∧
+      (fun f => observe combineObs f = expectedCombineObs ∧
+        combineOfState f.mem = moeCombine twoRankOrder twoRankBack) ∧
     Completes (twoRankCombineLaunch repairedVariant) initialCombineState ∧
-    CanCompleteFromEveryPrefix (twoRankCombineLaunch repairedVariant) initialCombineState ∧
-    (∀ s t, moeCombine twoRankOrder twoRankBack s (t, ()) =
-      (twoRankExpectedCombineNat s t : ℝ)) :=
+    CanCompleteFromEveryPrefix (twoRankCombineLaunch repairedVariant) initialCombineState :=
   ⟨k22_emits_no_dist_events 2 2, (k22_unestablished_intra_cta_order 2 2).1,
     k27_barrier_blocks_in_noCounterpart, combineSoundLaunch repairedVariant,
     twoRankCombine_safe, twoRankCombine_implementsAll, twoRankCombine_completes,
-    twoRankCombine_canCompleteFromEveryPrefix,
-    twoRankCombine_roundtrip_moeCombine_of_moeDispatch.2⟩
+    twoRankCombine_canCompleteFromEveryPrefix⟩
 
 /-! ## Axiom Cleanliness (`#axiomsClean`) on Every Public Theorem -/
 
@@ -149,14 +152,17 @@ theorem client_deepep_v1_combine_summary :
 #axiomsClean combineReduceSound
 #axiomsClean combineSoundLaunch
 #axiomsClean initialCombineState_satisfies_postK27Boundary
+#axiomsClean expectedCombineObs_implies_moeCombine
 #axiomsClean replaySchedule_sound
 #axiomsClean within_of_run
 #axiomsClean replayReachesObs_sound
 #axiomsClean twoRankCombine_completes_witness
 #axiomsClean droppedCtaSharedSync_corrupt_witness
-#axiomsClean droppedHeadRelease_corrupt_witness
+#axiomsClean droppedRoomWait_corrupt_witness
 #axiomsClean droppedTailAcquire_corrupt_witness
 #axiomsClean nonSymmetric_no_complete_runs
+#axiomsClean unrepairedHeadMode_not_drf
+#axiomsClean unrepairedCtaSharedMode_not_drf
 #axiomsClean twoRankCombine_drf
 #axiomsClean twoRankCombine_noFault
 #axiomsClean twoRankCombine_safe
@@ -364,6 +370,10 @@ theorem client_deepep_v1_combine_summary :
   none -/
 #guard_msgs in #print_trust_assumptions initialCombineState_satisfies_postK27Boundary
 
+/-- info: Trust assumptions used by expectedCombineObs_implies_moeCombine:
+  none -/
+#guard_msgs in #print_trust_assumptions expectedCombineObs_implies_moeCombine
+
 /-- info: Trust assumptions used by replaySchedule_sound:
   none -/
 #guard_msgs in #print_trust_assumptions replaySchedule_sound
@@ -384,9 +394,9 @@ theorem client_deepep_v1_combine_summary :
   none -/
 #guard_msgs in #print_trust_assumptions droppedCtaSharedSync_corrupt_witness
 
-/-- info: Trust assumptions used by droppedHeadRelease_corrupt_witness:
+/-- info: Trust assumptions used by droppedRoomWait_corrupt_witness:
   none -/
-#guard_msgs in #print_trust_assumptions droppedHeadRelease_corrupt_witness
+#guard_msgs in #print_trust_assumptions droppedRoomWait_corrupt_witness
 
 /-- info: Trust assumptions used by droppedTailAcquire_corrupt_witness:
   none -/
@@ -395,6 +405,14 @@ theorem client_deepep_v1_combine_summary :
 /-- info: Trust assumptions used by nonSymmetric_no_complete_runs:
   none -/
 #guard_msgs in #print_trust_assumptions nonSymmetric_no_complete_runs
+
+/-- info: Trust assumptions used by unrepairedHeadMode_not_drf:
+  none -/
+#guard_msgs in #print_trust_assumptions unrepairedHeadMode_not_drf
+
+/-- info: Trust assumptions used by unrepairedCtaSharedMode_not_drf:
+  none -/
+#guard_msgs in #print_trust_assumptions unrepairedCtaSharedMode_not_drf
 
 /-- info: Trust assumptions used by twoRankCombine_drf:
   none -/

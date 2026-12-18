@@ -13,9 +13,10 @@ Proves unconditionally in the Lean kernel (zero `#guard`-conditional hypotheses)
    tail & G2(a) head handoffs (`channel_tail_idx`, `channel_head_idx`);
 3. `twoRankCombine_safe`: `Safe (twoRankCombineLaunch repairedVariant) initialCombineState`;
 4. `twoRankCombine_all_complete_runs_unconditional`: every reachable `Complete` configuration
-   observes `expectedCombineObs` and agrees with signed `VeriTile.Dist.moeCombine_of_moeDispatch`;
+   observes `expectedCombineObs` and satisfies `combineOfState final.mem = moeCombine twoRankOrder twoRankBack`;
 5. `twoRankCombine_implementsAll`: `ImplementsAll (twoRankCombineLaunch repairedVariant)
-   initialCombineState (fun f => observe combineObs f = expectedCombineObs)`;
+   initialCombineState (fun f => observe combineObs f = expectedCombineObs ∧
+     combineOfState f.mem = moeCombine twoRankOrder twoRankBack)`;
 6. `twoRankCombine_completes`: `Completes (twoRankCombineLaunch repairedVariant) initialCombineState`;
 7. `twoRankCombine_canCompleteFromEveryPrefix`: `CanCompleteFromEveryPrefix
    (twoRankCombineLaunch repairedVariant) initialCombineState` (every reachable finite prefix
@@ -3283,15 +3284,15 @@ theorem twoRankCombine_safe :
 
 /-- Unconditional kernel-checked all-runs correctness theorem (ZERO `#guard` hypotheses): every
 reachable `Complete` run of `twoRankCombineLaunch repairedVariant` observes `expectedCombineObs`
-and matches signed `VeriTile.Dist.moeCombine_of_moeDispatch`. -/
+and satisfies `combineOfState final.mem = moeCombine twoRankOrder twoRankBack` (connecting the S4
+final state directly to signed `VeriTile.Dist.moeCombine_of_moeDispatch`). -/
 theorem twoRankCombine_all_complete_runs_unconditional
     {sched : Schedule} {final : Config PC}
     (hrun : Run (twoRankCombineLaunch repairedVariant)
       ((twoRankCombineLaunch repairedVariant).initial initialCombineState) sched final)
     (hfin : Complete final) :
     observe combineObs final = expectedCombineObs ∧
-    ∀ s t, moeCombine twoRankOrder twoRankBack s (t, ()) =
-      (twoRankExpectedCombineNat s t : ℝ) := by
+    combineOfState final.mem = moeCombine twoRankOrder twoRankBack := by
   obtain ⟨inv⟩ := repairedInv_run hrun
   have hs1 : inv.s1 = 6 := by
     rcases inv.st_s1.2 with h | ⟨_, h⟩ | ⟨hn, _⟩
@@ -3328,19 +3329,21 @@ theorem twoRankCombine_all_complete_runs_unconditional
     · rw [hfin.1 recvW1_1] at h; cases h
     · rw [hfin.1 recvW1_1] at h; cases h
     · exact hn
-  refine ⟨?_, twoRankCombine_roundtrip_moeCombine_of_moeDispatch.2⟩
-  simp only [observe, combineObs, expectedCombineObs, List.map]
-  rw [inv.mem.out00, inv.mem.out01, inv.mem.out10, inv.mem.out11,
-      inv.mem.head0, inv.mem.tail0, inv.mem.head1, inv.mem.tail1]
-  simp [hs1, hw0, hr1, hr2, hs0, hu0, hu1]
+  have hobs : observe combineObs final = expectedCombineObs := by
+    simp only [observe, combineObs, expectedCombineObs, List.map]
+    rw [inv.mem.out00, inv.mem.out01, inv.mem.out10, inv.mem.out11,
+        inv.mem.head0, inv.mem.tail0, inv.mem.head1, inv.mem.tail1]
+    simp [hs1, hw0, hr1, hr2, hs0, hu0, hu1]
+  exact ⟨hobs, expectedCombineObs_implies_moeCombine final hobs⟩
 
-/-- Unconditional kernel-checked `ImplementsAll` judgment against `expectedCombineObs` (and hence
-signed `moeCombine_of_moeDispatch`). -/
+/-- Unconditional kernel-checked `ImplementsAll` judgment against `expectedCombineObs` and
+`combineOfState f.mem = moeCombine twoRankOrder twoRankBack`. -/
 theorem twoRankCombine_implementsAll :
     ImplementsAll (twoRankCombineLaunch repairedVariant) initialCombineState
-      (fun f => observe combineObs f = expectedCombineObs) :=
+      (fun f => observe combineObs f = expectedCombineObs ∧
+        combineOfState f.mem = moeCombine twoRankOrder twoRankBack) :=
   ⟨twoRankCombine_safe, fun _ _ hrun hfin =>
-    (twoRankCombine_all_complete_runs_unconditional hrun hfin).1⟩
+    twoRankCombine_all_complete_runs_unconditional hrun hfin⟩
 
 /-- Unconditional kernel-checked `Completes` judgment (completing, race-free execution). -/
 theorem twoRankCombine_completes :

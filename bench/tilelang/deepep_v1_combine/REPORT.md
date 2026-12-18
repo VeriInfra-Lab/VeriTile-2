@@ -3,11 +3,14 @@
 - **Ticket:** VeriInfra-Lab/VeriTile-2 `#179` (Part 2, `[K-D.14]`).
 - **Library:** `TileScaleDeepEPV1Combine` (`bench/tilelang/deepep_v1_combine/`).
 - **Status:** Unconditional kernel-checked primitive lowerings, `SyncEdge` controls, `SoundLaunch`,
-  `ReduceSound`, `DRF`, `¬ Fault`, `Safe`, `ImplementsAll`, `Completes`,
+  `ReduceSound`, `DRF`, `¬ Fault`, `Safe`, `ImplementsAll` (directly connecting the S4 final state
+  `combineOfState f.mem` to signed `moeCombine twoRankOrder twoRankBack`), `Completes`,
   `CanCompleteFromEveryPrefix`, `moeCombine_of_moeDispatch` round-trip, exact IEEE BF16 / FP32
-  witness, and four single-change negative controls on the full 7-agent singleton-event launch
-  (zero `#guard`-conditional all-runs claims; single-channel `Explore` `#guard`s in `Client.lean`
-  are optional compiled `#guard` sanity checks only).
+  witness, and six single-change negative controls on the full 7-agent singleton-event launch
+  (three dropped-wait corrupt-run controls, one non-symmetric heap fault control, and two
+  memory-mode `¬ DRF` controls for unmodified G2(a) and G3; zero `#guard`-conditional all-runs
+  claims; single-channel `Explore` `#guard`s in `Client.lean` are optional compiled `#guard`
+  sanity checks only).
 
 ## 1. Source Pin, Hand-Written Transcription Notice (`#1606`), and A6/A10 Prose Bridge
 
@@ -44,13 +47,15 @@
 No proof in `TileScaleDeepEPV1Combine` depends on `T.barrier_blocks` exit acquire (E-TS19,
 owner list 46 item 5) or on an assumed implicit intra-CTA barrier in K22:
 
-1. **K22 (`get_dispatch_layout_main`, `DL:78–154`):** Emits no distributed synchronization events
-   (`k22_emits_no_dist_events`). Its 256 threads write rows of CTA-shared
+1. **K22 (`get_dispatch_layout_main`, `DL:78–154`):** `K22LayoutBoundary`, `k22Boundary`,
+   `k22_emits_no_dist_events`, and `k22_unestablished_intra_cta_order` are **boundary records
+   (fields set by hand; no source reading is checked)** — they are **not** formal evidence for
+   K22. They record the prose boundary from
+   [DeepEPInventory.md](../../../documents/dist/DeepEPInventory.md) §4.2 and
+   [EventControlFlow.md](../../../documents/dist/EventControlFlow.md) §1.1, §4.2 that K22 emits no
+   distributed synchronization events and that its 256 threads write rows of CTA-shared
    `tokens_per_expert_per_thread` and `tokens_per_rank_per_thread` (`DL:88–108`) and then read
-   every row (`DL:119–152`) with **no barrier call in source** (unestablished intra-CTA order
-   **U**, [DeepEPInventory.md](../../../documents/dist/DeepEPInventory.md) §4.2,
-   [EventControlFlow.md](../../../documents/dist/EventControlFlow.md) §1.1, §4.2; recorded in
-   `K22LayoutBoundary` and `k22_unestablished_intra_cta_order`).
+   every row (`DL:119–152`) with **no barrier call in source** (unestablished intra-CTA order **U**).
 2. **K27 (`cached_notify_combine_main`, `DC:25–71`):** Calls `T.sync_blocks` (`DC:36`) and
    `T.barrier_blocks` (`DC:39`) plus local `T.ld(..., nc=True)` (`DC:56`). Per
    [PrimitiveSources.md](../../../documents/dist/PrimitiveSources.md) (E-TS7, E-TS8, E-TS19) and
@@ -60,9 +65,12 @@ owner list 46 item 5) or on an assumed implicit intra-CTA barrier in K22:
    `Scale.Comm.noCounterpart` (`k27_barrier_blocks_in_noCounterpart`,
    `k27_sync_blocks_in_noCounterpart`). Negative controls
    `k27_barrier_blocks_no_exit_acquire_syncEdge` and `k27_sync_blocks_no_syncEdge` prove that
-   neither forms a `SyncEdge`. The K28 combine witness therefore takes the post-K27 state
-   (`PostK27Boundary`, zeroed head/tail indices, rewritten `send_head`, visible dispatch outputs)
-   as an explicit stated start-state precondition (`initialCombineState_satisfies_postK27Boundary`).
+   neither forms a `SyncEdge`. The K28 combine witness therefore records the assumed post-K27
+   setup in `PostK27Boundary`, `initialPostK27Boundary`, and
+   `initialCombineState_satisfies_postK27Boundary` as **boundary records (fields set by hand; no
+   source reading is checked)** — **not** evidence for K27. In particular,
+   `PostK27Boundary.dispatchOutputsVisible` (`MoEDispatch twoRankRouting twoRankRows twoRankTokens
+   twoRankRecv`) is a statement about the specification tensor `twoRankRecv`, not about S4 memory.
 
 ## 3. G2(a) and G3 (`#636`) Findings, Repairs, and Source Correspondence (`DL:78–154`, `DC:25–352`)
 
@@ -87,7 +95,7 @@ owner list 46 item 5) or on an assumed implicit intra-CTA barrier in K22:
 
 | Source lines (`DL` / `DC`) | Kernel & operation | Lean theorem (`Kernels.lean`) | S2 event / mode |
 | --- | --- | --- | --- |
-| `DL:78–154` | K22 `get_dispatch_layout_main` (no barrier between `88–108` and `119–152`) | `k22_emits_no_dist_events`, `k22_unestablished_intra_cta_order` | Stated boundary (`[]`, intra-CTA order **U**) |
+| `DL:78–154` | K22 `get_dispatch_layout_main` (no barrier between `88–108` and `119–152`) | `K22LayoutBoundary`, `k22_emits_no_dist_events`, `k22_unestablished_intra_cta_order` | Boundary record (fields set by hand; no source reading is checked; not evidence for K22) |
 | `DC:36` | K27 `T.sync_blocks(barrier_signal)` | `dc36_sync_blocks_lower`, `k27_sync_blocks_no_syncEdge` | Rendezvous `.plain` / `.plain` (stated boundary) |
 | `DC:39` | K27 `T.barrier_blocks(barrier_signal)` | `dc39_barrier_blocks_lower`, `k27_barrier_blocks_no_exit_acquire_syncEdge` | Rendezvous `.atomic .sys .release` / `.plain` (E-TS19 stated boundary) |
 | `DC:56` | K27 `T.ld(send_head[...], nc=True)` | `dc56_send_head_ld_nc_lower` | `.access .load p .plain` (W1) |
@@ -130,39 +138,55 @@ transfer sites) runs all 7 concurrent warp-group agents across both ranks, reusi
   `combineReduceSound v` hold for every `v : CombineVariant` (singleton event groups `CASGroup h []`,
   `gridRank _ = 1` matching 1-element `pid`s `[0]`/`[1]`, no thread ownership conflicts, empty
   barrier roster).
-- **Kernel-checked two-rank completing run:** `twoRankCombine_completes_witness` replays the
-  83-move singleton-event schedule `repairedCompleteSchedule` via `decide +kernel`, reaching
-  `Complete` with `observe combineObs f = expectedCombineObs` (`out0_0 = 4, out0_1 = 5,
-  out1_0 = 8, out1_1 = 6, head0 = 2, tail0 = 2, head1 = 1, tail1 = 1`) and agreeing with
-  `twoRankCombine_roundtrip_moeCombine_of_moeDispatch`.
+- **Kernel-checked two-rank completing run & S4-state `moeCombine` link:**
+  `combineOfState` reads the four `recv_x` cells out of an S4 `DistState`, and
+  `expectedCombineObs_implies_moeCombine` proves that `observe combineObs f = expectedCombineObs`
+  implies `combineOfState f.mem = moeCombine twoRankOrder twoRankBack` (via signed
+  `twoRankCombine_roundtrip_moeCombine_of_moeDispatch`). `twoRankCombine_completes_witness`
+  replays the 83-move singleton-event schedule `repairedCompleteSchedule` via `decide +kernel`,
+  reaching `Complete` with `observe combineObs f = expectedCombineObs` (`out0_0 = 4, out0_1 = 5,
+  out1_0 = 8, out1_1 = 6, head0 = 2, tail0 = 2, head1 = 1, tail1 = 1`) and
+  `combineOfState f.mem = moeCombine twoRankOrder twoRankBack`.
 - **Unconditional kernel-checked all-runs, safety, DRF, and liveness proofs ([Proofs.lean](Proofs.lean)):**
   Directly in the Lean kernel (zero `#guard`-conditional hypotheses) on the full 7-agent
   singleton-event launch `twoRankCombineLaunch repairedVariant`:
   - `twoRankCombine_drf` (`DRF`) and `twoRankCombine_noFault` (`¬ Fault`), combined in
     `twoRankCombine_safe` (`Safe`);
   - `twoRankCombine_all_complete_runs_unconditional` and `twoRankCombine_implementsAll`
-    (`ImplementsAll`, every reachable `Complete` state observes `expectedCombineObs` and agrees
-    with signed `moeCombine_of_moeDispatch`);
+    (`ImplementsAll`, every reachable `Complete` state observes `expectedCombineObs` and satisfies
+    `combineOfState f.mem = moeCombine twoRankOrder twoRankBack`);
   - `twoRankCombine_completes` (`Completes`) and `twoRankCombine_canCompleteFromEveryPrefix`
     (`CanCompleteFromEveryPrefix`, every reachable finite prefix admits a finite completion).
 - **Optional compiled `#guard` explorer sanity checks ([Client.lean](Client.lean)):** Because
   `VeriTile.Dist.Explore` performs unmemoized DFS, `Client.lean` runs compiled `#guard` sanity
   checks (`fuel = 100`, `truncated = false`) on each single-channel slice
-  (`ringReuseChannelVariant`, `peerRank1ChannelVariant`) and on all four single-change negative
-  controls; no theorem depends on these `#guard`s.
-- **Four single-change negative controls (all kernel-checked + `#guard`-checked in [Client.lean](Client.lean)):**
-  1. `droppedCtaSharedSyncVariant` / `droppedCtaSharedSync_corrupt_witness` (single change: drop
-     `recvW0_0`'s G3 CTA-acquire waits on `warp_retired` / `warp_channel_head_idx` before token-0
-     head advance → slot overwrite `out0_0 = 6 ≠ 4`);
-  2. `droppedHeadReleaseVariant` / `droppedHeadRelease_corrupt_witness` (single change: drop
-     `sender1`'s G2(a) `DC:175` `wait_ge (channelHead 0) >= 1` room wait on slot reuse → slot
-     overwrite `out0_0 = 6 ≠ 4`; the single-change relaxed `DC:265` mode defect is proved
-     separately in `Kernels.lean` via `k28_g2a_unmodified_head_relaxed_no_syncEdge`);
-  3. `droppedTailAcquireVariant` / `droppedTailAcquire_corrupt_witness` (single change: drop
-     `recvW0_0`'s `DC:253` `sys` acquire wait on `channel_tail_idx` → stale sentinel read
+  (`ringReuseChannelVariant`, `peerRank1ChannelVariant`) and on the four behavioral/fault
+  single-change negative controls; no theorem depends on these `#guard`s.
+- **Six single-change negative controls (all kernel-checked on the full 7-agent launch; controls
+  1–4 also `#guard`-checked in [Client.lean](Client.lean)):**
+  1. `droppedCtaSharedSyncVariant` / `droppedCtaSharedSync_corrupt_witness` (**dropped-wait
+     control**: drop `recvW0_0`'s waits on `warp_retired` and `warp_channel_head_idx` before
+     token-0 head advance → slot overwrite `out0_0 = 6 ≠ 4`; does not model unmodified G3
+     plain memory-mode code);
+  2. `droppedRoomWaitVariant` / `droppedRoomWait_corrupt_witness` (**dropped-wait control**: drop
+     `sender1`'s `DC:175` `wait_ge (channelHead 0) >= 1` room wait on 1-slot ring reuse → slot
+     overwrite `out0_0 = 6 ≠ 4`; does not model unmodified G2(a) relaxed memory-mode code);
+  3. `droppedTailAcquireVariant` / `droppedTailAcquire_corrupt_witness` (**dropped-wait control**:
+     drop `recvW0_0`'s `DC:253` wait on `channel_tail_idx` → stale sentinel read
      `out0_0 = 100 ≠ 4`);
-  4. `nonSymmetricVariant` / `nonSymmetric_no_complete_runs` (single change: `symmetric := false`
-     → symmetric heap fault, kernel-proved 0 complete runs).
+  4. `nonSymmetricVariant` / `nonSymmetric_no_complete_runs` (heap fault control:
+     `symmetric := false` → symmetric heap fault, kernel-proved 0 complete runs);
+  5. `unrepairedHeadModeVariant` / `unrepairedHeadMode_not_drf` (**G2(a) single-change memory-mode
+     control**: `headStoreRelaxed := true`, changing ONLY `DC:265` `recvW0_0`'s store to
+     `channelHead 0` from `.atomic .sys .release` to `.atomic .sys .relaxed` → kernel-proved
+     `¬ DRF` on the full 7-agent launch via a concrete cross-rank `DataRace` on `channelSlot 0`
+     between `recvW1_0`'s plain load and `sender1`'s plain slot-reuse store of `5`);
+  6. `unrepairedCtaSharedModeVariant` / `unrepairedCtaSharedMode_not_drf` (**G3 `#636`
+     single-change memory-mode control**: `ctaSharedPlain := true`, changing ONLY the G3
+     shared-array accesses on `warpHead 0` and `warpRetired 0` — `recvW1_0`/`recvW2_0` stores and
+     `recvW0_0` waits — from `.atomic .cta .release` / `.atomic .cta .acquire` to `.plain` →
+     kernel-proved `¬ DRF` on the full 7-agent launch via a concrete `DataRace` on
+     `channelSlot 0` between `recvW1_0`'s plain load and `sender1`'s plain slot-reuse store of `5`).
 
 ## 5. Honest Idealizations & Boundaries
 
@@ -172,16 +196,41 @@ transfer sites) runs all 7 concurrent warp-group agents across both ranks, reusi
 - **Arbitrary-address lowering vs concrete wiring:** `Kernels.lean` proves all `*_lower` lemmas
   for arbitrary `p : Addr` (and arbitrary `srcs dsts : List Addr`), while concrete address wiring
   for the two-rank S4 launch lives in `CombineContract.lean`.
+- **Fixed S4 payload and local-contribution constants:** The payload values (`3`, `5`, `2`) and
+  local contributions (`1`, `0`, `6`, `6`) are fixed constants of the S4 scripts in
+  `CombineContract.lean`, chosen equal to `twoRankBackNat`.
+- **`send_head` is never read by the S4 model:** `twoRankSendHead` appears only in the
+  hand-populated `PostK27Boundary` boundary record; the S4 agent scripts do not load or branch on
+  `send_head`.
+- **Hand-fixed token-to-reduction-warp assignment:** Token-to-reduction-warp assignment is fixed
+  by hand in the S4 scripts (one token per warp on rank 0 — `recvW1_0` for `(0, 0)`, `recvW2_0`
+  for `(0, 1)`; two tokens on one warp on rank 1 — `recvW1_1` for `(1, 0)` and `(1, 1)`).
+- **Blocking waits vs source spin loops:** The source spin loops (`T.wait_ge`, `while` polling on
+  `channel_tail_idx`, `shared_channel_tail_idx`, `warp_retired`, and `warp_channel_head_idx`) are
+  modelled in S4 as blocking `.wait` events.
+- **Trivially satisfied initial room waits:** Both senders' first `wait_ge(channel_head, 0)` is
+  trivially satisfied against initial `channelHead = 0`.
+- **Single-channel ring-slot reuse:** Only channel `1 → 0` (`sender1` → Rank 0's 1-slot
+  `channelSlot 0`) reuses a ring slot; channel `0 → 1` sends a single token (`2`).
+- **Dropped-wait vs memory-mode negative controls:** `droppedCtaSharedSyncVariant` and
+  `droppedRoomWaitVariant` are dropped-wait controls (omitting `recvW0_0`'s shared-array waits and
+  `sender1`'s `DC:175` room wait respectively) and do not model the unmodified G3/G2(a)
+  memory-mode code; unmodified G2(a) (`sem="relaxed"` at `DC:265`) and G3 (`.plain` on
+  `warpHead 0`/`warpRetired 0`) are modelled by the single-change memory-mode `¬ DRF` controls
+  `unrepairedHeadModeVariant` and `unrepairedCtaSharedModeVariant`.
 - **Kernel-checked proofs vs optional compiled `#guard` sanity checks:** All headline theorems —
   `combineSoundLaunch`, `combineExplorable`, `combineReduceSound`,
-  `twoRankCombine_completes_witness`, `twoRankCombine_drf`, `twoRankCombine_noFault`,
-  `twoRankCombine_safe`, `twoRankCombine_all_complete_runs_unconditional`,
-  `twoRankCombine_implementsAll`, `twoRankCombine_completes`,
-  `twoRankCombine_canCompleteFromEveryPrefix`, the four single-change negative control theorems
-  (`*_corrupt_witness`, `nonSymmetric_no_complete_runs`),
-  `twoRankCombine_roundtrip_moeCombine_of_moeDispatch`, and `twoRankCombine_bf16_exact` — are
-  unconditionally **kernel-checked** (zero `#guard`-conditional all-runs claims). The `Explore`
-  `#guard`s in `Client.lean` are optional compiled `#guard` sanity checks only.
+  `expectedCombineObs_implies_moeCombine`, `twoRankCombine_completes_witness`,
+  `twoRankCombine_drf`, `twoRankCombine_noFault`, `twoRankCombine_safe`,
+  `twoRankCombine_all_complete_runs_unconditional`, `twoRankCombine_implementsAll`,
+  `twoRankCombine_completes`, `twoRankCombine_canCompleteFromEveryPrefix`, all six single-change
+  negative control theorems (`droppedCtaSharedSync_corrupt_witness`,
+  `droppedRoomWait_corrupt_witness`, `droppedTailAcquire_corrupt_witness`,
+  `nonSymmetric_no_complete_runs`, `unrepairedHeadMode_not_drf`,
+  `unrepairedCtaSharedMode_not_drf`), `twoRankCombine_roundtrip_moeCombine_of_moeDispatch`, and
+  `twoRankCombine_bf16_exact` — are unconditionally **kernel-checked** (zero `#guard`-conditional
+  all-runs claims). The `Explore` `#guard`s in `Client.lean` are optional compiled `#guard` sanity
+  checks only.
 - **`TargetLedger.md` stated-boundary preservation:** Links to `bench/tilelang/deepep_v1_combine/`
   are added to the Evidence column of rows K22, K27, and K28 in
   [TargetLedger.md](../../../documents/TargetLedger.md), keeping `"Stated boundary. No kernel
@@ -190,3 +239,5 @@ transfer sites) runs all 7 concurrent warp-group agents across both ranks, reusi
 - **Zero trust assumptions & standard axioms only:** Every public theorem in `Kernels.lean`,
   `CombineContract.lean`, `Proofs.lean`, and `Client.lean` passes `#axiomsClean` and
   `#guard_msgs in #print_trust_assumptions` (`none`), with zero `open private` in `Client.lean`.
+  Note that **A6**, **A10**, and **A11** are prose readings of the pinned TileScale source, not
+  Lean hypotheses, so `#print_trust_assumptions` does not list them.

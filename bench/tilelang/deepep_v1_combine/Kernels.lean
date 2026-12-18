@@ -36,18 +36,20 @@ pinned `9ba8a605` metadata in this repository:
 
 ## Stated Boundaries (NO proof depends on `T.barrier_blocks` exit acquire, E-TS19)
 
-1. **K22 (`get_dispatch_layout_main`, `DL:78–154`)** is recorded as an explicit **stated boundary**:
-   it emits no distributed synchronization event, and its 256 CTA threads write rows of
-   `tokens_per_expert_per_thread` / `tokens_per_rank_per_thread` (`DL:88–108`) and then read all
-   rows (`DL:119–152`) with **no barrier call in the source** (unestablished intra-CTA order,
-   marked **U** in `DeepEPInventory.md` §4.2 and `EventControlFlow.md` §1.1, §4.2).
+1. **K22 (`get_dispatch_layout_main`, `DL:78–154`)** is recorded as an explicit **boundary record**
+   (`K22LayoutBoundary`, fields set by hand; no source reading is checked — not evidence for K22):
+   it documents that K22 emits no distributed synchronization event, and its 256 CTA threads write
+   rows of `tokens_per_expert_per_thread` / `tokens_per_rank_per_thread` (`DL:88–108`) and then
+   read all rows (`DL:119–152`) with **no barrier call in the source** (unestablished intra-CTA
+   order, marked **U** in `DeepEPInventory.md` §4.2 and `EventControlFlow.md` §1.1, §4.2).
 2. **K27 (`cached_notify_combine_main`, `DC:25–71`)** is recorded as an explicit **stated boundary**:
    its inter-block rendezvous calls `T.sync_blocks` (`DC:36`) and `T.barrier_blocks` (`DC:39`).
    Per `PrimitiveSources.md` E-TS7, E-TS8, E-TS19 (owner list 46 item 5), `T.barrier_blocks`
    carries a system-scope release on entry and **no acquire on exit** (`.plain` wait), and both
    block barriers lie in `Scale.Comm.noCounterpart`. No theorem in this library relies on
-   `T.barrier_blocks` exit acquire; the K28 combine witness in `CombineContract.lean` takes the
-   post-K27 setup as an explicit stated start-state precondition (`PostK27Boundary`).
+   `T.barrier_blocks` exit acquire; the K28 combine witness in `CombineContract.lean` records the
+   post-K27 setup as an explicit boundary record (`PostK27Boundary`, fields set by hand; no source
+   reading is checked — not evidence for K27).
 
 ## Address Abstraction Note
 
@@ -63,10 +65,11 @@ open VeriTile.TileLang.Scale
 open VeriTile.Triton
 open scoped BigOperators
 
-/-! ## Section 1: Stated Boundaries — K22 (`DL:78–154`) and K27 (`DC:25–71`) -/
+/-! ## Section 1: Boundary Records — K22 (`DL:78–154`) and K27 (`DC:25–71`) -/
 
-/-- Stated boundary record for K22 (`get_dispatch_layout_main`, `DL:78–154`).
-`DL:88–108` writes per-thread rows of CTA-shared `tokens_per_expert_per_thread` and
+/-- Boundary record for K22 (`get_dispatch_layout_main`, `DL:78–154`): **fields set by hand; no
+source reading is checked** (this record is NOT formal evidence for K22). It records the prose
+boundary that `DL:88–108` writes per-thread rows of CTA-shared `tokens_per_expert_per_thread` and
 `tokens_per_rank_per_thread`, and `DL:119–152` reads all rows with no barrier call in source
 (unestablished intra-CTA order **U**, `DeepEPInventory.md` §4.2, `EventControlFlow.md` §4.2). -/
 structure K22LayoutBoundary where
@@ -74,15 +77,17 @@ structure K22LayoutBoundary where
   numRanks : Nat
   /-- Number of tokens on this rank. -/
   numTokens : Nat
-  /-- Distributed events emitted by K22 (none). -/
+  /-- Distributed events recorded for K22 (field set by hand to `[]`). -/
   distEvents : List Event
-  /-- Whether K22 contains a source-level intra-CTA barrier between `DL:88–108` and `DL:119–152`. -/
+  /-- Whether K22 contains a source-level intra-CTA barrier between `DL:88–108` and `DL:119–152`
+  (field set by hand to `false`). -/
   hasSourceIntraCtaBarrier : Bool
-  /-- Whether the compiler inserts an implicit intra-CTA barrier (unchecked `U`). -/
+  /-- Whether the compiler inserts an implicit intra-CTA barrier (unchecked `U`, field set by
+  hand to `false`). -/
   intraCtaOrderEstablished : Bool
 
-/-- The pinned `9ba8a605` K22 (`DL:78–154`) stated boundary instance for `numRanks` ranks and
-`numTokens` tokens. -/
+/-- Hand-populated K22 (`DL:78–154`) boundary record instance for `numRanks` ranks and `numTokens`
+tokens (fields set by hand; no source reading is checked; not evidence for K22). -/
 def k22Boundary (numRanks numTokens : Nat) : K22LayoutBoundary where
   numRanks := numRanks
   numTokens := numTokens
@@ -90,23 +95,31 @@ def k22Boundary (numRanks numTokens : Nat) : K22LayoutBoundary where
   hasSourceIntraCtaBarrier := Bool.false
   intraCtaOrderEstablished := Bool.false
 
+/-- Field projection on the hand-populated boundary record `k22Boundary` (fields set by hand; no
+source reading is checked; not evidence for K22). -/
 theorem k22_emits_no_dist_events (numRanks numTokens : Nat) :
     (k22Boundary numRanks numTokens).distEvents = [] := rfl
 
+/-- Field projection on the hand-populated boundary record `k22Boundary` (fields set by hand; no
+source reading is checked; not evidence for K22). -/
 theorem k22_unestablished_intra_cta_order (numRanks numTokens : Nat) :
     (k22Boundary numRanks numTokens).hasSourceIntraCtaBarrier = Bool.false ∧
       (k22Boundary numRanks numTokens).intraCtaOrderEstablished = Bool.false := ⟨rfl, rfl⟩
 
-/-- Stated post-K27 (`cached_notify_combine_main`, `DC:25–71`) start-state precondition taken by
-the K28 combine witness in `CombineContract.lean`. Taking this precondition as an explicit stated
-boundary ensures no proof relies on `T.barrier_blocks` exit acquire (E-TS19). -/
+/-- Boundary record for the post-K27 (`cached_notify_combine_main`, `DC:25–71`) start-state
+precondition assumed by the K28 combine model in `CombineContract.lean`: **fields set by hand; no
+source reading is checked** (not evidence for K27). Taking this precondition as an explicit
+boundary record ensures no proof relies on `T.barrier_blocks` exit acquire (E-TS19). Note that
+in `initialPostK27Boundary`, `dispatchOutputsVisible` is a statement about the specification
+tensor (`MoEDispatch ... twoRankRecv`), not about S4 memory. -/
 structure PostK27Boundary (numRanks numTokens : Nat) where
   /-- Channel head/tail metadata cleared to 0 prior to K28 launch. -/
   channelIndicesZeroed : Prop
   /-- `send_head[t, r]` entries of `-1` rewritten to negative next-expected position `-next - 1`
   (`DC:40–69`). -/
   sendHeadRewritten : Prop
-  /-- Dispatch prefix matrices and post-expert rows visible to K28 senders. -/
+  /-- Specification-level dispatch visibility property (in `initialPostK27Boundary`, a statement
+  about the specification tensor `MoEDispatch ... twoRankRecv`, not about S4 memory). -/
   dispatchOutputsVisible : Prop
 
 /-- `DC:36` (`cached_notify_combine_main`): `T.sync_blocks(barrier_signal)` lowers to a
