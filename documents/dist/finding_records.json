@@ -2517,7 +2517,7 @@
       "schedule_note": "n/a (no kernel negative theorem — class 甲 `undocumented reliance` per owner list 48 item 2, #2132)",
       "theorem_name": null,
       "launch": null,
-      "notes": "Scoped strictly to K23's in-kernel `DD:70` handoff (owner list 48 item 2, #2132): weak outcome reproduced on GPU by `LIT-b11` in `deepep-barrier-exit-acquire-litmus-001` (#2149, `gpu-results` `52cd430fe`: 40,319/49,152 stale trials under L1 stress; 0/49,152 in direct shape). Not an observed failure of DeepEP because the DeepEP kernels did not run. Fix: an acquire fence after the `barrier_blocks` exit (`acquire_exit_control` showed 0 stale reads). K23 `DD:99` -> K25 and K24 `DD:208` -> K26 stay stated boundaries. Original `dispatch.py` is unvendored, so `DD:66-68`, `DD:70`, `DD:75-84` are marked `manual_source_citation`."
+      "notes": "Scoped strictly to K23's in-kernel `DD:70` handoff (owner list 48 item 2, #2132): weak outcome reproduced on GPU by `LIT-b11` in `deepep-barrier-exit-acquire-litmus-001` (#2149, `gpu-results` `52cd430fe`: 40,319/49,152 stale trials under L1 stress; 0/49,152 in direct shape). Not an observed failure of DeepEP because the DeepEP kernels did not run. Fix: an acquire fence after the `barrier_blocks` exit (`acquire_exit_control` showed 0 of 49,152 stale reads). K23 `DD:99` -> K25 and K24 `DD:208` -> K26 stay stated boundaries. Original `dispatch.py` is unvendored, so `DD:66-68`, `DD:70`, `DD:75-84` are marked `manual_source_citation`."
     },
     {
       "id": "F26",

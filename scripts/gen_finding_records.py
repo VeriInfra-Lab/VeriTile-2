@@ -2610,7 +2610,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "Scoped strictly to K23's in-kernel `DD:70` handoff (owner list 48 item 2, #2132): weak outcome reproduced on GPU by `LIT-b11` "
                 "in `deepep-barrier-exit-acquire-litmus-001` (#2149, `gpu-results` `52cd430fe`: 40,319/49,152 stale trials under L1 stress; "
                 "0/49,152 in direct shape). Not an observed failure of DeepEP because the DeepEP kernels did not run. Fix: an acquire fence "
-                "after the `barrier_blocks` exit (`acquire_exit_control` showed 0 stale reads). K23 `DD:99` -> K25 and K24 `DD:208` -> K26 "
+                "after the `barrier_blocks` exit (`acquire_exit_control` showed 0 of 49,152 stale reads). K23 `DD:99` -> K25 and K24 `DD:208` -> K26 "
                 "stay stated boundaries. Original `dispatch.py` is unvendored, so `DD:66-68`, `DD:70`, `DD:75-84` are marked `manual_source_citation`."
             ),
         },
@@ -3526,7 +3526,7 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         f"`source-read defect` ({SOURCE_READ_DEFECT_QUALIFIER})) "
         "are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. "
         "Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); "
-        "where the pinned file is unvendored (`reduce_scatter.py`), lines are explicitly marked `manual_source_citation`."
+        "where the pinned file is unvendored (`reduce_scatter.py`; TileScale `intranode/dispatch.py`), lines are explicitly marked `manual_source_citation`."
     )
     lines.append(
         "- Every cited Lean theorem, launch, and typed-body `def` is located live by content anchor (exact qualified namespace "
@@ -3600,7 +3600,7 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         "python_ast": "Kernel sites extracted mechanically from vendored pinned Python AST (no compiled Lean typed body of the pinned entry)",
         "python_ast+python_host_ast": "Kernel and host sites extracted mechanically from vendored pinned Python AST (no negative theorem)",
         "python_host_ast": "Host-level sites extracted mechanically from vendored pinned Python AST (no negative theorem)",
-        "manual_source_read": "External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`)",
+        "manual_source_read": "External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`; TileScale `intranode/dispatch.py`)",
     }
     for src, cnt in summary["by_access_line_source"].items():
         lines.append(f"| `{src}` | {cnt} | {source_meanings.get(src, src)} |")
