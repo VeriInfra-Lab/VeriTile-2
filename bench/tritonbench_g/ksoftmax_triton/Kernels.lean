@@ -1,6 +1,7 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/ksoftmax_triton/Kernels.lean:1-113
 -- Licence: MIT
--- Changes: unmodified copy; added provenance header
+-- Changes: use the host-validated mask cases at the forward join
+import bench.tritonbench_g.PortCalls
 import VeriTile.Triton.DSL.OptionalStringConstants
 
 /-! Complete existing repaired forward and backward function bodies. Runtime
@@ -15,9 +16,17 @@ def forwardSignature : CallSignature where
   readPorts := ["X", "M"]
   writePorts := ["Y"]
 
+-- The pinned host (ksoftmax_triton.py:164) admits only None, qk and bk.
+-- Inside the non-None arm the complement of qk is therefore bk. Both arms
+-- bind a vector of mask pointers. No semantics for other strings is claimed.
+local macro "host_mask_cases " t:term : term =>
+  VeriTile.Bench.PortCalls.adapt t
+    [("elif MASK_TYPE == 'bk':", "else:")]
+
 def forwardKernel (Y X M : RegionName)
     (stride_ym stride_yn stride_xm stride_xn stride_m K DEPTH : Nat)
     (LOG : Bool) (MASK_TYPE : Option String) (CAUSAL IS_FP16 : Bool) : ComputeKernel :=
+  host_mask_cases
   with_triton_call forwardSignature call_args [stride_ym := stride_ym, stride_yn := stride_yn, stride_xm := stride_xm, stride_xn := stride_xn, stride_m := stride_m, K := K] in triton {
     """
     Fused softmax kernel over a 3d tensor.
