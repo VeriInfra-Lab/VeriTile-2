@@ -322,6 +322,7 @@ else
              "lake build tests.lean.dist.RegionHandoffHB"
              "lake build tests.lean.dist.SegmentSlicing"
              "lake build tests.lean.dist.MoEToken"
+             "lake build tests.lean.dist.AttentionMerge"
              "lake build tests.lean.dist.SegmentBridge"
              "lake build tests.lean.dist.Exec"
              "lake build tests.lean.Dist.Protocol.OneShotFlag"

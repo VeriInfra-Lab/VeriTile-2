@@ -634,6 +634,7 @@ globs = [
   "tests.lean.dist.ElementHelper",
   "tests.lean.dist.MoeCdiv",
   "tests.lean.dist.MoEToken",
+  "tests.lean.dist.AttentionMerge",
   "tests.lean.dist.MoeDType",
   "tests.lean.dist.MoeReturn",
   "bench.dist.moe.ControlKernels",
