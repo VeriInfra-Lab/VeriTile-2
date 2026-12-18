@@ -2,7 +2,9 @@
 
 Authored for VeriTile against the pinned TileScale API
 (tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b, inventoried in
-bench/tilelang/overlap/SOURCES.md and documents/dist/TileScaleSubset.md),
+bench/tilelang/overlap/SOURCES.md and documents/dist/TileScaleSubset.md; this
+kernel does not run at the DeepEP v1 pin 9ba8a605 where T.wait_eq lacks
+scope/semantics keywords),
 mirroring the repaired Triton-distributed D4 moe_reduce_rs protocol
 (bench/dist/moe/moe_reduce_rs/moe_reduce_rs_fixed.py).
 
@@ -16,7 +18,7 @@ Key protocol properties carried over from D4:
 3. Consumer top-k reduction + intra-node all-to-all scatter waits GPU-scope
    `acquire` on `gemm_done_flag[n_chunk]`, sums `TOPK` expert slots per token,
    scatters peer shards via `T.put_block`, synchronizes cross-rank completion
-   with explicit system-scope `T.st(..., scope="sys", sem="release")` and
+   with explicit system-scope `T.st(..., scope="sys", sem="release", dst_pe=peer)` and
    `T.wait_eq(..., scope="sys", semantics="acquire")` on `symm_ready` (avoiding
    reliance on `T.barrier_blocks` exit acquire, E-TS19), and sums all ranks'
    scattered shards into `output`.
@@ -169,20 +171,20 @@ def moe_gather_rs_grouped_gemm_kernel(
             tx = T.get_thread_binding(0)
             if tx == 0:
                 old_cnt = T.atom_add(
-                    T.address_of(gemm_counter[group_id]),
+                    gemm_counter[group_id],
                     1,
                     scope="gpu",
                     sem="acq_rel",
                 )
                 if old_cnt == tiles_per_group - 1:
                     T.st(
-                        T.address_of(gemm_done_flag[group_id]),
+                        gemm_done_flag[group_id],
                         1,
                         scope="gpu",
                         sem="release",
                     )
                     T.st(
-                        T.address_of(gemm_counter[group_id]),
+                        gemm_counter[group_id],
                         0,
                         scope="gpu",
                         sem="relaxed",
@@ -215,7 +217,6 @@ def reduce_topk_reduce_scatter_a2a_kernel(
     """
     ntokens_per_rank = ntokens // WORLD_SIZE
     n_per_chunk = N // N_CHUNKS
-    elem_bytes = 2
 
     @tilelang.jit
     @T.prim_func
@@ -240,7 +241,7 @@ def reduce_topk_reduce_scatter_a2a_kernel(
             for n_chunk in T.serial(N_CHUNKS):
                 if tx == 0:
                     T.wait_eq(
-                        T.address_of(gemm_done_flag[n_chunk]),
+                        gemm_done_flag[n_chunk],
                         1,
                         scope="gpu",
                         semantics="acquire",
@@ -264,7 +265,6 @@ def reduce_topk_reduce_scatter_a2a_kernel(
                                     )
                             T.copy(local_acc, local_stage)
                             T.sync_threads()
-                            tile_bytes = BLOCK_M * BLOCK_N * elem_bytes
                             T.put_block(
                                 T.address_of(local_stage[0, 0]),
                                 T.address_of(
@@ -273,7 +273,7 @@ def reduce_topk_reduce_scatter_a2a_kernel(
                                         col_base + n_tile * BLOCK_N,
                                     ]
                                 ),
-                                tile_bytes,
+                                BLOCK_M * BLOCK_N,
                                 peer,
                             )
                             T.sync_threads()
@@ -284,15 +284,16 @@ def reduce_topk_reduce_scatter_a2a_kernel(
                 for peer in T.serial(num_ranks):
                     if peer != rank:
                         T.st(
-                            T.address_of(symm_ready[peer, rank]),
+                            symm_ready[peer, rank],
                             1,
                             scope="sys",
                             sem="release",
+                            dst_pe=peer,
                         )
                 for src_rank in T.serial(num_ranks):
                     if src_rank != rank:
                         T.wait_eq(
-                            T.address_of(symm_ready[rank, src_rank]),
+                            symm_ready[rank, src_rank],
                             1,
                             scope="sys",
                             semantics="acquire",

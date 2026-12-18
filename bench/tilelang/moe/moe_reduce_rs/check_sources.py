@@ -70,6 +70,13 @@ def _kw_str(call: ast.Call, name: str) -> str:
     raise AssertionError(f"missing keyword {name!r} in {ast.unparse(call)}")
 
 
+def _kw_unparse(call: ast.Call, name: str) -> str:
+    for kw in call.keywords:
+        if kw.arg == name:
+            return ast.unparse(kw.value)
+    raise AssertionError(f"missing keyword {name!r} in {ast.unparse(call)}")
+
+
 def check_python_source(py_text: str) -> None:
     """Verify TileScale AST structure, census scan, sync primitives, and repaired host order."""
     tree = ast.parse(py_text, filename="moe_reduce_rs.py")
@@ -86,7 +93,9 @@ def check_python_source(py_text: str) -> None:
     prod = _find_nested_func(tree, "moe_gather_rs_grouped_gemm_kernel", "main")
     atom_adds = _calls_by_name(prod, "T.atom_add")
     assert len(atom_adds) == 1, f"expected 1 T.atom_add in producer, got {len(atom_adds)}"
-    assert "gemm_counter[group_id]" in ast.unparse(atom_adds[0].args[0])
+    assert ast.unparse(atom_adds[0].args[0]) == "gemm_counter[group_id]", (
+        f"producer T.atom_add must pass element directly without T.address_of: {ast.unparse(atom_adds[0].args[0])}"
+    )
     assert _kw_str(atom_adds[0], "scope") == "gpu"
     assert _kw_str(atom_adds[0], "sem") == "acq_rel", "producer counter must use repaired acq_rel"
 
@@ -97,13 +106,13 @@ def check_python_source(py_text: str) -> None:
         for c in prod_sts
     ]
     assert (
-        "T.address_of(gemm_done_flag[group_id])",
+        "gemm_done_flag[group_id]",
         "1",
         "gpu",
         "release",
     ) in st_pairs, f"missing producer ready-flag GPU release store: {st_pairs}"
     assert (
-        "T.address_of(gemm_counter[group_id])",
+        "gemm_counter[group_id]",
         "0",
         "gpu",
         "relaxed",
@@ -117,7 +126,11 @@ def check_python_source(py_text: str) -> None:
     put_blocks = _calls_by_name(cons, "T.put_block")
     assert len(put_blocks) == 1, f"expected 1 T.put_block in consumer, got {len(put_blocks)}"
     assert len(put_blocks[0].args) == 4
+    assert ast.unparse(put_blocks[0].args[0]) == "T.address_of(local_stage[0, 0])"
     assert "symm_reduced_topk" in ast.unparse(put_blocks[0].args[1])
+    assert ast.unparse(put_blocks[0].args[2]) == "BLOCK_M * BLOCK_N", (
+        f"T.put_block size must be element count BLOCK_M * BLOCK_N, got {ast.unparse(put_blocks[0].args[2])}"
+    )
     assert ast.unparse(put_blocks[0].args[3]) == "peer"
 
     waits = _calls_by_name(cons, "T.wait_eq")
@@ -127,13 +140,13 @@ def check_python_source(py_text: str) -> None:
         for c in waits
     ]
     assert (
-        "T.address_of(gemm_done_flag[n_chunk])",
+        "gemm_done_flag[n_chunk]",
         "1",
         "gpu",
         "acquire",
     ) in wait_sigs, f"missing consumer GPU acquire wait on gemm_done_flag: {wait_sigs}"
     assert (
-        "T.address_of(symm_ready[rank, src_rank])",
+        "symm_ready[rank, src_rank]",
         "1",
         "sys",
         "acquire",
@@ -141,10 +154,13 @@ def check_python_source(py_text: str) -> None:
 
     cons_sts = _calls_by_name(cons, "T.st")
     assert len(cons_sts) == 1, f"expected 1 T.st in consumer, got {len(cons_sts)}"
-    assert ast.unparse(cons_sts[0].args[0]) == "T.address_of(symm_ready[peer, rank])"
+    assert ast.unparse(cons_sts[0].args[0]) == "symm_ready[peer, rank]"
     assert ast.unparse(cons_sts[0].args[1]) == "1"
     assert _kw_str(cons_sts[0], "scope") == "sys", "cross-rank symm_ready store must use sys scope"
     assert _kw_str(cons_sts[0], "sem") == "release"
+    assert _kw_unparse(cons_sts[0], "dst_pe") == "peer", (
+        "cross-rank symm_ready T.st must pass dst_pe=peer (default dst_pe=-1 is local)"
+    )
 
     # Must not rely on T.barrier_blocks (E-TS19 has no acquire on exit).
     assert not _calls_by_name(cons, "T.barrier_blocks"), (
@@ -204,7 +220,7 @@ def check_lean_and_report(kernels_text: str, contract_text: str, report_text: st
 
 
 def run_self_test(py_text: str, kernels_text: str, contract_text: str, report_text: str) -> None:
-    """Verify 5 negative controls are all rejected."""
+    """Verify 8 negative controls are all rejected."""
     py_controls = [
         (
             "producer counter release instead of acq_rel",
@@ -212,6 +228,21 @@ def run_self_test(py_text: str, kernels_text: str, contract_text: str, report_te
             'scope="gpu",\n                    sem="release"',
         ),
         ("cross-rank symm_ready store downgraded to gpu", 'scope="sys",\n                            sem="release"', 'scope="gpu",\n                            sem="release"'),
+        (
+            "cross-rank symm_ready store drops dst_pe=peer (B1 local-store deadlock)",
+            'sem="release",\n                            dst_pe=peer,',
+            'sem="release",',
+        ),
+        (
+            "T.put_block passes bytes instead of elements (B2 overrun)",
+            "BLOCK_M * BLOCK_N,\n                                peer,",
+            "BLOCK_M * BLOCK_N * 2,\n                                peer,",
+        ),
+        (
+            "double T.address_of on T.wait_eq (B4)",
+            "gemm_done_flag[n_chunk],\n                        1,",
+            "T.address_of(gemm_done_flag[n_chunk]),\n                        1,",
+        ),
         ("cross-rank symm_ready wait downgraded to gpu", 'scope="sys",\n                            semantics="acquire"', 'scope="gpu",\n                            semantics="acquire"'),
         (
             "swapped host reset order (wait_stream before zero_)",
@@ -252,7 +283,7 @@ def main() -> int:
     check_lean_and_report(kernels_text, contract_text, report_text)
     if args.self_test:
         run_self_test(py_text, kernels_text, contract_text, report_text)
-        print("TileScale moe_reduce_rs source correspondence + 5 self-test controls: PASS")
+        print("TileScale moe_reduce_rs source correspondence + 8 self-test controls: PASS")
     else:
         print("TileScale moe_reduce_rs source correspondence: PASS")
     return 0

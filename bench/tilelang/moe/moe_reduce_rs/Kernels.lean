@@ -51,7 +51,7 @@ theorem rankQuery_eq_dl (x : Args) :
   exact ⟨hr.1.trans hr.2, hn.1.trans hn.2, hr.1, hn.1⟩
 
 /-- Anchor `ts.prod_counter_add`: repaired producer counter increment
-`T.atom_add(T.address_of(gemm_counter[group_id]), 1, scope="gpu", sem="acq_rel")` in
+`T.atom_add(gemm_counter[group_id], 1, scope="gpu", sem="acq_rel")` in
 `moe_gather_rs_grouped_gemm_kernel.main`. -/
 theorem prodCounterAdd_lower (x : Args) (p : Addr) :
     Mem.lower .tileScale71e7145 .atomAdd "gpu" "acq_rel" { x with cells := [p] } =
@@ -59,7 +59,7 @@ theorem prodCounterAdd_lower (x : Args) (p : Addr) :
   rfl
 
 /-- Anchor `ts.prod_flag_publish`: last-arriver ready-flag store
-`T.st(T.address_of(gemm_done_flag[group_id]), 1, scope="gpu", sem="release")` in
+`T.st(gemm_done_flag[group_id], 1, scope="gpu", sem="release")` in
 `moe_gather_rs_grouped_gemm_kernel.main`. -/
 theorem prodFlagPublish_lower (x : Args) (p : Addr) :
     Mem.lower .tileScale71e7145 .st "gpu" "release" { x with cells := [p] } =
@@ -67,7 +67,7 @@ theorem prodFlagPublish_lower (x : Args) (p : Addr) :
   rfl
 
 /-- Anchor `ts.prod_counter_reset`: last-arriver counter reset
-`T.st(T.address_of(gemm_counter[group_id]), 0, scope="gpu", sem="relaxed")` in
+`T.st(gemm_counter[group_id], 0, scope="gpu", sem="relaxed")` in
 `moe_gather_rs_grouped_gemm_kernel.main`. -/
 theorem prodCounterReset_lower (x : Args) (p : Addr) :
     Mem.lower .tileScale71e7145 .st "gpu" "relaxed" { x with cells := [p] } =
@@ -75,7 +75,7 @@ theorem prodCounterReset_lower (x : Args) (p : Addr) :
   rfl
 
 /-- Anchor `ts.cons_flag_wait`: consumer chunk-ready wait
-`T.wait_eq(T.address_of(gemm_done_flag[n_chunk]), 1, scope="gpu", semantics="acquire")` in
+`T.wait_eq(gemm_done_flag[n_chunk], 1, scope="gpu", semantics="acquire")` in
 `reduce_topk_reduce_scatter_a2a_kernel.main`, matching `dl.wait(..., scope="gpu", semantic="acquire")`. -/
 theorem consFlagWait_lower (x : Args) (p : Addr) :
     Comm.lowerWait .eq "gpu" "acquire" { x with word := p, value := 1 } =
@@ -86,7 +86,7 @@ theorem consFlagWait_lower (x : Args) (p : Addr) :
   exact ⟨Comm.lowerWait_eq hm .eq _, (Comm.wait_eq_dl (rel := .eq) (reading := .eq) rfl hm _).1⟩
 
 /-- Anchor `ts.cons_put_block`: peer shard scatter
-`T.put_block(local_stage, symm_reduced_topk[...], tile_bytes, peer)` in
+`T.put_block(T.address_of(local_stage[0, 0]), T.address_of(symm_reduced_topk[...]), BLOCK_M * BLOCK_N, peer)` in
 `reduce_topk_reduce_scatter_a2a_kernel.main` lowers to plain per-cell load + store on
 remapped addresses (W1, E-TS1/E-TS3). -/
 theorem consPutBlock_lower (x : Args) (h : x.src.length = x.dst.length) :
@@ -96,7 +96,7 @@ theorem consPutBlock_lower (x : Args) (h : x.src.length = x.dst.length) :
   (Comm.copy_lane_eq_ld_st _ (by simp [Comm.copyRows]) x h).1
 
 /-- Anchor `ts.cons_peer_ready_publish`: cross-rank ready store
-`T.st(T.address_of(symm_ready[peer, rank]), 1, scope="sys", sem="release")` in
+`T.st(symm_ready[peer, rank], 1, scope="sys", sem="release", dst_pe=peer)` in
 `reduce_topk_reduce_scatter_a2a_kernel.main`. -/
 theorem consPeerReadyPublish_lower (x : Args) (p : Addr) :
     Mem.lower .tileScale71e7145 .st "sys" "release" { x with cells := [p] } =
@@ -104,7 +104,7 @@ theorem consPeerReadyPublish_lower (x : Args) (p : Addr) :
   rfl
 
 /-- Anchor `ts.cons_peer_ready_wait`: cross-rank ready wait
-`T.wait_eq(T.address_of(symm_ready[rank, src_rank]), 1, scope="sys", semantics="acquire")` in
+`T.wait_eq(symm_ready[rank, src_rank], 1, scope="sys", semantics="acquire")` in
 `reduce_topk_reduce_scatter_a2a_kernel.main`. -/
 theorem consPeerReadyWait_lower (x : Args) (p : Addr) :
     Comm.lowerWait .eq "sys" "acquire" { x with word := p, value := 1 } =
