@@ -462,8 +462,8 @@ theorem concrete_neg_stage3 (r : Assumption.tilelang_barrier_phase_reading) :
 
 /-- Concrete `num_stages = 4` witness illustrating the `#1298 Q1 (b)` nuance:
 - Signed S2 (`TileLangSync.underReading`, A19) refuses `(8 / 4) % 4 = 2` (outside `{0, 1}`);
-- At the `MbarrierRing` protocol level, PTX `lowBit` masks the bug because `2 ∣ 4`, whereas
-  unsourced `exact` rejects it at `ko = 8`. -/
+- At the `MbarrierRing` protocol level, PTX `lowBit` is safe because `2 ∣ 4` (the operand is only
+  outside A19's `{0, 1}` range), whereas unsourced `exact` rejects it at `ko = 8`. -/
 theorem concrete_neg_stage4 (r : Assumption.tilelang_barrier_phase_reading) :
     let cfg := posCfg 4 (by decide)
     TileLangSync.underReading r opConsumerFullWait

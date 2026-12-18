@@ -1,4 +1,4 @@
-# Problem Report (Tutorial Style): TileLang Warp-Specialized GEMM Parity Bug & All-Schedules Equivalence (`#253`, V3.5)
+# Problem Report (Tutorial Style): TileLang Warp-Specialized GEMM Candidate Upstream Parity Finding & All-Schedules Equivalence (`#253`, V3.5)
 
 ## 1. Summary
 
@@ -16,17 +16,17 @@ for ko in range(T.ceildiv(K, block_K)):
     with T.ws(1):  # Producer warpgroup (TMA loads)
         T.mbarrier_wait_parity(
             mbarrier=mbars[ko % num_stages + num_stages],
-            parity=((ko // num_stages) % num_stages) ^ 1,                            # line 30  <-- BUG
+            parity=((ko // num_stages) % num_stages) ^ 1,                            # line 30  <-- latent defect if num_stages != 2
         )
         ...
     with T.ws(0):  # Consumer warpgroup (GEMM)
         T.mbarrier_wait_parity(
             mbarrier=mbars[ko % num_stages],
-            parity=(ko // num_stages) % num_stages,                                  # line 43  <-- BUG
+            parity=(ko // num_stages) % num_stages,                                  # line 43  <-- latent defect if num_stages != 2
         )
 ```
 
-Because line 13 hardcodes `num_stages = 2`, `(ko // num_stages) % num_stages` accidentally simplifies to `(ko // 2) % 2`, silently masking the defect whenever the example is run unmodified. Replacing `% num_stages` with `% 2` makes the warp-specialized barrier-pipe GEMM safe, data-race-free, deadlock-free, and observationally equivalent (`DistEquiv`) to the sequential TileLang GEMM loop **for every `num_stages ≥ 1` and every schedule**, proved directly per-kernel / per-cell in Lean 4 without relying on C3.
+Because line 13 hardcodes `num_stages = 2`, `(ko // num_stages) % num_stages` simplifies to `(ko // 2) % 2` — **the pinned example (`num_stages = 2`) is correct** (`upstream_parity_coincides_stage2` proves it coincides with `% 2` and is accepted by signed S2 A19). The finding below is a **candidate finding under our reading** (a latent defect when `num_stages` is changed to a value `≠ 2`, not a confirmed `#1709` bug on the pinned source, and not run on a GPU): for odd `num_stages` it fails in our hand-written S4 model (`upstreamOddLaunch`, class 1b) under PTX `lowBit` (differing from the repaired kernel only at `ko = stages²`), while for even `num_stages ≥ 4` the operand falls outside A19's `{0, 1}` range but is safe under PTX `lowBit` (`MbarrierRing.upstream_lowBit_even_safe`). Replacing `% num_stages` with `% 2` makes the warp-specialized barrier-pipe GEMM safe, data-race-free, deadlock-free, and observationally equivalent (`DistEquiv`) to the sequential TileLang GEMM loop **for every `num_stages ≥ 1` and every schedule**, proved directly per-kernel / per-cell in Lean 4 without relying on C3.
 
 ---
 
@@ -60,7 +60,7 @@ A hardware `mbarrier` tracks only a **1-bit alternating phase** (`0 → 1 → 0 
 #### Case 1: `num_stages = 1` (Immediate failure on iteration 1)
 For `num_stages = 1`, `(ko // 1) % 1 = 0` and `((ko // 1) % 1) ^ 1 = 1` for **every** `ko`:
 1. **Producer race:** After producer fills slot `0` for `ko = 0`, `emptyBar[0]` is still at phase `0` (consumer has not read `ko = 0` yet). Producer starts `ko = 1` with `parity = 1`; since `0 % 2 ≠ 1`, the wait passes **immediately**, issuing `tma_copy` for `ko = 1` into `A_shared[0]` **concurrently** with consumer's `T.gemm` reading `ko = 0` (`upstreamOddLaunch_dataRace`).
-2. **Stale consumer read:** If `ko = 0` completes first (`fullBar[0] = 1`), consumer starts `ko = 1` with `parity = 0`; since `1 % 2 ≠ 0`, the wait passes **before producer even starts `ko = 1`**, so `T.gemm` reads stale tile `0` a second time. On our concrete 2×2×4 fixture (`tileDot 0 = 2`, `tileDot 1 = 6`), the buggy kernel finishes with `C[0,0] = 4` instead of `8` (`concrete_neg_stage1`).
+2. **Stale consumer read:** If `ko = 0` completes first (`fullBar[0] = 1`), consumer starts `ko = 1` with `parity = 0`; since `1 % 2 ≠ 0`, the wait passes **before producer even starts `ko = 1`**, so `T.gemm` reads stale tile `0` a second time. On our concrete 2×2×4 fixture (`tileDot 0 = 2`, `tileDot 1 = 6`), the modified-`num_stages` model finishes with `C[0,0] = 4` instead of `8` (`concrete_neg_stage1`).
 
 #### Case 2: Odd `num_stages ≥ 3` (Silent wraparound failure at lap `num_stages`, `ko = num_stages²`)
 Take `num_stages = 3` (the exact same pattern holds for every odd `s ≥ 3`):
@@ -68,10 +68,10 @@ Take `num_stages = 3` (the exact same pattern holds for every odd `s ≥ 3`):
 - Lap `2` (`ko = 6..8`) passes `parity = 2` (and `2 ^ 1 = 3`), which is **outside `{0, 1}`** and immediately refused by signed S2 `TileLangSync.underReading` (`upstream_s2_rejected_of_ne_two`).
 - On PTX hardware (PTX ISA 9.5 `mbarrier.try_wait.parity` tests bit 0 of the operand, `Reading.lowBit`), lap `2`'s `2 % 2 = 0` happens to pass, **delaying the crash until lap `3` (`ko = 9 = 3²`)**, where `3 % 3 = 0` has bit `0` instead of `3 % 2 = 1`:
   - **Data race:** Once producer finishes laps `0..2` (so `fullBar[0] = 3` and `emptyBar[0] = 2`), producer enters `ko = 9` with `emptyParity = 0 ^ 1 = 1`. Because `emptyBar[0] = 2` is even (`2 % 2 ≠ 1`), producer overwrites `A_shared[0]` with tile `9` **concurrently** with consumer's `T.gemm(6)` reading `A_shared[0]` (`upstreamOddLaunch_dataRace`).
-  - **Wrong GEMM output:** If iterations `0..8` complete first (`fullBar[0] = 3`), consumer enters `ko = 9` with `fullParity = 0`. Because `3 % 2 ≠ 0`, consumer reads **stale tile `6`** from slot `0` instead of tile `9`. On our concrete 1×1×10 fixture (`B[k,0] = k + 1`, exact sum `55`), the buggy kernel finishes with `C[0,0] = 52` (`55 - 10 + 7`) instead of `55` (`concrete_neg_stage3`).
+  - **Wrong GEMM output:** If iterations `0..8` complete first (`fullBar[0] = 3`), consumer enters `ko = 9` with `fullParity = 0`. Because `3 % 2 ≠ 0`, consumer reads **stale tile `6`** from slot `0` instead of tile `9`. On our concrete 1×1×10 fixture (`B[k,0] = k + 1`, exact sum `55`), the modified-`num_stages` model finishes with `C[0,0] = 52` (`55 - 10 + 7`) instead of `55` (`concrete_neg_stage3`).
 
 #### Case 3: Even `num_stages ≥ 4` (`#1298 Q1 (b)` nuance)
-For even `s ≥ 4` (e.g. `s = 4`), at `ko = 2s = 8`, `(8 // 4) % 4 = 2 ∉ {0, 1}` violates TileLang's 1-bit parity contract and is refused by signed S2 (`upstream_s2_rejected_of_ne_two`, `concrete_neg_stage4`). Because `2 ∣ s`, bit 0 of `(lap % s)` happens to coincide with `lap % 2`, so PTX `lowBit` masks the bug (`MbarrierRing.upstream_lowBit_even_safe`) — a latent fragility if lowering or static checks ever enforce `{0, 1}` operands.
+For even `s ≥ 4` (e.g. `s = 4`), at `ko = 2s = 8`, `(8 // 4) % 4 = 2 ∉ {0, 1}` falls outside A19's 1-bit parity operand range `{0, 1}` and is refused by signed S2 (`upstream_s2_rejected_of_ne_two`, `concrete_neg_stage4`). Because `2 ∣ s`, bit 0 of `(lap % s)` agrees with `lap % 2`, so PTX `lowBit` lowering is safe (`MbarrierRing.upstream_lowBit_even_safe`) — a latent fragility only if lowering or static checks ever enforce `{0, 1}` operands.
 
 ---
 
@@ -127,4 +127,5 @@ Proved per-kernel / per-cell in VeriTile S4 + S3 + signed S2 (`A19`) with **zero
 - **Per-kernel S2 link vs. whole-compiler pass:** Both census root programs are parsed and accepted by the TileLang front end (`both_roots_accepted`), and all 6 synchronization ops of `root9Program.syncSteps` are mapped literally through signed `TileLangSync.underReading` (`ws_s2_events_from_underReading`). The loop control-flow wrapper (`WsPC`) is constructed per-kernel rather than by a verified whole-compiler lowering pass.
 - **Unsourced `exact` reading (`#1298 Q1 (b)`):** Per owner decision of 2026-12-10 (`#1298 Q1 (b)`), `MbarrierRing.Reading.exact` has no hardware or compiler source and is cited only to record the full protocol trichotomy; all hardware-backed S4 negative theorems (`upstreamOddLaunch`) use the documented PTX ISA 9.5 `lowBit` reading, and all signed S2 rejections use A19 (`TileLangSync.underReading`), which gives no reading to parity operands outside `{0, 1}`.
 - **Exact real carrier (`#1677`–`#1691`):** Following VeriTile's dtype-erased S3 contracts (`RoundingModel.triv`), GEMM arithmetic is proved over exact reals in `.of .fp16`/`.of .fp32` cells. All concrete fixture values (`1..176`, `4`, `8`, `42`, `52`, `55`) are exact IEEE-754 FP16 integers verified by `scripts/check_concrete_dtype_representable.py`.
-- **Deferred GPU agreement (V3.12):** Empirical GPU execution agreement runs (V3.12) are out of scope for `#253` and deferred to the final V3.12 batch.
+- **Candidate finding boundary & upstream-reporting status (`#1705`, `#1709`):** The pinned upstream example (`num_stages = 2`) is correct (`upstream_parity_coincides_stage2`); any failure requires changing `num_stages` to a value `≠ 2`. For odd values, the S4 failure (`upstreamOddLaunch`) is proved on a hand-written S4 model (class 1b) under the PTX `lowBit` reading whose wait thresholds are hand-coded and differ from the repaired kernel only at `ko = stages²`. For even values `≥ 4`, the operand is only outside A19's `{0, 1}` range and is safe under `lowBit` (`MbarrierRing.upstream_lowBit_even_safe`). Nothing was run on a GPU. Under `#1709`, this is a candidate finding (not a counted finding or confirmed bug); it is recorded as a candidate on `#1705`, has not been reported upstream, and goes out only with the `#1705` batch if approved by the owner.
+- **Deferred GPU agreement (V3.12):** Empirical GPU execution agreement runs (V3.12) are not included in this PR (V3.5 left `#260`'s paper scope by owner decision of 2026-12-13; PR uses `Refs #253.` pending the owner's decision on waiving the `#253` GPU sentence).

@@ -15,11 +15,13 @@ Zero-`open private` public client instantiating and auditing:
    on `observeC` and every frame-respecting observer, and exact cell-for-cell agreement
    with `matmulSpec A B`.
 3. Genuine producer-ahead warp-specialization overlap contrast (`ws_allows_producer_ahead`).
-4. Upstream parity defect `(ko // num_stages) % num_stages`:
-   - Coincides with `% 2` at `num_stages = 2` (masking the bug);
+4. Candidate upstream parity finding `(ko // num_stages) % num_stages` (latent defect for `num_stages ≠ 2`;
+   pinned `num_stages = 2` is correct):
+   - Coincides with `% 2` at `num_stages = 2` (masking the latent defect);
    - Exact signed S2 (`A19`) iff characterization: accepted for all `ko` **iff** `num_stages = 2`;
    - `#1298 Q1 (b)` protocol trichotomy (`lowBit` odd rejected, `lowBit` even safe, unsourced `exact` rejected for `num_stages ≠ 2`);
-   - Full S4 GEMM failure (`upstreamOddLaunch`) for **every odd `num_stages`** (`stages * stages < numK`):
+   - Hand-written S4 model (`upstreamOddLaunch`, class 1b) under PTX `lowBit` for **every odd `num_stages`**
+     (`stages * stages < numK`, differing from `wsGemmLaunch` only at `ko = stages²`):
      concrete `DataRace`, `¬ DRF`, `¬ Safe`, complete stale-read execution, and `¬ DistEquiv`.
 5. Non-vacuous concrete FP16-representable positive witnesses across `stages ∈ {1, 2, 3, 4}`
    (2×2 CTA grid, 4×4×8 GEMM, exact outputs `20, 44, 80, 176`, untouched exterior cell `42`)
@@ -122,7 +124,7 @@ theorem client_ws_allows_producer_ahead (cfg : GemmConfig)
 
 /-! ## 3. Upstream Parity Defect `(ko // num_stages) % num_stages` -/
 
-theorem client_upstream_stage2_masks_bug (cfg : GemmConfig) (h2 : cfg.stages = 2)
+theorem client_upstream_stage2_masks_defect (cfg : GemmConfig) (h2 : cfg.stages = 2)
     (r : Assumption.tilelang_barrier_phase_reading)
     (by_ : Fin cfg.numM) (bx : Fin cfg.numN) (ko : Nat) :
     upstreamProdEmptyWaitArgs cfg by_ bx ko = cfg.prodEmptyWaitArgs by_ bx ko ∧
@@ -264,7 +266,7 @@ theorem client_concrete_neg_stage4 (r : Assumption.tilelang_barrier_phase_readin
 #axiomsClean client_ws_s2_correspondence
 #axiomsClean client_gemm_warp_specialized_equiv
 #axiomsClean client_ws_allows_producer_ahead
-#axiomsClean client_upstream_stage2_masks_bug
+#axiomsClean client_upstream_stage2_masks_defect
 #axiomsClean client_upstream_s2_iff_stage2
 #axiomsClean client_upstream_protocol_trichotomy
 #axiomsClean client_upstream_odd_s4_failure
@@ -303,11 +305,11 @@ info: Trust assumptions used by client_ws_allows_producer_ahead:
 #print_trust_assumptions client_ws_allows_producer_ahead
 
 /--
-info: Trust assumptions used by client_upstream_stage2_masks_bug:
+info: Trust assumptions used by client_upstream_stage2_masks_defect:
   tilelang_barrier_phase_reading (semantic source)
 -/
 #guard_msgs in
-#print_trust_assumptions client_upstream_stage2_masks_bug
+#print_trust_assumptions client_upstream_stage2_masks_defect
 
 /--
 info: Trust assumptions used by client_upstream_s2_iff_stage2:

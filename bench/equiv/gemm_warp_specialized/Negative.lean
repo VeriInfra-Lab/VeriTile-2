@@ -9,7 +9,7 @@ Models and analyzes the pinned TileLang upstream warp-specialized GEMM parity ex
 - Producer empty-barrier wait (line 30): `parity=((ko // num_stages) % num_stages) ^ 1`
 
 Proves:
-1. **Why `num_stages = 2` silently masks the bug (`upstream_parity_coincides_stage2`):**
+1. **Why `num_stages = 2` silently masks the latent defect (`upstream_parity_coincides_stage2`):**
    at `num_stages = 2`, `(ko / 2) % 2` coincides identically with `(ko / 2) % 2`.
 2. **Exact signed S2 (`A19`, `TileLangSync.underReading`) characterization
    (`upstream_s2_rejected_of_ne_two`, `upstream_s2_accepted_iff_stage2`):**
@@ -257,10 +257,11 @@ noncomputable def upstreamOddConsProgram (cfg : GemmConfig) (by_ : Fin cfg.numM)
       .emitGroup (upstreamOddConsEmptyArriveEm cfg by_ bx ko) [] (fun _ => .consWait (ko + 1))
     | _ => .finish
 
-/-- Full S4 warp-specialized GEMM launch modeling the upstream `(ko // num_stages) % num_stages`
-parity bug under PTX `lowBit` lowering for odd `num_stages` (`stages * stages < numK`).
-Uses the exact same `tileGemmContract`, `clearContract`, `copyOutContract`, and multi-cell TMA
-transfers as `wsGemmLaunch`, differing only in the buggy wait thresholds at `ko = stages * stages`. -/
+/-- Hand-written S4 warp-specialized GEMM launch (class 1b) modeling the candidate upstream
+`(ko // num_stages) % num_stages` parity defect under PTX `lowBit` lowering for odd `num_stages`
+(`stages * stages < numK`). Uses the exact same `tileGemmContract`, `clearContract`, `copyOutContract`,
+and multi-cell TMA transfers as `wsGemmLaunch`, with hand-coded wait thresholds that differ from
+`wsGemmLaunch` only at `ko = stages * stages`. -/
 noncomputable def upstreamOddLaunch (cfg : GemmConfig) : Launch WsPC where
   program a :=
     match a with
@@ -1536,7 +1537,7 @@ theorem upstreamOddLaunch_dataRace (cfg : GemmConfig) (hodd : cfg.stages % 2 = 1
       (fun _ => .prodIssueA M)) := by
     simp [s5, upstreamOddLaunch, pAct, GemmConfig.prodActor, GemmConfig.findCta_cta, upstreamOddProdProgram, Next.cursor,
       M, hK]
-  -- Step 6: producer fires BUGGY prodEmptyWait M (enabled because emptyBar[0] = (stages - 1) * emptyWeight!)
+  -- Step 6: producer fires premature prodEmptyWait M (enabled because emptyBar[0] = (stages - 1) * emptyWeight!)
   have hleM : upstreamOddEmptyThreshold cfg M ≤ (cfg.stages - 1) * cfg.emptyWeight := by
     simp [upstreamOddEmptyThreshold, M]
   have st6 : step (upstreamOddLaunch cfg) s5 (.agent pAct) _ :=
@@ -2100,7 +2101,7 @@ theorem upstreamOddLaunch_corrupted_complete (cfg : GemmConfig) (hodd : cfg.stag
     rw [hUsesM sl0]; simp only [sl0, Nat.zero_add, prev]; exact Nat.mul_comm _ _
   obtain ⟨hASh1, hBSh1⟩ := hSh1 sl0 (by rw [hUsesM sl0]; exact cfg.stages_pos)
   rw [hPrevEq] at hASh1 hBSh1
-  -- Step 2: At ko = M, CONSUMER runs FIRST (buggy fullWait threshold `stages * fullWeight` already met!),
+  -- Step 2: At ko = M, CONSUMER runs FIRST (premature fullWait threshold `stages * fullWeight` already met!),
   -- reading STALE tile `prev = stages * (stages - 1)` from slot 0!
   obtain ⟨cs2, s2, hr2, hPc2, hPend2, hEmpty2, hCLoc2, hOther2⟩ :=
     exec_cons_iter cfg A B s1 by0 bx0 M cfg.stages cfg.stages prev
