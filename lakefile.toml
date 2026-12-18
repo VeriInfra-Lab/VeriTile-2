@@ -1181,3 +1181,7 @@ globs = ["bench.equiv.softmax_fusion.+"]
 [[lean_lib]]
 name = "EquivGemmRsOverlap"
 globs = ["bench.equiv.gemm_rs_overlap.+"]
+
+[[lean_lib]]
+name = "TileScaleDeepEPV1"
+globs = ["bench.tilelang.deepep_v1.+"]

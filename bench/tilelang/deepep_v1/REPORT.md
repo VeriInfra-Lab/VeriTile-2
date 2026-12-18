@@ -1,0 +1,178 @@
+# DeepEP v1 Intranode Dispatch Path (TileScale `9ba8a605`, Part 1 — `#179`)
+
+Status: Part 1 of `[K-D.14]` (`#179`) — intranode dispatch path (`K23`–`K26`) hand-written
+transcription, S2 primitive-lowering proofs, stated-boundary negative controls, and concrete
+two-rank S4 dispatch witness against the frozen `MoEDispatch` specification.
+
+## 1. Pinned Sources and `#1606` Transcription Disclosure
+
+- **Pinned repository and commit:**
+  `tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084`
+  (branch `wt/deepep-internode`, `examples/distributed/deepseek_deepep/intranode/dispatch.py`,
+  abbreviated `DD`).
+- **Owner-deferred front-end admission (`#1606`):** TileScale front-end admission (`#1606`)
+  is owner-deferred. Accordingly, `Kernels.lean` and `DispatchContract.lean` are
+  **hand-written Lean transcriptions** checked against the pinned `9ba8a605` metadata and
+  line citations already committed in this repository:
+  - [DeepEPInventory.md](../../../documents/dist/DeepEPInventory.md) (§4.2)
+  - [EventControlFlow.md](../../../documents/dist/EventControlFlow.md) (§4.2, §5 K23–K26)
+  - [TileScaleSubset.md](../../../documents/dist/TileScaleSubset.md)
+  - [PrimitiveSources.md](../../../documents/dist/PrimitiveSources.md) (E-TS5–E-TS8, E-TS16, E-TS19, A4–A10)
+  - [ModelLimitations.md](../../../documents/dist/ModelLimitations.md) (ML2)
+  - [DispatchVariant.md](../../../experiments/interp_gpu/deepep_v1/DispatchVariant.md)
+  - [dispatch-release.patch](../../../experiments/interp_gpu/deepep_v1/dispatch-release.patch)
+  - [source-sha256.json](../../../experiments/interp_gpu/deepep_v1/source-sha256.json)
+- **Pinned SHA-256 digests (`source-sha256.json`, verified by `check_sources.py`):**
+
+| File (`examples/distributed/deepseek_deepep/...`) | Variant | SHA-256 |
+| --- | --- | --- |
+| `intranode/dispatch.py` | Original (`9ba8a605`) | `39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb` |
+| `intranode/dispatch.py` | Patched (`dispatch-release.patch`, `deepep-v1-variant-intranode-001`) | `702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4` |
+| `intranode/combine.py` | Original (`9ba8a605`) | `3b8c8125c4522df4b0a8ad062f03e372382bcca457be2eb89acc8998b995d768` |
+| `intranode/get_dispatch_layout.py` | Original (`9ba8a605`) | `dfc27ef2071de71c133afcef25e71893e6c12609bc7231cd7b801ce1265971fd` |
+| `buffer.py` | Original (`9ba8a605`) | `0995a22fe843f13c3c1e51ecbe31c3ee82b33394c58bc933b84ad8501b4cdaf2` |
+| `deepep_utils.py` | Original (`9ba8a605`) | `f9a36515a811feaa96b883c5923df3092ff41ada0047b9088314dcc22a99951b` |
+
+- **`TargetLedger.md` untouched in Part 1:** `documents/TargetLedger.md` is intentionally left
+  untouched in this Part 1 change because K22–K28 stated-boundary ledger updates are
+  concurrently in flight under `#2134` (owner list 46 item 5).
+
+## 2. Stated Boundary: K23/K24 `T.barrier_blocks` Missing Exit Acquire (E-TS8 / E-TS19)
+
+Per owner list 46 item 5 (`#2134`), K22–K28 are stated boundaries. In particular:
+
+1. **No proof in this package depends on an exit acquire on `T.barrier_blocks`**
+   (`DD:70`, `DD:99` in K23 `notify_dispatch_main`; `DD:208` in K24 `cached_notify_dispatch_main`).
+2. Under E-TS7 / E-TS8 / E-TS19 (`PrimitiveSources.md`), `T.barrier_blocks` emits a
+   system-scope release on entry and **no acquire on exit** (`.plain` wait), and
+   `T.sync_blocks` (`DD:61`, `DD:201`) provides no memory ordering in either direction.
+3. `Kernels.lean` proves this boundary directly against the signed S2 instantiation table:
+   - `notify_barrier_blocks_lower`: instantiates `Rows.TileScale.«barrier_blocks»` to
+     `.atomic .sys .release` on entry and `.plain` on exit;
+   - `notify_barrier_blocks_in_noCounterpart`: records `sync_blocks` and `barrier_blocks`
+     in `Scale.Comm.noCounterpart`;
+   - `notify_barrier_blocks_no_exit_acquire` (negative control): proves `¬ SyncEdge` for the
+     `.plain` exit wait of `T.barrier_blocks` for any reach, cell, and agents;
+   - `notify_sync_blocks_no_syncEdge` (negative control): proves `¬ SyncEdge` in both
+     directions for `T.sync_blocks`.
+4. **Post-notify precondition:** `DispatchContract.lean` takes the post-notify channel state
+   (`dispatchInit`: zeroed `channel_{start,end}_offset`, `channel_head_idx`, `channel_tail_idx`,
+   and host-known per-route prefix offsets) as an explicit **stated boundary / start-state
+   precondition** separating K23/K24 from K25/K26.
+
+## 3. Unmodified Port Findings vs Repaired `dispatch-release.patch` Variant
+
+Two synchronization findings on K25 (`dispatch_main`) and K26 (`cached_dispatch_main`) at
+`9ba8a605` are explicitly modeled and contrasted with the repaired variant in
+`experiments/interp_gpu/deepep_v1/dispatch-release.patch`:
+
+1. **Offset-handshake `scope="gpu"` volatile loads (`DD:432, 434` and `DD:674, 676`):**
+   - At `9ba8a605`, the four receiver `T.ld(..., sem="volatile")` offset loads omit `scope`,
+     defaulting to `scope="gpu"` (A7). Under the S2 source model, a cross-rank `gpu`-relaxed
+     load conflicts with the sender's `scope="sys"` offset store (`DD:314, 316, 584, 586`) and
+     forms no cross-rank `SyncEdge` (`dispatch_offset_ld_unmodified_cross_rank_negative`).
+   - Note [ML2](../../../documents/dist/ModelLimitations.md#ml2-volatile-offset-loads-in-k25-and-k26):
+     at the pinned PTX template level (`ldst.h:195-198`), both `gpu` and `sys` lower to
+     `ld.volatile.global` (system-scope relaxed), so the scope mismatch disappears in the
+     template while remaining a conflict in the A7 source model.
+   - `dispatch-release.patch` adds explicit `scope="sys"` at all four sites (`DD:432, 434, 674, 676`),
+     yielding `Mode.AtomicFor` across ranks (`dispatch_offset_ld_repaired_atomic_cross_rank`).
+2. **G2(a) relaxed head-pointer stores (`DD:511` and `DD:740`):**
+   - At `9ba8a605`, the receiver publishes `channel_head_idx` with `sem="relaxed"` (`DD:511` in
+     K25, `DD:740` in K26). Because a relaxed store has no release side, it forms **no `SyncEdge`**
+     with the sender's `T.wait_ge` room wait (`DD:334–338, 603–607`) when ring slots are reused
+     (`dispatch_head_store_unrepaired_no_syncEdge`).
+   - `dispatch-release.patch` upgrades both sites to `sem="release"` (`scope="sys"`), forming a
+     positive cross-rank `SyncEdge` with `T.wait_ge` (`dispatch_head_repaired_syncEdge`).
+
+## 4. Line-by-Line Source Correspondence (`DD:37–747`)
+
+| Kernel & Source Site (`DD`) | Source Call (`9ba8a605` / `dispatch-release.patch`) | S2 / S4 Formalization | Module & Theorem / Def |
+| --- | --- | --- | --- |
+| K23 `DD:37–120`, `DD:61` | `T.sync_blocks(barrier_signal)` | `.barrier (.plain) (.plain)` | `Kernels.notify_sync_blocks_lower`, `notify_sync_blocks_no_syncEdge` |
+| K23 `DD:70, 99` | `T.barrier_blocks(barrier_signal)` | `.barrier (.atomic .sys .release) (.plain)` (E-TS19 boundary) | `Kernels.notify_barrier_blocks_lower`, `notify_barrier_blocks_no_exit_acquire` |
+| K24 `DD:192–210`, `DD:201, 208` | `T.sync_blocks` / `T.barrier_blocks` | Same rendezvous rows; E-TS19 boundary | `Kernels.notify_sync_blocks_lower`, `notify_barrier_blocks_no_exit_acquire` |
+| K25 `DD:314, 316` / K26 `DD:584, 586` | `T.st(channel_{start,end}_offset, ..., scope="sys", sem="relaxed")` | `.access .store p (.atomic .sys .relaxed)` | `Kernels.dispatch_offset_store_lower`, `DispatchContract.senderNext` (`step 0`) |
+| K25 `DD:431, 433` / K26 `DD:673, 675` | `T.wait_ne(channel_{start,end}_offset, 0)` (A6) | `.wait (.word p) .ne 0 (.atomic .sys .acquire)` | `Kernels.dispatch_offset_wait_ne_lower`, `dispatch_offset_wait_ne_no_dl`, `DispatchContract.recvNext` (`step 0`) |
+| K25 `DD:432, 434` / K26 `DD:674, 676` | Unmodified `T.ld(..., sem="volatile")` (default `scope="gpu"`) vs patched `scope="sys"` | `.atomic .gpu .relaxed` (A7 conflict) vs `.atomic .sys .relaxed` | `Kernels.dispatch_offset_ld_unmodified_cross_rank_negative`, `dispatch_offset_ld_repaired_lower`, `dispatch_offset_ld_repaired_atomic_cross_rank` |
+| K25 `DD:334–338` / K26 `DD:603–607` | `T.wait_ge(channel_head_idx, ..., peer=...)` (A6) | `.wait (.word p) .ge n (.atomic .sys .acquire)` | `Kernels.dispatch_head_wait_ge_lower`, `DispatchContract.senderNext` (`step 2`) |
+| K25 `DD:363–370, 471–478` / K26 `DD:632–639, 712–719` | `T.put_warp` | Plain load + plain store lanes (W1) | `Kernels.dispatch_put_warp_lower`, `DispatchContract.{senderNext,recvNext}` |
+| K25 `DD:412–418` / K26 `DD:654–660` | `T.st(channel_tail_idx, ..., scope="sys", sem="release")` | `.access .store p (.atomic .sys .release)` | `Kernels.dispatch_tail_release_lower`, `dispatch_tail_syncEdge`, `dispatch_tail_wait_syncEdge` |
+| K25 `DD:453` / K26 `DD:695` | `T.ld(channel_tail_idx, sem="acquire", scope="sys")` | `.access .load p (.atomic .sys .acquire)` (exit wait in S4 explorer) | `Kernels.dispatch_tail_acquire_lower`, `dispatch_tail_syncEdge`, `DispatchContract.recvNext` (`step 0–2`) |
+| K25 `DD:511` / K26 `DD:740` | Unrepaired `sem="relaxed"` vs patched G2(a) `sem="release"` | Unrepaired `¬ SyncEdge`; repaired positive `SyncEdge` with `T.wait_ge` | `Kernels.dispatch_head_store_unrepaired_no_syncEdge`, `dispatch_head_repaired_syncEdge` |
+
+## 5. Two-Rank Concrete `MoEDispatch` Witness (`DispatchContract.lean`)
+
+Configuration: `WORLD_SIZE = 2`, `num_sms = 2` (1 channel: even block `0` = sender, odd block `1` = receiver per rank), 2 tokens per rank, 4 experts (`{0,1}` on rank 0, `{2,3}` on rank 1), `top_k = 2`, 1-slot ring buffer per `(src, dst)` queue (forcing ring-slot reuse on both cross-rank routes).
+
+### Routing and BF16-Exact Payloads
+
+| Source `(s, t)` | Selected Experts | Destination Ranks (`twoRankRouting.dest`) | Payload (`fixtureTokenVal`) | Exact BF16 Bits (`twoRankPayloads_bf16_exact`) |
+| --- | --- | --- | ---: | --- |
+| `(0, 0)` | `[0, 2]` | `{0, 1}` | `11` | `0x4130` |
+| `(0, 1)` | `[2, 3]` | `{1}` | `13` | `0x4150` |
+| `(1, 0)` | `[0, 1]` | `{0}` | `21` | `0x41A8` |
+| `(1, 1)` | `[1, 3]` | `{0, 1}` | `23` | `0x41B8` |
+
+### Deterministic DeepEP v1 Receive Layout & Channel Counters
+
+| Route `s → d` | Offset Range `[start, end)` | Tokens Sent | Ring Capacity | Positive `T.wait_ge` Reuse Wait | Final `tail` / `head` |
+| --- | --- | ---: | ---: | --- | --- |
+| `0 → 0` | `[0, 1)` | `1` (`11`) | `1` | none | `1` / `1` |
+| `0 → 1` | `[0, 2)` | `2` (`11, 13`) | `1` | `head ≥ 1` before token `13` | `2` / `2` |
+| `1 → 0` | `[1, 3)` | `2` (`21, 23`) | `1` | `head ≥ 1` before token `23` | `2` / `2` |
+| `1 → 1` | `[2, 3)` | `1` (`23`) | `1` | none | `1` / `1` |
+
+- **Destination rank 0 (`recv_x`):** row `0 = 11` from `(0,0)`, row `1 = 21` from `(1,0)`, row `2 = 23` from `(1,1)`.
+- **Destination rank 1 (`recv_x`):** row `0 = 11` from `(0,0)`, row `1 = 13` from `(0,1)`, row `2 = 23` from `(1,1)`.
+- **Frozen spec agreement:** `twoRankFixture_meets_moeDispatch` and `expectedDispatchObs_implies_moeDispatch` prove exact agreement with `VeriTile.Dist.MoEDispatch`.
+
+### Positive & Negative Controls (`DispatchContract.lean` & `Client.lean`)
+
+1. **Repaired G2(a) + `scope="sys"` (`repairedVariant`):**
+   - `twoRankDispatch_completes_witness` (kernel-checked): executes explicit 32-step `witnessSchedule` to a `Complete` final state satisfying `MoEDispatch`.
+   - `Client.lean` `#guard` on `twoRankDispatchReport repairedVariant true`: `truncated = false`, `deadlocks = []`, `schedules > 1`, unique final observation `expectedDispatchObs`.
+2. **Negative control (i) (`droppedOffsetSyncVariant`):** dropping `wait_ne` on offsets allows receiver 0 to read stale offset `0` before sender 1 writes, clobbering `r0_row0` and leaving `r0_row2 = 99` (sentinel).
+3. **Negative control (ii) (`droppedRoomWaitVariant`):** dropping `T.wait_ge(head, 1)` allows sender 0 to overwrite `slot[0,1]` with `13` before receiver 1 drains round 0, yielding corrupted `r1_row0 = 13 ≠ 11`.
+4. **Negative control (iii) (`nonSymmetricVariant`):** non-symmetric heap blocks cross-rank stores with an accessibility fault (`0` complete schedules, non-empty `deadlocks`).
+
+## 6. Honest Scope, Idealizations, and Trust Accounting
+
+- **Arbitrary-address vs concrete wiring:** every `*_lower` lemma in `Kernels.lean` holds for
+  arbitrary resolved `p : Addr` (and arbitrary `args : Primitive.Args`). Concrete global
+  address wiring for the 2-rank fixture lives in `DispatchContract.lean`.
+- **Kernel-checked theorems vs `#guard` checks:**
+  - `twoRankDispatch_completes_witness`, `twoRankDispatchReduceSound`,
+    `expectedDispatchObs_implies_moeDispatch`, and all `Kernels.lean` theorems are fully
+    kernel-checked (`#axiomsClean` and `#print_trust_assumptions: none`).
+  - `twoRankDispatch_all_complete_runs_in_report` and `twoRankDispatch_all_complete_runs_moeDispatch`
+    are kernel-checked theorems **conditional** on
+    `(twoRankDispatchReport repairedVariant true).truncated = false` (and `.finals = [expectedDispatchObs]`).
+    `Client.lean` verifies those concrete report predicates via `#guard` (compiled evaluation);
+    they are **not** claimed as unconditional kernel-reduced `decide +kernel` exhaustion theorems.
+- **Model idealizations in `DispatchContract.lean`:**
+  - Post-notify channel state is an explicit start-state precondition (K23/K24 `T.barrier_blocks`
+    E-TS19 boundary).
+  - Non-zero offset sentinel encoding uses `k + 1` (`Nat`, decoded via `v - 1`) in place of
+    `-k - 1` (`int32`) because S4 `Counter.word` holds `Nat`.
+  - Receiver's `while (ld_acquire(tail) == head)` spin (`DD:452–458, 694–700`) is modeled as
+    the blocking exit observation `.wait (.word tail) .ge (round + 1) (.atomic .sys .acquire)`
+    to avoid infinite failed-poll loops under finite-fuel exploration.
+  - Payload values are tracked as `Nat` cells whose BF16 exactness is separately witnessed by
+    `twoRankPayloads_bf16_exact`; metadata tensors (`recv_src_idx`, `recv_topk_idx`,
+    `recv_topk_weights`, `send_head`) and CTA-internal group barriers (`T.sync_threads(id, count)`,
+    `T.sync_warp`) are abstracted into the per-CTA group transitions.
+- **Zero new trust assumptions or restricted edges:**
+  - `#print_trust_assumptions` prints `none` on every public theorem in `Client.lean`.
+  - Zero new `CountingEdge`s, zero new `.atomic .sys` transfer sites (`reach := .global`,
+    zero `Transfer`s), zero staging imports, zero `open private` in `Client.lean`.
+  - Connecting the `9ba8a605` port calls to the §5.5 rows at `71e7145` conceptually rests on
+    A10 (`deepep_v1_calls_read_by_main_rows`) and A6/A7 in `PrimitiveSources.md` §7.
+
+## 7. Next Parts of `#179`
+
+- **Part 2:** K22 `get_dispatch_layout_main` (stated CTA-barrier boundary), K27
+  `cached_notify_combine_main` (E-TS19 `barrier_blocks` boundary), and K28 `combine_main`
+  (CTA-shared receiver publication variant and two-rank combine witness).
+- **Part 3:** End-to-end two-rank dispatch → identity-expert → combine composition linking
+  the Part 1 and Part 2 witnesses to frozen `moeCombine_of_moeDispatch`.
