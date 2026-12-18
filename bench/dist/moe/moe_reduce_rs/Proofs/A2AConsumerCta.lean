@@ -2,6 +2,7 @@
 -- Licence: MIT
 -- Changes: run the compiled a2a consumer CTA past the chunk-ready wait (peer stores, grid barrier, K11 handoff)
 import bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerRun
+import VeriTile.Meta.KernelRfl
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
@@ -440,12 +441,12 @@ theorem p10 (r : Fin 2) m : stepStmts (nodeCode chunkNodes 6) (y9 r m) = some (w
   fin_cases r <;> exact simpleStmts_sound (by rfl')
 theorem p11 (r : Fin 2) m : stepStmts (cBindPeer 0) (withCtl (z10 r m) "8_0_12" 0 2) = some (y11 r m) := by fin_cases r <;> exact run_sound (by rfl')
 theorem p12 (r : Fin 2) m : stepStmts (nodeCode peerNodes 0) (y11 r m) = some (withSite3 (z12 r m) 0) := by
-  fin_cases r <;> exact simpleStmts_sound (by rfl')
+  fin_cases r <;> apply simpleStmts_sound <;> kernel_rfl
 theorem p13 (r : Fin 2) m : stepStmts (cSite3Res r 0) (withSite3 (z12 r m) 0) = some (y13 r m) := by fin_cases r <;> exact run_sound (by rfl')
 theorem p14 (r : Fin 2) m : stepStmts (nodeCode peerNodes 2) (y13 r m) = some (y14 r m) := by fin_cases r <;> exact run_sound (by rfl')
 theorem p15 (r : Fin 2) m : stepStmts (cBindPeer 1) (y14 r m) = some (y15 r m) := by fin_cases r <;> exact run_sound (by rfl')
 theorem p16 (r : Fin 2) m : stepStmts (nodeCode peerNodes 0) (y15 r m) = some (withSite3 (z16 r m) 1) := by
-  fin_cases r <;> exact simpleStmts_sound (by rfl')
+  fin_cases r <;> apply simpleStmts_sound <;> kernel_rfl
 theorem p17 (r : Fin 2) m : stepStmts (cSite3Res r 1) (withSite3 (z16 r m) 1) = some (y17 r m) := by fin_cases r <;> exact run_sound (by rfl')
 theorem p18 (r : Fin 2) m : stepStmts (nodeCode peerNodes 2) (y17 r m) = some (y18 r m) := by fin_cases r <;> exact run_sound (by rfl')
 theorem p19 (r : Fin 2) m : stepStmts (nodeCode ctaNodes 2) (y18 r m) = some (sArrive r m) := by
@@ -624,14 +625,14 @@ set_option maxHeartbeats 4000000 in
 theorem pre_sum0 (r : Fin 2) (m : RegionName → Nat → MemCell) :
     ((preStore (y13 r m)).regs .fp16 [1, 1] "reduced_topk").map (·.data idx11) =
       some (NumericDType.fp16.add (inputAt m 0) (inputAt m 1)) := by
-  fin_cases r <;> exact add_congr (by rfl') (by rfl') (by rfl')
+  fin_cases r <;> kernel_rfl
 
 -- The loads of the second block read through the first block's store.
 set_option maxHeartbeats 40000000 in
 theorem pre_sum1 (r : Fin 2) (m : RegionName → Nat → MemCell) :
     ((preStore (y17 r m)).regs .fp16 [1, 1] "reduced_topk").map (·.data idx11) =
       some (NumericDType.fp16.add (inputAt m 2) (inputAt m 3)) := by
-  fin_cases r <;> exact add_congr (by rfl') (by rfl') (by rfl')
+  fin_cases r <;> kernel_rfl
 
 set_option maxHeartbeats 2000000 in
 theorem pre_mask (r : Fin 2) (m : RegionName → Nat → MemCell) :
