@@ -113,7 +113,8 @@ STATEMENT_HASHES: dict[str, str] = {
     "A9": "519b8d17c3d5a5d8d0909eaee5ddb8a8e3720ee8e6326cf5f9a42ac8c4bf62bb",
     "A10": "d93d4d261d529bb1149e523b7d692dded045a8bb40a09ff71fc89cc55195dc55",
     "A11": "e28275d89a6791a805f304f286e8b756601d0e0c67c84786bc399e9d74ab23da",
-    "A12": "8fe949b832eb4f143e195145012183955ab39e957d0604a1303d2928613b9622",
+    # A12, A15, A20 re-signed by the owner on 2026-12-18 (owner list 46 item 2, #1790 / PR #1837).
+    "A12": "4a2ab7eba19869cae59411f68ad99751fd3b9de58433fd4f7bbd2d81a4968b53",
     "B3(b):same_rank_current_stream_order":
         "ca597c79320af8a1774e81a41996ac3d368aa425c44bdb94d959f360e8946df6",
     "B3(b):same_rank_stream_join_order":
@@ -121,12 +122,12 @@ STATEMENT_HASHES: dict[str, str] = {
     "N5'": "d5840a07a14010524af259004c35ace4b54044d5d1311e3fcce68f1363a25b40",
     "A13": "40fb177080c477e6141f4d09c712c61a4d70d7b334c9d47577e677e44fa9ebef",
     "A14": "9da4d15f1531cbf389636bc44cfa4f4a9539243b8dff14be3401614216749f61",
-    "A15": "0fa28a0d94ea7bef31414801abe024e6c55e35e16bdb93f84b13d6bfc66aa11b",
+    "A15": "735ace91b8bbb11bf23d7cb321d670f997e57343fac13c431d2844b3ae2c325c",
     "A16": "e96d61e66db11f8118aaa09ae589d1f12e603cf1c731d22bfa8f04a46afd3cba",
     "A17": "403eae4a22616fdb703cb9874c8fcad29b30fcf385b75ee8ad64f66b2c65a0b0",
     "A18": "36062209601678021a70ec9a0b31988acd39d173f73c44de21075e55ec4de3c4",
     "A19": "92158a2cc9afe7b7adb475e5ca63e0c5f9d0ecc3b4efda055d786536d8c9fb3a",
-    "A20": "7fa90e868b0d607f63c6b100f2f27210afc75f1aa29fa63b76d86f9ab091d8a8",
+    "A20": "f6da071c7c01c9d6152fe18c3844ef3a84254e018e78af8bc61886273900ccd0",
     "A21": "053835662885ac36fadf3d93c85be2ff414e6c7abdb11269945c6099a2bcf119",
     "A22": "b721b8d2c941ad4c8fefd9a14fd22d80597ee38eb63e55080406e785e301176a",
     "A23": "932183726e1633beafdae7c04e9b8d1225cecbbc5e63ed995727e880148538af",
@@ -527,7 +528,7 @@ def _extract_statement_text(key: str, body: str) -> str | None:
         begin = body.index(A14_MAIN_START)
         end = body.index(A14_MAIN_END, begin) + len(A14_MAIN_END)
         return body[begin:end]
-    if key.startswith("B3(b):") or key == "N5'":
+    if key.startswith("B3(b):") or key in ("N5'", "A12"):
         quotes = [line[1:].removeprefix(" ") for line in body.splitlines() if line.startswith(">")]
         return "\n".join(quotes) if quotes else None
     cells = [
