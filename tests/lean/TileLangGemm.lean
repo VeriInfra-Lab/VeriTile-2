@@ -548,11 +548,35 @@ theorem builder_bad_policy_fails (σ : DistState) :
 #axiomsClean VeriTile.TileLang.Ops.gemmOperand_index
 #axiomsClean VeriTile.TileLang.Ops.gemmBuilder_ok
 #axiomsClean VeriTile.TileLang.Ops.supportConservative_iff
-#print_trust_assumptions VeriTile.TileLang.Ops.gemmContract_sound
-#print_trust_assumptions ss_read
-#print_trust_assumptions builder_full_read
-#print_trust_assumptions builder_prefix_slice_C_reaches_contract_and_fails
-#print_trust_assumptions builder_unit_axis_point_index_runs
-#print_trust_assumptions builder_nonunit_axis_point_index_fails
+/--
+info: Trust assumptions used by VeriTile.TileLang.Ops.gemmContract_sound:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Ops.gemmContract_sound
+/--
+info: Trust assumptions used by ss_read:
+  none
+-/
+#guard_msgs in #print_trust_assumptions ss_read
+/--
+info: Trust assumptions used by builder_full_read:
+  none
+-/
+#guard_msgs in #print_trust_assumptions builder_full_read
+/--
+info: Trust assumptions used by builder_prefix_slice_C_reaches_contract_and_fails:
+  none
+-/
+#guard_msgs in #print_trust_assumptions builder_prefix_slice_C_reaches_contract_and_fails
+/--
+info: Trust assumptions used by builder_unit_axis_point_index_runs:
+  none
+-/
+#guard_msgs in #print_trust_assumptions builder_unit_axis_point_index_runs
+/--
+info: Trust assumptions used by builder_nonunit_axis_point_index_fails:
+  none
+-/
+#guard_msgs in #print_trust_assumptions builder_nonunit_axis_point_index_fails
 
 end TileLangGemmTests
