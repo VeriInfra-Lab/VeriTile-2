@@ -259,14 +259,19 @@ example : (minInt.nodes.head?.bind fun
 -- The pinned kernel equals this copy with that one subtraction written as signed int32.
 -- Keep the signed expression explicit and independent of the source rewrite.
 -- Restore the consumer's local name after checking the two branch types.
-open Lean Elab Term in
-local elab "t01_test_scope " body:term : term => do
-  let e ← elabTermAndSynthesize body (some (mkConst ``Body))
-  return e.replace fun x => if x == mkStrLit "test_consumer_pid" then some (mkStrLit "pid") else none
+private def restoreConsumerPid (b : Body) : Option Body :=
+  match b.nodes with
+  | [pro, .branch outer yes [pre, .branch inner
+      [.code [.assign .int [] "test_consumer_pid" rhs, offs,
+        .assign .int [] start (.ref .int [] "test_consumer_pid"), stop, stride], loop] []]] =>
+    some { b with nodes := [pro, .branch outer yes [pre, .branch inner
+      [.code [.assign .int [] "pid" rhs, offs,
+        .assign .int [] start (.ref .int [] "pid"), stop, stride], loop] []]] }
+  | _ => none
 
 open scoped VeriTile.Dist.Frontend.TritonExt.Range in
 private def t01Lowered (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CONSUMER_SMS : Nat)
-    (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := t01_test_scope with_triton_signature VeriTile.Bench.T01.callSignature in triton {
+    (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := with_triton_signature VeriTile.Bench.T01.callSignature in triton {
   pid = tl.program_id(0)
   if pid < NUM_PRODUCER_SMS:
       peer_rank = (rank + 1) % num_ranks
@@ -299,7 +304,8 @@ private def t01Lowered (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NU
 }
 
 example (a b c d e f : Nat) (w x y z : RegionName) :
-    VeriTile.Bench.T01.producer_consumer_kernel a b c d e f w x y z = t01Lowered a b c d e f w x y z := rfl
+    some (VeriTile.Bench.T01.producer_consumer_kernel a b c d e f w x y z) =
+      restoreConsumerPid (t01Lowered a b c d e f w x y z) := rfl
 
 /-- The host checks the unchanged SM budget before admitting the persistent
 kernel. The same symbolic operand drives the signed subtraction and increment. -/
