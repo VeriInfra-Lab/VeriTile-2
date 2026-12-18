@@ -227,14 +227,13 @@ theorem client_equiv_and_negative_controls :
       (.grid (matrixGrid 2 2)) (.grid (matrixGrid 2 2)) witnessState (observeMatrix ⟨"y"⟩ 2 2) ∧
     ¬ GridEquiv .triv (fusedLinearResidualAlg 2 2 2 Bool.true) (fusedLinearNoResidualAlg 2 2 2 Bool.true)
       (.grid (matrixGrid 2 2)) (.grid (matrixGrid 2 2)) witnessState (observeMatrix ⟨"y"⟩ 2 2) ∧
-    (∃ s : BlockState,
-      ¬ GridEquiv .triv (fusedLinearGeluAlg 2 2 2 Bool.true) (fusedLinearTanhGeluAlg 2 2 2 Bool.true)
-        (.grid (matrixGrid 2 2)) (.grid (matrixGrid 2 2)) s (observeMatrix ⟨"y"⟩ 2 2)) :=
+    ¬ GridEquiv .triv (fusedLinearGeluAlg 2 2 2 Bool.true) (fusedLinearTanhGeluAlg 2 2 2 Bool.true)
+      (.grid (matrixGrid 2 2)) (.grid (matrixGrid 2 2)) tanhCounterexampleState (observeMatrix ⟨"y"⟩ 2 2) :=
   ⟨(pair1_twoPass_equiv_fused 2 2 2 2 Bool.true witnessState).2.2.2.2.2.2,
    (pair2_twoPass_equiv_fused 2 2 2 2 Bool.true witnessState).2.2.2.2.2.2,
    neg_pair1_dropped_gelu_not_equiv.1,
    neg_pair2_dropped_residual_not_equiv.1,
-   let ⟨s, h1, _⟩ := neg_pair1_tanh_gelu_not_equiv.1; ⟨s, h1⟩⟩
+   neg_pair1_tanh_gelu_not_equiv.1.1⟩
 
 #axiomsClean client_pair1_concrete_2x2_bias
 #axiomsClean client_pair1_concrete_2x2_nobias_padded
