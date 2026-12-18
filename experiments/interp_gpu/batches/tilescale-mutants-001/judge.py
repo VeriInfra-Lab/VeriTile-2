@@ -73,7 +73,7 @@ def judge(folder, commit):
     require(batch == harness(), 'A07 request drift')
     manifest = read(folder / 'manifest.json')
     require((folder / 'DONE').is_file() and not (folder / 'TIMEOUT').exists()
-            and manifest['limits_exceeded'] is False and manifest['env_mismatch'] == [],
+            and not manifest['limits_exceeded'] and manifest['env_mismatch'] == [],
             'incomplete or unavailable bundle')
     require(re.fullmatch('[0-9a-f]{40}', commit) and manifest['request_commit'] == commit
             and all(batch[k] == manifest[k] for k in ('protocol', 'mode', 'batch_id'))
