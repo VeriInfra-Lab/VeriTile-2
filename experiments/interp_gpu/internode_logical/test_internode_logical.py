@@ -33,6 +33,7 @@ SIGNAL_WAIT = {
     'signal-wait-nvshmem-365-001': ('3.6.5', 'triton-dist'),
     'signal-wait-nvshmem-365-002': ('3.6.5', 'triton-dist'),
     'signal-wait-nvshmem-380-001': ('3.8.0', 'triton-dist-nvshmem-380'),
+    'signal-wait-nvshmem-380-002': ('3.8.0', 'triton-dist-nvshmem-380'),
 }
 RANKS = {AG03: 2, RS06: 2, AG03_2X2: 4, RS06_2X2: 4, RS06_NVSHMEM: 4}
 TESTS = {name: json.loads((judge.BATCHES / name / 'batch.json').read_text())['tests'] for name in RANKS}
@@ -124,10 +125,11 @@ class Batches(unittest.TestCase):
             self.assertLessEqual(ranks * bound, 256)
 
     def test_signal_wait_rerun_changes_only_the_batch_id(self):
-        original, rerun = 'signal-wait-nvshmem-365-001', 'signal-wait-nvshmem-365-002'
-        request = (judge.BATCHES / original / 'batch.json').read_bytes()
-        self.assertEqual((judge.BATCHES / rerun / 'batch.json').read_bytes(),
-                         request.replace(original.encode(), rerun.encode(), 1))
+        for version in ('365', '380'):
+            original, rerun = f'signal-wait-nvshmem-{version}-001', f'signal-wait-nvshmem-{version}-002'
+            request = (judge.BATCHES / original / 'batch.json').read_bytes()
+            self.assertEqual((judge.BATCHES / rerun / 'batch.json').read_bytes(),
+                             request.replace(original.encode(), rerun.encode(), 1))
 
     def test_gpurun_runs_the_four_rank_tests_on_four_gpus_and_not_on_two(self):
         def h800(count, version):
