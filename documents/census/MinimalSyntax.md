@@ -81,7 +81,7 @@ their reasons. By reason:
 | No file at the pin | 8 | the six TileScale ports of the K-M kernels; Triton causal attention for nanoGPT (the FA-1 material is Lean only); inter-node dispatch and combine on `wt/deepep-internode` |
 | Pinned arithmetic drafts | 4 | Linear, cross-entropy, AdamW and gradient clipping have Lean drafts without a native Triton kernel |
 | Source selected | 1 | records the selected DeepEP variant and its three intranode kernel files (next paragraph) |
-| Not selected | 5 | TileLang counterparts (K-L.1 and K-L.6 have not chosen them); TileLang LayerNorm for nanoGPT; the TileLang softmax of V3.6; V3.1 to V3.4 and V3.9, which name no source |
+| Not selected | 5 | TileLang counterparts (K-L.1 and K-L.6 have not chosen them); TileLang LayerNorm for nanoGPT; the TileLang softmax of V3.6; V3.1 to V3.3 and V3.9, which name no source |
 
 **The DeepEP proof target is version 1 normal mode**, the TileScale port at
 `9ba8a605d347f600a95d0275e2639cb00122c084`, under
@@ -286,7 +286,7 @@ of DeepEP are proof targets.
 | K-N | Triton and TileLang | none | no kernel exists: generation (temperature, top-k, multinomial; optional); to be written (K-N.27 #224, K-N.29 #226) |
 | K-N | Triton and TileLang | none | no kernel exists: residual add and dropout; to be written (K-N.15 #212, K-N.16 #213, K-N.28 #225) |
 | V3 | TileLang | `tilelang@35850c06875b` | not selected: V3.6 (#254) softmax, TileLang side; `examples/online_softmax/online_softmax.py` exists at the pin and is not named by the ticket |
-| V3 | not named | none | not selected: V3.1 to V3.4 and V3.9 (#249 to #252, #257) name neither a front end nor a source file |
+| V3 | not named | none | not selected: V3.1 to V3.3 and V3.9 (#249 to #251, #257) name neither a front end nor a source file |
 
 ## PyTorch
 
