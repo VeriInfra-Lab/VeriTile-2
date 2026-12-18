@@ -952,6 +952,7 @@ globs = [
   "tests.lean.dist.Tutorial08RingReuse",
   "tests.lean.dist.Tutorial08RingReuseN4",
   "tests.lean.dist.Tutorial08PlanSequence",
+  "tests.lean.dist.HostBarrierSingletonWitness",
   "tests.lean.dist.Tutorial08RingHandoff",
   "tests.lean.dist.Tutorial08RingHandoffOwnRank",
   "tests.lean.dist.Tutorial08RepairedRingSource",
@@ -1008,6 +1009,7 @@ globs = [
   "tests.lean.tilelang.ScaleMultimem",
   "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.tilelang.NoncoherentCheck",
+  "tests.lean.tilelang.TileScaleAllToAllSingle2D",
   "tests.lean.GridAtomicVacuity",
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
@@ -1144,6 +1146,10 @@ name = "NanoGPTGenerateSample"
 globs = ["bench.nanogpt.generate.sample.+"]
 
 [[lean_lib]]
+name = "NanoGPTResidual"
+globs = ["bench.nanogpt.residual.+"]
+
+[[lean_lib]]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
@@ -1185,8 +1191,16 @@ name = "EquivSoftmaxFusion"
 globs = ["bench.equiv.softmax_fusion.+"]
 
 [[lean_lib]]
+name = "EquivLayerNormFusion"
+globs = ["bench.equiv.layernorm_fusion.+"]
+
+[[lean_lib]]
 name = "EquivGemmRsOverlap"
 globs = ["bench.equiv.gemm_rs_overlap.+"]
+
+[[lean_lib]]
+name = "EquivGemmSplitK"
+globs = ["bench.equiv.gemm_split_k.+"]
 
 [[lean_lib]]
 name = "TileScaleMoEReduceRS"
@@ -1211,3 +1225,11 @@ globs = ["bench.equiv.gemm_warp_specialized.+"]
 [[lean_lib]]
 name = "TileScaleDeepEPV1Combine"
 globs = ["bench.tilelang.deepep_v1_combine.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllSingle2D"
+globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
+
+[[lean_lib]]
+name = "EquivNanoGPTFusion"
+globs = ["bench.equiv.nanogpt_fusion.+"]

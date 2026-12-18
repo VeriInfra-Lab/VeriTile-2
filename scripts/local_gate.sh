@@ -67,6 +67,7 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset/check_sources.py --self-test"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_aligned_indices.py"
           "python3 -B bench/tilelang/deepep_v1_combine/check_sources.py --self-test"
+          "python3 -B bench/tilelang/moe/all_to_all_single_2d/check_sources.py"
           "python3 -B -m unittest scripts.test_d2_aligned_repair"
           "python3 -B -m unittest scripts.test_a14_variants"
           "python3 scripts/gen_trust_report.py --check"
@@ -114,6 +115,7 @@ commands+=("python3 scripts/gen_finding_records.py --check")
 commands+=("python3 -B -m unittest discover -s scripts -p test_gen_finding_records.py")
 commands+=("python3 -B scripts/check_bench_dist_stmt_surface_subset.py")
 commands+=("python3 -B -m unittest discover -s scripts -p test_check_bench_dist_stmt_surface_subset.py")
+commands+=("python3 -B bench/equiv/nanogpt_fusion/test_agreement.py")
 python_suites=()
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
@@ -135,6 +137,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-k23-barrier-exit-acquire-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d6-ag-group-gemm-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t08-producer-fixed-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_harness_sweep.py")
@@ -182,6 +185,7 @@ else
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"
+            "python3 -B bench/nanogpt/residual/tilelang/test_residual.py --self-test"
             "${commands[@]}")
   for command in "${commands[@]}"; do pooled["$command"]=1; done
   # A pooled check that wrote a file, or a probe that left one behind, fails here (#1456).
@@ -370,6 +374,7 @@ else
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.tilelang.NoncoherentCheck"
              "lake build TileScaleMoEReduceRS"
+             "lake build TileScaleAllToAllSingle2D tests.lean.tilelang.TileScaleAllToAllSingle2D"
              "lake build tests.lean.GridAtomicVacuity"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
@@ -385,9 +390,12 @@ else
              "lake build tests.lean.equiv.WrongSoftmax tests.lean.equiv.OverlapSameRank"
              "lake build bench.equiv.ag_gemm_overlap.SeqLaunch bench.equiv.ag_gemm_overlap.SeqProof bench.equiv.ag_gemm_overlap.Equiv bench.equiv.ag_gemm_overlap.T07ChunkedLink tests.lean.equiv.AgGemmOverlap tests.lean.equiv.T07ChunkedOverlap"
              "lake build EquivSoftmaxFusion tests.lean.equiv.SoftmaxFusion"
+             "lake build EquivLayerNormFusion"
              "lake build EquivGemmRsOverlap tests.lean.equiv.GemmRsOverlap"
+             "lake build EquivGemmSplitK"
              "lake build EquivGemmParams tests.lean.equiv.GemmParams"
              "lake build EquivGemmWarpSpecialized tests.lean.equiv.GemmWarpSpecialized"
+             "lake build EquivNanoGPTFusion"
              "lake build tests.lean.equiv.Regression"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
@@ -556,6 +564,7 @@ else
              "lake build bench.dist.tutorials.T07.FP16Exact tests.lean.dist.T07FP16Exact")
   commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.K21 bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap bench.dist.tutorials.T08.K19Repair bench.dist.tutorials.T08.Proofs.CounterPublication tests.lean.dist.Tutorial08CounterRepair bench.dist.tutorials.T08.Proofs.MeshHandoff bench.dist.tutorials.T08.Proofs.ScatterBarrier tests.lean.dist.Tutorial08MeshHandoff bench.dist.tutorials.T08.Proofs.ProducerRun bench.dist.tutorials.T08.Proofs.PublicationFootprint bench.dist.tutorials.T08.Proofs.MeshPublication tests.lean.dist.Tutorial08ProducerSchedule bench.dist.tutorials.T08.Proofs.RingReuse tests.lean.dist.Tutorial08RingReuse bench.dist.tutorials.T08.Proofs.RingReuseN tests.lean.dist.Tutorial08RingReuseN4 bench.dist.tutorials.T08.Proofs.CombinedHandoff tests.lean.dist.Tutorial08CombinedHandoff bench.dist.tutorials.T08.Proofs.RingHandoffLaunch bench.dist.tutorials.T08.Proofs.RingHandoffInv bench.dist.tutorials.T08.Proofs.RingHandoffStep bench.dist.tutorials.T08.Proofs.RingHandoff tests.lean.dist.Tutorial08RingHandoff bench.dist.tutorials.T08.K21RepairedRing tests.lean.dist.Tutorial08RepairedRingSource tests.lean.dist.Tutorial0408InterpCompare tests.lean.dist.TutorialsRepaired001InterpCompare bench.dist.tutorials.T08.Proofs.RingHandoffNLaunch bench.dist.tutorials.T08.Proofs.RingHandoffNInv bench.dist.tutorials.T08.Proofs.RingHandoffNStep bench.dist.tutorials.T08.Proofs.RingHandoffN tests.lean.dist.Tutorial08RingHandoffN bench.dist.tutorials.T08.Proofs.K21RepairedRingLaunch bench.dist.tutorials.T08.Proofs.K21RepairedRingInv bench.dist.tutorials.T08.Proofs.K21RepairedRingStep bench.dist.tutorials.T08.Proofs.K21RepairedRingProofs bench.dist.tutorials.T08.Proofs.K21RepairedRingNegative tests.lean.dist.Tutorial08RepairedRingLaunch bench.dist.tutorials.T08.Proofs.RingNStepBound tests.lean.dist.Tutorial08RingNStepBound bench.dist.tutorials.T08.Proofs.RingHandoffOwnRank tests.lean.dist.Tutorial08RingHandoffOwnRank")
   commands+=("lake build tests.lean.dist.Tutorial08PlanSequence")
+  commands+=("lake build tests.lean.dist.HostBarrierSingletonWitness")
   commands+=("lake build NanoGPTLayerNorm")
   commands+=("lake build NanoGPTAdamW")
   commands+=("lake build NanoGPTCausalForward")
@@ -567,6 +576,7 @@ else
   commands+=("lake build NanoGPTCrossEntropy")
   commands+=("lake build NanoGPTGenerateTopK")
   commands+=("lake build NanoGPTGenerateSample")
+  commands+=("lake build NanoGPTResidual")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleDeepEPV1")
   # Build every root lean_lib registration and audit each gate-built test and bench module.

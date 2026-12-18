@@ -339,7 +339,8 @@ def tilelang_barrier_phase_reading : TrustAssumption :=
 def d6_fixed_allgather_gathered : TrustAssumption :=
   semantic `d6_fixed_allgather_gathered Assumption.d6_fixed_allgather_gathered
     ("PrimitiveSources.md §7 A20; Triton-distributed 7908e4ea, allgather_group_gemm_fixed.py " ++
-     "427-433: all_gather_into_tensor(..., async_op=False) before the consumer launch on the same stream.")
+     "427-433: all_gather_into_tensor(..., async_op=False) values at the consumer launch's loads " ++
+     "(same-stream submission order is A12 clause 4).")
     ["D6 kernel_consumer_m_parallel_scatter_group_gemm"]
 
 def d4_ring_signal_fence_cumulative : TrustAssumption :=

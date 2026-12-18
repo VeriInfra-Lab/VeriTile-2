@@ -3,7 +3,9 @@ import VeriTile.Dist.Slice
 
 /-! A5.5 (#99). Contracts that write a set of cells.
 
-UNSIGNED: the declarations of this file come back for signature with #99.
+UNSIGNED: the declarations of this file come back for signature with #99. `Expr.indices` and
+`Expr.Region.extents` are frozen first by the A5.3 rows (#97, owner list 48 item 3, O4), so a
+change to either needs a re-sign of #97.
 
 `writeContract` is the shape of the A5.5 contracts: the precondition reads only the
 operands, never memory; the read and write footprints are fixed sets of cells; the effect

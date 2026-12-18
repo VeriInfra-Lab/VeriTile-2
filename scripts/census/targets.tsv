@@ -87,6 +87,6 @@ K-S	TileScale	https://github.com/tile-ai/tilescale	71e71457d40ed6e6a2dad297936bf
 K-S	TileScale	https://github.com/tile-ai/tilescale	71e71457d40ed6e6a2dad297936bfdbff21d104b	examples/distributed/gemm_reducescatter/reduce_scatter_utils.py	K-S.1 (#290) names the directory; every file of it that holds a kernel is listed, tests excluded
 K-S	Triton-distributed	https://github.com/ByteDance-Seed/Triton-distributed	7908e4ea9010bb2238f9f05b28c904fd4b71c60a	python/triton_dist/kernels/nvidia/p2p.py	point-to-point copy (K-S.7 #296)
 V3	TileLang	https://github.com/tile-ai/tilelang	35850c06875bcc84751417982bf7b4d662bafdbc	examples/warp_specialize/example_warp_specialize_gemm_barrierpipe_stage2.py	V3.5 (#253): the `T.ws` barrier-pipe GEMM; it holds the parity expression the ticket quotes
-V3	TileLang	https://github.com/tile-ai/tilelang	35850c06875bcc84751417982bf7b4d662bafdbc	examples/gemm/example_gemm.py	V3.6 (#254) GEMM, TileLang side; candidate for the sequential side of V3.5 (#253), which names no file
+V3	TileLang	https://github.com/tile-ai/tilelang	35850c06875bcc84751417982bf7b4d662bafdbc	examples/gemm/example_gemm.py	V3.4 (#252) and V3.6 (#254) GEMM, TileLang side; candidate for the sequential side of V3.5 (#253), which names no file
 V3	TileLang	https://github.com/tile-ai/tilelang	35850c06875bcc84751417982bf7b4d662bafdbc		not selected: V3.6 (#254) softmax, TileLang side; `examples/online_softmax/online_softmax.py` exists at the pin and is not named by the ticket
-V3	not named				not selected: V3.1 to V3.4 and V3.9 (#249 to #252, #257) name neither a front end nor a source file
+V3	not named				not selected: V3.1 to V3.3 and V3.9 (#249 to #251, #257) name neither a front end nor a source file

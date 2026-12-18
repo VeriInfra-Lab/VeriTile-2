@@ -2,7 +2,12 @@ import VeriTile.TileLang.Ops.Write
 
 /-! A5.2 (#96) and A5.3 (#97). Element indices of a region and contracts that update cells.
 
-UNSIGNED: helpers of the A5.2 and A5.3 contracts; they are signed with those tickets.
+Signed with A5.3 by the owner on 2026-12-18 (#97, owner list 48 item 3): the four theorems
+whose docstrings begin "Signed" (`select_points`, `mem_cells`, `Contract.update_sound` and
+`Contract.update_read`), and through their definition closure the definitions whose
+docstrings begin "Frozen". Not signed: `Region.isDense`, the `Region.isFull` and
+`denseAxes_extents` lemmas and the other helpers; A5.2 (#96) signs its own rows over the same
+helpers.
 
 `Expr.Region.select` with one point subscript per axis reaches the element at
 `Region.addrAt`: the base offset plus each index times its axis stride, for an index inside
@@ -19,28 +24,28 @@ open VeriTile.Triton (BlockState MemCell)
 
 namespace Expr
 
-/-- UNSIGNED. An index lies inside the extents: one coordinate per axis, each below its
+/-- Frozen (A5.3, #97). An index lies inside the extents: one coordinate per axis, each below its
 extent. -/
 def inBounds : List Nat → List Nat → Bool
   | [], [] => true
   | i :: is, n :: ns => decide (i < n) && inBounds is ns
   | _, _ => false
 
-/-- UNSIGNED. The element offset of an index: each coordinate times its axis stride. -/
+/-- Frozen (A5.3, #97). The element offset of an index: each coordinate times its axis stride. -/
 def offsetOf : List Nat → List Axis → Nat
   | i :: is, ax :: axs => i * ax.stride + offsetOf is axs
   | _, _ => 0
 
 -- `indices` and `Region.extents` are A5.5's, in `VeriTile.TileLang.Ops.Write`.
 
-/-- UNSIGNED. The address of the element of `r` at `idx`. -/
+/-- Frozen (A5.3, #97). The address of the element of `r` at `idx`. -/
 def Region.addrAt (r : Region) (idx : List Nat) : Addr :=
   { r.base with offset := r.base.offset + offsetOf idx r.axes }
 
-/-- UNSIGNED. The address of every element of `r`, in row-major order. -/
+/-- Frozen (A5.3, #97). The address of every element of `r`, in row-major order. -/
 def Region.addrs (r : Region) : List Addr := (indices r.extents).map r.addrAt
 
-/-- UNSIGNED. The layout of a region in the model: the extent and stride of each axis. -/
+/-- Frozen (A5.3, #97). The layout of a region in the model: the extent and stride of each axis. -/
 def Region.layout (r : Region) : List (Nat × Nat) := r.axes.map fun ax => (ax.extent, ax.stride)
 
 /-- UNSIGNED. A dense region at offset 0: its axes are the row-major dense axes of its extents,
@@ -49,7 +54,7 @@ slice `X[0:k, :]` of the first axis of a dense allocation is also dense at offse
 def Region.isDense (r : Region) : Bool :=
   r.base.offset == 0 && r.layout == (denseAxes r.extents).map fun ax => (ax.extent, ax.stride)
 
-/-- UNSIGNED. Exact full-region check against an allocated buffer shape (`is_full_region`,
+/-- Frozen (A5.3, #97). Exact full-region check against an allocated buffer shape (`is_full_region`,
 `tilelang/utils/language.py:528`): offset 0 and axes equal to the dense row-major axes of
 `allocShape`. Unlike `Region.isDense`, a prefix slice `X[0:k, :]` with `k < allocShape[0]`
 returns `false`. -/
@@ -171,7 +176,7 @@ private theorem select_points_opt (idx : List Nat) :
           exact inBounds_cons_false (by simpa using hlen)
         simp [this]
 
-/-- UNSIGNED. A selection with one point subscript per axis succeeds exactly for an
+/-- Signed (A5.3, #97). A selection with one point subscript per axis succeeds exactly for an
 in-bounds index, and reaches the element at `Region.addrAt`. -/
 theorem select_points {v d : Region} {idx : List Nat} :
     v.select (idx.map fun i => .point (Int.ofNat i)) = .ok d ↔
@@ -191,7 +196,7 @@ theorem select_points {v d : Region} {idx : List Nat} :
       simp only [Except.ok.injEq, true_and, elemOf]
       exact eq_comm
 
-/-- UNSIGNED. The cells of a region are the addresses of its in-bounds indices. -/
+/-- Signed (A5.3, #97). The cells of a region are the addresses of its in-bounds indices. -/
 theorem mem_cells {r : Region} {p : Addr} : p ∈ r.cells ↔ p ∈ r.addrs := by
   simp only [Region.cells, Set.mem_setOf_eq, Region.addrs, List.mem_map, mem_indices]
   constructor
@@ -212,8 +217,8 @@ end Expr
 
 namespace Ops
 
-/-- UNSIGNED. The value of cell `p` after writing `val j` into `dst j` for each `j` of `js`;
-the first `j` whose destination is `p` decides, and a cell no `j` writes keeps `old p`. -/
+/-- Frozen (A5.3, #97). The value of cell `p` after writing `val j` into `dst j` for each `j`
+of `js`; the first `j` whose destination is `p` decides, and a cell no `j` writes keeps `old p`. -/
 def writeAt {ι : Type} (js : List ι) (dst : ι → Addr) (val : ι → MemCell)
     (old : Addr → MemCell) (p : Addr) : MemCell :=
   match js.find? (fun j => dst j == p) with
@@ -255,7 +260,7 @@ theorem writeAt_congr {ι : Type} {js : List ι} {dst : ι → Addr} {val₁ val
     simp at this
   | some j => exact hv j (List.mem_of_find?_eq_some hf)
 
-/-- UNSIGNED. A contract with a state-independent precondition whose effect writes
+/-- Frozen (A5.3, #97). A contract with a state-independent precondition whose effect writes
 `val σ j` into the cell `dst j` for each `j` of `js` and changes nothing else. Its
 footprints are `reads` and the written cells. -/
 def Contract.update {ι : Type} (agent : Agent) (pre : Prop) [Decidable pre] (reads : Set Addr)
@@ -302,8 +307,8 @@ private theorem setView_cells {a : Agent} {c : Cta} (ha : a.cta? = some c) (σ :
       exact (hv p hp).symm
   · cases a <;> rfl
 
-/-- UNSIGNED. An update contract is sound when, under its precondition, its agent is a CTA,
-group or thread that sees every written cell, the written cells are distinct, and each
+/-- Signed (A5.3, #97). An update contract is sound when, under its precondition, its agent is
+a CTA, group or thread that sees every written cell, the written cells are distinct, and each
 written value depends only on the cells of `reads`. -/
 theorem Contract.update_sound {ι : Type} {agent : Agent} {pre : Prop} [Decidable pre]
     {reads : Set Addr} {js : List ι} {dst : ι → Addr} {val : DistState → ι → MemCell}
@@ -328,7 +333,7 @@ theorem Contract.update_sound {ι : Type} {agent : Agent} {pre : Prop} [Decidabl
     refine ⟨_, Contract.run_eq_some_of_pre _ hpre, fun p hp => ?_, sameLocal_cells _ _ hl⟩
     exact writeAt_congr _ _ (hval σ₁ σ₂ hag) hp
 
-/-- UNSIGNED. After a successful update, the cell `dst j` holds `val σ j`. -/
+/-- Signed (A5.3, #97). After a successful update, the cell `dst j` holds `val σ j`. -/
 theorem Contract.update_read {ι : Type} {agent : Agent} {pre : Prop} [Decidable pre]
     {reads : Set Addr} {js : List ι} {dst : ι → Addr} {val : DistState → ι → MemCell}
     {σ σ' : DistState} (hr : (Contract.update agent pre reads js dst val).run σ = some σ')
