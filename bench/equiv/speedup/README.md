@@ -81,6 +81,27 @@ python3 -B experiments/interp_gpu/batches/v3_judge.py
 The generator writes the three version 1 requests and two
 [protocol 2 timing requests](../../../documents/GpuTimingProtocol.md#6-distributed-timing-protocol-2)
 only with `--write`. The latter time the distributed normal cases independently
-at two and four ranks respectively. Both remain unmeasured.
+at two and four ranks respectively. Both protocol-2 timing runs are now judged
+(request commit `923c13ba945be16bcc1a0c530fdefc73c4581c27`, 10 warm-ups and 51
+measured pairs per rank and side on NVIDIA H800 PCIe `sm_90`, slowest rank per
+iteration, original / candidate, ratios **withheld** pending an approved
+interpreter reference and `#258` owner sign-off):
+
+- **V3.7/normal (`v3-t07-timing-001`, 2 ranks, [#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173)):**
+  `0.15305` / `0.12114 ms` (p25–p75 `0.15165–0.15475` / `0.11978–0.12268 ms`;
+  ratio **withheld**; `gpu-results` commit
+  `7d3daababd49cd256ef67bc1cf0682db6dada144`, manifest SHA-256
+  `658b44de67e1caa71894d8088734090fe107cc13024da18eabfe2069979c2f10`).
+- **V3.8/normal (`v3-t08-timing-001`, 4 ranks, [#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174)):**
+  `0.30702` / `0.30809 ms` (p25–p75 `0.30454–0.30896` / `0.30629–0.31015 ms`;
+  ratio **withheld**; `gpu-results` commit
+  `83199d602e7affd0076ca0ff89db386d44f92e4e`, manifest SHA-256
+  `9045b51d3e6ece9bcd831f625e86f818308807062c9042433ee9cd2d4f7d67f2`).
+
+At these sizes, host wall clock through device synchronization is likely
+dominated by launch, signaling, and synchronization overhead (and V3.8's
+interquartile ranges overlap); no speedup is stated or inferred. Full per-rank
+medians and the combined per-bundle pin command are recorded in
+[GpuTimingProtocol.md §6](../../../documents/GpuTimingProtocol.md#6-distributed-timing-protocol-2).
 Run the checks again after regeneration and review the diff before
 announcing a batch. The GPU return is always a separate artifact.

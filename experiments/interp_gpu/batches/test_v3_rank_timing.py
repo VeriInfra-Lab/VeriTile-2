@@ -174,3 +174,65 @@ class DistributedTiming(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         judge.build(paths, request_commit=COMMIT)
                     record.write_text(original)
+
+    def test_per_bundle_request_commits(self):
+        """Agreement and timing bundles pinned at different merged revisions (#1640)."""
+        timing_commit = 'b' * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundles(root)
+            plan = json.loads(batches.MANIFEST.read_text())
+            options = dict(batches.rank_requests(plan))
+            for opt, request in options.items():
+                self.bundle(root, opt, request)
+                manifest_path = root / opt / 'manifest.json'
+                manifest = json.loads(manifest_path.read_text())
+                manifest['request_commit'] = timing_commit
+                write(manifest_path, manifest)
+
+            base_args = ['--dist', str(root / 'dist')]
+            for opt in options:
+                base_args.extend(['--' + opt, str(root / opt)])
+
+            # A single shared --request-commit rejects mixed pins (exit 2).
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                judge.main(base_args + ['--request-commit', COMMIT])
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertIn('missing/mismatched --request-commit', err.getvalue())
+
+            # Explicit per-bundle pins accept both commits and withhold ratio without references.
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = judge.main(base_args + [
+                    '--dist-request-commit', COMMIT,
+                    '--t07-request-commit', timing_commit,
+                    '--t08-request-commit', timing_commit,
+                ])
+            self.assertEqual(rc, 0)
+            text = out.getvalue()
+            self.assertEqual(text.count('| 52 / 26 | withheld |'), 2)
+            self.assertIn(f'`v3-dist-001` at `{COMMIT}`', text)
+            self.assertIn(f'`v3-t07-timing-001` at `{timing_commit}`', text)
+            self.assertIn(f'`v3-t08-timing-001` at `{timing_commit}`', text)
+
+            # Default --request-commit plus one per-bundle override works with references.
+            out_ref = io.StringIO()
+            with contextlib.redirect_stdout(out_ref):
+                rc_ref = judge.main(base_args + [
+                    '--request-commit', timing_commit,
+                    '--dist-request-commit', COMMIT,
+                    '--references', str(root / 'refs'),
+                ])
+            self.assertEqual(rc_ref, 0)
+            self.assertEqual(out_ref.getvalue().count('| 52 / 26 | 2× |'), 2)
+
+            # A wrong per-bundle override is still rejected.
+            err_bad = io.StringIO()
+            with contextlib.redirect_stderr(err_bad), self.assertRaises(SystemExit) as ctx_bad:
+                judge.main(base_args + [
+                    '--request-commit', timing_commit,
+                    '--dist-request-commit', COMMIT,
+                    '--t07-request-commit', 'c' * 40,
+                ])
+            self.assertEqual(ctx_bad.exception.code, 2)

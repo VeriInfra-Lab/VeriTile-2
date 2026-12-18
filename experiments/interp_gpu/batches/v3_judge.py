@@ -1,9 +1,13 @@
-"""Read protocol-v1 and distributed timing bundles and print the V3 table. Use --request-commit for any results.
+"""Read protocol-v1 and distributed timing bundles and print the V3 table. Use --request-commit or per-bundle pins for any results.
 
-Pass the coordinator's 40-digit merged request commit. Without --references,
-verdicts compare only the two GPU sides and no ratio is emitted. Reference
-files are CASE/NAME.tensor or CASE/rankR/NAME.tensor, using the shared plan's
-output name and full physical shape. A contradictory run withholds speedup.
+Pass the coordinator's 40-digit merged request commit via --request-commit, or
+override individual bundles with --agree-request-commit, --timing-request-commit,
+--dist-request-commit, --t07-request-commit, or --t08-request-commit when
+agreement and timing requests were announced at different merged revisions.
+Without --references, verdicts compare only the two GPU sides and no ratio is
+emitted. Reference files are CASE/NAME.tensor or CASE/rankR/NAME.tensor, using
+the shared plan's output name and full physical shape. A contradictory run
+withholds speedup.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -192,9 +196,10 @@ def rank_summary(records):
     return summaries
 
 
-def build(paths, references=None, request_commit=None):
+def build(paths, references=None, request_commit=None, request_commits=None):
     plan = json.loads(batches.MANIFEST.read_text())
     cases = {c['id']: c for p in plan['pairs'] for c in p['cases']}
+    commits = request_commits or {}
     results, environments, notes = {}, {}, []
     times = None
     passed = True
@@ -204,7 +209,8 @@ def build(paths, references=None, request_commit=None):
         if not (path := paths.get(mode)):
             notes.append(f'- `{batch}` — not run')
             continue
-        manifest, machine = load_bundle(path, request, request_commit)
+        expected = commits.get(mode) or request_commit
+        manifest, machine = load_bundle(path, request, expected)
         commit = manifest['request_commit']
         environments[mode] = (commit, machine)
         notes.append(f'- `{batch}` at `{commit}` — ' + json.dumps(
@@ -228,9 +234,11 @@ def build(paths, references=None, request_commit=None):
         test, = request['tests']
         key, batch = test['id'], request['batch_id']
         batches.check(batches.HERE / batch, request)
-        manifest, machine = load_bundle(path, request, request_commit)
+        expected = commits.get(option) or request_commit
+        manifest, machine = load_bundle(path, request, expected)
+        commit = manifest['request_commit']
         meta = test_meta(path, manifest, test)
-        notes.append(f'- `{batch}` at `{request_commit}`, {test["ranks"]} ranks — ' +
+        notes.append(f'- `{batch}` at `{commit}`, {test["ranks"]} ranks — ' +
                      json.dumps({k: machine.get(k) for k in ('gpus', 'driver', 'cuda', 'python', 'versions', 'os')},
                                 sort_keys=True))
         if meta['status'] != 'ok':
@@ -280,7 +288,8 @@ def build(paths, references=None, request_commit=None):
                 measured = ' / '.join(f'{x:.9g}' for x in times)
                 ratio = 'withheld'
                 if complete:
-                    require(environments['agree'] == environments['timing'], 'agreement and timing environments differ')
+                    require(environments['agree'][1] == environments['timing'][1],
+                            'agreement and timing environments differ')
                     ratio = f'{times[0] / times[1]:.5g}×'
             table.append(f"| {key} | {request_ids} | `{pair['theorem']}` | {state} | {measured} | {ratio} |")
     scope = 'GPU pairs and supplied references' if references else 'GPU pairs only. No interpreter comparison.'
@@ -289,12 +298,19 @@ def build(paths, references=None, request_commit=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in (*batches.IDS, *batches.RANK_REQUESTS, 'references'):
+    bundle_options = (*batches.IDS, *batches.RANK_REQUESTS)
+    for option in (*bundle_options, 'references'):
         parser.add_argument('--' + option, type=Path)
-    parser.add_argument('--request-commit', help='40-digit merged request commit from the coordinator')
+    parser.add_argument('--request-commit', help='40-digit merged request commit from the coordinator (default for all bundles)')
+    for option in bundle_options:
+        parser.add_argument(
+            f'--{option}-request-commit',
+            help=f'40-digit merged request commit override for the --{option} bundle',
+        )
     options = vars(parser.parse_args(argv))
+    request_commits = {opt: options[f'{opt}_request_commit'] for opt in bundle_options}
     try:
-        table, passed = build(options, options['references'], options['request_commit'])
+        table, passed = build(options, options['references'], options['request_commit'], request_commits)
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
         parser.error(str(error))
     print(table)
