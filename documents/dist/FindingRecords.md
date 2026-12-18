@@ -4,10 +4,10 @@
 
 **Ticket:** [#1708](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1708) (`[limits DL-58]`) · **Machine-readable source:** [`finding_records.json`](finding_records.json) · **Generator:** [`scripts/gen_finding_records.py`](../../scripts/gen_finding_records.py)
 
-This document is the single unified finding-record catalogue covering **35** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **35** findings in the four signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, `observed failure`, signed through PR #1737; `source-read defect`, signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4)) and **0** pending owner. Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
+This document is the single unified finding-record catalogue covering **36** counted findings from [#1709](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1709) (`DL-60`): **36** findings in the four signed classes in [`TargetLedger.md`](../TargetLedger.md) (`model counterexample`, `undocumented reliance`, `observed failure`, signed through PR #1737; `source-read defect`, signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4)) and **0** pending owner. Every record carries the same schema (`id`, `kernel`, `class`, `class_status`, `pin`, `conflicting_accesses`, `cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`).
 
 - For all **15** findings with a merged Lean negative theorem (14 `model counterexample`, classes `1a` and `1b`, plus 1 `observed failure` also backed by merged Lean negative theorem(s): F04), pinned source lines are derived mechanically by `scripts/gen_finding_records.py` (zero hardcoded source line numbers): for all `1a` findings, `F04`, and `1b` findings with a compiled typed body, device-side statement-to-pinned-line maps are derived from the selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored pinned upstream source file; companion host-level sites outside `@triton.jit` kernels (`N1`, `F05`, `F08`) are mapped from the vendored Python host AST (`python_host_ast`), and `F28` (D3 `.plainZero`, where the front end currently refuses the full D3 entry) plus `F31`, `F32`, `F33` (nanoGPT DDP gradient allreduce Q2(b)-excluded methods) are mapped from the vendored pinned Python AST (`python_ast`).
-- All **20** findings without a merged negative theorem (`undocumented reliance`, `observed failure` without a negative theorem, and `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`), lines are explicitly marked `manual_source_citation`.
+- All **21** findings without a merged negative theorem (`undocumented reliance`, `observed failure` without a negative theorem, and `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); where the pinned file is unvendored (`reduce_scatter.py`), lines are explicitly marked `manual_source_citation`.
 - Every cited Lean theorem, launch, and typed-body `def` is located live by content anchor (exact qualified namespace + declaration kind, or unique typed-body `def_name` + AST-matched statement) in its cited `.lean` file, and signed status is read directly from [`FrozenStatements.tsv`](FrozenStatements.tsv). Volatile `.lean` line numbers are omitted from committed artifacts so unrelated edits in cited `.lean` files do not churn the gate.
 
 ## What this catalogue does not establish
@@ -19,28 +19,28 @@ This document is the single unified finding-record catalogue covering **35** cou
 
 ## Summary
 
-Totals: **35** findings in signed classes (`model counterexample`, `undocumented reliance`, `observed failure`, `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) plus **0** pending owner = **35**.
+Totals: **36** findings in signed classes (`model counterexample`, `undocumented reliance`, `observed failure`, `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4))) plus **0** pending owner = **36**.
 
 | DL-60 class | Class status | Count | Negative theorem? | In paper bug table? |
 | --- | --- | ---: | --- | --- |
 | `model counterexample` (`1a`: 3, `1b`: 11) | signed | 14 | yes (all 14) | yes |
-| `undocumented reliance` | signed | 14 | no | no (listed separately) |
+| `undocumented reliance` | signed | 15 | no | no (listed separately) |
 | `observed failure` | signed | 3 | 1 of 3 (F04; F26, F27 have none) | yes |
 | `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4); N6, N2, N3, N7) | signed | 4 | no (on `main`) | no (unless upgraded) |
-| **Total** | **35 signed + 0 pending owner = 35** | **35** | **15 with / 20 without** | **17 in bug table** |
+| **Total** | **36 signed + 0 pending owner = 36** | **36** | **15 with / 21 without** | **17 in bug table** |
 
 ### Access-to-line derivation breakdown
 
 | `access_line_source` | Findings | Meaning |
 | --- | ---: | --- |
-| `manual_source_read` | 3 | External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`) |
+| `manual_source_read` | 4 | External/unvendored upstream source file cited manually from ledger/report (`reduce_scatter.py`) |
 | `python_ast` | 12 | Kernel sites extracted mechanically from vendored pinned Python AST (no compiled Lean typed body of the pinned entry) |
 | `python_ast+python_host_ast` | 2 | Kernel and host sites extracted mechanically from vendored pinned Python AST (no negative theorem) |
 | `python_host_ast` | 4 | Host-level sites extracted mechanically from vendored pinned Python AST (no negative theorem) |
 | `typed_body_script` | 11 | All listed accesses extracted mechanically from Lean typed `triton { ... }` body -> pinned Python AST |
 | `typed_body_script+python_host_ast` | 3 | Device accesses extracted from Lean typed body -> Python AST; host/auxiliary sites extracted from vendored Python AST |
 
-## Index of all 35 findings
+## Index of all 36 findings
 
 | ID | Kernel | Class | Negative theorem | Access-line source | Primary theorem(s) |
 | --- | --- | --- | --- | --- | --- |
@@ -73,6 +73,7 @@ Totals: **35** findings in signed classes (`model counterexample`, `undocumented
 | [F25](#f25) | D3 all_to_all_v_2d_inter_node_kernel | `undocumented reliance` (LIT-b07, E-NV12) | no | `python_ast` | none — no negative theorem |
 | [F29](#f29) | D3 all_to_all_v_2d_inter_node_kernel | `undocumented reliance` (LIT-b07, E-NV12) | no | `python_ast` | none — no negative theorem |
 | [F30](#f30) | D3 all_to_all_v_2d_inter_node_kernel | `undocumented reliance` (LIT-c08, D2) | no | `python_ast` | none — no negative theorem |
+| [F34](#f34) | K23 notify_dispatch_main | `undocumented reliance` (LIT-b11, E-TS7, E-TS8, E-TS19, A10) | no | `manual_source_read` | none — no negative theorem |
 | [F26](#f26) | K12 kernel_inter_node_p2p_for_same_local_rank | `observed failure` (internode-logical-rs06-001) | no | `python_host_ast` | none — no negative theorem |
 | [F27](#f27) | K21 add_continuous_kernel | `observed failure` (t08-path-001 (forced ring)) | no | `manual_source_read` | none — no negative theorem |
 | [N6](#n6) | K6 all_to_all_kernel | `source-read defect` (no reading (ONLINE_QUANT_FP8 HIDDEN % 512 vs host % 128)) | no | `python_ast+python_host_ast` | none — no negative theorem |
@@ -725,6 +726,27 @@ F22 (K25/K26 `volatile` offset loads) was withdrawn on #1798 (owner list 40 item
 - **Lean theorem(s):** `none — no negative theorem`
 - **Launch:** `n/a (no Lean launch — no negative theorem)`
 - **Notes:** Inter-node mixed-fabric third-rank visibility obligation (`LIT-c08`, `D2`, `D3:215-221` -> `D3:299-304`): the destination rank is a third PE distinct from the relay PE targeted by the inter-node put. Counted separately from `F24` (`LIT-c05`, writer-side put/fence/signal ordering) in `TargetLedger.md` (#1743), noting the owner's pending counting choice on whether `LIT-c08` stays separate from `LIT-c05`.
+
+### F34
+
+- **Kernel:** K23 notify_dispatch_main
+- **Class:** `undocumented reliance` (LIT-b11, E-TS7, E-TS8, E-TS19, A10)
+- **Class status:** `signed`
+- **Has negative theorem:** `false`
+- **Access-line source:** `manual_source_read`
+- **Pin:** `tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084` · `examples/distributed/deepseek_deepep/intranode/dispatch.py` (external, not vendored in this repo)
+- **Conflicting accesses / defect sites:**
+  - **Pre-barrier remote stores to `per_rank_buffer` and `per_expert_buffer`** — `examples/distributed/deepseek_deepep/intranode/dispatch.py:66-68` [`manual_source_citation`]: `T.st(per_rank_buffer[rank, tx], ..., dst_pe=tx) and T.st(per_expert_buffer[rank, i], ..., dst_pe=tx)`
+    - Source: ``Block-0 threads `tx < num_ranks` write rank and expert counts to peer buffers before `DD:70` (`EventControlFlow.md` section 5).``
+  - **In-kernel `T.barrier_blocks` with system-scope release on entry and no acquire on exit** — `examples/distributed/deepseek_deepep/intranode/dispatch.py:70` [`manual_source_citation`]: `T.barrier_blocks(barrier_signal)`
+    - Source: `T.barrier_blocks(barrier_signal) (DD:70; pinned tl::barrier_blocks<true> has entry memory_fence_sys() and plain exit).`
+  - **Post-barrier plain loads of peer-written `per_rank_buffer` and `per_expert_buffer`** — `examples/distributed/deepseek_deepep/intranode/dispatch.py:75-84` [`manual_source_citation`]: `plain reads of per_rank_buffer (DD:75) and per_expert_buffer (DD:84)`
+    - Source: ``Block 0 reads peer-written rank and expert counts after DD:70 with no intervening acquire fence (`EventControlFlow.md` section 5).``
+- **Cell:** `null` — n/a (no kernel-level Lean negative theorem on pinned DeepEP K23; `LIT-b11` reports a race in 12/12 model schedules under `TileScaleSubset.md` and `E-TS7`/`E-TS8`/`E-TS19`/`A10`)
+- **Schedule:** `null` — n/a (no kernel negative theorem — class 甲 `undocumented reliance` per owner list 48 item 2, #2132)
+- **Lean theorem(s):** `none — no negative theorem`
+- **Launch:** `n/a (no Lean launch — no negative theorem)`
+- **Notes:** Scoped strictly to K23's in-kernel `DD:70` handoff (owner list 48 item 2, #2132): weak outcome reproduced on GPU by `LIT-b11` in `deepep-barrier-exit-acquire-litmus-001` (#2149, `gpu-results` `52cd430fe`: 40,319/49,152 stale trials under L1 stress; 0/49,152 in direct shape). Not an observed failure of DeepEP because the DeepEP kernels did not run. Fix: an acquire fence after the `barrier_blocks` exit (`acquire_exit_control` showed 0 stale reads). K23 `DD:99` -> K25 and K24 `DD:208` -> K26 stay stated boundaries. Original `dispatch.py` is unvendored, so `DD:66-68`, `DD:70`, `DD:75-84` are marked `manual_source_citation`.
 
 ### F26
 
