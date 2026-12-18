@@ -1,0 +1,17 @@
+{
+  "batch_id": "deepep-barrier-exit-acquire-litmus-001",
+  "env_mismatch": [],
+  "finished": "2026-12-18T08:57:26Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "8b6b3a44c6d5589c23b1b1205eb0da82459250f7",
+  "started": "2026-12-18T08:53:55Z",
+  "tests": {
+    "lit_b11_direct/acquire_exit_control": "ok",
+    "lit_b11_direct/plain_exit": "ok",
+    "lit_b11_l1_stress/acquire_exit_control": "ok",
+    "lit_b11_l1_stress/plain_exit": "ok",
+    "lit_b11_l1_stress/sync_blocks_control": "ok"
+  }
+}

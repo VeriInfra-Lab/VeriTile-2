@@ -1,0 +1,114 @@
+{
+  "distinct": {
+    "rank0/config": {
+      "df24f3183a052e2f02e7ec9b3d9d47dbde037847329d369c277f23492bd70d79": 3
+    },
+    "rank0/first_witness": {
+      "36949775c7b9da6cfb38c94b41f18fa6799468fba53e1729126e451d1b36d9de": 2,
+      "aab603120557715a61cc74672cb65609023edf4098c55812c1234b4ca0914708": 1
+    },
+    "rank0/stats": {
+      "7f30dc79515c0b88b040119d7022df450536c31a7dd65d0d05b4e977806e975e": 1,
+      "d7ea6e87b929781fa75b9f1d44fbc38571206f1221d322b4b77e7214f5251c54": 1,
+      "dd0396ca0535d4189f56d9c40c8bc87df8c4a190ca15127edabf5804939bb930": 1
+    },
+    "rank0/topology": {
+      "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea": 3
+    },
+    "rank1/config": {
+      "78caed7589f88c047e500d0e53b825ce76bafbb3c142dfc7c5f95b2ed0abb470": 3
+    },
+    "rank1/first_witness": {
+      "9b8d085d5d38043a8b281c55247e101aa972e3c8414ef1dd44b9db4295918b64": 1,
+      "cf3d05faef3cd2f2d1de1e5c3f3d96d7236da3af0a17412134cccdaf5cb92b2e": 2
+    },
+    "rank1/stats": {
+      "4626356e48c3e2a031c70109e814536902781ae95dece669719425323161e50c": 1,
+      "5be0e91d596fa31f28ab8e9a2ce8335bac60725a14ac242a4bfa2b531894bf35": 1,
+      "6fd00906bfd011a19d5090a2dec17bd8ad0f0d665aa2e64158b5d22012b96c60": 1
+    },
+    "rank1/topology": {
+      "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a": 3
+    }
+  },
+  "inputs": {},
+  "launcher": "tilescale-deepep",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 3,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "df24f3183a052e2f02e7ec9b3d9d47dbde037847329d369c277f23492bd70d79",
+        "rank0/first_witness": "aab603120557715a61cc74672cb65609023edf4098c55812c1234b4ca0914708",
+        "rank0/stats": "7f30dc79515c0b88b040119d7022df450536c31a7dd65d0d05b4e977806e975e",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "78caed7589f88c047e500d0e53b825ce76bafbb3c142dfc7c5f95b2ed0abb470",
+        "rank1/first_witness": "cf3d05faef3cd2f2d1de1e5c3f3d96d7236da3af0a17412134cccdaf5cb92b2e",
+        "rank1/stats": "4626356e48c3e2a031c70109e814536902781ae95dece669719425323161e50c",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 13.141
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "df24f3183a052e2f02e7ec9b3d9d47dbde037847329d369c277f23492bd70d79",
+        "rank0/first_witness": "36949775c7b9da6cfb38c94b41f18fa6799468fba53e1729126e451d1b36d9de",
+        "rank0/stats": "dd0396ca0535d4189f56d9c40c8bc87df8c4a190ca15127edabf5804939bb930",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "78caed7589f88c047e500d0e53b825ce76bafbb3c142dfc7c5f95b2ed0abb470",
+        "rank1/first_witness": "9b8d085d5d38043a8b281c55247e101aa972e3c8414ef1dd44b9db4295918b64",
+        "rank1/stats": "6fd00906bfd011a19d5090a2dec17bd8ad0f0d665aa2e64158b5d22012b96c60",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 11.288
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "df24f3183a052e2f02e7ec9b3d9d47dbde037847329d369c277f23492bd70d79",
+        "rank0/first_witness": "36949775c7b9da6cfb38c94b41f18fa6799468fba53e1729126e451d1b36d9de",
+        "rank0/stats": "d7ea6e87b929781fa75b9f1d44fbc38571206f1221d322b4b77e7214f5251c54",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "78caed7589f88c047e500d0e53b825ce76bafbb3c142dfc7c5f95b2ed0abb470",
+        "rank1/first_witness": "cf3d05faef3cd2f2d1de1e5c3f3d96d7236da3af0a17412134cccdaf5cb92b2e",
+        "rank1/stats": "5be0e91d596fa31f28ab8e9a2ce8335bac60725a14ac242a4bfa2b531894bf35",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 10.436
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 34.865
+}

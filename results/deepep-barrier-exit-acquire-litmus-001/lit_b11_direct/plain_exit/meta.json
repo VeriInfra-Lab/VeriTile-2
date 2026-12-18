@@ -1,0 +1,108 @@
+{
+  "distinct": {
+    "rank0/config": {
+      "1ebf04b88c303be88d8185b0b97e7fe5f220c3b558de3bc4e0363702434cbd15": 3
+    },
+    "rank0/first_witness": {
+      "2613fd380857ef96898f9b5460c7240ee9b82527b4205ec5c10f1e4b7a13e124": 3
+    },
+    "rank0/stats": {
+      "a2469b45a31c27661564145738c1c36e2f27c07c03ec7e38e8ed6581598d80f3": 3
+    },
+    "rank0/topology": {
+      "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea": 3
+    },
+    "rank1/config": {
+      "35f5c69aaacb15da288cf83cf5701d213959165b83680dd1f3bed56135ba3846": 3
+    },
+    "rank1/first_witness": {
+      "2613fd380857ef96898f9b5460c7240ee9b82527b4205ec5c10f1e4b7a13e124": 3
+    },
+    "rank1/stats": {
+      "a2469b45a31c27661564145738c1c36e2f27c07c03ec7e38e8ed6581598d80f3": 3
+    },
+    "rank1/topology": {
+      "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a": 3
+    }
+  },
+  "inputs": {},
+  "launcher": "tilescale-deepep",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 3,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "1ebf04b88c303be88d8185b0b97e7fe5f220c3b558de3bc4e0363702434cbd15",
+        "rank0/first_witness": "2613fd380857ef96898f9b5460c7240ee9b82527b4205ec5c10f1e4b7a13e124",
+        "rank0/stats": "a2469b45a31c27661564145738c1c36e2f27c07c03ec7e38e8ed6581598d80f3",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "35f5c69aaacb15da288cf83cf5701d213959165b83680dd1f3bed56135ba3846",
+        "rank1/first_witness": "2613fd380857ef96898f9b5460c7240ee9b82527b4205ec5c10f1e4b7a13e124",
+        "rank1/stats": "a2469b45a31c27661564145738c1c36e2f27c07c03ec7e38e8ed6581598d80f3",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 19.054
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "1ebf04b88c303be88d8185b0b97e7fe5f220c3b558de3bc4e0363702434cbd15",
+        "rank0/first_witness": "2613fd380857ef96898f9b5460c7240ee9b82527b4205ec5c10f1e4b7a13e124",
+        "rank0/stats": "a2469b45a31c27661564145738c1c36e2f27c07c03ec7e38e8ed6581598d80f3",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "35f5c69aaacb15da288cf83cf5701d213959165b83680dd1f3bed56135ba3846",
+        "rank1/first_witness": "2613fd380857ef96898f9b5460c7240ee9b82527b4205ec5c10f1e4b7a13e124",
+        "rank1/stats": "a2469b45a31c27661564145738c1c36e2f27c07c03ec7e38e8ed6581598d80f3",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 11.691
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "1ebf04b88c303be88d8185b0b97e7fe5f220c3b558de3bc4e0363702434cbd15",
+        "rank0/first_witness": "2613fd380857ef96898f9b5460c7240ee9b82527b4205ec5c10f1e4b7a13e124",
+        "rank0/stats": "a2469b45a31c27661564145738c1c36e2f27c07c03ec7e38e8ed6581598d80f3",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "35f5c69aaacb15da288cf83cf5701d213959165b83680dd1f3bed56135ba3846",
+        "rank1/first_witness": "2613fd380857ef96898f9b5460c7240ee9b82527b4205ec5c10f1e4b7a13e124",
+        "rank1/stats": "a2469b45a31c27661564145738c1c36e2f27c07c03ec7e38e8ed6581598d80f3",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 13.192
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 43.937
+}

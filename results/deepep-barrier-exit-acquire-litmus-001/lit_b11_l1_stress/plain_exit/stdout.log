@@ -1,0 +1,25 @@
+== repeat 0 ==
+2026-12-18 16:55:22  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 0: variant=l1_stress_plain_exit num_ctas=264 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=8 flags=5 device=0
+2026-12-18 16:55:22  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 1: variant=l1_stress_plain_exit num_ctas=264 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=8 flags=5 device=1
+2026-12-18 16:55:26  [TileLang:tilelang.jit.kernel:INFO]: TileLang begins to compile kernel `lit_b11_l1_stress_plain_exit` with `out_idx=None`
+2026-12-18 16:55:29  [TileLang:tilelang.jit.kernel:INFO]: TileLang completes to compile kernel `lit_b11_l1_stress_plain_exit`
+deepep-barrier-exit-acquire-litmus rank 1: variant=l1_stress_plain_exit trials=8192 payload_cells=1835008 stale_trials=6362 stale_cells=1422568 stale_init=1422568 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[0, 0, 65, 8, 536870977, 268435521, 268435521]
+2026-12-18 16:55:26  [TileLang:tilelang.jit.kernel:INFO]: TileLang begins to compile kernel `lit_b11_l1_stress_plain_exit` with `out_idx=None`
+2026-12-18 16:55:29  [TileLang:tilelang.jit.kernel:INFO]: TileLang completes to compile kernel `lit_b11_l1_stress_plain_exit`
+deepep-barrier-exit-acquire-litmus rank 0: variant=l1_stress_plain_exit trials=8192 payload_cells=1835008 stale_trials=7073 stale_cells=1581440 stale_init=1581440 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[1, 0, 129, 16, 553648257, 285212801, 285212801]
+== repeat 1 ==
+2026-12-18 16:55:36  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 0: variant=l1_stress_plain_exit num_ctas=264 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=8 flags=5 device=0
+2026-12-18 16:55:36  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 1: variant=l1_stress_plain_exit num_ctas=264 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=8 flags=5 device=1
+deepep-barrier-exit-acquire-litmus rank 1: variant=l1_stress_plain_exit trials=8192 payload_cells=1835008 stale_trials=6488 stale_cells=1449224 stale_init=1449224 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[0, 0, 1, 0, 536870913, 268435457, 268435457]
+deepep-barrier-exit-acquire-litmus rank 0: variant=l1_stress_plain_exit trials=8192 payload_cells=1835008 stale_trials=7040 stale_cells=1574776 stale_init=1574776 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[1, 4, 1, 0, 553649153, 285213697, 285213697]
+== repeat 2 ==
+2026-12-18 16:55:46  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 0: variant=l1_stress_plain_exit num_ctas=264 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=8 flags=5 device=0
+2026-12-18 16:55:46  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 1: variant=l1_stress_plain_exit num_ctas=264 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=8 flags=5 device=1
+deepep-barrier-exit-acquire-litmus rank 1: variant=l1_stress_plain_exit trials=8192 payload_cells=1835008 stale_trials=6461 stale_cells=1443848 stale_init=1443848 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[0, 0, 129, 16, 536871041, 268435585, 268435585]
+deepep-barrier-exit-acquire-litmus rank 0: variant=l1_stress_plain_exit trials=8192 payload_cells=1835008 stale_trials=6895 stale_cells=1541540 stale_init=1541540 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[1, 4, 1, 0, 553649153, 285213697, 285213697]

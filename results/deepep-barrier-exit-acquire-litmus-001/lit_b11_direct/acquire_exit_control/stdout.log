@@ -1,0 +1,25 @@
+== repeat 0 ==
+2026-12-18 16:54:48  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 0: variant=direct_acquire_exit_control num_ctas=1 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=0 flags=3 device=0
+2026-12-18 16:54:48  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 1: variant=direct_acquire_exit_control num_ctas=1 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=0 flags=3 device=1
+2026-12-18 16:54:52  [TileLang:tilelang.jit.kernel:INFO]: TileLang begins to compile kernel `lit_b11_direct_acquire_exit_control` with `out_idx=None`
+2026-12-18 16:54:55  [TileLang:tilelang.jit.kernel:INFO]: TileLang completes to compile kernel `lit_b11_direct_acquire_exit_control`
+deepep-barrier-exit-acquire-litmus rank 1: variant=direct_acquire_exit_control trials=8192 payload_cells=1835008 stale_trials=0 stale_cells=0 stale_init=0 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[-1, -1, -1, -1, -1, -1, -1]
+2026-12-18 16:54:52  [TileLang:tilelang.jit.kernel:INFO]: TileLang begins to compile kernel `lit_b11_direct_acquire_exit_control` with `out_idx=None`
+2026-12-18 16:54:55  [TileLang:tilelang.jit.kernel:INFO]: TileLang completes to compile kernel `lit_b11_direct_acquire_exit_control`
+deepep-barrier-exit-acquire-litmus rank 0: variant=direct_acquire_exit_control trials=8192 payload_cells=1835008 stale_trials=0 stale_cells=0 stale_init=0 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[-1, -1, -1, -1, -1, -1, -1]
+== repeat 1 ==
+2026-12-18 16:55:02  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 1: variant=direct_acquire_exit_control num_ctas=1 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=0 flags=3 device=1
+2026-12-18 16:55:02  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 0: variant=direct_acquire_exit_control num_ctas=1 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=0 flags=3 device=0
+deepep-barrier-exit-acquire-litmus rank 1: variant=direct_acquire_exit_control trials=8192 payload_cells=1835008 stale_trials=0 stale_cells=0 stale_init=0 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[-1, -1, -1, -1, -1, -1, -1]
+deepep-barrier-exit-acquire-litmus rank 0: variant=direct_acquire_exit_control trials=8192 payload_cells=1835008 stale_trials=0 stale_cells=0 stale_init=0 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[-1, -1, -1, -1, -1, -1, -1]
+== repeat 2 ==
+2026-12-18 16:55:15  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 0: variant=direct_acquire_exit_control num_ctas=1 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=0 flags=3 device=0
+2026-12-18 16:55:14  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-barrier-exit-acquire-litmus rank 1: variant=direct_acquire_exit_control num_ctas=1 threads=128 sectors=32x8 n_trials=4096 n_rounds=4 delay_step=0 flags=3 device=1
+deepep-barrier-exit-acquire-litmus rank 1: variant=direct_acquire_exit_control trials=8192 payload_cells=1835008 stale_trials=0 stale_cells=0 stale_init=0 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[-1, -1, -1, -1, -1, -1, -1]
+deepep-barrier-exit-acquire-litmus rank 0: variant=direct_acquire_exit_control trials=8192 payload_cells=1835008 stale_trials=0 stale_cells=0 stale_init=0 other_mismatch=0 warmup_mismatch=0 anchor_mismatch=0 first_witness=[-1, -1, -1, -1, -1, -1, -1]
