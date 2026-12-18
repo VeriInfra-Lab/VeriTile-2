@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/attention_kernel/Kernels.lean:1-259
 -- Licence: MIT
--- Changes: unmodified copy; added provenance header
+-- Changes: bind the output constexpr to the actual input/output storage
 import bench.tritonbench_g.attention_kernel.Proofs.Support.SourceTypes
 import VeriTile.Triton.DSL.OutputDTypeMetadata
 import VeriTile.Meta.StatementAudit
@@ -20,9 +20,22 @@ def callSignature (storage : Storage) : CallSignature where
   readPorts := ["Q","K","V","B0"]
   writePorts := ["Out"]
 
+-- The repaired launch selects OUT_DTYPE from storage. Specialize both
+-- together, so that an independent dtype enumeration cannot invent mixed
+-- Q/K or P/V dot products.
+open Lean in
+local macro "storage_call " s:ident t:term : term => do
+  let fp : TSyntax `term := ⟨t.raw.setArg 1 (← `(callSignature Storage.fp16)).raw⟩
+  let bf : TSyntax `term := ⟨t.raw.setArg 1 (← `(callSignature Storage.bf16)).raw⟩
+  let out := mkIdent `OUT_DTYPE
+  `(match $s:ident with
+    | Storage.fp16 => let $out:ident : FloatDType := .fp16; $fp
+    | Storage.bf16 => let $out:ident : FloatDType := .bf16; $bf)
+
 def originalKernel (storage : Storage) (Q K V B0 Out : RegionName)
     (stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk stride_vz stride_vh stride_vk stride_vn stride_oz stride_oh stride_om stride_on stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ : Nat) (sm_scale : ℝ)
-    («OUT_DTYPE» : FloatDType) (BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N : Nat) : ComputeKernel :=
+    (BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N : Nat) : ComputeKernel :=
+  storage_call storage
   with_triton_call (callSignature storage) call_args [stride_qz := stride_qz, stride_qh := stride_qh, stride_qm := stride_qm, stride_qk := stride_qk, stride_kz := stride_kz, stride_kh := stride_kh, stride_kn := stride_kn, stride_kk := stride_kk, stride_vz := stride_vz, stride_vh := stride_vh, stride_vk := stride_vk, stride_vn := stride_vn, stride_oz := stride_oz, stride_oh := stride_oh, stride_om := stride_om, stride_on := stride_on, stride_b0z := stride_b0z, stride_b0h := stride_b0h, stride_b0m := stride_b0m, Z := Z, H := H, N_CTX := N_CTX, P_SEQ := P_SEQ, sm_scale := sm_scale] in triton {
     start_m = tl.program_id(0)
     off_hz = tl.program_id(1).to(tl.int64)
@@ -131,7 +144,8 @@ def originalKernel (storage : Storage) (Q K V B0 Out : RegionName)
 
 def queryEarlyKernel (storage : Storage) (Q K V B0 Out : RegionName)
     (stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk stride_vz stride_vh stride_vk stride_vn stride_oz stride_oh stride_om stride_on stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ : Nat) (sm_scale : ℝ)
-    («OUT_DTYPE» : FloatDType) (BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N : Nat) : ComputeKernel :=
+    (BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N : Nat) : ComputeKernel :=
+  storage_call storage
   with_triton_call (callSignature storage) call_args [stride_qz := stride_qz, stride_qh := stride_qh, stride_qm := stride_qm, stride_qk := stride_qk, stride_kz := stride_kz, stride_kh := stride_kh, stride_kn := stride_kn, stride_kk := stride_kk, stride_vz := stride_vz, stride_vh := stride_vh, stride_vk := stride_vk, stride_vn := stride_vn, stride_oz := stride_oz, stride_oh := stride_oh, stride_om := stride_om, stride_on := stride_on, stride_b0z := stride_b0z, stride_b0h := stride_b0h, stride_b0m := stride_b0m, Z := Z, H := H, N_CTX := N_CTX, P_SEQ := P_SEQ, sm_scale := sm_scale] in triton {
     start_m = tl.program_id(0)
     off_hz = tl.program_id(1).to(tl.int64)
@@ -240,11 +254,11 @@ def queryEarlyKernel (storage : Storage) (Q K V B0 Out : RegionName)
 
 def repaired (storage : Storage) (q k v bias out : RegionName) (sm_scale : ℝ)
     (stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk stride_vz stride_vh stride_vk stride_vn stride_oz stride_oh stride_om stride_on stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N : Nat) : ComputeKernel :=
-  originalKernel storage q k v bias out stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk stride_vz stride_vh stride_vk stride_vn stride_oz stride_oh stride_om stride_on stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale storage.float BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N
+  originalKernel storage q k v bias out stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk stride_vz stride_vh stride_vk stride_vn stride_oz stride_oh stride_om stride_on stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N
 
 def queryEarly (storage : Storage) (q k v bias out : RegionName) (sm_scale : ℝ)
     (stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk stride_vz stride_vh stride_vk stride_vn stride_oz stride_oh stride_om stride_on stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N : Nat) : ComputeKernel :=
-  queryEarlyKernel storage q k v bias out stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk stride_vz stride_vh stride_vk stride_vn stride_oz stride_oh stride_om stride_on stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale storage.float BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N
+  queryEarlyKernel storage q k v bias out stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk stride_vz stride_vh stride_vk stride_vn stride_oz stride_oh stride_om stride_on stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N
 
 namespace FP16
 abbrev repaired := VeriTile.Bench.Repairs.AttentionKernel.Whole001.TypedSource.repaired .fp16
