@@ -106,6 +106,7 @@ A5.8's TileLang GEMM surface + pipelining erasure (`VeriTile.TileLang.EraseGemm`
   - Bit-level IEEE-754 floating-point rounding differences across different `blockK` values or
     accumulation trees are therefore outside this theorem's real-carrier model and belong to the
     separate floating-point rounding track (`#1677`–`#1691`).
+  - This bench does not use the `ReduceOrder` representation of `#17` and makes no claim about it.
 - **Exact divisibility boundary:**
   - `GemmConfig sh` requires `blockM ∣ M`, `blockN ∣ N`, and `blockK ∣ K` (no partial boundary
     tiles or predication). Negative controls 1 and 2 confirm that floor-divided grids/K-loops

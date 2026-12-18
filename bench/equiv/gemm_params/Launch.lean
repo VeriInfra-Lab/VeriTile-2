@@ -623,16 +623,20 @@ TWO admitted configurations `cfg₁ cfg₂ : GemmConfig sh` (arbitrary positive 
 `(blockM₁, blockN₁, blockK₁)` and `(blockM₂, blockN₂, blockK₂)` dividing `(M, N, K)`, and
 arbitrary pipeline stage depths `numStages₁ numStages₂ : Nat`):
 
-1. Both configurations pass A5.8 quoted TileLang GEMM admission, `LoopForm.erasePipelining`
-   erasure to `quotedGemmSerial`, `[T.copy, T.copy, T.gemm]` body elaboration, and Q5c checked
-   pipeline scheduling.
+1. Both configurations pass A5.8 quoted TileLang GEMM admission and `LoopForm.erasePipelining`
+   erasure to `quotedGemmSerial`; body elaboration to `[T.copy, T.copy, T.gemm]` and the Q5c
+   checked schedule are proved per configuration in `GemmConfig.a58_surface_erasure`.
 2. Both multi-CTA launches `gemmLaunch w R cfg₁` and `gemmLaunch w R cfg₂` are `SoundLaunch`,
    `DRF`, `Safe`, `CanCompleteFromEveryPrefix`, and `Completes`.
 3. **V1 Equivalence (`DistEquiv`):** `gemmLaunch w R cfg₁` and `gemmLaunch w R cfg₂` are
    `DistEquiv` on `observeC sh` and on **every** `GlobalObserver`.
 4. Across **every** pair of complete schedules of `cfg₁` and `cfg₂`, every output cell
    `C[r, c]` agrees identically and equals `gemmSpecCell R sh init r c`, and every global cell
-   outside `matCSet sh` equals `init.cell p`. -/
+   outside `matCSet sh` equals `init.cell p`.
+
+Accumulation is an exact real sum (`gemmContract`); `R` rounds only the fp16 loads and the final
+store. The K-reduction order is not modeled, so this is not an FP-accumulation equivalence across
+`blockK`. -/
 theorem tilelang_gemm_params_equiv {sh : GemmShape} (w : CellWrites) (R : RoundingModel)
     (cfg₁ cfg₂ : GemmConfig sh) (init : DistState) :
     let L₁ := gemmLaunch w R cfg₁
