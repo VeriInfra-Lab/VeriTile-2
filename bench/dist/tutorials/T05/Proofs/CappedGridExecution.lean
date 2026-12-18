@@ -84,13 +84,14 @@ private def CorrectAt {n rows cols : Nat} (r : Fin n) (mem : DistState) (f : Rea
     ((foldValues (fun q => (cellValue mem (scatterSlot r q u.1 u.2)).getD 0) (senders r) : ℝ) : WithBot ℝ)
 
 private theorem one_round {n rows cols : Nat} (r : Fin n) (mem : DistState) (pid : Nat)
+    (nz : tileCols cols ≠ 0)
     (s : RealState) (layout : Layout s n rows cols) (read : Reads r mem s) :
     ∃ f, run model (tileBody n rows cols r) (s.setReg "tile_id" .nat [] (fun _ => pid)) = some f ∧
       Layout f n rows cols ∧ Reads r mem f ∧
       (∀ u : Coordinate rows cols, index u = pid → CorrectAt r mem f u) ∧
       ∀ u : Coordinate rows cols, index u ≠ pid →
         f.mem "output" (u.1.val*cols+u.2.val) = s.mem "output" (u.1.val*cols+u.2.val) := by
-  obtain ⟨f,ran,next,out,frame⟩ := round_output r pid s layout
+  obtain ⟨f,ran,next,out,frame⟩ := round_output r pid nz s layout
   refine ⟨f,ran,next,?_,?_,?_⟩
   · intro k
     exact (frame _ _ (fun _ _ h => (by decide : ("output" : RegionName) ≠ "scatter") (congrArg Prod.fst h))).trans (read k)
@@ -132,7 +133,7 @@ private theorem one_round {n rows cols : Nat} (r : Fin n) (mem : DistState) (pid
 
 
 private theorem range_output {n rows cols : Nat} (r : Fin n) (mem : DistState)
-    (cur stop stride : Nat) (pos : 0 < stride)
+    (cur stop stride : Nat) (pos : 0 < stride) (nz : tileCols cols ≠ 0)
     (s : RealState) (layout : Layout s n rows cols) (read : Reads r mem s) :
     ∃ f, FP.Structural.range model "tile_id" cur stop stride (tileBody n rows cols r) s = some f ∧
       (∀ u : Coordinate rows cols, index u ∈ visits cur stop stride → CorrectAt r mem f u) ∧
@@ -141,8 +142,8 @@ private theorem range_output {n rows cols : Nat} (r : Fin n) (mem : DistState)
   rw [FP.Structural.range,visits,if_neg pos.ne',if_neg pos.ne']
   split
   next h =>
-    obtain ⟨t,step,hLayout,hRead,wrote,frame⟩ := one_round r mem cur s layout read
-    obtain ⟨f,ran,complete,keep⟩ := range_output r mem (cur + stride) stop stride pos t hLayout hRead
+    obtain ⟨t,step,hLayout,hRead,wrote,frame⟩ := one_round r mem cur nz s layout read
+    obtain ⟨f,ran,complete,keep⟩ := range_output r mem (cur + stride) stop stride pos nz t hLayout hRead
     refine ⟨f,?_,?_,?_⟩
     · rw [step]; exact ran
     · intro u hu
@@ -182,8 +183,13 @@ theorem live_output (g : Geometry) (r : Fin g.ranks) (p : Fin (grid g)) (mem : D
   obtain ⟨t, pre, hp, ht, hg⟩ := prologue_registers g r p mem
   obtain ⟨cols,input,output,memEq⟩ := prologue_layout _ _ _ _ _ _ pre
   have read : Reads r mem t := by intro k; rw [memEq]; rfl
+  have nz : tileCols g.cols ≠ 0 := by
+    have bound := lt_of_lt_of_le p.isLt (min_le_left (tiles g) g.sms)
+    intro h
+    change p.val < ((g.rows + 255) / 256) * tileCols g.cols at bound
+    simp [h] at bound
   obtain ⟨f,ran,outputs,_⟩ := range_output (rows := g.rows) (cols := g.cols) r mem p (tiles g) (grid g)
-    (Nat.zero_lt_of_lt p.isLt) t (Layout.mk cols input output) read
+    (Nat.zero_lt_of_lt p.isLt) nz t (Layout.mk cols input output) read
   refine ⟨f,?_,outputs⟩
   let body := tileBody g.ranks g.rows g.cols r
   let loop := ComputeStmt.forRangeDyn "tile_id" (.ref .nat [] "pid")
