@@ -2,6 +2,7 @@
 -- Licence: MIT
 -- Changes: transcribed to Lean; instantiate the pinned scalar and tuple results at their lexical call sites
 import VeriTile.Dist.Frontend.TritonExt.SignedSum
+import VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Triton.DSL.StatementJitFunctions
 import VeriTile.Dist.Frontend.TritonExt.WarpPrefix
@@ -155,11 +156,12 @@ private partial def lower (s : Syntax) (constants : List Name) : Rewrite (Array 
           alt.isOfKind ``StatementJitFunctions.helperCall then
         return ← lower alt constants
     return ← lower s[0]! constants
-  -- The inlined prefix scan also joins its initial signed zero with the
+  -- The standalone and inlined prefix scans join the initial signed zero with the
   -- mathematical Int result of the scan. Preserve the inner narrowing Op.
   if let `(tritonStmt| $dst:ident = tl.cast(0, tl.int32)) := s then
     let name := dst.getId.eraseMacroScopes.toString
-    if name.startsWith "vt_dist_proc_" && name.endsWith "_prefix_target" then
+    if name == "prefix_target" ||
+        (name.startsWith "vt_dist_proc_" && name.endsWith "_prefix_target") then
       return #[(← `(tritonStmt| $dst:ident = tl.cast(tl.cast(0, tl.int32), tl.int64))).raw]
   if let `(tritonStmt| $dst:ident = $fn:ident($args:statementJitArgument,*)) := s then
     if fn.getId.eraseMacroScopes == `warp_prefix_sum_kernel then
@@ -209,6 +211,8 @@ def signatureNames (signature : Syntax) : TermElabM (List Name × List Name) := 
     occupied := (← stringNames (← mkAppM ``List.map #[fstProj, pairs])) ++ occupied
   return (constants, occupied)
 
+open private bindings dtypeValue from VeriTile.Triton.DSL.CallSignature in
+open private resolveDirectTypes from VeriTile.Dist.Frontend.TritonExt.PointerElementAlias in
 @[term_elab sourceHelpers] def elaborateHelpers : TermElab := fun wrapper expected => do
   let caller := wrapper[2]
   let raw := caller.getArgs.back!
@@ -238,6 +242,15 @@ def signatureNames (signature : Syntax) : TermElabM (List Name × List Name) := 
       let bindings ← bindActuals ["tensor", "idx"] args
       return (Prod.mk <$> bindings.lookup "tensor" <*> bindings.lookup "idx")
     pure next
+  else pure parsed
+  -- A standalone scan reaches this pass before pointer dtype resolution.
+  -- Use the same checked ABI lookup as the nested procedure before matching
+  -- the int32 initializer. A different split dtype must not be assumed int32.
+  let parsed ← if caller.isOfKind ``CallSignature.withSignature &&
+      source.contains "warp_prefix_sum_kernel" && source.contains "split_ptr.dtype.element_ty" then do
+    let sig ← instantiateMVars (← elabTermEnsuringType caller[1] (mkConst ``CallSignature))
+    let pointers ← bindings dtypeValue (← mkAppM ``CallSignature.pointers #[sig])
+    resolveDirectTypes pointers parsed parsed
   else pure parsed
   let (expanded, _) ← (lower parsed constants).run ((ids parsed ++ occupied ++ constants).eraseDups)
   let `(triton { $body:tritonStmt* }) := expanded[0]! | throwError "invalid expanded caller"
