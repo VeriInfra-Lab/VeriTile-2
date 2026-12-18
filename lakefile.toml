@@ -1190,8 +1190,16 @@ name = "EquivSoftmaxFusion"
 globs = ["bench.equiv.softmax_fusion.+"]
 
 [[lean_lib]]
+name = "EquivLayerNormFusion"
+globs = ["bench.equiv.layernorm_fusion.+"]
+
+[[lean_lib]]
 name = "EquivGemmRsOverlap"
 globs = ["bench.equiv.gemm_rs_overlap.+"]
+
+[[lean_lib]]
+name = "EquivGemmSplitK"
+globs = ["bench.equiv.gemm_split_k.+"]
 
 [[lean_lib]]
 name = "TileScaleMoEReduceRS"
@@ -1220,3 +1228,7 @@ globs = ["bench.tilelang.deepep_v1_combine.+"]
 [[lean_lib]]
 name = "TileScaleAllToAllSingle2D"
 globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
+
+[[lean_lib]]
+name = "EquivNanoGPTFusion"
+globs = ["bench.equiv.nanogpt_fusion.+"]
