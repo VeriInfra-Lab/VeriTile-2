@@ -1144,6 +1144,10 @@ name = "NanoGPTGenerateSample"
 globs = ["bench.nanogpt.generate.sample.+"]
 
 [[lean_lib]]
+name = "NanoGPTResidual"
+globs = ["bench.nanogpt.residual.+"]
+
+[[lean_lib]]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
