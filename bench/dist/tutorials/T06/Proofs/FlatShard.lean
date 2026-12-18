@@ -40,7 +40,7 @@ private theorem seed_run (s : S) (beg : Fin 2) (size n : Nat)
       t.getReg .bool sh "mask" = some (msk size n) ∧ t.read = s.read := by
   fin_cases beg <;>
     simp [body,stmts,getBody,FinalRead.kernel_ring_reduce_non_tma.mirror,run,step,Interp.evalExpr,Interp.evalOp,
-      Interp.numeric,Interp.numericLt,get_same,get_other,read_set,el,b,k,FP.Structural.bop,sh,lane]
+      Interp.numeric,Interp.numericEq,Interp.numericLt,get_same,get_other,read_set,el,b,k,FP.Structural.bop,sh,lane]
   all_goals constructor
   all_goals try intro i on
   all_goals try funext i
@@ -66,7 +66,7 @@ private theorem add_run (s : S) (beg : Fin 2) (size n : Nat) (seed : I → Optio
       t.getReg .bool sh "mask" = some (msk size n) ∧ t.read = s.read := by
   fin_cases beg <;>
     simp [inside,body,stmts,getBody,FinalRead.kernel_ring_reduce_non_tma.mirror,run,step,Interp.evalExpr,Interp.evalOp,
-      Interp.numeric,Interp.numericLt,get_same,get_other,read_set,el,b,k,one,mask,reg,FP.Structural.bop,sh,lane]
+      Interp.numeric,Interp.numericEq,Interp.numericLt,get_same,get_other,read_set,el,b,k,one,mask,reg,FP.Structural.bop,sh,lane]
   all_goals intro i on
   all_goals rw [wordBinary]
   all_goals simp [FP.Structural.bop,Broadcast.leftIndex,Broadcast.rightIndex,IntegerExpr.sameShape,
@@ -258,7 +258,7 @@ private theorem start (s : S) (size id : Nat)
     run M (stmts.take 3) s = some (((s.setReg "num_blocks" .int [] (fun _ => (count size : Int))).setReg
        "pid" .nat [] (fun _ => id)).setReg "npid" .nat [] (fun _ => 16)) := by
   simp [stmts,FinalRead.kernel_ring_reduce_non_tma.mirror,run,step,Interp.evalExpr,Interp.evalOp,
-     Interp.numeric,Interp.numericLt,get_same,get_other,pid_set,grid_set,pid,gr,el]
+     Interp.numeric,Interp.numericEq,FP.Structural.bop,Interp.numericLt,get_same,get_other,pid_set,grid_set,pid,gr,el]
   congr 4
 
 /-- The owner CTA in T06's default 16-CTA flat launch writes the rotated
