@@ -64,6 +64,7 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest scripts.test_benchmark_assignment"
           "python3 -B -m unittest scripts.test_jit_correspondence"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py"
+          "python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset/check_sources.py --self-test"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_aligned_indices.py"
           "python3 -B -m unittest scripts.test_d2_aligned_repair"
           "python3 -B -m unittest scripts.test_a14_variants"
@@ -553,6 +554,7 @@ else
   commands+=("lake build NanoGPTCrossEntropy")
   commands+=("lake build NanoGPTGenerateTopK")
   commands+=("lake build NanoGPTGenerateSample")
+  commands+=("lake build TileScaleAllToAllVdev2DOffset")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
