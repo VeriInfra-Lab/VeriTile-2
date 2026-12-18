@@ -15,15 +15,20 @@ def stop (rows : Nat) : Op .int [] :=
     (.intToSigned 32 (.sub .int .nil
       (.add .int .nil (.ref .int [] "n_row") (.castNatToInt (.constNat rows)))
       (.constInt 1)))
-    (.constInt (Int.ofNat rows))
+    (let d := Op.constInt (Int.ofNat rows)
+     .intRequire (.ne .int .nil d (.constInt 0)) d)
 
 variable {n rows : Nat} {st : BlockState}
 
-private theorem evaluated (rows : Nat)
+private theorem evaluated (rows : Nat) (pos : 0 < rows)
     (reg : st.regs .int [] "n_row" = some (Tile.scalar (n : Int))) :
     evalOp (stop rows) st =
       some (Tile.scalar ((BitVec.ofInt 32 ((n : Int) + rows - 1)).toInt.tdiv rows)) := by
-  rw [stop, eval_truncDiv, eval_intToSigned]
+  have divisor : evalOp (.intRequire (.ne .int .nil (.constInt (Int.ofNat rows)) (.constInt 0))
+      (.constInt (Int.ofNat rows))) st = some (Tile.scalar (Int.ofNat rows)) := by
+    simp [evalOp, Tile.cop, Tile.scalar, ComparableDType.ne, TileShape.allIndices,
+      Broadcast.leftIndex, Broadcast.rightIndex, pos.ne', -Tile.scalar_eta]
+  rw [stop, eval_truncDiv, eval_intToSigned, divisor]
   simp only [evalOp, reg, bind, Option.bind_some, pure]
   rfl
 
@@ -34,7 +39,7 @@ theorem stop_value (pos : 0 < rows) (fit : n + rows - 1 < 2^31)
       ((n + rows - 1 : Nat) : Int) := by
     rw [Nat.cast_sub (by omega : 1 ≤ n + rows), Nat.cast_one, Nat.cast_add]
     apply BitVec.toInt_ofInt_eq_self (by decide) <;> omega
-  rw [evaluated rows reg, numerator, Int.tdiv_eq_ediv_of_nonneg (Int.natCast_nonneg _),
+  rw [evaluated rows pos reg, numerator, Int.tdiv_eq_ediv_of_nonneg (Int.natCast_nonneg _),
     ← Int.natCast_ediv]
 
 theorem loop_fit (pos : 0 < rows) (fit : n + rows - 1 < 2^31)
@@ -78,7 +83,7 @@ becomes -2^31, and the compiled bound is -2097152. -/
 theorem stop_wrap (reg : st.regs .int [] "n_row" =
     some (Tile.scalar (((2^31 - 1023 : Nat) : Int)))) :
     evalOp (stop 1024) st = some (Tile.scalar (-2097152 : Int)) := by
-  rw [evaluated 1024 reg]
+  rw [evaluated 1024 (by decide) reg]
   rfl
 
 /-- Although the natural trip count is positive, the negative upper bound
