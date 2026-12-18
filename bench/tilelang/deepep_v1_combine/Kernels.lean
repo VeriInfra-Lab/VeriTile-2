@@ -30,7 +30,7 @@ pinned `9ba8a605` metadata in this repository:
 - The §5.5 TileScale rows in `VeriTile.Dist.Event.Instances` (`Rows.TileScale.*`) and their
   documentation evidence live at TileScale `main` commit `71e71457`; applying those `71e71457`
   rows to the `9ba8a605` DeepEP v1 port rests on **A10** (`deepep_v1_calls_read_by_main_rows`)
-  in prose only (not as a Lean hypothesis).
+  in prose only. A10 is not a Lean hypothesis here, so `#print_trust_assumptions` does not list it.
 - Block-scoped CTA release/acquire on `shared_channel_tail_idx`, `warp_channel_head_idx`, and
   `warp_retired` in K28 (`#636` variant) rests on **A11** (`deepep_v1_cta_scope_is_block`).
 

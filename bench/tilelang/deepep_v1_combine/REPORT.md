@@ -27,7 +27,7 @@
   - The §5.5 TileScale rows in `VeriTile.Dist.Event.Instances` (`Rows.TileScale.*`) and their
     documentation evidence come from TileScale `main` (`71e71457`); applying those `71e71457`
     rows to the `9ba8a605` DeepEP v1 port rests on **A10** (`deepep_v1_calls_read_by_main_rows`)
-    in prose only.
+    in prose only. A10 is not a Lean hypothesis here, so `#print_trust_assumptions` does not list it.
   - Block-scoped CTA release/acquire on `shared_channel_tail_idx`, `warp_channel_head_idx`, and
     `warp_retired` in K28 (`#636` variant) rests on **A11** (`deepep_v1_cta_scope_is_block`).
 
@@ -182,9 +182,11 @@ transfer sites) runs all 7 concurrent warp-group agents across both ranks, reusi
   `twoRankCombine_roundtrip_moeCombine_of_moeDispatch`, and `twoRankCombine_bf16_exact` — are
   unconditionally **kernel-checked** (zero `#guard`-conditional all-runs claims). The `Explore`
   `#guard`s in `Client.lean` are optional compiled `#guard` sanity checks only.
-- **`TargetLedger.md` untouched:** K22–K28 ledger rows (including K23–K26) are concurrently
-  added/updated in `#2134`; we do not duplicate or touch `documents/TargetLedger.md` or any
-  frozen/signed tables here.
+- **`TargetLedger.md` stated-boundary preservation:** Links to `bench/tilelang/deepep_v1_combine/`
+  are added to the Evidence column of rows K22, K27, and K28 in
+  [TargetLedger.md](../../../documents/TargetLedger.md), keeping `"Stated boundary. No kernel
+  correctness theorem is claimed."` and all Result/Findings counts and frozen/signed tables
+  unchanged.
 - **Zero trust assumptions & standard axioms only:** Every public theorem in `Kernels.lean`,
   `CombineContract.lean`, `Proofs.lean`, and `Client.lean` passes `#axiomsClean` and
   `#guard_msgs in #print_trust_assumptions` (`none`), with zero `open private` in `Client.lean`.
