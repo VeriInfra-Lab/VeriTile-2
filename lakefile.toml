@@ -1007,6 +1007,7 @@ globs = [
   "tests.lean.tilelang.ScaleMultimem",
   "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.tilelang.NoncoherentCheck",
+  "tests.lean.tilelang.TileScaleAllToAllSingle2D",
   "tests.lean.GridAtomicVacuity",
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
@@ -1143,6 +1144,10 @@ name = "NanoGPTGenerateSample"
 globs = ["bench.nanogpt.generate.sample.+"]
 
 [[lean_lib]]
+name = "NanoGPTResidual"
+globs = ["bench.nanogpt.residual.+"]
+
+[[lean_lib]]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
@@ -1210,3 +1215,7 @@ globs = ["bench.equiv.gemm_warp_specialized.+"]
 [[lean_lib]]
 name = "TileScaleDeepEPV1Combine"
 globs = ["bench.tilelang.deepep_v1_combine.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllSingle2D"
+globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]

@@ -64,7 +64,7 @@ in [GpuExchangeProtocol §9](../GpuExchangeProtocol.md#9-hardware-and-environmen
 | `tilescale` | `tilelang` contains `git71e7145` | `2.9.1+cu126` | `3.5.1` | `null` | `0.0.2+cuda.git71e71457` | `3.3.20` | `null` | 1 |
 | `tilescale-deepep` | `tilelang` contains `git9ba8a60` | `2.9.1+cu126` | `3.5.1` | `null` | `0.1.7.post1+cuda.git9ba8a605` | `3.3.20` | `null` | 6 |
 
-The two zero-bundle rows are requested environments outside this observation set. The `triton-dist-nvshmem-380` row is reserved for [the 3.8.0 comparison](../../experiments/interp_gpu/batches/signal-wait-nvshmem-380-001/batch.json). The [3.6.5 rerun](../../experiments/interp_gpu/batches/signal-wait-nvshmem-365-002/batch.json) uses the existing `triton-dist` build. Both require independent header, device-code and host-library evidence under the [GPU setup instructions](../GpuRemoteAgentInstructions.md#one-time-setup).
+The two zero-bundle rows are requested environments outside this observation set. The `triton-dist-nvshmem-380` row is reserved for [the 3.8.0 comparison](../../experiments/interp_gpu/batches/signal-wait-nvshmem-380-002/batch.json). The [3.6.5 rerun](../../experiments/interp_gpu/batches/signal-wait-nvshmem-365-002/batch.json) uses the existing `triton-dist` build. Both require independent header, device-code and host-library evidence under the [GPU setup instructions](../GpuRemoteAgentInstructions.md#one-time-setup).
 
 ## Verification
 
