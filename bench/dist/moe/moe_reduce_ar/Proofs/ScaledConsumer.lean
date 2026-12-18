@@ -570,6 +570,7 @@ private def pureOp {d : TileDType} {sh : TileShape} : Op d sh → Bool
   | .eq _ _ a b | .ne _ _ a b | .le _ _ a b | .ge _ _ a b | .gt _ _ a b | .lt _ _ a b
   | .boolAnd _ a b | .boolOr _ a b | .ptrAdd _ a b
   | .add _ _ a b | .sub _ _ a b | .mul _ _ a b
+  | .intRequire a b | .natRequire a b
   | .floorDiv _ _ a b | .mod _ _ a b => pureOp a && pureOp b
   | .where c a b => pureOp c && pureOp a && pureOp b
   | _ => Bool.false
@@ -598,6 +599,7 @@ private theorem opReads_of_pureOp :
   | _, _, .ge _ _ a c, h, b | _, _, .gt _ _ a c, h, b | _, _, .lt _ _ a c, h, b
   | _, _, .boolAnd _ a c, h, b | _, _, .boolOr _ a c, h, b | _, _, .ptrAdd _ a c, h, b
   | _, _, .add _ _ a c, h, b | _, _, .sub _ _ a c, h, b | _, _, .mul _ _ a c, h, b
+  | _, _, .intRequire a c, h, b | _, _, .natRequire a c, h, b
   | _, _, .floorDiv _ _ a c, h, b | _, _, .mod _ _ a c, h, b => by
     have ⟨ha, hc⟩ := Bool.and_eq_true_iff.mp h
     rw [opReads, opReads_of_pureOp a ha b, opReads_of_pureOp c hc b, Set.empty_union]
@@ -1382,7 +1384,7 @@ private theorem cut1_sLocalLoop_step (P : Nat) (hP : 0 < P) (twoChunks : Bool) (
     refine ⟨rfl, ?_⟩
     simp [evalOp, cut1PreLoop, cut1S4b, cut1S4, cut1S2b, cut1S2, cut1S0, withCoreView,
       BlockState.setReg, Tile.bop,
-      NumericDType.add, NumericDType.sub, IntegralDType.floorDiv, ComparableDType.lt]
+      NumericDType.add, NumericDType.sub, IntegralDType.floorDiv, ComparableDType.lt, hP.ne']
     have hge : ¬ ((p.val : Int) < 0) := by omega
     simp [hge]
     exact Int.ediv_eq_zero_of_lt (by omega) (by omega)))]
@@ -1390,7 +1392,7 @@ private theorem cut1_sLocalLoop_step (P : Nat) (hP : 0 < P) (twoChunks : Bool) (
     refine ⟨rfl, ?_⟩
     simp [evalOp, cut1PreLoop, cut1S4b, cut1S4, cut1S2b, cut1S2, cut1S0, withCoreView,
       BlockState.setReg, Tile.bop,
-      NumericDType.add, NumericDType.sub, NumericDType.mul, IntegralDType.floorDiv, ComparableDType.lt]
+      NumericDType.add, NumericDType.sub, NumericDType.mul, IntegralDType.floorDiv, ComparableDType.lt, hP.ne']
     have hge : ¬ ((p.val : Int) < 0) := by omega
     simp [hge, Int.ediv_eq_zero_of_lt (show (0 : Int) ≤ p.val by omega) (show (p.val : Int) < P by omega)]))]
   rw [stepStmts_cons (step1_1 _ _ .int "offs_m" (0 : Int) (by
@@ -1627,14 +1629,14 @@ private theorem cut1_foot (P : Nat) (hP : 0 < P) (twoChunks : Bool) (r : Fin 2) 
       refine ⟨rfl, ?_⟩
       simp [evalOp, cut1PreLoop, cut1S4b, cut1S4, cut1S2b, cut1S2, cut1S0, withCoreView,
         BlockState.setReg, Tile.bop,
-        NumericDType.add, NumericDType.sub, IntegralDType.floorDiv, ComparableDType.lt]
+        NumericDType.add, NumericDType.sub, IntegralDType.floorDiv, ComparableDType.lt, hP.ne']
       have hge0 : ¬ ((p.val : Int) < 0) := by omega
       simp [hge0, Int.ediv_eq_zero_of_lt (show (0 : Int) ≤ p.val by omega) hlt]))]
     rw [stepStmts_cons (step1_scalar _ _ .int "tid_n" (p.val : Int) (by
       refine ⟨rfl, ?_⟩
       simp [evalOp, cut1PreLoop, cut1S4b, cut1S4, cut1S2b, cut1S2, cut1S0, withCoreView,
         BlockState.setReg, Tile.bop,
-        NumericDType.add, NumericDType.sub, NumericDType.mul, IntegralDType.floorDiv, ComparableDType.lt]
+        NumericDType.add, NumericDType.sub, NumericDType.mul, IntegralDType.floorDiv, ComparableDType.lt, hP.ne']
       have hge0 : ¬ ((p.val : Int) < 0) := by omega
       simp [hge0, Int.ediv_eq_zero_of_lt (show (0 : Int) ≤ p.val by omega) hlt]))]
     rw [stepStmts_cons (step1_1 _ _ .int "offs_m" (0 : Int) (by
@@ -2455,13 +2457,13 @@ private theorem cut8_s3_step (P : Nat) (hP : 0 < P) (twoChunks : Bool) (r : Fin 
   rw [stepStmts_cons (step1_scalar _ _ .int "tid_m" (0 : Int) (by
     refine ⟨rfl, ?_⟩
     simp [evalOp, cut8S2, cut8S1, withCoreView, BlockState.setReg, Tile.bop,
-      NumericDType.add, NumericDType.sub, IntegralDType.floorDiv, ComparableDType.lt]
+      NumericDType.add, NumericDType.sub, IntegralDType.floorDiv, ComparableDType.lt, hP.ne']
     have hge0 : ¬ ((p.val : Int) < 0) := by omega
     simp [hge0, Int.ediv_eq_zero_of_lt (show (0 : Int) ≤ p.val by omega) hlt]))]
   rw [stepStmts_cons (step1_scalar _ _ .int "tid_n" (p.val : Int) (by
     refine ⟨rfl, ?_⟩
     simp [evalOp, cut8S2, cut8S1, withCoreView, BlockState.setReg, Tile.bop,
-      NumericDType.add, NumericDType.sub, NumericDType.mul, IntegralDType.floorDiv, ComparableDType.lt]
+      NumericDType.add, NumericDType.sub, NumericDType.mul, IntegralDType.floorDiv, ComparableDType.lt, hP.ne']
     have hge0 : ¬ ((p.val : Int) < 0) := by omega
     simp [hge0, Int.ediv_eq_zero_of_lt (show (0 : Int) ≤ p.val by omega) hlt]))]
   rw [stepStmts_cons (step1_1 _ _ .int "offs_m" (0 : Int) (by
