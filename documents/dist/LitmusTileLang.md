@@ -60,6 +60,13 @@ defaults, and docstrings).
 | `N` | Not decided by documentation; takes the weakest treatment (W1 to W6) |
 | `D2` | The two readings of decision D2 (`.global` vs `.ownRank`) give different outcome sets; both are stated and proved |
 
+The `R(x)` conditions are documentation-level: the hand-written Lean cuts adopt
+them through the event modes they choose (for example `.atomic .sys` or CTA
+release/acquire mbarrier modes), so `#print_trust_assumptions` on the row
+theorems reports `none` (while `tl01_sync_lowering`, which invokes the library
+lowering in [`TileLangSync.lean`](../../VeriTile/Dist/Event/TileLangSync.lean),
+carries `tilelang_barrier_phase_reading` / A19 explicitly).
+
 **Outcomes.** "Allowed" gives the set of final values permitted by the
 documentation under the row's mark; all other values are forbidden. "Undefined
 behaviour" (`UB`) denotes a data race of the CUDA C++ memory model (`E-CU2`) or
@@ -190,7 +197,7 @@ owner-deferred.
 | TS-01 | `T.put_block` + `T.st` + `T.wait_eq` | Rank 0 copies `42` via `T.put_block` and publishes `T.st(sys, release)`; rank 1 calls `T.wait_eq(sys, acquire)` and loads | `42` if P-ATOM (DRF; `0` forbidden) | `R(A1 c, A8)` | `ts01_drf`, `ts01_completes`, `ts01_outcome`, `ts01_no_stale` |
 | TS-02 | `T.put_block` (missing `T.wait_eq`) | Rank 0 executes `T.put_block` and `T.st(sys, release)`; rank 1 reads destination without `T.wait_eq` | UB (`DataRace`; stale `0` reachable) | `Q` | `ts02_not_drf`, `ts02_stale_reachable` |
 | TS-03 | `T.get_block` after `put`/`quiet`/signal | Rank 0 puts to rank 1, calls `quiet`, signals rank 2; rank 2 waits and calls `T.get_block` from rank 1 | `.global`: `42` (DRF); `.ownRank`: UB (`DataRace`) | `D2` | `ts03_global_drf`, `ts03_global_outcome`, `ts03_ownRank_not_drf` |
-| TS-04 | Symmetric `barrier_all` | Ranks 0 and 1 each write the peer's symmetric buffer, pass `barrier_all`, and read their own buffer | `[77, 42]` (DRF under both D2 readings) | `Q` | `ts04_drf`, `ts04_completes`, `ts04_outcome`, `ts04_no_stale` |
+| TS-04 | Symmetric `barrier_all` | Ranks 0 and 1 each write the peer's symmetric buffer, pass `barrier_all`, and read their own buffer | `[77, 42]` (DRF under both D2 readings) | `Q` | `ts04_drf_any`, `ts04_drf`, `ts04_global_drf`, `ts04_completes`, `ts04_global_completes`, `ts04_outcome`, `ts04_global_outcome`, `ts04_no_stale`, `ts04_global_no_stale` |
 | TS-05 | `T.sync_blocks` (unordered) | Rank 0 writes peer buffer; both ranks pass `T.sync_blocks`; rank 1 loads buffer | UB (`DataRace`; no memory order in `T.sync_blocks`) | `Q` | `ts05_not_drf` |
 | TS-06 | Missing reuse barrier + `T.wait_ge` | Rank 0 writes `11`, signals `T.st(sys, release)`, then overwrites `99` without waiting for rank 1's read after `T.wait_ge` | UB (`DataRace`; overwritten `99` reachable) | `Q` | `ts06_not_drf`, `ts06_overwrite_reachable` |
 | TS-07 | Scoped `T.st` + `T.ld` (rel/acq) | Rank 0 stores `data = 42` and `T.st(flag, 1, sys, release)`; rank 1 spins `T.ld(flag, sys, acquire)` and loads `data` | `42` if P-ATOM (DRF; `0` forbidden) | `R(A1 c, A3, A8)` | `ts07_drf`, `ts07_completes`, `ts07_outcome`, `ts07_no_stale` |

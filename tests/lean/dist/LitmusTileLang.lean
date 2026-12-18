@@ -5895,13 +5895,13 @@ theorem ts03_ownRank_not_drf :
 
 def ts04Rendez : Counter := .rendezvous 0
 
-def ts04Cut : Cut where
+def ts04Cut (reach : ShmemReach) : Cut where
   scripts := [
     (ctaAg 0, [put tsBuf1 42, arrive ts04Rendez shRel, leave ts04Rendez shAcq 2] ++ readOut tsBuf0 tsOut0),
     (ctaAg 1, [put tsBuf0 77, arrive ts04Rendez shRel, leave ts04Rendez shAcq 2] ++ readOut tsBuf1 tsOut1)
   ]
   rosters := [(ts04Rendez, [ctaAg 0, ctaAg 1])]
-  reach := .ownRank
+  reach := reach
   initial := [(tsBuf0, 0), (tsBuf1, 0), (tsOut0, 0), (tsOut1, 0)]
 
 private def ts04E0 : List Event :=
@@ -5912,7 +5912,7 @@ private def ts04E1 : List Event :=
   [.access .store tsBuf0 .plain, .bump ⟨ts04Rendez, .add, 1, shRel⟩, .wait ts04Rendez .ge 2 shAcq,
    .access .load tsBuf1 .plain, .access .store tsOut1 .plain]
 
-private def ts04FE : FixedEvents ts04Cut where
+private def ts04FE (reach : ShmemReach) : FixedEvents (ts04Cut reach) where
   events a := if a = ctaAg 0 then ts04E0 else if a = ctaAg 1 then ts04E1 else []
   tracked := [ts04Rendez]
   trackedInitZero p hp := by simp [ts04Rendez] at hp
@@ -5934,26 +5934,26 @@ private def ts04FE : FixedEvents ts04Cut where
   matchScript a pc σ := by
     by_cases h0 : a = ctaAg 0
     · subst h0
-      have hlu : ts04Cut.scripts.lookup (ctaAg 0) =
+      have hlu : (ts04Cut reach).scripts.lookup (ctaAg 0) =
           some ([put tsBuf1 42, arrive ts04Rendez shRel, leave ts04Rendez shAcq 2] ++ readOut tsBuf0 tsOut0) := rfl
       simp only [launch, hlu, Option.getD_some, ↓reduceIte, ts04E0]
       rcases pc with ⟨n, v⟩
       match n with | 0 | 1 | 2 | 3 | 4 => simp [put, arrive, leave, readOut, load, save, issue] | n + 5 => simp [readOut]
     · by_cases h1 : a = ctaAg 1
       · subst h1
-        have hlu : ts04Cut.scripts.lookup (ctaAg 1) =
+        have hlu : (ts04Cut reach).scripts.lookup (ctaAg 1) =
             some ([put tsBuf0 77, arrive ts04Rendez shRel, leave ts04Rendez shAcq 2] ++ readOut tsBuf1 tsOut1) := rfl
         simp only [launch, hlu, Option.getD_some, h0, ↓reduceIte, ts04E1]
         rcases pc with ⟨n, v⟩
         match n with | 0 | 1 | 2 | 3 | 4 => simp [put, arrive, leave, readOut, load, save, issue] | n + 5 => simp [readOut]
-      · have hlu : ts04Cut.scripts.lookup a = none := by simp [ts04Cut, List.lookup, beq_false_of_ne h0, beq_false_of_ne h1]
+      · have hlu : (ts04Cut reach).scripts.lookup a = none := by simp [ts04Cut, List.lookup, beq_false_of_ne h0, beq_false_of_ne h1]
         simp [launch, hlu, h0, h1]
 
-theorem ts04_drf : DRF (launch ts04Cut) (init ts04Cut) := by
+theorem ts04_drf_any (reach : ShmemReach) : DRF (launch (ts04Cut reach)) (init (ts04Cut reach)) := by
   intro sched final run
-  have inv := fixedInv_run ts04Cut ts04FE run
+  have inv := fixedInv_run (ts04Cut reach) (ts04FE reach) run
   have hne : ctaAg 0 ≠ ctaAg 1 := by decide
-  have hOnly : ∀ ag ev, ev ∈ ts04FE.events ag → ∀ bm, ev.bump? = some bm → bm.counter = ts04Rendez →
+  have hOnly : ∀ ag ev, ev ∈ (ts04FE reach).events ag → ∀ bm, ev.bump? = some bm → bm.counter = ts04Rendez →
       (ag = ctaAg 0 ∨ ag = ctaAg 1) ∧ ev = .bump ⟨ts04Rendez, .add, 1, shRel⟩ := by
     intro ag ev hev bm hbm hbc
     by_cases h0 : ag = ctaAg 0
@@ -5964,14 +5964,14 @@ theorem ts04_drf : DRF (launch ts04Cut) (init ts04Cut) := by
         rcases hev with rfl | rfl | rfl | rfl | rfl <;> simp [Event.bump?] at hbm; exact ⟨.inr rfl, rfl⟩
       · simp [ts04FE, h0, h1] at hev
   have hOnce : ∀ ag, ag = ctaAg 0 ∨ ag = ctaAg 1 →
-      ((ts04FE.events ag).countP fun ev => decide (ev.bump? = some ⟨ts04Rendez, .add, 1, shRel⟩)) = 1 := by
-    intro ag hag; rcases hag with rfl | rfl <;> decide
+      (((ts04FE reach).events ag).countP fun ev => decide (ev.bump? = some ⟨ts04Rendez, .add, 1, shRel⟩)) = 1 := by
+    intro ag hag; rcases hag with rfl | rfl <;> (simp only [ts04FE]; decide)
   have hRound : ∀ (src dst : Agent) (p : Addr) (jW : Nat),
       (src = ctaAg 0 ∨ src = ctaAg 1) → (dst = ctaAg 0 ∨ dst = ctaAg 1) →
       p.space = .global dst.rankOf →
       (issuedByIdx dst final.history)[2]? = some (jW, .wait ts04Rendez .ge 2 shAcq) →
       ∃ iA, (issuedByIdx src final.history)[1]? = some (iA, .bump ⟨ts04Rendez, .add, 1, shRel⟩) ∧
-        HB (launch ts04Cut) final.history p iA jW := by
+        HB (launch (ts04Cut reach)) final.history p iA jW := by
     intro src dst p jW hsrc hdst hsp hjW
     obtain ⟨emW, hgjW, hevW⟩ := issuedByIdx_mem_at (List.mem_of_getElem? hjW)
     have hactW := inv.actorsMatch _ (List.mem_of_getElem? hgjW) _ _ rfl
@@ -6017,7 +6017,7 @@ theorem ts04_drf : DRF (launch ts04Cut) (init ts04Cut) := by
     obtain ⟨hag1, hev1, hs1⟩ := classify1 k1 x1 ag1 ev1 b1 hg1 he1 hbm1 hbc1
     obtain ⟨hag2, hev2, hs2⟩ := classify1 k2 x2 ag2 ev2 b2 hg2 he2 hbm2 hbc2
     have mkR : ∀ iA, (final.history[iA]? >>= Occurrence.event?) = some (src, .bump ⟨ts04Rendez, .add, 1, shRel⟩) →
-        HB (launch ts04Cut) final.history p iA jW := by
+        HB (launch (ts04Cut reach)) final.history p iA jW := by
       intro iA hiA
       have hr := two_member_roundEdge inv (c := ts04Rendez) (a0 := ctaAg 0) (a1 := ctaAg 1)
         (a := src) (b := dst) (mRel := shRel) (mAcq := shAcq) (p := p)
@@ -6041,7 +6041,7 @@ theorem ts04_drf : DRF (launch ts04Cut) (init ts04Cut) := by
   obtain ⟨ay, ey, sy, rfl, hacty, hsty, hfey, hmemy⟩ := inv.access_step hyj haccy
   by_cases hsame : ax = ay
   · subst hsame; exact hnhb (inv.po_of_lt hij (List.mem_of_getElem? hstx) (List.mem_of_getElem? hsty) p)
-  have only01 : ∀ (a : Agent) (s : Nat) (ev : Event), (ts04FE.events a)[s]? = some ev → a = ctaAg 0 ∨ a = ctaAg 1 := by
+  have only01 : ∀ (a : Agent) (s : Nat) (ev : Event), ((ts04FE reach).events a)[s]? = some ev → a = ctaAg 0 ∨ a = ctaAg 1 := by
     intro a s ev hfe
     by_cases h0 : a = ctaAg 0
     · exact .inl h0
@@ -6117,26 +6117,55 @@ theorem ts04_drf : DRF (launch ts04Cut) (init ts04Cut) := by
     | _ + 5, _ | _, _ + 5 => simp at hfex hfey
   · exact absurd rfl hsame
 
-theorem ts04_completes : Completes (launch ts04Cut) (init ts04Cut) :=
-  completes_of_findRun ts04Cut 24 ts04_drf (by decide +kernel)
+theorem ts04_drf : DRF (launch (ts04Cut .ownRank)) (init (ts04Cut .ownRank)) :=
+  ts04_drf_any .ownRank
+
+theorem ts04_global_drf : DRF (launch (ts04Cut .global)) (init (ts04Cut .global)) :=
+  ts04_drf_any .global
+
+theorem ts04_completes : Completes (launch (ts04Cut .ownRank)) (init (ts04Cut .ownRank)) :=
+  completes_of_findRun (ts04Cut .ownRank) 24 ts04_drf (by decide +kernel)
+
+theorem ts04_global_completes : Completes (launch (ts04Cut .global)) (init (ts04Cut .global)) :=
+  completes_of_findRun (ts04Cut .global) 24 ts04_global_drf (by decide +kernel)
 
 def ts04Obs : List (String × Addr) := [("out0", tsOut0), ("out1", tsOut1)]
 
 theorem ts04_report :
-    (explore (explorer ts04Cut) (init ts04Cut) ts04Obs 24 Bool.true).truncated = Bool.false ∧
-    (explore (explorer ts04Cut) (init ts04Cut) ts04Obs 24 Bool.true).finals =
+    (explore (explorer (ts04Cut .ownRank)) (init (ts04Cut .ownRank)) ts04Obs 24 Bool.true).truncated = Bool.false ∧
+    (explore (explorer (ts04Cut .ownRank)) (init (ts04Cut .ownRank)) ts04Obs 24 Bool.true).finals =
+      [[("out0", some 77), ("out1", some 42)]] := by decide +kernel
+
+theorem ts04_global_report :
+    (explore (explorer (ts04Cut .global)) (init (ts04Cut .global)) ts04Obs 24 Bool.true).truncated = Bool.false ∧
+    (explore (explorer (ts04Cut .global)) (init (ts04Cut .global)) ts04Obs 24 Bool.true).finals =
       [[("out0", some 77), ("out1", some 42)]] := by decide +kernel
 
 theorem ts04_outcome {cs : Schedule} {f : Config PC}
-    (run : Run (launch ts04Cut) ((launch ts04Cut).initial (init ts04Cut)) cs f) (fin : Complete f) :
+    (run : Run (launch (ts04Cut .ownRank)) ((launch (ts04Cut .ownRank)).initial (init (ts04Cut .ownRank))) cs f) (fin : Complete f) :
     observe ts04Obs f = [("out0", some 77), ("out1", some 42)] :=
-  final_of_reduced ts04Cut ts04Obs 24 _ ts04_report run fin
+  final_of_reduced (ts04Cut .ownRank) ts04Obs 24 _ ts04_report run fin
+
+theorem ts04_global_outcome {cs : Schedule} {f : Config PC}
+    (run : Run (launch (ts04Cut .global)) ((launch (ts04Cut .global)).initial (init (ts04Cut .global))) cs f) (fin : Complete f) :
+    observe ts04Obs f = [("out0", some 77), ("out1", some 42)] :=
+  final_of_reduced (ts04Cut .global) ts04Obs 24 _ ts04_global_report run fin
 
 theorem ts04_no_stale :
-    ¬ ∃ cs f, Run (launch ts04Cut) ((launch ts04Cut).initial (init ts04Cut)) cs f ∧
+    ¬ ∃ cs f, Run (launch (ts04Cut .ownRank)) ((launch (ts04Cut .ownRank)).initial (init (ts04Cut .ownRank))) cs f ∧
       Complete f ∧ ((f.mem.cell tsOut0).readAs .nat = some 0 ∨ (f.mem.cell tsOut1).readAs .nat = some 0) := by
   rintro ⟨cs, f, run, fin, h0⟩
   have h := ts04_outcome run fin
+  simp [observe, ts04Obs] at h
+  rcases h0 with h0 | h1
+  · rw [h.1] at h0; cases h0
+  · rw [h.2] at h1; cases h1
+
+theorem ts04_global_no_stale :
+    ¬ ∃ cs f, Run (launch (ts04Cut .global)) ((launch (ts04Cut .global)).initial (init (ts04Cut .global))) cs f ∧
+      Complete f ∧ ((f.mem.cell tsOut0).readAs .nat = some 0 ∨ (f.mem.cell tsOut1).readAs .nat = some 0) := by
+  rintro ⟨cs, f, run, fin, h0⟩
+  have h := ts04_global_outcome run fin
   simp [observe, ts04Obs] at h
   rcases h0 with h0 | h1
   · rw [h.1] at h0; cases h0
@@ -6461,10 +6490,15 @@ theorem tilescale_put_get_lowering (x : Primitive.Args) (h : x.src.length = x.ds
 #axiomsClean ts03_global_outcome
 #axiomsClean ts03_global_no_stale
 #axiomsClean ts03_ownRank_not_drf
+#axiomsClean ts04_drf_any
 #axiomsClean ts04_drf
+#axiomsClean ts04_global_drf
 #axiomsClean ts04_completes
+#axiomsClean ts04_global_completes
 #axiomsClean ts04_outcome
+#axiomsClean ts04_global_outcome
 #axiomsClean ts04_no_stale
+#axiomsClean ts04_global_no_stale
 #axiomsClean ts05_not_drf
 #axiomsClean ts06_not_drf
 #axiomsClean ts06_overwrite_reachable
