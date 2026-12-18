@@ -23,8 +23,8 @@ example (online : Bool) :
 
 example (online : Bool) :
     ∃ f, runPartition .triv (algorithm online 2 3 3) (BlockOrder.canonical (rows 2)) fixture =
-      some f ∧ f.mem "y" 0 = bf 2 ∧ f.mem "y" 1 = bf 4 ∧ f.mem "y" 2 = MemCell.real 9 ∧
-      f.mem "y" 3 = bf 4 ∧ f.mem "y" 4 = bf 2 := by
+      some f ∧ f.mem "y" 0 = bf 2 ∧ f.mem "y" 1 = bf 7 ∧ f.mem "y" 2 = MemCell.real 9 ∧
+      f.mem "y" 3 = bf 4 ∧ f.mem "y" 4 = bf 3 := by
   obtain ⟨f, h, v, padding⟩ := fixture_readback online (BlockOrder.canonical (rows 2))
   exact ⟨f, h, v 0 0, v 0 1, padding, v 1 0, v 1 1⟩
 

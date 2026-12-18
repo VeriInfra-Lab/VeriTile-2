@@ -116,6 +116,14 @@ class NanoGPTFusionAgreementTest(unittest.TestCase):
         self.assertGreater(abs(exact[0][0] - tanh_fused[0][0]), 1e-4)
         self.assertGreater(abs(exact_gelu(1.0) - approx_gelu_sigmoid(1.0)), 1e-4)
         self.assertGreater(abs(exact_gelu(1.0) - pytorch_tanh_gelu(1.0)), 1e-4)
+        # Concrete counterexample state `tanhCounterexampleState` uses z0 = 7.0.
+        diag_x = [[7.0, 0.0], [0.0, 1.0]]
+        diag_w = [[1.0, 0.0], [0.0, 1.0]]
+        diag_b = [0.0, 0.0]
+        self.assertNotEqual(
+            pair1_two_pass(diag_x, diag_w, diag_b, block=2)[0][0],
+            pair1_fused_tanh_neg(diag_x, diag_w, diag_b, block=2)[0][0],
+        )
         self.assertTrue(math.isfinite(tanh_fused[0][0]))
 
     def test_lean_symbol_presence(self) -> None:
@@ -142,6 +150,7 @@ class NanoGPTFusionAgreementTest(unittest.TestCase):
             "theorem pair2_ordinary_launch_equiv",
             "theorem neg_pair1_dropped_gelu_not_equiv",
             "theorem neg_pair2_dropped_residual_not_equiv",
+            "def tanhCounterexampleState",
             "theorem neg_pair1_tanh_gelu_not_equiv",
         ):
             self.assertIn(theorem, equiv_lean)
