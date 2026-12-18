@@ -520,6 +520,7 @@ globs = [
   "tests.lean.equiv.SoftmaxFusion",
   "tests.lean.equiv.GemmRsOverlap",
   "tests.lean.equiv.GemmParams",
+  "tests.lean.equiv.GemmWarpSpecialized",
   "tests.lean.equiv.Regression",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
@@ -1125,3 +1126,11 @@ globs = ["bench.tilelang.moe.all_to_all_vdev_2d_offset.+"]
 [[lean_lib]]
 name = "EquivGemmParams"
 globs = ["bench.equiv.gemm_params.+"]
+
+[[lean_lib]]
+name = "TileScaleDeepEPV1"
+globs = ["bench.tilelang.deepep_v1.+"]
+
+[[lean_lib]]
+name = "EquivGemmWarpSpecialized"
+globs = ["bench.equiv.gemm_warp_specialized.+"]
