@@ -1007,6 +1007,7 @@ globs = [
   "tests.lean.tilelang.ScaleMultimem",
   "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.tilelang.NoncoherentCheck",
+  "tests.lean.tilelang.TileScaleAllToAllSingle2D",
   "tests.lean.GridAtomicVacuity",
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
@@ -1206,3 +1207,7 @@ globs = ["bench.tilelang.deepep_v1.+"]
 [[lean_lib]]
 name = "EquivGemmWarpSpecialized"
 globs = ["bench.equiv.gemm_warp_specialized.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllSingle2D"
+globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
