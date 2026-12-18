@@ -13,12 +13,13 @@ Verifies three properties of ``documents/dist/PrimitiveSources.md``:
    match the live AST trace byte for byte.
 2. **SHA-256 hash pins for every signed assumption Statement in §7:**
    Discovers every ``### `` assumption entry in ``## 7. Named assumptions``
-   (A1-A24, both B3(b) entries, and N5'), verifies that every entry has a pinned
+   (A1–A25, both B3(b) entries, and N5'), verifies that every entry has a pinned
    SHA-256 digest matching its unmodified Statement text, verifies that the
    digest recorded in the entry's metadata (``Status``, ``Text identity``, or
    header line, never inside ``Statement``) matches the pinned digest, and
-   verifies that every §7 assumption is registered in
-   ``VeriTile/Dist/Assumptions.lean`` (``builtinTrustAssumptionDeclarations``).
+   checks both A25 definition sources and the K6 client attribute in ``bench/dist/K6FenceReading.lean``.
+   A25 has no ``Assumptions.lean`` entry. Every other §7 assumption must appear
+   in ``VeriTile/Dist/Assumptions.lean`` (``builtinTrustAssumptionDeclarations``).
 3. **Closure of the §10 "Not checked" list:**
    Checks that the stale text-search disclaimer and unowned "Not checked in this
    revision:" paragraph are gone and that the §10 closure table assigns an
@@ -35,9 +36,15 @@ from pathlib import Path
 import re
 import sys
 
+if __package__:
+    from .bench.audit_source import _LEAN_DECLARATION, _lean_namespace_at, lean_code_mask
+else:
+    from bench.audit_source import _LEAN_DECLARATION, _lean_namespace_at, lean_code_mask
+
 ROOT = Path(__file__).resolve().parents[1]
 PRIMITIVE_SOURCES = "documents/dist/PrimitiveSources.md"
 ASSUMPTIONS_LEAN = "VeriTile/Dist/Assumptions.lean"
+K6_CLIENT = "bench/dist/K6FenceReading.lean"
 
 # Vendored pinned Triton-distributed benchmark and helper sources in bench/dist/.
 # reduce_scatter_mesh_fixed.py is the full vendored reduce_scatter.py with only
@@ -113,7 +120,8 @@ STATEMENT_HASHES: dict[str, str] = {
     "A9": "519b8d17c3d5a5d8d0909eaee5ddb8a8e3720ee8e6326cf5f9a42ac8c4bf62bb",
     "A10": "d93d4d261d529bb1149e523b7d692dded045a8bb40a09ff71fc89cc55195dc55",
     "A11": "e28275d89a6791a805f304f286e8b756601d0e0c67c84786bc399e9d74ab23da",
-    "A12": "8fe949b832eb4f143e195145012183955ab39e957d0604a1303d2928613b9622",
+    # A12, A15, A20 re-signed by the owner on 2026-12-18 (owner list 46 item 2, #1790 / PR #1837).
+    "A12": "4a2ab7eba19869cae59411f68ad99751fd3b9de58433fd4f7bbd2d81a4968b53",
     "B3(b):same_rank_current_stream_order":
         "ca597c79320af8a1774e81a41996ac3d368aa425c44bdb94d959f360e8946df6",
     "B3(b):same_rank_stream_join_order":
@@ -121,17 +129,19 @@ STATEMENT_HASHES: dict[str, str] = {
     "N5'": "d5840a07a14010524af259004c35ace4b54044d5d1311e3fcce68f1363a25b40",
     "A13": "40fb177080c477e6141f4d09c712c61a4d70d7b334c9d47577e677e44fa9ebef",
     "A14": "9da4d15f1531cbf389636bc44cfa4f4a9539243b8dff14be3401614216749f61",
-    "A15": "0fa28a0d94ea7bef31414801abe024e6c55e35e16bdb93f84b13d6bfc66aa11b",
+    "A15": "735ace91b8bbb11bf23d7cb321d670f997e57343fac13c431d2844b3ae2c325c",
     "A16": "e96d61e66db11f8118aaa09ae589d1f12e603cf1c731d22bfa8f04a46afd3cba",
     "A17": "403eae4a22616fdb703cb9874c8fcad29b30fcf385b75ee8ad64f66b2c65a0b0",
     "A18": "36062209601678021a70ec9a0b31988acd39d173f73c44de21075e55ec4de3c4",
     "A19": "92158a2cc9afe7b7adb475e5ca63e0c5f9d0ecc3b4efda055d786536d8c9fb3a",
-    "A20": "7fa90e868b0d607f63c6b100f2f27210afc75f1aa29fa63b76d86f9ab091d8a8",
+    "A20": "f6da071c7c01c9d6152fe18c3844ef3a84254e018e78af8bc61886273900ccd0",
     "A21": "053835662885ac36fadf3d93c85be2ff414e6c7abdb11269945c6099a2bcf119",
     "A22": "b721b8d2c941ad4c8fefd9a14fd22d80597ee38eb63e55080406e785e301176a",
     "A23": "932183726e1633beafdae7c04e9b8d1225cecbbc5e63ed995727e880148538af",
     # T08 (#1800 / #1794 / #1813 / #1859): signed by the owner on 2026-12-17 (owner list 45 item 12); drafted under owner list 39 item 20, T08 option (b); widened per owner list 42 item 8 (a), owner list 43 item 10 option (a), and owner list 45 item 12 D1 (a)).
     "A24": "356a3d1878436de0295e602c558980ec6d029b0813534ad5bea20b02ab9a1249",
+    # K6 (#1799 / #2034): owner list 45 item 14 (甲) covers the text and both definitions.
+    "A25": "700bea6366f4fec0d90ee257f50fe48e7d97112bc278e14e0938fe1dd1487938",
 }
 
 A14_SUBCLAUSES: tuple[tuple[str, str, str], ...] = (
@@ -527,7 +537,7 @@ def _extract_statement_text(key: str, body: str) -> str | None:
         begin = body.index(A14_MAIN_START)
         end = body.index(A14_MAIN_END, begin) + len(A14_MAIN_END)
         return body[begin:end]
-    if key.startswith("B3(b):") or key == "N5'":
+    if key.startswith("B3(b):") or key in ("N5'", "A12"):
         quotes = [line[1:].removeprefix(" ") for line in body.splitlines() if line.startswith(">")]
         return "\n".join(quotes) if quotes else None
     cells = [
@@ -568,7 +578,63 @@ def _registered_lean_assumptions(assumptions_lean: str) -> set[str]:
     return set(re.findall(r"``Assumption\.(\w+)", block))
 
 
-def check_statement_hashes(document: str, assumptions_lean: str) -> list[str]:
+# #1799, 甲. Source pins permit a no-Lean gate. The independent elaborated
+# hashes are recorded in documents/dist/FenceReadingProposal.md.
+A25_SOURCES = {
+    "Participates": "76c2c2e3e436caa8b9793b456a24d607734e33803b22b96692f426010935a028",
+    "fenced_nbi_delivery_before_same_pe_update":
+        "07cb7c739d2a1e1778472ccc443a30f5bf4d0b87f2a0aab627f09754638197c6",
+}
+
+
+def _check_a25(heading: str, body: str, client: str, registered: set[str]) -> list[str]:
+    """A25 is a single attribute on the K6 history predicate, outside the built-in list."""
+    name = "fenced_nbi_delivery_before_same_pe_update"
+    if (heading != f"### A25 `{name}`"
+            or re.findall(r"^\| Name \| (.*) \|$", body, re.M) != [f"`{name}`"]):
+        return ["A25: expected the K6 history predicate in the heading and Name cell"]
+    if name in registered:
+        return ["A25: the K6 attribute must not also be registered as a built-in"]
+
+    # Pin the declaration and its attribute together. The mask preserves offsets
+    # while excluding comments and string literals from the command search.
+    code = lean_code_mask(client)
+    # Use the next command as the boundary. A blank line inside a body
+    # cannot hide a continuation. Hash the unmasked source, excluding
+    # inter-declaration whitespace and comments such as the next docstring.
+    command = re.compile(_LEAN_DECLARATION, re.M)
+    for declaration, digest in A25_SOURCES.items():
+        found = list(re.finditer(rf"^def {re.escape(declaration)}\b", code, re.M))
+        if len(found) != 1 or _lean_namespace_at(code, found[0].start()) != ("VeriTile.Bench.K6FenceReading",):
+            return [f"A25: expected one definition of {declaration} in the K6 namespace"]
+        following = command.search(code, found[0].end())
+        end = len(code[:following.start() if following else None].rstrip())
+        source = client[found[0].start():end]
+        actual = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        if actual != digest:
+            return [f"A25: {declaration} source SHA-256 mismatch (got {actual}, expected {digest})"]
+
+    defs = list(re.finditer(r"^def fenceMetadata\b", code, re.M))
+    if len(defs) != 1 or len(re.findall(r"\btrust_assumption\b", code)) != 1:
+        return [f"A25: expected one fenceMetadata registration in {K6_CLIENT}"]
+    start = defs[0].start()
+    if _lean_namespace_at(code, start) != ("VeriTile.Bench.K6FenceReading",):
+        return ["A25: fenceMetadata is outside the K6 namespace"]
+    expected = f"""def fenceMetadata (h : History) : TrustAssumption where
+  name := `{name}
+  statement := {name} h
+  sourceOrRationale := "PrimitiveSources.md §7 A25"
+  affectedKernels := ["K6"]
+  assumptionClass := .semanticSource
+
+attribute [trust_assumption fenceMetadata] {name}
+"""
+    if not client.startswith(expected, start):
+        return [f"A25: unexpected metadata or attribute target in {K6_CLIENT}"]
+    return []
+
+
+def check_statement_hashes(document: str, assumptions_lean: str, k6_client: str) -> list[str]:
     """Verify SHA-256 pins and Lean registrations for every §7 assumption."""
     errors: list[str] = []
     seen_keys: set[str] = set()
@@ -582,7 +648,9 @@ def check_statement_hashes(document: str, assumptions_lean: str) -> list[str]:
             continue
         seen_keys.add(key)
 
-        if lean_name not in registered:
+        if key == "A25":
+            errors.extend(_check_a25(heading, body, k6_client, registered))
+        elif lean_name not in registered:
             errors.append(f"{heading}: Lean assumption {lean_name!r} missing from {ASSUMPTIONS_LEAN}")
 
         if key not in STATEMENT_HASHES:
@@ -709,7 +777,7 @@ def check_all(root: Path = ROOT) -> list[str]:
     graph = build_call_graph(root)
     return (
         check_affected_kernels(document, graph)
-        + check_statement_hashes(document, assumptions_lean)
+        + check_statement_hashes(document, assumptions_lean, (root / K6_CLIENT).read_text(encoding="utf-8"))
         + check_not_checked_closure(document)
     )
 
