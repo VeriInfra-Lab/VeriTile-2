@@ -28,11 +28,11 @@ class FindingRecordsTests(unittest.TestCase):
         self.assertEqual(s["total"], 35)
         self.assertEqual(s["signed_classes_total"], 35)
         self.assertEqual(s["pending_owner"], 0)
-        self.assertEqual(s["by_class"]["model counterexample"], 15)
+        self.assertEqual(s["by_class"]["model counterexample"], 14)
         self.assertEqual(s["by_class"]["undocumented reliance"], 14)
-        self.assertEqual(s["by_class"]["observed failure"], 2)
+        self.assertEqual(s["by_class"]["observed failure"], 3)
         self.assertEqual(s["by_class"]["source-read defect"], 4)
-        self.assertEqual(s["model_counterexample_subtypes"], {"1a": 4, "1b": 11})
+        self.assertEqual(s["model_counterexample_subtypes"], {"1a": 3, "1b": 11})
         self.assertEqual(s["with_negative_theorem"], 15)
         self.assertEqual(s["without_negative_theorem"], 20)
         self.assertEqual(s["paper_bug_table"], 17)
@@ -175,7 +175,8 @@ class FindingRecordsTests(unittest.TestCase):
         for fid, expected in expected_lines.items():
             rec = self.by_id[fid]
             self.assertTrue(rec["has_negative_theorem"], fid)
-            self.assertEqual(rec["class"], "model counterexample", fid)
+            expected_class = "observed failure" if fid == "F04" else "model counterexample"
+            self.assertEqual(rec["class"], expected_class, fid)
             self.assertIsNotNone(rec["theorem_name"], fid)
             self.assertIsNotNone(rec["launch"], fid)
             self.assertIsNotNone(rec["schedule"], fid)
@@ -623,9 +624,9 @@ class FindingRecordsTests(unittest.TestCase):
             self._copy_referenced_files_to_temp(tmp_root)
             ledger_path = tmp_root / "documents/TargetLedger.md"
             ledger_text = ledger_path.read_text(encoding="utf-8")
-            self.assertIn("| `model counterexample` | 15 |", ledger_text)
+            self.assertIn("| `model counterexample` | 14 |", ledger_text)
             ledger_path.write_text(
-                ledger_text.replace("| `model counterexample` | 15 |", "| `model counterexample` | 14 |", 1),
+                ledger_text.replace("| `model counterexample` | 14 |", "| `model counterexample` | 13 |", 1),
                 encoding="utf-8",
             )
             res = subprocess.run(
