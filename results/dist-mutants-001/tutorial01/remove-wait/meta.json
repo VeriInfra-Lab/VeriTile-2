@@ -1,0 +1,78 @@
+{
+  "distinct": {},
+  "inputs": {
+    "send0": {
+      "expected_sha256": "9e3a7a450b34d165632841db0839619ec01096764f9864b9a227abc1a2e5ea59",
+      "match": true,
+      "sha256": "9e3a7a450b34d165632841db0839619ec01096764f9864b9a227abc1a2e5ea59"
+    },
+    "send1": {
+      "expected_sha256": "2aef67fac31f7bbeb137fda27b7bbe5479597c5419011d1c52d7e46b7da3de89",
+      "match": true,
+      "sha256": "2aef67fac31f7bbeb137fda27b7bbe5479597c5419011d1c52d7e46b7da3de89"
+    }
+  },
+  "launcher": "triton-dist",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": [
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ]
+    ]
+  },
+  "ranks": 2,
+  "repeats": 5,
+  "runs": [
+    {
+      "exit_code": null,
+      "outputs": {},
+      "rank_status": [
+        null,
+        null
+      ],
+      "status": "timeout",
+      "wall_time_s": 898.822
+    }
+  ],
+  "status": "timeout",
+  "wall_time_s": 898.822
+}
