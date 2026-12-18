@@ -1,0 +1,39 @@
+== repeat 0 ==
+2026-12-19 03:13:58  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-k23-barrier-exit-acquire rank 1: variant=k23_plain_exit num_ctas=3 threads=128 local_experts=32 channels=10 tokens_per_ch=64 n_trials=50000 n_rounds=4 flags=1 device=1
+2026-12-19 03:13:58  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-k23-barrier-exit-acquire rank 0: variant=k23_plain_exit num_ctas=3 threads=128 local_experts=32 channels=10 tokens_per_ch=64 n_trials=50000 n_rounds=4 flags=1 device=0
+2026-12-19 03:14:01  [TileLang:tilelang.jit.kernel:INFO]: TileLang begins to compile kernel `k23_plain_exit` with `out_idx=None`
+2026-12-19 03:14:04  [TileLang:tilelang.jit.kernel:INFO]: TileLang completes to compile kernel `k23_plain_exit`
+deepep-k23-barrier-exit-acquire rank 0: variant=k23_plain_exit trials=200000 peer_cells=6600000 stale_trials=0 stale_cells=0 stale_prior=0 (init=0, prev_trial=0) other=0 self=0 aux=0 first_witness=[-1, -1, -1, -1, -1, -1, -1, -1]
+2026-12-19 03:14:01  [TileLang:tilelang.jit.kernel:INFO]: TileLang begins to compile kernel `k23_plain_exit` with `out_idx=None`
+2026-12-19 03:14:04  [TileLang:tilelang.jit.kernel:INFO]: TileLang completes to compile kernel `k23_plain_exit`
+deepep-k23-barrier-exit-acquire rank 1: variant=k23_plain_exit trials=200000 peer_cells=6600000 stale_trials=0 stale_cells=0 stale_prior=0 (init=0, prev_trial=0) other=0 self=0 aux=0 first_witness=[-1, -1, -1, -1, -1, -1, -1, -1]
+== repeat 1 ==
+2026-12-19 03:14:10  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-k23-barrier-exit-acquire rank 0: variant=k23_plain_exit num_ctas=3 threads=128 local_experts=32 channels=10 tokens_per_ch=64 n_trials=50000 n_rounds=4 flags=1 device=0
+2026-12-19 03:14:10  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-k23-barrier-exit-acquire rank 1: variant=k23_plain_exit num_ctas=3 threads=128 local_experts=32 channels=10 tokens_per_ch=64 n_trials=50000 n_rounds=4 flags=1 device=1
+deepep-k23-barrier-exit-acquire rank 1: variant=k23_plain_exit trials=200000 peer_cells=6600000 stale_trials=0 stale_cells=0 stale_prior=0 (init=0, prev_trial=0) other=0 self=0 aux=0 first_witness=[-1, -1, -1, -1, -1, -1, -1, -1]
+deepep-k23-barrier-exit-acquire rank 0: variant=k23_plain_exit trials=200000 peer_cells=6600000 stale_trials=0 stale_cells=0 stale_prior=0 (init=0, prev_trial=0) other=0 self=0 aux=0 first_witness=[-1, -1, -1, -1, -1, -1, -1, -1]
+== repeat 2 ==
+2026-12-19 03:14:19  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-k23-barrier-exit-acquire rank 1: variant=k23_plain_exit num_ctas=3 threads=128 local_experts=32 channels=10 tokens_per_ch=64 n_trials=50000 n_rounds=4 flags=1 device=1
+2026-12-19 03:14:19  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-k23-barrier-exit-acquire rank 0: variant=k23_plain_exit num_ctas=3 threads=128 local_experts=32 channels=10 tokens_per_ch=64 n_trials=50000 n_rounds=4 flags=1 device=0
+deepep-k23-barrier-exit-acquire rank 1: variant=k23_plain_exit trials=200000 peer_cells=6600000 stale_trials=0 stale_cells=0 stale_prior=0 (init=0, prev_trial=0) other=0 self=0 aux=0 first_witness=[-1, -1, -1, -1, -1, -1, -1, -1]
+deepep-k23-barrier-exit-acquire rank 0: variant=k23_plain_exit trials=200000 peer_cells=6600000 stale_trials=0 stale_cells=0 stale_prior=0 (init=0, prev_trial=0) other=0 self=0 aux=0 first_witness=[-1, -1, -1, -1, -1, -1, -1, -1]
+== repeat 3 ==
+2026-12-19 03:14:29  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-k23-barrier-exit-acquire rank 1: variant=k23_plain_exit num_ctas=3 threads=128 local_experts=32 channels=10 tokens_per_ch=64 n_trials=50000 n_rounds=4 flags=1 device=1
+2026-12-19 03:14:29  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-k23-barrier-exit-acquire rank 0: variant=k23_plain_exit num_ctas=3 threads=128 local_experts=32 channels=10 tokens_per_ch=64 n_trials=50000 n_rounds=4 flags=1 device=0
+deepep-k23-barrier-exit-acquire rank 1: variant=k23_plain_exit trials=200000 peer_cells=6600000 stale_trials=0 stale_cells=0 stale_prior=0 (init=0, prev_trial=0) other=0 self=0 aux=0 first_witness=[-1, -1, -1, -1, -1, -1, -1, -1]
+deepep-k23-barrier-exit-acquire rank 0: variant=k23_plain_exit trials=200000 peer_cells=6600000 stale_trials=0 stale_cells=0 stale_prior=0 (init=0, prev_trial=0) other=0 self=0 aux=0 first_witness=[-1, -1, -1, -1, -1, -1, -1, -1]
+== repeat 4 ==
+2026-12-19 03:14:38  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-k23-barrier-exit-acquire rank 0: variant=k23_plain_exit num_ctas=3 threads=128 local_experts=32 channels=10 tokens_per_ch=64 n_trials=50000 n_rounds=4 flags=1 device=0
+2026-12-19 03:14:38  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+deepep-k23-barrier-exit-acquire rank 1: variant=k23_plain_exit num_ctas=3 threads=128 local_experts=32 channels=10 tokens_per_ch=64 n_trials=50000 n_rounds=4 flags=1 device=1
+deepep-k23-barrier-exit-acquire rank 1: variant=k23_plain_exit trials=200000 peer_cells=6600000 stale_trials=0 stale_cells=0 stale_prior=0 (init=0, prev_trial=0) other=0 self=0 aux=0 first_witness=[-1, -1, -1, -1, -1, -1, -1, -1]
+deepep-k23-barrier-exit-acquire rank 0: variant=k23_plain_exit trials=200000 peer_cells=6600000 stale_trials=0 stale_cells=0 stale_prior=0 (init=0, prev_trial=0) other=0 self=0 aux=0 first_witness=[-1, -1, -1, -1, -1, -1, -1, -1]

@@ -1,0 +1,146 @@
+{
+  "distinct": {
+    "rank0/config": {
+      "7c0fda77fee7c2957ccbe44e49d51bb1a9009a1eacfb40df633f01ceea71a0ed": 5
+    },
+    "rank0/first_witness": {
+      "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1": 5
+    },
+    "rank0/stats": {
+      "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77": 5
+    },
+    "rank0/topology": {
+      "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea": 5
+    },
+    "rank1/config": {
+      "cd646d45e44d5e590813160ea5252df721491d8a6a1cd8f23e567ef4d382131f": 5
+    },
+    "rank1/first_witness": {
+      "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1": 5
+    },
+    "rank1/stats": {
+      "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77": 5
+    },
+    "rank1/topology": {
+      "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a": 5
+    }
+  },
+  "inputs": {},
+  "launcher": "tilescale-deepep",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 5,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "7c0fda77fee7c2957ccbe44e49d51bb1a9009a1eacfb40df633f01ceea71a0ed",
+        "rank0/first_witness": "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1",
+        "rank0/stats": "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "cd646d45e44d5e590813160ea5252df721491d8a6a1cd8f23e567ef4d382131f",
+        "rank1/first_witness": "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1",
+        "rank1/stats": "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 12.691
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "7c0fda77fee7c2957ccbe44e49d51bb1a9009a1eacfb40df633f01ceea71a0ed",
+        "rank0/first_witness": "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1",
+        "rank0/stats": "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "cd646d45e44d5e590813160ea5252df721491d8a6a1cd8f23e567ef4d382131f",
+        "rank1/first_witness": "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1",
+        "rank1/stats": "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.784
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "7c0fda77fee7c2957ccbe44e49d51bb1a9009a1eacfb40df633f01ceea71a0ed",
+        "rank0/first_witness": "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1",
+        "rank0/stats": "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "cd646d45e44d5e590813160ea5252df721491d8a6a1cd8f23e567ef4d382131f",
+        "rank1/first_witness": "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1",
+        "rank1/stats": "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.934
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "7c0fda77fee7c2957ccbe44e49d51bb1a9009a1eacfb40df633f01ceea71a0ed",
+        "rank0/first_witness": "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1",
+        "rank0/stats": "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "cd646d45e44d5e590813160ea5252df721491d8a6a1cd8f23e567ef4d382131f",
+        "rank1/first_witness": "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1",
+        "rank1/stats": "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.283
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/config": "7c0fda77fee7c2957ccbe44e49d51bb1a9009a1eacfb40df633f01ceea71a0ed",
+        "rank0/first_witness": "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1",
+        "rank0/stats": "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77",
+        "rank0/topology": "c2bf7c2ceecc16878b4f9542925c1cf8507ebd02fa5c093e50e780502627c3ea",
+        "rank1/config": "cd646d45e44d5e590813160ea5252df721491d8a6a1cd8f23e567ef4d382131f",
+        "rank1/first_witness": "85a936b3c04ff34883c24a254c16cbbb8e28abfbd52529488fddb7be3e2990b1",
+        "rank1/stats": "98d37ad5dae68c06e03ca544deee51153c1c4715db358eaacc70bdcbfae29b77",
+        "rank1/topology": "d2b1d244300cb5bd76a0f62c073e56cbc476fa8042133a2e4281d403f339e05a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.534
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 47.226
+}
