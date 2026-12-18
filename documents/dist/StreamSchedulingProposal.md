@@ -1,5 +1,7 @@
 # Local stream scheduling · unsigned proposal for #1790
 
+**Signed by the owner on 2026-12-18 (owner list 46 item 2).** The texts below landed in [PrimitiveSources §7](PrimitiveSources.md#7-named-assumptions) A12, A15, A17, A18 and A20 unchanged. This page stays as the package record.
+
 This is a proposal for [PrimitiveSources §7](PrimitiveSources.md#7-named-assumptions). It has no effect on proof obligations. Owner list 39 item 10(e) selected the consolidation. The coordinator must pre-review the exact text before owner signature.
 
 ## 要你看的地方
