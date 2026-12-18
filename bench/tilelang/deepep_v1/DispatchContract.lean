@@ -31,9 +31,9 @@ in the repaired **G2(a) release head-pointer + `scope="sys"` offset-handshake** 
 - **Five single-change kernel-checked negative controls:** each changes exactly one field
   of `repairedVariant`:
   1. `droppedOffsetSyncVariant` (`offsetWait := false`): completing run with `¬ MoEDispatch`
-     (`r0_row2 = 99`) and `DataRace` on `recvOut 0 0`;
+     (`r0_row2 = 99`);
   2. `droppedRoomWaitVariant` (`roomWait := false`): completing run with `¬ MoEDispatch`
-     (`r1_row0 = 13 ≠ 11`) and `DataRace` on `slotAddr 0 1`;
+     (`r1_row0 = 13 ≠ 11`);
   3. `unrepairedHeadModeVariant` (`headMode := .atomic .sys .relaxed`, G2(a)): completing
      run with a concrete cross-rank `DataRace` (`¬ DRF`) on `slotAddr 0 1`;
   4. `unmodifiedOffsetLdVariant` (`offsetLdMode := .atomic .gpu .relaxed`, A7): completing
@@ -5860,7 +5860,7 @@ theorem neg_droppedOffsetSync_breaks_moeDispatch :
 
 -- Neg Control 2 (`droppedRoomWaitVariant`, ONLY `roomWait := false`):
 -- Route `(0, 1)` interleaves `sSlot0, sTail1, rWaitTail1, sSlot1 (overwrites slot 0 1 := 13!), rLdSlot0`:
--- `rLdSlot0` reads `13` instead of `11` AND has a concrete `DataRace` with `sSlot1` on `slotAddr 0 1`!
+-- `rLdSlot0` reads `13` instead of `11`, violating `MoEDispatch`.
 private def neg2Prefix : List Agent :=
   -- senderGroup 0 1: sStartOff (2), sEndOff (2), sSlot0 (2), sTail1 (2) -> 8 steps
   repA 8 (senderGroup 0 1) ++

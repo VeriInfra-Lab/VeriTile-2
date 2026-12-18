@@ -157,7 +157,7 @@ Configuration: `WORLD_SIZE = 2`, `num_sms = 2` (1 channel: even block `0` = send
     `twoRankDispatch_correct`, and all five single-change negative controls — is unconditionally
     kernel-checked (`#axiomsClean` and `#print_trust_assumptions: none`).
   - Rather than relying on compiled `#guard` evaluation of unmemoized tree-DFS `Explore.explore`
-    (which has $> 10^{20}$ interleavings across 8 concurrent singleton-event agents), `ImplementsAll`
+    (which has a very large number of interleavings across 8 concurrent singleton-event agents, not counted), `ImplementsAll`
     and `DRF` are proved directly by induction over arbitrary S4 `Run`s.
 - **Model idealizations in `DispatchContract.lean`:**
   - Post-notify channel state is an explicit start-state precondition (K23/K24 `T.barrier_blocks`
