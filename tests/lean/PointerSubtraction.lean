@@ -1,3 +1,4 @@
+import VeriTile.Interp.CheckedQuotation
 import VeriTile.Triton.DSL
 import VeriTile.Triton.Semantics.Step
 import VeriTile.Meta.StatementAudit
@@ -9,18 +10,18 @@ open VeriTile.Triton
 noncomputable section
 set_option linter.unusedSimpArgs false
 
-def naturalArithmetic (a b : Nat) : ComputeKernel := triton {
+def naturalArithmetic (a b : Nat) (_ordered : b ≤ a) : ComputeKernel := checked_base_triton triton {
   x = $(a) - $(b)
 }
 
-def realArithmetic (a b : ℝ) : ComputeKernel := triton {
+def realArithmetic (a b : ℝ) : ComputeKernel := checked_base_triton triton {
   x = $((a : ℝ)) - $((b : ℝ))
 }
 
 /-- Ordinary subtraction must not be misclassified as a pointer operation. The
 natural difference exists only when the minuend is at least the subtrahend. -/
-theorem natural_subtraction (a b : Nat) :
-    (naturalArithmetic a b).toAlgKernel.body =
+theorem natural_subtraction (a b : Nat) (ordered : b ≤ a) :
+    (naturalArithmetic a b ordered).toAlgKernel.body =
       [.assign .nat [] "x" (.natRequire (.ge .nat .nil (.constNat a) (.constNat b))
         (.sub .nat .nil (.constNat a) (.constNat b)))] := rfl
 
@@ -28,6 +29,7 @@ theorem real_subtraction (a b : ℝ) :
     (realArithmetic a b).toAlgKernel.body =
       [.assign .real [] "x" (.sub .real .nil (.const a) (.const b))] := rfl
 
+/-- Raw entry: the checked entry refuses the signed and pointer-register addresses below (#953). -/
 def kernel (index data : Region .int) : ComputeKernel := triton {
   tl.region index = tl.int32, data = tl.int32
   i = (tl.load(index)).to(tl.int32)
