@@ -1,8 +1,9 @@
 # Optional same-PE delivery order for non-blocking puts
 
-Unsigned text for [#1799](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1799).
-Owner list 39 item 11 keeps D1 as the default. The proposed reading requires
-a separate signature. No entry here registers an assumption or changes a rule.
+This file records the reviewed package for [#1799](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1799).
+Owner list 45 item 14 (甲) covers the text and both K6 definitions below.
+[Registry entry A25](PrimitiveSources.md#a25-fenced_nbi_delivery_before_same_pe_update)
+is optional. Owner list 39 item 11 keeps D1 as the default.
 
 ## The documentation discrepancy
 
@@ -12,7 +13,7 @@ a separate signature. No entry here registers an assumption or changes a rule.
 | Class | `undocumented reliance` (D1), under the [#1709 classification](../TargetLedger.md). The reliance is on the stronger guarantee. |
 | Positive evidence | [E-NV1](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/ordering.html#nvshmem-fence) covers “All operations on symmetric data objects” to a given PE. The ordering table marks the non-blocking put in the Fence column (E-NV3). |
 | Conflicting evidence | [E-NV3, L-NV10](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/mem-model.html) says “Non-blocking operations are not ordered by calls to nvshmem_fence.” The next sentence points to quiet. |
-| Consequence | In [LIT-c05](LitmusTable.md), under D1 a reader can observe the signal without a delivery guarantee for the payload. Under the proposed reading, the same issuer orders delivery before its signal on the target PE. The reader still needs a matching wait with the required visibility. |
+| Consequence | In [LIT-c05](LitmusTable.md), under D1 a reader can observe the signal without a delivery guarantee for the payload. Under A25, the same issuer orders delivery before its signal on the target PE. The reader still needs a matching wait with the required visibility. |
 
 Owner list 43 item 17(b) (2026-12-17, [coordinator
 record](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1#issuecomment-7803499654))
@@ -26,9 +27,9 @@ internal disagreement. Do not count a model
 counterexample on an original kernel or an observed GPU failure from this
 evidence.
 
-## Proposed registry entry
+## Registry entry A25
 
-| Field | Draft |
+| Field | Record |
 |---|---|
 | Name | `fenced_nbi_delivery_before_same_pe_update` |
 | Class | Semantic source, optional |
@@ -38,14 +39,13 @@ evidence.
 
 An opt-in reading of a same-thread NVSHMEM sequence at the version-of-record 3.6.5. Consider a non-blocking put P, a call F to nvshmem_fence, and a later update U to a symmetric data object. For a CTA-collective put or fence, each participating thread counts as an issuer of that operation under D4 and D7. Participation must be established at the particular put and fence occurrences. If the same issuing thread posts P before F and U after F, and P and U target the same PE, then P's delivery at that PE precedes the effect of U there. This includes an update by signal_op. The ordering concerns delivery at that PE only. In the K6 model a put targets one PE and the whole transfer is delivered as a unit. F need not complete P before returning. This premise supplies no edge between issuing threads, no CTA barrier, no remote reader acquire, no ordering to another PE and no guarantee of progress.
 
-The proposed registration attaches once to the existing transparent
+A25 attaches once to the existing transparent
 history predicate in [the K6 client](../../bench/dist/K6FenceReading.lean).
 Its full name is
 `VeriTile.Bench.K6FenceReading.fenced_nbi_delivery_before_same_pe_update`.
-At signing, replace the draft metadata on that predicate with the signed
-metadata. Do not introduce a second constant or trust entry with this name.
+The attribute on this predicate is the only registration for A25.
 
-The proposed scope includes the text above and both definitions below.
+The approved scope includes the text above and both definitions below.
 Their namespace is `VeriTile.Bench.K6FenceReading`. The first hash covers
 the elaborated type and the second covers the definition including its body.
 
@@ -54,7 +54,10 @@ the elaborated type and the second covers the definition including its body.
 | `fenced_nbi_delivery_before_same_pe_update` | `87b1328317fd9f0ae7448bcff49d087dcc49992b865bc1b58db63394cefa944c` | `78baa5423dec0a2707a339c4d16e6b8b488630e3b803a4771f6f66ee7e6689e4` |
 | `Participates` | `30d46135a6ca2cb2f9b8ff5cbbddc1732895571f3f6b46c3ac8f5de2fb357f42` | `7a308f84a27c090165cfaffb4b7a13dd7df899fb65b4c7ee96629bac3f54dc5b` |
 
-The owner may instead sign the text alone and leave the K6 interpretation unsigned.
+The [registry checker](../../scripts/check_registry_affected_kernels.py)
+also pins the UTF-8 source of both declarations, from `def` through the last
+token of the body. These source hashes are separate from the elaborated
+hashes above and need no Lean build.
 
 ## Proposed DL-21 and K6 wording
 
@@ -71,11 +74,11 @@ the equality-wait hazard on reuse, the FP8 column mask, or any D3 claim.
 
 Import `bench.dist.K6FenceReading`. The production interface in
 `VeriTile.Bench.K6FenceReading` takes
-`fenced_nbi_delivery_before_same_pe_update h` explicitly. This unsigned
-predicate checks all matching NBI put, fence and elected SET triples in
+`fenced_nbi_delivery_before_same_pe_update h` explicitly. This predicate
+checks all matching NBI put, fence and elected SET triples in
 `h`. It requires delivery at the target PE before SET with the issue
 index as the delivery ticket. There is no separate untagged order premise.
-The module attaches draft metadata for itself and importing clients.
+The module registers it once as A25 for itself and importing clients.
 The built-in registry stays unchanged.
 
 The CTA initiates the put and emits the fence. Thread zero signals.
