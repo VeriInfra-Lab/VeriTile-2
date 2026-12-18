@@ -3,8 +3,12 @@ import VeriTile.TileLang.Ops.Cells
 /-! A5.3 (#97) and A5.3-b (#1548). The contract and builder of `T.gemm`, parametric in a support
 predicate.
 
-UNSIGNED: the declarations of this file await the A5.3 sign-off (#97; owner decision of
-2026-12-10 on #95: P95-2 (b), S2 (a); Option (b) of Q97-1 in #1548).
+Signed by the owner on 2026-12-18 (A5.3, #97, owner list 48 item 3; owner decision of
+2026-12-10 on #95: P95-2 (b), S2 (a); Option (b) of Q97-1 in #1548): the ten theorems whose
+docstrings begin "Signed", and the definitions from `GemmSupport` to `gemmContract` through
+their definition closure (docstrings beginning "Frozen"). Not signed: the builder section, from
+`evalIndexInt` to `gemmBuilder_ok`, so the allocated shapes that `gemmBuilder` passes to the
+contract are not signed either.
 
 `gemmContract support agent A B C allocA allocB allocC transA transB clearAccum` is the meaning of
 `T.gemm(A, B, C, transpose_A, transpose_B, policy, clear_accum)` on resolved operands, run by
@@ -40,9 +44,10 @@ a buffer name `X` resolves to `(buf, buf.extents)`, and a slice `X[...]` resolve
 scalar bindings (no memory reads) via `Region.select` to `(sliced, gemmAllocShape buf.axes subs)`,
 dropping point-indexed axes of extent 1 (so a `[1, 2, 2]` fragment indexed as `C3[0, :, :]` is
 admitted as at the pin, while a point index on an axis of extent `> 1` or a prefix slice
-`C_big[0:2, :]` still fails `Region.isFull`). A valid slice of a fragment therefore builds
-`ok (gemmContract ...)` and reaches `gemmContract`, where `gemmContract_partial_fragment_fails`
-refuses it.
+`C_big[0:2, :]` still fails `Region.isFull`; a point index on a non-leading unit axis is
+admitted, although the pinned `_gemm_dense_slots` refuses it). A valid slice of a fragment
+therefore builds `ok (gemmContract ...)` and reaches `gemmContract`, where
+`gemmContract_partial_fragment_fails` refuses it.
 
 The effect writes each element of `C`: `C[m, n] := A[m, :] · B[:, n]` when `clear_accum`, and
 `C[m, n] := C[m, n] + A[m, :] · B[:, n]` otherwise, with `A[m, k]` read at `[k, m]` under
@@ -59,26 +64,26 @@ open VeriTile.Triton (MemCell TileDType)
 namespace Ops
 open Expr
 
-/-- UNSIGNED. A5.3 (#97). A GEMM support predicate on the operand regions `A`, `B` and `C`
+/-- Frozen (A5.3, #97). A GEMM support predicate on the operand regions `A`, `B` and `C`
 and on `transpose_A` and `transpose_B` (S2 (a)). -/
 abbrev GemmSupport := Region → Region → Region → Bool → Bool → Bool
 
-/-- UNSIGNED. A5.3 (#97). A shared or fragment space. -/
+/-- Frozen (A5.3, #97). A shared or fragment space. -/
 def tileSpace : Space → Bool
   | .shared _ | .fragment _ => true
   | _ => false
 
-/-- UNSIGNED. A5.3 (#97). A fragment space. -/
+/-- Frozen (A5.3, #97). A fragment space. -/
 def fragmentSpace : Space → Bool
   | .fragment _ => true
   | _ => false
 
-/-- UNSIGNED. A5.3 (#97). A shared space. -/
+/-- Frozen (A5.3, #97). A shared space. -/
 def sharedSpace : Space → Bool
   | .shared _ => true
   | _ => false
 
-/-- UNSIGNED. A5.3 (#97). The dtype rows `(A, B, C)` the contract admits: `float16` inputs with
+/-- Frozen (A5.3, #97). The dtype rows `(A, B, C)` the contract admits: `float16` inputs with
 a `float16` or `float32` accumulator, `bfloat16` inputs with a `float32` accumulator, and
 `float32` inputs with a `float32` accumulator. They are a subset of the dtypes of the pinned
 MMA generator (`tilelang/cuda/intrinsics/macro/mma_macro_generator.py:57-74`), which runs
@@ -87,7 +92,7 @@ def gemmDTypes : TileDType → TileDType → TileDType → Bool
   | .fp16, .fp16, .fp16 | .fp16, .fp16, .fp32 | .bf16, .bf16, .fp32 | .fp32, .fp32, .fp32 => true
   | _, _, _ => false
 
-/-- UNSIGNED. A5.3 (#97). `(M, N, K)` of rank-2 operands whose shapes agree: `A` is `M × K`
+/-- Frozen (A5.3, #97). `(M, N, K)` of rank-2 operands whose shapes agree: `A` is `M × K`
 (`K × M` under `transpose_A`), `B` is `K × N` (`N × K` under `transpose_B`) and `C` is
 `M × N`. -/
 def gemmDims? (A B C : Region) (transA transB : Bool) : Option (Nat × Nat × Nat) :=
@@ -99,20 +104,20 @@ def gemmDims? (A B C : Region) (transA transB : Bool) : Option (Nat × Nat × Na
     then some (m, n, if transA then a₀ else a₁) else none
   | _, _, _ => none
 
-/-- UNSIGNED. A5.3 (#97). The cell of `A[m, k]`. -/
+/-- Frozen (A5.3, #97). The cell of `A[m, k]`. -/
 def gemmA (A : Region) (transA : Bool) (m k : Nat) : Addr :=
   if transA then A.addrAt [k, m] else A.addrAt [m, k]
 
-/-- UNSIGNED. A5.3 (#97). The cell of `B[k, n]`. -/
+/-- Frozen (A5.3, #97). The cell of `B[k, n]`. -/
 def gemmB (B : Region) (transB : Bool) (k n : Nat) : Addr :=
   if transB then B.addrAt [n, k] else B.addrAt [k, n]
 
-/-- UNSIGNED. A5.3 (#97). The real value of a float cell; `⊥` for every other cell. -/
+/-- Frozen (A5.3, #97). The real value of a float cell; `⊥` for every other cell. -/
 def realValue : MemCell → WithBot ℝ
   | ⟨.real, v⟩ | ⟨.fp32, v⟩ | ⟨.fp16, v⟩ | ⟨.bf16, v⟩ | ⟨.f8e4, v⟩ | ⟨.f8e5, v⟩ => v
   | _ => ⊥
 
-/-- UNSIGNED. A5.3 (#97). The cell of float dtype `d` holding `v` (`real` for a dtype that is
+/-- Frozen (A5.3, #97). The cell of float dtype `d` holding `v` (`real` for a dtype that is
 not a GEMM accumulator). -/
 def accumCell : TileDType → WithBot ℝ → MemCell
   | .fp16, v => ⟨.fp16, v⟩
@@ -120,30 +125,30 @@ def accumCell : TileDType → WithBot ℝ → MemCell
   | .fp32, v => ⟨.fp32, v⟩
   | _, v => ⟨.real, v⟩
 
-/-- UNSIGNED. A5.3 (#97). The product of two values; `⊥` if either is `⊥`. -/
+/-- Frozen (A5.3, #97). The product of two values; `⊥` if either is `⊥`. -/
 def wmul (x y : WithBot ℝ) : WithBot ℝ := Option.map₂ (· * ·) x y
 
-/-- UNSIGNED. A5.3 (#97). `Σ k < K, A[m, k] * B[k, n]` in state `σ`, in the order `k = 0, 1, …`
+/-- Frozen (A5.3, #97). `Σ k < K, A[m, k] * B[k, n]` in state `σ`, in the order `k = 0, 1, …`
 (the order does not matter for real numbers; `⊥` in any summand gives `⊥`). -/
 noncomputable def gemmDot (A B : Region) (transA transB : Bool) (K m n : Nat) (σ : DistState) :
     WithBot ℝ :=
   ((List.range K).map fun k =>
     wmul (realValue (σ.cell (gemmA A transA m k))) (realValue (σ.cell (gemmB B transB k n)))).sum
 
-/-- UNSIGNED. A5.3 (#97). The new content of `C[m, n]`. -/
+/-- Frozen (A5.3, #97). The new content of `C[m, n]`. -/
 noncomputable def gemmValue (A B C : Region) (transA transB clearAccum : Bool) (K m n : Nat)
     (σ : DistState) : MemCell :=
   accumCell C.dtype
     ((if clearAccum then 0 else realValue (σ.cell (C.addrAt [m, n]))) +
       gemmDot A B transA transB K m n σ)
 
-/-- UNSIGNED. A5.3 (#97). The CTA owning a GEMM operand: the shared memory or the fragments
+/-- Frozen (A5.3, #97). The CTA owning a GEMM operand: the shared memory or the fragments
 of CTA `c`. -/
 def ownTile (c : Cta) : Space → Bool
   | .shared c' | .fragment c' => c' == c
   | _ => false
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). The precondition of a GEMM, as a decidable test
+/-- Frozen (A5.3, #97; A5.3-b, #1548). The precondition of a GEMM, as a decidable test
 (see the module docstring). `allocA`, `allocB` and `allocC` are the allocated buffer shapes of the
 backing buffers of `A`, `B` and `C`. -/
 def gemmAdmits (support : GemmSupport) (agent : Agent) (A B C : Region)
@@ -161,11 +166,11 @@ def gemmAdmits (support : GemmSupport) (agent : Agent) (A B C : Region)
   C.addrs.all (fun p => !A.addrs.contains p && !B.addrs.contains p) &&
   decide C.addrs.Nodup
 
-/-- UNSIGNED. A5.3 (#97). `K` of admitted operands. -/
+/-- Frozen (A5.3, #97). `K` of admitted operands. -/
 def gemmK (A B C : Region) (transA transB : Bool) : Nat :=
   ((gemmDims? A B C transA transB).map (·.2.2)).getD 0
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). The contract of
+/-- Frozen (A5.3, #97; A5.3-b, #1548). The contract of
 `T.gemm(A, B, C, transpose_A, transpose_B, policy, clear_accum)` on resolved operands,
 parametric in the support predicate. `allocA`, `allocB` and `allocC` are the allocated shapes of
 the backing buffers of `A`, `B` and `C`. `policy` selects an instruction and is not an operand of
@@ -221,7 +226,7 @@ private theorem mem_cells_of {r : Region} {idx : List Nat} (h : inBounds idx r.e
     r.addrAt idx ∈ r.cells :=
   mem_cells.2 (List.mem_map.2 ⟨idx, mem_indices.2 h, rfl⟩)
 
-/-- UNSIGNED. A5.3 (#97). The shapes `gemmDims?` accepts. -/
+/-- Signed (A5.3, #97). The shapes `gemmDims?` accepts. -/
 theorem gemmDims?_eq_some {A B C : Region} {transA transB : Bool} {M N K : Nat} :
     gemmDims? A B C transA transB = some (M, N, K) ↔
       C.extents = [M, N] ∧ A.extents = (if transA then [K, M] else [M, K]) ∧
@@ -264,7 +269,7 @@ private theorem gemmValue_congr {A B C : Region} {transA transB clearAccum : Boo
       rw [hA k (List.mem_range.1 hk), hB k (List.mem_range.1 hk)]
   simp only [gemmValue, gemmDot, hC, hsum]
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). The GEMM contract has sound footprints for every support
+/-- Signed (A5.3, #97; A5.3-b, #1548). The GEMM contract has sound footprints for every support
 predicate. -/
 theorem gemmContract_sound (support : GemmSupport) (agent : Agent) (A B C : Region)
     (allocA allocB allocC : List Nat) (transA transB clearAccum : Bool) :
@@ -291,7 +296,7 @@ theorem gemmContract_sound (support : GemmSupport) (agent : Agent) (A B C : Regi
   rw [gemmK_eq hd]
   exact gemmValue_congr (hag _ hCm) (fun k hk => hag _ (hAk k hk)) (fun k hk => hag _ (hBk k hk))
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). A GEMM succeeds exactly when its precondition holds. -/
+/-- Signed (A5.3, #97; A5.3-b, #1548). A GEMM succeeds exactly when its precondition holds. -/
 theorem gemmContract_run_isSome (support : GemmSupport) (agent : Agent) (A B C : Region)
     (allocA allocB allocC : List Nat) (transA transB clearAccum : Bool) (σ : DistState) :
     ((gemmContract support agent A B C allocA allocB allocC transA transB clearAccum).run σ).isSome =
@@ -299,7 +304,7 @@ theorem gemmContract_run_isSome (support : GemmSupport) (agent : Agent) (A B C :
   cases h : gemmAdmits support agent A B C allocA allocB allocC transA transB <;>
     simp [Contract.run, gemmContract, Contract.update, h]
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). After a GEMM with dimensions `(M, N, K)`, each element
+/-- Signed (A5.3, #97; A5.3-b, #1548). After a GEMM with dimensions `(M, N, K)`, each element
 `C[m, n]` holds `Σ k < K, A[m, k] * B[k, n]` (`gemmDot`), plus its old content unless
 `clear_accum`, as a real number in a cell of `C`'s dtype. -/
 theorem gemmContract_read {support : GemmSupport} {agent : Agent} {A B C : Region}
@@ -321,7 +326,7 @@ theorem gemmContract_read {support : GemmSupport} {agent : Agent} {A B C : Regio
   rw [gemmK_eq hd]
   rfl
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). A GEMM the support predicate rejects fails. -/
+/-- Signed (A5.3, #97; A5.3-b, #1548). A GEMM the support predicate rejects fails. -/
 theorem gemmContract_unsupported_fails {support : GemmSupport} (agent : Agent)
     {A B C : Region} (allocA allocB allocC : List Nat) {transA transB : Bool} (clearAccum : Bool)
     (h : support A B C transA transB = false) (σ : DistState) :
@@ -330,7 +335,7 @@ theorem gemmContract_unsupported_fails {support : GemmSupport} (agent : Agent)
   intro hpre
   simp [(admits_spec hpre).1] at h
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). A GEMM with `A` or `B` outside shared and fragment
+/-- Signed (A5.3, #97; A5.3-b, #1548). A GEMM with `A` or `B` outside shared and fragment
 memory, or `C` outside fragment memory, fails. -/
 theorem gemmContract_space_fails (support : GemmSupport) (agent : Agent) {A B C : Region}
     (allocA allocB allocC : List Nat) (transA transB clearAccum : Bool)
@@ -341,7 +346,7 @@ theorem gemmContract_space_fails (support : GemmSupport) (agent : Agent) {A B C 
   intro hpre
   simp [(admits_spec hpre).2.1] at h
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). A GEMM writes only cells of `C`. -/
+/-- Signed (A5.3, #97; A5.3-b, #1548). A GEMM writes only cells of `C`. -/
 theorem gemmContract_writes_subset (support : GemmSupport) (agent : Agent) (A B C : Region)
     (allocA allocB allocC : List Nat) (transA transB clearAccum : Bool) (σ : DistState) :
     (gemmContract support agent A B C allocA allocB allocC transA transB clearAccum).writes σ ⊆
@@ -350,7 +355,7 @@ theorem gemmContract_writes_subset (support : GemmSupport) (agent : Agent) (A B 
   obtain ⟨j, hj, rfl⟩ := List.mem_map.1 hp
   exact mem_cells_of (mem_indices.1 hj)
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). A GEMM run by an agent that is not in a CTA (a whole
+/-- Signed (A5.3, #97; A5.3-b, #1548). A GEMM run by an agent that is not in a CTA (a whole
 rank), or with `A`, `B` or `C` outside the shared memory and fragments of the agent's CTA,
 fails. -/
 theorem gemmContract_foreign_fails (support : GemmSupport) (agent : Agent) {A B C : Region}
@@ -364,7 +369,7 @@ theorem gemmContract_foreign_fails (support : GemmSupport) (agent : Agent) {A B 
   obtain ⟨-, -, ⟨c, hc, ha, hb, hC⟩, -⟩ := admits_spec hpre
   rcases h c hc with h | h | h <;> simp_all
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). A GEMM with a fragment operand that is not a full region
+/-- Signed (A5.3, #97; A5.3-b, #1548). A GEMM with a fragment operand that is not a full region
 of its allocated buffer (`Region.isFull`, matching pinned `is_full_region`) fails, including
 prefix slices `X[0:k, :]` with `k < allocShape[0]`. Shared slices are not refused by this check. -/
 theorem gemmContract_partial_fragment_fails (support : GemmSupport) (agent : Agent)
@@ -378,7 +383,7 @@ theorem gemmContract_partial_fragment_fails (support : GemmSupport) (agent : Age
   cases hA : fragmentSpace A.base.space <;> cases hB : fragmentSpace B.base.space <;>
     simp_all
 
-/-- UNSIGNED. A5.3 (#97), A5.3-b (#1548). A GEMM whose `C` shares a cell with `A` or `B` fails. -/
+/-- Signed (A5.3, #97; A5.3-b, #1548). A GEMM whose `C` shares a cell with `A` or `B` fails. -/
 theorem gemmContract_overlap_fails (support : GemmSupport) (agent : Agent) {A B C : Region}
     (allocA allocB allocC : List Nat) (transA transB clearAccum : Bool)
     (h : (C.cells ∩ (A.cells ∪ B.cells)).Nonempty) (σ : DistState) :
@@ -434,9 +439,15 @@ def evalSubscripts (names : List (Name × Scalar)) : List Index → Except Strin
     return .range i j :: (← evalSubscripts names xs)
 
 /-- UNSIGNED. A5.3-b (#1548). Effective allocated shape after a subscript list: drops axes
-point-indexed at extent 1 (matching pinned `_gemm_dense_slots` / `is_full_region`, where a unit
-axis indexed at `0` covers `[0:1]` of extent `1`), and keeps all other axes so a point index on
-an axis of extent `> 1` still fails `Region.isFull`. -/
+point-indexed at extent 1 and keeps all other axes, so a point index on an axis of extent `> 1`
+fails `Region.isFull`. For fullness this matches pinned `is_full_region`, where a unit axis
+indexed at `0` covers `[0:1]` of extent `1`. It does not model the rank rule of pinned
+`_gemm_dense_slots` (`tilelang/language/gemm_op.py:70-75`), which requires every axis but the
+last two of the operand's region to have extent 1: the two rules differ in both directions. A
+point index on a non-leading unit axis (`C_mid[:, 0, :]` of a `[2, 1, 2]` fragment) is dropped
+here and the call is admitted, while the pin refuses it; a range on a leading unit axis
+(`C_unit[0:1, :, :]` of a `[1, 2, 2]` fragment) is kept, so the operand has rank 3 and the call
+is refused, while the pin admits it. -/
 def gemmAllocShape (axes : List Axis) (subs : List Subscript) : List Nat :=
   (axes.zip subs).filterMap fun (ax, sub) =>
     match sub with
