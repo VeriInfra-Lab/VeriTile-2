@@ -2,7 +2,8 @@ import VeriTile.TileLang.Ops.Gemm
 
 /-! A5.3 (#97). The conservative GEMM support predicate.
 
-UNSIGNED: awaits the A5.3 sign-off (#97).
+Signed by the owner on 2026-12-18 (A5.3, #97, owner list 48 item 3): `supportConservative_iff`,
+and `supportConservative` through its definition closure.
 
 `supportConservative` admits `A` and `B` both in shared memory (ss), and `A` in a fragment
 with `B` in shared memory without `transpose_A` (rs). It rejects sr, rr and rs with
@@ -12,13 +13,13 @@ precondition. A5.4 (#98) defines the second predicate from the first GPU batch. 
 namespace VeriTile.TileLang.Ops
 open VeriTile.Dist Expr
 
-/-- UNSIGNED. A5.3 (#97). The conservative support predicate: ss, and rs without
+/-- Frozen (A5.3, #97). The conservative support predicate: ss, and rs without
 `transpose_A`. -/
 def supportConservative : GemmSupport := fun A B _ transA _ =>
   (sharedSpace A.base.space && sharedSpace B.base.space) ||
     (fragmentSpace A.base.space && sharedSpace B.base.space && !transA)
 
-/-- UNSIGNED. A5.3 (#97). The conservative predicate admits ss, and rs without `transpose_A`;
+/-- Signed (A5.3, #97). The conservative predicate admits ss, and rs without `transpose_A`;
 it rejects sr, rr and rs with `transpose_A` (s: shared, r: fragment; `A` first). -/
 theorem supportConservative_iff (A B C : Region) (transA transB : Bool) :
     supportConservative A B C transA transB = true ↔
