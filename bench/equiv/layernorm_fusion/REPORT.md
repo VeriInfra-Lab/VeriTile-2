@@ -39,12 +39,13 @@ are outside this result.
 ## Witness and negative control
 
 [Client.lean](Client.lean) applies the result to the original kernel
-definitions. With width 2, stride 3, rows [−1, 1] and [2, 0], constant γ = 2,
-β = 3, ε = 3 and exact rounding, both launches write [2, 4] and [4, 2] and
-preserve the sentinel 9 at offset 2. `missing_epsilon` substitutes ε = 0
-in the fused source only. The first cell becomes 1 instead of 2, ruling out
-whole-grid equivalence on that input. The exact model and positive variance
-make this a numerical mismatch independent of division by zero or rounding.
+definitions. With width 2, stride 3, rows [−1, 1] and [2, 0], non-constant
+per-column γ = [2, 4] and β = [3, 5], ε = 3 and exact rounding, both launches
+write [2, 7] and [4, 3] and preserve the sentinel 9 at offset 2.
+`missing_epsilon` substitutes ε = 0 in the fused source only. The first cell
+becomes 1 instead of 2, ruling out whole-grid equivalence on that input. The
+exact model and positive variance make this a numerical mismatch independent
+of division by zero or rounding.
 
 ## Reproduction and GPU boundary
 

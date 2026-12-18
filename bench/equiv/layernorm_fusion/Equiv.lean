@@ -66,14 +66,24 @@ theorem layernorm_grid (R : RoundingModel) (M : Nat) (hn : 0 < N)
     cases hb
     exact (vx j).trans (vy j).symm
 
-/-- Two nonconstant rows with a padding cell between them. The initial
-output and padding are real-valued sentinels, distinct from BF16 outputs. -/
+/-- Two nonconstant rows with a padding cell between them and non-constant
+per-column affine weights `γ = [2, 4]`, `β = [3, 5]`. The initial output and
+padding are real-valued sentinels, distinct from BF16 outputs. -/
 def fixture : BlockState :=
   { (default : BlockState) with
     mem := fun r n => MemCell.real
       (if r = "x" then
          if n = 0 then -1 else if n = 1 then 1 else if n = 3 then 2 else 0
-       else if r = "γ" then 2 else if r = "β" then 3 else 9) }
+       else if r = "γ" then
+         if n = 0 then 2 else if n = 1 then 4 else 0
+       else if r = "β" then
+         if n = 0 then 3 else if n = 1 then 5 else 0
+       else 9) }
+
+/-- Expected BF16 values for `fixture` at `ε = 3`: row 0 is `[2, 7]`, row 1 is `[4, 3]`. -/
+def fixtureExpected (r j : Fin 2) : ℝ :=
+  if r.val = 0 then (if j.val = 0 then 2 else 7)
+  else (if j.val = 0 then 4 else 3)
 
 def atRow (r : Fin 2) : GridIndex (rows 2) := fun a =>
   ⟨r.val, by
@@ -86,7 +96,8 @@ def bf (v : ℝ) : MemCell := MemCell.of .bf16 (FloatDType.bf16.ofReal v)
 
 private theorem fixture_output (ε : ℝ) (r j : Fin 2) :
     outputCell .triv 2 3 ε (fixture.withGridIndex (atRow r)) j =
-      bf ((if r = j then -1 else 1) / Real.sqrt (1 + ε) * 2 + 3) := by
+      bf ((if r = j then -1 else 1) / Real.sqrt (1 + ε) *
+        (if j.val = 0 then 2 else 4) + (if j.val = 0 then 3 else 5)) := by
   fin_cases r <;> fin_cases j <;>
     norm_num [outputCell, twoPassS, twoPassMean, Fin.sum_univ_two, BlockState.readMem,
       fixture, BlockState.withGridIndex, BlockState.withNumPids, BlockState.withPids,
@@ -94,11 +105,12 @@ private theorem fixture_output (ε : ℝ) (r j : Fin 2) :
       show "γ" ≠ "x" by decide, show "β" ≠ "x" by decide, show "β" ≠ "γ" by decide,
       RoundingModel.triv, bf]
 
-/-- With ε = 3 the two rows yield [2,4] and [4,2]. Both kernels actually
-run in every order and the padding cell keeps its sentinel. -/
+/-- With `ε = 3`, `γ = [2, 4]`, and `β = [3, 5]`, the two rows yield `[2, 7]`
+and `[4, 3]`. Both kernels actually run in every order and the padding cell
+keeps its sentinel. -/
 theorem fixture_readback (online : Bool) (o : BlockOrder (.grid (rows 2))) :
     ∃ f, runPartition .triv (algorithm online 2 3 3) o fixture = some f ∧
-      (∀ r j : Fin 2, observe 2 2 3 f.mem (atRow r) j = bf (if r = j then 2 else 4)) ∧
+      (∀ r j : Fin 2, observe 2 2 3 f.mem (atRow r) j = bf (fixtureExpected r j)) ∧
       f.mem "y" 2 = MemCell.real 9 := by
   obtain ⟨f, run⟩ := all_orders .triv online 2 (by decide : 0 < 2) (by decide) 3 3 fixture o
   have cells := grid_readback .triv online (by decide) (by decide) (by decide) 3 fixture o run
@@ -106,7 +118,7 @@ theorem fixture_readback (online : Bool) (o : BlockOrder (.grid (rows 2))) :
   · rw [cells.1, fixture_output]
     have sqrt4 : Real.sqrt 4 = 2 := by
       rw [show (4 : ℝ) = 2^2 by norm_num, Real.sqrt_sq (by norm_num)]
-    split <;> norm_num [sqrt4]
+    fin_cases r <;> fin_cases j <;> norm_num [fixtureExpected, sqrt4]
   · rw [cells.2]
     · simp [fixture]
     · rintro i ⟨j, eq⟩
@@ -130,7 +142,7 @@ theorem missing_epsilon :
     change some (some x) = some (some y) at cells
     exact Option.some.inj (Option.some.inj cells)
   have mismatch := inj wrong
-  norm_num at mismatch
+  norm_num [fixtureExpected] at mismatch
 
 #axiomsClean grid_readback
 #axiomsClean layernorm_grid

@@ -64,13 +64,22 @@ selected from the [K-N.1 kernel map](../../../documents/nanogpt/KernelMap.md):
 | `pair2_ordinary_launch_equiv` | Pair 2 `TwoPassOrdinaryLaunch` vs `Kernel.GridLaunchedOrdinary` cell-for-cell agreement, direct link to `linearResidualSpec`, and frame preservation |
 | `neg_pair1_dropped_gelu_not_equiv` | Negative control 1A: dropping GELU breaks both `GridEquiv` and `TwoPassOutput ↔ GridOutput` on concrete 2×2×2 `witnessState` |
 | `neg_pair2_dropped_residual_not_equiv` | Negative control 2A: dropping residual add breaks both `GridEquiv` and `TwoPassOutput ↔ GridOutput` on concrete 2×2×2 `witnessState` |
-| `neg_pair1_tanh_gelu_not_equiv` | Negative control 1B: substituting cubic-tanh GELU epilogue breaks whole-grid equivalence against exact-erf GELU (reusing `GELU.tanh_not_exact` and `GELU.pytorch_tanh_not_exact`) |
+| `neg_pair1_tanh_gelu_not_equiv` | Negative control 1B: substituting cubic-tanh GELU epilogue breaks whole-grid equivalence against exact-erf GELU on the explicit concrete counterexample state `tanhCounterexampleState` (`z₀ = 7`), alongside `GELU.pytorch_tanh_not_exact` |
 
 Every headline and public client theorem passes `#axiomsClean` (standard Lean
 axioms only) and `#guard_msgs in #print_trust_assumptions` (`none`).
 
 ## Scope and Claim Boundary
 
+- **Single-tile `K`-reduction limit (`inputs ≤ block`):** Both the baseline
+  `linearToScratch` pass (reusing `VeriTile.NanoGPT.Linear.Triton.dot`) and the
+  fused kernels reduce the inner dimension in a single masked vector tile
+  `tl.arange(0, block)` with **no `K` loop**. Consequently, the mathematical
+  specification links (`linearVal_eq_forward`, `pair1_ordinary_launch_equiv`,
+  `pair2_ordinary_launch_equiv`) require `inputs ≤ block`, which means
+  `block ≥ n_embd` (for `MLP.c_fc`, e.g. `≥ 768` at GPT-2 small) or
+  `block ≥ 4·n_embd` (for `MLP.c_proj`, e.g. `≥ 3072` at GPT-2 small) at
+  nanoGPT sizes, rather than iterating over a `K` loop with smaller `BLOCK_K`.
 - **Real-arithmetic semantics (`RoundingModel.triv` / `.eraseDType`):** All
   equivalence theorems are proved under exact real-arithmetic Triton semantics.
   IEEE-754 floating-point rounding and precision divergence between fused and
