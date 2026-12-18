@@ -1151,7 +1151,7 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "Lean negative theorems alongside the hardware evidence. Non-race out-of-bounds write defect (no pair "
                 "of racing CTAs; the single program `pid = m / BM` writes outside `out_scale`). The store lands in a "
                 "harness-allocated guard region (no claim of live-data corruption under the upstream host's own "
-                "allocation); tutorial default call site (`T04:629-630`) uses `m = 64` (a multiple of 16), masking the bug."
+                "allocation); tutorial default call site (`T04:629-630`) uses `m = 64` (a multiple of 16), masking the defect."
             ),
         },
         {
