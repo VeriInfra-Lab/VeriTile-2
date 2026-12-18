@@ -1,0 +1,20 @@
+{
+  "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+  "modules": {
+    "tilelang": "faea89e88a773db9d5debb33d5394ba75f8ed2fe7e625c22c0b28cc104140b35",
+    "tilelang.jit": "acef91b62ac0f6e4a2056bd4294dc91a89167856b1044e2e139d200837a60748",
+    "tilelang.distributed": "3b7eb5f56d67abf4ffa1245ed440309266e3e8c8a703fbf5ab1aae8925792688",
+    "tilelang.distributed.utils": "fa93ad29e14fb7ee609f87b90144d98ceae019a054034c8e3d45eab57754f314",
+    "tilelang.utils.allocator": "813bc8bc86aaa66d781b650c4d22cfc7204dde8df9aba43e285894c93f29c301",
+    "tilelang.utils.tensor": "8a71b5bf88e04de3407fd96a3b67c5bce4468cc32cf0eb4bf32c1157f626999c",
+    "tilelang.language": "3580e5704cf1e326b23eec4c6d399c14b6ba3f7932461c44c109fd5095d9f419",
+    "tilelang.language.builtin": "db3a95f31427f8c13e5a4d83ed6076fa4f57514ccb072976a4c1965de79e2d88",
+    "tilelang.language.distributed": "e04259d1dcaec5f3e5416596a360dce727875f2c6fdeb696951fe367311450bb",
+    "tilelang.language.distributed.common": "ebf65feceb15228118cf2f2cc074535bc33b74357eeb7ee712dc4cac01472d53"
+  },
+  "checkout_files": {
+    "src/tl_templates/cuda/sync.h": "2e582f954447acefdedacabeffe035f859c55e4ed2210e093f421e054009edbf",
+    "src/tl_templates/cuda/ldst.h": "0f0a0d5d9a964422b7c22e5333234fd6737cd0fd20524c1c5bd226b18a78da2e",
+    "examples/distributed/deepseek_deepep/intranode/dispatch.py": "39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb"
+  }
+}
