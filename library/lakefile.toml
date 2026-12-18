@@ -971,6 +971,7 @@ globs = [
   "tests.lean.tilelang.ScaleMultimem",
   "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.tilelang.NoncoherentCheck",
+  "tests.lean.tilelang.TileScaleAllToAllSingle2D",
   "tests.lean.GridAtomicVacuity",
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
@@ -1109,3 +1110,7 @@ globs = ["bench.equiv.softmax_fusion.+"]
 [[lean_lib]]
 name = "EquivGemmRsOverlap"
 globs = ["bench.equiv.gemm_rs_overlap.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllSingle2D"
+globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
