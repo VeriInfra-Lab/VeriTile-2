@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Check that every change to upstream's Triton code is a byte-identical upstream port.
 
-VeriTile/Triton/ and its root module VeriTile/Triton.lean were imported from
-upstream VeriInfra-Lab/VeriTile at the import pin PIN, a commit of this
-repository. A file there may differ from the pin only in one of two ways:
+VeriTile/Triton/ and its root module VeriTile/Triton.lean follow upstream
+VeriInfra-Lab/VeriTile at the import pin PIN, an upstream commit (PR #1752 moved
+it from the fork commit 3a0d07615 to upstream a1fb905b3). The pin is not in this
+repository's history, so the check needs it in the local object store and fails
+until upstream is fetched. A file there may differ from the pin only in one of
+three ways:
 
 - It is listed in documents/dist/UpstreamTritonPorts.tsv (columns `path`,
   `upstream_commit`, `upstream_blob`), and its git blob hash in the working
@@ -12,6 +15,12 @@ repository. A file there may differ from the pin only in one of two ways:
   header. Such a file must start with exactly the three comment lines
   `-- Source: `, `-- Licence: ` and `-- Changes: `, and the rest of it must be
   byte-identical to the file at the pin.
+- It is listed in documents/dist/UpstreamTritonDeviations.tsv (columns `path`,
+  `upstream_blob`, `fork_blob`, `reason`): an owner-approved temporary
+  deviation. `upstream_blob` must be the file at the pin, the working-tree file
+  must hash to `fork_blob`, and `reason` must name the owner decision. So the
+  check fails again when the file or its upstream changes. The table may have
+  no rows; the check prints every row so a removal round can find them all.
 
 The check fails on any other changed, added or deleted file under
 VeriTile/Triton/ or at VeriTile/Triton.lean, on a listed file whose blob
@@ -29,9 +38,11 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 TABLE = 'documents/dist/UpstreamTritonPorts.tsv'
 COLUMNS = ['path', 'upstream_commit', 'upstream_blob']
+DEVIATIONS = 'documents/dist/UpstreamTritonDeviations.tsv'
+DEVIATION_COLUMNS = ['path', 'upstream_blob', 'fork_blob', 'reason']
 PREFIX = 'VeriTile/Triton/'
 ROOT_MODULE = 'VeriTile/Triton.lean'
-PIN = '3a0d07615a31b28e46ceff9660ce44351c425a73'
+PIN = 'a1fb905b38178542ba1682a2f2909ebecc7a01ab'
 HEADER_FILES = ('VeriTile/Triton/DSL/UniformJitFunctions.lean', 'VeriTile/Triton/Random/Philox.lean')
 PROVENANCE = ('-- Source: ', '-- Licence: ', '-- Changes: ')
 SHA = re.compile(r'[0-9a-f]{40}')
@@ -52,39 +63,49 @@ def blob(data):
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
 
 
-def read_table(repo):
-    """Rows of the table as {path: (commit, blob)}, or a list of errors."""
-    path = repo / TABLE
+def read_table(repo, table=TABLE, columns=COLUMNS, required=True):
+    """Rows of a table as {path: (fields after path)}, or a list of errors.
+
+    The two fields after `path` are 40-digit hashes and the last field is nonempty. An
+    optional table may be absent or have no rows."""
+    path = repo / table
     if not path.is_file():
-        return None, [f'{TABLE}: missing']
+        return (None, [f'{table}: missing']) if required else ({}, [])
     lines = path.read_text(encoding='utf-8').splitlines()
-    if not lines or lines[0].split('\t') != COLUMNS:
-        return None, [f'{TABLE}: the header must be {chr(9).join(COLUMNS)!r}']
+    if not lines or lines[0].split('\t') != columns:
+        return None, [f'{table}: the header must be {chr(9).join(columns)!r}']
     rows, errors = {}, []
     for number, line in enumerate(lines[1:], 2):
         fields = line.split('\t')
-        if len(fields) != 3:
-            errors.append(f'{TABLE}:{number}: expected 3 columns, found {len(fields)}')
+        if len(fields) != len(columns):
+            errors.append(f'{table}:{number}: expected {len(columns)} columns, found {len(fields)}')
             continue
-        name, commit, sha = fields
+        name, *rest = fields
         if not (name.startswith(PREFIX) or name == ROOT_MODULE) or '..' in name.split('/'):
-            errors.append(f'{TABLE}:{number}: {name!r} is neither a path under {PREFIX} nor {ROOT_MODULE}')
-        elif not (SHA.fullmatch(commit) and SHA.fullmatch(sha)):
-            errors.append(f'{TABLE}:{number}: upstream_commit and upstream_blob must be 40 lowercase hex digits')
+            errors.append(f'{table}:{number}: {name!r} is neither a path under {PREFIX} nor {ROOT_MODULE}')
+        elif not (SHA.fullmatch(rest[0]) and SHA.fullmatch(rest[1])):
+            errors.append(f'{table}:{number}: {columns[1]} and {columns[2]} must be 40 lowercase hex digits')
+        elif not rest[-1].strip():
+            errors.append(f'{table}:{number}: {name} has an empty {columns[-1]}')
         elif name in rows:
-            errors.append(f'{TABLE}:{number}: {name} is listed twice')
+            errors.append(f'{table}:{number}: {name} is listed twice')
         else:
-            rows[name] = commit, sha
-    if not rows and not errors:
-        errors.append(f'{TABLE}: no rows')
+            rows[name] = tuple(rest)
+    if not rows and not errors and required:
+        errors.append(f'{table}: no rows')
     return rows, errors
 
 
 def check(repo, pin=PIN, header_files=HEADER_FILES):
     """Return (errors, summary lines)."""
     rows, errors = read_table(repo)
-    if rows is None:
+    deviations, deviation_errors = read_table(repo, DEVIATIONS, DEVIATION_COLUMNS, required=False)
+    errors += deviation_errors
+    if rows is None or deviations is None:
         return errors, []
+    if run(repo, 'cat-file', '-e', f'{pin}^{{tree}}').returncode:
+        return errors + [f'import pin {pin[:9]} is not in the local object store; fetch it from upstream: '
+                         f'git fetch https://github.com/VeriInfra-Lab/VeriTile {pin}'], []
     changed = git(repo, 'diff', '--name-only', '--no-renames', '-z', pin, '--', PREFIX, ROOT_MODULE).split(b'\0')
     changed += git(repo, 'ls-files', '-z', '--others', '--exclude-standard', '--', PREFIX, ROOT_MODULE).split(b'\0')
     changed = sorted({name.decode() for name in changed if name})
@@ -99,9 +120,22 @@ def check(repo, pin=PIN, header_files=HEADER_FILES):
             errors.append(f'{name}: listed in {TABLE} but missing from the tree')
         elif blob(file.read_bytes()) != sha:
             errors.append(f'{name}: blob {blob(file.read_bytes())} differs from upstream_blob {sha} in {TABLE}')
+    for name, (upstream_sha, fork_sha, reason) in sorted(deviations.items()):
+        upstream = run(repo, 'rev-parse', '-q', '--verify', f'{pin}:{name}').stdout.decode().strip()
+        file = repo / name
+        if name in rows:
+            errors.append(f'{name}: both a port row in {TABLE} and a deviation in {DEVIATIONS}')
+        elif upstream != upstream_sha:
+            errors.append(f'{name}: deviation upstream_blob {upstream_sha} in {DEVIATIONS} is not the file at the '
+                          f'import pin {pin[:9]} ({upstream or "absent there"})')
+        elif not file.is_file():
+            errors.append(f'{name}: listed in {DEVIATIONS} but missing from the tree')
+        elif blob(file.read_bytes()) != fork_sha:
+            errors.append(f'{name}: blob {blob(file.read_bytes())} differs from the approved fork_blob {fork_sha} '
+                          f'in {DEVIATIONS}')
     headers = 0
     for name in changed:
-        if name in rows:
+        if name in rows or name in deviations:
             continue
         if name not in header_files:
             errors.append(f'{name}: differs from the import pin {pin[:9]} and has no row in {TABLE}')
@@ -116,8 +150,10 @@ def check(repo, pin=PIN, header_files=HEADER_FILES):
         else:
             headers += 1
     return errors, [f'{len(rows)} listed port(s) match their upstream blobs; '
-                    f'{headers} provenance-header file(s) match the import pin; '
-                    f'nothing else under {PREFIX} or at {ROOT_MODULE} differs from it']
+                    f'{headers} provenance-header file(s) match the import pin {pin[:9]}; '
+                    f'{len(deviations)} approved deviation(s) match their fork blobs; '
+                    f'nothing else under {PREFIX} or at {ROOT_MODULE} differs from it',
+                    *(f'deviation: {name}\t{reason}' for name, (_, _, reason) in sorted(deviations.items()))]
 
 
 def main():
