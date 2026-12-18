@@ -2,13 +2,32 @@
 
 [Ticket #260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260) shares
 the [pair manifest](../speedup/manifest.json) and [request plan](../speedup/README.md)
-with [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258). The three requests are prepared for review. **No pair has a GPU verdict or a measured speedup.**
+with [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258). V3.1 remains
+unrun; V3.7 and V3.8 have judged GPU agreement (`pair match only`, no interpreter
+reference; [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)).
+**No pair has an interpreter reference verdict or a released speedup ratio.**
 
 | Pair and Lean equivalence | Request ID | Planned agreement outputs | GPU agreement | Interpreter reference | Paired timing |
 | --- | --- | --- | --- | --- | --- |
 | V3.1 [four_pass_equiv_fused](../softmax_fusion/Equiv.lean#L352) | `v3-agree-001`, `v3-timing-001` | 3 cases × 1 rank × 1 repeat | not run | pending (follow-up ticket) | not run |
-| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | `v3-dist-001` | 3 cases × 2 ranks × 5 repeats | not run | pending (follow-up ticket) | not timed (protocol v1, #1640) |
-| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | `v3-dist-001` | 3 cases × 4 ranks × 5 repeats | waiting for hardware | pending (follow-up ticket) | not timed (protocol v1, #1640) |
+| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | `v3-dist-001` | 3 cases × 2 ranks × 5 repeats | pair match only ([#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | pending (follow-up ticket; no reference) | not timed (protocol v1, #1640; timing medians tracked in #2173/#2174, ratio withheld) |
+| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | `v3-dist-001` | 3 cases × 4 ranks × 5 repeats | pair match only ([#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | pending (follow-up ticket; no reference) | not timed (protocol v1, #1640; timing medians tracked in #2173/#2174, ratio withheld) |
+
+**Judged `v3-dist-001` record ([#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199#issuecomment-7853017190), 2026-12-18):**
+request commit `44cd149d0aacf2b1053fabd9c46d0a9d755ae8f0`, `gpu-results` commit
+`7872ac3f4076f21be3517626432493498cecf61b` (`results/v3-dist-001/`, 57 files,
+`DONE` present), manifest SHA-256
+`aae23b8ee5a208209e5465967ddbaa67352e3aab51b2ba17312019c2b41f203c`. All 6 cases
+(`V3.7/normal`, `V3.7/boundary`, `V3.7/special` at 2 ranks; `V3.8/normal`,
+`V3.8/boundary`, `V3.8/special` at 4 ranks; 5 fresh repeats each on 4× NVIDIA
+H800 PCIe `sm_90`, `triton-dist` `7908e4ea9`, NVSHMEM `3.6.5`, Triton `3.7.1`,
+torch `2.8.0+cu126`, CUDA `12.6`, driver `565.57.01`) are **`pair match only`**
+(GPU original equals candidate on every rank, byte-identical across all 5
+repeats; unmodified `v3_judge.py --dist` and `gpurun check-platform` exit `0`).
+Because no interpreter reference exists, no case is `agree` and ratios stay
+withheld pending an approved interpreter reference and `#258` owner sign-off.
+Timing medians come from [#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173)
+and [#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174) ([#1640](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1640)).
 
 V3.1 uses `rows129` as its second full-row count. Partial tiles are out of
 scope for this unmasked kernel. Both V3.7 sides run the repaired T07 GEMM.
