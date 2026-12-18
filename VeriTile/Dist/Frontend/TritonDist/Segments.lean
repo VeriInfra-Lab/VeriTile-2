@@ -1336,59 +1336,121 @@ private def isShmemQuiet (raw : Syntax) : Bool :=
     | _ => Bool.false
   else Bool.false
 
-/-- After-side check for the region-free elected-signal reading (`#1577` item 2B, an
-after-side `__syncthreads()` check). It is weaker than A13 reading 3's exit rule, which
-requires a CTA quiet next on the path and then an exit barrier: here the quiet is
-optional, a terminal release needs no barrier (T04 K6 relies on this), and the release,
-quiet and barrier need not be consecutive. After an elected `signal_op` branch, any
-subsequent non-elected CTA work requires an intervening CTA `__syncthreads()` or
-cooperative `barrier_on_this_grid` (optionally preceded by `libshmem_device.quiet()`).
-If `libshmem_device.quiet()` follows an elected release without a closing exit barrier,
-it is refused as well. Recurses through `if`/`else` arms (joining across arms, including
-empty else) and `range` loops (including loop back-edges). -/
-private partial def releaseExitWalk (elected opens : Syntax → Bool)
-    (stmts : Array Syntax) (initial : Bool × Bool := (Bool.false, Bool.false)) :
-    Except String (Bool × Bool) := do
-  let mut (pending, sawQuiet) := initial
+private def quietBeforeBarrierMsg : String :=
+  "TritonDist: thread-0 release requires libshmem_device.quiet() before the closing CTA __syncthreads() or cooperative barrier_on_this_grid"
+
+private def multiSignalMsg : String :=
+  "TritonDist: thread-0 release requires libshmem_device.quiet() and a closing CTA __syncthreads() or cooperative barrier_on_this_grid before another signal_op"
+
+/-- Walk the body of a single 2B elected `if index == 0` branch and refuse any
+execution path that issues two `signal_op` calls (including across a `range` or
+`tl.for` loop back-edge). Because `.shmemThreadZero` lowers only `signal_op` and
+`signal_wait_until` (not `quiet()`), a single 2B elected branch can issue at most
+one `signal_op` per execution path (`#1654` / DL-38 option B). -/
+private partial def electedBodyWalk (stmts : Array Syntax) (seen : Bool := Bool.false) :
+    Except String Bool := do
+  let mut hasSignal := seen
+  for raw in stmts do
+    if threadRelease raw then
+      if hasSignal then throw multiSignalMsg
+      hasSignal := Bool.true
+    else if let some (_, _, _, body) := rangeLoop? raw then
+      let s1 ← electedBodyWalk body hasSignal
+      let s2 ← electedBodyWalk body (hasSignal || s1)
+      hasSignal := hasSignal || s1 || s2
+    else
+      match (⟨raw⟩ : TritonStmt) with
+      | `(tritonStmt| if $_:tritonExpr { $yes:tritonStmt* })
+      | `(tritonStmt| tl.if $_:tritonExpr { $yes:tritonStmt* }) =>
+        let s ← electedBodyWalk (yes.map (·.raw)) hasSignal
+        hasSignal := hasSignal || s
+      | `(tritonStmt| if $_:tritonExpr { $yes:tritonStmt* } else { $no:tritonStmt* })
+      | `(tritonStmt| tl.if $_:tritonExpr { $yes:tritonStmt* } else { $no:tritonStmt* }) =>
+        let s1 ← electedBodyWalk (yes.map (·.raw)) hasSignal
+        let s2 ← electedBodyWalk (no.map (·.raw)) hasSignal
+        hasSignal := s1 || s2
+      | `(tritonStmt| tl.for $_:ident in $($_:term) { $body:tritonStmt* }) =>
+        let s1 ← electedBodyWalk (body.map (·.raw)) hasSignal
+        let s2 ← electedBodyWalk (body.map (·.raw)) (hasSignal || s1)
+        hasSignal := hasSignal || s1 || s2
+      | _ => pure ()
+  return hasSignal
+
+/-- After-side check for the region-free elected-signal reading (`#1577` item 2B,
+tightened under `#1654` / DL-38 option B). It is weaker than A13 reading 3 only on a
+terminal single release (T04 K6 relies on a single terminal `signal_op` with no
+`quiet()` or closing barrier, and a terminal `signal_op` followed only by a closing
+barrier with no subsequent CTA work or elected branch is also accepted): every
+non-final 2B `signal_op` requires `libshmem_device.quiet()` followed by a closing
+CTA `__syncthreads()` or cooperative `barrier_on_this_grid` before any subsequent
+CTA work or subsequent `signal_op`, and a single 2B elected branch may issue at most
+one `signal_op` per execution path. A `libshmem_device.quiet()` after an elected
+release without a closing exit barrier is refused. Tracks `(unquieted, barriered,
+quieted)` reachability through `if`/`else` arms (joining across arms, including
+empty else) and `range`/`tl.for` loops (including loop back-edges), where
+`barriered` records an unquieted release followed by a closing barrier and throws
+`quietBeforeBarrierMsg` if any CTA work, `quiet()`, or elected branch follows. -/
+private partial def releaseExitWalk (electedBody : Syntax → Option (Array TritonStmt))
+    (stmts : Array Syntax) (initial : Bool × Bool × Bool := (Bool.false, Bool.false, Bool.false)) :
+    Except String (Bool × Bool × Bool) := do
+  let mut (unquieted, barriered, quieted) := initial
   let msg :=
     "TritonDist: thread-0 release requires a CTA __syncthreads() or cooperative barrier_on_this_grid before subsequent CTA work"
   for raw in stmts do
     if isCtaBarrier raw || isCooperativeGridBarrier raw then
-      pending := Bool.false
-      sawQuiet := Bool.false
+      barriered := barriered || unquieted
+      unquieted := Bool.false
+      quieted := Bool.false
     else if isShmemQuiet raw then
-      if pending then
-        sawQuiet := Bool.true
-    else if elected raw then
-      if sawQuiet then throw msg
-      if opens raw then
-        pending := Bool.true
+      if barriered then throw quietBeforeBarrierMsg
+      if unquieted then
+        unquieted := Bool.false
+        quieted := Bool.true
+    else if let some body := electedBody raw then
+      if quieted then throw msg
+      if barriered then throw quietBeforeBarrierMsg
+      let opens ← electedBodyWalk (body.map (·.raw))
+      if unquieted && opens then throw multiSignalMsg
+      if opens then
+        unquieted := Bool.true
     else if let some (_, _, header, body) := rangeLoop? raw then
-      if pending && header.any (!scalarExpr ·) then throw msg
-      let (p1, q1) ← releaseExitWalk elected opens body (pending, sawQuiet)
-      let (p2, q2) ← releaseExitWalk elected opens body (pending || p1, sawQuiet || q1)
-      pending := pending || p1 || p2
-      sawQuiet := sawQuiet || q1 || q2
+      if (unquieted || quieted) && header.any (!scalarExpr ·) then throw msg
+      if barriered && header.any (!scalarExpr ·) then throw quietBeforeBarrierMsg
+      let (u1, b1, q1) ← releaseExitWalk electedBody body (unquieted, barriered, quieted)
+      let (u2, b2, q2) ← releaseExitWalk electedBody body
+        (unquieted || u1, barriered || b1, quieted || q1)
+      unquieted := unquieted || u1 || u2
+      barriered := barriered || b1 || b2
+      quieted := quieted || q1 || q2
+    else if let `(tritonStmt| tl.for $_:ident in $($_:term) { $body:tritonStmt* }) := (⟨raw⟩ : TritonStmt) then
+      let rawBody := body.map (·.raw)
+      let (u1, b1, q1) ← releaseExitWalk electedBody rawBody (unquieted, barriered, quieted)
+      let (u2, b2, q2) ← releaseExitWalk electedBody rawBody
+        (unquieted || u1, barriered || b1, quieted || q1)
+      unquieted := unquieted || u1 || u2
+      barriered := barriered || b1 || b2
+      quieted := quieted || q1 || q2
     else
-      if pending && ctaWork raw then throw msg
+      if (unquieted || quieted) && ctaWork raw then throw msg
+      if barriered && ctaWork raw then throw quietBeforeBarrierMsg
       if (branchCondition? raw).isSome then
         let alternatives := arms raw
-        let mut joinP := alternatives.size < 2 && pending
-        let mut joinQ := alternatives.size < 2 && sawQuiet
+        let mut joinU := alternatives.size < 2 && unquieted
+        let mut joinB := alternatives.size < 2 && barriered
+        let mut joinQ := alternatives.size < 2 && quieted
         for body in alternatives do
-          let (p, q) ← releaseExitWalk elected opens body (pending, sawQuiet)
-          joinP := joinP || p
+          let (u, b, q) ← releaseExitWalk electedBody body (unquieted, barriered, quieted)
+          joinU := joinU || u
+          joinB := joinB || b
           joinQ := joinQ || q
-        pending := joinP
-        sawQuiet := joinQ
-  return (pending, sawQuiet)
+        unquieted := joinU
+        barriered := joinB
+        quieted := joinQ
+  return (unquieted, barriered, quieted)
 
 private def checkElectedReleaseExit (index : Name) (stmts : Array Syntax) : Except String Unit := do
-  let elected := fun raw => (signalBody? index raw).isSome
-  let contains := fun (pred : Syntax → Bool) raw =>
-    (signalBody? index raw).any fun body => body.any fun stmt => (stmt.raw.find? pred).isSome
-  let (_, sawQuiet) ← releaseExitWalk elected (contains threadRelease) stmts
-  if sawQuiet then
+  let (_, _, quieted) ← releaseExitWalk (signalBody? index) stmts
+  if quieted then
     throw "TritonDist: thread-0 release with quiet() requires a closing CTA __syncthreads() or cooperative barrier_on_this_grid"
 
 /-- K6 and K4: one top-level `tid(0)` binding whose thread-0 branches

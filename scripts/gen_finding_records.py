@@ -91,9 +91,9 @@ SOURCE_READ_DEFECT_QUALIFIER = "signed by the owner, owner list 38 item 4, 2026-
 PENDING_OWNER_QUALIFIER = "pending owner text approval"
 
 EXPECTED_COUNTS = {
-    "model counterexample": 15,
+    "model counterexample": 14,
     "undocumented reliance": 14,
-    "observed failure": 2,
+    "observed failure": 3,
     "source-read defect": 4,
     "signed_classes_total": 35,
     "pending_owner": 0,
@@ -1088,9 +1088,9 @@ def build_finding_specs() -> list[dict[str, Any]]:
         {
             "id": "F04",
             "kernel": "K8 _quant_kernel",
-            "class": "model counterexample",
-            "class_subtype": "1a",
-            "reading": "no reading (memory safety / frame preservation)",
+            "class": "observed failure",
+            "class_subtype": None,
+            "reading": "t04-fp8-001 (gpu-results 9486970d3; also model counterexample 1a, no reading — memory safety / frame preservation)",
             "pin": {
                 "repo": TRITON_DIST_REPO,
                 "commit": TRITON_DIST_SHA,
@@ -1142,8 +1142,16 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "parameters": "quantPinnedLaunch out outScale t N G BM rank gridSize symm reach w (and host launch BM=16, FP8_GSIZE=128, grid=cdiv(m, 16)) for any m % BM != 0, 0 < G <= N",
             },
             "notes": (
-                "Non-race out-of-bounds write defect (no pair of racing CTAs; the single program `pid = m / BM` writes outside "
-                "`out_scale`). Tutorial default call site (`T04:629-630`) happens to use `m = 64` (a multiple of 16), masking the bug."
+                "Observed on GPU in `t04-fp8-001` (#2068, `gpu-results` commit `9486970d3`, 2x H800 PCIe `sm_90`, "
+                "3 repeats x 3 rounds): at `m = 18` (`N = 512`), `t04_fp8/original/boundary` returned `mismatch` "
+                "(`guard_overwritten`, `overwritten_as_modeled`) with guard rows 0-13 (56 of 64 guard cells, "
+                "starting at `out_scale[72]`) overwritten to `0.0` on both ranks while rows 14-15 stayed `999.0`, "
+                "and repaired `04-deepseek-infer-all2all-fixed.py` passed bit-exact with all 64 guard cells untouched. "
+                "Under #1709, the finding takes the strongest class (`observed failure`) while retaining its 1a merged "
+                "Lean negative theorems alongside the hardware evidence. Non-race out-of-bounds write defect (no pair "
+                "of racing CTAs; the single program `pid = m / BM` writes outside `out_scale`). The store lands in a "
+                "harness-allocated guard region (no claim of live-data corruption under the upstream host's own "
+                "allocation); tutorial default call site (`T04:629-630`) uses `m = 64` (a multiple of 16), masking the defect."
             ),
         },
         {
@@ -3357,6 +3365,29 @@ def validate_payload(payload: dict[str, Any]) -> None:
                     raise ValueError(
                         f"{r['id']}: 1b model counterexample must have at least one mechanical (typed_body_script or python_ast) access-to-line mapping"
                     )
+        elif r["class"] == "observed failure" and r["has_negative_theorem"]:
+            # Under #1709, a finding with both an observed GPU failure and merged Lean
+            # negative theorem(s) takes the strongest class (`observed failure`) while
+            # retaining its verified theorem, launch, schedule, cell, and AST anchors.
+            if r["class_subtype"] is not None:
+                raise ValueError(f"{r['id']}: observed failure must have class_subtype=None")
+            if not r["theorem_name"] or not r["launch"] or not r["schedule"] or not r["cell"]:
+                raise ValueError(f"{r['id']}: observed failure with negative theorem missing theorem_name/launch/schedule/cell")
+            for thm in r["theorem_name"]:
+                if "line" in thm:
+                    raise ValueError(f"{r['id']}: volatile Lean line number must not appear in theorem_name")
+                for k in ("name", "qualified_name", "kind", "file"):
+                    if not thm.get(k):
+                        raise ValueError(f"{r['id']}: theorem entry missing required anchor field {k!r}")
+            if "line" in r["launch"]:
+                raise ValueError(f"{r['id']}: volatile Lean line number must not appear in launch")
+            for k in ("name", "qualified_name", "kind", "file"):
+                if not r["launch"].get(k):
+                    raise ValueError(f"{r['id']}: launch entry missing required anchor field {k!r}")
+            if not any(a["derivation"] in ("typed_body_script", "python_ast") for a in r["conflicting_accesses"]):
+                raise ValueError(
+                    f"{r['id']}: observed failure with negative theorem must have at least one mechanical access-to-line mapping"
+                )
         else:
             if r["has_negative_theorem"]:
                 raise ValueError(f"{r['id']}: non-counterexample must have has_negative_theorem=False")
@@ -3419,10 +3450,18 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         "`cell`, `schedule`, `theorem_name`, `launch`, `has_negative_theorem`, and `access_line_source`)."
     )
     lines.append("")
+    obs_with_thm = [r["id"] for r in records if r["class"] == "observed failure" and r["has_negative_theorem"]]
+    obs_without_thm = [r["id"] for r in records if r["class"] == "observed failure" and not r["has_negative_theorem"]]
+    obs_with_thm_clause = (
+        f", plus {len(obs_with_thm)} `observed failure` also backed by merged Lean negative theorem(s): {', '.join(obs_with_thm)}"
+        if obs_with_thm
+        else ""
+    )
     lines.append(
-        f"- For all **{summary['with_negative_theorem']}** findings with a merged Lean negative theorem (`model counterexample`, classes `1a` and `1b`), "
+        f"- For all **{summary['with_negative_theorem']}** findings with a merged Lean negative theorem "
+        f"({summary['by_class']['model counterexample']} `model counterexample`, classes `1a` and `1b`{obs_with_thm_clause}), "
         "pinned source lines are derived mechanically by `scripts/gen_finding_records.py` (zero hardcoded source line numbers): "
-        "for all `1a` findings and for `1b` findings with a compiled typed body, device-side statement-to-pinned-line maps are derived from "
+        "for all `1a` findings, `F04`, and `1b` findings with a compiled typed body, device-side statement-to-pinned-line maps are derived from "
         "the selected statement in the Lean typed `triton { ... }` body matched structurally via Python AST against the vendored "
         "pinned upstream source file; companion host-level sites outside `@triton.jit` kernels (`N1`, `F05`, `F08`) are mapped from "
         "the vendored Python host AST (`python_host_ast`), and `F28` (D3 `.plainZero`, where the front end currently refuses the full D3 entry) "
@@ -3430,7 +3469,7 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
         "are mapped from the vendored pinned Python AST (`python_ast`)."
     )
     lines.append(
-        f"- All **{summary['without_negative_theorem']}** findings without a merged negative theorem (`undocumented reliance`, `observed failure`, and "
+        f"- All **{summary['without_negative_theorem']}** findings without a merged negative theorem (`undocumented reliance`, `observed failure` without a negative theorem, and "
         f"`source-read defect` ({SOURCE_READ_DEFECT_QUALIFIER})) "
         "are explicitly marked `has_negative_theorem: false` with `theorem_name: none — no negative theorem`, `launch: n/a`, and `schedule: n/a`. "
         "Where the pinned file is vendored in this repository, source lines are still derived from its Python AST (or typed body); "
@@ -3479,10 +3518,14 @@ def render_markdown(payload: dict[str, Any]) -> bytes:
     lines.append("| --- | --- | ---: | --- | --- |")
     lines.append(
         f"| `model counterexample` (`1a`: {summary['model_counterexample_subtypes']['1a']}, `1b`: {summary['model_counterexample_subtypes']['1b']}) "
-        f"| signed | {summary['by_class']['model counterexample']} | yes (all {summary['with_negative_theorem']}) | yes |"
+        f"| signed | {summary['by_class']['model counterexample']} | yes (all {summary['by_class']['model counterexample']}) | yes |"
     )
     lines.append(f"| `undocumented reliance` | signed | {summary['by_class']['undocumented reliance']} | no | no (listed separately) |")
-    lines.append(f"| `observed failure` | signed | {summary['by_class']['observed failure']} | no | yes |")
+    if obs_with_thm:
+        obs_neg_col = f"{len(obs_with_thm)} of {summary['by_class']['observed failure']} ({', '.join(obs_with_thm)}; {', '.join(obs_without_thm)} have none)"
+    else:
+        obs_neg_col = "no"
+    lines.append(f"| `observed failure` | signed | {summary['by_class']['observed failure']} | {obs_neg_col} | yes |")
     srd_ids = ", ".join(r["id"] for r in records if r["class"] == "source-read defect")
     lines.append(
         f"| `source-read defect` ({SOURCE_READ_DEFECT_QUALIFIER}; {srd_ids}) "

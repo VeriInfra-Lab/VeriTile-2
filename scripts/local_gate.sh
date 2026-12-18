@@ -64,7 +64,9 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest scripts.test_benchmark_assignment"
           "python3 -B -m unittest scripts.test_jit_correspondence"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py"
+          "python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset/check_sources.py --self-test"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_aligned_indices.py"
+          "python3 -B bench/tilelang/deepep_v1_combine/check_sources.py --self-test"
           "python3 -B -m unittest scripts.test_d2_aligned_repair"
           "python3 -B -m unittest scripts.test_a14_variants"
           "python3 scripts/gen_trust_report.py --check"
@@ -130,7 +132,9 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-a2a-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-a2a-003 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d6-ag-group-gemm-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t08-producer-fixed-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_harness_sweep.py")
@@ -173,6 +177,8 @@ else
             "python3 -B bench/nanogpt/linear/triton/test_source.py"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check"
             "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test"
+            "python3 -B bench/tilelang/moe/moe_reduce_rs/check_sources.py --self-test"
+            "python3 -B bench/tilelang/deepep_v1/check_sources.py --self-test"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"
@@ -362,6 +368,7 @@ else
              "lake build tests.lean.tilelang.ScaleMultimem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.tilelang.NoncoherentCheck"
+             "lake build TileScaleMoEReduceRS"
              "lake build tests.lean.GridAtomicVacuity"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
@@ -369,6 +376,7 @@ else
              "lake build tests.lean.dist.StepCommDelivery"
              "lake build tests.lean.dist.StepCommSim"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
+             "lake build tests.lean.dist.ReductionOrderPrototype"
              "lake build tests.lean.Dist.Protocol.AtomicAccumulate"
              "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments tests.lean.equiv.GridTiles"
                "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenDist tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenAccessSymm tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
@@ -377,9 +385,12 @@ else
              "lake build bench.equiv.ag_gemm_overlap.SeqLaunch bench.equiv.ag_gemm_overlap.SeqProof bench.equiv.ag_gemm_overlap.Equiv bench.equiv.ag_gemm_overlap.T07ChunkedLink tests.lean.equiv.AgGemmOverlap tests.lean.equiv.T07ChunkedOverlap"
              "lake build EquivSoftmaxFusion tests.lean.equiv.SoftmaxFusion"
              "lake build EquivGemmRsOverlap tests.lean.equiv.GemmRsOverlap"
+             "lake build EquivGemmParams tests.lean.equiv.GemmParams"
+             "lake build EquivGemmWarpSpecialized tests.lean.equiv.GemmWarpSpecialized"
              "lake build tests.lean.equiv.Regression"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
+             "lake build TileScaleDeepEPV1Combine"
              "lake build tests.lean.dist.IndexQueueSingleSlotModel"
              "lake build tests.lean.dist.IndexQueueSingleSlotRuns"
              "lake build tests.lean.dist.IndexQueueSingleSlotShape"
@@ -454,6 +465,8 @@ else
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.OwnRank tests.lean.dist.D5OwnRank")
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.ReuseReduceSegment bench.dist.moe.moe_reduce_ar.Proofs.ReuseReduceSegmentLaunch tests.lean.dist.D5ReuseReduceSegment")
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.CompiledGemmProducer bench.dist.moe.moe_reduce_ar.Proofs.CompiledGemmLaunch tests.lean.dist.D5CompiledGemmProducer")
+  commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels bench.dist.moe.allgather_group_gemm.FixedConsumer bench.dist.moe.allgather_group_gemm.RoutingSources bench.dist.moe.allgather_group_gemm.SwizzleSources bench.dist.moe.allgather_group_gemm.Contract bench.dist.moe.allgather_group_gemm.Proofs.Lane bench.dist.moe.allgather_group_gemm.Proofs.Consumer bench.dist.moe.allgather_group_gemm.Proofs.Tile bench.dist.moe.allgather_group_gemm.Proofs.Grid bench.dist.moe.allgather_group_gemm.Proofs.Launch bench.dist.moe.allgather_group_gemm.Proofs.BarrierSite bench.dist.moe.allgather_group_gemm.Proofs.BarrierSiteStepBound bench.dist.moe.allgather_group_gemm.Proofs.RoutingKernels bench.dist.moe.allgather_group_gemm.Proofs.SwizzleKernel bench.dist.moe.allgather_group_gemm.Proofs.RoutingInt32Bridge bench.dist.moe.allgather_group_gemm.Proofs.ConsumerInt32Bridge bench.dist.moe.allgather_group_gemm.Proofs.SwizzleHostBound bench.dist.moe.allgather_group_gemm.Proofs.RoutingStreamLaunch bench.dist.moe.allgather_group_gemm.Proofs.RoutingStreamHandoff bench.dist.moe.allgather_group_gemm.Proofs.RoutingStreamWitness tests.lean.dist.D6AllgatherGroupGemm tests.lean.dist.D6BarrierSite tests.lean.dist.D6BarrierSiteStepBound tests.lean.dist.D6RoutingKernels tests.lean.dist.D6SwizzleKernel tests.lean.dist.D6RoutingInt32Bridge tests.lean.dist.D6ConsumerInt32Bridge tests.lean.dist.D6SwizzleHostBound tests.lean.dist.D6RoutingStreamHandoff")
+  commands+=("lake build bench.dist.moe.moe_reduce_ar.Proofs.PersistentProducer bench.dist.moe.moe_reduce_ar.Proofs.PersistentLaunch tests.lean.dist.D5PersistentProducer")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels bench.dist.moe.allgather_group_gemm.FixedConsumer bench.dist.moe.allgather_group_gemm.RoutingSources bench.dist.moe.allgather_group_gemm.SwizzleSources bench.dist.moe.allgather_group_gemm.Contract bench.dist.moe.allgather_group_gemm.Proofs.Lane bench.dist.moe.allgather_group_gemm.Proofs.Consumer bench.dist.moe.allgather_group_gemm.Proofs.Tile bench.dist.moe.allgather_group_gemm.Proofs.Grid bench.dist.moe.allgather_group_gemm.Proofs.Launch bench.dist.moe.allgather_group_gemm.Proofs.BarrierSite bench.dist.moe.allgather_group_gemm.Proofs.BarrierSiteStepBound bench.dist.moe.allgather_group_gemm.Proofs.RoutingKernels bench.dist.moe.allgather_group_gemm.Proofs.SwizzleKernel bench.dist.moe.allgather_group_gemm.Proofs.RoutingInt32Bridge bench.dist.moe.allgather_group_gemm.Proofs.SwizzleHostBound bench.dist.moe.allgather_group_gemm.Proofs.RoutingStreamLaunch bench.dist.moe.allgather_group_gemm.Proofs.RoutingStreamHandoff bench.dist.moe.allgather_group_gemm.Proofs.RoutingStreamWitness tests.lean.dist.D6AllgatherGroupGemm tests.lean.dist.D6BarrierSite tests.lean.dist.D6BarrierSiteStepBound tests.lean.dist.D6RoutingKernels tests.lean.dist.D6SwizzleKernel tests.lean.dist.D6RoutingInt32Bridge tests.lean.dist.D6SwizzleHostBound tests.lean.dist.D6RoutingStreamHandoff")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset.Sources bench.dist.moe.all_to_all_vdev_2d_offset.V1 bench.dist.moe.all_to_all_vdev_2d_offset.RepairedCw bench.dist.moe.all_to_all_vdev_2d_offset.Kernels"
              "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FlagReuse bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ExchangeBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanExtract bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanI32 bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanExec bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanIter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanLanes bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanWitnesses bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.MetadataHandoff bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PlanLaunch bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.LaunchModel bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FixedPart bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FixedPartWitness bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Collapsed bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.CollapsedK11Refutation bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FinalMemory tests.lean.dist.D2V2FiniteLoopAdapter tests.lean.dist.D2Headline tests.lean.dist.D2K11Refutation tests.lean.dist.D2ScanLanes bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedExtract bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedRows bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.AlignedLaunch tests.lean.dist.D2AlignedExtract tests.lean.dist.D2AlignedRows tests.lean.dist.D2AlignedExec tests.lean.dist.D2AlignedBounds tests.lean.dist.D2AlignedInput tests.lean.dist.D2AlignedWarp tests.lean.dist.D2AlignedStore tests.lean.dist.D2AlignedBarrier tests.lean.dist.D2AlignedPhase tests.lean.dist.D2AlignedOutput tests.lean.dist.D2AlignedOracle bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PerThreadModel bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PerThreadBehaves bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.PerThreadHeadline tests.lean.dist.D2PerThread tests.lean.dist.D2ExchangeRace tests.lean.dist.D2Composed"
@@ -553,6 +566,8 @@ else
   commands+=("lake build NanoGPTCrossEntropy")
   commands+=("lake build NanoGPTGenerateTopK")
   commands+=("lake build NanoGPTGenerateSample")
+  commands+=("lake build TileScaleAllToAllVdev2DOffset")
+  commands+=("lake build TileScaleDeepEPV1")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
