@@ -48,16 +48,10 @@ make this a numerical mismatch independent of division by zero or rounding.
 
 ## Reproduction and GPU boundary
 
-From the repository root, build the reused proofs and run the four modules
-in dependency order.
+From the repository root, build the registered library target:
 
 ```sh
-lake build bench.examples.FusedLayerNorm.Proofs.LegacyRealEquiv VeriTile.Equiv.Grid VeriTile.Dist.Meta.PrintTrustAssumptions
-dir=bench/equiv/layernorm_fusion
-mkdir -p ".lake/build/lib/lean/$dir"
-for part in Exec Frames Equiv Client; do
-  lake env lean -o ".lake/build/lib/lean/$dir/$part.olean" "$dir/$part.lean" || exit 1
-done
+lake build EquivLayerNormFusion
 ```
 
 The V3.12 agreement run is pending in the separate GPU batch. It should use

@@ -1184,6 +1184,10 @@ name = "EquivSoftmaxFusion"
 globs = ["bench.equiv.softmax_fusion.+"]
 
 [[lean_lib]]
+name = "EquivLayerNormFusion"
+globs = ["bench.equiv.layernorm_fusion.+"]
+
+[[lean_lib]]
 name = "EquivGemmRsOverlap"
 globs = ["bench.equiv.gemm_rs_overlap.+"]
 
