@@ -45,6 +45,7 @@ def _minimal_valid_package() -> str:
             f'- **DL-60 class (#1709):** `{cls}` (signed `#1709`).\n'
             f'- **Owner-decision status:** Not sent upstream — awaiting owner decision\n'
             f'- **Draft issue summary & minimal reproducer:** Sample summary for {rid}.\n'
+            f'  - *Evidence:* Formal model counterexample on fixture; not run on GPU.\n'
         )
     header = (
         '# Upstream report package (test)\n\n'
@@ -160,6 +161,26 @@ class UpstreamReportPackageTests(unittest.TestCase):
         with self._build_fixture(text) as td:
             errors, _ = mod.check_package(Path(td))
             self.assertTrue(any(mod.UPSTREAM_HEAD_FIELD in e for e in errors), errors)
+
+    def test_fork_relative_link_in_draft_fails(self) -> None:
+        text = _minimal_valid_package().replace(
+            'Sample summary for K1.',
+            'Sample summary for K1 ([fix](../../bench/dist/fix.py)).',
+            1,
+        )
+        with self._build_fixture(text) as td:
+            errors, _ = mod.check_package(Path(td))
+            self.assertTrue(any('fork-internal relative link' in e for e in errors), errors)
+
+    def test_missing_evidence_line_in_bug_table_draft_fails(self) -> None:
+        text = _minimal_valid_package().replace(
+            '  - *Evidence:* Formal model counterexample on fixture; not run on GPU.\n',
+            '',
+            1,
+        )
+        with self._build_fixture(text) as td:
+            errors, _ = mod.check_package(Path(td))
+            self.assertTrue(any('missing `*Evidence:*` line' in e for e in errors), errors)
 
     def test_missing_required_row_fails(self) -> None:
         text = _minimal_valid_package().replace('### D3 —', '### D99 —')

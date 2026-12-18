@@ -92,6 +92,8 @@ UPSTREAM_WRITE_CMD_RE = re.compile(
     r'\b(?:gh\s+(?:issue\s+create|pr\s+create|api)|git\s+push|curl)\b',
     re.IGNORECASE,
 )
+FORK_REL_LINK_RE = re.compile(r'\]\(\.\./\.\./')
+BUG_TABLE_CLASSES = frozenset({'model counterexample', 'observed failure'})
 
 REQUIRED_FIELDS = (
     'Kernel & pinned source',
@@ -390,6 +392,12 @@ def check_package(
         if owner_val and NOT_SENT_BANNER not in owner_val:
             errors.append(f'{rel}: entry {entry_id} owner status must state {NOT_SENT_BANNER!r}')
 
+        draft_val = fields.get('Draft issue summary & minimal reproducer', '')
+        if draft_val and FORK_REL_LINK_RE.search(draft_val):
+            errors.append(
+                f'{rel}: entry {entry_id} draft issue block contains fork-internal relative link'
+            )
+
         class_val = fields.get('DL-60 class (#1709)', '')
         class_match = CLASS_RE.match(class_val)
         if not class_match or class_match.group(1) not in VALID_CLASSES:
@@ -402,6 +410,10 @@ def check_package(
             class_counts[cls_name] += 1
             entry_classes[entry_id] = cls_name
             ids_by_class[cls_name].append(entry_id)
+            if cls_name in BUG_TABLE_CLASSES and draft_val and '*Evidence:*' not in draft_val:
+                errors.append(
+                    f'{rel}: entry {entry_id} ({cls_name}) draft issue block missing `*Evidence:*` line'
+                )
 
         lean_val = fields.get('Lean negative theorem', '')
         if lean_val:
