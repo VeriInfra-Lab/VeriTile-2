@@ -26,6 +26,8 @@ private def rABig : Region := dense (.fragment cta) "A_big_frag" [4, 2]
 private def rB : Region := dense (.fragment cta) "B_local" [2, 2]
 private def rBBig : Region := dense (.fragment cta) "B_big_frag" [4, 2]
 private def rC : Region := dense (.fragment cta) "C_local" [2, 2] .fp32
+private def rC16 : Region := dense (.fragment cta) "C_local" [2, 2] .fp16
+private def rC16Other : Region := dense (.fragment cta) "C_other" [2, 2] .fp16
 private def rCBig : Region := dense (.fragment cta) "C_big" [4, 2] .fp32
 private def rCUnit : Region := dense (.fragment cta) "C_unit" [1, 2, 2] .fp32
 private def rCStack : Region := dense (.fragment cta) "C_stack" [2, 2, 2] .fp32
@@ -199,12 +201,35 @@ theorem col_slice_C_fails (σ : DistState) :
 
 /-! ## Other preconditions -/
 
-/-- `C` overlapping `A`. -/
+/-- `C` overlapping `A` (legacy instance; `rC` is fp32 so `gemmDTypes` is also `false`). -/
 theorem overlap_fails (σ : DistState) :
     (gemmContract (fun _ _ _ _ _ => true) agent rC sB rC [2, 2] [2, 2] [2, 2]
       false false false).run σ = none :=
   gemmContract_overlap_fails _ _ _ _ _ _ _ _
     ⟨rC.addrAt [0, 0], mem_cells.2 (by decide), Or.inl (mem_cells.2 (by decide))⟩ σ
+
+/-- Discriminating overlap reverse control (#2151, #97 sign): `A = C = rC16` (fp16 `[2, 2]`
+fragment) with `B = sB` satisfies `gemmDTypes`, `isFull [2, 2]`, and `gemmDims?`, yet is refused
+by the overlap check (`gemmContract_overlap_fails`, via `Expr.mem_cells`). -/
+theorem overlap_only_fails (σ : DistState) :
+    gemmDTypes rC16.dtype sB.dtype rC16.dtype = true ∧
+    rC16.isFull [2, 2] = true ∧
+    (gemmDims? rC16 sB rC16 false false).isSome = true ∧
+    gemmAdmits (fun _ _ _ _ _ => true) agent rC16 sB rC16 [2, 2] [2, 2] [2, 2] false false = false ∧
+    (gemmContract (fun _ _ _ _ _ => true) agent rC16 sB rC16 [2, 2] [2, 2] [2, 2]
+      false false false).run σ = none :=
+  ⟨by decide, by decide, by decide, by decide,
+    gemmContract_overlap_fails _ _ _ _ _ _ _ _
+      ⟨rC16.addrAt [0, 0], mem_cells.2 (by decide), Or.inl (mem_cells.2 (by decide))⟩ σ⟩
+
+/-- Positive twin of `overlap_only_fails` (#2151): replacing `C` with the distinct fp16 fragment
+`rC16Other` (`C_other`) is admitted and runs from every state, confirming that `overlap_only_fails`
+is refused solely by the overlap conjunct. -/
+theorem overlap_only_twin_admitted (σ : DistState) :
+    gemmAdmits (fun _ _ _ _ _ => true) agent rC16 sB rC16Other [2, 2] [2, 2] [2, 2] false false = true ∧
+    ((gemmContract (fun _ _ _ _ _ => true) agent rC16 sB rC16Other [2, 2] [2, 2] [2, 2]
+      false false false).run σ).isSome :=
+  ⟨by decide, (gemmContract_run_isSome _ _ _ _ _ _ _ _ _ _ _ σ).trans (by decide)⟩
 
 /-- Mismatched `K`: `A` is 2 × 2 and `B` is 3 × 2. -/
 theorem shape_fails :
@@ -488,6 +513,8 @@ theorem builder_bad_policy_fails (σ : DistState) :
 #axiomsClean prefix_slice_B_fragment_fails
 #axiomsClean col_slice_C_fails
 #axiomsClean overlap_fails
+#axiomsClean overlap_only_fails
+#axiomsClean overlap_only_twin_admitted
 #axiomsClean shape_fails
 #axiomsClean dtype_fails
 #axiomsClean builder_full_runs
