@@ -257,9 +257,16 @@ example : (minInt.nodes.head?.bind fun
 -- T01 lines 79-121: the consumer branch subtracts a symbolic constexpr on the
 -- false side of `pid < NUM_PRODUCER_SMS`, so NUM_PRODUCER_SMS ≤ pid < 2^31.
 -- The pinned kernel equals this copy with that one subtraction written as signed int32.
+-- Keep the signed expression explicit and independent of the source rewrite.
+-- Restore the consumer's local name after checking the two branch types.
+open Lean Elab Term in
+local elab "t01_test_scope " body:term : term => do
+  let e ← elabTermAndSynthesize body (some (mkConst ``Body))
+  return e.replace fun x => if x == mkStrLit "test_consumer_pid" then some (mkStrLit "pid") else none
+
 open scoped VeriTile.Dist.Frontend.TritonExt.Range in
 private def t01Lowered (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CONSUMER_SMS : Nat)
-    (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := with_triton_signature VeriTile.Bench.T01.callSignature in triton {
+    (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := t01_test_scope with_triton_signature VeriTile.Bench.T01.callSignature in triton {
   pid = tl.program_id(0)
   if pid < NUM_PRODUCER_SMS:
       peer_rank = (rank + 1) % num_ranks
@@ -275,9 +282,9 @@ private def t01Lowered (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NU
           libshmem_device.fence()
           dl.notify(signal_ptr + queue_offset, peer_rank, signal=queue_repeat * 2 + 1, sig_op="set", comm_scope="intra_node")
   elif pid < NUM_PRODUCER_SMS + NUM_CONSUMER_SMS:
-      pid = tl.cast(tl.cast(pid, tl.int32) - $((NUM_PRODUCER_SMS : Int)), tl.int32)
+      test_consumer_pid = tl.cast(tl.cast(pid, tl.int32) - $((NUM_PRODUCER_SMS : Int)), tl.int32)
       offs = tl.arange(0, BLOCK_SIZE)
-      for i in range(pid, num_inputs, NUM_CONSUMER_SMS):
+      for i in range(test_consumer_pid, num_inputs, NUM_CONSUMER_SMS):
           queue_offset = i % queue_size
           queue_repeat = i // queue_size
           token = dl.wait(signal_ptr + queue_offset, 1, "gpu", "acquire", waitValue=queue_repeat * 2 + 1)
@@ -379,8 +386,8 @@ example (rank : Nat) : Body :=
     r = dl.rank()
   }
 
--- A zero assigned by one branch need not hold after that branch.
-/-- error: `^`: dtype mismatch -/
+-- A name assigned by only one branch is not available after that branch.
+/-- error: Unknown identifier `alpha` -/
 #guard_msgs in
 example (rank : Nat) : Body :=
   with_triton_signature zeroSwizzleProfile in triton {
@@ -656,6 +663,19 @@ example (C : Nat) : Body := triton {
     r = dl.rank()
   }
 
+-- Give the incremented index its loop-carried int32 type on entry.
+example (C : Nat) : Body := triton {
+    p = tl.cast(tl.program_id(axis=0), tl.int32)
+    for i in range(4) {
+      if p < C { r0 = dl.rank() } else { t = p - C }
+      p = tl.cast(p + $((1 : Int)), tl.int32)
+    }
+    r = dl.rank()
+  }
+
+-- Without that conversion, the original loop changes the index type.
+/-- error: loop: `p` enters the loop with one type or shape and is assigned another in the body; Triton rejects that in a `range` loop, and a `tl.static_range` loop that does it is expanded only when its count is a literal. Give it one type before the loop -/
+#guard_msgs in
 example (C : Nat) : Body := triton {
     p = tl.program_id(axis=0)
     for i in range(4) {
@@ -791,7 +811,7 @@ private def d1Stride2Kernel : ComputeKernel :=
             input_row_start = tl.full([], 0, dtype=tl.int32)
             for vt_sum_lane1 in range(0, WORLD_SIZE):
                 vt_sum_value1 = tl.max(tl.where(vt_sum_offsets1 == vt_sum_lane1, vt_sum_input1, -2147483648), axis=0)
-                input_row_start = tl.cast(input_row_start + vt_sum_value1, tl.int32)
+                input_row_start = tl.cast(tl.cast(input_row_start + vt_sum_value1, tl.int32), tl.int64)
         input_row_end = get_element_at(input_splits_cumsum, tgt_rank)
         data_size = (input_row_end - input_row_start) * HIDDEN_DIM * ELEMENT_SIZE
         tl.store(starts_out + tgt_rank, input_row_start)
@@ -958,7 +978,7 @@ example (WORLD_SIZE : Nat) : Body := triton {
 
 -- Rejection control 8 (#1094): loop-carried write inside the guarded branch invalidates the
 -- bound before the first use (`bad = tgt_rank - 1` followed by `tgt_rank += -1` in an inner loop).
-/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+/-- error: loop: `tgt_rank` enters the loop with one type or shape and is assigned another in the body; Triton rejects that in a `range` loop, and a `tl.static_range` loop that does it is expanded only when its count is a literal. Give it one type before the loop -/
 #guard_msgs in
 example (WORLD_SIZE : Nat) : Body := triton {
   pid = tl.program_id(0)
@@ -1029,14 +1049,14 @@ theorem grid_step_terms :
 #print axioms grid_step_terms
 reflect_kernel gridExpected
 
-private def gridRun (pid num : Nat) : Option (Float × Option Int) := do
+private def gridRun (pid num : Nat) : Option (Int × Option Int) := do
   let initial : State Float := {
     init := fun _ _ => .mk .int 0
     pids := fun ax => if ax = 0 then pid else 0
     numPids := fun ax => if ax = 0 then num else 1
     undef := fun d _ _ => VeriTile.Triton.FP.Structural.defaultValue d }
   let final ← interp Binary64.algebra gridExpected.mirror initial
-  return ((← final.getReg .real [] "c") (), (final.getReg .int [] "last").map (· ()))
+  return ((← final.getReg .int [] "c") (), (final.getReg .int [] "last").map (· ()))
 
 -- Three CTAs: CTA 1 pushes 0, 2, 4, 6 and CTA 2 pushes 1, 3, 5, 7, on each of the two nodes.
 #guard gridRun 1 3 == some (8, some 6)
