@@ -39,6 +39,7 @@ import scan as census_scan  # noqa: E402
 EXPECTED_CENSUS_CALLS = {
     ("tilelang.language.Kernel", 1, ("threads",)): 1,
     ("tilelang.language.Tensor", 2, ()): 10,
+    ("tilelang.language.address_of", 1, ()): 2,
     ("tilelang.language.alloc_var", 1, ()): 2,
     ("tilelang.language.atom_add", 2, ("scope", "sem")): 2,
     ("tilelang.language.get_block", 4, ()): 1,
@@ -46,7 +47,7 @@ EXPECTED_CENSUS_CALLS = {
     ("tilelang.language.get_rank", 0, ()): 1,
     ("tilelang.language.get_thread_binding", 1, ()): 1,
     ("tilelang.language.max", 2, ()): 1,
-    ("tilelang.language.serial", 1, ()): 11,
+    ("tilelang.language.serial", 1, ()): 12,
     ("tilelang.language.st", 2, ("dst_pe", "scope", "sem")): 4,
     ("tilelang.language.sync_threads", 0, ()): 10,
     ("tilelang.language.wait_eq", 2, ("scope", "semantics")): 4,
@@ -133,9 +134,9 @@ def check_ast_semantics(py_text: str) -> None:
     assert atom_calls == expected_atom, f"T.atom_add sites mismatch: {atom_calls}"
 
     assert get_block_calls == [[
-        "recv_data[dst_row, 0]",
-        "send_data[src_row, 0]",
-        "split_cnt * token_stride",
+        "T.address_of(send_data[src_row + j, 0])",
+        "T.address_of(recv_data[dst_row + j, 0])",
+        "token_stride",
         "peer",
     ]], f"T.get_block call mismatch: {get_block_calls}"
 
@@ -314,8 +315,41 @@ def self_test(py_text: str, kernels_text: str, contract_text: str, client_text: 
         (
             "merge source_offset writeback inside T.get_block loop (break cw)",
             py_text.replace(
-                "                    if split_cnt > 0:\n                        T.get_block(\n                            recv_data[dst_row, 0],\n                            send_data[src_row, 0],\n                            split_cnt * token_stride,\n                            peer,\n                        )",
-                "                    if split_cnt > 0:\n                        T.get_block(\n                            recv_data[dst_row, 0],\n                            send_data[src_row, 0],\n                            split_cnt * token_stride,\n                            peer,\n                        )\n                    source_offset[task_id] = dst_row",
+                "                    if split_cnt > 0:\n                        for j in T.serial(split_cnt):\n                            T.get_block(\n                                T.address_of(send_data[src_row + j, 0]),\n                                T.address_of(recv_data[dst_row + j, 0]),\n                                token_stride,\n                                peer,\n                            )",
+                "                    if split_cnt > 0:\n                        for j in T.serial(split_cnt):\n                            T.get_block(\n                                T.address_of(send_data[src_row + j, 0]),\n                                T.address_of(recv_data[dst_row + j, 0]),\n                                token_stride,\n                                peer,\n                            )\n                    source_offset[task_id] = dst_row",
+                1,
+            ),
+            kernels_text,
+            contract_text,
+            client_text,
+        ),
+        (
+            "reverse T.get_block src/dst operands (F1)",
+            py_text.replace(
+                "T.address_of(send_data[src_row + j, 0]),\n                                T.address_of(recv_data[dst_row + j, 0]),",
+                "T.address_of(recv_data[dst_row + j, 0]),\n                                T.address_of(send_data[src_row + j, 0]),",
+                1,
+            ),
+            kernels_text,
+            contract_text,
+            client_text,
+        ),
+        (
+            "drop T.address_of wrapper on T.get_block (F2)",
+            py_text.replace(
+                "T.address_of(send_data[src_row + j, 0]),",
+                "send_data[src_row + j, 0],",
+                1,
+            ),
+            kernels_text,
+            contract_text,
+            client_text,
+        ),
+        (
+            "pass runtime split_cnt * token_stride to T.get_block (F3)",
+            py_text.replace(
+                "token_stride,\n                                peer,",
+                "split_cnt * token_stride,\n                                peer,",
                 1,
             ),
             kernels_text,
@@ -361,7 +395,7 @@ def main() -> None:
     )
     if "--self-test" in sys.argv:
         self_test(py_text, kernels_text, contract_text, client_text)
-        print("check_sources.py: all 6 self-test negative mutations rejected")
+        print("check_sources.py: all 9 self-test negative mutations rejected")
 
 
 if __name__ == "__main__":

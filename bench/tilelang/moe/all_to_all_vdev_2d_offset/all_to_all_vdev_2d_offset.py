@@ -174,12 +174,13 @@ def all_to_all_vdev_2d_offset_kernel(
                     dst_row = local_split_offset[task_id]
                     peer = task_id % M if rank_in_row else task_id // M
                     if split_cnt > 0:
-                        T.get_block(
-                            recv_data[dst_row, 0],
-                            send_data[src_row, 0],
-                            split_cnt * token_stride,
-                            peer,
-                        )
+                        for j in T.serial(split_cnt):
+                            T.get_block(
+                                T.address_of(send_data[src_row + j, 0]),
+                                T.address_of(recv_data[dst_row + j, 0]),
+                                token_stride,
+                                peer,
+                            )
 
             # Unconditional local GPU-scope grid barrier separating Loop 1 from cw writeback Loop 2
             T.sync_threads()

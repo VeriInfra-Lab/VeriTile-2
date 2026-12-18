@@ -86,7 +86,7 @@ theorem lower_grid_acquire_wait (bar : Addr) (numCtas : Nat) (x : Args) :
       some (.events [.wait (.word bar) .eq numCtas (.atomic .gpu .acquire)]) :=
   rfl
 
-/-- Phase 4 payload pull `T.get_block(dst, src, count, peer)` lowers to W1 plain per-lane
+/-- Phase 4 payload pull `T.get_block(T.address_of(src), T.address_of(dst), count, peer)` lowers to W1 plain per-lane
 load-then-store pairs with no built-in completion edge (E-TS1, E-TS3, W1). -/
 theorem lower_get_block (x : Args) (h : x.src.length = x.dst.length) :
     Rows.TileScale.«get_block».instantiate x =
