@@ -140,13 +140,17 @@ theorem k21_run_two (c : Cta) (lhs_ptr rhs_ptr out_ptr : RegionName)
     rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact hN
   have hConst2 : ∀ st : BlockState, evalOp (.castNatToInt (.constNat 2)) st = some (Tile.scalar (2 : Int)) := fun st => by
     rw [evalOp_castNatToInt, evalOp_constNat]; rfl
+  let divisor : Op .int [] :=
+    let d := Op.castNatToInt (.constNat 2)
+    .intRequire (.ne .int .nil d (.constInt 0)) d
+  have hDivisor : evalOp divisor s1 = some (Tile.scalar (2 : Int)) := by rfl'
   have hnb : evalOp (Op.tritonDiv .int .nil
       (.add .int .nil (.ref .int [] "N") (.sub .int .nil (.castNatToInt (.constNat 2)) (.constInt 1)))
-      (.castNatToInt (.constNat 2))) s1 = some (Tile.scalar (1 : Int)) := by
+      divisor) s1 = some (Tile.scalar (1 : Int)) := by
     have hnum : evalOp (.add .int .nil (.ref .int [] "N") (.sub .int .nil (.castNatToInt (.constNat 2)) (.constInt 1))) s1 =
         some (Tile.scalar (3 : Int)) := by
       rw [evalOp_add, evalOp_ref, hN1, evalOp_sub, hConst2 s1, evalOp_constInt]; rfl
-    have htd := eval_truncDiv_of_eq .nil _ _ s1 (Tile.scalar (3 : Int)) (Tile.scalar (2 : Int)) hnum (hConst2 s1)
+    have htd := eval_truncDiv_of_eq .nil _ _ s1 (Tile.scalar (3 : Int)) (Tile.scalar (2 : Int)) hnum hDivisor
     rw [show Op.tritonDiv .int .nil _ _ = Op.truncDiv .nil _ _ from rfl, htd]; rfl
   have hnp : evalOp (.numPrograms 0) s2 = some (Tile.scalar (1 : Nat)) := by
     rw [evalOp_numPrograms]; exact congrArg (fun n => some (Tile.scalar n)) hnpid
@@ -271,7 +275,7 @@ theorem k21_run_two (c : Cta) (lhs_ptr rhs_ptr out_ptr : RegionName)
   have hrunStmts : stepStmts (stmts lhs_ptr rhs_ptr out_ptr 2) s0 = some s9 := by
     change stepStmts [
       .assign .nat [] "pid" (.programId 0),
-      .assign .int [] "n_blocks" (Op.tritonDiv .int .nil (.add .int .nil (.ref .int [] "N") (.sub .int .nil (.castNatToInt (.constNat 2)) (.constInt 1))) (.castNatToInt (.constNat 2))),
+      .assign .int [] "n_blocks" (Op.tritonDiv .int .nil (.add .int .nil (.ref .int [] "N") (.sub .int .nil (.castNatToInt (.constNat 2)) (.constInt 1))) divisor),
       .assign .nat [] "num_pid" (.numPrograms 0),
       .forRangeInt "n" (.castNatToInt (.ref .nat [] "pid")) (.ref .int [] "n_blocks") (.ref .nat [] "num_pid") loopBody
     ] s0 = some s9
@@ -331,7 +335,7 @@ theorem k21_run_two (c : Cta) (lhs_ptr rhs_ptr out_ptr : RegionName)
         hAccL, hAccR, hAccO, Set.empty_union, Set.union_empty, Set.insert_union, Set.singleton_union]
     change stmtsFoot [
       .assign .nat [] "pid" (.programId 0),
-      .assign .int [] "n_blocks" (Op.tritonDiv .int .nil (.add .int .nil (.ref .int [] "N") (.sub .int .nil (.castNatToInt (.constNat 2)) (.constInt 1))) (.castNatToInt (.constNat 2))),
+      .assign .int [] "n_blocks" (Op.tritonDiv .int .nil (.add .int .nil (.ref .int [] "N") (.sub .int .nil (.castNatToInt (.constNat 2)) (.constInt 1))) divisor),
       .assign .nat [] "num_pid" (.numPrograms 0),
       .forRangeInt "n" (.castNatToInt (.ref .nat [] "pid")) (.ref .int [] "n_blocks") (.ref .nat [] "num_pid") loopBody
     ] s0 = _
@@ -339,7 +343,7 @@ theorem k21_run_two (c : Cta) (lhs_ptr rhs_ptr out_ptr : RegionName)
         hStmtsCons _ _ s1 s2 (stepStmt_assign_eq_some hnb),
         hStmtsCons _ _ s2 s3 (stepStmt_assign_eq_some hnp),
         hStmtsCons _ _ s3 s9 hloop]
-    simp only [stmtsFoot, stmtFoot, Foot.seq, opReads, Op.tritonDiv, Op.truncDiv,
+    simp only [stmtsFoot, stmtFoot, Foot.seq, opReads, Op.tritonDiv, Op.truncDiv, divisor,
       ha3, hb3, hc3, Tile.scalar, hLoopFoot, Set.empty_union, Set.union_empty]
   let σ' := σ.setView (.cta c) s9
   have hrun : (segment c lhs_ptr rhs_ptr out_ptr 2).run σ = some σ' := by
