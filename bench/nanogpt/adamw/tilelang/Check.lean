@@ -1,28 +1,35 @@
 import bench.nanogpt.adamw.tilelang.Correct
 
-/-! Concrete non-vacuous positive witnesses and coupled-L2 negative witnesses
+/-! Concrete positive witnesses and coupled-L2 negative witnesses
 for #217 (nanoGPT grouped AdamW in TileLang).
 
-All concrete inputs and outputs use exact FP32 dyadic rationals.
+All concrete inputs and outputs use exact FP32 dyadic rationals. Because Lean 4's
+kernel cannot reduce `Name.toString` on distinct buffer names that share offsets
+(such as `P_in`, `G`, `M`, `V`, `P`, `Cfg`), the witness theorems below depend on
+the `#guard`-checked region-name distinctness premises in `InputDisjoint` (and
+`hOP`, `hOM`, `hOV` for the `Other` sentinel); no closed kernel-evaluated state
+instance is constructed here.
 
 Exercises:
 1. Executable front-end shape/bounds checks via `Program.evalExprThread` for
    both `adamwBound 2` and `coupledL2Bound 2` (in-bounds CTAs `0, 1` succeed;
    out-of-bounds CTA `2` and thread `1` fail).
-2. Executable `#guard` verification of every `RegionDisjoint` distinctness pair.
+2. Executable `#guard` verification of every `InputDisjoint` / `RegionDisjoint`
+   distinctness pair (compiled evaluation only).
 3. Concrete per-CTA positive witnesses (`witness_adamw_rank2`,
    `witness_adamw_rank1_no_decay`) demonstrating both decayed (`rank = 2`) and
-   non-decayed (`rank = 1`) parameter groups.
+   non-decayed (`rank = 1`) parameter groups (conditional on `InputDisjoint`).
 4. Concrete 2-element whole-grid witnesses in both canonical `[0, 1]`
    (`witness_adamw_grid_2`) and reversed `[1, 0]` (`witness_adamw_grid_2_reversed`)
    CTA schedules — including nonzero initial moments at index 1 — verifying
    `P[0..1]`, `M[0..1]`, `V[0..1]`, and untouched sentinel cells `P[2]`, `M[2]`,
-   `V[2]`, `P_in[0]`, `G[0]`, `Other[0]`.
+   `V[2]`, `P_in[0]`, `G[0]`, `Other[0]` (conditional on `InputDisjoint` and
+   `hOP`/`hOM`/`hOV`).
 5. Concrete coupled-L2 negative witnesses directly executing
    `(coupledL2Bound 1).evalFloatThread` (`witness_coupledL2_fails_spec` with
    `eps = 1 > 0, g = 0` and `witness_coupledL2_nonzero_grad_fails_spec` with
    `g = 1 ≠ 0`), proving strict disagreement with `Spec.update` on all three
-   output cells `P[0]`, `M[0]`, and `V[0]`. -/
+   output cells `P[0]`, `M[0]`, and `V[0]` (conditional on `InputDisjoint`). -/
 namespace VeriTile.Bench.NanoGPT.AdamW.TileLang.Tests
 open VeriTile.Dist VeriTile.TileLang VeriTile.Triton
 open VeriTile.NanoGPT.AdamW
@@ -86,8 +93,15 @@ private noncomputable def testOptsGrad : Options where
   weightDecay := 3 / 2
 
 /-- All distinctness facts for the six kernel regions (used only to construct
-concrete test states whose cells at distinct regions do not collide). -/
+concrete witness states whose cells at distinct regions sharing offsets do not
+collide; checked executably by `#guard` above, not reduced in the Lean kernel). -/
 structure InputDisjoint extends RegionDisjoint where
+  PinP : (`P_in).toString ≠ (`P).toString
+  PinM : (`P_in).toString ≠ (`M).toString
+  PinV : (`P_in).toString ≠ (`V).toString
+  GP : (`G).toString ≠ (`P).toString
+  GM : (`G).toString ≠ (`M).toString
+  GV : (`G).toString ≠ (`V).toString
   PinG : (`P_in).toString ≠ (`G).toString
   PinCfg : (`P_in).toString ≠ (`Cfg).toString
   GCfg : (`G).toString ≠ (`Cfg).toString
@@ -125,8 +139,8 @@ private theorem singleState_inputs (hid : InputDisjoint) (o : Options) (step ran
   have hd := hid.toRegionDisjoint
   refine ⟨by simp [singleState],
     by simp [singleState, ne_reg hid.PinG.symm],
-    by simp [singleState, ne_reg hd.PinM.symm, ne_reg hd.GM.symm],
-    by simp [singleState, ne_reg hd.PinV.symm, ne_reg hd.GV.symm, ne_reg hd.MV.symm],
+    by simp [singleState, ne_reg hid.PinM.symm, ne_reg hid.GM.symm],
+    by simp [singleState, ne_reg hid.PinV.symm, ne_reg hid.GV.symm, ne_reg hd.MV.symm],
     ⟨by simp [singleState, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
         ne_reg hd.CfgM, ne_reg hd.CfgV],
      by simp [singleState, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
@@ -156,7 +170,7 @@ theorem witness_adamw_rank2 (R : RoundingModel) (hid : InputDisjoint) :
     (adamwBound 1).evalFloatThread R ⟨0, [0]⟩ 0 (singleState testOpts 1 2 ⟨2, 0, 0⟩ 1) =
       .ok (writeCell R (singleState testOpts 1 2 ⟨2, 0, 0⟩ 1) 0 ⟨13 / 8, 1 / 2, 1 / 2⟩) := by
   obtain ⟨hp, hg, hm, hv, hcfg⟩ := singleState_inputs hid testOpts 1 2 ⟨2, 0, 0⟩ 1
-  have h := adamw_eval R 1 (by decide) rfl (singleState testOpts 1 2 ⟨2, 0, 0⟩ 1) (by decide)
+  have h := adamw_eval R 1 (by decide) (singleState testOpts 1 2 ⟨2, 0, 0⟩ 1) (by decide)
     ⟨0, by decide⟩ testOpts 1 2 ⟨2, 0, 0⟩ 1 hp hg hm hv hcfg
   have hupd : update testOpts 1 2 ⟨2, 0, 0⟩ 1 = ⟨13 / 8, 1 / 2, 1 / 2⟩ := by
     simp only [update, groupDecay, testOpts]
@@ -169,7 +183,7 @@ theorem witness_adamw_rank1_no_decay (R : RoundingModel) (hid : InputDisjoint) :
     (adamwBound 1).evalFloatThread R ⟨0, [0]⟩ 0 (singleState testOpts 1 1 ⟨2, 0, 0⟩ 1) =
       .ok (writeCell R (singleState testOpts 1 1 ⟨2, 0, 0⟩ 1) 0 ⟨15 / 8, 1 / 2, 1 / 2⟩) := by
   obtain ⟨hp, hg, hm, hv, hcfg⟩ := singleState_inputs hid testOpts 1 1 ⟨2, 0, 0⟩ 1
-  have h := adamw_eval_no_decay R 1 (by decide) rfl (singleState testOpts 1 1 ⟨2, 0, 0⟩ 1)
+  have h := adamw_eval_no_decay R 1 (by decide) (singleState testOpts 1 1 ⟨2, 0, 0⟩ 1)
     (by decide) ⟨0, by decide⟩ testOpts 1 (by decide : 1 < 2) ⟨2, 0, 0⟩ 1 hp hg hm hv hcfg
   have hupd : update { testOpts with weightDecay := 0 } 1 1 ⟨2, 0, 0⟩ 1 =
       ⟨15 / 8, 1 / 2, 1 / 2⟩ := by
@@ -222,11 +236,11 @@ private theorem gridState_inputs (hid : InputDisjoint) :
     · simp [gridState, gridGrad, ne_reg hid.PinG.symm]
     · simp [gridState, gridGrad, ne_reg hid.PinG.symm, ne_off (by decide : 1 ≠ 0)]
   · intro j; fin_cases j
-    · simp [gridState, gridOld, ne_reg hd.PinM.symm, ne_reg hd.GM.symm]
-    · simp [gridState, gridOld, ne_reg hd.PinM.symm, ne_reg hd.GM.symm, ne_off (by decide : 1 ≠ 0)]
+    · simp [gridState, gridOld, ne_reg hid.PinM.symm, ne_reg hid.GM.symm]
+    · simp [gridState, gridOld, ne_reg hid.PinM.symm, ne_reg hid.GM.symm, ne_off (by decide : 1 ≠ 0)]
   · intro j; fin_cases j
-    · simp [gridState, gridOld, ne_reg hd.PinV.symm, ne_reg hd.GV.symm, ne_reg hd.MV.symm]
-    · simp [gridState, gridOld, ne_reg hd.PinV.symm, ne_reg hd.GV.symm, ne_reg hd.MV.symm,
+    · simp [gridState, gridOld, ne_reg hid.PinV.symm, ne_reg hid.GV.symm, ne_reg hd.MV.symm]
+    · simp [gridState, gridOld, ne_reg hid.PinV.symm, ne_reg hid.GV.symm, ne_reg hd.MV.symm,
         ne_off (by decide : 1 ≠ 0)]
   · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · simp [gridState, testOpts, ne_reg hid.PinCfg.symm, ne_reg hid.GCfg.symm,
@@ -284,7 +298,7 @@ theorem witness_adamw_grid_2 (R : RoundingModel) (hid : InputDisjoint)
   obtain ⟨hp, hg, hm, hv, hcfg⟩ := gridState_inputs hid
   have hd := hid.toRegionDisjoint
   obtain ⟨sFinal, hrun, hout, hframe⟩ :=
-    adamw_grid R 2 (by decide) rfl hd gridState (by decide) testOpts 1 2 gridOld gridGrad
+    adamw_grid R 2 (by decide) hd gridState (by decide) testOpts 1 2 gridOld gridGrad
       hp hg hm hv hcfg
   obtain ⟨hP0, hM0, hV0⟩ := hout ⟨0, by decide⟩
   obtain ⟨hP1, hM1, hV1⟩ := hout ⟨1, by decide⟩
@@ -294,8 +308,8 @@ theorem witness_adamw_grid_2 (R : RoundingModel) (hid : InputDisjoint)
   · exact hframe (addr `P 2) (fun j => ⟨ne_off (by omega), ne_reg hd.PM, ne_reg hd.PV⟩)
   · exact hframe (addr `M 2) (fun j => ⟨ne_reg hd.PM.symm, ne_off (by omega), ne_reg hd.MV⟩)
   · exact hframe (addr `V 2) (fun j => ⟨ne_reg hd.PV.symm, ne_reg hd.MV.symm, ne_off (by omega)⟩)
-  · exact hframe (addr `P_in 0) (fun _ => ⟨ne_reg hd.PinP, ne_reg hd.PinM, ne_reg hd.PinV⟩)
-  · exact hframe (addr `G 0) (fun _ => ⟨ne_reg hd.GP, ne_reg hd.GM, ne_reg hd.GV⟩)
+  · exact hframe (addr `P_in 0) (fun _ => ⟨ne_reg hid.PinP, ne_reg hid.PinM, ne_reg hid.PinV⟩)
+  · exact hframe (addr `G 0) (fun _ => ⟨ne_reg hid.GP, ne_reg hid.GM, ne_reg hid.GV⟩)
   · exact hframe (addr `Other 0) (fun _ => ⟨ne_reg hOP, ne_reg hOM, ne_reg hOV⟩)
 
 /-- Concrete 2-element reversed CTA schedule witness (`[1, 0]`): produces the exact
@@ -318,7 +332,7 @@ theorem witness_adamw_grid_2_reversed (R : RoundingModel) (hid : InputDisjoint)
   have hcov : ∀ j : Fin 2, j ∈ ([⟨1, by decide⟩, ⟨0, by decide⟩] : List (Fin 2)) := by
     intro j; fin_cases j <;> simp
   obtain ⟨sFinal, hrun, hout, hframe⟩ :=
-    adamw_grid_schedule R 2 (by decide) rfl hd _ hnd hcov gridState (by decide) testOpts 1 2
+    adamw_grid_schedule R 2 (by decide) hd _ hnd hcov gridState (by decide) testOpts 1 2
       gridOld gridGrad hp hg hm hv hcfg
   obtain ⟨hP0, hM0, hV0⟩ := hout ⟨0, by decide⟩
   obtain ⟨hP1, hM1, hV1⟩ := hout ⟨1, by decide⟩
@@ -369,9 +383,9 @@ theorem witness_coupledL2_fails_spec (hid : InputDisjoint) :
       RoundingModel.triv.round .fp32 (update testOpts 1 2 ⟨2, 0, 0⟩ 0).second := by
     rw [hl2, haw]; change (1 : ℝ) / 2 ≠ 0; norm_num
   obtain ⟨sFinal, hrun, hneP, hneM, hneV⟩ :=
-    coupledL2_eval_fails_spec .triv 1 (by decide) rfl hd s0 (by decide) ⟨0, by decide⟩
+    coupledL2_eval_fails_spec .triv 1 (by decide) hd s0 (by decide) ⟨0, by decide⟩
       testOpts 1 2 ⟨2, 0, 0⟩ 0 hp hg hm hv hcfg hsepP hsepM hsepV
-  have hdet := coupledL2_eval .triv 1 (by decide) rfl s0 (by decide) ⟨0, by decide⟩
+  have hdet := coupledL2_eval .triv 1 (by decide) s0 (by decide) ⟨0, by decide⟩
     testOpts 1 2 ⟨2, 0, 0⟩ 0 hp hg hm hv hcfg
   have hsEq : sFinal = writeCell .triv s0 0 ⟨15 / 8, 1 / 2, 1 / 2⟩ := by
     rw [hl2] at hdet
@@ -435,9 +449,9 @@ theorem witness_coupledL2_nonzero_grad_fails_spec (hid : InputDisjoint) :
       RoundingModel.triv.round .fp32 (update testOptsGrad 1 2 ⟨2, 0, 0⟩ 1).second := by
     rw [hl2, haw]; change (8 : ℝ) ≠ 1 / 2; norm_num
   obtain ⟨sFinal, hrun, hneP, hneM, hneV⟩ :=
-    coupledL2_eval_fails_spec .triv 1 (by decide) rfl hd s0 (by decide) ⟨0, by decide⟩
+    coupledL2_eval_fails_spec .triv 1 (by decide) hd s0 (by decide) ⟨0, by decide⟩
       testOptsGrad 1 2 ⟨2, 0, 0⟩ 1 hp hg hm hv hcfg hsepP hsepM hsepV
-  have hdet := coupledL2_eval .triv 1 (by decide) rfl s0 (by decide) ⟨0, by decide⟩
+  have hdet := coupledL2_eval .triv 1 (by decide) s0 (by decide) ⟨0, by decide⟩
     testOptsGrad 1 2 ⟨2, 0, 0⟩ 1 hp hg hm hv hcfg
   have hsEq : sFinal = writeCell .triv s0 0 ⟨7 / 4, 2, 8⟩ := by
     rw [hl2] at hdet

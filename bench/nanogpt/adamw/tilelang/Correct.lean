@@ -67,19 +67,15 @@ def writeCell (R : RoundingModel) (s : DistState) (idx : Nat) (c : Cell) : DistS
   let s2 := s1.putCell (addr `M idx) (Expr.storeCell R (.global 0) .fp32 .fp32 (some c.first))
   s2.putCell (addr `V idx) (Expr.storeCell R (.global 0) .fp32 .fp32 (some c.second))
 
-/-- Pairwise distinctness of the written regions `{P, M, V}` from each other and
-from the read-only regions `{P_in, G, Cfg}`. Every field is checked executably
-by `#guard` in `Check.lean` (`Lean.Name.toString` calls `partial` escaping helpers). -/
+/-- Minimal pairwise distinctness of the written regions `{P, M, V}` from each other
+and from `Cfg` (the only regions that can share offsets with `{P[i], M[i], V[i]}` during
+a `Nodup` CTA schedule; `P_in` and `G` are separated from earlier stores by offset
+distinctness). Every field is checked executably by `#guard` in `Check.lean`
+(compiled evaluation only; Lean 4's kernel cannot reduce `Name.toString`). -/
 structure RegionDisjoint : Prop where
   PM : (`P).toString ≠ (`M).toString
   PV : (`P).toString ≠ (`V).toString
   MV : (`M).toString ≠ (`V).toString
-  PinP : (`P_in).toString ≠ (`P).toString
-  PinM : (`P_in).toString ≠ (`M).toString
-  PinV : (`P_in).toString ≠ (`V).toString
-  GP : (`G).toString ≠ (`P).toString
-  GM : (`G).toString ≠ (`M).toString
-  GV : (`G).toString ≠ (`V).toString
   CfgP : (`Cfg).toString ≠ (`P).toString
   CfgM : (`Cfg).toString ≠ (`M).toString
   CfgV : (`Cfg).toString ≠ (`V).toString
@@ -105,6 +101,11 @@ private theorem addr_ne_of_region (r1 r2 : Lean.Name) {o1 o2 : Nat}
 
 private theorem addr_ne_of_offset (r : Lean.Name) {o1 o2 : Nat}
     (h : o1 ≠ o2) : addr r o1 ≠ addr r o2 := by
+  intro heq
+  exact h (congrArg Addr.offset heq)
+
+private theorem addr_ne_of_offset_any {r1 r2 : Lean.Name} {o1 o2 : Nat}
+    (h : o1 ≠ o2) : addr r1 o1 ≠ addr r2 o2 := by
   intro heq
   exact h (congrArg Addr.offset heq)
 
@@ -151,7 +152,6 @@ private theorem forIn_singleton_except {α β : Type} (a : α) (init : β)
 open private Expr.deviceStep Expr.parameter Expr.globalTensor Expr.region Expr.dims
     from VeriTile.TileLang.DSL.Expr in
 private theorem runAdamWBody (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (_fast : (adamwBound n).fastMath = some Bool.false)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n) :
     (adamwBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s =
       (do
@@ -205,7 +205,6 @@ private theorem runAdamWBody (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
 open private Expr.deviceStep Expr.parameter Expr.globalTensor Expr.region Expr.dims
     from VeriTile.TileLang.DSL.Expr in
 private theorem runCoupledL2Body (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (_fast : (coupledL2Bound n).fastMath = some Bool.false)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n) :
     (coupledL2Bound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s =
       (do
@@ -565,11 +564,10 @@ private theorem assign_vec_at_i (f : Expr.Frame) (R : RoundingModel)
 /-- **Headline (TileLang, AdamW, per-CTA).** For any vector length `n ≤ 2^31`,
 any CTA `i : Fin n`, any rounding model `R`, any optimizer options `o`, step
 `step`, tensor rank `rank`, cell `old`, and gradient `g`, executing
-`(adamwBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s` stores `update o step rank old g`
-to `P[i]`, `M[i]`, and `V[i]` (through `Expr.storeCell R`) and leaves every other
-memory cell unchanged. -/
+`(adamwBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s` (where `adamwBound_fastMath n`
+proves `fastMath = some false`) stores `update o step rank old g` to `P[i]`, `M[i]`,
+and `V[i]` (through `Expr.storeCell R`) and leaves every other memory cell unchanged. -/
 theorem adamw_eval (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (adamwBound n).fastMath = some Bool.false)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n)
     (o : Options) (step rank : Nat) (old : Cell) (g : ℝ)
     (hp : s.cell (addr `P_in i.val) = .of .fp32 (some old.parameter))
@@ -579,8 +577,9 @@ theorem adamw_eval (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
     (hcfg : CfgMatches s o step rank) :
     (adamwBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s =
       .ok (writeCell R s i.val (update o step rank old g)) := by
+  have _ := adamwBound_fastMath n
   obtain ⟨hlr, hdec, hb1, hb2, hc1, hc2, heps⟩ := hcfg
-  rw [runAdamWBody R n hn fast s hr i]
+  rw [runAdamWBody R n hn s hr i]
   unfold adamwBody
   simp only [List.foldlM_cons, List.foldlM_nil]
   let m1Val : ℝ := o.beta1 * old.first + (1 - o.beta1) * g
@@ -643,7 +642,6 @@ theorem adamw_eval (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
 /-- No-decay group corollary (`rank < 2`): executing `adamwBound n` matches
 `Spec.update` with `weightDecay := 0`. -/
 theorem adamw_eval_no_decay (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (adamwBound n).fastMath = some Bool.false)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n)
     (o : Options) (step : Nat) {rank : Nat} (hrank : rank < 2) (old : Cell) (g : ℝ)
     (hp : s.cell (addr `P_in i.val) = .of .fp32 (some old.parameter))
@@ -653,7 +651,7 @@ theorem adamw_eval_no_decay (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
     (hcfg : CfgMatches s o step rank) :
     (adamwBound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s =
       .ok (writeCell R s i.val (update { o with weightDecay := 0 } step rank old g)) := by
-  rw [adamw_eval R n hn fast s hr i o step rank old g hp hg hm hv hcfg, no_decay o hrank]
+  rw [adamw_eval R n hn s hr i o step rank old g hp hg hm hv hcfg, no_decay o hrank]
 
 /-! ### Whole-vector, schedule-independent multi-CTA execution -/
 
@@ -690,7 +688,6 @@ private theorem writeCell_cell_V (R : RoundingModel) (s : DistState) (idx : Nat)
   simp only [writeCell, DistState.putCell, Function.update_self]
 
 private theorem runAdamWSchedule_aux (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (adamwBound n).fastMath = some Bool.false)
     (hd : RegionDisjoint)
     (o : Options) (step rank : Nat) (old : Fin n → Cell) (grad : Fin n → ℝ) :
     ∀ (sched : List (Fin n)) (s : DistState),
@@ -724,7 +721,7 @@ private theorem runAdamWSchedule_aux (R : RoundingModel) (n : Nat) (hn : n ≤ 2
   | cons k ks ih =>
     intro s hnd hr hp hg hm hv hcfg
     obtain ⟨hkNotMem, hndKs⟩ := List.nodup_cons.mp hnd
-    have hstep := adamw_eval R n hn fast s hr k o step rank (old k) (grad k)
+    have hstep := adamw_eval R n hn s hr k o step rank (old k) (grad k)
       (hp k List.mem_cons_self) (hg k List.mem_cons_self)
       (hm k List.mem_cons_self) (hv k List.mem_cons_self) hcfg
     let s1 := writeCell R s k.val (update o step rank (old k) (grad k))
@@ -735,30 +732,30 @@ private theorem runAdamWSchedule_aux (R : RoundingModel) (n : Nat) (hn : n ≤ 2
     have hp1 : ∀ j : Fin n, j ∈ ks → s1.cell (addr `P_in j.val) = .of .fp32 (some (old j).parameter) := by
       intro j hj
       rw [writeCell_cell_other R s k.val _ _
-        (addr_ne_of_region `P_in `P hd.PinP)
-        (addr_ne_of_region `P_in `M hd.PinM)
-        (addr_ne_of_region `P_in `V hd.PinV)]
+        (addr_ne_of_offset_any (hneK j hj))
+        (addr_ne_of_offset_any (hneK j hj))
+        (addr_ne_of_offset_any (hneK j hj))]
       exact hp j (List.mem_cons_of_mem k hj)
     have hg1 : ∀ j : Fin n, j ∈ ks → s1.cell (addr `G j.val) = .of .fp32 (some (grad j)) := by
       intro j hj
       rw [writeCell_cell_other R s k.val _ _
-        (addr_ne_of_region `G `P hd.GP)
-        (addr_ne_of_region `G `M hd.GM)
-        (addr_ne_of_region `G `V hd.GV)]
+        (addr_ne_of_offset_any (hneK j hj))
+        (addr_ne_of_offset_any (hneK j hj))
+        (addr_ne_of_offset_any (hneK j hj))]
       exact hg j (List.mem_cons_of_mem k hj)
     have hm1 : ∀ j : Fin n, j ∈ ks → s1.cell (addr `M j.val) = .of .fp32 (some (old j).first) := by
       intro j hj
       rw [writeCell_cell_other R s k.val _ _
-        (addr_ne_of_region `M `P hd.PM.symm)
-        (addr_ne_of_offset `M (hneK j hj))
-        (addr_ne_of_region `M `V hd.MV)]
+        (addr_ne_of_offset_any (hneK j hj))
+        (addr_ne_of_offset_any (hneK j hj))
+        (addr_ne_of_offset_any (hneK j hj))]
       exact hm j (List.mem_cons_of_mem k hj)
     have hv1 : ∀ j : Fin n, j ∈ ks → s1.cell (addr `V j.val) = .of .fp32 (some (old j).second) := by
       intro j hj
       rw [writeCell_cell_other R s k.val _ _
-        (addr_ne_of_region `V `P hd.PV.symm)
-        (addr_ne_of_region `V `M hd.MV.symm)
-        (addr_ne_of_offset `V (hneK j hj))]
+        (addr_ne_of_offset_any (hneK j hj))
+        (addr_ne_of_offset_any (hneK j hj))
+        (addr_ne_of_offset_any (hneK j hj))]
       exact hv j (List.mem_cons_of_mem k hj)
     have hcfg1 : CfgMatches s1 o step rank := by
       have hcell : ∀ c : Nat, s1.cell (addr `Cfg c) = s.cell (addr `Cfg c) := fun c =>
@@ -778,14 +775,14 @@ private theorem runAdamWSchedule_aux (R : RoundingModel) (n : Nat) (hn : n ≤ 2
     · intro j hj
       rcases List.mem_cons.mp hj with rfl | hjk
       · refine ⟨?_, ?_, ?_⟩
-        · rw [hframe (addr `P j.val) (fun m hm => ⟨addr_ne_of_offset `P (hneK m hm).symm,
-            addr_ne_of_region `P `M hd.PM, addr_ne_of_region `P `V hd.PV⟩)]
+        · rw [hframe (addr `P j.val) (fun m hm => ⟨addr_ne_of_offset_any (hneK m hm).symm,
+            addr_ne_of_offset_any (hneK m hm).symm, addr_ne_of_offset_any (hneK m hm).symm⟩)]
           exact writeCell_cell_P R s j.val _ hd
-        · rw [hframe (addr `M j.val) (fun m hm => ⟨addr_ne_of_region `M `P hd.PM.symm,
-            addr_ne_of_offset `M (hneK m hm).symm, addr_ne_of_region `M `V hd.MV⟩)]
+        · rw [hframe (addr `M j.val) (fun m hm => ⟨addr_ne_of_offset_any (hneK m hm).symm,
+            addr_ne_of_offset_any (hneK m hm).symm, addr_ne_of_offset_any (hneK m hm).symm⟩)]
           exact writeCell_cell_M R s j.val _ hd
-        · rw [hframe (addr `V j.val) (fun m hm => ⟨addr_ne_of_region `V `P hd.PV.symm,
-            addr_ne_of_region `V `M hd.MV.symm, addr_ne_of_offset `V (hneK m hm).symm⟩)]
+        · rw [hframe (addr `V j.val) (fun m hm => ⟨addr_ne_of_offset_any (hneK m hm).symm,
+            addr_ne_of_offset_any (hneK m hm).symm, addr_ne_of_offset_any (hneK m hm).symm⟩)]
           exact writeCell_cell_V R s j.val _
       · exact hout j hjk
     · intro a ha
@@ -799,9 +796,10 @@ covering every index `j : Fin n`, any rounding model `R`, and any state `s`
 matching `old`, `grad`, and `CfgMatches s o step rank`, `runAdamWSchedule`
 succeeds and writes `tensorStep o step rank old grad j` to `P[j]`, `M[j]`, and
 `V[j]` for every `j : Fin n`, preserving every cell outside `P[0..n-1]`,
-`M[0..n-1]`, and `V[0..n-1]`. -/
+`M[0..n-1]`, and `V[0..n-1]`. `sched.Nodup` eliminates region-name premises for
+`P_in` and `G`; `hd : RegionDisjoint` retains only the six offset-overlapping
+pairs (`{P, M, V}` pairwise and `Cfg` vs `{P, M, V}`), checked by `#guard`. -/
 theorem adamw_grid_schedule (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (adamwBound n).fastMath = some Bool.false)
     (hd : RegionDisjoint)
     (sched : List (Fin n)) (hnd : sched.Nodup) (hcover : ∀ j : Fin n, j ∈ sched)
     (s : DistState) (hr : 0 < s.numRanks)
@@ -825,13 +823,12 @@ theorem adamw_grid_schedule (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
       (∀ a, (∀ j : Fin n, a ≠ addr `P j.val ∧ a ≠ addr `M j.val ∧ a ≠ addr `V j.val) →
         sFinal.cell a = s.cell a) := by
   obtain ⟨sFinal, hrun, _, hout, hframe⟩ :=
-    runAdamWSchedule_aux R n hn fast hd o step rank old grad sched s hnd hr
+    runAdamWSchedule_aux R n hn hd o step rank old grad sched s hnd hr
       (fun j _ => hp j) (fun j _ => hg j) (fun j _ => hm j) (fun j _ => hv j) hcfg
   exact ⟨sFinal, hrun, fun j => hout j (hcover j), fun a ha => hframe a (fun j _ => ha j)⟩
 
 /-- Canonical 1D whole-grid AdamW execution over `0..n-1`. -/
 theorem adamw_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (adamwBound n).fastMath = some Bool.false)
     (hd : RegionDisjoint)
     (s : DistState) (hr : 0 < s.numRanks)
     (o : Options) (step rank : Nat) (old : Fin n → Cell) (grad : Fin n → ℝ)
@@ -853,15 +850,15 @@ theorem adamw_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
             (some (tensorStep o step rank old grad j).second)) ∧
       (∀ a, (∀ j : Fin n, a ≠ addr `P j.val ∧ a ≠ addr `M j.val ∧ a ≠ addr `V j.val) →
         sFinal.cell a = s.cell a) :=
-  adamw_grid_schedule R n hn fast hd (List.finRange n) (List.nodup_finRange n)
+  adamw_grid_schedule R n hn hd (List.finRange n) (List.nodup_finRange n)
     List.mem_finRange s hr o step rank old grad hp hg hm hv hcfg
 
 /-! ### Required negative example: coupled L2 decay fails the AdamW specification -/
 
-/-- Exact per-CTA execution of the coupled-L2 TileLang kernel (`coupledL2Bound n`):
-computes `coupledL2Update o step rank old g` and writes `P[i]`, `M[i]`, `V[i]`. -/
+/-- Exact per-CTA execution of the coupled-L2 TileLang kernel (`coupledL2Bound n`, where
+`coupledL2Bound_fastMath n` proves `fastMath = some false`): computes
+`coupledL2Update o step rank old g` and writes `P[i]`, `M[i]`, `V[i]`. -/
 theorem coupledL2_eval (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (coupledL2Bound n).fastMath = some Bool.false)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n)
     (o : Options) (step rank : Nat) (old : Cell) (g : ℝ)
     (hp : s.cell (addr `P_in i.val) = .of .fp32 (some old.parameter))
@@ -871,8 +868,9 @@ theorem coupledL2_eval (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
     (hcfg : CfgMatches s o step rank) :
     (coupledL2Bound n).evalFloatThread R ⟨0, [i.val]⟩ 0 s =
       .ok (writeCell R s i.val (coupledL2Update o step rank old g)) := by
+  have _ := coupledL2Bound_fastMath n
   obtain ⟨hlr, hdec, hb1, hb2, hc1, hc2, heps⟩ := hcfg
-  rw [runCoupledL2Body R n hn fast s hr i]
+  rw [runCoupledL2Body R n hn s hr i]
   unfold coupledL2Body
   simp only [List.foldlM_cons, List.foldlM_nil]
   let gEffVal : ℝ := g + groupDecay o rank * old.parameter
@@ -1022,7 +1020,6 @@ global store, the coupled-L2 kernel's expressions (`m1Expr `g_eff` and
 `coupledL2P1Expr`) evaluate to values strictly different from `Spec.update`
 under the decoupled-vs-coupled separation premises. -/
 theorem coupledL2_preStore_eval_fails_spec (R : RoundingModel)
-    (_fast : (coupledL2Bound 1).fastMath = some Bool.false)
     (s : DistState) (o : Options) {rank : Nat} (hrank : 2 ≤ rank) (p : ℝ)
     (hlr : 0 < o.lr) (hwd : 0 < o.weightDecay) (hp : 0 < p)
     (hb1 : o.beta1 ≠ 1) (hb2 : o.beta2 ≠ 1) (heps : 0 ≤ o.eps)
@@ -1105,7 +1102,6 @@ strictly fail to satisfy the `Spec.update` AdamW specification whenever `R.round
 preserves those inequalities (in particular for `RoundingModel.triv` or any rounding
 model exact on those values). -/
 theorem coupledL2_eval_fails_spec (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (fast : (coupledL2Bound n).fastMath = some Bool.false)
     (hd : RegionDisjoint)
     (s : DistState) (hr : 0 < s.numRanks) (i : Fin n)
     (o : Options) (step rank : Nat) (old : Cell) (g : ℝ)
@@ -1127,7 +1123,7 @@ theorem coupledL2_eval_fails_spec (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (update o step rank old g).first) ∧
       sFinal.cell (addr `V i.val) ≠
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (update o step rank old g).second) := by
-  have heval := coupledL2_eval R n hn fast s hr i o step rank old g hp hg hm hv hcfg
+  have heval := coupledL2_eval R n hn s hr i o step rank old g hp hg hm hv hcfg
   refine ⟨writeCell R s i.val (coupledL2Update o step rank old g), heval, ?_, ?_, ?_⟩
   · rw [writeCell_cell_P R s i.val _ hd]
     exact memCell_fp32_ne hsepP
@@ -1140,6 +1136,8 @@ theorem coupledL2_eval_fails_spec (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 
 #axiomsClean coupledL2Kernel_bind
 #axiomsClean adamwBound_accepted
 #axiomsClean coupledL2Bound_accepted
+#axiomsClean adamwBound_fastMath
+#axiomsClean coupledL2Bound_fastMath
 #axiomsClean adamw_eval
 #axiomsClean adamw_eval_no_decay
 #axiomsClean adamw_grid_schedule
