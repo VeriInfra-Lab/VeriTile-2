@@ -52,6 +52,7 @@ SIGNED = {"### A17 `t08_reset_before_peer_write`":
           # T08 (#1800 / #1794 / #1813 / #1859): signed by the owner on 2026-12-17 (owner list 45 item 12); drafted under owner list 39 item 20, T08 option (b); widened per owner list 42 item 8 (a), owner list 43 item 10 option (a), and owner list 45 item 12 D1 (a)).
           "### A24 `t08_ring_wait_acquire`":
               "356a3d1878436de0295e602c558980ec6d029b0813534ad5bea20b02ab9a1249",
+          # K6 (#1799 / #2034): owner list 45 item 14 (甲) covers the text and both definitions.
           "### A25 `fenced_nbi_delivery_before_same_pe_update`":
               "700bea6366f4fec0d90ee257f50fe48e7d97112bc278e14e0938fe1dd1487938"}
 

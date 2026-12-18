@@ -163,6 +163,19 @@ class RegistryMutationTests(unittest.TestCase):
                     self.document, self.assumptions, self.client.replace(original, change))
                 self.assertTrue(any("A25" in e for e in errors), errors)
 
+    def test_a25_pins_both_definition_bodies(self) -> None:
+        for name, original, change in (
+            ("Participates", "caller = .thread c 0 0", "caller = .thread c 0 1"),
+            ("fenced_nbi_delivery_before_same_pe_update", "i < j → j < k", "i ≤ j → j < k"),
+            ("Participates", ".release),.noValue⟩)\n\ntheorem elected_participates",
+             ".release),.noValue⟩)\n\n    ∨ True\n\ntheorem elected_participates"),
+        ):
+            with self.subTest(name=name, change=change):
+                self.assertEqual(self.client.count(original), 1)
+                errors = reg.check_statement_hashes(
+                    self.document, self.assumptions, self.client.replace(original, change))
+                self.assertTrue(any(f"A25: {name} source SHA-256 mismatch" in e for e in errors), errors)
+
     def test_a25_rejects_renaming_and_duplicate_builtin(self) -> None:
         name = "fenced_nbi_delivery_before_same_pe_update"
         for field in ("### A25", "| Name |"):

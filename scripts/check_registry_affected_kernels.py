@@ -17,7 +17,7 @@ Verifies three properties of ``documents/dist/PrimitiveSources.md``:
    SHA-256 digest matching its unmodified Statement text, verifies that the
    digest recorded in the entry's metadata (``Status``, ``Text identity``, or
    header line, never inside ``Statement``) matches the pinned digest, and
-   checks A25 on the K6 client attribute in ``bench/dist/K6FenceReading.lean``.
+   checks both A25 definition sources and the K6 client attribute in ``bench/dist/K6FenceReading.lean``.
    A25 has no ``Assumptions.lean`` entry. Every other §7 assumption must appear
    in ``VeriTile/Dist/Assumptions.lean`` (``builtinTrustAssumptionDeclarations``).
 3. **Closure of the §10 "Not checked" list:**
@@ -37,9 +37,9 @@ import re
 import sys
 
 if __package__:
-    from .bench.audit_source import _lean_namespace_at, lean_code_mask
+    from .bench.audit_source import _LEAN_DECLARATION, _lean_namespace_at, lean_code_mask
 else:
-    from bench.audit_source import _lean_namespace_at, lean_code_mask
+    from bench.audit_source import _LEAN_DECLARATION, _lean_namespace_at, lean_code_mask
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIMITIVE_SOURCES = "documents/dist/PrimitiveSources.md"
@@ -139,6 +139,7 @@ STATEMENT_HASHES: dict[str, str] = {
     "A23": "932183726e1633beafdae7c04e9b8d1225cecbbc5e63ed995727e880148538af",
     # T08 (#1800 / #1794 / #1813 / #1859): signed by the owner on 2026-12-17 (owner list 45 item 12); drafted under owner list 39 item 20, T08 option (b); widened per owner list 42 item 8 (a), owner list 43 item 10 option (a), and owner list 45 item 12 D1 (a)).
     "A24": "356a3d1878436de0295e602c558980ec6d029b0813534ad5bea20b02ab9a1249",
+    # K6 (#1799 / #2034): owner list 45 item 14 (甲) covers the text and both definitions.
     "A25": "700bea6366f4fec0d90ee257f50fe48e7d97112bc278e14e0938fe1dd1487938",
 }
 
@@ -576,6 +577,15 @@ def _registered_lean_assumptions(assumptions_lean: str) -> set[str]:
     return set(re.findall(r"``Assumption\.(\w+)", block))
 
 
+# #1799, 甲. Source pins permit a no-Lean gate. The independent elaborated
+# hashes are recorded in documents/dist/FenceReadingProposal.md.
+A25_SOURCES = {
+    "Participates": "76c2c2e3e436caa8b9793b456a24d607734e33803b22b96692f426010935a028",
+    "fenced_nbi_delivery_before_same_pe_update":
+        "07cb7c739d2a1e1778472ccc443a30f5bf4d0b87f2a0aab627f09754638197c6",
+}
+
+
 def _check_a25(heading: str, body: str, client: str, registered: set[str]) -> list[str]:
     """A25 is a single attribute on the K6 history predicate, outside the built-in list."""
     name = "fenced_nbi_delivery_before_same_pe_update"
@@ -588,6 +598,21 @@ def _check_a25(heading: str, body: str, client: str, registered: set[str]) -> li
     # Pin the declaration and its attribute together. The mask preserves offsets
     # while excluding comments and string literals from the command search.
     code = lean_code_mask(client)
+    # Use the next command as the boundary. A blank line inside a body
+    # cannot hide a continuation. Hash the unmasked source, excluding
+    # inter-declaration whitespace and comments such as the next docstring.
+    command = re.compile(_LEAN_DECLARATION, re.M)
+    for declaration, digest in A25_SOURCES.items():
+        found = list(re.finditer(rf"^def {re.escape(declaration)}\b", code, re.M))
+        if len(found) != 1 or _lean_namespace_at(code, found[0].start()) != ("VeriTile.Bench.K6FenceReading",):
+            return [f"A25: expected one definition of {declaration} in the K6 namespace"]
+        following = command.search(code, found[0].end())
+        end = len(code[:following.start() if following else None].rstrip())
+        source = client[found[0].start():end]
+        actual = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        if actual != digest:
+            return [f"A25: {declaration} source SHA-256 mismatch (got {actual}, expected {digest})"]
+
     defs = list(re.finditer(r"^def fenceMetadata\b", code, re.M))
     if len(defs) != 1 or len(re.findall(r"\btrust_assumption\b", code)) != 1:
         return [f"A25: expected one fenceMetadata registration in {K6_CLIENT}"]
