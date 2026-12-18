@@ -32,11 +32,13 @@ def _minimal_valid_package() -> str:
         cls = classes[idx % len(classes)]
         by_class[cls].append(rid)
         summary_rows.append(
-            f'| `{rid}` | `kernel_{rid}` | `tutorials/sample.py:{10 + idx}` | `{cls}` | No | none | Not sent upstream |'
+            f'| `{rid}` | `kernel_{rid}` | `tutorials/sample.py:{10 + idx}` | '
+            f'Unfixed at `{mod.UPSTREAM_HEAD_SHORT}` | `{cls}` | No | none | Not sent upstream |'
         )
         sections.append(
             f'### {rid} — Sample finding {rid}\n\n'
             f'- **Kernel & pinned source:** `kernel_{rid}` in `tutorials/sample.py:{10 + idx}`.\n'
+            f'- **{mod.UPSTREAM_HEAD_FIELD}:** Unfixed at `{mod.UPSTREAM_HEAD_SHORT}` (`tutorials/sample.py:{10 + idx}`).\n'
             f'- **Reading it depends on:** D1 / D5.\n'
             f'- **Lean negative theorem:** {lean_line}\n'
             f'- **Hardware evidence:** none / not run.\n'
@@ -48,13 +50,19 @@ def _minimal_valid_package() -> str:
         '# Upstream report package (test)\n\n'
         'Status: `Not sent upstream — awaiting owner decision`\n\n'
         f'> {mod.CLAIM_BOUNDARY}\n\n'
+        f'Owner list 47 item 3(c) upstream HEAD audit: `{mod.UPSTREAM_HEAD_FULL}` (`{mod.UPSTREAM_HEAD_SHORT}`).\n\n'
         'Signed DL-60 four-value classification (`#1709`, closed via `#1770`/`#1778`).\n\n'
-        'Explicit do-not-report guard: DeepEP K25/K26 finding `F22` stays out pending `#1798`.\n\n'
+        'Explicit do-not-report guard: DeepEP K25/K26 finding `F22` stays out per `#1798`.\n\n'
+    )
+    fixed_section = (
+        f'## Already fixed upstream at `{mod.UPSTREAM_HEAD_SHORT}` — excluded from filing\n\n'
+        '- `F26` (`T06:202`) fixed upstream.\n'
+        '- `F27` (`RS:540`) fixed upstream.\n\n'
     )
     summary_table = (
         '## Summary table\n\n'
-        '| Entry | Kernel / site | Pinned source | DL-60 class (`#1709`) | Signed? | Hardware | Owner status |\n'
-        '| --- | --- | --- | --- | --- | --- | --- |\n'
+        f'| Entry | Kernel / site | Pinned source | Upstream HEAD (`{mod.UPSTREAM_HEAD_SHORT}`) | DL-60 class (`#1709`) | Signed? | Hardware | Owner status |\n'
+        '| --- | --- | --- | --- | --- | --- | --- | --- |\n'
         + '\n'.join(summary_rows)
         + '\n\n'
     )
@@ -66,7 +74,7 @@ def _minimal_valid_package() -> str:
         count_lines.append(f'- `{cls}`: **{len(by_class[cls])}** ({id_list})')
     count_lines.append(f'- **Total entries:** **{len(mod.REQUIRED_IDS)}** (fixture)\n')
     counts_block = '\n'.join(count_lines) + '\n---\n\n## Findings\n\n'
-    return header + summary_table + counts_block + '\n'.join(sections)
+    return header + fixed_section + summary_table + counts_block + '\n'.join(sections)
 
 
 class UpstreamReportPackageTests(unittest.TestCase):
@@ -90,22 +98,26 @@ class UpstreamReportPackageTests(unittest.TestCase):
     def test_live_repository_package_passes(self) -> None:
         errors, stats = mod.check_package(mod.ROOT)
         self.assertEqual(errors, [])
-        self.assertEqual(stats['entries'], 21)
+        self.assertEqual(stats['entries'], 22)
         self.assertGreater(stats['checked_theorems'], 0)
         self.assertEqual(
             stats['class_counts'],
             {
                 'model counterexample': 11,
-                'undocumented reliance': 7,
-                'observed failure': 2,
-                'source-read defect': 1,
+                'undocumented reliance': 8,
+                'observed failure': 1,
+                'source-read defect': 2,
             },
         )
         text = (mod.ROOT / mod.PACKAGE).read_text(encoding='utf-8')
         self.assertIn('#1797', text)
         self.assertIn('#1798', text)
         self.assertIn('F22', text)
+        self.assertIn('F26', text)
+        self.assertIn('F27', text)
+        self.assertIn(mod.UPSTREAM_HEAD_FULL, text)
         self.assertIn('owner list 39 item 8', text)
+        self.assertIn('owner list 47 item 3', text.lower())
         self.assertNotIn('provisional', text.lower())
 
     def test_minimal_fixture_passes(self) -> None:
@@ -127,6 +139,28 @@ class UpstreamReportPackageTests(unittest.TestCase):
             errors, _ = mod.check_package(Path(td))
             self.assertTrue(any('Not sent upstream' in e for e in errors), errors)
 
+    def test_missing_upstream_head_header_fails(self) -> None:
+        text = _minimal_valid_package().replace(mod.UPSTREAM_HEAD_FULL, '0000000000000000000000000000000000000000')
+        with self._build_fixture(text) as td:
+            errors, _ = mod.check_package(Path(td))
+            self.assertTrue(any('audited upstream HEAD' in e for e in errors), errors)
+
+    def test_missing_fixed_upstream_exclusion_fails(self) -> None:
+        text = _minimal_valid_package().replace('- `F26` (`T06:202`) fixed upstream.\n', '')
+        with self._build_fixture(text) as td:
+            errors, _ = mod.check_package(Path(td))
+            self.assertTrue(any("missing 'F26' exclusion" in e for e in errors), errors)
+
+    def test_missing_upstream_head_field_fails(self) -> None:
+        text = _minimal_valid_package().replace(
+            f'- **{mod.UPSTREAM_HEAD_FIELD}:** Unfixed at `{mod.UPSTREAM_HEAD_SHORT}` (`tutorials/sample.py:10`).\n',
+            '',
+            1,
+        )
+        with self._build_fixture(text) as td:
+            errors, _ = mod.check_package(Path(td))
+            self.assertTrue(any(mod.UPSTREAM_HEAD_FIELD in e for e in errors), errors)
+
     def test_missing_required_row_fails(self) -> None:
         text = _minimal_valid_package().replace('### D3 —', '### D99 —')
         with self._build_fixture(text) as td:
@@ -137,6 +171,7 @@ class UpstreamReportPackageTests(unittest.TestCase):
         text = _minimal_valid_package() + (
             '\n### K1 — Duplicate\n'
             '- **Kernel & pinned source:** `dup` in `a.py:1`.\n'
+            f'- **{mod.UPSTREAM_HEAD_FIELD}:** Unfixed at `{mod.UPSTREAM_HEAD_SHORT}` (`a.py:1`).\n'
             '- **Reading it depends on:** D5.\n'
             '- **Lean negative theorem:** none (documentation/reading-level only)\n'
             '- **Hardware evidence:** none / not run.\n'
@@ -176,17 +211,18 @@ class UpstreamReportPackageTests(unittest.TestCase):
                     )
 
     def test_missing_f22_guard_fails(self) -> None:
-        text = _minimal_valid_package().replace('`F22` stays out pending `#1798`', 'no exclusion')
+        text = _minimal_valid_package().replace('`F22` stays out per `#1798`', 'no exclusion')
         with self._build_fixture(text) as td:
             errors, _ = mod.check_package(Path(td))
             self.assertTrue(any('F22 / #1798' in e for e in errors), errors)
 
     def test_forbidden_excluded_entry_fails(self) -> None:
-        for fid in ('K25', 'K26', 'F22'):
+        for fid in ('K25', 'K26', 'F22', 'F26', 'F27'):
             with self.subTest(entry=fid):
                 text = _minimal_valid_package() + (
                     f'\n### {fid} — Excluded finding\n'
                     '- **Kernel & pinned source:** `dispatch_main` in `dispatch.py:432`.\n'
+                    f'- **{mod.UPSTREAM_HEAD_FIELD}:** Unfixed at `{mod.UPSTREAM_HEAD_SHORT}` (`dispatch.py:432`).\n'
                     '- **Reading it depends on:** E-CU2.\n'
                     '- **Lean negative theorem:** none (documentation/reading-level only)\n'
                     '- **Hardware evidence:** none / not run.\n'
@@ -203,8 +239,8 @@ class UpstreamReportPackageTests(unittest.TestCase):
 
     def test_summary_table_class_mismatch_fails(self) -> None:
         text = _minimal_valid_package().replace(
-            '| `K1` | `kernel_K1` | `tutorials/sample.py:10` | `model counterexample` |',
-            '| `K1` | `kernel_K1` | `tutorials/sample.py:10` | `undocumented reliance` |',
+            f'| `K1` | `kernel_K1` | `tutorials/sample.py:10` | Unfixed at `{mod.UPSTREAM_HEAD_SHORT}` | `model counterexample` |',
+            f'| `K1` | `kernel_K1` | `tutorials/sample.py:10` | Unfixed at `{mod.UPSTREAM_HEAD_SHORT}` | `undocumented reliance` |',
             1,
         )
         with self._build_fixture(text) as td:
@@ -215,15 +251,16 @@ class UpstreamReportPackageTests(unittest.TestCase):
             )
 
     def test_counts_section_mismatch_fails(self) -> None:
+        n_req = len(mod.REQUIRED_IDS)
         text = _minimal_valid_package().replace(
-            '- **Total entries:** **17**',
-            '- **Total entries:** **18**',
+            f'- **Total entries:** **{n_req}**',
+            f'- **Total entries:** **{n_req + 1}**',
             1,
         )
         with self._build_fixture(text) as td:
             errors, _ = mod.check_package(Path(td))
             self.assertTrue(
-                any('Total entries=18' in e for e in errors),
+                any(f'Total entries={n_req + 1}' in e for e in errors),
                 errors,
             )
 
