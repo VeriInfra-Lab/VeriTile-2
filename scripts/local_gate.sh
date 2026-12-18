@@ -175,6 +175,7 @@ else
             "python3 -B bench/nanogpt/linear/triton/test_source.py"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check"
             "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test"
+            "python3 -B bench/tilelang/deepep_v1/check_sources.py --self-test"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"
@@ -557,6 +558,7 @@ else
   commands+=("lake build NanoGPTCrossEntropy")
   commands+=("lake build NanoGPTGenerateTopK")
   commands+=("lake build NanoGPTGenerateSample")
+  commands+=("lake build TileScaleDeepEPV1")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
