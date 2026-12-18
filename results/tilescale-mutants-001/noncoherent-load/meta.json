@@ -1,0 +1,98 @@
+{
+  "distinct": {
+    "rank0/words": {
+      "7754e034560e99283ed3331157b641a849077299295c5af99b12c844d59cb3f4": 5
+    },
+    "rank1/words": {
+      "aea071cdae10c12619f4fbda85a63d6d621afc0453214d660fca253bc6391a9a": 5
+    }
+  },
+  "inputs": {},
+  "launcher": "tilescale-a07",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 5,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/words": "7754e034560e99283ed3331157b641a849077299295c5af99b12c844d59cb3f4",
+        "rank1/words": "aea071cdae10c12619f4fbda85a63d6d621afc0453214d660fca253bc6391a9a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 13.838
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/words": "7754e034560e99283ed3331157b641a849077299295c5af99b12c844d59cb3f4",
+        "rank1/words": "aea071cdae10c12619f4fbda85a63d6d621afc0453214d660fca253bc6391a9a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 9.882
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/words": "7754e034560e99283ed3331157b641a849077299295c5af99b12c844d59cb3f4",
+        "rank1/words": "aea071cdae10c12619f4fbda85a63d6d621afc0453214d660fca253bc6391a9a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 10.333
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/words": "7754e034560e99283ed3331157b641a849077299295c5af99b12c844d59cb3f4",
+        "rank1/words": "aea071cdae10c12619f4fbda85a63d6d621afc0453214d660fca253bc6391a9a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 10.733
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/words": "7754e034560e99283ed3331157b641a849077299295c5af99b12c844d59cb3f4",
+        "rank1/words": "aea071cdae10c12619f4fbda85a63d6d621afc0453214d660fca253bc6391a9a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 10.134
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 54.92
+}

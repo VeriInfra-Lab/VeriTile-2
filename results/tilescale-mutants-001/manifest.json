@@ -1,0 +1,16 @@
+{
+  "batch_id": "tilescale-mutants-001",
+  "env_mismatch": [],
+  "finished": "2026-12-18T13:33:10Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "923c13ba945be16bcc1a0c530fdefc73c4581c27",
+  "started": "2026-12-18T13:29:27Z",
+  "tests": {
+    "control": "ok",
+    "noncoherent-load": "ok",
+    "remove-wait": "ok",
+    "weaken-release": "ok"
+  }
+}
