@@ -1,0 +1,203 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "attention_kernel",
+    "lean": "VeriTile.Bench.Repairs.AttentionKernel.Whole001.TypedSource.originalKernel",
+    "source": "bench/tritonbench_g/attention_kernel/attention_kernel.py::_fwd_kernel_aligned"
+  },
+  "grid": [
+    1,
+    1,
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 16,
+    "BLOCK_N": 16,
+    "BIAS_LAST_SIZE": 64,
+    "B0_NUMEL": 128,
+    "BLOCK_DMODEL": 16
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "V",
+      "buffer": "V"
+    },
+    {
+      "parameter": "B0",
+      "buffer": "B0"
+    },
+    {
+      "parameter": "sm_scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "stride_qz",
+      "value": 48
+    },
+    {
+      "parameter": "stride_qh",
+      "value": 48
+    },
+    {
+      "parameter": "stride_qm",
+      "value": 16
+    },
+    {
+      "parameter": "stride_qk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kz",
+      "value": 48
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 48
+    },
+    {
+      "parameter": "stride_kn",
+      "value": 16
+    },
+    {
+      "parameter": "stride_kk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_vz",
+      "value": 48
+    },
+    {
+      "parameter": "stride_vh",
+      "value": 48
+    },
+    {
+      "parameter": "stride_vk",
+      "value": 16
+    },
+    {
+      "parameter": "stride_vn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_oz",
+      "value": 48
+    },
+    {
+      "parameter": "stride_oh",
+      "value": 48
+    },
+    {
+      "parameter": "stride_om",
+      "value": 16
+    },
+    {
+      "parameter": "stride_on",
+      "value": 1
+    },
+    {
+      "parameter": "stride_b0z",
+      "value": 384
+    },
+    {
+      "parameter": "stride_b0h",
+      "value": 384
+    },
+    {
+      "parameter": "stride_b0m",
+      "value": 128
+    },
+    {
+      "parameter": "Z",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 1
+    },
+    {
+      "parameter": "N_CTX",
+      "value": 3
+    },
+    {
+      "parameter": "P_SEQ",
+      "value": 0
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp16",
+          "shape": [
+            1,
+            1,
+            3,
+            16
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_kernel-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp16",
+          "shape": [
+            1,
+            1,
+            3,
+            16
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_kernel-in-K.tensor"
+        },
+        "V": {
+          "dtype": "fp16",
+          "shape": [
+            1,
+            1,
+            3,
+            16
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_kernel-in-V.tensor"
+        },
+        "B0": {
+          "dtype": "fp16",
+          "shape": [
+            1,
+            1,
+            3,
+            128
+          ],
+          "file": "tests/interp/fixtures/family_c1/attention_kernel-in-B0.tensor"
+        }
+      },
+      "expected": {
+        "Out": "tests/interp/fixtures/family_c1/attention_kernel-out-Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Out",
+      "dtype": "fp16",
+      "shape": [
+        1,
+        1,
+        3,
+        16
+      ]
+    }
+  ]
+}

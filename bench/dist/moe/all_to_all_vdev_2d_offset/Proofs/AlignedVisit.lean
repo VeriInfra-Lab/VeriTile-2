@@ -27,47 +27,61 @@ private theorem unchanged {width : Nat} {x : Input} {w i : Fin 32} {s f : Config
 
 /-- A lane's full contribution to the first barrier. Each issued event
 takes two scheduler choices, including the preceding local segment. -/
-theorem visit {width : Nat} {x : Input} {cells : CellWrites} {s : Config Cursor}
+theorem visit_framed {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor}
     (h : Domain width x) (w i : Fin 32)
-    (clean : Clean (kernel x cells) s (tid w i)) (prev : Inv width x (tid w i) s) :
-    ∃ cs f, Run (kernel x cells) s cs f ∧
-      Clean (kernel x cells) f (tid w i + 1) ∧ Inv width x (tid w i + 1) f := by
+    (clean : Clean (kernel A x cells) s (tid w i)) (prev : Inv A width x (tid w i) s) :
+    ∃ cs, ∃ f : Config Cursor, (∀ q, q ≠ slotAddr w → f.mem.cell q = s.mem.cell q) ∧
+      Run (kernel A x cells) s cs f ∧
+      Clean (kernel A x cells) f (tid w i + 1) ∧ Inv A width x (tid w i + 1) f := by
   have ht : tid w i < 1024 := by unfold tid; omega
   obtain ⟨pc,regs⟩ := prev.future (tid w i) ht le_rfl
   by_cases active : i.val < width
-  · obtain ⟨cut,load,frame,out,frame',target,held,result⟩ := AlignedCuts.active width w i _
+  · obtain ⟨cut,load,frame,out,frame',target,held,result⟩ := AlignedCuts.active ha width w i _
       x h.range (h.nonneg w) (h.fits w) (h.pad w) regs active
     obtain ⟨m,left,cm,pm,view,others,same⟩ :=
       read clean pc (prev.inputs w i active) load frame
     rw [← view] at result frame'
-    have ret : Returned (afterRead (x w i)) := Or.inr ⟨ScanBridge.siteReg (loadId Bool.false) "_result",x w i,rfl⟩
+    have ret : Returned (afterRead (x w i) A) := Or.inr ⟨ScanBridge.siteReg (loadId Bool.false) "_result",x w i,rfl⟩
     by_cases last : i.val + 1 = width
     · rw [if_pos last] at result
       obtain ⟨n,mid,cn,pn,regn,others',value,rest⟩ :=
         write (w := w) cm pm result frame'
       have hit := AlignedArrival.after_store (cta := cta) (n := 2) (by decide) ht
-        Bool.false "loc" "psum" 2 storage (AlignedOracle.oracle Bool.false x)
+        Bool.false "loc" "psum" A storage reading.values
         (slotAddr w) (total (x w) width) [] (n.mem.view (lane (tid w i)))
       obtain ⟨f,right,cf,pf,regf,others'',cells'⟩ := arrive cn pn (.inl rfl) hit rfl
-      refine ⟨_,f,append left (append mid right),cf,prev.advance h.range ⟨pf,?_⟩
-        (others.trans (others'.trans others'')) ?_⟩
+      have away : ∀ q, q ≠ slotAddr w → f.mem.cell q = s.mem.cell q := by
+        intro q ne
+        rw [cells',rest q ne,same]
+      refine ⟨_,f,away,append left (append mid right),cf,prev.advance h.range ⟨pf,?_⟩
+        (others.trans (others'.trans others'')) ⟨away,fun _ => ?_,fun ne => (ne last).elim⟩⟩
       · rw [regf,regn]
         exact ⟨target,out.state,rfl,held⟩
-      · refine ⟨fun p ne => ?_,fun _ => ?_,fun ne => (ne last).elim⟩
-        · rw [cells',rest p ne,same]
-        · rw [cells',value]
+      · rw [cells',value]
     · rw [if_neg last] at result
       obtain ⟨f,right,cf,pf,regf,others',cells'⟩ := arrive cm pm ret result frame'
-      refine ⟨_,f,append left right,cf,prev.advance h.range ⟨pf,?_⟩
+      refine ⟨_,f,fun q _ => congrFun (cells'.trans same) q,append left right,cf,
+        prev.advance h.range ⟨pf,?_⟩
         (others.trans others') (unchanged last (cells'.trans same))⟩
       rw [regf]
       exact ⟨target,out.state,rfl,held⟩
-  · obtain ⟨out,mem,target,held,result⟩ := AlignedCuts.masked width w i _
+  · obtain ⟨out,mem,target,held,result⟩ := AlignedCuts.masked ha width w i _
       x h.range (h.nonneg w) (h.fits w) (h.pad w) regs (by omega)
     obtain ⟨f,run,cf,pf,regf,others,cells'⟩ := arrive clean pc (.inl rfl) result mem
-    refine ⟨_,f,run,cf,prev.advance h.range ⟨pf,?_⟩ others (unchanged (by omega) cells')⟩
+    refine ⟨_,f,fun q _ => congrFun cells' q,run,cf,
+      prev.advance h.range ⟨pf,?_⟩ others (unchanged (by omega) cells')⟩
     rw [regf]
     exact ⟨target,out.state,rfl,held⟩
+
+theorem visit {A : Nat} (ha : 1 < A) {width : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor}
+    (h : Domain width x) (w i : Fin 32)
+    (clean : Clean (kernel A x cells) s (tid w i)) (prev : Inv A width x (tid w i) s) :
+    ∃ cs f, Run (kernel A x cells) s cs f ∧
+      Clean (kernel A x cells) f (tid w i + 1) ∧ Inv A width x (tid w i + 1) f := by
+  obtain ⟨cs,f,_,rest⟩ := visit_framed ha h w i clean prev
+  exact ⟨cs,f,rest⟩
 
 #axiomsClean unchanged
 /--
@@ -76,6 +90,14 @@ info: Trust assumptions used by unchanged:
 -/
 #guard_msgs in
 #print_trust_assumptions unchanged
+
+#axiomsClean visit_framed
+/--
+info: Trust assumptions used by visit_framed:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions visit_framed
 
 #axiomsClean visit
 /--

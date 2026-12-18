@@ -237,3 +237,12 @@ info: Trust assumptions used by whole_grid_reachable_admission:
 #print_trust_assumptions whole_grid_reachable_admission
 
 end VeriTile.Bench.T06.Symbolic.Grid
+
+#stmtSurfaceSubset VeriTile.Bench.T06.Symbolic.Grid.whole_grid_reachable_admission ⊆
+  [VeriTile.Bench.T06.Symbolic.Grid.call, VeriTile.Bench.T06.Symbolic.Grid.launch,
+   VeriTile.Bench.T06.Symbolic.Grid.world, VeriTile.Bench.T06.WorldBarrier.issued,
+   VeriTile.Bench.T06.WorldBarrier.round, VeriTile.Dist.Assumption.same_rank_stream_join_order,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState, VeriTile.Dist.HostBarrier.Call, VeriTile.Dist.HostBarrier.Call.RunAdmitted,
+   VeriTile.Dist.HostBarrier.Call.joins, VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.history,
+   VeriTile.Dist.Run, VeriTile.Dist.Schedule, VeriTile.Dist.StreamJoinOrder.Use]

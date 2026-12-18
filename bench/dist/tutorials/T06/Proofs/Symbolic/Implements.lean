@@ -87,3 +87,29 @@ info: Trust assumptions used by whole_grid_implements_s7:
 #print_trust_assumptions whole_grid_implements_s7
 
 end VeriTile.Bench.T06.Symbolic.Grid
+
+#stmtSurfaceSubset VeriTile.Bench.T06.Symbolic.Grid.whole_grid_implements_all ⊆
+  [VeriTile.Bench.T05.BF16.Word, VeriTile.Bench.T05.BF16.addWords,
+   VeriTile.Bench.T06.ShardReaders.index, VeriTile.Bench.T06.ShardReaders.offset,
+   VeriTile.Bench.T06.Symbolic.Grid.ValidInit, VeriTile.Bench.T06.Symbolic.Grid.launch,
+   VeriTile.Bench.T06.Symbolic.Grid.marker, VeriTile.Bench.T06.Symbolic.Readers.output,
+   VeriTile.Bench.T06.Symbolic.dest, VeriTile.Bench.T06.Symbolic.peer, VeriTile.Bench.T06.readBF16,
+   VeriTile.Dist.Addr, VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell, VeriTile.Dist.ImplementsAll,
+   VeriTile.Dist.Launch, VeriTile.Dist.Machine.mem, VeriTile.Tests.T05Pilot.Coordinate,
+   VeriTile.Triton.MemCell]
+
+#stmtSurfaceSubset VeriTile.Bench.T06.Symbolic.Grid.whole_grid_implements_s7 ⊆
+  [VeriTile.Bench.T05.BF16.Word, VeriTile.Bench.T06.ShardReaders.offset,
+   VeriTile.Bench.T06.Symbolic.Grid.ComposedIntraNode, VeriTile.Bench.T06.Symbolic.Grid.GlobalValues,
+   VeriTile.Bench.T06.Symbolic.Grid.GlobalWords, VeriTile.Bench.T06.Symbolic.Grid.LocalExact,
+   VeriTile.Bench.T06.Symbolic.Grid.NodeExact, VeriTile.Bench.T06.Symbolic.Grid.launch,
+   VeriTile.Bench.T06.Symbolic.Grid.marker, VeriTile.Bench.T06.Symbolic.Grid.observation,
+   VeriTile.Bench.T06.Symbolic.Grid.reference, VeriTile.Bench.T06.Symbolic.Readers.output,
+   VeriTile.Bench.T06.Symbolic.dest, VeriTile.Dist.Addr, VeriTile.Dist.CanCompleteFromEveryPrefix,
+   VeriTile.Dist.CellWrites, VeriTile.Dist.Completes, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch, VeriTile.Dist.Machine.mem,
+   VeriTile.Tests.T05Pilot.Coordinate, VeriTile.Triton.FP.Format.bf16, VeriTile.Triton.FP.Value.toRat?,
+   VeriTile.Triton.MemCell]

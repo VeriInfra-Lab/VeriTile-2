@@ -1478,6 +1478,8 @@ def main():
     result = check(source, lean + "\n" + fixture, KERNEL, KERNEL, "interNodeSignature", SIGNATURE)
     check_diagnostics(fixture)
     check_l170(source)
+    from scripts.bench.check_inter_node_refusals import check_specialized
+    check_specialized(source, lean, fixture)
 
     helpers = ROOT / "VeriTile/Dist/Frontend/TritonExt/ProcedureHelpers.lean"
     transpose = check_source_procedure(source, helpers.read_text(), "transpose_kernel", "transpose", [])

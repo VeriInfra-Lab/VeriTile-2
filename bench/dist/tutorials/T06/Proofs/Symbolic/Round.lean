@@ -258,3 +258,20 @@ info: Trust assumptions used by whole_grid_delivery_hb_reader:
 #print_trust_assumptions whole_grid_delivery_hb_reader
 
 end VeriTile.Bench.T06.Symbolic.Grid
+
+#stmtSurfaceSubset VeriTile.Bench.T06.Symbolic.Grid.whole_grid_delivery_hb_reader ⊆
+  [VeriTile.Bench.T06.Symbolic.Grid.acquire, VeriTile.Bench.T06.Symbolic.Grid.launch,
+   VeriTile.Bench.T06.Symbolic.Grid.marker, VeriTile.Bench.T06.Symbolic.Grid.readerOcc,
+   VeriTile.Bench.T06.Symbolic.Grid.release, VeriTile.Bench.T06.Symbolic.Grid.waitAll,
+   VeriTile.Bench.T06.Symbolic.Readers.actor, VeriTile.Bench.T06.Symbolic.Readers.reads,
+   VeriTile.Bench.T06.Symbolic.Readers.writes, VeriTile.Bench.T06.Symbolic.packet,
+   VeriTile.Bench.T06.Symbolic.peer, VeriTile.Bench.T06.Symbolic.sender,
+   VeriTile.Bench.T06.WholeGrid.proxy, VeriTile.Bench.T06.WorldBarrier.arrive,
+   VeriTile.Bench.T06.WorldBarrier.waitFor, VeriTile.Dist.AccessValue.noValue, VeriTile.Dist.Addr,
+   VeriTile.Dist.Addr.space, VeriTile.Dist.CellWrites, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Dist.Emission.mk, VeriTile.Dist.HB, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Machine.history, VeriTile.Dist.Occurrence, VeriTile.Dist.Occurrence.delivered,
+   VeriTile.Dist.Occurrence.issued, VeriTile.Dist.RoundEdge, VeriTile.Dist.Run, VeriTile.Dist.Schedule,
+   VeriTile.Dist.Space, VeriTile.Dist.Space.global, VeriTile.Triton.MemCell.readAs,
+   VeriTile.Triton.TileCarrier, VeriTile.Triton.TileDType.nat]

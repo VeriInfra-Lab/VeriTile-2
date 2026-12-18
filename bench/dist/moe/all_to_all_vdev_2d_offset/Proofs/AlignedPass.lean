@@ -16,7 +16,7 @@ open AlignedArrival (pending)
 set_option maxRecDepth 16000
 
 /-- Remove exactly the wait emission at the head of the work stack. -/
-def released : Cursor := { barrier with work := barrier.work.tail }
+def released (A : Nat) : Cursor := { barrier A with work := (barrier A).work.tail }
 
 /-- No choice of returned value, memory or pending list lets this wait
 fire before the CTA counter reaches its threshold. -/
@@ -34,21 +34,22 @@ theorem early_wait {l : Launch Cursor} {s : Config Cursor} {j t : Nat}
 set_option maxHeartbeats 1400000 in
 /-- At the threshold, issue and fire the actual acquire for this lane.
 The counter and data stay unchanged. Other lanes retain their cursors. -/
-theorem pass {x : Input} {cells : CellWrites} {s : Config Cursor} {t : Nat}
-    (ht : t < 1024) (pc : s.pc (lane t) = some (.ready barrier))
-    (clean : AlignedFire.Clean (kernel x cells) s 1024) :
-    ∃ f rs ws, Run (kernel x cells) s [.agent (lane t), .agent (lane t)] f ∧
+theorem pass {A : Nat} {x : Input}
+    [reading : AlignedOracle.Reading Bool.false A x] {cells : CellWrites} {s : Config Cursor} {t : Nat}
+    (ht : t < 1024) (pc : s.pc (lane t) = some (.ready (barrier A)))
+    (clean : AlignedFire.Clean (kernel A x cells) s 1024) :
+    ∃ f rs ws, Run (kernel A x cells) s [.agent (lane t), .agent (lane t)] f ∧
       f.history = s.history ++ [.segment (lane t) rs ws,
         .issued (lane t) ((pending cta).head.emission (lane t))] ∧
-      AlignedFire.Clean (kernel x cells) f 1024 ∧ f.mem.cell = s.mem.cell ∧
+      AlignedFire.Clean (kernel A x cells) f 1024 ∧ f.mem.cell = s.mem.cell ∧
       (f.mem.view (lane t)).regs = (s.mem.view (lane t)).regs ∧
-      Others t s f ∧ f.pc (lane t) = some (.ready released) := by
-  let l := kernel x cells
-  let o := AlignedOracle.oracle Bool.false x
+      Others t s f ∧ f.pc (lane t) = some (.ready (released A)) := by
+  let l := kernel A x cells
+  let o := reading.values
   let e := (pending cta).head.emission (lane t)
   have prog : l.program (lane t) = agentProgramLocal (args cta 2 o t) := rfl
-  have cut : barrier.prepare (args cta 2 o t) (s.mem.view (lane t)) =
-      some ⟨⟨s.mem.view (lane t), []⟩, some (pending cta, released)⟩ := by
+  have cut : (barrier A).prepare (args cta 2 o t) (s.mem.view (lane t)) =
+      some ⟨⟨s.mem.view (lane t), []⟩, some (pending cta, released A)⟩ := by
     simp [Cursor.prepare, args, Agent.cta?, Agent.rankOf, cta, ht]
     rfl
   obtain ⟨mid, rs, ws, first, h1, pend, waiting, mem, view, others⟩ :=

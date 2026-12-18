@@ -59,7 +59,17 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   exactly one transfer and the additional CTAs emit none. The S4 projection omits read-only
   split metadata and no-event CTAs. `Grid.launch_wide` proves equality to the signed launch,
   so `Grid.wide_correct` inherits both barrier admissions, safety, progress and both S7 results.
-  For `num_sm < W` the routing and thresholds are checked. All-schedule S4 + S7 is still open.
+  [Grid.grid_correct](Proofs/GridJudgment.lean) covers every positive SM count,
+  including `num_sm < W`, at `.ownRank` with the aggregate copy. It gives both
+  admissions, DRF, no fault, completion from every prefix and both S7 layouts
+  under `FitsCapacity`, positive H, fresh middle markers and B3(b) for the
+  local handoff. [Sender.compiled_correct](Proofs/SenderJudgment.lean) carries
+  this result to the compiled sender table given W ≤ 2³¹ and send totals < 2³¹.
+  With the compiled receiver CTAs in
+  place of the aggregate copy, [Shadow.correct](Proofs/ReceiveJudgment.lean) (staged input) and
+  [Combined.Mixed.correct](Proofs/MixedJudgment.lean) (original input) prove race freedom,
+  progress from every prefix, `Completes` and both S7 layouts for any `num_sm > 0`, under B3(b)
+  premises; see the D1 ledger row.
 - [Grid.barriers_admitted](Proofs/GridAdmission.lean) proves §5.9 `Call.RunAdmitted`
   for the mid and trailing calls on every reachable prefix of `Grid.launch`, for any grid
   width. The proxy cursor tracks its issued events across segment and fire steps. Each
@@ -75,27 +85,68 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   source check, the CTA-wide put takes E-NV16 uniform participation as given.
   For `W = 2`, `M = H = 2`, splits `[[1,2],[2,1]]` and `num_sm = 1,3`, every physical CTA
   lowers successfully. The resulting sender programs give exactly the model launch in each
-  case. This specialization evaluates metadata before the S4 run. It does not lower arbitrary
-  shapes, prove a `Cursor.prepare` translation, or replace the aggregate copy with the
-  `W` compiled copy CTAs.
+  case. This specialization evaluates metadata before the S4 run. The later
+  [route derivation](Proofs/SenderRoutes.lean) generalizes the operand calculation.
+  The launch uses a derived transfer table. No stepwise simulation of the sender's
+  `Cursor.prepare` is claimed.
 - [CopyGrid](Proofs/CopyGrid.lean) runs the inter-node receive root through the frontend
   cursor for both CTAs on each of these two ranks, with the full 1024×2 mask.
   For either serial order per rank, `agrees_finite` matches the aggregate copy on finite
   BF16 cells. Given slotted S7, `compact` proves compact S7 and preserves the output
   beyond index 5. The [client](../../../../tests/lean/dist/D1CopyGrid.lean) distinguishes
-  the compact offset from the slot and detects a missing CTA. Neither arbitrary split
-  sizes nor an S4 schedule interleaving the compiled copy CTAs is covered.
+  the compact offset from the slot and detects a missing CTA. This example uses a serial order.
+  The later [distributed receiver](Proofs/ReceiveJudgment.lean) allows interleavings.
 - [Staging](Proofs/Staging.lean) executes `stageSendSeg` at fixed D1:177 once per rank
   before starting the S4 launch. The input covers `totalSend × H` cells on each rank.
   Both S7 conclusions refer to the original `input_tensor`, with arbitrary initial send data.
   `marker_plan` separately selects the B3(b) handoff to each sender given the corresponding
   `same_rank_current_stream_order`. No host-copy release or acquire is inserted into the
-  S4 suffix. A proof covering the copy and sender in one history remains open.
+  S4 suffix of this model. Separately, [StagedPrefix.compiled_entry](Proofs/StageOrdered.lean)
+  runs the copies and active sender acquires with zeroed staging markers in
+  any rank permutation under the sender bounds. It restores the grid PCs,
+  with local ordering conditional on B3(b). This prefix stops before the puts.
+  The [two-rank client](../../../../tests/lean/dist/D1StagedPrefix.lean)
+  checks one 68-step schedule through both S7 results with the aggregate copy.
+  The copy and sender run in one history in [Combined.Mixed.execute](Proofs/MixedAll.lean)
+  (every finite prefix extends to completion with both layouts). [Combined.Mixed.extend](Proofs/MixedFault.lean)
+  excludes faults on every such prefix, [Combined.Mixed.correct](Proofs/MixedJudgment.lean) adds race
+  freedom under B3(b) premises, and [Mixed.receiver_correct and Mixed.combined_correct](Proofs/MixedAdmittedCall.lean) add
+  §5.9 `Call.RunAdmitted`. Scope: one own-rank call; no physical termination or buffer-reuse claim.
+- With the staged memory as the initial state, [Receive.Distributed.execute](Proofs/ReceiveExecution.lean)
+  runs the compiled receive CTAs between the two barriers in any serial
+  permutation. [Shadow.compiled](Proofs/ReceiveShadowPost.lean) gives both S7
+  values and the output frame for every completed interleaving.
+  [Shadow.extend](Proofs/ReceiveFault.lean) excludes faults and extends
+  every reachable prefix to completion. These worker results require
+  a positive SM count, the sender bounds, capacity, fresh middle markers,
+  immutable transposed counts, positive tile height R, 0 < H ≤ cols and
+  (W·M + R − 1)·H < 2³¹. The DRF result uses the additional B3(b) premises
+  of `Shadow.correct` above.
 - The [client](../../../../tests/lean/dist/D1Grid.lean) checks two puts sharing a threshold
   of two. On the three-CTA grid, one CTA per rank is idle, stale send data 7 becomes 17, both
   proxy plans and the copy acquire occur in a completed run, and remote and self rows return
   17 and 43. The [owner decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1472#issuecomment-7685170940)
   retains the single-call scope. No signed theorem, reach, or trust text changes.
+
+[Mixed.combined_correct](Proofs/MixedAdmittedCall.lean) covers one staged
+call with distributed receivers in a single history. For any positive SM count,
+the two proxy plans are admitted on all prefixes. Completion, prefix extension
+and the output claim use the two local B3(b) handoffs, from staging to the
+issuing CTAs and from the middle proxy to the receiving CTAs. The latter still
+requires the stream-order premise for each CTA. The signed model gives no
+cross-call ordering through the trailing proxy.
+
+[Mixed.host_call](Proofs/MixedHostBounds.lean) specializes this result to
+the wrapper's block sizes and the exact staged row count. It checks the
+D1:58–66 BF16 operands against the allocations at fixed D1:129–130 and
+nonnegative int32. Every rank stages at most M rows in total. For two or more
+ranks the padded receive extent already bounds twice a split in elements.
+One rank needs a separate byte bound. The [client](../../../../tests/lean/dist/D1HostBounds.lean)
+runs four ranks with M = 4, H = 2 and two issuers per rank. Both proxies
+fire at count two and the destination changes from 7 to 90. The older
+five-rank client exercises the model only. Its 16 staged rows exceed M = 7.
+The new checks concern arithmetic and the model. They do not execute the
+Python wrapper, inspect tensor storage or establish an overflow on a device.
 
 The [narrow-grid replay](../../../../tests/lean/dist/D1Narrow.lean) has two ranks
 and one sender CTA per rank. It starts with cleared private markers and
@@ -176,7 +227,7 @@ lake build bench.dist.moe.all_to_all_single_2d.Kernels \
   bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse \
   bench.dist.moe.all_to_all_single_2d.Proofs.Negatives \
   bench.dist.moe.all_to_all_single_2d.Contract \
-  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1ReuseCut tests.lean.dist.D1ReceiveHeight
+  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1HostBounds tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1ReuseCut tests.lean.dist.D1ReceiveHeight
 python3 -B scripts/check_docs.py
 python3 -B scripts/check_counting_edges.py
 python3 -B scripts/check_ledger_summary.py

@@ -290,10 +290,18 @@ Owner decision on [#1430](https://github.com/VeriInfra-Lab/VeriTile-2/issues/143
   as for BF16, documented explicitly as *"RNE of a binary64 result, may differ
   by 1 ULP from fp32-intermediate hardware results"*.
 
-This policy covers about 21 unregistered I10-family rows (`B1`: 15, `A2`: 1,
-`C1`: 5; listed under `experiments/interp_gpu/specs/{A2,B1,C1}/UNSUPPORTED.md`).
-Implementation of the mixed FP16 encoder is deferred to the next interpreter
-batch; until then `resultTensor` retains exact FP16 copying.
+The default remains exact. The five C1 attention launches with FP16 output
+and the B1 [rowwise dequantization](../experiments/interp_gpu/fixture_specs/B1/dequantize_rowwise.json)
+explicitly pass `FP16Output.rne` to `runBinary64Files`. The A2/C1 helper and
+C2's separate private helper both default to exact. For cells written by the
+kernel, the rounding encoder converts binary64 directly to binary16, preserving
+signed zero, rounding subnormals with a 2⁻²⁴ quantum, overflowing to signed
+infinity and canonicalizing NaNs to `0x7e00`. Untouched in-place cells retain
+their input bits. Arithmetic,
+intermediate casts and source-rounded admission are unchanged. The ULP example
+above describes a possible rounding difference, with no error bound on a GPU
+run. The per-family specs and unsupported tables record the tested launches and
+remaining limitations.
 
 ## NumPy runner
 

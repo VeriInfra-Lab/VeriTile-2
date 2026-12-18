@@ -16,14 +16,14 @@ abbrev cta : Cta := ⟨0, [0]⟩
 abbrev lane (t : Nat) : Agent := .thread cta 0 t
 abbrev Shuffle := LanguageExtra.Shuffle → Nat → Nat → Nat → Int
 
-def start (E : Nat) : Cursor :=
+def start (E : Nat) (A : Nat) : Cursor :=
   { work := [.code (v1CompiledAlignedNodes .bf16 "prof" "in" "out" "loc" "psum" "sig"
-      "recv" "send" 16 E 2 32 Bool.true Bool.false)], wholeSimt := Bool.true }
+      "recv" "send" 16 E A 32 Bool.true Bool.false)], wholeSimt := Bool.true }
 
-noncomputable def launch (E : Nat) (sh : Shuffle) (cells : CellWrites) : Launch Cursor where
+noncomputable def launch (E : Nat) (sh : Shuffle) (cells : CellWrites) (A : Nat) : Launch Cursor where
   program a := agentProgramLocal { args 0 sh with agent := a }
   start a := match a with
-    | .thread c 0 t => if c = cta ∧ t < 1024 then some (start E) else none
+    | .thread c 0 t => if c = cta ∧ t < 1024 then some (start E A) else none
     | _ => none
   symm _ := Bool.true
   -- Match the flat D2 ScanWitnesses launch. Both prefixes are local to rank zero.
@@ -46,7 +46,7 @@ noncomputable def first (L : Launch Cursor) (t : Nat) (s : DistState) : Option E
 
 noncomputable def prefixAt (E t n : Nat) (value : Int) (sh : Shuffle)
     (cells : CellWrites) : Option (List Event) := do
-  let pc ← (launch E sh cells).start (lane t)
+  let pc ← (launch E sh cells 2).start (lane t)
   project (args t sh) value n pc (initial E)
 
 theorem projects (E t n : Nat) (ht : t < 1024) (value : Int) (sh : Shuffle)
@@ -64,13 +64,13 @@ local elab "check_first_event" : tactic => liftMetaFinishingTactic fun g => do
   g.assign (← mkEqRefl lhs)
 
 theorem invalid_tile_start (sh : Shuffle) (cells : CellWrites) :
-    first (launch 2 sh cells) 64 (state 2) = some arrival := by
+    first (launch 2 sh cells 2) 64 (state 2) = some arrival := by
   unfold first launch start
   rw [v1CompiledAlignedNodes_eq]
   check_first_event
 
 theorem last_input_start (cells : CellWrites) :
-    first (launch 3 thirdTileShuffle cells) 65 (state 3) =
+    first (launch 3 thirdTileShuffle cells 2) 65 (state 3) =
       some (.access .load ⟨.global 0, "out", 5⟩ (.atomic .gpu .relaxed)) := by
   unfold first launch start
   rw [v1CompiledAlignedNodes_eq]
@@ -94,39 +94,39 @@ open private prepareLocal enterDist from VeriTile.Staging.Dist.TritonDistProgram
 
 /-- The first projected event really is reached by a successful segment of
 the signed machine. This does not discharge any subsequent barrier. -/
-theorem reaches_first {E t : Nat} {sh : Shuffle} {cells : CellWrites} {ev : Event}
-    (ht : t < 1024) (hf : first (launch E sh cells) t (state E) = some ev) :
-    ∃ s hd k, Run (launch E sh cells) ((launch E sh cells).initial (state E)) [.agent (lane t)] s ∧
+theorem reaches_first {A E t : Nat} {sh : Shuffle} {cells : CellWrites} {ev : Event}
+    (ht : t < 1024) (hf : first (launch E sh cells A) t (state E) = some ev) :
+    ∃ s hd k, Run (launch E sh cells A) ((launch E sh cells A).initial (state E)) [.agent (lane t)] s ∧
       s.pc (lane t) = some (.waiting hd [] k) ∧ hd.event = ev := by
   let a := args t sh
-  have hs : (launch E sh cells).start (lane t) = some (start E) := by
+  have hs : (launch E sh cells A).start (lane t) = some (start E A) := by
     simp [launch, lane, ht]
-  have hprog : (launch E sh cells).program (lane t) = agentProgramLocal a := rfl
+  have hprog : (launch E sh cells A).program (lane t) = agentProgramLocal a := rfl
   unfold first at hf
   rw [hs] at hf
-  have hx : ∃ hd k, (agentProgramLocal a).next (start E) (state E) = .emitGroup hd [] k ∧
+  have hx : ∃ hd k, (agentProgramLocal a).next (start E A) (state E) = .emitGroup hd [] k ∧
       hd.event = ev := by
     rw [hprog] at hf
-    cases hh : (agentProgramLocal a).next (start E) (state E) with
+    cases hh : (agentProgramLocal a).next (start E A) (state E) with
     | finish => simp [hh] at hf
     | emitGroup hd tl k =>
       cases tl with
       | nil => exact ⟨hd, k, rfl, by simpa [hh] using hf⟩
       | cons => simp [hh] at hf
   obtain ⟨hd, k, hnext, he⟩ := hx
-  cases hp : prepareLocal a (start E) (state E) with
+  cases hp : prepareLocal a (start E A) (state E) with
   | none => simp [agentProgramLocal, hp] at hnext
   | some cut =>
-    have hent : enterDist a (start E) (state E) = some (state E) := rfl
-    have hp' : (start E).prepare a ((state E).view a.agent) = some cut := hp
-    have hr := Cursor.prepare_code_runs hp' (show (start E).enter ((state E).view a.agent) =
+    have hent : enterDist a (start E A) (state E) = some (state E) := rfl
+    have hp' : (start E A).prepare a ((state E).view a.agent) = some cut := hp
+    have hr := Cursor.prepare_code_runs hp' (show (start E A).enter ((state E).view a.agent) =
       some ((state E).view a.agent) from rfl)
-    have hrun : ((agentProgramLocal a).segment (start E)).run (state E) =
+    have hrun : ((agentProgramLocal a).segment (start E A)).run (state E) =
         some ((state E).setView a.agent cut.evaluated.state) := by
       simp [agentProgramLocal, hp, hent, Segment.ofStmts, hr]
-    have st := step.segment (l := launch E sh cells)
-      (s := (launch E sh cells).initial (state E)) (a := lane t) (pc := start E)
-      (seg := (agentProgramLocal a).segment (start E))
+    have st := step.segment (l := launch E sh cells A)
+      (s := (launch E sh cells A).initial (state E)) (a := lane t) (pc := start E A)
+      (seg := (agentProgramLocal a).segment (start E A))
       (by simp [Launch.initial, hs]) (by rw [hprog]) rfl
       (by
         intro p h

@@ -1,0 +1,80 @@
+--- a/scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt
++++ b/stage-modulus/control.py
+@@ -0,0 +1,3 @@
++# Source: tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc examples/warp_specialize/example_warp_specialize_gemm_barrierpipe_stage2.py:1-95
++# Licence: MIT
++# Changes: explicit import, E.1 parity variant and separate compile/launch adapter.
+@@ -2 +5,2 @@
+-import tilelang.language as T
++from gpurun.run import import_installed_module
++T = import_installed_module("tilelang.language")
+@@ -43 +47 @@
+-                T.mbarrier_wait_parity(mbarrier=mbars[ko % num_stages], parity=(ko // num_stages) % num_stages)
++                T.mbarrier_wait_parity(mbarrier=mbars[ko % num_stages], parity=(ko // num_stages) % 2)
+@@ -95,0 +100,8 @@
++
++
++def prepare(inputs, outputs, launch):
++    return matmul.compile(inputs["a"], inputs["b"], 128, 128, 64)
++
++
++def invoke(kernel, inputs, outputs):
++    outputs["out"].copy_(kernel(inputs["a"], inputs["b"]))
+--- a/scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt
++++ b/stage-modulus/mutant.py
+@@ -0,0 +1,3 @@
++# Source: tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc examples/warp_specialize/example_warp_specialize_gemm_barrierpipe_stage2.py:1-95
++# Licence: MIT
++# Changes: explicit import, E.1 parity variant and separate compile/launch adapter.
+@@ -2 +5,2 @@
+-import tilelang.language as T
++from gpurun.run import import_installed_module
++T = import_installed_module("tilelang.language")
+@@ -95,0 +100,8 @@
++
++
++def prepare(inputs, outputs, launch):
++    return matmul.compile(inputs["a"], inputs["b"], 128, 128, 64)
++
++
++def invoke(kernel, inputs, outputs):
++    outputs["out"].copy_(kernel(inputs["a"], inputs["b"]))
+--- a/experiments/interp_gpu/smoke/tilelang_gemm.py
++++ b/global-operand/control.py
+@@ -11 +11,2 @@
+-import tilelang.language as T
++from gpurun.run import import_installed_module
++T = import_installed_module("tilelang.language")
+@@ -68 +69 @@
+-    tilelang.compile(kernel)(inputs["a"], inputs["b"], outputs["out"])
++    return tilelang.compile(kernel)
+@@ -101,0 +103,8 @@
++
++
++def prepare(inputs, outputs, launch):
++    return tail_gemm(inputs, outputs, launch)
++
++
++def invoke(kernel, inputs, outputs):
++    kernel(inputs["a"], inputs["b"], outputs["out"])
+--- a/experiments/interp_gpu/smoke/tilelang_gemm.py
++++ b/global-operand/mutant.py
+@@ -11 +11,2 @@
+-import tilelang.language as T
++from gpurun.run import import_installed_module
++T = import_installed_module("tilelang.language")
+@@ -63 +64 @@
+-            T.gemm(a_tile, b_tile, c_tile, transpose_A=False)
++            T.gemm(a_tile, b, c_tile, transpose_A=False)
+@@ -68 +69 @@
+-    tilelang.compile(kernel)(inputs["a"], inputs["b"], outputs["out"])
++    return tilelang.compile(kernel)
+@@ -101,0 +103,8 @@
++
++
++def prepare(inputs, outputs, launch):
++    return tail_gemm(inputs, outputs, launch)
++
++
++def invoke(kernel, inputs, outputs):
++    kernel(inputs["a"], inputs["b"], outputs["out"])

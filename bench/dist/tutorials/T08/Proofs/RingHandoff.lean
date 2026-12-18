@@ -1728,9 +1728,12 @@ theorem ring_can_complete_from_every_prefix {w vals init}
 
 /-! ## Top-level `ImplementsAll` and `Completes` judgments -/
 
-/-- Signed (K-T08.2, #165). Full `ImplementsAll` judgment for the 36-actor single-node `N = 4` repaired ring. -/
+/-- Signed (K-T08.2, #165); re-sign candidate (#1800, A24). Full `ImplementsAll` judgment for the
+36-actor single-node `N = 4` repaired ring, carrying A24 (`t08_ring_wait_acquire`) as an explicit
+premise (no proof step uses its content). -/
 theorem ring_implements_all {w vals init}
-    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
+    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     ImplementsAll (launch w vals) init
       (fun f =>
         (∀ (r : Fin 4) (q : Bool),
@@ -1748,9 +1751,12 @@ theorem ring_implements_all {w vals init}
   obtain ⟨hOut, hFrame⟩ := ring_post hClr hEnv run done_
   exact ⟨hOut, hFrame, ring_hb hClr hEnv run done_⟩
 
-/-- Signed (K-T08.2, #165). Full `Completes` judgment (race-free completion exists). -/
+/-- Signed (K-T08.2, #165); re-sign candidate (#1800, A24). Full `Completes` judgment (race-free
+completion exists), carrying A24 (`t08_ring_wait_acquire`) as an explicit premise (no proof step
+uses its content). -/
 theorem ring_completes {w vals init}
-    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
+    (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
+    (_hA24 : Assumption.t08_ring_wait_acquire) :
     Completes (launch w vals) init := by
   obtain ⟨sched, final, run, done_⟩ := ring_can_complete_from_every_prefix hClr hEnv [] _ (.nil _)
   exact ⟨sched, final, run, done_, ring_drf hClr hEnv sched final run⟩
@@ -1907,7 +1913,8 @@ end VeriTile.Bench.T08.RingHandoff
    VeriTile.Bench.T08.RingHandoff.inAddr, VeriTile.Bench.T08.RingHandoff.launch,
    VeriTile.Bench.T08.RingHandoff.outAddr, VeriTile.Bench.T08.RingHandoff.prod,
    VeriTile.Bench.T08.RingHandoff.redAddr, VeriTile.Bench.T08.RingHandoff.ring,
-   VeriTile.Bench.T08.RingHandoff.ringOrder, VeriTile.Dist.Addr, VeriTile.Dist.CellWrites,
+   VeriTile.Bench.T08.RingHandoff.ringOrder, VeriTile.Dist.Addr,
+   VeriTile.Dist.Assumption.t08_ring_wait_acquire, VeriTile.Dist.CellWrites,
    VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState,
    VeriTile.Dist.DistState.cell, VeriTile.Dist.HB, VeriTile.Dist.ImplementsAll,
    VeriTile.Dist.Machine.history, VeriTile.Dist.Machine.mem, VeriTile.Dist.Occurrence,
@@ -1917,7 +1924,8 @@ end VeriTile.Bench.T08.RingHandoff
 #stmtSurfaceSubset VeriTile.Bench.T08.RingHandoff.ring_completes ⊆
   [VeriTile.Bench.T08.RingHandoff.ClearedRingFlags, VeriTile.Bench.T08.RingHandoff.PC,
    VeriTile.Bench.T08.RingHandoff.RingK21Env, VeriTile.Bench.T08.RingHandoff.launch,
-   VeriTile.Dist.CellWrites, VeriTile.Dist.Completes, VeriTile.Dist.DistState]
+   VeriTile.Dist.Assumption.t08_ring_wait_acquire, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState]
 
 #stmtSurfaceSubset VeriTile.Bench.T08.RingHandoff.ring_can_complete_from_every_prefix ⊆
   [VeriTile.Bench.T08.RingHandoff.ClearedRingFlags, VeriTile.Bench.T08.RingHandoff.PC,
