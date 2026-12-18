@@ -37,7 +37,9 @@ closing the `int32` index- and pointer-arithmetic gap for D6's fixed consumer
    - `consumerIndices_int32_exact` proves that under `ConsumerInt32NoOverflow`, `HostLaunch`,
      `RoutingTables`, and `RoutingTableRange`, every intermediate lies in `[-2^31, 2^31 - 1]` and
      equals the unbounded `Int` value for every `pid < gridSize`, every lane `(i, j, jk)`, and
-     every K-loop step `iter ≤ cdiv(K, BLOCK_SIZE_K)`.
+     every K-loop step `iter ≤ cdiv(K, BLOCK_SIZE_K)`, where `a_ptrs` and `c_ptrs` offsets are
+     covered on slot (`0 ≤ offs_token < M`) and `-1` padded lanes (and composed with the routing
+     kernels via `routing_swizzle_i32_consumerIndices_exact`, every lane is covered).
    - `consumerIndices_int32_matches_lowered` links these `Int` values directly to the lowered
      `Fixed.kernel` via existing `source_top`, `source_pre`, `source_post`, `top_run`, `pre_run`,
      `step_advance`, `ev_kRest`, and `consumer_tile` (without changing any signed definition).
@@ -51,7 +53,13 @@ closing the `int32` index- and pointer-arithmetic gap for D6's fixed consumer
      `overflow_c_offset_add_wraps_negative` at `N = 2^30 + 1`, wrapping to `-2^31`) plus
      `overflow_c_row_mul_wraps_negative` (`offs_token * stride_cm` wrapping to `-2^31` on
      contiguous `c`), `overflow_a_kstep_wraps_negative`, `overflow_b_expert_wraps_negative`, and
-     `overflow_swizzle_group_wraps_negative`.
+     `overflow_swizzle_group_wraps_negative`. The model computes the sum of the offsets in
+     `a_ptr + X + Y`, `c_ptr + X + Y`, and the loop-carried `a_ptrs`/`b_ptrs` increments in
+     `int32`, which covers lowerings that combine nested pointer offsets. A lowering that adds
+     each `int32` offset to a 64-bit pointer separately never forms these sums, so
+     `overflow_c_offset_add_wraps_negative` and `overflow_a_kstep_wraps_negative` show wrapping in
+     the model only. `overflow_c_row_mul_wraps_negative`, `overflow_b_expert_wraps_negative`, and
+     `overflow_swizzle_group_wraps_negative` are single `int32` products and wrap in any lowering.
 
 ### Boundaries
 This bridge connects the explicit `int32` two's-complement model `consumerIndicesI32` to the
