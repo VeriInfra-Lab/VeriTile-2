@@ -1,0 +1,15 @@
+{
+  "batch_id": "v3-agree-001",
+  "env_mismatch": [],
+  "finished": "2026-12-18T13:26:14Z",
+  "limits_exceeded": [],
+  "mode": "agree",
+  "protocol": 1,
+  "request_commit": "923c13ba945be16bcc1a0c530fdefc73c4581c27",
+  "started": "2026-12-18T13:26:05Z",
+  "tests": {
+    "V3.1/normal": "ok",
+    "V3.1/rows129": "ok",
+    "V3.1/special": "ok"
+  }
+}

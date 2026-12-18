@@ -1,0 +1,24 @@
+{
+  "inputs": {
+    "xReg": {
+      "expected_sha256": "b785196414c9184501930b66223a6fd17f7312e3d13025c24e2148c0c26dba73",
+      "match": true,
+      "sha256": "b785196414c9184501930b66223a6fd17f7312e3d13025c24e2148c0c26dba73"
+    }
+  },
+  "outputs": {
+    "candidate/yReg.tensor": "f99c33d8e48cd1ce9f91f4fe92d86ce39960712a66dad8200542622e56409233",
+    "original/yReg.tensor": "f99c33d8e48cd1ce9f91f4fe92d86ce39960712a66dad8200542622e56409233"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 3.421
+}
