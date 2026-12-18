@@ -1,8 +1,10 @@
 # DeepEP v1 Intranode Dispatch Path (TileScale `9ba8a605`, Part 1 — `#179`)
 
 Status: Part 1 of `[K-D.14]` (`#179`) — intranode dispatch path (`K23`–`K26`) hand-written
-transcription, S2 primitive-lowering proofs, stated-boundary negative controls, and concrete
-two-rank S4 dispatch witness against the frozen `MoEDispatch` specification.
+transcription, S2 primitive-lowering proofs, stated-boundary negative controls, and a
+kernel-checked two-rank S4 dispatch contract (`SoundLaunch`, `DRF`, `¬ Fault`,
+`CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` against frozen `MoEDispatch`,
+plus five single-change kernel-checked negative controls; zero `#guard`-only all-runs claims).
 
 ## 1. Pinned Sources and `#1606` Transcription Disclosure
 
@@ -33,9 +35,11 @@ two-rank S4 dispatch witness against the frozen `MoEDispatch` specification.
 | `buffer.py` | Original (`9ba8a605`) | `0995a22fe843f13c3c1e51ecbe31c3ee82b33394c58bc933b84ad8501b4cdaf2` |
 | `deepep_utils.py` | Original (`9ba8a605`) | `f9a36515a811feaa96b883c5923df3092ff41ada0047b9088314dcc22a99951b` |
 
-- **`TargetLedger.md` untouched in Part 1:** `documents/TargetLedger.md` is intentionally left
-  untouched in this Part 1 change because K22–K28 stated-boundary ledger updates are
-  concurrently in flight under `#2134` (owner list 46 item 5).
+- **`TargetLedger.md` stated-boundary preservation:** Links to `bench/tilelang/deepep_v1/`
+  (`REPORT.md`, `Kernels.lean`, `DispatchContract.lean`, `Client.lean`) are added to the Evidence
+  column of rows K23–K26 in [TargetLedger.md](../../../documents/TargetLedger.md), strictly
+  keeping `"Stated boundary. No kernel correctness theorem is claimed."` and all Result/Findings
+  counts unchanged.
 
 ## 2. Stated Boundary: K23/K24 `T.barrier_blocks` Missing Exit Acquire (E-TS8 / E-TS19)
 
@@ -92,18 +96,18 @@ Two synchronization findings on K25 (`dispatch_main`) and K26 (`cached_dispatch_
 | K23 `DD:37–120`, `DD:61` | `T.sync_blocks(barrier_signal)` | `.barrier (.plain) (.plain)` | `Kernels.notify_sync_blocks_lower`, `notify_sync_blocks_no_syncEdge` |
 | K23 `DD:70, 99` | `T.barrier_blocks(barrier_signal)` | `.barrier (.atomic .sys .release) (.plain)` (E-TS19 boundary) | `Kernels.notify_barrier_blocks_lower`, `notify_barrier_blocks_no_exit_acquire` |
 | K24 `DD:192–210`, `DD:201, 208` | `T.sync_blocks` / `T.barrier_blocks` | Same rendezvous rows; E-TS19 boundary | `Kernels.notify_sync_blocks_lower`, `notify_barrier_blocks_no_exit_acquire` |
-| K25 `DD:314, 316` / K26 `DD:584, 586` | `T.st(channel_{start,end}_offset, ..., scope="sys", sem="relaxed")` | `.access .store p (.atomic .sys .relaxed)` | `Kernels.dispatch_offset_store_lower`, `DispatchContract.senderNext` (`step 0`) |
-| K25 `DD:431, 433` / K26 `DD:673, 675` | `T.wait_ne(channel_{start,end}_offset, 0)` (A6) | `.wait (.word p) .ne 0 (.atomic .sys .acquire)` | `Kernels.dispatch_offset_wait_ne_lower`, `dispatch_offset_wait_ne_no_dl`, `DispatchContract.recvNext` (`step 0`) |
-| K25 `DD:432, 434` / K26 `DD:674, 676` | Unmodified `T.ld(..., sem="volatile")` (default `scope="gpu"`) vs patched `scope="sys"` | `.atomic .gpu .relaxed` (A7 conflict) vs `.atomic .sys .relaxed` | `Kernels.dispatch_offset_ld_unmodified_cross_rank_negative`, `dispatch_offset_ld_repaired_lower`, `dispatch_offset_ld_repaired_atomic_cross_rank` |
-| K25 `DD:334–338` / K26 `DD:603–607` | `T.wait_ge(channel_head_idx, ..., peer=...)` (A6) | `.wait (.word p) .ge n (.atomic .sys .acquire)` | `Kernels.dispatch_head_wait_ge_lower`, `DispatchContract.senderNext` (`step 2`) |
-| K25 `DD:363–370, 471–478` / K26 `DD:632–639, 712–719` | `T.put_warp` | Plain load + plain store lanes (W1) | `Kernels.dispatch_put_warp_lower`, `DispatchContract.{senderNext,recvNext}` |
+| K25 `DD:314, 316` / K26 `DD:584, 586` | `T.st(channel_{start,end}_offset, ..., scope="sys", sem="relaxed")` | `.access .store p (.atomic .sys .relaxed)` | `Kernels.dispatch_offset_store_lower`, `DispatchContract.senderNext` (`.sStartOff`, `.sEndOff`) |
+| K25 `DD:431, 433` / K26 `DD:673, 675` | `T.wait_ne(channel_{start,end}_offset, 0)` (A6) | `.wait (.word p) .ne 0 (.atomic .sys .acquire)` | `Kernels.dispatch_offset_wait_ne_lower`, `dispatch_offset_wait_ne_no_dl`, `DispatchContract.recvNext` (`.rWaitStart`, `.rWaitEnd`) |
+| K25 `DD:432, 434` / K26 `DD:674, 676` | Unmodified `T.ld(..., sem="volatile")` (default `scope="gpu"`) vs patched `scope="sys"` | `.atomic .gpu .relaxed` (A7 conflict) vs `.atomic .sys .relaxed` | `Kernels.dispatch_offset_ld_unmodified_cross_rank_negative`, `dispatch_offset_ld_repaired_lower`, `dispatch_offset_ld_repaired_atomic_cross_rank`, `DispatchContract.neg_unmodifiedOffsetLd_dataRace` |
+| K25 `DD:334–338` / K26 `DD:603–607` | `T.wait_ge(channel_head_idx, ..., peer=...)` (A6) | `.wait (.word p) .ge n (.atomic .sys .acquire)` | `Kernels.dispatch_head_wait_ge_lower`, `DispatchContract.senderNext` (`.sWaitHead1`) |
+| K25 `DD:363–370, 471–478` / K26 `DD:632–639, 712–719` | `T.put_warp` | Plain load + plain store lanes (W1) | `Kernels.dispatch_put_warp_lower`, `DispatchContract.{senderNext,recvNext}` (`.sSlot0`, `.sSlot1`, `.rLdSlot0`, `.rStOut0`, `.rLdSlot1`, `.rStOut1`) |
 | K25 `DD:412–418` / K26 `DD:654–660` | `T.st(channel_tail_idx, ..., scope="sys", sem="release")` | `.access .store p (.atomic .sys .release)` | `Kernels.dispatch_tail_release_lower`, `dispatch_tail_syncEdge`, `dispatch_tail_wait_syncEdge` |
-| K25 `DD:453` / K26 `DD:695` | `T.ld(channel_tail_idx, sem="acquire", scope="sys")` | `.access .load p (.atomic .sys .acquire)` (exit wait in S4 explorer) | `Kernels.dispatch_tail_acquire_lower`, `dispatch_tail_syncEdge`, `DispatchContract.recvNext` (`step 0–2`) |
-| K25 `DD:511` / K26 `DD:740` | Unrepaired `sem="relaxed"` vs patched G2(a) `sem="release"` | Unrepaired `¬ SyncEdge`; repaired positive `SyncEdge` with `T.wait_ge` | `Kernels.dispatch_head_store_unrepaired_no_syncEdge`, `dispatch_head_repaired_syncEdge` |
+| K25 `DD:453` / K26 `DD:695` | `T.ld(channel_tail_idx, sem="acquire", scope="sys")` | `.access .load p (.atomic .sys .acquire)` (exit wait in S4 contract) | `Kernels.dispatch_tail_acquire_lower`, `dispatch_tail_syncEdge`, `DispatchContract.recvNext` (`.rWaitTail1`, `.rWaitTail2`) |
+| K25 `DD:511` / K26 `DD:740` | Unrepaired `sem="relaxed"` vs patched G2(a) `sem="release"` | Unrepaired `¬ SyncEdge` & S4 `DataRace`; repaired positive `SyncEdge` with `T.wait_ge` | `Kernels.dispatch_head_store_unrepaired_no_syncEdge`, `dispatch_head_repaired_syncEdge`, `DispatchContract.neg_unrepairedHeadMode_dataRace` |
 
-## 5. Two-Rank Concrete `MoEDispatch` Witness (`DispatchContract.lean`)
+## 5. Kernel-Checked Two-Rank S4 `MoEDispatch` Contract (`DispatchContract.lean`)
 
-Configuration: `WORLD_SIZE = 2`, `num_sms = 2` (1 channel: even block `0` = sender, odd block `1` = receiver per rank), 2 tokens per rank, 4 experts (`{0,1}` on rank 0, `{2,3}` on rank 1), `top_k = 2`, 1-slot ring buffer per `(src, dst)` queue (forcing ring-slot reuse on both cross-rank routes).
+Configuration: `WORLD_SIZE = 2`, `num_sms = 2` (1 channel: even block `0` = sender, odd block `1` = receiver per rank, `gridRank := 1` matching 1-element pids `[0]`/`[1]`), **8 concurrent per-peer warp-group agents** (`senderGroup s d := .group ⟨s, [0]⟩ d`, `recvGroup d s := .group ⟨d, [1]⟩ s`, matching `num_threads_per_rank` / per-`responsible_rank` warp groups at `DD:306, 420`), singleton event groups (`t = []` at every step), 2 tokens per rank, 4 experts (`{0,1}` on rank 0, `{2,3}` on rank 1), `top_k = 2`, 1-slot ring buffer per `(src, dst)` queue (forcing ring-slot reuse on both cross-rank routes).
 
 ### Routing and BF16-Exact Payloads
 
@@ -127,47 +131,54 @@ Configuration: `WORLD_SIZE = 2`, `num_sms = 2` (1 channel: even block `0` = send
 - **Destination rank 1 (`recv_x`):** row `0 = 11` from `(0,0)`, row `1 = 13` from `(0,1)`, row `2 = 23` from `(1,1)`.
 - **Frozen spec agreement:** `twoRankFixture_meets_moeDispatch` and `expectedDispatchObs_implies_moeDispatch` prove exact agreement with `VeriTile.Dist.MoEDispatch`.
 
-### Positive & Negative Controls (`DispatchContract.lean` & `Client.lean`)
+### Positive Contract & Five Single-Change Negative Controls (`DispatchContract.lean` & `Client.lean`)
 
-1. **Repaired G2(a) + `scope="sys"` (`repairedVariant`):**
-   - `twoRankDispatch_completes_witness` (kernel-checked): executes explicit 32-step `witnessSchedule` to a `Complete` final state satisfying `MoEDispatch`.
-   - `Client.lean` `#guard` on `twoRankDispatchReport repairedVariant true`: `truncated = false`, `deadlocks = []`, `schedules > 1`, unique final observation `expectedDispatchObs`.
-2. **Negative control (i) (`droppedOffsetSyncVariant`):** dropping `wait_ne` on offsets allows receiver 0 to read stale offset `0` before sender 1 writes, clobbering `r0_row0` and leaving `r0_row2 = 99` (sentinel).
-3. **Negative control (ii) (`droppedRoomWaitVariant`):** dropping `T.wait_ge(head, 1)` allows sender 0 to overwrite `slot[0,1]` with `13` before receiver 1 drains round 0, yielding corrupted `r1_row0 = 13 ≠ 11`.
-4. **Negative control (iii) (`nonSymmetricVariant`):** non-symmetric heap blocks cross-rank stores with an accessibility fault (`0` complete schedules, non-empty `deadlocks`).
+1. **Repaired G2(a) + `scope="sys"` (`repairedVariant` — unconditional kernel-checked bundle `twoRankDispatch_correct`):**
+   - `twoRankDispatch_soundLaunch` (all `v`): proves `SoundLaunch` (singleton `CASGroup` at every step, `gridRank = 1` matching 1-element pids, empty-footprint segments, nested paths, no barrier-roster violations).
+   - `twoRankDispatch_drf`: proves `DRF` across every reachable run (zero `CountingEdge`s; every `slotAddr` conflict is ordered by `W0 <PO tail=1 <Sync waitGe(tail,1) <PO R0 <PO head=1 <Sync waitGe(head,1) <PO W1 <PO tail=2 <Sync waitGe(tail,2) <PO R1`).
+   - `twoRankDispatch_noFault`: proves `¬ Fault` on every reachable configuration.
+   - `twoRankDispatch_canComplete` & `twoRankDispatch_completes`: proves `CanCompleteFromEveryPrefix` and `Completes`.
+   - `twoRankDispatch_implementsAll`: proves `ImplementsAll` against `expectedDispatchObs` and frozen `MoEDispatch` for every complete S4 run from `dispatchInit`.
+2. **Negative control (i) (`droppedOffsetSyncVariant`, single change `offsetWait := false`):** `neg_droppedOffsetSync_breaks_moeDispatch` exhibits a kernel-checked complete run where `recvGroup 0 1` reads stale offset `0` before `senderGroup 1 0` writes, leaving `r0_row2 = 99` (`¬ MoEDispatch`).
+3. **Negative control (ii) (`droppedRoomWaitVariant`, single change `roomWait := false`):** `neg_droppedRoomWait_breaks_moeDispatch` exhibits a kernel-checked complete run where `senderGroup 0 1` overwrites `slot[0,1]` with `13` before `recvGroup 1 0` drains round 0, yielding `r1_row0 = 13 ≠ 11` (`¬ MoEDispatch`).
+4. **Negative control (iii) (`unrepairedHeadModeVariant`, single change `headMode := .atomic .sys .relaxed`, G2(a)):** `neg_unrepairedHeadMode_dataRace` proves `¬ DRF` on an explicit 28-step run of route `(0, 1)`: the relaxed head store forms no `SyncEdge` out of `recvGroup 1 0`, creating a concrete cross-rank `DataRace` between `rLdSlot0` and `sSlot1`.
+5. **Negative control (iv) (`unmodifiedOffsetLdVariant`, single change `offsetLdMode := .atomic .gpu .relaxed`, A7):** `neg_unmodifiedOffsetLd_dataRace` proves `¬ DRF` on an explicit 6-step run of route `(1, 0)`: `Scope.gpu` does not cover cross-rank `(senderGroup 1 0, recvGroup 0 1)`, creating a concrete cross-rank `DataRace` on `startOff 1 0`.
+6. **Negative control (v) (`nonSymmetricVariant`, single change `symmetric := false`):** `neg_nonSymmetric_fault` proves a concrete 1-step S4 `Fault` (`¬ Safe`) when `senderGroup 0 1` attempts a cross-rank store to `startOff 0 1`.
 
 ## 6. Honest Scope, Idealizations, and Trust Accounting
 
 - **Arbitrary-address vs concrete wiring:** every `*_lower` lemma in `Kernels.lean` holds for
   arbitrary resolved `p : Addr` (and arbitrary `args : Primitive.Args`). Concrete global
   address wiring for the 2-rank fixture lives in `DispatchContract.lean`.
-- **Kernel-checked theorems vs `#guard` checks:**
-  - `twoRankDispatch_completes_witness`, `twoRankDispatchReduceSound`,
-    `expectedDispatchObs_implies_moeDispatch`, and all `Kernels.lean` theorems are fully
+- **100% kernel-checked proofs (no `#guard`-conditional all-runs claims):**
+  - Every theorem in `Kernels.lean` and `DispatchContract.lean` — including
+    `twoRankDispatch_soundLaunch`, `twoRankDispatch_drf`, `twoRankDispatch_noFault`,
+    `twoRankDispatch_canComplete`, `twoRankDispatch_completes`, `twoRankDispatch_implementsAll`,
+    `twoRankDispatch_correct`, and all five single-change negative controls — is unconditionally
     kernel-checked (`#axiomsClean` and `#print_trust_assumptions: none`).
-  - `twoRankDispatch_all_complete_runs_in_report` and `twoRankDispatch_all_complete_runs_moeDispatch`
-    are kernel-checked theorems **conditional** on
-    `(twoRankDispatchReport repairedVariant true).truncated = false` (and `.finals = [expectedDispatchObs]`).
-    `Client.lean` verifies those concrete report predicates via `#guard` (compiled evaluation);
-    they are **not** claimed as unconditional kernel-reduced `decide +kernel` exhaustion theorems.
+  - Rather than relying on compiled `#guard` evaluation of unmemoized tree-DFS `Explore.explore`
+    (which has $> 10^{20}$ interleavings across 8 concurrent singleton-event agents), `ImplementsAll`
+    and `DRF` are proved directly by induction over arbitrary S4 `Run`s.
 - **Model idealizations in `DispatchContract.lean`:**
   - Post-notify channel state is an explicit start-state precondition (K23/K24 `T.barrier_blocks`
     E-TS19 boundary).
   - Non-zero offset sentinel encoding uses `k + 1` (`Nat`, decoded via `v - 1`) in place of
     `-k - 1` (`int32`) because S4 `Counter.word` holds `Nat`.
   - Receiver's `while (ld_acquire(tail) == head)` spin (`DD:452–458, 694–700`) is modeled as
-    the blocking exit observation `.wait (.word tail) .ge (round + 1) (.atomic .sys .acquire)`
-    to avoid infinite failed-poll loops under finite-fuel exploration.
+    the blocking exit observation `.wait (.word tail) .ge (round + 1) (.atomic .sys .acquire)`.
   - Payload values are tracked as `Nat` cells whose BF16 exactness is separately witnessed by
     `twoRankPayloads_bf16_exact`; metadata tensors (`recv_src_idx`, `recv_topk_idx`,
-    `recv_topk_weights`, `send_head`) and CTA-internal group barriers (`T.sync_threads(id, count)`,
-    `T.sync_warp`) are abstracted into the per-CTA group transitions.
+    `recv_topk_weights`, `send_head`) and intra-warp-group barriers (`T.sync_warp`,
+    `T.sync_threads(responsible_rank, num_threads_per_rank)`) are abstracted into the
+    per-peer warp-group agents (`senderGroup s d`, `recvGroup d s`).
 - **Zero new trust assumptions or restricted edges:**
   - `#print_trust_assumptions` prints `none` on every public theorem in `Client.lean`.
   - Zero new `CountingEdge`s, zero new `.atomic .sys` transfer sites (`reach := .global`,
     zero `Transfer`s), zero staging imports, zero `open private` in `Client.lean`.
-  - Connecting the `9ba8a605` port calls to the §5.5 rows at `71e7145` conceptually rests on
-    A10 (`deepep_v1_calls_read_by_main_rows`) and A6/A7 in `PrimitiveSources.md` §7.
+  - The `9ba8a605` waits take no `scope`/`semantics`; the lemmas in `Kernels.lean` use the A6
+    reading (`"sys"`, `"acquire"`) and the `71e7145` rows, which rests on A10
+    (`deepep_v1_calls_read_by_main_rows`) in prose only. A10 is not a Lean hypothesis here,
+    so `#print_trust_assumptions` does not list it.
 
 ## 7. Next Parts of `#179`
 

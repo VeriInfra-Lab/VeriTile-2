@@ -176,11 +176,18 @@ def check_contract(contract_text: str) -> None:
         "DispatchContract.lean missing post-notify barrier_blocks E-TS19 boundary precondition"
     )
     assert "reach := .global" in contract_text, "DispatchContract.lean missing `reach := .global`"
-    assert "twoRankDispatch_completes_witness" in contract_text, (
-        "DispatchContract.lean missing kernel-checked completing witness"
+    assert "gridRank _ := 1" in contract_text, "DispatchContract.lean missing `gridRank _ := 1`"
+    assert "twoRankDispatch_soundLaunch" in contract_text, (
+        "DispatchContract.lean missing SoundLaunch theorem"
     )
-    assert "twoRankDispatch_all_complete_runs_in_report" in contract_text, (
-        "DispatchContract.lean missing conditional lifting theorem"
+    assert "twoRankDispatch_implementsAll" in contract_text, (
+        "DispatchContract.lean missing unconditional ImplementsAll theorem"
+    )
+    assert "neg_unrepairedHeadMode_dataRace" in contract_text, (
+        "DispatchContract.lean missing G2(a) DataRace negative control"
+    )
+    assert "neg_unmodifiedOffsetLd_dataRace" in contract_text, (
+        "DispatchContract.lean missing A7 DataRace negative control"
     )
     assert "MoEDispatch" in contract_text, "DispatchContract.lean missing frozen MoEDispatch bridge"
 
@@ -190,7 +197,8 @@ def check_client(client_text: str) -> None:
     assert not re.search(r"\bopen\s+private\b", code), "Client.lean must not use `open private`"
     assert "#axiomsClean" in code, "Client.lean missing #axiomsClean checks"
     assert "#print_trust_assumptions" in code, "Client.lean missing #print_trust_assumptions checks"
-    assert "#guard" in code, "Client.lean missing explorer #guard checks"
+    assert "twoRankDispatch_soundLaunch" in code, "Client.lean missing SoundLaunch audit"
+    assert "twoRankDispatch_correct" in code, "Client.lean missing twoRankDispatch_correct audit"
 
 
 def check_report(report_text: str) -> None:

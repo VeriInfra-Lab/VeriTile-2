@@ -14,55 +14,27 @@ Zero-`open private` public client exercising:
    (b) `T.barrier_blocks` (`DD:70, 99, 208`, E-TS8 / E-TS19) is in `noCounterpart` and
        has no exit acquire (`¬ SyncEdge`);
    (c) unrepaired `sem="relaxed"` head stores (`DD:511, 740`) form no `SyncEdge`;
-3. The kernel-checked completing witness (`twoRankDispatch_completes_witness`) and
-   conditional exhaustive lifting theorems (`twoRankDispatch_all_complete_runs_in_report`,
-   `twoRankDispatch_all_complete_runs_moeDispatch`) from `DispatchContract.lean`;
-4. Concrete `#guard` compiled evaluations of `VeriTile.Dist.Explore.explore` on the
-   repaired two-rank dispatch launch and three protocol-level negative controls:
-   (i) `droppedOffsetSyncVariant` (stale `0` offset read corrupts `recv_x`),
-   (ii) `droppedRoomWaitVariant` (missing `T.wait_ge` causes ring-slot overwrite `13 ≠ 11`),
-   (iii) `nonSymmetricVariant` (non-symmetric heap faults / deadlocks);
+3. Unconditional kernel-checked S4 contract theorems on the 8-agent concurrent per-peer
+   warp-group singleton-event launch (`DispatchContract.lean`, zero `#guard`-only claims):
+   `twoRankDispatch_soundLaunch`, `twoRankDispatch_drf`, `twoRankDispatch_noFault`,
+   `twoRankDispatch_canComplete`, `twoRankDispatch_completes`, `twoRankDispatch_implementsAll`,
+   and `twoRankDispatch_correct`;
+4. Five single-change kernel-checked protocol negative controls (`DispatchContract.lean`):
+   (i) `neg_droppedOffsetSync_breaks_moeDispatch` (`offsetWait := false` only),
+   (ii) `neg_droppedRoomWait_breaks_moeDispatch` (`roomWait := false` only),
+   (iii) `neg_unrepairedHeadMode_dataRace` (`headMode := .atomic .sys .relaxed` only, G2(a)),
+   (iv) `neg_unmodifiedOffsetLd_dataRace` (`offsetLdMode := .atomic .gpu .relaxed` only, A7),
+   (v) `neg_nonSymmetric_fault` (`symmetric := false` only);
 5. `#axiomsClean` and `#guard_msgs in #print_trust_assumptions` (`none`) on every public
    theorem. -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1.Client
 
-open VeriTile.Dist VeriTile.Dist.Explore
+open VeriTile.Dist
 open VeriTile.Bench.TileScaleDeepEPV1
 open VeriTile.Bench.TileScaleDeepEPV1.DispatchContract
 
-/-! ## 1. Exhaustive Explorer `#guard` Checks (Positive & 3 Negative Controls) -/
-
--- Positive: repaired G2(a) + `scope="sys"` two-rank dispatch completes across every
--- explored reduced interleaving with 0 deadlocks, `truncated = false`, multiple distinct
--- schedules, and unique final observation `expectedDispatchObs` matching `MoEDispatch`.
-#guard
-  let r := twoRankDispatchReport repairedVariant Bool.true
-  !r.truncated && r.deadlocks.isEmpty && r.finals == [expectedDispatchObs] && r.schedules > 1
-
--- Negative control (i): dropping cross-rank offset wait (`offsetWait = false`, unmodified
--- `scope="gpu"` offset load) lets receiver 0 read stale offset `0` before sender 1 publishes,
--- clobbering `r0_row0` and leaving `r0_row2` at sentinel `99` (`≠ expectedDispatchObs`).
-#guard
-  let r := twoRankDispatchReport droppedOffsetSyncVariant Bool.true
-  !r.truncated && r.finals.length > 1 &&
-    r.finals.any (fun o => o.contains ("r0_row2", some recvSentinel))
-
--- Negative control (ii): dropping `T.wait_ge` room wait (`roomWait = false`, unrepaired
--- `sem="relaxed"` head store) lets sender 0 overwrite `slot[0,1]` with `13` before receiver 1
--- drains round 0 (`11`), producing corrupted `r1_row0 = 13 ≠ 11`.
-#guard
-  let r := twoRankDispatchReport droppedRoomWaitVariant Bool.true
-  !r.truncated && r.finals.length > 1 &&
-    r.finals.any (fun o => o.contains ("r1_row0", some 13))
-
--- Negative control (iii): non-symmetric heap (`symmetric = false`) blocks cross-rank
--- stores with an accessibility fault (0 complete schedules, non-empty deadlocks).
-#guard
-  let r := twoRankDispatchReport nonSymmetricVariant Bool.true
-  !r.truncated && r.finals.isEmpty && r.schedules == 0 && !r.deadlocks.isEmpty
-
-/-! ## 2. Public Re-Checks & Axiom / Trust-Assumption Audits -/
+/-! ## 1. Public Re-Checks & Axiom / Trust-Assumption Audits -/
 
 -- Kernels.lean public theorems
 #axiomsClean notify_sync_blocks_lower
@@ -91,11 +63,20 @@ open VeriTile.Bench.TileScaleDeepEPV1.DispatchContract
 #axiomsClean twoRankPayloads_bf16_exact
 
 -- DispatchContract.lean public theorems
-#axiomsClean twoRankDispatchReduceSound
 #axiomsClean expectedDispatchObs_implies_moeDispatch
-#axiomsClean twoRankDispatch_completes_witness
-#axiomsClean twoRankDispatch_all_complete_runs_in_report
-#axiomsClean twoRankDispatch_all_complete_runs_moeDispatch
+#axiomsClean twoRankDispatch_soundLaunch
+#axiomsClean twoRankDispatch_drf
+#axiomsClean twoRankDispatch_noFault
+#axiomsClean twoRankDispatch_canComplete
+#axiomsClean twoRankDispatch_completes
+#axiomsClean twoRankDispatch_complete_post
+#axiomsClean twoRankDispatch_implementsAll
+#axiomsClean twoRankDispatch_correct
+#axiomsClean neg_droppedOffsetSync_breaks_moeDispatch
+#axiomsClean neg_droppedRoomWait_breaks_moeDispatch
+#axiomsClean neg_unrepairedHeadMode_dataRace
+#axiomsClean neg_unmodifiedOffsetLd_dataRace
+#axiomsClean neg_nonSymmetric_fault
 
 /--
 info: Trust assumptions used by notify_sync_blocks_lower:
@@ -242,33 +223,87 @@ info: Trust assumptions used by twoRankPayloads_bf16_exact:
 #guard_msgs in #print_trust_assumptions twoRankPayloads_bf16_exact
 
 /--
-info: Trust assumptions used by twoRankDispatchReduceSound:
-  none
--/
-#guard_msgs in #print_trust_assumptions twoRankDispatchReduceSound
-
-/--
 info: Trust assumptions used by expectedDispatchObs_implies_moeDispatch:
   none
 -/
 #guard_msgs in #print_trust_assumptions expectedDispatchObs_implies_moeDispatch
 
 /--
-info: Trust assumptions used by twoRankDispatch_completes_witness:
+info: Trust assumptions used by twoRankDispatch_soundLaunch:
   none
 -/
-#guard_msgs in #print_trust_assumptions twoRankDispatch_completes_witness
+#guard_msgs in #print_trust_assumptions twoRankDispatch_soundLaunch
 
 /--
-info: Trust assumptions used by twoRankDispatch_all_complete_runs_in_report:
+info: Trust assumptions used by twoRankDispatch_drf:
   none
 -/
-#guard_msgs in #print_trust_assumptions twoRankDispatch_all_complete_runs_in_report
+#guard_msgs in #print_trust_assumptions twoRankDispatch_drf
 
 /--
-info: Trust assumptions used by twoRankDispatch_all_complete_runs_moeDispatch:
+info: Trust assumptions used by twoRankDispatch_noFault:
   none
 -/
-#guard_msgs in #print_trust_assumptions twoRankDispatch_all_complete_runs_moeDispatch
+#guard_msgs in #print_trust_assumptions twoRankDispatch_noFault
+
+/--
+info: Trust assumptions used by twoRankDispatch_canComplete:
+  none
+-/
+#guard_msgs in #print_trust_assumptions twoRankDispatch_canComplete
+
+/--
+info: Trust assumptions used by twoRankDispatch_completes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions twoRankDispatch_completes
+
+/--
+info: Trust assumptions used by twoRankDispatch_complete_post:
+  none
+-/
+#guard_msgs in #print_trust_assumptions twoRankDispatch_complete_post
+
+/--
+info: Trust assumptions used by twoRankDispatch_implementsAll:
+  none
+-/
+#guard_msgs in #print_trust_assumptions twoRankDispatch_implementsAll
+
+/--
+info: Trust assumptions used by twoRankDispatch_correct:
+  none
+-/
+#guard_msgs in #print_trust_assumptions twoRankDispatch_correct
+
+/--
+info: Trust assumptions used by neg_droppedOffsetSync_breaks_moeDispatch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_droppedOffsetSync_breaks_moeDispatch
+
+/--
+info: Trust assumptions used by neg_droppedRoomWait_breaks_moeDispatch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_droppedRoomWait_breaks_moeDispatch
+
+/--
+info: Trust assumptions used by neg_unrepairedHeadMode_dataRace:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_unrepairedHeadMode_dataRace
+
+/--
+info: Trust assumptions used by neg_unmodifiedOffsetLd_dataRace:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_unmodifiedOffsetLd_dataRace
+
+/--
+info: Trust assumptions used by neg_nonSymmetric_fault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_nonSymmetric_fault
 
 end VeriTile.Bench.TileScaleDeepEPV1.Client

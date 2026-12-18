@@ -29,11 +29,11 @@ intranode normal-mode dispatch path pinned at
     `39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb`
   - Patched `intranode/dispatch.py` (`dispatch-release.patch`, `deepep-v1-variant-intranode-001`):
     `702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4`
-- **Source-reading bridge (`A10`):** Under `PrimitiveSources.md` §7,
-  `deepep_v1_calls_read_by_main_rows` bridges the `9ba8a605` port calls to the §5.5
-  TileScale rows at `71e7145`. Here `VeriTile.TileLang.Scale.Mem.lower` (with
-  `.deepEPIntranode9ba8a605`) and `VeriTile.TileLang.Scale.Comm.lowerWait` directly
-  encode those S2 event readings without introducing any extra axioms.
+- **Source-reading bridge (`A6` / `A10`):** The `9ba8a605` waits take no
+  `scope`/`semantics`; the lemmas use the A6 reading (`"sys"`, `"acquire"`) and the
+  `71e7145` rows, which rests on A10 (`deepep_v1_calls_read_by_main_rows`) in prose
+  only. A10 is not a Lean hypothesis here, so `#print_trust_assumptions` does not
+  list it.
 
 ## Stated Boundary: `T.barrier_blocks` Missing Exit Acquire (E-TS8 / E-TS19)
 - Per owner list 46 item 5 (`#2134`), K22–K28 are stated boundaries.
