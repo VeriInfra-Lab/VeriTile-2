@@ -1,0 +1,18 @@
+{
+  "batch_id": "signal-wait-nvshmem-380-002",
+  "env_mismatch": [],
+  "finished": "2026-12-18T17:13:54Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "4acd1512e52429dc22b330a727339ea240130e90",
+  "started": "2026-12-18T17:11:20Z",
+  "tests": {
+    "chunked/push_1d": "ok",
+    "chunked/push_2d": "ok",
+    "fixed/push_1d": "ok",
+    "fixed/push_2d": "ok",
+    "original/push_1d": "ok",
+    "original/push_2d": "ok"
+  }
+}

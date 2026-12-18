@@ -1,0 +1,353 @@
+== repeat 0 ==
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist-nvshmem-380/lib/python3.11/site-packages/nvidia/nvshmem
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist-nvshmem-380/lib/python3.11/site-packages/nvidia/nvshmem
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed-380/python/triton_dist/lib/libtriton_dist.so
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed-380/python/triton_dist/lib/libtriton_dist.so
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed-380/python/triton_dist/lib/libtriton_dist.so
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist-nvshmem-380/lib/python3.11/site-packages/nvidia/nvshmem
+NCCL_SOCKET_IFNAME=enp34s0f0
+[0;33m[1m⚠️ WARNING: [0m[1m[0m NVSHMEM and NCCL use the different socket interface. force set NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME(eth0) to NCCL_SOCKET_IFNAME(enp34s0f0) instead...
+torchrun --node_rank=1 --nproc_per_node=2 --nnodes=2 --rdzv_endpoint=<loopback>:23456 -m gpurun _rank /data0/<user>/workspace/.local/veritile/gpu-node/tmp/nvshmem-380/gpurun-r7ynr72o
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed-380/python/triton_dist/lib/libtriton_dist.so
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist-nvshmem-380/lib/python3.11/site-packages/nvidia/nvshmem
+NCCL_SOCKET_IFNAME=enp34s0f0
+[0;33m[1m⚠️ WARNING: [0m[1m[0m NVSHMEM and NCCL use the different socket interface. force set NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME(eth0) to NCCL_SOCKET_IFNAME(enp34s0f0) instead...
+torchrun --node_rank=0 --nproc_per_node=2 --nnodes=2 --rdzv_endpoint=<loopback>:23456 -m gpurun _rank /data0/<user>/workspace/.local/veritile/gpu-node/tmp/nvshmem-380/gpurun-r7ynr72o
+03-inter-node-allgather-fixed.py with NVSHMEM package 3.8.0
+03-inter-node-allgather-fixed.py with NVSHMEM package 3.8.0
+03-inter-node-allgather-fixed.py with NVSHMEM package 3.8.0
+03-inter-node-allgather-fixed.py with NVSHMEM package 3.8.0
+[Gloo] Rank 0 is connected to 3 peer ranks. Expected number of connected peer ranks is : 3
+[Gloo] Rank 1 is connected to 3 peer ranks. Expected number of connected peer ranks is : 3
+[Gloo] Rank [Gloo] Rank 32 is connected to  is connected to 33 peer ranks.  peer ranks. Expected number of connected peer ranks is : Expected number of connected peer ranks is : 33
+
+./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:envSocketFamily:99: NVSHMEM_BOOTSTRAP_UID_SOCK_FAMILY set by environment to AF_INET
+./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:ncclFindInterfaces:339: NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME set by environment to enp34s0f0
+./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:ncclFindInterfaces:341: NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME set to enp34s0f0
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_net_init:206: UID bootstrap network is being initialized using:  enp34s0f0:<ip><0>
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_net_init:214: UID bootstrap network using:  enp34s0f0:<ip><0>
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_net_init:214: UID bootstrap network using:  enp34s0f0:<ip><0>
+
+./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:envSocketFamily:99: ./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:envSocketFamily:99: NVSHMEM_BOOTSTRAP_UID_SOCK_FAMILY set by environment to AF_INETNVSHMEM_BOOTSTRAP_UID_SOCK_FAMILY set by environment to AF_INET
+
+./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:ncclFindInterfaces:339: ./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:ncclFindInterfaces:339: NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME set by environment to enp34s0f0NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME set by environment to enp34s0f0
+
+./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:ncclFindInterfaces:341: ./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:ncclFindInterfaces:341: NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME set to enp34s0f0NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME set to enp34s0f0
+
+./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:envSocketFamily:99: NVSHMEM_BOOTSTRAP_UID_SOCK_FAMILY set by environment to AF_INET
+./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:ncclFindInterfaces:339: NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME set by environment to enp34s0f0
+./src/modules/bootstrap/uid/ncclSocket/ncclsocket_socket.cpp:ncclFindInterfaces:341: NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME set to enp34s0f0
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_net_init:206: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_net_init:206: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_net_init:206: UID bootstrap network is being initialized using:  enp34s0f0:<ip><0>
+UID bootstrap network is being initialized using:  enp34s0f0:<ip><0>
+UID bootstrap network is being initialized using:  enp34s0f0:<ip><0>
+
+
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_net_init:214: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_net_init:214: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_net_init:214: UID bootstrap network using:  enp34s0f0:<ip><0>
+UID bootstrap network using:  enp34s0f0:<ip><0>
+UID bootstrap network using:  enp34s0f0:<ip><0>
+
+
+
+<host>:3334770:3334770 [0] NVSHMEM INFO DEBUG file is '/data0/<user>/workspace/.local/veritile/gpu-node/tmp/nvshmem-380/gpurun-r7ynr72o/run/nvshmem-0.log'
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:nvshmemi_bootstrap_plugin_init:749: rank 0 nranks 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_root:283: Received connect from rank 0 total 1/4
+<host>:3334772:3334772 [1] NVSHMEM INFO DEBUG file is '/data0/<user>/workspace/.local/veritile/gpu-node/tmp/nvshmem-380/gpurun-r7ynr72o/run/nvshmem-1.log'
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:nvshmemi_bootstrap_plugin_init:749: rank 1 nranks 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_root:283: Received connect from rank 1 total 2/4
+<host>:3334773:3334773 [1] NVSHMEM INFO DEBUG file is '/data0/<user>/workspace/.local/veritile/gpu-node/tmp/nvshmem-380/gpurun-r7ynr72o/run/nvshmem-3.log'
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:nvshmemi_bootstrap_plugin_init:749: rank 3 nranks 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_root:283: Received connect from rank 3 total 3/4
+<host>:3334771:3334771 [0] NVSHMEM INFO DEBUG file is '/data0/<user>/workspace/.local/veritile/gpu-node/tmp/nvshmem-380/gpurun-r7ynr72o/run/nvshmem-2.log'
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:nvshmemi_bootstrap_plugin_init:749: rank 2 nranks 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_root:283: Received connect from rank 2 total 4/4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_root:285: COLLECTED ALL 4 HANDLES
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_root:301: rank 2 nranks 4 size 28SENT OUT ALL 4 HANDLES
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 28./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 28
+rank 0 nranks 4 size 28
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_root:313: DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 28 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:nvshmemi_bootstrap_plugin_init:827: rank 0 nranks 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+rank 3 nranks 4 size 28 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:nvshmemi_bootstrap_plugin_init:827: rank 0 nranks 4 size 8rank 3 nranks 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 28 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+rank 1 nranks 4 size 28 - DONErank 3 nranks 4 size 8./src/modules/bootstrap/uid/bootstrap_uid.cpp:nvshmemi_bootstrap_plugin_init:827: 
+
+rank 2 nranks 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:nvshmemi_bootstrap_plugin_init:827: 
+rank 1 nranks 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+rank 2 nranks 4 size 8
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 8
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 8 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 3 nranks 4 size 8 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 8 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 8 - DONE
+NVSHMEM configuration:
+  CUDA API                     12090
+  CUDA Runtime                 12090
+  CUDA Driver                  12070
+  Build Timestamp              Sep 16 2026 11:00:18
+  Build Variables             
+	NVSHMEM_ARTIFACT_VERSION=3.8.0 NVSHMEM_DEBUG=OFF NVSHMEM_DEVEL=OFF
+	NVSHMEM_DEFAULT_PMI2=OFF NVSHMEM_DEFAULT_PMIX=OFF NVSHMEM_DEFAULT_UCX=OFF
+	NVSHMEM_ENABLE_ALL_DEVICE_INLINING=OFF NVSHMEM_BUILD_P2P_ONLY=OFF
+	NVSHMEM_GPU_COLL_USE_LDST=OFF NVSHMEM_IBGDA_SUPPORT=ON
+	NVSHMEM_IBGDA_SUPPORT_GPUMEM_ONLY=OFF NVSHMEM_GPUNETIO_SUPPORT=ON
+	NVSHMEM_IBDEVX_SUPPORT=ON NVSHMEM_IBRC_SUPPORT=ON NVSHMEM_LIBFABRIC_SUPPORT=ON
+	NVSHMEM_MPI_SUPPORT=ON NVSHMEM_NVTX=ON NVSHMEM_PMIX_SUPPORT=ON
+	NVSHMEM_SHMEM_SUPPORT=ON NVSHMEM_TEST_STATIC_LIB=OFF
+	NVSHMEM_TIMEOUT_DEVICE_POLLING=OFF NVSHMEM_TRACE=OFF NVSHMEM_UCX_SUPPORT=ON
+	NVSHMEM_USE_DLMALLOC=OFF NVSHMEM_USE_NCCL=ON NVSHMEM_USE_GDRCOPY=ON
+	NVSHMEM_USE_MLX5DV=ON NVSHMEM_CFT_HANDLES_SUPPORT=OFF
+	NVSHMEM_PRIORITIZE_LOGICAL_ENDPOINT=OFF NVSHMEM_VERBOSE=OFF
+	CUDA_HOME=/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/build/cuda
+	LIBFABRIC_HOME=/data/tmp/libfabric_install MPI_HOME=/data/tmp/openmpi_install
+	NCCL_HOME=/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/nccl/build
+	NVSHMEM_PREFIX=/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/install
+	PMIX_HOME=/data/tmp/pmix_install SHMEM_HOME=/data/tmp/openmpi_install
+	CUTLASS_HOME= UCX_HOME=/dvs/p4/build/sw/gpgpu/openucx/build
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 40
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 0 nranks 4 size 40
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 40
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 40
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 40 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 3 nranks 4 size 40 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 40 - DONErank 1 nranks 4 size 40 - DONE
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 4rank 0 nranks 4 size 4
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 3 nranks 4 size 4 - DONErank 0 nranks 4 size 4 - DONErank 1 nranks 4 size 4 - DONErank 2 nranks 4 size 4 - DONE
+
+
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 36
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 0 nranks 4 size 36
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 36
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 36
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 36 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 36 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+rank 3 nranks 4 size 36 - DONE
+rank 2 nranks 4 size 36 - DONE
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 0 nranks 4 size 36
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 36
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 36rank 1 nranks 4 size 36
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 36 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 36 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+rank 3 nranks 4 size 36 - DONE
+rank 2 nranks 4 size 36 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+rank 1 nranks 4 size 1rank 0 nranks 4 size 1rank 3 nranks 4 size 1./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+
+
+rank 2 nranks 4 size 1
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 1 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 1 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+rank 3 nranks 4 size 1 - DONE
+rank 2 nranks 4 size 1 - DONE
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 16
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 0 nranks 4 size 16
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 16
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 16
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 16 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 3 nranks 4 size 16 - DONErank 1 nranks 4 size 16 - DONE
+rank 2 nranks 4 size 16 - DONE
+
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 8
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 0 nranks 4 size 8
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 8
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 8
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 8 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 8 - DONErank 3 nranks 4 size 8 - DONErank 0 nranks 4 size 8 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+
+rank 1 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 4rank 0 nranks 4 size 4
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 512
+rank 2 nranks 4 size 4 - DONErank 1 nranks 4 size 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+
+rank 3 nranks 4 size 512./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+rank 2 nranks 4 size 512rank 1 nranks 4 size 512
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 512 - DONErank 1 nranks 4 size 512 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+rank 3 nranks 4 size 512 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 512 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+rank 0 nranks 4 size 4
+rank 1 nranks 4 size 4./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+rank 3 nranks 4 size 4rank 2 nranks 4 size 4
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 3 nranks 4 size 4 - DONErank 1 nranks 4 size 4 - DONErank 2 nranks 4 size 4 - DONE
+
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 0 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 4 - DONErank 1 nranks 4 size 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 4 - DONErank 3 nranks 4 size 4 - DONE
+
+
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 512rank 1 nranks 4 size 512rank 0 nranks 4 size 512rank 3 nranks 4 size 512
+
+
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 512 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 512./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+rank 0 nranks 4 size 512 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 512 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 512 - DONE
+rank 0 nranks 4 size 512
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 512rank 3 nranks 4 size 512
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 512 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+rank 0 nranks 4 size 512 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 1./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 512 - DONErank 3 nranks 4 size 512 - DONE
+rank 0 nranks 4 size 1
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 1rank 3 nranks 4 size 1
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 1 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+rank 0 nranks 4 size 1 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 1 - DONErank 3 nranks 4 size 1 - DONE
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 0 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 3 nranks 4 size 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 1 nranks 4 tag 1 - ENTERrank 0 nranks 4 tag 1 - ENTERrank 3 nranks 4 tag 1 - ENTER
+
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 2 nranks 4 tag 1 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 2 nranks 4 tag 1 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 0 nranks 4 tag 1 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 3 nranks 4 tag 1 - DONErank 1 nranks 4 tag 1 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+rank 2 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 0 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 4rank 3 nranks 4 size 4
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+rank 0 nranks 4 size 4 - DONErank 3 nranks 4 size 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+
+rank 1 nranks 4 size 4 - DONErank 2 nranks 4 size 16./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+
+rank 0 nranks 4 size 16rank 3 nranks 4 size 16./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+
+rank 1 nranks 4 size 16
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 16 - DONErank 3 nranks 4 size 16 - DONErank 0 nranks 4 size 16 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+rank 1 nranks 4 size 16 - DONE
+
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 8
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 8./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 0 nranks 4 size 8
+rank 1 nranks 4 size 8
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 8 - DONErank 3 nranks 4 size 8 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+
+rank 0 nranks 4 size 8 - DONErank 1 nranks 4 size 8 - DONE
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 4rank 0 nranks 4 size 4
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 3 nranks 4 size 4 - DONErank 2 nranks 4 size 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+
+rank 0 nranks 4 size 4 - DONErank 1 nranks 4 size 4 - DONE
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 3 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 4rank 0 nranks 4 size 4
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 3 nranks 4 size 4 - DONErank 2 nranks 4 size 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: 
+
+rank 0 nranks 4 size 4 - DONErank 1 nranks 4 size 4 - DONE
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 3 nranks 4 tag 2 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 2 nranks 4 tag 2 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 1 nranks 4 tag 2 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 0 nranks 4 tag 2 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 0 nranks 4 tag 2 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 2 nranks 4 tag 2 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 1 nranks 4 tag 2 - DONErank 3 nranks 4 tag 2 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: 
+rank 0 nranks 4 tag 3 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 2 nranks 4 tag 3 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 1 nranks 4 tag 3 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 3 nranks 4 tag 3 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 0 nranks 4 tag 3 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 2 nranks 4 tag 3 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 1 nranks 4 tag 3 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 3 nranks 4 tag 3 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 0 nranks 4 tag 4 - ENTERrank 2 nranks 4 tag 4 - ENTER
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 1 nranks 4 tag 4 - ENTERrank 3 nranks 4 tag 4 - ENTER
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 1 nranks 4 tag 4 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: 
+rank 3 nranks 4 tag 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 2 nranks 4 tag 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 0 nranks 4 tag 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 1 nranks 4 tag 5 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 3 nranks 4 tag 5 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 2 nranks 4 tag 5 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 0 nranks 4 tag 5 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 2 nranks 4 tag 5 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 2 nranks 4 tag 6 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 0 nranks 4 tag 5 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: 
+rank 3 nranks 4 tag 5 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 0 nranks 4 tag 6 - ENTERrank 3 nranks 4 tag 6 - ENTER
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 1 nranks 4 tag 5 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 1 nranks 4 tag 6 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 2 nranks 4 tag 6 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 2 nranks 4 tag 7 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 0 nranks 4 tag 6 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 0 nranks 4 tag 7 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 3 nranks 4 tag 6 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 3 nranks 4 tag 7 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 1 nranks 4 tag 6 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 1 nranks 4 tag 7 - ENTER
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 2 nranks 4 tag 7 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 0 nranks 4 tag 7 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 2 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 3 nranks 4 tag 7 - DONE./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: 
+rank 0 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 tag 7 - DONErank 3 nranks 4 size 4
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:510: rank 1 nranks 4 size 4
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 0 nranks 4 size 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 3 nranks 4 size 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 2 nranks 4 size 4 - DONE
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_allgather:533: rank 1 nranks 4 size 4 - DONE
+rank 3 of 4: LOCAL_WORLD_SIZE=2 nodes=2 LOCAL_RANK=1 device=1
+rank 2 of 4: LOCAL_WORLD_SIZE=2 nodes=2 LOCAL_RANK=0 device=0
+rank 0 of 4: LOCAL_WORLD_SIZE=2 nodes=2 LOCAL_RANK=0 device=0
+rank 1 of 4: LOCAL_WORLD_SIZE=2 nodes=2 LOCAL_RANK=1 device=1
+rank 2: all_gather_push_1d returnedrank 3: all_gather_push_1d returned
+
+rank 1: all_gather_push_1d returnedrank 0: all_gather_push_1d returned
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:597: rank 1 nranks 4 tag 8 - ENTERrank 2 nranks 4 tag 8 - ENTERrank 0 nranks 4 tag 8 - ENTERrank 3 nranks 4 tag 8 - ENTER
+
+
+
+./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: ./src/modules/bootstrap/uid/bootstrap_uid.cpp:bootstrap_uid_barrier:612: rank 0 nranks 4 tag 8 - DONErank 1 nranks 4 tag 8 - DONErank 2 nranks 4 tag 8 - DONErank 3 nranks 4 tag 8 - DONE
+
+
+
