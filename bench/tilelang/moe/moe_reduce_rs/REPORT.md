@@ -40,7 +40,7 @@ Checked automatically by `python3 -B bench/tilelang/moe/moe_reduce_rs/check_sour
 | Local tile arithmetic | Phase 1 top-k sum loop & Phase 3 cross-rank sum loop | `reduceTopkTileKernel`, `finalReduceTileKernel` + `reflect_kernel` ([Kernels.lean](Kernels.lean)) | Hand-written `ComputeKernel`s for `TOPK = 2`, `WORLD_SIZE = 2`, `BLOCK_M = 1`, `BLOCK_N = 2`; executed via `VeriTile.Interp.Run.runGrid`. |
 | Host reset order | `ctx.gemm_done_flag.zero_()` before `ctx.reduce_stream.wait_stream(current_stream)` | Checked by [check_sources.py](check_sources.py); stale-flag defect witnessed by `stale_flag_corrupts_output` ([Contract.lean](Contract.lean)) | Host CUDA stream semantics are not modelled inside the device S4 launch; the cleared flag (`flag0Init = 0`) is a start-state precondition. |
 
-Note on lowering lemmas: the `Kernels.lean` lowering lemmas (`*_lower`, `sys_peerReady_syncEdge`) are statements about the `.tileScale71e7145` library rows for an arbitrary address `p`; they do not tie `p` to the kernel's addresses. Address selection (including remote `dst_pe=peer` targeting `symmReadyAddr (otherRank r) r`) lives in `Contract.lean` and is checked against `moe_reduce_rs.py` by `check_sources.py`.
+Note on lowering lemmas: the `Kernels.lean` lowering lemmas (`*_lower`, `sys_peerReady_syncEdge`) are statements about the `.tileScale71e7145` library rows for an arbitrary address `p`; they do not tie `p` to the kernel's addresses. Address selection (including remote `dst_pe=peer` targeting `symmReadyAddr (otherRank r) r`) lives in `Contract.lean`; `check_sources.py` checks the Python side (`dst_pe=peer`, element-count size), and the match between the two was checked by review, not mechanically.
 
 ## Concrete two-rank interpreter witness
 
