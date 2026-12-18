@@ -96,6 +96,14 @@ on both `original` and `fixed`.
 | `d5/fixed/ktail_k72` | `fixed` | `ktail` | `72` | `8` | 144 B (16 B aligned) | `56` |
 | `d5/fixed/ktail_k65` | `fixed` | `ktail` | `65` | `1` | 130 B (2 B aligned) | `63` |
 
+## Predicted Verdicts (Written Before the Run)
+
+| Test | Predicted verdict | Expected judge exit |
+| --- | --- | --- |
+| `d5/original/control_k64`, `d5/fixed/control_k64` | `observed_consistent` (bit-exact against the zero-filled reference) | `0` |
+| `d5/original/ktail_k72`, `d5/fixed/ktail_k72`, `d5/original/ktail_k65`, `d5/fixed/ktail_k65` | Not determined by anything read: `observed_consistent` is likely, because Triton often yields zeros for masked lanes; `observed_inconsistent` is possible if masked-off K-tail lanes read non-zero values | `0` if `observed_consistent`; `1` if `observed_inconsistent` |
+| Overall batch | `observed_consistent` (judge exit `0`) is likely; `observed_inconsistent` (judge exit `1`) would make the `#2073` candidate a `#1709` finding. `unavailable` is not predicted. | `0` (likely) / `1` (if inconsistent) |
+
 ## Offline Judging and CPU Self-Test
 
 ```sh
