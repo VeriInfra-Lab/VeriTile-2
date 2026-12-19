@@ -1323,3 +1323,7 @@ globs = ["bench.tilelang.overlap.gemm_reducescatter_proof.+"]
 [[lean_lib]]
 name = "TileScaleAllGatherGemmProof"
 globs = ["bench.tilelang.overlap.allgather_gemm_proof.+"]
+
+[[lean_lib]]
+name = "EquivOverlap"
+globs = ["bench.equiv.overlap.+"]
