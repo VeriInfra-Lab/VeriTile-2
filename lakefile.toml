@@ -1005,6 +1005,7 @@ globs = [
   "tests.lean.TileLangParallel",
   "tests.lean.TileLangCopy",
   "tests.lean.TileLangGemm",
+  "tests.lean.TileLangGemmSupportSm90",
   "tests.lean.TileLangReduce",
   "tests.lean.TileLangAtomic",
   "tests.lean.tilelang.A5SignWitnesses",
