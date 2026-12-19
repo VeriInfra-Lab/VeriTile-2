@@ -1,0 +1,1312 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-gemm-sm90-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 300,
+  "notes": [
+    "A5.4 (#98) sm_90 GEMM and fragment-to-fragment copy probe on one H800 with TileLang 35850c0.",
+    "Each test runs in its own isolated gpurun child process; non-conservative placements (sr, rr, rs with transpose_A) and remapped fragment copies may fail compilation (compile_error) and must not stop the batch.",
+    "frag-copy-remap-reg-fp16 keeps the thread map 8*(i%16)+j%8 and transposes local register indices; frag-copy-remap-thread-fp16 shifts the thread map by +1 mod 128 to probe cross-thread ownership changes."
+  ],
+  "tests": [
+    {
+      "id": "ss-nn-fp16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "ss-nn-fp16-fp32",
+        "placement": "ss",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "1cfd7be2d066bc56724bc4565dfb9d94ebd36cd23e31185f182e498a981c7372"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "sr-nn-fp16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "sr-nn-fp16-fp32",
+        "placement": "sr",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "1cfd7be2d066bc56724bc4565dfb9d94ebd36cd23e31185f182e498a981c7372"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "sr-nn-fp16-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "sr-nn-fp16-fp16",
+        "placement": "sr",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float16"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "1cfd7be2d066bc56724bc4565dfb9d94ebd36cd23e31185f182e498a981c7372"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "sr-nn-bf16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "sr-nn-bf16-fp32",
+        "placement": "sr",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "bfloat16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "bf16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "f2674acd314049b8dbaa2ae9956e0d72885d32792118d60ead0de91af636418e"
+        },
+        {
+          "name": "b",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "31d2163109e9032dd270b581ca0307b4031f6b05b19c3cd2c0dcce23fa93bae6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "rr-nn-fp16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "rr-nn-fp16-fp32",
+        "placement": "rr",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "1cfd7be2d066bc56724bc4565dfb9d94ebd36cd23e31185f182e498a981c7372"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "rr-nn-fp16-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "rr-nn-fp16-fp16",
+        "placement": "rr",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float16"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "1cfd7be2d066bc56724bc4565dfb9d94ebd36cd23e31185f182e498a981c7372"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "rr-nn-bf16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "rr-nn-bf16-fp32",
+        "placement": "rr",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "bfloat16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "bf16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "f2674acd314049b8dbaa2ae9956e0d72885d32792118d60ead0de91af636418e"
+        },
+        {
+          "name": "b",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "31d2163109e9032dd270b581ca0307b4031f6b05b19c3cd2c0dcce23fa93bae6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "rs-nn-fp16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "rs-nn-fp16-fp32",
+        "placement": "rs",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "1cfd7be2d066bc56724bc4565dfb9d94ebd36cd23e31185f182e498a981c7372"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "rs-tn-fp16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "rs-tn-fp16-fp32",
+        "placement": "rs",
+        "transpose_a": true,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "30883171de5a4153407d913afc58c7d0f5ac86b87b253a25b150d415227a50c6"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "rs-nn-fp16-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "rs-nn-fp16-fp16",
+        "placement": "rs",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float16"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "1cfd7be2d066bc56724bc4565dfb9d94ebd36cd23e31185f182e498a981c7372"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "rs-tn-fp16-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "rs-tn-fp16-fp16",
+        "placement": "rs",
+        "transpose_a": true,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float16"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "30883171de5a4153407d913afc58c7d0f5ac86b87b253a25b150d415227a50c6"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "rs-nn-bf16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "rs-nn-bf16-fp32",
+        "placement": "rs",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "bfloat16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "bf16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "f2674acd314049b8dbaa2ae9956e0d72885d32792118d60ead0de91af636418e"
+        },
+        {
+          "name": "b",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "31d2163109e9032dd270b581ca0307b4031f6b05b19c3cd2c0dcce23fa93bae6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "rs-tn-bf16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "rs-tn-bf16-fp32",
+        "placement": "rs",
+        "transpose_a": true,
+        "transpose_b": false,
+        "dtype": "bfloat16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "af6a97610160c84d34ec68a4d3e6e3f51d048faedb6cc490cadd0e0309f0953d"
+        },
+        {
+          "name": "b",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "31d2163109e9032dd270b581ca0307b4031f6b05b19c3cd2c0dcce23fa93bae6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "ss-nn-fp16-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "ss-nn-fp16-fp16",
+        "placement": "ss",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float16"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "1cfd7be2d066bc56724bc4565dfb9d94ebd36cd23e31185f182e498a981c7372"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "ss-nn-bf16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "ss-nn-bf16-fp32",
+        "placement": "ss",
+        "transpose_a": false,
+        "transpose_b": false,
+        "dtype": "bfloat16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "bf16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "f2674acd314049b8dbaa2ae9956e0d72885d32792118d60ead0de91af636418e"
+        },
+        {
+          "name": "b",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "31d2163109e9032dd270b581ca0307b4031f6b05b19c3cd2c0dcce23fa93bae6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "ss-nt-fp16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "ss-nt-fp16-fp32",
+        "placement": "ss",
+        "transpose_a": false,
+        "transpose_b": true,
+        "dtype": "float16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "1cfd7be2d066bc56724bc4565dfb9d94ebd36cd23e31185f182e498a981c7372"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "7f8b233c07c80d7b189d68d039ac53d3f52660842f643bbe26493f501608e4d9"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "ss-tn-fp16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "ss-tn-fp16-fp32",
+        "placement": "ss",
+        "transpose_a": true,
+        "transpose_b": false,
+        "dtype": "float16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "30883171de5a4153407d913afc58c7d0f5ac86b87b253a25b150d415227a50c6"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "ss-tt-fp16-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "ss-tt-fp16-fp16",
+        "placement": "ss",
+        "transpose_a": true,
+        "transpose_b": true,
+        "dtype": "float16",
+        "accum": "float16"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "30883171de5a4153407d913afc58c7d0f5ac86b87b253a25b150d415227a50c6"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "7f8b233c07c80d7b189d68d039ac53d3f52660842f643bbe26493f501608e4d9"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "ss-nt-bf16-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_gemm",
+      "launch": {
+        "case_id": "ss-nt-bf16-fp32",
+        "placement": "ss",
+        "transpose_a": false,
+        "transpose_b": true,
+        "dtype": "bfloat16",
+        "accum": "float32"
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "bf16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "f2674acd314049b8dbaa2ae9956e0d72885d32792118d60ead0de91af636418e"
+        },
+        {
+          "name": "b",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "db55325e0ff6ed337e71e66748717e5a6d94eef76ebb68be720e73c7f9f12a66"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::gemm_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "frag-copy-same-fp32-fp32",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_fragment_copy",
+      "launch": {
+        "case_id": "frag-copy-same-fp32-fp32",
+        "layout_mode": "same",
+        "src_dtype": "float32",
+        "dst_dtype": "float32"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 47
+          },
+          "sha256": "f502115e528d776d1c191c18922fa9fca5635b7bd7d6e6bd9d09b3a0ceb432e5"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            32
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::fragment_copy_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "frag-copy-same-fp16-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_fragment_copy",
+      "launch": {
+        "case_id": "frag-copy-same-fp16-fp16",
+        "layout_mode": "same",
+        "src_dtype": "float16",
+        "dst_dtype": "float16"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 47
+          },
+          "sha256": "a11ce804225c7ca81153e2d64e1d85a23bee34ec0ac589ca9266840be83f4e40"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::fragment_copy_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "frag-copy-cast-fp32-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_fragment_copy",
+      "launch": {
+        "case_id": "frag-copy-cast-fp32-fp16",
+        "layout_mode": "same",
+        "src_dtype": "float32",
+        "dst_dtype": "float16"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 47
+          },
+          "sha256": "f502115e528d776d1c191c18922fa9fca5635b7bd7d6e6bd9d09b3a0ceb432e5"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::fragment_copy_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "frag-copy-remap-reg-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_fragment_copy",
+      "launch": {
+        "case_id": "frag-copy-remap-reg-fp16",
+        "layout_mode": "remap_reg",
+        "src_dtype": "float16",
+        "dst_dtype": "float16"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 47
+          },
+          "sha256": "a11ce804225c7ca81153e2d64e1d85a23bee34ec0ac589ca9266840be83f4e40"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::fragment_copy_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "frag-copy-remap-thread-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::run_fragment_copy",
+      "launch": {
+        "case_id": "frag-copy-remap-thread-fp16",
+        "layout_mode": "remap_thread",
+        "src_dtype": "float16",
+        "dst_dtype": "float16"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 47
+          },
+          "sha256": "a11ce804225c7ca81153e2d64e1d85a23bee34ec0ac589ca9266840be83f4e40"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            64,
+            32
+          ],
+          "sentinel": "0x7ead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-gemm-sm90-001/runner.py::fragment_copy_reference"
+      },
+      "repeats": 1
+    }
+  ]
+}

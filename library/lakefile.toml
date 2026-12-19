@@ -1110,6 +1110,10 @@ name = "NanoGPTEmbedding"
 globs = ["bench.nanogpt.embedding.+"]
 
 [[lean_lib]]
+name = "NanoGPTDropout"
+globs = ["bench.nanogpt.dropout.+"]
+
+[[lean_lib]]
 name = "MoEAllToAllInterNode"
 globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]
 
