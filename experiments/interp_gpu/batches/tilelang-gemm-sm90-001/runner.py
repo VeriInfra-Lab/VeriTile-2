@@ -351,7 +351,7 @@ CASE_SPECS = (
         "fp16",
         "fp16",
         False,
-        "ok_or_compile_rejected",
+        "ok_match",
     ),
     _copy_case(
         "frag-copy-remap-thread-fp16",
