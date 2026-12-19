@@ -1,9 +1,11 @@
 # V3 paired runs
 
-**Not run.** [One manifest](manifest.json) fixes the inputs and
+**Partial GPU agreement only (no released speedup ratios).** [One manifest](manifest.json) fixes the inputs and
 launch configurations for [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258)
-and [#260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260). No measurements
-or GPU verdicts exist here. Three protocol-v1 requests share this plan.
+and [#260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260). V3.1 remains
+not run; V3.7 and V3.8 GPU agreement (`v3-dist-001`, [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199))
+is judged **`pair match only`** (no interpreter reference, ratios withheld).
+Three protocol-v1 requests share this plan.
 Its `base` pins the reviewed sources. Only the coordinator can announce a
 runnable batch at a merged revision, after allocation.
 
@@ -41,8 +43,22 @@ Each request uses the existing reader. The GPU operator needs the merged revisio
 | --- | --- | --- | --- |
 | [v3-agree-001](../../../experiments/interp_gpu/batches/v3-agree-001/batch.json) | V3.1 `normal`, `rows129`, `special` | not run | — |
 | [v3-timing-001](../../../experiments/interp_gpu/batches/v3-timing-001/batch.json) | V3.1, normal | — | not run |
-| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.7 at two ranks, `normal`, `boundary`, `special` | not run | not timed (protocol v1, #1640) |
-| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.8 at four ranks, `normal`, `boundary`, `special` | waiting for hardware | not timed (protocol v1, #1640) |
+| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.7 at two ranks, `normal`, `boundary`, `special` | pair match only (no interpreter reference; [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | not timed (protocol v1, #1640; medians in #2173, ratio withheld) |
+| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.8 at four ranks, `normal`, `boundary`, `special` | pair match only (no interpreter reference; [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | not timed (protocol v1, #1640; medians in #2174, ratio withheld) |
+
+**Judged `v3-dist-001` agreement record ([#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199#issuecomment-7853017190), 2026-12-18):**
+request commit `44cd149d0aacf2b1053fabd9c46d0a9d755ae8f0`, `gpu-results` commit
+`7872ac3f4076f21be3517626432493498cecf61b` (`results/v3-dist-001/`, 57 files,
+`DONE` present), manifest SHA-256
+`aae23b8ee5a208209e5465967ddbaa67352e3aab51b2ba17312019c2b41f203c`. All 6 cases
+(`V3.7/{normal,boundary,special}` at 2 ranks and `V3.8/{normal,boundary,special}`
+at 4 ranks, 5 fresh repeats each on 4× NVIDIA H800 PCIe `sm_90`) matched GPU
+original against candidate (`pair match only`, byte-identical across repeats,
+unmodified `v3_judge.py --dist` and `gpurun check-platform` exit `0`). No
+interpreter reference exists for V3.7 or V3.8, so no case is `agree` and ratios
+remain withheld pending an approved interpreter reference and `#258` owner
+sign-off; protocol-2 timing medians come from [#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173)
+and [#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174) ([#1640](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1640)).
 
 The distributed launcher emits two outputs per rank. The V3.7 sequential
 baseline waits for all peers first and retains the per-tile checks in the
@@ -81,6 +97,27 @@ python3 -B experiments/interp_gpu/batches/v3_judge.py
 The generator writes the three version 1 requests and two
 [protocol 2 timing requests](../../../documents/GpuTimingProtocol.md#6-distributed-timing-protocol-2)
 only with `--write`. The latter time the distributed normal cases independently
-at two and four ranks respectively. Both remain unmeasured.
+at two and four ranks respectively. Both protocol-2 timing runs are now judged
+(request commit `923c13ba945be16bcc1a0c530fdefc73c4581c27`, 10 warm-ups and 51
+measured pairs per rank and side on NVIDIA H800 PCIe `sm_90`, slowest rank per
+iteration, original / candidate, ratios **withheld** pending an approved
+interpreter reference and `#258` owner sign-off):
+
+- **V3.7/normal (`v3-t07-timing-001`, 2 ranks, [#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173)):**
+  `0.15305` / `0.12114 ms` (p25–p75 `0.15165–0.15475` / `0.11978–0.12268 ms`;
+  ratio **withheld**; `gpu-results` commit
+  `7d3daababd49cd256ef67bc1cf0682db6dada144`, manifest SHA-256
+  `658b44de67e1caa71894d8088734090fe107cc13024da18eabfe2069979c2f10`).
+- **V3.8/normal (`v3-t08-timing-001`, 4 ranks, [#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174)):**
+  `0.30702` / `0.30809 ms` (p25–p75 `0.30454–0.30896` / `0.30629–0.31015 ms`;
+  ratio **withheld**; `gpu-results` commit
+  `83199d602e7affd0076ca0ff89db386d44f92e4e`, manifest SHA-256
+  `9045b51d3e6ece9bcd831f625e86f818308807062c9042433ee9cd2d4f7d67f2`).
+
+At these sizes, host wall clock through device synchronization is likely
+dominated by launch, signaling, and synchronization overhead (and V3.8's
+interquartile ranges overlap); no speedup is stated or inferred. Full per-rank
+medians and the combined per-bundle pin command are recorded in
+[GpuTimingProtocol.md §6](../../../documents/GpuTimingProtocol.md#6-distributed-timing-protocol-2).
 Run the checks again after regeneration and review the diff before
 announcing a batch. The GPU return is always a separate artifact.
