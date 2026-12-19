@@ -24,7 +24,7 @@ abbrev sto (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) : Kernel :=
 
 /-- Lane `j` of the plain-store scatter leaves `dout[n, j]` in its `dwte` cell. -/
 theorem sto_exec (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) (hReg : dwte ≠ dwpe)
-    (hC : C ≤ BLOCK) (s : BlockState) (hTok : 0 ≤ s.readMemValue .int idx (s.pids 0)) :
+    (hC : C ≤ BLOCK) (s : BlockState) (hTok : 0 ≤ s.readMemValue .int idx (s.pids 0)) (hT : 0 < T) :
     ∃ F, exec (sto idx dout dwte dwpe T C BLOCK) s = some F ∧
       ∀ j : Fin C, F.mem dwte ((s.readMemValue .int idx (s.pids 0)).toNat * C + j) =
         MemCell.real (s.readMem dout (s.pids 0 * C + j)) := by
@@ -32,7 +32,9 @@ theorem sto_exec (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) (hReg : dwt
     ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
     Except.bind, bind]
   simp (config := {maxSteps := 20000000}) [exec, stepStmts, stepStmt, evalOp,
-    Tile.bop, Tile.cop, NumericDType.add, NumericDType.mul, ComparableDType.lt]
+    Tile.bop, Tile.cop, NumericDType.add, NumericDType.mul, ComparableDType.lt,
+    ComparableDType.ne, hT.ne', show TileShape.allIndices [] = [PUnit.unit] from rfl, Broadcast.leftIndex, Broadcast.rightIndex,
+    Tile.scalar, -Tile.scalar_eta]
   intro j
   rw [foldl_store_preserve _ _ dwpe _ _ dwte _ (fun _ _ _ h => hReg h.1)]
   have hoff : ∀ i : TileIndex [BLOCK],
@@ -43,18 +45,20 @@ theorem sto_exec (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) (hReg : dwt
   simp [lane]
 
 /-- Every program of the plain-store scatter runs and emits no atomic event. -/
-theorem sto_trace (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) (tid : ThreadId) (s : BlockState) :
+theorem sto_trace (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) (tid : ThreadId) (s : BlockState) (hT : 0 < T) :
     ∃ F, Kernel.AtomicTraceStatefulList tid (sto idx dout dwte dwpe T C BLOCK).body s = some ([], F) := by
   simp only [sto, storeScatterKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
     ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
     Except.bind, bind]
   simp (config := {maxSteps := 20000000}) [Kernel.AtomicTraceStatefulList, Stmt.atomicTraceEvents, stepStmt,
-    evalOp, Tile.bop, Tile.cop, NumericDType.add, NumericDType.mul, ComparableDType.lt]
+    evalOp, Tile.bop, Tile.cop, NumericDType.add, NumericDType.mul, ComparableDType.lt,
+    ComparableDType.ne, hT.ne', show TileShape.allIndices [] = [PUnit.unit] from rfl, Broadcast.leftIndex, Broadcast.rightIndex,
+    Tile.scalar, -Tile.scalar_eta]
 
 /-- The plain-store scatter has no ordinary launch when two tokens share an id
 and both stored values differ from the cell's initial value. -/
 theorem storeScatter_no_launch {N V C BLOCK T : Nat} (idx doutR dwte dwpe : RegionName)
-    (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (s : BlockState)
+    (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (hT : 0 < T) (s : BlockState)
     (raw : Fin N → ℤ) (hRange : Spec.IdsInRange V raw)
     (hIdx : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
     (n₁ n₂ : Fin N) (hne : n₁ ≠ n₂) (hSame : raw n₁ = raw n₂) (c : Fin C)
@@ -74,7 +78,7 @@ theorem storeScatter_no_launch {N V C BLOCK T : Nat} (idx doutR dwte dwpe : Regi
     have hpid : (s.withGridIndex i).pids 0 = n := by rw [withGridIndex_pids_zero, hti]
     have hTok : 0 ≤ (s.withGridIndex i).readMemValue .int idx ((s.withGridIndex i).pids 0) := by
       rw [hpid, withGridIndex_readMemValue, hIdx]; exact (hRange n).1
-    obtain ⟨F, hEx, hHit⟩ := sto_exec idx doutR dwte dwpe T C BLOCK hReg hC (s.withGridIndex i) hTok
+    obtain ⟨F, hEx, hHit⟩ := sto_exec idx doutR dwte dwpe T C BLOCK hReg hC (s.withGridIndex i) hTok hT
     have h := (hL.frames i).h_exec
     rw [hEx, Option.some.injEq] at h
     have hCell := hHit c
@@ -102,7 +106,7 @@ scatter. Every program runs and emits no atomic event, so for every order of all
 events no cell gains anything; and with a repeated id whose stored values differ
 from the cell's initial value, no ordinary launch exists. -/
 specification storeScatter_fails {N V C BLOCK T : Nat} (idx doutR dwte dwpe : RegionName)
-    (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (s : BlockState)
+    (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (hT : 0 < T) (s : BlockState)
     (raw : Fin N → ℤ) (hRange : Spec.IdsInRange V raw)
     (hIdx : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
     (n₁ n₂ : Fin N) (hne : n₁ ≠ n₂) (hSame : raw n₁ = raw n₂) (c : Fin C)
@@ -116,12 +120,12 @@ specification storeScatter_fails {N V C BLOCK T : Nat} (idx doutR dwte dwpe : Re
       (sched : Trace), sched.Perm (allEvents runs) → ∀ cell, Trace.atomicAddRealSum sched cell = 0) ∧
     ∀ sFinal, IsEmpty
       (Kernel.GridLaunchedOrdinary (sto idx doutR dwte dwpe T C BLOCK) (tokenGrid N) s sFinal) := by
-  refine ⟨fun i => sto_trace idx doutR dwte dwpe T C BLOCK _ _, fun runs sched hPerm cell => ?_,
-    storeScatter_no_launch idx doutR dwte dwpe hReg hC s raw hRange hIdx n₁ n₂ hne hSame c h₁ h₂⟩
+  refine ⟨fun i => sto_trace idx doutR dwte dwpe T C BLOCK _ _ hT, fun runs sched hPerm cell => ?_,
+    storeScatter_no_launch idx doutR dwte dwpe hReg hC hT s raw hRange hIdx n₁ n₂ hne hSame c h₁ h₂⟩
   rw [atomicAddRealSum_perm hPerm, allEvents_sum]
   refine Finset.sum_eq_zero fun i _ => ?_
   have h := (runs i).h_trace
-  obtain ⟨F, hF⟩ := sto_trace idx doutR dwte dwpe T C BLOCK (Kernel.threadIdOf i) (s.withGridIndex i)
+  obtain ⟨F, hF⟩ := sto_trace idx doutR dwte dwpe T C BLOCK (Kernel.threadIdOf i) (s.withGridIndex i) hT
   unfold Kernel.AtomicTraceStateful at h
   rw [hF, Option.some.injEq, Prod.mk.injEq] at h
   rw [← h.1]
@@ -144,7 +148,16 @@ theorem storeScatter_misses_tied_iff {N V C BLOCK T : Nat} (idx doutR dwte dwpe 
     initial v c + Trace.atomicAddRealSum sched (dwte, v * C + c) ≠
       Spec.wteGradTied initial ids dout v c ↔ Spec.wteGrad ids dout v c ≠ 0 := by
   have empty (i : GridIndex (tokenGrid N)) : (runs i).trace = [] := by
-    obtain ⟨f, traced⟩ := sto_trace idx doutR dwte dwpe T C BLOCK (Kernel.threadIdOf i) (s.withGridIndex i)
+    have hT : 0 < T := by
+      by_contra! hzero
+      have hz : T = 0 := by omega
+      subst T
+      have h := (runs i).h_trace
+      simp [Kernel.AtomicTraceStateful, sto, storeScatterKernel, ComputeKernel.toAlgKernel,
+        ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?,
+        ComputeExpr.toAlgorithm?, Except.bind, bind, Kernel.AtomicTraceStatefulList,
+        Stmt.atomicTraceEvents, stepStmt, evalOp] at h
+    obtain ⟨f, traced⟩ := sto_trace idx doutR dwte dwpe T C BLOCK (Kernel.threadIdOf i) (s.withGridIndex i) hT
     have actual := (runs i).h_trace
     unfold Kernel.AtomicTraceStateful at actual
     rw [traced, Option.some.injEq, Prod.mk.injEq] at actual
