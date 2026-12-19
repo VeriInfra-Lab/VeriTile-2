@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/kldiv_compute/Kernels.lean:1-58
 -- Licence: MIT
--- Changes: classify x/y pairs before specializing the original quotations
+-- Changes: patched against the pinned source; classify x/y pairs before specializing the original quotations
 import VeriTile.Triton.DSL.CallSignature
 import bench.tritonbench_g.kldiv_compute.Proofs.Support.Parameters
 

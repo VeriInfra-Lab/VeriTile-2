@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/chunk_gla_fwd/Kernels.lean:1-393
 -- Licence: MIT
--- Changes: restrict gate exp inputs for inter and output at the call boundary
+-- Changes: patched against the pinned source; restrict gate exp inputs for inter and output at the call boundary
 import VeriTile.Triton.DSL.PastedRangeLoads
 
 /-! Complete repaired Python bodies. Caller signatures supply dtype/argument

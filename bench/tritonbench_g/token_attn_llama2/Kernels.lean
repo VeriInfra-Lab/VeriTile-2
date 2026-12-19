@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/token_attn_llama2/Kernels.lean:1-123
 -- Licence: MIT
--- Changes: restrict the shared Q/K/output storage at the call boundary
+-- Changes: patched against the pinned source; restrict the shared Q/K/output storage at the call boundary
 import bench.tritonbench_g.token_attn_llama2.Proofs.Sources.Parameters
 import VeriTile.Triton.DSL.IntegerWhereLiterals
 import VeriTile.Triton.Float.Structural

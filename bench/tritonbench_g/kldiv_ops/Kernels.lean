@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/kldiv_ops/Kernels.lean:1-234
 -- Licence: MIT
--- Changes: specialize backward targets by log_target before dtype enumeration
+-- Changes: patched against the pinned source; specialize backward targets by log_target before dtype enumeration
 import bench.tritonbench_g.PortCalls
 import VeriTile.Triton.DSL.ScalarInt64While
 import bench.tritonbench_g.kldiv_ops.Proofs.Sources.Parameters
