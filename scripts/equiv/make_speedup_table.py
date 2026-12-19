@@ -442,7 +442,9 @@ def render_markdown(data: dict[str, object]) -> str:
 
     if all(r['all_agree_ref'] for r in pair_rows):
         agreement_status_text = (
-            'All pairs reached `agree` against the supplied interpreter references; '
+            'All pairs reached `agree` against the supplied interpreter references '
+            '([#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234), '
+            '[`scripts/equiv/v3_references.py`](../../../scripts/equiv/v3_references.py)); '
             'speedup ratios remain withheld pending owner sign-off on #258.'
         )
     elif all(r['all_pair_match'] and not r['all_agree_ref'] for r in pair_rows):
@@ -468,14 +470,27 @@ def render_markdown(data: dict[str, object]) -> str:
         assumption_parts.append(f'{ids_none} {verb} no trust assumptions (`none`)')
     assumptions_summary = '; '.join(assumption_parts) + '.'
 
+    if all(r['all_agree_ref'] for r in pair_rows):
+        no_speedup_line = (
+            '- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)` '
+            'even though all 9 agreement cases reached `agree` against the `#2234` reference producer; '
+            'ratio release awaits review of the references and owner sign-off on '
+            '[#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and '
+            '[GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).'
+        )
+    else:
+        no_speedup_line = (
+            '- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)` '
+            'until approved interpreter references produce `agree` verdicts on all agreement cases and the owner signs off on '
+            '[#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and '
+            '[GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).'
+        )
+
     lines.extend([
         '',
         '## Scope and measurement limits',
         '',
-        '- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)` '
-        'until approved interpreter references produce `agree` verdicts on all agreement cases and the owner signs off on '
-        '[#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and '
-        '[GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).',
+        no_speedup_line,
         '- **Measured configuration only:** Medians and interquartile ranges (p25–p75) are computed strictly from the 51 '
         'measured host wall-clock repetitions (after 10 warm-ups, original then candidate) on single-node NVIDIA H800 PCIe '
         '(`sm_90`) hardware. At these small problem sizes, host wall clock from dispatch through device synchronization is '
@@ -489,8 +504,10 @@ def render_markdown(data: dict[str, object]) -> str:
         '`results/v3-dist-001`, `results/v3-t07-timing-001`, `results/v3-t08-timing-001`) into `<bundles-dir>`, then run:',
         '',
         '```sh',
-        'PYTHONPATH=scripts python3 -B scripts/equiv/make_speedup_table.py \\',
     ])
+    if data.get('has_references'):
+        lines.append('PYTHONPATH=scripts python3 -B scripts/equiv/v3_references.py --out <refs-dir>')
+    lines.append('PYTHONPATH=scripts python3 -B scripts/equiv/make_speedup_table.py \\')
     for opt in BUNDLE_OPTIONS:
         if opt not in bundle_meta:
             continue
@@ -500,6 +517,8 @@ def render_markdown(data: dict[str, object]) -> str:
         lines.append(f'  --{opt}-request-commit {meta["request_commit"]} \\')
         if meta['results_commit']:
             lines.append(f'  --{opt}-results-commit {meta["results_commit"]} \\')
+    if data.get('has_references'):
+        lines.append('  --references <refs-dir> \\')
     lines.extend([
         '  --check bench/equiv/speedup/results.md',
         '```',

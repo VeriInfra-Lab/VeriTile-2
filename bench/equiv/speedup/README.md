@@ -1,15 +1,16 @@
 # V3 paired runs
 
-**GPU pair agreement and timing medians recorded (no released speedup ratios).** See the generated [results table](results.md) ([#259](https://github.com/VeriInfra-Lab/VeriTile-2/issues/259)). [One manifest](manifest.json) fixes the inputs and
+**GPU agreement (`agree` on 9/9 cases against the `#2234` reference producer) and timing medians recorded (no released speedup ratios).** See the generated [results table](results.md) ([#259](https://github.com/VeriInfra-Lab/VeriTile-2/issues/259)) and the [9-case interpreter reference verdict table](../agreement/README.md#interpreter-reference-verdicts-2234) ([#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234)). [One manifest](manifest.json) fixes the inputs and
 launch configurations for [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258)
 and [#260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260). All three pairs
 (V3.1 in [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168), and V3.7/V3.8
-in [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) have judged GPU
-agreement (**`pair match only`**, no interpreter reference) and judged paired timing
-medians (V3.1 in [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169), V3.7 in
+in [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) reached **`agree`**
+across all 9 cases via [`scripts/equiv/v3_references.py`](../../../scripts/equiv/v3_references.py)
+and unmodified `v3_judge.py --references` ([#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234)),
+and have judged paired timing medians (V3.1 in [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169), V3.7 in
 [#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173), V3.8 in
 [#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174)), with all ratios
-**withheld** pending approved interpreter references and `#258` owner sign-off.
+**withheld** pending review of the `#2234` references and `#258` owner sign-off.
 (V3.8's Lean theorem `gemm_rs_overlap_equiv` is conditional on the explicit premise
 A24, `t08_ring_wait_acquire`.)
 Three protocol-v1 requests share this plan.
@@ -48,10 +49,10 @@ Each request uses the existing reader. The GPU operator needs the merged revisio
 
 | Request | Cases | Agreement | Paired timing |
 | --- | --- | --- | --- |
-| [v3-agree-001](../../../experiments/interp_gpu/batches/v3-agree-001/batch.json) | V3.1 `normal`, `rows129`, `special` | pair match only (`observed_consistent`, no interpreter reference; [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168)) | — |
+| [v3-agree-001](../../../experiments/interp_gpu/batches/v3-agree-001/batch.json) | V3.1 `normal`, `rows129`, `special` | `agree` (3/3 cases via [`v3_references.py`](../../../scripts/equiv/v3_references.py); [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168), [#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234)) | — |
 | [v3-timing-001](../../../experiments/interp_gpu/batches/v3-timing-001/batch.json) | V3.1, normal | — | `0.06314` / `0.03022 ms` (10 warm-ups / 51 repeats, p25–p75 `0.06239–0.06431` / `0.02986–0.03062 ms`, ratio **withheld**; [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169)) |
-| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.7 at two ranks, `normal`, `boundary`, `special` | pair match only (no interpreter reference; [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | not timed (protocol v1, #1640; medians in #2173, ratio withheld) |
-| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.8 at four ranks, `normal`, `boundary`, `special` | pair match only (no interpreter reference; [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | not timed (protocol v1, #1640; medians in #2174, ratio withheld) |
+| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.7 at two ranks, `normal`, `boundary`, `special` | `agree` (3/3 cases × 2 ranks via [`v3_references.py`](../../../scripts/equiv/v3_references.py); [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199), [#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234)) | not timed (protocol v1, #1640; medians in #2173, ratio withheld) |
+| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.8 at four ranks, `normal`, `boundary`, `special` | `agree` (3/3 cases × 4 ranks via [`v3_references.py`](../../../scripts/equiv/v3_references.py); [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199), [#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234)) | not timed (protocol v1, #1640; medians in #2174, ratio withheld) |
 
 **Judged V3.1 agreement (`v3-agree-001`, [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168#issuecomment-7842181792)) and timing (`v3-timing-001`, [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169)) record (2026-12-18):**
 both requests pin `923c13ba945be16bcc1a0c530fdefc73c4581c27` on 1× NVIDIA H800
@@ -63,9 +64,10 @@ bundles; `gpurun check-platform` and unmodified `v3_judge.py` exit `0`).
   (`results/v3-agree-001/`, 18 files, 6 tensors, `DONE` present), manifest
   SHA-256 `fead21aff6f69ab1cded675c14185266836310eeb62f98780c21eff8baa3f2d2`.
   All 3 tests (`V3.1/normal` 256×256, `V3.1/rows129` 129×256, `V3.1/special`
-  256×256; `exp_roundtrip` fp16, `B=256`, `num_warps=4`) are `observed_consistent`
-  between the two GPU sides (`pair match only`; byte-identical `yReg`, 0 sentinel
-  cells). Interpreter comparison: not run (no approved reference exists).
+  256×256; `exp_roundtrip` fp16, `B=256`, `num_warps=4`) are byte-identical
+  between the two GPU sides (0 sentinel cells) and reach **`agree`** against
+  the `#2234` interpreter reference producer (`0` gate, `0` strict FP32, `0`
+  NaN/Inf failures; see [agreement/README.md](../agreement/README.md#interpreter-reference-verdicts-2234)).
 - **Timing (`v3-timing-001`, [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169)):**
   `gpu-results` commit `a41336dc54b7ea176761d50adf0f4cc186f7ae83`
   (`results/v3-timing-001/`, 6 files, no tensors, `DONE` present), manifest
@@ -86,11 +88,13 @@ request commit `44cd149d0aacf2b1053fabd9c46d0a9d755ae8f0`, `gpu-results` commit
 `aae23b8ee5a208209e5465967ddbaa67352e3aab51b2ba17312019c2b41f203c`. All 6 cases
 (`V3.7/{normal,boundary,special}` at 2 ranks and `V3.8/{normal,boundary,special}`
 at 4 ranks, 5 fresh repeats each on 4× NVIDIA H800 PCIe `sm_90`) matched GPU
-original against candidate (`pair match only`, byte-identical across repeats,
-unmodified `v3_judge.py --dist` and `gpurun check-platform` exit `0`). No
-interpreter reference exists for V3.7 or V3.8, so no case is `agree` and ratios
-remain withheld pending an approved interpreter reference and `#258` owner
-sign-off; protocol-2 timing medians come from [#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173)
+original against candidate (byte-identical across repeats, unmodified
+`v3_judge.py --dist` and `gpurun check-platform` exit `0`) and reached
+**`agree`** against the `#2234` interpreter reference producer
+([`scripts/equiv/v3_references.py`](../../../scripts/equiv/v3_references.py) +
+unmodified `v3_judge.py --references`, see [agreement/README.md](../agreement/README.md#interpreter-reference-verdicts-2234)).
+Ratios remain **withheld** pending review of the `#2234` references and `#258`
+owner sign-off; protocol-2 timing medians come from [#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173)
 and [#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174) ([#1640](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1640)).
 
 The distributed launcher emits two outputs per rank. The V3.7 sequential

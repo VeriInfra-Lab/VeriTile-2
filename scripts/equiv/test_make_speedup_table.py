@@ -223,6 +223,8 @@ class MakeSpeedupTableTests(unittest.TestCase):
             text_with_ref = out_with_ref.read_text(encoding='utf-8')
             self.assertEqual(text_with_ref.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
             self.assertIn('All pairs reached `agree` against the supplied interpreter references', text_with_ref)
+            self.assertIn('scripts/equiv/v3_references.py --out <refs-dir>', text_with_ref)
+            self.assertIn('--references <refs-dir>', text_with_ref)
             self.assertNotIn('GPU agreement is `pair match only`', text_with_ref)
 
             # No --allow-speedup flag exists.
@@ -266,6 +268,10 @@ class MakeSpeedupTableTests(unittest.TestCase):
             '7872ac3f4076f21be3517626432493498cecf61b',
             '7d3daababd49cd256ef67bc1cf0682db6dada144',
             '83199d602e7affd0076ca0ff89db386d44f92e4e',
+            '| V3.1 | agree (3/3 cases) |',
+            '| V3.7 | agree (3/3 cases) |',
+            '| V3.8 | agree (3/3 cases) |',
+            'scripts/equiv/v3_references.py',
             'makes no claim beyond that configuration',
         ):
             self.assertIn(expected, text)
