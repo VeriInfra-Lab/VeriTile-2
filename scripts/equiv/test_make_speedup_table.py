@@ -213,8 +213,8 @@ class MakeSpeedupTableTests(unittest.TestCase):
             self.assertEqual(text_no_ref.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
             self.assertIn('GPU agreement is `pair match only`', text_no_ref)
 
-            # With --references (all cases `agree`): Speedup cells STILL stay withheld
-            # and the Agreement boundary note updates dynamically from row data.
+            # With --references (all cases `agree`): GPU agreement STAYS `pair match only`,
+            # `agree` appears only in the Interpreter reference column, and Speedup stays withheld.
             out_with_ref = root / 'with_ref.md'
             self.assertEqual(
                 mst.main([*base_argv, '--references', str(paths['references']), '--output', str(out_with_ref)]),
@@ -222,8 +222,13 @@ class MakeSpeedupTableTests(unittest.TestCase):
             )
             text_with_ref = out_with_ref.read_text(encoding='utf-8')
             self.assertEqual(text_with_ref.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
-            self.assertIn('All pairs reached `agree` against the supplied interpreter references', text_with_ref)
-            self.assertNotIn('GPU agreement is `pair match only`', text_with_ref)
+            self.assertIn('| V3.1 | pair match only (3/3 cases) | agree (3/3 cases) |', text_with_ref)
+            self.assertIn('| V3.7 | pair match only (3/3 cases) | agree (3/3 cases) |', text_with_ref)
+            self.assertIn('| V3.8 | pair match only (3/3 cases) | agree (3/3 cases) |', text_with_ref)
+            self.assertIn('GPU agreement remains `pair match only`', text_with_ref)
+            self.assertIn('lake build v3-interp-refs', text_with_ref)
+            self.assertIn('scripts/equiv/v3_references.py --out <refs-dir>', text_with_ref)
+            self.assertIn('--references <refs-dir>', text_with_ref)
 
             # No --allow-speedup flag exists.
             with contextlib.redirect_stderr(io.StringIO()):
@@ -266,6 +271,12 @@ class MakeSpeedupTableTests(unittest.TestCase):
             '7872ac3f4076f21be3517626432493498cecf61b',
             '7d3daababd49cd256ef67bc1cf0682db6dada144',
             '83199d602e7affd0076ca0ff89db386d44f92e4e',
+            '| Pair | GPU agreement (3 cases) | Interpreter reference (3 cases) | Timing batch | Measured configuration |',
+            '| V3.1 | pair match only (3/3 cases) | agree (3/3 cases) |',
+            '| V3.7 | pair match only (3/3 cases) | agree (3/3 cases) |',
+            '| V3.8 | pair match only (3/3 cases) | agree (3/3 cases) |',
+            'lake build v3-interp-refs',
+            'scripts/equiv/v3_references.py',
             'makes no claim beyond that configuration',
         ):
             self.assertIn(expected, text)
