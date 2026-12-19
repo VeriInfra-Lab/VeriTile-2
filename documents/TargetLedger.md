@@ -202,28 +202,45 @@ The unmodified port ran on two GPUs, and its outputs equal the frozen specificat
 
 ### Registered K22–K28 and T08 assumptions (DL-24)
 
-**DL-24.** This table lists every [§7 registry](dist/PrimitiveSources.md#7-named-assumptions) entry whose affected-kernel cell names a DeepEP version 1 kernel (K22–K28) or a T08 kernel (K19–K21). All entries are registered in `VeriTile/Dist/Assumptions.lean`. Citations are Lean declarations outside the registry whose code names the assumption (direct mention, closed under citation with the `scripts/check_assumption_citers.py` scanner), plus the pinned `#print_trust_assumptions` outputs in `tests/lean/dist/`. "Row N" is the line of [FrozenStatements.tsv](dist/FrozenStatements.tsv). The main result is the 26 distributed rows (Tutorials 01–08 except K20, plus D1–D6). Excluded because the registry rules them out: A3 (its cell says "DeepEP version 1 port: none"), A9 (no T08 kernel reaches it) and A21 (T08 only appears in its survey). Counts: 4 cited by a main row, 3 cited only by a non-main row, 9 unused.
+**DL-24.** This table lists every [§7 registry](dist/PrimitiveSources.md#7-named-assumptions) entry whose affected-kernel cell names a DeepEP version 1 kernel (K22–K28) or a T08 kernel (K19–K21). All entries are registered in `VeriTile/Dist/Assumptions.lean`. A row cites an entry in either of two ways:
+
+- Its Lean statement or proof names the entry. This is checked by direct mention, closed under citation with the `scripts/check_assumption_citers.py` scanner, and by the pinned `#print_trust_assumptions` outputs in `tests/lean/dist/`.
+- Its signed text in [FrozenStatements.tsv](dist/FrozenStatements.tsv) names the entry. "Row N" is a line of that file.
+
+The main result is the 26 distributed rows (Tutorials 01–08 except K20, plus D1–D6). A12 and both B3(b) entries count once, as the registry says.
+
+Three entries are excluded because the registry rules them out:
+
+- A3: its cell says "DeepEP version 1 port: none", and the `RS:` spins it covers are reached by no tutorial of the set.
+- A9: no T08 kernel reaches it.
+- A21: T08 appears only in its survey.
+
+Counts over 15 entries:
+
+- 3 cited by a main row;
+- 4 relied on by main rows as a model reading, with no Lean premise;
+- 3 cited only by a non-main row;
+- 5 unused.
 
 | ID | Name | K22–K28 / T08 kernels in the registry | Landed rows that cite it | Main row uses it | Class |
 | --- | --- | --- | --- | --- | --- |
-| A1 | `undocumented_scope_order_vocabulary` | clause (d): T08 `kernel_gemm_rs_producer_persistent` (K19) | none | no | unused |
-| A2 | `notify_atomic_release` | T08 `kernel_gemm_rs_producer_persistent` (K19) | none; only the trust-assumption printer tests (`tests/lean/dist/TrustAssumptions.lean`, `TrustAssumptionImports.lean`, `FrozenDist.lean`) | no | unused |
+| A1 | `undocumented_scope_order_vocabulary` | clause (d): T08 `kernel_gemm_rs_producer_persistent` (K19) | No Lean declaration cites it. The registry's DL-10 boundary says the theorems for K11, K19, K21 and D4 rely on A1 or N5′ | yes, as a reading (DL-10) | relied on by main rows as a model reading, no Lean premise |
+| A2 | `notify_atomic_release` | T08 `kernel_gemm_rs_producer_persistent` (K19) | No Lean declaration cites it outside the trust-assumption printer tests (`tests/lean/dist/TrustAssumptions.lean`, `TrustAssumptionImports.lean`, `FrozenDist.lean`). The registry's DL-11 boundary says the `dl.notify` theorems for K1 and K19 hold only under A2 | yes, as a reading (DL-11) | relied on by main rows as a model reading, no Lean premise |
 | A4 | `sync_threads_group_barrier` | K25, K26, K28 | none | no | unused |
 | A5 | `tilescale_barrier_orders_memory` | K23, K25, K26, K28 | none | no | unused |
 | A6 | `deepep_v1_wait_scope_order` | K25, K26, K28 | none | no | unused |
 | A7 | `deepep_v1_volatile_load_relaxed` | K25, K26 | ledger row K25 (stated boundary, ML2 note); no Lean declaration | no | cited only by a non-main row |
-| A8 | `p2p_native_atomic_supported` | K25, K26, K28 | row 166 `VeriTile.Bench.T05.BF16.source_ordered_launch`, row 378 `VeriTile.Bench.T05.BF16.OwnRank.source_ordered_launch` (T05, K10/K11) | yes | cited by a main row |
+| A8 | `p2p_native_atomic_supported` | K25, K26, K28 | Lean premise of row 166 `VeriTile.Bench.T05.BF16.source_ordered_launch` and row 378 `VeriTile.Bench.T05.BF16.OwnRank.source_ordered_launch` (T05, K10/K11). Also named in the signed text of rows 242–246 (T06 whole grid) | yes (T05, T06) | cited by a main row |
 | A10 | `deepep_v1_calls_read_by_main_rows` | K23–K28 | ledger row K23 (`undocumented reliance` evidence for `DD:70`); no Lean declaration | no | cited only by a non-main row |
 | A11 | `deepep_v1_cta_scope_is_block` | K28 | ledger row K28 (PR [#693](https://github.com/VeriInfra-Lab/VeriTile-2/pull/693)); in Lean only the test `usingDeepEPCtaScope` | no | cited only by a non-main row |
-| A12 clause 1 | `same_rank_current_stream_order` | tutorial 08 (and 01, 04–07) | rows 186 `VeriTile.Bench.T04.hostReturn_dispatch_correct`, 187 `VeriTile.Bench.T04.hostReturn_combine_correct`, 221 `VeriTile.Bench.MoeAllToAllSingle2D.single_call_correct`; for T08, the unsigned K19 theorems `K19Repair.CombinedHandoff.combined_implements_all` and `combined_completes` (ledger row K19) | yes (T04, D1) | cited by a main row |
-| A12 clause 2 | `same_rank_stream_join_order` | tutorials 06 and 08 | rows 241 `VeriTile.Bench.T06.ShardBarrierAdmitted.delivery_hb_reader_runAdmitted`, 353 `VeriTile.Bench.T06.Nodes.Grid.whole_grid_reachable_admission`; for T08, the T08:424 clients in `tests/lean/dist/StreamJoinOrder.lean` and `Tutorial08PlanSequence.lean` | yes (T06) | cited by a main row |
-| A13 | `triton_cta_single_barrier_participant` | K21 repaired ring (`K21RepairedRingLaunch.ringRoster`) | none as a premise; in Lean only the test `usingA13`. The pinned output for row 386 lists only `t08_ring_wait_acquire`. The registry records A13 as the roster reading of these launches | no | unused |
+| A12 (clauses 1 and 2, counted once) | `same_rank_current_stream_order`, `same_rank_stream_join_order` | tutorial 08 (clause 1: also 01 and 04–07; clause 2: also 06) | Clause 1: rows 186–190 (T04), 217–220 (T07), 221 (D1) and 241 (T06), plus the T07 proofs `T07/Correct.lean` and `T07/Proofs/AllSchedules.lean`. For T08, clause 1 is used by the unsigned K19 theorems `K19Repair.CombinedHandoff.combined_implements_all` and `combined_completes` (ledger row K19). Clause 2: rows 241 and 353 (T06), plus the T08:424 clients in `tests/lean/dist/StreamJoinOrder.lean` and `Tutorial08PlanSequence.lean` | yes (T04, T06, T07, D1) | cited by a main row |
+| A13 | `triton_cta_single_barrier_participant` | K21 repaired ring (`K21RepairedRingLaunch.ringRoster`) | Named as the model's barrier reading in the signed text of rows 272–277 (D4 ring and A2A), 386 (`repairedRing_launch_correct`, K21) and 387 (`ringN_step_bound`). No Lean premise: in Lean it appears only in the test `usingA13`, and the pinned output for row 386 lists only `t08_ring_wait_acquire` | yes, as a reading (D4, K21) | relied on by main rows as a model reading, no Lean premise |
 | A17 | `t08_reset_before_peer_write` | K21 | none; the `check_assumption_citers.py` allowlist holds only the six registry declarations | no | unused |
 | A18 | `t08_read_before_peer_write` | K21 | none; same allowlist | no | unused |
 | A24 | `t08_ring_wait_acquire` | K21 repaired ring, four launches | rows 180 `VeriTile.Bench.T08.RingHandoff.ring_implements_all`, 181 `VeriTile.Bench.T08.RingHandoff.ring_completes`, 380 `VeriTile.Bench.T08.RingHandoffN.ringN_implements_all`, 381 `VeriTile.Bench.T08.RingHandoffN.ringN_completes`, 386 `VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct`, 389 `VeriTile.Bench.T08.RingHandoffOwnRank.ring_implements_all_ownRank`, 390 `VeriTile.Bench.T08.RingHandoffOwnRank.ring_completes_ownRank` | yes (K21) | cited by a main row |
-| N5′ | `documented_atomic_update_lowering` | the T08 counter `atomic_add` (K19, `tests/lean/dist/TritonDistAtomicBridge.lean`) | none; only the printer tests (`TrustAssumptions.lean`, `FrozenDist.lean`) | no | unused |
+| N5′ | `documented_atomic_update_lowering` | the T08 counter `atomic_add` (K19, `tests/lean/dist/TritonDistAtomicBridge.lean`) | No Lean declaration cites it outside the printer tests (`TrustAssumptions.lean`, `FrozenDist.lean`). The registry's DL-10 boundary names it for K11, K19, K21 and D4 | yes, as a reading (DL-10) | relied on by main rows as a model reading, no Lean premise |
 
-No main row uses A1, A2, A4–A7, A10, A11, A13, A17, A18 or N5′. A13's single-participant reading is part of the K1, K21 and D4 models, but no theorem takes it as a premise.
+No main row uses A4–A7, A10, A11, A17 or A18. The registry's DL-14 boundary names A17 and A18, but it lists no T08 kernel among the kernels they affect, and no theorem cites them.
 
 ## 3. MoE
 
