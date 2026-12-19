@@ -40,6 +40,22 @@ theorem shared_counter_scope :
     sharedCounter.map (fun r => scopeConsistent .ownRank [r]) = some Bool.false :=
   ⟨rfl, by decide⟩
 
+/-- Scope control only. Give the second ADD an acquire side, keep the
+counter and both CTA indices fixed, and vary only the reader's rank. -/
+private def counterScope (readerRank : Rank) : Option Bool := do
+  let count : Addr := ⟨.global 0, ⟨"counter"⟩, 0⟩
+  let writer : Agent := .cta ⟨0, [0]⟩
+  let reader : Agent := .cta ⟨readerRank, [1]⟩
+  let update := fun issuer order => Mem.lower .tileScale71e7145 .atomAdd "gpu" order
+    { issuer := issuer, cells := [count], src := [], dst := [], word := count }
+  let some (.lanes [[w]]) := update writer "release" | none
+  let some (.lanes [[r]]) := update reader "acq_rel" | none
+  return scopeConsistent .ownRank [⟨⟨.global 0, ⟨"C"⟩, 0⟩, (writer, w), (reader, r)⟩]
+
+theorem local_counter_acq_rel : counterScope 0 = some Bool.true := by decide
+
+theorem cross_rank_counter_acq_rel : counterScope 1 = some Bool.false := by decide
+
 private theorem reachable {j : Job} (ind : Independent j) {m cs f}
     (run : Run j.launch (j.launch.initial m) cs f) : Inv j m f := by
   have start := startInv j m
@@ -235,6 +251,8 @@ theorem after_scatter (s : DistState)
 example : (ringOrder 4 2).leaves = [3,0,1,2] := by decide
 #axiomsClean after_scatter
 #axiomsClean shared_counter_scope
+#axiomsClean local_counter_acq_rel
+#axiomsClean cross_rank_counter_acq_rel
 #print_trust_assumptions after_scatter
 
 /-- Row-major input coordinates of the one-column, one-row-per-destination model. -/
