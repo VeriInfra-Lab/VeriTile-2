@@ -77,14 +77,48 @@ PYTHONPATH=scripts python3 -B -m unittest scripts/gpurun/test_timing_protocol.py
 ## 6. Distributed timing (protocol 2)
 
 [Decision on #1640](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1640#issuecomment-7727430064)
-(2026-12-15). The measurements remain **not run** for both cells. The coordinator
+(2026-12-15). Both distributed timing cells have judged protocol-2 measurements
+([#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173#issuecomment-7853017913),
+[#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174#issuecomment-7853018624)),
+with **ratios withheld** because no approved interpreter reference exists for
+V3.7 or V3.8 and `#258` owner sign-off has not occurred. The coordinator
 requests the two allocations separately. An existing four-GPU allocation for
 another batch gives no permission here.
 
-| Request | Case | Required on one node |
-| --- | --- | --- |
-| [v3-t07-timing-001](../experiments/interp_gpu/batches/v3-t07-timing-001/batch.json) | V3.7/normal | 2 H800 ranks |
-| [v3-t08-timing-001](../experiments/interp_gpu/batches/v3-t08-timing-001/batch.json) | V3.8/normal | 4 H800 ranks, explicit allocation |
+| Request | Case | Required on one node | Judged slowest-rank median (ms, original / candidate) | Original / candidate p25–p75 (ms) | Ratio |
+| --- | --- | --- | --- | --- | --- |
+| [v3-t07-timing-001](../experiments/interp_gpu/batches/v3-t07-timing-001/batch.json) | V3.7/normal | 2 H800 ranks | `0.15305` / `0.12114` ([#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173)) | `0.15165–0.15475` / `0.11978–0.12268` | **withheld** |
+| [v3-t08-timing-001](../experiments/interp_gpu/batches/v3-t08-timing-001/batch.json) | V3.8/normal | 4 H800 ranks, explicit allocation | `0.30702` / `0.30809` ([#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174)) | `0.30454–0.30896` / `0.30629–0.31015` | **withheld** |
+
+**Judged protocol-2 provenance (2026-12-18):** both timing requests pin
+`923c13ba945be16bcc1a0c530fdefc73c4581c27` (agreement request
+[#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199) pins
+`44cd149d0aacf2b1053fabd9c46d0a9d755ae8f0`; no diff between the two commits in
+the three V3 batch directories, `v3_batches.py`, `v3_judge.py`, or
+`scripts/gpurun`). Hardware: NVIDIA H800 PCIe (`sm_90`), `triton-dist`
+`7908e4ea9`, NVSHMEM `3.6.5` (bindings `0.3.0`), Triton `3.7.1`, torch
+`2.8.0+cu126`, CUDA `12.6`, driver `565.57.01`, 10 warm-ups and 51 measured
+pairs per rank and side, `gpurun check-platform` exit `0`.
+
+- **`v3-t07-timing-001` (`V3.7/normal`, 2 ranks, [#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173)):**
+  `gpu-results` commit `7d3daababd49cd256ef67bc1cf0682db6dada144`
+  (`results/v3-t07-timing-001/`, manifest SHA-256
+  `658b44de67e1caa71894d8088734090fe107cc13024da18eabfe2069979c2f10`). Per-rank
+  medians (original / candidate, ms): rank 0 `0.15264` / `0.12062`, rank 1
+  `0.15139` / `0.11929`.
+- **`v3-t08-timing-001` (`V3.8/normal`, 4 ranks, explicit 4-GPU allocation, [#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174)):**
+  `gpu-results` commit `83199d602e7affd0076ca0ff89db386d44f92e4e`
+  (`results/v3-t08-timing-001/`, manifest SHA-256
+  `9045b51d3e6ece9bcd831f625e86f818308807062c9042433ee9cd2d4f7d67f2`). Per-rank
+  medians (original / candidate, ms): rank 0 `0.30431` / `0.30731`, rank 1
+  `0.30054` / `0.30185`, rank 2 `0.30478` / `0.30475`, rank 3 `0.30216` /
+  `0.30192`.
+- **Interpretation boundary:** at these small problem sizes, host wall clock
+  through device synchronization is likely dominated by launch, signaling, and
+  synchronization overhead (see §4); for V3.8 the original and candidate
+  interquartile ranges overlap. Ratios stay **withheld** and no speedup is
+  stated or inferred until an approved interpreter reference exists and `#258`
+  is signed off.
 
 The [generator](../experiments/interp_gpu/batches/v3_batches.py) copies each
 normal test from `v3-dist-001`, including its input hashes, launcher,
@@ -112,10 +146,15 @@ manifest, status, input hashes and platform evidence.
 
 Pass `--t07 RESULT_DIR` or `--t08 RESULT_DIR` to the
 [development judge](../experiments/interp_gpu/batches/v3_judge.py) alongside
-`--dist AGREEMENT_DIR --request-commit SHA`. Use the same merged revision,
-software, devices and rank mapping for the corresponding agreement ranks.
-The judge checks reported device models and software. The operator confirms
-the physical mapping separately because a model name cannot identify a GPU.
+`--dist AGREEMENT_DIR --request-commit SHA`. When the agreement and timing
+requests were announced at different merged revisions (verified to have no diff
+in the V3 batches, judge, or `scripts/gpurun`), supply explicit per-bundle pins
+with `--dist-request-commit`, `--t07-request-commit`, and
+`--t08-request-commit` (each falls back to `--request-commit` when omitted).
+Use matching software, devices, and rank mapping for the corresponding
+agreement ranks. The judge checks reported device models and software. The
+operator confirms the physical mapping separately because a model name cannot
+identify a GPU.
 
 After successful agreement checks across the pair's three cases, complete
 rank coverage, matching inputs and launches, take the maximum local duration
