@@ -3,9 +3,10 @@ import VeriTile.Dist.Slice
 
 /-! A5.5 (#99). Contracts that write a set of cells.
 
-UNSIGNED: the declarations of this file come back for signature with #99. `Expr.indices` and
-`Expr.Region.extents` are frozen first by the A5.3 rows (#97, owner list 48 item 3, O4), so a
-change to either needs a re-sign of #97.
+`writeContract` and `overlay` are frozen by the A5.5 rows (#99, owner list 52 item 8,
+signed 2026-12-19; docstrings beginning "Frozen"). `Expr.indices` and `Expr.Region.extents`
+are frozen first by the A5.3 rows (#97, owner list 48 item 3, O4), so a change to either needs
+a re-sign of #97. Not signed: `writeContract_sound` and the other lemmas of this file.
 
 `writeContract` is the shape of the A5.5 contracts: the precondition reads only the
 operands, never memory; the read and write footprints are fixed sets of cells; the effect
@@ -31,7 +32,7 @@ def indices : List Nat → List (List Nat)
 /-- UNSIGNED. The extents of a region's axes. -/
 def Region.extents (r : Region) : List Nat := r.axes.map (·.extent)
 
-/-- UNSIGNED. The cell of a region at a point index: the base offset plus each index times
+/-- Frozen (A5.5, #99). The cell of a region at a point index: the base offset plus each index times
 the stride of its axis, as `Region.select` computes it. -/
 def Region.pointAddr (r : Region) (idx : List Nat) : Addr :=
   { r.base with offset := r.base.offset + ((idx.zip r.axes).map fun x => x.1 * x.2.stride).sum }
@@ -57,7 +58,7 @@ end Expr
 
 namespace Ops
 
-/-- UNSIGNED. `σ` with every cell of `W` replaced by `g` of it. -/
+/-- Frozen (A5.5, #99). `σ` with every cell of `W` replaced by `g` of it. -/
 noncomputable def overlay (σ : DistState) (W : Set Addr) (g : Addr → MemCell) : DistState :=
   open Classical in { σ with cell := fun p => if p ∈ W then g p else σ.cell p }
 
@@ -69,7 +70,7 @@ theorem overlay_cell_of_not_mem (σ : DistState) {W : Set Addr} (g : Addr → Me
     (hp : p ∉ W) : (overlay σ W g).cell p = σ.cell p := by
   simp [overlay, hp]
 
-/-- UNSIGNED. The contract of agent `agent` that succeeds when `ok` holds (a condition on
+/-- Frozen (A5.5, #99). The contract of agent `agent` that succeeds when `ok` holds (a condition on
 the operands only), reads the cells `R`, and writes `g f p` into each cell `p` of `W`, where
 `f` is the memory it starts in. -/
 noncomputable def writeContract (agent : Agent) (ok : Prop) [Decidable ok] (R W : Set Addr)

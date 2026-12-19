@@ -2,7 +2,10 @@ import VeriTile.TileLang.Ops.Reduce
 
 /-! A5.6 (#100). The epochs of a reducer (`T.alloc_reducer`): init, accumulate, finalize.
 
-UNSIGNED: the declarations of this file come back for signature with #100.
+Signed by the owner on 2026-12-19 (A5.6, #100, owner list 52 item 8): the theorems whose
+docstrings begin "Signed", and the definitions in their definition closure (docstrings
+beginning "Frozen"). Not signed: `reducerKind?`, `Epoch.init`, `Epoch.update` and the lemmas
+without a "Signed" docstring.
 
 The pinned reducer (`tilelang/language/allocate.py` L295–331, `reduce_op.py` L367–480 at
 TileLang `35850c06`) is a deferred reduction: `T.reducer_init` opens an epoch, optionally with
@@ -32,14 +35,14 @@ def reducerKind? : String → Option ReduceKind
   | "min" => some .min
   | _ => none
 
-/-- UNSIGNED. The logical state of a reducer: no open epoch, an open epoch with its starting
+/-- Frozen (A5.6, #100). The logical state of a reducer: no open epoch, an open epoch with its starting
 value per output and its contributions in issue order, or a closed epoch with its results. -/
 inductive Epoch where
   | idle
   | opened (init : Option (List Nat → WithBot ℝ)) (contribs : List (List Nat × WithBot ℝ))
   | closed (result : List Nat → WithBot ℝ)
 
-/-- UNSIGNED. The result at output `i` of an epoch with starting value `init` and
+/-- Frozen (A5.6, #100). The result at output `i` of an epoch with starting value `init` and
 contributions `cs`: the fold of the starting value and the contributions to `i`, in order. -/
 noncomputable def Epoch.result (kind : ReduceKind) (init : Option (List Nat → WithBot ℝ))
     (cs : List (List Nat × WithBot ℝ)) (i : List Nat) : WithBot ℝ :=
@@ -57,17 +60,17 @@ def Epoch.update (i : List Nat) (c : WithBot ℝ) : Epoch → Option Epoch
   | .opened init cs => some (.opened init (cs ++ [(i, c)]))
   | _ => none
 
-/-- UNSIGNED. `T.finalize_reducer`: closes the open epoch with its results. -/
+/-- Frozen (A5.6, #100). `T.finalize_reducer`: closes the open epoch with its results. -/
 noncomputable def Epoch.finalize (kind : ReduceKind) : Epoch → Option Epoch
   | .opened init cs => some (.closed (Epoch.result kind init cs))
   | _ => none
 
-/-- UNSIGNED. The logical value of output `i`: available only once the epoch is closed. -/
+/-- Frozen (A5.6, #100). The logical value of output `i`: available only once the epoch is closed. -/
 def Epoch.read (i : List Nat) : Epoch → Option (WithBot ℝ)
   | .closed r => some (r i)
   | _ => none
 
-/-- UNSIGNED. The contract of `T.finalize_reducer(acc, dst)` for an epoch `e`: when `e` is
+/-- Frozen (A5.6, #100). The contract of `T.finalize_reducer(acc, dst)` for an epoch `e`: when `e` is
 open, each cell of the floating shared or fragment region `dst` receives the result of its index. -/
 noncomputable def finalizeContract (kind : ReduceKind) (agent : Agent) (e : Epoch)
     (dst : Expr.Region) : Contract :=
@@ -82,7 +85,7 @@ noncomputable def finalizeContract (kind : ReduceKind) (agent : Agent) (e : Epoc
 
 /-! ## Statements -/
 
-/-- Reading a reducer before finalize fails: in every epoch that is not closed, the logical
+/-- Signed (A5.6, #100). Reading a reducer before finalize fails: in every epoch that is not closed, the logical
 value of every output is unavailable. -/
 theorem Epoch.read_before_finalize_fails {e : Epoch} (h : ∀ r, e ≠ .closed r) (i : List Nat) :
     e.read i = none := by
@@ -90,7 +93,7 @@ theorem Epoch.read_before_finalize_fails {e : Epoch} (h : ∀ r, e ≠ .closed r
   | closed r => exact absurd rfl (h r)
   | _ => rfl
 
-/-- After finalize, the logical value of output `i` is the fold of its starting value and its
+/-- Signed (A5.6, #100). After finalize, the logical value of output `i` is the fold of its starting value and its
 contributions. -/
 theorem Epoch.read_finalize (kind : ReduceKind) {init : Option (List Nat → WithBot ℝ)}
     {cs : List (List Nat × WithBot ℝ)} {e : Epoch} (h : (Epoch.opened init cs).finalize kind = some e)
@@ -98,10 +101,10 @@ theorem Epoch.read_finalize (kind : ReduceKind) {init : Option (List Nat → Wit
   simp only [Epoch.finalize, Option.some.injEq] at h
   subst h; rfl
 
-/-- Finalize outside an open epoch fails. -/
+/-- Signed (A5.6, #100). Finalize outside an open epoch fails. -/
 theorem Epoch.finalize_idle (kind : ReduceKind) : Epoch.idle.finalize kind = none := rfl
 
-/-- The finalize contract is sound. -/
+/-- Signed (A5.6, #100). The finalize contract is sound. -/
 theorem finalizeContract_sound (kind : ReduceKind) (agent : Agent) (e : Epoch)
     (dst : Expr.Region) : (finalizeContract kind agent e dst).Sound :=
   writeContract_sound
