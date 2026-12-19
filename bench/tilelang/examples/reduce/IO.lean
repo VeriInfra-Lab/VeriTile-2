@@ -47,11 +47,46 @@ noncomputable def call (p : Program) (i B : Nat) (s : DistState) : Option DistSt
     [(`Row, .region (rowFragment (block i) "Row" B)),
      (`Acc, .region (accumulator (block i) "Acc"))] s
 
+def specialized (p : Program) (name op : Lean.Name)
+    (rev aliasResult : Bool) (axis M N B : Nat) : Program :=
+  let col : Value := if rev then .binary .sub (.binary .sub (.integer B) (.integer 1)) (.ident `j)
+                     else .ident `j
+  let acc : Value := .index `Acc [.atIndex (.integer 0)]
+  let out : Place := .index `Out [.atIndex (.ident `i)]
+  let finish := if aliasResult then
+      [Statement.assign (.variable `result) acc, .assign out (.ident `result)]
+    else [.assign out acc]
+  let body : List Statement := [
+    .assign (.variable `Row) (.call `T.alloc_fragment
+      [.pos (.list [.integer 1, .integer B]), .pos (.ident `T.float32)]),
+    .assign (.variable `Acc) (.call `T.alloc_fragment
+      [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+    .loop [`j] `T.serial [.pos (.integer B)]
+      [.assign (.index `Row [.atIndex (.integer 0), .atIndex (.ident `j)])
+        (.index `X [.atIndex (.ident `i), .atIndex col])],
+    .invoke op [.pos (.ident `Row), .pos (.ident `Acc), .keyword `dim (.integer axis),
+      .keyword `clear (.boolean true)]]
+  { p with definition := .direct {
+      name := name, params := [.required `X], body := [
+        .annotate `X (.list [.integer M, .integer N]) (.ident `T.float32),
+        .assign (.variable `Out) (.call `T.empty [.pos (.list [.integer M]), .pos (.ident `T.float32)]),
+        .kernel [.pos (.integer M), .keyword `threads (.integer 1)] [`i] (body ++ finish),
+        .ret (.ident `Out)] } }
+
+/-- Match the complete bound loop and store, including the optional scalar alias.
+The actual operator, axis and clear argument are dispatched by `call`. -/
+def MatchesForm (p : Program) (rev : Bool) (M N B : Nat) : Prop :=
+  ∃ name op aliasResult axis,
+    p.bind [(`M, .integer M), (`N, .integer N), (`B, .integer B)] =
+      .ok (specialized p name op rev aliasResult axis M N B)
+
+open Classical in
 /-- Interpret one CTA of the five verified source forms. The exact-real FP32 store
 rounds trivially. The temporary of the non-inlined maximum is a scalar alias. -/
 noncomputable def runCTA (p : Program) (M N B i : Nat) (s : DistState) : Option DistState := do
   guard (i < M ∧ M ≤ 2^31 ∧ B ≤ N ∧ N < 2^31 ∧ 0 < s.numRanks)
   let rev ← direction p
+  guard (MatchesForm p rev M N B)
   let t ← call p i B (stage rev i N B s B)
   return t.putCell (output i)
     (Expr.storeCell .triv (.global 0) .fp32 .fp32 (readFloat .fp32 (t.cell (result i))))

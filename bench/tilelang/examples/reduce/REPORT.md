@@ -25,7 +25,12 @@ rank-zero global cells. Fast math is disabled.
 | `row_wise_max_inlined` | 0 through B−1 | the same maximum, accumulator read inlined |
 
 [Source.lean](Proofs/Source.lean) checks specialization of the complete
-[quotations](Kernels.lean) at symbolic sizes. The TileLang operator writes
+[quotations](Kernels.lean) at symbolic sizes. Before executing, `runCTA` requires the
+bound program to match the staging loop and either the direct store or the
+two-statement alias store. The `doubled_store_fails` control keeps the same
+tile call and changes just the output to `Acc[0] * 2.0`. It is admitted but
+the CTA refuses it. This is a specialized interpreter for these forms.
+The TileLang operator writes
 a buffer, so both max forms allocate a fragment for the result. One reads it
 through a scalar alias and the other directly in the store.
 
