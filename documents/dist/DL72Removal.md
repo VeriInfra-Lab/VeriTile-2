@@ -46,8 +46,9 @@ only when the files match upstream.
 
 ## Family A1 fixture impact of the port
 
-The upstream [literal assignment](../../VeriTile/Triton/DSL/Expansion/Common.lean)
-in `fp32AssignedLiteral` materializes `sqrt_2_over_pi` as the FP32 value
+[Main.lean:5068](../../VeriTile/Triton/DSL/Expansion/Main.lean#L5068) calls
+[`fp32AssignedLiteral` at Common.lean:976](../../VeriTile/Triton/DSL/Expansion/Common.lean#L976).
+It materializes `sqrt_2_over_pi` as the FP32 value
 0.7978845834732056 before the binary64 carrier runs. The former fixture
 used 0.7978845608028654 directly. This is intended source elaboration,
 independent of the temporary narrow-operation exceptions above. Keep
@@ -57,8 +58,14 @@ For [GEGLU forward](../../experiments/interp_gpu/specs/A1/geglu_tanh_triton.json
 the first difference at `c[0]` is −0.20085684955120087 (`0xbe4dad6b`) →
 −0.20085683465003967 (`0xbe4dad6a`). The second word changes from
 `0x3e1dfd26` to `0x3e1dfd25`. The other three words are unchanged.
-The [independent generator](../../tests/interp/fixtures/family_a1.py)
-rounds only the assigned constant before evaluating the formula.
+For [GEGLU backward](../../experiments/interp_gpu/specs/A1/geglu_tanh_triton_bwd.json),
+`b[0]` changes from −0.05021421238780022 (`0xbd4dad6b`) to
+−0.05021420866250992 (`0xbd4dad6a`). Index 1 changes from `0x3e1dfd26`
+to `0x3e1dfd25` as in the forward result. No other word changes, including
+all of backward `a`. An in-memory probe of the
+[independent generator](../../tests/interp/fixtures/family_a1.py) rounding
+only the assigned constant reproduced every byte of the interpreter outputs.
+See the [scope decision](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1752#issuecomment-7871244492).
 
 ## Affected signed roots
 
