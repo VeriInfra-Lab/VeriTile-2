@@ -138,8 +138,10 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/litmus/triton_dist/test_litmus.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-k23-barrier-exit-acquire-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d6-ag-group-gemm-001 -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/moe/allgather_group_gemm/check_sources.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t08-producer-fixed-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_harness_sweep.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-mutants-001 -p test_*.py")
@@ -428,6 +430,7 @@ else
              "lake build EquivNanoGPTFusion"
              "lake build EquivMoeAllToAll"
              "lake build tests.lean.equiv.Regression"
+             "lake build tests.lean.equiv.V3InterpReferences v3-interp-refs"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
              "lake build TileScaleDeepEPV1Combine"
@@ -611,7 +614,11 @@ else
   commands+=("lake build NanoGPTEmbedding")
   commands+=("lake build NanoGPTDropout")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
+  commands+=("lake build TileScaleGroupGemm")
   commands+=("lake build TileScaleDeepEPV1")
+  commands+=("lake build DistLitmusGpu")
+  commands+=("lake build TileScaleMoeReduceRSProof")
+  commands+=("lake build EquivMoeReduceRS")
   commands+=("lake build TileLangElementwiseExamples")
   commands+=("lake build TileLangFusedMoE")
   commands+=("lake build TileScaleGemmReduceScatter")
