@@ -535,8 +535,8 @@ def CompiledGemmKernel.toGemmTileConfig? (plan : CompiledGemmKernel) (bx by_ : N
 
 /-- Execute one CTA `(bx, by_)` of a compiled GEMM kernel through signed A5 contracts:
 - When the AST's allocated shared shapes match its transpose flags, runs `cfg.runPipelinedKernel`
-  (signed A5.5 `clearContract`, signed A5.8 pipelining over signed A5.2 `copyContract` and
-  signed A5.3 `gemmContract supportConservative`, and epilogue `copyContract`).
+  (signed A5.5 `clearContract`, unsigned `#102` `EraseGemm` pipelining over signed A5.2
+  `copyContract` and signed A5.3 `gemmContract supportConservative`, and epilogue `copyContract`).
 - When the AST's shared shapes disagree with its transpose flags (e.g. non-square
   `linear_bwd_dx_wrong_trans`), runs the exact AST buffer shapes through `clearContract`,
   `copyContract`, and `gemmContract supportConservative`, where `gemmContract` itself rejects

@@ -25,12 +25,12 @@ Parametric theorems in `Kernels.lean` prove `Program.bind` specialization, `fast
 There is zero manual-comparison gap between the quoted `Program` AST and the verified contract execution:
 
 - `compileGemmProgram` and `compileReduceProgram` deterministically inspect the quoted `Program` AST (`fastMath = some false`, `T.Kernel` grid/binders, `T.alloc_shared` / `T.alloc_fragment` shapes & dtypes, `T.clear`, `T.Pipelined` / `T.Serial` loop header and `num_stages`, `T.copy` buffer names and slice expressions, `T.gemm` `transpose_A` / `transpose_B` flags, `T.reduce_sum` `dim` and `clear` flags, and epilogue `T.copy`).
-- `runGemmProgramCta` / `runGemmProgramGrid` and `runReduceProgramCta` / `runReduceProgramGrid` execute the compiled plan directly through signed A5 contracts (`clearContract`, `copyContract R`, `gemmContract supportConservative`, `reduceContract .sum`, and A5.8 `EraseGemm.GemmTileConfig` pipelining).
+- `runGemmProgramCta` / `runGemmProgramGrid` and `runReduceProgramCta` / `runReduceProgramGrid` are bench-local executors that serialise the CTA grid (`Nodup` list order) and serialise each CTA's `T.Pipelined` loop (no async copy overlap; 128 threads folded into tile contracts), executing the compiled plan directly through signed A5 contracts (`clearContract`, `copyContract R`, `gemmContract supportConservative`, `reduceContract .sum`) and unsigned `#102` `EraseGemm` (`runPipelinedKernel`, `runSerialKernel`, `pipelinedGemmKernel_eq_serialGemmKernel`) and `LoopForm.erasePipelining`, as in the merged forward (only `runSteps_eq_of_perm` / `pipelineSteps_eq_serial` underneath are signed).
 - `compile_dxKernel_eq`, `compile_dwKernel_eq`, `compile_dbKernel_eq`, `compile_dxWrongTransKernel_eq`, `compile_dwNoTransKernel_eq`, `compile_dbClearTrueKernel_eq`, and `compile_dxWrongTrans_ne_dx` bind every proof directly to the quoted ASTs.
 
 ## Main Theorems (`Correct.lean`)
 
-- **Pipelining erasure (A5.8):** `dx_cta_pipelined_eq_serial`, `dw_cta_pipelined_eq_serial` for all `numStages : Nat`.
+- **Pipelining erasure (unsigned `#102` `EraseGemm` and `LoopForm.erasePipelining`, as in the merged forward):** `dx_cta_pipelined_eq_serial`, `dw_cta_pipelined_eq_serial` for all `numStages : Nat`.
 - **Per-CTA and whole-grid correctness (arbitrary `Nodup` covering CTA schedule + full global frame preservation):**
   - `linear_bwd_dx_cta_correct`, `linear_bwd_dx_grid`, `linear_bwd_dx_grid_canonical` against `Spec.gradX`.
   - `linear_bwd_dw_cta_correct`, `linear_bwd_dw_grid`, `linear_bwd_dw_grid_canonical` against `Spec.gradW`.

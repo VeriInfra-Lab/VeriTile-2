@@ -15,8 +15,9 @@ and `forward`):
   the quoted `Program` directly via `runGemmProgramCta` / `runGemmProgramGrid` and
   `runReduceProgramCta` / `runReduceProgramGrid` (`Correspondence.lean`), dispatching
   every tile operator through signed A5 contracts (`clearContract`, `copyContract R`,
-  `gemmContract supportConservative`, `reduceContract .sum`, and A5.8
-  `EraseGemm.GemmTileConfig` pipelining).
+  `gemmContract supportConservative`, `reduceContract .sum`) and unsigned `#102` `EraseGemm`
+  and `LoopForm.erasePipelining`, as in the merged forward (only `runSteps_eq_of_perm` /
+  `pipelineSteps_eq_serial` underneath are signed), serialising `T.Pipelined` and the CTA grid.
 - **`linear_bwd_dx` (`dX = dY @ W`, `transA = false`, `transB = false`):**
   per-CTA pipelining erasure (`dx_cta_pipelined_eq_serial`), per-CTA correctness
   (`linear_bwd_dx_cta_correct`), and arbitrary `Nodup` covering-schedule whole-grid

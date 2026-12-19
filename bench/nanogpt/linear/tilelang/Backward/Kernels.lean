@@ -22,7 +22,7 @@ import VeriTile.Meta.StatementAudit
 Every template disables fast math (`TL_ENABLE_FAST_MATH: False`), binds all shape,
 tile-size, pipeline-stage, and dtype parameters structurally via `Program.bind` (reducing
 definitionally to the explicit bound `Program`), passes `Program.accepted = true`
-parametrically, elaborates its loops via A3.5 `Program.loops` / `LoopForm.erasePipelining`,
+parametrically, elaborates its loops via A3.5 `Program.loops` and unsigned `#102` `LoopForm.erasePipelining` (as in the merged forward),
 elaborates its tile operators via A3.6 `Program.tileOps`, and elaborates its shared/fragment
 allocations via A3.3 `Program.allocations`. -/
 namespace VeriTile.Bench.NanoGPT.Linear.TileLang.Backward
