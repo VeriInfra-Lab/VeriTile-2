@@ -145,6 +145,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-mutants-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t04-fp8-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-mutants-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-gemm-sm90-001 -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/adamw/tilelang -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/cross_entropy/tilelang/check_correspondence.py --self-test")
@@ -205,6 +206,8 @@ else
             "python3 -B bench/nanogpt/layernorm/tilelang/test_kernels.py"
             "python3 -B bench/nanogpt/embedding/tilelang/check_correspondence.py --self-test"
             "python3 -B bench/nanogpt/embedding/tilelang/test_kernels.py"
+            "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/dropout/triton --check"
+            "python3 -B -m unittest discover -s bench/nanogpt/dropout/triton -p test_*.py"
             "${commands[@]}")
   for command in "${commands[@]}"; do pooled["$command"]=1; done
   # A pooled check that wrote a file, or a probe that left one behind, fails here (#1456).
@@ -599,6 +602,7 @@ else
   commands+=("lake build NanoGPTGenerateSample")
   commands+=("lake build NanoGPTResidual")
   commands+=("lake build NanoGPTEmbedding")
+  commands+=("lake build NanoGPTDropout")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleDeepEPV1")
   commands+=("lake build TileLangElementwiseExamples")
