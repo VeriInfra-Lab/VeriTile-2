@@ -1172,3 +1172,7 @@ globs = ["bench.equiv.nanogpt_fusion.+"]
 [[lean_lib]]
 name = "TileLangElementwiseExamples"
 globs = ["bench.tilelang.examples.elementwise.+"]
+
+[[lean_lib]]
+name = "TileLangFusedMoE"
+globs = ["bench.tilelang.fusedmoe.+"]
