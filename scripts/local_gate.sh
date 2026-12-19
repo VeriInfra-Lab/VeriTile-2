@@ -191,6 +191,8 @@ else
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"
             "python3 -B bench/nanogpt/residual/tilelang/test_residual.py --self-test"
+            "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/dropout/triton --check"
+            "python3 -B -m unittest discover -s bench/nanogpt/dropout/triton -p test_*.py"
             "${commands[@]}")
   for command in "${commands[@]}"; do pooled["$command"]=1; done
   # A pooled check that wrote a file, or a probe that left one behind, fails here (#1456).
@@ -584,6 +586,7 @@ else
   commands+=("lake build NanoGPTGenerateTopK")
   commands+=("lake build NanoGPTGenerateSample")
   commands+=("lake build NanoGPTResidual")
+  commands+=("lake build NanoGPTDropout")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleDeepEPV1")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
