@@ -1,0 +1,56 @@
+# GEMM followed by reduce-scatter (#294)
+
+[Correct.lean](Correct.lean) proves a two-phase, exact-real model. The
+[transcription report](../gemm_reducescatter/REPORT.md) explains where the
+pinned overlapping implementations leave this model's domain.
+
+## Statement
+
+For any rank count `n` and inner dimension `k`, each source rank holds
+an `n × k` matrix A and a `k × 1` matrix B. Each destination has one
+output cell. `initialData` relates these tensors to typed global memory.
+The two launches use one CTA per rank, symmetric global regions and
+synchronous memory segments.
+
+1. `stage` reads each source's own A and B, computes their row dot products
+   and writes destination `r`'s value into slot `q` at rank `r` for source
+   `q`. Distinct sources write distinct slots. No read aliases a write.
+2. After completion of the entire first launch, `job` reads its local slots.
+   [T6 lines 187–196](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/gemm_reducescatter/reduce_scatter_utils.py#L187-L196)
+   start at `(r + 1) % n` and add the remaining slots in cyclic order.
+   The model reuses [ringOrder](../../../nanogpt/allreduce/triton_dist/Contract.lean),
+   a left-associated tree with no leading zero. At four ranks, destination
+   two visits `[3,0,1,2]`. `ringOrder_covers` proves every source occurs once.
+
+`after_scatter` proves `ImplementsAll` and `Completes` from a snapshot of
+the scattered products. `two_phase` establishes that snapshot from the input
+matrices for every completed first launch. Its nested `ImplementsAll` gives
+safety at both phases and the signed `gemmReduceScatter` result at every
+completed second launch. `Completes` provides a race-free completion per
+phase. There is no fairness or physical termination claim.
+
+`two_rank_run` exhibits completed runs with inner dimension one, different
+rank contributions (one and two) and both outputs changing from minus seven
+to three. `shared_counter_scope` uses the signed `scopeConsistent` check on
+a cross-rank release ADD and acquire wait. GPU scope fails and system scope
+passes. This mutant changes the sharing of T4's local counter. A scope check
+alone proves neither that a wait fires nor that publication is complete.
+
+## Limit of correspondence
+
+The completion boundary in `two_phase` is a condition on how the model runs.
+The T4 last producer has only a release increment. T6's collective barrier
+at line 329 is commented out, and the destination's local stream join gives
+no proof that all remote writes have arrived. The two-phase proof therefore
+does not justify the original overlap. It also does not cover T5's peer
+atomics, the full tile geometry, reduced-precision arithmetic, or a lowering
+from the TileScale syntax to these launches. No source repair is assumed.
+
+## Replay
+
+Run `lake env lean bench/tilelang/overlap/gemm_reducescatter_proof/Correct.lean`
+with its imports built. The file checks the axioms of the scope test and the
+three result theorems, and prints the trust assumptions of the latter.
+For negative controls, change the first `sharedCounter .gpu` to
+`sharedCounter .sys`, the four-rank list to `[2,3,0,1]`, or the final value
+in `two_rank_run` to two. Each corresponding obligation must fail.
