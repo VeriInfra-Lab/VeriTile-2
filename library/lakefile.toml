@@ -1158,6 +1158,10 @@ name = "TileScaleDeepEPV1"
 globs = ["bench.tilelang.deepep_v1.+"]
 
 [[lean_lib]]
+name = "DistLitmusGpu"
+globs = ["experiments.interp_gpu.litmus.triton_dist.+"]
+
+[[lean_lib]]
 name = "EquivGemmWarpSpecialized"
 globs = ["bench.equiv.gemm_warp_specialized.+"]
 

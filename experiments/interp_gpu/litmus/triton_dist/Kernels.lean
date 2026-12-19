@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a docs/python-api/triton-dist.semantics.rst:20-85; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/01-distributed-notify-wait.py:109-133
 -- Licence: MIT
--- Changes: transcribed to Lean from the two minimal examples in tests/dist_litmus (b01 and b02)
+-- Changes: transcribed to Lean, from the two minimal examples in tests/dist_litmus (b01 and b02)
 import VeriTile.Dist.Frontend.TritonDist.TypedPointers
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import tests.lean.Dist.Litmus
