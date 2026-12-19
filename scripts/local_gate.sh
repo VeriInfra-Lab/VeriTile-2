@@ -641,6 +641,7 @@ else
   commands+=("lake build TileLangFamilyExamples")
   commands+=("lake build TileLangFusedMoE")
   commands+=("lake build TileScaleAllGatherGemm")
+  commands+=("lake build TileScaleAllGatherGemmProof")
   commands+=("lake build TileScaleGemmReduceScatter")
   commands+=("lake build TileScaleGemmReduceScatterProof")
   # Build every root lean_lib registration and audit each gate-built test and bench module.

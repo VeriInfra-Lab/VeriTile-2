@@ -1255,3 +1255,7 @@ globs = ["bench.tilelang.examples.reduce.+"]
 [[lean_lib]]
 name = "TileLangSoftmaxExamples"
 globs = ["bench.tilelang.examples.softmax.+"]
+
+[[lean_lib]]
+name = "TileScaleAllGatherGemmProof"
+globs = ["bench.tilelang.overlap.allgather_gemm_proof.+"]
