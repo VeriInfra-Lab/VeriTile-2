@@ -121,6 +121,7 @@ for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_v3*.py")
+python_suites+=("python3 -B -m unittest discover -s scripts/equiv -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-03-06 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/dist-tutorials-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-04-08 -p test_*.py")
@@ -146,6 +147,10 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-mutants-001 -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/adamw/tilelang -p test_*.py")
+python_suites+=("python3 -B bench/nanogpt/cross_entropy/tilelang/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/cross_entropy/tilelang -p test_*.py")
+python_suites+=("python3 -B bench/nanogpt/grad_clip/tilelang/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/grad_clip/tilelang -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -190,6 +195,8 @@ else
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"
             "python3 -B bench/nanogpt/residual/tilelang/test_residual.py --self-test"
+            "python3 -B bench/nanogpt/layernorm/tilelang/check_correspondence.py --self-test"
+            "python3 -B bench/nanogpt/layernorm/tilelang/test_kernels.py"
             "${commands[@]}")
   for command in "${commands[@]}"; do pooled["$command"]=1; done
   # A pooled check that wrote a file, or a probe that left one behind, fails here (#1456).
@@ -651,6 +658,9 @@ else
            "python3 -B scripts/tilelang/tir_correspondence.py --check"
            "python3 -B bench/nanogpt/gelu/tilelang/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/layernorm/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/cross_entropy/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/grad_clip/tilelang/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"

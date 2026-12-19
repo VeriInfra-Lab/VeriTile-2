@@ -1,6 +1,6 @@
 # V3 paired runs
 
-**GPU pair agreement and timing medians recorded (no released speedup ratios).** [One manifest](manifest.json) fixes the inputs and
+**GPU pair agreement and timing medians recorded (no released speedup ratios).** See the generated [results table](results.md) ([#259](https://github.com/VeriInfra-Lab/VeriTile-2/issues/259)). [One manifest](manifest.json) fixes the inputs and
 launch configurations for [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258)
 and [#260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260). All three pairs
 (V3.1 in [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168), and V3.7/V3.8

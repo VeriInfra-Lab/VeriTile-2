@@ -650,7 +650,6 @@ theorem forward_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
   forward_grid_schedule R n hn (List.finRange n) (List.nodup_finRange n) List.mem_finRange s hr xs hx
 
 private theorem runBackwardSchedule_aux (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (hCDX : (`Consts).toString ≠ (`DX).toString)
     (xs dys : Fin n → ℝ) :
     ∀ (sched : List (Fin n)), sched.Nodup →
       ∀ (s : DistState),
@@ -691,11 +690,13 @@ private theorem runBackwardSchedule_aux (R : RoundingModel) (n : Nat) (hn : n �
       simp only [s1, DistState.putCell, Function.update_of_ne hne]
       exact hdy j (List.mem_cons_of_mem k hj)
     have hlog2e1 : s1.cell (addr `Consts 0) = .of .fp32 (some log2e) := by
-      have hne : addr `Consts 0 ≠ addr `DX k.val := addr_ne_of_region `Consts `DX hCDX
+      have hne : addr `Consts 0 ≠ addr `DX k.val :=
+        addr_ne_of_region `Consts `DX DSL.atomicName_toString_ne
       simp only [s1, DistState.putCell, Function.update_of_ne hne]
       exact hlog2e
     have hpi1 : s1.cell (addr `Consts 1) = .of .fp32 (some Real.pi) := by
-      have hne : addr `Consts 1 ≠ addr `DX k.val := addr_ne_of_region `Consts `DX hCDX
+      have hne : addr `Consts 1 ≠ addr `DX k.val :=
+        addr_ne_of_region `Consts `DX DSL.atomicName_toString_ne
       simp only [s1, DistState.putCell, Function.update_of_ne hne]
       exact hpi
     obtain ⟨sFinal, hks, hrank, hout, hframe⟩ := ih hnodup_ks s1 hr1 hx1 hdy1 hlog2e1 hpi1
@@ -720,11 +721,9 @@ index `j : Fin n`, any rounding model `R`, and any state `s` with `X[0..n-1] = x
 `DY[0..n-1] = dys`, and `Consts[0..1] = [1 / Real.log 2, Real.pi]`,
 `runBackwardSchedule` succeeds and yields `DX[j] = storeCell(backward (xs j) (dys j))`
 for every `j : Fin n`, preserving every cell outside `DX[0..n-1]`.
-`sched.Nodup` eliminates region-name premises for `X` and `DY`; only `hCDX` (`Consts` vs
-`DX`, which share offsets `0` and `1`) remains as a declared premise checked by `#guard`
-(Lean 4's kernel cannot reduce `Name.toString`). -/
+`sched.Nodup` separates `X`/`DY` from `DX` by offset distinctness, and `Consts` vs `DX`
+is discharged in-kernel via `DSL.atomicName_toString_ne`. -/
 theorem backward_grid_schedule (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (hCDX : (`Consts).toString ≠ (`DX).toString)
     (sched : List (Fin n)) (hnodup : sched.Nodup) (hcover : ∀ j : Fin n, j ∈ sched)
     (s : DistState) (hr : 0 < s.numRanks) (xs dys : Fin n → ℝ)
     (hx : ∀ j : Fin n, s.cell (addr `X j.val) = .of .fp32 (some (xs j)))
@@ -736,13 +735,12 @@ theorem backward_grid_schedule (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (backward (xs j) (dys j)))) ∧
       (∀ a, (∀ j : Fin n, a ≠ addr `DX j.val) → sFinal.cell a = s.cell a) := by
   obtain ⟨sFinal, hrun, _, hout, hframe⟩ :=
-    runBackwardSchedule_aux R n hn hCDX xs dys sched hnodup s hr
+    runBackwardSchedule_aux R n hn xs dys sched hnodup s hr
       (fun j _ => hx j) (fun j _ => hdy j) hlog2e hpi
   exact ⟨sFinal, hrun, fun j => hout j (hcover j), fun a ha => hframe a (fun j _ => ha j)⟩
 
 /-- Canonical 1D whole-grid backward execution over `0..n-1`. -/
 theorem backward_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
-    (hCDX : (`Consts).toString ≠ (`DX).toString)
     (s : DistState) (hr : 0 < s.numRanks) (xs dys : Fin n → ℝ)
     (hx : ∀ j : Fin n, s.cell (addr `X j.val) = .of .fp32 (some (xs j)))
     (hdy : ∀ j : Fin n, s.cell (addr `DY j.val) = .of .fp32 (some (dys j)))
@@ -752,7 +750,7 @@ theorem backward_grid (R : RoundingModel) (n : Nat) (hn : n ≤ 2 ^ 31)
       (∀ j : Fin n, sFinal.cell (addr `DX j.val) =
         Expr.storeCell R (.global 0) .fp32 .fp32 (some (backward (xs j) (dys j)))) ∧
       (∀ a, (∀ j : Fin n, a ≠ addr `DX j.val) → sFinal.cell a = s.cell a) :=
-  backward_grid_schedule R n hn hCDX (List.finRange n) (List.nodup_finRange n) List.mem_finRange
+  backward_grid_schedule R n hn (List.finRange n) (List.nodup_finRange n) List.mem_finRange
     s hr xs dys hx hdy hlog2e hpi
 
 /-! ### Negative controls (pre-store, for every `RoundingModel R`) -/
@@ -869,7 +867,9 @@ theorem forward_preStore_ne_tanhApprox (c k : ℝ) :
 #print_trust_assumptions backward_eval
 #print_trust_assumptions backward_eval_deriv
 #print_trust_assumptions forward_grid_schedule
+#print_trust_assumptions forward_grid
 #print_trust_assumptions backward_grid_schedule
+#print_trust_assumptions backward_grid
 #print_trust_assumptions backward_drop_density_wrong
 #print_trust_assumptions backward_pos_exponent_wrong
 
