@@ -982,8 +982,8 @@ example (WORLD_SIZE : Nat) : Body := triton {
   r = dl.rank()
 }
 
--- Rejection control 8 (#1094): loop-carried write inside the guarded branch invalidates the
--- bound before the first use (`bad = tgt_rank - 1` followed by `tgt_rank += -1` in an inner loop).
+-- Rejection control 8a (#1094): adding -1 changes the loop-carried type before
+-- the subtraction check runs.
 /-- error: loop: `tgt_rank` enters the loop with one type or shape and is assigned another in the body; Triton rejects that in a `range` loop, and a `tl.static_range` loop that does it is expanded only when its count is a literal. Give it one type before the loop -/
 #guard_msgs in
 example (WORLD_SIZE : Nat) : Body := triton {
@@ -994,6 +994,24 @@ example (WORLD_SIZE : Nat) : Body := triton {
       for j in range(2) {
         bad = tgt_rank - 1
         tgt_rank += -1
+      }
+    }
+  }
+  r = dl.rank()
+}
+
+-- Rejection control 8b (#1094): halving preserves the type but can take 1 to 0.
+-- The outer bound no longer justifies subtraction on the second iteration.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (WORLD_SIZE : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  npid = tl.num_programs(0)
+  for tgt_rank in range(pid, WORLD_SIZE, npid) {
+    if tgt_rank > 0 {
+      for j in range(2) {
+        bad = tgt_rank - 1
+        tgt_rank = tgt_rank // 2
       }
     }
   }
