@@ -172,6 +172,69 @@ class KSP2P001Tests(unittest.TestCase):
             self.assertEqual(report['tests']['p2p/root55/special']['status'], 'rank1_footprint_violation')
             self.assertEqual(report['tests']['p2p/root55/split_cell_sm7']['status'], 'pass')
 
+    def test_reference_matches_lean_witnesses(self):
+        """Tie pure-Python `expected_dst_tensors` to concrete Lean P2P witnesses.
+
+        References:
+        1. `bench/dist/p2p/Smoke.lean:74-95` (`initial` L74-76, `seen 0x3f80` L79,
+           `#guard` L82-84, `ordered_final` L90-95): rank-1 word `0x3f80` copied verbatim
+           to rank 0 while guard words remain `0xffff`.
+        2. `bench/dist/p2p/Partition.lean:161-172,209-215` (`copy_complete` L161-172,
+           `payload = [0x4000, 0x3f80]` L209, `early_copy` L212-215): two-word payload
+           copied verbatim to rank 0 and words beyond `words = 2` remain `0xffff`.
+        """
+        # 1. Smoke.lean:74-95 (1 payload word 0x3f80 + 1 guard word 0xffff).
+        smoke_src = tensorfile.Tensor('bf16', (1, 1), struct.pack('<H', 0x3f80))
+        smoke_test = {
+            'launch': {'tokens': 1, 'token_dim': 1, 'guard_rows': 1},
+            'inputs': [{'name': 'src', 'dtype': 'bf16', 'shape': [1, 1], 'gen': {'class': 'normal', 'seed': 1}}],
+            'outputs': [{'name': 'dst', 'dtype': 'bf16', 'shape': [2, 1], 'sentinel': '0xffff'}],
+        }
+        with patch.object(expected_dst_tensors.__globals__['gen_inputs'], 'generate', return_value=smoke_src):
+            smoke_dst = expected_dst_tensors(smoke_test)
+        self.assertEqual(struct.unpack('<2H', smoke_dst[0].data), (0x3f80, 0xffff))
+        self.assertEqual(struct.unpack('<2H', smoke_dst[1].data), (0xffff, 0xffff))
+
+        # 2. Partition.lean:161-172,209-215 (2 payload words [0x4000, 0x3f80] + 1 guard row of 0xffff).
+        part_src = tensorfile.Tensor('bf16', (1, 2), struct.pack('<2H', 0x4000, 0x3f80))
+        part_test = {
+            'launch': {'tokens': 1, 'token_dim': 2, 'guard_rows': 1},
+            'inputs': [{'name': 'src', 'dtype': 'bf16', 'shape': [1, 2], 'gen': {'class': 'normal', 'seed': 2}}],
+            'outputs': [{'name': 'dst', 'dtype': 'bf16', 'shape': [2, 2], 'sentinel': '0xffff'}],
+        }
+        with patch.object(expected_dst_tensors.__globals__['gen_inputs'], 'generate', return_value=part_src):
+            part_dst = expected_dst_tensors(part_test)
+        self.assertEqual(struct.unpack('<4H', part_dst[0].data), (0x4000, 0x3f80, 0xffff, 0xffff))
+        self.assertEqual(struct.unpack('<4H', part_dst[1].data), (0xffff, 0xffff, 0xffff, 0xffff))
+
+    def test_forbidden_outcome_every_test(self):
+        """Corrupting payload output on EVERY entry in `batch['tests']` yields `value_mismatch`."""
+        batch = harness_request()
+        seen = set()
+        for test in batch['tests']:
+            tid = test['id']
+            seen.add(tid)
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _make_bundle(root, corrupt_payload=tid)
+                report = judge_fn(root, COMMIT)
+                row = report['tests'][tid]
+                self.assertEqual(row['status'], 'value_mismatch', tid)
+                self.assertFalse(row['bit_identical'], tid)
+                self.assertGreater(row['payload_mismatches'], 0, tid)
+                for other in batch['tests']:
+                    if other['id'] != tid:
+                        self.assertEqual(report['tests'][other['id']]['status'], 'pass', (tid, other['id']))
+        self.assertEqual(
+            seen,
+            {
+                'p2p/root55/normal',
+                'p2p/root55/short_tail',
+                'p2p/root55/special',
+                'p2p/root55/split_cell_sm7',
+            },
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -18,6 +18,13 @@ Protocol-1 distributed GPU request for [K-S.8 (#297)](https://github.com/VeriInf
 | `gemm_rs/overlapped/boundary` | `M=384, N=512, K=256` | `int8 ∈ [-1, 1]` cast to `fp16` (exact; `M_per_rank=192`, straddling tile 1 with `segment_start < segment_end`, 2 K-stages) | Upstream `gemm_rs_op` (`overlap_with_gemm=True`) | Observational: exercises multi-CTA counter increments and straddling M-tiles. |
 | `gemm_rs/two_phase_control/exact` | `M=256, N=512, K=128` | Identical to `gemm_rs/overlapped/exact` | Synchronous two-phase control (`gemm_kernel` -> sync + barrier -> `intra_node_scatter(..., overlap_with_gemm=False)` -> sync + barrier -> `ring_reduce`) | Expected `pass` (bit-for-bit exact across 5 repeats), matching `#2290`'s proved two-phase model and isolating any overlap/barrier defect in `overlapped/exact`. |
 
+## Judge reference provenance
+
+`reference_outputs` in [judge.py](judge.py) is a **pure-Python re-implementation of the kernel specification** (not derived mechanically from Lean). Its exact outputs are tied by committed unit test (`test_reference_matches_lean_witnesses` in [test_ks_gemm_rs_001.py](test_ks_gemm_rs_001.py)) to two concrete Lean theorem instances:
+
+- [Correct.lean](../../../../bench/tilelang/overlap/gemm_reducescatter_proof/Correct.lean#L330-L352) (`fixture` at lines 330–335, `two_rank_run` at lines 337–352): two-rank exact output `3` on ranks 0 and 1.
+- [Concrete.lean](../../../../bench/equiv/gemm_rs_overlap/Concrete.lean#L44-L54) and [Concrete.lean](../../../../bench/equiv/gemm_rs_overlap/Concrete.lean#L130-L176) (`concreteA`/`concreteB` at lines 44–54, `concrete_expected_outputs` at lines 130–145, `concrete_gemm_rs_equiv` at lines 153–176): four-rank exact outputs `(98, 126)`, `(122, 158)`, `(146, 190)`, `(170, 222)`.
+
 ## Validation and offline judging
 
 ```sh
