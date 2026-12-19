@@ -1,0 +1,63 @@
+{
+  "protocol": 1,
+  "batch_id": "dist-litmus-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "#145. One direct peer store of 42 followed by notify, no additional fence. Check A8 P-ATOM on the selected NVLink pair before interpreting results. Only rank 1 consumes the value. Rank 0 retains its sentinel.",
+    "S8 LIT-b01 (sys): the C-I2 projection is {42}. LIT-b02 (gpu): the same raw projection has a cross-rank race. Record observations only, with no conformance verdict on b02."
+  ],
+  "tests": [
+    {
+      "id": "LIT-b01",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/litmus/triton_dist/harness.py::run",
+      "launch": {
+        "case": "LIT-b01"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    },
+    {
+      "id": "LIT-b02",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/litmus/triton_dist/harness.py::run",
+      "launch": {
+        "case": "LIT-b02"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3
+    }
+  ]
+}
