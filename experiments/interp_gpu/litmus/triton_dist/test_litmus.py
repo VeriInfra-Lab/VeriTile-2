@@ -1,4 +1,5 @@
 """Exercise the runner and source bindings without a GPU."""
+from hashlib import sha256
 from pathlib import Path
 import sys
 import unittest
@@ -44,9 +45,17 @@ class Litmus(unittest.TestCase):
                 kernel = MagicMock()
                 td.jit.return_value = kernel
                 modules = {'torch': torch, 'triton': triton, 'triton.language': triton.language,
-                           'triton_dist': td, 'triton_dist.language': td.language}
+                           'triton_dist': td, 'triton_dist.utils': utils, 'triton_dist.language': td.language}
                 with patch.dict(sys.modules, modules):
-                    run.load_entry(t['entry'], ROOT)(rank, 2, {}, {'out': out}, t['launch'])
+                    launch = run.load_entry(t['entry'], ROOT)
+                    utils.__file__ = __file__
+                    with self.assertRaisesRegex(ValueError, 'triton_dist/utils.py differs'):
+                        launch(rank, 2, {}, {'out': out}, t['launch'])
+                    utils.initialize_distributed.assert_not_called()
+                    td.jit.assert_not_called()
+                    digest = sha256(Path(__file__).read_bytes()).hexdigest()
+                    with patch.dict(launch.__globals__, UTILS_SHA256=digest):
+                        launch(rank, 2, {}, {'out': out}, t['launch'])
                 expected = 'notify_wait_system' if t['id'] == 'LIT-b01' else 'notify_wait_device_scope_two_ranks'
                 self.assertEqual(td.jit.call_args.args[0].__name__, expected)
                 q.fill_.assert_called_once_with(0)
