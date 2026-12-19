@@ -44,6 +44,22 @@ only when the files match upstream.
    statement text back for approval. The coordinator handles signing and the gate.
    Keep DL-73's low-precision restrictions separate.
 
+## Family A1 fixture impact of the port
+
+The upstream [literal assignment](../../VeriTile/Triton/DSL/Expansion/Common.lean)
+in `fp32AssignedLiteral` materializes `sqrt_2_over_pi` as the FP32 value
+0.7978845834732056 before the binary64 carrier runs. The former fixture
+used 0.7978845608028654 directly. This is intended source elaboration,
+independent of the temporary narrow-operation exceptions above. Keep
+this rounding when retiring those exceptions.
+
+For [GEGLU forward](../../experiments/interp_gpu/specs/A1/geglu_tanh_triton.json),
+the first difference at `c[0]` is −0.20085684955120087 (`0xbe4dad6b`) →
+−0.20085683465003967 (`0xbe4dad6a`). The second word changes from
+`0x3e1dfd26` to `0x3e1dfd25`. The other three words are unchanged.
+The [independent generator](../../tests/interp/fixtures/family_a1.py)
+rounds only the assigned constant before evaluating the formula.
+
 ## Affected signed roots
 
 Line numbers refer to [FrozenStatements.tsv](FrozenStatements.tsv) at
