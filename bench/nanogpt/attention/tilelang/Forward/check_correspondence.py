@@ -15,14 +15,16 @@ Note on TIR correspondence: no exported TVM TIR fixture exists for root 5
   3. Extracts `flashattnProgram` from `Kernels.lean`, reconstructs Python via
      `scripts.transcribe_tilelang_roots.as_python`, and asserts exact CPython
      `ast.dump` equality against the pinned fixture.
-  4. In `--self-test`, applies 8 targeted source mutations (causal comparison
-     `>=` vs `>`, dropping `transpose_B=True`, changing `1.44269504`, dropping
-     `T.reduce_sum`, changing `dim=1` to `dim=0`, dropping final `logsum`
-     division, dropping `clear=False` on `reduce_max`, flipping `fast_math`)
-     and verifies every mutation fails.
+  4. In `--self-test`, applies 8 targeted pinned-fixture source mutations plus 4
+     `Kernels.lean` quotation mutations (causal comparison `>=` vs `>`, dropping
+     `transpose_B=True`, changing `1.44269504`, dropping `T.reduce_sum`, changing
+     `dim=1` to `dim=0`, dropping final `logsum` division, dropping `clear=False`
+     on `reduce_max`, flipping `fast_math`) and verifies every mutation on either
+     side fails, and verifies `Correspondence.lean` declares the machine-checked
+     AST-to-contract equivalence and two-sided negative-control theorems.
 - `--typed` (Lean reader, Class B gate, after `lake build NanoGPTCausalForward`):
   Runs `lake env lean --run` over a temporary driver importing
-  `bench.nanogpt.attention.tilelang.Forward.Kernels` and `VeriTile.TileLang.DSL.Macro`:
+  `bench.nanogpt.attention.tilelang.Forward.Correspondence` and `VeriTile.TileLang.DSL.Macro`:
   1. Reconstructs Python directly from the elaborated Lean `Program` value
      `flashattnProgram` — independently of quotation text — and asserts exact
      CPython `ast.dump` equality against the pinned fixture.
@@ -32,7 +34,13 @@ Note on TIR correspondence: no exported TVM TIR fixture exists for root 5
      `(B=1, H=1, T=4, D=2, blockM=2, blockN=2)` for both `is_causal=True` and
      `is_causal=False`, verifying `signature`, `allocations`, and that the static
      `if is_causal:` branch selects the causal vs non-causal arm.
-  4. Verifies negative mutations of the bound/expanded structure are rejected.
+  4. Checks `compileFlashAttn flashattnProgram == .ok expectedCompiledFlashAttn`
+     (12 allocations, 4 pre-loop steps, 15 loop-body steps, 3 post-loop steps),
+     checks that all 9 Lean AST one-line mutations are rejected or yield a
+     strictly different compiled plan, and statically type-checks the Lean
+     correspondence and contract-mutation theorems in `Correspondence.lean`.
+  5. Verifies negative mutations of the bound/expanded and compiled structure
+     are rejected.
 """
 from __future__ import annotations
 
@@ -57,6 +65,24 @@ from scripts import transcribe_tilelang_roots as quotes
 PINNED_FIXTURE = ROOT / "scripts/fixtures/tilelang_roots/example_mha_fwd_bhsd.py.txt"
 EXPECTED_BLOB_SHA1 = "4007365418b58f7c435244939025cc91a33d1c9f"
 KERNELS_LEAN = HERE / "Kernels.lean"
+CORRESPONDENCE_LEAN = HERE / "Correspondence.lean"
+
+REQUIRED_CORRESPONDENCE_THEOREMS = (
+    "compileFlashAttn_flashattnProgram",
+    "flashattnProgram_eval_eq_runTileLangForward",
+    "flashattnProgram_evalGrid_eq_runTileLangGrid",
+    "flashattnProgram_causal_forward_cta_correct",
+    "flashattnProgram_causal_forward_grid_correct",
+    "ast_mutations_rejected_in_kernel",
+    "ast_rejected_mutations_diverge_from_runTileLangForward",
+    "ast_mutation_dropTransposeB_diverges",
+    "ast_mutation_dropOutputCopy_diverges",
+    "ast_mutation_dropNormalize_postLoop_diverges",
+    "contract_mutation_flipCausal_disagrees",
+    "contract_mutation_dropTransposeB_disagrees",
+    "contract_mutation_dropOutputCopy_disagrees",
+    "contract_mutation_dropNormalize_postLoop_disagrees",
+)
 
 
 def _verify_pinned_blob(blob: bytes) -> None:
@@ -201,14 +227,79 @@ def run_self_test() -> None:
             continue
         raise AssertionError(f"negative control accepted by check_source: {label}")
 
+    lean_mutations = [
+        (
+            "Lean quotation: strict causal inequality q_idx > k_idx",
+            "q_idx >= k_idx",
+            "q_idx > k_idx",
+        ),
+        (
+            "Lean quotation: drop transpose_B=True on QK gemm",
+            "transpose_B=True, policy=T.GemmWarpPolicy.FullRow",
+            "transpose_B=False, policy=T.GemmWarpPolicy.FullRow",
+        ),
+        (
+            "Lean quotation: corrupt final logsum division",
+            "acc_o[i, j] /= logsum[i]",
+            "acc_o[i, j] *= logsum[i]",
+        ),
+        (
+            "Lean quotation: flip TL_ENABLE_FAST_MATH flag",
+            "tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True",
+            "tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False",
+        ),
+    ]
+    for label, old, new in lean_mutations:
+        if old not in lean_text:
+            raise AssertionError(f"self-test Lean pattern missing for {label!r}: {old!r}")
+        mutated_lean = lean_text.replace(old, new, 1)
+        try:
+            check_source(py_text, mutated_lean, verify_blob=False)
+        except ValueError:
+            continue
+        raise AssertionError(f"Lean negative control accepted by check_source: {label}")
+
+    corr_text = CORRESPONDENCE_LEAN.read_text(encoding="utf-8")
+    for thm in REQUIRED_CORRESPONDENCE_THEOREMS:
+        if f"theorem {thm}" not in corr_text:
+            raise AssertionError(f"Correspondence.lean missing required theorem: {thm}")
+        if f"#axiomsClean {thm}" not in corr_text:
+            raise AssertionError(f"Correspondence.lean missing #axiomsClean audit for: {thm}")
+
 
 TYPED_DRIVER = r"""
-import bench.nanogpt.attention.tilelang.Forward.Kernels
+import bench.nanogpt.attention.tilelang.Forward.Correspondence
 import VeriTile.TileLang.DSL.Macro
 import Lean.Data.Json
 
 open Lean VeriTile.TileLang
 open VeriTile.Bench.NanoGPT.Attention.TileLang.Forward
+open VeriTile.Bench.NanoGPT.Attention.TileLang.Forward.Check
+
+-- Statically pin the exact types of the machine-checked correspondence and negative-control theorems.
+private theorem _pin_correspondence_theorems :
+    (compileFlashAttn flashattnProgram = .ok expectedCompiledFlashAttn) ∧
+    (∀ cfg isCausal bz by_ bx σ,
+      evalFlashAttnProgram flashattnProgram cfg isCausal bz by_ bx σ =
+        runTileLangForward cfg isCausal bz by_ bx σ) ∧
+    (∀ cfg isCausal sched σ,
+      evalFlashAttnProgramGrid flashattnProgram cfg isCausal sched σ =
+        runTileLangGrid cfg isCausal sched σ) ∧
+    (runTileLangForward cfg4 false 0 0 1 σ4 ≠
+      evalFlashAttnProgram flashattnProgram cfg4 true 0 0 1 σ4) ∧
+    (mutRunTileLangForward_dropTransposeB cfg4 true 0 0 1 σ4 ≠
+      evalFlashAttnProgram flashattnProgram cfg4 true 0 0 1 σ4) ∧
+    (mutRunTileLangForward_dropOutputCopy cfg4 true 0 0 1 σ4 ≠
+      evalFlashAttnProgram flashattnProgram cfg4 true 0 0 1 σ4) ∧
+    (runContracts (mutPostLoopContracts_dropNormalize cfg4 0 0 0) σPostLoopMid ≠
+      runSteps cfg4 true 0 0 0 none expectedCompiledFlashAttn.postLoop σPostLoopMid) :=
+  ⟨compileFlashAttn_flashattnProgram,
+   flashattnProgram_eval_eq_runTileLangForward,
+   flashattnProgram_evalGrid_eq_runTileLangGrid,
+   contract_mutation_flipCausal_disagrees,
+   contract_mutation_dropTransposeB_disagrees,
+   contract_mutation_dropOutputCopy_disagrees,
+   contract_mutation_dropNormalize_postLoop_disagrees⟩
 
 deriving instance ToJson for Binary
 deriving instance ToJson for Value, Argument, Index
@@ -344,18 +435,53 @@ private def inspectExpanded (label : String) (isCausal : Bool) : IO Json := do
     | _, .error msg, _ => throw (IO.userError s!"{label}: allocations failed: {msg}")
     | _, _, .error msg => throw (IO.userError s!"{label}: tileOps failed: {msg}")
 
+private def checkMutationStatus (label : String) (p : Program) : Json :=
+  match compileFlashAttn p with
+  | .error _ => Json.mkObj [("label", toJson label), ("status", toJson "error")]
+  | .ok c =>
+    Json.mkObj [
+      ("label", toJson label),
+      ("status", toJson (if c == expectedCompiledFlashAttn then "same" else "different"))
+    ]
+
 def main : IO Unit := do
   let baseOps ← match flashattnProgram.tileOps with
     | .ok ops => pure ops
     | .error msg => throw (IO.userError s!"base tileOps failed: {msg}")
+  let compiled ← match compileFlashAttn flashattnProgram with
+    | .ok c => pure c
+    | .error msg => throw (IO.userError s!"compileFlashAttn failed: {msg}")
   let causal ← inspectExpanded "causal" true
   let noncausal ← inspectExpanded "noncausal" false
+  let mutations := [
+    checkMutationStatus "causalStrictGt" mutFlashAttn_causalStrictGt,
+    checkMutationStatus "dropTransposeB" mutFlashAttn_dropTransposeB,
+    checkMutationStatus "dropNormalize" mutFlashAttn_dropNormalize,
+    checkMutationStatus "dropOutputCopy" mutFlashAttn_dropOutputCopy,
+    checkMutationStatus "reduceMaxClearTrue" mutFlashAttn_reduceMaxClearTrue,
+    checkMutationStatus "reduceSumDim0" mutFlashAttn_reduceSumDim0,
+    checkMutationStatus "scaleLiteral" mutFlashAttn_scaleLiteral,
+    checkMutationStatus "fastMathFalse" mutFlashAttn_fastMathFalse,
+    checkMutationStatus "dropLogsumScale" mutFlashAttn_dropLogsumScale
+  ]
+  let compiledSummary := Json.mkObj [
+    ("matchesExpected", toJson (compiled == expectedCompiledFlashAttn)),
+    ("fastMath", toJson compiled.fastMath),
+    ("scaleLiteral", toJson compiled.scaleLiteral),
+    ("allocCount", toJson compiled.allocs.length),
+    ("preLoopCount", toJson compiled.preLoop.length),
+    ("causalBlockSkip", toJson compiled.causalBlockSkip),
+    ("loopBodyCount", toJson compiled.loopBody.length),
+    ("postLoopCount", toJson compiled.postLoop.length),
+    ("mutations", Json.arr mutations.toArray)
+  ]
   let payload := Json.mkObj [
     ("rendered", toJson (renderProgram flashattnProgram)),
     ("accepted", toJson flashattnProgram.accepted),
     ("fastMath", toJson flashattnProgram.fastMath),
     ("tileOps", toJson baseOps),
-    ("expanded", Json.arr #[causal, noncausal])
+    ("expanded", Json.arr #[causal, noncausal]),
+    ("compiled", compiledSummary)
   ]
   IO.println payload.compress
 """
@@ -430,6 +556,42 @@ def _extract_expanded_structure(entry: dict) -> dict:
         "hasCausalArm": has_causal_arm,
         "hasNonCausalArm": has_noncausal_arm,
     }
+
+
+EXPECTED_COMPILED_MUTATIONS = {
+    "causalStrictGt": "error",
+    "dropTransposeB": "different",
+    "dropNormalize": "different",
+    "dropOutputCopy": "different",
+    "reduceMaxClearTrue": "error",
+    "reduceSumDim0": "error",
+    "scaleLiteral": "error",
+    "fastMathFalse": "error",
+    "dropLogsumScale": "error",
+}
+
+
+def _check_compiled_summary(compiled: dict) -> None:
+    if compiled.get("matchesExpected") is not True:
+        raise ValueError(f"compileFlashAttn did not match expectedCompiledFlashAttn: {compiled!r}")
+    expected_fields = {
+        "fastMath": True,
+        "scaleLiteral": "1.44269504",
+        "allocCount": 12,
+        "preLoopCount": 4,
+        "causalBlockSkip": True,
+        "loopBodyCount": 15,
+        "postLoopCount": 3,
+    }
+    for key, val in expected_fields.items():
+        if compiled.get(key) != val:
+            raise ValueError(f"compiled.{key} mismatch: expected {val!r}, got {compiled.get(key)!r}")
+    actual_muts = {m["label"]: m["status"] for m in compiled.get("mutations", [])}
+    if actual_muts != EXPECTED_COMPILED_MUTATIONS:
+        raise ValueError(
+            f"compiled AST mutation outcomes mismatch:\n"
+            f"actual:   {actual_muts}\nexpected: {EXPECTED_COMPILED_MUTATIONS}"
+        )
 
 
 def check_typed() -> dict:
@@ -518,6 +680,27 @@ def check_typed() -> dict:
     if report["causal"]["hasCausalArm"] == report["noncausal"]["hasCausalArm"]:
         raise AssertionError("negative control failed: causal and noncausal arms identical")
 
+    _check_compiled_summary(data["compiled"])
+
+    # Compiled-correspondence negative controls.
+    bad_compiled = json.loads(json.dumps(data["compiled"]))
+    bad_compiled["matchesExpected"] = False
+    try:
+        _check_compiled_summary(bad_compiled)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative control accepted: matchesExpected=False")
+
+    bad_mut = json.loads(json.dumps(data["compiled"]))
+    bad_mut["mutations"][0]["status"] = "same"
+    try:
+        _check_compiled_summary(bad_mut)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative control accepted: mutation marked same")
+
     return report
 
 
@@ -537,11 +720,15 @@ def main() -> int:
     if args.typed:
         report = check_typed()
         print(
-            "TileLang causal attention forward typed round trip, 15 A3.6 tileOps & "
-            f"bind/expand check (no exported TIR fixture): PASS ({', '.join(report)})"
+            "TileLang causal attention forward typed round trip, 15 A3.6 tileOps, "
+            "bind/expand & Correspondence.lean AST-to-contract check: PASS "
+            f"({', '.join(report)})"
         )
     elif args.self_test:
-        print("TileLang causal attention forward source AST correspondence + 8 negative controls: PASS")
+        print(
+            "TileLang causal attention forward source AST correspondence + "
+            "12 two-sided negative controls & Correspondence.lean audit: PASS"
+        )
     else:
         print("TileLang causal attention forward source AST correspondence: PASS")
     return 0

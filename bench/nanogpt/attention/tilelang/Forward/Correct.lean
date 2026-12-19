@@ -61,12 +61,17 @@ contract layer (`VeriTile.TileLang.Ops`):
    A5.5 `writeContract` + `writeContract_sound`) models TileLang's `-∞`-identity max reduction;
    `reduceMaxWithBot_eq_reduceContract_of_finite` proves exact agreement with signed A5.5
    `reduceContract .max` (`clear = true`) on all-finite rows.
-3. **Contract-level model**: `runTileLangForward` composes the exact contract sequence matching
-   `flashattnProgram` (checked verbatim against the pinned fixture by `check_correspondence.py`),
-   including the causal block-skip `loop_range = min(kvBlocks, cdiv((bx+1)*blockM, blockN))`.
-   No whole-program `T.Pipelined`+`T.Parallel` operational interpreter exists yet, so the
-   correspondence between `flashattnProgram`'s loop/parallel syntax and `runTileLangForward` is
-   established by inspection alongside the machine-checked AST/tileOps/bind/expand checks.
+3. **Contract-level model & machine-checked AST correspondence (#2259)**: `runTileLangForward`
+   composes the exact contract sequence matching `flashattnProgram` (checked verbatim against
+   the pinned fixture by `check_correspondence.py`), including the causal block-skip
+   `loop_range = min(kvBlocks, cdiv((bx+1)*blockM, blockN))`.
+   `Correspondence.lean` machine-checks this correspondence in Lean via the exhaustive AST
+   compiler `compileFlashAttn` (`compileFlashAttn_flashattnProgram`) and proves exact semantic
+   equality `flashattnProgram_eval_eq_runTileLangForward` (and whole-grid corollary
+   `flashattnProgram_evalGrid_eq_runTileLangGrid`) together with two-sided one-line mutation
+   negative controls. `compileFlashAttn` is a specialized compiler for the flash-attention
+   contract pattern rather than a general whole-language `T.Pipelined`+`T.Parallel` operational
+   semantics.
 4. **Zero `#guard`-only region-name premises**: all region names are concrete `String`s
    discharged in-kernel by `decide`. -/
 namespace VeriTile.Bench.NanoGPT.Attention.TileLang.Forward
