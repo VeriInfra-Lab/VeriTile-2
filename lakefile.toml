@@ -1257,6 +1257,14 @@ name = "TileScaleGroupGemm"
 globs = ["bench.tilelang.moe.allgather_group_gemm.+"]
 
 [[lean_lib]]
+name = "TileScaleGroupGemmProof"
+globs = ["bench.tilelang.moe.allgather_group_gemm_proof.+"]
+
+[[lean_lib]]
+name = "EquivMoeAllgatherGroupGemm"
+globs = ["bench.equiv.moe_allgather_group_gemm.+"]
+
+[[lean_lib]]
 name = "TileScaleAllToAllSingle2DProof"
 globs = ["bench.tilelang.moe.all_to_all_single_2d_proof.+"]
 
@@ -1299,6 +1307,18 @@ globs = ["bench.tilelang.moe.all_to_all_vdev_2d_offset_proof.+"]
 [[lean_lib]]
 name = "EquivMoeVdev2DOffset"
 globs = ["bench.equiv.moe_vdev_2d_offset.+"]
+
+[[lean_lib]]
+name = "EquivCrossFrontendGemmSoftmax"
+globs = ["bench.equiv.cross_frontend_gemm_softmax.+"]
+
+[[lean_lib]]
+name = "TileScaleAllGatherGemm"
+globs = ["bench.tilelang.overlap.allgather_gemm.+"]
+
+[[lean_lib]]
+name = "TileScaleGemmReduceScatterProof"
+globs = ["bench.tilelang.overlap.gemm_reducescatter_proof.+"]
 
 [[lean_lib]]
 name = "TileScaleAllToAllVdev2DOffsetInterNode"

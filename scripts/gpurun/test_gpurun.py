@@ -7,7 +7,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -43,7 +45,10 @@ def hang(inputs, outputs, launch):
     with tempfile.TemporaryDirectory(prefix='fp-dot-') as path:
         source = Path(path) / 'kernel.py'
         source.write_text('# temporary source')
-        Path(__file__).with_name('scratch-path').write_text(str(source))
+        ready = Path(__file__).with_name('scratch-path')
+        pending = ready.with_suffix('.tmp')
+        pending.write_text(str(source))
+        pending.replace(ready)
         time.sleep(60)
 '''
 
@@ -88,7 +93,24 @@ class Gpurun(unittest.TestCase):
             test_case('group/timeout', 'hang', timeout_s=1),
             test_case('after_failures', 'add_all_but_last'),
         ])
-        self.assertEqual(run.run_batch(self.batch, self.out, env={'gpus': [], 'versions': {}}, root=self.root), 0)
+        # Only the hanging fixture uses the one-second timeout. Start its real
+        # wait after the child has published the path needed to check cleanup.
+        ready = self.root / 'scratch-path'
+        wait = subprocess.Popen.wait
+        setup_complete = False
+
+        def wait_after_setup(process, timeout=None):
+            nonlocal setup_complete
+            if timeout == 1:
+                deadline = time.monotonic() + 30
+                while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                setup_complete = ready.is_file()
+            return wait(process, timeout=timeout)
+
+        with mock.patch.object(subprocess.Popen, 'wait', wait_after_setup):
+            self.assertEqual(run.run_batch(self.batch, self.out, env={'gpus': [], 'versions': {}}, root=self.root), 0)
+        self.assertTrue(setup_complete, 'timeout child did not publish its scratch path before wait')
         manifest = json.loads((self.out / 'manifest.json').read_text())
         self.assertEqual(manifest['tests'], {
             'group/ok': 'ok', 'group/runtime_error': 'runtime_error', 'group/compile_error': 'compile_error',
@@ -96,7 +118,7 @@ class Gpurun(unittest.TestCase):
         self.assertTrue((self.out / 'DONE').is_file() and (self.out / 'env.json').is_file())
 
         # The timeout kills the child before it can leave its context manager.
-        source = Path((self.root / 'scratch-path').read_text())
+        source = Path(ready.read_text())
         self.assertTrue(source.parent.name.startswith('fp-dot-'))
         self.assertFalse(source.parent.parent.exists())
         result = tensorfile.read(self.out / 'group/ok/out/out.tensor')
