@@ -1,0 +1,29 @@
+{
+  "inputs": {
+    "A": {
+      "expected_sha256": "02a58dabec1f2d8a51bd07ac89989136c153cf2684adb11a8ee3006810462bba",
+      "match": true,
+      "sha256": "02a58dabec1f2d8a51bd07ac89989136c153cf2684adb11a8ee3006810462bba"
+    },
+    "B": {
+      "expected_sha256": "4ff1158ebb33bc87f5616ee506566ebd6630add3c6c0851d658c5149c8400cd9",
+      "match": true,
+      "sha256": "4ff1158ebb33bc87f5616ee506566ebd6630add3c6c0851d658c5149c8400cd9"
+    }
+  },
+  "outputs": {
+    "candidate/C.tensor": "a4655fbaf4a5937e2d2d8ab909ea6b8b20131dd253fe0775dd550b934947a375",
+    "original/C.tensor": "fcc0503ec2c8f47717bef529edcfa68eabf1a7553319cf0b524b3469b4f529ec"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.871
+}
