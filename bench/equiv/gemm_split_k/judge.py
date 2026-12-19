@@ -16,7 +16,7 @@ from interp.gen_inputs import generate
 from interp.tensorfile import Tensor, read
 
 HERE = Path(__file__).resolve().parent
-REQUEST = HERE / 'v3-split-k-001'
+REQUEST = HERE.parents[2] / 'experiments/interp_gpu/batches/v3-split-k-001'
 PROFILE = dict(pointers=[['A', 'fp32'], ['B', 'fp32'], ['C', 'fp32']], scalars=[],
                constexpr=['N'], readPorts=['A', 'B', 'C'], writePorts=['C'])
 
@@ -59,6 +59,8 @@ def judge(batch, bundle, commit):
     manifest = json.loads((bundle / 'manifest.json').read_text())
     if not commit or not re.fullmatch('[0-9a-f]{40}', commit) or manifest['request_commit'] != commit:
         raise ValueError('provide the merged request commit')
+    if manifest['env_mismatch'] or manifest['limits_exceeded']:
+        raise ValueError('environment mismatch or incomplete bundle')
     result = build(REQUEST, bundle)
     if result['passed']:
         for test in batch['tests']:

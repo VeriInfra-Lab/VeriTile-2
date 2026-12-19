@@ -10,6 +10,10 @@
     "env": "triton"
   },
   "timeout_s": 600,
+  "notes": [
+    "Prediction for all three shapes: the two grids agree within 0.01 + 0.01 * abs(reference), also against the CPU dot product. Bitwise agreement is not required.",
+    "K=4, FP32, C initially zero, FP fusion disabled. Judge with bench/equiv/gemm_split_k/judge.py and the merged request commit."
+  ],
   "tests": [
     {
       "id": "V3.3/1x1",
