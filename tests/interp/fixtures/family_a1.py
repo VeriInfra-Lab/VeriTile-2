@@ -369,12 +369,15 @@ def build_binary64():
              [("normal", ins, outs)], outs)
 
     # 15. geglu_tanh_triton
+    # Triton 3.7.1 materializes this assigned Python literal as an FP32
+    # tensor before the binary64 carrier evaluates the expression.
+    s2p = f32(0.7978845608028654)
     a = [-1.5, -0.5, 0.0, 0.5, 1.5]
     b = [2.0, -1.0, 3.0, 0.5, -2.0]
     out = []
     for av, bv in zip(a, b):
         ac = av * av * av
-        targ = 0.7978845608028654 * (av + 0.044715 * ac)
+        targ = s2p * (av + 0.044715 * ac)
         ga = 0.5 * av * (1.0 + math.tanh(targ))
         out.append(f32(ga * bv))
     ins = {"a": data("geglu_tanh_triton-a", "fp32", [5], a),
