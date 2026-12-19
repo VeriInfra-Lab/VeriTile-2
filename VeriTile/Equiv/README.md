@@ -10,3 +10,9 @@ The signed optimization contracts live in [Fusion.lean](Fusion.lean) for
 fusion and tiling, [Chunked.lean](Chunked.lean) for single-producer chunk
 overlap, and [Reorder.lean](Reorder.lean) for reduction reordering.
 [Pipeline](../Staging/Equiv/EquivLibSpec.lean) remains in staging for #243.
+
+The signed V2.1 cross-frontend interface lives in
+[CrossFrontendSpec.lean](CrossFrontendSpec.lean), its segment/distributed
+extensions in [CrossFrontendSegments.lean](CrossFrontendSegments.lean), and the
+Triton/TileLang adapters and reduction-order separation theorems in
+[CrossFrontend.lean](CrossFrontend.lean).
