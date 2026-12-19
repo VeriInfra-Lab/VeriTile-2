@@ -1,3 +1,6 @@
+-- Source: tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b examples/distributed/allgather_gemm/example_allgather_gemm_overlapped.py:1-351
+-- Licence: MIT
+-- Changes: transcribed to Lean; concrete 2-rank S4 launch model, correctness proof, and negative controls
 import VeriTile.Dist.HB
 import VeriTile.Dist.Judgment
 import VeriTile.Dist.Meta.PrintTrustAssumptions

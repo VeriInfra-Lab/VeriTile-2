@@ -7,9 +7,9 @@ Checks:
    and both original and fixed Python files carry valid `.attribution` sidecars.
 2. `scripts/census/scan.py` recognizes the exact 3 kernels of the original (matching
    `bench/tilelang/overlap/SOURCES.md`) and the 4 kernels of the fixed variant.
-3. AST checks verify both the original defects (`cuStreamWriteValue32`, single-row
-   `owner_rank`, unguarded `group_size_m` in `main_persistent`, missing `ag_stream.wait_stream`)
-   and the fixed variant repairs (`T.get_block`, `T.st(sys, release)`, `T.wait_eq(sys, acquire)`,
+3. AST checks verify both the original source patterns (`cuStreamWriteValue32`, single-row
+   `owner_rank`, unguarded `group_size_m` in `main_persistent`, absent `ag_stream.wait_stream`)
+   and the fixed variant repairs/hardening (`T.get_block`, `T.st(sys, release)`, `T.wait_eq(sys, acquire)`,
    straddling-tile `[owner_beg, owner_end]`, `tile_id < total_tiles` before `group_size_m`,
    `ag_stream.wait_stream(current_stream)`, zero `cuStreamWriteValue32`).
 4. Every anchor and theorem name in `REPORT.md` matches `Kernels.lean`, `Contract.lean`,

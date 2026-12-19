@@ -88,6 +88,7 @@ DERIVED_SOURCES = {
     'bench/examples/VectorAdd': ('VectorAdd.py', 'Kernels.lean'),
     'experiments/interp_gpu/deepep_v1': ('*.patch', 'combine-cta.cu'),
     'bench/dist/tutorials/T07': ('07-overlapping-allgather-gemm.py', '07-overlapping-allgather-gemm-fixed.py', 'Kernels.lean', 'K17.lean'),
+    'bench/tilelang/overlap/allgather_gemm': ('example_allgather_gemm_overlapped.py', 'example_allgather_gemm_overlapped_fixed.py', 'Kernels.lean', 'Contract.lean'),
     'experiments/interp_gpu/smoke': ('kernels.py',),
     'experiments/interp_gpu/litmus/triton_dist': ('Kernels.lean',),
     'experiments/floating_point/value_validation/fp4_unscaled/reference': ('original.py', 'original_jit.py'),
@@ -158,7 +159,8 @@ def check_source_header(source, path, record):
             or (path.parent in {Path('bench/dist/tutorials/T01'), Path('bench/dist/tutorials/T03'),
                                 Path('bench/dist/tutorials/T04'), Path('bench/dist/tutorials/T05'),
                                 Path('bench/dist/moe/all_to_all_vdev_2d_offset'),
-                                Path('bench/dist/moe/all_to_all_single_2d')}
+                                Path('bench/dist/moe/all_to_all_single_2d'),
+                                Path('bench/tilelang/overlap/allgather_gemm')}
                 and path.suffix == '.py' and path.name != 'check_sources.py')
             or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')
