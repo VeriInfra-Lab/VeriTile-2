@@ -1243,3 +1243,35 @@ globs = ["bench.equiv.cross_frontend_gemm_softmax.+"]
 [[lean_lib]]
 name = "TileScaleAllGatherGemm"
 globs = ["bench.tilelang.overlap.allgather_gemm.+"]
+
+[[lean_lib]]
+name = "TileScaleGemmReduceScatterProof"
+globs = ["bench.tilelang.overlap.gemm_reducescatter_proof.+"]
+
+[[lean_lib]]
+name = "TileLangRowReductions"
+globs = ["bench.tilelang.examples.reduce.+"]
+
+[[lean_lib]]
+name = "TileLangSoftmaxExamples"
+globs = ["bench.tilelang.examples.softmax.+"]
+
+[[lean_lib]]
+name = "TileScaleAllGatherGemmProof"
+globs = ["bench.tilelang.overlap.allgather_gemm_proof.+"]
+
+[[lean_lib]]
+name = "TileScaleMoeReduceAR"
+globs = ["bench.tilelang.moe.moe_reduce_ar.+"]
+
+[[lean_lib]]
+name = "EquivMoeReduceAR"
+globs = ["bench.equiv.moe_reduce_ar.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllVdev2DOffsetInterNode"
+globs = ["bench.tilelang.moe.all_to_all_vdev_2d_offset_inter_node.+"]
+
+[[lean_lib]]
+name = "EquivMoeVdev2DOffsetInterNode"
+globs = ["bench.equiv.moe_vdev_2d_offset_inter_node.+"]
