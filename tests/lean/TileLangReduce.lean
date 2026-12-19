@@ -454,11 +454,13 @@ theorem call_unresolved :
 #print_trust_assumptions run_sum_M
 
 
-/-! ## #2275. Unsigned candidate for A5.5 max reads and writes
+/-! ## #2275. Unsigned candidate for A5.5 reduction and scan writes
 
 For a nonempty FP32 row without NaNs, a typed bottom denotes −∞. An outer
 `none` refuses an invalid read before any value can be written. The signed
-contract still uses `reduceValue` and does not make this distinction. -/
+contracts still use total value functions. The candidate guards every
+reduction and scan so that a mismatch cannot be stored as a typed bottom
+and subsequently consumed as a legal masked input. -/
 namespace MaxCandidate
 noncomputable section
 
@@ -481,43 +483,75 @@ private def operands (src dst : Expr.Region) (dim : Nat) (clear : Bool)
 
 def value (kind : ReduceKind) (src dst : Expr.Region) (dim : Nat) (clear : Bool)
     (f : Addr → MemCell) (o : List Nat) : Option MemCell :=
-  if kind = .max then
-    (operands src dst dim clear f o).map fun (dd, x, xs) => floatCell dd (xs.foldl max x)
-  else some (reduceValue kind src dst dim clear f o)
+  (operands src dst dim clear f o).map fun (dd, x, xs) =>
+    if kind = .max then floatCell dd (xs.foldl max x)
+    else reduceValue kind src dst dim clear f o
 
 theorem unchanged (kind : ReduceKind) (h : kind ≠ .max) (src dst : Expr.Region)
-    (dim : Nat) (clear : Bool) (f : Addr → MemCell) (o : List Nat) :
+    (dim : Nat) (clear : Bool) (f : Addr → MemCell) (o : List Nat)
+    (ht : (operands src dst dim clear f o).isSome) :
     value kind src dst dim clear f o = some (reduceValue kind src dst dim clear f o) := by
-  simp [value, h]
+  obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp ht
+  simp [value, h, hv]
 
-/-- The extra premise for max concerns reads only, before computing any maxima. -/
+/-- Every kind checks all reads before writing any output. -/
 def typedInputs (src dst : Expr.Region) (dim : Nat) (clear : Bool) (f : Addr → MemCell) : Bool :=
   (Expr.indices dst.extents).all fun o => (operands src dst dim clear f o).isSome
 
-def contract (a : Agent) (src dst : Expr.Region) (dim : Nat) (clear : Bool) : Contract where
+def contract (kind : ReduceKind) (a : Agent) (src dst : Expr.Region) (dim : Nat) (clear : Bool) : Contract where
   agent := a
   pre σ := ReduceOk a src dst dim ∧ typedInputs src dst dim clear σ.cell
   reads _ := reduceReads src dst dim clear
   writes _ := regionCells dst
   effect σ := overlay σ (regionCells dst) fun p =>
-    ((pointIndex? dst p).bind (value .max src dst dim clear σ.cell)).getD (σ.cell p)
+    ((pointIndex? dst p).bind (value kind src dst dim clear σ.cell)).getD (σ.cell p)
 
-theorem run_isSome (a : Agent) (src dst : Expr.Region) (dim : Nat) (clear : Bool) (σ : DistState) :
-    ((contract a src dst dim clear).run σ).isSome ↔
+theorem run_isSome (kind : ReduceKind) (a : Agent) (src dst : Expr.Region) (dim : Nat) (clear : Bool) (σ : DistState) :
+    ((contract kind a src dst dim clear).run σ).isSome ↔
       ReduceOk a src dst dim ∧ typedInputs src dst dim clear σ.cell := by
   simp [Contract.run, contract]
 
 /-- No successful call can use the fallback in the overlay, even on a masked row. -/
-theorem readback {a : Agent} {src dst : Expr.Region} {dim : Nat} {clear : Bool} {σ σ' : DistState}
-    (h : (contract a src dst dim clear).run σ = some σ')
+theorem readback {kind : ReduceKind} {a : Agent} {src dst : Expr.Region} {dim : Nat} {clear : Bool} {σ σ' : DistState}
+    (h : (contract kind a src dst dim clear).run σ = some σ')
     {o : List Nat} (ho : o ∈ Expr.indices dst.extents) :
-    value .max src dst dim clear σ.cell o = some (σ'.cell (dst.pointAddr o)) := by
-  obtain ⟨⟨hok, ht⟩, rfl⟩ := (contract a src dst dim clear).run_eq_some_iff.mp h
+    value kind src dst dim clear σ.cell o = some (σ'.cell (dst.pointAddr o)) := by
+  obtain ⟨⟨hok, ht⟩, rfl⟩ := (contract kind a src dst dim clear).run_eq_some_iff.mp h
   have hv := List.all_eq_true.mp ht o ho
   simp only [contract, overlay_cell_of_mem σ _
     (show dst.pointAddr o ∈ regionCells dst from ⟨o, ho, rfl⟩),
     pointIndex?_pointAddr hok.2.2.2.2.2.2.2.2.2 ho, Option.bind_some]
   cases he : operands src dst dim clear σ.cell o <;> simp [value, he] at hv ⊢
+
+/-- Check exactly the scan's inclusive read footprint. The guarded scan
+uses the signed effect unchanged, including for a reverse or in-place scan. -/
+def scanTyped (src dst : Expr.Region) (dim : Nat) (reverse : Bool) (f : Addr → MemCell) : Bool :=
+  (Expr.indices dst.extents).all fun o =>
+    (cumsumOrder (src.extents.getD dim 0) (o.getD dim 0) reverse).all fun j =>
+      ((f (src.pointAddr (o.set dim j))).readAs src.dtype).isSome
+
+def scan (a : Agent) (src dst : Expr.Region) (dim : Nat) (reverse : Bool) : Contract where
+  agent := a
+  pre σ := CumsumOk a src dst dim ∧ scanTyped src dst dim reverse σ.cell
+  reads _ := cumsumReads src dst dim reverse
+  writes _ := regionCells dst
+  effect := (cumsumContract a src dst dim reverse).effect
+
+theorem scan_run (a : Agent) (src dst : Expr.Region) (dim : Nat) (reverse : Bool) (σ : DistState) :
+    (scan a src dst dim reverse).run σ =
+      if scanTyped src dst dim reverse σ.cell then (cumsumContract a src dst dim reverse).run σ
+      else none := by
+  by_cases h : scanTyped src dst dim reverse σ.cell <;>
+    simp [Contract.run, scan, h, cumsumContract, writeContract]
+
+theorem scan_readback {a : Agent} {src dst : Expr.Region} {dim : Nat} {reverse : Bool}
+    {σ σ' : DistState} (h : (scan a src dst dim reverse).run σ = some σ')
+    {o : List Nat} (ho : o ∈ Expr.indices dst.extents) :
+    σ'.cell (dst.pointAddr o) = cumsumValue src dst dim reverse σ.cell o := by
+  rw [scan_run] at h
+  split at h
+  · exact cumsumContract_read a h ho
+  · contradiction
 
 private def pair := frag "pair" [⟨2, 1⟩]
 private def cells (a b old : MemCell) (p : Addr) : MemCell :=
@@ -557,26 +591,26 @@ theorem finite :
 private def state (a b old : MemCell) : DistState := { σ₀ with cell := cells a b old }
 
 /-- A wrong old dtype is irrelevant when clearing. Read back the actual written cell. -/
-theorem writeMixed : ∃ σ', (contract agent pair S 0 true).run (state negInf negThree invalid) =
+theorem writeMixed : ∃ σ', (contract .max agent pair S 0 true).run (state negInf negThree invalid) =
     some σ' ∧ σ'.cell (S.pointAddr []) = negThree := by
-  have h := (contract agent pair S 0 true).run_eq_some_of_pre
+  have h := (contract .max agent pair S 0 true).run_eq_some_of_pre
     (σ := state negInf negThree invalid) ⟨by decide, rfl⟩
   exact ⟨_, h, Option.some.inj ((readback h (o := []) (by decide)).symm.trans mixed.1)⟩
 
-theorem writeMasked : ∃ σ', (contract agent pair S 0 true).run (state negInf negInf invalid) =
+theorem writeMasked : ∃ σ', (contract .max agent pair S 0 true).run (state negInf negInf invalid) =
     some σ' ∧ σ'.cell (S.pointAddr []) = negInf := by
-  have h := (contract agent pair S 0 true).run_eq_some_of_pre
+  have h := (contract .max agent pair S 0 true).run_eq_some_of_pre
     (σ := state negInf negInf invalid) ⟨by decide, rfl⟩
   exact ⟨_, h, Option.some.inj ((readback h (o := []) (by decide)).symm.trans allMasked)⟩
 
 theorem refuseSeed :
-    (contract agent pair S 0 false).run (state negInf negThree invalid) = none := by rfl
+    (contract .max agent pair S 0 false).run (state negInf negThree invalid) = none := by rfl
 
 /-- Same shape as the rejection below, with two valid rows. -/
-theorem writeBoth : ∃ σ', (contract agent M R 1 true).run
+theorem writeBoth : ∃ σ', (contract .max agent M R 1 true).run
     { σ₀ with cell := fun p => if p.offset = 5 then negThree else negInf } = some σ' ∧
     σ'.cell (R.pointAddr [0]) = negInf ∧ σ'.cell (R.pointAddr [1]) = negThree := by
-  have h := (contract agent M R 1 true).run_eq_some_of_pre
+  have h := (contract .max agent M R 1 true).run_eq_some_of_pre
     (σ := { σ₀ with cell := fun p => if p.offset = 5 then negThree else negInf }) ⟨by decide, rfl⟩
   refine ⟨_, h, ?_, ?_⟩
   · exact Option.some.inj (readback h (o := [0]) (by decide)).symm
@@ -585,9 +619,78 @@ theorem writeBoth : ∃ σ', (contract agent M R 1 true).run
 /-- Only the last input of the second row has the wrong dtype. Even the valid
 first row cannot be committed on its own. -/
 theorem refuseLast :
-    (contract agent M R 1 true).run
+    (contract .max agent M R 1 true).run
       { σ₀ with cell := fun p => if p.offset = 5 then invalid else negInf } = none := by rfl
 
+theorem writeReversed : ∃ σ', (contract .max agent pair S 0 true).run
+    (state negThree negInf invalid) = some σ' ∧ σ'.cell (S.pointAddr []) = negThree := by
+  have h := (contract .max agent pair S 0 true).run_eq_some_of_pre
+    (σ := state negThree negInf invalid) ⟨by decide, rfl⟩
+  exact ⟨_, h, Option.some.inj ((readback h (o := []) (by decide)).symm.trans mixed.2)⟩
+
+theorem refuseFirst :
+    (contract .max agent pair S 0 true).run (state invalid negThree invalid) = none := by rfl
+
+/-- Before guarding the other writers, both of these mismatches become a typed bottom. -/
+theorem oldBypass :
+    reduceValue .sum pair S 0 true (cells invalid negThree invalid) [] = negInf ∧
+    reduceValue .min pair S 0 true (cells invalid negThree invalid) [] = negInf := ⟨rfl, rfl⟩
+
+theorem bypassSum :
+    value .sum pair S 0 true (cells invalid negThree invalid) [] = none ∧
+    (contract .sum agent pair S 0 true).run (state invalid negThree invalid) = none :=
+  ⟨rfl, rfl⟩
+
+theorem bypassMin :
+    value .min pair S 0 true (cells invalid negThree invalid) [] = none ∧
+    (contract .min agent pair S 0 true).run (state invalid negThree invalid) = none :=
+  ⟨rfl, rfl⟩
+
+/-- One column per row. The first writer would convert the bad first input
+to bottom, leaving a finite second lane for the downstream maximum. -/
+private def column := frag "column" [⟨2, 1⟩, ⟨1, 1⟩]
+
+theorem bypassMax (kind : ReduceKind) :
+    ((contract kind agent column R 1 true).run (state invalid negThree invalid)).bind
+      (contract .max agent R S 0 true).run = none := by rfl
+
+theorem refuseOld (kind : ReduceKind) :
+    (contract kind agent pair S 0 false).run (state negThree negThree invalid) = none := by rfl
+
+theorem bypassScan :
+    ((scan agent pair R 0 false).run (state invalid negThree invalid)).bind
+      (contract .max agent R S 0 true).run = none ∧
+    ((scan agent pair R 0 true).run (state negThree invalid invalid)).bind
+      (contract .max agent R S 0 true).run = none := ⟨rfl, rfl⟩
+
+theorem validScan : ∃ σ', (scan agent pair R 0 true).run (state negInf negThree invalid) =
+    some σ' ∧ σ'.cell (R.pointAddr [1]) = negThree := by
+  have h := (scan agent pair R 0 true).run_eq_some_of_pre
+    (σ := state negInf negThree invalid) ⟨by decide, rfl⟩
+  exact ⟨_, h, scan_readback h (o := [1]) (by decide)⟩
+
+theorem validSum : ∃ σ', (contract .sum agent pair S 0 true).run (state negThree negThree invalid) =
+    some σ' ∧ σ'.cell (S.pointAddr []) = floatCell .fp32 (some (-6)) := by
+  have h := (contract .sum agent pair S 0 true).run_eq_some_of_pre
+    (σ := state negThree negThree invalid) ⟨by decide, rfl⟩
+  refine ⟨_, h, ?_⟩
+  have eq := readback h (o := []) (by decide)
+  change some (floatCell .fp32 (some ((-3 : ℝ) + -3))) = _ at eq
+  norm_num at eq
+  exact eq.symm
+
+#axiomsClean scan_run
+#axiomsClean scan_readback
+#axiomsClean writeReversed
+#axiomsClean refuseFirst
+#axiomsClean oldBypass
+#axiomsClean bypassSum
+#axiomsClean bypassMin
+#axiomsClean bypassMax
+#axiomsClean refuseOld
+#axiomsClean bypassScan
+#axiomsClean validScan
+#axiomsClean validSum
 #axiomsClean run_isSome
 #axiomsClean readback
 #axiomsClean writeMixed
