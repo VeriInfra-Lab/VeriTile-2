@@ -158,6 +158,23 @@ def tilescale_deepep(test, work):
     return ['bash', '-c', '\n'.join(script), sys.executable, '-m', 'gpurun', '_rank', str(work)]
 
 
+TILESCALE = 'tilescale'
+
+
+def tilescale(test, work):
+    """Launch local TileScale 71e71457 ranks on one host via torch.distributed.run."""
+    ranks = test['ranks']
+    script = (
+        'import os, sys; '
+        'os.environ["TILELANG_USE_DISTRIBUTED"] = "1"; '
+        'os.environ.pop("TILELANG_USE_NVSHMEM", None); '
+        'os.execv(sys.executable, [sys.executable, "-m", "torch.distributed.run", '
+        f'"--standalone", "--nproc-per-node={ranks}", "--max-restarts=0", '
+        '"--module", "gpurun", "_rank", sys.argv[1]])'
+    )
+    return [sys.executable, '-c', script, str(work)]
+
+
 def tilescale_a07(test, work):
     """The TileScale 71e71457 request has its own host launcher."""
     script = Path(__file__).resolve().parents[2] / 'experiments/interp_gpu/batches/tilescale-mutants-001/launcher.py'
@@ -174,7 +191,7 @@ def mock(test, work):
 
 
 LAUNCHERS = {'triton-dist': triton_dist, LOGICAL: logical_nodes, DEEPEP: tilescale_deepep,
-             'tilescale-a07': tilescale_a07, 'mock': mock}
+             TILESCALE: tilescale, 'tilescale-a07': tilescale_a07, 'mock': mock}
 
 
 def mock_torchrun(ranks, work):
@@ -207,6 +224,11 @@ def check_request(batch):
                 test['ranks'] != 2 or test['frontend'] != 'tilescale'
                 or batch['requires'].get('env') != 'tilescale' or batch['requires'].get('gpus') != 2):
             raise ValueError(where + 'A07 needs two ranks in the tilescale environment')
+        if test['launcher'] == TILESCALE and (
+                test['frontend'] != 'tilescale'
+                or batch['requires'].get('env') != 'tilescale'
+                or batch['requires'].get('gpus', 0) < test['ranks']):
+            raise ValueError(where + 'tilescale launcher needs frontend tilescale, env tilescale, and enough GPUs')
         logical = test.get('logical_nodes')
         if test['launcher'] != LOGICAL and logical is not None:
             raise ValueError(where + f'logical_nodes needs the launcher {LOGICAL!r}')
