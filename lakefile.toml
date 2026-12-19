@@ -1242,6 +1242,10 @@ name = "TileScaleAllToAllSingle2D"
 globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
 
 [[lean_lib]]
+name = "TileScaleGroupGemm"
+globs = ["bench.tilelang.moe.allgather_group_gemm.+"]
+
+[[lean_lib]]
 name = "TileScaleAllToAllSingle2DProof"
 globs = ["bench.tilelang.moe.all_to_all_single_2d_proof.+"]
 
