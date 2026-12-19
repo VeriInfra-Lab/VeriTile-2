@@ -453,4 +453,79 @@ theorem call_unresolved :
 #print_trust_assumptions VeriTile.TileLang.Ops.reduceContract_sound
 #print_trust_assumptions run_sum_M
 
+
+/-! ## #2275. Unsigned candidate for the A5.5 value boundary
+
+For a nonempty FP32 row without NaNs, a typed bottom denotes −∞. An outer
+`none` refuses an invalid read before any value can be written. The signed
+contract still uses `reduceValue` and does not make this distinction. -/
+namespace MaxCandidate
+noncomputable section
+
+private def read (d : FloatDType) (x : MemCell) : Option (WithBot ℝ) :=
+  (x.readAs d.toTileDType).map d.toWithBot
+
+def value (kind : ReduceKind) (src dst : Expr.Region) (dim : Nat) (clear : Bool)
+    (f : Addr → MemCell) (o : List Nat) : Option MemCell := do
+  if kind != .max then return reduceValue kind src dst dim clear f o
+  let ds ← floatDType? src.dtype
+  let dd ← floatDType? dst.dtype
+  let inputs ← (List.range (src.extents.getD dim 0)).mapM fun j =>
+    read ds (f (src.pointAddr (reduceSrcIdx src dst dim o j)))
+  let x :: xs := inputs | none
+  let result := xs.foldl max x
+  if clear then return floatCell dd result
+  let old ← read dd (f (dst.pointAddr o))
+  return floatCell dd (max old result)
+
+theorem unchanged (kind : ReduceKind) (h : kind ≠ .max) (src dst : Expr.Region)
+    (dim : Nat) (clear : Bool) (f : Addr → MemCell) (o : List Nat) :
+    value kind src dst dim clear f o = some (reduceValue kind src dst dim clear f o) := by
+  simp [value, h]
+
+private def pair := frag "pair" [⟨2, 1⟩]
+private def cells (a b old : MemCell) (p : Addr) : MemCell :=
+  if p.region.name = "S" then old else if p.offset = 0 then a else b
+
+private def row (a b old : MemCell) (clear : Bool := true) :=
+  value .max pair S 0 clear (cells a b old) []
+
+private def negInf := floatCell .fp32 ⊥
+private def negThree := floatCell .fp32 (some (-3))
+private def invalid := floatCell .fp16 (some 9)
+
+/-- The signed input projection has already erased the distinction before the fold. -/
+theorem collision :
+    reduceInputs pair S 0 (cells negInf negThree invalid) [] =
+      reduceInputs pair S 0 (cells invalid negThree invalid) [] := rfl
+
+theorem mixed : row negInf negThree invalid = some negThree ∧
+    row negThree negInf invalid = some negThree := by constructor <;> rfl
+
+theorem allMasked : row negInf negInf invalid = some negInf := by rfl
+
+theorem wrongDtype : row invalid negThree negInf = none ∧
+    row negThree invalid negInf = none := by constructor <;> rfl
+
+theorem accumulate : row negInf negThree invalid false = none ∧
+    row negInf negThree negInf false = some negThree ∧
+    row negInf negInf negThree false = some negThree := by
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem finite :
+    row negThree (floatCell .fp32 (some (-4))) invalid = some negThree := by
+  change some (floatCell .fp32 (max (↑(-3 : ℝ) : WithBot ℝ) ↑(-4 : ℝ))) = _
+  rw [max_eq_left (WithBot.coe_le_coe.mpr (by norm_num : (-4 : ℝ) ≤ -3))]
+  rfl
+
+#axiomsClean collision
+#axiomsClean finite
+#axiomsClean unchanged
+#axiomsClean mixed
+#axiomsClean allMasked
+#axiomsClean wrongDtype
+#axiomsClean accumulate
+end
+end MaxCandidate
+
 end TileLangReduceTests
