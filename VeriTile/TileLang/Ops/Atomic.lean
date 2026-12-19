@@ -4,7 +4,10 @@ import VeriTile.TileLang.Ops.Reduce
 /-! A5.6 (#100). `T.atomic_add`, `T.atomic_max`, `T.atomic_min`, `T.atomic_load` and
 `T.atomic_store` on one resolved cell, mapped to the S2 scoped atomic pattern.
 
-UNSIGNED: the declarations of this file come back for signature with #100.
+Signed by the owner on 2026-12-19 (A5.6, #100, owner list 52 item 8): the theorems whose
+docstrings begin "Signed", and the definitions in their definition closure (docstrings
+beginning "Frozen"). Not signed: `atomicLoad`, `atomicStore` and the lemmas without a "Signed"
+docstring.
 
 An atomic is not a `Contract` (a sequential segment): it is one S3 event of the calling agent
 (`Emission`), an atomic access of the cell at `gpu` scope. The scheduler of the distributed
@@ -34,30 +37,30 @@ namespace VeriTile.TileLang.Ops
 open Lean VeriTile.Dist
 open VeriTile.Triton (MemCell TileDType)
 
-/-- UNSIGNED. The read-modify-write atomics. -/
+/-- Frozen (A5.6, #100). The read-modify-write atomics. -/
 inductive AtomicKind where
   | add | max | min
   deriving DecidableEq, Repr
 
-/-- UNSIGNED. The operation of an atomic kind on reals. -/
+/-- Frozen (A5.6, #100). The operation of an atomic kind on reals. -/
 noncomputable def AtomicKind.realOp : AtomicKind → ℝ → ℝ → ℝ
   | .add => (· + ·)
   | .max => Max.max
   | .min => Min.min
 
-/-- UNSIGNED. The operation of an atomic kind on integers. -/
+/-- Frozen (A5.6, #100). The operation of an atomic kind on integers. -/
 def AtomicKind.intOp : AtomicKind → Int → Int → Int
   | .add => (· + ·)
   | .max => Max.max
   | .min => Min.min
 
-/-- UNSIGNED. The operation of an atomic kind on naturals. -/
+/-- Frozen (A5.6, #100). The operation of an atomic kind on naturals. -/
 def AtomicKind.natOp : AtomicKind → Nat → Nat → Nat
   | .add => (· + ·)
   | .max => Max.max
   | .min => Min.min
 
-/-- UNSIGNED. The new cell an atomic of kind `k` with operand `v` makes of the old cell, at the
+/-- Frozen (A5.6, #100). The new cell an atomic of kind `k` with operand `v` makes of the old cell, at the
 operand's dtype. A floating cell of another dtype reads as `⊥`; an integer cell of another
 dtype reads as 0. -/
 noncomputable def AtomicKind.apply (k : AtomicKind) (v old : MemCell) : MemCell :=
@@ -67,16 +70,16 @@ noncomputable def AtomicKind.apply (k : AtomicKind) (v old : MemCell) : MemCell 
   | none, ⟨.nat, b⟩ => .of .nat (k.natOp ((old.readAs .nat).getD 0) b)
   | none, _ => old
 
-/-- UNSIGNED. The dtypes an atomic read-modify-write admits. -/
+/-- Frozen (A5.6, #100). The dtypes an atomic read-modify-write admits. -/
 def atomicDType : TileDType → Bool
   | .int | .nat => true
   | d => (floatDType? d).isSome
 
-/-- UNSIGNED. The memory-order names the pinned frontend accepts (`_MEMORY_ORDER_ID_MAP`). -/
+/-- Frozen (A5.6, #100). The memory-order names the pinned frontend accepts (`_MEMORY_ORDER_ID_MAP`). -/
 def memoryOrderNames : List String :=
   ["relaxed", "consume", "acquire", "release", "acq_rel", "seq_cst"]
 
-/-- UNSIGNED. The event of `T.atomic_<k>(dst, value, memory_order)` on the resolved cell `p`
+/-- Frozen (A5.6, #100). The event of `T.atomic_<k>(dst, value, memory_order)` on the resolved cell `p`
 by `agent`: an atomic update at `gpu` scope, relaxed. -/
 noncomputable def atomicRMW (k : AtomicKind) (agent : Agent) (p : Addr) (value : MemCell)
     (order : Option String) : Option Emission := do
@@ -104,7 +107,7 @@ def atomicStore (agent : Agent) (p : Addr) (value : MemCell) (order : Option Str
 
 /-! ## Statements -/
 
-/-- An admitted atomic read-modify-write is an atomic update of its cell at `gpu` scope,
+/-- Signed (A5.6, #100). An admitted atomic read-modify-write is an atomic update of its cell at `gpu` scope,
 relaxed, that applies its operation to the old value. -/
 theorem atomicRMW_eq (k : AtomicKind) (agent : Agent) (p : Addr) {value : MemCell}
     {order : Option String} (h : (order.all memoryOrderNames.contains && atomicDType value.1) = true) :
@@ -112,13 +115,13 @@ theorem atomicRMW_eq (k : AtomicKind) (agent : Agent) (p : Addr) {value : MemCel
       some ⟨agent, .access .update p (.atomic .gpu .relaxed), .update (k.apply value)⟩ := by
   simp only [atomicRMW, h]; rfl
 
-/-- An unknown memory-order name, or a boolean or pointer operand, produces no event. -/
+/-- Signed (A5.6, #100). An unknown memory-order name, or a boolean or pointer operand, produces no event. -/
 theorem atomicRMW_eq_none (k : AtomicKind) (agent : Agent) (p : Addr) {value : MemCell}
     {order : Option String} (h : (order.all memoryOrderNames.contains && atomicDType value.1) = false) :
     atomicRMW k agent p value order = none := by
   simp only [atomicRMW, h]; rfl
 
-/-- Two atomic adds of naturals commute: their final cell does not depend on their order. -/
+/-- Signed (A5.6, #100). Two atomic adds of naturals commute: their final cell does not depend on their order. -/
 theorem AtomicKind.add_comm_nat (a b : Nat) (old : MemCell) :
     AtomicKind.add.apply (.of .nat b) (AtomicKind.add.apply (.of .nat a) old) =
       AtomicKind.add.apply (.of .nat a) (AtomicKind.add.apply (.of .nat b) old) := by
