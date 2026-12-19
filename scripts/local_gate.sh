@@ -186,6 +186,8 @@ else
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"
             "python3 -B bench/nanogpt/residual/tilelang/test_residual.py --self-test"
+            "python3 -B bench/nanogpt/layernorm/tilelang/check_correspondence.py --self-test"
+            "python3 -B bench/nanogpt/layernorm/tilelang/test_kernels.py"
             "${commands[@]}")
   for command in "${commands[@]}"; do pooled["$command"]=1; done
   # A pooled check that wrote a file, or a probe that left one behind, fails here (#1456).
