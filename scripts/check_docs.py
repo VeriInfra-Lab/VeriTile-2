@@ -99,6 +99,7 @@ DERIVED_SOURCES = {
     'VeriTile/Triton/DSL': ('UniformJitFunctions.lean',),
     'VeriTile/Triton/Random': ('Philox.lean',),
     'scripts/fixtures/tilelang_roots': ('*.py.txt',),
+    'bench/tilelang/overlap/gemm_reducescatter': ('Kernels.lean',),
     'tests/lean': ('PhiloxRandom.lean', 'TileLangPinnedRoots.lean'),
     'site/src/lib': ('vector-add-record.json',),
     # Files imported by the A2 registry. Family A1 uses its own source check.

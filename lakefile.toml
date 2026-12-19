@@ -760,6 +760,7 @@ globs = [
   "tests.lean.dist.CountMonotoneVacuous",
   "tests.lean.dist.NonWordObservation",
   "tests.lean.dist.FetchAddObservation",
+  "tests.lean.dist.CanonicalRefutations",
   "tests.lean.dist.ReductionOrderPrototype",
   "tests.lean.dist.StepCommAbstractWriter",
   "tests.lean.dist.StepCommUnreachableStart",
@@ -1260,3 +1261,7 @@ globs = ["bench.tilelang.examples.elementwise.+"]
 [[lean_lib]]
 name = "TileLangFusedMoE"
 globs = ["bench.tilelang.fusedmoe.+"]
+
+[[lean_lib]]
+name = "TileScaleGemmReduceScatter"
+globs = ["bench.tilelang.overlap.gemm_reducescatter.+"]
