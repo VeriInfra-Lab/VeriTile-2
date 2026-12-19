@@ -7,6 +7,7 @@ removes them again; do not run it while another build uses this checkout.
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 from pathlib import Path
@@ -28,6 +29,32 @@ SORRY = 'theorem veritileGateProbe (n : Nat) : n + 0 = n := sorry\n'
 TERM_BOUND = float(os.environ.get('VERITILE_TEST_TERM_BOUND', '60'))
 # Stub replays and orphans run this long unless stopped: past the start wait, the gate's own run and the bound.
 LINGER = f'{3 * TERM_BOUND + 60:g}'
+
+
+def lakefile_target_kinds(text):
+    """Return `(lean_libs, lean_exes)` name sets declared in a `lakefile.toml`."""
+    libs, exes, section = set(), set(), None
+    for raw in text.splitlines():
+        line = raw.split('#', 1)[0].strip()
+        if line.startswith('['):
+            section = line
+            continue
+        if section not in ('[[lean_lib]]', '[[lean_exe]]'):
+            continue
+        match = re.match(r'^name\s*=\s*"([^"]+)"$', line)
+        if match:
+            (libs if section == '[[lean_lib]]' else exes).add(match.group(1))
+    return libs, exes
+
+
+def gate_library_targets(targets, lakefile_text):
+    """Return sorted dotless `lean_lib` targets to query for `:modules`, skipping `lean_exe` targets."""
+    libs, exes = lakefile_target_kinds(lakefile_text)
+    dotless = sorted(target for target in targets if '.' not in target)
+    unknown = [target for target in dotless if target not in libs and target not in exes]
+    if unknown:
+        raise AssertionError(f'undeclared dotless Lake target(s) in local_gate.sh: {unknown}')
+    return [target for target in dotless if target in libs]
 
 
 def state(pid):
@@ -390,6 +417,27 @@ class ForkTargetGates(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn('\tusesStub\tvia VeriTile/Staging/Dist/JudgmentSpec.lean\tVeriTile.Dist.', rejected.stderr)
 
+    def test_gate_library_query_skips_lean_exe_targets(self):
+        sample = (
+            '[[lean_lib]]\nname = "SampleLib"\n'
+            '[[lean_exe]]\nname = "sample-exe"\nroot = "tests.lean.SampleMain"\n'
+        )
+        self.assertEqual(
+            gate_library_targets({'SampleLib', 'sample-exe', 'tests.lean.Mod'}, sample),
+            ['SampleLib'],
+        )
+        with self.assertRaises(AssertionError):
+            gate_library_targets({'SampleLib', 'undeclared-target'}, sample)
+        real = (ROOT / 'lakefile.toml').read_text(encoding='utf-8')
+        libs, exes = lakefile_target_kinds(real)
+        self.assertIn('FinalRegressions', libs)
+        self.assertIn('v3-interp-refs', exes)
+        self.assertIn('veritile-run', exes)
+        self.assertEqual(
+            gate_library_targets({'FinalRegressions', 'v3-interp-refs', 'veritile-run'}, real),
+            ['FinalRegressions'],
+        )
+
     def test_gate_audits_every_test_module_it_builds_or_runs(self):
         commands = subprocess.run(['bash', str(ROOT / 'scripts/local_gate.sh'), '--list'], cwd=ROOT,
                                   text=True, capture_output=True, check=True).stdout.splitlines()
@@ -400,7 +448,8 @@ class ForkTargetGates(unittest.TestCase):
         targets = {target for command in commands[:audits[0]] if command.startswith('lake build ')
                    for target in command.split()[2:]}
         # Library targets build their members: ask Lake for them, independently of registered_lean_modules.py.
-        libraries = sorted(target for target in targets if '.' not in target)
+        # Executable targets (`[[lean_exe]]`, e.g. `v3-interp-refs`) have no `:modules` facet and are skipped.
+        libraries = gate_library_targets(targets, (ROOT / 'lakefile.toml').read_text(encoding='utf-8'))
         query = subprocess.run(['lake', 'query', '--json', *(f'{name}:modules' for name in libraries)],
                                cwd=ROOT, text=True, capture_output=True, check=True).stdout.splitlines()
         built = targets.union(*(json.loads(line) for line in query))
