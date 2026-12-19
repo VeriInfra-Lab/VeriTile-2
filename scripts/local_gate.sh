@@ -625,6 +625,8 @@ else
   commands+=("lake build TileScaleGroupGemm")
   commands+=("lake build TileScaleAllToAllVdev2DOffsetProof")
   commands+=("lake build EquivMoeVdev2DOffset")
+  commands+=("lake build TileScaleGroupGemmProof")
+  commands+=("lake build EquivMoeAllgatherGroupGemm")
   commands+=("lake build TileScaleDeepEPV1")
   commands+=("lake build DistLitmusGpu")
   commands+=("lake build TileScaleMoeReduceRSProof")
