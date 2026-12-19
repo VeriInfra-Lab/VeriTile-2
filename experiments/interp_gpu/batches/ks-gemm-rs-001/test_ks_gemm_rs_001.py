@@ -35,6 +35,13 @@ def _dump(path, data):
     path.write_text(json.dumps(data))
 
 
+def _corrupt_fp16(val):
+    """Perturb an fp16 scalar far outside `1e-2 + 1e-2 * |val|` while remaining finite."""
+    x = float(val)
+    delta = max(4.0, abs(x) * 0.5)
+    return x - delta if x > 1000.0 else x + delta
+
+
 def _make_bundle(root, *, corrupt_test=None, flaky_test=None, compile_err_test=None, refs_cache=None):
     batch = harness_request()
     manifest = {k: batch[k] for k in ('protocol', 'batch_id', 'mode')}
@@ -71,9 +78,9 @@ def _make_bundle(root, *, corrupt_test=None, flaky_test=None, compile_err_test=N
                     (work / f'rank{r}.exit').write_text('0')
                     out_t = refs[r]
                     if (tid == corrupt_test and r == 0) or (tid == flaky_test and r == 0 and rep == 1):
-                        # Flip first fp16 element by +1.0 to create a deterministic mismatch.
+                        # Perturb first fp16 element outside tolerance to create a deterministic mismatch.
                         vals = list(struct.unpack(f'<{len(out_t.data) // 2}e', out_t.data))
-                        vals[0] = float(vals[0]) + 4.0
+                        vals[0] = _corrupt_fp16(vals[0])
                         out_t = tensorfile.Tensor('fp16', out_t.shape, struct.pack(f'<{len(vals)}e', *vals))
                     topo_t = tensorfile.Tensor('int32', (4,), struct.pack('<4i', r, 2, 1, mode_code))
                     for name, tensor in (('output', out_t), ('topology', topo_t)):
@@ -200,6 +207,80 @@ class KSGemmRS001Tests(unittest.TestCase):
             self.assertEqual(report['tests']['gemm_rs/overlapped/boundary']['status'], 'flaky_mismatch')
             self.assertEqual(report['tests']['gemm_rs/overlapped/normal']['status'], 'compile_error')
             self.assertEqual(report['tests']['gemm_rs/two_phase_control/exact']['status'], 'pass')
+
+    def test_reference_matches_lean_witnesses(self):
+        """Tie pure-Python `reference_outputs` to concrete Lean theorem instances.
+
+        References:
+        1. `bench/tilelang/overlap/gemm_reducescatter_proof/Correct.lean:330-352`
+           (`fixture` L330-335, `two_rank_run` L337-352): 2 ranks, `A` on rank `q` is `q + 1`,
+           `B` is `1`, exact reduced-scattered output `3` on both ranks.
+        2. `bench/equiv/gemm_rs_overlap/Concrete.lean:44-54,130-145,153-176`
+           (`concreteA` L44-47, `concreteB` L51-54, `concrete_expected_outputs` L130-145,
+           `concrete_gemm_rs_equiv` L153-176): 4 ranks, `M=4, N=2, K=8`, exact outputs
+           `(98, 126)`, `(122, 158)`, `(146, 190)`, `(170, 222)`.
+        """
+        # 1. Correct.lean:330-352 (`two_rank_run`: 2 ranks -> [3.0] on ranks 0 and 1).
+        a_2r = tensorfile.Tensor('int8', (2, 2, 1), struct.pack('<4b', 1, 1, 2, 2))
+        b_2r = tensorfile.Tensor('int8', (2, 1, 1), struct.pack('<2b', 1, 1))
+        test_2r = {
+            'ranks': 2,
+            'launch': {'M': 2, 'N': 1, 'K': 2, 'input_cast': 'fp16'},
+            'inputs': [
+                {'name': 'A', 'dtype': 'int8', 'shape': [2, 2, 1], 'gen': {'class': 'normal', 'seed': 1}, 'sha256': a_2r.sha256()},
+                {'name': 'B', 'dtype': 'int8', 'shape': [2, 1, 1], 'gen': {'class': 'normal', 'seed': 2}, 'sha256': b_2r.sha256()},
+            ],
+        }
+        with patch.object(reference_outputs.__globals__['gen_inputs'], 'generate', side_effect=[a_2r, b_2r]):
+            out_2r = reference_outputs(test_2r)
+        self.assertEqual(struct.unpack('<1e', out_2r[0].data), (3.0,))
+        self.assertEqual(struct.unpack('<1e', out_2r[1].data), (3.0,))
+
+        # 2. Concrete.lean:44-54,130-145,153-176 (`concreteA`, `concreteB` -> 98..222) in both int8 and fp16 paths.
+        a_flat = [1 + p + r + 2 * k for p in range(4) for r in range(4) for k in range(2)]
+        b_flat = [1 + p + k + c for p in range(4) for k in range(2) for c in range(2)]
+        expected_4r = {0: (98.0, 126.0), 1: (122.0, 158.0), 2: (146.0, 190.0), 3: (170.0, 222.0)}
+        for dtype, fmt, cast_mode in (('int8', 'b', 'fp16'), ('fp16', 'e', 'none')):
+            a_4r = tensorfile.Tensor(dtype, (4, 4, 2), struct.pack(f'<32{fmt}', *a_flat))
+            b_4r = tensorfile.Tensor(dtype, (4, 2, 2), struct.pack(f'<16{fmt}', *b_flat))
+            test_4r = {
+                'ranks': 4,
+                'launch': {'M': 4, 'N': 2, 'K': 8, 'input_cast': cast_mode},
+                'inputs': [
+                    {'name': 'A', 'dtype': dtype, 'shape': [4, 4, 2], 'gen': {'class': 'normal', 'seed': 3}, 'sha256': a_4r.sha256()},
+                    {'name': 'B', 'dtype': dtype, 'shape': [4, 2, 2], 'gen': {'class': 'normal', 'seed': 4}, 'sha256': b_4r.sha256()},
+                ],
+            }
+            with patch.object(reference_outputs.__globals__['gen_inputs'], 'generate', side_effect=[a_4r, b_4r]):
+                out_4r = reference_outputs(test_4r)
+            for r, exp_pair in expected_4r.items():
+                self.assertEqual(struct.unpack('<2e', out_4r[r].data), exp_pair, (cast_mode, r))
+
+    def test_forbidden_outcome_every_test(self):
+        """Corrupting one output on EVERY entry in `batch['tests']` yields `value_mismatch`."""
+        batch = harness_request()
+        seen = set()
+        for test in batch['tests']:
+            tid = test['id']
+            seen.add(tid)
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _make_bundle(root, corrupt_test=tid, refs_cache=self.refs_cache)
+                report = judge_fn(root, COMMIT)
+                self.assertEqual(report['tests'][tid]['status'], 'value_mismatch', tid)
+                self.assertGreater(report['tests'][tid]['mismatch_count'], 0, tid)
+                for other in batch['tests']:
+                    if other['id'] != tid:
+                        self.assertEqual(report['tests'][other['id']]['status'], 'pass', (tid, other['id']))
+        self.assertEqual(
+            seen,
+            {
+                'gemm_rs/overlapped/exact',
+                'gemm_rs/overlapped/normal',
+                'gemm_rs/overlapped/boundary',
+                'gemm_rs/two_phase_control/exact',
+            },
+        )
 
 
 if __name__ == '__main__':

@@ -15,7 +15,11 @@ Protocol-1 distributed GPU request for [K-S.8 (#297)](https://github.com/VeriInf
 | `ag_group_gemm/normal` | `control` | `int32` normal in `[-100, 100]` | Expected `pass` (exact int32 match on `G`, `Ready`, `Y` across 5 repeats). |
 | `ag_group_gemm/boundary` | `control` | `int32` boundary in `[-1000, 1000]` | Expected `pass` (exact int32 match on `G`, `Ready`, `Y` across 5 repeats). |
 | `ag_group_gemm/negative_drop_wait` | `drop_wait` (removes `T.wait_eq`) | `#288` fixture | Observational negative control: stale remote read possible (`numerical_trigger`); `0/5` (`no_trigger`) does not establish race freedom. |
-| `ag_group_gemm/negative_swap_experts` | `swap_experts` (`token = expert`) | `#288` fixture | Expected `pass` on exact swapped reference: `Y` `[4,17]` (rank 0) and `[9,26]` (rank 1), confirming sensitivity to expert routing. |
+| `ag_group_gemm/negative_swap_experts` | `swap_experts` (`token = expert`) | `#288` fixture | Expected `pass` on exact swapped reference: `Y` `[4,17]` (rank 0) and `[9,26]` (rank 1), verifying sensitivity to expert routing. |
+
+## Judge reference provenance
+
+`expected_values` in [judge.py](judge.py) is a **pure-Python re-implementation of the kernel specification** (not derived mechanically from Lean). Its exact fixture outputs are tied by committed unit test (`test_reference_matches_lean_witness` in [test_ks_ag_group_gemm_001.py](test_ks_ag_group_gemm_001.py)) to the Lean witness in [Kernels.lean](../../../../bench/tilelang/moe/allgather_group_gemm/Kernels.lean#L113-L137) (`initial` at lines 113–121, `expected` `y00=7, y01=10, y10=12, y11=19, ready0=1, ready1=1` at lines 129–131, `#guard` at lines 133–135, and negative `#guard`s at lines 136–137).
 
 ## Validation and offline judging
 

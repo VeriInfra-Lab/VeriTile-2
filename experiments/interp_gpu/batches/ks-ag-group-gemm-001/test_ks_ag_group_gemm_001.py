@@ -35,8 +35,18 @@ def _dump(path, data):
     path.write_text(json.dumps(data))
 
 
-def _make_bundle(root, *, drop_wait_stale=False, break_fixture=False, swap_wrong=False):
+def _make_bundle(
+    root,
+    *,
+    drop_wait_stale=False,
+    break_fixture=False,
+    swap_wrong=False,
+    corrupt_test=None,
+    force_positive_test=None,
+):
     batch = harness_request()
+    fixture_test = next(t for t in batch['tests'] if t['id'] == 'ag_group_gemm/fixture')
+    fixture_exp = expected_values(fixture_test)
     manifest = {k: batch[k] for k in ('protocol', 'batch_id', 'mode')}
     manifest.update(tests={}, request_commit=COMMIT, limits_exceeded=[], env_mismatch=[])
     _dump(root / 'env.json', {
@@ -70,6 +80,11 @@ def _make_bundle(root, *, drop_wait_stale=False, break_fixture=False, swap_wrong
                         y_vals[0] += 99
                     if tid == 'ag_group_gemm/negative_swap_experts' and swap_wrong and r == 1:
                         y_vals[0] += 1
+                    if tid == corrupt_test and r == 0:
+                        y_vals[0] += 99
+                    if tid == force_positive_test:
+                        # Force the unswapped positive control output on negative controls.
+                        y_vals = list(fixture_exp[r]['Y'])
                     tensors = {
                         'G': tensorfile.Tensor('int32', (2, 2), struct.pack('<4i', *g_vals)),
                         'Ready': tensorfile.Tensor('int32', (2,), struct.pack('<2i', *rdy_vals)),
@@ -161,6 +176,89 @@ class KSAgGroupGemm001Tests(unittest.TestCase):
             self.assertEqual(report['tests']['ag_group_gemm/fixture']['status'], 'value_mismatch')
             self.assertEqual(report['tests']['ag_group_gemm/negative_drop_wait']['status'], 'invalid_control')
             self.assertEqual(report['tests']['ag_group_gemm/negative_swap_experts']['status'], 'value_mismatch')
+
+    def test_reference_matches_lean_witness(self):
+        """Tie pure-Python `expected_values` to Lean witness `Kernels.lean:113-137`.
+
+        Reference: `bench/tilelang/moe/allgather_group_gemm/Kernels.lean:113-137`:
+        - `initial` (L113-121): `X = [[1, 2], [3, 4]]`, `W = [[[2, 1], [3, 2]], [[1, 4], [2, 5]]]`.
+        - `expected` (L129-131) & `#guard` (L133-135): `y00=7, y01=10, y10=12, y11=19, ready0=1, ready1=1`.
+        - Negative `#guard` (L137): `swapExperts = true` differs from `expected` (`Y = [4, 17]` / `[9, 26]`).
+        """
+        by_id = {t['id']: t for t in harness_request()['tests']}
+        fix = expected_values(by_id['ag_group_gemm/fixture'])
+        self.assertEqual(fix[0], {'G': (1, 2, 3, 4), 'Ready': (0, 1), 'Y': (7, 10)})
+        self.assertEqual(fix[1], {'G': (1, 2, 3, 4), 'Ready': (1, 0), 'Y': (12, 19)})
+
+        # Also exercise the generated-input unpacking branch of `expected_values` with the exact Lean `initial`.
+        x_tensor = tensorfile.Tensor('int32', (2, 2), struct.pack('<4i', 1, 2, 3, 4))
+        w_tensor = tensorfile.Tensor('int32', (2, 2, 2), struct.pack('<8i', 2, 1, 3, 2, 1, 4, 2, 5))
+        synth_test = {
+            'launch': {'input_mode': 'generated', 'variant': 'control'},
+            'inputs': [
+                {'name': 'X', 'dtype': 'int32', 'shape': [2, 2], 'gen': {'class': 'normal', 'seed': 0}},
+                {'name': 'W', 'dtype': 'int32', 'shape': [2, 2, 2], 'gen': {'class': 'normal', 'seed': 1}},
+            ],
+        }
+        with patch.object(
+            expected_values.__globals__['gen_inputs'],
+            'generate',
+            side_effect=[x_tensor, w_tensor],
+        ):
+            gen_out = expected_values(synth_test)
+        self.assertEqual(gen_out, fix)
+
+        swapped = expected_values(by_id['ag_group_gemm/negative_swap_experts'])
+        self.assertEqual(swapped[0]['Y'], (4, 17))
+        self.assertEqual(swapped[1]['Y'], (9, 26))
+        self.assertNotEqual((swapped[0]['Y'], swapped[1]['Y']), (fix[0]['Y'], fix[1]['Y']))
+
+    def test_forbidden_outcome_every_test(self):
+        """Corrupting or forcing positive output on EVERY batch entry yields a non-pass status."""
+        batch = harness_request()
+        seen = set()
+        for test in batch['tests']:
+            tid = test['id']
+            seen.add(tid)
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _make_bundle(root, corrupt_test=tid)
+                report = judge_fn(root, COMMIT)
+                row = report['tests'][tid]
+                self.assertNotEqual(row['status'], 'pass', tid)
+                if tid == 'ag_group_gemm/negative_drop_wait':
+                    self.assertEqual(row['status'], 'unexpected_mismatch', tid)
+                else:
+                    self.assertEqual(row['status'], 'value_mismatch', tid)
+
+            if tid == 'ag_group_gemm/negative_swap_experts':
+                # Deterministic negative control: forcing unswapped positive control output must fail.
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _make_bundle(root, force_positive_test=tid)
+                    report = judge_fn(root, COMMIT)
+                    row = report['tests'][tid]
+                    self.assertEqual(row['status'], 'value_mismatch', tid)
+            elif tid == 'ag_group_gemm/negative_drop_wait':
+                # Observational negative control: clean positive control output must not be 'pass' or 'numerical_trigger'.
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _make_bundle(root, force_positive_test=tid)
+                    report = judge_fn(root, COMMIT)
+                    row = report['tests'][tid]
+                    self.assertEqual(row['status'], 'no_trigger', tid)
+                    self.assertNotEqual(row['status'], 'pass', tid)
+
+        self.assertEqual(
+            seen,
+            {
+                'ag_group_gemm/fixture',
+                'ag_group_gemm/normal',
+                'ag_group_gemm/boundary',
+                'ag_group_gemm/negative_drop_wait',
+                'ag_group_gemm/negative_swap_experts',
+            },
+        )
 
 
 if __name__ == '__main__':

@@ -11,6 +11,13 @@ Because `triton-dist` and `tilescale` cannot share one Python environment ([GpuE
 | `xfe_t08/exact` | `gemm_rs/overlapped/exact`, `gemm_rs/two_phase_control/exact` | `M=256, N=512, K=128`, `int8 ∈ [-2, 2]` cast to `fp16` | Expected `pass` (exact bit-for-bit across 5 repeats) and `agree` bit-for-bit with `two_phase_control/exact` (and with `overlapped/exact` unless TileScale's upstream missing barrier races). |
 | `xfe_t08/normal` | `gemm_rs/overlapped/normal` | `M=256, N=512, K=128`, `fp16` normal | Expected `pass` and `agree` within protocol FP16 gate `\|a - b\| <= 1e-2 + 1e-2 * \|b\|`. |
 
+## Judge reference provenance
+
+The mathematical reference used by [judge.py](judge.py) (`ts_reference_outputs`, loaded from [ks-gemm-rs-001/judge.py](../ks-gemm-rs-001/judge.py)`::reference_outputs`) is a **pure-Python re-implementation of the kernel specification** (not derived mechanically from Lean). Its exact outputs are tied by committed unit test (`test_reference_matches_t08_lean_witnesses` in [test_ks_xfe_gemm_rs_t08_001.py](test_ks_xfe_gemm_rs_t08_001.py)) to two concrete T08 Lean theorem instances:
+
+- [Concrete.lean](../../../../bench/equiv/gemm_rs_overlap/Concrete.lean#L44-L54) and [Concrete.lean](../../../../bench/equiv/gemm_rs_overlap/Concrete.lean#L130-L176) (`concreteA`/`concreteB` at lines 44–54, `concrete_expected_outputs` at lines 130–145, `concrete_gemm_rs_equiv` for `RingHandoff.launch` at lines 153–176): four-rank exact outputs `(98, 126)`, `(122, 158)`, `(146, 190)`, `(170, 222)`.
+- [Concrete.lean](../../../../bench/equiv/gemm_rs_overlap/Concrete.lean#L202-L224) (`concreteA_rat`/`concreteB_rat` at lines 202–207, `concrete_t08_correct_match` for `T08.Overlap.tree` / `gemmReduceScatter` at lines 211–224): four-rank exact outputs `38`, `50`, `62`, `74`.
+
 ## Validation and offline judging
 
 ```sh
