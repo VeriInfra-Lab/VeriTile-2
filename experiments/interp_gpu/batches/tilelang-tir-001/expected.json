@@ -1,0 +1,393 @@
+{
+  "shared": {
+    "rank": false,
+    "events": [
+      [
+        "fill",
+        "gate_logits_local",
+        0.0
+      ],
+      [
+        "fill",
+        "up_logits_local",
+        0.0
+      ],
+      [
+        "copy",
+        "input",
+        "input_shared"
+      ],
+      [
+        "copy",
+        "shared_W_gate",
+        "W_gate_shared"
+      ],
+      [
+        "copy",
+        "shared_W_up",
+        "W_up_shared"
+      ],
+      [
+        "gemm",
+        "input_shared",
+        "W_gate_shared",
+        "gate_logits_local",
+        0,
+        1,
+        128,
+        128,
+        128
+      ],
+      [
+        "gemm",
+        "input_shared",
+        "W_up_shared",
+        "up_logits_local",
+        0,
+        1,
+        128,
+        128,
+        128
+      ],
+      [
+        "store",
+        "gate_logits_local"
+      ],
+      [
+        "store",
+        "up_logits_local"
+      ],
+      [
+        "copy",
+        "up_logits_local",
+        "up_logits"
+      ],
+      [
+        "fill",
+        "output_local",
+        0.0
+      ],
+      [
+        "copy",
+        "up_logits",
+        "up_logits_shared"
+      ],
+      [
+        "copy",
+        "shared_W_down",
+        "W_down_shared"
+      ],
+      [
+        "gemm",
+        "up_logits_shared",
+        "W_down_shared",
+        "output_local",
+        0,
+        1,
+        128,
+        128,
+        128
+      ],
+      [
+        "copy",
+        "output_local",
+        "output"
+      ]
+    ],
+    "tensors": [
+      [
+        "input",
+        "float16",
+        [
+          512,
+          384
+        ]
+      ],
+      [
+        "shared_W_gate",
+        "float16",
+        [
+          256,
+          384
+        ]
+      ],
+      [
+        "shared_W_up",
+        "float16",
+        [
+          256,
+          384
+        ]
+      ],
+      [
+        "shared_W_down",
+        "float16",
+        [
+          384,
+          256
+        ]
+      ],
+      [
+        "up_logits",
+        "float16",
+        [
+          512,
+          256
+        ]
+      ],
+      [
+        "output",
+        "float16",
+        [
+          512,
+          384
+        ]
+      ]
+    ],
+    "guards": 0,
+    "exp2": 1,
+    "axes": {
+      "blockIdx.x": [
+        4,
+        4
+      ],
+      "blockIdx.y": [
+        2,
+        3
+      ],
+      "threadIdx.x": [
+        256,
+        256
+      ]
+    },
+    "scopes": {
+      "input": "global",
+      "shared_W_gate": "global",
+      "shared_W_up": "global",
+      "shared_W_down": "global",
+      "up_logits": "global",
+      "output": "global",
+      "input_shared": "local.fragment",
+      "up_logits_shared": "local.fragment",
+      "gate_logits_local": "local.fragment",
+      "up_logits_local": "local.fragment",
+      "output_local": "local.fragment",
+      "W_gate_shared": "shared.dyn",
+      "W_up_shared": "shared.dyn",
+      "W_down_shared": "shared.dyn"
+    }
+  },
+  "routed": {
+    "rank": false,
+    "events": [
+      [
+        "fill",
+        "gate_logits_local",
+        0.0
+      ],
+      [
+        "fill",
+        "up_logits_local",
+        0.0
+      ],
+      [
+        "copy",
+        "input",
+        "input_shared"
+      ],
+      [
+        "copy",
+        "routed_expert_gate",
+        "routed_expert_gate_shared"
+      ],
+      [
+        "gemm",
+        "input_shared",
+        "routed_expert_gate_shared",
+        "gate_logits_local",
+        0,
+        1,
+        128,
+        128,
+        128
+      ],
+      [
+        "copy",
+        "routed_expert_up",
+        "routed_expert_up_shared"
+      ],
+      [
+        "gemm",
+        "input_shared",
+        "routed_expert_up_shared",
+        "up_logits_local",
+        0,
+        1,
+        128,
+        128,
+        128
+      ],
+      [
+        "store",
+        "gate_logits_local"
+      ],
+      [
+        "store",
+        "up_logits_local"
+      ],
+      [
+        "store",
+        "up_logits"
+      ],
+      [
+        "fill",
+        "output_local",
+        0.0
+      ],
+      [
+        "copy",
+        "up_logits",
+        "up_logits_shared"
+      ],
+      [
+        "copy",
+        "routed_expert_down",
+        "routed_expert_down_shared"
+      ],
+      [
+        "gemm",
+        "up_logits_shared",
+        "routed_expert_down_shared",
+        "output_local",
+        0,
+        1,
+        128,
+        128,
+        128
+      ],
+      [
+        "store",
+        "output"
+      ]
+    ],
+    "tensors": [
+      [
+        "input",
+        "float16",
+        [
+          512,
+          384
+        ]
+      ],
+      [
+        "routed_expert_gate",
+        "float16",
+        [
+          4,
+          256,
+          384
+        ]
+      ],
+      [
+        "routed_expert_up",
+        "float16",
+        [
+          4,
+          256,
+          384
+        ]
+      ],
+      [
+        "routed_expert_down",
+        "float16",
+        [
+          4,
+          384,
+          256
+        ]
+      ],
+      [
+        "routed_expert_weights",
+        "float16",
+        [
+          512
+        ]
+      ],
+      [
+        "group_sizes",
+        "int32",
+        [
+          4
+        ]
+      ],
+      [
+        "group_offsets",
+        "int32",
+        [
+          4
+        ]
+      ],
+      [
+        "group_padded_offsets",
+        "int32",
+        [
+          4
+        ]
+      ],
+      [
+        "group_idx_for_bx",
+        "int32",
+        [
+          7
+        ]
+      ],
+      [
+        "up_logits",
+        "float16",
+        [
+          512,
+          256
+        ]
+      ],
+      [
+        "output",
+        "float16",
+        [
+          512,
+          384
+        ]
+      ]
+    ],
+    "guards": 2,
+    "exp2": 1,
+    "axes": {
+      "blockIdx.x": [
+        7,
+        7
+      ],
+      "blockIdx.y": [
+        2,
+        3
+      ],
+      "threadIdx.x": [
+        256,
+        256
+      ]
+    },
+    "scopes": {
+      "input": "global",
+      "routed_expert_gate": "global",
+      "routed_expert_up": "global",
+      "routed_expert_down": "global",
+      "up_logits": "global",
+      "input_shared": "local.fragment",
+      "up_logits_shared": "local.fragment",
+      "gate_logits_local": "local.fragment",
+      "up_logits_local": "local.fragment",
+      "output_local": "local.fragment",
+      "routed_expert_gate_shared": "shared.dyn",
+      "routed_expert_up_shared": "shared.dyn",
+      "routed_expert_down_shared": "shared.dyn"
+    }
+  }
+}

@@ -1,0 +1,103 @@
+"""CPU controls. These synthetic protocol results are not GPU evidence."""
+import copy
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace as Node
+
+from scripts.tilelang import check_dl74 as check
+
+sys.path.insert(0, str(check.ROOT / "scripts"))
+from gpurun.run import load_entry
+from interp import tensorfile
+
+COMMIT = "1" * 40
+
+
+def write(path, data):
+    path.write_text(json.dumps(data))
+
+
+def emit(root, key, record):
+    out = root / key / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    payload = tensorfile.Tensor("uint8", (check.CAPACITY,), check.encode(record))
+    digest = tensorfile.write(out / "tir.tensor", payload)
+    write(root / key / "meta.json", {"status": "ok", "outputs": {"out/tir.tensor": digest}})
+
+
+class Correspondence(unittest.TestCase):
+    def test_both_requests(self):
+        check.check_sources()
+        for env in check.PINS:
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                expected = check.load_expected(env)
+                req = check.request(env)
+                for test in req["tests"]:
+                    self.assertTrue(callable(load_entry(test["entry"], check.ROOT)))
+                    key = test["id"]
+                    emit(root, key, expected[key])
+                (root / "DONE").touch()
+                write(root / "env.json", dict(gpus=[{"sm": 90}],
+                      versions={"tilelang": "git" + check.PINS[env][:7]}))
+                write(root / "manifest.json", dict(batch_id=req["batch_id"], mode="compare", protocol=1,
+                      request_commit=COMMIT, tests=dict.fromkeys(expected, "ok"),
+                      env_mismatch=[], limits_exceeded=[]))
+                check.judge(env, root, COMMIT)
+                with self.assertRaises(ValueError):
+                    check.judge(env, root, "2" * 40)
+                for key, record in expected.items():
+                    # Recompute the tensor digest. The comparison must fail on content.
+                    bad = copy.deepcopy(record)
+                    events = bad["structure"]["events"]
+                    if env == "tilelang":
+                        next(e for e in events if e[0] == "gemm")[5] = 0
+                    elif key.endswith("tma_copy"):
+                        events[-1][-1] = 1  # wait for read only
+                    elif key == "two_shot":
+                        events[-1][3] = 2  # RED in place of ST
+                    else:
+                        events[0][-1] = 1  # MIN in place of ADD
+                    emit(root, key, bad)
+                    with self.assertRaisesRegex(ValueError, key):
+                        check.judge(env, root, COMMIT)
+                    emit(root, key, record)
+                check.judge(env, root, COMMIT)
+
+    def test_tile_scale_abi(self):
+        # Exercise the uninstalled pin's argument layout, including both region forms.
+        class Call:
+            def __init__(self, name, *args):
+                self.op, self.args = Node(name=name), args
+
+        class Region:
+            def __init__(self, name, scope):
+                self.buffer = Node(name=name, scope=lambda: scope)
+
+        class Attr:
+            attr_key = "thread_extent"
+
+            def __init__(self, tag, extent):
+                self.node, self.value = Node(thread_tag=tag), extent
+
+        tir = Node(Call=Call, BufferRegion=Region, BufferLoad=Region, AttrStmt=Attr,
+                   For=(), SBlock=(), IfThenElse=(), BufferStore=(),
+                   stmt_functor=Node(post_order_visit=lambda body, f: [f(n) for n in body]))
+        src, acc = Region("mcast_buf", "global"), Region("acc", "local.fragment")
+        shard = Call("tl.region", Region("shard", "shared.dyn"))
+        prim = Node(params=[0], buffer_map={0: Node(name="mcast_buf", dtype="bfloat16", shape=[8192])},
+                    body=[Call("tl.get_rank"), Call("tl.tileop.multimem", src, acc, 0, 0),
+                          Call("tl.tileop.copy", acc, shard), Call("tirx.tvm_storage_sync", Node(value="shared")),
+                          Call("tl.tileop.tma_copy", shard, src), Call("tl.tma_store_wait", 0, False),
+                          Attr("threadIdx.x", 128), Attr("blockIdx.x", 4)])
+        want = check.load_expected("tilescale")["two_shot_tma_copy"]["structure"]
+        self.assertEqual(check.observe(prim, tir), want)
+        prim.body[1] = Call("tl.tileop.multimem", src, acc, 0, 2)
+        self.assertNotEqual(check.observe(prim, tir), want)
+
+    def test_oversized(self):
+        with self.assertRaises(ValueError):
+            check.encode("x" * check.CAPACITY)
