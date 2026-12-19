@@ -647,6 +647,7 @@ else
   commands+=("lake build TileScaleAllGatherGemmProof")
   commands+=("lake build TileScaleGemmReduceScatter")
   commands+=("lake build TileScaleGemmReduceScatterProof")
+  commands+=("lake build NanoGPTEquivBatch2")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
