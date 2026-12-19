@@ -11,6 +11,13 @@ Because `triton-dist` and `tilescale` cannot share one Python environment ([GpuE
 | `xfe_t07/exact` | `ag_gemm/fixed/exact`, `ag_gemm/original/exact` | `M=256, N=512, K=128`, `int8 ∈ [-1, 1]` cast to `bf16` | Expected `pass` (exact bit-for-bit across 5 repeats) and `agree` bit-for-bit with `ag_gemm/fixed/exact` (and with `ag_gemm/original/exact` on hardware). |
 | `xfe_t07/normal` | `ag_gemm/fixed/normal` | `M=256, N=512, K=128`, `bf16` normal | Expected `pass` and `agree` within protocol BF16 gate `\|a - b\| <= 1e-2 + 1e-2 * \|b\|`. |
 
+## Judge reference provenance
+
+The mathematical reference used by [judge.py](judge.py) (`ts_reference_outputs`, loaded from [ks-allgather-gemm-001/judge.py](../ks-allgather-gemm-001/judge.py)`::reference_outputs`) is a **pure-Python re-implementation of the kernel specification** (`allgather(A) @ B_r`, not derived mechanically from Lean). Its exact outputs (both the `int8 -> bf16` cast path and the direct `bf16` input path) are tied by committed unit test (`test_reference_matches_t07_lean_witnesses` in [test_ks_xfe_ag_gemm_t07_001.py](test_ks_xfe_ag_gemm_t07_001.py)) to concrete T07 Lean theorem and `#guard` instances instantiating [T07/FP16Exact.lean](../../../../bench/dist/tutorials/T07/FP16Exact.lean#L876-L903) (`t07_implementsAll_fp16_exact`) and [T07/Correct.lean](../../../../bench/dist/tutorials/T07/Correct.lean#L72-L81) (`t07_implementsAll`):
+
+- [T07FP16Exact.lean](../../../../tests/lean/dist/T07FP16Exact.lean#L528-L563), [T07FP16Exact.lean](../../../../tests/lean/dist/T07FP16Exact.lean#L636-L644), and [T07FP16Exact.lean](../../../../tests/lean/dist/T07FP16Exact.lean#L673-L676) (`closedShape` at lines 528–549, `closedAVal`/`closedBVal` at lines 559–560, `closed_run_two_orders` at lines 636–644, and `#guard` readbacks at lines 673–676): 2-rank single-node whole-launch T07 instance (`M=256, N_per_rank=128, K=65`) yielding exact cell `C[1][128, 5] = 132` (and quadrant values `65, 66, 130, 132`).
+- [T07FP16Exact.lean](../../../../tests/lean/dist/T07FP16Exact.lean#L319-L335) (`fracAVal`/`fracBVal` at lines 319–327, `frac_dot_exact_two_orders` at lines 332–335): fractional-dyadic dot product `[1/2, 1/4, 1/2] · [1/2, 1, 1/4] = 5/8` (`0.625`) exercising non-constant `B` along `K` on the direct `bf16` path.
+
 ## Validation and offline judging
 
 ```sh

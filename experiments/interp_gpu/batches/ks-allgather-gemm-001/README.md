@@ -19,6 +19,12 @@ Protocol-1 distributed GPU request for [K-S.8 (#297)](https://github.com/VeriInf
 | `ag_gemm/original/exact` | `M=256, N=512, K=128` (`persistent=False`) | Identical to `ag_gemm/fixed/exact` | Upstream `example_allgather_gemm_overlapped.py` (`cp_engine_producer_all_gather_full_mesh_pull` with `cuStreamWriteValue32`) | Observational control for O1 (`W6` model counterexample, not a claimed hardware bug per `#291` REPORT.md). Expected to match on hardware; passing repeats do not overturn the `W6` model finding. |
 | `ag_gemm/original/boundary` | `M=384, N=512, K=128` (`persistent=False`) | Identical to `ag_gemm/fixed/boundary` | Upstream `example_allgather_gemm_overlapped.py` (`persistent=False` avoids O4 zero-divisor in idle CTAs while exposing O3 on straddling tile `pid_m=1`) | Observational control for O3 (rank 0 tile `pid_m=1` skips `T.wait_eq(signal_buffer[1], 1)`): stale/flaky reads are possible; passing repeats do not establish race freedom. |
 
+## Judge reference provenance
+
+`reference_outputs` in [judge.py](judge.py) is a **pure-Python re-implementation of the kernel specification** (`allgather(A) @ B_r`, not derived mechanically from Lean). Its exact BF16 outputs (both the `int8 -> bf16` cast path and the direct `bf16` input path) are tied by committed unit test (`test_reference_matches_lean_witness` in [test_ks_allgather_gemm_001.py](test_ks_allgather_gemm_001.py)) to the concrete 2-rank Lean witness:
+
+- [Client.lean](../../../../bench/tilelang/overlap/allgather_gemm/Client.lean#L33) (`#guard runTwoRankGemmInterp == some #[#[19.0, 43.0], #[14.0, 30.0]]` at line 33) and [Kernels.lean](../../../../bench/tilelang/overlap/allgather_gemm/Kernels.lean#L369-L430) / [Kernels.lean](../../../../bench/tilelang/overlap/allgather_gemm/Kernels.lean#L493-L497) (`fixtureA` at lines 369–374, `fixtureB` at lines 378–383, `fixtureExpected` at lines 388–393, `fixture_matches_allGatherGemm` at lines 405–411, `fixture_bf16_exact` at lines 423–430, and `runTwoRankGemmInterp` at lines 493–497): `A[0] = [[1, 2]]`, `A[1] = [[3, 4]]`, `B[0] = [[5], [7]]`, `B[1] = [[2], [6]]` yield exact outputs `[19.0, 43.0]` on rank 0 and `[14.0, 30.0]` on rank 1.
+
 ## Validation and offline judging
 
 ```sh

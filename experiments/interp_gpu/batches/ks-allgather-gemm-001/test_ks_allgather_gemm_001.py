@@ -42,10 +42,17 @@ def _variant_code(launch):
     return 3
 
 
-def _bump_first_bf16(tensor, delta=4.0):
+def _corrupt_bf16(val):
+    """Perturb a bf16 scalar far outside `1e-2 + 1e-2 * |val|` while remaining finite."""
+    x = float(val)
+    delta = max(4.0, abs(x) * 0.5)
+    return x - delta if x > 1e6 else x + delta
+
+
+def _bump_first_bf16(tensor):
     vals, _ = interp_compare.decode(tensor)
     mutated = list(vals)
-    mutated[0] = float(mutated[0]) + delta
+    mutated[0] = _corrupt_bf16(mutated[0])
     return tensorfile.Tensor('bf16', tensor.shape, bf16_pack_floats(mutated))
 
 
@@ -85,7 +92,7 @@ def _make_bundle(root, *, corrupt_test=None, flaky_test=None, compile_err_test=N
                     (work / f'rank{r}.exit').write_text('0')
                     out_t = refs[r]
                     if (tid == corrupt_test and r == 0) or (tid == flaky_test and r == 0 and rep == 1):
-                        out_t = _bump_first_bf16(out_t, 4.0)
+                        out_t = _bump_first_bf16(out_t)
                     topo_t = tensorfile.Tensor('int32', (4,), struct.pack('<4i', r, 2, 1, code))
                     for name, tensor in (('output', out_t), ('topology', topo_t)):
                         key = f'rank{r}/{name}'
@@ -216,6 +223,82 @@ class KSAllGatherGemm001Tests(unittest.TestCase):
             self.assertEqual(report['tests']['ag_gemm/fixed/normal']['status'], 'compile_error')
             self.assertEqual(report['tests']['ag_gemm/fixed/boundary']['status'], 'pass')
             self.assertEqual(report['tests']['ag_gemm/original/exact']['status'], 'pass')
+
+    def test_reference_matches_lean_witness(self):
+        """Tie pure-Python `reference_outputs` to the concrete 2-rank Lean witness.
+
+        References:
+        - `bench/tilelang/overlap/allgather_gemm/Client.lean:33`
+          (`#guard runTwoRankGemmInterp == some #[#[19.0, 43.0], #[14.0, 30.0]]`).
+        - `bench/tilelang/overlap/allgather_gemm/Kernels.lean:369-394,405-411,423-430,493-497`
+          (`fixtureA` L369-374: `A[0]=[[1,2]], A[1]=[[3,4]]`; `fixtureB` L378-383:
+          `B[0]=[[5],[7]], B[1]=[[2],[6]]`; `fixtureExpected` L388-393;
+          `fixture_matches_allGatherGemm` L405-411; `fixture_bf16_exact` L423-430;
+          `runTwoRankGemmInterp` L493-497).
+        """
+        a_vals = [1, 2, 3, 4]
+        b_vals = [5, 7, 2, 6]
+        expected_by_rank = {0: [19.0, 43.0], 1: [14.0, 30.0]}
+
+        cases = (
+            (
+                'int8',
+                'bf16',
+                tensorfile.Tensor('int8', (2, 1, 2), struct.pack('<4b', *a_vals)),
+                tensorfile.Tensor('int8', (2, 2, 1), struct.pack('<4b', *b_vals)),
+            ),
+            (
+                'bf16',
+                'none',
+                tensorfile.Tensor('bf16', (2, 1, 2), bf16_pack_floats(a_vals)),
+                tensorfile.Tensor('bf16', (2, 2, 1), bf16_pack_floats(b_vals)),
+            ),
+        )
+        for idx, (dtype, cast_mode, a_t, b_t) in enumerate(cases):
+            test_spec = {
+                'ranks': 2,
+                'launch': {'M': 2, 'N': 2, 'K': 2, 'input_cast': cast_mode},
+                'inputs': [
+                    {'name': 'A', 'dtype': dtype, 'shape': [2, 1, 2], 'gen': {'class': 'normal', 'seed': 10 + idx}, 'sha256': a_t.sha256()},
+                    {'name': 'B', 'dtype': dtype, 'shape': [2, 2, 1], 'gen': {'class': 'normal', 'seed': 20 + idx}, 'sha256': b_t.sha256()},
+                ],
+            }
+            with patch.object(reference_outputs.__globals__['gen_inputs'], 'generate', side_effect=[a_t, b_t]):
+                out = reference_outputs(test_spec)
+            for r, exp_vals in expected_by_rank.items():
+                self.assertEqual(out[r].dtype, 'bf16')
+                self.assertEqual(out[r].shape, (2, 1))
+                decoded, _ = interp_compare.decode(out[r])
+                self.assertEqual(list(decoded), exp_vals, (cast_mode, r))
+                self.assertEqual(out[r].data, bf16_pack_floats(exp_vals), (cast_mode, r))
+
+    def test_forbidden_outcome_every_test(self):
+        """Corrupting one output on EVERY entry in `batch['tests']` yields `value_mismatch`."""
+        batch = harness_request()
+        seen = set()
+        for test in batch['tests']:
+            tid = test['id']
+            seen.add(tid)
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _make_bundle(root, corrupt_test=tid, refs_cache=self.refs_cache)
+                report = judge_fn(root, COMMIT)
+                row = report['tests'][tid]
+                self.assertEqual(row['status'], 'value_mismatch', tid)
+                self.assertGreater(row['mismatch_count'], 0, tid)
+                for other in batch['tests']:
+                    if other['id'] != tid:
+                        self.assertEqual(report['tests'][other['id']]['status'], 'pass', (tid, other['id']))
+        self.assertEqual(
+            seen,
+            {
+                'ag_gemm/fixed/exact',
+                'ag_gemm/fixed/normal',
+                'ag_gemm/fixed/boundary',
+                'ag_gemm/original/exact',
+                'ag_gemm/original/boundary',
+            },
+        )
 
 
 if __name__ == '__main__':

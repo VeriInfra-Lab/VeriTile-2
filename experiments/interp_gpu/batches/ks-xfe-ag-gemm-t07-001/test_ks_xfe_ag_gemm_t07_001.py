@@ -37,10 +37,17 @@ def _dump(path, data):
     path.write_text(json.dumps(data))
 
 
-def _bump_first_bf16(tensor, delta=4.0):
+def _corrupt_bf16(val):
+    """Perturb a bf16 scalar far outside `1e-2 + 1e-2 * |val|` while remaining finite."""
+    x = float(val)
+    delta = max(4.0, abs(x) * 0.5)
+    return x - delta if x > 1e6 else x + delta
+
+
+def _bump_first_bf16(tensor):
     vals, _ = interp_compare.decode(tensor)
     mutated = list(vals)
-    mutated[0] = float(mutated[0]) + delta
+    mutated[0] = _corrupt_bf16(mutated[0])
     return tensorfile.Tensor('bf16', tensor.shape, bf16_pack_floats(mutated))
 
 
@@ -79,7 +86,7 @@ def _make_t07_bundle(root, refs_by_id, *, corrupt_test=None):
                     (work / f'rank{r}.exit').write_text('0')
                     out_t = refs[r]
                     if tid == corrupt_test and r == 0:
-                        out_t = _bump_first_bf16(out_t, 4.0)
+                        out_t = _bump_first_bf16(out_t)
                     topo_t = tensorfile.Tensor('int32', (4,), struct.pack('<4i', r, 2, 1, 1))
                     for name, tensor in (('output', out_t), ('topology', topo_t)):
                         key = f'rank{r}/{name}'
@@ -126,7 +133,7 @@ def _make_ts_bundle(root, refs_by_id, *, corrupt_original=False):
                     (work / f'rank{r}.exit').write_text('0')
                     out_t = refs[r]
                     if corrupt_original and tid == 'ag_gemm/original/exact' and r == 0:
-                        out_t = _bump_first_bf16(out_t, 4.0)
+                        out_t = _bump_first_bf16(out_t)
                     topo_t = tensorfile.Tensor('int32', (4,), struct.pack('<4i', r, 2, 1, code))
                     for name, tensor in (('output', out_t), ('topology', topo_t)):
                         key = f'rank{r}/{name}'
@@ -239,6 +246,119 @@ class KSXfeAgGemmT07Tests(unittest.TestCase):
                 report_td['cross_frontend_pairs']['xfe_t07/exact__vs__ag_gemm/fixed/exact']['status'],
                 'agree',
             )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td_root = Path(tmp) / 'td'
+            ts_root = Path(tmp) / 'ts'
+            _make_t07_bundle(td_root, self.td_refs, corrupt_test='xfe_t07/normal')
+            _make_ts_bundle(ts_root, self.ts_refs)
+            report_td = judge_fn(td_root, COMMIT_TD, ts_root, COMMIT_TS)
+            self.assertEqual(report_td['tests']['xfe_t07/normal']['status'], 'value_mismatch')
+            self.assertEqual(
+                report_td['cross_frontend_pairs']['xfe_t07/normal__vs__ag_gemm/fixed/normal']['status'],
+                'mismatch',
+            )
+            self.assertEqual(
+                report_td['cross_frontend_pairs']['xfe_t07/exact__vs__ag_gemm/fixed/exact']['status'],
+                'agree',
+            )
+            report_ts = ts_judge_fn(ts_root, COMMIT_TS, td_root, COMMIT_TD)
+            self.assertEqual(
+                report_ts['cross_frontend_pairs']['ag_gemm/fixed/normal__vs__xfe_t07/normal']['status'],
+                'mismatch',
+            )
+            self.assertEqual(
+                report_ts['cross_frontend_pairs']['ag_gemm/fixed/exact__vs__xfe_t07/exact']['status'],
+                'agree',
+            )
+
+    def test_reference_matches_t07_lean_witnesses(self):
+        """Tie T07 judge's pure-Python reference to concrete T07 Lean value witnesses.
+
+        References:
+        1. `tests/lean/dist/T07FP16Exact.lean:528-563,636-644,673-676` (instantiating
+           `bench/dist/tutorials/T07/FP16Exact.lean:876-903` `t07_implementsAll_fp16_exact`
+           and `bench/dist/tutorials/T07/Correct.lean:72-81` `t07_implementsAll`):
+           `closedShape` (`n=1, l=2, rows=128, M=256, N_per_rank=128, K=65`),
+           `closedAVal r _ k = if k = 0 then r + 1 else 1`, `closedBVal d _ _ = d + 1`,
+           `closed_run_two_orders` (L636-644) and `#guard`s (L673-676) proving
+           `C[1][128, 5] = 132` (and quadrant outputs `65, 66, 130, 132`).
+        2. `tests/lean/dist/T07FP16Exact.lean:319-335` (`fracAVal` L319-322,
+           `fracBVal` L324-327, `frac_dot_exact_two_orders` L332-335):
+           `[1/2, 1/4, 1/2] . [1/2, 1, 1/4] = 5/8` (`0.625`) on the direct `bf16` path.
+        """
+        ref_fn = judge_fn.__globals__['ts_reference_outputs']
+
+        # 1. T07FP16Exact.lean:528-563,636-644,673-676 (`closedShape`, `closed_run_two_orders`, `#guard`s).
+        rows, n_per_rank, K = 128, 128, 65
+        a_flat = [
+            (r + 1 if k == 0 else 1)
+            for r in range(2) for _row in range(rows) for k in range(K)
+        ]
+        b_flat = [
+            (d + 1)
+            for d in range(2) for _k in range(K) for _col in range(n_per_rank)
+        ]
+        a_closed = tensorfile.Tensor('int8', (2, rows, K), struct.pack(f'<{len(a_flat)}b', *a_flat))
+        b_closed = tensorfile.Tensor('int8', (2, K, n_per_rank), struct.pack(f'<{len(b_flat)}b', *b_flat))
+        test_closed = {
+            'ranks': 2,
+            'launch': {'M': 2 * rows, 'N': 2 * n_per_rank, 'K': K, 'input_cast': 'bf16'},
+            'inputs': [
+                {'name': 'A', 'dtype': 'int8', 'shape': [2, rows, K], 'gen': {'class': 'normal', 'seed': 31}, 'sha256': a_closed.sha256()},
+                {'name': 'B', 'dtype': 'int8', 'shape': [2, K, n_per_rank], 'gen': {'class': 'normal', 'seed': 32}, 'sha256': b_closed.sha256()},
+            ],
+        }
+        with patch.object(ref_fn.__globals__['gen_inputs'], 'generate', side_effect=[a_closed, b_closed]):
+            out_closed = ref_fn(test_closed)
+        vals_r0, _ = interp_compare.decode(out_closed[0])
+        vals_r1, _ = interp_compare.decode(out_closed[1])
+        self.assertEqual(vals_r1[128 * n_per_rank + 5], 132.0)
+        self.assertEqual(vals_r0[0 * n_per_rank + 0], 65.0)
+        self.assertEqual(vals_r0[128 * n_per_rank + 0], 66.0)
+        self.assertEqual(vals_r1[0 * n_per_rank + 0], 130.0)
+
+        # 2. T07FP16Exact.lean:319-335 (`frac_dot_exact_two_orders`: 5/8 = 0.625, non-constant B).
+        a_frac = tensorfile.Tensor('bf16', (1, 1, 3), bf16_pack_floats([0.5, 0.25, 0.5]))
+        b_frac = tensorfile.Tensor('bf16', (1, 3, 1), bf16_pack_floats([0.5, 1.0, 0.25]))
+        test_frac = {
+            'ranks': 1,
+            'launch': {'M': 1, 'N': 1, 'K': 3, 'input_cast': 'none'},
+            'inputs': [
+                {'name': 'A', 'dtype': 'bf16', 'shape': [1, 1, 3], 'gen': {'class': 'normal', 'seed': 33}, 'sha256': a_frac.sha256()},
+                {'name': 'B', 'dtype': 'bf16', 'shape': [1, 3, 1], 'gen': {'class': 'normal', 'seed': 34}, 'sha256': b_frac.sha256()},
+            ],
+        }
+        with patch.object(ref_fn.__globals__['gen_inputs'], 'generate', side_effect=[a_frac, b_frac]):
+            out_frac = ref_fn(test_frac)
+        frac_vals, _ = interp_compare.decode(out_frac[0])
+        self.assertEqual(list(frac_vals), [0.625])
+
+    def test_forbidden_outcome_every_test_standalone(self):
+        """Corrupting output on EVERY standalone T07 entry yields `value_mismatch`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            td_root = Path(tmp) / 'td'
+            _make_t07_bundle(td_root, self.td_refs)
+            cli = [sys.executable, str(HERE / 'judge.py'), str(td_root), '--request-commit', COMMIT_TD]
+            clean_report = json.loads(subprocess.check_output(cli, text=True))
+            for test in self.td_batch['tests']:
+                self.assertEqual(clean_report['tests'][test['id']]['status'], 'pass', test['id'])
+
+        seen = set()
+        for test in self.td_batch['tests']:
+            tid = test['id']
+            seen.add(tid)
+            with tempfile.TemporaryDirectory() as tmp:
+                td_root = Path(tmp) / 'td'
+                _make_t07_bundle(td_root, self.td_refs, corrupt_test=tid)
+                report = judge_fn(td_root, COMMIT_TD)
+                row = report['tests'][tid]
+                self.assertEqual(row['status'], 'value_mismatch', tid)
+                self.assertGreater(row['mismatches'], 0, tid)
+                for other in self.td_batch['tests']:
+                    if other['id'] != tid:
+                        self.assertEqual(report['tests'][other['id']]['status'], 'pass', (tid, other['id']))
+        self.assertEqual(seen, {'xfe_t07/exact', 'xfe_t07/normal'})
 
 
 if __name__ == '__main__':
