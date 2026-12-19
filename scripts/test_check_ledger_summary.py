@@ -71,7 +71,7 @@ class LedgerSummary(unittest.TestCase):
                       ' (K5, K7, K9)', errors)
         self.assertTrue(any('names K5, K7, K9, K11, rows give' in e for e in errors))
         self.assertTrue(any("`not started`: states 1, rows give 2" in e for e in errors))
-        self.assertTrue(any("Summary 'Total' `provable as written`: states 19, group sections sum to 18" in e
+        self.assertTrue(any("Summary 'Total' `provable as written`: states 20, group sections sum to 19" in e
                             for e in errors))
         with tempfile.TemporaryDirectory() as temp:
             copy = Path(temp) / 'TargetLedger.md'
@@ -91,16 +91,16 @@ class LedgerSummary(unittest.TestCase):
 
     def test_wrong_and_missing_total_row_fail(self):
         text = LEDGER.read_text()
-        total = '| Total | 59 | 19 | 13 | 8 | 5 | 2 | 12 |'
+        total = '| Total | 59 | 20 | 13 | 8 | 5 | 2 | 11 |'
         self.assertIn(total, text)
-        wrong_rows = text.replace(total, '| Total | 58 | 19 | 13 | 8 | 5 | 2 | 12 |', 1)
+        wrong_rows = text.replace(total, '| Total | 58 | 20 | 13 | 8 | 5 | 2 | 11 |', 1)
         errors = check_summary(wrong_rows)
         self.assertTrue(any("Summary 'Total' Rows: states 58, group sections sum to 59" in e for e in errors))
         self.assertTrue(any("Summary 'Total': value columns sum to 59, but Rows states 58" in e for e in errors))
 
-        wrong_col = text.replace(total, '| Total | 59 | 18 | 13 | 8 | 5 | 2 | 12 |', 1)
+        wrong_col = text.replace(total, '| Total | 59 | 19 | 13 | 8 | 5 | 2 | 11 |', 1)
         errors = check_summary(wrong_col)
-        self.assertTrue(any("Summary 'Total' `provable as written`: states 18, group sections sum to 19" in e
+        self.assertTrue(any("Summary 'Total' `provable as written`: states 19, group sections sum to 20" in e
                             for e in errors))
 
         missing_total = text.replace(total + '\n', '', 1)
