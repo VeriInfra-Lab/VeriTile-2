@@ -185,6 +185,8 @@ else
             "python3 -B bench/nanogpt/linear/triton/test_source.py"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check"
             "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test"
+            "python3 -B bench/nanogpt/allreduce/tilescale/check_sources.py --self-test"
+            "python3 -B -m unittest discover -s bench/nanogpt/allreduce/tilescale -p test_*.py"
             "python3 -B bench/tilelang/moe/moe_reduce_rs/check_sources.py --self-test"
             "python3 -B bench/tilelang/deepep_v1/check_sources.py --self-test"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
