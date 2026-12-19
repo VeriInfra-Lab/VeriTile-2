@@ -1329,9 +1329,11 @@ private theorem iterationBindings_noMem {s : BlockState} {idx : RegName} {b : Lo
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     cases h; unfold natBindings; exact hmap _ _ (fun _ => rfl)
   | intRange _ _ _ =>
     unfold iterationBindings at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
@@ -1512,6 +1514,8 @@ private theorem opReads_empty_of_noMem :
     have ⟨hc, ha⟩ := Bool.and_eq_true_iff.mp hca
     simp only [opReads, opReads_empty_of_noMem c hc s, opReads_empty_of_noMem a ha s,
       opReads_empty_of_noMem b hb s, Set.union_empty]
+  | _, _, .sqrtRN _, h, _ | _, _, .reduceSumInt _ _ _, h, _
+  | _, _, .natRequire _ _, h, _ | _, _, .intRequire _ _, h, _
   | _, _, .negInf, h, _ | _, _, .programId _, h, _ | _, _, .numPrograms _, h, _
   | _, _, .arange _, h, _ | _, _, .philox4x32 _ _ _ _ _ _ _ _, h, _ | _, _, .uniform32 _, h, _
   | _, _, .rand _ _ _, h, _ | _, _, .randTensor _ _ _, h, _ | _, _, .withPrecision _ _ _, h, _
