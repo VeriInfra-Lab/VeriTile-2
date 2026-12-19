@@ -1231,3 +1231,7 @@ globs = ["bench.equiv.moe_vdev_2d_offset.+"]
 [[lean_lib]]
 name = "TileLangRowReductions"
 globs = ["bench.tilelang.examples.reduce.+"]
+
+[[lean_lib]]
+name = "TileLangSoftmaxExamples"
+globs = ["bench.tilelang.examples.softmax.+"]
