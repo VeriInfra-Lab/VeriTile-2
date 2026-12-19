@@ -40,7 +40,7 @@ def Writes (p : Program) (M N B i : Nat) (s : DistState) (z : ℝ) : Prop :=
   ∃ t, runCTA p M N B i s = some t ∧ t.cell (output i) = floatCell .fp32 (some z) ∧ Frame i s t
 
 theorem execute {p : Program} {kind : ReduceKind} {rev : Bool}
-    (hd : direction p = some rev) (hc : Calls p kind 1)
+    {name op aliasResult axis} (hs : Source p name op rev aliasResult axis) (hc : Calls p kind 1)
     {M N B i : Nat} {s : DistState} (hv : Valid M N B i s)
     (xs : Fin B → ℝ) (hx : Reads i N xs s) (z : ℝ)
     (hz : kind.fold (values (fun j : Fin B => xs (if rev then j.rev else j))) = some z) :
@@ -61,7 +61,7 @@ theorem execute {p : Program} {kind : ReduceKind} {rev : Bool}
   have step := (hc i B _).trans hr
   unfold Writes runCTA
   have hguard : i < M ∧ M ≤ 2^31 ∧ B ≤ N ∧ N < 2^31 ∧ 0 < s.numRanks := hv.2
-  simp only [guard, if_pos hguard, hd, bind, Option.bind, step, hval]
+  simp only [guard, if_pos hguard, hs.2.2.1, if_pos (hs.matchesForm M N B), bind, Option.bind, step, hval]
   refine ⟨_, rfl, ?_, ?_⟩
   · rw [DistState.cell_putCell]
     rfl

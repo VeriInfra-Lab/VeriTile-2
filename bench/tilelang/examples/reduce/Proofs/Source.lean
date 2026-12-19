@@ -9,38 +9,17 @@ open VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Ops
 set_option maxRecDepth 8192
 set_option maxHeartbeats 1600000
 
-private def specialized (p : Program) (name op : Lean.Name)
-    (rev aliasResult : Bool) (axis M N B : Nat) : Program :=
-  let col : Value := if rev then .binary .sub (.binary .sub (.integer B) (.integer 1)) (.ident `j)
-                     else .ident `j
-  let acc : Value := .index `Acc [.atIndex (.integer 0)]
-  let out : Place := .index `Out [.atIndex (.ident `i)]
-  let finish := if aliasResult then
-      [Statement.assign (.variable `result) acc, .assign out (.ident `result)]
-    else [.assign out acc]
-  let body : List Statement := [
-    .assign (.variable `Row) (.call `T.alloc_fragment
-      [.pos (.list [.integer 1, .integer B]), .pos (.ident `T.float32)]),
-    .assign (.variable `Acc) (.call `T.alloc_fragment
-      [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
-    .loop [`j] `T.serial [.pos (.integer B)]
-      [.assign (.index `Row [.atIndex (.integer 0), .atIndex (.ident `j)])
-        (.index `X [.atIndex (.ident `i), .atIndex col])],
-    .invoke op [.pos (.ident `Row), .pos (.ident `Acc), .keyword `dim (.integer axis),
-      .keyword `clear (.boolean true)]]
-  { p with definition := .direct {
-      name := name, params := [.required `X], body := [
-        .annotate `X (.list [.integer M, .integer N]) (.ident `T.float32),
-        .assign (.variable `Out) (.call `T.empty [.pos (.list [.integer M]), .pos (.ident `T.float32)]),
-        .kernel [.pos (.integer M), .keyword `threads (.integer 1)] [`i] (body ++ finish),
-        .ret (.ident `Out)] } }
-
 /-- All five direct entries specialize with fast math off and exactly the indicated IO.
 The A3.6/A5.5 statement checks below concern the actual call, including clear=True. -/
 def Source (p : Program) (name op : Lean.Name) (rev aliasResult : Bool) (axis : Nat) : Prop :=
   p.fastMath = some false ∧ p.accepted = true ∧ direction p = some rev ∧
   ∀ M N B : Nat, p.bind [(`M, .integer M), (`N, .integer N), (`B, .integer B)] =
     .ok (specialized p name op rev aliasResult axis M N B)
+
+theorem Source.matchesForm {p name op rev aliasResult axis}
+    (h : Source p name op rev aliasResult axis) (M N B : Nat) :
+    MatchesForm p rev M N B :=
+  ⟨name, op, aliasResult, axis, h.2.2.2 M N B⟩
 
 theorem sum_source : Source rowWiseSumKernel `row_wise_sum `T.reduce_sum false false 1 :=
   ⟨rfl, by decide +kernel, by decide +kernel, fun _ _ _ => rfl⟩
