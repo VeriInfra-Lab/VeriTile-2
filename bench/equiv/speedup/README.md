@@ -1,10 +1,17 @@
 # V3 paired runs
 
-**Partial GPU agreement only (no released speedup ratios).** [One manifest](manifest.json) fixes the inputs and
+**GPU pair agreement and timing medians recorded (no released speedup ratios).** [One manifest](manifest.json) fixes the inputs and
 launch configurations for [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258)
-and [#260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260). V3.1 remains
-not run; V3.7 and V3.8 GPU agreement (`v3-dist-001`, [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199))
-is judged **`pair match only`** (no interpreter reference, ratios withheld).
+and [#260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260). All three pairs
+(V3.1 in [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168), and V3.7/V3.8
+in [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) have judged GPU
+agreement (**`pair match only`**, no interpreter reference) and judged paired timing
+medians (V3.1 in [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169), V3.7 in
+[#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173), V3.8 in
+[#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174)), with all ratios
+**withheld** pending approved interpreter references and `#258` owner sign-off.
+(V3.8's Lean theorem `gemm_rs_overlap_equiv` is conditional on the explicit premise
+A24, `t08_ring_wait_acquire`.)
 Three protocol-v1 requests share this plan.
 Its `base` pins the reviewed sources. Only the coordinator can announce a
 runnable batch at a merged revision, after allocation.
@@ -41,10 +48,36 @@ Each request uses the existing reader. The GPU operator needs the merged revisio
 
 | Request | Cases | Agreement | Paired timing |
 | --- | --- | --- | --- |
-| [v3-agree-001](../../../experiments/interp_gpu/batches/v3-agree-001/batch.json) | V3.1 `normal`, `rows129`, `special` | not run | — |
-| [v3-timing-001](../../../experiments/interp_gpu/batches/v3-timing-001/batch.json) | V3.1, normal | — | not run |
+| [v3-agree-001](../../../experiments/interp_gpu/batches/v3-agree-001/batch.json) | V3.1 `normal`, `rows129`, `special` | pair match only (`observed_consistent`, no interpreter reference; [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168)) | — |
+| [v3-timing-001](../../../experiments/interp_gpu/batches/v3-timing-001/batch.json) | V3.1, normal | — | `0.06314` / `0.03022 ms` (10 warm-ups / 51 repeats, p25–p75 `0.06239–0.06431` / `0.02986–0.03062 ms`, ratio **withheld**; [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169)) |
 | [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.7 at two ranks, `normal`, `boundary`, `special` | pair match only (no interpreter reference; [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | not timed (protocol v1, #1640; medians in #2173, ratio withheld) |
 | [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.8 at four ranks, `normal`, `boundary`, `special` | pair match only (no interpreter reference; [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | not timed (protocol v1, #1640; medians in #2174, ratio withheld) |
+
+**Judged V3.1 agreement (`v3-agree-001`, [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168#issuecomment-7842181792)) and timing (`v3-timing-001`, [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169)) record (2026-12-18):**
+both requests pin `923c13ba945be16bcc1a0c530fdefc73c4581c27` on 1× NVIDIA H800
+PCIe (`sm_90`), driver `565.57.01`, CUDA `12.6`, torch `2.9.1+cu126`, Triton
+`3.5.1`, Python `3.11.17` (`env.json` SHA-256 `4b6b804f…`, identical across both
+bundles; `gpurun check-platform` and unmodified `v3_judge.py` exit `0`).
+- **Agreement (`v3-agree-001`, [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168)):**
+  `gpu-results` commit `9cf1c9501f8f43f3bfec1df85ae19857aae70a2f`
+  (`results/v3-agree-001/`, 18 files, 6 tensors, `DONE` present), manifest
+  SHA-256 `fead21aff6f69ab1cded675c14185266836310eeb62f98780c21eff8baa3f2d2`.
+  All 3 tests (`V3.1/normal` 256×256, `V3.1/rows129` 129×256, `V3.1/special`
+  256×256; `exp_roundtrip` fp16, `B=256`, `num_warps=4`) are `observed_consistent`
+  between the two GPU sides (`pair match only`; byte-identical `yReg`, 0 sentinel
+  cells). Interpreter comparison: not run (no approved reference exists).
+- **Timing (`v3-timing-001`, [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169)):**
+  `gpu-results` commit `a41336dc54b7ea176761d50adf0f4cc186f7ae83`
+  (`results/v3-timing-001/`, 6 files, no tensors, `DONE` present), manifest
+  SHA-256 `b21a7151b307b59cc17606df5f88e0e81b1101a10b077725d73bef415523c4a9`.
+  `V3.1/normal` (10 warm-ups, 51 measured samples, original then candidate):
+  original median **`0.06314 ms`** (p25–p75 `0.06239–0.06431 ms`, range
+  `0.06153–0.06855 ms`), candidate median **`0.03022 ms`** (p25–p75
+  `0.02986–0.03062 ms`, range `0.02900–0.03687 ms`), ratio **withheld** (no
+  approved interpreter reference; `#258` owner sign-off pending). At this size
+  the host wall clock from dispatch through `torch.cuda.synchronize` is likely
+  dominated by launch and synchronization overhead (protocol §4), so no speedup
+  is stated or inferred.
 
 **Judged `v3-dist-001` agreement record ([#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199#issuecomment-7853017190), 2026-12-18):**
 request commit `44cd149d0aacf2b1053fabd9c46d0a9d755ae8f0`, `gpu-results` commit
