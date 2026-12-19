@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Collect repository evaluation metrics and generate documents/eval/EvaluationTables.md.
 
-Every number emitted in `documents/eval/EvaluationTables.md` is computed live
-from tracked repository files using only the Python standard library. Metrics
-not prospectively recorded in repository state (wall-clock Lean check time,
-peak RSS memory, human authoring/review hours, and unmerged PR #2312 softmax
-reuse) are explicitly reported as `not recorded in repository state` or
-`pending #2312 landing` and are never estimated or reconstructed.
+Every number emitted in `documents/eval/EvaluationTables.md` is computed directly
+from tracked repository files using only the Python standard library.
+Regenerating `documents/eval/EvaluationTables.md` is an explicit manual step
+pinned to a named snapshot commit (`--write --snapshot-commit <sha>`), not a
+live whole-tree gate; `--check` verifies `EvaluationTables.md` byte-for-byte
+against the immutable snapshot commit recorded in its header so unrelated
+commits on `main` never turn checks red.
+
+Metrics not prospectively recorded in repository state (wall-clock Lean check
+time, peak RSS memory, and human authoring/review hours) are explicitly reported
+as `not recorded in repository state` and are never estimated or reconstructed.
 
 Usage:
-  python3 -B scripts/eval/cost_stats.py --write [--output PATH] [--root PATH]
-  python3 -B scripts/eval/cost_stats.py --check [--output PATH] [--root PATH]
-  python3 -B scripts/eval/cost_stats.py --json  [--root PATH]
+  python3 -B scripts/eval/cost_stats.py --write --snapshot-commit REV [--output PATH] [--root PATH]
+  python3 -B scripts/eval/cost_stats.py --check [--snapshot-commit REV] [--output PATH] [--root PATH]
+  python3 -B scripts/eval/cost_stats.py --json  [--snapshot-commit REV] [--root PATH]
 """
 from __future__ import annotations
 
@@ -24,6 +29,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -37,6 +44,7 @@ DEFAULT_OUTPUT = Path("documents/eval/EvaluationTables.md")
 STATE_LINE_RE = re.compile(
     r"^\*\*State\.\*\* Updated on (\d{4}-\d{2}-\d{2}) against fork `main` at `([0-9a-f]{7,40})`\."
 )
+SNAPSHOT_COMMIT_RE = re.compile(r"^Snapshot commit:\s*`([0-9a-f]{7,40})`", re.M)
 SAME_FINDING_RE = re.compile(r"^same findings? as ([KDL]\d+)$")
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 BUG_TABLE_CLASSES = ("model counterexample", "observed failure")
@@ -707,6 +715,49 @@ def collect_trust_base(root: Path) -> dict:
     }
 
 
+def parse_snapshot_commit(text: str) -> str | None:
+    """Extract the pinned snapshot commit SHA from an EvaluationTables.md header."""
+    m = SNAPSHOT_COMMIT_RE.search(text)
+    return m.group(1) if m else None
+
+
+def resolve_short_sha(repo_root: Path, rev: str) -> str:
+    """Resolve a git revision to its canonical 9-character commit SHA."""
+    return subprocess.check_output(
+        ["git", "rev-parse", "--short=9", f"{rev}^{{commit}}"],
+        cwd=repo_root,
+        text=True,
+    ).strip()
+
+
+def export_git_snapshot(repo_root: Path, rev: str, dest: Path) -> str:
+    """Export an immutable git tree at `rev` into `dest` via `git archive`."""
+    short_sha = resolve_short_sha(repo_root, rev)
+    proc = subprocess.Popen(
+        ["git", "archive", "--format=tar", short_sha],
+        cwd=repo_root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+    try:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(dest, filter="data")
+            else:
+                tf.extractall(dest)
+    finally:
+        proc.stdout.close()
+    stderr_bytes = proc.stderr.read()
+    proc.stderr.close()
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(
+            rc, ["git", "archive", "--format=tar", short_sha], stderr=stderr_bytes
+        )
+    return short_sha
+
+
 def collect_prospective_status(root: Path, reuse_data: dict) -> list[dict]:
     """Report prospective evaluation metrics honestly without reconstruction."""
     timing_file = root / PROSPECTIVE_TIMING_PATH
@@ -718,12 +769,24 @@ def collect_prospective_status(root: Path, reuse_data: dict) -> list[dict]:
     pr2312 = reuse_data["pr2312_softmax"]
     if pr2312["present"]:
         pr2312_status = (
-            f"landed (`{pr2312['tilelang_code_lines']}` TileLang code lines, "
-            f"`{pr2312['direct_shared_lines']}` direct shared lines, "
-            f"`{_fmt_pct(pr2312['tilelang_direct_line_share_pct'])}` direct reuse)"
+            f"landed (`Reuse.lean`: Triton {_fmt_int(pr2312['triton_lemma_lines'])}, "
+            f"TileLang {_fmt_int(pr2312['tilelang_lemma_lines'])}, "
+            f"shared {_fmt_int(pr2312['shared_lemma_lines'])}, "
+            f"union {_fmt_int(pr2312['union_lemma_lines'])} lemma lines; "
+            f"{_fmt_pct(pr2312['shared_of_tilelang_pct'])} of TileLang, "
+            f"{_fmt_pct(pr2312['shared_of_union_pct'])} of union)"
+        )
+        pr2312_policy = (
+            f"Recorded verbatim from `lake env lean {pr2312['reuse_file']}` in "
+            f"`{pr2312['output_file']}` and checked by "
+            "`python3 -B scripts/eval/reuse_rate.py --check-lean`."
         )
     else:
         pr2312_status = "pending #2312 landing"
+        pr2312_policy = (
+            "Detected dynamically by `scripts/eval/reuse_rate.py`; "
+            "automatically populated once #2312 lands."
+        )
 
     return [
         {
@@ -744,17 +807,24 @@ def collect_prospective_status(root: Path, reuse_data: dict) -> list[dict]:
         {
             "metric": f"PR #2312 Softmax cross-frontend reuse (`{pr2312['reuse_file']}`)",
             "status": pr2312_status,
-            "policy": "Detected dynamically by `scripts/eval/reuse_rate.py`; automatically populated once #2312 lands.",
+            "policy": pr2312_policy,
         },
     ]
 
 
-def collect_all(root: Path = ROOT) -> dict:
+def collect_all(
+    root: Path = ROOT,
+    snapshot_commit: str | None = None,
+    reuse_output_path: Path | None = None,
+) -> dict:
     """Collect all repository evaluation tables into one deterministic dict."""
     module_index = reuse_rate.build_module_index(root)
     metrics, _ = module_index
-    reuse_data = reuse_rate.collect_reuse(root, module_index=module_index)
+    reuse_data = reuse_rate.collect_reuse(
+        root, module_index=module_index, reuse_output_path=reuse_output_path
+    )
     return {
+        "snapshot_commit": snapshot_commit,
         "coverage": collect_target_ledger(root),
         "mutants": collect_mutants(root),
         "gpu_vs_verifier": collect_gpu_vs_verifier(root),
@@ -763,6 +833,31 @@ def collect_all(root: Path = ROOT) -> dict:
         "trust_base": collect_trust_base(root),
         "prospective": collect_prospective_status(root, reuse_data),
     }
+
+
+def collect_snapshot(
+    repo_root: Path,
+    rev: str,
+    reuse_output_path: Path | None = None,
+) -> dict:
+    """Export `rev` via `git archive` and collect metrics strictly from that snapshot."""
+    with tempfile.TemporaryDirectory(prefix="veritile-eval-snapshot-") as tmp:
+        snap_root = Path(tmp)
+        short_sha = export_git_snapshot(repo_root, rev, snap_root)
+        if reuse_output_path is not None:
+            resolved_reuse_out = reuse_output_path
+        else:
+            in_snap = snap_root / reuse_rate.REUSE_LEAN_OUTPUT_PATH
+            resolved_reuse_out = (
+                in_snap
+                if in_snap.is_file()
+                else (repo_root / reuse_rate.REUSE_LEAN_OUTPUT_PATH)
+            )
+        return collect_all(
+            snap_root,
+            snapshot_commit=short_sha,
+            reuse_output_path=resolved_reuse_out,
+        )
 
 
 def render_markdown(data: dict) -> str:
@@ -775,25 +870,48 @@ def render_markdown(data: dict) -> str:
     trb = data["trust_base"]
     pro = data["prospective"]
 
+    snap = data.get("snapshot_commit")
+    if snap:
+        gen_comment = (
+            f"<!-- Generated by scripts/eval/cost_stats.py --write --snapshot-commit {snap}. "
+            "Do not edit by hand. -->"
+        )
+        snap_line = (
+            f"Snapshot commit: `{snap}`. Regenerating this document is a manual step "
+            "before writing (`python3 -B scripts/eval/cost_stats.py --write --snapshot-commit <sha>`), "
+            "not a live whole-tree gate."
+        )
+    else:
+        gen_comment = (
+            "<!-- Generated by scripts/eval/cost_stats.py --write. Do not edit by hand. -->"
+        )
+        snap_line = (
+            "Snapshot commit: `working-tree`. Regenerating this document is a manual step "
+            "before writing (`python3 -B scripts/eval/cost_stats.py --write --snapshot-commit <sha>`), "
+            "not a live whole-tree gate."
+        )
+
     out: list[str] = [
-        "<!-- Generated by scripts/eval/cost_stats.py --write. Do not edit by hand. -->",
+        gen_comment,
         "# Evaluation Tables (E.4)",
         "",
-        "Generated directly from tracked repository state by "
+        "Generated from an immutable repository snapshot by "
         "[`scripts/eval/cost_stats.py`](../../scripts/eval/cost_stats.py) and "
         "[`scripts/eval/reuse_rate.py`](../../scripts/eval/reuse_rate.py), and verified "
-        "byte-for-byte by [`scripts/eval/test_stats.py`](../../scripts/eval/test_stats.py) "
-        "and `python3 -B scripts/eval/cost_stats.py --check`. "
+        "byte-for-byte against the recorded snapshot commit by "
+        "[`scripts/eval/test_stats.py`](../../scripts/eval/test_stats.py) and "
+        "`python3 -B scripts/eval/cost_stats.py --check`. "
         "No number in this document is hand-typed; metrics not prospectively recorded "
-        "in the repository are explicitly marked `not recorded in repository state` or "
-        "`pending #2312 landing`.",
+        "in the repository are explicitly marked `not recorded in repository state`.",
+        "",
+        snap_line,
         "",
         f"Source ledger state: [TargetLedger.md](../TargetLedger.md) updated on "
         f"`{cov['state_date']}` against fork `main` at `{cov['state_commit']}`.",
         "",
         "## 1. Target-Kernel Coverage",
         "",
-        f"Parsed live from [TargetLedger.md](../TargetLedger.md) across all "
+        f"Parsed from [TargetLedger.md](../TargetLedger.md) across all "
         f"{_fmt_int(cov['total_rows'])} kernel rows.",
         "",
     ]
@@ -901,7 +1019,7 @@ def render_markdown(data: dict) -> str:
             "",
             "### 3a. Sequential corpus (`seq-full-001`)",
             "",
-            "Parsed live from [`seq-full-001.md`](../../experiments/interp_gpu/reports/seq-full-001.md). "
+            "Parsed from [`seq-full-001.md`](../../experiments/interp_gpu/reports/seq-full-001.md). "
             f"Coverage: {_fmt_int(gpu['seq_full_001']['coverage']['primary_covered'])}/"
             f"{_fmt_int(gpu['seq_full_001']['coverage']['primary_total'])} primary tasks, "
             f"{_fmt_int(gpu['seq_full_001']['coverage']['specs'])} registered specs "
@@ -933,7 +1051,7 @@ def render_markdown(data: dict) -> str:
             "",
             "### 3b. V3 equivalence pairs and paired H800 timing",
             "",
-            "Parsed live from [`bench/equiv/speedup/results.md`](../../bench/equiv/speedup/results.md) "
+            "Parsed from [`bench/equiv/speedup/results.md`](../../bench/equiv/speedup/results.md) "
             f"({_fmt_int(gpu['v3_speedup']['pair_count'])} measured pairs). "
             "Speedup ratios remain withheld pending owner sign-off on #258.",
             "",
@@ -963,10 +1081,11 @@ def render_markdown(data: dict) -> str:
             "",
             "## 4. Cross-Frontend Reuse (Triton vs. TileLang / TileScale)",
             "",
-            "Computed live by [`scripts/eval/reuse_rate.py`](../../scripts/eval/reuse_rate.py) "
-            "over the tracked Lean import graph (comment-stripped non-blank code lines and "
-            "`theorem`/`lemma` declarations). "
-            "Formulas:",
+            "Section 4a reports **module-import-closure lines** computed by "
+            "[`scripts/eval/reuse_rate.py`](../../scripts/eval/reuse_rate.py) over the "
+            "tracked Lean import graph (comment-stripped non-blank code lines and "
+            "`theorem`/`lemma` declarations; distinct from Section 4b's reachable-theorem-line "
+            "metric in `Reuse.lean`). Formulas for Section 4a:",
             "",
             f"- **Direct shared line share (TileLang side):** `{reu['formula']['tilelang_direct_line_share_pct']}`",
             f"- **Direct shared theorem share (TileLang side):** `{reu['formula']['tilelang_direct_thm_share_pct']}`",
@@ -974,7 +1093,7 @@ def render_markdown(data: dict) -> str:
             "- Shared `VeriTile.*` core library modules (`T_closure ∩ L_closure ∩ VeriTile.*`) "
             "are reported in their own column so core library size never inflates benchmark reuse rates.",
             "",
-            "### 4a. Paired benchmarks",
+            "### 4a. Paired benchmarks (module-import-closure lines)",
             "",
             "| Pair | Family | Triton code lines (thms) | TileLang/TileScale code lines (thms) | Direct shared `bench.*` lines (thms) | Direct line share | Direct thm share | Transitive shared `bench.*` lines (thms) | Shared `VeriTile.*` modules |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -990,13 +1109,6 @@ def render_markdown(data: dict) -> str:
             f"| {_fmt_pct(p['tilelang_direct_thm_share_pct'])} "
             f"| {_fmt_int(p['trans_shared_bench_lines'])} ({_fmt_int(p['trans_shared_bench_theorems'])}) "
             f"| {_fmt_int(p['shared_veritile_mod_count'])} |"
-        )
-    pr = reu["pr2312_softmax"]
-    if not pr["present"]:
-        out.append(
-            f"| `{pr['name']}` | {pr['family']} "
-            f"| {_fmt_int(pr['triton_code_lines'])} ({_fmt_int(pr['triton_theorems'])}) "
-            f"| `{pr['status']}` | — | — | — | — | — |"
         )
     rt = reu["totals"]
     out.append(
@@ -1017,9 +1129,47 @@ def render_markdown(data: dict) -> str:
             f"({_fmt_int(rt['shared_veritile_lines'])} code lines, "
             f"{_fmt_int(rt['shared_veritile_theorems'])} theorems/lemmas).",
             "",
-            "### 4b. Equivalence and cross-frontend bridge packages (`bench/equiv/`)",
+            "### 4b. PR `#2312` Softmax Reachable-Theorem Reuse (`Reuse.lean`)",
             "",
-            "| Package | Kind | `.lean` files | Code lines | Theorems/lemmas | Defs/structs/inductives |",
+        ]
+    )
+    pr = reu["pr2312_softmax"]
+    if pr["present"]:
+        out.extend(
+            [
+                f"Authoritative reachable-theorem-line counts from "
+                f"[`{pr['reuse_file']}`](../../{pr['reuse_file']}), recorded verbatim in "
+                f"[`{pr['output_file']}`](../../{pr['output_file']}) and verified against "
+                "live Lean by `python3 -B scripts/eval/reuse_rate.py --check-lean`. "
+                "Unlike Section 4a's module-import-closure lines, `Reuse.lean` walks "
+                "theorem proof terms reachable from the real-output correctness proofs "
+                "inside `bench.examples.OnlineSoftmax`, `bench.examples.SoftmaxStable`, "
+                "`bench.tilelang.examples.softmax`, `bench.tilelang.examples.reduce`, and "
+                "`VeriTile.Triton.Math`, counting each physical `(module, line)` at most once.",
+                "",
+                "| Metric (`Reuse.lean` reachable theorem lines) | Value |",
+                "| --- | ---: |",
+                f"| Triton softmax reachable lemma lines | {_fmt_int(pr['triton_lemma_lines'])} |",
+                f"| TileLang softmax reachable lemma lines | {_fmt_int(pr['tilelang_lemma_lines'])} |",
+                f"| Shared reachable lemma lines (Triton ∩ TileLang) | {_fmt_int(pr['shared_lemma_lines'])} |",
+                f"| Union reachable lemma lines (Triton ∪ TileLang) | {_fmt_int(pr['union_lemma_lines'])} |",
+                f"| Shared share of TileLang (`{_fmt_int(pr['shared_lemma_lines'])} / {_fmt_int(pr['tilelang_lemma_lines'])}`) | {_fmt_pct(pr['shared_of_tilelang_pct'])} |",
+                f"| Shared share of union (`{_fmt_int(pr['shared_lemma_lines'])} / {_fmt_int(pr['union_lemma_lines'])}`) | {_fmt_pct(pr['shared_of_union_pct'])} |",
+                "",
+                f"Verbatim `Reuse.lean` output: `{pr['raw_line']}`.",
+            ]
+        )
+    else:
+        out.append(
+            f"Status: `{pr['status']}` (`{pr['reuse_file']}` is not present in this snapshot)."
+        )
+
+    out.extend(
+        [
+            "",
+            "### 4c. Equivalence and cross-frontend bridge packages (`bench/equiv/`)",
+            "",
+            "| Package | Kind | `.lean` files | Code lines | Theorems/lemmas | Defs/abbrevs/structs/inductives/classes |",
             "| --- | --- | ---: | ---: | ---: | ---: |",
         ]
     )
@@ -1045,9 +1195,11 @@ def render_markdown(data: dict) -> str:
             "## 5. Codebase and Proof-Size Census",
             "",
             "Static census over all tracked `.lean` files. `Code lines` counts non-blank "
-            "lines after stripping `--` line comments and nested `/- -/` block comments.",
+            "lines after stripping `--` line comments and nested `/- -/` block comments; "
+            "`Defs/abbrevs/structs/inductives/classes` counts `def`, `abbrev`, `structure`, "
+            "`inductive`, and `class` declarations.",
             "",
-            "| Area | `.lean` files | Total lines | Code lines | Theorems/lemmas | Defs/structs/inductives | `#axiomsClean` | `#print_trust_assumptions` |",
+            "| Area | `.lean` files | Total lines | Code lines | Theorems/lemmas | Defs/abbrevs/structs/inductives/classes | `#axiomsClean` | `#print_trust_assumptions` |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
@@ -1072,7 +1224,7 @@ def render_markdown(data: dict) -> str:
             "",
             "## 6. Trust-Base and Signed-Scope Size",
             "",
-            "Parsed live from [FrozenStatements.tsv](../dist/FrozenStatements.tsv), "
+            "Parsed from [FrozenStatements.tsv](../dist/FrozenStatements.tsv), "
             "[FrozenDefinitions.tsv](../dist/FrozenDefinitions.tsv), "
             "[SourceTrust.tsv](../dist/SourceTrust.tsv), "
             "[SourceTrustPrints.tsv](../dist/SourceTrustPrints.tsv) "
@@ -1122,10 +1274,13 @@ def render_markdown(data: dict) -> str:
             "",
             "## Regeneration",
             "",
+            "Regenerating this snapshot document is a manual step before writing (not a live whole-tree gate):",
+            "",
             "```sh",
-            "python3 -B scripts/eval/cost_stats.py --write",
+            f"python3 -B scripts/eval/cost_stats.py --write --snapshot-commit {snap or '<sha>'}",
             "python3 -B scripts/eval/cost_stats.py --check",
-            "python3 -B -m unittest discover -s scripts/eval -p test_*.py",
+            "python3 -B scripts/eval/reuse_rate.py --check-lean",
+            "python3 -B -m unittest discover -s scripts/eval -t . -p test_*.py",
             "```",
             "",
         ]
@@ -1155,7 +1310,7 @@ def check_output(
         )
         msg = (
             f"drift detected in {display_path} "
-            f"(run `python3 -B scripts/eval/cost_stats.py --write`):\n"
+            f"(run `python3 -B scripts/eval/cost_stats.py --write --snapshot-commit <sha>`):\n"
             + "".join(diff[:60])
         )
         return 1, msg
@@ -1173,12 +1328,23 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument(
         "--check",
         action="store_true",
-        help="fail non-zero if documents/eval/EvaluationTables.md differs by even 1 byte",
+        help="fail non-zero if documents/eval/EvaluationTables.md differs from its recorded snapshot",
     )
     mode.add_argument(
         "--json",
         action="store_true",
         help="print the full collected JSON payload to stdout",
+    )
+    parser.add_argument(
+        "--snapshot-commit",
+        default=None,
+        help="git commit/ref to export via `git archive` and measure immutably",
+    )
+    parser.add_argument(
+        "--reuse-output",
+        type=Path,
+        default=None,
+        help="override path to recorded Reuse.lean output file",
     )
     parser.add_argument(
         "--output",
@@ -1196,7 +1362,36 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     out_path = args.output if args.output is not None else (root / DEFAULT_OUTPUT)
 
-    data = collect_all(root)
+    display_path = (
+        out_path.relative_to(root) if out_path.is_relative_to(root) else out_path
+    )
+
+    if args.check:
+        if not out_path.is_file():
+            sys.stderr.write(f"missing generated file: {display_path}\n")
+            return 1
+        snap_rev = args.snapshot_commit
+        if snap_rev is None and (root / ".git").exists():
+            snap_rev = parse_snapshot_commit(out_path.read_text(encoding="utf-8"))
+        if snap_rev is not None:
+            data = collect_snapshot(
+                root, snap_rev, reuse_output_path=args.reuse_output
+            )
+        else:
+            data = collect_all(root, reuse_output_path=args.reuse_output)
+        rendered_bytes = render_markdown(data).encode("utf-8")
+        code, msg = check_output(out_path, rendered_bytes, root=root)
+        stream = sys.stdout if code == 0 else sys.stderr
+        stream.write(msg)
+        return code
+
+    if args.snapshot_commit is not None:
+        data = collect_snapshot(
+            root, args.snapshot_commit, reuse_output_path=args.reuse_output
+        )
+    else:
+        data = collect_all(root, reuse_output_path=args.reuse_output)
+
     if args.json:
         print(json.dumps(data, indent=2, sort_keys=False))
         return 0
@@ -1204,21 +1399,11 @@ def main(argv: list[str] | None = None) -> int:
     rendered = render_markdown(data)
     rendered_bytes = rendered.encode("utf-8")
 
-    display_path = (
-        out_path.relative_to(root) if out_path.is_relative_to(root) else out_path
-    )
-
     if args.write:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(rendered_bytes)
         print(f"wrote {display_path}")
         return 0
-
-    if args.check:
-        code, msg = check_output(out_path, rendered_bytes, root=root)
-        stream = sys.stdout if code == 0 else sys.stderr
-        stream.write(msg)
-        return code
 
     print(rendered, end="")
     return 0

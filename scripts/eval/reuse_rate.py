@@ -3,18 +3,23 @@
 
 Scans tracked Lean modules dynamically from repository state using only the
 Python standard library. Computes:
-  1. Direct task-local shared `bench.*` reuse (shared specs, contracts, and
-     Triton-side modules directly imported by the TileLang/TileScale side).
-  2. Transitive `bench.*` proof-stack reuse (`T_closure ∩ L_closure ∩ bench.*`).
+  1. Direct task-local shared `bench.*` module-import-closure reuse (shared
+     specs, contracts, and Triton-side modules directly imported by the
+     TileLang/TileScale side).
+  2. Transitive `bench.*` module-import-closure reuse
+     (`T_closure ∩ L_closure ∩ bench.*`).
   3. Transitive core library reuse (`T_closure ∩ L_closure ∩ VeriTile.*`),
      reported separately so library size never inflates benchmark percentages.
-  4. Dynamic detection of `#2312` (`bench/tilelang/examples/softmax/Reuse.lean`),
-     reporting `pending #2312 landing` while absent and computing exact metrics
-     automatically once merged.
+  4. Authoritative `#2312` Softmax reachable-theorem-line reuse from
+     `bench/tilelang/examples/softmax/Reuse.lean`, read from the recorded
+     output in `scripts/eval/reuse_lean_output.txt` (verified against live
+     Lean via `--check-lean`) and reporting `pending #2312 landing` if
+     `Reuse.lean` is absent.
   5. Summary of equivalence and cross-frontend bridge packages under `bench/equiv/`.
 
 Usage:
   python3 -B scripts/eval/reuse_rate.py [--json] [--root PATH]
+  python3 -B scripts/eval/reuse_rate.py --check-lean [--root PATH]
 """
 from __future__ import annotations
 
@@ -41,6 +46,10 @@ PRINT_TRUST_RE = re.compile(r"^\s*#print_trust_assumptions\b", re.M)
 
 PR2312_REUSE_PATH = "bench/tilelang/examples/softmax/Reuse.lean"
 PR2312_DIR = "bench/tilelang/examples/softmax"
+REUSE_LEAN_OUTPUT_PATH = "scripts/eval/reuse_lean_output.txt"
+REUSE_LEAN_OUTPUT_RE = re.compile(
+    r"E\.4 softmax lemma lines: Triton (\d+), TileLang (\d+), shared (\d+), union (\d+)"
+)
 
 
 _OUTSIDE_RE = re.compile(r'/-|--[^\n]*|"(?:\\.|[^"\\])*"')
@@ -212,6 +221,127 @@ def _pct(num: int, den: int) -> float:
     return round(100.0 * num / den, 1) if den > 0 else 0.0
 
 
+def parse_reuse_lean_output(text: str) -> dict:
+    """Parse the authoritative `E.4 softmax lemma lines:` print from `Reuse.lean`."""
+    non_comment = "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+    matches = REUSE_LEAN_OUTPUT_RE.findall(non_comment)
+    if len(matches) != 1:
+        raise ValueError(
+            "expected exactly one `E.4 softmax lemma lines: Triton <n>, TileLang <n>, "
+            f"shared <n>, union <n>` line, found {len(matches)}"
+        )
+    triton, tilelang, shared, union = (int(v) for v in matches[0])
+    if shared > triton or shared > tilelang or union != triton + tilelang - shared:
+        raise ValueError(
+            "inconsistent Reuse.lean counts: "
+            f"Triton={triton}, TileLang={tilelang}, shared={shared}, union={union}"
+        )
+    return {
+        "triton_lemma_lines": triton,
+        "tilelang_lemma_lines": tilelang,
+        "shared_lemma_lines": shared,
+        "union_lemma_lines": union,
+        "shared_of_tilelang_pct": _pct(shared, tilelang),
+        "shared_of_union_pct": _pct(shared, union),
+        "raw_line": (
+            f"E.4 softmax lemma lines: Triton {triton}, TileLang {tilelang}, "
+            f"shared {shared}, union {union}"
+        ),
+    }
+
+
+def read_pr2312_reuse(
+    root: Path, reuse_output_path: Path | None = None
+) -> dict:
+    """Read authoritative `#2312` `Reuse.lean` reachable-theorem-line counts.
+
+    Returns `pending #2312 landing` if `bench/tilelang/examples/softmax/Reuse.lean`
+    is absent from `root`. Otherwise parses the recorded verbatim output in
+    `reuse_output_path` (defaulting to `<root>/scripts/eval/reuse_lean_output.txt`).
+    """
+    reuse_file = root / PR2312_REUSE_PATH
+    if not reuse_file.is_file():
+        return {
+            "present": False,
+            "status": "pending #2312 landing",
+            "reuse_file": PR2312_REUSE_PATH,
+            "output_file": REUSE_LEAN_OUTPUT_PATH,
+            "triton_lemma_lines": None,
+            "tilelang_lemma_lines": None,
+            "shared_lemma_lines": None,
+            "union_lemma_lines": None,
+            "shared_of_tilelang_pct": None,
+            "shared_of_union_pct": None,
+            "raw_line": None,
+        }
+    out_path = (
+        reuse_output_path
+        if reuse_output_path is not None
+        else (root / REUSE_LEAN_OUTPUT_PATH)
+    )
+    if not out_path.is_file():
+        raise FileNotFoundError(
+            f"missing recorded Reuse.lean output file: {out_path}"
+        )
+    parsed = parse_reuse_lean_output(out_path.read_text(encoding="utf-8"))
+    return {
+        "present": True,
+        "status": "landed",
+        "reuse_file": PR2312_REUSE_PATH,
+        "output_file": REUSE_LEAN_OUTPUT_PATH,
+        **parsed,
+    }
+
+
+def check_reuse_lean(
+    root: Path = ROOT,
+    reuse_output_path: Path | None = None,
+    runner=subprocess.run,
+) -> tuple[int, str]:
+    """Run `lake env lean` on `Reuse.lean` and verify its 4 integers match the recorded file."""
+    try:
+        expected = read_pr2312_reuse(root, reuse_output_path=reuse_output_path)
+    except (FileNotFoundError, ValueError) as exc:
+        return 1, f"failed to read recorded Reuse.lean output: {exc}\n"
+    if not expected["present"]:
+        return 1, f"missing {PR2312_REUSE_PATH}\n"
+
+    proc = runner(
+        ["lake", "env", "lean", PR2312_REUSE_PATH],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return (
+            1,
+            f"lake env lean {PR2312_REUSE_PATH} failed (exit {proc.returncode}):\n"
+            f"{proc.stdout}{proc.stderr}",
+        )
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    try:
+        live = parse_reuse_lean_output(combined)
+    except ValueError as exc:
+        return 1, f"failed to parse live Reuse.lean output: {exc}\n"
+
+    keys = (
+        "triton_lemma_lines",
+        "tilelang_lemma_lines",
+        "shared_lemma_lines",
+        "union_lemma_lines",
+    )
+    if tuple(live[k] for k in keys) != tuple(expected[k] for k in keys):
+        return (
+            1,
+            f"Reuse.lean output mismatch against {expected['output_file']}:\n"
+            f"  recorded: {expected['raw_line']}\n"
+            f"  live:     {live['raw_line']}\n",
+        )
+    return 0, f"Reuse.lean output matches {expected['output_file']}: {live['raw_line']}\n"
+
+
 def _measure_pair(
     name: str,
     family: str,
@@ -344,7 +474,7 @@ def _discover_nanogpt_pairs(
 
 def _discover_example_pairs(
     root: Path, metrics: dict[str, dict], mod_to_rel: dict[str, str]
-) -> tuple[list[dict], dict]:
+) -> list[dict]:
     pairs: list[dict] = []
 
     elem_tl = root / "bench/tilelang/examples/elementwise"
@@ -370,79 +500,41 @@ def _discover_example_pairs(
                 )
             )
 
-    # Dynamic detection for #2312 (`bench/tilelang/examples/softmax/Reuse.lean`).
+    # Module-import-closure pair for examples/softmax, excluding Reuse.lean
+    # (which is the #2312 reachable-theorem measurement harness reported separately).
     softmax_dir = root / PR2312_DIR
-    reuse_file = root / PR2312_REUSE_PATH
     softmax_tri_dirs = [
         root / "bench/examples" / ex
         for ex in ("SoftmaxStable", "OnlineSoftmax")
         if (root / "bench/examples" / ex).is_dir()
     ]
-    l_roots = _mods_under(root, [softmax_dir], mod_to_rel) if softmax_dir.is_dir() else set()
+    reuse_mod = module_name_of(PR2312_REUSE_PATH)
+    l_roots = (
+        _mods_under(root, [softmax_dir], mod_to_rel) - {reuse_mod}
+        if softmax_dir.is_dir()
+        else set()
+    )
     t_roots = _mods_under(root, softmax_tri_dirs, mod_to_rel)
 
-    if l_roots:
-        # Include any additional bench/examples/* directories directly imported by softmax/.
+    if t_roots and l_roots:
         for mod in list(l_roots):
             for imp in metrics.get(mod, {}).get("imports", ()):
                 if imp.startswith("bench.examples."):
                     t_roots.add(imp)
-        softmax_entry = _measure_pair(
-            name="examples/softmax (#2312)",
-            family="Examples",
-            triton_label="triton",
-            tilelang_label="tilelang",
-            triton_roots=t_roots,
-            tilelang_roots=l_roots,
-            parent_shared_candidates=set(),
-            metrics=metrics,
+        pairs.append(
+            _measure_pair(
+                name="examples/softmax",
+                family="Examples",
+                triton_label="triton",
+                tilelang_label="tilelang",
+                triton_roots=t_roots,
+                tilelang_roots=l_roots,
+                parent_shared_candidates=set(),
+                metrics=metrics,
+            )
         )
-        reuse_mod = module_name_of(PR2312_REUSE_PATH)
-        reuse_info = metrics.get(reuse_mod)
-        softmax_entry["reuse_file"] = PR2312_REUSE_PATH
-        softmax_entry["reuse_file_present"] = reuse_file.is_file()
-        softmax_entry["reuse_file_code_lines"] = (
-            reuse_info["code_lines"] if reuse_info else None
-        )
-        softmax_entry["reuse_file_theorems"] = (
-            reuse_info["theorems"] if reuse_info else None
-        )
-        pairs.append(softmax_entry)
-        pr2312 = softmax_entry
-    else:
-        pr2312 = {
-            "name": "examples/softmax (#2312)",
-            "family": "Examples",
-            "status": "pending #2312 landing",
-            "present": False,
-            "reuse_file": PR2312_REUSE_PATH,
-            "reuse_file_present": False,
-            "triton_label": "triton",
-            "tilelang_label": "tilelang",
-            "triton_files": len(t_roots),
-            "triton_code_lines": sum(metrics[m]["code_lines"] for m in t_roots),
-            "triton_theorems": sum(metrics[m]["theorems"] for m in t_roots),
-            "tilelang_files": None,
-            "tilelang_code_lines": None,
-            "tilelang_theorems": None,
-            "direct_shared_bench_mods": [],
-            "direct_shared_lines": None,
-            "direct_shared_theorems": None,
-            "tilelang_direct_line_share_pct": None,
-            "tilelang_direct_thm_share_pct": None,
-            "trans_shared_bench_mods": [],
-            "trans_shared_bench_lines": None,
-            "trans_shared_bench_theorems": None,
-            "tilelang_trans_bench_line_share_pct": None,
-            "shared_veritile_mods": [],
-            "shared_veritile_mod_count": None,
-            "shared_veritile_lines": None,
-            "shared_veritile_theorems": None,
-            "reuse_file_code_lines": None,
-            "reuse_file_theorems": None,
-        }
 
-    return pairs, pr2312
+    return pairs
 
 
 def _discover_moe_pairs(
@@ -571,16 +663,18 @@ def _discover_equiv_packages(
 def collect_reuse(
     root: Path = ROOT,
     module_index: tuple[dict[str, dict], dict[str, str]] | None = None,
+    reuse_output_path: Path | None = None,
 ) -> dict:
     """Collect all cross-frontend reuse metrics from repository state."""
     metrics, mod_to_rel = (
         module_index if module_index is not None else build_module_index(root)
     )
     nanogpt_pairs = _discover_nanogpt_pairs(root, metrics, mod_to_rel)
-    example_pairs, pr2312 = _discover_example_pairs(root, metrics, mod_to_rel)
+    example_pairs = _discover_example_pairs(root, metrics, mod_to_rel)
     moe_pairs = _discover_moe_pairs(root, metrics, mod_to_rel)
     overlap_pairs = _discover_overlap_pairs(root, metrics, mod_to_rel)
     pairs = nanogpt_pairs + example_pairs + moe_pairs + overlap_pairs
+    pr2312 = read_pr2312_reuse(root, reuse_output_path=reuse_output_path)
 
     # Deduplicated union totals across all landed pairs (no double-counting).
     all_direct_shared = set()
@@ -619,8 +713,10 @@ def collect_reuse(
                 "100 * trans_shared_bench_lines / (trans_shared_bench_lines + tilelang_code_lines)"
             ),
             "notes": (
-                "Direct shared bench modules are strictly disjoint from TileLang-side "
-                "modules; shared VeriTile.* core library modules are tracked separately."
+                "Module-import-closure metrics over tracked Lean files; direct shared "
+                "bench modules are strictly disjoint from TileLang-side modules and "
+                "shared VeriTile.* core library modules are tracked separately. "
+                "Distinct from #2312 Reuse.lean's reachable-theorem-line metric."
             ),
         },
         "landed_pair_count": len(pairs),
@@ -675,16 +771,40 @@ def format_summary(data: dict) -> str:
         f"{t['shared_veritile_mod_count']:5d}"
     )
     pr = data["pr2312_softmax"]
-    lines.append(f"#2312 softmax ({pr['reuse_file']}): {pr['status']}")
+    if pr["present"]:
+        lines.append(
+            f"#2312 softmax ({pr['reuse_file']}): {pr['raw_line']} "
+            f"({pr['shared_of_tilelang_pct']:.1f}% of TileLang, "
+            f"{pr['shared_of_union_pct']:.1f}% of union)"
+        )
+    else:
+        lines.append(f"#2312 softmax ({pr['reuse_file']}): {pr['status']}")
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true", help="emit JSON payload")
+    parser.add_argument(
+        "--check-lean",
+        action="store_true",
+        help="run `lake env lean` on Reuse.lean and assert its 4 integers match scripts/eval/reuse_lean_output.txt",
+    )
+    parser.add_argument(
+        "--reuse-output",
+        type=Path,
+        default=None,
+        help="override path to recorded Reuse.lean output file",
+    )
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root")
     args = parser.parse_args(argv)
-    data = collect_reuse(args.root.resolve())
+    root = args.root.resolve()
+    if args.check_lean:
+        rc, msg = check_reuse_lean(root, reuse_output_path=args.reuse_output)
+        stream = sys.stdout if rc == 0 else sys.stderr
+        stream.write(msg)
+        return rc
+    data = collect_reuse(root, reuse_output_path=args.reuse_output)
     if args.json:
         print(json.dumps(data, indent=2, sort_keys=False))
     else:
