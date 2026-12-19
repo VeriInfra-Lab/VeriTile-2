@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/token_attn_llama2/Kernels.lean:1-123
 -- Licence: MIT
--- Changes: unmodified copy; added provenance header
+-- Changes: restrict the shared Q/K/output storage at the call boundary
 import bench.tritonbench_g.token_attn_llama2.Proofs.Sources.Parameters
 import VeriTile.Triton.DSL.IntegerWhereLiterals
 import VeriTile.Triton.Float.Structural
@@ -10,15 +10,32 @@ All caller metadata remains outside the literal quotations. -/
 namespace VeriTile.Bench.Repairs.TokenAttnLlama2.FPValue
 open VeriTile.Triton
 
-def callSignature (dtype : FloatDType) : CallSignature where
-  pointers := [("Q",match dtype with | .real => .fp64 | .fp32 => .fp32 | .fp16 => .fp16 | .bf16 => .bf16 | .f8e4 => .f8e4 | .f8e5 => .f8e5), ("K",match dtype with | .real => .fp64 | .fp32 => .fp32 | .fp16 => .fp16 | .bf16 => .bf16 | .f8e4 => .f8e4 | .f8e5 => .f8e5), ("B_Loc",.i32), ("B_Start_Loc",.i32), ("B_Seqlen",.i32), ("Att_Out",match dtype with | .real => .fp64 | .fp32 => .fp32 | .fp16 => .fp16 | .bf16 => .bf16 | .f8e4 => .f8e4 | .f8e5 => .f8e5)]
+inductive AttentionStorage where
+  | real | fp32 | fp16 | bf16
+  deriving DecidableEq
+
+def attentionStorage : FloatDType → Except String AttentionStorage
+  | .real => .ok .real
+  | .fp32 => .ok .fp32
+  | .fp16 => .ok .fp16
+  | .bf16 => .ok .bf16
+  | .f8e4 | .f8e5 => .error "token_attn_llama2: FP8 query/key products are unsupported"
+
+#guard (attentionStorage .fp32).toOption == some .fp32
+#guard [FloatDType.f8e4, .f8e5].all fun d =>
+  match attentionStorage d with
+  | .error e => e == "token_attn_llama2: FP8 query/key products are unsupported"
+  | .ok _ => Bool.false
+
+def callSignature (dtype : AttentionStorage) : CallSignature where
+  pointers := [("Q",match dtype with | .real => .fp64 | .fp32 => .fp32 | .fp16 => .fp16 | .bf16 => .bf16), ("K",match dtype with | .real => .fp64 | .fp32 => .fp32 | .fp16 => .fp16 | .bf16 => .bf16), ("B_Loc",.i32), ("B_Start_Loc",.i32), ("B_Seqlen",.i32), ("Att_Out",match dtype with | .real => .fp64 | .fp32 => .fp32 | .fp16 => .fp16 | .bf16 => .bf16)]
   floatingPointers := []
   scalars := [("sm_scale",.fp32), ("max_input_len",.integer), ("stride_b_loc_b",.integer), ("stride_b_loc_s",.integer), ("stride_qbs",.integer), ("stride_qh",.integer), ("stride_qd",.integer), ("stride_kbs",.integer), ("stride_kh",.integer), ("stride_kd",.integer), ("att_stride_h",.integer), ("att_stride_bs",.integer), ("kv_group_num",.integer)]
   constexpr := ["BLOCK_DMODEL", "BLOCK_N"]
   readPorts := ["B_Seqlen", "B_Start_Loc", "Q", "B_Loc", "K"]
   writePorts := ["Att_Out"]
 
-def typedKernel (dtype : FloatDType) (Q K : RegionName) (sm_scale : ℝ)
+def typedKernel (dtype : AttentionStorage) (Q K : RegionName) (sm_scale : ℝ)
     (B_Loc B_Start_Loc B_Seqlen Att_Out : RegionName)
     (max_input_len stride_b_loc_b stride_b_loc_s stride_qbs stride_qh stride_qd stride_kbs stride_kh stride_kd att_stride_h att_stride_bs kv_group_num BLOCK_DMODEL BLOCK_N : Nat) : ComputeKernel :=
   with_triton_call (callSignature dtype) call_args [sm_scale := sm_scale, max_input_len := max_input_len, stride_b_loc_b := stride_b_loc_b, stride_b_loc_s := stride_b_loc_s, stride_qbs := stride_qbs, stride_qh := stride_qh, stride_qd := stride_qd, stride_kbs := stride_kbs, stride_kh := stride_kh, stride_kd := stride_kd, att_stride_h := att_stride_h, att_stride_bs := att_stride_bs, kv_group_num := kv_group_num] in triton {
@@ -81,7 +98,7 @@ abbrev source := TokenAttnLlama2.FPValue.source
 abbrev typed := TokenAttnLlama2.FPValue.typedKernel
 theorem source_unchanged : source=TokenAttnLlama2.FPValue.source := rfl
 
-def reuseTypedKernel (dtype : FloatDType) (Q K : RegionName) (sm_scale : ℝ)
+def reuseTypedKernel (dtype : AttentionStorage) (Q K : RegionName) (sm_scale : ℝ)
     (B_Loc B_Start_Loc B_Seqlen Att_Out : RegionName)
     (max_input_len stride_b_loc_b stride_b_loc_s stride_qbs stride_qh stride_qd stride_kbs stride_kh stride_kd att_stride_h att_stride_bs kv_group_num BLOCK_DMODEL BLOCK_N : Nat) : ComputeKernel :=
   with_triton_call (callSignature dtype) call_args [sm_scale := sm_scale, max_input_len := max_input_len, stride_b_loc_b := stride_b_loc_b, stride_b_loc_s := stride_b_loc_s, stride_qbs := stride_qbs, stride_qh := stride_qh, stride_qd := stride_qd, stride_kbs := stride_kbs, stride_kh := stride_kh, stride_kd := stride_kd, att_stride_h := att_stride_h, att_stride_bs := att_stride_bs, kv_group_num := kv_group_num] in triton {

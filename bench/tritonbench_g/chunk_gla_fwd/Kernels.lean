@@ -1,6 +1,6 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/chunk_gla_fwd/Kernels.lean:1-393
 -- Licence: MIT
--- Changes: unmodified copy; added provenance header
+-- Changes: restrict gate exp inputs for inter and output at the call boundary
 import VeriTile.Triton.DSL.PastedRangeLoads
 
 /-! Complete repaired Python bodies. Caller signatures supply dtype/argument
@@ -25,15 +25,31 @@ abbrev Storage := TypedOutput.Storage
 set_option maxHeartbeats 12000000
 set_option maxRecDepth 32000
 
-def interSignature (qStorage kStorage gStorage : Storage) (out_dtype : FloatDType) : CallSignature where
-  pointers := [("q",(match qStorage with | .fp32=>.fp32 | .fp16=>.fp16 | .bf16=>.bf16)),("k",(match kStorage with | .fp32=>.fp32 | .fp16=>.fp16 | .bf16=>.bf16)),("g",(match gStorage with | .fp32=>.fp32 | .fp16=>.fp16 | .bf16=>.bf16))]
+inductive GateStorage where
+  | fp32 | fp64
+  deriving DecidableEq
+
+def gateStorageForExp : FloatDType → Except String GateStorage
+  | .fp32 => .ok .fp32
+  | .real => .ok .fp64
+  | _ => .error "chunk_gla_fwd: inter and output gate exp require fp32 or fp64"
+
+#guard (gateStorageForExp .fp32).toOption == some .fp32
+#guard (gateStorageForExp .real).toOption == some .fp64
+#guard [FloatDType.fp16, .bf16, .f8e4, .f8e5].all fun d =>
+  match gateStorageForExp d with
+  | .error e => e == "chunk_gla_fwd: inter and output gate exp require fp32 or fp64"
+  | .ok _ => Bool.false
+
+def interSignature (qStorage kStorage : Storage) (gStorage : GateStorage) (out_dtype : FloatDType) : CallSignature where
+  pointers := [("q",(match qStorage with | .fp32=>.fp32 | .fp16=>.fp16 | .bf16=>.bf16)),("k",(match kStorage with | .fp32=>.fp32 | .fp16=>.fp16 | .bf16=>.bf16)),("g",(match gStorage with | .fp32=>.fp32 | .fp64=>.fp64))]
   floatingPointers := [("A",out_dtype)]
   scalars := [("s_k_h",.integer),("s_k_t",.integer),("scale",.fp32)]
   constexpr := ["T","K","BT","BC","BK","NC"]
   readPorts := ["q","k","g"]
   writePorts := ["A"]
 
-def interOriginalKernel (qStorage kStorage gStorage : Storage) (out_dtype : FloatDType) (q k g A : RegionName) (s_k_h s_k_t : Nat) (scale : ℝ) (T K BT BC BK NC : Nat) : ComputeKernel :=
+def interOriginalKernel (qStorage kStorage : Storage) (gStorage : GateStorage) (out_dtype : FloatDType) (q k g A : RegionName) (s_k_h s_k_t : Nat) (scale : ℝ) (T K BT BC BK NC : Nat) : ComputeKernel :=
   with_triton_call (interSignature qStorage kStorage gStorage out_dtype) call_args [s_k_h := s_k_h, s_k_t := s_k_t, scale := scale] in triton {
     i_t, i_c, i_bh = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     i_i, i_j = i_c // NC, i_c % NC
@@ -65,7 +81,7 @@ def interOriginalKernel (qStorage kStorage gStorage : Storage) (out_dtype : Floa
     tl.store(p_A, b_A.to(A.dtype.element_ty), boundary_check=(0, 1))
   }
 
-def interDotFirstKernel (qStorage kStorage gStorage : Storage) (out_dtype : FloatDType) (q k g A : RegionName) (s_k_h s_k_t : Nat) (scale : ℝ) (T K BT BC BK NC : Nat) : ComputeKernel :=
+def interDotFirstKernel (qStorage kStorage : Storage) (gStorage : GateStorage) (out_dtype : FloatDType) (q k g A : RegionName) (s_k_h s_k_t : Nat) (scale : ℝ) (T K BT BC BK NC : Nat) : ComputeKernel :=
   with_triton_call (interSignature qStorage kStorage gStorage out_dtype) call_args [s_k_h := s_k_h, s_k_t := s_k_t, scale := scale] in triton {
     i_t, i_c, i_bh = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     i_i, i_j = i_c // NC, i_c % NC
@@ -275,15 +291,15 @@ def mergeLoadFirstKernel (out_dtype : FloatDType) (A A2 : RegionName) (T BT BC N
     tl.store(p_A2, b_A.to(A2.dtype.element_ty), boundary_check=(0, 1))
   }
 
-def outputSignature (queryStorage valueStorage gateStorage : Storage) (dtype out_dtype : FloatDType) : CallSignature where
-  pointers := [("q",(match queryStorage with | .fp32=>.fp32 | .fp16=>.fp16 | .bf16=>.bf16)),("v",(match valueStorage with | .fp32=>.fp32 | .fp16=>.fp16 | .bf16=>.bf16)),("g",(match gateStorage with | .fp32=>.fp32 | .fp16=>.fp16 | .bf16=>.bf16))]
+def outputSignature (queryStorage valueStorage : Storage) (gateStorage : GateStorage) (dtype out_dtype : FloatDType) : CallSignature where
+  pointers := [("q",(match queryStorage with | .fp32=>.fp32 | .fp16=>.fp16 | .bf16=>.bf16)),("v",(match valueStorage with | .fp32=>.fp32 | .fp16=>.fp16 | .bf16=>.bf16)),("g",(match gateStorage with | .fp32=>.fp32 | .fp64=>.fp64))]
   floatingPointers := [("h",dtype),("o",out_dtype),("A",dtype)]
   scalars := [("s_k_h",.integer),("s_k_t",.integer),("s_v_h",.integer),("s_v_t",.integer),("s_h_h",.integer),("s_h_t",.integer),("scale",.fp32)]
   constexpr := ["T","K","V","BT","BK","BV"]
   readPorts := ["q","v","g","h","A"]
   writePorts := ["o"]
 
-def outputOriginalKernel (queryStorage valueStorage gateStorage : Storage) (dtype out_dtype : FloatDType) (q v g h o A : RegionName) (s_k_h s_k_t s_v_h s_v_t s_h_h s_h_t : Nat) (scale : ℝ) (T K V BT BK BV : Nat) : ComputeKernel :=
+def outputOriginalKernel (queryStorage valueStorage : Storage) (gateStorage : GateStorage) (dtype out_dtype : FloatDType) (q v g h o A : RegionName) (s_k_h s_k_t s_v_h s_v_t s_h_h s_h_t : Nat) (scale : ℝ) (T K V BT BK BV : Nat) : ComputeKernel :=
   with_triton_call (outputSignature queryStorage valueStorage gateStorage dtype out_dtype) call_args [s_k_h := s_k_h, s_k_t := s_k_t, s_v_h := s_v_h, s_v_t := s_v_t, s_h_h := s_h_h, s_h_t := s_h_t, scale := scale] in triton {
     i_v, i_t, i_bh = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     m_s = tl.arange(0, BT)[:, None] >= tl.arange(0, BT)[None, :]
@@ -312,7 +328,7 @@ def outputOriginalKernel (queryStorage valueStorage gateStorage : Storage) (dtyp
     tl.store(p_o, b_o.to(p_o.dtype.element_ty), boundary_check=(0, 1))
   }
 
-def outputSumLeftKernel (queryStorage valueStorage gateStorage : Storage) (dtype out_dtype : FloatDType) (q v g h o A : RegionName) (s_k_h s_k_t s_v_h s_v_t s_h_h s_h_t : Nat) (scale : ℝ) (T K V BT BK BV : Nat) : ComputeKernel :=
+def outputSumLeftKernel (queryStorage valueStorage : Storage) (gateStorage : GateStorage) (dtype out_dtype : FloatDType) (q v g h o A : RegionName) (s_k_h s_k_t s_v_h s_v_t s_h_h s_h_t : Nat) (scale : ℝ) (T K V BT BK BV : Nat) : ComputeKernel :=
   with_triton_call (outputSignature queryStorage valueStorage gateStorage dtype out_dtype) call_args [s_k_h := s_k_h, s_k_t := s_k_t, s_v_h := s_v_h, s_v_t := s_v_t, s_h_h := s_h_h, s_h_t := s_h_t, scale := scale] in triton {
     i_v, i_t, i_bh = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     m_s = tl.arange(0, BT)[:, None] >= tl.arange(0, BT)[None, :]
@@ -348,11 +364,11 @@ open VeriTile.Triton
 abbrev Storage := TypedOutput.Storage
 def fp32Original := interOriginalKernel .fp32 .fp32 .fp32
 def fp32DotFirst := interDotFirstKernel .fp32 .fp32 .fp32
-def source (qStorage kStorage gStorage : Storage) (swapped : Bool) :=
+def source (qStorage kStorage : Storage) (gStorage : GateStorage) (swapped : Bool) :=
   if swapped then interDotFirstKernel qStorage kStorage gStorage
   else interOriginalKernel qStorage kStorage gStorage
-def original (qStorage kStorage gStorage : Storage) := source qStorage kStorage gStorage Bool.false
-def dotFirst (qStorage kStorage gStorage : Storage) := source qStorage kStorage gStorage Bool.true
+def original (qStorage kStorage : Storage) (gStorage : GateStorage) := source qStorage kStorage gStorage Bool.false
+def dotFirst (qStorage kStorage : Storage) (gStorage : GateStorage) := source qStorage kStorage gStorage Bool.true
 end VeriTile.Bench.Repairs.ChunkGlaFwd.TypedInter
 
 namespace VeriTile.Bench.Repairs.ChunkGlaFwd.TypedIntra
@@ -383,11 +399,11 @@ namespace VeriTile.Bench.Repairs.ChunkGlaFwd.TypedOutput
 open VeriTile.Triton
 def fp32Original := outputOriginalKernel .fp32 .fp32 .fp32
 def fp32SumLeft := outputSumLeftKernel .fp32 .fp32 .fp32
-def source (queryStorage valueStorage gateStorage : Storage) (swapped : Bool) :=
+def source (queryStorage valueStorage : Storage) (gateStorage : GateStorage) (swapped : Bool) :=
   if swapped then outputSumLeftKernel queryStorage valueStorage gateStorage
   else outputOriginalKernel queryStorage valueStorage gateStorage
-def original (queryStorage valueStorage gateStorage : Storage) := source queryStorage valueStorage gateStorage Bool.false
-def sumLeft (queryStorage valueStorage gateStorage : Storage) := source queryStorage valueStorage gateStorage Bool.true
+def original (queryStorage valueStorage : Storage) (gateStorage : GateStorage) := source queryStorage valueStorage gateStorage Bool.false
+def sumLeft (queryStorage valueStorage : Storage) (gateStorage : GateStorage) := source queryStorage valueStorage gateStorage Bool.true
 end VeriTile.Bench.Repairs.ChunkGlaFwd.TypedOutput
 
 namespace VeriTile.Bench.Repairs.ChunkGlaFwd.TypedMerge

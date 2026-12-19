@@ -1,6 +1,7 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/kldiv_ops/Kernels.lean:1-234
 -- Licence: MIT
--- Changes: unmodified copy; added provenance header
+-- Changes: specialize backward targets by log_target before dtype enumeration
+import bench.tritonbench_g.PortCalls
 import VeriTile.Triton.DSL.ScalarInt64While
 import bench.tritonbench_g.kldiv_ops.Proofs.Sources.Parameters
 import VeriTile.Triton.Float.Structural
@@ -111,9 +112,60 @@ def forwardCandidateKernel (y_ptr gt_ptr loss_ptr : RegionName) (y_stride gt_str
         tl.store(loss_ptr, loss_sum)
   }
 
-def backwardKernel (target output : Storage) (target_ptr new_grads_ptr : RegionName)
-    (target_stride new_grads_stride n_cols BLOCK_SIZE : Nat) (log_target : Bool) : ComputeKernel :=
-  with_triton_call (backwardCallSignature target output) call_args [target_stride := target_stride,
+inductive OrdinaryTarget where
+  | fp32 | fp64 | fp16 | bf16
+  deriving DecidableEq
+
+def OrdinaryTarget.storage : OrdinaryTarget → Storage
+  | .fp32 => .fp32
+  | .fp64 => .fp64
+  | .fp16 => .fp16
+  | .bf16 => .bf16
+
+inductive BackwardTarget where
+  | ordinary (d : OrdinaryTarget)
+  | logarithmic (d : MathStorage)
+  deriving DecidableEq
+
+def backwardTarget (logTarget : Bool) (d : Storage) : Except String BackwardTarget :=
+  match d, logTarget with
+  | .fp32, .true => .ok (.logarithmic .fp32)
+  | .fp64, .true => .ok (.logarithmic .fp64)
+  | .fp32, .false => .ok (.ordinary .fp32)
+  | .fp64, .false => .ok (.ordinary .fp64)
+  | .fp16, .false => .ok (.ordinary .fp16)
+  | .bf16, .false => .ok (.ordinary .bf16)
+  | .fp16, .true | .bf16, .true => .error "kldiv_ops: log_target exp requires fp32 or fp64"
+  | .f8e4, _ | .f8e5, _ => .error "kldiv_ops: FP8 backward arithmetic is unsupported"
+
+#guard (backwardTarget Bool.true .fp64).toOption == some (.logarithmic .fp64)
+#guard [Storage.fp16, .bf16].all fun d =>
+  (backwardTarget Bool.false d).toOption.isSome &&
+  match backwardTarget Bool.true d with
+  | .error e => e == "kldiv_ops: log_target exp requires fp32 or fp64"
+  | _ => Bool.false
+#guard [Storage.f8e4, .f8e5].all fun d => [Bool.true, Bool.false].all fun logTarget =>
+  match backwardTarget logTarget d with
+  | .error e => e == "kldiv_ops: FP8 backward arithmetic is unsupported"
+  | _ => Bool.false
+
+-- Resolve the constexpr branch before elaborating arithmetic on the loaded target.
+open Lean in
+local macro "backward_call " kind:ident output:ident t:term : term => do
+  let branch := "if not log_target:\n            res = target * -1\n        else:\n            res = -tl.exp(target)"
+  let direct ← VeriTile.Bench.PortCalls.adapt t [(branch, "res = target * -1")]
+  let exp ← VeriTile.Bench.PortCalls.adapt t [(branch, "res = -tl.exp(target)")]
+  let sig ← `(backwardCallSignature d.storage $output)
+  let a : TSyntax `term := ⟨direct.raw.setArg 1 sig.raw⟩
+  let b : TSyntax `term := ⟨exp.raw.setArg 1 sig.raw⟩
+  `(match $kind:ident with
+    | BackwardTarget.ordinary d => $a
+    | BackwardTarget.logarithmic d => $b)
+
+def backwardKernel (target : BackwardTarget) (output : Storage) (target_ptr new_grads_ptr : RegionName)
+    (target_stride new_grads_stride n_cols BLOCK_SIZE : Nat) : ComputeKernel :=
+  let log_target : Bool := match target with | .ordinary _ => Bool.false | .logarithmic _ => Bool.true
+  backward_call target output with_triton_call (backwardCallSignature target output) call_args [target_stride := target_stride,
     new_grads_stride := new_grads_stride, n_cols := n_cols]
     pointer_offsets [target_ptr := 0, new_grads_ptr := 0] in triton {
     n_cols = tl.cast(n_cols, tl.int64)
@@ -141,9 +193,10 @@ def backwardKernel (target output : Storage) (target_ptr new_grads_ptr : RegionN
         tl.store(new_grads_ptr + offsets, res, mask=mask)
   }
 
-def backwardCandidateKernel (target output : Storage) (target_ptr new_grads_ptr : RegionName)
-    (target_stride new_grads_stride n_cols BLOCK_SIZE : Nat) (log_target : Bool) : ComputeKernel :=
-  with_triton_call (backwardCallSignature target output) call_args [target_stride := target_stride,
+def backwardCandidateKernel (target : BackwardTarget) (output : Storage) (target_ptr new_grads_ptr : RegionName)
+    (target_stride new_grads_stride n_cols BLOCK_SIZE : Nat) : ComputeKernel :=
+  let log_target : Bool := match target with | .ordinary _ => Bool.false | .logarithmic _ => Bool.true
+  backward_call target output with_triton_call (backwardCallSignature target output) call_args [target_stride := target_stride,
     new_grads_stride := new_grads_stride, n_cols := n_cols]
     pointer_offsets [target_ptr := 0, new_grads_ptr := 0] in triton {
     n_cols = tl.cast(n_cols, tl.int64)
@@ -172,15 +225,15 @@ def backwardCandidateKernel (target output : Storage) (target_ptr new_grads_ptr 
   }
 
 /-- Storage variants instantiate the same copied source body. -/
-def BackwardSource.defaultTarget (target output : Storage) (swapped : Bool)
+def BackwardSource.defaultTarget (target : OrdinaryTarget) (output : Storage) (swapped : Bool)
     (T O : RegionName) (st so N B : Nat) : ComputeKernel :=
-  if swapped then backwardCandidateKernel target output T O st so N B Bool.false
-  else backwardKernel target output T O st so N B Bool.false
+  if swapped then backwardCandidateKernel (.ordinary target) output T O st so N B
+  else backwardKernel (.ordinary target) output T O st so N B
 
 def BackwardSource.logarithmic (target : MathStorage) (output : Storage) (swapped : Bool)
     (T O : RegionName) (st so N B : Nat) : ComputeKernel :=
-  if swapped then backwardCandidateKernel target.storage output T O st so N B Bool.true
-  else backwardKernel target.storage output T O st so N B Bool.true
+  if swapped then backwardCandidateKernel (.logarithmic target) output T O st so N B
+  else backwardKernel (.logarithmic target) output T O st so N B
 
 namespace KernelDSL
 def forwardDefault (p : Parameters) (red : Nat) : ComputeKernel :=
