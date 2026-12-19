@@ -33,7 +33,7 @@ private theorem seed_run (s : S) (beg : Fin N) (size n : Nat)
       t.getReg .int [] "n" = some (fun _ => (n : Int)) ∧
       t.getReg .bool sh "mask" = some (msk size n) ∧ t.read = s.read := by
   simp [body,stmts,getBody,FinalRead.kernel_ring_reduce_non_tma.mirror,run,step,Interp.evalExpr,Interp.evalOp,
-    Interp.numeric,Interp.numericLt,get_same,get_other,read_set,el,b,k,FP.Structural.bop,sh,lane]
+    Interp.numeric,Interp.numericEq,(Nat.zero_lt_of_lt beg.isLt).ne',Interp.numericLt,get_same,get_other,read_set,el,b,k,FP.Structural.bop,sh,lane]
   constructor
   · intro i on
     simp [FP.Structural.bop,Broadcast.leftIndex,Broadcast.rightIndex,IntegerExpr.sameShape,msk,senderAt] at *
@@ -61,7 +61,7 @@ private theorem add_run (s : S) (beg : Fin N) (size n z : Nat) (seed : I → Opt
       t.getReg .int [] "n" = some (fun _ => (n : Int)) ∧
       t.getReg .bool sh "mask" = some (msk size n) ∧ t.read = s.read := by
   simp [inside,body,stmts,getBody,FinalRead.kernel_ring_reduce_non_tma.mirror,run,step,Interp.evalExpr,Interp.evalOp,
-    Interp.numeric,Interp.numericLt,get_same,get_other,read_set,el,b,k,one,mask,reg,FP.Structural.bop,sh,lane]
+    Interp.numeric,Interp.numericEq,(Nat.zero_lt_of_lt beg.isLt).ne',Interp.numericLt,get_same,get_other,read_set,el,b,k,one,mask,reg,FP.Structural.bop,sh,lane]
   intro i on
   rw [wordBinary]
   simp [FP.Structural.bop,Broadcast.leftIndex,Broadcast.rightIndex,IntegerExpr.sameShape,msk,senderAt] at *

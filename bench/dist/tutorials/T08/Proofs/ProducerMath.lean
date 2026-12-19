@@ -27,11 +27,11 @@ private theorem eval_contract {bm bn bk} (s : BlockState)
     (hx : s.regs .bf16 [bm,bk] "a" = some x) (hy : s.regs .bf16 [bn,bk] "b" = some y)
     (hc : s.regs .real [bm,bn] "accumulator" = some acc) :
     evalOp (contractOp bm bn bk) s = some (accumulated x y acc) := by
-  refine (evalOp.eq_92 s .bf16 .bf16 .real [] bm bk bn
+  refine (evalOp.eq_94 s .bf16 .bf16 .real [] bm bk bn
     (.ref .bf16 [bm,bk] "a")
     (.remap [bk,bn] (fun i => (i.2.1,i.1,PUnit.unit)) (.ref .bf16 [bn,bk] "b"))
     (.ref .real [bm,bn] "accumulator") {}).trans ?_
-  erw [evalOp.eq_99, evalOp.eq_9, evalOp.eq_9, evalOp.eq_9, hx,hy,hc]
+  erw [evalOp.eq_103, evalOp_ref, evalOp_ref, evalOp_ref, hx,hy,hc]
   rfl
 
 def descAt (dims : TileShape) (desc major minor : RegName) : Op .blockPtr dims :=

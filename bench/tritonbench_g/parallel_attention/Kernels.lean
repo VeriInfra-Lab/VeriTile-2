@@ -1,6 +1,7 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/parallel_attention/Kernels.lean:1-465
 -- Licence: MIT
--- Changes: unmodified copy; added provenance header
+-- Changes: patched against the pinned source; separate query registers from the following key/value procedure
+import bench.tritonbench_g.PortCalls
 import VeriTile.Triton.DSL.ProcedureJitFunctions
 import VeriTile.Triton.Float.Structural
 import VeriTile.Meta.StatementAudit
@@ -96,7 +97,10 @@ def querySignature : CallSignature where
   scalars := [("i_bh",.integer),("i_c",.integer),("i_k",.integer),("i_v",.integer),("i_h",.integer),("s_k_h",.integer),("s_k_t",.integer),("s_k_d",.integer),("s_v_h",.integer),("s_v_t",.integer),("s_v_d",.integer),("scale",.fp32)]
   constexpr := ["B","H","T","K","V","BTL","BTS","BK","BV"]
 
+open scoped VeriTile.Bench.PortCalls
+
 def queryProcedureSource : ProcedureJitFunction :=
+  query_registers
   with_triton_params (i_bh,i_c,i_k,i_v,i_h,q,k,v,«do»,dz,dq,s_k_h,s_k_t,s_k_d,s_v_h,s_v_t,s_v_d,scale,B,H,T,K,V,BTL,BTS,BK,BV) constexpr_args [B,H,T,K,V,BTL,BTS,BK,BV] signature querySignature in triton {
     p_do = tl.make_block_ptr(do + i_bh * s_v_h, (T, V), (s_v_t, s_v_d),
                              (i_c * BTL, i_v * BV), (BTL, BV), (1, 0))
@@ -360,6 +364,7 @@ def fusedQuerySignature : CallSignature where
   constexpr := ["B","H","T","K","V","BTL","BTS","BK","BV"]
 
 def fusedQueryProcedureSource : ProcedureJitFunction :=
+  query_registers
   with_triton_params (i_bh,i_c,i_k,i_v,i_h,q,k,v,«do»,dz,dq,s_k_h,s_k_t,s_k_d,s_v_h,s_v_t,s_v_d,scale,B,H,T,K,V,BTL,BTS,BK,BV) constexpr_args [B,H,T,K,V,BTL,BTS,BK,BV] signature fusedQuerySignature in triton {
     p_do = tl.make_block_ptr(do + i_bh * s_v_h, (T, V), (s_v_t, s_v_d),
                              (i_c * BTL, i_v * BV), (BTL, BV), (1, 0))

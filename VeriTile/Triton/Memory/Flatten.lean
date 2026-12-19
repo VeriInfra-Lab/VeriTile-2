@@ -228,6 +228,7 @@ def flattenOp (A : FlatAlloc) :
   | _, _, .log2 a => .log2 (A.flattenOp a)
   | _, _, .sigmoid a => .sigmoid (A.flattenOp a)
   | _, _, .sqrt a => .sqrt (A.flattenOp a)
+  | _, _, .sqrtRN a => .sqrtRN (A.flattenOp a)
   | _, _, .rsqrt a => .rsqrt (A.flattenOp a)
   | _, _, .libdeviceRsqrt a => .libdeviceRsqrt (A.flattenOp a)
   | _, _, .tanh a => .tanh (A.flattenOp a)
@@ -255,10 +256,13 @@ def flattenOp (A : FlatAlloc) :
   | _, _, .libdevicePowi bc a b => .libdevicePowi bc (A.flattenOp a) (A.flattenOp b)
   | _, _, .where c a b => .where (A.flattenOp c) (A.flattenOp a) (A.flattenOp b)
   | _, _, .ite c a b => .ite (A.flattenOp c) (A.flattenOp a) (A.flattenOp b)
+  | _, _, .natRequire c a => .natRequire (A.flattenOp c) (A.flattenOp a)
+  | _, _, .intRequire c a => .intRequire (A.flattenOp c) (A.flattenOp a)
   | _, _, .reduceMin ax kd a => .reduceMin ax kd (A.flattenOp a)
   | _, _, .reduceMax ax kd a => .reduceMax ax kd (A.flattenOp a)
   | _, _, .reduceMaxNat ax kd a => .reduceMaxNat ax kd (A.flattenOp a)
   | _, _, .reduceMaxInt ax kd a => .reduceMaxInt ax kd (A.flattenOp a)
+  | _, _, .reduceSumInt ax kd a => .reduceSumInt ax kd (A.flattenOp a)
   | _, _, .reduceSum ax kd a => .reduceSum ax kd (A.flattenOp a)
   | _, _, .reduceSumBool ax kd a => .reduceSumBool ax kd (A.flattenOp a)
   | _, _, .reduceSumTyped dtype ax kd a => .reduceSumTyped dtype ax kd (A.flattenOp a)
@@ -559,6 +563,7 @@ def Op.FlattenOk : Op dtype shape → Prop
   | .log2 a => a.FlattenOk
   | .sigmoid a => a.FlattenOk
   | .sqrt a => a.FlattenOk
+  | .sqrtRN a => a.FlattenOk
   | .rsqrt a => a.FlattenOk
   | .libdeviceRsqrt a => a.FlattenOk
   | .tanh a => a.FlattenOk
@@ -586,10 +591,13 @@ def Op.FlattenOk : Op dtype shape → Prop
   | .libdevicePowi _ a b => a.FlattenOk ∧ b.FlattenOk
   | .where c a b => c.FlattenOk ∧ a.FlattenOk ∧ b.FlattenOk
   | .ite c a b => c.FlattenOk ∧ a.FlattenOk ∧ b.FlattenOk
+  | .natRequire c a => c.FlattenOk ∧ a.FlattenOk
+  | .intRequire c a => c.FlattenOk ∧ a.FlattenOk
   | .reduceMin _ _ a => a.FlattenOk
   | .reduceMax _ _ a => a.FlattenOk
   | .reduceMaxNat _ _ a => a.FlattenOk
   | .reduceMaxInt _ _ a => a.FlattenOk
+  | .reduceSumInt _ _ a => a.FlattenOk
   | .reduceSum _ _ a => a.FlattenOk
   | .reduceSumBool _ _ a => a.FlattenOk
   | .reduceSumTyped _ _ _ a => a.FlattenOk
@@ -698,6 +706,7 @@ def Op.FlattenOkR : Op dtype shape → Prop
   | .log2 a => a.FlattenOkR
   | .sigmoid a => a.FlattenOkR
   | .sqrt a => a.FlattenOkR
+  | .sqrtRN a => a.FlattenOkR
   | .rsqrt a => a.FlattenOkR
   | .libdeviceRsqrt a => a.FlattenOkR
   | .tanh a => a.FlattenOkR
@@ -725,10 +734,13 @@ def Op.FlattenOkR : Op dtype shape → Prop
   | .libdevicePowi _ a b => a.FlattenOkR ∧ b.FlattenOkR
   | .where c a b => c.FlattenOkR ∧ a.FlattenOkR ∧ b.FlattenOkR
   | .ite c a b => c.FlattenOkR ∧ a.FlattenOkR ∧ b.FlattenOkR
+  | .natRequire c a => c.FlattenOkR ∧ a.FlattenOkR
+  | .intRequire c a => c.FlattenOkR ∧ a.FlattenOkR
   | .reduceMin _ _ a => a.FlattenOkR
   | .reduceMax _ _ a => a.FlattenOkR
   | .reduceMaxNat _ _ a => a.FlattenOkR
   | .reduceMaxInt _ _ a => a.FlattenOkR
+  | .reduceSumInt _ _ a => a.FlattenOkR
   | .reduceSum _ _ a => a.FlattenOkR
   | .reduceSumBool _ _ a => a.FlattenOkR
   | .reduceSumTyped _ _ _ a => a.FlattenOkR
@@ -988,6 +1000,7 @@ def Op.SafeAt (bounds : RegionBounds) (s : BlockState) : Op dtype shape → Prop
   | .log2 a => a.SafeAt bounds s
   | .sigmoid a => a.SafeAt bounds s
   | .sqrt a => a.SafeAt bounds s
+  | .sqrtRN a => a.SafeAt bounds s
   | .rsqrt a => a.SafeAt bounds s
   | .libdeviceRsqrt a => a.SafeAt bounds s
   | .tanh a => a.SafeAt bounds s
@@ -1015,10 +1028,13 @@ def Op.SafeAt (bounds : RegionBounds) (s : BlockState) : Op dtype shape → Prop
   | .libdevicePowi _ a b => a.SafeAt bounds s ∧ b.SafeAt bounds s
   | .where c a b => c.SafeAt bounds s ∧ a.SafeAt bounds s ∧ b.SafeAt bounds s
   | .ite c a b => c.SafeAt bounds s ∧ a.SafeAt bounds s ∧ b.SafeAt bounds s
+  | .natRequire c a => c.SafeAt bounds s ∧ a.SafeAt bounds s
+  | .intRequire c a => c.SafeAt bounds s ∧ a.SafeAt bounds s
   | .reduceMin _ _ a => a.SafeAt bounds s
   | .reduceMax _ _ a => a.SafeAt bounds s
   | .reduceMaxNat _ _ a => a.SafeAt bounds s
   | .reduceMaxInt _ _ a => a.SafeAt bounds s
+  | .reduceSumInt _ _ a => a.SafeAt bounds s
   | .reduceSum _ _ a => a.SafeAt bounds s
   | .reduceSumBool _ _ a => a.SafeAt bounds s
   | .reduceSumTyped _ _ _ a => a.SafeAt bounds s
@@ -1554,6 +1570,12 @@ theorem FlatAlloc.evalOp_flatten (A : FlatAlloc) (hd : A.Disjoint)
       simp only [flattenOp, evalOp, evalOp_flatten A hd hcov a s hms hok hu,
         A.trTileFun_data (d := .real) (by decide) (by decide),
         Option.map_id, id_eq]
+  | _, _, .sqrtRN a, s, hms, hok, hu => by
+      simp only [Op.SafeAt] at hms
+      simp only [Op.FlattenOk] at hok
+      simp only [flattenOp, evalOp, evalOp_flatten A hd hcov a s hms hok hu,
+        A.trTileFun_data (d := .real) (by decide) (by decide),
+        Option.map_id, id_eq]
   | _, _, .rsqrt a, s, hms, hok, hu => by
       simp only [Op.SafeAt] at hms
       simp only [Op.FlattenOk] at hok
@@ -1732,6 +1754,12 @@ theorem FlatAlloc.evalOp_flatten (A : FlatAlloc) (hd : A.Disjoint)
       simp only [flattenOp, evalOp, evalOp_flatten A hd hcov a s hms hok hu,
         A.trTileFun_data (d := .int) (by decide) (by decide),
         Option.map_id, id_eq]
+  | _, _, .reduceSumInt ax kd a, s, hms, hok, hu => by
+      simp only [Op.SafeAt] at hms
+      simp only [Op.FlattenOk] at hok
+      simp only [flattenOp, evalOp, evalOp_flatten A hd hcov a s hms hok hu,
+        A.trTileFun_data (d := .int) (by decide) (by decide),
+        Option.map_id, id_eq]
   | _, _, .reduceSum ax kd a, s, hms, hok, hu => by
       simp only [Op.SafeAt] at hms
       simp only [Op.FlattenOk] at hok
@@ -1788,6 +1816,26 @@ theorem FlatAlloc.evalOp_flatten (A : FlatAlloc) (hd : A.Disjoint)
       cases hvc : evalOp c s with
       | none => rfl
       | some vc => by_cases hb : vc.data PUnit.unit = true <;> simp [hb]
+  | _, _, .natRequire c a, s, hms, hok, hu => by
+      simp only [Op.SafeAt] at hms
+      simp only [Op.FlattenOk] at hok
+      obtain ⟨hmc, hma⟩ := hms
+      obtain ⟨hkc, hka⟩ := hok
+      simp only [flattenOp, evalOp,
+        evalOp_flatten A hd hcov c s hmc hkc hu,
+        evalOp_flatten A hd hcov a s hma hka hu,
+        A.trTileFun_data (d := .bool) (by decide) (by decide),
+        A.trTileFun_data (d := .nat) (by decide) (by decide), Option.map_id, id_eq]
+  | _, _, .intRequire c a, s, hms, hok, hu => by
+      simp only [Op.SafeAt] at hms
+      simp only [Op.FlattenOk] at hok
+      obtain ⟨hmc, hma⟩ := hms
+      obtain ⟨hkc, hka⟩ := hok
+      simp only [flattenOp, evalOp,
+        evalOp_flatten A hd hcov c s hmc hkc hu,
+        evalOp_flatten A hd hcov a s hma hka hu,
+        A.trTileFun_data (d := .bool) (by decide) (by decide),
+        A.trTileFun_data (d := .int) (by decide) (by decide), Option.map_id, id_eq]
   | _, _, .transpose a, s, hms, hok, hu => by
       simp only [Op.SafeAt] at hms
       simp only [Op.FlattenOk] at hok
@@ -3981,8 +4029,7 @@ theorem stepForRangeAux_undef : ∀ (idx : RegName) (cur stop step : Nat)
   | idx, cur, stop, step, body, s, s', hok, h => by
       rw [stepForRangeAux] at h
       split at h
-      · obtain rfl := Option.some_inj.mp h
-        rfl
+      · cases h
       · split at h
         · cases h1 : stepStmts body (s.setReg idx .nat [] (Tile.scalar cur)) with
           | none => rw [h1] at h; exact absurd h (by simp)
@@ -4006,8 +4053,7 @@ theorem stepForRangeIntAux_undef : ∀ (idx : RegName) (cur stop : Int) (step : 
   | idx, cur, stop, step, body, s, s', hok, h => by
       rw [stepForRangeIntAux] at h
       split at h
-      · obtain rfl := Option.some_inj.mp h
-        rfl
+      · cases h
       · split at h
         · cases h1 : stepStmts body (s.setReg idx .int [] (Tile.scalar cur)) with
           | none => rw [h1] at h; exact absurd h (by simp)

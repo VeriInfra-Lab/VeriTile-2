@@ -40,7 +40,7 @@ private partial def mentions (s : Syntax) (name : Name) : Bool :=
 partial def writes (s : Syntax) (name : Name) : Bool := Id.run do
   let args := s.getArgs.toList
   let binders := args.takeWhile fun a =>
-    !["=", ":=", "+=", "-=", "*=", "/=", "//=", "in"].contains a.getAtomVal.trimAscii.toString
+    ! (["=", ":=", "+=", "-=", "*=", "/=", "//=", "in"].contains a.getAtomVal.trimAscii.toString)
   if binders.length < args.length && binders.any (mentions · name) then return Bool.true
   return args.any (writes · name)
 

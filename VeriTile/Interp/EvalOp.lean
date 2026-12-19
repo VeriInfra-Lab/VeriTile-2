@@ -152,6 +152,9 @@ def evalOp {α : Type} [Inhabited α] (M : CAlgebra α) (p : Option ComputeDType
   | .log2 a, s => return (M.unary p .log2) ∘ (← evalOp M p a s)
   | .sigmoid a, s => return (M.unary p .sigmoid) ∘ (← evalOp M p a s)
   | .sqrt a, s => return (M.unary p .sqrt) ∘ (← evalOp M p a s)
+  | .sqrtRN a, s => do
+      let f ← M.sqrtRN
+      return f ∘ (← evalOp M p a s)
   | .rsqrt a, s => return (M.unary p .rsqrt) ∘ (← evalOp M p a s)
   | .libdeviceRsqrt a, s => return (M.unary p .libdeviceRsqrt) ∘ (← evalOp M p a s)
   | .tanh a, s => return (M.unary p .tanh) ∘ (← evalOp M p a s)
@@ -218,6 +221,14 @@ def evalOp {α : Type} [Inhabited α] (M : CAlgebra α) (p : Option ComputeDType
   | .ite c a b, s => do
       let vc ← evalOp M p c s
       if vc PUnit.unit then evalOp M p a s else evalOp M p b s
+  | .natRequire (shape := shape) c a, s => do
+      let vc ← evalOp M p c s
+      let va ← evalOp M p a s
+      if (TileShape.allIndices shape).all (fun i => vc i) then some va else none
+  | .intRequire (shape := shape) c a, s => do
+      let vc ← evalOp M p c s
+      let va ← evalOp M p a s
+      if (TileShape.allIndices shape).all (fun i => vc i) then some va else none
   | .load d (.blockPtr ptr checkedAxes) mask padding, s => do
       let ptrs ← evalOp M p ptr s
       let read := fun i =>
@@ -318,6 +329,9 @@ def evalOp {α : Type} [Inhabited α] (M : CAlgebra α) (p : Option ComputeDType
   | .reduceMaxInt axis keepDims e, s => do
       let v ← evalOp M p e s
       TileShape.discreteMaximum axis keepDims v
+  | .reduceSumInt axis keepDims e, s => do
+      let v ← evalOp M p e s
+      TileShape.discreteSum axis keepDims v
   | .scan op axis direction e, s => do
       M.scan p op axis direction (← evalOp M p e s)
   | .argMax axis e, s => do

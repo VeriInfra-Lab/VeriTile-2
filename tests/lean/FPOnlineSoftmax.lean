@@ -153,7 +153,7 @@ example (x y z : RegionName) (N : Nat) :
 
 example {α : Type} [Inhabited α] (M : Algebra α) (N : Nat) (xs : Fin N → α) (s : State α)
     (hx : ∀ i : Fin N, M.fp32Load ((s.mem "x" (s.pids 0 * N + i.val)).read .real) = xs i) :
-    ∃ t, FP.Structural.exec (OnlineSoftmaxFPExecution.sourceEngine M)
+    ∃ t, FP.Structural.exec (OnlineSoftmaxFPComparison.engine M)
         (OnlineSoftmax.SourceDecomposition.normalizerSource "x" "x" N) s = some t ∧
       t.mem = s.mem := by
   obtain ⟨t, ht, _, _, hm, _⟩ :=
@@ -165,8 +165,10 @@ example {α : Type} [Inhabited α] (M : Algebra α) (N : Nat) (xs : Fin N → α
 example {α : Type} [Inhabited α] (M : Algebra α) (N : Nat) (hN : 0 < N)
     (xs : Fin N → α) (s : State α)
     (hx : ∀ i : Fin N, M.fp32Load ((s.mem "x" (s.pids 0 * N + i.val)).read .real) = xs i) :
-    ∃ t, FP.Structural.exec (OnlineSoftmaxFPExecution.sourceEngine M) (OnlineSoftmax.Kernels.stableSoftmaxKernel "x" "x" N) s = some t ∧
-      (∀ i : Fin N, t.mem "x" (s.pids 0 * N + i.val) = .mk .real (OnlineSoftmaxFPBatch.outputValue (OnlineSoftmaxFPExecution.sourceEngine M) xs i)) ∧
+    ∃ t, FP.Structural.exec (OnlineSoftmaxFPExecution.sourceEngine M)
+        (OnlineSoftmax.Kernels.stableSoftmaxKernel "x" "x" N) s = some t ∧
+      (∀ i : Fin N, t.mem "x" (s.pids 0 * N + i.val) =
+        .mk .real (OnlineSoftmaxFPBatch.outputValue (OnlineSoftmaxFPExecution.sourceEngine M) xs i)) ∧
       (∀ (r : RegionName) o, (r ≠ "x" ∨ ∀ i : Fin N, o ≠ s.pids 0 * N + i.val) → t.mem r o = s.mem r o) :=
   OnlineSoftmaxFPBatch.batch_run M "x" "x" N hN xs s hx
 

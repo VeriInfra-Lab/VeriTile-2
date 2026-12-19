@@ -18,6 +18,7 @@ def pureOp : Op d sh → Bool
   | .constNat _ | .constInt _ | .constBool _ | .ref .. | .programId _ | .ptrBase _ | .arange _ => Bool.true
   | .full _ a | .castNatToInt a | .castIntToNat a | .expandDim _ a | .broadcast a _ => pureOp a
   | .ptrAdd _ a b | .add _ _ a b | .sub _ _ a b | .mul _ _ a b
+  | .ne _ _ a b | .intRequire a b
   | .floorDiv _ _ a b | .lt _ _ a b | .mod _ _ a b | .boolAnd _ a b => pureOp a && pureOp b
   | .where c a b => pureOp c && pureOp a && pureOp b
   | _ => Bool.false

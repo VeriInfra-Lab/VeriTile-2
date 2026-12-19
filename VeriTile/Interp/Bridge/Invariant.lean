@@ -130,6 +130,7 @@ inductive FiniteOp (L : Layout) : {d : TileDType} → {sh : TileShape} → Op d 
   | neg {e : Op .real sh} : FiniteOp L e → FiniteOp L (.negFloat .real e)
   | nat (e : Op .nat sh) : FiniteOp L e
   | literal (c) : FiniteOp L (.const c)
+  | floatLiteral (d : FloatDType) (c) : FiniteOp L (.constFloat d c)
   | reg (d sh n) : L.finiteReg n → FiniteOp L (.ref d sh n)
   | broadcast {e : Op d []} (sh) : FiniteOp L e → FiniteOp L (.broadcast e sh)
   | full {e : Op d []} (sh) : FiniteOp L e → FiniteOp L (.full sh e)
@@ -201,6 +202,10 @@ theorem FiniteOp.finite {L s} (hs : Invariant L s) {d sh} {e : Op d sh} (he : Fi
     obtain ⟨x,hx⟩ := ih p a ha i
     simp [FiniteValue, realAlgebra, Structural.ofFloat, Structural.toFloat, hx]
   | literal => rw [Structural.evalOp_unfold] at h; cases h; exact ⟨_, rfl⟩
+  | floatLiteral d c =>
+    rw [Structural.evalOp_unfold] at h
+    cases h
+    cases d <;> exact ⟨c, rfl⟩
   | reg _ _ _ hn => rw [Structural.evalOp_unfold] at h; exact hs.registers _ _ _ _ hn h _
   | broadcast _ _ ih | «full» _ _ ih =>
     rw [Structural.evalOp_unfold] at h

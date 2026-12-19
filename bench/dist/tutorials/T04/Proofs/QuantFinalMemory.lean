@@ -87,7 +87,7 @@ private noncomputable def dequantElemCell (inputCell scaleCell : MemCell) : MemC
 /-- Private S3 group scale witness value for one `G`-element input group. -/
 private noncomputable def quantGroupScale (G : Nat) (hG : 0 < G) (groupCells : Fin G → MemCell) : ℝ :=
   ((Finset.univ : Finset (Fin G)).sup' ⟨⟨0, hG⟩, Finset.mem_univ _⟩
-    (fun l => |readCellReal .bf16 (groupCells l)|)) * ((1 : ℝ) / 448)
+    (fun l => |readCellReal .bf16 (groupCells l)|)) * invFP8Max
 
 /-- Private S3 quantized element witness value for lane `l` of one group. -/
 private noncomputable def quantElemVal (G : Nat) (hG : 0 < G) (groupCells : Fin G → MemCell)
@@ -1056,10 +1056,11 @@ private def k9ExecInv (m p : Nat) (mem₀ : RegionName → Nat → MemCell) (cur
 private theorem k9_loop_exec (m p : Nat) (mem₀ : RegionName → Nat → MemCell)
     (hG : 0 < G) (hGN : G ∣ N) (hOI : out ≠ input) (hOS : out ≠ scales)
     (cur : Nat) (t : BlockState)
-    (hI : k9ExecInv out input scales N G BM m p mem₀ cur t) :
+    (hcur : cur < N / G) (hI : k9ExecInv out input scales N G BM m p mem₀ cur t) :
     ExecInv (k9CtaRead input scales N G BM m p) (k9CtaWrite out N BM m p)
       (k9Loop N G BM) (t.setReg "i" .nat [] (Tile.scalar cur))
       (k9ExecInv out input scales N G BM m p mem₀ (cur + 4)) := by
+  have hcols := (Nat.mul_le_mul_right G hcur.le).trans (Nat.div_mul_le_self N G)
   have hNd : (N / G) * G = N := Nat.div_mul_cancel hGN
   obtain ⟨⟨hm, ⟨vr, hvr, hvrd⟩, ⟨vc, hvc, hvcd⟩, ⟨vi, hvi, hvid⟩, ⟨vs, hvs, hvsd⟩, ⟨vo, hvo, hvod⟩⟩,
     hwritten, hframe⟩ := hI
@@ -1076,10 +1077,11 @@ private theorem k9_loop_exec (m p : Nat) (mem₀ : RegionName → Nat → MemCel
       (.boolAnd Broadcast.nil.consL.consR
         (.lt .int .scalarR (Op.castNatToInt (shape := [BM, 1]) (Op.expandDim 1 (.ref .nat [BM] "off_m"))) (.ref .int [] "m"))
         (.lt .nat .scalarR (Op.expandDim 0 (.ref .nat [4 * G] "off_n"))
-          (.sub .nat .nil (.constNat N) (.mul .nat .nil (.ref .nat [] "i") (.constNat G)))))
+          (maskDiff (.constNat N) (.mul .nat .nil (.ref .nat [] "i") (.constNat G)))))
       t0 = some ⟨gmFn⟩ := by
-    simp [t0, evalOp, evalOp_col, evalOp_row, hm, hvr, hvc]
-    apply Tile.ext
+    simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex, hcur.le, hcols,
+      t0, evalOp, evalOp_col, evalOp_row, hm, hvr, hvc]
+    apply funext
     rintro ⟨r, j, ⟨⟩⟩
     simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd, hvcd, gmFn]
   unfold k9Loop
@@ -1088,12 +1090,13 @@ private theorem k9_loop_exec (m p : Nat) (mem₀ : RegionName → Nat → MemCel
       (.boolAnd Broadcast.nil.consL.consR
         (.lt .int .scalarR (Op.castNatToInt (shape := [BM, 1]) (Op.expandDim 1 (.ref .nat [BM] "off_m"))) (.ref .int [] "m"))
         (.lt .nat .scalarR (Op.expandDim 0 (.arange 4))
-          (.sub .nat .nil (.constNat (N / G)) (.ref .nat [] "i"))))
+          (maskDiff (.constNat (N / G)) (.ref .nat [] "i"))))
       (t0.setReg "group_mask" .bool [BM, 4 * G] ⟨gmFn⟩) = some ⟨smFn⟩ := by
-    simp [t0, evalOp, evalOp_col, evalOp_row, hm, hvr]
-    apply Tile.ext
+    simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex, hcur.le, hcols,
+      t0, evalOp, evalOp_col, evalOp_row, hm, hvr]
+    apply funext
     rintro ⟨r, u, ⟨⟩⟩
-    simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd, smFn]
+    simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd, smFn] <;> rfl
   refine execInv_pure (by simp [opReads, opReads_col, opReads_row]) hsmEv ?_
   let t2 := (t0.setReg "group_mask" .bool [BM, 4 * G] ⟨gmFn⟩).setReg "scale_mask" .bool [BM, 4] ⟨smFn⟩
   let l0Fn : TileIndex [BM, 4 * G] → WithBot ℝ := fun idx =>
@@ -1430,7 +1433,7 @@ private theorem k9_cta_exec (m : Nat) (s : BlockState)
         ⟨vo, by simp, fun r j => by rw [← hvo]; simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex]⟩⟩,
         fun _ _ _ col hcol => by simp at hcol,
         fun _ _ _ => rfl⟩)
-    (fun cur t _ hI => k9_loop_exec out input scales N G BM m (s.pids 0) s.mem hG hGN hOI hOS cur t hI)) ?_
+    (fun cur t hcur hI => k9_loop_exec out input scales N G BM m (s.pids 0) s.mem hG hGN hOI hOS cur t hcur hI)) ?_
   rintro s' ⟨fcur, hfcur, _, hwr, hfr⟩
   have hmin : min (fcur * G) N = N := by
     apply Nat.min_eq_right
@@ -1652,7 +1655,7 @@ private def k8CtaWrite (m p : Nat) (c : BlockCell) : Prop :=
 private def k8ExecInv (m p : Nat) (hG : 0 < G) (mem₀ : RegionName → Nat → MemCell)
     (cur : Nat) (s : BlockState) : Prop :=
   k8Inv out outScale t N G BM m p cur s ∧
-  s.regs .real [] "FP8_MAX_INV" = some (Tile.scalar (some ((1 : ℝ) / 448))) ∧
+  s.regs .real [] "FP8_MAX_INV" = some (Tile.scalar (some invFP8Max)) ∧
   (∀ r < BM, p * BM + r < m → ∀ col < min (cur * G) N,
     s.mem out ((p * BM + r) * N + col) =
       quantElemCell G hG
@@ -1672,10 +1675,11 @@ private def k8ExecInv (m p : Nat) (hG : 0 < G) (mem₀ : RegionName → Nat → 
 private theorem k8_fixed_loop_exec (m p : Nat) (hG : 0 < G) (hGN : G ∣ N)
     (hOT : out ≠ t) (hST : outScale ≠ t) (hOS : out ≠ outScale)
     (mem₀ : RegionName → Nat → MemCell) (cur : Nat) (s : BlockState)
-    (hI : k8ExecInv out outScale t N G BM m p hG mem₀ cur s) :
+    (hcur : cur < N / G) (hI : k8ExecInv out outScale t N G BM m p hG mem₀ cur s) :
     ExecInv (k8CtaRead t N BM m p) (k8CtaWrite out outScale N G BM m p)
       (k8FixedLoop N G BM) (s.setReg "i" .nat [] (Tile.scalar cur))
       (k8ExecInv out outScale t N G BM m p hG mem₀ (cur + 4)) := by
+  have hcols := (Nat.mul_le_mul_right G hcur.le).trans (Nat.div_mul_le_self N G)
   have hNd : (N / G) * G = N := Nat.div_mul_cancel hGN
   obtain ⟨⟨hm, ⟨vr, hvr, hvrd⟩, ⟨vc, hvc, hvcd⟩, ⟨vi, hvi, hvid⟩, ⟨vo, hvo, hvod⟩, ⟨vs, hvs, hvsd⟩⟩,
     hinv, hwrOut, hwrScale, hframe⟩ := hI
@@ -1692,10 +1696,11 @@ private theorem k8_fixed_loop_exec (m p : Nat) (hG : 0 < G) (hGN : G ∣ N)
       (.boolAnd Broadcast.nil.consL.consR
         (.lt .int .scalarR (Op.castNatToInt (shape := [BM, 1]) (Op.expandDim 1 (.ref .nat [BM] "off_m"))) (.ref .int [] "m"))
         (.lt .nat .scalarR (Op.expandDim 0 (.ref .nat [4 * G] "off_n"))
-          (.sub .nat .nil (.constNat N) (.mul .nat .nil (.ref .nat [] "i") (.constNat G)))))
+          (maskDiff (.constNat N) (.mul .nat .nil (.ref .nat [] "i") (.constNat G)))))
       s0 = some ⟨gmFn⟩ := by
-    simp [s0, evalOp, evalOp_col, evalOp_row, hm, hvr, hvc]
-    apply Tile.ext
+    simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex, hcur.le, hcols,
+      s0, evalOp, evalOp_col, evalOp_row, hm, hvr, hvc]
+    apply funext
     rintro ⟨r, j, ⟨⟩⟩
     simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd, hvcd, gmFn]
   unfold k8FixedLoop k8Loop k8MaskFixed
@@ -1704,12 +1709,13 @@ private theorem k8_fixed_loop_exec (m p : Nat) (hG : 0 < G) (hGN : G ∣ N)
       (.boolAnd Broadcast.nil.consL.consR
         (.lt .int .scalarR (Op.castNatToInt (shape := [BM, 1]) (Op.expandDim 1 (.ref .nat [BM] "off_m"))) (.ref .int [] "m"))
         (.lt .nat .scalarR (Op.expandDim 0 (.arange 4))
-          (.sub .nat .nil (.constNat (N / G)) (.ref .nat [] "i"))))
+          (maskDiff (.constNat (N / G)) (.ref .nat [] "i"))))
       (s0.setReg "group_mask" .bool [BM, 4 * G] ⟨gmFn⟩) = some ⟨smFn⟩ := by
-    simp [s0, evalOp, evalOp_col, evalOp_row, hm, hvr]
-    apply Tile.ext
+    simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex, hcur.le, hcols,
+      s0, evalOp, evalOp_col, evalOp_row, hm, hvr]
+    apply funext
     rintro ⟨r, u, ⟨⟩⟩
-    simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd, smFn]
+    simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd, smFn] <;> rfl
   refine execInv_pure (by simp [opReads, opReads_col, opReads_row]) hsmEv ?_
   let s2 := (s0.setReg "group_mask" .bool [BM, 4 * G] ⟨gmFn⟩).setReg "scale_mask" .bool [BM, 4] ⟨smFn⟩
   let l0Fn : TileIndex [BM, 4 * G] → WithBot ℝ := fun idx =>
@@ -1767,14 +1773,14 @@ private theorem k8_fixed_loop_exec (m p : Nat) (hG : 0 < G) (hGN : G ∣ N)
   let scaleTile : Tile .real [BM * 4, 1] :=
     Tile.bop NumericDType.real.mul .scalarR
       ⟨fun i => FloatDType.real.cast .real (maxTile.data i)⟩
-      (Tile.scalar (some ((1 : ℝ) / 448)))
+      (Tile.scalar (some invFP8Max))
   have hscEv : evalOp
       (.mul .real .scalarR
         (.castFloat .real .real (.reduceMax 1 Bool.true
           (.castFloat .bf16 .real (.absFloat .bf16 (.ref .bf16 [BM * 4, G] "group")))))
         (.ref .real [] "FP8_MAX_INV")) s4 = some scaleTile := by
     have hg4 : s4.regs .bf16 [BM * 4, G] "group" = some gTile := by simp [s4]
-    have hf4 : s4.regs .real [] "FP8_MAX_INV" = some (Tile.scalar (some ((1 : ℝ) / 448))) := by
+    have hf4 : s4.regs .real [] "FP8_MAX_INV" = some (Tile.scalar (some invFP8Max)) := by
       simp [s4, s3, s2, s0, hinv]
     have habs : evalOp (.absFloat .bf16 (.ref .bf16 [BM * 4, G] "group")) s4 =
         some ⟨fun i => FloatDType.bf16.ofWithBot ((FloatDType.bf16.toWithBot (gTile.data i)).map (fun x => |x|))⟩ :=
@@ -2178,11 +2184,10 @@ private theorem k8_fixed_cta_exec (m : Nat) (s : BlockState)
   rw [k8_fixed_body]
   unfold k8Body
   refine execInv_pure_bind (by simp [opReads]) (by simp) (fun vp hvp => ?_)
-  have hfp8Inv : evalOp (.div .real .nil (.const 1) (.const 448.0))
+  have hfp8Inv : evalOp (.const invFP8Max)
       (s.setReg "pid" .nat [] vp) =
-      some (Tile.scalar (some ((1 : ℝ) / 448))) := by
-    have h448 : (448.0 : ℝ) = 448 := by norm_num
-    simp [Tile.bop, NumericDType.div, Broadcast.leftIndex, Broadcast.rightIndex, h448]
+      some (Tile.scalar (some invFP8Max)) := by
+    rw [evalOp_const]
   refine execInv_pure (by simp [opReads]) hfp8Inv ?_
   refine execInv_pure_bind (by simp [opReads]) (by simp) (fun vr hvr => ?_)
   refine execInv_pure_bind (by simp [opReads]) (by simp) (fun vc hvc => ?_)
@@ -2208,7 +2213,7 @@ private theorem k8_fixed_cta_exec (m : Nat) (s : BlockState)
         fun _ _ _ col hcol => by simp at hcol,
         fun _ _ _ g hg => by simp at hg,
         fun _ _ _ _ => rfl⟩)
-    (fun cur u _ hI => k8_fixed_loop_exec out outScale t N G BM m (s.pids 0) hG hGN hOT hST hOS s.mem cur u hI)) ?_
+    (fun cur u hcur hI => k8_fixed_loop_exec out outScale t N G BM m (s.pids 0) hG hGN hOT hST hOS s.mem cur u hcur hI)) ?_
   rintro s' ⟨fcur, hfcur, _, _, hwrOut, hwrSc, hfr⟩
   have hmin1 : min (fcur * G) N = N := by
     apply Nat.min_eq_right
@@ -2492,16 +2497,17 @@ private def k8PinnedCtaWrite (m p : Nat) (c : BlockCell) : Prop :=
 the out-of-bounds scale overwrite to `MemCell.of .real (some 0)` on rows `≥ m`. -/
 private def k8PinnedExecInv (m p : Nat) (cur : Nat) (s : BlockState) : Prop :=
   k8Inv out outScale t N G BM m p cur s ∧
-  s.regs .real [] "FP8_MAX_INV" = some (Tile.scalar (some ((1 : ℝ) / 448))) ∧
+  s.regs .real [] "FP8_MAX_INV" = some (Tile.scalar (some invFP8Max)) ∧
   (∀ r < BM, m ≤ p * BM + r → ∀ g < min cur (N / G),
     s.mem outScale ((p * BM + r) * (N / G) + g) = MemCell.of .real (some 0))
 
 private theorem k8_pinned_loop_exec (m p : Nat) (hG : 0 < G) (hOS : out ≠ outScale)
     (cur : Nat) (s : BlockState)
-    (hI : k8PinnedExecInv out outScale t N G BM m p cur s) :
+    (hcur : cur < N / G) (hI : k8PinnedExecInv out outScale t N G BM m p cur s) :
     ExecInv (k8CtaRead t N BM m p) (k8PinnedCtaWrite out outScale N G BM m p)
       (k8PinnedLoop N G BM) (s.setReg "i" .nat [] (Tile.scalar cur))
       (k8PinnedExecInv out outScale t N G BM m p (cur + 4)) := by
+  have hcols := (Nat.mul_le_mul_right G hcur.le).trans (Nat.div_mul_le_self N G)
   obtain ⟨⟨hm, ⟨vr, hvr, hvrd⟩, ⟨vc, hvc, hvcd⟩, ⟨vi, hvi, hvid⟩, ⟨vo, hvo, hvod⟩, ⟨vs, hvs, hvsd⟩⟩,
     hinv, hclob⟩ := hI
   let s0 := s.setReg "i" .nat [] (Tile.scalar cur)
@@ -2513,19 +2519,21 @@ private theorem k8_pinned_loop_exec (m p : Nat) (hG : 0 < G) (hOS : out ≠ outS
       (.boolAnd Broadcast.nil.consL.consR
         (.lt .int .scalarR (Op.castNatToInt (shape := [BM, 1]) (Op.expandDim 1 (.ref .nat [BM] "off_m"))) (.ref .int [] "m"))
         (.lt .nat .scalarR (Op.expandDim 0 (.ref .nat [4 * G] "off_n"))
-          (.sub .nat .nil (.constNat N) (.mul .nat .nil (.ref .nat [] "i") (.constNat G)))))
+          (maskDiff (.constNat N) (.mul .nat .nil (.ref .nat [] "i") (.constNat G)))))
       s0 = some ⟨gmFn⟩ := by
-    simp [s0, evalOp, evalOp_col, evalOp_row, hm, hvr, hvc]
-    apply Tile.ext
+    simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex, hcur.le, hcols,
+      s0, evalOp, evalOp_col, evalOp_row, hm, hvr, hvc]
+    apply funext
     rintro ⟨r, j, ⟨⟩⟩
     simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd, hvcd, gmFn]
   unfold k8PinnedLoop k8Loop k8MaskPinned
   refine execInv_pure (by simp [opReads, opReads_col, opReads_row]) hgmEv ?_
   have hsmEv : evalOp
-      (.lt .nat .scalarR (Op.expandDim 0 (.arange 4)) (.sub .nat .nil (.constNat (N / G)) (.ref .nat [] "i")))
+      (.lt .nat .scalarR (Op.expandDim 0 (.arange 4)) (maskDiff (.constNat (N / G)) (.ref .nat [] "i")))
       (s0.setReg "group_mask" .bool [BM, 4 * G] ⟨gmFn⟩) = some ⟨smRawFn⟩ := by
-    simp [s0, evalOp_row]
-    apply Tile.ext
+    simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex, hcur.le, hcols,
+      s0, evalOp, evalOp_row]
+    apply funext
     rintro ⟨r, u, ⟨⟩⟩
     simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, smRawFn]
   refine execInv_pure (by simp [opReads, opReads_row]) hsmEv ?_
@@ -2580,14 +2588,14 @@ private theorem k8_pinned_loop_exec (m p : Nat) (hG : 0 < G) (hOS : out ≠ outS
   let scaleTile : Tile .real [BM * 4, 1] :=
     Tile.bop NumericDType.real.mul .scalarR
       ⟨fun i => FloatDType.real.cast .real (maxTile.data i)⟩
-      (Tile.scalar (some ((1 : ℝ) / 448)))
+      (Tile.scalar (some invFP8Max))
   have hscEv : evalOp
       (.mul .real .scalarR
         (.castFloat .real .real (.reduceMax 1 Bool.true
           (.castFloat .bf16 .real (.absFloat .bf16 (.ref .bf16 [BM * 4, G] "group")))))
         (.ref .real [] "FP8_MAX_INV")) s4 = some scaleTile := by
     have hg4 : s4.regs .bf16 [BM * 4, G] "group" = some gTile := by simp [s4]
-    have hf4 : s4.regs .real [] "FP8_MAX_INV" = some (Tile.scalar (some ((1 : ℝ) / 448))) := by
+    have hf4 : s4.regs .real [] "FP8_MAX_INV" = some (Tile.scalar (some invFP8Max)) := by
       simp [s4, s3, s2, s0, hinv]
     have habs : evalOp (.absFloat .bf16 (.ref .bf16 [BM * 4, G] "group")) s4 =
         some ⟨fun i => FloatDType.bf16.ofWithBot ((FloatDType.bf16.toWithBot (gTile.data i)).map (fun x => |x|))⟩ :=
@@ -2668,7 +2676,7 @@ private theorem k8_pinned_loop_exec (m p : Nat) (hG : 0 < G) (hOS : out ≠ outS
       FloatDType.cast, FloatDType.real_toWithBot, FloatDType.real_ofWithBot,
       Tile.scalar_data, NumericDType.mul]
     rw [hsup]
-    show some ((0 : ℝ) * (1 / 448)) = some 0
+    show some ((0 : ℝ) * invFP8Max) = some 0
     simp
   -- Store 1 (`out_ptrs`)
   have hvo6 : s6.regs .ptr [BM, 4 * G] "out_ptrs" = some vo := by simp [s6, s5, s4, s3, s2, s0, hvo]
@@ -2834,11 +2842,10 @@ private theorem k8_pinned_cta_exec (m : Nat) (s : BlockState)
   rw [k8_pinned_body]
   unfold k8Body
   refine execInv_pure_bind (by simp [opReads]) (by simp) (fun vp hvp => ?_)
-  have hfp8Inv : evalOp (.div .real .nil (.const 1) (.const 448.0))
+  have hfp8Inv : evalOp (.const invFP8Max)
       (s.setReg "pid" .nat [] vp) =
-      some (Tile.scalar (some ((1 : ℝ) / 448))) := by
-    have h448 : (448.0 : ℝ) = 448 := by norm_num
-    simp [Tile.bop, NumericDType.div, Broadcast.leftIndex, Broadcast.rightIndex, h448]
+      some (Tile.scalar (some invFP8Max)) := by
+    rw [evalOp_const]
   refine execInv_pure (by simp [opReads]) hfp8Inv ?_
   refine execInv_pure_bind (by simp [opReads]) (by simp) (fun vr hvr => ?_)
   refine execInv_pure_bind (by simp [opReads]) (by simp) (fun vc hvc => ?_)
@@ -2862,7 +2869,7 @@ private theorem k8_pinned_cta_exec (m : Nat) (s : BlockState)
         ⟨vs, by simp, fun r u => by rw [← hvs]; simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex]⟩⟩,
         by simp,
         fun _ _ _ g hg => by simp at hg⟩)
-    (fun cur u _ hI => k8_pinned_loop_exec out outScale t N G BM m (s.pids 0) hG hOS cur u hI)) ?_
+    (fun cur u hcur hI => k8_pinned_loop_exec out outScale t N G BM m (s.pids 0) hG hOS cur u hcur hI)) ?_
   rintro s' ⟨fcur, hfcur, _, _, hclob⟩
   rw [Nat.min_eq_right hfcur] at hclob
   exact hclob

@@ -36,6 +36,7 @@ open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Bench.T04.Proofs.QuantFinalMemory
 
 open private SoundTraceInv soundTraceInv_step soundTraceInv_run cursorSteps sum_range_update_lt
+  start_next_cases prepare_pre_none barrierCta_start_none
   barrierLaunch_program_active barrierCta_start_false barrierCta_start_true
   barrierCta_barrierWait barrierCta_post_none barrierCta_post_some gridAgent_eq_iff
   rawFrontendLaunch_bisim run_append liftDistCursor_none liftDistCursor_ready
@@ -98,16 +99,10 @@ private theorem barrierBudget_step
           TOPK M N K sam sak sbe sbk sbn scm scn rank gridSize symm reach w hp]
       cases pc with
       | start =>
-        obtain ⟨s0, pm, pn, bval, htop, hpm, hpn, hcond⟩ :=
-          topStmts_total ntiles BN G N (s.mem.view (gridAgent rank p))
-        cases bval
-        · rw [(barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G
-            TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond).2.2.2]
-          decide
-        · obtain ⟨s1, hpre⟩ :=
-            preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm hpn
-          rw [(barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles BM BN BK G
-            TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond hpre).2.2.2]
+        rcases start_next_cases a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
+            M N K sam sak sbe sbk sbn scm scn rank p symm s.mem with hf | he
+        · rw [hf]; decide
+        · rw [he]
           simp [Next.cursor, cursorSteps, arriveEmission, ctaBarrierArriveEvent,
             SiteEvent.emission, Event.bump?]
       | barrierWait =>
@@ -584,8 +579,17 @@ private theorem exactStepInv_step
       by_cases hact : (swizzle nbm nbn G p).1 < ntp
       · have hcond_t : s0.regs .bool [] topCond = some (Tile.scalar Bool.true) := by
           rw [hcond0']; simp [hact]
-        obtain ⟨s1, hpre⟩ :=
-          preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm0 hpn0
+        obtain ⟨s1, hpre⟩ : ∃ s1,
+            stepStmts (preStmts a sorted experts tiled BM BN BK TOPK M N sam sak) s0 = some s1 := by
+          cases hr : stepStmts (preStmts a sorted experts tiled BM BN BK TOPK M N sam sak) s0 with
+          | some v => exact ⟨v, rfl⟩
+          | none =>
+            have bad := prepare_pre_none a b c bar sorted experts tiled segS segE ntiles BM BN BK
+              G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond_t hr
+            have fail := (barrierCta_start_none a b c bar sorted experts tiled segS segE ntiles
+              BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm (σ := s.mem) bad).1
+            rw [code, hprog, fail] at success
+            cases success
         obtain ⟨hR, -, -, hNx⟩ := barrierCta_start_true a b c bar sorted experts tiled segS segE
           ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond_t hpre
         have hrun_tp : (Segment.ofStmts (gridAgent rank p)
@@ -1046,7 +1050,7 @@ theorem barrierLaunch_exists_complete_exact
         exact hroute.tiled_nonneg _ hact
       obtain ⟨s1, hpre, hmem1, -, hfr1, hbe1, hok1, hbn1, htok1, htm1, aP, haPr1, haReg, haP1⟩ :=
         pre_run s0 a sorted experts tiled BM BN g.bk g.topk g.M N sam sak
-          (swizzle nbm nbn G k).1 (swizzle nbm nbn G k).2 hpm0 hpn0 htile_s
+          (swizzle nbm nbn G k).1 (swizzle nbm nbn G k).2 hpm0 hpn0 htile_s g.posTopk host.posN
       obtain ⟨hR1, hRd1, hW1, hNx1⟩ := barrierCta_start_true a b c bar sorted experts tiled segS segE
         ntiles BM BN g.bk G g.topk g.M N g.K sam sak sbe sbk sbn scm scn rank k symm htop hcond_t hpre
       -- Step 1: `.start` segment

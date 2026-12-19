@@ -92,6 +92,7 @@ def opReads : Op d sh → BlockState → Set BlockCell
   | .log2 a, s => opReads a s
   | .sigmoid a, s => opReads a s
   | .sqrt a, s => opReads a s
+  | .sqrtRN a, s => opReads a s
   | .rsqrt a, s => opReads a s
   | .libdeviceRsqrt a, s => opReads a s
   | .tanh a, s => opReads a s
@@ -119,10 +120,13 @@ def opReads : Op d sh → BlockState → Set BlockCell
   | .libdevicePowi _ a b, s => opReads a s ∪ opReads b s
   | .where c a b, s => opReads c s ∪ (opReads a s ∪ opReads b s)
   | .ite c a b, s => opReads c s ∪ (opReads a s ∪ opReads b s)
+  | .natRequire c a, s => opReads c s ∪ opReads a s
+  | .intRequire c a, s => opReads c s ∪ opReads a s
   | .reduceMin _ _ a, s => opReads a s
   | .reduceMax _ _ a, s => opReads a s
   | .reduceMaxNat _ _ a, s => opReads a s
   | .reduceMaxInt _ _ a, s => opReads a s
+  | .reduceSumInt _ _ a, s => opReads a s
   | .reduceSum _ _ a, s => opReads a s
   | .reduceSumBool _ _ a, s => opReads a s
   | .reduceSumTyped _ _ _ a, s => opReads a s
@@ -398,6 +402,10 @@ theorem opReads_congr (Q : Set BlockCell) :
       simp only [opReads, Set.union_subset_iff] at hms
       have ih_a := opReads_congr Q a s₁ s₂ hag hms
       exact ⟨by simp only [evalOp, hag.regs, hag.pids, hag.numPids, ih_a.1], by simp only [opReads, ih_a.2]⟩
+  | _, _, .sqrtRN a, s₁, s₂, hag, hms => by
+      simp only [opReads, Set.union_subset_iff] at hms
+      have ih_a := opReads_congr Q a s₁ s₂ hag hms
+      exact ⟨by simp only [evalOp, hag.regs, hag.pids, hag.numPids, ih_a.1], by simp only [opReads, ih_a.2]⟩
   | _, _, .rsqrt a, s₁, s₂, hag, hms => by
       simp only [opReads, Set.union_subset_iff] at hms
       have ih_a := opReads_congr Q a s₁ s₂ hag hms
@@ -523,6 +531,16 @@ theorem opReads_congr (Q : Set BlockCell) :
       have ih_a := opReads_congr Q a s₁ s₂ hag hms.2.1
       have ih_b := opReads_congr Q b s₁ s₂ hag hms.2.2
       exact ⟨by simp only [evalOp, hag.regs, hag.pids, hag.numPids, ih_c.1, ih_a.1, ih_b.1], by simp only [opReads, ih_c.2, ih_a.2, ih_b.2]⟩
+  | _, _, .natRequire c a, s₁, s₂, hag, hms => by
+      simp only [opReads, Set.union_subset_iff] at hms
+      have ih_c := opReads_congr Q c s₁ s₂ hag hms.1
+      have ih_a := opReads_congr Q a s₁ s₂ hag hms.2
+      exact ⟨by simp only [evalOp, ih_c.1, ih_a.1], by simp only [opReads, ih_c.2, ih_a.2]⟩
+  | _, _, .intRequire c a, s₁, s₂, hag, hms => by
+      simp only [opReads, Set.union_subset_iff] at hms
+      have ih_c := opReads_congr Q c s₁ s₂ hag hms.1
+      have ih_a := opReads_congr Q a s₁ s₂ hag hms.2
+      exact ⟨by simp only [evalOp, ih_c.1, ih_a.1], by simp only [opReads, ih_c.2, ih_a.2]⟩
   | _, _, .reduceMin _ _ a, s₁, s₂, hag, hms => by
       simp only [opReads, Set.union_subset_iff] at hms
       have ih_a := opReads_congr Q a s₁ s₂ hag hms
@@ -536,6 +554,10 @@ theorem opReads_congr (Q : Set BlockCell) :
       have ih_a := opReads_congr Q a s₁ s₂ hag hms
       exact ⟨by simp only [evalOp, hag.regs, hag.pids, hag.numPids, ih_a.1], by simp only [opReads, ih_a.2]⟩
   | _, _, .reduceMaxInt _ _ a, s₁, s₂, hag, hms => by
+      simp only [opReads, Set.union_subset_iff] at hms
+      have ih_a := opReads_congr Q a s₁ s₂ hag hms
+      exact ⟨by simp only [evalOp, hag.regs, hag.pids, hag.numPids, ih_a.1], by simp only [opReads, ih_a.2]⟩
+  | _, _, .reduceSumInt _ _ a, s₁, s₂, hag, hms => by
       simp only [opReads, Set.union_subset_iff] at hms
       have ih_a := opReads_congr Q a s₁ s₂ hag hms
       exact ⟨by simp only [evalOp, hag.regs, hag.pids, hag.numPids, ih_a.1], by simp only [opReads, ih_a.2]⟩

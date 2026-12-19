@@ -49,23 +49,27 @@ def topStmts (ntiles : RegionName) (BN G : Nat) (N : Int) : List Stmt :=
       (Op.constNat BN).castNatToInt),
    .assign .nat [] "npid" (.numPrograms 0),
    .assign .int [] "num_block_m"
-     (Op.truncDiv .nil (Op.ref .nat [] "npid").castNatToInt (.ref .int [] "num_block_n")),
+     (Op.truncDiv .nil (Op.ref .nat [] "npid").castNatToInt
+        (.intRequire (.ne .int .nil (.ref .int [] "num_block_n") (.constInt 0)) (.ref .int [] "num_block_n"))),
    .assign .nat [] "vt_helper_0" (.ref .nat [] "pid"),
    .assign .int [] "vt_helper_1" (.ref .int [] "num_block_m"),
    .assign .int [] "vt_helper_2" (.ref .int [] "num_block_n"),
    .assign .int [] "vt_helper_3" (.mul .int .nil (Op.constNat G).castNatToInt (.ref .int [] "vt_helper_2")),
    .assign .int [] "vt_helper_4"
-     (Op.truncDiv .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_3")),
+     (Op.truncDiv .nil (Op.ref .nat [] "vt_helper_0").castNatToInt
+        (.intRequire (.ne .int .nil (.ref .int [] "vt_helper_3") (.constInt 0)) (.ref .int [] "vt_helper_3"))),
    .assign .int [] "vt_helper_5" (.mul .int .nil (.ref .int [] "vt_helper_4") (Op.constNat G).castNatToInt),
    .assign .int [] "vt_helper_6" (.where
       (.lt .int .nil (.sub .int .nil (.ref .int [] "vt_helper_1") (.ref .int [] "vt_helper_5"))
         (Op.constNat G).castNatToInt)
       (.sub .int .nil (.ref .int [] "vt_helper_1") (.ref .int [] "vt_helper_5")) (Op.constNat G).castNatToInt),
    .assign .int [] "vt_helper_7" (.add .int .nil (.ref .int [] "vt_helper_5")
-      (Op.truncMod .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_6"))),
+      (Op.truncMod .nil (Op.ref .nat [] "vt_helper_0").castNatToInt
+        (.intRequire (.ne .int .nil (.ref .int [] "vt_helper_6") (.constInt 0)) (.ref .int [] "vt_helper_6")))),
    .assign .int [] "vt_helper_8" (Op.truncDiv .nil
-      (Op.truncMod .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_3"))
-      (.ref .int [] "vt_helper_6")),
+      (Op.truncMod .nil (Op.ref .nat [] "vt_helper_0").castNatToInt
+        (.intRequire (.ne .int .nil (.ref .int [] "vt_helper_3") (.constInt 0)) (.ref .int [] "vt_helper_3")))
+      (.intRequire (.ne .int .nil (.ref .int [] "vt_helper_6") (.constInt 0)) (.ref .int [] "vt_helper_6"))),
    .assign .int [] "pid_m" (.ref .int [] "vt_helper_7"),
    .assign .int [] "pid_n" (.ref .int [] "vt_helper_8"),
    .assign .bool [] topCond (.boolNot (.ge .int .nil (.ref .int [] "pid_m") (.ref .int [] "ntiles_pad")))]
@@ -124,6 +128,8 @@ theorem top_run (sp : BlockState) (ntiles : RegionName) (BN G N nbm pid : Nat)
   let span := G * nbn
   let first := pid / span * G
   let size := min (nbm - first) G
+  have spanPos : 0 < span := Nat.mul_pos hG hnbn
+  have sizePos : 0 < size := lt_min (Nat.sub_pos_of_lt hfirst) hG
   let ntp := tbl sp ntiles 0
   let s1 := sp.setReg "pid" .nat [] (Tile.scalar pid)
   let s2 := s1.setReg "ntiles_pad" .int [] (Tile.scalar ntp)
@@ -168,15 +174,16 @@ theorem top_run (sp : BlockState) (ntiles : RegionName) (BN G N nbm pid : Nat)
   have h4 : stepStmt (.assign .nat [] "npid" (.numPrograms 0)) s3 = some s4 :=
     stepStmt_assign_eq_some (by rw [evalOp_numPrograms]; exact congrArg (some ∘ Tile.scalar) hnp)
   have h5 : stepStmt (.assign .int [] "num_block_m"
-      (Op.truncDiv .nil (Op.ref .nat [] "npid").castNatToInt (.ref .int [] "num_block_n"))) s4 = some s5 := by
+      (Op.truncDiv .nil (Op.ref .nat [] "npid").castNatToInt
+        (.intRequire (.ne .int .nil (.ref .int [] "num_block_n") (.constInt 0)) (.ref .int [] "num_block_n")))) s4 = some s5 := by
     apply stepStmt_assign_eq_some
     rw [eval_truncDiv_of_eq .nil _ _ s4 (Tile.scalar ((nbm * nbn : Nat) : Int)) (Tile.scalar (nbn : Int))
       (by
         rw [ev_castNatToInt, evalOp_ref]
         simp (disch := decide) only [s4, BlockState.setReg_same, Option.bind_some] <;> rfl)
-      (by
+      (eval_checked_divisor hnbn (by
         rw [evalOp_ref]
-        simp (disch := decide) only [s4, s3, BlockState.setReg_ne_name, BlockState.setReg_same])]
+        simp (disch := decide) only [s4, s3, BlockState.setReg_ne_name, BlockState.setReg_same]))]
     show some (Tile.scalar (dtype := .int) ((nbm * nbn / nbn : Nat) : Int)) = _
     rw [hnbm]
   have h6 : stepStmt (.assign .nat [] "vt_helper_0" (.ref .nat [] "pid")) s5 = some s6 := by
@@ -201,10 +208,11 @@ theorem top_run (sp : BlockState) (ntiles : RegionName) (BN G N nbm pid : Nat)
     simp (disch := decide) only [s9, s8, s7, s6, BlockState.setReg_ne_name, BlockState.setReg_same]
   have h3_9 : s9.regs .int [] "vt_helper_3" = some (Tile.scalar (span : Int)) := BlockState.setReg_same _ _ _ _ _
   have h10 : stepStmt (.assign .int [] "vt_helper_4"
-      (Op.truncDiv .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_3"))) s9 = some s10 := by
+      (Op.truncDiv .nil (Op.ref .nat [] "vt_helper_0").castNatToInt
+        (.intRequire (.ne .int .nil (.ref .int [] "vt_helper_3") (.constInt 0)) (.ref .int [] "vt_helper_3")))) s9 = some s10 := by
     apply stepStmt_assign_eq_some
     rw [eval_truncDiv_of_eq .nil _ _ s9 (Tile.scalar (pid : Int)) (Tile.scalar (span : Int))
-      (by rw [ev_castNatToInt, evalOp_ref, h0_9]; rfl) (by rw [evalOp_ref, h3_9])]
+      (by rw [ev_castNatToInt, evalOp_ref, h0_9]; rfl) (eval_checked_divisor spanPos (by rw [evalOp_ref, h3_9]))]
     rfl
   have h11 : stepStmt (.assign .int [] "vt_helper_5"
       (.mul .int .nil (.ref .int [] "vt_helper_4") (Op.constNat G).castNatToInt)) s10 = some s11 := by
@@ -231,10 +239,11 @@ theorem top_run (sp : BlockState) (ntiles : RegionName) (BN G N nbm pid : Nat)
     simp (disch := decide) only [s12, s11, s10, h0_9, BlockState.setReg_ne_name]
   have h6_12 : s12.regs .int [] "vt_helper_6" = some (Tile.scalar (size : Int)) := BlockState.setReg_same _ _ _ _ _
   have h13 : stepStmt (.assign .int [] "vt_helper_7" (.add .int .nil (.ref .int [] "vt_helper_5")
-      (Op.truncMod .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_6")))) s12 = some s13 := by
+      (Op.truncMod .nil (Op.ref .nat [] "vt_helper_0").castNatToInt
+        (.intRequire (.ne .int .nil (.ref .int [] "vt_helper_6") (.constInt 0)) (.ref .int [] "vt_helper_6"))))) s12 = some s13 := by
     apply stepStmt_assign_eq_some
     rw [evalOp_add, eval_truncMod_of_eq .nil _ _ s12 (Tile.scalar (pid : Int)) (Tile.scalar (size : Int))
-      (by rw [ev_castNatToInt, evalOp_ref, h0_12]; rfl) (by rw [evalOp_ref, h6_12]), evalOp_ref]
+      (by rw [ev_castNatToInt, evalOp_ref, h0_12]; rfl) (eval_checked_divisor sizePos (by rw [evalOp_ref, h6_12])), evalOp_ref]
     simp (disch := decide) only [s12, s11, BlockState.setReg_ne_name, BlockState.setReg_same,
       Option.bind_eq_bind, Option.bind_some]
     rfl
@@ -245,15 +254,16 @@ theorem top_run (sp : BlockState) (ntiles : RegionName) (BN G N nbm pid : Nat)
   have h6_13 : s13.regs .int [] "vt_helper_6" = some (Tile.scalar (size : Int)) := by
     simp (disch := decide) only [s13, h6_12, BlockState.setReg_ne_name]
   have h14 : stepStmt (.assign .int [] "vt_helper_8" (Op.truncDiv .nil
-      (Op.truncMod .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_3"))
-      (.ref .int [] "vt_helper_6"))) s13 = some s14 := by
+      (Op.truncMod .nil (Op.ref .nat [] "vt_helper_0").castNatToInt
+        (.intRequire (.ne .int .nil (.ref .int [] "vt_helper_3") (.constInt 0)) (.ref .int [] "vt_helper_3")))
+      (.intRequire (.ne .int .nil (.ref .int [] "vt_helper_6") (.constInt 0)) (.ref .int [] "vt_helper_6")))) s13 = some s14 := by
     apply stepStmt_assign_eq_some
     rw [eval_truncDiv_of_eq .nil _ _ s13 (Tile.scalar ((pid % span : Nat) : Int)) (Tile.scalar (size : Int))
       (by
         rw [eval_truncMod_of_eq .nil _ _ s13 (Tile.scalar (pid : Int)) (Tile.scalar (span : Int))
-          (by rw [ev_castNatToInt, evalOp_ref, h0_13]; rfl) (by rw [evalOp_ref, h3_13])]
+          (by rw [ev_castNatToInt, evalOp_ref, h0_13]; rfl) (eval_checked_divisor spanPos (by rw [evalOp_ref, h3_13]))]
         rfl)
-      (by rw [evalOp_ref, h6_13])]
+      (eval_checked_divisor sizePos (by rw [evalOp_ref, h6_13]))]
     rfl
   have h15 : stepStmt (.assign .int [] "pid_m" (.ref .int [] "vt_helper_7")) s14 = some s15 := by
     apply stepStmt_assign_eq_some
@@ -439,7 +449,7 @@ theorem consumer_cta (σ : DistState) (cta : Cta) (g : Shape)
   · obtain ⟨σ1, σ2, h1, h2, hfr, hst⟩ := consumer_tile (σ.setView (.cta cta) s0) cta g a b c sorted experts
       tiled BM BN N sam sak sbe sbk sbn scm scn _ _ ntp nbm x r expertOf (by rw [hv0]; exact hpm0)
       (by rw [hv0]; exact hpn0) hrunning (by rw [htbl]; exact hroute) hlayout hK
-      (by rw [bufOf_congr hm]; exact hgather) hdiv
+      (by rw [bufOf_congr hm]; exact hgather) hdiv hN
     refine ⟨σ1, σ2, h1, h2, fun r' o hno => ?_, fun i j t ht hj => ?_⟩
     · refine (hfr r' o fun i j t ht hj hc => hno ⟨hc.1, hrunning, i, i.isLt, j, j.isLt, t, t.isLt, ?_, hj, hc.2⟩).trans
         (congrFun (congrFun hm r') o)

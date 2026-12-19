@@ -111,6 +111,30 @@ local macro "align_slice " sz:term ", " layout:term : tactic =>
     · rfl'
     · rfl'))
 
+private noncomputable def guardedInt (x : Int) : Option (Tile .int []) :=
+  if (TileShape.allIndices []).all (fun i =>
+      (Tile.cop ComparableDType.int.ne Broadcast.nil (Tile.scalar x) (Tile.scalar 0)).data i)
+  then some (Tile.scalar x) else none
+
+private theorem guardedInt_eq {x : Int} (hx : x ≠ 0) :
+    guardedInt x = some (Tile.scalar x) := by
+  simp [guardedInt, TileShape.allIndices, Tile.cop, Tile.scalar, ComparableDType.ne,
+    Broadcast.leftIndex, Broadcast.rightIndex, hx, -Tile.scalar_eta]
+
+-- Stop before reducing the conditional itself, so its predicate can be
+-- proved from the launch geometry while the rank stays symbolic.
+open Lean Meta Elab Tactic in
+local elab "before_check" : conv => withMainContext do
+  let v ← withTransparency .all <| whnf (← Conv.getLhs)
+  if v.isAppOf ``Decidable.rec then failure
+  Conv.changeLhs v
+
+local macro "pass_divisor " d:term ", " h:term : tactic =>
+  `(tactic| conv_lhs =>
+    repeat (before_check; arg @4)
+    change guardedInt $d
+    rw [guardedInt_eq $h])
+
 /-- K12 emits the put between same-local-index ranks at offset zero. -/
 theorem emitted_general (r : Fin (2*L)) (rows cols : Nat) :
     sourceCut r rows cols = some (some (.initiate (packet r (rows*cols)))) := by
@@ -131,6 +155,12 @@ theorem emitted_general (r : Fin (2*L)) (rows cols : Nat) :
       source_whnf; arg @4; source_whnf; arg @4; source_whnf; arg @4
       source_whnf; arg @4; source_whnf; arg @4; source_whnf; arg @4
       source_whnf; arg @4; rw [evalOp.eq_def]
+    have hL : (L : Int) ≠ 0 := by have := (localRank r).isLt; omega
+    have hN : (((2*L : Nat) : Int) / (0 + L)) ≠ 0 := by
+      rw [Int.zero_add, ← Int.natCast_ediv, node_count r]
+      decide
+    repeat pass_divisor (L : Int), hL
+    repeat pass_divisor (((2*L : Nat) : Int) / (0 + L)), hN
     conv_lhs =>
       source_whnf; arg @4; source_whnf; arg @4; source_whnf; arg @4
       source_whnf; arg @4; source_whnf; arg @4; source_whnf; arg @3

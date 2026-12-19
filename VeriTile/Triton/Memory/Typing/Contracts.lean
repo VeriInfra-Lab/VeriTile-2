@@ -163,6 +163,7 @@ def Op.RespectsRegionTyping (Γ : RegionTyping) : Op dtype shape → Prop
   | .log2 a => a.RespectsRegionTyping Γ
   | .sigmoid a => a.RespectsRegionTyping Γ
   | .sqrt a => a.RespectsRegionTyping Γ
+  | .sqrtRN a => a.RespectsRegionTyping Γ
   | .rsqrt a => a.RespectsRegionTyping Γ
   | .libdeviceRsqrt a => a.RespectsRegionTyping Γ
   | .tanh a => a.RespectsRegionTyping Γ
@@ -192,10 +193,13 @@ def Op.RespectsRegionTyping (Γ : RegionTyping) : Op dtype shape → Prop
       c.RespectsRegionTyping Γ ∧ a.RespectsRegionTyping Γ ∧ b.RespectsRegionTyping Γ
   | .ite c a b =>
       c.RespectsRegionTyping Γ ∧ a.RespectsRegionTyping Γ ∧ b.RespectsRegionTyping Γ
+  | .natRequire c a => c.RespectsRegionTyping Γ ∧ a.RespectsRegionTyping Γ
+  | .intRequire c a => c.RespectsRegionTyping Γ ∧ a.RespectsRegionTyping Γ
   | .reduceMin _ _ a => a.RespectsRegionTyping Γ
   | .reduceMax _ _ a => a.RespectsRegionTyping Γ
   | .reduceMaxNat _ _ a => a.RespectsRegionTyping Γ
   | .reduceMaxInt _ _ a => a.RespectsRegionTyping Γ
+  | .reduceSumInt _ _ a => a.RespectsRegionTyping Γ
   | .reduceSum _ _ a => a.RespectsRegionTyping Γ
   | .reduceSumBool _ _ a => a.RespectsRegionTyping Γ
   | .reduceSumTyped _ _ _ a => a.RespectsRegionTyping Γ

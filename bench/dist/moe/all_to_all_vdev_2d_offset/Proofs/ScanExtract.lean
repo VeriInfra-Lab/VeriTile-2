@@ -133,7 +133,9 @@ def cast0Int32Op : Op .int [] :=
 /-- Compiled `tl.cdiv(a, d)` expression emitted by the frontend for integer `a` and natural `d`. -/
 def cdivIntOp (a : Op .int []) (d : Nat) : Op .int [] :=
   let num : Op .int [] := .add .int .nil (.add .int .nil a (.sub .int .nil (.castNatToInt (.constNat d)) (.constInt 1))) (.full [] (.constInt 0))
-  let den : Op .int [] := .add .int .nil (.full [] (.constInt 0)) (.castNatToInt (.constNat d))
+  let div : Op .int [] := .castNatToInt (.constNat d)
+  let den : Op .int [] := .add .int .nil (.full [] (.constInt 0))
+    (.intRequire (.ne .int .nil div (.constInt 0)) div)
   .where (.lt .int .nil num (.full [] (.constInt 0)))
     (.sub .int .nil (.full [] (.constInt 0)) (.floorDiv .int .nil (.sub .int .nil (.full [] (.constInt 0)) num) den))
     (.floorDiv .int .nil num den)
@@ -175,7 +177,7 @@ def mkShflUpSite (id : Nat) (storage : List (RegionName × SignalStorage)) : Cal
     operands := [arg0, arg1, arg2]
     dest := some ⟨siteReg id "_result", .int, []⟩
     waitSource := none
-    operandTypes := [⟨arg0, .real, []⟩, ⟨arg1, .int, []⟩, ⟨arg2, .int, []⟩]
+    operandTypes := [⟨arg0, .int, []⟩, ⟨arg1, .int, []⟩, ⟨arg2, .int, []⟩]
     sourceStorage := storage }
 
 /-- Compiled `CallSite` for `__syncthreads()`. -/
@@ -198,7 +200,7 @@ def warpPrefixArmNodes (storage : List (RegionName × SignalStorage))
        .ifThen (.ge .int .nil (.castNatToInt (.ref .nat [] lane)) (.ref .int [] ctr))
          [.assign .int [] v (.add .int .nil (.ref .int [] v) (.ref .int [] res))],
        .assign .int [] ctr (.mul .int .nil (.ref .int [] ctr) (.constInt 2))]
-    [.code [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+    [.code [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
             .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
             .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)],
      .site (mkShflUpSite s storage)] ++
@@ -234,7 +236,8 @@ def scanSpecPrelude (L : ScanLayout) (align : Nat)
            operandTypes := [], sourceStorage := storage },
    .code [.assign .nat [] (L.proc ++ "lane_id") (.ref .nat [] (siteReg (s0 + 3) "_result")),
           .assign .nat [] (L.proc ++ "warp_id")
-            (.floorDiv .nat .nil (.ref .nat [] (L.procNext ++ "thread_idx")) (.constNat 32)),
+            (.floorDiv .nat .nil (.ref .nat [] (L.procNext ++ "thread_idx"))
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
           .assign .int [] (L.proc ++ "prefix_target") cast0Int32Op,
           .assign .bool [] (L.ctrl ++ "_condition") (.le .nat .nil (.constNat align) (.constNat 1))]]
 
@@ -686,6 +689,7 @@ def opNoMem : Op d sh → Bool
   | .full _ e | .broadcast e _ | .castNatToInt e | .castIntToNat e => opNoMem e
   | .add _ _ a b | .sub _ _ a b | .mul _ _ a b | .floorDiv _ _ a b | .mod _ _ a b
   | .lt _ _ a b | .le _ _ a b | .eq _ _ a b | .gt _ _ a b | .ge _ _ a b | .ne _ _ a b
+  | .natRequire a b | .intRequire a b
   | .ptrAdd _ a b | .ptrSub _ a b => opNoMem a && opNoMem b
   | .where c a b | .ite c a b => opNoMem c && opNoMem a && opNoMem b
   | _ => Bool.false

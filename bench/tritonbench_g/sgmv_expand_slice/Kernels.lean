@@ -1,6 +1,7 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/sgmv_expand_slice/Kernels.lean:1-624
 -- Licence: MIT
--- Changes: unmodified copy; added provenance header
+-- Changes: patched against the pinned source; specialize the host-derived CAST_TYPE before elaborating the dot
+import bench.tritonbench_g.PortCalls
 import bench.tritonbench_g.sgmv_expand_slice.Proofs.Support.SourceTypes
 import VeriTile.Triton.DSL.SignedSingleArgumentRange
 namespace VeriTile.Bench.Repairs.SgmvExpandSlice.Pasted
@@ -21,10 +22,37 @@ def callSignature (input_dtype : FloatDType) (weight_format : LowFormat) (output
   readPorts := ["seq_lens","lora_indices","b_seq_start_loc","input_ptr","lora_ptr","out_ptr"]
   writePorts := ["out_ptr"]
 
+private def sameStorage (weight : LowFormat) (output : ScalarFormat)
+    (starts lengths adapters : MetadataWidth) : CallSignature :=
+  let sig := callSignature weight.scalar.dtype weight output starts lengths adapters
+  { sig with
+    floatingPointers := []
+    pointers := ("input_ptr", match weight with | .half => .fp16 | .bfloat => .bf16) :: sig.pointers }
+
+-- CAST_TYPE is the dtype inequality computed by the launch. Elaborate
+-- the no-cast arm with *both* formats fixed to the same storage, so that no
+-- cross-product can synthesize a mixed dot. Keep the cast in all other cases.
+open Lean in
+local macro "host_dot " d:ident w:ident t:term : term => do
+  let branch := "if CAST_TYPE:\n            tiled_a = tiled_a.to(lora_ptr.dtype.element_ty)"
+  let cast ← VeriTile.Bench.PortCalls.adapt t
+    [(branch, "tiled_a = tiled_a.to(lora_ptr.dtype.element_ty)")]
+  let same ← VeriTile.Bench.PortCalls.adapt t [(branch ++ "\n        ", "")]
+  let `((callSignature $_:term $_:term $o:term $a:term $l:term $i:term)) := t.raw[1]
+    | Macro.throwErrorAt t "expected the segment launch signature"
+  let fp : TSyntax `term := ⟨same.raw.setArg 1 (← `(sameStorage .half $o $a $l $i)).raw⟩
+  let bf : TSyntax `term := ⟨same.raw.setArg 1 (← `(sameStorage .bfloat $o $a $l $i)).raw⟩
+  `(match $d:ident, $w:ident with
+    | FloatDType.fp16, LowFormat.half => $fp
+    | FloatDType.bf16, LowFormat.bfloat => $bf
+    | _, _ => $cast)
+
 def originalKernel (input_dtype : FloatDType) (weight_format : LowFormat) (output_format : ScalarFormat)
     (starts_width lengths_width adapters_width : MetadataWidth)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (BLOCK_M BLOCK_N BLOCK_K : Nat) (EVEN_K ADD_INPUTS CAST_TYPE : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (BLOCK_M BLOCK_N BLOCK_K : Nat) (EVEN_K ADD_INPUTS : Bool) : ComputeKernel :=
+  let CAST_TYPE := input_dtype != weight_format.scalar.dtype
+  host_dot input_dtype weight_format
   with_triton_call (callSignature input_dtype weight_format output_format starts_width lengths_width adapters_width)
     call_args [N := N,K := K,xm_stride := xm_stride,xk_stride := xk_stride,l0_stride := l0_stride,lora_k_stride := lora_k_stride,lora_n_stride := lora_n_stride,cm_stride := cm_stride,cn_stride := cn_stride,slice_offset := slice_offset,batch := batch] in triton {
     pid = tl.program_id(axis=0).to(tl.int64)
@@ -96,7 +124,9 @@ def originalKernel (input_dtype : FloatDType) (weight_format : LowFormat) (outpu
 def candidateKernel (input_dtype : FloatDType) (weight_format : LowFormat) (output_format : ScalarFormat)
     (starts_width lengths_width adapters_width : MetadataWidth)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (BLOCK_M BLOCK_N BLOCK_K : Nat) (EVEN_K ADD_INPUTS CAST_TYPE : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (BLOCK_M BLOCK_N BLOCK_K : Nat) (EVEN_K ADD_INPUTS : Bool) : ComputeKernel :=
+  let CAST_TYPE := input_dtype != weight_format.scalar.dtype
+  host_dot input_dtype weight_format
   with_triton_call (callSignature input_dtype weight_format output_format starts_width lengths_width adapters_width)
     call_args [N := N,K := K,xm_stride := xm_stride,xk_stride := xk_stride,l0_stride := l0_stride,lora_k_stride := lora_k_stride,lora_n_stride := lora_n_stride,cm_stride := cm_stride,cn_stride := cn_stride,slice_offset := slice_offset,batch := batch] in triton {
     pid = tl.program_id(axis=0).to(tl.int64)
@@ -172,387 +202,387 @@ namespace VeriTile.Bench.Repairs.SgmvExpandSlice
 open VeriTile.Triton
 def sourceHalfSingle323232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .single .w32 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfSingle323264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .single .w32 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfSingle326432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .single .w32 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfSingle326464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .single .w32 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfSingle643232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .single .w64 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfSingle643264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .single .w64 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfSingle646432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .single .w64 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfSingle646464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .single .w64 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfHalf323232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .half .w32 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfHalf323264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .half .w32 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfHalf326432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .half .w32 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfHalf326464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .half .w32 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfHalf643232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .half .w64 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfHalf643264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .half .w64 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfHalf646432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .half .w64 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfHalf646464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .half .w64 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfBfloat323232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .bfloat .w32 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfBfloat323264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .bfloat .w32 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfBfloat326432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .bfloat .w32 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfBfloat326464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .bfloat .w32 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfBfloat643232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .bfloat .w64 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfBfloat643264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .bfloat .w64 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfBfloat646432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .bfloat .w64 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceHalfBfloat646464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .half .bfloat .w64 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatSingle323232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .single .w32 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatSingle323264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .single .w32 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatSingle326432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .single .w32 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatSingle326464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .single .w32 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatSingle643232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .single .w64 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatSingle643264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .single .w64 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatSingle646432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .single .w64 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatSingle646464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .single .w64 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatHalf323232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .half .w32 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatHalf323264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .half .w32 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatHalf326432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .half .w32 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatHalf326464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .half .w32 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatHalf643232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .half .w64 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatHalf643264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .half .w64 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatHalf646432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .half .w64 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatHalf646464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .half .w64 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatBfloat323232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .bfloat .w32 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatBfloat323264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .bfloat .w32 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatBfloat326432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .bfloat .w32 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatBfloat326464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .bfloat .w32 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatBfloat643232 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .bfloat .w64 .w32 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatBfloat643264 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .bfloat .w64 .w32 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatBfloat646432 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .bfloat .w64 .w64 .w32
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceBfloatBfloat646464 (dtype : FloatDType)
     (input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices : RegionName)
-    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs castType : Bool) : ComputeKernel :=
+    (N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch : Nat) (evenK addInputs : Bool) : ComputeKernel :=
   Pasted.originalKernel dtype .bfloat .bfloat .w64 .w64 .w64
     input_ptr lora_ptr out_ptr b_seq_start_loc seq_lens lora_indices
     N K xm_stride xk_stride l0_stride lora_k_stride lora_n_stride cm_stride cn_stride slice_offset batch
-    32 32 16 evenK addInputs castType
+    32 32 16 evenK addInputs
 
 def sourceFace (weight : LowFormat) (output : ScalarFormat)
     (starts lengths adapters : MetadataWidth) :=
@@ -613,7 +643,7 @@ def kernel (abi : SourceABI) (p : KernelArgs) : ComputeKernel :=
     abi.input.dtype p.input p.weight p.output p.starts p.lengths p.adapters
     p.columns p.inner p.inputRowStride p.inputInnerStride p.adapterStride
     p.weightColumnStride p.weightInnerStride p.outputRowStride p.outputColumnStride
-    p.slice p.batch (p.inner % 16 == 0) abi.addInputs (abi.input != abi.weight.scalar)
+    p.slice p.batch (p.inner % 16 == 0) abi.addInputs
 
 def primaryHalf : SourceABI :=
   ⟨.single,.half,.single,.w32,.w32,.w32,Bool.false⟩

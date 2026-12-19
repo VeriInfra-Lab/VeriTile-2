@@ -125,9 +125,8 @@ private def lastCtaResult (stride : Nat) : Option (Nat × Nat × Nat) := do
 
 #guard lastCtaResult 2 == some ((FP.round .bf16 .ieeeValue 19).raw,
   (FP.round .bf16 .ieeeValue 8).raw, (FP.round .bf16 .ieeeValue 19).raw)
--- A zero launch stride executes no tile, so even the last valid output stays at 19.
-#guard lastCtaResult 0 == some ((FP.round .bf16 .ieeeValue 19).raw,
-  (FP.round .bf16 .ieeeValue 19).raw, (FP.round .bf16 .ieeeValue 19).raw)
+-- The interpreter rejects a zero launch stride before executing the loop.
+#guard (lastCtaResult 0).isNone
 end VeriTile.Bench.T05.Aligned
 
 namespace VeriTile.Bench.T05.BF16.SourceReadback

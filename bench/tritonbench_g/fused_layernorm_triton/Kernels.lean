@@ -1,6 +1,7 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/fused_layernorm_triton/Kernels.lean:1-184
 -- Licence: MIT
--- Changes: unmodified copy; added provenance header
+-- Changes: patched against the pinned source; instantiate the Welford step at the original input dimensions
+import bench.tritonbench_g.PortCalls
 import VeriTile.Triton.DSL.WelfordCallMetadata
 import bench.tritonbench_g.fused_layernorm_triton.Proofs.Support.SourceTypes
 import VeriTile.Meta.StatementAudit
@@ -21,9 +22,26 @@ def callSignature : CallSignature where
   readPorts := ["in_ptr0","in_ptr1","in_ptr2"]
   writePorts := ["out_ptr0","in_out_ptr0","out_ptr1"]
 
+-- Expansion.Main's welford_reduce step at [XBLOCK, RBLOCK]. Using the
+-- source dimensions in both arms avoids an extra macro-level Nat annotation
+-- on just the initial arm. The final tree reduction is unchanged.
+local macro "tile_welford " t:term : term =>
+  VeriTile.Bench.PortCalls.adapt t
+    [("tmp3_mean_next, tmp3_m2_next, tmp3_weight_next = triton_helpers.welford_reduce(\n" ++
+      "            tmp2, tmp3_mean, tmp3_m2, tmp3_weight, roffset == 0\n        )",
+      "if roffset == 0:\n" ++
+      "            tmp3_weight_next = tl.full([XBLOCK, RBLOCK], 1.0, dtype=tl.float32)\n" ++
+      "            tmp3_mean_next = tmp2\n" ++
+      "            tmp3_m2_next = tl.zeros([XBLOCK, RBLOCK], tl.float32)\n" ++
+      "        else:\n" ++
+      "            tmp3_weight_next = tmp3_weight + 1.0\n" ++
+      "            tmp3_mean_next = tmp3_mean + (tmp2 - tmp3_mean) / tmp3_weight_next\n" ++
+      "            tmp3_m2_next = tmp3_m2 + (tmp2 - tmp3_mean) * (tmp2 - tmp3_mean_next)")]
+
 def originalKernel (in_out_ptr0 in_ptr0 in_ptr1 in_ptr2 out_ptr0 out_ptr1 : RegionName)
     (xnumel rnumel RBLOCK : Nat) (tree : DSL.WelfordSource.Tree RBLOCK) : ComputeKernel :=
   let XBLOCK : Nat := 1
+  tile_welford
   with_triton_call callSignature call_args [xnumel := xnumel,rnumel := rnumel]
     welford_tree tree in triton {
     xnumel = tl.cast(xnumel, tl.int64)
@@ -94,6 +112,7 @@ def originalKernel (in_out_ptr0 in_ptr0 in_ptr1 in_ptr2 out_ptr0 out_ptr1 : Regi
 def hoistedKernel (in_out_ptr0 in_ptr0 in_ptr1 in_ptr2 out_ptr0 out_ptr1 : RegionName)
     (xnumel rnumel RBLOCK : Nat) (tree : DSL.WelfordSource.Tree RBLOCK) : ComputeKernel :=
   let XBLOCK : Nat := 1
+  tile_welford
   with_triton_call callSignature call_args [xnumel := xnumel,rnumel := rnumel]
     welford_tree tree in triton {
     xnumel = tl.cast(xnumel, tl.int64)

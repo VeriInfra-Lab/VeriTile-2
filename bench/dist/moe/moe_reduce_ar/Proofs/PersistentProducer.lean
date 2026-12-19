@@ -1093,6 +1093,30 @@ private theorem withPersistGuard_eq {cfg : PersistConfig} {ch : Nat} {b : BlockS
 
 /-! #### Part 5A: Top Prefix (`persistTopStmts cfg`) -/
 
+-- The quotation guards non-literal divisors, even when the specialization
+-- makes their values constant. Keep both operands visible to opReads.
+private def guardedInt (d : Op .int []) : Op .int [] :=
+  .intRequire (.ne .int .nil d (.constInt 0)) d
+
+private theorem ev_guardedInt {d : Op .int []} {s : BlockState} {x : Nat}
+    (pos : 0 < x) (ev : evalOp d s = some (Tile.scalar (x : Int))) :
+    evalOp (guardedInt d) s = some (Tile.scalar (x : Int)) := by
+  simp [guardedInt, evalOp, ev, Tile.cop, Tile.scalar, ComparableDType.ne, TileShape.allIndices,
+    Broadcast.leftIndex, Broadcast.rightIndex, pos.ne', -Tile.scalar_eta]
+
+private theorem ev_guardedBM (s : BlockState) :
+    evalOp (guardedInt (Op.intToSigned 32 (Op.constNat 1).castNatToInt)) s =
+      some (Tile.scalar (1 : Int)) := by
+  apply ev_guardedInt (x := 1) (by decide)
+  rw [eval_intToSigned, ev_castNatToInt, evalOp_constNat]
+  simp only [Option.bind_eq_bind, Option.bind_some]
+  apply congrArg some; apply Tile.ext; rintro ⟨⟩; decide
+
+private theorem ev_guardedGroup (s : BlockState) :
+    evalOp (guardedInt (Op.constNat 1).castNatToInt) s = some (Tile.scalar (1 : Int)) := by
+  apply ev_guardedInt (x := 1) (by decide)
+  rw [ev_castNatToInt, evalOp_constNat]; rfl
+
 private theorem persistTopStmts_eq (cfg : PersistConfig) :
     persistTopStmts cfg = [
       Stmt.assign .nat [] "sm_id" (.programId 0),
@@ -1100,7 +1124,7 @@ private theorem persistTopStmts_eq (cfg : PersistConfig) :
       Stmt.assign .int [] "num_block_m"
         (.intToSigned 32 (.tritonDiv .int .nil
           (.intToSigned 32 (.sub .int .nil (.add .int .nil (.ref .int [] "M") (Op.constNat 1).castNatToInt) (.constInt 1)))
-          (.intToSigned 32 (Op.constNat 1).castNatToInt))),
+          (guardedInt (.intToSigned 32 (Op.constNat 1).castNatToInt)))),
       Stmt.assign .int [] "num_block_n"
         (.tritonDiv .int .nil
           (.add .int .nil (.constInt (cfg.N : Int)) (.sub .int .nil (Op.constNat cfg.P).castNatToInt (.constInt 1)))
@@ -1145,11 +1169,10 @@ private theorem persistTop_run (cfg : PersistConfig) (sm : Fin 2) (b : BlockStat
   have e2 : stepStmt (.assign .int [] "num_block_m"
       (.intToSigned 32 (.tritonDiv .int .nil
         (.intToSigned 32 (.sub .int .nil (.add .int .nil (.ref .int [] "M") (Op.constNat 1).castNatToInt) (.constInt 1)))
-        (.intToSigned 32 (Op.constNat 1).castNatToInt)))) s1 = some s2 := by
+        (guardedInt (.intToSigned 32 (Op.constNat 1).castNatToInt))))) s1 = some s2 := by
     apply stepStmt_assign_eq_some
     rw [eval_intToSigned, ev_tritonDiv_int, eval_intToSigned, evalOp_sub, evalOp_add, evalOp_ref,
-      hM1, ev_castNatToInt, evalOp_constNat, ev_constInt, eval_intToSigned, ev_castNatToInt,
-      evalOp_constNat]
+      hM1, ev_castNatToInt, evalOp_constNat, ev_constInt, ev_guardedBM]
     simp only [Option.bind_eq_bind, Option.bind_some]
     apply congrArg some; apply Tile.ext; intro _
     simp only [Tile.bop, Tile.scalar, Broadcast.leftIndex, Broadcast.rightIndex]
@@ -1231,7 +1254,7 @@ private theorem persistTop_run (cfg : PersistConfig) (sm : Fin 2) (b : BlockStat
     intro x hx
     simp only [stmtsFoot, stmtFoot, Foot.seq, Set.mem_union, Set.mem_empty_iff_false,
       or_false, false_or, opReads, Op.intToSigned, Op.castNatToInt, Op.castIntToNat,
-      Op.tritonDiv, Op.truncDiv, Op.full, evalOp_constNat, Set.mem_setOf_eq] at hx
+      guardedInt, Op.tritonDiv, Op.truncDiv, Op.full, evalOp_constNat, Set.mem_setOf_eq] at hx
     rcases hx with ⟨v, hv, i, _, rfl⟩
     rw [evalOp_constNat] at hv; cases hv
     show (Region.cast ("M_ptr" : RegionName), (Tile.scalar 0).data i) = (("M_ptr" : RegionName), 0)
@@ -1771,17 +1794,17 @@ private def persistSwizzle1Stmts : List Stmt := [
   Stmt.assign .int [] "vt_helper_3"
     (.mul .int .nil (Op.constNat 1).castNatToInt (.ref .int [] "vt_helper_1")),
   Stmt.assign .int [] "vt_helper_4"
-    (.tritonDiv .int .nil (.ref .int [] "vt_helper_0") (.ref .int [] "vt_helper_3")),
+    (.tritonDiv .int .nil (.ref .int [] "vt_helper_0") (guardedInt (.ref .int [] "vt_helper_3"))),
   Stmt.assign .int [] "vt_helper_5"
     (.sub .int .nil (.ref .int [] "vt_helper_0")
       (.mul .int .nil (.ref .int [] "vt_helper_4") (.ref .int [] "vt_helper_3")))]
 
 private def persistSwizzle2Stmts : List Stmt := [
   Stmt.assign .int [] "vt_helper_6"
-    (.tritonDiv .int .nil (.ref .int [] "vt_helper_5") (Op.constNat 1).castNatToInt),
+    (.tritonDiv .int .nil (.ref .int [] "vt_helper_5") (guardedInt (Op.constNat 1).castNatToInt)),
   Stmt.assign .int [] "vt_helper_7"
     (.add .int .nil
-      (.tritonMod .int .nil (.ref .int [] "vt_helper_5") (Op.constNat 1).castNatToInt)
+      (.tritonMod .int .nil (.ref .int [] "vt_helper_5") (guardedInt (Op.constNat 1).castNatToInt))
       (.mul .int .nil (.ref .int [] "vt_helper_4") (Op.constNat 1).castNatToInt)),
   Stmt.assign .int [] "pid_m" (.ref .int [] "vt_helper_6"),
   Stmt.assign .int [] "pid_n" (.ref .int [] "vt_helper_7"),
@@ -1903,13 +1926,14 @@ private theorem persistSwizzle1_run (cfg : PersistConfig) (ch : Fin (chunkCount 
       BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_same]
     rfl
   have e4 : stepStmt (.assign .int [] "vt_helper_4"
-      (.tritonDiv .int .nil (.ref .int [] "vt_helper_0") (.ref .int [] "vt_helper_3"))) t3 = some t4 := by
+      (.tritonDiv .int .nil (.ref .int [] "vt_helper_0") (guardedInt (.ref .int [] "vt_helper_3")))) t3 = some t4 := by
     apply stepStmt_assign_eq_some
     rw [ev_tritonDiv_int, evalOp_ref,
       BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
       BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
       BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_same,
-      evalOp_ref, BlockState.setReg_same]
+      ev_guardedInt (d := .ref .int [] "vt_helper_3") (s := t3) (x := 2)
+        (by decide) (by rw [evalOp_ref, BlockState.setReg_same]; rfl)]
     simp only [Option.bind_eq_bind, Option.bind_some]
     apply congrArg some; apply Tile.ext; intro _; exact hdiv2
   have e5 : stepStmt (.assign .int [] "vt_helper_5"
@@ -1940,7 +1964,7 @@ private theorem persistSwizzle1_run (cfg : PersistConfig) (ch : Fin (chunkCount 
   · unfold persistSwizzle1Stmts
     rw [stmtsFoot_cons_some e0, stmtsFoot_cons_some e1, stmtsFoot_cons_some e2,
         stmtsFoot_cons_some e3, stmtsFoot_cons_some e4, stmtsFoot_cons_some e5]
-    simp [Foot.seq, stmtFoot, stmtsFoot, opReads, opReads_castNatToInt, Op.tritonDiv, Op.truncDiv]
+    simp [Foot.seq, stmtFoot, stmtsFoot, opReads, opReads_castNatToInt, guardedInt, Op.tritonDiv, Op.truncDiv]
 
 private theorem persistSwizzle2_run (cfg : PersistConfig) (ch : Fin (chunkCount cfg.twoChunks)) (sm : Fin 2)
     (s0 : BlockState)
@@ -1963,22 +1987,22 @@ private theorem persistSwizzle2_run (cfg : PersistConfig) (ch : Fin (chunkCount 
   let t4 := t3.setReg "group_id" .int [] (Tile.scalar (ch.val : Int))
   let t5 := t4.setReg "tiles_n_this_group" .int [] (Tile.scalar (1 : Int))
   have e0 : stepStmt (.assign .int [] "vt_helper_6"
-      (.tritonDiv .int .nil (.ref .int [] "vt_helper_5") (Op.constNat 1).castNatToInt)) s0 = some t0 := by
+      (.tritonDiv .int .nil (.ref .int [] "vt_helper_5") (guardedInt (Op.constNat 1).castNatToInt))) s0 = some t0 := by
     apply stepStmt_assign_eq_some
-    rw [ev_tritonDiv_int, evalOp_ref, hv5, ev_castNatToInt, evalOp_constNat]
+    rw [ev_tritonDiv_int, evalOp_ref, hv5, ev_guardedGroup]
     simp only [Option.bind_eq_bind, Option.bind_some]
     apply congrArg some; apply Tile.ext; intro _
     change Int.tdiv (sm.val : Int) 1 = (sm.val : Int); simp
   have e1 : stepStmt (.assign .int [] "vt_helper_7"
       (.add .int .nil
-        (.tritonMod .int .nil (.ref .int [] "vt_helper_5") (Op.constNat 1).castNatToInt)
+        (.tritonMod .int .nil (.ref .int [] "vt_helper_5") (guardedInt (Op.constNat 1).castNatToInt))
         (.mul .int .nil (.ref .int [] "vt_helper_4") (Op.constNat 1).castNatToInt))) t0 = some t1 := by
     apply stepStmt_assign_eq_some
     rw [evalOp_add, ev_tritonMod_int', evalOp_ref,
       BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hv5,
       evalOp_mul, evalOp_ref,
       BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), hv4]
-    simp only [ev_castNatToInt, evalOp_constNat, Option.bind_eq_bind, Option.bind_some]
+    simp only [ev_guardedGroup, ev_castNatToInt, evalOp_constNat, Option.bind_eq_bind, Option.bind_some]
     apply congrArg some; apply Tile.ext; intro _
     change Int.tmod (sm.val : Int) 1 + (ch.val : Int) * 1 = (ch.val : Int); simp
   have e2 : stepStmt (.assign .int [] "pid_m" (.ref .int [] "vt_helper_6")) t1 = some t2 := by
@@ -2042,7 +2066,7 @@ private theorem persistSwizzle2_run (cfg : PersistConfig) (ch : Fin (chunkCount 
     rw [stmtsFoot_cons_some e0, stmtsFoot_cons_some e1, stmtsFoot_cons_some e2,
         stmtsFoot_cons_some e3, stmtsFoot_cons_some e4, stmtsFoot_cons_some e5]
     simp [Foot.seq, stmtFoot, stmtsFoot, opReads, opReads_castNatToInt,
-      Op.tritonDiv, Op.truncDiv, Op.tritonMod, Op.truncMod]
+      guardedInt, Op.tritonDiv, Op.truncDiv, Op.tritonMod, Op.truncMod]
 
 private theorem persistPreLoop_run (cfg : PersistConfig) (ch : Fin (chunkCount cfg.twoChunks)) (sm : Fin 2)
     (s0 : BlockState)
