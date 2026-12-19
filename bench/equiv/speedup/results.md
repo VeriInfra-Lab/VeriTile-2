@@ -14,11 +14,11 @@ GPU results are empirical evidence only and never define semantics. Every timing
 
 ## Agreement, measured configuration, and raw bundle provenance
 
-| Pair | GPU agreement (3 cases) | Timing batch | Measured configuration |
-| --- | --- | --- | --- |
-| V3.1 | pair match only (3/3 cases, no interpreter reference) | [`v3-timing-001`](../../../experiments/interp_gpu/batches/v3-timing-001/batch.json) | 1 GPU (`triton`), normal case 256×256 fp32 (`B=256`, `num_warps=4`, `exp_roundtrip=fp16`), 10 warm-ups / 51 repeats (original then candidate) |
-| V3.7 | pair match only (3/3 cases, no interpreter reference) | [`v3-t07-timing-001`](../../../experiments/interp_gpu/batches/v3-t07-timing-001/batch.json) | 2 GPUs (`triton-dist`, 1 node), normal case `rows=128`, `N_per_rank=128`, `K=64` fp16 (`NUM_SMS=2`, `BLOCK=128×128×64`), protocol 2, 10 warm-ups / 51 pairs (slowest rank per iteration) |
-| V3.8 | pair match only (3/3 cases, no interpreter reference) | [`v3-t08-timing-001`](../../../experiments/interp_gpu/batches/v3-t08-timing-001/batch.json) | 4 GPUs (`triton-dist`, 1 node ring), normal case logical 4×2 → physical 512×512 `K=64` bf16 (`NUM_SMS=8`, `BLOCK=128×256×64`), protocol 2, 10 warm-ups / 51 pairs (slowest rank per iteration) |
+| Pair | GPU agreement (3 cases) | Interpreter reference (3 cases) | Timing batch | Measured configuration |
+| --- | --- | --- | --- | --- |
+| V3.1 | pair match only (3/3 cases) | agree (3/3 cases) | [`v3-timing-001`](../../../experiments/interp_gpu/batches/v3-timing-001/batch.json) | 1 GPU (`triton`), normal case 256×256 fp32 (`B=256`, `num_warps=4`, `exp_roundtrip=fp16`), 10 warm-ups / 51 repeats (original then candidate) |
+| V3.7 | pair match only (3/3 cases) | agree (3/3 cases) | [`v3-t07-timing-001`](../../../experiments/interp_gpu/batches/v3-t07-timing-001/batch.json) | 2 GPUs (`triton-dist`, 1 node), normal case `rows=128`, `N_per_rank=128`, `K=64` fp16 (`NUM_SMS=2`, `BLOCK=128×128×64`), protocol 2, 10 warm-ups / 51 pairs (slowest rank per iteration) |
+| V3.8 | pair match only (3/3 cases) | agree (3/3 cases) | [`v3-t08-timing-001`](../../../experiments/interp_gpu/batches/v3-t08-timing-001/batch.json) | 4 GPUs (`triton-dist`, 1 node ring), normal case logical 4×2 → physical 512×512 `K=64` bf16 (`NUM_SMS=8`, `BLOCK=128×256×64`), protocol 2, 10 warm-ups / 51 pairs (slowest rank per iteration) |
 
 ### Validated raw bundles
 
@@ -37,15 +37,17 @@ GPU results are empirical evidence only and never define semantics. Every timing
 
 ## Scope and measurement limits
 
-- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)` until approved interpreter references produce `agree` verdicts on all agreement cases and the owner signs off on [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and [GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).
+- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)` even though all 9 cases reached `agree` in the Interpreter reference column against `VeriTile.Interp` (`#2234`); ratio release awaits review of the references and owner sign-off on [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and [GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).
 - **Measured configuration only:** Medians and interquartile ranges (p25–p75) are computed strictly from the 51 measured host wall-clock repetitions (after 10 warm-ups, original then candidate) on single-node NVIDIA H800 PCIe (`sm_90`) hardware. At these small problem sizes, host wall clock from dispatch through device synchronization is likely dominated by launch, signaling, and synchronization overhead (protocol §4), and for V3.8 the original and candidate interquartile ranges overlap (`0.30454–0.30896` vs `0.30629–0.31015 ms`). No scaling, cross-GPU, or production performance claim is made.
-- **Agreement boundary:** GPU agreement is `pair match only` (original vs candidate on GPU; no approved interpreter reference exists yet). For V3.8, `gemm_rs_overlap_equiv` explicitly requires trust assumption(s) A24 (`t08_ring_wait_acquire`); V3.1 and V3.7 list no trust assumptions (`none`).
+- **Agreement boundary:** GPU agreement remains `pair match only` (original vs candidate on GPU, as judged in #2168 and #2199); all pairs reached `agree` in the Interpreter reference column against the supplied VeriTile Lean interpreter references ([#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234), [`V3InterpReferences.lean`](../../../tests/lean/equiv/V3InterpReferences.lean), [`scripts/equiv/v3_references.py`](../../../scripts/equiv/v3_references.py)); speedup ratios remain withheld pending owner sign-off on #258. For V3.8, `gemm_rs_overlap_equiv` explicitly requires trust assumption(s) A24 (`t08_ring_wait_acquire`); V3.1 and V3.7 list no trust assumptions (`none`).
 
 ## Regeneration
 
 Extract the five judged bundles from `gpu-results` (`results/v3-agree-001`, `results/v3-timing-001`, `results/v3-dist-001`, `results/v3-t07-timing-001`, `results/v3-t08-timing-001`) into `<bundles-dir>`, then run:
 
 ```sh
+lake build v3-interp-refs
+PYTHONPATH=scripts python3 -B scripts/equiv/v3_references.py --out <refs-dir>
 PYTHONPATH=scripts python3 -B scripts/equiv/make_speedup_table.py \
   --agree <bundles-dir>/results/v3-agree-001 \
   --agree-request-commit 923c13ba945be16bcc1a0c530fdefc73c4581c27 \
@@ -62,5 +64,6 @@ PYTHONPATH=scripts python3 -B scripts/equiv/make_speedup_table.py \
   --t08 <bundles-dir>/results/v3-t08-timing-001 \
   --t08-request-commit 923c13ba945be16bcc1a0c530fdefc73c4581c27 \
   --t08-results-commit 83199d602e7affd0076ca0ff89db386d44f92e4e \
+  --references <refs-dir> \
   --check bench/equiv/speedup/results.md
 ```
