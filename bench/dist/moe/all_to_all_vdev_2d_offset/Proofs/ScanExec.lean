@@ -775,7 +775,7 @@ theorem visitNodes_warpPrefixArm
           .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
           .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)]⟩ := by
       apply prefixRun_eq (by rfl)
-      rw [stepPrefixCode_assign (v := Tile.scalar (4294967295 : Int)) (by simp)]
+      rw [stepPrefixCode_assign (v := Tile.scalar (4294967295 : Int)) (by simp [evalOp])]
       rw [stepPrefixCode_assign (v := Tile.scalar (windowSumInt k init l)) (by simp [BlockState.setReg, hne_a0_v.symm, hvk])]
       rw [stepPrefixCode_assign (v := Tile.scalar ((2 ^ k : Nat) : Int)) (by simp [BlockState.setReg, hne_a1_ctr.symm, hne_a0_ctr.symm, hctrk])]
       rfl

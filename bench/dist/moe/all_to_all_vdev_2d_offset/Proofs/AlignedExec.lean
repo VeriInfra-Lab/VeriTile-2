@@ -171,7 +171,7 @@ theorem prepare_index {b : Bool} {k l : Fin 32} {v : Int} {ev : Prefix}
   · apply prefixRun_eq (by rfl)
     unfold inputs
     change stepPrefixCode _ s2 = some s5
-    rw [stepPrefixCode_assign (v := Tile.scalar (4294967295 : Int)) (by simp)]
+    rw [stepPrefixCode_assign (v := Tile.scalar (4294967295 : Int)) (by simp [evalOp])]
     change stepPrefixCode _ s3 = some s5
     rw [stepPrefixCode_assign (v := Tile.scalar v)
       (by simp [s3, s2, s1, s0, BlockState.setReg, h.val])]
