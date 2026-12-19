@@ -1315,3 +1315,7 @@ globs = ["bench.equiv.cross_frontend_gemm_softmax.+"]
 [[lean_lib]]
 name = "TileScaleAllGatherGemm"
 globs = ["bench.tilelang.overlap.allgather_gemm.+"]
+
+[[lean_lib]]
+name = "TileScaleGemmReduceScatterProof"
+globs = ["bench.tilelang.overlap.gemm_reducescatter_proof.+"]
