@@ -454,7 +454,7 @@ theorem call_unresolved :
 #print_trust_assumptions run_sum_M
 
 
-/-! ## #2275. Unsigned candidate for the A5.5 value boundary
+/-! ## #2275. Unsigned candidate for A5.5 max reads and writes
 
 For a nonempty FP32 row without NaNs, a typed bottom denotes −∞. An outer
 `none` refuses an invalid read before any value can be written. The signed
@@ -465,23 +465,59 @@ noncomputable section
 private def read (d : FloatDType) (x : MemCell) : Option (WithBot ℝ) :=
   (x.readAs d.toTileDType).map d.toWithBot
 
-def value (kind : ReduceKind) (src dst : Expr.Region) (dim : Nat) (clear : Bool)
-    (f : Addr → MemCell) (o : List Nat) : Option MemCell := do
-  if kind != .max then return reduceValue kind src dst dim clear f o
+/-- Check every input before folding. When accumulating, also check and include
+the previous output. A typed bottom anywhere in the list is a valid operand. -/
+private def operands (src dst : Expr.Region) (dim : Nat) (clear : Bool)
+    (f : Addr → MemCell) (o : List Nat) :
+    Option (FloatDType × WithBot ℝ × List (WithBot ℝ)) := do
   let ds ← floatDType? src.dtype
   let dd ← floatDType? dst.dtype
   let inputs ← (List.range (src.extents.getD dim 0)).mapM fun j =>
     read ds (f (src.pointAddr (reduceSrcIdx src dst dim o j)))
   let x :: xs := inputs | none
-  let result := xs.foldl max x
-  if clear then return floatCell dd result
+  if clear then return (dd, x, xs)
   let old ← read dd (f (dst.pointAddr o))
-  return floatCell dd (max old result)
+  return (dd, old, inputs)
+
+def value (kind : ReduceKind) (src dst : Expr.Region) (dim : Nat) (clear : Bool)
+    (f : Addr → MemCell) (o : List Nat) : Option MemCell :=
+  if kind = .max then
+    (operands src dst dim clear f o).map fun (dd, x, xs) => floatCell dd (xs.foldl max x)
+  else some (reduceValue kind src dst dim clear f o)
 
 theorem unchanged (kind : ReduceKind) (h : kind ≠ .max) (src dst : Expr.Region)
     (dim : Nat) (clear : Bool) (f : Addr → MemCell) (o : List Nat) :
     value kind src dst dim clear f o = some (reduceValue kind src dst dim clear f o) := by
   simp [value, h]
+
+/-- The extra premise for max concerns reads only, before computing any maxima. -/
+def typedInputs (src dst : Expr.Region) (dim : Nat) (clear : Bool) (f : Addr → MemCell) : Bool :=
+  (Expr.indices dst.extents).all fun o => (operands src dst dim clear f o).isSome
+
+def contract (a : Agent) (src dst : Expr.Region) (dim : Nat) (clear : Bool) : Contract where
+  agent := a
+  pre σ := ReduceOk a src dst dim ∧ typedInputs src dst dim clear σ.cell
+  reads _ := reduceReads src dst dim clear
+  writes _ := regionCells dst
+  effect σ := overlay σ (regionCells dst) fun p =>
+    ((pointIndex? dst p).bind (value .max src dst dim clear σ.cell)).getD (σ.cell p)
+
+theorem run_isSome (a : Agent) (src dst : Expr.Region) (dim : Nat) (clear : Bool) (σ : DistState) :
+    ((contract a src dst dim clear).run σ).isSome ↔
+      ReduceOk a src dst dim ∧ typedInputs src dst dim clear σ.cell := by
+  simp [Contract.run, contract]
+
+/-- No successful call can use the fallback in the overlay, even on a masked row. -/
+theorem readback {a : Agent} {src dst : Expr.Region} {dim : Nat} {clear : Bool} {σ σ' : DistState}
+    (h : (contract a src dst dim clear).run σ = some σ')
+    {o : List Nat} (ho : o ∈ Expr.indices dst.extents) :
+    value .max src dst dim clear σ.cell o = some (σ'.cell (dst.pointAddr o)) := by
+  obtain ⟨⟨hok, ht⟩, rfl⟩ := (contract a src dst dim clear).run_eq_some_iff.mp h
+  have hv := List.all_eq_true.mp ht o ho
+  simp only [contract, overlay_cell_of_mem σ _
+    (show dst.pointAddr o ∈ regionCells dst from ⟨o, ho, rfl⟩),
+    pointIndex?_pointAddr hok.2.2.2.2.2.2.2.2.2 ho, Option.bind_some]
+  cases he : operands src dst dim clear σ.cell o <;> simp [value, he] at hv ⊢
 
 private def pair := frag "pair" [⟨2, 1⟩]
 private def cells (a b old : MemCell) (p : Addr) : MemCell :=
@@ -518,6 +554,47 @@ theorem finite :
   rw [max_eq_left (WithBot.coe_le_coe.mpr (by norm_num : (-4 : ℝ) ≤ -3))]
   rfl
 
+private def state (a b old : MemCell) : DistState := { σ₀ with cell := cells a b old }
+
+/-- A wrong old dtype is irrelevant when clearing. Read back the actual written cell. -/
+theorem writeMixed : ∃ σ', (contract agent pair S 0 true).run (state negInf negThree invalid) =
+    some σ' ∧ σ'.cell (S.pointAddr []) = negThree := by
+  have h := (contract agent pair S 0 true).run_eq_some_of_pre
+    (σ := state negInf negThree invalid) ⟨by decide, rfl⟩
+  exact ⟨_, h, Option.some.inj ((readback h (o := []) (by decide)).symm.trans mixed.1)⟩
+
+theorem writeMasked : ∃ σ', (contract agent pair S 0 true).run (state negInf negInf invalid) =
+    some σ' ∧ σ'.cell (S.pointAddr []) = negInf := by
+  have h := (contract agent pair S 0 true).run_eq_some_of_pre
+    (σ := state negInf negInf invalid) ⟨by decide, rfl⟩
+  exact ⟨_, h, Option.some.inj ((readback h (o := []) (by decide)).symm.trans allMasked)⟩
+
+theorem refuseSeed :
+    (contract agent pair S 0 false).run (state negInf negThree invalid) = none := by rfl
+
+/-- Same shape as the rejection below, with two valid rows. -/
+theorem writeBoth : ∃ σ', (contract agent M R 1 true).run
+    { σ₀ with cell := fun p => if p.offset = 5 then negThree else negInf } = some σ' ∧
+    σ'.cell (R.pointAddr [0]) = negInf ∧ σ'.cell (R.pointAddr [1]) = negThree := by
+  have h := (contract agent M R 1 true).run_eq_some_of_pre
+    (σ := { σ₀ with cell := fun p => if p.offset = 5 then negThree else negInf }) ⟨by decide, rfl⟩
+  refine ⟨_, h, ?_, ?_⟩
+  · exact Option.some.inj (readback h (o := [0]) (by decide)).symm
+  · exact Option.some.inj (readback h (o := [1]) (by decide)).symm
+
+/-- Only the last input of the second row has the wrong dtype. Even the valid
+first row cannot be committed on its own. -/
+theorem refuseLast :
+    (contract agent M R 1 true).run
+      { σ₀ with cell := fun p => if p.offset = 5 then invalid else negInf } = none := by rfl
+
+#axiomsClean run_isSome
+#axiomsClean readback
+#axiomsClean writeMixed
+#axiomsClean writeMasked
+#axiomsClean refuseSeed
+#axiomsClean writeBoth
+#axiomsClean refuseLast
 #axiomsClean collision
 #axiomsClean finite
 #axiomsClean unchanged
