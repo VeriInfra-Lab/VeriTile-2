@@ -56,6 +56,75 @@
           "sentinel": "0xad"
         }
       ]
+    },
+    {
+      "id": "linear_ss",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "linear_ss"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    },
+    {
+      "id": "linear_bias",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "linear_bias"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    },
+    {
+      "id": "linear_rs",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "linear_rs"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
     }
   ]
 }

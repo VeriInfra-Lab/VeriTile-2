@@ -65,7 +65,13 @@ class Correspondence(unittest.TestCase):
                     # Recompute the tensor digest. The comparison must fail on content.
                     bad = copy.deepcopy(record)
                     events = bad["structure"]["events"]
-                    if env == "tilelang":
+                    if key == "linear_bias":
+                        events.remove(["store", "C_local"])
+                    elif key == "linear_rs":
+                        bad["structure"]["scopes"]["A_local"] = "shared.dyn"
+                    elif key == "linear_ss":
+                        next(e for e in events if e[0] == "gemm")[-1] = 64
+                    elif env == "tilelang":
                         next(e for e in events if e[0] == "gemm")[5] = 0
                     elif key.endswith("tma_copy"):
                         events[-1][-1] = 1  # wait for read only

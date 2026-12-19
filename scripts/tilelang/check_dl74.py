@@ -15,16 +15,22 @@ PHASE = "frontend.get_tir/pre-LowerTileOp"
 PINS = {"tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
         "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b"}
 MOE = "bench/tilelang/fusedmoe/example_fusedmoe_tilelang.py"
+LINEAR = "bench/nanogpt/linear/tilelang/Forward/kernels.py"
+LINEAR_SHA256 = "ce145f4100cedc3a5383145c4e9210366b635612e2bbdee09411c4cac06b6689"
 DDP = "bench/nanogpt/allreduce/tilescale/example_multimem_allreduce.py"
 
 
 def cases(env):
     if env == "tilelang":
         dims = dict(dhidden=384, dexpert=256, dtype="float16")
+        linear = dict(M=128, N=384, K=128, block_M=64, block_N=128, block_K=32, dtype="float16")
         return {
             "shared": (MOE, "moe_forward_tilelang_shared", dict(dims, num_tokens=512)),
             "routed": (MOE, "moe_forward_tilelang_routed",
                        dict(dims, group_sum=512, group_count=3, n_routed_experts=4)),
+            "linear_ss": (LINEAR, "linear_forward_nobias", dict(linear, num_stages=3)),
+            "linear_bias": (LINEAR, "linear_forward_bias", dict(linear, num_stages=3)),
+            "linear_rs": (LINEAR, "linear_forward_rs_nobias", linear),
         }
     if env == "tilescale":
         dims = dict(N=8192, block_N=1024, threads=128)
@@ -142,12 +148,16 @@ def check_sources():
     moe = runpy.run_path(str((ROOT / MOE).with_name("check_correspondence.py")))
     moe["check_blob_pin"]()
     moe["check_source"]()
+    if hashlib.sha256((ROOT / LINEAR).read_bytes()).hexdigest() != LINEAR_SHA256:
+        raise ValueError("Linear source differs from #204")
+    linear = runpy.run_path(str((ROOT / LINEAR).with_name("check_correspondence.py")))
+    linear["check_source"]()
     ddp = runpy.run_path(str((ROOT / DDP).with_name("check_sources.py")))
     ddp["check_pinned_blob"](ddp["PY_SOURCE"].read_bytes())
     ddp["check_correspondence"](ddp["PY_SOURCE"].read_text(), ddp["LEAN_KERNELS"].read_text())
 
 
-def projected_events(source, name):
+def projected_events(source, name, params):
     """Derive the statement trace from the AST checked against the Lean quotation."""
     tree = ast.parse((ROOT / source).read_text())
     fn, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
@@ -176,8 +186,10 @@ def projected_events(source, name):
                 events.append([op[2:], *map(base, call.args)])
             elif op == "T.gemm":
                 opts = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords}
+                tile = ([params[k] for k in ("block_M", "block_N", "block_K")]
+                        if source == LINEAR else [128, 128, 128])
                 events.append(["gemm", *map(base, call.args), int(opts.get("transpose_A", False)),
-                               int(opts.get("transpose_B", False)), 128, 128, 128])
+                               int(opts.get("transpose_B", False)), *tile])
             elif op == "T.multimem_ld_reduce":
                 reduce, = call.keywords
                 if ast.unparse(reduce.value) != "T.MultimemReduceOp.ADD":
@@ -205,8 +217,8 @@ def load_expected(env):
     expected = json.loads((path / "expected.json").read_text())
     if expected.keys() != cases(env).keys():
         raise ValueError("factory roster changed")
-    for key, (source, name, _) in cases(env).items():
-        if expected[key]["events"] != projected_events(source, name):
+    for key, (source, name, params) in cases(env).items():
+        if expected[key]["events"] != projected_events(source, name, params):
             raise ValueError(f"{key}: expected events differ from transcription")
     return {key: dict(identity(env, key), structure=obs) for key, obs in expected.items()}
 

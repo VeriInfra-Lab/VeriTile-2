@@ -1,12 +1,21 @@
-# TileLang fused MoE frontend export
+# TileLang fused MoE and Linear frontend export
 
 Part of [#2276](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2276). Announce
 this and [tilescale-tir-001](../tilescale-tir-001/README.md) together after merge. Each runs in
 its own [protocol §5 environment](../../../../documents/GpuExchangeProtocol.md)
-on one SM90. The rank count is a specialization parameter. No distributed
+on one SM90. No distributed
 execution, benchmarks or device kernel launches are requested.
 
 TileLang 35850c0 exports the shared and routed originals (#191). Both use FP16, hidden width 384, expert width 256, 512 tokens or grouped rows, and default 128 × 128 × 128 tiles. The routed case has three groups and four experts. The two launches are retained in each PrimFunc.
+
+The same pin exports the three [Linear forward](../../../../bench/nanogpt/linear/tilelang/Forward/kernels.py)
+variants from #204. The two shared/shared variants use three pipeline
+stages, with and without bias. The register/shared variant uses a serial
+K loop. All use M = 128, N = 384, K = 128, tiles of 64 × 128 × 32, 128
+threads, FP16 inputs and FP32 accumulation. The checks distinguish the
+bias store, register versus shared operands, transpose flags and tile
+dimensions. The pinned source and the Lean quotation establish loop
+syntax. The observed events alone cannot establish pipeline depth.
 
 [The entry and judge](../../../../scripts/tilelang/check_dl74.py) use the
 frontend PrimFunc from `get_tir` **before LowerTileOp**. The committed
