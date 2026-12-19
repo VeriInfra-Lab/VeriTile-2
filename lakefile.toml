@@ -554,6 +554,7 @@ globs = [
   "tests.lean.equiv.GemmParams",
   "tests.lean.equiv.GemmWarpSpecialized",
   "tests.lean.equiv.Regression",
+  "tests.lean.equiv.V3InterpReferences",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
@@ -1056,6 +1057,10 @@ globs = ["VeriTile.Staging.+"]
 [[lean_exe]]
 name = "veritile-run"
 root = "tests.interp.Main"
+
+[[lean_exe]]
+name = "v3-interp-refs"
+root = "tests.lean.equiv.V3InterpRefsMain"
 
 [[lean_lib]]
 name = "Tutorial02"

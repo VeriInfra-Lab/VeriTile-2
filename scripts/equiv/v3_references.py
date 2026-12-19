@@ -1,43 +1,36 @@
 #!/usr/bin/env python3
-"""Deterministic VeriTile reference producer and verdict reporter for V3.1, V3.7, and V3.8 (#2234).
+"""VeriTile Lean interpreter reference driver and cross-check reporter for V3.1, V3.7, and V3.8 (#2234).
 
-Generates the 21 physical-layout `.tensor` reference files expected by
-`experiments/interp_gpu/batches/v3_judge.py --references <dir>` and
-`scripts/interp/compare_pair.py --references <dir>` from the shared V3 plan
-(`bench/equiv/speedup/manifest.json`) and pinned request manifests
-(`experiments/interp_gpu/batches/v3-agree-001/batch.json`,
-`experiments/interp_gpu/batches/v3-dist-001/batch.json`):
+Primary reference producer (`build_lean_references` / default CLI):
+  Invokes the compiled native VeriTile Lean interpreter executable
+  `.lake/build/bin/v3-interp-refs` (`tests/lean/equiv/V3InterpReferences.lean`, built via
+  `lake build v3-interp-refs`), which reads pinned input `.tensor` files via
+  `VeriTile.Interp.Tensor.read` (verifying every SHA-256, dtype, and shape), executes the
+  reflected kernels with `#axiomsClean` `.toReal_mirror` adequacy proofs through
+  `VeriTile.Interp.Run.runBinary64Files` / `VeriTile.Interp.Run.runGrid Binary64.algebra`,
+  and writes all 21 physical-layout `.tensor` reference files via `VeriTile.Interp.Tensor.write`:
 
-- V3.1 (`softmax_fusion`, 3 cases x 1 rank -> `V3.1/<case>/yReg.tensor`):
-  Mirrors `bench/equiv/softmax_fusion/Kernels.lean` (`fourPassStagedAlg` / `fusedAlg`)
-  with the declared FP16 exponential round trip (`exp_roundtrip = "fp16"`):
-  per-row FP32 NaN-propagating maximum `m`, FP32 shifted exponential
-  `round_fp32(exp(round_fp32(x - m)))`, exact IEEE-754 round-to-nearest-even FP16 cast
-  and exact widening back to FP32, ascending lane-order FP32 sum `s`, and FP32 division
-  `e32 / s`.
-- V3.7 (`ag_gemm_overlap`, 3 cases x 2 ranks -> `V3.7/<case>/rank<r>/C.tensor`):
-  Mirrors `bench/equiv/ag_gemm_overlap/Equiv.lean` (`allGatherGemm`) and the repaired
-  T07 consumer (`bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py`):
-  concatenates `A[0]` and `A[1]` along rows into `AG` (`[2*rows, 64]`), computes
-  `C[r] = AG @ B[r].T` (`[2*rows, 128]`) with ascending `k = 0..63` IEEE binary64
-  accumulation (matching `VeriTile.Interp.Binary64.algebra.dot` and
-  `experiments/interp_gpu/batches/dist-tutorials-002/judge.py`), and rounds once to
-  IEEE-754 FP16 (round-to-nearest-even) at output store.
-- V3.8 (`gemm_rs_overlap`, 3 cases x 4 ranks -> `V3.8/<case>/rank<r>/out.tensor`):
-  Mirrors `bench/equiv/gemm_rs_overlap/Equiv.lean` (`gemm_rs_overlap_equiv`), the
-  repaired T08 K19 producer (`08-overlapping-gemm-reduce-scatter-fixed.py`), and the
-  4-rank ring consumer (`experiments/interp_gpu/batches/v3-dist-001/t08.py` `_ring` +
-  `reduce_scatter_mesh_fixed.py` `add_continuous_kernel`): computes each rank's
-  logical `[4, 2]` GEMM in ascending `k = 0..K-1` binary64 order and serializes the
-  K19 output at the `bf16` storage boundary (`bf16_storage`), reduces each rank `s`'s
-  segment in exact ring order `(s+3)%4 -> (s+2)%4 -> (s+1)%4 -> s` with `bf16`
-  storage rounding at each `add_continuous` hop, and replicates each logical `(1, 2)`
-  cell across its physical `128 x 256` tile into `[128, 512]`.
+  - V3.1 (`softmax_fusion`, 3 tensors): verbatim reflected `maxKernel` -> `expKernel` ->
+    `sumKernel` -> `divKernel` from `bench/equiv/softmax_fusion/Kernels.lean`, with the
+    intermediate `eReg` tensor serialized at its declared `.fp16` storage boundary (`fp16 := .rne`).
+  - V3.7 (`ag_gemm_overlap`, 6 tensors): reflected `t07K17TileKernel` (inner K-tile body
+    definitionally linked to `VeriTile.Bench.T07.GemmSegment.{readA, readB, contractStmt}`
+    and epilogue store `GemmSegment.source_store`), run per rank on AllGather-assembled `A`
+    and per-rank `B[r]` (`fp16 := .rne`).
+  - V3.8 (`gemm_rs_overlap`, 12 tensors): reused reflected `t08K19TileKernel.mirror`
+    (`VeriTile.Bench.T08.ProducerMath.sourceMath`) and verbatim reflected `t08K21.mirror 2`
+    (`VeriTile.Bench.T08.K21.addContinuous`) from `tests.lean.dist.Tutorial0408InterpCompare`,
+    serializing K19 and each 4-rank ring hop `(s+3)%4 -> (s+2)%4 -> (s+1)%4 -> s` at the
+    `bf16` storage boundary and replicating each `(1, 2)` logical cell across its physical
+    `128 x 256` tile into `bf16[128, 512]`.
 
-Honesty boundary: this is a pure-Python standard-library reference producer mirroring
-VeriTile's kernel and carrier semantics; it does not invoke a compiled Lean `lake`
-executable. It never modifies any GPU request batch or result bundle and never computes
-or emits any speedup ratio.
+Independent Python cross-check model (`--crosscheck-python` / `build_python_crosscheck_references`):
+  An independent pure-Python standard-library numerical cross-check model (NOT the VeriTile
+  interpreter). Used solely to cross-check the Lean `VeriTile.Interp` outputs and for fast
+  CPU-only unit tests when Lean is not built.
+
+Never modifies any GPU request batch or result bundle, and never computes or emits any
+speedup ratio.
 """
 from __future__ import annotations
 
@@ -46,14 +39,17 @@ from functools import reduce
 import json
 import math
 import operator
+import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = REPO_ROOT / 'scripts'
 BATCHES_DIR = REPO_ROOT / 'experiments/interp_gpu/batches'
+DEFAULT_LEAN_BIN = REPO_ROOT / '.lake/build/bin/v3-interp-refs'
 
 for _path in (str(SCRIPTS_DIR), str(BATCHES_DIR)):
     if _path not in sys.path:
@@ -64,6 +60,175 @@ from interp.compare_pair import compare_pair  # noqa: E402
 from interp.tensorfile import Tensor  # noqa: E402
 import v3_batches as batches  # noqa: E402
 import v3_judge as judge  # noqa: E402
+
+LEAN_PRODUCER_LABEL = (
+    'VeriTile.Interp (tests/lean/equiv/V3InterpReferences.lean -> v3-interp-refs, '
+    'reflected kernels, Binary64.algebra)'
+)
+PYTHON_CROSSCHECK_LABEL = (
+    'independent Python cross-check model (scripts/equiv/v3_references.py, NOT the VeriTile interpreter)'
+)
+
+
+# ---------------------------------------------------------------------------
+# Primary producer: VeriTile Lean interpreter (`v3-interp-refs`)
+# ---------------------------------------------------------------------------
+
+
+def prepare_lean_spec(
+    inputs_dir: Path,
+    out_dir: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+    verify_batches: bool = True,
+) -> dict[str, object]:
+    """Regenerate pinned V3 inputs into `inputs_dir` and build the JSON spec for `v3-interp-refs`."""
+    manifest_path = repo_root / 'bench/equiv/speedup/manifest.json'
+    plan = json.loads(manifest_path.read_text(encoding='utf-8'))
+    if verify_batches:
+        for request in batches.requests(plan):
+            batches.check(repo_root / 'experiments/interp_gpu/batches' / request['batch_id'], request)
+
+    inputs_dir = Path(inputs_dir)
+    out_dir = Path(out_dir)
+    cases: list[dict[str, object]] = []
+    for pair in plan['pairs']:
+        pid = pair['id']
+        ranks = pair['ranks']
+        for case in pair['cases']:
+            cid = case['id']
+            launch = {**pair['launch'], **case.get('launch', {})}
+            in_entries: dict[str, dict[str, object]] = {}
+            for spec in case['inputs']:
+                tensor = gen_inputs.generate(spec['dtype'], spec['shape'], spec['gen'])
+                digest = tensor.sha256()
+                if digest != spec['sha256']:
+                    raise ValueError(
+                        f"{cid}: regenerated input {spec['name']!r} sha256 {digest} != pinned {spec['sha256']}"
+                    )
+                in_path = inputs_dir / cid / f"{spec['name']}.tensor"
+                in_path.parent.mkdir(parents=True, exist_ok=True)
+                tensorfile.write(in_path, tensor)
+                in_entries[spec['name']] = {
+                    'path': str(in_path),
+                    'dtype': spec['dtype'],
+                    'shape': spec['shape'],
+                    'sha256': spec['sha256'],
+                }
+
+            out_spec = case['outputs'][0]
+            out_name = out_spec['name']
+            out_entries: list[dict[str, object]] = []
+            if ranks == 1:
+                rel = f'{cid}/{out_name}.tensor'
+                out_entries.append({
+                    'relpath': rel,
+                    'path': str(out_dir / rel),
+                    'dtype': out_spec['dtype'],
+                    'shape': out_spec['shape'],
+                    'sentinel': out_spec['sentinel'],
+                })
+            else:
+                for rank in range(ranks):
+                    rel = f'{cid}/rank{rank}/{out_name}.tensor'
+                    out_entries.append({
+                        'relpath': rel,
+                        'path': str(out_dir / rel),
+                        'dtype': out_spec['dtype'],
+                        'shape': out_spec['shape'],
+                        'sentinel': out_spec['sentinel'],
+                    })
+
+            cases.append({
+                'id': cid,
+                'pair': pid,
+                'launch': launch,
+                'inputs': in_entries,
+                'outputs': out_entries,
+            })
+    return {'cases': cases}
+
+
+def ensure_lean_binary(
+    lean_bin: Path = DEFAULT_LEAN_BIN,
+    *,
+    build: bool = False,
+    repo_root: Path = REPO_ROOT,
+) -> Path:
+    """Return path to `v3-interp-refs`, building via `lake build v3-interp-refs` if requested."""
+    lean_bin = Path(lean_bin)
+    if build or not lean_bin.is_file():
+        if not build:
+            raise FileNotFoundError(
+                f'VeriTile Lean interpreter binary not found at {lean_bin}; '
+                'build it first with `lake build v3-interp-refs` (or pass `--build`).'
+            )
+        env = dict(os.environ)
+        env.setdefault('LEAN_NUM_THREADS', '12')
+        proc = subprocess.run(
+            ['lake', 'build', 'v3-interp-refs'],
+            cwd=str(repo_root),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f'lake build v3-interp-refs failed (exit {proc.returncode}):\n'
+                f'STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}'
+            )
+        if not lean_bin.is_file():
+            raise FileNotFoundError(f'lake build v3-interp-refs succeeded but {lean_bin} is missing')
+    return lean_bin
+
+
+def run_lean_interpreter(
+    out_dir: Path,
+    *,
+    lean_bin: Path = DEFAULT_LEAN_BIN,
+    build: bool = False,
+    repo_root: Path = REPO_ROOT,
+    verify_batches: bool = True,
+) -> tuple[dict[str, str], dict[str, object]]:
+    """Invoke compiled Lean `v3-interp-refs` to write all 21 V3 reference `.tensor` files."""
+    binary = ensure_lean_binary(lean_bin, build=build, repo_root=repo_root)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        spec = prepare_lean_spec(
+            tmp_path / 'inputs',
+            out_dir,
+            repo_root=repo_root,
+            verify_batches=verify_batches,
+        )
+        spec_path = tmp_path / 'spec.json'
+        digests_path = tmp_path / 'digests.json'
+        spec_path.write_text(json.dumps(spec, indent=2) + '\n', encoding='utf-8')
+        proc = subprocess.run(
+            [str(binary), str(spec_path), str(digests_path)],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f'{binary} failed (exit {proc.returncode}):\n'
+                f'STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}'
+            )
+        payload = json.loads(proc.stdout)
+        digests = json.loads(digests_path.read_text(encoding='utf-8'))
+        # Independently verify every written file exists and matches its reported SHA-256.
+        for rel, expected_sha in sorted(digests.items()):
+            tensor = tensorfile.read(out_dir / rel, expected_sha)
+            if rel.startswith('V3.8/') and not judge.replicated(tensor):
+                raise ValueError(f'{rel}: Lean interpreter reference failed 128x256 tile replication check')
+        return digests, payload
+
+
+# ---------------------------------------------------------------------------
+# Independent Python cross-check model (NOT the VeriTile interpreter)
+# ---------------------------------------------------------------------------
 
 
 def round_fp32(value: float) -> float:
@@ -165,8 +330,8 @@ def _ieee_div_fp32(num: float, den: float) -> float:
     return round_fp32(num / den)
 
 
-def compute_v31_reference(x_tensor: Tensor) -> Tensor:
-    """Compute V3.1 reference `yReg` (`fp32[M, B]`) with exact FP16 exp round trip."""
+def crosscheck_v31_python(x_tensor: Tensor) -> Tensor:
+    """Independent Python FP32/FP16 cross-check model for V3.1 (NOT the VeriTile interpreter)."""
     if x_tensor.dtype != 'fp32' or len(x_tensor.shape) != 2:
         raise ValueError(f'V3.1 expects 2D fp32 xReg, got {x_tensor.dtype}{list(x_tensor.shape)}')
     rows, width = x_tensor.shape
@@ -187,8 +352,8 @@ def compute_v31_reference(x_tensor: Tensor) -> Tensor:
     return Tensor('fp32', (rows, width), bytes(out))
 
 
-def compute_v37_references(a_tensor: Tensor, b_tensor: Tensor) -> dict[int, Tensor]:
-    """Compute V3.7 per-rank `C` (`fp16[2*rows, N_per_rank]`) references."""
+def crosscheck_v37_python(a_tensor: Tensor, b_tensor: Tensor) -> dict[int, Tensor]:
+    """Independent Python cross-check model for V3.7 (NOT the VeriTile interpreter)."""
     if a_tensor.dtype != 'fp16' or b_tensor.dtype != 'fp16':
         raise ValueError(f'V3.7 expects fp16 inputs, got A={a_tensor.dtype}, B={b_tensor.dtype}')
     if len(a_tensor.shape) != 3 or len(b_tensor.shape) != 3:
@@ -216,14 +381,14 @@ def compute_v37_references(a_tensor: Tensor, b_tensor: Tensor) -> dict[int, Tens
     return refs
 
 
-def compute_v38_references(
+def crosscheck_v38_python(
     a_tensor: Tensor,
     b_tensor: Tensor,
     *,
     block_m: int = 128,
     block_n: int = 256,
 ) -> dict[int, Tensor]:
-    """Compute V3.8 per-rank `out` (`bf16[block_m, 2*block_n]`) references with physical replication."""
+    """Independent Python cross-check model for V3.8 (NOT the VeriTile interpreter)."""
     if a_tensor.dtype != 'bf16' or b_tensor.dtype != 'bf16':
         raise ValueError(f'V3.8 expects bf16 inputs, got A={a_tensor.dtype}, B={b_tensor.dtype}')
     if len(a_tensor.shape) != 3 or len(b_tensor.shape) != 3:
@@ -236,7 +401,6 @@ def compute_v38_references(
     flat_a, _ = interp_compare.decode(a_tensor)
     flat_b, _ = interp_compare.decode(b_tensor)
 
-    # K19 per-rank logical [4, 2] GEMM serialized at the bf16 storage boundary (`bf16_storage`).
     gemm_bf16: dict[tuple[int, int, int], float] = {}
     for rank in range(ranks):
         for seg in range(segs):
@@ -246,8 +410,6 @@ def compute_v38_references(
                 acc = reduce(operator.add, map(operator.mul, a_row, b_col), 0.0)
                 gemm_bf16[rank, seg, col] = round_bf16(acc)
 
-    # 4-rank ring reduction in exact arrival order: (s+3)%4 -> (s+2)%4 -> (s+1)%4 -> s,
-    # with BF16 storage rounding at each `add_continuous_kernel` hop, then 128x256 tile replication.
     refs: dict[int, Tensor] = {}
     phys_cols = logical_cols * block_n
     for owner in range(ranks):
@@ -261,7 +423,7 @@ def compute_v38_references(
         row_bytes = b''.join(cell * block_n for cell in col_bytes)
         tensor = Tensor('bf16', (block_m, phys_cols), row_bytes * block_m)
         if not judge.replicated(tensor):
-            raise ValueError(f'V3.8 rank {owner} reference failed physical tile replication check')
+            raise ValueError(f'V3.8 rank {owner} cross-check tensor failed physical tile replication check')
         refs[owner] = tensor
     return refs
 
@@ -279,12 +441,12 @@ def _regenerate_case_inputs(case: dict) -> dict[str, Tensor]:
     return inputs
 
 
-def build_all_references(
+def build_python_crosscheck_references(
     repo_root: Path = REPO_ROOT,
     *,
     verify_batches: bool = True,
 ) -> dict[str, Tensor]:
-    """Generate and validate all 21 V3 reference tensors mapped by relative output path."""
+    """Compute all 21 tensors using the independent Python cross-check model (NOT VeriTile.Interp)."""
     manifest_path = repo_root / 'bench/equiv/speedup/manifest.json'
     plan = json.loads(manifest_path.read_text(encoding='utf-8'))
     if verify_batches:
@@ -301,13 +463,13 @@ def build_all_references(
             sentinel = spec['sentinel']
             inputs = _regenerate_case_inputs(case)
             if pid == 'V3.1':
-                ref = compute_v31_reference(inputs['xReg'])
+                ref = crosscheck_v31_python(inputs['xReg'])
                 by_rank: dict[int | None, Tensor] = {None: ref}
             elif pid == 'V3.7':
-                by_rank = dict(compute_v37_references(inputs['A'], inputs['B']))
+                by_rank = dict(crosscheck_v37_python(inputs['A'], inputs['B']))
             elif pid == 'V3.8':
                 launch = pair['launch']
-                by_rank = dict(compute_v38_references(
+                by_rank = dict(crosscheck_v38_python(
                     inputs['A'],
                     inputs['B'],
                     block_m=launch['BLOCK_M'],
@@ -323,27 +485,65 @@ def build_all_references(
                         f'expected {spec["dtype"]}{spec["shape"]}'
                     )
                 if not all(tensorfile.written_mask(tensor, sentinel)):
-                    raise ValueError(f'{cid} rank={rank}: reference contains sentinel pattern {sentinel}')
+                    raise ValueError(f'{cid} rank={rank}: cross-check tensor contains sentinel {sentinel}')
                 rel = f'{cid}/{out_name}.tensor' if rank is None else f'{cid}/rank{rank}/{out_name}.tensor'
                 outputs[rel] = tensor
     return outputs
 
 
-def write_references(
-    out_dir: Path,
-    references: dict[str, Tensor] | None = None,
-    *,
-    repo_root: Path = REPO_ROOT,
-) -> dict[str, str]:
-    """Write all reference `.tensor` files to `out_dir` and return `{relpath: sha256}`."""
-    refs = build_all_references(repo_root) if references is None else references
+def write_tensor_map(out_dir: Path, tensors: dict[str, Tensor]) -> dict[str, str]:
+    """Write a `{relpath: Tensor}` map to `out_dir` and return `{relpath: sha256}`."""
     out_dir = Path(out_dir)
     digests: dict[str, str] = {}
-    for rel, tensor in sorted(refs.items()):
+    for rel, tensor in sorted(tensors.items()):
         dest = out_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         digests[rel] = tensorfile.write(dest, tensor)
     return digests
+
+
+def crosscheck_against_python(
+    lean_ref_dir: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, object]:
+    """Compare Lean `VeriTile.Interp` `.tensor` outputs in `lean_ref_dir` against the Python cross-check model."""
+    py_refs = build_python_crosscheck_references(repo_root, verify_batches=True)
+    rows: list[dict[str, object]] = []
+    exact_sha = 0
+    all_passed = True
+    for rel, py_ten in sorted(py_refs.items()):
+        lean_ten = tensorfile.read(Path(lean_ref_dir) / rel)
+        chk = interp_compare.compare(lean_ten, py_ten)
+        sha_eq = lean_ten.sha256() == py_ten.sha256()
+        if sha_eq:
+            exact_sha += 1
+        all_passed &= bool(chk['passed'])
+        rows.append({
+            'relpath': rel,
+            'sha_equal': sha_eq,
+            'lean_sha256': lean_ten.sha256(),
+            'python_sha256': py_ten.sha256(),
+            'passed': chk['passed'],
+            'max_abs': chk['max_abs'],
+            'max_rel': chk['max_rel'],
+            'max_ulp': chk['max_ulp'],
+            'gate': chk['gate'],
+            'strict': chk['strict'],
+            'nan_inf': chk['nan_inf'],
+        })
+    return {
+        'crosscheck_model': PYTHON_CROSSCHECK_LABEL,
+        'total': len(rows),
+        'exact_sha256_matches': exact_sha,
+        'all_within_tolerance': all_passed,
+        'files': rows,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Bundle judgment and reporting (via unmodified `v3_judge.py` and `compare_pair.py`)
+# ---------------------------------------------------------------------------
 
 
 def _value_classes(tensor: Tensor) -> dict[str, int]:
@@ -381,6 +581,7 @@ def evaluate_against_bundles(
     request_commit: str | None = None,
     agree_request_commit: str | None = None,
     dist_request_commit: str | None = None,
+    producer: str = LEAN_PRODUCER_LABEL,
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, object]:
     """Judge unmodified `v3-agree-001` and/or `v3-dist-001` bundles against `ref_dir`."""
@@ -429,7 +630,6 @@ def evaluate_against_bundles(
             case_passed = verdict == 'agree'
             all_passed &= case_passed
 
-            # Collect detailed per-rank comparisons across all verified pairs.
             per_rank: dict[int | None, dict[str, object]] = {}
             for _rep, rank, outputs in judge.pairs(bpath / cid, test, meta):
                 if rank in per_rank:
@@ -483,7 +683,7 @@ def evaluate_against_bundles(
 
     return {
         'passed': bool(case_reports) and all_passed,
-        'producer': 'scripts/equiv/v3_references.py (stdlib Python VeriTile semantics mirror)',
+        'producer': producer,
         'bundles': bundle_info,
         'cases': case_reports,
     }
@@ -494,11 +694,11 @@ def _fmt_err(value: float) -> str:
 
 
 def render_markdown_report(report: dict[str, object]) -> str:
-    """Render a deterministic Markdown summary of the per-case reference verdicts."""
+    """Render a deterministic Markdown summary of the per-case interpreter reference verdicts."""
     lines = [
         f"Producer: `{report['producer']}` | All agree: `{report['passed']}`",
         '',
-        '| Case | Ranks × Repeats | Verdict | `orig/cand` | `orig/ref` & `cand/ref` max_abs / max_rel / max_ulp | Gate / Strict / NaN-Inf | Repeat consistency |',
+        '| Case | Ranks × Repeats | Interpreter reference verdict | `orig/cand` | `orig/ref` & `cand/ref` max_abs / max_rel / max_ulp | Gate / Strict / NaN-Inf | Repeat consistency |',
         '| --- | --- | --- | --- | --- | --- | --- |',
     ]
     for case in report['cases']:  # type: ignore[union-attr]
@@ -534,8 +734,14 @@ def render_markdown_report(report: dict[str, object]) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--out', type=Path, help='Directory in which to write the 21 reference .tensor files')
+    parser.add_argument('--out', type=Path, help='Directory in which to write the 21 Lean VeriTile.Interp .tensor files')
     parser.add_argument('--digests-out', type=Path, help='Optional JSON file to write {relpath: sha256} digests')
+    parser.add_argument('--lean-bin', type=Path, default=DEFAULT_LEAN_BIN,
+                        help='Path to compiled Lean v3-interp-refs executable')
+    parser.add_argument('--build', action='store_true',
+                        help='Run `lake build v3-interp-refs` before invoking the Lean interpreter')
+    parser.add_argument('--crosscheck-python', action='store_true',
+                        help='Also cross-check Lean VeriTile.Interp outputs against the independent Python model')
     parser.add_argument('--agree', type=Path, help='Optional path to unmodified results/v3-agree-001 bundle')
     parser.add_argument('--dist', type=Path, help='Optional path to unmodified results/v3-dist-001 bundle')
     parser.add_argument('--request-commit', help='Default 40-hex merged request commit for supplied bundles')
@@ -548,16 +754,22 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.out is None and args.agree is None and args.dist is None and args.digests_out is None:
-        parser.error('supply --out <dir>, --digests-out <file>, and/or --agree / --dist bundle paths')
+    if (args.out is None and args.agree is None and args.dist is None
+            and args.digests_out is None and not args.crosscheck_python):
+        parser.error('supply --out <dir>, --digests-out <file>, --crosscheck-python, and/or --agree / --dist')
     try:
-        refs = build_all_references(REPO_ROOT)
         with tempfile.TemporaryDirectory() as tmp:
             target_dir = args.out if args.out is not None else Path(tmp) / 'refs'
-            digests = write_references(target_dir, refs)
+            digests, lean_meta = run_lean_interpreter(
+                target_dir,
+                lean_bin=args.lean_bin,
+                build=args.build,
+                repo_root=REPO_ROOT,
+            )
             if args.digests_out is not None:
                 args.digests_out.parent.mkdir(parents=True, exist_ok=True)
                 args.digests_out.write_text(json.dumps(digests, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+            xcheck = crosscheck_against_python(target_dir, repo_root=REPO_ROOT) if args.crosscheck_python else None
             if args.agree is not None or args.dist is not None:
                 report = evaluate_against_bundles(
                     target_dir,
@@ -566,19 +778,41 @@ def main(argv: list[str] | None = None) -> int:
                     request_commit=args.request_commit,
                     agree_request_commit=args.agree_request_commit,
                     dist_request_commit=args.dist_request_commit,
+                    producer=LEAN_PRODUCER_LABEL,
                     repo_root=REPO_ROOT,
                 )
+                ok = bool(report['passed']) and (xcheck is None or bool(xcheck['all_within_tolerance']))
                 if args.format == 'json':
-                    print(json.dumps({'digests': digests, 'report': report}, indent=2, sort_keys=True))
+                    out_obj: dict[str, object] = {'lean': lean_meta, 'digests': digests, 'report': report}
+                    if xcheck is not None:
+                        out_obj['python_crosscheck'] = xcheck
+                    print(json.dumps(out_obj, indent=2, sort_keys=True))
                 else:
                     print(render_markdown_report(report), end='')
-                return 0 if report['passed'] else 1
+                    if xcheck is not None:
+                        print(
+                            f"\nIndependent Python cross-check (NOT VeriTile.Interp): "
+                            f"{xcheck['exact_sha256_matches']}/{xcheck['total']} exact SHA-256, "
+                            f"all_within_tolerance={xcheck['all_within_tolerance']}"
+                        )
+                return 0 if ok else 1
+
+            ok = xcheck is None or bool(xcheck['all_within_tolerance'])
             if args.format == 'json':
-                print(json.dumps({'count': len(digests), 'digests': digests}, indent=2, sort_keys=True))
+                out_obj = {'producer': LEAN_PRODUCER_LABEL, 'count': len(digests), 'digests': digests}
+                if xcheck is not None:
+                    out_obj['python_crosscheck'] = xcheck
+                print(json.dumps(out_obj, indent=2, sort_keys=True))
             else:
-                print(f'Wrote {len(digests)} V3 reference tensors to {target_dir}')
-            return 0
-    except (OSError, KeyError, TypeError, ValueError, AttributeError) as err:
+                print(f'Wrote {len(digests)} VeriTile.Interp V3 reference tensors to {target_dir}')
+                if xcheck is not None:
+                    print(
+                        f"Independent Python cross-check (NOT VeriTile.Interp): "
+                        f"{xcheck['exact_sha256_matches']}/{xcheck['total']} exact SHA-256, "
+                        f"all_within_tolerance={xcheck['all_within_tolerance']}"
+                    )
+            return 0 if ok else 1
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError) as err:
         print(f'error: {err}', file=sys.stderr)
         return 2
 

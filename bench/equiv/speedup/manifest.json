@@ -1,6 +1,6 @@
 {
   "id": "v3-pairs-001",
-  "state": "judged (agree on 9/9 cases against #2234 reference producer; timing medians recorded; ratios withheld pending #258 owner sign-off)",
+  "state": "judged (GPU pair match only; VeriTile.Interp interpreter reference agree on 9/9 cases #2234; timing medians recorded; ratios withheld pending #258 owner sign-off)",
   "requests": {"agree": "v3-agree-001", "timing": "v3-timing-001", "dist": "v3-dist-001"},
   "base": "b888ac17a965772550292d47e9f50cc31cd1afb8",
   "tickets": [

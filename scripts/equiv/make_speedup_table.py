@@ -196,7 +196,8 @@ def evaluate_bundles(
     for opt, sha in res_commits.items():
         _validate_sha40(sha, f'--{opt}-results-commit')
 
-    agreement_verdicts: dict[tuple[str, str], str] = {}
+    gpu_verdicts: dict[tuple[str, str], str] = {}
+    ref_verdicts: dict[tuple[str, str], str] = {}
     bundle_meta: dict[str, dict[str, object]] = {}
     v1_timing: dict[str, dict[str, dict[str, float]]] = {}
     v2_timing: dict[str, dict[str, object]] = {}
@@ -222,13 +223,21 @@ def evaluate_bundles(
             meta = judge.test_meta(path, manifest, test)
             if meta['status'] != 'ok':
                 passed = False
-                agreement_verdicts[mode, case_id] = f'not run ({meta["status"]})'
+                gpu_verdicts[mode, case_id] = f'not run ({meta["status"]})'
+                if references is not None:
+                    ref_verdicts[mode, case_id] = f'not run ({meta["status"]})'
             elif mode == 'timing':
                 v1_timing[case_id] = _v1_timing_stats(test, meta)
             else:
-                verdict = judge.judge(path, test, meta, cases[case_id], references, request=request)
-                agreement_verdicts[mode, case_id] = verdict
-                passed &= verdict in ('agree', 'pair match only')
+                # GPU agreement always records the GPU-only pair verdict (`pair match only`
+                # when original == candidate, as judged in #2168 and #2199).
+                gpu_verdict = judge.judge(path, test, meta, cases[case_id], None, request=request)
+                gpu_verdicts[mode, case_id] = gpu_verdict
+                passed &= gpu_verdict == 'pair match only'
+                if references is not None:
+                    ref_verdict = judge.judge(path, test, meta, cases[case_id], references, request=request)
+                    ref_verdicts[mode, case_id] = ref_verdict
+                    passed &= ref_verdict == 'agree'
 
     for opt, request in batches.rank_requests(plan):
         path = paths.get(opt)
@@ -273,12 +282,16 @@ def evaluate_bundles(
         agree_mode = 'dist' if pair['ranks'] > 1 else 'agree'
         timing_opt = PAIR_TIMING_OPTION[pid]
         timed_case = PAIR_TIMED_CASE[pid]
-        case_verdicts = [
-            (c['id'], agreement_verdicts.get((agree_mode, c['id']), 'not run'))
+        gpu_case_verdicts = [
+            (c['id'], gpu_verdicts.get((agree_mode, c['id']), 'not run'))
             for c in pair['cases']
         ]
-        all_agree_ref = all(v == 'agree' for _, v in case_verdicts)
-        all_pair_match = all(v in ('agree', 'pair match only') for _, v in case_verdicts)
+        ref_case_verdicts = [
+            (c['id'], ref_verdicts.get((agree_mode, c['id']), 'not supplied'))
+            for c in pair['cases']
+        ]
+        all_pair_match = all(v == 'pair match only' for _, v in gpu_case_verdicts)
+        all_agree_ref = references is not None and all(v == 'agree' for _, v in ref_case_verdicts)
 
         if pid == 'V3.1':
             timing_sides = v1_timing.get(timed_case)
@@ -302,12 +315,17 @@ def evaluate_bundles(
             )
         speedup_cell = WITHHELD_SPEEDUP
 
-        if all_agree_ref:
-            agree_summary = f'agree ({len(case_verdicts)}/{len(case_verdicts)} cases)'
-        elif all_pair_match:
-            agree_summary = f'pair match only ({len(case_verdicts)}/{len(case_verdicts)} cases, no interpreter reference)'
+        if all_pair_match:
+            gpu_agree_summary = f'pair match only ({len(gpu_case_verdicts)}/{len(gpu_case_verdicts)} cases)'
         else:
-            agree_summary = '; '.join(f'{cid}: {v}' for cid, v in case_verdicts)
+            gpu_agree_summary = '; '.join(f'{cid}: {v}' for cid, v in gpu_case_verdicts)
+
+        if references is None:
+            interp_ref_summary = 'not supplied (no interpreter reference)'
+        elif all_agree_ref:
+            interp_ref_summary = f'agree ({len(ref_case_verdicts)}/{len(ref_case_verdicts)} cases)'
+        else:
+            interp_ref_summary = '; '.join(f'{cid}: {v}' for cid, v in ref_case_verdicts)
 
         pair_rows.append({
             'id': pid,
@@ -320,10 +338,13 @@ def evaluate_bundles(
             'agree_mode': agree_mode,
             'timing_opt': timing_opt,
             'timed_case': timed_case,
-            'case_verdicts': case_verdicts,
+            'case_verdicts': ref_case_verdicts if references is not None else gpu_case_verdicts,
+            'gpu_case_verdicts': gpu_case_verdicts,
+            'ref_case_verdicts': ref_case_verdicts,
             'all_agree_ref': all_agree_ref,
             'all_pair_match': all_pair_match,
-            'agree_summary': agree_summary,
+            'agree_summary': gpu_agree_summary,
+            'interp_ref_summary': interp_ref_summary,
             'timing_sides': timing_sides,
             'per_rank': per_rank,
             'median_cell': median_cell,
@@ -380,8 +401,8 @@ def render_markdown(data: dict[str, object]) -> str:
         '',
         '## Agreement, measured configuration, and raw bundle provenance',
         '',
-        '| Pair | GPU agreement (3 cases) | Timing batch | Measured configuration |',
-        '| --- | --- | --- | --- |',
+        '| Pair | GPU agreement (3 cases) | Interpreter reference (3 cases) | Timing batch | Measured configuration |',
+        '| --- | --- | --- | --- | --- |',
     ])
 
     for row in pair_rows:
@@ -392,7 +413,9 @@ def render_markdown(data: dict[str, object]) -> str:
             t_batch_link = f'[`{t_batch}`](../../../experiments/interp_gpu/batches/{t_batch}/batch.json)'
         else:
             t_batch_link = 'not supplied'
-        lines.append(f'| {pid} | {row["agree_summary"]} | {t_batch_link} | {row["config_summary"]} |')
+        lines.append(
+            f'| {pid} | {row["agree_summary"]} | {row["interp_ref_summary"]} | {t_batch_link} | {row["config_summary"]} |'
+        )
 
     lines.extend([
         '',
@@ -442,18 +465,22 @@ def render_markdown(data: dict[str, object]) -> str:
 
     if all(r['all_agree_ref'] for r in pair_rows):
         agreement_status_text = (
-            'All pairs reached `agree` against the supplied interpreter references '
-            '([#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234), '
+            'GPU agreement remains `pair match only` (original vs candidate on GPU, as judged in #2168 and #2199); '
+            'all pairs reached `agree` in the Interpreter reference column against the supplied VeriTile Lean '
+            'interpreter references ([#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234), '
+            '[`V3InterpReferences.lean`](../../../tests/lean/equiv/V3InterpReferences.lean), '
             '[`scripts/equiv/v3_references.py`](../../../scripts/equiv/v3_references.py)); '
             'speedup ratios remain withheld pending owner sign-off on #258.'
         )
     elif all(r['all_pair_match'] and not r['all_agree_ref'] for r in pair_rows):
         agreement_status_text = (
             'GPU agreement is `pair match only` (original vs candidate on GPU; '
-            'no approved interpreter reference exists yet).'
+            'no interpreter reference supplied).'
         )
     else:
-        per_pair_agree = '; '.join(f'{r["id"]}: {r["agree_summary"]}' for r in pair_rows)
+        per_pair_agree = '; '.join(
+            f'{r["id"]}: GPU={r["agree_summary"]}, ref={r["interp_ref_summary"]}' for r in pair_rows
+        )
         agreement_status_text = f'Per-pair agreement verdicts: {per_pair_agree}.'
 
     with_assumptions = [r for r in pair_rows if r['assumptions']]
@@ -473,7 +500,7 @@ def render_markdown(data: dict[str, object]) -> str:
     if all(r['all_agree_ref'] for r in pair_rows):
         no_speedup_line = (
             '- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)` '
-            'even though all 9 agreement cases reached `agree` against the `#2234` reference producer; '
+            'even though all 9 cases reached `agree` in the Interpreter reference column against `VeriTile.Interp` (`#2234`); '
             'ratio release awaits review of the references and owner sign-off on '
             '[#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and '
             '[GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).'
@@ -506,6 +533,7 @@ def render_markdown(data: dict[str, object]) -> str:
         '```sh',
     ])
     if data.get('has_references'):
+        lines.append('lake build v3-interp-refs')
         lines.append('PYTHONPATH=scripts python3 -B scripts/equiv/v3_references.py --out <refs-dir>')
     lines.append('PYTHONPATH=scripts python3 -B scripts/equiv/make_speedup_table.py \\')
     for opt in BUNDLE_OPTIONS:
