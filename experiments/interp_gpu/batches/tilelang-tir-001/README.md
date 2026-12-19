@@ -23,6 +23,7 @@ parameters and pin, zero-padded to 16384 bytes in a uint8 tensor. The GPU
 side returns observations only. At the announced commit on the dev side run
 
 ```sh
+PYTHONPATH=scripts python3 -B -m gpurun check-platform experiments/interp_gpu/batches/tilelang-tir-001 results/tilelang-tir-001 && \
 python3 -B scripts/tilelang/check_dl74.py tilelang results/tilelang-tir-001 "$REQUEST_COMMIT"
 ```
 

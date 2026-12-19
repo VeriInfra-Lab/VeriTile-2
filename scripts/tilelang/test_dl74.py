@@ -25,7 +25,11 @@ def emit(root, key, record):
     out.mkdir(parents=True, exist_ok=True)
     payload = tensorfile.Tensor("uint8", (check.CAPACITY,), check.encode(record))
     digest = tensorfile.write(out / "tir.tensor", payload)
-    write(root / key / "meta.json", {"status": "ok", "outputs": {"out/tir.tensor": digest}})
+    write(root / key / "meta.json", {
+        "status": "ok", "outputs": {"out/tir.tensor": digest},
+        "platform": {"devices": [0], "nvlink": {}, "cudaDevP2PAttrNativeAtomicSupported": {},
+                     "nvshmem_transport": None},
+    })
 
 
 class Correspondence(unittest.TestCase):
@@ -49,6 +53,14 @@ class Correspondence(unittest.TestCase):
                 check.judge(env, root, COMMIT)
                 with self.assertRaises(ValueError):
                     check.judge(env, root, "2" * 40)
+                key = next(iter(expected))
+                meta = root / key / "meta.json"
+                missing = json.loads(meta.read_text())
+                del missing["platform"]
+                write(meta, missing)
+                with self.assertRaisesRegex(ValueError, "platform"):
+                    check.judge(env, root, COMMIT)
+                emit(root, key, expected[key])
                 for key, record in expected.items():
                     # Recompute the tensor digest. The comparison must fail on content.
                     bad = copy.deepcopy(record)

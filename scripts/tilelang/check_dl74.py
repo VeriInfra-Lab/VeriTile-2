@@ -213,8 +213,10 @@ def load_expected(env):
 
 def judge(env, bundle, commit):
     from gpurun.env import mismatches
+    from gpurun.platform_facts import require_platform
     from interp import tensorfile
     batch = request(env)
+    require_platform(batch, bundle)
     expected = load_expected(env)
     manifest = json.loads((bundle / "manifest.json").read_text())
     if (not (bundle / "DONE").exists() or (bundle / "TIMEOUT").exists()
