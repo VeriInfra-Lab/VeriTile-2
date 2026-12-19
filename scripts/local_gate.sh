@@ -608,6 +608,8 @@ else
   commands+=("lake build NanoGPTEmbedding")
   commands+=("lake build NanoGPTDropout")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
+  commands+=("lake build TileScaleAllToAllVdev2DOffsetProof")
+  commands+=("lake build EquivMoeVdev2DOffset")
   commands+=("lake build TileScaleDeepEPV1")
   commands+=("lake build TileLangElementwiseExamples")
   commands+=("lake build TileLangFusedMoE")
