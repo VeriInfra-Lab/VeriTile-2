@@ -157,6 +157,8 @@ python_suites+=("python3 -B bench/tilelang/overlap/gemm_reducescatter/check_sour
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/elementwise -p test_*.py")
 python_suites+=("python3 -B bench/tilelang/fusedmoe/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/fusedmoe -p test_*.py")
+python_suites+=("python3 -B bench/nanogpt/attention/tilelang/Forward/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/attention/tilelang/Forward -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -400,6 +402,7 @@ else
              "lake build tests.lean.tilelang.NoncoherentCheck"
              "lake build TileScaleMoEReduceRS"
              "lake build TileScaleAllToAllSingle2D tests.lean.tilelang.TileScaleAllToAllSingle2D"
+             "lake build TileScaleAllToAllSingle2DProof"
              "lake build tests.lean.GridAtomicVacuity"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
@@ -421,6 +424,7 @@ else
              "lake build EquivGemmParams tests.lean.equiv.GemmParams"
              "lake build EquivGemmWarpSpecialized tests.lean.equiv.GemmWarpSpecialized"
              "lake build EquivNanoGPTFusion"
+             "lake build EquivMoeAllToAll"
              "lake build tests.lean.equiv.Regression"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
@@ -609,6 +613,7 @@ else
   commands+=("lake build TileLangElementwiseExamples")
   commands+=("lake build TileLangFusedMoE")
   commands+=("lake build TileScaleGemmReduceScatter")
+  commands+=("lake build TileScaleGemmReduceScatterProof")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
@@ -681,6 +686,7 @@ else
            "python3 -B bench/nanogpt/embedding/tilelang/check_correspondence.py --typed"
            "python3 -B bench/tilelang/examples/elementwise/check_correspondence.py --typed"
            "python3 -B bench/tilelang/fusedmoe/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/attention/tilelang/Forward/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"

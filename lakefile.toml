@@ -1242,6 +1242,14 @@ name = "TileScaleAllToAllSingle2D"
 globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
 
 [[lean_lib]]
+name = "TileScaleAllToAllSingle2DProof"
+globs = ["bench.tilelang.moe.all_to_all_single_2d_proof.+"]
+
+[[lean_lib]]
+name = "EquivMoeAllToAll"
+globs = ["bench.equiv.moe_all_to_all.+"]
+
+[[lean_lib]]
 name = "EquivNanoGPTFusion"
 globs = ["bench.equiv.nanogpt_fusion.+"]
 
@@ -1256,3 +1264,7 @@ globs = ["bench.tilelang.fusedmoe.+"]
 [[lean_lib]]
 name = "TileScaleGemmReduceScatter"
 globs = ["bench.tilelang.overlap.gemm_reducescatter.+"]
+
+[[lean_lib]]
+name = "TileScaleGemmReduceScatterProof"
+globs = ["bench.tilelang.overlap.gemm_reducescatter_proof.+"]
