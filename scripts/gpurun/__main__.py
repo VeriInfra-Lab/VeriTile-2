@@ -39,6 +39,11 @@ def main():
                         f'gpurun: note: {test_id}: runtime_error before NVSHMEM init (base platform record verified)',
                         file=sys.stderr,
                     )
+                elif status == 'timeout':
+                    print(
+                        f'gpurun: note: {test_id}: timeout after NVSHMEM init (executed repeats verified)',
+                        file=sys.stderr,
+                    )
             return 0
         if args.command == 'check-env':
             batch, env = run.load_batch(args.batch), environment.collect()

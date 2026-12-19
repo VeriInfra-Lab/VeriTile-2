@@ -3,12 +3,12 @@
   "issue": "#1708 (DL-58)",
   "classification_source": "#1709 (DL-60) — signed 3-class wording (PR #1737, TargetLedger.md:20-26) + T03 N1/N5 1b counterexamples (PR #1742) + 4th class `source-read defect` (signed by the owner, owner list 38 item 4, 2026-12-15 (#1709 step 4), PR #1743/#1765/#1770)",
   "summary": {
-    "total": 35,
-    "signed_classes_total": 35,
+    "total": 36,
+    "signed_classes_total": 36,
     "pending_owner": 0,
     "by_class": {
       "model counterexample": 14,
-      "undocumented reliance": 14,
+      "undocumented reliance": 15,
       "observed failure": 3,
       "source-read defect": 4
     },
@@ -17,10 +17,10 @@
       "1b": 11
     },
     "with_negative_theorem": 15,
-    "without_negative_theorem": 20,
+    "without_negative_theorem": 21,
     "paper_bug_table": 17,
     "by_access_line_source": {
-      "manual_source_read": 3,
+      "manual_source_read": 4,
       "python_ast": 12,
       "python_ast+python_host_ast": 2,
       "python_host_ast": 4,
@@ -2450,6 +2450,74 @@
       "theorem_name": null,
       "launch": null,
       "notes": "Inter-node mixed-fabric third-rank visibility obligation (`LIT-c08`, `D2`, `D3:215-221` -> `D3:299-304`): the destination rank is a third PE distinct from the relay PE targeted by the inter-node put. Counted separately from `F24` (`LIT-c05`, writer-side put/fence/signal ordering) in `TargetLedger.md` (#1743), noting the owner's pending counting choice on whether `LIT-c08` stays separate from `LIT-c05`."
+    },
+    {
+      "id": "F34",
+      "kernel": "K23 notify_dispatch_main",
+      "class": "undocumented reliance",
+      "class_status": "signed",
+      "class_subtype": null,
+      "reading": "LIT-b11, E-TS7, E-TS8, E-TS19, A10",
+      "has_negative_theorem": false,
+      "access_line_source": "manual_source_read",
+      "pin": {
+        "repo": "tile-ai/tilescale",
+        "commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "upstream_path": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+        "vendored_path": null,
+        "display": "tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084 examples/distributed/deepseek_deepep/intranode/dispatch.py"
+      },
+      "conflicting_accesses": [
+        {
+          "role": "Pre-barrier remote stores to `per_rank_buffer` and `per_expert_buffer`",
+          "operation": "T.st(per_rank_buffer[rank, tx], ..., dst_pe=tx) and T.st(per_expert_buffer[rank, i], ..., dst_pe=tx)",
+          "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+          "vendored_file": null,
+          "lines": [
+            66,
+            68
+          ],
+          "line_display": "66-68",
+          "snippet": "Block-0 threads `tx < num_ranks` write rank and expert counts to peer buffers before `DD:70` (`EventControlFlow.md` section 5).",
+          "typed_body": null,
+          "derivation": "manual_source_citation"
+        },
+        {
+          "role": "In-kernel `T.barrier_blocks` with system-scope release on entry and no acquire on exit",
+          "operation": "T.barrier_blocks(barrier_signal)",
+          "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+          "vendored_file": null,
+          "lines": [
+            70,
+            70
+          ],
+          "line_display": "70",
+          "snippet": "T.barrier_blocks(barrier_signal) (DD:70; pinned tl::barrier_blocks<true> has entry memory_fence_sys() and plain exit).",
+          "typed_body": null,
+          "derivation": "manual_source_citation"
+        },
+        {
+          "role": "Post-barrier plain loads of peer-written `per_rank_buffer` and `per_expert_buffer`",
+          "operation": "plain reads of per_rank_buffer (DD:75) and per_expert_buffer (DD:84)",
+          "source_file": "examples/distributed/deepseek_deepep/intranode/dispatch.py",
+          "vendored_file": null,
+          "lines": [
+            75,
+            84
+          ],
+          "line_display": "75-84",
+          "snippet": "Block 0 reads peer-written rank and expert counts after DD:70 with no intervening acquire fence (`EventControlFlow.md` section 5).",
+          "typed_body": null,
+          "derivation": "manual_source_citation"
+        }
+      ],
+      "cell": null,
+      "cell_note": "n/a (no kernel-level Lean negative theorem on pinned DeepEP K23; `LIT-b11` reports a race in 12/12 model schedules under `TileScaleSubset.md` and `E-TS7`/`E-TS8`/`E-TS19`/`A10`)",
+      "schedule": null,
+      "schedule_note": "n/a (no kernel negative theorem — class 甲 `undocumented reliance` per owner list 48 item 2, #2132)",
+      "theorem_name": null,
+      "launch": null,
+      "notes": "Scoped strictly to K23's in-kernel `DD:70` handoff (owner list 48 item 2, #2132): weak outcome reproduced on GPU by `LIT-b11` in `deepep-barrier-exit-acquire-litmus-001` (#2149, `gpu-results` `52cd430fe`: 40,319/49,152 stale trials under L1 stress; 0/49,152 in direct shape). Not an observed failure of DeepEP because the DeepEP kernels did not run. Fix: an acquire fence after the `barrier_blocks` exit (`acquire_exit_control` showed 0 of 49,152 stale reads). K23 `DD:99` -> K25 and K24 `DD:208` -> K26 stay stated boundaries. Original `dispatch.py` is unvendored, so `DD:66-68`, `DD:70`, `DD:75-84` are marked `manual_source_citation`."
     },
     {
       "id": "F26",

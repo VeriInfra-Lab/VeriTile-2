@@ -553,6 +553,7 @@ globs = [
   "tests.lean.equiv.SegmentCongruence",
   "tests.lean.equiv.GridTiles",
   "tests.lean.equiv.CrossFrontendSegments",
+  "tests.lean.equiv.CrossFrontend",
   "tests.lean.equiv.JudgmentBlindNat",
   "tests.lean.equiv.FrozenSingle",
   "tests.lean.dist.FrozenMoE",
@@ -689,6 +690,7 @@ globs = [
   "tests.lean.dist.ElementHelper",
   "tests.lean.dist.MoeCdiv",
   "tests.lean.dist.MoEToken",
+  "tests.lean.dist.AttentionMerge",
   "tests.lean.dist.MoeDType",
   "tests.lean.dist.MoeReturn",
   "bench.dist.moe.ControlKernels",
@@ -834,6 +836,7 @@ globs = [
   "tests.lean.dist.M6Carryover",
   "tests.lean.dist.M6SilentDeadlock",
   "tests.lean.dist.IssuerCompletionLitmus",
+  "tests.lean.dist.LitmusTileLang",
   "tests.lean.dist.LitC06Run",
   "tests.lean.dist.ShmemSyncGuard",
   "tests.lean.dist.JudgmentBridge",
@@ -975,6 +978,7 @@ globs = [
   "tests.lean.dist.Tutorial08RingReuse",
   "tests.lean.dist.Tutorial08RingReuseN4",
   "tests.lean.dist.Tutorial08PlanSequence",
+  "tests.lean.dist.HostBarrierSingletonWitness",
   "tests.lean.dist.Tutorial08RingHandoff",
   "tests.lean.dist.Tutorial08RingHandoffOwnRank",
   "tests.lean.dist.Tutorial08RepairedRingSource",
@@ -1027,6 +1031,7 @@ globs = [
   "tests.lean.TileLangGemm",
   "tests.lean.TileLangReduce",
   "tests.lean.TileLangAtomic",
+  "tests.lean.tilelang.A5SignWitnesses",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.tilelang.ScaleMultimem",
   "tests.lean.tilelang.ScaleFrontend",
@@ -1172,8 +1177,16 @@ name = "EquivSoftmaxFusion"
 globs = ["bench.equiv.softmax_fusion.+"]
 
 [[lean_lib]]
+name = "EquivLayerNormFusion"
+globs = ["bench.equiv.layernorm_fusion.+"]
+
+[[lean_lib]]
 name = "EquivGemmRsOverlap"
 globs = ["bench.equiv.gemm_rs_overlap.+"]
+
+[[lean_lib]]
+name = "EquivGemmSplitK"
+globs = ["bench.equiv.gemm_split_k.+"]
 
 [[lean_lib]]
 name = "TileScaleMoEReduceRS"
@@ -1202,3 +1215,7 @@ globs = ["bench.tilelang.deepep_v1_combine.+"]
 [[lean_lib]]
 name = "TileScaleAllToAllSingle2D"
 globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
+
+[[lean_lib]]
+name = "EquivNanoGPTFusion"
+globs = ["bench.equiv.nanogpt_fusion.+"]

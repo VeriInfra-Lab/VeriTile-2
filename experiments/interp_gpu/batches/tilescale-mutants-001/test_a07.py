@@ -28,11 +28,13 @@ def dump(p, data):
     p.write_text(json.dumps(data))
 
 
-def fixture(root, stale='remove-wait', reject='noncoherent-load'):
+def fixture(root, stale='remove-wait', reject='noncoherent-load', limits_exceeded=None):
     # Use the real rank-exit decoder and native tensor framing, with synthetic words.
     batch = request()
     manifest = {k: batch[k] for k in ('protocol', 'batch_id', 'mode')}
-    manifest.update(tests={}, request_commit=COMMIT, limits_exceeded=False, env_mismatch=[])
+    if limits_exceeded is None:
+        limits_exceeded = []
+    manifest.update(tests={}, request_commit=COMMIT, limits_exceeded=limits_exceeded, env_mismatch=[])
     dump(root / 'env.json', dict(versions=dict(tilelang='git71e7145', torch='test'),
                                  driver='test', cuda='test', python='test', os='test', kernel='test',
                                  gpus=[dict(sm=90)] * 2))
@@ -205,3 +207,22 @@ class A07(unittest.TestCase):
             tensorfile.write(p, tensorfile.Tensor('int32', (3,), struct.pack('<iii', 42, 1, 0)))
             with self.assertRaises(ValueError):
                 judge(root, COMMIT)
+
+    def test_limits_exceeded_list_and_bool(self):
+        # gpurun/run.py writes limits_exceeded as a list ([] when clean).
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            fixture(root, limits_exceeded=[])
+            rows = judge(root, COMMIT)
+            self.assertEqual(rows['control']['status'], 'no_trigger')
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            fixture(root, limits_exceeded=False)
+            rows = judge(root, COMMIT)
+            self.assertEqual(rows['control']['status'], 'no_trigger')
+        for bad in (['max_bytes'], True):
+            with tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                fixture(root, limits_exceeded=bad)
+                with self.assertRaisesRegex(ValueError, 'incomplete or unavailable bundle'):
+                    judge(root, COMMIT)
