@@ -17,6 +17,13 @@ Protocol-1 distributed GPU request for [K-S.8 (#297)](https://github.com/VeriInf
 | `p2p/root55/special` | `32 x 64` (+4 guard) | 4 | Yes (1024 B/CTA) | Expected `pass` (NaN payloads, infinities, signed zeros, subnormals preserved bit-for-bit). |
 | `p2p/root55/split_cell_sm7` | `16 x 64` (+4 guard) | 7 | No (293 B/CTA odd) | Observational boundary case outside `Partition.Accepted` (`bench/dist/p2p/REPORT.md`); byte-level `getmem_block` is expected to preserve BF16 bits on H800. |
 
+## Judge reference provenance
+
+`expected_dst_tensors` in [judge.py](judge.py) is a **pure-Python re-implementation of the kernel specification** (not derived mechanically from Lean). Its exact BF16 copy and guard-preservation outputs are tied by committed unit test (`test_reference_matches_lean_witnesses` in [test_ks_p2p_001.py](test_ks_p2p_001.py)) to two concrete Lean witnesses:
+
+- [Smoke.lean](../../../../bench/dist/p2p/Smoke.lean#L74-L95) (`initial` at lines 74–76, `seen 0x3f80` at line 79, `#guard` at lines 82–84, `ordered_final` at lines 90–95): single-word blocking get copies `0x3f80` verbatim from rank 1 to rank 0 while leaving guard words untouched at `0xffff`.
+- [Partition.lean](../../../../bench/dist/p2p/Partition.lean#L161-L172) and [Partition.lean](../../../../bench/dist/p2p/Partition.lean#L209-L215) (`copy_complete` at lines 161–172, `payload = [0x4000, 0x3f80]` at line 209, `early_copy` at lines 212–215): two-word transfer copies `(0x4000, 0x3f80)` into the rank-0 payload prefix and leaves guard words beyond `words = 2` at `0xffff`.
+
 ## Validation and offline judging
 
 ```sh

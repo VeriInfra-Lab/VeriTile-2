@@ -36,6 +36,13 @@ def _dump(path, data):
     path.write_text(json.dumps(data))
 
 
+def _corrupt_fp16(val):
+    """Perturb an fp16 scalar far outside `1e-2 + 1e-2 * |val|` while remaining finite."""
+    x = float(val)
+    delta = max(4.0, abs(x) * 0.5)
+    return x - delta if x > 1000.0 else x + delta
+
+
 def _make_t08_bundle(root, refs_by_id, *, corrupt_test=None):
     batch = harness_request()
     manifest = {k: batch[k] for k in ('protocol', 'batch_id', 'mode')}
@@ -66,7 +73,7 @@ def _make_t08_bundle(root, refs_by_id, *, corrupt_test=None):
                     out_t = refs[r]
                     if tid == corrupt_test and r == 0:
                         vals = list(struct.unpack(f'<{len(out_t.data) // 2}e', out_t.data))
-                        vals[0] = float(vals[0]) + 4.0
+                        vals[0] = _corrupt_fp16(vals[0])
                         out_t = tensorfile.Tensor('fp16', out_t.shape, struct.pack(f'<{len(vals)}e', *vals))
                     topo_t = tensorfile.Tensor('int32', (4,), struct.pack('<4i', r, 2, 1, 1))
                     for name, tensor in (('output', out_t), ('topology', topo_t)):
@@ -115,7 +122,7 @@ def _make_ts_bundle(root, refs_by_id, *, corrupt_overlapped=False):
                     out_t = refs[r]
                     if corrupt_overlapped and tid == 'gemm_rs/overlapped/exact' and r == 0:
                         vals = list(struct.unpack(f'<{len(out_t.data) // 2}e', out_t.data))
-                        vals[0] = float(vals[0]) + 4.0
+                        vals[0] = _corrupt_fp16(vals[0])
                         out_t = tensorfile.Tensor('fp16', out_t.shape, struct.pack(f'<{len(vals)}e', *vals))
                     topo_t = tensorfile.Tensor('int32', (4,), struct.pack('<4i', r, 2, 1, mode_code))
                     for name, tensor in (('output', out_t), ('topology', topo_t)):
@@ -225,6 +232,85 @@ class KSXfeGemmRST08Tests(unittest.TestCase):
                 report_td['cross_frontend_pairs']['xfe_t08/exact__vs__gemm_rs/two_phase_control/exact']['status'],
                 'agree',
             )
+
+    def test_reference_matches_t08_lean_witnesses(self):
+        """Tie T08 judge's pure-Python reference to concrete T08 Lean theorem instances.
+
+        References:
+        1. `bench/equiv/gemm_rs_overlap/Concrete.lean:44-54,130-145,153-176`
+           (`concreteA`/`concreteB` L44-54, `concrete_expected_outputs` L130-145,
+           `concrete_gemm_rs_equiv` for `RingHandoff.launch` L153-176): 4 ranks,
+           `M=4, N=2, K=8`, exact outputs `(98, 126)`, `(122, 158)`, `(146, 190)`, `(170, 222)`.
+        2. `bench/equiv/gemm_rs_overlap/Concrete.lean:202-224`
+           (`concreteA_rat` L202-203, `concreteB_rat` L206-207, `concrete_t08_correct_match`
+           for `T08.Overlap.tree` / `gemmReduceScatter` L211-224): 4 ranks, `M=4, N=1, K=8`,
+           exact outputs `38`, `50`, `62`, `74`.
+        """
+        ref_fn = judge_fn.__globals__['ts_reference_outputs']
+
+        # 1. Concrete.lean:44-54,130-145,153-176 (`RingHandoff.launch` concrete 4-rank witness).
+        a_flat = [1 + p + r + 2 * k for p in range(4) for r in range(4) for k in range(2)]
+        b_flat = [1 + p + k + c for p in range(4) for k in range(2) for c in range(2)]
+        a_4r = tensorfile.Tensor('int8', (4, 4, 2), struct.pack('<32b', *a_flat))
+        b_4r = tensorfile.Tensor('int8', (4, 2, 2), struct.pack('<16b', *b_flat))
+        test_ring = {
+            'ranks': 4,
+            'launch': {'M': 4, 'N': 2, 'K': 8, 'input_cast': 'fp16'},
+            'inputs': [
+                {'name': 'A', 'dtype': 'int8', 'shape': [4, 4, 2], 'gen': {'class': 'normal', 'seed': 11}, 'sha256': a_4r.sha256()},
+                {'name': 'B', 'dtype': 'int8', 'shape': [4, 2, 2], 'gen': {'class': 'normal', 'seed': 12}, 'sha256': b_4r.sha256()},
+            ],
+        }
+        with patch.object(ref_fn.__globals__['gen_inputs'], 'generate', side_effect=[a_4r, b_4r]):
+            out_ring = ref_fn(test_ring)
+        expected_ring = {0: (98.0, 126.0), 1: (122.0, 158.0), 2: (146.0, 190.0), 3: (170.0, 222.0)}
+        for r, exp_pair in expected_ring.items():
+            self.assertEqual(struct.unpack('<2e', out_ring[r].data), exp_pair, r)
+
+        # 2. Concrete.lean:202-224 (`concrete_t08_correct_match`: `T08.Overlap.tree` -> 38, 50, 62, 74).
+        a_rat = [r + 1 + q + k for q in range(4) for r in range(4) for k in range(2)]
+        b_rat = [k + 1 for _q in range(4) for k in range(2)]
+        a_t08 = tensorfile.Tensor('int8', (4, 4, 2), struct.pack('<32b', *a_rat))
+        b_t08 = tensorfile.Tensor('int8', (4, 2, 1), struct.pack('<8b', *b_rat))
+        test_t08 = {
+            'ranks': 4,
+            'launch': {'M': 4, 'N': 1, 'K': 8, 'input_cast': 'fp16'},
+            'inputs': [
+                {'name': 'A', 'dtype': 'int8', 'shape': [4, 4, 2], 'gen': {'class': 'normal', 'seed': 13}, 'sha256': a_t08.sha256()},
+                {'name': 'B', 'dtype': 'int8', 'shape': [4, 2, 1], 'gen': {'class': 'normal', 'seed': 14}, 'sha256': b_t08.sha256()},
+            ],
+        }
+        with patch.object(ref_fn.__globals__['gen_inputs'], 'generate', side_effect=[a_t08, b_t08]):
+            out_t08 = ref_fn(test_t08)
+        expected_t08 = {0: (38.0,), 1: (50.0,), 2: (62.0,), 3: (74.0,)}
+        for r, exp_val in expected_t08.items():
+            self.assertEqual(struct.unpack('<1e', out_t08[r].data), exp_val, r)
+
+    def test_forbidden_outcome_every_test_standalone(self):
+        """Corrupting output on EVERY standalone T08 entry yields `value_mismatch`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            td_root = Path(tmp) / 'td'
+            _make_t08_bundle(td_root, self.td_refs)
+            cli = [sys.executable, str(HERE / 'judge.py'), str(td_root), '--request-commit', COMMIT_TD]
+            clean_report = json.loads(subprocess.check_output(cli, text=True))
+            for test in self.td_batch['tests']:
+                self.assertEqual(clean_report['tests'][test['id']]['status'], 'pass', test['id'])
+
+        seen = set()
+        for test in self.td_batch['tests']:
+            tid = test['id']
+            seen.add(tid)
+            with tempfile.TemporaryDirectory() as tmp:
+                td_root = Path(tmp) / 'td'
+                _make_t08_bundle(td_root, self.td_refs, corrupt_test=tid)
+                report = judge_fn(td_root, COMMIT_TD)
+                row = report['tests'][tid]
+                self.assertEqual(row['status'], 'value_mismatch', tid)
+                self.assertGreater(row['mismatches'], 0, tid)
+                for other in self.td_batch['tests']:
+                    if other['id'] != tid:
+                        self.assertEqual(report['tests'][other['id']]['status'], 'pass', (tid, other['id']))
+        self.assertEqual(seen, {'xfe_t08/exact', 'xfe_t08/normal'})
 
 
 if __name__ == '__main__':
