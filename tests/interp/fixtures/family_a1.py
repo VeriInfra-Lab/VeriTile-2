@@ -667,12 +667,13 @@ def build_secondary_a1():
              [("normal", ins, outs)], outs, source_task="fifth_order_sph_harmonics")
 
     # 26. geglu_tanh_triton_bwd (#900)
+    # The backward kernel materializes the same FP32 literal as case 15.
+    s2p = f32(0.7978845608028654)
     dc = [0.5, -1.0, 2.0, 0.25, -0.5]
     a = [-1.5, -0.5, 0.0, 0.5, 1.5]
     b = [2.0, -1.0, 3.0, 0.5, -2.0]
     da_out, db_out = [], []
     for dcv, av, bv in zip(dc, a, b):
-        s2p = 0.7978845608028654
         ac = av * av * av
         targ = s2p * (av + 0.044715 * ac)
         tr = math.tanh(targ)
