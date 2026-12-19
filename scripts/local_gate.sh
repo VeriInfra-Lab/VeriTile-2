@@ -138,6 +138,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/litmus/triton_dist/test_litmus.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-k23-barrier-exit-acquire-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d6-ag-group-gemm-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t08-producer-fixed-001 -p test_*.py")
@@ -607,6 +608,7 @@ else
   commands+=("lake build NanoGPTDropout")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleDeepEPV1")
+  commands+=("lake build DistLitmusGpu")
   commands+=("lake build TileLangElementwiseExamples")
   commands+=("lake build TileLangFusedMoE")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
