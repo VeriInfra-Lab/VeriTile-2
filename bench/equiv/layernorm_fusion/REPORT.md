@@ -61,8 +61,11 @@ on the padded witness. The [harness](launch.py) converts the generated small
 integers exactly to FP32 on the supplied device, launches two blocks with
 `enable_fp_fusion=False` and leaves the BF16 output prefilled with 9.
 We predict [2, 7, 9, 4, 3, 9] for both sides, including both padding cells.
-The [judge](judge.py) requires the exact BF16 bits on top of the protocol
-comparison. Agreement on this witness would give empirical evidence only.
+[Client.lean](Client.lean) checks offsets 0–4. Offset 5 lies outside both
+rows' write sets, so the frame in [grid_readback](Equiv.lean) preserves
+its initial value. The [judge](judge.py) checks the BF16 sentinel and
+compares both outputs to the exact bits copied by hand from the witness.
+This is a CPU cross-check of pair agreement without an interpreter reference.
 GPU execution is pending.
 
 ```sh
