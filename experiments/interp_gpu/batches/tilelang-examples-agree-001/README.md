@@ -30,6 +30,37 @@ and [tilelang-examples-triton-001](../tilelang-examples-triton-001/README.md).
 **Wave 2** (K-L.3 `#230`, K-L.4 `#231`, K-L.5 `#232`) will follow once those PRs land
 on `main`.
 
+## Reference status and Lean value ties
+
+This `mode: "agree"` batch compares TileLang original and candidate kernels directly on
+device without invoking a Torch reference during GPU execution. Whenever a Torch/Python
+reference is used in the companion compare batches ([tilelang-examples-001](../tilelang-examples-001/README.md)
+and [tilelang-examples-triton-001](../tilelang-examples-triton-001/README.md)) or offline
+judges via `cases.torch_reference` in [cases.py](../tilelang-examples-001/cases.py), that
+reference is a **PyTorch/Python re-implementation of each kernel's specification** and is
+**not** mechanically derived from Lean.
+
+Every K-L.2 kernel pair in this batch has a concrete closed Lean output-value witness in
+[elementwise/Check.lean](../../../../bench/tilelang/examples/elementwise/Check.lean) that is
+checked against `cases.torch_reference` in committed CPU unit tests
+([test_tilelang_examples.py](../tilelang-examples-001/test_tilelang_examples.py) and
+[test_tilelang_examples_agree.py](test_tilelang_examples_agree.py)):
+
+- **`VectorAdd` (`vector_add`, `vector_add_commuted`, `vector_add_tiled`, `vector_add_tiled_commuted`):**
+  [elementwise/Check.lean](../../../../bench/tilelang/examples/elementwise/Check.lean)`#L65-L66,L100-L112`
+  (`witness_vector_add_reversed`: `[10, 1, -4] + [5, 3, 4] = [15, 4, 0]`) and `L131-L132,L172-L184`
+  (`witness_vector_add_tiled_reversed`: `[1, 2, 3, 4] + [10, 20, 30, 40] -> Out[0]=11, Out[3]=44`);
+  symbolic spec [elementwise/Correct.lean](../../../../bench/tilelang/examples/elementwise/Correct.lean)`#L72,L533,L556`.
+- **`FusedSiLU` (`fused_silu` vs 3-launch `unfused_silu`):**
+  [elementwise/Check.lean](../../../../bench/tilelang/examples/elementwise/Check.lean)`#L216-L218,L271-L284`
+  (`witness_fused_silu_reversed`: `X=[0, 1], Gate=[2, 1], Residual=[5, 2] -> Out=[5, 2 + sigmoid(1)]`);
+  symbolic spec [elementwise/Correct.lean](../../../../bench/tilelang/examples/elementwise/Correct.lean)`#L75-L76,L1490,L1530`.
+- **`FusedSwiglu` (`fused_swiglu` vs 2-launch `unfused_swiglu`):**
+  [elementwise/Check.lean](../../../../bench/tilelang/examples/elementwise/Check.lean)`#L339-L340,L413-L431`
+  (`witness_fused_swiglu_tail_reversed`: `M=4, N=3, X=[0, 1, 2], Y=[7, 2, -3] -> Out[0..2]=[0, sigmoid(1)*2, 2*sigmoid(2)*(-3)]`,
+  untouched tail `Out[3]=99`); symbolic spec
+  [elementwise/Correct.lean](../../../../bench/tilelang/examples/elementwise/Correct.lean)`#L79-L80,L2493,L2526`.
+
 ## Reproduction and offline judging
 
 Run from the repository root (CPU-only, no GPU required):

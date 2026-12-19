@@ -34,6 +34,7 @@ TR_RUNNER = _load_local("test_tr_ex_runner", HERE / "runner.py")
 TR_JUDGE = _load_local("test_tr_ex_judge", HERE / "judge.py")
 TL_DIR = HERE.parent / TR_RUNNER.PAIRED_TILELANG_BATCH_ID
 TL_RUNNER = _load_local("test_tl_ex_runner_for_tr", TL_DIR / "runner.py")
+TL_TEST = _load_local("test_tl_ex_helpers_for_tr", TL_DIR / "test_tilelang_examples.py")
 CASES = TR_RUNNER.CASES
 
 SHA_TR = "a" * 40
@@ -522,6 +523,261 @@ class TritonCounterpartAndCrossFrontendTest(unittest.TestCase):
             self.assertEqual(rows["families/rotary_transform/fixed_normal"]["classification"], "reference_drift")
             self.assertEqual(rows["families/matmul_triton1/normal"]["classification"], "tilelang_compile_rejected")
             self.assertEqual(rows["elementwise/fused_silu/normal"]["classification"], "triton_failed")
+
+    def test_triton_reference_matches_lean_value_witnesses(self):
+        """Verify `TR_RUNNER.reference` (via `cases.torch_reference`) reproduces landed Lean witnesses."""
+        import math
+
+        numeric_torch = TL_TEST.make_numeric_torch()
+
+        def _run_ref(op: str, params: dict, inputs: dict, shape: tuple[int, ...], dtype: str):
+            out = TL_TEST.NumericTensor([0] * tensorfile.count(shape), shape, dtype)
+            with patch.dict(sys.modules, {"torch": numeric_torch}):
+                CASES.torch_reference(inputs, {"out": out}, {"op": op, "params": params})
+            return out.tolist()
+
+        # Verify TR_RUNNER.reference delegates directly to CASES.torch_reference.
+        vec_test = self.tr_by_id["elementwise/vector_add/normal"]
+        out_via_runner = TL_TEST.NumericTensor([0.0] * 3, (3,), "float32")
+        with patch.dict(sys.modules, {"torch": numeric_torch}):
+            TR_RUNNER.reference(
+                {
+                    "x": TL_TEST.NumericTensor([10.0, 1.0, -4.0]),
+                    "y": TL_TEST.NumericTensor([5.0, 3.0, 4.0]),
+                },
+                {"out": out_via_runner},
+                vec_test["launch"],
+            )
+        # K-L.2 VectorAdd: bench/tilelang/examples/elementwise/Check.lean:65-66,100-112
+        self.assertEqual(out_via_runner.tolist(), [15.0, 4.0, 0.0])
+
+        # K-L.2 FusedSiLU: bench/tilelang/examples/elementwise/Check.lean:216-218,271-284
+        sig1 = 1.0 / (1.0 + math.exp(-1.0))
+        self.assertEqual(
+            _run_ref(
+                "fused_silu",
+                {"n": 2},
+                {
+                    "x": TL_TEST.NumericTensor([0.0, 1.0]),
+                    "gate": TL_TEST.NumericTensor([2.0, 1.0]),
+                    "residual": TL_TEST.NumericTensor([5.0, 2.0]),
+                },
+                (2,),
+                "bfloat16",
+            ),
+            [5.0, TL_TEST._to_bf16(2.0 + sig1)],
+        )
+
+        # K-L.2 FusedSwiglu: bench/tilelang/examples/elementwise/Check.lean:339-340,413-431
+        sig2 = 1.0 / (1.0 + math.exp(-2.0))
+        self.assertEqual(
+            _run_ref(
+                "fused_swiglu",
+                {"m": 4, "n": 3},
+                {
+                    "x": TL_TEST.NumericTensor([0.0, 1.0, 2.0]),
+                    "y": TL_TEST.NumericTensor([7.0, 2.0, -3.0]),
+                },
+                (3,),
+                "bfloat16",
+            ),
+            [
+                0.0,
+                TL_TEST._to_bf16(TL_TEST._to_bf16(1.0 * sig1) * 2.0),
+                TL_TEST._to_bf16(TL_TEST._to_bf16(2.0 * sig2) * (-3.0)),
+            ],
+        )
+
+        # K-L.6 A2 softmax_triton3: bench/tilelang/examples/families/SoftmaxExecution.lean:448-469
+        self.assertEqual(
+            _run_ref(
+                "family_softmax_triton3",
+                {"rows": 1, "n": 2, "masked": True},
+                {
+                    "x": TL_TEST.NumericTensor([[0.0, 1.0]]),
+                    "mask": TL_TEST.NumericTensor([[0.0, -1.0]]),
+                },
+                (1, 2),
+                "float32",
+            ),
+            [[0.5, 0.5]],
+        )
+
+        # K-L.6 C1 attention_fwd_triton2: bench/tilelang/examples/families/AttentionExecution.lean:404-411
+        v_tail = [65.0 if j == 64 else 0.0 for j in range(65) for _ in range(96)]
+        got_attn = _run_ref(
+            "family_attention_fwd_triton2",
+            {"z": 1, "h": 1, "n": 65, "d": 96},
+            {
+                "q": TL_TEST.NumericTensor([0.0] * (65 * 96), (1, 1, 65, 96), "float32"),
+                "k": TL_TEST.NumericTensor([1.0] * (65 * 96), (1, 1, 65, 96), "float32"),
+                "v": TL_TEST.NumericTensor(v_tail, (1, 1, 65, 96), "float32"),
+                "qs": TL_TEST.NumericTensor([[[1.0]]], dtype="float32"),
+                "ks": TL_TEST.NumericTensor([[[1.0, 1.0]]], dtype="float32"),
+            },
+            (1, 1, 65, 96),
+            "bfloat16",
+        )
+        self.assertEqual(got_attn[0][0][64][95], 1.0)
+
+        # K-L.6 C2 rotary_transform: bench/tilelang/examples/families/RotaryExecution.lean:450-478
+        self.assertEqual(
+            _run_ref(
+                "family_rotary_transform",
+                {
+                    "batch": 1,
+                    "tokens": 1,
+                    "heads": 1,
+                    "d": 5,
+                    "half": 2,
+                    "rows": 1,
+                    "fixed": 1,
+                    "shift": 0,
+                    "varlen": False,
+                    "per_batch": False,
+                    "interleaved": True,
+                    "conjugate": True,
+                },
+                {
+                    "x": TL_TEST.NumericTensor([[[[1.0, 2.0, 3.0, 4.0, 5.0]]]], dtype="float32"),
+                    "cos": TL_TEST.NumericTensor([[0.0, 0.0]], dtype="float32"),
+                    "sin": TL_TEST.NumericTensor([[1.0, 1.0]], dtype="float32"),
+                },
+                (1, 1, 1, 5),
+                "float32",
+            ),
+            [[[[2.0, -1.0, 4.0, -3.0, 5.0]]]],
+        )
+
+        # Stated boundaries (symbolic Lean specs only in bench/tilelang/examples/families/Bindings.lean):
+        # A1: Bindings.lean:16-30; B1: Bindings.lean:40-53; B2: Bindings.lean:55-64
+        self.assertEqual(
+            _run_ref(
+                "family_vector_addition",
+                {"n": 3},
+                {
+                    "x": TL_TEST.NumericTensor([10.0, 1.0, -4.0]),
+                    "y": TL_TEST.NumericTensor([5.0, 3.0, 4.0]),
+                },
+                (3,),
+                "float32",
+            ),
+            [15.0, 4.0, 0.0],
+        )
+        self.assertEqual(
+            _run_ref(
+                "family_matmul_triton1",
+                {"m": 2, "n": 2, "k": 2},
+                {
+                    "x": TL_TEST.NumericTensor([[1.0, 2.0], [3.0, 4.0]]),
+                    "y": TL_TEST.NumericTensor([[5.0, 6.0], [7.0, 8.0]]),
+                },
+                (2, 2),
+                "float32",
+            ),
+            [[19.0, 22.0], [43.0, 50.0]],
+        )
+        self.assertEqual(
+            _run_ref(
+                "family_matrix_transpose",
+                {"m": 2, "d": 3},
+                {"x": TL_TEST.NumericTensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype="float16")},
+                (3, 2),
+                "float16",
+            ),
+            [[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]],
+        )
+
+    def test_forbidden_outcome_every_entry_standalone_and_cross_frontend(self):
+        """Injecting a wrong output value into every one of the 28 tests fails both judges."""
+        with TemporaryDirectory() as tmp:
+            tr_raw = Path(tmp) / "triton"
+            tl_raw = Path(tmp) / "tilelang"
+            self._build_compare_bundle(self.tr_batch, tr_raw, SHA_TR, {"triton": "3.5.1"})
+            self._build_compare_bundle(
+                self.tl_batch,
+                tl_raw,
+                SHA_TL,
+                {"tilelang": "0.1+git35850c0"},
+                compile_tag=TL_RUNNER.COMPILE_ERROR_TAG,
+            )
+
+            self.assertTrue(TR_JUDGE.judge_triton(tr_raw, SHA_TR)["all_passed"])
+            self.assertTrue(TR_JUDGE.judge_cross_frontend(tr_raw, SHA_TR, tl_raw, SHA_TL)["all_agreed"])
+            self.assertEqual(len(self.tr_batch["tests"]), 28)
+
+            checked = 0
+            # Baseline already validated unmocked build_batch(); reuse verified manifests across the 28-entry loop.
+            with (
+                patch.object(TR_JUDGE.TRITON_RUNNER, "build_batch", return_value=self.tr_batch),
+                patch.object(TR_JUDGE.TILELANG_RUNNER, "build_batch", return_value=self.tl_batch),
+            ):
+                for test in self.tr_batch["tests"]:
+                    tid = test["id"]
+                    out_spec, = test["outputs"]
+                    bad_tensor = tensorfile.Tensor(
+                        out_spec["dtype"],
+                        tuple(out_spec["shape"]),
+                        _pack_constant(out_spec["dtype"], out_spec["shape"], 9.0),
+                    )
+
+                    # 1) Standalone Triton compare + cross-front-end triton_failed path
+                    tr_out_path = tr_raw / tid / "out/out.tensor"
+                    tr_meta_path = tr_raw / tid / "meta.json"
+                    orig_tr_bytes = tr_out_path.read_bytes()
+                    orig_tr_meta = tr_meta_path.read_text(encoding="utf-8")
+                    try:
+                        bad_digest = tensorfile.write(tr_out_path, bad_tensor)
+                        meta = json.loads(orig_tr_meta)
+                        meta["outputs"]["out/out.tensor"] = bad_digest
+                        write_json(tr_meta_path, meta)
+
+                        with self.subTest(mode="standalone", case=tid):
+                            report = TR_JUDGE.judge_triton(tr_raw, SHA_TR)
+                            self.assertFalse(report["all_passed"])
+                            row = next(r for r in report["rows"] if r["id"] == tid)
+                            self.assertFalse(row["vs_torch"]["passed"])
+                            self.assertEqual(row["classification"], "numerical_mismatch")
+                            self.assertNotIn(row["classification"], TR_JUDGE.PASSING_CLASSIFICATIONS)
+
+                        with self.subTest(mode="cross_frontend_triton_bad", case=tid):
+                            pair_report = TR_JUDGE.judge_cross_frontend(tr_raw, SHA_TR, tl_raw, SHA_TL)
+                            self.assertFalse(pair_report["all_agreed"])
+                            pair_row = next(r for r in pair_report["rows"] if r["id"] == tid)
+                            self.assertEqual(pair_row["classification"], "triton_failed")
+                            self.assertFalse(pair_row["triton"]["vs_torch"]["passed"])
+                    finally:
+                        tr_out_path.write_bytes(orig_tr_bytes)
+                        tr_meta_path.write_text(orig_tr_meta, encoding="utf-8")
+
+                    # 2) Cross-front-end TileLang candidate mismatch path
+                    tl_out_path = tl_raw / tid / "out/out.tensor"
+                    tl_meta_path = tl_raw / tid / "meta.json"
+                    orig_tl_bytes = tl_out_path.read_bytes()
+                    orig_tl_meta = tl_meta_path.read_text(encoding="utf-8")
+                    try:
+                        bad_digest = tensorfile.write(tl_out_path, bad_tensor)
+                        meta = json.loads(orig_tl_meta)
+                        meta["outputs"]["out/out.tensor"] = bad_digest
+                        write_json(tl_meta_path, meta)
+
+                        with self.subTest(mode="cross_frontend_tilelang_bad", case=tid):
+                            pair_report = TR_JUDGE.judge_cross_frontend(tr_raw, SHA_TR, tl_raw, SHA_TL)
+                            self.assertFalse(pair_report["all_agreed"])
+                            pair_row = next(r for r in pair_report["rows"] if r["id"] == tid)
+                            self.assertFalse(pair_row["tilelang_vs_triton"]["passed"])
+                            self.assertEqual(pair_row["classification"], "numerical_mismatch")
+                            self.assertNotIn(
+                                pair_row["classification"],
+                                ("agree_bit_identical", "agree_within_tolerance"),
+                            )
+                    finally:
+                        tl_out_path.write_bytes(orig_tl_bytes)
+                        tl_meta_path.write_text(orig_tl_meta, encoding="utf-8")
+
+                    checked += 1
+
+            self.assertEqual(checked, 28)
 
 
 if __name__ == "__main__":

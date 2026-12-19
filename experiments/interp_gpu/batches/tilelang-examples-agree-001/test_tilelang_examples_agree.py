@@ -224,6 +224,130 @@ class TileLangExamplesAgreeTest(unittest.TestCase):
             )
             self.assertEqual(bad.returncode, 2)
 
+    def test_kl2_lean_value_witnesses_for_agreed_pairs(self):
+        """Tie all 3 K-L.2 families in this agree batch to their concrete Lean value witnesses."""
+        numeric_torch = TL_TEST.make_numeric_torch()
+
+        def _run_ref(op: str, params: dict, inputs: dict, shape: tuple[int, ...], dtype: str):
+            out = TL_TEST.NumericTensor([0] * tensorfile.count(shape), shape, dtype)
+            with patch.dict(sys.modules, {"torch": numeric_torch}):
+                CASES.torch_reference(inputs, {"out": out}, {"op": op, "params": params})
+            return out.tolist()
+
+        # VectorAdd: bench/tilelang/examples/elementwise/Check.lean:65-66,100-112 & 131-132,172-184
+        for op in ("vector_add", "vector_add_commuted"):
+            self.assertEqual(
+                _run_ref(
+                    op,
+                    {"n": 3},
+                    {
+                        "x": TL_TEST.NumericTensor([10.0, 1.0, -4.0]),
+                        "y": TL_TEST.NumericTensor([5.0, 3.0, 4.0]),
+                    },
+                    (3,),
+                    "float32",
+                ),
+                [15.0, 4.0, 0.0],
+                op,
+            )
+        for op in ("vector_add_tiled", "vector_add_tiled_commuted"):
+            self.assertEqual(
+                _run_ref(
+                    op,
+                    {"n": 4, "block": 4},
+                    {
+                        "x": TL_TEST.NumericTensor([1.0, 2.0, 3.0, 4.0]),
+                        "y": TL_TEST.NumericTensor([10.0, 20.0, 30.0, 40.0]),
+                    },
+                    (4,),
+                    "float32",
+                ),
+                [11.0, 22.0, 33.0, 44.0],
+                op,
+            )
+
+        # FusedSiLU: bench/tilelang/examples/elementwise/Check.lean:216-218,271-284
+        import math
+
+        sig1 = 1.0 / (1.0 + math.exp(-1.0))
+        expected_silu_1 = TL_TEST._to_bf16(2.0 + sig1)
+        for op in ("fused_silu", "unfused_silu"):
+            self.assertEqual(
+                _run_ref(
+                    op,
+                    {"n": 2},
+                    {
+                        "x": TL_TEST.NumericTensor([0.0, 1.0]),
+                        "gate": TL_TEST.NumericTensor([2.0, 1.0]),
+                        "residual": TL_TEST.NumericTensor([5.0, 2.0]),
+                    },
+                    (2,),
+                    "bfloat16",
+                ),
+                [5.0, expected_silu_1],
+                op,
+            )
+
+        # FusedSwiglu: bench/tilelang/examples/elementwise/Check.lean:339-340,413-431
+        sig2 = 1.0 / (1.0 + math.exp(-2.0))
+        expected_sw1 = TL_TEST._to_bf16(TL_TEST._to_bf16(1.0 * sig1) * 2.0)
+        expected_sw2 = TL_TEST._to_bf16(TL_TEST._to_bf16(2.0 * sig2) * (-3.0))
+        for op in ("fused_swiglu", "unfused_swiglu"):
+            self.assertEqual(
+                _run_ref(
+                    op,
+                    {"m": 4, "n": 3},
+                    {
+                        "x": TL_TEST.NumericTensor([0.0, 1.0, 2.0]),
+                        "y": TL_TEST.NumericTensor([7.0, 2.0, -3.0]),
+                    },
+                    (3,),
+                    "bfloat16",
+                ),
+                [0.0, expected_sw1, expected_sw2],
+                op,
+            )
+
+    def test_forbidden_outcome_every_pair_rejected_by_judge(self):
+        """Injecting a mismatched candidate value into each of the 7 pairs fails the judge."""
+        with TemporaryDirectory() as tmp:
+            raw = Path(tmp)
+            self._build_agree_bundle(raw)
+            baseline = AGREE_JUDGE.judge(raw, SHA)
+            self.assertTrue(baseline["passed"])
+            self.assertEqual(len(self.batch["tests"]), 7)
+
+            checked = 0
+            for test in self.batch["tests"]:
+                tid = test["id"]
+                out_spec, = test["outputs"]
+                test_dir = raw / tid
+                cand_path = test_dir / "candidate/out.tensor"
+                meta_path = test_dir / "meta.json"
+                orig_cand_bytes = cand_path.read_bytes()
+                orig_meta_text = meta_path.read_text(encoding="utf-8")
+                try:
+                    bad_tensor = tensorfile.Tensor(
+                        out_spec["dtype"],
+                        tuple(out_spec["shape"]),
+                        _pack_constant(out_spec["dtype"], out_spec["shape"], 5.0),
+                    )
+                    bad_digest = tensorfile.write(cand_path, bad_tensor)
+                    meta = json.loads(orig_meta_text)
+                    meta["outputs"]["candidate/out.tensor"] = bad_digest
+                    write_json(meta_path, meta)
+
+                    with self.subTest(pair=tid):
+                        report = AGREE_JUDGE.judge(raw, SHA)
+                        self.assertFalse(report["passed"])
+                        row = next(r for r in report["rows"] if r["test"] == tid)
+                        self.assertFalse(row["passed"])
+                    checked += 1
+                finally:
+                    cand_path.write_bytes(orig_cand_bytes)
+                    meta_path.write_text(orig_meta_text, encoding="utf-8")
+            self.assertEqual(checked, 7)
+
 
 if __name__ == "__main__":
     unittest.main()
