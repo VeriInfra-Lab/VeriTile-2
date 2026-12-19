@@ -88,6 +88,8 @@ configuration. Package versions alone cannot establish which device code ran.
 
 **Host-loop fusion and synthetic stream cells (DL-34, [#1314](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1314)).** Where a model fuses host launch loops into CTA program order or represents CUDA stream ordering by synthetic private bookkeeping cells (including K12–K14, K17–K21, D1, and D3), the theorem or model covers only that modeled schedule and does not verify the host Python loop or CUDA stream runtime.
 
+**General normalization refuted ([#53](https://github.com/VeriInfra-Lab/VeriTile-2/issues/53), [#54](https://github.com/VeriInfra-Lab/VeriTile-2/issues/54)).** The general normalization lemma of S4.7 (C3, part 1), that every complete schedule of a `SoundLaunch` and `DetRaceFree` launch can be rearranged into a canonical schedule by swaps of independent adjacent steps, is refuted by counterexamples. `no_normal_form` gives a sound, `DetRaceFree` launch whose two complete schedules have no common target under the staged `NormalizesTo`, and `sets_drf_not_det` gives a `DRF` launch with an unordered race between two relaxed system-scope SETs of one word ([PR #2267](https://github.com/VeriInfra-Lab/VeriTile-2/pull/2267)). The lemma is therefore not an open or unfinished item. Only the conditional `normalize_of_decreasing_swap` remains, which requires the protocol to supply a decreasing swap for every noncanonical complete schedule. No row of this ledger relies on the general lemma: the distributed rows are proved per kernel or per cell, not through C3.
+
 ## Summary
 
 The [visibility summary](#reading-platform-evidence-for-the-distributed-rows)
