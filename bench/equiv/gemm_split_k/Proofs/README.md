@@ -68,10 +68,10 @@ The last command compares the three bodies and call signatures, checks that
 removing the RMW breaks correspondence, regenerates all six input hashes and
 checks that returning only initialized zeros fails on each shape.
 
-## GPU agreement pending (#260)
+## GPU agreement pending (#251)
 
-The [protocol-v1 request](../v3-split-k-001/batch.json) prepares one pair for
-each of 1×1, 3×5 and 32×17, with K = 4. It disables FP fusion. The coordinator
+The [protocol-v1 request](../../../../experiments/interp_gpu/batches/v3-split-k-001/batch.json) prepares one pair for
+each of 1×1, 3×5 and 32×17, with K = 4. It disables FP fusion. Both harnesses zero C before launching. We predict all 560 cells will agree with their peers and the CPU dot products within the repository tolerance `0.01 + 0.01 * abs(reference)`. Atomic accumulation can round differently from left-to-right addition. Bit identity is diagnostic only. The coordinator
 announces the merged request and evaluates the returned bundle with
 
 ```bash

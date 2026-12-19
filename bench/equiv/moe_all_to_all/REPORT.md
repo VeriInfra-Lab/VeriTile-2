@@ -1,0 +1,37 @@
+# Multi-Rank Cross-Frontend Equivalence: Triton-Distributed D1 ≡ TileScale `all_to_all_single_2d` (`#194`, K-M.15)
+
+This directory proves multi-rank equivalence between the repaired Triton-distributed MoE D1 all-to-all launch ([bench/dist/moe/all_to_all_single_2d/Contract.lean](../../dist/moe/all_to_all_single_2d/Contract.lean), signed `single_call_correct`, `#182`/`#1331`) and the TileScale `all_to_all_single_2d` launch ([bench/tilelang/moe/all_to_all_single_2d_proof/Correct.lean](../../tilelang/moe/all_to_all_single_2d_proof/Correct.lean), `#193`/`#194`) against the shared signed S7 `AllToAllV` specification ([VeriTile/Dist/Spec/AllToAll.lean](../../../VeriTile/Dist/Spec/AllToAll.lean)), using both signed V0.1 `VeriTile.Equiv.DistEquiv` ([VeriTile/Equiv/Judgment.lean](../../../VeriTile/Equiv/Judgment.lean)) and V2.2 `VeriTile.Equiv.DistCrossFrontendEquiv` ([VeriTile/Equiv/CrossFrontendSegments.lean](../../../VeriTile/Equiv/CrossFrontendSegments.lean)).
+
+- **Symbolic multi-rank equivalence & V2.2 adapters:** [Equiv.lean](Equiv.lean)
+- **Negative controls (wait-removed and misrouted TileScale ≢ Triton-distributed D1):** [Negative.lean](Negative.lean)
+- **Concrete 2-rank & 3-rank positive and negative checks:** [Check.lean](Check.lean)
+
+## Shared specification and observable memory
+
+Both frontends exchange variable-length 2-D BF16 row slices across `W` ranks with slot capacity `M`, width `H > 0`, and split matrix `count : Fin W → Fin W → Nat` (`FitsCapacity : ∀ s d, count s d ≤ M`):
+
+1. **Shared S7 layouts:** `slottedLayout` (`recv_buf[s * M + i, j]`) and `compactLayout` (`output[recvOffset d s + i, j]`) coincide identically between Triton-distributed D1 (`Layout.Params`) and TileScale (`Params`) via `toTSParams_slottedLayout`, `toTSParams_compactLayout`, and `tensor_eq`.
+2. **Shared observable addresses (`IsObservableAddr`):** every physical address whose region is outside the frontend-private synchronization/bookkeeping regions `{"sync_flags", "done_flags", "D1.mid.stream"}` — covering all `"output"` cells (both covered rows and untouched tails), all `"recv_buf"` cells, all `"send_buf"` cells, and any external sentinel regions across all `W` ranks.
+3. **Shared initial precondition (`SharedInit W init`):** requires Triton-distributed's private B3(b) markers `D1.mid.stream[0]` and TileScale's `sync_flags` / `done_flags` to start at `.of .nat 0`.
+
+## Main theorems
+
+| Module | Declaration | Summary | Trust assumptions |
+| --- | --- | --- | --- |
+| [Equiv.lean](Equiv.lean) | `post_observable_cell_eq` | Any completed D1 `SingleCallPost` state and TileScale `Post` state from the same `init` agree cell-for-cell on every `IsObservableAddr q`. | `none` |
+| [Equiv.lean](Equiv.lean) | `triton_tilescale_all_to_all_cell_equiv` | Pairwise complete-run agreement across all `W` ranks: identical `MemCell`s on all `IsObservableAddr q`, identical S7 `"output"` and `"recv_buf"` `RankTensor`s, and both satisfy signed S7 `AllToAllV` (`compactLayout` and `slottedLayout`). | `same_rank_current_stream_order`, `same_rank_stream_join_order` |
+| [Equiv.lean](Equiv.lean) | `triton_tilescale_all_to_all_distEquiv_of_respects` | Signed V0.1 `DistEquiv` between `SingleCallLaunch p w` and `TileScaleAllToAllSingle2D.launch (toTSParams p) w` from `init` for every observation respecting `IsObservableAddr`. | `same_rank_current_stream_order`, `same_rank_stream_join_order` |
+| [Equiv.lean](Equiv.lean) | `triton_tilescale_all_to_all_crossFrontendEquiv` | V2.2 `DistCrossFrontendEquiv tritonDistA2AProjection tileScaleA2AProjection` on `sharedObservableAddrs p` across all `W` ranks. | `same_rank_current_stream_order`, `same_rank_stream_join_order` |
+| [Equiv.lean](Equiv.lean) | `triton_tilescale_all_to_all_equiv_bundle` | Combined parametric bundle: `Safe`, `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` on both sides, V0.1 `DistEquiv` on `observeAllObservable` / `observeSharedCells` / `observeCoveredOutput` / `observeS7Tensors`, and V2.2 `DistCrossFrontendEquiv`. | `same_rank_current_stream_order`, `same_rank_stream_join_order` |
+| [Negative.lean](Negative.lean) | `triton_not_equiv_tilescale_noWait` | **Negative control 1 (wait-removed TileScale):** omitting `T.wait_eq(sync_flags[pid], 1, ...)` admits a complete run writing stale `0 ≠ 17` to rank 1's `output[0]`, refuting V0.1 `DistEquiv` and V2.2 `DistCrossFrontendEquiv` for arbitrary `w : CellWrites`. | `same_rank_current_stream_order`, `same_rank_stream_join_order` |
+| [Negative.lean](Negative.lean) | `triton_not_equiv_misrouted_tilescale` | **Negative control 2 (misrouted TileScale):** even when both launches are `Safe`, `DRF`, and `Completes`, misrouting rank 0's splits (`[[2, 1], [3, 0]]` vs `[[1, 2], [3, 0]]`) yields `23 ≠ 17` at rank 1's `output[0]`, refuting `DistEquiv` and `DistCrossFrontendEquiv`. | `same_rank_current_stream_order`, `same_rank_stream_join_order` |
+| [Check.lean](Check.lean) | `twoRank_triton_tilescale_equiv`, `threeRank_triton_tilescale_equiv`, `negative_wait_removed_witness`, `negative_misrouted_witness` | Concrete 2-rank (`W = 2, M = 3, H = 2`) and 3-rank (`W = 3, M = 2, H = 2`) equivalence witnesses with exact nonzero BF16 readbacks and exterior sentinel frames, plus concrete instantiations of both negative controls. | `same_rank_current_stream_order`, `same_rank_stream_join_order` |
+
+Every theorem passes `#axiomsClean` (standard Lean base `[propext, Quot.sound, Classical.choice]` only) and pins its exact `#print_trust_assumptions` output via `#guard_msgs`, with zero `open private`, zero staging imports, zero `sorry`/`axiom`/`native_decide`, and zero new `CountingEdge`s.
+
+## Honest boundaries, hypotheses, and non-claims
+
+- **Adequacy boundary (matching `VeriTile.Equiv.CrossFrontend`):** `tritonDistA2AFrontend` / `tritonDistA2AProjection` and `tileScaleA2AFrontend` / `tileScaleA2AProjection` define source completion by their respective S4 launches (adequacy by construction), comparing the lowered S4 distributed launches on shared multi-rank observable addresses; no unlowered Python or TIR execution semantics is claimed beyond each side's `check_sources.py`.
+- **Distinct memory reach and synchronization families:** Triton-distributed D1 executes at `reach = .ownRank` using NVSHMEM `putmem_nbi_block` + signed §5.9 `HostBarrier` (`nvshmem_barrier_all_on_stream()`) + B3(b) `CurrentStreamOrder` (`same_rank_current_stream_order` on `D1:184 → D1:188`, with `same_rank_stream_join_order` vacuous at `joins = []`; no claim on `NVSHMEMI_JOB_GPU_LDST` direct load/store runs per list `bh` option (ii)). TileScale executes at `reach = .global` using single-node CUDA IPC/VMM `T.put_block` + `sys`-scope release/acquire `T.st`/`T.wait_eq` (E-TS1, requiring A8 for cross-GPU system-scope atomics, targeting authored `all_to_all_single_2d_tilescale.py` at pin `71e71457` only — not `9ba8a605`, and not covered by `deepep_v1_calls_read_by_main_rows`).
+- **Private synchronization regions excluded from observation:** equivalence compares all non-private physical addresses (`IsObservableAddr`), excluding `"D1.mid.stream"` (Triton-distributed B3(b) marker) and `"sync_flags"` / `"done_flags"` (TileScale flag arrays).
+- **Abstracted launches & single-call scope:** both launches model `num_sm = W`, single call from `SharedInit`, CTA-level granularity (`copyAllSeg` on Triton-distributed D1; CTA-level A5(a) hand-written transcription on TileScale pending `#1606`), and dtype-erased BF16 cell copy (no floating-point arithmetic, no GPU agreement run).
