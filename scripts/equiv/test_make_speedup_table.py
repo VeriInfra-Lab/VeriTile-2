@@ -191,10 +191,10 @@ class MakeSpeedupTableTests(unittest.TestCase):
             self.assertIn('VeriTile.Bench.Equiv.GemmRsOverlap.gemm_rs_overlap_equiv', text1)
             self.assertIn('A24 (`t08_ring_wait_acquire`)', text1)
             self.assertEqual(text1.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
-            self.assertNotIn('× (measured configuration only)', text1)
+            self.assertIn('GPU agreement is `pair match only`', text1)
             self.assertIn('makes no claim beyond that configuration', text1)
 
-    def test_withholds_speedup_until_references_and_signoff_flag(self):
+    def test_always_withholds_speedup_with_or_without_references(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = _build_all_synthetic_bundles(root)
@@ -206,35 +206,30 @@ class MakeSpeedupTableTests(unittest.TestCase):
                 '--t08', str(paths['t08']),
                 '--request-commit', tv3.COMMIT,
             ]
-            # --allow-speedup without --references must fail.
-            buf = io.StringIO()
-            with contextlib.redirect_stderr(buf):
-                rc = mst.main([*base_argv, '--allow-speedup'])
-            self.assertEqual(rc, 2)
-            self.assertIn('--allow-speedup requires --references', buf.getvalue())
+            # Without --references: every Speedup cell is strictly withheld.
+            out_no_ref = root / 'no_ref.md'
+            self.assertEqual(mst.main([*base_argv, '--output', str(out_no_ref)]), 0)
+            text_no_ref = out_no_ref.read_text(encoding='utf-8')
+            self.assertEqual(text_no_ref.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
+            self.assertIn('GPU agreement is `pair match only`', text_no_ref)
 
-            # --references without --allow-speedup still keeps every speedup cell withheld.
-            out_withheld = root / 'withheld.md'
+            # With --references (all cases `agree`): Speedup cells STILL stay withheld
+            # and the Agreement boundary note updates dynamically from row data.
+            out_with_ref = root / 'with_ref.md'
             self.assertEqual(
-                mst.main([*base_argv, '--references', str(paths['references']), '--output', str(out_withheld)]),
+                mst.main([*base_argv, '--references', str(paths['references']), '--output', str(out_with_ref)]),
                 0,
             )
-            text_w = out_withheld.read_text(encoding='utf-8')
-            self.assertEqual(text_w.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
+            text_with_ref = out_with_ref.read_text(encoding='utf-8')
+            self.assertEqual(text_with_ref.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
+            self.assertIn('All pairs reached `agree` against the supplied interpreter references', text_with_ref)
+            self.assertNotIn('GPU agreement is `pair match only`', text_with_ref)
 
-            # Both --references and --allow-speedup unlock measured-only ratios.
-            out_unlocked = root / 'unlocked.md'
-            self.assertEqual(
-                mst.main([
-                    *base_argv,
-                    '--references', str(paths['references']),
-                    '--allow-speedup',
-                    '--output', str(out_unlocked),
-                ]),
-                0,
-            )
-            text_u = out_unlocked.read_text(encoding='utf-8')
-            self.assertEqual(text_u.count('× (measured configuration only)'), 3)
+            # No --allow-speedup flag exists.
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    mst.main([*base_argv, '--allow-speedup'])
+            self.assertEqual(cm.exception.code, 2)
 
     def test_rejects_missing_done_or_bad_commit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -277,7 +272,6 @@ class MakeSpeedupTableTests(unittest.TestCase):
 
         # Every pair's Speedup cell is strictly withheld; zero released ratios.
         self.assertEqual(text.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
-        self.assertNotIn('× (measured configuration only)', text)
 
 
 if __name__ == '__main__':

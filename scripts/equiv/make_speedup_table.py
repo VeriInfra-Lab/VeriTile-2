@@ -7,12 +7,10 @@ every supplied protocol-v1 (`v3-agree-001`, `v3-timing-001`, `v3-dist-001`) and
 protocol-2 (`v3-t07-timing-001`, `v3-t08-timing-001`) raw result bundle through
 `v3_judge.py`, and renders a deterministic Markdown results table.
 
-By default, every pair's Speedup cell is strictly:
-    withheld (owner sign-off on #258 pending)
-Ratios can only be unlocked when BOTH approved interpreter references (`--references`,
-producing `agree` on all three agreement cases of a pair) AND `--allow-speedup`
-(after owner sign-off on #258) are supplied. No claim is made beyond the measured
-configuration.
+This script never computes or emits a speedup ratio: every pair's Speedup cell is
+always `withheld (owner sign-off on #258 pending)`, even when `--references` is
+supplied. Ratio release belongs in a separate PR after the owner signs #258. No
+claim is made beyond the measured configuration.
 """
 from __future__ import annotations
 
@@ -188,13 +186,9 @@ def evaluate_bundles(
     request_commit: str | None = None,
     request_commits: dict[str, str | None] | None = None,
     results_commits: dict[str, str | None] | None = None,
-    allow_speedup: bool = False,
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, object]:
     """Validate raw V3 bundles and return structured per-pair results."""
-    if allow_speedup and references is None:
-        raise ValueError('--allow-speedup requires --references with approved interpreter outputs')
-
     plan = json.loads((repo_root / 'bench/equiv/speedup/manifest.json').read_text(encoding='utf-8'))
     cases = {c['id']: c for p in plan['pairs'] for c in p['cases']}
     req_commits = request_commits or {}
@@ -298,7 +292,6 @@ def evaluate_bundles(
 
         if timing_sides is None:
             median_cell = 'not run'
-            speedup_cell = WITHHELD_SPEEDUP
         else:
             o = timing_sides['original']
             c = timing_sides['candidate']
@@ -307,11 +300,7 @@ def evaluate_bundles(
                 f'(p25–p75 `{_ms(o["p25_s"])}–{_ms(o["p75_s"])}` / '
                 f'`{_ms(c["p25_s"])}–{_ms(c["p75_s"])}`)'
             )
-            if allow_speedup and all_agree_ref:
-                ratio = o['median_s'] / c['median_s']
-                speedup_cell = f'{ratio:.2f}× (measured configuration only)'
-            else:
-                speedup_cell = WITHHELD_SPEEDUP
+        speedup_cell = WITHHELD_SPEEDUP
 
         if all_agree_ref:
             agree_summary = f'agree ({len(case_verdicts)}/{len(case_verdicts)} cases)'
@@ -332,6 +321,8 @@ def evaluate_bundles(
             'timing_opt': timing_opt,
             'timed_case': timed_case,
             'case_verdicts': case_verdicts,
+            'all_agree_ref': all_agree_ref,
+            'all_pair_match': all_pair_match,
             'agree_summary': agree_summary,
             'timing_sides': timing_sides,
             'per_rank': per_rank,
@@ -344,7 +335,6 @@ def evaluate_bundles(
         'passed': passed,
         'pair_rows': pair_rows,
         'bundle_meta': bundle_meta,
-        'allow_speedup': allow_speedup,
         'has_references': references is not None,
     }
 
@@ -450,6 +440,34 @@ def render_markdown(data: dict[str, object]) -> str:
                 f'`{_ms(v38_c["p25_s"])}–{_ms(v38_c["p75_s"])} ms`)'
             )
 
+    if all(r['all_agree_ref'] for r in pair_rows):
+        agreement_status_text = (
+            'All pairs reached `agree` against the supplied interpreter references; '
+            'speedup ratios remain withheld pending owner sign-off on #258.'
+        )
+    elif all(r['all_pair_match'] and not r['all_agree_ref'] for r in pair_rows):
+        agreement_status_text = (
+            'GPU agreement is `pair match only` (original vs candidate on GPU; '
+            'no approved interpreter reference exists yet).'
+        )
+    else:
+        per_pair_agree = '; '.join(f'{r["id"]}: {r["agree_summary"]}' for r in pair_rows)
+        agreement_status_text = f'Per-pair agreement verdicts: {per_pair_agree}.'
+
+    with_assumptions = [r for r in pair_rows if r['assumptions']]
+    without_assumptions = [r for r in pair_rows if not r['assumptions']]
+    assumption_parts: list[str] = []
+    for r in with_assumptions:
+        short_thm = str(r['theorem']).rsplit('.', 1)[-1]
+        assumption_parts.append(
+            f'For {r["id"]}, `{short_thm}` explicitly requires trust assumption(s) {r["assumptions_cell"]}'
+        )
+    if without_assumptions:
+        ids_none = ' and '.join(str(r['id']) for r in without_assumptions)
+        verb = 'lists' if len(without_assumptions) == 1 else 'list'
+        assumption_parts.append(f'{ids_none} {verb} no trust assumptions (`none`)')
+    assumptions_summary = '; '.join(assumption_parts) + '.'
+
     lines.extend([
         '',
         '## Scope and measurement limits',
@@ -463,9 +481,7 @@ def render_markdown(data: dict[str, object]) -> str:
         '(`sm_90`) hardware. At these small problem sizes, host wall clock from dispatch through device synchronization is '
         f'likely dominated by launch, signaling, and synchronization overhead (protocol §4){v38_overlap_note}. No scaling, '
         'cross-GPU, or production performance claim is made.',
-        '- **Agreement boundary:** GPU agreement is `pair match only` (original vs candidate on GPU; no approved interpreter '
-        'reference exists yet). For V3.8, `gemm_rs_overlap_equiv` explicitly requires trust assumption A24 '
-        '(`t08_ring_wait_acquire`); V3.1 and V3.7 list no trust assumptions (`none`).',
+        f'- **Agreement boundary:** {agreement_status_text} {assumptions_summary}',
         '',
         '## Regeneration',
         '',
@@ -509,11 +525,6 @@ def build_parser() -> argparse.ArgumentParser:
             f'--{option}-results-commit',
             help=f'Optional 40-hex gpu-results commit for provenance of --{option}',
         )
-    parser.add_argument(
-        '--allow-speedup',
-        action='store_true',
-        help='Compute speedup ratios only when --references yields agree on all pair cases (after #258 sign-off)',
-    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--output', type=Path, help='Write generated Markdown table to this path')
     mode.add_argument('--check', type=Path, help='Verify generated Markdown matches this file byte-for-byte')
@@ -534,7 +545,6 @@ def main(argv: list[str] | None = None) -> int:
             request_commit=args['request_commit'],
             request_commits=req_commits,
             results_commits=res_commits,
-            allow_speedup=args['allow_speedup'],
         )
         rendered = render_markdown(data)
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as err:

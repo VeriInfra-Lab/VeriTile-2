@@ -39,7 +39,7 @@ GPU results are empirical evidence only and never define semantics. Every timing
 
 - **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)` until approved interpreter references produce `agree` verdicts on all agreement cases and the owner signs off on [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and [GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).
 - **Measured configuration only:** Medians and interquartile ranges (p25–p75) are computed strictly from the 51 measured host wall-clock repetitions (after 10 warm-ups, original then candidate) on single-node NVIDIA H800 PCIe (`sm_90`) hardware. At these small problem sizes, host wall clock from dispatch through device synchronization is likely dominated by launch, signaling, and synchronization overhead (protocol §4), and for V3.8 the original and candidate interquartile ranges overlap (`0.30454–0.30896` vs `0.30629–0.31015 ms`). No scaling, cross-GPU, or production performance claim is made.
-- **Agreement boundary:** GPU agreement is `pair match only` (original vs candidate on GPU; no approved interpreter reference exists yet). For V3.8, `gemm_rs_overlap_equiv` explicitly requires trust assumption A24 (`t08_ring_wait_acquire`); V3.1 and V3.7 list no trust assumptions (`none`).
+- **Agreement boundary:** GPU agreement is `pair match only` (original vs candidate on GPU; no approved interpreter reference exists yet). For V3.8, `gemm_rs_overlap_equiv` explicitly requires trust assumption(s) A24 (`t08_ring_wait_acquire`); V3.1 and V3.7 list no trust assumptions (`none`).
 
 ## Regeneration
 
