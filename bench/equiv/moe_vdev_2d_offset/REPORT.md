@@ -39,4 +39,4 @@ All three controls are proved in [Negative.lean](Negative.lean) against `d2Launc
   ```text
   none
   ```
-- **Scope limits:** Inherits the shared D2/TileScale modeling scope (`MAJOR_ALIGN ≤ 1`, `has_input_off = true`, `num_pid = 2` CTAs per rank, single call from cleared flags under `JointPre`, row-level token cells, no GPU execution claim).
+- **Scope limits:** Inherits the shared D2/TileScale modeling scope (`MAJOR_ALIGN ≤ 1`, `has_input_off = true`, `num_pid = 2` CTAs per rank, single call from cleared flags under `JointPre`, row-level token cells, no GPU execution claim), including the **DL-31 / A14** boundary on the TileScale side (hand-written CTA-level transcription collapsing thread-strided exchange, `if tx == peer:` + `T.sync_threads()`, and `if tx == 0:` grid barrier into one agent per CTA).

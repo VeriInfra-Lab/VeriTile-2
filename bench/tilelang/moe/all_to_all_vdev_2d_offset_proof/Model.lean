@@ -21,16 +21,25 @@ Key features:
    `source_offset`, and `local_split_offset` from memory and uses those loaded values to issue
    W1 plain per-row `T.get_block` loads/stores (`send_data` → `recv_data`); Phase 4 Loop 2
    (`cw` repair) loads `local_split_offset` and writes back into `source_offset`.
-2. **Exact `#284` TileScale primitive lowerings:** every synchronization and transfer emission
-   matches the §5.5 lowering theorems in `bench/tilelang/moe/all_to_all_vdev_2d_offset/Kernels.lean`
-   (`T.st` `"gpu"`/`"weak"`, `T.st` `"sys"`/`"release"`, `T.wait_eq` `"sys"`/`"acquire"`,
-   `T.atom_add` `"gpu"`/`"release"`, `T.wait_eq` `"gpu"`/`"acquire"`, `T.get_block` plain
-   load+store). Uses `reach := .global`, zero `CountingEdge`s, and zero `.initiate` transfers.
+2. **Exact `#284` TileScale primitive lowerings:** `tsStepNext_matches_284_lowerings` proves
+   that every communication and synchronization emission of `tsStepNext` (`exStoreSplit`,
+   `exStoreOff`, `metaRel`, `metaWait`, `gridArr0`, `gridWait0`, `gridArr1`, `gridWait1`,
+   `compRel`, `compWait`, `pullRowLoad`, `pullRowStore`) matches the §5.5 lowering theorems in
+   `bench/tilelang/moe/all_to_all_vdev_2d_offset/Kernels.lean` (`T.st` `"gpu"`/`"weak"`,
+   `T.st` `"sys"`/`"release"`, `T.wait_eq` `"sys"`/`"acquire"`, `T.atom_add` `"gpu"`/`"release"`,
+   `T.wait_eq` `"gpu"`/`"acquire"`, `T.get_block` plain load+store). Uses `reach := .global`,
+   zero `CountingEdge`s, and zero `.initiate` transfers.
 3. **Configurable negative-control switches (`TSSyncConfig`):** supports both `skipMetaWait`
    (CTA 0 reads `out_splits`/`source_offset` before `meta_flags` `T.wait_eq`) and
    `skipGridWait0` (CTA 1 reads `local_split_offset` before `grid_barrier[0]` `T.wait_eq`).
 4. **Unconditional `SoundLaunch` (`tsLaunch_sound`)** for every `W`, `P : Params W`,
    `cfg : TSSyncConfig`, and `w : CellWrites`.
+5. **Source-reading boundary (DL-31, A14):** `tsLaunchCfg` is a hand-written CTA-level S4 model
+   (one agent per CTA `(r, pid)`). Representing `all_to_all_vdev_2d_offset.py` therefore rests on
+   **DL-31** (hand-written transcription while `#1606` TileScale admission is deferred) and
+   **A14** (collapsing the authored source's thread-strided exchange `idx = step * threads + tx`,
+   per-peer `if tx == peer:` signal/wait guarded by `T.sync_threads()`, and `if tx == 0:` grid
+   barrier into one CTA agent per `(r, pid)`).
 -/
 
 namespace VeriTile.Bench.TileScale.AllToAllVdev2DOffsetProof
@@ -363,8 +372,10 @@ def TSPost {W : Nat} (P : Params W) (init : DistState) (final : Config TSPC) : P
 
 /-! ## 4. Direct tie to `#284` TileScale primitive lowering theorems (`Kernels.lean`) -/
 
-/-- Every communication and synchronization emission of `tsStepNext` matches the exact
-`Scale.Mem` / `Scale.Comm` lowering proved in `#284` (`Kernels.lean`). -/
+/-- Every communication and synchronization emission of `tsStepNext` (`exStoreSplit`,
+`exStoreOff`, `metaRel`, `metaWait`, `gridArr0`, `gridWait0`, `gridArr1`, `gridWait1`,
+`compRel`, `compWait`, `pullRowLoad`, `pullRowStore`) matches the exact `Scale.Mem` /
+`Scale.Comm` / `Rows.TileScale.«get_block»` lowering proved in `#284` (`Kernels.lean`). -/
 theorem tsStepNext_matches_284_lowerings {W : Nat} (P : Params W) (cfg : TSSyncConfig)
     (r : Fin W) (pid : Fin 2) (x : VeriTile.Dist.Primitive.Args) :
     (∀ idx sVal oVal,
@@ -373,29 +384,92 @@ theorem tsStepNext_matches_284_lowerings {W : Nat} (P : Params W) (cfg : TSSyncC
           .store (.of .nat sVal)⟩ [] (fun _ => .exStoreOff idx oVal) ∧
       VeriTile.TileLang.Scale.Mem.lower apiPin .st "gpu" "weak"
         { x with cells := [outSplitsCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx)] } =
-        some (.lanes [[.access .store (outSplitsCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx)) .plain]])) ∧
+        some (.lanes [[.access .store (outSplitsCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx)) .plain]]) ∧
+      tsStepNext P cfg r pid (.exStoreOff idx oVal) =
+        .emitGroup ⟨cta r pid, .access .store (srcOffCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx)) .plain,
+          .store (.of .nat oVal)⟩ []
+          (fun _ => if idx + 1 < P.nsplits then .exLoadSplit (idx + 1) else .metaRel 0) ∧
+      VeriTile.TileLang.Scale.Mem.lower apiPin .st "gpu" "weak"
+        { x with cells := [srcOffCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx)] } =
+        some (.lanes [[.access .store (srcOffCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx)) .plain]])) ∧
     (∀ peer,
+      tsStepNext P cfg r pid (.metaRel peer) =
+        .emitGroup ⟨cta r pid, .access .store (metaFlagCell peer r.val) (.atomic .sys .release),
+          .store (.of .nat 1)⟩ []
+          (fun _ => if peer + 1 < W then .metaRel (peer + 1) else if cfg.metaWait then .metaWait 0 else afterMetaPhase P) ∧
       VeriTile.TileLang.Scale.Mem.lower apiPin .st "sys" "release"
         { x with cells := [metaFlagCell peer r.val] } =
         some (.lanes [[.access .store (metaFlagCell peer r.val) (.atomic .sys .release)]]) ∧
+      tsStepNext P cfg r pid (.metaWait peer) =
+        .emitGroup ⟨cta r pid, .wait (.word (metaFlagCell r.val peer)) .eq 1 (.atomic .sys .acquire),
+          .noValue⟩ []
+          (fun _ => if peer + 1 < W then .metaWait (peer + 1) else afterMetaPhase P) ∧
       VeriTile.TileLang.Scale.Comm.lowerWait .eq "sys" "acquire"
         { x with word := metaFlagCell r.val peer, value := 1 } =
         some (.events [.wait (.word (metaFlagCell r.val peer)) .eq 1 (.atomic .sys .acquire)])) ∧
-    (∀ idx,
+    (tsStepNext P cfg r pid .gridArr0 =
+        .emitGroup ⟨cta r pid, .access .update (gridBarCell r.val 0) (.atomic .gpu .release),
+          .update addOne⟩ []
+          (fun _ => if pid.val = 0 ∨ cfg.gridWait0 then .gridWait0 else afterPullTask P r pid 0) ∧
       VeriTile.TileLang.Scale.Mem.lower apiPin .atomAdd "gpu" "release"
-        { x with cells := [gridBarCell r.val idx] } =
-        some (.lanes [[.access .update (gridBarCell r.val idx) (.atomic .gpu .release)]]) ∧
+        { x with cells := [gridBarCell r.val 0] } =
+        some (.lanes [[.access .update (gridBarCell r.val 0) (.atomic .gpu .release)]]) ∧
+      tsStepNext P cfg r pid .gridWait0 =
+        .emitGroup ⟨cta r pid, .wait (.word (gridBarCell r.val 0)) .eq 2 (.atomic .gpu .acquire),
+          .noValue⟩ [] (fun _ => afterPullTask P r pid 0) ∧
       VeriTile.TileLang.Scale.Comm.lowerWait .eq "gpu" "acquire"
-        { x with word := gridBarCell r.val idx, value := 2 } =
-        some (.events [.wait (.word (gridBarCell r.val idx)) .eq 2 (.atomic .gpu .acquire)])) ∧
-    (∀ src dst,
+        { x with word := gridBarCell r.val 0, value := 2 } =
+        some (.events [.wait (.word (gridBarCell r.val 0)) .eq 2 (.atomic .gpu .acquire)]) ∧
+      tsStepNext P cfg r pid .gridArr1 =
+        .emitGroup ⟨cta r pid, .access .update (gridBarCell r.val 1) (.atomic .gpu .release),
+          .update addOne⟩ [] (fun _ => .gridWait1) ∧
+      VeriTile.TileLang.Scale.Mem.lower apiPin .atomAdd "gpu" "release"
+        { x with cells := [gridBarCell r.val 1] } =
+        some (.lanes [[.access .update (gridBarCell r.val 1) (.atomic .gpu .release)]]) ∧
+      tsStepNext P cfg r pid .gridWait1 =
+        .emitGroup ⟨cta r pid, .wait (.word (gridBarCell r.val 1)) .eq 2 (.atomic .gpu .acquire),
+          .noValue⟩ [] (fun _ => afterWbTask P r pid 0) ∧
+      VeriTile.TileLang.Scale.Comm.lowerWait .eq "gpu" "acquire"
+        { x with word := gridBarCell r.val 1, value := 2 } =
+        some (.events [.wait (.word (gridBarCell r.val 1)) .eq 2 (.atomic .gpu .acquire)])) ∧
+    (∀ peer,
+      tsStepNext P cfg r pid (.compRel peer) =
+        .emitGroup ⟨cta r pid, .access .store (compFlagCell peer r.val) (.atomic .sys .release),
+          .store (.of .nat 1)⟩ []
+          (fun _ => if peer + 1 < W then .compRel (peer + 1) else .compWait 0) ∧
+      VeriTile.TileLang.Scale.Mem.lower apiPin .st "sys" "release"
+        { x with cells := [compFlagCell peer r.val] } =
+        some (.lanes [[.access .store (compFlagCell peer r.val) (.atomic .sys .release)]]) ∧
+      tsStepNext P cfg r pid (.compWait peer) =
+        .emitGroup ⟨cta r pid, .wait (.word (compFlagCell r.val peer)) .eq 1 (.atomic .sys .acquire),
+          .noValue⟩ []
+          (fun _ => if peer + 1 < W then .compWait (peer + 1) else .done) ∧
+      VeriTile.TileLang.Scale.Comm.lowerWait .eq "sys" "acquire"
+        { x with word := compFlagCell r.val peer, value := 1 } =
+        some (.events [.wait (.word (compFlagCell r.val peer)) .eq 1 (.atomic .sys .acquire)])) ∧
+    (∀ tIdx cnt srcOff localOff i val,
+      let k := (P.tasks r pid).getD tIdx 0
+      let peer := P.route.taskPeer k
+      let src := sendCell peer (srcOff + i)
+      let dst := recvCell r.val (localOff + i)
+      tsStepNext P cfg r pid (.pullRowLoad tIdx cnt srcOff localOff i) =
+        .emitGroup ⟨cta r pid, .access .load src .plain, .noValue⟩ []
+          (fun vs => .pullRowStore tIdx cnt srcOff localOff i (decodeCellRes vs)) ∧
+      tsStepNext P cfg r pid (.pullRowStore tIdx cnt srcOff localOff i val) =
+        .emitGroup ⟨cta r pid, .access .store dst .plain, .store val⟩ []
+          (fun _ => if i + 1 < cnt then .pullRowLoad tIdx cnt srcOff localOff (i + 1) else afterPullTask P r pid (tIdx + 1)) ∧
       VeriTile.Dist.Primitive.Rows.TileScale.«get_block».instantiate { x with src := [src], dst := [dst] } =
         some (.lanes [[.access .load src .plain, .access .store dst .plain]])) := by
-  refine ⟨fun idx sVal oVal => ⟨rfl, lower_meta_plain_store _ x⟩,
-          fun peer => ⟨lower_sys_release_store _ x, lower_sys_acquire_wait _ 1 x⟩,
-          fun idx => ⟨lower_grid_atom_add_release _ x, lower_grid_acquire_wait _ 2 x⟩,
-          fun src dst => ?_⟩
-  simpa using lower_get_block { x with src := [src], dst := [dst] } rfl
+  refine ⟨fun idx sVal oVal => ⟨rfl, lower_meta_plain_store _ x, rfl, lower_meta_plain_store _ x⟩,
+          fun peer => ⟨rfl, lower_sys_release_store _ x, rfl, lower_sys_acquire_wait _ 1 x⟩,
+          ⟨rfl, lower_grid_atom_add_release _ x, rfl, lower_grid_acquire_wait _ 2 x,
+           rfl, lower_grid_atom_add_release _ x, rfl, lower_grid_acquire_wait _ 2 x⟩,
+          fun peer => ⟨rfl, lower_sys_release_store _ x, rfl, lower_sys_acquire_wait _ 1 x⟩,
+          fun tIdx cnt srcOff localOff i val => ⟨rfl, rfl, ?_⟩⟩
+  simpa using lower_get_block
+    { x with
+      src := [sendCell (P.route.taskPeer ((P.tasks r pid).getD tIdx 0)) (srcOff + i)]
+      dst := [recvCell r.val (localOff + i)] } rfl
 
 /-! ## 5. Unconditional `SoundLaunch` for every `W`, `P`, `cfg`, `w` -/
 
