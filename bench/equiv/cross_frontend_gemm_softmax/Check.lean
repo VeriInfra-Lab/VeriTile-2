@@ -18,8 +18,11 @@ cross-frontend pairs outside nanoGPT:
    - `client_gemm_2x2x2_crossFrontend`: V2.1 frozen `CrossFrontendEquiv` on the
      asymmetric 2×2×2 matrix (`A = [[1, 2], [3, 4]]`, `B = [[1, 0], [5, 1]]`),
      paired with exact concrete cell readback (`C[0, 0] = 11`).
-   - `client_gemm_negative_controls`: both GEMM negative controls (wrong B
-     transpose and dropped K-tile) break frozen V2.1 `CrossFrontendEquiv`.
+   - `client_gemm_negative_controls`: all three GEMM negative controls — wrong
+     B transpose (Triton), dropped K-tile (Triton), and swapped `T.copy` B-tile
+     offsets (TileLang regression, including concrete A5 execution witness
+     `C[0, 2] = 10` and refutation across every `Projection` of
+     `tilelangGemmSingleFrontend`) — break frozen V2.1 `CrossFrontendEquiv`.
 
 2. **Pair 2 — Row-Wise Stable Softmax:**
    - `client_softmax_2x2_exact`: 2-row × 2-column multi-CTA witness with
@@ -29,7 +32,9 @@ cross-frontend pairs outside nanoGPT:
      V2.1 frozen `CrossFrontendEquiv` on both rows.
    - `client_softmax_negative_controls`: both Softmax negative controls (omitted
      normalization at `R = .triv`, and omitted max-shift under `fp16ClampModel`)
-     break frozen V2.1 `CrossFrontendEquiv`.
+     break frozen V2.1 `CrossFrontendEquiv`, paired with the positive FP16
+     counterpart (`pos_softmax_with_max_fp16_crossFrontend`) on the exact same
+     overflow state and `fp16ClampModel` isolating the missing max-shift.
 
 Every theorem passes `#axiomsClean` and `#print_trust_assumptions` (`none`).
 -/
@@ -145,9 +150,9 @@ theorem client_gemm_4x4x4_cross_tiling :
     let LT := tritonGemmLaunch clientWrites .triv cfgTriton4
     let LL := gemmLaunch clientWrites .triv cfgTileLang4
     DistCrossFrontendEquiv (tritonGemmDistProjection clientWrites cfgTriton4)
-      (tilelangGemmDistProjection clientWrites cfgTileLang4)
+      (tilelangGemmDistProjection clientWrites shape4)
       (tritonGemmKernel 4 4 2 2 2 2)
-      (tilelangGemmAt 4 4 4 2 4 4) gemmInit4 ∧
+      (tilelangGemmAt 4 4 4 2 4 4 2) gemmInit4 ∧
     DistEquiv LT LL gemmInit4 (observeC shape4) ∧
     (∃ schedT fT schedL fL,
       Run LT (LT.initial gemmInit4) schedT fT ∧ Complete fT ∧
@@ -187,22 +192,35 @@ theorem client_gemm_4x4x4_cross_tiling :
 Both Triton (`tritonGemmKernel`) and TileLang (`tilelangGemmAt`) project onto the shared
 `AlgKernel` base and satisfy frozen V2.1 `CrossFrontendEquiv` on `negGemmWrongTransState`. -/
 theorem client_gemm_2x2x2_crossFrontend :
-    CrossFrontendEquiv tritonProjection (tilelangGemmSingleProjection negGemmCfg2)
+    CrossFrontendEquiv tritonProjection tilelangGemmSingleProjection
       (tritonGemmKernel 2 2 2 2 2 1)
-      (tilelangGemmAt 2 2 2 2 2 2)
+      (tilelangGemmAt 2 2 2 2 2 2 1)
       .triv negGemmWrongTransState :=
   gemm_crossFrontend_equiv negGemmCfg2 negGemmWrongTransState
 
 /-- **Closed GEMM Negative Controls Witness:**
-Both wrong B transpose and dropped K-tile break frozen V2.1 `CrossFrontendEquiv`. -/
+Wrong B transpose (Triton), dropped K-tile (Triton), and swapped `T.copy` B-tile offsets
+(TileLang AST regression: executes with `C[0, 2] = 10 ≠ 2` and refutes frozen V2.1
+`CrossFrontendEquiv` across every `Projection` of `tilelangGemmSingleFrontend`). -/
 theorem client_gemm_negative_controls :
-    ¬ CrossFrontendEquiv tritonProjection (tilelangGemmSingleProjection negGemmCfg2)
-        (tritonGemmWrongTransKernel 2 2 2 2 2 1) (tilelangGemmAt 2 2 2 2 2 2)
+    ¬ CrossFrontendEquiv tritonProjection tilelangGemmSingleProjection
+        (tritonGemmWrongTransKernel 2 2 2 2 2 1) (tilelangGemmAt 2 2 2 2 2 2 1)
         .triv negGemmWrongTransState ∧
-    ¬ CrossFrontendEquiv tritonProjection (tilelangGemmSingleProjection negGemmCfg2x2x4)
-        (tritonGemmDroppedKTileKernel 2 4 2 2 2 2) (tilelangGemmAt 2 2 4 2 2 2)
-        .triv negGemmOnesState :=
-  ⟨neg_gemm_wrong_transpose_not_crossFrontend, neg_gemm_dropped_ktile_not_crossFrontend⟩
+    ¬ CrossFrontendEquiv tritonProjection tilelangGemmSingleProjection
+        (tritonGemmDroppedKTileKernel 2 4 2 2 2 2) (tilelangGemmAt 2 2 4 2 2 2 1)
+        .triv negGemmOnesState ∧
+    (∃ fSrc,
+      tilelangGemmSingleFrontend.run
+        (tilelangGemmSwappedBOffsets 4 4 4 2 2 2 1) .triv negGemmSwappedBState = some fSrc ∧
+      fSrc.mem ⟨"C"⟩ 2 = ⟨.fp16, some 10⟩) ∧
+    (∀ P₂ : Projection tilelangGemmSingleFrontend,
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (tritonGemmKernel 4 4 2 2 2 2) (tilelangGemmSwappedBOffsets 4 4 4 2 2 2 1)
+          .triv negGemmSwappedBState) :=
+  ⟨neg_gemm_wrong_transpose_not_crossFrontend,
+   neg_gemm_dropped_ktile_not_crossFrontend,
+   tilelangGemmSingleFrontend_swappedB_runs,
+   neg_gemm_tilelang_swapped_b_offsets_not_crossFrontend⟩
 
 /-! ## Pair 2 Witnesses: Row-Wise Stable Softmax -/
 
@@ -304,19 +322,29 @@ theorem client_softmax_2x2_exact :
       h00.1, h00.2, h10.1, h10.2, h11.1, h11.2,
       hsent.1.trans hsent0, hsent.2.trans hsent0⟩⟩
 
-/-- **Closed Softmax Negative Controls Witness:**
-Both omitted normalization (at `R = .triv`) and omitted max-shift (under `fp16ClampModel`)
-break frozen V2.1 `CrossFrontendEquiv`. -/
+/-- **Closed Softmax Negative Controls & FP16 Max-Shift Isolation Witness:**
+- Omitted normalization breaks frozen V2.1 `CrossFrontendEquiv` at `R = .triv`.
+- Under `fp16ClampModel` on `negSoftmaxOverflowState` (`[17, 16]`):
+  * Max-shifted `tritonSoftmaxFp16Kernel 2` **satisfies** frozen V2.1 `CrossFrontendEquiv`
+    against `tilelangSoftmaxProgram 2 2`, whereas
+  * Unshifted `tritonSoftmaxNoMaxFp16Kernel 2` **refutes** it, cleanly isolating the
+    omitted max-shift as the sole cause of disagreement. -/
 theorem client_softmax_negative_controls :
     ¬ CrossFrontendEquiv tritonProjection
         (tilelangSoftmaxSingleProjection 2 2 (by decide) (by decide) (by decide))
         (tritonSoftmaxNoNormKernel 2) (tilelangSoftmaxProgram 2 2)
         .triv negSoftmaxZeroState ∧
+    CrossFrontendEquiv tritonProjection
+        (tilelangSoftmaxSingleProjection 2 2 (by decide) (by decide) (by decide))
+        (tritonSoftmaxFp16Kernel 2) (tilelangSoftmaxProgram 2 2)
+        fp16ClampModel negSoftmaxOverflowState ∧
     ¬ CrossFrontendEquiv tritonProjection
         (tilelangSoftmaxSingleProjection 2 2 (by decide) (by decide) (by decide))
         (tritonSoftmaxNoMaxFp16Kernel 2) (tilelangSoftmaxProgram 2 2)
         fp16ClampModel negSoftmaxOverflowState :=
-  ⟨neg_softmax_no_norm_not_crossFrontend, neg_softmax_no_max_fp16_not_crossFrontend⟩
+  ⟨neg_softmax_no_norm_not_crossFrontend,
+   pos_softmax_with_max_fp16_crossFrontend,
+   neg_softmax_no_max_fp16_not_crossFrontend⟩
 
 /-! ## Axiom and Trust-Assumption Audits -/
 

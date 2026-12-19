@@ -52,11 +52,15 @@ base before comparison:
      preservation, and exact agreement at `R = .triv`, `Scale[0] = log₂(e)` with
      natural stable softmax `Real.exp (x j) / ∑ k, Real.exp (x k)` (matching
      `bench/examples/SoftmaxStable/RealCorrect.lean`).
-4. **Negative Controls:**
+4. **Negative Controls & FP16 Max-Shift Isolation:**
    - `neg_softmax_no_norm_not_crossFrontend`: omitting division by `s` breaks
      frozen V2.1 `CrossFrontendEquiv` at `R = .triv` (`1 ≠ 1/2` on `[0, 0]`).
-   - `neg_softmax_no_max_fp16_not_crossFrontend`: omitting max-shift breaks
-     frozen V2.1 `CrossFrontendEquiv` under `fp16ClampModel` on `[17, 16]`.
+   - `pos_softmax_with_max_fp16_crossFrontend` & `neg_softmax_no_max_fp16_not_crossFrontend`:
+     on the exact same state `negSoftmaxOverflowState` (`[17, 16]`) and rounding model
+     `fp16ClampModel`, max-shifted `tritonSoftmaxFp16Kernel 2` **satisfies** frozen
+     V2.1 `CrossFrontendEquiv` against `tilelangSoftmaxProgram 2 2`, whereas omitting
+     max-shift (`tritonSoftmaxNoMaxFp16Kernel 2`) **refutes** it (`1/2 ≠ 1/(1 + exp(-1))`),
+     cleanly isolating the missing max-shift as the sole cause of failure.
 
 Model boundary: real arithmetic with abstract store/cast rounding (`RoundingModel R`);
 no IEEE-754 rounding error bound or GPU runtime execution is claimed here.
@@ -215,6 +219,13 @@ theorem roundedScaledSoftmaxCell_eq_exact (R : RoundingModel)
 def exactNoNormReal {B : Nat} (hB : 0 < B) (x : Fin B → ℝ) (scale : ℝ) (j : Fin B) : ℝ :=
   let m : ℝ := tileMax hB x
   Real.exp ((x j - m) * scale * Real.log 2)
+
+/-- FP16-quantized MAX-SHIFTED softmax (positive FP16 counterpart to negative control 2B). -/
+def exactFp16WithMaxReal (R : RoundingModel) {B : Nat} (hB : 0 < B)
+    (x : Fin B → ℝ) (scale : ℝ) (j : Fin B) : ℝ :=
+  let m : ℝ := tileMax hB x
+  let e : Fin B → ℝ := fun k => R.round .fp16 (Real.exp ((x k - m) * scale * Real.log 2))
+  e j / ∑ k : Fin B, e k
 
 /-- FP16-quantized UNSHIFTED softmax (negative control 2B). -/
 def exactFp16NoMaxReal (R : RoundingModel) {B : Nat}
@@ -509,6 +520,36 @@ private theorem tritonSoftmaxNoNormAlg_body_eq (B : Nat) :
           (.castFloat .real .bf16 (.withPrecision .real .fp32 (.ref .real [B] "e")))
           .none ] := rfl
 
+private theorem tritonSoftmaxFp16Alg_body_eq (B : Nat) :
+    (tritonSoftmaxFp16Alg B).body =
+      [ .assign .nat [] "row" (.programId 0),
+        .assign .nat [B] "offs"
+          (.add .nat .scalarL (.mul .nat .nil (.ref .nat [] "row") (.constNat B)) (.arange B)),
+        .assign .bf16 [B] "__veritile_load_0"
+          (.load .bf16 (.region ⟨"X"⟩ (.ref .nat [B] "offs")) .none),
+        .assign .real [B] "x"
+          (.castFloat .bf16 .real (.ref .bf16 [B] "__veritile_load_0")),
+        .assign .bf16 [] "__veritile_load_1"
+          (.load .bf16 (.region ⟨"Scale"⟩ (.constNat 0)) .none),
+        .assign .real [] "s_log2e"
+          (.castFloat .bf16 .real (.ref .bf16 [] "__veritile_load_1")),
+        .assign .real [] "m"
+          (Op.reduceMax (shape := [B]) ⟨0, by simp⟩ Bool.false (.ref .real [B] "x")),
+        .assign .fp16 [B] "e"
+          (.castFloat .real .fp16 (.withPrecision .real .fp32
+            (.exp2 (.mul .real .scalarR
+              (.sub .real .scalarR (.ref .real [B] "x") (.ref .real [] "m"))
+              (.ref .real [] "s_log2e"))))),
+        .assign .real [B] "e32"
+          (.castFloat .fp16 .real (.ref .fp16 [B] "e")),
+        .assign .real [] "s"
+          (Op.reduceSum (shape := [B]) ⟨0, by simp⟩ Bool.false (.ref .real [B] "e32")),
+        .assign .real [B] "y"
+          (.div .real .scalarR (.ref .real [B] "e32") (.ref .real [] "s")),
+        .store .bf16 [B] (.region ⟨"Y"⟩ (.ref .nat [B] "offs"))
+          (.castFloat .real .bf16 (.withPrecision .real .fp32 (.ref .real [B] "y")))
+          .none ] := rfl
+
 private theorem tritonSoftmaxNoMaxFp16Alg_body_eq (B : Nat) :
     (tritonSoftmaxNoMaxFp16Alg B).body =
       [ .assign .nat [] "row" (.programId 0),
@@ -657,6 +698,42 @@ theorem tritonSoftmaxNoNormAlg_execR (R : RoundingModel) {B : Nat} (hB : 0 < B) 
     Broadcast.leftIndex, Broadcast.rightIndex, castTile,
     BlockState.writeMemTypedR, bind, Option.bind, Option.map, ↓reduceDIte, ↓reduceIte, String.reduceEq,
     tile_reduceMax_some hB, withBot_realSub_some, withBot_realMul_some, withBot_realExp2_some,
+    RoundingModel.cast, RoundingModel.roundW, RoundingModel.round_real,
+    FloatDType.ofWithBot, FloatDType.toWithBot, WithBot.map, id]
+  refine ⟨_, rfl, ?_, ?_⟩
+  · rw [foldl_writeMemAsR_bf16_row]
+    congr 1; funext j; exact R.round_idem .bf16 _
+  · have hp : ∀ (l : List (TileIndex [B])) (acc : BlockState)
+        (g : TileIndex [B] → TileCarrier .bf16),
+        (l.foldl (fun a k => a.writeMemAsR R .bf16 ⟨"Y"⟩ (s.pids 0 * B + k.1.val) (g k)) acc).pids =
+        acc.pids := by
+      intro l
+      induction l with
+      | nil => intro _ _; rfl
+      | cons hd tl ih => intro acc g; rw [List.foldl_cons, ih]; rfl
+    rw [hp]
+
+/-- Exact per-block execution of the positive FP16 max-shifted counterpart (`tritonSoftmaxFp16Alg B`). -/
+theorem tritonSoftmaxFp16Alg_execR (R : RoundingModel) {B : Nat} (hB : 0 < B) (s : BlockState) :
+    ∃ f, execR R (tritonSoftmaxFp16Alg B) s = some f ∧
+      f.mem = wrRowBf16 s.mem ⟨"Y"⟩ (s.pids 0) B
+        (fun j => R.round .bf16
+          (exactFp16WithMaxReal R hB (readRowBf16 s.mem ⟨"X"⟩ (s.pids 0) B)
+            (rdBf16 s.mem ⟨"Scale"⟩ 0) j)) ∧
+      f.pids = s.pids := by
+  unfold execR
+  rw [tritonSoftmaxFp16Alg_body_eq]
+  simp only [stepStmtsR, stepStmtR, FloatDType.toTileDType,
+    sm_evalOpR_ref, sm_evalOpR_withPrecision_real,
+    sm_evalOpR_castFloat_real, sm_evalOpR_castFloat_fp16, sm_evalOpR_castFloat_bf16,
+    sm_evalOpR_reduceMax_1d, sm_evalOpR_reduceSum_1d, sm_evalOpR_exp2,
+    evalOpR, BlockState.setReg, readMemValue_bf16_eq,
+    Tile.bop, Tile.uop, Tile.vec, Tile.scalar, Region.cast,
+    NumericDType.mul, NumericDType.add, NumericDType.sub, NumericDType.div,
+    Broadcast.leftIndex, Broadcast.rightIndex, castTile,
+    BlockState.writeMemTypedR, bind, Option.bind, Option.map, ↓reduceDIte, ↓reduceIte, String.reduceEq,
+    tile_reduceMax_some hB, tile_reduceSum_some,
+    withBot_realSub_some, withBot_realMul_some, withBot_realExp2_some, withBot_realDiv_some,
     RoundingModel.cast, RoundingModel.roundW, RoundingModel.round_real,
     FloatDType.ofWithBot, FloatDType.toWithBot, WithBot.map, id]
   refine ⟨_, rfl, ?_, ?_⟩
@@ -3238,6 +3315,101 @@ theorem neg_softmax_no_max_fp16_not_crossFrontend :
   have hlt1 : Real.exp (-1) < 1 := Real.exp_lt_one_iff.mpr (by norm_num)
   linarith
 
+/-- **Positive FP16 Counterpart (Max-Shifted FP16 Softmax under `fp16ClampModel`):**
+On the exact same overflow state `negSoftmaxOverflowState` (`[17, 16]`) and rounding model
+`fp16ClampModel` used in `neg_softmax_no_max_fp16_not_crossFrontend`, the max-shifted
+FP16-quantized Triton kernel (`tritonSoftmaxFp16Kernel 2`) **satisfies** frozen V2.1
+`CrossFrontendEquiv` against genuine TileLang stable softmax (`tilelangSoftmaxProgram 2 2`).
+Because `exp(0) = 1` and `exp(-1) ∈ (0, 1)` stay well inside `[-65504, 65504]`, clamping is
+the identity; pairing this theorem with `neg_softmax_no_max_fp16_not_crossFrontend` isolates
+the omitted max-shift as the exact cause of disagreement. -/
+theorem pos_softmax_with_max_fp16_crossFrontend :
+    CrossFrontendEquiv tritonProjection
+      (tilelangSoftmaxSingleProjection 2 2 (by decide) (by decide) (by decide))
+      (tritonSoftmaxFp16Kernel 2)
+      (tilelangSoftmaxProgram 2 2)
+      fp16ClampModel negSoftmaxOverflowState := by
+  let kT := tritonSoftmaxFp16Alg 2
+  let kL := tilelangGuardedSoftmaxAlg 2 2
+  have hT_low : tritonProjection.lower (tritonSoftmaxFp16Kernel 2) = some kT := by
+    change (tritonSoftmaxFp16Kernel 2).toAlgorithm?.toOption = some kT
+    rw [tritonSoftmaxFp16Kernel_projects]; rfl
+  have hL_low : (tilelangSoftmaxSingleProjection 2 2 (by decide) (by decide) (by decide)).lower
+      (tilelangSoftmaxProgram 2 2) = some kL := by
+    simp [tilelangSoftmaxSingleProjection, kL]
+  obtain ⟨fT, hfT, hfT_mem, _⟩ :=
+    tritonSoftmaxFp16Alg_execR fp16ClampModel (by decide : 0 < 2) negSoftmaxOverflowState
+  obtain ⟨fL, hfL, hfL_mem, _⟩ :=
+    tilelangSoftmaxInner_execR fp16ClampModel (by decide : 0 < 2) negSoftmaxOverflowState
+  have hfL_g : execR fp16ClampModel (tilelangGuardedSoftmaxAlg 2 2) negSoftmaxOverflowState = some fL := by
+    have hp0 : negSoftmaxOverflowState.pids 0 = 0 := rfl
+    simp only [execR, tilelangGuardedSoftmaxAlg, stepStmtsR, stepStmtR, evalOpR,
+      Tile.cop, ComparableDType.lt, Broadcast.leftIndex, Broadcast.rightIndex,
+      Tile.scalar, bind, pure, Option.bind, hp0, decide_eq_true_eq,
+      show (0 : Nat) < 2 by decide, ↓reduceIte]
+    rw [hfL]
+  have hp0 : negSoftmaxOverflowState.pids 0 = 0 := rfl
+  have hx0 : readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2 0 = 17 := by
+    simp [readRowBf16, rdBf16, negSoftmaxOverflowState, readFloat, MemCell.readAs, MemCell.of, FloatDType.toWithBot]
+  have hx1 : readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2 1 = 16 := by
+    simp [readRowBf16, rdBf16, negSoftmaxOverflowState, readFloat, MemCell.readAs, MemCell.of, FloatDType.toWithBot]
+  have hs0 : rdBf16 negSoftmaxOverflowState.mem ⟨"Scale"⟩ 0 = log2e := by
+    simp [rdBf16, negSoftmaxOverflowState, readFloat, MemCell.readAs, MemCell.of, FloatDType.toWithBot]
+  have hm : tileMax (by decide : 0 < 2) (readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2) = 17 := by
+    unfold tileMax TiledLogSumExp.blockMax
+    apply le_antisymm
+    · refine Finset.sup'_le _ _ fun i _ => ?_
+      fin_cases i
+      · change readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2 0 ≤ 17; rw [hx0]
+      · change readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2 1 ≤ 17; rw [hx1]; norm_num
+    · exact hx0 ▸ Finset.le_sup' (readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2) (Finset.mem_univ (0 : Fin 2))
+  have hclamp_in : ∀ x : ℝ, -65504 ≤ x → x ≤ 65504 → fp16ClampModel.round .fp16 x = x := fun x hlo hhi => by
+    simp only [fp16ClampModel, min_eq_right hhi, max_eq_right hlo]
+  have hexp_eq : ∀ k : Fin 2,
+      fp16ClampModel.round .fp16
+        (Real.exp ((readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2 k -
+          tileMax (by decide : 0 < 2) (readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2)) *
+          log2e * Real.log 2)) =
+      Real.exp ((readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2 k -
+          tileMax (by decide : 0 < 2) (readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2)) *
+          log2e * Real.log 2) := by
+    intro k
+    rw [hm, exp2_mul_log2e]
+    fin_cases k
+    · change fp16ClampModel.round .fp16 (Real.exp (readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2 0 - 17)) =
+        Real.exp (readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2 0 - 17)
+      rw [hx0, sub_self, Real.exp_zero]
+      exact hclamp_in 1 (by norm_num) (by norm_num)
+    · change fp16ClampModel.round .fp16 (Real.exp (readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2 1 - 17)) =
+        Real.exp (readRowBf16 negSoftmaxOverflowState.mem ⟨"X"⟩ 0 2 1 - 17)
+      rw [hx1, show (16 : ℝ) - 17 = -1 by norm_num]
+      have hpos : (0 : ℝ) < Real.exp (-1) := Real.exp_pos (-1)
+      have hlt : Real.exp (-1) < 1 := Real.exp_lt_one_iff.mpr (by norm_num)
+      exact hclamp_in (Real.exp (-1)) (by linarith) (by linarith)
+  have hmemEq : fT.mem = fL.mem := by
+    rw [hfT_mem, hfL_mem, hp0]
+    congr 1
+    funext j
+    simp only [exactFp16WithMaxReal, roundedScaledSoftmaxReal, hs0]
+    have hfp32 : ∀ x : ℝ, fp16ClampModel.round .fp32 x = x := fun _ => rfl
+    simp only [hfp32, hexp_eq]
+  refine ⟨kT, kL, hT_low, hL_low, ?_, ?_, ?_, ?_, ?_⟩
+  · exact (tritonProjection.ports _ _ hT_low).1.symm.trans
+      ((tilelangSoftmaxSingleProjection 2 2 (by decide) (by decide) (by decide)).ports _ _ hL_low).1
+  · exact (tritonProjection.ports _ _ hT_low).2.symm.trans
+      ((tilelangSoftmaxSingleProjection 2 2 (by decide) (by decide) (by decide)).ports _ _ hL_low).2
+  · exact ⟨fT, by simp only [tritonFrontend, tritonSoftmaxFp16Kernel_projects]; exact hfT⟩
+  · have had := (tilelangSoftmaxSingleProjection 2 2 (by decide) (by decide) (by decide)).adequate
+      _ _ hL_low fp16ClampModel negSoftmaxOverflowState
+    rw [hfL_g] at had
+    cases hsrc : (tilelangSoftmaxSingleFrontend 2 2).run _ fp16ClampModel negSoftmaxOverflowState with
+    | none => simp [hsrc] at had
+    | some v => exact ⟨v, rfl⟩
+  · intro out
+    rw [ambientOutput, ambientOutput]
+    dsimp only [kT, kL]
+    simp only [hfT, hfL_g, Option.some.injEq, exists_eq_left', hmemEq]
+
 /-! ## Section 7: Axiom and trust-assumption audits -/
 
 #axiomsClean tilelangSoftmax_cta_exact
@@ -3248,6 +3420,7 @@ theorem neg_softmax_no_max_fp16_not_crossFrontend :
 #axiomsClean softmax_at_log2e_equals_natural_stable
 #axiomsClean neg_softmax_no_norm_not_crossFrontend
 #axiomsClean neg_softmax_no_max_fp16_not_crossFrontend
+#axiomsClean pos_softmax_with_max_fp16_crossFrontend
 
 /--
 info: Trust assumptions used by softmax_crossFrontend_equiv:
@@ -3283,6 +3456,13 @@ info: Trust assumptions used by neg_softmax_no_max_fp16_not_crossFrontend:
 -/
 #guard_msgs in
 #print_trust_assumptions neg_softmax_no_max_fp16_not_crossFrontend
+
+/--
+info: Trust assumptions used by pos_softmax_with_max_fp16_crossFrontend:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions pos_softmax_with_max_fp16_crossFrontend
 
 end
 end VeriTile.Bench.Equiv.CrossFrontendGemmSoftmax

@@ -13,9 +13,11 @@ nanoGPT** (distinct from nanoGPT items K-N.25 / K-N.26):
      `.to(tl.float16)` store.
    - **TileLang (`tilelangGemmTemplate`):** 2D grid `(T.ceildiv(N, block_N),
      T.ceildiv(M, block_M))` tiled matmul using `T.alloc_shared`,
-     `T.alloc_fragment`, `T.clear`, `T.copy`, and `T.gemm(A_shared, B_shared,
-     C_local)` admitted by `supportConservative`, plus pipelined erasure via
-     [bench/equiv/gemm_params](../gemm_params/Launch.lean).
+     `T.alloc_fragment`, `T.clear`, `T.Pipelined(T.ceildiv(K, block_K),
+     num_stages=num_stages)`, `T.copy`, and `T.gemm(A_shared, B_shared,
+     C_local)` admitted by `supportConservative`, driven directly from the
+     quoted AST via `parseTileLangGemm` / `execTileLangGemmCta` and connected
+     to pipelined erasure in [bench/equiv/gemm_params](../gemm_params/Launch.lean).
 2. **Pair 2 — Row-Wise Stable Softmax (`Y[row, j] = exp2((X[row, j] - m) * Scale[0]) / ∑_k ...`, BF16 I/O, FP32 compute):**
    - **Triton (`tritonSoftmaxKernel`):** 1D row grid `(M)` using `tl.load(...).to(tl.float32)`,
      `tl.max`, `tl.exp2`, `tl.sum`, `/`, and `.to(tl.bfloat16)` store.
@@ -36,11 +38,14 @@ comparison, exercised at both V2 layers:
 - **V2.1 Frozen `CrossFrontendEquiv` (shared `AlgKernel` / `BlockState` base):**
   - Triton projects `ComputeKernel` via the public
     `VeriTile.Equiv.CrossFrontend.tritonProjection` (`ComputeKernel.toAlgorithm?`).
-  - TileLang defines explicit `FrontendSemantics` whose source execution runs
-    the **real signed A5 TileLang contracts** (`GemmTileConfig.runPipelinedKernel`
-    for GEMM; AST-driven `execTileLangSoftmaxCta` for Softmax), and proves a
-    non-vacuous `Projection.adequate` theorem against its lowered `AlgKernel`
-    for every `RoundingModel R` and every `BlockState s`.
+  - TileLang defines explicit AST-driven `FrontendSemantics` whose source
+    execution parses the quoted `Program` AST (including `T.copy` offset
+    expressions and `num_stages` for GEMM, and all TileLang body statements
+    for Softmax) and runs the **real signed A5 TileLang contracts**
+    (`execTileLangGemmCta` via `GemmTileConfig.runPipelinedKernel` for GEMM;
+    `execTileLangSoftmaxCta` for Softmax), proving a non-vacuous
+    `Projection.adequate` theorem against its lowered `AlgKernel` for every
+    `RoundingModel R` and every `BlockState s`.
   - Equivalence is proved via frozen `VeriTile.Equiv.CrossFrontendEquiv`.
 - **V2.2 Multi-CTA `DistCrossFrontendEquiv` (shared `VeriTile.Dist.Launch` / `DistState` base):**
   - Triton projects `ComputeKernel` via `toAlgorithm?` onto a multi-CTA
@@ -56,23 +61,32 @@ comparison, exercised at both V2 layers:
 ## Module Structure
 
 - [Kernels.lean](Kernels.lean): Triton and TileLang source quotations for both
-  pairs and all four negative controls, plus Triton `.toAlgorithm?` projections
-  and TileLang `accepted = true`, `fastMath = some false`, `bind`, and `tileOps`
-  theorems.
-- [GemmEquiv.lean](GemmEquiv.lean): Pair 1 closed-form Triton execution, V2.1
+  pairs and all five negative controls (including TileLang-side
+  `tilelangGemmSwappedBOffsetsTemplate` and `T.Pipelined(..., num_stages=num_stages)`),
+  plus Triton `.toAlgorithm?` projections and TileLang `accepted = true`,
+  `fastMath = some false`, `bind`, and `tileOps` theorems.
+- [GemmEquiv.lean](GemmEquiv.lean): Pair 1 closed-form Triton execution,
+  AST-driven TileLang GEMM parser/executor (`parseTileLangGemm`,
+  `execTileLangGemmCta`, `tilelangAstGemmLaunch`), V2.1
   `gemm_crossFrontend_equiv`, V2.2 `gemm_distCrossFrontend_equiv` (arbitrary
-  cross-tiling), and negative controls (`neg_gemm_wrong_transpose_not_crossFrontend`,
-  `neg_gemm_dropped_ktile_not_crossFrontend`).
+  cross-tiling and arbitrary `num_stages` in the quoted AST), and negative
+  controls (`neg_gemm_wrong_transpose_not_crossFrontend`,
+  `neg_gemm_dropped_ktile_not_crossFrontend`, plus TileLang-side regression
+  `tilelangGemmSingleFrontend_swappedB_runs` &
+  `neg_gemm_tilelang_swapped_b_offsets_not_crossFrontend`).
 - [SoftmaxEquiv.lean](SoftmaxEquiv.lean): Pair 2 closed-form Triton execution,
   AST-driven A5 TileLang CTA executor (`tilelangSoftmax_cta_exact`), signed A5.7
   `tilelangSoftmax_parallel_perm`, V2.1 `softmax_crossFrontend_equiv`, V2.2
   `softmax_distCrossFrontend_equiv`, natural stable softmax specialization
-  (`softmax_at_log2e_equals_natural_stable`), and negative controls
-  (`neg_softmax_no_norm_not_crossFrontend`,
-  `neg_softmax_no_max_fp16_not_crossFrontend`).
+  (`softmax_at_log2e_equals_natural_stable`), omitted-normalization negative
+  control (`neg_softmax_no_norm_not_crossFrontend`), and the FP16 max-shift
+  isolation pair (`pos_softmax_with_max_fp16_crossFrontend` vs
+  `neg_softmax_no_max_fp16_not_crossFrontend` on the same overflow state and
+  `fp16ClampModel`).
 - [Check.lean](Check.lean): Zero-`open private` public client instantiating
-  closed multi-tile (`4×4×4` cross-tiling) and multi-row (`2×2`) positive
-  witnesses, untouched exterior sentinels, and all four negative controls,
+  closed multi-tile (`4×4×4` cross-tiling with `numStages = 2` in the quoted
+  AST) and multi-row (`2×2`) positive witnesses, untouched exterior sentinels,
+  all five negative controls, and the positive FP16 Softmax counterpart,
   audited with `#axiomsClean` and `#print_trust_assumptions` (`none`).
 - [kernels.py](kernels.py) & [test_agreement.py](test_agreement.py): CPU-only
   reference implementations, numerical cross-checks across shapes and tilings,

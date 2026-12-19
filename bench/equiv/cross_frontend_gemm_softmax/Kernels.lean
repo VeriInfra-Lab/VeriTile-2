@@ -20,14 +20,18 @@ K-N.25 / K-N.26), with genuine source quotations in both the public Triton DSL
      `tl.dot(a, b, acc)`, and `.to(tl.float16)` store.
    - **TileLang (`tilelangGemmTemplate`):** 2D grid `(T.ceildiv(N, block_N), T.ceildiv(M, block_M))`
      tiled matmul using `T.alloc_shared`, `T.alloc_fragment`, `T.clear`,
-     `for k in T.Serial(T.ceildiv(K, block_K)):`, `T.copy`, `T.copy`,
-     `T.gemm(A_shared, B_shared, C_local)` (admitted by `supportConservative`),
-     and epilogue `T.copy(C_local, C[...])`.
+     `for k in T.Pipelined(T.ceildiv(K, block_K), num_stages=num_stages):`,
+     `T.copy`, `T.copy`, `T.gemm(A_shared, B_shared, C_local)` (admitted by
+     `supportConservative`), and epilogue `T.copy(C_local, C[...])`.
    - **Negative controls:**
      * `tritonGemmWrongTransKernel`: loads `B[n, k]` instead of `B[k, n]`
        (`A @ Bᵀ` layout bug), breaking equivalence against TileLang `A @ B`.
      * `tritonGemmDroppedKTileKernel`: loops only `numKTiles - 1` iterations,
        dropping the final `K`-tile accumulation.
+     * `tilelangGemmSwappedBOffsetsTemplate`: TileLang-side regression control
+       that swaps the `T.copy` offsets on `B` (`B[bx * block_N, k * block_K]`
+       instead of `B[k * block_K, bx * block_N]`), breaking equivalence against
+       Triton `A @ B` under the AST-driven TileLang GEMM executor.
 
 2. **Pair 2 — Row-Wise Stable Softmax (`Y[row, j] = exp2((X[row, j] - m) * Scale[0]) / ∑_k ...`, FP32):**
    - **Triton (`tritonSoftmaxKernel`):** 1D row grid `(M)` computing row maximum
@@ -135,11 +139,12 @@ def tritonGemmDroppedKTileKernelOn (A B C : RegionName) (N K BM BN BK numKTiles 
 def tritonGemmDroppedKTileKernel (N K BM BN BK numKTiles : Nat) : ComputeKernel :=
   tritonGemmDroppedKTileKernelOn ⟨"A"⟩ ⟨"B"⟩ ⟨"C"⟩ N K BM BN BK numKTiles
 
-/-- Genuine TileLang tiled GEMM quotation (`TL_ENABLE_FAST_MATH: False`, `T.copy` +
-`T.gemm(A_shared, B_shared, C_local)` admitted by `supportConservative`). -/
+/-- Genuine TileLang tiled GEMM quotation (`TL_ENABLE_FAST_MATH: False`, `T.Pipelined`
+with symbolic `num_stages`, `T.copy` + `T.gemm(A_shared, B_shared, C_local)` admitted by
+`supportConservative`). -/
 def tilelangGemmTemplate : Program := tilelang {
   @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False})
-  def gemm(A, B, M, N, K, block_M, block_N, block_K): {
+  def gemm(A, B, M, N, K, block_M, block_N, block_K, num_stages): {
     A: T.Tensor([M, K], T.float16);
     B: T.Tensor([K, N], T.float16);
     C = T.empty([M, N], T.float16);
@@ -148,7 +153,7 @@ def tilelangGemmTemplate : Program := tilelang {
       B_shared = T.alloc_shared([block_K, block_N], T.float16);
       C_local = T.alloc_fragment([block_M, block_N], T.float32);
       T.clear(C_local);
-      for k in T.Serial(T.ceildiv(K, block_K)): {
+      for k in T.Pipelined(T.ceildiv(K, block_K), num_stages=num_stages): {
         T.copy(A[by * block_M, k * block_K], A_shared);
         T.copy(B[k * block_K, bx * block_N], B_shared);
         T.gemm(A_shared, B_shared, C_local)
@@ -159,12 +164,90 @@ def tilelangGemmTemplate : Program := tilelang {
   }
 }
 
-/-- Symbolically specialize `tilelangGemmTemplate` at problem dimensions `(M, N, K)` and
-tile sizes `(blockM, blockN, blockK)`. -/
-def tilelangGemmAt (M N K blockM blockN blockK : Nat) : Except String Program :=
+/-- Symbolically specialize `tilelangGemmTemplate` at problem dimensions `(M, N, K)`,
+tile sizes `(blockM, blockN, blockK)`, and pipeline depth `numStages`. -/
+def tilelangGemmAt (M N K blockM blockN blockK numStages : Nat) : Except String Program :=
   tilelangGemmTemplate.bind
     [(`M, .integer M), (`N, .integer N), (`K, .integer K),
-     (`block_M, .integer blockM), (`block_N, .integer blockN), (`block_K, .integer blockK)]
+     (`block_M, .integer blockM), (`block_N, .integer blockN),
+     (`block_K, .integer blockK), (`num_stages, .integer numStages)]
+
+/-- Explicit specialized TileLang GEMM `Program` for dimensions `(M, N, K)`,
+tile sizes `(blockM, blockN, blockK)`, and pipeline depth `numStages`, definitionally
+equal to `tilelangGemmAt M N K blockM blockN blockK numStages`. -/
+def tilelangGemmProgram (M N K blockM blockN blockK numStages : Nat) : Program :=
+  { tilelangGemmTemplate with
+    definition := .direct ⟨`gemm, [.required `A, .required `B], [
+      .annotate `A (.list [.integer M, .integer K]) (.ident `T.float16),
+      .annotate `B (.list [.integer K, .integer N]) (.ident `T.float16),
+      .assign (.variable `C) (.call `T.empty [.pos (.list [.integer M, .integer N]), .pos (.ident `T.float16)]),
+      .kernel
+        [ .pos (.call `T.ceildiv [.pos (.integer N), .pos (.integer blockN)]),
+          .pos (.call `T.ceildiv [.pos (.integer M), .pos (.integer blockM)]),
+          .keyword `threads (.integer 128) ]
+        [`bx, `by]
+        [ .assign (.variable `A_shared) (.call `T.alloc_shared [.pos (.list [.integer blockM, .integer blockK]), .pos (.ident `T.float16)]),
+          .assign (.variable `B_shared) (.call `T.alloc_shared [.pos (.list [.integer blockK, .integer blockN]), .pos (.ident `T.float16)]),
+          .assign (.variable `C_local) (.call `T.alloc_fragment [.pos (.list [.integer blockM, .integer blockN]), .pos (.ident `T.float32)]),
+          .invoke `T.clear [.pos (.ident `C_local)],
+          .loop [`k] `T.Pipelined
+            [ .pos (.call `T.ceildiv [.pos (.integer K), .pos (.integer blockK)]),
+              .keyword `num_stages (.integer numStages) ]
+            [ .invoke `T.copy
+                [ .pos (.index `A [.atIndex (.binary .mul (.ident `by) (.integer blockM)),
+                                   .atIndex (.binary .mul (.ident `k) (.integer blockK))]),
+                  .pos (.ident `A_shared) ],
+              .invoke `T.copy
+                [ .pos (.index `B [.atIndex (.binary .mul (.ident `k) (.integer blockK)),
+                                   .atIndex (.binary .mul (.ident `bx) (.integer blockN))]),
+                  .pos (.ident `B_shared) ],
+              .invoke `T.gemm [.pos (.ident `A_shared), .pos (.ident `B_shared), .pos (.ident `C_local)] ],
+          .invoke `T.copy
+            [ .pos (.ident `C_local),
+              .pos (.index `C [.atIndex (.binary .mul (.ident `by) (.integer blockM)),
+                               .atIndex (.binary .mul (.ident `bx) (.integer blockN))]) ] ],
+      .ret (.ident `C)
+    ]⟩ }
+
+/-- Symbolic `Program.bind` of `tilelangGemmTemplate` reduces definitionally to
+`tilelangGemmProgram M N K blockM blockN blockK numStages`. -/
+theorem tilelangGemmAt_bind_eq (M N K blockM blockN blockK numStages : Nat) :
+    tilelangGemmAt M N K blockM blockN blockK numStages =
+      .ok (tilelangGemmProgram M N K blockM blockN blockK numStages) := rfl
+
+/-- Negative control 1C (TileLang-side swapped `B` tile offsets): identical to
+`tilelangGemmTemplate` except `T.copy(B[bx * block_N, k * block_K], B_shared)` swaps
+the `k * block_K` and `bx * block_N` offsets on `B`. -/
+def tilelangGemmSwappedBOffsetsTemplate : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False})
+  def gemm_swapped_b(A, B, M, N, K, block_M, block_N, block_K, num_stages): {
+    A: T.Tensor([M, K], T.float16);
+    B: T.Tensor([K, N], T.float16);
+    C = T.empty([M, N], T.float16);
+    with T.Kernel(T.ceildiv(N, block_N), T.ceildiv(M, block_M), threads=128) as (bx, by): {
+      A_shared = T.alloc_shared([block_M, block_K], T.float16);
+      B_shared = T.alloc_shared([block_K, block_N], T.float16);
+      C_local = T.alloc_fragment([block_M, block_N], T.float32);
+      T.clear(C_local);
+      for k in T.Pipelined(T.ceildiv(K, block_K), num_stages=num_stages): {
+        T.copy(A[by * block_M, k * block_K], A_shared);
+        T.copy(B[bx * block_N, k * block_K], B_shared);
+        T.gemm(A_shared, B_shared, C_local)
+      };
+      T.copy(C_local, C[by * block_M, bx * block_N])
+    };
+    return C
+  }
+}
+
+/-- Symbolically specialize `tilelangGemmSwappedBOffsetsTemplate` at problem dimensions
+`(M, N, K)`, tile sizes `(blockM, blockN, blockK)`, and pipeline depth `numStages`. -/
+def tilelangGemmSwappedBOffsets (M N K blockM blockN blockK numStages : Nat) :
+    Except String Program :=
+  tilelangGemmSwappedBOffsetsTemplate.bind
+    [(`M, .integer M), (`N, .integer N), (`K, .integer K),
+     (`block_M, .integer blockM), (`block_N, .integer blockN),
+     (`block_K, .integer blockK), (`num_stages, .integer numStages)]
 
 /-! ## Pair 2: Row-Wise Stable Softmax -/
 
@@ -381,9 +464,31 @@ theorem tilelangGemmTemplate_accepted : tilelangGemmTemplate.accepted = Bool.tru
 theorem tilelangGemmTemplate_fastMath_false : tilelangGemmTemplate.fastMath = some Bool.false := rfl
 
 /-- The specialized TileLang GEMM loop body elaborates via `Statement.tileOp` to
-`[T.copy, T.copy, T.gemm]` for every problem shape and tile size. -/
-theorem tilelangGemmAt_loop_tileOps (M N K blockM blockN blockK : Nat) :
-    ((tilelangGemmAt M N K blockM blockN blockK).bind fun p =>
+`[T.copy, T.copy, T.gemm]` for every problem shape, tile size, and pipeline depth. -/
+theorem tilelangGemmAt_loop_tileOps (M N K blockM blockN blockK numStages : Nat) :
+    ((tilelangGemmAt M N K blockM blockN blockK numStages).bind fun p =>
+      match p.definition with
+      | .direct f =>
+        let loops := f.body.flatMap fun
+          | .kernel _ _ body => body.filter fun | .loop .. => Bool.true | _ => Bool.false
+          | _ => []
+        (loops.mapM Statement.loopForm).bind fun ls =>
+          (ls.flatMap (·.body)).mapM Statement.tileOp
+      | _ => .error "expected direct kernel").map (List.map (·.contract)) =
+    .ok [`T.copy, `T.copy, `T.gemm] := rfl
+
+/-- `tilelangGemmSwappedBOffsetsTemplate` is in the admitted TileLang subset and disables fast math. -/
+theorem tilelangGemmSwappedBOffsetsTemplate_accepted :
+    tilelangGemmSwappedBOffsetsTemplate.accepted = Bool.true := by
+  decide +kernel
+
+theorem tilelangGemmSwappedBOffsetsTemplate_fastMath_false :
+    tilelangGemmSwappedBOffsetsTemplate.fastMath = some Bool.false := rfl
+
+/-- The swapped-`B` regression template also elaborates to `[T.copy, T.copy, T.gemm]`, so
+admission alone does not catch the wrong `T.copy` offset. -/
+theorem tilelangGemmSwappedBOffsets_loop_tileOps (M N K blockM blockN blockK numStages : Nat) :
+    ((tilelangGemmSwappedBOffsets M N K blockM blockN blockK numStages).bind fun p =>
       match p.definition with
       | .direct f =>
         let loops := f.body.flatMap fun
@@ -527,7 +632,10 @@ theorem tilelangSoftmaxProgram_tileOps (M B : Nat) :
 #axiomsClean tritonSoftmaxFp16Kernel_projects
 #axiomsClean tritonSoftmaxNoMaxFp16Kernel_projects
 #axiomsClean tilelangGemmTemplate_accepted
+#axiomsClean tilelangGemmAt_bind_eq
 #axiomsClean tilelangGemmAt_loop_tileOps
+#axiomsClean tilelangGemmSwappedBOffsetsTemplate_accepted
+#axiomsClean tilelangGemmSwappedBOffsets_loop_tileOps
 #axiomsClean tilelangSoftmaxTemplate_accepted
 #axiomsClean tilelangSoftmax_bind_eq
 #axiomsClean tilelangSoftmaxProgram_accepted

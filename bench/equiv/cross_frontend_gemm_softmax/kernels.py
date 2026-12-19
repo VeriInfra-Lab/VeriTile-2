@@ -3,12 +3,12 @@
 Implements the exact mathematical and tiled reference executions for both
 cross-frontend pairs:
   - Pair 1: Tiled GEMM (`C[M, N] = A[M, K] @ B[K, N]`) — Triton `tl.dot` vs
-    TileLang `T.copy` + `T.gemm`, plus negative controls (wrong B transpose and
-    dropped final K-tile).
+    TileLang `T.Pipelined` + `T.copy` + `T.gemm`, plus negative controls (wrong B
+    transpose, dropped final K-tile, and TileLang swapped-B `T.copy` offsets).
   - Pair 2: Row-Wise Stable Softmax (`Y[row, j] = exp2((X[row, j] - m) * Scale[0]) / sum`)
     — Triton `tl.max`/`tl.exp2`/`tl.sum` vs TileLang `T.copy`/`T.reduce_max`/`T.exp2`/
     `T.reduce_sum`, specializing at `Scale[0] = log2(e)` to exact natural stable softmax,
-    plus negative controls (omitted normalization and omitted max-shift under FP16 clamping).
+    plus negative controls (omitted normalization and FP16 max-shift vs no-max isolation).
 
 Runs on CPU with Python's standard library only. V3.6 left V3.12 (#260) GPU agreement
 scope per owner decision 2026-12-13; this file provides CPU numerical cross-checks
@@ -165,6 +165,40 @@ def triton_gemm_dropped_ktile_ref(
             for mi in range(bm):
                 for ni in range(bn):
                     C[pid_m * bm + mi][pid_n * bn + ni] = acc[mi][ni]
+    return C
+
+
+def tilelang_gemm_swapped_b_offsets_ref(
+    A: Sequence[Sequence[float]],
+    B: Sequence[Sequence[float]],
+    block_m: int,
+    block_n: int,
+    block_k: int,
+) -> list[list[float]]:
+    """Negative control 1C (`tilelangGemmSwappedBOffsets`): swaps `B[bx*BN, k*BK]` offsets."""
+    M, N, K = _check_gemm_tiling(A, B, block_m, block_n, block_k)
+    C = [[0.0 for _ in range(N)] for _ in range(M)]
+    num_k_tiles = K // block_k
+    for bx in range(N // block_n):
+        for by in range(M // block_m):
+            c_local = [[0.0 for _ in range(block_n)] for _ in range(block_m)]
+            for k in range(num_k_tiles):
+                a_shared = [
+                    [A[by * block_m + mi][k * block_k + ki] for ki in range(block_k)]
+                    for mi in range(block_m)
+                ]
+                b_shared = [
+                    [B[bx * block_n + ki][k * block_k + ni] for ni in range(block_n)]
+                    for ki in range(block_k)
+                ]
+                for mi in range(block_m):
+                    for ni in range(block_n):
+                        c_local[mi][ni] += sum(
+                            a_shared[mi][ki] * b_shared[ki][ni] for ki in range(block_k)
+                        )
+            for mi in range(block_m):
+                for ni in range(block_n):
+                    C[by * block_m + mi][bx * block_n + ni] = c_local[mi][ni]
     return C
 
 

@@ -15,40 +15,56 @@ TileLang GEMM (`tilelangGemmTemplate`, using `TL_ENABLE_FAST_MATH: False`,
 nanoGPT**, by projecting **both** sides onto the shared VeriTile semantic base
 before comparison:
 
-1. **V2.1 Frozen `CrossFrontendEquiv` (`gemm_crossFrontend_equiv`):**
+1. **AST-Driven TileLang GEMM Execution (`parseTileLangGemm`, `execTileLangGemmCta`):**
+   - Inspects the quoted TileLang `Program` AST directly (mode, `TL_ENABLE_FAST_MATH: False`,
+     `T.Tensor`/`T.empty` shapes, `T.Kernel` grid & binders, `T.alloc_shared` /
+     `T.alloc_fragment`, `T.clear`, `T.Pipelined(..., num_stages=...)` / `T.Serial` loop
+     header via `Statement.loopForm`, `[T.copy, T.copy, T.gemm]` + epilogue `T.copy` via
+     `Statement.tileOp`), preserving the exact parsed `T.copy` offset expressions
+     (`aRowExpr`, `aColExpr`, `bRowExpr`, `bColExpr`, `cRowExpr`, `cColExpr`).
+   - Evaluates those parsed offset expressions per CTA `(bx, by_)` and `K`-tile `kt` into
+     `GemmTileConfig` and executes the real signed A5 contract pipeline (`clearContract`,
+     `copyContract`, `gemmContract supportConservative`, `copyContract`) via
+     `GemmTileConfig.runPipelinedKernel`.
+
+2. **V2.1 Frozen `CrossFrontendEquiv` (`gemm_crossFrontend_equiv`):**
    - Triton side: projects `tritonGemmKernel` via the public
      `VeriTile.Equiv.CrossFrontend.tritonProjection` (`ComputeKernel.toAlgorithm?`
      → `AlgKernel`).
-   - TileLang side: defines `tilelangGemmSingleFrontend` whose source execution
-     runs the real signed A5 TileLang contract pipeline (`clearContract`,
-     `copyContract`, `gemmContract supportConservative`, `copyContract`, via
-     `GemmTileConfig.runPipelinedKernel`), and proves a non-vacuous
-     `Projection.adequate` theorem against its lowered `AlgKernel`
-     (`tilelangStagedGemmAlg`) for **every** `RoundingModel R` and **every**
-     `BlockState s`.
+   - TileLang side: defines the AST-driven `tilelangGemmSingleFrontend` and
+     `tilelangGemmSingleProjection` (no target-program tag check), and proves a
+     non-vacuous `Projection.adequate` theorem against its lowered `AlgKernel`
+     (`tilelangStagedGemmAlg`) for **every** `p`, **every** `RoundingModel R`,
+     and **every** `BlockState s`.
    - Proves frozen `CrossFrontendEquiv` on the shared `AlgKernel` base at
-     `R = .triv` for every `BlockState s` via `crossFrontend_of_segmentAgree`.
+     `R = .triv` for every `BlockState s`.
 
-2. **V2.2 Multi-CTA `DistCrossFrontendEquiv` (`gemm_distCrossFrontend_equiv`):**
+3. **V2.2 Multi-CTA `DistCrossFrontendEquiv` (`gemm_distCrossFrontend_equiv`):**
    - Projects Triton `tritonGemmKernel` (at arbitrary admitted tiling `cfgT`)
      onto multi-CTA `tritonGemmLaunch : Launch Unit` (`SoundLaunch`, `DRF`,
-     `Safe`, `Completes`, plus Triton `GridAccessFrame` / `BlocksIndependent` /
-     `AllOrdersSucceed`).
-   - Projects TileLang `tilelangGemmTemplate` (at arbitrary admitted tiling
-     `cfgL` and arbitrary `cfgL.numStages`) onto multi-CTA `gemmLaunch`
+     `Safe`, `Completes`).
+   - Projects TileLang `tilelangGemmAt` (at arbitrary admitted tiling `cfgL`
+     and arbitrary `cfgL.numStages` in the quoted AST) via the AST-driven
+     `tilelangGemmDistProjection` onto multi-CTA `gemmLaunch`
      (`bench/equiv/gemm_params/Launch.lean`).
    - Proves `DistCrossFrontendEquiv` and `DistEquiv` across **arbitrary
      different** tile configurations `cfgT cfgL : GemmConfig sh`, agreeing
      cell-for-cell on every `C[r, c]` with `gemmSpecCell .triv sh init r c`
      and preserving every global cell outside `matCSet sh`.
 
-3. **Negative Controls:**
-   - `neg_gemm_wrong_transpose`: transposing `B` (`tritonGemmWrongTransKernel`)
-     breaks both `CrossFrontendEquiv` and `DistCrossFrontendEquiv` on an
-     asymmetric 2×2×2 witness.
-   - `neg_gemm_dropped_ktile`: dropping the last K-tile
-     (`tritonGemmDroppedKTileKernel`) breaks both `CrossFrontendEquiv` and
-     `DistCrossFrontendEquiv` on a 2×2×4 two-K-tile witness.
+4. **Negative Controls:**
+   - `neg_gemm_wrong_transpose_not_crossFrontend`: transposing `B`
+     (`tritonGemmWrongTransKernel`) breaks `CrossFrontendEquiv` on an
+     asymmetric 2×2×2 witness (`1 ≠ 11`).
+   - `neg_gemm_dropped_ktile_not_crossFrontend`: dropping the last K-tile
+     (`tritonGemmDroppedKTileKernel`) breaks `CrossFrontendEquiv` on a 2×2×4
+     two-K-tile witness (`2 ≠ 4`).
+   - `neg_gemm_tilelang_swapped_b_offsets_not_crossFrontend`: TileLang-side
+     regression control (`tilelangGemmSwappedBOffsets`, swapping `B[k * block_K,
+     bx * block_N]` to `B[bx * block_N, k * block_K]`) executes through the
+     AST-driven A5 contracts with `C[0, 2] = 10` vs Triton `2` and refutes
+     frozen V2.1 `CrossFrontendEquiv` for **every** `Projection` of
+     `tilelangGemmSingleFrontend`.
 
 Model boundary: exact real arithmetic (`RoundingModel.triv`) for cross-frontend
 agreement; no IEEE-754 rounding bound or GPU execution is claimed here.
@@ -57,7 +73,7 @@ agreement; no IEEE-754 rounding bound or GPU execution is claimed here.
 namespace VeriTile.Bench.Equiv.CrossFrontendGemmSoftmax
 
 open Lean VeriTile.Dist VeriTile.Equiv VeriTile.Equiv.CrossFrontend
-open VeriTile.TileLang VeriTile.TileLang.EraseGemm VeriTile.TileLang.Ops VeriTile.TileLang.Expr
+open VeriTile.TileLang VeriTile.TileLang.Erase VeriTile.TileLang.EraseGemm VeriTile.TileLang.Ops VeriTile.TileLang.Expr
 open VeriTile.Triton
 open VeriTile.Bench.Equiv.GemmParams
 open scoped BigOperators
@@ -923,98 +939,551 @@ theorem tritonGemmWrongTransAlg_execR (R : RoundingModel) {N K BM BN BK numKTile
       | cons hd tl ih => intro acc g; rw [List.foldl_cons, ih]; rfl
     rw [hp, hfl_pids]; rfl
 
-/-! ## Section 3: V2.1 Frozen `CrossFrontendEquiv` (Shared `AlgKernel` Base)
+/-! ## Section 3: AST-Driven TileLang GEMM Execution & V2.1 Frozen `CrossFrontendEquiv`
+
+Parses the quoted TileLang GEMM `Program` AST directly (shapes, `T.Kernel` grid &
+binders, `T.Pipelined(..., num_stages=...)` / `T.Serial` loop header, and the exact
+`T.copy` index ASTs for `A`, `B`, and `C`), evaluates those parsed index expressions
+into `GemmTileConfig`, and executes the real signed A5 contract pipeline
+(`clearContract`, `copyContract`, `gemmContract supportConservative`, `copyContract`)
+via `GemmTileConfig.runPipelinedKernel`.
 
 Projects BOTH:
 - Triton `tritonGemmKernel` via the public `VeriTile.Equiv.CrossFrontend.tritonProjection`, AND
-- TileLang `tilelangGemmAt` (whose source semantics runs the real signed A5
-  `GemmTileConfig.runPipelinedKernel` via `clearContract`, `copyContract`, and
-  `gemmContract supportConservative`) via `tilelangGemmSingleProjection`, with a
-  genuine non-vacuous `Projection.adequate` theorem across ALL `RoundingModel R`
-  and ALL `BlockState s`! -/
+- Any admitted TileLang GEMM `Program` via the AST-driven `tilelangGemmSingleProjection`,
+  with a genuine non-vacuous `Projection.adequate` theorem across ALL `p`, ALL
+  `RoundingModel R`, and ALL `BlockState s`! -/
 
-/-- Single-CTA TileLang GEMM frontend semantics: for the admitted TileLang GEMM
-program specialized at `cfg`, source execution runs the REAL signed A5 contract
-pipeline (`T.clear`, `T.copy`, `T.gemm` under `supportConservative`, `T.copy`)
-on `singleInitial s` and projects rank-0 global memory back to `BlockState`. -/
-def tilelangGemmSingleFrontend {sh : GemmShape} (cfg : GemmConfig sh) :
-    FrontendSemantics (Except String Program) where
+/-- Evaluates a non-negative integer index expression from a TileLang AST under `env`. -/
+def gemmEvalNat (env : List (Name × Nat)) : Value → Option Nat
+  | .integer n => some n
+  | .ident x => env.lookup x
+  | .binary .add a b => do return (← gemmEvalNat env a) + (← gemmEvalNat env b)
+  | .binary .mul a b => do return (← gemmEvalNat env a) * (← gemmEvalNat env b)
+  | .call `T.ceildiv [.pos a, .pos b] => do
+      let av ← gemmEvalNat env a
+      let bv ← gemmEvalNat env b
+      if bv == 0 then none else some ((av + bv - 1) / bv)
+  | _ => none
+
+/-- Parsed AST structure of a tiled FP16→FP32→FP16 TileLang GEMM program, preserving
+the exact source `T.copy` offset ASTs (`aRowExpr`, `aColExpr`, `bRowExpr`, `bColExpr`,
+`cRowExpr`, `cColExpr`) and loop schedule (`numKTiles`, `numStages`). -/
+structure ParsedTileLangGemm where
+  M : Nat
+  N : Nat
+  K : Nat
+  blockM : Nat
+  blockN : Nat
+  blockK : Nat
+  numKTiles : Nat
+  numStages : Nat
+  gridN : Nat
+  gridM : Nat
+  bxVar : Name
+  byVar : Name
+  kVar : Name
+  aRowExpr : Value
+  aColExpr : Value
+  bRowExpr : Value
+  bColExpr : Value
+  cRowExpr : Value
+  cColExpr : Value
+
+private def optFalseOrNone : Option Value → Bool
+  | none => Bool.true
+  | some (.boolean Bool.false) => Bool.true
+  | _ => Bool.false
+
+private def isMulVarNat (x : Name) (c : Nat) : Value → Bool
+  | .binary .mul (.ident y) (.integer k) => (y == x) && (k == c)
+  | _ => Bool.false
+
+private theorem isMulVarNat_eq {x : Name} {c : Nat} {v : Value}
+    (h : isMulVarNat x c v = Bool.true) :
+    v = .binary .mul (.ident x) (.integer c) := by
+  cases v with
+  | binary op a b =>
+    cases op <;> simp [isMulVarNat] at h
+    cases a <;> cases b <;> simp at h
+    obtain ⟨rfl, rfl⟩ := h
+    rfl
+  | _ => simp [isMulVarNat] at h
+
+/-- Parse a direct TileLang GEMM `Program` AST directly into `ParsedTileLangGemm`,
+checking mode, `TL_ENABLE_FAST_MATH = False`, tensor annotations, `T.Kernel` grid and
+binders, `T.alloc_shared` / `T.alloc_fragment`, `T.clear`, `T.Pipelined` / `T.Serial`
+loop header (`Statement.loopForm`), and `[T.copy, T.copy, T.gemm]` + epilogue `T.copy`
+(`Statement.tileOp`), while retaining the exact `T.copy` offset expressions. -/
+def parseTileLangGemm : Except String Program → Option ParsedTileLangGemm
+  | .error _ => none
+  | .ok prog => do
+    guard (prog.mode == .tileLang)
+    guard (prog.fastMath == some Bool.false)
+    let .direct f := prog.definition | none
+    let [ .annotate `A (.list [.integer mI, .integer kI]) (.ident `T.float16),
+          .annotate `B (.list [.integer k2I, .integer nI]) (.ident `T.float16),
+          .assign (.variable `C)
+            (.call `T.empty [.pos (.list [.integer m2I, .integer n2I]), .pos (.ident `T.float16)]),
+          .kernel kArgs [bxVar, byVar] kBody,
+          .ret (.ident `C) ] := f.body | none
+    guard (m2I == mI && n2I == nI && k2I == kI)
+    let [gridNExpr, gridMExpr] := kArgs.filterMap (fun | .pos v => some v | _ => none) | none
+    let gridN ← gemmEvalNat [] gridNExpr
+    let gridM ← gemmEvalNat [] gridMExpr
+    let [ .assign (.variable `A_shared)
+            (.call `T.alloc_shared [.pos (.list [.integer bmI, .integer bkI]), .pos (.ident `T.float16)]),
+          .assign (.variable `B_shared)
+            (.call `T.alloc_shared [.pos (.list [.integer bk2I, .integer bnI]), .pos (.ident `T.float16)]),
+          .assign (.variable `C_local)
+            (.call `T.alloc_fragment [.pos (.list [.integer bm2I, .integer bn2I]), .pos (.ident `T.float32)]),
+          sClear,
+          sLoop,
+          sCopyC ] := kBody | none
+    guard (bm2I == bmI && bn2I == bnI && bk2I == bkI)
+    let cClear ← sClear.tileOp.toOption
+    guard (cClear.contract == `T.clear)
+    let some (.ident `C_local) := cClear.operand? `buffer | none
+    let lf ← sLoop.loopForm.toOption
+    let [rng] := lf.ranges | none
+    let .integer 0 := rng.start | none
+    let .integer 1 := rng.step | none
+    let numKTiles ← gemmEvalNat [] rng.stop
+    let numStages ← match lf.schedule with
+      | .pipelined (.integer ns) => some ns
+      | .serial => some 0
+      | _ => none
+    let [sCopyA, sCopyB, sGemm] := lf.body | none
+    let cA ← sCopyA.tileOp.toOption
+    guard (cA.contract == `T.copy)
+    let some (.ident `A_shared) := cA.operand? `dst | none
+    let some (.index `A [.atIndex aRowExpr, .atIndex aColExpr]) := cA.operand? `src | none
+    let cB ← sCopyB.tileOp.toOption
+    guard (cB.contract == `T.copy)
+    let some (.ident `B_shared) := cB.operand? `dst | none
+    let some (.index `B [.atIndex bRowExpr, .atIndex bColExpr]) := cB.operand? `src | none
+    let cG ← sGemm.tileOp.toOption
+    guard (cG.contract == `T.gemm)
+    let some (.ident `A_shared) := cG.operand? `A | none
+    let some (.ident `B_shared) := cG.operand? `B | none
+    let some (.ident `C_local) := cG.operand? `C | none
+    guard (optFalseOrNone (cG.operand? `transpose_A) &&
+      optFalseOrNone (cG.operand? `transpose_B) &&
+      optFalseOrNone (cG.operand? `clear_accum))
+    let cC ← sCopyC.tileOp.toOption
+    guard (cC.contract == `T.copy)
+    let some (.ident `C_local) := cC.operand? `src | none
+    let some (.index `C [.atIndex cRowExpr, .atIndex cColExpr]) := cC.operand? `dst | none
+    return {
+      M := mI
+      N := nI
+      K := kI
+      blockM := bmI
+      blockN := bnI
+      blockK := bkI
+      numKTiles := numKTiles
+      numStages := numStages
+      gridN := gridN
+      gridM := gridM
+      bxVar := bxVar
+      byVar := byVar
+      kVar := rng.binder
+      aRowExpr := aRowExpr
+      aColExpr := aColExpr
+      bRowExpr := bRowExpr
+      bColExpr := bColExpr
+      cRowExpr := cRowExpr
+      cColExpr := cColExpr
+    }
+
+/-- Construct the per-CTA `GemmTileConfig` directly by evaluating the parsed `T.copy`
+offset ASTs (`aRowExpr`, `aColExpr`, `bRowExpr`, `bColExpr`, `cRowExpr`, `cColExpr`)
+at `(bx, by_, kt)`. Any mutation of the `T.copy` index expressions in the quoted
+TileLang AST changes the resulting `tileA`/`tileB`/`tileC` base addresses! -/
+def ParsedTileLangGemm.tileConfigAt (g : ParsedTileLangGemm) (bx by_ : Nat) : GemmTileConfig where
+  cta := GemmConfig.ctaOf bx by_
+  blockM := g.blockM
+  blockN := g.blockN
+  blockK := g.blockK
+  inputDType := .fp16
+  accumDType := .fp32
+  transA := Bool.false
+  transB := Bool.false
+  tileA kt :=
+    let env := [(g.kVar, kt), (g.bxVar, bx), (g.byVar, by_)]
+    let aRow := (gemmEvalNat env g.aRowExpr).getD 0
+    let aCol := (gemmEvalNat env g.aColExpr).getD 0
+    { base := ⟨.global 0, ⟨"A"⟩, aRow * g.K + aCol⟩
+      axes := [⟨g.blockM, g.K⟩, ⟨g.blockK, 1⟩]
+      dtype := .fp16 }
+  tileB kt :=
+    let env := [(g.kVar, kt), (g.bxVar, bx), (g.byVar, by_)]
+    let bRow := (gemmEvalNat env g.bRowExpr).getD 0
+    let bCol := (gemmEvalNat env g.bColExpr).getD 0
+    { base := ⟨.global 0, ⟨"B"⟩, bRow * g.N + bCol⟩
+      axes := [⟨g.blockK, g.N⟩, ⟨g.blockN, 1⟩]
+      dtype := .fp16 }
+  accumName := ⟨"C_local"⟩
+  tileC :=
+    let env := [(g.bxVar, bx), (g.byVar, by_)]
+    let cRow := (gemmEvalNat env g.cRowExpr).getD 0
+    let cCol := (gemmEvalNat env g.cColExpr).getD 0
+    { base := ⟨.global 0, ⟨"C"⟩, cRow * g.N + cCol⟩
+      axes := [⟨g.blockM, g.N⟩, ⟨g.blockN, 1⟩]
+      dtype := .fp16 }
+  tileA_global _ := rfl
+  tileB_global _ := rfl
+  tileC_global := rfl
+
+/-- Decidable check that a parsed TileLang GEMM AST has positive divisible dimensions,
+matching grid/K-tile counts, distinct loop/grid binders, and standard row-major tile
+offset expressions `A[by * BM, k * BK]`, `B[k * BK, bx * BN]`, `C[by * BM, bx * BN]`. -/
+def ParsedTileLangGemm.hasStandardOffsets (g : ParsedTileLangGemm) : Bool :=
+  decide (0 < g.M) && decide (0 < g.N) && decide (0 < g.K) &&
+  decide (0 < g.blockM) && decide (0 < g.blockN) && decide (0 < g.blockK) &&
+  (g.M % g.blockM == 0) && (g.N % g.blockN == 0) && (g.K % g.blockK == 0) &&
+  (g.gridN == g.N / g.blockN) && (g.gridM == g.M / g.blockM) && (g.numKTiles == g.K / g.blockK) &&
+  isMulVarNat g.byVar g.blockM g.aRowExpr &&
+  isMulVarNat g.kVar g.blockK g.aColExpr &&
+  isMulVarNat g.kVar g.blockK g.bRowExpr &&
+  isMulVarNat g.bxVar g.blockN g.bColExpr &&
+  isMulVarNat g.byVar g.blockM g.cRowExpr &&
+  isMulVarNat g.bxVar g.blockN g.cColExpr &&
+  (g.bxVar != g.byVar) && (g.kVar != g.bxVar) && (g.kVar != g.byVar)
+
+/-- AST-driven single-CTA execution of a TileLang GEMM `Program` through the real signed
+A5 contract pipeline (`clearContract`, `copyContract`, `gemmContract supportConservative`,
+`copyContract`) via `GemmTileConfig.runPipelinedKernel`. -/
+def execTileLangGemmCta (R : RoundingModel) (p : Except String Program)
+    (bx by_ : Nat) (σ : DistState) : Option DistState := do
+  let g ← parseTileLangGemm p
+  (g.tileConfigAt bx by_).runPipelinedKernel R supportConservative g.numKTiles g.numStages σ
+
+private theorem ceildiv_eq_div_of_dvd {a b : Nat} (hb : 0 < b) (hd : b ∣ a) :
+    (a + b - 1) / b = a / b := by
+  obtain ⟨q, rfl⟩ := hd
+  cases q with
+  | zero =>
+    simp only [Nat.mul_zero, Nat.zero_add, Nat.zero_div]
+    exact Nat.div_eq_of_lt (by omega)
+  | succ q =>
+    have h1 : b * (q + 1) + b - 1 = b * (q + 1) + (b - 1) := by omega
+    rw [h1, Nat.mul_add_div hb, Nat.div_eq_of_lt (by omega), Nat.add_zero, Nat.mul_div_right _ hb]
+
+private theorem parsedGemm_toConfig (g : ParsedTileLangGemm)
+    (h : g.hasStandardOffsets = Bool.true) :
+    ∃ (sh : GemmShape) (cfg : GemmConfig sh),
+      sh.M = g.M ∧ sh.N = g.N ∧ sh.K = g.K ∧
+      cfg.blockM = g.blockM ∧ cfg.blockN = g.blockN ∧ cfg.blockK = g.blockK ∧
+      cfg.numStages = g.numStages ∧ cfg.numKTiles = g.numKTiles ∧
+      cfg.gridN = g.gridN ∧ cfg.gridM = g.gridM ∧
+      ∀ bx by_, g.tileConfigAt bx by_ = cfg.tileConfig bx by_ := by
+  unfold ParsedTileLangGemm.hasStandardOffsets at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hM, hN⟩, hK⟩, hBM⟩, hBN⟩, hBK⟩, hMdiv⟩, hNdiv⟩, hKdiv⟩,
+    hGridN⟩, hGridM⟩, hNumK⟩, haR⟩, haC⟩, hbR⟩, hbC⟩, hcR⟩, hcC⟩, hne1⟩, hne2⟩, hne3⟩ := h
+  have haR' := isMulVarNat_eq haR
+  have haC' := isMulVarNat_eq haC
+  have hbR' := isMulVarNat_eq hbR
+  have hbC' := isMulVarNat_eq hbC
+  have hcR' := isMulVarNat_eq hcR
+  have hcC' := isMulVarNat_eq hcC
+  let sh : GemmShape := ⟨g.M, g.N, g.K, hM, hN, hK⟩
+  let cfg : GemmConfig sh := {
+    blockM := g.blockM
+    blockN := g.blockN
+    blockK := g.blockK
+    numStages := g.numStages
+    hBM_pos := hBM
+    hBN_pos := hBN
+    hBK_pos := hBK
+    hBM_div := Nat.dvd_of_mod_eq_zero hMdiv
+    hBN_div := Nat.dvd_of_mod_eq_zero hNdiv
+    hBK_div := Nat.dvd_of_mod_eq_zero hKdiv
+  }
+  refine ⟨sh, cfg, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hNumK.symm, hGridN.symm, hGridM.symm, ?_⟩
+  intro bx by_
+  have hne_bx_k : (g.bxVar == g.kVar) = Bool.false := beq_false_of_ne (Ne.symm hne2)
+  have hne_by_k : (g.byVar == g.kVar) = Bool.false := beq_false_of_ne (Ne.symm hne3)
+  have hne_by_bx : (g.byVar == g.bxVar) = Bool.false := beq_false_of_ne (Ne.symm hne1)
+  have hlk_k : ∀ kt, ([(g.kVar, kt), (g.bxVar, bx), (g.byVar, by_)].lookup g.kVar) = some kt := by
+    intro kt; simp [List.lookup]
+  have hlk_bx : ∀ kt, ([(g.kVar, kt), (g.bxVar, bx), (g.byVar, by_)].lookup g.bxVar) = some bx := by
+    intro kt; simp [List.lookup, hne_bx_k]
+  have hlk_by : ∀ kt, ([(g.kVar, kt), (g.bxVar, bx), (g.byVar, by_)].lookup g.byVar) = some by_ := by
+    intro kt; simp [List.lookup, hne_by_k, hne_by_bx]
+  have hlk2_bx : ([(g.bxVar, bx), (g.byVar, by_)].lookup g.bxVar) = some bx := by
+    simp [List.lookup]
+  have hlk2_by : ([(g.bxVar, bx), (g.byVar, by_)].lookup g.byVar) = some by_ := by
+    simp [List.lookup, hne_by_bx]
+  have hA : (g.tileConfigAt bx by_).tileA = (cfg.tileConfig bx by_).tileA := by
+    funext kt
+    simp only [ParsedTileLangGemm.tileConfigAt, GemmConfig.tileConfig, sh, cfg,
+      haR', haC', gemmEvalNat, hlk_k, hlk_by, bind, Option.bind, pure, Option.getD_some]
+  have hB : (g.tileConfigAt bx by_).tileB = (cfg.tileConfig bx by_).tileB := by
+    funext kt
+    simp only [ParsedTileLangGemm.tileConfigAt, GemmConfig.tileConfig, sh, cfg,
+      hbR', hbC', gemmEvalNat, hlk_k, hlk_bx, bind, Option.bind, pure, Option.getD_some]
+  have hC : (g.tileConfigAt bx by_).tileC = (cfg.tileConfig bx by_).tileC := by
+    simp only [ParsedTileLangGemm.tileConfigAt, GemmConfig.tileConfig, sh, cfg,
+      hcR', hcC', gemmEvalNat, hlk2_bx, hlk2_by, bind, Option.bind, pure, Option.getD_some]
+  cases h1 : g.tileConfigAt bx by_
+  cases h2 : cfg.tileConfig bx by_
+  rw [h1, h2] at hA hB hC
+  dsimp only at hA hB hC
+  have hcta : (g.tileConfigAt bx by_).cta = (cfg.tileConfig bx by_).cta := rfl
+  have hbm : (g.tileConfigAt bx by_).blockM = (cfg.tileConfig bx by_).blockM := rfl
+  have hbn : (g.tileConfigAt bx by_).blockN = (cfg.tileConfig bx by_).blockN := rfl
+  have hbk : (g.tileConfigAt bx by_).blockK = (cfg.tileConfig bx by_).blockK := rfl
+  have hin : (g.tileConfigAt bx by_).inputDType = (cfg.tileConfig bx by_).inputDType := rfl
+  have hacc : (g.tileConfigAt bx by_).accumDType = (cfg.tileConfig bx by_).accumDType := rfl
+  have htA : (g.tileConfigAt bx by_).transA = (cfg.tileConfig bx by_).transA := rfl
+  have htB : (g.tileConfigAt bx by_).transB = (cfg.tileConfig bx by_).transB := rfl
+  have hnm : (g.tileConfigAt bx by_).accumName = (cfg.tileConfig bx by_).accumName := rfl
+  rw [h1, h2] at hcta hbm hbn hbk hin hacc htA htB hnm
+  dsimp only at hcta hbm hbn hbk hin hacc htA htB hnm
+  subst hcta hbm hbn hbk hin hacc htA htB hnm hA hB hC
+  rfl
+
+/-- Parsing `tilelangGemmAt` at any admitted `cfg : GemmConfig sh` succeeds and yields
+the exact parsed AST with standard offsets and matching dimensions/grid/schedule. -/
+theorem parseTileLangGemm_gemmAt {sh : GemmShape} (cfg : GemmConfig sh) :
+    ∃ g, parseTileLangGemm
+        (tilelangGemmAt sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numStages) = some g ∧
+      g.hasStandardOffsets = Bool.true ∧
+      g.M = sh.M ∧ g.N = sh.N ∧ g.K = sh.K ∧
+      g.blockM = cfg.blockM ∧ g.blockN = cfg.blockN ∧ g.blockK = cfg.blockK ∧
+      g.numKTiles = cfg.numKTiles ∧ g.numStages = cfg.numStages ∧
+      g.gridN = cfg.gridN ∧ g.gridM = cfg.gridM ∧
+      ∀ bx by_, g.tileConfigAt bx by_ = cfg.tileConfig bx by_ := by
+  have hBM0 : (cfg.blockM == 0) = Bool.false := beq_false_of_ne cfg.hBM_pos.ne'
+  have hBN0 : (cfg.blockN == 0) = Bool.false := beq_false_of_ne cfg.hBN_pos.ne'
+  have hBK0 : (cfg.blockK == 0) = Bool.false := beq_false_of_ne cfg.hBK_pos.ne'
+  have hparse : parseTileLangGemm
+      (tilelangGemmAt sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numStages) =
+      some {
+        M := sh.M, N := sh.N, K := sh.K,
+        blockM := cfg.blockM, blockN := cfg.blockN, blockK := cfg.blockK,
+        numKTiles := (sh.K + cfg.blockK - 1) / cfg.blockK,
+        numStages := cfg.numStages,
+        gridN := (sh.N + cfg.blockN - 1) / cfg.blockN,
+        gridM := (sh.M + cfg.blockM - 1) / cfg.blockM,
+        bxVar := `bx, byVar := `by, kVar := `k,
+        aRowExpr := .binary .mul (.ident `by) (.integer cfg.blockM),
+        aColExpr := .binary .mul (.ident `k) (.integer cfg.blockK),
+        bRowExpr := .binary .mul (.ident `k) (.integer cfg.blockK),
+        bColExpr := .binary .mul (.ident `bx) (.integer cfg.blockN),
+        cRowExpr := .binary .mul (.ident `by) (.integer cfg.blockM),
+        cColExpr := .binary .mul (.ident `bx) (.integer cfg.blockN)
+      } := by
+    rw [tilelangGemmAt_bind_eq]
+    have hmode : (tilelangGemmProgram sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numStages).mode = .tileLang := rfl
+    have hfm : (tilelangGemmProgram sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numStages).fastMath = some Bool.false := rfl
+    have hmodeEq : (Mode.tileLang == Mode.tileLang) = Bool.true := rfl
+    have hfmEq : ((some Bool.false : Option Bool) == some Bool.false) = Bool.true := rfl
+    have hclear : (Statement.invoke `T.clear [.pos (.ident `C_local)]).tileOp.toOption =
+      some ⟨`T.clear, [(`buffer, some (.ident `C_local))]⟩ := rfl
+    have hloop : (Statement.loop [`k] `T.Pipelined
+        [ .pos (.call `T.ceildiv [.pos (.integer sh.K), .pos (.integer cfg.blockK)]),
+          .keyword `num_stages (.integer cfg.numStages) ]
+        [ .invoke `T.copy
+            [ .pos (.index `A [.atIndex (.binary .mul (.ident `by) (.integer cfg.blockM)),
+                               .atIndex (.binary .mul (.ident `k) (.integer cfg.blockK))]),
+              .pos (.ident `A_shared) ],
+          .invoke `T.copy
+            [ .pos (.index `B [.atIndex (.binary .mul (.ident `k) (.integer cfg.blockK)),
+                               .atIndex (.binary .mul (.ident `bx) (.integer cfg.blockN))]),
+              .pos (.ident `B_shared) ],
+          .invoke `T.gemm [.pos (.ident `A_shared), .pos (.ident `B_shared), .pos (.ident `C_local)] ]).loopForm.toOption =
+      some ⟨.pipelined (.integer cfg.numStages),
+            [⟨`k, .integer 0, .call `T.ceildiv [.pos (.integer sh.K), .pos (.integer cfg.blockK)], .integer 1⟩],
+            [ .invoke `T.copy
+                [ .pos (.index `A [.atIndex (.binary .mul (.ident `by) (.integer cfg.blockM)),
+                                   .atIndex (.binary .mul (.ident `k) (.integer cfg.blockK))]),
+                  .pos (.ident `A_shared) ],
+              .invoke `T.copy
+                [ .pos (.index `B [.atIndex (.binary .mul (.ident `k) (.integer cfg.blockK)),
+                                   .atIndex (.binary .mul (.ident `bx) (.integer cfg.blockN))]),
+                  .pos (.ident `B_shared) ],
+              .invoke `T.gemm [.pos (.ident `A_shared), .pos (.ident `B_shared), .pos (.ident `C_local)] ]⟩ := rfl
+    have hcopyA : (Statement.invoke `T.copy
+        [ .pos (.index `A [.atIndex (.binary .mul (.ident `by) (.integer cfg.blockM)),
+                           .atIndex (.binary .mul (.ident `k) (.integer cfg.blockK))]),
+          .pos (.ident `A_shared) ]).tileOp.toOption =
+      some ⟨`T.copy, [(`src, some (.index `A [.atIndex (.binary .mul (.ident `by) (.integer cfg.blockM)),
+                                             .atIndex (.binary .mul (.ident `k) (.integer cfg.blockK))])),
+                      (`dst, some (.ident `A_shared))]⟩ := rfl
+    have hcopyB : (Statement.invoke `T.copy
+        [ .pos (.index `B [.atIndex (.binary .mul (.ident `k) (.integer cfg.blockK)),
+                           .atIndex (.binary .mul (.ident `bx) (.integer cfg.blockN))]),
+          .pos (.ident `B_shared) ]).tileOp.toOption =
+      some ⟨`T.copy, [(`src, some (.index `B [.atIndex (.binary .mul (.ident `k) (.integer cfg.blockK)),
+                                             .atIndex (.binary .mul (.ident `bx) (.integer cfg.blockN))])),
+                      (`dst, some (.ident `B_shared))]⟩ := rfl
+    have hgemm : (Statement.invoke `T.gemm
+        [.pos (.ident `A_shared), .pos (.ident `B_shared), .pos (.ident `C_local)]).tileOp.toOption =
+      some ⟨`T.gemm, [(`A, some (.ident `A_shared)), (`B, some (.ident `B_shared)), (`C, some (.ident `C_local)),
+                      (`transpose_A, none), (`transpose_B, none), (`policy, none), (`clear_accum, none)]⟩ := rfl
+    have hcopyC : (Statement.invoke `T.copy
+        [ .pos (.ident `C_local),
+          .pos (.index `C [.atIndex (.binary .mul (.ident `by) (.integer cfg.blockM)),
+                           .atIndex (.binary .mul (.ident `bx) (.integer cfg.blockN))]) ]).tileOp.toOption =
+      some ⟨`T.copy, [(`src, some (.ident `C_local)),
+                      (`dst, some (.index `C [.atIndex (.binary .mul (.ident `by) (.integer cfg.blockM)),
+                                              .atIndex (.binary .mul (.ident `bx) (.integer cfg.blockN))]))]⟩ := rfl
+    unfold parseTileLangGemm
+    dsimp only
+    rw [hmode, hfm]
+    simp only [tilelangGemmProgram, hmodeEq, hfmEq, hclear, hloop, hcopyA, hcopyB, hgemm, hcopyC,
+      TileOpCall.operand?, optFalseOrNone, gemmEvalNat, hBM0, hBN0, hBK0,
+      beq_self_eq_true, Bool.false_eq_true, Bool.and_true, ↓reduceIte,
+      guard, bind, pure, Option.bind, List.filterMap]
+    rfl
+  refine ⟨_, hparse, ?_, rfl, rfl, rfl, rfl, rfl, rfl,
+    ceildiv_eq_div_of_dvd cfg.hBK_pos cfg.hBK_div, rfl,
+    ceildiv_eq_div_of_dvd cfg.hBN_pos cfg.hBN_div,
+    ceildiv_eq_div_of_dvd cfg.hBM_pos cfg.hBM_div, ?_⟩
+  · simp only [ParsedTileLangGemm.hasStandardOffsets, isMulVarNat,
+      ceildiv_eq_div_of_dvd cfg.hBK_pos cfg.hBK_div,
+      ceildiv_eq_div_of_dvd cfg.hBN_pos cfg.hBN_div,
+      ceildiv_eq_div_of_dvd cfg.hBM_pos cfg.hBM_div,
+      sh.hM, sh.hN, sh.hK, cfg.hBM_pos, cfg.hBN_pos, cfg.hBK_pos,
+      Nat.mod_eq_zero_of_dvd cfg.hBM_div, Nat.mod_eq_zero_of_dvd cfg.hBN_div,
+      Nat.mod_eq_zero_of_dvd cfg.hBK_div,
+      decide_true, beq_self_eq_true, Bool.and_true, Bool.true_and]
+    decide
+  · intro bx by_
+    have hbyk : (`by == `k) = Bool.false := by decide
+    have hbybx : (`by == `bx) = Bool.false := by decide
+    have hbxk : (`bx == `k) = Bool.false := by decide
+    have hA : ∀ kt, (gemmEvalNat [(`k, kt), (`bx, bx), (`by, by_)]
+        (.binary .mul (.ident `by) (.integer cfg.blockM))).getD 0 = by_ * cfg.blockM := fun kt => by
+      simp [gemmEvalNat, List.lookup, hbyk, hbybx]
+    have hA2 : ∀ kt, (gemmEvalNat [(`k, kt), (`bx, bx), (`by, by_)]
+        (.binary .mul (.ident `k) (.integer cfg.blockK))).getD 0 = kt * cfg.blockK := fun kt => by
+      simp [gemmEvalNat, List.lookup]
+    have hB2 : ∀ kt, (gemmEvalNat [(`k, kt), (`bx, bx), (`by, by_)]
+        (.binary .mul (.ident `bx) (.integer cfg.blockN))).getD 0 = bx * cfg.blockN := fun kt => by
+      simp [gemmEvalNat, List.lookup, hbxk]
+    have hC1 : (gemmEvalNat [(`bx, bx), (`by, by_)]
+        (.binary .mul (.ident `by) (.integer cfg.blockM))).getD 0 = by_ * cfg.blockM := by
+      simp [gemmEvalNat, List.lookup, hbybx]
+    have hC2 : (gemmEvalNat [(`bx, bx), (`by, by_)]
+        (.binary .mul (.ident `bx) (.integer cfg.blockN))).getD 0 = bx * cfg.blockN := by
+      simp [gemmEvalNat, List.lookup]
+    simp only [ParsedTileLangGemm.tileConfigAt, GemmConfig.tileConfig, hA, hA2, hB2, hC1, hC2]
+
+/-- Single-CTA AST-driven TileLang GEMM frontend semantics: parses `p`'s actual AST
+(including its `T.copy` offset expressions and `num_stages`), runs the real signed A5
+contract pipeline (`clearContract`, `copyContract`, `gemmContract supportConservative`,
+`copyContract`) on `singleInitial s`, and projects rank-0 global memory back to `BlockState`. -/
+def tilelangGemmSingleFrontend : FrontendSemantics (Except String Program) where
   inputs _ := [⟨"A"⟩, ⟨"B"⟩]
   outputs _ := [⟨"C"⟩]
   run p R s :=
-    open Classical in
-    if p = tilelangGemmAt sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK then
-      ((cfg.tileConfig (s.pids 0) (s.pids 1)).runPipelinedKernel R supportConservative
-        cfg.numKTiles cfg.numStages (singleInitial s)).map fun σ' =>
-          { s with mem := rankZeroMemory σ'.cell }
-    else none
+    (execTileLangGemmCta R p (s.pids 0) (s.pids 1) (singleInitial s)).map fun σ' =>
+      { s with mem := rankZeroMemory σ'.cell }
 
-/-- Genuine non-vacuous `Projection` from the A5 TileLang GEMM source semantics to
-the shared `AlgKernel` base (`tilelangStagedGemmAlg`). Adequacy is PROVED against
-`cta_pipelined_spec` (the real A5 `clearContract`/`copyContract`/`gemmContract`
-execution) for EVERY `RoundingModel R` and EVERY `BlockState s`. -/
-def tilelangGemmSingleProjection {sh : GemmShape} (cfg : GemmConfig sh) :
-    Projection (tilelangGemmSingleFrontend cfg) where
+/-- Genuine AST-driven, non-vacuous `Projection` from the A5 TileLang GEMM source
+semantics to the shared `AlgKernel` base (`tilelangStagedGemmAlg`). Adequacy is PROVED
+against `cta_pipelined_spec` for EVERY `p : Except String Program`, EVERY
+`RoundingModel R`, and EVERY `BlockState s`. -/
+def tilelangGemmSingleProjection : Projection tilelangGemmSingleFrontend where
   lower p :=
-    open Classical in
-    if p = tilelangGemmAt sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK then
-      some (tilelangStagedGemmAlg sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numKTiles)
-    else none
+    match parseTileLangGemm p with
+    | some g =>
+      if g.hasStandardOffsets then
+        some (tilelangStagedGemmAlg g.N g.K g.blockM g.blockN g.blockK g.numKTiles)
+      else none
+    | none => none
   ports p k h := by
-    by_cases hp : p = tilelangGemmAt sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK
-    · simp only [hp, ↓reduceIte, Option.some.injEq] at h
-      subst h
-      exact ⟨rfl, rfl⟩
-    · simp [hp] at h
+    cases hp : parseTileLangGemm p with
+    | none => simp [hp] at h
+    | some g =>
+      simp only [hp] at h
+      by_cases hstd : g.hasStandardOffsets = Bool.true
+      · simp only [hstd, ↓reduceIte, Option.some.injEq] at h
+        subst h
+        exact ⟨rfl, rfl⟩
+      · simp [hstd] at h
   adequate p k h R s := by
-    by_cases hp : p = tilelangGemmAt sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK
-    · simp only [hp, ↓reduceIte, Option.some.injEq] at h
-      subst h
-      obtain ⟨f, hf, hfmem, _⟩ :=
-        tilelangStagedGemmAlg_execR R cfg.blockN_le_N (K := sh.K) (BM := cfg.blockM)
-          (BK := cfg.blockK) (numKTiles := cfg.numKTiles) s
-      obtain ⟨σ_p, hpip, _, _, hfr, hout⟩ :=
-        cta_pipelined_spec cfg R (s.pids 0) (s.pids 1) (singleInitial s)
-      simp only [tilelangGemmSingleFrontend, hp, ↓reduceIte, hf, hpip, Option.map_some,
-        Option.some.injEq]
-      rw [hfmem]
-      funext reg off
-      by_cases hc : reg = ⟨"C"⟩ ∧ ∃ (mi : Fin cfg.blockM) (ni : Fin cfg.blockN),
-          off = (s.pids 1 * cfg.blockM + mi.val) * sh.N + (s.pids 0 * cfg.blockN + ni.val)
-      · obtain ⟨rfl, mi, ni, rfl⟩ := hc
-        rw [wrTileFp16_at cfg.blockN_le_N]
-        have ho := hout mi.val mi.isLt ni.val ni.isLt
-        change MemCell.of .fp16 (FloatDType.fp16.ofReal _) =
-          σ_p.cell (addrC sh (s.pids 1 * cfg.blockM + mi.val) (s.pids 0 * cfg.blockN + ni.val))
-        rw [ho]
-        have hdot := tiledDotReal_staged_eq_gemmSpecReal cfg R (singleInitial s)
-          (s.pids 1 * cfg.blockM + mi.val) (s.pids 0 * cfg.blockN + ni.val)
-        have hmemEq : rankZeroMemory (singleInitial s).cell = s.mem := rfl
-        rw [hmemEq] at hdot
-        rw [hdot]
-        rfl
-      · rw [wrTileFp16_other s.mem ⟨"C"⟩ sh.N cfg.blockM cfg.blockN (s.pids 0) (s.pids 1) _ reg off hc]
-        have hnotC : (⟨.global 0, reg, off⟩ : Addr) ∉
-            (cfg.tileConfig (s.pids 0) (s.pids 1)).tileC.cells := by
-          intro hmem
-          obtain ⟨m, hm, n, hn, heq⟩ := (mem_tileC_cells_iff cfg (s.pids 0) (s.pids 1)).1 hmem
-          have hreg : reg = ⟨"C"⟩ := congrArg Addr.region heq
-          have hoff : off = (s.pids 1 * cfg.blockM + m) * sh.N + (s.pids 0 * cfg.blockN + n) :=
-            congrArg Addr.offset heq
-          exact hc ⟨hreg, ⟨m, hm⟩, ⟨n, hn⟩, hoff⟩
-        have hfr' := hfr ⟨.global 0, reg, off⟩ (by simp) (by simp) hnotC
-        exact hfr'.symm
-    · simp [hp] at h
+    cases hp : parseTileLangGemm p with
+    | none => simp [hp] at h
+    | some g =>
+      simp only [hp] at h
+      by_cases hstd : g.hasStandardOffsets = Bool.true
+      · simp only [hstd, ↓reduceIte, Option.some.injEq] at h
+        subst h
+        obtain ⟨sh, cfg, hM, hN, hK, hBM, hBN, hBK, hNS, hNK, _, _, htc⟩ :=
+          parsedGemm_toConfig g hstd
+        obtain ⟨f, hf, hfmem, _⟩ :=
+          tilelangStagedGemmAlg_execR R (hBN ▸ hN ▸ cfg.blockN_le_N)
+            (K := g.K) (BM := g.blockM) (BK := g.blockK) (numKTiles := g.numKTiles) s
+        obtain ⟨σ_p, hpip, _, _, hfr, hout⟩ :=
+          cta_pipelined_spec cfg R (s.pids 0) (s.pids 1) (singleInitial s)
+        have hsrc : execTileLangGemmCta R p (s.pids 0) (s.pids 1) (singleInitial s) = some σ_p := by
+          unfold execTileLangGemmCta
+          rw [hp]
+          simp only [bind, Option.bind]
+          rw [htc (s.pids 0) (s.pids 1), ← hNK, ← hNS]
+          exact hpip
+        simp only [tilelangGemmSingleFrontend, hsrc, hf, Option.map_some, Option.some.injEq]
+        rw [hfmem]
+        funext reg off
+        by_cases hc : reg = ⟨"C"⟩ ∧ ∃ (mi : Fin g.blockM) (ni : Fin g.blockN),
+            off = (s.pids 1 * g.blockM + mi.val) * g.N + (s.pids 0 * g.blockN + ni.val)
+        · obtain ⟨rfl, mi, ni, rfl⟩ := hc
+          rw [wrTileFp16_at (hBN ▸ hN ▸ cfg.blockN_le_N)]
+          have hmi : mi.val < cfg.blockM := by omega
+          have hni : ni.val < cfg.blockN := by omega
+          have ho := hout mi.val hmi ni.val hni
+          have haddr : (⟨.global 0, ⟨"C"⟩,
+              (s.pids 1 * g.blockM + mi.val) * g.N + (s.pids 0 * g.blockN + ni.val)⟩ : Addr) =
+              addrC sh (s.pids 1 * cfg.blockM + mi.val) (s.pids 0 * cfg.blockN + ni.val) := by
+            simp only [addrC, hBM, hBN, hN]
+          change MemCell.of .fp16 (FloatDType.fp16.ofReal _) =
+            σ_p.cell ⟨.global 0, ⟨"C"⟩, (s.pids 1 * g.blockM + mi.val) * g.N + (s.pids 0 * g.blockN + ni.val)⟩
+          rw [haddr, ho]
+          have hdot := tiledDotReal_staged_eq_gemmSpecReal cfg R (singleInitial s)
+            (s.pids 1 * cfg.blockM + mi.val) (s.pids 0 * cfg.blockN + ni.val)
+          have hmemEq : rankZeroMemory (singleInitial s).cell = s.mem := rfl
+          rw [hmemEq] at hdot
+          have hmi_eq : s.pids 1 * g.blockM + mi.val = s.pids 1 * cfg.blockM + mi.val := by
+            rw [hBM]
+          have hni_eq : s.pids 0 * g.blockN + ni.val = s.pids 0 * cfg.blockN + ni.val := by
+            rw [hBN]
+          have hdot2 : tiledDotReal R Bool.true g.N g.K g.blockK s.mem g.numKTiles
+              (s.pids 1 * g.blockM + mi.val) (s.pids 0 * g.blockN + ni.val) =
+              gemmSpecReal R sh (singleInitial s)
+                (s.pids 1 * cfg.blockM + mi.val) (s.pids 0 * cfg.blockN + ni.val) := by
+            rw [hmi_eq, hni_eq, ← hN, ← hK, ← hBK, ← hNK]
+            exact hdot
+          rw [hdot2]
+          rfl
+        · rw [wrTileFp16_other s.mem ⟨"C"⟩ g.N g.blockM g.blockN (s.pids 0) (s.pids 1) _ reg off hc]
+          have hnotC : (⟨.global 0, reg, off⟩ : Addr) ∉
+              (cfg.tileConfig (s.pids 0) (s.pids 1)).tileC.cells := by
+            intro hmem
+            obtain ⟨m, hm, n, hn, heq⟩ := (mem_tileC_cells_iff cfg (s.pids 0) (s.pids 1)).1 hmem
+            have hreg : reg = ⟨"C"⟩ := congrArg Addr.region heq
+            have hoff : off = (s.pids 1 * cfg.blockM + m) * sh.N + (s.pids 0 * cfg.blockN + n) :=
+              congrArg Addr.offset heq
+            rw [hBM, hBN, hN] at hoff
+            exact hc ⟨hreg, ⟨m, hBM ▸ hm⟩, ⟨n, hBN ▸ hn⟩, hoff⟩
+          have hfr' := hfr ⟨.global 0, reg, off⟩ (by simp) (by simp) hnotC
+          exact hfr'.symm
+      · simp [hstd] at h
 
 /-- **V2.1 Headline Theorem (GEMM, Shared `AlgKernel` Base):**
 For EVERY `sh : GemmShape`, EVERY admitted `cfg : GemmConfig sh`, and EVERY `BlockState s`,
 the quoted Triton GEMM (`tritonGemmKernel`, projected via public `tritonProjection`) and the
-quoted TileLang GEMM (`tilelangGemmAt`, projected via `tilelangGemmSingleProjection` with
-real A5 `runPipelinedKernel` adequacy) satisfy frozen V2.1 `CrossFrontendEquiv` at `R = .triv`. -/
+quoted TileLang GEMM (`tilelangGemmAt`, carrying `cfg.numStages` in the quoted AST and
+projected via the AST-driven `tilelangGemmSingleProjection`) satisfy frozen V2.1
+`CrossFrontendEquiv` at `R = .triv`. -/
 theorem gemm_crossFrontend_equiv {sh : GemmShape} (cfg : GemmConfig sh) (s : BlockState) :
-    CrossFrontendEquiv tritonProjection (tilelangGemmSingleProjection cfg)
+    CrossFrontendEquiv tritonProjection tilelangGemmSingleProjection
       (tritonGemmKernel sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numKTiles)
-      (tilelangGemmAt sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK)
+      (tilelangGemmAt sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numStages)
       .triv s := by
   let kT := tritonGemmAlg sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numKTiles
   let kL := tilelangStagedGemmAlg sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numKTiles
@@ -1022,9 +1491,11 @@ theorem gemm_crossFrontend_equiv {sh : GemmShape} (cfg : GemmConfig sh) (s : Blo
       (tritonGemmKernel sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numKTiles) = some kT := by
     change (tritonGemmKernel sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numKTiles).toAlgorithm?.toOption = some kT
     rw [tritonGemmKernel_projects]; rfl
-  have hL_low : (tilelangGemmSingleProjection cfg).lower
-      (tilelangGemmAt sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK) = some kL := by
-    simp [tilelangGemmSingleProjection, kL]
+  obtain ⟨g, hpg, hstd, _, hN, hK, hBM, hBN, hBK, hNK, _, _, _, _⟩ :=
+    parseTileLangGemm_gemmAt cfg
+  have hL_low : tilelangGemmSingleProjection.lower
+      (tilelangGemmAt sh.M sh.N sh.K cfg.blockM cfg.blockN cfg.blockK cfg.numStages) = some kL := by
+    simp only [tilelangGemmSingleProjection, hpg, hstd, ↓reduceIte, hN, hK, hBM, hBN, hBK, hNK, kL]
   obtain ⟨fT, hfT, hfT_mem, _⟩ := tritonGemmAlg_execR .triv cfg.blockN_le_N
     (K := sh.K) (BM := cfg.blockM) (BK := cfg.blockK) (numKTiles := cfg.numKTiles) s
   obtain ⟨fL, hfL, hfL_mem, _⟩ := tilelangStagedGemmAlg_execR .triv cfg.blockN_le_N
@@ -1034,17 +1505,17 @@ theorem gemm_crossFrontend_equiv {sh : GemmShape} (cfg : GemmConfig sh) (s : Blo
     rfl
   refine ⟨kT, kL, hT_low, hL_low, ?_, ?_, ?_, ?_, ?_⟩
   · have h1 := (tritonProjection.ports _ _ hT_low).1
-    have h2 := ((tilelangGemmSingleProjection cfg).ports _ _ hL_low).1
+    have h2 := (tilelangGemmSingleProjection.ports _ _ hL_low).1
     exact h1.symm.trans h2
   · have h1 := (tritonProjection.ports _ _ hT_low).2
-    have h2 := ((tilelangGemmSingleProjection cfg).ports _ _ hL_low).2
+    have h2 := (tilelangGemmSingleProjection.ports _ _ hL_low).2
     exact h1.symm.trans h2
   · exact ⟨fT, by
       simp only [tritonFrontend, tritonGemmKernel_projects]
       exact hfT⟩
-  · have had := (tilelangGemmSingleProjection cfg).adequate _ _ hL_low .triv s
+  · have had := tilelangGemmSingleProjection.adequate _ _ hL_low .triv s
     rw [hfL] at had
-    cases hsrc : (tilelangGemmSingleFrontend cfg).run _ .triv s with
+    cases hsrc : tilelangGemmSingleFrontend.run _ .triv s with
     | none => simp [hsrc] at had
     | some v => exact ⟨v, rfl⟩
   · intro out
@@ -1757,38 +2228,105 @@ theorem tritonGemmDistProjection_gemm {sh : GemmShape} (w : CellWrites) (cfgT : 
   rw [tritonGemmKernel_projects]
   rfl
 
-/-- Multi-CTA TileLang GEMM `DistFrontendSemantics` for arbitrary tiling `cfgL : GemmConfig sh`
-and arbitrary `cfgL.numStages`. Source semantics runs the A5 multi-CTA `gemmLaunch`. -/
-def tilelangGemmDistFrontend {sh : GemmShape} (w : CellWrites) (cfgL : GemmConfig sh) :
+/-- Global read footprint of CTA `(bx, by_)` built directly from a parsed TileLang GEMM AST. -/
+def astTileGlobalReads (g : ParsedTileLangGemm) (bx by_ : Nat) : Set Addr :=
+  {p | ∃ kt < g.numKTiles,
+    p ∈ ((g.tileConfigAt bx by_).tileA kt).cells ∨
+    p ∈ ((g.tileConfigAt bx by_).tileB kt).cells}
+
+/-- Write footprint of CTA `(bx, by_)` built directly from a parsed TileLang GEMM AST. -/
+def astCtaWriteSet (g : ParsedTileLangGemm) (bx by_ : Nat) : Set Addr :=
+  let tc := g.tileConfigAt bx by_
+  tc.tileC.cells ∪
+    (tc.accumC.cells ∪
+      {p | ∃ i < g.numKTiles,
+        p ∈ (tc.sharedA (GemmTileConfig.slot g.numStages i)).cells ∨
+        p ∈ (tc.sharedB (GemmTileConfig.slot g.numStages i)).cells})
+
+/-- Per-CTA `Segment` built directly from a parsed TileLang GEMM AST. -/
+def tilelangAstCtaSegment (R : RoundingModel) (g : ParsedTileLangGemm)
+    (bx by_ : Nat) : Segment where
+  agent := .cta (GemmConfig.ctaOf bx by_)
+  run σ := (g.tileConfigAt bx by_).runPipelinedKernel R supportConservative
+    g.numKTiles g.numStages σ
+  reads _ := astTileGlobalReads g bx by_
+  writes _ := astCtaWriteSet g bx by_
+
+/-- Multi-CTA `Launch Unit` built directly from a parsed TileLang GEMM AST (`gridN`, `gridM`,
+`numKTiles`, `numStages`, and parsed `T.copy` offsets). -/
+def tilelangAstGemmLaunch (w : CellWrites) (R : RoundingModel)
+    (g : ParsedTileLangGemm) : Launch Unit where
+  program a :=
+    ⟨fun _ =>
+      match ctaCoords? g.gridN g.gridM a with
+      | some (bx, by_) => tilelangAstCtaSegment R g bx by_
+      | none => noopSegment a,
+     fun _ _ => .finish⟩
+  start a := (ctaCoords? g.gridN g.gridM a).map fun _ => ()
+  symm _ := Bool.false
+  reach := .global
+  gridRank _ := 2
+  abstractInitial _ := 0
+  roster _ := none
+  cells := w
+
+private theorem tilelangAstGemmLaunch_eq_gemmLaunch {sh : GemmShape} (w : CellWrites)
+    (R : RoundingModel) (cfg : GemmConfig sh) (g : ParsedTileLangGemm)
+    (hNK : g.numKTiles = cfg.numKTiles) (hNS : g.numStages = cfg.numStages)
+    (hGN : g.gridN = cfg.gridN) (hGM : g.gridM = cfg.gridM)
+    (htc : ∀ bx by_, g.tileConfigAt bx by_ = cfg.tileConfig bx by_) :
+    tilelangAstGemmLaunch w R g = gemmLaunch w R cfg := by
+  have hseg : ∀ bx by_, tilelangAstCtaSegment R g bx by_ = ctaSegment R cfg bx by_ := by
+    intro bx by_
+    unfold tilelangAstCtaSegment ctaSegment astTileGlobalReads tileGlobalReads
+      astCtaWriteSet ctaWriteSet mvLoopWrites
+    simp only [htc, hNK, hNS]
+  unfold tilelangAstGemmLaunch gemmLaunch
+  simp only [hGN, hGM, hseg]
+  rfl
+
+/-- AST-driven multi-CTA TileLang GEMM `DistFrontendSemantics` for problem shape `sh`.
+Parses ANY `p : Except String Program` matching `(sh.M, sh.N, sh.K)` and runs its
+AST-derived A5 multi-CTA `tilelangAstGemmLaunch` (no target-program tag check). -/
+def tilelangGemmDistFrontend (w : CellWrites) (sh : GemmShape) :
     DistFrontendSemantics (Except String Program) where
   outputs _ := allCAddrs sh
   complete p s mem :=
-    open Classical in
-    if p = tilelangGemmAt sh.M sh.N sh.K cfgL.blockM cfgL.blockN cfgL.blockK then
-      let l := gemmLaunch w .triv cfgL
-      ∃ sched final, Run l (l.initial s) sched final ∧ Complete final ∧ final.mem.cell = mem
-    else False
+    match parseTileLangGemm p with
+    | some g =>
+      if g.M == sh.M && g.N == sh.N && g.K == sh.K then
+        let l := tilelangAstGemmLaunch w .triv g
+        ∃ sched final, Run l (l.initial s) sched final ∧ Complete final ∧ final.mem.cell = mem
+      else False
+    | none => False
 
-/-- `DistSegmentProjection` projecting the admitted TileLang GEMM `Program` onto its A5
-multi-CTA `gemmLaunch w .triv cfgL` on the shared `DistState` base. -/
-def tilelangGemmDistProjection {sh : GemmShape} (w : CellWrites) (cfgL : GemmConfig sh) :
-    DistSegmentProjection (P := Unit) (tilelangGemmDistFrontend w cfgL) where
+/-- AST-driven `DistSegmentProjection` projecting any TileLang GEMM `Program` matching
+shape `sh` onto its AST-derived multi-CTA `tilelangAstGemmLaunch` on the shared
+`DistState` base. -/
+def tilelangGemmDistProjection (w : CellWrites) (sh : GemmShape) :
+    DistSegmentProjection (P := Unit) (tilelangGemmDistFrontend w sh) where
   lower p :=
-    open Classical in
-    if p = tilelangGemmAt sh.M sh.N sh.K cfgL.blockM cfgL.blockN cfgL.blockK then
-      some (gemmLaunch w .triv cfgL)
-    else none
+    match parseTileLangGemm p with
+    | some g =>
+      if g.M == sh.M && g.N == sh.N && g.K == sh.K then
+        some (tilelangAstGemmLaunch w .triv g)
+      else none
+    | none => none
   adequate p l hl s mem := by
-    by_cases hp : p = tilelangGemmAt sh.M sh.N sh.K cfgL.blockM cfgL.blockN cfgL.blockK
-    · simp only [hp, ↓reduceIte, Option.some.injEq] at hl
-      subst hl
-      simp [tilelangGemmDistFrontend, hp]
-    · simp [hp] at hl
+    cases hp : parseTileLangGemm p with
+    | none => simp [hp] at hl
+    | some g =>
+      simp only [hp] at hl
+      by_cases hsh : (g.M == sh.M && g.N == sh.N && g.K == sh.K) = Bool.true
+      · simp only [hsh, ↓reduceIte, Option.some.injEq] at hl
+        subst hl
+        simp only [tilelangGemmDistFrontend, hp, hsh, ↓reduceIte]
+      · simp [hsh] at hl
 
 /-- **V2.2 Headline Theorem (GEMM, Shared Multi-CTA `Launch` Base, Arbitrary Cross-Tiling):**
 For EVERY problem shape `sh : GemmShape`, ANY TWO independent admitted tile configurations
 `cfgT cfgL : GemmConfig sh` (Triton tile `(BM₁, BN₁, BK₁)` vs TileLang tile `(BM₂, BN₂, BK₂)`
-and arbitrary `cfgL.numStages`), EVERY `CellWrites w`, and EVERY `init : DistState`:
+and arbitrary `cfgL.numStages` in the quoted AST), EVERY `CellWrites w`, and EVERY `init : DistState`:
 1. Both frontends pass admission/projection onto the shared `Dist.Launch` base.
 2. Both multi-CTA launches are `SoundLaunch`, `DRF`, `Safe`, `CanCompleteFromEveryPrefix`,
    and `Completes`.
@@ -1812,9 +2350,9 @@ theorem gemm_distCrossFrontend_equiv {sh : GemmShape} (w : CellWrites)
     (SoundLaunch LL ∧ DRF LL init ∧ Safe LL init ∧
       CanCompleteFromEveryPrefix LL init ∧ Completes LL init) ∧
     -- (3) V2.2 DistCrossFrontendEquiv on all M * N output cells of C
-    DistCrossFrontendEquiv (tritonGemmDistProjection w cfgT) (tilelangGemmDistProjection w cfgL)
+    DistCrossFrontendEquiv (tritonGemmDistProjection w cfgT) (tilelangGemmDistProjection w sh)
       (tritonGemmKernel sh.N sh.K cfgT.blockM cfgT.blockN cfgT.blockK cfgT.numKTiles)
-      (tilelangGemmAt sh.M sh.N sh.K cfgL.blockM cfgL.blockN cfgL.blockK) init ∧
+      (tilelangGemmAt sh.M sh.N sh.K cfgL.blockM cfgL.blockN cfgL.blockK cfgL.numStages) init ∧
     -- (4) V1 DistEquiv on observeC and every GlobalObserver
     DistEquiv LT LL init (observeC sh) ∧
     (∀ {O : Type} (obs : (Addr → MemCell) → O), GlobalObserver obs → DistEquiv LT LL init obs) ∧
@@ -1840,18 +2378,23 @@ theorem gemm_distCrossFrontend_equiv {sh : GemmShape} (w : CellWrites)
   obtain ⟨schedT, fT, hrunT, hcompT, _⟩ := tritonGemmLaunch_completes w .triv cfgT init
   obtain ⟨schedL, fL, hrunL, hcompL, _⟩ := gemmLaunch_completes w .triv cfgL init
   have hLowT := tritonGemmDistProjection_gemm w cfgT
-  have hLowL : (tilelangGemmDistProjection w cfgL).lower
-      (tilelangGemmAt sh.M sh.N sh.K cfgL.blockM cfgL.blockN cfgL.blockK) = some LL := by
-    simp [tilelangGemmDistProjection, LL]
+  obtain ⟨g, hpg, _, hM, hN, hK, _, _, _, hNK, hNS, hGN, hGM, htc⟩ :=
+    parseTileLangGemm_gemmAt cfgL
+  have hLowL : (tilelangGemmDistProjection w sh).lower
+      (tilelangGemmAt sh.M sh.N sh.K cfgL.blockM cfgL.blockN cfgL.blockK cfgL.numStages) =
+      some LL := by
+    simp only [tilelangGemmDistProjection, hpg, hM, hN, hK, beq_self_eq_true, Bool.and_true,
+      ↓reduceIte, LL]
+    exact congrArg some (tilelangAstGemmLaunch_eq_gemmLaunch w .triv cfgL g hNK hNS hGN hGM htc)
   have hCompT_src : (tritonGemmDistFrontend w cfgT).complete
       (tritonGemmKernel sh.N sh.K cfgT.blockM cfgT.blockN cfgT.blockK cfgT.numKTiles)
       init fT.mem.cell :=
     ((tritonGemmDistProjection w cfgT).adequate _ _ hLowT init fT.mem.cell).mp
       ⟨schedT, fT, hrunT, hcompT, rfl⟩
-  have hCompL_src : (tilelangGemmDistFrontend w cfgL).complete
-      (tilelangGemmAt sh.M sh.N sh.K cfgL.blockM cfgL.blockN cfgL.blockK)
+  have hCompL_src : (tilelangGemmDistFrontend w sh).complete
+      (tilelangGemmAt sh.M sh.N sh.K cfgL.blockM cfgL.blockN cfgL.blockK cfgL.numStages)
       init fL.mem.cell :=
-    ((tilelangGemmDistProjection w cfgL).adequate _ _ hLowL init fL.mem.cell).mp
+    ((tilelangGemmDistProjection w sh).adequate _ _ hLowL init fL.mem.cell).mp
       ⟨schedL, fL, hrunL, hcompL, rfl⟩
   refine ⟨⟨tilelangGemmTemplate_accepted, tilelangGemmTemplate_fastMath_false,
       tritonGemmKernel_projects ..⟩,
@@ -1873,7 +2416,7 @@ theorem gemm_distCrossFrontend_equiv {sh : GemmShape} (w : CellWrites)
   refine ⟨fun r c => ⟨(hg1.1 r c).trans (hg2.1 r c).symm, hg1.1 r c⟩,
     fun p hsp hout => ⟨hg1.2.1 p hsp hout, hg2.2.1 p hsp hout⟩⟩
 
-/-! ## Section 5: GEMM Negative Controls (Wrong Transpose & Dropped K-Tile) -/
+/-! ## Section 5: GEMM Negative Controls (Wrong Transpose, Dropped K-Tile, & Swapped TileLang B-Offsets) -/
 
 /-- Concrete 2×2×2 shape for the asymmetric wrong-transpose negative control. -/
 def negGemmShape2 : GemmShape where
@@ -1919,18 +2462,21 @@ def negGemmWrongTransState : BlockState :=
 Loading `B` transposed (`tritonGemmWrongTransKernel`) breaks frozen V2.1 `CrossFrontendEquiv`
 against TileLang GEMM on `negGemmWrongTransState` (`1 ≠ 11` at `C[0, 0]`). -/
 theorem neg_gemm_wrong_transpose_not_crossFrontend :
-    ¬ CrossFrontendEquiv tritonProjection (tilelangGemmSingleProjection negGemmCfg2)
+    ¬ CrossFrontendEquiv tritonProjection tilelangGemmSingleProjection
         (tritonGemmWrongTransKernel 2 2 2 2 2 1)
-        (tilelangGemmAt 2 2 2 2 2 2)
+        (tilelangGemmAt 2 2 2 2 2 2 1)
         .triv negGemmWrongTransState := by
   rintro ⟨kT, kL, hT, hL, -, -, -, -, hgrid⟩
   have hT_eq : tritonProjection.lower (tritonGemmWrongTransKernel 2 2 2 2 2 1) =
       some (tritonGemmWrongTransAlg 2 2 2 2 2 1) := by
     change (tritonGemmWrongTransKernel 2 2 2 2 2 1).toAlgorithm?.toOption = _
     rw [tritonGemmWrongTransKernel_projects]; rfl
-  have hL_eq : (tilelangGemmSingleProjection negGemmCfg2).lower (tilelangGemmAt 2 2 2 2 2 2) =
+  obtain ⟨g, hpg, hstd, _, hN, hK, hBM, hBN, hBK, hNK, _, _, _, _⟩ :=
+    parseTileLangGemm_gemmAt negGemmCfg2
+  dsimp only [negGemmCfg2, negGemmShape2, GemmConfig.numKTiles] at hpg hN hK hBM hBN hBK hNK
+  have hL_eq : tilelangGemmSingleProjection.lower (tilelangGemmAt 2 2 2 2 2 2 1) =
       some (tilelangStagedGemmAlg 2 2 2 2 2 1) := by
-    simp [tilelangGemmSingleProjection, negGemmCfg2, negGemmShape2, GemmConfig.numKTiles]
+    simp only [tilelangGemmSingleProjection, hpg, hstd, ↓reduceIte, hN, hK, hBM, hBN, hBK, hNK]
   rw [hT_eq] at hT; cases hT
   rw [hL_eq] at hL; cases hL
   obtain ⟨fT, hfT, hfT_mem, _⟩ := tritonGemmWrongTransAlg_execR .triv (by decide : 2 ≤ 2)
@@ -2008,18 +2554,21 @@ def negGemmOnesState : BlockState :=
 Dropping the second K-tile (`tritonGemmDroppedKTileKernel`) breaks frozen V2.1
 `CrossFrontendEquiv` against TileLang GEMM on `negGemmOnesState` (`2 ≠ 4` at `C[0, 0]`). -/
 theorem neg_gemm_dropped_ktile_not_crossFrontend :
-    ¬ CrossFrontendEquiv tritonProjection (tilelangGemmSingleProjection negGemmCfg2x2x4)
+    ¬ CrossFrontendEquiv tritonProjection tilelangGemmSingleProjection
         (tritonGemmDroppedKTileKernel 2 4 2 2 2 2)
-        (tilelangGemmAt 2 2 4 2 2 2)
+        (tilelangGemmAt 2 2 4 2 2 2 1)
         .triv negGemmOnesState := by
   rintro ⟨kT, kL, hT, hL, -, -, -, -, hgrid⟩
   have hT_eq : tritonProjection.lower (tritonGemmDroppedKTileKernel 2 4 2 2 2 2) =
       some (tritonGemmDroppedKTileAlg 2 4 2 2 2 2) := by
     change (tritonGemmDroppedKTileKernel 2 4 2 2 2 2).toAlgorithm?.toOption = _
     rw [tritonGemmDroppedKTileKernel_projects]; rfl
-  have hL_eq : (tilelangGemmSingleProjection negGemmCfg2x2x4).lower (tilelangGemmAt 2 2 4 2 2 2) =
+  obtain ⟨g, hpg, hstd, _, hN, hK, hBM, hBN, hBK, hNK, _, _, _, _⟩ :=
+    parseTileLangGemm_gemmAt negGemmCfg2x2x4
+  dsimp only [negGemmCfg2x2x4, negGemmShape2x2x4, GemmConfig.numKTiles] at hpg hN hK hBM hBN hBK hNK
+  have hL_eq : tilelangGemmSingleProjection.lower (tilelangGemmAt 2 2 4 2 2 2 1) =
       some (tilelangStagedGemmAlg 2 4 2 2 2 2) := by
-    simp [tilelangGemmSingleProjection, negGemmCfg2x2x4, negGemmShape2x2x4, GemmConfig.numKTiles]
+    simp only [tilelangGemmSingleProjection, hpg, hstd, ↓reduceIte, hN, hK, hBM, hBN, hBK, hNK]
   rw [hT_eq] at hT; cases hT
   rw [hL_eq] at hL; cases hL
   obtain ⟨fT, hfT, hfT_mem, _⟩ := tritonGemmDroppedKTileAlg_execR .triv (by decide : 2 ≤ 2)
@@ -2066,8 +2615,358 @@ theorem neg_gemm_dropped_ktile_not_crossFrontend :
   have h42 : (4 : ℝ) = 2 := Option.some.inj (Option.some.inj hcell)
   norm_num at h42
 
+/-- Concrete 4×4×4 `BlockState` at CTA `(bx = 1, by = 0)` (`pids 0 = 1, pids 1 = 0`)
+exposing a swapped `T.copy` offset on `B`:
+- `A`: all entries `1`.
+- `B`: upper-right `2×2` block `B[0..1, 2..3]` (offsets `2, 3, 6, 7`) = `1`;
+       lower-left `2×2` block `B[2..3, 0..1]` (offsets `8, 9, 12, 13`) = `5`;
+       all other entries (including `B[2..3, 2..3]`) = `0`.
+Then at CTA `(bx = 1, by = 0)`:
+- Correct `B[k * 2, bx * 2]` reads `B[0..1, 2..3]` (`1`) then `B[2..3, 2..3]` (`0`), giving `C[0, 2] = 2`.
+- Swapped `B[bx * 2, k * 2]` reads `B[2..3, 0..1]` (`5`) then `B[2..3, 2..3]` (`0`), giving `C[0, 2] = 10`. -/
+def negGemmSwappedBState : BlockState :=
+  { (default : BlockState) with
+    pids := fun ax => if ax = 0 then 1 else 0
+    mem := fun r o =>
+      if r = ⟨"A"⟩ then ⟨.fp16, some 1⟩
+      else if r = ⟨"B"⟩ then
+        if o = 2 ∨ o = 3 ∨ o = 6 ∨ o = 7 then ⟨.fp16, some 1⟩
+        else if o = 8 ∨ o = 9 ∨ o = 12 ∨ o = 13 then ⟨.fp16, some 5⟩
+        else ⟨.fp16, some 0⟩
+      else ⟨.fp16, some 0⟩ }
+
+private def swappedBParsed4 : ParsedTileLangGemm where
+  M := 4
+  N := 4
+  K := 4
+  blockM := 2
+  blockN := 2
+  blockK := 2
+  numKTiles := 2
+  numStages := 1
+  gridN := 2
+  gridM := 2
+  bxVar := `bx
+  byVar := `by
+  kVar := `k
+  aRowExpr := .binary .mul (.ident `by) (.integer 2)
+  aColExpr := .binary .mul (.ident `k) (.integer 2)
+  bRowExpr := .binary .mul (.ident `bx) (.integer 2)
+  bColExpr := .binary .mul (.ident `k) (.integer 2)
+  cRowExpr := .binary .mul (.ident `by) (.integer 2)
+  cColExpr := .binary .mul (.ident `bx) (.integer 2)
+
+private theorem parseTileLangGemm_swappedB4 :
+    parseTileLangGemm (tilelangGemmSwappedBOffsets 4 4 4 2 2 2 1) = some swappedBParsed4 := by
+  rfl
+
+private theorem swappedB_copy_read_fp16 (cta : Cta) (src dst : Region)
+    (hsrc_dt : src.dtype = .fp16) (hdst_dt : dst.dtype = .fp16)
+    (hdst_sp : dst.base.space = .shared cta)
+    {σ σ' : DistState} (hrun : (copyContract .triv (.cta cta) src dst).run σ = some σ')
+    {idx : List Nat} (hs : inBounds idx src.extents = Bool.true)
+    (hd : inBounds idx dst.extents = Bool.true) :
+    σ'.cell (dst.addrAt idx) =
+      ⟨.fp16, some ((readFloat .fp16 (σ.cell (src.addrAt idx))).unbotD 0)⟩ := by
+  have hselS : src.select (idx.map fun i => .point (Int.ofNat i)) =
+      .ok { src with base := src.addrAt idx, axes := [] } :=
+    select_points.2 ⟨hs, rfl⟩
+  have hselD : dst.select (idx.map fun i => .point (Int.ofNat i)) =
+      .ok { dst with base := dst.addrAt idx, axes := [] } :=
+    select_points.2 ⟨hd, rfl⟩
+  have hr := copyContract_read_store .triv (.cta cta) (sf := .fp16) (df := .fp16)
+    (by simp [hsrc_dt, floatDType?]) (by simp [hdst_dt, floatDType?])
+    (by simp [hdst_sp, isFragment]) hrun hselS hselD
+  simpa [floatCell, MemCell.of, FloatDType.ofWithBot] using hr
+
+private theorem swappedB_epilogue_read_fp16 (cta : Cta) (src dst : Region)
+    (hsrc_dt : src.dtype = .fp32) (hdst_dt : dst.dtype = .fp16)
+    (hdst_sp : dst.base.space = .global cta.rank)
+    {σ σ' : DistState} (hrun : (copyContract .triv (.cta cta) src dst).run σ = some σ')
+    {idx : List Nat} (hs : inBounds idx src.extents = Bool.true)
+    (hd : inBounds idx dst.extents = Bool.true)
+    {v : ℝ} (hval : σ.cell (src.addrAt idx) = ⟨.fp32, some v⟩) :
+    σ'.cell (dst.addrAt idx) = ⟨.fp16, some v⟩ := by
+  have hselS : src.select (idx.map fun i => .point (Int.ofNat i)) =
+      .ok { src with base := src.addrAt idx, axes := [] } :=
+    select_points.2 ⟨hs, rfl⟩
+  have hselD : dst.select (idx.map fun i => .point (Int.ofNat i)) =
+      .ok { dst with base := dst.addrAt idx, axes := [] } :=
+    select_points.2 ⟨hd, rfl⟩
+  have hr := copyContract_read_store .triv (.cta cta) (sf := .fp32) (df := .fp16)
+    (by simp [hsrc_dt, floatDType?]) (by simp [hdst_dt, floatDType?])
+    (by simp [hdst_sp, isFragment]) hrun hselS hselD
+  rw [hval] at hr
+  simpa [floatCell, readFloat, MemCell.readAs, MemCell.of, FloatDType.toWithBot,
+    FloatDType.ofWithBot] using hr
+
+/-- **AST-Driven TileLang Swapped-`B` Execution Witness:**
+On `negGemmSwappedBState` at CTA `(bx = 1, by = 0)`, the AST-driven TileLang frontend
+executes `tilelangGemmSwappedBOffsets 4 4 4 2 2 2 1` to completion through the real A5
+contracts (`clearContract`, `copyContract`, `gemmContract supportConservative`,
+`copyContract`) and writes `10` to `C[0, 2]` (offset `2`), whereas correct Triton GEMM
+writes `2`. -/
+theorem tilelangGemmSingleFrontend_swappedB_runs :
+    ∃ fSrc,
+      tilelangGemmSingleFrontend.run
+        (tilelangGemmSwappedBOffsets 4 4 4 2 2 2 1) .triv negGemmSwappedBState = some fSrc ∧
+      fSrc.mem ⟨"C"⟩ 2 = ⟨.fp16, some 10⟩ := by
+  let tc := swappedBParsed4.tileConfigAt 1 0
+  let σ₀ := singleInitial negGemmSwappedBState
+  have hbyk : (`by == `k) = Bool.false := by decide
+  have hbybx : (`by == `bx) = Bool.false := by decide
+  have hbxk : (`bx == `k) = Bool.false := by decide
+  have hslot : ∀ i, GemmTileConfig.slot 1 i = 0 := fun _ => rfl
+  -- Step 0: clear C_local
+  have hcl_pre : FillOk (.cta tc.cta) tc.accumC
+      (MemCell.of tc.accumC.dtype (BlockState.defaultCarrier tc.accumC.dtype)) := by
+    refine ⟨rfl, rfl, ?_⟩
+    rw [ViewName.visible_iff_accessible]
+    simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.accumC,
+      Accessible, Agent.within, Agent.cta?]
+  have hcl_isSome : ((clearContract (.cta tc.cta) tc.accumC).run σ₀).isSome = Bool.true := by
+    simp [clearContract, fillContract, writeContract, Contract.run, hcl_pre]
+  obtain ⟨s0, hs0⟩ := Option.isSome_iff_exists.1 hcl_isSome
+  have hfr0 : ∀ p, p.space = .global 0 → s0.cell p = σ₀.cell p := fun p hsp =>
+    (clearContract_sound (.cta tc.cta) tc.accumC).frame hs0 fun hw => by
+      have := Region.space_of_mem_cells hw
+      simp only [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.accumC] at this
+      rw [hsp] at this; cases this
+  have hacc0 : s0.cell (tc.accumC.addrAt [0, 0]) = ⟨.fp32, some 0⟩ := by
+    have hmem : tc.accumC.addrAt [0, 0] ∈ tc.accumC.cells := by
+      rw [mem_cells, Region.addrs]
+      exact List.mem_map.2 ⟨[0, 0], mem_indices.2 (by decide), rfl⟩
+    simpa [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.accumC,
+      MemCell.of, BlockState.defaultCarrier] using clearContract_read (.cta tc.cta) hs0 hmem
+  -- Iteration kt = 0: copyA 0, copyB 0 (reads B[2..3, 0..1] = 5!), gemm
+  have hcA0_isSome : ((copyContract .triv (.cta tc.cta) (tc.tileA 0) (tc.sharedA 0)).run s0).isSome = Bool.true := by
+    rw [copyContract_run_isSome]; decide
+  obtain ⟨s1, hs1⟩ := Option.isSome_iff_exists.1 hcA0_isSome
+  have hfr1 : ∀ p, p.space ≠ .shared tc.cta → s1.cell p = s0.cell p := fun p hne =>
+    (copyContract_sound .triv (.cta tc.cta) _ _).frame hs1 fun hw =>
+      hne (Region.space_of_mem_cells (copyContract_writes_subset .triv (.cta tc.cta) _ _ s0 hw))
+  have hcB0_isSome : ((copyContract .triv (.cta tc.cta) (tc.tileB 0) (tc.sharedB 0)).run s1).isSome = Bool.true := by
+    rw [copyContract_run_isSome]; decide
+  obtain ⟨s2, hs2⟩ := Option.isSome_iff_exists.1 hcB0_isSome
+  have hfr2_notB : ∀ p, p ∉ (tc.sharedB 0).cells → s2.cell p = s1.cell p := fun p hp =>
+    (copyContract_sound .triv (.cta tc.cta) _ _).frame hs2 fun hw =>
+      hp (copyContract_writes_subset .triv (.cta tc.cta) _ _ s1 hw)
+  have hdims : gemmDims? (tc.sharedA 0) (tc.sharedB 0) tc.accumC tc.transA tc.transB = some (2, 2, 2) := by
+    decide
+  have hg0_isSome : ((gemmContract supportConservative (.cta tc.cta) (tc.sharedA 0) (tc.sharedB 0)
+      tc.accumC (tc.sharedA 0).extents (tc.sharedB 0).extents tc.accumC.extents
+      tc.transA tc.transB Bool.false).run s2).isSome = Bool.true := by
+    rw [gemmContract_run_isSome]; decide
+  obtain ⟨s3, hs3⟩ := Option.isSome_iff_exists.1 hg0_isSome
+  have hfr3_glob : ∀ p, p.space = .global 0 → s3.cell p = σ₀.cell p := fun p hsp => by
+    have h32 : s3.cell p = s2.cell p :=
+      (gemmContract_sound supportConservative (.cta tc.cta) _ _ _ _ _ _ _ _ _).frame hs3 fun hw => by
+        have h := Region.space_of_mem_cells (gemmContract_writes_subset supportConservative (.cta tc.cta) _ _ _ _ _ _ _ _ _ s2 hw)
+        simp only [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.accumC] at h
+        rw [hsp] at h; cases h
+    have h21 : s2.cell p = s1.cell p := hfr2_notB p fun hm => by
+      have h := Region.space_of_mem_cells hm
+      simp only [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.sharedB] at h
+      rw [hsp] at h; cases h
+    have h10 : s1.cell p = s0.cell p := hfr1 p (by rw [hsp]; simp)
+    rw [h32, h21, h10, hfr0 p hsp]
+  have hvalA0 : ∀ k < 2, s2.cell (gemmA (tc.sharedA 0) Bool.false 0 k) = ⟨.fp16, some 1⟩ := by
+    intro k hk
+    have hnotB : gemmA (tc.sharedA 0) Bool.false 0 k ∉ (tc.sharedB 0).cells := fun hm =>
+      sharedAName_ne_sharedBName 0 0 (region_of_mem_cells hm)
+    rw [hfr2_notB _ hnotB]
+    have hcp := swappedB_copy_read_fp16 tc.cta (tc.tileA 0) (tc.sharedA 0) rfl rfl rfl hs1
+      (idx := [0, k]) (by interval_cases k <;> decide) (by interval_cases k <;> decide)
+    change s1.cell ((tc.sharedA 0).addrAt [0, k]) = _
+    rw [hcp, hfr0 _ (by simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, addrAt_space])]
+    interval_cases k <;>
+      simp [σ₀, singleInitial, negGemmSwappedBState, tc, swappedBParsed4,
+        ParsedTileLangGemm.tileConfigAt, Region.addrAt, offsetOf, gemmEvalNat,
+        readFloat, MemCell.readAs, FloatDType.toWithBot]
+  have hvalB0 : ∀ k < 2, s2.cell (gemmB (tc.sharedB 0) Bool.false k 0) = ⟨.fp16, some 5⟩ := by
+    intro k hk
+    have hcp := swappedB_copy_read_fp16 tc.cta (tc.tileB 0) (tc.sharedB 0) rfl rfl rfl hs2
+      (idx := [k, 0]) (by interval_cases k <;> decide) (by interval_cases k <;> decide)
+    change s2.cell ((tc.sharedB 0).addrAt [k, 0]) = _
+    rw [hcp, hfr1 _ (by simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, addrAt_space]),
+      hfr0 _ (by simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, addrAt_space])]
+    interval_cases k <;>
+      simp [σ₀, singleInitial, negGemmSwappedBState, tc, swappedBParsed4,
+        ParsedTileLangGemm.tileConfigAt, Region.addrAt, offsetOf, gemmEvalNat,
+        List.lookup, hbyk, hbybx, hbxk,
+        readFloat, MemCell.readAs, FloatDType.toWithBot,
+        show (⟨"B"⟩ : RegionName) ≠ ⟨"A"⟩ by decide]
+  have hacc3 : s3.cell (tc.accumC.addrAt [0, 0]) = ⟨.fp32, some 10⟩ := by
+    rw [gemmContract_read hs3 hdims (by decide : 0 < 2) (by decide : 0 < 2)]
+    have hC2 : s2.cell (tc.accumC.addrAt [0, 0]) = ⟨.fp32, some 0⟩ := by
+      rw [hfr2_notB _ (fun hm => by
+            have h := Region.space_of_mem_cells hm
+            simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.accumC,
+              GemmTileConfig.sharedB, addrAt_space] at h),
+          hfr1 _ (by simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.accumC,
+            addrAt_space]),
+          hacc0]
+    have hA0 := hvalA0 0 (by decide)
+    have hA1 := hvalA0 1 (by decide)
+    have hB0 := hvalB0 0 (by decide)
+    have hB1 := hvalB0 1 (by decide)
+    simp only [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.accumC,
+      Bool.false_eq_true, ↓reduceIte, gemmDot, List.range, List.range.loop, List.map, List.sum] at hC2 hA0 hA1 hB0 hB1 ⊢
+    rw [hC2, hA0, hA1, hB0, hB1]
+    simp only [realValue, accumCell, wmul, Option.map₂]
+    change (⟨.fp32, some ((0 : ℝ) + (1 * 5 + (1 * 5 + 0)))⟩ : MemCell) = ⟨.fp32, some 10⟩
+    congr 2; norm_num
+  -- Iteration kt = 1: copyA 1, copyB 1 (reads B[2..3, 2..3] = 0), gemm
+  have hcA1_isSome : ((copyContract .triv (.cta tc.cta) (tc.tileA 1) (tc.sharedA 0)).run s3).isSome = Bool.true := by
+    rw [copyContract_run_isSome]; decide
+  obtain ⟨s4, hs4⟩ := Option.isSome_iff_exists.1 hcA1_isSome
+  have hfr4 : ∀ p, p.space ≠ .shared tc.cta → s4.cell p = s3.cell p := fun p hne =>
+    (copyContract_sound .triv (.cta tc.cta) _ _).frame hs4 fun hw =>
+      hne (Region.space_of_mem_cells (copyContract_writes_subset .triv (.cta tc.cta) _ _ s3 hw))
+  have hcB1_isSome : ((copyContract .triv (.cta tc.cta) (tc.tileB 1) (tc.sharedB 0)).run s4).isSome = Bool.true := by
+    rw [copyContract_run_isSome]; decide
+  obtain ⟨s5, hs5⟩ := Option.isSome_iff_exists.1 hcB1_isSome
+  have hfr5_notB : ∀ p, p ∉ (tc.sharedB 0).cells → s5.cell p = s4.cell p := fun p hp =>
+    (copyContract_sound .triv (.cta tc.cta) _ _).frame hs5 fun hw =>
+      hp (copyContract_writes_subset .triv (.cta tc.cta) _ _ s4 hw)
+  have hg1_isSome : ((gemmContract supportConservative (.cta tc.cta) (tc.sharedA 0) (tc.sharedB 0)
+      tc.accumC (tc.sharedA 0).extents (tc.sharedB 0).extents tc.accumC.extents
+      tc.transA tc.transB Bool.false).run s5).isSome = Bool.true := by
+    rw [gemmContract_run_isSome]; decide
+  obtain ⟨s6, hs6⟩ := Option.isSome_iff_exists.1 hg1_isSome
+  have hvalA1 : ∀ k < 2, s5.cell (gemmA (tc.sharedA 0) Bool.false 0 k) = ⟨.fp16, some 1⟩ := by
+    intro k hk
+    have hnotB : gemmA (tc.sharedA 0) Bool.false 0 k ∉ (tc.sharedB 0).cells := fun hm =>
+      sharedAName_ne_sharedBName 0 0 (region_of_mem_cells hm)
+    rw [hfr5_notB _ hnotB]
+    have hcp := swappedB_copy_read_fp16 tc.cta (tc.tileA 1) (tc.sharedA 0) rfl rfl rfl hs4
+      (idx := [0, k]) (by interval_cases k <;> decide) (by interval_cases k <;> decide)
+    change s4.cell ((tc.sharedA 0).addrAt [0, k]) = _
+    rw [hcp, hfr3_glob _ (by simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, addrAt_space])]
+    interval_cases k <;>
+      simp [σ₀, singleInitial, negGemmSwappedBState, tc, swappedBParsed4,
+        ParsedTileLangGemm.tileConfigAt, Region.addrAt, offsetOf, gemmEvalNat,
+        readFloat, MemCell.readAs, FloatDType.toWithBot]
+  have hvalB1 : ∀ k < 2, s5.cell (gemmB (tc.sharedB 0) Bool.false k 0) = ⟨.fp16, some 0⟩ := by
+    intro k hk
+    have hcp := swappedB_copy_read_fp16 tc.cta (tc.tileB 1) (tc.sharedB 0) rfl rfl rfl hs5
+      (idx := [k, 0]) (by interval_cases k <;> decide) (by interval_cases k <;> decide)
+    change s5.cell ((tc.sharedB 0).addrAt [k, 0]) = _
+    rw [hcp, hfr4 _ (by simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, addrAt_space]),
+      hfr3_glob _ (by simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, addrAt_space])]
+    interval_cases k <;>
+      simp [σ₀, singleInitial, negGemmSwappedBState, tc, swappedBParsed4,
+        ParsedTileLangGemm.tileConfigAt, Region.addrAt, offsetOf, gemmEvalNat,
+        List.lookup, hbyk, hbybx, hbxk,
+        readFloat, MemCell.readAs, FloatDType.toWithBot,
+        show (⟨"B"⟩ : RegionName) ≠ ⟨"A"⟩ by decide]
+  have hacc6 : s6.cell (tc.accumC.addrAt [0, 0]) = ⟨.fp32, some 10⟩ := by
+    rw [gemmContract_read hs6 hdims (by decide : 0 < 2) (by decide : 0 < 2)]
+    have hC5 : s5.cell (tc.accumC.addrAt [0, 0]) = ⟨.fp32, some 10⟩ := by
+      rw [hfr5_notB _ (fun hm => by
+            have h := Region.space_of_mem_cells hm
+            simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.accumC,
+              GemmTileConfig.sharedB, addrAt_space] at h),
+          hfr4 _ (by simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.accumC,
+            addrAt_space]),
+          hacc3]
+    have hA0 := hvalA1 0 (by decide)
+    have hA1 := hvalA1 1 (by decide)
+    have hB0 := hvalB1 0 (by decide)
+    have hB1 := hvalB1 1 (by decide)
+    simp only [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, GemmTileConfig.accumC,
+      Bool.false_eq_true, ↓reduceIte, gemmDot, List.range, List.range.loop, List.map, List.sum] at hC5 hA0 hA1 hB0 hB1 ⊢
+    rw [hC5, hA0, hA1, hB0, hB1]
+    simp only [realValue, accumCell, wmul, Option.map₂]
+    change (⟨.fp32, some ((10 : ℝ) + (1 * 0 + (1 * 0 + 0)))⟩ : MemCell) = ⟨.fp32, some 10⟩
+    congr 2; norm_num
+  -- Epilogue copy: C_local -> C[0, 2]
+  have hep_isSome : ((copyContract .triv (.cta tc.cta) tc.accumC tc.tileC).run s6).isSome = Bool.true := by
+    rw [copyContract_run_isSome]; decide
+  obtain ⟨s7, hs7⟩ := Option.isSome_iff_exists.1 hep_isSome
+  have hC02 : s7.cell (tc.tileC.addrAt [0, 0]) = ⟨.fp16, some 10⟩ :=
+    swappedB_epilogue_read_fp16 tc.cta tc.accumC tc.tileC rfl rfl rfl hs7
+      (by decide) (by decide) hacc6
+  have haddr02 : tc.tileC.addrAt [0, 0] = ⟨.global 0, ⟨"C"⟩, 2⟩ := by
+    simp [tc, swappedBParsed4, ParsedTileLangGemm.tileConfigAt, Region.addrAt, offsetOf,
+      gemmEvalNat, List.lookup, hbybx]
+  rw [haddr02] at hC02
+  have hpip : tc.runPipelinedKernel .triv supportConservative 2 1 σ₀ = some s7 := by
+    unfold GemmTileConfig.runPipelinedKernel
+    dsimp only
+    rw [tc.pipelinedGemmLoop_eq_mvSerial .triv supportConservative 2 1]
+    have hser : serialSteps 2 3 = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)] := rfl
+    rw [hser]
+    simp only [runSteps, List.foldl, GemmTileConfig.loopStep, runContractOpt,
+      GemmTileConfig.loopContract, hslot, hs0, hs1, hs2, hs3, hs4, hs5, hs6, hs7, Option.bind_some]
+  refine ⟨{ negGemmSwappedBState with mem := rankZeroMemory s7.cell }, ?_, hC02⟩
+  unfold tilelangGemmSingleFrontend execTileLangGemmCta
+  simp only [parseTileLangGemm_swappedB4, bind, Option.bind]
+  have hp0 : negGemmSwappedBState.pids 0 = 1 := rfl
+  have hp1 : negGemmSwappedBState.pids 1 = 0 := rfl
+  rw [hp0, hp1]
+  change (tc.runPipelinedKernel .triv supportConservative 2 1 σ₀).map _ = _
+  rw [hpip]
+  rfl
+
+/-- **Negative Control 1C (TileLang-Side Swapped `T.copy` `B`-Offsets Regression):**
+Swapping `T.copy(B[k * block_K, bx * block_N], B_shared)` to
+`T.copy(B[bx * block_N, k * block_K], B_shared)` (`tilelangGemmSwappedBOffsets`) refutes
+frozen V2.1 `CrossFrontendEquiv` against `tritonGemmKernel` on `negGemmSwappedBState`
+for **every** `Projection P₂` of `tilelangGemmSingleFrontend` (`10 ≠ 2` at `C[0, 2]`, a
+genuine semantic disagreement via `P₂.adequate` rather than vacuous `lower = none`). -/
+theorem neg_gemm_tilelang_swapped_b_offsets_not_crossFrontend
+    (P₂ : Projection tilelangGemmSingleFrontend) :
+    ¬ CrossFrontendEquiv tritonProjection P₂
+        (tritonGemmKernel 4 4 2 2 2 2)
+        (tilelangGemmSwappedBOffsets 4 4 4 2 2 2 1)
+        .triv negGemmSwappedBState := by
+  rintro ⟨kT, kL, hT, hL, -, -, -, -, hgrid⟩
+  have hT_eq : tritonProjection.lower (tritonGemmKernel 4 4 2 2 2 2) =
+      some (tritonGemmAlg 4 4 2 2 2 2) := by
+    change (tritonGemmKernel 4 4 2 2 2 2).toAlgorithm?.toOption = _
+    rw [tritonGemmKernel_projects]; rfl
+  rw [hT_eq] at hT; cases hT
+  obtain ⟨fT, hfT, hfT_mem, _⟩ := tritonGemmAlg_execR .triv (by decide : 2 ≤ 4)
+    (K := 4) (BM := 2) (BK := 2) (numKTiles := 2) negGemmSwappedBState
+  have hout := (hgrid (fun i n => fT.mem ((tritonFrontend.outputs _).get i) n)).mp
+    ((ambientOutput .triv _ _ _).mpr ⟨fT, hfT, rfl⟩)
+  obtain ⟨fL, hfL, hobs⟩ := (ambientOutput .triv _ _ _).mp hout
+  have had := P₂.adequate _ _ hL .triv negGemmSwappedBState
+  obtain ⟨fSrc, hfSrc, hSrc02⟩ := tilelangGemmSingleFrontend_swappedB_runs
+  rw [hfL, hfSrc] at had
+  simp only [Option.map_some, Option.some.injEq] at had
+  have hcell := congrArg (fun g => (g ⟨0, by decide⟩ 2).readAs .fp16) hobs
+  have hget : (tritonFrontend.outputs (tritonGemmKernel 4 4 2 2 2 2)).get ⟨0, by decide⟩ =
+      ⟨"C"⟩ := rfl
+  have hp0 : negGemmSwappedBState.pids 0 = 1 := rfl
+  have hp1 : negGemmSwappedBState.pids 1 = 0 := rfl
+  have hT02 : fT.mem ⟨"C"⟩ 2 = MemCell.of .fp16 (some 2) := by
+    rw [hfT_mem, hp0, hp1]
+    have h := wrTileFp16_at (bx := 1) (by_ := 0) (by decide : 2 ≤ 4) negGemmSwappedBState.mem ⟨"C"⟩
+      (fun mi ni => RoundingModel.triv.round .fp16
+        (tiledDotReal .triv Bool.false 4 4 2 negGemmSwappedBState.mem 2 (0 * 2 + mi.val) (1 * 2 + ni.val)))
+      (⟨0, by decide⟩ : Fin 2) (⟨0, by decide⟩ : Fin 2)
+    simp only [Nat.zero_mul, Nat.zero_add, Nat.one_mul, Nat.add_zero] at h ⊢
+    rw [h]
+    simp only [RoundingModel.triv_round, id, FloatDType.ofReal, FloatDType.ofWithBot]
+    congr 2
+    simp [tiledDotReal, Finset.sum_range_succ, Fin.sum_univ_two, tritonRdFp16, readFloat,
+      negGemmSwappedBState, MemCell.readAs, FloatDType.toWithBot,
+      show (⟨"B"⟩ : RegionName) ≠ ⟨"A"⟩ by decide]
+    norm_num
+  have hL02 : fL.mem ⟨"C"⟩ 2 = MemCell.of .fp16 (some 10) := by
+    rw [had]
+    exact hSrc02
+  dsimp only at hcell
+  rw [hget, hT02, hL02] at hcell
+  simp only [MemCell.readAs, MemCell.of, ↓reduceDIte] at hcell
+  have h102 : (10 : ℝ) = 2 := Option.some.inj (Option.some.inj hcell)
+  norm_num at h102
+
 /-! ## Section 6: Axiom and trust-assumption audits -/
 
+#axiomsClean parseTileLangGemm_gemmAt
 #axiomsClean tilelangGemmSingleProjection
 #axiomsClean gemm_crossFrontend_equiv
 #axiomsClean tritonGemmLaunch_soundLaunch
@@ -2077,6 +2976,8 @@ theorem neg_gemm_dropped_ktile_not_crossFrontend :
 #axiomsClean gemm_distCrossFrontend_equiv
 #axiomsClean neg_gemm_wrong_transpose_not_crossFrontend
 #axiomsClean neg_gemm_dropped_ktile_not_crossFrontend
+#axiomsClean tilelangGemmSingleFrontend_swappedB_runs
+#axiomsClean neg_gemm_tilelang_swapped_b_offsets_not_crossFrontend
 
 /--
 info: Trust assumptions used by gemm_crossFrontend_equiv:
@@ -2105,6 +3006,13 @@ info: Trust assumptions used by neg_gemm_dropped_ktile_not_crossFrontend:
 -/
 #guard_msgs in
 #print_trust_assumptions neg_gemm_dropped_ktile_not_crossFrontend
+
+/--
+info: Trust assumptions used by neg_gemm_tilelang_swapped_b_offsets_not_crossFrontend:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions neg_gemm_tilelang_swapped_b_offsets_not_crossFrontend
 
 end
 end VeriTile.Bench.Equiv.CrossFrontendGemmSoftmax

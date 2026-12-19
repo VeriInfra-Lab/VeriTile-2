@@ -16,6 +16,7 @@ from kernels import (  # noqa: E402
     LOG2E,
     natural_softmax_ref,
     tilelang_gemm_ref,
+    tilelang_gemm_swapped_b_offsets_ref,
     tilelang_softmax_ref,
     triton_gemm_dropped_ktile_ref,
     triton_gemm_ref,
@@ -76,6 +77,20 @@ class CrossFrontendGemmSoftmaxTest(unittest.TestCase):
         self.assertEqual(c_bad[0][0], 2.0)
         self.assertNotEqual(c_good, c_bad)
 
+    def test_gemm_negative_control_tilelang_swapped_b_offsets(self) -> None:
+        A = [[1.0] * 4 for _ in range(4)]
+        B = [
+            [0.0, 0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [5.0, 5.0, 0.0, 0.0],
+            [5.0, 5.0, 0.0, 0.0],
+        ]
+        c_triton = triton_gemm_ref(A, B, 2, 2, 2)
+        c_swapped = tilelang_gemm_swapped_b_offsets_ref(A, B, 2, 2, 2)
+        self.assertEqual(c_triton[0][2], 2.0)
+        self.assertEqual(c_swapped[0][2], 10.0)
+        self.assertNotEqual(c_triton, c_swapped)
+
     def test_softmax_2x2_exact_witness(self) -> None:
         X = [[0.0, 0.0], [0.0, math.log(3.0)]]
         y_t = triton_softmax_ref(X, LOG2E)
@@ -110,13 +125,16 @@ class CrossFrontendGemmSoftmaxTest(unittest.TestCase):
         self.assertAlmostEqual(y_bad[0][0], 1.0, places=12)
         self.assertNotEqual(y_good, y_bad)
 
-    def test_softmax_negative_control_no_max_fp16_overflow(self) -> None:
+    def test_softmax_fp16_max_shift_isolation(self) -> None:
         X = [[17.0, 16.0]]
-        y_stable = triton_softmax_fp16_ref(X, LOG2E)
-        y_nomax = triton_softmax_no_max_fp16_ref(X, LOG2E)
-        self.assertAlmostEqual(y_nomax[0][0], 0.5, places=12)
-        self.assertAlmostEqual(y_stable[0][0], 1.0 / (1.0 + math.exp(-1.0)), places=12)
-        self.assertGreater(abs(y_stable[0][0] - y_nomax[0][0]), 0.2)
+        y_tilelang = tilelang_softmax_ref(X, LOG2E)
+        y_stable_fp16 = triton_softmax_fp16_ref(X, LOG2E)
+        y_nomax_fp16 = triton_softmax_no_max_fp16_ref(X, LOG2E)
+        self.assertAlmostEqual(y_stable_fp16[0][0], y_tilelang[0][0], places=12)
+        self.assertAlmostEqual(y_stable_fp16[0][1], y_tilelang[0][1], places=12)
+        self.assertAlmostEqual(y_nomax_fp16[0][0], 0.5, places=12)
+        self.assertAlmostEqual(y_stable_fp16[0][0], 1.0 / (1.0 + math.exp(-1.0)), places=12)
+        self.assertGreater(abs(y_stable_fp16[0][0] - y_nomax_fp16[0][0]), 0.2)
 
     def test_lean_source_correspondence(self) -> None:
         kernels_lean = (HERE / "Kernels.lean").read_text(encoding="utf-8")
@@ -128,6 +146,8 @@ class CrossFrontendGemmSoftmaxTest(unittest.TestCase):
             "def tritonGemmWrongTransKernel",
             "def tritonGemmDroppedKTileKernel",
             "def tilelangGemmTemplate",
+            "def tilelangGemmSwappedBOffsetsTemplate",
+            "T.Pipelined(T.ceildiv(K, block_K), num_stages=num_stages)",
             "TL_ENABLE_FAST_MATH: False",
             "tl.dot(a, b, acc)",
             "T.gemm(A_shared, B_shared, C_local)",
@@ -141,11 +161,15 @@ class CrossFrontendGemmSoftmaxTest(unittest.TestCase):
         ):
             self.assertIn(sym, kernels_lean)
         for thm in (
+            "def parseTileLangGemm",
+            "def execTileLangGemmCta",
             "def tilelangGemmSingleProjection",
             "theorem gemm_crossFrontend_equiv",
             "theorem gemm_distCrossFrontend_equiv",
             "theorem neg_gemm_wrong_transpose_not_crossFrontend",
             "theorem neg_gemm_dropped_ktile_not_crossFrontend",
+            "theorem tilelangGemmSingleFrontend_swappedB_runs",
+            "theorem neg_gemm_tilelang_swapped_b_offsets_not_crossFrontend",
         ):
             self.assertIn(thm, gemm_lean)
         for thm in (
@@ -156,6 +180,7 @@ class CrossFrontendGemmSoftmaxTest(unittest.TestCase):
             "theorem softmax_distCrossFrontend_equiv",
             "theorem softmax_at_log2e_equals_natural_stable",
             "theorem neg_softmax_no_norm_not_crossFrontend",
+            "theorem pos_softmax_with_max_fp16_crossFrontend",
             "theorem neg_softmax_no_max_fp16_not_crossFrontend",
         ):
             self.assertIn(thm, softmax_lean)
