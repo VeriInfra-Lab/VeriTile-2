@@ -1,6 +1,6 @@
 # MoE All-to-All D1 and D2 on sm_90 (`moe-a2a-002`)
 
-[GPU Issue #2014](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2014) · [Batch Issue #1976](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1976) · [Batch PR #1990](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1990) · [Supersedes `moe-a2a-001`](moe-a2a-001.md) ([GPU Issue #1961](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1961)) · [Batch manifest](../batches/moe-a2a-002/batch.json) · [Batch README](../batches/moe-a2a-002/README.md) · [Harness](../batches/moe-a2a-002/harness.py) · [Judge](../batches/moe-a2a-002/judge.py) · [Unit tests](../batches/moe-a2a-002/test_moe_a2a_002.py)
+[GPU Issue #2014](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2014) · [Batch Issue #1976](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1976) · [Batch PR #1990](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1990) · [Supersedes `moe-a2a-001`](moe-a2a-001.md) ([GPU Issue #1961](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1961)) · [Followed by `moe-a2a-003`](moe-a2a-003.md) ([GPU Issue #2213](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2213)) · [Batch manifest](../batches/moe-a2a-002/batch.json) · [Batch README](../batches/moe-a2a-002/README.md) · [Harness](../batches/moe-a2a-002/harness.py) · [Judge](../batches/moe-a2a-002/judge.py) · [Unit tests](../batches/moe-a2a-002/test_moe_a2a_002.py)
 
 GPU results are empirical evidence only and never define semantics ([GpuExchangeProtocol.md](../../../documents/GpuExchangeProtocol.md)).
 
