@@ -1,4 +1,4 @@
-import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.SourceExactProofs
+import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedLoweredSim
 import bench.tilelang.moe.all_to_all_vdev_2d_offset_inter_node.Correctness
 import VeriTile.Equiv.CrossFrontendSegments
 
@@ -50,6 +50,8 @@ open VeriTile.Dist VeriTile.Triton VeriTile.Equiv
 open VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel
 open VeriTile.Bench.MoeAllToAllInterNode.SourceExactLaunch
 open VeriTile.Bench.MoeAllToAllInterNode.SourceExactProofs
+open VeriTile.Bench.MoeAllToAllInterNode.RepairedSourceLaunch
+open VeriTile.Bench.MoeAllToAllInterNode.RepairedLoweredSim
 open VeriTile.Bench.TileScale.AllToAllVdev2DOffsetInterNode
 
 /-! ## 1. Joint precondition and shared observable address surfaces -/
@@ -165,102 +167,111 @@ theorem postconditions_agree_on_shared {hasInputOff : Bool} {p : Params} {init :
   · rw [hp₁.2.2.2.2.2 q hnt₁, hp₂.2.2.2.2.2.2 q hnt₂]
 
 /-- Cell-for-cell agreement between any complete Triton-distributed D3 run and any complete
-TileScale inter-node run from `JointPre hasInputOff p init` (for BOTH `hasInputOff` routes and
-arbitrary D3 `reach : ShmemReach`). -/
+TileScale inter-node run from `JointPre hasInputOff p init`, resting on owner-signed D3 row 316
+(`d3Lowered_R2_implementsAll_onModel`, carrying `D3HostLaunch2x2` and `A23`). -/
 theorem tritonDist_tileScale_agree_on_shared (hasInputOff : Bool) (reach : ShmemReach)
-    (p : Params) (w : CellWrites) (hfits : p.FitsRelay) (hH : 0 < p.H)
+    (p : Params) (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
     {init : DistState} (hpre : JointPre hasInputOff p init)
+    (hA23 : Assumption.d3_signal_wait_acquire)
     {sched₁ sched₂ : Schedule} {f₁ : Config Nat} {f₂ : Config TSPC}
     (run₁ : Run (sourceExactSingleLaunch reach p w)
       ((sourceExactSingleLaunch reach p w).initial init) sched₁ f₁)
     (hc₁ : Complete f₁)
     (run₂ : Run (tsLaunch hasInputOff p w) ((tsLaunch hasInputOff p w).initial init) sched₂ f₂)
     (hc₂ : Complete f₂) :
-    ∀ q, SharedCell hasInputOff p q → f₁.mem.cell q = f₂.mem.cell q :=
-  postconditions_agree_on_shared
-    (sourceExact_post 1 (by decide) reach p w hfits hH hpre.toValidInit run₁ hc₁)
-    (ts_post hasInputOff p w hfits hH hpre.toTSPre _ _ run₂ hc₂)
+    ∀ q, SharedCell hasInputOff p q → f₁.mem.cell q = f₂.mem.cell q := by
+  have hR2 := d3Lowered_R2_implementsAll_onModel reach p w hhost hpre.toValidInit hA23
+  exact postconditions_agree_on_shared
+    (hR2.2 sched₁ f₁ run₁ hc₁)
+    (ts_post hasInputOff p w hhost.fitsRelay hhost.host.posTokenLen hpre.toTSPre _ _ run₂ hc₂)
 
 /-- Both launches are `Safe`, `Completes`, and `CanCompleteFromEveryPrefix` from every
-`JointPre hasInputOff p init`. -/
+`JointPre hasInputOff p init`, resting on owner-signed D3 rows 315, 317, and 318
+(`d3Lowered_R1_safe_onModel`, `d3Lowered_R3_completes_onModel`,
+`d3Lowered_R4_canComplete_onModel`, carrying `D3HostLaunch2x2` and `A23`). -/
 theorem tritonDist_tileScale_both_safe_and_complete (hasInputOff : Bool) (reach : ShmemReach)
-    (p : Params) (w : CellWrites) (hfits : p.FitsRelay) (hH : 0 < p.H)
-    {init : DistState} (hpre : JointPre hasInputOff p init) :
+    (p : Params) (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
+    {init : DistState} (hpre : JointPre hasInputOff p init)
+    (hA23 : Assumption.d3_signal_wait_acquire) :
     let d3 := sourceExactSingleLaunch reach p w
     let ts := tsLaunch hasInputOff p w
     Safe d3 init ∧ Completes d3 init ∧ CanCompleteFromEveryPrefix d3 init ∧
-    Safe ts init ∧ Completes ts init ∧ CanCompleteFromEveryPrefix ts init :=
-  ⟨sourceExact_safe 1 reach p w hfits hH hpre.toValidInit,
-   sourceExact_completes 1 reach p w hfits hH hpre.toValidInit,
-   sourceExact_can_complete 1 reach p w hfits hH hpre.toValidInit,
-   ts_safe hasInputOff p w hfits hH hpre.toTSPre,
-   ts_completes hasInputOff p w hfits hH hpre.toTSPre,
-   ts_canComplete hasInputOff p w hfits hH hpre.toTSPre⟩
+    Safe ts init ∧ Completes ts init ∧ CanCompleteFromEveryPrefix ts init := by
+  have hR1 := d3Lowered_R1_safe_onModel reach p w hhost hpre.toValidInit hA23
+  have hR3 := d3Lowered_R3_completes_onModel reach p w hhost hpre.toValidInit hA23
+  have hR4 := d3Lowered_R4_canComplete_onModel reach p w hhost hpre.toValidInit hA23
+  exact ⟨⟨hR1.1, hR1.2.1, hR1.2.2⟩, hR3, hR4,
+    ts_safe hasInputOff p w hhost.fitsRelay hhost.host.posTokenLen hpre.toTSPre,
+    ts_completes hasInputOff p w hhost.fitsRelay hhost.host.posTokenLen hpre.toTSPre,
+    ts_canComplete hasInputOff p w hhost.fitsRelay hhost.host.posTokenLen hpre.toTSPre⟩
 
-/-! ## 3. V0.1 `DistEquiv` theorems (general shared observers, shared outputs, signed S7 `AllToAllV`) -/
+/-! ## 3. V0.1 `DistEquiv` theorems (signed D3 rows 315–318) -/
 
-/-- General inter-node V0.1 `DistEquiv`: Triton-distributed D3 and TileScale have identical
-complete-output sets for every observer `obs` depending only on `SharedCell hasInputOff p`. -/
+/-- General inter-node V0.1 `DistEquiv` resting on owner-signed D3 rows 316 and 317
+(`d3Lowered_R2_implementsAll_onModel`, `d3Lowered_R3_completes_onModel`, carrying
+`D3HostLaunch2x2` and `A23`). -/
 theorem tritonDist_tileScale_distEquiv_general {O : Type}
     (hasInputOff : Bool) (reach : ShmemReach) (p : Params) (w : CellWrites)
-    (hfits : p.FitsRelay) (hH : 0 < p.H) {init : DistState} (hpre : JointPre hasInputOff p init)
+    {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
+    {init : DistState} (hpre : JointPre hasInputOff p init)
+    (hA23 : Assumption.d3_signal_wait_acquire)
     (obs : (Addr → MemCell) → O)
     (hdep : ∀ m₁ m₂, (∀ q, SharedCell hasInputOff p q → m₁ q = m₂ q) → obs m₁ = obs m₂) :
     DistEquiv (sourceExactSingleLaunch reach p w) (tsLaunch hasInputOff p w) init obs := by
-  obtain ⟨s₁, f₁, r₁, c₁, _⟩ := sourceExact_completes 1 reach p w hfits hH hpre.toValidInit
-  obtain ⟨s₂, f₂, r₂, c₂, _⟩ := ts_completes hasInputOff p w hfits hH hpre.toTSPre
+  obtain ⟨s₁, f₁, r₁, c₁, _⟩ := d3Lowered_R3_completes_onModel reach p w hhost hpre.toValidInit hA23
+  obtain ⟨s₂, f₂, r₂, c₂, _⟩ :=
+    ts_completes hasInputOff p w hhost.fitsRelay hhost.host.posTokenLen hpre.toTSPre
   intro out
   constructor
   · rintro ⟨sched, final, run, hc, rfl⟩
     refine ⟨s₂, f₂, r₂, c₂, ?_⟩
     exact (hdep final.mem.cell f₂.mem.cell
-      (tritonDist_tileScale_agree_on_shared hasInputOff reach p w hfits hH hpre run hc r₂ c₂)).symm
+      (tritonDist_tileScale_agree_on_shared hasInputOff reach p w hhost hpre hA23 run hc r₂ c₂)).symm
   · rintro ⟨sched, final, run, hc, rfl⟩
     refine ⟨s₁, f₁, r₁, c₁, ?_⟩
     exact hdep f₁.mem.cell final.mem.cell
-      (tritonDist_tileScale_agree_on_shared hasInputOff reach p w hfits hH hpre r₁ c₁ run hc)
+      (tritonDist_tileScale_agree_on_shared hasInputOff reach p w hhost hpre hA23 r₁ c₁ run hc)
 
-/-- Inter-node V0.1 `DistEquiv` on all declared shared observable output cells (`output`,
-`out_splits`, `out_offsets`, `recv_splits_offsets`, Hop-1 `transfer_buffer`, Hop-2 `fwd_buffer`). -/
+/-- Inter-node V0.1 `DistEquiv` on all declared shared observable output cells, resting on
+owner-signed D3 rows 316 and 317 (`d3Lowered_R2_implementsAll_onModel`,
+`d3Lowered_R3_completes_onModel`). -/
 theorem tritonDist_tileScale_distEquiv (hasInputOff : Bool) (reach : ShmemReach)
-    (p : Params) (w : CellWrites) (hfits : p.FitsRelay) (hH : 0 < p.H)
-    {init : DistState} (hpre : JointPre hasInputOff p init) :
+    (p : Params) (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
+    {init : DistState} (hpre : JointPre hasInputOff p init)
+    (hA23 : Assumption.d3_signal_wait_acquire) :
     DistEquiv (sourceExactSingleLaunch reach p w) (tsLaunch hasInputOff p w) init
       (observeSharedOutputs p) := by
-  apply tritonDist_tileScale_distEquiv_general hasInputOff reach p w hfits hH hpre
+  apply tritonDist_tileScale_distEquiv_general hasInputOff reach p w hhost hpre hA23
   intro m₁ m₂ hEq
   funext i
   exact hEq _ (Or.inl (List.get_mem _ i))
 
 /-- Inter-node V0.1 `DistEquiv` on the signed S7 `AllToAllV p.compactLayout` output tensor across
-all 4 ranks, tokens, and `H` feature lanes. -/
+all 4 ranks, tokens, and `H` feature lanes, resting on owner-signed D3 rows 316 and 317. -/
 theorem tritonDist_tileScale_distEquiv_allToAllV (hasInputOff : Bool) (reach : ShmemReach)
-    (p : Params) (w : CellWrites) (hfits : p.FitsRelay) (hH : 0 < p.H)
-    {init : DistState} (hpre : JointPre hasInputOff p init) :
+    (p : Params) (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
+    {init : DistState} (hpre : JointPre hasInputOff p init)
+    (hA23 : Assumption.d3_signal_wait_acquire) :
     DistEquiv (sourceExactSingleLaunch reach p w) (tsLaunch hasInputOff p w) init
       (observeAllToAllV p) := by
-  obtain ⟨s₁, f₁, r₁, c₁, _⟩ := sourceExact_completes 1 reach p w hfits hH hpre.toValidInit
-  obtain ⟨s₂, f₂, r₂, c₂, _⟩ := ts_completes hasInputOff p w hfits hH hpre.toTSPre
-  have hobsEq : ∀ (fA : Config Nat) (fB : Config TSPC),
-      ExactPostcondition 1 p init fA → TSPost hasInputOff p init fB →
-      observeAllToAllV p fA.mem.cell = observeAllToAllV p fB.mem.cell := by
-    intro fA fB hpA hpB
-    funext s d i hi j
-    have hA := hpA.2.2.2.1 s d i hi j
-    have hB := hpB.2.2.2.2.1 s d i hi j
-    simpa [observeAllToAllV, outputTensor] using hA.trans hB.symm
-  intro out
-  constructor
-  · rintro ⟨sched, final, run, hc, rfl⟩
-    refine ⟨s₂, f₂, r₂, c₂, ?_⟩
-    exact (hobsEq final f₂
-      (sourceExact_post 1 (by decide) reach p w hfits hH hpre.toValidInit run hc)
-      (ts_post hasInputOff p w hfits hH hpre.toTSPre _ _ r₂ c₂)).symm
-  · rintro ⟨sched, final, run, hc, rfl⟩
-    refine ⟨s₁, f₁, r₁, c₁, ?_⟩
-    exact hobsEq f₁ final
-      (sourceExact_post 1 (by decide) reach p w hfits hH hpre.toValidInit r₁ c₁)
-      (ts_post hasInputOff p w hfits hH hpre.toTSPre _ _ run hc)
+  apply tritonDist_tileScale_distEquiv_general hasInputOff reach p w hhost hpre hA23
+  intro m₁ m₂ hEq
+  funext s d i hi j
+  dsimp [observeAllToAllV]
+  have hk : i * p.H + j.val < p.count s d * p.H := by
+    have hcount : p.compactLayout.count s d = p.count s d := rfl
+    rw [hcount] at hi
+    have hmul : i * p.H + p.H ≤ p.count s d * p.H := by
+      have h1 : i + 1 ≤ p.count s d := hi
+      calc i * p.H + p.H = (i + 1) * p.H := by ring
+        _ ≤ p.count s d * p.H := Nat.mul_le_mul_right p.H h1
+    omega
+  have hcell : outputCell d ((p.compactLayout.recvOffset d s + i) * p.H + j.val) =
+      p.outputDataCell s d (i * p.H + j.val) := by
+    simp only [Params.outputDataCell, Params.compactLayout]
+    congr 1
+    ring
+  rw [hcell, hEq _ (Or.inl ((mem_sharedOutputAddrs p _).mpr (Or.inl ⟨s, d, i * p.H + j.val, hk, rfl⟩)))]
 
 /-! ## 4. V2.2 `DistCrossFrontendEquiv` (`VeriTile.Equiv.CrossFrontendSegments`) -/
 
@@ -308,66 +319,66 @@ def tileScaleD3Projection : DistSegmentProjection (P := TSPC) tileScaleD3Fronten
     cases hl
     exact Iff.rfl
 
-/-- Inter-node V2.2 `DistCrossFrontendEquiv`: Triton-distributed D3 (`sourceExactSingleLaunch`)
-and TileScale `all_to_all_vdev_2d_offset_inter_node` (`tsLaunch hasInputOff`) are cross-frontend
-equivalent on `sharedOutputAddrs p` for **both** `hasInputOff = false` and `hasInputOff = true`,
-arbitrary valid `p : Params` (`p.FitsRelay`, `0 < p.H`), arbitrary D3 `reach : ShmemReach`,
-arbitrary `w : CellWrites`, and every `JointPre hasInputOff p init`. -/
+/-- Inter-node V2.2 `DistCrossFrontendEquiv` resting on owner-signed D3 rows 316 and 317
+(`d3Lowered_R2_implementsAll_onModel`, `d3Lowered_R3_completes_onModel`, carrying
+`D3HostLaunch2x2` and `A23`). -/
 theorem tritonDist_tileScale_distCrossFrontendEquiv (hasInputOff : Bool) (reach : ShmemReach)
-    (p : Params) (w : CellWrites) (hfits : p.FitsRelay) (hH : 0 < p.H)
-    {init : DistState} (hpre : JointPre hasInputOff p init) :
+    (p : Params) (w : CellWrites) {sm sb dm : Nat} (hhost : D3HostLaunch2x2 p sm sb dm)
+    {init : DistState} (hpre : JointPre hasInputOff p init)
+    (hA23 : Assumption.d3_signal_wait_acquire) :
     DistCrossFrontendEquiv tritonDistD3Projection tileScaleD3Projection
       ⟨reach, p, w⟩
       ⟨hasInputOff, p, normalCfg, w, sharedOutputAddrs p⟩
       init := by
-  obtain ⟨s₁, f₁, r₁, c₁, _⟩ := sourceExact_completes 1 reach p w hfits hH hpre.toValidInit
-  obtain ⟨s₂, f₂, r₂, c₂, _⟩ := ts_completes hasInputOff p w hfits hH hpre.toTSPre
+  obtain ⟨s₁, f₁, r₁, c₁, _⟩ := d3Lowered_R3_completes_onModel reach p w hhost hpre.toValidInit hA23
+  obtain ⟨s₂, f₂, r₂, c₂, _⟩ :=
+    ts_completes hasInputOff p w hhost.fitsRelay hhost.host.posTokenLen hpre.toTSPre
   refine ⟨sourceExactSingleLaunch reach p w, tsLaunch hasInputOff p w, rfl, rfl, rfl,
     ⟨f₁.mem.cell, s₁, f₁, r₁, c₁, rfl⟩,
     ⟨f₂.mem.cell, s₂, f₂, r₂, c₂, rfl⟩,
-    tritonDist_tileScale_distEquiv hasInputOff reach p w hfits hH hpre⟩
+    tritonDist_tileScale_distEquiv hasInputOff reach p w hhost hpre hA23⟩
 
 /-! ## 5. Axiom and trust-assumption pins -/
 
 #axiomsClean tritonDist_tileScale_agree_on_shared
 /--
 info: Trust assumptions used by tritonDist_tileScale_agree_on_shared:
-  none
+  d3_signal_wait_acquire (semantic source)
 -/
 #guard_msgs in #print_trust_assumptions tritonDist_tileScale_agree_on_shared
 
 #axiomsClean tritonDist_tileScale_both_safe_and_complete
 /--
 info: Trust assumptions used by tritonDist_tileScale_both_safe_and_complete:
-  none
+  d3_signal_wait_acquire (semantic source)
 -/
 #guard_msgs in #print_trust_assumptions tritonDist_tileScale_both_safe_and_complete
 
 #axiomsClean tritonDist_tileScale_distEquiv_general
 /--
 info: Trust assumptions used by tritonDist_tileScale_distEquiv_general:
-  none
+  d3_signal_wait_acquire (semantic source)
 -/
 #guard_msgs in #print_trust_assumptions tritonDist_tileScale_distEquiv_general
 
 #axiomsClean tritonDist_tileScale_distEquiv
 /--
 info: Trust assumptions used by tritonDist_tileScale_distEquiv:
-  none
+  d3_signal_wait_acquire (semantic source)
 -/
 #guard_msgs in #print_trust_assumptions tritonDist_tileScale_distEquiv
 
 #axiomsClean tritonDist_tileScale_distEquiv_allToAllV
 /--
 info: Trust assumptions used by tritonDist_tileScale_distEquiv_allToAllV:
-  none
+  d3_signal_wait_acquire (semantic source)
 -/
 #guard_msgs in #print_trust_assumptions tritonDist_tileScale_distEquiv_allToAllV
 
 #axiomsClean tritonDist_tileScale_distCrossFrontendEquiv
 /--
 info: Trust assumptions used by tritonDist_tileScale_distCrossFrontendEquiv:
-  none
+  d3_signal_wait_acquire (semantic source)
 -/
 #guard_msgs in #print_trust_assumptions tritonDist_tileScale_distCrossFrontendEquiv
 

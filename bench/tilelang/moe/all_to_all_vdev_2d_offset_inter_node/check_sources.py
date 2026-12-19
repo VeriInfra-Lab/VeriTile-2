@@ -18,7 +18,7 @@ Verifies:
    `Check.lean`, and `REPORT.md` (`DL-31` + `A14`, `tsStepNext_matches_lowerings`,
    `reach := .global`, zero `CountingEdge`, zero `open private` in `Check.lean`, zero
    `native_decide`, and `#axiomsClean` + `#print_trust_assumptions` coverage).
-5. `--self-test` mutates 8 checked invariants and asserts every mutation is rejected.
+5. `--self-test` mutates 9 checked invariants and asserts every mutation is rejected.
 """
 from __future__ import annotations
 
@@ -256,6 +256,148 @@ def check_lean_anchors(
         )
 
 
+
+def extract_tilescale_block(lean_text: str, def_name: str) -> str:
+    """Extract the balanced body of `def <def_name> : Program := tilescale { ... }`."""
+    pat = re.compile(rf"\bdef\s+{re.escape(def_name)}\s*:\s*Program\s*:=\s*tilescale\s*\{{")
+    matches = list(pat.finditer(lean_text))
+    assert len(matches) == 1, f"expected 1 tilescale quotation for {def_name}, found {len(matches)}"
+    start = matches[0].end()
+    depth = 1
+    in_str = False
+    esc = False
+    i = start
+    while i < len(lean_text) and depth > 0:
+        ch = lean_text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return lean_text[start:i]
+        i += 1
+    raise AssertionError(f"unclosed tilescale quotation for {def_name}")
+
+
+def _tilescale_block_to_python(block: str) -> str:
+    """Convert braced/semicolon `tilescale { ... }` syntax to indented Python for AST equality."""
+    lines: list[str] = []
+    indent = 0
+    buf: list[str] = []
+    paren_depth = 0
+    in_str: str | None = None
+    esc = False
+
+    def flush() -> None:
+        text = "".join(buf).strip()
+        buf.clear()
+        if not text:
+            return
+        m = re.match(r"^(@[A-Za-z0-9_.]+(?:\([^)]*\))?)\s+(def\s+.*)$", text, re.DOTALL)
+        if m:
+            lines.append("    " * indent + m.group(1))
+            lines.append("    " * indent + m.group(2))
+        else:
+            lines.append("    " * indent + text)
+
+    for ch in block:
+        if in_str is not None:
+            buf.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == in_str:
+                in_str = None
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            buf.append(ch)
+            continue
+        if ch in "([":
+            paren_depth += 1
+            buf.append(ch)
+            continue
+        if ch in ")]":
+            paren_depth -= 1
+            buf.append(ch)
+            continue
+        if paren_depth > 0:
+            buf.append(" " if ch == "\n" else ch)
+            continue
+        if ch == "{":
+            flush()
+            indent += 1
+            continue
+        if ch == "}":
+            flush()
+            indent -= 1
+            continue
+        if ch == ";":
+            flush()
+            continue
+        if ch == "\n":
+            cur = "".join(buf).strip()
+            if cur.startswith("@") and paren_depth == 0:
+                flush()
+            else:
+                buf.append(" ")
+            continue
+        buf.append(ch)
+    flush()
+    return "\n".join(lines) + "\n"
+
+
+def _strip_docstrings(node: ast.AST) -> None:
+    for n in ast.walk(node):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)):
+            if (
+                n.body
+                and isinstance(n.body[0], ast.Expr)
+                and isinstance(n.body[0].value, ast.Constant)
+                and isinstance(n.body[0].value.value, str)
+            ):
+                n.body = n.body[1:]
+
+
+def check_quotation_correspondence(py_text: str, kernels_text: str) -> None:
+    """Fingerprint Kernels.lean::interNodeProgram against all_to_all_vdev_2d_offset_inter_node.py via exact AST equality."""
+    block = extract_tilescale_block(kernels_text, "interNodeProgram")
+    lean_py = _tilescale_block_to_python(block)
+    try:
+        lean_mod = ast.parse(lean_py)
+    except SyntaxError as exc:
+        raise AssertionError(f"failed to parse Kernels.lean interNodeProgram quotation: {exc}") from exc
+    _strip_docstrings(lean_mod)
+    assert len(lean_mod.body) == 1 and isinstance(lean_mod.body[0], ast.FunctionDef), (
+        "interNodeProgram quotation must define one top-level function"
+    )
+    lean_fn = lean_mod.body[0]
+
+    py_mod = ast.parse(py_text)
+    py_fns = [
+        n for n in py_mod.body
+        if isinstance(n, ast.FunctionDef) and n.name == "all_to_all_vdev_2d_offset_inter_node"
+    ]
+    assert len(py_fns) == 1, "expected one top-level all_to_all_vdev_2d_offset_inter_node in Python source"
+    py_fn = py_fns[0]
+    _strip_docstrings(py_fn)
+
+    assert ast.dump(py_fn, include_attributes=False) == ast.dump(lean_fn, include_attributes=False), (
+        "AST mismatch between all_to_all_vdev_2d_offset_inter_node.py and Kernels.lean::interNodeProgram"
+    )
+
+
 def run(
     py_text: str,
     kernels_text: str,
@@ -268,6 +410,7 @@ def run(
     check_census(py_text)
     check_ast_semantics(py_text)
     check_python_ref_and_fixture(neg_text)
+    check_quotation_correspondence(py_text, kernels_text)
     check_lean_anchors(kernels_text, model_text, corr_text, neg_text, check_text, report_text)
 
 
@@ -339,6 +482,16 @@ def self_test(
             kernels_text, model_text, corr_text, neg_text,
             "open private foo from Bar\n" + check_text,
             report_text,
+        ),
+        (
+            "mutate tgt_relay expression inside Kernels.lean quotation",
+            py_text,
+            kernels_text.replace(
+                "tgt_relay = tn * LOCAL_WORLD_SIZE + local_rank;",
+                "tgt_relay = tn * LOCAL_WORLD_SIZE;",
+                1,
+            ),
+            model_text, corr_text, neg_text, check_text, report_text,
         ),
         (
             "delete A14 boundary notice from REPORT.md",

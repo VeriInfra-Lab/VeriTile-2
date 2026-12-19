@@ -96,6 +96,36 @@ theorem interNode_hasInputOff_true_witness :
   · exact hpost.2.2.2.1 2 1 0 (by decide)
   · exact hpost.2.2.2.1 0 0 1 (by decide)
 
+/-- Zero-binder positive witness on the negatives' start state (`negParams`, `negInit`):
+proves the unmodified TileScale kernel (`tsLaunch Bool.true negParams distCellWrites`) satisfies
+`DRF`, `Safe`, `Completes`, `ImplementsAll`, and exact positive readbacks
+(`out_splits[0,2] = 1`, `output[0,1] = 30`, `output[3,0] = 14`, `output[0,0] = 20`) on the exact
+same initial state `negInit` where all four negative controls below fail. -/
+theorem interNode_negInit_positive_witness :
+    let l := tsLaunch Bool.true negParams distCellWrites
+    DRF l negInit ∧
+    Safe l negInit ∧
+    Completes l negInit ∧
+    ImplementsAll l negInit (TSPost Bool.true negParams negInit) ∧
+    (∃ sched final,
+      Run l (l.initial negInit) sched final ∧
+      Complete final ∧
+      final.mem.cell (outSplitsCell 0 2) = .of .nat 1 ∧
+      final.mem.cell (outputCell 0 1) = .of .nat 30 ∧
+      final.mem.cell (outputCell 3 0) = .of .nat 14 ∧
+      final.mem.cell (outputCell 0 0) = .of .nat 20) := by
+  have hpre := negInit_tsPre Bool.true
+  have hdrf := ts_drf Bool.true negParams distCellWrites negParams_fitsRelay negParams_H_pos hpre
+  obtain ⟨himpl, hcomp, _, _⟩ := ts_correct Bool.true negParams distCellWrites
+    negParams_fitsRelay negParams_H_pos hpre
+  have ⟨sched, final, hrun, hc, _⟩ := hcomp
+  have hpost := himpl.2 sched final hrun hc
+  refine ⟨hdrf, himpl.1, hcomp, himpl, sched, final, hrun, hc, ?_, ?_, ?_, ?_⟩
+  · exact (hpost.1.1 0 2).2
+  · exact hpost.2.2.2.1 2 0 0 (by decide)
+  · exact hpost.2.2.2.1 0 3 0 (by decide)
+  · exact hpost.2.2.2.1 1 0 0 (by decide)
+
 /-- Zero-binder negative witness 1 (`skipMetaWaitCfg`): offset-read-before-wait / missing
 inter-node metadata wait fails `DRF`, `Safe`, and `ImplementsAll`. -/
 theorem skipMetaWait_negative_witness :
@@ -155,6 +185,14 @@ info: Trust assumptions used by interNode_hasInputOff_true_witness:
 -/
 #guard_msgs in
 #print_trust_assumptions interNode_hasInputOff_true_witness
+
+#axiomsClean interNode_negInit_positive_witness
+/--
+info: Trust assumptions used by interNode_negInit_positive_witness:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions interNode_negInit_positive_witness
 
 #axiomsClean skipMetaWait_negative_witness
 /--

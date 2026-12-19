@@ -43,6 +43,8 @@ All theorems below hold symbolically for **both** `hasInputOff = false` and `has
 
 ## Negative Controls
 
+The unmodified kernel is also proved to pass on the negatives' exact start state (`negParams`, `negInit`) in `Check.lean` (`interNode_negInit_positive_witness`: `DRF`, `Safe`, `Completes`, `ImplementsAll`, and exact readbacks `out_splits[0,2] = 1`, `output[0,1] = 30`, `output[3,0] = 14`, `output[0,0] = 20`), showing that all four negative controls discriminate on the same state.
+
 All four negative controls are proved for arbitrary `w : CellWrites` in [Negative.lean](Negative.lean) and instantiated with `distCellWrites` in [Check.lean](Check.lean) (zero `native_decide`, zero `open private`):
 
 1. **Missing inter-node metadata wait / offset-read-before-wait (`skipMetaWaitCfg`):**
