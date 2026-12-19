@@ -1,0 +1,325 @@
+{
+  "protocol": 1,
+  "batch_id": "ks-ag-group-gemm-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale"
+  },
+  "timeout_s": 1200,
+  "notes": [
+    "Refs #297 (K-S.8, coordinator refill #1 comment 7872694091): protocol-1 distributed batch for the landed two-rank TileScale allgather_group_gemm kernel (bench/tilelang/moe/allgather_group_gemm/allgather_group_gemm.py, #288) on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test).",
+    "ag_group_gemm/fixture runs the exact #288 REPORT.md fixture (Rank 0 X=(1,2), W=((2,1),(3,2)) -> Y=(7,10); Rank 1 X=(3,4), W=((1,4),(2,5)) -> Y=(12,19)). ag_group_gemm/normal and ag_group_gemm/boundary check exact int32 equality on generated inputs.",
+    "ag_group_gemm/negative_drop_wait removes only T.wait_eq(Ready[1 - rank], 1, scope=\"sys\", semantics=\"acquire\") (observational negative control: stale G/Y possible, 0/5 does not rule out races). ag_group_gemm/negative_swap_experts changes token = 1 - expert to token = expert (deterministic negative control: expects Rank 0 Y=(4,17), Rank 1 Y=(9,26)).",
+    "All judging happens on the development side via experiments/interp_gpu/batches/ks-ag-group-gemm-001/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "ag_group_gemm/fixture",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-ag-group-gemm-001/harness.py::run",
+      "launch": {
+        "kernel": "allgather_group_gemm",
+        "variant": "control",
+        "input_mode": "fixture",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "3b14e699a643401e52df58bc3a3385887f1d74ec1240c3e3ba2134934cf69be4",
+        "modules_sha256": "5608bfba0fedf124b4897c3b64e6a790ffaa06be601fd07f910032876b256b89"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "G",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "Ready",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "Y",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "ag_group_gemm/normal",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-ag-group-gemm-001/harness.py::run",
+      "launch": {
+        "kernel": "allgather_group_gemm",
+        "variant": "control",
+        "input_mode": "generated",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "3b14e699a643401e52df58bc3a3385887f1d74ec1240c3e3ba2134934cf69be4",
+        "modules_sha256": "5608bfba0fedf124b4897c3b64e6a790ffaa06be601fd07f910032876b256b89"
+      },
+      "inputs": [
+        {
+          "name": "X",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29741,
+            "low": -100,
+            "high": 100
+          },
+          "sha256": "59fe863f3a56c640cf7696c10d0c46952585db3362a23138965e566f4564096a"
+        },
+        {
+          "name": "W",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29742,
+            "low": -100,
+            "high": 100
+          },
+          "sha256": "50149caaf914fd6e3a8925e771eeaece8c199240ca0144e70c996ffbec8c6f92"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "G",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "Ready",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "Y",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "ag_group_gemm/boundary",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-ag-group-gemm-001/harness.py::run",
+      "launch": {
+        "kernel": "allgather_group_gemm",
+        "variant": "control",
+        "input_mode": "generated",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "3b14e699a643401e52df58bc3a3385887f1d74ec1240c3e3ba2134934cf69be4",
+        "modules_sha256": "5608bfba0fedf124b4897c3b64e6a790ffaa06be601fd07f910032876b256b89"
+      },
+      "inputs": [
+        {
+          "name": "X",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29751,
+            "low": -1000,
+            "high": 1000
+          },
+          "sha256": "159f795140c2f94ab7dfad13ef0a31f5f748e8e51b23b2f887095f920c3de172"
+        },
+        {
+          "name": "W",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2,
+            2
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29752,
+            "low": -1000,
+            "high": 1000
+          },
+          "sha256": "eafa4e99901ca56b92595efdcad51fbeeb4891055fad4602a0f3a0ee7d887146"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "G",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "Ready",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "Y",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "ag_group_gemm/negative_drop_wait",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-ag-group-gemm-001/harness.py::run",
+      "launch": {
+        "kernel": "allgather_group_gemm",
+        "variant": "drop_wait",
+        "input_mode": "fixture",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "86528bb08326666edee89e335cfe86034effe5d129d058d38700014cb78896db",
+        "modules_sha256": "5608bfba0fedf124b4897c3b64e6a790ffaa06be601fd07f910032876b256b89"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "G",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "Ready",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "Y",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "ag_group_gemm/negative_swap_experts",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-ag-group-gemm-001/harness.py::run",
+      "launch": {
+        "kernel": "allgather_group_gemm",
+        "variant": "swap_experts",
+        "input_mode": "fixture",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "1ea19548fdfff97fc64bc591db8844b473fd8e91aee6e2e43414e7604c8b3647",
+        "modules_sha256": "5608bfba0fedf124b4897c3b64e6a790ffaa06be601fd07f910032876b256b89"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "G",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "Ready",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "Y",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    }
+  ]
+}
