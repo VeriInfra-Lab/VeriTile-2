@@ -1390,7 +1390,7 @@ private theorem bwdInv_step (R : RoundingModel) {N T_seq V C : Nat}
               dsimp only
               by_cases hEq : ctaAgent n.val c.val = ctaAgent n₀.val c₀.val
               · rw [hEq, Function.update_self]
-                right; right; right; right; left; rfl
+                simp [ValidAgentCursor]
               · rw [Function.update_of_ne hEq]
                 exact hInv.valid_pc n c
             · intro n
