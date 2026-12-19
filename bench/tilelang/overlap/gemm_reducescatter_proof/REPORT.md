@@ -34,9 +34,10 @@ rank contributions (one and two) and both outputs changing from minus seven
 to three. `shared_counter_scope` moves rank 0's local T4 counter to rank 1
 so that both ranks update the same word. It lowers both ADDs with
 `Mem.lower .tileScale71e7145 .atomAdd "gpu" "release"`. The signed
-`scopeConsistent` check rejects the cross-rank reliance. Both events are
-release-only updates, so the second one also lacks an acquire. This
-example does not isolate scope as the only reason for rejection.
+`scopeConsistent` check rejects the cross-rank reliance. The check rejects every
+release-only pair, including T4's unmodified local pair, because neither
+ADD acquires. With the reader changed to `acq_rel`, GPU scope distinguishes
+the cases. The local pair passes and the cross-rank pair fails.
 
 ## Limit of correspondence
 
