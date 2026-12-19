@@ -157,6 +157,8 @@ python_suites+=("python3 -B bench/tilelang/examples/elementwise/check_correspond
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/elementwise -p test_*.py")
 python_suites+=("python3 -B bench/tilelang/fusedmoe/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/fusedmoe -p test_*.py")
+python_suites+=("python3 -B bench/nanogpt/attention/tilelang/Forward/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/attention/tilelang/Forward -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -608,6 +610,8 @@ else
   commands+=("lake build NanoGPTDropout")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleGroupGemm")
+  commands+=("lake build TileScaleGroupGemmProof")
+  commands+=("lake build EquivMoeAllgatherGroupGemm")
   commands+=("lake build TileScaleDeepEPV1")
   commands+=("lake build TileLangElementwiseExamples")
   commands+=("lake build TileLangFusedMoE")
@@ -683,6 +687,7 @@ else
            "python3 -B bench/nanogpt/embedding/tilelang/check_correspondence.py --typed"
            "python3 -B bench/tilelang/examples/elementwise/check_correspondence.py --typed"
            "python3 -B bench/tilelang/fusedmoe/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/attention/tilelang/Forward/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"
