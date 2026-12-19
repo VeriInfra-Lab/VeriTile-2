@@ -191,6 +191,105 @@ class NumPyCarrier(unittest.TestCase):
         np.testing.assert_array_equal(run_store(reduced, np.zeros(2, 'f4'), regs={'a': a, 'b': b}),
                                       np.sum((a @ b).T, axis=1))
 
+    def test_nat_require_scalar_tile_empty_and_short_circuit(self):
+        out1 = np.zeros(1, dtype='u8')
+        cond_ok = node('ge', 'bool', (), lit(7), lit(2))
+        diff_ok = node('sub', 'nat', (), lit(7), lit(2))
+        self.assertEqual(run_store(node('natRequire', 'nat', (), cond_ok, diff_ok), out1)[0], 5)
+        cond_bad = node('ge', 'bool', (), lit(2), lit(7))
+        diff_bad = node('sub', 'nat', (), lit(2), lit(7))
+        with self.assertRaisesRegex(ValueError, 'natRequire: guard condition failed'):
+            run_store(node('natRequire', 'nat', (), cond_bad, diff_bad), out1)
+
+        # Tile shape: all lanes must hold; a single false lane refuses the whole tile.
+        shape = (4,)
+        a = refs('a', 'nat', shape)
+        b = lit(4)
+        tile_guard = node('natRequire', 'nat', shape,
+                          node('ge', 'bool', shape, a, b),
+                          node('sub', 'nat', shape, a, b))
+        np.testing.assert_array_equal(
+            run_store(tile_guard, np.zeros(4, dtype='u8'), regs={'a': [4, 5, 6, 7]}),
+            [0, 1, 2, 3])
+        with self.assertRaisesRegex(ValueError, 'natRequire: guard condition failed'):
+            run_store(tile_guard, np.zeros(4, dtype='u8'), regs={'a': [4, 3, 6, 7]})
+
+        # 2D tile shape and empty tile (vacuously true).
+        shape2d = (2, 2)
+        a2d = refs('a', 'nat', shape2d)
+        guard2d = node('natRequire', 'nat', shape2d, node('lt', 'bool', shape2d, a2d, lit(32)), a2d)
+        idx2d = node('reshape', 'nat', shape2d, node('arange', 'nat', (4,), 4))
+        np.testing.assert_array_equal(
+            run_store(guard2d, np.zeros((2, 2), dtype='u8'), index=idx2d, regs={'a': [[0, 1], [2, 31]]}),
+            [[0, 1], [2, 31]])
+        with self.assertRaisesRegex(ValueError, 'natRequire: guard condition failed'):
+            run_store(guard2d, np.zeros((2, 2), dtype='u8'), index=idx2d, regs={'a': [[0, 1], [32, 3]]})
+
+        empty_prog = {'inputs': [], 'outputs': ['O'], 'body': [
+            ['assign', 'e', node('natRequire', 'nat', (0,),
+                                 node('lt', 'bool', (0,), node('arange', 'nat', (0,), 0), lit(0)),
+                                 node('arange', 'nat', (0,), 0))]]}
+        pyexec.run_kernel(empty_prog, {'O': np.zeros(1, dtype='u8')})
+
+        # Condition is checked before evaluating the guarded value expression.
+        missing = node('load', 'nat', (), 'MISSING', lit(0), None, None, 'none')
+        with self.assertRaisesRegex(ValueError, 'natRequire: guard condition failed'):
+            run_store(node('natRequire', 'nat', (), lit(0, 'bool'), missing), out1)
+
+        # Malformed dtype / condition shape is rejected.
+        with self.assertRaisesRegex(ValueError, 'natRequire requires dtype nat'):
+            run_store(node('natRequire', 'int', (), lit(1, 'bool'), lit(1, 'int')), np.zeros(1, dtype='i8'))
+        with self.assertRaisesRegex(ValueError, 'condition must be Boolean'):
+            run_store(node('natRequire', 'nat', (), lit(1, 'nat'), lit(1, 'nat')), out1)
+
+    def test_int_require_scalar_tile_and_short_circuit(self):
+        out1 = np.zeros(1, dtype='i8')
+        d = refs('d', 'int', ())
+        guard = node('intRequire', 'int', (), node('ne', 'bool', (), d, lit(0, 'int')), d)
+        self.assertEqual(run_store(guard, out1, regs={'d': -3})[0], -3)
+        with self.assertRaisesRegex(ValueError, 'intRequire: guard condition failed'):
+            run_store(guard, out1, regs={'d': 0})
+
+        shape = (3,)
+        dt = refs('d', 'int', shape)
+        tile_guard = node('intRequire', 'int', shape, node('ne', 'bool', shape, dt, lit(0, 'int')), dt)
+        np.testing.assert_array_equal(
+            run_store(tile_guard, np.zeros(3, dtype='i8'), regs={'d': [-3, 2, 5]}),
+            [-3, 2, 5])
+        with self.assertRaisesRegex(ValueError, 'intRequire: guard condition failed'):
+            run_store(tile_guard, np.zeros(3, dtype='i8'), regs={'d': [-3, 0, 5]})
+
+        # Short-circuit: guard fails before evaluating the body expression.
+        bad_body = node('div', 'int', (), lit(-7, 'int'), refs('MISSING', 'int', ()))
+        with self.assertRaisesRegex(ValueError, 'intRequire: guard condition failed'):
+            run_store(node('intRequire', 'int', (), node('ne', 'bool', (), d, lit(0, 'int')), bad_body),
+                      out1, regs={'d': 0})
+
+        with self.assertRaisesRegex(ValueError, 'intRequire requires dtype int'):
+            run_store(node('intRequire', 'nat', (), lit(1, 'bool'), lit(1, 'nat')), np.zeros(1, dtype='u8'))
+
+    def test_for_range_zero_stride_refusal(self):
+        def run_range(lo, hi, stride, dtype='nat'):
+            out_dtype = 'u8' if dtype == 'nat' else 'i8'
+            program = {'inputs': [], 'outputs': ['O'], 'body': [
+                ['assign', 'acc', lit(0, dtype)],
+                ['for', 'i', lit(lo, dtype), lit(hi, dtype), lit(stride, 'nat'),
+                 [['assign', 'acc', node('add', dtype, (), refs('acc', dtype, ()), refs('i', dtype, ()))]]],
+                ['store', 'O', lit(0), refs('acc', dtype, ()), None]]}
+            return pyexec.run_kernel(program, {'O': np.zeros(1, dtype=out_dtype)})['O'][0]
+
+        self.assertEqual(run_range(1, 5, 2, 'nat'), 4)
+        self.assertEqual(run_range(5, 1, 2, 'nat'), 0)
+        self.assertEqual(run_range(-3, 0, 1, 'int'), -6)
+        self.assertEqual(run_range(0, -3, 1, 'int'), 0)
+
+        # Zero stride fails both on non-empty AND empty intervals (`lo >= hi`), matching step_zero_step.
+        for lo, hi, dtype in [(1, 5, 'nat'), (5, 1, 'nat'), (0, 0, 'nat'),
+                              (-3, 0, 'int'), (0, -3, 'int')]:
+            with self.subTest(lo=lo, hi=hi, dtype=dtype):
+                with self.assertRaisesRegex(ValueError, 'stride must be positive'):
+                    run_range(lo, hi, 0, dtype)
+
     def test_cli_tensor_roundtrip(self):
         pid = node('programId', 'nat', (), 0)
         value = node('load', 'bf16', (), 'X', pid, None, None, 'none')
@@ -213,8 +312,10 @@ class NumPyCarrier(unittest.TestCase):
 
 
 # Both outputs are computed from the very same QKernel at test time.
-LEAN_DRIVER = r'''import VeriTile.Interp.Carrier.PyExport
+LEAN_DRIVER = r'''import VeriTile.Triton.DSL
+import VeriTile.Interp.Carrier.PyExport
 import VeriTile.Interp.Carrier.FPValue
+import VeriTile.Interp.Reflect
 import VeriTile.Interp.Run.Grid
 
 open VeriTile.Interp VeriTile.Triton VeriTile.Triton.FP Lean
@@ -285,6 +386,111 @@ private def gridExample (k : QKernel) (dims : List Nat) (out : RegionName) (size
   return Json.mkObj [("source", toJson source), ("grid", toJson dims), ("region", toJson out.name),
     ("expected", toJson ((List.range size).map fun i => (final.read out i).read .nat))]
 
+-- Guard-constructor kernels and DSL-lowered runtime-divisor kernels (#2241).
+private def natGuardScalar : QKernel := Id.run do
+  let a : QOp .nat [] := .load .nat (.region "A" (.constNat 0)) .none
+  let b : QOp .nat [] := .load .nat (.region "B" (.constNat 0)) .none
+  let diff : QOp .nat [] := .natRequire (.ge .nat .nil a b) (.sub .nat .nil a b)
+  return .mk ["A", "B"] ["O"] [.store .nat [] (.region "O" (.constNat 0)) (.alg diff) .none]
+
+private def natGuardTile : QKernel := Id.run do
+  let a : QOp .nat [4] := .load .nat (.region "A" (.arange 4)) .none
+  let b : QOp .nat [] := .load .nat (.region "B" (.constNat 0)) .none
+  let diff : QOp .nat [4] := .natRequire (.ge .nat .scalarR a b) (.sub .nat .scalarR a b)
+  return .mk ["A", "B"] ["O"] [.store .nat [4] (.region "O" (.arange 4)) (.alg diff) .none]
+
+private def intGuardScalar : QKernel := Id.run do
+  let d : QOp .int [] := .load .int (.region "D" (.constNat 0)) .none
+  let safe : QOp .int [] := .intRequire (.ne .int .nil d (.constInt 0)) d
+  return .mk ["D"] ["O"] [.store .int [] (.region "O" (.constNat 0)) (.alg safe) .none]
+
+private def intGuardTile : QKernel := Id.run do
+  let d : QOp .int [4] := .load .int (.region "D" (.arange 4)) .none
+  let safe : QOp .int [4] := .intRequire (.ne .int .scalarR d (.constInt 0)) d
+  return .mk ["D"] ["O"] [.store .int [4] (.region "O" (.arange 4)) (.alg safe) .none]
+
+private def staticRange (lo hi stride : Nat) : QKernel :=
+  .mk [] ["O"] [
+    .assign .nat [] "acc" (.alg (.constNat 0)),
+    .forRange "i" lo hi stride [
+      .assign .nat [] "acc" (.alg (.add .nat .nil (.ref .nat [] "acc") (.ref .nat [] "i")))],
+    .store .nat [] (.region "O" (.constNat 0)) (.alg (.ref .nat [] "acc")) .none]
+
+private def dynRange : QKernel := Id.run do
+  let lo : QOp .nat [] := .load .nat (.region "LO" (.constNat 0)) .none
+  let hi : QOp .nat [] := .load .nat (.region "HI" (.constNat 0)) .none
+  let step : QOp .nat [] := .load .nat (.region "STEP" (.constNat 0)) .none
+  return .mk ["LO", "HI", "STEP"] ["O"] [
+    .assign .nat [] "acc" (.alg (.constNat 0)),
+    .forRangeDyn "i" lo hi step [
+      .assign .nat [] "acc" (.alg (.add .nat .nil (.ref .nat [] "acc") (.ref .nat [] "i")))],
+    .store .nat [] (.region "O" (.constNat 0)) (.alg (.ref .nat [] "acc")) .none]
+
+private def intRange : QKernel := Id.run do
+  let lo : QOp .int [] := .load .int (.region "LO" (.constNat 0)) .none
+  let hi : QOp .int [] := .load .int (.region "HI" (.constNat 0)) .none
+  let step : QOp .nat [] := .load .nat (.region "STEP" (.constNat 0)) .none
+  return .mk ["LO", "HI", "STEP"] ["O"] [
+    .assign .int [] "acc" (.alg (.constInt 0)),
+    .forRangeInt "i" lo hi step [
+      .assign .int [] "acc" (.alg (.add .int .nil (.ref .int [] "acc") (.ref .int [] "i")))],
+    .store .int [] (.region "O" (.constNat 0)) (.alg (.ref .int [] "acc")) .none]
+
+def signedRuntimeDiv (X D Q R : RegionName) : ComputeKernel := triton {
+  tl.region X = tl.int32, D = tl.int32, Q = tl.int32, R = tl.int32
+  x = tl.load(X)
+  d = tl.load(D)
+  q = x // d
+  r = x % d
+  tl.store(Q, q)
+  tl.store(R, r)
+}
+
+def natRuntimeDiv (X D Q R : RegionName) : ComputeKernel := triton {
+  tl.region X = tl.uint32, D = tl.uint32, Q = tl.uint32, R = tl.uint32
+  x = tl.load(X)
+  d = tl.load(D)
+  q = x // d
+  r = x % d
+  tl.store(Q, q)
+  tl.store(R, r)
+}
+
+reflect_kernel signedRuntimeDiv
+reflect_kernel natRuntimeDiv
+
+private def guardState (nats : List (String × List Nat)) (ints : List (String × List Int)) :
+    State (Option (FP.Value .fp32)) where
+  init := fun r i =>
+    match ints.lookup r.name with
+    | some xs => .mk .int (xs[i]?.getD 0)
+    | none => .mk .nat ((nats.lookup r.name).bind (·[i]?) |>.getD 0)
+  pids _ := 0
+  numPids _ := 1
+  undef d _ _ := Structural.defaultValue d
+
+private def guardProbe (label : String) (k : QKernel)
+    (nats : List (String × List Nat)) (ints : List (String × List Int))
+    (outNats : List (String × Nat)) (outInts : List (String × Nat)) : IO Json := do
+  let .ok source := Carrier.exportPython k | throw (IO.userError s!"export failed for {label}")
+  let s := guardState nats ints
+  let verdict : Json := match Run.runGrid (FPValue.partialAlgebra .fp32) k [1] s with
+    | none => Json.mkObj [("ok", toJson Bool.false)]
+    | some final =>
+      let natRes := outNats.map fun (r, n) =>
+        (r, toJson ((List.range n).map fun i => (final.read ⟨r⟩ i).read .nat))
+      let intRes := outInts.map fun (r, n) =>
+        (r, toJson ((List.range n).map fun i => (final.read ⟨r⟩ i).read .int))
+      Json.mkObj [("ok", toJson Bool.true), ("outputs", Json.mkObj (natRes ++ intRes))]
+  return Json.mkObj [
+    ("label", toJson label),
+    ("source", toJson source),
+    ("nats", Json.mkObj (nats.map fun (r, xs) => (r, toJson xs))),
+    ("ints", Json.mkObj (ints.map fun (r, xs) => (r, toJson xs))),
+    ("outNats", Json.mkObj (outNats.map fun (r, n) => (r, toJson n))),
+    ("outInts", Json.mkObj (outInts.map fun (r, n) => (r, toJson n))),
+    ("lean", verdict)]
+
 def main : IO Unit := do
   let .ok source := Carrier.exportPython mirror | throw (IO.userError "export failed")
   let .ok formatSource := Carrier.exportPython formats | throw (IO.userError "mixed-format export failed")
@@ -295,14 +501,44 @@ def main : IO Unit := do
     (r.name,toJson ((List.range 8).map (fun i => ((final.read r i).read .fp32).raw)))))
   let trace ← gridExample gridTrace [2, 3, 2] "trace" 1
   let locals ← gridExample gridLocals [3] "seen" 3
+  let signedDiv := signedRuntimeDiv.mirror "X" "D" "Q" "R"
+  let natDiv := natRuntimeDiv.mirror "X" "D" "Q" "R"
+  let guards : List Json ← [
+    guardProbe "natRequire_scalar_ok" natGuardScalar [("A", [7]), ("B", [2])] [] [("O", 1)] [],
+    guardProbe "natRequire_scalar_fail" natGuardScalar [("A", [2]), ("B", [7])] [] [("O", 1)] [],
+    guardProbe "natRequire_tile_ok" natGuardTile [("A", [4, 5, 6, 7]), ("B", [4])] [] [("O", 4)] [],
+    guardProbe "natRequire_tile_fail" natGuardTile [("A", [4, 3, 6, 7]), ("B", [4])] [] [("O", 4)] [],
+    guardProbe "intRequire_scalar_ok" intGuardScalar [] [("D", [-3])] [] [("O", 1)],
+    guardProbe "intRequire_scalar_fail" intGuardScalar [] [("D", [0])] [] [("O", 1)],
+    guardProbe "intRequire_tile_ok" intGuardTile [] [("D", [-2, 1, 3, -5])] [] [("O", 4)],
+    guardProbe "intRequire_tile_fail" intGuardTile [] [("D", [-2, 0, 3, -5])] [] [("O", 4)],
+    guardProbe "forRange_ok" (staticRange 1 5 2) [] [] [("O", 1)] [],
+    guardProbe "forRange_empty_ok" (staticRange 5 1 2) [] [] [("O", 1)] [],
+    guardProbe "forRange_zero_fail" (staticRange 1 5 0) [] [] [("O", 1)] [],
+    guardProbe "forRange_empty_zero_fail" (staticRange 5 1 0) [] [] [("O", 1)] [],
+    guardProbe "forRangeDyn_ok" dynRange [("LO", [1]), ("HI", [6]), ("STEP", [2])] [] [("O", 1)] [],
+    guardProbe "forRangeDyn_zero_fail" dynRange [("LO", [1]), ("HI", [6]), ("STEP", [0])] [] [("O", 1)] [],
+    guardProbe "forRangeDyn_empty_zero_fail" dynRange [("LO", [6]), ("HI", [1]), ("STEP", [0])] [] [("O", 1)] [],
+    guardProbe "forRangeInt_ok" intRange [("STEP", [1])] [("LO", [-3]), ("HI", [0])] [] [("O", 1)],
+    guardProbe "forRangeInt_empty_ok" intRange [("STEP", [1])] [("LO", [0]), ("HI", [-3])] [] [("O", 1)],
+    guardProbe "forRangeInt_zero_fail" intRange [("STEP", [0])] [("LO", [-3]), ("HI", [0])] [] [("O", 1)],
+    guardProbe "forRangeInt_empty_zero_fail" intRange [("STEP", [0])] [("LO", [0]), ("HI", [-3])] [] [("O", 1)],
+    guardProbe "signedDiv_neg_pos" signedDiv [] [("X", [-7]), ("D", [3])] [] [("Q", 1), ("R", 1)],
+    guardProbe "signedDiv_pos_neg" signedDiv [] [("X", [7]), ("D", [-3])] [] [("Q", 1), ("R", 1)],
+    guardProbe "signedDiv_neg_neg" signedDiv [] [("X", [-7]), ("D", [-3])] [] [("Q", 1), ("R", 1)],
+    guardProbe "signedDiv_zero_fail" signedDiv [] [("X", [-7]), ("D", [0])] [] [("Q", 1), ("R", 1)],
+    guardProbe "natDiv_ok" natDiv [("X", [17]), ("D", [5])] [] [("Q", 1), ("R", 1)] [],
+    guardProbe "natDiv_zero_fail" natDiv [("X", [17]), ("D", [0])] [] [("Q", 1), ("R", 1)] []
+  ].mapM id
   IO.println (Json.mkObj [("source",toJson source),("formatSource",toJson formatSource),("inputs",inputs),
-    ("expected",outputs),("grids",Json.arr #[trace, locals])]).compress
+    ("expected",outputs),("grids",Json.arr #[trace, locals]),("guards",Json.arr guards.toArray)]).compress
 '''
 
 
 def check_lean_export():
     """Compare exported programs with the Lean bit carrier and grid runner."""
-    subprocess.run(['lake', 'build', 'VeriTile.Interp.Carrier.PyExport',
+    subprocess.run(['lake', 'build', 'VeriTile.Triton.DSL', 'VeriTile.Interp.Reflect',
+                    'VeriTile.Interp.Carrier.PyExport',
                     'VeriTile.Interp.Carrier.FPValue', 'VeriTile.Interp.Run.Grid'], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
@@ -344,6 +580,70 @@ def check_lean_export():
         for name, dtype in [('halfOut', np.float16), ('bfOut', ml_dtypes.bfloat16)]:
             np.testing.assert_array_equal(formats[name].view('u2'), np.ones(1, dtype=dtype).view('u2'))
         np.testing.assert_array_equal(formats['tanhOut'].view('u4'), np.tanh(np.ones(1, 'f4')).view('u4'))
+
+        expected_failures = {
+            'natRequire_scalar_fail': 'natRequire: guard condition failed',
+            'natRequire_tile_fail': 'natRequire: guard condition failed',
+            'intRequire_scalar_fail': 'intRequire: guard condition failed',
+            'intRequire_tile_fail': 'intRequire: guard condition failed',
+            'forRange_zero_fail': 'range loop stride must be positive',
+            'forRange_empty_zero_fail': 'range loop stride must be positive',
+            'forRangeDyn_zero_fail': 'range loop stride must be positive',
+            'forRangeDyn_empty_zero_fail': 'range loop stride must be positive',
+            'forRangeInt_zero_fail': 'range loop stride must be positive',
+            'forRangeInt_empty_zero_fail': 'range loop stride must be positive',
+            'signedDiv_zero_fail': 'intRequire: guard condition failed',
+            'natDiv_zero_fail': 'natRequire: guard condition failed',
+        }
+        seen_labels = set()
+        for probe in oracle['guards']:
+            label = probe['label']
+            seen_labels.add(label)
+            exported.write_text(probe['source'])
+            run = runpy.run_path(str(exported))['run']
+            memory = {}
+            for name, vals in probe['nats'].items():
+                memory[name] = np.array(vals, dtype=np.uint32)
+            for name, vals in probe['ints'].items():
+                memory[name] = np.array(vals, dtype=np.int32)
+            for name, size in probe['outNats'].items():
+                memory[name] = np.zeros(size, dtype=np.uint32)
+            for name, size in probe['outInts'].items():
+                memory[name] = np.zeros(size, dtype=np.int32)
+            lean_verdict = probe['lean']
+            if lean_verdict['ok']:
+                if label in expected_failures:
+                    raise AssertionError(f'{label}: expected Lean refusal (none), got ok')
+                actual = run(memory)
+                for region, expected in lean_verdict['outputs'].items():
+                    np.testing.assert_array_equal(
+                        actual[region], expected,
+                        err_msg=f'{label}: exported Python disagreed with Lean on {region}')
+            else:
+                expected_msg = expected_failures.get(label)
+                if expected_msg is None:
+                    raise AssertionError(f'{label}: unexpected Lean refusal (none)')
+                try:
+                    run(memory)
+                except ValueError as exc:
+                    if expected_msg not in str(exc):
+                        raise AssertionError(
+                            f'{label}: expected ValueError containing {expected_msg!r}, got {exc!r}') from exc
+                else:
+                    raise AssertionError(f'{label}: Lean refused (none), but exported Python succeeded')
+        expected_labels = {
+            'natRequire_scalar_ok', 'natRequire_scalar_fail',
+            'natRequire_tile_ok', 'natRequire_tile_fail',
+            'intRequire_scalar_ok', 'intRequire_scalar_fail',
+            'intRequire_tile_ok', 'intRequire_tile_fail',
+            'forRange_ok', 'forRange_empty_ok', 'forRange_zero_fail', 'forRange_empty_zero_fail',
+            'forRangeDyn_ok', 'forRangeDyn_zero_fail', 'forRangeDyn_empty_zero_fail',
+            'forRangeInt_ok', 'forRangeInt_empty_ok', 'forRangeInt_zero_fail', 'forRangeInt_empty_zero_fail',
+            'signedDiv_neg_pos', 'signedDiv_pos_neg', 'signedDiv_neg_neg', 'signedDiv_zero_fail',
+            'natDiv_ok', 'natDiv_zero_fail',
+        }
+        if seen_labels != expected_labels:
+            raise AssertionError(f'guard probe mismatch: {seen_labels ^ expected_labels}')
 
 
 if __name__ == '__main__':

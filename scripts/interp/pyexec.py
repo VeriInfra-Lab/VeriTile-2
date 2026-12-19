@@ -8,7 +8,8 @@ from Python, or use the existing little-endian VTTENSR1 files from the CLI:
       --tensor X=x.tensor --tensor O=initial.tensor --output O=result.tensor
 
 The CLI executes the supplied Python program. Region arrays must be supplied for
-both inputs and outputs. Active out-of-range and uninitialized masked loads fail.
+both inputs and outputs. Active out-of-range loads, uninitialized masked loads,
+failed guard checks, and non-positive range strides fail.
 The fused fp32 operation uses libm.fmaf lane by lane for one rounding. Reductions
 and matrix products follow NumPy's order at the exported dtype.
 """
@@ -204,6 +205,19 @@ class _CTA:
         elif tag == 'ite':
             cond, yes, no = args
             result = self.expr(yes if self.expr(cond).item() else no)
+        elif tag in ('natRequire', 'intRequire'):
+            expected = 'nat' if tag == 'natRequire' else 'int'
+            if dtype != expected:
+                raise ValueError(f'{tag} requires dtype {expected}')
+            cond_expr, value_expr = args
+            if value_expr[1] != expected:
+                raise ValueError(f'{tag}: value operand must have dtype {expected}')
+            cond = self.expr(cond_expr)
+            if cond.dtype != np.bool_ or cond.shape != shape:
+                raise ValueError(f'{tag}: condition must be Boolean with shape {shape}')
+            if not np.all(cond):
+                raise ValueError(f'{tag}: guard condition failed')
+            result = self.expr(value_expr)
         elif tag == 'where':
             result = np.where(*(self.expr(e) for e in args))
         elif tag == 'load':
@@ -259,10 +273,11 @@ class _CTA:
             elif tag == 'for':
                 name, start, stop, step, nested = args
                 lo, hi, stride = (int(self.expr(x).item()) for x in (start, stop, step))
-                if stride > 0:
-                    for i in range(lo, hi, stride):
-                        self.regs[name] = i
-                        self.block(nested)
+                if stride <= 0:
+                    raise ValueError('range loop stride must be positive')
+                for i in range(lo, hi, stride):
+                    self.regs[name] = i
+                    self.block(nested)
             elif tag == 'store':
                 name, offset, value, mask = args
                 region = self.memory[name]
