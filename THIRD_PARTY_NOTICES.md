@@ -775,3 +775,27 @@ the VeriTileBench manifest follow-up described above.
 | `bench/tritonbench_g/matmul_triton_autotune/matmul_triton_autotune.py` | [Pinned source](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matmul_triton_autotune/matmul_triton_autotune.py) |
 | `bench/tritonbench_g/triton_matmul/Kernels.lean` | [Pinned source](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/triton_matmul/Kernels.lean) |
 | `bench/tritonbench_g/triton_matmul/triton_matmul.py` | [Pinned source](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/triton_matmul/triton_matmul.py) |
+
+## TileLang task-family specifications (#233)
+
+The offline references retain the [VeriTileBench MIT notice](licenses/MIT-VeriTileBench.txt).
+The first row lists the six sources of the restated Lean results. Each
+fixture below it has three attribution lines before the byte-identical source.
+
+### Sources under `MIT`
+
+| File identifiers | Pinned source files |
+| --- | --- |
+| `bench/tilelang/examples/families/Bindings.lean` | [attention_fwd_triton2/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/attention_fwd_triton2/RealCorrect.lean), [matmul_triton1/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matmul_triton1/RealCorrect.lean), [matrix_transpose/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matrix_transpose/RealCorrect.lean), [rotary_transform/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/rotary_transform/RealCorrect.lean), [softmax_triton3/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/softmax_triton3/RealCorrect.lean), [vector_addition/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/vector_addition/RealCorrect.lean) |
+| `bench/tilelang/examples/families/reference/attention_fwd_triton2/IO.lean.in` | [attention_fwd_triton2/IO.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/attention_fwd_triton2/IO.lean) |
+| `bench/tilelang/examples/families/reference/attention_fwd_triton2/RealCorrect.lean.in` | [attention_fwd_triton2/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/attention_fwd_triton2/RealCorrect.lean) |
+| `bench/tilelang/examples/families/reference/matmul_triton1/IO.lean.in` | [matmul_triton1/IO.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matmul_triton1/IO.lean) |
+| `bench/tilelang/examples/families/reference/matmul_triton1/RealCorrect.lean.in` | [matmul_triton1/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matmul_triton1/RealCorrect.lean) |
+| `bench/tilelang/examples/families/reference/matrix_transpose/IO.lean.in` | [matrix_transpose/IO.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matrix_transpose/IO.lean) |
+| `bench/tilelang/examples/families/reference/matrix_transpose/RealCorrect.lean.in` | [matrix_transpose/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matrix_transpose/RealCorrect.lean) |
+| `bench/tilelang/examples/families/reference/rotary_transform/IO.lean.in` | [rotary_transform/IO.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/rotary_transform/IO.lean) |
+| `bench/tilelang/examples/families/reference/rotary_transform/RealCorrect.lean.in` | [rotary_transform/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/rotary_transform/RealCorrect.lean) |
+| `bench/tilelang/examples/families/reference/softmax_triton3/IO.lean.in` | [softmax_triton3/IO.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/softmax_triton3/IO.lean) |
+| `bench/tilelang/examples/families/reference/softmax_triton3/RealCorrect.lean.in` | [softmax_triton3/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/softmax_triton3/RealCorrect.lean) |
+| `bench/tilelang/examples/families/reference/vector_addition/IO.lean.in` | [vector_addition/IO.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/vector_addition/IO.lean) |
+| `bench/tilelang/examples/families/reference/vector_addition/RealCorrect.lean.in` | [vector_addition/RealCorrect.lean](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/vector_addition/RealCorrect.lean) |
