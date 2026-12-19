@@ -67,6 +67,25 @@ all of backward `a`. An in-memory probe of the
 only the assigned constant reproduced every byte of the interpreter outputs.
 See the [scope decision](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1752#issuecomment-7871244492).
 
+## NanoGPT fusion negative control 1B
+
+Both bias branches of [the quoted kernel](../../bench/equiv/nanogpt_fusion/Kernels.lean#L129)
+assign the two [Python ratios](../../bench/equiv/nanogpt_fusion/kernels.py#L17)
+before the cubic tanh calculation. The port folds each ratio to FP32 at
+assignment. The exact values of those rounded coefficients are
+
+| Assignment | Python expression | FP32 value as a rational |
+| --- | --- | --- |
+| `cConst` | `7978845608028654.0 / 10000000000000000.0` | `6693141 / 8388608` |
+| `kConst` | `44715.0 / 1000000.0` | `12003091 / 268435456` |
+
+The previous decimal formula disagrees already at input 1. The unsigned
+[execution formula](../../bench/equiv/nanogpt_fusion/Exec.lean) uses the
+rounded pair. Keep these constants when removing the dispatch deviations.
+Recheck `fusedLinearTanhGelu_exec` and the input-7 non-equivalence witness
+`neg_pair1_tanh_gelu_not_equiv` in `EquivNanoGPTFusion`. The positive
+fusion claims and the final non-equivalence statement stay unchanged.
+
 ## Affected signed roots
 
 Line numbers refer to [FrozenStatements.tsv](FrozenStatements.tsv) at
