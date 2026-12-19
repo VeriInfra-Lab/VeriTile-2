@@ -1157,6 +1157,10 @@ name = "NanoGPTEmbedding"
 globs = ["bench.nanogpt.embedding.+"]
 
 [[lean_lib]]
+name = "NanoGPTDropout"
+globs = ["bench.nanogpt.dropout.+"]
+
+[[lean_lib]]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
@@ -1236,6 +1240,14 @@ globs = ["bench.tilelang.deepep_v1_combine.+"]
 [[lean_lib]]
 name = "TileScaleAllToAllSingle2D"
 globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllSingle2DProof"
+globs = ["bench.tilelang.moe.all_to_all_single_2d_proof.+"]
+
+[[lean_lib]]
+name = "EquivMoeAllToAll"
+globs = ["bench.equiv.moe_all_to_all.+"]
 
 [[lean_lib]]
 name = "EquivNanoGPTFusion"
