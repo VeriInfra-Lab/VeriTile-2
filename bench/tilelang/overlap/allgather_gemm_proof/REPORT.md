@@ -28,6 +28,15 @@ still zero. Separately, `early_gemm_fails` transports the
 to the same two-rank initialization. The corrupt cell holds 1188 instead of
 43. This refutes the output conjunct of `ImplementsAll` directly.
 
+## Arbitrary rank count at one destination
+
+For every R ≥ 2, [the receiver projection](Symbolic.md) proves the S4
+judgment for one destination, including the actual acquire for each of its
+remote rows. Each shard has shape 1 × 2. The result holds for arbitrary
+real data. Removing the first wait admits both a race and a wrong output.
+This separate launch uses immutable source snapshots and release SET.
+It does not establish the projection of a simultaneous R-rank run.
+
 ## Arbitrary shapes at the tensor level
 
 `owner_covered` checks the inclusive owner interval used in
@@ -42,7 +51,7 @@ supplies a schedule of times for every shape. `crossing_fails` checks that
 testing only the first owner admits a stale read on row 129 of the tile
 [128,255] with 129 rows per shard.
 
-Only the concrete launch has an unconditional S4 proof. The timing model
+The arbitrary-shape timing model
 assumes one successful publication per remote chunk and a zeroed flag on entry.
 It does not derive these timings, grid coverage or floating-point rounding
 from arbitrary-size S4 executions. The [K-S.2 source and precision limits](../allgather_gemm/REPORT.md#L75)
