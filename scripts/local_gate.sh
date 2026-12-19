@@ -452,6 +452,7 @@ else
              "lake build EquivGemmWarpSpecialized tests.lean.equiv.GemmWarpSpecialized"
              "lake build EquivNanoGPTFusion"
              "lake build EquivCrossFrontendGemmSoftmax"
+             "lake build EquivKLExamples"
              "lake build EquivMoeAllToAll"
              "lake build tests.lean.equiv.Regression"
              "lake build tests.lean.equiv.V3InterpReferences v3-interp-refs"

@@ -1355,3 +1355,7 @@ globs = ["bench.tilelang.examples.logsumexp.+"]
 [[lean_lib]]
 name = "TileLangWelfordExample"
 globs = ["bench.tilelang.examples.welford.+"]
+
+[[lean_lib]]
+name = "EquivKLExamples"
+globs = ["bench.equiv.examples.+"]
