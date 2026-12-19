@@ -1317,6 +1317,10 @@ name = "TileScaleAllGatherGemm"
 globs = ["bench.tilelang.overlap.allgather_gemm.+"]
 
 [[lean_lib]]
+name = "TileScaleGemmReduceScatterProof"
+globs = ["bench.tilelang.overlap.gemm_reducescatter_proof.+"]
+
+[[lean_lib]]
 name = "TileLangRowReductions"
 globs = ["bench.tilelang.examples.reduce.+"]
 
@@ -1325,8 +1329,16 @@ name = "TileLangSoftmaxExamples"
 globs = ["bench.tilelang.examples.softmax.+"]
 
 [[lean_lib]]
-name = "TileScaleGemmReduceScatterProof"
-globs = ["bench.tilelang.overlap.gemm_reducescatter_proof.+"]
+name = "TileScaleAllGatherGemmProof"
+globs = ["bench.tilelang.overlap.allgather_gemm_proof.+"]
+
+[[lean_lib]]
+name = "TileScaleMoeReduceAR"
+globs = ["bench.tilelang.moe.moe_reduce_ar.+"]
+
+[[lean_lib]]
+name = "EquivMoeReduceAR"
+globs = ["bench.equiv.moe_reduce_ar.+"]
 
 [[lean_lib]]
 name = "EquivKLExamples"

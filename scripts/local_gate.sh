@@ -214,6 +214,7 @@ else
             "python3 -B bench/nanogpt/allreduce/tilescale/check_sources.py --self-test"
             "python3 -B -m unittest discover -s bench/nanogpt/allreduce/tilescale -p test_*.py"
             "python3 -B bench/tilelang/moe/moe_reduce_rs/check_sources.py --self-test"
+            "python3 -B bench/tilelang/moe/moe_reduce_ar/check_sources.py --self-test"
             "python3 -B bench/tilelang/deepep_v1/check_sources.py --self-test"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
@@ -636,12 +637,15 @@ else
   commands+=("lake build DistLitmusGpu")
   commands+=("lake build TileScaleMoeReduceRSProof")
   commands+=("lake build EquivMoeReduceRS")
+  commands+=("lake build TileScaleMoeReduceAR")
+  commands+=("lake build EquivMoeReduceAR")
   commands+=("lake build TileLangElementwiseExamples")
   commands+=("lake build TileLangRowReductions")
   commands+=("lake build TileLangSoftmaxExamples")
   commands+=("lake build TileLangFamilyExamples")
   commands+=("lake build TileLangFusedMoE")
   commands+=("lake build TileScaleAllGatherGemm")
+  commands+=("lake build TileScaleAllGatherGemmProof")
   commands+=("lake build TileScaleGemmReduceScatter")
   commands+=("lake build TileScaleGemmReduceScatterProof")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
