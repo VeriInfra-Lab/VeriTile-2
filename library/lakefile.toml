@@ -1164,3 +1164,7 @@ globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
 [[lean_lib]]
 name = "EquivNanoGPTFusion"
 globs = ["bench.equiv.nanogpt_fusion.+"]
+
+[[lean_lib]]
+name = "TileLangFusedMoE"
+globs = ["bench.tilelang.fusedmoe.+"]
