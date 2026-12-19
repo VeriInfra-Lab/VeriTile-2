@@ -1153,6 +1153,10 @@ name = "NanoGPTResidual"
 globs = ["bench.nanogpt.residual.+"]
 
 [[lean_lib]]
+name = "NanoGPTEmbedding"
+globs = ["bench.nanogpt.embedding.+"]
+
+[[lean_lib]]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
@@ -1236,3 +1240,7 @@ globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
 [[lean_lib]]
 name = "EquivNanoGPTFusion"
 globs = ["bench.equiv.nanogpt_fusion.+"]
+
+[[lean_lib]]
+name = "TileLangElementwiseExamples"
+globs = ["bench.tilelang.examples.elementwise.+"]
