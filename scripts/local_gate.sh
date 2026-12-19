@@ -597,6 +597,8 @@ else
   commands+=("lake build NanoGPTEmbedding")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleDeepEPV1")
+  commands+=("lake build TileScaleMoeReduceRSProof")
+  commands+=("lake build EquivMoeReduceRS")
   commands+=("lake build TileLangElementwiseExamples")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
