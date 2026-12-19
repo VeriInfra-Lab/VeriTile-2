@@ -1486,7 +1486,8 @@ private def opNonDataBool : Op d sh → Bool
   | .add _ _ a b | .sub _ _ a b | .mul _ _ a b | .div _ _ a b | .floorDiv _ _ a b
   | .mod _ _ a b | .lt _ _ a b | .le _ _ a b | .eq _ _ a b | .gt _ _ a b
   | .ge _ _ a b | .ne _ _ a b | .boolAnd _ a b | .boolOr _ a b
-  | .ptrAdd _ a b | .ptrSub _ a b => opNonDataBool a && opNonDataBool b
+  | .ptrAdd _ a b | .ptrSub _ a b
+  | .natRequire a b | .intRequire a b => opNonDataBool a && opNonDataBool b
   | .where c a b | .ite c a b => opNonDataBool c && opNonDataBool a && opNonDataBool b
   | _ => Bool.false
 
@@ -1548,6 +1549,10 @@ private theorem evalOp_nonData : ∀ {d : TileDType} {sh : TileShape} (e : Op d 
     have hab := Bool.and_eq_true _ _ |>.mp hok; unfold evalOp; rw [evalOp_nonData a hab.1 h, evalOp_nonData b hab.2 h]
   | _, _, .ptrSub _ a b, hok, _, _, h => by
     have hab := Bool.and_eq_true _ _ |>.mp hok; unfold evalOp; rw [evalOp_nonData a hab.1 h, evalOp_nonData b hab.2 h]
+  | _, _, .natRequire a b, hok, _, _, h => by
+    have hab := Bool.and_eq_true _ _ |>.mp hok; unfold evalOp; rw [evalOp_nonData a hab.1 h, evalOp_nonData b hab.2 h]
+  | _, _, .intRequire a b, hok, _, _, h => by
+    have hab := Bool.and_eq_true _ _ |>.mp hok; unfold evalOp; rw [evalOp_nonData a hab.1 h, evalOp_nonData b hab.2 h]
   | _, _, .where c a b, hok, _, _, h => by
     have h1 := Bool.and_eq_true _ _ |>.mp hok
     have h2 := Bool.and_eq_true _ _ |>.mp h1.1
@@ -1569,6 +1574,7 @@ private theorem evalOp_nonData : ∀ {d : TileDType} {sh : TileShape} (e : Op d 
   | _, _, .libdeviceTanh .., hok, _, _, _ | _, _, .exp2 .., hok, _, _, _
   | _, _, .log .., hok, _, _, _ | _, _, .log2 .., hok, _, _, _
   | _, _, .sigmoid .., hok, _, _, _ | _, _, .sqrt .., hok, _, _, _
+  | _, _, .sqrtRN .., hok, _, _, _ | _, _, .reduceSumInt .., hok, _, _, _
   | _, _, .rsqrt .., hok, _, _, _ | _, _, .libdeviceRsqrt .., hok, _, _, _
   | _, _, .tanh .., hok, _, _, _ | _, _, .sin .., hok, _, _, _
   | _, _, .cos .., hok, _, _, _ | _, _, .tan .., hok, _, _, _
@@ -2158,9 +2164,12 @@ private theorem iterationBindings_nonData {s t : BlockState} (h : NonDataAgree s
     refine ⟨by simp [iterationBindings, hnat], fun binds hb => ?_⟩
     unfold iterationBindings at hb
     simp only [bind, pure] at hb
-    cases h1 : natReg s start <;> cases h2 : natReg s stop <;> cases h3 : natReg s stride <;>
-      simp only [h1, h2, h3, Option.bind_none, Option.bind_some, Option.some.injEq] at hb
-    all_goals try cases hb
+    -- Read the bounds and the ported nonzero-stride guard off the successful run.
+    obtain ⟨_, _, hb⟩ := Option.bind_eq_some_iff.mp hb
+    obtain ⟨_, _, hb⟩ := Option.bind_eq_some_iff.mp hb
+    obtain ⟨_, _, hb⟩ := Option.bind_eq_some_iff.mp hb
+    obtain ⟨_, _, hb⟩ := Option.bind_eq_some_iff.mp hb
+    cases hb
     simp only [natBindings, List.all_map, List.all_eq_true, Function.comp_apply]
     intro i _
     have hne : (TileDType.nat, ([] : TileShape), idx) ≠ (.real, [128], "data") := by
@@ -2170,9 +2179,12 @@ private theorem iterationBindings_nonData {s t : BlockState} (h : NonDataAgree s
     refine ⟨by simp [iterationBindings, hint, hnat], fun binds hb => ?_⟩
     unfold iterationBindings at hb
     simp only [bind, pure] at hb
-    cases h1 : intReg s start <;> cases h2 : intReg s stop <;> cases h3 : natReg s stride <;>
-      simp only [h1, h2, h3, Option.bind_none, Option.bind_some, Option.some.injEq] at hb
-    all_goals try cases hb
+    -- Read the bounds and the ported nonzero-stride guard off the successful run.
+    obtain ⟨_, _, hb⟩ := Option.bind_eq_some_iff.mp hb
+    obtain ⟨_, _, hb⟩ := Option.bind_eq_some_iff.mp hb
+    obtain ⟨_, _, hb⟩ := Option.bind_eq_some_iff.mp hb
+    obtain ⟨_, _, hb⟩ := Option.bind_eq_some_iff.mp hb
+    cases hb
     simp only [intBindings, List.all_map, List.all_eq_true, Function.comp_apply]
     intro i _
     have hne : (TileDType.int, ([] : TileShape), idx) ≠ (.real, [128], "data") := by

@@ -160,12 +160,12 @@ def loop {α : Type} [Inhabited α] (M : CAlgebra α)
 termination_by _ => (sizeOf body + 1, stop - start)
 decreasing_by all_goals omega
 
-/-- Range bounds are evaluated once on entry. As in the existing operational
-semantics, a zero stride or an empty interval executes no iterations. -/
+/-- Range bounds are evaluated once on entry. A zero stride fails even on an empty
+interval. A positive stride on an empty interval executes no iterations. -/
 def range {α : Type} [Inhabited α] (M : CAlgebra α)
     (idx : RegName) (cur stop stride : Nat) (body : List QStmt) :
     State α → Option (State α)
-  | s => if stride = 0 then some s
+  | s => if stride = 0 then none
     else if cur < stop then do
       let t ← run M body (s.setReg idx .nat [] (fun _ => cur))
       range M idx (cur + stride) stop stride body t
@@ -179,7 +179,7 @@ fixed throughout execution; only the body changes the program state. -/
 def rangeInt {α : Type} [Inhabited α] (M : CAlgebra α)
     (idx : RegName) (cur stop : Int) (stride : Nat) (body : List QStmt) :
     State α → Option (State α)
-  | s => if stride = 0 then some s
+  | s => if stride = 0 then none
     else if cur < stop then do
       let t ← run M body (s.setReg idx .int [] (fun _ => cur))
       rangeInt M idx (cur + stride) stop stride body t
@@ -277,15 +277,15 @@ private abbrev fail : QStmt := .effectMarker "unsupported"
 #guard (step testAlgebra (.effectMarker "tl.debug_barrier") testState).isSome
 #guard (step testAlgebra fail testState).isNone
 
--- Each loop binds its exact index; empty and zero-stride ranges do nothing.
+-- Each loop binds its exact index; empty ranges succeed with positive stride only.
 #guard reg (loop testAlgebra "i" 2 5 [setIndex] testState) "saved" = some 4
 #guard reg (range testAlgebra "i" 2 8 3 [setIndex] testState) "saved" = some 5
-#guard (range testAlgebra "i" 2 8 0 [fail] testState).isSome
+#guard (range testAlgebra "i" 2 8 0 [fail] testState).isNone
 #guard (loop testAlgebra "i" 5 2 [fail] testState).isSome
 #guard (range testAlgebra "i" 8 2 1 [fail] testState).isSome
 #guard ((rangeInt testAlgebra "i" (-3) 0 1 [] testState).bind fun t =>
     (t.getReg .int [] "i").map (· ())) = some (-1)
-#guard (rangeInt testAlgebra "i" (-3) 0 0 [fail] testState).isSome
+#guard (rangeInt testAlgebra "i" (-3) 0 0 [fail] testState).isNone
 #guard (rangeInt testAlgebra "i" 0 (-3) 1 [fail] testState).isSome
 #guard (loop testAlgebra "i" 0 1 [fail] testState).isNone
 #guard (range testAlgebra "i" 0 1 1 [fail] testState).isNone

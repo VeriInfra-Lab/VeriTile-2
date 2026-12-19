@@ -26,8 +26,9 @@ open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Bench.T04.Proofs.QuantFinalMemory
 open VeriTile.Bench.MoeAGGroupGemm VeriTile.Bench.MoeAGGroupGemm.Consumer
 
-/-- Frontend barrier-cut structure of `Fixed.kernel` at the concrete fixture parameters. -/
-theorem barrier_cut_instance (symm : RegionName → Bool) (s : BlockState) :
+/-- Frontend barrier-cut structure of `Fixed.kernel` at the fixture parameters for an in-grid program. -/
+theorem barrier_cut_instance (symm : RegionName → Bool) (s : BlockState)
+    (inGrid : s.pids 0 < s.numPids 0) :
     (∃ s0 bval, stepStmts (topStmts ntilesR 1 1 1) s = some s0 ∧
       s0.regs .bool [] topCond = some (Tile.scalar (dtype := .bool) bval) ∧
       ((bval = Bool.false ∧
@@ -53,13 +54,35 @@ theorem barrier_cut_instance (symm : RegionName → Bool) (s : BlockState) :
         fun s2 => ⟨⟨s2, postStmts ⟨"b"⟩ ⟨"c"⟩ 1 1 1 1 1 1 1 1 1 1 1⟩, none⟩) := by
   obtain ⟨h1, h2, h3, -, -⟩ := fixedBody_barrier_cut ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ ⟨"bar"⟩ sortedR expertsR
     tiledR ⟨"segS"⟩ ⟨"segE"⟩ ntilesR 1 1 1 1 1 2 1 1 1 1 1 1 1 1 1 0 0 symm s
-  exact ⟨h1, h2, h3⟩
+  refine ⟨?_, h2, h3⟩
+  rcases h1 with refused | ok
+  · obtain ⟨s0, htop, -, -, hpm, hpn, hcond⟩ := top_run s ntilesR 1 1 1 (s.numPids 0)
+      (s.pids 0) (by decide) (by decide) (by decide) rfl (by simp) (by simpa using inGrid)
+    generalize hb : decide (((swizzle (s.numPids 0) ((1 + 1 - 1) / 1) 1 (s.pids 0)).1 : Int) < tbl s ntilesR 0) = b at hcond
+    cases b
+    · have run := prepare_start_false ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ ⟨"bar"⟩ sortedR expertsR
+        tiledR ⟨"segS"⟩ ⟨"segE"⟩ ntilesR 1 1 1 1 1 2 1 1 1 1 1 1 1 1 1 0 0 symm htop hcond
+      rw [refused] at run; cases run
+    · obtain ⟨s1, hpre⟩ := preStmts_total ⟨"a"⟩ sortedR expertsR tiledR 1 1 1 1 2 1 1 1
+        s0 (by decide) (by decide) hpm hpn
+      have run := prepare_start_true ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ ⟨"bar"⟩ sortedR expertsR
+        tiledR ⟨"segS"⟩ ⟨"segE"⟩ ntilesR 1 1 1 1 1 2 1 1 1 1 1 1 1 1 1 0 0 symm htop hcond hpre
+      rw [refused] at run; cases run
+  · exact ok
+
+-- With no swizzle group left, the divisor guard rejects the prefix.
+example : stepStmts (topStmts ntilesR 1 1 1)
+    { (default : BlockState) with pids := fun _ => 1, numPids := fun _ => 1 } = none := by
+  simp [topStmts, stepStmts, stepStmt, Op.truncDiv, evalOp, Tile.bop, Tile.cop, Tile.scalar,
+    ComparableDType.ne, ComparableDType.lt, TileShape.allIndices, Broadcast.leftIndex,
+    Broadcast.rightIndex, NumericDType.add, NumericDType.sub, NumericDType.mul,
+    IntegralDType.floorDiv, Tile.select, BlockState.setReg, -Tile.scalar_eta]
 
 /-- Unconditional `SoundLaunch` on `barrierLaunch` at the concrete fixture parameters. -/
 theorem barrier_launch_sound_instance (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) :
     SoundLaunch (barrierLaunch ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ ⟨"bar"⟩ sortedR expertsR tiledR ⟨"segS"⟩ ⟨"segE"⟩
       ntilesR 1 1 fixture.bk 1 fixture.topk fixture.M 1 fixture.K 1 1 1 1 1 1 1 0 2 symm reach w) :=
-  barrierLaunch_sound ..
+  by apply barrierLaunch_sound <;> decide
 
 /-- Non-vacuous concrete values instance on `valState` for both `barrierLaunch` and
 `rawFrontendLaunch`, carrying ONLY A20 `d6_fixed_allgather_gathered`. -/

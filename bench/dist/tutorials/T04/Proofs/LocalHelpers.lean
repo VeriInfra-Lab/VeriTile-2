@@ -39,8 +39,8 @@ def ceilDivCaller : ComputeKernel :=
 
 end Quotation
 
-/-- Signed (K-T04 follow-up, #1207). `ceilDivCaller` expands K5 (`VeriTile.Bench.T04.ceil_div`)
-to pure algorithm semantics; no floating-point statements appear. -/
+/-- Originally signed under #1207. `ceilDivCaller` expands K5 (`VeriTile.Bench.T04.ceil_div`)
+to integer division guarded by a nonzero divisor. The guarded syntax in #1752 awaits re-signing. -/
 theorem ceilDivCaller_uses_k5 :
     VeriTile.Bench.T04.ceil_div = VeriTile.Dist.Frontend.TritonExt.SourceHelpers.ceilDiv ∧
     ceilDivCaller.toAlgKernel.body =
@@ -49,7 +49,7 @@ theorem ceilDivCaller_uses_k5 :
           (Op.sub .int .nil
             (Op.add .int .nil (Op.ref .int [] "a") (Op.ref .int [] "b"))
             (Op.constInt 1))
-          (Op.ref .int [] "b"))] :=
+          (Op.intRequire (.ne .int .nil (Op.ref .int [] "b") (.constInt 0)) (Op.ref .int [] "b")))] :=
   ⟨ceil_div_is_local_helper, rfl⟩
 
 /-- Signed (K-T04 follow-up, #1207). K5 integer correctness: for every `a ≥ 0` and `b > 0` (covering K6's
@@ -66,9 +66,14 @@ theorem k5_ceil_div_int_correct (a b : Int) (ha : 0 ≤ a) (hb : 0 < b) (s : Blo
         (Op.sub .int .nil
           (Op.add .int .nil (Op.ref .int [] "a") (Op.ref .int [] "b"))
           (Op.constInt 1))
-        (Op.ref .int [] "b")) s =
+        (Op.intRequire (.ne .int .nil (Op.ref .int [] "b") (.constInt 0)) (Op.ref .int [] "b"))) s =
       some (Tile.scalar (dtype := .int) ((a + b - 1) / b)) := by
-    simp only [Op.tritonDiv, Op.truncDiv, evalOp, hA, hB]
+    have guard : evalOp
+        (Op.intRequire (.ne .int .nil (Op.ref .int [] "b") (.constInt 0)) (Op.ref .int [] "b")) s =
+        some (Tile.scalar b) := by
+      simp [evalOp, hB, Tile.cop, Tile.scalar, ComparableDType.ne, TileShape.allIndices,
+        Broadcast.leftIndex, Broadcast.rightIndex, hb.ne', -Tile.scalar_eta]
+    simp only [Op.tritonDiv, Op.truncDiv, guard, evalOp, hA, hB]
     ext idx
     cases idx
     simp [Tile.select, Tile.bop, Tile.cop, Broadcast.leftIndex, Broadcast.rightIndex,
@@ -327,15 +332,20 @@ theorem k7_program_exec
       (Stmt.assign .int [BLOCK_SIZE] "token_idx"
         (Op.tritonDiv .int .scalarR
           (Op.ref .nat [BLOCK_SIZE] "offset").castNatToInt
-          (Op.ref .int [] "topk"))) s4 = some s5 := by
+          (Op.intRequire (.ne .int .nil (Op.ref .int [] "topk") (.constInt 0)) (Op.ref .int [] "topk")))) s4 = some s5 := by
     have hoff4 : s4.regs .nat [BLOCK_SIZE] "offset" = some ⟨offFn⟩ := by
       simp [s4, s3, s2, BlockState.setReg]
     have hev : evalOp
         (Op.tritonDiv .int .scalarR
           (Op.ref .nat [BLOCK_SIZE] "offset").castNatToInt
-          (Op.ref .int [] "topk")) s4 =
+          (Op.intRequire (.ne .int .nil (Op.ref .int [] "topk") (.constInt 0)) (Op.ref .int [] "topk"))) s4 =
         some ⟨tokFn⟩ := by
-      simp [Op.tritonDiv, Op.truncDiv, evalOp, hoff4, hreg_topk4]
+      have guard : evalOp
+          (Op.intRequire (.ne .int .nil (Op.ref .int [] "topk") (.constInt 0)) (Op.ref .int [] "topk")) s4 =
+          some (Tile.scalar (topk : Int)) := by
+        simp [evalOp, hreg_topk4, Tile.cop, Tile.scalar, ComparableDType.ne, TileShape.allIndices,
+          Broadcast.leftIndex, Broadcast.rightIndex, hTopk.ne', -Tile.scalar_eta]
+      simp [Op.tritonDiv, Op.truncDiv, guard, evalOp, hoff4]
       ext idx
       cases idx with
       | mk lane u =>
@@ -689,6 +699,7 @@ end VeriTile.Bench.T04.Proofs.LocalHelpers
    VeriTile.Triton.ComputeKernel.toAlgKernel, VeriTile.Triton.IntegralDType.int,
    VeriTile.Triton.Kernel.body, VeriTile.Triton.NumericDType.int, VeriTile.Triton.Op.add,
    VeriTile.Triton.Op.constInt, VeriTile.Triton.Op.ref, VeriTile.Triton.Op.sub,
+   VeriTile.Triton.Op.intRequire, VeriTile.Triton.Op.ne, VeriTile.Triton.ComparableDType.int,
    VeriTile.Triton.Op.tritonDiv, VeriTile.Triton.StatementJitFunction, VeriTile.Triton.Stmt,
    VeriTile.Triton.Stmt.assign, VeriTile.Triton.TileDType.int]
 

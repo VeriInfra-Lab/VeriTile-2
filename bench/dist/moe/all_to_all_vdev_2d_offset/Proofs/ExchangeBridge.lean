@@ -18,7 +18,7 @@ type, both routes, both `has_input_off`, all region names and all constexprs:
    `indexStmts` (D2:181–191 after constexpr folding); and its sites are, in order, the two
    loads (`ld`, D2:192–193), the two `dl.symm_at` (D2:194–195) and the two stores (`st`,
    D2:196–197). Proved by reduction of the actual root (`rfl`), case by case.
-2. **`index_eval`.** Executing `indexStmts` (`stepStmts`) from any block state in which `rank`,
+2. **`index_eval`.** For nonempty exchanges (`0 < W * E`), executing `indexStmts` (`stepStmts`) from any block state in which `rank`,
    `world_size` and `idx` hold `r`, `W` and `i` sets `peer`, `e`, `dst_offset` and `ld_idx` to
    `exPeer r i`, `exExpert i`, `exDst r i` and `exLd r i`.
 3. **`v1_exchange_exactly_once`.** The conjunction of both with `exchange_writes_exactly_once`
@@ -89,15 +89,18 @@ def boundStmts (c0 c1 c2 : RegName) : List Stmt :=
    .assign .nat [] c1 (R "vt_dist_proc_0_nsplits"),
    .assign .nat [] c2 (R "vt_dist_proc_0_threads_per_block")]
 
+private def divisor (d : Op .nat []) : Op .nat [] :=
+  .natRequire (.ne .nat .nil d (.constNat 0)) d
+
 /-- D2:181–191 after constexpr folding of `rank_in_row` and `num_expert_per_rank = E`. -/
 def indexStmts (rankInRow : Bool) (E : Nat) : List Stmt :=
   if rankInRow then
     [.assign .nat [] "vt_dist_proc_0_peer_off"
-        (.floorDiv .nat .nil (R "vt_dist_proc_0_idx") (.constNat E)),
+        (.floorDiv .nat .nil (R "vt_dist_proc_0_idx") (divisor (.constNat E))),
      .assign .nat [] "vt_dist_proc_0_peer"
         (.mod .nat .nil (.add .nat .nil (R "vt_dist_proc_0_rank") (R "vt_dist_proc_0_peer_off"))
-          (R "vt_dist_proc_0_world_size")),
-     .assign .nat [] "vt_dist_proc_0_e" (.mod .nat .nil (R "vt_dist_proc_0_idx") (.constNat E)),
+          (divisor (R "vt_dist_proc_0_world_size"))),
+     .assign .nat [] "vt_dist_proc_0_e" (.mod .nat .nil (R "vt_dist_proc_0_idx") (divisor (.constNat E))),
      .assign .nat [] "vt_dist_proc_0_dst_offset"
         (.add .nat .nil (.mul .nat .nil (R "vt_dist_proc_0_e") (R "vt_dist_proc_0_world_size"))
           (R "vt_dist_proc_0_rank")),
@@ -105,9 +108,9 @@ def indexStmts (rankInRow : Bool) (E : Nat) : List Stmt :=
         (.add .nat .nil (.mul .nat .nil (R "vt_dist_proc_0_peer") (.constNat E)) (R "vt_dist_proc_0_e"))]
   else
     [.assign .nat [] "vt_dist_proc_0_peer"
-        (.mod .nat .nil (R "vt_dist_proc_0_idx") (R "vt_dist_proc_0_world_size")),
+        (.mod .nat .nil (R "vt_dist_proc_0_idx") (divisor (R "vt_dist_proc_0_world_size"))),
      .assign .nat [] "vt_dist_proc_0_e"
-        (.floorDiv .nat .nil (R "vt_dist_proc_0_idx") (R "vt_dist_proc_0_world_size")),
+        (.floorDiv .nat .nil (R "vt_dist_proc_0_idx") (divisor (R "vt_dist_proc_0_world_size"))),
      .assign .nat [] "vt_dist_proc_0_dst_offset"
         (.add .nat .nil (.mul .nat .nil (R "vt_dist_proc_0_rank") (.constNat E)) (R "vt_dist_proc_0_e")),
      .assign .nat [] "vt_dist_proc_0_ld_idx" (R "vt_dist_proc_0_idx")]
@@ -127,11 +130,11 @@ theorem v1_exchange_loop (payloadType : SourceDType)
         ["mem", "mem", "symm_at", "symm_at", "mem", "mem"]) := by
   cases payloadType <;> cases rankInRow <;> cases hasInputOff <;> exact ⟨_, _, _, rfl⟩
 
-/-- **Headline 2 (compiled index arithmetic).** From any block state where `rank`,
+/-- **Headline 2 (compiled index arithmetic).** For a nonempty exchange, from any block state where `rank`,
 `world_size` and `idx` hold `r`, `W` and `i`, the compiled index code sets `peer`, `e`,
 `dst_offset` and `ld_idx` to the transcribed `exPeer r i`, `exExpert i`, `exDst r i` and
 `exLd r i`. -/
-theorem index_eval (p : Route) (s : BlockState) (r i : Nat)
+theorem index_eval (p : Route) (s : BlockState) (r i : Nat) (live : 0 < p.nsplits)
     (hr : s.regs .nat [] "vt_dist_proc_0_rank" = some (Tile.scalar r))
     (hw : s.regs .nat [] "vt_dist_proc_0_world_size" = some (Tile.scalar p.W))
     (hi : s.regs .nat [] "vt_dist_proc_0_idx" = some (Tile.scalar i)) :
@@ -141,8 +144,18 @@ theorem index_eval (p : Route) (s : BlockState) (r i : Nat)
       s'.regs .nat [] "vt_dist_proc_0_dst_offset" = some (Tile.scalar (p.exDst r i)) ∧
       s'.regs .nat [] "vt_dist_proc_0_ld_idx" = some (Tile.scalar (p.exLd r i)) := by
   obtain ⟨W, E, rr⟩ := p
+  change 0 < W * E at live
+  have hW : W ≠ 0 := by rintro rfl; simp at live
+  have hE : E ≠ 0 := by rintro rfl; simp at live
+  have ne (op : Op .nat []) (t : BlockState) :
+      evalOp (.ne .nat .nil op (.constNat 0)) t =
+        (do let v ← evalOp op t
+            pure (Tile.scalar (decide (v.data () ≠ 0)))) := by
+    rw [evalOp, evalOp_constNat]
+    cases evalOp op t <;> rfl
   cases rr <;>
     simp [indexStmts, stepStmts, stepStmt, evalOp_mod, evalOp_floorDiv, hr, hw, hi,
+      divisor, ne, TileShape.allIndices, hW, hE,
       Route.exPeer, Route.exExpert, Route.exDst, Route.exLd, Tile.bop, NumericDType.nat_add,
       NumericDType.nat_mul]
 
@@ -176,7 +189,7 @@ theorem v1_exchange_exactly_once (p : Route) (payloadType : SourceDType)
   refine ⟨v1_exchange_loop _ _ _ _ _ _ _ _ _ _ _ _ _ _ _, ?_,
     (p.exchange_writes_exactly_once hd hk).1, (p.exchange_writes_exactly_once hd hk).2⟩
   intro s r i hr hw hi
-  obtain ⟨s', h, h1, _, h3, h4⟩ := index_eval p s r i hr hw hi
+  obtain ⟨s', h, h1, _, h3, h4⟩ := index_eval p s r i (Nat.zero_le k |>.trans_lt hk) hr hw hi
   exact ⟨s', h, h1, h3, h4⟩
 
 /-! ## The two K11 calls around the exchange use the same flags -/
@@ -240,7 +253,7 @@ theorem instance_index (s : BlockState)
       s'.regs .nat [] "vt_dist_proc_0_peer" = some (Tile.scalar 0) ∧
       s'.regs .nat [] "vt_dist_proc_0_dst_offset" = some (Tile.scalar 3) ∧
       s'.regs .nat [] "vt_dist_proc_0_ld_idx" = some (Tile.scalar 1) := by
-  obtain ⟨s', h, h1, _, h3, h4⟩ := index_eval ⟨2, 2, Bool.true⟩ s 1 3 hr hw hi
+  obtain ⟨s', h, h1, _, h3, h4⟩ := index_eval ⟨2, 2, Bool.true⟩ s 1 3 (by decide) hr hw hi
   exact ⟨s', h, h1, h3, h4⟩
 
 /-- Negative: the compiled rank-major index code is not the expert-major one (the route flag

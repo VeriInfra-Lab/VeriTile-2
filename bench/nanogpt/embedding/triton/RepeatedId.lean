@@ -58,7 +58,7 @@ theorem atomic_instance :
       (sched : Trace), sched.Perm (allEvents runs) →
       Trace.atomicAddRealSum sched (dwteR, 1) = 8 ∧
       s0.readMem dwteR 1 + Trace.atomicAddRealSum sched (dwteR, 1) = 15 := by
-  have h := backward_correct (T := 1) (BLOCK := 1) idxR doutR dwteR dwpeR s0 hRegs le_rfl raw hRange hIdx
+  have h := backward_correct (T := 1) (BLOCK := 1) idxR doutR dwteR dwpeR s0 hRegs le_rfl (fun _ => by decide) raw hRange hIdx
     dout hDout dLmHead hLmHead
   refine ⟨⟨fun i => ?_⟩, fun runs sched hPerm => ?_⟩
   · exact ⟨_, _, (h.1 i).choose_spec.choose_spec⟩
@@ -80,7 +80,7 @@ theorem store_instance :
       Trace.atomicAddRealSum sched (dwteR, 1) = 0 ∧
       s0.readMem dwteR 1 + Trace.atomicAddRealSum sched (dwteR, 1) ≠ 15 := by
   have h := storeScatter_fails (N := 2) (V := 2) (C := 1) (BLOCK := 1) (T := 1) idxR doutR dwteR dwpeR
-    (by decide) le_rfl s0 raw hRange hIdx 0 1 (by decide) rfl 0
+    (by decide) le_rfl (by decide) s0 raw hRange hIdx 0 1 (by decide) rfl 0
     (by simp [s0, raw, BlockState.readMem, idxR, doutR, dwteR])
     (by simp [s0, raw, BlockState.readMem, idxR, doutR, dwteR])
   refine ⟨⟨fun i => ?_⟩, fun runs sched hPerm => ?_⟩
@@ -96,7 +96,7 @@ theorem store_instance :
 theorem store_no_launch (sFinal : BlockState) :
     IsEmpty (Kernel.GridLaunchedOrdinary (sto idxR doutR dwteR dwpeR 1 1 1) (tokenGrid 2) s0 sFinal) :=
   (storeScatter_fails (N := 2) (V := 2) (C := 1) (BLOCK := 1) (T := 1) idxR doutR dwteR dwpeR
-    (by decide) le_rfl s0 raw hRange hIdx 0 1 (by decide) rfl 0
+    (by decide) le_rfl (by decide) s0 raw hRange hIdx 0 1 (by decide) rfl 0
     (by simp [s0, raw, BlockState.readMem, idxR, doutR, dwteR])
     (by simp [s0, raw, BlockState.readMem, idxR, doutR, dwteR])).2.2 sFinal
 
@@ -139,10 +139,10 @@ theorem store_tied_rows :
 #axiomsClean store_tied_rows
 
 /-- Real kernel runs for every pid, including the edge cases in the frame checks. -/
-private noncomputable def fixtureRun (n t : Nat) (s : BlockState) (i : GridIndex (tokenGrid n)) :
-    Kernel.ProgramRun (bwd idxR doutR dwteR dwpeR t 1 1) (tokenGrid n) s i := by
-  have h := backward_trace idxR doutR dwteR dwpeR t 1 1
-    (Kernel.threadIdOf i) (s.withGridIndex i)
+private noncomputable def fixtureRun (n : Nat) (s : BlockState) (i : GridIndex (tokenGrid n)) :
+    Kernel.ProgramRun (bwd idxR doutR dwteR dwpeR 1 1 1) (tokenGrid n) s i := by
+  have h := backward_trace idxR doutR dwteR dwpeR 1 1 1
+    (Kernel.threadIdOf i) (s.withGridIndex i) (by decide)
   exact ⟨_, h.choose, h.choose_spec⟩
 
 /-- A preceding output update changed the live token-gradient cell from 7 to 41. -/
@@ -153,8 +153,8 @@ private noncomputable def afterOutput : BlockState :=
 values. Its atomic add at that very address carries the nonzero gradient 3. -/
 theorem trace_across_output :
     let i := (gridEquiv 2).symm (0 : Fin 2)
-    let before := fixtureRun 2 1 s0 i
-    let later := fixtureRun 2 1 afterOutput i
+    let before := fixtureRun 2 s0 i
+    let later := fixtureRun 2 afterOutput i
     s0.readMem dwteR 1 = 7 ∧ afterOutput.readMem dwteR 1 = 41 ∧
       before.trace = later.trace ∧ before.trace.atomicAddRealSum (dwteR,1) = 3 := by
   dsimp only
@@ -166,42 +166,32 @@ theorem trace_across_output :
     · intro j _
       rfl
   · have h := prog_wte idxR doutR dwteR dwpeR s0 (by decide) (by decide) raw hRange hIdx dout
-      hDout _ (fixtureRun 2 1 s0 ((gridEquiv 2).symm 0)) 1 (0 : Fin 1)
+      hDout _ (fixtureRun 2 s0 ((gridEquiv 2).symm 0)) 1 (0 : Fin 1)
     simpa [gridEquiv, tokenOf, raw, dout] using h
 
 /-- Both first out-of-table cells have zero atomic sum even on the reversed
 schedule. The adjacent in-bounds token-gradient cell actually receives 8. -/
 theorem reversed_frame :
-    let runs := fixtureRun 2 1 s0
+    let runs := fixtureRun 2 s0
     let sched : Trace := (allEvents runs).reverse
     sched.atomicAddRealSum (dwteR,1) = 8 ∧ sched.atomicAddRealSum (dwteR,2) = 0 ∧
       sched.atomicAddRealSum (dwpeR,1) = 0 := by
-  let runs := fixtureRun 2 1 s0
+  let runs := fixtureRun 2 s0
   have perm := (allEvents runs).reverse_perm
   have frame := backward_correct_frame s0 (by decide : dwteR ≠ dwpeR) raw hRange hIdx runs _ perm
   exact ⟨(atomic_instance.2 runs _ perm).1, frame.1 2 (by decide), frame.2 (positions_of_host_geometry (B := 2) rfl) 1 (by decide)⟩
 
-/-- With a token and T=0, natural remainder selects row 0 outside the empty
-position table. Its atomic-add sum is 3, so an unconditional position frame
-would fail on an admitted input of the signed event-level theorem. -/
-theorem zero_positions_write :
-    (allEvents (fixtureRun 1 0 s0)).atomicAddRealSum (dwpeR,0) = 3 := by
-  rw [allEvents_sum]
-  let g : Fin 1 → Fin 1 → ℝ := fun _ _ => 3
-  have hg (n : Fin 1) (c : Fin 1) : s0.readMem doutR (n * 1 + c) = g n c := by
-    fin_cases n; fin_cases c
-    simp [g, s0, BlockState.readMem, doutR, idxR]
-  have cell (i : GridIndex (tokenGrid 1)) :
-      (fixtureRun 1 0 s0 i).trace.atomicAddRealSum (dwpeR,0) = 3 := by
-    have p := prog_wpe idxR doutR dwteR dwpeR s0 (by decide) (by decide) g hg i
-      (fixtureRun 1 0 s0 i) 0 (0 : Fin 1)
-    have zero : (tokenOf i).val = 0 := by have := (tokenOf i).isLt; omega
-    simpa [zero,g] using p
-  simp only [cell, Finset.sum_const, Finset.card_univ, Fintype.card_congr (gridEquiv 1), Fintype.card_fin]
-  norm_num
+/-- A live program with no positions fails at the remainder guard. -/
+theorem zero_positions_refused :
+    Kernel.AtomicTraceStatefulList (Kernel.threadIdOf ((gridEquiv 1).symm 0))
+      (bwd idxR doutR dwteR dwpeR 0 1 1).body
+      (s0.withGridIndex ((gridEquiv 1).symm 0)) = none := by
+  simp [bwd, Kernels.backwardKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    Except.bind, bind, Kernel.AtomicTraceStatefulList, Stmt.atomicTraceEvents, stepStmt, evalOp]
 
 #axiomsClean trace_across_output
 #axiomsClean reversed_frame
-#axiomsClean zero_positions_write
+#axiomsClean zero_positions_refused
 
 end VeriTile.Bench.NanoGPT.Embedding.RepeatedId

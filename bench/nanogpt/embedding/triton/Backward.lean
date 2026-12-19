@@ -31,7 +31,7 @@ noncomputable def rowEvents (tid : ThreadId) (dst dout : RegionName) (off : Nat 
     else none
 
 theorem backward_trace (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) (tid : ThreadId)
-    (s : BlockState) :
+    (s : BlockState) (hT : 0 < T) :
     ∃ F, Kernel.AtomicTraceStatefulList tid (backwardKernel idx dout dwte dwpe T C BLOCK).toAlgKernel.body s
       = some (rowEvents tid dwte dout (fun j => Int.toNat (s.readMemValue .int idx (s.pids 0) * C + j))
                 (s.pids 0) C BLOCK s ++
@@ -39,7 +39,9 @@ theorem backward_trace (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) (tid 
   simp only [backwardKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?,
     ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, Except.bind, bind]
   simp (config := {maxSteps := 20000000}) [Kernel.AtomicTraceStatefulList, Stmt.atomicTraceEvents, stepStmt,
-    Stmt.evalMask, evalOp, Tile.bop, Tile.cop, NumericDType.add, NumericDType.mul, ComparableDType.lt, rowEvents]
+    Stmt.evalMask, evalOp, Tile.bop, Tile.cop, NumericDType.add, NumericDType.mul, ComparableDType.lt,
+    ComparableDType.ne, hT.ne', show TileShape.allIndices [] = [PUnit.unit] from rfl, Broadcast.leftIndex, Broadcast.rightIndex,
+    Tile.scalar, -Tile.scalar_eta, rowEvents]
   congr 1 <;> apply List.filterMap_congr <;> intro x _ <;> split_ifs <;> simp_all
 
 /-! ### Real sums of atomic-add payloads -/
@@ -146,7 +148,15 @@ theorem run_trace (idx dout dwte dwpe : RegionName) (T C BLOCK N : Nat) (s : Blo
         rowEvents (Kernel.threadIdOf i) dwpe dout (fun j => (tokenOf i).val % T * C + j)
           (tokenOf i) C BLOCK s := by
   have h := run.h_trace
-  obtain ⟨F, hF⟩ := backward_trace idx dout dwte dwpe T C BLOCK (Kernel.threadIdOf i) (s.withGridIndex i)
+  have hT : 0 < T := by
+    by_contra! hzero
+    have hz : T = 0 := by omega
+    subst T
+    simp [Kernel.AtomicTraceStateful, bwd, backwardKernel, ComputeKernel.toAlgKernel,
+      ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?,
+      ComputeExpr.toAlgorithm?, Except.bind, bind, Kernel.AtomicTraceStatefulList,
+      Stmt.atomicTraceEvents, stepStmt, evalOp] at h
+  obtain ⟨F, hF⟩ := backward_trace idx dout dwte dwpe T C BLOCK (Kernel.threadIdOf i) (s.withGridIndex i) hT
   unfold Kernel.AtomicTraceStateful at h
   rw [hF] at h
   simp only [Option.some.injEq, Prod.mk.injEq] at h
@@ -182,8 +192,8 @@ theorem prog_wpe (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK)
     region_sum_zero _ _ hReg, zero_add, row_sum _ _ _ _ _ _ c.isLt hC]
   exact if_congr Iff.rfl (hDout _ c) rfl
 
-/-- SIGNED: approved by the user on 2026-12-04 (#199; decision bz), recorded by #1151
-on 2026-12-05.
+/-- The original statement was signed under #199 (decision bz, #1151).
+The added `0 < N → 0 < T` premise in #1752 awaits re-signing.
 The backward kernel, one program per token, under every
 schedule of its atomic adds.
 
@@ -196,11 +206,12 @@ schedule of its atomic adds.
 * **Tied weights:** the `wte` gradient buffer holds the `lm_head` weight gradient
   on entry, so it ends at `Spec.wteGradTied`; `dwpe` gains `Spec.wpeGrad`.
 
+A nonempty token grid requires a positive position extent for the remainder.
 The ids satisfy the precondition `Spec.IdsInRange`; nothing is claimed for other
 ids. The four regions are distinct (`hRegs`), so no program writes what another
 reads. No floating-point claim is made. -/
 specification backward_correct (hRegs : [idx, doutR, dwte, dwpe].Nodup) (hC : C ≤ BLOCK)
-    (raw : Fin N → ℤ)
+    (hT : 0 < N → 0 < T) (raw : Fin N → ℤ)
     (hRange : Spec.IdsInRange V raw) (hIdx : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
     (dout : Fin N → Fin C → ℝ) (hDout : ∀ (n : Fin N) (c : Fin C), s.readMem doutR (n * C + c) = dout n c)
     (dLmHead : Fin V → Fin C → ℝ)
@@ -219,6 +230,7 @@ specification backward_correct (hRegs : [idx, doutR, dwte, dwpe].Nodup) (hC : C 
   have hReg : dwte ≠ dwpe := by simp_all
   refine ⟨fun i => ?_, fun runs sched hPerm => ⟨fun v c => ?_, fun t c => ?_⟩⟩
   · obtain ⟨F, hF⟩ := backward_trace idx doutR dwte dwpe T C BLOCK (Kernel.threadIdOf i) (s.withGridIndex i)
+      (hT (Nat.zero_lt_of_lt (tokenOf i).isLt))
     exact ⟨_, F, hF⟩
   · rw [atomicAddRealSum_perm hPerm, allEvents_sum, hLmHead, Spec.wteGradTied, Spec.wteGrad,
       Finset.sum_filter]

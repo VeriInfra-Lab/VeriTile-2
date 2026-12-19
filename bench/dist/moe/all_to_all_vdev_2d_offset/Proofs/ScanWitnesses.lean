@@ -375,7 +375,7 @@ private theorem visitNodes_warpPrefixArm_zero
       evK.state.regs .int [] ctr = some (Tile.scalar ((2 ^ k : Nat) : Int)) →
       ∃ evNext : Prefix,
         (visitNodes (cfg.laneArgs zeroShflOracle (w * 32 + l.val))
-          ([.code [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 4294967295),
+          ([.code [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 4294967295),
                    .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
                    .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)],
             .site (mkShflUpSite (sBase + k) cfg.storage),
@@ -399,11 +399,11 @@ private theorem visitNodes_warpPrefixArm_zero
     intro k hk cName hcStart restSites evK pcK hvK hlaneK hlenK hctrK
     have hf := hfresh k hk
     have hcf := hcondFresh _ hcStart
-    let sA := (((evK.state.setReg (siteReg (sBase + k) "_arg0") .real [] (Tile.scalar 4294967295)).setReg
+    let sA := (((evK.state.setReg (siteReg (sBase + k) "_arg0") .int [] (Tile.scalar 4294967295)).setReg
         (siteReg (sBase + k) "_arg1") .int [] (Tile.scalar v0)).setReg
         (siteReg (sBase + k) "_arg2") .int [] (Tile.scalar ((2 ^ k : Nat) : Int)))
     have hstepA : stepPrefixCode
-        [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 4294967295),
+        [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 4294967295),
          .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
          .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)] evK.state = some sA := by
       rw [stepPrefixCode_assign (by simp [evalOp]; rfl)]
@@ -504,7 +504,7 @@ private theorem visitNodes_warpPrefixArm_zero
         rfl
       let codeF : List Stmt :=
         evK.code ++
-          [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 0xFFFFFFFF),
+          [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 0xFFFFFFFF),
            .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
            .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)] ++
           [.assign .int [] (siteReg (sBase + k) "_result") (.constInt 0)] ++
@@ -536,7 +536,7 @@ private theorem visitNodes_warpPrefixArm_zero
       rfl
     · let codeE : List Stmt :=
         evK.code ++
-          [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 0xFFFFFFFF),
+          [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 0xFFFFFFFF),
            .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
            .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)] ++
           [.assign .int [] (siteReg (sBase + k) "_result") (.constInt 0)] ++
@@ -1479,7 +1479,8 @@ private theorem zeroOracle_lane_prepare {t : Nat} (ht : t < 32) {ph : LanePhase}
         [.assign .nat [] "vt_dist_proc_1_thread_idx" (.ref .nat [] (siteReg 33 "_result"))]) ++
         [.assign .nat [] (siteReg 34 "_result") (.constNat t)] ++
         [.assign .nat [] "vt_dist_proc_0_lane_id" (.ref .nat [] (siteReg 34 "_result")),
-         .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx") (.constNat 32)),
+         .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx")
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
          .assign .int [] "vt_dist_proc_0_prefix_target" cast0Int32Op,
          .assign .bool [] "__triton_dist_control_9_0_58_condition" (.le .nat .nil (.constNat 1) (.constNat 1))]
     have hpre4 :
@@ -1507,7 +1508,8 @@ private theorem zeroOracle_lane_prepare {t : Nat} (ht : t < 32) {ph : LanePhase}
         rw [stepPrefixCode_assign (by simp [evalOp, BlockState.setReg]; rfl)]; rfl
       have h4 : stepPrefixCode
           [.assign .nat [] "vt_dist_proc_0_lane_id" (.ref .nat [] (siteReg 34 "_result")),
-           .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx") (.constNat 32)),
+           .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx")
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
            .assign .int [] "vt_dist_proc_0_prefix_target" cast0Int32Op,
            .assign .bool [] "__triton_dist_control_9_0_58_condition" (.le .nat .nil (.constNat 1) (.constNat 1))]
           (st3.setReg (siteReg 34 "_result") .nat [] (Tile.scalar t)) = some st4 := by
@@ -4139,7 +4141,8 @@ theorem missing_barrier_breaks_scan :
         [.assign .nat [] "vt_dist_proc_1_thread_idx" (.ref .nat [] (siteReg 33 "_result"))]) ++
         [.assign .nat [] (siteReg 34 "_result") (.constNat l.val)] ++
         [.assign .nat [] "vt_dist_proc_0_lane_id" (.ref .nat [] (siteReg 34 "_result")),
-         .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx") (.constNat 32)),
+         .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx")
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
          .assign .int [] "vt_dist_proc_0_prefix_target" cast0Int32Op,
          .assign .bool [] "__triton_dist_control_9_0_58_condition" (.le .nat .nil (.constNat 1) (.constNat 1))]
     have hpre4 :
@@ -4169,7 +4172,8 @@ theorem missing_barrier_breaks_scan :
         rw [stepPrefixCode_assign (by simp [evalOp, BlockState.setReg]; rfl)]; rfl
       have h4 : stepPrefixCode
           [.assign .nat [] "vt_dist_proc_0_lane_id" (.ref .nat [] (siteReg 34 "_result")),
-           .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx") (.constNat 32)),
+           .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx")
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
            .assign .int [] "vt_dist_proc_0_prefix_target" cast0Int32Op,
            .assign .bool [] "__triton_dist_control_9_0_58_condition" (.le .nat .nil (.constNat 1) (.constNat 1))]
           (st3.setReg (siteReg 34 "_result") .nat [] (Tile.scalar l.val)) = some st4 := by

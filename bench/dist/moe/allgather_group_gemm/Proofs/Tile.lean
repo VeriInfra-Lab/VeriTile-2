@@ -44,13 +44,13 @@ def preStmts (a sorted experts tiled : RegionName) (BM BN BK TOPK : Nat) (M N sa
        (Op.add .int Broadcast.nil.consL.consR
          (.mul .int .scalarR
            (Op.truncDiv .scalarR (Op.expandDim ⟨1, by simp⟩ (.ref .int [BM] "offs_token"))
-             (Op.constNat TOPK).castNatToInt) (.constInt sam))
+             (.intRequire (.ne .int .nil (Op.constNat TOPK).castNatToInt (.constInt 0)) (Op.constNat TOPK).castNatToInt)) (.constInt sam))
          (.mul .int .scalarR (Op.expandDim ⟨0, by simp⟩ (.ref .nat [BK] "offs_k")).castNatToInt
            (.constInt sak))).castIntToNat),
    .assign .int [BN] "offs_bn"
      (Op.truncMod .scalarR
        (.add .int .scalarL (.mul .int .nil (.ref .int [] "pid_n") (.constInt (BN : Int)))
-         (Op.arange BN).castNatToInt) (.constInt N)),
+         (Op.arange BN).castNatToInt) (.intRequire (.ne .int .nil (.constInt N) (.constInt 0)) (.constInt N))),
    .assign .int [] "offs_be"
      (.load .int (.region (Region.cast experts) (Op.ref .int [] "pid_m").castIntToNat) .none)]
 
@@ -86,13 +86,13 @@ theorem intCast_tmod (m n : Nat) : Int.tmod (m : Int) (n : Int) = ((m % n : Nat)
 
 /-- Running the code before the barrier (fixed listing 571–580) from a CTA view whose
 `pid_m` and `pid_n` registers hold `pm` and `pn`: it loads the routing tables and sets
-exactly the registers `post_run` assumes. Only `tiled_m[pm] ≥ 0` is needed. Memory and the
+exactly the registers `post_run` assumes. The table entry is nonnegative and both divisors are positive. Memory and the
 undefined values are unchanged. -/
 theorem pre_run (sp : BlockState) (a sorted experts tiled : RegionName)
     (BM BN BK TOPK M N sam sak pm pn : Nat)
     (hpm : sp.regs .int [] "pid_m" = some (Tile.scalar (pm : Int)))
     (hpn : sp.regs .int [] "pid_n" = some (Tile.scalar (pn : Int)))
-    (htile : 0 ≤ tbl sp tiled pm) :
+    (htile : 0 ≤ tbl sp tiled pm) (hTop : 0 < TOPK) (hN : 0 < N) :
     ∃ s', stepStmts (preStmts a sorted experts tiled BM BN BK TOPK M N sam sak) sp = some s' ∧
       s'.mem = sp.mem ∧ s'.undef = sp.undef ∧
       (∀ d sh nm, nm ∉ preRegs → s'.regs d sh nm = sp.regs d sh nm) ∧
@@ -160,14 +160,15 @@ theorem pre_run (sp : BlockState) (a sorted experts tiled : RegionName)
       ((x.2.1 : Nat) : Int) * (sak : Int)).toNat)⟩
   let s6 := s5.setReg "a_ptrs" .ptr [BM, BK] aP
   have hdiv := eval_truncDiv_of_eq (Broadcast.scalarR (n := BM) (r := [1]))
-    (Op.expandDim ⟨1, by simp⟩ (.ref .int [BM] "offs_token")) (Op.constNat TOPK).castNatToInt s5
-    _ _ ((ev_expand_col (.ref .int [BM] "offs_token") s5).trans (by rw [evalOp_ref, htok5]; rfl)) (by rw [ev_castNatToInt, evalOp_constNat]; rfl)
+    (Op.expandDim ⟨1, by simp⟩ (.ref .int [BM] "offs_token")) (.intRequire (.ne .int .nil (Op.constNat TOPK).castNatToInt (.constInt 0)) (Op.constNat TOPK).castNatToInt) s5
+    _ _ ((ev_expand_col (.ref .int [BM] "offs_token") s5).trans (by rw [evalOp_ref, htok5]; rfl))
+    (eval_checked_divisor hTop (by rw [ev_castNatToInt, evalOp_constNat]; rfl))
   have h6 : stepStmt (.assign .ptr [BM, BK] "a_ptrs"
       (.ptrAdd .scalarL (.ptrBase a)
         (Op.add .int Broadcast.nil.consL.consR
           (.mul .int .scalarR
             (Op.truncDiv .scalarR (Op.expandDim ⟨1, by simp⟩ (.ref .int [BM] "offs_token"))
-              (Op.constNat TOPK).castNatToInt) (.constInt sam))
+              (.intRequire (.ne .int .nil (Op.constNat TOPK).castNatToInt (.constInt 0)) (Op.constNat TOPK).castNatToInt)) (.constInt sam))
           (.mul .int .scalarR (Op.expandDim ⟨0, by simp⟩ (.ref .nat [BK] "offs_k")).castNatToInt
             (.constInt sak))).castIntToNat)) s5 = some s6 := by
     apply stepStmt_assign_eq_some
@@ -187,15 +188,15 @@ theorem pre_run (sp : BlockState) (a sorted experts tiled : RegionName)
     simp (disch := decide) only [s6, s5, s4, s3, s2, s1, BlockState.setReg_ne_name, hpn]
   have hmod := eval_truncMod_of_eq (Broadcast.scalarR (n := BN) (r := []))
     (.add .int .scalarL (.mul .int .nil (.ref .int [] "pid_n") (.constInt (BN : Int)))
-      (Op.arange BN).castNatToInt) (.constInt (N : Int)) s6
+      (Op.arange BN).castNatToInt) (.intRequire (.ne .int .nil (.constInt (N : Int)) (.constInt 0)) (.constInt (N : Int))) s6
     ⟨fun x => (pn : Int) * (BN : Int) + ((x.1 : Nat) : Int)⟩ (Tile.scalar (N : Int))
     (by simp only [evalOp_add, evalOp_mul, evalOp_ref, hpn6, ev_castNatToInt, ev_constInt,
           evalOp_arange, Option.bind_eq_bind, Option.bind_some]; rfl)
-    (ev_constInt _ _)
+    (eval_checked_divisor hN (ev_constInt _ _))
   have h7 : stepStmt (.assign .int [BN] "offs_bn"
       (Op.truncMod .scalarR
         (.add .int .scalarL (.mul .int .nil (.ref .int [] "pid_n") (.constInt (BN : Int)))
-          (Op.arange BN).castNatToInt) (.constInt N))) s6 = some s7 := by
+          (Op.arange BN).castNatToInt) (.intRequire (.ne .int .nil (.constInt N) (.constInt 0)) (.constInt N)))) s6 = some s7 := by
     apply stepStmt_assign_eq_some
     rw [hmod]
     apply congrArg some
@@ -286,7 +287,7 @@ theorem consumer_tile (σ : DistState) (cta : Cta) (g : Shape)
     (hroute : RoutingTables g.M BM ntilesPad numBlockM (tbl (σ.view (.cta cta)) tiled)
       (tbl (σ.view (.cta cta)) sorted) (tbl (σ.view (.cta cta)) experts) expertOf)
     (hlayout : COutLayout N scm scn) (hK : g.K + g.bk ≤ 2147483648)
-    (hgather : Gathered g x r (bufOf (σ.view (.cta cta)) a sam sak)) (hdiv : KTileDivides g) :
+    (hgather : Gathered g x r (bufOf (σ.view (.cta cta)) a sam sak)) (hdiv : KTileDivides g) (hN : 0 < N) :
     ∃ σ1 σ2,
       (Segment.ofStmts (.cta cta)
         (preStmts a sorted experts tiled BM BN g.bk g.topk g.M N sam sak)).run σ = some σ1 ∧
@@ -304,7 +305,7 @@ theorem consumer_tile (σ : DistState) (cta : Cta) (g : Shape)
             (pn * BN + j.val)))) := by
   obtain ⟨s1, hpre, hmem1, -, hfr1, hbe1, hok1, hbn1, htok1, htm1, aP, haPr1, -, haP1⟩ :=
     pre_run (σ.view (.cta cta)) a sorted experts tiled BM BN g.bk g.topk g.M N sam sak pm pn hpm hpn
-      (hroute.tiled_nonneg pm hrun)
+      (hroute.tiled_nonneg pm hrun) g.posTopk hN
   have hv1 := DistState.view_setView_after_stepStmts (c := cta) rfl σ _ hpre
   have hbe : s1.regs .int [] "offs_be" =
       some (Tile.scalar (((tbl (σ.view (.cta cta)) experts pm).toNat : Nat) : Int)) := by
@@ -450,7 +451,7 @@ theorem tile_instance :
     (fun q ik => bufOf tileState ⟨"a"⟩ 1 1 (finProdFinEquiv (q, ik.1)).val ik.2.val) pe0 (fun _ => 0)
     (by rw [hv]; simp [tileState]) (by rw [hv]; simp [tileState]) (by decide) (by rw [hv]; exact tileState_routing)
     ⟨by decide, by decide⟩ (by decide) (by rw [hv]; exact gathered_of_buf _ _ _)
-    (show fixture.bk ∣ fixture.K by decide)
+    (show fixture.bk ∣ fixture.K by decide) (by decide)
   refine ⟨σ1, σ2, h1, h2, ?_⟩
   have := hlane 0 0 peerSlot (by rw [hv, tbl_tileState, tbl_tileState]; rfl) (by decide)
   rw [hv] at this

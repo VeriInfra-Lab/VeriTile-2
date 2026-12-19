@@ -160,16 +160,17 @@ def iteration (b : List QStmt) (s : S) (i : Nat) :=
 
 theorem range_visits (b : List QStmt) (cur stop stride : Nat) (s : S) :
     Interp.range M "tile_id" cur stop stride b s =
-      (visits cur stop stride).foldlM (iteration b) s := by
+      if stride = 0 then none else (visits cur stop stride).foldlM (iteration b) s := by
   rw [Interp.range, visits]
   split
   · rfl
-  · split
+  next nz =>
+    split
     · rw [List.foldlM_cons]
       change (iteration b s cur).bind _ = (iteration b s cur).bind _
       congr 1
       funext t
-      exact range_visits b (cur + stride) stop stride t
+      simpa only [if_neg nz] using range_visits b (cur + stride) stop stride t
     · rfl
 termination_by stop - cur
 decreasing_by omega
@@ -204,7 +205,8 @@ theorem kernel_visits (g : Geometry) (r : Fin g.ranks) (p : Fin (grid g)) (s : S
   calc
     _ = step M loop t := by cases step M loop t <;> rfl
     _ = _ := by
-      simpa only [loop, step, Interp.evalOp, hp, ht, hn, Option.bind_some, bind, Option.bind]
+      simpa only [loop, step, Interp.evalOp, hp, ht, hn, Option.bind_some, bind, Option.bind,
+        if_neg (Nat.ne_of_gt (Nat.zero_lt_of_lt p.isLt))]
         using range_visits (body g r) p.val (tiles g) (grid g) t
 
 #axiomsClean unique_owner

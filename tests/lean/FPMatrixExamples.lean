@@ -35,26 +35,30 @@ private def initial : State Nat where
 example : ∃ t, FP.Structural.exec model
     (HyperConnectionsDepth.Kernels.matrixOriginal 2 3 4 2 1) initial = some t := by
   simp [HyperConnectionsDepth.Kernels.matrixOriginal, HyperConnectionsDepth.Kernels.matrixKernel,
-    FP.Structural.exec, run, step, loop, FP.Structural.evalExpr, evalComputeOp, evalOp_unfold,
-    ComputeDType.eraseDType, Region.cast, model, initial, State.setReg, bop, numeric, store, Option.bind]
+    FP.Structural.exec, run, step, loop, FP.Structural.evalExpr, evalOp_unfold, model,
+    initial, State.setReg, bop, numeric, store, Option.bind, evalComputeOp,
+    ComputeDType.eraseDType, Region.cast]
 
 example : ∃ t, FP.Structural.exec model
     (HyperConnectionsDepth.Kernels.matrixOptimizedKernel "res_mix" "branch_out" "h_post" "out" 2 3 4 2 1) initial = some t := by
   simp [HyperConnectionsDepth.Kernels.matrixOptimizedKernel,
-    FP.Structural.exec, run, step, loop, FP.Structural.evalExpr, evalComputeOp, evalOp_unfold,
-    ComputeDType.eraseDType, Region.cast, model, initial, State.setReg, bop, numeric, store, Option.bind]
+    FP.Structural.exec, run, step, loop, FP.Structural.evalExpr, evalOp_unfold, model,
+    initial, State.setReg, bop, numeric, store, Option.bind, evalComputeOp,
+    ComputeDType.eraseDType, Region.cast]
 
 example : ∃ t, FP.Structural.exec model
     (HyperConnectionsWidth.Kernels.matrixOriginal 2 3 4 2 1) initial = some t := by
   simp (config := { maxSteps := 500000 }) [HyperConnectionsWidth.Kernels.matrixOriginal, HyperConnectionsWidth.Kernels.matrixKernel,
-    FP.Structural.exec, run, step, loop, FP.Structural.evalExpr, evalComputeOp, evalOp_unfold,
-    ComputeDType.eraseDType, Region.cast, model, initial, State.setReg, bop, numeric, store, Option.bind]
+    FP.Structural.exec, run, step, loop, FP.Structural.evalExpr, evalOp_unfold, model,
+    initial, State.setReg, bop, numeric, store, Option.bind, evalComputeOp,
+    ComputeDType.eraseDType, Region.cast]
 
 example : ∃ t, FP.Structural.exec model
     (HyperConnectionsWidth.Kernels.matrixOptimizedKernel "res" "h_res" "h_pre" "res_mix" "branch_in" 2 3 4 2 1) initial = some t := by
   simp (config := { maxSteps := 500000 }) [HyperConnectionsWidth.Kernels.matrixOptimizedKernel,
-    FP.Structural.exec, run, step, loop, FP.Structural.evalExpr, evalComputeOp, evalOp_unfold,
-    ComputeDType.eraseDType, Region.cast, model, initial, State.setReg, bop, numeric, store, Option.bind]
+    FP.Structural.exec, run, step, loop, FP.Structural.evalExpr, evalOp_unfold, model,
+    initial, State.setReg, bop, numeric, store, Option.bind, evalComputeOp,
+    ComputeDType.eraseDType, Region.cast]
 
 -- Missing backend support remains failure, rather than a made-up real dot.
 example (s : State Nat) (a : Values Nat .real [2, 3]) (b : Values Nat .real [3, 4]) :

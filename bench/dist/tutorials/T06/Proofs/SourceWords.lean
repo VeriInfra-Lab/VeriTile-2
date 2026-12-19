@@ -73,7 +73,7 @@ private theorem start (s : S) (g : Nat) (id : s.pids 0 = 0) (gr : s.numPids 0 = 
     run M ((stmts src 32768).take 3) s = some (((s.setReg "num_blocks" .int [] (fun _ => 1)).setReg
        "pid" .nat [] (fun _ => 0)).setReg "npid" .nat [] (fun _ => g)) := by
   simp [stmts,FinalRead.kernel_ring_reduce_non_tma.mirror,run,step,Interp.evalExpr,Interp.evalOp,
-     Interp.numeric,Interp.numericLt,get_same,get_other,pid_set,grid_set,id,gr,el]
+     Interp.numeric,Interp.numericEq,FP.Structural.bop,Interp.numericLt,get_same,get_other,pid_set,grid_set,id,gr,el]
   rfl
 private abbrev sh : TileShape := [32768]
 private abbrev I := TileIndex sh
@@ -93,7 +93,7 @@ private theorem seed_run (s : S) (beg : Fin 2)
     ∃ t seed, run M ((body src 32768).take 4) s = some t ∧ pre src s beg seed t := by
   fin_cases beg <;>
     simp [pre,body,stmts,getBody,FinalRead.kernel_ring_reduce_non_tma.mirror,run,step,Interp.evalExpr,Interp.evalOp,
-      Interp.numeric,Interp.numericLt,get_same,get_other,read_set,el,b,n,FP.Structural.bop,sh,z,lane]
+      Interp.numeric,Interp.numericEq,Interp.numericLt,get_same,get_other,read_set,el,b,n,FP.Structural.bop,sh,z,lane]
   all_goals constructor
   all_goals try rfl
   all_goals funext i
@@ -114,7 +114,7 @@ private theorem add_run (s : S) (beg : Fin 2) (seed : I → Option Word)
       t.getReg .int [] "n" = some (fun _ => 0) ∧ t.read = s.read := by
   fin_cases beg <;>
     simp [inside,body,stmts,getBody,FinalRead.kernel_ring_reduce_non_tma.mirror,run,step,Interp.evalExpr,Interp.evalOp,
-      Interp.numeric,Interp.numericLt,get_same,get_other,read_set,el,b,n,i,mask,reg,FP.Structural.bop,msk,sh,z,lane]
+      Interp.numeric,Interp.numericEq,Interp.numericLt,get_same,get_other,read_set,el,b,n,i,mask,reg,FP.Structural.bop,msk,sh,z,lane]
   all_goals rw [wordBinary]; rfl
 
 private theorem store_run (s : S) (acc : I → Option Word)
@@ -256,7 +256,7 @@ private theorem seed_run (s : S) (beg : Fin 2)
     ∃ t seed, run M ((body src wide beg).take 4) s = some t ∧ before src wide s beg seed t := by
   fin_cases beg <;>
     simp [before,body,stmts,T05.ringAt.mirror,run,step,Interp.evalExpr,Interp.evalOp,Interp.evalDeltas,
-      Interp.numeric,get_same,get_other,read_set,tile,num,rd,wr,FP.Structural.bop,sh,z,lane,input,output]
+      Interp.numeric,Interp.numericEq,get_same,get_other,read_set,tile,num,rd,wr,FP.Structural.bop,sh,z,lane,input,output]
   all_goals constructor <;> funext ⟨⟩ <;> decide +kernel
 
 private theorem add_run (s : S) (beg : Fin 2) (seed : (I wide) → Option Word)
@@ -272,7 +272,7 @@ private theorem add_run (s : S) (beg : Fin 2) (seed : (I wide) → Option Word)
       t.getReg .blockPtr (sh wide) "output_desc" = some (fun _ => (output wide)) ∧ t.read = s.read := by
   fin_cases beg <;>
     simp [inside,body,stmts,T05.ringAt.mirror,run,step,Interp.evalExpr,Interp.evalOp,Interp.evalDeltas,
-      Interp.numeric,get_same,get_other,read_set,row,col,rd,wr,reg,i,FP.Structural.bop,sh,z,lane,input,output]
+      Interp.numeric,Interp.numericEq,get_same,get_other,read_set,row,col,rd,wr,reg,i,FP.Structural.bop,sh,z,lane,input,output]
   all_goals rw [wordBinary] <;> rfl
 
 private theorem store_run (s : S) (beg : Fin 2) (acc : (I wide) → Option Word)

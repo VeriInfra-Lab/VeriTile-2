@@ -1173,7 +1173,8 @@ theorem tutorial01ProducerFull :
         .inl (.assign .nat [] "__triton_dist_site1_result" (.constNat 2)),
         .inl (.assign .nat [] "numRanks" (nat "__triton_dist_site1_result")),
         .inl (.assign .nat [] "peer"
-          (.mod .nat .nil (.add .nat .nil (nat "rank") (.constNat 1)) (nat "numRanks"))),
+          (.mod .nat .nil (.add .nat .nil (nat "rank") (.constNat 1))
+            (.natRequire (.ne .nat .nil (nat "numRanks") (.constNat 0)) (nat "numRanks")))),
         .inl (.assign .ptr [] "input" (.ptrAdd .nil (.ptrBase ("input" : RegionName)) (.constNat 0))),
         .inl (.assign .nat [] "__triton_dist_control_6_stop" (.constNat 2))] ++
         producerRound 0 1 0 1 ++ producerRound 1 2 2 3) := by rfl'

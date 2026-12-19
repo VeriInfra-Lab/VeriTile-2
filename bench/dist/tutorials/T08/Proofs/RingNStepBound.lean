@@ -249,7 +249,8 @@ private theorem k21_stmts_writes_only (lhs rhs out : RegionName) (bs : Nat) (s :
     .assign .nat [] "pid" (.programId 0),
     .assign .int [] "n_blocks" (Op.tritonDiv .int .nil
       (.add .int .nil (.ref .int [] "N") (.sub .int .nil (.castNatToInt (.constNat bs)) (.constInt 1)))
-      (.castNatToInt (.constNat bs))),
+      (let d := Op.castNatToInt (.constNat bs)
+       .intRequire (.ne .int .nil d (.constInt 0)) d)),
     .assign .nat [] "num_pid" (.numPrograms 0),
     .forRangeInt "n" (.castNatToInt (.ref .nat [] "pid")) (.ref .int [] "n_blocks") (.ref .nat [] "num_pid") [
       .assign .int [bs] "offs" (.add .int .scalarL (.mul .int .nil (.ref .int [] "n") (.castNatToInt (.constNat bs))) (.castNatToInt (.arange bs))),

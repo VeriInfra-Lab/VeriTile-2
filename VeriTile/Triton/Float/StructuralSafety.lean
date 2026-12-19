@@ -110,6 +110,7 @@ def safeOp {α : Type} [Inhabited α] (M : Algebra α) (p : Option ComputeDType)
   | .log2 a => safeOp M p bounds s a
   | .sigmoid a => safeOp M p bounds s a
   | .sqrt a => safeOp M p bounds s a
+  | .sqrtRN a => safeOp M p bounds s a
   | .rsqrt a => safeOp M p bounds s a
   | .libdeviceRsqrt a => safeOp M p bounds s a
   | .tanh a => safeOp M p bounds s a
@@ -137,10 +138,13 @@ def safeOp {α : Type} [Inhabited α] (M : Algebra α) (p : Option ComputeDType)
   | .libdevicePowi _ a b => safeOp M p bounds s a ∧ safeOp M p bounds s b
   | .where c a b => safeOp M p bounds s c ∧ safeOp M p bounds s a ∧ safeOp M p bounds s b
   | .ite c a b => safeOp M p bounds s c ∧ safeOp M p bounds s a ∧ safeOp M p bounds s b
+  | .natRequire c a => safeOp M p bounds s c ∧ safeOp M p bounds s a
+  | .intRequire c a => safeOp M p bounds s c ∧ safeOp M p bounds s a
   | .reduceMin _ _ a => safeOp M p bounds s a
   | .reduceMax _ _ a => safeOp M p bounds s a
   | .reduceMaxNat _ _ a => safeOp M p bounds s a
   | .reduceMaxInt _ _ a => safeOp M p bounds s a
+  | .reduceSumInt _ _ a => safeOp M p bounds s a
   | .reduceSum _ _ a => safeOp M p bounds s a
   | .reduceSumBool _ _ a => safeOp M p bounds s a
   | .reduceSumTyped _ _ _ a => safeOp M p bounds s a

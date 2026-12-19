@@ -232,7 +232,7 @@ uses `FP.Kernel₁` and explicit guarded tree derivations in `Proofs/FP.lean`. I
 from the original and reindexed schedules to a common normal form. Its domain
 checks every intermediate operand on both paths. Tree normalization justifies
 its zero steps using the existing `add_zero` atom. The statement covers symbolic
-row sizes, including zero, successful execution and both memory frames.
+row sizes with a positive block size (`0 < B`), successful execution and both memory frames.
 
 ```text
 FP assumptions used by rowwise_sum_equiv:

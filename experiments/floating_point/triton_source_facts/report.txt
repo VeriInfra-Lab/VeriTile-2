@@ -1,0 +1,1085 @@
+triton 3.7.1
+
+== `/`, `//` and `%` on integer operands (result type, then PTX)
+x / y -> fp32
+i32 x / y: cvt.rn.f32.s32 	%r, %r; | cvt.rn.f32.s32 	%r, %r; | div.full.f32 	%r, %r, %r;
+x / 2 -> fp32
+i32 x / 2: cvt.rn.f32.s32 	%r, %r; | div.full.f32 	%r, %r, %r;
+arange / 2 -> fp32
+i32 arange / 2: cvt.rn.f32.u32 	%r, %r; | div.full.f32 	%r, %r, %r;
+x // y -> int32
+i32 x // y: div.s32 	%r, %r, %r; | cvt.rn.f32.s32 	%r, %r;
+x % y -> int32
+i32 x % y: rem.s32 	%r, %r, %r; | cvt.rn.f32.s32 	%r, %r;
+x / y -> fp32
+u32 x / y: cvt.rn.f32.u32 	%r, %r; | cvt.rn.f32.u32 	%r, %r; | div.full.f32 	%r, %r, %r;
+x / 2 -> fp32
+u32 x / 2: cvt.rn.f32.u32 	%r, %r; | div.full.f32 	%r, %r, %r;
+arange / 2 -> fp32
+u32 arange / 2: cvt.rn.f32.u32 	%r, %r; | div.full.f32 	%r, %r, %r;
+x // y -> uint32
+u32 x // y: div.u32 	%r, %r, %r; | cvt.rn.f32.u32 	%r, %r;
+x % y -> uint32
+u32 x % y: rem.u32 	%r, %r, %r; | cvt.rn.f32.u32 	%r, %r;
+x / y -> fp32
+i64 x / y: cvt.rn.f32.s64 	%r, %r; | cvt.rn.f32.s64 	%r, %r; | div.full.f32 	%r, %r, %r;
+x / 2 -> fp32
+i64 x / 2: cvt.rn.f32.s64 	%r, %r; | div.full.f32 	%r, %r, %r;
+arange / 2 -> fp32
+i64 arange / 2: cvt.rn.f32.u32 	%r, %r; | div.full.f32 	%r, %r, %r;
+x // y -> int64
+i64 x // y: div.s64 	%r, %r, %r; | div.u32 	%r, %r, %r; | cvt.rn.f32.s64 	%r, %r;
+x % y -> int64
+i64 x % y: rem.s64 	%r, %r, %r; | rem.u32 	%r, %r, %r; | cvt.rn.f32.s64 	%r, %r;
+x / y -> fp32
+i8 x / y: cvt.rn.f32.s16 	%r, %r; | cvt.rn.f32.s16 	%r, %r; | div.full.f32 	%r, %r, %r;
+x / 2 -> fp32
+i8 x / 2: cvt.rn.f32.s16 	%r, %r; | div.full.f32 	%r, %r, %r;
+arange / 2 -> fp32
+i8 arange / 2: cvt.rn.f32.u32 	%r, %r; | div.full.f32 	%r, %r, %r;
+x // y -> int8
+i8 x // y: div.s16 	%r, %r, %r; | cvt.rn.f32.s16 	%r, %r;
+x % y -> int8
+i8 x % y: rem.s16 	%r, %r, %r; | cvt.rn.f32.s16 	%r, %r;
+
+== narrow operands: result type when the kernel compiles
+tl.maximum(x, 0.0) -> fp32
+bf16 tl.maximum(x, 0.0): compiles
+tl.maximum(0.0, x) -> fp32
+bf16 tl.maximum(0.0, x): compiles
+tl.maximum(x, 0) -> fp32
+bf16 tl.maximum(x, 0): compiles
+tl.minimum(x, 1.0) -> fp32
+bf16 tl.minimum(x, 1.0): compiles
+tl.clamp(x, 0.0, 1.0) -> fp32
+bf16 tl.clamp(x, 0.0, 1.0): compiles
+tl.maximum(x, y) -> fp32
+bf16 tl.maximum(x, y): compiles
+x + 1 -> bf16
+bf16 x + 1: compiles
+x * 0.1 -> bf16
+bf16 x * 0.1: compiles
+x + y -> bf16
+bf16 x + y: compiles
+x * y -> bf16
+bf16 x * y: compiles
+-x -> bf16
+bf16 -x: compiles
+x < y -> int1
+bf16 x < y: compiles
+x > 0.5 -> int1
+bf16 x > 0.5: compiles
+tl.abs(x) -> bf16
+bf16 tl.abs(x): compiles
+x.to(tl.float16) * y.to(tl.float16) -> fp16
+bf16 x.to(tl.float16) * y.to(tl.float16): compiles
+tl.sum(x) -> bf16
+bf16 tl.sum(x): compiles
+tl.maximum(x, 0.0) -> fp32
+fp16 tl.maximum(x, 0.0): compiles
+tl.maximum(0.0, x) -> fp32
+fp16 tl.maximum(0.0, x): compiles
+tl.maximum(x, 0) -> fp16
+fp16 tl.maximum(x, 0): compiles
+tl.minimum(x, 1.0) -> fp32
+fp16 tl.minimum(x, 1.0): compiles
+tl.clamp(x, 0.0, 1.0) -> fp32
+fp16 tl.clamp(x, 0.0, 1.0): compiles
+tl.maximum(x, y) -> fp16
+fp16 tl.maximum(x, y): compiles
+x + 1 -> fp16
+fp16 x + 1: compiles
+x * 0.1 -> fp16
+fp16 x * 0.1: compiles
+x + y -> fp16
+fp16 x + y: compiles
+x * y -> fp16
+fp16 x * y: compiles
+-x -> fp16
+fp16 -x: compiles
+x < y -> int1
+fp16 x < y: compiles
+x > 0.5 -> int1
+fp16 x > 0.5: compiles
+tl.abs(x) -> fp16
+fp16 tl.abs(x): compiles
+x.to(tl.float16) * y.to(tl.float16) -> fp16
+fp16 x.to(tl.float16) * y.to(tl.float16): compiles
+tl.sum(x) -> fp16
+fp16 tl.sum(x): compiles
+tl.maximum(x, 0.0) -> fp32
+fp8e5 tl.maximum(x, 0.0): compiles
+tl.maximum(0.0, x) -> fp32
+fp8e5 tl.maximum(0.0, x): compiles
+fp8e5 tl.maximum(x, 0): fails (unexpected type fp8e5 and int32)
+tl.minimum(x, 1.0) -> fp32
+fp8e5 tl.minimum(x, 1.0): compiles
+tl.clamp(x, 0.0, 1.0) -> fp32
+fp8e5 tl.clamp(x, 0.0, 1.0): compiles
+tl.maximum(x, y) -> fp8e5
+fp8e5 tl.maximum(x, y): fails (PassManager::run failed)
+x + 1 -> fp8e5
+fp8e5 x + 1: fails (PassManager::run failed)
+x * 0.1 -> fp8e5
+fp8e5 x * 0.1: fails (PassManager::run failed)
+x + y -> fp8e5
+fp8e5 x + y: fails (PassManager::run failed)
+x * y -> fp8e5
+fp8e5 x * y: fails (PassManager::run failed)
+-x -> fp8e5
+fp8e5 -x: fails (PassManager::run failed)
+x < y -> int1
+fp8e5 x < y: fails (PassManager::run failed)
+x > 0.5 -> int1
+fp8e5 x > 0.5: compiles
+tl.abs(x) -> fp8e5
+fp8e5 tl.abs(x): compiles
+x.to(tl.float16) * y.to(tl.float16) -> fp16
+fp8e5 x.to(tl.float16) * y.to(tl.float16): compiles
+tl.sum(x) -> fp8e5
+fp8e5 tl.sum(x): fails (PassManager::run failed)
+tl.maximum(x, 0.0) -> fp32
+fp8e4nv tl.maximum(x, 0.0): compiles
+tl.maximum(0.0, x) -> fp32
+fp8e4nv tl.maximum(0.0, x): compiles
+fp8e4nv tl.maximum(x, 0): fails (unexpected type fp8e4nv and int32)
+tl.minimum(x, 1.0) -> fp32
+fp8e4nv tl.minimum(x, 1.0): compiles
+tl.clamp(x, 0.0, 1.0) -> fp32
+fp8e4nv tl.clamp(x, 0.0, 1.0): compiles
+tl.maximum(x, y) -> fp8e4nv
+fp8e4nv tl.maximum(x, y): fails (PassManager::run failed)
+x + 1 -> fp8e4nv
+fp8e4nv x + 1: fails (PassManager::run failed)
+x * 0.1 -> fp8e4nv
+fp8e4nv x * 0.1: fails (PassManager::run failed)
+x + y -> fp8e4nv
+fp8e4nv x + y: fails (PassManager::run failed)
+x * y -> fp8e4nv
+fp8e4nv x * y: fails (PassManager::run failed)
+-x -> fp8e4nv
+fp8e4nv -x: fails (PassManager::run failed)
+x < y -> int1
+fp8e4nv x < y: fails (PassManager::run failed)
+x > 0.5 -> int1
+fp8e4nv x > 0.5: compiles
+tl.abs(x) -> fp8e4nv
+fp8e4nv tl.abs(x): compiles
+x.to(tl.float16) * y.to(tl.float16) -> fp16
+fp8e4nv x.to(tl.float16) * y.to(tl.float16): compiles
+tl.sum(x) -> fp8e4nv
+fp8e4nv tl.sum(x): fails (PassManager::run failed)
+
+== operands of two different types (result type printed by the compiler)
+tl.maximum(x, y) -> fp32
+bf16,fp16 tl.maximum(x, y): compiles
+tl.minimum(x, y) -> fp32
+bf16,fp16 tl.minimum(x, y): compiles
+x + y -> fp16
+bf16,fp16 x + y: compiles
+tl.where(x < x, x, y) -> fp16
+bf16,fp16 tl.where(x < x, x, y): compiles
+x * 1.5 -> bf16
+bf16,fp16 x * 1.5: compiles
+tl.where(x < x, x, 1.5) -> bf16
+bf16,fp16 tl.where(x < x, x, 1.5): compiles
+tl.maximum(x, y) -> fp32
+fp16,bf16 tl.maximum(x, y): compiles
+tl.minimum(x, y) -> fp32
+fp16,bf16 tl.minimum(x, y): compiles
+x + y -> fp16
+fp16,bf16 x + y: compiles
+tl.where(x < x, x, y) -> fp16
+fp16,bf16 tl.where(x < x, x, y): compiles
+x * 1.5 -> fp16
+fp16,bf16 x * 1.5: compiles
+tl.where(x < x, x, 1.5) -> fp16
+fp16,bf16 tl.where(x < x, x, 1.5): compiles
+tl.maximum(x, y) -> fp32
+i32,fp32 tl.maximum(x, y): compiles
+tl.minimum(x, y) -> fp32
+i32,fp32 tl.minimum(x, y): compiles
+x + y -> fp32
+i32,fp32 x + y: compiles
+tl.where(x < x, x, y) -> fp32
+i32,fp32 tl.where(x < x, x, y): compiles
+x * 1.5 -> fp32
+i32,fp32 x * 1.5: compiles
+tl.where(x < x, x, 1.5) -> fp32
+i32,fp32 tl.where(x < x, x, 1.5): compiles
+tl.maximum(x, y) -> fp16
+i32,fp16 tl.maximum(x, y): compiles
+tl.minimum(x, y) -> fp16
+i32,fp16 tl.minimum(x, y): compiles
+x + y -> fp16
+i32,fp16 x + y: compiles
+tl.where(x < x, x, y) -> fp16
+i32,fp16 tl.where(x < x, x, y): compiles
+x * 1.5 -> fp32
+i32,fp16 x * 1.5: compiles
+tl.where(x < x, x, 1.5) -> fp32
+i32,fp16 tl.where(x < x, x, 1.5): compiles
+tl.maximum(x, y) -> int32
+i32,i32 tl.maximum(x, y): compiles
+tl.minimum(x, y) -> int32
+i32,i32 tl.minimum(x, y): compiles
+x + y -> int32
+i32,i32 x + y: compiles
+tl.where(x < x, x, y) -> int32
+i32,i32 tl.where(x < x, x, y): compiles
+x * 1.5 -> fp32
+i32,i32 x * 1.5: compiles
+tl.where(x < x, x, 1.5) -> fp32
+i32,i32 tl.where(x < x, x, 1.5): compiles
+
+== tl.store of a value whose type differs from the pointer's element type (PTX)
+fp32 into *bf16: cvt.rn.bf16.f32 | setp.eq.b32
+fp32 into *fp16: cvt.rn.f16.f32 | setp.eq.b32
+bf16 into *fp32: cvt.f32.bf16 | setp.eq.b32
+bf16 into *fp16: cvt.f32.bf16 | cvt.rn.f16.f32 | setp.eq.b32
+fp32 into *i32: cvt.rzi.s32.f32 | setp.eq.b32
+i32 into *fp32: cvt.rn.f32.s32 | setp.eq.b32
+i32 into *bf16: cvt.rn.bf16.s32 | setp.eq.b32
+fp32 into *fp8e5: cvt.rn.satfinite.e5m2x2.f32 | setp.eq.b32
+fp32 into *fp32: setp.eq.b32
+
+== fp32 arithmetic instructions with and without enable_fp_fusion
+enable_fp_fusion=True a * b + c: fma.rn.f32
+enable_fp_fusion=True c - a * b: fma.rn.f32
+enable_fp_fusion=True t = a * b; t + c: fma.rn.f32
+enable_fp_fusion=True a * b + c * c: mul.f32 fma.rn.f32
+enable_fp_fusion=True (a + b) * c: add.f32 mul.f32
+enable_fp_fusion=True a / b + c: div.full.f32 add.f32
+enable_fp_fusion=True tl.div_rn(a, b): div.rn.f32
+enable_fp_fusion=True tl.sum(a * b): mul.f32 fma.rn.f32 add.f32
+enable_fp_fusion=False a * b + c: mul.rn.f32 add.rn.f32
+enable_fp_fusion=False c - a * b: mul.rn.f32 sub.rn.f32
+enable_fp_fusion=False t = a * b; t + c: mul.rn.f32 add.rn.f32
+enable_fp_fusion=False a * b + c * c: mul.rn.f32 mul.rn.f32 add.rn.f32
+enable_fp_fusion=False (a + b) * c: add.rn.f32 mul.rn.f32
+enable_fp_fusion=False a / b + c: div.full.f32 add.rn.f32
+enable_fp_fusion=False tl.div_rn(a, b): div.rn.f32
+enable_fp_fusion=False tl.sum(a * b): mul.rn.f32 add.rn.f32 add.rn.f32
+
+== tl.sum over N fp32 lanes: warp shuffles (butterfly stride) and additions, in order
+num_warps=1 N=4: bfly(2) fadd bfly(1) fadd
+num_warps=1 N=8: bfly(4) fadd bfly(2) fadd bfly(1) fadd
+num_warps=1 N=32: bfly(16) fadd bfly(8) fadd bfly(4) fadd bfly(2) fadd bfly(1) fadd
+num_warps=1 N=64: fadd bfly(16) fadd bfly(8) fadd bfly(4) fadd bfly(2) fadd bfly(1) fadd
+num_warps=1 N=128: fadd fadd fadd bfly(16) fadd bfly(8) fadd bfly(4) fadd bfly(2) fadd bfly(1) fadd
+num_warps=1 N=256: fadd fadd fadd fadd fadd fadd fadd bfly(16) fadd bfly(8) fadd bfly(4) fadd bfly(2) fadd bfly(1) fadd
+num_warps=4 N=4: bfly(2) fadd bfly(1) fadd
+num_warps=4 N=8: bfly(4) fadd bfly(2) fadd bfly(1) fadd
+num_warps=4 N=32: bfly(16) fadd bfly(8) fadd bfly(4) fadd bfly(2) fadd bfly(1) fadd
+num_warps=4 N=64: bfly(16) fadd bfly(8) fadd bfly(4) fadd bfly(2) fadd bfly(1) fadd bfly(1) fadd shared-memory-load
+num_warps=4 N=128: bfly(16) fadd bfly(8) fadd bfly(4) fadd bfly(2) fadd bfly(1) fadd bfly(2) fadd bfly(1) fadd shared-memory-load
+num_warps=4 N=256: fadd bfly(16) fadd bfly(8) fadd bfly(4) fadd bfly(2) fadd bfly(1) fadd bfly(2) fadd bfly(1) fadd shared-memory-load
+
+== tl.dot on fp32 operands followed by `acc +=` (TTIR)
+tl.dot(a, b): %r = tt.dot %r, %r, %r, inputPrecision = tf32 : tensor<16x16xf32> * tensor<16x16xf32> -> tensor<16x16xf32>
+tl.dot(a, b, input_precision="ieee"): %r = tt.dot %r, %r, %r : tensor<16x16xf32> * tensor<16x16xf32> -> tensor<16x16xf32>
+
+== tl.fma: result type printed by the compiler, then PTX
+tl.fma -> bf16
+tl.fma(bf16, bf16, bf16): fma.rn.bf16 cvt.f32.bf16
+tl.fma -> fp16
+tl.fma(fp16, fp16, fp16): fma.rn.f16 cvt.f32.f16
+tl.fma -> fp32
+tl.fma(fp32, fp32, fp32): fma.rn.f32
+tl.fma -> fp16
+tl.fma(bf16, fp16, bf16): cvt.f32.bf16 cvt.rn.f16.f32 cvt.f32.bf16 cvt.rn.f16.f32 fma.rn.f16 cvt.f32.f16
+tl.fma -> fp32
+tl.fma(bf16, bf16, fp32): cvt.f32.bf16 cvt.f32.bf16 fma.rn.f32
+tl.fma -> fp8e5
+tl.fma(fp8e5, fp8e5, fp8e5): fails (PassManager::run failed)
+
+== tl.clamp beside the maximum-then-minimum spelling
+tl.clamp(x, y, y) -> fp32
+fp32 tl.clamp(x, y, y): max.f32 min.f32
+tl.minimum(tl.maximum(x, y), y) -> fp32
+fp32 tl.minimum(tl.maximum(x, y), y): max.f32 min.f32
+tl.clamp(x, 0.0, 1.0) -> fp32
+fp32 tl.clamp(x, 0.0, 1.0): max.f32 min.f32
+tl.minimum(tl.maximum(x, 0.0), 1.0) -> fp32
+fp32 tl.minimum(tl.maximum(x, 0.0), 1.0): max.f32 min.f32
+tl.clamp(x, y, y) -> fp16
+fp16 tl.clamp(x, y, y): max.f16 min.f16 cvt.f32.f16
+tl.minimum(tl.maximum(x, y), y) -> fp16
+fp16 tl.minimum(tl.maximum(x, y), y): max.f16 min.f16 cvt.f32.f16
+tl.clamp(x, 0.0, 1.0) -> fp32
+fp16 tl.clamp(x, 0.0, 1.0): cvt.f32.f16 max.f32 min.f32
+tl.minimum(tl.maximum(x, 0.0), 1.0) -> fp32
+fp16 tl.minimum(tl.maximum(x, 0.0), 1.0): cvt.f32.f16 max.f32 min.f32
+tl.clamp(x, y, y) -> fp32
+bf16 tl.clamp(x, y, y): cvt.f32.bf16 cvt.f32.bf16 max.f32 min.f32
+tl.minimum(tl.maximum(x, y), y) -> fp32
+bf16 tl.minimum(tl.maximum(x, y), y): cvt.f32.bf16 cvt.f32.bf16 max.f32 min.f32
+tl.clamp(x, 0.0, 1.0) -> fp32
+bf16 tl.clamp(x, 0.0, 1.0): cvt.f32.bf16 max.f32 min.f32
+tl.minimum(tl.maximum(x, 0.0), 1.0) -> fp32
+bf16 tl.minimum(tl.maximum(x, 0.0), 1.0): cvt.f32.bf16 max.f32 min.f32
+i32 tl.clamp(x, y, y): fails (Unexpected dtype int32. Only floating point clamp is support)
+tl.minimum(tl.maximum(x, y), y) -> int32
+i32 tl.minimum(tl.maximum(x, y), y): cvt.rn.f32.s32
+tl.clamp(x, 0.0, 1.0) -> fp32
+i32 tl.clamp(x, 0.0, 1.0): cvt.rn.f32.s32 max.f32 min.f32
+tl.minimum(tl.maximum(x, 0.0), 1.0) -> fp32
+i32 tl.minimum(tl.maximum(x, 0.0), 1.0): cvt.rn.f32.s32 max.f32 min.f32
+
+== shifts and complement on integers
+x << 1 -> int32
+i32 x << 1: shl.b32
+x >> 1 -> int32
+i32 x >> 1: shr.s32
+~x -> int32
+i32 ~x: not.b32
+x << y -> int32
+i32 x << y: shl.b32
+x >> y -> int32
+i32 x >> y: shr.s32
+x << 1 -> uint32
+u32 x << 1: shl.b32
+x >> 1 -> uint32
+u32 x >> 1: shr.u32
+~x -> uint32
+u32 ~x: not.b32
+x << y -> uint32
+u32 x << y: shl.b32
+x >> y -> uint32
+u32 x >> y: shr.u32
+
+== shift count: the LLVM instruction
+LLVM defines shl, ashr and lshr only for a count below the bit width; otherwise the result is poison.
+x << y -> int32
+i32 x << y: shl i32
+x >> y -> int32
+i32 x >> y: ashr i32
+x << 40 -> int32
+i32 x << 40: no shift instruction; the stored value is poison
+x >> 33 -> int32
+i32 x >> 33: no shift instruction; the stored value is poison
+x << y -> uint32
+u32 x << y: shl i32
+x >> y -> uint32
+u32 x >> y: lshr i32
+x << 40 -> uint32
+u32 x << 40: no shift instruction; the stored value is poison
+x >> 33 -> uint32
+u32 x >> 33: no shift instruction; the stored value is poison
+
+== an integer stored through a narrow floating pointer
+i8 -> bf16: cvt.s16.s8 cvt.rn.bf16.s16
+i8 -> fp16: cvt.s16.s8 cvt.rn.f16.s16
+i32 -> bf16: cvt.rn.bf16.s32
+i32 -> fp16: cvt.rn.f16.s32
+u32 -> bf16: cvt.rn.bf16.u32
+u32 -> fp16: cvt.rn.f16.u32
+i64 -> bf16: cvt.rn.bf16.s64
+i64 -> fp16: cvt.rn.f16.s64
+
+== floating `%`: result type, then PTX
+% -> fp32
+fp32 % fp32: div.rn.f32 cvt.rzi.f32.f32 neg.f32 fma.rn.f32 testp.infinite.f32 selp.f32
+% -> fp32
+bf16 % bf16: cvt.f32.bf16 cvt.f32.bf16 div.rn.f32 cvt.rzi.f32.f32 neg.f32 fma.rn.f32 testp.infinite.f32 selp.f32
+% -> fp32
+fp16 % fp16: cvt.f32.f16 cvt.f32.f16 div.rn.f32 cvt.rzi.f32.f32 neg.f32 fma.rn.f32 testp.infinite.f32 selp.f32
+% -> fp32
+bf16 % fp16: cvt.f32.bf16 cvt.f32.f16 div.rn.f32 cvt.rzi.f32.f32 neg.f32 fma.rn.f32 testp.infinite.f32 selp.f32
+% -> fp32
+bf16 % fp32: cvt.f32.bf16 div.rn.f32 cvt.rzi.f32.f32 neg.f32 fma.rn.f32 testp.infinite.f32 selp.f32
+% -> fp32
+i32 % fp32: cvt.rn.f32.s32 div.rn.f32 cvt.rzi.f32.f32 neg.f32 fma.rn.f32 testp.infinite.f32 selp.f32
+% -> fp32
+fp32 % i32: cvt.rn.f32.s32 div.rn.f32 cvt.rzi.f32.f32 neg.f32 fma.rn.f32 testp.infinite.f32 selp.f32
+% -> fp32
+u32 % fp32: cvt.rn.f32.u32 div.rn.f32 cvt.rzi.f32.f32 neg.f32 fma.rn.f32 testp.infinite.f32 selp.f32
+% -> fp32
+i32 % bf16: cvt.rn.f32.s32 cvt.f32.bf16 div.rn.f32 cvt.rzi.f32.f32 neg.f32 fma.rn.f32 testp.infinite.f32 selp.f32
+% -> int32
+i32 % i32: cvt.rn.f32.s32
+
+== integer division and remainder: the LLVM instruction
+LLVM defines sdiv, udiv, srem and urem only for a nonzero divisor; division by zero is undefined behaviour.
+i32 x // y: sdiv i32
+i32 x % y: srem i32
+i32 x // 0: no division instruction; the stored value is poison
+i32 x % 0: no division instruction; the stored value is poison
+u32 x // y: udiv i32
+u32 x % y: urem i32
+u32 x // 0: no division instruction; the stored value is poison
+u32 x % 0: no division instruction; the stored value is poison
+
+== a difference of nonnegative integers
+1 - pid -> int32
+tl.arange(0, 4) - pid -> int32
+N - 1 with N = 0 -> -1
+  1 - pid: %1 = arith.subi %c1_i32, %pid : i32
+
+== uint32 arithmetic
+u + v, u - v, u * v, u // v, u % v, u << 3, u >> 3, u - 1, tl.where(u < v, u, v):
+  %0 = arith.addi %u, %v : i32
+  %1 = arith.subi %u, %v : i32
+  %2 = arith.muli %u, %v : i32
+  %3 = arith.divui %u, %v : i32
+  %4 = arith.remui %u, %v : i32
+  %5 = arith.shli %u, %c3_i32 : i32
+  %6 = arith.shrui %u, %c3_i32 : i32
+  %7 = arith.subi %u, %c1_i32 : i32
+  %8 = arith.cmpi ult, %u, %v : i32
+  %9 = arith.select %8, %u, %v : i32
+
+== Python float beside an fp64 tensor
+x * 0.1, tl.where(c, x, 0.1), tl.maximum(x, 0.1), tl.minimum(0.1, x), x > 0.1:
+  %cst = arith.constant 0.10000000149011612 : f64
+  %cst_0 = arith.constant 1.000000e-01 : f64
+  %0 = arith.mulf %x, %cst_0 : f64
+  %2 = arith.select %1, %x, %cst_0 : f64
+  %3 = arith.maxnumf %x, %cst : f64
+  %4 = arith.minnumf %x, %cst : f64
+  %5 = arith.cmpf ogt, %x, %cst : f64
+
+== a tl.static_range index in Python float arithmetic
+fp32 tensor, j = 3, with j * 0.1 as factor, addend, divisor, bound and branch:
+  %cst = arith.constant 3.000000e-01 : f32
+  %x_0 = arith.mulf %x, %cst : f32
+  %x_1 = arith.addf %x_0, %cst : f32
+  %x_2 = arith.divf %x_1, %cst : f32
+  %x_3 = arith.cmpf ogt, %x_2, %cst : f32
+bf16 tensor, j = 3, with j * 0.1 as factor, addend, divisor, bound and branch:
+  %cst = arith.constant 3.007810e-01 : bf16
+  %cst_0 = arith.constant 3.000000e-01 : f32
+  %x_1 = arith.mulf %x, %cst : bf16
+  %x_2 = arith.addf %x_1, %cst : bf16
+  %x_3 = arith.extf %x_2 : bf16 to f32
+  %x_4 = arith.divf %x_3, %cst_0 : f32
+  %x_5 = arith.cmpf ogt, %x_4, %cst_0 : f32
+  %0 = arith.truncf %x_6 : f32 to bf16
+fp64 tensor, j = 3, with j * 0.1 as factor, addend, divisor, bound and branch:
+  %x = arith.constant 0.30000001192092896 : f64
+  %cst = arith.constant 0.30000000000000004 : f64
+  %x_1 = arith.mulf %x_0, %cst : f64
+  %x_2 = arith.addf %x_1, %cst : f64
+  %x_3 = arith.divf %x_2, %cst : f64
+  %x_4 = arith.cmpf ogt, %x_3, %x : f64
+fp32 tensor, j = 16777217, with j + 0.5 and j / 3:
+  %cst = arith.constant 5592405.5 : f32
+  %cst_0 = arith.constant 0x4B800001 : f32
+tl.full([2], j * 0.1, dtype=...) into fp32:
+  %cst = arith.constant dense<3.000000e-01> : tensor<2xf32>
+tl.full([2], j * 0.1, dtype=...) into bf16:
+  %cst = arith.constant dense<3.007810e-01> : tensor<2xbf16>
+tl.full([2], j * 0.1, dtype=...) into fp64:
+  %cst = arith.constant dense<0.30000000000000004> : tensor<2xf64>
+tl.store(O, j * 0.1) and tl.store(O, tl.cast(j * 0.1, ...)) into fp32:
+  %cst = arith.constant 3.000000e-01 : f32
+tl.store(O, j * 0.1) and tl.store(O, tl.cast(j * 0.1, ...)) into bf16:
+  %cst = arith.constant 3.000000e-01 : f32
+  %0 = arith.truncf %cst : f32 to bf16
+tl.store(O, j * 0.1) and tl.store(O, tl.cast(j * 0.1, ...)) into fp64:
+  %cst = arith.constant 0.30000001192092896 : f64
+
+== loop index beside a Python float
+range:
+  %cst = arith.constant 1.000000e-01 : f32
+  %acc = scf.for %j = %c1_i32 to %c3_i32 step %c1_i32 iter_args(%acc_0 = %x) -> (f32)  : i32 {
+  %acc_1 = arith.sitofp %j : i32 to f32
+  %acc_2 = arith.mulf %acc_1, %cst : f32
+  %acc_3 = arith.mulf %x, %acc_2 : f32
+tl.static_range:
+  %cst = arith.constant 2.000000e-01 : f32
+  %cst_0 = arith.constant 1.000000e-01 : f32
+  %acc = arith.mulf %x, %cst_0 : f32
+  %acc_2 = arith.mulf %x, %cst : f32
+tl.program_id, tl.num_programs and a copy of a range index:
+  %cst = arith.constant 1.000000e-01 : f32
+  %p = tt.get_program_id x : i32
+  %q = tt.get_num_programs x : i32
+  %acc = arith.sitofp %p : i32 to f32
+  %acc_2 = arith.sitofp %q : i32 to f32
+  %acc_8 = arith.sitofp %j : i32 to f32
+
+== Python float beside a narrow tensor
+a literal just above a midpoint of the narrow type; rounded directly it is the upper
+neighbour, through fp32 it is the midpoint and rounds to even (1.0, folded away)
+1.00390626 * bf16: no constant and no multiplication (the factor is 1.0)
+1.0039072036743164 * bf16: %cst = arith.constant 1.007810e+00 : bf16
+1.00048829 * fp16: no constant and no multiplication (the factor is 1.0)
+1.0004892349243164 * fp16: %cst = arith.constant 1.000980e+00 : f16
+
+== Python arithmetic on literals
+fp32 of the double 0.1 * 0.3 is 0.029999999329447746; the fp32 product of the two
+fp32 constants is 0.030000001192092896
+fp32: x * (0.1 + 0.7) fp32: arith.constant 8.000000e-01 : f32
+fp32: x * (1 / 3) fp32: arith.constant 0.333333343 : f32
+fp32: x + 0.1 * 0.3 fp32: arith.constant 3.000000e-02 : f32
+bf16: x * (0.1 + 0.7) bf16: arith.constant 8.007810e-01 : bf16
+bf16: x * (1 / 3) bf16: arith.constant 3.339840e-01 : bf16
+bf16: x + 0.1 * 0.3 bf16: arith.constant 3.002930e-02 : bf16
+tl.full([4], 1.00390626, dtype=tl.bfloat16): arith.constant dense<1.000000e+00> : tensor<4xbf16>
+
+== comparison of a narrow tensor
+bf16 y: tl.where(y > 0.3, y, 0.3) bf16: arith.constant 3.007810e-01 : bf16; arith.constant 3.000000e-01 : f32; arith.cmpf ogt, %r_0, %cst : f32
+bf16 y: tl.where(y > x, y, 0.3) bf16: arith.constant 3.007810e-01 : bf16; arith.cmpf ogt, %r_1, %r_0 : f32
+bf16 y: tl.where(y > 0, y, 0.3) bf16: arith.constant 0.000000e+00 : f32; arith.constant 3.007810e-01 : bf16; arith.cmpf ogt, %r_1, %r : f32
+bf16 y: tl.maximum(y, 0.3) fp32: arith.constant 3.000000e-01 : f32; arith.maxnumf %r_0, %r : f32
+
+== Python float converted to bf16 in other positions
+each is an fp32 constant 1.00390625, converted to bf16 afterwards (1.0)
+tl.load(..., other=1.00390626): arith.constant 1.00390625 : f32; arith.truncf %y : f32 to bf16
+tl.cast(1.00390626, tl.bfloat16): arith.constant 1.00390625 : f32; arith.truncf %y : f32 to bf16
+tl.store(p, 1.00390626): arith.constant 1.00390625 : f32; arith.truncf %cst : f32 to bf16
+fp64 x * (9007199254740993 * 1.0): arith.constant 0x4340000000000000 : f64  (2^53)
+
+== constants beside a narrow tensor
+C is a constexpr float 0.3, y is bf16
+y * C bf16: arith.constant 3.007810e-01 : bf16
+C + y bf16: arith.constant 3.007810e-01 : bf16
+y / C fp32: arith.constant 3.000000e-01 : f32; arith.divf %r, %cst : f32; arith.truncf %r_0 : f32 to bf16
+tl.where(y > C, y, C) bf16: arith.constant 3.007810e-01 : bf16; arith.constant 3.000000e-01 : f32; arith.cmpf ogt, %r_0, %cst : f32
+tl.maximum(y, C) fp32: arith.constant 3.000000e-01 : f32; arith.maxnumf %r_0, %r : f32; arith.truncf %r_1 : f32 to bf16
+y + tl.cast(C, tl.bfloat16) bf16: arith.constant 3.000000e-01 : f32; arith.truncf %r : f32 to bf16
+
+== fp8 constants
+tl.full([2], 1.5, dtype=tl.float8e5): compiles; source IR: arith.constant 1.500000e+00 : f32; arith.truncf %v : f32 to f8E5M2
+tl.full([2], 1.3, dtype=tl.float8e5): does not compile; source IR: arith.constant 1.300000e+00 : f32; arith.truncf %v : f32 to f8E5M2
+tl.full([2], 1.125, dtype=tl.float8e5): does not compile; source IR: arith.constant 1.125000e+00 : f32; arith.truncf %v : f32 to f8E5M2
+tl.full([2], 464.0, dtype=tl.float8e5): does not compile; source IR: arith.constant 4.640000e+02 : f32; arith.truncf %v : f32 to f8E5M2
+tl.full([2], 57344.0, dtype=tl.float8e5): compiles; source IR: arith.constant 5.734400e+04 : f32; arith.truncf %v : f32 to f8E5M2
+tl.full([2], 0.0, dtype=tl.float8e5): compiles; source IR: arith.constant 0.000000e+00 : f8E5M2; arith.constant dense<0.000000e+00> : tensor<2xf8E5M2>
+tl.load(..., other=1.5): compiles; source IR: arith.constant 1.500000e+00 : f32; arith.constant dense<1.500000e+00> : tensor<2xf32>; tt.fp_to_fp %v_5, rounding 
+tl.cast(1.5, tl.float8e5): compiles; source IR: arith.constant 1.500000e+00 : f32; tt.fp_to_fp %v, rounding 
+tl.store(p, 1.5): compiles; source IR: arith.constant 1.500000e+00 : f32; arith.constant dense<1.500000e+00> : tensor<2xf32>; tt.fp_to_fp %cst, rounding 
+
+== square roots
+tl.sqrt(fp32): sqrt.approx.ftz.f32
+tl.sqrt_rn(fp32): sqrt.rn.f32
+tl.sqrt(bf16): fails (Expected dtype ['fp32', 'fp64'] but got bf16)
+tl.sqrt_rn(bf16): fails (Expected dtype ['fp32'] but got bf16)
+tl.sqrt(fp16): fails (Expected dtype ['fp32', 'fp64'] but got fp16)
+tl.sqrt_rn(fp16): fails (Expected dtype ['fp32'] but got fp16)
+
+== floor and ceil
+tl.floor(fp32): cvt.rmi.ftz.f32.f32
+tl.ceil(fp32): cvt.rpi.ftz.f32.f32
+tl.floor(bf16): fails (Expected dtype ['fp32', 'fp64'] but got bf16)
+tl.ceil(bf16): fails (Expected dtype ['fp32', 'fp64'] but got bf16)
+tl.floor(fp16): fails (Expected dtype ['fp32', 'fp64'] but got fp16)
+tl.ceil(fp16): fails (Expected dtype ['fp32', 'fp64'] but got fp16)
+
+== int32 beside uint32
+i + u -> uint32
+i - u -> uint32
+u - u -> uint32
+tl.maximum(i, u) -> uint32
+tl.where(i < u, i, u) -> uint32
+-u -> uint32
+i // u: fails (TypeError('Cannot use /, #, or % with triton.language.int32 )
+i % u: fails (TypeError('Cannot use /, #, or % with triton.language.int32 )
+
+== reductions: result type (printed by the compiler)
+fp16: tl.max(x, axis=0) -> fp32
+fp16: tl.min(x, axis=0) -> fp32
+fp16: tl.sum(x, axis=0) -> fp16
+fp16: tl.argmax(x, axis=0) -> int32
+fp16: tl.max(x, axis=0) * x -> fp32
+bf16: tl.max(x, axis=0) -> fp32
+bf16: tl.min(x, axis=0) -> fp32
+bf16: tl.sum(x, axis=0) -> bf16
+bf16: tl.argmax(x, axis=0) -> int32
+bf16: tl.max(x, axis=0) * x -> fp32
+fp32: tl.max(x, axis=0) -> fp32
+fp32: tl.min(x, axis=0) -> fp32
+fp32: tl.sum(x, axis=0) -> fp32
+fp32: tl.argmax(x, axis=0) -> int32
+fp32: tl.max(x, axis=0) * x -> fp32
+i32: tl.max(x, axis=0) -> int32
+i32: tl.min(x, axis=0) -> int32
+i32: tl.sum(x, axis=0) -> int32
+i32: tl.argmax(x, axis=0) -> int32
+i32: tl.max(x, axis=0) * x -> int32
+i8: tl.max(x, axis=0) -> int32
+i8: tl.min(x, axis=0) -> int32
+i8: tl.sum(x, axis=0) -> int32
+i8: tl.argmax(x, axis=0) -> int32
+i8: tl.max(x, axis=0) * x -> int32
+u8: tl.max(x, axis=0) -> int32
+u8: tl.min(x, axis=0) -> int32
+u8: tl.sum(x, axis=0) -> uint32
+u8: tl.argmax(x, axis=0) -> int32
+u8: tl.max(x, axis=0) * x -> int32
+
+== negative literals, Bool products and inline loads: result type
+pid + -1 -> int32
+pid * -1 -> int32
+tl.maximum(pid, -1) -> int32
+pid > -1 -> int1
+tl.where(pid > 2, pid, -1) -> int32
+(pid > 1) * 0.1 -> fp32
+(pid > 1) * 2 -> int32
+tl.load(U) + 1 -> uint32
+tl.load(U) + -1: fails (ValueError('Cannot perform a binary operation between an unsigned tensor and a negative sc)
+tl.load(U) > -1 -> int1
+tl.maximum(tl.load(U), -1) -> uint32
+tl.where(pid > 0, tl.load(U), -1): fails (Cannot perform a binary operation between an unsigned tensor and a negative scalar. Perfor)
+tl.load(L) + 1 -> int64
+tl.load(L).to(tl.float32) -> fp32
+tl.load(U) - tl.load(U + 1) -> uint32
+
+== uint32 beside a negative literal: comparison and extremum (source IR)
+u > -1 -> int1
+    arith.constant -1 : i32 | arith.cmpi ugt
+u == -1 -> int1
+    arith.constant -1 : i32 | arith.cmpi eq
+tl.maximum(u, -1) -> uint32
+    arith.constant -1 : i32 | arith.maxui
+tl.minimum(-2, u) -> uint32
+    arith.constant -2 : i32 | arith.minui
+(u > 1) * 2 -> int32
+    arith.constant 1 : i32 | arith.cmpi ugt | arith.constant 2 : i32 | arith.cmpi sle | arith.cmpi sge
+
+== an integer beside a float: comparison, extremum, where, math (source IR)
+i < 2.5 -> int1
+    arith.constant 2.500000e+00 : f32 | arith.sitofp | arith.cmpf olt
+pid < 2.5 -> int1
+    arith.constant 2.500000e+00 : f32 | arith.sitofp | arith.cmpf olt
+i == 2.5 -> int1
+    arith.constant 2.500000e+00 : f32 | arith.sitofp | arith.cmpf oeq
+i < x -> int1
+    arith.sitofp | arith.cmpf olt
+tl.clamp(i, 0, 5): fails (Unexpected dtype int32. Only floating point clamp is supported)
+tl.maximum(i, 2.5) -> fp32
+    arith.constant 2.500000e+00 : f32 | arith.sitofp | arith.maxnumf
+tl.where(i > 0, i, 0.5) -> fp32
+    arith.cmpi sgt | arith.constant 5.000000e-01 : f32 | arith.sitofp | arith.select
+tl.sqrt(i): fails (Expected dtype ['fp32', 'fp64'] but got int32)
+tl.exp(i): fails (Expected dtype ['fp32', 'fp64'] but got int32)
+
+== range loops: index after the loop, zero step, changed bound, negative step (source IR)
+  index after:
+    %c0_i32 = arith.constant 0 : i32
+    %3 = ub.poison : i32
+    scf.for %j_0 = %0 to %1 step %2  : i32 {
+    %5 = arith.sitofp %3 : i32 to f32
+  step:
+    %c0_i32 = arith.constant 0 : i32
+    %c0_i32_0 = arith.constant 0 : i32
+    %3 = ub.poison : i32
+    scf.for %j = %0 to %1 step %2  : i32 {
+  bound changes:
+    %c0_i32 = arith.constant 0 : i32
+    %3 = ub.poison : i32
+    %n_0 = scf.for %j = %0 to %1 step %2 iter_args(%n_1 = %n) -> (i32)  : i32 {
+  negative:
+    %c0_i32 = arith.constant 0 : i32
+    %3 = ub.poison : i32
+    scf.for %arg2 = %0 to %1 step %2  : i32 {
+    %4 = arith.subi %1, %arg2 : i32
+
+== a variable assigned under a runtime if: accepted or rejected
+  one branch only: rejected: NameError('a is not defined')
+  redefined in branch: rejected: AssertionError('initial value for `a` is of type fp32[], but the then block redefines it as fp16[]')
+  fp16 and fp32: rejected: AssertionError('Mismatched type for a between then block (fp16) and else block (fp32)')
+  tensor and scalar: rejected: AssertionError("Mismatched type for a between then block (<['4'], fp32>) and else block (fp32)")
+  same type: accepted
+
+== a variable carried through a loop: accepted or rejected
+  fp32 into fp16: rejected: AssertionError('Loop-carried variable a has initial type fp16 but is re-assigned to fp32 in loop! Please make sure that the type s
+  tensor into scalar: rejected: AssertionError("Loop-carried variable a has initial type fp32 but is re-assigned to <['4'], fp32> in loop! Please make sure that t
+  float into int literal: rejected: AssertionError('Loop-carried variable a has initial type int32 but is re-assigned to fp32 in loop! Please make sure that the type 
+  first assigned in loop: rejected: NameError('a is not defined')
+  static_range changes type: accepted
+  same type: accepted
+
+== a numeric scalar as an if condition (source IR)
+  float: arith.cmpf une
+  integer: arith.cmpi ne
+  tensor: rejected: Boolean value of Tensor with more than one value is ambiguous
+
+== uint32 reductions: the combine operation and the extension of the result (source IR)
+  sum: arith.extui %r | arith.addi %a, %b : i32
+  max: arith.extui %r | arith.maxui
+  min: arith.extui %r | arith.minui
+
+== unsigned widths: the integer instructions and the conversion of the result (source IR)
+  w + 1: addi i64 | uitofp i64
+  w + u: addi i64 | uitofp i64
+  w + i: addi i64 | uitofp i64
+  w > -1: cmpi ugt i64 | uitofp i1
+  tl.maximum(w, -1): maxui i64 | uitofp i64
+  b + 1: addi i64 | cmpi sle i64 | cmpi sge i64 | addi i8 | uitofp i8
+  b - 1: subi i64 | cmpi sle i64 | cmpi sge i64 | subi i8 | uitofp i8
+  b * b: muli i64 | cmpi sle i64 | cmpi sge i64 | muli i8 | uitofp i8
+  -b: subi i64 | cmpi sle i64 | cmpi sge i64 | subi i8 | uitofp i8
+  ~b: xori i8 | uitofp i8
+  b << 1: shli i8 | uitofp i8
+  b << u: shli i32 | uitofp i32
+  b + u: addi i64 | cmpi sle i64 | cmpi sge i64 | addi i32 | uitofp i32
+  b + i: addi i64 | cmpi sle i64 | cmpi sge i64 | addi i32 | sitofp i32
+  b + N: addi i64 | cmpi sle i64 | cmpi sge i64 | addi i8 | uitofp i8
+  h + b: addi i64 | cmpi sle i64 | cmpi sge i64 | addi i16 | uitofp i16
+  b > -1: cmpi sgt i32 | uitofp i1
+  tl.maximum(b, 1): maxsi i32 | sitofp i32
+  tl.where(u > 1, b, 1): cmpi ugt i32 | select i8 | uitofp i8
+  tl.where(u > 1, b, i): cmpi ugt i32 | select i32 | sitofp i32
+  tl.sum(bs, axis=0): uitofp i32 | addi i64 | cmpi sle i64 | cmpi sge i64 | addi i32
+  tl.max(bs, axis=0): sitofp i32 | maxsi i32
+  tl.sum(ws, axis=0): uitofp i64 | addi i64
+  tl.max(ws, axis=0): uitofp i64 | maxui i64
+  b + 300: rejected: ValueError('Scalar 300 is out of range for type uint8')
+  b + -1: rejected: ValueError('Cannot perform a binary operation between an unsigned tensor and a negative scalar. Perform a explicit cast 
+
+== a Python integer beside an integer tensor: accepted or rejected
+  b + 255: accepted
+  b + 256: rejected: ValueError('Scalar 256 is out of range for type uint8')
+  b * 256: rejected: ValueError('Scalar 256 is out of range for type uint8')
+  b // 300: rejected: ValueError('Scalar 300 is out of range for type uint8')
+  b & 300: rejected: ValueError('Scalar 300 is out of range for type uint8')
+  b << 300: rejected: ValueError('Scalar 300 is out of range for type uint8')
+  300 + b: rejected: ValueError('Scalar 300 is out of range for type uint8')
+  b + -1: rejected: ValueError('Cannot perform a binary operation between an unsigned tensor and a negative scalar. Perform a expl
+  u + -1: rejected: ValueError('Cannot perform a binary operation between an unsigned tensor and a negative scalar. Perform a expl
+  u + 4294967295: accepted
+  u + 4294967296: rejected: ValueError('Scalar 4294967296 is out of range for type uint32')
+  tl.where(u > 1, b, 256): rejected: Scalar 256 is out of range for type uint8
+  b == 300: accepted
+  tl.maximum(b, 300): accepted
+  u < -1: accepted
+  i + 2147483647: accepted
+  i + 2147483648: rejected: ValueError('Scalar 2147483648 is out of range for type int32')
+  c + 200: rejected: ValueError('Scalar 200 is out of range for type int8')
+  c + -129: rejected: ValueError('Scalar -129 is out of range for type int8')
+
+== a variable assigned a literal, then assigned under control flow
+  int then float in if: rejected: AssertionError('initial value for `a` is of type int32[], but the then block redefines it as fp32[]')
+  int then int tensor in if: accepted, carried type ['i32']
+  int then int literal in if: accepted, carried type ['i32']
+  int then float literal in if: rejected: AssertionError('initial value for `a` is of type int32[], but the then block redefines it as fp32[]')
+  float literal then float tensor in if: accepted, carried type ['f32']
+  float literal then int tensor in if: rejected: AssertionError('initial value for `a` is of type fp32[], but the then block redefines it as int32[]')
+  int then float in loop: rejected: AssertionError('Loop-carried variable a has initial type int32 but is re-assigned to fp32 in loop! Please make
+  int then += float in loop: rejected: AssertionError('Loop-carried variable a has initial type int32 but is re-assigned to fp32 in loop! Please make
+  int then += int tensor in loop: accepted, carried type ['i32']
+  int then += 1 in loop: accepted, carried type ['i32']
+  float lit then += float in loop: accepted, carried type ['f32']
+  float lit then += int tensor in loop: accepted, carried type ['f32']
+  int then += float static: accepted, carried type []
+  int then int in both: accepted, carried type ['i32']
+  int vs float lit in both: rejected: AssertionError('Mismatched type for a between then block (int32) and else block (fp32)')
+  int lit vs float tensor in both: rejected: AssertionError('Mismatched type for a between then block (int32) and else block (fp32)')
+
+== tl.static_range is unrolled: types may change and names stay defined
+  int tensor times float: accepted: sitofp mulf mulf mulf
+  first assigned in body, read after: accepted: addf addf addf
+  index read after: accepted: addf
+  zero iterations, read after: rejected: NameError('a is not defined')
+  shape change: accepted: addf addf addf
+  float to int: accepted: fptosi sitofp
+
+== Bool (i1) operands: the instructions after the two comparisons (source IR)
+  c + d: extui i1 | extui i1 | andi i1 | addi i1 | uitofp i1
+  c - d: extui i1 | extui i1 | andi i1 | subi i1 | uitofp i1
+  c * d: extui i1 | extui i1 | andi i1 | muli i1 | uitofp i1
+  -c: extui i1 | extui i1 | andi i1 | subi i1 | uitofp i1
+  c < d: cmpi ult i1 | uitofp i1
+  c == d: cmpi eq i1 | uitofp i1
+  c + 1: extui i1 | andi i1 | addi i32 | sitofp i32
+  c + 1.5: uitofp i1 | addf f32
+  c * i: extui i1 | andi i1 | muli i32 | sitofp i32
+  c * x: uitofp i1 | mulf f32
+  c * 2.0: uitofp i1 | mulf f32
+  c / d: uitofp i1 | uitofp i1 | divf f32
+  i.to(tl.int1): cmpi ne i32 | uitofp i1
+  x.to(tl.int1): cmpf une f32 | uitofp i1
+  c.to(tl.float32): uitofp i1
+  c.to(tl.int32): extui i1 | sitofp i32
+
+== a counter read after its loop: `while` against a `range` loop of the same shape (source IR)
+  while i < n: ...; i += 1: scf.while; the value read after the loop is the counter
+  for i in range(i, n): ...; i += 1: scf.for; the value read after the loop is ub.poison
+
+== a signed tensor beside an unsigned one: conversions and instructions (source IR)
+  i32 beside u32
+    s + u: bitcast i32 to i32 | extui i32 to i64 | extui i32 to i64 | addi i64 | cmpi sle i64
+    u - s: bitcast i32 to i32 | extui i32 to i64 | extui i32 to i64 | subi i64 | cmpi sle i64
+    s * u: bitcast i32 to i32 | extui i32 to i64 | extui i32 to i64 | muli i64 | cmpi sle i64
+    s // u: rejected: TypeError('Cannot use /, #, or % with triton.language.int32 and triton.language.uint32 because they 
+    s % u: rejected: TypeError('Cannot use /, #, or % with triton.language.int32 and triton.language.uint32 because they 
+    s / u: rejected: TypeError('Cannot use /, #, or % with triton.language.int32 and triton.language.uint32 because they 
+    s < u: bitcast i32 to i32 | cmpi ult i32 | extui i1 to i64
+    s == u: bitcast i32 to i32 | cmpi eq i32 | extui i1 to i64
+    s & u: bitcast i32 to i32 | andi i32 | extui i32 to i64
+    s >> u: bitcast i32 to i32 | shrsi i32 | extui i32 to i64
+    u >> s: bitcast i32 to i32 | shrui i32 | extui i32 to i64
+    s << u: bitcast i32 to i32 | shli i32 | extui i32 to i64
+    tl.maximum(s, u): bitcast i32 to i32 | maxui i32 | extui i32 to i64
+    tl.where(s > 0, s, u): cmpi sgt i32 | bitcast i32 to i32 | select i32 | extui i32 to i64
+  i32 beside u64
+    s + u: extsi i32 to i64 | addi i64 | bitcast i64 to i64
+    u - s: extsi i32 to i64 | subi i64 | bitcast i64 to i64
+    s * u: extsi i32 to i64 | muli i64 | bitcast i64 to i64
+    s // u: rejected: TypeError('Cannot use /, #, or % with triton.language.int32 and triton.language.uint64 because they 
+    s % u: rejected: TypeError('Cannot use /, #, or % with triton.language.int32 and triton.language.uint64 because they 
+    s / u: rejected: TypeError('Cannot use /, #, or % with triton.language.int32 and triton.language.uint64 because they 
+    s < u: extsi i32 to i64 | cmpi ult i64 | extui i1 to i64
+    s == u: extsi i32 to i64 | cmpi eq i64 | extui i1 to i64
+    s & u: extsi i32 to i64 | andi i64 | bitcast i64 to i64
+    s >> u: extsi i32 to i64 | shrsi i64 | bitcast i64 to i64
+    u >> s: extsi i32 to i64 | shrui i64 | bitcast i64 to i64
+    s << u: extsi i32 to i64 | shli i64 | bitcast i64 to i64
+    tl.maximum(s, u): extsi i32 to i64 | maxui i64 | bitcast i64 to i64
+    tl.where(s > 0, s, u): cmpi sgt i32 | extsi i32 to i64 | select i64 | bitcast i64 to i64
+  i8 beside u32
+    s + u: extsi i8 to i32 | extui i32 to i64 | extui i32 to i64 | addi i64 | cmpi sle i64
+    u - s: extsi i8 to i32 | extui i32 to i64 | extui i32 to i64 | subi i64 | cmpi sle i64
+    s * u: extsi i8 to i32 | extui i32 to i64 | extui i32 to i64 | muli i64 | cmpi sle i64
+    s // u: rejected: TypeError('Cannot use /, #, or % with triton.language.int8 and triton.language.uint32 because they h
+    s % u: rejected: TypeError('Cannot use /, #, or % with triton.language.int8 and triton.language.uint32 because they h
+    s / u: rejected: TypeError('Cannot use /, #, or % with triton.language.int8 and triton.language.uint32 because they h
+    s < u: extsi i8 to i32 | cmpi ult i32 | extui i1 to i64
+    s == u: extsi i8 to i32 | cmpi eq i32 | extui i1 to i64
+    s & u: extsi i8 to i32 | andi i32 | extui i32 to i64
+    s >> u: extsi i8 to i32 | shrsi i32 | extui i32 to i64
+    u >> s: extsi i8 to i32 | shrui i32 | extui i32 to i64
+    s << u: extsi i8 to i32 | shli i32 | extui i32 to i64
+    tl.maximum(s, u): extsi i8 to i32 | maxui i32 | extui i32 to i64
+    tl.where(s > 0, s, u): extsi i8 to i32 | cmpi sgt i32 | extsi i8 to i32 | select i32 | extui i32 to i64
+  i64 beside u32
+    s + u: extui i32 to i64 | addi i64
+    u - s: extui i32 to i64 | subi i64
+    s * u: extui i32 to i64 | muli i64
+    s // u: rejected: TypeError('Cannot use /, #, or % with triton.language.int64 and triton.language.uint32 because they 
+    s % u: rejected: TypeError('Cannot use /, #, or % with triton.language.int64 and triton.language.uint32 because they 
+    s / u: rejected: TypeError('Cannot use /, #, or % with triton.language.int64 and triton.language.uint32 because they 
+    s < u: extui i32 to i64 | cmpi slt i64 | extui i1 to i64
+    s == u: extui i32 to i64 | cmpi eq i64 | extui i1 to i64
+    s & u: extui i32 to i64 | andi i64
+    s >> u: extui i32 to i64 | shrsi i64
+    u >> s: extui i32 to i64 | shrui i64
+    s << u: extui i32 to i64 | shli i64
+    tl.maximum(s, u): extui i32 to i64 | maxsi i64
+    tl.where(s > 0, s, u): extsi i32 to i64 | cmpi sgt i64 | extui i32 to i64 | select i64
+  i64 beside u64
+    s + u: bitcast i64 to i64 | addi i64 | bitcast i64 to i64
+    u - s: bitcast i64 to i64 | subi i64 | bitcast i64 to i64
+    s * u: bitcast i64 to i64 | muli i64 | bitcast i64 to i64
+    s // u: rejected: TypeError('Cannot use /, #, or % with triton.language.int64 and triton.language.uint64 because they 
+    s % u: rejected: TypeError('Cannot use /, #, or % with triton.language.int64 and triton.language.uint64 because they 
+    s / u: rejected: TypeError('Cannot use /, #, or % with triton.language.int64 and triton.language.uint64 because they 
+    s < u: bitcast i64 to i64 | cmpi ult i64 | extui i1 to i64
+    s == u: bitcast i64 to i64 | cmpi eq i64 | extui i1 to i64
+    s & u: bitcast i64 to i64 | andi i64 | bitcast i64 to i64
+    s >> u: bitcast i64 to i64 | shrsi i64 | bitcast i64 to i64
+    u >> s: bitcast i64 to i64 | shrui i64 | bitcast i64 to i64
+    s << u: bitcast i64 to i64 | shli i64 | bitcast i64 to i64
+    tl.maximum(s, u): bitcast i64 to i64 | maxui i64 | bitcast i64 to i64
+    tl.where(s > 0, s, u): extsi i32 to i64 | cmpi sgt i64 | bitcast i64 to i64 | select i64 | bitcast i64 to i64
+  i32 beside u8
+    s + u: extui i8 to i32 | extsi i32 to i64 | extsi i32 to i64 | addi i64 | cmpi sle i64
+    u - s: extui i8 to i32 | extsi i32 to i64 | extsi i32 to i64 | subi i64 | cmpi sle i64
+    s * u: extui i8 to i32 | extsi i32 to i64 | extsi i32 to i64 | muli i64 | cmpi sle i64
+    s // u: rejected: TypeError('Cannot use /, #, or % with triton.language.int32 and triton.language.uint8 because they h
+    s % u: rejected: TypeError('Cannot use /, #, or % with triton.language.int32 and triton.language.uint8 because they h
+    s / u: rejected: TypeError('Cannot use /, #, or % with triton.language.int32 and triton.language.uint8 because they h
+    s < u: extui i8 to i32 | cmpi slt i32 | extui i1 to i64
+    s == u: extui i8 to i32 | cmpi eq i32 | extui i1 to i64
+    s & u: extui i8 to i32 | andi i32 | extsi i32 to i64
+    s >> u: extui i8 to i32 | shrsi i32 | extsi i32 to i64
+    u >> s: extui i8 to i32 | shrui i32 | extsi i32 to i64
+    s << u: extui i8 to i32 | shli i32 | extsi i32 to i64
+    tl.maximum(s, u): extui i8 to i32 | maxsi i32 | extsi i32 to i64
+    tl.where(s > 0, s, u): cmpi sgt i32 | extui i8 to i32 | select i32 | extsi i32 to i64
+
+== an integer literal variable carried through an `if` (source IR)
+  a = 1; if c: a = i, i is i32: accepted, the merged value is i32
+  a = 1; if c: a = i, i is i8: rejected: AssertionError('initial value for `a` is of type int32[], but the then block redefines it as int8[]')
+  a = 1; if c: a = i, i is i64: rejected: AssertionError('initial value for `a` is of type int32[], but the then block redefines it as int64[]')
+  a = 1; if c: a = i, i is u32: rejected: AssertionError('initial value for `a` is of type int32[], but the then block redefines it as uint32[]')
+  a = i; if c: a = 1, i is i32: accepted, the merged value is i32
+  a = i; if c: a = 1, i is i8: rejected: AssertionError('initial value for `a` is of type int8[], but the then block redefines it as int32[]')
+  a = i; if c: a = 1, i is i64: rejected: AssertionError('initial value for `a` is of type int64[], but the then block redefines it as int32[]')
+  a = i; if c: a = 1, i is u32: rejected: AssertionError('initial value for `a` is of type uint32[], but the then block redefines it as int32[]')
+  a = 1; if c: a = 2; r = a + i: addi i32 | sitofp i32
+  a = 1; if c: a = 2; r = a / 2: sitofp i32 | sitofp i32 | divf f32
+  a = 1; if c: a = 2; r = a + x: sitofp i32 | addf f32
+
+== an update of a variable, by its type (source IR, before the store converts)
+  i32: a += 1: addi i32
+  i32: a = a + 1: addi i32
+  i32: a *= 3: muli i32
+  i32: a += 1.5: sitofp i32 | addf f32
+  i32: a /= 2: sitofp i32 | sitofp i32 | divf f32
+  i32: a = a / (2): sitofp i32 | sitofp i32 | divf f32
+  u8: a += 1: addi i8
+  u8: a = a + 1: addi i8
+  u8: a *= 3: muli i8
+  u8: a += 1.5: uitofp i8 | addf f32
+  u8: a /= 2: uitofp i8 | uitofp i8 | divf f32
+  u8: a = a / (2): uitofp i8 | uitofp i8 | divf f32
+  u32: a += 1: addi i32
+  u32: a = a + 1: addi i32
+  u32: a *= 3: muli i32
+  u32: a += 1.5: uitofp i32 | addf f32
+  u32: a /= 2: uitofp i32 | uitofp i32 | divf f32
+  u32: a = a / (2): uitofp i32 | uitofp i32 | divf f32
+  bf16: a += 1: addf bf16
+  bf16: a = a + 1: addf bf16
+  bf16: a *= 3: mulf bf16
+  bf16: a += 1.5: addf bf16
+  bf16: a /= 2: extf bf16 | divf f32
+  bf16: a = a / (2): extf bf16 | divf f32
+
+== Bool beside an unsigned value, `True`/`False`, and Bool maximum and reductions (source IR)
+  c + u: extui i1 to i8 | andi i1 | addi i8
+  u * c: extui i1 to i8 | andi i1 | muli i8
+  tl.max(cs, axis=0): extui 4xi1 to 4xi3 | maxsi i32
+  i + True: andi i1 | addi i32
+  u + True: andi i1 | addi i8
+  c + True: andi i1 | addi i1
+  c & True: andi i1
+  i * False: andi i1 | muli i32
+  tl.where(c, True, False): select i1
+  c == True: cmpi eq i1
+  tl.maximum(c, d): maxui i1
+  tl.minimum(c, d): minui i1
+  c // d: divui i1
+  c // i: rejected: TypeError('Cannot use /, #, or % with triton.language.int1 and triton.language.int32 because they have di
+
+== `tl.full` with an integer type and a fill value outside its range (source IR)
+  300 into uint8: the constant is 44 : i8
+  70000 into uint16: the constant is 4464 : i16
+  200 into int8: the constant is -56 : i8
+  3000000000 into int32: the constant is -1294967296 : i32
+  -1 into uint8: rejected (CompilationError)
+  1.5 into uint8: rejected (CompilationError)
+
+== `a = 1`, then a branch assigns a program index (source IR)
+  a = pid: accepted, the joined value is i32
+  a = pid + 1: accepted, the joined value is i32
+  a = n (an int32 argument): accepted, the joined value is i32
+
+== a load inside a stored value or `other`, integer `other`, and `tl.arange` lengths (source IR)
+  store fp32 <- int32 load + 1: load 4x*i32 | addi 4xi64 | addi 4xi32 | sitofp 4xi32 to 4xf32
+  store fp32 <- bf16 load * 2.0: load 4x*bf16 | mulf 4xbf16 | extf 4xbf16 to 4xf32
+  store bf16 <- int32 load: load 4x*i32 | sitofp 4xi32 to 4xbf16
+  other = bf16 load, fp32 storage: load 4x*bf16 | extf 4xbf16 to 4xf32 | load 4x*f32
+  other = int32 load, fp32 storage: load 4x*i32 | sitofp 4xi32 to 4xf32 | load 4x*f32
+  other = 300, uint8 storage: trunci 4xi32 to 4xi8 | load 4x*i8
+  other = -1, uint8 storage: trunci 4xi32 to 4xi8 | load 4x*i8
+  other without mask: rejected: `other` cannot be provided without `mask`
+  arange(0, 3): rejected: arange's range must be a power of 2
+  arange(0, 6): rejected: arange's range must be a power of 2
+  arange(2, 6): make_range i32, start = 2 : i32} 
+  arange(4, 4): rejected: arange's end argument must be greater than the start argument
+
+== tl.dot operands: types and inner dimension (source IR, CUDA)
+  bf16 x bf16: accepted, result tensor<16x16xf32>
+  bf16 x fp32: rejected: Both operands must be same dtype. Got bf16 and fp32
+  int32 x int32: rejected: Unsupported lhs dtype int32
+  fp32 x fp32, inner dimension 8: rejected: Input shapes should have M >= 1, N >= 1 and K >= 16
+  int8 x int8, inner dimension 16: rejected: Input shapes should have M >= 1, N >= 1 and K >= 32
+
+== Python-level forms: integer extremum with a literal, conditional expression, `return` (source IR)
+  tl.minimum(i, 3): accepted: minsi i32
+  min(i, 3): accepted: minsi i32
+  tl.maximum(i, 0.5): accepted: sitofp i32 to f32 | maxnumf f32
+  x if i > 0 else x * 2: accepted: mulf 4xf32
+  x if i > 0 else o: rejected: AssertionError("Ternary expression with dynamic condition has inconsistent types <['4'], f
+  0 < i < 5: rejected: simultaneous multiple comparison is not supported
+  return inside a for loop: rejected: Cannot have `return` statements inside `while` or `for` statements in triton.
+  return under if: accepted: 
+
+== arithmetic after an operation that only moves or accumulates elements (source IR)
+  tl.flip(t, 0) on fp32: q = r + 1.0 is addf 4xf32
+  tl.flip(t, 0) on bf16: q = r + 1.0 is addf 4xbf16
+  tl.sort(t) on fp32: q = r + 1.0 is addf 4xf32
+  tl.sort(t) on bf16: q = r + 1.0 is addf 4xbf16
+  tl.cumsum(t, 0) on fp32: q = r + 1.0 is addf 4xf32
+  tl.cumsum(t, 0) on bf16: q = r + 1.0 is addf 4xf32
+  tl.cumprod(t, 0) on fp32: q = r + 1.0 is addf 4xf32
+  tl.cumprod(t, 0) on bf16: q = r + 1.0 is addf 4xf32
+  tl.join(t, x) on fp32: q = r + 1.0 is addf 4x2xf32
+  tl.join(t, x) on bf16: q = r + 1.0 is addf 4x2xbf16
+  tl.trans(m) on fp32: q = r + 1.0 is addf 4x4xf32
+  tl.trans(m) on bf16: q = r + 1.0 is addf 4x4xbf16
+  tl.permute(m, (1, 0)) on fp32: q = r + 1.0 is addf 4x4xf32
+  tl.permute(m, (1, 0)) on bf16: q = r + 1.0 is addf 4x4xbf16
+  tl.broadcast_to(t[None, :], (4, 4)) on fp32: q = r + 1.0 is addf 4x4xf32
+  tl.broadcast_to(t[None, :], (4, 4)) on bf16: q = r + 1.0 is addf 4x4xbf16
+  tl.ravel(m) on fp32: q = r + 1.0 is addf 16xf32
+  tl.ravel(m) on bf16: q = r + 1.0 is addf 16xbf16
+  tl.zeros_like(t) on fp32: q = r + 1.0 is addf 4xf32
+  tl.zeros_like(t) on bf16: q = r + 1.0 is addf 4xbf16
+  tl.reshape(m, (16,)) on fp32: q = r + 1.0 is addf 16xf32
+  tl.reshape(m, (16,)) on bf16: q = r + 1.0 is addf 16xbf16
+
+== a variable assigned a Python float (source IR)
+  r = 0.1; r * 2.5: r is arith.constant 1.000000e-01 : f32; then arith.mulf %r, %q_2 : f32
+  r = 0.1; r * 3: r is arith.constant 1.000000e-01 : f32; then arith.mulf %r, %q_2 : f32
+  r = 0.1; i * r: r is arith.constant 1.000000e-01 : f32; then arith.sitofp %i : i32 to f32 | arith.mulf %q, %r : f32
+  r = 0.1; h * r: r is arith.constant 1.000000e-01 : f32; then arith.extf %h_1 : tensor<4xbf16> to tensor<4xf32> | arith.mulf %q, %q_2 : tensor<4xf32>
+  h * 0.1: r is -; then arith.mulf %h_1, %q_3 : tensor<4xbf16>
+  r = 0.0; loop r = r + 1.5; r + 1.0: r is arith.constant 0.000000e+00 : f32; then arith.addf %r_5, %r_7 : f32 | arith.addf %r_2, %q_3 : f32
+  r = 17.0 if i > 0 else 19.0; r * 2.5: r is arith.constant 0 : i32; then arith.mulf %r_3, %q_4 : f32
+
+== a variable assigned an integer literal (source IR)
+  a = 1; u + a: a is arith.constant 1 : i32; then arith.extui %u_5 : 4xi8 to 4xi32 | arith.addi %q_7, %q_8 : 4xi64 | arith.addi %q, %q_6 : 4xi32
+  u + 1: a is -; then arith.extui %u_5 : 4xi8 to 4xi64 | arith.extui %q_7 : 4xi8 to 4xi64 | arith.addi %q_8, %q_9 : 4xi64 | arith.addi %u_5, %q_7 : 4xi8
+  a = 300; u + a: a is arith.constant 300 : i32; then arith.extui %u_5 : 4xi8 to 4xi32 | arith.addi %q_7, %q_8 : 4xi64 | arith.addi %q, %q_6 : 4xi32
+  a = 3; h * a: a is arith.constant 3 : i32; then arith.extf %h_3 : 4xbf16 to 4xf32 | arith.sitofp %a : i32 to f32 | arith.mulf %q, %q_7 : 4xf32
+  h * 3: a is -; then arith.mulf %h_3, %q_7 : 4xbf16
+  a = 3; a * 2.5: a is arith.constant 3 : i32; then arith.sitofp %a : i32 to f32 | arith.mulf %q_6, %q_7 : f32
+  a = 3; a / 7: a is arith.constant 3 : i32; then arith.sitofp %a : i32 to f32 | arith.sitofp %q_6 : i32 to f32 | arith.divf %q_7, %q_8 : f32
+  a = 3; x * a: a is arith.constant 3 : i32; then arith.sitofp %a : i32 to f32 | arith.mulf %x_1, %q_6 : 4xf32
+  a = 4; tl.arange(0, a): rejected: arange's arguments must be of type tl.constexpr
+
+== a bf16 or fp16 tensor beside an integer tensor (source IR)
+  f + v: bf16 beside i32: computed in f32; bf16 beside u8: computed in f32; fp16 beside i32: computed in f16; fp16 beside u8: computed in f16
+  f * v: bf16 beside i32: computed in f32; bf16 beside u8: computed in f32; fp16 beside i32: computed in f16; fp16 beside u8: computed in f16
+  f / v: bf16 beside i32: computed in f32; bf16 beside u8: computed in f32; fp16 beside i32: computed in f32; fp16 beside u8: computed in f32
+  f % v: bf16 beside i32: computed in f32; bf16 beside u8: computed in f32; fp16 beside i32: computed in f32; fp16 beside u8: computed in f32
+  f < v: bf16 beside i32: computed in f32; bf16 beside u8: computed in f32; fp16 beside i32: computed in f16; fp16 beside u8: computed in f16
+  tl.maximum(f, v): bf16 beside i32: computed in f32; bf16 beside u8: computed in f32; fp16 beside i32: computed in f16; fp16 beside u8: computed in f16
+
+== atomics: the operand is converted to the element type (source IR)
+  tl.atomic_add(X + o, i): sitofp; atomic_rmw fadd on f32
+  tl.atomic_add(X + o, h): extf; atomic_rmw fadd on f32
+  tl.atomic_add(H + o, x): truncf; atomic_rmw fadd on bf16
+  tl.atomic_add(H + o, 1.5): truncf; atomic_rmw fadd on bf16
+  tl.atomic_add(I + o, 1): no conversion; atomic_rmw add on i32
+  tl.atomic_add(I + o, 1.5): fptosi; atomic_rmw add on i32
+  tl.atomic_add(I + o, x): fptosi; atomic_rmw add on i32
+  tl.atomic_xchg(I + o, 1.5): fptosi; atomic_rmw exch on i32
+
+== atomics: element types (source IR)
+  tl.atomic_add: fp32: fadd, fp16: fadd, bf16: fadd, fp64: fadd, i8: rejected, i16: rejected, i32: add, i64: add, u8: rejected, u16: rejected, u32: add, u64: add, i1: rejected
+  tl.atomic_max: fp32: max, fp16: rejected, bf16: rejected, fp64: max, i8: rejected, i16: rejected, i32: max, i64: max, u8: rejected, u16: rejected, u32: umax, u64: umax, i1: rejected
+  tl.atomic_min: fp32: min, fp16: rejected, bf16: rejected, fp64: min, i8: rejected, i16: rejected, i32: min, i64: min, u8: rejected, u16: rejected, u32: umin, u64: umin, i1: rejected
+  tl.atomic_xor: fp32: xor, fp16: rejected, bf16: rejected, fp64: xor, i8: rejected, i16: rejected, i32: xor, i64: xor, u8: rejected, u16: rejected, u32: xor, u64: xor, i1: rejected
+  tl.atomic_xchg: fp32: exch, fp16: rejected, bf16: rejected, fp64: exch, i8: rejected, i16: rejected, i32: exch, i64: exch, u8: rejected, u16: rejected, u32: exch, u64: exch, i1: rejected
+
+== arithmetic on integer literals, and assigned floats outside the fp32 range (source IR)
+  q = h * (1 + 2): constants 3 i32, 3.000000e+00 bf16; mulf on bf16
+  r = 2 * 3; q = h * r: constants 6 i32; mulf on f32
+  r = -7 // 2; q = x + r: constants -4 i32; addf on f32
+  r = 1e-45; q = x * r: constants 9.9999999999999998E-46 f64; mulf on f64
+  r = 3e-39; q = x * r: constants 3.000000e-39 f64; mulf on f64
+  r = 1e40; q = x * r: constants 1.000000e+40 f64; mulf on f64
+  r = 2e38; q = x * r: constants 2.000000e+38 f32; mulf on f32
+  q = x * 1e40: constants 1.000000e+40 f64, 0x7F800000 f32; mulf on f32
+  static_range: r = j * 0.1; q = x * r: constants 1.000000e-01 f32; mulf on f32
+  static_range: q = h * (j + 1): constants 2 i32, 2.000000e+00 bf16; mulf on bf16
+
+== math function names
+tanh: tl=False tl.math=False libdevice=True
+tan: tl=False tl.math=False libdevice=True
+atan: tl=False tl.math=False libdevice=True
+cosh: tl=False tl.math=False libdevice=True
+sinh: tl=False tl.math=False libdevice=True
+exp: tl=True tl.math=True libdevice=True
+log: tl=True tl.math=True libdevice=True
+sqrt: tl=True tl.math=True libdevice=True
+rsqrt: tl=True tl.math=True libdevice=True
+sin: tl=True tl.math=True libdevice=True
+cos: tl=True tl.math=True libdevice=True
+erf: tl=True tl.math=True libdevice=True

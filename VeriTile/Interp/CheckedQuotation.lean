@@ -7,14 +7,21 @@ open VeriTile.Triton
 
 /-- The complete row-reversal expression, including the scalar broadcast and the same arange width. -/
 def reversedIndices (width : Nat) : Op .nat [width] :=
-  .sub .nat .scalarL (.sub .nat .nil (.constNat width) (.constNat 1)) (.arange width)
+  let last := Op.natRequire (.ge .nat .nil (.constNat width) (.constNat 1))
+    (.sub .nat .nil (.constNat width) (.constNat 1))
+  .natRequire (.ge .nat .scalarL last (.arange width))
+    (.sub .nat .scalarL last (.arange width))
 
-/-- Exactness on each active lane. At width zero there is no lane with an observable index. -/
-theorem reversedIndices_exact (width : Nat) (s : BlockState) :
+/-- Exactness on each active lane. The scalar guard requires a positive width. -/
+theorem reversedIndices_exact (width : Nat) (positive : 0 < width) (s : BlockState) :
     ∃ values, evalOp (reversedIndices width) s = some values ∧
       ∀ i : Fin width, (values.data (i, PUnit.unit) : Int) = (width : Int) - 1 - i.val := by
   refine ⟨⟨fun i => width - 1 - i.1.val⟩, ?_, ?_⟩
-  · simp [reversedIndices, Tile.bop, NumericDType.sub]
+  · have h : 1 ≤ width := positive
+    have lanes : ∀ (a : Fin width) (b : TileIndex []), (a, b) ∈ TileShape.allIndices [width] →
+        a.val ≤ width - 1 := fun a _ _ => by omega
+    simp [reversedIndices, evalOp.eq_def, Tile.bop, NumericDType.sub, h]
+    exact lanes
   · intro i
     have := i.isLt
     change ((width - 1 - i.val : Nat) : Int) = _
@@ -37,6 +44,14 @@ open Lean Meta Elab Term
 /-- Return true only when the complete subtree matches the proved active-lane rule.
 All other subtractions must have a known non-natural dtype. -/
 private def checkSub (node : Expr) (evidence : IO.Ref (Array Expr)) : TermElabM Bool := do
+  -- Match the entire guarded tree before descending into either copy of the inner subtraction.
+  if node.isAppOf ``Op.natRequire then
+    let value ← whnf node.getAppArgs.back!
+    if value.isAppOf ``Op.sub then
+      let rhs ← whnf value.getAppArgs.back!
+      if rhs.isAppOf ``Op.arange then
+        let exact ← mkAppM ``reversedIndices #[rhs.getAppArgs.back!]
+        if ← isDefEq node exact then return true
   unless node.isAppOfArity ``Op.sub 8 do return false
   let args := node.getAppArgs
   let dtype ← whnf args[0]!
@@ -46,9 +61,6 @@ private def checkSub (node : Expr) (evidence : IO.Ref (Array Expr)) : TermElabM 
     throwError "checked_base_triton: cannot determine the subtraction dtype"
   unless typeName == ``TileDType.nat do return false
   let right ← whnf args.back!
-  if right.isAppOf ``Op.arange then
-    let exact ← mkAppM ``reversedIndices #[right.getAppArgs.back!]
-    if ← isDefEq node exact then return true
   let left ← whnf args[6]!
   if left.isAppOf ``Op.constNat && right.isAppOf ``Op.constNat then
     let order ← mkAppM ``LE.le #[right.getAppArgs.back!, left.getAppArgs.back!]

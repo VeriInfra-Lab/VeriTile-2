@@ -125,12 +125,14 @@ private theorem run_header (h : Ready b width t outs ev.state)
         -Tile.scalar_eta, Tile.scalar])]
     change stepPrefixCode _ s1 = some s7
     rw [stepPrefixCode_assign (v := Tile.scalar ((t / 32 : Nat) : Int)) (by
-      simp [s1, BlockState.setReg, h.tiles, evalOp, quotOp, Tile.bop, Tile.cop, Tile.select,
+      simp [s1, BlockState.setReg, h.tiles, evalOp, quotOp, ComparableDType.ne,
+        TileShape.allIndices, Broadcast.leftIndex, Broadcast.rightIndex, Tile.bop, Tile.cop, Tile.select,
         NumericDType.add, NumericDType.sub, ComparableDType.lt, IntegralDType.floorDiv,
         -Tile.scalar_eta, Tile.scalar])]
     change stepPrefixCode _ s2 = some s7
     rw [stepPrefixCode_assign (v := Tile.scalar (0 : Int)) (by
-      simp [s2, s1, BlockState.setReg, h.tiles, evalOp, remOp, quotOp, Tile.bop, Tile.cop,
+      simp [s2, s1, BlockState.setReg, h.tiles, evalOp, remOp, quotOp, ComparableDType.ne,
+        TileShape.allIndices, Broadcast.leftIndex, Broadcast.rightIndex, Tile.bop, Tile.cop,
         Tile.select, NumericDType.add, NumericDType.mul, NumericDType.sub,
         ComparableDType.lt, IntegralDType.floorDiv, -Tile.scalar_eta, Tile.scalar])]
     change stepPrefixCode _ s3 = some s7

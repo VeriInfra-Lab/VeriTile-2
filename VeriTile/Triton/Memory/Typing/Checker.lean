@@ -391,6 +391,7 @@ def Op.check (ctx : CheckCtx) : Op dtype shape → Except CheckError Unit
   | .log2 a => a.check ctx
   | .sigmoid a => a.check ctx
   | .sqrt a => a.check ctx
+  | .sqrtRN a => a.check ctx
   | .rsqrt a => a.check ctx
   | .libdeviceRsqrt a => a.check ctx
   | .tanh a => a.check ctx
@@ -418,10 +419,13 @@ def Op.check (ctx : CheckCtx) : Op dtype shape → Except CheckError Unit
   | .libdevicePowi _ a b => a.check ctx *> b.check ctx
   | .where c a b => c.check ctx *> a.check ctx *> b.check ctx
   | .ite c a b => c.check ctx *> a.check ctx *> b.check ctx
+  | .natRequire c a => c.check ctx *> a.check ctx
+  | .intRequire c a => c.check ctx *> a.check ctx
   | .reduceMin _ _ a => a.check ctx
   | .reduceMax _ _ a => a.check ctx
   | .reduceMaxNat _ _ a => a.check ctx
   | .reduceMaxInt _ _ a => a.check ctx
+  | .reduceSumInt _ _ a => a.check ctx
   | .reduceSum _ _ a => a.check ctx
   | .reduceSumBool _ _ a => a.check ctx
   | .reduceSumTyped _ _ _ a => a.check ctx

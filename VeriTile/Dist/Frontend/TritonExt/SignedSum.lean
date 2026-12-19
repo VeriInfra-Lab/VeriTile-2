@@ -121,6 +121,8 @@ private def fold (dst : Ident) (source extent : Operand) (scan : Bool) : Rewrite
   let lane ← fresh "vt_sum_lane"
   let scalar ← fresh "vt_sum_value"
   let offs ← fresh "vt_sum_offsets"
+  -- The fill has the mathematical Int carrier. Keep the explicit int32 wrap on
+  -- every addition, then forget its storage tag at the loop join (no extra Op).
   let init ← if scan then `(tritonStmt| $dst:ident = tl.full([$extent:tritonExpr], 0, dtype=tl.int32))
     else `(tritonStmt| $dst:ident = tl.full([], 0, dtype=tl.int32))
   let term ← if scan then `(tritonExpr| tl.where($offs:ident >= $lane:ident, $scalar:ident, 0))
@@ -129,7 +131,7 @@ private def fold (dst : Ident) (source extent : Operand) (scan : Bool) : Rewrite
     ← `(tritonStmt| $offs:ident = tl.arange(0, $extent:tritonExpr)), init,
     ← `(tritonStmt| for $lane:ident in range(0, $extent:tritonExpr) {
       $scalar:ident = tl.max(tl.where($offs:ident == $lane:ident, $input:ident, -2147483648), axis=0)
-      $dst:ident = tl.cast($dst:ident + $term:tritonExpr, tl.int32) })]
+      $dst:ident = tl.cast(tl.cast($dst:ident + $term:tritonExpr, tl.int32), tl.int64) })]
 
 private def reduction? (e : Operand) : Option (Bool × Operand) :=
   match e with

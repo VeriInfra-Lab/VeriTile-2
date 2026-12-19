@@ -551,11 +551,11 @@ One launch of the wrapper's per-segment loop: segment `batch = 1` (tokens 2..4,
 adapter 0), the wrapper's 32 x 32 x 16 tiles, FP32 input and output, FP16
 weights and int64 metadata. Rows outside the segment keep their values. -/
 
-def sgmvExpandSlice (N K xm xk l0 lk ln cm cn slice batch BM BN BK : Nat) (even add cast : Bool) :
+def sgmvExpandSlice (N K xm xk l0 lk ln cm cn slice batch BM BN BK : Nat) (even add : Bool) :
     ComputeKernel :=
   VeriTile.Bench.Repairs.SgmvExpandSlice.Pasted.originalKernel .fp32 .half .single .w64 .w64 .w64
     "input_ptr" "lora_ptr" "out_ptr" "b_seq_start_loc" "seq_lens" "lora_indices"
-    N K xm xk l0 lk ln cm cn slice batch BM BN BK even add cast
+    N K xm xk l0 lk ln cm cn slice batch BM BN BK even add
 
 reflect_kernel sgmvExpandSlice
 
@@ -575,7 +575,6 @@ private def sgmvExpandSliceEntry := launchEntry sgmvExpandSliceLaunch [1]
     | [N, K, xm, xk, l0, lk, ln, cm, cn, slice, batch] =>
       sgmvExpandSlice.mirror N K xm xk l0 lk ln cm cn slice batch (nat s.constants "BLOCK_M")
         (nat s.constants "BLOCK_N") (nat s.constants "BLOCK_K") (flag s "EVEN_K") (flag s "ADD_INPUTS")
-        (flag s "CAST_TYPE")
     | _ => .mk [] [] []
 
 /-! ### matmul_tma

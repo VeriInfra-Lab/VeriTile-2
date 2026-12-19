@@ -73,13 +73,13 @@ theorem q10 : stepStmts (nodeCode chunkNodes 6) (g9 X) = some (withCtl (h10 X) "
 theorem q11 : stepStmts (cBindPeer 0) (withCtl (h10 X) "8_0_12" 0 2) = some (g11 X) := by
   fin_cases r <;> exact run_sound (by rfl')
 theorem q12 : stepStmts (nodeCode peerNodes 0) (g11 X) = some (withSite3 (h12 X) 0) := by
-  fin_cases r <;> exact simpleStmts_sound (by rfl')
+  fin_cases r <;> apply simpleStmts_sound <;> kernel_rfl
 theorem q13 : stepStmts (cSite3Res r 0) (withSite3 (h12 X) 0) = some (g13 r X) := by
   fin_cases r <;> exact run_sound (by rfl')
 theorem q14 : stepStmts (nodeCode peerNodes 2) (g13 r X) = some (g14 r X) := by fin_cases r <;> exact run_sound (by rfl')
 theorem q15 : stepStmts (cBindPeer 1) (g14 r X) = some (g15 r X) := by fin_cases r <;> exact run_sound (by rfl')
 theorem q16 : stepStmts (nodeCode peerNodes 0) (g15 r X) = some (withSite3 (h16 r X) 1) := by
-  fin_cases r <;> exact simpleStmts_sound (by rfl')
+  fin_cases r <;> apply simpleStmts_sound <;> kernel_rfl
 theorem q17 : stepStmts (cSite3Res r 1) (withSite3 (h16 r X) 1) = some (g17 r X) := by
   fin_cases r <;> exact run_sound (by rfl')
 theorem q18 : stepStmts (nodeCode peerNodes 2) (g17 r X) = some (g18 r X) := by fin_cases r <;> exact run_sound (by rfl')
@@ -115,13 +115,13 @@ local notation "X" => mixA r m₀ m₁
 set_option maxHeartbeats 4000000 in
 theorem preG_sum0 : ((preStore (g13 r X)).regs .fp16 [1, 1] "reduced_topk").map (·.data idx11) =
     some (NumericDType.fp16.add (inputAt m₁ 0) (inputAt m₁ 1)) := by
-  fin_cases r <;> exact add_congr (by rfl') (by rfl') (by rfl')
+  fin_cases r <;> kernel_rfl
 
 -- The loads of the second block read through the first block's store.
 set_option maxHeartbeats 40000000 in
 theorem preG_sum1 : ((preStore (g17 r X)).regs .fp16 [1, 1] "reduced_topk").map (·.data idx11) =
     some (NumericDType.fp16.add (inputAt m₁ 2) (inputAt m₁ 3)) := by
-  fin_cases r <;> exact add_congr (by rfl') (by rfl') (by rfl')
+  fin_cases r <;> kernel_rfl
 
 set_option maxHeartbeats 2000000 in
 theorem preG_mask :
