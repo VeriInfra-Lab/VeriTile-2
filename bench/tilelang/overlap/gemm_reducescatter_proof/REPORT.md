@@ -31,10 +31,12 @@ phase. There is no fairness or physical termination claim.
 
 `two_rank_run` exhibits completed runs with inner dimension one, different
 rank contributions (one and two) and both outputs changing from minus seven
-to three. `shared_counter_scope` uses the signed `scopeConsistent` check on
-a cross-rank release ADD and acquire wait. GPU scope fails and system scope
-passes. This mutant changes the sharing of T4's local counter. A scope check
-alone proves neither that a wait fires nor that publication is complete.
+to three. `shared_counter_scope` moves rank 0's local T4 counter to rank 1
+so that both ranks update the same word. It lowers both ADDs with
+`Mem.lower .tileScale71e7145 .atomAdd "gpu" "release"`. The signed
+`scopeConsistent` check rejects the cross-rank reliance. Both events are
+release-only updates, so the second one also lacks an acquire. This
+example does not isolate scope as the only reason for rejection.
 
 ## Limit of correspondence
 

@@ -21,17 +21,24 @@ noncomputable section
 
 variable {n k : Nat}
 
-/-- Device-scope release ADD on a shared counter and acquire on the next rank.
-The original T4 counters are local. This is the cross-rank mutant. -/
-def sharedCounter (scope : Scope) : ScopeReliance :=
-  let count : Addr := ⟨.global 0, ⟨"counter"⟩, 0⟩
-  ⟨⟨.global 0, ⟨"C"⟩, 0⟩,
-    (.rank 0, .bump ⟨.word count, .add, 1, .atomic scope .release⟩),
-    (.rank 1, .wait (.word count) .eq 1 (.atomic scope .acquire))⟩
+open VeriTile.TileLang.Scale
+
+/-- Move rank 0's T4 counter to rank 1, where both CTAs now update it.
+Both issue the original GPU release ADD. Neither performs an acquire. -/
+def sharedCounter : Option ScopeReliance := do
+  let count : Addr := ⟨.global 1, ⟨"counter"⟩, 0⟩
+  let update := fun (r : Rank) => Mem.lower .tileScale71e7145 .atomAdd "gpu" "release"
+    { issuer := .rank r, cells := [count], src := [], dst := [], word := count }
+  let some (.lanes [[writer]]) := update 0 | none
+  let some (.lanes [[reader]]) := update 1 | none
+  return ⟨⟨.global 0, ⟨"C"⟩, 0⟩, (.rank 0, writer), (.rank 1, reader)⟩
 
 theorem shared_counter_scope :
-    scopeConsistent .ownRank [sharedCounter .gpu] = Bool.false ∧
-    scopeConsistent .ownRank [sharedCounter .sys] = Bool.true := by decide
+    let p : Addr := ⟨.global 1, ⟨"counter"⟩, 0⟩
+    let add := Event.access .update p (.atomic .gpu .release)
+    sharedCounter = some ⟨⟨.global 0, ⟨"C"⟩, 0⟩, (.rank 0, add), (.rank 1, add)⟩ ∧
+    sharedCounter.map (fun r => scopeConsistent .ownRank [r]) = some Bool.false :=
+  ⟨rfl, by decide⟩
 
 private theorem reachable {j : Job} (ind : Independent j) {m cs f}
     (run : Run j.launch (j.launch.initial m) cs f) : Inv j m f := by
