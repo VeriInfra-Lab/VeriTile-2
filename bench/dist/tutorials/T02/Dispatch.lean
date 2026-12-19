@@ -1,4 +1,5 @@
 import bench.dist.tutorials.T02.Correct
+import bench.dist.tutorials.T02.Proofs.Completion
 
 namespace VeriTile.Bench.T02.RouteB.Dispatch
 open VeriTile.Dist VeriTile.Triton
@@ -126,17 +127,17 @@ private theorem program_repaired (w : CellWrites) :
   · funext a
     exact start_repaired
 
-/-- The original two-rank host starts all four physical CTAs. -/
-theorem original_start (w : CellWrites) (r p : Fin 2) :
-    (launch 2 width 2 w).start (.cta ⟨r,[p]⟩) = some (some (r,p)) := by
-  simp [launch, encoding, program, start, raw, r.isLt, p.isLt]
+/-- The original host dispatch uses the raw rank and PID pair at positive rank counts. -/
+theorem original_start (w : CellWrites) (r p : Fin n) :
+    (program n width n w (raw n)).start (.cta ⟨r,[p]⟩) = some (some (r,p)) := by
+  simp [program, start, raw, r.isLt, p.isLt]
 
 /-- Each original CTA reads its own label from the same pinned quotation. -/
-theorem original_next (w : CellWrites) (s : DistState) (r p : Fin 2) :
-    ((launch 2 width 2 w).program (.cta ⟨r,[p]⟩)).next (some (r,p)) s =
-      .emitGroup ⟨.cta ⟨r,[p]⟩,.initiate (transfer r ((r.val+p.val+1)%2) width),.noValue⟩ []
+theorem original_next (w : CellWrites) (s : DistState) (r p : Fin n) :
+    ((program n width n w (raw n)).program (.cta ⟨r,[p]⟩)).next (some (r,p)) s =
+      .emitGroup ⟨.cta ⟨r,[p]⟩,.initiate (transfer r ((r.val+p.val+1)%n) width),.noValue⟩ []
         (fun _ => none) := by
-  simp [launch, encoding, program, next, raw, source_trace 2 r p width 2 r.isLt, p.isLt]
+  simp [program, next, raw, source_trace n r p width n r.isLt, p.isLt]
 
 theorem original_finish (w : CellWrites) (a : Agent) (s : DistState) :
     ((launch 2 width 2 w).program a).next none s = .finish := by rfl
@@ -165,6 +166,17 @@ theorem repaired_implementsAll_completes (w : CellWrites) (s : DistState)
     (implementsAll_completes w s x inputs)
 
 #axiomsClean repaired_implementsAll_completes
+
+/-- UNSIGNED (#1735). The source dispatch at the repaired host bound can finish
+from every reachable prefix, at every rank count and width. -/
+theorem repaired_canCompleteFromEveryPrefix (w : CellWrites) (s : DistState) (n width : Nat) :
+    CanCompleteFromEveryPrefix (launch n width (n-1) w) s := by
+  apply of_repaired_source w n width (fun _ l => CanCompleteFromEveryPrefix l s)
+  rw [sourceLaunch_eq]
+  exact launch_canCompleteFromEveryPrefix w s n width
+
+#axiomsClean repaired_canCompleteFromEveryPrefix
+#print_trust_assumptions repaired_canCompleteFromEveryPrefix
 
 theorem repaired_drf (w : CellWrites) (s : DistState) (n width : Nat) :
     DRF (launch n width (n-1) w) s :=
