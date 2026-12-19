@@ -8,7 +8,7 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 Proves the required `#196` acceptance negative control (*"a scope downgraded from system to device
 fails the scope-consistency check"*) at BOTH the static S5 level and the dynamic S4 execution level,
-plus two additional protocol negative controls:
+plus one additional protocol negative control:
 
 1. **Static S5 scope-consistency failure (`ts_scope_downgrade_fails_scopeCheck`):**
    Downgrading cross-rank `symm_ready` from `.sys` to `.gpu` (on both sides, publisher only, or
@@ -24,10 +24,6 @@ plus two additional protocol negative controls:
    Starting with stale `flagAddr 0 = 1` (violating D4/TileScale's repaired host reset order) lets
    `tsCons 0` scatter stale GEMM values before any producer runs and reaches a 4-step `DataRace`
    on `gemmAddr 0 0 0 0`.
-4. **Additional negative control (`ts_unrepaired_counter_not_drf`):**
-   Downgrading producer `T.atom_add` from `.acqRel` to `.release` (`prodRepair := false`) yields a
-   9-step reachable `DataRace` on `gemmAddr 0 0 0 0` between `tsProd 0 0`'s GEMM store and
-   `tsCons 0`'s top-k scatter load.
 -/
 
 namespace VeriTile.Bench.TileScale.MoeReduceRS.Proof
