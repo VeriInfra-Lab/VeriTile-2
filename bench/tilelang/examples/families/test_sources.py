@@ -34,6 +34,27 @@ def compare(py_source, lean, names):
 
 
 class Families(unittest.TestCase):
+    def test_bindings(self):
+        sys.path.insert(0, str(HERE))
+        from check_bindings import PORTS, check
+        lean = (HERE / "Bindings.lean").read_text()
+        self.assertEqual({task for task, _ in PORTS.values()}, set(TASKS))
+        changes = {
+            "add": (("xs i + ys i", "xs i - ys i"), ("i < n → t.cell", "i ≤ n → t.cell")),
+            "softmax": (("xs i + ms i", "xs i - ms i"), ("runSoftmax xs (some ms)", "runSoftmax xs none")),
+            "product": (("a row j *", "a row j +"), ("x (i*k+j)", "x (j*k+i)")),
+            "transpose": (("xs row col", "xs col row"), ("c.val*m+r.val", "r.val*d+c.val")),
+            "attention": (("qs (m/128)", "qs (m/64)"), ("d : Fin 96", "d : Fin 64")),
+            "rotation": (("-sn else sn", "sn else sn"), ("2*h ≤ i", "2*h < i")),
+        }
+        for name, mutations in changes.items():
+            with self.subTest(name=name):
+                check(name, lean)
+                for old, new in mutations:
+                    self.assertIn(old, lean)
+                    with self.assertRaisesRegex(ValueError, name):
+                        check(name, lean.replace(old, new, 1))
+
     def test_roster(self):
         with (ROOT / "experiments/interp_gpu/specs/ASSIGNMENT.tsv").open() as handle:
             assignments = list(csv.DictReader(handle, delimiter="\t"))

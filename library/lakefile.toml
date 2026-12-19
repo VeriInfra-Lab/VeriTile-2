@@ -1186,5 +1186,9 @@ name = "TileLangElementwiseExamples"
 globs = ["bench.tilelang.examples.elementwise.+"]
 
 [[lean_lib]]
+name = "TileLangFamilyExamples"
+globs = ["bench.tilelang.examples.families.+"]
+
+[[lean_lib]]
 name = "TileLangFusedMoE"
 globs = ["bench.tilelang.fusedmoe.+"]

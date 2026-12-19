@@ -5,7 +5,7 @@ agree for all six original entrypoints. The assignment has 183 rows. The
 comparison kernels are outside [#233](https://github.com/VeriInfra-Lab/VeriTile-2/issues/233).
 The independent contract references below are from
 [VeriTileBench at 39f6669cd](https://github.com/VeriInfra-Lab/VeriTileBench/tree/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g),
-inspected 2026-12-19. They are reference targets, not checked imports.
+inspected 2026-12-19. See the [binding report](REPORT.md) for the checked restatements and gaps.
 
 ## What the statements cover
 
