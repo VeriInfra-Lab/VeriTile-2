@@ -39,7 +39,8 @@ def operand : Nat → Op d sh → Bool
   | n+1, .full _ a | n+1, .castNatToInt a | n+1, .castIntToNat a => operand n a
   | n+1, .ptrAdd _ a b | n+1, .add _ _ a b | n+1, .sub _ _ a b | n+1, .mul _ _ a b
   | n+1, .floorDiv _ _ a b | n+1, .lt _ _ a b | n+1, .eq _ _ a b | n+1, .mod _ _ a b
-  | n+1, .bitXor _ a b | n+1, .le _ _ a b => operand n a && operand n b
+  | n+1, .bitXor _ a b | n+1, .le _ _ a b | n+1, .ne _ _ a b
+  | n+1, .natRequire a b | n+1, .intRequire a b => operand n a && operand n b
   | n+1, .where c a b | n+1, .ite c a b => operand n c && operand n a && operand n b
   | _+1, .makeBlockPtr .. => Bool.true
   | n+1, .makeBlockPtrDynMetadata _ base _ _ strides offsets => operand n base && strides.all (operand n) && offsets.all (operand n)

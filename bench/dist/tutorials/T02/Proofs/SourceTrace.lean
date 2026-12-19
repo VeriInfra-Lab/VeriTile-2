@@ -34,14 +34,21 @@ private def site : CallSite := match yes 0 with
 private theorem yesNodes (b : Nat) : yes b = [.code bodyCode, .site site] := by rfl
 private def lhs : Op .int [] := .add .int .nil
   (.add .int .nil (.ref .int [] "local_rank") (.castNatToInt (.ref .nat [] "pid"))) (.constInt 1)
-private def peerOp : Op .int [] := .tritonMod .int .nil lhs (.ref .int [] "world_size")
+private def worldDivisor : Op .int [] :=
+  .intRequire (.ne .int .nil (.ref .int [] "world_size") (.constInt 0)) (.ref .int [] "world_size")
+private def peerOp : Op .int [] := .tritonMod .int .nil lhs worldDivisor
 private theorem codeSplit : bodyCode = (.assign .int [] "peer" peerOp) :: bodyCode.tail := by rfl
-private theorem peerVal (n r p w b : Nat) :
+private theorem peerVal (n r p w b : Nat) (hn : 0 < n) :
     evalOp peerOp (after n r p w b) = some (Tile.scalar (↑((r+p+1)%n) : Int)) := by
   have hL : evalOp lhs (after n r p w b) = some (Tile.scalar (↑(r+p+1) : Int)) := by
     simp [lhs, evalOp]; rfl
-  have hR : evalOp (.ref .int [] "world_size") (after n r p w b) = some (Tile.scalar (↑n : Int)) := by rfl'
-  rw [show peerOp = Op.truncMod .nil lhs (.ref .int [] "world_size") from rfl,
+  have hW : evalOp (.ref .int [] "world_size") (after n r p w b) = some (Tile.scalar (↑n : Int)) := by rfl'
+  -- The ported divisor check passes because the world size is positive.
+  have hR : evalOp worldDivisor (after n r p w b) = some (Tile.scalar (↑n : Int)) := by
+    have hne : n ≠ 0 := by omega
+    simp [-Tile.scalar_eta, worldDivisor, evalOp, hW, ComparableDType.ne, TileShape.allIndices,
+      Tile.scalar, Tile.cop, Broadcast.leftIndex, Broadcast.rightIndex, hne]
+  rw [show peerOp = Op.truncMod .nil lhs worldDivisor from rfl,
     eval_truncMod_of_eq _ _ _ _ _ _ hL hR]
   rfl
 /-- The actual typed operands after the quotation has evaluated its eight assignments. -/
@@ -53,13 +60,13 @@ private def argsState (n r p w b : Nat) : BlockState :=
   let s := scalarArg s "__triton_dist_site0_arg2" (w*2)
   let s := s.setReg "__triton_dist_site0_arg3" .ptr [] (Tile.scalar ("ready", 0+r))
   scalarArg (scalarArg s "__triton_dist_site0_arg4" 1) "__triton_dist_site0_arg5" ((r+p+1)%n)
-private theorem argsRun (n r p w b : Nat) :
+private theorem argsRun (n r p w b : Nat) (hn : 0 < n) :
     Prefix.run ⟨after n r p w b, pre b⟩ bodyCode =
     some ⟨argsState n r p w b, pre b ++ bodyCode⟩ := by
   have atomic : noAtomicStmts bodyCode = Bool.true := rfl
   simp only [Prefix.run,atomic, guard, pure, ite_true, bind, Option.bind_some]
   conv => lhs; rw [codeSplit]
-  simp only [stepPrefixCode,stepPrefixStmt, peerVal, bind, Option.bind_some, pure]
+  simp only [stepPrefixCode,stepPrefixStmt, peerVal n r p w b hn, bind, Option.bind_some, pure]
   rfl'
 
 /-- Select the argument syntax from the parsed call itself. -/
@@ -152,7 +159,7 @@ theorem source_trace (n r p w b : Nat) (hr : r<n) :
     guard,pure,Pure.pure]
   by_cases active : p<b
   · simp [visitWork,visitNodes,visitNode,visitSite,preRuns,conditionValue,active,yesNodes,
-      argsRun,lower n r p w b hr, Cursor.resume]
+      argsRun n r p w b (by omega),lower n r p w b hr, Cursor.resume]
   · simp [visitWork,visitNodes,visitNode,preRuns,conditionValue,active]
 #axiomsClean source_trace
 
@@ -212,7 +219,7 @@ theorem register_only (n r p w b : Nat) (hr : r < n) (s : BlockState) :
     Bool.true_or, Bool.and_true, guard, pure, Pure.pure]
   by_cases active : p < b
   · simp [visitWork,visitNodes,visitNode,visitSite,preRuns,conditionValue,active,yesNodes,
-      argsRun,lower n r p w b hr, Cursor.resume]
+      argsRun n r p w b (by omega),lower n r p w b hr, Cursor.resume]
     apply emptyFootOf
     intro st member t
     rcases List.mem_append.mp member with first | last
