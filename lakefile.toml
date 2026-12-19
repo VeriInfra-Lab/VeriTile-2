@@ -1252,3 +1252,11 @@ globs = ["bench.tilelang.examples.elementwise.+"]
 [[lean_lib]]
 name = "TileLangFusedMoE"
 globs = ["bench.tilelang.fusedmoe.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllVdev2DOffsetProof"
+globs = ["bench.tilelang.moe.all_to_all_vdev_2d_offset_proof.+"]
+
+[[lean_lib]]
+name = "EquivMoeVdev2DOffset"
+globs = ["bench.equiv.moe_vdev_2d_offset.+"]
