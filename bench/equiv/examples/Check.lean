@@ -610,7 +610,27 @@ theorem client_negative_controls_all :
     (∀ P₂ : Projection (tilelangReduceFrontend 1 4 4),
       ¬ CrossFrontendEquiv tritonProjection P₂
           (VeriTile.Bench.Examples.RowWiseSum.rowWiseSumIO 4 4).kernel
-          rowWiseSumWrongAxisKernel .triv negReduceState) :=
+          rowWiseSumWrongAxisKernel .triv negReduceState) ∧
+    (∀ P₂ : Projection (tilelangReduceFrontend 1 4 4),
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (VeriTile.Bench.Examples.RowWiseSum.rowWiseSumIO 4 4).kernel
+          rowWiseSumDoubledStoreKernel .triv negReduceState) ∧
+    (∀ P₂ : Projection (tilelangReduceFrontend 1 4 4),
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (VeriTile.Bench.Examples.RowWiseMax.rowWiseMaxIO 4 4).kernel
+          rowWiseMaxDoubledStoreKernel .triv negReduceState) ∧
+    (∀ P₂ : Projection (tilelangSoftmaxFrontend .stable 1 4),
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (VeriTile.Bench.Examples.SoftmaxStableCorrect.stableIO 4).kernel
+          softmaxStableWrongNormKernel .triv negSoftmaxState) ∧
+    (∀ P₂ : Projection (tilelangSoftmaxFrontend .online 1 4),
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (VeriTile.Bench.Examples.OnlineSoftmax.onlineSoftmaxIO 4).kernel
+          onlineSoftmaxMissingRescaleKernel .triv negSoftmaxState) ∧
+    (∀ P₂ : Projection (tilelangVectorAddTiledFrontend 4 4),
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (VeriTile.Bench.Examples.VectorAdd.addIO 4).kernel
+          vectorAddTiledSubKernel .triv negVAddState) :=
   ⟨neg_changed_block_size_bound_vectorAdd_quoted,
    neg_changed_block_size_bound_vectorAdd_param,
    neg_changed_block_size_bound_rowWiseSum,
@@ -618,7 +638,12 @@ theorem client_negative_controls_all :
    neg_mutated_store_vectorSub_not_crossFrontend,
    neg_dropped_residual_fusedSiLU_not_crossFrontend,
    neg_unmasked_tail_fusedSwiglu_not_crossFrontend,
-   neg_wrong_axis_rowWiseSum_not_crossFrontend⟩
+   neg_wrong_axis_rowWiseSum_not_crossFrontend,
+   neg_pin_rejects_rowWiseSum_doubledStore.2.2.2,
+   neg_pin_rejects_rowWiseMax_doubledStore.2.2.2,
+   neg_pin_rejects_softmaxStable_wrongNorm.2.2.2,
+   neg_pin_rejects_onlineSoftmax_missingRescale.2.2.2,
+   neg_pin_rejects_vectorAddTiled_sub.2.2.2⟩
 
 /-! ## Axiom and Trust-Assumption Audits -/
 

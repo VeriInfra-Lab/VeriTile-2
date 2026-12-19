@@ -1,6 +1,7 @@
 # K-L.7 Cross-Frontend Equivalence Report (`#234`): Triton ≡ TileLang for K-L Examples
 
 **Status:** UNSIGNED (benchmark-layer cross-frontend equivalence; frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` used read-only).
+**Claim class:** `proved on an abstract model` — verified against bench-local single-block/CTA TileLang executors (`execBoundElemProgram` / `runSchedule` via `Program.evalFloatThread`, `runTiledVectorAddCta`, `Reduce.runCTA`, and `Softmax.runCTA`).
 **Library target:** `EquivKLExamples` (`globs = ["bench.equiv.examples.+"]`).
 
 ## Scope
@@ -20,15 +21,17 @@ This package proves frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` between the 
 
 **K-L.5 follow-up note:** The K-L.5 examples (`#232`: StableLogSumExp and Welford) are in flight in a separate lane and are not yet present in this branch; once `#232` lands, their cross-frontend equivalence theorems can be added as a follow-up module under `bench/equiv/examples/` without modifying any existing proof here.
 
-## AST-Driven Correspondence (`#2295` Rule)
+## AST-Driven and Pin-Guarded Correspondence (`#2295` / `#2309` / `#2312` Rules)
 
-Every TileLang `FrontendSemantics Program` in this package drives execution directly from the quoted `Program` AST:
+Each TileLang `FrontendSemantics Program` in this package falls into one of two categories (matching the B1(a) acceptance of `#2309` and `#2312`):
 
-- **Elementwise (`Elementwise.lean`):** `execElemProgram` binds symbolic shape parameters into the quoted `Program` (`Program.bind`), extracts the grid bound from the AST's `with T.Kernel(...)` statement (`parseGrid1D`), and executes every CTA via `Program.evalFloatThread` (`runSchedule`). For `vectorAddTiledKernel`, `tilelangVectorAddTiledFrontend` inspects the bound AST's `T.copy` + `T.Parallel` body via `parseVectorAddTiled` and runs `runTiledVectorAddCta` (which evaluates the quoted shared/fragment copy and parallel loop body).
-- **Row Reductions (`Reduce.lean`):** `tilelangReduceFrontend` delegates directly to `Reduce.runCTA`, which parses the quoted `Program` AST, checks the signed A5.5 `reduceContract`, and executes the bound kernel body via `Program.evalFloatThread`.
-- **Softmax (`Softmax.lean`):** `tilelangSoftmaxFrontend` delegates directly to `Softmax.runCTA`, which binds and executes the quoted `Program` AST against the signed A5.5 `reduceLibrary`.
+- **Direct AST-evaluated non-tiled element-wise kernels (`Elementwise.lean`):** `execElemProgram` binds symbolic shape parameters into the quoted `Program` (`Program.bind`), extracts the grid bound from the AST's `with T.Kernel(...)` statement (`parseGrid1D`), and executes every CTA directly through `Program.evalFloatThread` (`runSchedule`). No pin is used; mutating any store expression, mask, or bound breaks the proof directly.
+- **Pin-guarded model runners (`Elementwise.lean` tiled VectorAdd, `Reduce.lean`, `Softmax.lean`):**
+  - **Tiled VectorAdd (`Elementwise.lean`):** `tilelangVectorAddTiledFrontend` checks `p.bind` against the pinned `vectorAddTiledBound` / `vectorAddTiledCommutedBound` AST (`parseVectorAddTiled`) and then runs `runTiledVectorAddCta` (signed A5.2 `copyContract` + A5.7 `Parallel`).
+  - **Row Reductions (`Reduce.lean`):** `tilelangReduceFrontend` delegates to the landed K-L.3 `Reduce.runCTA` model, which accepts only the pinned `specialized` (`MatchesForm`) bound form and then executes the K-L.3 model using signed A5.5 `reduceContract`.
+  - **Softmax (`Softmax.lean`):** `tilelangSoftmaxFrontend` delegates to the landed K-L.4 `Softmax.runCTA` model, which accepts only the pinned `Shape.bound` (including `Shape.onlineBody`) bound form and then executes the K-L.4 model using signed A5.5 `reduceLibrary`.
 
-There is **no tag-equality bypass** on the source interpreter: mutating a store expression, loop bound, or reduction axis in any quoted TileLang `Kernels.lean` program breaks `EquivKLExamples` at compile time.
+For every pin-guarded pair, the pin is part of the interpreter: a quotation mutation that does not match the pin fails to resolve (`none`) and breaks `EquivKLExamples` (witnessed by five committed controls in `Negative.lean`, modeled on `#2309`'s `doubled_store_fails`), whereas changing the source, quotation, and pin together changes the pinned program being modeled.
 
 ### BlockState ↔ DistState Bridge
 
@@ -71,6 +74,11 @@ Triton's `bench/examples/*` `AlgKernel`s operate on `.real` `MemCell`s in `Block
 | Dropped residual | `neg_dropped_residual_fusedSiLU_not_crossFrontend` | `fusedSiLUNoResidualKernel` vs Triton `fusedIO 1`: `out[0] = 5 ≠ 0` |
 | Unmasked tail store | `neg_unmasked_tail_fusedSwiglu_not_crossFrontend` | `fusedSwigluUnmaskedKernel` (`n = 0, B = 1`) vs Triton `fusedIO 0 1`: `out[0] = 7 ≠ 0` |
 | Wrong reduction axis | `neg_wrong_axis_rowWiseSum_not_crossFrontend` | `rowWiseSumWrongAxisKernel` (`dim = 0`) fails `Reduce.runCTA` (`none`) |
+| Mutated quotation vs old pin (RowWiseSum) | `neg_pin_rejects_rowWiseSum_doubledStore` | `rowWiseSumDoubledStoreKernel` (`Acc[0] * 2.0`, same `tileOps`) fails `Reduce.runCTA` (`none`) |
+| Mutated quotation vs old pin (RowWiseMax) | `neg_pin_rejects_rowWiseMax_doubledStore` | `rowWiseMaxDoubledStoreKernel` (`result * 2.0`, same `tileOps`) fails `Reduce.runCTA` (`none`) |
+| Mutated quotation vs old pin (SoftmaxStable) | `neg_pin_rejects_softmaxStable_wrongNorm` | `softmaxStableWrongNormKernel` (`E[0, j] * Total[0]`, same `tileOps`) fails `Softmax.runCTA` (`none`) |
+| Mutated quotation vs old pin (OnlineSoftmax) | `neg_pin_rejects_onlineSoftmax_missingRescale` | `onlineSoftmaxMissingRescaleKernel` (`Total[0] + term`, same `tileOps`) fails `Softmax.runCTA` (`none`) |
+| Mutated quotation vs old pin (Tiled VectorAdd) | `neg_pin_rejects_vectorAddTiled_sub` | `vectorAddTiledSubKernel` (`A_shared[j] - B_shared[j]`, same `tileOps`) fails `parseVectorAddTiled` (`none`) |
 
 ### Public Closed Client (`Check.lean`)
 

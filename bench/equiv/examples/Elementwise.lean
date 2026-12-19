@@ -26,10 +26,12 @@ and the unmodified quoted TileLang `Program`s under `bench/tilelang/examples/ele
    - `(FusedSwigluCorrect.fusedIO n B).kernel` ≡ `fusedSwigluKernel` (`fusedSwiglu_crossFrontend_equiv`,
      preserving masked tail lanes `n ≤ j < B`)
 
-**AST-driven rule (`#2295` / `#234`):** Every TileLang `FrontendSemantics` executes the
-actual quoted `Program` AST (`p.bind`, `p.kernelContext`, `runSchedule` → `evalFloatThread`,
-or signed A5.2/A5.7 tiled execution); mutating any store, expression, mask, or grid/block
-bound in `bench/tilelang/examples/elementwise/Kernels.lean` breaks the build.
+**AST-driven and pin-guarded rule (`#2295` / `#234`):** The non-tiled element-wise
+frontends (`vectorAdd`, `fusedSiLU`, `fusedSwiglu`) evaluate the bound `Program` AST
+directly through `Program.evalFloatThread` (no pin bypass). `tilelangVectorAddTiledFrontend`
+checks the bound `Program` against the pinned `vectorAddTiledBound` / `vectorAddTiledCommutedBound`
+form (`parseVectorAddTiled`) before running `runTiledVectorAddCta` (signed A5.2/A5.7);
+any quotation change that does not match the pin fails to resolve (`none`).
 -/
 
 namespace VeriTile.Bench.Equiv.Examples.Elementwise

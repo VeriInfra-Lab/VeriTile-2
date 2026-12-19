@@ -633,6 +633,347 @@ theorem neg_wrong_axis_rowWiseSum_not_crossFrontend :
     rfl
   exact not_crossFrontend_of_right_none hnone
 
+/-! ## Section 3b: Committed Pin-Failure Controls (`#2328` Option (b) / `#2309` `doubled_store_fails` pattern)
+
+For every pin-guarded TileLang pair (K-L.3 `RowWiseSum`, K-L.3 `RowWiseMax`, K-L.4 `SoftmaxStable`,
+K-L.4 `OnlineSoftmax`, and K-L.2 tiled `VectorAdd`), a mutated quotation that keeps admission
+(`accepted = true`) and identical `tileOps` while mutating the store/expression fails to match the
+pin (`F₂.run mutant .triv s = none`), refuting `CrossFrontendEquiv` for **every** `Projection P₂`. -/
+
+/-- Mutated K-L.3 `RowWiseSum` quotation (`Out[i] = Acc[0] * 2.0`), preserving admission and `tileOps`. -/
+def rowWiseSumDoubledStoreKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False})
+  def row_wise_sum(X, M, N, B): {
+    X: T.Tensor([M, N], T.float32);
+    Out = T.empty([M], T.float32);
+    with T.Kernel(M, threads=1) as i: {
+      Row = T.alloc_fragment([1, B], T.float32);
+      Acc = T.alloc_fragment([1], T.float32);
+      for j in T.serial(B): {
+        Row[0, j] = X[i, j]
+      };
+      T.reduce_sum(Row, Acc, dim=1, clear=True);
+      Out[i] = Acc[0] * 2.0
+    };
+    return Out
+  }
+}
+
+/-- Mutated K-L.3 `RowWiseMax` quotation (`Out[i] = result * 2.0`), preserving admission and `tileOps`. -/
+def rowWiseMaxDoubledStoreKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False})
+  def row_wise_max(X, M, N, B): {
+    X: T.Tensor([M, N], T.float32);
+    Out = T.empty([M], T.float32);
+    with T.Kernel(M, threads=1) as i: {
+      Row = T.alloc_fragment([1, B], T.float32);
+      Acc = T.alloc_fragment([1], T.float32);
+      for j in T.serial(B): {
+        Row[0, j] = X[i, j]
+      };
+      T.reduce_max(Row, Acc, dim=1, clear=True);
+      result = Acc[0];
+      Out[i] = result * 2.0
+    };
+    return Out
+  }
+}
+
+/-- Mutated K-L.4 `SoftmaxStable` quotation (`Out[i, j] = E[0, j] * Total[0]` instead of `/`),
+preserving admission and `tileOps`. -/
+def softmaxStableWrongNormKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False})
+  def stable_softmax(X, Consts, M, B): {
+    X: T.Tensor([M, B], T.float32);
+    Consts: T.Tensor([2], T.float32);
+    Out = T.empty([M, B], T.bfloat16);
+    with T.Kernel(M, threads=1) as i: {
+      Row = T.alloc_fragment([1, B], T.float32);
+      E = T.alloc_fragment([1, B], T.float32);
+      Total = T.alloc_fragment([1], T.float32);
+      Peak = T.alloc_fragment([1], T.float32);
+      for j in T.serial(B): {
+        Row[0, j] = X[i, j]
+      };
+      T.reduce_max(Row, Peak, dim=1, clear=True);
+      for j in T.serial(B): {
+        E[0, j] = T.exp2((Row[0, j] - Peak[0]) * Consts[0])
+      };
+      T.reduce_sum(E, Total, dim=1, clear=True);
+      for j in T.serial(B): {
+        Out[i, j] = E[0, j] * Total[0]
+      }
+    };
+    return Out
+  }
+}
+
+/-- Mutated K-L.4 `OnlineSoftmax` quotation (`Total[0] = Total[0] + term`, omitting `scale *`),
+preserving admission and empty `tileOps`. -/
+def onlineSoftmaxMissingRescaleKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False})
+  def onlineSoftmaxKernel(X, Consts, M, B): {
+    X: T.Tensor([M, B], T.float32);
+    Consts: T.Tensor([2], T.float32);
+    Out = T.empty([M, B], T.float32);
+    with T.Kernel(M, threads=1) as i: {
+      Peak = T.alloc_local([1], T.float32);
+      Total = T.alloc_local([1], T.float32);
+      Peak[0] = Consts[1];
+      Total[0] = 0.0;
+      for j in T.serial(B): {
+        x = X[i, j];
+        next_peak = T.if_then_else(Peak[0] < x, x, Peak[0]);
+        scale = T.exp2((Peak[0] - next_peak) * Consts[0]);
+        term = T.exp2((x - next_peak) * Consts[0]);
+        Total[0] = Total[0] + term;
+        Peak[0] = next_peak
+      };
+      for j in T.serial(B): {
+        Out[i, j] = T.exp2((X[i, j] - Peak[0]) * Consts[0]) / Total[0]
+      }
+    };
+    return Out
+  }
+}
+
+/-- Mutated K-L.2 tiled `VectorAdd` quotation (`C_local[j] = A_shared[j] - B_shared[j]`),
+preserving admission and `tileOps`. -/
+def vectorAddTiledSubKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False})
+  def vector_add_tiled(X, Y, N, BLOCK): {
+    X: T.Tensor([N], T.float32);
+    Y: T.Tensor([N], T.float32);
+    Out = T.empty([N], T.float32);
+    with T.Kernel(T.ceildiv(N, BLOCK), threads=128) as bx: {
+      A_shared = T.alloc_shared([BLOCK], T.float32);
+      B_shared = T.alloc_shared([BLOCK], T.float32);
+      C_local = T.alloc_fragment([BLOCK], T.float32);
+      C_shared = T.alloc_shared([BLOCK], T.float32);
+      T.copy(X[bx * BLOCK:(bx + 1) * BLOCK], A_shared);
+      T.copy(Y[bx * BLOCK:(bx + 1) * BLOCK], B_shared);
+      for j in T.Parallel(BLOCK): {
+        C_local[j] = A_shared[j] - B_shared[j]
+      };
+      T.copy(C_local, C_shared);
+      T.copy(C_shared, Out[bx * BLOCK:(bx + 1) * BLOCK])
+    };
+    return Out
+  }
+}
+
+/-- **Pin-Failure Control 9 (K-L.3 `RowWiseSum`):** mutating `Out[i] = Acc[0]` to `Acc[0] * 2.0`
+while keeping the old pin causes `Reduce.runCTA` to return `none` and refutes `CrossFrontendEquiv`
+for every `Projection P₂`. -/
+theorem neg_pin_rejects_rowWiseSum_doubledStore :
+    rowWiseSumDoubledStoreKernel.accepted = Bool.true ∧
+    rowWiseSumDoubledStoreKernel.tileOps = rowWiseSumKernel.tileOps ∧
+    (tilelangReduceFrontend 1 4 4).run rowWiseSumDoubledStoreKernel .triv negReduceState = none ∧
+    (∀ P₂ : Projection (tilelangReduceFrontend 1 4 4),
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (VeriTile.Bench.Examples.RowWiseSum.rowWiseSumIO 4 4).kernel
+          rowWiseSumDoubledStoreKernel .triv negReduceState) := by
+  have ha : rowWiseSumDoubledStoreKernel.accepted = Bool.true := by decide +kernel
+  have hsum_a : rowWiseSumKernel.accepted = Bool.true := by decide +kernel
+  have hto : rowWiseSumDoubledStoreKernel.tileOps = rowWiseSumKernel.tileOps := by
+    unfold Program.tileOps
+    rw [ha, hsum_a]
+    simp [rowWiseSumDoubledStoreKernel, rowWiseSumKernel, Statement.tileOps, tileSignature?]
+  have hd : direction rowWiseSumDoubledStoreKernel = some Bool.false := by decide +kernel
+  have hbad : ¬ MatchesForm rowWiseSumDoubledStoreKernel Bool.false 1 4 4 := by
+    rintro ⟨name, op, aliasResult, ax, h⟩
+    let isDoubled : Except String Program → Bool := fun r =>
+      match r with
+      | .ok ⟨_, _, _, .direct f⟩ =>
+        match (f.body[2]? : Option Statement) with
+        | some (.kernel _ _ body) =>
+          match body.getLast? with
+          | some (.assign _ (.binary .mul _ _)) => Bool.true
+          | _ => Bool.false
+        | _ => Bool.false
+      | _ => Bool.false
+    cases aliasResult <;> exact (by decide : Bool.true ≠ Bool.false) (congrArg isDoubled h)
+  have hrun : VeriTile.Bench.TileLang.Examples.Reduce.runCTA rowWiseSumDoubledStoreKernel 1 4 4
+      (negReduceState.pids 0) (liftReduceDist negReduceState) = none := by
+    simp [VeriTile.Bench.TileLang.Examples.Reduce.runCTA, hd, guard, hbad]
+  have hnone : (tilelangReduceFrontend 1 4 4).run rowWiseSumDoubledStoreKernel .triv negReduceState = none := by
+    change Option.map (projectReduceDist negReduceState)
+      (VeriTile.Bench.TileLang.Examples.Reduce.runCTA rowWiseSumDoubledStoreKernel 1 4 4
+        (negReduceState.pids 0) (liftReduceDist negReduceState)) = none
+    rw [hrun]
+    rfl
+  exact ⟨ha, hto, hnone, not_crossFrontend_of_right_none hnone⟩
+
+/-- **Pin-Failure Control 10 (K-L.3 `RowWiseMax`):** mutating `Out[i] = result` to `result * 2.0`
+while keeping the old pin causes `Reduce.runCTA` to return `none` and refutes `CrossFrontendEquiv`
+for every `Projection P₂`. -/
+theorem neg_pin_rejects_rowWiseMax_doubledStore :
+    rowWiseMaxDoubledStoreKernel.accepted = Bool.true ∧
+    rowWiseMaxDoubledStoreKernel.tileOps = rowWiseMaxKernel.tileOps ∧
+    (tilelangReduceFrontend 1 4 4).run rowWiseMaxDoubledStoreKernel .triv negReduceState = none ∧
+    (∀ P₂ : Projection (tilelangReduceFrontend 1 4 4),
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (VeriTile.Bench.Examples.RowWiseMax.rowWiseMaxIO 4 4).kernel
+          rowWiseMaxDoubledStoreKernel .triv negReduceState) := by
+  have ha : rowWiseMaxDoubledStoreKernel.accepted = Bool.true := by decide +kernel
+  have hmax_a : rowWiseMaxKernel.accepted = Bool.true := by decide +kernel
+  have hto : rowWiseMaxDoubledStoreKernel.tileOps = rowWiseMaxKernel.tileOps := by
+    unfold Program.tileOps
+    rw [ha, hmax_a]
+    simp [rowWiseMaxDoubledStoreKernel, rowWiseMaxKernel, Statement.tileOps, tileSignature?]
+  have hd : direction rowWiseMaxDoubledStoreKernel = some Bool.false := by decide +kernel
+  have hbad : ¬ MatchesForm rowWiseMaxDoubledStoreKernel Bool.false 1 4 4 := by
+    rintro ⟨name, op, aliasResult, ax, h⟩
+    let isDoubled : Except String Program → Bool := fun r =>
+      match r with
+      | .ok ⟨_, _, _, .direct f⟩ =>
+        match (f.body[2]? : Option Statement) with
+        | some (.kernel _ _ body) =>
+          match body.getLast? with
+          | some (.assign _ (.binary .mul _ _)) => Bool.true
+          | _ => Bool.false
+        | _ => Bool.false
+      | _ => Bool.false
+    cases aliasResult <;> exact (by decide : Bool.true ≠ Bool.false) (congrArg isDoubled h)
+  have hrun : VeriTile.Bench.TileLang.Examples.Reduce.runCTA rowWiseMaxDoubledStoreKernel 1 4 4
+      (negReduceState.pids 0) (liftReduceDist negReduceState) = none := by
+    simp [VeriTile.Bench.TileLang.Examples.Reduce.runCTA, hd, guard, hbad]
+  have hnone : (tilelangReduceFrontend 1 4 4).run rowWiseMaxDoubledStoreKernel .triv negReduceState = none := by
+    change Option.map (projectReduceDist negReduceState)
+      (VeriTile.Bench.TileLang.Examples.Reduce.runCTA rowWiseMaxDoubledStoreKernel 1 4 4
+        (negReduceState.pids 0) (liftReduceDist negReduceState)) = none
+    rw [hrun]
+    rfl
+  exact ⟨ha, hto, hnone, not_crossFrontend_of_right_none hnone⟩
+
+/-- **Pin-Failure Control 11 (K-L.4 `SoftmaxStable`):** mutating `Out[i, j] = E[0, j] / Total[0]`
+to `*` while keeping the old pin causes `Softmax.runCTA` to return `none` and refutes
+`CrossFrontendEquiv` for every `Projection P₂`. -/
+theorem neg_pin_rejects_softmaxStable_wrongNorm :
+    softmaxStableWrongNormKernel.accepted = Bool.true ∧
+    softmaxStableWrongNormKernel.tileOps = VeriTile.Bench.TileLang.Examples.Softmax.stableKernel.tileOps ∧
+    (tilelangSoftmaxFrontend .stable 1 4).run softmaxStableWrongNormKernel .triv negSoftmaxState = none ∧
+    (∀ P₂ : Projection (tilelangSoftmaxFrontend .stable 1 4),
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (VeriTile.Bench.Examples.SoftmaxStableCorrect.stableIO 4).kernel
+          softmaxStableWrongNormKernel .triv negSoftmaxState) := by
+  have ha : softmaxStableWrongNormKernel.accepted = Bool.true := by decide +kernel
+  have hst_a : VeriTile.Bench.TileLang.Examples.Softmax.stableKernel.accepted = Bool.true := by decide +kernel
+  have hto : softmaxStableWrongNormKernel.tileOps =
+      VeriTile.Bench.TileLang.Examples.Softmax.stableKernel.tileOps := by
+    unfold Program.tileOps
+    rw [ha, hst_a]
+    simp [softmaxStableWrongNormKernel, VeriTile.Bench.TileLang.Examples.Softmax.stableKernel,
+      Statement.tileOps, tileSignature?]
+  have hbad : softmaxStableWrongNormKernel.bind [(`M, .integer 1), (`B, .integer 4)] ≠
+      .ok (VeriTile.Bench.TileLang.Examples.Softmax.Shape.bound .stable 1 4) := by
+    intro h
+    let isMulNorm : Except String Program → Bool := fun r =>
+      match r with
+      | .ok ⟨_, _, _, .direct f⟩ =>
+        match (f.body[3]? : Option Statement) with
+        | some (.kernel _ _ body) =>
+          match body.getLast? with
+          | some (.loop _ _ _ [.assign _ (.binary .mul _ _)]) => Bool.true
+          | _ => Bool.false
+        | _ => Bool.false
+      | _ => Bool.false
+    exact (by decide : Bool.true ≠ Bool.false) (congrArg isMulNorm h)
+  have hrun : VeriTile.Bench.TileLang.Examples.Softmax.runCTA .stable .triv 1 4
+      (negSoftmaxState.pids 0) (liftSoftmaxDist negSoftmaxState) softmaxStableWrongNormKernel = none := by
+    simp [VeriTile.Bench.TileLang.Examples.Softmax.runCTA, guard, hbad]
+  have hnone : (tilelangSoftmaxFrontend .stable 1 4).run softmaxStableWrongNormKernel .triv negSoftmaxState = none := by
+    change Option.map (projectSoftmaxDist negSoftmaxState)
+      (VeriTile.Bench.TileLang.Examples.Softmax.runCTA .stable .triv 1 4
+        (negSoftmaxState.pids 0) (liftSoftmaxDist negSoftmaxState) softmaxStableWrongNormKernel) = none
+    rw [hrun]
+    rfl
+  exact ⟨ha, hto, hnone, not_crossFrontend_of_right_none hnone⟩
+
+/-- **Pin-Failure Control 12 (K-L.4 `OnlineSoftmax`):** mutating `Total[0] = scale * Total[0] + term`
+to `Total[0] = Total[0] + term` while keeping the old pin causes `Softmax.runCTA` to return `none`
+and refutes `CrossFrontendEquiv` for every `Projection P₂`. -/
+theorem neg_pin_rejects_onlineSoftmax_missingRescale :
+    onlineSoftmaxMissingRescaleKernel.accepted = Bool.true ∧
+    onlineSoftmaxMissingRescaleKernel.tileOps = .ok [] ∧
+    (tilelangSoftmaxFrontend .online 1 4).run onlineSoftmaxMissingRescaleKernel .triv negSoftmaxState = none ∧
+    (∀ P₂ : Projection (tilelangSoftmaxFrontend .online 1 4),
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (VeriTile.Bench.Examples.OnlineSoftmax.onlineSoftmaxIO 4).kernel
+          onlineSoftmaxMissingRescaleKernel .triv negSoftmaxState) := by
+  have ha : onlineSoftmaxMissingRescaleKernel.accepted = Bool.true := by decide +kernel
+  have hto : onlineSoftmaxMissingRescaleKernel.tileOps = .ok [] := by
+    unfold Program.tileOps
+    rw [ha]
+    simp [onlineSoftmaxMissingRescaleKernel, Statement.tileOps]
+    rfl
+  have hbad : onlineSoftmaxMissingRescaleKernel.bind [(`M, .integer 1), (`B, .integer 4)] ≠
+      .ok (VeriTile.Bench.TileLang.Examples.Softmax.Shape.bound .online 1 4) := by
+    intro h
+    let scaled : Except String Program → Bool := fun r =>
+      match r with
+      | .ok ⟨_, _, _, .direct f⟩ =>
+        match (f.body[3]? : Option Statement) with
+        | some (.kernel _ _ body) =>
+          match (body[4]? : Option Statement) with
+          | some (.loop _ _ _ loopBody) =>
+            match (loopBody[4]? : Option Statement) with
+            | some (.assign _ (.binary .add (.binary .mul _ _) _)) => Bool.true
+            | _ => Bool.false
+          | _ => Bool.false
+        | _ => Bool.false
+      | _ => Bool.false
+    exact Bool.false_ne_true (congrArg scaled h)
+  have hrun : VeriTile.Bench.TileLang.Examples.Softmax.runCTA .online .triv 1 4
+      (negSoftmaxState.pids 0) (liftSoftmaxDist negSoftmaxState) onlineSoftmaxMissingRescaleKernel = none := by
+    simp [VeriTile.Bench.TileLang.Examples.Softmax.runCTA, guard, hbad]
+  have hnone : (tilelangSoftmaxFrontend .online 1 4).run onlineSoftmaxMissingRescaleKernel .triv negSoftmaxState = none := by
+    change Option.map (projectSoftmaxDist negSoftmaxState)
+      (VeriTile.Bench.TileLang.Examples.Softmax.runCTA .online .triv 1 4
+        (negSoftmaxState.pids 0) (liftSoftmaxDist negSoftmaxState) onlineSoftmaxMissingRescaleKernel) = none
+    rw [hrun]
+    rfl
+  exact ⟨ha, hto, hnone, not_crossFrontend_of_right_none hnone⟩
+
+/-- **Pin-Failure Control 13 (K-L.2 Tiled `VectorAdd`):** mutating `A_shared[j] + B_shared[j]`
+to `A_shared[j] - B_shared[j]` while keeping the old pin causes `parseVectorAddTiled` to return
+`none` and refutes `CrossFrontendEquiv` for every `Projection P₂`. -/
+theorem neg_pin_rejects_vectorAddTiled_sub :
+    vectorAddTiledSubKernel.accepted = Bool.true ∧
+    vectorAddTiledSubKernel.tileOps = vectorAddTiledKernel.tileOps ∧
+    (tilelangVectorAddTiledFrontend 4 4).run vectorAddTiledSubKernel .triv negVAddState = none ∧
+    (∀ P₂ : Projection (tilelangVectorAddTiledFrontend 4 4),
+      ¬ CrossFrontendEquiv tritonProjection P₂
+          (VeriTile.Bench.Examples.VectorAdd.addIO 4).kernel
+          vectorAddTiledSubKernel .triv negVAddState) := by
+  have ha : vectorAddTiledSubKernel.accepted = Bool.true := by decide +kernel
+  have ht_a : vectorAddTiledKernel.accepted = Bool.true := by decide +kernel
+  have hto : vectorAddTiledSubKernel.tileOps = vectorAddTiledKernel.tileOps := by
+    unfold Program.tileOps
+    rw [ha, ht_a]
+    simp [vectorAddTiledSubKernel, vectorAddTiledKernel, Statement.tileOps, tileSignature?]
+  let hasSubLoop : Except String Program → Bool := fun r =>
+    match r with
+    | .ok ⟨_, _, _, .direct f⟩ =>
+      match (f.body[3]? : Option Statement) with
+      | some (.kernel _ _ body) =>
+        body.any fun
+          | .loop _ _ _ [.assign _ (.binary .sub _ _)] => Bool.true
+          | _ => Bool.false
+      | _ => Bool.false
+    | _ => Bool.false
+  have hne1 : vectorAddTiledSubKernel.bind [(`N, .integer 4), (`BLOCK, .integer 4)] ≠
+      .ok (vectorAddTiledBound 4 4) := fun h =>
+    (by decide : Bool.true ≠ Bool.false) (congrArg hasSubLoop h)
+  have hne2 : vectorAddTiledSubKernel.bind [(`N, .integer 4), (`BLOCK, .integer 4)] ≠
+      .ok (vectorAddTiledCommutedBound 4 4) := fun h =>
+    (by decide : Bool.true ≠ Bool.false) (congrArg hasSubLoop h)
+  have hparse : parseVectorAddTiled 4 4 vectorAddTiledSubKernel = none := by
+    simp [parseVectorAddTiled, hne1, hne2]
+  have hnone : (tilelangVectorAddTiledFrontend 4 4).run vectorAddTiledSubKernel .triv negVAddState = none := by
+    simp [tilelangVectorAddTiledFrontend, hparse]
+  exact ⟨ha, hto, hnone, not_crossFrontend_of_right_none hnone⟩
+
 /-! ## Section 4: Axiom and Trust-Assumption Audits -/
 
 #axiomsClean not_crossFrontend_of_output_ne
@@ -645,6 +986,11 @@ theorem neg_wrong_axis_rowWiseSum_not_crossFrontend :
 #axiomsClean neg_dropped_residual_fusedSiLU_not_crossFrontend
 #axiomsClean neg_unmasked_tail_fusedSwiglu_not_crossFrontend
 #axiomsClean neg_wrong_axis_rowWiseSum_not_crossFrontend
+#axiomsClean neg_pin_rejects_rowWiseSum_doubledStore
+#axiomsClean neg_pin_rejects_rowWiseMax_doubledStore
+#axiomsClean neg_pin_rejects_softmaxStable_wrongNorm
+#axiomsClean neg_pin_rejects_onlineSoftmax_missingRescale
+#axiomsClean neg_pin_rejects_vectorAddTiled_sub
 
 #print_trust_assumptions neg_changed_block_size_bound_vectorAdd_quoted
 #print_trust_assumptions neg_changed_block_size_bound_vectorAdd_param
@@ -654,6 +1000,11 @@ theorem neg_wrong_axis_rowWiseSum_not_crossFrontend :
 #print_trust_assumptions neg_dropped_residual_fusedSiLU_not_crossFrontend
 #print_trust_assumptions neg_unmasked_tail_fusedSwiglu_not_crossFrontend
 #print_trust_assumptions neg_wrong_axis_rowWiseSum_not_crossFrontend
+#print_trust_assumptions neg_pin_rejects_rowWiseSum_doubledStore
+#print_trust_assumptions neg_pin_rejects_rowWiseMax_doubledStore
+#print_trust_assumptions neg_pin_rejects_softmaxStable_wrongNorm
+#print_trust_assumptions neg_pin_rejects_onlineSoftmax_missingRescale
+#print_trust_assumptions neg_pin_rejects_vectorAddTiled_sub
 
 end
 end VeriTile.Bench.Equiv.Examples.Negative

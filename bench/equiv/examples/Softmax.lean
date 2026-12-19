@@ -22,12 +22,12 @@ under `bench/tilelang/examples/softmax/` (driven directly from their quoted AST 
    - `(OnlineSoftmax.batchSoftmaxIO B).kernel` ≡ `Softmax.batchKernel` (`batchSoftmax_crossFrontend_equiv`)
    - `(OnlineSoftmax.onlineSoftmaxIO B).kernel` ≡ `Softmax.onlineKernel` (`onlineSoftmax_crossFrontend_equiv`)
 
-**AST-driven rule (`#2295` / `#234`):** `tilelangSoftmaxFrontend` invokes
-`VeriTile.Bench.TileLang.Examples.Softmax.runCTA` directly on the quoted `Program` `p`,
-which checks the full bound program AST (`p.bind [(`M, .integer M), (`B, .integer B)] = .ok (Shape.bound f M B)`)
-including every serial loop, store, and reduction call before executing. Mutating any
-store, loop bound, or reduction in `bench/tilelang/examples/softmax/Kernels.lean` breaks
-the build.
+**Pin-guarded model rule (`#2312` B1(a)):** `tilelangSoftmaxFrontend` delegates to the
+landed K-L.4 `VeriTile.Bench.TileLang.Examples.Softmax.runCTA` model, which accepts only
+the pinned `Shape.bound` (including `Shape.onlineBody`) bound form and then runs the
+K-L.4 model over signed A5.5 `reduceLibrary`. Any quotation change that does not match
+the pin fails to resolve (`none`); moving the quotation and the pin together changes the
+pinned program being modeled.
 -/
 
 namespace VeriTile.Bench.Equiv.Examples.Softmax

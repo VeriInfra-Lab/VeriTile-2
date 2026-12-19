@@ -24,11 +24,12 @@ under `bench/tilelang/examples/reduce/` (driven directly from their quoted AST v
    - `(RowWiseMax.inlinedIO N B).kernel` ≡ `rowWiseMaxInlinedKernel` (`rowWiseMaxInlined_crossFrontend_equiv`)
    - `(RowWiseMax.rowWiseMaxIO N B).kernel` ≡ `rowWiseMaxInlinedKernel` (`rowWiseMax_vs_inlined_crossFrontend_equiv`)
 
-**AST-driven rule (`#2295` / `#234`):** `tilelangReduceFrontend` invokes
-`VeriTile.Bench.TileLang.Examples.Reduce.runCTA` directly on the quoted `Program` `p`,
-which inspects `p.loops`, `p.bind`, and `p.tileOps` before running signed A5.5
-`reduceContract`. Mutating any store, loop, or reduction operator in
-`bench/tilelang/examples/reduce/Kernels.lean` breaks the build.
+**Pin-guarded model rule (`#2309` B1(a)):** `tilelangReduceFrontend` delegates to the
+landed K-L.3 `VeriTile.Bench.TileLang.Examples.Reduce.runCTA` model, which accepts only
+the pinned `specialized` (`MatchesForm`) bound form and then runs the K-L.3 model over
+signed A5.5 `reduceContract`. Any quotation change that does not match the pin fails to
+resolve (`none`); moving the quotation and the pin together changes the pinned program
+being modeled.
 -/
 
 namespace VeriTile.Bench.Equiv.Examples.Reduce
