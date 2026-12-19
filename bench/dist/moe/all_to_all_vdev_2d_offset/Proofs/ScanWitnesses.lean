@@ -1479,7 +1479,8 @@ private theorem zeroOracle_lane_prepare {t : Nat} (ht : t < 32) {ph : LanePhase}
         [.assign .nat [] "vt_dist_proc_1_thread_idx" (.ref .nat [] (siteReg 33 "_result"))]) ++
         [.assign .nat [] (siteReg 34 "_result") (.constNat t)] ++
         [.assign .nat [] "vt_dist_proc_0_lane_id" (.ref .nat [] (siteReg 34 "_result")),
-         .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx") (.constNat 32)),
+         .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx")
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
          .assign .int [] "vt_dist_proc_0_prefix_target" cast0Int32Op,
          .assign .bool [] "__triton_dist_control_9_0_58_condition" (.le .nat .nil (.constNat 1) (.constNat 1))]
     have hpre4 :
@@ -1507,7 +1508,8 @@ private theorem zeroOracle_lane_prepare {t : Nat} (ht : t < 32) {ph : LanePhase}
         rw [stepPrefixCode_assign (by simp [evalOp, BlockState.setReg]; rfl)]; rfl
       have h4 : stepPrefixCode
           [.assign .nat [] "vt_dist_proc_0_lane_id" (.ref .nat [] (siteReg 34 "_result")),
-           .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx") (.constNat 32)),
+           .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx")
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
            .assign .int [] "vt_dist_proc_0_prefix_target" cast0Int32Op,
            .assign .bool [] "__triton_dist_control_9_0_58_condition" (.le .nat .nil (.constNat 1) (.constNat 1))]
           (st3.setReg (siteReg 34 "_result") .nat [] (Tile.scalar t)) = some st4 := by
@@ -4139,7 +4141,8 @@ theorem missing_barrier_breaks_scan :
         [.assign .nat [] "vt_dist_proc_1_thread_idx" (.ref .nat [] (siteReg 33 "_result"))]) ++
         [.assign .nat [] (siteReg 34 "_result") (.constNat l.val)] ++
         [.assign .nat [] "vt_dist_proc_0_lane_id" (.ref .nat [] (siteReg 34 "_result")),
-         .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx") (.constNat 32)),
+         .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx")
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
          .assign .int [] "vt_dist_proc_0_prefix_target" cast0Int32Op,
          .assign .bool [] "__triton_dist_control_9_0_58_condition" (.le .nat .nil (.constNat 1) (.constNat 1))]
     have hpre4 :
@@ -4169,7 +4172,8 @@ theorem missing_barrier_breaks_scan :
         rw [stepPrefixCode_assign (by simp [evalOp, BlockState.setReg]; rfl)]; rfl
       have h4 : stepPrefixCode
           [.assign .nat [] "vt_dist_proc_0_lane_id" (.ref .nat [] (siteReg 34 "_result")),
-           .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx") (.constNat 32)),
+           .assign .nat [] "vt_dist_proc_0_warp_id" (.floorDiv .nat .nil (.ref .nat [] "vt_dist_proc_1_thread_idx")
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
            .assign .int [] "vt_dist_proc_0_prefix_target" cast0Int32Op,
            .assign .bool [] "__triton_dist_control_9_0_58_condition" (.le .nat .nil (.constNat 1) (.constNat 1))]
           (st3.setReg (siteReg 34 "_result") .nat [] (Tile.scalar l.val)) = some st4 := by

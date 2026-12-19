@@ -1506,6 +1506,7 @@ private theorem opReads_empty_of_noMem :
   | _, _, .floorDiv _ _ a b, h, s | _, _, .mod _ _ a b, h, s
   | _, _, .lt _ _ a b, h, s | _, _, .le _ _ a b, h, s | _, _, .eq _ _ a b, h, s
   | _, _, .gt _ _ a b, h, s | _, _, .ge _ _ a b, h, s | _, _, .ne _ _ a b, h, s
+  | _, _, .natRequire a b, h, s | _, _, .intRequire a b, h, s
   | _, _, .ptrAdd _ a b, h, s | _, _, .ptrSub _ a b, h, s => by
     have ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
     simp only [opReads, opReads_empty_of_noMem a ha s, opReads_empty_of_noMem b hb s, Set.union_empty]
@@ -1515,7 +1516,6 @@ private theorem opReads_empty_of_noMem :
     simp only [opReads, opReads_empty_of_noMem c hc s, opReads_empty_of_noMem a ha s,
       opReads_empty_of_noMem b hb s, Set.union_empty]
   | _, _, .sqrtRN _, h, _ | _, _, .reduceSumInt _ _ _, h, _
-  | _, _, .natRequire _ _, h, _ | _, _, .intRequire _ _, h, _
   | _, _, .negInf, h, _ | _, _, .programId _, h, _ | _, _, .numPrograms _, h, _
   | _, _, .arange _, h, _ | _, _, .philox4x32 _ _ _ _ _ _ _ _, h, _ | _, _, .uniform32 _, h, _
   | _, _, .rand _ _ _, h, _ | _, _, .randTensor _ _ _, h, _ | _, _, .withPrecision _ _ _, h, _
@@ -3675,7 +3675,8 @@ theorem lane_prepare_cut {cfg : ScanConfig} {x : Nat → Nat} {oracle : WarpPrem
       have hstep_c4 : stepPrefixCode
           [.assign .nat [] (L.proc ++ "lane_id") (.ref .nat [] (siteReg (s0 + 3) "_result")),
            .assign .nat [] (L.proc ++ "warp_id")
-             (.floorDiv .nat .nil (.ref .nat [] (L.procNext ++ "thread_idx")) (.constNat 32)),
+             (.floorDiv .nat .nil (.ref .nat [] (L.procNext ++ "thread_idx"))
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
            .assign .int [] (L.proc ++ "prefix_target") cast0Int32Op,
            .assign .bool [] (L.ctrl ++ "_condition") (.le .nat .nil (.constNat cfg.align) (.constNat 1))]
           (st3.setReg (siteReg (s0 + 3) "_result") .nat [] (Tile.scalar (t % 32))) = some st4 := by
@@ -3733,13 +3734,15 @@ theorem lane_prepare_cut {cfg : ScanConfig} {x : Nat → Nat} {oracle : WarpPrem
       have hrun_c4 : ∀ c, Prefix.run (⟨st3.setReg (siteReg (s0 + 3) "_result") .nat [] (Tile.scalar (t % 32)), c⟩ : Prefix)
           [.assign .nat [] (L.proc ++ "lane_id") (.ref .nat [] (siteReg (s0 + 3) "_result")),
            .assign .nat [] (L.proc ++ "warp_id")
-             (.floorDiv .nat .nil (.ref .nat [] (L.procNext ++ "thread_idx")) (.constNat 32)),
+             (.floorDiv .nat .nil (.ref .nat [] (L.procNext ++ "thread_idx"))
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
            .assign .int [] (L.proc ++ "prefix_target") cast0Int32Op,
            .assign .bool [] (L.ctrl ++ "_condition") (.le .nat .nil (.constNat cfg.align) (.constNat 1))] =
           some ⟨st4, c ++
             [.assign .nat [] (L.proc ++ "lane_id") (.ref .nat [] (siteReg (s0 + 3) "_result")),
              .assign .nat [] (L.proc ++ "warp_id")
-               (.floorDiv .nat .nil (.ref .nat [] (L.procNext ++ "thread_idx")) (.constNat 32)),
+               (.floorDiv .nat .nil (.ref .nat [] (L.procNext ++ "thread_idx"))
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
              .assign .int [] (L.proc ++ "prefix_target") cast0Int32Op,
              .assign .bool [] (L.ctrl ++ "_condition") (.le .nat .nil (.constNat cfg.align) (.constNat 1))]⟩ := fun c =>
         prefixRun_eq rfl hstep_c4

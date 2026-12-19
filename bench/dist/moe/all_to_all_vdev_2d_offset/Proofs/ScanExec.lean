@@ -468,7 +468,8 @@ theorem evalOp_cast0Int32Op (s : BlockState) :
 theorem evalOp_cdivIntOp {a : Op .int []} {s : BlockState} {n d : Nat}
     (ha : evalOp a s = some (Tile.scalar (n : Int))) (hd : 0 < d) :
     evalOp (cdivIntOp a d) s = some (Tile.scalar (cdiv n d : Int)) := by
-  simp [cdivIntOp, evalOp, ha, Tile.bop, Tile.cop, Tile.select,
+  simp [cdivIntOp, evalOp, ha, Tile.bop, Tile.cop, Tile.select, ComparableDType.ne,
+    TileShape.allIndices, Broadcast.leftIndex, Broadcast.rightIndex, hd.ne',
     NumericDType.add, NumericDType.sub, IntegralDType.floorDiv,
     -Tile.scalar_eta, Tile.scalar]
   have hnonneg : ¬ ((n : Int) + ((d : Int) - 1) < 0) := by omega

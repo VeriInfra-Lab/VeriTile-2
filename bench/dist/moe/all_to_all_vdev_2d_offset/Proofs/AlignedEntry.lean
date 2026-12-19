@@ -167,7 +167,8 @@ private theorem prelude (cta : Cta) (n : Nat) (storage : Storage)
   let code4 := [
     Stmt.assign .nat [] (L.proc ++ "lane_id") (.ref .nat [] (siteReg (id+3) "_result")),
     .assign .nat [] (L.proc ++ "warp_id")
-      (.floorDiv .nat .nil (.ref .nat [] (L.procNext ++ "thread_idx")) (.constNat 32)),
+      (.floorDiv .nat .nil (.ref .nat [] (L.procNext ++ "thread_idx"))
+              (.natRequire (.ne .nat .nil (.constNat 32) (.constNat 0)) (.constNat 32))),
     .assign .int [] (L.proc ++ "prefix_target") cast0Int32Op,
     .assign .bool [] (L.ctrl ++ "_condition") (.le .nat .nil (.constNat A) (.constNat 1))]
   have c4 (code : List Stmt) :
