@@ -7,7 +7,7 @@ within that round. This inventory makes no change to the interpreter or signatur
 
 ## Dispatch and client changes
 
-Compare the two pairs of Git blobs in [the deviation register](UpstreamTritonDeviations.tsv).
+Compare the two numerical pairs of Git blobs in [the deviation register](UpstreamTritonDeviations.tsv).
 The fork and upstream columns below describe the actual bodies. The affected root sets
 S and I are listed below.
 
@@ -43,6 +43,28 @@ only when the files match upstream.
    changed definition and statement with the owner's package, and send any changed
    statement text back for approval. The coordinator handles signing and the gate.
    Keep DL-73's low-precision restrictions separate.
+
+## Conditional TopK exception
+
+The [separate candidate](https://github.com/VeriInfra-Lab/VeriTile-2/commit/84e8541d03e01e91eb920148de1a4ab313318a17)
+in #1752 still needs [owner approval](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1#issuecomment-7872217708).
+If it does not land, omit this item from the removal round. It changes
+`expandCmp` in [Compute.lean](../../VeriTile/Triton/DSL/Expansion/Compute.lean)
+from upstream blob `5ebc904b77d643b28220f9cc7dbe4079e1aa2240` to
+`b207c81a71c9c380caaea310922df156ac619d81`. In either operand order,
+a typed FP32 value and a real carrier with explicit FP32 compute precision
+are compared at FP32. The original TopK quotation otherwise fails to
+elaborate at `above < top_k`.
+
+Before the dependency recount in step 5, check an exact upstream replacement
+against both operand orders and rebuild `NanoGPTGenerateTopK`, including
+`filter_grid` and the tie cases. Compare with [the Triton 3.7.1 compilation](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1752#issuecomment-7871759500)
+at (V, BLOCK_V) = (1, 1), (7, 8), (50257, 65536). The evidence is FP32
+comparison in TTIR and successful PTX generation on CPU. GPU execution is
+unverified. Return the file to the exact-port register only once the
+replacement passes those checks. This is a change to quotation expansion,
+so compare regenerated client declarations separately from the S and I
+runtime dependencies below.
 
 ## Family A1 fixture impact of the port
 
