@@ -25,6 +25,10 @@ the remote release and local acquire as separate events, and reads the
 gathered cells and rank-local weights for the products. The fixture uses
 natural numbers for nonnegative, in-range int32 operands and intermediates.
 The unreduced explorer checks both outputs on each rank and both flags.
+Relaxing either the flag store or the wait still gives the same final values.
+The explorer checks that the wait is present. It does not check release/acquire
+ordering or data-race freedom.
+
 Dropping the peer wait permits a stale result. Selecting the other expert
 changes the products. This checks one fixture, with no proof of general
 lowering, lane interleavings, repeated launches, or GPU execution.
