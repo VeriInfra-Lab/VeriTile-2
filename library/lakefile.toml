@@ -1201,3 +1201,11 @@ globs = ["bench.tilelang.examples.elementwise.+"]
 [[lean_lib]]
 name = "TileLangFusedMoE"
 globs = ["bench.tilelang.fusedmoe.+"]
+
+[[lean_lib]]
+name = "TileScaleMoeReduceRSProof"
+globs = ["bench.tilelang.moe.moe_reduce_rs_proof.+"]
+
+[[lean_lib]]
+name = "EquivMoeReduceRS"
+globs = ["bench.equiv.moe_reduce_rs.+"]
