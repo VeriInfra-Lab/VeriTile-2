@@ -58,7 +58,7 @@ theorem sto_trace (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) (tid : Thr
 /-- The plain-store scatter has no ordinary launch when two tokens share an id
 and both stored values differ from the cell's initial value. -/
 theorem storeScatter_no_launch {N V C BLOCK T : Nat} (idx doutR dwte dwpe : RegionName)
-    (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (hT : 0 < T) (s : BlockState)
+    (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (s : BlockState)
     (raw : Fin N → ℤ) (hRange : Spec.IdsInRange V raw)
     (hIdx : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
     (n₁ n₂ : Fin N) (hne : n₁ ≠ n₂) (hSame : raw n₁ = raw n₂) (c : Fin C)
@@ -67,6 +67,14 @@ theorem storeScatter_no_launch {N V C BLOCK T : Nat} (idx doutR dwte dwpe : Regi
     (sFinal : BlockState) :
     IsEmpty (Kernel.GridLaunchedOrdinary (sto idx doutR dwte dwpe T C BLOCK) (tokenGrid N) s sFinal) := by
   refine ⟨fun hL => ?_⟩
+  have hT : 0 < T := by
+    by_contra! hzero
+    have hz : T = 0 := by omega
+    subst T
+    have run := (hL.frames ((gridEquiv N).symm n₁)).h_exec
+    simp [exec, sto, storeScatterKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      Except.bind, bind, stepStmts, stepStmt, evalOp] at run
   -- each of the two programs must list the shared cell as written
   have hWrites : ∀ n : Fin N, raw n = raw n₁ →
       s.readMem doutR (n * C + c) ≠ s.readMem dwte ((raw n₁).toNat * C + c) →
@@ -99,8 +107,8 @@ example : ¬ Spec.IdsInRange 4 ![(1 : ℤ), 4] := by decide
 example : ¬ Spec.IdsInRange 4 ![(-1 : ℤ), 2] := by decide
 example : Spec.IdsInRange 4 ![(0 : ℤ), 3] := by decide
 
-/-- SIGNED: approved by the user on 2026-12-04 (#199; decision bz), recorded by #1151
-on 2026-12-05.
+/-- The original statement was signed under #199 (decision bz, #1151).
+The added `0 < T` premise in #1752 awaits re-signing.
 Negative example for `backward_correct`: the plain-store
 scatter. Every program runs and emits no atomic event, so for every order of all
 events no cell gains anything; and with a repeated id whose stored values differ
@@ -121,7 +129,7 @@ specification storeScatter_fails {N V C BLOCK T : Nat} (idx doutR dwte dwpe : Re
     ∀ sFinal, IsEmpty
       (Kernel.GridLaunchedOrdinary (sto idx doutR dwte dwpe T C BLOCK) (tokenGrid N) s sFinal) := by
   refine ⟨fun i => sto_trace idx doutR dwte dwpe T C BLOCK _ _ hT, fun runs sched hPerm cell => ?_,
-    storeScatter_no_launch idx doutR dwte dwpe hReg hC hT s raw hRange hIdx n₁ n₂ hne hSame c h₁ h₂⟩
+    storeScatter_no_launch idx doutR dwte dwpe hReg hC s raw hRange hIdx n₁ n₂ hne hSame c h₁ h₂⟩
   rw [atomicAddRealSum_perm hPerm, allEvents_sum]
   refine Finset.sum_eq_zero fun i _ => ?_
   have h := (runs i).h_trace
