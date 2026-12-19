@@ -1,6 +1,6 @@
 -- Source: tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b examples/distributed/gemm_reducescatter/example_gemm_rs_overlapped.py:14-74; tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b examples/distributed/gemm_reducescatter/example_gemm_rs_specialized.py:17-162; tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b examples/distributed/gemm_reducescatter/reduce_scatter_utils.py:172-198
 -- Licence: MIT
--- Changes: transcribed to Lean with host wrappers separated as detailed in REPORT.md
+-- Changes: transcribed to Lean, with host wrappers separated as detailed in REPORT.md
 import VeriTile.TileLang
 import VeriTile.TileLang.Scale.Mem
 
