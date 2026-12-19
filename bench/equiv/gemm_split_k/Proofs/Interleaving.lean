@@ -100,7 +100,7 @@ theorem store (s : Config Phase) (p : Nat)
       · exact h.1
       · rw [show q = dest from h]; rfl
     exact ⟨by simp [AccessibleAt,Accessible,g,worker,Agent.rankOf],free q⟩
-  · obtain ⟨f,hf,hm⟩ := (eachBlock .triv 1).2.2 (resumed s.mem p (.real 0))
+  · obtain ⟨f,hf,hm⟩ := (eachBlock .triv 1 (by decide)).2.2 (resumed s.mem p (.real 0))
     have cell : f.mem "C" 0 = .real value := by
       rw [hm,← computed]
       rfl
@@ -139,7 +139,7 @@ theorem not_distEquiv :
     ¬ DistEquiv (singleLaunch Protocol.Examples.writes .triv (whole 1).toAlgKernel input)
       launch (singleInitial input) (fun m => m dest) := by
   intro eq
-  obtain ⟨f,hf,hm⟩ := (eachBlock .triv 1).1 input
+  obtain ⟨f,hf,hm⟩ := (eachBlock .triv 1 (by decide)).1 input
   have haveSix := (eq _).mpr lost
   have obs : f.mem "C" 0 = .real 6 :=
     (oneActorOutputs Protocol.Examples.writes hf (fun m => m "C" 0)).mp haveSix
@@ -155,7 +155,7 @@ theorem not_distEquiv :
 theorem atomic_control (order : BlockOrder (.grid (grid 1 2))) :
     ∃ f, runPartition .triv (splitK 1).toAlgKernel order input = some f ∧
       f.readMem "C" 0 = 8 := by
-  obtain ⟨f,done,e⟩ := runFormula (eachBlock .triv 1).2.1 (.inr rfl) input order
+  obtain ⟨f,done,e⟩ := runFormula (eachBlock .triv 1 (by decide)).2.1 (.inr rfl) input order
   refine ⟨f,done,?_⟩
   change output 1 f.mem 0 = 8
   rw [e]
