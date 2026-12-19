@@ -613,6 +613,7 @@ else
   commands+=("lake build TileLangElementwiseExamples")
   commands+=("lake build TileLangFusedMoE")
   commands+=("lake build TileScaleGemmReduceScatter")
+  commands+=("lake build TileScaleGemmReduceScatterProof")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
