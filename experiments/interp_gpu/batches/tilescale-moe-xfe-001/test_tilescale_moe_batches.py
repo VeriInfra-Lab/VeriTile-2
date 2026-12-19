@@ -80,6 +80,17 @@ def _corrupt_any_tensor(tensor):
     raise AssertionError(f'unexpected dtype: {tensor.dtype}')
 
 
+def _bf16_to_floats(tensor):
+    n = tensorfile.count(tensor.shape)
+    bits = struct.unpack(f'<{n}H', tensor.data)
+    return [struct.unpack('<f', struct.pack('<I', (b & 0xFFFF) << 16))[0] for b in bits]
+
+
+def _i32_to_ints(tensor):
+    n = tensorfile.count(tensor.shape)
+    return list(struct.unpack(f'<{n}i', tensor.data))
+
+
 def _make_bundle(
     root,
     batch,
@@ -88,6 +99,7 @@ def _make_bundle(
     is_tilescale,
     overrides=None,
     a8_fail_test=None,
+    refs_cache=None,
 ):
     """Synthesize a Protocol-1 dist result bundle with full DL-03 platform records."""
     overrides = overrides or {}
@@ -115,7 +127,10 @@ def _make_bundle(
         tdir = root / tid
         variant = test['launch'].get('variant', 'control')
         is_det_neg = variant in ('wrong_slot', 'wrong_expert', 'wrong_splits')
-        refs = ts_ref(test, use_mutated=is_det_neg)
+        if refs_cache is not None and tid in refs_cache:
+            refs = refs_cache[tid]
+        else:
+            refs = ts_ref(test, use_mutated=is_det_neg)
         inputs_meta = {
             s['name']: {'expected_sha256': s['sha256'], 'sha256': s['sha256'], 'match': True}
             for s in test['inputs']
@@ -158,6 +173,14 @@ class TileScaleMoEBatchesTests(unittest.TestCase):
     def setUpClass(cls):
         cls.ts_batch = ts_request()
         cls.td_batch = xfe_request()
+        cls.ts_refs = {
+            t['id']: ts_ref(t, use_mutated=t['launch'].get('variant') in ('wrong_slot', 'wrong_expert', 'wrong_splits'))
+            for t in cls.ts_batch['tests']
+        }
+        cls.td_refs = {
+            t['id']: ts_ref(t, use_mutated=False)
+            for t in cls.td_batch['tests']
+        }
 
     def test_schema_gpurun_validation_and_input_hashes(self):
         loaded_ts = run.load_batch(TS_DIR)
@@ -507,91 +530,269 @@ class TileScaleMoEBatchesTests(unittest.TestCase):
             self.assertEqual(row['classification'], 'a8_violation')
             self.assertTrue(any('0->1' in msg for msg in row['a8_failures']))
 
+    def test_reference_matches_lean_witnesses(self):
+        """Tie pure-Python `reference_outputs` for all 3 MoE kernels to concrete Lean witnesses.
+
+        References:
+        1. `all_to_all_single_2d`:
+           - `bench/tilelang/moe/all_to_all_single_2d/Proofs.lean:2188-2223`
+             (`twoRankCounts` `[[1, 2], [3, 0]]`, `twoRankParams` `W=2, M=3, H=2`, `twoRankInit`)
+           - `tests/lean/tilelang/TileScaleAllToAllSingle2D.lean:115-151`
+             (`twoRank_asymmetric_witness` lines 126-138, 151)
+           - `bench/equiv/moe_all_to_all/Check.lean:35-59`
+             (`twoRank_triton_tilescale_equiv` lines 48-55)
+        2. `moe_reduce_rs`:
+           - `bench/tilelang/moe/moe_reduce_rs/Kernels.lean:219-243,295,299-322`
+             (`fixtureRows` L219-235, `fixtureExpected` `[[13, 19], [17, 21]]` L239-243,
+             `#guard runTwoRankTileInterp == some #[#[13.0, 19.0], #[17.0, 21.0]]` L295,
+             `fixture_matches_reference` L299-307, `fixture_bf16_exact` L316-322)
+           - `bench/equiv/moe_reduce_rs/Check.lean:56-74`
+             (`check_tritonDist_equiv_tileScale_fixture` lines 70-74)
+        3. `all_to_all_vdev_2d_offset`:
+           - `bench/tilelang/moe/all_to_all_vdev_2d_offset/Kernels.lean:211-269,474-492`
+             (`fixtureInSplits` `[[1, 2, 0, 1], [2, 0, 1, 1]]` L219-220,
+             `fixtureSendData` L223-225, `expectedOutSplits` L230-231 / `ref_outSplits_eq` L251-253,
+             `expectedLocalOffsets` L236-237 / `ref_localOffsets_eq` L260-261,
+             `expectedLocalOffsetsAlign4` L239-240 / `ref_localOffsets_align4_eq` L263-264,
+             `ref_empty_row_align4` L268-269, `expectedRecvData` L244-246 / `ref_recvData_eq` L474-477,
+             and `#guard` readbacks L483-492)
+        """
+        gen_mod = ts_ref.__globals__['gen_inputs']
+
+        # 1. `all_to_all_single_2d`: W=2, M=3, H=2, splits [[1, 2], [3, 0]]
+        a2a_tokens = tensorfile.Tensor(
+            'int8',
+            (2, 3, 2),
+            struct.pack('<12b', 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53),
+        )
+        a2a_test = {
+            'ranks': 2,
+            'launch': {
+                'kernel': 'all_to_all_single_2d',
+                'variant': 'control',
+                'max_m': 3,
+                'hidden_dim': 2,
+                'splits': [[1, 2], [3, 0]],
+                'input_cast': 'bf16',
+            },
+            'inputs': [{'name': 'tokens', 'dtype': 'int8', 'shape': [2, 3, 2], 'gen': {}}],
+        }
+        with patch.object(gen_mod, 'generate', return_value=a2a_tokens):
+            a2a_out = ts_ref(a2a_test)
+        self.assertEqual(
+            _bf16_to_floats(a2a_out[0]['output']),
+            [11.0, 13.0, 31.0, 37.0, 41.0, 43.0, 47.0, 53.0, 0.0, 0.0, 0.0, 0.0],
+        )
+        self.assertEqual(
+            _bf16_to_floats(a2a_out[1]['output']),
+            [17.0, 19.0, 23.0, 29.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )
+
+        # 2. `moe_reduce_rs`: fixtureRows [rank][token][slot][col] with 2x2 identity weights
+        # so post-GEMM rows match `Kernels.lean:219-235` verbatim -> `[[13, 19], [17, 21]]`.
+        rs_x = tensorfile.Tensor(
+            'int8',
+            (2, 2, 2, 2),
+            struct.pack('<16b', 1, 2, 3, 5, 2, 4, 5, 6, 7, 11, 2, 1, 6, 8, 4, 3),
+        )
+        rs_w = tensorfile.Tensor(
+            'int8',
+            (2, 4, 2, 2),
+            struct.pack('<32b', *([1, 0, 0, 1] * 8)),
+        )
+        rs_test = {
+            'ranks': 2,
+            'launch': {
+                'kernel': 'moe_reduce_rs',
+                'variant': 'control',
+                'ntokens_logical': 2,
+                'tok_repeat': 1,
+                'topk': 2,
+                'num_experts': 4,
+                'K': 2,
+                'N_logical': 2,
+                'col_repeat': 1,
+                'input_cast': 'bf16',
+                'input_scale': 1.0,
+            },
+            'inputs': [
+                {'name': 'x_logical', 'dtype': 'int8', 'shape': [2, 2, 2, 2], 'gen': {}},
+                {'name': 'w_logical', 'dtype': 'int8', 'shape': [2, 4, 2, 2], 'gen': {}},
+            ],
+        }
+        with patch.object(gen_mod, 'generate', side_effect=[rs_x, rs_w]):
+            rs_out = ts_ref(rs_test)
+        self.assertEqual(_bf16_to_floats(rs_out[0]['output']), [13.0, 19.0])
+        self.assertEqual(_bf16_to_floats(rs_out[1]['output']), [17.0, 21.0])
+
+        # 3a. `all_to_all_vdev_2d_offset` (`major_align = 1`): `Kernels.lean:219-246,251-261,474-492`.
+        vdev_send = tensorfile.Tensor(
+            'int8',
+            (2, 4, 2),
+            struct.pack('<16b', 11, 12, 21, 22, 23, 24, 31, 32, 51, 52, 53, 54, 61, 62, 71, 72),
+        )
+        vdev_flat_test = {
+            'ranks': 2,
+            'launch': {
+                'kernel': 'all_to_all_vdev_2d_offset',
+                'variant': 'control',
+                'num_experts_per_rank': 2,
+                'token_stride': 2,
+                'max_tokens': 6,
+                'major_align': 1,
+                'in_splits': [[1, 2, 0, 1], [2, 0, 1, 1]],
+                'input_cast': 'bf16',
+            },
+            'inputs': [{'name': 'send_data', 'dtype': 'int8', 'shape': [2, 4, 2], 'gen': {}}],
+        }
+        with patch.object(gen_mod, 'generate', return_value=vdev_send):
+            vdev_flat = ts_ref(vdev_flat_test)
+        self.assertEqual(_i32_to_ints(vdev_flat[0]['out_splits']), [1, 2, 2, 0])
+        self.assertEqual(_i32_to_ints(vdev_flat[1]['out_splits']), [0, 1, 1, 1])
+        self.assertEqual(_i32_to_ints(vdev_flat[0]['local_split_offset']), [0, 1, 3, 5])
+        self.assertEqual(_i32_to_ints(vdev_flat[1]['local_split_offset']), [0, 0, 1, 2])
+        self.assertEqual(
+            _bf16_to_floats(vdev_flat[0]['recv_data']),
+            [11.0, 12.0, 51.0, 52.0, 53.0, 54.0, 21.0, 22.0, 23.0, 24.0, 0.0, 0.0],
+        )
+        self.assertEqual(
+            _bf16_to_floats(vdev_flat[1]['recv_data']),
+            [61.0, 62.0, 31.0, 32.0, 71.0, 72.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )
+
+        # 3b. `all_to_all_vdev_2d_offset` (`major_align = 4`): `Kernels.lean:239-240,263-264`.
+        vdev_align4_test = {
+            'ranks': 2,
+            'launch': {**vdev_flat_test['launch'], 'max_tokens': 8, 'major_align': 4},
+            'inputs': vdev_flat_test['inputs'],
+        }
+        with patch.object(gen_mod, 'generate', return_value=vdev_send):
+            vdev_align4 = ts_ref(vdev_align4_test)
+        self.assertEqual(_i32_to_ints(vdev_align4[0]['local_split_offset']), [0, 1, 4, 6])
+        self.assertEqual(_i32_to_ints(vdev_align4[1]['local_split_offset']), [0, 0, 4, 5])
+        self.assertEqual(
+            _bf16_to_floats(vdev_align4[0]['recv_data']),
+            [11.0, 12.0, 51.0, 52.0, 53.0, 54.0, 0.0, 0.0, 21.0, 22.0, 23.0, 24.0, 0.0, 0.0, 0.0, 0.0],
+        )
+        self.assertEqual(
+            _bf16_to_floats(vdev_align4[1]['recv_data']),
+            [61.0, 62.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 31.0, 32.0, 71.0, 72.0, 0.0, 0.0, 0.0, 0.0],
+        )
+
+        # 3c. Empty-row `major_align = 4` witness (`ref_empty_row_align4`, `Kernels.lean:268-269`):
+        # `in_splits = [[0, 0, 0, 1], [0, 0, 0, 1]]` produces `out_splits[1] = [0, 0, 1, 1]`
+        # and `local_split_offset[1] = [0, 0, 4, 5]`.
+        vdev_empty_row_test = {
+            'ranks': 2,
+            'launch': {
+                **vdev_align4_test['launch'],
+                'in_splits': [[0, 0, 0, 1], [0, 0, 0, 1]],
+            },
+            'inputs': vdev_flat_test['inputs'],
+        }
+        with patch.object(gen_mod, 'generate', return_value=vdev_send):
+            vdev_empty = ts_ref(vdev_empty_row_test)
+        self.assertEqual(_i32_to_ints(vdev_empty[1]['out_splits']), [0, 0, 1, 1])
+        self.assertEqual(_i32_to_ints(vdev_empty[1]['local_split_offset']), [0, 0, 4, 5])
+
     def test_judge_rejects_forbidden_outcome_for_every_row_and_output(self):
-        # F1: loop over every test in tilescale-moe-001/batch.json and every non-topology output
-        # (including int32 local_split_offset / out_splits) plus forced-positive controls on all
-        # three deterministic negatives.
+        # F2 (tilescale-moe-001): loop over every test in tilescale-moe-001/batch.json (11 rows)
+        # and every non-topology output (17 outputs, including int32 local_split_offset / out_splits)
+        # plus forced-positive controls on all three deterministic negatives and A8 failure on
+        # observational negatives.
         checked_positive_outputs = []
         checked_det_negatives = []
         checked_obs_negatives = []
+        checked_all_rows = []
 
-        for test in self.ts_batch['tests']:
-            tid = test['id']
-            variant = test['launch'].get('variant', 'control')
-            out_names = [s['name'] for s in test['outputs'] if s['name'] != 'topology']
+        with tempfile.TemporaryDirectory() as shared_tmp:
+            clean_td_root = Path(shared_tmp) / 'td_clean'
+            _make_bundle(clean_td_root, self.td_batch, COMMIT_TD, is_tilescale=False, refs_cache=self.td_refs)
 
-            if variant in ('wrong_slot', 'wrong_expert', 'wrong_splits'):
-                checked_det_negatives.append(tid)
-                # 1. Forced-positive output on deterministic negative MUST fail as unexpected_match.
-                with tempfile.TemporaryDirectory() as tmp:
-                    ts_root = Path(tmp) / 'ts'
-                    td_root = Path(tmp) / 'td'
+            for test in self.ts_batch['tests']:
+                tid = test['id']
+                checked_all_rows.append(tid)
+                variant = test['launch'].get('variant', 'control')
+                out_names = [s['name'] for s in test['outputs'] if s['name'] != 'topology']
 
-                    def force_pos(_rep, r, _tensors, t):
-                        return dict(ts_ref(t, use_mutated=False)[r])
-
-                    _make_bundle(ts_root, self.ts_batch, COMMIT_TS, is_tilescale=True,
-                                 overrides={tid: force_pos})
-                    _make_bundle(td_root, self.td_batch, COMMIT_TD, is_tilescale=False)
-                    ts_rep = ts_judge(ts_root, COMMIT_TS)
-                    self.assertFalse(ts_rep['passed'], tid)
-                    self.assertEqual(ts_rep['tests'][tid]['status'], 'unexpected_match', tid)
-                    xfe_rep = xfe_judge(td_root, COMMIT_TD, ts_root, COMMIT_TS)
-                    self.assertFalse(xfe_rep['passed'], tid)
-
-                # 2. Corrupting one output element on rank 1 of deterministic negative MUST fail.
-                for out_name in out_names:
+                if variant in ('wrong_slot', 'wrong_expert', 'wrong_splits'):
+                    checked_det_negatives.append(tid)
+                    # 1. Forced-positive output on deterministic negative MUST fail as unexpected_match.
                     with tempfile.TemporaryDirectory() as tmp:
                         ts_root = Path(tmp) / 'ts'
 
-                        def corrupt_neg(_rep, r, tensors, _t, name=out_name):
-                            if r == 1:
-                                tensors[name] = _corrupt_any_tensor(tensors[name])
-                            return tensors
+                        def force_pos(_rep, r, _tensors, t):
+                            return dict(ts_ref(t, use_mutated=False)[r])
 
                         _make_bundle(ts_root, self.ts_batch, COMMIT_TS, is_tilescale=True,
-                                     overrides={tid: corrupt_neg})
+                                     overrides={tid: force_pos}, refs_cache=self.ts_refs)
                         ts_rep = ts_judge(ts_root, COMMIT_TS)
-                        self.assertFalse(ts_rep['passed'], (tid, out_name))
-                        self.assertEqual(ts_rep['tests'][tid]['status'], 'unexpected_mismatch', (tid, out_name))
+                        self.assertFalse(ts_rep['passed'], tid)
+                        self.assertEqual(ts_rep['tests'][tid]['status'], 'unexpected_match', tid)
+                        xfe_rep = xfe_judge(clean_td_root, COMMIT_TD, ts_root, COMMIT_TS)
+                        self.assertFalse(xfe_rep['passed'], tid)
 
-            elif variant in ('drop_wait', 'drop_peer_wait'):
-                checked_obs_negatives.append(tid)
-                for out_name in out_names:
+                    # 2. Corrupting one output element on rank 1 of deterministic negative MUST fail.
+                    for out_name in out_names:
+                        with tempfile.TemporaryDirectory() as tmp:
+                            ts_root = Path(tmp) / 'ts'
+
+                            def corrupt_neg(_rep, r, tensors, _t, name=out_name):
+                                if r == 1:
+                                    tensors[name] = _corrupt_any_tensor(tensors[name])
+                                return tensors
+
+                            _make_bundle(ts_root, self.ts_batch, COMMIT_TS, is_tilescale=True,
+                                         overrides={tid: corrupt_neg}, refs_cache=self.ts_refs)
+                            ts_rep = ts_judge(ts_root, COMMIT_TS)
+                            self.assertFalse(ts_rep['passed'], (tid, out_name))
+                            self.assertEqual(ts_rep['tests'][tid]['status'], 'unexpected_mismatch', (tid, out_name))
+
+                elif variant in ('drop_wait', 'drop_peer_wait'):
+                    checked_obs_negatives.append(tid)
+                    # 1. Observational trigger detection on corrupted output.
+                    for out_name in out_names:
+                        with tempfile.TemporaryDirectory() as tmp:
+                            ts_root = Path(tmp) / 'ts'
+
+                            def corrupt_obs(_rep, r, tensors, _t, name=out_name):
+                                if r == 1:
+                                    tensors[name] = _corrupt_any_tensor(tensors[name])
+                                return tensors
+
+                            _make_bundle(ts_root, self.ts_batch, COMMIT_TS, is_tilescale=True,
+                                         overrides={tid: corrupt_obs}, refs_cache=self.ts_refs)
+                            ts_rep = ts_judge(ts_root, COMMIT_TS)
+                            self.assertEqual(ts_rep['tests'][tid]['status'], 'expected_mismatch', (tid, out_name))
+                    # 2. Forbidden A8 violation MUST fail even on observational negative rows.
                     with tempfile.TemporaryDirectory() as tmp:
                         ts_root = Path(tmp) / 'ts'
-
-                        def corrupt_obs(_rep, r, tensors, _t, name=out_name):
-                            if r == 1:
-                                tensors[name] = _corrupt_any_tensor(tensors[name])
-                            return tensors
-
                         _make_bundle(ts_root, self.ts_batch, COMMIT_TS, is_tilescale=True,
-                                     overrides={tid: corrupt_obs})
+                                     a8_fail_test=tid, refs_cache=self.ts_refs)
                         ts_rep = ts_judge(ts_root, COMMIT_TS)
-                        self.assertEqual(ts_rep['tests'][tid]['status'], 'expected_mismatch', (tid, out_name))
-            else:
-                # Positive test: corrupt every non-topology output on rank 1 and assert non-pass.
-                for out_name in out_names:
-                    checked_positive_outputs.append((tid, out_name))
-                    with tempfile.TemporaryDirectory() as tmp:
-                        ts_root = Path(tmp) / 'ts'
-                        td_root = Path(tmp) / 'td'
+                        self.assertFalse(ts_rep['passed'], tid)
+                        self.assertEqual(ts_rep['tests'][tid]['status'], 'a8_violation', tid)
+                else:
+                    # Positive test: corrupt every non-topology output on rank 1 and assert non-pass.
+                    for out_name in out_names:
+                        checked_positive_outputs.append((tid, out_name))
+                        with tempfile.TemporaryDirectory() as tmp:
+                            ts_root = Path(tmp) / 'ts'
 
-                        def corrupt_pos(_rep, r, tensors, _t, name=out_name):
-                            if r == 1:
-                                tensors[name] = _corrupt_any_tensor(tensors[name])
-                            return tensors
+                            def corrupt_pos(_rep, r, tensors, _t, name=out_name):
+                                if r == 1:
+                                    tensors[name] = _corrupt_any_tensor(tensors[name])
+                                return tensors
 
-                        _make_bundle(ts_root, self.ts_batch, COMMIT_TS, is_tilescale=True,
-                                     overrides={tid: corrupt_pos})
-                        _make_bundle(td_root, self.td_batch, COMMIT_TD, is_tilescale=False)
-                        ts_rep = ts_judge(ts_root, COMMIT_TS)
-                        self.assertFalse(ts_rep['passed'], (tid, out_name))
-                        self.assertEqual(ts_rep['tests'][tid]['status'], 'value_mismatch', (tid, out_name))
-                        xfe_rep = xfe_judge(td_root, COMMIT_TD, ts_root, COMMIT_TS)
-                        self.assertFalse(xfe_rep['passed'], (tid, out_name))
+                            _make_bundle(ts_root, self.ts_batch, COMMIT_TS, is_tilescale=True,
+                                         overrides={tid: corrupt_pos}, refs_cache=self.ts_refs)
+                            ts_rep = ts_judge(ts_root, COMMIT_TS)
+                            self.assertFalse(ts_rep['passed'], (tid, out_name))
+                            self.assertEqual(ts_rep['tests'][tid]['status'], 'value_mismatch', (tid, out_name))
+                            xfe_rep = xfe_judge(clean_td_root, COMMIT_TD, ts_root, COMMIT_TS)
+                            self.assertFalse(xfe_rep['passed'], (tid, out_name))
 
+        self.assertEqual(len(checked_all_rows), 11)
         self.assertEqual(
             checked_det_negatives,
             [
@@ -614,6 +815,65 @@ class TileScaleMoEBatchesTests(unittest.TestCase):
         self.assertIn(('all_to_all_vdev_2d_offset/aligned4_normal', 'local_split_offset'), checked_positive_outputs)
         self.assertIn(('all_to_all_vdev_2d_offset/aligned4_normal', 'out_splits'), checked_positive_outputs)
         self.assertEqual(len(checked_positive_outputs), 10)
+
+    def test_judge_rejects_forbidden_outcome_for_every_xfe_row_and_output(self):
+        # F2 (tilescale-moe-xfe-001): loop over every test in tilescale-moe-xfe-001/batch.json
+        # (6 rows, 10 non-topology outputs) and assert both standalone and paired cross-front-end
+        # judges reject corrupted Triton-distributed outputs.
+        checked_td_rows = []
+        checked_td_outputs = []
+        positive_pair_by_td = {
+            td_id: f'{td_id}__vs__{ts_id}'
+            for td_id, ts_id, _mode, rel in CROSS_FRONTEND_PAIRS
+            if rel == 'agree'
+        }
+
+        with tempfile.TemporaryDirectory() as shared_tmp:
+            clean_ts_root = Path(shared_tmp) / 'ts_clean'
+            _make_bundle(clean_ts_root, self.ts_batch, COMMIT_TS, is_tilescale=True, refs_cache=self.ts_refs)
+
+            for test in self.td_batch['tests']:
+                tid = test['id']
+                checked_td_rows.append(tid)
+                out_names = [s['name'] for s in test['outputs'] if s['name'] != 'topology']
+                for out_name in out_names:
+                    checked_td_outputs.append((tid, out_name))
+                    with tempfile.TemporaryDirectory() as tmp:
+                        td_root = Path(tmp) / 'td'
+
+                        def corrupt_td(_rep, r, tensors, _t, name=out_name):
+                            if r == 1:
+                                tensors[name] = _corrupt_any_tensor(tensors[name])
+                            return tensors
+
+                        _make_bundle(td_root, self.td_batch, COMMIT_TD, is_tilescale=False,
+                                     overrides={tid: corrupt_td}, refs_cache=self.td_refs)
+
+                        # Standalone XFE judge (Triton-dist bundle only).
+                        td_rep = xfe_judge(td_root, COMMIT_TD)
+                        self.assertFalse(td_rep['passed'], (tid, out_name))
+                        self.assertEqual(td_rep['triton_dist_tests'][tid]['status'], 'value_mismatch', (tid, out_name))
+                        for other in self.td_batch['tests']:
+                            if other['id'] != tid:
+                                self.assertEqual(
+                                    td_rep['triton_dist_tests'][other['id']]['status'],
+                                    'pass',
+                                    (tid, out_name, other['id']),
+                                )
+
+                        # Paired cross-front-end judge (Triton-dist + clean TileScale bundle).
+                        pair_rep = xfe_judge(td_root, COMMIT_TD, clean_ts_root, COMMIT_TS)
+                        self.assertFalse(pair_rep['passed'], (tid, out_name))
+                        pair_row = pair_rep['cross_frontend_pairs'][positive_pair_by_td[tid]]
+                        self.assertFalse(pair_row['passed'], (tid, out_name))
+                        self.assertEqual(pair_row['status'], 'mismatch', (tid, out_name))
+
+        self.assertEqual(len(checked_td_rows), 6)
+        self.assertEqual(len(checked_td_outputs), 10)
+        self.assertIn(('d2_all_to_all_vdev_2d_offset/exact_flat', 'local_split_offset'), checked_td_outputs)
+        self.assertIn(('d2_all_to_all_vdev_2d_offset/exact_flat', 'out_splits'), checked_td_outputs)
+        self.assertIn(('d2_all_to_all_vdev_2d_offset/aligned4_normal', 'local_split_offset'), checked_td_outputs)
+        self.assertIn(('d2_all_to_all_vdev_2d_offset/aligned4_normal', 'out_splits'), checked_td_outputs)
 
 
 if __name__ == '__main__':
