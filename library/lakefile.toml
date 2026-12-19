@@ -1189,3 +1189,7 @@ globs = ["bench.tilelang.examples.elementwise.+"]
 [[lean_lib]]
 name = "TileLangFusedMoE"
 globs = ["bench.tilelang.fusedmoe.+"]
+
+[[lean_lib]]
+name = "TileScaleGemmReduceScatter"
+globs = ["bench.tilelang.overlap.gemm_reducescatter.+"]
