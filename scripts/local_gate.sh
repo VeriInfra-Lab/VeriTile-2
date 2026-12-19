@@ -144,6 +144,8 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-mutants-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t04-fp8-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-mutants-001 -p test_*.py")
+python_suites+=("python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/adamw/tilelang -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -177,6 +179,8 @@ else
             "python3 -B bench/nanogpt/attention/triton/Forward/test_host_launch.py"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Backward --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check"
+            "python3 -B bench/nanogpt/gelu/tilelang/check_correspondence.py --self-test"
+            "python3 -B -m unittest discover -s bench/nanogpt/gelu/tilelang -p test_*.py"
             "python3 -B bench/nanogpt/linear/triton/test_source.py"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check"
             "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test"
@@ -648,6 +652,9 @@ else
            "python3 bench/dist/tutorials/T01/check_sources.py"
            "python3 bench/dist/moe/moe_reduce_ar/check_sources.py"
            "python3 -B scripts/tilelang/tir_correspondence.py --check"
+           "python3 -B bench/nanogpt/gelu/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/embedding/tilelang/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"
