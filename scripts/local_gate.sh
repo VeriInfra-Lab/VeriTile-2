@@ -605,6 +605,8 @@ else
   commands+=("lake build NanoGPTDropout")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleDeepEPV1")
+  commands+=("lake build TileScaleMoeReduceRSProof")
+  commands+=("lake build EquivMoeReduceRS")
   commands+=("lake build TileLangElementwiseExamples")
   commands+=("lake build TileLangFusedMoE")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
