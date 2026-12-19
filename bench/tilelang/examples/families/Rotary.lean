@@ -1,6 +1,6 @@
 import bench.tilelang.examples.families.Layout
 
-/-! C2. Execute the actual increasing sequence of pair updates. In-place
+/-! C2. Model the source's increasing sequence of pair updates. In-place
 mode reads the current row. The proof shows that every pair is still fresh
 at the time it is read, even with an interleaved layout. -/
 namespace VeriTile.Bench.TileLang.Examples.Families
