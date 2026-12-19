@@ -55,9 +55,19 @@ From the repository root, build the registered library target:
 lake build EquivLayerNormFusion
 ```
 
-The V3.12 agreement run is pending in the separate GPU batch. It should use
-the two matching [Python kernels](../../examples/FusedLayerNorm/FusedLayerNorm.py)
-with FP32 inputs, BF16 output, `enable_fp_fusion=False`, a two-block grid and
-the padded witness above. Compare every active cell with both the peer and
-the expected value, and check the padding separately. This run will be
-empirical evidence for that concrete case.
+The [V3.12 request](../../../experiments/interp_gpu/batches/v3-layernorm-001/batch.json)
+runs the two [Python kernels](../../examples/FusedLayerNorm/FusedLayerNorm.py)
+on the padded witness. The [harness](launch.py) converts the generated small
+integers exactly to FP32 on the supplied device, launches two blocks with
+`enable_fp_fusion=False` and leaves the BF16 output prefilled with 9.
+We predict [2, 7, 9, 4, 3, 9] for both sides, including both padding cells.
+[Client.lean](Client.lean) checks offsets 0–4. Offset 5 lies outside both
+rows' write sets, so the frame in [grid_readback](Equiv.lean) preserves
+its initial value. The [judge](judge.py) checks the BF16 sentinel and
+compares both outputs to the exact bits copied by hand from the witness.
+This is a CPU cross-check of pair agreement without an interpreter reference.
+GPU execution is pending.
+
+```sh
+PYTHONPATH=scripts python3 -B bench/equiv/layernorm_fusion/judge.py BUNDLE --request-commit MERGED_SHA
+```
