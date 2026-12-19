@@ -610,6 +610,8 @@ else
   commands+=("lake build NanoGPTDropout")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleGroupGemm")
+  commands+=("lake build TileScaleGroupGemmProof")
+  commands+=("lake build EquivMoeAllgatherGroupGemm")
   commands+=("lake build TileScaleDeepEPV1")
   commands+=("lake build TileLangElementwiseExamples")
   commands+=("lake build TileLangFusedMoE")
