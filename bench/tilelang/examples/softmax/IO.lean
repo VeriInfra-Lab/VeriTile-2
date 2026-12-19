@@ -80,12 +80,14 @@ def secondPass (R : RoundingModel) (i B : Nat) (s : DistState) : DistState :=
     let x := read s (globalCell "X" i B j)
     store R .fp32 (WithBot.realDiv (exp2e (read s (constant 0)) (WithBot.realSub x m)) l)) s B
 
-/-- Dispatch the actual quotation's tile calls. Only the online form has no
-tile operator. Its two serial loops communicate through the pair of local scalars. -/
-def runCTA (f : Form) (R : RoundingModel) (M B i : Nat) (s : DistState) :
-    Option DistState := do
+open Classical in
+/-- Require the complete bound form, including each scalar loop and store, before
+dispatching its tile calls. The default program is the quotation for this form. -/
+def runCTA (f : Form) (R : RoundingModel) (M B i : Nat) (s : DistState)
+    (p : Program := f.source) : Option DistState := do
   guard (0 < B ∧ i < M ∧ M ≤ 2^31 ∧ B < 2^31 ∧ 0 < s.numRanks)
-  match ← f.source.tileOps.toOption with
+  guard (p.bind [(`M, .integer M), (`B, .integer B)] = .ok (Shape.bound f M B))
+  match ← p.tileOps.toOption with
   | [] => return secondPass R i B s
   | [add] =>
     let t ← dispatch add i B (exponentiate false i B (stage i B s))
@@ -101,8 +103,9 @@ def Frame (i B : Nat) (s t : DistState) : Prop :=
     t.cell p = s.cell p
 
 /-- Readback test for the actual destination dtype, including all lanes and the global frame. -/
-def Writes (f : Form) (R : RoundingModel) (M B i : Nat) (s : DistState) (ys : Fin B → ℝ) : Prop :=
-  ∃ t, runCTA f R M B i s = some t ∧
+def Writes (f : Form) (R : RoundingModel) (M B i : Nat) (s : DistState) (ys : Fin B → ℝ)
+    (p : Program := f.source) : Prop :=
+  ∃ t, runCTA f R M B i s p = some t ∧
     (∀ j : Fin B, t.cell (globalCell "Out" i B j.val) =
       floatCell f.dtype (some (R.round f.dtype (ys j)))) ∧ Frame i B s t
 

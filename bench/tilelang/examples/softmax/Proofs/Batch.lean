@@ -101,7 +101,7 @@ theorem naive_run (R : RoundingModel) (hv : Valid M B i s) (hx : Input i s xs) :
     (fun j => read_fp32 (stage_row hx j))
   refine finish_row .naive R t xs ?_ ht he
     (fun p h => (hf p h).trans (stage_frame i B s p h))
-  rw [runCTA, calls]
+  rw [runCTA, specialization, calls]
   simp only [guard, if_pos hg, bind, Option.bind, Except.toOption, hr]
   rfl
 
@@ -115,7 +115,7 @@ theorem shifted_run (f : Form) (ho : f.source.tileOps = .ok [maxCall, sumCall])
   obtain ⟨u, hu, ht, he, hfu⟩ := sum_run (i := i) hv.1 z t true hc
     (fun j => by rw [hrw j, hm]; rfl)
   refine finish_row f R u z ?_ ht he (fun p h => (hfu p h).trans (hf p h))
-  rw [runCTA, ho]
+  rw [runCTA, specialization, ho]
   simp only [guard, if_pos hg, bind, Option.bind, Except.toOption, hr, hu]
   rfl
 

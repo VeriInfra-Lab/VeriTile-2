@@ -42,7 +42,7 @@ theorem two_pass (R : RoundingModel) (hv : Valid M B i s) (hx : Input i s xs) (h
     Writes .online R M B i s (stableSoftmaxMath xs (tileMax hv.1 xs)) := by
   have hg : 0 < B ∧ i < M ∧ M ≤ 2^31 ∧ B < 2^31 ∧ 0 < s.numRanks := hv
   have hr : runCTA .online R M B i s = some (secondPass R i B s) := by
-    rw [runCTA, calls]
+    rw [runCTA, specialization, calls]
     simp only [guard, if_pos hg]
     rfl
   rw [secondPass, scan_complete hv.1 hx hs] at hr

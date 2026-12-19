@@ -51,7 +51,9 @@ and the final local denominator are strictly positive.
   `RoundingModel` at the final BF16 or FP32 store. The exact base conversion
   constant need not be representable in IEEE FP32. No floating-point
   reassociation, compiler or GPU equivalence follows.
-- `runCTA` composes the four verified source forms. It models local scalar
+- `runCTA` checks the bound program against the complete expected form,
+  including both online loops, the rescaling expression and the output store.
+  It models local scalar
   storage by a pair and serial stores using their disjoint pre-loop sources.
   It proves neither a general loop interpreter nor a grid scheduling theorem.
 
@@ -60,7 +62,9 @@ and the final local denominator are strictly positive.
 [Check.lean](Check.lean) exercises all four forms on the nonconstant second
 row `[0,1]` with previous outputs of 41. The final online total is strictly
 less than two, while omitting rescaling would keep two unit contributions.
-Zero width fails the launch guard. This file audits the axioms and reports
+The admitted `missingRescale` quotation retains the empty tile-call list but
+omits the multiplication. It fails the bound-program check and cannot satisfy
+`Writes` on that same row. Zero width fails the launch guard. This file audits the axioms and reports
 the trust dependencies of all four public results.
 
 Run `python3 -B bench/tilelang/examples/softmax/check_correspondence.py`
@@ -78,9 +82,8 @@ dependency sets actually reach `naive_eq_stable` and
 `online_softmax_recurrence_eq_batch`. Dropping the TileLang online
 result from the roots makes the second check fail.
 
-At this revision, the Triton results reach 658 theorem lines and the
-TileLang results reach 445. They share **138 of 965 distinct lines**
-(14.30% of the union). The unit is a module and source line from a
+The build output gives the authoritative counts for the current proof bodies.
+The unit is a module and source line from a
 theorem name through the end of its proof, counted once even if multiple
 roots reach it. This includes intermediate lines within a proof. The
 traversal is restricted to the two Triton softmax examples, the TileLang

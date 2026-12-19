@@ -57,6 +57,67 @@ theorem rescaling_matters : (scan 1 2 fixture 2).2 < (↑(2 : ℝ) : WithBot ℝ
 theorem empty_fails (f : Form) : runCTA f .triv 2 0 1 fixture = none := by
   simp [runCTA, guard]
 
+open VeriTile.TileLang
+
+private def missingRescale : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False})
+  def onlineSoftmaxKernel(X, Consts, M, B): {
+    X: T.Tensor([M, B], T.float32);
+    Consts: T.Tensor([2], T.float32);
+    Out = T.empty([M, B], T.float32);
+    with T.Kernel(M, threads=1) as i: {
+      Peak = T.alloc_local([1], T.float32);
+      Total = T.alloc_local([1], T.float32);
+      Peak[0] = Consts[1];
+      Total[0] = 0.0;
+      for j in T.serial(B): {
+        x = X[i, j];
+        next_peak = T.if_then_else(Peak[0] < x, x, Peak[0]);
+        scale = T.exp2((Peak[0] - next_peak) * Consts[0]);
+        term = T.exp2((x - next_peak) * Consts[0]);
+        Total[0] = Total[0] + term;
+        Peak[0] = next_peak
+      };
+      for j in T.serial(B): {
+        Out[i, j] = T.exp2((X[i, j] - Peak[0]) * Consts[0]) / Total[0]
+      }
+    };
+    return Out
+  }
+}
+
+/-- Removing the rescale preserves admission and the empty tile-call list.
+The bound first loop no longer matches, so even the nonempty fixture refuses. -/
+theorem missing_rescale_fails :
+    missingRescale.accepted = Bool.true ∧ missingRescale.tileOps = .ok [] ∧
+    ¬ Writes .online .triv 2 2 1 fixture (naiveSoftmaxMath xs) missingRescale := by
+  have ha : missingRescale.accepted = Bool.true := by decide +kernel
+  refine ⟨ha, ?_, ?_⟩
+  · unfold Program.tileOps
+    rw [ha]
+    simp [missingRescale, Statement.tileOps]
+    rfl
+  have bad : missingRescale.bind [(`M, .integer 2), (`B, .integer 2)] ≠
+      .ok (Shape.bound .online 2 2) := by
+    intro h
+    let scaled : Except String Program → Bool := fun r =>
+      match r with
+      | .ok ⟨_, _, _, .direct f⟩ =>
+        match (f.body[3]? : Option Statement) with
+        | some (.kernel _ _ body) =>
+          match (body[4]? : Option Statement) with
+          | some (.loop _ _ _ loopBody) =>
+            match (loopBody[4]? : Option Statement) with
+            | some (.assign _ (.binary .add (.binary .mul _ _) _)) => Bool.true
+            | _ => Bool.false
+          | _ => Bool.false
+        | _ => Bool.false
+      | _ => Bool.false
+    exact Bool.false_ne_true (congrArg scaled h)
+  rintro ⟨t, h, _⟩
+  simp [runCTA, guard, bad] at h
+
+#axiomsClean missing_rescale_fails
 #axiomsClean specialization
 #axiomsClean admitted
 #axiomsClean fast_math_off
