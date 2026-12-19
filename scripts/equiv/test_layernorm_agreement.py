@@ -57,6 +57,14 @@ class Agreement(unittest.TestCase):
             self.emit(index)
             self.assertFalse(self.check(self.bundle, COMMIT)['passed'])
 
+    def test_padding_sentinel(self):
+        from unittest.mock import patch
+        self.tests[0]['outputs'][0]['sentinel'] = '0x0000'
+        with patch.object(run, 'load_batch', return_value=self.batch):
+            verify = run.load_entry(SOURCE + 'judge.py::verify', ROOT)
+            with self.assertRaisesRegex(ValueError, 'output'):
+                verify()
+
     def test_binding(self):
         from unittest.mock import MagicMock, patch
         for test in self.tests:

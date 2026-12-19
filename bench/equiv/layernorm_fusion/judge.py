@@ -21,6 +21,8 @@ def verify():
     test, = batch['tests']
     if test['launch'] != dict(rows=2, N=2, stride=3, epsilon=3.0):
         raise ValueError('launch differs from the proved witness')
+    if test['outputs'] != [dict(name='y', shape=[6], dtype='bf16', sentinel='0x4110')]:
+        raise ValueError('output layout or padding sentinel differs from the witness')
     seen = {}
     for spec in test['inputs']:
         t = generate(spec['dtype'], spec['shape'], spec['gen'])
