@@ -116,6 +116,8 @@ commands+=("python3 -B -m unittest discover -s scripts -p test_gen_finding_recor
 commands+=("python3 -B scripts/check_bench_dist_stmt_surface_subset.py")
 commands+=("python3 -B -m unittest discover -s scripts -p test_check_bench_dist_stmt_surface_subset.py")
 commands+=("python3 -B bench/equiv/nanogpt_fusion/test_agreement.py")
+commands+=("python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py --self-test")
+commands+=("python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/test_internode.py")
 commands+=("python3 -B bench/equiv/cross_frontend_gemm_softmax/test_agreement.py")
 python_suites=()
 python_suites+=("python3 -B -m unittest scripts.tilelang.test_dl74")
@@ -648,6 +650,8 @@ else
   commands+=("lake build TileScaleAllGatherGemm")
   commands+=("lake build TileScaleAllGatherGemmProof")
   commands+=("lake build TileScaleGemmReduceScatter")
+  commands+=("lake build TileScaleAllToAllVdev2DOffsetInterNode")
+  commands+=("lake build EquivMoeVdev2DOffsetInterNode")
   commands+=("lake build TileScaleGemmReduceScatterProof")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
