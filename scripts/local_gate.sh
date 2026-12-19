@@ -164,6 +164,7 @@ python_suites+=("python3 -B bench/tilelang/fusedmoe/check_correspondence.py --se
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/fusedmoe -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/attention/tilelang/Forward/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/attention/tilelang/Forward -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/overlap/allgather_gemm/check_sources.py --self-test")
 python_suites+=("python3 -B bench/nanogpt/linear/tilelang/Forward/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/linear/tilelang/Forward -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --self-test")
@@ -631,6 +632,7 @@ else
   commands+=("lake build TileLangElementwiseExamples")
   commands+=("lake build TileLangFamilyExamples")
   commands+=("lake build TileLangFusedMoE")
+  commands+=("lake build TileScaleAllGatherGemm")
   commands+=("lake build TileScaleGemmReduceScatter")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
