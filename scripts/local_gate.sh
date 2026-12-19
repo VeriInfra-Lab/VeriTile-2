@@ -169,6 +169,10 @@ python_suites+=("python3 -B bench/nanogpt/linear/tilelang/Forward/check_correspo
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/linear/tilelang/Forward -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/dropout/tilelang -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/logsumexp/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/logsumexp -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/welford/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/welford -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -636,6 +640,8 @@ else
   commands+=("lake build TileLangFusedMoE")
   commands+=("lake build TileScaleAllGatherGemm")
   commands+=("lake build TileScaleGemmReduceScatter")
+  commands+=("lake build TileLangLogSumExpExample")
+  commands+=("lake build TileLangWelfordExample")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
@@ -711,6 +717,8 @@ else
            "python3 -B bench/nanogpt/attention/tilelang/Forward/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/linear/tilelang/Forward/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/logsumexp/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/welford/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"
