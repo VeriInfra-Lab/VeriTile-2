@@ -23,10 +23,11 @@ private def opReadFreeBool : Op d sh → Bool
   | .ptrBase _ | .makeBlockPtr _ _ _ _ _ _ => Bool.true
   | .broadcast e _ | .full _ e | .withPrecision _ _ e | .castFloat _ _ e
   | .castNatToInt e | .castIntToNat e | .castRealToInt8 e | .boolNot e
-  | .natToReal e | .intToReal e => opReadFreeBool e
+  | .natToReal e | .intToReal e | .sqrtRN e | .reduceSumInt _ _ e => opReadFreeBool e
   | .add _ _ a b | .sub _ _ a b | .mul _ _ a b | .div _ _ a b | .floorDiv _ _ a b
   | .mod _ _ a b | .lt _ _ a b | .le _ _ a b | .eq _ _ a b | .gt _ _ a b
   | .ge _ _ a b | .ne _ _ a b | .boolAnd _ a b | .boolOr _ a b
+  | .natRequire a b | .intRequire a b
   | .ptrAdd _ a b | .ptrSub _ a b => opReadFreeBool a && opReadFreeBool b
   | .where c a b | .ite c a b => opReadFreeBool c && opReadFreeBool a && opReadFreeBool b
   | .philox4x32 _ _ _ _ _ _ _ _ | .uniform32 _ | .rand _ _ _ | .randTensor _ _ _
@@ -58,7 +59,7 @@ private theorem opReads_empty_of_bool :
   | _, _, .broadcast x _, h, s | _, _, .full _ x, h, s | _, _, .withPrecision _ _ x, h, s
   | _, _, .castFloat _ _ x, h, s | _, _, .castNatToInt x, h, s | _, _, .castIntToNat x, h, s
   | _, _, .castRealToInt8 x, h, s | _, _, .boolNot x, h, s | _, _, .natToReal x, h, s
-  | _, _, .intToReal x, h, s => by
+  | _, _, .intToReal x, h, s | _, _, .sqrtRN x, h, s | _, _, .reduceSumInt _ _ x, h, s => by
     simp only [opReads]
     exact opReads_empty_of_bool x h s
   | _, _, .add _ _ a b, h, s | _, _, .sub _ _ a b, h, s | _, _, .mul _ _ a b, h, s
@@ -66,6 +67,7 @@ private theorem opReads_empty_of_bool :
   | _, _, .lt _ _ a b, h, s | _, _, .le _ _ a b, h, s | _, _, .eq _ _ a b, h, s
   | _, _, .gt _ _ a b, h, s | _, _, .ge _ _ a b, h, s | _, _, .ne _ _ a b, h, s
   | _, _, .boolAnd _ a b, h, s | _, _, .boolOr _ a b, h, s
+  | _, _, .natRequire a b, h, s | _, _, .intRequire a b, h, s
   | _, _, .ptrAdd _ a b, h, s | _, _, .ptrSub _ a b, h, s => by
     have ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
     simp only [opReads, opReads_empty_of_bool a ha s, opReads_empty_of_bool b hb s, Set.union_empty]
