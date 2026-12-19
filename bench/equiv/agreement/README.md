@@ -2,16 +2,36 @@
 
 [Ticket #260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260) shares
 the [pair manifest](../speedup/manifest.json) and [request plan](../speedup/README.md)
-with [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258). V3.1 remains
-unrun; V3.7 and V3.8 have judged GPU agreement (`pair match only`, no interpreter
-reference; [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)).
+with [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258). All three pairs
+(V3.1 in [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168), and V3.7/V3.8
+in [#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) have judged GPU
+agreement (`pair match only`, no interpreter reference) and judged paired timing
+medians (V3.1 in [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169), V3.7 in
+[#2173](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2173), V3.8 in
+[#2174](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2174)).
 **No pair has an interpreter reference verdict or a released speedup ratio.**
 
 | Pair and Lean equivalence | Request ID | Planned agreement outputs | GPU agreement | Interpreter reference | Paired timing |
 | --- | --- | --- | --- | --- | --- |
-| V3.1 [four_pass_equiv_fused](../softmax_fusion/Equiv.lean#L352) | `v3-agree-001`, `v3-timing-001` | 3 cases × 1 rank × 1 repeat | not run | pending (follow-up ticket) | not run |
-| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | `v3-dist-001` | 3 cases × 2 ranks × 5 repeats | pair match only ([#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | pending (follow-up ticket; no reference) | not timed (protocol v1, #1640; timing medians tracked in #2173/#2174, ratio withheld) |
-| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | `v3-dist-001` | 3 cases × 4 ranks × 5 repeats | pair match only ([#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | pending (follow-up ticket; no reference) | not timed (protocol v1, #1640; timing medians tracked in #2173/#2174, ratio withheld) |
+| V3.1 [four_pass_equiv_fused](../softmax_fusion/Equiv.lean#L352) | `v3-agree-001`, `v3-timing-001` | 3 cases × 1 rank × 1 repeat | pair match only (`observed_consistent`; [#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168)) | pending (follow-up ticket; no reference) | `0.06314` / `0.03022 ms` (10/51, p25–p75 `0.06239–0.06431` / `0.02986–0.03062 ms`, ratio **withheld**; [#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169)) |
+| V3.7 [ag_gemm_overlap_equiv_seq](../ag_gemm_overlap/Equiv.lean#L91) | `v3-dist-001` | 3 cases × 2 ranks × 5 repeats | pair match only ([#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | pending (follow-up ticket; no reference) | not timed (protocol v1, #1640; protocol-2 medians `0.15305` / `0.12114 ms` in #2173, ratio withheld) |
+| V3.8 [gemm_rs_overlap_equiv](../gemm_rs_overlap/Equiv.lean#L1556) | `v3-dist-001` | 3 cases × 4 ranks × 5 repeats | pair match only ([#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199)) | pending (follow-up ticket; no reference) | not timed (protocol v1, #1640; protocol-2 medians `0.30702` / `0.30809 ms` in #2174, ratio withheld) |
+
+**Judged `v3-agree-001` ([#2168](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2168#issuecomment-7842181792)) and `v3-timing-001` ([#2169](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2169)) record (2026-12-18):**
+both requests pin `923c13ba945be16bcc1a0c530fdefc73c4581c27` on 1× NVIDIA H800
+PCIe (`sm_90`), driver `565.57.01`, CUDA `12.6`, torch `2.9.1+cu126`, Triton
+`3.5.1`, Python `3.11.17` (`env.json` SHA-256 `4b6b804f…`, `gpurun check-platform`
+and unmodified `v3_judge.py` exit `0`). Agreement (`gpu-results`
+`9cf1c9501f8f43f3bfec1df85ae19857aae70a2f`, manifest SHA-256
+`fead21aff6f69ab1cded675c14185266836310eeb62f98780c21eff8baa3f2d2`): all 3 tests
+(`V3.1/normal`, `V3.1/rows129`, `V3.1/special`) are `observed_consistent` /
+`pair match only` (byte-identical `yReg`, 0 sentinel cells, no interpreter
+reference). Timing (`gpu-results` `a41336dc54b7ea176761d50adf0f4cc186f7ae83`,
+manifest SHA-256 `b21a7151b307b59cc17606df5f88e0e81b1101a10b077725d73bef415523c4a9`):
+`V3.1/normal` (10 warm-ups, 51 samples) has medians **`0.06314 ms`** original
+(p25–p75 `0.06239–0.06431 ms`) and **`0.03022 ms`** candidate (p25–p75
+`0.02986–0.03062 ms`), ratio **withheld** (no approved interpreter reference;
+`#258` owner sign-off pending).
 
 **Judged `v3-dist-001` record ([#2199](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2199#issuecomment-7853017190), 2026-12-18):**
 request commit `44cd149d0aacf2b1053fabd9c46d0a9d755ae8f0`, `gpu-results` commit
