@@ -1245,6 +1245,10 @@ name = "TileScaleAllGatherGemm"
 globs = ["bench.tilelang.overlap.allgather_gemm.+"]
 
 [[lean_lib]]
+name = "TileScaleGemmReduceScatterProof"
+globs = ["bench.tilelang.overlap.gemm_reducescatter_proof.+"]
+
+[[lean_lib]]
 name = "TileLangLogSumExpExample"
 globs = ["bench.tilelang.examples.logsumexp.+"]
 
