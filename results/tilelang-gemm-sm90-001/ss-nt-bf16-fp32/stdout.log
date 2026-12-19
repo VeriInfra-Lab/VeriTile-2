@@ -1,0 +1,2 @@
+2026-12-19 19:51:24  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `kernel` with `out_idx=None`
+2026-12-19 19:51:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `kernel`
