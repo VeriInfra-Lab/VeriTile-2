@@ -375,7 +375,7 @@ private theorem visitNodes_warpPrefixArm_zero
       evK.state.regs .int [] ctr = some (Tile.scalar ((2 ^ k : Nat) : Int)) →
       ∃ evNext : Prefix,
         (visitNodes (cfg.laneArgs zeroShflOracle (w * 32 + l.val))
-          ([.code [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 4294967295),
+          ([.code [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 4294967295),
                    .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
                    .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)],
             .site (mkShflUpSite (sBase + k) cfg.storage),
@@ -399,11 +399,11 @@ private theorem visitNodes_warpPrefixArm_zero
     intro k hk cName hcStart restSites evK pcK hvK hlaneK hlenK hctrK
     have hf := hfresh k hk
     have hcf := hcondFresh _ hcStart
-    let sA := (((evK.state.setReg (siteReg (sBase + k) "_arg0") .real [] (Tile.scalar 4294967295)).setReg
+    let sA := (((evK.state.setReg (siteReg (sBase + k) "_arg0") .int [] (Tile.scalar 4294967295)).setReg
         (siteReg (sBase + k) "_arg1") .int [] (Tile.scalar v0)).setReg
         (siteReg (sBase + k) "_arg2") .int [] (Tile.scalar ((2 ^ k : Nat) : Int)))
     have hstepA : stepPrefixCode
-        [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 4294967295),
+        [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 4294967295),
          .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
          .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)] evK.state = some sA := by
       rw [stepPrefixCode_assign (by simp [evalOp]; rfl)]
@@ -504,7 +504,7 @@ private theorem visitNodes_warpPrefixArm_zero
         rfl
       let codeF : List Stmt :=
         evK.code ++
-          [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 0xFFFFFFFF),
+          [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 0xFFFFFFFF),
            .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
            .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)] ++
           [.assign .int [] (siteReg (sBase + k) "_result") (.constInt 0)] ++
@@ -536,7 +536,7 @@ private theorem visitNodes_warpPrefixArm_zero
       rfl
     · let codeE : List Stmt :=
         evK.code ++
-          [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 0xFFFFFFFF),
+          [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 0xFFFFFFFF),
            .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
            .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)] ++
           [.assign .int [] (siteReg (sBase + k) "_result") (.constInt 0)] ++

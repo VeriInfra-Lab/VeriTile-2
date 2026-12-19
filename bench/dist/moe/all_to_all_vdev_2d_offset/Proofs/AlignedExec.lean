@@ -43,8 +43,8 @@ def args (cta : Cta) (numRanks : Nat) (o : WarpPremiseOracle) (l : Fin 32) : Lau
 at the actual site, lane and warp step. -/
 theorem lowerSite_index {cta : Cta} {numRanks : Nat} {o : WarpPremiseOracle}
     {l : Fin 32} {pc : Cursor} {state : BlockState} {id : Nat} {st : Storage}
-    {m : Tile .real []} {v src : Tile .int []}
-    (hm : state.regs .real [] (siteReg id "_arg0") = some m)
+    {m : Tile .int []} {v src : Tile .int []}
+    (hm : state.regs .int [] (siteReg id "_arg0") = some m)
     (hv : state.regs .int [] (siteReg id "_arg1") = some v)
     (hs : state.regs .int [] (siteReg id "_arg2") = some src) :
     lowerSite (args cta numRanks o l) pc state (mkIndexSite id st) =
@@ -99,7 +99,7 @@ def testCode (b : Bool) : List Stmt :=
         (.ref .int [] (reg b "num_tiles_per_row"))) (.constInt 0))]
 
 def inputs (b : Bool) : List Stmt :=
-  [.assign .real [] (siteReg (site b) "_arg0") (.const 4294967295),
+  [.assign .int [] (siteReg (site b) "_arg0") (.constInt 4294967295),
    .assign .int [] (siteReg (site b) "_arg1") (.ref .int [] (reg b "prefix_inclusive")),
    .assign .int [] (siteReg (site b) "_arg2") (.ref .int [] (reg b "k"))]
 
@@ -126,8 +126,8 @@ def body (b : Bool) (A : Nat) (st : Storage) : List Node :=
 structure Prepared (b : Bool) (k l : Fin 32) (v : Int) (s : BlockState) : Prop
     extends Live b l v s where
   index : s.regs .int [] (reg b "k") = some (Tile.scalar (k.val : Int))
-  mask : s.regs .real [] (siteReg (site b) "_arg0") =
-    some (Tile.scalar (some (4294967295 : ℝ) : WithBot ℝ))
+  mask : s.regs .int [] (siteReg (site b) "_arg0") =
+    some (Tile.scalar (4294967295 : Int))
   data : s.regs .int [] (siteReg (site b) "_arg1") = some (Tile.scalar v)
   src : s.regs .int [] (siteReg (site b) "_arg2") = some (Tile.scalar (k.val : Int))
 
@@ -144,8 +144,8 @@ theorem prepare_index {b : Bool} {k l : Fin 32} {v : Int} {ev : Prefix}
   let s1 := s0.setReg (reg b "g_tile_id") .int [] (Tile.scalar (k.val : Int))
   let s2 := s1.setReg (ctrl b ++ "_0_1_condition") .bool [] (Tile.scalar Bool.true)
   let tested : Prefix := ⟨s2, bound.code ++ testCode b⟩
-  let s3 := s2.setReg (siteReg (site b) "_arg0") .real []
-    (Tile.scalar (some (4294967295 : ℝ) : WithBot ℝ))
+  let s3 := s2.setReg (siteReg (site b) "_arg0") .int []
+    (Tile.scalar (4294967295 : Int))
   let s4 := s3.setReg (siteReg (site b) "_arg1") .int [] (Tile.scalar v)
   let s5 := s4.setReg (siteReg (site b) "_arg2") .int [] (Tile.scalar (k.val : Int))
   refine ⟨bound, tested, ⟨s5, tested.code ++ inputs b⟩, ?_, ?_, ?_, ?_, ?_⟩
@@ -162,7 +162,8 @@ theorem prepare_index {b : Bool} {k l : Fin 32} {v : Int} {ev : Prefix}
     change stepPrefixCode _ s1 = some s2
     have hn : ¬ ((k.val : Int) + 1 < 0) := by omega
     rw [stepPrefixCode_assign (v := Tile.scalar Bool.true) (by
-      simp [s1, s0, BlockState.setReg, h.tiles, evalOp, remOp, quotOp, Tile.bop, Tile.cop,
+      simp [s1, s0, BlockState.setReg, h.tiles, evalOp, remOp, quotOp, ComparableDType.ne,
+        TileShape.allIndices, Broadcast.leftIndex, Broadcast.rightIndex, Tile.bop, Tile.cop,
         Tile.select, NumericDType.add, NumericDType.mul, NumericDType.sub, ComparableDType.eq,
         ComparableDType.lt, IntegralDType.floorDiv, -Tile.scalar_eta, Tile.scalar, hn])]
     rfl
@@ -170,7 +171,7 @@ theorem prepare_index {b : Bool} {k l : Fin 32} {v : Int} {ev : Prefix}
   · apply prefixRun_eq (by rfl)
     unfold inputs
     change stepPrefixCode _ s2 = some s5
-    rw [stepPrefixCode_assign (v := Tile.scalar (some (4294967295 : ℝ) : WithBot ℝ)) (by simp)]
+    rw [stepPrefixCode_assign (v := Tile.scalar (4294967295 : Int)) (by simp)]
     change stepPrefixCode _ s3 = some s5
     rw [stepPrefixCode_assign (v := Tile.scalar v)
       (by simp [s3, s2, s1, s0, BlockState.setReg, h.val])]
@@ -232,7 +233,8 @@ theorem run_adjust {b : Bool} {k l : Fin 32} {A : Nat} {x v : Int} {ev : Prefix}
     change stepPrefixCode _ s1 = some s5
     have hn : ¬ (x + (A : Int) - 1 < 0) := by omega
     rw [stepPrefixCode_assign (v := Tile.scalar y) (by
-      simp [s1, y, BlockState.setReg, evalOp, quotOp, Tile.bop, Tile.cop, Tile.select,
+      simp [s1, y, BlockState.setReg, evalOp, show A ≠ 0 by omega, quotOp, ComparableDType.ne,
+        TileShape.allIndices, Broadcast.leftIndex, Broadcast.rightIndex, Tile.bop, Tile.cop, Tile.select,
         NumericDType.add, NumericDType.mul, NumericDType.sub, IntegralDType.floorDiv,
         ComparableDType.lt, -Tile.scalar_eta, Tile.scalar, hn])]
     change stepPrefixCode _ s2 = some s5

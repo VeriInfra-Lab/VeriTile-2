@@ -175,7 +175,7 @@ def mkShflUpSite (id : Nat) (storage : List (RegionName × SignalStorage)) : Cal
     operands := [arg0, arg1, arg2]
     dest := some ⟨siteReg id "_result", .int, []⟩
     waitSource := none
-    operandTypes := [⟨arg0, .real, []⟩, ⟨arg1, .int, []⟩, ⟨arg2, .int, []⟩]
+    operandTypes := [⟨arg0, .int, []⟩, ⟨arg1, .int, []⟩, ⟨arg2, .int, []⟩]
     sourceStorage := storage }
 
 /-- Compiled `CallSite` for `__syncthreads()`. -/
@@ -198,7 +198,7 @@ def warpPrefixArmNodes (storage : List (RegionName × SignalStorage))
        .ifThen (.ge .int .nil (.castNatToInt (.ref .nat [] lane)) (.ref .int [] ctr))
          [.assign .int [] v (.add .int .nil (.ref .int [] v) (.ref .int [] res))],
        .assign .int [] ctr (.mul .int .nil (.ref .int [] ctr) (.constInt 2))]
-    [.code [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+    [.code [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
             .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
             .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)],
      .site (mkShflUpSite s storage)] ++
