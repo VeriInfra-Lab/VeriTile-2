@@ -121,6 +121,7 @@ commands+=("python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/t
 commands+=("python3 -B bench/equiv/cross_frontend_gemm_softmax/test_agreement.py")
 python_suites=()
 python_suites+=("python3 -B -m unittest scripts.tilelang.test_dl74")
+python_suites+=("python3 -B -m unittest discover -s scripts/eval -t . -p test_*.py")
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
@@ -762,7 +763,8 @@ else
            "lake env lean tests/lean/TileLangCopy.lean"
            "lake env lean tests/lean/TileLangGemm.lean"
            "lake env lean tests/lean/TileLangGemmSupportSm90.lean"
-           "lake env lean tests/lean/InterpSymbolic.lean")
+           "lake env lean tests/lean/InterpSymbolic.lean"
+           "python3 -B scripts/eval/reuse_rate.py --check-lean")
   for command in "${readers[@]}"; do
     commands+=("$command"); pooled["$command"]=lean
   done
