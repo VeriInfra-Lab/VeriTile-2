@@ -43,7 +43,13 @@ Honest boundaries:
 - Specialized AST-to-contract executor for the single-launch TileLang subset (pipelined K-loop
   erased to serial loop order; whole-language concurrent `T.Pipelined`+`T.Parallel` operational
   semantics is not claimed).
-- `VeriTile.TileLang.UseSwizzle` (`#1551`) is unsigned in the repo (zero `sorry`/`axiom`). -/
+- `T.use_swizzle` semantics uses unsigned `#1551` definitions (`swizzledBlocks`,
+  `swizzleBlock`, `rasterization2DRow`, `rasterization2DColumn`, `SwizzleConfig.ofCall?`,
+  `runGrid`) and theorems (`swizzledBlocks_perm`, `gridBlocks_nodup`, `mem_gridBlocks`,
+  `runGrid_swizzled_eq_of_disjointFootprints`); merges after the `#1551` signature.
+- Placement premise: `extractProgramSwizzle` inspects only the leading `TileOpCall` in
+  `p.tileOps`; the single-call-before-`bx`/`by`-reads premise holds on all four quoted
+  stages by inspection (`example_fusedmoe_tilelang.py` L55, L80, L153, L198). -/
 namespace VeriTile.Bench.TileLang.FusedMoE.AstExec
 
 open Lean BigOperators

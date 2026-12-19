@@ -75,12 +75,22 @@ negative controls directly on those four quoted `Program` ASTs:
 
 ## 4. Usage of `#1551` (`VeriTile.TileLang.UseSwizzle`)
 
-`#1551` does not block `#192`. `Proofs/AstExec.lean`, `Proofs/Shared.lean`, and `Proofs/Routed.lean`
-import `VeriTile.TileLang.UseSwizzle` directly and use:
+This proof uses unsigned `#1551` definitions (`swizzledBlocks`, `swizzleBlock`,
+`rasterization2DRow`, `rasterization2DColumn`, `SwizzleConfig.ofCall?`, `runGrid`) and
+theorems (`swizzledBlocks_perm`, `gridBlocks_nodup`, `mem_gridBlocks`,
+`runGrid_swizzled_eq_of_disjointFootprints`); merges after the `#1551` signature.
+`Proofs/AstExec.lean`, `Proofs/Shared.lean`, and `Proofs/Routed.lean` import
+`VeriTile.TileLang.UseSwizzle` directly (`VeriTile/TileLang/UseSwizzle.lean` is unchanged) and use:
 - `SwizzleConfig.ofCall?` (to decode `T.use_swizzle(10)` directly from `Program.tileOps` in `extractProgramSwizzle` and `execInvoke`)
-- `swizzledBlocks` and `swizzledBlocks_perm` (to establish that the `T.use_swizzle(10)` block order is a duplicate-free permutation of `gridBlocks grid`)
-- `UseSwizzle.gridBlocks_nodup` and `UseSwizzle.mem_gridBlocks`
-- `runGrid_swizzled_eq_of_disjointFootprints` (used in `AstExec.swizzled_cellUpdate_eq_canonical`)
+- `swizzleBlock`, `rasterization2DRow`, `rasterization2DColumn`, `swizzledBlocks`, and `swizzledBlocks_perm` (to establish that the `T.use_swizzle(10)` block order is a duplicate-free permutation of `gridBlocks grid`)
+- `gridBlocks_nodup` and `mem_gridBlocks`
+- `runGrid` and `runGrid_swizzled_eq_of_disjointFootprints` (used in `AstExec.swizzled_cellUpdate_eq_canonical`; outside draft R1–R4, posted on `#1551`)
+
+**Placement premise:** `extractProgramSwizzle` inspects only the leading `TileOpCall` in
+`p.tileOps` and does not statically scan the statement body for later `T.use_swizzle` calls
+or earlier `bx`/`by` reads. The placement premise (one `T.use_swizzle` call, appearing before
+every read of `bx`/`by`) holds on all four quoted stages by inspection
+(`example_fusedmoe_tilelang.py` L55, L80, L153, L198).
 
 ## 5. Honest Boundaries and Non-Claims
 
