@@ -1248,3 +1248,7 @@ globs = ["bench.tilelang.examples.elementwise.+"]
 [[lean_lib]]
 name = "TileLangFusedMoE"
 globs = ["bench.tilelang.fusedmoe.+"]
+
+[[lean_lib]]
+name = "EquivCrossFrontendGemmSoftmax"
+globs = ["bench.equiv.cross_frontend_gemm_softmax.+"]

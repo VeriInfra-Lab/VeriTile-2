@@ -116,6 +116,7 @@ commands+=("python3 -B -m unittest discover -s scripts -p test_gen_finding_recor
 commands+=("python3 -B scripts/check_bench_dist_stmt_surface_subset.py")
 commands+=("python3 -B -m unittest discover -s scripts -p test_check_bench_dist_stmt_surface_subset.py")
 commands+=("python3 -B bench/equiv/nanogpt_fusion/test_agreement.py")
+commands+=("python3 -B bench/equiv/cross_frontend_gemm_softmax/test_agreement.py")
 python_suites=()
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
@@ -417,6 +418,7 @@ else
              "lake build EquivGemmParams tests.lean.equiv.GemmParams"
              "lake build EquivGemmWarpSpecialized tests.lean.equiv.GemmWarpSpecialized"
              "lake build EquivNanoGPTFusion"
+             "lake build EquivCrossFrontendGemmSoftmax"
              "lake build tests.lean.equiv.Regression"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
