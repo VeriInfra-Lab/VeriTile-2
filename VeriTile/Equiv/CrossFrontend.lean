@@ -1,4 +1,4 @@
-import VeriTile.Equiv.SegmentCongruence
+import VeriTile.Equiv.CrossFrontendSegments
 import VeriTile.Equiv.Reorder
 import VeriTile.Triton.DSL
 import VeriTile.TileLang.DSL.Syntax
@@ -6,21 +6,24 @@ import VeriTile.TileLang.DSL.Lower
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! #247 (V2.2): Cross-front-end comparison kernels, positive Triton/TileLang
-pairs, and reduction-order separation theorems.
+/-! #247 (V2.2) & #2211: Cross-front-end comparison kernels, public
+Triton/TileLang frontend adapters, positive pairs, and reduction-order
+separation theorems.
 
 This module belongs to the main fork target `VeriTileEquiv` and imports nothing
 from `VeriTile.Staging.*`. The four frozen V2.1 declarations
 (`FrontendSemantics`, `Projection`, `CrossFrontendEquiv`,
-`crossFrontend_of_sameAlg`) remain untouched in
-`VeriTile/Staging/Equiv/CrossFrontendSpec.lean` (with the unsigned segment and
-distributed helpers in `VeriTile/Staging/Equiv/CrossFrontendSegments.lean`) so
-that `documents/dist/FrozenStatements.tsv` and `FrozenWitnesses.tsv` are not
-modified. The public client `tests/lean/equiv/CrossFrontend.lean` keeps the
-`FrontendSemantics` / `Projection` adapters private and instantiates those
-frozen interfaces against every kernel pair and counterexample proved here,
-with source semantics defined by lowering (adequacy by construction; no
-independent source-level semantics or TIR correspondence is claimed).
+`crossFrontend_of_sameAlg`) live in `VeriTile.Equiv.CrossFrontendSpec` and the
+unsigned segment and distributed helpers (`crossFrontend_of_segmentAgree`,
+`DistFrontendSemantics`, `DistSegmentProjection`, `DistCrossFrontendEquiv`,
+`distCrossFrontend_of_segmentAgree`, `distCrossFrontend_of_sameSegments`) live
+in `VeriTile.Equiv.CrossFrontendSegments` (#2211).
+
+**Adequacy boundary:** Every `FrontendSemantics` / `Projection` and
+`DistFrontendSemantics` / `DistSegmentProjection` adapter exported below defines
+its source semantics by its lowering (adequacy by construction), so these
+theorems compare lowered kernels and launches only; no source-level semantics
+independent of lowering and no TIR or source correspondence is claimed.
 
 Contents:
 1. **Same-algorithm pair (`tritonCopy` vs `tilelangCopy`):** a `triton { ... }`
@@ -641,7 +644,353 @@ theorem reductionOrder_not_specEquiv_without_R :
   simp [leftTree3, rightTree3, ReductionTree.expand,
     SumTree.eval, Term.add, treeInputs, probe] at hsame
 
-/-! ### 5. Axiom and trust-assumption audits -/
+/-! ### 5. Public frontend adapters and `CrossFrontendEquiv` / `DistCrossFrontendEquiv` theorems
+
+All adapters below define source semantics by lowering (adequacy by construction;
+no source-level semantics independent of lowering and no TIR or source
+correspondence is claimed). -/
+
+/-- Triton single-block frontend over `ComputeKernel`, with source semantics
+defined by lowering through `ComputeKernel.toAlgorithm?` (adequacy by construction;
+no source-level semantics independent of lowering). -/
+def tritonFrontend : FrontendSemantics ComputeKernel where
+  inputs p := (p.toAlgorithm?.toOption.map (·.inputs)).getD []
+  outputs p := (p.toAlgorithm?.toOption.map (·.outputs)).getD []
+  run p R s := p.toAlgorithm?.toOption.bind fun k => execR R k s
+
+/-- Projection from Triton `ComputeKernel` to `AlgKernel` whose source semantics
+is defined by its lowering (adequacy by construction). -/
+def tritonProjection : Projection tritonFrontend where
+  lower p := p.toAlgorithm?.toOption
+  ports p k h := by
+    simp [tritonFrontend, h]
+  adequate p k h R s := by
+    simp [tritonFrontend, h]
+
+/-- TileLang single-block frontend over `TileLang.Program`, with source semantics
+defined by lowering through `TileLang.Program.lower` (adequacy by construction;
+no source-level semantics independent of lowering). -/
+def tileLangFrontend : FrontendSemantics TileLang.Program where
+  inputs p := (p.lower.toOption.map (·.kernel.inputs)).getD []
+  outputs p := (p.lower.toOption.map (·.kernel.outputs)).getD []
+  run p R s := p.lower.toOption.bind fun lo => execR R lo.kernel s
+
+/-- Projection from TileLang `TileLang.Program` to `AlgKernel` whose source
+semantics is defined by its lowering (adequacy by construction). -/
+def tileLangProjection : Projection tileLangFrontend where
+  lower p := p.lower.toOption.map (·.kernel)
+  ports p k h := by
+    cases hlo : p.lower with
+    | error e => simp [hlo, Except.toOption] at h
+    | ok lo =>
+      simp [hlo, Except.toOption] at h
+      subst h
+      simp [tileLangFrontend, hlo, Except.toOption]
+  adequate p k h R s := by
+    cases hlo : p.lower with
+    | error e => simp [hlo, Except.toOption] at h
+    | ok lo =>
+      simp [hlo, Except.toOption] at h
+      subst h
+      simp [tileLangFrontend, hlo, Except.toOption]
+
+theorem tritonProjection_copy : tritonProjection.lower tritonCopy = some sharedCopyKernel := by
+  change tritonCopy.toAlgorithm?.toOption = some sharedCopyKernel
+  rw [tritonCopy_lowers]
+  rfl
+
+theorem tileLangProjection_copy : tileLangProjection.lower tilelangCopy = some sharedCopyKernel := by
+  change tilelangCopy.lower.toOption.map (·.kernel) = some sharedCopyKernel
+  have h := tilelangCopy_lowers
+  cases hlo : tilelangCopy.lower with
+  | error e => simp [hlo, Except.map] at h
+  | ok lo =>
+    simp [hlo, Except.map] at h
+    simp [Except.toOption, h]
+
+/-- Positive (same-algorithm, universal): concrete Triton `tritonCopy` and concrete
+TileLang `tilelangCopy` lower to the exact same `AlgKernel` (`sharedCopyKernel`)
+and satisfy frozen `CrossFrontendEquiv` via `crossFrontend_of_sameAlg` for every
+rounding model and block state. -/
+theorem triton_tilelang_sameAlg_all (R : RoundingModel) (s : BlockState) :
+    CrossFrontendEquiv tritonProjection tileLangProjection tritonCopy tilelangCopy R s :=
+  crossFrontend_of_sameAlg tritonProjection tileLangProjection
+    tritonProjection_copy tileLangProjection_copy (sharedCopyKernel_execR R s)
+
+/-- Closed zero-premise positive witness exercising frozen `crossFrontend_of_sameAlg`
+on `tritonCopy` vs `tilelangCopy` at `copyInitState` (where `X[0] = 42` is copied to `Y[0]`). -/
+theorem triton_tilelang_sameAlg_closed :
+    CrossFrontendEquiv tritonProjection tileLangProjection tritonCopy tilelangCopy
+      .triv copyInitState :=
+  triton_tilelang_sameAlg_all .triv copyInitState
+
+theorem tileLangProjection_redundant :
+    tileLangProjection.lower tilelangRedundantStore = some tilelangRedundantKernel := by
+  change tilelangRedundantStore.lower.toOption.map (·.kernel) = some tilelangRedundantKernel
+  have h := tilelangRedundantStore_lowers
+  cases hlo : tilelangRedundantStore.lower with
+  | error e => simp [hlo, Except.map] at h
+  | ok lo =>
+    simp [hlo, Except.map] at h
+    simp [Except.toOption, h]
+
+theorem tritonProjection_single :
+    tritonProjection.lower tritonSingleStore = some tritonSingleKernel := by
+  change tritonSingleStore.toAlgorithm?.toOption = some tritonSingleKernel
+  rw [tritonSingleStore_lowers]
+  rfl
+
+/-- Positive (distinct segments, universal): concrete TileLang `tilelangRedundantStore`
+and concrete Triton `tritonSingleStore` lower to distinct `AlgKernel`s whose middle
+segments agree after their shared prefix, satisfying `CrossFrontendEquiv` via
+`crossFrontend_of_segmentAgree`. -/
+theorem tilelang_triton_segmentAgree_all (R : RoundingModel) (s : BlockState) :
+    CrossFrontendEquiv tileLangProjection tritonProjection
+      tilelangRedundantStore tritonSingleStore R s := by
+  apply crossFrontend_of_segmentAgree tileLangProjection tritonProjection segBaseKernel
+    [storeIntY 7] [storeIntY 7] [] []
+    tileLangProjection_redundant tritonProjection_single
+    (tilelangRedundantKernel_execR R s)
+  intro t hbefore
+  exact segmentPair_agree_after_prefix R s t hbefore
+
+/-- Closed zero-premise positive witness exercising `crossFrontend_of_segmentAgree`
+on distinct TileLang and Triton programs at `segZeroState`. -/
+theorem tilelang_triton_segmentAgree_closed :
+    CrossFrontendEquiv tileLangProjection tritonProjection
+      tilelangRedundantStore tritonSingleStore .triv segZeroState :=
+  tilelang_triton_segmentAgree_all .triv segZeroState
+
+/-- Distributed Triton frontend whose source semantics is defined by lowering
+`ComputeKernel` to its one-actor launch at `s0` (adequacy by construction). -/
+def distTritonFrontend (s0 : BlockState) : DistFrontendSemantics ComputeKernel where
+  outputs _ := [outAddrY]
+  complete p s mem :=
+    match p.toAlgorithm?.toOption with
+    | none => False
+    | some k =>
+      let l := singleLaunch distWrites .triv k s0
+      ∃ sched final, Run l (l.initial s) sched final ∧ Complete final ∧ final.mem.cell = mem
+
+/-- Distributed Triton projection whose source semantics is defined by its
+lowering (adequacy by construction). -/
+def distTritonProjection (s0 : BlockState) :
+    DistSegmentProjection (P := Unit) (distTritonFrontend s0) where
+  lower p := p.toAlgorithm?.toOption.map fun k => singleLaunch distWrites .triv k s0
+  adequate p l hl s mem := by
+    cases hk : p.toAlgorithm?.toOption with
+    | none => simp [hk] at hl
+    | some k =>
+      simp [hk] at hl
+      subst hl
+      simp [distTritonFrontend, hk]
+
+/-- Distributed TileLang frontend whose source semantics is defined by lowering
+`TileLang.Program` to its one-actor launch at `s0` (adequacy by construction). -/
+def distTileLangFrontend (s0 : BlockState) : DistFrontendSemantics TileLang.Program where
+  outputs _ := [outAddrY]
+  complete p s mem :=
+    match p.lower.toOption with
+    | none => False
+    | some lo =>
+      let l := singleLaunch distWrites .triv lo.kernel s0
+      ∃ sched final, Run l (l.initial s) sched final ∧ Complete final ∧ final.mem.cell = mem
+
+/-- Distributed TileLang projection whose source semantics is defined by its
+lowering (adequacy by construction). -/
+def distTileLangProjection (s0 : BlockState) :
+    DistSegmentProjection (P := Unit) (distTileLangFrontend s0) where
+  lower p := p.lower.toOption.map fun lo => singleLaunch distWrites .triv lo.kernel s0
+  adequate p l hl s mem := by
+    cases hlo : p.lower.toOption with
+    | none => simp [hlo] at hl
+    | some lo =>
+      simp [hlo] at hl
+      subst hl
+      simp [distTileLangFrontend, hlo]
+
+theorem distTritonProjection_copy (s0 : BlockState) :
+    (distTritonProjection s0).lower tritonCopy =
+      some (singleLaunch distWrites .triv sharedCopyKernel s0) := by
+  simp [distTritonProjection, tritonCopy_lowers, Except.toOption]
+
+theorem distTileLangProjection_copy (s0 : BlockState) :
+    (distTileLangProjection s0).lower tilelangCopy =
+      some (singleLaunch distWrites .triv sharedCopyKernel s0) := by
+  have h := tilelangCopy_lowers
+  cases hlo : tilelangCopy.lower with
+  | error e => simp [hlo, Except.map] at h
+  | ok lo =>
+    simp [hlo, Except.map] at h
+    simp [distTileLangProjection, hlo, Except.toOption, h]
+
+theorem distTritonProjection_single (s0 : BlockState) :
+    (distTritonProjection s0).lower tritonSingleStore =
+      some (singleLaunch distWrites .triv tritonSingleKernel s0) := by
+  simp [distTritonProjection, tritonSingleStore_lowers, Except.toOption]
+
+/-- Closed zero-premise distributed positive witness exercising `distCrossFrontend_of_sameSegments`
+on `tritonCopy` vs `tilelangCopy` at `singleInitial copyInitState`. -/
+theorem triton_tilelang_dist_sameSegments :
+    DistCrossFrontendEquiv (distTritonProjection copyInitState)
+      (distTileLangProjection copyInitState)
+      tritonCopy tilelangCopy (singleInitial copyInitState) := by
+  obtain ⟨sched, final, hRun, hComp, -⟩ := distCopyLaunch_completes
+  have lp : (distTritonProjection copyInitState).lower tritonCopy =
+      some (replaceSegments (distCopyLaunch .triv copyInitState)
+        (distCopySeg .triv copyInitState)) := by
+    rw [replaceSegments_distCopyLaunch]
+    exact distTritonProjection_copy copyInitState
+  have rq : (distTileLangProjection copyInitState).lower tilelangCopy =
+      some (replaceSegments (distCopyLaunch .triv copyInitState)
+        (distCopySeg .triv copyInitState)) := by
+    rw [replaceSegments_distCopyLaunch]
+    exact distTileLangProjection_copy copyInitState
+  exact distCrossFrontend_of_sameSegments (sched := sched)
+    (distTritonProjection copyInitState) (distTileLangProjection copyInitState)
+    (distCopyLaunch .triv copyInitState) (distCopySeg .triv copyInitState)
+    lp rq rfl (by simpa only [replaceSegments_distCopyLaunch] using hRun) hComp
+
+/-- Closed zero-premise distributed positive witness exercising `distCrossFrontend_of_segmentAgree`
+on genuinely distinct TileLang (`tilelangCopy`) and Triton (`tritonSingleStore`) segments
+that agree at `singleInitial distInitSeven`. -/
+theorem tilelang_triton_dist_segmentAgree :
+    DistCrossFrontendEquiv (distTileLangProjection distInitSeven)
+      (distTritonProjection distInitSeven)
+      tilelangCopy tritonSingleStore (singleInitial distInitSeven) := by
+  obtain ⟨sched, final, hRun, hComp⟩ := distTileLangLaunch_seven_completes
+  have lp : (distTileLangProjection distInitSeven).lower tilelangCopy =
+      some (replaceSegments (distTileLangLaunch distInitSeven)
+        (distTileLangSeg distInitSeven)) := by
+    rw [replaceSegments_distTileLang]
+    exact distTileLangProjection_copy distInitSeven
+  have rq : (distTritonProjection distInitSeven).lower tritonSingleStore =
+      some (replaceSegments (distTileLangLaunch distInitSeven)
+        (distTritonSeg distInitSeven)) := by
+    rw [replaceSegments_distTriton]
+    exact distTritonProjection_single distInitSeven
+  refine distCrossFrontend_of_segmentAgree (sched := sched)
+    (distTileLangProjection distInitSeven) (distTritonProjection distInitSeven)
+    (distTileLangLaunch distInitSeven) (distTileLangSeg distInitSeven)
+    (distTritonSeg distInitSeven)
+    lp rq rfl (by simpa only [replaceSegments_distTileLang] using hRun) hComp ?_
+  intro path c run a pc ready
+  have hmem := distTileLangLaunch_ready_initial
+    (by simpa only [replaceSegments_distTileLang] using run) ready
+  rw [hmem]
+  cases pc
+  exact distPair_segmentAgrees_at_seven a
+
+/-- Closed zero-premise distributed negative witness: at `singleInitial distInitZero`,
+`tilelangCopy` (writing `0`) and `tritonSingleStore` (writing `7`) do NOT satisfy
+`DistCrossFrontendEquiv`. -/
+theorem tilelang_triton_dist_segmentAgree_negative :
+    ¬ DistCrossFrontendEquiv (distTileLangProjection distInitZero)
+      (distTritonProjection distInitZero)
+      tilelangCopy tritonSingleStore (singleInitial distInitZero) := by
+  rintro ⟨l₁, l₂, hl, hr, -, -, -, hequiv⟩
+  have hL := distTileLangProjection_copy distInitZero
+  have hR := distTritonProjection_single distInitZero
+  rw [hL] at hl
+  rw [hR] at hr
+  cases hl
+  cases hr
+  exact distPair_not_equiv_at_zero hequiv
+
+/-- Left-associated 3-lane rounded reduction frontend `((x₀ + x₁) + x₂)`. -/
+def leftReduceFrontend : FrontendSemantics Unit where
+  inputs _ := ["x"]
+  outputs _ := ["y"]
+  run _ R s := execR R (roundedReduceKernel leftTree3) s
+
+/-- Right-associated 3-lane rounded reduction frontend `(x₀ + (x₁ + x₂))`. -/
+def rightReduceFrontend : FrontendSemantics Unit where
+  inputs _ := ["x"]
+  outputs _ := ["y"]
+  run _ R s := execR R (roundedReduceKernel rightTree3) s
+
+def leftReduceProjection : Projection leftReduceFrontend where
+  lower _ := some (roundedReduceKernel leftTree3)
+  ports _ _ h := by cases h; exact ⟨rfl, rfl⟩
+  adequate _ _ h := by cases h; intros; rfl
+
+def rightReduceProjection : Projection rightReduceFrontend where
+  lower _ := some (roundedReduceKernel rightTree3)
+  ports _ _ h := by cases h; exact ⟨rfl, rfl⟩
+  adequate _ _ h := by cases h; intros; rfl
+
+private theorem reduceObs_eq :
+    (fun (m : RegionName → Nat → MemCell) (i : Fin (leftReduceFrontend.outputs ()).length) (n : Nat) =>
+        m ((leftReduceFrontend.outputs ()).get i) n) =
+      (fun (m : RegionName → Nat → MemCell) (i : Fin 1) (n : Nat) =>
+        m (["y"].get i) n) := by
+  funext m i n
+  fin_cases i
+  rfl
+
+/-- Positive under exact real arithmetic (`RoundingModel.triv`, no IEEE or
+bitwise claim): the left- and right-associated projections satisfy frozen
+`CrossFrontendEquiv` on every `BlockState` with no rule table (`CrossFrontendEquiv`
+has no rule-table parameter; separation at this layer is per rounding model). -/
+theorem reductionOrder_crossFrontend_triv_all (s : BlockState) :
+    CrossFrontendEquiv leftReduceProjection rightReduceProjection () () .triv s :=
+  ⟨roundedReduceKernel leftTree3, roundedReduceKernel rightTree3,
+    rfl, rfl, rfl, rfl,
+    ⟨_, execR_roundedReduceKernel .triv s leftTree3⟩,
+    ⟨_, execR_roundedReduceKernel .triv s rightTree3⟩,
+    by rw [reduceObs_eq]; exact reductionOrder_triv_gridEquiv s⟩
+
+/-- Closed zero-premise positive witness under exact real arithmetic
+(`RoundingModel.triv`, no IEEE or bitwise claim) at `halves3State`. -/
+theorem reductionOrder_crossFrontend_triv :
+    CrossFrontendEquiv leftReduceProjection rightReduceProjection () () .triv halves3State :=
+  reductionOrder_crossFrontend_triv_all halves3State
+
+/-- Acceptance negative witness at the operational `CrossFrontendEquiv` layer:
+two projections differing only in reduction order (`((x₀ + x₁) + x₂)` vs
+`(x₀ + (x₁ + x₂))`) are NOT related by frozen `CrossFrontendEquiv` under
+`SixLanes.floorModel`—a non-associative stand-in that rounds the FP32 channel
+down to the integer grid while keeping the real channel exact (not IEEE
+fp32/bf16 rounding)—at `halves3State` (`x = (0, 1/2, 1/2)`). -/
+theorem reductionOrder_crossFrontend_not_floor :
+    ¬ CrossFrontendEquiv leftReduceProjection rightReduceProjection () ()
+      SixLanes.floorModel halves3State := by
+  rintro ⟨k, l, hl, hr, -, -, -, -, hequiv⟩
+  cases hl
+  cases hr
+  rw [reduceObs_eq] at hequiv
+  exact reductionOrder_floor_not_gridEquiv hequiv
+
+/-- Direct universal-negation acceptance form at the `CrossFrontendEquiv` layer:
+`leftReduceProjection` and `rightReduceProjection` are NOT `CrossFrontendEquiv`
+across all rounding models `R` and block states `s` (witnessed by
+`SixLanes.floorModel` at `halves3State`). -/
+theorem reductionOrder_crossFrontend_not_universal :
+    ¬ ∀ R s, CrossFrontendEquiv leftReduceProjection rightReduceProjection () () R s :=
+  fun h => reductionOrder_crossFrontend_not_floor (h SixLanes.floorModel halves3State)
+
+/-- Negative witness in the separate structural rule-table layer: under the
+empty rule table `[]`, the terms `leftTerm3` / `rightTerm3` are not related by
+`TermEq []` and the `KernelIO₁` specs `leftReduceIO` / `rightReduceIO` are not
+related by `Spec.Equiv ... []`. (These objects live in the rule-table layer,
+separate from `leftReduceProjection` / `rightReduceProjection`.) -/
+theorem reductionOrder_not_related_without_R :
+    ¬ TermEq ([] : Spec.Assumptions ComputeStmt) leftTerm3 rightTerm3 ∧
+    ¬ Spec.Equiv leftReduceIO rightReduceIO [] :=
+  ⟨reductionOrder_not_termEq_without_R, reductionOrder_not_specEquiv_without_R⟩
+
+/-- Positive counterpart in the structural rule-table layer: given validated
+evidence for `fp32_add_assoc` (`Spec.EvidenceValidated reportedRule.rule
+reportedRule.evidence`, an explicit opaque hypothesis not displayed by
+`#print_trust_assumptions`), `R = [reportedRule]` relates `leftTerm3` /
+`rightTerm3` in `TermEq` and `leftReduceIO` / `rightReduceIO` in `Spec.Equiv`. -/
+theorem reductionOrder_related_with_R
+    (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence) :
+    TermEq [reportedRule] leftTerm3 rightTerm3 ∧
+    Spec.Equiv leftReduceIO rightReduceIO [reportedRule] :=
+  ⟨reductionOrder_termEq_with_R evidence, reductionOrder_specEquiv_with_R evidence⟩
+
+/-! ### 6. Axiom and trust-assumption audits -/
 
 #axiomsClean tilelangCopy_lowers
 #axiomsClean tritonCopy_lowers
@@ -662,6 +1011,31 @@ theorem reductionOrder_not_specEquiv_without_R :
 #axiomsClean reductionOrder_termEq_with_R
 #axiomsClean reductionOrder_not_specEquiv_without_R
 #axiomsClean reductionOrder_specEquiv_with_R
+#axiomsClean tritonFrontend
+#axiomsClean tritonProjection
+#axiomsClean tileLangFrontend
+#axiomsClean tileLangProjection
+#axiomsClean triton_tilelang_sameAlg_all
+#axiomsClean triton_tilelang_sameAlg_closed
+#axiomsClean tilelang_triton_segmentAgree_all
+#axiomsClean tilelang_triton_segmentAgree_closed
+#axiomsClean distTritonFrontend
+#axiomsClean distTritonProjection
+#axiomsClean distTileLangFrontend
+#axiomsClean distTileLangProjection
+#axiomsClean triton_tilelang_dist_sameSegments
+#axiomsClean tilelang_triton_dist_segmentAgree
+#axiomsClean tilelang_triton_dist_segmentAgree_negative
+#axiomsClean leftReduceFrontend
+#axiomsClean rightReduceFrontend
+#axiomsClean leftReduceProjection
+#axiomsClean rightReduceProjection
+#axiomsClean reductionOrder_crossFrontend_triv_all
+#axiomsClean reductionOrder_crossFrontend_triv
+#axiomsClean reductionOrder_crossFrontend_not_floor
+#axiomsClean reductionOrder_crossFrontend_not_universal
+#axiomsClean reductionOrder_not_related_without_R
+#axiomsClean reductionOrder_related_with_R
 
 /--
 info: Trust assumptions used by sameAlg_copy_gridEquiv:
@@ -753,6 +1127,97 @@ info: Trust assumptions used by reductionOrder_specEquiv_with_R:
 -/
 #guard_msgs in
 #print_trust_assumptions reductionOrder_specEquiv_with_R
+
+/--
+info: Trust assumptions used by triton_tilelang_sameAlg_all:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions triton_tilelang_sameAlg_all
+
+/--
+info: Trust assumptions used by triton_tilelang_sameAlg_closed:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions triton_tilelang_sameAlg_closed
+
+/--
+info: Trust assumptions used by tilelang_triton_segmentAgree_all:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions tilelang_triton_segmentAgree_all
+
+/--
+info: Trust assumptions used by tilelang_triton_segmentAgree_closed:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions tilelang_triton_segmentAgree_closed
+
+/--
+info: Trust assumptions used by triton_tilelang_dist_sameSegments:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions triton_tilelang_dist_sameSegments
+
+/--
+info: Trust assumptions used by tilelang_triton_dist_segmentAgree:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions tilelang_triton_dist_segmentAgree
+
+/--
+info: Trust assumptions used by tilelang_triton_dist_segmentAgree_negative:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions tilelang_triton_dist_segmentAgree_negative
+
+/--
+info: Trust assumptions used by reductionOrder_crossFrontend_triv_all:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions reductionOrder_crossFrontend_triv_all
+
+/--
+info: Trust assumptions used by reductionOrder_crossFrontend_triv:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions reductionOrder_crossFrontend_triv
+
+/--
+info: Trust assumptions used by reductionOrder_crossFrontend_not_floor:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions reductionOrder_crossFrontend_not_floor
+
+/--
+info: Trust assumptions used by reductionOrder_crossFrontend_not_universal:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions reductionOrder_crossFrontend_not_universal
+
+/--
+info: Trust assumptions used by reductionOrder_not_related_without_R:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions reductionOrder_not_related_without_R
+
+/--
+info: Trust assumptions used by reductionOrder_related_with_R:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions reductionOrder_related_with_R
 
 end
 end VeriTile.Equiv.CrossFrontend

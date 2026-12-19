@@ -1,4 +1,4 @@
-import VeriTile.Staging.Equiv.CrossFrontendSegments
+import VeriTile.Equiv.CrossFrontendSegments
 import VeriTile.Meta.StatementAudit
 
 /-! Positive and negative Lean clients for #975 Item V-1 (#805): segment-level
