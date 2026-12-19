@@ -116,7 +116,9 @@ commands+=("python3 -B -m unittest discover -s scripts -p test_gen_finding_recor
 commands+=("python3 -B scripts/check_bench_dist_stmt_surface_subset.py")
 commands+=("python3 -B -m unittest discover -s scripts -p test_check_bench_dist_stmt_surface_subset.py")
 commands+=("python3 -B bench/equiv/nanogpt_fusion/test_agreement.py")
+commands+=("python3 -B bench/equiv/cross_frontend_gemm_softmax/test_agreement.py")
 python_suites=()
+python_suites+=("python3 -B -m unittest scripts.tilelang.test_dl74")
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
@@ -155,14 +157,22 @@ python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/cross_entropy/
 python_suites+=("python3 -B bench/nanogpt/grad_clip/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/grad_clip/tilelang -p test_*.py")
 python_suites+=("python3 -B bench/tilelang/examples/elementwise/check_correspondence.py --self-test")
+python_suites+=("python3 -B bench/tilelang/examples/reduce/check_correspondence.py")
+python_suites+=("python3 -B bench/tilelang/examples/softmax/check_correspondence.py")
 python_suites+=("python3 -B bench/tilelang/overlap/gemm_reducescatter/check_sources.py --self-test")
+python_suites+=("python3 -B bench/tilelang/examples/families/test_sources.py")
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/elementwise -p test_*.py")
 python_suites+=("python3 -B bench/tilelang/fusedmoe/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/fusedmoe -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/attention/tilelang/Forward/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/attention/tilelang/Forward -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/overlap/allgather_gemm/check_sources.py --self-test")
+python_suites+=("python3 -B bench/nanogpt/attention/tilelang/Backward/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/attention/tilelang/Backward -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/linear/tilelang/Forward/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/linear/tilelang/Forward -p test_*.py")
+python_suites+=("python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/dropout/tilelang -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -204,6 +214,7 @@ else
             "python3 -B bench/nanogpt/allreduce/tilescale/check_sources.py --self-test"
             "python3 -B -m unittest discover -s bench/nanogpt/allreduce/tilescale -p test_*.py"
             "python3 -B bench/tilelang/moe/moe_reduce_rs/check_sources.py --self-test"
+            "python3 -B bench/tilelang/moe/moe_reduce_ar/check_sources.py --self-test"
             "python3 -B bench/tilelang/deepep_v1/check_sources.py --self-test"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
@@ -397,6 +408,7 @@ else
              "lake build tests.lean.TileLangParallel"
              "lake build tests.lean.TileLangCopy"
              "lake build tests.lean.TileLangGemm"
+             "lake build tests.lean.TileLangGemmSupportSm90"
              "lake build tests.lean.TileLangReduce"
              "lake build tests.lean.TileLangAtomic"
              "lake build tests.lean.tilelang.A5SignWitnesses"
@@ -428,6 +440,7 @@ else
              "lake build EquivGemmParams tests.lean.equiv.GemmParams"
              "lake build EquivGemmWarpSpecialized tests.lean.equiv.GemmWarpSpecialized"
              "lake build EquivNanoGPTFusion"
+             "lake build EquivCrossFrontendGemmSoftmax"
              "lake build EquivMoeAllToAll"
              "lake build tests.lean.equiv.Regression"
              "lake build tests.lean.equiv.V3InterpReferences v3-interp-refs"
@@ -615,13 +628,25 @@ else
   commands+=("lake build NanoGPTDropout")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleGroupGemm")
+  commands+=("lake build TileScaleAllToAllVdev2DOffsetProof")
+  commands+=("lake build EquivMoeVdev2DOffset")
+  commands+=("lake build TileScaleGroupGemmProof")
+  commands+=("lake build EquivMoeAllgatherGroupGemm")
   commands+=("lake build TileScaleDeepEPV1")
   commands+=("lake build DistLitmusGpu")
   commands+=("lake build TileScaleMoeReduceRSProof")
   commands+=("lake build EquivMoeReduceRS")
+  commands+=("lake build TileScaleMoeReduceAR")
+  commands+=("lake build EquivMoeReduceAR")
   commands+=("lake build TileLangElementwiseExamples")
+  commands+=("lake build TileLangRowReductions")
+  commands+=("lake build TileLangSoftmaxExamples")
+  commands+=("lake build TileLangFamilyExamples")
   commands+=("lake build TileLangFusedMoE")
+  commands+=("lake build TileScaleAllGatherGemm")
+  commands+=("lake build TileScaleAllGatherGemmProof")
   commands+=("lake build TileScaleGemmReduceScatter")
+  commands+=("lake build TileScaleGemmReduceScatterProof")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
@@ -695,7 +720,9 @@ else
            "python3 -B bench/tilelang/examples/elementwise/check_correspondence.py --typed"
            "python3 -B bench/tilelang/fusedmoe/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/attention/tilelang/Forward/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/attention/tilelang/Backward/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/linear/tilelang/Forward/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"
@@ -715,6 +742,7 @@ else
            "lake env lean tests/lean/TileLangAtomic.lean"
            "lake env lean tests/lean/TileLangCopy.lean"
            "lake env lean tests/lean/TileLangGemm.lean"
+           "lake env lean tests/lean/TileLangGemmSupportSm90.lean"
            "lake env lean tests/lean/InterpSymbolic.lean")
   for command in "${readers[@]}"; do
     commands+=("$command"); pooled["$command"]=lean
