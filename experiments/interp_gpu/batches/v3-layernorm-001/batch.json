@@ -1,0 +1,87 @@
+{
+  "protocol": 1,
+  "batch_id": "v3-layernorm-001",
+  "mode": "agree",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "triton"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Prediction before execution: both BF16 outputs are exactly [2, 7, sentinel, 4, 3, sentinel]. Both gaps retain 0x4110 (9).",
+    "The harness converts the exact integer witness to FP32 on the supplied device. Two CTAs, no FP fusion."
+  ],
+  "tests": [
+    {
+      "id": "V3.2/padded",
+      "frontend": "triton",
+      "launch": {
+        "rows": 2,
+        "N": 2,
+        "stride": 3,
+        "epsilon": 3.0
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 1353,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "ee6e35dc64077fc9487900d9f9dc2f04c0655d09942517b912717d88b2625053"
+        },
+        {
+          "name": "gamma",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5,
+            "low": 2,
+            "high": 4
+          },
+          "sha256": "5a752de5b6933889c58169a285e00521ff078382086b7fbe6eb0823d173a95a8"
+        },
+        {
+          "name": "beta",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5,
+            "low": 3,
+            "high": 5
+          },
+          "sha256": "ce364448e7b3eaf9dac58fc03fd7eb1eecdeded6d94f155679d5522e280d2cc4"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            6
+          ],
+          "dtype": "bf16",
+          "sentinel": "0x4110"
+        }
+      ],
+      "pair": {
+        "original": "bench/equiv/layernorm_fusion/launch.py::original",
+        "candidate": "bench/equiv/layernorm_fusion/launch.py::candidate"
+      }
+    }
+  ]
+}
