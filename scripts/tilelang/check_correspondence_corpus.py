@@ -22,6 +22,8 @@ TABLE = Path(__file__).with_name("correspondence-corpus.tsv")
 # Additional verbatim clients of the generated quotations. Keep the root
 # number explicit: roots 8 and 9 share a JIT name and parameter list.
 COPIES = {
+    "bench/tilelang/fusedmoe/Kernels.lean::moeForwardSharedProgram": 6,
+    "bench/tilelang/fusedmoe/Kernels.lean::moeForwardRoutedProgram": 7,
     "VeriTile/Dist/MbarrierRingS2.lean::root9Program": 9,
     "tests/lean/TileLangSync.lean::barrierpipe": 9,
 }
