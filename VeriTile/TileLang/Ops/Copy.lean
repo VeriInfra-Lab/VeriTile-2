@@ -3,9 +3,11 @@ import VeriTile.TileLang.Ops.Reduce
 
 /-! A5.2 (#96). The contract of `T.copy` across spaces.
 
-UNSIGNED: the declarations of this file await the A5.2 sign-off (#96, owner decision of
+Signed by the owner on 2026-12-19 (A5.2, #96, owner list 52 item 8; owner decision of
 2026-12-10 on #95: S1 (a), S3 (a), P95-2 (b); owner answers of 2026-12-12 on #96: Q96-1 (b),
-Q96-2 (a), O3 (ii)).
+Q96-2 (a), O3 (ii)): the theorems whose docstrings begin "Signed", and the definitions in
+their definition closure (docstrings beginning "Frozen"). Not signed: `squeezeIdx` and the
+lemmas without a "Signed" docstring.
 
 `copyContract R agent src dst` copies the region `src` into the region `dst` as one CTA, group
 or thread (`agent`). It follows the pinned lowering of `T.copy` (`src/op/copy.cc`,
@@ -51,10 +53,10 @@ open VeriTile.Triton (MemCell TileDType FloatDType RoundingModel)
 
 namespace Expr
 
-/-- UNSIGNED. The extents that are not 1, in order. -/
+/-- Frozen (A5.2, #96). The extents that are not 1, in order. -/
 def squeeze (ns : List Nat) : List Nat := ns.filter (· ≠ 1)
 
-/-- UNSIGNED. Places the coordinates of `js` on the extents of `ns` that are not 1, in order,
+/-- Frozen (A5.2, #96). Places the coordinates of `js` on the extents of `ns` that are not 1, in order,
 and index 0 on each extent 1 (`CopyNode::MakeIndices`). -/
 def expand : List Nat → List Nat → List Nat
   | [], _ => []
@@ -106,30 +108,30 @@ end Expr
 namespace Ops
 open Expr
 
-/-- UNSIGNED. The spaces a copy of CTA `c`'s agents reads and writes: global memory of `c`'s
+/-- Frozen (A5.2, #96). The spaces a copy of CTA `c`'s agents reads and writes: global memory of `c`'s
 rank, and `c`'s shared memory and fragments. -/
 def copySpace (c : Cta) : Space → Bool
   | .global r => r == c.rank
   | .shared c' | .fragment c' => c' == c
   | _ => false
 
-/-- UNSIGNED. A fragment space. -/
+/-- Frozen (A5.2, #96). A fragment space. -/
 def isFragment : Space → Bool
   | .fragment _ => true
   | _ => false
 
-/-- UNSIGNED. A5.2 (#96). The dtypes a copy converts between: those of the scalar evaluator's
+/-- Frozen (A5.2, #96). The dtypes a copy converts between: those of the scalar evaluator's
 casts (#1296). -/
 def castDType : TileDType → Bool
   | .fp32 | .fp16 | .bf16 => true
   | _ => false
 
-/-- UNSIGNED. A5.2 (#96). The dtypes of a copy: one dtype and one integer width on both sides,
+/-- Frozen (A5.2, #96). The dtypes of a copy: one dtype and one integer width on both sides,
 or two dtypes of `castDType`. -/
 def copyDTypes (src dst : Region) : Bool :=
   (src.dtype == dst.dtype && src.int64 == dst.int64) || (castDType src.dtype && castDType dst.dtype)
 
-/-- UNSIGNED. A5.2 (#96). The cell a copy writes into a buffer of dtype `dst` in `space` for a
+/-- Frozen (A5.2, #96). The cell a copy writes into a buffer of dtype `dst` in `space` for a
 source cell `x` of a buffer of dtype `src`. Between floating dtypes it is the TileLang store
 `Expr.storeCell` (#1296) of the source value: rounded at `dst` and `⊥` stored as 0 in global
 or shared memory; in a fragment the value is kept, and rounded at `dst` only when the dtype
@@ -139,11 +141,11 @@ def copyCell (R : RoundingModel) (space : Space) (src dst : TileDType) (x : MemC
   | some s, some d => storeCell R space d s (readFloat s x)
   | _, _ => x
 
-/-- UNSIGNED. The loop of a copy into `dst`: every in-bounds index of `dst`'s extents that
+/-- Frozen (A5.2, #96). The loop of a copy into `dst`: every in-bounds index of `dst`'s extents that
 are not 1, in row-major order. -/
 def copyIndices (dst : Region) : List (List Nat) := indices (squeeze dst.extents)
 
-/-- UNSIGNED. The precondition of a copy, as a decidable test (see the module docstring). -/
+/-- Frozen (A5.2, #96). The precondition of a copy, as a decidable test (see the module docstring). -/
 def copyAdmits (agent : Agent) (src dst : Region) : Bool :=
   (match agent.cta? with
     | some c => copySpace c src.base.space && copySpace c dst.base.space
@@ -155,7 +157,7 @@ def copyAdmits (agent : Agent) (src dst : Region) : Bool :=
   src.addrs.all (fun p => !dst.addrs.contains p) &&
   decide ((copyIndices dst).map (fun j => dst.addrAt (expand dst.extents j))).Nodup
 
-/-- UNSIGNED. A5.2 (#96). The contract of `T.copy(src, dst)` on resolved regions, with the
+/-- Frozen (A5.2, #96). The contract of `T.copy(src, dst)` on resolved regions, with the
 rounding model `R`: element `j` of the copy loop writes the `copyCell` of the source cell at
 `expand src.extents j` into the destination cell at `expand dst.extents j`. It reads the source
 cells. -/
@@ -199,7 +201,7 @@ private theorem copySpace_visible {agent : Agent} {c : Cta} (ha : agent.cta? = s
     cases agent <;> simp_all [Accessible, Agent.within, Agent.cta?]
   | _ => rw [hs] at h; simp [copySpace] at h
 
-/-- UNSIGNED. A5.2 (#96). The copy contract has sound footprints. -/
+/-- Signed (A5.2, #96). The copy contract has sound footprints. -/
 theorem copyContract_sound (R : RoundingModel) (agent : Agent) (src dst : Region) :
     (copyContract R agent src dst).Sound := by
   refine Contract.update_sound fun h => ?_
@@ -213,7 +215,7 @@ theorem copyContract_sound (R : RoundingModel) (agent : Agent) (src dst : Region
   · rwa [hsh]
   · rwa [hsh]
 
-/-- UNSIGNED. A5.2 (#96). A copy writes only cells of the destination. -/
+/-- Signed (A5.2, #96). A copy writes only cells of the destination. -/
 theorem copyContract_writes_subset (R : RoundingModel) (agent : Agent) (src dst : Region)
     (σ : DistState) : (copyContract R agent src dst).writes σ ⊆ dst.cells := by
   intro p hp
@@ -221,13 +223,13 @@ theorem copyContract_writes_subset (R : RoundingModel) (agent : Agent) (src dst 
   rw [mem_cells, Region.addrs]
   exact List.mem_map.2 ⟨_, mem_indices.2 (inBounds_expand (mem_indices.1 hj)), rfl⟩
 
-/-- UNSIGNED. A5.2 (#96). A copy succeeds exactly when its precondition holds. -/
+/-- Signed (A5.2, #96). A copy succeeds exactly when its precondition holds. -/
 theorem copyContract_run_isSome (R : RoundingModel) (agent : Agent) (src dst : Region)
     (σ : DistState) : ((copyContract R agent src dst).run σ).isSome = copyAdmits agent src dst := by
   cases h : copyAdmits agent src dst <;>
     simp [Contract.run, copyContract, Contract.update, h]
 
-/-- UNSIGNED. A5.2 (#96). After a copy, element `j` of the copy loop of the destination holds
+/-- Signed (A5.2, #96). After a copy, element `j` of the copy loop of the destination holds
 the `copyCell` of the source cell of element `j`: the destination cell at `expand dst.extents j`
 holds the store of the source cell at `expand src.extents j`. This is the read statement for
 copies that drop or add axes of extent 1 (#95, S3). -/
@@ -278,7 +280,7 @@ private theorem copyCell_same (R : RoundingModel) {space : Space} {t : TileDType
         FloatDType.ofWithBot, FloatDType.toWithBot]
   · rw [hn]
 
-/-- UNSIGNED. A5.2 (#96). After a copy between regions of one dtype into a fragment, or of a
+/-- Signed (A5.2, #96). After a copy between regions of one dtype into a fragment, or of a
 dtype that is not floating, each element of the destination holds the element of the source at
 the same index, when the source cell holds the source dtype. The staged statement of #95,
 restated for O3 (ii): a global or shared destination of a floating dtype rounds
@@ -300,7 +302,7 @@ theorem copyContract_read (R : RoundingModel) (agent : Agent) {src dst : Expr.Re
   subst hcell
   exact copyCell_same R hdst v
 
-/-- UNSIGNED. A5.2 (#96). After a copy between floating dtypes `s` and `d` into global or
+/-- Signed (A5.2, #96). After a copy between floating dtypes `s` and `d` into global or
 shared memory, each element of the destination holds the source value at the same index
 (`readFloat s`), with `⊥` stored as 0, rounded at `d` (O3 (ii): the TileLang store of #1296). -/
 theorem copyContract_read_store (R : RoundingModel) (agent : Agent) {src dst : Expr.Region}
@@ -321,7 +323,7 @@ theorem copyContract_read_store (R : RoundingModel) (agent : Agent) {src dst : E
       simp [Expr.storeCell, floatCell, RoundingModel.storeValue, FloatDType.storeValue,
         FloatDType.ofReal, FloatDType.ofWithBot, FloatDType.toWithBot]
 
-/-- UNSIGNED. A5.2 (#96). After a copy into a fragment that converts from floating dtype `s`
+/-- Signed (A5.2, #96). After a copy into a fragment that converts from floating dtype `s`
 to floating dtype `d`, each element of the destination holds the source value at the same
 index (`readFloat s`), rounded at `d`; `⊥` stays `⊥` (Q96-1 (b): the cast of #1296). This is
 the pinned FA root's `T.copy(acc_s, acc_s_cast)`. -/
@@ -345,7 +347,7 @@ theorem copyContract_read_cast (R : RoundingModel) (agent : Agent) {src dst : Ex
     simp [castDType, floatDType?] at hdt hty hsf hdf <;> subst hsf <;> subst hdf <;>
     simp [Expr.storeCell, floatCell]
 
-/-- UNSIGNED. A5.2 (#96). A copy whose source and destination share a cell fails. -/
+/-- Signed (A5.2, #96). A copy whose source and destination share a cell fails. -/
 theorem copyContract_overlap_fails (R : RoundingModel) (agent : Agent) {src dst : Region}
     (h : (src.cells ∩ dst.cells).Nonempty) (σ : DistState) :
     (copyContract R agent src dst).run σ = none := by
@@ -355,7 +357,7 @@ theorem copyContract_overlap_fails (R : RoundingModel) (agent : Agent) {src dst 
   obtain ⟨p, hs, hd⟩ := h
   exact hdis p (mem_cells.1 hs) (mem_cells.1 hd)
 
-/-- UNSIGNED. A5.2 (#96). A fragment-to-fragment copy whose regions have different layouts
+/-- Signed (A5.2, #96). A fragment-to-fragment copy whose regions have different layouts
 (axes) fails until A5.4 (#98) reports. The model has no thread layout of a fragment: its
 layout here is the region's axes, so a fragment copy with equal axes is admitted on the
 logical model, and A5.4's GPU batch decides thread-layout differences. -/
@@ -372,7 +374,7 @@ theorem copyContract_fragment_layout_fails (R : RoundingModel) (agent : Agent) {
   exact List.map_injective_iff.2 (fun a b hab => by
     cases a; cases b; simp only [Prod.mk.injEq] at hab; simp [hab]) hl
 
-/-- UNSIGNED. A5.2 (#96). A copy between dtypes that `copyDTypes` rejects fails: a conversion
+/-- Signed (A5.2, #96). A copy between dtypes that `copyDTypes` rejects fails: a conversion
 other than between `float32`, `float16` and `bfloat16`, or between integer widths. -/
 theorem copyContract_dtype_fails (R : RoundingModel) (agent : Agent) {src dst : Region}
     (h : copyDTypes src dst = false) (σ : DistState) : (copyContract R agent src dst).run σ = none := by
@@ -380,7 +382,7 @@ theorem copyContract_dtype_fails (R : RoundingModel) (agent : Agent) {src dst : 
   intro hpre
   simp [(admits_spec hpre).2.1] at h
 
-/-- UNSIGNED. A5.2 (#96). A copy run by a whole rank, or reading or writing outside global
+/-- Signed (A5.2, #96). A copy run by a whole rank, or reading or writing outside global
 memory of the agent's rank and the shared memory and fragments of the agent's CTA, fails. -/
 theorem copyContract_space_fails (R : RoundingModel) (agent : Agent) {src dst : Region}
     (h : ∀ c, agent.cta? = some c →
