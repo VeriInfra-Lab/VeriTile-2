@@ -625,6 +625,38 @@ class TestOfflineJudge(unittest.TestCase):
         self.assertFalse(ev_own["model_finding"])
         self.assertEqual(ev_own["verdict"], "race, observations only (.ownRank)")
 
+    def test_every_drf_row_rejects_forbidden_outcome(self):
+        rows = table.load_table(ROOT)
+        tested_drf = []
+        for row_id, row in rows.items():
+            if row.classification == "drf":
+                allowed_set = row.allowed
+                kwargs = {}
+            elif row.classification == "d2_split":
+                allowed_set = row.allowed_global
+                kwargs = {"d2_reach": "global"}
+            else:
+                continue
+            self.assertIsNotNone(allowed_set, row_id)
+            tested_drf.append(row_id)
+            sample = next(iter(sorted(allowed_set)))
+            forbidden = tuple(9999 for _ in sample)
+            self.assertNotIn(forbidden, allowed_set, row_id)
+
+            ev_ok = judge.evaluate_row(row, Counter({sample: 4}), **kwargs)
+            self.assertFalse(ev_ok["model_finding"], row_id)
+            self.assertTrue(ev_ok["verdict"].startswith("PASS"), (row_id, ev_ok))
+
+            ev_bad = judge.evaluate_row(row, Counter({sample: 3, forbidden: 1}), **kwargs)
+            self.assertTrue(ev_bad["model_finding"], row_id)
+            self.assertEqual(ev_bad["verdict"], "model_finding", row_id)
+            self.assertIn(judge._format_outcome(forbidden), ev_bad["unexpected"], row_id)
+
+        self.assertEqual(
+            tested_drf,
+            ["TL-01", "TL-04", "TL-06", "TL-08", "TL-10", "TS-01", "TS-03", "TS-04", "TS-07", "TS-09"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

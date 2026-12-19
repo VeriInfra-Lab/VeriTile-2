@@ -15,9 +15,20 @@
     "Environment: one NVLink pair of 2 H800s (sm_90), pinned TileScale 71e71457d40ed6e6a2dad297936bfdbff21d104b (env=tilescale, launcher=tilescale-a07). Each row runs 3 fresh 2-rank repeats x 32 trials = 96 trials.",
     "A8 P-ATOM (cudaDevP2PAttrNativeAtomicSupported == 1) and NVLink > 0 on both 0->1 and 1->0 are enforced by the offline judge for A8 rows TS-01, TS-07, TS-09.",
     "TS-04 uses the TileScale 71e7145 intra-node symmetric release+acquire barrier (T.barrier_blocks + T.fence_sys() + T.sync_threads()) because 71e7145 disables NVSHMEM (E-TS1) and T.barrier_blocks omits an exit acquire fence (E-TS8).",
-    "TS-03 (D2 split) is explicitly deferred from this 2-GPU batch because it requires 3 ranks and NVSHMEM put/quiet/signal semantics (exceeds Protocol-1 2-GPU pair default and requires a multi-rank NVSHMEM TileScale launcher).",
+    "TS-03 (D2 split) is kept in `deferred` in this 2-GPU batch because it requires 3 ranks and NVSHMEM put/quiet/signal semantics (exceeds Protocol-1 2-GPU pair default and requires a multi-rank NVSHMEM TileScale launcher).",
     "Offline judge: PYTHONPATH=scripts python3 -m gpurun check-platform experiments/interp_gpu/batches/litmus-tilescale-001 BUNDLE && python3 -B experiments/interp_gpu/batches/litmus-tilescale-001/judge.py BUNDLE --request-commit SHA",
     "Prepared only; no GPU request issue opened while GPU runs are paused."
+  ],
+  "deferred": [
+    {
+      "id": "TS-03",
+      "status": "deferred",
+      "requires": {
+        "ranks": 3,
+        "nvshmem": true
+      },
+      "reason": "Requires 3 ranks and NVSHMEM put/quiet/signal semantics (exceeds Protocol-1 2-GPU pair default and TileScale 71e7145 disables NVSHMEM per E-TS1)."
+    }
   ],
   "tests": [
     {

@@ -36,6 +36,9 @@ class TestLitmusTileScale001Batch(unittest.TestCase):
         expected_ids = [r.row_id for r in table.load_frontend_table("tilescale", ROOT).values() if r.batch_runnable]
         self.assertEqual([t["id"] for t in loaded["tests"]], expected_ids)
         self.assertNotIn("TS-03", expected_ids)
+        self.assertEqual([d["id"] for d in loaded["deferred"]], ["TS-03"])
+        self.assertEqual(loaded["deferred"][0]["status"], "deferred")
+        gpurun_dist.check_request(loaded)
 
         # Verify every test passes gpurun's tilescale-a07 launcher pin check and A8 metadata.
         for test in loaded["tests"]:
