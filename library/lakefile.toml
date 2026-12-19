@@ -1214,3 +1214,11 @@ globs = ["bench.tilelang.moe.moe_reduce_rs_proof.+"]
 [[lean_lib]]
 name = "EquivMoeReduceRS"
 globs = ["bench.equiv.moe_reduce_rs.+"]
+
+[[lean_lib]]
+name = "TileScaleMoeReduceAR"
+globs = ["bench.tilelang.moe.moe_reduce_ar.+"]
+
+[[lean_lib]]
+name = "EquivMoeReduceAR"
+globs = ["bench.equiv.moe_reduce_ar.+"]
