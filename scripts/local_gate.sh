@@ -191,6 +191,8 @@ else
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"
             "python3 -B bench/nanogpt/residual/tilelang/test_residual.py --self-test"
+            "python3 -B bench/nanogpt/embedding/tilelang/check_correspondence.py --self-test"
+            "python3 -B bench/nanogpt/embedding/tilelang/test_kernels.py"
             "${commands[@]}")
   for command in "${commands[@]}"; do pooled["$command"]=1; done
   # A pooled check that wrote a file, or a probe that left one behind, fails here (#1456).
@@ -584,6 +586,7 @@ else
   commands+=("lake build NanoGPTGenerateTopK")
   commands+=("lake build NanoGPTGenerateSample")
   commands+=("lake build NanoGPTResidual")
+  commands+=("lake build NanoGPTEmbedding")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleDeepEPV1")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
@@ -652,6 +655,7 @@ else
            "python3 -B scripts/tilelang/tir_correspondence.py --check"
            "python3 -B bench/nanogpt/gelu/tilelang/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/embedding/tilelang/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"
