@@ -1291,3 +1291,11 @@ globs = ["bench.tilelang.moe.moe_reduce_rs_proof.+"]
 [[lean_lib]]
 name = "EquivMoeReduceRS"
 globs = ["bench.equiv.moe_reduce_rs.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllVdev2DOffsetProof"
+globs = ["bench.tilelang.moe.all_to_all_vdev_2d_offset_proof.+"]
+
+[[lean_lib]]
+name = "EquivMoeVdev2DOffset"
+globs = ["bench.equiv.moe_vdev_2d_offset.+"]

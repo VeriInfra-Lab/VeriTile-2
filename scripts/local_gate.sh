@@ -619,6 +619,8 @@ else
   commands+=("lake build NanoGPTDropout")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleGroupGemm")
+  commands+=("lake build TileScaleAllToAllVdev2DOffsetProof")
+  commands+=("lake build EquivMoeVdev2DOffset")
   commands+=("lake build TileScaleDeepEPV1")
   commands+=("lake build DistLitmusGpu")
   commands+=("lake build TileScaleMoeReduceRSProof")
