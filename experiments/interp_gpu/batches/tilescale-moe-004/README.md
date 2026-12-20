@@ -67,3 +67,10 @@ PYTHONPATH=scripts python3 -B experiments/interp_gpu/batches/tilescale-moe-004/j
   <path-to-results/tilescale-moe-004> --request-commit <ts-commit> \
   --triton-dist-bundle <path-to-results/tilescale-moe-xfe-001> --triton-dist-request-commit <td-commit>
 ```
+
+## Superseded and retired gate suites
+
+Following review `7885118257` item 7, the superseded TileScale MoE batch self-tests were removed from [scripts/local_gate.sh](../../../../scripts/local_gate.sh) rather than re-pinned:
+
+- [tilescale-moe-xfe-001/test_tilescale_moe_batches.py](../tilescale-moe-xfe-001/test_tilescale_moe_batches.py) (`#2355`, pinning pre-`#2413` `tilescale-moe-001` source SHAs), [tilescale-moe-002/test_tilescale_moe_002.py](../tilescale-moe-002/test_tilescale_moe_002.py) (`#2393`, pinning pre-`#2413` source SHAs), and retired never-requested [tilescale-moe-003/test_tilescale_moe_003.py](../tilescale-moe-003/test_tilescale_moe_003.py) (`#2396`) cannot be re-pinned in place: published GPU batch directories (`tilescale-moe-001`, `tilescale-moe-xfe-001`, `tilescale-moe-002`) are immutable after GPU publication, and `tilescale-moe-003` was retired before any GPU request (decision `7886117070`).
+- [test_tilescale_moe_004.py](test_tilescale_moe_004.py) replaces those three gate entries and preserves their coverage: it verifies all four `#2413` fixed ports (including decorator-order and pre-fix failure proofs), checks `F2 (tilescale-moe-xfe-001)` row/input/output parity (`test_byte_identical_input_and_output_alignment`, `test_triton_dist_harness_mock_execution_and_tamper_rejection`, and `test_judge_rejects_forbidden_outcome_for_every_xfe_row_and_output`), and exercises paired cross-front-end judging against `tilescale-moe-xfe-001` (`test_judge_standalone_paired_cli_and_markdown_report`).

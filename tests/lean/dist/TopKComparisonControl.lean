@@ -10,16 +10,23 @@ Triton 3.7.1 accepts. This file checks that the widening stays that narrow.
   reverse, with `x` an FP32 value on the real carrier.
 * Refused: a pointer compared with an FP32 value on the real carrier, or a
   typed FP32 reduction compared with a pointer in either order (Triton 3.7.1
-  rejects these too); a typed FP32 or FP16 reduction compared with an FP64
-  value on the real carrier, in either order. Triton would promote the FP64
-  case; the model keeps refusing it because the deviation covers FP32 compute
-  precision only.
+  rejects these too); a typed FP32, FP16, or BF16 reduction compared with an
+  FP64 value on the real carrier, in either order. Triton would promote the
+  FP64 case; the model keeps refusing it because the deviation covers FP32
+  compute precision only.
 
-Mutation (12-20): dropping the `computeDType? == some .fp32` conjuncts from the
-deviation makes the FP64 refusals below elaborate, so their `#guard_msgs` fail.
-Widening `.fp32` in the deviation to also allow `.fp16` or `.bf16` is an
-equivalent mutant, because the earlier narrow-cast path in `expandCmp` returns
-before those operands reach the branch. -/
+Mutation (12-20, rebuilt with `lake build tests.lean.dist.TopKComparisonControl`
+on `VeriTile/Triton/DSL/Expansion/Compute.lean` L986-987):
+* Equivalent mutant (exit `0`): widening `.fp32` at L986-987 to
+  `.fp32 || .fp16 || .bf16` while keeping `computeDType? == some .fp32` intact
+  builds cleanly (including the `float16` and `bfloat16` vs `float64` controls),
+  because the `narrow && fp32Side` branches at L940-943 return before L986-987
+  and FP64 operands still fail `computeDType? == some .fp32`.
+* Killed mutant (exit `1`): dropping `b'.computeDType? == some .fp32` and
+  `a'.computeDType? == some .fp32` at L986-987 (with the widened
+  `.fp32 || .fp16 || .bf16` check) makes all four FP64 refusals below
+  (`fp32 < fp64`, `fp64 > fp32`, `fp16 < fp64`, `bf16 < fp64`) elaborate, so
+  all four `#guard_msgs` fail. -/
 import VeriTile.Triton.DSL.CallSignature
 
 namespace VeriTile.Tests.Dist.TopKComparisonControl
@@ -105,6 +112,16 @@ example (H D : RegionName) : ComputeKernel := triton {
   h = tl.sum(tl.load(H + offs), axis=0)
   d = tl.load(D)
   k = h < d
+}
+
+/-- error: comparison: dtype mismatch -/
+#guard_msgs (error) in
+example (B D : RegionName) : ComputeKernel := triton {
+  tl.region B = tl.bfloat16, D = tl.float64
+  offs = tl.arange(0, 4)
+  b = tl.sum(tl.load(B + offs), axis=0)
+  d = tl.load(D)
+  k = b < d
 }
 
 end VeriTile.Tests.Dist.TopKComparisonControl
