@@ -32,7 +32,7 @@ provide a hand-written Lean transcription checked against this source by
 reference (`all_to_all_vdev_2d_offset_python_ref`) and the concrete asymmetric
 two-rank fixture (`TWO_RANK_FIXTURE`).
 """
-from __future__ import annotations
+# Eager annotations required for TileScale @T.prim_func T.Tensor parameter resolution (no PEP 563).
 
 try:
     import tilelang
