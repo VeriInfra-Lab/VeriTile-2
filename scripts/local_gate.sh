@@ -159,6 +159,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-xfe-gemm-rs-t08-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-allgather-gemm-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-xfe-ag-gemm-t07-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-xfe-001 -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/adamw/tilelang -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/cross_entropy/tilelang/check_correspondence.py --self-test")
