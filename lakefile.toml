@@ -795,6 +795,7 @@ globs = [
   "tests.lean.dist.D6ConsumerInt32Bridge",
   "tests.lean.dist.D6SwizzleHostBound",
   "tests.lean.dist.D6RoutingStreamHandoff",
+  "tests.lean.dist.RefusalBounds",
   "tests.lean.dist.RegionHandoffHB",
   "tests.lean.dist.SegmentSlicing",
   "tests.lean.dist.SegmentBridge",
