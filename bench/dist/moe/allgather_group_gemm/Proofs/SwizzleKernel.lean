@@ -68,12 +68,11 @@ directly into D6's `RoutingTables` and **beside** signed `Consumer.consumer_laun
    phases in `SwizzleSources.lean` are linked to it only by `check_sources.py` AST comparison and
    the `*_structure` node-shape theorems (there is no Lean semantic theorem connecting the quoted
    `Body`s to `runThreadblockSwizzle`).
-2. **Unquoted phases (no front-end change)**: upstream L137 (`tid(0)`), L151–160 (`.T` / int32
-   `tl.cumsum` / `tl.sum`), L168–178 (`bisect_right_with_offset_kernel` / `get_tile_stage`),
-   L188–197 (int32 `tl.cumsum`), and L212–216 (`tid(0)` thread-0 store of `ntiles_ptr` and
-   `DEBUG` print) are modelled functionally rather than quoted.
-3. **Specialized 2×2 quotations**: `setupLoadTwoByTwo` and `stageHistZeroTwoByTwo` are quoted at
-   `N_EXPERTS = 2, TP_SIZE = 2`.
+2. **Unquoted phases**: upstream L137 (`tid(0)`), L168–178
+   (`bisect_right_with_offset_kernel` / `get_tile_stage`) and L212–216
+   (thread-0 store of `ntiles_ptr` and the disabled `DEBUG` print).
+3. **Specialized 2×2 quotations**: `setupLoadTwoByTwo`, `tilePrefixTwoByTwo`,
+   `stageHistZeroTwoByTwo` and `stagePrefixTwoByTwo` use `N_EXPERTS = 2, TP_SIZE = 2`.
 4. **Natural-number / unbounded-integer arithmetic**: counts, prefix sums, and offsets are in
    `Nat`/`Int`, not two's-complement `int32` (overflow is outside the model).
 5. **Cross-phase barriers and stream handoff**: cross-phase `__syncthreads()` ordering and the

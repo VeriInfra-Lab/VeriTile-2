@@ -228,6 +228,10 @@ def check_swizzle(swizzle_source, fixed):
     assert quote(swiz_lean, "setupLoadTwoByTwo") == [ast.dump(x) for x in swiz_body[2:13]], \
         "swizzle setupLoadTwoByTwo changed"
     # Tile index + mask + CTA barrier (upstream L163-166, body[21:24]).
+    assert quote(swiz_lean, "tilePrefixTwoByTwo") == [ast.dump(x) for x in swiz_body[2:21]], \
+        "swizzle tilePrefixTwoByTwo changed"
+    assert quote(swiz_lean, "stagePrefixTwoByTwo") == [ast.dump(x) for x in swiz_body[2:10] + swiz_body[30:35]], \
+        "swizzle stagePrefixTwoByTwo changed"
     assert quote(swiz_lean, "tileIndexPhase") == [ast.dump(x) for x in swiz_body[21:24]], \
         "swizzle tileIndexPhase changed"
     # Stage-histogram zero + CTA barrier (upstream L138-145 + L181-182, body[2:10] + body[26:28]).
