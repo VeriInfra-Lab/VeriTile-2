@@ -11,9 +11,10 @@ Proves frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` on the shared `AlgKernel`
 `BlockState` base for the two K-L.4 softmax pairs (all four forms) between the
 unmodified Triton kernels under `bench/examples/{SoftmaxStable,OnlineSoftmax}/`
 (projected via public `tritonProjection`) and the unmodified quoted TileLang `Program`s
-under `bench/tilelang/examples/softmax/` (driven directly from their quoted AST via
-`Softmax.runCTA` → `Program.bind`, `Shape.bound`, `Program.tileOps`, and signed A5.5
-`reduceLibrary`):
+under `bench/tilelang/examples/softmax/` (evaluated via the pin-guarded `Softmax.runCTA`
+model, which accepts only the pinned `Shape.bound` / `Shape.onlineBody` bound form via
+`Program.bind`, `Program.tileOps`, and signed A5.5 `reduceLibrary`, rejecting any unpinned
+quotation with `none`):
 
 1. **SoftmaxStable:**
    - `(SoftmaxStableCorrect.stableIO B).kernel` ≡ `Softmax.stableKernel` (`softmaxStable_crossFrontend_equiv`)
@@ -40,7 +41,7 @@ noncomputable section
 set_option maxRecDepth 32768
 set_option maxHeartbeats 4000000
 
-/-! ## Section 1: AST-Driven TileLang Softmax Frontend & Memory Bridge -/
+/-! ## Section 1: Pin-Guarded TileLang Softmax Frontend & Memory Bridge -/
 
 /-- Lift a `BlockState` (`.real` channel) into a rank-0 `DistState` for TileLang softmax.
 Global `"X"` holds `.fp32` values from `"x"`; `"Consts"[0]` supplies exact `log₂(e)`;
@@ -86,8 +87,10 @@ private theorem liftSoftmaxDist_out (s : BlockState) (o : Nat) :
     show (⟨"Out"⟩ : RegionName) ≠ ⟨"X"⟩ by decide,
     show (⟨"Out"⟩ : RegionName) ≠ ⟨"Consts"⟩ by decide]
 
-/-- AST-driven single-CTA TileLang softmax frontend: runs `Softmax.runCTA f .triv M B`
-at CTA `i = s.pids 0` directly on the quoted `Program` `p`. -/
+/-- Pin-guarded single-CTA TileLang softmax frontend: delegates to the landed
+`Softmax.runCTA f .triv M B` model at CTA `i = s.pids 0`, accepting only the pinned
+`Shape.bound` (including `Shape.onlineBody`) bound form and rejecting any unpinned
+quotation with `none`. -/
 def tilelangSoftmaxFrontend (f : Form) (M B : Nat) : FrontendSemantics Program where
   inputs _ := [⟨"x"⟩]
   outputs _ := [⟨"y"⟩]
@@ -271,9 +274,9 @@ private theorem runCTA_oob (fm : Form) (M B i : Nat) (s : DistState) (p : Progra
   unfold runCTA
   simp [guard, hi]
 
-/-- Non-vacuous AST-driven `Projection` for all four K-L.4 TileLang softmax forms
+/-- Non-vacuous pin-guarded `Projection` for all four K-L.4 TileLang softmax forms
 (`.naive`, `.stable`, `.batch`, `.online`). Adequacy is proved against `naive_softmax`,
-`stable_softmax`, `batch_softmax`, and `online_softmax` (real `Softmax.runCTA` + signed
+`stable_softmax`, `batch_softmax`, and `online_softmax` (pin-guarded `Softmax.runCTA` + signed
 A5.5 `reduceLibrary`) for every `RoundingModel R` and every `BlockState s`. -/
 def tilelangSoftmaxProjection (fm : Form) (M B : Nat) (hB : 0 < B) (hM : M ≤ 2 ^ 31)
     (hB31 : B < 2 ^ 31) :

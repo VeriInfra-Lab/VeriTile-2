@@ -12,8 +12,9 @@ Proves frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` on the shared `AlgKernel`
 `BlockState` base for all three K-L.2 element-wise pairs between the unmodified
 Triton kernels under `bench/examples/` (projected via public `tritonProjection`)
 and the unmodified quoted TileLang `Program`s under `bench/tilelang/examples/elementwise/`
-(driven directly from their quoted AST via `Program.bind`, `Program.kernelContext`,
-`Program.evalFloatThread`, and signed A5.2 `copyContract` + A5.7 `Parallel`):
+(non-tiled kernels evaluated directly from their quoted AST via `Program.bind`,
+`Program.kernelContext`, and `Program.evalFloatThread`; tiled `vectorAddTiledKernel`
+pin-guarded via `parseVectorAddTiled` and signed A5.2 `copyContract` + A5.7 `Parallel`):
 
 1. **VectorAdd:**
    - `(VectorAdd.addIO B).kernel` ≡ `vectorAddKernel` (`vectorAdd_crossFrontend_equiv`)
@@ -586,9 +587,9 @@ theorem vectorAddBound_crossFrontend_equiv (B : Nat) (hB : B ≤ 2 ^ 31)
 /-- Ceiling division matching `T.ceildiv(N, BLOCK)`. -/
 def cdiv (n b : Nat) : Nat := (n + b - 1) / b
 
-/-- AST-driven recognizer for `vector_add_tiled` / `vector_add_tiled_commuted`: specializes
-the quoted `Program` via `Program.bind` and verifies the complete bound AST including
-`T.copy` slice bounds, `T.alloc_shared`/`T.alloc_fragment`, and `T.Parallel(block)`. -/
+/-- Pin-guarded recognizer for `vector_add_tiled` / `vector_add_tiled_commuted`: specializes
+the quoted `Program` via `Program.bind` and accepts only the pinned `vectorAddTiledBound` /
+`vectorAddTiledCommutedBound` bound form, rejecting any unpinned quotation with `none`. -/
 def parseVectorAddTiled (n block : Nat) (p : Program) : Option Bool :=
   open Classical in
   if p.bind [(`N, .integer n), (`BLOCK, .integer block)] = .ok (vectorAddTiledBound n block) then
@@ -597,8 +598,9 @@ def parseVectorAddTiled (n block : Nat) (p : Program) : Option Bool :=
     some Bool.true
   else none
 
-/-- AST-driven single-CTA TileLang frontend for tiled `vector_add_tiled` (`T.copy` + `T.Parallel`).
-Runs the real signed A5.2 `copyContract` + A5.7 `Parallel` CTA semantics at `bx = s.pids 0`. -/
+/-- Pin-guarded single-CTA TileLang frontend for tiled `vector_add_tiled` (`T.copy` + `T.Parallel`):
+accepts only the pinned bound form via `parseVectorAddTiled` (rejecting any unpinned quotation
+with `none`) and runs the signed A5.2 `copyContract` + A5.7 `Parallel` CTA model at `bx = s.pids 0`. -/
 def tilelangVectorAddTiledFrontend (n block : Nat) : FrontendSemantics Program where
   inputs _ := [⟨"x"⟩, ⟨"y"⟩]
   outputs _ := [⟨"out"⟩]
@@ -672,7 +674,7 @@ private theorem parseVectorAddTiled_tiledCommuted (n block : Nat) :
     simp [vectorAddTiledCommutedBound, vectorAddTiledBound] at hname
   simp [parseVectorAddTiled, vectorAddTiledCommutedKernel_bind, hne]
 
-/-- Non-vacuous AST-driven `Projection` for tiled `vectorAddTiledKernel` &
+/-- Non-vacuous pin-guarded `Projection` for tiled `vectorAddTiledKernel` &
 `vectorAddTiledCommutedKernel` (multi-CTA, signed A5.2 `copyContract` + A5.7 `Parallel`). -/
 def tilelangVectorAddTiledProjection (n block : Nat) (hblock : 0 < block) :
     Projection (tilelangVectorAddTiledFrontend n block) where
