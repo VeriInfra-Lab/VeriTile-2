@@ -36,8 +36,11 @@ so that both ranks update the same word. It lowers both ADDs with
 `Mem.lower .tileScale71e7145 .atomAdd "gpu" "release"`. The signed
 `scopeConsistent` check rejects the cross-rank reliance. The check rejects every
 release-only pair, including T4's unmodified local pair, because neither
-ADD acquires. With the reader changed to `acq_rel`, GPU scope distinguishes
-the cases. The local pair passes and the cross-rank pair fails.
+ADD acquires. The separate scope control gives the reader `acq_rel` and fixes
+the counter on rank 0. With two distinct CTAs, only the reader rank changes.
+`local_counter_acq_rel` checks that the pair passes on rank 0.
+`cross_rank_counter_acq_rel` checks that it fails with the reader on rank 1.
+Both ADDs lower successfully in both tests. This control does not change T4.
 
 ## Limit of correspondence
 
