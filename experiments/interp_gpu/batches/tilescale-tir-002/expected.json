@@ -1,0 +1,147 @@
+{
+  "one_shot": {
+    "rank": false,
+    "events": [
+      [
+        "multimem",
+        "mcast_buf",
+        "acc",
+        0,
+        0
+      ],
+      [
+        "copy",
+        "acc",
+        "result"
+      ]
+    ],
+    "tensors": [
+      [
+        "mcast_buf",
+        "bfloat16",
+        [
+          8192
+        ]
+      ],
+      [
+        "result",
+        "bfloat16",
+        [
+          8192
+        ]
+      ]
+    ],
+    "guards": 0,
+    "exp2": 0,
+    "axes": {
+      "blockIdx.x": [
+        8
+      ],
+      "threadIdx.x": [
+        128
+      ]
+    },
+    "scopes": {
+      "mcast_buf": "global",
+      "result": "global",
+      "acc": "local.fragment"
+    }
+  },
+  "two_shot": {
+    "rank": true,
+    "events": [
+      [
+        "multimem",
+        "mcast_buf",
+        "acc",
+        0,
+        0
+      ],
+      [
+        "multimem",
+        "acc",
+        "mcast_buf",
+        1,
+        -1
+      ]
+    ],
+    "tensors": [
+      [
+        "mcast_buf",
+        "bfloat16",
+        [
+          8192
+        ]
+      ]
+    ],
+    "guards": 0,
+    "exp2": 0,
+    "axes": {
+      "blockIdx.x": [
+        4
+      ],
+      "threadIdx.x": [
+        128
+      ]
+    },
+    "scopes": {
+      "mcast_buf": "global",
+      "acc": "local.fragment"
+    }
+  },
+  "two_shot_tma_copy": {
+    "rank": true,
+    "events": [
+      [
+        "multimem",
+        "mcast_buf",
+        "acc",
+        0,
+        0
+      ],
+      [
+        "copy",
+        "acc",
+        "shard"
+      ],
+      [
+        "sync",
+        "shared"
+      ],
+      [
+        "tma_copy",
+        "shard",
+        "mcast_buf"
+      ],
+      [
+        "wait",
+        0,
+        0
+      ]
+    ],
+    "tensors": [
+      [
+        "mcast_buf",
+        "bfloat16",
+        [
+          8192
+        ]
+      ]
+    ],
+    "guards": 0,
+    "exp2": 0,
+    "axes": {
+      "blockIdx.x": [
+        4
+      ],
+      "threadIdx.x": [
+        128
+      ]
+    },
+    "scopes": {
+      "mcast_buf": "global",
+      "acc": "local.fragment",
+      "shard": "shared.dyn"
+    }
+  }
+}

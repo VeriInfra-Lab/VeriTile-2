@@ -977,10 +977,10 @@ def fusedLinearTanhGeluFrame (rows inputs outputs block : Nat) (addBias : Bool) 
     GridAccessFrame .triv (fusedLinearTanhGeluAlg inputs outputs block addBias)
       (matrixGrid rows outputs) s :=
   pointwiseFrame _ _ s ⟨"y"⟩ matrixOffset (fun _ => regionCells linearReadRegs)
-    (fun m p => VeriTile.Examples.approxGeLUScalar
+    (fun m p => roundedTanhGelu
       (linearVal m inputs block addBias (p (0 : Fin 2)).val (p (1 : Fin 2)).val))
     (fun t p => by simpa [matrixOffset] using fusedLinearTanhGelu_exec inputs outputs block addBias (t.withGridIndex p))
-    (fun i m₁ m₂ h => congrArg VeriTile.Examples.approxGeLUScalar
+    (fun i m₁ m₂ h => congrArg roundedTanhGelu
       (linearVal_det_regs inputs block addBias linearReadRegs (by decide) (by decide) (by decide) i m₁ m₂ h))
     (fun p m => by
       simpa [matrixOffset] using
@@ -1004,14 +1004,14 @@ theorem fusedLinearTanhGelu_runPartition_mem (rows inputs outputs block : Nat) (
     (hf : runPartition .triv (fusedLinearTanhGeluAlg inputs outputs block addBias) o s = some f) :
     (∀ r : Fin rows, ∀ c : Fin outputs,
       f.mem ⟨"y"⟩ (r.val * outputs + c.val) =
-        MemCell.real (VeriTile.Examples.approxGeLUScalar
+        MemCell.real (roundedTanhGelu
           (linearVal s.mem inputs block addBias r.val c.val))) ∧
     (∀ reg n, (reg ≠ ⟨"y"⟩ ∨ rows * outputs ≤ n) → f.mem reg n = s.mem reg n) := by
   have h := pointwise_runPartition_mem _ _ s ⟨"y"⟩ matrixOffset (fun _ => regionCells linearReadRegs)
-    (fun m p => VeriTile.Examples.approxGeLUScalar
+    (fun m p => roundedTanhGelu
       (linearVal m inputs block addBias (p (0 : Fin 2)).val (p (1 : Fin 2)).val))
     (fun t p => by simpa [matrixOffset] using fusedLinearTanhGelu_exec inputs outputs block addBias (t.withGridIndex p))
-    (fun i m₁ m₂ h => congrArg VeriTile.Examples.approxGeLUScalar
+    (fun i m₁ m₂ h => congrArg roundedTanhGelu
       (linearVal_det_regs inputs block addBias linearReadRegs (by decide) (by decide) (by decide) i m₁ m₂ h))
     (fun p m => by
       simpa [matrixOffset] using
