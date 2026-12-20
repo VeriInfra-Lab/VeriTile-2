@@ -98,17 +98,17 @@ theorem mistyped_rejected :
       (Frontend.SignalRegion.Reading.fromStorage .int32 "typed flag store") = some (.error wrong) := by
   exact ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- A bare integer stored through a float32 pointer keeps its real tag. Projecting
-the same store through the signed int32 signal layout refuses that payload. -/
+/-- The plain store retains the integer literal. The float32 source region
+is incompatible with the signed int32 signal layout. -/
 theorem float_region_guard :
-    (firstStore (fp32RegionStore "ready") Bool.false).map Sigma.fst = some .real ∧
+    firstStore (fp32RegionStore "ready") Bool.false = some (.of .int 1) ∧
     firstStore (fp32RegionStore "ready") Bool.true = none := ⟨by rfl', by rfl'⟩
 
-/-- The greatest signed int32 is accepted. The next integer retains its real
-tag on the plain path and is refused by the signed signal projection. -/
+/-- The greatest signed int32 is accepted. The next integer is preserved on
+the plain path and refused by the signed signal projection. -/
 theorem literal_range_guard :
     firstStore (largestInt32Store "ready") Bool.true = some (.of .nat 2147483647) ∧
-    (firstStore (oversizedStore "ready") Bool.false).map Sigma.fst = some .real ∧
+    firstStore (oversizedStore "ready") Bool.false = some (.of .int 2147483648) ∧
     firstStore (oversizedStore "ready") Bool.true = none := ⟨by rfl', by rfl', by rfl'⟩
 
 /-- Signed `int64` flag stores (`D5:617`, `NVSHMEM_SIGNAL_DTYPE`) accept bare
@@ -116,7 +116,7 @@ integer literals below `2^63` and reject oversized literals at `2^63`. -/
 theorem int64_literal_range_guard :
     firstStore64 (int64OneStore "ready") Bool.true = some (.of .nat 1) ∧
     firstStore64 (largestInt64Store "ready") Bool.true = some (.of .nat 9223372036854775807) ∧
-    (firstStore64 (oversizedInt64Store "ready") Bool.false).map Sigma.fst = some .real ∧
+    firstStore64 (oversizedInt64Store "ready") Bool.false = some (.of .int 9223372036854775808) ∧
     firstStore64 (oversizedInt64Store "ready") Bool.true = none :=
   ⟨by rfl', by rfl', by rfl', by rfl'⟩
 

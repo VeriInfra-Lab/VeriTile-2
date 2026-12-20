@@ -1480,7 +1480,7 @@ theorem consumerIndices_int32_matches_lowered
     have htbl0 := tbl_congr hmem0
     have htile0 : 0 ≤ tbl s0 tiled pm := by rw [htbl0]; exact hroute.tiled_nonneg pm hpm_ntp
     obtain ⟨s1, hpre, hmem1, -, -, hbe1, hok1, hbn1, htok1, htm1, aP, haPr1, -, haP1⟩ :=
-      pre_run s0 a sorted experts tiled BM BN g.bk g.topk g.M N sam sak pm pn hpm0 hpn0 htile0
+      pre_run s0 a sorted experts tiled BM BN g.bk g.topk g.M N sam sak pm pn hpm0 hpn0 htile0 g.posTopk host.posN
     have htok_eq : tokTile s0 sorted tiled BM pm = tokTile sp sorted tiled BM pm := by
       apply Tile.ext; intro x; simp [tokTile, htbl0]
     -- Statement 0 of `postStmts`: `b_ptrs` assignment
@@ -1567,7 +1567,7 @@ theorem consumerIndices_int32_matches_lowered
             (by rw [tbl_congr hmem_v0]; exact hroute)
             host.layout host.sizeBound
             (by rw [bufOf_congr hmem_v0]; exact hgather)
-            (KTileDivides.of_hostCheck g host.hostCheck)
+            (KTileDivides.of_hostCheck g host.hostCheck) host.posN
         refine ⟨σ1, σ2, hseg1, hseg2, ?_⟩
         have hst := hstore i j t (by rw [tbl_congr hmem_v0]; exact ht) hj_lt
         rw [wOf_congr hmem_v0] at hst

@@ -11,7 +11,7 @@ erased. Here we take the front end's actual `agentProgramLocal` / `Cursor.prepar
 present and lowered by the front end into a CTA-phase release arrival and CTA-phase acquire
 wait on `.phase (gridCta rank p) 0`), with zero `CutGuard` and zero `open private`:
 
-1. `fixedBody_barrier_cut`: for every CTA `gridAgent rank p` and every block state `s`,
+1. `fixedBody_barrier_cut`: for each CTA and state, preparation may refuse a divisor. Otherwise,
    `Cursor.prepare` on `(Fixed.kernel ...).start` runs `topStmts`; on the early-return path
    (`topCond = false`) it finishes immediately with code `topStmts`; on the active path
    (`topCond = true`) it runs `topStmts ++ preStmts`, cuts at `__syncthreads()` to emit the
@@ -100,7 +100,7 @@ def barrierCursor (a b c bar sorted experts tiled segS segE ntiles : RegionName)
                  .code []]
         ctaPhase := 1 }
 
-/-! ## Totality of `topStmts` and `preStmts`, and register-only failure of `postStmts` -/
+/-! ## Guarded prefixes and register-only failure of `postStmts` -/
 
 private theorem ev_cast_real_fp16 {sh : TileShape} (x : Op .real sh) (s : BlockState) :
     @evalOp .fp16 sh (.castFloat .real .fp16 x) s =
@@ -141,125 +141,72 @@ private theorem evalOp_intToSigned_some {sh : TileShape} (w : Nat) (x : Op .int 
   rw [eval_intToSigned, hx]
   exact ⟨_, rfl⟩
 
-/-- `topStmts` runs to completion from every `BlockState`, binding `pid_m`, `pid_n`, and `topCond`. -/
+private theorem assign_cons_some {d sh name} {e : Op d sh} {s t : BlockState} {ss : List Stmt} :
+    stepStmts (.assign d sh name e :: ss) s = some t ↔
+    ∃ v, evalOp e s = some v ∧ stepStmts ss (s.setReg name d sh v) = some t := by
+  rw [stepStmts, stepStmt]
+  cases evalOp e s <;> simp
+
+/-- A refused prefix has no barrier cut. A successful prefix always writes both
+tile coordinates and the branch condition in its final three assignments. -/
 theorem topStmts_total (ntiles : RegionName) (BN G : Nat) (N : Int) (s : BlockState) :
+    stepStmts (topStmts ntiles BN G N) s = none ∨
     ∃ s0 pm pn b,
       stepStmts (topStmts ntiles BN G N) s = some s0 ∧
       s0.regs .int [] "pid_m" = some pm ∧
       s0.regs .int [] "pid_n" = some pn ∧
       s0.regs .bool [] topCond = some (Tile.scalar (dtype := .bool) b) := by
-  unfold topStmts
-  have step_assign : ∀ {d sh nm e} {st : BlockState} {v : Tile d sh},
-      evalOp e st = some v → stepStmt (.assign d sh nm e) st = some (st.setReg nm d sh v) := by
-    intro d sh nm e st v hv; rw [stepStmt, hv]; rfl
-  have h1 : stepStmt (.assign .nat [] "pid" (.programId 0)) s =
-      some (s.setReg "pid" .nat [] (Tile.scalar (s.pids 0))) := by
-    apply step_assign; simp
-  set s1 := s.setReg "pid" .nat [] (Tile.scalar (s.pids 0))
-  have h2e : ∃ v, evalOp (.load .int (.region (Region.cast ntiles) (.constNat 0)) .none) s1 = some v := by
-    simp
-  obtain ⟨vnt, hvnt⟩ := h2e
-  have h2 := step_assign (nm := "ntiles_pad") hvnt
-  set s2 := s1.setReg "ntiles_pad" .int [] vnt
-  obtain ⟨vnbn, hvnbn⟩ := evalOp_truncDiv_some .nil
-    (.add .int .nil (.constInt N) (.sub .int .nil (Op.constNat BN).castNatToInt (.constInt 1)))
-    (Op.constNat BN).castNatToInt s2
-    (by simp [ev_constInt, ev_castNatToInt]) (by simp [ev_castNatToInt])
-  have h3 := step_assign (nm := "num_block_n") hvnbn
-  set s3 := s2.setReg "num_block_n" .int [] vnbn
-  have h4 : stepStmt (.assign .nat [] "npid" (.numPrograms 0)) s3 =
-      some (s3.setReg "npid" .nat [] (Tile.scalar (s3.numPids 0))) := by
-    apply step_assign; simp
-  set s4 := s3.setReg "npid" .nat [] (Tile.scalar (s3.numPids 0))
-  obtain ⟨vnbm, hvnbm⟩ := evalOp_truncDiv_some .nil
-    (Op.ref .nat [] "npid").castNatToInt (.ref .int [] "num_block_n") s4
-    (by simp [ev_castNatToInt, s4]) (by simp [s4, s3])
-  have h5 := step_assign (nm := "num_block_m") hvnbm
-  set s5 := s4.setReg "num_block_m" .int [] vnbm
-  have h6 : stepStmt (.assign .nat [] "vt_helper_0" (.ref .nat [] "pid")) s5 =
-      some (s5.setReg "vt_helper_0" .nat [] (Tile.scalar (s.pids 0))) := by
-    apply step_assign; simp [s5, s4, s3, s2, s1]
-  set s6 := s5.setReg "vt_helper_0" .nat [] (Tile.scalar (s.pids 0))
-  have h7 : stepStmt (.assign .int [] "vt_helper_1" (.ref .int [] "num_block_m")) s6 =
-      some (s6.setReg "vt_helper_1" .int [] vnbm) := by
-    apply step_assign; simp [s6, s5]
-  set s7 := s6.setReg "vt_helper_1" .int [] vnbm
-  have h8 : stepStmt (.assign .int [] "vt_helper_2" (.ref .int [] "num_block_n")) s7 =
-      some (s7.setReg "vt_helper_2" .int [] vnbn) := by
-    apply step_assign; simp [s7, s6, s5, s4, s3]
-  set s8 := s7.setReg "vt_helper_2" .int [] vnbn
-  have h9 : ∃ v, evalOp (.mul .int .nil (Op.constNat G).castNatToInt (.ref .int [] "vt_helper_2")) s8 = some v := by
-    simp [ev_castNatToInt, s8]
-  obtain ⟨vh3, hvh3⟩ := h9
-  have h9s := step_assign (nm := "vt_helper_3") hvh3
-  set s9 := s8.setReg "vt_helper_3" .int [] vh3
-  obtain ⟨vh4, hvh4⟩ := evalOp_truncDiv_some .nil
-    (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_3") s9
-    (by simp [ev_castNatToInt, s9, s8, s7, s6]) (by simp [s9])
-  have h10 := step_assign (nm := "vt_helper_4") hvh4
-  set s10 := s9.setReg "vt_helper_4" .int [] vh4
-  have h11e : ∃ v, evalOp (.mul .int .nil (.ref .int [] "vt_helper_4") (Op.constNat G).castNatToInt) s10 = some v := by
-    simp [ev_castNatToInt, s10]
-  obtain ⟨vh5, hvh5⟩ := h11e
-  have h11 := step_assign (nm := "vt_helper_5") hvh5
-  set s11 := s10.setReg "vt_helper_5" .int [] vh5
-  have h12e : ∃ v, evalOp (.where
-      (.lt .int .nil (.sub .int .nil (.ref .int [] "vt_helper_1") (.ref .int [] "vt_helper_5"))
-        (Op.constNat G).castNatToInt)
-      (.sub .int .nil (.ref .int [] "vt_helper_1") (.ref .int [] "vt_helper_5"))
-      (Op.constNat G).castNatToInt) s11 = some v := by
-    simp [ev_castNatToInt, s11, s10, s9, s8, s7]
-  obtain ⟨vh6, hvh6⟩ := h12e
-  have h12 := step_assign (nm := "vt_helper_6") hvh6
-  set s12 := s11.setReg "vt_helper_6" .int [] vh6
-  obtain ⟨vmod1, hvmod1⟩ := evalOp_truncMod_some .nil
-    (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_6") s12
-    (by simp [ev_castNatToInt, s12, s11, s10, s9, s8, s7, s6]) (by simp [s12])
-  have h13e : ∃ v, evalOp (.add .int .nil (.ref .int [] "vt_helper_5")
-      (Op.truncMod .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_6"))) s12 = some v := by
-    simp [s12, s11, hvmod1]
-  obtain ⟨vh7, hvh7⟩ := h13e
-  have h13 := step_assign (nm := "vt_helper_7") hvh7
-  set s13 := s12.setReg "vt_helper_7" .int [] vh7
-  obtain ⟨vmod2, hvmod2⟩ := evalOp_truncMod_some .nil
-    (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_3") s13
-    (by simp [ev_castNatToInt, s13, s12, s11, s10, s9, s8, s7, s6])
-    (by simp [s13, s12, s11, s10, s9])
-  obtain ⟨vh8, hvh8⟩ := evalOp_truncDiv_some .nil
-    (Op.truncMod .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_3"))
-    (.ref .int [] "vt_helper_6") s13 ⟨vmod2, hvmod2⟩ (by simp [s13, s12])
-  have h14 := step_assign (nm := "vt_helper_8") hvh8
-  set s14 := s13.setReg "vt_helper_8" .int [] vh8
-  have h15 : stepStmt (.assign .int [] "pid_m" (.ref .int [] "vt_helper_7")) s14 =
-      some (s14.setReg "pid_m" .int [] vh7) := by
-    apply step_assign; simp [s14, s13]
-  set s15 := s14.setReg "pid_m" .int [] vh7
-  have h16 : stepStmt (.assign .int [] "pid_n" (.ref .int [] "vt_helper_8")) s15 =
-      some (s15.setReg "pid_n" .int [] vh8) := by
-    apply step_assign; simp [s15, s14]
-  set s16 := s15.setReg "pid_n" .int [] vh8
-  have h17e : ∃ vc : Tile .bool [],
-      evalOp (.boolNot (.ge .int .nil (.ref .int [] "pid_m") (.ref .int [] "ntiles_pad"))) s16 = some vc := by
-    simp [ev_boolNot, ev_ge, s16, s15, s14, s13, s12, s11, s10, s9, s8, s7, s6, s5, s4, s3, s2]
-  obtain ⟨vc, hvc⟩ := h17e
-  have h17 := step_assign (nm := topCond) hvc
-  set s17 := s16.setReg topCond .bool [] vc
-  refine ⟨s17, vh7, vh8, vc.data PUnit.unit, ?_, ?_, ?_, ?_⟩
-  · rw [stepStmts.cons_some h1, stepStmts.cons_some h2, stepStmts.cons_some h3,
-        stepStmts.cons_some h4, stepStmts.cons_some h5, stepStmts.cons_some h6,
-        stepStmts.cons_some h7, stepStmts.cons_some h8, stepStmts.cons_some h9s,
-        stepStmts.cons_some h10, stepStmts.cons_some h11, stepStmts.cons_some h12,
-        stepStmts.cons_some h13, stepStmts.cons_some h14, stepStmts.cons_some h15,
-        stepStmts.cons_some h16, stepStmts.cons_some h17, stepStmts.nil]
-  · simp [s17, s16, s15, topCond]
-  · simp [s17, s16, topCond]
-  · have hsc : vc = Tile.scalar (vc.data PUnit.unit) := by
-      cases vc with | mk f => rfl
-    rw [← hsc]; simp [s17]
+  cases hr : stepStmts (topStmts ntiles BN G N) s with
+  | none => exact Or.inl rfl
+  | some t =>
+    right
+    rw [← List.take_append_drop 14 (topStmts ntiles BN G N)] at hr
+    obtain ⟨u, -, h⟩ := stepStmts.append_some_iff.mp hr
+    simp only [topStmts, List.drop_succ_cons, List.drop_zero, assign_cons_some,
+      stepStmts.nil, Option.some.injEq] at h
+    obtain ⟨pm, -, pn, -, vc, -, rfl⟩ := h
+    refine ⟨_, pm, pn, vc.data PUnit.unit, rfl, ?_, ?_, ?_⟩
+    · simp [topCond]
+    · simp [topCond]
+    · have hsc : vc = Tile.scalar (vc.data PUnit.unit) := by cases vc; rfl
+      rw [← hsc]; simp
 
-/-- `preStmts` runs to completion from every `BlockState` that binds `pid_m` and `pid_n`. -/
+private theorem sameAssign {d sh name} {e : Op d sh} {s t : BlockState} {ss : List Stmt}
+    (h : evalOp e s = evalOp e t)
+    (rest : ∀ v, (stepStmts ss (s.setReg name d sh v)).isSome =
+                 (stepStmts ss (t.setReg name d sh v)).isSome) :
+    (stepStmts (.assign d sh name e :: ss) s).isSome =
+    (stepStmts (.assign d sh name e :: ss) t).isSome := by
+  rw [stepStmts, stepStmts, stepStmt, stepStmt, h]
+  cases evalOp e t with
+  | none => rfl
+  | some v => exact rest v
+
+-- Only the final comparison uses the loaded tile count. A change in memory
+-- cannot change the success of a division or remainder in the swizzle.
+set_option maxHeartbeats 2000000 in
+private theorem topStmts_isSome (ntiles : RegionName) (BN G : Nat) (N : Int)
+    (s t : BlockState) (hp : s.pids = t.pids) (hn : s.numPids = t.numPids) :
+    (stepStmts (topStmts ntiles BN G N) s).isSome =
+    (stepStmts (topStmts ntiles BN G N) t).isSome := by
+  unfold topStmts
+  refine sameAssign (by simp [hp]) ?_
+  intro pid
+  have load (u : BlockState) : ∃ v, stepStmt (.assign .int [] "ntiles_pad"
+      (.load .int (.region (Region.cast ntiles) (.constNat 0)) .none)) u =
+      some (u.setReg "ntiles_pad" .int [] v) := by simp [stepStmt, evalOp]
+  obtain ⟨x, hx⟩ := load (s.setReg "pid" .nat [] pid)
+  obtain ⟨y, hy⟩ := load (t.setReg "pid" .nat [] pid)
+  rw [stepStmts.cons_some hx, stepStmts.cons_some hy]
+  iterate 14
+    apply sameAssign
+    · simp [evalOp, BlockState.setReg, hn]
+    intro
+  simp [stepStmts, stepStmt, evalOp, BlockState.setReg]
+
+/-- `preStmts` runs to completion from a state with nonzero divisors that binds `pid_m` and `pid_n`. -/
 theorem preStmts_total (a sorted experts tiled : RegionName) (BM BN BK TOPK : Nat)
-    (M N sam sak : Int) (s0 : BlockState) {pm pn : Tile .int []}
+    (M N sam sak : Int) (s0 : BlockState) (hT : 0 < TOPK) (hN : N ≠ 0) {pm pn : Tile .int []}
     (hpm : s0.regs .int [] "pid_m" = some pm) (hpn : s0.regs .int [] "pid_n" = some pn) :
     ∃ s1, stepStmts (preStmts a sorted experts tiled BM BN BK TOPK M N sam sak) s0 = some s1 := by
   unfold preStmts
@@ -297,21 +244,21 @@ theorem preStmts_total (a sorted experts tiled : RegionName) (BM BN BK TOPK : Na
   have htok5 : s5.regs .int [BM] "offs_token" = some v3 := by simp [s5, s4, s3]
   obtain ⟨vdiv, hvdiv⟩ := evalOp_truncDiv_some .scalarR
     (Op.expandDim ⟨1, by simp⟩ (.ref .int [BM] "offs_token"))
-    (Op.constNat TOPK).castNatToInt s5
+    (.intRequire (.ne .int .nil (Op.constNat TOPK).castNatToInt (.constInt 0)) (Op.constNat TOPK).castNatToInt) s5
     ⟨Tile.expandDim ⟨1, by simp⟩ v3,
       (ev_expand_col (.ref .int [BM] "offs_token") s5).trans (by rw [evalOp_ref, htok5]; rfl)⟩
-    (by simp [ev_castNatToInt])
+    ⟨_, eval_checked_divisor hT (by simp [ev_castNatToInt, Tile.scalar, -Tile.scalar_eta])⟩
   have hok5 : s5.regs .nat [BK] "offs_k" = some (Tile.vec fun i => i.val) := by simp [s5]
   have h6e : ∃ v, evalOp (.ptrAdd .scalarL (.ptrBase a)
       (Op.add .int Broadcast.nil.consL.consR
         (.mul .int .scalarR
           (Op.truncDiv .scalarR (Op.expandDim ⟨1, by simp⟩ (.ref .int [BM] "offs_token"))
-            (Op.constNat TOPK).castNatToInt) (.constInt sam))
+            (.intRequire (.ne .int .nil (Op.constNat TOPK).castNatToInt (.constInt 0)) (Op.constNat TOPK).castNatToInt)) (.constInt sam))
         (.mul .int .scalarR (Op.expandDim ⟨0, by simp⟩ (.ref .nat [BK] "offs_k")).castNatToInt
           (.constInt sak))).castIntToNat) s5 = some v := by
     have hvdiv' : @evalOp .int [BM, 1]
         (Op.truncDiv .scalarR (Op.expandDim ⟨1, by simp⟩ (.ref .int [BM] "offs_token"))
-          (Op.constNat TOPK).castNatToInt) s5 = some vdiv := hvdiv
+          (.intRequire (.ne .int .nil (Op.constNat TOPK).castNatToInt (.constInt 0)) (Op.constNat TOPK).castNatToInt)) s5 = some vdiv := hvdiv
     have hok_exp : ∃ v, @evalOp .int [1, BK]
         (Op.expandDim ⟨0, by simp⟩ (.ref .nat [BK] "offs_k")).castNatToInt s5 = some v := by
       rw [ev_cni_row, evalOp_expandDim, evalOp_ref, hok5]; exact ⟨_, rfl⟩
@@ -324,8 +271,8 @@ theorem preStmts_total (a sorted experts tiled : RegionName) (BM BN BK TOPK : Na
   set s6 := s5.setReg "a_ptrs" .ptr [BM, BK] v6
   obtain ⟨v7, hv7⟩ := evalOp_truncMod_some .scalarR
     (.add .int .scalarL (.mul .int .nil (.ref .int [] "pid_n") (.constInt (BN : Int)))
-      (Op.arange BN).castNatToInt) (.constInt N) s6
-    (by simp [ev_constInt, ev_castNatToInt, s6, s5, s4, s3, s2, s1, hpn]) (by simp [ev_constInt])
+      (Op.arange BN).castNatToInt) (.intRequire (.ne .int .nil (.constInt N) (.constInt 0)) (.constInt N)) s6
+    (by simp [ev_constInt, ev_castNatToInt, s6, s5, s4, s3, s2, s1, hpn]) (by simp [evalOp, ComparableDType.ne, hN, Tile.cop, Tile.scalar, TileShape.allIndices, Broadcast.leftIndex, Broadcast.rightIndex, -Tile.scalar_eta])
   have h7 := step_assign (nm := "offs_bn") hv7
   set s7 := s6.setReg "offs_bn" .int [BN] v7
   have h8e : ∃ v, evalOp (.load .int (.region (Region.cast experts) (Op.ref .int [] "pid_m").castIntToNat) .none) s7 = some v := by
@@ -352,7 +299,7 @@ private theorem regDomEq_setReg {s1 s2 : BlockState} (h : RegDomEq s1 s2)
     · simp [BlockState.setReg, hnm, hd]
   · simp [BlockState.setReg, hnm, h d' sh' nm']
 
-private theorem evalOp_kStop_const (BK : Nat) (K : Int) :
+private theorem evalOp_kStop_const (BK : Nat) (K : Int) (hBK : 0 < BK) :
     ∃ v : Tile .int [], ∀ t : BlockState, evalOp (kStop BK K) t = some v := by
   unfold kStop
   have hnum : ∀ t, evalOp (.sub .int .nil
@@ -370,7 +317,7 @@ private theorem evalOp_kStop_const (BK : Nat) (K : Int) :
     rw [eval_intToSigned, hnum default] at hw
     exact hw
   refine ⟨Tile.bop Int.tdiv .nil w (Tile.scalar (Int.ofNat BK)), fun t => ?_⟩
-  exact eval_truncDiv_of_eq .nil _ _ t w _ (hw_all t) (ev_constInt _ t)
+  exact eval_truncDiv_of_eq .nil _ _ t w _ (hw_all t) (eval_checked_divisor hBK (ev_constInt _ t))
 
 private theorem evalOp_kRest_some (BK : Nat) (K : Int) {s : BlockState}
     (hk : ∃ vk, s.regs .int [] "k" = some vk) :
@@ -604,7 +551,16 @@ theorem postStmts_isSome_of_regs (b c : RegionName) (BM BN BK : Nat) (N K sak sb
         set u2 := t2.setReg "accumulator" .real [BM, BN] ⟨fun _ => some 0⟩
         have hdom2 := regDomEq_setReg hdom1 "accumulator" .real [BM, BN] ⟨fun _ => some 0⟩ ⟨fun _ => some 0⟩
         rw [stepStmts.cons_some ha1, stepStmts.cons_some ha2]
-        obtain ⟨vstop, hvstop⟩ := evalOp_kStop_const BK K
+        by_cases hBK : 0 < BK
+        case neg =>
+          have bad (t : BlockState) : evalOp (kStop BK K) t = none := by
+            simp [kStop, eval_truncDiv, show BK = 0 by omega, evalOp, TileShape.allIndices,
+              Tile.cop, ComparableDType.ne, Tile.scalar, Broadcast.leftIndex, Broadcast.rightIndex,
+              -Tile.scalar_eta]
+          rw [stepStmts, stepStmts, stepForRangeIntAux.forRangeInt_unfold,
+            stepForRangeIntAux.forRangeInt_unfold]
+          simp [ev_castNatToInt, bad]
+        obtain ⟨vstop, hvstop⟩ := evalOp_kStop_const BK K hBK
         have hstep3a : stepStmt (.forRangeInt "vt_range_index0" (Op.constNat 0).castNatToInt
             (kStop BK K) (.constNat 1) (loopBody BM BN BK K sak sbk)) u1 =
             stepForRangeIntAux "vt_range_index0" 0 (vstop.data PUnit.unit) 1 (loopBody BM BN BK K sak sbk) u1 := by
@@ -896,16 +852,45 @@ theorem prepare_post (a b c bar sorted experts tiled segS segE ntiles : RegionNa
     conv_lhs => step_code hpost
     rfl
 
+private theorem prepare_top_none (a b c bar sorted experts tiled segS segE ntiles : RegionName)
+    (BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p : Nat)
+    (symm : RegionName → Bool) {s : BlockState}
+    (htop : stepStmts (topStmts ntiles BN G N) s = none) :
+    (barrierCursor a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p .start).prepare
+      (consumerArgs rank p symm) s = none := by
+  simp only [barrierCursor, fixedBody, Body.start, Cursor.prepare, Cursor.enter, consumerArgs,
+    gridAgent, gridCta, Agent.cta?, Agent.rankOf, Nat.lt_succ_self, decide_true, Bool.and_self,
+    Bool.not_false, Bool.true_or, guard_true, Option.pure_def, Option.bind_some]
+  conv_lhs => step_code htop
+
+private theorem prepare_pre_none (a b c bar sorted experts tiled segS segE ntiles : RegionName)
+    (BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p : Nat)
+    (symm : RegionName → Bool) {s s0 : BlockState}
+    (htop : stepStmts (topStmts ntiles BN G N) s = some s0)
+    (hcond : s0.regs .bool [] topCond = some (Tile.scalar (dtype := .bool) Bool.true))
+    (hpre : stepStmts (preStmts a sorted experts tiled BM BN BK TOPK M N sam sak) s0 = none) :
+    (barrierCursor a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak
+        sbe sbk sbn scm scn rank p .start).prepare (consumerArgs rank p symm) s =
+      none := by
+  simp only [barrierCursor, fixedBody, Body.start, Cursor.prepare, Cursor.enter, consumerArgs,
+    gridAgent, gridCta, Agent.cta?, Agent.rankOf, Nat.lt_succ_self, decide_true, Bool.and_self,
+    Bool.not_false, Bool.true_or, guard_true, Option.pure_def, Option.bind_some]
+  dsimp only [topCond] at hcond
+  conv_lhs => step_code htop
+  conv_lhs => dsimp only; whnf; arg @4; whnf; arg @4; whnf; rw [hcond]
+  conv_lhs => step_code hpre
+
 /-- **Headline structural theorem (frontend barrier cut):** `Fixed.kernel` cuts at `__syncthreads()`
 into the exact three frontend stages for every CTA `(rank, [p])` and every `BlockState`:
-1. `.start`: early-return (`topCond = false`) runs `topStmts` and finishes; active (`topCond = true`)
+1. `.start`: a failed guard refuses preparation. Otherwise early-return (`topCond = false`) runs `topStmts` and finishes; active (`topCond = true`)
    runs `topStmts ++ preStmts` and emits the CTA barrier arrival, resuming identically to `.barrierWait`;
 2. `.barrierWait`: runs `[]` and emits the CTA barrier wait, resuming identically to `.post`;
 3. `.post`: runs `postStmts` and finishes. -/
 theorem fixedBody_barrier_cut (a b c bar sorted experts tiled segS segE ntiles : RegionName)
     (BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p : Nat)
     (symm : RegionName → Bool) (s : BlockState) :
-    (∃ s0 bval, stepStmts (topStmts ntiles BN G N) s = some s0 ∧
+    ((barrierCursor a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p .start).prepare
+      (consumerArgs rank p symm) s = none ∨ ∃ s0 bval, stepStmts (topStmts ntiles BN G N) s = some s0 ∧
       s0.regs .bool [] topCond = some (Tile.scalar (dtype := .bool) bval) ∧
       ((bval = Bool.false ∧
         (fixedBody a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe
@@ -937,14 +922,15 @@ theorem fixedBody_barrier_cut (a b c bar sorted experts tiled segS segE ntiles :
       barrierCursor a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak
         sbe sbk sbn scm scn rank p .post) := by
   refine ⟨?_, prepare_barrierWait .., prepare_post .., fun _ => rfl, fun _ => rfl⟩
-  obtain ⟨s0, pm, pn, bval, htop, hpm, hpn, hcond⟩ := topStmts_total ntiles BN G N s
-  refine ⟨s0, bval, htop, hcond, ?_⟩
+  rcases topStmts_total ntiles BN G N s with bad | ⟨s0, pm, pn, bval, htop, hpm, hpn, hcond⟩
+  · exact .inl (prepare_top_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm bad)
   cases bval
-  · exact Or.inl ⟨rfl, prepare_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G
-      TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond⟩
-  · obtain ⟨s1, hpre⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm hpn
-    exact Or.inr ⟨rfl, s1, hpre, prepare_start_true a b c bar sorted experts tiled segS segE ntiles BM
-      BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond hpre⟩
+  · exact .inr ⟨s0, Bool.false, htop, hcond, .inl ⟨rfl, prepare_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G
+      TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond⟩⟩
+  · cases hpre : stepStmts (preStmts a sorted experts tiled BM BN BK TOPK M N sam sak) s0 with
+    | none => exact .inl (prepare_pre_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond hpre)
+    | some s1 => exact .inr ⟨s0, Bool.true, htop, hcond, .inr ⟨rfl, s1, hpre, prepare_start_true a b c bar sorted experts tiled segS segE ntiles BM
+      BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond hpre⟩⟩
 
 #axiomsClean fixedBody_barrier_cut
 
@@ -1265,7 +1251,48 @@ private theorem barrierCta_post_none (a b c bar sorted experts tiled segS segE n
     rw [ap_segment_writes_eq, hp]
   · simp only [prog, barrierCtaProgram, ap_next_eq, hp]; rfl
 
-/-! ## Unconditional `SoundLaunch` for `barrierLaunch` -/
+private theorem barrierCta_start_none (a b c bar sorted experts tiled segS segE ntiles : RegionName)
+    (BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p : Nat)
+    (symm : RegionName → Bool) {σ : DistState}
+    (hp : (barrierCursor a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p .start).prepare
+      (consumerArgs rank p symm) (σ.view (gridAgent rank p)) = none) :
+    let prog := barrierCtaProgram a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
+      M N K sam sak sbe sbk sbn scm scn rank p symm
+    (prog.segment .start).run σ = none ∧
+    (prog.segment .start).reads σ = ∅ ∧
+    (prog.segment .start).writes σ = ∅ ∧
+    prog.next .start σ = .finish := by
+  intro prog
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · change ((agentProgramLocal (consumerArgs rank p symm)).segment
+      (barrierCursor a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak
+        sbe sbk sbn scm scn rank p .start)).run σ = _
+    rw [ap_segment_run_eq, hp]; rfl
+  · change ((agentProgramLocal (consumerArgs rank p symm)).segment
+      (barrierCursor a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak
+        sbe sbk sbn scm scn rank p .start)).reads σ = _
+    rw [ap_segment_reads_eq, hp]
+  · change ((agentProgramLocal (consumerArgs rank p symm)).segment
+      (barrierCursor a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak
+        sbe sbk sbn scm scn rank p .start)).writes σ = _
+    rw [ap_segment_writes_eq, hp]
+  · simp only [prog, barrierCtaProgram, ap_next_eq, hp]; rfl
+
+private theorem start_next_cases (a b c bar sorted experts tiled segS segE ntiles : RegionName)
+    (BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p : Nat)
+    (symm : RegionName → Bool) (σ : DistState) :
+    let prog := barrierCtaProgram a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm
+    prog.next .start σ = .finish ∨
+      prog.next .start σ = .emitGroup (arriveEmission rank p) [] (fun _ => .barrierWait) := by
+  intro prog
+  obtain ⟨cut, -⟩ := fixedBody_barrier_cut a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm (σ.view (gridAgent rank p))
+  rcases cut with bad | ⟨s0, bval, htop, hcond, branch⟩
+  · exact .inl (barrierCta_start_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm bad).2.2.2
+  rcases branch with ⟨rfl, _⟩ | ⟨rfl, s1, hpre, _⟩
+  · exact .inl (barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond).2.2.2
+  · exact .inr (barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond hpre).2.2.2
+
+/-! ## `SoundLaunch` with nonzero pre-barrier divisors for `barrierLaunch` -/
 
 private theorem ofStmts_reads_append_left (ag : Agent) (l1 l2 : List Stmt) {σ : DistState} {s' : BlockState}
     (h : stepStmts l1 (σ.view ag) = some s') :
@@ -1283,7 +1310,7 @@ private theorem sameLocal_regs {ag : Agent} {σ₁ σ₂ : DistState}
 
 private theorem start_branch_determined (a b c bar sorted experts tiled segS segE ntiles : RegionName)
     (BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p : Nat)
-    (symm : RegionName → Bool) {σ₁ σ₂ : DistState} {s0 t0 : BlockState} {b1 b2 : Bool}
+    (symm : RegionName → Bool) (hT : 0 < TOPK) (hN : 0 < N) {σ₁ σ₂ : DistState} {s0 t0 : BlockState} {b1 b2 : Bool}
     (hag : DistState.AgreesOn
       (((barrierCtaProgram a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K
           sam sak sbe sbk sbn scm scn rank p symm).segment .start).reads σ₁) σ₁ σ₂)
@@ -1299,9 +1326,10 @@ private theorem start_branch_determined (a b c bar sorted experts tiled segS seg
     cases b1
     · rw [(barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
         M N K sam sak sbe sbk sbn scm scn rank p symm htop1 hcond1).2.1]
-    · obtain ⟨s0', pm, pn, b', htop1', hpm, hpn, _⟩ := topStmts_total ntiles BN G N (σ₁.view (gridAgent rank p))
+    · rcases topStmts_total ntiles BN G N (σ₁.view (gridAgent rank p)) with bad | ⟨s0', pm, pn, b', htop1', hpm, hpn, _⟩
+      · rw [htop1] at bad; cases bad
       rw [htop1] at htop1'; cases Option.some.inj htop1'
-      obtain ⟨s1, hpre1⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm hpn
+      obtain ⟨s1, hpre1⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hT (by omega) hpm hpn
       rw [(barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
         M N K sam sak sbe sbk sbn scm scn rank p symm htop1 hcond1 hpre1).2.1]
       exact ofStmts_reads_append_left (gridAgent rank p) _ _ htop1
@@ -1329,24 +1357,36 @@ private theorem start_branch_determined (a b c bar sorted experts tiled segS seg
 
 private theorem barrierCta_nextLocal (a b c bar sorted experts tiled segS segE ntiles : RegionName)
     (BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p : Nat)
-    (symm : RegionName → Bool) :
+    (symm : RegionName → Bool) (hT : 0 < TOPK) (hN : 0 < N) :
     (barrierCtaProgram a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K
       sam sak sbe sbk sbn scm scn rank p symm).NextLocal := by
   intro pc σ₁ σ₂ hag hloc
   cases pc with
   | start =>
-    obtain ⟨s0, pm1, pn1, b1, htop1, hpm1, hpn1, hcond1⟩ := topStmts_total ntiles BN G N (σ₁.view (gridAgent rank p))
-    obtain ⟨t0, pm2, pn2, b2, htop2, hpm2, hpn2, hcond2⟩ := topStmts_total ntiles BN G N (σ₂.view (gridAgent rank p))
+    have eq := topStmts_isSome ntiles BN G N (σ₁.view (gridAgent rank p)) (σ₂.view (gridAgent rank p))
+      (by have h := congrArg BlockState.pids hloc; exact h)
+      (by have h := congrArg BlockState.numPids hloc; exact h)
+    rcases topStmts_total ntiles BN G N (σ₁.view (gridAgent rank p)) with bad | ⟨s0, pm1, pn1, b1, htop1, hpm1, hpn1, hcond1⟩
+    · rw [bad] at eq
+      have bad' : stepStmts (topStmts ntiles BN G N) (σ₂.view (gridAgent rank p)) = none := by
+        simpa using eq.symm
+      have fa := barrierCta_start_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm
+        (prepare_top_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm bad)
+      have fb := barrierCta_start_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm
+        (prepare_top_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm bad')
+      rw [fa.2.2.2, fb.2.2.2]
+    rcases topStmts_total ntiles BN G N (σ₂.view (gridAgent rank p)) with bad | ⟨t0, pm2, pn2, b2, htop2, hpm2, hpn2, hcond2⟩
+    · simp [htop1, bad] at eq
     have hb : b1 = b2 := start_branch_determined a b c bar sorted experts tiled segS segE ntiles
-      BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm hag hloc htop1 hcond1 htop2 hcond2
+      BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm hT hN hag hloc htop1 hcond1 htop2 hcond2
     subst hb
     cases b1
     · rw [(barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
         M N K sam sak sbe sbk sbn scm scn rank p symm htop1 hcond1).2.2.2,
           (barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
         M N K sam sak sbe sbk sbn scm scn rank p symm htop2 hcond2).2.2.2]
-    · obtain ⟨s1, hpre1⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm1 hpn1
-      obtain ⟨t1, hpre2⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak t0 hpm2 hpn2
+    · obtain ⟨s1, hpre1⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hT (by omega) hpm1 hpn1
+      obtain ⟨t1, hpre2⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak t0 hT (by omega) hpm2 hpn2
       rw [(barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
         M N K sam sak sbe sbk sbn scm scn rank p symm htop1 hcond1 hpre1).2.2.2,
           (barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
@@ -1378,7 +1418,7 @@ private theorem barrierCta_nextLocal (a b c bar sorted experts tiled segS segE n
 
 private theorem barrierCta_footprintSound (a b c bar sorted experts tiled segS segE ntiles : RegionName)
     (BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p : Nat)
-    (symm : RegionName → Bool) (pc : BarrierPC) :
+    (symm : RegionName → Bool) (pc : BarrierPC) (hT : 0 < TOPK) (hN : 0 < N) :
     ((barrierCtaProgram a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K
       sam sak sbe sbk sbn scm scn rank p symm).segment pc).FootprintSound := by
   let prog := barrierCtaProgram a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K
@@ -1387,34 +1427,53 @@ private theorem barrierCta_footprintSound (a b c bar sorted experts tiled segS s
   | start =>
     refine ⟨?_, ?_, ?_⟩
     · intro σ σ' hrun y hy
-      obtain ⟨s0, pm, pn, bval, htop, hpm, hpn, hcond⟩ := topStmts_total ntiles BN G N (σ.view (gridAgent rank p))
+      rcases topStmts_total ntiles BN G N (σ.view (gridAgent rank p)) with bad | ⟨s0, pm, pn, bval, htop, hpm, hpn, hcond⟩
+      · have fail := (barrierCta_start_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm
+          (prepare_top_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm bad)).1
+        rw [fail] at hrun; cases hrun
       cases bval
       · obtain ⟨hR, -, hW, -⟩ := barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles
           BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond
         rw [hR] at hrun; rw [hW] at hy
         exact (Segment.ofStmts_footprintSound (gridCta rank p) _).frame σ σ' hrun y hy
-      · obtain ⟨s1, hpre⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm hpn
+      · obtain ⟨s1, hpre⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hT (by omega) hpm hpn
         obtain ⟨hR, -, hW, -⟩ := barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles
           BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond hpre
         rw [hR] at hrun; rw [hW] at hy
         exact (Segment.ofStmts_footprintSound (gridCta rank p) _).frame σ σ' hrun y hy
     · intro σ σ' hrun
-      obtain ⟨s0, pm, pn, bval, htop, hpm, hpn, hcond⟩ := topStmts_total ntiles BN G N (σ.view (gridAgent rank p))
+      rcases topStmts_total ntiles BN G N (σ.view (gridAgent rank p)) with bad | ⟨s0, pm, pn, bval, htop, hpm, hpn, hcond⟩
+      · have fail := (barrierCta_start_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm
+          (prepare_top_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm bad)).1
+        rw [fail] at hrun; cases hrun
       cases bval
       · obtain ⟨hR, -, -, -⟩ := barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles
           BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond
         rw [hR] at hrun
         exact (Segment.ofStmts_footprintSound (gridCta rank p) _).confined σ σ' hrun
-      · obtain ⟨s1, hpre⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm hpn
+      · obtain ⟨s1, hpre⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hT (by omega) hpm hpn
         obtain ⟨hR, -, -, -⟩ := barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles
           BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond hpre
         rw [hR] at hrun
         exact (Segment.ofStmts_footprintSound (gridCta rank p) _).confined σ σ' hrun
     · intro σ₁ σ₂ hag hloc
-      obtain ⟨s0, pm1, pn1, b1, htop1, hpm1, hpn1, hcond1⟩ := topStmts_total ntiles BN G N (σ₁.view (gridAgent rank p))
-      obtain ⟨t0, pm2, pn2, b2, htop2, hpm2, hpn2, hcond2⟩ := topStmts_total ntiles BN G N (σ₂.view (gridAgent rank p))
+      have eq := topStmts_isSome ntiles BN G N (σ₁.view (gridAgent rank p)) (σ₂.view (gridAgent rank p))
+        (by have h := congrArg BlockState.pids hloc; exact h)
+        (by have h := congrArg BlockState.numPids hloc; exact h)
+      rcases topStmts_total ntiles BN G N (σ₁.view (gridAgent rank p)) with bad | ⟨s0, pm1, pn1, b1, htop1, hpm1, hpn1, hcond1⟩
+      · rw [bad] at eq
+        have bad' : stepStmts (topStmts ntiles BN G N) (σ₂.view (gridAgent rank p)) = none := by
+          simpa using eq.symm
+        have fa := barrierCta_start_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm
+          (prepare_top_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm bad)
+        have fb := barrierCta_start_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm
+          (prepare_top_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm bad')
+        rw [fa.2.1, fb.2.1, fa.2.2.1, fb.2.2.1, fa.1]
+        exact ⟨rfl, rfl, fun _ h => nomatch h⟩
+      rcases topStmts_total ntiles BN G N (σ₂.view (gridAgent rank p)) with bad | ⟨t0, pm2, pn2, b2, htop2, hpm2, hpn2, hcond2⟩
+      · simp [htop1, bad] at eq
       have hb : b1 = b2 := start_branch_determined a b c bar sorted experts tiled segS segE ntiles
-        BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm hag hloc htop1 hcond1 htop2 hcond2
+        BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm hT hN hag hloc htop1 hcond1 htop2 hcond2
       subst hb
       cases b1
       · obtain ⟨hR1, hRd1, hW1, -⟩ := barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles
@@ -1425,8 +1484,8 @@ private theorem barrierCta_footprintSound (a b c bar sorted experts tiled segS s
         have hfs := (Segment.ofStmts_footprintSound (gridCta rank p) _).reads_determine σ₁ σ₂ hag hloc
         rw [hRd1, hRd2, hW1, hW2, hR1, hR2]
         exact hfs
-      · obtain ⟨s1, hpre1⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm1 hpn1
-        obtain ⟨t1, hpre2⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak t0 hpm2 hpn2
+      · obtain ⟨s1, hpre1⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hT (by omega) hpm1 hpn1
+        obtain ⟨t1, hpre2⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak t0 hT (by omega) hpm2 hpn2
         obtain ⟨hR1, hRd1, hW1, -⟩ := barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles
           BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm htop1 hcond1 hpre1
         obtain ⟨hR2, hRd2, hW2, -⟩ := barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles
@@ -1533,14 +1592,9 @@ private theorem barrierLaunch_groups (a b c bar sorted experts tiled segS segE n
           simp only [barrierLaunch, hp, and_self, ↓reduceIte] at hnext
           cases pc with
           | start =>
-            obtain ⟨s0, pm, pn, bval, htop, hpm, hpn, hcond⟩ := topStmts_total ntiles BN G N (σ.view (gridAgent r p))
-            cases bval
-            · rw [(barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
-                M N K sam sak sbe sbk sbn scm scn r p symm htop hcond).2.2.2] at hnext
-              cases hnext
-            · obtain ⟨s1, hpre⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm hpn
-              rw [(barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
-                M N K sam sak sbe sbk sbn scm scn r p symm htop hcond hpre).2.2.2] at hnext
+            rcases start_next_cases a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn r p symm σ with hf | he
+            · rw [hf] at hnext; cases hnext
+            · rw [he] at hnext
               cases hnext
               exact ⟨Or.inl rfl, fun x hx => by
                 simp only [List.mem_singleton] at hx; subst hx; rfl⟩
@@ -1675,13 +1729,9 @@ private theorem soundTraceInv_step (a b c bar sorted experts tiled segS segE nti
         rw [atPC] at hpc_p
         cases pc with
         | start =>
-          obtain ⟨s0, pm, pn, bval, htop, hpm, hpn, hcond⟩ := topStmts_total ntiles BN G N (s.mem.view (gridAgent rank q))
-          cases bval
-          · rw [(barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
-              M N K sam sak sbe sbk sbn scm scn rank q symm htop hcond).2.2.2]; trivial
-          · obtain ⟨s1, hpre⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm hpn
-            rw [(barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
-              M N K sam sak sbe sbk sbn scm scn rank q symm htop hcond hpre).2.2.2]
+          rcases start_next_cases a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank q symm s.mem with hf | he
+          · rw [hf]; trivial
+          · rw [he]
             exact Or.inl ⟨rfl, rfl, fun _ => rfl, hpc_p⟩
         | barrierWait =>
           rw [(barrierCta_barrierWait a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
@@ -1859,12 +1909,11 @@ private theorem soundTraceInv_run (a b c bar sorted experts tiled segS segE ntil
   · intro pre x post heq
     simp [Launch.initial, Machine.trace] at heq
 
-/-- **Unconditional `SoundLaunch` for `barrierLaunch`:** holds for every parameter tuple,
-symmetric-heap predicate, reachability mode, cell-write model, and initial state with zero
-extra premises (and zero `CutGuard`). -/
+/-- `SoundLaunch` for `barrierLaunch` with the two positive pre-barrier divisors.
+The signed launch already requires both. Failed swizzles are local to the grid geometry. -/
 theorem barrierLaunch_sound (a b c bar sorted experts tiled segS segE ntiles : RegionName)
     (BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn : Nat) (rank : Rank) (gridSize : Nat)
-    (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) :
+    (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) (hT : 0 < TOPK) (hN : 0 < N) :
     SoundLaunch (barrierLaunch a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
       M N K sam sak sbe sbk sbn scm scn rank gridSize symm reach w) where
   localNext ag := by
@@ -1881,7 +1930,7 @@ theorem barrierLaunch_sound (a b c bar sorted experts tiled segS segE ntiles : R
           by_cases h : r = rank ∧ p < gridSize
           · obtain ⟨rfl, hp⟩ := h
             simpa [barrierLaunch, hp] using barrierCta_nextLocal a b c bar sorted experts tiled
-              segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn r p symm
+              segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn r p symm hT hN
           · intro _ _ _ _ _; simp [barrierLaunch, idleBarrierProgram, h]
   footprints ag pc := by
     cases ag with
@@ -1897,7 +1946,7 @@ theorem barrierLaunch_sound (a b c bar sorted experts tiled segS segE ntiles : R
           by_cases h : r = rank ∧ p < gridSize
           · obtain ⟨rfl, hp⟩ := h
             simpa [barrierLaunch, hp] using barrierCta_footprintSound a b c bar sorted experts tiled
-              segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn r p symm pc
+              segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn r p symm pc hT hN
           · simpa [barrierLaunch, idleBarrierProgram, h] using emptySegment_footprintSound _
   pidLength ag cta hstart hcta := by
     cases ag with
@@ -1963,12 +2012,25 @@ private theorem ofStmts_pre_writes_empty (ag : Agent) (a sorted experts tiled : 
     (Segment.ofStmts ag (preStmts a sorted experts tiled BM BN BK TOPK M N sam sak)).writes σ = ∅ :=
   ofStmts_writes_empty (pre_foot a sorted experts tiled BM BN BK TOPK M N sam sak (σ.view ag)).2
 
+private theorem foot_append_refused (xs ys : List Stmt) {s : BlockState}
+    (bad : stepStmts xs s = none) : stmtsFoot (xs ++ ys) s = stmtsFoot xs s := by
+  induction xs generalizing s with
+  | nil => simp [stepStmts] at bad
+  | cons x xs ih =>
+    cases hx : stepStmt x s with
+    | none => simp [stmtsFoot, hx]
+    | some t =>
+      rw [stepStmts.cons_some hx] at bad
+      rw [List.cons_append, stmtsFoot_cons_some hx, stmtsFoot_cons_some hx, ih bad]
+
 private theorem ofStmts_top_pre_writes_empty (ag : Agent) (a sorted experts tiled ntiles : RegionName)
     (BM BN BK G TOPK : Nat) (M N sam sak : Int) (σ : DistState) :
     (Segment.ofStmts ag (topStmts ntiles BN G N ++
       preStmts a sorted experts tiled BM BN BK TOPK M N sam sak)).writes σ = ∅ := by
-  obtain ⟨s0, -, -, -, htop, -⟩ := topStmts_total ntiles BN G N (σ.view ag)
   apply ofStmts_writes_empty
+  rcases topStmts_total ntiles BN G N (σ.view ag) with bad | ⟨s0, -, -, -, htop, -⟩
+  · rw [foot_append_refused _ _ bad]
+    exact (top_foot ntiles BN G N (σ.view ag)).2
   rw [stmtsFoot_append _ _ htop]
   simp only [Foot.seq_snd, (top_foot ntiles BN G N (σ.view ag)).2,
     (pre_foot a sorted experts tiled BM BN BK TOPK M N sam sak s0).2, Set.union_empty]
@@ -2099,7 +2161,7 @@ theorem consumer_barrier_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
         (swizzle nbm nbn G p).1 (swizzle nbm nbn G p).2 y.offset}
   let E := expectedCell g x r (wOf v₀ b sbe sbk sbn) expertOf N scm scn
   have hSound : SoundLaunch l := barrierLaunch_sound a b c bar sorted experts tiled segS segE ntiles
-    BM BN g.bk G g.topk g.M N g.K sam sak sbe sbk sbn scm scn rank gridSize symm reach w
+    BM BN g.bk G g.topk g.M N g.K sam sak sbe sbk sbn scm scn rank gridSize symm reach w g.posTopk host.posN
   have hmemIn : ∀ (σ : DistState) p, DistState.AgreesOn (R p) σ₀ σ → ∀ q,
       Inputs a b sorted experts tiled ntiles q → (σ.view (gridAgent rank p)).mem q = v₀.mem q := by
     intro σ p hag q hq
@@ -2178,7 +2240,7 @@ theorem consumer_barrier_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
         exact hroute.tiled_nonneg _ hrun
       obtain ⟨s1, hpre_σ, -⟩ :=
         pre_run s0 a sorted experts tiled BM BN g.bk g.topk g.M N sam sak
-          (swizzle nbm nbn G p).1 (swizzle nbm nbn G p).2 hpm0 hpn0 htile_σ
+          (swizzle nbm nbn G p).1 (swizzle nbm nbn G p).2 hpm0 hpn0 htile_σ g.posTopk host.posN
       obtain ⟨hR, hRd, hW, hNx⟩ := barrierCta_start_true a b c bar sorted experts tiled segS segE
         ntiles BM BN g.bk G g.topk g.M N g.K sam sak sbe sbk sbn scm scn rank p symm htop_σ hcond_t hpre_σ
       have hTP_reads : (Segment.ofStmts (gridAgent rank p) (topStmts ntiles BN G N ++
@@ -2206,7 +2268,7 @@ theorem consumer_barrier_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
         rw [tbl_congr hmem0_0, hT0]; exact hroute.tiled_nonneg _ hrun
       obtain ⟨s1_0, hpre_0, -⟩ :=
         pre_run s0_0 a sorted experts tiled BM BN g.bk g.topk g.M N sam sak
-          (swizzle nbm nbn G p).1 (swizzle nbm nbn G p).2 hpm0_0 hpn0_0 htile_0
+          (swizzle nbm nbn G p).1 (swizzle nbm nbn G p).2 hpm0_0 hpn0_0 htile_0 g.posTopk host.posN
       let σm := σ₀.setView (gridAgent rank p) s0_0
       let σ1 := σm.setView (gridAgent rank p) s1_0
       have hrun_m : (Segment.ofStmts (gridAgent rank p) (topStmts ntiles BN G N)).run σ₀ = some σm := by
@@ -2346,7 +2408,7 @@ theorem consumer_barrier_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
         rw [tbl_congr hmem0', hT0]; exact hroute.tiled_nonneg _ hrun
       obtain ⟨s1', hpre0', -, -, hfr1, hbe1, hok1, hbn1, htok1, htm1, aP, haPr1, haReg, haP1⟩ :=
         pre_run s0 a sorted experts tiled BM BN g.bk g.topk g.M N sam sak
-          (swizzle nbm nbn G p).1 (swizzle nbm nbn G p).2 hpm0' hpn0' htile0
+          (swizzle nbm nbn G p).1 (swizzle nbm nbn G p).2 hpm0' hpn0' htile0 g.posTopk host.posN
       rw [hpre0] at hpre0'; cases Option.some.inj hpre0'
       have hbe : s1.regs .int [] "offs_be" =
           some (Tile.scalar (((tbl s0 experts (swizzle nbm nbn G p).1).toNat : Nat) : Int)) := by
@@ -3229,16 +3291,18 @@ private theorem rawFrontend_next_cursor_eq (a b c bar sorted experts tiled segS 
         sam sak sbe sbk sbn scm scn rank p symm).next pc σ).cursor) := by
   cases pc with
   | start =>
-    obtain ⟨s0, pm, pn, bval, htop, hpm, hpn, hcond⟩ := topStmts_total ntiles BN G N (σ.view (gridAgent rank p))
-    cases bval
+    obtain ⟨cut, -⟩ := fixedBody_barrier_cut a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm (σ.view (gridAgent rank p))
+    rcases cut with bad | ⟨s0, bval, htop, hcond, branch⟩
+    · rw [ap_next_eq, bad, (barrierCta_start_none a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK M N K sam sak sbe sbk sbn scm scn rank p symm bad).2.2.2]
+      rfl
+    rcases branch with ⟨rfl, _⟩ | ⟨rfl, s1, hpre, _⟩
     · have hp := prepare_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
         M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond
       rw [ap_next_eq, hp]
       rw [(barrierCta_start_false a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
         M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond).2.2.2]
       rfl
-    · obtain ⟨s1, hpre⟩ := preStmts_total a sorted experts tiled BM BN BK TOPK M N sam sak s0 hpm hpn
-      have hp := prepare_start_true a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
+    · have hp := prepare_start_true a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK
         M N K sam sak sbe sbk sbn scm scn rank p symm htop hcond hpre
       rw [ap_next_eq, hp]
       rw [(barrierCta_start_true a b c bar sorted experts tiled segS segE ntiles BM BN BK G TOPK

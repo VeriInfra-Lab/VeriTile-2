@@ -1818,8 +1818,11 @@ private theorem step_between_stages (r : Fin 4) (h : Fin 2)
   let sC6 := sC5.setReg "__triton_dist_site0_arg1" .nat [] (Tile.scalar (1 : Nat))
   let sC7 := sC6.setReg "__triton_dist_site0_arg2" .nat [] (Tile.scalar (1 : Nat))
   have hC_code : stepPrefixCode (match loopBodyNodes with | .code ss :: _ => ss | _ => []) sC0 = some sC7 := by
+    let divisor : Op .int [] :=
+      let d := Op.ref .int [] "num_ranks"
+      .intRequire (.ne .int .nil d (.constInt 0)) d
     change stepPrefixCode [
-      .assign .int [] "segment" (Op.truncMod .nil (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) (.ref .int [] "num_ranks")),
+      .assign .int [] "segment" (Op.truncMod .nil (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) divisor),
       .assign .int [] "seg_off" (.mul .int .nil (.ref .int [] "segment") (.ref .int [] "N")),
       .assign .ptr [] "in_seg_ptr" (.ptrAdd .nil (.ptrBase (d := .real) ("in" : RegionName)) (.castIntToNat (.ref .int [] "seg_off"))),
       .assign .ptr [] "red_seg_ptr" (.ptrAdd .nil (.ptrBase (d := .real) ("red" : RegionName)) (.castIntToNat (.ref .int [] "seg_off"))),
@@ -1837,15 +1840,16 @@ private theorem step_between_stages (r : Fin 4) (h : Fin 2)
       rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
           BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
           hB6_keep _ _ _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hlive.nVal]
-    have e0 : evalOp (Op.truncMod .nil (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) (.ref .int [] "num_ranks")) sC0 =
+    have e0 : evalOp (Op.truncMod .nil (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) divisor) sC0 =
         some (Tile.scalar (sCur.val : Int)) := by
       have hnum : evalOp (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) sC0 =
           some (Tile.scalar (((r.val + (h.val + 2) + 1 : Nat) : Int))) := by
         rw [evalOp_add, evalOp_add, evalOp_ref, hRkC0, evalOp_ref, BlockState.setReg_same]
         rw [show evalOp (.constInt 1) sC0 = some (Tile.scalar (1 : Int)) from by rw [evalOp]]
         fin_cases r <;> fin_cases h <;> rfl
-      have hden : evalOp (.ref .int [] "num_ranks") sC0 = some (Tile.scalar (4 : Int)) := by
-        rw [evalOp_ref, hNRC0]
+      have hden : evalOp divisor sC0 = some (Tile.scalar (4 : Int)) := by
+        simp only [divisor, evalOp, hNRC0]
+        rfl
       have htm := eval_truncMod_of_eq .nil _ _ sC0 _ _ hnum hden
       rw [htm]
       fin_cases r <;> fin_cases h <;> rfl
@@ -2616,6 +2620,7 @@ private def isPureOp : {d : TileDType} → {sh : TileShape} → Op d sh → Bool
   | _, _, .div _ _ a b => isPureOp a && isPureOp b
   | _, _, .floorDiv _ _ a b => isPureOp a && isPureOp b
   | _, _, .mod _ _ a b => isPureOp a && isPureOp b
+  | _, _, .intRequire a b | _, _, .ne _ _ a b
   | _, _, .eq _ _ a b => isPureOp a && isPureOp b
   | _, _, .lt _ _ a b => isPureOp a && isPureOp b
   | _, _, .ptrAdd _ a b => isPureOp a && isPureOp b
@@ -2668,7 +2673,7 @@ private theorem opReads_of_isPureOp {d : TileDType} {sh : TileShape} (e : Op d s
     | mod _ _ a b =>
         obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
         simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
-    | eq _ _ a b =>
+    | intRequire a b | ne _ _ a b | eq _ _ a b =>
         obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
         simp only [opReads]; rw [ih a (by simp at hsz; omega) ha, ih b (by simp at hsz; omega) hb, Set.empty_union]
     | lt _ _ a b =>
@@ -3133,8 +3138,11 @@ private theorem cut_waitIn_any (r : Fin 4) (h : Fin 2) (b : BlockState)
   let sC7 := sC6.setReg "__triton_dist_site0_arg2" .nat [] (Tile.scalar (1 : Nat))
   let codeC := match loopBodyNodes with | .code ss :: _ => ss | _ => []
   have hC_code : stepPrefixCode codeC sC0 = some sC7 := by
+    let divisor : Op .int [] :=
+      let d := Op.ref .int [] "num_ranks"
+      .intRequire (.ne .int .nil d (.constInt 0)) d
     change stepPrefixCode [
-      .assign .int [] "segment" (Op.truncMod .nil (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) (.ref .int [] "num_ranks")),
+      .assign .int [] "segment" (Op.truncMod .nil (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) divisor),
       .assign .int [] "seg_off" (.mul .int .nil (.ref .int [] "segment") (.ref .int [] "N")),
       .assign .ptr [] "in_seg_ptr" (.ptrAdd .nil (.ptrBase (d := .real) ("in" : RegionName)) (.castIntToNat (.ref .int [] "seg_off"))),
       .assign .ptr [] "red_seg_ptr" (.ptrAdd .nil (.ptrBase (d := .real) ("red" : RegionName)) (.castIntToNat (.ref .int [] "seg_off"))),
@@ -3149,15 +3157,16 @@ private theorem cut_waitIn_any (r : Fin 4) (h : Fin 2) (b : BlockState)
     have hNC1 : sC1.regs .int [] "N" = some (Tile.scalar (2 : Int)) := by
       rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide),
           BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact hlive.nVal
-    have e0 : evalOp (Op.truncMod .nil (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) (.ref .int [] "num_ranks")) sC0 =
+    have e0 : evalOp (Op.truncMod .nil (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) divisor) sC0 =
         some (Tile.scalar (sCur.val : Int)) := by
       have hnum : evalOp (.add .int .nil (.add .int .nil (.ref .int [] "rank") (.ref .int [] "stage")) (.constInt 1)) sC0 =
           some (Tile.scalar (((r.val + (h.val + 2) + 1 : Nat) : Int))) := by
         rw [evalOp_add, evalOp_add, evalOp_ref, hRkC0, evalOp_ref, BlockState.setReg_same]
         rw [show evalOp (.constInt 1) sC0 = some (Tile.scalar (1 : Int)) from by rw [evalOp]]
         fin_cases r <;> fin_cases h <;> rfl
-      have hden : evalOp (.ref .int [] "num_ranks") sC0 = some (Tile.scalar (4 : Int)) := by
-        rw [evalOp_ref, hNRC0]
+      have hden : evalOp divisor sC0 = some (Tile.scalar (4 : Int)) := by
+        simp only [divisor, evalOp, hNRC0]
+        rfl
       rw [eval_truncMod_of_eq .nil _ _ sC0 _ _ hnum hden]; fin_cases r <;> fin_cases h <;> rfl
     have e1 : evalOp (.mul .int .nil (.ref .int [] "segment") (.ref .int [] "N")) sC1 =
         some (Tile.scalar ((2 * sCur.val : Nat) : Int)) := by

@@ -255,6 +255,12 @@ partial def expandLoad (expandExpr : ExprExpander)
                         `(Op.constInt ((BitVec.ofInt $width $literal).toInt))
                     | _ => `(Op.intToSigned $width $value)
                   pure ⟨narrowed, outDType, other'.shape, none, none⟩
+            | .fp32 =>
+                -- A narrow float or an integer beside fp32 storage is
+                -- converted to fp32.
+                if [DInfo.bf16, .fp16, .f8e4, .f8e5, .int, .int8, .int32, .nat].contains other'.dtype then
+                  explicitFloatCast .fp32 other'
+                else pure other'
             | _ => pure other'
           pure (some (other'.term, other'.dtype, other'.shape, other'.computeDType?))
   if let some (_, otherDType, _, _) := otherTerm then
@@ -312,7 +318,8 @@ partial def expandLoad (expandExpr : ExprExpander)
 partial def expandStore (expandExpr : ExprExpander)
     (expandStaticPtrExpr : StaticPtrExpander) (env : Env)
     (p v : TSyntax `tritonExpr) (kwargs : TSyntaxArray `tritonMemKwarg)
-    (positionalMask : Option (TSyntax `tritonExpr) := none) :
+    (positionalMask : Option (TSyntax `tritonExpr) := none)
+    (destinationDType? : Option DInfo := none) :
     MacroM StmtExpansion := do
   let mut maskTerm : Option (TSyntax `term × SInfo) := none
   let mut maskSeen := positionalMask.isSome
@@ -393,6 +400,57 @@ partial def expandStore (expandExpr : ExprExpander)
     match ← expandLeanAntiquoteAs? storeExpected v with
     | some out => pure out
     | none => expandExpr env v
+  -- Triton converts a stored value to the element type of the pointer. When
+  -- the destination region has a declared element type that differs from the
+  -- value's, apply the same conversion as an explicit `tl.cast`. Integer
+  -- values in integer regions are left alone: integer widths are not modelled.
+  let destination? : Option DInfo :=
+    if boundaryCheck?.isSome then none else destinationDType?
+  let integral (d : DInfo) : Bool := d == .nat || d == .int || d == .int8 || d == .int32
+  let v' ← match destination? with
+    | none => pure v'
+    | some dst => do
+        let same :=
+          -- A declared fp32 region holds the real carrier at fp32 precision;
+          -- a value on the typed fp32 carrier is moved onto it by the cast.
+          if dst == .fp32 then
+            v'.dtype == .real && v'.computeDType? == some .fp32
+          else if integral dst then integral v'.dtype
+          else dst == v'.dtype
+        let target? : Option (TSyntax `tritonDType) ← match dst with
+          | .fp32 => some <$> `(tritonDType| tl.float32)
+          | .fp16 => some <$> `(tritonDType| tl.float16)
+          | .bf16 => some <$> `(tritonDType| tl.bfloat16)
+          | .f8e4 => some <$> `(tritonDType| tl.float8e4nv)
+          | .f8e5 => some <$> `(tritonDType| tl.float8e5)
+          | .int32 => some <$> `(tritonDType| tl.int32)
+          | .int8 => some <$> `(tritonDType| tl.int8)
+          | .int => some <$> `(tritonDType| tl.int64)
+          | .nat => some <$> `(tritonDType| tl.uint32)
+          | _ => pure none
+        match target? with
+        | some target =>
+            if same then pure v'
+            else if v'.dtype == .bool && !integral dst then
+              -- Triton stores 1.0 or 0.0, both exact in every float format.
+              let selected ← `(tritonExpr| tl.where($v:tritonExpr, 1.0, 0.0))
+              expandExpr env (← `(tritonExpr| tl.cast($selected:tritonExpr, $target:tritonDType)))
+            else expandExpr env (← `(tritonExpr| tl.cast($v:tritonExpr, $target:tritonDType)))
+        | none => pure v'
+  -- Integer widths are not modelled, but the carrier is: signed storage holds
+  -- signed cells and unsigned storage natural cells, and a load reads its
+  -- region's carrier. A nonnegative value stored to signed storage is
+  -- written as a signed cell. A signed value stored to unsigned storage is
+  -- converted by Triton and wraps when negative, which needs the width.
+  let v' ← match destination? with
+    | some dst => do
+        let signed (d : DInfo) : Bool := d == .int || d == .int8 || d == .int32
+        if signed dst && v'.dtype == .nat then
+          pure { v' with term := ← `(Op.castNatToInt $v'.term), dtype := .int, computeTerm := none }
+        else if dst == .nat && signed v'.dtype then
+          Macro.throwError "tl.store: a signed integer stored to unsigned storage is converted and wraps when negative; convert it explicitly, for example with `.to(tl.uint32)`"
+        else pure v'
+    | none => pure v'
   let v' := v'.forgetStorageWidth
   let valueExpr ←
     match v'.computeTerm with

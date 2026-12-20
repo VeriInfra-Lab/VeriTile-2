@@ -112,6 +112,7 @@ noncomputable def realAlgebra : Structural.Algebra (WithBot ℝ) where
   integerDot _ {batch} {_} {_} {_} a b := some (ofTile (Tile.dotInt batch (toTile a) (toTile b)))
   minimum _ _ := some min
   divRN := some WithBot.realDiv
+  sqrtRN := some WithBot.realSqrt
 
 /-- What the proof semantics keeps of a value in memory: its stores write `0`
 for a floating `⊥` and its loads read `0` for one (`FloatDType.storeValue`). -/

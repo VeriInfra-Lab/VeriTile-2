@@ -159,14 +159,14 @@ example (x y : RegionName) (m n : Nat) :
 
 private def localCollision (input_ptr peer_ptr output_ptr : RegionName) (elems_per_rank num_ranks BLOCK_SIZE : Nat) : ComputeKernel :=
   with_triton_call ringSignature call_args [elems_per_rank := elems_per_rank, num_ranks := num_ranks] dist_procedures in triton {
-    vtproc_0_pid = 1
+    vtproc_0_pid = 1.0
     copy_continuous_kernel(input_ptr, peer_ptr, elems_per_rank, BLOCK_SIZE)
     tl.store(output_ptr, vtproc_0_pid)
   }
 
 private def localCollisionInlined (input_ptr peer_ptr output_ptr : RegionName) (elems_per_rank num_ranks BLOCK_SIZE : Nat) : ComputeKernel :=
   with_triton_call ringSignature call_args [elems_per_rank := elems_per_rank, num_ranks := num_ranks] in triton {
-    vtproc_0_pid = 1
+    vtproc_0_pid = 1.0
     vtproc_1_pid = tl.program_id(axis=0)
     vtproc_1_n_blocks = tl.cdiv(elems_per_rank, BLOCK_SIZE)
     vtproc_1_num_pid = tl.num_programs(axis=0)

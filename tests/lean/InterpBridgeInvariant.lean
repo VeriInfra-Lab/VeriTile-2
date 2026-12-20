@@ -26,7 +26,7 @@ scoped macro "finite_code" : tactic => `(tactic|
     | apply FiniteOp.broadcast | apply FiniteOp.full
     | apply FiniteOp.expand | apply FiniteOp.transpose | apply FiniteOp.dot
     | apply FiniteOp.cast | apply FiniteOp.sum | apply FiniteOp.select | apply FiniteOp.bool | apply FiniteOp.int
-    | apply FiniteOp.nat | apply FiniteOp.reg | apply FiniteOp.literal | apply FiniteOp.fromNat
+    | apply FiniteOp.nat | apply FiniteOp.reg | apply FiniteOp.literal | apply FiniteOp.floatLiteral | apply FiniteOp.fromNat
     | apply FiniteOp.add | apply FiniteOp.sub | apply FiniteOp.mul | apply FiniteOp.div
     | apply FiniteOp.precision | apply FiniteOp.bf16 | trivial)
 
@@ -204,7 +204,7 @@ private def initiallyBottom : {d : TileDType} → {sh : TileShape} → Op d sh �
   | _, _, _ => Bool.false
 
 private theorem noBottomLiteral {L d sh} {e : Op d sh} (h : FiniteOp L e) : initiallyBottom e = Bool.false := by
-  cases h <;> first | rfl | (cases d <;> rfl) | (rename_i dst _ _; cases dst <;> rfl)
+  cases h <;> first | rfl | (cases d <;> rfl) | (rename_i dt _; cases dt <;> rfl) | (rename_i dst _ _; cases dst <;> rfl)
 
 private def storesBottom : {d : TileDType} → {sh : TileShape} → ComputeExpr d sh → Bool
   | _, _, .alg e => initiallyBottom e
@@ -227,6 +227,7 @@ private def refTracked (L : Layout) : {d : TileDType} → {sh : TileShape} → O
 
 private theorem FiniteOp.refTracked {L d sh} {e : Op d sh} (h : FiniteOp L e) : refTracked L e := by
   cases h <;> first | trivial | assumption | (cases d <;> trivial)
+                      | (rename_i dt _; cases dt <;> trivial)
                       | (rename_i dst _ _; cases dst <;> trivial)
 
 private def exprRefTracked (L : Layout) : {d : TileDType} → {sh : TileShape} → ComputeExpr d sh → Prop

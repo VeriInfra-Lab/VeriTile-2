@@ -55,10 +55,11 @@ set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
 example : updates body 4 = some [(word "counter" 4, nat 8)] := by rfl'
 
-/-- The first segment runs the load of `q`, which now assigns the offset register. -/
+/-- The first segment runs the load of `q`, which now assigns the pointer register. -/
 private def firstCode : List Stmt :=
   [.assign .nat [] "v" (.constNat 3), .assign .nat [] "__triton_dist_lift_value" (.ref .nat [] "v"),
-    .assign .nat [] "__triton_dist_lift_offset" (.load .nat (.region ⟨"q"⟩ (.constNat 0)) .none)]
+    .assign .ptr [] "__triton_dist_lift_ptr"
+      (.ptrAdd .nil (.ptrBase (⟨"counter"⟩ : Region .nat)) (.load .nat (.region ⟨"q"⟩ (.constNat 0)) .none))]
 
 private noncomputable def state (index : Nat) : DistState := DistState.single (memory index)
 

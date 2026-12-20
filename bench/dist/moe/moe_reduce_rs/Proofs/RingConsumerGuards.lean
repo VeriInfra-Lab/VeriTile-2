@@ -492,7 +492,7 @@ private theorem rTopStmt_noNpid {r pid seg : Nat} {st : Stmt} {b b' : BlockState
     simp only [rTopStmt, Option.bind_eq_some_iff] at h
     obtain ⟨a, -, bnd, -, c, -, hif⟩ := h
     split at hif
-    · cases hif; exact hb
+    · cases hif
     · split at hif
       · cases hif; exact hb
       · split at hif

@@ -113,19 +113,19 @@ private def expected (split : RegionName) (N : Nat) : ComputeKernel :=
     scan = tl.full([N], 0, dtype=tl.int32)
     for vt_sum_lane0 in range(0, N):
         vt_sum_value0 = tl.max(tl.where(vt_sum_offsets0 == vt_sum_lane0, vt_sum_input0, -2147483648), axis=0)
-        scan = tl.cast(scan + tl.where(vt_sum_offsets0 >= vt_sum_lane0, vt_sum_value0, 0), tl.int32)
+        scan = tl.cast(tl.cast(scan + tl.where(vt_sum_offsets0 >= vt_sum_lane0, vt_sum_value0, 0), tl.int32), tl.int64)
     vt_sum_input1 = x
     vt_sum_offsets1 = tl.arange(0, N)
     total = tl.full([], 0, dtype=tl.int32)
     for vt_sum_lane1 in range(0, N):
         vt_sum_value1 = tl.max(tl.where(vt_sum_offsets1 == vt_sum_lane1, vt_sum_input1, -2147483648), axis=0)
-        total = tl.cast(total + vt_sum_value1, tl.int32)
+        total = tl.cast(tl.cast(total + vt_sum_value1, tl.int32), tl.int64)
     vt_sum_input2 = tl.where(tl.arange(0, N) == tl.program_id(0), scan, 0)
     vt_sum_offsets2 = tl.arange(0, N)
     picked = tl.full([], 0, dtype=tl.int32)
     for vt_sum_lane2 in range(0, N):
         vt_sum_value2 = tl.max(tl.where(vt_sum_offsets2 == vt_sum_lane2, vt_sum_input2, -2147483648), axis=0)
-        picked = tl.cast(picked + vt_sum_value2, tl.int32)
+        picked = tl.cast(tl.cast(picked + vt_sum_value2, tl.int32), tl.int64)
   }
 
 example (split : RegionName) (n : Nat) : signedKernel split n = expected split n := rfl
@@ -214,26 +214,39 @@ private def fraction (kernel : QKernel) (reg : String := "y") : Option Float := 
 
 #guard fraction (tupleFloat.mirror "split" "fp" 2) == some 1.75
 
-private def flowFloat (split fp : RegionName) (N : Nat) : ComputeKernel :=
+-- A genuinely mixed join must still be rejected before the reduction.
+/-- error: if: `x` has a different type or shape on the two paths through this `if`; Triton rejects that. Give it one type, for example with an explicit conversion -/
+#guard_msgs in
+example (split fp : RegionName) (N : Nat) : ComputeKernel :=
   with_triton_call mixed call_args [] in triton {
     x = tl.load(split + tl.arange(0, N))
     f = tl.load(fp + tl.arange(0, N))
     if tl.program_id(0) > 0:
         g, x = tl.broadcast(f, f)
     branch = tl.sum(x)
-    x = tl.load(split + tl.arange(0, N))
+  }
+
+private def flowFloat (fp : RegionName) (N : Nat) : ComputeKernel :=
+  with_triton_call mixed call_args [] in triton {
+    seed = tl.load(fp + tl.arange(0, N), mask=tl.arange(0, N) == 0, other=0.0)
+    g, x = tl.broadcast(seed, seed)
+    f = tl.load(fp + tl.arange(0, N))
+    if tl.program_id(0) > 0:
+        g, x = tl.broadcast(f, f)
+    branch = tl.sum(x)
+    g, x = tl.broadcast(seed, seed)
     for i in range(0, N):
         g, x = tl.broadcast(f, f)
         looped = tl.sum(x)
   }
 
 reflect_kernel flowFloat
-#guard fraction (flowFloat.mirror "split" "fp" 2) "branch" == some 1.75
-#guard fraction (flowFloat.mirror "split" "fp" 2) "looped" == some 1.75
+#guard fraction (flowFloat.mirror "fp" 2) "branch" == some 1.75
+#guard fraction (flowFloat.mirror "fp" 2) "looped" == some 1.75
 
 -- A loop-carried rebind can also change the dtype seen at the next iteration.
 -- This join retains the ordinary frontend diagnostic.
-/-- error: tl.cast: signed integer casts are not modeled yet -/
+/-- error: loop: `x` enters the loop with one type or shape and is assigned another in the body; Triton rejects that in a `range` loop, and a `tl.static_range` loop that does it is expanded only when its count is a literal. Give it one type before the loop -/
 #guard_msgs in
 example (split fp : RegionName) (N : Nat) : ComputeKernel :=
   with_triton_call mixed call_args [] in triton {
@@ -551,7 +564,7 @@ private def d1PostBarrierCopy : ComputeKernel :=
         output_row_offset = tl.full([], 0, dtype=tl.int32)
         for vt_sum_lane1 in range(0, WORLD_SIZE):
             vt_sum_value1 = tl.max(tl.where(vt_sum_offsets1 == vt_sum_lane1, vt_sum_input1, -2147483648), axis=0)
-            output_row_offset = tl.cast(output_row_offset + vt_sum_value1, tl.int32)
+            output_row_offset = tl.cast(tl.cast(output_row_offset + vt_sum_value1, tl.int32), tl.int64)
     mask = tl.arange(0, BLOCK_SIZE) < HIDDEN_DIM
     offset_m = tl.arange(0, BLOCK_SIZE_M)
     offset = tl.arange(0, BLOCK_SIZE)

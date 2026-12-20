@@ -83,7 +83,7 @@ def expectedLinearNoGeluMatrix (rows inputs outputs block : Nat) (addBias : Bool
 
 def expectedLinearTanhGeluMatrix (rows inputs outputs block : Nat) (addBias : Bool) (mem : Mem) :
     Fin rows → Fin outputs → MemCell :=
-  fun r c => MemCell.real (VeriTile.Examples.approxGeLUScalar (linearVal mem inputs block addBias r.val c.val))
+  fun r c => MemCell.real (roundedTanhGelu (linearVal mem inputs block addBias r.val c.val))
 
 def expectedLinearResidualMatrix (rows inputs outputs block : Nat) (addBias : Bool) (mem : Mem) :
     Fin rows → Fin outputs → MemCell :=
@@ -748,17 +748,17 @@ def diagInputState (z0 : ℝ) : BlockState :=
 
 /-- Concrete 2×2×2 counterexample state feeding `z₀ = 7` into cell `(0, 0)` of
 the Linear pre-activation (`X = [[7, 0], [0, 1]]`, `W = I₂`, `b = [0, 0]`). At
-`z₀ = 7`, `approxGeLUScalar 7 ≠ GELU.forward 7` because `1 - tanh u` decays
+`z₀ = 7`, `roundedTanhGelu 7 ≠ GELU.forward 7` because `1 - tanh u` decays
 cubically (`< 2 * exp(-35.6)`) whereas `1 - realErf (7 / √2)` decays quadratically
 (`> (1 / 2) * exp(-31)`). -/
 def tanhCounterexampleState : BlockState := diagInputState 7
 
-private theorem approxGeLUScalar_seven_ne_forward :
-    VeriTile.Examples.approxGeLUScalar 7 ≠ VeriTile.Bench.NanoGPT.GELU.forward 7 := by
-  rw [VeriTile.Bench.NanoGPT.GELU.approxGeLUScalar_eq_tanhApprox]
+private theorem roundedTanhGelu_seven_ne_forward :
+    roundedTanhGelu 7 ≠ VeriTile.Bench.NanoGPT.GELU.forward 7 := by
+  unfold roundedTanhGelu
   intro hEq
-  set c : ℝ := 7978845608028654 / 10000000000000000
-  set k : ℝ := 44715 / 1000000
+  set c : ℝ := 6693141 / 8388608
+  set k : ℝ := 12003091 / 268435456
   set u : ℝ := c * (7 + k * (7 : ℝ) ^ 3)
   set y : ℝ := 7 / Real.sqrt 2
   have hTeq : Real.tanh u = VeriTile.Math.realErf y := by
@@ -872,7 +872,7 @@ theorem neg_pair1_tanh_gelu_not_equiv :
     have hT := (fusedLinearTanhGelu_gridOutput_iff 2 2 2 2 Bool.true tanhCounterexampleState outE).mp ((hEq outE).mp hE)
     have hcell := congrFun (congrFun hT ⟨0, by decide⟩) ⟨0, by decide⟩
     simp only [outE, expectedLinearGeluMatrix, expectedLinearTanhGeluMatrix, hval00] at hcell
-    exact approxGeLUScalar_seven_ne_forward (memCell_real_inj hcell).symm
+    exact roundedTanhGelu_seven_ne_forward (memCell_real_inj hcell).symm
   · let outE := expectedLinearGeluMatrix 2 2 2 2 Bool.true tanhCounterexampleState.mem
     have hTwo : TwoPassOutput .triv (linearToScratchAlg 2 2 2 Bool.true) geluPassAlg
         (matrixGrid 2 2) (flatGrid 2 2) tanhCounterexampleState (observeMatrix ⟨"y"⟩ 2 2) outE :=
@@ -884,7 +884,7 @@ theorem neg_pair1_tanh_gelu_not_equiv :
     have hT := (fusedLinearTanhGelu_gridOutput_iff 2 2 2 2 Bool.true tanhCounterexampleState outE).mp ((hEq outE).mp hTwo)
     have hcell := congrFun (congrFun hT ⟨0, by decide⟩) ⟨0, by decide⟩
     simp only [outE, expectedLinearGeluMatrix, expectedLinearTanhGeluMatrix, hval00] at hcell
-    exact approxGeLUScalar_seven_ne_forward (memCell_real_inj hcell).symm
+    exact roundedTanhGelu_seven_ne_forward (memCell_real_inj hcell).symm
 
 /-! ## Axiom and trust-assumption audits on every headline theorem -/
 

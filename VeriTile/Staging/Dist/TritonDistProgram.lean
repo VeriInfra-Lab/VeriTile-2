@@ -136,6 +136,8 @@ private noncomputable def opNoNvshmem (args : LaunchArgs) :
   | _, _, .mul _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
   | _, _, .div _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
   | _, _, .divRN _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .natRequire a b, s => opNoNvshmem args a s && opNoNvshmem args b s
+  | _, _, .intRequire a b, s => opNoNvshmem args a s && opNoNvshmem args b s
   | _, _, .floorDiv _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
   | _, _, .mod _ _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
   | _, _, .bitAnd _ a b, s => opNoNvshmem args a s && opNoNvshmem args b s
@@ -154,6 +156,7 @@ private noncomputable def opNoNvshmem (args : LaunchArgs) :
   | _, _, .log2 a, s => opNoNvshmem args a s
   | _, _, .sigmoid a, s => opNoNvshmem args a s
   | _, _, .sqrt a, s => opNoNvshmem args a s
+  | _, _, .sqrtRN a, s => opNoNvshmem args a s
   | _, _, .rsqrt a, s => opNoNvshmem args a s
   | _, _, .libdeviceRsqrt a, s => opNoNvshmem args a s
   | _, _, .tanh a, s => opNoNvshmem args a s
@@ -186,6 +189,7 @@ private noncomputable def opNoNvshmem (args : LaunchArgs) :
   | _, _, .reduceMaxNat _ _ a, s => opNoNvshmem args a s
   | _, _, .reduceMaxInt _ _ a, s => opNoNvshmem args a s
   | _, _, .reduceSum _ _ a, s => opNoNvshmem args a s
+  | _, _, .reduceSumInt _ _ a, s => opNoNvshmem args a s
   | _, _, .reduceSumBool _ _ a, s => opNoNvshmem args a s
   | _, _, .reduceSumTyped _ _ _ a, s => opNoNvshmem args a s
   | _, _, .reduceMaxTyped _ _ _ a, s => opNoNvshmem args a s
@@ -652,6 +656,7 @@ private theorem opNoNvshmem_iff (args : LaunchArgs) :
   | _, _, .decodeFloat8E5 _ a, s | _, _, .exp a, s | _, _, .libdeviceExp a, s
   | _, _, .libdeviceLog a, s | _, _, .libdeviceExpm1 a, s | _, _, .libdeviceTanh a, s
   | _, _, .libdeviceLog1p a, s | _, _, .exp2 a, s | _, _, .log a, s | _, _, .log2 a, s
+  | _, _, .sqrtRN a, s | _, _, .reduceSumInt _ _ a, s
   | _, _, .sigmoid a, s | _, _, .sqrt a, s | _, _, .rsqrt a, s | _, _, .libdeviceRsqrt a, s
   | _, _, .tanh a, s | _, _, .sin a, s | _, _, .cos a, s | _, _, .tan a, s
   | _, _, .atan a, s | _, _, .cosh a, s | _, _, .sinh a, s | _, _, .erf a, s
@@ -667,6 +672,7 @@ private theorem opNoNvshmem_iff (args : LaunchArgs) :
       simpa [opNoNvshmem, opReads] using opNoNvshmem_iff args a s
   | _, _, .rand _ a b, s | _, _, .randTensor _ a b, s | _, _, .add _ _ a b, s
   | _, _, .sub _ _ a b, s | _, _, .mul _ _ a b, s | _, _, .div _ _ a b, s
+  | _, _, .natRequire a b, s | _, _, .intRequire a b, s
   | _, _, .divRN _ a b, s | _, _, .floorDiv _ _ a b, s | _, _, .mod _ _ a b, s
   | _, _, .bitAnd _ a b, s | _, _, .bitOr _ a b, s | _, _, .bitXor _ a b, s
   | _, _, .shiftLeft _ a b, s | _, _, .shiftRight _ a b, s | _, _, .lt _ _ a b, s

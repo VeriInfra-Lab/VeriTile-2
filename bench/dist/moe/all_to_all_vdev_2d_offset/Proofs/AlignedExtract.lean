@@ -33,7 +33,7 @@ def v1CompiledAlignedNodes (payloadType : SourceDType)
 def quotOp (a b : Op .int []) : Op .int [] :=
   let z : Op .int [] := .full [] (.constInt 0)
   let num : Op .int [] := .add .int .nil a z
-  let den : Op .int [] := .add .int .nil z b
+  let den : Op .int [] := .add .int .nil z (.intRequire (.ne .int .nil b (.constInt 0)) b)
   .where (.lt .int .nil num z)
     (.sub .int .nil z (.floorDiv .int .nil (.sub .int .nil z num) den))
     (.floorDiv .int .nil num den)
@@ -41,7 +41,8 @@ def quotOp (a b : Op .int []) : Op .int [] :=
 /-- Signed frontend remainder, including the broadcast zeros. -/
 def remOp (a b : Op .int []) : Op .int [] :=
   let z : Op .int [] := .full [] (.constInt 0)
-  .sub .int .nil (.add .int .nil a z) (.mul .int .nil (.add .int .nil z b) (quotOp a b))
+  .sub .int .nil (.add .int .nil a z)
+    (.mul .int .nil (.add .int .nil z (.intRequire (.ne .int .nil b (.constInt 0)) b)) (quotOp a b))
 
 /-- D2:128 uses an indexed shuffle. The mask, value and index registers are assigned
 immediately before the site in `rowEndLoop`. -/
@@ -73,7 +74,7 @@ def rowEndLoop (L : ScanLayout) (align warps : Nat)
             .assign .bool [] cond
               (.eq .int .nil (remOp (.add .int .nil g (.constInt 1)) n) (.constInt 0))],
      .branch cond
-       [.code [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+       [.code [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
                .assign .int [] (siteReg s "_arg1") v,
                .assign .int [] (siteReg s "_arg2") k],
         .site (mkIndexSite s storage),

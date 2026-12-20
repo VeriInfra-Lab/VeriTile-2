@@ -240,6 +240,10 @@ theorem writes_range {idx : RegName} {a n k : Nat} {body : List Stmt} {s : Block
 
 /-! ## K9 `_dequant_kernel` -/
 
+/-- The frontend checks both scalar mask extents before subtracting. -/
+abbrev maskDiff (x y : Op .nat []) : Op .nat [] :=
+  .natRequire (.ge .nat .nil x y) (.sub .nat .nil x y)
+
 section K9
 variable (out input scales : RegionName) (N G BM : Nat)
 
@@ -249,12 +253,12 @@ def k9Loop : List Stmt :=
       (.boolAnd Broadcast.nil.consL.consR
         (.lt .int .scalarR (Op.castNatToInt (shape := [BM, 1]) (Op.expandDim 1 (.ref .nat [BM] "off_m"))) (.ref .int [] "m"))
         (.lt .nat .scalarR (Op.expandDim 0 (.ref .nat [4 * G] "off_n"))
-          (.sub .nat .nil (.constNat N) (.mul .nat .nil (.ref .nat [] "i") (.constNat G))))),
+          (maskDiff (.constNat N) (.mul .nat .nil (.ref .nat [] "i") (.constNat G))))),
     .assign .bool [BM, 4] "scale_mask"
       (.boolAnd Broadcast.nil.consL.consR
         (.lt .int .scalarR (Op.castNatToInt (shape := [BM, 1]) (Op.expandDim 1 (.ref .nat [BM] "off_m"))) (.ref .int [] "m"))
         (.lt .nat .scalarR (Op.expandDim 0 (.arange 4))
-          (.sub .nat .nil (.constNat (N / G)) (.ref .nat [] "i")))),
+          (maskDiff (.constNat (N / G)) (.ref .nat [] "i")))),
     .assign .f8e4 [BM, 4 * G] "__veritile_load_0"
       (.load .f8e4 (.ptr (.ref .ptr [BM, 4 * G] "input_ptrs"))
         (.maskOther (.ref .bool [BM, 4 * G] "group_mask")
@@ -318,22 +322,25 @@ def k9Inv (cur : Nat) (t : BlockState) : Prop :=
   (∃ v, t.regs .ptr [BM, 4 * G] "out_ptrs" = some v ∧
     ∀ r j, v.data (r, (j, ())) = (out, (p * BM + r.1) * N + (j.1 + cur * G)))
 
-theorem k9_loop_sound (cur : Nat) (t : BlockState) (hI : k9Inv out input scales N G BM m p cur t) :
+theorem k9_loop_sound (cur : Nat) (t : BlockState) (hcur : cur < N / G) (hI : k9Inv out input scales N G BM m p cur t) :
     Sound (k9Ok out input scales N G m) (k9Loop N G BM) (t.setReg "i" .nat [] (Tile.scalar cur))
       (k9Inv out input scales N G BM m p (cur + 4)) := by
+  have hcols := (Nat.mul_le_mul_right G hcur.le).trans (Nat.div_mul_le_self N G)
   obtain ⟨hm, ⟨vr, hvr, hvrd⟩, ⟨vc, hvc, hvcd⟩, ⟨vi, hvi, hvid⟩, ⟨vs, hvs, hvsd⟩, ⟨vo, hvo, hvod⟩⟩ := hI
   unfold k9Loop
   refine sound_pure (by simp [opReads, opReads_col, opReads_row]) (fun gm hgm => ?_)
   have hgm' : ∀ r j, gm.data (r, (j, ())) = Bool.true →
       ((p * BM + r.1 : Nat) : Int) < m ∧ j.1 < N - cur * G := by
-    simp [evalOp, evalOp_col, evalOp_row, hm, hvr, hvc] at hgm
+    simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex, hcur.le, hcols,
+      evalOp, evalOp_col, evalOp_row, hm, hvr, hvc] at hgm
     subst hgm
     intro r j hg
     simpa [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd, hvcd] using hg
   refine sound_pure (by simp [opReads, opReads_col, opReads_row]) (fun sm hsm => ?_)
   have hsm' : ∀ r j, sm.data (r, (j, ())) = Bool.true →
       ((p * BM + r.1 : Nat) : Int) < m ∧ j.1 < N / G - cur := by
-    simp [evalOp, evalOp_col, evalOp_row, hm, hvr] at hsm
+    simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex, hcur.le, hcols,
+      evalOp, evalOp_col, evalOp_row, hm, hvr] at hsm
     subst hsm
     intro r j hg
     simpa [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd] using hg
@@ -397,7 +404,7 @@ theorem k9_memory_safe (s : BlockState) (hm : s.regs .int [] "m" = some (Tile.sc
   intro c hc
   rw [forRangeDyn_cells] at hc
   refine rangeFoot_within "i" (N / G) 4 _ (k9Inv out input scales N G BM m (s.pids 0))
-    (fun cur t _ hI => k9_loop_sound out input scales N G BM m (s.pids 0) cur t hI) (N / G) 0 _ (Nat.sub_le _ _) ?_ c hc
+    (fun cur t hcur hI => k9_loop_sound out input scales N G BM m (s.pids 0) cur t hcur hI) (N / G) 0 _ (Nat.sub_le _ _) ?_ c hc
   simp at hvp
   subst hvp
   simp at hvr hvc
@@ -419,14 +426,14 @@ variable (out outScale t : RegionName) (N G BM : Nat)
 /-- The scale mask of the pinned K8 (T04:357): only the group bound, shape `[1, 4]`. -/
 def k8MaskPinned : Stmt :=
   .assign .bool [1, 4] "scale_mask"
-    (.lt .nat .scalarR (Op.expandDim 0 (.arange 4)) (.sub .nat .nil (.constNat (N / G)) (.ref .nat [] "i")))
+    (.lt .nat .scalarR (Op.expandDim 0 (.arange 4)) (maskDiff (.constNat (N / G)) (.ref .nat [] "i")))
 
 /-- The scale mask of the fixed K8: the row bound added, as in K9 (T04:395–396). -/
 def k8MaskFixed : Stmt :=
   .assign .bool [BM, 4] "scale_mask"
     (.boolAnd Broadcast.nil.consL.consR
       (.lt .int .scalarR (Op.castNatToInt (shape := [BM, 1]) (Op.expandDim 1 (.ref .nat [BM] "off_m"))) (.ref .int [] "m"))
-      (.lt .nat .scalarR (Op.expandDim 0 (.arange 4)) (.sub .nat .nil (.constNat (N / G)) (.ref .nat [] "i"))))
+      (.lt .nat .scalarR (Op.expandDim 0 (.arange 4)) (maskDiff (.constNat (N / G)) (.ref .nat [] "i"))))
 
 /-- The loop body of K8 (T04:353–372) after dtype erasure, with a given scale mask
 statement and scale store mask. -/
@@ -435,7 +442,7 @@ def k8Loop (scaleMask : Stmt) (storeMask : Op .bool [BM, 4]) : List Stmt :=
       (.boolAnd Broadcast.nil.consL.consR
         (.lt .int .scalarR (Op.castNatToInt (shape := [BM, 1]) (Op.expandDim 1 (.ref .nat [BM] "off_m"))) (.ref .int [] "m"))
         (.lt .nat .scalarR (Op.expandDim 0 (.ref .nat [4 * G] "off_n"))
-          (.sub .nat .nil (.constNat N) (.mul .nat .nil (.ref .nat [] "i") (.constNat G))))),
+          (maskDiff (.constNat N) (.mul .nat .nil (.ref .nat [] "i") (.constNat G))))),
     scaleMask,
     .assign .bf16 [BM, 4 * G] "__veritile_load_0"
       (.load .bf16 (.ptr (.ref .ptr [BM, 4 * G] "input_ptrs"))
@@ -461,10 +468,13 @@ def k8Loop (scaleMask : Stmt) (storeMask : Op .bool [BM, 4]) : List Stmt :=
       (.ptrAdd .scalarR (.ref .ptr [BM, 4 * G] "out_ptrs") (.mul .nat .nil (.constNat 4) (.constNat G))),
     .assign .ptr [BM, 4] "out_scale_ptrs" (.ptrAdd .scalarR (.ref .ptr [BM, 4] "out_scale_ptrs") (.constNat 4))]
 
+/-- Exact FP32 constant emitted for the source constexpr `1 / 448.`. -/
+abbrev invFP8Max : ℝ := 223214295692741870880126953125e-32
+
 /-- K8's body after dtype erasure (T04:336–372), around a given loop body. -/
 def k8Body (loop : List Stmt) : List Stmt :=
   [.assign .nat [] "pid" (.programId 0),
-    .assign .real [] "FP8_MAX_INV" (.div .real .nil (.const 1) (.const 448.0)),
+    .assign .real [] "FP8_MAX_INV" (.const invFP8Max),
     .assign .nat [BM] "off_m" (.add .nat .scalarL (.mul .nat .nil (.ref .nat [] "pid") (.constNat BM)) (.arange BM)),
     .assign .nat [4 * G] "off_n" (.arange (4 * G)),
     .assign .ptr [BM, 4 * G] "input_ptrs"
@@ -519,22 +529,25 @@ def k8Inv (cur : Nat) (s : BlockState) : Prop :=
   (∃ v, s.regs .ptr [BM, 4] "out_scale_ptrs" = some v ∧
     ∀ r j, v.data (r, (j, ())) = (outScale, (p * BM + r.1) * (N / G) + (j.1 + cur)))
 
-theorem k8_fixed_loop_sound (cur : Nat) (s : BlockState) (hI : k8Inv out outScale t N G BM m p cur s) :
+theorem k8_fixed_loop_sound (cur : Nat) (s : BlockState) (hcur : cur < N / G) (hI : k8Inv out outScale t N G BM m p cur s) :
     Sound (k8Ok out outScale t N G m) (k8FixedLoop N G BM) (s.setReg "i" .nat [] (Tile.scalar cur))
       (k8Inv out outScale t N G BM m p (cur + 4)) := by
+  have hcols := (Nat.mul_le_mul_right G hcur.le).trans (Nat.div_mul_le_self N G)
   obtain ⟨hm, ⟨vr, hvr, hvrd⟩, ⟨vc, hvc, hvcd⟩, ⟨vi, hvi, hvid⟩, ⟨vo, hvo, hvod⟩, ⟨vs, hvs, hvsd⟩⟩ := hI
   unfold k8FixedLoop k8Loop k8MaskFixed
   refine sound_pure (by simp [opReads, opReads_col, opReads_row]) (fun gm hgm => ?_)
   have hgm' : ∀ r j, gm.data (r, (j, ())) = Bool.true →
       ((p * BM + r.1 : Nat) : Int) < m ∧ j.1 < N - cur * G := by
-    simp [evalOp, evalOp_col, evalOp_row, hm, hvr, hvc] at hgm
+    simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex, hcur.le, hcols,
+      evalOp, evalOp_col, evalOp_row, hm, hvr, hvc] at hgm
     subst hgm
     intro r j hg
     simpa [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd, hvcd] using hg
   refine sound_pure (by simp [opReads, opReads_col, opReads_row]) (fun sm hsm => ?_)
   have hsm' : ∀ r j, sm.data (r, (j, ())) = Bool.true →
       ((p * BM + r.1 : Nat) : Int) < m ∧ j.1 < N / G - cur := by
-    simp [evalOp, evalOp_col, evalOp_row, hm, hvr] at hsm
+    simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex, hcur.le, hcols,
+      evalOp, evalOp_col, evalOp_row, hm, hvr] at hsm
     subst hsm
     intro r j hg
     simpa [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hvrd] using hg
@@ -600,7 +613,7 @@ theorem k8_fixed_memory_safe (s : BlockState) (hm : s.regs .int [] "m" = some (T
   intro c hc
   rw [forRangeDyn_cells] at hc
   refine rangeFoot_within "i" (N / G) 4 _ (k8Inv out outScale t N G BM m (s.pids 0))
-    (fun cur u _ hI => k8_fixed_loop_sound out outScale t N G BM m (s.pids 0) cur u hI) (N / G) 0 _
+    (fun cur u hcur hI => k8_fixed_loop_sound out outScale t N G BM m (s.pids 0) cur u hcur hI) (N / G) 0 _
     (Nat.sub_le _ _) ?_ c hc
   simp at hvp
   subst hvp
@@ -633,8 +646,10 @@ theorem k8_pinned_stores_past_out_scale (s : BlockState)
   refine writes_assign (by simp [evalOp, evalOp_col, evalOp_row]) (fun vs hvs => ?_)
   refine writes_head (writes_range hNG (by decide) ?_)
   unfold k8PinnedLoop k8Loop k8MaskPinned
-  refine writes_assign (by simp [evalOp, evalOp_col, evalOp_row, hm]) (fun gm hgm => ?_)
-  refine writes_assign (by simp [evalOp_row]) (fun sm hsm => ?_)
+  refine writes_assign (by simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex,
+      evalOp, evalOp_col, evalOp_row, hm]) (fun gm hgm => ?_)
+  refine writes_assign (by simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex,
+      evalOp, evalOp_row]) (fun sm hsm => ?_)
   refine writes_assign (by simp [evalOp, evalOp_castFloat_const_bf16]) (fun l0 hl0 => ?_)
   refine writes_assign (by simp [evalOp]) (fun g hg => ?_)
   refine writes_assign (evalOp_scale_isSome hG (g := g) (f := vf) (by simp) (by simp)) (fun sc hsc => ?_)
@@ -647,7 +662,8 @@ theorem k8_pinned_stores_past_out_scale (s : BlockState)
   subst hvp
   simp at hvr
   simp [evalOp, evalOp_col, evalOp_row, ← hvr] at hvs
-  simp [evalOp_row] at hsm
+  simp [maskDiff, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.mul, Broadcast.leftIndex, Broadcast.rightIndex,
+      evalOp, evalOp_row] at hsm
   refine ⟨⟨m % BM, Nat.mod_lt _ hBM⟩, ⟨0, by decide⟩, (),
     ⟨Tile.remap Broadcast.nil.consSame.consL.leftIndex sm, ?_, ?_⟩, ?_⟩
   · simp only [evalOp.eq_def]; simp [hreg]
