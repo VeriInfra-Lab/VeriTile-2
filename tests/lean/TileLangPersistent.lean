@@ -205,6 +205,21 @@ theorem pos2D_concrete_outputs :
       [10, 20, 30, 40, 50, 60] := by
   decide
 
+/-- Every in-domain tile reads its own input cell. -/
+theorem copyReads2D_nonempty (c : List Nat) (h : TileInBounds [2, 3] c) :
+    ∃ p, copyReads2D c p := by
+  obtain ⟨x, y, _, _, rfl⟩ := tileInBounds_2d_elim h
+  exact ⟨(false, x * 3 + y), rfl⟩
+
+/-- Changing A[5] alone reaches B[5] in the two-block launch. -/
+theorem pos2D_input_matters :
+    let changed := fun p => if p == (false, 5) then 77 else init2D p
+    readOut 6 (runSteps copyTile2D (persistentBlockMajorTiles cfg2D) init2D) =
+      [10, 20, 30, 40, 50, 60] ∧
+    readOut 6 (runSteps copyTile2D (persistentBlockMajorTiles cfg2D) changed) =
+      [10, 20, 30, 40, 50, 77] := by
+  decide
+
 /-! ## 1D (`[5]`) and 3D (`[2, 2, 3]`) positive witnesses -/
 
 private def cfg1D : PersistentConfig := ⟨[5], 2, 2⟩
@@ -403,6 +418,8 @@ theorem neg2D_waveMajor_ne_plainGrid :
 #axiomsClean pos2D_waveMajor_eq_plainGrid
 #axiomsClean pos2D_interleaved_eq_plainGrid
 #axiomsClean pos2D_concrete_outputs
+#axiomsClean copyReads2D_nonempty
+#axiomsClean pos2D_input_matters
 #axiomsClean pos1D_persistent_eq_plainGrid
 #axiomsClean pos1D_concrete_outputs
 #axiomsClean pos3D_persistent_eq_plainGrid
@@ -422,6 +439,8 @@ theorem neg2D_waveMajor_ne_plainGrid :
 #print_trust_assumptions runPersistent_eq_plainGrid_of_disjointFootprints
 #print_trust_assumptions pos2D_blockMajor_eq_plainGrid
 #print_trust_assumptions pos2D_waveMajor_eq_plainGrid
+#print_trust_assumptions copyReads2D_nonempty
+#print_trust_assumptions pos2D_input_matters
 #print_trust_assumptions pos1D_persistent_eq_plainGrid
 #print_trust_assumptions pos3D_persistent_eq_plainGrid
 #print_trust_assumptions neg2D_not_tileIndependent

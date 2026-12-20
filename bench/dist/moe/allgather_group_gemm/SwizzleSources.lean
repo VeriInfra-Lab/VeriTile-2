@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/threadblock_swizzle_ag_moe_triton.py:40-216
 -- Licence: MIT
--- Changes: transcribed to Lean; quoted helper and phases of threadblock_swizzle_ag_moe_kernel from vendored threadblock_swizzle_ag_moe_triton.py:43-219 (local_segment_to_local_stage, setup/load at 2x2 specialization, tile index + barrier, stage-histogram zero at 2x2 specialization, stage-histogram relaxed atomic_add with keyword normalization, and swizzle scatter phase with symbolic TP_SIZE/NTILES_NEXT_POW_OF_2)
+-- Changes: transcribed to Lean; quoted helper and phases of threadblock_swizzle_ag_moe_kernel from vendored threadblock_swizzle_ag_moe_triton.py:43-219 (local_segment_to_local_stage, setup/load and two int32 prefix phases at 2x2 specialization, tile index + barrier, stage-histogram zero at 2x2 specialization, stage-histogram relaxed atomic_add with keyword normalization, and swizzle scatter phase with symbolic TP_SIZE/NTILES_NEXT_POW_OF_2)
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Dist.Frontend.TritonExt.Range
@@ -38,15 +38,16 @@ Python AST of `threadblock_swizzle_ag_moe_triton.py`:
   `TP_SIZE`, `NTILES_NEXT_POW_OF_2`, and `ntiles`, with phase-input loads for intermediate
   tile-indexed registers.
 
-Modelled (not quoted, no front-end change):
+- `tilePrefixTwoByTwo`: upstream L138–160, including the transpose, both signed
+  scans, reductions on the original axes, ceiling division and workspace stores.
+- `stagePrefixTwoByTwo`: upstream L138–145 and L188–197, including the stage
+  reload, inclusive row scan and store between the CTA barriers. Both prefix
+  quotations use the two-rank, two-expert specialization.
+
+Modelled outside the quotations:
 - Upstream L137 (`thread_idx = tid(0)`, dead before L212).
-- Upstream L151–160 (`.T`, int32 `tl.cumsum(..., axis=1)`, `tl.sum(..., axis=0)`, `tl.cdiv`,
-  int32 `tl.cumsum(..., axis=0)`, `tl.sum(...)`, workspace stores — rejected by current Triton DSL
-  with `tl.cumsum: dtype mismatch`).
 - Upstream L168–178 (calls to `bisect_right_with_offset_kernel` at L81–92, invoking external
   `common_ops.bisect_right_kernel`, and `get_tile_stage` at L55–77).
-- Upstream L188–197 (workspace reload, int32 `tl.cumsum(ntiles_by_expert_by_stage, axis=1)`,
-  `__syncthreads()`, workspace store, `__syncthreads()` — `tl.cumsum: dtype mismatch`).
 - Upstream L212–216 (`thread_idx = tid(0)`, `if thread_idx == 0: tl.store(ntiles_ptr, ntiles)`,
   rejected by A14 implicit-region closing-barrier check without front-end change, and `DEBUG` print
   which is disabled at `DEBUG=False` in `allgather_group_gemm_fixed.py:257`).
@@ -141,6 +142,82 @@ def setupLoadTwoByTwo
     mask_by_rank_by_expert = mask_by_rank[:, None] & mask_by_expert[None, :]
     ntokens_by_rank_by_expert = tl.load(ntokens_by_rank_by_expert_ptr + offs_by_rank_by_expert,
                                         mask=mask_by_rank_by_expert)
+}
+
+set_option linter.unusedVariables false in
+/-- Upstream L138–160. Compute both the per-rank and padded tile prefixes. -/
+def tilePrefixTwoByTwo
+    (ntokens_by_rank_by_expert_ptr expert_id_ptr tiled_m_ptr segment_start_ptr segment_end_ptr
+     ntiles_ptr ntokens_by_expert_by_rank_acc_ptr ntiles_by_expert_acc_ptr
+     ntiles_by_expert_by_stage_ptr ntiles_by_expert_by_stage_acc_ptr : RegionName)
+    (rank : Int) : ComputeKernel :=
+  let N_EXPERTS : Nat := 2
+  let TP_SIZE : Nat := 2
+  let LOCAL_TP_SIZE : Nat := 2
+  let NTILES_NEXT_POW_OF_2 : Nat := 4
+  let BLOCK_SIZE_M : Nat := 2
+  let DEBUG : Bool := Bool.false
+  with_moe_controls in with_local_jit_helpers in
+  with_triton_call swizzleSig call_args [rank := rank] in triton {
+    N_EXPERTS_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(N_EXPERTS)
+    TP_SIZE_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(TP_SIZE)
+    offs_by_expert = tl.arange(0, N_EXPERTS_NEXT_POW_OF_2)
+    mask_by_expert = offs_by_expert < N_EXPERTS
+    offs_by_rank = tl.arange(0, TP_SIZE_NEXT_POW_OF_2)
+    mask_by_rank = (offs_by_rank < TP_SIZE)
+    offs_by_expert_by_rank = offs_by_expert[:, None] * TP_SIZE + offs_by_rank[None, :]
+    mask_by_expert_by_rank = mask_by_expert[:, None] & mask_by_rank[None, :]
+    offs_by_rank_by_expert = offs_by_rank[:, None] * N_EXPERTS + offs_by_expert[None, :]
+    mask_by_rank_by_expert = mask_by_rank[:, None] & mask_by_expert[None, :]
+    ntokens_by_rank_by_expert = tl.load(ntokens_by_rank_by_expert_ptr + offs_by_rank_by_expert,
+                                        mask=mask_by_rank_by_expert)
+
+    ntokens_by_expert_by_rank = ntokens_by_rank_by_expert.T
+    ntokens_by_expert_by_rank_acc = tl.cumsum(ntokens_by_expert_by_rank, axis=1)
+    ntokens_by_expert = tl.sum(ntokens_by_rank_by_expert, axis=0)
+    ntiles_by_expert = tl.cdiv(ntokens_by_expert, BLOCK_SIZE_M)
+    ntiles_by_expert_acc = tl.cumsum(ntiles_by_expert, axis=0)
+    ntiles = tl.sum(ntiles_by_expert)
+
+    tl.store(ntokens_by_expert_by_rank_acc_ptr + offs_by_expert_by_rank, ntokens_by_expert_by_rank_acc,
+             mask=mask_by_expert_by_rank)
+    tl.store(ntiles_by_expert_acc_ptr + offs_by_expert, ntiles_by_expert_acc)
+}
+
+set_option linter.unusedVariables false in
+/-- Upstream L138–145 and L188–197. Reload the stage counts and store
+their inclusive prefix between the two CTA barriers. -/
+def stagePrefixTwoByTwo
+    (ntokens_by_rank_by_expert_ptr expert_id_ptr tiled_m_ptr segment_start_ptr segment_end_ptr
+     ntiles_ptr ntokens_by_expert_by_rank_acc_ptr ntiles_by_expert_acc_ptr
+     ntiles_by_expert_by_stage_ptr ntiles_by_expert_by_stage_acc_ptr : RegionName)
+    (rank : Int) : Body :=
+  let N_EXPERTS : Nat := 2
+  let TP_SIZE : Nat := 2
+  let LOCAL_TP_SIZE : Nat := 2
+  let NTILES_NEXT_POW_OF_2 : Nat := 4
+  let BLOCK_SIZE_M : Nat := 2
+  let DEBUG : Bool := Bool.false
+  with_moe_controls in with_local_jit_helpers in
+  with_triton_call swizzleSig call_args [rank := rank] in triton {
+    N_EXPERTS_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(N_EXPERTS)
+    TP_SIZE_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(TP_SIZE)
+    offs_by_expert = tl.arange(0, N_EXPERTS_NEXT_POW_OF_2)
+    mask_by_expert = offs_by_expert < N_EXPERTS
+    offs_by_rank = tl.arange(0, TP_SIZE_NEXT_POW_OF_2)
+    mask_by_rank = (offs_by_rank < TP_SIZE)
+    offs_by_expert_by_rank = offs_by_expert[:, None] * TP_SIZE + offs_by_rank[None, :]
+    mask_by_expert_by_rank = mask_by_expert[:, None] & mask_by_rank[None, :]
+    ntiles_by_expert_by_stage = tl.load(ntiles_by_expert_by_stage_ptr + offs_by_expert_by_rank,
+                                        mask=mask_by_expert_by_rank, other=0)
+    ntiles_by_expert_by_stage_acc = tl.cumsum(ntiles_by_expert_by_stage, axis=1)
+    __syncthreads()
+    tl.store(
+        ntiles_by_expert_by_stage_acc_ptr + offs_by_expert_by_rank,
+        ntiles_by_expert_by_stage_acc,
+        mask=mask_by_expert_by_rank,
+    )
+    __syncthreads()
 }
 
 /-- Tile-index mask construction and CTA barrier (upstream L163–166), parameterized symbolically

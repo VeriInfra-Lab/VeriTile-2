@@ -18,22 +18,6 @@ private partial def entries (e : Expr) : TermElabM (List Expr) := do
 private partial def mentions (s : Syntax) (n : Name) : Bool :=
   if s.isIdent then s.getId.eraseMacroScopes == n else s.getArgs.any (mentions · n)
 
-/-- The operand must be a positive signed int32 tile size. Check the concrete host specialization. -/
-private def checkDivisor (w : TSyntax `tritonExpr) (constants : List Name) : TermElabM Unit := do
-  let width ← match w with
-    | `(tritonExpr| $n:num) => pure (mkNatLit n.getNat)
-    | `(tritonExpr| $id:ident) => do
-        unless constants.contains id.getId.eraseMacroScopes do
-          throwErrorAt w "signed int32 cdiv requires a literal or immutable constexpr divisor"
-        elabTermEnsuringType id (mkConst ``Nat)
-    | _ => throwErrorAt w "signed int32 cdiv requires a literal or immutable constexpr divisor"
-  let value ← if width.isFVar then
-    pure (((← width.fvarId!.getDecl).value? (allowNondep := Bool.true)).getD width)
-    else pure width
-  if let some n ← getNatValue? (← whnf value) then
-    if 0 < n && n < 2^31 then return
-  throwErrorAt w "signed int32 cdiv requires a concrete divisor in 1..2147483647"
-
 /-- Normalize scalar signed-load cdiv assignments in the straight-line source
 prefix. Rebinding kills the old dtype. On other statements, conservatively
 discard facts for every mentioned name, including writes nested in branches. -/
@@ -57,7 +41,7 @@ partial def prepare (signature body : Syntax) : TermElabM Syntax := do
         signedLoad := ptrs.contains p.getId.eraseMacroScopes
       if let `(tritonExpr| tl.cdiv($x:ident, $w:tritonExpr)) := rhs then
         if loaded.contains x.getId.eraseMacroScopes then
-          checkDivisor w constants
+          SignedSum.checkDivisor w constants
           next ← `(tritonStmt| $dst:ident = tl.cast(
             tl.cast($x:ident + $w:tritonExpr - 1, tl.int32) // tl.cast($w:tritonExpr, tl.int32), tl.int32))
       let name := dst.getId.eraseMacroScopes
