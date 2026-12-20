@@ -1,0 +1,667 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-examples-w2-agree-001",
+  "mode": "agree",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #235 Wave 2: native Protocol 1 agree batch for all 13 same-environment K-L.3 (#230), K-L.4 (#231), and K-L.5 (#232) TileLang original vs comparison-variant pairs on one H800 with TileLang 35850c0.",
+    "Every TileLang kernel disables fast math (TL_ENABLE_FAST_MATH: False).",
+    "Cross-front-end Triton <-> TileLang agreement for K-L.7 (#234) Pairs 4-7 and K-L.5 counterparts is paired offline between tilelang-examples-w2-001 (env: tilelang) and tilelang-examples-w2-triton-001 (env: triton) on byte-identical inputs."
+  ],
+  "tests": [
+    {
+      "id": "reduce/row_wise_sum_vs_reversed/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "reduce/row_wise_sum_vs_reversed/normal",
+        "wave_group": "K-L.3",
+        "original_case_id": "reduce/row_wise_sum/normal",
+        "candidate_case_id": "reduce/row_wise_sum_reversed/normal",
+        "original_op": "row_wise_sum",
+        "candidate_op": "row_wise_sum_reversed",
+        "source_path": "bench/tilelang/examples/reduce/kernels.py",
+        "source_sha256": "d35bd2f6e82cff5328a38831e2e57fbc57c95f0531bf90f1a423d507c278551d",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235100
+          },
+          "sha256": "e20d30707201e6d72908e7549f9c410a7b96fddd3a23ad9ea42a9b56971a348a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "reduce/row_wise_sum_vs_reversed/boundary",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "reduce/row_wise_sum_vs_reversed/boundary",
+        "wave_group": "K-L.3",
+        "original_case_id": "reduce/row_wise_sum/boundary",
+        "candidate_case_id": "reduce/row_wise_sum_reversed/boundary",
+        "original_op": "row_wise_sum",
+        "candidate_op": "row_wise_sum_reversed",
+        "source_path": "bench/tilelang/examples/reduce/kernels.py",
+        "source_sha256": "d35bd2f6e82cff5328a38831e2e57fbc57c95f0531bf90f1a423d507c278551d",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235101
+          },
+          "sha256": "7eeb6b49121d9838e6a29ded7d74e6d96c7a783f1993f22eab4a92a23899b437"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "reduce/row_wise_max_vs_inlined/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "reduce/row_wise_max_vs_inlined/normal",
+        "wave_group": "K-L.3",
+        "original_case_id": "reduce/row_wise_max/normal",
+        "candidate_case_id": "reduce/row_wise_max_inlined/normal",
+        "original_op": "row_wise_max",
+        "candidate_op": "row_wise_max_inlined",
+        "source_path": "bench/tilelang/examples/reduce/kernels.py",
+        "source_sha256": "d35bd2f6e82cff5328a38831e2e57fbc57c95f0531bf90f1a423d507c278551d",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235100
+          },
+          "sha256": "e20d30707201e6d72908e7549f9c410a7b96fddd3a23ad9ea42a9b56971a348a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "reduce/row_wise_max_vs_inlined/boundary",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "reduce/row_wise_max_vs_inlined/boundary",
+        "wave_group": "K-L.3",
+        "original_case_id": "reduce/row_wise_max/boundary",
+        "candidate_case_id": "reduce/row_wise_max_inlined/boundary",
+        "original_op": "row_wise_max",
+        "candidate_op": "row_wise_max_inlined",
+        "source_path": "bench/tilelang/examples/reduce/kernels.py",
+        "source_sha256": "d35bd2f6e82cff5328a38831e2e57fbc57c95f0531bf90f1a423d507c278551d",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235101
+          },
+          "sha256": "7eeb6b49121d9838e6a29ded7d74e6d96c7a783f1993f22eab4a92a23899b437"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "softmax/naive_vs_stable/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "softmax/naive_vs_stable/normal",
+        "wave_group": "K-L.4",
+        "original_case_id": "softmax/naive_softmax/normal",
+        "candidate_case_id": "softmax/stable_softmax/normal",
+        "original_op": "naive_softmax",
+        "candidate_op": "stable_softmax",
+        "source_path": "bench/tilelang/examples/softmax/kernels.py",
+        "source_sha256": "201b950066947eebc3b1b2289d080a91f4bf895a39861c3c554df2a0a10cc73a",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235110
+          },
+          "sha256": "236d73d98ea191d1c061e9e76a8373adcfcade50ea923d0137b1fb6fbbd0de9a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4,
+            32
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "softmax/naive_vs_stable/boundary",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "softmax/naive_vs_stable/boundary",
+        "wave_group": "K-L.4",
+        "original_case_id": "softmax/naive_softmax/boundary",
+        "candidate_case_id": "softmax/stable_softmax/boundary",
+        "original_op": "naive_softmax",
+        "candidate_op": "stable_softmax",
+        "source_path": "bench/tilelang/examples/softmax/kernels.py",
+        "source_sha256": "201b950066947eebc3b1b2289d080a91f4bf895a39861c3c554df2a0a10cc73a",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            3,
+            16
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235111
+          },
+          "sha256": "9001c385ff99e10b43ed23c50a83b88ffe3bf1e08f5d1c62b4e995b83efe0174"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            3,
+            16
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "softmax/batch_vs_online/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "softmax/batch_vs_online/normal",
+        "wave_group": "K-L.4",
+        "original_case_id": "softmax/batch_softmax/normal",
+        "candidate_case_id": "softmax/online_softmax/normal",
+        "original_op": "batch_softmax",
+        "candidate_op": "online_softmax",
+        "source_path": "bench/tilelang/examples/softmax/kernels.py",
+        "source_sha256": "201b950066947eebc3b1b2289d080a91f4bf895a39861c3c554df2a0a10cc73a",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235110
+          },
+          "sha256": "236d73d98ea191d1c061e9e76a8373adcfcade50ea923d0137b1fb6fbbd0de9a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "softmax/batch_vs_online/boundary",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "softmax/batch_vs_online/boundary",
+        "wave_group": "K-L.4",
+        "original_case_id": "softmax/batch_softmax/boundary",
+        "candidate_case_id": "softmax/online_softmax/boundary",
+        "original_op": "batch_softmax",
+        "candidate_op": "online_softmax",
+        "source_path": "bench/tilelang/examples/softmax/kernels.py",
+        "source_sha256": "201b950066947eebc3b1b2289d080a91f4bf895a39861c3c554df2a0a10cc73a",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            3,
+            16
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235111
+          },
+          "sha256": "9001c385ff99e10b43ed23c50a83b88ffe3bf1e08f5d1c62b4e995b83efe0174"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            3,
+            16
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "logsumexp/direct_vs_stable/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "logsumexp/direct_vs_stable/normal",
+        "wave_group": "K-L.5",
+        "original_case_id": "logsumexp/direct_logsumexp/normal",
+        "candidate_case_id": "logsumexp/stable_logsumexp/normal",
+        "original_op": "direct_logsumexp",
+        "candidate_op": "stable_logsumexp",
+        "source_path": "bench/tilelang/examples/logsumexp/kernels.py",
+        "source_sha256": "9de47822cf61bbc3cf852910eef7b73d4792e9830d982b64679548ef0dae094f",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235120
+          },
+          "sha256": "37d802e080f8409fe1dcf57a0b5589068e1134b45e47534e2397527a84203227"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "logsumexp/stable_vs_guarded/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "logsumexp/stable_vs_guarded/normal",
+        "wave_group": "K-L.5",
+        "original_case_id": "logsumexp/stable_logsumexp/normal",
+        "candidate_case_id": "logsumexp/guarded_logsumexp/normal",
+        "original_op": "stable_logsumexp",
+        "candidate_op": "guarded_logsumexp",
+        "source_path": "bench/tilelang/examples/logsumexp/kernels.py",
+        "source_sha256": "9de47822cf61bbc3cf852910eef7b73d4792e9830d982b64679548ef0dae094f",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235120
+          },
+          "sha256": "37d802e080f8409fe1dcf57a0b5589068e1134b45e47534e2397527a84203227"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "logsumexp/stable_vs_guarded/boundary",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "logsumexp/stable_vs_guarded/boundary",
+        "wave_group": "K-L.5",
+        "original_case_id": "logsumexp/stable_logsumexp/boundary",
+        "candidate_case_id": "logsumexp/guarded_logsumexp/boundary",
+        "original_op": "stable_logsumexp",
+        "candidate_op": "guarded_logsumexp",
+        "source_path": "bench/tilelang/examples/logsumexp/kernels.py",
+        "source_sha256": "9de47822cf61bbc3cf852910eef7b73d4792e9830d982b64679548ef0dae094f",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            8,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235129
+          },
+          "sha256": "16c29dd7adda65572e6f7be7de97cf8f1c2a0e9a963d62135979cf024e72537a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "welford/online_vs_twopass/single_row",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "welford/online_vs_twopass/single_row",
+        "wave_group": "K-L.5",
+        "original_case_id": "welford/welford_online/single_row",
+        "candidate_case_id": "welford/welford_twopass/single_row",
+        "original_op": "welford_online",
+        "candidate_op": "welford_twopass",
+        "source_path": "bench/tilelang/examples/welford/kernels.py",
+        "source_sha256": "f0033e0f0f57acd962ac7ca8c4ab86ddfe58b99a148d3fceae62ec90b70d7339",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235131
+          },
+          "sha256": "735e7ec345621dd2fed0920bea24c0ad354fd35265aa085008b9ee552b7e564a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mean",
+          "dtype": "bf16",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "m2",
+          "dtype": "fp32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "var",
+          "dtype": "bf16",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "welford/online_vs_twopass/multi_row",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "welford/online_vs_twopass/multi_row",
+        "wave_group": "K-L.5",
+        "original_case_id": "welford/welford_online/multi_row",
+        "candidate_case_id": "welford/welford_twopass/multi_row",
+        "original_op": "welford_online",
+        "candidate_op": "welford_twopass",
+        "source_path": "bench/tilelang/examples/welford/kernels.py",
+        "source_sha256": "f0033e0f0f57acd962ac7ca8c4ab86ddfe58b99a148d3fceae62ec90b70d7339",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235133
+          },
+          "sha256": "64786958dc86fb19e820a603459bdaa5dc7b94150bbf98d9a3f10e7b89f068c1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mean",
+          "dtype": "bf16",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "m2",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "var",
+          "dtype": "bf16",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-w2-agree-001/runner.py::candidate"
+      }
+    }
+  ]
+}

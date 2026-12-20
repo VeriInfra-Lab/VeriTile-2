@@ -762,6 +762,7 @@ globs = [
   "tests.lean.dist.NonWordObservation",
   "tests.lean.dist.FetchAddObservation",
   "tests.lean.dist.CanonicalRefutations",
+  "tests.lean.Dist.Reduction",
   "tests.lean.dist.ReductionOrderPrototype",
   "tests.lean.dist.StepCommAbstractWriter",
   "tests.lean.dist.StepCommUnreachableStart",
@@ -1029,6 +1030,7 @@ globs = [
   "tests.lean.dist.Tutorial05PersistentRoles",
   "tests.lean.Dist.Protocol.AtomicAccumulate",
   "tests.lean.GeluFormulaSync",
+  "tests.lean.Dist.CrossFrontendPair",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
@@ -1363,3 +1365,11 @@ globs = ["bench.equiv.examples.+"]
 [[lean_lib]]
 name = "EquivOverlap"
 globs = ["bench.equiv.overlap.+"]
+
+[[lean_lib]]
+name = "NanoGPTEquivBatch2"
+globs = [
+  "bench.nanogpt.equiv.Batch2",
+  "bench.nanogpt.equiv.Batch2.+",
+  "bench.nanogpt.equiv.Batch2Check",
+]
