@@ -745,6 +745,7 @@ else
            "lake env lean tests/lean/TileLangParams.lean"
            "lake env lean tests/lean/TileLangManualAcceptance.lean"
            "lake env lean tests/lean/GridAtomicVacuity.lean"
+           "lake env lean tests/lean/GapPolicy.lean"
            "python3 bench/dist/tutorials/T08/check_sources.py --whole"
            "python3 bench/dist/tutorials/T04/check_sources.py"
            "python3 -B -m unittest discover -s experiments/interp_gpu/tutorial_04_08_interp -p test_*.py"
