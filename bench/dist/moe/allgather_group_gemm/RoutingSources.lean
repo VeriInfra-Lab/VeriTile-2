@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/allgather_group_gemm.py:86-166
 -- Licence: MIT
--- Changes: transcribed to Lean; quoted phases of calc_sorted_gather_index_kernel from allgather_group_gemm_fixed.py:89-169 (setup/zero at 2x2 specialization, histogram atomic phase with positional range step, 0xffffffff padding phase, and scatter atomic phase with symbolic block/shape parameters)
+-- Changes: transcribed to Lean; quoted phases of calc_sorted_gather_index_kernel from allgather_group_gemm_fixed.py:89-169 (setup/zero and prefix sums at 2x2 specialization, histogram atomic phase with positional range step, 0xffffffff padding phase, and scatter atomic phase with symbolic block/shape parameters)
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Dist.Frontend.TritonExt.Range
@@ -20,15 +20,17 @@ identical in AST to `allgather_group_gemm.py:86-166`).
   barrier), parameterized symbolically over `TP_SIZE`, `NUM_EXPERTS`, `TOPK`, `BLOCK_SIZE`, and
   `ntokens` (the Python `step=1` keyword in `range(pid, num_blocks, step=1)` is written as
   positional `1`, checked for AST equivalence in `check_sources.py`).
+- `prefixTwoByTwo`: lines 103–119 and 130–145 (transpose, int32 scans, sums, padding
+  and stores with three barriers) at the same two-by-two geometry.
 - `padPhase`: lines 148–151 (the `0xffffffff` padding fill loop over `[0, M_pad)` and CTA barrier),
   parameterized symbolically over `BLOCK_SIZE` and `M_pad`.
 - `scatterPhase`: lines 105–109 and 153–169 (exclusive prefix-sum lookups, relaxed GPU
   `tl.atomic_add` slot allocation, and scatter store into `sorted_pad_gather_index_ptr`),
   parameterized symbolically over `TP_SIZE`, `NUM_EXPERTS`, `TOPK`, `BLOCK_SIZE`, and `ntokens`.
 
-The middle prefix-sum phase (lines 130–145) uses int32 `tl.cumsum` / `tl.sum` / `.T` and dynamic
-`tl.cdiv(M_pad, BLOCK_SIZE)` which the current Triton DSL rejects (`tl.cumsum: dtype mismatch`);
-its exact arithmetic is modeled and proved in `Proofs/RoutingKernels.lean`. -/
+The separate phase starts from the post-histogram buffer. The counter reset at
+line 147 remains outside the quotation. `Proofs/RoutingKernels.lean` models the
+arithmetic separately. No general refinement of that model is claimed here. -/
 
 namespace VeriTile.Bench.MoeAGGroupGemm.Routing
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
@@ -109,6 +111,54 @@ def histPhase (topk_ids_ptr sorted_pad_gather_index_ptr ntokens_pad_by_expert_ac
         rank = off // M_per_rank
         tl.atomic_add(ntokens_by_rank_by_expert_ptr + expert_id + rank * NUM_EXPERTS, 1, mask=mask, sem="relaxed",
                       scope="gpu")
+    __syncthreads()
+}
+
+set_option linter.unusedVariables false in
+/-- Prefix phase (L130–145) with the L103–119 setup at two ranks and two experts.
+The input is the histogram after the counting barrier. -/
+def prefixTwoByTwo (topk_ids_ptr sorted_pad_gather_index_ptr ntokens_pad_by_expert_acc_ptr
+     ntokens_by_rank_by_expert_ptr ntokens_by_expert_by_rank_acc_ptr M_pad_ptr : RegionName)
+    (ntokens : Int) : Body :=
+  let TP_SIZE : Nat := 2
+  let NUM_EXPERTS : Nat := 2
+  let TOPK : Nat := 1
+  let TILE_SIZE_M : Nat := 2
+  let BLOCK_SIZE : Nat := 4
+  with_moe_controls in with_local_jit_helpers in
+  with_triton_call calcSortedSig call_args [ntokens := ntokens] in triton {
+    NUM_EXPERTS_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(NUM_EXPERTS)
+    TP_SIZE_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(TP_SIZE)
+    ntokens_per_rank = ntokens // TP_SIZE
+    M_per_rank = ntokens_per_rank * TOPK
+    M = ntokens * TOPK
+    pid = tl.program_id(0)
+    num_blocks = tl.cdiv(M, BLOCK_SIZE)
+    offs_by_expert = tl.arange(0, NUM_EXPERTS_NEXT_POW_OF_2)
+    mask_by_expert = offs_by_expert < NUM_EXPERTS
+    offs_by_rank = tl.arange(0, TP_SIZE_NEXT_POW_OF_2)
+    mask_by_rank = offs_by_rank < TP_SIZE
+    offs_by_expert_by_rank = offs_by_expert[:, None] * TP_SIZE + offs_by_rank[None, :]
+    mask_by_expert_by_rank = mask_by_expert[:, None] & mask_by_rank[None, :]
+    offs_by_rank_by_expert = offs_by_rank[:, None] * NUM_EXPERTS + offs_by_expert[None, :]
+    mask_by_rank_by_expert = mask_by_rank[:, None] & mask_by_expert[None, :]
+    offs_ravel = tl.arange(0, TP_SIZE_NEXT_POW_OF_2 * NUM_EXPERTS_NEXT_POW_OF_2)
+    mask_raval = offs_ravel < TP_SIZE * NUM_EXPERTS
+    ntokens_by_rank_by_expert = tl.load(ntokens_by_rank_by_expert_ptr + offs_by_rank_by_expert,
+                                        mask=mask_by_rank_by_expert, other=0)
+    __syncthreads()
+    ntokens_by_expert_by_rank = ntokens_by_rank_by_expert.T
+
+    ntokens_by_expert_by_rank_acc = tl.cumsum(ntokens_by_expert_by_rank, axis=1)
+    ntokens_by_expert = tl.sum(ntokens_by_expert_by_rank, axis=1)
+    ntokens_pad_by_expert = tl.cdiv(ntokens_by_expert, TILE_SIZE_M) * TILE_SIZE_M
+    ntokens_pad_by_expert_acc = tl.cumsum(ntokens_pad_by_expert, axis=0)
+    M_pad = tl.sum(ntokens_pad_by_expert)
+    tl.store(M_pad_ptr, M_pad)
+    __syncthreads()
+    tl.store(ntokens_pad_by_expert_acc_ptr + offs_by_expert, ntokens_pad_by_expert_acc, mask=mask_by_expert)
+    tl.store(ntokens_by_expert_by_rank_acc_ptr + offs_by_expert_by_rank, ntokens_by_expert_by_rank_acc,
+             mask=mask_by_expert_by_rank)
     __syncthreads()
 }
 
