@@ -110,5 +110,216 @@ theorem rotation_output (ip il conj : Bool) (h rows pos : Nat)
 #axiomsClean transpose_output
 #axiomsClean attention_output
 #axiomsClean rotation_output
+
+/-! ## Concrete output-value witnesses (A1, B1, B2)
+
+Exact numeric instances of `add_output`, `product_output`, and `transpose_output`
+matching the K-L GPU-batch reference checks (`tilelang-examples-001` and
+`tilelang-examples-triton-001`). -/
+
+def witnessAddX : Nat → ℝ
+  | 0 => 10
+  | 1 => 1
+  | 2 => -4
+  | _ => 0
+
+def witnessAddY : Nat → ℝ
+  | 0 => 5
+  | 1 => 3
+  | 2 => 4
+  | _ => 0
+
+def witnessAddState : DistState where
+  numRanks := 1
+  context _ := ⟨fun _ _ _ => none, fun _ _ => 0, fun _ => 1⟩
+  cell a :=
+    if a.space = .global 0 then
+      if a.region = ⟨(`X : Lean.Name).toString⟩ then .of .fp32 (some (witnessAddX a.offset))
+      else if a.region = ⟨(`Y : Lean.Name).toString⟩ then .of .fp32 (some (witnessAddY a.offset))
+      else .of .fp32 (some 99)
+    else .of .fp32 (some 99)
+
+/-- Concrete output-value witness for A1 `vector_addition`:
+`[10, 1, -4] + [5, 3, 4] = [15, 4, 0]`, overwriting initial sentinel `99` on
+`Out[0..2]` while leaving untouched tail cell `Out[3] = 99`. -/
+theorem witness_vector_addition_values :
+    witnessAddState.cell (addr `Out 0) = .of .fp32 (some 99) ∧
+    witnessAddState.cell (addr `Out 3) = .of .fp32 (some 99) ∧
+    ∃ t, addRun 3 [0] (fun p _ => .cta ⟨0, [p]⟩)
+        (fun p => (List.range (width 3 p)).map fun j => [j]) witnessAddState = some t ∧
+      t.cell (addr `Out 0) = .of .fp32 (some 15) ∧
+      t.cell (addr `Out 1) = .of .fp32 (some 4) ∧
+      t.cell (addr `Out 2) = .of .fp32 (some 0) ∧
+      t.cell (addr `Out 3) = .of .fp32 (some 99) := by
+  obtain ⟨t, ht, hout, hframe⟩ :=
+    add_output 3 [0] (List.Perm.refl _) (fun p _ => .cta ⟨0, [p]⟩) (fun _ _ => rfl)
+      (fun p => (List.range (width 3 p)).map fun j => [j]) (fun _ => List.Perm.refl _)
+      witnessAddX witnessAddY witnessAddState
+      (fun i _ => by simp [witnessAddState, addr])
+      (fun i _ => by
+        simp [witnessAddState, addr,
+          show (`Y : Lean.Name).toString ≠ (`X : Lean.Name).toString from DSL.atomicName_toString_ne])
+  have hinit0 : witnessAddState.cell (addr `Out 0) = .of .fp32 (some 99) := by
+    simp [witnessAddState, addr,
+      show (`Out : Lean.Name).toString ≠ (`X : Lean.Name).toString from DSL.atomicName_toString_ne,
+      show (`Out : Lean.Name).toString ≠ (`Y : Lean.Name).toString from DSL.atomicName_toString_ne]
+  have hinit3 : witnessAddState.cell (addr `Out 3) = .of .fp32 (some 99) := by
+    simp [witnessAddState, addr,
+      show (`Out : Lean.Name).toString ≠ (`X : Lean.Name).toString from DSL.atomicName_toString_ne,
+      show (`Out : Lean.Name).toString ≠ (`Y : Lean.Name).toString from DSL.atomicName_toString_ne]
+  refine ⟨hinit0, hinit3, t, ht, ?_, ?_, ?_, ?_⟩
+  · have h0 := hout 0 (by decide)
+    norm_num [add, witnessAddX, witnessAddY] at h0
+    exact h0
+  · have h1 := hout 1 (by decide)
+    norm_num [add, witnessAddX, witnessAddY] at h1
+    exact h1
+  · have h2 := hout 2 (by decide)
+    norm_num [add, witnessAddX, witnessAddY] at h2
+    exact h2
+  · rw [hframe `Out 3 (fun j hj eq => by
+      have := congrArg Addr.offset eq; simp [addr] at this; omega)]
+    exact hinit3
+
+def witnessProductX : Nat → ℝ
+  | 0 => 1
+  | 1 => 2
+  | 2 => 3
+  | 3 => 4
+  | _ => 0
+
+def witnessProductY : Nat → ℝ
+  | 0 => 5
+  | 1 => 6
+  | 2 => 7
+  | 3 => 8
+  | _ => 0
+
+def witnessProductState : DistState where
+  numRanks := 1
+  context _ := ⟨fun _ _ _ => none, fun _ _ => 0, fun _ => 1⟩
+  cell _ := .of .fp32 (some (-7))
+
+/-- Concrete output-value witness for B1 `matmul_triton1`:
+`[[1, 2], [3, 4]] · [[5, 6], [7, 8]] = [[19, 22], [43, 50]]` in the FP32
+tile accumulator of `Product.runTile`, replacing initial sentinel `-7`. -/
+theorem witness_matmul_triton1_values :
+    witnessProductState.cell ((Product.acc ⟨0, [0]⟩).addrAt [0, 0]) = .of .fp32 (some (-7)) ∧
+    ∃ u, Product.runTile ⟨0, [0]⟩
+        (fun i j => witnessProductX (i * 2 + j))
+        (fun i j => witnessProductY (i * 2 + j))
+        2 2 2 0 0 witnessProductState 1 = some u ∧
+      u.cell ((Product.acc ⟨0, [0]⟩).addrAt [0, 0]) = .of .fp32 (some 19) ∧
+      u.cell ((Product.acc ⟨0, [0]⟩).addrAt [0, 1]) = .of .fp32 (some 22) ∧
+      u.cell ((Product.acc ⟨0, [0]⟩).addrAt [1, 0]) = .of .fp32 (some 43) ∧
+      u.cell ((Product.acc ⟨0, [0]⟩).addrAt [1, 1]) = .of .fp32 (some 50) := by
+  obtain ⟨_, u00, h00, v00⟩ :=
+    product_output (m := 2) (n := 2) ⟨0, by decide⟩ ⟨0, by decide⟩ 2
+      witnessProductX witnessProductY witnessProductState
+  obtain ⟨_, u01, h01, v01⟩ :=
+    product_output (m := 2) (n := 2) ⟨0, by decide⟩ ⟨1, by decide⟩ 2
+      witnessProductX witnessProductY witnessProductState
+  obtain ⟨_, u10, h10, v10⟩ :=
+    product_output (m := 2) (n := 2) ⟨1, by decide⟩ ⟨0, by decide⟩ 2
+      witnessProductX witnessProductY witnessProductState
+  obtain ⟨_, u11, h11, v11⟩ :=
+    product_output (m := 2) (n := 2) ⟨1, by decide⟩ ⟨1, by decide⟩ 2
+      witnessProductX witnessProductY witnessProductState
+  have heq01 : u01 = u00 := Option.some.inj (h01.symm.trans h00)
+  have heq10 : u10 = u00 := Option.some.inj (h10.symm.trans h00)
+  have heq11 : u11 = u00 := Option.some.inj (h11.symm.trans h00)
+  rw [heq01] at v01
+  rw [heq10] at v10
+  rw [heq11] at v11
+  refine ⟨rfl, u00, h00, ?_, ?_, ?_, ?_⟩
+  · norm_num [product, witnessProductX, witnessProductY, Fin.sum_univ_two] at v00
+    exact v00
+  · norm_num [product, witnessProductX, witnessProductY, Fin.sum_univ_two] at v01
+    exact v01
+  · norm_num [product, witnessProductX, witnessProductY, Fin.sum_univ_two] at v10
+    exact v10
+  · norm_num [product, witnessProductX, witnessProductY, Fin.sum_univ_two] at v11
+    exact v11
+
+def witnessTransposeX : Nat → ℝ
+  | 0 => 1
+  | 1 => 2
+  | 2 => 3
+  | 3 => 4
+  | 4 => 5
+  | 5 => 6
+  | _ => 0
+
+def witnessTransposeOrder : List (Fin 2 × Fin 3) :=
+  [(⟨0, by decide⟩, ⟨0, by decide⟩), (⟨0, by decide⟩, ⟨1, by decide⟩), (⟨0, by decide⟩, ⟨2, by decide⟩),
+   (⟨1, by decide⟩, ⟨0, by decide⟩), (⟨1, by decide⟩, ⟨1, by decide⟩), (⟨1, by decide⟩, ⟨2, by decide⟩)]
+
+def witnessTransposeState : DistState where
+  numRanks := 1
+  context _ := ⟨fun _ _ _ => none, fun _ _ => 0, fun _ => 1⟩
+  cell a :=
+    if a.space = .global 0 ∧ a.region = ⟨"X"⟩ then .of .fp16 (some (witnessTransposeX a.offset))
+    else .of .fp16 (some 99)
+
+/-- Concrete output-value witness for B2 `matrix_transpose`:
+transposing `2×3` `[[1, 2, 3], [4, 5, 6]]` yields `3×2` `[[1, 4], [2, 5], [3, 6]]`
+in flat row-major `Out[0..5]`, overwriting sentinel `99` while leaving untouched
+`Out[6] = 99`. -/
+theorem witness_matrix_transpose_values :
+    witnessTransposeState.cell (globalCell "Out" 0) = .of .fp16 (some 99) ∧
+    witnessTransposeState.cell (globalCell "Out" 6) = .of .fp16 (some 99) ∧
+    ∃ t, transposeRun witnessTransposeOrder witnessTransposeState = some t ∧
+      t.cell (globalCell "Out" 0) = .of .fp16 (some 1) ∧
+      t.cell (globalCell "Out" 1) = .of .fp16 (some 4) ∧
+      t.cell (globalCell "Out" 2) = .of .fp16 (some 2) ∧
+      t.cell (globalCell "Out" 3) = .of .fp16 (some 5) ∧
+      t.cell (globalCell "Out" 4) = .of .fp16 (some 3) ∧
+      t.cell (globalCell "Out" 5) = .of .fp16 (some 6) ∧
+      t.cell (globalCell "Out" 6) = .of .fp16 (some 99) := by
+  have hcovers : ∀ rc : Fin 2 × Fin 3, rc ∈ witnessTransposeOrder := by
+    rintro ⟨⟨r, hr⟩, ⟨c, hc⟩⟩
+    interval_cases r <;> interval_cases c <;> simp [witnessTransposeOrder]
+  obtain ⟨t, ht, hout, hframe⟩ :=
+    transpose_output witnessTransposeOrder hcovers witnessTransposeState witnessTransposeX
+      (fun i _ => by simp [witnessTransposeState, globalCell])
+  have hinit0 : witnessTransposeState.cell (globalCell "Out" 0) = .of .fp16 (some 99) := by
+    simp [witnessTransposeState, globalCell]
+  have hinit6 : witnessTransposeState.cell (globalCell "Out" 6) = .of .fp16 (some 99) := by
+    simp [witnessTransposeState, globalCell]
+  refine ⟨hinit0, hinit6, t, ht, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simpa [transpose, witnessTransposeX] using hout ⟨0, by decide⟩ ⟨0, by decide⟩
+  · simpa [transpose, witnessTransposeX] using hout ⟨0, by decide⟩ ⟨1, by decide⟩
+  · simpa [transpose, witnessTransposeX] using hout ⟨1, by decide⟩ ⟨0, by decide⟩
+  · simpa [transpose, witnessTransposeX] using hout ⟨1, by decide⟩ ⟨1, by decide⟩
+  · simpa [transpose, witnessTransposeX] using hout ⟨2, by decide⟩ ⟨0, by decide⟩
+  · simpa [transpose, witnessTransposeX] using hout ⟨2, by decide⟩ ⟨1, by decide⟩
+  · rw [hframe (globalCell "Out" 6) (Or.inr (by decide))]
+    exact hinit6
+
+#axiomsClean witness_vector_addition_values
+#axiomsClean witness_matmul_triton1_values
+#axiomsClean witness_matrix_transpose_values
+
+/--
+info: Trust assumptions used by witness_vector_addition_values:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions witness_vector_addition_values
+
+/--
+info: Trust assumptions used by witness_matmul_triton1_values:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions witness_matmul_triton1_values
+
+/--
+info: Trust assumptions used by witness_matrix_transpose_values:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions witness_matrix_transpose_values
+
 end
 end VeriTile.Bench.TileLang.Examples.Families.Bindings
