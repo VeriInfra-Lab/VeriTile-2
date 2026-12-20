@@ -34,8 +34,12 @@ class PlacementTests(unittest.TestCase):
     def test_no_vacuous_pass(self):
         with self.assertRaisesRegex(ValueError, "fixture roster"):
             placement.check("", {})
-        with self.assertRaisesRegex(ValueError, "unregistered"):
-            placement.check(self.text, {"another.py": "for i in T.Persistent ([5], 2, bx): pass"})
+
+    def test_unregistered_calls(self):
+        for name in ("T.Persistent", "tl.Persistent", "tilelang.language.Persistent", "Persistent"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "unregistered"):
+                placement.check(self.text, {"another.py": f"for i in {name} ([5], 2, bx): pass"})
+        self.assertEqual(placement.check(self.text, {"another.py": "NotPersistent()"}), 2)
 
 
 if __name__ == "__main__":

@@ -58,8 +58,8 @@ def check_program(source, label):
 
 def check(text, tracked):
     for path, source in tracked.items():
-        if re.search(r"\bT\s*\.\s*Persistent\s*\(", source):
-            raise ValueError(f"{path}: unregistered T.Persistent source, extend the placement roster")
+        if re.search(r"\bPersistent\s*\(", source):
+            raise ValueError(f"{path}: unregistered Persistent source, extend the placement roster")
     names = set()
     pattern = r"^(?:private\s+)?def\s+(\w+)\s*:\s*Program\s*:=\s*(tilelang \{.*?^\})"
     for match in re.finditer(pattern, text, re.M | re.S):
