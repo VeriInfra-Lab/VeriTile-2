@@ -133,7 +133,9 @@ private theorem raw_race (w : CellWrites) (mem : DistState) (hn : 2 ≤ n) (hw :
       simp [d,c,b,a,s,l,issued,opened,token,o,submit,Machine.trace,Launch.initial,Occurrence.event?,h])
   exact ⟨_,_,.cons sa (.cons ab (.cons bc (.cons cd (.cons de (.nil _))))),prefixRace (last := last.val) l hw⟩
 
-/-- UNSIGNED (#1735). The original dispatch has a data race in the model.
+/-- Signed (#1735, owner list 62 item 5, 2026-12-20; FrozenStatements row 445).
+A reachable finite prefix of the original dispatch has a data race in the model;
+this does not say that every execution races.
 At the original host bound, rank zero's last CTA delivers a self-copy.
 CTA zero then snapshots the same cell for rank one.
 These consecutive accesses to payload cell zero have no happens-before edge. -/
