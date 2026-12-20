@@ -91,14 +91,14 @@ class LedgerSummary(unittest.TestCase):
 
     def test_wrong_and_missing_total_row_fail(self):
         text = LEDGER.read_text()
-        total = '| Total | 59 | 21 | 16 | 8 | 5 | 2 | 7 |'
+        total = '| Total | 59 | 21 | 17 | 8 | 5 | 2 | 6 |'
         self.assertIn(total, text)
-        wrong_rows = text.replace(total, '| Total | 58 | 21 | 16 | 8 | 5 | 2 | 7 |', 1)
+        wrong_rows = text.replace(total, '| Total | 58 | 21 | 17 | 8 | 5 | 2 | 6 |', 1)
         errors = check_summary(wrong_rows)
         self.assertTrue(any("Summary 'Total' Rows: states 58, group sections sum to 59" in e for e in errors))
         self.assertTrue(any("Summary 'Total': value columns sum to 59, but Rows states 58" in e for e in errors))
 
-        wrong_col = text.replace(total, '| Total | 59 | 20 | 16 | 8 | 5 | 2 | 7 |', 1)
+        wrong_col = text.replace(total, '| Total | 59 | 20 | 17 | 8 | 5 | 2 | 6 |', 1)
         errors = check_summary(wrong_col)
         self.assertTrue(any("Summary 'Total' `provable as written`: states 20, group sections sum to 21" in e
                             for e in errors))
