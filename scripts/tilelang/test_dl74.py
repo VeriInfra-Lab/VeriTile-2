@@ -35,6 +35,7 @@ def emit(root, key, record):
 class Correspondence(unittest.TestCase):
     def test_requests(self):
         check.check_sources()
+        self.assertEqual(check.load_expected("tilescale-retry"), check.load_expected("tilescale"))
         for suite, (env, _) in check.REQUESTS.items():
             with self.subTest(suite=suite), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -107,18 +108,48 @@ class Correspondence(unittest.TestCase):
             def __init__(self, tag, extent):
                 self.node, self.value = Node(thread_tag=tag), extent
 
+        # TileScale 71e71457 language/utils.py:12-27 wraps copy operands.
+        # Post-order visits the region itself before the enclosing tile op.
+        def visit(body, f):
+            for node in body:
+                if isinstance(node, Call):
+                    visit(node.args, f)
+                f(node)
+
         tir = Node(Call=Call, BufferRegion=Region, BufferLoad=Region, AttrStmt=Attr,
                    For=(), SBlock=(), IfThenElse=(), BufferStore=(),
-                   stmt_functor=Node(post_order_visit=lambda body, f: [f(n) for n in body]))
+                   stmt_functor=Node(post_order_visit=visit))
         src, acc = Region("mcast_buf", "global"), Region("acc", "local.fragment")
-        shard = Call("tl.region", Region("shard", "shared.dyn"))
-        prim = Node(params=[0], buffer_map={0: Node(name="mcast_buf", dtype="bfloat16", shape=[8192])},
-                    body=[Call("tl.get_rank"), Call("tl.tileop.multimem", src, acc, 0, 0),
-                          Call("tl.tileop.copy", acc, shard), Call("tirx.tvm_storage_sync", Node(value="shared")),
-                          Call("tl.tileop.tma_copy", shard, src), Call("tl.tma_store_wait", 0, False),
-                          Attr("threadIdx.x", 128), Attr("blockIdx.x", 4)])
-        want = check.load_expected("tilescale")["two_shot_tma_copy"]["structure"]
+        shard, result = Region("shard", "shared.dyn"), Region("result", "global")
+        load = Call("tl.tileop.multimem", src, acc, 0, 0)
+
+        def transfer(op, a, b):
+            return Call(op, Call("tl.tileop.region", a, 1, 1024),
+                        Call("tl.tileop.region", b, 2, 1024))
+
+        # example_multimem_allreduce.py:48-61 and 101-122. The failed exports
+        # in #2377 left no PrimFuncs, so reconstruct the two call layouts.
+        prim = Node(params=[0, 1], buffer_map={
+            0: Node(name="mcast_buf", dtype="bfloat16", shape=[8192]),
+            1: Node(name="result", dtype="bfloat16", shape=[8192])},
+            body=[load, transfer("tl.tileop.copy", acc, result),
+                  Attr("threadIdx.x", 128), Attr("blockIdx.x", 8)])
+        expected = check.load_expected("tilescale")
+        want = expected["one_shot"]["structure"]
         self.assertEqual(check.observe(prim, tir), want)
+        prim.body[1] = transfer("tl.tileop.copy", result, acc)
+        self.assertNotEqual(check.observe(prim, tir)["events"], want["events"])
+
+        prim.params = [0]
+        prim.body = [Call("tl.get_rank"), load, transfer("tl.tileop.copy", acc, shard),
+                     Call("tirx.tvm_storage_sync", Node(value="shared")),
+                     transfer("tl.tileop.tma_copy", shard, src), Call("tl.tma_store_wait", 0, False),
+                     Attr("threadIdx.x", 128), Attr("blockIdx.x", 4)]
+        want = expected["two_shot_tma_copy"]["structure"]
+        self.assertEqual(check.observe(prim, tir), want)
+        prim.body[4] = transfer("tl.tileop.tma_copy", acc, src)
+        self.assertNotEqual(check.observe(prim, tir)["events"], want["events"])
+        prim.body[4] = transfer("tl.tileop.tma_copy", shard, src)
         prim.body[1] = Call("tl.tileop.multimem", src, acc, 0, 2)
         self.assertNotEqual(check.observe(prim, tir), want)
 

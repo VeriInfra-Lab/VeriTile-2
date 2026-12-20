@@ -11,12 +11,14 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 BATCHES = ROOT / "experiments/interp_gpu/batches"
 CAPACITY = 16384
+REGION_OPS = ("tl.region", "tl.tileop.region")
 PHASE = "frontend.get_tir/pre-LowerTileOp"
 PINS = {"tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
         "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b"}
 # Protocol §5 environments and batch IDs. Never change a reviewed request in place.
 REQUESTS = {"tilelang": ("tilelang", "tilelang-tir-001"),
             "tilescale": ("tilescale", "tilescale-tir-001"),
+            "tilescale-retry": ("tilescale", "tilescale-tir-002"),
             "tilelang-bwd": ("tilelang", "tilelang-tir-002")}
 BACKWARD = "bench/nanogpt/linear/tilelang/Backward/kernels.py"
 BACKWARD_SHA256 = "fa5ce9c4f1a3e723849909663b678fbd416600d9b72cce059aa0367915cde692"
@@ -44,7 +46,7 @@ def cases(suite):
             "linear_bias": (LINEAR, "linear_forward_bias", dict(linear, num_stages=3)),
             "linear_rs": (LINEAR, "linear_forward_rs_nobias", linear),
         }
-    if suite == "tilescale":
+    if suite in ("tilescale", "tilescale-retry"):
         dims = dict(N=8192, block_N=1024, threads=128)
         return {key: (DDP, f"multimem_allreduce_{key}_kernel",
                       dims if key == "one_shot" else dict(dims, num_ranks=2))
@@ -67,7 +69,7 @@ def observe(prim, tir):
     guards = exp2 = 0
 
     def operand(arg):
-        if isinstance(arg, tir.Call) and arg.op.name == "tl.region":
+        if isinstance(arg, tir.Call) and str(arg.op.name) in REGION_OPS:
             arg = arg.args[0]
         if not isinstance(arg, (tir.BufferLoad, tir.BufferRegion)):
             raise ValueError(f"unexpected region {arg}")
@@ -91,6 +93,10 @@ def observe(prim, tir):
         if not isinstance(node, tir.Call):
             return
         op, a = str(node.op.name), node.args
+        # Both region spellings describe operands, not standalone events.
+        # The enclosing operation records the underlying buffer and its scope.
+        if op in REGION_OPS:
+            return
         if op == "tirx.exp2":
             exp2 += 1
         elif op == "tl.get_rank":
@@ -153,7 +159,8 @@ def run(inputs, outputs, launch):
 def request(suite):
     env, batch_id = REQUESTS[suite]
     extra = {} if env == suite else {"suite": suite}
-    return dict(protocol=1, batch_id=batch_id, mode="compare", supersedes=None,
+    previous = REQUESTS["tilescale"][1] if suite == "tilescale-retry" else None
+    return dict(protocol=1, batch_id=batch_id, mode="compare", supersedes=previous,
                 requires=dict(sm=90, nodes=1, gpus=1, env=env), timeout_s=300,
                 tests=[dict(id=key, frontend=env, entry="scripts/tilelang/check_dl74.py::run",
                             launch=dict(env=env, case=key, **extra), inputs=[], reference=dict(kind="none"),
