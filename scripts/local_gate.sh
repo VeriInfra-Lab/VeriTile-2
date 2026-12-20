@@ -788,7 +788,8 @@ else
            "lake env lean tests/lean/TileLangGemm.lean"
            "lake env lean tests/lean/TileLangGemmSupportSm90.lean"
            "lake env lean tests/lean/InterpSymbolic.lean"
-           "python3 -B scripts/eval/reuse_rate.py --check-lean")
+           "python3 -B scripts/eval/reuse_rate.py --check-lean"
+           "python3 -B scripts/equiv/make_speedup_table.py --check")
   for command in "${readers[@]}"; do
     commands+=("$command"); pooled["$command"]=lean
   done
