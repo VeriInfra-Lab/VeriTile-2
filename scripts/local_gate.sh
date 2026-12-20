@@ -459,7 +459,7 @@ else
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
              "lake build tests.lean.dist.StepCommDelivery"
              "lake build tests.lean.dist.StepCommSim"
-             "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.dist.CanonicalRefutations tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
+             "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.dist.CanonicalRefutations tests.lean.dist.UnobservedRMWDet tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
              "lake build tests.lean.Dist.Reduction"
              "lake build tests.lean.dist.ReductionOrderPrototype"
              "lake build tests.lean.Dist.Protocol.AtomicAccumulate"
