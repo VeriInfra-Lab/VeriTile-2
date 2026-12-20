@@ -1,0 +1,130 @@
+{
+  "distinct": {
+    "rank0/G": {
+      "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d": 5
+    },
+    "rank0/Ready": {
+      "14da8985068dfb2dee78eb42cb52496314f71d501b104ef45658bab71276fdb6": 5
+    },
+    "rank0/Y": {
+      "899fc3bae85858ccdce3914bcbeaef3c615198eb748f8021a9a685126642d691": 5
+    },
+    "rank1/G": {
+      "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d": 5
+    },
+    "rank1/Ready": {
+      "b7a0de23be261f2e7e98a24e09c44e24f726645d78f1c0f101be1e99c028ae64": 5
+    },
+    "rank1/Y": {
+      "4781d949d8c80902427c6ad6ff7d7a634125bc506901c1aff0ea733b9f0bd9ad": 5
+    }
+  },
+  "inputs": {},
+  "launcher": "tilescale",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 5,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/G": "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d",
+        "rank0/Ready": "14da8985068dfb2dee78eb42cb52496314f71d501b104ef45658bab71276fdb6",
+        "rank0/Y": "899fc3bae85858ccdce3914bcbeaef3c615198eb748f8021a9a685126642d691",
+        "rank1/G": "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d",
+        "rank1/Ready": "b7a0de23be261f2e7e98a24e09c44e24f726645d78f1c0f101be1e99c028ae64",
+        "rank1/Y": "4781d949d8c80902427c6ad6ff7d7a634125bc506901c1aff0ea733b9f0bd9ad"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 11.987
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/G": "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d",
+        "rank0/Ready": "14da8985068dfb2dee78eb42cb52496314f71d501b104ef45658bab71276fdb6",
+        "rank0/Y": "899fc3bae85858ccdce3914bcbeaef3c615198eb748f8021a9a685126642d691",
+        "rank1/G": "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d",
+        "rank1/Ready": "b7a0de23be261f2e7e98a24e09c44e24f726645d78f1c0f101be1e99c028ae64",
+        "rank1/Y": "4781d949d8c80902427c6ad6ff7d7a634125bc506901c1aff0ea733b9f0bd9ad"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.531
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/G": "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d",
+        "rank0/Ready": "14da8985068dfb2dee78eb42cb52496314f71d501b104ef45658bab71276fdb6",
+        "rank0/Y": "899fc3bae85858ccdce3914bcbeaef3c615198eb748f8021a9a685126642d691",
+        "rank1/G": "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d",
+        "rank1/Ready": "b7a0de23be261f2e7e98a24e09c44e24f726645d78f1c0f101be1e99c028ae64",
+        "rank1/Y": "4781d949d8c80902427c6ad6ff7d7a634125bc506901c1aff0ea733b9f0bd9ad"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.781
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/G": "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d",
+        "rank0/Ready": "14da8985068dfb2dee78eb42cb52496314f71d501b104ef45658bab71276fdb6",
+        "rank0/Y": "899fc3bae85858ccdce3914bcbeaef3c615198eb748f8021a9a685126642d691",
+        "rank1/G": "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d",
+        "rank1/Ready": "b7a0de23be261f2e7e98a24e09c44e24f726645d78f1c0f101be1e99c028ae64",
+        "rank1/Y": "4781d949d8c80902427c6ad6ff7d7a634125bc506901c1aff0ea733b9f0bd9ad"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.532
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/G": "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d",
+        "rank0/Ready": "14da8985068dfb2dee78eb42cb52496314f71d501b104ef45658bab71276fdb6",
+        "rank0/Y": "899fc3bae85858ccdce3914bcbeaef3c615198eb748f8021a9a685126642d691",
+        "rank1/G": "e5d856a157b81ea2c8abfe346c281bb3fc29904d2aee5691fe748bee5fd6ed7d",
+        "rank1/Ready": "b7a0de23be261f2e7e98a24e09c44e24f726645d78f1c0f101be1e99c028ae64",
+        "rank1/Y": "4781d949d8c80902427c6ad6ff7d7a634125bc506901c1aff0ea733b9f0bd9ad"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.632
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 46.463
+}

@@ -1,0 +1,37 @@
+== repeat 0 ==
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+[14:46:23] /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/src/transform/verify_parallel_loop.cc:73: Warning: Data race detected: `Y(token,)`is written by multiple threads in loop (expert,), Example:
+  G[token, 0] = 0
+  G[token, 1] = 0
+  W[expert, 0] = 0
+  W[expert, 1] = 0
+  W[expert_OTHER_, 0] = 0
+  W[expert_OTHER_, 1] = 0
+  expert = 0
+  expert_OTHER_ = 1
+  tid = 0
+  token = 0
+If you believe this is a false positive, pass `PassKey.TL_DISABLE_DATA_RACE_CHECK` to pass key to disable this check.
+== repeat 1 ==
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+== repeat 2 ==
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+== repeat 3 ==
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+== repeat 4 ==
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
