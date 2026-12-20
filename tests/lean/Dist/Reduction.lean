@@ -185,4 +185,28 @@ theorem canonical_postcondition_fails :
 
 end FetchAdd
 
+/-! #54 option (b), for review only. No assertion of determinacy.
+For a sound launch the only multi-event group is a CAS. Ignore its entire
+result vector, as well as the result of every singleton update or word ADD.
+We require independence for all continuations, even at unreachable PCs.
+This concerns the returned value only. It does not constrain the cell
+transformation itself or prohibit later loads of the same cell. -/
+namespace UnobservedCandidate
+
+def IgnoresRMW {P : Type} (l : Launch P) : Prop :=
+  ∀ a pc s h t k, (l.program a).next pc s = .emitGroup h t k →
+    (t ≠ [] ∨ (∃ p m, h.event = .access .update p m) ∨
+      (∃ p n m, h.event = .bump ⟨.word p, .add, n, m⟩)) →
+    ∀ xs ys, k xs = k ys
+
+/-- UNSIGNED statement only. Even a constant exchange can be an acquire/release
+update. Two such updates with different constants need not commute. -/
+def Claim : Prop :=
+  ∀ {P : Type} {l : Launch P} {s : DistState} {canonical sched : Schedule}
+    {reference final : Config P}, SoundLaunch l → DetRaceFree l s → IgnoresRMW l →
+    Run l (l.initial s) canonical reference → Complete reference →
+    Run l (l.initial s) sched final → Complete final → final.mem = reference.mem
+
+end UnobservedCandidate
+
 end VeriTile.Tests.Reduction
