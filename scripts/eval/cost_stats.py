@@ -463,6 +463,14 @@ def collect_gpu_vs_verifier(root: Path) -> dict:
         (body for _, h, body in v3_tables if h[:2] == ["Pair", "GPU agreement (3 cases)"]),
         None,
     )
+    v3_batch_i_body = next(
+        (
+            body
+            for _, h, body in v3_tables
+            if h[:5] == ["Family", "Batch manifest", "Report", "Judge", "GPU bundle status"]
+        ),
+        None,
+    )
     if v3_summary_body is None or v3_agree_body is None:
         raise ValueError("bench/equiv/speedup/results.md is missing expected V3 tables")
 
@@ -474,20 +482,50 @@ def collect_gpu_vs_verifier(root: Path) -> dict:
         }
         for row in v3_agree_body
     }
+    batch_i_by_id = (
+        {
+            _strip_md_links(row[1]).strip("`"): {
+                "family": _strip_md_links(row[0]),
+                "gpu_bundle_status": _strip_md_links(row[4]),
+            }
+            for row in v3_batch_i_body
+        }
+        if v3_batch_i_body is not None
+        else {}
+    )
     v3_pairs = []
     for row in v3_summary_body:
         pair_id = _strip_md_links(row[0])
+        theorems = [
+            _strip_md_links(part).strip().strip("`")
+            for part in _split_top_level_semicolons(row[1])
+            if part.strip()
+        ]
+        medians_ms = _strip_md_links(row[3])
+        is_pending = medians_ms.lower() == "pending gpu run"
         extra = agree_by_pair.get(pair_id, {})
+        bt_m = re.search(r"`([^`]+)`", pair_id)
+        batch_id = bt_m.group(1) if bt_m else ""
+        batch_meta = batch_i_by_id.get(batch_id, {})
+        gpu_agreement = (
+            extra.get("gpu_agreement")
+            or batch_meta.get("gpu_bundle_status")
+            or ("pending GPU run" if is_pending else "")
+        )
+        interp_reference = extra.get("interp_reference") or ("—" if is_pending else "")
+        timing_batch = extra.get("timing_batch") or (batch_id if batch_meta else "")
         v3_pairs.append(
             {
                 "pair": pair_id,
-                "theorem": _strip_md_links(row[1]).strip("`"),
+                "status": "pending" if is_pending else "measured",
+                "theorem": "; ".join(theorems),
+                "theorems": theorems,
                 "assumptions": _strip_md_links(row[2]),
-                "medians_ms": _strip_md_links(row[3]),
+                "medians_ms": medians_ms,
                 "speedup": _strip_md_links(row[4]),
-                "gpu_agreement": extra.get("gpu_agreement", ""),
-                "interp_reference": extra.get("interp_reference", ""),
-                "timing_batch": extra.get("timing_batch", ""),
+                "gpu_agreement": gpu_agreement,
+                "interp_reference": interp_reference,
+                "timing_batch": timing_batch,
             }
         )
 
@@ -495,6 +533,8 @@ def collect_gpu_vs_verifier(root: Path) -> dict:
     batches_dir = root / "experiments/interp_gpu/batches"
     reports_dir = root / "experiments/interp_gpu/reports"
     batch_modes: Counter[str] = Counter()
+    manifest_mode_by_name: dict[str, str] = {}
+    superseded_refs: set[str] = set()
     batch_names: set[str] = set()
     if (root / ".git").exists():
         raw_batches = subprocess.check_output(
@@ -531,9 +571,31 @@ def collect_gpu_vs_verifier(root: Path) -> dict:
         bj = batches_dir / bname / "batch.json"
         if bj.is_file():
             data = json.loads(bj.read_text(encoding="utf-8"))
-            batch_modes[str(data.get("mode", "unspecified"))] += 1
+            mode_str = str(data.get("mode", "unspecified"))
+            batch_modes[mode_str] += 1
+            manifest_mode_by_name[bname] = mode_str
+            sup = data.get("supersedes")
+            if isinstance(sup, str) and sup.strip():
+                superseded_refs.add(sup.strip())
+            elif isinstance(sup, list):
+                for item in sup:
+                    if isinstance(item, str) and item.strip():
+                        superseded_refs.add(item.strip())
         else:
             batch_modes["no_batch_json"] += 1
+
+    superseded_batches = sorted(superseded_refs & set(manifest_mode_by_name))
+    superseded_set = set(superseded_batches)
+    active_modes: Counter[str] = Counter()
+    superseded_modes: Counter[str] = Counter()
+    for bname, mode_str in manifest_mode_by_name.items():
+        if bname in superseded_set:
+            superseded_modes[mode_str] += 1
+        else:
+            active_modes[mode_str] += 1
+
+    measured_pair_count = sum(1 for p in v3_pairs if p["status"] == "measured")
+    pending_pair_count = sum(1 for p in v3_pairs if p["status"] == "pending")
 
     return {
         "seq_full_001": {
@@ -543,11 +605,20 @@ def collect_gpu_vs_verifier(root: Path) -> dict:
         },
         "v3_speedup": {
             "pair_count": len(v3_pairs),
+            "measured_pair_count": measured_pair_count,
+            "pending_pair_count": pending_pair_count,
             "pairs": v3_pairs,
         },
         "gpu_inventory": {
             "batch_count": len(batch_names),
             "batches_by_mode": dict(sorted(batch_modes.items())),
+            "batch_manifest_count": len(manifest_mode_by_name),
+            "non_manifest_dir_count": len(batch_names) - len(manifest_mode_by_name),
+            "active_batch_manifest_count": len(manifest_mode_by_name) - len(superseded_batches),
+            "superseded_batch_manifest_count": len(superseded_batches),
+            "active_batches_by_mode": dict(sorted(active_modes.items())),
+            "superseded_batches_by_mode": dict(sorted(superseded_modes.items())),
+            "superseded_batches": superseded_batches,
             "report_count": len(report_files),
         },
     }
@@ -1046,27 +1117,55 @@ def render_markdown(data: dict) -> str:
     )
 
     # Table 3b: V3 equivalence & paired timing.
+    v3_info = gpu["v3_speedup"]
+    if v3_info["pending_pair_count"] > 0:
+        v3_scope_text = (
+            f"{_fmt_int(v3_info['measured_pair_count'])} measured V3 pairs; "
+            f"{_fmt_int(v3_info['pending_pair_count'])} Batch I rows pending GPU run"
+        )
+    else:
+        v3_scope_text = f"{_fmt_int(v3_info['measured_pair_count'])} measured pairs"
     out.extend(
         [
             "",
             "### 3b. V3 equivalence pairs and paired H800 timing",
             "",
             "Parsed from [`bench/equiv/speedup/results.md`](../../bench/equiv/speedup/results.md) "
-            f"({_fmt_int(gpu['v3_speedup']['pair_count'])} measured pairs). "
+            f"({v3_scope_text}). "
             "Speedup ratios remain withheld pending owner sign-off on #258.",
             "",
             "| Pair | Equivalence theorem | Assumptions | GPU agreement | Interpreter ref | Original / candidate median (ms) | Speedup |",
             "| --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
-    for p in gpu["v3_speedup"]["pairs"]:
+    for p in v3_info["pairs"]:
+        thm_cell = "; ".join(f"`{t}`" for t in p["theorems"])
         out.append(
-            f"| {p['pair']} | `{p['theorem']}` | {p['assumptions']} | {p['gpu_agreement']} "
+            f"| {p['pair']} | {thm_cell} | {p['assumptions']} | {p['gpu_agreement']} "
             f"| {p['interp_reference']} | {p['medians_ms']} | {p['speedup']} |"
         )
 
     # Table 3c: Tracked GPU batches & reports census.
     inv = gpu["gpu_inventory"]
+    active_mode_str = ", ".join(
+        f"`{k}`: {_fmt_int(v)}" for k, v in inv["active_batches_by_mode"].items()
+    )
+    if inv["superseded_batch_manifest_count"] > 0:
+        sup_mode_str = ", ".join(
+            f"`{k}`: {_fmt_int(v)}" for k, v in inv["superseded_batches_by_mode"].items()
+        )
+        sup_line = (
+            f"- **Active vs. superseded `batch.json` manifests (via `supersedes`):** "
+            f"{_fmt_int(inv['active_batch_manifest_count'])} active ({active_mode_str}); "
+            f"{_fmt_int(inv['superseded_batch_manifest_count'])} superseded ({sup_mode_str})."
+        )
+    else:
+        sup_line = (
+            f"- **Active vs. superseded `batch.json` manifests (via `supersedes`):** "
+            f"{_fmt_int(inv['active_batch_manifest_count'])} active"
+            + (f" ({active_mode_str})" if active_mode_str else "")
+            + "; 0 superseded."
+        )
     out.extend(
         [
             "",
@@ -1076,6 +1175,7 @@ def render_markdown(data: dict) -> str:
             f"{_fmt_int(inv['batch_count'])} ("
             + ", ".join(f"`{k}`: {_fmt_int(v)}" for k, v in inv["batches_by_mode"].items())
             + ").",
+            sup_line,
             f"- **Tracked GPU Markdown reports (`experiments/interp_gpu/reports/`):** "
             f"{_fmt_int(inv['report_count'])}.",
             "",
@@ -1164,16 +1264,38 @@ def render_markdown(data: dict) -> str:
             f"Status: `{pr['status']}` (`{pr['reuse_file']}` is not present in this snapshot)."
         )
 
-    out.extend(
-        [
-            "",
-            "### 4c. Equivalence and cross-frontend bridge packages (`bench/equiv/`)",
-            "",
-            "| Package | Kind | `.lean` files | Code lines | Theorems/lemmas | Defs/abbrevs/structs/inductives/classes |",
-            "| --- | --- | ---: | ---: | ---: | ---: |",
-        ]
-    )
     eq_pkgs = reu["equiv_packages"]
+    extra_eq_pkgs = [p for p in eq_pkgs if not p["path"].startswith("bench/equiv/")]
+    in_equiv_pkgs = [p for p in eq_pkgs if p["path"].startswith("bench/equiv/")]
+    if extra_eq_pkgs:
+        extra_paths = ", ".join(f"`{p['path']}/`" for p in extra_eq_pkgs)
+        extra_pkg_word = "package" if len(extra_eq_pkgs) == 1 else "packages"
+        extra_pronoun = "its" if len(extra_eq_pkgs) == 1 else "their"
+        out.extend(
+            [
+                "",
+                f"### 4c. Equivalence and cross-frontend bridge packages (`bench/equiv/`, {extra_paths})",
+                "",
+                f"Includes {_fmt_int(len(in_equiv_pkgs))} packages under `bench/equiv/` "
+                f"({_fmt_int(sum(p['files'] for p in in_equiv_pkgs))} files) and "
+                f"{_fmt_int(len(extra_eq_pkgs))} cross-frontend {extra_pkg_word} outside `bench/equiv/` "
+                f"({extra_paths}: {_fmt_int(sum(p['files'] for p in extra_eq_pkgs))} files, "
+                f"counted under {extra_pronoun} path-prefix area in Section 5).",
+                "",
+                "| Package | Kind | `.lean` files | Code lines | Theorems/lemmas | Defs/abbrevs/structs/inductives/classes |",
+                "| --- | --- | ---: | ---: | ---: | ---: |",
+            ]
+        )
+    else:
+        out.extend(
+            [
+                "",
+                "### 4c. Equivalence and cross-frontend bridge packages (`bench/equiv/`)",
+                "",
+                "| Package | Kind | `.lean` files | Code lines | Theorems/lemmas | Defs/abbrevs/structs/inductives/classes |",
+                "| --- | --- | ---: | ---: | ---: | ---: |",
+            ]
+        )
     for pkg in eq_pkgs:
         out.append(
             f"| `{pkg['name']}` | {pkg['kind']} | {_fmt_int(pkg['files'])} "
