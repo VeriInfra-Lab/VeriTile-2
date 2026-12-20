@@ -681,6 +681,7 @@ else
   commands+=("lake build TileScaleGemmReduceScatterProof")
   commands+=("lake build EquivOverlap")
   commands+=("lake build NanoGPTEquivBatch2")
+  commands+=("lake build tests.lean.Dist.CrossFrontendPair")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
