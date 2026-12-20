@@ -54,18 +54,19 @@ private def opReadFreeBool : Op d sh → Bool
   | .add _ _ a b | .sub _ _ a b | .mul _ _ a b | .div _ _ a b | .floorDiv _ _ a b
   | .mod _ _ a b | .lt _ _ a b | .le _ _ a b | .eq _ _ a b | .gt _ _ a b
   | .ge _ _ a b | .ne _ _ a b | .boolAnd _ a b | .boolOr _ a b
-  | .ptrAdd _ a b | .ptrSub _ a b => opReadFreeBool a && opReadFreeBool b
+  | .ptrAdd _ a b | .ptrSub _ a b
+  | .natRequire a b | .intRequire a b => opReadFreeBool a && opReadFreeBool b
   | .where c a b | .ite c a b => opReadFreeBool c && opReadFreeBool a && opReadFreeBool b
   | .philox4x32 _ _ _ _ _ _ _ _ | .uniform32 _ | .rand _ _ _ | .randTensor _ _ _
   | .negFloat _ _ | .absFloat _ _ | .floatToInt _ _ _ _ | .floatToNat _ _ _ _
   | .decodeFloat8E5 _ _ | .divRN _ _ _ | .bitAnd _ _ _ | .bitOr _ _ _ | .bitXor _ _ _
   | .shiftLeft _ _ _ | .shiftRight _ _ _ | .exp _ | .libdeviceExp _ | .libdeviceLog _
   | .libdeviceExpm1 _ | .libdeviceTanh _ | .libdeviceLog1p _ | .exp2 _ | .log _ | .log2 _
-  | .sigmoid _ | .sqrt _ | .rsqrt _ | .libdeviceRsqrt _ | .tanh _ | .sin _ | .cos _
+  | .sigmoid _ | .sqrt _ | .sqrtRN _ | .rsqrt _ | .libdeviceRsqrt _ | .tanh _ | .sin _ | .cos _
   | .tan _ | .atan _ | .cosh _ | .sinh _ | .erf _ | .minPosInf _ | .max2 _ _ _
   | .maximumFloat _ _ _ _ | .minimumFloat _ _ _ _ | .pow _ _ _ | .libdevicePowi _ _ _
   | .reduceMin _ _ _ | .reduceMax _ _ _ | .reduceMaxNat _ _ _ | .reduceMaxInt _ _ _
-  | .reduceSum _ _ _ | .reduceSumBool _ _ _ | .reduceSumTyped _ _ _ _
+  | .reduceSum _ _ _ | .reduceSumInt _ _ _ | .reduceSumBool _ _ _ | .reduceSumTyped _ _ _ _
   | .reduceMaxTyped _ _ _ _ | .scan _ _ _ _ | .argMax _ _ | .argMaxInt _ _
   | .argMaxTyped _ _ _ _ | .indexedMaxValue _ _ _ | .argMin _ _ | .sort _ _
   | .dot _ _ _ | .dotAcc _ _ _ _ _ _ _ | .dotTyped _ _ _ _ _ _ | .dotInt _ _ _
@@ -93,7 +94,8 @@ private theorem opReads_empty_of_bool :
   | _, _, .lt _ _ a b, h, s | _, _, .le _ _ a b, h, s | _, _, .eq _ _ a b, h, s
   | _, _, .gt _ _ a b, h, s | _, _, .ge _ _ a b, h, s | _, _, .ne _ _ a b, h, s
   | _, _, .boolAnd _ a b, h, s | _, _, .boolOr _ a b, h, s
-  | _, _, .ptrAdd _ a b, h, s | _, _, .ptrSub _ a b, h, s => by
+  | _, _, .ptrAdd _ a b, h, s | _, _, .ptrSub _ a b, h, s
+  | _, _, .natRequire a b, h, s | _, _, .intRequire a b, h, s => by
     have ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
     simp only [opReads, opReads_empty_of_bool a ha s, opReads_empty_of_bool b hb s, Set.union_empty]
   | _, _, .where c a b, h, s | _, _, .ite c a b, h, s => by
@@ -111,7 +113,7 @@ private theorem opReads_empty_of_bool :
   | _, _, .exp _, h, _ | _, _, .libdeviceExp _, h, _ | _, _, .libdeviceLog _, h, _
   | _, _, .libdeviceExpm1 _, h, _ | _, _, .libdeviceTanh _, h, _ | _, _, .libdeviceLog1p _, h, _
   | _, _, .exp2 _, h, _ | _, _, .log _, h, _ | _, _, .log2 _, h, _
-  | _, _, .sigmoid _, h, _ | _, _, .sqrt _, h, _ | _, _, .rsqrt _, h, _
+  | _, _, .sigmoid _, h, _ | _, _, .sqrt _, h, _ | _, _, .sqrtRN _, h, _ | _, _, .rsqrt _, h, _
   | _, _, .libdeviceRsqrt _, h, _ | _, _, .tanh _, h, _ | _, _, .sin _, h, _
   | _, _, .cos _, h, _ | _, _, .tan _, h, _ | _, _, .atan _, h, _
   | _, _, .cosh _, h, _ | _, _, .sinh _, h, _ | _, _, .erf _, h, _
@@ -120,7 +122,7 @@ private theorem opReads_empty_of_bool :
   | _, _, .pow _ _ _, h, _ | _, _, .libdevicePowi _ _ _, h, _
   | _, _, .reduceMin _ _ _, h, _ | _, _, .reduceMax _ _ _, h, _
   | _, _, .reduceMaxNat _ _ _, h, _ | _, _, .reduceMaxInt _ _ _, h, _
-  | _, _, .reduceSum _ _ _, h, _ | _, _, .reduceSumBool _ _ _, h, _
+  | _, _, .reduceSum _ _ _, h, _ | _, _, .reduceSumInt _ _ _, h, _ | _, _, .reduceSumBool _ _ _, h, _
   | _, _, .reduceSumTyped _ _ _ _, h, _ | _, _, .reduceMaxTyped _ _ _ _, h, _
   | _, _, .scan _ _ _ _, h, _ | _, _, .argMax _ _, h, _ | _, _, .argMaxInt _ _, h, _
   | _, _, .argMaxTyped _ _ _ _, h, _ | _, _, .indexedMaxValue _ _ _, h, _

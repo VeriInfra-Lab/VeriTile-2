@@ -63,7 +63,7 @@ run_cmd do
         self.assertIn("\n  add_assoc\n", output)
         self.assertIn("\n  add_zero\n", output)
 
-    def test_same_original_source_and_symbolic_dimensions_including_zero(self):
+    def test_same_original_source_and_positive_block_width(self):
         self.lean('''
 import bench.examples.RowWiseSum.RealCorrect
 import bench.examples.RowWiseSum.FPEquiv
@@ -73,12 +73,17 @@ open scoped VeriTile.Spec
 example (nCol B : Nat) :
     (RowWiseSum.rowWiseSumIO nCol B).kernel =
       (RowWiseSumFPEquiv.originalIO nCol B).kernel := rfl
-example (nCol B : Nat) (R : RowWiseSumFPEquiv.Rules) :
+example (nCol B : Nat) (hB : 0 < B) (R : RowWiseSumFPEquiv.Rules) :
     RowWiseSumFPEquiv.original nCol B ≡[R] RowWiseSumFPEquiv.reversed nCol B :=
-  RowWiseSumFPEquiv.rowwise_sum_equiv nCol B R
-example (nCol : Nat) (R : RowWiseSumFPEquiv.Rules) :
-    RowWiseSumFPEquiv.original nCol 0 ≡[R] RowWiseSumFPEquiv.reversed nCol 0 :=
-  RowWiseSumFPEquiv.rowwise_sum_equiv nCol 0 R
+  RowWiseSumFPEquiv.rowwise_sum_equiv nCol B hB R
+example (R : RowWiseSumFPEquiv.Rules) :
+    RowWiseSumFPEquiv.original 0 1 ≡[R] RowWiseSumFPEquiv.reversed 0 1 :=
+  RowWiseSumFPEquiv.rowwise_sum_equiv 0 1 (by decide) R
+example (nCol : Nat) (R : RowWiseSumFPEquiv.Rules) : True := by
+  fail_if_success
+    have _ : RowWiseSumFPEquiv.original nCol 0 ≡[R] RowWiseSumFPEquiv.reversed nCol 0 :=
+      RowWiseSumFPEquiv.rowwise_sum_equiv nCol 0 (by decide) R
+  trivial
 ''')
 
     def test_opaque_execution_premises_are_not_reported_as_no_atoms(self):

@@ -251,16 +251,21 @@ the surface's actual `boolAnd`/`lt`/`expandDim`/`arange`/`sub` Op shapes:
 `k_mask[e,j] = (j < N_CTX − start_n) ∧ (e < HEAD_ACTIVE)`. -/
 theorem kmask_eval (s : BlockState) (BD BN NC SN HA : Nat)
     (hoffs : s.regs .nat [BN] "offs_n" = some (Tile.vec (fun j : Fin BN => j.val)))
-    (hsn : s.regs .nat [] "start_n" = some (Tile.scalar SN)) :
+    (hsn : s.regs .nat [] "start_n" = some (Tile.scalar SN)) (hle : SN ≤ NC) :
     evalOp (Op.boolAnd Broadcast.nil.consR.consL
         (Op.lt .nat Broadcast.scalarR (Op.expandDim ⟨0, by simp⟩ (Op.ref .nat [BN] "offs_n"))
-          (Op.sub .nat Broadcast.nil (Op.constNat NC) (Op.ref .nat [] "start_n")))
+          (Op.natRequire (Op.ge .nat Broadcast.nil (Op.constNat NC) (Op.ref .nat [] "start_n"))
+            (Op.sub .nat Broadcast.nil (Op.constNat NC) (Op.ref .nat [] "start_n"))))
         (Op.expandDim ⟨1, by simp⟩ (Op.lt .nat Broadcast.scalarR (Op.arange BD) (Op.constNat HA)))) s
       = some ⟨fun idx : TileIndex [BD, BN] =>
           (decide (idx.2.1.val < NC - SN) && decide (idx.1.val < HA))⟩ := by
+  have hreq : evalOp (Op.natRequire (Op.ge .nat Broadcast.nil (Op.constNat NC) (Op.ref .nat [] "start_n"))
+      (Op.sub .nat Broadcast.nil (Op.constNat NC) (Op.ref .nat [] "start_n"))) s
+        = some (Tile.scalar (NC - SN)) := by
+    simp [evalOp, hsn, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.sub, hle]
   rw [evalOp_boolAnd]
   conv_lhs => rw [evalOp_lt]; arg 1; rw [evalOp_expandDim_zero_nat, hoffs]
-  simp only [Option.bind_eq_bind, Option.bind_some, evalOp_sub, evalOp_constNat, evalOp_ref, hsn]
+  simp only [Option.bind_eq_bind, Option.bind_some, hreq]
   conv_lhs => arg 1; unfold evalOp
   simp only [Option.bind_eq_bind, Option.bind_some, Option.pure_def, evalOp_lt, evalOp_arange,
     evalOp_constNat]
@@ -273,16 +278,21 @@ shape `[BLOCK_N, BLOCK_DMODEL]`): `v_mask[j,d] = (j < N_CTX − start_n) ∧ (d 
 The `v` analogue of `kmask_eval` (axes swapped: boundary on `offs_n` rows, head on cols). -/
 theorem vmask_eval (s : BlockState) (BN BD NC SN HA : Nat)
     (hoffs : s.regs .nat [BN] "offs_n" = some (Tile.vec (fun j : Fin BN => j.val)))
-    (hsn : s.regs .nat [] "start_n" = some (Tile.scalar SN)) :
+    (hsn : s.regs .nat [] "start_n" = some (Tile.scalar SN)) (hle : SN ≤ NC) :
     evalOp (Op.boolAnd (Broadcast.consR (Broadcast.consL Broadcast.nil))
         (Op.lt .nat Broadcast.scalarR (Op.expandDim ⟨1, by simp⟩ (Op.ref .nat [BN] "offs_n"))
-          (Op.sub .nat Broadcast.nil (Op.constNat NC) (Op.ref .nat [] "start_n")))
+          (Op.natRequire (Op.ge .nat Broadcast.nil (Op.constNat NC) (Op.ref .nat [] "start_n"))
+            (Op.sub .nat Broadcast.nil (Op.constNat NC) (Op.ref .nat [] "start_n"))))
         (Op.expandDim ⟨0, by simp⟩ (Op.lt .nat Broadcast.scalarR (Op.arange BD) (Op.constNat HA)))) s
       = some ⟨fun idx : TileIndex [BN, BD] =>
           (decide (idx.1.val < NC - SN) && decide (idx.2.1.val < HA))⟩ := by
+  have hreq : evalOp (Op.natRequire (Op.ge .nat Broadcast.nil (Op.constNat NC) (Op.ref .nat [] "start_n"))
+      (Op.sub .nat Broadcast.nil (Op.constNat NC) (Op.ref .nat [] "start_n"))) s
+        = some (Tile.scalar (NC - SN)) := by
+    simp [evalOp, hsn, TileShape.allIndices, Tile.cop, Tile.bop, ComparableDType.ge, NumericDType.sub, hle]
   rw [evalOp_boolAnd]
   conv_lhs => rw [evalOp_lt]; arg 1; rw [evalOp_expandDim_one_nat, hoffs]
-  simp only [Option.bind_eq_bind, Option.bind_some, evalOp_sub, evalOp_constNat, evalOp_ref, hsn]
+  simp only [Option.bind_eq_bind, Option.bind_some, hreq]
   conv_lhs => arg 1; unfold evalOp
   simp only [Option.bind_eq_bind, Option.bind_some, Option.pure_def, evalOp_lt, evalOp_arange,
     evalOp_constNat]
@@ -1471,7 +1481,8 @@ noncomputable def attnInvariant
 vectors. Steps to a state with all the register readbacks the pointer/load/init
 chunks need downstream. -/
 theorem preLoop_scalars (Q K V Q_scale K_scale Out : RegionName) (s : BlockState)
-    (stride_qz stride_qh Z H BLOCK_M BLOCK_N numKVBlocks HEAD_DIM BLOCK_DMODEL HEAD_ACTIVE STAGE : Nat) :
+    (stride_qz stride_qh Z H BLOCK_M BLOCK_N numKVBlocks HEAD_DIM BLOCK_DMODEL HEAD_ACTIVE STAGE : Nat)
+    (hH : H ≠ 0) (hHeadDim : HEAD_DIM ≠ 0) :
     ∃ s11, stepStmts ((attention_forward_triton_surface Q K V Q_scale K_scale Out
         stride_qz stride_qh HEAD_DIM 1 stride_qz stride_qh HEAD_DIM 1
         stride_qz stride_qh HEAD_DIM 1 stride_qz stride_qh HEAD_DIM 1
@@ -1494,12 +1505,12 @@ theorem preLoop_scalars (Q K V Q_scale K_scale Out : RegionName) (s : BlockState
         HEAD_ACTIVE STAGE).toAlgKernel.body.take 11)
       = [ Stmt.assign .nat [] "start_m" (Op.programId 0),
           Stmt.assign .nat [] "off_hz" (Op.programId 1),
-          Stmt.assign .nat [] "off_z" (Op.floorDiv .nat Broadcast.nil (Op.ref .nat [] "off_hz") (Op.constNat H)),
-          Stmt.assign .nat [] "off_h" (Op.mod .nat Broadcast.nil (Op.ref .nat [] "off_hz") (Op.constNat H)),
+          Stmt.assign .nat [] "off_z" (Op.floorDiv .nat Broadcast.nil (Op.ref .nat [] "off_hz") (Op.natRequire (Op.ne .nat Broadcast.nil (Op.constNat H) (Op.constNat 0)) (Op.constNat H))),
+          Stmt.assign .nat [] "off_h" (Op.mod .nat Broadcast.nil (Op.ref .nat [] "off_hz") (Op.natRequire (Op.ne .nat Broadcast.nil (Op.constNat H) (Op.constNat 0)) (Op.constNat H))),
           Stmt.assign .nat [] "qvk_offset" (Op.add .nat Broadcast.nil
               (Op.mul .nat Broadcast.nil (Op.ref .nat [] "off_z") (Op.constNat stride_qz))
               (Op.mul .nat Broadcast.nil (Op.ref .nat [] "off_h") (Op.constNat stride_qh))),
-          Stmt.assign .nat [] "vk_offset" (Op.floorDiv .nat Broadcast.nil (Op.ref .nat [] "qvk_offset") (Op.constNat HEAD_DIM)),
+          Stmt.assign .nat [] "vk_offset" (Op.floorDiv .nat Broadcast.nil (Op.ref .nat [] "qvk_offset") (Op.natRequire (Op.ne .nat Broadcast.nil (Op.constNat HEAD_DIM) (Op.constNat 0)) (Op.constNat HEAD_DIM))),
           Stmt.assign .nat [] "q_scale_offset" (Op.mul .nat Broadcast.nil (Op.ref .nat [] "off_hz")
               (Op.div .nat Broadcast.nil (Op.sub .nat Broadcast.nil
                 (Op.add .nat Broadcast.nil (Op.constNat (BLOCK_N * numKVBlocks)) (Op.constNat BLOCK_M)) (Op.constNat 1)) (Op.constNat BLOCK_M))),
@@ -1510,7 +1521,12 @@ theorem preLoop_scalars (Q K V Q_scale K_scale Out : RegionName) (s : BlockState
               (Op.mul .nat Broadcast.nil (Op.ref .nat [] "start_m") (Op.constNat BLOCK_M)) (Op.arange BLOCK_M)),
           Stmt.assign .nat [BLOCK_N] "offs_n" (Op.arange BLOCK_N),
           Stmt.assign .nat [BLOCK_DMODEL] "offs_k" (Op.arange BLOCK_DMODEL) ] from rfl]
-  simp [stepStmts, stepStmt, evalOp_floorDiv, evalOp_mod, Option.bind, BlockState.setReg,
+  have hreq (n : Nat) (hn : n ≠ 0) (t : BlockState) :
+      evalOp (Op.natRequire (Op.ne .nat Broadcast.nil (Op.constNat n) (Op.constNat 0)) (Op.constNat n)) t
+        = some (Tile.scalar n) := by
+    simp [evalOp, TileShape.allIndices, Tile.cop, ComparableDType.ne, hn]
+  simp [stepStmts, stepStmt, evalOp_floorDiv, evalOp_mod, Option.bind, BlockState.setReg, hreq _ hH,
+    hreq _ hHeadDim,
     Tile.bop, Tile.vec, NumericDType.add, NumericDType.mul, NumericDType.div, NumericDType.sub, cdiv]
 
 set_option maxHeartbeats 1000000 in
@@ -1520,6 +1536,7 @@ loop induction (`m_i = ⊥`, `l_i = 1`, `acc = 0`, `q`/`q_scale` loaded, pointer
 seeded). -/
 theorem preLoop (Q K V Q_scale K_scale Out : RegionName) (s : BlockState)
     (stride_qz stride_qh H BLOCK_M BLOCK_N numKVBlocks HEAD_DIM BLOCK_DMODEL HEAD_ACTIVE STAGE : Nat)
+    (hH : H ≠ 0) (hHeadDim : HEAD_DIM ≠ 0)
     (hundef : ∀ rg o, s.undef rg o = 0) :
     ∃ s', stepStmts ((attention_forward_triton_surface Q K V Q_scale K_scale Out
         stride_qz stride_qh HEAD_DIM 1 stride_qz stride_qh HEAD_DIM 1
@@ -1531,6 +1548,7 @@ theorem preLoop (Q K V Q_scale K_scale Out : RegionName) (s : BlockState)
   obtain ⟨s11, h11, hpids, hstart, hqvk, hqso, hkso, hm, hn, hk, huf, hmem⟩ :=
     preLoop_scalars Q K V Q_scale K_scale Out s
       stride_qz stride_qh stride_qz H BLOCK_M BLOCK_N numKVBlocks HEAD_DIM BLOCK_DMODEL HEAD_ACTIVE STAGE
+      hH hHeadDim
   set qvk : Nat := s.pids 1 / H * stride_qz + s.pids 1 % H * stride_qh with hqvk_def
   set gm : Fin BLOCK_M → Nat := fun r => s.pids 0 * BLOCK_M + (r : Nat) with hgm_def
   have hrm : s11.readMem = s.readMem := by funext rg o; simp [BlockState.readMem, hmem]
@@ -1686,7 +1704,8 @@ def attnLoopBody (BLOCK_M BLOCK_N BLOCK_DMODEL HEAD_ACTIVE HEAD_DIM numKVBlocks 
     Stmt.assign .bool [BLOCK_DMODEL, BLOCK_N] "k_mask"
       (Op.boolAnd (.consL (.consR .nil))
         (Op.lt .nat .scalarR (Op.expandDim ⟨0, by simp⟩ (Op.ref .nat [BLOCK_N] "offs_n"))
-          (Op.sub .nat .nil (Op.constNat (BLOCK_N * numKVBlocks)) (Op.ref .nat [] "start_n")))
+          (Op.natRequire (Op.ge .nat .nil (Op.constNat (BLOCK_N * numKVBlocks)) (Op.ref .nat [] "start_n"))
+            (Op.sub .nat .nil (Op.constNat (BLOCK_N * numKVBlocks)) (Op.ref .nat [] "start_n"))))
         (Op.expandDim ⟨1, by simp⟩ (Op.lt .nat .scalarR (Op.arange BLOCK_DMODEL) (Op.constNat HEAD_ACTIVE)))),
     Stmt.assign .real [BLOCK_DMODEL, BLOCK_N] "k"
       (Op.load .real (.ptr (Op.ref .ptr [BLOCK_DMODEL, BLOCK_N] "K_ptrs"))
@@ -1720,7 +1739,8 @@ def attnLoopBody (BLOCK_M BLOCK_N BLOCK_DMODEL HEAD_ACTIVE HEAD_DIM numKVBlocks 
       (Op.load .real (.ptr (Op.ref .ptr [BLOCK_N, BLOCK_DMODEL] "V_ptrs"))
         (.mask (Op.boolAnd (.consR (.consL .nil))
           (Op.lt .nat .scalarR (Op.expandDim ⟨1, by simp⟩ (Op.ref .nat [BLOCK_N] "offs_n"))
-            (Op.sub .nat .nil (Op.constNat (BLOCK_N * numKVBlocks)) (Op.ref .nat [] "start_n")))
+            (Op.natRequire (Op.ge .nat .nil (Op.constNat (BLOCK_N * numKVBlocks)) (Op.ref .nat [] "start_n"))
+            (Op.sub .nat .nil (Op.constNat (BLOCK_N * numKVBlocks)) (Op.ref .nat [] "start_n"))))
           (Op.expandDim ⟨0, by simp⟩ (Op.lt .nat .scalarR (Op.arange BLOCK_DMODEL) (Op.constNat HEAD_ACTIVE)))))),
     Stmt.assign .fp16 [BLOCK_M, BLOCK_N] "p" (Op.castFloat .real .fp16 (Op.withPrecision .real .fp32 (Op.ref .real [BLOCK_M, BLOCK_N] "p"))),
     Stmt.assign .real [BLOCK_M, BLOCK_DMODEL] "acc"
@@ -1790,6 +1810,7 @@ theorem attn_loopBody_steps (BM BN BD NC HA HD : Nat) (hBN : 0 < BN)
     (qtile : Tile .real [BM, BD]) (mtile ltile : Tile .real [BM]) (acctile : Tile .real [BM, BD])
     (hoffs : sin.regs .nat [BN] "offs_n" = some (Tile.vec (fun j : Fin BN => j.val)))
     (hsn : sin.regs .nat [] "start_n" = some (Tile.scalar SN))
+    (hSN : SN ≤ BN * NC)
     (hKp : sin.regs .ptr [BD, BN] "K_ptrs" = some Kptr) (hKs : sin.regs .ptr [] "K_scale_ptr" = some Ksptr)
     (hVp : sin.regs .ptr [BN, BD] "V_ptrs" = some Vptr) (hq : sin.regs .real [BM, BD] "q" = some qtile)
     (hqs : sin.regs .real [] "q_scale" = some (Tile.scalar (some qsv))) (hmi : sin.regs .real [BM] "m_i" = some mtile)
@@ -1846,7 +1867,7 @@ theorem attn_loopBody_steps (BM BN BD NC HA HD : Nat) (hBN : 0 < BN)
   set vloadT : Tile .real [BN, BD] := ⟨fun i => some (if vmaskT.data i then sin.readMem (Vptr.data i).1 (Vptr.data i).2 else 0)⟩ with hvl
   unfold attnLoopBody
   rw [stepStmts.cons_some (stepStmt_assign_eq_some (show evalOp (Op.ref .nat [] "start_n") sin = some (Tile.scalar SN) from by rw [evalOp_ref]; exact hsn))]
-  rw [stepStmts.cons_some (stepStmt_assign_eq_some (kmask_eval _ BD BN (BN * NC) SN HA (by simp [hoffs]) (by simp)))]
+  rw [stepStmts.cons_some (stepStmt_assign_eq_some (kmask_eval _ BD BN (BN * NC) SN HA (by simp [hoffs]) (by simp) hSN))]
   rw [stepStmts.cons_some (stepStmt_assign_eq_some (load_ptr_mask_real (Op.ref .ptr [BD, BN] "K_ptrs") _ _ Kptr kmaskT (by rw [evalOp_ref]; simp [hKp]) (by rw [evalOp_ref]; simp [hkm]) (by intro rg o; simp [hundef])))]
   rw [stepStmts.cons_some (stepStmt_assign_eq_some (load_ptr_none_real (Op.ref .ptr [] "K_scale_ptr") _ Ksptr (by rw [evalOp_ref]; simp [hKs])))]
   rw [stepStmts.cons_some (stepStmt_assign_eq_some (qk_op_eval _ BM BN BD qtile kloadT qsv ksv (by simp [hq]) (by simp [hkl]) (by simp [hqs]) (by simp [hksv]; ext z; rfl)))]
@@ -1857,7 +1878,7 @@ theorem attn_loopBody_steps (BM BN BD NC HA HD : Nat) (hBN : 0 < BN)
   rw [stepStmts.cons_some (stepStmt_assign_eq_some (alpha_op_eval _ BM mtile mijT (by simp [hmi]) (by simp [hmij])))]
   rw [stepStmts.cons_some (stepStmt_assign_eq_some (li_op_eval _ BM ltile alphaT lijT (by simp [hli]) (by simp [hal]) (by simp [hlij])))]
   rw [stepStmts.cons_some (stepStmt_assign_eq_some (acc1_op_eval _ BM BD hax acctile alphaT (by simp [hacc]) (by simp [hal])))]
-  rw [stepStmts.cons_some (stepStmt_assign_eq_some (load_ptr_mask_real (Op.ref .ptr [BN, BD] "V_ptrs") _ _ Vptr vmaskT (by rw [evalOp_ref]; simp [hVp]) (vmask_eval _ BN BD (BN * NC) SN HA (by simp [hoffs]) (by simp)) (by intro rg o; simp [hundef])))]
+  rw [stepStmts.cons_some (stepStmt_assign_eq_some (load_ptr_mask_real (Op.ref .ptr [BN, BD] "V_ptrs") _ _ Vptr vmaskT (by rw [evalOp_ref]; simp [hVp]) (vmask_eval _ BN BD (BN * NC) SN HA (by simp [hoffs]) (by simp) hSN) (by intro rg o; simp [hundef])))]
   rw [stepStmts.cons_some (@stepStmt_assign_eq_some TileDType.fp16 [BM,BN] "p" (Op.castFloat .real .fp16 (Op.withPrecision .real .fp32 (Op.ref .real [BM,BN] "p"))) _ (⟨fun i => FloatDType.real.cast FloatDType.fp16 (pT.data i)⟩ : Tile .fp16 [BM,BN]) (pfp16_op_eval _ BM BN pT (by simp [hpT])))]
   rw [stepStmts.cons_some (stepStmt_assign_eq_some (acc2_op_eval _ BM BN BD acc1T pT vloadT (by simp [hacc1]) (by simp [hpT]) (by simp [hvl])))]
   rw [stepStmts.cons_some (stepStmt_assign_eq_some (show evalOp (Op.ref .real [BM] "m_ij") _ = some mijT from by rw [evalOp_ref]; simp [hmij]))]
@@ -1921,7 +1942,7 @@ theorem attn_step (Q K V Q_scale K_scale Out : RegionName) (s0 : BlockState)
       (⟨fun r : TileIndex [BLOCK_M] => mP BLOCK_N numKVBlocks qT kT kS r.1 (i / BLOCK_N)⟩)
       (⟨fun r : TileIndex [BLOCK_M] => ((lP qT kT kS r.1 (i / BLOCK_N) : ℝ) : WithBot ℝ)⟩)
       (⟨fun idx : TileIndex [BLOCK_M, BLOCK_DMODEL] => if h : idx.2.1.val < HEAD_ACTIVE then ((oP qT kT vT kS idx.1 ⟨idx.2.1.val, h⟩ (i / BLOCK_N) : ℝ) : WithBot ℝ) else some 0⟩)
-      (by simp [hn]) (by simp) (by simp [hKp]) (by simp [hKs]) (by simp [hVp]) (by simp [hq])
+      (by simp [hn]) (by simp) (Nat.le_of_lt hilt) (by simp [hKp]) (by simp [hKs]) (by simp [hVp]) (by simp [hq])
       (by simp [hqs]) (by simp [hmi]) (by simp [hli]) (by simp [hacc]) (by intro rg o; simp [hundef])
   refine ⟨sF, hchain, ?_⟩
   -- the loop body reads the (unchanged) memory of `s0`
@@ -2159,7 +2180,7 @@ theorem attention_forward_triton_closed_form_correct
     (Q K V Q_scale K_scale Out : RegionName) (s : BlockState)
     (stride_qz stride_qh Z H BLOCK_M BLOCK_N numKVBlocks
       HEAD_DIM BLOCK_DMODEL HEAD_ACTIVE STAGE : Nat)
-    (hBN : 0 < BLOCK_N) (hActiveLe : HEAD_ACTIVE ≤ BLOCK_DMODEL)
+    (hH : 0 < H) (hBN : 0 < BLOCK_N) (hActiveLe : HEAD_ACTIVE ≤ BLOCK_DMODEL)
     (hHD : HEAD_ACTIVE ≤ HEAD_DIM) (hundef : ∀ rg o, s.undef rg o = 0)
     (idx : TileIndex [BLOCK_M, BLOCK_DMODEL])
     (hActive : mIndex s BLOCK_M idx.1 < BLOCK_N * numKVBlocks
@@ -2195,7 +2216,8 @@ theorem attention_forward_triton_closed_form_correct
     (attn_body_split Q K V Q_scale K_scale Out stride_qz stride_qh Z H BLOCK_M BLOCK_N numKVBlocks
       HEAD_DIM BLOCK_DMODEL HEAD_ACTIVE STAGE)
     (preLoop Q K V Q_scale K_scale Out s stride_qz stride_qh H BLOCK_M BLOCK_N numKVBlocks
-      HEAD_DIM BLOCK_DMODEL HEAD_ACTIVE STAGE hundef)
+      HEAD_DIM BLOCK_DMODEL HEAD_ACTIVE STAGE (Nat.pos_iff_ne_zero.mp hH)
+      (by have := hActive.2; omega) hundef)
     (fun i st hinv => by
       simp only [attnInvariant] at hinv
       obtain ⟨_, hieq, hcle, _⟩ := hinv

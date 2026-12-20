@@ -247,7 +247,7 @@ theorem backward_correct_witness :
       bwdState.readMem dwteR 4 + Trace.atomicAddRealSum sched (dwteR, 4) = 9 ∧
       Trace.atomicAddRealSum sched (dwpeR, 0) = 16 := by
   have h := backward_correct (N := 3) (T := 2) (V := 3) (C := 2) (BLOCK := 4)
-    idxR doutR dwteR dwpeR bwdState (by decide) (by decide)
+    idxR doutR dwteR dwpeR bwdState (by decide) (by decide) (fun _ => by decide)
     raw3 hRange3 bwdState_hIdx dout3 bwdState_hDout dLmHead3 bwdState_hLmHead
   refine ⟨⟨fun i => ⟨_, _, (h.1 i).choose_spec.choose_spec⟩⟩, fun runs sched hPerm => ?_⟩
   have hw11 := (h.2 runs sched hPerm).1 1 1
@@ -290,7 +290,7 @@ theorem storeScatter_fails_witness :
       bwdState.readMem dwteR ((raw3 0).toNat * 2 + (1 : Fin 2)) := by
     simp [bwdState, BlockState.readMem, idxR, doutR, dwteR, dout3, raw3]
   have h := storeScatter_fails (N := 3) (V := 3) (C := 2) (BLOCK := 4) (T := 2)
-    idxR doutR dwteR dwpeR (by decide) (by decide) bwdState raw3 hRange3 bwdState_hIdx
+    idxR doutR dwteR dwpeR (by decide) (by decide) (by decide) bwdState raw3 hRange3 bwdState_hIdx
     0 2 (by decide) rfl 1 h1 h2
   refine ⟨⟨fun i => ⟨_, _, (h.1 i).choose_spec⟩⟩, fun runs sched hPerm => ?_, h.2.2⟩
   have h0 := h.2.1 runs sched hPerm (dwteR, 3)
@@ -332,7 +332,7 @@ theorem refute_backward_aliased_dwte_dwpe :
         Spec.wteGradTied dLmHeadAlias (Spec.ids rawAlias hRangeAlias) doutAlias 0 0 := by
   refine ⟨⟨fun i => ?_⟩, fun runs sched hPerm => ?_⟩
   · let hF := backward_trace idxR doutR sharedR sharedR 1 1 1
-      (Kernel.threadIdOf i) (aliasState.withGridIndex i)
+      (Kernel.threadIdOf i) (aliasState.withGridIndex i) (by decide)
     exact ⟨_, hF.choose, hF.choose_spec⟩
   · have hsum : Trace.atomicAddRealSum sched (sharedR, 0) = 16 := by
       rw [SumLemmas.atomicAddRealSum_perm hPerm, allEvents_sum]

@@ -1,6 +1,7 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/kldiv_triton/Kernels.lean:1-163
 -- Licence: MIT
--- Changes: unmodified copy; added provenance header
+-- Changes: patched against the pinned source; keep the scalar reduction local to its branch
+import bench.tritonbench_g.PortCalls
 import VeriTile.Triton
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Triton.Float.Structural
@@ -27,6 +28,13 @@ def backwardSignature : CallSignature where
   readPorts := ["target_ptr"]
   writePorts := ["input_ptr"]
 
+-- The vector is dead after the sum. Its next use in the loop is a fresh
+-- assignment. Give the branch-local scalar its own register.
+local macro "scalar_loss " t:term : term =>
+  VeriTile.Bench.PortCalls.adapt t
+    [("loss = tl.sum(loss, axis=0)\n            tl.store(loss_ptr, loss)",
+      "scalar_loss_value = tl.sum(loss, axis=0)\n            tl.store(loss_ptr, scalar_loss_value)")]
+
 def forwardTemplateKernel (y_ptr gt_ptr loss_ptr : RegionName) (sy st so N B : Nat)
     (logTarget : Bool) (reduction : Nat) : ComputeKernel :=
   let BLOCK_SIZE : Nat := B
@@ -35,6 +43,7 @@ def forwardTemplateKernel (y_ptr gt_ptr loss_ptr : RegionName) (sy st so N B : N
   let gt_stride_value : Nat := st
   let loss_stride_value : Nat := so
   let n_cols_value : Int := N
+  scalar_loss
   with_triton_call forwardSignature call_args
     [y_stride := y_stride_value, gt_stride := gt_stride_value, loss_stride := loss_stride_value, n_cols := n_cols_value] in
   triton {
@@ -96,6 +105,7 @@ def forwardCandidateTemplateKernel (y_ptr gt_ptr loss_ptr : RegionName) (sy st s
   let gt_stride_value : Nat := st
   let loss_stride_value : Nat := so
   let n_cols_value : Int := N
+  scalar_loss
   with_triton_call forwardSignature call_args
     [y_stride := y_stride_value, gt_stride := gt_stride_value, loss_stride := loss_stride_value, n_cols := n_cols_value] in
   triton {

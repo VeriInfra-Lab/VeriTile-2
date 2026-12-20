@@ -96,11 +96,16 @@ private def control : QKernel := .mk [] []
     [.forRangeInt "j" (.constInt (-2)) (.constInt 0) (.constNat 1)
       [.ifThenElse (.constBool Bool.false) [.effectMarker "unsupported"]
         [.store .nat [] (.region "ctrl" (.ref .nat [] "i")) (.alg (.ref .nat [] "i")) .none]]],
-   .forRange "i" 0 2 0 [.effectMarker "unsupported"], .effectMarker "tl.debug_barrier"]
+   .effectMarker "tl.debug_barrier"]
 #guard ((Array.interp algebra control (initial 0)).map fun t =>
   [(t.read "ctrl" 1).read .nat, (t.read "ctrl" 3).read .nat]) = some [1, 3]
 #guard (Array.interp algebra (.mk [] [] [.ifThen (.constBool Bool.true) [.effectMarker "unsupported"]])
     (initial 0)).isNone
+
+-- Even with no failing body or active iterations, zero stride is invalid.
+#guard (Array.interp algebra (.mk [] [] [.forRange "i" 0 2 0 []]) (initial 0)).isNone
+#guard (Array.interp algebra (.mk [] []
+  [.forRangeInt "j" (.constInt 0) (.constInt 0) (.constNat 0) []]) (initial 0)).isNone
 
 -- The floating atomic backend is optional and absent on this algebra.
 #guard (Array.interp algebra (.mk [] [] [.alg (.atomicAdd .real [] (.region "a" (.constNat 0))

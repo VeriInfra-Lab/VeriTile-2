@@ -72,6 +72,7 @@ private def prologueOp : Op d sh → Bool
   | .constNat _ | .constInt _ | .ref .. | .programId _ | .ptrBase _ | .arange _ => Bool.true
   | .full _ a | .castNatToInt a | .castIntToNat a => prologueOp a
   | .ptrAdd _ a b | .add _ _ a b | .sub _ _ a b | .mul _ _ a b
+  | .ne _ _ a b | .intRequire a b
   | .floorDiv _ _ a b | .lt _ _ a b | .mod _ _ a b => prologueOp a && prologueOp b
   | .where c a b => prologueOp c && prologueOp a && prologueOp b
   | _ => Bool.false

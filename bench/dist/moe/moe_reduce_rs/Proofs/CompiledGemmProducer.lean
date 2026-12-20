@@ -1206,6 +1206,31 @@ private theorem hasReg_setReg_ne {s : BlockState} {nm nm' : RegName} {dt dt' : T
 
 /-! #### Part 5A: Top prefix (`gemmTopStmts keep cfg`) -/
 
+
+-- The quotation guards non-literal divisors, even when the specialization
+-- makes their values constant. Keep both operands visible to opReads.
+private def guardedInt (d : Op .int []) : Op .int [] :=
+  .intRequire (.ne .int .nil d (.constInt 0)) d
+
+private theorem ev_guardedInt {d : Op .int []} {s : BlockState} {x : Nat}
+    (pos : 0 < x) (ev : evalOp d s = some (Tile.scalar (x : Int))) :
+    evalOp (guardedInt d) s = some (Tile.scalar (x : Int)) := by
+  simp [guardedInt, evalOp, ev, Tile.cop, Tile.scalar, ComparableDType.ne, TileShape.allIndices,
+    Broadcast.leftIndex, Broadcast.rightIndex, pos.ne', -Tile.scalar_eta]
+
+private theorem ev_guardedBM (s : BlockState) :
+    evalOp (guardedInt (Op.intToSigned 32 (Op.constNat 2).castNatToInt)) s =
+      some (Tile.scalar (2 : Int)) := by
+  apply ev_guardedInt (x := 2) (by decide)
+  rw [eval_intToSigned, ev_castNatToInt, evalOp_constNat]
+  simp only [Option.bind_eq_bind, Option.bind_some]
+  apply congrArg some; apply Tile.ext; rintro ⟨⟩; decide
+
+private theorem ev_guardedGroup (s : BlockState) :
+    evalOp (guardedInt (Op.constNat 1).castNatToInt) s = some (Tile.scalar (1 : Int)) := by
+  apply ev_guardedInt (x := 1) (by decide)
+  rw [ev_castNatToInt, evalOp_constNat]; rfl
+
 private theorem gemmTop_nonpersist_run (cfg : D4GemmConfig) (j : Fin 2) (b : BlockState)
     (hpid : b.pids 0 = j.val)
     (hM : i32MemVal b "M_ptr" 0 = 4) :
@@ -1233,11 +1258,11 @@ private theorem gemmTop_nonpersist_run (cfg : D4GemmConfig) (j : Fin 2) (b : Blo
   have hst3 : stepStmt (.assign .int [] "num_block_m"
       (Op.intToSigned 32 (.tritonDiv .int .nil
         (Op.intToSigned 32 (.sub .int .nil (.add .int .nil (Op.ref .int [] "M") (Op.constNat 2).castNatToInt) (.constInt 1)))
-        (Op.intToSigned 32 (Op.constNat 2).castNatToInt)))) s2 = some s3 := by
+        (guardedInt (Op.intToSigned 32 (Op.constNat 2).castNatToInt))))) s2 = some s3 := by
     apply stepStmt_assign_eq_some
     have hM2 : s2.regs .int [] "M" = some (Tile.scalar (4 : Int)) := BlockState.setReg_same ..
     rw [eval_intToSigned, ev_tritonDiv_int, eval_intToSigned, evalOp_sub, evalOp_add, evalOp_ref, hM2,
-      ev_castNatToInt, evalOp_constNat, ev_constInt, eval_intToSigned, ev_castNatToInt, evalOp_constNat]
+      ev_castNatToInt, evalOp_constNat, ev_constInt, ev_guardedBM]
     simp only [Option.bind_eq_bind, Option.bind_some]
     apply congrArg some; apply Tile.ext; rintro ⟨⟩; decide
   have hst4 : stepStmt (.assign .int [] "num_block_n"
@@ -1269,7 +1294,7 @@ private theorem gemmTop_nonpersist_run (cfg : D4GemmConfig) (j : Fin 2) (b : Blo
        .assign .int [] "num_block_m"
          (Op.intToSigned 32 (.tritonDiv .int .nil
            (Op.intToSigned 32 (.sub .int .nil (.add .int .nil (Op.ref .int [] "M") (Op.constNat 2).castNatToInt) (.constInt 1)))
-           (Op.intToSigned 32 (Op.constNat 2).castNatToInt))),
+           (guardedInt (Op.intToSigned 32 (Op.constNat 2).castNatToInt)))),
        .assign .int [] "num_block_n"
          (.tritonDiv .int .nil
            (.add .int .nil (.constInt 1) (.sub .int .nil (Op.constNat 1).castNatToInt (.constInt 1)))
@@ -1299,8 +1324,8 @@ private theorem gemmTop_nonpersist_run (cfg : D4GemmConfig) (j : Fin 2) (b : Blo
     have hf3 : stmtFoot (.assign .int [] "num_block_m"
         (Op.intToSigned 32 (.tritonDiv .int .nil
           (Op.intToSigned 32 (.sub .int .nil (.add .int .nil (Op.ref .int [] "M") (Op.constNat 2).castNatToInt) (.constInt 1)))
-          (Op.intToSigned 32 (Op.constNat 2).castNatToInt)))) s2 = (∅, ∅) := by
-      simp [stmtFoot, opReads, Op.intToSigned, Op.intToUnsigned, Op.unsignedToInt, Op.tritonDiv, Op.truncDiv]
+          (guardedInt (Op.intToSigned 32 (Op.constNat 2).castNatToInt))))) s2 = (∅, ∅) := by
+      simp [stmtFoot, opReads, guardedInt, Op.intToSigned, Op.intToUnsigned, Op.unsignedToInt, Op.tritonDiv, Op.truncDiv]
     have hf4 : stmtFoot (.assign .int [] "num_block_n"
         (.tritonDiv .int .nil
           (.add .int .nil (.constInt 1) (.sub .int .nil (Op.constNat 1).castNatToInt (.constInt 1)))
@@ -1341,11 +1366,11 @@ private theorem gemmTop_persist_run (cfg : D4GemmConfig) (j : Fin 2) (b : BlockS
   have hst3 : stepStmt (.assign .int [] "num_block_m"
       (Op.intToSigned 32 (.tritonDiv .int .nil
         (Op.intToSigned 32 (.sub .int .nil (.add .int .nil (Op.ref .int [] "M") (Op.constNat 2).castNatToInt) (.constInt 1)))
-        (Op.intToSigned 32 (Op.constNat 2).castNatToInt)))) s2 = some s3 := by
+        (guardedInt (Op.intToSigned 32 (Op.constNat 2).castNatToInt))))) s2 = some s3 := by
     apply stepStmt_assign_eq_some
     have hM2 : s2.regs .int [] "M" = some (Tile.scalar (4 : Int)) := BlockState.setReg_same ..
     rw [eval_intToSigned, ev_tritonDiv_int, eval_intToSigned, evalOp_sub, evalOp_add, evalOp_ref, hM2,
-      ev_castNatToInt, evalOp_constNat, ev_constInt, eval_intToSigned, ev_castNatToInt, evalOp_constNat]
+      ev_castNatToInt, evalOp_constNat, ev_constInt, ev_guardedBM]
     simp only [Option.bind_eq_bind, Option.bind_some]
     apply congrArg some; apply Tile.ext; rintro ⟨⟩; decide
   have hst4 : stepStmt (.assign .int [] "num_block_n"
@@ -1382,7 +1407,7 @@ private theorem gemmTop_persist_run (cfg : D4GemmConfig) (j : Fin 2) (b : BlockS
        .assign .int [] "num_block_m"
          (Op.intToSigned 32 (.tritonDiv .int .nil
            (Op.intToSigned 32 (.sub .int .nil (.add .int .nil (Op.ref .int [] "M") (Op.constNat 2).castNatToInt) (.constInt 1)))
-           (Op.intToSigned 32 (Op.constNat 2).castNatToInt))),
+           (guardedInt (Op.intToSigned 32 (Op.constNat 2).castNatToInt)))),
        .assign .int [] "num_block_n"
          (.tritonDiv .int .nil
            (.add .int .nil (.constInt 1) (.sub .int .nil (Op.constNat 1).castNatToInt (.constInt 1)))
@@ -1412,8 +1437,8 @@ private theorem gemmTop_persist_run (cfg : D4GemmConfig) (j : Fin 2) (b : BlockS
     have hf3 : stmtFoot (.assign .int [] "num_block_m"
         (Op.intToSigned 32 (.tritonDiv .int .nil
           (Op.intToSigned 32 (.sub .int .nil (.add .int .nil (Op.ref .int [] "M") (Op.constNat 2).castNatToInt) (.constInt 1)))
-          (Op.intToSigned 32 (Op.constNat 2).castNatToInt)))) s2 = (∅, ∅) := by
-      simp [stmtFoot, opReads, Op.intToSigned, Op.intToUnsigned, Op.unsignedToInt, Op.tritonDiv, Op.truncDiv]
+          (guardedInt (Op.intToSigned 32 (Op.constNat 2).castNatToInt))))) s2 = (∅, ∅) := by
+      simp [stmtFoot, opReads, guardedInt, Op.intToSigned, Op.intToUnsigned, Op.unsignedToInt, Op.tritonDiv, Op.truncDiv]
     have hf4 : stmtFoot (.assign .int [] "num_block_n"
         (.tritonDiv .int .nil
           (.add .int .nil (.constInt 1) (.sub .int .nil (Op.constNat 1).castNatToInt (.constInt 1)))
@@ -1479,7 +1504,7 @@ private def kStopOp (BK : Nat) (K : Int) : Op .int [] :=
   Op.truncDiv .nil
     (Op.intToSigned 32 (.sub .int .nil (.add .int .nil (.constInt K) (Op.constNat BK).castNatToInt)
       (.constInt 1)))
-    (.constInt (Int.ofNat BK))
+    (guardedInt (.constInt (Int.ofNat BK)))
 
 private def kLoopRegs : List RegName :=
   ["vt_range_index0", "k", "a", "b", "accumulator", "a_ptrs", "b_ptrs"]
@@ -1516,7 +1541,7 @@ private theorem ev_kStopOp (s : BlockState) (BK K : Nat)
     rw [int32_id (by omega) (by omega)]; omega
   have hden : evalOp (.constInt (Int.ofNat BK)) s = some (Tile.scalar (BK : Int)) := ev_constInt ..
   unfold kStopOp
-  rw [eval_truncDiv_of_eq .nil _ _ s _ _ hnum hden]
+  rw [eval_truncDiv_of_eq .nil _ _ s _ _ hnum (ev_guardedInt hBK hden)]
   apply congrArg some; apply Tile.ext; intro _
   rfl
 
@@ -1902,7 +1927,7 @@ private theorem kLoop_foot (keep : Bool) (BK K sak sbk : Nat) (s : BlockState)
     exact ⟨⟨p, by simp (disch := decide) only [BlockState.setReg_ne_name, hp], hpr⟩,
            ⟨q, by simp (disch := decide) only [BlockState.setReg_ne_name, hq], hqr⟩⟩
   have hstop_r : opReads (kStopOp BK K) s = ∅ := by
-    simp [kStopOp, opReads, Op.truncDiv, Op.intToSigned, Op.intToUnsigned, Op.unsignedToInt]
+    simp [kStopOp, opReads, guardedInt, Op.truncDiv, Op.intToSigned, Op.intToUnsigned, Op.unsignedToInt]
   unfold stmtFoot
   simp only [opReads, hstop_r, Set.union_empty]
   cases evalOp (Op.constNat 0).castNatToInt s with
@@ -1929,12 +1954,12 @@ private def gemmSwizzleStmts : List Stmt :=
    .assign .int [] "vt_helper_1" (.ref .int [] "num_block_m"),
    .assign .int [] "vt_helper_2" (.ref .int [] "num_block_n"),
    .assign .int [] "vt_helper_3" (.mul .int .nil (Op.constNat 1).castNatToInt (.ref .int [] "vt_helper_1")),
-   .assign .int [] "vt_helper_4" (.tritonDiv .int .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_3")),
+   .assign .int [] "vt_helper_4" (.tritonDiv .int .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (guardedInt (.ref .int [] "vt_helper_3"))),
    .assign .int [] "vt_helper_5" (.sub .int .nil (Op.ref .nat [] "vt_helper_0").castNatToInt
      (.mul .int .nil (.ref .int [] "vt_helper_4") (.ref .int [] "vt_helper_3"))),
-   .assign .int [] "vt_helper_6" (.tritonDiv .int .nil (.ref .int [] "vt_helper_5") (Op.constNat 1).castNatToInt),
+   .assign .int [] "vt_helper_6" (.tritonDiv .int .nil (.ref .int [] "vt_helper_5") (guardedInt (Op.constNat 1).castNatToInt)),
    .assign .int [] "vt_helper_7" (.add .int .nil
-     (.tritonMod .int .nil (.ref .int [] "vt_helper_5") (Op.constNat 1).castNatToInt)
+     (.tritonMod .int .nil (.ref .int [] "vt_helper_5") (guardedInt (Op.constNat 1).castNatToInt))
      (.mul .int .nil (.ref .int [] "vt_helper_4") (Op.constNat 1).castNatToInt)),
    .assign .int [] "pid_m" (.ref .int [] "vt_helper_6"),
    .assign .int [] "pid_n" (.ref .int [] "vt_helper_7"),
@@ -1946,7 +1971,7 @@ private theorem gemmSwizzleStmts_foot (s : BlockState) :
   intro st hmem t
   simp only [gemmSwizzleStmts, List.mem_cons, List.not_mem_nil, or_false] at hmem
   rcases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-    simp only [stmtFoot, opReads, Op.tritonDiv, Op.tritonMod, Set.union_empty]
+    simp only [stmtFoot, opReads, guardedInt, Op.tritonDiv, Op.tritonMod, Set.union_empty]
 
 set_option maxHeartbeats 800000 in
 private theorem gemmSwizzle_run (j : Fin 2) (s1 : BlockState)
@@ -2003,9 +2028,11 @@ private theorem gemmSwizzle_run (j : Fin 2) (s1 : BlockState)
   have ha4_3 : a4.regs .int [] "vt_helper_3" = some (Tile.scalar (2 : Int)) := BlockState.setReg_same ..
   set a5 := a4.setReg "vt_helper_4" .int [] (Tile.scalar (0 : Int))
   have h5 : stepStmt (.assign .int [] "vt_helper_4"
-      (.tritonDiv .int .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (.ref .int [] "vt_helper_3"))) a4 = some a5 := by
+      (.tritonDiv .int .nil (Op.ref .nat [] "vt_helper_0").castNatToInt (guardedInt (.ref .int [] "vt_helper_3")))) a4 = some a5 := by
     apply stepStmt_assign_eq_some
-    rw [ev_tritonDiv_int, ev_castNatToInt, evalOp_ref, ha4_0, evalOp_ref, ha4_3]
+    rw [ev_tritonDiv_int, ev_castNatToInt, evalOp_ref, ha4_0,
+      ev_guardedInt (d := .ref .int [] "vt_helper_3") (s := a4) (x := 2)
+        (by decide) (by rw [evalOp_ref, ha4_3]; rfl)]
     simp only [Option.bind_some]; apply congrArg some; apply Tile.ext; intro _; exact hdiv
   have ha5_nbm : HasReg a5 "num_block_m" .int [] (Tile.scalar (2 : Int)) := hasReg_setReg_ne _ (by decide) ha4_nbm
   have ha5_nbn : a5.regs .int [] "num_block_n" = some (Tile.scalar (1 : Int)) := by simp [a5, BlockState.setReg, ha4_nbn]
@@ -2027,9 +2054,9 @@ private theorem gemmSwizzle_run (j : Fin 2) (s1 : BlockState)
   have ha6_5 : a6.regs .int [] "vt_helper_5" = some (Tile.scalar (j.val : Int)) := BlockState.setReg_same ..
   set a7 := a6.setReg "vt_helper_6" .int [] (Tile.scalar (j.val : Int))
   have h7 : stepStmt (.assign .int [] "vt_helper_6"
-      (.tritonDiv .int .nil (.ref .int [] "vt_helper_5") (Op.constNat 1).castNatToInt)) a6 = some a7 := by
+      (.tritonDiv .int .nil (.ref .int [] "vt_helper_5") (guardedInt (Op.constNat 1).castNatToInt))) a6 = some a7 := by
     apply stepStmt_assign_eq_some
-    rw [ev_tritonDiv_int, evalOp_ref, ha6_5, ev_castNatToInt, evalOp_constNat]
+    rw [ev_tritonDiv_int, evalOp_ref, ha6_5, ev_guardedGroup]
     simp only [Option.bind_some]; apply congrArg some; apply Tile.ext; intro _; exact hdiv1
   have ha7_nbm : HasReg a7 "num_block_m" .int [] (Tile.scalar (2 : Int)) := hasReg_setReg_ne _ (by decide) ha6_nbm
   have ha7_nbn : a7.regs .int [] "num_block_n" = some (Tile.scalar (1 : Int)) := by simp [a7, BlockState.setReg, ha6_nbn]
@@ -2039,10 +2066,10 @@ private theorem gemmSwizzle_run (j : Fin 2) (s1 : BlockState)
   have ha7_6 : a7.regs .int [] "vt_helper_6" = some (Tile.scalar (j.val : Int)) := BlockState.setReg_same ..
   set a8 := a7.setReg "vt_helper_7" .int [] (Tile.scalar (0 : Int))
   have h8 : stepStmt (.assign .int [] "vt_helper_7"
-      (.add .int .nil (.tritonMod .int .nil (.ref .int [] "vt_helper_5") (Op.constNat 1).castNatToInt)
+      (.add .int .nil (.tritonMod .int .nil (.ref .int [] "vt_helper_5") (guardedInt (Op.constNat 1).castNatToInt))
         (.mul .int .nil (.ref .int [] "vt_helper_4") (Op.constNat 1).castNatToInt))) a7 = some a8 := by
     apply stepStmt_assign_eq_some
-    rw [evalOp_add, ev_tritonMod_int, evalOp_ref, ha7_5, ev_castNatToInt, evalOp_constNat,
+    rw [evalOp_add, ev_tritonMod_int, evalOp_ref, ha7_5, ev_guardedGroup,
         evalOp_mul, evalOp_ref, ha7_4, ev_castNatToInt, evalOp_constNat]
     simp only [Option.bind_eq_bind, Option.bind_some]; apply congrArg some; apply Tile.ext; rintro ⟨⟩
     show Int.tmod (j.val : Int) 1 + 0 * 1 = 0; rw [hmod1]; decide
@@ -2111,7 +2138,7 @@ private def gemmPrefix2Nonpersist (cfg : D4GemmConfig) : List Stmt :=
      (.truncMod .scalarR
        (.add .int .scalarL (.mul .int .nil (.ref .int [] "pid_n") (.constInt 1))
          (Op.arange 1).castNatToInt)
-       (.constInt 1)),
+       (guardedInt (.constInt 1))),
    .assign .int [] "offs_be"
      (.load .int (.region (Region.cast ("expert_index_ptr" : RegionName))
        (Op.ref .int [] "pid_m").castIntToNat) .none),
@@ -2264,7 +2291,7 @@ private theorem gemmPrefix2Nonpersist_foot (cfg : D4GemmConfig) (s : BlockState)
     · exact ⟨by simp [stmtFoot, opReads], by simp [stmtFoot], fun _ _ => trivial⟩
     · exact ⟨by simp [stmtFoot, opReads, opReads_castIntToNat_eq]; constructor <;> ((repeat (rw [opReads.eq_def]; dsimp only)); simp only [opReads, Set.empty_subset]),
              by simp [stmtFoot], fun _ _ => trivial⟩
-    · exact ⟨by simp [stmtFoot, opReads, Op.truncMod], by simp [stmtFoot], fun _ _ => trivial⟩
+    · exact ⟨by simp [stmtFoot, opReads, guardedInt, Op.truncMod], by simp [stmtFoot], fun _ _ => trivial⟩
     · refine ⟨?_, by simp [stmtFoot], fun _ _ => trivial⟩
       intro x hx
       simp only [stmtFoot, opReads, memReads, maskReads, accessCells, Set.union_empty, Set.empty_union,
@@ -2460,7 +2487,8 @@ theorem gemmActive_nonpersist_run (cfg : D4GemmConfig) (j : Fin 2) (s1 : BlockSt
     have hpn6 : p6.regs .int [] "pid_n" = some (Tile.scalar (0 : Int)) := by
       simp (disch := decide) only [p6, p5, p4, p3, p2, p1, BlockState.setReg_ne_name, hsS_pidn]
     simp only [gemmPrefix2Nonpersist, List.getElem!_cons_succ, List.getElem!_cons_zero,
-      eval_truncMod, evalOp_add, evalOp_mul, evalOp_ref, hpn6, ev_constInt, ev_castNatToInt,
+      eval_truncMod, ev_guardedInt (d := .constInt 1) (s := p6) (x := 1) (by decide) (ev_constInt ..),
+      evalOp_add, evalOp_mul, evalOp_ref, hpn6, ev_constInt, ev_castNatToInt,
       evalOp_arange, Option.bind_eq_bind, Option.bind_some]
     apply congrArg some; apply Tile.ext; intro ⟨c, ⟨⟩⟩
     have hc : c.val = 0 := Nat.lt_one_iff.mp c.isLt
@@ -3580,6 +3608,7 @@ private def pureOp {d : TileDType} {sh : TileShape} : Op d sh → Bool
   | .eq _ _ a b | .ne _ _ a b | .le _ _ a b | .ge _ _ a b | .gt _ _ a b | .lt _ _ a b
   | .boolAnd _ a b | .boolOr _ a b | .ptrAdd _ a b
   | .add _ _ a b | .sub _ _ a b | .mul _ _ a b
+  | .natRequire a b | .intRequire a b
   | .floorDiv _ _ a b | .mod _ _ a b => pureOp a && pureOp b
   | .where c a b => pureOp c && pureOp a && pureOp b
   | _ => Bool.false
@@ -3646,6 +3675,7 @@ private theorem opReads_pureOp :
   | _, _, .floorDiv _ _ x y, h, b => by
     have ⟨hx, hy⟩ := Bool.and_eq_true _ _ |>.mp h
     unfold opReads; rw [opReads_pureOp x hx b, opReads_pureOp y hy b, Set.union_empty]
+  | _, _, .natRequire x y, h, b | _, _, .intRequire x y, h, b
   | _, _, .mod _ _ x y, h, b => by
     have ⟨hx, hy⟩ := Bool.and_eq_true _ _ |>.mp h
     unfold opReads; rw [opReads_pureOp x hx b, opReads_pureOp y hy b, Set.union_empty]
@@ -3654,6 +3684,7 @@ private theorem opReads_pureOp :
     have ⟨hc, hx⟩ := Bool.and_eq_true _ _ |>.mp hcx
     unfold opReads
     rw [opReads_pureOp c hc b, opReads_pureOp x hx b, opReads_pureOp y hy b, Set.union_empty, Set.union_empty]
+  | _, _, .sqrtRN .., h, _ | _, _, .reduceSumInt .., h, _
   | _, _, .negInf, h, _ | _, _, .philox4x32 .., h, _ | _, _, .uniform32 .., h, _ | _, _, .rand .., h, _
   | _, _, .div .., h, _ | _, _, .divRN .., h, _ | _, _, .bitAnd .., h, _ | _, _, .bitOr .., h, _
   | _, _, .bitXor .., h, _ | _, _, .shiftLeft .., h, _ | _, _, .shiftRight .., h, _

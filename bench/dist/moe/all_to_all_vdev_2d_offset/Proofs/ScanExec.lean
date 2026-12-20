@@ -468,7 +468,8 @@ theorem evalOp_cast0Int32Op (s : BlockState) :
 theorem evalOp_cdivIntOp {a : Op .int []} {s : BlockState} {n d : Nat}
     (ha : evalOp a s = some (Tile.scalar (n : Int))) (hd : 0 < d) :
     evalOp (cdivIntOp a d) s = some (Tile.scalar (cdiv n d : Int)) := by
-  simp [cdivIntOp, evalOp, ha, Tile.bop, Tile.cop, Tile.select,
+  simp [cdivIntOp, evalOp, ha, Tile.bop, Tile.cop, Tile.select, ComparableDType.ne,
+    TileShape.allIndices, Broadcast.leftIndex, Broadcast.rightIndex, hd.ne',
     NumericDType.add, NumericDType.sub, IntegralDType.floorDiv,
     -Tile.scalar_eta, Tile.scalar]
   have hnonneg : ¬ ((n : Int) + ((d : Int) - 1) < 0) := by omega
@@ -567,8 +568,8 @@ theorem operandName_mkArgSyntax (name : String) :
 theorem lowerSite_shflUp {cfg : ScanConfig} {oracle : WarpPremiseOracle}
     {t : Nat} (ht : t < cfg.threadCount) {pc : Cursor} {state : BlockState}
     {id : Nat} {st : List (RegionName × SignalStorage)}
-    {m : Tile .real []} {v str : Tile .int []}
-    (hm : state.regs .real [] (siteReg id "_arg0") = some m)
+    {m : Tile .int []} {v str : Tile .int []}
+    (hm : state.regs .int [] (siteReg id "_arg0") = some m)
     (hv : state.regs .int [] (siteReg id "_arg1") = some v)
     (hstr : state.regs .int [] (siteReg id "_arg2") = some str) :
     lowerSite (cfg.laneArgs oracle t) pc state (mkShflUpSite id st) =
@@ -719,7 +720,7 @@ theorem visitNodes_warpPrefixArm
       ∃ ev1 : Prefix,
         let s := sBase + k
         let preStmts : List Stmt :=
-          [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+          [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
            .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
            .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)]
         let stepStmts : List Stmt :=
@@ -730,7 +731,7 @@ theorem visitNodes_warpPrefixArm
         -- Check that arg0, arg1, arg2 hold exact A16 links (c), (a), (b) right before shflUp!
         (∃ evPre : Prefix,
           Prefix.run evk preStmts = some evPre ∧
-          evPre.state.regs .real [] (siteReg s "_arg0") = some (Tile.scalar (some (4294967295 : ℝ) : WithBot ℝ)) ∧
+          evPre.state.regs .int [] (siteReg s "_arg0") = some (Tile.scalar (4294967295 : Int)) ∧
           evPre.state.regs .int [] (siteReg s "_arg1") = some (Tile.scalar (windowSumInt k init l)) ∧
           evPre.state.regs .int [] (siteReg s "_arg2") = some (Tile.scalar ((2 ^ k : Nat) : Int)) ∧
           visitNode (cfg.laneArgs oracle (w * 32 + l.val)) (.site (mkShflUpSite s cfg.storage)) evPre pck =
@@ -763,22 +764,22 @@ theorem visitNodes_warpPrefixArm
     have hne_res_len : siteReg s "_result" ≠ len := (hfr "_result").2.2.1
     have hne_res_ctr : siteReg s "_result" ≠ ctr := (hfr "_result").2.2.2.1
     -- Pre-statements state
-    let s1 := evk.state.setReg (siteReg s "_arg0") .real [] (Tile.scalar (some (4294967295 : ℝ) : WithBot ℝ))
+    let s1 := evk.state.setReg (siteReg s "_arg0") .int [] (Tile.scalar (4294967295 : Int))
     let s2 := s1.setReg (siteReg s "_arg1") .int [] (Tile.scalar (windowSumInt k init l))
     let s3 := s2.setReg (siteReg s "_arg2") .int [] (Tile.scalar ((2 ^ k : Nat) : Int))
     have hrunPre : Prefix.run evk
-        [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+        [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
          .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
          .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)] =
-        some ⟨s3, evk.code ++ [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+        some ⟨s3, evk.code ++ [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
           .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
           .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)]⟩ := by
       apply prefixRun_eq (by rfl)
-      rw [stepPrefixCode_assign (v := Tile.scalar (some (4294967295 : ℝ) : WithBot ℝ)) (by simp)]
+      rw [stepPrefixCode_assign (v := Tile.scalar (4294967295 : Int)) (by simp [evalOp])]
       rw [stepPrefixCode_assign (v := Tile.scalar (windowSumInt k init l)) (by simp [BlockState.setReg, hne_a0_v.symm, hvk])]
       rw [stepPrefixCode_assign (v := Tile.scalar ((2 ^ k : Nat) : Int)) (by simp [BlockState.setReg, hne_a1_ctr.symm, hne_a0_ctr.symm, hctrk])]
       rfl
-    have ha0 : s3.regs .real [] (siteReg s "_arg0") = some (Tile.scalar (some (4294967295 : ℝ) : WithBot ℝ)) := by
+    have ha0 : s3.regs .int [] (siteReg s "_arg0") = some (Tile.scalar (4294967295 : Int)) := by
       simp [s3, s2, s1, BlockState.setReg, hne_a0_a2, hne_a0_a1]
     have ha1 : s3.regs .int [] (siteReg s "_arg1") = some (Tile.scalar (windowSumInt k init l)) := by
       simp [s3, s2, BlockState.setReg, hne_a1_a2]
@@ -790,25 +791,25 @@ theorem visitNodes_warpPrefixArm
       horacle k hk hkb (fun l' => (windowSumInt_fits_i32 init hnn htot k l').2.2) l
     have hsiteNode :
         visitNode (cfg.laneArgs oracle (w * 32 + l.val)) (.site (mkShflUpSite s cfg.storage))
-          ⟨s3, evk.code ++ [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+          ⟨s3, evk.code ++ [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
             .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
             .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)]⟩ pck =
           some (Advance.more ⟨s3.setReg (siteReg s "_result") .int []
             (Tile.scalar (oracle.shuffle .up s (w * 32 + l.val) (ws0 + k))),
-            (evk.code ++ [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+            (evk.code ++ [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
               .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
               .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)]) ++
             [.assign .int [] (siteReg s "_result")
               (.constInt (oracle.shuffle .up s (w * 32 + l.val) (ws0 + k)))]⟩
             { pck with warpStep := ws0 + (k + 1) }) := by
-      have hrunRes : Prefix.run ⟨s3, evk.code ++ [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+      have hrunRes : Prefix.run ⟨s3, evk.code ++ [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
           .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
           .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)]⟩
           [.assign .int [] (siteReg s "_result")
             (.constInt (oracle.shuffle .up s (w * 32 + l.val) (ws0 + k)))] =
         some ⟨s3.setReg (siteReg s "_result") .int []
           (Tile.scalar (oracle.shuffle .up s (w * 32 + l.val) (ws0 + k))),
-          (evk.code ++ [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+          (evk.code ++ [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
             .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
             .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)]) ++
           [.assign .int [] (siteReg s "_result")
@@ -866,7 +867,7 @@ theorem visitNodes_warpPrefixArm
           simp [evalOp, hs5_ctr, Tile.bop, NumericDType.mul, -Tile.scalar_eta, Tile.scalar])]
         simp [s7, s6, hle, stepPrefixCode]
     let ev7 : Prefix := ⟨s7,
-      (evk.code ++ [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+      (evk.code ++ [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
         .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
         .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)] ++
         [.assign .int [] (siteReg s "_result") (.constInt (oracle.shuffle .up s (w * 32 + l.val) (ws0 + k)))]) ++
@@ -874,14 +875,14 @@ theorem visitNodes_warpPrefixArm
        .ifThen (.ge .int .nil (.castNatToInt (.ref .nat [] lane)) (.ref .int [] ctr))
          [.assign .int [] v (.add .int .nil (.ref .int [] v) (.ref .int [] res))],
        .assign .int [] ctr (.mul .int .nil (.ref .int [] ctr) (.constInt 2))]⟩
-    let ev3 : Prefix := ⟨s3, evk.code ++ [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+    let ev3 : Prefix := ⟨s3, evk.code ++ [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
         .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
         .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)]⟩
     let ev4 : Prefix := ⟨s4, ev3.code ++
         [.assign .int [] (siteReg s "_result") (.constInt (oracle.shuffle .up s (w * 32 + l.val) (ws0 + k)))]⟩
     refine ⟨ev7, ⟨_, hrunPre, ha0, ha1, ha2, hsiteNode⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · have h1 : visitNodes (cfg.laneArgs oracle (w * 32 + l.val))
-          [.code [.assign .real [] (siteReg s "_arg0") (.const 4294967295),
+          [.code [.assign .int [] (siteReg s "_arg0") (.constInt 4294967295),
                   .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
                   .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)],
            .site (mkShflUpSite s cfg.storage),
@@ -1072,7 +1073,7 @@ theorem visitNodes_warpPrefixArm
           -- Relate the 3-node prefix of `warpPrefixArmNodes` to `ev1c`
           have hvis3 :
               visitNodes (cfg.laneArgs oracle (w * 32 + l.val))
-                [.code [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 4294967295),
+                [.code [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 4294967295),
                         .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
                         .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)],
                  .site (mkShflUpSite (sBase + k) cfg.storage),
@@ -1093,7 +1094,7 @@ theorem visitNodes_warpPrefixArm
                   | Advance.cut p' evt k' => some (Advance.cut p' evt { k' with work := k'.work ++ [Work.code rest] })) := by
               intro st rest e p; simp only [visitNodes]; cases visitNode (cfg.laneArgs oracle (w * 32 + l.val)) (.site st) e p <;> rfl
             rw [hcode] at hvis1 ⊢
-            cases h0 : Prefix.run evk [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 4294967295),
+            cases h0 : Prefix.run evk [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 4294967295),
                 .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
                 .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)] with
             | none => simp [h0] at hvis1
@@ -1173,7 +1174,7 @@ theorem visitNodes_warpPrefixArm
                   exact iha b ex e1 cx c1 h
           have hwarpEq : warpPrefixArmNodes cfg.storage v lane len ctr res condK
                 ((List.range (rem'' + 2)).map (fun j => sBase + k + j)) =
-              [.code [.assign .real [] (siteReg (sBase + k) "_arg0") (.const 4294967295),
+              [.code [.assign .int [] (siteReg (sBase + k) "_arg0") (.constInt 4294967295),
                       .assign .int [] (siteReg (sBase + k) "_arg1") (.ref .int [] v),
                       .assign .int [] (siteReg (sBase + k) "_arg2") (.ref .int [] ctr)],
                .site (mkShflUpSite (sBase + k) cfg.storage),

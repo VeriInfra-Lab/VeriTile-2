@@ -53,6 +53,9 @@ theorem iteration_targets {W sms pid : Nat} {st : BlockState} {first last stride
       some ((Grid.targets W sms pid).map (fun d => .assign .nat [] "tgt_rank" (.constNat d.val))) := by
   rw [← tgt_bindings act]
   simp only [iterationBindings, natReg, start, stop, step]
+  change (do guard (sms ≠ 0); pure (natBindings "tgt_rank" pid W sms) : Option (List Stmt)) = _
+  unfold guard
+  rw [if_pos (show sms ≠ 0 by omega)]
   rfl
 
 /-- The D1 sender actually uses these control registers and the natural

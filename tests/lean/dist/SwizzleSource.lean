@@ -56,13 +56,28 @@ theorem result_formula (i j m n g : Nat) :
       let first := linear / (g * n) * g
       let height := min (m - first) g
       let offset := linear % (g * n)
-      some (first + offset % height, offset / height) := by
-  simp [result, kernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?,
-    ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, Except.bind, Except.toOption,
-    bind, exec, stepStmts, stepStmt, evalOp, Tile.bop, Tile.scalar,
-    NumericDType.add, NumericDType.sub, NumericDType.mul, IntegralDType.floorDiv,
-    IntegralDType.mod, ComparableDType.lt, Tile.cop, Tile.select,
-    Op.tritonDiv, Op.tritonMod, minimum_choice, -Tile.scalar_eta]
+      if g = 0 ∨ n = 0 ∨ m ≤ first then none
+      else some (first + offset % height, offset / height) := by
+  have cases : g = 0 ∨ n = 0 ∨
+      (g ≠ 0 ∧ n ≠ 0 ∧ (i * n + j) / (g * n) * g < m) ∨
+      (g ≠ 0 ∧ n ≠ 0 ∧ (i * n + j) / (g * n) * g = m) ∨
+      (g ≠ 0 ∧ n ≠ 0 ∧ m < (i * n + j) / (g * n) * g) := by omega
+  rcases cases with rfl | rfl | ⟨hg,hn,lt⟩ | ⟨hg,hn,eq⟩ | ⟨hg,hn,gt⟩
+  case' inr.inr.inl =>
+    have height : min (m - (i * n + j) / (g * n) * g) g ≠ 0 := by omega
+    have le := lt.le
+    have not_ge := lt.not_ge
+  case' inr.inr.inr.inr =>
+    have le := gt.le
+    have not_ge := gt.not_ge
+  all_goals
+    simp [*, result, kernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?,
+      ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, Except.bind, Except.toOption,
+      bind, exec, stepStmts, stepStmt, evalOp, Tile.bop, Tile.scalar,
+      NumericDType.add, NumericDType.sub, NumericDType.mul, IntegralDType.floorDiv,
+      IntegralDType.mod, ComparableDType.lt, ComparableDType.ne,
+      Tile.cop, Tile.select, TileShape.allIndices, Op.tritonDiv, Op.tritonMod,
+      minimum_choice, -Tile.scalar_eta]
 
 -- Independent coordinate description: locate the group from the row, then
 -- enumerate columns within that group. Domains below are explicitly valid.
@@ -79,7 +94,7 @@ def valid (i j m n g : Nat) : Prop :=
 row-to-column ordering within each group. -/
 theorem result_documented {i j m n g : Nat} (h : valid i j m n g) :
     result i j m n g = some (documented i j m n g) := by
-  obtain ⟨_, hn, hg, _, hj⟩ := h
+  obtain ⟨_, hn, hg, hi, hj⟩ := h
   have widthPositive : 0 < g * n := Nat.mul_pos hg hn
   have offsetBound : i % g * n + j < g * n := by
     calc
@@ -94,7 +109,13 @@ theorem result_documented {i j m n g : Nat} (h : valid i j m n g) :
       Nat.zero_add]
   have remainder : (i * n + j) % (g * n) = i % g * n + j := by
     rw [linear, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt offsetBound]
-  simp only [result_formula, documented, quotient, remainder]
+  have first_lt : i / g * g < m := lt_of_le_of_lt (Nat.div_mul_le_self i g) hi
+  simp [result_formula, documented, quotient, remainder, hg.ne', hn.ne', first_lt.not_ge]
+
+example : result 0 0 4 4 0 = none := by rw [result_formula]; decide
+example : result 0 0 4 0 1 = none := by rw [result_formula]; decide
+example : result 4 0 4 4 2 = none := by rw [result_formula]; decide
+example : result 6 0 4 4 2 = none := by rw [result_formula]; decide
 
 example : result 0 1 4 4 2 = some (documented 0 1 4 4 2) := by
   rw [result_formula]; decide

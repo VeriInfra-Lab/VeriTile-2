@@ -1,4 +1,5 @@
 import VeriTile.Meta.StatementAudit
+import VeriTile.Examples.ApproxGeLU.Elementary
 import bench.equiv.nanogpt_fusion.Kernels
 import bench.nanogpt.linear.triton.Correct
 import bench.nanogpt.gelu.triton.Kernels
@@ -25,6 +26,18 @@ open VeriTile.Bench.NanoGPT.GELU
 
 noncomputable section
 
+/-- Negative control 1B uses the two assigned ratios rounded to FP32 before
+the real arithmetic of the fused expression. -/
+def roundedTanhGelu (x : ℝ) := tanhApprox (6693141/8388608) (12003091/268435456) x
+
+private theorem roundedTanhGelu_eq (x : ℝ) : 0.5 * x * 2 * Real.sigmoid (2 *
+    (0.79788458347320556640625 * (x + 447149984538555145263671875e-28 * (x*x) * x))) =
+    roundedTanhGelu x := by
+  unfold roundedTanhGelu tanhApprox
+  rw [← VeriTile.Examples.two_sigmoid_two_sub_one_eq_tanh]
+  norm_num
+  ring_nf
+
 /-- Raw physical memory map carried by `BlockState.mem`. -/
 abbrev Mem := RegionName → Nat → MemCell
 
@@ -38,11 +51,11 @@ def linearGeluSpec {rows inputs outputs : Nat}
   VeriTile.Bench.NanoGPT.GELU.forward (VeriTile.NanoGPT.Linear.forward x w bias r o)
 
 /-- Negative-control specification for Pair 1: `Linear.forward` followed by the
-cubic-tanh GELU approximation `VeriTile.Examples.approxGeLUScalar`. -/
+cubic-tanh GELU approximation `roundedTanhGelu`. -/
 def linearTanhGeluSpec {rows inputs outputs : Nat}
     (x : Matrix rows inputs) (w : Matrix outputs inputs)
     (bias : Option (Fin outputs → ℝ)) (r : Fin rows) (o : Fin outputs) : ℝ :=
-  VeriTile.Examples.approxGeLUScalar (VeriTile.NanoGPT.Linear.forward x w bias r o)
+  roundedTanhGelu (VeriTile.NanoGPT.Linear.forward x w bias r o)
 
 /-- Pair 2 pass-2 specification: residual addition at `dropout = 0.0`
 (`Block.forward`: `x + sublayer(x)`). -/
@@ -292,40 +305,35 @@ theorem fusedLinearGelu_exec (inputs outputs block : Nat) (addBias : Bool) (s : 
 
 set_option maxHeartbeats 1200000 in
 /-- Negative control 1B (`fusedLinearTanhGelu`): writes
-`VeriTile.Examples.approxGeLUScalar (linearVal ...)` directly to `"y"[r * outputs + c]`. -/
+`roundedTanhGelu (linearVal ...)` directly to `"y"[r * outputs + c]`. -/
 theorem fusedLinearTanhGelu_exec (inputs outputs block : Nat) (addBias : Bool) (s : BlockState) :
     ExecWrites (fusedLinearTanhGeluAlg inputs outputs block addBias) s ⟨"y"⟩
       (s.pids 0 * outputs + s.pids 1)
-      (VeriTile.Examples.approxGeLUScalar
+      (roundedTanhGelu
         (linearVal s.mem inputs block addBias (s.pids 0) (s.pids 1))) := by
-  have hc1 : (7978845608028654.0 : ℝ) = 7978845608028654 := by norm_num
-  have hc2 : (10000000000000000.0 : ℝ) = 10000000000000000 := by norm_num
-  have hk1 : (44715.0 : ℝ) = 44715 := by norm_num
-  have hk2 : (1000000.0 : ℝ) = 1000000 := by norm_num
   cases addBias <;>
     simp [ExecWrites, fusedLinearTanhGeluAlg, fusedLinearTanhGelu, sourceFusedLinearTanhGelu,
       exec, stepStmts, stepStmt, evalOp.eq_def,
-      Tile.bop, Tile.uop, NumericDType.add, NumericDType.sub, NumericDType.mul, NumericDType.div,
+      Tile.bop, Tile.uop, NumericDType.add, NumericDType.sub, NumericDType.mul,
       Tile.reduceSum, Tile.reduceSumDrop,
       TileShape.axisDim, TileShape.eraseAxis, TileShape.insertAxisIndex,
-      WithBot.realSigmoid, Option.map₂, hc1, hc2, hk1, hk2,
+      WithBot.realSigmoid, Option.map₂,
       show (1.0 : ℝ) = 1 by norm_num, show (2.0 : ℝ) = 2 by norm_num]
   · refine mem_eq_writeMem_of_writes ?_ (fun r i h => by
       rw [BlockState.writeMem_mem, if_neg (not_and_or.mpr h)]; rfl)
     rw [BlockState.writeMem_mem, if_pos ⟨rfl, rfl⟩]
     congr 1
     erw [dotSum_withBot]
-    simp [linearVal, VeriTile.Examples.approxGeLUScalar]
-    rw [mul_assoc (2⁻¹ * _) 2]
-    congr 3
-    ring
+    simp [linearVal]
+    exact roundedTanhGelu_eq _
   · refine mem_eq_writeMem_of_writes ?_ (fun r i h => by
       rw [BlockState.writeMem_mem, if_neg (not_and_or.mpr h)]; rfl)
     rw [BlockState.writeMem_mem, if_pos ⟨rfl, rfl⟩]
     congr 1
     erw [dotSum_withBot]
-    simp [linearVal, VeriTile.Examples.approxGeLUScalar]
-    ring
+    simp [linearVal]
+    rw [← mul_assoc (447149984538555145263671875e-28 : ℝ) (_ * _) _]
+    exact roundedTanhGelu_eq _
 
 /-- Pass 2 of Pair 2 (`residualAddPass`): writes `"res"[pid 0] + "z"[pid 0]` to
 `"y"[pid 0]` and preserves every other cell. -/

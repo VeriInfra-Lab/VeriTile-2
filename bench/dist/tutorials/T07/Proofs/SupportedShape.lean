@@ -144,11 +144,13 @@ private abbrev ni (x : Nat) := Op.castNatToInt (Op.constNat x)
 private abbrev addi (x y : Op .int []) := Op.add .int .nil x y
 private abbrev subi (x y : Op .int []) := Op.sub .int .nil x y
 private abbrev muli (x y : Op .int []) := Op.mul .int .nil x y
-private abbrev divi (x y : Op .int []) := Op.truncDiv .nil x y
-private abbrev modi (x y : Op .int []) := Op.truncMod .nil x y
+-- The ported frontend checks every non-literal divisor for zero.
+private abbrev nz (y : Op .int []) := Op.intRequire (.ne .int .nil y (.constInt 0)) y
+private abbrev divi (x y : Op .int []) := Op.truncDiv .nil x (nz y)
+private abbrev modi (x y : Op .int []) := Op.truncMod .nil x (nz y)
 private abbrev seti (s : RegName) (x : Op .int []) := Stmt.assign .int [] s x
 private def oneOps (r w : Nat) : List Stmt :=
-  [.assign .real [] "alpha" (.const 0),.assign .real [] "beta" (.const 0),
+  [.assign .int [] "alpha" (.constInt 0),.assign .int [] "beta" (.constInt 0),
    seti "pid_m" (modi (addi (vr "pid_m") (muli (.castNatToInt (.mod .nat .nil (.constNat r) (.constNat w))) (vr "pid_ms_per_rank"))) (vr "num_pid_m"))]
 private def manyOps (r l : Nat) : List Stmt :=
   [seti "m_rank" (divi (vr "pid_m") (vr "pid_ms_per_rank")),
@@ -159,15 +161,23 @@ private def manyOps (r l : Nat) : List Stmt :=
    seti "swizzle_m_rank" (addi (muli (vr "swizzle_m_node_id") (ni l)) (vr "swizzle_m_local_rank")),
    seti "pid_m" (addi (muli (vr "swizzle_m_rank") (vr "pid_ms_per_rank")) (vr "pid_m_intra_rank"))]
 private abbrev slot (s : BlockState) (key : RegName) (x : Int) := s.setReg key .int [] (Tile.scalar x)
+private theorem eval_nz (y : Op .int []) (s) (b : Nat)
+    (hy : evalOp y s = some (Tile.scalar (b:Int))) (hb : 0 < b) :
+    evalOp (nz y) s = some (Tile.scalar (b:Int)) := by
+  have hne : b ≠ 0 := by omega
+  simp [-Tile.scalar_eta, nz, evalOp, hy, ComparableDType.ne, TileShape.allIndices, Tile.scalar, Tile.cop,
+    Broadcast.leftIndex, Broadcast.rightIndex, hne]
 private theorem eval_divi (x y : Op .int []) (s) (a b : Nat)
-    (hx : evalOp x s = some (Tile.scalar (a:Int))) (hy : evalOp y s = some (Tile.scalar (b:Int))) :
+    (hx : evalOp x s = some (Tile.scalar (a:Int))) (hy : evalOp y s = some (Tile.scalar (b:Int)))
+    (hb : 0 < b) :
     evalOp (divi x y) s = some (Tile.scalar ((a/b:Nat):Int)) := by
-  rw [eval_truncDiv_of_eq _ _ _ _ _ _ hx hy]
+  rw [eval_truncDiv_of_eq _ _ _ _ _ _ hx (eval_nz _ _ _ hy hb)]
   congr 1
 private theorem eval_modi (x y : Op .int []) (s) (a b : Nat)
-    (hx : evalOp x s = some (Tile.scalar (a:Int))) (hy : evalOp y s = some (Tile.scalar (b:Int))) :
+    (hx : evalOp x s = some (Tile.scalar (a:Int))) (hy : evalOp y s = some (Tile.scalar (b:Int)))
+    (hb : 0 < b) :
     evalOp (modi x y) s = some (Tile.scalar ((a%b:Nat):Int)) := by
-  rw [eval_truncMod_of_eq _ _ _ _ _ _ hx hy]
+  rw [eval_truncMod_of_eq _ _ _ _ _ _ hx (eval_nz _ _ _ hy hb)]
   congr 1
 private theorem eval_addi (x y : Op .int []) (s) (a b : Nat)
     (hx : evalOp x s = some (Tile.scalar (a:Int))) (hy : evalOp y s = some (Tile.scalar (b:Int))) :
@@ -190,31 +200,32 @@ private def result (xs : List Stmt) (s : BlockState) : Option Int := do
 private theorem next (st : Stmt) (rest : List Stmt) (s t : BlockState) (out : Option Int)
     (h : stepStmt st s = some t) (tail : result rest t = out) : result (st::rest) s = out := by
   simpa only [result,stepStmts,h] using tail
-private theorem real_step (s : BlockState) (name : RegName) :
-    stepStmt (.assign .real [] name (.const 0)) s = some (s.setReg name .real [] (Tile.scalar (some 0))) := by simp only [stepStmt,evalOp,bind,Option.bind_some]
+-- The ported frontend types the Python integer literals alpha = beta = 0 as int.
+private theorem int_step (s : BlockState) (name : RegName) :
+    stepStmt (.assign .int [] name (.constInt 0)) s = some (s.setReg name .int [] (Tile.scalar 0)) := by simp only [stepStmt,evalOp,bind,Option.bind_some]
 private theorem literal (s : BlockState) (n : Nat) : evalOp (ni n) s = some (Tile.scalar (n:Int)) := by
   simp only [ni,evalOp,bind,Option.bind_some,Tile.scalar,Int.ofNat_eq_natCast]
 private theorem rank_mod (s : BlockState) (r w : Nat) : evalOp (Op.castNatToInt (Op.mod .nat .nil (.constNat r) (.constNat w))) s = some (Tile.scalar (↑(r%w):Int)) := by
   simp only [evalOp,bind,Option.bind_some,Tile.bop,Tile.scalar,IntegralDType.mod,Int.ofNat_eq_natCast]
-private theorem one_result (r w l tile per total : Nat) :
+private theorem one_result (r w l tile per total : Nat) (htot : 0 < total) :
     result (oneOps r w) (rowEntry w l r tile total per) = some (↑((tile+(r%w)*per)%total) : Int) := by
-  apply next _ _ _ _ _ (real_step _ _)
-  apply next _ _ _ _ _ (real_step _ _)
+  apply next _ _ _ _ _ (int_step _ _)
+  apply next _ _ _ _ _ (int_step _ _)
   apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_modi _ _ _ (tile+r%w*per) total (eval_addi _ _ _ tile (r%w*per) (by rfl')
-    (eval_muli _ _ _ (r%w) per (rank_mod _ _ _) (by rfl'))) (by rfl')))
+    (eval_muli _ _ _ (r%w) per (rank_mod _ _ _) (by rfl'))) (by rfl') htot))
   simp only [result,stepStmts,BlockState.setReg_same,slot,bind,Option.bind_some,Tile.scalar,pure]
-private theorem many_result (r w l tile per total : Nat) :
+private theorem many_result (r w l tile per total : Nat) (hper : 0 < per) (hl : 0 < l) (hn : 0 < w/l) :
     result (manyOps r l) (rowEntry w l r tile total per) =
       some (↑((((tile/per/l + r/l)%(w/l)*l + (tile/per%l+r)%l)*per + tile%per) : Nat) : Int) := by
   let own := tile/per
   let node := (own/l + r/l)%(w/l)
   let lane := (own%l + r)%l
-  apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_divi _ _ _ tile per (by rfl') (by rfl')))
+  apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_divi _ _ _ tile per (by rfl') (by rfl') hper))
   apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_remi _ _ _ _ tile per (by rfl') (by rfl') (by rfl')))
-  apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_divi _ _ _ own l (by rfl') (literal _ _)))
-  apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_modi _ _ _ own l (by rfl') (literal _ _)))
-  apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_modi _ _ _ (own/l+r/l) (w/l) (eval_addi _ _ _ (own/l) (r/l) (by rfl') (by rfl')) (by rfl')))
-  apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_modi _ _ _ (own%l+r) l (eval_addi _ _ _ (own%l) r (by rfl') (literal _ _)) (literal _ _)))
+  apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_divi _ _ _ own l (by rfl') (literal _ _) hl))
+  apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_modi _ _ _ own l (by rfl') (literal _ _) hl))
+  apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_modi _ _ _ (own/l+r/l) (w/l) (eval_addi _ _ _ (own/l) (r/l) (by rfl') (by rfl')) (by rfl') hn))
+  apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_modi _ _ _ (own%l+r) l (eval_addi _ _ _ (own%l) r (by rfl') (literal _ _)) (literal _ _) hl))
   apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_addi _ _ _ (node*l) lane (eval_muli _ _ _ node l (by rfl') (literal _ _)) (by rfl')))
   apply next _ _ _ _ _ (nat_step _ _ _ _ (eval_addi _ _ _ ((node*l+lane)*per) (tile%per) (eval_muli _ _ _ (node*l+lane) per (by rfl') (by rfl')) (by rfl')))
   simp only [result,stepStmts,BlockState.setReg_same,slot,bind,Option.bind_some,Tile.scalar,pure,own,node,lane]
@@ -241,13 +252,19 @@ private theorem source_branch (fixed : Bool) (M N K r w bm bn bk group sms v l t
 /-- Source scalar result before restricting to geometries where it permutes
 all physical rows. This also evaluates out-of-domain selections. -/
 theorem source_row (fixed : Bool) (w l rows bm r N K bn bk group sms value tile : Nat)
-    (fit : sms < 2^31) :
+    (fit : sms < 2^31) (hl : 0 < l := by omega) (hlw : l ≤ w := by omega) (hr : 0 < rows := by omega)
+    (hb : 0 < bm := by omega) :
     sourceSwizzle (sourceBody fixed (w*rows) N K r w bm bn bk group sms value l fit)
         (rowEntry w l r tile (cdiv (w*rows) bm) (cdiv rows bm)) = some (swizzle w l rows bm r tile : Int) := by
+  -- The divisor checks pass: tile counts, the node size and the node count are positive.
+  have hpos : ∀ a, 0 < a → 0 < cdiv a bm := fun a ha => by
+    unfold cdiv; exact Nat.div_pos (by omega) hb
+  have htot := hpos (w*rows) (Nat.mul_pos (by omega) hr)
+  have hn : 0 < w/l := Nat.div_pos hlw hl
   rw [source_branch]
   split <;> rename_i h
-  · simpa [swizzle,h] using one_result r w l tile (cdiv rows bm) (cdiv (w*rows) bm)
-  · simpa [swizzle,h] using many_result r w l tile (cdiv rows bm) (cdiv (w*rows) bm)
+  · simpa [swizzle,h] using one_result r w l tile (cdiv rows bm) (cdiv (w*rows) bm) htot
+  · simpa [swizzle,h] using many_result r w l tile (cdiv rows bm) (cdiv (w*rows) bm) (hpos rows hr) hl hn
 
 /-- The unmodified and repaired K17 both execute this bijective row-tile
 selection. The entry is the signed scalar register view at the swizzle, after
@@ -263,7 +280,11 @@ theorem source_permutation (fixed : Bool) {w l rows bm : Nat} (domain : Supporte
   obtain ⟨p,hp⟩ := swizzle_permutation domain hw hl hr hb r
   refine ⟨p,fun tile => ⟨?_,hp tile⟩⟩
   rw [hp]
-  exact source_row fixed w l rows bm r N K bn bk group sms value tile fit
+  have hlw : l ≤ w := by
+    rcases domain with e | ⟨_, d⟩
+    · omega
+    · exact Nat.le_of_dvd hw d
+  exact source_row fixed w l rows bm r N K bn bk group sms value tile fit hl hlw hr hb
 
 private abbrev smallest (x y : Op .int []) := Op.where (.lt .int .nil x y) x y
 private def intervalOps (bm bn : Nat) :=
@@ -297,7 +318,7 @@ private theorem interval_next (st : Stmt) (ss : List Stmt) (s t : BlockState) (o
     (h : stepStmt st s = some t) (tail : limits ss t = out) : limits (st::ss) s = out := by
   simpa only [limits,stepStmts,h] using tail
 theorem interval_from_source (fixed : Bool) (w l rows bm r N K bn bk group sms value row col : Nat)
-    (fit : sms<2^31) (live : 0 < min (row*bm+bm) (w*rows)) :
+    (fit : sms<2^31) (live : 0 < min (row*bm+bm) (w*rows)) (hr : 0 < rows := by omega) :
     sourceInterval (sourceBody fixed (w*rows) N K r w bm bn bk group sms value l fit) (intervalEntry w rows row col) =
       some (↑(row*bm),↑(row*bm/rows),↑((min (row*bm+bm) (w*rows)-1)/rows)) := by
   let body := sourceBody fixed (w*rows) N K r w bm bn bk group sms value l fit
@@ -306,9 +327,9 @@ theorem interval_from_source (fixed : Bool) (w l rows bm r N K bn bk group sms v
   rw [actual]
   apply interval_next _ _ _ _ _ (nat_step _ _ _ _ (eval_muli _ _ _ row bm (by rfl') (literal _ _)))
   apply interval_next _ _ _ _ _ (nat_step _ _ _ _ (eval_muli _ _ _ col bn (by rfl') (literal _ _)))
-  apply interval_next _ _ _ _ _ (nat_step _ _ _ _ (eval_divi _ _ _ (row*bm) rows (by rfl') (by rfl')))
+  apply interval_next _ _ _ _ _ (nat_step _ _ _ _ (eval_divi _ _ _ (row*bm) rows (by rfl') (by rfl') hr))
   apply interval_next _ _ _ _ _ (nat_step _ _ _ _ (eval_divi _ _ _ _ rows (eval_last _ _ _ (row*bm+bm) (w*rows) live
-    (eval_addi _ _ _ (row*bm) bm (by rfl') (literal _ _)) (by rfl')) (by rfl')))
+    (eval_addi _ _ _ (row*bm) bm (by rfl') (literal _ _)) (by rfl')) (by rfl') hr))
   simp only [limits,stepStmts,slot,BlockState.setReg_same,bind,Option.bind_some,Option.map_some,Tile.scalar,pure]
   rfl'
 
@@ -335,7 +356,7 @@ theorem source_wait_coverage (fixed : Bool) {w l rows bm : Nat} (domain : Suppor
   rw [← ord] at geo
   dsimp only at geo ⊢
   exact ⟨cut,interval_from_source fixed w l rows bm r N K bn bk group sms value (p tile) col fit
-    (lt_min (by omega) (Nat.mul_pos hw hr)),geo⟩
+    (lt_min (by omega) (Nat.mul_pos hw hr)) hr,geo⟩
 
 /-- Every geometry admitted by the repaired host inherits K17's signed
 row permutation and complete contributor interval from the selected tile
@@ -428,6 +449,8 @@ theorem grouped_from_source (fixed : Bool) (w l m bm r N K bn bk group sms value
   let first := Grouped.firstRow cols group tile
   let size := Grouped.height rows cols group tile
   have inside := (Grouped.bounds hc hg valid).1
+  have sizePos : 0 < size := (Grouped.bounds hc hg valid).2.1
+  have spanPos : 0 < span := Nat.mul_pos hg hc
   let s := groupedEntry rows cols group sms tile
   let t := slot s "tile_id" tile
   let u := slot t "group_id" (↑(tile / span : Nat))
@@ -458,13 +481,13 @@ theorem grouped_from_source (fixed : Bool) (w l m bm r N K bn bk group sms value
   change groupedPair _ _ = _
   rw [quoted,groupedOps]
   apply grouped_next _ _ _ _ _ (nat_step s _ _ tile narrow)
-  apply grouped_next _ _ _ _ _ (nat_step t _ _ _ (eval_divi _ _ _ tile span (by rfl') (by rfl')))
+  apply grouped_next _ _ _ _ _ (nat_step t _ _ _ (eval_divi _ _ _ tile span (by rfl') (by rfl') spanPos))
   apply grouped_next _ _ _ _ _ (nat_step u _ _ first (eval_muli _ _ _ (tile/span) group (by rfl') (literal _ _)))
   apply grouped_next _ _ _ _ _ (nat_step v _ _ size smallest')
   apply grouped_next _ _ _ _ _ (nat_step _ _ _ _ (eval_addi _ _ _ first (tile%size) (by rfl')
-    (eval_modi _ _ _ tile size (by rfl') (by rfl'))))
+    (eval_modi _ _ _ tile size (by rfl') (by rfl') sizePos)))
   apply grouped_next _ _ _ _ _ (nat_step _ _ _ _ (eval_divi _ _ _ (tile%span) size
-    (eval_modi _ _ _ tile span (by rfl') (by rfl')) (by rfl')))
+    (eval_modi _ _ _ tile span (by rfl') (by rfl') spanPos) (by rfl') sizePos))
   simp only [groupedPair,stepStmts,slot,BlockState.setReg_same,bind,Option.bind_some,pure]
   rfl'
 

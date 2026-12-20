@@ -73,7 +73,7 @@ def kStop (BK : Nat) (K : Int) : Op .int [] :=
   Op.truncDiv .nil
     (Op.intToSigned 32 (.sub .int .nil (.add .int .nil (.constInt K) (Op.constNat BK).castNatToInt)
       (.constInt 1)))
-    (.constInt (Int.ofNat BK))
+    (.intRequire (.ne .int .nil (.constInt (BK : Int)) (.constInt 0)) (.constInt (BK : Int)))
 
 /-- The code after the CTA barrier (fixed listing 583–599; the barrier is 581). -/
 def postStmts (b c : RegionName) (BM BN BK : Nat) (N K sak sbe sbk sbn scm scn : Int) : List Stmt :=
@@ -114,6 +114,12 @@ theorem source_post (a b c bar sorted experts tiled segS segE ntiles : RegionNam
 
 
 /-! ## Evaluation lemmas -/
+
+theorem eval_checked_divisor {d : Op .int []} {s : BlockState} {x : Nat}
+    (pos : 0 < x) (ev : evalOp d s = some (Tile.scalar (x : Int))) :
+    evalOp (.intRequire (.ne .int .nil d (.constInt 0)) d) s = some (Tile.scalar (x : Int)) := by
+  simp [evalOp, ev, Tile.cop, Tile.scalar, ComparableDType.ne, TileShape.allIndices,
+    Broadcast.leftIndex, Broadcast.rightIndex, pos.ne', -Tile.scalar_eta]
 
 theorem ev_castNatToInt {sh : TileShape} (x : Op .nat sh) (s : BlockState) :
     evalOp (.castNatToInt x) s = (evalOp x s).bind fun v => some ⟨fun i => Int.ofNat (v.data i)⟩ := by
@@ -776,7 +782,7 @@ theorem post_run (sp : BlockState) (a b c : RegionName)
       apply congrArg some; ext _
       show (BitVec.ofInt 32 ((K : Int) + (BK : Int) - 1)).toInt = ((K + BK - 1 : Nat) : Int)
       rw [int32 (by omega) (by omega)]; omega
-    rw [kStop, eval_truncDiv_of_eq _ _ _ _ _ _ hx (ev_constInt _ _)]
+    rw [kStop, eval_truncDiv_of_eq _ _ _ _ _ _ hx (eval_checked_divisor hBK (ev_constInt _ _))]
     rfl
   obtain ⟨sL, hL, hIL⟩ : ∃ sL, stepStmt (.forRangeInt "vt_range_index0" (Op.constNat 0).castNatToInt
       (kStop BK K) (.constNat 1) (loopBody BM BN BK K sak sbk)) s2 = some sL ∧

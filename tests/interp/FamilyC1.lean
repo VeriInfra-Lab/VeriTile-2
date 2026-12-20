@@ -955,7 +955,7 @@ noncomputable def attentionKernel : ComputeKernel :=
   VeriTile.Bench.Repairs.AttentionKernel.Whole001.TypedSource.originalKernel .fp16
     "Q" "K" "V" "B0" "Out"
     48 48 16 1 48 48 16 1 48 48 16 1 48 48 16 1
-    384 384 128 1 1 3 0 (1 / 2) .fp16 64 128 16 16 16
+    384 384 128 1 1 3 0 (1 / 2) 64 128 16 16 16
 
 reflect_kernel attentionKernel
 
@@ -984,7 +984,7 @@ private def attentionKernelEntry :=
     (scalarNat s "stride_on") (scalarNat s "stride_b0z") (scalarNat s "stride_b0h")
     (scalarNat s "stride_b0m") (scalarNat s "Z") (scalarNat s "H")
     (scalarNat s "N_CTX") (scalarNat s "P_SEQ") (scalarReal s "sm_scale")
-    .fp16 (constNat s "BIAS_LAST_SIZE") (constNat s "B0_NUMEL")
+    (constNat s "BIAS_LAST_SIZE") (constNat s "B0_NUMEL")
     (constNat s "BLOCK_DMODEL") (constNat s "BLOCK_M") (constNat s "BLOCK_N")
 
 noncomputable def attentionAligned : ComputeKernel :=

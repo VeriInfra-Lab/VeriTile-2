@@ -58,6 +58,7 @@ syntax (name := tritonUnsignedMulProfiled) "tl.__unsigned_mul_profiled(" num ", 
 syntax (name := tritonSignedAnd64Profiled) "tl.__signed_and64_profiled(" term ", " tritonExpr ", " tritonExpr ")" : tritonExpr
 syntax (name := tritonSignedShift64Profiled) "tl.__signed_shift64_profiled(" tritonExpr ", " num ")" : tritonExpr
 syntax "tl.div_rn(" tritonExpr ", " tritonExpr ")" : tritonExpr
+syntax "tl.sqrt_rn(" tritonExpr ")" : tritonExpr
 syntax "tl.exp(" tritonExpr ")" : tritonExpr
 syntax "libdevice.exp(" tritonExpr ")" : tritonExpr
 syntax "tl.extra.cuda.libdevice.exp(" tritonExpr ")" : tritonExpr
@@ -93,9 +94,20 @@ syntax "tl.tan(" tritonExpr ")" : tritonExpr
 syntax "tl.atan(" tritonExpr ")" : tritonExpr
 syntax "tl.cosh(" tritonExpr ")" : tritonExpr
 syntax "tl.sinh(" tritonExpr ")" : tritonExpr
+syntax "libdevice.tan(" tritonExpr ")" : tritonExpr
+syntax "tl.extra.cuda.libdevice.tan(" tritonExpr ")" : tritonExpr
+syntax "libdevice.atan(" tritonExpr ")" : tritonExpr
+syntax "tl.extra.cuda.libdevice.atan(" tritonExpr ")" : tritonExpr
+syntax "libdevice.cosh(" tritonExpr ")" : tritonExpr
+syntax "tl.extra.cuda.libdevice.cosh(" tritonExpr ")" : tritonExpr
+syntax "libdevice.sinh(" tritonExpr ")" : tritonExpr
+syntax "tl.extra.cuda.libdevice.sinh(" tritonExpr ")" : tritonExpr
 syntax "tl.erf(" tritonExpr ")" : tritonExpr
 syntax "tl.extra.cuda.libdevice.erf(" tritonExpr ")" : tritonExpr
 syntax "tl.abs(" tritonExpr ")" : tritonExpr
+syntax "tl.clamp(" tritonExpr ", " tritonExpr ", " tritonExpr ")" : tritonExpr
+syntax "tl.floor(" tritonExpr ")" : tritonExpr
+syntax "tl.ceil(" tritonExpr ")" : tritonExpr
 syntax "tl.logical_and(" tritonExpr ", " tritonExpr ")" : tritonExpr
 syntax "tl.logical_or(" tritonExpr ", " tritonExpr ")" : tritonExpr
 syntax "tl.logical_not(" tritonExpr ")" : tritonExpr
@@ -173,6 +185,10 @@ syntax "tl.uint8" : tritonDType
 syntax "tl.uint16" : tritonDType
 syntax "tl.uint32" : tritonDType
 syntax "tl.uint64" : tritonDType
+/-- Storage read through the natural-number carrier whose Triton type is not
+unsigned: a nonnegative view of signed storage. Written by
+`with_triton_natural_reads`, not by Triton source. -/
+syntax "tl.natural_view" : tritonDType
 syntax "storage_dtype(" ident ")" : tritonDType
 syntax "OUT_DTYPE" : tritonDType
 syntax "DTYPE" : tritonDType
@@ -330,6 +346,12 @@ declarations may be combined with `,`:
   tl.region mid_index = tl.int64, out = tl.int64
 -/
 syntax "tl.region " ident " = " tritonDType ("," ident " = " tritonDType)* : tritonStmt
+/-- Written by the `while` lowerings as the first statement of the loop they
+emit, and by nothing else: it records that the loop was a `while` on this
+counter, which stays defined afterwards. It produces no statement. A `range`
+loop of the same shape written in the source has no such record, and Triton
+leaves its index undefined after the loop. -/
+syntax "tl.lowered_while " ident : tritonStmt
 
 /-- Optional ordered region interface for a complete source quotation.
 This metadata emits no instruction and supplies no values or safety facts.

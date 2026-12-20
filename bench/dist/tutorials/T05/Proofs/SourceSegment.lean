@@ -237,17 +237,20 @@ private theorem other_reg (s : RealState) (n n' : RegName) (d d' sh sh') (v) (ne
   exact State.setReg_ne_name _ _ _ _ _ _ _ _ ne
 
 private def regNat (n : RegName) := Op.ref .nat [] n
+/-- Scalar nonzero check emitted on both K10 launch paths. -/
+def checkedDivisor (x : Op .nat []) : Op .nat [] :=
+  .natRequire (.ne .nat .nil x (.constNat 0)) x
 private def senderStmt (n rank : Nat) : ComputeStmt :=
   .assign .nat [] "cur_rank" (.alg (.mod .nat .nil
-    (.add .nat .nil (.add .nat .nil (regNat "i") (.constNat rank)) (.constNat 1)) (.constNat n)))
+    (.add .nat .nil (.add .nat .nil (regNat "i") (.constNat rank)) (.constNat 1)) (checkedDivisor (.constNat n))))
 
-private theorem sender_position (n rows cols rank k : Nat) (s : RealState) (idx : scalar s "i" k) :
+private theorem sender_position (n rows cols rank k : Nat) (s : RealState) (nz : n ≠ 0) (idx : scalar s "i" k) :
     (sourceSenderBody n rows cols rank)[0]?.bind (fun st => step model st s) =
        some (s.setReg "cur_rank" .nat [] (fun _ => (k + rank + 1) % n)) := by
   change step model (senderStmt n rank) s = _
-  simp [senderStmt,regNat,step,FP.Structural.evalExpr,FP.Structural.evalOp,scalar] at *
-  rw [idx]
-  rfl
+  unfold scalar at idx
+  simp [senderStmt,checkedDivisor,regNat,step,FP.Structural.evalExpr,FP.Structural.evalOp,
+    FP.Structural.numericEq,FP.Structural.bop,idx,nz]; rfl
 
 private structure TileRegs (s : RealState) (n rows cols tr tc : Nat) : Prop where
   row : scalar s "tile_id_m" tr
@@ -274,7 +277,7 @@ private def physicalSender (s : RealState) (n rows cols tr tc rank k : Nat) : So
 /-- A full iteration of K10's quoted sender loop reads the rotated physical
 scatter shard and accumulates every BF16 lane; all memory is preserved. -/
 private theorem sender_iteration (n rows cols tr tc rank k : Nat) (s : RealState)
-    (ctl : TileRegs s n rows cols tr tc) (a : SourceTile)
+    (nz : n ≠ 0) (ctl : TileRegs s n rows cols tr tc) (a : SourceTile)
     (acc : s.regs .bf16 sh "accum" = some a) :
     ∃ t, run model (sourceSenderBody n rows cols rank) (s.setReg "i" .nat [] (fun _ => k)) = some t ∧
       t.regs .bf16 sh "accum" = some (plusTile a (physicalSender s n rows cols tr tc rank k)) ∧
@@ -286,7 +289,7 @@ private theorem sender_iteration (n rows cols tr tc rank k : Nat) (s : RealState
   have ci : TileRegs si n rows cols tr tc := ctl.keep "i" _ _ _ (by decide)
   have cc : TileRegs sc n rows cols tr tc := ci.keep "cur_rank" _ _ _ (by decide)
   have cd : TileRegs sd n rows cols tr tc := cc.keep "data" _ _ _ (by decide)
-  have h0 := sender_position n rows cols rank k si (same_reg ..)
+  have h0 := sender_position n rows cols rank k si nz (same_reg ..)
   have h1 := source_load_lane n rows cols rank tr tc ((k+rank+1)%n) sc Bool.false cc.row cc.col
     (same_reg ..) cc.input
   have a' : sd.regs .bf16 sh "accum" = some a := by
@@ -331,7 +334,7 @@ private theorem source_sender_fold (n rows cols tr tc rank : Nat) (k count : Nat
     rw [FP.Structural.range]; simp [h]
   | succ count ih =>
     have h : k < n := by omega
-    obtain ⟨t,step',acc',mem,ctl'⟩ := sender_iteration n rows cols tr tc rank k s ctl a acc
+    obtain ⟨t,step',acc',mem,ctl'⟩ := sender_iteration n rows cols tr tc rank k s (by omega) ctl a acc
     obtain ⟨u,ran,out,fr,regs⟩ := ih (k+1) (by omega) t ctl' _ acc'
     refine ⟨u,?_,?_,fr.trans mem,regs⟩
     · rw [FP.Structural.range]; simpa [h,step'] using ran
@@ -409,20 +412,22 @@ private def tileRow (cols pid : Nat) := pid / tileCols cols
 private def tileCol (cols pid : Nat) := pid % tileCols cols
 
 private theorem tile_index_row (n rows cols rank pid : Nat) (s : RealState)
-    (tile : scalar s "tile_id" pid) (num : scalar s "num_tiles_n" (tileCols cols)) :
+    (nz : tileCols cols ≠ 0) (tile : scalar s "tile_id" pid) (num : scalar s "num_tiles_n" (tileCols cols)) :
     (sourceTileBody n rows cols rank)[0]?.bind (fun st => step model st s) =
       some (s.setReg "tile_id_m" .nat [] (fun _ => tileRow cols pid)) := by
-  change step model (.assign .nat [] "tile_id_m" (.alg (.floorDiv .nat .nil (regNat "tile_id") (regNat "num_tiles_n")))) s = _
+  change step model (.assign .nat [] "tile_id_m" (.alg (.floorDiv .nat .nil (regNat "tile_id") (checkedDivisor (regNat "num_tiles_n"))))) s = _
   unfold scalar at *
-  simp [step,FP.Structural.evalExpr,FP.Structural.evalOp,regNat,tile,num]; rfl
+  simp [step,FP.Structural.evalExpr,FP.Structural.evalOp,regNat,checkedDivisor,
+    FP.Structural.numericEq,FP.Structural.bop,tile,num,nz]; rfl
 
 private theorem tile_index_col (n rows cols rank pid : Nat) (s : RealState)
-    (tile : scalar s "tile_id" pid) (num : scalar s "num_tiles_n" (tileCols cols)) :
+    (nz : tileCols cols ≠ 0) (tile : scalar s "tile_id" pid) (num : scalar s "num_tiles_n" (tileCols cols)) :
     (sourceTileBody n rows cols rank)[1]?.bind (fun st => step model st s) =
       some (s.setReg "tile_id_n" .nat [] (fun _ => tileCol cols pid)) := by
-  change step model (.assign .nat [] "tile_id_n" (.alg (.mod .nat .nil (regNat "tile_id") (regNat "num_tiles_n")))) s = _
+  change step model (.assign .nat [] "tile_id_n" (.alg (.mod .nat .nil (regNat "tile_id") (checkedDivisor (regNat "num_tiles_n"))))) s = _
   unfold scalar at *
-  simp [step,FP.Structural.evalExpr,FP.Structural.evalOp,regNat,tile,num]; rfl
+  simp [step,FP.Structural.evalExpr,FP.Structural.evalOp,regNat,checkedDivisor,
+    FP.Structural.numericEq,FP.Structural.bop,tile,num,nz]; rfl
 
 set_option maxHeartbeats 5000000 in
 /-- A full source CTA writes its source-ordered real fold to every valid lane's
@@ -462,9 +467,13 @@ private theorem source_kernel_output {n rows cols : Nat} (r : Fin n) (pid : Fin 
     · exact (recover "output_desc" _ _ (by decide)).trans output
   have cc : TileRegs c n rows cols tr tc := cv.keep "cur_rank" _ _ _ (by decide)
   have ca : TileRegs a n rows cols tr tc := cc.keep "accum" _ _ _ (by decide)
-  have h0 := tile_index_row n rows cols r pid q (same_reg ..)
+  have nz : tileCols cols ≠ 0 := by
+    intro h
+    have bound : pid.val < ((rows + 255) / 256) * tileCols cols := pid.isLt
+    simp [h] at bound
+  have h0 := tile_index_row n rows cols r pid q nz (same_reg ..)
     ((other_reg p "tile_id" "num_tiles_n" .nat .nat [] [] _ (by decide)).trans nc)
-  have h1 := tile_index_col n rows cols r pid m
+  have h1 := tile_index_col n rows cols r pid m nz
     ((other_reg q "tile_id_m" "tile_id" .nat .nat [] [] _ (by decide)).trans (same_reg ..))
     ((other_reg q "tile_id_m" "num_tiles_n" .nat .nat [] [] _ (by decide)).trans
       ((other_reg p "tile_id" "num_tiles_n" .nat .nat [] [] _ (by decide)).trans nc))

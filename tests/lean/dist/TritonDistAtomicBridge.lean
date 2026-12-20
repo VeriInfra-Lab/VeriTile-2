@@ -255,7 +255,7 @@ example : (firstGroup (scopedRealCounter ⟨"counter"⟩) (.of .real (some 5))).
 -- `floatToNat`: the atomic has no projection.
 private def realOperand (counter : Region .nat) : Body := triton {
   r = dl.rank()
-  v = 1
+  v = 1.0
   old = tl.atomic_add(counter + 0, v, sem="release", scope="gpu")
 }
 
