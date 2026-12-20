@@ -38,7 +38,9 @@ This is a separate S4 launch for each destination. It does not prove a
 projection from one simultaneous all-rank launch. Source reads are immutable
 snapshots. The library represents publication by a release SET bump, while
 [the original K-S.2 launch](../allgather_gemm/Contract.lean#L148-L229)
-uses a release store. No equivalence of those traces is presumed. The receiver
+uses a release store. No equivalence of those traces is presumed. Note: the
+waited flag is local to the destination and written by its own pull CTA; the
+model does not need `scope="sys"` (a `.gpu` pair also pairs). The receiver
 serializes the [fixed GEMM tiles](../allgather_gemm/example_allgather_gemm_overlapped_fixed.py#L126-L141),
 and the local row may be delayed until the first remote chunk. The result does
 not establish CTA swizzling, arbitrary shard sizes, BF16 rounding, multiple

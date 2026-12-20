@@ -54,5 +54,7 @@ testing only the first owner admits a stale read on row 129 of the tile
 The arbitrary-shape timing model
 assumes one successful publication per remote chunk and a zeroed flag on entry.
 It does not derive these timings, grid coverage or floating-point rounding
-from arbitrary-size S4 executions. The [K-S.2 source and precision limits](../allgather_gemm/REPORT.md#L75)
+from arbitrary-size S4 executions. Note: the waited flag is local to the
+destination and written by its own pull CTA; the model does not need
+`scope="sys"` (a `.gpu` pair also pairs). The [K-S.2 source and precision limits](../allgather_gemm/REPORT.md#L75)
 still apply. No GPU, compiler or hardware ordering claim is made.
