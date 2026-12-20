@@ -1,0 +1,393 @@
+{
+  "protocol": 1,
+  "batch_id": "litmus-tilelang-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Refs #281 (C-I5.3): Protocol-1 single-GPU litmus batch for S8.3 base TileLang rows TL-01..TL-10 (documents/dist/LitmusTileLang.md).",
+    "Environment: one H800 (sm_90), pinned TileLang 35850c06875bcc84751417982bf7b4d662bafdbc (env=tilelang). Each row runs 64 fresh trials in its own process.",
+    "DRF rows (TL-01, TL-04, TL-06, TL-08, TL-10) are judged offline for observed <= allowed against the SHA-256-pinned S8.3 table; any disallowed outcome is reported as a model_finding (exit 1).",
+    "UB / racing rows (TL-02, TL-03, TL-05, TL-07, TL-09) record full empirical outcome histograms with no hardware conformance verdict (race, observations only).",
+    "Offline judge: PYTHONPATH=scripts python3 -m gpurun check-platform experiments/interp_gpu/batches/litmus-tilelang-001 BUNDLE && python3 -B experiments/interp_gpu/batches/litmus-tilelang-001/judge.py BUNDLE --request-commit SHA",
+    "Prepared only; no GPU request issue opened while GPU runs are paused."
+  ],
+  "tests": [
+    {
+      "id": "TL-01",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/litmus-tilelang-001/harness.py::run",
+      "launch": {
+        "row_id": "TL-01",
+        "frontend": "tilelang",
+        "trials": 64,
+        "tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            64,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "TL-02",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/litmus-tilelang-001/harness.py::run",
+      "launch": {
+        "row_id": "TL-02",
+        "frontend": "tilelang",
+        "trials": 64,
+        "tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            64,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "TL-03",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/litmus-tilelang-001/harness.py::run",
+      "launch": {
+        "row_id": "TL-03",
+        "frontend": "tilelang",
+        "trials": 64,
+        "tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            64,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "TL-04",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/litmus-tilelang-001/harness.py::run",
+      "launch": {
+        "row_id": "TL-04",
+        "frontend": "tilelang",
+        "trials": 64,
+        "tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            64,
+            3
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "TL-05",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/litmus-tilelang-001/harness.py::run",
+      "launch": {
+        "row_id": "TL-05",
+        "frontend": "tilelang",
+        "trials": 64,
+        "tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            64,
+            3
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "TL-06",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/litmus-tilelang-001/harness.py::run",
+      "launch": {
+        "row_id": "TL-06",
+        "frontend": "tilelang",
+        "trials": 64,
+        "tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            64,
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "TL-07",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/litmus-tilelang-001/harness.py::run",
+      "launch": {
+        "row_id": "TL-07",
+        "frontend": "tilelang",
+        "trials": 64,
+        "tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            64,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "TL-08",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/litmus-tilelang-001/harness.py::run",
+      "launch": {
+        "row_id": "TL-08",
+        "frontend": "tilelang",
+        "trials": 64,
+        "tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            64,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "TL-09",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/litmus-tilelang-001/harness.py::run",
+      "launch": {
+        "row_id": "TL-09",
+        "frontend": "tilelang",
+        "trials": 64,
+        "tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            64,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "TL-10",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/litmus-tilelang-001/harness.py::run",
+      "launch": {
+        "row_id": "TL-10",
+        "frontend": "tilelang",
+        "trials": 64,
+        "tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            64,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "repeats": 1
+    }
+  ]
+}
