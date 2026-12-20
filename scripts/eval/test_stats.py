@@ -606,6 +606,9 @@ class SyntheticFullRepoTests(unittest.TestCase):
             self.assertEqual(data["mutants"]["by_e2_verdict"]["rejected"], 1)
             self.assertEqual(data["gpu_vs_verifier"]["seq_full_001"]["total"]["cases"], 8)
             self.assertEqual(data["gpu_vs_verifier"]["gpu_inventory"]["batch_count"], 3)
+            self.assertEqual(data["gpu_vs_verifier"]["gpu_inventory"]["batch_manifest_count"], 2)
+            self.assertEqual(data["gpu_vs_verifier"]["gpu_inventory"]["active_batch_manifest_count"], 2)
+            self.assertEqual(data["gpu_vs_verifier"]["gpu_inventory"]["superseded_batch_manifest_count"], 0)
             self.assertEqual(data["gpu_vs_verifier"]["gpu_inventory"]["report_count"], 2)
             self.assertEqual(data["reuse"]["landed_pair_count"], 2)
             self.assertEqual(data["reuse"]["pr2312_softmax"]["shared_lemma_lines"], 20)
@@ -660,6 +663,152 @@ class SyntheticFullRepoTests(unittest.TestCase):
             data = cost_stats.collect_all(root)
             rendered = cost_stats.render_markdown(data)
             self.assertIn("pending #2312 landing", rendered)
+
+    def test_gpu_supersedes_pending_v3_and_extra_pairs_and_nanogpt_equiv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_synthetic_repo(root, include_pr2312=True)
+
+            # Add superseding chain batch-a-003 -> batch-a-002 -> batch-a.
+            _write_file(
+                root,
+                "experiments/interp_gpu/batches/batch-a-002/batch.json",
+                json.dumps({"mode": "dist", "supersedes": "batch-a"}),
+            )
+            _write_file(
+                root,
+                "experiments/interp_gpu/batches/batch-a-003/batch.json",
+                json.dumps({"mode": "dist", "supersedes": "batch-a-002"}),
+            )
+
+            # Add mixed measured + Batch I pending GPU run rows with multi-theorem cell.
+            _write_file(
+                root,
+                "bench/equiv/speedup/results.md",
+                """# V3 Results
+
+| Pair | Equivalence theorem | Assumptions | Original / candidate median (ms) | Speedup |
+| --- | --- | --- | --- | --- |
+| [V3.1](../demo/REPORT.md) | [`VeriTile.Bench.Equiv.Demo.thm`](../demo/Equiv.lean) | none | `0.10` / `0.05` | withheld (owner sign-off on #258 pending) |
+| K-L: [`batch-b`](../../../experiments/interp_gpu/batches/batch-b/batch.json) | [`VeriTile.Bench.Equiv.Ex.t1`](../ex/T1.lean); [`VeriTile.Bench.Equiv.Ex.t2`](../ex/T2.lean) | none | pending GPU run | withheld (owner sign-off on #258 pending) |
+
+| Pair | GPU agreement (3 cases) | Interpreter ref | Timing batch |
+| --- | --- | --- | --- |
+| V3.1 | pair match only (3/3 cases) | agree (3/3 cases) | `v3-timing-001` |
+
+| Family | Batch manifest | Report | Judge | GPU bundle status | Bundle lookup path | Requested configuration |
+| --- | --- | --- | --- | --- | --- | --- |
+| K-L | [`batch-b`](../../../experiments/interp_gpu/batches/batch-b/batch.json) | [REPORT.md](../ex/REPORT.md) | [`judge.py`](../../../experiments/interp_gpu/batches/batch-b/judge.py) | pending GPU run | `results/batch-b` | 1 GPU |
+""",
+            )
+
+            # Add logsumexp, reduce, welford example pairs, overlap proof dir, and bench/nanogpt/equiv.
+            _write_file(
+                root,
+                "bench/examples/StableLogSumExp/RealCorrect.lean",
+                "import VeriTile.Triton.Core\ntheorem lse_tri : True := trivial",
+            )
+            _write_file(
+                root,
+                "bench/tilelang/examples/logsumexp/Correct.lean",
+                "import bench.examples.StableLogSumExp.RealCorrect\ntheorem lse_tl : True := trivial",
+            )
+            _write_file(
+                root,
+                "bench/examples/RowWiseSum/RealCorrect.lean",
+                "import VeriTile.Triton.Core\ntheorem rws_tri : True := trivial",
+            )
+            _write_file(
+                root,
+                "bench/tilelang/examples/reduce/RealCorrect.lean",
+                "import VeriTile.Triton.Core\ntheorem rws_tl : True := trivial",
+            )
+            _write_file(
+                root,
+                "bench/examples/Welford/RealCorrect.lean",
+                "import VeriTile.Triton.Core\ntheorem welf_tri : True := trivial",
+            )
+            _write_file(
+                root,
+                "bench/tilelang/examples/welford/Correct.lean",
+                "import bench.examples.Welford.RealCorrect\ntheorem welf_tl : True := trivial",
+            )
+            _write_file(
+                root,
+                "bench/dist/tutorials/T07/Correct.lean",
+                "import VeriTile.Dist.Model\ntheorem t07_tri : True := trivial",
+            )
+            _write_file(
+                root,
+                "bench/tilelang/overlap/allgather_gemm/Kernels.lean",
+                "import VeriTile.Dist.Model\ndef agKernel : Nat := 1",
+            )
+            _write_file(
+                root,
+                "bench/tilelang/overlap/allgather_gemm_proof/RealCorrect.lean",
+                "import bench.tilelang.overlap.allgather_gemm.Kernels\ntheorem ag_proof : True := trivial",
+            )
+            _write_file(
+                root,
+                "VeriTile/Equiv/CrossFrontend.lean",
+                "def crossFrontendMarker : Nat := 1",
+            )
+            _write_file(
+                root,
+                "bench/nanogpt/equiv/Batch1.lean",
+                "import VeriTile.Equiv.CrossFrontend\ntheorem ng_xfe : True := trivial",
+            )
+
+            data = cost_stats.collect_all(root)
+            inv = data["gpu_vs_verifier"]["gpu_inventory"]
+            self.assertEqual(inv["batch_count"], 5)
+            self.assertEqual(inv["batch_manifest_count"], 4)
+            self.assertEqual(inv["non_manifest_dir_count"], 1)
+            self.assertEqual(inv["active_batch_manifest_count"], 2)
+            self.assertEqual(inv["superseded_batch_manifest_count"], 2)
+            self.assertEqual(inv["superseded_batches"], ["batch-a", "batch-a-002"])
+            self.assertEqual(inv["active_batches_by_mode"], {"compare": 1, "dist": 1})
+            self.assertEqual(inv["superseded_batches_by_mode"], {"dist": 2})
+
+            v3 = data["gpu_vs_verifier"]["v3_speedup"]
+            self.assertEqual(v3["pair_count"], 2)
+            self.assertEqual(v3["measured_pair_count"], 1)
+            self.assertEqual(v3["pending_pair_count"], 1)
+            pending_row = next(p for p in v3["pairs"] if p["status"] == "pending")
+            self.assertEqual(
+                pending_row["theorems"],
+                ["VeriTile.Bench.Equiv.Ex.t1", "VeriTile.Bench.Equiv.Ex.t2"],
+            )
+            self.assertEqual(pending_row["gpu_agreement"], "pending GPU run")
+            self.assertEqual(pending_row["interp_reference"], "—")
+
+            pair_names = [p["name"] for p in data["reuse"]["pairs"]]
+            for expected_pair in (
+                "examples/logsumexp",
+                "examples/reduce",
+                "examples/welford",
+                "overlap/allgather_gemm",
+            ):
+                self.assertIn(expected_pair, pair_names)
+            ag_pair = next(
+                p for p in data["reuse"]["pairs"] if p["name"] == "overlap/allgather_gemm"
+            )
+            # Both allgather_gemm/Kernels.lean and allgather_gemm_proof/RealCorrect.lean counted.
+            self.assertEqual(ag_pair["tilelang_files"], 2)
+            self.assertEqual(ag_pair["tilelang_theorems"], 1)
+
+            eq_by_name = {p["name"]: p for p in data["reuse"]["equiv_packages"]}
+            self.assertIn("bench/nanogpt/equiv", eq_by_name)
+            self.assertEqual(eq_by_name["bench/nanogpt/equiv"]["kind"], "cross-frontend")
+            self.assertEqual(eq_by_name["bench/nanogpt/equiv"]["files"], 1)
+
+            rendered = cost_stats.render_markdown(data)
+            self.assertIn("1 measured V3 pairs; 1 Batch I rows pending GPU run", rendered)
+            self.assertIn(
+                "`VeriTile.Bench.Equiv.Ex.t1`; `VeriTile.Bench.Equiv.Ex.t2`", rendered
+            )
+            self.assertIn("2 active (`compare`: 1, `dist`: 1); 2 superseded (`dist`: 2).", rendered)
+            self.assertIn("`bench/nanogpt/equiv` | cross-frontend | 1 |", rendered)
 
     def test_snapshot_commit_check_ignores_later_commits_and_untracked_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -727,7 +876,7 @@ class SyntheticFullRepoTests(unittest.TestCase):
 
 class SnapshotCommitEvaluationTablesTests(unittest.TestCase):
     DOC_PATH = ROOT / "documents/eval/EvaluationTables.md"
-    EXPECTED_SNAPSHOT = "d798636ee"
+    EXPECTED_SNAPSHOT = "26a5ec9a3"
 
     def test_recorded_snapshot_commit_and_cli_check_pass(self):
         self.assertTrue(self.DOC_PATH.is_file(), "documents/eval/EvaluationTables.md must exist")
@@ -736,6 +885,12 @@ class SnapshotCommitEvaluationTablesTests(unittest.TestCase):
         self.assertIn("manual step", text)
         self.assertIn("--write --snapshot-commit", text)
         self.assertIn("Defs/abbrevs/structs/inductives/classes", text)
+        self.assertIn("3 measured V3 pairs; 11 Batch I rows pending GPU run", text)
+        self.assertIn("81 active", text)
+        self.assertIn("13 superseded", text)
+        self.assertIn("`examples/logsumexp`", text)
+        self.assertIn("`examples/welford`", text)
+        self.assertIn("`bench/nanogpt/equiv`", text)
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
