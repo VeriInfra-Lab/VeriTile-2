@@ -622,6 +622,7 @@ else
   commands+=("lake build NanoGPTAllReduceTritonDist tests.lean.dist.NanoGPTAllReduceTritonDist")
   commands+=("lake build NanoGPTCrossEntropy")
   commands+=("lake build NanoGPTGenerateTopK")
+  commands+=("lake build tests.lean.dist.TopKComparisonControl")
   commands+=("lake build NanoGPTGenerateSample")
   commands+=("lake build NanoGPTResidual")
   commands+=("lake build NanoGPTEmbedding")

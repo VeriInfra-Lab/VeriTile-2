@@ -1084,6 +1084,7 @@ globs = [
   "tests.lean.dist.Tutorial05PersistentRoles",
   "tests.lean.Dist.Protocol.AtomicAccumulate",
   "tests.lean.GeluFormulaSync",
+  "tests.lean.dist.TopKComparisonControl",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
