@@ -126,7 +126,6 @@ for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_v3*.py")
-python_suites+=("python3 -B -m unittest discover -s scripts/equiv -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-03-06 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/dist-tutorials-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-04-08 -p test_*.py")
@@ -159,8 +158,9 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-xfe-gemm-rs-t08-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-allgather-gemm-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-xfe-ag-gemm-t07-001 -p test_*.py")
-# Superseded tilescale-moe-xfe-001/test_tilescale_moe_batches.py (pins pre-#2413 tilescale-moe-001 SHAs)
-# and tilescale-moe-002/test_tilescale_moe_002.py are covered by tilescale-moe-004 below.
+# Superseded tilescale-moe-xfe-001/test_tilescale_moe_batches.py (pins pre-#2413 tilescale-moe-001 SHAs),
+# tilescale-moe-002/test_tilescale_moe_002.py, and retired never-requested tilescale-moe-003/test_tilescale_moe_003.py
+# are covered by tilescale-moe-004 below.
 python_suites+=("python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/adamw/tilelang -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/cross_entropy/tilelang/check_correspondence.py --self-test")
@@ -202,6 +202,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-agree-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_modules_json_pins.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-gemm-rs-002 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-gemm-rs-003 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-allgather-gemm-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-ag-group-gemm-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-004 -p test_*.py")
@@ -212,6 +213,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
   commands+=("${python_suites[@]}")
+  commands+=("python3 -B -m unittest discover -s scripts/equiv -p test_*.py")
 else
   # Class A (#1456): checks that run no Lean and no lake build, read no .lake and write no source. They run
   # first, in the pool, longest first; the tree check after them is the first serial command.
@@ -460,7 +462,7 @@ else
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
              "lake build tests.lean.dist.StepCommDelivery"
              "lake build tests.lean.dist.StepCommSim"
-             "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.dist.CanonicalRefutations tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
+             "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.dist.CanonicalRefutations tests.lean.dist.UnobservedRMWDet tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
              "lake build tests.lean.Dist.Reduction"
              "lake build tests.lean.dist.ReductionOrderPrototype"
              "lake build tests.lean.Dist.Protocol.AtomicAccumulate"
@@ -659,6 +661,7 @@ else
   commands+=("lake build NanoGPTAllReduceTritonDist tests.lean.dist.NanoGPTAllReduceTritonDist")
   commands+=("lake build NanoGPTCrossEntropy")
   commands+=("lake build NanoGPTGenerateTopK")
+  commands+=("lake build tests.lean.dist.TopKComparisonControl")
   commands+=("lake build NanoGPTGenerateSample")
   commands+=("lake build NanoGPTResidual")
   commands+=("lake build NanoGPTEmbedding")
@@ -792,6 +795,7 @@ else
            "lake env lean tests/lean/TileLangGemm.lean"
            "lake env lean tests/lean/TileLangGemmSupportSm90.lean"
            "lake env lean tests/lean/InterpSymbolic.lean"
+           "python3 -B -m unittest discover -s scripts/equiv -p test_*.py"
            "python3 -B scripts/eval/reuse_rate.py --check-lean"
            "python3 -B scripts/equiv/make_speedup_table.py --check")
   for command in "${readers[@]}"; do
@@ -893,6 +897,12 @@ run() {
   # Unquoted on purpose: each entry is a plain command line without shell syntax.
   if [[ ${commands[$index]} == *--replay || ${commands[$index]} == "python3 scripts/prepare_parallel_gate.py" ]]; then
     VERITILE_REPLAY_WORKSPACE=$replay ${commands[$index]} >"$log/$index.log" 2>&1
+  elif [[ ${commands[$index]} == "python3 -B -m unittest discover -s scripts/equiv -p test_*.py" ]]; then
+    if [ "$lean" = 0 ]; then
+      VERITILE_NO_LEAN=1 ${commands[$index]} >"$log/$index.log" 2>&1
+    else
+      VERITILE_REQUIRE_LEAN_BIN=1 ${commands[$index]} >"$log/$index.log" 2>&1
+    fi
   else
     ${commands[$index]} >"$log/$index.log" 2>&1
   fi

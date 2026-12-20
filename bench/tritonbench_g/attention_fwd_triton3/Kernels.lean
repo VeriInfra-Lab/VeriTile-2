@@ -1,6 +1,7 @@
 -- Source: VeriInfra-Lab/VeriTileBench@39f6669cd2d714c31940256a326b8b0373f5bb7f bench/tritonbench_g/attention_fwd_triton3/Kernels.lean:1-359
 -- Licence: MIT
--- Changes: unmodified copy; added provenance header
+-- Changes: patched against the pinned source; recover guarded mask bindings within their constexpr scopes
+import bench.tritonbench_g.PortCalls
 import VeriTile.Triton.DSL.GuardedJitFunctions
 namespace VeriTile.Bench.Repairs.AttentionFwdTriton3ScalarCast
 open VeriTile.Triton
@@ -8,7 +9,25 @@ noncomputable section
 set_option maxRecDepth 24000
 set_option maxHeartbeats 2000000
 
+-- Inlining encodes the two identical constexpr tests as escaped booleans.
+-- The runtime join forgets one-sided locals. Repeat the pure index arithmetic
+-- under the second identical guard, without moving any load or store.
+local macro "guarded_masks " t:term : term => do
+  let source := t.raw.getArgs.back!.getAtomVal
+  let [_, rest] := source.splitOn "        if SLIDING_WINDOW:\n            dist = "
+    | Lean.Macro.throwErrorAt t "expected the window mask"
+  let [maskBody, _] := rest.splitOn "            qk = tl.where(mask, qk,"
+    | Lean.Macro.throwErrorAt t "expected one guarded qk mask"
+  let use := "            p = tl.where(mask, p, 0)"
+  let key := "            p = tl.where(key_mask[None, :], p, 0)"
+  let extra := if source.contains key then
+      [(key, "            key_mask = (tl.arange(0, BLOCK_N) + start_n) < N_CTX\n" ++ key)]
+    else []
+  VeriTile.Bench.PortCalls.adapt t
+    ((use, "            dist = " ++ maskBody ++ use) :: extra)
+
 def innerSource : StatementJitFunction :=
+  guarded_masks
   with_triton_params (acc, l_i, m_i, q, K_block_ptr, V_block_ptr, start_m, qk_scale, N_CTX, sliding_window_offset, sliding_window_size, BLOCK_M, BLOCK_DMODEL, BLOCK_N, SLIDING_WINDOW, IS_EVEN_M, IS_EVEN_N, COMPLEMENT_SLIDING_WINDOW) constexpr_args [BLOCK_M, BLOCK_DMODEL, BLOCK_N, SLIDING_WINDOW, IS_EVEN_M, IS_EVEN_N, COMPLEMENT_SLIDING_WINDOW] in triton {
     start_m = start_m.to(tl.int64)
     # range of values handled by this stage
@@ -187,6 +206,7 @@ def sourceKernel (Q K V M Out L : RegionName) (sm_scale : ℝ)
 }
 
 def innerCSESource : StatementJitFunction :=
+  guarded_masks
   with_triton_params (acc, l_i, m_i, q, K_block_ptr, V_block_ptr, start_m, qk_scale, N_CTX, sliding_window_offset, sliding_window_size, BLOCK_M, BLOCK_DMODEL, BLOCK_N, SLIDING_WINDOW, IS_EVEN_M, IS_EVEN_N, COMPLEMENT_SLIDING_WINDOW) constexpr_args [BLOCK_M, BLOCK_DMODEL, BLOCK_N, SLIDING_WINDOW, IS_EVEN_M, IS_EVEN_N, COMPLEMENT_SLIDING_WINDOW] in triton {
     start_m = start_m.to(tl.int64)
     # range of values handled by this stage

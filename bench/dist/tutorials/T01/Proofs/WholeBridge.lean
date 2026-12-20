@@ -252,10 +252,14 @@ private theorem cCode8_noAt (r : Fin 2) : noAtomicStmts (cCode8 r.val) = Bool.tr
   fin_cases r <;> rfl'
 
 -- Exact statement specs for all code blocks
+private def queueDivisor : Op .int [] :=
+  let d := Op.castNatToInt (.constNat 32)
+  .intRequire (.ne .int .nil d (.constInt 0)) d
+
 private def slotOp : Op .int [] :=
-  Op.truncMod .nil (.ref .int [] "i") (.castNatToInt (.constNat 32))
+  Op.truncMod .nil (.ref .int [] "i") queueDivisor
 private def genOp : Op .int [] :=
-  Op.truncDiv .nil (.ref .int [] "i") (.castNatToInt (.constNat 32))
+  Op.truncDiv .nil (.ref .int [] "i") queueDivisor
 private def sigBase : Op .ptr [] := .ptrBase ("signal" : RegionName)
 
 private theorem pCode0_spec : pCode0 = [
@@ -788,6 +792,7 @@ private theorem step_slot_gen (b : BlockState) (i : Nat)
       some ((b.setReg "queue_offset" .int [] (Tile.scalar ((i % 32 : Nat) : Int))).setReg
         "queue_repeat" .int [] (Tile.scalar ((i / 32 : Nat) : Int))) := by
   simp [-Tile.scalar_eta, stepStmts, stepStmt, evalOp, hi, slotOp, genOp,
+    queueDivisor, ComparableDType.ne, TileShape.allIndices,
     Op.truncMod, Op.truncDiv, Tile.scalar, Tile.bop, BlockState.setReg, IntegerExpr.sameShape,
     NumericDType.add, NumericDType.sub, NumericDType.mul, ComparableDType.lt,
     Tile.cop, Tile.select, Broadcast.leftIndex, Broadcast.rightIndex,

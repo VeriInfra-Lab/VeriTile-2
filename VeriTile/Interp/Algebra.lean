@@ -94,6 +94,7 @@ structure CAlgebra (α : Type) where
   minimum : Option ComputeDType → FloatDType → Option (α → α → α) :=
     fun _ _ => none
   divRN : Option (α → α → α) := none
+  sqrtRN : Option (α → α) := none
 
 /-- The structural algebra with the operations of `M`. Its `literal` on the
 real `(q : ℝ)` is the `M` literal of `q` (`lift_literal`); on a real that is not

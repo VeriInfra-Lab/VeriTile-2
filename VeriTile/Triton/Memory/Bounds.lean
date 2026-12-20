@@ -106,6 +106,7 @@ def Op.MemorySafe (bounds : RegionBounds) : Op dtype shape → Prop
   | .log2 a => a.MemorySafe bounds
   | .sigmoid a => a.MemorySafe bounds
   | .sqrt a => a.MemorySafe bounds
+  | .sqrtRN a => a.MemorySafe bounds
   | .rsqrt a => a.MemorySafe bounds
   | .libdeviceRsqrt a => a.MemorySafe bounds
   | .tanh a => a.MemorySafe bounds
@@ -133,10 +134,13 @@ def Op.MemorySafe (bounds : RegionBounds) : Op dtype shape → Prop
   | .libdevicePowi _ a b => a.MemorySafe bounds ∧ b.MemorySafe bounds
   | .where c a b => c.MemorySafe bounds ∧ a.MemorySafe bounds ∧ b.MemorySafe bounds
   | .ite c a b => c.MemorySafe bounds ∧ a.MemorySafe bounds ∧ b.MemorySafe bounds
+  | .natRequire c a => c.MemorySafe bounds ∧ a.MemorySafe bounds
+  | .intRequire c a => c.MemorySafe bounds ∧ a.MemorySafe bounds
   | .reduceMin _ _ a => a.MemorySafe bounds
   | .reduceMax _ _ a => a.MemorySafe bounds
   | .reduceMaxNat _ _ a => a.MemorySafe bounds
   | .reduceMaxInt _ _ a => a.MemorySafe bounds
+  | .reduceSumInt _ _ a => a.MemorySafe bounds
   | .reduceSum _ _ a => a.MemorySafe bounds
   | .reduceSumBool _ _ a => a.MemorySafe bounds
   | .reduceSumTyped _ _ _ a => a.MemorySafe bounds

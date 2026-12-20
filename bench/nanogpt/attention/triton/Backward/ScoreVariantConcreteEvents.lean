@@ -274,8 +274,8 @@ def fa1BackwardAtomicDQSoftcapKernel
   raw_all    := tl.dot(q, tl.trans(k_all)) * $(scale)
   raw_block  := tl.dot(q, tl.trans(k_block)) * $(scale)
 
-  scores_all       := $(softcap) * tl.tanh(raw_all / $(softcap))
-  t_block          := tl.tanh(raw_block / $(softcap))
+  scores_all       := $(softcap) * libdevice.tanh(raw_all / $(softcap))
+  t_block          := libdevice.tanh(raw_block / $(softcap))
   scores_block     := $(softcap) * t_block
   score_grad_block := 1 - t_block * t_block
 
@@ -330,13 +330,13 @@ def fa1BackwardAtomicDQAlibiSlidingSoftcapKernel
   delta_all        := tl.toReal(offs_n[None, :]) - tl.toReal(offs_q[:, None])
   dist_all         := tl.max(delta_all, 0 - delta_all)
   biased_all       := raw_all + (0 - $(slope) * dist_all)
-  capped_all       := $(softcap) * tl.tanh(biased_all / $(softcap))
+  capped_all       := $(softcap) * libdevice.tanh(biased_all / $(softcap))
   mask_all         := dist_all < $((window : ℝ))
   scores_all       := tl.where(mask_all, capped_all, -inf)
   delta_block      := tl.toReal(offs_b[None, :]) - tl.toReal(offs_q[:, None])
   dist_block       := tl.max(delta_block, 0 - delta_block)
   biased_block     := raw_block + (0 - $(slope) * dist_block)
-  t_block          := tl.tanh(biased_block / $(softcap))
+  t_block          := libdevice.tanh(biased_block / $(softcap))
   capped_block     := $(softcap) * t_block
   mask_block       := dist_block < $((window : ℝ))
   scores_block     := tl.where(mask_block, capped_block, -inf)

@@ -137,6 +137,7 @@ noncomputable def evalOpR (R : RoundingModel) :
   | .log2 a, s => return Tile.uop WithBot.realLog2 (← evalOpR R a s)
   | .sigmoid a, s => return Tile.uop WithBot.realSigmoid (← evalOpR R a s)
   | .sqrt a, s => return Tile.uop WithBot.realSqrt (← evalOpR R a s)
+  | .sqrtRN a, s => return Tile.uop WithBot.realSqrt (← evalOpR R a s)
   | .rsqrt a, s => return Tile.uop WithBot.realRsqrt (← evalOpR R a s)
   | .libdeviceRsqrt a, s => return Tile.uop WithBot.realRsqrt (← evalOpR R a s)
   | .tanh a, s => return Tile.uop WithBot.realTanh (← evalOpR R a s)
@@ -199,6 +200,9 @@ noncomputable def evalOpR (R : RoundingModel) :
   | .reduceMaxInt axis keepDims a, s => do
       let va ← evalOpR R a s
       Tile.reduceMaxInt axis keepDims va
+  | .reduceSumInt axis keepDims a, s => do
+      let va ← evalOpR R a s
+      Tile.reduceSumInt axis keepDims va
   | .reduceSum axis keepDims a, s => return Tile.reduceSum axis keepDims (← evalOpR R a s)
   | .reduceSumBool axis keepDims a, s => do
       let v ← evalOpR R a s
@@ -250,6 +254,14 @@ noncomputable def evalOpR (R : RoundingModel) :
   | .ite c a b, s => do
       let vc ← evalOpR R c s
       if vc.data PUnit.unit then evalOpR R a s else evalOpR R b s
+  | .natRequire (shape := shape) c a, s => do
+      let vc ← evalOpR R c s
+      let va ← evalOpR R a s
+      if (TileShape.allIndices shape).all (fun i => vc.data i) then some va else none
+  | .intRequire (shape := shape) c a, s => do
+      let vc ← evalOpR R c s
+      let va ← evalOpR R a s
+      if (TileShape.allIndices shape).all (fun i => vc.data i) then some va else none
   | .transpose (batch := batch) a, s => do
       let va ← evalOpR R a s
       some (Tile.transpose batch va)
@@ -443,6 +455,7 @@ theorem evalOpR_triv : ∀ {dtype : TileDType} {shape : TileShape} (op : Op dtyp
   | _, _, .log2 a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .sigmoid a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .sqrt a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
+  | _, _, .sqrtRN a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .rsqrt a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .libdeviceRsqrt a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .tanh a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
@@ -485,6 +498,7 @@ theorem evalOpR_triv : ∀ {dtype : TileDType} {shape : TileShape} (op : Op dtyp
   | _, _, .reduceMax _ _ a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .reduceMaxNat _ _ a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .reduceMaxInt _ _ a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
+  | _, _, .reduceSumInt _ _ a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .reduceSum _ _ a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .reduceSumBool _ _ a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .reduceSumTyped _ _ _ a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
@@ -509,6 +523,10 @@ theorem evalOpR_triv : ∀ {dtype : TileDType} {shape : TileShape} (op : Op dtyp
       simp only [evalOpR, evalOp, evalOpR_triv c s, evalOpR_triv a s, evalOpR_triv b s]
   | _, _, .ite c a b, s => by
       simp only [evalOpR, evalOp, evalOpR_triv c s, evalOpR_triv a s, evalOpR_triv b s]
+  | _, _, .natRequire c a, s => by
+      simp only [evalOpR, evalOp, evalOpR_triv c s, evalOpR_triv a s]
+  | _, _, .intRequire c a, s => by
+      simp only [evalOpR, evalOp, evalOpR_triv c s, evalOpR_triv a s]
   | _, _, .transpose a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .reshape _ a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]
   | _, _, .remap _ _ a, s => by simp only [evalOpR, evalOp, evalOpR_triv a s]

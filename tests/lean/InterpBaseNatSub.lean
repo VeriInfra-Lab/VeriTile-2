@@ -52,8 +52,10 @@ end
 -- Both local proofs used by the elaborator survive section generalization.
 example (a b c : Nat) (hab : b ≤ a) (hbc : c ≤ b) :
     (sectionChecked a b c hab hbc).toAlgKernel.body =
-      [.assign .nat [] "x" (.sub .nat .nil (.constNat a) (.constNat b)),
-       .assign .nat [] "y" (.sub .nat .nil (.constNat b) (.constNat c))] := rfl
+      [.assign .nat [] "x" (.natRequire (.ge .nat .nil (.constNat a) (.constNat b))
+         (.sub .nat .nil (.constNat a) (.constNat b))),
+       .assign .nat [] "y" (.natRequire (.ge .nat .nil (.constNat b) (.constNat c))
+         (.sub .nat .nil (.constNat b) (.constNat c)))] := rfl
 
 /-- error: Type mismatch -/
 #guard_msgs (error, substring := true) in
@@ -69,6 +71,13 @@ example : signed.toAlgKernel.body = [.assign .int [] "x" (.sub .int .nil (.const
 
 private def indexSignature : CallSignature where
   constexpr := ["blockSize"]
+
+-- The unchecked pre-port reversal lacks both guards. It must not match the guarded rule.
+/-- error: checked_base_triton: natural subtraction can truncate a negative result; use signed operands or an exact active-lane rule -/
+#guard_msgs in
+example (n : Nat) : ComputeKernel := checked_base_triton (ComputeKernel.mk [] []
+  [.alg (.assign .nat [n] "cols"
+    (.sub .nat .scalarL (.sub .nat .nil (.constNat n) (.constNat 1)) (.arange n)))])
 
 -- A nearby expression with a different scalar offset cannot inherit the reversal's proof.
 /-- error: checked_base_triton: natural subtraction can truncate a negative result; use signed operands or an exact active-lane rule -/

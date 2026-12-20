@@ -105,7 +105,7 @@ decreasing_by all_goals omega
 def range {α : Type} [Inhabited α] (M : CAlgebra α)
     (idx : RegName) (cur stop stride : Nat) (body : List QStmt) :
     State α → Option (State α)
-  | s => if stride = 0 then some s
+  | s => if stride = 0 then none
     else if cur < stop then do
       let t ← run M body (s.setReg idx .nat [] (fun _ => cur))
       range M idx (cur + stride) stop stride body t
@@ -116,7 +116,7 @@ decreasing_by all_goals omega
 def rangeInt {α : Type} [Inhabited α] (M : CAlgebra α)
     (idx : RegName) (cur stop : Int) (stride : Nat) (body : List QStmt) :
     State α → Option (State α)
-  | s => if stride = 0 then some s
+  | s => if stride = 0 then none
     else if cur < stop then do
       let t ← run M body (s.setReg idx .int [] (fun _ => cur))
       rangeInt M idx (cur + stride) stop stride body t

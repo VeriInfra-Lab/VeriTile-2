@@ -94,6 +94,7 @@ inductive QOp : TileDType → TileShape → Type where
   | log2      : QOp .real shape → QOp .real shape
   | sigmoid   : QOp .real shape → QOp .real shape
   | sqrt      : QOp .real shape → QOp .real shape
+  | sqrtRN    : QOp .real shape → QOp .real shape
   | rsqrt     : QOp .real shape → QOp .real shape
   | libdeviceRsqrt     : QOp .real shape → QOp .real shape
   | tanh      : QOp .real shape → QOp .real shape
@@ -131,6 +132,8 @@ inductive QOp : TileDType → TileShape → Type where
   | ite       : {dtype : TileDType} → {shape : TileShape} →
                 QOp .bool [] → QOp dtype shape → QOp dtype shape →
                 QOp dtype shape
+  | natRequire : {shape : TileShape} → QOp .bool shape → QOp .nat shape → QOp .nat shape
+  | intRequire : {shape : TileShape} → QOp .bool shape → QOp .int shape → QOp .int shape
   | reduceMin : (axis : Fin shape.length) → (keepDims : Bool) →
                 QOp .real shape →
                 QOp .real (TileShape.reduceShape shape axis keepDims)
@@ -141,6 +144,9 @@ inductive QOp : TileDType → TileShape → Type where
                 QOp .nat shape →
                 QOp .nat (TileShape.reduceShape shape axis keepDims)
   | reduceMaxInt : (axis : Fin shape.length) → (keepDims : Bool) →
+                QOp .int shape →
+                QOp .int (TileShape.reduceShape shape axis keepDims)
+  | reduceSumInt : (axis : Fin shape.length) → (keepDims : Bool) →
                 QOp .int shape →
                 QOp .int (TileShape.reduceShape shape axis keepDims)
   | reduceSum : (axis : Fin shape.length) → (keepDims : Bool) →
@@ -389,6 +395,7 @@ def QOp.toReal : QOp dtype shape → Op dtype shape
   | .log2 e => .log2 e.toReal
   | .sigmoid e => .sigmoid e.toReal
   | .sqrt e => .sqrt e.toReal
+  | .sqrtRN e => .sqrtRN e.toReal
   | .rsqrt e => .rsqrt e.toReal
   | .libdeviceRsqrt e => .libdeviceRsqrt e.toReal
   | .tanh e => .tanh e.toReal
@@ -415,10 +422,13 @@ def QOp.toReal : QOp dtype shape → Op dtype shape
   | .libdevicePowi bc e₁ e₂ => .libdevicePowi bc e₁.toReal e₂.toReal
   | .where e₁ e₂ e₃ => .where e₁.toReal e₂.toReal e₃.toReal
   | .ite e₁ e₂ e₃ => .ite e₁.toReal e₂.toReal e₃.toReal
+  | .natRequire e₁ e₂ => .natRequire e₁.toReal e₂.toReal
+  | .intRequire e₁ e₂ => .intRequire e₁.toReal e₂.toReal
   | .reduceMin axis keepDims e => .reduceMin axis keepDims e.toReal
   | .reduceMax axis keepDims e => .reduceMax axis keepDims e.toReal
   | .reduceMaxNat axis keepDims e => .reduceMaxNat axis keepDims e.toReal
   | .reduceMaxInt axis keepDims e => .reduceMaxInt axis keepDims e.toReal
+  | .reduceSumInt axis keepDims e => .reduceSumInt axis keepDims e.toReal
   | .reduceSum axis keepDims e => .reduceSum axis keepDims e.toReal
   | .reduceSumBool axis keepDims e => .reduceSumBool axis keepDims e.toReal
   | .reduceSumTyped dtype axis keepDims e => .reduceSumTyped dtype axis keepDims e.toReal

@@ -183,6 +183,7 @@ def expandDType : TSyntax `tritonDType → MacroM DInfo
   | `(tritonDType| tl.uint16) => pure .nat
   | `(tritonDType| tl.uint32) => pure .nat
   | `(tritonDType| tl.uint64) => pure .nat
+  | `(tritonDType| tl.natural_view) => pure .nat
   | `(tritonDType| storage_dtype($name:ident)) => pure (.floatVar name.getId.eraseMacroScopes.toString)
   | `(tritonDType| OUT_DTYPE) => pure (.floatVar "out_dtype")
   | `(tritonDType| DTYPE) => pure (.floatVar "dtype")
@@ -231,10 +232,232 @@ def expandStorageDTypeExpr (dt : TSyntax `tritonExpr) : MacroM DInfo :=
       else expandDTypeExpr dt
   | _ => expandDTypeExpr dt
 
+/-- The key of the entry placed in front of the environment after a `range`
+loop whose index name was already bound. In Triton 3.7.1 that name is
+`ub.poison` after the loop, whatever it held before; a later assignment to the
+name is pushed in front of this entry and makes it readable again. -/
+def finishedLoopIndexKey (name : String) : String := "index of a finished loop: " ++ name
+
+/-- Whether the newest record of `name` is that it indexed a finished loop. -/
+def envIsFinishedLoopIndex : Env → String → Bool
+  | entry :: rest, name =>
+      if entry.1 == name then Bool.false
+      else if entry.1 == finishedLoopIndexKey name then Bool.true
+      else envIsFinishedLoopIndex rest name
+  | [], _ => Bool.false
+
+def markFinishedLoopIndex (env : Env) (name : String) : Env :=
+  if env.any (fun entry => entry.1 == name) then
+    (finishedLoopIndexKey name, .nat, .dims [], none) :: env
+  else env
+
 def lookupEnv (env : Env) (name : String) : MacroM (DInfo × SInfo) := do
+  if envIsFinishedLoopIndex env name then
+    Macro.throwError ("`" ++ name ++ "` was the index of a `range` loop that has ended; Triton leaves it undefined after the loop. Assign it before reading it")
   match env.find? (fun entry => entry.1 == name) with
   | some (_, dtype, shape, _) => pure (dtype, shape)
   | none => Macro.throwError ("unknown Triton identifier `" ++ name ++ "`")
+
+/-- The key of the fact entry placed directly in front of a variable's entry
+when the variable was read from `tl.uint32` storage. No identifier has this
+name. The fact holds for the variable's newest binding only: a later binding
+is pushed in front of the pair and is no longer preceded by the fact. -/
+def unsignedValueKey (width : Nat) (name : String) : String :=
+  "tl.uint" ++ toString width ++ " value: " ++ name
+
+/-- The width of an unsigned Triton type. -/
+def unsignedDTypeWidth? : TSyntax `tritonDType → Option Nat
+  | `(tritonDType| tl.uint8) => some 8
+  | `(tritonDType| tl.uint16) => some 16
+  | `(tritonDType| tl.uint32) => some 32
+  | `(tritonDType| tl.uint64) => some 64
+  | _ => none
+
+/-- The unsigned widths Triton has. -/
+def unsignedWidths : List Nat := [8, 16, 32, 64]
+
+/-- The unsigned width recorded for the newest binding of `name`: 8, 16, 32
+or 64 when the value has Triton type uint8, uint16, uint32 or uint64. -/
+def envUnsignedWidth? : Env → String → Option Nat
+  | fact :: entry :: rest, name =>
+      if fact.1 == name then none
+      else if entry.1 == name then
+        unsignedWidths.find? fun width => fact.1 == unsignedValueKey width name
+      else envUnsignedWidth? (entry :: rest) name
+  | _, _ => none
+
+/-- The key of the fact entry placed in front of the index of a `range` loop.
+Triton keeps such a loop as a loop, and its index is an int32 tensor, so
+arithmetic with a Python float is fp32 tensor arithmetic. A `tl.static_range`
+loop is unrolled and its index is a Python integer. -/
+def tensorIndexKey (name : String) : String := "int32 tensor index: " ++ name
+
+/-- Whether the newest binding of `name` is the index of a `range` loop. -/
+def envIsTensorIndex : Env → String → Bool
+  | fact :: entry :: rest, name =>
+      if fact.1 == name then Bool.false
+      else if entry.1 == name then fact.1 == tensorIndexKey name
+      else envIsTensorIndex (entry :: rest) name
+  | _, _ => Bool.false
+
+def markTensorIndex (env : Env) : Env :=
+  match env with
+  | entry :: rest => (tensorIndexKey entry.1, .nat, .dims [], none) :: entry :: rest
+  | [] => env
+
+/-- The key of the fact entry placed in front of the index of a
+`tl.static_range` loop. Triton unrolls such a loop and its index is a Python
+integer: arithmetic with a Python float is Python double arithmetic. -/
+def pythonIndexKey (name : String) : String := "python integer index: " ++ name
+
+/-- Whether the newest binding of `name` is the index of a `tl.static_range` loop. -/
+def envIsPythonIndex : Env → String → Bool
+  | fact :: entry :: rest, name =>
+      if fact.1 == name then Bool.false
+      else if entry.1 == name then fact.1 == pythonIndexKey name
+      else envIsPythonIndex (entry :: rest) name
+  | _, _ => Bool.false
+
+/-- The type the source adapters ascribe to a loop bound that came from
+`tl.static_range`: the loop keeps its `range` spelling through the source
+passes and becomes a `tl.static_range` loop again at the end. -/
+abbrev StaticRangeBound : Type := Nat
+
+/-- The key of the fact entry placed in front of a variable assigned an
+integer literal. In Triton such a variable is a Python integer: each use is
+the literal itself, typed by the tensor beside it. The fact holds for the
+variable's newest binding only. -/
+def pythonIntegerKey (name : String) : String := "python integer: " ++ name
+
+/-- The same fact once a loop statement has been reached. A loop body may
+reassign the variable, so its uses are no longer the literal; the entry still
+records that the variable was a Python integer before the loop. -/
+def suspendedPythonIntegerKey (name : String) : String := "python integer before a loop: " ++ name
+
+/-- The key of the fact entry in front of a variable assigned a float literal. -/
+def floatLiteralKey (name : String) : String := "float literal: " ++ name
+
+/-- The literal value of the newest binding of `name`, when that binding is
+an integer literal whose uses may be replaced by it. -/
+def envPythonInteger? : Env → String → Option Int
+  | fact :: entry :: rest, name =>
+      if fact.1 == name then none
+      else if entry.1 == name then
+        if fact.1 == pythonIntegerKey name then
+          match fact.2.2.1 with
+          | .dims [n] => n.raw.isNatLit?.map fun v => if fact.2.1 == .int then -(v : Int) else (v : Int)
+          | _ => none
+        else none
+      else envPythonInteger? (entry :: rest) name
+  | _, _ => none
+
+/-- Whether the newest binding of `name` is an integer literal, in or before
+a loop. -/
+def envIsPythonInteger : Env → String → Bool
+  | fact :: entry :: rest, name =>
+      if fact.1 == name then Bool.false
+      else if entry.1 == name then
+        fact.1 == pythonIntegerKey name || fact.1 == suspendedPythonIntegerKey name
+      else envIsPythonInteger (entry :: rest) name
+  | _, _ => Bool.false
+
+/-- Whether the newest binding of `name` is a floating value: a floating
+storage type, a value computed in a floating format, or a float literal. An
+exact real register that holds integer arithmetic is not one. -/
+def entryIsFloating (entry : String × DInfo × SInfo × Option DInfo) : Bool :=
+  match entry.2.1 with
+  | .int | .int8 | .int32 | .nat | .bool | .ptr | .blockPtr => Bool.false
+  | .real => entry.2.2.2.isSome
+  | _ => Bool.true
+
+def envIsFloatingValue : Env → String → Bool
+  | [], _ => Bool.false
+  | [entry], name => entry.1 == name && entryIsFloating entry
+  | fact :: entry :: rest, name =>
+      if fact.1 == name then entryIsFloating fact
+      else if entry.1 == name then fact.1 == floatLiteralKey name || entryIsFloating entry
+      else envIsFloatingValue (entry :: rest) name
+
+def markPythonInteger (value : Int) (env : Env) : Env :=
+  match env with
+  | entry :: rest =>
+      (pythonIntegerKey entry.1, if value < 0 then .int else .nat,
+        .dims [⟨(Syntax.mkNumLit (toString value.natAbs)).raw⟩], none) :: entry :: rest
+  | [] => env
+
+def markFloatLiteral (env : Env) : Env :=
+  match env with
+  | entry :: rest => (floatLiteralKey entry.1, .real, .dims [], none) :: entry :: rest
+  | [] => env
+
+/-- The record for a variable assigned an integer literal in the source. In
+Triton 3.7.1 the assignment makes an int32 tensor, so a use reads the
+register and is typed as an int32 tensor is. The record still says the value
+came from a literal, which is what the checks at an `if` or a loop need. -/
+def markIntegerLiteralTensor (value : Int) (env : Env) : Env :=
+  match markPythonInteger value env with
+  | fact :: rest => (suspendedPythonIntegerKey ((fact.1.splitOn "python integer: ").getLastD ""), fact.2) :: rest
+  | [] => env
+
+/-- The source position given to the literal that an unrolled
+`tl.static_range` loop assigns to its index. -/
+def pythonIndexLiteralInfo : SourceInfo := .synthetic ⟨0⟩ ⟨0⟩ Bool.true
+
+partial def isPythonIndexLiteral (raw : Syntax) : Bool :=
+  match raw with
+  | .atom info _ => (match info with
+      | .synthetic pos endPos canonical => pos.byteIdx == 0 && endPos.byteIdx == 0 && canonical
+      | _ => Bool.false)
+  | .node _ _ args => args.any isPythonIndexLiteral
+  | _ => Bool.false
+
+/-- The key of the entry placed at the head of the environment for the
+assignment of an integer literal whose register is a floating one: the next
+statement that assigns the variable is a `tl.static_range` loop whose first
+iteration gives it a floating type. Triton unrolls that loop, so the literal
+is a Python integer beside a float there and the variable is a float from
+then on; a floating register holding the literal exactly lets the loop stay
+a loop. -/
+def floatingLiteralRegisterKey (name : String) : String :=
+  "floating register for an integer literal: " ++ name
+
+/-- Stop replacing uses by literals, keeping the record that the variables
+were Python integers. The environment keeps its length. -/
+def suspendPythonIntegers (env : Env) : Env :=
+  env.map fun entry =>
+    if entry.1.startsWith "python integer: " then
+      (suspendedPythonIntegerKey ((entry.1.splitOn "python integer: ").getLastD ""), entry.2)
+    else entry
+
+def markPythonIndex (env : Env) : Env :=
+  match env with
+  | entry :: rest => (pythonIndexKey entry.1, .nat, .dims [], none) :: entry :: rest
+  | [] => env
+
+/-- The key of the fact entry placed in front of a pointer variable that
+points into unsigned storage of a recorded width. -/
+def unsignedPointerKey (width : Nat) (name : String) : String :=
+  "tl.uint" ++ toString width ++ " pointer: " ++ name
+
+def envUnsignedPointerWidth? : Env → String → Option Nat
+  | fact :: entry :: rest, name =>
+      if fact.1 == name then none
+      else if entry.1 == name then
+        unsignedWidths.find? fun width => fact.1 == unsignedPointerKey width name
+      else envUnsignedPointerWidth? (entry :: rest) name
+  | _, _ => none
+
+def markUnsignedPointer (width : Nat) (env : Env) : Env :=
+  match env with
+  | entry :: rest => (unsignedPointerKey width entry.1, .nat, .dims [], none) :: entry :: rest
+  | [] => env
+
+def markUnsigned (width : Nat) (env : Env) : Env :=
+  match env with
+  | entry :: rest =>
+      if entry.2.1 == .nat then (unsignedValueKey width entry.1, .nat, .dims [], none) :: entry :: rest
+      else env
+  | [] => env
 
 def lookupComputeDType? (env : Env) (name : String) : Option DInfo :=
   match env.find? (fun entry => entry.1 == name) with

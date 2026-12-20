@@ -25,9 +25,9 @@ every node of `e`.
 
 Every constructor is in exactly one list.
 
-`Op`, 113 constructors.
+`Op`, 117 constructors.
 
-Proved under the preconditions named after the constructor, 110:
+Cases under the preconditions named after the constructor, 114:
 `const`, `constFloat`, `constNat`, `constInt`, `constBool`, `negInf`,
 `programId`, `numPrograms`, `ref`, `arange`, `rand`, `randTensor`,
 `philox4x32`, `uniform32`, `broadcast`, `full`, `withPrecision`, `castFloat`,
@@ -35,10 +35,11 @@ Proved under the preconditions named after the constructor, 110:
 `castIntToNat`, `decodeFloat8E5` (D5), `add`, `sub`, `mul`, `div`, `divRN`,
 `floorDiv`, `mod`, `bitAnd`, `bitOr`, `bitXor`, `shiftLeft`, `shiftRight`,
 `exp`, `libdeviceExp`, `libdeviceLog`, `libdeviceExpm1`, `libdeviceLog1p`,
-`libdeviceTanh`, `exp2`, `log`, `log2`, `sigmoid`, `sqrt`, `rsqrt`,
+`libdeviceTanh`, `exp2`, `log`, `log2`, `sigmoid`, `sqrt`, `sqrtRN`, `rsqrt`,
 `libdeviceRsqrt`, `tanh`, `sin`, `cos`, `tan`, `atan`, `cosh`, `sinh`, `erf`,
 `minPosInf`, `lt`, `le`, `eq`, `gt`, `ge`, `ne`, `boolAnd`, `boolOr`,
 `boolNot`, `max2`, `maximumFloat`, `pow`, `libdevicePowi`, `where`, `ite`,
+`natRequire`, `intRequire`, `reduceSumInt`,
 `reduceMin`, `reduceMax`, `reduceMaxNat`, `reduceMaxInt`, `reduceSum`,
 `reduceSumBool`, `reduceSumTyped`, `reduceMaxTyped`, `scan`, `argMax` (D6),
 `argMaxInt`, `indexedMaxValue`, `argMaxTyped` (D6), `dot`, `dotTyped`,
@@ -183,6 +184,7 @@ def AllNodes (P : ∀ {d : TileDType} {sh : TileShape}, Op d sh → Prop) :
   | _, _, e@(.libdeviceLog a) | _, _, e@(.libdeviceExpm1 a) | _, _, e@(.libdeviceLog1p a)
   | _, _, e@(.libdeviceTanh a) | _, _, e@(.exp2 a) | _, _, e@(.log a) | _, _, e@(.log2 a)
   | _, _, e@(.sigmoid a) | _, _, e@(.sqrt a) | _, _, e@(.rsqrt a) | _, _, e@(.libdeviceRsqrt a)
+  | _, _, e@(.sqrtRN a) | _, _, e@(.reduceSumInt _ _ a)
   | _, _, e@(.tanh a) | _, _, e@(.sin a) | _, _, e@(.cos a) | _, _, e@(.tan a) | _, _, e@(.atan a)
   | _, _, e@(.cosh a) | _, _, e@(.sinh a) | _, _, e@(.erf a) | _, _, e@(.minPosInf a)
   | _, _, e@(.boolNot a) | _, _, e@(.reduceMin _ _ a) | _, _, e@(.reduceMax _ _ a)
@@ -204,6 +206,7 @@ def AllNodes (P : ∀ {d : TileDType} {sh : TileShape}, Op d sh → Prop) :
   | _, _, e@(.max2 _ a b) | _, _, e@(.maximumFloat _ _ a b) | _, _, e@(.minimumFloat _ _ a b)
   | _, _, e@(.pow _ a b) | _, _, e@(.libdevicePowi _ a b) | _, _, e@(.dot a b _)
   | _, _, e@(.dotTyped _ _ _ a b _) | _, _, e@(.dotInt a b _) | _, _, e@(.join a b)
+  | _, _, e@(.natRequire a b) | _, _, e@(.intRequire a b)
   | _, _, e@(.ptrAdd _ a b) | _, _, e@(.ptrSub _ a b) => P e ∧ AllNodes P a ∧ AllNodes P b
   | _, _, e@(.where a b c) | _, _, e@(.ite a b c) | _, _, e@(.dotAcc _ _ _ a b c _) =>
       P e ∧ AllNodes P a ∧ AllNodes P b ∧ AllNodes P c
@@ -502,6 +505,7 @@ theorem evalOp_bridge (s : Structural.State (WithBot ℝ)) :
   | _, _, .libdeviceExpm1 a, h, p | _, _, .libdeviceLog1p a, h, p
   | _, _, .libdeviceTanh a, h, p | _, _, .exp2 a, h, p | _, _, .log a, h, p
   | _, _, .log2 a, h, p | _, _, .sigmoid a, h, p | _, _, .sqrt a, h, p | _, _, .rsqrt a, h, p
+  | _, _, .sqrtRN a, h, p | _, _, .reduceSumInt _ _ a, h, p
   | _, _, .libdeviceRsqrt a, h, p | _, _, .tanh a, h, p | _, _, .sin a, h, p
   | _, _, .cos a, h, p | _, _, .tan a, h, p | _, _, .atan a, h, p | _, _, .cosh a, h, p
   | _, _, .sinh a, h, p | _, _, .erf a, h, p | _, _, .minPosInf a, h, p
@@ -569,6 +573,16 @@ theorem evalOp_bridge (s : Structural.State (WithBot ℝ)) :
         simp [hv, this, realAlgebra]; rfl
       · have : ¬ Int32Bits.valuesValid (toTile vb).data = true := hv
         simp [hv, this, realAlgebra]
+  | _, sh, .natRequire c a, h, p | _, sh, .intRequire c a, h, p => by
+      simp only [AllNodes] at h
+      rw [Structural.evalOp_unfold]; simp only [evalOp]
+      rw [← evalOp_bridge s c h.2.1 p, ← evalOp_bridge s a h.2.2 p]
+      cases SE p c s <;> cases SE p a s <;> try rfl
+      rename_i vc va
+      show Option.map toTile
+        (if (TileShape.allIndices sh).all (fun i => vc i) = true then some va else none) =
+        if (TileShape.allIndices sh).all (fun i => vc i) = true then some (toTile va) else none
+      split <;> rfl
   | _, _, .where c a b, h, p => by
       simp only [AllNodes] at h
       rw [Structural.evalOp_unfold]; simp only [evalOp]

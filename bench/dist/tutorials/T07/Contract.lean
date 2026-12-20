@@ -8,7 +8,7 @@ namespace VeriTile.Bench.T07.Persistent
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open Geometry (sourceBody)
 open private seti divi vr ni modi addi subi muli slot eval_divi eval_modi eval_addi eval_muli nat_step literal
-  from bench.dist.tutorials.T07.Proofs.SupportedShape
+  nz eval_nz from bench.dist.tutorials.T07.Proofs.SupportedShape
 open private intBindings iterationBindings natReg intReg from VeriTile.Dist.Frontend.TritonDist.Segments
 noncomputable section
 set_option maxRecDepth 60000
@@ -26,13 +26,13 @@ private def budgetState (s : BlockState) (total sms pid : Nat) :=
 
 private theorem budget_run (s : BlockState) (count pid sms : Nat)
     (num : s.regs .int [] "num_tiles" = some (Tile.scalar (count:Int)))
-    (start : s.regs .nat [] "start_pid" = some (Tile.scalar pid)) :
+    (start : s.regs .nat [] "start_pid" = some (Tile.scalar pid)) (positive : 0 < sms) :
     stepStmts (turnOps sms) s = some (budgetState s count sms pid) := by
   let ss := slot s "tiles_per_SM" ((count / sms : Nat):Int)
   have hq := nat_step s "tiles_per_SM" _ _ (eval_divi (vr "num_tiles") (.constInt sms) s count sms
-    (by simpa [vr,evalOp_ref] using num) (by rw [evalOp]))
+    (by simpa [vr,evalOp_ref] using num) (by rw [evalOp]) positive)
   have hm := eval_modi (vr "num_tiles") (ni sms) ss count sms
-    (by rw [vr,evalOp_ref]; change s.regs .int [] "num_tiles" = _; exact num) (literal ss sms)
+    (by rw [vr,evalOp_ref]; change s.regs .int [] "num_tiles" = _; exact num) (literal ss sms) positive
   have hp : evalOp (.castNatToInt (.ref .nat [] "start_pid")) ss = some (Tile.scalar (pid:Int)) := by
     rw [evalOp,evalOp_ref]
     change ((s.regs .nat [] "start_pid").bind _) = _
@@ -133,7 +133,16 @@ theorem iterations_eq {m n k r w bm bn bk group sms v l : Nat} (total pid kBlock
     (fun t => (iterationBindings t "_" (.intRange first last stride)).bind (fun xs => some xs.length))) =
       some actual at ran
   rw [Concurrent.fold_eq _ (Concurrent.stage_eq 3)] at ran
-  rw [stepStmts.append_some (budget_run s total pid sms num start)] at ran
+  -- A successful run passed the ported check on the NUM_SMS divisor.
+  have positive : 0 < sms := by
+    refine Nat.pos_of_ne_zero fun zero => ?_
+    subst zero
+    have stuck : stepStmt (seti "tiles_per_SM" (divi (vr "num_tiles") (.constInt ((0:Nat):Int)))) s = none := by
+      simp [-Tile.scalar_eta, stepStmt, seti, divi, nz, vr, evalOp, num,
+        ComparableDType.ne, TileShape.allIndices, Tile.scalar, Tile.cop, Broadcast.leftIndex, Broadcast.rightIndex]
+    simp only [turnOps, List.cons_append, stepStmts, stuck] at ran
+    simp at ran
+  rw [stepStmts.append_some (budget_run s total pid sms num start positive)] at ran
   cases progress : stepStmts (mid ++ boundOps) (budgetState s total sms pid) with
   | none => simp [progress] at ran
   | some f =>
@@ -199,7 +208,7 @@ private theorem ceil_eval (s : BlockState) (dim : RegName) (d n : Nat)
     rw [addi,subi,evalOp_add,evalOp_sub,vr,evalOp_ref,reg,ev]
     rw [evalOp]
     rfl
-  rw [ceilOp,divi,eval_truncDiv_of_eq _ _ _ s _ _ num ev]
+  rw [ceilOp,divi,eval_truncDiv_of_eq _ _ _ s _ _ num (eval_nz _ _ _ ev positive)]
   apply congrArg some; ext i
   change ((d:Int)+((n:Int)-1)).tdiv n = _
   rw [Geometry.cdiv,Int.ofNat_tdiv,Int.ofNat_sub (by omega : 1 ≤ d+n),Int.natCast_add]
@@ -810,7 +819,15 @@ theorem source_swizzle32 (fixed : Bool) {w l rows bm rank n k bn bk group v tile
     Geometry.sourceSwizzle (sourceBody fixed (w * rows) n k rank w bm bn bk group sms v l sms.isLt)
       (Geometry.rowEntry w l rank tile (Geometry.cdiv (w * rows) bm) (Geometry.cdiv rows bm)) =
       some (swizzle32 w l rows bm rank tile) := by
-  rw [Geometry.source_row, swizzle32_exact accepted swBound tileLt]
+  -- The host check supplies the positive sizes behind the ported divisor checks.
+  have host := accepted
+  simp only [Geometry.launchAccepts, Bool.and_eq_true] at host
+  obtain ⟨rankOk, hl, hr, hb, domain⟩ := (Geometry.hostAccepts_iff ..).mp host.1
+  have hlw : l ≤ w := by
+    rcases domain with e | ⟨_, d⟩
+    · omega
+    · exact Nat.le_of_dvd (by omega) d
+  rw [Geometry.source_row (hl := hl) (hlw := hlw) (hr := hr) (hb := hb), swizzle32_exact accepted swBound tileLt]
 
 #axiomsClean swizzle32_exact
 #axiomsClean source_swizzle32

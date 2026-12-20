@@ -109,8 +109,12 @@ theorem source_item (prod : Bool) (r : Fin 2) (i : Fin inputItems) :
     simp [p, Int.natCast_ediv]
     omega
 
-private def slotOp := Op.truncMod .nil (.ref .int [] "i") (.castNatToInt (.constNat 32))
-private def genOp := Op.truncDiv .nil (.ref .int [] "i") (.castNatToInt (.constNat 32))
+private def queueDivisor : Op .int [] :=
+  let d := Op.castNatToInt (.constNat 32)
+  .intRequire (.ne .int .nil d (.constInt 0)) d
+
+private def slotOp := Op.truncMod .nil (.ref .int [] "i") queueDivisor
+private def genOp := Op.truncDiv .nil (.ref .int [] "i") queueDivisor
 theorem source_slot_code (prod : Bool) (n r : Nat) :
     (firstCode (src prod n r)).take 2 =
       [.assign .int [] "queue_offset" slotOp, .assign .int [] "queue_repeat" genOp] := by
@@ -127,6 +131,7 @@ theorem source_registers (prod : Bool) (r : Fin 2) (i : Fin inputItems) (s : Blo
   unfold bindItem
   rw [source_item,source_slot_code]
   simp [-Tile.scalar_eta,stepPrefixCode_eq,stepStmts,stepStmt,evalOp,slotOp,genOp,
+    queueDivisor, ComparableDType.ne, TileShape.allIndices,
     Op.truncMod,Op.truncDiv,Tile.scalar,Tile.bop,BlockState.setReg,IntegerExpr.sameShape,
     NumericDType.add, NumericDType.sub, NumericDType.mul,ComparableDType.lt,
     Tile.cop, Tile.select, Broadcast.leftIndex, Broadcast.rightIndex,

@@ -165,6 +165,8 @@ private def outerCode (n rows cols rank : Nat) :=
   (((ringAt "scatter" "output" rows cols rank n 256 64).surfaceBody)[7]?).toList.flatMap inner
 private def innerCode (n rows cols rank : Nat) := ((outerCode n rows cols rank)[4]?).toList.flatMap inner
 private def natReg (name : RegName) : Op .nat [] := .ref .nat [] name
+private def checkedDivisor (x : Op .nat []) : Op .nat [] :=
+  .natRequire (.ne .nat .nil x (.constNat 0)) x
 private def bound (name : RegName) (x : Op .nat []) : ComputeStmt := .assign .nat [] name (.alg x)
 private def cdiv (x base : Nat) : Op .nat [] :=
   .div .nat .nil (.sub .nat .nil (.add .nat .nil (.constNat x) (.constNat base)) (.constNat 1)) (.constNat base)
@@ -182,12 +184,12 @@ theorem source_sites (n rows cols rank : Nat) :
       bound "num_tiles_m" (cdiv rows 256),bound "num_tiles_n" (cdiv cols 64),
       bound "total_tiles" (.mul .nat .nil (natReg "num_tiles_m") (natReg "num_tiles_n")),
       .forRangeDyn "tile_id" (natReg "pid") (natReg "total_tiles") (natReg "num_pid") tile] ∧
-    tile = [bound "tile_id_m" (.tritonDiv .nat .nil (natReg "tile_id") (natReg "num_tiles_n")),
-      bound "tile_id_n" (.tritonMod .nat .nil (natReg "tile_id") (natReg "num_tiles_n")),
+    tile = [bound "tile_id_m" (.tritonDiv .nat .nil (natReg "tile_id") (checkedDivisor (natReg "num_tiles_n"))),
+      bound "tile_id_n" (.tritonMod .nat .nil (natReg "tile_id") (checkedDivisor (natReg "num_tiles_n"))),
       bound "cur_rank" (.constNat ((rank+1)%n)),.assign .bf16 sh "accum" (.alg (load rows)),
       .forRange "i" 1 n 1 fold,.store .bf16 sh (.blockPtr writePtr [0,1]) (.alg (.ref .bf16 sh "accum")) .none] ∧
     fold = [bound "cur_rank" (.tritonMod .nat .nil
-      (.add .nat .nil (.add .nat .nil (natReg "i") (.constNat rank)) (.constNat 1)) (.constNat n)),
+      (.add .nat .nil (.add .nat .nil (natReg "i") (.constNat rank)) (.constNat 1)) (checkedDivisor (.constNat n))),
       .assign .bf16 sh "data" (.alg (load rows)),
       .assign .bf16 sh "accum" (.alg (.add .bf16 (.consSame (.consSame .nil)) (.ref .bf16 sh "accum") (.ref .bf16 sh "data")))] := by
   exact ⟨rfl,rfl,rfl⟩
@@ -224,13 +226,18 @@ private theorem run_controls {n rows cols : Nat} (rank : Fin n) (pid : Fin (Whol
     ∃ t, runControls n rows cols rank k pid s = some t ∧ registers t n rows cols pid rank k := by
   have rowEq : rows+256-1 = rows+255 := by omega
   have colEq : cols+64-1 = cols+63 := by omega
+  have colsPos : 1 ≤ cols := by
+    have := grid_pos pid.isLt
+    unfold columns at this
+    omega
+  have ranksPos : n ≠ 0 := Nat.ne_of_gt (Nat.zero_lt_of_lt rank.isLt)
   unfold runControls
   -- The extracted prefixes here contain only assignments.
   by_cases first : k.val = 0
   all_goals
     simp [-Tile.scalar_eta,prelude,tileCode,senderCode,code,ringAt,algLoop,stepStmts,stepStmt,evalOp,first,
       BlockState.setReg,Tile.scalar,Tile.bop,NumericDType.mul,NumericDType.add,NumericDType.div,NumericDType.sub,
-      id,grid,registers,Whole.tiles,columns,rowEq,colEq]
+      id,grid,registers,Whole.tiles,columns,rowEq,colEq,colsPos,ranksPos]
 
 private theorem read_ptr {n rows cols rank pid k : Nat} {s : BlockState}
     (h : registers s n rows cols pid rank k) :
