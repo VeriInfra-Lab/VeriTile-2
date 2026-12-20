@@ -1,0 +1,125 @@
+{
+  "distinct": {
+    "rank0/output": {
+      "e32f826b9cc1353c4af272aaa3693454ffbdfa50596fb3e226285517f0989185": 5
+    },
+    "rank0/topology": {
+      "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb": 5
+    },
+    "rank1/output": {
+      "b89a7bc116f4b1a7b3052a2a95ca607c79642628716193f2c52af1914542ec1e": 5
+    },
+    "rank1/topology": {
+      "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010": 5
+    }
+  },
+  "inputs": {
+    "A": {
+      "expected_sha256": "bd428439884996ac27b17851644b93bc43da7a7ed05ac4bef0192508f2484652",
+      "match": true,
+      "sha256": "bd428439884996ac27b17851644b93bc43da7a7ed05ac4bef0192508f2484652"
+    },
+    "B": {
+      "expected_sha256": "d0a075ba2514bb513b7cf00c6474cee7c1216191c9f883f1ef7b59e8ab2d9a8a",
+      "match": true,
+      "sha256": "d0a075ba2514bb513b7cf00c6474cee7c1216191c9f883f1ef7b59e8ab2d9a8a"
+    }
+  },
+  "launcher": "tilescale",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 5,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/output": "e32f826b9cc1353c4af272aaa3693454ffbdfa50596fb3e226285517f0989185",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/output": "b89a7bc116f4b1a7b3052a2a95ca607c79642628716193f2c52af1914542ec1e",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.631
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/output": "e32f826b9cc1353c4af272aaa3693454ffbdfa50596fb3e226285517f0989185",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/output": "b89a7bc116f4b1a7b3052a2a95ca607c79642628716193f2c52af1914542ec1e",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.531
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/output": "e32f826b9cc1353c4af272aaa3693454ffbdfa50596fb3e226285517f0989185",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/output": "b89a7bc116f4b1a7b3052a2a95ca607c79642628716193f2c52af1914542ec1e",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.632
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/output": "e32f826b9cc1353c4af272aaa3693454ffbdfa50596fb3e226285517f0989185",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/output": "b89a7bc116f4b1a7b3052a2a95ca607c79642628716193f2c52af1914542ec1e",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.532
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/output": "e32f826b9cc1353c4af272aaa3693454ffbdfa50596fb3e226285517f0989185",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/output": "b89a7bc116f4b1a7b3052a2a95ca607c79642628716193f2c52af1914542ec1e",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.633
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 42.959
+}
