@@ -95,7 +95,7 @@ theorem filter_exec (Logits Out : RegionName) (temperature : ℝ) {V BLOCK_V k :
     simp only [countAbove, scaleRow, hown]
     rfl
   openSource
-  simp [exec, stepStmts, stepStmt, evalOp.eq_def, Tile.bop, Tile.cop,
+  simp [hV.ne', exec, stepStmts, stepStmt, evalOp.eq_def, Tile.bop, Tile.cop,
     NumericDType.add, NumericDType.mul, NumericDType.div, ComparableDType.lt, Option.bind,
     -Tile.scalar_eta,
     TileShape.axisDim, TileShape.eraseAxis, TileShape.insertAxisIndex,

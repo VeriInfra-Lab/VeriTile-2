@@ -31,12 +31,12 @@ set_option maxHeartbeats 2400000
     ComputeStmt.listToAlgorithm? [.atomicAdd .real [] m (.compute (.alg .fp32 x)) .none] =
       .ok [.atomicAdd .real [] m x .none] := rfl
 
-theorem eachBlock (R : RoundingModel) (N : Nat) :
+theorem eachBlock (R : RoundingModel) (N : Nat) (hN : 0 < N) :
     Computes R (whole N) N 1 ∧ Computes R (splitK N) N 2 ∧ Computes R (nonAtomic N) N 2 := by
   refine ⟨?_,?_,?_⟩
   all_goals
     intro s
-    simp [execR, whole, splitK, nonAtomic, gemmKernel, splitKernel, nonAtomicKernel,
+    simp [hN.ne', execR, whole, splitK, nonAtomic, gemmKernel, splitKernel, nonAtomicKernel,
       stepStmtsR, stepStmtR, evalOpR.eq_def, Tile.bop, NumericDType.add, NumericDType.mul, IntegralDType.mod, IntegralDType.floorDiv,
       ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType,
       BlockState.writeMemTypedR, BlockState.writeMemTyped]
@@ -93,7 +93,7 @@ theorem gemm_grid_equiv (R : RoundingModel) {M N : Nat} (_m : 0 < M) (_n : 0 < N
     AllOrdersSucceed R (splitK N).toAlgKernel (.grid (grid (M*N) 2)) s ∧
     GridEquiv R (whole N).toAlgKernel (splitK N).toAlgKernel
       (.grid (grid (M*N) 1)) (.grid (grid (M*N) 2)) s (output (M*N)) := by
-  obtain ⟨ha,hb,_⟩ := eachBlock R N
+  obtain ⟨ha,hb,_⟩ := eachBlock R N _n
   obtain ⟨left,a⟩ := launches ha (.inl rfl) s (M*N)
   obtain ⟨right,b⟩ := launches hb (.inr rfl) s (M*N)
   exact ⟨left,right,fun y => (a y).trans (b y).symm⟩
@@ -103,7 +103,16 @@ the RMW by a separate load and store. See Proofs.Interleaving. -/
 theorem serial_nonAtomic (R : RoundingModel) (M N : Nat) (s : BlockState) :
     GridEquiv R (whole N).toAlgKernel (nonAtomic N).toAlgKernel
       (.grid (grid (M*N) 1)) (.grid (grid (M*N) 2)) s (output (M*N)) := by
-  obtain ⟨ha,_,hc⟩ := eachBlock R N
+  by_cases h : N = 0
+  · subst N
+    rw [Nat.mul_zero]
+    intro y
+    have empty (k : AlgKernel) (parts : Nat) :
+        GridOutput R k (.grid (grid 0 parts)) s (output 0) y := by
+      have noIndex (i : Ix 0 parts) : False := Fin.elim0 (i ⟨0, by change 0 < 2; decide⟩)
+      exact ⟨.grid [] .nil (fun i => (noIndex i).elim), s, rfl, funext fun j => Fin.elim0 j⟩
+    exact iff_of_true (empty _ _) (empty _ _)
+  obtain ⟨ha,_,hc⟩ := eachBlock R N (Nat.pos_of_ne_zero h)
   exact fun y => ((launches ha (.inl rfl) s _).2 y).trans ((launches hc (.inr rfl) s _).2 y).symm
 
 /-- The mathematical row-major C + A B expression, evaluated at every output
@@ -115,7 +124,7 @@ theorem split_is_gemm (R : RoundingModel) {M N : Nat} (_m : 0 < M) (n : 0 < N)
         f.readMem "C" j.val = s.readMem "C" j.val +
           ∑ k : Fin 4, s.readMem "A" (j.val / N * 4 + k.val) *
             s.readMem "B" (j.val % N + k.val * N) := by
-  obtain ⟨f,done,e⟩ := runFormula (eachBlock R N).2.1 (.inr rfl) s order
+  obtain ⟨f,done,e⟩ := runFormula (eachBlock R N n).2.1 (.inr rfl) s order
   refine ⟨f,done,fun j => ⟨(Nat.div_lt_iff_lt_mul n).2 j.isLt, Nat.mod_lt _ n, ?_⟩⟩
   change output (M*N) f.mem j = _
   rw [e, Fin.sum_univ_four]

@@ -47,13 +47,13 @@ def realizes (plans : Schedules) (k : ComputeKernel) (N parts : Nat) (α : Type)
 set_option maxHeartbeats 2400000
 
 open FP.Structural in
-theorem fpBlocks (plans : Schedules) (N : Nat) (α : Type) [Inhabited α] :
+theorem fpBlocks (plans : Schedules) (N : Nat) (hN : 0 < N) (α : Type) [Inhabited α] :
     realizes plans (whole N) N 1 α ∧ realizes plans (splitK N) N 2 α := by
   constructor
   all_goals
     intro t
     simp [whole,splitK,gemmKernel,splitKernel,FP.Structural.exec,run,step,
-      evalExpr, evalComputeOp, evalOp_unfold, numeric, bop, integralFloorDiv, integralMod,
+      evalExpr, evalComputeOp, evalOp_unfold, numeric, numericEq, hN.ne', bop, integralFloorDiv, integralMod,
       store, atomicAdd, atomicAddition, TileShape.allIndices, Region.cast, ComputeDType.eraseDType,
       fpModel,algebra]
     funext r o
@@ -95,7 +95,7 @@ theorem gemm_splitK_fp32
   | grid xs nx ax =>
     cases right with
     | grid ys ny ay =>
-      obtain ⟨L,R⟩ := fpBlocks plans N α
+      obtain ⟨L,R⟩ := fpBlocks plans N _n α
       obtain ⟨f,hf,x⟩ := terms.fold FP.Structural.State.mem (job plans (whole N) s)
         N (fun t i => L _) xs s
       obtain ⟨g,hg,y⟩ := terms.fold FP.Structural.State.mem (job plans (splitK N) s)
