@@ -51,6 +51,64 @@ example : ["address_of", "alloc_fragment", "alloc_local", "alloc_shared", "alloc
       (fun field => VeriTile.TileLang.syntacticCall .tileScale (.str `T field)) = Bool.true := by
   decide +kernel
 
+-- #1606, TileScale 71e71457. Small operand-renamed excerpts of upstream calls.
+-- Every negative must elaborate too: a parser error cannot pass as a refusal.
+private def checkAdmission (body : String) (expected : Bool) : Elab.Command.CommandElabM Unit := do
+  let code := "#guard (tilescale { @tilelang.jit def f(X, Y): {Out = T.empty([1], T.float32); " ++
+    "with T.Kernel(1, threads=32) as b: {" ++ body ++ "}; return Out} }).accepted == Bool." ++
+    toString expected
+  match Parser.runParserCategory (← getEnv) `command code with
+  | .ok stx => Elab.Command.elabCommand stx
+  | .error e => throwError "expected a quoted TileScale program: {body}: {e}"
+
+run_cmd
+  -- testing/python/distributed/primitives: comm/test_put_get.py:79–103,172,220–226,
+  -- sync/test_signal_wait.py:33–42 and comm/test_remote_tma_copy.py:97.
+  -- The src_pe probe isolates lines 29–39 without the unadmitted disable_tma hint.
+  -- examples/distributed: allreduce/example_multimem_allreduce.py:81–89 and
+  -- gemm_allreduce/example_gemm_ar_specialized.py:189.
+  for call in [
+      "T.ld(X[0], Y[0], src_pe=1)",
+      "T.st(Y[0], 1, scope=\"sys\", sem=\"release\", dst_pe=1)",
+      "T.wait_ge(X[0], 1, scope=\"sys\", semantics=\"acquire\")",
+      "T.put_block(src=T.address_of(X[0]), dst=T.address_of(Y[0]), size=1, dst_pe=1)",
+      "T.put_warp(T.address_of(X[0]), T.address_of(Y[0]), 1, dst_pe=1, unroll_factor=4)",
+      "T.multimem_st(X, Y[0:1])",
+      "T.copy(X[0:1], Y[0:1], dst_pe=1)", "T.copy(X[0:1], Y[0:1], src_pe=1)"] do
+    checkAdmission call Bool.true
+    checkAdmission ("v = " ++ call) Bool.false
+  for expr in ["T.get_rank()", "T.get_num_ranks()", "T.get_thread_binding()",
+      "T.get_thread_binding(0)", "T.get_thread_bindings()", "T.get_thread_extent(dim=0)",
+      "T.get_thread_extents()", "T.address_of(X[0])"] do
+    checkAdmission ("v = " ++ expr) Bool.true
+    checkAdmission expr Bool.false
+  for cmp in ["eq", "ne", "ge", "le", "gt", "lt"] do
+    let wait := "T.wait_" ++ cmp
+    checkAdmission (wait ++ "(X[0], 1, 0)") Bool.true
+    checkAdmission (wait ++ "(X[0], 1, 0, \"gpu\")") Bool.false
+  for call in [
+      "T.ld(X[0], Y[0], \"gpu\", \"weak\", False, True)",
+      "T.ld(src=X[0], value=Y[0], nc=True)",
+      "T.wait_eq(X[0], 1, peer=0, semantics=\"acquire\", scope=\"sys\")",
+      "T.put_warp(X, Y, 1, 1, 4, enable_aggressive_vectorize=False)",
+      "T.copy(X, Y, dst_pe=1, src_pe=0)"] do
+    checkAdmission call Bool.true
+  for call in [
+      "T.ld(X[0])", "T.ld(X[0], Y[0], scope=\"sys\", nc=True)",
+      "T.ld(X[0], Y[0], \"gpu\", \"acquire\", False, True)",
+      "T.st(Y[0], 1, nc=True)", "T.wait_ne(X[0], 1, 0, peer=1)",
+      "T.wait_ge(X[0], 1, sem=\"acquire\")", "T.put_block(X, Y, 1, unroll_factor=4)",
+      "T.put_warp(X, Y)", "T.multimem_st(X, Y, 1)", "T.copy(X, Y, 1)",
+      "T.copy(X, Y, annotations=1)", "T.tma_copy(X, Y, dst_pe=1)",
+      "v = T.get_rank(1)", "v = T.get_thread_binding(0, 1)",
+      "v = T.address_of(X)", "v = T.address_of(X[0:1])"] do
+    checkAdmission call Bool.false
+  -- Q2 (a′): compare the top-level local allocation in test_signal_wait.py:33
+  -- with the nested positions in 9ba8a605 intranode/dispatch.py:81,107.
+  for alloc in ["v = T.alloc_local([1], \"int32\")", "v = T.alloc_var(\"int32\")"] do
+    checkAdmission alloc Bool.true
+    checkAdmission ("if b == 0: {" ++ alloc ++ "}") Bool.false
+
 private def p : Addr := ⟨.global 0, "flag", 3⟩
 private def q : Addr := ⟨.global 1, "buf", 0⟩
 private def args : Args := { issuer := .rank 0, cells := [], src := [p, q], dst := [q, p], word := p, value := 2 }

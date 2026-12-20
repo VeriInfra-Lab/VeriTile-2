@@ -189,12 +189,41 @@ def TileSignature.binds (sig : TileSignature) (args : List Argument) : Bool :=
   keys.length == rest.length && keys.Nodup && pos ≤ allowed.length &&
     keys.all (allowed.drop pos).contains && ((sig.params.take sig.required).drop pos).all keys.contains
 
-/-- TileScale keeps the fixed operator forms it had before #88: `tileSignature?` is pinned to
-TileLang, and the TileScale pin's signatures differ (`finalize_reducer(reducer, batch=1)`). -/
+-- Use only after binding succeeds, so a parameter has at most one source.
+private def scaleArg? (args : List Argument) (key : Name) (index : Nat) : Option Value :=
+  match args[index]? with
+  | some (.pos v) => some v
+  | _ => args.findSome? fun
+    | .keyword k v => if k == key then some v else none
+    | _ => none
+
+-- comm.py:88–98. A literal nc=True has no slot for an order or scope.
+private def ncDefaultsOK (args : List Argument) : Bool :=
+  if scaleArg? args `nc 5 == some (.boolean true) then
+    (scaleArg? args `scope 2).all (· == .string "gpu") &&
+    (scaleArg? args `sem 3).all (· == .string "weak")
+  else true
+
+/-- TileScale statement admission at 71e71457 (#1606). In addition to the fixed
+tile forms, admit ld/st, the six comparison waits, block/warp puts, multimem_st
+and peer copy. Wait scope and semantics and copy peers are keyword-only.
+Rank, thread and address queries are expressions. E-TS5 still checks the whole
+program. This is source admission only, independent of TileLang's signatures. -/
 private def tileScaleOp (n : Name) (args : List Argument) : Bool :=
   match n with
+  | `T.ld => TileSignature.binds ⟨[`src, `value, `scope, `sem, `na, `nc, `src_pe], 2, 7⟩ args &&
+      ncDefaultsOK args
+  | `T.st => TileSignature.binds ⟨[`dst, `value, `scope, `sem, `na, `dst_pe], 2, 6⟩ args
+  | `T.wait_eq | `T.wait_ne | `T.wait_ge | `T.wait_le | `T.wait_gt | `T.wait_lt =>
+      TileSignature.binds ⟨[`value, `expected, `peer, `scope, `semantics], 2, 5⟩ args &&
+      (args.drop 3).all fun | .keyword .. => true | _ => false
+  | `T.put_block => TileSignature.binds ⟨[`src, `dst, `size, `dst_pe], 3, 4⟩ args
+  | `T.put_warp => TileSignature.binds
+      ⟨[`src, `dst, `size, `dst_pe, `unroll_factor, `enable_aggressive_vectorize], 3, 6⟩ args
+  | `T.multimem_st => TileSignature.binds ⟨[`src, `dst], 2, 2⟩ args
+  | `T.copy => [[], [`src_pe], [`dst_pe], [`src_pe, `dst_pe]].any (fun keys => fits args 2 keys)
   | `T.clear | `T.use_swizzle | `T.annotate_layout => fits args 1
-  | `T.copy | `T.fill => fits args 2
+  | `T.fill => fits args 2
   | `T.atomic_add => fits args 2 || fits args 2 [`dst_pe]
   | `T.reduce_sum => fits args 3 || fits args 2 [`dim]
   | `T.reduce_max => fits args 2 [`dim, `clear]
@@ -240,6 +269,13 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
     | `T.dynamic => fits args 1 || fits args 1 [`dtype]
     | _ => false
   else match n with
+    | `T.get_rank | `T.get_num_ranks | `T.get_thread_bindings | `T.get_thread_extents =>
+        mode == .tileScale && fits args 0
+    | `T.get_thread_binding | `T.get_thread_extent =>
+        mode == .tileScale && TileSignature.binds ⟨[`dim], 0, 1⟩ args
+    | `T.address_of => mode == .tileScale && match args with
+      | [.pos (.index _ coords)] => coords.all fun | .atIndex _ => true | _ => false
+      | _ => false
     | `T.alloc_fragment | `T.alloc_shared => fits args 2 || fits args 1 [`dtype] ||
         (n == `T.alloc_shared && mode == .tileScale && fits args 2 [`scope])
     | `T.ceildiv | `T.max | `T.min | `T.empty | `T.floordiv => fits args 2
@@ -503,8 +539,8 @@ def Program.accepted (p : Program) : Bool := Id.run do
     let [launch] := primFunc.body.dropWhile (staticOK p.mode) | return false
     return launchOK p.mode hs launch
 
-/-- Unsigned (#1593). Every admitted `Program` satisfies the E-TS5 noncoherent-load check
-(latent for `T.ld`-bearing TileScale programs until #1606 admits `T.ld`). -/
+/-- Unsigned (#1593). Every admitted `Program` satisfies the E-TS5 noncoherent-load check,
+including TileScale programs with admitted `T.ld` calls (#1606). -/
 theorem accepted_implies_noncoherentLoadsAccepted (p : Program)
     (h : p.accepted = true) : p.noncoherentLoadsAccepted = true := by
   cases hnc : p.noncoherentLoadsAccepted
