@@ -1,0 +1,1413 @@
+#!/usr/bin/env python3
+"""Collect repository evaluation metrics and generate documents/eval/EvaluationTables.md.
+
+Every number emitted in `documents/eval/EvaluationTables.md` is computed directly
+from tracked repository files using only the Python standard library.
+Regenerating `documents/eval/EvaluationTables.md` is an explicit manual step
+pinned to a named snapshot commit (`--write --snapshot-commit <sha>`), not a
+live whole-tree gate; `--check` verifies `EvaluationTables.md` byte-for-byte
+against the immutable snapshot commit recorded in its header so unrelated
+commits on `main` never turn checks red.
+
+Metrics not prospectively recorded in repository state (wall-clock Lean check
+time, peak RSS memory, and human authoring/review hours) are explicitly reported
+as `not recorded in repository state` and are never estimated or reconstructed.
+
+Usage:
+  python3 -B scripts/eval/cost_stats.py --write --snapshot-commit REV [--output PATH] [--root PATH]
+  python3 -B scripts/eval/cost_stats.py --check [--snapshot-commit REV] [--output PATH] [--root PATH]
+  python3 -B scripts/eval/cost_stats.py --json  [--snapshot-commit REV] [--root PATH]
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import csv
+import difflib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import reuse_rate  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_OUTPUT = Path("documents/eval/EvaluationTables.md")
+
+STATE_LINE_RE = re.compile(
+    r"^\*\*State\.\*\* Updated on (\d{4}-\d{2}-\d{2}) against fork `main` at `([0-9a-f]{7,40})`\."
+)
+SNAPSHOT_COMMIT_RE = re.compile(r"^Snapshot commit:\s*`([0-9a-f]{7,40})`", re.M)
+SAME_FINDING_RE = re.compile(r"^same findings? as ([KDL]\d+)$")
+MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+BUG_TABLE_CLASSES = ("model counterexample", "observed failure")
+MAIN_DIST_ROWS = tuple(f"K{i}" for i in (*range(1, 20), 21)) + tuple(
+    f"D{i}" for i in range(1, 7)
+)
+
+LEAN_AREA_ORDER = (
+    "VeriTile/Triton",
+    "VeriTile/Dist",
+    "VeriTile/TileLang",
+    "VeriTile/Equiv",
+    "VeriTile/Interp",
+    "VeriTile/Other",
+    "bench/dist",
+    "bench/examples",
+    "bench/nanogpt",
+    "bench/tilelang",
+    "bench/equiv",
+    "bench/tritonbench_g",
+    "tests/lean",
+    "tests/interp",
+    "Other (experiments/, scripts/, verso/)",
+)
+
+PROSPECTIVE_TIMING_PATH = Path("experiments/eval/check_cost.json")
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
+
+
+def _tables(lines: list[str]):
+    i, heading = 0, None
+    while i < len(lines):
+        if lines[i].startswith("## "):
+            heading = i
+        if (
+            lines[i].startswith("|")
+            and i + 1 < len(lines)
+            and re.match(r"^\|\s*:?---", lines[i + 1])
+        ):
+            j = i + 2
+            while j < len(lines) and lines[j].startswith("|"):
+                j += 1
+            yield heading, _cells(lines[i]), [_cells(line) for line in lines[i + 2 : j]]
+            i = j
+        else:
+            i += 1
+
+
+def _strip_md_links(text: str) -> str:
+    return MD_LINK_RE.sub(r"\1", text).strip()
+
+
+def _strip_emphasis(text: str) -> str:
+    return text.strip().strip("*").strip()
+
+
+def _fmt_int(value: int) -> str:
+    return f"{value:,}"
+
+
+def _fmt_pct(value: float) -> str:
+    return f"{value:.1f}%"
+
+
+def _split_top_level_semicolons(text: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    in_bt = False
+    for idx, ch in enumerate(text):
+        if ch == "`":
+            in_bt = not in_bt
+        elif not in_bt:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            elif ch == ";" and depth == 0:
+                parts.append(text[start:idx].strip())
+                start = idx + 1
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _normalize_connected(raw: str) -> str:
+    s = raw.strip()
+    for prefix in (
+        "yes",
+        "partial",
+        "no, hand transcription",
+        "no, abstract model",
+        "project kernel",
+        "none",
+    ):
+        if s == prefix or s.startswith(prefix + ":") or s.startswith(prefix + " ("):
+            return prefix
+    return "mixed (sub-rows)"
+
+
+def collect_target_ledger(root: Path) -> dict:
+    """Parse coverage, connection, main-26, and findings counts from TargetLedger.md."""
+    ledger_path = root / "documents/TargetLedger.md"
+    text = ledger_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+
+    state_date, state_commit = None, None
+    for line in lines:
+        m = STATE_LINE_RE.match(line)
+        if m:
+            state_date, state_commit = m.group(1), m.group(2)
+            break
+    if state_date is None or state_commit is None:
+        raise ValueError("TargetLedger.md is missing its **State.** line")
+
+    found = list(_tables(lines))
+    legend = next((body for _, h, body in found if h == ["Value", "Meaning"]), None)
+    if not legend:
+        raise ValueError("TargetLedger.md is missing the result-value legend table")
+    result_values = [row[0].strip("`") for row in legend]
+
+    summary_table = next(
+        ((h, body) for _, h, body in found if h[:2] == ["Group", "Rows"]), None
+    )
+    if not summary_table:
+        raise ValueError("TargetLedger.md is missing the Summary table")
+    _, summary_body = summary_table
+    summary_group_names = [
+        row[0] for row in summary_body if _strip_emphasis(row[0]).lower() != "total"
+    ]
+
+    class_legend = next(
+        (body for _, h, body in found if h[:2] == ["Class", "Meaning"]), None
+    )
+    if not class_legend:
+        raise ValueError("TargetLedger.md is missing the finding-class legend table")
+    finding_classes = [row[0].strip("`") for row in class_legend]
+
+    kernel_sections = [
+        (lines[h] if h is not None else "", header, body)
+        for h, header, body in found
+        if header[:3] == ["Kernel", "Source", "Result"]
+    ]
+    if len(kernel_sections) != len(summary_group_names):
+        raise ValueError(
+            f"TargetLedger.md has {len(summary_group_names)} Summary groups "
+            f"but {len(kernel_sections)} kernel tables"
+        )
+
+    groups = []
+    totals_by_result = {v: 0 for v in result_values}
+    connected_counts: Counter[str] = Counter()
+    main26_set = set(MAIN_DIST_ROWS)
+    main26_results: Counter[str] = Counter()
+    main26_connected: Counter[str] = Counter()
+    finding_counts = {c: 0 for c in finding_classes}
+    finding_rows_by_class: dict[str, set[str]] = {c: set() for c in finding_classes}
+    row_classes: dict[str, list[str]] = {}
+    cross_refs: list[tuple[str, str]] = []
+
+    for group_label, (_, header, body) in zip(summary_group_names, kernel_sections):
+        by_val = {v: 0 for v in result_values}
+        c_idx = header.index("Connected") if "Connected" in header else None
+        f_idx = header.index("Findings") if "Findings" in header else None
+
+        for row in body:
+            m_res = re.match(r"`([^`]*)`", row[2])
+            if not m_res or m_res.group(1) not in by_val:
+                raise ValueError(f"Unrecognized Result cell in TargetLedger.md: {row[0]!r}")
+            res = m_res.group(1)
+            by_val[res] += 1
+            totals_by_result[res] += 1
+
+            m_id = re.match(r"^([KDL]\d+)\b", row[0])
+            row_id = m_id.group(1) if m_id else row[0]
+
+            if c_idx is not None and len(row) > c_idx:
+                conn = _normalize_connected(row[c_idx])
+                connected_counts[conn] += 1
+                if row_id in main26_set:
+                    main26_connected[conn] += 1
+
+            if row_id in main26_set:
+                main26_results[res] += 1
+
+            if f_idx is not None and len(row) > f_idx:
+                cell = row[f_idx].strip()
+                if cell == "none":
+                    row_classes[row_id] = []
+                else:
+                    same = SAME_FINDING_RE.fullmatch(cell)
+                    if same:
+                        cross_refs.append((row_id, same.group(1)))
+                    else:
+                        parsed = []
+                        for part in _split_top_level_semicolons(cell):
+                            cm = re.match(r"^`([^`]*)`", part)
+                            if not cm or cm.group(1) not in finding_counts:
+                                raise ValueError(
+                                    f"Unrecognized Findings entry in TargetLedger.md row {row_id}: {part!r}"
+                                )
+                            cls = cm.group(1)
+                            parsed.append(cls)
+                            finding_counts[cls] += 1
+                            if m_id:
+                                finding_rows_by_class[cls].add(row_id)
+                        row_classes[row_id] = parsed
+
+        groups.append(
+            {
+                "group": group_label,
+                "rows": len(body),
+                "by_result": by_val,
+            }
+        )
+
+    for row_id, target_id in cross_refs:
+        for cls in row_classes.get(target_id, ()):
+            finding_rows_by_class[cls].add(row_id)
+
+    total_rows = sum(g["rows"] for g in groups)
+    total_findings = sum(finding_counts.values())
+    paper_bug_table_total = sum(finding_counts.get(c, 0) for c in BUG_TABLE_CLASSES)
+
+    return {
+        "state_date": state_date,
+        "state_commit": state_commit,
+        "result_values": result_values,
+        "groups": groups,
+        "total_rows": total_rows,
+        "totals_by_result": totals_by_result,
+        "connected_counts": dict(sorted(connected_counts.items())),
+        "main26": {
+            "total": sum(main26_results.values()),
+            "by_result": {v: main26_results.get(v, 0) for v in result_values},
+            "connected_yes": main26_connected.get("yes", 0),
+            "by_connected": dict(sorted(main26_connected.items())),
+        },
+        "findings": {
+            "classes": finding_classes,
+            "by_class": finding_counts,
+            "paper_bug_table_classes": list(BUG_TABLE_CLASSES),
+            "paper_bug_table_total": paper_bug_table_total,
+            "total": total_findings,
+        },
+    }
+
+
+def collect_mutants(root: Path) -> dict:
+    """Parse signed E.1 mutation proposals and judged E.2 / GPU side-by-side results."""
+    proposals_path = root / "experiments/eval/mutants/proposals.json"
+    proposals = json.loads(proposals_path.read_text(encoding="utf-8"))
+    by_classification = Counter(rec["classification"] for rec in proposals)
+
+    report_path = root / "experiments/interp_gpu/reports/dist-mutants-001.md"
+    lines = report_path.read_text(encoding="utf-8").splitlines()
+    side_table = next(
+        (
+            body
+            for _, h, body in _tables(lines)
+            if h[:3] == ["Source", "E.1 operator", "E.2 verdict"]
+        ),
+        None,
+    )
+    if side_table is None:
+        raise ValueError("dist-mutants-001.md is missing its side-by-side mutant table")
+    if len(side_table) != len(proposals):
+        raise ValueError(
+            f"Mutant row count mismatch: proposals.json has {len(proposals)}, "
+            f"dist-mutants-001.md has {len(side_table)}"
+        )
+
+    rows = []
+    e2_tallies: Counter[str] = Counter()
+    gpu_rejected_tallies: Counter[str] = Counter()
+
+    for prop, raw_row in zip(proposals, side_table):
+        source = _strip_md_links(raw_row[0])
+        operator = _strip_md_links(raw_row[1]).strip("`")
+        verdict = _strip_md_links(raw_row[2])
+        counterexample = _strip_md_links(raw_row[3])
+        gpu_cell = _strip_md_links(raw_row[4])
+
+        if verdict.startswith("rejected"):
+            verdict_kind = "rejected"
+        elif verdict.startswith("surviving"):
+            verdict_kind = "surviving"
+        elif verdict.startswith("benign"):
+            verdict_kind = "benign"
+        else:
+            verdict_kind = "undetected"
+        e2_tallies[verdict_kind] += 1
+
+        if verdict_kind == "rejected":
+            rate_m = re.match(r"^(\d+)/(\d+)\b", gpu_cell)
+            if rate_m:
+                hits = int(rate_m.group(1))
+                if hits > 0:
+                    gpu_rejected_tallies["triggered"] += 1
+                else:
+                    gpu_rejected_tallies["zero_triggers"] += 1
+            elif "compile-rejected" in gpu_cell:
+                gpu_rejected_tallies["compile_rejected"] += 1
+            elif "timed out" in gpu_cell:
+                gpu_rejected_tallies["timed_out_not_covered"] += 1
+            else:
+                gpu_rejected_tallies["other"] += 1
+
+        rows.append(
+            {
+                "source": source,
+                "operator": operator,
+                "classification": prop["classification"],
+                "e2_verdict_kind": verdict_kind,
+                "e2_verdict": verdict,
+                "counterexample": counterexample,
+                "gpu_result": gpu_cell,
+            }
+        )
+
+    return {
+        "total_proposals": len(proposals),
+        "by_classification": dict(sorted(by_classification.items())),
+        "by_e2_verdict": dict(sorted(e2_tallies.items())),
+        "rejected_gpu_outcomes": dict(sorted(gpu_rejected_tallies.items())),
+        "rows": rows,
+    }
+
+
+def _parse_int_cell(cell: str) -> int:
+    return int(_strip_emphasis(cell).replace(",", ""))
+
+
+def collect_gpu_vs_verifier(root: Path) -> dict:
+    """Parse seq-full-001, V3 speedup/agreement results, and GPU batch/report counts."""
+    seq_path = root / "experiments/interp_gpu/reports/seq-full-001.md"
+    seq_lines = seq_path.read_text(encoding="utf-8").splitlines()
+    seq_tables = list(_tables(seq_lines))
+
+    results_body = next(
+        (
+            body
+            for _, h, body in seq_tables
+            if h == [
+                "Family",
+                "Cases",
+                "Expected tensors",
+                "Bit-identical",
+                "Within-tolerance",
+                "Failed",
+            ]
+        ),
+        None,
+    )
+    if results_body is None:
+        raise ValueError("seq-full-001.md is missing its family results table")
+
+    seq_families = []
+    seq_total = None
+    for row in results_body:
+        entry = {
+            "family": _strip_emphasis(row[0]),
+            "cases": _parse_int_cell(row[1]),
+            "expected_tensors": _parse_int_cell(row[2]),
+            "bit_identical": _parse_int_cell(row[3]),
+            "within_tolerance": _parse_int_cell(row[4]),
+            "failed": _parse_int_cell(row[5]),
+        }
+        if (
+            entry["bit_identical"] + entry["within_tolerance"] + entry["failed"]
+            != entry["expected_tensors"]
+        ):
+            raise ValueError(f"seq-full-001.md tensor sum mismatch in row {entry['family']!r}")
+        if entry["family"].lower() == "total":
+            seq_total = entry
+        else:
+            seq_families.append(entry)
+    if seq_total is None:
+        raise ValueError("seq-full-001.md family table missing Total row")
+
+    cov_body = next(
+        (body for _, h, body in seq_tables if h[:3] == ["Family", "Primary tasks", "Specs"]),
+        None,
+    )
+    if cov_body is None:
+        raise ValueError("seq-full-001.md is missing its Coverage table")
+    cov_total_row = next(
+        (r for r in cov_body if _strip_emphasis(r[0]).lower() == "total"), None
+    )
+    if cov_total_row is None:
+        raise ValueError("seq-full-001.md Coverage table missing Total row")
+    prim_m = re.fullmatch(r"(\d+)/(\d+)", cov_total_row[1].strip())
+    if not prim_m:
+        raise ValueError(f"Unexpected primary tasks total cell: {cov_total_row[1]!r}")
+    seq_coverage = {
+        "primary_covered": int(prim_m.group(1)),
+        "primary_total": int(prim_m.group(2)),
+        "specs": _parse_int_cell(cov_total_row[2]),
+        "cpu_cases": _parse_int_cell(cov_total_row[3]),
+        "cpu_tensors": _parse_int_cell(cov_total_row[4]),
+        "bound_specs": _parse_int_cell(cov_total_row[5]),
+        "gpu_cases": _parse_int_cell(cov_total_row[6]),
+        "gpu_outputs_requested": _parse_int_cell(cov_total_row[7]),
+    }
+
+    # V3 equivalence & paired timing results.
+    v3_path = root / "bench/equiv/speedup/results.md"
+    v3_tables = list(_tables(v3_path.read_text(encoding="utf-8").splitlines()))
+    v3_summary_body = next(
+        (body for _, h, body in v3_tables if h[:3] == ["Pair", "Equivalence theorem", "Assumptions"]),
+        None,
+    )
+    v3_agree_body = next(
+        (body for _, h, body in v3_tables if h[:2] == ["Pair", "GPU agreement (3 cases)"]),
+        None,
+    )
+    if v3_summary_body is None or v3_agree_body is None:
+        raise ValueError("bench/equiv/speedup/results.md is missing expected V3 tables")
+
+    agree_by_pair = {
+        _strip_md_links(row[0]): {
+            "gpu_agreement": _strip_md_links(row[1]),
+            "interp_reference": _strip_md_links(row[2]),
+            "timing_batch": _strip_md_links(row[3]).strip("`"),
+        }
+        for row in v3_agree_body
+    }
+    v3_pairs = []
+    for row in v3_summary_body:
+        pair_id = _strip_md_links(row[0])
+        extra = agree_by_pair.get(pair_id, {})
+        v3_pairs.append(
+            {
+                "pair": pair_id,
+                "theorem": _strip_md_links(row[1]).strip("`"),
+                "assumptions": _strip_md_links(row[2]),
+                "medians_ms": _strip_md_links(row[3]),
+                "speedup": _strip_md_links(row[4]),
+                "gpu_agreement": extra.get("gpu_agreement", ""),
+                "interp_reference": extra.get("interp_reference", ""),
+                "timing_batch": extra.get("timing_batch", ""),
+            }
+        )
+
+    # Tracked GPU batches and judged reports inventory.
+    batches_dir = root / "experiments/interp_gpu/batches"
+    reports_dir = root / "experiments/interp_gpu/reports"
+    batch_modes: Counter[str] = Counter()
+    batch_names: set[str] = set()
+    if (root / ".git").exists():
+        raw_batches = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "experiments/interp_gpu/batches/"],
+            cwd=root,
+            text=True,
+        )
+        for rel in raw_batches.split("\0"):
+            if not rel:
+                continue
+            parts = Path(rel).parts
+            if len(parts) >= 5:
+                batch_names.add(parts[3])
+        raw_reports = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "experiments/interp_gpu/reports/*.md"],
+            cwd=root,
+            text=True,
+        )
+        report_files = sorted(r for r in raw_reports.split("\0") if r and (root / r).is_file())
+    else:
+        if batches_dir.is_dir():
+            batch_names = {p.name for p in batches_dir.iterdir() if p.is_dir()}
+        report_files = (
+            sorted(
+                p.relative_to(root).as_posix()
+                for p in reports_dir.glob("*.md")
+                if p.is_file()
+            )
+            if reports_dir.is_dir()
+            else []
+        )
+
+    for bname in sorted(batch_names):
+        bj = batches_dir / bname / "batch.json"
+        if bj.is_file():
+            data = json.loads(bj.read_text(encoding="utf-8"))
+            batch_modes[str(data.get("mode", "unspecified"))] += 1
+        else:
+            batch_modes["no_batch_json"] += 1
+
+    return {
+        "seq_full_001": {
+            "families": seq_families,
+            "total": seq_total,
+            "coverage": seq_coverage,
+        },
+        "v3_speedup": {
+            "pair_count": len(v3_pairs),
+            "pairs": v3_pairs,
+        },
+        "gpu_inventory": {
+            "batch_count": len(batch_names),
+            "batches_by_mode": dict(sorted(batch_modes.items())),
+            "report_count": len(report_files),
+        },
+    }
+
+
+def _classify_lean_area(rel_path: str) -> str:
+    if rel_path.startswith("VeriTile/Triton/"):
+        return "VeriTile/Triton"
+    if rel_path.startswith("VeriTile/Dist/"):
+        return "VeriTile/Dist"
+    if rel_path.startswith("VeriTile/TileLang/"):
+        return "VeriTile/TileLang"
+    if rel_path.startswith("VeriTile/Equiv/"):
+        return "VeriTile/Equiv"
+    if rel_path.startswith("VeriTile/Interp/"):
+        return "VeriTile/Interp"
+    if rel_path.startswith("VeriTile/") or rel_path.startswith("VeriTile"):
+        return "VeriTile/Other"
+    if rel_path.startswith("bench/dist/"):
+        return "bench/dist"
+    if rel_path.startswith("bench/examples/"):
+        return "bench/examples"
+    if rel_path.startswith("bench/nanogpt/"):
+        return "bench/nanogpt"
+    if rel_path.startswith("bench/tilelang/"):
+        return "bench/tilelang"
+    if rel_path.startswith("bench/equiv/"):
+        return "bench/equiv"
+    if rel_path.startswith("bench/tritonbench_g/"):
+        return "bench/tritonbench_g"
+    if rel_path.startswith("tests/lean/"):
+        return "tests/lean"
+    if rel_path.startswith("tests/interp/"):
+        return "tests/interp"
+    return "Other (experiments/, scripts/, verso/)"
+
+
+def collect_lean_census(metrics: dict[str, dict]) -> dict:
+    """Aggregate tracked Lean file, code-line, declaration, and audit counts by area."""
+    buckets = {
+        area: {
+            "area": area,
+            "files": 0,
+            "total_lines": 0,
+            "nonblank_lines": 0,
+            "code_lines": 0,
+            "theorems": 0,
+            "defs": 0,
+            "axioms_clean": 0,
+            "print_trust": 0,
+        }
+        for area in LEAN_AREA_ORDER
+    }
+    for info in metrics.values():
+        area = _classify_lean_area(info["path"])
+        b = buckets[area]
+        b["files"] += 1
+        b["total_lines"] += info["total_lines"]
+        b["nonblank_lines"] += info["nonblank_lines"]
+        b["code_lines"] += info["code_lines"]
+        b["theorems"] += info["theorems"]
+        b["defs"] += info["defs"]
+        b["axioms_clean"] += info["axioms_clean"]
+        b["print_trust"] += info["print_trust"]
+
+    areas = [buckets[a] for a in LEAN_AREA_ORDER if buckets[a]["files"] > 0]
+    total = {
+        "area": "Total",
+        "files": sum(a["files"] for a in areas),
+        "total_lines": sum(a["total_lines"] for a in areas),
+        "nonblank_lines": sum(a["nonblank_lines"] for a in areas),
+        "code_lines": sum(a["code_lines"] for a in areas),
+        "theorems": sum(a["theorems"] for a in areas),
+        "defs": sum(a["defs"] for a in areas),
+        "axioms_clean": sum(a["axioms_clean"] for a in areas),
+        "print_trust": sum(a["print_trust"] for a in areas),
+    }
+    return {"areas": areas, "total": total}
+
+
+def _read_tsv(path: Path, expected_header: list[str]) -> list[list[str]]:
+    lines = [
+        line
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    reader = csv.reader(lines, delimiter="\t", quoting=csv.QUOTE_NONE)
+    header = next(reader, None)
+    if header != expected_header:
+        raise ValueError(f"{path.name}: expected header {expected_header}, got {header}")
+    return list(reader)
+
+
+def collect_trust_base(root: Path) -> dict:
+    """Collect frozen statements/definitions, source-trust prints, registry, and manifest sizes."""
+    fs_rows = _read_tsv(
+        root / "documents/dist/FrozenStatements.tsv",
+        ["statement", "module", "sha256", "signed"],
+    )
+    by_prefix: Counter[str] = Counter()
+    for _, mod, _, _ in fs_rows:
+        parts = mod.split(".")
+        pref = ".".join(parts[:2]) if len(parts) >= 2 else mod
+        by_prefix[pref] += 1
+
+    fd_rows = _read_tsv(
+        root / "documents/dist/FrozenDefinitions.tsv",
+        ["definition", "sha256"],
+    )
+
+    st_rows = _read_tsv(
+        root / "documents/dist/SourceTrust.tsv",
+        ["row", "signed_ids", "in_trust_print", "in_text_only", "contrast_only", "scope"],
+    )
+    stp_rows = _read_tsv(
+        root / "documents/dist/SourceTrustPrints.tsv",
+        ["id", "statement", "printed_names"],
+    )
+    none_prints = 0
+    nonempty_prints = 0
+    printed_assumption_counts: Counter[str] = Counter()
+    for _, _, names in stp_rows:
+        if names == "none":
+            none_prints += 1
+        else:
+            nonempty_prints += 1
+            for name in names.split(","):
+                printed_assumption_counts[name] += 1
+
+    ps_text = (root / "documents/dist/PrimitiveSources.md").read_text(encoding="utf-8")
+    registry_assumptions = re.findall(r"^### (A\d+) `(\w+)`", ps_text, re.M)
+
+    km_rows = _read_tsv(
+        root / "scripts/kernel-manifest.tsv",
+        ["id", "file", "theorem", "kind", "status", "source", "source_ref", "config", "label", "notes"],
+    )
+    km_proven = [r for r in km_rows if r[4] == "proven"]
+    km_by_area: Counter[str] = Counter()
+    for r in km_proven:
+        if r[1].startswith("VeriTile/"):
+            km_by_area["VeriTile (library TrustReport)"] += 1
+        elif r[1].startswith("bench/examples/"):
+            km_by_area["bench/examples"] += 1
+        elif r[1].startswith("tests/lean/"):
+            km_by_area["tests/lean"] += 1
+        else:
+            km_by_area["other"] += 1
+
+    return {
+        "frozen_statements_total": len(fs_rows),
+        "frozen_statements_by_prefix": dict(sorted(by_prefix.items())),
+        "frozen_definitions_total": len(fd_rows),
+        "source_trust_ledger_rows": len(st_rows),
+        "source_trust_signed_clients": len(stp_rows),
+        "source_trust_clients_printing_none": none_prints,
+        "source_trust_clients_printing_assumptions": nonempty_prints,
+        "source_trust_distinct_printed_assumptions": len(printed_assumption_counts),
+        "source_trust_printed_assumption_counts": dict(
+            sorted(printed_assumption_counts.items())
+        ),
+        "primitive_sources_registered_assumptions": len(registry_assumptions),
+        "kernel_manifest_total": len(km_rows),
+        "kernel_manifest_proven": len(km_proven),
+        "kernel_manifest_proven_by_area": dict(sorted(km_by_area.items())),
+    }
+
+
+def parse_snapshot_commit(text: str) -> str | None:
+    """Extract the pinned snapshot commit SHA from an EvaluationTables.md header."""
+    m = SNAPSHOT_COMMIT_RE.search(text)
+    return m.group(1) if m else None
+
+
+def resolve_short_sha(repo_root: Path, rev: str) -> str:
+    """Resolve a git revision to its canonical 9-character commit SHA."""
+    return subprocess.check_output(
+        ["git", "rev-parse", "--short=9", f"{rev}^{{commit}}"],
+        cwd=repo_root,
+        text=True,
+    ).strip()
+
+
+def export_git_snapshot(repo_root: Path, rev: str, dest: Path) -> str:
+    """Export an immutable git tree at `rev` into `dest` via `git archive`."""
+    short_sha = resolve_short_sha(repo_root, rev)
+    proc = subprocess.Popen(
+        ["git", "archive", "--format=tar", short_sha],
+        cwd=repo_root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+    try:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(dest, filter="data")
+            else:
+                tf.extractall(dest)
+    finally:
+        proc.stdout.close()
+    stderr_bytes = proc.stderr.read()
+    proc.stderr.close()
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(
+            rc, ["git", "archive", "--format=tar", short_sha], stderr=stderr_bytes
+        )
+    return short_sha
+
+
+def collect_prospective_status(root: Path, reuse_data: dict) -> list[dict]:
+    """Report prospective evaluation metrics honestly without reconstruction."""
+    timing_file = root / PROSPECTIVE_TIMING_PATH
+    timing_status = (
+        f"recorded in `{PROSPECTIVE_TIMING_PATH.as_posix()}`"
+        if timing_file.is_file()
+        else "not recorded in repository state"
+    )
+    pr2312 = reuse_data["pr2312_softmax"]
+    if pr2312["present"]:
+        pr2312_status = (
+            f"landed (`Reuse.lean`: Triton {_fmt_int(pr2312['triton_lemma_lines'])}, "
+            f"TileLang {_fmt_int(pr2312['tilelang_lemma_lines'])}, "
+            f"shared {_fmt_int(pr2312['shared_lemma_lines'])}, "
+            f"union {_fmt_int(pr2312['union_lemma_lines'])} lemma lines; "
+            f"{_fmt_pct(pr2312['shared_of_tilelang_pct'])} of TileLang, "
+            f"{_fmt_pct(pr2312['shared_of_union_pct'])} of union)"
+        )
+        pr2312_policy = (
+            f"Recorded verbatim from `lake env lean {pr2312['reuse_file']}` in "
+            f"`{pr2312['output_file']}` and checked by "
+            "`python3 -B scripts/eval/reuse_rate.py --check-lean`."
+        )
+    else:
+        pr2312_status = "pending #2312 landing"
+        pr2312_policy = (
+            "Detected dynamically by `scripts/eval/reuse_rate.py`; "
+            "automatically populated once #2312 lands."
+        )
+
+    return [
+        {
+            "metric": "Lean verification wall-clock check time (per target / kernel)",
+            "status": timing_status,
+            "policy": "Prospective recording only; never estimated or reconstructed from ad-hoc builds.",
+        },
+        {
+            "metric": "Lean checker peak RSS memory (per target / kernel)",
+            "status": timing_status,
+            "policy": "Prospective recording only; never estimated or reconstructed.",
+        },
+        {
+            "metric": "Human proof-authoring and review hours",
+            "status": "not recorded in repository state",
+            "policy": "Historical effort was not logged prospectively and is never reconstructed post hoc (see [MLSys2027Plan.md](../MLSys2027Plan.md)).",
+        },
+        {
+            "metric": f"PR #2312 Softmax cross-frontend reuse (`{pr2312['reuse_file']}`)",
+            "status": pr2312_status,
+            "policy": pr2312_policy,
+        },
+    ]
+
+
+def collect_all(
+    root: Path = ROOT,
+    snapshot_commit: str | None = None,
+    reuse_output_path: Path | None = None,
+) -> dict:
+    """Collect all repository evaluation tables into one deterministic dict."""
+    module_index = reuse_rate.build_module_index(root)
+    metrics, _ = module_index
+    reuse_data = reuse_rate.collect_reuse(
+        root, module_index=module_index, reuse_output_path=reuse_output_path
+    )
+    return {
+        "snapshot_commit": snapshot_commit,
+        "coverage": collect_target_ledger(root),
+        "mutants": collect_mutants(root),
+        "gpu_vs_verifier": collect_gpu_vs_verifier(root),
+        "reuse": reuse_data,
+        "lean_census": collect_lean_census(metrics),
+        "trust_base": collect_trust_base(root),
+        "prospective": collect_prospective_status(root, reuse_data),
+    }
+
+
+def collect_snapshot(
+    repo_root: Path,
+    rev: str,
+    reuse_output_path: Path | None = None,
+) -> dict:
+    """Export `rev` via `git archive` and collect metrics strictly from that snapshot."""
+    with tempfile.TemporaryDirectory(prefix="veritile-eval-snapshot-") as tmp:
+        snap_root = Path(tmp)
+        short_sha = export_git_snapshot(repo_root, rev, snap_root)
+        if reuse_output_path is not None:
+            resolved_reuse_out = reuse_output_path
+        else:
+            in_snap = snap_root / reuse_rate.REUSE_LEAN_OUTPUT_PATH
+            resolved_reuse_out = (
+                in_snap
+                if in_snap.is_file()
+                else (repo_root / reuse_rate.REUSE_LEAN_OUTPUT_PATH)
+            )
+        return collect_all(
+            snap_root,
+            snapshot_commit=short_sha,
+            reuse_output_path=resolved_reuse_out,
+        )
+
+
+def render_markdown(data: dict) -> str:
+    """Render `documents/eval/EvaluationTables.md` purely from collected data."""
+    cov = data["coverage"]
+    mut = data["mutants"]
+    gpu = data["gpu_vs_verifier"]
+    reu = data["reuse"]
+    cen = data["lean_census"]
+    trb = data["trust_base"]
+    pro = data["prospective"]
+
+    snap = data.get("snapshot_commit")
+    if snap:
+        gen_comment = (
+            f"<!-- Generated by scripts/eval/cost_stats.py --write --snapshot-commit {snap}. "
+            "Do not edit by hand. -->"
+        )
+        snap_line = (
+            f"Snapshot commit: `{snap}`. Regenerating this document is a manual step "
+            "before writing (`python3 -B scripts/eval/cost_stats.py --write --snapshot-commit <sha>`), "
+            "not a live whole-tree gate."
+        )
+    else:
+        gen_comment = (
+            "<!-- Generated by scripts/eval/cost_stats.py --write. Do not edit by hand. -->"
+        )
+        snap_line = (
+            "Snapshot commit: `working-tree`. Regenerating this document is a manual step "
+            "before writing (`python3 -B scripts/eval/cost_stats.py --write --snapshot-commit <sha>`), "
+            "not a live whole-tree gate."
+        )
+
+    out: list[str] = [
+        gen_comment,
+        "# Evaluation Tables (E.4)",
+        "",
+        "Generated from an immutable repository snapshot by "
+        "[`scripts/eval/cost_stats.py`](../../scripts/eval/cost_stats.py) and "
+        "[`scripts/eval/reuse_rate.py`](../../scripts/eval/reuse_rate.py), and verified "
+        "byte-for-byte against the recorded snapshot commit by "
+        "[`scripts/eval/test_stats.py`](../../scripts/eval/test_stats.py) and "
+        "`python3 -B scripts/eval/cost_stats.py --check`. "
+        "No number in this document is hand-typed; metrics not prospectively recorded "
+        "in the repository are explicitly marked `not recorded in repository state`.",
+        "",
+        snap_line,
+        "",
+        f"Source ledger state: [TargetLedger.md](../TargetLedger.md) updated on "
+        f"`{cov['state_date']}` against fork `main` at `{cov['state_commit']}`.",
+        "",
+        "## 1. Target-Kernel Coverage",
+        "",
+        f"Parsed from [TargetLedger.md](../TargetLedger.md) across all "
+        f"{_fmt_int(cov['total_rows'])} kernel rows.",
+        "",
+    ]
+
+    # Table 1a: Coverage by ledger group.
+    val_headers = [f"`{v}`" for v in cov["result_values"]]
+    out.append("| Group | Rows | " + " | ".join(val_headers) + " |")
+    out.append("| --- | ---: | " + " | ".join("---:" for _ in val_headers) + " |")
+    for g in cov["groups"]:
+        vals = [_fmt_int(g["by_result"][v]) for v in cov["result_values"]]
+        out.append(f"| {g['group']} | {_fmt_int(g['rows'])} | " + " | ".join(vals) + " |")
+    tot_vals = [_fmt_int(cov["totals_by_result"][v]) for v in cov["result_values"]]
+    out.append(
+        f"| **Total** | **{_fmt_int(cov['total_rows'])}** | "
+        + " | ".join(f"**{v}**" for v in tot_vals)
+        + " |"
+    )
+
+    m26 = cov["main26"]
+    out.extend(
+        [
+            "",
+            f"### Main distributed rows ({_fmt_int(m26['total'])} rows: K1–K19, K21, D1–D6) and source connection",
+            "",
+            "| Slice | Count | Breakdown |",
+            "| --- | ---: | --- |",
+            f"| Main distributed rows by result | {_fmt_int(m26['total'])} | "
+            + ", ".join(
+                f"`{v}`: {_fmt_int(m26['by_result'][v])}"
+                for v in cov["result_values"]
+                if m26["by_result"][v] > 0
+            )
+            + " |",
+            f"| Main distributed rows with `Connected = yes` | {_fmt_int(m26['connected_yes'])} | "
+            + ", ".join(
+                f"`{k}`: {_fmt_int(v)}" for k, v in m26["by_connected"].items()
+            )
+            + " |",
+            f"| All ledger rows by `Connected` | {_fmt_int(cov['total_rows'])} | "
+            + ", ".join(
+                f"`{k}`: {_fmt_int(v)}" for k, v in cov["connected_counts"].items()
+            )
+            + " |",
+            "",
+            "## 2. Findings and Mutation Evaluation",
+            "",
+            "### 2a. Target-ledger findings summary",
+            "",
+            f"Counted across all {_fmt_int(cov['total_rows'])} kernel rows in "
+            "[TargetLedger.md](../TargetLedger.md) (paired `same finding(s) as <ID>` "
+            "cross-references are not double-counted). Only `model counterexample` and "
+            "`observed failure` enter the paper's bug table.",
+            "",
+            "| Finding class | Count | Paper bug table |",
+            "| --- | ---: | --- |",
+        ]
+    )
+    bug_set = set(cov["findings"]["paper_bug_table_classes"])
+    for cls in cov["findings"]["classes"]:
+        cnt = cov["findings"]["by_class"][cls]
+        in_bug = "yes" if cls in bug_set else "no"
+        out.append(f"| `{cls}` | {_fmt_int(cnt)} | {in_bug} |")
+    out.append(
+        f"| **Total** | **{_fmt_int(cov['findings']['total'])}** | "
+        f"**{_fmt_int(cov['findings']['paper_bug_table_total'])} in bug table** |"
+    )
+
+    # Table 2b: E.1 mutants & E.2 / GPU verdicts.
+    out.extend(
+        [
+            "",
+            "### 2b. E.1 mutation operators, E.2 Lean verdicts, and GPU trigger rates",
+            "",
+            f"Combined from [`experiments/eval/mutants/proposals.json`](../../experiments/eval/mutants/proposals.json) "
+            f"({_fmt_int(mut['total_proposals'])} signed proposals; [MutationOperators.md](../MutationOperators.md)) "
+            f"and the judged side-by-side table in "
+            f"[`dist-mutants-001.md`](../../experiments/interp_gpu/reports/dist-mutants-001.md).",
+            "",
+            "| Source | E.1 operator | Signed classification | E.2 verdict | GPU triggers / runs |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+    )
+    for row in mut["rows"]:
+        out.append(
+            f"| {row['source']} | `{row['operator']}` | {row['classification']} "
+            f"| {row['e2_verdict']} | {row['gpu_result']} |"
+        )
+    e2 = mut["by_e2_verdict"]
+    rej_gpu = mut["rejected_gpu_outcomes"]
+    out.extend(
+        [
+            "",
+            f"- **E.2 tally ({_fmt_int(mut['total_proposals'])} proposals):** "
+            f"`{_fmt_int(e2.get('rejected', 0))}` rejected, "
+            f"`{_fmt_int(e2.get('surviving', 0))}` surviving under the model, "
+            f"`{_fmt_int(e2.get('benign', 0))}` benign control, "
+            f"`{_fmt_int(e2.get('undetected', 0))}` undetected source restriction.",
+            f"- **GPU outcomes among E.2-rejected mutants ({_fmt_int(e2.get('rejected', 0))} rows):** "
+            f"`{_fmt_int(rej_gpu.get('triggered', 0))}` triggered on GPU, "
+            f"`{_fmt_int(rej_gpu.get('zero_triggers', 0))}` zero observed triggers (`0/N`), "
+            f"`{_fmt_int(rej_gpu.get('compile_rejected', 0))}` compile-rejected (not run), "
+            f"`{_fmt_int(rej_gpu.get('timed_out_not_covered', 0))}` timed out (not covered).",
+            "",
+            "## 3. GPU vs. Verifier Empirical Comparison",
+            "",
+            "### 3a. Sequential corpus (`seq-full-001`)",
+            "",
+            "Parsed from [`seq-full-001.md`](../../experiments/interp_gpu/reports/seq-full-001.md). "
+            f"Coverage: {_fmt_int(gpu['seq_full_001']['coverage']['primary_covered'])}/"
+            f"{_fmt_int(gpu['seq_full_001']['coverage']['primary_total'])} primary tasks, "
+            f"{_fmt_int(gpu['seq_full_001']['coverage']['specs'])} registered specs "
+            f"({_fmt_int(gpu['seq_full_001']['coverage']['bound_specs'])} GPU-bound), "
+            f"{_fmt_int(gpu['seq_full_001']['coverage']['cpu_cases'])} CPU reference cases / "
+            f"{_fmt_int(gpu['seq_full_001']['coverage']['cpu_tensors'])} CPU tensors. "
+            "Empirical measurement only (not a theorem).",
+            "",
+            "| Family | Cases | Expected tensors | Bit-identical | Within-tolerance | Failed |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for fam in gpu["seq_full_001"]["families"]:
+        out.append(
+            f"| {fam['family']} | {_fmt_int(fam['cases'])} | {_fmt_int(fam['expected_tensors'])} "
+            f"| {_fmt_int(fam['bit_identical'])} | {_fmt_int(fam['within_tolerance'])} "
+            f"| {_fmt_int(fam['failed'])} |"
+        )
+    st = gpu["seq_full_001"]["total"]
+    out.append(
+        f"| **Total** | **{_fmt_int(st['cases'])}** | **{_fmt_int(st['expected_tensors'])}** "
+        f"| **{_fmt_int(st['bit_identical'])}** | **{_fmt_int(st['within_tolerance'])}** "
+        f"| **{_fmt_int(st['failed'])}** |"
+    )
+
+    # Table 3b: V3 equivalence & paired timing.
+    out.extend(
+        [
+            "",
+            "### 3b. V3 equivalence pairs and paired H800 timing",
+            "",
+            "Parsed from [`bench/equiv/speedup/results.md`](../../bench/equiv/speedup/results.md) "
+            f"({_fmt_int(gpu['v3_speedup']['pair_count'])} measured pairs). "
+            "Speedup ratios remain withheld pending owner sign-off on #258.",
+            "",
+            "| Pair | Equivalence theorem | Assumptions | GPU agreement | Interpreter ref | Original / candidate median (ms) | Speedup |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for p in gpu["v3_speedup"]["pairs"]:
+        out.append(
+            f"| {p['pair']} | `{p['theorem']}` | {p['assumptions']} | {p['gpu_agreement']} "
+            f"| {p['interp_reference']} | {p['medians_ms']} | {p['speedup']} |"
+        )
+
+    # Table 3c: Tracked GPU batches & reports census.
+    inv = gpu["gpu_inventory"]
+    out.extend(
+        [
+            "",
+            "### 3c. Tracked GPU batch and report inventory",
+            "",
+            f"- **Tracked GPU batch directories (`experiments/interp_gpu/batches/`):** "
+            f"{_fmt_int(inv['batch_count'])} ("
+            + ", ".join(f"`{k}`: {_fmt_int(v)}" for k, v in inv["batches_by_mode"].items())
+            + ").",
+            f"- **Tracked GPU Markdown reports (`experiments/interp_gpu/reports/`):** "
+            f"{_fmt_int(inv['report_count'])}.",
+            "",
+            "## 4. Cross-Frontend Reuse (Triton vs. TileLang / TileScale)",
+            "",
+            "Section 4a reports **module-import-closure lines** computed by "
+            "[`scripts/eval/reuse_rate.py`](../../scripts/eval/reuse_rate.py) over the "
+            "tracked Lean import graph (comment-stripped non-blank code lines and "
+            "`theorem`/`lemma` declarations; distinct from Section 4b's reachable-theorem-line "
+            "metric in `Reuse.lean`). Formulas for Section 4a:",
+            "",
+            f"- **Direct shared line share (TileLang side):** `{reu['formula']['tilelang_direct_line_share_pct']}`",
+            f"- **Direct shared theorem share (TileLang side):** `{reu['formula']['tilelang_direct_thm_share_pct']}`",
+            f"- **Transitive `bench.*` shared line share:** `{reu['formula']['tilelang_trans_bench_line_share_pct']}`",
+            "- Shared `VeriTile.*` core library modules (`T_closure ∩ L_closure ∩ VeriTile.*`) "
+            "are reported in their own column so core library size never inflates benchmark reuse rates.",
+            "",
+            "### 4a. Paired benchmarks (module-import-closure lines)",
+            "",
+            "| Pair | Family | Triton code lines (thms) | TileLang/TileScale code lines (thms) | Direct shared `bench.*` lines (thms) | Direct line share | Direct thm share | Transitive shared `bench.*` lines (thms) | Shared `VeriTile.*` modules |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for p in reu["pairs"]:
+        out.append(
+            f"| `{p['name']}` | {p['family']} "
+            f"| {_fmt_int(p['triton_code_lines'])} ({_fmt_int(p['triton_theorems'])}) "
+            f"| {_fmt_int(p['tilelang_code_lines'])} ({_fmt_int(p['tilelang_theorems'])}) "
+            f"| {_fmt_int(p['direct_shared_lines'])} ({_fmt_int(p['direct_shared_theorems'])}) "
+            f"| {_fmt_pct(p['tilelang_direct_line_share_pct'])} "
+            f"| {_fmt_pct(p['tilelang_direct_thm_share_pct'])} "
+            f"| {_fmt_int(p['trans_shared_bench_lines'])} ({_fmt_int(p['trans_shared_bench_theorems'])}) "
+            f"| {_fmt_int(p['shared_veritile_mod_count'])} |"
+        )
+    rt = reu["totals"]
+    out.append(
+        f"| **Total ({_fmt_int(rt['landed_pairs'])} landed pairs, deduplicated shared)** | **All** "
+        f"| **{_fmt_int(rt['triton_code_lines'])} ({_fmt_int(rt['triton_theorems'])})** "
+        f"| **{_fmt_int(rt['tilelang_code_lines'])} ({_fmt_int(rt['tilelang_theorems'])})** "
+        f"| **{_fmt_int(rt['direct_shared_lines'])} ({_fmt_int(rt['direct_shared_theorems'])})** "
+        f"| **{_fmt_pct(rt['tilelang_direct_line_share_pct'])}** "
+        f"| **{_fmt_pct(rt['tilelang_direct_thm_share_pct'])}** "
+        f"| **{_fmt_int(rt['trans_shared_bench_lines'])} ({_fmt_int(rt['trans_shared_bench_theorems'])})** "
+        f"| **{_fmt_int(rt['shared_veritile_mod_count'])}** |"
+    )
+    out.extend(
+        [
+            "",
+            f"Deduplicated shared core library footprint across all {_fmt_int(rt['landed_pairs'])} "
+            f"landed pairs: {_fmt_int(rt['shared_veritile_mod_count'])} `VeriTile.*` modules "
+            f"({_fmt_int(rt['shared_veritile_lines'])} code lines, "
+            f"{_fmt_int(rt['shared_veritile_theorems'])} theorems/lemmas).",
+            "",
+            "### 4b. PR `#2312` Softmax Reachable-Theorem Reuse (`Reuse.lean`)",
+            "",
+        ]
+    )
+    pr = reu["pr2312_softmax"]
+    if pr["present"]:
+        out.extend(
+            [
+                f"Authoritative reachable-theorem-line counts from "
+                f"[`{pr['reuse_file']}`](../../{pr['reuse_file']}), recorded verbatim in "
+                f"[`{pr['output_file']}`](../../{pr['output_file']}) and verified against "
+                "live Lean by `python3 -B scripts/eval/reuse_rate.py --check-lean`. "
+                "Unlike Section 4a's module-import-closure lines, `Reuse.lean` walks "
+                "theorem proof terms reachable from the real-output correctness proofs "
+                "inside `bench.examples.OnlineSoftmax`, `bench.examples.SoftmaxStable`, "
+                "`bench.tilelang.examples.softmax`, `bench.tilelang.examples.reduce`, and "
+                "`VeriTile.Triton.Math`, counting each physical `(module, line)` at most once.",
+                "",
+                "| Metric (`Reuse.lean` reachable theorem lines) | Value |",
+                "| --- | ---: |",
+                f"| Triton softmax reachable lemma lines | {_fmt_int(pr['triton_lemma_lines'])} |",
+                f"| TileLang softmax reachable lemma lines | {_fmt_int(pr['tilelang_lemma_lines'])} |",
+                f"| Shared reachable lemma lines (Triton ∩ TileLang) | {_fmt_int(pr['shared_lemma_lines'])} |",
+                f"| Union reachable lemma lines (Triton ∪ TileLang) | {_fmt_int(pr['union_lemma_lines'])} |",
+                f"| Shared share of TileLang (`{_fmt_int(pr['shared_lemma_lines'])} / {_fmt_int(pr['tilelang_lemma_lines'])}`) | {_fmt_pct(pr['shared_of_tilelang_pct'])} |",
+                f"| Shared share of union (`{_fmt_int(pr['shared_lemma_lines'])} / {_fmt_int(pr['union_lemma_lines'])}`) | {_fmt_pct(pr['shared_of_union_pct'])} |",
+                "",
+                f"Verbatim `Reuse.lean` output: `{pr['raw_line']}`.",
+            ]
+        )
+    else:
+        out.append(
+            f"Status: `{pr['status']}` (`{pr['reuse_file']}` is not present in this snapshot)."
+        )
+
+    out.extend(
+        [
+            "",
+            "### 4c. Equivalence and cross-frontend bridge packages (`bench/equiv/`)",
+            "",
+            "| Package | Kind | `.lean` files | Code lines | Theorems/lemmas | Defs/abbrevs/structs/inductives/classes |",
+            "| --- | --- | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    eq_pkgs = reu["equiv_packages"]
+    for pkg in eq_pkgs:
+        out.append(
+            f"| `{pkg['name']}` | {pkg['kind']} | {_fmt_int(pkg['files'])} "
+            f"| {_fmt_int(pkg['code_lines'])} | {_fmt_int(pkg['theorems'])} "
+            f"| {_fmt_int(pkg['defs'])} |"
+        )
+    out.append(
+        f"| **Total ({_fmt_int(len(eq_pkgs))} packages)** | — "
+        f"| **{_fmt_int(sum(p['files'] for p in eq_pkgs))}** "
+        f"| **{_fmt_int(sum(p['code_lines'] for p in eq_pkgs))}** "
+        f"| **{_fmt_int(sum(p['theorems'] for p in eq_pkgs))}** "
+        f"| **{_fmt_int(sum(p['defs'] for p in eq_pkgs))}** |"
+    )
+
+    # Table 5: Proof cost & codebase size.
+    out.extend(
+        [
+            "",
+            "## 5. Codebase and Proof-Size Census",
+            "",
+            "Static census over all tracked `.lean` files. `Code lines` counts non-blank "
+            "lines after stripping `--` line comments and nested `/- -/` block comments; "
+            "`Defs/abbrevs/structs/inductives/classes` counts `def`, `abbrev`, `structure`, "
+            "`inductive`, and `class` declarations.",
+            "",
+            "| Area | `.lean` files | Total lines | Code lines | Theorems/lemmas | Defs/abbrevs/structs/inductives/classes | `#axiomsClean` | `#print_trust_assumptions` |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for area in cen["areas"]:
+        out.append(
+            f"| `{area['area']}` | {_fmt_int(area['files'])} | {_fmt_int(area['total_lines'])} "
+            f"| {_fmt_int(area['code_lines'])} | {_fmt_int(area['theorems'])} "
+            f"| {_fmt_int(area['defs'])} | {_fmt_int(area['axioms_clean'])} "
+            f"| {_fmt_int(area['print_trust'])} |"
+        )
+    ct = cen["total"]
+    out.append(
+        f"| **Total** | **{_fmt_int(ct['files'])}** | **{_fmt_int(ct['total_lines'])}** "
+        f"| **{_fmt_int(ct['code_lines'])}** | **{_fmt_int(ct['theorems'])}** "
+        f"| **{_fmt_int(ct['defs'])}** | **{_fmt_int(ct['axioms_clean'])}** "
+        f"| **{_fmt_int(ct['print_trust'])}** |"
+    )
+
+    # Table 6: Trust-base & signed-scope size.
+    out.extend(
+        [
+            "",
+            "## 6. Trust-Base and Signed-Scope Size",
+            "",
+            "Parsed from [FrozenStatements.tsv](../dist/FrozenStatements.tsv), "
+            "[FrozenDefinitions.tsv](../dist/FrozenDefinitions.tsv), "
+            "[SourceTrust.tsv](../dist/SourceTrust.tsv), "
+            "[SourceTrustPrints.tsv](../dist/SourceTrustPrints.tsv) "
+            "([SourceTrust.md](../generated/SourceTrust.md)), "
+            "[PrimitiveSources.md](../dist/PrimitiveSources.md), and "
+            "[`scripts/kernel-manifest.tsv`](../../scripts/kernel-manifest.tsv).",
+            "",
+            "| Trust-base artifact | Count | Breakdown |",
+            "| --- | ---: | --- |",
+            f"| Frozen signed statements (`FrozenStatements.tsv`) | {_fmt_int(trb['frozen_statements_total'])} | "
+            + ", ".join(
+                f"`{k}`: {_fmt_int(v)}"
+                for k, v in trb["frozen_statements_by_prefix"].items()
+            )
+            + " |",
+            f"| Frozen dependency definitions (`FrozenDefinitions.tsv`) | {_fmt_int(trb['frozen_definitions_total'])} | "
+            "SHA-256 fingerprinted project constants in signed statement closures |",
+            f"| Signed distributed clients (`SourceTrustPrints.tsv`) | {_fmt_int(trb['source_trust_signed_clients'])} | "
+            f"{_fmt_int(trb['source_trust_ledger_rows'])} main ledger rows; "
+            f"{_fmt_int(trb['source_trust_clients_printing_none'])} print `none`, "
+            f"{_fmt_int(trb['source_trust_clients_printing_assumptions'])} print explicit assumptions "
+            f"({_fmt_int(trb['source_trust_distinct_printed_assumptions'])} distinct assumption names) |",
+            f"| Registered primitive assumptions (`PrimitiveSources.md`) | {_fmt_int(trb['primitive_sources_registered_assumptions'])} | "
+            "Documented `A`-numbered registry entries |",
+            f"| Proven kernel-manifest theorems (`kernel-manifest.tsv`) | {_fmt_int(trb['kernel_manifest_proven'])} | "
+            + ", ".join(
+                f"{k}: {_fmt_int(v)}"
+                for k, v in trb["kernel_manifest_proven_by_area"].items()
+            )
+            + " |",
+            "",
+            "## 7. Prospective Recording Boundaries (Unrecorded Metrics)",
+            "",
+            "Per project evaluation policy, metrics that are not prospectively recorded "
+            "in tracked repository artifacts are reported honestly below and are never "
+            "estimated or reconstructed after the fact.",
+            "",
+            "| Metric | Repository status | Recording boundary |",
+            "| --- | --- | --- |",
+        ]
+    )
+    for item in pro:
+        out.append(f"| {item['metric']} | {item['status']} | {item['policy']} |")
+
+    out.extend(
+        [
+            "",
+            "## Regeneration",
+            "",
+            "Regenerating this snapshot document is a manual step before writing (not a live whole-tree gate):",
+            "",
+            "```sh",
+            f"python3 -B scripts/eval/cost_stats.py --write --snapshot-commit {snap or '<sha>'}",
+            "python3 -B scripts/eval/cost_stats.py --check",
+            "python3 -B scripts/eval/reuse_rate.py --check-lean",
+            "python3 -B -m unittest discover -s scripts/eval -t . -p test_*.py",
+            "```",
+            "",
+        ]
+    )
+    return "\n".join(out)
+
+
+def check_output(
+    out_path: Path, rendered_bytes: bytes, root: Path = ROOT
+) -> tuple[int, str]:
+    """Compare `out_path` byte-for-byte against `rendered_bytes`."""
+    display_path = (
+        out_path.relative_to(root) if out_path.is_relative_to(root) else out_path
+    )
+    if not out_path.is_file():
+        return 1, f"missing generated file: {display_path}\n"
+    actual_bytes = out_path.read_bytes()
+    if actual_bytes != rendered_bytes:
+        diff = list(
+            difflib.unified_diff(
+                actual_bytes.decode("utf-8", errors="replace").splitlines(True),
+                rendered_bytes.decode("utf-8").splitlines(True),
+                fromfile=str(display_path),
+                tofile="regenerated",
+                n=2,
+            )
+        )
+        msg = (
+            f"drift detected in {display_path} "
+            f"(run `python3 -B scripts/eval/cost_stats.py --write --snapshot-commit <sha>`):\n"
+            + "".join(diff[:60])
+        )
+        return 1, msg
+    return 0, f"up to date: {display_path}\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--write",
+        action="store_true",
+        help="regenerate documents/eval/EvaluationTables.md",
+    )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="fail non-zero if documents/eval/EvaluationTables.md differs from its recorded snapshot",
+    )
+    mode.add_argument(
+        "--json",
+        action="store_true",
+        help="print the full collected JSON payload to stdout",
+    )
+    parser.add_argument(
+        "--snapshot-commit",
+        default=None,
+        help="git commit/ref to export via `git archive` and measure immutably",
+    )
+    parser.add_argument(
+        "--reuse-output",
+        type=Path,
+        default=None,
+        help="override path to recorded Reuse.lean output file",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="target Markdown file (defaults to <root>/documents/eval/EvaluationTables.md)",
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=ROOT,
+        help="repository root",
+    )
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    out_path = args.output if args.output is not None else (root / DEFAULT_OUTPUT)
+
+    display_path = (
+        out_path.relative_to(root) if out_path.is_relative_to(root) else out_path
+    )
+
+    if args.check:
+        if not out_path.is_file():
+            sys.stderr.write(f"missing generated file: {display_path}\n")
+            return 1
+        snap_rev = args.snapshot_commit
+        if snap_rev is None and (root / ".git").exists():
+            snap_rev = parse_snapshot_commit(out_path.read_text(encoding="utf-8"))
+        if snap_rev is not None:
+            data = collect_snapshot(
+                root, snap_rev, reuse_output_path=args.reuse_output
+            )
+        else:
+            data = collect_all(root, reuse_output_path=args.reuse_output)
+        rendered_bytes = render_markdown(data).encode("utf-8")
+        code, msg = check_output(out_path, rendered_bytes, root=root)
+        stream = sys.stdout if code == 0 else sys.stderr
+        stream.write(msg)
+        return code
+
+    if args.snapshot_commit is not None:
+        data = collect_snapshot(
+            root, args.snapshot_commit, reuse_output_path=args.reuse_output
+        )
+    else:
+        data = collect_all(root, reuse_output_path=args.reuse_output)
+
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=False))
+        return 0
+
+    rendered = render_markdown(data)
+    rendered_bytes = rendered.encode("utf-8")
+
+    if args.write:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(rendered_bytes)
+        print(f"wrote {display_path}")
+        return 0
+
+    print(rendered, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

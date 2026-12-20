@@ -121,6 +121,7 @@ commands+=("python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/t
 commands+=("python3 -B bench/equiv/cross_frontend_gemm_softmax/test_agreement.py")
 python_suites=()
 python_suites+=("python3 -B -m unittest scripts.tilelang.test_dl74")
+python_suites+=("python3 -B -m unittest discover -s scripts/eval -t . -p test_*.py")
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical experiments/interp_gpu/dist_tutorials; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
@@ -177,6 +178,13 @@ python_suites+=("python3 -B bench/nanogpt/linear/tilelang/Backward/check_corresp
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/linear/tilelang/Backward -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/dropout/tilelang -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/logsumexp/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/logsumexp -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/welford/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/welford -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/litmus/tilelang -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilelang-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilescale-001 -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -445,6 +453,7 @@ else
              "lake build EquivGemmWarpSpecialized tests.lean.equiv.GemmWarpSpecialized"
              "lake build EquivNanoGPTFusion"
              "lake build EquivCrossFrontendGemmSoftmax"
+             "lake build EquivKLExamples"
              "lake build EquivMoeAllToAll"
              "lake build tests.lean.equiv.Regression"
              "lake build tests.lean.equiv.V3InterpReferences v3-interp-refs"
@@ -652,6 +661,8 @@ else
   commands+=("lake build TileScaleGemmReduceScatter")
   commands+=("lake build TileScaleAllToAllVdev2DOffsetInterNode")
   commands+=("lake build EquivMoeVdev2DOffsetInterNode")
+  commands+=("lake build TileLangLogSumExpExample")
+  commands+=("lake build TileLangWelfordExample")
   commands+=("lake build TileScaleGemmReduceScatterProof")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
@@ -730,6 +741,8 @@ else
            "python3 -B bench/nanogpt/linear/tilelang/Forward/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/linear/tilelang/Backward/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/logsumexp/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/welford/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"
@@ -750,7 +763,8 @@ else
            "lake env lean tests/lean/TileLangCopy.lean"
            "lake env lean tests/lean/TileLangGemm.lean"
            "lake env lean tests/lean/TileLangGemmSupportSm90.lean"
-           "lake env lean tests/lean/InterpSymbolic.lean")
+           "lake env lean tests/lean/InterpSymbolic.lean"
+           "python3 -B scripts/eval/reuse_rate.py --check-lean")
   for command in "${readers[@]}"; do
     commands+=("$command"); pooled["$command"]=lean
   done
