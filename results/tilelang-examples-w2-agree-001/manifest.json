@@ -1,0 +1,25 @@
+{
+  "batch_id": "tilelang-examples-w2-agree-001",
+  "env_mismatch": [],
+  "finished": "2026-12-20T03:49:30Z",
+  "limits_exceeded": [],
+  "mode": "agree",
+  "protocol": 1,
+  "request_commit": "c195008fd8e71f34cdd78a41799f289c05064163",
+  "started": "2026-12-20T03:48:50Z",
+  "tests": {
+    "logsumexp/direct_vs_stable/normal": "ok",
+    "logsumexp/stable_vs_guarded/boundary": "ok",
+    "logsumexp/stable_vs_guarded/normal": "ok",
+    "reduce/row_wise_max_vs_inlined/boundary": "ok",
+    "reduce/row_wise_max_vs_inlined/normal": "ok",
+    "reduce/row_wise_sum_vs_reversed/boundary": "ok",
+    "reduce/row_wise_sum_vs_reversed/normal": "ok",
+    "softmax/batch_vs_online/boundary": "ok",
+    "softmax/batch_vs_online/normal": "ok",
+    "softmax/naive_vs_stable/boundary": "ok",
+    "softmax/naive_vs_stable/normal": "ok",
+    "welford/online_vs_twopass/multi_row": "compile_error",
+    "welford/online_vs_twopass/single_row": "compile_error"
+  }
+}
