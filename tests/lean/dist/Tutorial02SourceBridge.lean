@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T02.Dispatch
+import bench.dist.tutorials.T02.OriginalRace
 
 /-! The T02 signing row is stated on the hand-written `RouteB.launch` (decision
 list cb, option B). The step "the pinned source, evaluated by the front end,
@@ -46,5 +46,38 @@ example (n r p w b : Nat) : sourceTrace n r p w b = (do
 
 example (b : Nat) : srcBody b = nvshmem_device_producer_all_gather_2d_put_block_kernel "payload" "ready" b :=
   rfl
+
+/-! #1735. Exercise both bounds through the quoted dispatch. -/
+
+/-- At the pinned host dimensions each rank owns ⌊8192/n⌋ rows of 12288
+elements. Nonempty local data is essential to the race on payload cell zero. -/
+theorem host_bounds {n : Nat} (hn : 2 ≤ n) (live : n ≤ 8192) (w : CellWrites) (s : DistState) :
+    let width := 8192 / n * 12288
+    ¬ DRF (Dispatch.launch n width n w) s ∧
+      DRF (Dispatch.launch n width (n-1) w) s ∧
+      CanCompleteFromEveryPrefix (Dispatch.launch n width (n-1) w) s := by
+  have hw : 0 < 8192 / n * 12288 :=
+    Nat.mul_pos (Nat.div_pos live (by omega)) (by decide)
+  exact ⟨Dispatch.original_not_drf_of_two_le w s hn hw, Dispatch.repaired_drf w s n _,
+    Dispatch.repaired_canCompleteFromEveryPrefix w s n _⟩
+
+/-- Start from a real incomplete prefix with a stale remote cell, then extend
+that very prefix to completion. The device issues a put and has no wait. -/
+theorem finish_in_flight :
+    let l := sourceLaunch 2 2 Example.writer
+    ∃ cs mid rest final, Run l (l.initial Example.initial) cs mid ∧ ¬ Complete mid ∧
+      mid.mem.cell (payload 1 0) ≠ .of .fp16 (Example.values 0 (0,())) ∧
+      Run l mid rest final ∧ Complete final := by
+  obtain ⟨cs, mid, run, incomplete, stale, _⟩ := Example.missingWait
+  have progress : CanCompleteFromEveryPrefix (sourceLaunch 2 2 Example.writer) Example.initial := by
+    rw [sourceLaunch_eq]
+    exact launch_canCompleteFromEveryPrefix _ _ _ _
+  obtain ⟨rest, final, suffix, done⟩ := progress cs mid run
+  exact ⟨cs, mid, rest, final, run, incomplete, stale, suffix, done⟩
+
+#axiomsClean host_bounds
+#print_trust_assumptions host_bounds
+#axiomsClean finish_in_flight
+#print_trust_assumptions finish_in_flight
 
 end VeriTile.Tests.Tutorial02SourceBridge
