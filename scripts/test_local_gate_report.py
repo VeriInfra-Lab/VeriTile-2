@@ -230,6 +230,12 @@ class ReadOnlyPools(unittest.TestCase):
         no_lean = subprocess.run(['bash', str(ROOT / 'scripts/local_gate.sh'), '--list', '--no-lean'], cwd=ROOT,
                                  text=True, capture_output=True, check=True).stdout.splitlines()
         self.assertNotIn(TREE_CHECK, no_lean)
+        equiv_cmd = 'python3 -B -m unittest discover -s scripts/equiv -p test_*.py'
+        v3_build = 'lake build tests.lean.equiv.V3InterpReferences v3-interp-refs'
+        self.assertIn(equiv_cmd, no_lean)
+        self.assertNotIn(equiv_cmd, class_a)
+        self.assertIn(equiv_cmd, class_b)
+        self.assertGreater(commands.index(equiv_cmd), commands.index(v3_build))
 
 
 class TreeCheck(unittest.TestCase):
