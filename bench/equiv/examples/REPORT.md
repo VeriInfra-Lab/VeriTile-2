@@ -86,7 +86,26 @@ Triton's `bench/examples/*` `AlgKernel`s operate on `.real` `MemCell`s in `Block
 
 ## Honest Boundaries
 
-- **Exact real arithmetic (`R = .triv`):** All cross-frontend equivalence theorems in this package are stated and proved at `R = .triv` (exact real arithmetic). No IEEE-754 finite-precision rounding bound is claimed here; Triton's `bench/examples/*` kernels already erase dtype to `.real` for algorithmic equivalence.
+- **Exact real arithmetic (`R = .triv`) and NaN boundary:** All cross-frontend equivalence theorems in this package are stated and proved at `R = .triv` (exact real arithmetic). No IEEE-754 finite-precision rounding bound is claimed here; Triton's `bench/examples/*` kernels already erase dtype to `.real` for algorithmic equivalence. Because the Lean semantics is real-valued, NaN inputs lie **outside the model** (`#2372` tier-A decision).
 - **Single-block V2.1 scope:** Equivalence uses frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` (single ambient block / CTA). Elementwise single-block theorems (`VectorAdd` direct/commuted/bound, `FusedSiLU`, `FusedSwiglu`) compare `s.pids 0 = 0`; `vectorAddTiled_crossFrontend_equiv` compares any in-bounds CTA `s.pids 0 < cdiv n block` (where `block` divides `n`); `Reduce` and `Softmax` compare any in-bounds row `s.pids 0 < M`.
 - **Adequacy-by-construction boundary:** Each `Projection` is adequate against its own AST-driven `FrontendSemantics` for all `R` and `s`, while the `BlockState` ↔ `DistState` lift/project bridge maps `.real` cells to `.fp32`/`.bf16` and uses `.nat 0` as the unwritten-output sentinel.
 - **Unsigned benchmark artifact:** All declarations live in `bench/equiv/examples/` (UNSIGNED); no frozen contract or core library file is modified.
+
+## Wave 2 GPU Evidence for K-L.3–K-L.5 Pairs (`#2368`, `#2369`, `#2370`, `#2372`)
+
+Empirical H800 (`sm_90`, CUDA 12.6, TileLang `35850c06875bcc84751417982bf7b4d662bafdbc`,
+Triton `3.5.1`) execution at request commit `c195008fd8e71f34cdd78a41799f289c05064163`
+corroborates the landed **K-L.3** (`RowWiseSum`, `RowWiseMax`), **K-L.4**
+(`SoftmaxStable`, `OnlineSoftmax`), and **K-L.5** (`StableLogSumExp`, `Welford`)
+pairs (evidence only, with no ledger row change; 0 forbidden outcomes, 0
+Triton-vs-TileLang value disagreements):
+
+- **TileLang compare ([`#2368`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2368#issuecomment-7880305545), `gpu-results` [`ae278c2c8`](https://github.com/VeriInfra-Lab/VeriTile-2/tree/ae278c2c86069d7b804d0e471e9b9c75cade6c08/results/tilelang-examples-w2-001)):** 31/35 entries agreed (`19 match_bit_identical`, `7 match_within_tolerance`, `4 expected_negative_disagreement`, `1 expected_compile_rejected`), with two `#1709` candidates (class not assigned): (A) `reduce/row_wise_max/special` dropped NaN on row 3 (`1.395751953125`, outside the real-valued Lean model; see [reduce/REPORT.md](../../tilelang/examples/reduce/REPORT.md)), and (B) all 3 `welford_twopass` entries were refused by TileLang `LayoutInference` on fragment `ones_f` at pinned commit `35850c06875bcc84751417982bf7b4d662bafdbc` (see [welford/REPORT.md](../../tilelang/examples/welford/REPORT.md)).
+- **TileLang variant agreement ([`#2369`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2369#issuecomment-7880306184), `gpu-results` [`e533bc08e`](https://github.com/VeriInfra-Lab/VeriTile-2/tree/e533bc08e539b018f514d5b9406f71c632cd307d/results/tilelang-examples-w2-agree-001)):** 11/13 pairs agreed (`10` bit-identical, `1` within tolerance at max 2 ULP), and the 2 `welford/online_vs_twopass` pairs exited `compile_error` with the same `ones_f` layout-inference refusal on the `welford_twopass` side.
+- **Triton compare and cross-front-end pairing ([`#2370`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2370#issuecomment-7880306896), `gpu-results` [`44b2ba3e9`](https://github.com/VeriInfra-Lab/VeriTile-2/tree/44b2ba3e96905b866e40fd6fcfb41bfb6970c97a/results/tilelang-examples-w2-triton-001)):** 27/28 Triton entries agreed (`23` bit-identical, `4` within tolerance) and paired cross-front-end against `#2368` with `21 agree_bit_identical`, `4 agree_within_tolerance`, `0` value disagreements, `1` byte-identical NaN-drop row (`reduce/row_wise_max/special`, SHA-256 `176fe2f53246a8964a89f429a00f0fa51582de4d168cf4030d2a0c89209720aa`), and `2` TileLang `welford_twopass` compile refusals (Triton `welford_twopass` matched bit-for-bit).
+
+Per `#2372`, the quoted sources and PyTorch reference remain unchanged, and the
+superseding `-002` batches (`tilelang-examples-w2-002`,
+`tilelang-examples-w2-triton-002`, `tilelang-examples-w2-agree-002`) report
+`reduce/row_wise_max/special` as `out_of_model_scope` and `welford_twopass`
+layout-inference refusals as `compile_refusal`, apart from agree and disagree.
