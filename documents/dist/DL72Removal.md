@@ -54,6 +54,13 @@ for `Compute.lean` alone. The upstream port refused a kernel that the pinned Tri
 | --- | --- | --- |
 | TopK comparison at `above < top_k` | CPU compilation to PTX with pinned Triton 3.7.1 at three sizes. No GPU run. | Restore the exact port once upstream fixes the comparison check. |
 
+Track this case in [the fork's collection #1705](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1705).
+The [owner decision](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1752#issuecomment-7881120390)
+holds upstream submission, so there is no upstream issue linked for this case.
+Watch [the comparison check at revision `738ec345`](https://github.com/VeriInfra-Lab/VeriTile/blob/738ec345b9a4f0af176cb37884dfef992fa443a5/VeriTile/Triton/DSL/Expansion/Compute.lean#L1135-L1145).
+Before reverting, test the exact proposed port on the original quotation and
+the positive and negative controls below.
+
 The temporary deviation changes
 `expandCmp` in [Compute.lean](../../VeriTile/Triton/DSL/Expansion/Compute.lean)
 from upstream blob `5ebc904b77d643b28220f9cc7dbe4079e1aa2240` to
