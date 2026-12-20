@@ -1,0 +1,125 @@
+== repeat 0 ==
+W1220 10:21:24.183000 1894545 torch/distributed/run.py:774] 
+W1220 10:21:24.183000 1894545 torch/distributed/run.py:774] *****************************************
+W1220 10:21:24.183000 1894545 torch/distributed/run.py:774] Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+W1220 10:21:24.183000 1894545 torch/distributed/run.py:774] *****************************************
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4807: UserWarning: No device id is provided via `init_process_group` or `barrier `. Using the current device set by the user. 
+  warnings.warn(  # warn only once
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4807: UserWarning: No device id is provided via `init_process_group` or `barrier `. Using the current device set by the user. 
+  warnings.warn(  # warn only once
+[rank1]:[W1220 10:21:28.488511360 ProcessGroupNCCL.cpp:5023] [PG ID 1 PG GUID 1 Rank 1]  using GPU 1 as device used by this process is currently unknown. This can potentially cause a hang if this rank to GPU mapping is incorrect. You can specify device_id in init_process_group() to force use of a particular device.
+[rank0]:[W1220 10:21:28.488511400 ProcessGroupNCCL.cpp:5023] [PG ID 1 PG GUID 1 Rank 0]  using GPU 0 as device used by this process is currently unknown. This can potentially cause a hang if this rank to GPU mapping is incorrect. You can specify device_id in init_process_group() to force use of a particular device.
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/common/transport_gdr_common.cpp 26 GDRCopy library not found. disabling GDRCopy.
+
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1615 Begin - Enumerating IB devices in the system ([<dev_id, device_name, num_ports>]) - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1734 End - Enumerating IB devices in the system
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1739 Begin - Ordered list of devices for assignment (after processing user provdied env vars (if any))  - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1747 End - Ordered list of devices for assignment (after processing user provdied env vars (if any))
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1750 no active IB device found, exiting
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/common/transport_gdr_common.cpp 26 GDRCopy library not found. disabling GDRCopy.
+
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1615 Begin - Enumerating IB devices in the system ([<dev_id, device_name, num_ports>]) - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1734 End - Enumerating IB devices in the system
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1739 Begin - Ordered list of devices for assignment (after processing user provdied env vars (if any))  - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1747 End - Ordered list of devices for assignment (after processing user provdied env vars (if any))
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1750 no active IB device found, exiting
+== repeat 1 ==
+W1220 10:21:39.568000 1897520 torch/distributed/run.py:774] 
+W1220 10:21:39.568000 1897520 torch/distributed/run.py:774] *****************************************
+W1220 10:21:39.568000 1897520 torch/distributed/run.py:774] Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+W1220 10:21:39.568000 1897520 torch/distributed/run.py:774] *****************************************
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4807: UserWarning: No device id is provided via `init_process_group` or `barrier `. Using the current device set by the user. 
+  warnings.warn(  # warn only once
+[rank1]:[W1220 10:21:43.615688947 ProcessGroupNCCL.cpp:5023] [PG ID 1 PG GUID 1 Rank 1]  using GPU 1 as device used by this process is currently unknown. This can potentially cause a hang if this rank to GPU mapping is incorrect. You can specify device_id in init_process_group() to force use of a particular device.
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4807: UserWarning: No device id is provided via `init_process_group` or `barrier `. Using the current device set by the user. 
+  warnings.warn(  # warn only once
+[rank0]:[W1220 10:21:43.616241700 ProcessGroupNCCL.cpp:5023] [PG ID 1 PG GUID 1 Rank 0]  using GPU 0 as device used by this process is currently unknown. This can potentially cause a hang if this rank to GPU mapping is incorrect. You can specify device_id in init_process_group() to force use of a particular device.
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/common/transport_gdr_common.cpp 26 GDRCopy library not found. disabling GDRCopy.
+
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/common/transport_gdr_common.cpp 26 GDRCopy library not found. disabling GDRCopy.
+
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1615 Begin - Enumerating IB devices in the system ([<dev_id, device_name, num_ports>]) - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1615 Begin - Enumerating IB devices in the system ([<dev_id, device_name, num_ports>]) - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1734 End - Enumerating IB devices in the system
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1734 End - Enumerating IB devices in the system
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1739 Begin - Ordered list of devices for assignment (after processing user provdied env vars (if any))  - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1739 Begin - Ordered list of devices for assignment (after processing user provdied env vars (if any))  - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1747 End - Ordered list of devices for assignment (after processing user provdied env vars (if any))
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1747 End - Ordered list of devices for assignment (after processing user provdied env vars (if any))
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1750 no active IB device found, exiting
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1750 no active IB device found, exiting
+== repeat 2 ==
+W1220 10:21:54.337000 1900384 torch/distributed/run.py:774] 
+W1220 10:21:54.337000 1900384 torch/distributed/run.py:774] *****************************************
+W1220 10:21:54.337000 1900384 torch/distributed/run.py:774] Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+W1220 10:21:54.337000 1900384 torch/distributed/run.py:774] *****************************************
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4807: UserWarning: No device id is provided via `init_process_group` or `barrier `. Using the current device set by the user. 
+  warnings.warn(  # warn only once
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4807: UserWarning: No device id is provided via `init_process_group` or `barrier `. Using the current device set by the user. 
+  warnings.warn(  # warn only once
+[rank0]:[W1220 10:21:58.611064664 ProcessGroupNCCL.cpp:5023] [PG ID 1 PG GUID 1 Rank 0]  using GPU 0 as device used by this process is currently unknown. This can potentially cause a hang if this rank to GPU mapping is incorrect. You can specify device_id in init_process_group() to force use of a particular device.
+[rank1]:[W1220 10:21:58.611067664 ProcessGroupNCCL.cpp:5023] [PG ID 1 PG GUID 1 Rank 1]  using GPU 1 as device used by this process is currently unknown. This can potentially cause a hang if this rank to GPU mapping is incorrect. You can specify device_id in init_process_group() to force use of a particular device.
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/common/transport_gdr_common.cpp 26 GDRCopy library not found. disabling GDRCopy.
+
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/common/transport_gdr_common.cpp 26 GDRCopy library not found. disabling GDRCopy.
+
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1615 Begin - Enumerating IB devices in the system ([<dev_id, device_name, num_ports>]) - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1615 Begin - Enumerating IB devices in the system ([<dev_id, device_name, num_ports>]) - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1734 End - Enumerating IB devices in the system
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1734 End - Enumerating IB devices in the system
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1739 Begin - Ordered list of devices for assignment (after processing user provdied env vars (if any))  - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1739 Begin - Ordered list of devices for assignment (after processing user provdied env vars (if any))  - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1747 End - Ordered list of devices for assignment (after processing user provdied env vars (if any))
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1747 End - Ordered list of devices for assignment (after processing user provdied env vars (if any))
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1750 no active IB device found, exiting
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1750 no active IB device found, exiting
+== repeat 3 ==
+W1220 10:22:09.170000 1903328 torch/distributed/run.py:774] 
+W1220 10:22:09.170000 1903328 torch/distributed/run.py:774] *****************************************
+W1220 10:22:09.170000 1903328 torch/distributed/run.py:774] Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+W1220 10:22:09.170000 1903328 torch/distributed/run.py:774] *****************************************
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4807: UserWarning: No device id is provided via `init_process_group` or `barrier `. Using the current device set by the user. 
+  warnings.warn(  # warn only once
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4807: UserWarning: No device id is provided via `init_process_group` or `barrier `. Using the current device set by the user. 
+  warnings.warn(  # warn only once
+[rank0]:[W1220 10:22:12.212078077 ProcessGroupNCCL.cpp:5023] [PG ID 1 PG GUID 1 Rank 0]  using GPU 0 as device used by this process is currently unknown. This can potentially cause a hang if this rank to GPU mapping is incorrect. You can specify device_id in init_process_group() to force use of a particular device.
+[rank1]:[W1220 10:22:12.212077997 ProcessGroupNCCL.cpp:5023] [PG ID 1 PG GUID 1 Rank 1]  using GPU 1 as device used by this process is currently unknown. This can potentially cause a hang if this rank to GPU mapping is incorrect. You can specify device_id in init_process_group() to force use of a particular device.
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/common/transport_gdr_common.cpp 26 GDRCopy library not found. disabling GDRCopy.
+
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1615 Begin - Enumerating IB devices in the system ([<dev_id, device_name, num_ports>]) - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1734 End - Enumerating IB devices in the system
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1739 Begin - Ordered list of devices for assignment (after processing user provdied env vars (if any))  - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1747 End - Ordered list of devices for assignment (after processing user provdied env vars (if any))
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1750 no active IB device found, exiting
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/common/transport_gdr_common.cpp 26 GDRCopy library not found. disabling GDRCopy.
+
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1615 Begin - Enumerating IB devices in the system ([<dev_id, device_name, num_ports>]) - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1734 End - Enumerating IB devices in the system
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1739 Begin - Ordered list of devices for assignment (after processing user provdied env vars (if any))  - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1747 End - Ordered list of devices for assignment (after processing user provdied env vars (if any))
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1750 no active IB device found, exiting
+== repeat 4 ==
+W1220 10:22:23.578000 1906921 torch/distributed/run.py:774] 
+W1220 10:22:23.578000 1906921 torch/distributed/run.py:774] *****************************************
+W1220 10:22:23.578000 1906921 torch/distributed/run.py:774] Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+W1220 10:22:23.578000 1906921 torch/distributed/run.py:774] *****************************************
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4807: UserWarning: No device id is provided via `init_process_group` or `barrier `. Using the current device set by the user. 
+  warnings.warn(  # warn only once
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4807: UserWarning: No device id is provided via `init_process_group` or `barrier `. Using the current device set by the user. 
+  warnings.warn(  # warn only once
+[rank1]:[W1220 10:22:27.616366606 ProcessGroupNCCL.cpp:5023] [PG ID 1 PG GUID 1 Rank 1]  using GPU 1 as device used by this process is currently unknown. This can potentially cause a hang if this rank to GPU mapping is incorrect. You can specify device_id in init_process_group() to force use of a particular device.
+[rank0]:[W1220 10:22:27.616370206 ProcessGroupNCCL.cpp:5023] [PG ID 1 PG GUID 1 Rank 0]  using GPU 0 as device used by this process is currently unknown. This can potentially cause a hang if this rank to GPU mapping is incorrect. You can specify device_id in init_process_group() to force use of a particular device.
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/common/transport_gdr_common.cpp 26 GDRCopy library not found. disabling GDRCopy.
+
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/common/transport_gdr_common.cpp 26 GDRCopy library not found. disabling GDRCopy.
+
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1615 Begin - Enumerating IB devices in the system ([<dev_id, device_name, num_ports>]) - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1615 Begin - Enumerating IB devices in the system ([<dev_id, device_name, num_ports>]) - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1734 End - Enumerating IB devices in the system
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1734 End - Enumerating IB devices in the system
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1739 Begin - Ordered list of devices for assignment (after processing user provdied env vars (if any))  - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1739 Begin - Ordered list of devices for assignment (after processing user provdied env vars (if any))  - 
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1747 End - Ordered list of devices for assignment (after processing user provdied env vars (if any))
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1747 End - Ordered list of devices for assignment (after processing user provdied env vars (if any))
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1750 no active IB device found, exiting
+/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/src/modules/transport/ibrc/ibrc.cpp 1750 no active IB device found, exiting
