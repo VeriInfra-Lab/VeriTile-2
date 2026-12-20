@@ -114,16 +114,71 @@ class Placement(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unregistered"):
             placement.check(self.files, self.lean, tracked, self.tracked_lean)
 
-    def test_unregistered_lean_source(self):
-        tracked_lean = {
-            **self.tracked_lean,
-            "bench/tilelang/new/Kernels.lean": ROUTED_FIXTURE,
+    def test_unregistered_aliased_and_from_imported_sources(self):
+        variants = {
+            "qualified_tl": "import tilelang.language as tl\ntl.use_swizzle(10)\n",
+            "full_module": "import tilelang.language\ntilelang.language.use_swizzle(10)\n",
+            "module_alias": "import tilelang.language as my_tl\nmy_tl.use_swizzle(10)\n",
+            "from_import_bare": "from tilelang.language import use_swizzle\nuse_swizzle(10)\n",
+            "from_import_alias": "from tilelang.language import use_swizzle as swz\nswz(10)\n",
+            "direct_assign_alias": "import tilelang.language as T\nswz = T.use_swizzle\nswz(10)\n",
         }
-        with self.assertRaisesRegex(ValueError, "unregistered"):
-            placement.check(self.files, self.lean, self.tracked, tracked_lean)
+        for label, src in variants.items():
+            with self.subTest(variant=label), self.assertRaisesRegex(ValueError, "unregistered"):
+                placement.check(
+                    self.files,
+                    self.lean,
+                    {**self.tracked, f"bench/tilelang/new/{label}.py": src},
+                    self.tracked_lean,
+                )
+
+        # Negative controls: similar names and comment-only mentions must not trigger.
+        expected = 19 if ROUTED_LEAN_PATH in self.lean else 16
+        benign = {
+            "other_name": "not_use_swizzle(10)\nT.not_use_swizzle(10)\n",
+            "comment_only": "# tl.use_swizzle(10)\n# use_swizzle(10)\n",
+        }
+        for label, src in benign.items():
+            with self.subTest(benign=label):
+                self.assertEqual(
+                    placement.check(
+                        self.files,
+                        self.lean,
+                        {**self.tracked, f"bench/tilelang/new/{label}.py": src},
+                        self.tracked_lean,
+                    ),
+                    expected,
+                )
+
+    def test_aliased_second_swizzle_in_registered_launch_rejected(self):
+        for label, extra in (
+            ("tl_alias", "        tl.use_swizzle(10)\n"),
+            ("bare_call", "        use_swizzle(10)\n"),
+        ):
+            with self.subTest(extra=label):
+                self.refuse(self.text.replace(SITE, extra + SITE, 1), "2 T.use_swizzle calls")
+        from_aliased = (
+            "from tilelang.language import use_swizzle as swz\n"
+            + self.text.replace(SITE, "        swz(10)\n" + SITE, 1)
+        )
+        self.refuse(from_aliased, "2 T.use_swizzle calls")
+
+    def test_unregistered_lean_source(self):
+        for label, fixture in (
+            ("T_qualified", ROUTED_FIXTURE),
+            ("tl_alias", ROUTED_FIXTURE.replace("T.use_swizzle(10);", "tl.use_swizzle(10);")),
+            ("bare_call", ROUTED_FIXTURE.replace("T.use_swizzle(10);", "use_swizzle(10);")),
+        ):
+            with self.subTest(lean_variant=label):
+                tracked_lean = {
+                    **self.tracked_lean,
+                    f"bench/tilelang/new/{label}.lean": fixture,
+                }
+                with self.assertRaisesRegex(ValueError, "unregistered"):
+                    placement.check(self.files, self.lean, self.tracked, tracked_lean)
         comment_only = {
             **self.tracked_lean,
-            "bench/tilelang/new/Proof.lean": "-- mentions T.use_swizzle(10) only in comment\n",
+            "bench/tilelang/new/Proof.lean": "-- mentions tl.use_swizzle(10) only in comment\n",
         }
         expected = 19 if ROUTED_LEAN_PATH in self.lean else 16
         self.assertEqual(
