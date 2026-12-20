@@ -198,6 +198,7 @@ class KSGemmRS004Tests(unittest.TestCase):
         self.assertIn('reserved', notes_text.lower())
         self.assertIn('foreign compute processes', notes_text.lower())
         self.assertIn('inconclusive (environment)', notes_text)
+        self.assertIn('#1709 observed-failure class', notes_text)
 
         readme = (HERE / 'README.md').read_text(encoding='utf-8')
         self.assertIn('supersedes', readme.lower())
@@ -205,6 +206,8 @@ class KSGemmRS004Tests(unittest.TestCase):
         self.assertIn('reserved', readme.lower())
         self.assertIn('foreign compute processes', readme.lower())
         self.assertIn('inconclusive (environment)', readme)
+        self.assertIn('observed-failure', readme)
+        self.assertIn('#1709', readme)
 
         by_id = {t['id']: t for t in batch['tests']}
         prev_by_id = {t['id']: t for t in prev_request()['tests']}
@@ -361,7 +364,21 @@ class KSGemmRS004Tests(unittest.TestCase):
             self.assertEqual(dirty['foreign_count'], 2)
             self.assertEqual(dirty['foreign_mem_mib'], 80280)
 
-            # 3. nvidia-smi failure -> query_ok=False.
+            # 3. Blind probe (nvidia-smi lists GPUs but 0 compute apps, e.g. PID namespace) -> query_ok=False (B1).
+            blind = query_visible_gpu_processes(
+                2,
+                runner=mk_runner(''),
+                env={'CUDA_VISIBLE_DEVICES': '2,3'},
+                proc_root=proc_root,
+                pid=501,
+                ppid=500,
+            )
+            self.assertEqual(
+                blind,
+                {'query_ok': False, 'visible_gpu_count': 2, 'own_count': 0, 'foreign_count': 0, 'foreign_mem_mib': 0},
+            )
+
+            # 4. nvidia-smi failure -> query_ok=False.
             failed = query_visible_gpu_processes(
                 2,
                 runner=mk_runner('', rc_apps=1),
@@ -383,7 +400,7 @@ class KSGemmRS004Tests(unittest.TestCase):
         topo_mod.has_fullmesh_nvlink.return_value = True
 
         probe_results = iter([
-            {'query_ok': True, 'visible_gpu_count': 2, 'own_count': 0, 'foreign_count': 0, 'foreign_mem_mib': 0},
+            {'query_ok': True, 'visible_gpu_count': 2, 'own_count': 1, 'foreign_count': 0, 'foreign_mem_mib': 0},
             {'query_ok': True, 'visible_gpu_count': 2, 'own_count': 2, 'foreign_count': 1, 'foreign_mem_mib': 80280},
         ])
         in_a = MagicMock(shape=(2, 384, 128))
@@ -421,8 +438,8 @@ class KSGemmRS004Tests(unittest.TestCase):
         # Even if get_allocator raises CUDA OOM, finally still emits the end GPU process line!
         tl_mod.get_allocator.side_effect = RuntimeError('CUDA out of memory')
         probe_oom = iter([
-            {'query_ok': True, 'visible_gpu_count': 2, 'own_count': 0, 'foreign_count': 0, 'foreign_mem_mib': 0},
-            {'query_ok': True, 'visible_gpu_count': 2, 'own_count': 0, 'foreign_count': 2, 'foreign_mem_mib': 160560},
+            {'query_ok': True, 'visible_gpu_count': 2, 'own_count': 1, 'foreign_count': 0, 'foreign_mem_mib': 0},
+            {'query_ok': True, 'visible_gpu_count': 2, 'own_count': 1, 'foreign_count': 2, 'foreign_mem_mib': 160560},
         ])
         buf_oom = io.StringIO()
         with contextlib.redirect_stdout(buf_oom), \
@@ -564,6 +581,23 @@ class KSGemmRS004Tests(unittest.TestCase):
             report = judge_fn(root, COMMIT)
             self.assertEqual(report['candidate']['verdict'], 'inconclusive (environment)')
             self.assertIn('gemm_rs/overlapped/boundary', report['candidate']['gpu_probe_failed_entries'])
+
+        # 4. Blind probe in stdout.log (own_count == 0 even if query_ok=True) & truncated log line -> inconclusive (environment) without crashing.
+        blind_and_truncated_log = (
+            f'{GPU_PROCS_TAG} {{"phase":"start","rank":0,"query_ok":true,"own_count":0,"foreign_count":0,"foreign_mem_mib":0}}\n'
+            f'{GPU_PROCS_TAG} {{"phase":"end","rank":0,"truncated\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_bundle(
+                root,
+                stdout_log_map={'gemm_rs/overlapped/normal': blind_and_truncated_log},
+                refs_cache=self.refs_cache,
+            )
+            report = judge_fn(root, COMMIT)
+            self.assertEqual(report['candidate']['verdict'], 'inconclusive (environment)')
+            self.assertIn('gemm_rs/overlapped/normal', report['candidate']['gpu_probe_failed_entries'])
+            self.assertEqual(report['tests']['gemm_rs/overlapped/normal']['gpu_processes']['unparseable_lines'], 1)
 
     def test_judge_candidate_confirmed_withdrawn_and_cli(self):
         with tempfile.TemporaryDirectory() as tmp:

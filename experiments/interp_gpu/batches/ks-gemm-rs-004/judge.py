@@ -125,6 +125,7 @@ def parse_gpu_procs_log(log_path):
     """Parse sanitized `KS_GEMM_RS_004_GPU_PROCS` telemetry lines from `stdout.log` if present."""
     summary = {
         'log_records': 0,
+        'unparseable_lines': 0,
         'foreign_detected': False,
         'probe_failed': False,
         'max_foreign_count': 0,
@@ -137,11 +138,18 @@ def parse_gpu_procs_log(log_path):
     for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
         if not line.startswith(prefix):
             continue
-        payload = json.loads(line[len(prefix):])
+        try:
+            payload = json.loads(line[len(prefix):])
+            if not isinstance(payload, dict):
+                raise ValueError('expected JSON object')
+        except (ValueError, TypeError):
+            summary['unparseable_lines'] += 1
+            continue
         summary['log_records'] += 1
         fc = int(payload.get('foreign_count', 0))
         fmem = int(payload.get('foreign_mem_mib', 0))
-        qok = bool(payload.get('query_ok', False))
+        own_count = int(payload.get('own_count', 0))
+        qok = bool(payload.get('query_ok', False)) and own_count > 0
         if fc > 0:
             summary['foreign_detected'] = True
             summary['max_foreign_count'] = max(summary['max_foreign_count'], fc)
@@ -310,6 +318,12 @@ def classify_test(test, test_dir, status):
     if status in ('compile_error', 'runtime_error', 'timeout', 'skipped_env', 'input_mismatch'):
         runs = meta.get('runs') or []
         ok_runs = [rec for rec in runs if rec.get('status') == 'ok' and rec.get('outputs')]
+        if ok_runs and 'inputs' in meta:
+            expected_inputs = {
+                spec['name']: {'expected_sha256': spec['sha256'], 'sha256': spec['sha256'], 'match': True}
+                for spec in test['inputs']
+            }
+            require(meta.get('inputs') == expected_inputs, f"{test['id']}: input digest mismatch")
         partial = _evaluate_completed_runs(test, test_dir, ok_runs, strict_complete=False) if ok_runs else None
         gpu_procs = {
             'foreign_detected': bool(log_procs['foreign_detected'] or (partial and partial['tensor_foreign_detected'])),
@@ -323,6 +337,7 @@ def classify_test(test, test_dir, status):
                 partial['tensor_max_foreign_mem_mib'] if partial else 0,
             ),
             'log_records': log_procs['log_records'],
+            'unparseable_lines': log_procs['unparseable_lines'],
         }
         repeats_ok = len(ok_runs)
         total_rank_repeats = repeats_ok * test['ranks']
@@ -373,6 +388,7 @@ def classify_test(test, test_dir, status):
         'max_foreign_count': max(log_procs['max_foreign_count'], ev['tensor_max_foreign_count']),
         'max_foreign_mem_mib': max(log_procs['max_foreign_mem_mib'], ev['tensor_max_foreign_mem_mib']),
         'log_records': log_procs['log_records'],
+        'unparseable_lines': log_procs['unparseable_lines'],
     }
     total_repeats = len(runs)
     total_rank_repeats = total_repeats * test['ranks']
@@ -558,6 +574,7 @@ def classify_candidate(results):
         if upstream_failed:
             verdict = 'confirmed'
             reasons.append(
+                '#1709 observed-failure class supported for the #2391 candidate: '
                 'upstream overlapped failures reproduced on '
                 + ', '.join(upstream_failed)
                 + ' with zero failures (and bit-exact boundary outputs) after restoring the inter-rank barrier '
