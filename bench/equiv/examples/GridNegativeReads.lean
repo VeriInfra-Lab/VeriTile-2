@@ -283,9 +283,10 @@ namespace Position
 abbrev kernel := fwd "idx" "wte" "out" "out" 1 2 1
 def s : BlockState :=
   { (default : BlockState) with
-    mem := fun r _ =>
+    mem := fun r o =>
       if r = (⟨"idx"⟩ : RegionName) then MemCell.of TileDType.int 0
       else if r = (⟨"wte"⟩ : RegionName) then MemCell.real 1
+      else if r = (⟨"out"⟩ : RegionName) ∧ o = 1 then MemCell.real 7
       else MemCell.real 0 }
 private theorem active (a : BlockState) (hz : a.readMemValue .int "idx" (a.pids 0) = 0) :
     ∃ f, exec kernel a = some f ∧
@@ -337,9 +338,9 @@ theorem position_alias :
 #axiomsClean position_alias
 #print_trust_assumptions position_alias
 
--- The missing lane survives the alias even in the reverse order.
+-- The reverse order must preserve a nonzero sentinel, even with the alias.
 example : ∃ f, Equiv.runPartition .triv kernel (order 1 0 (by decide)) s = some f ∧
-    f.mem "out" 1 = s.mem "out" 1 := by
+    f.mem "out" 1 = MemCell.real 7 := by
   obtain ⟨merged, _, _, ⟨launch⟩, _⟩ := position_alias
   exact truncated_omitted "idx" "wte" "out" "out" s merged launch 0 1 (by decide)
     (order 1 0 (by decide))
