@@ -6,7 +6,7 @@
 
 ## Scope
 
-This package proves frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` between the Triton worked examples under `bench/examples/` and their quoted TileLang counterparts under `bench/tilelang/examples/` for all **7 pairs** currently landed/stacked across **K-L.2**, **K-L.3**, and **K-L.4**:
+This package proves frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` between the Triton worked examples under `bench/examples/` and their quoted TileLang counterparts under `bench/tilelang/examples/` for all **9 pairs** across **K-L.2**, **K-L.3**, **K-L.4** (`#2328`), and **K-L.5** (Pairs 8–9, documented in [KL5_REPORT.md](KL5_REPORT.md)):
 
 - **K-L.2 (Elementwise — `Elementwise.lean`):**
   1. `VectorAdd` (`addIO` ↔ `vectorAddKernel`, `vectorAddCommutedKernel`, `vectorAddBound`, `vectorAddTiledKernel`)
@@ -19,7 +19,9 @@ This package proves frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` between the 
   6. `SoftmaxStable` (`stableIO` / `naiveIO` ↔ `Softmax.stableKernel` / `Softmax.naiveKernel`)
   7. `OnlineSoftmax` (`batchSoftmaxIO` / `onlineSoftmaxIO` ↔ `Softmax.batchKernel` / `Softmax.onlineKernel`)
 
-**K-L.5 follow-up note:** The K-L.5 examples (`#232`: StableLogSumExp and Welford) are in flight in a separate lane and are not yet present in this branch; once `#232` lands, their cross-frontend equivalence theorems can be added as a follow-up module under `bench/equiv/examples/` without modifying any existing proof here.
+- **K-L.5 (StableLogSumExp & Welford — `LogSumExp.lean`, `Welford.lean`, `KL5Negative.lean`, `KL5Check.lean`; see [KL5_REPORT.md](KL5_REPORT.md)):**
+  8. `StableLogSumExp` (`directIO` / `optimizedIO` ↔ `directLogSumExpKernel` / `stableLogSumExpKernel` / `guardedLogSumExpKernel`, covering all three guarded branch regimes)
+  9. `Welford` (`onlineIO` / `twopassIO` ↔ `welfordOnlineKernel` / `welfordTwoPassKernel`, on the shared single-row domain `s.pids 0 = 0`)
 
 ## AST-Driven and Pin-Guarded Correspondence (`#2295` / `#2309` / `#2312` Rules)
 
