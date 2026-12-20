@@ -1287,6 +1287,11 @@ globs = ["bench.tilelang.examples.welford.+"]
 [[lean_lib]]
 name = "EquivKLExamples"
 globs = ["bench.equiv.examples.+"]
+
+[[lean_lib]]
+name = "EquivOverlap"
+globs = ["bench.equiv.overlap.+"]
+
 [[lean_lib]]
 name = "NanoGPTEquivBatch1"
 globs = ["bench.nanogpt.equiv.Batch1", "bench.nanogpt.equiv.Batch1.+", "bench.nanogpt.equiv.Batch1Check"]

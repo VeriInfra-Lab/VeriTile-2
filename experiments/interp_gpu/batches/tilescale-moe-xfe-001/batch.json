@@ -1,0 +1,518 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-moe-xfe-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 1800,
+  "notes": [
+    "Refs #197 (K-M.18, coordinator refill 7875211818): Triton-distributed counterpart batch paired with tilescale-moe-001 on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=triton-dist at 7908e4ea, launcher=triton-dist, 5 fresh repeats per test).",
+    "Runs repaired Triton-distributed D1 (all_to_all_single_2d_fixed.py), D4 (moe_reduce_rs_fixed.py a2a path), and D2 (all_to_all_vdev_2d_offset_fixed.py) on byte-identical inputs and matching output shapes/dtypes to tilescale-moe-001.",
+    "Because triton-dist and tilescale cannot share one Python environment (GpuExchangeProtocol.md \u00a79) and protocol-1 mode=agree is single-GPU only, cross-front-end judging is performed offline via experiments/interp_gpu/batches/tilescale-moe-xfe-001/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "d1_all_to_all_single_2d/exact",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tilescale-moe-xfe-001/harness.py::run",
+      "launch": {
+        "row": "D1",
+        "kernel": "all_to_all_single_2d",
+        "variant": "fixed",
+        "world_size": 2,
+        "max_m": 8,
+        "hidden_dim": 128,
+        "num_sm": 2,
+        "splits": [
+          [
+            2,
+            5
+          ],
+          [
+            3,
+            1
+          ]
+        ],
+        "input_cast": "bf16",
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_sha256": "6086aa3f8bc769e0df0fbced7c5c623a872ec28ae4215cfcc0ae97d3ed06e7b4"
+      },
+      "inputs": [
+        {
+          "name": "tokens",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19701,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "a9b17ff4b4603010eb06009cb7a921370ae16653bec875f0674c44b4416126b3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "d1_all_to_all_single_2d/normal_zero_split",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tilescale-moe-xfe-001/harness.py::run",
+      "launch": {
+        "row": "D1",
+        "kernel": "all_to_all_single_2d",
+        "variant": "fixed",
+        "world_size": 2,
+        "max_m": 8,
+        "hidden_dim": 128,
+        "num_sm": 2,
+        "splits": [
+          [
+            1,
+            4
+          ],
+          [
+            6,
+            0
+          ]
+        ],
+        "input_cast": "none",
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_sha256": "6086aa3f8bc769e0df0fbced7c5c623a872ec28ae4215cfcc0ae97d3ed06e7b4"
+      },
+      "inputs": [
+        {
+          "name": "tokens",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19702
+          },
+          "sha256": "e991a5c5f567942d1c19cc22cafdf06932b5f63c9c864ec2ef583f1afd066220"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "d4_moe_reduce_rs/exact",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tilescale-moe-xfe-001/harness.py::run",
+      "launch": {
+        "row": "D4",
+        "kernel": "moe_reduce_rs",
+        "variant": "fixed",
+        "path": "a2a",
+        "ntokens": 512,
+        "ntokens_logical": 8,
+        "tok_repeat": 64,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 128,
+        "N_logical": 8,
+        "col_repeat": 16,
+        "n_chunks": 1,
+        "rounds": 2,
+        "persistent": false,
+        "input_cast": "bf16",
+        "input_scale": 1.0,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_sha256": "50b26519e1fc042b02df69b9f79e99977c92cc2071c9c13bb9b21a88733efa79"
+      },
+      "inputs": [
+        {
+          "name": "x_logical",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19711,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "6d54ece1f302445b5cfa1d683b30d7c82742a4f528cd217b56769fa85ace0972"
+        },
+        {
+          "name": "w_logical",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19712,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "12a2dc825baf29b021e2ea5f60914d3fae06996697bfbb3a27f33ecb1c98396b"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "d4_moe_reduce_rs/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tilescale-moe-xfe-001/harness.py::run",
+      "launch": {
+        "row": "D4",
+        "kernel": "moe_reduce_rs",
+        "variant": "fixed",
+        "path": "a2a",
+        "ntokens": 512,
+        "ntokens_logical": 8,
+        "tok_repeat": 64,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 128,
+        "N_logical": 8,
+        "col_repeat": 16,
+        "n_chunks": 1,
+        "rounds": 2,
+        "persistent": false,
+        "input_cast": "none",
+        "input_scale": 0.125,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_sha256": "50b26519e1fc042b02df69b9f79e99977c92cc2071c9c13bb9b21a88733efa79"
+      },
+      "inputs": [
+        {
+          "name": "x_logical",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19713
+          },
+          "sha256": "e6f1994b77e03332c710b0a76f7f712071ea1414d2ec2ba37a2d2e2535f62f58"
+        },
+        {
+          "name": "w_logical",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19714
+          },
+          "sha256": "47e0500481dcd3a2e74021d074a6cf4405b4a9eeea565f97661571782e4e6886"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "d2_all_to_all_vdev_2d_offset/exact_flat",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tilescale-moe-xfe-001/harness.py::run",
+      "launch": {
+        "row": "D2",
+        "kernel": "all_to_all_vdev_2d_offset",
+        "variant": "fixed",
+        "world_size": 2,
+        "num_experts_per_rank": 2,
+        "token_stride": 64,
+        "max_tokens": 16,
+        "major_align": 1,
+        "grid_size": 2,
+        "in_splits": [
+          [
+            1,
+            2,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            1,
+            1
+          ]
+        ],
+        "input_cast": "bf16",
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_sha256": "56ab86f4de8e5fe4c4617816705a572a67a6bd78ba3ea74ca95ac02702ebc6f1"
+      },
+      "inputs": [
+        {
+          "name": "send_data",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19721,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "94025a774a3f29aa2d6fe1bc7d830a3e5d78f2d7446cbb55bbfdf58891916541"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "recv_data",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "local_split_offset",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_splits",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "d2_all_to_all_vdev_2d_offset/aligned4_normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/tilescale-moe-xfe-001/harness.py::run",
+      "launch": {
+        "row": "D2",
+        "kernel": "all_to_all_vdev_2d_offset",
+        "variant": "fixed",
+        "world_size": 2,
+        "num_experts_per_rank": 2,
+        "token_stride": 64,
+        "max_tokens": 16,
+        "major_align": 4,
+        "grid_size": 2,
+        "in_splits": [
+          [
+            1,
+            2,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            1,
+            1
+          ]
+        ],
+        "input_cast": "none",
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_sha256": "56ab86f4de8e5fe4c4617816705a572a67a6bd78ba3ea74ca95ac02702ebc6f1"
+      },
+      "inputs": [
+        {
+          "name": "send_data",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19722
+          },
+          "sha256": "b69377879f15bd20aba1dd4b50515aa6ded27353ed400c0564f92bd10797ad87"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "recv_data",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "local_split_offset",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_splits",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5,
+      "timeout_s": 240
+    }
+  ]
+}
