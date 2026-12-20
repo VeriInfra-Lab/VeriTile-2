@@ -47,7 +47,7 @@ only when the files match upstream.
 ## Conditional TopK exception
 
 The [separate candidate](https://github.com/VeriInfra-Lab/VeriTile-2/commit/84e8541d03e01e91eb920148de1a4ab313318a17)
-in #1752 still needs [owner approval](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1#issuecomment-7872217708).
+is present on the #1752 joint branch at `de0fb53c8` and still needs [owner approval](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1#issuecomment-7872217708).
 If it does not land, omit this item from the removal round. It changes
 `expandCmp` in [Compute.lean](../../VeriTile/Triton/DSL/Expansion/Compute.lean)
 from upstream blob `5ebc904b77d643b28220f9cc7dbe4079e1aa2240` to
@@ -111,6 +111,7 @@ fusion claims and the final non-equivalence statement stay unchanged.
 ## Affected signed roots
 
 Line numbers refer to [FrozenStatements.tsv](FrozenStatements.tsv) at
+`de0fb53c8`. The ordered keys are unchanged since the inventory at
 `01e4ecbbc`. A changed definition fingerprint can affect multiple roots without
 changing their statement hashes. Exposure does not imply a different result on a
 particular input. Each set is shared by all four numeric dispatchers and the
