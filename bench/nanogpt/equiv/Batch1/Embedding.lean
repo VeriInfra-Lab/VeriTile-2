@@ -131,7 +131,7 @@ def runTritonEmbFwdLoop (T C BLOCK : Nat) : Nat → BlockState → Option BlockS
       let sRow ← exec (Embedding.fwd ⟨"Idx"⟩ ⟨"Wte"⟩ ⟨"Wpe"⟩ ⟨"Out"⟩ T C BLOCK) (setPid0 sPrev k)
       some { sPrev with mem := sRow.mem }
 
-theorem runTritonEmbFwdLoop_spec (T C BLOCK : Nat) (hC : C ≤ BLOCK) :
+theorem runTritonEmbFwdLoop_spec (T C BLOCK : Nat) (hC : C ≤ BLOCK) (hT : 0 < T) :
     ∀ (k : Nat) (s : BlockState),
       ∃ F, runTritonEmbFwdLoop T C BLOCK k s = some F ∧
         (∀ (n : Nat) (c : Fin C), n < k →
@@ -148,7 +148,7 @@ theorem runTritonEmbFwdLoop_spec (T C BLOCK : Nat) (hC : C ≤ BLOCK) :
     intro s
     obtain ⟨sPrev, hPrev, hOutPrev, hFramePrev⟩ := ih s
     obtain ⟨sRow, hRow, hRowHit, hRowFrame⟩ :=
-      Embedding.fwd_exec ⟨"Idx"⟩ ⟨"Wte"⟩ ⟨"Wpe"⟩ ⟨"Out"⟩ T C BLOCK (setPid0 sPrev k)
+      Embedding.fwd_exec ⟨"Idx"⟩ ⟨"Wte"⟩ ⟨"Wpe"⟩ ⟨"Out"⟩ T C BLOCK (setPid0 sPrev k) hT
     have hOutNeIdx : (⟨"Idx"⟩ : RegionName) ≠ ⟨"Out"⟩ := by decide
     have hOutNeWte : (⟨"Wte"⟩ : RegionName) ≠ ⟨"Out"⟩ := by decide
     have hOutNeWpe : (⟨"Wpe"⟩ : RegionName) ≠ ⟨"Out"⟩ := by decide
@@ -571,7 +571,7 @@ def tritonEmbeddingFwdProjection : Projection tritonEmbeddingFwdFrontend where
         unfold execR embFwdAlg
         simp only [Bool.false_eq_true, ↓reduceIte] at hExec1 ⊢
         simp only [List.nil_append, stepStmtsR, stepStmtR, hExec1, bind, Option.bind]
-      obtain ⟨F2, hRun2, hOut2, hFrame2⟩ := runTritonEmbFwdLoop_spec p.T_seq p.C p.BLOCK hCB p.N s
+      obtain ⟨F2, hRun2, hOut2, hFrame2⟩ := runTritonEmbFwdLoop_spec p.T_seq p.C p.BLOCK hCB hT p.N s
       have hSrc : tritonEmbeddingFwdFrontend.run p R s = some F2 := by
         unfold tritonEmbeddingFwdFrontend
         simp only [hT, hN, hC, hCB, and_self, ↓reduceIte, hRun2]
@@ -1868,7 +1868,7 @@ private theorem embBwdAlg_execR_ok (R : RoundingModel) {N T_seq V C : Nat}
   · intro o ho
     rw [hFWpeOob o ho, hNorm2Frame ⟨"dWpe"⟩ o (Or.inr (Or.inr ho)), hNorm1Frame ⟨"dWpe"⟩ o (Or.inl hWpeNeWte), hGuardMem]
 
-private theorem tritonEmbBwdAllEvents_eq (T_seq C BLOCK N : Nat) (s : BlockState) :
+private theorem tritonEmbBwdAllEvents_eq (T_seq C BLOCK N : Nat) (s : BlockState) (hT : 0 < T_seq) :
     tritonEmbBwdAllEvents T_seq C BLOCK N s =
       some ((List.finRange N).flatMap fun n : Fin N =>
         Embedding.rowEvents ⟨[n.val], 0⟩ ⟨"dWte"⟩ ⟨"dOut"⟩
@@ -1890,7 +1890,7 @@ private theorem tritonEmbBwdAllEvents_eq (T_seq C BLOCK N : Nat) (s : BlockState
     | nil => intro acc; simp
     | cons n rest ih =>
       intro acc
-      obtain ⟨F, hF⟩ := Embedding.backward_trace ⟨"Idx"⟩ ⟨"dOut"⟩ ⟨"dWte"⟩ ⟨"dWpe"⟩ T_seq C BLOCK ⟨[n.val], 0⟩ (setPid0 s n.val)
+      obtain ⟨F, hF⟩ := Embedding.backward_trace ⟨"Idx"⟩ ⟨"dOut"⟩ ⟨"dWte"⟩ ⟨"dWpe"⟩ T_seq C BLOCK ⟨[n.val], 0⟩ (setPid0 s n.val) hT
       have hpid : (setPid0 s n.val).pids 0 = n.val := by simp [setPid0]
       have hidx : (setPid0 s n.val).readMemValue .int ⟨"Idx"⟩ n.val = s.readMemValue .int ⟨"Idx"⟩ n.val := rfl
       have hrowEq1 : Embedding.rowEvents ⟨[n.val], 0⟩ ⟨"dWte"⟩ ⟨"dOut"⟩
@@ -1947,7 +1947,7 @@ def tritonEmbeddingBwdProjection : Projection tritonEmbeddingBwdFrontend where
       by_cases hRange : Spec.IdsInRange p.V (fun n : Fin p.N => s.readMemValue .int ⟨"Idx"⟩ n.val)
       · obtain ⟨F1, hExec1, hFWte, hFWpe, hFFrame, hFWteOob, hFWpeOob⟩ :=
           embBwdAlg_execR_ok (C := p.C) R hT0 s hRange
-        have hEv := tritonEmbBwdAllEvents_eq p.T_seq p.C p.BLOCK p.N s
+        have hEv := tritonEmbBwdAllEvents_eq p.T_seq p.C p.BLOCK p.N s hT0
         let tr : Triton.Trace := (List.finRange p.N).flatMap fun n : Fin p.N =>
           Embedding.rowEvents ⟨[n.val], 0⟩ ⟨"dWte"⟩ ⟨"dOut"⟩
             (fun j => Int.toNat (s.readMemValue .int ⟨"Idx"⟩ n.val * p.C + j)) n.val p.C p.BLOCK s ++
@@ -2506,7 +2506,7 @@ theorem embedding_backward_schedule_equiv
   let initWpe : Fin T_seq → Fin C → ℝ := fun _ _ => 0
   have hRegs : ([⟨"Idx"⟩, ⟨"dOut"⟩, ⟨"dWte"⟩, ⟨"dWpe"⟩] : List RegionName).Nodup := by decide
   have hV63 : (V : Int) ≤ (2 ^ 63 : Int) := by exact_mod_cast hV
-  have hTri := (Embedding.backward_correct (T := T_seq) ⟨"Idx"⟩ ⟨"dOut"⟩ ⟨"dWte"⟩ ⟨"dWpe"⟩ s hRegs hCB raw hRange
+  have hTri := (Embedding.backward_correct (T := T_seq) ⟨"Idx"⟩ ⟨"dOut"⟩ ⟨"dWte"⟩ ⟨"dWpe"⟩ s hRegs hCB (fun _ => hT0) raw hRange
     (fun _ => rfl) dout (fun _ _ => rfl) dLmHead (fun _ _ => rfl)).2
   have hEx := Embedding.Tile.backward_run_exists .triv hT0 hT31 hV (embBwdDistInit s) raw hRange dout dLmHead initWpe
     (fun n => embBwdDistInit_idx s n.val (int64_of_range hV (hRange n).1 (hRange n).2))
