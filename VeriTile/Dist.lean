@@ -42,3 +42,4 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Dist.ScopeCheck
 import VeriTile.Dist.MbarrierRing
 import VeriTile.Dist.MbarrierRingS2
+import VeriTile.Dist.Event.TileLangNamedBarrier

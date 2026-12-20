@@ -145,6 +145,8 @@ private def encodeOp {d : TileDType} {s : TileShape} (term : QOp d s) : Encoded 
   | .dotTyped .fp32 .fp32 .fp32 x y opts => dotNode d s opts (encodeOp x) (encodeOp y)
   | .where c x y => exprNode "where" d s [encodeOp c,encodeOp x,encodeOp y]
   | .ite c x y => exprNode "ite" d s [encodeOp c,encodeOp x,encodeOp y]
+  | .natRequire c x => exprNode "natRequire" d s [encodeOp c,encodeOp x]
+  | .intRequire c x => exprNode "intRequire" d s [encodeOp c,encodeOp x]
   | .reshape _ x => exprNode "reshape" d s [encodeOp x]
   | .expandDim _ x => exprNode "reshape" d s [encodeOp x]
   | .transpose x => exprNode "transpose" d s [encodeOp x]
