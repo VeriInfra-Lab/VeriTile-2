@@ -2,6 +2,7 @@
 -- Licence: MIT
 -- Changes: transcribed to Lean; lower the signed split operations and receive-copy arithmetic with typed core operations
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+import VeriTile.Triton.DSL.StatementJitFunctions
 
 /-! Signed int32 sums for the rank-one split tensors of the two distributed callers.
 Triton v3.5.1, `python/triton/language/standard.py` lines 260–261, 268–291 and
