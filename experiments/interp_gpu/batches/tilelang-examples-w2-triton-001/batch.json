@@ -1,0 +1,1428 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-examples-w2-triton-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "triton"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #235 Wave 2: Triton 3.5.1 counterpart batch paired byte-for-byte on inputs with tilelang-examples-w2-001 across all 28 landed K-L.3/K-L.4/K-L.5 Triton/TileLang pairs (covering K-L.7 #234 Pairs 4-7 plus K-L.5 StableLogSumExp and Welford).",
+    "Protocol 1 environments separate Triton (3.5.1) and TileLang (35850c0); judge.py scores single-bundle Triton outputs and cross-front-end TileLang-vs-Triton agreement offline across both bundles.",
+    "OnlineSoftmax and Welford pass enable_fp_fusion=False per their benchmark contracts; Welford uses the single-row M=1 per-program contract writing scalar BF16 mean and var."
+  ],
+  "tests": [
+    {
+      "id": "reduce/row_wise_sum/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "reduce/row_wise_sum/normal",
+        "wave_group": "K-L.3",
+        "family": "reduce",
+        "op": "row_wise_sum",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/RowWiseSum/RowWiseSum.py",
+        "source_sha256": "a847d56fafcd803927dedc7cccd6d4e3da12b75c60acb76cd67d3dace4e8a30e",
+        "m": 4,
+        "n": 32,
+        "b": 32,
+        "kl7_pair": "Pair 4: RowWiseSum"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235100
+          },
+          "sha256": "e20d30707201e6d72908e7549f9c410a7b96fddd3a23ad9ea42a9b56971a348a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "reduce/row_wise_sum/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "reduce/row_wise_sum/boundary",
+        "wave_group": "K-L.3",
+        "family": "reduce",
+        "op": "row_wise_sum",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/RowWiseSum/RowWiseSum.py",
+        "source_sha256": "a847d56fafcd803927dedc7cccd6d4e3da12b75c60acb76cd67d3dace4e8a30e",
+        "m": 4,
+        "n": 48,
+        "b": 32,
+        "kl7_pair": "Pair 4: RowWiseSum"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235101
+          },
+          "sha256": "7eeb6b49121d9838e6a29ded7d74e6d96c7a783f1993f22eab4a92a23899b437"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "reduce/row_wise_sum/special",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "reduce/row_wise_sum/special",
+        "wave_group": "K-L.3",
+        "family": "reduce",
+        "op": "row_wise_sum",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/RowWiseSum/RowWiseSum.py",
+        "source_sha256": "a847d56fafcd803927dedc7cccd6d4e3da12b75c60acb76cd67d3dace4e8a30e",
+        "m": 8,
+        "n": 4,
+        "b": 4,
+        "kl7_pair": "Pair 4: RowWiseSum"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            8,
+            4
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 235103
+          },
+          "sha256": "8a80f19b622763ecdbfc68c605cc24e4cc201a35d771a9f5a7b72f19c945f89b"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "reduce/row_wise_sum_reversed/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "reduce/row_wise_sum_reversed/normal",
+        "wave_group": "K-L.3",
+        "family": "reduce",
+        "op": "row_wise_sum_reversed",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/RowWiseSum/RowWiseSum.py",
+        "source_sha256": "a847d56fafcd803927dedc7cccd6d4e3da12b75c60acb76cd67d3dace4e8a30e",
+        "m": 4,
+        "n": 32,
+        "b": 32,
+        "kl7_pair": "Pair 4: RowWiseSum"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235100
+          },
+          "sha256": "e20d30707201e6d72908e7549f9c410a7b96fddd3a23ad9ea42a9b56971a348a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "reduce/row_wise_sum_reversed/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "reduce/row_wise_sum_reversed/boundary",
+        "wave_group": "K-L.3",
+        "family": "reduce",
+        "op": "row_wise_sum_reversed",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/RowWiseSum/RowWiseSum.py",
+        "source_sha256": "a847d56fafcd803927dedc7cccd6d4e3da12b75c60acb76cd67d3dace4e8a30e",
+        "m": 4,
+        "n": 48,
+        "b": 32,
+        "kl7_pair": "Pair 4: RowWiseSum"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235101
+          },
+          "sha256": "7eeb6b49121d9838e6a29ded7d74e6d96c7a783f1993f22eab4a92a23899b437"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "reduce/row_wise_max/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "reduce/row_wise_max/normal",
+        "wave_group": "K-L.3",
+        "family": "reduce",
+        "op": "row_wise_max",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/RowWiseMax/RowWiseMax.py",
+        "source_sha256": "104f0c446d89470a9a0433e639a31b34063bf30f62e68c455e5e26ea410fdbbb",
+        "m": 4,
+        "n": 32,
+        "b": 32,
+        "kl7_pair": "Pair 5: RowWiseMax"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235100
+          },
+          "sha256": "e20d30707201e6d72908e7549f9c410a7b96fddd3a23ad9ea42a9b56971a348a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "reduce/row_wise_max/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "reduce/row_wise_max/boundary",
+        "wave_group": "K-L.3",
+        "family": "reduce",
+        "op": "row_wise_max",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/RowWiseMax/RowWiseMax.py",
+        "source_sha256": "104f0c446d89470a9a0433e639a31b34063bf30f62e68c455e5e26ea410fdbbb",
+        "m": 4,
+        "n": 48,
+        "b": 32,
+        "kl7_pair": "Pair 5: RowWiseMax"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235101
+          },
+          "sha256": "7eeb6b49121d9838e6a29ded7d74e6d96c7a783f1993f22eab4a92a23899b437"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "reduce/row_wise_max/special",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "reduce/row_wise_max/special",
+        "wave_group": "K-L.3",
+        "family": "reduce",
+        "op": "row_wise_max",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/RowWiseMax/RowWiseMax.py",
+        "source_sha256": "104f0c446d89470a9a0433e639a31b34063bf30f62e68c455e5e26ea410fdbbb",
+        "m": 8,
+        "n": 4,
+        "b": 4,
+        "kl7_pair": "Pair 5: RowWiseMax"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            8,
+            4
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 235103
+          },
+          "sha256": "8a80f19b622763ecdbfc68c605cc24e4cc201a35d771a9f5a7b72f19c945f89b"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "reduce/row_wise_max_inlined/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "reduce/row_wise_max_inlined/normal",
+        "wave_group": "K-L.3",
+        "family": "reduce",
+        "op": "row_wise_max_inlined",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/RowWiseMax/RowWiseMax.py",
+        "source_sha256": "104f0c446d89470a9a0433e639a31b34063bf30f62e68c455e5e26ea410fdbbb",
+        "m": 4,
+        "n": 32,
+        "b": 32,
+        "kl7_pair": "Pair 5: RowWiseMax"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235100
+          },
+          "sha256": "e20d30707201e6d72908e7549f9c410a7b96fddd3a23ad9ea42a9b56971a348a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "reduce/row_wise_max_inlined/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "reduce/row_wise_max_inlined/boundary",
+        "wave_group": "K-L.3",
+        "family": "reduce",
+        "op": "row_wise_max_inlined",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/RowWiseMax/RowWiseMax.py",
+        "source_sha256": "104f0c446d89470a9a0433e639a31b34063bf30f62e68c455e5e26ea410fdbbb",
+        "m": 4,
+        "n": 48,
+        "b": 32,
+        "kl7_pair": "Pair 5: RowWiseMax"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235101
+          },
+          "sha256": "7eeb6b49121d9838e6a29ded7d74e6d96c7a783f1993f22eab4a92a23899b437"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "softmax/naive_softmax/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "softmax/naive_softmax/normal",
+        "wave_group": "K-L.4",
+        "family": "softmax",
+        "op": "naive_softmax",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/SoftmaxStable/SoftmaxStable.py",
+        "source_sha256": "5e6d4376bd80d5d861aac5d3829e193246b296d4d7c36331a646fd11a16c56c6",
+        "m": 4,
+        "b": 32,
+        "kl7_pair": "Pair 6: SoftmaxStable"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235110
+          },
+          "sha256": "236d73d98ea191d1c061e9e76a8373adcfcade50ea923d0137b1fb6fbbd0de9a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4,
+            32
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "softmax/naive_softmax/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "softmax/naive_softmax/boundary",
+        "wave_group": "K-L.4",
+        "family": "softmax",
+        "op": "naive_softmax",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/SoftmaxStable/SoftmaxStable.py",
+        "source_sha256": "5e6d4376bd80d5d861aac5d3829e193246b296d4d7c36331a646fd11a16c56c6",
+        "m": 3,
+        "b": 16,
+        "kl7_pair": "Pair 6: SoftmaxStable"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            3,
+            16
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235111
+          },
+          "sha256": "9001c385ff99e10b43ed23c50a83b88ffe3bf1e08f5d1c62b4e995b83efe0174"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            3,
+            16
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "softmax/stable_softmax/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "softmax/stable_softmax/normal",
+        "wave_group": "K-L.4",
+        "family": "softmax",
+        "op": "stable_softmax",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/SoftmaxStable/SoftmaxStable.py",
+        "source_sha256": "5e6d4376bd80d5d861aac5d3829e193246b296d4d7c36331a646fd11a16c56c6",
+        "m": 4,
+        "b": 32,
+        "kl7_pair": "Pair 6: SoftmaxStable"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235110
+          },
+          "sha256": "236d73d98ea191d1c061e9e76a8373adcfcade50ea923d0137b1fb6fbbd0de9a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4,
+            32
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "softmax/stable_softmax/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "softmax/stable_softmax/boundary",
+        "wave_group": "K-L.4",
+        "family": "softmax",
+        "op": "stable_softmax",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/SoftmaxStable/SoftmaxStable.py",
+        "source_sha256": "5e6d4376bd80d5d861aac5d3829e193246b296d4d7c36331a646fd11a16c56c6",
+        "m": 3,
+        "b": 16,
+        "kl7_pair": "Pair 6: SoftmaxStable"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            3,
+            16
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235111
+          },
+          "sha256": "9001c385ff99e10b43ed23c50a83b88ffe3bf1e08f5d1c62b4e995b83efe0174"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            3,
+            16
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "softmax/batch_softmax/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "softmax/batch_softmax/normal",
+        "wave_group": "K-L.4",
+        "family": "softmax",
+        "op": "batch_softmax",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/OnlineSoftmax/OnlineSoftmax.py",
+        "source_sha256": "dc40b50e23c94cb33a07fd4f9a6c8142ba9f2ad02d6446d9fffaca1d5e2f4bf2",
+        "m": 4,
+        "b": 32,
+        "kl7_pair": "Pair 7: OnlineSoftmax",
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235110
+          },
+          "sha256": "236d73d98ea191d1c061e9e76a8373adcfcade50ea923d0137b1fb6fbbd0de9a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "softmax/batch_softmax/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "softmax/batch_softmax/boundary",
+        "wave_group": "K-L.4",
+        "family": "softmax",
+        "op": "batch_softmax",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/OnlineSoftmax/OnlineSoftmax.py",
+        "source_sha256": "dc40b50e23c94cb33a07fd4f9a6c8142ba9f2ad02d6446d9fffaca1d5e2f4bf2",
+        "m": 3,
+        "b": 16,
+        "kl7_pair": "Pair 7: OnlineSoftmax",
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            3,
+            16
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235111
+          },
+          "sha256": "9001c385ff99e10b43ed23c50a83b88ffe3bf1e08f5d1c62b4e995b83efe0174"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            3,
+            16
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "softmax/online_softmax/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "softmax/online_softmax/normal",
+        "wave_group": "K-L.4",
+        "family": "softmax",
+        "op": "online_softmax",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/OnlineSoftmax/OnlineSoftmax.py",
+        "source_sha256": "dc40b50e23c94cb33a07fd4f9a6c8142ba9f2ad02d6446d9fffaca1d5e2f4bf2",
+        "m": 4,
+        "b": 32,
+        "kl7_pair": "Pair 7: OnlineSoftmax",
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235110
+          },
+          "sha256": "236d73d98ea191d1c061e9e76a8373adcfcade50ea923d0137b1fb6fbbd0de9a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            32
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "softmax/online_softmax/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "softmax/online_softmax/boundary",
+        "wave_group": "K-L.4",
+        "family": "softmax",
+        "op": "online_softmax",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/OnlineSoftmax/OnlineSoftmax.py",
+        "source_sha256": "dc40b50e23c94cb33a07fd4f9a6c8142ba9f2ad02d6446d9fffaca1d5e2f4bf2",
+        "m": 3,
+        "b": 16,
+        "kl7_pair": "Pair 7: OnlineSoftmax",
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            3,
+            16
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235111
+          },
+          "sha256": "9001c385ff99e10b43ed23c50a83b88ffe3bf1e08f5d1c62b4e995b83efe0174"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            3,
+            16
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "logsumexp/direct_logsumexp/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "logsumexp/direct_logsumexp/normal",
+        "wave_group": "K-L.5",
+        "family": "logsumexp",
+        "op": "direct_logsumexp",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/StableLogSumExp/StableLogSumExp.py",
+        "source_sha256": "81398cb404781c43e9eac779c340757780a8fba429fc1cd01dc1f83b4977d6e7",
+        "m": 4,
+        "n": 128
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235120
+          },
+          "sha256": "37d802e080f8409fe1dcf57a0b5589068e1134b45e47534e2397527a84203227"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "logsumexp/direct_logsumexp/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "logsumexp/direct_logsumexp/boundary",
+        "wave_group": "K-L.5",
+        "family": "logsumexp",
+        "op": "direct_logsumexp",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/StableLogSumExp/StableLogSumExp.py",
+        "source_sha256": "81398cb404781c43e9eac779c340757780a8fba429fc1cd01dc1f83b4977d6e7",
+        "m": 8,
+        "n": 4
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            8,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235129
+          },
+          "sha256": "16c29dd7adda65572e6f7be7de97cf8f1c2a0e9a963d62135979cf024e72537a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "logsumexp/stable_logsumexp/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "logsumexp/stable_logsumexp/normal",
+        "wave_group": "K-L.5",
+        "family": "logsumexp",
+        "op": "stable_logsumexp",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/StableLogSumExp/StableLogSumExp.py",
+        "source_sha256": "81398cb404781c43e9eac779c340757780a8fba429fc1cd01dc1f83b4977d6e7",
+        "m": 4,
+        "n": 128
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235120
+          },
+          "sha256": "37d802e080f8409fe1dcf57a0b5589068e1134b45e47534e2397527a84203227"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "logsumexp/stable_logsumexp/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "logsumexp/stable_logsumexp/boundary",
+        "wave_group": "K-L.5",
+        "family": "logsumexp",
+        "op": "stable_logsumexp",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/StableLogSumExp/StableLogSumExp.py",
+        "source_sha256": "81398cb404781c43e9eac779c340757780a8fba429fc1cd01dc1f83b4977d6e7",
+        "m": 8,
+        "n": 4
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            8,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235129
+          },
+          "sha256": "16c29dd7adda65572e6f7be7de97cf8f1c2a0e9a963d62135979cf024e72537a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "logsumexp/guarded_logsumexp/normal",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "logsumexp/guarded_logsumexp/normal",
+        "wave_group": "K-L.5",
+        "family": "logsumexp",
+        "op": "guarded_logsumexp",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/StableLogSumExp/StableLogSumExp.py",
+        "source_sha256": "81398cb404781c43e9eac779c340757780a8fba429fc1cd01dc1f83b4977d6e7",
+        "m": 4,
+        "n": 128
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235120
+          },
+          "sha256": "37d802e080f8409fe1dcf57a0b5589068e1134b45e47534e2397527a84203227"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "logsumexp/guarded_logsumexp/boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "logsumexp/guarded_logsumexp/boundary",
+        "wave_group": "K-L.5",
+        "family": "logsumexp",
+        "op": "guarded_logsumexp",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/StableLogSumExp/StableLogSumExp.py",
+        "source_sha256": "81398cb404781c43e9eac779c340757780a8fba429fc1cd01dc1f83b4977d6e7",
+        "m": 8,
+        "n": 4
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            8,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235129
+          },
+          "sha256": "16c29dd7adda65572e6f7be7de97cf8f1c2a0e9a963d62135979cf024e72537a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "welford/welford_online/single_row",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "welford/welford_online/single_row",
+        "wave_group": "K-L.5",
+        "family": "welford",
+        "op": "welford_online",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/Welford/Welford.py",
+        "source_sha256": "5b021702042d4df0bf7213b5dabec155956f757dc489268d057273fbc9f51601",
+        "m": 1,
+        "n": 128,
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235131
+          },
+          "sha256": "735e7ec345621dd2fed0920bea24c0ad354fd35265aa085008b9ee552b7e564a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mean",
+          "dtype": "bf16",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "var",
+          "dtype": "bf16",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "welford/welford_online/single_row_boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "welford/welford_online/single_row_boundary",
+        "wave_group": "K-L.5",
+        "family": "welford",
+        "op": "welford_online",
+        "control_kind": "positive",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/Welford/Welford.py",
+        "source_sha256": "5b021702042d4df0bf7213b5dabec155956f757dc489268d057273fbc9f51601",
+        "m": 1,
+        "n": 32,
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            32
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235132
+          },
+          "sha256": "b1165b674513ecf9417a83dad37ba96749181598fd8039c38a9e630621d7bc08"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mean",
+          "dtype": "bf16",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "var",
+          "dtype": "bf16",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "welford/welford_twopass/single_row",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "welford/welford_twopass/single_row",
+        "wave_group": "K-L.5",
+        "family": "welford",
+        "op": "welford_twopass",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/Welford/Welford.py",
+        "source_sha256": "5b021702042d4df0bf7213b5dabec155956f757dc489268d057273fbc9f51601",
+        "m": 1,
+        "n": 128,
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 235131
+          },
+          "sha256": "735e7ec345621dd2fed0920bea24c0ad354fd35265aa085008b9ee552b7e564a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mean",
+          "dtype": "bf16",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "var",
+          "dtype": "bf16",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "welford/welford_twopass/single_row_boundary",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::run",
+      "launch": {
+        "case_id": "welford/welford_twopass/single_row_boundary",
+        "wave_group": "K-L.5",
+        "family": "welford",
+        "op": "welford_twopass",
+        "control_kind": "variant",
+        "paired_tilelang_batch": "tilelang-examples-w2-001",
+        "source_path": "bench/examples/Welford/Welford.py",
+        "source_sha256": "5b021702042d4df0bf7213b5dabec155956f757dc489268d057273fbc9f51601",
+        "m": 1,
+        "n": 32,
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            32
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 235132
+          },
+          "sha256": "b1165b674513ecf9417a83dad37ba96749181598fd8039c38a9e630621d7bc08"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mean",
+          "dtype": "bf16",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "var",
+          "dtype": "bf16",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-examples-w2-triton-001/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}
