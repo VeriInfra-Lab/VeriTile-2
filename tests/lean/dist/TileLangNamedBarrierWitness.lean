@@ -1641,6 +1641,108 @@ theorem splitHandoff_completes (r : NamedBarrierReading) (w : CellWrites) (σ : 
     · simp [c12, c11, c10, c9, c8, c7, c6, c5, c4, c3, c2, c1, afterSeg, afterFire, s0,
         Launch.initial, l, handoffLaunch, hp, hc]
 
+/-- Positive S2 execution witness B also completes: an explicit schedule runs producer write,
+producer arrival (`T.sync_threads(1, 2)`), consumer arrival (`T.sync_threads(1, 2)`) reaching
+count `2` on `Counter.phase cta 1`, both `.wait (.phase cta 1) .ge 2` fires, consumer read, and
+both exits, cleanly race-free. -/
+theorem syncHandoff_completes (r : NamedBarrierReading) (w : CellWrites) (σ : DistState) :
+    Completes (handoffLaunch r Bool.true w) σ := by
+  let l := handoffLaunch r Bool.true w
+  let s0 := l.initial σ
+  let c1 := afterSeg l s0 prod .p0
+  have hs1 : step l s0 (.agent prod) c1 :=
+    step_empty_seg (by simp [s0, Launch.initial, l, handoffLaunch]) rfl
+  let c2 := afterFire c1 prod emStore (w.put σ sharedCell payload) .p1
+  have hs2 : step l c1 (.agent prod) c2 :=
+    step_fire_one (e := emStore) (k := fun _ => HandoffPC.p1)
+      (by simp [c1, afterSeg, l, handoffLaunch, prodNext, Next.cursor]) rfl
+      (emStore_accessible _) rfl
+      (fun _ _ _ _ ⟨t, h, _⟩ => by simp [c1, afterSeg, s0, Launch.initial, Machine.trace, Occurrence.event?, Transfer.pending] at h)
+      (Fire.store prod sharedCell .plain payload)
+  let c3 := afterSeg l c2 prod .p1
+  have hs3 : step l c2 (.agent prod) c3 :=
+    step_empty_seg (by simp [c2, afterFire]) rfl
+  have heq_pa := emProdArrive_eq r Bool.true
+  let c4 := afterFire c3 prod (emProdArrive r Bool.true) c3.mem .p2
+  have hs4 : step l c3 (.agent prod) c4 :=
+    step_fire_one (e := emProdArrive r Bool.true) (k := fun _ => HandoffPC.p2)
+      (by simp [c3, afterSeg, l, handoffLaunch, prodNext, Next.cursor]) rfl
+      (by rw [heq_pa]; simp [Event.AccessibleBy, Event.accesses, Bump.accesses]) rfl
+      (fun _ _ _ hm => by rw [heq_pa] at hm; simp [Event.accesses, Bump.accesses] at hm)
+      (by rw [heq_pa]; exact Fire.bump prod ⟨bar1, .add, 1, .atomic .cta .release⟩ 0 (fun _ => rfl))
+  let c5 := afterSeg l c4 cons .c0
+  have hs5 : step l c4 (.agent cons) c5 :=
+    step_empty_seg (by simp [c4, afterFire, c3, afterSeg, c2, c1, s0, Launch.initial, l, handoffLaunch, Ne.symm prod_ne_cons]) rfl
+  have heq_ca := emConsArrive_eq r
+  let c6 := afterFire c5 cons (emConsArrive r) c5.mem .c1
+  have hs6 : step l c5 (.agent cons) c6 :=
+    step_fire_one (e := emConsArrive r) (k := fun _ => HandoffPC.c1)
+      (by simp [c5, afterSeg, l, handoffLaunch, consNext, Next.cursor, Ne.symm prod_ne_cons]) rfl
+      (by rw [heq_ca]; simp [Event.AccessibleBy, Event.accesses, Bump.accesses]) rfl
+      (fun _ _ _ hm => by rw [heq_ca] at hm; simp [Event.accesses, Bump.accesses] at hm)
+      (by rw [heq_ca]; exact Fire.bump cons ⟨bar1, .add, 1, .atomic .cta .release⟩ 1 (fun _ => rfl))
+  let c7 := afterSeg l c6 prod .p2
+  have hs7 : step l c6 (.agent prod) c7 :=
+    step_empty_seg (by simp [c6, c5, c4, afterSeg, afterFire, prod_ne_cons]) rfl
+  have heq_pw := emProdWait_eq r
+  have hcnt2_p : c7.toMachine.count? l.initialCount bar1 = some 2 := by
+    simp [c7, c6, c5, c4, c3, c2, c1, afterSeg, afterFire, s0, Launch.initial, Machine.count?,
+      Machine.trace, Counter.value, Launch.initialCount, l, handoffLaunch, heq_pa, heq_ca, emStore,
+      Occurrence.event?, Event.bump?, SignalOp.apply, bar1]
+  let c8 := afterFire c7 prod (emProdWait r) c7.mem .pDone
+  have hs8 : step l c7 (.agent prod) c8 :=
+    step_fire_one (e := emProdWait r) (k := fun _ => HandoffPC.pDone)
+      (by simp [c7, afterSeg, l, handoffLaunch, prodNext, Next.cursor]) rfl
+      (by rw [heq_pw]; simp [Event.AccessibleBy, Event.accesses]) rfl
+      (fun _ _ _ hm => by rw [heq_pw] at hm; simp [Event.accesses] at hm)
+      (by rw [heq_pw]; exact Fire.wait prod bar1 .ge 2 (.atomic .cta .acquire) 2 hcnt2_p (by simp [Cmp.holds]))
+  let c9 := afterSeg l c8 prod .pDone
+  have hs9 : step l c8 (.agent prod) c9 :=
+    step_empty_seg (by simp [c8, afterFire]) rfl
+  let c10 := afterSeg l c9 cons .c1
+  have hs10 : step l c9 (.agent cons) c10 :=
+    step_empty_seg (by simp [c9, c8, c7, c6, afterSeg, afterFire, Ne.symm prod_ne_cons]) rfl
+  have heq_cw := emConsWait_eq r
+  have hcnt2_c : c10.toMachine.count? l.initialCount bar1 = some 2 := by
+    simp [c10, c9, c8, c7, c6, c5, c4, c3, c2, c1, afterSeg, afterFire, s0, Launch.initial,
+      Machine.count?, Machine.trace, Counter.value, Launch.initialCount, l, handoffLaunch,
+      heq_pa, heq_ca, heq_pw, emStore, Occurrence.event?, Event.bump?, SignalOp.apply, bar1]
+  let c11 := afterFire c10 cons (emConsWait r) c10.mem .c2
+  have hs11 : step l c10 (.agent cons) c11 :=
+    step_fire_one (e := emConsWait r) (k := fun _ => HandoffPC.c2)
+      (by simp [c10, afterSeg, l, handoffLaunch, consNext, Next.cursor, Ne.symm prod_ne_cons]) rfl
+      (by rw [heq_cw]; simp [Event.AccessibleBy, Event.accesses]) rfl
+      (fun _ _ _ hm => by rw [heq_cw] at hm; simp [Event.accesses] at hm)
+      (by rw [heq_cw]; exact Fire.wait cons bar1 .ge 2 (.atomic .cta .acquire) 2 hcnt2_c (by simp [Cmp.holds]))
+  let c12 := afterSeg l c11 cons .c2
+  have hs12 : step l c11 (.agent cons) c12 :=
+    step_empty_seg (by simp [c11, afterFire]) rfl
+  let c13 := afterFire c12 cons emLoad c12.mem .cDone
+  have hs13 : step l c12 (.agent cons) c13 :=
+    step_fire_one (e := emLoad) (k := fun _ => HandoffPC.cDone)
+      (by simp [c12, afterSeg, l, handoffLaunch, consNext, Next.cursor, Ne.symm prod_ne_cons]) rfl
+      (emLoad_accessible _) rfl
+      (fun _ _ _ _ ⟨t, h, _⟩ => by
+        simp [c12, c11, c10, c9, c8, c7, c6, c5, c4, c3, c2, c1, afterSeg, afterFire, s0,
+          Launch.initial, Machine.trace, heq_pa, heq_ca, heq_pw, heq_cw, emStore,
+          Occurrence.event?, Transfer.pending] at h)
+      (Fire.load cons sharedCell .plain)
+  let c14 := afterSeg l c13 cons .cDone
+  have hs14 : step l c13 (.agent cons) c14 :=
+    step_empty_seg (by simp [c13, afterFire]) rfl
+  have hrun : Run l s0 _ c14 :=
+    .cons hs1 (.cons hs2 (.cons hs3 (.cons hs4 (.cons hs5 (.cons hs6 (.cons hs7
+      (.cons hs8 (.cons hs9 (.cons hs10 (.cons hs11 (.cons hs12 (.cons hs13 (.cons hs14 (.nil _))))))))))))))
+  refine ⟨_, c14, hrun, ⟨?_, fun o ho => by simp [c14, c13, c12, afterSeg, afterFire] at ho⟩,
+    handoff_drf r Bool.true w σ _ _ hrun⟩
+  intro a
+  by_cases hp : a = prod
+  · subst hp; simp [c14, c13, c12, c11, c10, c9, afterSeg, afterFire, l, handoffLaunch, prodNext, Next.cursor, prod_ne_cons]
+  · by_cases hc : a = cons
+    · subst hc; simp [c14, afterSeg, l, handoffLaunch, consNext, Next.cursor, Ne.symm prod_ne_cons]
+    · simp [c14, c13, c12, c11, c10, c9, c8, c7, c6, c5, c4, c3, c2, c1, afterSeg, afterFire, s0,
+        Launch.initial, l, handoffLaunch, hp, hc]
+
 /-! ## 5. Must-fail negative controls: arrive-only and mismatched barrier IDs (`¬ Safe`) -/
 
 /-- Generic crossing obstruction: if every occurrence before `splitIdx` belongs to `prod` (never
@@ -1910,7 +2012,10 @@ def mismatchIdLaunch (r : NamedBarrierReading) (w : CellWrites) : Launch Mismatc
 
 /-- Must-fail negative control 2: mismatched barrier IDs (`id₁ = 1 ≠ 2 = id₂`) fail `Safe`
 because barrier 1's arrival and barrier 2's wait share no phase counter, leaving the producer
-store and consumer load unordered (a data race). -/
+store and consumer load unordered (a data race). Here `count = 1` is chosen so each wait is
+satisfied by the thread's own arrival, surfacing the data race in the producer-first schedule
+where a shared barrier ID would synchronize; with `count = 2`, mismatched IDs would deadlock
+instead (a `¬ Completes` control). -/
 theorem mismatchId_not_safe (r : NamedBarrierReading) (w : CellWrites) (σ : DistState) :
     ¬ Safe (mismatchIdLaunch r w) σ := by
   intro hsafe
@@ -2086,6 +2191,13 @@ info: Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Wit
 #print_trust_assumptions VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.syncHandoff_safe
 
 /--
+info: Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.syncHandoff_completes:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.syncHandoff_completes
+
+/--
 info: Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.arriveOnly_not_safe:
   none
 -/
@@ -2116,5 +2228,6 @@ info: Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Wit
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.splitHandoff_safe
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.syncHandoff_safe
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.splitHandoff_completes
+#axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.syncHandoff_completes
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.arriveOnly_not_safe
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.mismatchId_not_safe

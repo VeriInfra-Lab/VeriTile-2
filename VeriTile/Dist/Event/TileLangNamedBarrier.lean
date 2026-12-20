@@ -25,9 +25,13 @@ What is read here under the explicit unsigned premise `NamedBarrierReading`:
   `.mbarrierWaitParity`, `.tmaCopy`) returns `none`, keeping this module cleanly disjoint from
   signed `TileLangSync.underReading`.
 
-Neither `E-TL5` nor `E-TL6` states PTX hardware limits such as `barrier_id < 16` or
-`count % 32 = 0`, and §5.10 cites no PTX manual. Following `E-TL5`/`E-TL6` and the existing
-`Instances.lean` phase-object discipline, the structural guards enforce only:
+In `E-TL6`, `tilelang/language/builtin.py:993` (`named_barrier_arrive` docstring) states
+`"Named barrier index (0-15)"`, whereas `E-TL5` and the `sync_threads` docstring state no
+barrier-ID range, neither source states `count % 32 = 0`, and §5.10 cites no PTX manual.
+Whether to guard `barrierId < 16` or `count % 32 = 0` in `underReading` (or in a separate
+hardware-admission layer) remains an open owner decision point; following the existing
+`Instances.lean` phase-object discipline, this unsigned draft enforces only the structural S2
+guards:
 
 - `x.issuer` is an individual thread `.thread c g t` in CTA `c`;
 - `x.barrierId ≠ 0` (disjoint from ordinary CTA barrier object `0`);

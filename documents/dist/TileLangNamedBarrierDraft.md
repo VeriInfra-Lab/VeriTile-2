@@ -7,6 +7,44 @@ base TileLang named-barrier calls `T.sync_threads(barrier_id, arrive_count)` and
 `T.named_barrier_arrive(barrier_id, thread_count)` at pinned TileLang commit
 `35850c06875bcc84751417982bf7b4d662bafdbc`.
 
+## 要你看的地方 / What to look at
+
+1. **Unsigned draft status:** This package stays **unsigned** with **no A-number reserved** until a
+   base TileLang kernel in scope calls `T.sync_threads(id, count)` or
+   `T.named_barrier_arrive(id, count)` and the owner signs a promotion package. Signed
+   `TileLangSync.lean`, `Instances.lean`, `PrimitiveSources.md` §5.10 / A19, `Assumptions.lean`,
+   and all `Frozen*.tsv` tables are unchanged.
+2. **What is modelled:** One cumulative per-ID phase counter `Counter.phase c id` (disjoint from
+   CTA barrier `0`, `blockPhaseId`, and every `warpPhaseId`), a `+1` CTA-scope release arrival bump
+   per calling thread, a CTA-scope acquire wait for `epoch * count` (`T.sync_threads(id, count)`),
+   and arrive-only (`T.named_barrier_arrive(id, count)`) with no wait and no acquire.
+3. **What is assumed beyond `E-TL5` / `E-TL6`:** `count`-thread subset rendezvous, per-ID
+   phase-counter isolation, one-sided release arrival for `named_barrier_arrive`, and CTA-scope
+   release/acquire memory ordering (happens-before from arrivals to matching
+   `sync_threads(id, count)` waits).
+4. **What is unmodelled (per-warp vs. per-thread arrival counting):** PTX `bar.sync`/`bar.arrive`
+   counts arrivals per warp (thread-count granularity of 32), whereas this model counts `+1` per
+   calling thread. This granularity difference sits alongside the `count % 32 == 0` decision point
+   in item 5.
+5. **Owner decision point — PTX hardware bounds (`barrier_id < 16`, `count % 32 == 0`):**
+   `tilelang/language/builtin.py:993` (`named_barrier_arrive` docstring, `E-TL6`) states
+   `"Named barrier index (0-15)"` (while `E-TL5` and the `sync_threads` docstring state no range,
+   and neither states `count % 32 == 0`). At promotion time, decide whether to guard
+   `barrier_id < 16` and `count % 32 == 0` inside `underReading` or in a separate
+   hardware-admission layer (taking into account the per-thread vs. per-warp counting model above).
+6. **Owner decision point — multi-round one-sided `named_barrier_arrive` vs. S4
+   `RosterDiscipline`:** Signed `RosterDiscipline` (R-b) admits round-1 one-sided arrival
+   (`splitHandoff_safe`, `splitHandoff_completes`), while reusing the same `Counter.phase c id`
+   for a second arrival by a non-waiting thread hits R-b's prior-wait requirement. Decide at
+   promotion time between barrier-ID alternation and an S4 `RosterDiscipline` extension if a future
+   kernel performs multi-round one-sided arrives on one ID.
+7. **Witnesses and must-fail controls:** `TileLangNamedBarrierWitness.lean` proves `Safe` and
+   `Completes` for both split (`splitHandoff_safe`, `splitHandoff_completes`) and symmetric
+   (`syncHandoff_safe`, `syncHandoff_completes`) two-thread handoffs, plus must-fail `¬ Safe`
+   controls for arrive-only (`arriveOnly_not_safe`) and mismatched barrier IDs
+   (`mismatchId_not_safe`), and operand/disjointness refusal checks — all `#axiomsClean` with
+   `#print_trust_assumptions`: `none`.
+
 ## Boundary and Signed-Artifact Preservation
 
 Per `#1557`, no base TileLang kernel currently in scope calls either named-barrier form, and **no
@@ -40,7 +78,7 @@ Evidence items from [PrimitiveSources.md](PrimitiveSources.md) §4.6 (read from 
 | Evidence ID | Source | Pinned text / summary | What is missing |
 | --- | --- | --- | --- |
 | **E-TL5** | `TL-INSTR` (`docs/programming_guides/instructions.md`, line 225) | ``"`T.sync_threads([barrier_id, arrive_count])`: Block-wide barrier (`__syncthreads()`)."`` | Ties the zero-argument form to `__syncthreads()` (D8), but states neither what `barrier_id` selects nor that `arrive_count` restricts participation to a subset of the block. |
-| **E-TL6** | `TL-BUILTIN` (`tilelang/language/builtin.py`, lines 963–998) | `sync_threads(barrier_id=None, arrive_count=None)`: `"Synchronize all threads in a block."` for every form. `named_barrier_arrive(barrier_id, thread_count)`: `"CTA named barrier one-sided arrive (bar.arrive)"`, explained against `bar.sync` and ending with `"Lowers to:"` inline `bar.arrive`. | For `sync_threads(id, count)`: states no per-ID counter isolation, no `count`-thread subset rendezvous, and no memory order among participants. For `named_barrier_arrive(id, count)`: relies on PTX lowering remarks (`bar.arrive` / `bar.sync`), which under §1 of [PrimitiveSources.md](PrimitiveSources.md) give a row nothing; states no memory order or arrival-to-wait pairing at the TileLang source level. |
+| **E-TL6** | `TL-BUILTIN` (`tilelang/language/builtin.py`, lines 963–998) | `sync_threads(barrier_id=None, arrive_count=None)`: `"Synchronize all threads in a block."` for every form. `named_barrier_arrive(barrier_id, thread_count)`: `"CTA named barrier one-sided arrive (bar.arrive)"`, with `"Named barrier index (0-15)"` at `tilelang/language/builtin.py:993`, explained against `bar.sync` and ending with `"Lowers to:"` inline `bar.arrive`. | For `sync_threads(id, count)`: states no barrier-ID range, no per-ID counter isolation, no `count`-thread subset rendezvous, and no memory order among participants. For `named_barrier_arrive(id, count)`: relies on PTX lowering remarks (`bar.arrive` / `bar.sync`), which under §1 of [PrimitiveSources.md](PrimitiveSources.md) give a row nothing; states no `count % 32 = 0` bound, no memory order, and no arrival-to-wait pairing at the TileLang source level. |
 
 ### Why a new named assumption is required
 
@@ -55,9 +93,13 @@ Evidence items from [PrimitiveSources.md](PrimitiveSources.md) §4.6 (read from 
 
 ### Audit of PTX hardware constraints and S4 `RosterDiscipline`
 
-- **Hardware ID and warp-multiple bounds:** Neither `E-TL5` nor `E-TL6` restricts `barrier_id < 16`
-  or `count % 32 = 0`, and §5.10 cites no PTX manual. Accordingly, the unsigned draft module
-  enforces only the structural S2 guards:
+- **Hardware ID, warp-multiple bounds, and arrival-counting granularity:** In `E-TL6`,
+  `tilelang/language/builtin.py:993` (`named_barrier_arrive` docstring) states
+  `"Named barrier index (0-15)"`, whereas `E-TL5` and the `sync_threads` docstring state no
+  barrier-ID range, neither source states `count % 32 = 0`, and §5.10 cites no PTX manual.
+  Separately, PTX `bar.sync`/`bar.arrive` counts arrivals per warp (thread-count granularity of
+  32), whereas this draft model counts `+1` per calling thread. Accordingly, the unsigned draft
+  module enforces only the structural S2 guards:
   - `issuer = .thread c g t` (individual thread inside CTA `c`),
   - `barrierId ≠ 0` (disjoint from ordinary CTA barrier object `0` in
     [Instances.lean](../../VeriTile/Dist/Event/Instances.lean)),
@@ -66,8 +108,9 @@ Evidence items from [PrimitiveSources.md](PrimitiveSources.md) §4.6 (read from 
   - `0 < count` and `count ≤ threads`,
   - `warps = (threads + 31) / 32`,
   - and `0 < epoch` for `.namedBarrier`.
-  Whether to add PTX hardware admission guards (`barrierId < 16`, `count % 32 = 0`) at promotion
-  time is left as an explicit owner decision point.
+  Whether to guard `barrierId < 16` and `count % 32 = 0` inside `underReading` (or in a separate
+  hardware-admission layer, alongside the per-thread vs. per-warp arrival-counting model) at
+  promotion time remains an explicit owner decision point.
 - **S4 `RosterDiscipline` interaction for multi-round `named_barrier_arrive`:** In
   [Judgment.lean](../../VeriTile/Dist/Judgment.lean), signed `RosterDiscipline` (R-b) admits a
   one-sided arrival on round 1 (`Trace.arrivals pre x.1 c = 0`), as demonstrated by
@@ -138,8 +181,8 @@ These proposed rows are recorded for future owner review and are **not** applied
     the producer executes `T.named_barrier_arrive(1, 2)` and the consumer executes
     `T.sync_threads(1, 2)` — establishes `Safe` (including `SoundLaunch`, `DRF` via `RoundEdge`,
     and `¬ Fault`) and `Completes`.
-  - `syncHandoff_safe`: symmetric two-thread CTA shared-memory handoff where both threads execute
-    `T.sync_threads(1, 2)` — establishes `Safe`.
+  - `syncHandoff_safe` and `syncHandoff_completes`: symmetric two-thread CTA shared-memory
+    handoff where both threads execute `T.sync_threads(1, 2)` — establishes `Safe` and `Completes`.
 - **Machine-checked must-fail negative controls:**
   1. **Arrive-only (no await):** `arriveOnly_not_safe` proves `¬ Safe` when both producer and
      consumer execute `T.named_barrier_arrive(1, 2)` with no wait — even when both arrivals
