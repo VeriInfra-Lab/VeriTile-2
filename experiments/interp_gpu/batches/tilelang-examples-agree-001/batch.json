@@ -1,0 +1,432 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-examples-agree-001",
+  "mode": "agree",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #235 Wave 1: native Protocol 1 agree batch for K-L.2 (#229) TileLang original vs comparison-variant pairs on one H800 with TileLang 35850c0.",
+    "Every TileLang kernel disables fast math (TL_ENABLE_FAST_MATH: False).",
+    "Cross-front-end Triton <-> TileLang agreement is paired offline between tilelang-examples-001 (env: tilelang) and tilelang-examples-triton-001 (env: triton) on byte-identical inputs.",
+    "Wave 2 (K-L.3 #230, K-L.4 #231, K-L.5 #232) follows in separate batches after those PRs land on main."
+  ],
+  "tests": [
+    {
+      "id": "elementwise/vector_add_vs_commuted/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "elementwise/vector_add_vs_commuted/normal",
+        "original_case_id": "elementwise/vector_add/normal",
+        "candidate_case_id": "elementwise/vector_add_commuted/normal",
+        "original_op": "vector_add",
+        "candidate_op": "vector_add_commuted",
+        "source_path": "bench/tilelang/examples/elementwise/kernels.py",
+        "source_sha256": "f82c00449ecf532634557b212a037e8bd40fb60941b61024c8d67761c6a117c9",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23501
+          },
+          "sha256": "f958ede5671f9e216b66f4d1173c957cbef2607a066eea78e5c56b00086f9189"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23502
+          },
+          "sha256": "0f967b99a118e210616acfc164b02ab394a012b933439fd3402d734aea69aa12"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "elementwise/vector_add_vs_commuted/special",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "elementwise/vector_add_vs_commuted/special",
+        "original_case_id": "elementwise/vector_add/special",
+        "candidate_case_id": "elementwise/vector_add_commuted/special",
+        "original_op": "vector_add",
+        "candidate_op": "vector_add_commuted",
+        "source_path": "bench/tilelang/examples/elementwise/kernels.py",
+        "source_sha256": "f82c00449ecf532634557b212a037e8bd40fb60941b61024c8d67761c6a117c9",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 23505
+          },
+          "sha256": "183ff7bf279355cea392b803c8f6f29850edeed58b584be7269134fec5056e03"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 23506
+          },
+          "sha256": "90b940463b897c4d549b32f5d26cbea3547d61db555ce8d36ff8514e4bff77ab"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "elementwise/vector_add_tiled_vs_commuted/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "elementwise/vector_add_tiled_vs_commuted/normal",
+        "original_case_id": "elementwise/vector_add_tiled/normal",
+        "candidate_case_id": "elementwise/vector_add_tiled_commuted/normal",
+        "original_op": "vector_add_tiled",
+        "candidate_op": "vector_add_tiled_commuted",
+        "source_path": "bench/tilelang/examples/elementwise/kernels.py",
+        "source_sha256": "f82c00449ecf532634557b212a037e8bd40fb60941b61024c8d67761c6a117c9",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23501
+          },
+          "sha256": "f958ede5671f9e216b66f4d1173c957cbef2607a066eea78e5c56b00086f9189"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23502
+          },
+          "sha256": "0f967b99a118e210616acfc164b02ab394a012b933439fd3402d734aea69aa12"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "elementwise/vector_add_scalar_vs_tiled/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "elementwise/vector_add_scalar_vs_tiled/normal",
+        "original_case_id": "elementwise/vector_add/normal",
+        "candidate_case_id": "elementwise/vector_add_tiled/normal",
+        "original_op": "vector_add",
+        "candidate_op": "vector_add_tiled",
+        "source_path": "bench/tilelang/examples/elementwise/kernels.py",
+        "source_sha256": "f82c00449ecf532634557b212a037e8bd40fb60941b61024c8d67761c6a117c9",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23501
+          },
+          "sha256": "f958ede5671f9e216b66f4d1173c957cbef2607a066eea78e5c56b00086f9189"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23502
+          },
+          "sha256": "0f967b99a118e210616acfc164b02ab394a012b933439fd3402d734aea69aa12"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "elementwise/fused_silu_vs_unfused/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "elementwise/fused_silu_vs_unfused/normal",
+        "original_case_id": "elementwise/fused_silu/normal",
+        "candidate_case_id": "elementwise/unfused_silu/normal",
+        "original_op": "fused_silu",
+        "candidate_op": "unfused_silu",
+        "source_path": "bench/tilelang/examples/elementwise/kernels.py",
+        "source_sha256": "f82c00449ecf532634557b212a037e8bd40fb60941b61024c8d67761c6a117c9",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23511
+          },
+          "sha256": "526cc5d99690082283655c1c4681ca5bfe2df8aed88337ac393b7f2aa5a29b53"
+        },
+        {
+          "name": "gate",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23512
+          },
+          "sha256": "73a6d7bfeacc2f822018e03eb55360704cf7e29121a85971b9e9b2d66f194d2a"
+        },
+        {
+          "name": "residual",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23513
+          },
+          "sha256": "579c12598e4a027c212c09e4d5b6b3ef833088b6e6bfb5bf085a5201b57e5ac5"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "elementwise/fused_swiglu_vs_unfused/normal",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "elementwise/fused_swiglu_vs_unfused/normal",
+        "original_case_id": "elementwise/fused_swiglu/normal",
+        "candidate_case_id": "elementwise/unfused_swiglu/normal",
+        "original_op": "fused_swiglu",
+        "candidate_op": "unfused_swiglu",
+        "source_path": "bench/tilelang/examples/elementwise/kernels.py",
+        "source_sha256": "f82c00449ecf532634557b212a037e8bd40fb60941b61024c8d67761c6a117c9",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23521
+          },
+          "sha256": "2489f0b391edb468d7adeca8792a1a0081b7a2b9fea09577ddcbefd9d66e7244"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 23522
+          },
+          "sha256": "63a124de59c4b23e208cfc7c8bb03e6f3c4d0d6c26587d00c15a787d0d27da83"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::candidate"
+      }
+    },
+    {
+      "id": "elementwise/fused_swiglu_vs_unfused/boundary",
+      "frontend": "tilelang",
+      "launch": {
+        "pair_id": "elementwise/fused_swiglu_vs_unfused/boundary",
+        "original_case_id": "elementwise/fused_swiglu/boundary",
+        "candidate_case_id": "elementwise/unfused_swiglu/boundary",
+        "original_op": "fused_swiglu",
+        "candidate_op": "unfused_swiglu",
+        "source_path": "bench/tilelang/examples/elementwise/kernels.py",
+        "source_sha256": "f82c00449ecf532634557b212a037e8bd40fb60941b61024c8d67761c6a117c9",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            100
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 23523
+          },
+          "sha256": "08a292473bc4321f28518d4c7b54bc903417bf784036613539b08d8ce0233be6"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            100
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 23524
+          },
+          "sha256": "972014361d1a293d09d18226676a07107894324ef64c59ee0b3ac5ebe9c10197"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            100
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::original",
+        "candidate": "experiments/interp_gpu/batches/tilelang-examples-agree-001/runner.py::candidate"
+      }
+    }
+  ]
+}
