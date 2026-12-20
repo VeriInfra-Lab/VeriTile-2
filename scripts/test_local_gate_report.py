@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""The gate prints a failing step's distinct `error:` lines before its tail (#1299), and runs its
-read-only pools (#1456).
+"""The gate prints a failing step's distinct `error:` lines before its tail (#1299), runs its
+read-only pools (#1456), and passes the expected environment to scripts/equiv (#2398).
 
 FailingStepReport runs scripts/local_gate.sh --no-lean with every python3 command stubbed:
 check_docs.py prints the failing log and exits 1, check_ledger_summary.py prints the passing log and
 exits 0. ReadOnlyPools runs the full gate with python3, lake, uv and bash stubbed and checks where and
-how the class-A and class-B pools run, and how consecutive serial builds join into one Lake call; TreeCheck runs scripts/check_tree_clean.sh in a scratch repository.
+how the class-A and class-B pools run, and how consecutive serial builds join into one Lake call;
+EquivEnv runs local_gate.sh in both --no-lean and Lean modes to verify the scripts/equiv environment
+variables, v3-interp-refs build ordering, and mutation detection; TreeCheck runs
+scripts/check_tree_clean.sh in a scratch repository.
 """
 import os
 from pathlib import Path
@@ -236,6 +239,122 @@ class ReadOnlyPools(unittest.TestCase):
         self.assertNotIn(equiv_cmd, class_a)
         self.assertIn(equiv_cmd, class_b)
         self.assertGreater(commands.index(equiv_cmd), commands.index(v3_build))
+
+
+EQUIV_CMD = 'python3 -B -m unittest discover -s scripts/equiv -p test_*.py'
+EQUIV_ARGS = '-B -m unittest discover -s scripts/equiv -p test_*.py'
+EQUIV_ELIF_BLOCK = (
+    '  elif [[ ${commands[$index]} == "python3 -B -m unittest discover -s scripts/equiv -p test_*.py" ]]; then\n'
+    '    if [ "$lean" = 0 ]; then\n'
+    '      VERITILE_NO_LEAN=1 ${commands[$index]} >"$log/$index.log" 2>&1\n'
+    '    else\n'
+    '      VERITILE_REQUIRE_LEAN_BIN=1 ${commands[$index]} >"$log/$index.log" 2>&1\n'
+    '    fi\n'
+)
+
+
+class EquivEnv(unittest.TestCase):
+    def run_gate(self, gate_script, *, lean):
+        """Run `gate_script` with stubbed tools and return (CompletedProcess, traced events)."""
+        with tempfile.TemporaryDirectory() as temp:
+            stubs, trace = Path(temp, 'bin'), Path(temp, 'trace')
+            stubs.mkdir()
+            (stubs / 'python3').write_text(
+                '#!/bin/sh\n'
+                'case "$*" in\n'
+                '  -c*) exit 0 ;;\n'
+                '  *registered_lean_modules.py*) echo tests.lean.StubProbe; exit 0 ;;\n'
+                '  "scripts/check_test_sorry.py "*) exit 0 ;;\n'
+                'esac\n'
+                f'if [ "$*" = "{EQUIV_ARGS}" ]; then\n'
+                f'  printf "equiv\\t%s\\t%s\\n" "${{VERITILE_NO_LEAN-<unset>}}" '
+                f'"${{VERITILE_REQUIRE_LEAN_BIN-<unset>}}" >>"{trace}"\n'
+                'fi\n'
+                'exit 0\n'
+            )
+            (stubs / 'lake').write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = build ]; then\n'
+                '  case " $* " in\n'
+                f'    *" v3-interp-refs "*) printf "v3_build_end\\n" >>"{trace}" ;;\n'
+                '  esac\n'
+                'fi\n'
+                'exit 0\n'
+            )
+            for name in ('uv', 'bash'):
+                (stubs / name).write_text('#!/bin/sh\nexit 0\n')
+            for name in ('python3', 'lake', 'uv', 'bash'):
+                (stubs / name).chmod(0o755)
+            env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp)
+            env.pop('VERITILE_NO_LEAN', None)
+            env.pop('VERITILE_REQUIRE_LEAN_BIN', None)
+            env.pop('VERITILE_GATE_JOBS', None)
+            env.pop('VERITILE_GATE_BUILD_BATCH', None)
+            args = [] if lean else ['--no-lean']
+            result = subprocess.run([shutil.which('bash'), str(gate_script), *args],
+                                    cwd=gate_script.parent.parent, env=env, text=True,
+                                    capture_output=True, timeout=180)
+            events = []
+            if trace.exists():
+                for line in trace.read_text().splitlines():
+                    events.append(tuple(line.split('\t')))
+            return result, events
+
+    def assert_equiv_env(self, gate_script, *, lean):
+        """Assert `gate_script` invokes scripts/equiv with the required env (and order on Lean path)."""
+        result, events = self.run_gate(gate_script, lean=lean)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        equiv_events = [(i, ev) for i, ev in enumerate(events) if ev[0] == 'equiv']
+        self.assertEqual(len(equiv_events), 1, f'expected exactly one {EQUIV_CMD} run, got {events!r}')
+        equiv_idx, (_, no_lean, require_lean_bin) = equiv_events[0]
+        if lean:
+            self.assertEqual(require_lean_bin, '1',
+                             f'expected VERITILE_REQUIRE_LEAN_BIN=1 on Lean path, got {require_lean_bin!r}')
+            self.assertIn(no_lean, ('<unset>', ''),
+                          f'expected VERITILE_NO_LEAN unset/empty on Lean path, got {no_lean!r}')
+            v3_indices = [i for i, ev in enumerate(events) if ev[0] == 'v3_build_end']
+            self.assertEqual(len(v3_indices), 1, f'expected one v3-interp-refs build, got {events!r}')
+            self.assertGreater(equiv_idx, v3_indices[0],
+                               f'expected scripts/equiv after v3-interp-refs build, got {events!r}')
+        else:
+            self.assertEqual(no_lean, '1',
+                             f'expected VERITILE_NO_LEAN=1 on --no-lean path, got {no_lean!r}')
+            self.assertIn(require_lean_bin, ('<unset>', ''),
+                          f'expected VERITILE_REQUIRE_LEAN_BIN unset/empty on --no-lean path, got {require_lean_bin!r}')
+
+    def write_mutated_gate(self, temp, source, target, replacement):
+        """Write a mutated copy of local_gate.sh into `temp/scripts/local_gate.sh`."""
+        self.assertEqual(source.count(target), 1, f'expected one occurrence of mutation target: {target!r}')
+        mutated = Path(temp, 'scripts', 'local_gate.sh')
+        mutated.parent.mkdir(parents=True, exist_ok=True)
+        mutated.write_text(source.replace(target, replacement, 1))
+        mutated.chmod(0o755)
+        return mutated
+
+    def test_no_lean_passes_veritile_no_lean(self):
+        self.assert_equiv_env(ROOT / 'scripts/local_gate.sh', lean=False)
+
+    def test_lean_path_passes_require_lean_bin_after_v3_build(self):
+        self.assert_equiv_env(ROOT / 'scripts/local_gate.sh', lean=True)
+
+    def test_mutation_dropping_equiv_env_fails(self):
+        source = (ROOT / 'scripts/local_gate.sh').read_text()
+        with tempfile.TemporaryDirectory() as temp:
+            no_elif = self.write_mutated_gate(Path(temp, 'no_elif'), source, EQUIV_ELIF_BLOCK, '')
+            with self.assertRaisesRegex(AssertionError, 'VERITILE_NO_LEAN=1'):
+                self.assert_equiv_env(no_elif, lean=False)
+            with self.assertRaisesRegex(AssertionError, 'VERITILE_REQUIRE_LEAN_BIN=1'):
+                self.assert_equiv_env(no_elif, lean=True)
+
+            no_no_lean = self.write_mutated_gate(Path(temp, 'no_no_lean'), source, 'VERITILE_NO_LEAN=1 ', '')
+            with self.assertRaisesRegex(AssertionError, 'VERITILE_NO_LEAN=1'):
+                self.assert_equiv_env(no_no_lean, lean=False)
+
+            no_require = self.write_mutated_gate(
+                Path(temp, 'no_require'), source, 'VERITILE_REQUIRE_LEAN_BIN=1 ', ''
+            )
+            with self.assertRaisesRegex(AssertionError, 'VERITILE_REQUIRE_LEAN_BIN=1'):
+                self.assert_equiv_env(no_require, lean=True)
 
 
 class TreeCheck(unittest.TestCase):
