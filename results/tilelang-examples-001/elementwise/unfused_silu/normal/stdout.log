@@ -1,0 +1,6 @@
+2026-12-20 10:17:07  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `silu_gate` with `out_idx=[-1]`
+2026-12-20 10:17:08  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `silu_gate`
+2026-12-20 10:17:08  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `silu_activation` with `out_idx=[-1]`
+2026-12-20 10:17:09  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `silu_activation`
+2026-12-20 10:17:09  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `silu_residual` with `out_idx=[-1]`
+2026-12-20 10:17:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `silu_residual`

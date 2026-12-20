@@ -1,0 +1,222 @@
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilelang-examples-001/runner.py", line 363, in execute_case
+    kernel = fam_mod.rotary(
+             ^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 566, in __call__
+    kernel = self.compile(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 481, in compile
+    kernel_result = compile(
+                    ^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 168, in compile
+    return cached(
+           ^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/cache/__init__.py", line 91, in cached
+    return cache.cached(
+           ^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/cache/kernel_cache.py", line 428, in cached
+    kernel = JITKernel(
+             ^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 145, in __init__
+    adapter = self._compile_and_create_adapter(func, out_idx)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 285, in _compile_and_create_adapter
+    self.artifact = self._compile_artifact(tilelang_func, pass_configs, compile_metadata)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 326, in _compile_artifact
+    artifact = lower_with_context(
+               ^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/engine/lower.py", line 171, in lower_with_context
+    return _lower_with_context_impl(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/engine/lower.py", line 196, in _lower_with_context_impl
+    codegen_mod = device_codegen(device_mod, context) if enable_device_compile else device_codegen_without_compile(device_mod, context)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/engine/lower.py", line 101, in device_codegen
+    return context.codegen_device(device_mod, compile_device=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/backend/module.py", line 221, in codegen_device
+    return self.module.codegen_device(mod, self.target, compile_device=compile_device)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/backend/module.py", line 126, in codegen_device
+    return self.get_device_codegen(target).lower(mod, target, compile_device=compile_device)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/backend/device_codegen.py", line 45, in lower
+    return build_func(mod, target)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/backend/device_codegen.py", line 21, in build
+    return run_codegen_with_instrumentation(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/instrumentation/session.py", line 264, in run_codegen_with_instrumentation
+    return session.run_codegen(CodegenEvent(name=name, mod=mod, target=target, role=role), call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/instrumentation/session.py", line 111, in run_codegen
+    return wrapped()
+           ^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/backend/device_codegen.py", line 25, in <lambda>
+    lambda: tvm.ffi.get_global_func(global_func_name)(mod, target),
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "python/tvm_ffi/cython/function.pxi", line 968, in tvm_ffi.core.Function.__call__
+  File "<unknown>", line 0, in tvm::codegen::BuildTileLangCUDA(tvm::IRModule, tvm::Target)
+  File "<unknown>", line 0, in TVMFFIPyCallback(void*, TVMFFIAny const*, int, TVMFFIAny*)
+  File "<unknown>", line 0, in TVMFFIPyCallManager::ForwardPyErrorToFFI()
+  File "<unknown>", line 0, in TVMFFICyErrorSetRaisedFromPyError(_object*)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/cuda/backend.py", line 115, in tilelang_callback_cuda_compile
+    binary = compiler_module.compile_cuda(code, compile_format, arch, options=options, verbose=verbose)
+    
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/contrib/nvcc.py", line 225, in compile_cuda
+    raise RuntimeError(msg)
+    
+RuntimeError: #if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER < 1940
+#define _tl_orig_alignas alignas
+#define alignas(N) _tl_orig_alignas((N) <= 64 ? (N) : 64)
+#include <cuda.h>
+#undef alignas
+#define alignas _tl_orig_alignas
+#endif
+#include <tl_templates/cuda/reduce.h>
+#include <tl_templates/cuda/scan.h>
+#include <tl_templates/cuda/ldsm.h>
+#include <tl_templates/cuda/threadblock_swizzle.h>
+#include <tl_templates/cuda/debug.h>
+#ifdef ENABLE_BF16
+#include <tl_templates/cuda/cuda_bf16_fallbacks.cuh>
+#endif
+
+extern "C" __global__ void main_kernel(const float* __restrict__ Cos, float* __restrict__ Out, const float* __restrict__ Sin, const float* __restrict__ X);
+extern "C" __global__ void main_kernel(const float* __restrict__ Cos, float* __restrict__ Out, const float* __restrict__ Sin, const float* __restrict__ X) {
+  for (int row = 0; row < 8; ++row) {
+    for (int left = 0; left < 16; ++left) {
+      float a = X[((((((int)blockIdx.x) * 512) + (row * 64)) + (((int)blockIdx.y) * 32)) + left)];
+      float b = X[(((((((int)blockIdx.x) * 512) + (row * 64)) + (((int)blockIdx.y) * 32)) + left) + 16)];
+      float co = Cos[((row * 16) + left)];
+      float signed = Sin[((row * 16) + left)];
+      Out[((((((int)blockIdx.x) * 512) + (row * 64)) + (((int)blockIdx.y) * 32)) + left)] = ((a * co) - (b * signed));
+      Out[(((((((int)blockIdx.x) * 512) + (row * 64)) + (((int)blockIdx.y) * 32)) + left) + 16)] = ((a * signed) + (b * co));
+    }
+  }
+}
+
+
+Compilation error:
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/common.h(1214): warning #20012-D: __device__ annotation is ignored on a function("float_e4m3_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                             ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/common.h(1214): warning #20012-D: __host__ annotation is ignored on a function("float_e4m3_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                                                     ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/common.h(1231): warning #20012-D: __device__ annotation is ignored on a function("float_e5m2_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/common.h(1231): warning #20012-D: __host__ annotation is ignored on a function("float_e5m2_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                                                     ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/common.h(1248): warning #20012-D: __device__ annotation is ignored on a function("tfloat32_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/common.h(1248): warning #20012-D: __host__ annotation is ignored on a function("tfloat32_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                                                     ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(42): warning #20012-D: __device__ annotation is ignored on a function("fp8_e4_2_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_2_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_2_t(const fp8_e4_2_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_2_t &operator=(const fp8_e4_2_t &other) { static_assert(sizeof(fp8_e4_2_t) == sizeof(uint16_t), "FP8 copy size mismatch"); static_assert(alignof(fp8_e4_2_t) >= alignof(uint16_t), "FP8 copy alignment mismatch"); *reinterpret_cast<uint16_t *>(this) = *reinterpret_cast<const uint16_t *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(51): warning #20012-D: __device__ annotation is ignored on a function("fp8_e4_4_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_4_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_4_t(const fp8_e4_4_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_4_t &operator=(const fp8_e4_4_t &other) { static_assert(sizeof(fp8_e4_4_t) == sizeof(uint32_t), "FP8 copy size mismatch"); static_assert(alignof(fp8_e4_4_t) >= alignof(uint32_t), "FP8 copy alignment mismatch"); *reinterpret_cast<uint32_t *>(this) = *reinterpret_cast<const uint32_t *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(58): warning #20012-D: __device__ annotation is ignored on a function("fp8_e4_8_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_8_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_8_t(const fp8_e4_8_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_8_t &operator=(const fp8_e4_8_t &other) { static_assert(sizeof(fp8_e4_8_t) == sizeof(uint2), "FP8 copy size mismatch"); static_assert(alignof(fp8_e4_8_t) >= alignof(uint2), "FP8 copy alignment mismatch"); *reinterpret_cast<uint2 *>(this) = *reinterpret_cast<const uint2 *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(65): warning #20012-D: __device__ annotation is ignored on a function("fp8_e4_16_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_16_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_16_t(const fp8_e4_16_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_16_t &operator=(const fp8_e4_16_t &other) { static_assert(sizeof(fp8_e4_16_t) == sizeof(uint4), "FP8 copy size mismatch"); static_assert(alignof(fp8_e4_16_t) >= alignof(uint4), "FP8 copy alignment mismatch"); *reinterpret_cast<uint4 *>(this) = *reinterpret_cast<const uint4 *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(72): warning #20012-D: __device__ annotation is ignored on a function("fp8_e4_32_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_32_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_32_t(const fp8_e4_32_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e4_32_t &operator=(const fp8_e4_32_t &other) { static_assert(sizeof(fp8_e4_32_t) == sizeof(ulonglong4), "FP8 copy size mismatch"); static_assert(alignof(fp8_e4_32_t) >= alignof(ulonglong4), "FP8 copy alignment mismatch"); *reinterpret_cast<ulonglong4 *>(this) = *reinterpret_cast<const ulonglong4 *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(79): warning #20012-D: __device__ annotation is ignored on a function("fp8_e5_2_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_2_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_2_t(const fp8_e5_2_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_2_t &operator=(const fp8_e5_2_t &other) { static_assert(sizeof(fp8_e5_2_t) == sizeof(uint16_t), "FP8 copy size mismatch"); static_assert(alignof(fp8_e5_2_t) >= alignof(uint16_t), "FP8 copy alignment mismatch"); *reinterpret_cast<uint16_t *>(this) = *reinterpret_cast<const uint16_t *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(88): warning #20012-D: __device__ annotation is ignored on a function("fp8_e5_4_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_4_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_4_t(const fp8_e5_4_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_4_t &operator=(const fp8_e5_4_t &other) { static_assert(sizeof(fp8_e5_4_t) == sizeof(uint32_t), "FP8 copy size mismatch"); static_assert(alignof(fp8_e5_4_t) >= alignof(uint32_t), "FP8 copy alignment mismatch"); *reinterpret_cast<uint32_t *>(this) = *reinterpret_cast<const uint32_t *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(95): warning #20012-D: __device__ annotation is ignored on a function("fp8_e5_8_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_8_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_8_t(const fp8_e5_8_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_8_t &operator=(const fp8_e5_8_t &other) { static_assert(sizeof(fp8_e5_8_t) == sizeof(uint2), "FP8 copy size mismatch"); static_assert(alignof(fp8_e5_8_t) >= alignof(uint2), "FP8 copy alignment mismatch"); *reinterpret_cast<uint2 *>(this) = *reinterpret_cast<const uint2 *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(102): warning #20012-D: __device__ annotation is ignored on a function("fp8_e5_16_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_16_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_16_t(const fp8_e5_16_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_16_t &operator=(const fp8_e5_16_t &other) { static_assert(sizeof(fp8_e5_16_t) == sizeof(uint4), "FP8 copy size mismatch"); static_assert(alignof(fp8_e5_16_t) >= alignof(uint4), "FP8 copy alignment mismatch"); *reinterpret_cast<uint4 *>(this) = *reinterpret_cast<const uint4 *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(109): warning #20012-D: __device__ annotation is ignored on a function("fp8_e5_32_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_32_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_32_t(const fp8_e5_32_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e5_32_t &operator=(const fp8_e5_32_t &other) { static_assert(sizeof(fp8_e5_32_t) == sizeof(ulonglong4), "FP8 copy size mismatch"); static_assert(alignof(fp8_e5_32_t) >= alignof(ulonglong4), "FP8 copy alignment mismatch"); *reinterpret_cast<ulonglong4 *>(this) = *reinterpret_cast<const ulonglong4 *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(116): warning #20012-D: __device__ annotation is ignored on a function("fp8_e8_2_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_2_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_2_t(const fp8_e8_2_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_2_t &operator=(const fp8_e8_2_t &other) { static_assert(sizeof(fp8_e8_2_t) == sizeof(uint16_t), "FP8 copy size mismatch"); static_assert(alignof(fp8_e8_2_t) >= alignof(uint16_t), "FP8 copy alignment mismatch"); *reinterpret_cast<uint16_t *>(this) = *reinterpret_cast<const uint16_t *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(125): warning #20012-D: __device__ annotation is ignored on a function("fp8_e8_4_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_4_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_4_t(const fp8_e8_4_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_4_t &operator=(const fp8_e8_4_t &other) { static_assert(sizeof(fp8_e8_4_t) == sizeof(uint32_t), "FP8 copy size mismatch"); static_assert(alignof(fp8_e8_4_t) >= alignof(uint32_t), "FP8 copy alignment mismatch"); *reinterpret_cast<uint32_t *>(this) = *reinterpret_cast<const uint32_t *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(132): warning #20012-D: __device__ annotation is ignored on a function("fp8_e8_8_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_8_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_8_t(const fp8_e8_8_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_8_t &operator=(const fp8_e8_8_t &other) { static_assert(sizeof(fp8_e8_8_t) == sizeof(uint2), "FP8 copy size mismatch"); static_assert(alignof(fp8_e8_8_t) >= alignof(uint2), "FP8 copy alignment mismatch"); *reinterpret_cast<uint2 *>(this) = *reinterpret_cast<const uint2 *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(139): warning #20012-D: __device__ annotation is ignored on a function("fp8_e8_16_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_16_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_16_t(const fp8_e8_16_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_16_t &operator=(const fp8_e8_16_t &other) { static_assert(sizeof(fp8_e8_16_t) == sizeof(uint4), "FP8 copy size mismatch"); static_assert(alignof(fp8_e8_16_t) >= alignof(uint4), "FP8 copy alignment mismatch"); *reinterpret_cast<uint4 *>(this) = *reinterpret_cast<const uint4 *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./cuda_fp8.h(146): warning #20012-D: __device__ annotation is ignored on a function("fp8_e8_32_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_32_t() = default; __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_32_t(const fp8_e8_32_t &other) { *this = other; } __inline__ __attribute__((always_inline)) __attribute__((device)) fp8_e8_32_t &operator=(const fp8_e8_32_t &other) { static_assert(sizeof(fp8_e8_32_t) == sizeof(ulonglong4), "FP8 copy size mismatch"); static_assert(alignof(fp8_e8_32_t) >= alignof(ulonglong4), "FP8 copy alignment mismatch"); *reinterpret_cast<ulonglong4 *>(this) = *reinterpret_cast<const ulonglong4 *>(&other); return *this; }
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-kb4skjf6/tmphrm621s2/tvm_kernels.cu(24): error: invalid combination of type specifiers
+        float signed = Sin[((row * 16) + left)];
+        ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-kb4skjf6/tmphrm621s2/tvm_kernels.cu(24): error: expected an identifier
+        float signed = Sin[((row * 16) + left)];
+                     ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-kb4skjf6/tmphrm621s2/tvm_kernels.cu(25): error: type name is not allowed
+        Out[((((((int)blockIdx.x) * 512) + (row * 64)) + (((int)blockIdx.y) * 32)) + left)] = ((a * co) - (b * signed));
+                                                                                                               ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-kb4skjf6/tmphrm621s2/tvm_kernels.cu(26): error: type name is not allowed
+        Out[(((((((int)blockIdx.x) * 512) + (row * 64)) + (((int)blockIdx.y) * 32)) + left) + 16)] = ((a * signed) + (b * co));
+                                                                                                           ^
+
+4 errors detected in the compilation of "/data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-kb4skjf6/tmphrm621s2/tvm_kernels.cu".
+
+Command: /usr/local/cuda-12.6/bin/nvcc -ccbin=/usr/bin/g++ --cubin -O3 -lineinfo -arch=sm_90a -std=c++20 -I/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/../src -I/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/3rdparty/cutlass/include -I/usr/local/cuda-12.6/include -o /data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-kb4skjf6/tmphrm621s2/tvm_kernels.cubin /data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-kb4skjf6/tmphrm621s2/tvm_kernels.cu
+
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/run.py", line 268, in child
+    call_entry(test, root, entry, inputs, work / kind)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilelang-examples-001/runner.py", line 390, in run
+    execute_case(spec, inputs, outputs)
+  File "<repo>/experiments/interp_gpu/batches/tilelang-examples-001/runner.py", line 380, in execute_case
+    raise TileLangCompileError(f"TileLang compile/lowering failed for {spec['id']}") from exc
+gpurun_entry_runner.TileLangCompileError: TileLang compile/lowering failed for families/rotary_transform/fixed_normal
