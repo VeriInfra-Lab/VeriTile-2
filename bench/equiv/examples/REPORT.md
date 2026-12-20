@@ -1,0 +1,94 @@
+# K-L.7 Cross-Frontend Equivalence Report (`#234`): Triton ≡ TileLang for K-L Examples
+
+**Status:** UNSIGNED (benchmark-layer cross-frontend equivalence; frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` used read-only).
+**Claim class:** `proved on an abstract model` — verified against bench-local single-block/CTA TileLang executors (`execBoundElemProgram` / `runSchedule` via `Program.evalFloatThread`, `runTiledVectorAddCta`, `Reduce.runCTA`, and `Softmax.runCTA`).
+**Library target:** `EquivKLExamples` (`globs = ["bench.equiv.examples.+"]`).
+
+## Scope
+
+This package proves frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` between the Triton worked examples under `bench/examples/` and their quoted TileLang counterparts under `bench/tilelang/examples/` for all **9 pairs** across **K-L.2**, **K-L.3**, **K-L.4** (`#2328`), and **K-L.5** (Pairs 8–9, documented in [KL5_REPORT.md](KL5_REPORT.md)):
+
+- **K-L.2 (Elementwise — `Elementwise.lean`):**
+  1. `VectorAdd` (`addIO` ↔ `vectorAddKernel`, `vectorAddCommutedKernel`, `vectorAddBound`, `vectorAddTiledKernel`)
+  2. `FusedSiLU` (`fusedIO` ↔ `fusedSiLUKernel`)
+  3. `FusedSwiglu` (`fusedIO` ↔ `fusedSwigluKernel`, with boundary masks and tail preservation)
+- **K-L.3 (Row Reductions — `Reduce.lean`):**
+  4. `RowWiseSum` (`rowWiseSumIO` / `reversedIO` ↔ `rowWiseSumKernel` / `rowWiseSumReversedKernel`, plus cross-order forward ≡ reversed)
+  5. `RowWiseMax` (`rowWiseMaxIO` / `inlinedIO` ↔ `rowWiseMaxKernel` / `rowWiseMaxInlinedKernel`)
+- **K-L.4 (Softmax — `Softmax.lean`):**
+  6. `SoftmaxStable` (`stableIO` / `naiveIO` ↔ `Softmax.stableKernel` / `Softmax.naiveKernel`)
+  7. `OnlineSoftmax` (`batchSoftmaxIO` / `onlineSoftmaxIO` ↔ `Softmax.batchKernel` / `Softmax.onlineKernel`)
+
+- **K-L.5 (StableLogSumExp & Welford — `LogSumExp.lean`, `Welford.lean`, `KL5Negative.lean`, `KL5Check.lean`; see [KL5_REPORT.md](KL5_REPORT.md)):**
+  8. `StableLogSumExp` (`directIO` / `optimizedIO` ↔ `directLogSumExpKernel` / `stableLogSumExpKernel` / `guardedLogSumExpKernel`, covering all three guarded branch regimes)
+  9. `Welford` (`onlineIO` / `twopassIO` ↔ `welfordOnlineKernel` / `welfordTwoPassKernel`, on the shared single-row domain `s.pids 0 = 0`)
+
+## AST-Driven and Pin-Guarded Correspondence (`#2295` / `#2309` / `#2312` Rules)
+
+Each TileLang `FrontendSemantics Program` in this package falls into one of two categories (matching the B1(a) acceptance of `#2309` and `#2312`):
+
+- **Direct AST-evaluated non-tiled element-wise kernels (`Elementwise.lean`):** `execElemProgram` binds symbolic shape parameters into the quoted `Program` (`Program.bind`), extracts the grid bound from the AST's `with T.Kernel(...)` statement (`parseGrid1D`), and executes every CTA directly through `Program.evalFloatThread` (`runSchedule`). No pin is used; mutating any store expression, mask, or bound breaks the proof directly.
+- **Pin-guarded model runners (`Elementwise.lean` tiled VectorAdd, `Reduce.lean`, `Softmax.lean`):**
+  - **Tiled VectorAdd (`Elementwise.lean`):** `tilelangVectorAddTiledFrontend` checks `p.bind` against the pinned `vectorAddTiledBound` / `vectorAddTiledCommutedBound` AST (`parseVectorAddTiled`) and then runs `runTiledVectorAddCta` (signed A5.2 `copyContract` + A5.7 `Parallel`).
+  - **Row Reductions (`Reduce.lean`):** `tilelangReduceFrontend` delegates to the landed K-L.3 `Reduce.runCTA` model, which accepts only the pinned `specialized` (`MatchesForm`) bound form and then executes the K-L.3 model using signed A5.5 `reduceContract`.
+  - **Softmax (`Softmax.lean`):** `tilelangSoftmaxFrontend` delegates to the landed K-L.4 `Softmax.runCTA` model, which accepts only the pinned `Shape.bound` (including `Shape.onlineBody`) bound form and then executes the K-L.4 model using signed A5.5 `reduceLibrary`.
+
+For every pin-guarded pair, the pin is part of the interpreter: a quotation mutation that does not match the pin fails to resolve (`none`) and breaks `EquivKLExamples` (witnessed by five committed controls in `Negative.lean`, modeled on `#2309`'s `doubled_store_fails`), whereas changing the source, quotation, and pin together changes the pinned program being modeled.
+
+### BlockState ↔ DistState Bridge
+
+Triton's `bench/examples/*` `AlgKernel`s operate on `.real` `MemCell`s in `BlockState`, whereas TileLang `Program`s operate on typed `.fp32` / `.bf16` `MemCell`s in `DistState`.
+
+- For non-output-reading kernels (`VectorAdd`, `FusedSiLU`, `RowWiseSum`, `RowWiseMax`, `SoftmaxStable`, `OnlineSoftmax`), lifting initializes global `Out` cells in `DistState` to the non-float sentinel `MemCell.of .nat 0`. After running the quoted TileLang AST, any written `Out` cell carries `.fp32` or `.bf16` (never `.nat`), so projection maps written float cells via `MemCell.eraseDType` to `MemCell.real v` and restores unwritten sentinel cells to `s.mem r o`. This makes `Projection.adequate` hold universally for every `RoundingModel R` and every `BlockState s`, and ensures truncated block-size bounds visibly leave tail cells untouched.
+- For `FusedSwiglu` (whose quoted AST reads `Out[i]` on inactive tail lanes `n ≤ i < B`), `liftElemDist (some .bf16) B s` initializes `Out[o]` for `o < B` to `.of .bf16 (some (s.readMem "out" o))` and `o ≥ B` to `.of .nat 0`. Equivalence (`fusedSwiglu_crossFrontend_equiv`) assumes inactive tail cells `n ≤ o < B` hold `.real` values (`htail`), establishing cell-for-cell equality with Triton's masked store.
+
+## Theorem Inventory
+
+### Positive Cross-Frontend Equivalence Theorems (`VeriTile.Equiv.CrossFrontendEquiv`)
+
+| Module | Theorem | Triton Kernel | TileLang Quoted `Program` |
+| --- | --- | --- | --- |
+| `Elementwise.lean` | `vectorAdd_crossFrontend_equiv` | `VectorAdd.addIO B` | `vectorAddKernel` |
+| `Elementwise.lean` | `vectorAddCommuted_crossFrontend_equiv` | `VectorAdd.addIO B` | `vectorAddCommutedKernel` |
+| `Elementwise.lean` | `vectorAddBound_crossFrontend_equiv` | `VectorAdd.addIO B` | `vectorAddBound B` |
+| `Elementwise.lean` | `vectorAddTiled_crossFrontend_equiv` | `VectorAdd.addIO block` | `vectorAddTiledKernel` |
+| `Elementwise.lean` | `fusedSiLU_crossFrontend_equiv` | `FusedSiLUCorrect.fusedIO B` | `fusedSiLUKernel` |
+| `Elementwise.lean` | `fusedSwiglu_crossFrontend_equiv` | `FusedSwigluCorrect.fusedIO n B` | `fusedSwigluKernel` |
+| `Reduce.lean` | `rowWiseSum_crossFrontend_equiv` | `RowWiseSum.rowWiseSumIO N B` | `rowWiseSumKernel` |
+| `Reduce.lean` | `rowWiseSumReversed_crossFrontend_equiv` | `RowWiseSum.reversedIO N B` | `rowWiseSumReversedKernel` |
+| `Reduce.lean` | `rowWiseSum_vs_reversed_crossFrontend_equiv` | `RowWiseSum.rowWiseSumIO N B` | `rowWiseSumReversedKernel` |
+| `Reduce.lean` | `rowWiseMax_crossFrontend_equiv` | `RowWiseMax.rowWiseMaxIO N B` | `rowWiseMaxKernel` |
+| `Reduce.lean` | `rowWiseMaxInlined_crossFrontend_equiv` | `RowWiseMax.inlinedIO N B` | `rowWiseMaxInlinedKernel` |
+| `Softmax.lean` | `softmaxStable_crossFrontend_equiv` | `SoftmaxStableCorrect.stableIO B` | `Softmax.stableKernel` |
+| `Softmax.lean` | `softmaxNaive_crossFrontend_equiv` | `SoftmaxStableCorrect.naiveIO B` | `Softmax.naiveKernel` |
+| `Softmax.lean` | `batchSoftmax_crossFrontend_equiv` | `OnlineSoftmax.batchSoftmaxIO B` | `Softmax.batchKernel` |
+| `Softmax.lean` | `onlineSoftmax_crossFrontend_equiv` | `OnlineSoftmax.onlineSoftmaxIO B` | `Softmax.onlineKernel` |
+
+### Universal Negative Controls (`Negative.lean`, proved for **every** `Projection P₂`)
+
+| Category | Theorem | Refutation Mechanism |
+| --- | --- | --- |
+| `#234` changed block size bound (quoted AST) | `neg_changed_block_size_bound_vectorAdd_quoted` | Literal quoted `vectorAddChangedBlockBoundKernel` (`T.Kernel(2, threads=1)`) vs Triton `addIO 4`: `out[2] = 33 ≠ 0` |
+| `#234` changed block size bound (parameterized) | `neg_changed_block_size_bound_vectorAdd_param` | `vectorAddKernel` bound to `N = 2` vs Triton `addIO 4`: `out[2] = 33 ≠ 0` |
+| `#234` changed block size bound (Reduce) | `neg_changed_block_size_bound_rowWiseSum` | `rowWiseSumKernel` at `B = 2` vs Triton `rowWiseSumIO 4 4`: `y[0] = 10 ≠ 3` |
+| `#234` changed block size bound (Softmax) | `neg_changed_block_size_bound_softmax` | `Softmax.stableKernel` at `B = 2` vs Triton `stableIO 4`: `y[0] = 1/4 ≠ 1/2` |
+| Mutated store expression | `neg_mutated_store_vectorSub_not_crossFrontend` | `vectorSubKernel` (`x - y`) vs Triton `addIO 1`: `out[0] = 13 ≠ 7` |
+| Dropped residual | `neg_dropped_residual_fusedSiLU_not_crossFrontend` | `fusedSiLUNoResidualKernel` vs Triton `fusedIO 1`: `out[0] = 5 ≠ 0` |
+| Unmasked tail store | `neg_unmasked_tail_fusedSwiglu_not_crossFrontend` | `fusedSwigluUnmaskedKernel` (`n = 0, B = 1`) vs Triton `fusedIO 0 1`: `out[0] = 7 ≠ 0` |
+| Wrong reduction axis | `neg_wrong_axis_rowWiseSum_not_crossFrontend` | `rowWiseSumWrongAxisKernel` (`dim = 0`) fails `Reduce.runCTA` (`none`) |
+| Mutated quotation vs old pin (RowWiseSum) | `neg_pin_rejects_rowWiseSum_doubledStore` | `rowWiseSumDoubledStoreKernel` (`Acc[0] * 2.0`, same `tileOps`) fails `Reduce.runCTA` (`none`) |
+| Mutated quotation vs old pin (RowWiseMax) | `neg_pin_rejects_rowWiseMax_doubledStore` | `rowWiseMaxDoubledStoreKernel` (`result * 2.0`, same `tileOps`) fails `Reduce.runCTA` (`none`) |
+| Mutated quotation vs old pin (SoftmaxStable) | `neg_pin_rejects_softmaxStable_wrongNorm` | `softmaxStableWrongNormKernel` (`E[0, j] * Total[0]`, same `tileOps`) fails `Softmax.runCTA` (`none`) |
+| Mutated quotation vs old pin (OnlineSoftmax) | `neg_pin_rejects_onlineSoftmax_missingRescale` | `onlineSoftmaxMissingRescaleKernel` (`Total[0] + term`, same `tileOps`) fails `Softmax.runCTA` (`none`) |
+| Mutated quotation vs old pin (Tiled VectorAdd) | `neg_pin_rejects_vectorAddTiled_sub` | `vectorAddTiledSubKernel` (`A_shared[j] - B_shared[j]`, same `tileOps`) fails `parseVectorAddTiled` (`none`) |
+
+### Public Closed Client (`Check.lean`)
+
+`bench/equiv/examples/Check.lean` imports only public modules (zero `open private`, zero `native_decide`, zero `sorry`) and instantiates 8 closed, zero-binder witnesses (`client_pair1_vectorAdd_all_variants` through `client_pair7_onlineSoftmax_and_batch` plus `client_negative_controls_all`) with concrete non-trivial inputs, exact output readbacks, and exterior/tail sentinel preservation. Every theorem passes `#axiomsClean` and `#guard_msgs in #print_trust_assumptions` (`none`).
+
+## Honest Boundaries
+
+- **Exact real arithmetic (`R = .triv`):** All cross-frontend equivalence theorems in this package are stated and proved at `R = .triv` (exact real arithmetic). No IEEE-754 finite-precision rounding bound is claimed here; Triton's `bench/examples/*` kernels already erase dtype to `.real` for algorithmic equivalence.
+- **Single-block V2.1 scope:** Equivalence uses frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` (single ambient block / CTA). Elementwise single-block theorems (`VectorAdd` direct/commuted/bound, `FusedSiLU`, `FusedSwiglu`) compare `s.pids 0 = 0`; `vectorAddTiled_crossFrontend_equiv` compares any in-bounds CTA `s.pids 0 < cdiv n block` (where `block` divides `n`); `Reduce` and `Softmax` compare any in-bounds row `s.pids 0 < M`.
+- **Adequacy-by-construction boundary:** Each `Projection` is adequate against its own AST-driven or pin-guarded `FrontendSemantics` for all `R` and `s`, while the `BlockState` ↔ `DistState` lift/project bridge maps `.real` cells to `.fp32`/`.bf16` and uses `.nat 0` as the unwritten-output sentinel.
+- **Unsigned benchmark artifact:** All declarations live in `bench/equiv/examples/` (UNSIGNED); no frozen contract or core library file is modified.

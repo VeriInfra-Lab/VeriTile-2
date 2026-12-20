@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""Source-correspondence checker for TileScale allgather_gemm (K-S.2 / #291).
+"""Source-correspondence checker for TileScale allgather_gemm (K-S.2 / #291, #2333).
 
 Checks:
 1. Original `example_allgather_gemm_overlapped.py` matches the exact pinned SHA-1 and Git
    blob hash of `tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b` unchanged,
-   and both original and fixed Python files carry valid `.attribution` sidecars.
+   repaired `example_allgather_gemm_overlapped_fixed.py` matches its pinned SHA-256,
+   SHA-1, and Git blob content hashes (closing #2333), and both Python files carry valid
+   `.attribution` sidecars.
 2. `scripts/census/scan.py` recognizes the exact 3 kernels of the original (matching
    `bench/tilelang/overlap/SOURCES.md`) and the 4 kernels of the fixed variant.
 3. AST checks verify both the original source patterns (`cuStreamWriteValue32`, single-row
    `owner_rank`, unguarded `group_size_m` in `main_persistent`, absent `ag_stream.wait_stream`)
    and the fixed variant repairs/hardening (`T.get_block`, `T.st(sys, release)`, `T.wait_eq(sys, acquire)`,
-   straddling-tile `[owner_beg, owner_end]`, `tile_id < total_tiles` before `group_size_m`,
+   straddling-tile `[owner_beg, owner_end]`, GEMM tile indices `B[k * block_K, pid_n * block_N]`
+   and `C[pid_m * block_M, pid_n * block_N]`, `tile_id < total_tiles` before `group_size_m`,
    `ag_stream.wait_stream(current_stream)`, zero `cuStreamWriteValue32`).
 4. Every anchor and theorem name in `REPORT.md` matches `Kernels.lean`, `Contract.lean`,
-   and `Client.lean`, and the pure-Python reference matches the 2-rank fixture.
-5. With `--self-test`, verifies that 7 targeted mutations are rejected.
+   and `Client.lean` (`Kernels.lean` is a hand-written transcription with zero `tilescale {`
+   quotations per `#1606`, so the pinned content hash of the fixed source is the whole-file
+   transcription pin), and the pure-Python reference matches the 2-rank fixture.
+5. With `--self-test`, verifies that 10 targeted mutations (including GEMM tile index
+   `pid_n` -> `pid_m`, wait value `1` -> `2`, and single-byte fixed-source edits) are rejected.
 """
 
 from __future__ import annotations
@@ -35,6 +41,9 @@ from scripts.census.scan import scan_source
 PINNED_COMMIT = "71e71457d40ed6e6a2dad297936bfdbff21d104b"
 ORIG_SHA1 = "b3c97fb19f8ab42fdd87c9777fcf5339edd214fd"
 ORIG_GIT_BLOB = "dadb503cef265446165c0316b375610517786efe"
+FIXED_SHA256 = "3eb9dfe0342ad77479b75c5f7b19eca7115aab233a7044fb91b4fff92f2a70f5"
+FIXED_SHA1 = "30910ccbd3dab78e210bc05d4a66313f0868c293"
+FIXED_GIT_BLOB = "6f75e93cc31a9f4984ad3315f4fb354d6a060b62"
 
 EXPECTED_ANCHORS = [
     ("ts.ag.rank_query", "rankQuery_eq_dl"),
@@ -152,8 +161,24 @@ def check_original_source(orig_bytes: bytes) -> None:
     assert group_size_idx < first_if_idx, "original main_persistent computes group_size_m before bounds if"
 
 
-def check_fixed_source(fixed_text: str) -> None:
-    """Verify repaired variant AST, census kernels, scopes/semantics, and host stream repair."""
+def check_fixed_source_hash(fixed_bytes: bytes) -> None:
+    """Verify repaired fixed source matches its pinned SHA-256, SHA-1, and Git blob hashes (#2333)."""
+    actual_sha256 = hashlib.sha256(fixed_bytes).hexdigest()
+    actual_sha1 = hashlib.sha1(fixed_bytes).hexdigest()
+    actual_blob = _git_blob_sha1(fixed_bytes)
+    assert actual_sha256 == FIXED_SHA256, (
+        f"fixed source SHA-256 mismatch: got {actual_sha256}, expected {FIXED_SHA256}"
+    )
+    assert actual_sha1 == FIXED_SHA1, (
+        f"fixed source SHA-1 mismatch: got {actual_sha1}, expected {FIXED_SHA1}"
+    )
+    assert actual_blob == FIXED_GIT_BLOB, (
+        f"fixed source git blob mismatch: got {actual_blob}, expected {FIXED_GIT_BLOB}"
+    )
+
+
+def check_fixed_source_ast(fixed_text: str) -> None:
+    """Verify repaired variant AST, census kernels, scopes/semantics, tile indices, and host stream repair."""
     tree = ast.parse(fixed_text, filename="example_allgather_gemm_overlapped_fixed.py")
 
     records = scan_source(fixed_text, "bench/tilelang/overlap/allgather_gemm/example_allgather_gemm_overlapped_fixed.py")
@@ -205,6 +230,13 @@ def check_fixed_source(fixed_text: str) -> None:
         assert "T.serial(owner_beg, owner_end + 1)" in serial_calls, (
             f"missing straddling-tile wait loop in gemm_kernel.{fn_name}: {serial_calls}"
         )
+        copy_calls = [ast.unparse(c) for c in _calls_by_name(fn, "T.copy")]
+        assert "T.copy(B[k * block_K, pid_n * block_N], B_shared)" in copy_calls, (
+            f"missing/mutated B tile copy index in gemm_kernel.{fn_name}: {copy_calls}"
+        )
+        assert "T.copy(C_shared, C[pid_m * block_M, pid_n * block_N])" in copy_calls, (
+            f"missing/mutated C tile copy index in gemm_kernel.{fn_name}: {copy_calls}"
+        )
 
     # 3. Repaired main_persistent: `if tile_id < total_tiles:` precedes `group_size_m`.
     pers = _find_nested_func(tree, "gemm_kernel", "main_persistent")
@@ -236,12 +268,24 @@ def check_fixed_source(fixed_text: str) -> None:
     )
 
 
+def check_fixed_source(fixed_bytes: bytes) -> None:
+    """Verify repaired fixed source by exact content hash AND AST checks (#2333)."""
+    check_fixed_source_hash(fixed_bytes)
+    check_fixed_source_ast(fixed_bytes.decode("utf-8"))
+
+
 def check_lean_and_report() -> None:
     """Verify anchors, theorem declarations, and concrete fixture arithmetic across Lean & REPORT.md."""
     kernels_text = (HERE / "Kernels.lean").read_text(encoding="utf-8")
     contract_text = (HERE / "Contract.lean").read_text(encoding="utf-8")
     client_text = (HERE / "Client.lean").read_text(encoding="utf-8")
     report_text = (HERE / "REPORT.md").read_text(encoding="utf-8")
+
+    # Kernels.lean is a hand-written transcription (#1606 deferred, 0 tilescale { } quotations);
+    # if a quotation is ever added, check_sources.py must be extended to AST-fingerprint it too.
+    assert "tilescale {" not in kernels_text, (
+        "Kernels.lean contains a tilescale { } quotation that must be AST-fingerprinted"
+    )
 
     for anchor, thm in EXPECTED_ANCHORS:
         assert anchor in kernels_text, f"missing anchor {anchor} in Kernels.lean"
@@ -262,8 +306,9 @@ def check_lean_and_report() -> None:
     assert 99 * 5 + 99 * 7 == 1188, "unexpected sentinel negative output"
 
 
-def run_self_test(orig_bytes: bytes, fixed_text: str) -> None:
-    """Verify 7 targeted mutations are rejected."""
+def run_self_test(orig_bytes: bytes, fixed_bytes: bytes) -> None:
+    """Verify 10 targeted mutations are rejected (both hash and AST checks where applicable)."""
+    fixed_text = fixed_bytes.decode("utf-8")
     mutations: list[tuple[str, str, object]] = [
         (
             "modified original source byte",
@@ -271,48 +316,89 @@ def run_self_test(orig_bytes: bytes, fixed_text: str) -> None:
             orig_bytes + b"\n",
         ),
         (
+            "modified fixed source byte (content hash pin)",
+            "fixed_hash",
+            fixed_bytes + b"\n",
+        ),
+        (
+            "mutate GEMM B tile index pid_n -> pid_m (#2333)",
+            "fixed_both",
+            fixed_text.replace(
+                "T.copy(B[k * block_K, pid_n * block_N], B_shared)",
+                "T.copy(B[k * block_K, pid_m * block_N], B_shared)",
+                1,
+            ),
+        ),
+        (
+            "mutate T.wait_eq value 1 -> 2 (#2333)",
+            "fixed_both",
+            fixed_text.replace(
+                'T.wait_eq(signal_buffer[owner_rank], 1, scope="sys", semantics="acquire")',
+                'T.wait_eq(signal_buffer[owner_rank], 2, scope="sys", semantics="acquire")',
+                1,
+            ),
+        ),
+        (
             "downgrade producer T.st scope='sys' -> 'gpu'",
-            "fixed",
+            "fixed_both",
             fixed_text.replace('scope="sys", sem="release"', 'scope="gpu", sem="release"', 1),
         ),
         (
             "downgrade producer T.st sem='release' -> 'weak'",
-            "fixed",
+            "fixed_both",
             fixed_text.replace('scope="sys", sem="release"', 'scope="sys", sem="weak"', 1),
         ),
         (
             "downgrade consumer T.wait_eq semantics='acquire' -> 'volatile'",
-            "fixed",
+            "fixed_both",
             fixed_text.replace('scope="sys", semantics="acquire"', 'scope="sys", semantics="volatile"', 1),
         ),
         (
             "drop ag_stream.wait_stream(current_stream) pre-join",
-            "fixed",
+            "fixed_both",
             fixed_text.replace("    ag_stream.wait_stream(current_stream)\n", "", 1),
         ),
         (
             "drop straddling-tile owner_end loop in gemm_kernel.main",
-            "fixed",
+            "fixed_both",
             fixed_text.replace("T.serial(owner_beg, owner_end + 1)", "T.serial(owner_beg, owner_beg + 1)", 1),
         ),
         (
             "remove main_persistent tile_id < total_tiles guard",
-            "fixed",
+            "fixed_both",
             fixed_text.replace("if tile_id < total_tiles:", "if tile_id >= 0:", 1),
         ),
     ]
     for label, target, mutated in mutations:
-        failed = False
-        try:
-            if target == "orig":
-                assert mutated != orig_bytes, f"mutation {label!r} did not alter original"
+        if target == "orig":
+            assert mutated != orig_bytes, f"mutation {label!r} did not alter original"
+            failed = False
+            try:
                 check_original_source(mutated)  # type: ignore[arg-type]
-            else:
-                assert mutated != fixed_text, f"mutation {label!r} did not alter fixed source"
+            except AssertionError:
+                failed = True
+            assert failed, f"self-test mutation was NOT rejected: {label}"
+        elif target == "fixed_hash":
+            assert mutated != fixed_bytes, f"mutation {label!r} did not alter fixed source"
+            failed = False
+            try:
                 check_fixed_source(mutated)  # type: ignore[arg-type]
-        except AssertionError:
-            failed = True
-        assert failed, f"self-test mutation was NOT rejected: {label}"
+            except AssertionError:
+                failed = True
+            assert failed, f"self-test hash mutation was NOT rejected: {label}"
+        else:
+            assert mutated != fixed_text, f"mutation {label!r} did not alter fixed source"
+            mutated_str: str = mutated  # type: ignore[assignment]
+            for check_name, fn, arg in (
+                ("content hash", check_fixed_source_hash, mutated_str.encode("utf-8")),
+                ("AST", check_fixed_source_ast, mutated_str),
+            ):
+                failed = False
+                try:
+                    fn(arg)
+                except AssertionError:
+                    failed = True
+                assert failed, f"self-test {check_name} check did NOT reject: {label}"
 
 
 def main() -> int:
@@ -321,18 +407,18 @@ def main() -> int:
     args = parser.parse_args()
 
     orig_bytes = (HERE / "example_allgather_gemm_overlapped.py").read_bytes()
-    fixed_text = (HERE / "example_allgather_gemm_overlapped_fixed.py").read_text(encoding="utf-8")
+    fixed_bytes = (HERE / "example_allgather_gemm_overlapped_fixed.py").read_bytes()
 
     check_attribution("example_allgather_gemm_overlapped.py", "unmodified copy")
     check_attribution("example_allgather_gemm_overlapped_fixed.py", "patched against the pinned source")
     check_original_source(orig_bytes)
-    check_fixed_source(fixed_text)
+    check_fixed_source(fixed_bytes)
     check_lean_and_report()
     if args.self_test:
-        run_self_test(orig_bytes, fixed_text)
-        print("check_sources.py: OK (original SHA-1/blob, fixed AST, anchors, fixture, 7/7 mutation self-tests passed)")
+        run_self_test(orig_bytes, fixed_bytes)
+        print("check_sources.py: OK (original & fixed SHA/blob pins, fixed AST, anchors, fixture, 10/10 mutation self-tests passed)")
     else:
-        print("check_sources.py: OK (original SHA-1/blob, fixed AST, anchors, fixture passed)")
+        print("check_sources.py: OK (original & fixed SHA/blob pins, fixed AST, anchors, fixture passed)")
     return 0
 
 

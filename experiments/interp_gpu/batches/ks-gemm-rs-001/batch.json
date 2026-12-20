@@ -1,0 +1,334 @@
+{
+  "protocol": 1,
+  "batch_id": "ks-gemm-rs-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale"
+  },
+  "timeout_s": 1200,
+  "notes": [
+    "Refs #297 (K-S.8, coordinator refill #1 comment 7872694091): protocol-1 distributed batch for TileScale gemm_reducescatter (K-S.4 #293, K-S.5 #294 / PR #2290) at tile-ai/tilescale@71e71457 on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale, launcher=tilescale, 5 fresh repeats per test).",
+    "Runs the pinned upstream example_gemm_rs_overlapped.py + reduce_scatter_utils.py (T4+T6) from the editable TileScale checkout beside tilelang.__file__, pinned by exact SHA-256 and Git blob SHA-1 plus modules.json. T5 example_gemm_rs_specialized.py asserts world_size == 8 (line 177) and cannot run unchanged on a two-GPU pair.",
+    "gemm_rs/overlapped/exact (M=256, N=512, K=128) and gemm_rs/overlapped/boundary (M=384, N=512, K=256, straddling tile 1 with segment_start < segment_end) use small integer inputs cast to FP16 so every product and reduced sum is exactly representable in FP16 with zero rounding. gemm_rs/overlapped/exact and gemm_rs/overlapped/normal share byte-identical inputs (seeds 29711/29712 and 29721/29722) with ks-xfe-gemm-rs-t08-001 for cross-front-end comparison against Triton-distributed T08.",
+    "Predicted verdict: gemm_rs/two_phase_control/exact (synchronous GEMM -> barrier -> scatter -> barrier -> T6 cyclic ring_reduce matching #2290) is expected to pass bit-for-bit across all 5 repeats. gemm_rs/overlapped/{exact,normal,boundary} are observational: upstream reduce_scatter_utils.py:329 comments out the inter-rank barrier before ring_reduce and T4 uses GPU-scope release-only counter increments, so stale or flaky outputs may occur; matching repeats do not prove race freedom.",
+    "All judging happens on the development side via experiments/interp_gpu/batches/ks-gemm-rs-001/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "gemm_rs/overlapped/exact",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-gemm-rs-001/harness.py::run",
+      "launch": {
+        "kernel": "gemm_reducescatter",
+        "mode": "overlapped",
+        "M": 256,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "input_cast": "fp16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "14a848d9da33f0d51922f12ec6dd2201b62a78b5e8e76e176dff49319a0a28d5"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            256,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29711,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "bd428439884996ac27b17851644b93bc43da7a7ed05ac4bef0192508f2484652"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            64,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29712,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "d0a075ba2514bb513b7cf00c6474cee7c1216191c9f883f1ef7b59e8ab2d9a8a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "gemm_rs/overlapped/normal",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-gemm-rs-001/harness.py::run",
+      "launch": {
+        "kernel": "gemm_reducescatter",
+        "mode": "overlapped",
+        "M": 256,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "input_cast": "none",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "14a848d9da33f0d51922f12ec6dd2201b62a78b5e8e76e176dff49319a0a28d5"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            256,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29721
+          },
+          "sha256": "44946e849893d2bc7b0d60afc1bb0da90f83a4dbb3fd1b53ec80a8815490fb83"
+        },
+        {
+          "name": "B",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            64,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29722
+          },
+          "sha256": "498ec6c3b49ea15e72e019f32562b7bf2a3677ece41b9e40e6c51b273a4d3a02"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "gemm_rs/overlapped/boundary",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-gemm-rs-001/harness.py::run",
+      "launch": {
+        "kernel": "gemm_reducescatter",
+        "mode": "overlapped",
+        "M": 384,
+        "N": 512,
+        "K": 256,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "input_cast": "fp16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "14a848d9da33f0d51922f12ec6dd2201b62a78b5e8e76e176dff49319a0a28d5"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            384,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29731,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "f6b5c2da91079ab6373c48a985d82ceb5384d92af3620b250df29290dce877f4"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            512
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29732,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "7209bab4f2fc85275723fe49c76a932d22c448dab20559a4ad28158ec434d930"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp16",
+          "shape": [
+            192,
+            512
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "gemm_rs/two_phase_control/exact",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-gemm-rs-001/harness.py::run",
+      "launch": {
+        "kernel": "gemm_reducescatter",
+        "mode": "two_phase",
+        "M": 256,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "input_cast": "fp16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "14a848d9da33f0d51922f12ec6dd2201b62a78b5e8e76e176dff49319a0a28d5"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            256,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29711,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "bd428439884996ac27b17851644b93bc43da7a7ed05ac4bef0192508f2484652"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            64,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29712,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "d0a075ba2514bb513b7cf00c6474cee7c1216191c9f883f1ef7b59e8ab2d9a8a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    }
+  ]
+}
