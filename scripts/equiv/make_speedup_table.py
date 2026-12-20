@@ -47,6 +47,14 @@ import v3_judge as judge  # noqa: E402
 
 WITHHELD_SPEEDUP = 'withheld (owner sign-off on #258 pending)'
 PENDING_GPU_RUN = 'pending GPU run'
+PRODUCER_LEAN_INTERP = 'lean_interp'
+PRODUCER_PYTHON_CROSSCHECK = 'python_crosscheck'
+PRODUCER_EXPLICIT_DIR = 'explicit_dir'
+VALID_REFERENCE_PRODUCERS = (
+    PRODUCER_LEAN_INTERP,
+    PRODUCER_PYTHON_CROSSCHECK,
+    PRODUCER_EXPLICIT_DIR,
+)
 BUNDLE_OPTIONS = (*batches.IDS, *batches.RANK_REQUESTS)
 PAIR_TIMING_OPTION = {'V3.1': 'timing', 'V3.7': 't07', 'V3.8': 't08'}
 PAIR_TIMED_CASE = {'V3.1': 'V3.1/normal', 'V3.7': 'V3.7/normal', 'V3.8': 'V3.8/normal'}
@@ -543,6 +551,7 @@ def evaluate_bundles(
     paths: dict[str, Path | None],
     *,
     references: Path | None = None,
+    reference_producer: str | None = None,
     request_commit: str | None = None,
     request_commits: dict[str, str | None] | None = None,
     results_commits: dict[str, str | None] | None = None,
@@ -552,6 +561,15 @@ def evaluate_bundles(
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, object]:
     """Validate raw V3 and Batch I bundles and return structured per-row results."""
+    if references is None:
+        resolved_reference_producer: str | None = None
+    else:
+        resolved_reference_producer = reference_producer or PRODUCER_EXPLICIT_DIR
+        if resolved_reference_producer not in VALID_REFERENCE_PRODUCERS:
+            raise ValueError(
+                f'invalid reference_producer {resolved_reference_producer!r}; '
+                f'expected one of {VALID_REFERENCE_PRODUCERS}'
+            )
     plan = json.loads((repo_root / 'bench/equiv/speedup/manifest.json').read_text(encoding='utf-8'))
     cases = {c['id']: c for p in plan['pairs'] for c in p['cases']}
     req_commits = request_commits or {}
@@ -825,6 +843,7 @@ def evaluate_bundles(
         'bundle_meta': bundle_meta,
         'batch_i_bundle_meta': batch_i_bundle_meta,
         'has_references': references is not None,
+        'reference_producer': resolved_reference_producer,
     }
     assert_no_unbacked_numbers(data)
     return data
@@ -837,6 +856,13 @@ def render_markdown(data: dict[str, object]) -> str:
     batch_i_rows: list[dict[str, object]] = data.get('batch_i_rows', [])  # type: ignore[assignment]
     bundle_meta: dict[str, dict[str, object]] = data['bundle_meta']  # type: ignore[assignment]
     batch_i_bundle_meta: list[dict[str, object]] = data.get('batch_i_bundle_meta', [])  # type: ignore[assignment]
+    has_references = bool(data.get('has_references'))
+    ref_producer = data.get('reference_producer')
+    if has_references:
+        if ref_producer is None:
+            ref_producer = PRODUCER_EXPLICIT_DIR
+        if ref_producer not in VALID_REFERENCE_PRODUCERS:
+            raise ValueError(f'invalid reference_producer {ref_producer!r}')
 
     lines: list[str] = [
         '# V3 Equivalence and Paired Timing Results Table',
@@ -903,6 +929,24 @@ def render_markdown(data: dict[str, object]) -> str:
         lines.append(
             f'| {pid} | {row["agree_summary"]} | {row["interp_ref_summary"]} | {t_batch_link} | {row["config_summary"]} |'
         )
+
+    if has_references:
+        if ref_producer == PRODUCER_LEAN_INTERP:
+            producer_note = (
+                'Interpreter reference producer: `VeriTile.Interp` (`v3-interp-refs`, '
+                '[`V3InterpReferences.lean`](../../../tests/lean/equiv/V3InterpReferences.lean), '
+                '[#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234)).'
+            )
+        elif ref_producer == PRODUCER_PYTHON_CROSSCHECK:
+            producer_note = (
+                'Interpreter reference producer: Python cross-check model '
+                '(NOT `VeriTile.Interp`; build `v3-interp-refs` for Lean `VeriTile.Interp` `#2234`).'
+            )
+        else:
+            producer_note = (
+                'Interpreter reference producer: supplied reference directory (`--references`).'
+            )
+        lines.extend(['', producer_note])
 
     if batch_i_rows:
         lines.extend([
@@ -983,14 +1027,28 @@ def render_markdown(data: dict[str, object]) -> str:
             )
 
     if all(r['all_agree_ref'] for r in pair_rows):
-        agreement_status_text = (
-            'GPU agreement remains `pair match only` (original vs candidate on GPU, as judged in #2168 and #2199); '
-            'all pairs reached `agree` in the Interpreter reference column against the supplied VeriTile Lean '
-            'interpreter references ([#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234), '
-            '[`V3InterpReferences.lean`](../../../tests/lean/equiv/V3InterpReferences.lean), '
-            '[`scripts/equiv/v3_references.py`](../../../scripts/equiv/v3_references.py)); '
-            'speedup ratios remain withheld pending owner sign-off on #258.'
-        )
+        if ref_producer == PRODUCER_LEAN_INTERP:
+            agreement_status_text = (
+                'GPU agreement remains `pair match only` (original vs candidate on GPU, as judged in #2168 and #2199); '
+                'all pairs reached `agree` in the Interpreter reference column against `VeriTile.Interp` '
+                '(`v3-interp-refs`, [#2234](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2234), '
+                '[`V3InterpReferences.lean`](../../../tests/lean/equiv/V3InterpReferences.lean), '
+                '[`scripts/equiv/v3_references.py`](../../../scripts/equiv/v3_references.py)); '
+                'speedup ratios remain withheld pending owner sign-off on #258.'
+            )
+        elif ref_producer == PRODUCER_PYTHON_CROSSCHECK:
+            agreement_status_text = (
+                'GPU agreement remains `pair match only` (original vs candidate on GPU, as judged in #2168 and #2199); '
+                'all pairs reached `agree` in the Interpreter reference column against Python cross-check model '
+                '(NOT `VeriTile.Interp`; build `v3-interp-refs` for Lean `VeriTile.Interp` `#2234`); '
+                'speedup ratios remain withheld pending owner sign-off on #258.'
+            )
+        else:
+            agreement_status_text = (
+                'GPU agreement remains `pair match only` (original vs candidate on GPU, as judged in #2168 and #2199); '
+                'all pairs reached `agree` in the Interpreter reference column against supplied reference directory; '
+                'speedup ratios remain withheld pending owner sign-off on #258.'
+            )
     elif all(r['all_pair_match'] and not r['all_agree_ref'] for r in pair_rows):
         agreement_status_text = (
             'GPU agreement is `pair match only` (original vs candidate on GPU; '
@@ -1017,13 +1075,31 @@ def render_markdown(data: dict[str, object]) -> str:
     assumptions_summary = '; '.join(assumption_parts) + '.'
 
     if all(r['all_agree_ref'] for r in pair_rows):
-        no_speedup_line = (
-            '- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)` '
-            'even though all 9 V3 cases reached `agree` in the Interpreter reference column against `VeriTile.Interp` (`#2234`); '
-            'ratio release awaits review of the references and owner sign-off on '
-            '[#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and '
-            '[GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).'
-        )
+        if ref_producer == PRODUCER_LEAN_INTERP:
+            no_speedup_line = (
+                '- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)` '
+                'even though all 9 V3 cases reached `agree` in the Interpreter reference column against `VeriTile.Interp` (`#2234`); '
+                'ratio release awaits review of the references and owner sign-off on '
+                '[#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and '
+                '[GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).'
+            )
+        elif ref_producer == PRODUCER_PYTHON_CROSSCHECK:
+            no_speedup_line = (
+                '- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)`; '
+                'all 9 V3 cases reached `agree` in the Interpreter reference column against Python cross-check model '
+                '(NOT `VeriTile.Interp`; build `v3-interp-refs` for Lean `VeriTile.Interp` `#2234`); '
+                'ratio release requires Lean `VeriTile.Interp` references, review, and owner sign-off on '
+                '[#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and '
+                '[GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).'
+            )
+        else:
+            no_speedup_line = (
+                '- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)`; '
+                'all 9 V3 cases reached `agree` in the Interpreter reference column against supplied reference directory; '
+                'ratio release awaits review of the references and owner sign-off on '
+                '[#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258) (see [README.md](README.md) and '
+                '[GpuTimingProtocol.md](../../../documents/GpuTimingProtocol.md)).'
+            )
     else:
         no_speedup_line = (
             '- **No speedup claim released:** Every Speedup cell remains `withheld (owner sign-off on #258 pending)` '
@@ -1061,9 +1137,10 @@ def render_markdown(data: dict[str, object]) -> str:
         '',
         '## Regeneration',
         '',
-        'With the pinned `gpu-results` commits present in Git, verify byte-for-byte regeneration directly:',
+        'With the pinned `gpu-results` commits present in Git and `v3-interp-refs` built, verify byte-for-byte regeneration directly:',
         '',
         '```sh',
+        'lake build v3-interp-refs',
         'python3 -B scripts/equiv/make_speedup_table.py --check',
         '```',
         '',
@@ -1072,7 +1149,7 @@ def render_markdown(data: dict[str, object]) -> str:
         '',
         '```sh',
     ])
-    if data.get('has_references'):
+    if has_references:
         lines.append('lake build v3-interp-refs')
         lines.append('PYTHONPATH=scripts python3 -B scripts/equiv/v3_references.py --out <refs-dir>')
     lines.append('PYTHONPATH=scripts python3 -B scripts/equiv/make_speedup_table.py \\')
@@ -1091,8 +1168,10 @@ def render_markdown(data: dict[str, object]) -> str:
         lines.append(f'  --batch-request-commit {batch_id}={meta["request_commit"]} \\')
         if meta['results_commit']:
             lines.append(f'  --batch-results-commit {batch_id}={meta["results_commit"]} \\')
-    if data.get('has_references'):
+    if has_references:
         lines.append('  --references <refs-dir> \\')
+        if ref_producer == PRODUCER_LEAN_INTERP:
+            lines.append('  --reference-producer lean_interp \\')
     lines.extend([
         '  --check bench/equiv/speedup/results.md',
         '```',
@@ -1162,18 +1241,30 @@ def extract_pinned_git_bundles(
     return paths, req_commits, res_commits
 
 
-def _build_auto_references(dest: Path, *, repo_root: Path = REPO_ROOT) -> Path:
-    """Build V3 interpreter references (Lean binary if built, else Python cross-check)."""
+def _build_auto_references(
+    dest: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+    lean_bin: Path | None = None,
+    allow_python_fallback: bool = False,
+) -> tuple[Path, str]:
+    """Build V3 interpreter references via `v3-interp-refs` (refusing silent Python fallback)."""
     import v3_references as v3r  # noqa: PLC0415
 
     refs_dir = dest / 'refs'
-    lean_bin = repo_root / '.lake/build/bin/v3-interp-refs'
-    if lean_bin.is_file():
-        v3r.build_lean_references(repo_root, out_dir=refs_dir, lean_bin=lean_bin)
-    else:
+    bin_path = Path(lean_bin) if lean_bin is not None else repo_root / '.lake/build/bin/v3-interp-refs'
+    if bin_path.is_file():
+        v3r.run_lean_interpreter(refs_dir, lean_bin=bin_path, build=False, repo_root=repo_root)
+        return refs_dir, PRODUCER_LEAN_INTERP
+    if allow_python_fallback:
         py_refs = v3r.build_python_crosscheck_references(repo_root, verify_batches=True)
         v3r.write_tensor_map(refs_dir, py_refs)
-    return refs_dir
+        return refs_dir, PRODUCER_PYTHON_CROSSCHECK
+    raise FileNotFoundError(
+        f'VeriTile Lean interpreter binary not found at {bin_path}; '
+        'build it first with `lake build v3-interp-refs` (or pass `--references <refs-dir>` '
+        'or `--allow-python-fallback` explicitly; silent Python fallback is refused).'
+    )
 
 
 def _discover_bundles_dir(bundles_dir: Path) -> tuple[dict[str, Path], dict[str, Path]]:
@@ -1250,6 +1341,26 @@ def build_parser() -> argparse.ArgumentParser:
         help='Do not auto-extract pinned V3 bundles from Git when no explicit bundle paths are supplied',
     )
     parser.add_argument(
+        '--lean-bin',
+        type=Path,
+        default=None,
+        help='Path to compiled Lean v3-interp-refs binary (default: .lake/build/bin/v3-interp-refs)',
+    )
+    parser.add_argument(
+        '--allow-python-fallback',
+        action='store_true',
+        help=(
+            'Allow falling back to the independent Python cross-check model (NOT VeriTile.Interp) '
+            'when v3-interp-refs is absent; output is explicitly labeled as Python cross-check'
+        ),
+    )
+    parser.add_argument(
+        '--reference-producer',
+        choices=VALID_REFERENCE_PRODUCERS,
+        default=None,
+        help='Explicit provenance label when --references is supplied (default: explicit_dir)',
+    )
+    parser.add_argument(
         '--request-commit',
         help='Default 40-hex merged request commit for all supplied bundles',
     )
@@ -1302,6 +1413,11 @@ def main(argv: list[str] | None = None) -> int:
             or args['bundles_dir'] is not None
         )
         references: Path | None = args['references']
+        reference_producer: str | None = args['reference_producer']
+        if reference_producer is not None and references is None:
+            raise ValueError('--reference-producer requires --references')
+        if references is not None and reference_producer is None:
+            reference_producer = PRODUCER_EXPLICIT_DIR
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
@@ -1312,11 +1428,17 @@ def main(argv: list[str] | None = None) -> int:
                     req_commits[opt] = req_commits[opt] or git_reqs[opt]
                     res_commits[opt] = res_commits[opt] or git_res[opt]
                 if references is None:
-                    references = _build_auto_references(tmp_root, repo_root=REPO_ROOT)
+                    references, reference_producer = _build_auto_references(
+                        tmp_root,
+                        repo_root=REPO_ROOT,
+                        lean_bin=args['lean_bin'],
+                        allow_python_fallback=args['allow_python_fallback'],
+                    )
 
             data = evaluate_bundles(
                 paths,
                 references=references,
+                reference_producer=reference_producer,
                 request_commit=args['request_commit'],
                 request_commits=req_commits,
                 results_commits=res_commits,
@@ -1325,7 +1447,7 @@ def main(argv: list[str] | None = None) -> int:
                 batch_i_results_commits=bi_res_commits,
             )
             rendered = render_markdown(data)
-    except (OSError, KeyError, TypeError, ValueError, AttributeError, tarfile.TarError) as err:
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError, tarfile.TarError) as err:
         print(f'error: {err}', file=sys.stderr)
         return 2
 

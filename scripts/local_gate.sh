@@ -126,7 +126,6 @@ for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_v3*.py")
-python_suites+=("python3 -B scripts/equiv/make_speedup_table.py --check")
 python_suites+=("python3 -B -m unittest discover -s scripts/equiv -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-03-06 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/dist-tutorials-002 -p test_*.py")
@@ -777,7 +776,8 @@ else
            "lake env lean tests/lean/TileLangGemm.lean"
            "lake env lean tests/lean/TileLangGemmSupportSm90.lean"
            "lake env lean tests/lean/InterpSymbolic.lean"
-           "python3 -B scripts/eval/reuse_rate.py --check-lean")
+           "python3 -B scripts/eval/reuse_rate.py --check-lean"
+           "python3 -B scripts/equiv/make_speedup_table.py --check")
   for command in "${readers[@]}"; do
     commands+=("$command"); pooled["$command"]=lean
   done

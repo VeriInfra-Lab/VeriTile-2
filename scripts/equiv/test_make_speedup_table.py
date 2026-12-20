@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 from statistics import median
+import stat
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,7 @@ for _p in (str(SCRIPTS_DIR), str(BATCHES_DIR), str(SCRIPTS_DIR / 'equiv')):
 import make_speedup_table as mst  # noqa: E402
 import test_v3_judge as tv3  # noqa: E402
 import v3_batches as batches  # noqa: E402
+import v3_references as v3r  # noqa: E402
 
 REQ_COMMIT = 'a' * 40
 RES_COMMIT = 'b' * 40
@@ -174,6 +176,35 @@ def _make_batch_i_bundle(
     })
     (dest / 'DONE').write_text('ok\n', encoding='utf-8')
     return dest
+
+
+def _make_stub_lean_bin(dest_dir: Path, precomputed_refs_dir: Path, marker_path: Path) -> Path:
+    """Create an executable stub for `v3-interp-refs` that copies precomputed reference tensors."""
+    stub_path = dest_dir / 'stub-v3-interp-refs'
+    script = (
+        f'#!{sys.executable}\n'
+        'import json, shutil, sys\n'
+        'from pathlib import Path\n'
+        'spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))\n'
+        'digests_path = Path(sys.argv[2])\n'
+        f'src_root = Path({str(precomputed_refs_dir)!r})\n'
+        f'Path({str(marker_path)!r}).write_text("invoked\\n", encoding="utf-8")\n'
+        f'sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n'
+        'from interp import tensorfile\n'
+        'digests = {}\n'
+        'for case in spec["cases"]:\n'
+        '    for out in case["outputs"]:\n'
+        '        rel = out["relpath"]\n'
+        '        dst = Path(out["path"])\n'
+        '        dst.parent.mkdir(parents=True, exist_ok=True)\n'
+        '        shutil.copyfile(src_root / rel, dst)\n'
+        '        digests[rel] = tensorfile.read(dst).sha256()\n'
+        'digests_path.write_text(json.dumps(digests, indent=2, sort_keys=True) + "\\n", encoding="utf-8")\n'
+        'print(json.dumps({"producer": "stub", "count": len(digests), "digests": digests}))\n'
+    )
+    stub_path.write_text(script, encoding='utf-8')
+    stub_path.chmod(stub_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return stub_path
 
 
 def _build_all_synthetic_bundles(root: Path) -> dict[str, Path]:
@@ -345,9 +376,35 @@ class MakeSpeedupTableTests(unittest.TestCase):
             self.assertIn('| V3.7 | pair match only (3/3 cases) | agree (3/3 cases) |', text_with_ref)
             self.assertIn('| V3.8 | pair match only (3/3 cases) | agree (3/3 cases) |', text_with_ref)
             self.assertIn('GPU agreement remains `pair match only`', text_with_ref)
+            self.assertIn('against supplied reference directory', text_with_ref)
+            self.assertIn('Interpreter reference producer: supplied reference directory (`--references`).', text_with_ref)
+            self.assertNotIn('against `VeriTile.Interp` (`#2234`)', text_with_ref)
             self.assertIn('lake build v3-interp-refs', text_with_ref)
             self.assertIn('scripts/equiv/v3_references.py --out <refs-dir>', text_with_ref)
             self.assertIn('--references <refs-dir>', text_with_ref)
+
+            # With explicit --reference-producer lean_interp, renders VeriTile.Interp provenance.
+            out_lean_ref = root / 'with_lean_ref.md'
+            self.assertEqual(
+                mst.main([
+                    *base_argv,
+                    '--references', str(paths['references']),
+                    '--reference-producer', 'lean_interp',
+                    '--output', str(out_lean_ref),
+                ]),
+                0,
+            )
+            text_lean_ref = out_lean_ref.read_text(encoding='utf-8')
+            self.assertIn('against `VeriTile.Interp` (`#2234`)', text_lean_ref)
+            self.assertIn('Interpreter reference producer: `VeriTile.Interp` (`v3-interp-refs`', text_lean_ref)
+            self.assertIn('--reference-producer lean_interp', text_lean_ref)
+
+            # --reference-producer without --references must fail loudly (cannot spoof fallback).
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc_spoof = mst.main([*base_argv, '--reference-producer', 'lean_interp'])
+            self.assertEqual(rc_spoof, 2)
+            self.assertIn('--reference-producer requires --references', buf.getvalue())
 
             # No --allow-speedup flag exists.
             with contextlib.redirect_stderr(io.StringIO()):
@@ -462,6 +519,94 @@ class MakeSpeedupTableTests(unittest.TestCase):
             self.assertEqual(rc, 2)
             self.assertIn('missing DONE', buf.getvalue())
 
+    def test_auto_references_invokes_stub_lean_bin_and_enforces_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            precomputed_dir = root / 'precomputed_refs'
+            py_refs = v3r.build_python_crosscheck_references(REPO_ROOT, verify_batches=True)
+            v3r.write_tensor_map(precomputed_dir, py_refs)
+            marker = root / 'stub_invoked.txt'
+            stub_bin = _make_stub_lean_bin(root, precomputed_dir, marker)
+
+            # 1. Existing lean_bin invokes v3r.run_lean_interpreter and sets producer to lean_interp.
+            refs_dir, producer = mst._build_auto_references(
+                root / 'run_lean',
+                repo_root=REPO_ROOT,
+                lean_bin=stub_bin,
+            )
+            self.assertTrue(marker.is_file(), 'stub lean_bin was not executed by run_lean_interpreter')
+            self.assertEqual(producer, mst.PRODUCER_LEAN_INTERP)
+            self.assertEqual(len(list(refs_dir.rglob('*.tensor'))), 21)
+
+            # 2. Absent lean_bin refuses silent Python fallback by default.
+            missing_bin = root / 'missing-v3-interp-refs'
+            with self.assertRaisesRegex(FileNotFoundError, 'lake build v3-interp-refs'):
+                mst._build_auto_references(
+                    root / 'run_missing',
+                    repo_root=REPO_ROOT,
+                    lean_bin=missing_bin,
+                )
+
+            # 3. Explicit allow_python_fallback=True produces python_crosscheck provenance (NOT VeriTile.Interp).
+            py_dir, py_producer = mst._build_auto_references(
+                root / 'run_py',
+                repo_root=REPO_ROOT,
+                lean_bin=missing_bin,
+                allow_python_fallback=True,
+            )
+            self.assertEqual(py_producer, mst.PRODUCER_PYTHON_CROSSCHECK)
+            self.assertEqual(len(list(py_dir.rglob('*.tensor'))), 21)
+
+            # 4. Rendering python_crosscheck vs lean_interp produces distinct, honest provenance text.
+            syn_paths = _build_all_synthetic_bundles(root / 'syn')
+            lean_data = mst.evaluate_bundles(
+                {k: syn_paths[k] for k in mst.BUNDLE_OPTIONS},
+                references=syn_paths['references'],
+                reference_producer=mst.PRODUCER_LEAN_INTERP,
+                request_commit=tv3.COMMIT,
+            )
+            py_data = mst.evaluate_bundles(
+                {k: syn_paths[k] for k in mst.BUNDLE_OPTIONS},
+                references=syn_paths['references'],
+                reference_producer=mst.PRODUCER_PYTHON_CROSSCHECK,
+                request_commit=tv3.COMMIT,
+            )
+            lean_md = mst.render_markdown(lean_data)
+            py_md = mst.render_markdown(py_data)
+            self.assertNotEqual(lean_md, py_md)
+            self.assertIn('against `VeriTile.Interp` (`#2234`)', lean_md)
+            self.assertIn('Interpreter reference producer: `VeriTile.Interp` (`v3-interp-refs`', lean_md)
+            self.assertIn(
+                'against Python cross-check model (NOT `VeriTile.Interp`; build `v3-interp-refs` for Lean `VeriTile.Interp` `#2234`)',
+                py_md,
+            )
+            self.assertNotIn('against `VeriTile.Interp` (`#2234`)', py_md)
+
+            # 5. CLI checks against pinned git bundles (if present):
+            if mst.has_pinned_git_bundles(REPO_ROOT):
+                # Missing lean_bin fails loudly (exit 2) without fallback.
+                err_missing = io.StringIO()
+                with contextlib.redirect_stderr(err_missing):
+                    rc_missing = mst.main(['--lean-bin', str(missing_bin), '--check'])
+                self.assertEqual(rc_missing, 2)
+                self.assertIn('lake build v3-interp-refs', err_missing.getvalue())
+
+                # Explicit --allow-python-fallback fails --check (exit 1) against VeriTile.Interp results.md.
+                err_py = io.StringIO()
+                with contextlib.redirect_stderr(err_py):
+                    rc_py = mst.main([
+                        '--lean-bin', str(missing_bin),
+                        '--allow-python-fallback',
+                        '--check',
+                    ])
+                self.assertEqual(rc_py, 1)
+                self.assertIn('Python cross-check model', err_py.getvalue())
+
+                # Stub lean_bin passes --check (exit 0) and executes the stub binary.
+                marker.unlink()
+                self.assertEqual(mst.main(['--lean-bin', str(stub_bin), '--check']), 0)
+                self.assertTrue(marker.is_file())
+
     def test_committed_results_md_matches_manifest_and_policy(self):
         results_path = REPO_ROOT / 'bench/equiv/speedup/results.md'
         self.assertTrue(results_path.is_file(), 'bench/equiv/speedup/results.md must exist')
@@ -488,6 +633,8 @@ class MakeSpeedupTableTests(unittest.TestCase):
             '| V3.1 | pair match only (3/3 cases) | agree (3/3 cases) |',
             '| V3.7 | pair match only (3/3 cases) | agree (3/3 cases) |',
             '| V3.8 | pair match only (3/3 cases) | agree (3/3 cases) |',
+            'Interpreter reference producer: `VeriTile.Interp` (`v3-interp-refs`',
+            'against `VeriTile.Interp` (`#2234`)',
             '## Batch I GPU batches (K-L, K-S, and MoE)',
             'lake build v3-interp-refs',
             'scripts/equiv/v3_references.py',
@@ -507,15 +654,30 @@ class MakeSpeedupTableTests(unittest.TestCase):
 
         # Full end-to-end --check against the pinned raw gpu-results commits in Git.
         if mst.has_pinned_git_bundles(REPO_ROOT):
-            self.assertEqual(mst.main(['--check']), 0)
-            with tempfile.TemporaryDirectory() as tmp:
-                corrupted = Path(tmp) / 'results.md'
-                corrupted.write_text(text.replace('0.06314', '0.99999', 1), encoding='utf-8')
+            lean_bin = REPO_ROOT / '.lake/build/bin/v3-interp-refs'
+            if lean_bin.is_file():
+                self.assertEqual(mst.main(['--check']), 0)
+                with tempfile.TemporaryDirectory() as tmp:
+                    corrupted = Path(tmp) / 'results.md'
+                    corrupted.write_text(text.replace('0.06314', '0.99999', 1), encoding='utf-8')
+                    buf = io.StringIO()
+                    with contextlib.redirect_stderr(buf):
+                        rc_bad = mst.main(['--check', str(corrupted)])
+                    self.assertEqual(rc_bad, 1)
+                    self.assertIn('-| [V3.1]', buf.getvalue())
+            else:
+                # Cold --no-lean lane: default --check must refuse silent Python fallback.
                 buf = io.StringIO()
                 with contextlib.redirect_stderr(buf):
-                    rc_bad = mst.main(['--check', str(corrupted)])
-                self.assertEqual(rc_bad, 1)
-                self.assertIn('-| [V3.1]', buf.getvalue())
+                    rc_no_bin = mst.main(['--check'])
+                self.assertEqual(rc_no_bin, 2)
+                self.assertIn('lake build v3-interp-refs', buf.getvalue())
+                # Explicit --allow-python-fallback must fail producer comparison against VeriTile.Interp results.md.
+                buf_py = io.StringIO()
+                with contextlib.redirect_stderr(buf_py):
+                    rc_py = mst.main(['--allow-python-fallback', '--check'])
+                self.assertEqual(rc_py, 1)
+                self.assertIn('Python cross-check model', buf_py.getvalue())
 
 
 if __name__ == '__main__':
