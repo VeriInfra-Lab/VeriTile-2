@@ -1267,3 +1267,7 @@ globs = ["bench.tilelang.moe.moe_reduce_ar.+"]
 [[lean_lib]]
 name = "EquivMoeReduceAR"
 globs = ["bench.equiv.moe_reduce_ar.+"]
+
+[[lean_lib]]
+name = "NanoGPTEquivBatch1"
+globs = ["bench.nanogpt.equiv.Batch1", "bench.nanogpt.equiv.Batch1.+", "bench.nanogpt.equiv.Batch1Check"]
