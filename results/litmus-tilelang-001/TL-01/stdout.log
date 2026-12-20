@@ -1,0 +1,2 @@
+2026-12-21 04:55:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `tl01_ws_mbarrier_tma` with `out_idx=None`
+2026-12-21 04:56:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `tl01_ws_mbarrier_tma`

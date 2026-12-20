@@ -1,0 +1,2 @@
+2026-12-21 04:56:32  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `tl09_plain_rmw_cross_cta` with `out_idx=None`
+2026-12-21 04:56:33  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `tl09_plain_rmw_cross_cta`

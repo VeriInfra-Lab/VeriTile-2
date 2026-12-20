@@ -1,0 +1,22 @@
+{
+  "batch_id": "litmus-tilelang-001",
+  "env_mismatch": [],
+  "finished": "2026-12-20T20:56:38Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "152167a1681cdfafe4b7fe73bbbfbd5abb14a69f",
+  "started": "2026-12-20T20:55:57Z",
+  "tests": {
+    "TL-01": "ok",
+    "TL-02": "ok",
+    "TL-03": "ok",
+    "TL-04": "ok",
+    "TL-05": "ok",
+    "TL-06": "ok",
+    "TL-07": "ok",
+    "TL-08": "ok",
+    "TL-09": "ok",
+    "TL-10": "ok"
+  }
+}
