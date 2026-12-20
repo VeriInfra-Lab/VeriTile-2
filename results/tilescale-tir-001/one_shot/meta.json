@@ -1,0 +1,16 @@
+{
+  "exit_code": 1,
+  "inputs": {},
+  "outputs": {},
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "runtime_error",
+  "wall_time_s": 3.972
+}

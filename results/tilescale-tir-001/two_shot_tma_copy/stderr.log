@@ -1,0 +1,31 @@
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/run.py", line 268, in child
+    call_entry(test, root, entry, inputs, work / kind)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/scripts/tilelang/check_dl74.py", line 149, in run
+    record = dict(info, structure=observe(prim, tilelang.tvm.tirx))
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/scripts/tilelang/check_dl74.py", line 117, in observe
+    tir.stmt_functor.post_order_visit(prim.body, visit)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/tvm/python/tvm/tirx/stmt_functor.py", line 59, in post_order_visit
+    return _ffi_api.PostOrderVisit(stmt, fvisit)  # type: ignore
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "python/tvm_ffi/cython/function.pxi", line 968, in tvm_ffi.core.Function.__call__
+  File "<unknown>", line 0, in tvm::tirx::PostOrderVisit(tvm::ffi::ObjectRef const&, std::function<void (tvm::ffi::ObjectRef const&)>)
+  File "<unknown>", line 0, in non-virtual thunk to tvm::tirx::IRApplyVisit::VisitStmt(tvm::tirx::Stmt const&)
+  File "<unknown>", line 0, in non-virtual thunk to tvm::tirx::IRApplyVisit::VisitStmt(tvm::tirx::Stmt const&)
+  File "<unknown>", line 0, in non-virtual thunk to tvm::tirx::IRApplyVisit::VisitStmt(tvm::tirx::Stmt const&)
+  [Previous line repeated 5 more times]
+  File "<unknown>", line 0, in tvm::tirx::StmtVisitor::VisitStmt_(tvm::tirx::SeqStmtNode const*)
+  File "<unknown>", line 0, in non-virtual thunk to tvm::tirx::IRApplyVisit::VisitStmt(tvm::tirx::Stmt const&)
+  File "<unknown>", line 0, in non-virtual thunk to tvm::tirx::IRApplyVisit::VisitExpr(tvm::PrimExpr const&)
+  File "<unknown>", line 0, in tvm::tirx::ExprVisitor::VisitExpr_(tvm::tirx::CallNode const*)
+  File "<unknown>", line 0, in TVMFFIPyCallback(void*, TVMFFIAny const*, int, TVMFFIAny*)
+  File "<unknown>", line 0, in TVMFFICyErrorSetRaisedFromPyError(_object*)
+  File "<repo>/scripts/tilelang/check_dl74.py", line 104, in visit
+    count = {"fill": 1, "copy": 2, "gemm": 3, "reduce": 2, "multimem": 2, "tma_copy": 2}[kind]
+    
+KeyError: "'region'"
