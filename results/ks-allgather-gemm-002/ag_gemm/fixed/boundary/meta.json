@@ -1,0 +1,125 @@
+{
+  "distinct": {
+    "rank0/output": {
+      "38fff81a240911358f9ae23d82ee60da6a1baea4f1e1c7a61b94279eba88237f": 5
+    },
+    "rank0/topology": {
+      "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb": 5
+    },
+    "rank1/output": {
+      "b37bcec9eb2d2d6728e347bc4bdaae5405ce515d749e002362a1da941e92f31a": 5
+    },
+    "rank1/topology": {
+      "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010": 5
+    }
+  },
+  "inputs": {
+    "A": {
+      "expected_sha256": "b68416e1c999e07c9bca1eec47ebad4bde3a6167ac340e86a381b95ea6321414",
+      "match": true,
+      "sha256": "b68416e1c999e07c9bca1eec47ebad4bde3a6167ac340e86a381b95ea6321414"
+    },
+    "B": {
+      "expected_sha256": "be209c9c97f7323a12ad9246fdb06a6859b5ed43d53761a75320fa0eaf40e629",
+      "match": true,
+      "sha256": "be209c9c97f7323a12ad9246fdb06a6859b5ed43d53761a75320fa0eaf40e629"
+    }
+  },
+  "launcher": "tilescale",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 5,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/output": "38fff81a240911358f9ae23d82ee60da6a1baea4f1e1c7a61b94279eba88237f",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/output": "b37bcec9eb2d2d6728e347bc4bdaae5405ce515d749e002362a1da941e92f31a",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 16.695
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/output": "38fff81a240911358f9ae23d82ee60da6a1baea4f1e1c7a61b94279eba88237f",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/output": "b37bcec9eb2d2d6728e347bc4bdaae5405ce515d749e002362a1da941e92f31a",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.532
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/output": "38fff81a240911358f9ae23d82ee60da6a1baea4f1e1c7a61b94279eba88237f",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/output": "b37bcec9eb2d2d6728e347bc4bdaae5405ce515d749e002362a1da941e92f31a",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.481
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/output": "38fff81a240911358f9ae23d82ee60da6a1baea4f1e1c7a61b94279eba88237f",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/output": "b37bcec9eb2d2d6728e347bc4bdaae5405ce515d749e002362a1da941e92f31a",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.782
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/output": "38fff81a240911358f9ae23d82ee60da6a1baea4f1e1c7a61b94279eba88237f",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/output": "b37bcec9eb2d2d6728e347bc4bdaae5405ce515d749e002362a1da941e92f31a",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 8.681
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 51.171
+}

@@ -1,0 +1,17 @@
+{
+  "batch_id": "ks-allgather-gemm-002",
+  "env_mismatch": [],
+  "finished": "2026-12-20T06:37:31Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "26a5ec9a37f30f1107d521c49575174cadafba08",
+  "started": "2026-12-20T06:33:28Z",
+  "tests": {
+    "ag_gemm/fixed/boundary": "ok",
+    "ag_gemm/fixed/exact": "ok",
+    "ag_gemm/fixed/normal": "ok",
+    "ag_gemm/original/boundary": "ok",
+    "ag_gemm/original/exact": "ok"
+  }
+}
