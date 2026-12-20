@@ -9,9 +9,11 @@ live whole-tree gate; `--check` verifies `EvaluationTables.md` byte-for-byte
 against the immutable snapshot commit recorded in its header so unrelated
 commits on `main` never turn checks red.
 
-Metrics not prospectively recorded in repository state (wall-clock Lean check
-time, peak RSS memory, and human authoring/review hours) are explicitly reported
-as `not recorded in repository state` and are never estimated or reconstructed.
+Metrics are either computed directly from tracked repository files or read from
+prospectively recorded JSON logs (`experiments/eval/check_cost.json` and
+`experiments/eval/human_hours.json`). Historical metrics that were not logged
+prospectively are reported explicitly as unrecorded and are never estimated or
+reconstructed post hoc.
 
 Usage:
   python3 -B scripts/eval/cost_stats.py --write --snapshot-commit REV [--output PATH] [--root PATH]
@@ -23,10 +25,12 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import csv
+from datetime import date
 import difflib
 import json
 from pathlib import Path
 import re
+import statistics
 import subprocess
 import sys
 import tarfile
@@ -71,6 +75,21 @@ LEAN_AREA_ORDER = (
 )
 
 PROSPECTIVE_TIMING_PATH = Path("experiments/eval/check_cost.json")
+PROSPECTIVE_HUMAN_HOURS_PATH = Path("experiments/eval/human_hours.json")
+
+_FORBIDDEN_PROSPECTIVE_TOKENS = (
+    "/" + "home/",
+    "/" + "Users/",
+    "/" + "mnt/",
+    "/" + "dev/" + "shm/",
+    "/" + "tmp/",
+    "local" + "host",
+    "@",
+)
+_FORBIDDEN_ENV_KEYS = frozenset(
+    {"hostname", "host", "node", "user", "username", "cwd", "root", "path"}
+)
+_ISO_DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:$|[T ])")
 
 
 def _cells(line: str) -> list[str]:
@@ -829,14 +848,366 @@ def export_git_snapshot(repo_root: Path, rev: str, dest: Path) -> str:
     return short_sha
 
 
-def collect_prospective_status(root: Path, reuse_data: dict) -> list[dict]:
-    """Report prospective evaluation metrics honestly without reconstruction."""
-    timing_file = root / PROSPECTIVE_TIMING_PATH
-    timing_status = (
-        f"recorded in `{PROSPECTIVE_TIMING_PATH.as_posix()}`"
-        if timing_file.is_file()
-        else "not recorded in repository state"
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_no_local_leaks(obj: object, *, context: str) -> None:
+    """Reject local paths, hostnames, emails, or user identifiers inside JSON values."""
+    if isinstance(obj, str):
+        for token in _FORBIDDEN_PROSPECTIVE_TOKENS:
+            if token in obj:
+                raise ValueError(f"{context}: forbidden local token {token!r} in {obj!r}")
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            _check_no_local_leaks(item, context=f"{context}[{idx}]")
+    elif isinstance(obj, dict):
+        for key, value in obj.items():
+            _check_no_local_leaks(value, context=f"{context}.{key}")
+
+
+def collect_check_cost(
+    root: Path, check_cost_path: Path | None = None
+) -> dict:
+    """Parse and strictly validate prospective Lean check-time and peak-RSS records."""
+    path = check_cost_path if check_cost_path is not None else (root / PROSPECTIVE_TIMING_PATH)
+    rel_display = PROSPECTIVE_TIMING_PATH.as_posix()
+    if not path.is_file():
+        return {"present": False, "path": rel_display}
+
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{rel_display}: top-level JSON value must be an object")
+    _check_no_local_leaks(raw, context=rel_display)
+
+    if raw.get("schema_version") != 1:
+        raise ValueError(f"{rel_display}: unsupported schema_version {raw.get('schema_version')!r}")
+    if raw.get("recording_policy") != "prospective_measured":
+        raise ValueError(
+            f"{rel_display}: recording_policy must be 'prospective_measured', "
+            f"got {raw.get('recording_policy')!r}"
+        )
+
+    for key in ("recorded_utc", "commit", "lean_version", "measurement_method"):
+        val = raw.get(key)
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"{rel_display}: missing or empty string field {key!r}")
+
+    dirty = raw.get("dirty", False)
+    if not isinstance(dirty, bool):
+        raise ValueError(f"{rel_display}: 'dirty' must be a boolean, got {dirty!r}")
+
+    env = raw.get("environment")
+    if not isinstance(env, dict):
+        raise ValueError(f"{rel_display}: 'environment' must be an object")
+    bad_env_keys = sorted(k for k in env if str(k).lower() in _FORBIDDEN_ENV_KEYS)
+    if bad_env_keys:
+        raise ValueError(f"{rel_display}: forbidden environment keys {bad_env_keys}")
+    if not isinstance(env.get("os"), str) or not env["os"].strip():
+        raise ValueError(f"{rel_display}: environment.os must be a non-empty string")
+    if not isinstance(env.get("arch"), str) or not env["arch"].strip():
+        raise ValueError(f"{rel_display}: environment.arch must be a non-empty string")
+    if not isinstance(env.get("cpu_model"), str) or not env["cpu_model"].strip():
+        raise ValueError(f"{rel_display}: environment.cpu_model must be a non-empty string")
+    if not _is_int(env.get("cpu_count")) or env["cpu_count"] <= 0:
+        raise ValueError(f"{rel_display}: environment.cpu_count must be a positive integer")
+    mem_total_gib = env.get("mem_total_gib")
+    if not _is_number(mem_total_gib) or float(mem_total_gib) <= 0:
+        raise ValueError(
+            f"{rel_display}: environment.mem_total_gib must be a positive number, got {mem_total_gib!r}"
+        )
+    threads = env.get("lean_num_threads")
+    if threads is not None and (not _is_int(threads) or threads <= 0):
+        raise ValueError(f"{rel_display}: environment.lean_num_threads must be positive or null")
+    load_start = env.get("load_avg_1m_start")
+    if load_start is not None and (not _is_number(load_start) or load_start < 0):
+        raise ValueError(f"{rel_display}: environment.load_avg_1m_start must be non-negative or null")
+
+    raw_targets = raw.get("targets")
+    if not isinstance(raw_targets, list) or not raw_targets:
+        raise ValueError(f"{rel_display}: 'targets' must be a non-empty list")
+
+    targets: list[dict] = []
+    for idx, item in enumerate(raw_targets):
+        ctx = f"{rel_display}: targets[{idx}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{ctx} must be an object")
+        for s_key in ("area", "label", "path", "command"):
+            val = item.get(s_key)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"{ctx} missing or empty string field {s_key!r}")
+        t_path = item["path"]
+        if t_path.startswith("/") or ".." in Path(t_path).parts:
+            raise ValueError(f"{ctx} path must be repo-relative: {t_path!r}")
+
+        for n_key in ("wall_s", "user_s", "sys_s"):
+            val = item.get(n_key)
+            if not _is_number(val) or float(val) < 0:
+                raise ValueError(f"{ctx} {n_key} must be a non-negative number, got {val!r}")
+
+        max_rss_kib = item.get("max_rss_kib")
+        if not _is_int(max_rss_kib) or max_rss_kib <= 0:
+            raise ValueError(f"{ctx} max_rss_kib must be a positive integer, got {max_rss_kib!r}")
+        max_rss_mib = item.get("max_rss_mib")
+        if not _is_number(max_rss_mib) or float(max_rss_mib) <= 0:
+            raise ValueError(f"{ctx} max_rss_mib must be a positive number, got {max_rss_mib!r}")
+        expected_mib = round(max_rss_kib / 1024.0, 1)
+        if abs(float(max_rss_mib) - expected_mib) > 0.15:
+            raise ValueError(
+                f"{ctx} max_rss_mib ({max_rss_mib}) disagrees with max_rss_kib ({max_rss_kib} -> {expected_mib})"
+            )
+
+        exit_code = item.get("exit_code")
+        if not _is_int(exit_code) or exit_code != 0:
+            raise ValueError(f"{ctx} exit_code must be 0, got {exit_code!r}")
+
+        targets.append(
+            {
+                "area": item["area"],
+                "label": item["label"],
+                "path": t_path,
+                "command": item["command"],
+                "wall_s": float(item["wall_s"]),
+                "user_s": float(item["user_s"]),
+                "sys_s": float(item["sys_s"]),
+                "max_rss_kib": max_rss_kib,
+                "max_rss_mib": float(max_rss_mib),
+                "exit_code": 0,
+            }
+        )
+
+    raw_summary = raw.get("summary")
+    if not isinstance(raw_summary, dict):
+        raise ValueError(f"{rel_display}: 'summary' must be an object")
+
+    walls = [t["wall_s"] for t in targets]
+    rss_mibs = [t["max_rss_mib"] for t in targets]
+    expected_summary = {
+        "target_count": len(targets),
+        "total_wall_s": round(sum(walls), 3),
+        "median_wall_s": round(statistics.median(walls), 3),
+        "max_wall_s": round(max(walls), 3),
+        "max_rss_mib": round(max(rss_mibs), 1),
+        "median_rss_mib": round(statistics.median(rss_mibs), 1),
+    }
+    if raw_summary.get("target_count") != expected_summary["target_count"]:
+        raise ValueError(
+            f"{rel_display}: summary.target_count={raw_summary.get('target_count')!r} "
+            f"!= {expected_summary['target_count']}"
+        )
+    for key in ("total_wall_s", "median_wall_s", "max_wall_s", "max_rss_mib", "median_rss_mib"):
+        val = raw_summary.get(key)
+        if not _is_number(val) or float(val) < 0:
+            raise ValueError(f"{rel_display}: summary.{key} must be a non-negative number")
+        tol = 0.01 if key.endswith("_s") else 0.15
+        if abs(float(val) - expected_summary[key]) > tol:
+            raise ValueError(
+                f"{rel_display}: summary.{key}={val} disagrees with recomputed {expected_summary[key]}"
+            )
+
+    total_cpu_s = round(sum(t["user_s"] + t["sys_s"] for t in targets), 2)
+    return {
+        "present": True,
+        "path": rel_display,
+        "schema_version": 1,
+        "recording_policy": raw["recording_policy"],
+        "recorded_utc": raw["recorded_utc"],
+        "commit": raw["commit"],
+        "dirty": dirty,
+        "lean_version": raw["lean_version"],
+        "measurement_method": raw["measurement_method"],
+        "environment": {
+            "os": env["os"],
+            "arch": env["arch"],
+            "cpu_model": env["cpu_model"],
+            "cpu_count": env["cpu_count"],
+            "mem_total_gib": float(mem_total_gib),
+            "lean_num_threads": threads,
+            "load_avg_1m_start": load_start,
+        },
+        "targets": targets,
+        "summary": {
+            **expected_summary,
+            "total_cpu_s": total_cpu_s,
+        },
+    }
+
+
+def collect_human_hours(
+    root: Path, human_hours_path: Path | None = None
+) -> dict:
+    """Parse and strictly validate the prospective human-hours log."""
+    path = (
+        human_hours_path
+        if human_hours_path is not None
+        else (root / PROSPECTIVE_HUMAN_HOURS_PATH)
     )
+    rel_display = PROSPECTIVE_HUMAN_HOURS_PATH.as_posix()
+    if not path.is_file():
+        return {"present": False, "path": rel_display}
+
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{rel_display}: top-level JSON value must be an object")
+    _check_no_local_leaks(raw, context=rel_display)
+
+    if raw.get("schema_version") != 1:
+        raise ValueError(f"{rel_display}: unsupported schema_version {raw.get('schema_version')!r}")
+    if raw.get("recording_policy") != "prospective_only_no_posthoc_reconstruction":
+        raise ValueError(
+            f"{rel_display}: recording_policy must be "
+            f"'prospective_only_no_posthoc_reconstruction', got {raw.get('recording_policy')!r}"
+        )
+    for key in ("historical_pre_log_status", "log_started_utc"):
+        val = raw.get(key)
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"{rel_display}: missing or empty string field {key!r}")
+    if not _ISO_DATE_PREFIX_RE.match(raw["log_started_utc"]):
+        raise ValueError(
+            f"{rel_display}: log_started_utc must start with YYYY-MM-DD, "
+            f"got {raw['log_started_utc']!r}"
+        )
+    try:
+        log_start_date = date.fromisoformat(raw["log_started_utc"][:10])
+    except ValueError as exc:
+        raise ValueError(
+            f"{rel_display}: invalid log_started_utc calendar date {raw['log_started_utc']!r}"
+        ) from exc
+
+    raw_entries = raw.get("entries")
+    if not isinstance(raw_entries, list):
+        raise ValueError(f"{rel_display}: 'entries' must be a list")
+
+    entries: list[dict] = []
+    by_activity: dict[str, float] = {}
+    for idx, item in enumerate(raw_entries):
+        ctx = f"{rel_display}: entries[{idx}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{ctx} must be an object")
+        for s_key in ("date_utc", "ticket_or_pr", "participant", "activity"):
+            val = item.get(s_key)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"{ctx} missing or empty string field {s_key!r}")
+        if not _ISO_DATE_PREFIX_RE.match(item["date_utc"]):
+            raise ValueError(f"{ctx} date_utc must start with YYYY-MM-DD, got {item['date_utc']!r}")
+        try:
+            entry_date = date.fromisoformat(item["date_utc"][:10])
+        except ValueError as exc:
+            raise ValueError(
+                f"{ctx} invalid date_utc calendar date {item['date_utc']!r}"
+            ) from exc
+        if entry_date < log_start_date:
+            raise ValueError(
+                f"{ctx} date_utc {item['date_utc']!r} is earlier than log_started_utc "
+                f"date {log_start_date.isoformat()!r} (prospective-only log rejects backdated entries)"
+            )
+        notes = item.get("notes")
+        if not isinstance(notes, str):
+            raise ValueError(f"{ctx} missing string field 'notes'")
+        hours = item.get("hours")
+        if not _is_number(hours) or float(hours) < 0:
+            raise ValueError(f"{ctx} hours must be a non-negative number, got {hours!r}")
+        h_val = round(float(hours), 2)
+        entries.append(
+            {
+                "date_utc": item["date_utc"],
+                "ticket_or_pr": item["ticket_or_pr"],
+                "participant": item["participant"],
+                "activity": item["activity"],
+                "hours": h_val,
+                "notes": notes,
+            }
+        )
+        by_activity[item["activity"]] = round(
+            by_activity.get(item["activity"], 0.0) + h_val, 2
+        )
+
+    return {
+        "present": True,
+        "path": rel_display,
+        "schema_version": 1,
+        "recording_policy": raw["recording_policy"],
+        "historical_pre_log_status": raw["historical_pre_log_status"],
+        "log_started_utc": raw["log_started_utc"],
+        "entry_count": len(entries),
+        "total_hours": round(sum(e["hours"] for e in entries), 2),
+        "hours_by_activity": dict(sorted(by_activity.items())),
+        "entries": entries,
+    }
+
+
+def collect_prospective_status(
+    root: Path,
+    reuse_data: dict,
+    check_cost: dict | None = None,
+    human_hours: dict | None = None,
+) -> list[dict]:
+    """Report prospective evaluation metrics honestly without reconstruction."""
+    if check_cost is None:
+        check_cost = collect_check_cost(root)
+    if human_hours is None:
+        human_hours = collect_human_hours(root)
+
+    if check_cost["present"]:
+        s = check_cost["summary"]
+        wall_status = (
+            f"prospectively recorded in `{PROSPECTIVE_TIMING_PATH.as_posix()}` "
+            f"(commit `{check_cost['commit']}`, {_fmt_int(s['target_count'])} targets; "
+            f"total {s['total_wall_s']:.2f} s, median {s['median_wall_s']:.2f} s, "
+            f"max {s['max_wall_s']:.2f} s)"
+        )
+        wall_policy = (
+            "Measured prospectively via `/usr/bin/time -v lake env lean <path>` over "
+            "prebuilt `.olean` dependencies (`scripts/eval/measure_check_cost.py`); "
+            "not a cold full-repo build."
+        )
+        rss_status = (
+            f"prospectively recorded in `{PROSPECTIVE_TIMING_PATH.as_posix()}` "
+            f"(commit `{check_cost['commit']}`, {_fmt_int(s['target_count'])} targets; "
+            f"median {s['median_rss_mib']:,.1f} MiB, max {s['max_rss_mib']:,.1f} MiB)"
+        )
+        rss_policy = (
+            "Measured prospectively via GNU `/usr/bin/time -v` Maximum resident set "
+            "size (KiB) per isolated `lake env lean` process; never estimated or reconstructed."
+        )
+    else:
+        wall_status = "not recorded in repository state"
+        wall_policy = (
+            "Prospective recording only; never estimated or reconstructed from ad-hoc builds."
+        )
+        rss_status = "not recorded in repository state"
+        rss_policy = "Prospective recording only; never estimated or reconstructed."
+
+    if human_hours["present"]:
+        if human_hours["entry_count"] == 0:
+            hours_status = (
+                f"prospective log initialized in `{PROSPECTIVE_HUMAN_HOURS_PATH.as_posix()}` "
+                f"(0 prospective entries since `{human_hours['log_started_utc']}`; "
+                "historical pre-log effort unrecorded)"
+            )
+        else:
+            hours_status = (
+                f"prospective log active in `{PROSPECTIVE_HUMAN_HOURS_PATH.as_posix()}` "
+                f"({_fmt_int(human_hours['entry_count'])} prospective entries, "
+                f"{human_hours['total_hours']:.2f} h since `{human_hours['log_started_utc']}`; "
+                "historical pre-log effort unrecorded)"
+            )
+        hours_policy = (
+            "Prospective log (`experiments/eval/human_hours.json`); historical pre-log "
+            "effort was not logged prospectively and is never reconstructed post hoc "
+            "(see [MLSys2027Plan.md](../MLSys2027Plan.md))."
+        )
+    else:
+        hours_status = "not recorded in repository state"
+        hours_policy = (
+            "Historical effort was not logged prospectively and is never reconstructed "
+            "post hoc (see [MLSys2027Plan.md](../MLSys2027Plan.md))."
+        )
+
     pr2312 = reuse_data["pr2312_softmax"]
     if pr2312["present"]:
         pr2312_status = (
@@ -862,18 +1233,18 @@ def collect_prospective_status(root: Path, reuse_data: dict) -> list[dict]:
     return [
         {
             "metric": "Lean verification wall-clock check time (per target / kernel)",
-            "status": timing_status,
-            "policy": "Prospective recording only; never estimated or reconstructed from ad-hoc builds.",
+            "status": wall_status,
+            "policy": wall_policy,
         },
         {
             "metric": "Lean checker peak RSS memory (per target / kernel)",
-            "status": timing_status,
-            "policy": "Prospective recording only; never estimated or reconstructed.",
+            "status": rss_status,
+            "policy": rss_policy,
         },
         {
             "metric": "Human proof-authoring and review hours",
-            "status": "not recorded in repository state",
-            "policy": "Historical effort was not logged prospectively and is never reconstructed post hoc (see [MLSys2027Plan.md](../MLSys2027Plan.md)).",
+            "status": hours_status,
+            "policy": hours_policy,
         },
         {
             "metric": f"PR #2312 Softmax cross-frontend reuse (`{pr2312['reuse_file']}`)",
@@ -887,6 +1258,8 @@ def collect_all(
     root: Path = ROOT,
     snapshot_commit: str | None = None,
     reuse_output_path: Path | None = None,
+    check_cost_path: Path | None = None,
+    human_hours_path: Path | None = None,
 ) -> dict:
     """Collect all repository evaluation tables into one deterministic dict."""
     module_index = reuse_rate.build_module_index(root)
@@ -894,6 +1267,8 @@ def collect_all(
     reuse_data = reuse_rate.collect_reuse(
         root, module_index=module_index, reuse_output_path=reuse_output_path
     )
+    check_cost = collect_check_cost(root, check_cost_path=check_cost_path)
+    human_hours = collect_human_hours(root, human_hours_path=human_hours_path)
     return {
         "snapshot_commit": snapshot_commit,
         "coverage": collect_target_ledger(root),
@@ -902,32 +1277,52 @@ def collect_all(
         "reuse": reuse_data,
         "lean_census": collect_lean_census(metrics),
         "trust_base": collect_trust_base(root),
-        "prospective": collect_prospective_status(root, reuse_data),
+        "check_cost": check_cost,
+        "human_hours": human_hours,
+        "prospective": collect_prospective_status(
+            root, reuse_data, check_cost=check_cost, human_hours=human_hours
+        ),
     }
+
+
+def _resolve_prospective_artifact(
+    snap_root: Path, repo_root: Path, rel_path: Path, override: Path | None
+) -> Path:
+    if override is not None:
+        return override
+    in_snap = snap_root / rel_path
+    return in_snap if in_snap.is_file() else (repo_root / rel_path)
 
 
 def collect_snapshot(
     repo_root: Path,
     rev: str,
     reuse_output_path: Path | None = None,
+    check_cost_path: Path | None = None,
+    human_hours_path: Path | None = None,
 ) -> dict:
     """Export `rev` via `git archive` and collect metrics strictly from that snapshot."""
     with tempfile.TemporaryDirectory(prefix="veritile-eval-snapshot-") as tmp:
         snap_root = Path(tmp)
         short_sha = export_git_snapshot(repo_root, rev, snap_root)
-        if reuse_output_path is not None:
-            resolved_reuse_out = reuse_output_path
-        else:
-            in_snap = snap_root / reuse_rate.REUSE_LEAN_OUTPUT_PATH
-            resolved_reuse_out = (
-                in_snap
-                if in_snap.is_file()
-                else (repo_root / reuse_rate.REUSE_LEAN_OUTPUT_PATH)
-            )
+        resolved_reuse_out = _resolve_prospective_artifact(
+            snap_root,
+            repo_root,
+            Path(reuse_rate.REUSE_LEAN_OUTPUT_PATH),
+            reuse_output_path,
+        )
+        resolved_check_cost = _resolve_prospective_artifact(
+            snap_root, repo_root, PROSPECTIVE_TIMING_PATH, check_cost_path
+        )
+        resolved_human_hours = _resolve_prospective_artifact(
+            snap_root, repo_root, PROSPECTIVE_HUMAN_HOURS_PATH, human_hours_path
+        )
         return collect_all(
             snap_root,
             snapshot_commit=short_sha,
             reuse_output_path=resolved_reuse_out,
+            check_cost_path=resolved_check_cost,
+            human_hours_path=resolved_human_hours,
         )
 
 
@@ -939,6 +1334,8 @@ def render_markdown(data: dict) -> str:
     reu = data["reuse"]
     cen = data["lean_census"]
     trb = data["trust_base"]
+    cc = data.get("check_cost", {"present": False, "path": PROSPECTIVE_TIMING_PATH.as_posix()})
+    hh = data.get("human_hours", {"present": False, "path": PROSPECTIVE_HUMAN_HOURS_PATH.as_posix()})
     pro = data["prospective"]
 
     snap = data.get("snapshot_commit")
@@ -972,8 +1369,9 @@ def render_markdown(data: dict) -> str:
         "byte-for-byte against the recorded snapshot commit by "
         "[`scripts/eval/test_stats.py`](../../scripts/eval/test_stats.py) and "
         "`python3 -B scripts/eval/cost_stats.py --check`. "
-        "No number in this document is hand-typed; metrics not prospectively recorded "
-        "in the repository are explicitly marked `not recorded in repository state`.",
+        "No number in this document is hand-typed; prospective check-cost measurements "
+        "and human-hours logs are read from tracked JSON artifacts, and unrecorded "
+        "historical metrics are never estimated or reconstructed.",
         "",
         snap_line,
         "",
@@ -1378,11 +1776,11 @@ def render_markdown(data: dict) -> str:
             )
             + " |",
             "",
-            "## 7. Prospective Recording Boundaries (Unrecorded Metrics)",
+            "## 7. Prospective Check Time, Peak Memory, and Human Hours",
             "",
-            "Per project evaluation policy, metrics that are not prospectively recorded "
-            "in tracked repository artifacts are reported honestly below and are never "
-            "estimated or reconstructed after the fact.",
+            "Per project evaluation policy, verification cost and effort metrics are "
+            "recorded prospectively in tracked JSON artifacts and are never estimated "
+            "or reconstructed post hoc.",
             "",
             "| Metric | Repository status | Recording boundary |",
             "| --- | --- | --- |",
@@ -1390,6 +1788,89 @@ def render_markdown(data: dict) -> str:
     )
     for item in pro:
         out.append(f"| {item['metric']} | {item['status']} | {item['policy']} |")
+
+    if cc.get("present"):
+        env = cc["environment"]
+        s = cc["summary"]
+        threads_str = (
+            f"`LEAN_NUM_THREADS={env['lean_num_threads']}`"
+            if env.get("lean_num_threads") is not None
+            else "`LEAN_NUM_THREADS` default"
+        )
+        load_str = (
+            f"1m load {env['load_avg_1m_start']:.2f} at start"
+            if env.get("load_avg_1m_start") is not None
+            else "1m load unrecorded"
+        )
+        dirty_suffix = " (dirty working tree)" if cc.get("dirty") else ""
+        out.extend(
+            [
+                "",
+                "### 7a. Lean Verification Check Time and Peak RSS Memory",
+                "",
+                f"Prospectively measured from [`{cc['path']}`](../../{cc['path']}) by "
+                "[`scripts/eval/measure_check_cost.py`](../../scripts/eval/measure_check_cost.py) "
+                f"at commit `{cc['commit']}`{dirty_suffix} on `{cc['recorded_utc']}` "
+                f"(`{cc['lean_version']}`; {env['os']} {env['arch']}, "
+                f"{env['cpu_model']}, {_fmt_int(env['cpu_count'])} CPUs, "
+                f"{env['mem_total_gib']:.1f} GiB RAM, {threads_str}, {load_str}).",
+                "",
+                "| Area | Target | Module | Wall time (s) | User + Sys (s) | Peak RSS (MiB) |",
+                "| --- | --- | --- | ---: | ---: | ---: |",
+            ]
+        )
+        for t in cc["targets"]:
+            cpu_s = t["user_s"] + t["sys_s"]
+            out.append(
+                f"| `{t['area']}` | {t['label']} | `{t['path']}` "
+                f"| {t['wall_s']:.2f} | {cpu_s:.2f} | {t['max_rss_mib']:,.1f} |"
+            )
+        out.extend(
+            [
+                f"| **Summary ({_fmt_int(s['target_count'])} targets)** | total / median / max | — "
+                f"| **{s['total_wall_s']:.2f} / {s['median_wall_s']:.2f} / {s['max_wall_s']:.2f}** "
+                f"| **{s['total_cpu_s']:.2f}** "
+                f"| **median {s['median_rss_mib']:,.1f} / max {s['max_rss_mib']:,.1f}** |",
+                "",
+                f"Measurement method: {cc['measurement_method']}",
+            ]
+        )
+
+    if hh.get("present"):
+        out.extend(
+            [
+                "",
+                "### 7b. Prospective Human-Hours Log",
+                "",
+                f"Parsed from [`{hh['path']}`](../../{hh['path']}) "
+                f"(prospective log started `{hh['log_started_utc']}`). "
+                f"Historical pre-log status: {hh['historical_pre_log_status']}. "
+                "Entry schema: `date_utc`, `ticket_or_pr`, `participant`, `activity`, `hours`, `notes`.",
+                "",
+            ]
+        )
+        if hh["entry_count"] == 0:
+            out.append(
+                f"Prospective entries logged since `{hh['log_started_utc']}`: **0** "
+                "(total: `0.00` hours). Historical pre-log authoring and review effort "
+                "remains unrecorded and is never reconstructed post hoc."
+            )
+        else:
+            out.extend(
+                [
+                    "| Date (UTC) | Ticket / PR | Participant | Activity | Hours | Notes |",
+                    "| --- | --- | --- | --- | ---: | --- |",
+                ]
+            )
+            for entry in hh["entries"]:
+                out.append(
+                    f"| `{entry['date_utc']}` | {entry['ticket_or_pr']} | {entry['participant']} "
+                    f"| `{entry['activity']}` | {entry['hours']:.2f} | {entry['notes']} |"
+                )
+            out.append(
+                f"| **Total ({_fmt_int(hh['entry_count'])} entries)** | — | — | — "
+                f"| **{hh['total_hours']:.2f}** | — |"
+            )
 
     out.extend(
         [
@@ -1403,6 +1884,8 @@ def render_markdown(data: dict) -> str:
             "python3 -B scripts/eval/cost_stats.py --check",
             "python3 -B scripts/eval/reuse_rate.py --check-lean",
             "python3 -B -m unittest discover -s scripts/eval -t . -p test_*.py",
+            "# Optional: re-measure single-file Lean check times and peak RSS prospectively:",
+            "python3 -B scripts/eval/measure_check_cost.py --write",
             "```",
             "",
         ]
@@ -1469,6 +1952,18 @@ def main(argv: list[str] | None = None) -> int:
         help="override path to recorded Reuse.lean output file",
     )
     parser.add_argument(
+        "--check-cost",
+        type=Path,
+        default=None,
+        help="override path to recorded prospective check_cost.json file",
+    )
+    parser.add_argument(
+        "--human-hours",
+        type=Path,
+        default=None,
+        help="override path to recorded prospective human_hours.json file",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -1497,10 +1992,19 @@ def main(argv: list[str] | None = None) -> int:
             snap_rev = parse_snapshot_commit(out_path.read_text(encoding="utf-8"))
         if snap_rev is not None:
             data = collect_snapshot(
-                root, snap_rev, reuse_output_path=args.reuse_output
+                root,
+                snap_rev,
+                reuse_output_path=args.reuse_output,
+                check_cost_path=args.check_cost,
+                human_hours_path=args.human_hours,
             )
         else:
-            data = collect_all(root, reuse_output_path=args.reuse_output)
+            data = collect_all(
+                root,
+                reuse_output_path=args.reuse_output,
+                check_cost_path=args.check_cost,
+                human_hours_path=args.human_hours,
+            )
         rendered_bytes = render_markdown(data).encode("utf-8")
         code, msg = check_output(out_path, rendered_bytes, root=root)
         stream = sys.stdout if code == 0 else sys.stderr
@@ -1509,10 +2013,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.snapshot_commit is not None:
         data = collect_snapshot(
-            root, args.snapshot_commit, reuse_output_path=args.reuse_output
+            root,
+            args.snapshot_commit,
+            reuse_output_path=args.reuse_output,
+            check_cost_path=args.check_cost,
+            human_hours_path=args.human_hours,
         )
     else:
-        data = collect_all(root, reuse_output_path=args.reuse_output)
+        data = collect_all(
+            root,
+            reuse_output_path=args.reuse_output,
+            check_cost_path=args.check_cost,
+            human_hours_path=args.human_hours,
+        )
 
     if args.json:
         print(json.dumps(data, indent=2, sort_keys=False))
