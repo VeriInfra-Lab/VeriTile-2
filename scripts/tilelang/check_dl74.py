@@ -14,14 +14,26 @@ CAPACITY = 16384
 PHASE = "frontend.get_tir/pre-LowerTileOp"
 PINS = {"tilelang": "35850c06875bcc84751417982bf7b4d662bafdbc",
         "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b"}
+# Protocol §5 environments and batch IDs. Never change a reviewed request in place.
+REQUESTS = {"tilelang": ("tilelang", "tilelang-tir-001"),
+            "tilescale": ("tilescale", "tilescale-tir-001"),
+            "tilelang-bwd": ("tilelang", "tilelang-tir-002")}
+BACKWARD = "bench/nanogpt/linear/tilelang/Backward/kernels.py"
+BACKWARD_SHA256 = "fa5ce9c4f1a3e723849909663b678fbd416600d9b72cce059aa0367915cde692"
 MOE = "bench/tilelang/fusedmoe/example_fusedmoe_tilelang.py"
 LINEAR = "bench/nanogpt/linear/tilelang/Forward/kernels.py"
 LINEAR_SHA256 = "ce145f4100cedc3a5383145c4e9210366b635612e2bbdee09411c4cac06b6689"
 DDP = "bench/nanogpt/allreduce/tilescale/example_multimem_allreduce.py"
 
 
-def cases(env):
-    if env == "tilelang":
+def cases(suite):
+    if suite == "tilelang-bwd":
+        row = dict(M=128, N=384, block_M=64, block_N=128, dtype="float16")
+        gemm = dict(row, K=128, block_K=32, num_stages=3)
+        return {"linear_dx": (BACKWARD, "linear_bwd_dx", gemm),
+                "linear_dw": (BACKWARD, "linear_bwd_dw", gemm),
+                "linear_db": (BACKWARD, "linear_bwd_db", row)}
+    if suite == "tilelang":
         dims = dict(dhidden=384, dexpert=256, dtype="float16")
         linear = dict(M=128, N=384, K=128, block_M=64, block_N=128, block_K=32, dtype="float16")
         return {
@@ -32,16 +44,17 @@ def cases(env):
             "linear_bias": (LINEAR, "linear_forward_bias", dict(linear, num_stages=3)),
             "linear_rs": (LINEAR, "linear_forward_rs_nobias", linear),
         }
-    if env == "tilescale":
+    if suite == "tilescale":
         dims = dict(N=8192, block_N=1024, threads=128)
         return {key: (DDP, f"multimem_allreduce_{key}_kernel",
                       dims if key == "one_shot" else dict(dims, num_ranks=2))
                 for key in ("one_shot", "two_shot", "two_shot_tma_copy")}
-    raise ValueError(env)
+    raise ValueError(suite)
 
 
-def identity(env, key):
-    source, name, params = cases(env)[key]
+def identity(suite, key):
+    env, _ = REQUESTS[suite]
+    source, name, params = cases(suite)[key]
     return dict(phase=PHASE, pin=PINS[env], source=source, function=name, parameters=params,
                 sha256=hashlib.sha256((ROOT / source).read_bytes()).hexdigest())
 
@@ -88,11 +101,13 @@ def observe(prim, tir):
             events.append(["wait", *map(int, a)])
         elif op.startswith("tl.tileop."):
             kind = op.split(".")[-1]
-            count = {"fill": 1, "copy": 2, "gemm": 3, "multimem": 2, "tma_copy": 2}[kind]
+            count = {"fill": 1, "copy": 2, "gemm": 3, "reduce": 2, "multimem": 2, "tma_copy": 2}[kind]
             event = [kind, *(operand(a[i]) for i in range(count))]
             if kind == "gemm":
                 # Dense ABI: transpose_A, transpose_B, M, N, K.
                 event.extend(map(int, a[3:8]))
+            elif kind == "reduce":
+                event.extend([str(a[2].value), int(a[3]), int(a[4])])  # op, axis, clear
             elif kind == "multimem":
                 event.extend(map(int, a[2:]))  # mode AND reduction kind
             elif kind == "fill":
@@ -120,7 +135,7 @@ def run(inputs, outputs, launch):
     import tilelang
     import tilelang.language as T
     import torch
-    info = identity(launch["env"], launch["case"])
+    info = identity(launch.get("suite", launch["env"]), launch["case"])
     path = ROOT / info["source"]
     tree = ast.parse(path.read_text(), filename=str(path))
     fn, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == info["function"]]
@@ -135,13 +150,15 @@ def run(inputs, outputs, launch):
     outputs["tir"].copy_(torch.frombuffer(bytearray(encode(record)), dtype=torch.uint8))
 
 
-def request(env):
-    return dict(protocol=1, batch_id=f"{env}-tir-001", mode="compare", supersedes=None,
+def request(suite):
+    env, batch_id = REQUESTS[suite]
+    extra = {} if env == suite else {"suite": suite}
+    return dict(protocol=1, batch_id=batch_id, mode="compare", supersedes=None,
                 requires=dict(sm=90, nodes=1, gpus=1, env=env), timeout_s=300,
                 tests=[dict(id=key, frontend=env, entry="scripts/tilelang/check_dl74.py::run",
-                            launch=dict(env=env, case=key), inputs=[], reference=dict(kind="none"),
+                            launch=dict(env=env, case=key, **extra), inputs=[], reference=dict(kind="none"),
                             outputs=[dict(name="tir", dtype="uint8", shape=[CAPACITY], sentinel="0xad")])
-                       for key in cases(env)])
+                       for key in cases(suite)])
 
 
 def check_sources():
@@ -152,6 +169,9 @@ def check_sources():
         raise ValueError("Linear source differs from #204")
     linear = runpy.run_path(str((ROOT / LINEAR).with_name("check_correspondence.py")))
     linear["check_source"]()
+    if hashlib.sha256((ROOT / BACKWARD).read_bytes()).hexdigest() != BACKWARD_SHA256:
+        raise ValueError("Linear backward source differs from #205")
+    runpy.run_path(str((ROOT / BACKWARD).with_name("check_correspondence.py")))["check_source"]()
     ddp = runpy.run_path(str((ROOT / DDP).with_name("check_sources.py")))
     ddp["check_pinned_blob"](ddp["PY_SOURCE"].read_bytes())
     ddp["check_correspondence"](ddp["PY_SOURCE"].read_text(), ddp["LEAN_KERNELS"].read_text())
@@ -186,10 +206,22 @@ def projected_events(source, name, params):
                 events.append([op[2:], *map(base, call.args)])
             elif op == "T.gemm":
                 opts = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords}
-                tile = ([params[k] for k in ("block_M", "block_N", "block_K")]
-                        if source == LINEAR else [128, 128, 128])
+                # Dense GEMM ABI reports output rows, output columns, contraction width.
+                if source == BACKWARD:
+                    order = ("N", "K", "M") if name == "linear_bwd_dw" else ("M", "K", "N")
+                    tile = [params["block_" + k] for k in order]
+                elif source == LINEAR:
+                    tile = [params[k] for k in ("block_M", "block_N", "block_K")]
+                else:
+                    tile = [128, 128, 128]
                 events.append(["gemm", *map(base, call.args), int(opts.get("transpose_A", False)),
                                int(opts.get("transpose_B", False)), *tile])
+            elif op == "T.reduce_sum" and name == "linear_bwd_db":
+                # At 35850c0 a shared-to-fragment reduce stages through a fresh fragment.
+                src, dst = map(base, call.args)
+                opts = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords}
+                events.append(["copy", src, src + "_frag"])
+                events.append(["reduce", src + "_frag", dst, "sum", opts["dim"], int(opts["clear"])])
             elif op == "T.multimem_ld_reduce":
                 reduce, = call.keywords
                 if ast.unparse(reduce.value) != "T.MultimemReduceOp.ADD":
@@ -208,28 +240,28 @@ def projected_events(source, name, params):
     return events
 
 
-def load_expected(env):
+def load_expected(suite):
     from gpurun.run import load_batch
-    batch = request(env)
+    batch = request(suite)
     path = BATCHES / batch["batch_id"]
     if load_batch(path) != batch:
         raise ValueError("request changed")
     expected = json.loads((path / "expected.json").read_text())
-    if expected.keys() != cases(env).keys():
+    if expected.keys() != cases(suite).keys():
         raise ValueError("factory roster changed")
-    for key, (source, name, params) in cases(env).items():
+    for key, (source, name, params) in cases(suite).items():
         if expected[key]["events"] != projected_events(source, name, params):
             raise ValueError(f"{key}: expected events differ from transcription")
-    return {key: dict(identity(env, key), structure=obs) for key, obs in expected.items()}
+    return {key: dict(identity(suite, key), structure=obs) for key, obs in expected.items()}
 
 
-def judge(env, bundle, commit):
+def judge(suite, bundle, commit):
     from gpurun.env import mismatches
     from gpurun.platform_facts import require_platform
     from interp import tensorfile
-    batch = request(env)
+    batch = request(suite)
     require_platform(batch, bundle)
-    expected = load_expected(env)
+    expected = load_expected(suite)
     manifest = json.loads((bundle / "manifest.json").read_text())
     if (not (bundle / "DONE").exists() or (bundle / "TIMEOUT").exists()
             or any(manifest[k] != batch[k] for k in ("batch_id", "protocol", "mode"))
@@ -249,10 +281,10 @@ def judge(env, bundle, commit):
 if __name__ == "__main__":
     sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("environment", choices=PINS)
+    parser.add_argument("suite", choices=REQUESTS)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("request_commit")
     args = parser.parse_args()
     check_sources()
-    judge(args.environment, args.bundle, args.request_commit)
-    print(args.environment, PHASE, "correspondence passed")
+    judge(args.suite, args.bundle, args.request_commit)
+    print(args.suite, PHASE, "correspondence passed")

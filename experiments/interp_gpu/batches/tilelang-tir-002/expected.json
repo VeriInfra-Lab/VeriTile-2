@@ -1,0 +1,235 @@
+{
+  "linear_dx": {
+    "axes": {
+      "blockIdx.x": [
+        4
+      ],
+      "blockIdx.y": [
+        2
+      ],
+      "threadIdx.x": [
+        128
+      ]
+    },
+    "events": [
+      [
+        "fill",
+        "C_local",
+        0.0
+      ],
+      [
+        "copy",
+        "dY",
+        "A_shared"
+      ],
+      [
+        "copy",
+        "W",
+        "B_shared"
+      ],
+      [
+        "gemm",
+        "A_shared",
+        "B_shared",
+        "C_local",
+        0,
+        0,
+        64,
+        32,
+        128
+      ],
+      [
+        "copy",
+        "C_local",
+        "dX"
+      ]
+    ],
+    "exp2": 0,
+    "guards": 0,
+    "rank": false,
+    "scopes": {
+      "A_shared": "shared.dyn",
+      "B_shared": "shared.dyn",
+      "C_local": "local.fragment",
+      "W": "global",
+      "dX": "global",
+      "dY": "global"
+    },
+    "tensors": [
+      [
+        "dY",
+        "float16",
+        [
+          128,
+          384
+        ]
+      ],
+      [
+        "W",
+        "float16",
+        [
+          384,
+          128
+        ]
+      ],
+      [
+        "dX",
+        "float16",
+        [
+          128,
+          128
+        ]
+      ]
+    ]
+  },
+  "linear_dw": {
+    "axes": {
+      "blockIdx.x": [
+        4
+      ],
+      "blockIdx.y": [
+        3
+      ],
+      "threadIdx.x": [
+        128
+      ]
+    },
+    "events": [
+      [
+        "fill",
+        "C_local",
+        0.0
+      ],
+      [
+        "copy",
+        "dY",
+        "A_shared"
+      ],
+      [
+        "copy",
+        "X",
+        "B_shared"
+      ],
+      [
+        "gemm",
+        "A_shared",
+        "B_shared",
+        "C_local",
+        1,
+        0,
+        128,
+        32,
+        64
+      ],
+      [
+        "copy",
+        "C_local",
+        "dW"
+      ]
+    ],
+    "exp2": 0,
+    "guards": 0,
+    "rank": false,
+    "scopes": {
+      "A_shared": "shared.dyn",
+      "B_shared": "shared.dyn",
+      "C_local": "local.fragment",
+      "X": "global",
+      "dW": "global",
+      "dY": "global"
+    },
+    "tensors": [
+      [
+        "dY",
+        "float16",
+        [
+          128,
+          384
+        ]
+      ],
+      [
+        "X",
+        "float16",
+        [
+          128,
+          128
+        ]
+      ],
+      [
+        "dW",
+        "float16",
+        [
+          384,
+          128
+        ]
+      ]
+    ]
+  },
+  "linear_db": {
+    "axes": {
+      "blockIdx.x": [
+        3
+      ],
+      "threadIdx.x": [
+        128
+      ]
+    },
+    "events": [
+      [
+        "fill",
+        "db_local",
+        0.0
+      ],
+      [
+        "copy",
+        "dY",
+        "dY_shared"
+      ],
+      [
+        "copy",
+        "dY_shared",
+        "dY_shared_frag"
+      ],
+      [
+        "reduce",
+        "dY_shared_frag",
+        "db_local",
+        "sum",
+        0,
+        0
+      ],
+      [
+        "copy",
+        "db_local",
+        "dB"
+      ]
+    ],
+    "exp2": 0,
+    "guards": 0,
+    "rank": false,
+    "scopes": {
+      "dB": "global",
+      "dY": "global",
+      "dY_shared": "shared.dyn",
+      "dY_shared_frag": "local.fragment",
+      "db_local": "local.fragment"
+    },
+    "tensors": [
+      [
+        "dY",
+        "float16",
+        [
+          128,
+          384
+        ]
+      ],
+      [
+        "dB",
+        "float16",
+        [
+          384
+        ]
+      ]
+    ]
+  }
+}
