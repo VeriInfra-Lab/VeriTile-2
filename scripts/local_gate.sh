@@ -145,6 +145,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/litmus/triton_dist/test_litmus.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-k23-barrier-exit-acquire-001 -p test_*.py")
@@ -727,6 +728,7 @@ else
            "lake env lean tests/lean/InterpBridgeCensus.lean"
            "python3 -B -m unittest scripts.tilelang.test_tir_correspondence"
            "lake env lean tests/lean/TileLangSyntax.lean"
+           "lake env lean tests/lean/DSLKeywords.lean"
            "lake env lean tests/lean/equiv/CellJudgment.lean"
            "lake env lean tests/lean/TileLangAlloc.lean"
            "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
@@ -744,6 +746,7 @@ else
            "lake env lean tests/lean/TileLangParams.lean"
            "lake env lean tests/lean/TileLangManualAcceptance.lean"
            "lake env lean tests/lean/GridAtomicVacuity.lean"
+           "lake env lean tests/lean/GapPolicy.lean"
            "python3 bench/dist/tutorials/T08/check_sources.py --whole"
            "python3 bench/dist/tutorials/T04/check_sources.py"
            "python3 -B -m unittest discover -s experiments/interp_gpu/tutorial_04_08_interp -p test_*.py"

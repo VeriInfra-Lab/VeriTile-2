@@ -7,6 +7,13 @@ import VeriTile.Triton.DSL.StatementJitFunctions
 The matrix path tracks the extents of broadcasted row and column indices,
 requires an int32 pointer in the call signature and swaps extents on transpose.
 It supports row scans, sums along either axis and padding by a checked tile size.
+
+A masked matrix load without `other` follows the same path as `other=0`.
+Use that form only when every lane is active. The lowering does not check
+this condition. In D6's 2×2 swizzle both ranges have length two and both
+bounds are two. Padding a non-power-of-two extent can leave undefined
+Triton lanes whose values affect the sum.
+
 Triton v3.5.1, `python/triton/language/standard.py` lines 260–261, 268–291 and
 332–341 retain the signed input width and use the same addition for sum and scan.
 Each addition below keeps the low 32 bits, interpreted as a signed result. -/
