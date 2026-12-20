@@ -50,7 +50,10 @@ Run the loop in a background worker (a sub-agent or a background task of yours) 
 5. Check out the pinned commit in detached state at the same path on every node. Activate the environment named by `requires.env` in `batch.json`.
 6. Run `PYTHONPATH=scripts python -m gpurun check-env <batch>`. If it refuses, go to step 9 with its complete standard output and standard error.
 7. Run `PYTHONPATH=scripts python -m gpurun run <batch> --out <work>/results/<batch-id>`. Let it finish or time out by itself. Stop it only after 6 hours of wall time; then keep what it wrote.
-8. Check the bundle: `manifest.json`, `env.json` and `DONE` exist; no file is over 50 MB; the bundle is under 100 MB; rule 5 holds. Commit the directory `results/<batch-id>/` to `multinode-results` and push. Comment the result commit SHA and the count of tests per status, copied from `manifest.json`. Replace `multinode:running` with `multinode:result`.
+8. Check the bundle: `manifest.json`, `env.json` and `DONE` exist; no file is over 50 MB; the bundle is under 100 MB; rule 5 holds. Commit the directory `results/<batch-id>/` to `multinode-results` and push. After a successful push, comment the result commit SHA and the count of tests per status, copied from `manifest.json`. Replace `multinode:running` with `multinode:result`.
+
+   If the result announcement is still pending five minutes after the run finishes, post a short update on the request by that deadline. Give the UTC finish time, the blocker and who can resolve it. Keep `multinode:running` while waiting. Complete the checks, push and announcement above before setting `multinode:result`. For a failed batch follow step 9.
+
 9. If the batch could not run at all (checkout failed, `gpurun` missing at that commit, environment refused, bundle over the limits), comment the exact error text and replace the label with `multinode:failed`. Do not attempt a fix.
 10. Return to step 1.
 

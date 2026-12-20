@@ -8,13 +8,18 @@ Triton 3.7.1 accepts. This file checks that the widening stays that narrow.
 
 * Accepted (positive control): the TopK pattern `tl.sum(...) < x` and its
   reverse, with `x` an FP32 value on the real carrier.
-* Refused: a pointer compared with an FP32 value (Triton 3.7.1 rejects this
-  too); a typed FP32 or FP16 reduction compared with an FP64 value on the real
-  carrier, in either order. Triton would promote the FP64 case; the model keeps
-  refusing it because the deviation covers FP32 compute precision only.
+* Refused: a pointer compared with an FP32 value on the real carrier, or a
+  typed FP32 reduction compared with a pointer in either order (Triton 3.7.1
+  rejects these too); a typed FP32 or FP16 reduction compared with an FP64
+  value on the real carrier, in either order. Triton would promote the FP64
+  case; the model keeps refusing it because the deviation covers FP32 compute
+  precision only.
 
 Mutation (12-20): dropping the `computeDType? == some .fp32` conjuncts from the
-deviation makes the FP64 refusals below elaborate, so their `#guard_msgs` fail. -/
+deviation makes the FP64 refusals below elaborate, so their `#guard_msgs` fail.
+Widening `.fp32` in the deviation to also allow `.fp16` or `.bf16` is an
+equivalent mutant, because the earlier narrow-cast path in `expandCmp` returns
+before those operands reach the branch. -/
 import VeriTile.Triton.DSL.CallSignature
 
 namespace VeriTile.Tests.Dist.TopKComparisonControl
@@ -41,6 +46,10 @@ def acceptedReversed (X : RegionName) : ComputeKernel := triton {
   k = x > above
 }
 
+/-- The reversed comparison also widens the typed FP32 reduction to the real carrier. -/
+example (X : RegionName) : (acceptedReversed X).surfaceBody[3]? = some (.assign .bool [] "k" (.alg
+    (.gt .real .nil (.ref .real [] "x") (.castFloat .fp32 .real (.ref .fp32 [] "above"))))) := rfl
+
 /-- error: comparison: dtype mismatch -/
 #guard_msgs (error) in
 example (X : RegionName) : ComputeKernel := triton {
@@ -48,6 +57,24 @@ example (X : RegionName) : ComputeKernel := triton {
   offs = tl.arange(0, 4)
   x = tl.load(X)
   k = (X + offs) < x
+}
+
+/-- error: comparison: dtype mismatch -/
+#guard_msgs (error) in
+example (X : RegionName) : ComputeKernel := triton {
+  tl.region X = tl.float32
+  offs = tl.arange(0, 4)
+  above = tl.sum(tl.where(offs < 2, 1.0, 0.0), axis=0)
+  k = above < (X + offs)
+}
+
+/-- error: comparison: dtype mismatch -/
+#guard_msgs (error) in
+example (X : RegionName) : ComputeKernel := triton {
+  tl.region X = tl.float32
+  offs = tl.arange(0, 4)
+  above = tl.sum(tl.where(offs < 2, 1.0, 0.0), axis=0)
+  k = (X + offs) > above
 }
 
 /-- error: comparison: dtype mismatch -/

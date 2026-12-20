@@ -810,6 +810,7 @@ globs = [
   "tests.lean.dist.K6FenceProbe",
   "bench.dist.K6FenceReading",
   "tests.lean.dist.TileLangSyncWitness",
+  "tests.lean.dist.TileLangNamedBarrierWitness",
   "tests.lean.dist.TrustAssumptionCollision",
   "tests.lean.dist.TrustAssumptionDuplicateImports",
   "tests.lean.dist.TrustAssumptionImports",
