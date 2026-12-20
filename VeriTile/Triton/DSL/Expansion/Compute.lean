@@ -981,7 +981,12 @@ partial def expandCmp (expandExpr : ExprExpander) (env : Env) (ctx : String) (op
   let b' ← fp32ComparisonConstant a' b'
   if let some (a2, b2) ← convertSignedBesideUnsigned env ctx a b a' b' then
     return ← expandCmp expandExpr env ctx op a2 b2
-  let (a', b') ← coerceNatIntOperands ctx a' b'
+  -- A typed FP32 tensor (e.g. a reduction) and a scalar carried by
+  -- the real channel at FP32 precision have the same Triton dtype.
+  let (a', b') ← if (a'.dtype == .fp32 && b'.dtype == .real && b'.computeDType? == some .fp32) ||
+      (b'.dtype == .fp32 && a'.dtype == .real && a'.computeDType? == some .fp32) then
+    coerceRealArithOperands ctx a' b'
+  else coerceNatIntOperands ctx a' b'
   ensureComputeCmpComposable ctx a'
   ensureComputeCmpComposable ctx b'
   unless a'.dtype == b'.dtype do
