@@ -1077,6 +1077,8 @@ globs = [
   "tests.lean.tilelang.NoncoherentCheck",
   "tests.lean.tilelang.TileScaleAllToAllSingle2D",
   "tests.lean.GridAtomicVacuity",
+  "tests.lean.DSLKeywords",
+  "tests.lean.GapPolicy",
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
   "tests.lean.dist.Tutorial05PhysicalJudgment",

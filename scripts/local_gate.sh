@@ -464,6 +464,7 @@ else
              "lake build TileScaleAllToAllSingle2D tests.lean.tilelang.TileScaleAllToAllSingle2D"
              "lake build TileScaleAllToAllSingle2DProof"
              "lake build tests.lean.GridAtomicVacuity"
+             "lake build tests.lean.DSLKeywords tests.lean.GapPolicy"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
