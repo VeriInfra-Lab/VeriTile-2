@@ -277,6 +277,7 @@ class ModulesJsonPinTests(unittest.TestCase):
             'tilescale-mutants-001',
             'litmus-tilescale-001',
             'ks-gemm-rs-002',
+            'ks-gemm-rs-003',
             'ks-allgather-gemm-002',
             'ks-ag-group-gemm-002',
             'tilescale-moe-002',
@@ -372,6 +373,7 @@ class ModulesJsonPinTests(unittest.TestCase):
 
             for batch_id in (
                 'ks-gemm-rs-002',
+                'ks-gemm-rs-003',
                 'ks-allgather-gemm-002',
                 'ks-ag-group-gemm-002',
                 'tilescale-moe-002',
