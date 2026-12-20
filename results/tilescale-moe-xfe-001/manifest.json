@@ -1,0 +1,18 @@
+{
+  "batch_id": "tilescale-moe-xfe-001",
+  "env_mismatch": [],
+  "finished": "2026-12-20T02:31:14Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "6e0da2bc70b106325a0993a20ca61a6a7db51425",
+  "started": "2026-12-20T02:23:36Z",
+  "tests": {
+    "d1_all_to_all_single_2d/exact": "ok",
+    "d1_all_to_all_single_2d/normal_zero_split": "ok",
+    "d2_all_to_all_vdev_2d_offset/aligned4_normal": "ok",
+    "d2_all_to_all_vdev_2d_offset/exact_flat": "ok",
+    "d4_moe_reduce_rs/exact": "ok",
+    "d4_moe_reduce_rs/normal": "ok"
+  }
+}
