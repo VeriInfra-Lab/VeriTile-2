@@ -22,7 +22,7 @@ this module establishes:
 namespace VeriTile.Bench.T07.PersistentTurns
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open private seti divi vr ni modi addi subi muli slot eval_divi eval_modi eval_addi eval_muli eval_remi nat_step literal
-  oneOps manyOps intervalOps groupedOps smallest eval_last
+  oneOps manyOps intervalOps groupedOps smallest eval_last nz eval_nz
   from bench.dist.tutorials.T07.Proofs.SupportedShape
 open private turnOps turns budgetState budget_run boundOps first last stride
   from bench.dist.tutorials.T07.Contract
@@ -125,6 +125,16 @@ theorem posNK : 0 < cfg.nk := by
   exact (Nat.le_div_iff_mul_le cfg.posBK).mpr (by have := cfg.posK; omega)
 
 theorem posTotal : 0 < cfg.total := Nat.mul_pos cfg.posNR cfg.posNC
+
+-- Positive divisors for the ported zero-divisor checks.
+theorem posPerRank : 0 < cfg.perRank := by
+  unfold perRank Geometry.cdiv
+  exact Nat.div_pos (by have := cfg.posRows; have := cfg.posBM; omega) cfg.posBM
+theorem posNodes : 0 < cfg.w / cfg.l := by
+  refine Nat.div_pos ?_ cfg.posL
+  rcases cfg.supported with e | ⟨_, d⟩
+  · omega
+  · exact Nat.le_of_dvd cfg.posW d
 
 theorem tile_lt_total {pid turn : Nat} (hpid : pid < cfg.activeCtas) (hturn : turn < cfg.ctaTurns pid) :
     cfg.tileId pid turn < cfg.total := by
@@ -552,7 +562,7 @@ private theorem eval_ceil (s : BlockState) (dim : RegName) (d b : Nat)
   have num : evalOp (addi (vr dim) (subi (ni b) (.constInt 1))) s =
       some (Tile.scalar (dtype := .int) ((d : Int) + ((b : Int) - 1))) := by
     rw [addi, subi, evalOp_add, evalOp_sub, vr, evalOp_ref, hreg, ev, evalOp]; rfl
-  rw [divi, eval_truncDiv_of_eq _ _ _ s _ _ num ev]
+  rw [divi, eval_truncDiv_of_eq _ _ _ s _ _ num (eval_nz _ _ _ ev hb)]
   apply congrArg some; ext _
   change ((d : Int) + ((b : Int) - 1)).tdiv b = _
   rw [Geometry.cdiv, Int.ofNat_tdiv, Int.ofNat_sub (by omega : 1 ≤ d + b), Int.natCast_add]
@@ -591,10 +601,10 @@ private theorem eval_prologue (s : BlockState) (pid : Nat)
       [seti "tile_id" (.intToSigned 32 (subi (.intToSigned 32 (.castNatToInt (.ref .nat [] "start_pid"))) (.constInt cfg.sms.val))),
        seti "ki" (.constInt (-1)),
        .assign .bool [] "tile_ready" (.constBool Bool.false),
-       .assign .real [] "pid_m" (.const 0),
-       .assign .real [] "pid_n" (.const 0),
-       .assign .real [] "offs_am" (.const 0),
-       .assign .real [] "offs_bn" (.const 0),
+       .assign .int [] "pid_m" (.constInt 0),
+       .assign .int [] "pid_n" (.constInt 0),
+       .assign .int [] "offs_am" (.constInt 0),
+       .assign .int [] "offs_bn" (.constInt 0),
        seti "M_per_rank" (divi (vr "M") (ni cfg.w)),
        seti "pid_ms_per_rank" (divi (addi (vr "M_per_rank") (subi (ni cfg.bm) (.constInt 1))) (ni cfg.bm)),
        seti "num_pid_in_group" (muli (ni 8) (vr "num_pid_n")),
@@ -635,7 +645,7 @@ private theorem eval_prologue (s : BlockState) (pid : Nat)
   have hpart2 : stepStmts (turnOps cfg.sms.val) s9 = some s10 :=
     budget_run s9 cfg.total pid cfg.sms.val
       (by simp [s9, s8, s7, s6, s5, s4, slot])
-      (by simp [s9, s8, s7, s6, s5, s4, s3, s2, s1, s0, slot])
+      (by simp [s9, s8, s7, s6, s5, s4, s3, s2, s1, s0, slot]) cfg.posSMS
   have h10_start : s10.regs .nat [] "start_pid" = some (Tile.scalar pid) := by
     dsimp only [s10, budgetState]; split <;> simp [s9, s8, s7, s6, s5, s4, s3, s2, s1, s0, slot]
   have h10_M : s10.regs .int [] "M" = some (Tile.scalar (cfg.M : Int)) := by
@@ -683,10 +693,10 @@ private theorem eval_prologue (s : BlockState) (pid : Nat)
     [seti "tile_id" (.intToSigned 32 (subi (.intToSigned 32 (.castNatToInt (.ref .nat [] "start_pid"))) (.constInt cfg.sms.val))),
      seti "ki" (.constInt (-1)),
      .assign .bool [] "tile_ready" (.constBool Bool.false),
-     .assign .real [] "pid_m" (.const 0),
-     .assign .real [] "pid_n" (.const 0),
-     .assign .real [] "offs_am" (.const 0),
-     .assign .real [] "offs_bn" (.const 0),
+     .assign .int [] "pid_m" (.constInt 0),
+     .assign .int [] "pid_n" (.constInt 0),
+     .assign .int [] "offs_am" (.constInt 0),
+     .assign .int [] "offs_bn" (.constInt 0),
      seti "M_per_rank" (divi (vr "M") (ni cfg.w)),
      seti "pid_ms_per_rank" (divi (addi (vr "M_per_rank") (subi (ni cfg.bm) (.constInt 1))) (ni cfg.bm)),
      seti "num_pid_in_group" (muli (ni 8) (vr "num_pid_n")),
@@ -733,10 +743,10 @@ private theorem eval_prologue (s : BlockState) (pid : Nat)
     rw [eval_intToSigned, hdiff]; apply congrArg some; ext _; exact hsub32
   let s12 := slot s11 "ki" (-1)
   let s13 := s12.setReg "tile_ready" .bool [] (Tile.scalar Bool.false)
-  let s14 := s13.setReg "pid_m" .real [] (Tile.scalar (some 0))
-  let s15 := s14.setReg "pid_n" .real [] (Tile.scalar (some 0))
-  let s16 := s15.setReg "offs_am" .real [] (Tile.scalar (some 0))
-  let s17 := s16.setReg "offs_bn" .real [] (Tile.scalar (some 0))
+  let s14 := s13.setReg "pid_m" .int [] (Tile.scalar 0)
+  let s15 := s14.setReg "pid_n" .int [] (Tile.scalar 0)
+  let s16 := s15.setReg "offs_am" .int [] (Tile.scalar 0)
+  let s17 := s16.setReg "offs_bn" .int [] (Tile.scalar 0)
   let s18 := slot s17 "M_per_rank" cfg.rows
   let s19 := slot s18 "pid_ms_per_rank" cfg.perRank
   let s20 := slot s19 "num_pid_in_group" (8 * cfg.nc : Nat)
@@ -746,10 +756,10 @@ private theorem eval_prologue (s : BlockState) (pid : Nat)
   let s24 := s23.setReg stride .nat [] (Tile.scalar 1)
   have h12 : stepStmt (seti "ki" (.constInt (-1))) s11 = some s12 := by simp [seti, stepStmt, evalOp, s12, slot]
   have h13 : stepStmt (.assign .bool [] "tile_ready" (.constBool Bool.false)) s12 = some s13 := by simp [stepStmt, evalOp, s13]
-  have h14 : stepStmt (.assign .real [] "pid_m" (.const 0)) s13 = some s14 := by simp [stepStmt, s14]
-  have h15 : stepStmt (.assign .real [] "pid_n" (.const 0)) s14 = some s15 := by simp [stepStmt, s15]
-  have h16 : stepStmt (.assign .real [] "offs_am" (.const 0)) s15 = some s16 := by simp [stepStmt, s16]
-  have h17 : stepStmt (.assign .real [] "offs_bn" (.const 0)) s16 = some s17 := by simp [stepStmt, s17]
+  have h14 : stepStmt (.assign .int [] "pid_m" (.constInt 0)) s13 = some s14 := by simp only [stepStmt, evalOp, s14]; rfl'
+  have h15 : stepStmt (.assign .int [] "pid_n" (.constInt 0)) s14 = some s15 := by simp only [stepStmt, evalOp, s15]; rfl'
+  have h16 : stepStmt (.assign .int [] "offs_am" (.constInt 0)) s15 = some s16 := by simp only [stepStmt, evalOp, s16]; rfl'
+  have h17 : stepStmt (.assign .int [] "offs_bn" (.constInt 0)) s16 = some s17 := by simp only [stepStmt, evalOp, s17]; rfl'
   have h10_to_17 : stepStmts (tail11.take 7) s10 = some s17 :=
     (stepStmts.cons_some h11).trans ((stepStmts.cons_some h12).trans ((stepStmts.cons_some h13).trans
     ((stepStmts.cons_some h14).trans ((stepStmts.cons_some h15).trans ((stepStmts.cons_some h16).trans
@@ -758,7 +768,7 @@ private theorem eval_prologue (s : BlockState) (pid : Nat)
     (hkeep _ s10 s17 "M" (by rfl) h10_to_17).trans h10_M
   have h18 : stepStmt (seti "M_per_rank" (divi (vr "M") (ni cfg.w))) s17 = some s18 := by
     have hq : cfg.M / cfg.w = cfg.rows := Nat.mul_div_cancel_left cfg.rows cfg.posW
-    have := nat_step s17 "M_per_rank" _ (cfg.M / cfg.w) (eval_divi (vr "M") (ni cfg.w) s17 cfg.M cfg.w
+    have := nat_step s17 "M_per_rank" _ (cfg.M / cfg.w) (eval_divi (hb := cfg.posW) (vr "M") (ni cfg.w) s17 cfg.M cfg.w
       (by rw [vr, evalOp_ref]; exact h17_M) (literal s17 cfg.w))
     simpa [hq, s18] using this
   have h19 : stepStmt (seti "pid_ms_per_rank" (divi (addi (vr "M_per_rank") (subi (ni cfg.bm) (.constInt 1))) (ni cfg.bm))) s18 = some s19 :=
@@ -846,7 +856,8 @@ private theorem eval_prologue (s : BlockState) (pid : Nat)
       unfold intReg
       rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_same]; rfl
     have hs : natReg s24 stride = some 1 := by unfold natReg; rw [BlockState.setReg_same]; rfl
-    simp only [iterationBindings, hf, hl, hs, bind, Option.bind_some, pure]
+    simp only [iterationBindings, hf, hl, hs, bind, Option.bind_some, pure, guard, ne_eq, one_ne_zero,
+      not_false_eq_true, if_true]
     congr 1
     have hstep := intBindings_step1 "_" 0 (cfg.nk * cfg.ctaTurns pid) (Nat.zero_le _)
     simp only [Nat.sub_zero, Nat.zero_add, Int.natCast_zero] at hstep
@@ -934,6 +945,8 @@ private theorem eval_select {s : BlockState} {pid turn : Nat}
   let span := 8 * cfg.nc
   let firstR := Grouped.firstRow cfg.nc 8 t
   let gsize := Grouped.height cfg.nr cfg.nc 8 t
+  have hspan : 0 < span := Nat.mul_pos (by decide) cfg.posNC
+  have hgsize : 0 < gsize := (Grouped.bounds cfg.posNC (by decide : 0 < 8) htLt).2.1
   let g1 := slot s "tile_id" t
   let g2 := slot g1 "group_id" (t / span : Nat)
   let g3 := slot g2 "first_pid_m" firstR
@@ -974,7 +987,7 @@ private theorem eval_select {s : BlockState} {pid turn : Nat}
   have hg_run : stepStmts (groupedOps 8 cfg.sms.val) s = some g6 := by
     unfold groupedOps
     have ha := nat_step s "tile_id" _ t hnarrow
-    have hb := nat_step g1 "group_id" _ (t / span) (eval_divi (vr "tile_id") (vr "num_pid_in_group") g1 t span
+    have hb := nat_step g1 "group_id" _ (t / span) (eval_divi (hb := hspan) (vr "tile_id") (vr "num_pid_in_group") g1 t span
       (by simp [vr, g1, slot])
       (by rw [vr, evalOp_ref]; simpa [g1, slot] using hstat.groupSpan))
     have hc := nat_step g2 "first_pid_m" _ firstR (eval_muli (vr "group_id") (ni 8) g2 (t / span) 8
@@ -982,9 +995,9 @@ private theorem eval_select {s : BlockState} {pid turn : Nat}
     have hd := nat_step g3 "group_size_m" _ gsize hmin
     have he := nat_step g4 "pid_m" _ (cfg.rawRow t) (eval_addi (vr "first_pid_m") (modi (vr "tile_id") (vr "group_size_m")) g4 firstR (t % gsize)
       (by rw [vr, evalOp_ref]; simp [g4, g3, slot])
-      (eval_modi (vr "tile_id") (vr "group_size_m") g4 t gsize (by rw [vr, evalOp_ref]; simp [g4, g3, g2, g1, slot]) (by simp [vr, g4, slot])))
-    have hf := nat_step g5 "pid_n" _ (cfg.colTile t) (eval_divi (modi (vr "tile_id") (vr "num_pid_in_group")) (vr "group_size_m") g5 (t % span) gsize
-      (eval_modi (vr "tile_id") (vr "num_pid_in_group") g5 t span (by rw [vr, evalOp_ref]; simp [g5, g4, g3, g2, g1, slot])
+      (eval_modi (hb := hgsize) (vr "tile_id") (vr "group_size_m") g4 t gsize (by rw [vr, evalOp_ref]; simp [g4, g3, g2, g1, slot]) (by simp [vr, g4, slot])))
+    have hf := nat_step g5 "pid_n" _ (cfg.colTile t) (eval_divi (hb := hgsize) (modi (vr "tile_id") (vr "num_pid_in_group")) (vr "group_size_m") g5 (t % span) gsize
+      (eval_modi (hb := hspan) (vr "tile_id") (vr "num_pid_in_group") g5 t span (by rw [vr, evalOp_ref]; simp [g5, g4, g3, g2, g1, slot])
         (by rw [vr, evalOp_ref]; simpa [g5, g4, g3, g2, g1, slot] using hstat.groupSpan))
       (by rw [vr, evalOp_ref]; simp [g5, g4, slot]))
     exact (stepStmts.cons_some ha).trans ((stepStmts.cons_some hb).trans ((stepStmts.cons_some hc).trans
@@ -1007,11 +1020,12 @@ private theorem eval_select {s : BlockState} {pid turn : Nat}
     rw [stepStmt, hcond]
     by_cases h1 : cfg.w / cfg.l = 1
     · simp only [h1, decide_true, Tile.scalar]
-      let a1 := g6.setReg "alpha" .real [] (Tile.scalar (some 0))
-      let a2 := a1.setReg "beta" .real [] (Tile.scalar (some 0))
+      let a1 := g6.setReg "alpha" .int [] (Tile.scalar 0)
+      let a2 := a1.setReg "beta" .int [] (Tile.scalar 0)
       let a3 := slot a2 "pid_m" (cfg.physRow t)
-      have ha1 : stepStmt (.assign .real [] "alpha" (.const 0)) g6 = some a1 := by simp [stepStmt, a1]
-      have ha2 : stepStmt (.assign .real [] "beta" (.const 0)) a1 = some a2 := by simp [stepStmt, a2]
+      -- The ported frontend types these Python integer literals as int.
+      have ha1 : stepStmt (.assign .int [] "alpha" (.constInt 0)) g6 = some a1 := by simp only [stepStmt, evalOp, a1]; rfl'
+      have ha2 : stepStmt (.assign .int [] "beta" (.constInt 0)) a1 = some a2 := by simp only [stepStmt, evalOp, a2]; rfl'
       have hrm : evalOp (.castNatToInt (.mod .nat .nil (.constNat cfg.rank) (.constNat cfg.w))) a2 =
           some (Tile.scalar ((cfg.rank % cfg.w : Nat) : Int)) := by
         simp only [evalOp, bind, Option.bind_some, Tile.bop, Tile.scalar, IntegralDType.mod, Int.ofNat_eq_natCast]
@@ -1021,7 +1035,7 @@ private theorem eval_select {s : BlockState} {pid turn : Nat}
         have hpr : cfg.physRow t = (cfg.rawRow t + (cfg.rank % cfg.w) * cfg.perRank) % cfg.nr := by
           simp [physRow, Geometry.swizzle, h1, perRank, nr, M]
         rw [show a3 = slot a2 "pid_m" (((cfg.rawRow t + (cfg.rank % cfg.w) * cfg.perRank) % cfg.nr : Nat) : Int) by rw [← hpr]]
-        exact nat_step a2 "pid_m" _ _ (eval_modi _ _ a2 (cfg.rawRow t + (cfg.rank % cfg.w) * cfg.perRank) cfg.nr
+        exact nat_step a2 "pid_m" _ _ (eval_modi (hb := cfg.posNR) _ _ a2 (cfg.rawRow t + (cfg.rank % cfg.w) * cfg.perRank) cfg.nr
           (eval_addi _ _ a2 (cfg.rawRow t) ((cfg.rank % cfg.w) * cfg.perRank)
             (by rw [vr, evalOp_ref]; simp [a2, a1, g6, g5, slot])
             (eval_muli _ _ a2 (cfg.rank % cfg.w) cfg.perRank hrm
@@ -1046,7 +1060,7 @@ private theorem eval_select {s : BlockState} {pid turn : Nat}
       let m6 := slot m5 "swizzle_m_local_rank" lane
       let m7 := slot m6 "swizzle_m_rank" (node * cfg.l + lane)
       let m8 := slot m7 "pid_m" (cfg.physRow t)
-      have hm1 := nat_step g6 "m_rank" _ own (eval_divi (vr "pid_m") (vr "pid_ms_per_rank") g6 (cfg.rawRow t) cfg.perRank
+      have hm1 := nat_step g6 "m_rank" _ own (eval_divi (hb := cfg.posPerRank) (vr "pid_m") (vr "pid_ms_per_rank") g6 (cfg.rawRow t) cfg.perRank
         (by rw [vr, evalOp_ref]; simp [g6, g5, slot]) (by rw [vr, evalOp_ref]; exact hg6_stat.perRankReg))
       have hm2 := nat_step m1 "pid_m_intra_rank" _ (cfg.rawRow t % cfg.perRank)
         (eval_remi (vr "pid_m") (vr "m_rank") (vr "pid_ms_per_rank") m1 (cfg.rawRow t) cfg.perRank
@@ -1055,16 +1069,16 @@ private theorem eval_select {s : BlockState} {pid turn : Nat}
                   BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_same])
           (by rw [vr, evalOp_ref]; exact BlockState.setReg_same ..)
           (by rw [vr, evalOp_ref]; simpa [m1, slot] using hg6_stat.perRankReg))
-      have hm3 := nat_step m2 "m_node_id" _ (own / cfg.l) (eval_divi (vr "m_rank") (ni cfg.l) m2 own cfg.l
+      have hm3 := nat_step m2 "m_node_id" _ (own / cfg.l) (eval_divi (hb := cfg.posL) (vr "m_rank") (ni cfg.l) m2 own cfg.l
         (by rw [vr, evalOp_ref]; simp [m2, m1, slot]) (literal m2 cfg.l))
-      have hm4 := nat_step m3 "m_local_rank" _ (own % cfg.l) (eval_modi (vr "m_rank") (ni cfg.l) m3 own cfg.l
+      have hm4 := nat_step m3 "m_local_rank" _ (own % cfg.l) (eval_modi (hb := cfg.posL) (vr "m_rank") (ni cfg.l) m3 own cfg.l
         (by rw [vr, evalOp_ref]; simp [m3, m2, m1, slot]) (literal m3 cfg.l))
-      have hm5 := nat_step m4 "swizzle_m_node_id" _ node (eval_modi (addi (vr "m_node_id") (.castNatToInt (.ref .nat [] "node_id"))) (.castNatToInt (.ref .nat [] "nnodes")) m4 (own / cfg.l + cfg.rank / cfg.l) (cfg.w / cfg.l)
+      have hm5 := nat_step m4 "swizzle_m_node_id" _ node (eval_modi (hb := cfg.posNodes) (addi (vr "m_node_id") (.castNatToInt (.ref .nat [] "node_id"))) (.castNatToInt (.ref .nat [] "nnodes")) m4 (own / cfg.l + cfg.rank / cfg.l) (cfg.w / cfg.l)
         (eval_addi (vr "m_node_id") (.castNatToInt (.ref .nat [] "node_id")) m4 (own / cfg.l) (cfg.rank / cfg.l)
           (by rw [vr, evalOp_ref]; simp [m4, m3, slot])
           (by rw [evalOp, evalOp_ref, show m4.regs .nat [] "node_id" = some (Tile.scalar (cfg.rank / cfg.l)) by simpa [m4, m3, m2, m1, slot] using hg6_stat.nodeId]; rfl))
         (by rw [evalOp, evalOp_ref, show m4.regs .nat [] "nnodes" = some (Tile.scalar (cfg.w / cfg.l)) by simpa [m4, m3, m2, m1, slot] using hg6_stat.nnodes]; rfl))
-      have hm6 := nat_step m5 "swizzle_m_local_rank" _ lane (eval_modi (addi (vr "m_local_rank") (ni cfg.rank)) (ni cfg.l) m5 (own % cfg.l + cfg.rank) cfg.l
+      have hm6 := nat_step m5 "swizzle_m_local_rank" _ lane (eval_modi (hb := cfg.posL) (addi (vr "m_local_rank") (ni cfg.rank)) (ni cfg.l) m5 (own % cfg.l + cfg.rank) cfg.l
         (eval_addi (vr "m_local_rank") (ni cfg.rank) m5 (own % cfg.l) cfg.rank (by simp [vr, m5, m4, slot]) (literal m5 cfg.rank)) (literal m5 cfg.l))
       have hm7 := nat_step m6 "swizzle_m_rank" _ (node * cfg.l + lane)
         (eval_addi (muli (vr "swizzle_m_node_id") (ni cfg.l)) (vr "swizzle_m_local_rank") m6 (node * cfg.l) lane
@@ -1105,9 +1119,9 @@ private theorem eval_select {s : BlockState} {pid turn : Nat}
     (by rw [vr, evalOp_ref]; exact hsw_pm) (literal ssw cfg.bm))
   have hi2 := nat_step i1 "offs_bn" _ (cfg.offN t) (eval_muli (vr "pid_n") (ni cfg.bn) i1 (cfg.colTile t) cfg.bn
     (by rw [vr, evalOp_ref]; simpa [i1, slot] using hsw_pn) (literal i1 cfg.bn))
-  have hi3 := nat_step i2 "rank_beg" _ (cfg.rankBeg t) (eval_divi (vr "offs_am") (vr "M_per_rank") i2 (cfg.offM t) cfg.rows
+  have hi3 := nat_step i2 "rank_beg" _ (cfg.rankBeg t) (eval_divi (hb := cfg.posRows) (vr "offs_am") (vr "M_per_rank") i2 (cfg.offM t) cfg.rows
     (by rw [vr, evalOp_ref]; simp [i2, i1, slot]) (by rw [vr, evalOp_ref]; simpa [i2, i1, slot] using hsw_stat.mPerRank))
-  have hi4 := nat_step i3 "rank_end" _ (cfg.rankEnd t) (eval_divi (subi (smallest (addi (vr "offs_am") (ni cfg.bm)) (vr "M")) (.constInt 1)) (vr "M_per_rank") i3 (min (cfg.offM t + cfg.bm) cfg.M - 1) cfg.rows
+  have hi4 := nat_step i3 "rank_end" _ (cfg.rankEnd t) (eval_divi (hb := cfg.posRows) (subi (smallest (addi (vr "offs_am") (ni cfg.bm)) (vr "M")) (.constInt 1)) (vr "M_per_rank") i3 (min (cfg.offM t + cfg.bm) cfg.M - 1) cfg.rows
     (eval_last (addi (vr "offs_am") (ni cfg.bm)) (vr "M") i3 (cfg.offM t + cfg.bm) cfg.M hlive
       (eval_addi (vr "offs_am") (ni cfg.bm) i3 (cfg.offM t) cfg.bm (by rw [vr, evalOp_ref]; simp [i3, i2, i1, slot]) (literal i3 cfg.bm))
       (by rw [vr, evalOp_ref]; simpa [i3, i2, i1, slot] using hsw_stat.regM))
@@ -1164,7 +1178,8 @@ private theorem eval_select {s : BlockState} {pid turn : Nat}
       unfold intReg; dsimp only [i8, i7, slot]
       rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide), BlockState.setReg_same]; rfl
     have hs : natReg i8 innerStep = some 1 := by unfold natReg; dsimp only [i8]; rw [BlockState.setReg_same]; rfl
-    simp only [iterationBindings, hf, hl, hs, bind, Option.bind_some, pure]
+    simp only [iterationBindings, hf, hl, hs, bind, Option.bind_some, pure, guard, ne_eq, one_ne_zero,
+      not_false_eq_true, if_true]
     congr 1
     exact intBindings_step1 "source_pe" (cfg.rankBeg t) (cfg.rankEnd t + 1) (by have := hcov.2.2.2.2.1; omega)
   exact ⟨i8, hfull, hsw_mem, hwr, hbind⟩

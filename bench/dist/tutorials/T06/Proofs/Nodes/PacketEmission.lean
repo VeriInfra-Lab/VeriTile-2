@@ -53,11 +53,61 @@ private theorem lower_plan (r : Fin (N*L)) (i : Fin (N-1)) (sz : Nat) (ctx : Shm
   simp only [if_pos live,Option.bind_some,mapping]
   rfl
 
--- Reduce the frontend's nested Option computations through the evaluated
--- source prefix. Every conversion is checked by definitional equality.
+private noncomputable def guardedInt (x : Int) : Option (Tile .int []) :=
+  if (TileShape.allIndices []).all (fun i =>
+      (Tile.cop ComparableDType.int.ne Broadcast.nil (Tile.scalar x) (Tile.scalar 0)).data i)
+  then some (Tile.scalar x) else none
+
+private theorem guardedInt_eq {x : Int} (hx : x ≠ 0) :
+    guardedInt x = some (Tile.scalar x) := by
+  simp [guardedInt, TileShape.allIndices, Tile.cop, Tile.scalar, ComparableDType.ne,
+    Broadcast.leftIndex, Broadcast.rightIndex, hx, -Tile.scalar_eta]
+
+private theorem local_divisor (r : Fin (N*L)) :
+    guardedInt L = some (Tile.scalar (L : Int)) := by
+  apply guardedInt_eq
+  have := (localRank r).isLt
+  omega
+
+private theorem node_divisor (r : Fin (N*L)) :
+    guardedInt (((N*L : Nat) : Int) / (0 + L)) =
+      some (Tile.scalar (((N*L : Nat) : Int) / (0 + (L : Int)))) := by
+  apply guardedInt_eq
+  rw [Int.zero_add, ← Int.natCast_ediv, node_count r]
+  have := (node r).isLt
+  omega
+
+-- Follow the Option.bind spine. Discharge only the two generated rank
+-- guards. The launch guard and the address checks remain explicit below.
 open Lean Meta Elab Tactic in
-local elab "source_whnf" : conv => withMainContext do
+local elab "next_binding" : conv => withMainContext do
+  let v ← withTransparency .all <| whnf (← Conv.getLhs)
+  unless v.isAppOfArity ``Option.bind.match_1 7 do failure
+  Conv.changeLhs v
+
+open Lean Meta Elab Tactic in
+local elab "rank_guard" : conv => withMainContext do
+  let v ← withTransparency .all <| whnf (← Conv.getLhs)
+  unless v.isAppOf ``Decidable.rec do failure
+  let r := mkFVar (← getLocalDeclFromUserName `r).fvarId
+  for lemmaName in [``local_divisor, ``node_divisor] do
+    let h ← mkAppM lemmaName #[r]
+    let some (_, a, b) := (← inferType h).eq? | failure
+    if ← isDefEq a v then
+      Conv.updateLhs b h
+      return
+  failure
+
+open Lean Meta Elab Tactic in
+local elab "source_reduce" : conv => withMainContext do
   Conv.changeLhs (← withTransparency .all <| whnf (← Conv.getLhs))
+
+local macro "source_whnf" : conv =>
+  `(conv| (
+    repeat (conv =>
+      repeat (next_binding; arg @4)
+      rank_guard)
+    source_reduce))
 
 -- Keep the actual physical address from the bounded view guard, so that
 -- the remaining alignment goal compares faithfully with the packet.

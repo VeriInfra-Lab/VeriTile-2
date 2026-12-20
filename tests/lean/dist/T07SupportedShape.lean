@@ -251,10 +251,20 @@ private noncomputable def observed (w rows bm rank row : Nat) : Option Int :=
   Geometry.sourceSwizzle body (Geometry.rowEntry w w rank row (Geometry.cdiv (w*rows) bm) (Geometry.cdiv rows bm))
 theorem small_block_wrap : Geometry.launchAccepts 2 2 (2^30-1) 1 1 256 64 256 64 132 = Bool.true ∧
     observed 2 (2^30-1) 1 1 (2^30+1) = some 2 ∧
-    (BitVec.ofNat 32 ((2^30+1)+(2^30-1))).toInt = -2147483648 := by exact ⟨by decide,by unfold observed; rw [Geometry.source_row]; decide,by decide⟩
+    (BitVec.ofNat 32 ((2^30+1)+(2^30-1))).toInt = -2147483648 := by
+  exact ⟨by decide,by
+    unfold observed
+    rw [Geometry.source_row Bool.true 2 2 (2^30-1) 1 1 256 64 256 64 8 132 1 (2^30+1) (by decide)
+      (by decide) (by decide) (by decide) (by decide)]
+    decide,by decide⟩
 theorem wide_rank_wrap : Geometry.launchAccepts (2^31-16) (2^31-16) 1 16 (2^31-17) 256 64 256 64 132 = Bool.true ∧
     observed (2^31-16) 1 16 (2^31-17) 17 = some 16 ∧
-    (BitVec.ofNat 32 (17+(2^31-17)*1)).toInt = -2147483648 := by exact ⟨by decide,by unfold observed; rw [Geometry.source_row]; decide,by decide⟩
+    (BitVec.ofNat 32 (17+(2^31-17)*1)).toInt = -2147483648 := by
+  exact ⟨by decide,by
+    unfold observed
+    rw [Geometry.source_row Bool.true (2^31-16) (2^31-16) 1 16 (2^31-17) 256 64 256 64 8 132 1 17 (by decide)
+      (by decide) (by decide) (by decide) (by decide)]
+    decide,by decide⟩
 
 /-- Read all six values from the full K17 source for the fourth-turn fixture,
 then instantiate the signed-width theorem on that same physical entry. -/

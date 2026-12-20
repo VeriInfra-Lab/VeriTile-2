@@ -169,7 +169,7 @@ theorem cta_foot (sp : BlockState) (g : Shape) (a b c sorted experts tiled ntile
     rw [if_pos hdec]
     have htile : 0 ≤ tbl s0 tiled pm := by rw [htbl0]; exact hroute.tiled_nonneg pm hrun
     obtain ⟨s1, hpre, hmem1, -, hfr1, hbe1, hok1, hbn1, htok1, htm1, aP, haPr1, haReg, haP1⟩ :=
-      pre_run s0 a sorted experts tiled BM BN g.bk g.topk g.M N sam sak pm pn hpm0 hpn0 htile
+      pre_run s0 a sorted experts tiled BM BN g.bk g.topk g.M N sam sak pm pn hpm0 hpn0 htile g.posTopk host.posN
     have hbe : s1.regs .int [] "offs_be" =
         some (Tile.scalar (((tbl s0 experts pm).toNat : Nat) : Int)) := by
       rw [hbe1, Int.toNat_of_nonneg (by rw [htbl0]; exact hroute.expert_nonneg pm hrun)]

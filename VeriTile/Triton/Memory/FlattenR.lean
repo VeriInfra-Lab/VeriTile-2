@@ -178,6 +178,7 @@ def Op.SafeAtR (R : RoundingModel) (bounds : RegionBounds) (s : BlockState) : Op
   | .log2 a => a.SafeAtR R bounds s
   | .sigmoid a => a.SafeAtR R bounds s
   | .sqrt a => a.SafeAtR R bounds s
+  | .sqrtRN a => a.SafeAtR R bounds s
   | .rsqrt a => a.SafeAtR R bounds s
   | .libdeviceRsqrt a => a.SafeAtR R bounds s
   | .tanh a => a.SafeAtR R bounds s
@@ -205,10 +206,13 @@ def Op.SafeAtR (R : RoundingModel) (bounds : RegionBounds) (s : BlockState) : Op
   | .libdevicePowi _ a b => a.SafeAtR R bounds s ∧ b.SafeAtR R bounds s
   | .where c a b => c.SafeAtR R bounds s ∧ a.SafeAtR R bounds s ∧ b.SafeAtR R bounds s
   | .ite c a b => c.SafeAtR R bounds s ∧ a.SafeAtR R bounds s ∧ b.SafeAtR R bounds s
+  | .natRequire c a => c.SafeAtR R bounds s ∧ a.SafeAtR R bounds s
+  | .intRequire c a => c.SafeAtR R bounds s ∧ a.SafeAtR R bounds s
   | .reduceMin _ _ a => a.SafeAtR R bounds s
   | .reduceMax _ _ a => a.SafeAtR R bounds s
   | .reduceMaxNat _ _ a => a.SafeAtR R bounds s
   | .reduceMaxInt _ _ a => a.SafeAtR R bounds s
+  | .reduceSumInt _ _ a => a.SafeAtR R bounds s
   | .reduceSum _ _ a => a.SafeAtR R bounds s
   | .reduceSumBool _ _ a => a.SafeAtR R bounds s
   | .reduceSumTyped _ _ _ a => a.SafeAtR R bounds s
@@ -749,6 +753,12 @@ theorem FlatAlloc.evalOpR_flatten (A : FlatAlloc) (hd : A.Disjoint)
       simp only [flattenOp, evalOpR, evalOpR_flatten A hd hcov R a s hms hok hu,
         A.trTileFun_data (d := .real) (by decide) (by decide),
         Option.map_id, id_eq]
+  | _, _, .sqrtRN a, s, hms, hok, hu => by
+      simp only [Op.SafeAtR] at hms
+      simp only [Op.FlattenOkR] at hok
+      simp only [flattenOp, evalOpR, evalOpR_flatten A hd hcov R a s hms hok hu,
+        A.trTileFun_data (d := .real) (by decide) (by decide),
+        Option.map_id, id_eq]
   | _, _, .rsqrt a, s, hms, hok, hu => by
       simp only [Op.SafeAtR] at hms
       simp only [Op.FlattenOkR] at hok
@@ -927,6 +937,12 @@ theorem FlatAlloc.evalOpR_flatten (A : FlatAlloc) (hd : A.Disjoint)
       simp only [flattenOp, evalOpR, evalOpR_flatten A hd hcov R a s hms hok hu,
         A.trTileFun_data (d := .int) (by decide) (by decide),
         Option.map_id, id_eq]
+  | _, _, .reduceSumInt ax kd a, s, hms, hok, hu => by
+      simp only [Op.SafeAtR] at hms
+      simp only [Op.FlattenOkR] at hok
+      simp only [flattenOp, evalOpR, evalOpR_flatten A hd hcov R a s hms hok hu,
+        A.trTileFun_data (d := .int) (by decide) (by decide),
+        Option.map_id, id_eq]
   | _, _, .reduceSum ax kd a, s, hms, hok, hu => by
       simp only [Op.SafeAtR] at hms
       simp only [Op.FlattenOkR] at hok
@@ -983,6 +999,26 @@ theorem FlatAlloc.evalOpR_flatten (A : FlatAlloc) (hd : A.Disjoint)
       cases hvc : evalOpR R c s with
       | none => rfl
       | some vc => by_cases hb : vc.data PUnit.unit = true <;> simp [hb]
+  | _, _, .natRequire c a, s, hms, hok, hu => by
+      simp only [Op.SafeAtR] at hms
+      simp only [Op.FlattenOkR] at hok
+      obtain ⟨hmc, hma⟩ := hms
+      obtain ⟨hkc, hka⟩ := hok
+      simp only [flattenOp, evalOpR,
+        evalOpR_flatten A hd hcov R c s hmc hkc hu,
+        evalOpR_flatten A hd hcov R a s hma hka hu,
+        A.trTileFun_data (d := .bool) (by decide) (by decide),
+        A.trTileFun_data (d := .nat) (by decide) (by decide), Option.map_id, id_eq]
+  | _, _, .intRequire c a, s, hms, hok, hu => by
+      simp only [Op.SafeAtR] at hms
+      simp only [Op.FlattenOkR] at hok
+      obtain ⟨hmc, hma⟩ := hms
+      obtain ⟨hkc, hka⟩ := hok
+      simp only [flattenOp, evalOpR,
+        evalOpR_flatten A hd hcov R c s hmc hkc hu,
+        evalOpR_flatten A hd hcov R a s hma hka hu,
+        A.trTileFun_data (d := .bool) (by decide) (by decide),
+        A.trTileFun_data (d := .int) (by decide) (by decide), Option.map_id, id_eq]
   | _, _, .transpose a, s, hms, hok, hu => by
       simp only [Op.SafeAtR] at hms
       simp only [Op.FlattenOkR] at hok
@@ -2444,8 +2480,7 @@ theorem stepForRangeAuxR_undef (R : RoundingModel) : ∀ (idx : RegName) (cur st
   | idx, cur, stop, step, body, s, s', hok, h => by
       rw [stepForRangeAuxR] at h
       split at h
-      · obtain rfl := Option.some_inj.mp h
-        rfl
+      · cases h
       · split at h
         · cases h1 : stepStmtsR R body (s.setReg idx .nat [] (Tile.scalar cur)) with
           | none => rw [h1] at h; exact absurd h (by simp)
@@ -2469,8 +2504,7 @@ theorem stepForRangeIntAuxR_undef (R : RoundingModel) : ∀ (idx : RegName) (cur
   | idx, cur, stop, step, body, s, s', hok, h => by
       rw [stepForRangeIntAuxR] at h
       split at h
-      · obtain rfl := Option.some_inj.mp h
-        rfl
+      · cases h
       · split at h
         · cases h1 : stepStmtsR R body (s.setReg idx .int [] (Tile.scalar cur)) with
           | none => rw [h1] at h; exact absurd h (by simp)

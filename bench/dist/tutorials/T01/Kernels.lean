@@ -15,8 +15,33 @@ def callSignature : CallSignature where
   scalars := [("num_inputs", .integer)]
   constexpr := ["rank", "num_ranks", "queue_size", "BLOCK_SIZE", "NUM_PRODUCER_SMS", "NUM_CONSUMER_SMS"]
 
+-- The consumer shadows the natural program id with an int32 offset. The
+-- rebinding has a single use and no live-out. Give it a fresh name during
+-- type checking, then restore the source register in the typed quotation.
+-- Reject other shapes instead of relaxing joins in the general frontend.
+open Lean Elab Term in
+local elab "t01_consumer_scope " call:term : term => do
+  let stx := call.raw
+  unless stx.isOfKind ``VeriTile.Triton.DSL.CallSignature.withSignature do
+    throwError "expected the T01 signature"
+  let raw := stx.getArgs.back!
+  let src := raw.getAtomVal
+  let binder := "pid = pid - NUM_PRODUCER_SMS"
+  let use := "range(pid, num_inputs, NUM_CONSUMER_SMS)"
+  let [before, after] := src.splitOn binder | throwError "expected one consumer offset"
+  let [mid, tail] := after.splitOn use | throwError "expected one consumer loop"
+  let fresh := "t01_consumer_pid"
+  unless !src.contains fresh && !mid.contains "pid" && !tail.contains "pid" &&
+      tail.trimAscii.toString.endsWith "else:\n      pass\n}" do
+    throwError "unexpected use of the T01 consumer register"
+  let text := before ++ fresh ++ " = pid - NUM_PRODUCER_SMS" ++ mid ++
+    "range(" ++ fresh ++ ", num_inputs, NUM_CONSUMER_SMS)" ++ tail
+  let arg := Syntax.atom raw.getHeadInfo text
+  let body ← elabTermAndSynthesize (stx.setArg (stx.getArgs.size - 1) arg) (some (mkConst ``Body))
+  return body.replace fun e => if e == mkStrLit fresh then some (mkStrLit "pid") else none
+
 def producer_consumer_kernel (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CONSUMER_SMS : Nat)
-    (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := with_triton_signature callSignature in triton {
+    (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := t01_consumer_scope with_triton_signature callSignature in triton {
   pid = tl.program_id(0)
   if pid < NUM_PRODUCER_SMS:
       peer_rank = (rank + 1) % num_ranks
@@ -49,7 +74,7 @@ def producer_consumer_kernel (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_
 }
 
 def producer_consumer_kernel_fixed (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CONSUMER_SMS : Nat)
-    (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := with_triton_signature callSignature in triton {
+    (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := t01_consumer_scope with_triton_signature callSignature in triton {
   pid = tl.program_id(0)
   if pid < NUM_PRODUCER_SMS:
       peer_rank = (rank + 1) % num_ranks

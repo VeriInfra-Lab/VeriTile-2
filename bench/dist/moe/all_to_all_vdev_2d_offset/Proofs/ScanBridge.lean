@@ -276,7 +276,7 @@ def siteReg (s : Nat) (suffix : String) : RegName := "__triton_dist_site" ++ toS
 
 /-- The nested guards of `warp_prefix_sum_kernel` (D2:21–28 of the helper), one per site in `ss`:
 shuffle the running sum `v` by the counter `ctr`, add it under `lane >= ctr`, double `ctr`. -/
-def chainArm (mask : Op .real []) (v lane len ctr res : RegName) (cond : String) :
+def chainArm (mask : Op .int []) (v lane len ctr res : RegName) (cond : String) :
     List Nat → List Sk
   | [] => []
   | s :: rest =>
@@ -284,7 +284,7 @@ def chainArm (mask : Op .real []) (v lane len ctr res : RegName) (cond : String)
       .ifThen (.ge .int .nil (.castNatToInt (.ref .nat [] lane)) (.ref .int [] ctr))
         [.assign .int [] v (.add .int .nil (.ref .int [] v) (.ref .int [] res))],
       .assign .int [] ctr (.mul .int .nil (.ref .int [] ctr) (.constInt 2))]
-    [.code [.assign .real [] (siteReg s "_arg0") mask, .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
+    [.code [.assign .int [] (siteReg s "_arg0") mask, .assign .int [] (siteReg s "_arg1") (.ref .int [] v),
         .assign .int [] (siteReg s "_arg2") (.ref .int [] ctr)],
       .site .shflUp [siteReg s "_arg0", siteReg s "_arg1", siteReg s "_arg2"] (some (siteReg s "_result"))] ++
     match rest with
@@ -297,7 +297,7 @@ def helper (n : Nat) : RegName := "vt_helper_" ++ toString n
 
 /-- One inlined `warp_prefix_sum_kernel(val, lane_id, len)` call: the bindings `value = val`,
 `lane_id`, `len`, `i = 1` and the first guard, then five nested guards on sites `s … s+4`. -/
-def chainOf (mask : Op .real []) (proc lenSrc : String) (h : Nat) (cond : String) (s : Nat) :
+def chainOf (mask : Op .int []) (proc lenSrc : String) (h : Nat) (cond : String) (s : Nat) :
     List Stmt × Sk :=
   ([.assign .int [] (helper h) (.ref .int [] (proc ++ "val")),
     .assign .nat [] (helper (h + 1)) (.ref .nat [] (proc ++ "lane_id")),
@@ -362,16 +362,16 @@ set_option maxHeartbeats 20000000 in
 contains exactly two `warp_prefix_sum_kernel` expansions, `chainOf` on `valid_len` (D2:71) and
 on `num_tiles_this_iter` (D2:82): five nested guards, one `__shfl_up_sync_i32` per guard on the
 running sum with the doubling counter as stride, the add under `lane_id >= i`; all ten shuffles
-take the mask literal `0xFFFFFFFF` (A16 link (c)). -/
+take the integer mask literal `0xFFFFFFFF` (A16 link (c)). -/
 theorem v1_scan_warp_prefix (payloadType : SourceDType)
     (prof ins outs loc psum sig recv send : RegionName) (stride E align warps : Nat)
     (rankInRow hasInputOff : Bool) :
     (scanArm (all_to_all_v_2d_kernel payloadType prof ins outs loc psum sig recv send stride E
         align warps rankInRow hasInputOff)).map (fun (_, _, yes) => chainsL yes) =
-      some [chainOf (.const 4294967295) (scanNames hasInputOff).1 "valid_len"
+      some [chainOf (.constInt 4294967295) (scanNames hasInputOff).1 "valid_len"
               (scanNames hasInputOff).2.2.1 ((scanNames hasInputOff).2.1 ++ "_0_2_0_3_0_5")
               (scanNames hasInputOff).2.2.2.1,
-            chainOf (.const 4294967295) (scanNames hasInputOff).1 "num_tiles_this_iter"
+            chainOf (.constInt 4294967295) (scanNames hasInputOff).1 "num_tiles_this_iter"
               ((scanNames hasInputOff).2.2.1 + 5) ((scanNames hasInputOff).2.1 ++ "_0_2_0_6_0_5")
               (scanNames hasInputOff).2.2.2.2] := by
   cases payloadType <;> cases rankInRow <;> cases hasInputOff <;> rfl

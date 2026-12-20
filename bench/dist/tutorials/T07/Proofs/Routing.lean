@@ -67,6 +67,8 @@ theorem source_peer {w l count src i : Nat} (valid : i < w/l-1) :
     sourcePeer wrBody (registers w l count src i) = some ((peer w l src i : Nat) : Int) := by
   let n := w/l
   have hpos : 0<n := by dsimp [n]; omega
+  -- The ported divisor checks need a positive node size, implied by w/l > 0.
+  have hl : 0<l := Nat.pos_of_ne_zero fun h => by simp [n, h] at hpos
   let s := registers w l count src i
   let a := s.setReg "pid" .nat [] (Tile.scalar i)
   let b := a.setReg "num_pid" .nat [] (Tile.scalar (n-1))
@@ -78,22 +80,25 @@ theorem source_peer {w l count src i : Nat} (valid : i < w/l-1) :
   let h := g.setReg stepName .nat [] (Tile.scalar (n-1))
   have h₁ : stepStmt (.assign .nat [] "pid" (.programId 0)) s = some a := by simp [stepStmt,a]; rfl
   have h₂ : stepStmt (.assign .nat [] "num_pid" (.numPrograms 0)) a = some b := by simp [stepStmt,b]; rfl
-  have h₃ := nat_step b "n_nodes" _ n (eval_divi (vr "world_size") (vr "local_world_size") b w l (by rfl') (by rfl'))
-  have h₄ := nat_step c "local_rank" _ (src%l) (eval_modi (vr "rank") (vr "local_world_size") c src l (by rfl') (by rfl'))
-  have h₅ := nat_step d "node_rank" _ (src/l) (eval_divi (vr "rank") (vr "local_world_size") d src l (by rfl') (by rfl'))
+  have h₃ := nat_step b "n_nodes" _ n (eval_divi (vr "world_size") (vr "local_world_size") b w l (by rfl') (by rfl') hl)
+  have h₄ := nat_step c "local_rank" _ (src%l) (eval_modi (vr "rank") (vr "local_world_size") c src l (by rfl') (by rfl') hl)
+  have h₅ := nat_step d "node_rank" _ (src/l) (eval_divi (vr "rank") (vr "local_world_size") d src l (by rfl') (by rfl') hl)
   have h₆ : stepStmt (seti startName (.castNatToInt (.ref .nat [] "pid"))) e = some f := by simp only [seti,stepStmt,evalOp]; rfl'
   have h₇ : stepStmt (seti stopName (subi (vr "n_nodes") (.constInt 1))) f = some g := by simp only [seti,subi,stepStmt,evalOp]; rfl'
   have h₈ : stepStmt (.assign .nat [] stepName (.ref .nat [] "num_pid")) g = some h := by simp only [stepStmt,evalOp]; rfl'
   let atPid := slot h "i" i
   have bindings : iterationBindings h "i" (.intRange startName stopName stepName) =
       some [.assign .int [] "i" (.constInt i)] := by
-    change some (intBindings "i" i ((n:Int)-1) (n-1)) = _
+    -- The ported nonzero-stride guard holds: the stride n-1 exceeds the pid.
+    have hstep : ¬ n - 1 = 0 := by omega
+    change ((guard (n - 1 ≠ 0) : Option Unit).bind fun _ => some (intBindings "i" i ((n:Int)-1) (n-1))) = _
+    simp only [guard, ne_eq, hstep, not_false_eq_true, if_true, Option.bind]
     rw [show (n:Int)-1 = ((n-1:Nat):Int) by omega,one _ _ valid]
   have issued : stepStmt (.assign .int [] "i" (.constInt i)) h = some atPid := by
     simp [stepStmt,evalOp,atPid,slot]
   have selected := nat_step atPid "peer" peerOp (peer w l src i) (eval_addi _ _ _ (src%l) (((src/l+i+1)%(w/l))*l) (by rfl')
     (eval_muli _ _ _ ((src/l+i+1)%(w/l)) l (eval_modi _ _ _ (src/l+i+1) (w/l)
-      (eval_addi _ _ _ (src/l+i) 1 (eval_addi _ _ _ (src/l) i (by rfl') (by rfl')) (by rfl')) (by rfl')) (by rfl')))
+      (eval_addi _ _ _ (src/l+i) 1 (eval_addi _ _ _ (src/l) i (by rfl') (by rfl')) (by rfl')) (by rfl') hpos) (by rfl')))
   rw [quoted,pre,stepStmts.cons_some h₁,stepStmts.cons_some h₂,stepStmts.cons_some h₃,stepStmts.cons_some h₄,
     stepStmts.cons_some h₅,stepStmts.cons_some h₆,stepStmts.cons_some h₇,stepStmts.cons_some h₈,stepStmts.nil]
   change consumePeer h = _

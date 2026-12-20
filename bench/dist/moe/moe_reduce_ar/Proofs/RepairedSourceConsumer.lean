@@ -530,6 +530,7 @@ private def pureOp {d : TileDType} {sh : TileShape} : Op d sh → Bool
   | .eq _ _ a b | .ne _ _ a b | .le _ _ a b | .ge _ _ a b | .gt _ _ a b | .lt _ _ a b
   | .boolAnd _ a b | .boolOr _ a b | .ptrAdd _ a b
   | .add _ _ a b | .sub _ _ a b | .mul _ _ a b
+  | .intRequire a b | .natRequire a b
   | .floorDiv _ _ a b | .mod _ _ a b => pureOp a && pureOp b
   | .where c a b => pureOp c && pureOp a && pureOp b
   | _ => Bool.false
@@ -554,6 +555,7 @@ private theorem opReads_of_pureOp :
   | _, _, .ge _ _ a c, h, b | _, _, .gt _ _ a c, h, b | _, _, .lt _ _ a c, h, b
   | _, _, .boolAnd _ a c, h, b | _, _, .boolOr _ a c, h, b | _, _, .ptrAdd _ a c, h, b
   | _, _, .add _ _ a c, h, b | _, _, .sub _ _ a c, h, b | _, _, .mul _ _ a c, h, b
+  | _, _, .intRequire a c, h, b | _, _, .natRequire a c, h, b
   | _, _, .floorDiv _ _ a c, h, b | _, _, .mod _ _ a c, h, b => by
     have ⟨ha, hc⟩ := Bool.and_eq_true_iff.mp h
     rw [opReads, opReads_of_pureOp a ha b, opReads_of_pureOp c hc b, Set.empty_union]

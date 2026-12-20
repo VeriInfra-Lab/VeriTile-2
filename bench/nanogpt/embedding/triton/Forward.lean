@@ -77,7 +77,19 @@ noncomputable def fwdValue (idx wte wpe : RegionName) (T C BLOCK : Nat) (s : Blo
     (if (i.1 : Nat) < C then some (s.readMem wpe (n % T * C + i.1))
      else some (s.undef wpe (n % T * C + i.1))))
 
-theorem fwd_exec (idx wte wpe out : RegionName) (T C BLOCK : Nat) (s : BlockState) :
+private theorem fwd_pos_of_launch {N T C BLOCK : Nat} {idx wte wpe out : RegionName}
+    {s sFinal : BlockState}
+    (h : Kernel.GridLaunchedOrdinary (fwd idx wte wpe out T C BLOCK) (tokenGrid N) s sFinal)
+    (n : Fin N) : 0 < T := by
+  by_contra! hzero
+  have hz : T = 0 := by omega
+  subst T
+  have run := (h.frames ((gridEquiv N).symm n)).h_exec
+  simp [exec, fwd, forwardKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    Except.bind, bind, stepStmts, stepStmt, evalOp] at run
+
+theorem fwd_exec (idx wte wpe out : RegionName) (T C BLOCK : Nat) (s : BlockState) (hT : 0 < T := by first | assumption | solve_by_elim [fwd_pos_of_launch]) :
     ∃ F, exec (fwd idx wte wpe out T C BLOCK) s = some F ∧
       (∀ (hC : C ≤ BLOCK) (j : Fin C), F.mem out (s.pids 0 * C + j) =
         MemCell.real (fwdValue idx wte wpe T C BLOCK s (s.pids 0) (lane hC j))) ∧
@@ -87,7 +99,9 @@ theorem fwd_exec (idx wte wpe out : RegionName) (T C BLOCK : Nat) (s : BlockStat
     ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
     Except.bind, bind]
   simp (config := {maxSteps := 20000000}) [exec, stepStmts, stepStmt, evalOp,
-    Tile.bop, Tile.cop, NumericDType.add, NumericDType.mul, ComparableDType.lt]
+    Tile.bop, Tile.cop, NumericDType.add, NumericDType.mul, ComparableDType.lt,
+    ComparableDType.ne, hT.ne', show TileShape.allIndices [] = [PUnit.unit] from rfl, Broadcast.leftIndex, Broadcast.rightIndex,
+    Tile.scalar, -Tile.scalar_eta]
   refine ⟨fun hC j => ?_, fun r' o h => ?_⟩
   · exact row_store_hit C BLOCK hC out (s.pids 0) _ j _
   · rw [row_store_preserve C BLOCK out (s.pids 0) _ r' o h]
@@ -111,7 +125,8 @@ theorem tokenOf_inj {N : Nat} {i₁ i₂ : GridIndex (tokenGrid N)} (h : tokenOf
 
 /-- The frames of the forward launch: program `n` stores row `n`. -/
 noncomputable def fwdFrames {N : Nat} (idx wte wpe out : RegionName) (T C BLOCK : Nat)
-    (s : BlockState) : Kernel.GridFrames (fwd idx wte wpe out T C BLOCK) (tokenGrid N) s :=
+    (s : BlockState) (hT : 0 < T := by first | assumption | decide) :
+    Kernel.GridFrames (fwd idx wte wpe out T C BLOCK) (tokenGrid N) s :=
   fun i =>
     let h := fwd_exec idx wte wpe out T C BLOCK (s.withGridIndex i)
     { final := h.choose
@@ -122,7 +137,7 @@ noncomputable def fwdFrames {N : Nat} (idx wte wpe out : RegionName) (T C BLOCK 
           simpa using (not_rowFootprint hn).imp id fun hj j hjC _ => hj ⟨j, hjC⟩)).symm }
 
 theorem fwdFrames_disjoint {N : Nat} (idx wte wpe out : RegionName) (T C BLOCK : Nat)
-    (s : BlockState) :
+    (s : BlockState) (hT : 0 < T := by first | assumption | decide) :
     Kernel.GridWritesDisjoint (fwdFrames (N := N) idx wte wpe out T C BLOCK s) := by
   intro i₁ i₂ hne ⟨r, o⟩ ⟨_, j₁, h₁⟩ ⟨_, j₂, h₂⟩
   exact hne (tokenOf_inj (Fin.ext (row_eq j₁.isLt j₂.isLt (h₁.symm.trans h₂)).1))

@@ -398,15 +398,18 @@ theorem triton_rowWiseSum_execR (N B : Nat) (s : BlockState) :
     TileShape.insertAxisIndex]
   rfl
 
-theorem triton_rowWiseSumReversed_execR (N B : Nat) (s : BlockState) :
+theorem triton_rowWiseSumReversed_execR (N B : Nat) (hB : 0 < B) (s : BlockState) :
     ∃ f, execR .triv (VeriTile.Bench.Examples.RowWiseSum.reversedIO N B).kernel.toAlgKernel s = some f ∧
       f.mem = fun r o =>
         if r = ⟨"y"⟩ ∧ o = s.pids 0 then
           MemCell.real (tileSum (fun j : Fin B => s.readMem ⟨"x"⟩ (s.pids 0 * N + j.val)))
         else s.mem r o := by
   rw [execR_triv]
+  -- The ported core rejects `blockSize - 1` at `B = 0`, so the run needs `0 < B`.
+  have hB1 : 1 ≤ B := hB
+  have hle : ∀ a : Fin B, a.val ≤ B - 1 := fun a => by omega
   let xs : Fin B → ℝ := fun j => s.readMem ⟨"x"⟩ (s.pid * N + j.val)
-  obtain ⟨f, hf, hval, hfr⟩ := VeriTile.Bench.Examples.RowWiseSum.reversed_region_run N B s xs (fun _ => rfl)
+  obtain ⟨f, hf, hval, hfr⟩ := VeriTile.Bench.Examples.RowWiseSum.reversed_region_run N B hB s xs (fun _ => rfl)
   refine ⟨f, hf, ?_⟩
   funext r o
   by_cases h : r = ⟨"y"⟩ ∧ o = s.pids 0
@@ -423,7 +426,7 @@ theorem triton_rowWiseSumReversed_execR (N B : Nat) (s : BlockState) :
         ComputeDType.eraseDType, exec, stepStmts, stepStmt, evalOp.eq_def,
         Tile.bop, NumericDType.add, NumericDType.mul, NumericDType.sub,
         Tile.reduceSum, Tile.reduceSumDrop, TileShape.axisDim, TileShape.eraseAxis,
-        TileShape.insertAxisIndex] at hf'
+        TileShape.insertAxisIndex, hB1, hle] at hf'
       subst hf'
       simpa [BlockState.writeMem_readMem, tileSum, xs, BlockState.pid_eq] using hv
     have hf' := hf
@@ -433,7 +436,7 @@ theorem triton_rowWiseSumReversed_execR (N B : Nat) (s : BlockState) :
       ComputeDType.eraseDType, exec, stepStmts, stepStmt, evalOp.eq_def,
       Tile.bop, NumericDType.add, NumericDType.mul, NumericDType.sub,
       Tile.reduceSum, Tile.reduceSumDrop, TileShape.axisDim, TileShape.eraseAxis,
-      TileShape.insertAxisIndex] at hf'
+      TileShape.insertAxisIndex, hB1, hle] at hf'
     subst hf'
     simp [BlockState.writeMem_mem]
     exact congrArg MemCell.real hsum
@@ -540,7 +543,7 @@ theorem rowWiseSumReversed_crossFrontend_equiv (M N B : Nat) (hB : 0 < B) (hM : 
     (hBN : B ≤ N) (hN : N < 2 ^ 31) (s : BlockState) (hpid : s.pids 0 < M) :
     CrossFrontendEquiv tritonProjection (tilelangReduceProjection M N B hB hM hBN hN)
       (VeriTile.Bench.Examples.RowWiseSum.reversedIO N B).kernel rowWiseSumReversedKernel .triv s := by
-  obtain ⟨fT, hfT, hfT_mem⟩ := triton_rowWiseSumReversed_execR N B s
+  obtain ⟨fT, hfT, hfT_mem⟩ := triton_rowWiseSumReversed_execR N B hB s
   obtain ⟨fL, hfL, hfL_mem⟩ := tilelangRowSumAlg_execR_inBounds .triv M N B s hpid
   exact reduce_crossFrontend_mk hB hM hBN hN (triton_rowWiseSumReversed_lower N B)
     (by simp [tilelangReduceProjection])

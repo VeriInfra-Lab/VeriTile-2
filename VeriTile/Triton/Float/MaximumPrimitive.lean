@@ -60,8 +60,9 @@ theorem evalOpR_maximumFloat_real_select (R : RoundingModel) (bc : Broadcast a b
 
 
 namespace FP.Structural
-/-- The floating interpretation passes the actual dtype and precision to an
-independent maximum callback. Neither ordering nor finiteness is a premise. -/
+/-- The floating interpretation passes the actual dtype and precision to
+the backend maximum directly, including at bf16 and fp16 (temporary DL-72 dispatch).
+Neither ordering nor finiteness is a premise. -/
 theorem evalOp_maximumFloat {α : Type} [Inhabited α] (M : Algebra α)
     (p : Option ComputeDType) (dtype : FloatDType) (bc : Broadcast a b out)
     (x : Op dtype.toTileDType a) (y : Op dtype.toTileDType b) (s : State α) :

@@ -282,7 +282,7 @@ def rTopStmt : Stmt → BlockState → Option BlockState
           let a' := a.data PUnit.unit
           let b' := b.data PUnit.unit
           let c' := c.data PUnit.unit
-          if c' = 0 then some s
+          if c' = 0 then none
           else if b' ≤ a' then some s
           else if b' ≤ a' + (c' : Int) then rMidStmts body (s.setReg idx .int [] (Tile.scalar a'))
           else none
@@ -360,8 +360,7 @@ theorem rTopStmt_sound {st : Stmt} {s s' : BlockState} (h : rTopStmt st s = some
         | some c =>
           simp only [ha, hb, hc, Option.bind_some] at h ⊢
           by_cases hc0 : c.data PUnit.unit = 0
-          · simp only [hc0, ↓reduceIte] at h
-            cases h; rw [hc0]; exact stepForRangeIntAux.step_zero_step
+          · simp [hc0] at h
           · simp only [hc0, ↓reduceIte] at h
             by_cases hle : b.data PUnit.unit ≤ a.data PUnit.unit
             · simp only [hle, ↓reduceIte] at h
@@ -527,7 +526,7 @@ private theorem rTopStmt_total {st s t} (h : rTopStmt st s = some t) : t = rTopS
           simp only [ha, hb, hc, Option.bind_some] at h
           simp only [rTopStmtT, ha, hb, hc]
           split at h
-          · cases h; simp [*]
+          · cases h
           · split at h
             · cases h; simp [*]
             · split at h

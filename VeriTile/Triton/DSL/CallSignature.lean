@@ -36,6 +36,9 @@ structure CallSignature where
   /-- Explicit invocation port order for kernels whose first access order differs. -/
   readPorts : List String := []
   writePorts : List String := []
+  /-- Pointers read through the natural carrier whose values are not of an
+  unsigned Triton type; set by `with_triton_natural_reads`. -/
+  naturalViews : List String := []
 
 /-- A scalar expression supplied by a call, before the callee's first statement.
 These bindings are separate from the pasted source body and preserve dtype. -/
@@ -250,6 +253,14 @@ private partial def specializeRanges (constants assigned : List Name) (raw : Syn
   let next := match raw with | .node info kind _ => Syntax.node info kind args | _ => raw
   if let `(tritonStmt| for $i:ident in range($n:tritonExpr) { $body:tritonStmt* }) := next then
     if let some n ← staticNatBound constants assigned n then
+      -- A bound marked by the `tl.static_range` adapters: the index is a
+      -- Python integer, not the int32 tensor of a `range` loop.
+      let marked : Option (TSyntax `term) := match n with
+        | `((($m) : $ty:ident)) =>
+            if ty.getId.eraseMacroScopes.getString! == "StaticRangeBound" then some m else none
+        | _ => none
+      if let some m := marked then
+        return (← liftMacroM `(tritonStmt| for $i in tl.static_range($($m)) { $body* })).raw
       return (← liftMacroM `(tritonStmt| tl.for $i in $($n) { $body* })).raw
   if let `(tritonStmt| for $i:ident in range($a:tritonExpr, $b:tritonExpr) { $body:tritonStmt* }) := next then
     if let some a ← staticNatBound constants assigned a then
@@ -466,6 +477,7 @@ private partial def elaborateCall (profile : TSyntax `term) (raw : Syntax)
       let constants ← (← listValues (← mkAppM ``Triton.CallSignature.constexpr #[profile])).mapM stringValue
       let readPorts ← (← listValues (← mkAppM ``Triton.CallSignature.readPorts #[profile])).mapM stringValue
       let writePorts ← (← listValues (← mkAppM ``Triton.CallSignature.writePorts #[profile])).mapM stringValue
+      let naturalViews ← (← listValues (← mkAppM ``Triton.CallSignature.naturalViews #[profile])).mapM stringValue
       for ports in [readPorts,writePorts] do
         unless ports.eraseDups.length == ports.length && ports.all (fun name =>
             (pointers.map Prod.fst ++ floatingPointers.map Prod.fst).contains name) do
@@ -578,6 +590,7 @@ private partial def elaborateCall (profile : TSyntax `term) (raw : Syntax)
           let id := mkIdent (Name.mkSimple name)
           let some dt ← dtypeSyntaxOfName? (SourceDType.dtypeName kind)
             | Macro.throwError "unsupported pointer dtype"
+          let dt ← if naturalViews.contains name then `(tritonDType| tl.natural_view) else pure dt
           declarations := declarations.push (← `(tritonStmt| tl.region $id:ident = $dt:tritonDType))
           let dtypeTerm ← match kind with
             | .fp16 => pure (some (← `(FloatDType.fp16)))

@@ -54,6 +54,7 @@ private def scalarOp : Op d sh → Bool
   | .boolNot a | .full _ a | .castNatToInt a | .castIntToNat a => scalarOp a
   | .eq _ _ a b | .ne _ _ a b | .le _ _ a b | .ge _ _ a b | .gt _ _ a b | .boolAnd _ a b | .boolOr _ a b
   | .ptrAdd _ a b | .add _ _ a b | .sub _ _ a b | .mul _ _ a b
+  | .natRequire a b | .intRequire a b
   | .floorDiv _ _ a b | .lt _ _ a b | .mod _ _ a b => scalarOp a && scalarOp b
   | .where cta a b => scalarOp cta && scalarOp a && scalarOp b
   | _ => Bool.false

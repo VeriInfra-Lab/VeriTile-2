@@ -6,6 +6,7 @@ import VeriTile.Staging.Dist.TritonDistProgram
 import VeriTile.Staging.Dist.ProtocolSpec
 import VeriTile.Dist.HB
 import VeriTile.Meta.StatementAudit
+import VeriTile.Meta.KernelRfl
 
 /-! #1137 (option c1′): opt-in CUDA warp premise tests, refusal controls,
 frontend-lowered Requirement 3 negative example, overflowing `BitVec 32`
@@ -516,6 +517,28 @@ private theorem stmtsFoot_reads_empty_of_pure (code : List Stmt) (h : stmtsPureB
 
 set_option maxRecDepth 24000 in
 set_option maxHeartbeats 8000000 in
+private theorem lane0Cuts :
+    let a0 : Agent := .thread cta 0 0
+    let args0 := raceLaneArgs raceShflOracle 0
+    ((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).bind (fun c =>
+      c.next.bind fun x =>
+        let pc := x.2.resume x.1 [none]
+        (pc.prepare args0 c.evaluated.state).map fun d =>
+          (x.1.head.emission a0, x.1.tail, pc.returned, pc.invalid,
+           stmtsPureBool c.evaluated.code, d.next.isNone, stmtsPureBool d.evaluated.code)) =
+      some (raceStoreEm, [], none, Bool.false, Bool.true, Bool.true, Bool.true) := by kernel_rfl
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 8000000 in
+private theorem lane1Cuts :
+    let a1 : Agent := .thread cta 0 1
+    let args1 := raceLaneArgs raceShflOracle 1
+    ((shuffleRaceBody "p").start.prepare args1 (raceInitState.view a1)).bind (fun c =>
+      c.next.map fun x => (x.1.head.emission a1, x.1.tail, stmtsPureBool c.evaluated.code)) =
+      some (raceLoadEm, [], Bool.true) := by kernel_rfl
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 8000000 in
 /-- Frontend-lowered Requirement 3 negative example (#1137 c1′, #7438503808 item 2):
 under `warpPremise := some raceShflOracle` (which satisfies `CudaShflUpOracleStep`),
 running the actual compiled `shuffleRaceBody "p"` through `agentProgram` at 32 lanes
@@ -536,72 +559,25 @@ theorem frontend_lowered_shuffle_no_memory_ordering :
     LaunchArgs.byteRangeRespects_of_static args0 (fun _ _ _ => none) (fun _ => rfl) ∅
   have hbr1 : args1.ByteRangeRespects ∅ :=
     LaunchArgs.byteRangeRespects_of_static args1 (fun _ _ _ => none) (fun _ => rfl) ∅
-  -- Cut 1 for lane 0: prepares to the store emission `raceStoreEm`
-  have hprep0_1_some :
-      ((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).isSome = Bool.true := by rfl'
-  obtain ⟨cut0_1, hcut0_1⟩ := Option.isSome_iff_exists.mp hprep0_1_some
-  have hnext0_1_some :
-      (((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).bind (·.next)).isSome
-        = Bool.true := by rfl'
-  rw [hcut0_1, Option.bind_some] at hnext0_1_some
-  obtain ⟨⟨grp0, rest0⟩, hnext0_1⟩ := Option.isSome_iff_exists.mp hnext0_1_some
-  have hgrp0_head : grp0.head.emission a0 = raceStoreEm := by
-    have h : (((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).bind (·.next)).map
-        (fun x => x.1.head.emission a0) = some raceStoreEm := by rfl'
-    simpa [hcut0_1, hnext0_1] using h
-  have hgrp0_tail : grp0.tail = [] := by
-    have h : (((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).bind (·.next)).map
-        (fun x => x.1.tail) = some [] := by rfl'
-    simpa [hcut0_1, hnext0_1] using h
-  -- Cut 2 for lane 0 (evaluated on `cut0_1.evaluated.state`): executes lowered shuffle, `next = none`
+  -- Evaluate each lane's closed quotation once. Extract the same cuts and
+  -- observations from the result instead of normalizing prepare for every field.
+  obtain ⟨cut0_1, hcut0_1, next0⟩ := Option.bind_eq_some_iff.mp lane0Cuts
+  obtain ⟨⟨grp0, rest0⟩, hnext0_1, resume0⟩ := Option.bind_eq_some_iff.mp next0
   let pc0_2 := rest0.resume grp0 [none]
-  have hpc0_2_ret : pc0_2.returned = none := by
-    have h : (((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).bind (·.next)).map
-        (fun x => (x.2.resume x.1 [none]).returned) = some none := by rfl'
-    simpa [hcut0_1, hnext0_1, pc0_2] using h
-  have hpc0_2_inv : pc0_2.invalid = Bool.false := by
-    have h : (((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).bind (·.next)).map
-        (fun x => (x.2.resume x.1 [none]).invalid) = some Bool.false := by rfl'
-    simpa [hcut0_1, hnext0_1, pc0_2] using h
-  have hprep0_2_base_some : (pc0_2.prepare args0 cut0_1.evaluated.state).isSome = Bool.true := by
-    have h : (((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).bind fun c =>
-        c.next.bind fun x => (x.2.resume x.1 [none]).prepare args0 c.evaluated.state).isSome
-        = Bool.true := by rfl'
-    simpa [hcut0_1, hnext0_1, pc0_2] using h
-  obtain ⟨cut0_2_base, hcut0_2_base⟩ := Option.isSome_iff_exists.mp hprep0_2_base_some
-  have hcut0_2_base_next : cut0_2_base.next = none := by
-    have h : (((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).bind fun c =>
-        c.next.bind fun x => (x.2.resume x.1 [none]).prepare args0 c.evaluated.state).map
-        (fun c2 => c2.next.isNone) = some Bool.true := by rfl'
-    have h' : cut0_2_base.next.isNone = Bool.true := by
-      simpa [hcut0_1, hnext0_1, pc0_2, hcut0_2_base] using h
-    exact Option.isNone_iff_eq_none.mp h'
-  have hcut0_2_base_pure : stmtsPureBool cut0_2_base.evaluated.code = Bool.true := by
-    have h : (((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).bind fun c =>
-        c.next.bind fun x => (x.2.resume x.1 [none]).prepare args0 c.evaluated.state).map
-        (fun c2 => stmtsPureBool c2.evaluated.code) = some Bool.true := by rfl'
-    simpa [hcut0_1, hnext0_1, pc0_2, hcut0_2_base] using h
-  -- Cut 1 for lane 1 (evaluated on `raceInitState.view a1`): executes lowered shuffle, emits `raceLoadEm`
-  have hprep1_1_base_some :
-      ((shuffleRaceBody "p").start.prepare args1 (raceInitState.view a1)).isSome = Bool.true := by rfl'
-  obtain ⟨cut1_1_base, hcut1_1_base⟩ := Option.isSome_iff_exists.mp hprep1_1_base_some
-  have hnext1_1_some :
-      (((shuffleRaceBody "p").start.prepare args1 (raceInitState.view a1)).bind (·.next)).isSome
-        = Bool.true := by rfl'
-  rw [hcut1_1_base, Option.bind_some] at hnext1_1_some
-  obtain ⟨⟨grp1, rest1⟩, hnext1_1⟩ := Option.isSome_iff_exists.mp hnext1_1_some
-  have hgrp1_head : grp1.head.emission a1 = raceLoadEm := by
-    have h : (((shuffleRaceBody "p").start.prepare args1 (raceInitState.view a1)).bind (·.next)).map
-        (fun x => x.1.head.emission a1) = some raceLoadEm := by rfl'
-    simpa [hcut1_1_base, hnext1_1] using h
-  have hgrp1_tail : grp1.tail = [] := by
-    have h : (((shuffleRaceBody "p").start.prepare args1 (raceInitState.view a1)).bind (·.next)).map
-        (fun x => x.1.tail) = some [] := by rfl'
-    simpa [hcut1_1_base, hnext1_1] using h
-  have hcut1_1_base_pure : stmtsPureBool cut1_1_base.evaluated.code = Bool.true := by
-    have h : ((shuffleRaceBody "p").start.prepare args1 (raceInitState.view a1)).map
-        (fun c => stmtsPureBool c.evaluated.code) = some Bool.true := by rfl'
-    simpa [hcut1_1_base] using h
+  obtain ⟨cut0_2_base, hcut0_2_base, fields0⟩ := Option.map_eq_some_iff.mp resume0
+  change pc0_2.prepare args0 cut0_1.evaluated.state = some cut0_2_base at hcut0_2_base
+  simp only [Prod.mk.injEq] at fields0
+  obtain ⟨hgrp0_head, hgrp0_tail, hpc0_2_ret, hpc0_2_inv,
+    hcut0_1_pure, noNext, hcut0_2_base_pure⟩ := fields0
+  change grp0.head.emission a0 = raceStoreEm at hgrp0_head
+  change pc0_2.returned = none at hpc0_2_ret
+  change pc0_2.invalid = Bool.false at hpc0_2_inv
+  have hcut0_2_base_next : cut0_2_base.next = none := Option.isNone_iff_eq_none.mp noNext
+  obtain ⟨cut1_1_base, hcut1_1_base, next1⟩ := Option.bind_eq_some_iff.mp lane1Cuts
+  obtain ⟨⟨grp1, rest1⟩, hnext1_1, fields1⟩ := Option.map_eq_some_iff.mp next1
+  simp only [Prod.mk.injEq] at fields1
+  obtain ⟨hgrp1_head, hgrp1_tail, hcut1_1_base_pure⟩ := fields1
+  change grp1.head.emission a1 = raceLoadEm at hgrp1_head
   -- Step 1: lane 0 runs Cut 1 segment
   let s0 := L.initial raceInitState
   have hstep1 := segStep (L := L) (s := s0) (a := a0) (args := args0)
@@ -648,10 +624,6 @@ theorem frontend_lowered_shuffle_no_memory_ordering :
         numPids := (raceInitState.context a0).numPids } := by
     simpa [s1, DistState.setView] using
       DistState.subView_setSubView raceInitState (a := a0) (c := cta) rfl cut0_1.evaluated.state
-  have hcut0_1_pure : stmtsPureBool cut0_1.evaluated.code = Bool.true := by
-    have h : ((shuffleRaceBody "p").start.prepare args0 (raceInitState.view a0)).map
-        (fun c => stmtsPureBool c.evaluated.code) = some Bool.true := by rfl'
-    simpa [hcut0_1] using h
   have hcut0_1_meta :
       cut0_1.evaluated.state.pids = DistState.programIds cta.pid ∧
       cut0_1.evaluated.state.undef = (raceInitState.context a0).undef ∧

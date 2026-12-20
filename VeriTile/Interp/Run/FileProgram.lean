@@ -213,6 +213,7 @@ private def collectOpLoads (env : PtrEnv) {d : TileDType} {sh : TileShape} (op :
   | .eq _ _ a b | .gt _ _ a b | .ge _ _ a b | .ne _ _ a b | .boolAnd _ a b | .boolOr _ a b
   | .max2 _ a b | .maximumFloat _ _ a b | .minimumFloat _ _ a b | .pow _ a b
   | .libdevicePowi _ a b | .dot a b _ | .dotTyped _ _ _ a b _ | .dotInt a b _
+  | .natRequire a b | .intRequire a b
   | .join a b | .ptrAdd _ a b | .ptrSub _ a b => do
       let acc ← collectOpLoads env a acc
       collectOpLoads env b acc
@@ -227,6 +228,7 @@ private def collectOpLoads (env : PtrEnv) {d : TileDType} {sh : TileShape} (op :
   | .castNatToInt a | .castIntToNat a | .castRealToInt8 a | .decodeFloat8E5 _ a
   | .exp a | .libdeviceExp a | .libdeviceLog a | .libdeviceExpm1 a | .libdeviceLog1p a
   | .libdeviceTanh a | .exp2 a | .log a | .log2 a | .sigmoid a | .sqrt a | .rsqrt a
+  | .sqrtRN a | .reduceSumInt _ _ a
   | .libdeviceRsqrt a | .tanh a | .sin a | .cos a | .tan a | .atan a | .cosh a | .sinh a
   | .erf a | .minPosInf a | .boolNot a | .reduceMin _ _ a | .reduceMax _ _ a
   | .reduceMaxNat _ _ a | .reduceMaxInt _ _ a | .reduceSum _ _ a | .reduceSumBool _ _ a

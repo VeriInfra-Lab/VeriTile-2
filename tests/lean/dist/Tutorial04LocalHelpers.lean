@@ -82,9 +82,14 @@ theorem k5_mutated_refuted :
           (Op.sub .int .nil
             (Op.add .int .nil (Op.ref .int [] "a") (Op.ref .int [] "b"))
             (Op.constInt 0))
-          (Op.ref .int [] "b")) (k5State 16 16) =
+          (Op.intRequire (.ne .int .nil (Op.ref .int [] "b") (.constInt 0)) (Op.ref .int [] "b"))) (k5State 16 16) =
         some (Tile.scalar (dtype := .int) (2 : Int)) := by
-      simp only [Op.tritonDiv, Op.truncDiv, evalOp, hA, hB]
+      have guard : evalOp
+          (Op.intRequire (.ne .int .nil (Op.ref .int [] "b") (.constInt 0)) (Op.ref .int [] "b")) (k5State 16 16) =
+          some (Tile.scalar (16 : Int)) := by
+        simp [evalOp, hB, Tile.cop, Tile.scalar, ComparableDType.ne, TileShape.allIndices,
+          Broadcast.leftIndex, Broadcast.rightIndex, -Tile.scalar_eta]
+      simp only [Op.tritonDiv, Op.truncDiv, guard, evalOp, hA, hB]
       ext idx
       cases idx
       simp [Tile.select, Tile.bop, Tile.cop, Broadcast.leftIndex, Broadcast.rightIndex,
@@ -232,7 +237,8 @@ private theorem k7Mutated_body (scatter_index gather_index : RegionName) (BLOCK_
               ((Op.constInt (-1)).broadcast [BLOCK_SIZE]))),
         Stmt.assign .int [BLOCK_SIZE] "token_idx"
           (Op.tritonDiv .int .scalarR
-            (Op.ref .nat [BLOCK_SIZE] "offset").castNatToInt (Op.ref .int [] "topk")),
+            (Op.ref .nat [BLOCK_SIZE] "offset").castNatToInt
+            (Op.intRequire (.ne .int .nil (Op.ref .int [] "topk") (.constInt 0)) (Op.ref .int [] "topk"))),
         Stmt.assign .bool [BLOCK_SIZE] "token_idx_mask"
           (Op.boolAnd Broadcast.nil.consSame
             (Op.ge .int .scalarR (Op.ref .int [BLOCK_SIZE] "scatter_idx") (Op.ref .int [] "row_start"))

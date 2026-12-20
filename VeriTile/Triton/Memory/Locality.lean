@@ -453,6 +453,9 @@ theorem evalOp_agreeOn (bounds : RegionBounds) :
   | _, _, .sqrt a, s₁, s₂, hag, hms => by
       simp only [Op.SafeAt] at hms
       simp only [evalOp, evalOp_agreeOn bounds a s₁ s₂ hag hms]
+  | _, _, .sqrtRN a, s₁, s₂, hag, hms => by
+      simp only [Op.SafeAt] at hms
+      simp only [evalOp, evalOp_agreeOn bounds a s₁ s₂ hag hms]
   | _, _, .rsqrt a, s₁, s₂, hag, hms => by
       simp only [Op.SafeAt] at hms
       simp only [evalOp, evalOp_agreeOn bounds a s₁ s₂ hag hms]
@@ -555,6 +558,14 @@ theorem evalOp_agreeOn (bounds : RegionBounds) :
       simp only [evalOp, evalOp_agreeOn bounds c s₁ s₂ hag hms.1,
         evalOp_agreeOn bounds a s₁ s₂ hag hms.2.1,
         evalOp_agreeOn bounds b s₁ s₂ hag hms.2.2]
+  | _, _, .natRequire c a, s₁, s₂, hag, hms => by
+      simp only [Op.SafeAt] at hms
+      simp only [evalOp, evalOp_agreeOn bounds c s₁ s₂ hag hms.1,
+        evalOp_agreeOn bounds a s₁ s₂ hag hms.2]
+  | _, _, .intRequire c a, s₁, s₂, hag, hms => by
+      simp only [Op.SafeAt] at hms
+      simp only [evalOp, evalOp_agreeOn bounds c s₁ s₂ hag hms.1,
+        evalOp_agreeOn bounds a s₁ s₂ hag hms.2]
   | _, _, .reduceMin ax kd a, s₁, s₂, hag, hms => by
       simp only [Op.SafeAt] at hms
       simp only [evalOp, evalOp_agreeOn bounds a s₁ s₂ hag hms]
@@ -565,6 +576,9 @@ theorem evalOp_agreeOn (bounds : RegionBounds) :
       simp only [Op.SafeAt] at hms
       simp only [evalOp, evalOp_agreeOn bounds a s₁ s₂ hag hms]
   | _, _, .reduceMaxInt ax kd a, s₁, s₂, hag, hms => by
+      simp only [Op.SafeAt] at hms
+      simp only [evalOp, evalOp_agreeOn bounds a s₁ s₂ hag hms]
+  | _, _, .reduceSumInt ax kd a, s₁, s₂, hag, hms => by
       simp only [Op.SafeAt] at hms
       simp only [evalOp, evalOp_agreeOn bounds a s₁ s₂ hag hms]
   | _, _, .reduceSum ax kd a, s₁, s₂, hag, hms => by
@@ -1768,7 +1782,7 @@ theorem stepForRangeAux_agreeOn (bounds : RegionBounds) :
       rw [Stmt.forRangeTraceSafe] at hms
       by_cases hz : step = 0
       · rw [if_pos hz, if_pos hz]
-        exact .some hag
+        exact .none
       · rw [if_neg hz, if_neg hz]
         rw [if_neg hz] at hms
         by_cases hlt : cur < stop
@@ -1816,7 +1830,7 @@ theorem stepForRangeIntAux_agreeOn (bounds : RegionBounds) :
       rw [Stmt.forRangeIntTraceSafe] at hms
       by_cases hz : step = 0
       · rw [if_pos hz, if_pos hz]
-        exact .some hag
+        exact .none
       · rw [if_neg hz, if_neg hz]
         rw [if_neg hz] at hms
         by_cases hlt : cur < stop
