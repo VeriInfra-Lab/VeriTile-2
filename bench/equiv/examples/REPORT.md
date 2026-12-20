@@ -92,3 +92,17 @@ Triton's `bench/examples/*` `AlgKernel`s operate on `.real` `MemCell`s in `Block
 - **Single-block V2.1 scope:** Equivalence uses frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` (single ambient block / CTA). Elementwise single-block theorems (`VectorAdd` direct/commuted/bound, `FusedSiLU`, `FusedSwiglu`) compare `s.pids 0 = 0`; `vectorAddTiled_crossFrontend_equiv` compares any in-bounds CTA `s.pids 0 < cdiv n block` (where `block` divides `n`); `Reduce` and `Softmax` compare any in-bounds row `s.pids 0 < M`.
 - **Adequacy-by-construction boundary:** Each `Projection` is adequate against its own AST-driven or pin-guarded `FrontendSemantics` for all `R` and `s`, while the `BlockState` ↔ `DistState` lift/project bridge maps `.real` cells to `.fp32`/`.bf16` and uses `.nat 0` as the unwritten-output sentinel.
 - **Unsigned benchmark artifact:** All declarations live in `bench/equiv/examples/` (UNSIGNED); no frozen contract or core library file is modified.
+
+## Wave 1 GPU Evidence for K-L.2 Pairs (`#2353`, `#2357`, `#2361`)
+
+Empirical H800 (`sm_90`, CUDA 12.6, TileLang `35850c068`, Triton `3.5.1`)
+execution at request commit `6e0da2bc70b106325a0993a20ca61a6a7db51425`
+corroborates the landed **K-L.2** elementwise pairs (Pairs 1–3:
+`VectorAdd`, `FusedSiLU`, `FusedSwiglu`; evidence only, with no ledger
+row change):
+
+- **TileLang compare ([`#2353`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2353#issuecomment-7879328436), `gpu-results` [`a2e46b8dc`](https://github.com/VeriInfra-Lab/VeriTile-2/tree/a2e46b8dc0624a4c8601260d75a28783e955f4c9/results/tilelang-examples-001)):** all 15/15 K-L.2 entries (including the 3 negative controls) are `match_bit_identical` against the GPU Torch reference (batch total: 30/31 agree, 1 K-L.6 compile-refusal candidate on `families/rotary_transform/fixed_normal` classified in [families/REPORT.md](../../tilelang/examples/families/REPORT.md), 0 value disagreements, 0 forbidden outcomes).
+- **TileLang variant agreement ([`#2357`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2357#issuecomment-7879331212), `gpu-results` [`9f93267bc`](https://github.com/VeriInfra-Lab/VeriTile-2/tree/9f93267bc62e4b926e6bf03aacbc85adbf1f59ea/results/tilelang-examples-agree-001)):** all 7/7 K-L.2 original-vs-variant pairs (`vector_add` vs commuted x2, tiled vs commuted, scalar vs tiled, fused vs unfused SiLU, fused vs unfused SwiGLU x2) agree bit-identically with 0 footprint differences, 0 value disagreements, and 0 candidates.
+- **Triton compare & cross-front-end pair ([`#2361`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2361#issuecomment-7879332504), `gpu-results` [`bcecc98a1`](https://github.com/VeriInfra-Lab/VeriTile-2/tree/bcecc98a1d9f7fde99d344c920f8bba467a318bd/results/tilelang-examples-triton-001)):** all 12/12 K-L.2 Triton entries are `match_bit_identical` against the GPU Torch reference (batch total: 28/28 pass), and all 12/12 K-L.2 Triton-vs-TileLang cross-front-end pairs are `agree_bit_identical` on byte-identical inputs (paired batch total: 18 `agree_bit_identical`, 9 `agree_within_tolerance`, 1 `tilelang_compile_rejected` on K-L.6 `families/rotary_transform/fixed_normal`, 0 value disagreements).
+
+GPU evidence for Wave 2 (Pairs 4–7: K-L.3 `Reduce`, K-L.4 `Softmax`, and K-L.5) is tracked separately.
