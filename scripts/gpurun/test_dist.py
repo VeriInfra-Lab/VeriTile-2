@@ -441,6 +441,26 @@ class OriginalTutorialSmoke(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'incomplete bundle'):
                 tutorial.judge(tutorial.BATCH, out, 'e' * 40)
 
+    def test_tilescale_launcher(self):
+        test = test_case('ts/basic', 'world', frontend='tilescale', launcher='tilescale', ranks=2, repeats=1)
+        batch = {'protocol': 1, 'batch_id': 'ts-check', 'mode': 'dist',
+                 'requires': {'sm': 90, 'gpus': 2, 'nodes': 1, 'env': 'tilescale'}, 'tests': [test]}
+        dist.check_request(batch)
+        cmd = dist.LAUNCHERS['tilescale'](test, Path('work'))
+        self.assertEqual(cmd[0], sys.executable)
+        self.assertEqual(cmd[1], '-c')
+        self.assertIn('--nproc-per-node=2', cmd[2])
+        self.assertIn('TILELANG_USE_DISTRIBUTED', cmd[2])
+        self.assertIn('TILELANG_USE_NVSHMEM', cmd[2])
+        self.assertEqual(cmd[3], 'work')
+        for bad_batch in (
+            {**batch, 'requires': {'sm': 90, 'gpus': 1, 'env': 'tilescale'}},
+            {**batch, 'requires': {'sm': 90, 'gpus': 2, 'env': 'triton-dist'}},
+            {**batch, 'tests': [{**test, 'frontend': 'triton-dist'}]},
+        ):
+            with self.assertRaisesRegex(ValueError, 'tilescale launcher'):
+                dist.check_request(bad_batch)
+
 
 if __name__ == '__main__':
     unittest.main()
