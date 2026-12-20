@@ -19,9 +19,12 @@ ring queue.
   for every `num_stages ≥ 1` with `num_stages ≠ 2` (while `stageModulusOf_two_equiv`
   shows that `num_stages = 2` is the sole modulus value where equivalence holds).
 * `pipelinedRing_equiv` and `wsRing_equiv` instantiate `pipeline` for every
-  `num_stages ≥ 1` on `T.Pipelined` and `T.ws` TileLang fixtures, paired with
-  syntactic loop-form extraction (`Program.loops`, `LoopForm.erasePipelining`)
-  and warp-specialization role projection (`Program.project`). -/
+  `num_stages ≥ 1` on hand-written bounded ring models (`pipelinedRing`,
+  `wsRing`). Separately, `pipelinedLoopProgram_form` and
+  `wsPipelineProgram_project` check syntactic TileLang loop-form extraction
+  (`Program.loops`, `LoopForm.erasePipelining`) and two-role projection
+  (`Program.project`); the TileLang lowering / `Realizes` relation from those
+  quoted programs to the ring models is not proved here. -/
 
 namespace VeriTile.Equiv.Optimization
 open Triton Dist
@@ -1368,12 +1371,13 @@ info: Trust assumptions used by VeriTile.Equiv.Optimization.stageModulus_not_equ
 
 /-! ### TileLang `T.Pipelined` and `T.ws` connections for all `num_stages ≥ 1`
 
-The theorems below pair quoted TileLang AST analyses (`Program.loops` /
-`LoopForm.erasePipelining` for `T.Pipelined`, and `Program.project` for `T.ws`)
-with `pipeline` instantiated for every positive `num_stages ≥ 1`. As noted in
-`pipeline`, the TileLang syntactic projections establish the loop form and
-two-role split, while `Realizes l q.body` is the front-end lowering obligation
-connecting the roles to the concrete ring protocol. -/
+The theorems below combine two separate checks:
+(1) syntactic TileLang AST checks (`Program.loops` / `LoopForm.erasePipelining`
+on `pipelinedLoopProgram`, and `Program.project` on the two-role example
+`wsPipelineProgram`), and (2) `pipeline` instantiated for every positive
+`num_stages ≥ 1` on hand-written bounded ring models (`pipelinedRing`,
+`wsRing`). The TileLang lowering / `Realizes` relation connecting the quoted
+TileLang programs to `pipelinedRing` or `wsRing` is not proved here. -/
 
 namespace TileLangPipeline
 
@@ -1427,8 +1431,10 @@ theorem pipelinedLoopProgram_form :
     List.attach_cons, List.attach_nil, List.map_cons, List.map_nil, List.nil_append]
   rfl
 
-/-- Bounded ring lowering for a `T.Pipelined` loop with arbitrary positive
-`stages ≥ 1`, positive `items`, and positive `width`, using epoch parity `e % 2`. -/
+/-- Hand-written bounded ring model for the loop form of `pipelinedLoopProgram`,
+with arbitrary positive `stages ≥ 1`, `items`, and `width`, using epoch parity
+`e % 2`. Its relation to `pipelinedLoopProgram` (the TileLang lowering /
+`Realizes` obligation) is not proved here. -/
 def pipelinedRing (stages : Nat) (hpos : 0 < stages) (items width : Nat)
     (value : Fin items → Fin width → MemCell) : RingQueue where
   stages := stages
@@ -1506,8 +1512,9 @@ theorem pipelinedRing_client_equiv (stages : Nat) (hpos : 0 < stages) (items wid
           StageModulusNegative.barrierFree_consume _ i
       · cases active
 
-/-- Quoted TileLang warp-specialized program (`with T.ws(1)` producer role,
-`with T.ws(0)` consumer role) over a ring of mbarriers with epoch parity. -/
+/-- Quoted TileLang two-role (`with T.ws(1)` producer, `with T.ws(0)` consumer)
+projection example using 32 distinct single-use barriers over `range(4)` (not
+a ring and without `num_stages`), used to exercise `Program.project`. -/
 def wsPipelineProgram : Program := tilelang {
   @tilelang.jit def ws_ring(A): {
     A: T.Tensor([32], T.float32);
@@ -1545,9 +1552,11 @@ theorem wsPipelineProgram_project :
     simp only [h, Except.toOption, Option.map_some, Option.some.injEq] at hroles
     exact ⟨proj, rfl, hroles⟩
 
-/-- Warp-specialized bounded ring for arbitrary positive `num_stages ≥ 1`:
-producer runs in warp group `1` (`T.ws(1)`) and consumer runs in warp group `0`
-(`T.ws(0)`) within the same CTA, synchronizing at `.cta` scope with epoch parity. -/
+/-- Hand-written bounded ring model for a two-warp-group CTA ring with arbitrary
+positive `stages ≥ 1` (producer in warp group `1`, consumer in warp group `0`,
+synchronizing at `.cta` scope with epoch parity `e % 2`). Its relation to
+`wsPipelineProgram` (the TileLang lowering / `Realizes` obligation) is not
+proved here. -/
 def wsRing (stages : Nat) (hpos : 0 < stages) (items width : Nat)
     (value : Fin items → Fin width → MemCell) : RingQueue where
   stages := stages
