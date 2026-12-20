@@ -1,0 +1,87 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-tir-002",
+  "mode": "compare",
+  "supersedes": "tilescale-tir-001",
+  "requires": {
+    "sm": 90,
+    "nodes": 1,
+    "gpus": 1,
+    "env": "tilescale"
+  },
+  "timeout_s": 300,
+  "tests": [
+    {
+      "id": "one_shot",
+      "frontend": "tilescale",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilescale",
+        "case": "one_shot",
+        "suite": "tilescale-retry"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    },
+    {
+      "id": "two_shot",
+      "frontend": "tilescale",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilescale",
+        "case": "two_shot",
+        "suite": "tilescale-retry"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    },
+    {
+      "id": "two_shot_tma_copy",
+      "frontend": "tilescale",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilescale",
+        "case": "two_shot_tma_copy",
+        "suite": "tilescale-retry"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    }
+  ]
+}

@@ -10,8 +10,7 @@ and verify `Program.noncoherentLoadsAccepted`, `Program.noncoherentViolations`,
 and `Program.checkNoncoherentLoads` across positive, negative, reverse,
 positional, remote-read, peer-copy, multimem, dynamic-`nc`, unresolved-buffer,
 and `@T.macro`-inlined cases. Under the tier-A decision on #1593 (option a),
-`Program.accepted` wires `p.noncoherentLoadsAccepted` without widening TileScale
-admission for `T.ld`/`T.st`/`T.wait_*` (deferred to #1606). -/
+`Program.accepted` wires `p.noncoherentLoadsAccepted` into admission, including the TileScale calls admitted by #1606. -/
 namespace VeriTile.Tests.TileScaleNoncoherentCheck
 open Lean VeriTile.TileLang
 
@@ -701,8 +700,43 @@ private def localAtomAddRemoteNc : Program :=
        .invoke `T.ld [.pos (.index `data [.atIndex (.integer 0)]), .pos (.ident `v),
                       .keyword `nc (.boolean true), .keyword `src_pe (.integer 0)]]]⟩ `main⟩
 
+-- #1606. Same body and buffer in both cases. Peer writing Y is admissible
+-- with an ordinary load. Only the noncoherent form violates E-TS5.
+private def peerLoad : Program := tilescale {
+  def read_peer(): {
+    @T.prim_func def main(
+      X: T.Tensor((1,), "int32"), Y: T.Tensor((1,), "int32")
+    ): {
+      with T.Kernel(1, threads=32) as bx: {
+        T.copy(X, Y, dst_pe=1);
+        T.ld(Y[0], X[0])
+      }
+    };
+    return main
+  }
+}
+
+private def peerLoadNc : Program := tilescale {
+  def read_peer(): {
+    @T.prim_func def main(
+      X: T.Tensor((1,), "int32"), Y: T.Tensor((1,), "int32")
+    ): {
+      with T.Kernel(1, threads=32) as bx: {
+        T.copy(X, Y, dst_pe=1);
+        T.ld(Y[0], X[0], nc=True)
+      }
+    };
+    return main
+  }
+}
+
+example : peerLoad.accepted = true ∧ peerLoadNc.accepted = false ∧
+    peerLoadNc.noncoherentViolations =
+      [⟨`main, some `Y, true, false, .peerWrittenBuffer `T.copy⟩] := by
+  decide +kernel
+
 /-- An already-admitted `.tileScale` program remains admitted with `Program.accepted = true`
-under option (a) without widening `Accepted.lean`. -/
+under option (a) and the #1606 extension. -/
 private def admittedTileScaleBaseline : Program := tilescale {
   def copy_baseline(): {
     @T.prim_func def main(

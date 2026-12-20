@@ -62,6 +62,12 @@ a typed FP32 value and a real carrier with explicit FP32 compute precision
 are compared at FP32. The original TopK quotation otherwise fails to
 elaborate at `above < top_k`.
 
+The [comparison control](../../tests/lean/dist/TopKComparisonControl.lean)
+checks both operand orders, the resulting cast in the forward order, and
+the pointer and FP64 refusals. Its FP64 cases bound the current exception.
+Triton promotes those operands. Reassess the refusal expectations if an
+upstream fix adds promotion beyond FP32.
+
 Before the dependency recount in step 5, check an exact upstream replacement
 against both operand orders, confirm rejection of a genuine type mismatch,
 and rebuild `NanoGPTGenerateTopK`, including
@@ -118,7 +124,7 @@ fusion claims and the final non-equivalence statement stay unchanged.
 ## Affected signed roots
 
 Line numbers refer to [FrozenStatements.tsv](FrozenStatements.tsv) at
-`de0fb53c8`. The ordered keys are unchanged since the inventory at
+`77b6008fe`. The ordered keys are unchanged since the inventory at
 `01e4ecbbc`. A changed definition fingerprint can affect multiple roots without
 changing their statement hashes. Exposure does not imply a different result on a
 particular input. Each set is shared by all four numeric dispatchers and the
