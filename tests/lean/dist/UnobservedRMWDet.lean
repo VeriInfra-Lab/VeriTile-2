@@ -1,53 +1,56 @@
-/- S4.8 option (b) (#2381): Determinism candidates for launches whose atomic RMW
-return values are unobserved.
+/- S4.8 option (b) (#2381, scope update 7881339848): Determinism candidates for
+launches whose atomic RMW return values are unobserved and whose atomic writes
+to the same word commute.
 
 #54 (C3, part 2) is closed as refuted: the fetch-add counterexample of #2335
 (`FetchAddObservation`) shows two complete runs with different final memories
-under `Safe` and `DetRaceFree`. Issue #2381 asks whether a true, non-vacuous
-replacement statement holds when no thread observes the return value of any
-atomic RMW (so every atomic acts as a blind commutative update).
+under `Safe` and `DetRaceFree`. Scope update 7881339848 asks for the **commuting**
+version: every atomic RMW return value is unobserved AND all atomic writes to
+the same word commute, excluding both #2335 (`FetchAddObservation`) and Codex's
+constant-set control (`BlindUpdate`).
 
-This module formalizes three progressively stronger candidate statements over
-the existing `VeriTile.Dist` semantics and proves their exact status:
+This module formalizes three statements over `VeriTile.Dist`:
 
-1. `UnobservedRMWDet`: `Safe ∧ DetRaceFree ∧ IgnoresRMW → EqualFinalMemory`.
-   - Control checks:
-     * #2335 (`FetchAddObservation`) falls outside `IgnoresRMW` (while
-       satisfying `CommutingRMWs` and `SingletonGroups`).
-     * #53 (`AtomicSetRuns`) satisfies `IgnoresRMW`, `IgnoresAllReturns`,
-       and `SingletonGroups`, and falls outside `DetRaceFree`.
-   - Status: NON-VACUOUS AND REFUTED (`not_unobservedRMWDet`, and even for
-     physical cell equality under `IgnoresAllReturns ∧ SingletonGroups`).
-   - Witness (`BlindUpdate`): two CTAs each execute a single `.access .update`
-     with `.atomic .sys .acqRel`, constant update functions (`const 1` vs
-     `const 2`), and constant continuations. Both orders satisfy `Safe`,
-     `DetRaceFree`, `IgnoresAllReturns`, and `SingletonGroups`, yet leave `2`
-     vs `1` in the shared word. Ignoring return values does not make atomic
-     updates commutative.
+1. `UnobservedRMWDet` (plain unobserved RMW returns, no commutativity):
+   `Safe ∧ DetRaceFree ∧ IgnoresRMW → EqualFinalMemory`.
+   - Status: NON-VACUOUS AND REFUTED (`BlindUpdate.blindUpdate_refutes`,
+     `not_unobservedRMWDet`), reproducing Codex's constant-set control on #54.
+   - Controls: #2335 (`FetchAddObservation`) fails `IgnoresRMW` and
+     `IgnoresAllReturns`; #53 (`AtomicSetRuns`) fails `DetRaceFree`.
 
-2. `BlindCommutativeRMWDet`: adds `IgnoresAllReturns` and `CommutingRMWs`
-   (every pair of atomic RMWs emitted to the same word commutes pointwise on
-   `MemCell`).
-   - Status: NON-VACUOUS AND STILL REFUTED (`not_blindCommutativeRMWDet`, and
-     even for physical cell equality).
-   - Witness (`CasMutex`): two CTAs acquire a shared lock via a
-     `SoundLaunch`-valid `CASGroup` (`wait eq 0 (acquire)` + `set 1 (relaxed)`),
-     perform plain stores `data := 1` vs `data := 2`, and unlock with
-     `set 0 (release)`. All continuations are constant, no `.update` or `.add`
-     RMW appears at all, and every reachable prefix is `Safe` and `DetRaceFree`
-     (blocked acquisition satisfies `BlockedGroup`; all issued events are
-     totally ordered by `HB`). Yet the two schedules leave `2` vs `1` in `data`.
+2. `BlindUpdateAddOnlyDet` (update/add-only commutation — NOT the full commuting
+   version because `updateAddRmwFn?` ignores atomic `.bump .set` writes and
+   multi-event `CASGroup` waits):
+   `Safe ∧ DetRaceFree ∧ IgnoresAllReturns ∧ CommutingUpdateAddOnly → EqualFinalMemory`.
+   - Status: NON-VACUOUS AND REFUTED (`CasMutex.casMutex_refutes`,
+     `not_blindUpdateAddOnlyDet`), demonstrating why the commuting premise MUST
+     cover atomic `.bump .set` writes (and `CASGroup`s): `CasMutex` acquires a
+     lock via `CASGroup [wait eq 0, set 1]` and releases via `set 0`, which do
+     not commute (`CasMutex.not_commutingAtomicWrites`).
 
-3. `SingletonBlindCommutativeRMWDet`: adds `SingletonGroups` to exclude
-   multi-event `CASGroup` mutual exclusion.
-   - Non-vacuity witness (`BlindDiscardedAdds`): two CTAs execute blind
-     commuting word-adds (`add 1` and `add 2` with `.discardAddResult` and
-     `.atomic .sys .relaxed`). The launch satisfies all five premises (`Safe`,
-     `DetRaceFree`, `IgnoresAllReturns`, `CommutingRMWs`, `SingletonGroups`),
-     actually executes two distinct commuting atomic RMWs, and satisfies
-     `EqualFinalMemory` on every complete run (`counter = 3`).
-   - General proof status: open; blocked on the S4.7 schedule-normalization /
-     `StepComm` suffix-simulation machinery.
+3. `CommutingUnobservedRMWDet` (the named commuting version for #2381):
+   `SoundLaunch ∧ DetRaceFree ∧ IgnoresAllReturns ∧ CommutingAtomicWrites ∧ SingletonGroups → EqualFinalMemory`.
+   - Uses `SoundLaunch` (matching Codex's `UnobservedCandidate.Claim` on
+     `codex/54-canonical-controls`; `DetRaceFree` already implies `DRF`).
+   - `CommutingAtomicWrites` covers EVERY atomic write to a word: `.access .update`,
+     atomic `.access .store`, `.bump .add`, `.bump .set`, and transfer completion
+     bumps (`.add` and `.set`).
+   - Explicit exclusions:
+     * #2335 (`FetchAddObservation`): `fetchAdd_fails_ignoresAllReturns` (`¬ IgnoresAllReturns`)
+       and `fetchAdd_fails_ignoresRMW` (`¬ IgnoresRMW`).
+     * Codex's constant-set control (`BlindUpdate`): `BlindUpdate.not_commutingAtomicWrites`
+       (`¬ CommutingAtomicWrites`).
+     * `CasMutex`: `CasMutex.not_commutingAtomicWrites` (`¬ CommutingAtomicWrites`)
+       and `CasMutex.launchNotSingletonGroups` (`¬ SingletonGroups`).
+   - Non-vacuity witness (`BlindDiscardedAdds.witness`): satisfies `SoundLaunch`,
+     `Safe`, `DetRaceFree`, `IgnoresRMW`, `IgnoresAllReturns`,
+     `CommutingAtomicWrites`, `SingletonGroups`, `Completes`, and
+     `EqualFinalMemory` (`counter = 3`), emitting two distinct commuting atomic
+     RMWs (`addCell 1` and `addCell 2`).
+   - General proof status: open; see `documents/dist/S4_8_UnobservedRMWDet.md`
+     for the exact lemma-level obstacle analysis against `StepComm.lean`,
+     `StepCommDelivery.lean`, and `StepCommSim.lean` (including why `wait` on a
+     commuted word is an enabledness-level observation boundary).
 
 Nothing here is signed or entered in the ledger. -/
 import VeriTile.Staging.Dist.JudgmentSpec
@@ -115,8 +118,10 @@ theorem addCell_comm (n m : Nat) (c : MemCell) :
   | none => simp [h]
   | some old => simp [Nat.add_right_comm]
 
-/-- Cell-level update function of an atomic RMW emission at word `p`, if any. -/
-def rmwFn? (p : Addr) (x : Emission) : Option (MemCell → MemCell) :=
+/-- Cell-level update function of an atomic `.access .update` or `.bump .add`
+emission at word `p` ONLY (intentionally omits `.bump .set` and atomic
+`.access .store` to show why update/add-only commutation is too weak). -/
+def updateAddRmwFn? (p : Addr) (x : Emission) : Option (MemCell → MemCell) :=
   match x.event, x.data with
   | .access .update q m, .update f =>
       if q = p ∧ m ≠ .plain then some f else none
@@ -126,13 +131,47 @@ def rmwFn? (p : Addr) (x : Emission) : Option (MemCell → MemCell) :=
       if q = p ∧ m ≠ .plain then some (addCell n) else none
   | _, _ => none
 
-/-- Pairwise commutativity of all atomic RMWs that `l` can emit to the same
-word `p`. -/
-def CommutingRMWs {P : Type} (l : Launch P) : Prop :=
+/-- Narrow update/add-only commutativity predicate (misses atomic `.bump .set`
+writes and `CASGroup` lock pairs; refuted by `CasMutex` below). -/
+def CommutingUpdateAddOnly {P : Type} (l : Launch P) : Prop :=
   ∀ a₁ pc₁ σ₁ h₁ t₁ k₁, (l.program a₁).next pc₁ σ₁ = .emitGroup h₁ t₁ k₁ →
   ∀ a₂ pc₂ σ₂ h₂ t₂ k₂, (l.program a₂).next pc₂ σ₂ = .emitGroup h₂ t₂ k₂ →
   ∀ x ∈ h₁ :: t₁, ∀ y ∈ h₂ :: t₂, ∀ p f g,
-    rmwFn? p x = some f → rmwFn? p y = some g →
+    updateAddRmwFn? p x = some f → updateAddRmwFn? p y = some g →
+    ∀ c : MemCell, f (g c) = g (f c)
+
+/-- Full cell-level write function of ANY atomic write emission at word `p`:
+covers `.access .update`, atomic `.access .store`, `.bump .add`, `.bump .set`
+(including inside `CASGroup`s), and atomic transfer completion bumps. -/
+def atomicWriteFn? (p : Addr) (x : Emission) : Option (MemCell → MemCell) :=
+  match x.event, x.data with
+  | .access .update q m, .update f =>
+      if q = p ∧ m ≠ .plain then some f else none
+  | .access .store q m, .store v =>
+      if q = p ∧ m ≠ .plain then some (fun _ => v) else none
+  | .bump ⟨.word q, .add, n, m⟩, .noValue =>
+      if q = p ∧ m ≠ .plain then some (addCell n) else none
+  | .bump ⟨.word q, .add, n, m⟩, .discardAddResult =>
+      if q = p ∧ m ≠ .plain then some (addCell n) else none
+  | .bump ⟨.word q, .set, n, m⟩, _ =>
+      if q = p ∧ m ≠ .plain then some (fun _ => .of .nat n) else none
+  | .initiate tr, _ =>
+      match tr.completion with
+      | some ⟨.word q, .add, n, m⟩ =>
+          if q = p ∧ m ≠ .plain then some (addCell n) else none
+      | some ⟨.word q, .set, n, m⟩ =>
+          if q = p ∧ m ≠ .plain then some (fun _ => .of .nat n) else none
+      | _ => none
+  | _, _ => none
+
+/-- Full pairwise commutativity of EVERY atomic write that `l` can emit to the
+same word `p` (covering `.update`, atomic `.store`, `.bump .add`, `.bump .set`,
+`CASGroup` members, and transfer completion bumps). -/
+def CommutingAtomicWrites {P : Type} (l : Launch P) : Prop :=
+  ∀ a₁ pc₁ σ₁ h₁ t₁ k₁, (l.program a₁).next pc₁ σ₁ = .emitGroup h₁ t₁ k₁ →
+  ∀ a₂ pc₂ σ₂ h₂ t₂ k₂, (l.program a₂).next pc₂ σ₂ = .emitGroup h₂ t₂ k₂ →
+  ∀ x ∈ h₁ :: t₁, ∀ y ∈ h₂ :: t₂, ∀ p f g,
+    atomicWriteFn? p x = some f → atomicWriteFn? p y = some g →
     ∀ c : MemCell, f (g c) = g (f c)
 
 /-- Every emitted group of `l` is a singleton (forbids multi-event `CASGroup`s). -/
@@ -159,33 +198,40 @@ theorem equalFinalCells_of_equalFinalMemory {P : Type} {l : Launch P} {s : DistS
     (h : EqualFinalMemory l s) : EqualFinalCells l s :=
   fun rf cf rg cg => congrArg DistState.cell (h rf cf rg cg)
 
-/-- Candidate 1: unobserved atomic RMW return values alone. -/
+/-- Candidate 1: unobserved atomic RMW return values alone (reproduces Codex's
+#54 refutation). -/
 def UnobservedRMWDet : Prop :=
   ∀ {P : Type} (l : Launch P) (s : DistState),
     Safe l s → DetRaceFree l s → IgnoresRMW l → EqualFinalMemory l s
 
-/-- Candidate 2: unobserved return values plus pairwise-commuting atomic RMWs. -/
-def BlindCommutativeRMWDet : Prop :=
+/-- Candidate 2 (update/add-only commutation, NOT the full commuting version):
+ignores `.bump .set` and `CASGroup` waits; refuted by `CasMutex`. -/
+def BlindUpdateAddOnlyDet : Prop :=
   ∀ {P : Type} (l : Launch P) (s : DistState),
-    Safe l s → DetRaceFree l s → IgnoresAllReturns l → CommutingRMWs l →
+    Safe l s → DetRaceFree l s → IgnoresAllReturns l → CommutingUpdateAddOnly l →
     EqualFinalMemory l s
 
-/-- Candidate 3: Candidate 2 plus singleton emission groups (excluding `CASGroup`). -/
-def SingletonBlindCommutativeRMWDet : Prop :=
+/-- Named commuting unobserved-RMW determinism candidate (#2381, scope update
+7881339848). Uses `SoundLaunch l` (matching Codex's `UnobservedCandidate.Claim`
+on `codex/54-canonical-controls`; `DetRaceFree l s` already includes `DRF l s`)
+with full `CommutingAtomicWrites` (covering `.update`, atomic `.store`,
+`.bump .add`, `.bump .set`, `CASGroup` writes, and completion bumps) and
+`SingletonGroups` (excluding multi-event `CASGroup`s). -/
+def CommutingUnobservedRMWDet : Prop :=
   ∀ {P : Type} (l : Launch P) (s : DistState),
-    Safe l s → DetRaceFree l s → IgnoresAllReturns l → CommutingRMWs l →
-    SingletonGroups l → EqualFinalMemory l s
+    SoundLaunch l → DetRaceFree l s → IgnoresAllReturns l →
+    CommutingAtomicWrites l → SingletonGroups l → EqualFinalMemory l s
 
 /-! ## 2. Checks against #2335 (`FetchAddObservation`) and #53 (`AtomicSetRuns`) -/
 
 section Controls
 
 /-- The #2335 fetch-add counterexample falls outside `IgnoresRMW` (and hence
-outside `IgnoresAllReturns`), even though its atomic RMWs commute and all
-groups are singletons. -/
+outside `IgnoresAllReturns`), even though all of its atomic writes commute
+(`CommutingAtomicWrites`) and all groups are singletons. -/
 theorem fetchAdd_fails_ignoresRMW (w : CellWrites) :
     ¬ IgnoresRMW (FetchAddObservation.launch w) ∧
-    CommutingRMWs (FetchAddObservation.launch w) ∧
+    CommutingAtomicWrites (FetchAddObservation.launch w) ∧
     SingletonGroups (FetchAddObservation.launch w) := by
   refine ⟨?_, ?_, ?_⟩
   · intro ig
@@ -217,16 +263,22 @@ theorem fetchAdd_fails_ignoresRMW (w : CellWrites) :
         simp only [List.mem_singleton] at hy
         subst hy
       · simp only [FetchAddObservation.addEvent, FetchAddObservation.mode,
-          rmwFn?, ne_eq, reduceCtorEq, not_false_eq_true, and_true] at hf hg
+          atomicWriteFn?, ne_eq, reduceCtorEq, not_false_eq_true, and_true] at hf hg
         split_ifs at hf hg
         cases hf; cases hg
         exact addCell_comm 1 1 c
-      · simp [FetchAddObservation.storeEvent, rmwFn?] at hg
-    · simp [FetchAddObservation.storeEvent, rmwFn?] at hf
+      · simp [FetchAddObservation.storeEvent, atomicWriteFn?] at hg
+    · simp [FetchAddObservation.storeEvent, atomicWriteFn?] at hf
   · intro a pc σ h t k nx
     cases pc <;> simp only [FetchAddObservation.launch, FetchAddObservation.nextOf,
       Next.emitGroup.injEq, reduceCtorEq] at nx
     all_goals exact nx.2.1.symm
+
+/-- Explicit exclusion of #2335 (`FetchAddObservation`) from `CommutingUnobservedRMWDet`:
+it fails `IgnoresAllReturns`. -/
+theorem fetchAdd_fails_ignoresAllReturns (w : CellWrites) :
+    ¬ IgnoresAllReturns (FetchAddObservation.launch w) :=
+  fun h => (fetchAdd_fails_ignoresRMW w).1 (ignoresRMW_of_ignoresAllReturns h)
 
 /-- The #53 relaxed-SET control satisfies `IgnoresRMW`, `IgnoresAllReturns`,
 and `SingletonGroups`, and is rejected specifically by `DetRaceFree`. -/
@@ -475,14 +527,16 @@ theorem launchSingletonGroups (w : CellWrites) : SingletonGroups (launch w) := b
     Next.emitGroup.injEq, reduceCtorEq] at nx
   exact nx.2.1.symm
 
-theorem launchNotCommuting (w : CellWrites) : ¬ CommutingRMWs (launch w) := by
+/-- Explicit exclusion of Codex's constant-set control (`BlindUpdate`) from
+`CommutingUnobservedRMWDet`: it fails `CommutingAtomicWrites`. -/
+theorem not_commutingAtomicWrites (w : CellWrites) : ¬ CommutingAtomicWrites (launch w) := by
   intro comm
   have h := comm first false (DistState.single default) (updateEvent first) [] (fun _ => true) rfl
     second false (DistState.single default) (updateEvent second) [] (fun _ => true) rfl
     (updateEvent first) (List.mem_cons_self ..) (updateEvent second) (List.mem_cons_self ..)
     word (fun _ => .of .nat (valOf first)) (fun _ => .of .nat (valOf second))
-    (by simp [updateEvent, mode, rmwFn?])
-    (by simp [updateEvent, mode, rmwFn?])
+    (by simp [updateEvent, mode, atomicWriteFn?])
+    (by simp [updateEvent, mode, atomicWriteFn?])
     (.of .nat 0)
   have hnat := congrArg (fun c : MemCell => c.readAs .nat) h
   simp [valOf, first, second, FetchAddObservation.first, FetchAddObservation.second] at hnat
@@ -592,7 +646,7 @@ determinism under `Safe ∧ DetRaceFree ∧ IgnoresAllReturns ∧ SingletonGroup
 theorem blindUpdate_refutes (w : CellWrites) (s : DistState) :
     Safe (launch w) s ∧ DetRaceFree (launch w) s ∧
     IgnoresRMW (launch w) ∧ IgnoresAllReturns (launch w) ∧
-    SingletonGroups (launch w) ∧ ¬ CommutingRMWs (launch w) ∧
+    SingletonGroups (launch w) ∧ ¬ CommutingAtomicWrites (launch w) ∧
     Completes (launch w) s ∧
     ∃ f g, Run (launch w) ((launch w).initial s) (turn first ++ turn second) f ∧
       Run (launch w) ((launch w).initial s) (turn second ++ turn first) g ∧
@@ -607,7 +661,7 @@ theorem blindUpdate_refutes (w : CellWrites) (s : DistState) :
     simp at hnat
   refine ⟨launchSafe w s, launchDetRaceFree w s,
     ignoresRMW_of_ignoresAllReturns (launchIgnoresAllReturns w),
-    launchIgnoresAllReturns w, launchSingletonGroups w, launchNotCommuting w,
+    launchIgnoresAllReturns w, launchSingletonGroups w, not_commutingAtomicWrites w,
     ⟨_, _, runFS w s, completeFS w s, (launchDetRaceFree w s).1 _ _ (runFS w s)⟩,
     endFS w s, endSF w s, runFS w s, runSF w s, completeFS w s, completeSF w s,
     cellFS w s, cellSF w s, neCell, fun eq => neCell (congrArg DistState.cell eq)⟩
@@ -621,14 +675,15 @@ theorem not_unobservedRMWDet : ¬ UnobservedRMWDet := by
     BlindUpdate.blindUpdate_refutes FetchAddObservation.putCellWrites (DistState.single default)
   exact ne (det _ _ safe drf ig rf cf rg cg)
 
-/-! ## 4. Refutation of `BlindCommutativeRMWDet`: `CasMutex`
+/-! ## 4. Refutation of `BlindUpdateAddOnlyDet` (update/add-only commutation): `CasMutex`
 
-Even when every continuation ignores all return values (`IgnoresAllReturns`)
-AND all atomic `.update`/`.add` RMWs commute (`CommutingRMWs`), `SoundLaunch`
-allows multi-event `CASGroup`s (`wait eq 0 (acquire)` + `set 1 (relaxed)`).
-Two CTAs contending for a mutex via `CASGroup` are `Safe`, `DetRaceFree`,
-`IgnoresAllReturns`, and `CommutingRMWs`, yet write `data := 1` vs `data := 2`
-in either order depending on which CTA acquires the lock first. -/
+Shows why the commuting premise MUST cover atomic `.bump .set` writes (not just
+`.access .update` and `.bump .add`): under the narrow `CommutingUpdateAddOnly`
+predicate, two CTAs can acquire a lock via a `SoundLaunch`-valid `CASGroup`
+(`wait eq 0 (acquire)` + `set 1 (relaxed)`), write plain stores `data := 1` vs
+`data := 2`, and unlock via `set 0 (release)`. `CasMutex` satisfies
+`CommutingUpdateAddOnly` vacuously yet fails `CommutingAtomicWrites` (because
+`set 1` and `set 0` do not commute) and fails `SingletonGroups`. -/
 
 namespace CasMutex
 
@@ -1554,18 +1609,34 @@ theorem launchIgnoresAllReturns (w : CellWrites) : IgnoresAllReturns (launch w) 
     obtain ⟨-, -, rfl⟩ := nx
     rfl
 
-theorem launchCommutingRMWs (w : CellWrites) : CommutingRMWs (launch w) := by
+theorem launchCommutingUpdateAddOnly (w : CellWrites) : CommutingUpdateAddOnly (launch w) := by
   intro a₁ pc₁ σ₁ h₁ t₁ k₁ nx₁ _ _ _ _ _ _ _ x hx _ _ p f _ hf _ _
   cases pc₁ <;> simp only [launch, nextOf, Next.emitGroup.injEq, reduceCtorEq] at nx₁
   · obtain ⟨rfl, rfl, -⟩ := nx₁
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
-    rcases hx with rfl | rfl <;> simp [acqWait, acqSet, rmwFn?] at hf
+    rcases hx with rfl | rfl <;> simp [acqWait, acqSet, updateAddRmwFn?] at hf
   · obtain ⟨rfl, rfl, -⟩ := nx₁
     simp only [List.mem_singleton] at hx; subst hx
-    simp [writeData, rmwFn?] at hf
+    simp [writeData, updateAddRmwFn?] at hf
   · obtain ⟨rfl, rfl, -⟩ := nx₁
     simp only [List.mem_singleton] at hx; subst hx
-    simp [relSet, rmwFn?] at hf
+    simp [relSet, updateAddRmwFn?] at hf
+
+/-- Explicit exclusion of `CasMutex` from the full `CommutingAtomicWrites`
+premise: `acqSet` writes `set 1` and `relSet` writes `set 0` on `lock`, which
+do not commute. -/
+theorem not_commutingAtomicWrites (w : CellWrites) : ¬ CommutingAtomicWrites (launch w) := by
+  intro comm
+  have h := comm first .start zeroLock (acqWait first) [acqSet first] (fun _ => .locked) rfl
+    first .unlock zeroLock (relSet first) [] (fun _ => .done) rfl
+    (acqSet first) (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+    (relSet first) (List.mem_cons_self ..)
+    lock (fun _ => .of .nat 1) (fun _ => .of .nat 0)
+    (by simp [acqSet, atomicWriteFn?])
+    (by simp [relSet, atomicWriteFn?])
+    (.of .nat 0)
+  have hnat := congrArg (fun c : MemCell => c.readAs .nat) h
+  simp at hnat
 
 theorem launchNotSingletonGroups (w : CellWrites) : ¬ SingletonGroups (launch w) := by
   intro sg
@@ -1765,12 +1836,15 @@ theorem dataSF (w : CellWrites) : (endSF w).mem.cell data = .of .nat 1 := by
   rw [w.read_other _ _ _ _ lock_ne_data.symm, w.read_same]
   simp [valOf]
 
-/-- Non-vacuous refutation of `BlindCommutativeRMWDet` (and even physical-cell
-determinism under `Safe ∧ DetRaceFree ∧ IgnoresAllReturns ∧ CommutingRMWs`). -/
+/-- Non-vacuous refutation of the narrow update/add-only candidate
+`BlindUpdateAddOnlyDet`, together with explicit proof that `CasMutex` falls
+outside the full `CommutingAtomicWrites` premise (`¬ CommutingAtomicWrites`)
+and `¬ SingletonGroups`. -/
 theorem casMutex_refutes (w : CellWrites) :
     Safe (launch w) zeroLock ∧ DetRaceFree (launch w) zeroLock ∧
     IgnoresRMW (launch w) ∧ IgnoresAllReturns (launch w) ∧
-    CommutingRMWs (launch w) ∧ ¬ SingletonGroups (launch w) ∧
+    CommutingUpdateAddOnly (launch w) ∧
+    ¬ CommutingAtomicWrites (launch w) ∧ ¬ SingletonGroups (launch w) ∧
     Completes (launch w) zeroLock ∧
     ∃ f g, Run (launch w) ((launch w).initial zeroLock) (turn first ++ turn second) f ∧
       Run (launch w) ((launch w).initial zeroLock) (turn second ++ turn first) g ∧
@@ -1785,28 +1859,30 @@ theorem casMutex_refutes (w : CellWrites) :
     simp at hnat
   refine ⟨launchSafe w, launchDetRaceFree w,
     ignoresRMW_of_ignoresAllReturns (launchIgnoresAllReturns w),
-    launchIgnoresAllReturns w, launchCommutingRMWs w, launchNotSingletonGroups w,
+    launchIgnoresAllReturns w, launchCommutingUpdateAddOnly w,
+    not_commutingAtomicWrites w, launchNotSingletonGroups w,
     ⟨_, _, runFS w, completeFS w, (launchDetRaceFree w).1 _ _ (runFS w)⟩,
     endFS w, endSF w, runFS w, runSF w, completeFS w, completeSF w,
     dataFS w, dataSF w, neCell, fun eq => neCell (congrArg DistState.cell eq)⟩
 
 end CasMutex
 
-/-- Candidate 2 (`BlindCommutativeRMWDet`) is non-vacuous and false. -/
-theorem not_blindCommutativeRMWDet : ¬ BlindCommutativeRMWDet := by
+/-- Candidate 2 (`BlindUpdateAddOnlyDet`, update/add-only commutation) is
+non-vacuous and false. -/
+theorem not_blindUpdateAddOnlyDet : ¬ BlindUpdateAddOnlyDet := by
   intro det
-  obtain ⟨safe, drf, _, ig, comm, _, _, f, g, rf, rg, cf, cg, _, _, _, ne⟩ :=
+  obtain ⟨safe, drf, _, ig, comm, _, _, _, f, g, rf, rg, cf, cg, _, _, _, ne⟩ :=
     CasMutex.casMutex_refutes FetchAddObservation.putCellWrites
   exact ne (det _ _ safe drf ig comm rf cf rg cg)
 
-/-! ## 5. Positive non-vacuity witness for all five premises: `BlindDiscardedAdds`
+/-! ## 5. Positive non-vacuity witness for `CommutingUnobservedRMWDet`: `BlindDiscardedAdds`
 
 Two CTAs each execute a single blind commuting word-add (`.add 1` and `.add 2`,
 `.atomic .sys .relaxed`, `.discardAddResult`, constant continuation). This
-launch exercises genuine commuting atomic RMWs, satisfies all five premises of
-`SingletonBlindCommutativeRMWDet` (`Safe`, `DetRaceFree`, `IgnoresAllReturns`,
-`CommutingRMWs`, `SingletonGroups`), completes, and satisfies
-`EqualFinalMemory` across every complete run (`counter = 3`). -/
+launch exercises genuine commuting atomic RMWs, satisfies ALL premises of
+`CommutingUnobservedRMWDet` (`SoundLaunch`, `Safe`, `DetRaceFree`,
+`IgnoresAllReturns`, `CommutingAtomicWrites`, `SingletonGroups`), completes,
+and satisfies `EqualFinalMemory` across every complete run (`counter = 3`). -/
 
 namespace BlindDiscardedAdds
 
@@ -2190,7 +2266,7 @@ theorem launchIgnoresAllReturns : IgnoresAllReturns launch := by
   obtain ⟨-, -, rfl⟩ := nx
   rfl
 
-theorem launchCommutingRMWs : CommutingRMWs launch := by
+theorem launchCommutingAtomicWrites : CommutingAtomicWrites launch := by
   intro a₁ pc₁ σ₁ h₁ t₁ k₁ nx₁ a₂ pc₂ σ₂ h₂ t₂ k₂ nx₂ x hx y hy p f g hf hg c
   cases pc₁ <;> simp only [launch, Bool.false_eq_true, ↓reduceIte,
     Next.emitGroup.injEq, reduceCtorEq] at nx₁
@@ -2200,7 +2276,7 @@ theorem launchCommutingRMWs : CommutingRMWs launch := by
   obtain ⟨rfl, rfl, -⟩ := nx₂
   simp only [List.mem_singleton] at hx hy
   subst hx; subst hy
-  simp only [addEvent, mode, rmwFn?, ne_eq, reduceCtorEq, not_false_eq_true, and_true] at hf hg
+  simp only [addEvent, mode, atomicWriteFn?, ne_eq, reduceCtorEq, not_false_eq_true, and_true] at hf hg
   split_ifs at hf hg
   cases hf; cases hg
   exact addCell_comm (amountOf a₁) (amountOf a₂) c
@@ -2274,17 +2350,18 @@ private theorem turnRun (s : Config Bool) (a : Agent) (old : Nat)
   · exact .cons (.segment (pc := true) (by simp [added]) rfl rfl
       (by simp [launch, FetchAddObservation.emptySegment]) rfl) (.nil _)
 
-/-- Non-vacuity witness for all five premises together (`Safe`, `DetRaceFree`,
-`IgnoresAllReturns`, `CommutingRMWs`, `SingletonGroups`), with two distinct
-actually-emitted commuting atomic RMWs and deterministic final memory. -/
+/-- Non-vacuity witness for `CommutingUnobservedRMWDet` (`SoundLaunch`, `Safe`,
+`DetRaceFree`, `IgnoresAllReturns`, `CommutingAtomicWrites`, `SingletonGroups`),
+with two distinct actually-emitted commuting atomic RMWs and deterministic final
+memory (`counter = 3`). -/
 theorem witness :
-    Safe launch zeroCounter ∧ DetRaceFree launch zeroCounter ∧
+    SoundLaunch launch ∧ Safe launch zeroCounter ∧ DetRaceFree launch zeroCounter ∧
     IgnoresRMW launch ∧ IgnoresAllReturns launch ∧
-    CommutingRMWs launch ∧ SingletonGroups launch ∧
+    CommutingAtomicWrites launch ∧ SingletonGroups launch ∧
     Completes launch zeroCounter ∧ EqualFinalMemory launch zeroCounter ∧
     isAtomicRMW (addEvent first) ∧ isAtomicRMW (addEvent second) ∧
-    rmwFn? counter (addEvent first) = some (addCell 1) ∧
-    rmwFn? counter (addEvent second) = some (addCell 2) := by
+    atomicWriteFn? counter (addEvent first) = some (addCell 1) ∧
+    atomicWriteFn? counter (addEvent second) = some (addCell 2) := by
   have runFS : Run launch (launch.initial zeroCounter) (turn first ++ turn second)
       (afterTurn (afterTurn (launch.initial zeroCounter) first 0) second 1) := by
     refine FetchAddObservation.appendRuns
@@ -2305,25 +2382,28 @@ theorem witness :
     by_cases h1 : c = first
     · subst h1; simp [closed, added, opened, Function.update, first_ne_second]
     simp [closed, added, opened, Launch.initial, launch, Function.update, h1, h2]
-  refine ⟨launchSafe, launchDetRaceFree,
+  refine ⟨launchSafe.1, launchSafe, launchDetRaceFree,
     ignoresRMW_of_ignoresAllReturns launchIgnoresAllReturns,
-    launchIgnoresAllReturns, launchCommutingRMWs, launchSingletonGroups,
+    launchIgnoresAllReturns, launchCommutingAtomicWrites, launchSingletonGroups,
     ⟨_, _, runFS, compFS, launchDetRaceFree.1 _ _ runFS⟩,
     launchEqualFinalMemory,
     ⟨rfl, trivial⟩, ⟨rfl, trivial⟩,
-    by simp [addEvent, amountOf, mode, rmwFn?],
-    by simp [addEvent, amountOf, mode, rmwFn?, first_ne_second.symm]⟩
+    by simp [addEvent, amountOf, mode, atomicWriteFn?],
+    by simp [addEvent, amountOf, mode, atomicWriteFn?, first_ne_second.symm]⟩
 
 end BlindDiscardedAdds
 
 /-! ## 6. Axiom and trust-assumption audits -/
 
 #axiomsClean fetchAdd_fails_ignoresRMW
+#axiomsClean fetchAdd_fails_ignoresAllReturns
 #axiomsClean atomicSet_control
+#axiomsClean BlindUpdate.not_commutingAtomicWrites
 #axiomsClean BlindUpdate.blindUpdate_refutes
 #axiomsClean not_unobservedRMWDet
+#axiomsClean CasMutex.not_commutingAtomicWrites
 #axiomsClean CasMutex.casMutex_refutes
-#axiomsClean not_blindCommutativeRMWDet
+#axiomsClean not_blindUpdateAddOnlyDet
 #axiomsClean BlindDiscardedAdds.witness
 
 /--
@@ -2333,10 +2413,22 @@ info: Trust assumptions used by fetchAdd_fails_ignoresRMW:
 #guard_msgs in #print_trust_assumptions fetchAdd_fails_ignoresRMW
 
 /--
+info: Trust assumptions used by fetchAdd_fails_ignoresAllReturns:
+  none
+-/
+#guard_msgs in #print_trust_assumptions fetchAdd_fails_ignoresAllReturns
+
+/--
 info: Trust assumptions used by atomicSet_control:
   none
 -/
 #guard_msgs in #print_trust_assumptions atomicSet_control
+
+/--
+info: Trust assumptions used by BlindUpdate.not_commutingAtomicWrites:
+  none
+-/
+#guard_msgs in #print_trust_assumptions BlindUpdate.not_commutingAtomicWrites
 
 /--
 info: Trust assumptions used by BlindUpdate.blindUpdate_refutes:
@@ -2351,16 +2443,22 @@ info: Trust assumptions used by not_unobservedRMWDet:
 #guard_msgs in #print_trust_assumptions not_unobservedRMWDet
 
 /--
+info: Trust assumptions used by CasMutex.not_commutingAtomicWrites:
+  none
+-/
+#guard_msgs in #print_trust_assumptions CasMutex.not_commutingAtomicWrites
+
+/--
 info: Trust assumptions used by CasMutex.casMutex_refutes:
   none
 -/
 #guard_msgs in #print_trust_assumptions CasMutex.casMutex_refutes
 
 /--
-info: Trust assumptions used by not_blindCommutativeRMWDet:
+info: Trust assumptions used by not_blindUpdateAddOnlyDet:
   none
 -/
-#guard_msgs in #print_trust_assumptions not_blindCommutativeRMWDet
+#guard_msgs in #print_trust_assumptions not_blindUpdateAddOnlyDet
 
 /--
 info: Trust assumptions used by BlindDiscardedAdds.witness:
