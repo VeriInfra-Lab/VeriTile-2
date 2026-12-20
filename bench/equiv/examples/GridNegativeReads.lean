@@ -84,20 +84,38 @@ theorem truncated_reads {N T C BLOCK : Nat} (hT : 0 < T)
     simp only [u, v] at hi hw hp
     simp only [fwdValue, j.isLt, if_true, hi, hw, hp]
 
+/-- UNSIGNED. Full-memory agreement at row 144 under input separation. -/
+theorem truncated_serial {N T C BLOCK : Nat} (hT : 0 < T)
+    (idx wte wpe out : RegionName) (hOut : out ∉ [idx, wte, wpe]) (s : BlockState) :
+    let k := fwd idx wte wpe out T C BLOCK
+    ∃ merged, Nonempty (Kernel.GridLaunchedOrdinary k (tokenGrid N) s merged) ∧
+      ∀ order : Equiv.BlockOrder (.grid (tokenGrid N)), ∃ f,
+        Equiv.runPartition .triv k order s = some f ∧ f.mem = merged.mem :=
+  (truncated_reads hT idx wte wpe out hOut s).serial
+
+#axiomsClean truncated_serial
+#print_trust_assumptions truncated_serial
 #axiomsClean truncated_reads
 #print_trust_assumptions truncated_reads
 
-/-- The omitted lane agrees with every ordinary launch in every serial
-order, even when active lanes alias an input. No read-separation premise
-is needed for this particular observation. -/
-theorem truncated_omitted {N T C BLOCK : Nat} (hT : 0 < T)
+/-- UNSIGNED. Row 144 with its original premises. Every legal serial order
+preserves the omitted lane even when active lanes alias an input. An
+ordinary launch and the queried token rule out the zero divisor. -/
+theorem truncated_omitted {N T C BLOCK : Nat}
     (idx wte wpe out : RegionName) (s merged : BlockState)
     (h : Kernel.GridLaunchedOrdinary (fwd idx wte wpe out T C BLOCK) (tokenGrid N) s merged)
     (n : Fin N) (c : Fin C) (hc : BLOCK ≤ c.val)
     (order : Equiv.BlockOrder (.grid (tokenGrid N))) :
     ∃ f, Equiv.runPartition .triv (fwd idx wte wpe out T C BLOCK) order s = some f ∧
-      f.mem out (n * C + c) = merged.mem out (n * C + c) := by
-  rw [forward_fails_without_block idx wte wpe out s merged h n c hc]
+      f.mem out (n * C + c) = s.mem out (n * C + c) := by
+  have hT : 0 < T := by
+    by_contra! hz
+    have : T = 0 := by omega
+    subst T
+    have run := (h.frames ((gridEquiv N).symm n)).h_exec
+    simp [exec, fwd, forwardKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      Except.bind, bind, stepStmts, stepStmt, evalOp] at run
   cases order with
   | grid todo _ _ =>
     suffices run : ∀ l : List (GridIndex (tokenGrid N)), ∀ t : BlockState,
@@ -167,43 +185,79 @@ theorem scatter_reads {N T C B : Nat} (hT : 0 < T)
 #print_trust_assumptions truncated_omitted
 #print_trust_assumptions scatter_reads
 
-/-- The observation in the first conjunct of row 146 survives serial
-execution even with aliases. Each step from the current memory emits no
-atomic events and has exactly the final state used by the serial fold. -/
+private noncomputable def traceBlock {g : Grid} (k : Kernel) (s : BlockState)
+    (acc : Trace × BlockState) (i : GridIndex g) : Option (Trace × BlockState) := do
+  let (events, t) ← Kernel.AtomicTraceStatefulList (Kernel.threadIdOf i) k.body
+    ({s with mem := acc.2.mem}.withGridIndex i)
+  pure (acc.1 ++ events, t)
+
+/-- Replay the kernel's stateful atomic trace on the same successive memories
+as `runPartition`. Each new block uses its own PID and the launch registers. -/
+noncomputable def serialTrace {g : Grid} (k : Kernel) (s : BlockState)
+    (order : Equiv.BlockOrder (.grid g)) : Option (Trace × BlockState) :=
+  match order with
+  | .grid indices _ _ => indices.foldlM (traceBlock k s) ([], s)
+
+/-- UNSIGNED. Each serial execution yields the empty concatenated trace
+and the very same final state as the ordinary serial interpreter. -/
 theorem scatter_serial_empty {N T C B : Nat} (hT : 0 < T)
     (idx dout dwte dwpe : RegionName) (s : BlockState)
     (order : Equiv.BlockOrder (.grid (tokenGrid N))) :
     let k := sto idx dout dwte dwpe T C B
-    ∃ f, Equiv.runPartition .triv k order s = some f ∧
-      ∀ (i : GridIndex (tokenGrid N)) (m : Memory),
-        ∃ t, Kernel.AtomicTraceStateful k (Kernel.threadIdOf i) ({s with mem := m}.withGridIndex i) [] t ∧
-          execR .triv k ({s with mem := m}.withGridIndex i) = some t := by
+    ∃ f, Equiv.runPartition .triv k order s = some f ∧ serialTrace k s order = some ([], f) := by
   let k := sto idx dout dwte dwpe T C B
-  have step (i : GridIndex (tokenGrid N)) (m : Memory) :
-      ∃ t, Kernel.AtomicTraceStateful k (Kernel.threadIdOf i) ({s with mem := m}.withGridIndex i) [] t ∧
-        execR .triv k ({s with mem := m}.withGridIndex i) = some t := by
-    obtain ⟨t, ht⟩ := sto_trace idx dout dwte dwpe T C B (Kernel.threadIdOf i)
-      ({s with mem := m}.withGridIndex i) hT
-    exact ⟨t, ht, (execR_triv k _).trans
-      (Kernel.AtomicTraceStateful_final_eq_exec (k := k) (trace := []) ht)⟩
   cases order with
   | grid todo _ _ =>
-    suffices run : ∀ l : List (GridIndex (tokenGrid N)), ∀ v : BlockState,
+    suffices run : ∀ (l : List (GridIndex (tokenGrid N))) (v : BlockState),
         ∃ f, l.foldlM (m := Option) (fun a i => execR .triv k
-          ({s with mem := a.mem}.withGridIndex i)) v = some f by
-      obtain ⟨f, hf⟩ := run todo s
-      exact ⟨f, hf, step⟩
+          ({s with mem := a.mem}.withGridIndex i)) v = some f ∧
+          l.foldlM (traceBlock k s) ([], v) = some ([], f) from run todo s
     intro l
     induction l with
-    | nil => exact fun t => ⟨t, rfl⟩
+    | nil => exact fun t => ⟨t, rfl, rfl⟩
     | cons i rest ih =>
       intro v
-      obtain ⟨t, _, ht⟩ := step i v.mem
-      simp only [List.foldlM_cons, ht, Option.bind_eq_bind, Option.bind_some]
+      obtain ⟨t, ht⟩ := sto_trace idx dout dwte dwpe T C B (Kernel.threadIdOf i)
+        ({s with mem := v.mem}.withGridIndex i) hT
+      have he := (execR_triv k _).trans
+        (Kernel.AtomicTraceStateful_final_eq_exec (k := k) (trace := []) ht)
+      change Kernel.AtomicTraceStatefulList _ k.body _ = some ([], t) at ht
+      simp only [List.foldlM_cons, traceBlock, he, ht, Option.bind_eq_bind, Option.bind_some, List.append_nil,
+        Option.pure_def]
       exact ih t
+
+/-- UNSIGNED. Row 146 under its original hypotheses. Each legal serial
+order runs and emits no atomic events, so even a permutation of the
+concatenated trace contributes zero at every cell. The two conflicting
+writes still exclude any ordinary disjoint-write launch from the input.
+This does not equate the serial results of the ordinary stores. -/
+theorem scatter_serial_fails {N V C BLOCK T : Nat} (idx doutR dwte dwpe : RegionName)
+    (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (hT : 0 < T) (s : BlockState)
+    (raw : Fin N → ℤ) (hRange : Spec.IdsInRange V raw)
+    (hIdx : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
+    (n₁ n₂ : Fin N) (hne : n₁ ≠ n₂) (hSame : raw n₁ = raw n₂) (c : Fin C)
+    (h₁ : s.readMem doutR (n₁ * C + c) ≠ s.readMem dwte ((raw n₁).toNat * C + c))
+    (h₂ : s.readMem doutR (n₂ * C + c) ≠ s.readMem dwte ((raw n₁).toNat * C + c))
+    (order : Equiv.BlockOrder (.grid (tokenGrid N))) :
+    let k := sto idx doutR dwte dwpe T C BLOCK
+    (∃ f, Equiv.runPartition .triv k order s = some f ∧ serialTrace k s order = some ([], f)) ∧
+    (∀ events t, serialTrace k s order = some (events, t) →
+      ∀ sched : Trace, sched.Perm events → ∀ cell, Trace.atomicAddRealSum sched cell = 0) ∧
+    ∀ f, IsEmpty (Kernel.GridLaunchedOrdinary k (tokenGrid N) s f) := by
+  have h := scatter_serial_empty (C := C) (B := BLOCK) hT idx doutR dwte dwpe s order
+  refine ⟨h, ?_, (storeScatter_fails idx doutR dwte dwpe hReg hC hT s raw hRange hIdx
+    n₁ n₂ hne hSame c h₁ h₂).2.2⟩
+  obtain ⟨_, _, empty⟩ := h
+  intro events t run sched perm cell
+  rw [empty, Option.some.injEq, Prod.mk.injEq] at run
+  rw [← run.1, List.perm_nil] at perm
+  subst sched
+  rfl
 
 #axiomsClean scatter_serial_empty
 #print_trust_assumptions scatter_serial_empty
+#axiomsClean scatter_serial_fails
+#print_trust_assumptions scatter_serial_fails
 
 namespace NegativeControls
 noncomputable section
@@ -295,11 +349,11 @@ def state : BlockState :=
 private theorem repeated : ∀ f,
     IsEmpty (Kernel.GridLaunchedOrdinary (sto "idx" "dout" "dwte" "dwpe" 1 1 1)
       (tokenGrid 2) state f) := by
-  have h := storeScatter_fails (N := 2) (V := 1) (T := 1) (C := 1) (BLOCK := 1)
+  have h := scatter_serial_fails (N := 2) (V := 1) (T := 1) (C := 1) (BLOCK := 1)
     "idx" "dout" "dwte" "dwpe" (by decide) (by decide) (by decide) state
     (fun _ => 0) (by decide) (fun _ => rfl) 0 1 (by decide) rfl 0
     (by change (1 : ℝ) ≠ 0; norm_num) (by change (2 : ℝ) ≠ 0; norm_num)
-  exact h.2.2
+  exact (h (order 0 1 (by decide))).2.2
 
 abbrev kernel := sto "idx" "dout" "dwte" "dwpe" 1 1 1
 
