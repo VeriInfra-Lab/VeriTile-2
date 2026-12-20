@@ -272,6 +272,11 @@ class Wave2AgreeBatchTests(unittest.TestCase):
                 (pdir / "stderr.log").write_text(
                     "tvm.error.InternalError: Check failed: layout_map.count(buffer) != 0 (0 vs. 0) : "
                     f"{CASES.WELFORD_TWOPASS_COMPILE_REFUSAL_SIGNATURE}.\n"
+                    "  --> <repo>/bench/tilelang/examples/welford/kernels.py:93:1\n"
+                    "     |\n"
+                    " 93 |         ones_f = T.alloc_fragment([N], T.float32)\n"
+                    "     |         ^\n\n"
+                    "The above exception was the direct cause of the following exception:\n"
                     f"tilelang_examples_w2_002_runner.{TL_RUNNER.COMPILE_ERROR_TAG} for {pid}\n",
                     encoding="utf-8",
                 )
@@ -289,6 +294,9 @@ class Wave2AgreeBatchTests(unittest.TestCase):
                 self.assertEqual(row["classification"], "compile_refusal")
                 self.assertTrue(row["stated_boundary"])
                 self.assertFalse(row["passed"])
+                self.assertTrue(row["error_summary"].startswith("tvm.error.InternalError:"), row["error_summary"])
+                self.assertIn(CASES.WELFORD_TWOPASS_COMPILE_REFUSAL_SIGNATURE, row["error_summary"])
+                self.assertNotIn("^", row["error_summary"])
 
             # CLI exit code is 0 and markdown mentions compile_refusal
             buf = io.StringIO()

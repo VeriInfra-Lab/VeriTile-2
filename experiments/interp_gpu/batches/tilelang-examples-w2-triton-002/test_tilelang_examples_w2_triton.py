@@ -540,6 +540,11 @@ class Wave2TritonBatchTests(unittest.TestCase):
                 (wdir / "stderr.log").write_text(
                     "tvm.error.InternalError: Check failed: layout_map.count(buffer) != 0 (0 vs. 0) : "
                     f"{CASES.WELFORD_TWOPASS_COMPILE_REFUSAL_SIGNATURE}.\n"
+                    "  --> <repo>/bench/tilelang/examples/welford/kernels.py:93:1\n"
+                    "     |\n"
+                    " 93 |         ones_f = T.alloc_fragment([N], T.float32)\n"
+                    "     |         ^\n\n"
+                    "The above exception was the direct cause of the following exception:\n"
                     f"gpurun_entry_runner.{TL_RUNNER.COMPILE_ERROR_TAG} for {wid}\n",
                     encoding="utf-8",
                 )
@@ -562,6 +567,12 @@ class Wave2TritonBatchTests(unittest.TestCase):
             self.assertEqual(xfe_rep["disagree_count"], 0)
             self.assertEqual(xfe_rep["counts"]["out_of_model_scope"], 1)
             self.assertEqual(xfe_rep["counts"]["compile_refusal"], 2)
+            for wid in ("welford/welford_twopass/single_row", "welford/welford_twopass/single_row_boundary"):
+                wrow = next(r for r in xfe_rep["rows"] if r["id"] == wid)
+                summary = wrow["tilelang"]["error_summary"]
+                self.assertTrue(summary.startswith("tvm.error.InternalError:"), summary)
+                self.assertIn(CASES.WELFORD_TWOPASS_COMPILE_REFUSAL_SIGNATURE, summary)
+                self.assertNotIn("^", summary)
 
             # 3) If TileLang disagrees with Triton even on row 3 of row_wise_max/special -> FAILS
             tl_spec_out = tl_raw / spec_id / "out/out.tensor"
