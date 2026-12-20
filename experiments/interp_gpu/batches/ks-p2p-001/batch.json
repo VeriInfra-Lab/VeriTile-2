@@ -1,0 +1,250 @@
+{
+  "protocol": 1,
+  "batch_id": "ks-p2p-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Refs #297 (K-S.8) and #296 (K-S.7): protocol-1 distributed batch for Triton-distributed root-55 p2p_copy_kernel (python/triton_dist/kernels/nvidia/p2p.py at 7908e4ea) on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=triton-dist, launcher=triton-dist, 5 fresh repeats per test).",
+    "Rank 1 populates a symmetric BF16 communication buffer, both ranks synchronize via nvshmem_barrier_all_on_stream, and rank 0 pulls into its local buffer via p2p_copy_kernel[(sm,)](comm_buf, 1, data_size_byte, num_warps=32) followed by a same-shape host copy into dst[:tokens] while leaving dst[tokens:] (4 guard rows) untouched at sentinel 0x7fcd.",
+    "p2p/root55/normal (64x128, sm=8), p2p/root55/short_tail (13x65, sm=8 -> 7 CTAs of 212 B + CTA 7 of 206 B), and p2p/root55/special (32x64, sm=4, BF16 NaN/Inf/signed-zero/subnormal values) satisfy Partition.Accepted and are expected to pass bit-for-bit with guard rows untouched.",
+    "p2p/root55/split_cell_sm7 (16x64 = 2048 B on sm=7 -> ceil(2048/7) = 293 B odd) splits BF16 words across CTA boundaries, matching the unproved 7-CTA boundary case in bench/dist/p2p/REPORT.md (observational empirical check; byte-level getmem_block is expected to preserve BF16 bits on H800).",
+    "All judging happens on the development side via experiments/interp_gpu/batches/ks-p2p-001/judge.py (DL-03 platform and NVSHMEM transport checks enforced)."
+  ],
+  "tests": [
+    {
+      "id": "p2p/root55/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/ks-p2p-001/harness.py::run",
+      "launch": {
+        "kernel": "p2p_copy_kernel",
+        "case": "normal",
+        "tokens": 64,
+        "token_dim": 128,
+        "guard_rows": 4,
+        "sm": 8,
+        "num_warps": 32,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "p2p_txt_sha256": "400c04b52b29abecdc073db833a7caf8f614b2e9e38def41046119ebf61d79e4"
+      },
+      "inputs": [
+        {
+          "name": "src",
+          "dtype": "bf16",
+          "shape": [
+            64,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29601
+          },
+          "sha256": "c3cd9e5be1039541a600c2108c0cfe20104df9e5099b0dd761c26cd098421413"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "dst",
+          "dtype": "bf16",
+          "shape": [
+            68,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "status",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "p2p/root55/short_tail",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/ks-p2p-001/harness.py::run",
+      "launch": {
+        "kernel": "p2p_copy_kernel",
+        "case": "short_tail",
+        "tokens": 13,
+        "token_dim": 65,
+        "guard_rows": 4,
+        "sm": 8,
+        "num_warps": 32,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "p2p_txt_sha256": "400c04b52b29abecdc073db833a7caf8f614b2e9e38def41046119ebf61d79e4"
+      },
+      "inputs": [
+        {
+          "name": "src",
+          "dtype": "bf16",
+          "shape": [
+            13,
+            65
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29602
+          },
+          "sha256": "f5402ba5939780169fec5a342dc3c20f49c0870d85cb1f8ed2d60e01a71f7548"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "dst",
+          "dtype": "bf16",
+          "shape": [
+            17,
+            65
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "status",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "p2p/root55/special",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/ks-p2p-001/harness.py::run",
+      "launch": {
+        "kernel": "p2p_copy_kernel",
+        "case": "special",
+        "tokens": 32,
+        "token_dim": 64,
+        "guard_rows": 4,
+        "sm": 4,
+        "num_warps": 32,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "p2p_txt_sha256": "400c04b52b29abecdc073db833a7caf8f614b2e9e38def41046119ebf61d79e4"
+      },
+      "inputs": [
+        {
+          "name": "src",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            64
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 29603
+          },
+          "sha256": "e4eff9eac72bba81ba07fd861957d2811512b8da43d9954948daac822128c826"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "dst",
+          "dtype": "bf16",
+          "shape": [
+            36,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "status",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "p2p/root55/split_cell_sm7",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/ks-p2p-001/harness.py::run",
+      "launch": {
+        "kernel": "p2p_copy_kernel",
+        "case": "split_cell_sm7",
+        "tokens": 16,
+        "token_dim": 64,
+        "guard_rows": 4,
+        "sm": 7,
+        "num_warps": 32,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "p2p_txt_sha256": "400c04b52b29abecdc073db833a7caf8f614b2e9e38def41046119ebf61d79e4"
+      },
+      "inputs": [
+        {
+          "name": "src",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            64
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29604
+          },
+          "sha256": "8968600189d7c2f1c1834fbd72c5abfa1d9bfd60d2e58e54debba05def65b6a1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "dst",
+          "dtype": "bf16",
+          "shape": [
+            20,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "status",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 5,
+      "timeout_s": 240
+    }
+  ]
+}
