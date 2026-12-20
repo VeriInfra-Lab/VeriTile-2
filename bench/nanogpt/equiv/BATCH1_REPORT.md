@@ -9,9 +9,20 @@
 
 ---
 
-## 1. Architecture & AST-Driven Design (`7875211818` / `#2328` Pattern)
+## 1. Architecture: Direct AST Evaluation vs Compiled Plan Model (`7875211818` / `#2328` / `#2338` Pattern)
 
-Every TileLang `FrontendSemantics` in `Batch1` is **AST-driven** — it structurally inspects and executes the landed quoted `Program` AST directly through the landed TileLang executors (`execTileLangCta`, `backwardLaunch`, `compileGemmProgram`/`runGemmProgramGrid`, `compileReduceProgram`/`runReduceProgramGrid`, and `compileForwardProgram`/`runCompiledForwardCta`). There is **zero tag dispatch** (`if p = expected`) in any `FrontendSemantics.run` and **zero hand-copied expected values**. Mutating a store, op, transpose flag, or loop inside any landed TileLang kernel breaks `lake build NanoGPTEquivBatch1`.
+Following the `#2328` / `#2338` execution-mechanism disclosure rule, `Batch1` explicitly separates its TileLang `FrontendSemantics` into two groups (with **zero `if p = expected` tag dispatch** and **zero hand-copied expected values** in either group):
+
+1. **Direct evaluation of the quoted `Program` AST:**
+   - **Embedding forward:** `parseEmbFwdDims` checks shape metadata while leaving the kernel body free, then executes `Program.evalFloatThread` per thread.
+   - **Embedding backward:** `Expr.step` and `evalAtomicAddStmt` step directly over the parsed body under arbitrary CTA schedules.
+   - **LayerNorm forward, backwardX, and backwardAffine:** directly executes landed `LayerNorm.Tile.execTileLangCta R p`.
+   - **GELU forward/backward and Residual single/grid:** directly executes `Program.evalFloatThread`.
+2. **Compiled plan model (compile-then-run over signed A5 contracts):**
+   - **Linear forward:** bench-local `compileForwardProgram` (`Batch1/Linear.lean`) structurally checks every statement and reduces the quoted program to a plan (dims, dtype, `hasBias`, `numStages`, `transA`/`transB`/`clearAccum`); `runCompiledForwardCta` then executes the A5 contract model `Forward.runLinearCtaPipelined` (with unsigned `#102` pipelining erasure).
+   - **Linear backward (`dX`, `dW`, `dB`):** uses landed `Backward.compileGemmProgram`/`runGemmProgramGrid` and `Backward.compileReduceProgram`/`runReduceProgramGrid` in the same compile-then-run style (with unsigned `#102` pipelining erasure on `dX`/`dW`), backed by committed compiled-model controls (`neg_linear_forward_untransposed_w_not_crossFrontend`, `neg_linear_bwd_{dx_wrong_trans,dw_no_trans,db_clear_true}_not_crossFrontend`).
+
+Mutating a store, op, transpose flag, or loop inside any landed TileLang kernel breaks `lake build NanoGPTEquivBatch1`.
 
 To keep `Projection.adequate` true for **every** `RoundingModel R` without introducing any new floating-point axiom or rule, TileLang `AlgKernel` lowerings include explicit representability guards (`guardConstExact`, `guardVecExact`, `guardIntRangeStmt`) and output rounding (`roundVia`) that match each landed TileLang theorem's exact rounding hypotheses and become vacuously exact at `R = RoundingModel.triv`.
 
