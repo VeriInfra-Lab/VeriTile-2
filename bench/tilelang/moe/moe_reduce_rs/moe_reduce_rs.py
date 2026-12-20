@@ -125,7 +125,7 @@ def moe_gather_rs_grouped_gemm_kernel(
     group_size_n = T.ceildiv(num_block_n, N_CHUNKS)
     total_blocks = num_block_m * num_block_n
 
-    @tilelang.jit
+    # Return PrimFunc directly for tilelang.compile (inner @tilelang.jit rejects PrimFunc).
     @T.prim_func
     def main(
         A: T.Tensor((M, K), dtype),
@@ -218,7 +218,7 @@ def reduce_topk_reduce_scatter_a2a_kernel(
     ntokens_per_rank = ntokens // WORLD_SIZE
     n_per_chunk = N // N_CHUNKS
 
-    @tilelang.jit
+    # Return PrimFunc directly for tilelang.compile (inner @tilelang.jit rejects PrimFunc).
     @T.prim_func
     def main(
         grouped_gemm_out: T.Tensor((ntokens * TOPK, N), dtype),

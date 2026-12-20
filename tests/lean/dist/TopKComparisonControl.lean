@@ -8,13 +8,25 @@ Triton 3.7.1 accepts. This file checks that the widening stays that narrow.
 
 * Accepted (positive control): the TopK pattern `tl.sum(...) < x` and its
   reverse, with `x` an FP32 value on the real carrier.
-* Refused: a pointer compared with an FP32 value (Triton 3.7.1 rejects this
-  too); a typed FP32 or FP16 reduction compared with an FP64 value on the real
-  carrier, in either order. Triton would promote the FP64 case; the model keeps
-  refusing it because the deviation covers FP32 compute precision only.
+* Refused: a pointer compared with an FP32 value on the real carrier, or a
+  typed FP32 reduction compared with a pointer in either order (Triton 3.7.1
+  rejects these too); a typed FP32, FP16, or BF16 reduction compared with an
+  FP64 value on the real carrier, in either order. Triton would promote the
+  FP64 case; the model keeps refusing it because the deviation covers FP32
+  compute precision only.
 
-Mutation (12-20): dropping the `computeDType? == some .fp32` conjuncts from the
-deviation makes the FP64 refusals below elaborate, so their `#guard_msgs` fail. -/
+Mutation (12-20, rebuilt with `lake build tests.lean.dist.TopKComparisonControl`
+on `VeriTile/Triton/DSL/Expansion/Compute.lean` L986-987):
+* Equivalent mutant (exit `0`): widening `.fp32` at L986-987 to
+  `.fp32 || .fp16 || .bf16` while keeping `computeDType? == some .fp32` intact
+  builds cleanly (including the `float16` and `bfloat16` vs `float64` controls),
+  because the `narrow && fp32Side` branches at L940-943 return before L986-987
+  and FP64 operands still fail `computeDType? == some .fp32`.
+* Killed mutant (exit `1`): dropping `b'.computeDType? == some .fp32` and
+  `a'.computeDType? == some .fp32` at L986-987 (with the widened
+  `.fp32 || .fp16 || .bf16` check) makes all four FP64 refusals below
+  (`fp32 < fp64`, `fp64 > fp32`, `fp16 < fp64`, `bf16 < fp64`) elaborate, so
+  all four `#guard_msgs` fail. -/
 import VeriTile.Triton.DSL.CallSignature
 
 namespace VeriTile.Tests.Dist.TopKComparisonControl
@@ -41,6 +53,10 @@ def acceptedReversed (X : RegionName) : ComputeKernel := triton {
   k = x > above
 }
 
+/-- The reversed comparison also widens the typed FP32 reduction to the real carrier. -/
+example (X : RegionName) : (acceptedReversed X).surfaceBody[3]? = some (.assign .bool [] "k" (.alg
+    (.gt .real .nil (.ref .real [] "x") (.castFloat .fp32 .real (.ref .fp32 [] "above"))))) := rfl
+
 /-- error: comparison: dtype mismatch -/
 #guard_msgs (error) in
 example (X : RegionName) : ComputeKernel := triton {
@@ -48,6 +64,24 @@ example (X : RegionName) : ComputeKernel := triton {
   offs = tl.arange(0, 4)
   x = tl.load(X)
   k = (X + offs) < x
+}
+
+/-- error: comparison: dtype mismatch -/
+#guard_msgs (error) in
+example (X : RegionName) : ComputeKernel := triton {
+  tl.region X = tl.float32
+  offs = tl.arange(0, 4)
+  above = tl.sum(tl.where(offs < 2, 1.0, 0.0), axis=0)
+  k = above < (X + offs)
+}
+
+/-- error: comparison: dtype mismatch -/
+#guard_msgs (error) in
+example (X : RegionName) : ComputeKernel := triton {
+  tl.region X = tl.float32
+  offs = tl.arange(0, 4)
+  above = tl.sum(tl.where(offs < 2, 1.0, 0.0), axis=0)
+  k = (X + offs) > above
 }
 
 /-- error: comparison: dtype mismatch -/
@@ -78,6 +112,16 @@ example (H D : RegionName) : ComputeKernel := triton {
   h = tl.sum(tl.load(H + offs), axis=0)
   d = tl.load(D)
   k = h < d
+}
+
+/-- error: comparison: dtype mismatch -/
+#guard_msgs (error) in
+example (B D : RegionName) : ComputeKernel := triton {
+  tl.region B = tl.bfloat16, D = tl.float64
+  offs = tl.arange(0, 4)
+  b = tl.sum(tl.load(B + offs), axis=0)
+  d = tl.load(D)
+  k = b < d
 }
 
 end VeriTile.Tests.Dist.TopKComparisonControl

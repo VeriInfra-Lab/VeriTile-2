@@ -1,5 +1,7 @@
 # TileScale MoE GPU comparison batch (`tilescale-moe-003`)
 
+Retired, never requested; superseded by tilescale-moe-004 (#2413).
+
 Protocol-1 distributed GPU request for [K-M.18 (#197)](https://github.com/VeriInfra-Lab/VeriTile-2/issues/197), [#2362](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2362), and [#2396](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2396) exercising the three landed TileScale MoE kernels on one H800 NVLink pair (`sm_90`, `gpus: 2`, `nodes: 1`, `env: tilescale` at `tile-ai/tilescale@71e71457`, `launcher: tilescale`, `repeats: 5` fresh launches per test):
 
 1. **K-M.14 / K-M.15 `all_to_all_single_2d`**: [all_to_all_single_2d_tilescale.py](../../../../bench/tilelang/moe/all_to_all_single_2d/all_to_all_single_2d_tilescale.py) (paired with Triton-distributed D1).
