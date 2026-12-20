@@ -20,7 +20,7 @@ Pinned TileLang source (`tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafd
       `idxs[i] = rem % grouped_domain[i]`, `rem /= grouped_domain[i]`, and `idxs[0] = rem` (L207-211)
     * `last_coord = idxs[0] * eff_group_size + idxs[k]` (L212-213)
     * `coords = [idxs[1], ..., idxs[k-1], last_coord]` (L229-232)
-    * Guard `if last_coord < domain[k-1]` (L214-215), plus when `waves >= 2` an outer guard
+    * Guard `if last_coord < domain[k-1]` (L214-215), plus an outer guard when the analyzer proves `waves >= 2`
       `if w * wave_size + index < padded_domain_size` (L219-223).
 
 Launch, body, and semantic premises:
