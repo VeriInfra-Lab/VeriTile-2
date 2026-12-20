@@ -4,59 +4,62 @@ namespace VeriTile.Bench.T02.RouteB.Dispatch
 open VeriTile.Dist VeriTile.Triton
 open private deliverMemory from VeriTile.Dist.Exec
 
-private abbrev PC := Option (Fin 2 × Fin 2)
-private def actor (p : Fin 2) : Agent := .cta ⟨0,[p.val]⟩
-private def packet (p : Fin 2) := transfer 0 ((p.val + 1) % 2) 1
-private def submit (p : Fin 2) : Emission := ⟨actor p,.initiate (packet p),.noValue⟩
-private def waiting (p : Fin 2) : Cursor PC :=
-  .waiting (submit p) [] (fun _ => none)
-private def opened (s : Config PC) (p : Fin 2) : Config PC :=
+private abbrev PC (n : Nat) := Option (Fin n × Fin n)
+private def actor (p : Nat) : Agent := .cta ⟨0,[p]⟩
+private def submit (p dst width : Nat) : Emission :=
+  ⟨actor p,.initiate (transfer 0 dst width),.noValue⟩
+private def waiting (p dst width : Nat) : Cursor (PC n) :=
+  .waiting (submit p dst width) [] (fun _ => none)
+private def opened (s : Config (PC n)) (p dst width : Nat) : Config (PC n) :=
   {s with history := s.history ++ [.segment (actor p) ∅ ∅],
-          pc := Function.update s.pc (actor p) (some (waiting p))}
-private def token (s : Config PC) (p : Fin 2) : Outstanding :=
-  ⟨actor p,packet p,s.history.length,some ((packet p).src.map s.mem.cell)⟩
-private def issued (s : Config PC) (p : Fin 2) : Config PC :=
-  {s with history := s.history ++ [.issued (actor p) (submit p)], pending := [token s p],
+          pc := Function.update s.pc (actor p) (some (waiting p dst width))}
+private def token (s : Config (PC n)) (p dst width : Nat) : Outstanding :=
+  ⟨actor p,transfer 0 dst width,s.history.length,some ((chunk 0 0 width).map s.mem.cell)⟩
+private def issued (s : Config (PC n)) (p dst width : Nat) : Config (PC n) :=
+  {s with history := s.history ++ [.issued (actor p) (submit p dst width)],
+          pending := [token s p dst width],
           pc := Function.update s.pc (actor p) (some (.ready none))}
 
-private theorem openStep (w : CellWrites) (s : Config PC) (p : Fin 2)
-    (pc : s.pc (actor p) = some (.ready (some (0,p)))) :
-    step (launch 2 1 2 w) s (.agent (actor p)) (opened s p) := by
-  have st := @step.segment _ (launch 2 1 2 w) s (actor p) (some (0,p)) (idle (actor p)) s.mem pc
-    rfl rfl (by simp [idle]) rfl
-  have next : ((launch 2 1 2 w).program (actor p)).next (some (0,p)) s.mem =
-      .emitGroup (submit p) [] (fun _ => none) := by
-    simpa [actor, submit, packet] using (original_next (width := 1) w s.mem (0 : Fin 2) p)
+private theorem openStep (w : CellWrites) (s : Config (PC n)) (r p : Fin n)
+    (rank : r.val = 0) (dest : (p.val + 1) % n = dst)
+    (pc : s.pc (actor p) = some (.ready (some (r,p)))) :
+    step (program n width n w (raw n)) s (.agent (actor p)) (opened s p dst width) := by
+  have st := @step.segment _ (program n width n w (raw n)) s (actor p) (some (r,p))
+    (idle (actor p)) s.mem pc rfl rfl (by simp [idle]) rfl
+  have next : ((program n width n w (raw n)).program (actor p)).next (some (r,p)) s.mem =
+      .emitGroup (submit p dst width) [] (fun _ => none) := by
+    simpa [actor, submit, rank, dest] using (original_next (width := width) w s.mem r p)
   rw [next] at st
-  simpa only [actor, opened, idle, Next.cursor, submit, packet, Fin.val_zero, Nat.zero_add,
-    waiting] using st
+  simpa only [opened, idle, Next.cursor, waiting] using st
 
-private theorem issueStep (w : CellWrites) (s : Config PC) (p : Fin 2)
-    (pc : s.pc (actor p) = some (waiting p)) (empty : s.pending = []) (balance : balanced s.toMachine) :
-    step (launch 2 1 2 w) s (.agent (actor p)) (issued s p) := by
-  apply step.fire (h := submit p) (t := []) (k := fun _ => none)
-    (final := (issued s p).toMachine) (values := [none]) pc
+private theorem issueStep (w : CellWrites) (s : Config (PC n)) (p dst width : Nat)
+    (pc : s.pc (actor p) = some (waiting p dst width)) (empty : s.pending = [])
+    (balance : balanced s.toMachine) :
+    step (program n width n w (raw n)) s (.agent (actor p)) (issued s p dst width) := by
+  apply step.fire (h := submit p dst width) (t := []) (k := fun _ => none)
+    (final := (issued s p dst width).toMachine) (values := [none]) pc
   · intro x hx; simp at hx; subst x; rfl
   apply FireGroup.cons
   · intro k a m h
-    simp [submit, packet, Event.accesses, transfer, chunk] at h
-    obtain ⟨_, rfl, _⟩ := h
+    simp [submit, Event.accesses, transfer, chunk] at h
+    obtain ⟨_, _, _, rfl, _⟩ := h
     exact ⟨trivial, Or.inl rfl⟩
   · intro _ a _ _ ⟨t, flight, _⟩
     change 0 < s.trace.countP _ - s.trace.countP _ at flight
     rw [balance t] at flight
     omega
   · rintro (⟨o,h,_⟩ | ⟨_,o,h,_⟩) <;> simp [empty] at h
-  · exact Fire.initiate _ _ (by simp [packet,transfer,chunk])
-  · simpa [issued, token, submit, packet, transfer, empty] using
-      (FireGroup.nil (l := launch 2 1 2 w) (program := actor p) (issued s p).toMachine)
+  · exact Fire.initiate _ _ (by simp [transfer,chunk])
+  · simpa [issued, token, submit, transfer, empty] using
+      (FireGroup.nil (l := program n width n w (raw n)) (program := actor p) (issued s p dst width).toMachine)
 
-private def prefixHistory : History :=
-  [.segment (actor 1) ∅ ∅, .segment (actor 0) ∅ ∅, .issued (actor 1) (submit 1),
-   .delivered (actor 1) (packet 1) 2, .issued (actor 0) (submit 0)]
+private def prefixHistory (last width : Nat) : History :=
+  [.segment (actor last) ∅ ∅, .segment (actor 0) ∅ ∅, .issued (actor last) (submit last 0 width),
+   .delivered (actor last) (transfer 0 0 width) 2, .issued (actor 0) (submit 0 1 width)]
 
-private theorem prefixRace (l : Launch P) : DataRace l prefixHistory := by
-  have unordered : ¬ HB l prefixHistory (payload 0 0) 3 4 := by
+private theorem prefixRace (l : Launch P) {last : Nat} (hw : 0 < width) :
+    DataRace l (prefixHistory last width) := by
+  have unordered : ¬ HB l (prefixHistory last width) (payload 0 0) 3 4 := by
     intro hb
     cases hb with
     | tail first last =>
@@ -87,45 +90,87 @@ private theorem prefixRace (l : Launch P) : DataRace l prefixHistory := by
         simp [Event.acquireOf?] at acq
   refine ⟨3,4,_,_,payload 0 0,.store,.load,.plain,.plain,by decide,rfl,rfl,?_,?_,
     Or.inl rfl,by simp [Mode.AtomicFor],unordered⟩
-  · simp [Occurrence.access, Event.accesses, packet, transfer, chunk]
-  · simp [Occurrence.access, Event.accesses, submit, packet, transfer, chunk]
+  · simp [Occurrence.access, Event.accesses, transfer, chunk, payload, hw]
+  · simp [Occurrence.access, Event.accesses, submit, transfer, chunk, payload, hw]
 
-/-- At the original bound the last CTA copies its rank's own row. Its delivery
-writes the same cell that the remote-bound CTA snapshots on its next turn. -/
-theorem original_twoRank_race (w : CellWrites) (mem : DistState) :
-    ∃ cs f, Run (launch 2 1 2 w) ((launch 2 1 2 w).initial mem) cs f ∧
-      DataRace (launch 2 1 2 w) f.history := by
-  let l := launch 2 1 2 w
+private theorem raw_race (w : CellWrites) (mem : DistState) (hn : 2 ≤ n) (hw : 0 < width) :
+    let l := program n width n w (raw n)
+    ∃ cs f, Run l (l.initial mem) cs f ∧ DataRace l f.history := by
+  let l := program n width n w (raw n)
+  let r : Fin n := ⟨0, by omega⟩
+  let last : Fin n := ⟨n-1, by omega⟩
+  have self : (last.val + 1) % n = 0 := by
+    rw [show last.val + 1 = n by dsimp [last]; omega, Nat.mod_self]
+  have peer : (r.val + 1) % n = 1 := Nat.mod_eq_of_lt (by change 1 < n; omega)
+  have pos : 0 < last.val := by dsimp [last]; omega
+  have ne : actor 0 ≠ actor last := by simp [actor, pos.ne]
   let s := l.initial mem
-  let a := opened s 1
-  let b := opened a 0
-  let c := issued b 1
-  have ne : actor 0 ≠ actor 1 := by decide
-  have sa := openStep w s 1 (by exact congrArg (Option.map Cursor.ready) (original_start (width := 1) w 0 1))
-  have ab := openStep w a 0 (by simp only [a,opened, Function.update_of_ne ne]; exact congrArg (Option.map Cursor.ready) (original_start (width := 1) w 0 0))
-  have bc := issueStep w b 1 (by simp [b,a,opened,ne.symm]) rfl (by intro t; rfl)
-  let o := token b 1
+  let a := opened s last 0 width
+  let b := opened a 0 1 width
+  let c := issued b last 0 width
+  have sa := openStep (width := width) w s r last rfl self
+    (congrArg (Option.map Cursor.ready) (original_start (width := width) w r last))
+  have ab := openStep (width := width) w a r r rfl peer (by
+    change a.pc (actor 0) = _
+    rw [show a.pc (actor 0) = s.pc (actor 0) from Function.update_of_ne ne _ _]
+    exact congrArg (Option.map Cursor.ready) (original_start (width := width) w r r))
+  have bc := issueStep w b last 0 width (by simp [b,a,opened,ne.symm]) rfl (by intro t; rfl)
+  let o := token b last 0 width
   have cd := @step.deliver _ l c [] [] o ⟨.word (flag 0 0),.set,1,.shmem .release⟩ 0
     rfl rfl (by intro h; cases h) (by simp) (by
-      intro p h; cases h; change flag 0 0 ∉ [payload 0 0]; decide) (by
+      intro p h; cases h; simp [o,token,transfer,chunk,payload,flag]) (by
       intro k p m h
-      simp [o, token, packet, transfer, Event.accesses, Bump.accesses, chunk] at h
-      rcases h with h | h <;> obtain ⟨rfl,rfl,rfl⟩ := h <;> exact ⟨trivial,Or.inr rfl⟩)
+      simp [o,token,transfer,Event.accesses,Bump.accesses,chunk] at h
+      rcases h with ⟨_,_,_,rfl,_⟩ | ⟨_,rfl,_⟩ <;> exact ⟨trivial,Or.inr rfl⟩)
     (by simp)
-  let d : Config PC := {c with
+  let d : Config (PC n) := {c with
     mem := deliverMemory l.cells c.toMachine o ⟨.word (flag 0 0),.set,1,.shmem .release⟩ 0
     pending := []
     history := c.history ++ [.delivered o.owner o.transfer o.start]}
-  have de := issueStep w d 0 (by simp [d,c,b,issued,opened,ne]) rfl (by
+  have de := issueStep w d 0 1 width (by simp [d,c,b,issued,opened,ne]) rfl (by
     intro t
-    by_cases h : packet 1 = t <;>
+    by_cases h : transfer 0 0 width = t <;>
       simp [d,c,b,a,s,l,issued,opened,token,o,submit,Machine.trace,Launch.initial,Occurrence.event?,h])
-  exact ⟨_,_,.cons sa (.cons ab (.cons bc (.cons cd (.cons de (.nil _))))),prefixRace l⟩
+  exact ⟨_,_,.cons sa (.cons ab (.cons bc (.cons cd (.cons de (.nil _))))),prefixRace (last := last.val) l hw⟩
+
+/-- Signed (#1735, owner list 62 item 5, 2026-12-20; FrozenStatements row 451).
+A reachable finite prefix of the original dispatch has a data race in the model;
+this does not say that every execution races.
+At the original host bound, rank zero's last CTA delivers a self-copy.
+CTA zero then snapshots the same cell for rank one.
+These consecutive accesses to payload cell zero have no happens-before edge. -/
+theorem original_race (w : CellWrites) (mem : DistState) {n width : Nat}
+    (hn : 2 ≤ n) (hw : 0 < width) :
+    ∃ cs f, Run (launch n width n w) ((launch n width n w).initial mem) cs f ∧
+      DataRace (launch n width n w) f.history := by
+  unfold launch
+  rw [show encoding n n = ⟨Fin n × Fin n, raw n⟩ from if_neg (by omega)]
+  exact raw_race w mem hn hw
+
+theorem original_not_drf_of_two_le (w : CellWrites) (mem : DistState) {n width : Nat}
+    (hn : 2 ≤ n) (hw : 0 < width) : ¬ DRF (launch n width n w) mem := by
+  obtain ⟨cs, f, run, race⟩ := original_race w mem hn hw
+  exact fun safe => safe cs f run race
+
+#axiomsClean original_race
+#print_trust_assumptions original_race
+#stmtSurfaceSubset VeriTile.Bench.T02.RouteB.Dispatch.original_race ⊆
+  [VeriTile.Bench.T02.RouteB.Dispatch.Encoding, VeriTile.Bench.T02.RouteB.Dispatch.encoding,
+   VeriTile.Bench.T02.RouteB.Dispatch.launch, VeriTile.Dist.CellWrites, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DataRace, VeriTile.Dist.DistState,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.history, VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule]
+#axiomsClean original_not_drf_of_two_le
+#print_trust_assumptions original_not_drf_of_two_le
+
+theorem original_twoRank_race (w : CellWrites) (mem : DistState) :
+    ∃ cs f, Run (launch 2 1 2 w) ((launch 2 1 2 w).initial mem) cs f ∧
+      DataRace (launch 2 1 2 w) f.history :=
+  original_race w mem (by decide) (by decide)
 
 #axiomsClean original_twoRank_race
-theorem original_not_drf (w : CellWrites) (mem : DistState) : ¬ DRF (launch 2 1 2 w) mem := by
-  obtain ⟨cs, f, run, race⟩ := original_twoRank_race w mem
-  exact fun safe => safe cs f run race
+theorem original_not_drf (w : CellWrites) (mem : DistState) : ¬ DRF (launch 2 1 2 w) mem :=
+  original_not_drf_of_two_le w mem (by decide) (by decide)
 
 #axiomsClean original_not_drf
 end VeriTile.Bench.T02.RouteB.Dispatch
