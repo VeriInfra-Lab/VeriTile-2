@@ -1,0 +1,17 @@
+{
+  "inputs": {},
+  "outputs": {
+    "out/tir.tensor": "858a42ae7d4bc2b868965e403331130782e228b173b593d5960be46813d476d9"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.87
+}
