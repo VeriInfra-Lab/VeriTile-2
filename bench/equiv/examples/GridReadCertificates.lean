@@ -113,6 +113,29 @@ theorem forward_reads {N T C BLOCK : Nat} (hT : 0 < T) (hC : C ≤ BLOCK)
 #axiomsClean forward_reads
 #print_trust_assumptions forward_reads
 
+/-- Every serial block order computes the embedding values of row 143. -/
+theorem forward_serial_correct {N T V C BLOCK : Nat} (hT : 0 < T) (hC : C ≤ BLOCK)
+    (idx wte wpe out : RegionName) (hOut : out ∉ [idx, wte, wpe]) (s : BlockState)
+    (raw : Fin N → ℤ) (hRange : Spec.IdsInRange V raw)
+    (hIdx : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
+    (wteV : Fin V → Fin C → ℝ) (hWte : ∀ (v : Fin V) (c : Fin C), s.readMem wte (v * C + c) = wteV v c)
+    (wpeV : Fin T → Fin C → ℝ) (hWpe : ∀ (t : Fin T) (c : Fin C), s.readMem wpe (t * C + c) = wpeV t c) :
+    ∀ order : Equiv.BlockOrder (.grid (tokenGrid N)), ∃ final,
+      Equiv.runPartition .triv (fwd idx wte wpe out T C BLOCK) order s = some final ∧
+      ∀ (n : Fin N) (c : Fin C),
+        final.readMem out (n * C + c) = Spec.forward hT (Spec.ids raw hRange) wteV wpeV n c := by
+  obtain ⟨merged, ⟨launch⟩, replay⟩ :=
+    (forward_reads (N := N) hT hC idx wte wpe out hOut s).serial
+  intro order
+  obtain ⟨final, run, mem⟩ := replay order
+  refine ⟨final, run, fun n c => ?_⟩
+  exact (BlockState.readMem_congr (s₁ := final) (s₂ := merged) (by rw [mem])).trans
+    ((forward_correct hT hC idx wte wpe out hOut s raw hRange hIdx wteV hWte wpeV hWpe).2
+      merged launch n c)
+
+#axiomsClean forward_serial_correct
+#print_trust_assumptions forward_serial_correct
+
 open Bench.T04 Bench.T04.Proofs.LocalHelpers
 
 /-- Row 205. Fixing the bounded scatter table keeps the active gather
@@ -201,5 +224,56 @@ theorem k7_host_reads (scatter gather : RegionName) (hne : scatter ≠ gather)
 #axiomsClean k7_host_reads
 #print_trust_assumptions k7_grid_reads
 #print_trust_assumptions k7_host_reads
+
+/-- Every serial block order gives row 205's gather values and exterior frame. -/
+theorem k7_grid_serial_correct (scatter gather : RegionName) (hne : scatter ≠ gather)
+    {B tokens topk lo hi size : Nat} (ht : 0 < topk) (hb : 0 < B) (h32 : tokens ≤ 2 ^ 31)
+    (bound : hi ≤ tokens * topk) (cover : tokens * topk ≤ size * B)
+    (pos : Equiv.Perm (Fin (tokens * topk))) (s : BlockState)
+    (hn : s.regs .int [] "ntokens" = some (Tile.scalar (tokens : Int)))
+    (hk : s.regs .int [] "topk" = some (Tile.scalar (topk : Int)))
+    (hl : s.regs .int [] "row_start" = some (Tile.scalar (lo : Int)))
+    (hh : s.regs .int [] "row_end" = some (Tile.scalar (hi : Int)))
+    (hs : ∀ o : Fin (tokens * topk), s.readMemValue .int scatter o.val = ((pos.symm o).val : Int)) :
+    ∀ order : Equiv.BlockOrder (.grid ⟨[size]⟩), ∃ final,
+      Equiv.runPartition .triv (_kernel scatter gather B).toAlgKernel order s = some final ∧
+      (∀ j : Nat, ∀ hj : j < hi - lo, final.mem gather j =
+        MemCell.of .int ((gatherIndexSpec pos lo j (by omega) : Nat) : Int)) ∧
+      (∀ r o, (r ≠ gather ∨ hi - lo ≤ o) → final.mem r o = s.mem r o) := by
+  obtain ⟨merged, ⟨launch⟩, replay⟩ :=
+    (k7_grid_reads (size := size) scatter gather hne ht hb h32 pos s hn hk hl hh hs).serial
+  intro order
+  obtain ⟨final, run, mem⟩ := replay order
+  refine ⟨final, run, ?_⟩
+  rw [mem]
+  exact (k7_grid_correct scatter gather hne ht hb bound h32 cover pos s hn hk hl hh hs).2 merged launch
+
+#axiomsClean k7_grid_serial_correct
+#print_trust_assumptions k7_grid_serial_correct
+
+/-- Every serial block order gives row 206's gather values and exterior frame. -/
+theorem k7_host_serial_correct (scatter gather : RegionName) (hne : scatter ≠ gather)
+    {B tokens topk : Nat} (ht : 0 < topk) (hb : 0 < B) (h32 : tokens ≤ 2 ^ 31)
+    (pos : Equiv.Perm (Fin (tokens * topk))) (s : BlockState)
+    (hn : s.regs .int [] "ntokens" = some (Tile.scalar (tokens : Int)))
+    (hk : s.regs .int [] "topk" = some (Tile.scalar (topk : Int)))
+    (hl : s.regs .int [] "row_start" = some (Tile.scalar (0 : Int)))
+    (hh : s.regs .int [] "row_end" = some (Tile.scalar ((tokens * topk : Nat) : Int)))
+    (hs : ∀ o : Fin (tokens * topk), s.readMemValue .int scatter o.val = ((pos.symm o).val : Int)) :
+    ∀ order : Equiv.BlockOrder (.grid ⟨[(tokens * topk + B - 1) / B]⟩), ∃ final,
+      Equiv.runPartition .triv (_kernel scatter gather B).toAlgKernel order s = some final ∧
+      (∀ j : Nat, ∀ hj : j < tokens * topk, final.mem gather j =
+        MemCell.of .int ((gatherIndexSpec pos 0 j (by omega) : Nat) : Int)) ∧
+      (∀ r o, (r ≠ gather ∨ tokens * topk ≤ o) → final.mem r o = s.mem r o) := by
+  obtain ⟨merged, ⟨launch⟩, replay⟩ :=
+    (k7_host_reads scatter gather hne ht hb h32 pos s hn hk hl hh hs).serial
+  intro order
+  obtain ⟨final, run, mem⟩ := replay order
+  refine ⟨final, run, ?_⟩
+  rw [mem]
+  exact (k7_host_launch_correct scatter gather hne ht hb h32 pos s hn hk hl hh hs).2 merged launch
+
+#axiomsClean k7_host_serial_correct
+#print_trust_assumptions k7_host_serial_correct
 
 end VeriTile.Bench.GridReads
