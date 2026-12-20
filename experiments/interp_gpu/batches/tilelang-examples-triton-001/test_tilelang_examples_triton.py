@@ -649,8 +649,10 @@ class TritonCounterpartAndCrossFrontendTest(unittest.TestCase):
             [[[[2.0, -1.0, 4.0, -3.0, 5.0]]]],
         )
 
-        # Stated boundaries (symbolic Lean specs only in bench/tilelang/examples/families/Bindings.lean):
-        # A1: Bindings.lean:16-30; B1: Bindings.lean:40-53; B2: Bindings.lean:55-64
+        # K-L.6 A1, B1, B2 concrete witnesses in bench/tilelang/examples/families/Bindings.lean:
+        # A1: Bindings.lean:120-182 (witness_vector_addition_values)
+        # B1: Bindings.lean:184-242 (witness_matmul_triton1_values)
+        # B2: Bindings.lean:244-297 (witness_matrix_transpose_values)
         self.assertEqual(
             _run_ref(
                 "family_vector_addition",

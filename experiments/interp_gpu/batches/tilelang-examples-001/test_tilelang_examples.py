@@ -893,9 +893,8 @@ class TileLangExamplesBatchTest(unittest.TestCase):
     def test_torch_reference_matches_lean_value_witnesses(self):
         """Hand-checked Lean value ties for `cases.torch_reference` (PyTorch re-implementation).
 
-        Every kernel with a concrete Lean output-value witness is checked directly against
-        the exact numbers proved in Lean; families with symbolic theorems only (A1, B1, B2)
-        are checked against their symbolic formulas with their stated boundaries noted.
+        Every landed K-L.2 and K-L.6 kernel family is checked directly against the exact
+        numeric output values proved in its concrete Lean witness theorem.
         """
         numeric_torch = make_numeric_torch()
 
@@ -1079,9 +1078,8 @@ class TileLangExamplesBatchTest(unittest.TestCase):
         )
         self.assertEqual(got_rotary, [[[[2.0, -1.0, 4.0, -3.0, 5.0]]]])
 
-        # Stated-boundary K-L.6 families (no concrete Lean output-value witness in families/ yet;
-        # checked against their landed symbolic Lean formulas in Bindings.lean):
-        # A1: bench/tilelang/examples/families/Bindings.lean:16-30 (add, add_output)
+        # K-L.6 A1 vector_addition concrete witness:
+        # bench/tilelang/examples/families/Bindings.lean:120-182 (witness_vector_addition_values)
         got_a1 = _run_ref(
             "family_vector_addition",
             {"n": 3},
@@ -1091,7 +1089,8 @@ class TileLangExamplesBatchTest(unittest.TestCase):
         )
         self.assertEqual(got_a1, [15.0, 4.0, 0.0])
 
-        # B1: bench/tilelang/examples/families/Bindings.lean:40-53 (product, product_output)
+        # K-L.6 B1 matmul_triton1 concrete witness:
+        # bench/tilelang/examples/families/Bindings.lean:184-242 (witness_matmul_triton1_values)
         got_b1 = _run_ref(
             "family_matmul_triton1",
             {"m": 2, "n": 2, "k": 2},
@@ -1101,7 +1100,8 @@ class TileLangExamplesBatchTest(unittest.TestCase):
         )
         self.assertEqual(got_b1, [[19.0, 22.0], [43.0, 50.0]])
 
-        # B2: bench/tilelang/examples/families/Bindings.lean:55-64 (transpose, transpose_output)
+        # K-L.6 B2 matrix_transpose concrete witness:
+        # bench/tilelang/examples/families/Bindings.lean:244-297 (witness_matrix_transpose_values)
         got_b2 = _run_ref(
             "family_matrix_transpose",
             {"m": 2, "d": 3},

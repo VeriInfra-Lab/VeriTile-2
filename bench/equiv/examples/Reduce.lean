@@ -11,9 +11,10 @@ Proves frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` on the shared `AlgKernel`
 `BlockState` base for the two K-L.3 row-reduction pairs (including their optimization
 variants) between the unmodified Triton kernels under `bench/examples/{RowWiseSum,RowWiseMax}/`
 (projected via public `tritonProjection`) and the unmodified quoted TileLang `Program`s
-under `bench/tilelang/examples/reduce/` (driven directly from their quoted AST via
-`Reduce.runCTA` → `direction`, `MatchesForm` (`Program.bind`), and signed A5.5
-`reduceContract`):
+under `bench/tilelang/examples/reduce/` (evaluated via the pin-guarded `Reduce.runCTA`
+model, which accepts only the pinned `specialized` / `MatchesForm` bound form via
+`Program.bind` and signed A5.5 `reduceContract`, rejecting any unpinned quotation with
+`none`):
 
 1. **RowWiseSum:**
    - `(RowWiseSum.rowWiseSumIO N B).kernel` ≡ `rowWiseSumKernel` (`rowWiseSum_crossFrontend_equiv`)
@@ -43,7 +44,7 @@ noncomputable section
 set_option maxRecDepth 32768
 set_option maxHeartbeats 4000000
 
-/-! ## Section 1: AST-Driven TileLang Row-Reduction Frontend & Memory Bridge -/
+/-! ## Section 1: Pin-Guarded TileLang Row-Reduction Frontend & Memory Bridge -/
 
 /-- Lift a `BlockState` (`.real` channel) into a rank-0 `DistState` for TileLang
 row reductions. Global `"X"` holds `.fp32` values from `"x"`; `"Out"` holds the
@@ -80,8 +81,9 @@ private theorem liftReduceDist_out (s : BlockState) (o : Nat) :
     (liftReduceDist s).cell (output o) = .of .nat 0 := by
   simp [liftReduceDist, output, show (⟨"Out"⟩ : RegionName) ≠ ⟨"X"⟩ by decide]
 
-/-- AST-driven single-CTA TileLang row-reduction frontend: runs `Reduce.runCTA p M N B`
-at CTA `i = s.pids 0` directly on the quoted `Program` `p`. -/
+/-- Pin-guarded single-CTA TileLang row-reduction frontend: delegates to the landed
+`Reduce.runCTA p M N B` model at CTA `i = s.pids 0`, accepting only the pinned
+`specialized` (`MatchesForm`) bound form and rejecting any unpinned quotation with `none`. -/
 def tilelangReduceFrontend (M N B : Nat) : FrontendSemantics Program where
   inputs _ := [⟨"x"⟩]
   outputs _ := [⟨"y"⟩]
@@ -255,10 +257,10 @@ private theorem rev_ne_inlined : rowWiseSumReversedKernel ≠ rowWiseMaxInlinedK
   have := congrArg (fun p : Program => match p.definition with | .direct f => f.name | _ => .anonymous) h
   simp [rowWiseSumReversedKernel, rowWiseMaxInlinedKernel] at this
 
-/-- Non-vacuous AST-driven `Projection` for all four K-L.3 TileLang row-reduction kernels
+/-- Non-vacuous pin-guarded `Projection` for all four K-L.3 TileLang row-reduction kernels
 (`rowWiseSumKernel`, `rowWiseSumReversedKernel`, `rowWiseMaxKernel`, `rowWiseMaxInlinedKernel`).
 Adequacy is proved against `row_wise_sum`, `row_wise_sum_reversed`, `row_wise_max`, and
-`row_wise_max_inlined` (real `Reduce.runCTA` + signed A5.5 `reduceContract`) for every
+`row_wise_max_inlined` (pin-guarded `Reduce.runCTA` + signed A5.5 `reduceContract`) for every
 `RoundingModel R` and every `BlockState s`. -/
 def tilelangReduceProjection (M N B : Nat) (hB : 0 < B) (hM : M ≤ 2 ^ 31)
     (hBN : B ≤ N) (hN : N < 2 ^ 31) :
