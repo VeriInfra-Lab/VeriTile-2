@@ -1,0 +1,15 @@
+{
+  "batch_id": "tilelang-tir-002",
+  "env_mismatch": [],
+  "finished": "2026-12-20T03:52:36Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "c195008fd8e71f34cdd78a41799f289c05064163",
+  "started": "2026-12-20T03:52:28Z",
+  "tests": {
+    "linear_db": "ok",
+    "linear_dw": "ok",
+    "linear_dx": "ok"
+  }
+}
