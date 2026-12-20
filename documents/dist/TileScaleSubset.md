@@ -77,7 +77,29 @@ evaluated operands. Since #94 (owner decision of 2026-12-10, item 9.17 (a)) the
 bodies (#179) and the allreduce example (#221) use. The parser test in
 [ScaleFrontend.lean](../../tests/lean/tilelang/ScaleFrontend.lean) records that
 the calls parse and that every `T.` name of those sources passes the TileScale
-classifier. Admission of the parsed calls (`tileScaleOp`) is not part of #94.
+classifier.
+
+[Admission decision #1606](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1606#issuecomment-7877259952)
+extends only the TileScale branch of `Program.accepted`. The following forms
+use the [TileScale API pin](https://github.com/tile-ai/tilescale/tree/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language).
+The source grammar and TileLang classifier are unchanged.
+
+| Context | Form and limits |
+| --- | --- |
+| Statement | [`ld` and `st`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/comm.py#L69-L119) require the address and value. Both take optional `scope`, `sem` and `na`. Load then takes `nc` and `src_pe`, store takes `dst_pe`. Literal `nc=True` requires omitted or literal `"gpu"` scope and omitted or literal `"weak"` sem. |
+| Statement | [`wait_eq`, `wait_ne`, `wait_ge`, `wait_le`, `wait_gt`, `wait_lt`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/sync.py#L62-L131) require value and expected value. Peer is optional. Only keywords can supply scope and semantics. |
+| Statement | [`put_block` and `put_warp`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/comm.py#L7-L61) require src, dst and size. Both allow dst_pe. Only warp takes unroll_factor and enable_aggressive_vectorize. [`multimem_st`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/multimem.py#L79-L90) takes src and dst. |
+| Statement | [`copy`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/copy_op.py#L54-L65) takes two positional operands and optionally `src_pe=`, `dst_pe=` or both. No other hints or new TMA forms. |
+| Expression | [`get_rank()`, `get_num_ranks()`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/common.py#L6-L14), the [thread queries](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/kernel.py#L445-L480) `get_thread_binding` and `get_thread_extent` with optional dim and their zero-argument plurals, and [`address_of`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/tir/op.py#L481) on one indexed cell without slices. |
+
+Except for the restrictions shown, these new call signatures bind positional
+operands first, then named arguments without duplicates. [Q2 (a′)](../TileLangSubset.md#kernel-context-and-allocations)
+still limits `alloc_local` and `alloc_var` to the top level of the launch.
+The [E-TS5 tests](../../tests/lean/tilelang/NoncoherentCheck.lean) check that
+a peer copy followed by a coherent load passes and switching that load to
+`nc=True` fails on the same buffer. This restriction matters at C 312, C 333
+and D 485. Admission checks source forms and E-TS5. It does not certify
+operand types, lowering, execution or acceptance of an entire port.
 
 | TileScale spelling | Theorem | Triton-distributed counterpart |
 | --- | --- | --- |
