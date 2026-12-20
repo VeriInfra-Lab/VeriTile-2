@@ -59,6 +59,9 @@ CLASSIFICATION_ORDER = (
 )
 
 
+DIAGNOSTIC_SNIPPET_RE = re.compile(r"^(?:-->|\||\d+\s*\||[\^~]+)")
+
+
 def _extract_error_summary(stderr_path: Path) -> str | None:
     if not stderr_path.is_file():
         return None
@@ -67,11 +70,11 @@ def _extract_error_summary(stderr_path: Path) -> str | None:
     if not non_empty:
         return None
     marker = "The above exception was the direct cause of the following exception:"
-    if marker in non_empty:
-        idx = non_empty.index(marker)
-        if idx > 0:
-            return non_empty[idx - 1][:240]
-    return non_empty[-1][:240]
+    candidates = non_empty[: non_empty.index(marker)] if marker in non_empty else non_empty
+    for line in reversed(candidates):
+        if not DIAGNOSTIC_SNIPPET_RE.match(line):
+            return line[:240]
+    return candidates[-1][:240] if candidates else non_empty[-1][:240]
 
 
 def judge(raw: Path | str, request_commit: str, *, references: Path | None = None) -> dict:

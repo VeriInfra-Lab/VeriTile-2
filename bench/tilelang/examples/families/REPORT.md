@@ -147,20 +147,22 @@ tvm_kernels.cu(26): error: type name is not allowed
      which is used twice and retained as a TIR `BindNode` with `name_hint`
      `"signed"`. In the two passing rotary cases
      (`fixed_interleaved_conj_suffix` and `varlen_perbatch_int64`), both
-     have `conjugate=True` and `per_batch=True`, where `-sn` does not
-     materialize a `float signed` declaration in the emitted CUDA.
+     have `conjugate=True` and `per_batch=True` (inferred: `-sn` does not
+     materialize a `float signed` declaration in the emitted CUDA; their
+     generated CUDA is not included in the bundle).
   3. At pinned `tile-ai/tilelang@35850c06` (`3rdparty/tvm` submodule
      `TileLang/tvm@0215a96c`),
      [`CodeGenC::ReserveKeywordsAsUnique()`](https://github.com/TileLang/tvm/blob/0215a96cba91eabac903afa4ec1e42c99257e4c3/src/target/source/codegen_c.cc#L49-L78)
-     reserves `"unsigned"` (line 58) and 26 other C keywords but omits
-     `"signed"`, and
+     reserves `"unsigned"` (line 58) and 25 other C keywords (26 keywords in
+     total, plus `"_"`) but omits `"signed"`, and
      [`CodeGenTileLangCUDA::ReserveKeywordsAsUnique_()`](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/src/cuda/codegen/codegen_cuda.cc#L422-L602)
      adds only CUDA math symbols. Consequently
      [`CodeGenC::VisitStmt_(const BindNode*)`](https://github.com/TileLang/tvm/blob/0215a96cba91eabac903afa4ec1e42c99257e4c3/src/target/source/codegen_c.cc#L1066-L1081)
      calls `AllocVarID` and emits `float signed = ...;`, which `nvcc
      -arch=sm_90a -std=c++20` rejects.
   4. Offline reproduction without a GPU or local `tilelang` installation:
-     compiling the emitted `main_kernel` body above with
+     compiling the emitted `main_kernel` body above (with stub definitions
+     for `__global__`, `__restrict__`, and `blockIdx`) with
      `g++ -x c++ -std=c++20 -fsyntax-only` reproduces the C++20 parse
      rejection on `float signed = Sin[((row * 16) + left)];` (`expected
      unqualified-id before '=' token`), whereas renaming only `signed` to

@@ -893,6 +893,10 @@ class Wave2JudgeAndForbiddenOutcomeTests(unittest.TestCase):
                 (wdir / "stderr.log").write_text(
                     "tvm.error.InternalError: Check failed: layout_map.count(buffer) != 0 (0 vs. 0) : "
                     f"{CASES.WELFORD_TWOPASS_COMPILE_REFUSAL_SIGNATURE}.\n"
+                    "  --> <repo>/bench/tilelang/examples/welford/kernels.py:93:1\n"
+                    "     |\n"
+                    " 93 |         ones_f = T.alloc_fragment([N], T.float32)\n"
+                    "     |         ^\n\n"
                     "The above exception was the direct cause of the following exception:\n"
                     f"gpurun_entry_runner.{RUNNER.COMPILE_ERROR_TAG} for {wid}\n",
                     encoding="utf-8",
@@ -907,6 +911,14 @@ class Wave2JudgeAndForbiddenOutcomeTests(unittest.TestCase):
             self.assertEqual(rep["disagree_count"], 0)
             self.assertEqual(rep["counts"]["out_of_model_scope"], 1)
             self.assertEqual(rep["counts"]["compile_refusal"], 3)
+            for wid in sorted(CASES.STATED_COMPILE_REFUSAL_CASE_IDS):
+                wrow = next(r for r in rep["rows"] if r["id"] == wid)
+                self.assertTrue(
+                    wrow["error_summary"].startswith("tvm.error.InternalError:"),
+                    wrow["error_summary"],
+                )
+                self.assertIn(CASES.WELFORD_TWOPASS_COMPILE_REFUSAL_SIGNATURE, wrow["error_summary"])
+                self.assertNotIn("^", wrow["error_summary"])
 
             # CLI exit code is 0 on stated-boundary bundle
             buf = io.StringIO()
