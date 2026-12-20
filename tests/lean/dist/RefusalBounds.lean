@@ -211,13 +211,48 @@ theorem relayBounds {nodes localW world experts splits grid warps H cap sm sb dm
     he, host.nsplits_bounds.1, by decide, fun _ => by omega,
     fun _ => Nat.pos_of_ne_zero, Nat.div_pos (by omega) (by decide), by decide⟩
 
+/-- Rows 319–322 fix two nodes, two local ranks, one expert, two CTAs and
+32 warps. The caller supplies the input offsets, so the second input scan
+is skipped. Both remaining scans have MAJOR_ALIGN = 1. The tile residual
+and exclusive prefix differences use signed operands, including idle warps.
+The default host grid is outside this binding. -/
+def callerOperands (grid width : Nat) : Prop :=
+  let localRanks := 2
+  let experts := 1
+  let world := 2 * localRanks
+  let warps := 32
+  let stages := 8 / 2 -- fixed.py:427, 494
+  0 < width ∧
+  -- Default range step, byte divisor, transpose blocks, warp, peer and stage divisors.
+  (∀ d ∈ [1, 8, 16, 32, warps, localRanks, world / localRanks, experts,
+      grid, grid - 1, stages, (experts + 32 - 1) / 32], 0 < d) ∧
+  1 ≤ world * experts ∧ 1 ≤ grid ∧
+  (∀ pid : Fin grid, pid.val ≠ 0 → 1 ≤ pid.val) ∧
+  (∀ stage : Nat, 1 ≤ stage + stages) ∧
+  -- Flat scans at fixed.py:166 and 269. Active iterations cannot subtract
+  -- more than total_tiles. All three predecessors are inside positive guards.
+  (∀ count ∈ [localRanks * experts, experts * world],
+    let tiles := (count + 32 - 1) / 32
+    0 < tiles ∧ ∀ i : Nat, i < (tiles + warps - 1) / warps →
+      i * warps < tiles ∧ (0 < i → 1 ≤ i * warps)) ∧
+  (∀ n : Nat, 0 < n → n - 1 + 1 = n)
+
+theorem callerBounds {p : VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel.Params}
+    {sm sb dm : Nat} (host : D3HostLaunch2x2Caller p sm sb dm) :
+    callerOperands 2 p.H := by
+  refine ⟨host.posTokenLen, by decide, by decide, by decide, fun _ => Nat.pos_of_ne_zero,
+    fun _ => by omega, ?_, fun _ hn => Nat.sub_add_cancel hn⟩
+  intro count hc
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
+  rcases hc with rfl | rfl <;> exact ⟨by decide, fun i hi => by omega⟩
+
 -- The canonical model requires an explicit grid of two. The default
 -- min(1,4/32) would be zero. No claim of a successful default host call.
 example (a23 : Assumption.d3_signal_wait_acquire) :
-    0 < (2 - 1 : Nat) ∧
+    callerOperands 2 sampleParams.H ∧ 0 < (2 - 1 : Nat) ∧
     Completes (sourceExactSingleLaunch .global sampleParams putCellWrites) dirtySampleInit ∧
     Completes (sourceExactCallerLaunch 1 .global sampleParams putCellWrites) callerSampleInit :=
-  ⟨(relayBounds sampleHostLaunch.host 4 rfl).2.1,
+  ⟨callerBounds sampleCallerHostLaunch, (relayBounds sampleHostLaunch.host 4 rfl).2.1,
     d3Lowered_R3_completes_onModel .global _ _ sampleHostLaunch dirtySampleInit_valid a23,
     d3LoweredCaller_R3_completes_onCaller .global _ _ sampleCallerHostLaunch
       callerSampleInit_valid callerSampleInit_prefix a23⟩
@@ -338,6 +373,7 @@ end Moe
 #axiomsClean D1.hostArithmetic
 #axiomsClean D2.routeBounds
 #axiomsClean D3.relayBounds
+#axiomsClean D3.callerBounds
 #axiomsClean Moe.scatter
 #axiomsClean Moe.reduce
 
