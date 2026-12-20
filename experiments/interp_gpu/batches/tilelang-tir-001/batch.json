@@ -1,0 +1,130 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-tir-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "nodes": 1,
+    "gpus": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 300,
+  "tests": [
+    {
+      "id": "shared",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "shared"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    },
+    {
+      "id": "routed",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "routed"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    },
+    {
+      "id": "linear_ss",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "linear_ss"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    },
+    {
+      "id": "linear_bias",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "linear_bias"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    },
+    {
+      "id": "linear_rs",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "linear_rs"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    }
+  ]
+}

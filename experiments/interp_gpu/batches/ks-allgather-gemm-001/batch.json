@@ -1,0 +1,423 @@
+{
+  "protocol": 1,
+  "batch_id": "ks-allgather-gemm-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale"
+  },
+  "timeout_s": 1500,
+  "notes": [
+    "Refs #297 (K-S.8, coordinator refill #1 comment 7872694091): protocol-1 distributed batch for TileScale allgather_gemm (K-S.2 #291 / PR #2298) at tile-ai/tilescale@71e71457 on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale, launcher=tilescale, 5 fresh repeats per test).",
+    "Runs the pinned repo sources bench/tilelang/overlap/allgather_gemm/example_allgather_gemm_overlapped_fixed.py (repaired O1/O3/O4) and example_allgather_gemm_overlapped.py (verbatim upstream 71e71457), verified by exact SHA-256 and Git blob SHA-1 plus all 16 tilelang.* modules in modules.json. Out-of-proof-table example_allgather_gemm_specialized.py is excluded per PrimitiveSources.md section 9 item 9.",
+    "ag_gemm/fixed/exact (M=256, N=512, K=128) and ag_gemm/fixed/boundary (M=384, N=512, K=128, persistent=True, M_per_rank=192 with straddling tile pid_m=1 and total_tiles=3 < sm_num) use int8 inputs in [-1, 1] cast to bf16 so every K=128 dot product lies in [-128, 128] and is exactly representable in BF16 with zero rounding. ag_gemm/fixed/exact and ag_gemm/fixed/normal share byte-identical inputs (seeds 29771/29772 and 29781/29782) with ks-xfe-ag-gemm-t07-001 for cross-front-end comparison against Triton-distributed T07.",
+    "Predicted verdict: ag_gemm/fixed/{exact,boundary} are expected to pass bit-for-bit across all 5 repeats, and ag_gemm/fixed/normal is expected to pass within the protocol BF16 gate |gpu - ref| <= 1e-2 + 1e-2 * |ref|. ag_gemm/original/exact is an observational control for O1 (a W6 model counterexample under cuStreamWriteValue32, not a claimed hardware bug per #291 REPORT.md) and is expected to match on hardware; ag_gemm/original/boundary (non-persistent, avoiding O4 zero-divisor in idle CTAs) is an observational control for O3 (rank 0 tile pid_m=1 skips T.wait_eq(signal_buffer[1], 1)), where stale or flaky outputs may occur and passing repeats do not establish race freedom.",
+    "All judging happens on the development side via experiments/interp_gpu/batches/ks-allgather-gemm-001/judge.py (standalone and paired with --t07-bundle)."
+  ],
+  "tests": [
+    {
+      "id": "ag_gemm/fixed/exact",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-allgather-gemm-001/harness.py::run",
+      "launch": {
+        "kernel": "allgather_gemm",
+        "variant": "fixed",
+        "persistent": false,
+        "M": 256,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "group_size_m": 8,
+        "input_cast": "bf16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "14a848d9da33f0d51922f12ec6dd2201b62a78b5e8e76e176dff49319a0a28d5"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29771,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "b502b25c556e3aad9249ce3fc54bb899281b47b6929db2d6e847408047d9230f"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29772,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "1e5cc800882a874cd7ad2dda46ba544708ad342bd8a77f5804086f53175d2969"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "ag_gemm/fixed/normal",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-allgather-gemm-001/harness.py::run",
+      "launch": {
+        "kernel": "allgather_gemm",
+        "variant": "fixed",
+        "persistent": false,
+        "M": 256,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "group_size_m": 8,
+        "input_cast": "none",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "14a848d9da33f0d51922f12ec6dd2201b62a78b5e8e76e176dff49319a0a28d5"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            128,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29781
+          },
+          "sha256": "72c2bbf8f604874823598c505ca0a0482bf13fc92e3a22b88cab6c955cda5211"
+        },
+        {
+          "name": "B",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            128,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29782
+          },
+          "sha256": "297bee47cd9f28422d44ce611dcd4ebeabac6c0111784f8878ac37f366118e48"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "ag_gemm/fixed/boundary",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-allgather-gemm-001/harness.py::run",
+      "launch": {
+        "kernel": "allgather_gemm",
+        "variant": "fixed",
+        "persistent": true,
+        "M": 384,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "group_size_m": 8,
+        "input_cast": "bf16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "14a848d9da33f0d51922f12ec6dd2201b62a78b5e8e76e176dff49319a0a28d5"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            192,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29791,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "b68416e1c999e07c9bca1eec47ebad4bde3a6167ac340e86a381b95ea6321414"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            256
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29792,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "be209c9c97f7323a12ad9246fdb06a6859b5ed43d53761a75320fa0eaf40e629"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            384,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "ag_gemm/original/exact",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-allgather-gemm-001/harness.py::run",
+      "launch": {
+        "kernel": "allgather_gemm",
+        "variant": "original",
+        "persistent": false,
+        "M": 256,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "group_size_m": 8,
+        "input_cast": "bf16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "14a848d9da33f0d51922f12ec6dd2201b62a78b5e8e76e176dff49319a0a28d5"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29771,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "b502b25c556e3aad9249ce3fc54bb899281b47b6929db2d6e847408047d9230f"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29772,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "1e5cc800882a874cd7ad2dda46ba544708ad342bd8a77f5804086f53175d2969"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "ag_gemm/original/boundary",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-allgather-gemm-001/harness.py::run",
+      "launch": {
+        "kernel": "allgather_gemm",
+        "variant": "original",
+        "persistent": false,
+        "M": 384,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "group_size_m": 8,
+        "input_cast": "bf16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "14a848d9da33f0d51922f12ec6dd2201b62a78b5e8e76e176dff49319a0a28d5"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            192,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29791,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "b68416e1c999e07c9bca1eec47ebad4bde3a6167ac340e86a381b95ea6321414"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            256
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29792,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "be209c9c97f7323a12ad9246fdb06a6859b5ed43d53761a75320fa0eaf40e629"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            384,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    }
+  ]
+}

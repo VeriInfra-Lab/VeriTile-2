@@ -1,0 +1,4 @@
+# Authoritative output of `lake env lean bench/tilelang/examples/softmax/Reuse.lean`
+# Pinned snapshot commit: d798636ee
+# Verified against live Lean by: python3 -B scripts/eval/reuse_rate.py --check-lean
+E.4 softmax lemma lines: Triton 658, TileLang 448, shared 138, union 968
