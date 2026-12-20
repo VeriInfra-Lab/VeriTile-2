@@ -154,6 +154,12 @@ theorem original_not_drf_of_two_le (w : CellWrites) (mem : DistState) {n width :
 
 #axiomsClean original_race
 #print_trust_assumptions original_race
+#stmtSurfaceSubset VeriTile.Bench.T02.RouteB.Dispatch.original_race ⊆
+  [VeriTile.Bench.T02.RouteB.Dispatch.Encoding, VeriTile.Bench.T02.RouteB.Dispatch.encoding,
+   VeriTile.Bench.T02.RouteB.Dispatch.launch, VeriTile.Dist.CellWrites, VeriTile.Dist.Config,
+   VeriTile.Dist.Config.toMachine, VeriTile.Dist.DataRace, VeriTile.Dist.DistState,
+   VeriTile.Dist.Launch.initial, VeriTile.Dist.Machine.history, VeriTile.Dist.Run,
+   VeriTile.Dist.Schedule]
 #axiomsClean original_not_drf_of_two_le
 #print_trust_assumptions original_not_drf_of_two_le
 
