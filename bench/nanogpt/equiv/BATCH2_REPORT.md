@@ -38,6 +38,8 @@ We separate the two execution mechanisms used on the TileLang / TileScale side h
 
 Per the `proved on an abstract model` disclosure requirement, the exact bench-local executors, compilers, and state serialisations used on each side are:
 
+Note on attention pipelining: the TileLang attention executors serialise the CTA schedule and the `T.Pipelined` loop; pipelining erasure is unsigned `#102`.
+
 | Family | Landed Triton / Triton-dist Side | Landed TileLang / TileScale Side | Shared Base & State Adapter |
 |---|---|---|---|
 | **1A. Attention Forward** | `Attention.Forward.kernel` (`ComputeKernel`) executed by `VeriTile.Triton.exec`, reusing `Attention.Forward.projection_ok` and `Attention.Forward.forward_correct`. | Quoted `flashattnProgram` compiled by `compileFlashAttn` (`compileFlashAttn_flashattnProgram`) and executed via `evalFlashAttnProgram` over signed A5 contracts (`copyContract .triv`, `gemmContract supportConservative`, `fillContract`, `reduceContract .sum`, `reduceMaxWithBotContract`, `writeContract`), reusing `flashattnProgram_causal_forward_cta_correct` and `tilelang_noncausal_forward_cta_correct`. | Shared input-reading `attnFwdCanonAlg`; `attnFwdViews` aligns `FA1Views4D` strides with `TileLang.Forward.Config`; `attnFwdBlockToDist` serialises `"Q", "K", "V", "Output"` `.real` cells to `.fp16` `DistState` cells under `RoundingModel.triv`. Exact `log2Scale D = defaultScale D / Real.log 2` boundary inherited from `Forward/Correct.lean`. |
@@ -80,6 +82,7 @@ Every negative control quantifies universally over **all** `Projection P₂` (or
 
 ## 4. Residual Scope & Non-Claims
 
+- **Attention `T.Pipelined` erasure (unsigned `#102`):** The TileLang attention executors serialise the CTA schedule and the `T.Pipelined` loop; pipelining erasure is unsigned `#102`.
 - **No IEEE-754 floating-point claim:** All equivalences are over exact `ℝ` (`RoundingModel.triv`), introducing zero new floating-point rules (`#1677`–`#1691`).
 - **Attention Forward `log2(e)` constant boundary:** Inherited verbatim from `bench/nanogpt/attention/tilelang/Forward/Correct.lean` (`log2Scale D = defaultScale D / Real.log 2` vs upstream 8-decimal literal `1.44269504`).
 - **Attention Backward single-slice scope:** Triton's landed `Attention.Backward.kernel` models a single `(batch, head)` launch, so `attentionBackward_crossFrontend_equiv` compares single-slice geometries (`cfg.B = 1, cfg.H = 1`) with exact `lseBase2` and Stage-1 `Delta` alignment.
