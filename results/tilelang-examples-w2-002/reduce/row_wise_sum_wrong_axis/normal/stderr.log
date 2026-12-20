@@ -1,0 +1,43 @@
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilelang-examples-w2-002/runner.py", line 136, in _compile_eager
+    return jit_fn.compile(*args)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 471, in compile
+    prim_func = self.get_tir(*args, **kwargs)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 392, in get_tir
+    tir = self.func(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1720, in __call__
+    return self.get_tir(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1713, in get_tir
+    return self.p1_cache[bound.p1_key].get_tir(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1372, in get_tir
+    self.ir_gen.gen(builder)(**tensor_args, **kwargs)
+  File "<repo>/bench/tilelang/examples/reduce/kernels.py", line 77, in row_wise_sum_wrong_axis
+    T.reduce_sum(Row, Acc, dim=0, clear=True)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/reduce_op.py", line 268, in reduce_sum
+    reduce(buffer, out, "sum", dim, clear, batch=batch, annotations=annotations)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/reduce_op.py", line 77, in reduce
+    raise ValueError(
+ValueError: Invalid reduce output shape, buffer shape is (1, 32), dim is 0, output shape is [1], expected shapes are [32] or [1, 32]
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/run.py", line 268, in child
+    call_entry(test, root, entry, inputs, work / kind)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilelang-examples-w2-002/runner.py", line 222, in run
+    execute_case(spec, inputs, outputs)
+  File "<repo>/experiments/interp_gpu/batches/tilelang-examples-w2-002/runner.py", line 163, in execute_case
+    kernel = _compile_eager(jit_fn, x, m, n, b, label=spec["id"])
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/experiments/interp_gpu/batches/tilelang-examples-w2-002/runner.py", line 138, in _compile_eager
+    raise TileLangCompileError(f"TileLang compile/lowering failed for {label}") from exc
+gpurun_entry_runner.TileLangCompileError: TileLang compile/lowering failed for reduce/row_wise_sum_wrong_axis/normal
