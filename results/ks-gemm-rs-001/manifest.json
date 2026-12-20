@@ -1,0 +1,16 @@
+{
+  "batch_id": "ks-gemm-rs-001",
+  "env_mismatch": [],
+  "finished": "2026-12-20T02:13:11Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "6e0da2bc70b106325a0993a20ca61a6a7db51425",
+  "started": "2026-12-20T02:12:44Z",
+  "tests": {
+    "gemm_rs/overlapped/boundary": "runtime_error",
+    "gemm_rs/overlapped/exact": "runtime_error",
+    "gemm_rs/overlapped/normal": "runtime_error",
+    "gemm_rs/two_phase_control/exact": "runtime_error"
+  }
+}
