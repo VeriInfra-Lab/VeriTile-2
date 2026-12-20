@@ -3,7 +3,7 @@
 [#2258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2258) inventories
 the [target ledger](../TargetLedger.md) on the [#1752](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1752)
 joint branch. The roster and frozen line numbers follow the ledger's platform
-table at `01e4ecbbc`. K15 and K16 are findings, and K20 is outside that table.
+table at `de0fb53c8`. K15 and K16 are findings, and K20 is outside that table.
 
 The three columns concern a zero **range step**, a zero **integer divisor**
 (including remainder), and a **natural** subtraction below zero. A floating
