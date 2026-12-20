@@ -1,7 +1,12 @@
 import VeriTile.TileLang.Erase
 
-/-! Unsigned (#1551, #102 Q4 (b)): meaning of `T.use_swizzle` in a grid-level TileLang semantics.
-All statements in this module are unsigned and await owner signature.
+/-! #1551 (#102 Q4 (b)): meaning of `T.use_swizzle` in a grid-level TileLang semantics.
+Signed by the owner (owner list 59 item 2, 2026-12-20): `mem_gridBlocks`, `gridBlocks_nodup`,
+`swizzledBlocks_perm`, `runGrid_swizzled_eq_of_disjointFootprints` and the definition roots
+`SwizzleConfig.ofCall?` and `eraseUseSwizzle`, proved on the sequential grid model (blocks in
+order, atomic). Not modelled: real concurrent block execution, the cluster variants
+(`*WithCluster`) and 32-bit `unsigned int` overflow (the model uses unbounded `Nat`).
+Every other statement in this module is unsigned.
 
 Pinned TileLang sources at `tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc`:
 * `tilelang/language/annotations.py:31-43`:
