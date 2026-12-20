@@ -60,41 +60,111 @@ namespace K19
 open VeriTile.Bench.T08 VeriTile.Bench.T08.RingHandoff VeriTile.Tests.T08RingHandoff
 open VeriTile.Dist.Frontend.TritonDist
 
--- The signed launch supplies its GEMM values. The omitted unsplit producer
--- here has M/N/K = 4/2/2, unit tiles, group 8 and four persistent programs.
--- Each visits two tiles. The initial cursor (start_pid - NUM_SMS) is signed.
-def producerBounds (localSize : Nat) : Prop :=
-  0 < localSize ∧ 0 < 4 / localSize ∧
-  ∀ (rank pid : Fin 4) (turn : Fin 2),
-    let tile := pid.val + 4 * turn.val
-    let group := 8 * 2
-    let first := tile / group * 8
-    let size := min (4 - first) 8
+-- The signed GEMM in row 179 has M = 4, N = 2, arbitrary K and four local
+-- ranks. The event launch supplies producer values, not these tuning knobs.
+structure Tiling where
+  bm : Nat
+  bn : Nat
+  bk : Nat
+  groupM : Nat
+  sms : Nat
+
+/-- The three ceiling divisions and work distribution precede the loop.
+Only an active iteration divides by a group or by the tile count per rank. -/
+def Tiling.live (p : Tiling) (k : Nat) : Prop :=
+  0 < p.bm ∧ 0 < p.bn ∧ 0 < p.bk ∧ 0 < p.sms ∧
+    (0 < k → 0 < p.groupM ∧ 0 < (4 / 4) / p.bm)
+
+private def tiles (n block : Nat) := (n + block - 1) / block
+
+/-- K19Repair.lean:22–145, both epilogue branches. The two range steps
+are 1. The initial cursor and ki are signed. The natural predecessors
+occur only on active iterations. The end counter is clamped to rank 3. -/
+def producerBounds (p : Tiling) (k : Nat) : Prop :=
+  let rows := tiles 4 p.bm
+  let cols := tiles 2 p.bn
+  let depth := tiles k p.bk
+  let total := rows * cols
+  let perRank := 4 / 4
+  let per := perRank / p.bm
+  let span := p.groupM * cols
+  (∀ d ∈ [1, 2, 4, 4 / 4, p.bm, p.bn, p.bk, p.sms], 0 < d) ∧
+  1 ≤ 4 + p.bm ∧ 1 ≤ 2 + p.bn ∧ 1 ≤ k + p.bk ∧ 0 < perRank ∧
+  ∀ (rank : Fin 4) (pid : Fin p.sms) (turn : Nat),
+    let count := total / p.sms + if pid.val < total % p.sms then 1 else 0
+    turn < count → 0 < depth →
+    let tile := pid.val + turn * p.sms
+    let first := tile / span * p.groupM
+    let size := min (rows - first) p.groupM
     let m := first + tile % size
-    let perRank := 4 / 4
-    let r := m / perRank
-    let node := (r / localSize + rank.val / localSize + 1) % (4 / localSize)
-    let peer := node * localSize + (r % localSize + rank.val + 1) % localSize
-    let off := peer * perRank + (m - r * perRank)
-    let counter := off / perRank
-    let start := perRank * counter
-    let last := perRank * (counter + 1) - 1
-    tile < 8 ∧ 0 < group ∧ first < 4 ∧ 0 < size ∧ 0 < perRank ∧
-      r * perRank ≤ m ∧ off < 4 ∧ 1 ≤ off + 1 ∧ 1 ≤ perRank * (counter + 1) ∧
-      start ≤ last ∧ 1 ≤ (last - start + 1) * 2
+    let r := m / per
+    let peer := (r / 4 + rank.val / 4 + 1) % (4 / 4) * 4 + (r % 4 + rank.val + 1) % 4
+    let off := (peer * per + (m - r * per)) * p.bm
+    tile < total ∧ 1 ≤ depth ∧ 0 < span ∧ first < rows ∧ 0 < size ∧
+      0 < per ∧ r * per ≤ m ∧ off < 4 ∧ 1 ≤ off + p.bm ∧ 1 ≤ (4 : Nat) ∧
+      ∀ c : Nat, off / perRank ≤ c → c ≤ min ((off + p.bm - 1) / perRank) (4 - 1) →
+        let start := perRank * c / p.bm
+        let last := (perRank * (c + 1) - 1) / p.bm
+        1 ≤ perRank * (c + 1) ∧ start ≤ last ∧ 1 ≤ (last - start + 1) * cols
 
-/-- K19Repair.lean:22–145 at the four-rank single-node binding. The remaining
-divisors are literals 1, 2 and 4, and both range steps are the default 1. -/
-theorem singleNode (localSize : Nat) (oneNode : localSize = 4) : producerBounds localSize := by
-  subst localSize
-  unfold producerBounds
-  decide
+theorem singleNode (p : Tiling) (k : Nat) (live : p.live k) : producerBounds p k := by
+  obtain ⟨bm, bn, bk, sms, active⟩ := live
+  refine ⟨?_, by omega, by omega, by omega, by decide, ?_⟩
+  · simp [bm, bn, bk, sms]
+  intro rank pid turn count hturn depth
+  dsimp only
+  have hk : 0 < k := by
+    by_contra! zero
+    have : (k + p.bk - 1) / p.bk = 0 := Nat.div_eq_of_lt (by omega)
+    unfold tiles at depth
+    omega
+  obtain ⟨hg, per⟩ := active hk
+  have unit : p.bm = 1 := le_antisymm
+    (by simpa using (Nat.div_mul_le_self (4 / 4) p.bm).trans' (Nat.mul_le_mul_right p.bm per)) bm
+  let rows := tiles 4 p.bm
+  let cols := tiles 2 p.bn
+  let total := rows * cols
+  have hc : 0 < cols := Nat.div_pos (by omega) bn
+  have tile : pid.val + turn * p.sms < total := by
+    change turn < total / p.sms + (if pid.val < total % p.sms then 1 else 0) at hturn
+    have eq := Nat.mod_add_div total p.sms
+    rw [Nat.mul_comm p.sms] at eq
+    by_cases h : turn < total / p.sms
+    · have le := Nat.mul_le_mul_right p.sms h
+      rw [Nat.succ_mul] at le
+      omega
+    · split at hturn
+      · rw [show turn = total / p.sms by omega]
+        omega
+      · omega
+  let span := p.groupM * cols
+  let t := pid.val + turn * p.sms
+  have first : t / span * p.groupM < rows := by
+    apply Nat.lt_of_mul_lt_mul_right (a := cols)
+    rw [Nat.mul_assoc]
+    exact lt_of_le_of_lt (Nat.div_mul_le_self t span) tile
+  refine ⟨tile, depth, Nat.mul_pos hg hc, first, lt_min (Nat.sub_pos_of_lt first) hg,
+    per, Nat.div_mul_le_self _ _, ?_, by omega, by decide, ?_⟩
+  · simp only [unit, Nat.reduceDiv, Nat.div_one, Nat.mod_one, Nat.zero_mul, Nat.zero_add,
+      Nat.mul_one, Nat.sub_self, Nat.add_zero]
+    exact Nat.mod_lt _ (by decide)
+  · intro c _ _
+    simp only [unit, Nat.reduceDiv, Nat.one_mul, Nat.div_one, Nat.add_sub_cancel]
+    exact ⟨by omega, le_rfl, Nat.mul_pos (by omega) hc⟩
 
-example : producerBounds 4 ∧ ClearedRingFlags cleanInit ∧ RingK21Env cleanInit ∧
+-- Three programs share four tiles. The second group has one row.
+example : producerBounds ⟨1, 2, 3, 3, 3⟩ 5 :=
+  singleNode _ _ (by unfold Tiling.live; decide)
+
+-- K = 0 is allowed by the signed matrix dimensions. The loop never enters.
+example : producerBounds ⟨2, 2, 1, 0, 3⟩ 0 :=
+  singleNode _ _ (by unfold Tiling.live; decide)
+
+example : producerBounds ⟨1, 1, 1, 8, 4⟩ 2 ∧ ClearedRingFlags cleanInit ∧ RingK21Env cleanInit ∧
     ∃ sched f, Run (launch putCellWrites concreteVals)
       ((launch putCellWrites concreteVals).initial cleanInit) sched f ∧ Complete f := by
   obtain ⟨sched, f, run, done_, _⟩ := concrete_ring_gemm_reduce_scatter
-  exact ⟨singleNode 4 rfl, cleanInit_cleared, cleanInit_k21Env, sched, f, run, done_⟩
+  exact ⟨singleNode _ _ (by unfold Tiling.live; decide), cleanInit_cleared, cleanInit_k21Env, sched, f, run, done_⟩
 
 -- Anchor the unit-tile specialization to the repaired loop's two loads and dot.
 example :
