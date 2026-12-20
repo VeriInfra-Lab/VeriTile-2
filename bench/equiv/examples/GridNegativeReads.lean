@@ -336,6 +336,25 @@ theorem position_alias :
 
 #axiomsClean position_alias
 #print_trust_assumptions position_alias
+
+-- The missing lane survives the alias even in the reverse order.
+example : ∃ f, Equiv.runPartition .triv kernel (order 1 0 (by decide)) s = some f ∧
+    f.mem "out" 1 = s.mem "out" 1 := by
+  obtain ⟨merged, _, _, ⟨launch⟩, _⟩ := position_alias
+  exact truncated_omitted "idx" "wte" "out" "out" s merged launch 0 1 (by decide)
+    (order 1 0 (by decide))
+
+-- With separate regions both orders also agree on every active lane.
+example :
+    let k := fwd "idx" "wte" "wpe" "out" 1 2 1
+    ∃ f g, Equiv.runPartition .triv k (order 0 1 (by decide)) s = some f ∧
+      Equiv.runPartition .triv k (order 1 0 (by decide)) s = some g ∧ f.mem = g.mem := by
+  obtain ⟨_, _, replay⟩ := truncated_serial (N := 2) (T := 1) (C := 2) (BLOCK := 1)
+    (by decide) "idx" "wte" "wpe" "out" (by decide) s
+  obtain ⟨f, hf, ef⟩ := replay (order 0 1 (by decide))
+  obtain ⟨g, hg, eg⟩ := replay (order 1 0 (by decide))
+  exact ⟨f, g, hf, hg, ef.trans eg.symm⟩
+
 end Position
 
 namespace Scatter
@@ -394,6 +413,17 @@ theorem repeated_conflict :
 
 #axiomsClean repeated_conflict
 #print_trust_assumptions repeated_conflict
+
+-- Both scatter blocks execute and preserve the two inputs despite the write conflict.
+example :
+    let todo := [(gridEquiv 2).symm 0, (gridEquiv 2).symm 1]
+    ∃ f, todo.foldlM (m := Option) (fun a i => execR .triv kernel
+      ({state with mem := a.mem}.withGridIndex i)) state = some f ∧
+      ∀ (r : RegionName) o, r ∈ (["idx", "dout"] : List RegionName) → f.mem r o = state.mem r o :=
+  scatter_reads (N := 2) (T := 1) (C := 1) (B := 1) (by decide)
+    "idx" "dout" "dwte" "dwpe" (by decide) (by decide) state
+    [(gridEquiv 2).symm 0, (gridEquiv 2).symm 1]
+
 end Scatter
 end
 end NegativeControls
