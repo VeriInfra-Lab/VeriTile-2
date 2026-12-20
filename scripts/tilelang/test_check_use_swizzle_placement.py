@@ -178,7 +178,8 @@ class Placement(unittest.TestCase):
                     placement.check(self.files, self.lean, self.tracked, tracked_lean)
         comment_only = {
             **self.tracked_lean,
-            "bench/tilelang/new/Proof.lean": "-- mentions tl.use_swizzle(10) only in comment\n",
+            "bench/tilelang/new/Proof.lean": "-- mentions T.use_swizzle(10) only in comment\n",
+            "bench/tilelang/new/ProofAlias.lean": "-- mentions tl.use_swizzle(10) only in comment\n",
         }
         expected = 19 if ROUTED_LEAN_PATH in self.lean else 16
         self.assertEqual(

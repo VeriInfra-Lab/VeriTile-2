@@ -13,6 +13,15 @@ TileLang source under `bench/tilelang/` or `scripts/fixtures/tilelang_roots/` th
 `T.use_swizzle` fails until it is added to SOURCES, and any other tracked `.lean` file under
 those directories whose `Program` quotations call `T.use_swizzle` fails until it is added to
 LEAN_SOURCES, so new users of the package are checked.
+
+Scope and syntactic limits: the AST scan matches attribute calls `X.use_swizzle(...)` (for any
+base `X`), bare `use_swizzle(...)`, and calls to names bound by `from ... import use_swizzle
+[as N]` or plain `N = X.use_swizzle` (or `N = use_swizzle`). Aliases are collected per file
+rather than per lexical scope, so the scan errs toward rejecting, which is the safe direction.
+As a syntactic scan it does not follow chained aliases (`a = T.use_swizzle; b = a; b(10)`),
+tuple unpacking (`x, s = 1, T.use_swizzle`), annotated assignments (`s: object = T.use_swizzle`),
+walrus calls (`(s := T.use_swizzle)(10)`), `getattr(T, "use_swizzle")(10)`, or
+`functools.partial(T.use_swizzle, 10)()`.
 """
 from __future__ import annotations
 
