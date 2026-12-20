@@ -230,34 +230,34 @@ Per project evaluation policy, verification cost and effort metrics are recorded
 
 | Metric | Repository status | Recording boundary |
 | --- | --- | --- |
-| Lean verification wall-clock check time (per target / kernel) | prospectively recorded in `experiments/eval/check_cost.json` (commit `152167a16`, 16 targets; total 636.02 s, median 20.50 s, max 182.88 s) | Measured prospectively via `/usr/bin/time -v lake env lean <path>` over prebuilt `.olean` dependencies (`scripts/eval/measure_check_cost.py`); not a cold full-repo build. |
-| Lean checker peak RSS memory (per target / kernel) | prospectively recorded in `experiments/eval/check_cost.json` (commit `152167a16`, 16 targets; median 3,972.4 MiB, max 6,694.7 MiB) | Measured prospectively via GNU `/usr/bin/time -v` Maximum resident set size (KiB) per isolated `lake env lean` process; never estimated or reconstructed. |
+| Lean verification wall-clock check time (per target / kernel) | prospectively recorded in `experiments/eval/check_cost.json` (commit `e4f5257c8`, 16 targets; total 597.80 s, median 17.38 s, max 177.64 s) | Measured prospectively via `/usr/bin/time -v lake env lean <path>` over prebuilt `.olean` dependencies (`scripts/eval/measure_check_cost.py`); not a cold full-repo build. |
+| Lean checker peak RSS memory (per target / kernel) | prospectively recorded in `experiments/eval/check_cost.json` (commit `e4f5257c8`, 16 targets; median 3,961.5 MiB, max 6,687.6 MiB) | Measured prospectively via GNU `/usr/bin/time -v` Maximum resident set size (KiB) per isolated `lake env lean` process; never estimated or reconstructed. |
 | Human proof-authoring and review hours | prospective log initialized in `experiments/eval/human_hours.json` (0 prospective entries since `2026-12-20T16:00:00Z`; historical pre-log effort unrecorded) | Prospective log (`experiments/eval/human_hours.json`); historical pre-log effort was not logged prospectively and is never reconstructed post hoc (see [MLSys2027Plan.md](../MLSys2027Plan.md)). |
 | PR #2312 Softmax cross-frontend reuse (`bench/tilelang/examples/softmax/Reuse.lean`) | landed (`Reuse.lean`: Triton 658, TileLang 448, shared 138, union 968 lemma lines; 30.8% of TileLang, 14.3% of union) | Recorded verbatim from `lake env lean bench/tilelang/examples/softmax/Reuse.lean` in `scripts/eval/reuse_lean_output.txt` and checked by `python3 -B scripts/eval/reuse_rate.py --check-lean`. |
 
 ### 7a. Lean Verification Check Time and Peak RSS Memory
 
-Prospectively measured from [`experiments/eval/check_cost.json`](../../experiments/eval/check_cost.json) by [`scripts/eval/measure_check_cost.py`](../../scripts/eval/measure_check_cost.py) at commit `152167a16` on `2026-12-20T16:02:57Z` (`Lean (version 4.29.0, x86_64-unknown-linux-gnu, commit 98dc76e3c0a9b856c9b98726b713fb04fab16740, Release)`; Linux x86_64, 96 CPUs, `LEAN_NUM_THREADS=12`).
+Prospectively measured from [`experiments/eval/check_cost.json`](../../experiments/eval/check_cost.json) by [`scripts/eval/measure_check_cost.py`](../../scripts/eval/measure_check_cost.py) at commit `e4f5257c8` on `2026-12-20T17:14:45Z` (`Lean (version 4.29.0, x86_64-unknown-linux-gnu, commit 98dc76e3c0a9b856c9b98726b713fb04fab16740, Release)`; Linux x86_64, AMD EPYC 9V74 80-Core Processor, 96 CPUs, 377.9 GiB RAM, `LEAN_NUM_THREADS=12`, 1m load 56.22 at start).
 
 | Area | Target | Module | Wall time (s) | User + Sys (s) | Peak RSS (MiB) |
 | --- | --- | --- | ---: | ---: | ---: |
-| `VeriTile/Triton` | Triton correctness framework | `VeriTile/Triton/Correctness.lean` | 5.12 | 5.77 | 3,769.0 |
-| `VeriTile/Dist` | Distributed judgment core | `VeriTile/Dist/Judgment.lean` | 7.21 | 8.64 | 3,755.3 |
-| `VeriTile/TileLang` | TileLang erasure soundness | `VeriTile/TileLang/Erase.lean` | 1.98 | 2.54 | 1,470.2 |
-| `VeriTile/Equiv` | Equivalence fusion rules | `VeriTile/Equiv/Fusion.lean` | 35.40 | 40.25 | 3,969.8 |
-| `VeriTile/Equiv` | Chunked overlap equivalence | `VeriTile/Equiv/Chunked.lean` | 11.46 | 17.01 | 3,976.8 |
-| `VeriTile/Interp` | Checked quotation interpreter | `VeriTile/Interp/CheckedQuotation.lean` | 4.51 | 5.10 | 3,715.3 |
-| `bench/dist (tutorials)` | T01 notify-wait whole bridge | `bench/dist/tutorials/T01/Proofs/WholeBridge.lean` | 92.82 | 145.83 | 4,589.4 |
-| `bench/dist (tutorials)` | T06 inter-node reduce-scatter grid | `bench/dist/tutorials/T06/Proofs/WholeGrid.lean` | 102.55 | 116.04 | 4,711.4 |
-| `bench/dist (tutorials)` | T08 repaired ring GEMM-RS | `bench/dist/tutorials/T08/K21RepairedRing.lean` | 69.24 | 125.45 | 6,694.7 |
-| `bench/dist (MoE)` | D1 all_to_all_single_2d contract | `bench/dist/moe/all_to_all_single_2d/Contract.lean` | 12.07 | 9.24 | 3,975.0 |
-| `bench/dist (MoE)` | D4 moe_reduce_rs A2A consumer | `bench/dist/moe/moe_reduce_rs/Proofs/A2AConsumerImplements.lean` | 29.76 | 29.75 | 3,978.4 |
-| `bench/dist (MoE)` | D6 allgather_group_gemm launch | `bench/dist/moe/allgather_group_gemm/Proofs/Launch.lean` | 28.92 | 30.92 | 3,997.1 |
-| `bench/tilelang` | TileLang softmax reuse harness | `bench/tilelang/examples/softmax/Reuse.lean` | 5.34 | 5.18 | 3,885.3 |
-| `bench/nanogpt` | nanoGPT TileLang attention forward | `bench/nanogpt/attention/tilelang/Forward/Correct.lean` | 182.88 | 192.24 | 4,467.1 |
-| `bench/equiv` | GEMM warp-specialized equivalence | `bench/equiv/gemm_warp_specialized/Equiv.lean` | 5.71 | 5.23 | 3,907.2 |
-| `tests/lean` | Equivalence regression suite | `tests/lean/equiv/Regression.lean` | 41.06 | 40.98 | 3,876.8 |
-| **Summary (16 targets)** | total / median / max | — | **636.02 / 20.50 / 182.88** | **780.17** | **median 3,972.4 / max 6,694.7** |
+| `VeriTile/Triton` | Triton correctness framework | `VeriTile/Triton/Correctness.lean` | 4.06 | 4.71 | 3,810.0 |
+| `VeriTile/Dist` | Distributed judgment core | `VeriTile/Dist/Judgment.lean` | 5.58 | 6.56 | 3,758.8 |
+| `VeriTile/TileLang` | TileLang erasure soundness | `VeriTile/TileLang/Erase.lean` | 2.30 | 4.03 | 1,452.5 |
+| `VeriTile/Equiv` | Equivalence fusion rules | `VeriTile/Equiv/Fusion.lean` | 33.98 | 39.79 | 3,952.5 |
+| `VeriTile/Equiv` | Chunked overlap equivalence | `VeriTile/Equiv/Chunked.lean` | 10.86 | 17.46 | 3,970.5 |
+| `VeriTile/Interp` | Checked quotation interpreter | `VeriTile/Interp/CheckedQuotation.lean` | 4.02 | 4.42 | 3,721.1 |
+| `bench/dist (tutorials)` | T01 notify-wait whole bridge | `bench/dist/tutorials/T01/Proofs/WholeBridge.lean` | 76.61 | 134.21 | 4,539.5 |
+| `bench/dist (tutorials)` | T06 inter-node reduce-scatter grid | `bench/dist/tutorials/T06/Proofs/WholeGrid.lean` | 101.09 | 120.21 | 4,693.4 |
+| `bench/dist (tutorials)` | T08 repaired ring GEMM-RS | `bench/dist/tutorials/T08/K21RepairedRing.lean` | 70.79 | 135.63 | 6,687.6 |
+| `bench/dist (MoE)` | D1 all_to_all_single_2d contract | `bench/dist/moe/all_to_all_single_2d/Contract.lean` | 7.92 | 8.33 | 3,974.6 |
+| `bench/dist (MoE)` | D4 moe_reduce_rs A2A consumer | `bench/dist/moe/moe_reduce_rs/Proofs/A2AConsumerImplements.lean` | 26.25 | 27.08 | 4,023.0 |
+| `bench/dist (MoE)` | D6 allgather_group_gemm launch | `bench/dist/moe/allgather_group_gemm/Proofs/Launch.lean` | 23.89 | 25.26 | 4,012.0 |
+| `bench/tilelang` | TileLang softmax reuse harness | `bench/tilelang/examples/softmax/Reuse.lean` | 3.50 | 3.59 | 3,893.9 |
+| `bench/nanogpt` | nanoGPT TileLang attention forward | `bench/nanogpt/attention/tilelang/Forward/Correct.lean` | 177.64 | 184.14 | 4,499.3 |
+| `bench/equiv` | GEMM warp-specialized equivalence | `bench/equiv/gemm_warp_specialized/Equiv.lean` | 6.88 | 7.28 | 3,872.5 |
+| `tests/lean` | Equivalence regression suite | `tests/lean/equiv/Regression.lean` | 42.43 | 42.75 | 3,849.4 |
+| **Summary (16 targets)** | total / median / max | — | **597.80 / 17.38 / 177.64** | **765.45** | **median 3,961.5 / max 6,687.6** |
 
 Measurement method: Single-file Lean elaboration & kernel checking via /usr/bin/time -v lake env lean <path> with prebuilt .olean dependencies (measuring isolated per-file wall-clock, user/sys CPU time, and Maximum resident set size in KiB); not a cold full-repo build.
 
