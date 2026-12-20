@@ -170,6 +170,7 @@ python_suites+=("python3 -B -m unittest discover -s bench/tilelang/fusedmoe -p t
 python_suites+=("python3 -B bench/nanogpt/attention/tilelang/Forward/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/attention/tilelang/Forward -p test_*.py")
 python_suites+=("python3 -B bench/tilelang/overlap/allgather_gemm/check_sources.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/overlap/allgather_gemm -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/attention/tilelang/Backward/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/attention/tilelang/Backward -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/linear/tilelang/Forward/check_correspondence.py --self-test")
