@@ -707,8 +707,8 @@ theorem writeBoth : ∃ σ', (contract .max agent M R 1 true).run
 
 /-- Only the last input of the second row has the wrong dtype. Even the valid
 first row cannot be committed on its own. -/
-theorem refuseLast :
-    (contract .max agent M R 1 true).run
+theorem refuseLast (kind : ReduceKind) :
+    (contract kind agent M R 1 true).run
       { σ₀ with cell := fun p => if p.offset = 5 then invalid else negInf } = none := by rfl
 
 theorem writeReversed : ∃ σ', (contract .max agent pair S 0 true).run
@@ -717,8 +717,8 @@ theorem writeReversed : ∃ σ', (contract .max agent pair S 0 true).run
     (σ := state negThree negInf invalid) ⟨by decide, rfl⟩
   exact ⟨_, h, Option.some.inj ((readback h (o := []) (by decide)).symm.trans mixed.2)⟩
 
-theorem refuseFirst :
-    (contract .max agent pair S 0 true).run (state invalid negThree invalid) = none := by rfl
+theorem refuseFirst (kind : ReduceKind) :
+    (contract kind agent pair S 0 true).run (state invalid negThree invalid) = none := by rfl
 
 /-- Before guarding the other writers, both of these mismatches become a typed bottom. -/
 theorem oldBypass :
@@ -768,6 +768,110 @@ theorem validSum : ∃ σ', (contract .sum agent pair S 0 true).run (state negTh
   norm_num at eq
   exact eq.symm
 
+private theorem mapReads_valid {α : Type} {f : Nat → Option α} {js : List Nat}
+    (h : (js.mapM f).isSome) : ∀ j ∈ js, (f j).isSome := by
+  induction js with
+  | nil => simp
+  | cons i js ih =>
+    rw [List.mapM_cons] at h
+    cases hi : f i <;> cases ht : js.mapM f <;> simp [hi, ht] at h
+    intro j hj
+    rcases List.mem_cons.mp hj with rfl | hj
+    · simp [hi]
+    · exact ih (by simp [ht]) _ hj
+
+private theorem dtype_of_float {d : TileDType} {f : FloatDType}
+    (h : floatDType? d = some f) : f.toTileDType = d := by
+  cases d <;> simp [floatDType?] at h <;> subst f <;> rfl
+
+/-- UNSIGNED. Every source read succeeded at the source dtype. Accumulation
+also read each old output at its own dtype, even when the two dtypes differ. -/
+theorem valid_reads {kind : ReduceKind} {a : Agent} {src dst : Expr.Region} {dim : Nat}
+    {clear : Bool} {σ τ : DistState} (h : (contract kind a src dst dim clear).run σ = some τ)
+    {o : List Nat} (ho : o ∈ Expr.indices dst.extents) :
+    (∀ j ∈ List.range (src.extents.getD dim 0),
+      ((σ.cell (src.pointAddr (reduceSrcIdx src dst dim o j))).readAs src.dtype).isSome) ∧
+    (clear = false → ((σ.cell (dst.pointAddr o)).readAs dst.dtype).isSome) := by
+  have ht := List.all_eq_true.mp ((contract kind a src dst dim clear).run_eq_some_iff.mp h).1.2 o ho
+  obtain ⟨ds, es⟩ := Option.isSome_iff_exists.mp
+    ((contract kind a src dst dim clear).run_eq_some_iff.mp h).1.1.2.2.2.1
+  obtain ⟨dd, ed⟩ := Option.isSome_iff_exists.mp
+    ((contract kind a src dst dim clear).run_eq_some_iff.mp h).1.1.2.2.2.2.1
+  let f := fun j => read ds (σ.cell (src.pointAddr (reduceSrcIdx src dst dim o j)))
+  cases he : (List.range (src.extents.getD dim 0)).mapM f with
+  | none =>
+    unfold f at he
+    simp only [operands, es, ed, Option.bind_eq_bind, Option.bind_some, he] at ht
+    contradiction
+  | some xs =>
+    constructor
+    · intro j hj
+      have ok := mapReads_valid (f := f) (js := List.range (src.extents.getD dim 0))
+        (by rw [he]; rfl) j hj
+      simp only [f, read, Option.isSome_map] at ok
+      rw [← dtype_of_float es]
+      exact ok
+    · intro ec
+      subst clear
+      unfold f at he
+      rw [← dtype_of_float ed]
+      cases hr : (σ.cell (dst.pointAddr o)).readAs dd.toTileDType with
+      | some _ => rfl
+      | none =>
+        have bad : read dd (σ.cell (dst.pointAddr o)) = none := by simp only [read, hr, Option.map_none]
+        cases xs <;> simp only [operands, es, ed, Option.bind_eq_bind, Option.bind_some, he,
+          Bool.false_eq_true, ↓reduceIte, pure_bind, bad] at ht <;> contradiction
+
+theorem scan_valid_reads {a : Agent} {src dst : Expr.Region} {dim : Nat} {reverse : Bool}
+    {σ τ : DistState} (h : (scan a src dst dim reverse).run σ = some τ)
+    {p : Addr} (hp : p ∈ cumsumReads src dst dim reverse) :
+    ((σ.cell p).readAs src.dtype).isSome := by
+  obtain ⟨o, ho, j, hj, rfl⟩ := hp
+  have ht := ((scan a src dst dim reverse).run_eq_some_iff.mp h).1.2
+  exact List.all_eq_true.mp (List.all_eq_true.mp ht o ho) j hj
+
+theorem scan_refused :
+    (scan agent pair R 0 false).run (state invalid negThree invalid) = none ∧
+    (scan agent pair R 0 true).run (state negThree invalid invalid) = none := ⟨rfl, rfl⟩
+
+private theorem write_A (kind : ReduceKind) (hk : kind ≠ .max) (x : ℝ)
+    (hx : reduceValue kind A S 0 true σ₀.cell [] = floatCell .fp32 (some x)) :
+    ∃ τ, (contract kind agent A S 0 true).run σ₀ = some τ ∧
+      τ.cell (S.pointAddr []) = floatCell .fp32 (some x) := by
+  have h := (contract kind agent A S 0 true).run_eq_some_of_pre (σ := σ₀) ⟨by decide, rfl⟩
+  refine ⟨_, h, Option.some.inj ?_⟩
+  rw [← readback h (by decide), unchanged kind hk _ _ _ _ _ _ (by rfl), hx]
+
+theorem writeMin : ∃ τ, (contract .min agent A S 0 true).run σ₀ = some τ ∧
+    τ.cell (S.pointAddr []) = floatCell .fp32 (some (-3)) :=
+  write_A .min (by decide) (-3) min_A
+theorem writeAbssum : ∃ τ, (contract .abssum agent A S 0 true).run σ₀ = some τ ∧
+    τ.cell (S.pointAddr []) = floatCell .fp32 (some 6) :=
+  write_A .abssum (by decide) 6 abssum_A
+theorem writeAbsmax : ∃ τ, (contract .absmax agent A S 0 true).run σ₀ = some τ ∧
+    τ.cell (S.pointAddr []) = floatCell .fp32 (some 3) :=
+  write_A .absmax (by decide) 3 absmax_A
+
+theorem scan_inplace : ∃ τ, (scan agent A A 0 false).run σ₀ = some τ ∧
+    τ.cell (A.pointAddr [2]) = floatCell .fp32 (some 0) := by
+  rw [scan_run, if_pos (by rfl)]
+  exact run_cumsum_inplace
+
+/-- FP16 sources and a previous FP32 output are each checked at their own dtype. -/
+theorem mixedDtypes :
+    ((contract .max agent { pair with dtype := .fp16 } S 0 false).run
+      (state invalid invalid negThree)).isSome := by
+  rw [run_isSome]
+  exact ⟨by decide, rfl⟩
+
+#axiomsClean valid_reads
+#axiomsClean scan_valid_reads
+#axiomsClean scan_refused
+#axiomsClean writeMin
+#axiomsClean writeAbssum
+#axiomsClean writeAbsmax
+#axiomsClean scan_inplace
+#axiomsClean mixedDtypes
 #axiomsClean contract_sound
 #axiomsClean scan_sound
 #print_trust_assumptions contract_sound
