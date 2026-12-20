@@ -1373,3 +1373,7 @@ globs = [
   "bench.nanogpt.equiv.Batch2.+",
   "bench.nanogpt.equiv.Batch2Check",
 ]
+
+[[lean_lib]]
+name = "NanoGPTEquivBatch1"
+globs = ["bench.nanogpt.equiv.Batch1", "bench.nanogpt.equiv.Batch1.+", "bench.nanogpt.equiv.Batch1Check"]
