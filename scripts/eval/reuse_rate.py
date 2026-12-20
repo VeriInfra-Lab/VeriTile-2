@@ -475,55 +475,63 @@ def _discover_nanogpt_pairs(
 def _discover_example_pairs(
     root: Path, metrics: dict[str, dict], mod_to_rel: dict[str, str]
 ) -> list[dict]:
-    pairs: list[dict] = []
-
-    elem_tl = root / "bench/tilelang/examples/elementwise"
-    elem_tri = [
-        root / "bench/examples" / ex
-        for ex in ("VectorAdd", "FusedSiLU", "FusedSwiglu")
-        if (root / "bench/examples" / ex).is_dir()
-    ]
-    if elem_tl.is_dir() and elem_tri:
-        t_roots = _mods_under(root, elem_tri, mod_to_rel)
-        l_roots = _mods_under(root, [elem_tl], mod_to_rel)
-        if t_roots and l_roots:
-            pairs.append(
-                _measure_pair(
-                    name="examples/elementwise",
-                    family="Examples",
-                    triton_label="triton",
-                    tilelang_label="tilelang",
-                    triton_roots=t_roots,
-                    tilelang_roots=l_roots,
-                    parent_shared_candidates=set(),
-                    metrics=metrics,
-                )
-            )
-
-    # Module-import-closure pair for examples/softmax, excluding Reuse.lean
-    # (which is the #2312 reachable-theorem measurement harness reported separately).
-    softmax_dir = root / PR2312_DIR
-    softmax_tri_dirs = [
-        root / "bench/examples" / ex
-        for ex in ("SoftmaxStable", "OnlineSoftmax")
-        if (root / "bench/examples" / ex).is_dir()
-    ]
     reuse_mod = module_name_of(PR2312_REUSE_PATH)
-    l_roots = (
-        _mods_under(root, [softmax_dir], mod_to_rel) - {reuse_mod}
-        if softmax_dir.is_dir()
-        else set()
-    )
-    t_roots = _mods_under(root, softmax_tri_dirs, mod_to_rel)
+    specs: list[tuple[str, tuple[str, ...], str, set[str]]] = [
+        (
+            "examples/elementwise",
+            ("VectorAdd", "FusedSiLU", "FusedSwiglu"),
+            "bench/tilelang/examples/elementwise",
+            set(),
+        ),
+        (
+            "examples/logsumexp",
+            ("StableLogSumExp",),
+            "bench/tilelang/examples/logsumexp",
+            set(),
+        ),
+        (
+            "examples/reduce",
+            ("RowWiseSum", "RowWiseMax"),
+            "bench/tilelang/examples/reduce",
+            set(),
+        ),
+        # Module-import-closure pair for examples/softmax, excluding Reuse.lean
+        # (which is the #2312 reachable-theorem measurement harness reported separately).
+        (
+            "examples/softmax",
+            ("SoftmaxStable", "OnlineSoftmax"),
+            PR2312_DIR,
+            {reuse_mod},
+        ),
+        (
+            "examples/welford",
+            ("Welford",),
+            "bench/tilelang/examples/welford",
+            set(),
+        ),
+    ]
 
-    if t_roots and l_roots:
+    pairs: list[dict] = []
+    for name, triton_examples, tl_rel, excluded_tl_mods in specs:
+        tl_dir = root / tl_rel
+        tri_dirs = [
+            root / "bench/examples" / ex
+            for ex in triton_examples
+            if (root / "bench/examples" / ex).is_dir()
+        ]
+        if not tl_dir.is_dir() or not tri_dirs:
+            continue
+        l_roots = _mods_under(root, [tl_dir], mod_to_rel) - excluded_tl_mods
+        t_roots = _mods_under(root, tri_dirs, mod_to_rel)
+        if not t_roots or not l_roots:
+            continue
         for mod in list(l_roots):
             for imp in metrics.get(mod, {}).get("imports", ()):
                 if imp.startswith("bench.examples."):
                     t_roots.add(imp)
         pairs.append(
             _measure_pair(
-                name="examples/softmax",
+                name=name,
                 family="Examples",
                 triton_label="triton",
                 tilelang_label="tilelang",
@@ -587,7 +595,10 @@ def _discover_overlap_pairs(
         (
             "overlap/allgather_gemm",
             [root / "bench/dist/tutorials/T07"],
-            [root / "bench/tilelang/overlap/allgather_gemm"],
+            [
+                root / "bench/tilelang/overlap/allgather_gemm",
+                root / "bench/tilelang/overlap/allgather_gemm_proof",
+            ],
         ),
         (
             "overlap/gemm_reducescatter",
@@ -619,44 +630,70 @@ def _discover_overlap_pairs(
     return pairs
 
 
+def _summarize_equiv_package(
+    name: str,
+    rel_path: str,
+    pkg_dir: Path,
+    root: Path,
+    metrics: dict[str, dict],
+    mod_to_rel: dict[str, str],
+) -> dict | None:
+    mods = _mods_under(root, [pkg_dir], mod_to_rel)
+    if not mods:
+        return None
+    direct_imports = {
+        imp
+        for m in mods
+        for imp in metrics[m]["imports"]
+    }
+    is_cross_frontend = any(
+        imp.startswith(
+            (
+                "VeriTile.Equiv.CrossFrontend",
+                "bench.tilelang.",
+            )
+        )
+        for imp in direct_imports
+    )
+    return {
+        "name": name,
+        "path": rel_path,
+        "kind": "cross-frontend" if is_cross_frontend else "optimization/single-frontend",
+        "files": len(mods),
+        "code_lines": sum(metrics[m]["code_lines"] for m in mods),
+        "theorems": sum(metrics[m]["theorems"] for m in mods),
+        "defs": sum(metrics[m]["defs"] for m in mods),
+    }
+
+
 def _discover_equiv_packages(
     root: Path, metrics: dict[str, dict], mod_to_rel: dict[str, str]
 ) -> list[dict]:
+    packages: list[dict] = []
     equiv_root = root / "bench/equiv"
-    if not equiv_root.is_dir():
-        return []
-    packages = []
-    for sub in sorted(equiv_root.iterdir()):
-        if not sub.is_dir():
-            continue
-        mods = _mods_under(root, [sub], mod_to_rel)
-        if not mods:
-            continue
-        direct_imports = {
-            imp
-            for m in mods
-            for imp in metrics[m]["imports"]
-        }
-        is_cross_frontend = any(
-            imp.startswith(
-                (
-                    "VeriTile.Equiv.CrossFrontend",
-                    "bench.tilelang.",
-                )
+    if equiv_root.is_dir():
+        for sub in sorted(equiv_root.iterdir()):
+            if not sub.is_dir():
+                continue
+            pkg = _summarize_equiv_package(
+                sub.name, f"bench/equiv/{sub.name}", sub, root, metrics, mod_to_rel
             )
-            for imp in direct_imports
+            if pkg is not None:
+                packages.append(pkg)
+
+    nanogpt_equiv = root / "bench/nanogpt/equiv"
+    if nanogpt_equiv.is_dir():
+        pkg = _summarize_equiv_package(
+            "bench/nanogpt/equiv",
+            "bench/nanogpt/equiv",
+            nanogpt_equiv,
+            root,
+            metrics,
+            mod_to_rel,
         )
-        packages.append(
-            {
-                "name": sub.name,
-                "path": f"bench/equiv/{sub.name}",
-                "kind": "cross-frontend" if is_cross_frontend else "optimization/single-frontend",
-                "files": len(mods),
-                "code_lines": sum(metrics[m]["code_lines"] for m in mods),
-                "theorems": sum(metrics[m]["theorems"] for m in mods),
-                "defs": sum(metrics[m]["defs"] for m in mods),
-            }
-        )
+        if pkg is not None:
+            packages.append(pkg)
+
     return packages
 
 
