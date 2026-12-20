@@ -5,11 +5,32 @@ from . import check_use_swizzle_placement as placement
 
 SITE = "        T.use_swizzle(10)\n        T.clear(gate_logits_local)\n"
 FIRST_BX_READ = "            T.copy(input[bx * block_token, k * block_dhidden], input_shared)\n"
+ROUTED_LEAN_PATH = "bench/tilelang/fusedmoe/Proofs/Routed.lean"
+ROUTED_FIXTURE = "\n\n".join(
+    f"""def {name} : Program := tilelang {{
+  @tilelang.jit(pass_configs={{tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True}}) def {fn}(dtype, group_sum, group_count, block_token=128): {{
+    @T.prim_func def main(input: T.Tensor((group_sum, block_token), dtype)): {{
+      with T.Kernel(group_count, 1, threads=256) as (bx, by): {{
+        buf = T.alloc_fragment((block_token, block_token), dtype=dtype);
+        T.use_swizzle(10);
+        m_start_padded = bx * block_token;
+        T.clear(buf)
+      }}
+    }};
+    return main
+  }}
+}}"""
+    for name, fn in (
+        ("moeForwardRoutedStage1WrongExpertProgram", "moe_forward_tilelang_routed_stage1"),
+        ("moeForwardRoutedStage2WrongExpertProgram", "moe_forward_tilelang_routed_stage2"),
+        ("moeForwardRoutedStage2UnweightedProgram", "moe_forward_tilelang_routed_stage2"),
+    )
+)
 
 
 class Placement(unittest.TestCase):
     def setUp(self):
-        self.files, self.lean, self.tracked = placement.load()
+        self.files, self.lean, self.tracked, self.tracked_lean = placement.load()
         self.path = placement.SOURCES[0]
         self.text = self.files[self.path]
         self.assertIn(SITE, self.text)
@@ -17,10 +38,19 @@ class Placement(unittest.TestCase):
     def refuse(self, changed: str, message: str):
         self.assertNotEqual(changed, self.text)
         with self.assertRaisesRegex(ValueError, message):
-            placement.check({**self.files, self.path: changed}, self.lean, self.tracked)
+            placement.check(
+                {**self.files, self.path: changed},
+                self.lean,
+                self.tracked,
+                self.tracked_lean,
+            )
 
     def test_pinned_sources_pass(self):
-        self.assertEqual(placement.check(self.files, self.lean, self.tracked), 16)
+        expected = 19 if ROUTED_LEAN_PATH in self.lean else 16
+        self.assertEqual(
+            placement.check(self.files, self.lean, self.tracked, self.tracked_lean),
+            expected,
+        )
 
     def test_two_use_swizzle(self):
         self.refuse(self.text.replace(SITE, "        T.use_swizzle(10)\n" + SITE, 1),
@@ -43,12 +73,63 @@ class Placement(unittest.TestCase):
         changed = text.replace("T.use_swizzle(10);", "T.use_swizzle(10); T.use_swizzle(10);", 1)
         self.assertNotEqual(changed, text)
         with self.assertRaisesRegex(ValueError, "2 T.use_swizzle calls"):
-            placement.check(self.files, {**self.lean, lean_path: changed}, self.tracked)
+            placement.check(
+                self.files, {**self.lean, lean_path: changed}, self.tracked, self.tracked_lean
+            )
+
+    def test_routed_lean_quotations_pass_and_mutant_rejected(self):
+        self.assertIn(ROUTED_LEAN_PATH, placement.LEAN_SOURCES)
+        routed_text = self.lean.get(ROUTED_LEAN_PATH, ROUTED_FIXTURE)
+        lean = {**self.lean, ROUTED_LEAN_PATH: routed_text}
+        tracked_lean = {**self.tracked_lean, ROUTED_LEAN_PATH: routed_text}
+        self.assertEqual(placement.check(self.files, lean, self.tracked, tracked_lean), 19)
+
+        dup = routed_text.replace("T.use_swizzle(10);", "T.use_swizzle(10); T.use_swizzle(10);", 1)
+        self.assertNotEqual(dup, routed_text)
+        with self.assertRaisesRegex(ValueError, "2 T.use_swizzle calls"):
+            placement.check(
+                self.files, {**lean, ROUTED_LEAN_PATH: dup}, self.tracked, tracked_lean
+            )
+
+        dropped = routed_text.replace("T.use_swizzle(10);", "", 1)
+        self.assertNotEqual(dropped, routed_text)
+        with self.assertRaisesRegex(ValueError, "0 T.use_swizzle calls"):
+            placement.check(
+                self.files, {**lean, ROUTED_LEAN_PATH: dropped}, self.tracked, tracked_lean
+            )
+
+        hoisted = routed_text.replace(
+            "T.use_swizzle(10);",
+            "t0 = bx * block_token;\n        T.use_swizzle(10);",
+            1,
+        )
+        self.assertNotEqual(hoisted, routed_text)
+        with self.assertRaisesRegex(ValueError, r"reads \['bx', 'by'\] before"):
+            placement.check(
+                self.files, {**lean, ROUTED_LEAN_PATH: hoisted}, self.tracked, tracked_lean
+            )
 
     def test_unregistered_source(self):
         tracked = {**self.tracked, "bench/tilelang/new/k.py": self.text}
         with self.assertRaisesRegex(ValueError, "unregistered"):
-            placement.check(self.files, self.lean, tracked)
+            placement.check(self.files, self.lean, tracked, self.tracked_lean)
+
+    def test_unregistered_lean_source(self):
+        tracked_lean = {
+            **self.tracked_lean,
+            "bench/tilelang/new/Kernels.lean": ROUTED_FIXTURE,
+        }
+        with self.assertRaisesRegex(ValueError, "unregistered"):
+            placement.check(self.files, self.lean, self.tracked, tracked_lean)
+        comment_only = {
+            **self.tracked_lean,
+            "bench/tilelang/new/Proof.lean": "-- mentions T.use_swizzle(10) only in comment\n",
+        }
+        expected = 19 if ROUTED_LEAN_PATH in self.lean else 16
+        self.assertEqual(
+            placement.check(self.files, self.lean, self.tracked, comment_only),
+            expected,
+        )
 
 
 if __name__ == "__main__":

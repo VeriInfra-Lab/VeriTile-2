@@ -7,9 +7,12 @@ body, so it is faithful only when each `with T.Kernel(...) as (bx, by)` launch h
 (nor the call itself) reads a block-index name bound by the launch.
 
 Sources: the fusedmoe kernel (#192/#2310) as the bench copy, the pinned fixture, and every
-`Program` quotation in `bench/tilelang/fusedmoe/Kernels.lean` (read back to Python). Any other
-tracked TileLang source under `bench/tilelang/` or `scripts/fixtures/tilelang_roots/` that calls
-`T.use_swizzle` fails until it is added to SOURCES, so new users of the package are checked.
+`Program` quotation in `bench/tilelang/fusedmoe/Kernels.lean` and (when present in the checkout)
+`bench/tilelang/fusedmoe/Proofs/Routed.lean` (read back to Python). Any other tracked Python
+TileLang source under `bench/tilelang/` or `scripts/fixtures/tilelang_roots/` that calls
+`T.use_swizzle` fails until it is added to SOURCES, and any other tracked `.lean` file under
+those directories whose `Program` quotations call `T.use_swizzle` fails until it is added to
+LEAN_SOURCES, so new users of the package are checked.
 """
 from __future__ import annotations
 
@@ -29,7 +32,9 @@ SOURCES = (
     "bench/tilelang/fusedmoe/example_fusedmoe_tilelang.py",
     "scripts/fixtures/tilelang_roots/example_fusedmoe_tilelang.py.txt",
 )
-LEAN_SOURCES = ("bench/tilelang/fusedmoe/Kernels.lean",)
+REQUIRED_LEAN_SOURCES = ("bench/tilelang/fusedmoe/Kernels.lean",)
+OPTIONAL_LEAN_SOURCES = ("bench/tilelang/fusedmoe/Proofs/Routed.lean",)
+LEAN_SOURCES = REQUIRED_LEAN_SOURCES + OPTIONAL_LEAN_SOURCES
 SCAN_DIRS = ("bench/tilelang", "scripts/fixtures/tilelang_roots")
 
 
@@ -88,13 +93,32 @@ def lean_programs(text: str, label: str):
     """Yield (label, python source) for every `def X : Program := tilelang {...}` quotation."""
     for m in re.finditer(r"^def\s+(\w+)\s*:\s*Program\s*:=\s*(tilelang \{.*?^\})", text,
                          re.MULTILINE | re.DOTALL):
-        yield f"{label}::{m.group(1)}", quotes.as_python(m.group(2))
+        quotation = re.sub(r"^(\s*@[^\n]+)\n\s*(def\b)", r"\1 \2", m.group(2), flags=re.MULTILINE)
+        yield f"{label}::{m.group(1)}", quotes.as_python(quotation)
 
 
-def check(files: dict[str, str], lean: dict[str, str], tracked: dict[str, str]) -> int:
+def _lean_calls_swizzle(text: str, label: str) -> bool:
+    if "use_swizzle" not in text:
+        return False
+    return any(_calls_swizzle(src) for _, src in lean_programs(text, label))
+
+
+def check(
+    files: dict[str, str],
+    lean: dict[str, str],
+    tracked: dict[str, str],
+    tracked_lean: dict[str, str],
+) -> int:
     unregistered = sorted(p for p, t in tracked.items() if p not in files and _calls_swizzle(t))
     if unregistered:
         raise ValueError(f"unregistered T.use_swizzle sources (add to SOURCES): {unregistered}")
+    unregistered_lean = sorted(
+        p for p, t in tracked_lean.items() if p not in lean and _lean_calls_swizzle(t, p)
+    )
+    if unregistered_lean:
+        raise ValueError(
+            f"unregistered T.use_swizzle Lean sources (add to LEAN_SOURCES): {unregistered_lean}"
+        )
     launches = 0
     for path, text in files.items():
         launches += check_tree(ast.parse(text, filename=path), path)
@@ -109,12 +133,17 @@ def check(files: dict[str, str], lean: dict[str, str], tracked: dict[str, str]) 
     return launches
 
 
-def load() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+def load() -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
     read = lambda p: (ROOT / p).read_text(encoding="utf-8")
     listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--", *SCAN_DIRS],
                             check=True, capture_output=True, text=True).stdout.split()
     tracked = {p: read(p) for p in listed if p.endswith((".py", ".py.txt"))}
-    return ({p: read(p) for p in SOURCES}, {p: read(p) for p in LEAN_SOURCES}, tracked)
+    tracked_lean = {p: read(p) for p in listed if p.endswith(".lean")}
+    lean = {p: read(p) for p in REQUIRED_LEAN_SOURCES}
+    for p in OPTIONAL_LEAN_SOURCES:
+        if (ROOT / p).is_file():
+            lean[p] = read(p)
+    return ({p: read(p) for p in SOURCES}, lean, tracked, tracked_lean)
 
 
 def main() -> int:
