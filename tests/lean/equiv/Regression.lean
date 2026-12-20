@@ -2,7 +2,7 @@ import VeriTile.Equiv
 import VeriTile.Equiv.Reorder
 import VeriTile.Equiv.Fusion
 import VeriTile.Equiv.Chunked
-import VeriTile.Staging.Equiv.EquivLibSpec
+import VeriTile.Equiv.Pipeline
 import tests.lean.equiv.JudgmentClients
 import tests.lean.equiv.JudgmentBlindNat
 import tests.lean.equiv.SegmentCongruence
@@ -90,10 +90,11 @@ namespace VeriTile.Tests.Equiv.Regression
 #axiomsClean VeriTile.Equiv.Optimization.Reduction.SixLanes.tree_needs_rules
 #axiomsClean VeriTile.Equiv.Optimization.Reduction.SixLanes.round_splitK_differs
 
-/-! ### V1.7 (#243): pipelining. `pipeline` has no proof yet, so only its name is checked. -/
+/-! ### V1.7 (#243): pipelining and warp specialization -/
 
-#check @VeriTile.Equiv.Optimization.pipeline
+#axiomsClean VeriTile.Equiv.Optimization.pipeline
 #axiomsClean VeriTile.Dist.Protocol.RingQueue.ParityRace.stageModulus_races
+#axiomsClean VeriTile.Equiv.Optimization.stageModulus_not_equiv
 
 /-! ### V1.8 (#244): compute–communication overlap -/
 
@@ -296,9 +297,17 @@ end VeriTile.Equiv.Optimization
 
 section V17
 open VeriTile.Dist VeriTile.Dist.Protocol VeriTile.Dist.Protocol.Examples VeriTile.Dist.Protocol.RingQueue
+open VeriTile.Equiv VeriTile.Equiv.Optimization
 
 example :
     let l := launch (exampleEnv writes) stageModulus.body
     ∃ sched final, Run l (l.initial threeStageInitial) sched final ∧ DataRace l final.history :=
   VeriTile.Dist.Protocol.RingQueue.ParityRace.stageModulus_races
+
+example (stages : Nat) (hpos : 0 < stages) (hne : stages ≠ 2) :
+    let q := stageModulusOf stages hpos
+    let l := launch (exampleEnv writes) q.body
+    let sequential := launch l (sequentialLoop q)
+    ¬ q.UsesEpochBit ∧ ¬ DistEquiv l sequential threeStageInitial (ringOutputs q) :=
+  VeriTile.Equiv.Optimization.stageModulus_not_equiv stages hpos hne
 end V17
