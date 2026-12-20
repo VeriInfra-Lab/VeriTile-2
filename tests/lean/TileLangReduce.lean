@@ -553,6 +553,95 @@ theorem scan_readback {a : Agent} {src dst : Expr.Region} {dim : Nat} {reverse :
   · exact cumsumContract_read a h ho
   · contradiction
 
+private theorem mapReads {α : Type} {f g : Nat → Option α} (js : List Nat)
+    (h : ∀ j ∈ js, f j = g j) : js.mapM f = js.mapM g := by
+  induction js with
+  | nil => rfl
+  | cons j js ih =>
+    rw [List.mapM_cons, List.mapM_cons, h j (by simp), ih (fun k hk => h k (by simp [hk]))]
+
+private theorem operands_agree {src dst : Expr.Region} {dim : Nat} {clear : Bool}
+    {f g : Addr → MemCell} (hf : ∀ p ∈ reduceReads src dst dim clear, f p = g p)
+    {o : List Nat} (ho : o ∈ Expr.indices dst.extents) :
+    operands src dst dim clear f o = operands src dst dim clear g o := by
+  have he (ds : FloatDType) :
+      (List.range (src.extents.getD dim 0)).mapM (fun j =>
+        read ds (f (src.pointAddr (reduceSrcIdx src dst dim o j)))) =
+      (List.range (src.extents.getD dim 0)).mapM (fun j =>
+        read ds (g (src.pointAddr (reduceSrcIdx src dst dim o j)))) :=
+    mapReads _ fun j hj => congrArg (read ds) (hf _ ⟨o, ho, Or.inl ⟨j, hj, rfl⟩⟩)
+  cases clear
+  · simp only [operands, he, hf _ ⟨o, ho, Or.inr ⟨rfl, rfl⟩⟩]
+  · simp only [operands, he, ↓reduceIte]
+
+open private sameLocal_symm sameLocal_trans sameLocal_overlay setView_overlay from VeriTile.TileLang.Ops.Write
+open private cta_of_isSome visible_pointAddr from VeriTile.TileLang.Ops.Reduce
+
+/-- UNSIGNED. Both the row guard and the value use only the declared reads. -/
+theorem contract_sound (kind : ReduceKind) (a : Agent) (src dst : Expr.Region)
+    (dim : Nat) (clear : Bool) : (contract kind a src dst dim clear).Sound where
+  frame σ σ' h p hp := by
+    obtain ⟨-, rfl⟩ := (contract kind a src dst dim clear).run_eq_some_iff.mp h
+    exact overlay_cell_of_not_mem σ _ hp
+  confined σ σ' h := by
+    obtain ⟨⟨hok, -⟩, rfl⟩ := (contract kind a src dst dim clear).run_eq_some_iff.mp h
+    obtain ⟨c, hc⟩ := cta_of_isSome hok.2.2.2.2.2.2.1
+    have hvis : ∀ p ∈ regionCells dst, ViewName.Visible a p := by
+      rintro _ ⟨o, -, rfl⟩
+      exact visible_pointAddr hok.2.2.2.2.2.2.2.2.1 o
+    exact ⟨⟨_, (setView_overlay hc hvis σ _).symm⟩,
+      fun b _ _ => sameLocal_overlay σ (regionCells dst) _ b⟩
+  reads_determine σ τ hf hl := by
+    refine ⟨rfl, rfl, fun σ' h => ?_⟩
+    change ∀ p ∈ reduceReads src dst dim clear, σ.cell p = τ.cell p at hf
+    obtain ⟨⟨hok, ht⟩, rfl⟩ := (contract kind a src dst dim clear).run_eq_some_iff.mp h
+    have ht' : typedInputs src dst dim clear τ.cell := by
+      apply List.all_eq_true.mpr
+      intro o ho
+      rw [← operands_agree hf ho]
+      exact List.all_eq_true.mp ht o ho
+    have h' := (contract kind a src dst dim clear).run_eq_some_of_pre (σ := τ) ⟨hok, ht'⟩
+    refine ⟨_, h', ?_, ?_⟩
+    · rintro _ ⟨o, ho, rfl⟩
+      apply Option.some.inj
+      rw [← readback h ho, ← readback h' ho]
+      simp only [value, operands_agree hf ho, reduceValue, reduceInputs]
+      have hin : ∀ j ∈ List.range (src.extents.getD dim 0),
+          σ.cell (src.pointAddr (reduceSrcIdx src dst dim o j)) =
+          τ.cell (src.pointAddr (reduceSrcIdx src dst dim o j)) :=
+        fun j hj => hf _ ⟨o, ho, Or.inl ⟨j, hj, rfl⟩⟩
+      rw [List.map_congr_left fun j hj => congrArg _ (hin j hj)]
+      cases clear
+      · simp only [hf _ ⟨o, ho, Or.inr ⟨rfl, rfl⟩⟩]
+      · rfl
+    · exact sameLocal_trans (sameLocal_symm (sameLocal_overlay σ (regionCells dst) _ a))
+        (sameLocal_trans hl (sameLocal_overlay τ (regionCells dst) _ a))
+
+/-- UNSIGNED. The scan guard consults only the inclusive scan footprint. -/
+theorem scan_sound (a : Agent) (src dst : Expr.Region) (dim : Nat) (reverse : Bool) :
+    (scan a src dst dim reverse).Sound := by
+  have hs : (cumsumContract a src dst dim reverse).segment.FootprintSound := cumsumContract_sound a src dst dim reverse
+  have forget {σ τ : DistState} (h : (scan a src dst dim reverse).run σ = some τ) :
+      (cumsumContract a src dst dim reverse).run σ = some τ := by
+    rw [scan_run] at h
+    split at h
+    · exact h
+    · contradiction
+  refine ⟨fun σ τ h => hs.frame σ τ (forget h), fun σ τ h => hs.confined σ τ (forget h), ?_⟩
+  intro σ τ hf hl
+  refine ⟨rfl, rfl, fun σ' h => ?_⟩
+  obtain ⟨τ', hr, hw⟩ := (hs.reads_determine σ τ hf hl).2.2 σ' (forget h)
+  refine ⟨τ', ?_, hw⟩
+  have ht : scanTyped src dst dim reverse σ.cell :=
+    ((scan a src dst dim reverse).run_eq_some_iff.mp h).1.2
+  change (scan a src dst dim reverse).run τ = some τ'
+  rw [scan_run, if_pos _]
+  · exact hr
+  · simp only [scanTyped, List.all_eq_true] at ht ⊢
+    intro o ho j hj
+    rw [← hf _ ⟨o, ho, j, hj, rfl⟩]
+    exact ht o ho j hj
+
 private def pair := frag "pair" [⟨2, 1⟩]
 private def cells (a b old : MemCell) (p : Addr) : MemCell :=
   if p.region.name = "S" then old else if p.offset = 0 then a else b
@@ -679,6 +768,10 @@ theorem validSum : ∃ σ', (contract .sum agent pair S 0 true).run (state negTh
   norm_num at eq
   exact eq.symm
 
+#axiomsClean contract_sound
+#axiomsClean scan_sound
+#print_trust_assumptions contract_sound
+#print_trust_assumptions scan_sound
 #axiomsClean scan_run
 #axiomsClean scan_readback
 #axiomsClean writeReversed
