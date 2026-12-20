@@ -17,6 +17,7 @@ if str(EVAL_DIR) not in sys.path:
     sys.path.insert(0, str(EVAL_DIR))
 
 import cost_stats  # noqa: E402
+import measure_check_cost  # noqa: E402
 import reuse_rate  # noqa: E402
 
 
@@ -874,9 +875,292 @@ class SyntheticFullRepoTests(unittest.TestCase):
             self.assertIn("drift detected", err_buf.getvalue())
 
 
+def _sample_check_cost_payload() -> dict:
+    return {
+        "schema_version": 1,
+        "recording_policy": "prospective_measured",
+        "recorded_utc": "2026-12-20T16:00:00Z",
+        "commit": "abcdef123",
+        "lean_version": "Lean (version 4.29.0, x86_64-unknown-linux-gnu, Release)",
+        "measurement_method": measure_check_cost.MEASUREMENT_METHOD,
+        "environment": {
+            "os": "Linux",
+            "arch": "x86_64",
+            "cpu_count": 32,
+            "lean_num_threads": 12,
+            "load_avg_1m_start": 4.25,
+        },
+        "targets": [
+            {
+                "area": "VeriTile/Triton",
+                "label": "Core demo",
+                "path": "VeriTile/Triton/Core.lean",
+                "command": "lake env lean VeriTile/Triton/Core.lean",
+                "wall_s": 2.5,
+                "user_s": 2.0,
+                "sys_s": 0.5,
+                "max_rss_kib": 1024000,
+                "max_rss_mib": 1000.0,
+                "exit_code": 0,
+            },
+            {
+                "area": "VeriTile/Dist",
+                "label": "Model demo",
+                "path": "VeriTile/Dist/Model.lean",
+                "command": "lake env lean VeriTile/Dist/Model.lean",
+                "wall_s": 5.0,
+                "user_s": 4.5,
+                "sys_s": 1.0,
+                "max_rss_kib": 2048000,
+                "max_rss_mib": 2000.0,
+                "exit_code": 0,
+            },
+            {
+                "area": "tests/lean",
+                "label": "Smoke demo",
+                "path": "tests/lean/Smoke.lean",
+                "command": "lake env lean tests/lean/Smoke.lean",
+                "wall_s": 10.5,
+                "user_s": 12.0,
+                "sys_s": 2.0,
+                "max_rss_kib": 3072000,
+                "max_rss_mib": 3000.0,
+                "exit_code": 0,
+            },
+        ],
+        "summary": {
+            "target_count": 3,
+            "total_wall_s": 18.0,
+            "median_wall_s": 5.0,
+            "max_wall_s": 10.5,
+            "max_rss_mib": 3000.0,
+            "median_rss_mib": 2000.0,
+        },
+    }
+
+
+def _sample_human_hours_payload(entries: list[dict] | None = None) -> dict:
+    return {
+        "schema_version": 1,
+        "recording_policy": "prospective_only_no_posthoc_reconstruction",
+        "historical_pre_log_status": (
+            "unrecorded (pre-2026-12-20 authoring and review effort was not logged "
+            "prospectively and is never reconstructed post hoc)"
+        ),
+        "log_started_utc": "2026-12-20T16:00:00Z",
+        "entries": entries if entries is not None else [],
+    }
+
+
+class ProspectiveCostAndHoursTests(unittest.TestCase):
+    def test_check_cost_parsing_summary_and_rendering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_synthetic_repo(root, include_pr2312=True)
+            _write_file(
+                root,
+                "experiments/eval/check_cost.json",
+                json.dumps(_sample_check_cost_payload(), indent=2),
+            )
+            _write_file(
+                root,
+                "experiments/eval/human_hours.json",
+                json.dumps(_sample_human_hours_payload(), indent=2),
+            )
+
+            data = cost_stats.collect_all(root)
+            cc = data["check_cost"]
+            self.assertTrue(cc["present"])
+            self.assertEqual(cc["summary"]["target_count"], 3)
+            self.assertEqual(cc["summary"]["total_wall_s"], 18.0)
+            self.assertEqual(cc["summary"]["median_wall_s"], 5.0)
+            self.assertEqual(cc["summary"]["max_wall_s"], 10.5)
+            self.assertEqual(cc["summary"]["median_rss_mib"], 2000.0)
+            self.assertEqual(cc["summary"]["max_rss_mib"], 3000.0)
+            self.assertEqual(cc["summary"]["total_cpu_s"], 22.0)
+
+            rendered = cost_stats.render_markdown(data)
+            self.assertIn("### 7a. Lean Verification Check Time and Peak RSS Memory", rendered)
+            self.assertIn("| `VeriTile/Triton` | Core demo | `VeriTile/Triton/Core.lean` | 2.50 | 2.50 | 1,000.0 |", rendered)
+            self.assertIn("| **Summary (3 targets)** | total / median / max | — | **18.00 / 5.00 / 10.50** | **22.00** | **median 2,000.0 / max 3,000.0** |", rendered)
+            self.assertIn("not a cold full-repo build", rendered)
+            self.assertIn("### 7b. Prospective Human-Hours Log", rendered)
+            self.assertIn("Prospective entries logged since `2026-12-20T16:00:00Z`: **0**", rendered)
+
+            # Write and check drift detection on check_cost table.
+            w_buf = io.StringIO()
+            with contextlib.redirect_stdout(w_buf):
+                rc = cost_stats.main(["--write", "--root", str(root)])
+            self.assertEqual(rc, 0)
+            chk_buf = io.StringIO()
+            with contextlib.redirect_stdout(chk_buf):
+                rc = cost_stats.main(["--check", "--root", str(root)])
+            self.assertEqual(rc, 0, chk_buf.getvalue())
+
+    def test_check_cost_rejects_malformed_negative_nonzero_and_leaks(self):
+        def check_rejected(mutator, desc: str) -> None:
+            payload = _sample_check_cost_payload()
+            mutator(payload)
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _write_file(
+                    root,
+                    "experiments/eval/check_cost.json",
+                    json.dumps(payload, indent=2),
+                )
+                with self.assertRaises(ValueError, msg=f"expected rejection for {desc}"):
+                    cost_stats.collect_check_cost(root)
+
+        check_rejected(lambda p: p["targets"][0].update({"wall_s": -0.1}), "negative wall_s")
+        check_rejected(lambda p: p["targets"][0].update({"user_s": -1.0}), "negative user_s")
+        check_rejected(lambda p: p["targets"][0].update({"sys_s": -0.5}), "negative sys_s")
+        check_rejected(lambda p: p["targets"][0].update({"exit_code": 1}), "non-zero exit_code")
+        check_rejected(lambda p: p["targets"][0].update({"max_rss_mib": 9999.0}), "rss MiB/KiB mismatch")
+        check_rejected(lambda p: p["targets"][0].update({"path": "/etc/passwd"}), "absolute path")
+        check_rejected(lambda p: p["summary"].update({"median_wall_s": 99.0}), "summary mismatch")
+        check_rejected(lambda p: p.update({"targets": []}), "empty targets")
+        check_rejected(lambda p: p.pop("lean_version"), "missing lean_version")
+        check_rejected(lambda p: p["environment"].update({"hostname": "box01"}), "forbidden env key")
+        check_rejected(
+            lambda p: p["targets"][0].update({"label": "path /" + "home/user/demo"}),
+            "local path leak",
+        )
+
+    def test_human_hours_empty_and_populated_rendering_and_validation(self):
+        entries = [
+            {
+                "date_utc": "2026-12-20",
+                "ticket_or_pr": "#267",
+                "participant": "author-1",
+                "activity": "evaluation",
+                "hours": 1.5,
+                "notes": "Prospective measurement pipeline review",
+            },
+            {
+                "date_utc": "2026-12-21",
+                "ticket_or_pr": "#268",
+                "participant": "author-2",
+                "activity": "proof_review",
+                "hours": 2.25,
+                "notes": "Verified distributed proof statement",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_synthetic_repo(root, include_pr2312=True)
+            _write_file(
+                root,
+                "experiments/eval/human_hours.json",
+                json.dumps(_sample_human_hours_payload(entries), indent=2),
+            )
+            data = cost_stats.collect_all(root)
+            hh = data["human_hours"]
+            self.assertTrue(hh["present"])
+            self.assertEqual(hh["entry_count"], 2)
+            self.assertEqual(hh["total_hours"], 3.75)
+            self.assertEqual(
+                hh["hours_by_activity"], {"evaluation": 1.5, "proof_review": 2.25}
+            )
+            rendered = cost_stats.render_markdown(data)
+            self.assertIn("2 prospective entries, 3.75 h", rendered)
+            self.assertIn("| `2026-12-20` | #267 | author-1 | `evaluation` | 1.50 |", rendered)
+            self.assertIn("| **Total (2 entries)** | — | — | — | **3.75** | — |", rendered)
+
+        def check_hh_rejected(payload: dict, desc: str) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _write_file(
+                    root,
+                    "experiments/eval/human_hours.json",
+                    json.dumps(payload, indent=2),
+                )
+                with self.assertRaises(ValueError, msg=f"expected rejection for {desc}"):
+                    cost_stats.collect_human_hours(root)
+
+        bad_neg = _sample_human_hours_payload([dict(entries[0], hours=-0.5)])
+        check_hh_rejected(bad_neg, "negative hours")
+        bad_bool = _sample_human_hours_payload([dict(entries[0], hours=True)])
+        check_hh_rejected(bad_bool, "boolean hours")
+        bad_missing = _sample_human_hours_payload(
+            [{k: v for k, v in entries[0].items() if k != "activity"}]
+        )
+        check_hh_rejected(bad_missing, "missing activity")
+        bad_date = _sample_human_hours_payload([dict(entries[0], date_utc="Dec 20")])
+        check_hh_rejected(bad_date, "non-ISO date")
+        bad_email = _sample_human_hours_payload(
+            [dict(entries[0], participant="dev" + "@" + "example.org")]
+        )
+        check_hh_rejected(bad_email, "email leak")
+
+    def test_gnu_time_verbose_parser_and_mocked_measure_target(self):
+        sample_ok = "\n".join(
+            [
+                '\tCommand being timed: "lake env lean VeriTile/Triton/Core.lean"',
+                "\tUser time (seconds): 15.46",
+                "\tSystem time (seconds): 5.27",
+                "\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:12.90",
+                "\tMaximum resident set size (kbytes): 4049836",
+                "\tExit status: 0",
+            ]
+        )
+        parsed = measure_check_cost.parse_gnu_time_verbose(sample_ok)
+        self.assertEqual(parsed["user_s"], 15.46)
+        self.assertEqual(parsed["sys_s"], 5.27)
+        self.assertEqual(parsed["max_rss_kib"], 4049836)
+        self.assertEqual(parsed["exit_code"], 0)
+
+        sample_nonzero = sample_ok.replace("Exit status: 0", "Exit status: 1")
+        with self.assertRaises(ValueError):
+            measure_check_cost.parse_gnu_time_verbose(sample_nonzero)
+        parsed_nz = measure_check_cost.parse_gnu_time_verbose(
+            sample_nonzero, allow_nonzero_exit=True
+        )
+        self.assertEqual(parsed_nz["exit_code"], 1)
+
+        with self.assertRaises(ValueError):
+            measure_check_cost.parse_gnu_time_verbose("User time (seconds): 1.0\n")
+
+        with self.assertRaises(ValueError):
+            measure_check_cost.compute_summary([])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(root, "VeriTile/Triton/Core.lean", "theorem ok : True := trivial")
+
+            def ok_runner(cmd, cwd=None, capture_output=True, text=True):
+                o_idx = cmd.index("-o") + 1
+                Path(cmd[o_idx]).write_text(sample_ok + "\n", encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            rec = measure_check_cost.measure_target(
+                root,
+                "VeriTile/Triton",
+                "Core",
+                "VeriTile/Triton/Core.lean",
+                runner=ok_runner,
+            )
+            self.assertEqual(rec["max_rss_kib"], 4049836)
+            self.assertEqual(rec["max_rss_mib"], 3954.9)
+            self.assertEqual(rec["exit_code"], 0)
+
+            def fail_runner(cmd, cwd=None, capture_output=True, text=True):
+                o_idx = cmd.index("-o") + 1
+                Path(cmd[o_idx]).write_text(sample_nonzero + "\n", encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 1, "", "error: elaboration failed")
+
+            with self.assertRaises(RuntimeError):
+                measure_check_cost.measure_target(
+                    root,
+                    "VeriTile/Triton",
+                    "Core",
+                    "VeriTile/Triton/Core.lean",
+                    runner=fail_runner,
+                )
+
+
 class SnapshotCommitEvaluationTablesTests(unittest.TestCase):
     DOC_PATH = ROOT / "documents/eval/EvaluationTables.md"
-    EXPECTED_SNAPSHOT = "26a5ec9a3"
+    EXPECTED_SNAPSHOT = "152167a16"
 
     def test_recorded_snapshot_commit_and_cli_check_pass(self):
         self.assertTrue(self.DOC_PATH.is_file(), "documents/eval/EvaluationTables.md must exist")
@@ -886,11 +1170,25 @@ class SnapshotCommitEvaluationTablesTests(unittest.TestCase):
         self.assertIn("--write --snapshot-commit", text)
         self.assertIn("Defs/abbrevs/structs/inductives/classes", text)
         self.assertIn("3 measured V3 pairs; 11 Batch I rows pending GPU run", text)
-        self.assertIn("81 active", text)
-        self.assertIn("13 superseded", text)
+        self.assertIn("82 active", text)
+        self.assertIn("18 superseded", text)
         self.assertIn("`examples/logsumexp`", text)
         self.assertIn("`examples/welford`", text)
         self.assertIn("`bench/nanogpt/equiv`", text)
+        self.assertIn("### 7a. Lean Verification Check Time and Peak RSS Memory", text)
+        self.assertIn("### 7b. Prospective Human-Hours Log", text)
+        self.assertIn("experiments/eval/check_cost.json", text)
+        self.assertIn("experiments/eval/human_hours.json", text)
+
+        # Validate committed prospective artifacts strictly.
+        cc = cost_stats.collect_check_cost(ROOT)
+        self.assertTrue(cc["present"])
+        self.assertEqual(cc["commit"], self.EXPECTED_SNAPSHOT)
+        self.assertGreaterEqual(cc["summary"]["target_count"], 12)
+
+        hh = cost_stats.collect_human_hours(ROOT)
+        self.assertTrue(hh["present"])
+        self.assertEqual(hh["recording_policy"], "prospective_only_no_posthoc_reconstruction")
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -919,15 +1217,24 @@ class SnapshotCommitEvaluationTablesTests(unittest.TestCase):
 
     def test_prospective_boundaries_and_no_local_leaks(self):
         text = self.DOC_PATH.read_text(encoding="utf-8")
-        self.assertIn("not recorded in repository state", text)
+        self.assertIn("prospectively recorded in `experiments/eval/check_cost.json`", text)
+        self.assertIn("historical pre-log effort unrecorded", text)
+        self.assertIn("never reconstructed post hoc", text)
         forbidden = (
             "/" + "home/",
+            "/" + "mnt/",
             "/" + "dev/" + "shm/",
             "/" + "tmp/",
             "local" + "host",
         )
-        for token in forbidden:
-            self.assertNotIn(token, text)
+        for rel in (
+            "documents/eval/EvaluationTables.md",
+            "experiments/eval/check_cost.json",
+            "experiments/eval/human_hours.json",
+        ):
+            content = (ROOT / rel).read_text(encoding="utf-8")
+            for token in forbidden:
+                self.assertNotIn(token, content, f"forbidden token {token!r} in {rel}")
 
 
 if __name__ == "__main__":
