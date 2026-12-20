@@ -1364,3 +1364,11 @@ globs = ["bench.equiv.examples.+"]
 [[lean_lib]]
 name = "EquivOverlap"
 globs = ["bench.equiv.overlap.+"]
+
+[[lean_lib]]
+name = "NanoGPTEquivBatch2"
+globs = [
+  "bench.nanogpt.equiv.Batch2",
+  "bench.nanogpt.equiv.Batch2.+",
+  "bench.nanogpt.equiv.Batch2Check",
+]
