@@ -337,6 +337,7 @@ else
              "lake build tests.lean.InterpBridgeInvariant"
              "lake build tests.lean.InterpBridgeCensus"
              "lake build tests.lean.InterpFPValue"
+             "lake build tests.lean.InterpPyExportGuards"
              "uv run --no-project --python 3.11 --script scripts/interp/test_pyexec.py --with-lean"
              "lake build tests.lean.dist.SwizzleSource"
              "lake build tests.lean.dist.JudgmentVariants"

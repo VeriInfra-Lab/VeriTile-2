@@ -578,6 +578,7 @@ globs = [
   "tests.lean.InterpAdequacyNeg",
   "tests.lean.InterpBaseNatSub",
   "tests.lean.InterpFPValue",
+  "tests.lean.InterpPyExportGuards",
   "tests.lean.dist.SwizzleSource",
   "tests.lean.equiv.EquivSpecStubs",
   "tests.lean.equiv.JudgmentClients",
