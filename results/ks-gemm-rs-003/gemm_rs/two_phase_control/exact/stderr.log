@@ -1,0 +1,130 @@
+== repeat 0 ==
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+Traceback (most recent call last):
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/tilelang/distributed/allocator.py", line 205, in __init__
+    self._collective_stage("validate local configuration", self._prepare_local_configuration)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/tilelang/distributed/allocator.py", line 340, in _collective_stage
+    dist.all_gather_object(statuses, local_status, group=self._group)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/c10d_logger.py", line 81, in wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py", line 3179, in all_gather_object
+    all_gather(object_size_list, local_size, group=group)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/c10d_logger.py", line 81, in wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py", line 3942, in all_gather
+    work = group.allgather([tensor_list], [tensor], opts)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+torch.distributed.DistBackendError: NCCL error in: /pytorch/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp:3690, unhandled cuda error (run with NCCL_DEBUG=INFO for details), NCCL version 2.27.5
+ncclUnhandledCudaError: Call to CUDA function failed.
+Last error:
+Cuda failure 2 'out of memory'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/dist.py", line 404, in rank_body
+    run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/ks-gemm-rs-003/harness.py", line 337, in run
+    allocator = tilelang_mod.get_allocator(
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/tilelang/__init__.py", line 233, in get_allocator
+    return _get_allocator(
+           ^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/tilelang/distributed/allocator.py", line 738, in get_allocator
+    return BaseAllocator(
+           ^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/tilelang/distributed/allocator.py", line 228, in __init__
+    raise rollback_error from init_error
+RuntimeError: distributed allocator initialization failed and rollback of imported mappings also failed; owned allocations were intentionally retained to avoid dangling peer mappings (NCCL error in: /pytorch/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp:3690, internal error - please report this issue to the NCCL developers, NCCL version 2.27.5
+ncclInternalError: Internal check failed.
+Last error:
+Rank 0 has no transport for send peer 1 on channel 0/0)
+Traceback (most recent call last):
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/tilelang/distributed/allocator.py", line 205, in __init__
+    self._collective_stage("validate local configuration", self._prepare_local_configuration)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/tilelang/distributed/allocator.py", line 340, in _collective_stage
+    dist.all_gather_object(statuses, local_status, group=self._group)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/c10d_logger.py", line 81, in wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py", line 3179, in all_gather_object
+    all_gather(object_size_list, local_size, group=group)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/c10d_logger.py", line 81, in wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py", line 3942, in all_gather
+    work = group.allgather([tensor_list], [tensor], opts)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+torch.distributed.DistBackendError: NCCL error in: /pytorch/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp:3690, unhandled cuda error (run with NCCL_DEBUG=INFO for details), NCCL version 2.27.5
+ncclUnhandledCudaError: Call to CUDA function failed.
+Last error:
+Cuda failure 2 'out of memory'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/dist.py", line 404, in rank_body
+    run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/ks-gemm-rs-003/harness.py", line 337, in run
+    allocator = tilelang_mod.get_allocator(
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/tilelang/__init__.py", line 233, in get_allocator
+    return _get_allocator(
+           ^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/tilelang/distributed/allocator.py", line 738, in get_allocator
+    return BaseAllocator(
+           ^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/tilelang/distributed/allocator.py", line 228, in __init__
+    raise rollback_error from init_error
+RuntimeError: distributed allocator initialization failed and rollback of imported mappings also failed; owned allocations were intentionally retained to avoid dangling peer mappings (NCCL error in: /pytorch/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp:3690, internal error - please report this issue to the NCCL developers, NCCL version 2.27.5
+ncclInternalError: Internal check failed.
+Last error:
+Rank 1 has no transport for send peer 0 on channel 0/0)
+W1220 22:42:53.162000 2724372 torch/distributed/elastic/multiprocessing/api.py:908] Sending process 2724993 closing signal SIGTERM
+E1220 22:42:53.277000 2724372 torch/distributed/elastic/multiprocessing/api.py:882] failed (exitcode: 1) local_rank: 0 (pid: 2724992) of binary: /data0/<user>/workspace/.local/veritile/gpu-node/envs/ks-2351/tilescale/bin/python
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 940, in <module>
+    main()
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 357, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 936, in main
+    run(args)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 927, in run
+    elastic_launch(
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 156, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 293, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+gpurun FAILED
+------------------------------------------------------------
+Failures:
+  <NO_OTHER_FAILURES>
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-20_22:42:53
+  host      : <host>
+  rank      : 0 (local_rank: 0)
+  exitcode  : 1 (pid: 2724992)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================
