@@ -193,6 +193,52 @@ theorem pos_row_serpentine_erasure (mem₀ : BlockIdx → Nat) :
   runGrid_swizzled_eq_of_disjointFootprints disjointFootprint
     (by decide) (by decide) (disjointFootprint_ok grid3x4) mem₀
 
+/-! ### Positive witness with a non-empty read footprint (#1551, owner list 57 item 3) -/
+
+/-- A read-then-write kernel over cells `(isOut, b)`: block `b` reads its input cell `(false, b)`
+and writes `X[b] + 1` to its output cell `(true, b)`, as in `Y[b] = X[b] + 1`. -/
+private def readCopyBlock (b : BlockIdx) (mem : Bool × BlockIdx → Nat) : Bool × BlockIdx → Nat :=
+  fun a => if a = (true, b) then mem (false, b) + 1 else mem a
+
+private def readCopyFootprint : BlockFootprint readCopyBlock where
+  reads b a := a = (false, b)
+  writes b a := a = (true, b)
+  frame b s a hne := by simp [readCopyBlock, hne]
+  reads_determine b s₁ s₂ h a ha := by
+    subst ha; simp [readCopyBlock, h (false, b) rfl]
+
+private theorem readCopyFootprint_ok (g : GridDim) :
+    DisjointFootprints readCopyFootprint g := by
+  intro b₁ b₂ _ _ hne a ha
+  subst ha
+  refine ⟨fun h => ?_, fun h => hne ?_⟩
+  · simp [readCopyFootprint] at h
+  · simpa [readCopyFootprint] using h
+
+/-- The read footprint is not `False`: every block reads its own input cell. -/
+theorem readCopyFootprint_reads_nonempty (b : BlockIdx) : readCopyFootprint.reads b (false, b) :=
+  rfl
+
+/-- The output of a block depends on the cell it reads: changing `X[(0,0,0)]` changes `Y[(0,0,0)]`. -/
+example : readCopyBlock ⟨0, 0, 0⟩ (fun _ => 0) (true, ⟨0, 0, 0⟩) ≠
+    readCopyBlock ⟨0, 0, 0⟩ (fun a => if a = (false, ⟨0, 0, 0⟩) then 5 else 0) (true, ⟨0, 0, 0⟩) := by
+  decide
+
+/-- Positive witness for `runGrid_swizzled_eq_of_disjointFootprints` with non-empty reads
+(`order = .column`, `panelSize = 2` on `3 × 4 × 1`, partial last panel): each block reads `X[b]`
+and writes `Y[b] = X[b] + 1`; the swizzled and physical grids agree for every initial memory. -/
+theorem pos_column_serpentine_reads_erasure (mem₀ : Bool × BlockIdx → Nat) :
+    runGrid readCopyBlock (swizzledBlocks cfgCol2 grid3x4) mem₀ =
+      runGrid readCopyBlock (gridBlocks grid3x4) mem₀ :=
+  runGrid_swizzled_eq_of_disjointFootprints readCopyFootprint
+    (by decide) (by decide) (readCopyFootprint_ok grid3x4) mem₀
+
+-- Concrete run: with `X[b] = bx + 10 * by`, the swizzled grid gives `Y[(2,3,0)] = 33` and leaves `X`.
+#guard runGrid readCopyBlock (swizzledBlocks cfgCol2 grid3x4)
+    (fun a => if a.1 then 0 else a.2.bx + 10 * a.2.by_) (true, ⟨2, 3, 0⟩) == 33
+#guard runGrid readCopyBlock (swizzledBlocks cfgCol2 grid3x4)
+    (fun a => if a.1 then 0 else a.2.bx + 10 * a.2.by_) (false, ⟨2, 3, 0⟩) == 32
+
 /-! ### Negative block-dependent witness (`2 × 2 × 1` with `T.use_swizzle(10)`) -/
 
 /-- A block-dependent kernel on a single shared scalar cell:
@@ -264,6 +310,8 @@ theorem pos_depBlock_disabled_erasure :
 #axiomsClean pos_2x2_quoted_values
 #axiomsClean pos_column_serpentine_erasure
 #axiomsClean pos_row_serpentine_erasure
+#axiomsClean readCopyFootprint_reads_nonempty
+#axiomsClean pos_column_serpentine_reads_erasure
 #axiomsClean neg_depBlock_values
 #axiomsClean neg_depBlock_swizzled_ne_grid
 #axiomsClean neg_depBlock_not_independent
@@ -288,6 +336,8 @@ theorem pos_depBlock_disabled_erasure :
 #print_trust_assumptions pos_2x2_quoted_values
 #print_trust_assumptions pos_column_serpentine_erasure
 #print_trust_assumptions pos_row_serpentine_erasure
+#print_trust_assumptions readCopyFootprint_reads_nonempty
+#print_trust_assumptions pos_column_serpentine_reads_erasure
 #print_trust_assumptions neg_depBlock_values
 #print_trust_assumptions neg_depBlock_swizzled_ne_grid
 #print_trust_assumptions neg_depBlock_not_independent
