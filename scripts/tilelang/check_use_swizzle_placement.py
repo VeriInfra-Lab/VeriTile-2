@@ -13,6 +13,15 @@ TileLang source under `bench/tilelang/` or `scripts/fixtures/tilelang_roots/` th
 `T.use_swizzle` fails until it is added to SOURCES, and any other tracked `.lean` file under
 those directories whose `Program` quotations call `T.use_swizzle` fails until it is added to
 LEAN_SOURCES, so new users of the package are checked.
+
+Scope and syntactic limits: the AST scan matches attribute calls `X.use_swizzle(...)` (for any
+base `X`), bare `use_swizzle(...)`, and calls to names bound by `from ... import use_swizzle
+[as N]` or plain `N = X.use_swizzle` (or `N = use_swizzle`). Aliases are collected per file
+rather than per lexical scope, so the scan errs toward rejecting, which is the safe direction.
+As a syntactic scan it does not follow chained aliases (`a = T.use_swizzle; b = a; b(10)`),
+tuple unpacking (`x, s = 1, T.use_swizzle`), annotated assignments (`s: object = T.use_swizzle`),
+walrus calls (`(s := T.use_swizzle)(10)`), `getattr(T, "use_swizzle")(10)`, or
+`functools.partial(T.use_swizzle, 10)()`.
 """
 from __future__ import annotations
 
@@ -42,6 +51,39 @@ def _is_call(node: ast.AST, name: str) -> bool:
     return isinstance(node, ast.Call) and ast.unparse(node.func) == name
 
 
+def _swizzle_aliases(tree: ast.AST) -> set[str]:
+    """Return local names bound to `use_swizzle` via from-import or direct alias assignment."""
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "use_swizzle":
+                    aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            val = node.value
+            is_ref = (
+                (isinstance(val, ast.Attribute) and val.attr == "use_swizzle")
+                or (isinstance(val, ast.Name) and val.id == "use_swizzle")
+            )
+            if is_ref:
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        aliases.add(target.id)
+    return aliases
+
+
+def _is_swizzle_call(node: ast.AST, aliases: set[str]) -> bool:
+    """Return True for `X.use_swizzle(...)`, bare `use_swizzle(...)`, or an aliased call."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr == "use_swizzle":
+        return True
+    if isinstance(func, ast.Name) and (func.id == "use_swizzle" or func.id in aliases):
+        return True
+    return False
+
+
 def _bound_names(item: ast.withitem) -> set[str]:
     target = item.optional_vars
     if target is None:
@@ -57,6 +99,7 @@ def _reads(node: ast.AST, names: set[str]) -> bool:
 def check_tree(tree: ast.AST, label: str) -> int:
     """Return the number of launches checked; raise ValueError on the first violation."""
     launches = 0
+    aliases = _swizzle_aliases(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.With):
             continue
@@ -66,11 +109,11 @@ def check_tree(tree: ast.AST, label: str) -> int:
         launches += 1
         where = f"{label}:{node.lineno}"
         names = set().union(*(_bound_names(i) for i in kernel))
-        calls = [n for n in ast.walk(node) if _is_call(n, "T.use_swizzle")]
+        calls = [n for n in ast.walk(node) if _is_swizzle_call(n, aliases)]
         if len(calls) != 1:
             raise ValueError(f"{where}: launch has {len(calls)} T.use_swizzle calls, expected exactly 1")
         top = [k for k, s in enumerate(node.body)
-               if isinstance(s, ast.Expr) and _is_call(s.value, "T.use_swizzle")]
+               if isinstance(s, ast.Expr) and _is_swizzle_call(s.value, aliases)]
         if not top:
             raise ValueError(f"{where}: T.use_swizzle (line {calls[0].lineno}) is not a top-level "
                              "statement of the launch body")
@@ -86,7 +129,8 @@ def _calls_swizzle(text: str) -> bool:
         tree = ast.parse(text)
     except SyntaxError:
         return False
-    return any(_is_call(n, "T.use_swizzle") for n in ast.walk(tree))
+    aliases = _swizzle_aliases(tree)
+    return any(_is_swizzle_call(n, aliases) for n in ast.walk(tree))
 
 
 def lean_programs(text: str, label: str):
