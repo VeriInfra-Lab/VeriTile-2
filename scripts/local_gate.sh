@@ -727,6 +727,7 @@ else
            "lake env lean tests/lean/InterpBridgeCensus.lean"
            "python3 -B -m unittest scripts.tilelang.test_tir_correspondence"
            "lake env lean tests/lean/TileLangSyntax.lean"
+           "lake env lean tests/lean/DSLKeywords.lean"
            "lake env lean tests/lean/equiv/CellJudgment.lean"
            "lake env lean tests/lean/TileLangAlloc.lean"
            "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
