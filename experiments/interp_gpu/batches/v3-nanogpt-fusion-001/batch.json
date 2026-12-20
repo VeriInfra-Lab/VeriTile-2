@@ -1,0 +1,1057 @@
+{
+  "protocol": 1,
+  "batch_id": "v3-nanogpt-fusion-001",
+  "mode": "agree",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "triton"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #257 (V3.9) owner item 14 option (a) preparation: Protocol-1 agree batch for nanoGPT Linear -> exact-erf GELU and Linear -> Residual Add (dropout = 0.0), two-pass non-fused (original) vs single-pass fused (candidate). Candidate branch / draft PR only; not requested until owner selects (a).",
+    "Positive cases cover concrete 2x2x2 Check.lean witnesses (with bias and bias-free padded block=4), realistic 32x64x64 FP32 normal tiles, and ragged 13x37x19 boundary tiles (block=64). Exact witnesses arrive as int32 tensors cast to FP32 on device.",
+    "Deterministic negative controls mirror Equiv.lean: linear_gelu/negative_dropped_gelu (1A), linear_gelu/negative_tanh_gelu (1B, cubic-tanh GELU via 2*sigmoid(2u)-1), and linear_residual/negative_dropped_residual (2A). Each negative control is expected to disagree on GPU.",
+    "Every Triton kernel launches with compile_options.enable_fp_fusion = False to prevent unmodeled FP contraction across epilogue boundaries."
+  ],
+  "tests": [
+    {
+      "id": "linear_gelu/exact_small",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_gelu/exact_small",
+        "pair_kind": "linear_gelu",
+        "candidate_kind": "fused_linear_gelu",
+        "role": "positive",
+        "expected_outcome": "agree",
+        "tolerance": "fp32_strict_4ulp",
+        "lean_ref": "Check.lean:client_pair1_concrete_2x2_bias",
+        "rows": 2,
+        "inputs": 2,
+        "outputs": 2,
+        "block": 2,
+        "add_bias": true,
+        "grid": [
+          2,
+          2
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 421,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "de64146da48ed67182f73bc7e4d1d8fd6e1ef709f5d4ba9d838e6d8121c25166"
+        },
+        {
+          "name": "w",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 122,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "dc34dd1efe3f02f42067cbbaecc06f69bc51a0a042fa18bdc0bc0c6f89cb8129"
+        },
+        {
+          "name": "b",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "14da8985068dfb2dee78eb42cb52496314f71d501b104ef45658bab71276fdb6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    },
+    {
+      "id": "linear_gelu/nobias_padded",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_gelu/nobias_padded",
+        "pair_kind": "linear_gelu",
+        "candidate_kind": "fused_linear_gelu",
+        "role": "positive",
+        "expected_outcome": "agree",
+        "tolerance": "fp32_strict_4ulp",
+        "lean_ref": "Check.lean:client_pair1_concrete_2x2_nobias_padded",
+        "rows": 2,
+        "inputs": 2,
+        "outputs": 2,
+        "block": 4,
+        "add_bias": false,
+        "grid": [
+          2,
+          2
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 421,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "de64146da48ed67182f73bc7e4d1d8fd6e1ef709f5d4ba9d838e6d8121c25166"
+        },
+        {
+          "name": "w",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 122,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "dc34dd1efe3f02f42067cbbaecc06f69bc51a0a042fa18bdc0bc0c6f89cb8129"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    },
+    {
+      "id": "linear_gelu/normal",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_gelu/normal",
+        "pair_kind": "linear_gelu",
+        "candidate_kind": "fused_linear_gelu",
+        "role": "positive",
+        "expected_outcome": "agree",
+        "tolerance": "fp32_strict_4ulp",
+        "lean_ref": "Equiv.lean:pair1_ordinary_launch_equiv",
+        "rows": 32,
+        "inputs": 64,
+        "outputs": 64,
+        "block": 64,
+        "add_bias": true,
+        "grid": [
+          32,
+          64
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            32,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 25710
+          },
+          "sha256": "378149e805eae474dbfb1f742b5b58c0178d1c58fde35076948956629bb2a01f"
+        },
+        {
+          "name": "w",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 25711
+          },
+          "sha256": "324d40cf785537bd3feeb28c9bb47cf3cf15d35d3539f0897f0513cbada1c415"
+        },
+        {
+          "name": "b",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 25712
+          },
+          "sha256": "7cf540ddb173461c37bf80b32a59565bff67774b35721c5e51de916d85cb3278"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            32,
+            64
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    },
+    {
+      "id": "linear_gelu/boundary",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_gelu/boundary",
+        "pair_kind": "linear_gelu",
+        "candidate_kind": "fused_linear_gelu",
+        "role": "positive",
+        "expected_outcome": "agree",
+        "tolerance": "fp32_strict_4ulp",
+        "lean_ref": "Equiv.lean:pair1_ordinary_launch_equiv",
+        "rows": 13,
+        "inputs": 37,
+        "outputs": 19,
+        "block": 64,
+        "add_bias": true,
+        "grid": [
+          13,
+          19
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            13,
+            37
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 25720
+          },
+          "sha256": "24751c683a41669220b97533c3d79985ee2865fd9e14704c690d13877d766b91"
+        },
+        {
+          "name": "w",
+          "dtype": "fp32",
+          "shape": [
+            19,
+            37
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 25721
+          },
+          "sha256": "51a48d9b55f9f4bf868b3d2b443783ef5bb7c9487d52e11cba21e4df6d6319a7"
+        },
+        {
+          "name": "b",
+          "dtype": "fp32",
+          "shape": [
+            19
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 25722
+          },
+          "sha256": "2ba9dac02685e6b223ca61798e5f3e54eedb48a6810b11df5e2d96979f63652c"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            13,
+            19
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    },
+    {
+      "id": "linear_gelu/negative_dropped_gelu",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_gelu/negative_dropped_gelu",
+        "pair_kind": "linear_gelu",
+        "candidate_kind": "fused_linear_no_gelu",
+        "role": "negative_control",
+        "expected_outcome": "expected_mismatch",
+        "tolerance": "negative_gate_1e-2",
+        "lean_ref": "Equiv.lean:neg_pair1_dropped_gelu_not_equiv",
+        "rows": 2,
+        "inputs": 2,
+        "outputs": 2,
+        "block": 2,
+        "add_bias": true,
+        "grid": [
+          2,
+          2
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 421,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "de64146da48ed67182f73bc7e4d1d8fd6e1ef709f5d4ba9d838e6d8121c25166"
+        },
+        {
+          "name": "w",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 122,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "dc34dd1efe3f02f42067cbbaecc06f69bc51a0a042fa18bdc0bc0c6f89cb8129"
+        },
+        {
+          "name": "b",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "14da8985068dfb2dee78eb42cb52496314f71d501b104ef45658bab71276fdb6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    },
+    {
+      "id": "linear_gelu/negative_tanh_gelu",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_gelu/negative_tanh_gelu",
+        "pair_kind": "linear_gelu",
+        "candidate_kind": "fused_linear_tanh_gelu",
+        "role": "negative_control",
+        "expected_outcome": "expected_mismatch",
+        "tolerance": "negative_strict_1e-4_100ulp",
+        "lean_ref": "Equiv.lean:neg_pair1_tanh_gelu_not_equiv",
+        "rows": 16,
+        "inputs": 32,
+        "outputs": 32,
+        "block": 32,
+        "add_bias": true,
+        "grid": [
+          16,
+          32
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 25730
+          },
+          "sha256": "786fad7c5a695707fb099d53328b8def1599f81ed43b408096852764f72d0894"
+        },
+        {
+          "name": "w",
+          "dtype": "fp32",
+          "shape": [
+            32,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 25731
+          },
+          "sha256": "7c2d6b97c7a34dc9422612caefaa9bcc455080447272a5d6667d9f9217856873"
+        },
+        {
+          "name": "b",
+          "dtype": "fp32",
+          "shape": [
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 25732
+          },
+          "sha256": "ee36097e3b608ae1a8c08e9c89427f125a2c782a94b48fdcf343de1024ec7a99"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            32
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    },
+    {
+      "id": "linear_residual/exact_small",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_residual/exact_small",
+        "pair_kind": "linear_residual",
+        "candidate_kind": "fused_linear_residual",
+        "role": "positive",
+        "expected_outcome": "agree",
+        "tolerance": "exact_0ulp",
+        "lean_ref": "Check.lean:client_pair2_concrete_2x2_bias",
+        "rows": 2,
+        "inputs": 2,
+        "outputs": 2,
+        "block": 2,
+        "add_bias": true,
+        "grid": [
+          2,
+          2
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 421,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "de64146da48ed67182f73bc7e4d1d8fd6e1ef709f5d4ba9d838e6d8121c25166"
+        },
+        {
+          "name": "w",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 122,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "dc34dd1efe3f02f42067cbbaecc06f69bc51a0a042fa18bdc0bc0c6f89cb8129"
+        },
+        {
+          "name": "b",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "14da8985068dfb2dee78eb42cb52496314f71d501b104ef45658bab71276fdb6"
+        },
+        {
+          "name": "res",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 3852,
+            "low": -2,
+            "high": 5
+          },
+          "sha256": "6b074a6c25201babf11f11dedafd984de3611b2e6c009867c2ad8dc6712cd3a1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    },
+    {
+      "id": "linear_residual/nobias_padded",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_residual/nobias_padded",
+        "pair_kind": "linear_residual",
+        "candidate_kind": "fused_linear_residual",
+        "role": "positive",
+        "expected_outcome": "agree",
+        "tolerance": "exact_0ulp",
+        "lean_ref": "Check.lean:client_pair2_concrete_2x2_nobias_padded",
+        "rows": 2,
+        "inputs": 2,
+        "outputs": 2,
+        "block": 4,
+        "add_bias": false,
+        "grid": [
+          2,
+          2
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 421,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "de64146da48ed67182f73bc7e4d1d8fd6e1ef709f5d4ba9d838e6d8121c25166"
+        },
+        {
+          "name": "w",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 122,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "dc34dd1efe3f02f42067cbbaecc06f69bc51a0a042fa18bdc0bc0c6f89cb8129"
+        },
+        {
+          "name": "res",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 3852,
+            "low": -2,
+            "high": 5
+          },
+          "sha256": "6b074a6c25201babf11f11dedafd984de3611b2e6c009867c2ad8dc6712cd3a1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    },
+    {
+      "id": "linear_residual/normal",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_residual/normal",
+        "pair_kind": "linear_residual",
+        "candidate_kind": "fused_linear_residual",
+        "role": "positive",
+        "expected_outcome": "agree",
+        "tolerance": "fp32_strict_2ulp",
+        "lean_ref": "Equiv.lean:pair2_ordinary_launch_equiv",
+        "rows": 32,
+        "inputs": 64,
+        "outputs": 64,
+        "block": 64,
+        "add_bias": true,
+        "grid": [
+          32,
+          64
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            32,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 25740
+          },
+          "sha256": "b625ba0a2378ad769c0891bc186714094cff2f7dbe87293a1763d3786da140db"
+        },
+        {
+          "name": "w",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 25741
+          },
+          "sha256": "61cba38c971515889f7e7c8f69a8caf5d5167289bc896c13058b08314299e788"
+        },
+        {
+          "name": "b",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 25742
+          },
+          "sha256": "1546dc9138a06be2f8c80454b62852f8ae11842a86cd8fa9e1a2b2506c819f38"
+        },
+        {
+          "name": "res",
+          "dtype": "fp32",
+          "shape": [
+            32,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 25743
+          },
+          "sha256": "660700d0f29c1a6e23345506a6538fddeecf3bbafc4f9dc9b066b6bff04555e0"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            32,
+            64
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    },
+    {
+      "id": "linear_residual/boundary",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_residual/boundary",
+        "pair_kind": "linear_residual",
+        "candidate_kind": "fused_linear_residual",
+        "role": "positive",
+        "expected_outcome": "agree",
+        "tolerance": "fp32_strict_2ulp",
+        "lean_ref": "Equiv.lean:pair2_ordinary_launch_equiv",
+        "rows": 13,
+        "inputs": 37,
+        "outputs": 19,
+        "block": 64,
+        "add_bias": true,
+        "grid": [
+          13,
+          19
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            13,
+            37
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 25750
+          },
+          "sha256": "bcd58d30792b440b7b49b7ed256e69c1f54790fc819f872e35f1a522a0a359a0"
+        },
+        {
+          "name": "w",
+          "dtype": "fp32",
+          "shape": [
+            19,
+            37
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 25751
+          },
+          "sha256": "44f9ccfb08729222560a075b73bc83188612e44d5dfe83f551294911b4db6b5a"
+        },
+        {
+          "name": "b",
+          "dtype": "fp32",
+          "shape": [
+            19
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 25752
+          },
+          "sha256": "39546235dd52c52b12b7cb64c6d8d9167a9524fb2ea72f93b5b81df26070e5fa"
+        },
+        {
+          "name": "res",
+          "dtype": "fp32",
+          "shape": [
+            13,
+            19
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 25753
+          },
+          "sha256": "7c28cf37854aebff0deb30e6608e5e2dbf3ae78c5d83e7f4aec2e33833cef0b8"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            13,
+            19
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    },
+    {
+      "id": "linear_residual/negative_dropped_residual",
+      "frontend": "triton",
+      "launch": {
+        "case_id": "linear_residual/negative_dropped_residual",
+        "pair_kind": "linear_residual",
+        "candidate_kind": "fused_linear_no_residual",
+        "role": "negative_control",
+        "expected_outcome": "expected_mismatch",
+        "tolerance": "negative_gate_1e-2",
+        "lean_ref": "Equiv.lean:neg_pair2_dropped_residual_not_equiv",
+        "rows": 2,
+        "inputs": 2,
+        "outputs": 2,
+        "block": 2,
+        "add_bias": true,
+        "grid": [
+          2,
+          2
+        ],
+        "compile_options": {
+          "enable_fp_fusion": false
+        },
+        "source_pins": {
+          "bench/equiv/nanogpt_fusion/kernels.py": "b9087f94df54f7a43fe859c175c15e64606be8beae700d8590b7d5ab55941c17",
+          "bench/equiv/nanogpt_fusion/Kernels.lean": "728269b25b9385249612bba7f028d0f50fcaf9e3548e2e60cbb8836b55064f3c",
+          "bench/nanogpt/linear/triton/linear.py": "cdf3a30beed945445d3a1b5d3e3b6bb366bddb4eb7e47057f91ffa8dfdbd5ff0",
+          "bench/nanogpt/gelu/triton/kernels.py": "d585f2ec4566788e29ddcb32708d1540c6c97312fee34b5cf3a799685f5ce4d6"
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 421,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "de64146da48ed67182f73bc7e4d1d8fd6e1ef709f5d4ba9d838e6d8121c25166"
+        },
+        {
+          "name": "w",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 122,
+            "low": -1,
+            "high": 2
+          },
+          "sha256": "dc34dd1efe3f02f42067cbbaecc06f69bc51a0a042fa18bdc0bc0c6f89cb8129"
+        },
+        {
+          "name": "b",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "14da8985068dfb2dee78eb42cb52496314f71d501b104ef45658bab71276fdb6"
+        },
+        {
+          "name": "res",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 3852,
+            "low": -2,
+            "high": 5
+          },
+          "sha256": "6b074a6c25201babf11f11dedafd984de3611b2e6c009867c2ad8dc6712cd3a1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 1,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/harness.py::candidate"
+      }
+    }
+  ]
+}
