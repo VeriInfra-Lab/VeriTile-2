@@ -337,6 +337,7 @@ else
              "lake build tests.lean.InterpBridgeInvariant"
              "lake build tests.lean.InterpBridgeCensus"
              "lake build tests.lean.InterpFPValue"
+             "lake build tests.lean.InterpPyExportGuards"
              "uv run --no-project --python 3.11 --script scripts/interp/test_pyexec.py --with-lean"
              "lake build tests.lean.dist.SwizzleSource"
              "lake build tests.lean.dist.JudgmentVariants"
@@ -463,6 +464,7 @@ else
              "lake build TileScaleAllToAllSingle2D tests.lean.tilelang.TileScaleAllToAllSingle2D"
              "lake build TileScaleAllToAllSingle2DProof"
              "lake build tests.lean.GridAtomicVacuity"
+             "lake build tests.lean.DSLKeywords tests.lean.GapPolicy"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
@@ -577,6 +579,7 @@ else
   # R0 (#1739): the repaired D3 quotation, built once here; check_sources.py reads it from this build.
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.SourceCasesFixed")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D")
+  commands+=("lake build tests.lean.dist.RefusalBounds")
   commands+=("lake build tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1StagedPrefix tests.lean.dist.D1CountedDelivery tests.lean.dist.D1DeliveryCover tests.lean.dist.D1CompletedWaits tests.lean.dist.D1SendDrain tests.lean.dist.D1ProxyProgress tests.lean.dist.D1GridFault tests.lean.dist.D1GridOutput tests.lean.dist.D1GridJudgment tests.lean.dist.D1SenderPrelude tests.lean.dist.D1SenderRoutes tests.lean.dist.D1ReceiveEntry tests.lean.dist.D1ReceiveGrid tests.lean.dist.D1ReceiverAgents tests.lean.dist.D1ReceiverSchedules tests.lean.dist.D1ReceiverProgress tests.lean.dist.D1ReceiverRace tests.lean.dist.D1Combined tests.lean.dist.D1Mixed tests.lean.dist.D1MixedFault tests.lean.dist.D1MixedRace tests.lean.dist.D1Admission tests.lean.dist.D1HostBounds tests.lean.dist.D1StageGrid tests.lean.dist.D1StageExecution tests.lean.dist.D1StageSuffix tests.lean.dist.D1StageOverlap tests.lean.dist.D1StageMidRun tests.lean.dist.D1StagePayload tests.lean.dist.D1ReceiveHeight tests.lean.dist.D1ReuseCut")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace tests.lean.dist.Tutorial02SourceBridge")
   commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
