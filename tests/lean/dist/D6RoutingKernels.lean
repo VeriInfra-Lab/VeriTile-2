@@ -1,3 +1,9 @@
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/allgather_group_gemm.py:100-116,127-142
+-- Licence: MIT
+-- Changes: transcribed to Lean; two-by-two compute client with separate checks for the three CTA barriers
+import VeriTile.Interp.Reflect
+import VeriTile.Interp.Exec
+import VeriTile.Interp.Carrier.Float
 import bench.dist.moe.allgather_group_gemm.Proofs.RoutingKernels
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
@@ -37,6 +43,119 @@ open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Bench.T04.Proofs.QuantFinalMemory
 open VeriTile.Bench.MoeAGGroupGemm VeriTile.Bench.MoeAGGroupGemm.Consumer
 open VeriTile.Bench.MoeAGGroupGemm.Routing
+
+namespace Prefix
+open VeriTile.Interp
+open VeriTile.Dist.Frontend.TritonExt.Constexpr VeriTile.Dist.Frontend.TritonExt.Range
+open VeriTile.Dist.Frontend.TritonExt.MoeControls VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+open scoped VeriTile.Dist.Frontend.TritonDist
+
+private def phase : Body := prefixTwoByTwo "top" "sorted" "padded" "hist" "ranks" "total" 10
+
+set_option linter.unusedVariables false in
+private def prefixClient : ComputeKernel :=
+  let topk_ids_ptr : RegionName := "top"
+  let sorted_pad_gather_index_ptr : RegionName := "sorted"
+  let ntokens_pad_by_expert_acc_ptr : RegionName := "padded"
+  let ntokens_by_rank_by_expert_ptr : RegionName := "hist"
+  let ntokens_by_expert_by_rank_acc_ptr : RegionName := "ranks"
+  let M_pad_ptr : RegionName := "total"
+  let ntokens : Int := 10
+  let TP_SIZE : Nat := 2
+  let NUM_EXPERTS : Nat := 2
+  let TOPK : Nat := 1
+  let TILE_SIZE_M : Nat := 2
+  let BLOCK_SIZE : Nat := 4
+  with_moe_controls in with_local_jit_helpers in
+  with_triton_call calcSortedSig call_args [ntokens := ntokens] in triton {
+    NUM_EXPERTS_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(NUM_EXPERTS)
+    TP_SIZE_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(TP_SIZE)
+    ntokens_per_rank = ntokens // TP_SIZE
+    M_per_rank = ntokens_per_rank * TOPK
+    M = ntokens * TOPK
+    pid = tl.program_id(0)
+    num_blocks = tl.cdiv(M, BLOCK_SIZE)
+    offs_by_expert = tl.arange(0, NUM_EXPERTS_NEXT_POW_OF_2)
+    mask_by_expert = offs_by_expert < NUM_EXPERTS
+    offs_by_rank = tl.arange(0, TP_SIZE_NEXT_POW_OF_2)
+    mask_by_rank = offs_by_rank < TP_SIZE
+    offs_by_expert_by_rank = offs_by_expert[:, None] * TP_SIZE + offs_by_rank[None, :]
+    mask_by_expert_by_rank = mask_by_expert[:, None] & mask_by_rank[None, :]
+    offs_by_rank_by_expert = offs_by_rank[:, None] * NUM_EXPERTS + offs_by_expert[None, :]
+    mask_by_rank_by_expert = mask_by_rank[:, None] & mask_by_expert[None, :]
+    offs_ravel = tl.arange(0, TP_SIZE_NEXT_POW_OF_2 * NUM_EXPERTS_NEXT_POW_OF_2)
+    mask_raval = offs_ravel < TP_SIZE * NUM_EXPERTS
+    ntokens_by_rank_by_expert = tl.load(ntokens_by_rank_by_expert_ptr + offs_by_rank_by_expert,
+                                        mask=mask_by_rank_by_expert, other=0)
+    ntokens_by_expert_by_rank = ntokens_by_rank_by_expert.T
+
+    ntokens_by_expert_by_rank_acc = tl.cumsum(ntokens_by_expert_by_rank, axis=1)
+    ntokens_by_expert = tl.sum(ntokens_by_expert_by_rank, axis=1)
+    ntokens_pad_by_expert = tl.cdiv(ntokens_by_expert, TILE_SIZE_M) * TILE_SIZE_M
+    ntokens_pad_by_expert_acc = tl.cumsum(ntokens_pad_by_expert, axis=0)
+    M_pad = tl.sum(ntokens_pad_by_expert)
+    tl.store(M_pad_ptr, M_pad)
+    tl.store(ntokens_pad_by_expert_acc_ptr + offs_by_expert, ntokens_pad_by_expert_acc, mask=mask_by_expert)
+    tl.store(ntokens_by_expert_by_rank_acc_ptr + offs_by_expert_by_rank, ntokens_by_expert_by_rank_acc,
+             mask=mask_by_expert_by_rank)
+}
+
+/-- The compute client executes exactly the three code segments of the
+distributed quotation in order. The three intervening sites are CTA
+barriers. No cross-thread execution claim is made. -/
+theorem clientMatches : ∃ a b c x y z, phase.nodes =
+    [.code a, .site x, .code b, .site y, .code c, .site z] ∧
+      x.call = .extra .barrier ∧ y.call = .extra .barrier ∧ z.call = .extra .barrier ∧
+      a ++ b ++ c = prefixClient.toAlgKernel.body :=
+  ⟨_, _, _, _, _, _, rfl, rfl, rfl, rfl, rfl⟩
+
+#axiomsClean clientMatches
+#print_trust_assumptions clientMatches
+
+reflect_kernel prefixClient
+private def run (hist : List Int) : Option (List Int) := do
+  let initial : State Float := {
+    init := fun r o => .mk .int (if r == "hist" then hist[o]?.getD (-99) else -99)
+    pids := fun _ => 0
+    numPids := fun _ => 1
+    undef := fun d _ _ => VeriTile.Triton.FP.Structural.defaultValue d }
+  let v ← interp Binary64.algebra prefixClient.mirror initial
+  let readInt (r : RegionName) (off : Nat) : Option Int :=
+    match v.read r off with
+    | .mk .int n => some n
+    | _ => none
+  return [← readInt "total" 0, ← readInt "padded" 0, ← readInt "padded" 1,
+    ← readInt "ranks" 0, ← readInt "ranks" 1, ← readInt "ranks" 2, ← readInt "ranks" 3]
+-- Equal rank totals of five, expert totals of three and seven. Padding
+-- to even sizes gives four and eight. The transpose changes the prefixes.
+#guard run [1, 4, 2, 3] == some [12, 4, 12, 1, 3, 4, 7]
+-- Arithmetic stress controls outside the routing model's input domain.
+-- Negative data must survive lane selection, and both the scan and
+-- the ceiling-division numerator must wrap as signed int32 words.
+#guard run [-2, 4, 5, 3] == some [12, 4, 12, -2, 3, 4, 7]
+#guard run [2147483647, 1, 1, 1] ==
+  some [-2147483644, -2147483646, -2147483644, 2147483647, -2147483648, 1, 2]
+#guard run [2147483647, 1, 0, 1] ==
+  some [-2147483646, -2147483648, -2147483646, 2147483647, 2147483647, 1, 2]
+
+private def sig : CallSignature where
+  pointers := [("p", .i32)]
+  constexpr := ["N", "W"]
+
+/-- error: signed int32 cdiv requires a concrete divisor in 1..2147483647 -/
+#guard_msgs in
+private def zeroWidth (p : RegionName) : ComputeKernel :=
+  let N : Nat := 2
+  let W : Nat := 0
+  with_local_jit_helpers in with_triton_call sig call_args [] in triton {
+    i = tl.arange(0, N)
+    off = i[:, None] * N + i[None, :]
+    a = tl.load(p + off, mask=off < 4, other=0)
+    totals = tl.sum(a, axis=1)
+    tiles = tl.cdiv(totals, W)
+  }
+
+end Prefix
 
 /-- Structural correspondence of the quoted `calc_sorted_gather_index_kernel` phases at concrete
 buffer names and `demoCfg` parameters (`TP = 2, E = 2, TOPK = 1, TM = 2, BS = 4, ntokens = 4`). -/
