@@ -762,6 +762,7 @@ globs = [
   "tests.lean.dist.NonWordObservation",
   "tests.lean.dist.FetchAddObservation",
   "tests.lean.dist.CanonicalRefutations",
+  "tests.lean.dist.UnobservedRMWDet",
   "tests.lean.Dist.Reduction",
   "tests.lean.dist.ReductionOrderPrototype",
   "tests.lean.dist.StepCommAbstractWriter",
