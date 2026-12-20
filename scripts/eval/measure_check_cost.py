@@ -128,6 +128,44 @@ def compute_summary(targets: list[dict]) -> dict:
     }
 
 
+def _get_cpu_model() -> str:
+    """Return a sanitized CPU model string without hostnames, usernames, or paths."""
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        text = cpuinfo.read_text(encoding="utf-8", errors="replace")
+        for pattern in (
+            r"^model name\s*:\s*(.+)$",
+            r"^Hardware\s*:\s*(.+)$",
+            r"^Processor\s*:\s*(.+)$",
+        ):
+            m = re.search(pattern, text, re.M)
+            if m and m.group(1).strip():
+                return m.group(1).strip()
+    fallback = platform.processor().strip()
+    return fallback if fallback else "unknown"
+
+
+def _get_mem_total_gib() -> float:
+    """Return total system RAM in GiB (rounded to 0.1 GiB)."""
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        text = meminfo.read_text(encoding="utf-8", errors="replace")
+        m = re.search(r"^MemTotal:\s*(\d+)\s*kB$", text, re.M)
+        if m:
+            kib = int(m.group(1))
+            if kib > 0:
+                return round(kib / (1024.0 * 1024.0), 1)
+    if hasattr(os, "sysconf"):
+        try:
+            pages = os.sysconf("SC_PHYS_PAGES")
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            if isinstance(pages, int) and isinstance(page_size, int) and pages > 0 and page_size > 0:
+                return round((pages * page_size) / float(1024 ** 3), 1)
+        except (ValueError, OSError):
+            pass
+    raise RuntimeError("Unable to determine total system RAM")
+
+
 def collect_environment() -> dict:
     """Collect sanitized machine and Lean-thread metadata (no hostnames/usernames/paths)."""
     raw_threads = os.environ.get("LEAN_NUM_THREADS", "").strip()
@@ -136,7 +174,9 @@ def collect_environment() -> dict:
     return {
         "os": platform.system(),
         "arch": platform.machine(),
+        "cpu_model": _get_cpu_model(),
         "cpu_count": os.cpu_count() or 1,
+        "mem_total_gib": _get_mem_total_gib(),
         "lean_num_threads": lean_num_threads,
         "load_avg_1m_start": load_1m,
     }
@@ -165,6 +205,17 @@ def _get_commit_sha(root: Path) -> str:
         check=True,
     )
     return proc.stdout.strip()
+
+
+def _is_git_dirty(root: Path) -> bool:
+    proc = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return bool(proc.stdout.strip())
 
 
 def measure_target(
@@ -245,6 +296,7 @@ def measure_all(
 
     env_meta = collect_environment()
     commit = _get_commit_sha(root)
+    dirty = _is_git_dirty(root)
     lean_version = _get_lean_version(root)
     recorded_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -271,6 +323,7 @@ def measure_all(
         "recording_policy": "prospective_measured",
         "recorded_utc": recorded_utc,
         "commit": commit,
+        "dirty": dirty,
         "lean_version": lean_version,
         "measurement_method": MEASUREMENT_METHOD,
         "environment": env_meta,

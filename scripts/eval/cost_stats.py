@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import csv
+from datetime import date
 import difflib
 import json
 from pathlib import Path
@@ -896,6 +897,10 @@ def collect_check_cost(
         if not isinstance(val, str) or not val.strip():
             raise ValueError(f"{rel_display}: missing or empty string field {key!r}")
 
+    dirty = raw.get("dirty", False)
+    if not isinstance(dirty, bool):
+        raise ValueError(f"{rel_display}: 'dirty' must be a boolean, got {dirty!r}")
+
     env = raw.get("environment")
     if not isinstance(env, dict):
         raise ValueError(f"{rel_display}: 'environment' must be an object")
@@ -906,8 +911,15 @@ def collect_check_cost(
         raise ValueError(f"{rel_display}: environment.os must be a non-empty string")
     if not isinstance(env.get("arch"), str) or not env["arch"].strip():
         raise ValueError(f"{rel_display}: environment.arch must be a non-empty string")
+    if not isinstance(env.get("cpu_model"), str) or not env["cpu_model"].strip():
+        raise ValueError(f"{rel_display}: environment.cpu_model must be a non-empty string")
     if not _is_int(env.get("cpu_count")) or env["cpu_count"] <= 0:
         raise ValueError(f"{rel_display}: environment.cpu_count must be a positive integer")
+    mem_total_gib = env.get("mem_total_gib")
+    if not _is_number(mem_total_gib) or float(mem_total_gib) <= 0:
+        raise ValueError(
+            f"{rel_display}: environment.mem_total_gib must be a positive number, got {mem_total_gib!r}"
+        )
     threads = env.get("lean_num_threads")
     if threads is not None and (not _is_int(threads) or threads <= 0):
         raise ValueError(f"{rel_display}: environment.lean_num_threads must be positive or null")
@@ -1005,12 +1017,15 @@ def collect_check_cost(
         "recording_policy": raw["recording_policy"],
         "recorded_utc": raw["recorded_utc"],
         "commit": raw["commit"],
+        "dirty": dirty,
         "lean_version": raw["lean_version"],
         "measurement_method": raw["measurement_method"],
         "environment": {
             "os": env["os"],
             "arch": env["arch"],
+            "cpu_model": env["cpu_model"],
             "cpu_count": env["cpu_count"],
+            "mem_total_gib": float(mem_total_gib),
             "lean_num_threads": threads,
             "load_avg_1m_start": load_start,
         },
@@ -1051,6 +1066,17 @@ def collect_human_hours(
         val = raw.get(key)
         if not isinstance(val, str) or not val.strip():
             raise ValueError(f"{rel_display}: missing or empty string field {key!r}")
+    if not _ISO_DATE_PREFIX_RE.match(raw["log_started_utc"]):
+        raise ValueError(
+            f"{rel_display}: log_started_utc must start with YYYY-MM-DD, "
+            f"got {raw['log_started_utc']!r}"
+        )
+    try:
+        log_start_date = date.fromisoformat(raw["log_started_utc"][:10])
+    except ValueError as exc:
+        raise ValueError(
+            f"{rel_display}: invalid log_started_utc calendar date {raw['log_started_utc']!r}"
+        ) from exc
 
     raw_entries = raw.get("entries")
     if not isinstance(raw_entries, list):
@@ -1068,6 +1094,17 @@ def collect_human_hours(
                 raise ValueError(f"{ctx} missing or empty string field {s_key!r}")
         if not _ISO_DATE_PREFIX_RE.match(item["date_utc"]):
             raise ValueError(f"{ctx} date_utc must start with YYYY-MM-DD, got {item['date_utc']!r}")
+        try:
+            entry_date = date.fromisoformat(item["date_utc"][:10])
+        except ValueError as exc:
+            raise ValueError(
+                f"{ctx} invalid date_utc calendar date {item['date_utc']!r}"
+            ) from exc
+        if entry_date < log_start_date:
+            raise ValueError(
+                f"{ctx} date_utc {item['date_utc']!r} is earlier than log_started_utc "
+                f"date {log_start_date.isoformat()!r} (prospective-only log rejects backdated entries)"
+            )
         notes = item.get("notes")
         if not isinstance(notes, str):
             raise ValueError(f"{ctx} missing string field 'notes'")
@@ -1760,6 +1797,12 @@ def render_markdown(data: dict) -> str:
             if env.get("lean_num_threads") is not None
             else "`LEAN_NUM_THREADS` default"
         )
+        load_str = (
+            f"1m load {env['load_avg_1m_start']:.2f} at start"
+            if env.get("load_avg_1m_start") is not None
+            else "1m load unrecorded"
+        )
+        dirty_suffix = " (dirty working tree)" if cc.get("dirty") else ""
         out.extend(
             [
                 "",
@@ -1767,9 +1810,10 @@ def render_markdown(data: dict) -> str:
                 "",
                 f"Prospectively measured from [`{cc['path']}`](../../{cc['path']}) by "
                 "[`scripts/eval/measure_check_cost.py`](../../scripts/eval/measure_check_cost.py) "
-                f"at commit `{cc['commit']}` on `{cc['recorded_utc']}` "
+                f"at commit `{cc['commit']}`{dirty_suffix} on `{cc['recorded_utc']}` "
                 f"(`{cc['lean_version']}`; {env['os']} {env['arch']}, "
-                f"{_fmt_int(env['cpu_count'])} CPUs, {threads_str}).",
+                f"{env['cpu_model']}, {_fmt_int(env['cpu_count'])} CPUs, "
+                f"{env['mem_total_gib']:.1f} GiB RAM, {threads_str}, {load_str}).",
                 "",
                 "| Area | Target | Module | Wall time (s) | User + Sys (s) | Peak RSS (MiB) |",
                 "| --- | --- | --- | ---: | ---: | ---: |",

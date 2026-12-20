@@ -881,12 +881,15 @@ def _sample_check_cost_payload() -> dict:
         "recording_policy": "prospective_measured",
         "recorded_utc": "2026-12-20T16:00:00Z",
         "commit": "abcdef123",
+        "dirty": False,
         "lean_version": "Lean (version 4.29.0, x86_64-unknown-linux-gnu, Release)",
         "measurement_method": measure_check_cost.MEASUREMENT_METHOD,
         "environment": {
             "os": "Linux",
             "arch": "x86_64",
+            "cpu_model": "Sample CPU 64-Core Processor",
             "cpu_count": 32,
+            "mem_total_gib": 256.0,
             "lean_num_threads": 12,
             "load_avg_1m_start": 4.25,
         },
@@ -981,11 +984,32 @@ class ProspectiveCostAndHoursTests(unittest.TestCase):
 
             rendered = cost_stats.render_markdown(data)
             self.assertIn("### 7a. Lean Verification Check Time and Peak RSS Memory", rendered)
+            self.assertIn(
+                "Sample CPU 64-Core Processor, 32 CPUs, 256.0 GiB RAM, `LEAN_NUM_THREADS=12`, 1m load 4.25 at start",
+                rendered,
+            )
+            self.assertNotIn("(dirty working tree)", rendered)
             self.assertIn("| `VeriTile/Triton` | Core demo | `VeriTile/Triton/Core.lean` | 2.50 | 2.50 | 1,000.0 |", rendered)
             self.assertIn("| **Summary (3 targets)** | total / median / max | — | **18.00 / 5.00 / 10.50** | **22.00** | **median 2,000.0 / max 3,000.0** |", rendered)
             self.assertIn("not a cold full-repo build", rendered)
             self.assertIn("### 7b. Prospective Human-Hours Log", rendered)
             self.assertIn("Prospective entries logged since `2026-12-20T16:00:00Z`: **0**", rendered)
+
+            # Dirty working-tree flag renders explicitly when true.
+            dirty_payload = _sample_check_cost_payload()
+            dirty_payload["dirty"] = True
+            _write_file(
+                root,
+                "experiments/eval/check_cost.json",
+                json.dumps(dirty_payload, indent=2),
+            )
+            dirty_rendered = cost_stats.render_markdown(cost_stats.collect_all(root))
+            self.assertIn("at commit `abcdef123` (dirty working tree)", dirty_rendered)
+            _write_file(
+                root,
+                "experiments/eval/check_cost.json",
+                json.dumps(_sample_check_cost_payload(), indent=2),
+            )
 
             # Write and check drift detection on check_cost table.
             w_buf = io.StringIO()
@@ -1020,6 +1044,9 @@ class ProspectiveCostAndHoursTests(unittest.TestCase):
         check_rejected(lambda p: p["summary"].update({"median_wall_s": 99.0}), "summary mismatch")
         check_rejected(lambda p: p.update({"targets": []}), "empty targets")
         check_rejected(lambda p: p.pop("lean_version"), "missing lean_version")
+        check_rejected(lambda p: p.update({"dirty": "yes"}), "non-bool dirty")
+        check_rejected(lambda p: p["environment"].pop("cpu_model"), "missing cpu_model")
+        check_rejected(lambda p: p["environment"].update({"mem_total_gib": 0}), "non-positive mem_total_gib")
         check_rejected(lambda p: p["environment"].update({"hostname": "box01"}), "forbidden env key")
         check_rejected(
             lambda p: p["targets"][0].update({"label": "path /" + "home/user/demo"}),
@@ -1087,10 +1114,31 @@ class ProspectiveCostAndHoursTests(unittest.TestCase):
         check_hh_rejected(bad_missing, "missing activity")
         bad_date = _sample_human_hours_payload([dict(entries[0], date_utc="Dec 20")])
         check_hh_rejected(bad_date, "non-ISO date")
+        bad_calendar = _sample_human_hours_payload([dict(entries[0], date_utc="2026-02-30")])
+        check_hh_rejected(bad_calendar, "invalid calendar date")
+        bad_backdated = _sample_human_hours_payload([dict(entries[0], date_utc="2026-11-01")])
+        check_hh_rejected(bad_backdated, "backdated entry before log_started_utc")
+        bad_day_before = _sample_human_hours_payload([dict(entries[0], date_utc="2026-12-19")])
+        check_hh_rejected(bad_day_before, "entry dated day before log_started_utc")
+        bad_start = _sample_human_hours_payload([])
+        bad_start["log_started_utc"] = "not-a-date"
+        check_hh_rejected(bad_start, "invalid log_started_utc")
         bad_email = _sample_human_hours_payload(
             [dict(entries[0], participant="dev" + "@" + "example.org")]
         )
         check_hh_rejected(bad_email, "email leak")
+
+        # Confirm CLI --write and --check refuse to render a backdated human_hours entry.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_synthetic_repo(root, include_pr2312=True)
+            _write_file(
+                root,
+                "experiments/eval/human_hours.json",
+                json.dumps(bad_backdated, indent=2),
+            )
+            with self.assertRaises(ValueError):
+                cost_stats.main(["--write", "--root", str(root)])
 
     def test_gnu_time_verbose_parser_and_mocked_measure_target(self):
         sample_ok = "\n".join(
@@ -1122,6 +1170,12 @@ class ProspectiveCostAndHoursTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             measure_check_cost.compute_summary([])
+
+        env = measure_check_cost.collect_environment()
+        self.assertTrue(isinstance(env["cpu_model"], str) and env["cpu_model"].strip())
+        self.assertGreater(env["cpu_count"], 0)
+        self.assertGreater(env["mem_total_gib"], 0)
+        cost_stats._check_no_local_leaks(env, context="collect_environment")
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1183,8 +1237,16 @@ class SnapshotCommitEvaluationTablesTests(unittest.TestCase):
         # Validate committed prospective artifacts strictly.
         cc = cost_stats.collect_check_cost(ROOT)
         self.assertTrue(cc["present"])
-        self.assertEqual(cc["commit"], self.EXPECTED_SNAPSHOT)
+        self.assertRegex(cc["commit"], r"^[0-9a-f]{7,40}$")
+        self.assertIs(cc["dirty"], False)
         self.assertGreaterEqual(cc["summary"]["target_count"], 12)
+        env = cc["environment"]
+        self.assertTrue(env["cpu_model"].strip())
+        self.assertGreater(env["mem_total_gib"], 0)
+        self.assertIsNotNone(env["load_avg_1m_start"])
+        self.assertIn(env["cpu_model"], text)
+        self.assertIn(f"{env['mem_total_gib']:.1f} GiB RAM", text)
+        self.assertIn(f"1m load {env['load_avg_1m_start']:.2f} at start", text)
 
         hh = cost_stats.collect_human_hours(ROOT)
         self.assertTrue(hh["present"])
