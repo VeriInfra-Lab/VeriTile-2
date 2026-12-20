@@ -44,11 +44,17 @@ only when the files match upstream.
    statement text back for approval. The coordinator handles signing and the gate.
    Keep DL-73's low-precision restrictions separate.
 
-## Conditional TopK exception
+## Temporary TopK deviation
 
-The [separate candidate](https://github.com/VeriInfra-Lab/VeriTile-2/commit/84e8541d03e01e91eb920148de1a4ab313318a17)
-is present on the #1752 joint branch at `de0fb53c8` and still needs [owner approval](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1#issuecomment-7872217708).
-If it does not land, omit this item from the removal round. It changes
+The [owner approved](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2262#issuecomment-7881120560)
+the [TopK change](https://github.com/VeriInfra-Lab/VeriTile-2/commit/84e8541d03e01e91eb920148de1a4ab313318a17)
+for `Compute.lean` alone. The upstream port refused a kernel that the pinned Triton 3.7.1 accepts.
+
+| Site | Evidence | Revert condition |
+| --- | --- | --- |
+| TopK comparison at `above < top_k` | CPU compilation to PTX with pinned Triton 3.7.1 at three sizes. No GPU run. | Restore the exact port once upstream fixes the comparison check. |
+
+The temporary deviation changes
 `expandCmp` in [Compute.lean](../../VeriTile/Triton/DSL/Expansion/Compute.lean)
 from upstream blob `5ebc904b77d643b28220f9cc7dbe4079e1aa2240` to
 `b207c81a71c9c380caaea310922df156ac619d81`. In either operand order,
@@ -57,7 +63,8 @@ are compared at FP32. The original TopK quotation otherwise fails to
 elaborate at `above < top_k`.
 
 Before the dependency recount in step 5, check an exact upstream replacement
-against both operand orders and rebuild `NanoGPTGenerateTopK`, including
+against both operand orders, confirm rejection of a genuine type mismatch,
+and rebuild `NanoGPTGenerateTopK`, including
 `filter_grid` and the tie cases. Compare with [the Triton 3.7.1 compilation](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1752#issuecomment-7871759500)
 at (V, BLOCK_V) = (1, 1), (7, 8), (50257, 65536). The evidence is FP32
 comparison in TTIR and successful PTX generation on CPU. GPU execution is
