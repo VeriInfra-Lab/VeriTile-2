@@ -1,3 +1,4 @@
+import VeriTile.Triton.Launch.Composition
 import VeriTile.Equiv
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
@@ -225,6 +226,104 @@ theorem overlap_not_equiv :
 
 #print axioms overlap_not_equiv
 #axiomsClean overlap_not_equiv
+
+/-! ### #2397: disjoint writes do not protect reads across programs. -/
+
+private def reverseOrder : BlockOrder (.grid two) := .grid [idx 1, idx 0]
+  (by simp [Ne.symm distinct]) (fun i => by simpa [or_comm] using indices i)
+
+private theorem two_orders (order : BlockOrder (.grid two)) :
+    order = forward ∨ order = reverseOrder := by
+  cases order with
+  | grid l nd all =>
+    have perm : l.Perm [idx 0, idx 1] :=
+      (List.perm_ext_iff_of_nodup nd (by simp [distinct])).mpr
+        (fun i => iff_of_true (all i) (by simpa using indices i))
+    have len := perm.length_eq
+    match l with
+    | [a, b] =>
+      rcases indices a with rfl | rfl <;> rcases indices b with rfl | rfl
+      · simp at nd
+      · exact Or.inl rfl
+      · exact Or.inr rfl
+      · simp at nd
+    | [] | [_] | _ :: _ :: _ :: _ => simp at len
+
+/-- Both programs write their own cell. The control only changes which cell they load. -/
+private def increment (crossRead : Bool) : AlgKernel :=
+  let offset := if crossRead then Op.sub .nat .nil (.constNat 1) (.programId 0) else .programId 0
+  ⟨[out], [out], [.store .nat [] (.region out (.programId 0))
+    (.add .nat .nil (.load .nat (.region out offset) .none) (.constNat 1)) .none]⟩
+
+private def afterIncrement (crossRead : Bool) (s : BlockState) : BlockState :=
+  let src := if crossRead then 1 - s.pids 0 else s.pids 0
+  s.writeMemTyped .nat out (s.pids 0) (s.readMemValue .nat out src + 1)
+
+private theorem increment_runs (b : Bool) (s : BlockState) :
+    exec (increment b) s = some (afterIncrement b s) := by
+  cases b <;> simp [exec, increment, stepStmts, stepStmt, afterIncrement,
+    NumericDType.add, NumericDType.sub]
+
+private def incFrames (b : Bool) : Kernel.GridFrames (increment b) two zeros :=
+  fun i => ⟨afterIncrement b (zeros.withGridIndex i), fun a => a.1 = out ∧ a.2 = i.toPids 0,
+    increment_runs b _, by
+      intro r o away
+      simp [afterIncrement, BlockState.writeMemTyped, BlockState.withGridIndex, away]⟩
+
+private theorem inc_disjoint (b : Bool) : Kernel.GridWritesDisjoint (incFrames b) :=
+  fun _ _ ne _ hi hj => ne (pid_injective (hi.2.symm.trans hj.2))
+
+private def pair (x y : Nat) : MemCell × MemCell := (.of .nat x, .of .nat y)
+
+private theorem snapshot (b : Bool) :
+    ∃ f, Nonempty (Kernel.GridLaunchedOrdinary (increment b) two zeros f) ∧
+      readCells f.mem = pair 1 1 := by
+  refine ⟨_, ⟨⟨incFrames b, inc_disjoint b, rfl⟩⟩, ?_⟩
+  unfold readCells
+  rw [Kernel.mergeFrames_mem_written (inc_disjoint b) (idx 0) out 0 ⟨rfl, rfl⟩,
+      Kernel.mergeFrames_mem_written (inc_disjoint b) (idx 1) out 1 ⟨rfl, rfl⟩]
+  cases b <;> rfl
+
+private def serialPair (b : Bool) (order : BlockOrder (.grid two)) :=
+  (runPartition .triv (increment b) order zeros).map fun f => readCells f.mem
+
+private theorem serial_pairs :
+    serialPair true forward = some (pair 1 2) ∧
+    serialPair true reverseOrder = some (pair 2 1) ∧
+    serialPair false forward = some (pair 1 1) ∧
+    serialPair false reverseOrder = some (pair 1 1) := by
+  simp [serialPair, runPartition, forward, reverseOrder, execR_triv, increment_runs,
+    afterIncrement, zeros, readCells, pair, BlockState.writeMemTyped, BlockState.withGridIndex,
+    BlockState.readMemValue, BlockState.readMemTyped, idx_pid]
+
+/-- The merge exists and returns (1,1). Both serial orders run, but neither returns it. -/
+theorem cross_read_no_serial_agreement :
+    (∃ f, Nonempty (Kernel.GridLaunchedOrdinary (increment true) two zeros f) ∧
+      readCells f.mem = pair 1 1) ∧
+    ¬ GridOutput .triv (increment true) (.grid two) zeros readCells (pair 1 1) := by
+  refine ⟨snapshot true, ?_⟩
+  rintro ⟨order, f, run, result⟩
+  have h : serialPair true order = some (pair 1 1) := by simp [serialPair, run, result]
+  rcases two_orders order with rfl | rfl
+  · rw [serial_pairs.1, Option.some.injEq] at h
+    exact absurd (congrArg (fun p => p.2.readAs .nat) h) (by decide)
+  · rw [serial_pairs.2.1, Option.some.injEq] at h
+    exact absurd (congrArg (fun p => p.1.readAs .nat) h) (by decide)
+
+/-- Redirecting each load to its own cell restores agreement in every legal order. -/
+theorem independent_read_serial_agreement :
+    (∃ f, Nonempty (Kernel.GridLaunchedOrdinary (increment false) two zeros f) ∧
+      readCells f.mem = pair 1 1) ∧
+    ∀ order : BlockOrder (.grid two), serialPair false order = some (pair 1 1) := by
+  refine ⟨snapshot false, fun order => ?_⟩
+  rcases two_orders order with rfl | rfl
+  · exact serial_pairs.2.2.1
+  · exact serial_pairs.2.2.2
+
+#axiomsClean cross_read_no_serial_agreement
+#axiomsClean independent_read_serial_agreement
+#print_trust_assumptions cross_read_no_serial_agreement
+#print_trust_assumptions independent_read_serial_agreement
 
 end
 end VeriTile.Tests.GridTiles
