@@ -50,6 +50,27 @@ open VeriTile.Dist.Frontend.TritonExt.Constexpr VeriTile.Dist.Frontend.TritonExt
 open VeriTile.Dist.Frontend.TritonExt.MoeControls VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 open scoped VeriTile.Dist.Frontend.TritonDist
 
+private def matrixSig : CallSignature where
+  pointers := [("p", .i32)]
+  constexpr := ["N"]
+
+-- The fourth column is inactive. Omitting the fallback leaves it undefined.
+/-- error: signed matrix load requires other=0 or a provably all-active mask -/
+#guard_msgs in
+private def paddedWithoutOther (p : RegionName) : ComputeKernel :=
+  let N : Nat := 3
+  with_local_jit_helpers in with_triton_call matrixSig call_args [] in triton {
+    row = tl.arange(0, 2)
+    col = tl.arange(0, 4)
+    off = row[:, None] * N + col[None, :]
+    mr = row < 2
+    mc = col < N
+    mask = mr[:, None] & mc[None, :]
+    counts = tl.load(p + off, mask=mask)
+    totals = tl.sum(counts, axis=1)
+  }
+
+-- The quoted D6 launch omits other too, but all four lanes are active.
 private def tiles : ComputeKernel :=
   tilePrefixTwoByTwo "hist" "id" "m" "start" "stop" "n" "ranks" "tiles" "stage" "acc" 0
 
