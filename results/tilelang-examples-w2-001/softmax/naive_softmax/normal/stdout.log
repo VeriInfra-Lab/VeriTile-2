@@ -1,0 +1,2 @@
+2026-12-20 11:46:08  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `naive_softmax` with `out_idx=[-1]`
+2026-12-20 11:46:09  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `naive_softmax`

@@ -1,0 +1,25 @@
+{
+  "compile_options": {
+    "tl.enable_fast_math": false
+  },
+  "exit_code": 3,
+  "inputs": {
+    "x": {
+      "expected_sha256": "64786958dc86fb19e820a603459bdaa5dc7b94150bbf98d9a3f10e7b89f068c1",
+      "match": true,
+      "sha256": "64786958dc86fb19e820a603459bdaa5dc7b94150bbf98d9a3f10e7b89f068c1"
+    }
+  },
+  "outputs": {},
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "compile_error",
+  "wall_time_s": 3.672
+}

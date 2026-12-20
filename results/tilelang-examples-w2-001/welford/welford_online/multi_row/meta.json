@@ -1,0 +1,31 @@
+{
+  "compile_options": {
+    "tl.enable_fast_math": false
+  },
+  "inputs": {
+    "x": {
+      "expected_sha256": "64786958dc86fb19e820a603459bdaa5dc7b94150bbf98d9a3f10e7b89f068c1",
+      "match": true,
+      "sha256": "64786958dc86fb19e820a603459bdaa5dc7b94150bbf98d9a3f10e7b89f068c1"
+    }
+  },
+  "outputs": {
+    "out/m2.tensor": "26e464ad53c51de9960d602b4ea886f407e5cfa04b0513f72bb9e55ee06d4e98",
+    "out/mean.tensor": "8c0e2f91b07b59a2c53683ee0ee23b5a1de9467f9cb17ef653ad9d457048f13d",
+    "out/var.tensor": "0476f91f0098f7794038d11f325051ddfa5585c7f00f484aa35fdb901a3b51e5",
+    "ref/m2.tensor": "91ec5b5d04aea4dc39071f50b3b1fc85a7cd1897e7ea950528cd27f33128cfa5",
+    "ref/mean.tensor": "8c0e2f91b07b59a2c53683ee0ee23b5a1de9467f9cb17ef653ad9d457048f13d",
+    "ref/var.tensor": "0476f91f0098f7794038d11f325051ddfa5585c7f00f484aa35fdb901a3b51e5"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 4.373
+}

@@ -1,0 +1,2 @@
+2026-12-20 11:46:46  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `direct_logsumexp` with `out_idx=[-1]`
+2026-12-20 11:46:47  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `direct_logsumexp`

@@ -1,0 +1,2 @@
+2026-12-20 11:46:01  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `row_wise_max_inlined` with `out_idx=[-1]`
+2026-12-20 11:46:02  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `row_wise_max_inlined`
