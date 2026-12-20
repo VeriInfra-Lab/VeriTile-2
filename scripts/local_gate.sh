@@ -654,6 +654,7 @@ else
   commands+=("lake build NanoGPTResidual")
   commands+=("lake build NanoGPTEmbedding")
   commands+=("lake build NanoGPTDropout")
+  commands+=("lake build NanoGPTEquivBatch1")
   commands+=("lake build TileScaleAllToAllVdev2DOffset")
   commands+=("lake build TileScaleGroupGemm")
   commands+=("lake build TileScaleAllToAllVdev2DOffsetProof")
