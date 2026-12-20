@@ -1,0 +1,15 @@
+{
+  "batch_id": "tilescale-tir-002",
+  "env_mismatch": [],
+  "finished": "2026-12-20T08:13:53Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "5994b0042f12f6722398b92ae0d4511a0cbe5eda",
+  "started": "2026-12-20T08:13:44Z",
+  "tests": {
+    "one_shot": "ok",
+    "two_shot": "ok",
+    "two_shot_tma_copy": "ok"
+  }
+}
