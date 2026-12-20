@@ -1341,5 +1341,24 @@ name = "EquivMoeReduceAR"
 globs = ["bench.equiv.moe_reduce_ar.+"]
 
 [[lean_lib]]
+name = "TileScaleAllToAllVdev2DOffsetInterNode"
+globs = ["bench.tilelang.moe.all_to_all_vdev_2d_offset_inter_node.+"]
+
+[[lean_lib]]
+name = "EquivMoeVdev2DOffsetInterNode"
+globs = ["bench.equiv.moe_vdev_2d_offset_inter_node.+"]
+
+[[lean_lib]]
+name = "TileLangLogSumExpExample"
+globs = ["bench.tilelang.examples.logsumexp.+"]
+
+[[lean_lib]]
+name = "TileLangWelfordExample"
+globs = ["bench.tilelang.examples.welford.+"]
+
+[[lean_lib]]
+name = "EquivKLExamples"
+globs = ["bench.equiv.examples.+"]
+[[lean_lib]]
 name = "NanoGPTEquivBatch1"
 globs = ["bench.nanogpt.equiv.Batch1", "bench.nanogpt.equiv.Batch1.+", "bench.nanogpt.equiv.Batch1Check"]
