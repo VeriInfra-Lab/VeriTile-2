@@ -335,6 +335,13 @@ absent test status is `not_run`. Markdown renders the null output as `-`.
 
 A polling loop (every 5 minutes while idle) lists open issues with `gpu:request`, applies section 4, swaps the label to `gpu:running`, runs the batch, pushes the bundle to `gpu-results`, comments the commit SHA and swaps the label to `gpu:result` (or `gpu:failed`). `gpurun check-env` refuses to run when a `requires` pin does not match and reports `skipped_env`.
 
+If a run has finished and its result announcement is still pending, post a
+short update on the request within five minutes of run completion. Give the
+UTC finish time, what is holding up publication and who can resolve it. Keep
+`gpu:running` during the hold. This update does not replace the bundle checks
+or the result announcement. Set `gpu:result` only after pushing the bundle and
+posting the result commit and status counts. The failure path is unchanged.
+
 ## 9. Hardware and environments
 
 Hardware (decided on 2026-11-12; the multi-node arrangement ended the same day):
