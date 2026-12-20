@@ -124,6 +124,9 @@ def check(source, fixed):
     hist_loop.iter.keywords = []
     hist_expected += [ast.dump(hist_loop), ast.dump(cs_body[20])]
     assert quote(routing, "histPhase") == hist_expected, "routing histPhase changed"
+    # Initial index setup, then the post-histogram load through its last barrier.
+    assert quote(routing, "prefixTwoByTwo") == [ast.dump(x) for x in cs_body[:17] + cs_body[21:34]], \
+        "routing prefixTwoByTwo changed"
     # Padding 0xffffffff phase = pid (cs_body[5]) + pad loop & barrier (cs_body[35:37]).
     assert quote(routing, "padPhase") == [ast.dump(cs_body[5]), ast.dump(cs_body[35]), ast.dump(cs_body[36])], \
         "routing padPhase changed"
