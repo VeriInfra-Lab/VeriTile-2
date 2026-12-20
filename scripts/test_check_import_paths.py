@@ -9,6 +9,7 @@ import unittest
 
 from unittest import mock
 
+from check_frozen_statements import header_imports
 from check_import_paths import check, main
 
 # The re-review of #706: each of these builds against a staging .olean under Lean 4.29.
@@ -71,6 +72,35 @@ class ImportPaths(unittest.TestCase):
         for variable in ('GIT_GLOB_PATHSPECS', 'GIT_LITERAL_PATHSPECS'):
             with self.subTest(variable=variable), mock.patch.dict(os.environ, {variable: '1'}):
                 self.assertEqual(check(root), (1, [f'{path}:1: VeriTile.«Staging/ZzProbe»']))
+
+
+class SignedSumImports(unittest.TestCase):
+    """Keep the signed scan pass on D1 and MoE counts, off the D3 elaboration path."""
+
+    root = Path(__file__).resolve().parents[1]
+    signed = 'VeriTile.Dist.Frontend.TritonExt.SignedSum'
+
+    def imports(self, module):
+        source = self.root / (module.replace('.', '/') + '.lean')
+        return header_imports(source.read_text()) if source.is_file() else []
+
+    def test_signed_clients_opt_in(self):
+        for client in ('bench.dist.moe.all_to_all_single_2d.Kernels',
+                       'VeriTile.Dist.Frontend.TritonExt.MoeCdiv'):
+            with self.subTest(client=client):
+                self.assertIn(self.signed, self.imports(client))
+
+    def test_d3_has_no_transitive_signed_scan_dependency(self):
+        pending = ['bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.SourceCasesFixed']
+        self.assertTrue(self.imports(pending[0]))
+        seen = set()
+        while pending:
+            module = pending.pop()
+            if module not in seen:
+                seen.add(module)
+                imports = self.imports(module)
+                self.assertNotIn(self.signed, imports, module)
+                pending.extend(imports)
 
 
 if __name__ == '__main__':

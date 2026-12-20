@@ -1,4 +1,5 @@
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+import VeriTile.Dist.Frontend.TritonExt.SignedSum
 
 /-! The pinned MoE GEMMs read a scalar signed int32 tile count from memory.
 Triton's `standard.cdiv` computes `(x + d - 1) // d`. For a positive signed
