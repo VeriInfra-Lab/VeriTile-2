@@ -1,0 +1,23 @@
+{
+  "batch_id": "tilescale-moe-002",
+  "env_mismatch": [],
+  "finished": "2026-12-20T06:42:36Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "26a5ec9a37f30f1107d521c49575174cadafba08",
+  "started": "2026-12-20T06:38:32Z",
+  "tests": {
+    "all_to_all_single_2d/exact": "ok",
+    "all_to_all_single_2d/negative_drop_wait": "ok",
+    "all_to_all_single_2d/negative_wrong_slot": "ok",
+    "all_to_all_single_2d/normal_zero_split": "ok",
+    "all_to_all_vdev_2d_offset/aligned4_normal": "compile_error",
+    "all_to_all_vdev_2d_offset/exact_flat": "compile_error",
+    "all_to_all_vdev_2d_offset/negative_wrong_splits": "compile_error",
+    "moe_reduce_rs/exact": "compile_error",
+    "moe_reduce_rs/negative_drop_peer_wait": "compile_error",
+    "moe_reduce_rs/negative_wrong_expert": "compile_error",
+    "moe_reduce_rs/normal": "compile_error"
+  }
+}

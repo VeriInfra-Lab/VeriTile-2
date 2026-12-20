@@ -1,0 +1,150 @@
+== repeat 0 ==
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-002/harness.py", line 680, in _run_vdev
+    raw_k = mod.all_to_all_vdev_2d_offset_kernel(
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 619, in __call__
+    kernel = self.compile(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 509, in compile
+    prim_func = self.get_tir(*args, **kwargs)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 430, in get_tir
+    tir = self.func(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1198, in __call__
+    return self.get_tir(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1194, in get_tir
+    self.p1_cache[p1_key] = self._build_tir_template(**kwargs)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1164, in _build_tir_template
+    return TirTemplate.from_lazy_style(self.orig_func.__name__, self.orig_func(*args, **kwargs))
+                                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmphxdt2t2r/all_to_all_vdev_2d_offset.py", line 80, in all_to_all_vdev_2d_offset_kernel
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1279, in prim_func
+    return impl(func) if func is not None else impl
+           ^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1243, in impl
+    func_annot = get_type_hints(func)
+                 ^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 883, in get_type_hints
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/python/cpython-3.11.17-linux-x86_64-gnu/lib/python3.11/typing.py", line 395, in _eval_type
+    return t._evaluate(globalns, localns, recursive_guard)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/python/cpython-3.11.17-linux-x86_64-gnu/lib/python3.11/typing.py", line 905, in _evaluate
+    eval(self.__forward_code__, globalns, localns),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<string>", line 1, in <module>
+NameError: name 'max_tokens' is not defined
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/dist.py", line 404, in rank_body
+    run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-002/harness.py", line 755, in run
+    _run_vdev(rank, ranks, inputs, outputs, launch, torch, dist, tilelang_mod, group, topology)
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-002/harness.py", line 693, in _run_vdev
+    raise TileScaleMoECompileError('all_to_all_vdev_2d_offset factory failed') from exc
+gpurun_entry_harness.TileScaleMoECompileError: all_to_all_vdev_2d_offset factory failed
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-002/harness.py", line 680, in _run_vdev
+    raw_k = mod.all_to_all_vdev_2d_offset_kernel(
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 619, in __call__
+    kernel = self.compile(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 509, in compile
+    prim_func = self.get_tir(*args, **kwargs)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 430, in get_tir
+    tir = self.func(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1198, in __call__
+    return self.get_tir(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1194, in get_tir
+    self.p1_cache[p1_key] = self._build_tir_template(**kwargs)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1164, in _build_tir_template
+    return TirTemplate.from_lazy_style(self.orig_func.__name__, self.orig_func(*args, **kwargs))
+                                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmpib99am22/all_to_all_vdev_2d_offset.py", line 80, in all_to_all_vdev_2d_offset_kernel
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1279, in prim_func
+    return impl(func) if func is not None else impl
+           ^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1243, in impl
+    func_annot = get_type_hints(func)
+                 ^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 883, in get_type_hints
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/python/cpython-3.11.17-linux-x86_64-gnu/lib/python3.11/typing.py", line 395, in _eval_type
+    return t._evaluate(globalns, localns, recursive_guard)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/python/cpython-3.11.17-linux-x86_64-gnu/lib/python3.11/typing.py", line 905, in _evaluate
+    eval(self.__forward_code__, globalns, localns),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<string>", line 1, in <module>
+NameError: name 'max_tokens' is not defined
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/dist.py", line 404, in rank_body
+    run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-002/harness.py", line 755, in run
+    _run_vdev(rank, ranks, inputs, outputs, launch, torch, dist, tilelang_mod, group, topology)
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-002/harness.py", line 693, in _run_vdev
+    raise TileScaleMoECompileError('all_to_all_vdev_2d_offset factory failed') from exc
+gpurun_entry_harness.TileScaleMoECompileError: all_to_all_vdev_2d_offset factory failed
+W1220 14:42:36.533000 1009301 torch/distributed/elastic/multiprocessing/api.py:908] Sending process 1009422 closing signal SIGTERM
+E1220 14:42:36.598000 1009301 torch/distributed/elastic/multiprocessing/api.py:882] failed (exitcode: 3) local_rank: 0 (pid: 1009421) of binary: /data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/bin/python
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 940, in <module>
+    main()
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 357, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 936, in main
+    run(args)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 927, in run
+    elastic_launch(
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 156, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 293, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+gpurun FAILED
+------------------------------------------------------------
+Failures:
+  <NO_OTHER_FAILURES>
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-20_14:42:36
+  host      : <host>
+  rank      : 0 (local_rank: 0)
+  exitcode  : 3 (pid: 1009421)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================
