@@ -609,6 +609,7 @@ globs = [
   "tests.lean.equiv.GemmParams",
   "tests.lean.equiv.GemmWarpSpecialized",
   "tests.lean.equiv.Regression",
+  "tests.lean.equiv.V3InterpReferences",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
@@ -815,6 +816,8 @@ globs = [
   "tests.lean.dist.CountMonotoneVacuous",
   "tests.lean.dist.NonWordObservation",
   "tests.lean.dist.FetchAddObservation",
+  "tests.lean.dist.CanonicalRefutations",
+  "tests.lean.Dist.Reduction",
   "tests.lean.dist.ReductionOrderPrototype",
   "tests.lean.dist.StepCommAbstractWriter",
   "tests.lean.dist.StepCommUnreachableStart",
@@ -1060,6 +1063,7 @@ globs = [
   "tests.lean.TileLangParallel",
   "tests.lean.TileLangCopy",
   "tests.lean.TileLangGemm",
+  "tests.lean.TileLangGemmSupportSm90",
   "tests.lean.TileLangReduce",
   "tests.lean.TileLangAtomic",
   "tests.lean.tilelang.A5SignWitnesses",
@@ -1081,6 +1085,8 @@ globs = [
   "tests.lean.dist.Tutorial05PersistentRoles",
   "tests.lean.Dist.Protocol.AtomicAccumulate",
   "tests.lean.GeluFormulaSync",
+  "tests.lean.dist.TopKComparisonControl",
+  "tests.lean.Dist.CrossFrontendPair",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
@@ -1111,6 +1117,10 @@ globs = ["VeriTile.Staging.+"]
 [[lean_exe]]
 name = "veritile-run"
 root = "tests.interp.Main"
+
+[[lean_exe]]
+name = "v3-interp-refs"
+root = "tests.lean.equiv.V3InterpRefsMain"
 
 [[lean_lib]]
 name = "Tutorial02"
@@ -1208,6 +1218,14 @@ name = "NanoGPTResidual"
 globs = ["bench.nanogpt.residual.+"]
 
 [[lean_lib]]
+name = "NanoGPTEmbedding"
+globs = ["bench.nanogpt.embedding.+"]
+
+[[lean_lib]]
+name = "NanoGPTDropout"
+globs = ["bench.nanogpt.dropout.+"]
+
+[[lean_lib]]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
@@ -1277,6 +1295,10 @@ name = "TileScaleDeepEPV1"
 globs = ["bench.tilelang.deepep_v1.+"]
 
 [[lean_lib]]
+name = "DistLitmusGpu"
+globs = ["experiments.interp_gpu.litmus.triton_dist.+"]
+
+[[lean_lib]]
 name = "EquivGemmWarpSpecialized"
 globs = ["bench.equiv.gemm_warp_specialized.+"]
 
@@ -1289,5 +1311,125 @@ name = "TileScaleAllToAllSingle2D"
 globs = ["bench.tilelang.moe.all_to_all_single_2d.+"]
 
 [[lean_lib]]
+name = "TileScaleGroupGemm"
+globs = ["bench.tilelang.moe.allgather_group_gemm.+"]
+
+[[lean_lib]]
+name = "TileScaleGroupGemmProof"
+globs = ["bench.tilelang.moe.allgather_group_gemm_proof.+"]
+
+[[lean_lib]]
+name = "EquivMoeAllgatherGroupGemm"
+globs = ["bench.equiv.moe_allgather_group_gemm.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllSingle2DProof"
+globs = ["bench.tilelang.moe.all_to_all_single_2d_proof.+"]
+
+[[lean_lib]]
+name = "EquivMoeAllToAll"
+globs = ["bench.equiv.moe_all_to_all.+"]
+
+[[lean_lib]]
 name = "EquivNanoGPTFusion"
 globs = ["bench.equiv.nanogpt_fusion.+"]
+
+[[lean_lib]]
+name = "TileLangElementwiseExamples"
+globs = ["bench.tilelang.examples.elementwise.+"]
+
+[[lean_lib]]
+name = "TileLangFamilyExamples"
+globs = ["bench.tilelang.examples.families.+"]
+
+[[lean_lib]]
+name = "TileLangFusedMoE"
+globs = ["bench.tilelang.fusedmoe.+"]
+
+[[lean_lib]]
+name = "TileScaleGemmReduceScatter"
+globs = ["bench.tilelang.overlap.gemm_reducescatter.+"]
+
+[[lean_lib]]
+name = "TileScaleMoeReduceRSProof"
+globs = ["bench.tilelang.moe.moe_reduce_rs_proof.+"]
+
+[[lean_lib]]
+name = "EquivMoeReduceRS"
+globs = ["bench.equiv.moe_reduce_rs.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllVdev2DOffsetProof"
+globs = ["bench.tilelang.moe.all_to_all_vdev_2d_offset_proof.+"]
+
+[[lean_lib]]
+name = "EquivMoeVdev2DOffset"
+globs = ["bench.equiv.moe_vdev_2d_offset.+"]
+
+[[lean_lib]]
+name = "EquivCrossFrontendGemmSoftmax"
+globs = ["bench.equiv.cross_frontend_gemm_softmax.+"]
+
+[[lean_lib]]
+name = "TileScaleAllGatherGemm"
+globs = ["bench.tilelang.overlap.allgather_gemm.+"]
+
+[[lean_lib]]
+name = "TileScaleGemmReduceScatterProof"
+globs = ["bench.tilelang.overlap.gemm_reducescatter_proof.+"]
+
+[[lean_lib]]
+name = "TileLangRowReductions"
+globs = ["bench.tilelang.examples.reduce.+"]
+
+[[lean_lib]]
+name = "TileLangSoftmaxExamples"
+globs = ["bench.tilelang.examples.softmax.+"]
+
+[[lean_lib]]
+name = "TileScaleAllGatherGemmProof"
+globs = ["bench.tilelang.overlap.allgather_gemm_proof.+"]
+
+[[lean_lib]]
+name = "TileScaleMoeReduceAR"
+globs = ["bench.tilelang.moe.moe_reduce_ar.+"]
+
+[[lean_lib]]
+name = "EquivMoeReduceAR"
+globs = ["bench.equiv.moe_reduce_ar.+"]
+
+[[lean_lib]]
+name = "TileScaleAllToAllVdev2DOffsetInterNode"
+globs = ["bench.tilelang.moe.all_to_all_vdev_2d_offset_inter_node.+"]
+
+[[lean_lib]]
+name = "EquivMoeVdev2DOffsetInterNode"
+globs = ["bench.equiv.moe_vdev_2d_offset_inter_node.+"]
+
+[[lean_lib]]
+name = "TileLangLogSumExpExample"
+globs = ["bench.tilelang.examples.logsumexp.+"]
+
+[[lean_lib]]
+name = "TileLangWelfordExample"
+globs = ["bench.tilelang.examples.welford.+"]
+
+[[lean_lib]]
+name = "EquivKLExamples"
+globs = ["bench.equiv.examples.+"]
+
+[[lean_lib]]
+name = "EquivOverlap"
+globs = ["bench.equiv.overlap.+"]
+
+[[lean_lib]]
+name = "NanoGPTEquivBatch2"
+globs = [
+  "bench.nanogpt.equiv.Batch2",
+  "bench.nanogpt.equiv.Batch2.+",
+  "bench.nanogpt.equiv.Batch2Check",
+]
+
+[[lean_lib]]
+name = "NanoGPTEquivBatch1"
+globs = ["bench.nanogpt.equiv.Batch1", "bench.nanogpt.equiv.Batch1.+", "bench.nanogpt.equiv.Batch1Check"]

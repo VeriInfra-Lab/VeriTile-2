@@ -43,11 +43,11 @@ private theorem eval_contract {bm bn bk} (s : BlockState)
     (hx : s.regs .fp16 [bm,bk] "a" = some x) (hy : s.regs .fp16 [bn,bk] "b" = some y)
     (hc : s.regs .real [bm,bn] "accumulator" = some acc) :
     evalOp (contractOp bm bn bk) s = some (accumulated x y acc) := by
-  refine (evalOp.eq_92 s .fp16 .fp16 .real [] bm bk bn
+  refine (evalOp.eq_94 s .fp16 .fp16 .real [] bm bk bn
     (.ref .fp16 [bm,bk] "a")
     (.remap [bk,bn] (fun i => (i.2.1,i.1,PUnit.unit)) (.ref .fp16 [bn,bk] "b"))
     (.ref .real [bm,bn] "accumulator") {}).trans ?_
-  erw [evalOp.eq_99, evalOp.eq_9, evalOp.eq_9, evalOp.eq_9, hx,hy,hc]
+  erw [evalOp.eq_103, evalOp.eq_9, evalOp.eq_9, evalOp.eq_9, hx,hy,hc]
   rfl
 
 /-- One actual S3 accumulator update on an arbitrary output lane. The inputs
@@ -789,7 +789,8 @@ theorem descriptor_setup (cta : Cta) (σ : DistState)
 
 def countStmt : Stmt :=
   let bk := Op.castNatToInt (.constNat p.bk)
-  .assign .int [] "k_tiles" (.truncDiv .nil (.add .int .nil (intReg "K") (.sub .int .nil bk (.constInt 1))) bk)
+  .assign .int [] "k_tiles" (.truncDiv .nil (.add .int .nil (intReg "K") (.sub .int .nil bk (.constInt 1)))
+    (.intRequire (.ne .int .nil bk (.constInt 0)) bk))
 
 theorem source_count (ready comm : RegionName) (rank world group sms value localSize : Nat)
     (fits : sms < 2^31) :
@@ -810,7 +811,12 @@ theorem count_run (s : BlockState) (kreg : s.regs .int [] "K" = some (Tile.scala
       some (Tile.scalar (dtype := .int) ((p.k:Int)+((p.bk:Int)-1))) := by
     rw [evalOp_add,evalOp_sub]; unfold intReg
     erw [evalOp_ref,kreg,ev,evalOp]; rfl
-  rw [eval_truncDiv_of_eq _ _ _ s _ _ num ev]
+  -- The ported divisor check on BK passes because BK is positive.
+  have evq : evalOp (.intRequire (.ne .int .nil bk (.constInt 0)) bk) s = some (Tile.scalar (p.bk:Int)) := by
+    have hne : p.bk ≠ 0 := by omega
+    simp [-Tile.scalar_eta, evalOp, ev, ComparableDType.ne, TileShape.allIndices, Tile.scalar, Tile.cop,
+      Broadcast.leftIndex, Broadcast.rightIndex, hne]
+  rw [eval_truncDiv_of_eq _ _ _ s _ _ num evq]
   apply congrArg some; ext i
   change ((p.k:Int)+((p.bk:Int)-1)).tdiv p.bk = _
   rw [Int.ofNat_tdiv,Int.ofNat_sub (by omega : 1 ≤ p.k+p.bk),Int.natCast_add]; congr 1; omega

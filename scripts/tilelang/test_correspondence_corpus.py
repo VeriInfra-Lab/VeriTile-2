@@ -33,11 +33,17 @@ class Corpus(unittest.TestCase):
                   corpus.TABLE.read_text(encoding="utf-8"), corpus.quotes.OUTPUT.read_bytes())
         files = dict(corpus.client_sources())
         corpus.check(*inputs, files.items())
-        for client in corpus.COPIES:
-            path, _ = client.split("::")
-            changed = files[path].replace("num_stages = 2;", "num_stages = 3;", 1)
+        for client, root_idx in corpus.COPIES.items():
+            path, def_name = client.split("::")
+            if root_idx == 9:
+                changed = files[path].replace("num_stages = 2;", "num_stages = 3;", 1)
+            else:
+                marker = f"def {def_name} : Program"
+                pos = files[path].index(marker)
+                swz = files[path].index("T.use_swizzle(10);", pos)
+                changed = files[path][:swz] + "T.use_swizzle(8);" + files[path][swz + len("T.use_swizzle(10);"):]
             self.assertNotEqual(changed, files[path])
-            with self.subTest(client), self.assertRaisesRegex(ValueError, "pinned root 9"):
+            with self.subTest(client), self.assertRaisesRegex(ValueError, f"pinned root {root_idx}"):
                 corpus.check(*inputs, {**files, path: changed}.items())
         files["extra.lean"] = files["tests/lean/TileLangSync.lean"]
         with self.assertRaisesRegex(ValueError, "unregistered copy"):

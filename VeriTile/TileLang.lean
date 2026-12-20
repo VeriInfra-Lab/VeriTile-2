@@ -14,6 +14,7 @@ import VeriTile.TileLang.DSL.Lower
 import VeriTile.TileLang.DSL.Params
 import VeriTile.TileLang.DSL.Alloc
 import VeriTile.TileLang.DSL.Expr
+import VeriTile.TileLang.DSL.RegionName
 import VeriTile.TileLang.DSL.Loops
 import VeriTile.TileLang.DSL.TileOps
 import VeriTile.TileLang.DSL.Sync
@@ -27,6 +28,7 @@ import VeriTile.TileLang.Ops.Cells
 import VeriTile.TileLang.Ops.Copy
 import VeriTile.TileLang.Ops.Gemm
 import VeriTile.TileLang.Ops.GemmSupportConservative
+import VeriTile.TileLang.Ops.GemmSupportSm90
 import VeriTile.TileLang.Ops.Write
 import VeriTile.TileLang.Ops.Reduce
 import VeriTile.TileLang.Ops.Atomic
