@@ -145,6 +145,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/litmus/triton_dist/test_litmus.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-k23-barrier-exit-acquire-001 -p test_*.py")
