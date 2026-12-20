@@ -1359,3 +1359,7 @@ globs = ["bench.tilelang.examples.welford.+"]
 [[lean_lib]]
 name = "EquivKLExamples"
 globs = ["bench.equiv.examples.+"]
+
+[[lean_lib]]
+name = "EquivOverlap"
+globs = ["bench.equiv.overlap.+"]
