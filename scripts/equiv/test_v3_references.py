@@ -5,8 +5,10 @@ import contextlib
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -28,6 +30,17 @@ import test_v3_judge as tv3  # noqa: E402
 import v3_batches as batches  # noqa: E402
 import v3_judge as judge  # noqa: E402
 import v3_references as v3r  # noqa: E402
+
+
+def _lean_binary_smoke_skip_reason() -> str | None:
+    """Return a skip reason for the compiled `v3-interp-refs` smoke test, or None to run it."""
+    if os.environ.get('VERITILE_NO_LEAN') == '1':
+        return '--no-lean mode: stub-binary tests only (ignores any seed v3-interp-refs binary)'
+    if os.environ.get('VERITILE_REQUIRE_LEAN_BIN') == '1':
+        return None
+    if not v3r.DEFAULT_LEAN_BIN.is_file():
+        return 'v3-interp-refs binary not built (--no-lean mode)'
+    return None
 
 
 def _fp32_tensor(shape: tuple[int, ...], values: list[float]) -> Tensor:
@@ -310,9 +323,15 @@ class LeanDriverAndJudgeTests(unittest.TestCase):
                     v3r.main([])
             self.assertEqual(ctx.exception.code, 2)
 
-    @unittest.skipUnless(v3r.DEFAULT_LEAN_BIN.is_file(), 'v3-interp-refs binary not built (--no-lean mode)')
     def test_real_lean_binary_smoke_all_three_pairs(self):
         """Exercise the compiled Lean `v3-interp-refs` binary on small inputs for V3.1, V3.7, and V3.8."""
+        skip_reason = _lean_binary_smoke_skip_reason()
+        if skip_reason is not None:
+            self.skipTest(skip_reason)
+        self.assertTrue(
+            v3r.DEFAULT_LEAN_BIN.is_file(),
+            f'VERITILE_REQUIRE_LEAN_BIN=1 requires {v3r.DEFAULT_LEAN_BIN} to exist',
+        )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             in_dir = root / 'in'
@@ -399,6 +418,64 @@ class LeanDriverAndJudgeTests(unittest.TestCase):
             for r in range(4):
                 t = tensorfile.read(out_dir / f'v38_r{r}.tensor', res['digests'][f'v38_r{r}.tensor'])
                 self.assertEqual(t.sha256(), py38[r].sha256())
+
+    def test_no_lean_ignores_stale_seed_binary_and_require_lean_enforces_binary(self):
+        """#2384: --no-lean (VERITILE_NO_LEAN=1) ignores a stale/broken binary; Lean path requires a working binary."""
+        with tempfile.TemporaryDirectory() as tmp:
+            stale_bin = Path(tmp) / 'v3-interp-refs'
+            stale_bin.write_text('#!/usr/bin/env bash\necho "stale broken seed binary" >&2\nexit 99\n', encoding='utf-8')
+            stale_bin.chmod(stale_bin.stat().st_mode | stat.S_IXUSR)
+            missing_bin = Path(tmp) / 'missing-v3-interp-refs'
+
+            with patch.object(v3r, 'DEFAULT_LEAN_BIN', stale_bin):
+                with patch.dict(os.environ, {'VERITILE_NO_LEAN': '1'}, clear=False):
+                    self.assertIsNotNone(_lean_binary_smoke_skip_reason())
+                    with self.assertRaises(unittest.SkipTest):
+                        self.test_real_lean_binary_smoke_all_three_pairs()
+
+                with patch.dict(
+                    os.environ,
+                    {'VERITILE_NO_LEAN': '0', 'VERITILE_REQUIRE_LEAN_BIN': '1'},
+                    clear=False,
+                ):
+                    self.assertIsNone(_lean_binary_smoke_skip_reason())
+                    with self.assertRaises(AssertionError):
+                        self.test_real_lean_binary_smoke_all_three_pairs()
+
+            with patch.object(v3r, 'DEFAULT_LEAN_BIN', missing_bin):
+                with patch.dict(
+                    os.environ,
+                    {'VERITILE_NO_LEAN': '0', 'VERITILE_REQUIRE_LEAN_BIN': '1'},
+                    clear=False,
+                ):
+                    self.assertIsNone(_lean_binary_smoke_skip_reason())
+                    with self.assertRaises(AssertionError):
+                        self.test_real_lean_binary_smoke_all_three_pairs()
+
+    def test_local_gate_orders_equiv_tests_after_v3_interp_refs_build(self):
+        """#2384: local_gate.sh runs scripts/equiv tests after building v3-interp-refs (Lean) and includes them in --no-lean."""
+        equiv_cmd = 'python3 -B -m unittest discover -s scripts/equiv -p test_*.py'
+        build_cmd = 'lake build tests.lean.equiv.V3InterpReferences v3-interp-refs'
+
+        no_lean_list = subprocess.run(
+            ['bash', str(REPO_ROOT / 'scripts/local_gate.sh'), '--list', '--no-lean'],
+            cwd=str(REPO_ROOT),
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout.splitlines()
+        self.assertIn(equiv_cmd, no_lean_list)
+
+        lean_list = subprocess.run(
+            ['bash', str(REPO_ROOT / 'scripts/local_gate.sh'), '--list'],
+            cwd=str(REPO_ROOT),
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout.splitlines()
+        self.assertIn(build_cmd, lean_list)
+        self.assertIn(equiv_cmd, lean_list)
+        self.assertGreater(lean_list.index(equiv_cmd), lean_list.index(build_cmd))
 
 
 if __name__ == '__main__':
