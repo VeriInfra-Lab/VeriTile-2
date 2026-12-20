@@ -99,12 +99,12 @@ execution or connect a fold to `mergeFrames`.
 
 ## Signed surface
 
-[Statement keys](dist/FrozenStatements.tsv) at `05ef67588`. The scope here is
-the transitive statement dependency on `Kernel.GridLaunchedOrdinary`.
-A read-only walk of all 436 elaborated statement roots found these five
-users. It follows types, definition bodies and inductive constructors,
-excluding theorem proof bodies. It does not classify independent schedule
-arguments in those bodies.
+The census covers transitive dependencies on `Kernel.GridLaunchedOrdinary`
+and [`Kernel.ProgramRun`](../VeriTile/Triton/Concurrency/Atomic.lean) in all
+436 elaborated [statement roots](dist/FrozenStatements.tsv) at `05ef67588`.
+It follows types, definition bodies and inductive constructors, excluding
+theorem proof bodies. The five ordinary-grid users are listed below.
+Lines 145 and 146 use `ProgramRun`, so line 146 belongs to both groups.
 
 | Line | Declaration | Effect of a stronger witness |
 | --- | --- | --- |
@@ -117,7 +117,17 @@ arguments in those bodies.
 K7 reads a scatter index to compute an output address. An arbitrary memory
 can collapse distinct outputs onto one address, so an all-memory bound may
 lose disjointness. Preserve the input-relative invariant instead.
-Line 145 uses the atomic relation and line 204 is per program.
+
+On line 145, [Embedding.backward_correct](../bench/nanogpt/embedding/triton/Backward.lean)
+starts each `ProgramRun` from the shared initial state with its own grid index
+(`s.withGridIndex i`). It sums atomic additions over any trace satisfying
+`sched.Perm (allEvents runs)`. The premise `hRegs` separates the input reads
+(`idx`, `doutR`) from the atomic destinations (`dwte`, `dwpe`). Those updates
+cannot overwrite another program's inputs. Extending the trace-sum result
+to serial execution would still require a proof that replay preserves
+those reads.
+
+Line 204 is per program.
 `Kernel.LaunchCorrect` itself has no frozen root in this census.
 The existing [definition keys](dist/FrozenDefinitions.tsv) for
 `ExecFrame`, `GridFrames`, `GridLaunchedOrdinary`, its constructor,
