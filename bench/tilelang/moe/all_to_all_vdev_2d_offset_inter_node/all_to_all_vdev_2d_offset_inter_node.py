@@ -44,7 +44,7 @@ Also includes two pure-TileLang local helper kernels (`local_prefix_scan`, `loca
 quoted verbatim in `Kernels.lean` with `Program.accepted = true` and `fastMath = some false`,
 plus a dependency-free pure-Python simulation reference and concrete 2-node x 2-rank fixture.
 """
-from __future__ import annotations
+# Eager annotations required for TileScale @T.prim_func T.Tensor parameter resolution (no PEP 563).
 
 try:
     import tilelang
