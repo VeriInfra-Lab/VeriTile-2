@@ -11,9 +11,10 @@ Proves frozen V2.1 `VeriTile.Equiv.CrossFrontendEquiv` on the shared `AlgKernel`
 `BlockState` base for the two K-L.3 row-reduction pairs (including their optimization
 variants) between the unmodified Triton kernels under `bench/examples/{RowWiseSum,RowWiseMax}/`
 (projected via public `tritonProjection`) and the unmodified quoted TileLang `Program`s
-under `bench/tilelang/examples/reduce/` (driven directly from their quoted AST via
-`Reduce.runCTA` → `direction`, `MatchesForm` (`Program.bind`), and signed A5.5
-`reduceContract`):
+under `bench/tilelang/examples/reduce/` (evaluated via the pin-guarded `Reduce.runCTA`
+model, which accepts only the pinned `specialized` / `MatchesForm` bound form via
+`Program.bind` and signed A5.5 `reduceContract`, rejecting any unpinned quotation with
+`none`):
 
 1. **RowWiseSum:**
    - `(RowWiseSum.rowWiseSumIO N B).kernel` ≡ `rowWiseSumKernel` (`rowWiseSum_crossFrontend_equiv`)
@@ -43,7 +44,7 @@ noncomputable section
 set_option maxRecDepth 32768
 set_option maxHeartbeats 4000000
 
-/-! ## Section 1: AST-Driven TileLang Row-Reduction Frontend & Memory Bridge -/
+/-! ## Section 1: Pin-Guarded TileLang Row-Reduction Frontend & Memory Bridge -/
 
 /-- Lift a `BlockState` (`.real` channel) into a rank-0 `DistState` for TileLang
 row reductions. Global `"X"` holds `.fp32` values from `"x"`; `"Out"` holds the
@@ -80,8 +81,9 @@ private theorem liftReduceDist_out (s : BlockState) (o : Nat) :
     (liftReduceDist s).cell (output o) = .of .nat 0 := by
   simp [liftReduceDist, output, show (⟨"Out"⟩ : RegionName) ≠ ⟨"X"⟩ by decide]
 
-/-- AST-driven single-CTA TileLang row-reduction frontend: runs `Reduce.runCTA p M N B`
-at CTA `i = s.pids 0` directly on the quoted `Program` `p`. -/
+/-- Pin-guarded single-CTA TileLang row-reduction frontend: delegates to the landed
+`Reduce.runCTA p M N B` model at CTA `i = s.pids 0`, accepting only the pinned
+`specialized` (`MatchesForm`) bound form and rejecting any unpinned quotation with `none`. -/
 def tilelangReduceFrontend (M N B : Nat) : FrontendSemantics Program where
   inputs _ := [⟨"x"⟩]
   outputs _ := [⟨"y"⟩]
@@ -255,10 +257,10 @@ private theorem rev_ne_inlined : rowWiseSumReversedKernel ≠ rowWiseMaxInlinedK
   have := congrArg (fun p : Program => match p.definition with | .direct f => f.name | _ => .anonymous) h
   simp [rowWiseSumReversedKernel, rowWiseMaxInlinedKernel] at this
 
-/-- Non-vacuous AST-driven `Projection` for all four K-L.3 TileLang row-reduction kernels
+/-- Non-vacuous pin-guarded `Projection` for all four K-L.3 TileLang row-reduction kernels
 (`rowWiseSumKernel`, `rowWiseSumReversedKernel`, `rowWiseMaxKernel`, `rowWiseMaxInlinedKernel`).
 Adequacy is proved against `row_wise_sum`, `row_wise_sum_reversed`, `row_wise_max`, and
-`row_wise_max_inlined` (real `Reduce.runCTA` + signed A5.5 `reduceContract`) for every
+`row_wise_max_inlined` (pin-guarded `Reduce.runCTA` + signed A5.5 `reduceContract`) for every
 `RoundingModel R` and every `BlockState s`. -/
 def tilelangReduceProjection (M N B : Nat) (hB : 0 < B) (hM : M ≤ 2 ^ 31)
     (hBN : B ≤ N) (hN : N < 2 ^ 31) :
@@ -396,15 +398,18 @@ theorem triton_rowWiseSum_execR (N B : Nat) (s : BlockState) :
     TileShape.insertAxisIndex]
   rfl
 
-theorem triton_rowWiseSumReversed_execR (N B : Nat) (s : BlockState) :
+theorem triton_rowWiseSumReversed_execR (N B : Nat) (hB : 0 < B) (s : BlockState) :
     ∃ f, execR .triv (VeriTile.Bench.Examples.RowWiseSum.reversedIO N B).kernel.toAlgKernel s = some f ∧
       f.mem = fun r o =>
         if r = ⟨"y"⟩ ∧ o = s.pids 0 then
           MemCell.real (tileSum (fun j : Fin B => s.readMem ⟨"x"⟩ (s.pids 0 * N + j.val)))
         else s.mem r o := by
   rw [execR_triv]
+  -- The ported core rejects `blockSize - 1` at `B = 0`, so the run needs `0 < B`.
+  have hB1 : 1 ≤ B := hB
+  have hle : ∀ a : Fin B, a.val ≤ B - 1 := fun a => by omega
   let xs : Fin B → ℝ := fun j => s.readMem ⟨"x"⟩ (s.pid * N + j.val)
-  obtain ⟨f, hf, hval, hfr⟩ := VeriTile.Bench.Examples.RowWiseSum.reversed_region_run N B s xs (fun _ => rfl)
+  obtain ⟨f, hf, hval, hfr⟩ := VeriTile.Bench.Examples.RowWiseSum.reversed_region_run N B hB s xs (fun _ => rfl)
   refine ⟨f, hf, ?_⟩
   funext r o
   by_cases h : r = ⟨"y"⟩ ∧ o = s.pids 0
@@ -421,7 +426,7 @@ theorem triton_rowWiseSumReversed_execR (N B : Nat) (s : BlockState) :
         ComputeDType.eraseDType, exec, stepStmts, stepStmt, evalOp.eq_def,
         Tile.bop, NumericDType.add, NumericDType.mul, NumericDType.sub,
         Tile.reduceSum, Tile.reduceSumDrop, TileShape.axisDim, TileShape.eraseAxis,
-        TileShape.insertAxisIndex] at hf'
+        TileShape.insertAxisIndex, hB1, hle] at hf'
       subst hf'
       simpa [BlockState.writeMem_readMem, tileSum, xs, BlockState.pid_eq] using hv
     have hf' := hf
@@ -431,7 +436,7 @@ theorem triton_rowWiseSumReversed_execR (N B : Nat) (s : BlockState) :
       ComputeDType.eraseDType, exec, stepStmts, stepStmt, evalOp.eq_def,
       Tile.bop, NumericDType.add, NumericDType.mul, NumericDType.sub,
       Tile.reduceSum, Tile.reduceSumDrop, TileShape.axisDim, TileShape.eraseAxis,
-      TileShape.insertAxisIndex] at hf'
+      TileShape.insertAxisIndex, hB1, hle] at hf'
     subst hf'
     simp [BlockState.writeMem_mem]
     exact congrArg MemCell.real hsum
@@ -538,7 +543,7 @@ theorem rowWiseSumReversed_crossFrontend_equiv (M N B : Nat) (hB : 0 < B) (hM : 
     (hBN : B ≤ N) (hN : N < 2 ^ 31) (s : BlockState) (hpid : s.pids 0 < M) :
     CrossFrontendEquiv tritonProjection (tilelangReduceProjection M N B hB hM hBN hN)
       (VeriTile.Bench.Examples.RowWiseSum.reversedIO N B).kernel rowWiseSumReversedKernel .triv s := by
-  obtain ⟨fT, hfT, hfT_mem⟩ := triton_rowWiseSumReversed_execR N B s
+  obtain ⟨fT, hfT, hfT_mem⟩ := triton_rowWiseSumReversed_execR N B hB s
   obtain ⟨fL, hfL, hfL_mem⟩ := tilelangRowSumAlg_execR_inBounds .triv M N B s hpid
   exact reduce_crossFrontend_mk hB hM hBN hN (triton_rowWiseSumReversed_lower N B)
     (by simp [tilelangReduceProjection])
