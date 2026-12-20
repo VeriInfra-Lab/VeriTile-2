@@ -1,0 +1,271 @@
+{
+  "distinct": {
+    "rank0/dst": {
+      "006f84f27b08105b3db1f9c12f038fc49ef1fd8cfe69e57e44560c949a245431": 5
+    },
+    "rank0/status": {
+      "c690cf593a09c0c9c1076d0449f99ac6b2fa0ec2fb6d768502557e89a31e5ab2": 5
+    },
+    "rank1/dst": {
+      "b083c81f9b7b3972b754aa204976dbc991a9abed84a7b2a7387252da79307c7a": 5
+    },
+    "rank1/status": {
+      "6f8c35ad0d1edd968c48d6ed22ffed2b44208552d0ff606d4705f2c41b517f97": 5
+    }
+  },
+  "inputs": {
+    "src": {
+      "expected_sha256": "f5402ba5939780169fec5a342dc3c20f49c0870d85cb1f8ed2d60e01a71f7548",
+      "match": true,
+      "sha256": "f5402ba5939780169fec5a342dc3c20f49c0870d85cb1f8ed2d60e01a71f7548"
+    }
+  },
+  "launcher": "triton-dist",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": [
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ],
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ],
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ],
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ],
+      [
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        },
+        {
+          "bitmap": 1,
+          "names": [
+            "P2P"
+          ],
+          "reach": [
+            [
+              15
+            ],
+            [
+              15
+            ]
+          ]
+        }
+      ]
+    ]
+  },
+  "ranks": 2,
+  "repeats": 5,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/dst": "006f84f27b08105b3db1f9c12f038fc49ef1fd8cfe69e57e44560c949a245431",
+        "rank0/status": "c690cf593a09c0c9c1076d0449f99ac6b2fa0ec2fb6d768502557e89a31e5ab2",
+        "rank1/dst": "b083c81f9b7b3972b754aa204976dbc991a9abed84a7b2a7387252da79307c7a",
+        "rank1/status": "6f8c35ad0d1edd968c48d6ed22ffed2b44208552d0ff606d4705f2c41b517f97"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 19.752
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/dst": "006f84f27b08105b3db1f9c12f038fc49ef1fd8cfe69e57e44560c949a245431",
+        "rank0/status": "c690cf593a09c0c9c1076d0449f99ac6b2fa0ec2fb6d768502557e89a31e5ab2",
+        "rank1/dst": "b083c81f9b7b3972b754aa204976dbc991a9abed84a7b2a7387252da79307c7a",
+        "rank1/status": "6f8c35ad0d1edd968c48d6ed22ffed2b44208552d0ff606d4705f2c41b517f97"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 14.494
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/dst": "006f84f27b08105b3db1f9c12f038fc49ef1fd8cfe69e57e44560c949a245431",
+        "rank0/status": "c690cf593a09c0c9c1076d0449f99ac6b2fa0ec2fb6d768502557e89a31e5ab2",
+        "rank1/dst": "b083c81f9b7b3972b754aa204976dbc991a9abed84a7b2a7387252da79307c7a",
+        "rank1/status": "6f8c35ad0d1edd968c48d6ed22ffed2b44208552d0ff606d4705f2c41b517f97"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 15.095
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/dst": "006f84f27b08105b3db1f9c12f038fc49ef1fd8cfe69e57e44560c949a245431",
+        "rank0/status": "c690cf593a09c0c9c1076d0449f99ac6b2fa0ec2fb6d768502557e89a31e5ab2",
+        "rank1/dst": "b083c81f9b7b3972b754aa204976dbc991a9abed84a7b2a7387252da79307c7a",
+        "rank1/status": "6f8c35ad0d1edd968c48d6ed22ffed2b44208552d0ff606d4705f2c41b517f97"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 14.895
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/dst": "006f84f27b08105b3db1f9c12f038fc49ef1fd8cfe69e57e44560c949a245431",
+        "rank0/status": "c690cf593a09c0c9c1076d0449f99ac6b2fa0ec2fb6d768502557e89a31e5ab2",
+        "rank1/dst": "b083c81f9b7b3972b754aa204976dbc991a9abed84a7b2a7387252da79307c7a",
+        "rank1/status": "6f8c35ad0d1edd968c48d6ed22ffed2b44208552d0ff606d4705f2c41b517f97"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 15.145
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 79.381
+}
