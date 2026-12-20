@@ -1,0 +1,87 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-tir-002",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "nodes": 1,
+    "gpus": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 300,
+  "tests": [
+    {
+      "id": "linear_dx",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "linear_dx",
+        "suite": "tilelang-bwd"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    },
+    {
+      "id": "linear_dw",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "linear_dw",
+        "suite": "tilelang-bwd"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    },
+    {
+      "id": "linear_db",
+      "frontend": "tilelang",
+      "entry": "scripts/tilelang/check_dl74.py::run",
+      "launch": {
+        "env": "tilelang",
+        "case": "linear_db",
+        "suite": "tilelang-bwd"
+      },
+      "inputs": [],
+      "reference": {
+        "kind": "none"
+      },
+      "outputs": [
+        {
+          "name": "tir",
+          "dtype": "uint8",
+          "shape": [
+            16384
+          ],
+          "sentinel": "0xad"
+        }
+      ]
+    }
+  ]
+}

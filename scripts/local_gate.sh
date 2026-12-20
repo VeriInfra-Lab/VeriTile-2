@@ -196,6 +196,9 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-triton-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-agree-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-triton-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-agree-001 -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -449,6 +452,7 @@ else
              "lake build tests.lean.dist.StepCommDelivery"
              "lake build tests.lean.dist.StepCommSim"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.dist.CanonicalRefutations tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
+             "lake build tests.lean.Dist.Reduction"
              "lake build tests.lean.dist.ReductionOrderPrototype"
              "lake build tests.lean.Dist.Protocol.AtomicAccumulate"
              "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments tests.lean.equiv.CrossFrontend tests.lean.equiv.GridTiles"
@@ -676,6 +680,8 @@ else
   commands+=("lake build TileLangWelfordExample")
   commands+=("lake build TileScaleGemmReduceScatterProof")
   commands+=("lake build EquivOverlap")
+  commands+=("lake build NanoGPTEquivBatch2")
+  commands+=("lake build tests.lean.Dist.CrossFrontendPair")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do

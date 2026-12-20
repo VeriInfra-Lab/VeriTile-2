@@ -33,13 +33,13 @@ def emit(root, key, record):
 
 
 class Correspondence(unittest.TestCase):
-    def test_both_requests(self):
+    def test_requests(self):
         check.check_sources()
-        for env in check.PINS:
-            with self.subTest(env=env), tempfile.TemporaryDirectory() as tmp:
+        for suite, (env, _) in check.REQUESTS.items():
+            with self.subTest(suite=suite), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                expected = check.load_expected(env)
-                req = check.request(env)
+                expected = check.load_expected(suite)
+                req = check.request(suite)
                 for test in req["tests"]:
                     self.assertTrue(callable(load_entry(test["entry"], check.ROOT)))
                     key = test["id"]
@@ -50,16 +50,16 @@ class Correspondence(unittest.TestCase):
                 write(root / "manifest.json", dict(batch_id=req["batch_id"], mode="compare", protocol=1,
                       request_commit=COMMIT, tests=dict.fromkeys(expected, "ok"),
                       env_mismatch=[], limits_exceeded=[]))
-                check.judge(env, root, COMMIT)
+                check.judge(suite, root, COMMIT)
                 with self.assertRaises(ValueError):
-                    check.judge(env, root, "2" * 40)
+                    check.judge(suite, root, "2" * 40)
                 key = next(iter(expected))
                 meta = root / key / "meta.json"
                 missing = json.loads(meta.read_text())
                 del missing["platform"]
                 write(meta, missing)
                 with self.assertRaisesRegex(ValueError, "platform"):
-                    check.judge(env, root, COMMIT)
+                    check.judge(suite, root, COMMIT)
                 emit(root, key, expected[key])
                 for key, record in expected.items():
                     # Recompute the tensor digest. The comparison must fail on content.
@@ -71,6 +71,12 @@ class Correspondence(unittest.TestCase):
                         bad["structure"]["scopes"]["A_local"] = "shared.dyn"
                     elif key == "linear_ss":
                         next(e for e in events if e[0] == "gemm")[-1] = 64
+                    elif key == "linear_dx":
+                        next(e for e in events if e[0] == "gemm")[5] = 1  # transpose W
+                    elif key == "linear_dw":
+                        next(e for e in events if e[0] == "gemm")[4] = 0  # omit transpose of dY
+                    elif key == "linear_db":
+                        next(e for e in events if e[0] == "reduce")[-1] = 1  # reset at each tile
                     elif env == "tilelang":
                         next(e for e in events if e[0] == "gemm")[5] = 0
                     elif key.endswith("tma_copy"):
@@ -81,11 +87,11 @@ class Correspondence(unittest.TestCase):
                         events[0][-1] = 1  # MIN in place of ADD
                     emit(root, key, bad)
                     with self.assertRaisesRegex(ValueError, key):
-                        check.judge(env, root, COMMIT)
+                        check.judge(suite, root, COMMIT)
                     emit(root, key, record)
-                check.judge(env, root, COMMIT)
+                check.judge(suite, root, COMMIT)
 
-    def test_tile_scale_abi(self):
+    def test_tileop_abi(self):
         # Exercise the uninstalled pin's argument layout, including both region forms.
         class Call:
             def __init__(self, name, *args):
@@ -115,6 +121,13 @@ class Correspondence(unittest.TestCase):
         self.assertEqual(check.observe(prim, tir), want)
         prim.body[1] = Call("tl.tileop.multimem", src, acc, 0, 2)
         self.assertNotEqual(check.observe(prim, tir), want)
+
+        frag = Call("tl.region", Region("dY_shared_frag", "local.fragment"))
+        bias = Call("tl.region", Region("db_local", "local.fragment"))
+        for axis, clear in [(0, 0), (1, 0), (0, 1)]:
+            prim.body = [Call("tl.tileop.reduce", frag, bias, Node(value="sum"), axis, clear)]
+            self.assertEqual(check.observe(prim, tir)["events"],
+                             [["reduce", "dY_shared_frag", "db_local", "sum", axis, clear]])
 
     def test_oversized(self):
         with self.assertRaises(ValueError):
