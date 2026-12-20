@@ -496,7 +496,7 @@ class TileScaleMoE004Tests(unittest.TestCase):
         loaded_ts = run.load_batch(HERE)
         self.assertEqual(loaded_ts, self.ts_batch)
         self.assertEqual(loaded_ts['batch_id'], 'tilescale-moe-004')
-        self.assertEqual(loaded_ts['supersedes'], 'tilescale-moe-003')
+        self.assertEqual(loaded_ts['supersedes'], 'tilescale-moe-002')
         dist.check_request(loaded_ts)
         self.assertEqual(loaded_ts['requires'], {'sm': 90, 'gpus': 2, 'nodes': 1, 'env': 'tilescale'})
         self.assertEqual(len(loaded_ts['tests']), 11)

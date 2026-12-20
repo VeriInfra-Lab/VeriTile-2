@@ -1,6 +1,6 @@
 """Per-rank harness for protocol-1 GPU batch `tilescale-moe-004` (Refs #197, #2362, #2396, #2413, K-M.18).
 
-Supersedes `tilescale-moe-003` (#2396) after fixing the project-written TileScale MoE
+Supersedes `tilescale-moe-002` (#2393; replaces unrequested `tilescale-moe-003` from #2396) after fixing the project-written TileScale MoE
 ports directly in `bench/tilelang/moe/` (#2413), eliminating all harness source adapters:
 - D2 (`all_to_all_vdev_2d_offset.py`): fixed in place without PEP 563
   (`from __future__ import annotations`) so `T.Tensor((max_tokens, token_stride), dtype)`
@@ -361,7 +361,7 @@ def request():
         'protocol': 1,
         'batch_id': HERE.name,
         'mode': 'dist',
-        'supersedes': 'tilescale-moe-003',
+        'supersedes': 'tilescale-moe-002',
         'requires': {
             'sm': 90,
             'gpus': 2,
@@ -370,7 +370,7 @@ def request():
         },
         'timeout_s': 2400,
         'notes': [
-            'Refs #197, #2362, #2396, #2413 (K-M.18, superseding tilescale-moe-003 after fixing bench/tilelang/moe/ ports directly with zero harness source adapters and deterministic synchronized negative_wrong_slot): protocol-1 distributed batch for the three landed TileScale MoE kernels on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test).',
+            'Refs #197, #2362, #2396, #2413 (K-M.18, superseding tilescale-moe-002 / #2393 after fixing bench/tilelang/moe/ ports directly with zero harness source adapters and deterministic synchronized negative_wrong_slot; replaces unrequested tilescale-moe-003): protocol-1 distributed batch for the three landed TileScale MoE kernels on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test).',
             'Covers all_to_all_single_2d (K-M.14/15), moe_reduce_rs (K-M.16/17), and all_to_all_vdev_2d_offset (K-M.19/20 #285), including deterministic positive cases, classified deterministic mismatch controls (wrong_slot, wrong_expert, wrong_splits), and observational sync controls (drop_wait, drop_peer_wait).',
             'Because protocol-1 mode=agree is single-GPU single-env only (scripts/gpurun/agree.py; GpuExchangeProtocol.md §5 & §9) and tilescale and triton-dist cannot share one Python environment, cross-front-end agreement is executed via this batch paired with completed tilescale-moe-xfe-001 (#2355) on byte-identical inputs and judged offline via experiments/interp_gpu/batches/tilescale-moe-004/judge.py --triton-dist-bundle.',
             'All TileScale MoE kernels cite A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st/T.wait_eq; DL-03 platform evidence and A8 link checks are enforced by judge.py.',
