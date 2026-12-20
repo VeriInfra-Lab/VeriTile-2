@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import json
 from pathlib import Path
@@ -24,6 +25,7 @@ import v3_batches as batches  # noqa: E402
 
 REQ_COMMIT = 'a' * 40
 RES_COMMIT = 'b' * 40
+TOTAL_SUMMARY_ROWS = 3 + len(mst.BATCH_I_SPECS)
 
 
 def _write_json(path: Path, data: object) -> None:
@@ -124,6 +126,56 @@ def _make_rank_timing_bundle(
     return bundle_dir
 
 
+def _make_batch_i_bundle(
+    dest: Path,
+    batch_id: str,
+    *,
+    request_commit: str = REQ_COMMIT,
+    failed_test_id: str | None = None,
+) -> Path:
+    """Create a valid synthetic protocol-1 raw result bundle for a Batch I batch."""
+    req = json.loads((BATCHES_DIR / batch_id / 'batch.json').read_text(encoding='utf-8'))
+    gpus_n = req['requires']['gpus']
+    env_name = req['requires']['env']
+    versions: dict[str, str] = {'torch': '2.9.1+cu126'}
+    if env_name == 'triton':
+        versions['triton'] = '3.5.1'
+    elif env_name in ('tilelang', 'tilescale'):
+        versions['tilelang'] = '0.1.7+git71e7145'
+    elif env_name == 'triton-dist':
+        versions['triton'] = '3.7.1'
+        versions['triton_dist'] = '3.7.1+git7908e4ea'
+        versions['nvshmem_library'] = '3.6.5'
+        versions['nvshmem_bindings'] = '0.3.0'
+
+    machine = {
+        'gpus': [{'index': i, 'name': 'NVIDIA H800 PCIe', 'sm': 90} for i in range(gpus_n)],
+        'driver': '565.57.01',
+        'cuda': '12.6',
+        'python': '3.11.17',
+        'versions': versions,
+    }
+    test_statuses: dict[str, str] = {}
+    for t in req['tests']:
+        tid = t['id']
+        st = 'runtime_error' if tid == failed_test_id else 'ok'
+        test_statuses[tid] = st
+        _write_json(dest / tid / 'meta.json', {'id': tid, 'status': st})
+
+    _write_json(dest / 'env.json', machine)
+    _write_json(dest / 'manifest.json', {
+        'protocol': req['protocol'],
+        'batch_id': batch_id,
+        'mode': req['mode'],
+        'request_commit': request_commit,
+        'env_mismatch': [],
+        'limits_exceeded': [],
+        'tests': test_statuses,
+    })
+    (dest / 'DONE').write_text('ok\n', encoding='utf-8')
+    return dest
+
+
 def _build_all_synthetic_bundles(root: Path) -> dict[str, Path]:
     tv3.bundles(root)
     paths = {
@@ -156,6 +208,72 @@ class MakeSpeedupTableTests(unittest.TestCase):
         self.assertEqual(by_pair['V3.7'], [])
         self.assertEqual(by_pair['V3.8'], ['A24 (`t08_ring_wait_acquire`)'])
 
+        # Batch I proofs: both explicit Assumption.* binders and #print_trust_assumptions guards.
+        self.assertEqual(
+            mst.theorem_assumptions(
+                REPO_ROOT,
+                'bench/equiv/overlap/AllGatherGemm.lean',
+                'VeriTile.Bench.Equiv.Overlap.AllGatherGemm.t07_tileScale_agGemm_distCrossFrontendEquiv',
+            ),
+            ['`same_rank_current_stream_order`'],
+        )
+        self.assertEqual(
+            mst.theorem_assumptions(
+                REPO_ROOT,
+                'bench/equiv/overlap/GemmReduceScatter.lean',
+                'VeriTile.Bench.Equiv.Overlap.GemmReduceScatter.t08_ringN_tileScale_distCrossFrontendEquiv',
+            ),
+            ['A24 (`t08_ring_wait_acquire`)'],
+        )
+        self.assertEqual(
+            mst.theorem_assumptions(
+                REPO_ROOT,
+                'bench/equiv/moe_allgather_group_gemm/Equiv.lean',
+                'VeriTile.Bench.TileScale.GroupGemm.rank_equiv',
+            ),
+            ['A20 (`d6_fixed_allgather_gathered`)'],
+        )
+        self.assertEqual(
+            mst.theorem_assumptions(
+                REPO_ROOT,
+                'bench/equiv/moe_all_to_all/Equiv.lean',
+                'VeriTile.Bench.Equiv.MoeAllToAll.triton_tilescale_all_to_all_crossFrontendEquiv',
+            ),
+            ['`same_rank_current_stream_order`', '`same_rank_stream_join_order`'],
+        )
+        self.assertEqual(
+            mst.theorem_assumptions(
+                REPO_ROOT,
+                'bench/dist/p2p/Kernels.lean',
+                'VeriTile.Bench.P2P.checked_copy',
+            ),
+            [],
+        )
+
+    def test_every_batch_i_manifest_judge_report_and_theorem_exists(self):
+        families = [str(s['family']) for s in mst.BATCH_I_SPECS]
+        self.assertEqual(families.count('K-L'), 3)
+        self.assertEqual(families.count('K-S'), 6)
+        self.assertEqual(families.count('MoE'), 2)
+        self.assertEqual(len(mst.BATCH_I_SPECS), 11)
+
+        labels = mst.load_assumption_labels()
+        for spec in mst.BATCH_I_SPECS:
+            bid = str(spec['batch_id'])
+            batch_path = BATCHES_DIR / bid / 'batch.json'
+            judge_path = BATCHES_DIR / bid / 'judge.py'
+            report_path = REPO_ROOT / str(spec['report'])
+            self.assertTrue(batch_path.is_file(), f'missing {batch_path}')
+            self.assertTrue(judge_path.is_file(), f'missing {judge_path}')
+            self.assertTrue(report_path.is_file(), f'missing {report_path}')
+            req = json.loads(batch_path.read_text(encoding='utf-8'))
+            self.assertEqual(req['batch_id'], bid)
+            self.assertGreater(len(req['tests']), 0)
+            for thm_full, proof_rel in spec['theorems']:
+                self.assertTrue((REPO_ROOT / proof_rel).is_file(), f'missing {proof_rel}')
+                # Raises ValueError if theorem symbol does not exist in proof_rel.
+                mst.theorem_assumptions(REPO_ROOT, proof_rel, thm_full, labels)
+
     def test_regenerates_deterministically_from_raw_bundles(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -184,13 +302,14 @@ class MakeSpeedupTableTests(unittest.TestCase):
                 rc = mst.main([*argv, '--check', str(out2)])
             self.assertEqual(rc, 1)
 
-            # Verify required columns, theorem names, assumptions, and withheld speedup.
+            # Verify required columns, theorem names, assumptions, Batch I pending rows, and withheld speedup.
             self.assertIn('| Pair | Equivalence theorem | Assumptions | Original / candidate median (ms) | Speedup |', text1)
             self.assertIn('VeriTile.Bench.Equiv.SoftmaxFusion.four_pass_equiv_fused', text1)
             self.assertIn('VeriTile.Bench.Equiv.AgGemmOverlap.ag_gemm_overlap_equiv_seq', text1)
             self.assertIn('VeriTile.Bench.Equiv.GemmRsOverlap.gemm_rs_overlap_equiv', text1)
             self.assertIn('A24 (`t08_ring_wait_acquire`)', text1)
-            self.assertEqual(text1.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
+            self.assertEqual(text1.count(f'| {mst.WITHHELD_SPEEDUP} |'), TOTAL_SUMMARY_ROWS)
+            self.assertEqual(text1.count(f'| {mst.PENDING_GPU_RUN} | {mst.WITHHELD_SPEEDUP} |'), len(mst.BATCH_I_SPECS))
             self.assertIn('GPU agreement is `pair match only`', text1)
             self.assertIn('makes no claim beyond that configuration', text1)
 
@@ -210,7 +329,7 @@ class MakeSpeedupTableTests(unittest.TestCase):
             out_no_ref = root / 'no_ref.md'
             self.assertEqual(mst.main([*base_argv, '--output', str(out_no_ref)]), 0)
             text_no_ref = out_no_ref.read_text(encoding='utf-8')
-            self.assertEqual(text_no_ref.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
+            self.assertEqual(text_no_ref.count(f'| {mst.WITHHELD_SPEEDUP} |'), TOTAL_SUMMARY_ROWS)
             self.assertIn('GPU agreement is `pair match only`', text_no_ref)
 
             # With --references (all cases `agree`): GPU agreement STAYS `pair match only`,
@@ -221,7 +340,7 @@ class MakeSpeedupTableTests(unittest.TestCase):
                 0,
             )
             text_with_ref = out_with_ref.read_text(encoding='utf-8')
-            self.assertEqual(text_with_ref.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
+            self.assertEqual(text_with_ref.count(f'| {mst.WITHHELD_SPEEDUP} |'), TOTAL_SUMMARY_ROWS)
             self.assertIn('| V3.1 | pair match only (3/3 cases) | agree (3/3 cases) |', text_with_ref)
             self.assertIn('| V3.7 | pair match only (3/3 cases) | agree (3/3 cases) |', text_with_ref)
             self.assertIn('| V3.8 | pair match only (3/3 cases) | agree (3/3 cases) |', text_with_ref)
@@ -235,6 +354,98 @@ class MakeSpeedupTableTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     mst.main([*base_argv, '--allow-speedup'])
             self.assertEqual(cm.exception.code, 2)
+
+    def test_no_number_without_bundle_invariant(self):
+        # With --no-git-bundles and zero supplied bundles, EVERY row (V3 + Batch I) is
+        # marked `pending GPU run` with zero measured numbers anywhere in the Summary table.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'empty.md'
+            self.assertEqual(mst.main(['--no-git-bundles', '--output', str(out)]), 0)
+            text = out.read_text(encoding='utf-8')
+            self.assertEqual(text.count(f'| {mst.PENDING_GPU_RUN} | {mst.WITHHELD_SPEEDUP} |'), TOTAL_SUMMARY_ROWS)
+            self.assertIn(f'| {mst.PENDING_GPU_RUN} | — | — | — |', text)
+
+        # Programmatic guard must reject fabricated numbers when no bundle exists.
+        data = mst.evaluate_bundles({opt: None for opt in mst.BUNDLE_OPTIONS})
+        mst.assert_no_unbacked_numbers(data)
+
+        bad_v3_median = copy.deepcopy(data)
+        bad_v3_median['pair_rows'][0]['median_cell'] = '`0.05000` / `0.02500`'
+        with self.assertRaisesRegex(ValueError, 'timing numbers present without a validated raw timing bundle'):
+            mst.render_markdown(bad_v3_median)
+
+        bad_v3_agree = copy.deepcopy(data)
+        bad_v3_agree['pair_rows'][0]['agree_summary'] = 'pair match only (3/3 cases)'
+        with self.assertRaisesRegex(ValueError, 'GPU agreement status present without a validated raw agreement bundle'):
+            mst.render_markdown(bad_v3_agree)
+
+        bad_batch_i = copy.deepcopy(data)
+        bad_batch_i['batch_i_rows'][0]['median_cell'] = '`0.10000` / `0.05000`'
+        with self.assertRaisesRegex(ValueError, 'Batch I row without raw bundle'):
+            mst.render_markdown(bad_batch_i)
+
+        bad_speedup = copy.deepcopy(data)
+        bad_speedup['batch_i_rows'][0]['speedup_cell'] = '2.00x'
+        with self.assertRaisesRegex(ValueError, 'Speedup cell must remain withheld'):
+            mst.render_markdown(bad_speedup)
+
+    def test_batch_i_raw_bundle_auto_populates_and_validates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundles_root = root / 'bundles' / 'results'
+            _make_batch_i_bundle(bundles_root / 'ks-p2p-001', 'ks-p2p-001')
+            _make_batch_i_bundle(bundles_root / 'tilelang-examples-agree-001', 'tilelang-examples-agree-001')
+            _make_batch_i_bundle(bundles_root / 'tilescale-moe-xfe-001', 'tilescale-moe-xfe-001')
+
+            out = root / 'with_bi.md'
+            rc = mst.main([
+                '--bundles-dir', str(root / 'bundles'),
+                '--request-commit', REQ_COMMIT,
+                '--batch-results-commit', f'ks-p2p-001={RES_COMMIT}',
+                '--output', str(out),
+            ])
+            self.assertEqual(rc, 0)
+            text = out.read_text(encoding='utf-8')
+
+            # The 3 supplied Batch I bundles populate; the remaining 8 Batch I + 3 V3 stay pending.
+            self.assertIn('untimed (protocol-1 `dist`; 4/4 ok)', text)
+            self.assertIn('bundle validated (4/4 tests ok)', text)
+            self.assertIn('untimed (protocol-1 `agree`; 7/7 ok)', text)
+            self.assertIn('bundle validated (7/7 tests ok)', text)
+            self.assertIn('untimed (protocol-1 `dist`; 6/6 ok)', text)
+            self.assertIn('bundle validated (6/6 tests ok)', text)
+            self.assertIn(f'`{RES_COMMIT}`', text)
+            self.assertEqual(
+                text.count(f'| {mst.PENDING_GPU_RUN} | {mst.WITHHELD_SPEEDUP} |'),
+                TOTAL_SUMMARY_ROWS - 3,
+            )
+            self.assertEqual(text.count(f'| {mst.WITHHELD_SPEEDUP} |'), TOTAL_SUMMARY_ROWS)
+
+            # Missing DONE marker must fail loudly (rc == 2).
+            (bundles_root / 'ks-p2p-001' / 'DONE').unlink()
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc_missing = mst.main([
+                    '--batch-bundle', f'ks-p2p-001={bundles_root / "ks-p2p-001"}',
+                    '--request-commit', REQ_COMMIT,
+                ])
+            self.assertEqual(rc_missing, 2)
+            self.assertIn('missing DONE', buf.getvalue())
+
+            # Failed test in a raw Batch I bundle must return non-zero (rc == 1).
+            bad_bundle = _make_batch_i_bundle(
+                root / 'bad_p2p',
+                'ks-p2p-001',
+                failed_test_id='p2p/root55/normal',
+            )
+            bad_out = root / 'bad.md'
+            rc_fail = mst.main([
+                '--batch-bundle', f'ks-p2p-001={bad_bundle}',
+                '--request-commit', REQ_COMMIT,
+                '--output', str(bad_out),
+            ])
+            self.assertEqual(rc_fail, 1)
+            self.assertIn('bundle failed (3/4 ok; p2p/root55/normal: runtime_error)', bad_out.read_text(encoding='utf-8'))
 
     def test_rejects_missing_done_or_bad_commit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -256,13 +467,15 @@ class MakeSpeedupTableTests(unittest.TestCase):
         self.assertTrue(results_path.is_file(), 'bench/equiv/speedup/results.md must exist')
         text = results_path.read_text(encoding='utf-8')
 
-        # All three pairs, exact Lean theorems, exact assumptions, exact judged medians.
+        # All 3 V3 pairs, all 11 Batch I K-L/K-S/MoE batches marked pending GPU run,
+        # exact Lean theorems, exact assumptions, and exact judged V3 medians.
         for expected in (
             '| Pair | Equivalence theorem | Assumptions | Original / candidate median (ms) | Speedup |',
             'VeriTile.Bench.Equiv.SoftmaxFusion.four_pass_equiv_fused',
             'VeriTile.Bench.Equiv.AgGemmOverlap.ag_gemm_overlap_equiv_seq',
             'VeriTile.Bench.Equiv.GemmRsOverlap.gemm_rs_overlap_equiv',
             'A24 (`t08_ring_wait_acquire`)',
+            'A20 (`d6_fixed_allgather_gathered`)',
             '`0.06314` / `0.03022`',
             '`0.15305` / `0.12114`',
             '`0.30702` / `0.30809`',
@@ -275,14 +488,34 @@ class MakeSpeedupTableTests(unittest.TestCase):
             '| V3.1 | pair match only (3/3 cases) | agree (3/3 cases) |',
             '| V3.7 | pair match only (3/3 cases) | agree (3/3 cases) |',
             '| V3.8 | pair match only (3/3 cases) | agree (3/3 cases) |',
+            '## Batch I GPU batches (K-L, K-S, and MoE)',
             'lake build v3-interp-refs',
             'scripts/equiv/v3_references.py',
             'makes no claim beyond that configuration',
+            'python3 -B scripts/equiv/make_speedup_table.py --check',
         ):
             self.assertIn(expected, text)
 
-        # Every pair's Speedup cell is strictly withheld; zero released ratios.
-        self.assertEqual(text.count(f'| {mst.WITHHELD_SPEEDUP} |'), 3)
+        for spec in mst.BATCH_I_SPECS:
+            bid = str(spec['batch_id'])
+            self.assertIn(f'[`{bid}`](../../../experiments/interp_gpu/batches/{bid}/batch.json)', text)
+            self.assertIn(f'`results/{bid}`', text)
+
+        # Every row's Speedup cell is strictly withheld; every Batch I row is pending GPU run.
+        self.assertEqual(text.count(f'| {mst.WITHHELD_SPEEDUP} |'), TOTAL_SUMMARY_ROWS)
+        self.assertEqual(text.count(f'| {mst.PENDING_GPU_RUN} | {mst.WITHHELD_SPEEDUP} |'), len(mst.BATCH_I_SPECS))
+
+        # Full end-to-end --check against the pinned raw gpu-results commits in Git.
+        if mst.has_pinned_git_bundles(REPO_ROOT):
+            self.assertEqual(mst.main(['--check']), 0)
+            with tempfile.TemporaryDirectory() as tmp:
+                corrupted = Path(tmp) / 'results.md'
+                corrupted.write_text(text.replace('0.06314', '0.99999', 1), encoding='utf-8')
+                buf = io.StringIO()
+                with contextlib.redirect_stderr(buf):
+                    rc_bad = mst.main(['--check', str(corrupted)])
+                self.assertEqual(rc_bad, 1)
+                self.assertIn('-| [V3.1]', buf.getvalue())
 
 
 if __name__ == '__main__':

@@ -126,6 +126,7 @@ for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_v3*.py")
+python_suites+=("python3 -B scripts/equiv/make_speedup_table.py --check")
 python_suites+=("python3 -B -m unittest discover -s scripts/equiv -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tutorial-03-06 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/dist-tutorials-002 -p test_*.py")
