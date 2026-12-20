@@ -39,6 +39,9 @@ class PlacementTests(unittest.TestCase):
         for name in ("T.Persistent", "tl.Persistent", "tilelang.language.Persistent", "Persistent"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "unregistered"):
                 placement.check(self.text, {"another.py": f"for i in {name} ([5], 2, bx): pass"})
+        alias = "from tilelang.language import Persistent as P\nfor i in P([5], 2, bx): pass"
+        with self.assertRaisesRegex(ValueError, "unregistered"):
+            placement.check(self.text, {"alias.py": alias})
         self.assertEqual(placement.check(self.text, {"another.py": "NotPersistent()"}), 2)
 
 
