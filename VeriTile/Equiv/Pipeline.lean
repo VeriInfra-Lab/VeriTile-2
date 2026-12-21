@@ -10,10 +10,13 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-! V1.7 (#243): software pipelining and warp specialization over a bounded
 ring queue.
 
-* `pipeline` proves that every positive-stage, positive-width, positive-trip
-  realization of `RingQueue.body` satisfying launch soundness, accessibility,
-  initialization, reuse waits, and epoch parity is `Safe`, `Completes`, and is
-  `DistEquiv` on `ringOutputs` to the single-agent `sequentialLoop`.
+* `pipeline` proves that every positive-stage realization of `RingQueue.body`
+  (for arbitrary `q.items` and `q.width`, with `0 < q.stages` carried by
+  `RingQueue`) satisfying launch soundness, accessibility, initialization,
+  reuse waits, and epoch parity is `Safe`, `Completes`, and is `DistEquiv` on
+  `ringOutputs` to the single-agent `sequentialLoop`. Non-empty observation
+  (`0 < q.items`, `0 < q.width`) is witnessed by concrete clients such as
+  `pipelinePremises`.
 * `stageModulus_not_equiv` proves that replacing epoch parity (`e % 2`) with
   stage modulus (`e % num_stages`) violates `UsesEpochBit` and fails `DistEquiv`
   for every `num_stages ≥ 1` with `num_stages ≠ 2` (while `stageModulusOf_two_equiv`
@@ -413,17 +416,20 @@ theorem ringOutputs_seqPairs (q : RingQueue) (w : CellWrites) (s : DistState) :
 
 end PipelineProof
 
-/-- #243. Every positive stage count is permitted. The source front end owes
-the `Realizes` link to the concrete ring, including both handshakes. Width
-and trip count must be positive so the observation contains a real cell. -/
+/-- Signed (#243, owner list 63 item 3, 2026-12-21; FrozenStatements row 460).
+Every positive stage count is permitted (`0 < q.stages` is carried by
+`RingQueue`). Holds for arbitrary `q.items` and `q.width`; non-empty
+observation is witnessed by concrete clients such as `pipelinePremises`. The
+source front end owes the `Realizes` link to the concrete ring, including both
+handshakes. The result holds on the hand-written ring model `RingQueue`; the lowering from
+TileLang source (`T.Pipelined`, `T.ws`) to the ring model is not proved. -/
 theorem pipeline (q : RingQueue) (l : Launch P) (s : DistState)
-    (items : 0 < q.items) (width : 0 < q.width) (sound : SoundLaunch l)
-    (code : Realizes l q.body) (accessible : q.AccessibleIn l.symm)
-    (init : q.Initialized s) (reuse : q.WaitsOnReuse) (bits : q.UsesEpochBit) :
+    (sound : SoundLaunch l) (code : Realizes l q.body)
+    (accessible : q.AccessibleIn l.symm) (init : q.Initialized s)
+    (reuse : q.WaitsOnReuse) (bits : q.UsesEpochBit) :
     let sequential := launch l (sequentialLoop q)
     Safe l s ∧ Completes l s ∧ Safe sequential s ∧ Completes sequential s ∧
       DistEquiv l sequential s (ringOutputs q) := by
-  have _ := items; have _ := width
   have hring : Outcome l s (fun final => final = q.sequential l.cells s) :=
     RingQueue.ringQueue_correct q l s sound code accessible init reuse bits
   have hdimC : ∀ c, q.consumer.cta? = some c → c.pid.length = l.gridRank c.rank := by
@@ -486,6 +492,18 @@ theorem pipelinePremises :
       · cases active; rfl
       · cases active
   · rfl
+
+/-- Non-vacuity check: `pipeline` applies to `pipelinePremises` (which also
+witnesses `0 < q.items`, `0 < q.width`, and a non-trivial output cell). -/
+example :
+    let q := RingQueue.threeStage
+    let l := launch (Examples.exampleEnv Examples.writes) q.body
+    let s := RingQueue.threeStageInitial
+    let sequential := launch l (sequentialLoop q)
+    Safe l s ∧ Completes l s ∧ Safe sequential s ∧ Completes sequential s ∧
+      DistEquiv l sequential s (ringOutputs q) :=
+  have hp := pipelinePremises
+  pipeline _ _ _ hp.2.2.1 hp.2.2.2.1 hp.2.2.2.2.1 hp.2.2.2.2.2.1 hp.2.2.2.2.2.2.1 hp.2.2.2.2.2.2.2.1
 
 /-- With stage modulus in place of epoch parity there is a reachable race,
 even though all three slots are distinct. The witness comes from a real Run. -/
@@ -589,7 +607,7 @@ theorem stageModulusOf_two_equiv :
       DistEquiv l sequential RingQueue.threeStageInitial (ringOutputs q) := by
   have hp := stageModulusOf_other_premises 2 (by decide)
   have hbits : (stageModulusOf 2 (by decide)).UsesEpochBit := fun _ => rfl
-  exact ⟨hbits, pipeline _ _ _ hp.1 hp.2.1 hp.2.2.1 hp.2.2.2.1 hp.2.2.2.2.1 hp.2.2.2.2.2.1
+  exact ⟨hbits, pipeline _ _ _ hp.2.2.1 hp.2.2.2.1 hp.2.2.2.2.1 hp.2.2.2.2.2.1
     hp.2.2.2.2.2.2 hbits⟩
 
 theorem stageModulusOf_not_usesEpochBit (stages : Nat) (hpos : 0 < stages) (hne : stages ≠ 2) :
@@ -1432,9 +1450,9 @@ theorem pipelinedLoopProgram_form :
   rfl
 
 /-- Hand-written bounded ring model for the loop form of `pipelinedLoopProgram`,
-with arbitrary positive `stages ≥ 1`, `items`, and `width`, using epoch parity
-`e % 2`. Its relation to `pipelinedLoopProgram` (the TileLang lowering /
-`Realizes` obligation) is not proved here. -/
+with arbitrary positive `stages ≥ 1` and arbitrary `items` and `width`, using
+epoch parity `e % 2`. Its relation to `pipelinedLoopProgram` (the TileLang
+lowering / `Realizes` obligation) is not proved here. -/
 def pipelinedRing (stages : Nat) (hpos : 0 < stages) (items width : Nat)
     (value : Fin items → Fin width → MemCell) : RingQueue where
   stages := stages
@@ -1467,7 +1485,7 @@ def pipelinedRing (stages : Nat) (hpos : 0 < stages) (items width : Nat)
 /-- Every sound realization of `pipelinedRing` for any `num_stages ≥ 1` is
 `Safe`, `Completes`, and `DistEquiv` to `sequentialLoop`. -/
 theorem pipelinedRing_equiv (stages : Nat) (hpos : 0 < stages) (items width : Nat)
-    (hitems : 0 < items) (hwidth : 0 < width) (value : Fin items → Fin width → MemCell)
+    (value : Fin items → Fin width → MemCell)
     (l : Launch P) (s : DistState) (sound : SoundLaunch l)
     (code : Realizes l (pipelinedRing stages hpos items width value).body)
     (init : (pipelinedRing stages hpos items width value).Initialized s) :
@@ -1475,15 +1493,15 @@ theorem pipelinedRing_equiv (stages : Nat) (hpos : 0 < stages) (items width : Na
     let sequential := launch l (sequentialLoop q)
     Safe l s ∧ Completes l s ∧ Safe sequential s ∧ Completes sequential s ∧
       DistEquiv l sequential s (ringOutputs q) := by
-  refine pipeline (pipelinedRing stages hpos items width value) l s hitems hwidth sound code
+  refine pipeline (pipelinedRing stages hpos items width value) l s sound code
     (fun c => by cases c <;> simp [pipelinedRing, AccessibleAt, Accessible, Agent.within,
       Agent.cta?, Agent.rankOf])
     init (fun i hi => by simpa [pipelinedRing] using hi) (fun _ => rfl)
 
 /-- Concrete client instantiation of `pipelinedRing_equiv` for every
-`num_stages ≥ 1`, `0 < items`, and `0 < width`. -/
+`num_stages ≥ 1`, `items`, and `width`. -/
 theorem pipelinedRing_client_equiv (stages : Nat) (hpos : 0 < stages) (items width : Nat)
-    (hitems : 0 < items) (hwidth : 0 < width) (value : Fin items → Fin width → MemCell) :
+    (value : Fin items → Fin width → MemCell) :
     let q := pipelinedRing stages hpos items width value
     let l := launch (Examples.exampleEnv Examples.writes) q.body
     let sequential := launch l (sequentialLoop q)
@@ -1491,7 +1509,7 @@ theorem pipelinedRing_client_equiv (stages : Nat) (hpos : 0 < stages) (items wid
       Safe sequential RingQueue.threeStageInitial ∧ Completes sequential RingQueue.threeStageInitial ∧
       DistEquiv l sequential RingQueue.threeStageInitial (ringOutputs q) := by
   dsimp only
-  refine pipelinedRing_equiv stages hpos items width hitems hwidth value _ _
+  refine pipelinedRing_equiv stages hpos items width value _ _
     (launch_sound _ _ ?_ (launch_rosters _ _ ?_)) (launch_realizes _ _) (fun _ => ⟨rfl, rfl⟩)
   · intro a c active hc
     simp only [RingQueue.body] at active
@@ -1589,7 +1607,7 @@ def wsRing (stages : Nat) (hpos : 0 < stages) (items width : Nat)
 /-- Every sound realization of `wsRing` for any `num_stages ≥ 1` is `Safe`,
 `Completes`, and `DistEquiv` to `sequentialLoop`. -/
 theorem wsRing_equiv (stages : Nat) (hpos : 0 < stages) (items width : Nat)
-    (hitems : 0 < items) (hwidth : 0 < width) (value : Fin items → Fin width → MemCell)
+    (value : Fin items → Fin width → MemCell)
     (l : Launch P) (s : DistState) (sound : SoundLaunch l)
     (code : Realizes l (wsRing stages hpos items width value).body)
     (init : (wsRing stages hpos items width value).Initialized s) :
@@ -1597,15 +1615,15 @@ theorem wsRing_equiv (stages : Nat) (hpos : 0 < stages) (items width : Nat)
     let sequential := launch l (sequentialLoop q)
     Safe l s ∧ Completes l s ∧ Safe sequential s ∧ Completes sequential s ∧
       DistEquiv l sequential s (ringOutputs q) := by
-  refine pipeline (wsRing stages hpos items width value) l s hitems hwidth sound code
+  refine pipeline (wsRing stages hpos items width value) l s sound code
     (fun c => by cases c <;> simp [wsRing, AccessibleAt, Accessible, Agent.within,
       Agent.cta?, Agent.rankOf])
     init (fun i hi => by simpa [wsRing] using hi) (fun _ => rfl)
 
 /-- Concrete client instantiation of `wsRing_equiv` for every `num_stages ≥ 1`,
-`0 < items`, and `0 < width`. -/
+`items`, and `width`. -/
 theorem wsRing_client_equiv (stages : Nat) (hpos : 0 < stages) (items width : Nat)
-    (hitems : 0 < items) (hwidth : 0 < width) (value : Fin items → Fin width → MemCell) :
+    (value : Fin items → Fin width → MemCell) :
     let q := wsRing stages hpos items width value
     let l := launch (Examples.exampleEnv Examples.writes) q.body
     let sequential := launch l (sequentialLoop q)
@@ -1613,7 +1631,7 @@ theorem wsRing_client_equiv (stages : Nat) (hpos : 0 < stages) (items width : Na
       Safe sequential RingQueue.threeStageInitial ∧ Completes sequential RingQueue.threeStageInitial ∧
       DistEquiv l sequential RingQueue.threeStageInitial (ringOutputs q) := by
   dsimp only
-  refine wsRing_equiv stages hpos items width hitems hwidth value _ _
+  refine wsRing_equiv stages hpos items width value _ _
     (launch_sound _ _ ?_ (launch_rosters _ _ ?_)) (launch_realizes _ _) (fun _ => ⟨rfl, rfl⟩)
   · intro a c active hc
     simp only [RingQueue.body] at active
