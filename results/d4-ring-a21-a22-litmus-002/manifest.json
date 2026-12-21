@@ -1,0 +1,16 @@
+{
+  "batch_id": "d4-ring-a21-a22-litmus-002",
+  "env_mismatch": [],
+  "finished": "2026-12-21T04:51:32Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "3f512319dc7151a42a5ed208b7e2e72ec84aa41e",
+  "started": "2026-12-21T04:28:44Z",
+  "tests": {
+    "d4_ring_fenced_positive": "ok",
+    "d4_ring_relaxed_both_negative": "ok",
+    "d4_ring_relaxed_signal_negative": "ok",
+    "d4_ring_unfenced_negative": "ok"
+  }
+}
