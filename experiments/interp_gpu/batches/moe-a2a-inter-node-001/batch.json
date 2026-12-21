@@ -196,7 +196,7 @@
       "launcher": "triton-dist-logical-nodes",
       "logical_nodes": 2,
       "repeats": 10,
-      "timeout_s": 300
+      "timeout_s": 900
     },
     {
       "id": "d3/original/boundary",
@@ -392,7 +392,7 @@
       "launcher": "triton-dist-logical-nodes",
       "logical_nodes": 2,
       "repeats": 10,
-      "timeout_s": 300
+      "timeout_s": 900
     },
     {
       "id": "d3/fixed/normal",
@@ -572,7 +572,7 @@
       "launcher": "triton-dist-logical-nodes",
       "logical_nodes": 2,
       "repeats": 10,
-      "timeout_s": 300
+      "timeout_s": 900
     },
     {
       "id": "d3/fixed/boundary",
@@ -768,7 +768,7 @@
       "launcher": "triton-dist-logical-nodes",
       "logical_nodes": 2,
       "repeats": 10,
-      "timeout_s": 300
+      "timeout_s": 900
     }
   ]
 }

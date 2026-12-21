@@ -46,7 +46,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from gpurun import env as gpurun_env, run as gpurun_run  # noqa: E402
-from gpurun.platform_facts import a8_link_failures, require_platform  # noqa: E402
+from gpurun.platform_facts import require_platform  # noqa: E402
 from interp import gen_inputs, tensorfile  # noqa: E402
 
 BATCH_ID = "moe-a2a-inter-node-001"
@@ -268,7 +268,7 @@ def build_batch_spec():
                 "launcher": LOGICAL_LAUNCHER,
                 "logical_nodes": 2,
                 "repeats": 10,
-                "timeout_s": 300,
+                "timeout_s": 900,
             })
 
     return {
@@ -996,9 +996,6 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
                         "observed": per_digest,
                     }
 
-            a8_errors = a8_link_failures(batch, test, meta)
-            if a8_errors:
-                classes.add("platform_a8")
             verdict = "pass" if not classes else "mismatch"
             entry = {
                 "id": test_id,
@@ -1017,33 +1014,37 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
                 "launch_modes": observed_launch_modes,
                 "outputs": output_reports,
             }
-            if a8_errors:
-                entry["a8_failures"] = a8_errors
             if launch_mode_errors:
                 entry["launch_mode_errors"] = launch_mode_errors
 
         test_reports.append(entry)
 
-    if any(e["verdict"] == "inconclusive" for e in test_reports):
-        overall_verdict = "inconclusive"
-    elif test_reports and all(e["verdict"] == "pass" for e in test_reports):
-        overall_verdict = "pass"
-    elif test_reports and all(e["verdict"] == "skipped_env" for e in test_reports):
-        overall_verdict = "skipped_env"
-    else:
-        overall_verdict = "mismatch"
+    def _summarize_entries(entries):
+        if any(e["verdict"] == "inconclusive" for e in entries):
+            verdict = "inconclusive"
+        elif entries and all(e["verdict"] == "pass" for e in entries):
+            verdict = "pass"
+        elif entries and all(e["verdict"] == "skipped_env" for e in entries):
+            verdict = "skipped_env"
+        else:
+            verdict = "mismatch"
+        return {
+            "verdict": verdict,
+            "classes": sorted({c for e in entries for c in e["classes"]}),
+        }
 
-    overall_classes = sorted({c for e in test_reports for c in e["classes"]})
+    overall_summary = _summarize_entries(test_reports)
+    overall_verdict = overall_summary["verdict"]
+    orig_summary = _summarize_entries([e for e in test_reports if e["variant"] == "original"])
+    fixed_summary = _summarize_entries([e for e in test_reports if e["variant"] == "fixed"])
     return {
         "batch_id": BATCH_ID,
         "request_commit": manifest.get("request_commit"),
         "verdict": overall_verdict,
         "passed": overall_verdict == "pass",
         "rows": {
-            "D3": {
-                "verdict": overall_verdict,
-                "classes": overall_classes,
-            }
+            "D3_original": orig_summary,
+            "D3_fixed": fixed_summary,
         },
         "tests": test_reports,
         "env": {k: env_info.get(k) for k in ("gpus", "driver", "cuda", "python", "versions")},

@@ -403,6 +403,7 @@ class BatchSchemaTests(unittest.TestCase):
             self.assertEqual(t["launcher"], "triton-dist-logical-nodes")
             self.assertEqual(t["logical_nodes"], 2)
             self.assertEqual(t["repeats"], 10)
+            self.assertGreaterEqual(t["timeout_s"], 900)
             self.assertEqual(t["reference"], {"kind": "none"})
             self.assertIn(t["id"], judge.PREDICTED_VERDICTS)
             for inp in t["inputs"]:
@@ -781,7 +782,8 @@ class JudgeTests(unittest.TestCase):
             report = judge.judge_bundle(HERE, bdir, request_commit=self.commit)
             self.assertTrue(report["passed"])
             self.assertEqual(report["verdict"], "pass")
-            self.assertEqual(report["rows"]["D3"]["verdict"], "pass")
+            self.assertEqual(report["rows"]["D3_original"]["verdict"], "pass")
+            self.assertEqual(report["rows"]["D3_fixed"]["verdict"], "pass")
             for entry in report["tests"]:
                 self.assertEqual(entry["verdict"], "pass")
                 self.assertEqual(entry["coverage"], "logical_nodes_single_host")
@@ -813,6 +815,8 @@ class JudgeTests(unittest.TestCase):
                 perturb={("d3/original/boundary", 1, "out_r0"): (2, 5)},
             )
             report = judge.judge_bundle(HERE, bdir, request_commit=self.commit)
+            self.assertEqual(report["rows"]["D3_original"]["verdict"], "mismatch")
+            self.assertEqual(report["rows"]["D3_fixed"]["verdict"], "pass")
             self.assertFalse(report["passed"])
             self.assertEqual(report["verdict"], "mismatch")
             by_id = {e["id"]: e for e in report["tests"]}
