@@ -1011,6 +1011,61 @@ class TileScaleMoEAR001Tests(unittest.TestCase):
             with self.assertRaisesRegex(BundleError, 'TIMEOUT'):
                 ts_judge(ts_root, COMMIT_TS)
 
+    def test_pair_row_unexpected_match_marks_pair_failed_and_invalid_negative_control(self):
+        """Pins `_compare_pair_row`'s `unexpected_match` branch directly (Refs #2438, review 7890920052)."""
+        compare_pair_row = ts_judge.__globals__['_compare_pair_row']
+        td_exact = next(t for t in self.td_batch['tests'] if t['id'] == 'd5_moe_reduce_ar/exact')
+        ts_wrong = next(t for t in self.ts_batch['tests'] if t['id'] == 'moe_reduce_ar/negative_wrong_expert')
+        ok_row = {'status': 'pass', 'classification': 'pass', 'passed': True, 'flaky': False}
+        td_tensors = self.td_refs['d5_moe_reduce_ar/exact']
+        # Identical tensors on an expected_mismatch pair -> unexpected_match, passed=False!
+        pair_row = compare_pair_row(
+            td_exact, ts_wrong, ok_row, ok_row, td_tensors, td_tensors, 'exact', 'expected_mismatch', 2,
+        )
+        self.assertEqual(pair_row['status'], 'unexpected_match')
+        self.assertEqual(pair_row['classification'], 'invalid_negative_control')
+        self.assertFalse(pair_row['passed'])
+
+        # Also pin through the end-to-end paired `judge()` call when wrong_expert matches control.
+        with tempfile.TemporaryDirectory() as tmp:
+            ts_root = Path(tmp) / 'ts'
+            td_root = Path(tmp) / 'td'
+            _make_bundle(
+                ts_root, self.ts_batch, COMMIT_TS, is_tilescale=True,
+                overrides={
+                    'moe_reduce_ar/negative_wrong_expert': lambda _rep, r, ten, _t: {
+                        **ten, 'output': self.ts_refs['moe_reduce_ar/exact'][r]['output'],
+                    },
+                },
+                refs_cache=self.ts_refs,
+            )
+            _make_bundle(td_root, self.td_batch, COMMIT_TD, is_tilescale=False, refs_cache=self.td_refs)
+            prep = ts_judge(ts_root, COMMIT_TS, td_root, COMMIT_TD)
+            self.assertFalse(prep['passed'])
+            pair = prep['cross_frontend_pairs']['d5_moe_reduce_ar/exact__vs__moe_reduce_ar/negative_wrong_expert']
+            self.assertEqual(pair['status'], 'unexpected_match')
+            self.assertEqual(pair['classification'], 'invalid_negative_control')
+            self.assertFalse(pair['passed'])
+
+    def test_ar_sources_checks_anchor_count_independently_of_sha256(self):
+        """Pins `ar_sources()`'s `AR_PEER_WAIT_BLOCK` count == 1 guard even when SHA-256 matches (Refs #2438)."""
+        ar_globals = ts_ar_sources.__globals__
+        anchor = ar_globals['AR_PEER_WAIT_BLOCK']
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, content in (
+                ('zero_anchors', 'def kernel():\n    pass\n'),
+                ('two_anchors', f'def kernel():\n{anchor}{anchor}'),
+            ):
+                fake_src = Path(tmp) / f'{label}.py'
+                raw = content.encode('utf-8')
+                fake_src.write_bytes(raw)
+                digest = sha256(raw).hexdigest()
+                with self.subTest(case=label), patch.dict(
+                    ar_globals, AR_SOURCE_PATH=fake_src, AR_SOURCE_SHA256=digest
+                ):
+                    with self.assertRaisesRegex(ValueError, 'missing expected topk_done_flag wait anchor'):
+                        ts_ar_sources()
+
 
 if __name__ == '__main__':
     unittest.main()

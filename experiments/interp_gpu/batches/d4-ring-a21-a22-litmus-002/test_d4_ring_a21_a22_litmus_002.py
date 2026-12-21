@@ -849,6 +849,14 @@ class JudgeVerdictTests(unittest.TestCase):
                 report["sensitivity"]["triggered_negative_controls"],
                 ["d4_ring_relaxed_signal_negative"],
             )
+            self.assertFalse(report["sensitivity"]["unfenced_negative_triggered"])
+            self.assertEqual(report["sensitivity"]["unfenced_negative_stale_init_sentinel_cells"], 0)
+            self.assertIn("did NOT trigger", report["sensitivity"]["note"])
+            relaxed_entry = next(t for t in report["tests"] if t["id"] == "d4_ring_relaxed_signal_negative")
+            self.assertEqual(relaxed_entry["assumptions"], ["A21"])
+            md = judge.render_markdown(report)
+            self.assertIn("`unfenced_negative_triggered` (`d4_ring_unfenced_negative`): `no`", md)
+            self.assertIn("| `d4_ring_relaxed_signal_negative` | `negative_control` | A21 |", md)
             self.assertEqual(
                 report["sensitivity"]["positive_control_observation"],
                 "observed_consistent",
@@ -860,6 +868,23 @@ class JudgeVerdictTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             parsed = json.loads(buf.getvalue())
             self.assertEqual(parsed["verdict"], "sensitive_confirmed")
+            self.assertFalse(parsed["sensitivity"]["unfenced_negative_triggered"])
+
+        # When source-level `d4_ring_unfenced_negative` itself triggers, `unfenced_negative_triggered` is True.
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _make_synthetic_bundle(
+                tmp,
+                stale_injections={
+                    ("d4_ring_unfenced_negative", 1, 0): {"round_idx": 1, "flat_idx": 256, "stale_init": 5, "stale_trials": 1},
+                },
+            )
+            report = judge.judge_bundle(BATCH_DIR, bundle, request_commit="a" * 40)
+            self.assertEqual(report["verdict"], "sensitive_confirmed")
+            self.assertTrue(report["sensitivity"]["unfenced_negative_triggered"])
+            self.assertEqual(report["sensitivity"]["unfenced_negative_stale_init_sentinel_cells"], 5)
+            self.assertIn("Source-level A21 negative `d4_ring_unfenced_negative` triggered", report["sensitivity"]["note"])
+            md = judge.render_markdown(report)
+            self.assertIn("`unfenced_negative_triggered` (`d4_ring_unfenced_negative`): `yes` (stale_init=5)", md)
 
     def test_insensitive_negative_control_when_all_zero_stale(self):
         with tempfile.TemporaryDirectory() as tmp:
