@@ -194,3 +194,4 @@ id	statement	printed_names
 394	VeriTile.Bench.T08.RingHandoffOwnRank.stale_inFlag_allows_early_ring_ownRank	none
 395	VeriTile.Bench.T06.Nodes.Grid.whole_grid_ordered_admission	same_rank_stream_join_order
 451	VeriTile.Bench.T02.RouteB.Dispatch.original_race	none
+452	VeriTile.Bench.T02.RouteB.launch_canCompleteFromEveryPrefix	none
