@@ -383,10 +383,14 @@ class T06RingNonTmaBatchTests(unittest.TestCase):
             {"sm": 90, "gpus": 2, "nodes": 1, "env": "triton-dist"},
         )
         self.assertTrue(any("Exclusive pair: no" in note for note in self.batch["notes"]))
+        self.assertTrue(any("Predicted outcome" in note for note in self.batch["notes"]))
 
         readme_text = (HERE / "README.md").read_text()
         self.assertIn("Exclusive pair:** `no`", readme_text)
         self.assertIn("TargetLedger.md", readme_text)
+        self.assertIn("## Pre-Run Predictions", readme_text)
+        self.assertIn("`t06_ring_nontma/normal`:** **`pass`**", readme_text)
+        self.assertIn("`t06_ring_nontma/boundary`:** **`pass`**", readme_text)
 
         by_id = {t["id"]: t for t in self.batch["tests"]}
         self.assertEqual(set(by_id), {"t06_ring_nontma/normal", "t06_ring_nontma/boundary"})
@@ -787,6 +791,44 @@ class T06RingNonTmaBatchTests(unittest.TestCase):
             bdir = _write_synthetic_bundle(Path(tmp) / "bad_commit", self.batch, self.expected)
             with self.assertRaisesRegex(judge.BundleError, "request_commit"):
                 judge.judge_bundle(HERE, bdir, request_commit="b" * 40)
+
+    def test_expected_outputs_match_independent_hand_computed_values(self):
+        """Independently verify exact BF16 outputs without calling judge.expected_outputs' formula."""
+        # Hand-computed from pinned x_band int8 inputs + shift ((band_idx * 3 + rank * 5) % 15) - 7:
+        #   normal (M=576, N=2048, M_per_rank=288):
+        #     rank 0 [0, 0]     (global_row=0,   band=0): (-81 + -7) + (-11 + -2) = -101 -> 0xc2ca
+        #     rank 0 [32, 7]    (global_row=32,  band=1): (-41 + -4) + (-59 +  1) = -103 -> 0xc2ce
+        #     rank 1 [0, 0]     (global_row=288, band=9): (-81 +  5) + (-11 + -5) =  -92 -> 0xc2b8
+        #     rank 1 [287,2047] (global_row=575, band=17): (11 + -1) + (-56 +  4) =  -42 -> 0xc228
+        #   boundary (M=526, N=2050, M_per_rank=263):
+        #     rank 0 [0, 0]     (global_row=0,   band=0): (  0 + -7) + ( 76 + -2) =   67 -> 0x4286
+        #     rank 0 [32, 7]    (global_row=32,  band=1): (-44 + -4) + (-77 +  1) = -124 -> 0xc2f8
+        #     rank 1 [0, 0]     (global_row=263, band=8): (-67 +  2) + (-54 +  7) = -112 -> 0xc2e0
+        #     rank 1 [262,2049] (global_row=525, band=16): (-75 + -4) + (-26 +  1) = -104 -> 0xc2d0
+        expected_samples = {
+            "t06_ring_nontma/normal": [
+                (0, 0, 0, 2048, 0xC2CA),
+                (0, 32, 7, 2048, 0xC2CE),
+                (1, 0, 0, 2048, 0xC2B8),
+                (1, 287, 2047, 2048, 0xC228),
+            ],
+            "t06_ring_nontma/boundary": [
+                (0, 0, 0, 2050, 0x4286),
+                (0, 32, 7, 2050, 0xC2F8),
+                (1, 0, 0, 2050, 0xC2E0),
+                (1, 262, 2049, 2050, 0xC2D0),
+            ],
+        }
+        for tid, points in expected_samples.items():
+            for dest_rank, row, col, n_cols, want_u16 in points:
+                out_tensor = self.expected[tid][dest_rank]["output"]
+                idx = row * n_cols + col
+                got_u16 = int.from_bytes(out_tensor.data[2 * idx : 2 * idx + 2], "little")
+                self.assertEqual(
+                    got_u16,
+                    want_u16,
+                    f"{tid} rank={dest_rank} [{row},{col}]: got 0x{got_u16:04x}, want 0x{want_u16:04x}",
+                )
 
 
 if __name__ == "__main__":

@@ -97,6 +97,13 @@ with `BLOCK_SIZE = 32,768` and `num_blocks = cdiv(elems_per_rank, 32768)`.
      10 repeats (`flaky` fails).
   5. DL-03 platform record and A8 native P2P atomic checks.
 
+## Pre-Run Predictions
+
+Predicted outcomes (stated before any GPU run):
+
+- **`t06_ring_nontma/normal`:** **`pass`** — exact BF16 sums on all `288 x 2048` output elements per rank, all `32,768` trailing guard elements unchanged (`0x4478`), and `10/10` bit-identical repeats. Reason: `18` full `BLOCK_SIZE = 32,768` blocks cover `elems_per_rank = 589,824` exactly, and the Tutorial 06 repaired host synchronizes `intra_node_scatter` via `barrier_all_on_stream` before launching `ring_reduce_non_tma` (`RS:639` / `reduce_scatter_final.py:76`).
+- **`t06_ring_nontma/boundary`:** **`pass`** — exact BF16 sums on all `263 x 2050` output elements per rank, all `32,768` trailing guard elements unchanged (`0x4478`), and `10/10` bit-identical repeats. Reason: K14's load/store mask `BLOCK_SIZE * n + i < elems_per_rank` (`RS:639`, `kernel_ring_reduce_non_tma`) keeps the `17,906` masked tail lanes of block `n = 16` from writing past `elems_per_rank = 539,150` into the adjacent guard region.
+
 ## What a Pass Does and Does Not Show
 
 - **What a pass shows:** functional execution of K14
