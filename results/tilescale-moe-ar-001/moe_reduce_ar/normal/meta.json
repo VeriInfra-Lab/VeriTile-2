@@ -1,0 +1,47 @@
+{
+  "distinct": {},
+  "inputs": {
+    "w_logical": {
+      "expected_sha256": "8734dd153134809c4e84337cbbb30f774ec12a117d32824288c3f079e4d50223",
+      "match": true,
+      "sha256": "8734dd153134809c4e84337cbbb30f774ec12a117d32824288c3f079e4d50223"
+    },
+    "x_logical": {
+      "expected_sha256": "ee97c519328f19c8e540fdf5f08236be91c49d13f2de09787d9729c841ba367d",
+      "match": true,
+      "sha256": "ee97c519328f19c8e540fdf5f08236be91c49d13f2de09787d9729c841ba367d"
+    }
+  },
+  "launcher": "tilescale",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 5,
+  "runs": [
+    {
+      "exit_code": 1,
+      "outputs": {},
+      "rank_status": [
+        "compile_error",
+        "compile_error"
+      ],
+      "status": "compile_error",
+      "wall_time_s": 9.631
+    }
+  ],
+  "status": "compile_error",
+  "wall_time_s": 9.631
+}
