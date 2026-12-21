@@ -60,6 +60,8 @@ theorem tritonDist_unified_equiv_tileScale_crossFrontend (persistent : Bool) (re
   - `A1` `undocumented_scope_order_vocabulary` (`A1(a)/(b)`) ([`documents/dist/PrimitiveSources.md#L1505`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/dist/PrimitiveSources.md#L1505-L1505)) and `A14` `simt_region_handoff` ([`documents/dist/PrimitiveSources.md#L2096`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/dist/PrimitiveSources.md#L2096-L2096)), cited on the TileScale side in [`bench/tilelang/moe/moe_reduce_ar/REPORT.md#L67-L69`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/moe_reduce_ar/REPORT.md#L67-L69) and [`bench/equiv/moe_reduce_ar/REPORT.md#L48`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/equiv/moe_reduce_ar/REPORT.md#L48-L48) (which also notes `A1(a)/(b)`, `A3(b)`, `A8`, `A9` on the Triton-distributed D5 side).
   - `A10` `deepep_v1_calls_read_by_main_rows` ([`documents/dist/PrimitiveSources.md#L1677`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/dist/PrimitiveSources.md#L1677-L1677)) is recorded as **not** covering these `71e71457` calls in [`bench/tilelang/moe/moe_reduce_ar/REPORT.md#L6`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/moe_reduce_ar/REPORT.md#L6-L6).
 
+- **`SourceTrust` `in_text_only` (`decision:`/`record:`/`model:`) for row `D5`** ([`documents/dist/SourceTrust.tsv#L28`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/e9b742563e778a60bbfc1fe6cd800d6155a0838d/documents/dist/SourceTrust.tsv#L28-L28)): `decision:D5`, `decision:D6`, `decision:D8`, `record:H`.
+
 ## 6. Limits rows
 
 From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits register:
@@ -68,7 +70,8 @@ From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits regis
 - **TileScale-cited limit row:** `DL-31` (cited on the TileScale side in [`documents/TargetLedger.md#L264`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/TargetLedger.md#L264-L264), [`bench/tilelang/moe/moe_reduce_ar/REPORT.md#L67-L69`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/moe_reduce_ar/REPORT.md#L67-L69), and [`bench/equiv/moe_reduce_ar/REPORT.md#L48`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/equiv/moe_reduce_ar/REPORT.md#L48-L48)).
 - **D5-named rows in `#1`:** `DL-03`, `DL-04` (`D4–D6`), `DL-05`, `DL-08`, `DL-09`, `DL-12`, `DL-13` (`D2–D6`), `DL-22`, `DL-26`, `DL-30` (`D1–D6`), `DL-33`, `DL-51` (`D1–D6`), `DL-59`, `DL-76` (ticket column names `D4/D5`).
 - **All-rows / payload-rows in `#1`:** `DL-01`, `DL-06`, `DL-25`, `DL-27`, `DL-35`, `DL-36`, `DL-42`, `DL-43`, `DL-45`, `DL-52`, `DL-62`, `DL-65`.
-- **FP rows in `#1`:** no `FP-` row names `D5` or `TileScale ports` in its `Rows` column.
+- **Additional covering `DL-` rows in `#1`:** `DL-44` (counter/signal words unbounded), `DL-56` (all signed rows), `DL-58` (all findings (`D5` carries findings in `TargetLedger.md`)), `DL-72` (`bench/tilelang/moe/moe_reduce_ar/Kernels.lean` runs through `VeriTile.Interp.Run.runGrid`).
+- **FP rows in `#1`:** none — under the tier-A rule, no `FP-01`–`FP-21` row in [`#1`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) names `D5` or its model file (floating-point payload boundaries are carried by `DL-36` and `DL-65`).
 
 ## 7. GPU status
 
