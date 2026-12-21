@@ -86,7 +86,7 @@ def all_to_all_vdev_2d_offset_kernel(
         local_split_offset: T.Tensor((nsplits,), "int32"),
         meta_flags: T.Tensor((world_size,), "int32"),
         comp_flags: T.Tensor((world_size,), "int32"),
-        grid_barrier: T.Tensor((2,), "int32"),
+        grid_barrier: T.Tensor((2,), "uint32"),
         send_data: T.Tensor((max_tokens, token_stride), dtype),
         recv_data: T.Tensor((max_tokens, token_stride), dtype),
     ):
