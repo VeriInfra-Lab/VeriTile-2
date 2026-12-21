@@ -1,0 +1,167 @@
+{
+  "protocol": 1,
+  "batch_id": "t06-ring-nontma-002",
+  "mode": "dist",
+  "supersedes": "t06-ring-nontma-001",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 1800,
+  "notes": [
+    "Issue #2533 (superseding t06-ring-nontma-001, judgement 7910214583; original Issue #2495, owner list 63 item 7): protocol-1 distributed GPU batch forcing K14 (RS:639, kernel_ring_reduce_non_tma) on sm_90 by calling ring_reduce_non_tma directly (bench/dist/tutorials/T06/reduce_scatter_final.py:76) on the Tutorial 06 repaired host (bench/dist/tutorials/T06/06-inter-node-reduce-scatter-fixed.py). On sm_90, has_tma() is true so ring_reduce normally dispatches only to K13.",
+    "Exclusive pair: no, no timing (<1 GiB per GPU; may run on a partially occupied NVLink pair per owner list 63 item 5). Identical to t06-ring-nontma-001 except per-test timeout_s=900 (batch timeout_s=1800) because repeat 10 of boundary hit the 300 s cumulative per-test deadline in #2533 (judgement 7910214583).",
+    "Runs on two H800 (sm_90) GPUs (nodes=1, gpus=2, env=triton-dist at pinned commit 7908e4ea9010bb2238f9f05b28c904fd4b71c60a, launcher=triton-dist) with num_sms=16 and 10 fresh 2-rank repeats per test (per-test timeout_s=900, batch timeout_s=1800).",
+    "Shapes: t06_ring_nontma/normal uses M=576, N=2048 (M_per_rank=288, elems_per_rank=589,824 = 18 * 32,768, 0 masked tail lanes, all 16 SMs active with 2 grid-stride iterations on SMs 0-1); t06_ring_nontma/boundary uses M=526, N=2050 (M_per_rank=263, elems_per_rank=539,150 = 16 * 32,768 + 14,862, 17 blocks with 17,906 masked tail lanes in the final block n=16).",
+    "Guard region: allocates a contiguous 1D BF16 backing buffer of length elems_per_rank + 32,768, fills the trailing 32,768 guard elements (one full K14 BLOCK_SIZE) immediately after the output view with canary 992.0 (0x4478), and exports both output and guard. Judge fails with guard_overwritten if any guard element changes.",
+    "Predicted outcome (stated before the run): pass on both t06_ring_nontma/normal and t06_ring_nontma/boundary (exact BF16 sums, all 32,768 guard elements unchanged, 10/10 bit-identical repeats). Reason: K14 (RS:639 kernel_ring_reduce_non_tma) masks every load/store with BLOCK_SIZE * n + i < elems_per_rank, keeping the masked tail block of the boundary shape inside the output.",
+    "Judge (experiments/interp_gpu/batches/t06-ring-nontma-002/judge.py): pure-Python standard-library exact BF16 sum reference (per-rank inputs in [-97, +97] summing to [-194, +194], exact bit-for-bit in BF16 with zero rounding), DL-03 platform record and A8 native P2P atomic enforcement, full 10 repeats (short_repeats fails), unfilled sentinel rejection, guard-region integrity, and zero-flakiness check.",
+    "Empirical single-node NVLink-pair observation only: passing runs do not prove absence of races or multi-node behavior and make no floating-point accuracy claim."
+  ],
+  "tests": [
+    {
+      "id": "t06_ring_nontma/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t06-ring-nontma-002/harness.py::run",
+      "ledger_rows": [
+        "K14"
+      ],
+      "launch": {
+        "row": "K14",
+        "tutorial": "06",
+        "case": "normal",
+        "M": 576,
+        "N": 2048,
+        "band_rows": 32,
+        "num_sms": 16,
+        "block_size": 32768,
+        "guard_elems": 32768
+      },
+      "inputs": [
+        {
+          "name": "x_band",
+          "dtype": "int8",
+          "shape": [
+            2,
+            32,
+            2048
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6141,
+            "low": -90,
+            "high": 90
+          },
+          "sha256": "59c85f4d594aa692483dc4a82cff778cb4b199ba73713693d5f7a4f1a7a0232d"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            288,
+            2048
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "guard",
+          "dtype": "bf16",
+          "shape": [
+            32768
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 10,
+      "timeout_s": 900
+    },
+    {
+      "id": "t06_ring_nontma/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t06-ring-nontma-002/harness.py::run",
+      "ledger_rows": [
+        "K14"
+      ],
+      "launch": {
+        "row": "K14",
+        "tutorial": "06",
+        "case": "boundary",
+        "M": 526,
+        "N": 2050,
+        "band_rows": 32,
+        "num_sms": 16,
+        "block_size": 32768,
+        "guard_elems": 32768
+      },
+      "inputs": [
+        {
+          "name": "x_band",
+          "dtype": "int8",
+          "shape": [
+            2,
+            32,
+            2050
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6142,
+            "low": -90,
+            "high": 90
+          },
+          "sha256": "43cd93ebba362eb7b8abfd6549e32e1e9d613cc3d5cd4b25ec468349ed0c5bba"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            263,
+            2050
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "guard",
+          "dtype": "bf16",
+          "shape": [
+            32768
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 10,
+      "timeout_s": 900
+    }
+  ]
+}

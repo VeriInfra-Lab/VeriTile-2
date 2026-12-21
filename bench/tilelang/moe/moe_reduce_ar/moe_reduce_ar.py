@@ -89,7 +89,7 @@ def create_moe_ar_context(
     assert max_token_num % topk == 0, "max_token_num must be divisible by topk"
     device = torch.cuda.current_device()
     ntokens = max_token_num // topk
-    gemm_counter = torch.zeros((n_chunks_max,), dtype=torch.int32, device=device)
+    gemm_counter = torch.zeros((n_chunks_max,), dtype=torch.uint32, device=device)
     gemm_done_flag = torch.zeros((n_chunks_max,), dtype=torch.int32, device=device)
     topk_done_flag = allocator.alloc_symm((world_size, world_size), dtype=torch.int32)
     topk_done_flag.zero_()
@@ -146,7 +146,7 @@ def moe_gather_ar_grouped_gemm_kernel(
         C: T.Tensor((M, N), dtype),
         gather_index: T.Tensor((M,), "int32"),
         expert_index: T.Tensor((num_block_m,), "int32"),
-        gemm_counter: T.Tensor((N_CHUNKS,), "int32"),
+        gemm_counter: T.Tensor((N_CHUNKS,), "uint32"),
         gemm_done_flag: T.Tensor((N_CHUNKS,), "int32"),
     ):
         with T.Kernel(total_blocks, threads=threads) as pid:
@@ -167,8 +167,8 @@ def moe_gather_ar_grouped_gemm_kernel(
             T.clear(C_local)
             for ko in T.Pipelined(T.ceildiv(K, BLOCK_K), num_stages=2):
                 for i, k in T.Parallel(BLOCK_M, BLOCK_K):
-                    row_idx = gather_index[pid_m * BLOCK_M + i]
-                    A_shared[i, k] = A[row_idx, ko * BLOCK_K + k]
+                    # Inline gather_index lookup (avoid tirx.Bind inside T.Pipelined).
+                    A_shared[i, k] = A[gather_index[pid_m * BLOCK_M + i], ko * BLOCK_K + k]
                 T.copy(
                     B[expert_id, ko * BLOCK_K : (ko + 1) * BLOCK_K, pid_n * BLOCK_N : (pid_n + 1) * BLOCK_N],
                     B_shared,
@@ -177,8 +177,8 @@ def moe_gather_ar_grouped_gemm_kernel(
 
             T.copy(C_local, C_shared)
             for i, j in T.Parallel(BLOCK_M, BLOCK_N):
-                row_idx = gather_index[pid_m * BLOCK_M + i]
-                C[row_idx, pid_n * BLOCK_N + j] = C_shared[i, j]
+                # Inline gather_index lookup (avoid tirx.Bind inside T.Parallel).
+                C[gather_index[pid_m * BLOCK_M + i], pid_n * BLOCK_N + j] = C_shared[i, j]
 
             T.sync_threads()
             tx = T.get_thread_binding(0)
@@ -189,7 +189,7 @@ def moe_gather_ar_grouped_gemm_kernel(
                     scope="gpu",
                     sem="acq_rel",
                 )
-                if old_cnt == tiles_per_group - 1:
+                if T.cast(old_cnt, "int32") == tiles_per_group - 1:
                     T.st(
                         gemm_done_flag[group_id],
                         1,

@@ -1,0 +1,146 @@
+{
+  "protocol": 1,
+  "batch_id": "t06-fallback-barrier-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2496 (owner list 63 item 7): protocol-1 distributed GPU batch testing K15 (barrier_all_intra_node_non_atomic_block, CO:184) and inlined helper K16 (_barrier_all_intra_node_non_atomic_once_block, CO:172) in documents/TargetLedger.md for the pinned T06 host n-word allocation finding k15_host_n_word_allocation_oob (Finding F05).",
+    "Exclusive pair: no (no timing measurement, <1 GiB per GPU; may run on a partially occupied H800 sm_90 NVLink pair per owner list 63 item 5). Runs 2 ranks x 10 fresh repeats per test under env=triton-dist (7908e4ea) and launcher=triton-dist with per-test timeout_s=300 and batch timeout_s=600.",
+    "Harness-only in-memory patch: before launch, harness.py verifies exact SHA-256 digests of bench/dist/tutorials/T06/common_ops_fallback.py, bench/dist/tutorials/T06/06-inter-node-reduce-scatter.py, triton_dist/utils.py, and triton_dist/kernels/nvidia/common_ops.py, then monkeypatches supports_p2p_native_atomic -> False in memory only (restored on exit; zero files modified on disk) so barrier_all_on_stream takes the K15/K16 fallback path on H800. The dispatch output tensor verifies unmodified BarrierAllContext(True) allocates n=2 words, patched supports_p2p_native_atomic returns 0, K15 executes 2 rounds, K11 atomic CAS executes 0 times, and ctx.target_value advances 1 -> 3.",
+    "Pre-run predictions: (a) t06_fallback_barrier/n_word_oob_repro passes an n=2 word view followed by 6 symmetric int32 guard words [999001..999006] and is predicted to overwrite guard words 0..1 (offsets [2, 3]) to [2, 2] via K15 bank 1 while leaving guard words 2..5 untouched (k15_host_n_word_allocation_oob); (b) t06_fallback_barrier/two_n_word_control passes a 2n=4 word view followed by 6 symmetric int32 guard words [999001..999006] through the identical 2-round sequence and is predicted to pass with flags_final=[2, 2, 2, 2], zero guard corruption, and zero flakiness across all 10 repeats.",
+    "#1709 candidate boundary: empirical GPU evidence only. Reproducing the modeled bank-1 guard overwrite on n_word_oob_repro with a clean two_n_word_control supplies #1709 observed-failure evidence for k15_host_n_word_allocation_oob on the recorded platform without claiming live heap corruption outside the harness guard buffer or discharging A8. All judging happens offline via experiments/interp_gpu/batches/t06-fallback-barrier-001/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "t06_fallback_barrier/n_word_oob_repro",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t06-fallback-barrier-001/harness.py::run",
+      "ledger_rows": [
+        "K15",
+        "K16"
+      ],
+      "launch": {
+        "variant": "n_word_oob_repro",
+        "alloc_words": 2,
+        "guard_words": 6,
+        "rounds": 2,
+        "guard_canary_base": 999000,
+        "t06_fallback_sha256": "fdd22a5e98e19a467746809857bceb1d9ad4d2bb7b5a1cee3f68e48240f36698",
+        "t06_host_sha256": "c1ce47290b0d0795b73bae0a65027684985824383e26b3822134c152aa70b8c1",
+        "utils_sha256": "d2b8db838d277ad29c0c6634300e856570899f91481a7f0974630a40e54d85ba",
+        "common_ops_sha256": "a75b45bc36093bdb477259c160fd2845bf7b128c6c05ac1f16357ccd35307979"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "flags_final",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "guard_final",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 10,
+      "timeout_s": 300
+    },
+    {
+      "id": "t06_fallback_barrier/two_n_word_control",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t06-fallback-barrier-001/harness.py::run",
+      "ledger_rows": [
+        "K15",
+        "K16"
+      ],
+      "launch": {
+        "variant": "two_n_word_control",
+        "alloc_words": 4,
+        "guard_words": 6,
+        "rounds": 2,
+        "guard_canary_base": 999000,
+        "t06_fallback_sha256": "fdd22a5e98e19a467746809857bceb1d9ad4d2bb7b5a1cee3f68e48240f36698",
+        "t06_host_sha256": "c1ce47290b0d0795b73bae0a65027684985824383e26b3822134c152aa70b8c1",
+        "utils_sha256": "d2b8db838d277ad29c0c6634300e856570899f91481a7f0974630a40e54d85ba",
+        "common_ops_sha256": "a75b45bc36093bdb477259c160fd2845bf7b128c6c05ac1f16357ccd35307979"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "flags_final",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "guard_final",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 10,
+      "timeout_s": 300
+    }
+  ]
+}

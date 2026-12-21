@@ -283,7 +283,9 @@ class ModulesJsonPinTests(unittest.TestCase):
             'ks-ag-group-gemm-002',
             'tilescale-moe-002',
             'tilescale-moe-004',
+            'tilescale-moe-005',
             'tilescale-moe-ar-001',
+            'tilescale-moe-ar-002',
             'deepep-barrier-exit-acquire-litmus-001',
             'deepep-k23-barrier-exit-acquire-001',
         ):
@@ -382,7 +384,9 @@ class ModulesJsonPinTests(unittest.TestCase):
                 'ks-ag-group-gemm-002',
                 'tilescale-moe-002',
                 'tilescale-moe-004',
+                'tilescale-moe-005',
                 'tilescale-moe-ar-001',
+                'tilescale-moe-ar-002',
             ):
                 verify_fn = run.load_entry('harness.py::verify_pinned_module', BATCHES / batch_id)
                 verify_fn(fake_mod, digest, 'sample_mod')

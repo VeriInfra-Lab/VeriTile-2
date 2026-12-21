@@ -479,8 +479,13 @@ def _boundary_failed(row):
     )
 
 
-def classify_candidate(results):
-    """Classify the #2391/#2395 overlapped race candidate as confirmed, withdrawn, inconclusive, or inconclusive (environment)."""
+def classify_candidate(results, *, pinned_policy=False):
+    """Classify the #2391/#2395 overlapped race candidate as confirmed, withdrawn, inconclusive, or inconclusive (environment).
+
+    Default (owner list 67 items 4 and 8): a foreign compute process alone is disclosed, not decisive;
+    it stays decisive when any probe failed or any required entry is missing, errored or short.
+    `pinned_policy=True` reproduces the judge at request commit 9304c8a64 (any foreign process decides).
+    """
     required_ids = (*UPSTREAM_IDS, *RESTORED_IDS, CONTROL_ID)
     reasons = []
     env_reasons = []
@@ -493,14 +498,23 @@ def classify_candidate(results):
         tid for tid, row in results.items()
         if row.get('gpu_processes', {}).get('probe_failed')
     ]
+    complete_run = not probe_failed_entries and all(
+        tid in results and results[tid]['status'] not in ERROR_STATUSES
+        and results[tid]['repeats_ok'] == results[tid]['repeats_expected']
+        for tid in required_ids
+    )
+    foreign_note = None
     if foreign_entries:
         max_fc = max(results[tid]['gpu_processes']['max_foreign_count'] for tid in foreign_entries)
         max_mem = max(results[tid]['gpu_processes']['max_foreign_mem_mib'] for tid in foreign_entries)
-        env_reasons.append(
+        foreign_note = (
             f'foreign GPU compute processes detected on {foreign_entries} '
             f'(max_foreign_count={max_fc}, max_foreign_mem_mib={max_mem} MiB); '
             'GPU pair was not exclusive for the full run'
         )
+        if pinned_policy or not complete_run:
+            env_reasons.append(foreign_note)
+            foreign_note = None
     if probe_failed_entries:
         env_reasons.append(
             f'GPU process exclusivity probe failed on {probe_failed_entries} '
@@ -594,6 +608,9 @@ def classify_candidate(results):
                 'with passing two-phase control'
             )
 
+    if foreign_note:
+        reasons.append('disclosed, not decisive (owner list 67 items 4 and 8): ' + foreign_note)
+
     summary = {
         'verdict': verdict,
         'environment_compromised': environment_compromised,
@@ -634,6 +651,11 @@ def judge(folder, commit):
         'supersedes': batch['supersedes'],
         'request_commit': commit,
         'candidate': classify_candidate(results),
+        'candidate_pinned': classify_candidate(results, pinned_policy=True),
+        'foreign_gpu_process_disclosure': {
+            tid: {k: row['gpu_processes'][k] for k in ('foreign_detected', 'max_foreign_count', 'max_foreign_mem_mib')}
+            for tid, row in results.items()
+        },
         'tests': results,
     }
 

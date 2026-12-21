@@ -315,6 +315,83 @@ info: Trust assumptions used by demo_routing_stream_handoff:
 #guard_msgs in
 #print_trust_assumptions demo_routing_stream_handoff
 
+/-- **Concrete witness for `routing_stream_handoff_discharges_consumer_launch`** (DL-32 sign
+package): the premises of `demo_routing_stream_handoff` on `demoCfg`, rank and stream 0, unit K
+and bk, with an arbitrary barrier region `bar`, discharge every premise of the cut theorem. The
+unified stream launch is data-race free and reaches a cut where both routing phases have finished
+and every consumer CTA waits on the stream.
+
+Trust footprint: ONLY **A20 (`d6_fixed_allgather_gathered`)** and **B3(b)
+(`same_rank_current_stream_order`)**. -/
+theorem demo_routing_stream_discharges_consumer_launch
+    (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) (bar : RegionName)
+    (gsrc : Assumption.d6_fixed_allgather_gathered)
+    (order12 : ∀ i : Fin 2, Assumption.same_rank_current_stream_order
+      (use12 0 (demoCfg.numBlockM * ((1 + 1 - 1) / 1)) 0 i))
+    (order23 : ∀ p, p < demoCfg.numBlockM * ((1 + 1 - 1) / 1) →
+      Assumption.same_rank_current_stream_order
+        (use23 0 (demoCfg.numBlockM * ((1 + 1 - 1) / 1)) 0 p)) :
+    let l := routingConsumerLaunch demoCfg 1 1 demoStreamBuffers 1 1 1 1 1 1 1 1 1 1
+      1 2 4 demoSchedA demoSchedA (demoSwizSched.map Fin.val) 0 symm reach w
+    let gridSize := demoCfg.numBlockM * ((1 + 1 - 1) / 1)
+    DRF l demoStreamInitState ∧
+    (∃ sched f, Run l (l.initial demoStreamInitState) sched f ∧
+      (∀ i : Fin 2, f.pc (k1Thread 0 gridSize i) = none) ∧
+      (∀ i : Fin 2, f.pc (k2Thread 0 gridSize i) = none) ∧
+      (∀ p < gridSize, f.pc (gridAgent 0 p) = some (.ready .consStreamWait))) := by
+  dsimp only
+  have hv : ∀ p, (demoStreamInitState.view (gridAgent 0 p)).mem = demoStreamBlockState.mem :=
+    view_single_mem demoStreamBlockState
+  let x : RankTensor demoCfg.tpSize (Fin demoCfg.rows × Fin 1) :=
+    fun q ik => bufOf demoStreamBlockState demoStreamBuffers.a 1 1 (finProdFinEquiv (q, ik.1)).val ik.2.val
+  let pe0 : Fin demoCfg.tpSize := ⟨0, by decide⟩
+  have hsched_eq : ntilesFrom demoCfg
+      (runCalcSortedGatherIndex demoCfg (topkOf demoCfg demoStreamBuffers 0 demoStreamInitState)
+        (readCellInt demoStreamInitState 0 demoStreamBuffers.sorted) demoSchedA demoSchedA).1 =
+      ntilesFrom demoCfg
+        (runCalcSortedGatherIndex demoCfg demoTopkIds demoStale demoSchedA demoSchedA).1 := by
+    rw [demoInit_topk, demoInit_sorted]
+  let swizSched' : List (Fin (ntilesFrom demoCfg
+      (runCalcSortedGatherIndex demoCfg (topkOf demoCfg demoStreamBuffers 0 demoStreamInitState)
+        (readCellInt demoStreamInitState 0 demoStreamBuffers.sorted) demoSchedA demoSchedA).1)) :=
+    demoSwizSched.map (Fin.cast hsched_eq.symm)
+  have hmap_val : swizSched'.map Fin.val = demoSwizSched.map Fin.val := by
+    show (demoSwizSched.map (Fin.cast hsched_eq.symm)).map Fin.val = demoSwizSched.map Fin.val
+    rw [List.map_map]
+    congr 1
+  have hSwiz' : IsAtomicSchedule _ swizSched' := by
+    refine ⟨?_, fun t => ?_⟩
+    · have hnd := demoSwizSched_isAtomic.1
+      exact hnd.map (fun _ _ h => Fin.ext (by simpa using congrArg Fin.val h))
+    · have hmem := demoSwizSched_isAtomic.2 (t.cast hsched_eq)
+      exact List.mem_map.mpr ⟨t.cast hsched_eq, hmem, Fin.ext rfl⟩
+  have hgather : Gathered (demoCfg.toShape 1 1 Nat.one_pos) x pe0
+      (bufOf (demoStreamInitState.view (gridAgent 0 0)) demoStreamBuffers.a 1 1) := by
+    rw [bufOf_congr (hv 0)]
+    exact gathered_of_buf (demoCfg.toShape 1 1 Nat.one_pos) pe0 _
+  have hmain := routing_stream_handoff_discharges_consumer_launch demoStreamInitState 0 0 demoCfg
+    1 1 Nat.one_pos demoStreamBuffers bar 1 1 1 1 1 1 1 1 1 1 1 2 4 demoSchedA demoSchedA swizSched'
+    x pe0 symm reach w
+    demoStreamBuffers_valid
+    (by rw [demoInit_topk]; exact demoTopkIds_valid)
+    (by decide) (by decide) (by decide)
+    (by rw [demoInit_topk, demo_ntilesPad_eq]; decide)
+    demoSchedA_isAtomic demoSchedA_isAtomic hSwiz'
+    demoInit_zero1 demoInit_zero2 demoInit_host demoInit_grid hgather gsrc order12 order23
+  dsimp only at hmain
+  rw [hmap_val] at hmain
+  exact ⟨hmain.1, hmain.2.1⟩
+
+#axiomsClean demo_routing_stream_discharges_consumer_launch
+
+/--
+info: Trust assumptions used by demo_routing_stream_discharges_consumer_launch:
+  d6_fixed_allgather_gathered (semantic source)
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions demo_routing_stream_discharges_consumer_launch
+
 /-- **Non-vacuous concrete host-launch stream-ordered witness on `demoCfg` WITHOUT `hpow2`**
 (`#2031`, sitting **beside** `demo_routing_stream_handoff`): derived directly via
 `routing_stream_handoff_host_launch` with `NTILES_NEXT_POW_OF_2 := hostNtilesNextPow2 demoCfg`
