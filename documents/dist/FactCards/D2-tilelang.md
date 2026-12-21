@@ -58,6 +58,8 @@ theorem tritonDist_tileScale_distCrossFrontendEquiv {W : Nat} (T : Nat) (hT : W 
   - `A14` `simt_region_handoff` ([`documents/dist/PrimitiveSources.md#L2096`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/dist/PrimitiveSources.md#L2096-L2096)), cited as CTA-collapse boundary in [`bench/tilelang/moe/all_to_all_vdev_2d_offset_proof/REPORT.md#L50`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/all_to_all_vdev_2d_offset_proof/REPORT.md#L50-L50) and [`bench/equiv/moe_vdev_2d_offset/REPORT.md#L42`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/equiv/moe_vdev_2d_offset/REPORT.md#L42-L42).
   - `A10` `deepep_v1_calls_read_by_main_rows` ([`documents/dist/PrimitiveSources.md#L1677`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/dist/PrimitiveSources.md#L1677-L1677)) is recorded as **not** covering these `71e71457` calls in [`bench/tilelang/moe/all_to_all_vdev_2d_offset/REPORT.md#L6`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/all_to_all_vdev_2d_offset/REPORT.md#L6-L6).
 
+- **`SourceTrust` `in_text_only` (`decision:`/`record:`/`model:`) for row `D2`** ([`documents/dist/SourceTrust.tsv#L25`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/e9b742563e778a60bbfc1fe6cd800d6155a0838d/documents/dist/SourceTrust.tsv#L25-L25)): `decision:D4`, `decision:D5`, `decision:D8`.
+
 ## 6. Limits rows
 
 From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits register:
@@ -65,7 +67,8 @@ From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits regis
 - **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — no proved multi-GPU row in TileLang or TileScale).
 - **D2-named rows in `#1`:** `DL-03`, `DL-08`, `DL-13` (`D2–D6`), `DL-16`, `DL-17`, `DL-26`, `DL-30` (`D1–D6`), `DL-31` (also cited on the TileScale side in [`bench/tilelang/moe/all_to_all_vdev_2d_offset_proof/REPORT.md#L50`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/all_to_all_vdev_2d_offset_proof/REPORT.md#L50-L50)), `DL-32`, `DL-44` (limitation text names D2 flat scan), `DL-46`, `DL-51` (`D1–D6`), `DL-60`, `DL-61`, `DL-71`, `DL-76` (ticket column names `D2 E > 0`).
 - **All-rows / payload-rows in `#1`:** `DL-01`, `DL-06`, `DL-25`, `DL-27`, `DL-35`, `DL-36`, `DL-42`, `DL-43`, `DL-45`, `DL-52`, `DL-62`, `DL-65`.
-- **FP rows in `#1`:** no `FP-` row names `D2` or `TileScale ports` in its `Rows` column.
+- **Additional covering `DL-` rows in `#1`:** `DL-12` (calls K11 (`A3` in `SourceTrust.tsv`)), `DL-56` (all signed rows), `DL-58` (all findings (`D2` carries an undocumented reliance in `TargetLedger.md`)), `DL-72` (`bench/tilelang/moe/all_to_all_vdev_2d_offset/{Kernels,Client}.lean` runs through `VeriTile.Interp.Run.runGrid`).
+- **FP rows in `#1`:** none — under the tier-A rule, no `FP-01`–`FP-21` row in [`#1`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) names `D2` or its model file (floating-point payload boundaries are carried by `DL-36` and `DL-65`).
 
 ## 7. GPU status
 

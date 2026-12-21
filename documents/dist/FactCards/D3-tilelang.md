@@ -71,6 +71,8 @@ theorem tritonDist_tileScale_distCrossFrontendEquiv (hasInputOff : Bool) (reach 
 - **Registered assumptions cited in source-reading / modeling documentation (not printed by `#print_trust_assumptions` on the standalone TileScale hand model):**
   - `A14` `simt_region_handoff` ([`documents/dist/PrimitiveSources.md#L2096`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/dist/PrimitiveSources.md#L2096-L2096)), cited as CTA-collapse boundary in [`bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/Model.lean#L42`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/Model.lean#L42-L42), [`REPORT.md#L67`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/REPORT.md#L67-L67), and [`bench/equiv/moe_vdev_2d_offset_inter_node/REPORT.md#L41`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/equiv/moe_vdev_2d_offset_inter_node/REPORT.md#L41-L41).
 
+- **`SourceTrust` `in_text_only` (`decision:`/`record:`/`model:`) for row `D3`** ([`documents/dist/SourceTrust.tsv#L26`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/e9b742563e778a60bbfc1fe6cd800d6155a0838d/documents/dist/SourceTrust.tsv#L26-L26)): `decision:D1`, `decision:D2`, `decision:D4`, `decision:D5`, `decision:D7`, `decision:D8`, `decision:D9`, `model:ML1`.
+
 ## 6. Limits rows
 
 From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits register:
@@ -79,7 +81,8 @@ From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits regis
 - **TileScale-cited limit row:** `DL-31` (cited on the TileScale side in [`bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/REPORT.md#L67`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/REPORT.md#L67-L67) and [`bench/equiv/moe_vdev_2d_offset_inter_node/REPORT.md#L41`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/equiv/moe_vdev_2d_offset_inter_node/REPORT.md#L41-L41)).
 - **D3-named rows in `#1`:** `DL-02`, `DL-05`, `DL-07`, `DL-12`, `DL-13` (`D2–D6`), `DL-15`, `DL-16`, `DL-17`, `DL-20`, `DL-21`, `DL-22` (`D3 315–322`), `DL-23`, `DL-26`, `DL-30` (`D1–D6`), `DL-34`, `DL-37`, `DL-39`, `DL-47`, `DL-51` (`D1–D6`), `DL-52`, `DL-60`, `DL-63`, `DL-67`, `DL-68`, `DL-69`, `DL-70`, `DL-76` (ticket column names D3 rows 315–322).
 - **All-rows / payload-rows in `#1`:** `DL-01`, `DL-06`, `DL-25`, `DL-27`, `DL-35`, `DL-36`, `DL-42`, `DL-43`, `DL-45`, `DL-62`, `DL-65`.
-- **FP rows in `#1`:** no `FP-` row names `D3` or `TileScale ports` in its `Rows` column.
+- **Additional covering `DL-` rows in `#1`:** `DL-44` (counter/signal words unbounded), `DL-56` (all signed rows), `DL-58` (all findings (`D3` carries findings in `TargetLedger.md`)).
+- **FP rows in `#1`:** none — under the tier-A rule, no `FP-01`–`FP-21` row in [`#1`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) names `D3` or its model file (floating-point payload boundaries are carried by `DL-36` and `DL-65`).
 
 ## 7. GPU status
 

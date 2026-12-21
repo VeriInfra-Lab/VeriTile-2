@@ -60,6 +60,8 @@ theorem rank_equiv (r : Fin 2) (gsrc : Assumption.d6_fixed_allgather_gathered) :
   - `launch_correct`, `early_read`, `tile_meets_spec`: `none`.
   - `rank_equiv`, `missing_wait_not_equiv`: `d6_fixed_allgather_gathered` — registered as `A20` ([`documents/dist/PrimitiveSources.md#L2362`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/dist/PrimitiveSources.md#L2362-L2362), inherited from signed D6 `consumer_launch` row `239`).
 
+- **`SourceTrust` `in_text_only` (`decision:`/`record:`/`model:`) for row `D6`** ([`documents/dist/SourceTrust.tsv#L29`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/e9b742563e778a60bbfc1fe6cd800d6155a0838d/documents/dist/SourceTrust.tsv#L29-L29)): `decision:D8`.
+
 ## 6. Limits rows
 
 From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits register:
@@ -67,7 +69,8 @@ From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits regis
 - **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — no proved multi-GPU row in TileLang or TileScale).
 - **D6-named rows in `#1`:** `DL-04` (`D4–D6`), `DL-13` (`D2–D6`), `DL-14`, `DL-18` (`A20`), `DL-30` (`D1–D6`), `DL-32`, `DL-51` (`D1–D6`), `DL-71`.
 - **All-rows / payload-rows in `#1`:** `DL-01`, `DL-06`, `DL-25`, `DL-27`, `DL-35`, `DL-36`, `DL-42`, `DL-43`, `DL-45`, `DL-52`, `DL-62`, `DL-65`.
-- **FP rows in `#1`:** no `FP-` row names `D6` or `TileScale ports` in its `Rows` column.
+- **Additional covering `DL-` rows in `#1`:** `DL-44` (counter/signal words unbounded), `DL-56` (all signed rows), `DL-58` (all findings (`D6` carries a model counterexample in `TargetLedger.md`)), `DL-76` (per-row refusal check in [`RefusalCoverage.md#L52`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/e9b742563e778a60bbfc1fe6cd800d6155a0838d/documents/dist/RefusalCoverage.md#L52-L52)).
+- **FP rows in `#1`:** none — under the tier-A rule, no `FP-01`–`FP-21` row in [`#1`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) names `D6` or its model file (floating-point payload boundaries are carried by `DL-36` and `DL-65`).
 
 ## 7. GPU status
 
