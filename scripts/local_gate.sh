@@ -2,10 +2,11 @@
 # The gate of record. Run it in a checkout of the commit under review, with the
 # Lean toolchain and the comparator on PATH (scripts/README.md).
 #
-#   scripts/local_gate.sh [--no-lean] [--parallel-fixed] [--status] [--list] [--lane-base=COMMIT]
+#   scripts/local_gate.sh [--no-lean] [--parallel-fixed|--serial-fixed] [--status] [--list] [--lane-base=COMMIT]
 #
 # --no-lean  documents and Python only
-# --parallel-fixed  experimental overlap of four checks after signed-root preparation
+# --parallel-fixed  overlap four checks after signed-root preparation (default)
+# --serial-fixed    use the previous schedule without private witness and fork checkouts
 # --list     print the command list without running it
 # --lane-base=COMMIT  coordinator merge lane only: skip fingerprints only on a proved unaffected main-based lane
 # --status   post the outcome on the head commit as the status `local-gate`
@@ -20,12 +21,13 @@ unset VERITILE_FROZEN_OVERRIDE
 # The hosted skip list never applies to the gate (check_frozen_statements.py also refuses it here).
 unset VERITILE_HOSTED_SKIP
 
-lean=1 status=0 list=0 fixed=0 lane_base=""
+lean=1 status=0 list=0 fixed=1 lane_base=""
 for argument in "$@"; do
   case $argument in
     --no-lean) lean=0 ;;
     --status) status=1 ;;
     --parallel-fixed) fixed=1 ;;
+    --serial-fixed) fixed=0 ;;
     --list) list=1 ;;
     --lane-base=*) lane_base=${argument#--lane-base=} ;;
     *) echo "unknown argument: $argument" >&2; exit 2 ;;
@@ -295,8 +297,7 @@ else
              "python3 scripts/check_frozen_statements.py"
              "python3 scripts/check_fork_target.py VeriTileDist --replay"
              "bash tests/interp/run_regression.sh"
-             # Dispatch all categories in the first wave, before long replays
-             # can occupy the budget and serialize the Python work by accident.
+             # After the fixed checks, mix categories before queuing the remaining replays.
              "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              "${python_suites[@]}"
              "python3 scripts/check_fork_target.py VeriTileTileLang --replay"
@@ -314,7 +315,7 @@ else
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
              "python3 tests/interp/fixtures/tensor_examples.py --check"
-             # The source-writing gate probes run only after the whole group.
+             # With --serial-fixed, witness and fork probes run here in the lane.
              "python3 scripts/check_fork_target.py VeriTileStaging"
              "python3 scripts/check_frozen_witnesses.py"
              "python3 -B -m unittest scripts.test_frozen_witnesses"
@@ -849,7 +850,7 @@ batch=${VERITILE_GATE_BUILD_BATCH:-16}
 # Each pooled Lean reader gets an equal share of the gate's Lean threads: LEAN_NUM_THREADS, else its CPUs.
 reader_threads=$(( ${LEAN_NUM_THREADS:-$(nproc)} / jobs ))
 [ "$reader_threads" -ge 1 ] || reader_threads=1
-# The experiment changes dispatch only. Keep the manifest, indices and report order.
+# The fixed-check schedule changes dispatch only. Keep the manifest, indices and report order.
 [ "$lean" = 1 ] && [ "$jobs" -gt 1 ] || fixed=0
 declare -A copies=(["python3 scripts/check_frozen_witnesses.py"]=witnesses
                    ["python3 scripts/test_fork_targets.py"]=fork-tests)

@@ -94,7 +94,7 @@ class ReadOnlyPools(unittest.TestCase):
                       '  "scripts/check_test_sorry.py --test-file "*) exit 0 ;;',
                       '  "scripts/check_test_sorry.py /"*) ! grep -q SORRY-PROBE "$2"; exit ;;', 'esac',
                       f'echo "start ${{LEAN_NUM_THREADS:--}} {name} $*" >>"{trace}"']
-            if '--parallel-fixed' in args:
+            if '--serial-fixed' not in args:
                 script += [
                     'if [ "$1" = scripts/prepare_parallel_gate.py ] && [ "$VERITILE_PREPARE_FIXED" = 1 ]; then',
                     '  for d in witnesses fork-tests; do mkdir "$VERITILE_REPLAY_WORKSPACE/$d" || exit 1; done',
@@ -137,7 +137,7 @@ class ReadOnlyPools(unittest.TestCase):
         return most, most_all
 
     def test_pools_run_concurrently_at_their_places(self):
-        result, commands, reported, events = self.gate()
+        result, commands, reported, events = self.gate(args=('--serial-fixed',))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(reported, [f'exit 0  {command}' for command in commands])
         class_a, class_b = self.pools(commands)
@@ -168,7 +168,7 @@ class ReadOnlyPools(unittest.TestCase):
         self.assertEqual({value for command, value in threads.items() if command not in class_b}, {'12'})
 
     def test_fixed_overlap_keeps_isolation_budget_and_report_order(self):
-        result, commands, reported, events = self.gate(args=('--parallel-fixed',), jobs='6', pause='0.07')
+        result, commands, reported, events = self.gate(jobs='6', pause='0.07')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout[-600:])
         self.assertEqual(reported, [f'exit 0  {c}' for c in commands])
         fingerprint = 'python3 scripts/check_frozen_statements.py'
@@ -307,6 +307,7 @@ class EquivEnv(unittest.TestCase):
                 '#!/bin/sh\n'
                 'case "$*" in\n'
                 '  -c*) exit 0 ;;\n'
+                '  scripts/prepare_parallel_gate.py) mkdir "$VERITILE_REPLAY_WORKSPACE"/witnesses "$VERITILE_REPLAY_WORKSPACE"/fork-tests; exit $? ;;\n'
                 '  *registered_lean_modules.py*) echo tests.lean.StubProbe; exit 0 ;;\n'
                 '  "scripts/check_test_sorry.py "*) exit 0 ;;\n'
                 'esac\n'
