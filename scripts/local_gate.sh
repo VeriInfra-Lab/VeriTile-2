@@ -166,8 +166,8 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-allgather-gemm-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-xfe-ag-gemm-t07-001 -p test_*.py")
 # Superseded tilescale-moe-xfe-001/test_tilescale_moe_batches.py (pins pre-#2413 tilescale-moe-001 SHAs),
-# tilescale-moe-002/test_tilescale_moe_002.py, and retired never-requested tilescale-moe-003/test_tilescale_moe_003.py
-# are covered by tilescale-moe-004 below.
+# tilescale-moe-002/test_tilescale_moe_002.py, retired never-requested tilescale-moe-003/test_tilescale_moe_003.py,
+# and announced tilescale-moe-004/test_tilescale_moe_004.py (pins pre-#2508 SHAs) are covered by tilescale-moe-005 below.
 python_suites+=("python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/adamw/tilelang -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/cross_entropy/tilelang/check_correspondence.py --self-test")
@@ -201,6 +201,7 @@ python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/welf
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/litmus/tilelang -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilelang-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilescale-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilescale-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-triton-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-agree-001 -p test_*.py")
@@ -213,8 +214,10 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-gemm-rs-004 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-allgather-gemm-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-ag-group-gemm-002 -p test_*.py")
-python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-004 -p test_*.py")
-python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-ar-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-005 -p test_*.py")
+# Superseded tilescale-moe-ar-001 (#2486, immutable; pins pre-#2508 moe_reduce_ar.py SHA-256) is replaced by
+# tilescale-moe-ar-002 below following the #2413 precedent.
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-ar-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-triton-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-agree-002 -p test_*.py")
