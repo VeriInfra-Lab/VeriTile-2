@@ -6445,3 +6445,35 @@ theorem compiledGemm_release_only_counter_not_drf (cfg : D4GemmConfig)
 
 end
 end VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch
+
+-- DL-32 D4/D6 sign (owner list 62 item 5): statement surface of each signed row.
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemm_safe ⊆
+  [VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.CompiledGemmPC,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.CompiledGemmValidInit,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemmLaunch,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmProducer.D4GemmConfig, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.DistState, VeriTile.Dist.Safe]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemm_implements_all ⊆
+  [VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.CompiledGemmPC,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.CompiledGemmValidInit,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemmLaunch,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemmPost,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmProducer.D4GemmConfig,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmProducer.D4GemmConfig.BK,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmProducer.D4GemmConfig.K, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.DistState, VeriTile.Dist.ImplementsAll]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemm_can_complete_from_every_prefix ⊆
+  [VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.CompiledGemmPC,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.CompiledGemmValidInit,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemmLaunch,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmProducer.D4GemmConfig,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.DistState]
+
+#stmtSurfaceSubset VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemm_completes ⊆
+  [VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.CompiledGemmPC,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.CompiledGemmValidInit,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemmLaunch,
+   VeriTile.Bench.MoeReduceRS.CompiledGemmProducer.D4GemmConfig, VeriTile.Dist.CellWrites,
+   VeriTile.Dist.Completes, VeriTile.Dist.DistState]

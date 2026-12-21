@@ -52,6 +52,13 @@ class SourceTrust(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "replay differs"):
             st.check(*self.inputs, log=log.replace("  none", "  same_rank_stream_join_order", 1))
 
+    def test_separate_print_groups(self):
+        self.reject(0, "239=registry:A20;457-458=registry:A20,B3(b):C", "239,457-458=registry:A20",
+                    "D6: trust print mismatch at 457")
+        self.setUp()
+        self.reject(0, "239=registry:A20;457-458=", "239=registry:A20;239,457-458=",
+                    "D6: invalid printed group")
+
     def test_missing_shared_result(self):
         self.reject(0, "K13\t191-200,241-246", "K13\t191-200,242-246", "K13: invalid printed")
 

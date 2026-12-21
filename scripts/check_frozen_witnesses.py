@@ -116,6 +116,18 @@ PROP_PREMISE_EXEMPT = types.MappingProxyType({
         'The exemption covers only that B3(b) order premise. VeriTile.Bench.T06.Nodes.Grid.world_join_admission '
         'proves the Admitted half for every N and L; ordered is opaque, so Lean has no closed instance '
         '(owner list 46 item 1, option (a), basis list 43 item 7, 2026-12-18).',
+    ('VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.routing_stream_handoff_launch', 'VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.demo_routing_stream_handoff'):
+        'demo_routing_stream_handoff takes the premises order12 and order23: B3(b) same_rank_current_stream_order, a '
+        'registered semantic trust assumption (Admitted and the opaque ordered), on the two K1 to K2 uses '
+        'use12 and the K2 to consumer uses use23 of demoCfg. use12_admitted and use23_admitted prove the '
+        'Admitted half. CurrentStreamOrder.ordered is an opaque predicate, a B3(b) named premise, with no '
+        'closed instance under the current interface (owner list 63 item 2, 2026-12-21).',
+    ('VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.routing_stream_handoff_discharges_consumer_launch', 'VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.demo_routing_stream_discharges_consumer_launch'):
+        'demo_routing_stream_discharges_consumer_launch takes the premises order12 and order23: B3(b) same_rank_current_stream_order, a '
+        'registered semantic trust assumption (Admitted and the opaque ordered), on the two K1 to K2 uses '
+        'use12 and the K2 to consumer uses use23 of demoCfg. use12_admitted and use23_admitted prove the '
+        'Admitted half. CurrentStreamOrder.ordered is an opaque predicate, a B3(b) named premise, with no '
+        'closed instance under the current interface (owner list 63 item 2, 2026-12-21).',
 })
 
 LEAN = r'''
