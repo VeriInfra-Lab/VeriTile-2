@@ -1,8 +1,10 @@
 # V3.9 nanoGPT Fusion GPU Agreement Batch (`v3-nanogpt-fusion-001`, Refs #257)
 
-> **Status:** Candidate branch / Draft PR preparation for **Owner item 14, option (a)**.
-> No `[gpu] v3-nanogpt-fusion-001` request issue is opened here and no GPU result bundle is
-> attached. This batch is not requested on hardware until the owner selects option (a).
+> **Status:** The owner selected option (a) for item 14 (owner list 63 item 1, 2026-12-21). The batch is
+> requested as `[gpu] v3-nanogpt-fusion-001` after it lands on `main`; no GPU result bundle is attached yet.
+>
+> **GPU occupancy:** one GPU (`gpus: 1`), mode `agree`, no timing measured. It may run on a partially
+> occupied H800 with enough free memory; no exclusive pair is needed (owner list 63 item 5).
 
 ## Overview
 

@@ -11,7 +11,7 @@
   },
   "timeout_s": 600,
   "notes": [
-    "Issue #257 (V3.9) owner item 14 option (a) preparation: Protocol-1 agree batch for nanoGPT Linear -> exact-erf GELU and Linear -> Residual Add (dropout = 0.0), two-pass non-fused (original) vs single-pass fused (candidate). Candidate branch / draft PR only; not requested until owner selects (a).",
+    "Issue #257 (V3.9) owner item 14 option (a) preparation: Protocol-1 agree batch for nanoGPT Linear -> exact-erf GELU and Linear -> Residual Add (dropout = 0.0), two-pass non-fused (original) vs single-pass fused (candidate). Owner selected option (a) (owner list 63 item 1, 2026-12-21); requested after landing on main. One GPU, no timing; may run on a partially occupied GPU.",
     "Positive cases cover concrete 2x2x2 Check.lean witnesses (with bias and bias-free padded block=4), realistic 32x64x64 FP32 normal tiles, and ragged 13x37x19 boundary tiles (block=64). Exact witnesses arrive as int32 tensors cast to FP32 on device.",
     "Deterministic negative controls mirror Equiv.lean: linear_gelu/negative_dropped_gelu (1A), linear_gelu/negative_tanh_gelu (1B, cubic-tanh GELU via 2*sigmoid(2u)-1), and linear_residual/negative_dropped_residual (2A). Each negative control is expected to disagree on GPU.",
     "Every Triton kernel launches with compile_options.enable_fp_fusion = False to prevent unmodeled FP contraction across epilogue boundaries."
