@@ -1,0 +1,84 @@
+{
+  "distinct": {
+    "rank0/meta_counts": {
+      "46e289aaf1a67bda583591fcf5b05e1eb79a04111e57821e160e9b08621a1c1d": 3
+    },
+    "rank0/outcomes": {
+      "b2729333e25660caf9577c9905b387418d92705cf4613b8cc953570fbb72e3c2": 3
+    },
+    "rank1/meta_counts": {
+      "46e289aaf1a67bda583591fcf5b05e1eb79a04111e57821e160e9b08621a1c1d": 3
+    },
+    "rank1/outcomes": {
+      "6b5b51cef06cddbe6e487763557c0af56014615eb19ff7949d642a6392652c9b": 3
+    }
+  },
+  "inputs": {},
+  "launcher": "tilescale-a07",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 3,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/meta_counts": "46e289aaf1a67bda583591fcf5b05e1eb79a04111e57821e160e9b08621a1c1d",
+        "rank0/outcomes": "b2729333e25660caf9577c9905b387418d92705cf4613b8cc953570fbb72e3c2",
+        "rank1/meta_counts": "46e289aaf1a67bda583591fcf5b05e1eb79a04111e57821e160e9b08621a1c1d",
+        "rank1/outcomes": "6b5b51cef06cddbe6e487763557c0af56014615eb19ff7949d642a6392652c9b"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 10.784
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/meta_counts": "46e289aaf1a67bda583591fcf5b05e1eb79a04111e57821e160e9b08621a1c1d",
+        "rank0/outcomes": "b2729333e25660caf9577c9905b387418d92705cf4613b8cc953570fbb72e3c2",
+        "rank1/meta_counts": "46e289aaf1a67bda583591fcf5b05e1eb79a04111e57821e160e9b08621a1c1d",
+        "rank1/outcomes": "6b5b51cef06cddbe6e487763557c0af56014615eb19ff7949d642a6392652c9b"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 10.835
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/meta_counts": "46e289aaf1a67bda583591fcf5b05e1eb79a04111e57821e160e9b08621a1c1d",
+        "rank0/outcomes": "b2729333e25660caf9577c9905b387418d92705cf4613b8cc953570fbb72e3c2",
+        "rank1/meta_counts": "46e289aaf1a67bda583591fcf5b05e1eb79a04111e57821e160e9b08621a1c1d",
+        "rank1/outcomes": "6b5b51cef06cddbe6e487763557c0af56014615eb19ff7949d642a6392652c9b"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 10.835
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 32.454
+}
