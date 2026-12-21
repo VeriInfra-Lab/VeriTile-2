@@ -1,0 +1,5 @@
+== repeat 0 ==
+2026-12-21 12:33:21  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:134): TileLang begins to compile kernel `ts08_relaxed_flag_store` with `out_idx=None`
+2026-12-21 12:33:24  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang completes to compile kernel `ts08_relaxed_flag_store`
+== repeat 1 ==
+== repeat 2 ==

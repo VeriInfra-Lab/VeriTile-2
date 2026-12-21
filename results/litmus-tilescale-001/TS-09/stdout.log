@@ -1,0 +1,87 @@
+== repeat 0 ==
+2026-12-21 12:33:55  [TileLang:tilelang.language.eager.builder:CRITICAL] (builder.py:1276): Failed to build prim_func from ts09_atom_add_sys
+args={'acc': acc}
+source=def make_closure(T):
+
+    def ts09_atom_add_sys(__tb):
+        __tb_fl = 'tilescale_kernels.py'
+        __tb_fn = 'ts09_atom_add_sys'
+        range = __tb.override('range')
+        __tb.set_fileline(__tb_fl, 278, __tb_fn)
+
+        def ts09_atom_add_sys(acc, **__kwargs):
+            __tb.set_fileline(__tb_fl, 279, __tb_fn)
+            acc = __tb.arg('acc', acc)
+            __tb.set_fileline(__tb_fl, 1, __tb_fn)
+            if __tb.skip_kernel_ctx():
+                __tb.set_fileline(__tb_fl, 1, __tb_fn)
+                return
+            __tb.set_fileline(__tb_fl, 281, __tb_fn)
+            with __tb.ctx_with(__tb.rval('T', T).Kernel(1, threads=32)):
+                __tb.set_fileline(__tb_fl, 282, __tb_fn)
+                rank = __tb.bind('rank', __tb.rval('T', T).get_rank())
+                __tb.set_fileline(__tb_fl, 283, __tb_fn)
+                tx = __tb.bind('tx', __tb.rval('T', T).get_thread_binding())
+                __tb.set_fileline(__tb_fl, 284, __tb_fn)
+                for __2 in __tb.ctx_if(__tb.rval('tx', tx) == 0):
+                    __tb.set_fileline(__tb_fl, 284, __tb_fn)
+                    for _ in __tb.ctx_then(__2):
+                        __tb.set_fileline(__tb_fl, 285, __tb_fn)
+                        for __1 in __tb.ctx_if(__tb.rval('rank', rank) == 0):
+                            __tb.set_fileline(__tb_fl, 285, __tb_fn)
+                            for _ in __tb.ctx_then(__1):
+                                __tb.set_fileline(__tb_fl, 286, __tb_fn)
+                                __tb.eval(__tb.rval('T', T).atom_add(__tb.rval('acc', acc)[0], 3, scope='sys', sem='acq_rel', dst_pe=1))
+                            __tb.set_fileline(__tb_fl, 285, __tb_fn)
+                            for _ in __tb.ctx_else(__1):
+                                __tb.set_fileline(__tb_fl, 287, __tb_fn)
+                                for __0 in __tb.ctx_if(__tb.rval('rank', rank) == 1):
+                                    __tb.set_fileline(__tb_fl, 287, __tb_fn)
+                                    for _ in __tb.ctx_then(__0):
+                                        __tb.set_fileline(__tb_fl, 288, __tb_fn)
+                                        __tb.eval(__tb.rval('T', T).atom_add(__tb.rval('acc', acc)[0], 7, scope='sys', sem='acq_rel'))
+        return ts09_atom_add_sys
+    return ts09_atom_add_sys
+2026-12-21 12:33:55  [TileLang:tilelang.language.eager.builder:CRITICAL] (builder.py:1276): Failed to build prim_func from ts09_atom_add_sys
+args={'acc': acc}
+source=def make_closure(T):
+
+    def ts09_atom_add_sys(__tb):
+        __tb_fl = 'tilescale_kernels.py'
+        __tb_fn = 'ts09_atom_add_sys'
+        range = __tb.override('range')
+        __tb.set_fileline(__tb_fl, 278, __tb_fn)
+
+        def ts09_atom_add_sys(acc, **__kwargs):
+            __tb.set_fileline(__tb_fl, 279, __tb_fn)
+            acc = __tb.arg('acc', acc)
+            __tb.set_fileline(__tb_fl, 1, __tb_fn)
+            if __tb.skip_kernel_ctx():
+                __tb.set_fileline(__tb_fl, 1, __tb_fn)
+                return
+            __tb.set_fileline(__tb_fl, 281, __tb_fn)
+            with __tb.ctx_with(__tb.rval('T', T).Kernel(1, threads=32)):
+                __tb.set_fileline(__tb_fl, 282, __tb_fn)
+                rank = __tb.bind('rank', __tb.rval('T', T).get_rank())
+                __tb.set_fileline(__tb_fl, 283, __tb_fn)
+                tx = __tb.bind('tx', __tb.rval('T', T).get_thread_binding())
+                __tb.set_fileline(__tb_fl, 284, __tb_fn)
+                for __2 in __tb.ctx_if(__tb.rval('tx', tx) == 0):
+                    __tb.set_fileline(__tb_fl, 284, __tb_fn)
+                    for _ in __tb.ctx_then(__2):
+                        __tb.set_fileline(__tb_fl, 285, __tb_fn)
+                        for __1 in __tb.ctx_if(__tb.rval('rank', rank) == 0):
+                            __tb.set_fileline(__tb_fl, 285, __tb_fn)
+                            for _ in __tb.ctx_then(__1):
+                                __tb.set_fileline(__tb_fl, 286, __tb_fn)
+                                __tb.eval(__tb.rval('T', T).atom_add(__tb.rval('acc', acc)[0], 3, scope='sys', sem='acq_rel', dst_pe=1))
+                            __tb.set_fileline(__tb_fl, 285, __tb_fn)
+                            for _ in __tb.ctx_else(__1):
+                                __tb.set_fileline(__tb_fl, 287, __tb_fn)
+                                for __0 in __tb.ctx_if(__tb.rval('rank', rank) == 1):
+                                    __tb.set_fileline(__tb_fl, 287, __tb_fn)
+                                    for _ in __tb.ctx_then(__0):
+                                        __tb.set_fileline(__tb_fl, 288, __tb_fn)
+                                        __tb.eval(__tb.rval('T', T).atom_add(__tb.rval('acc', acc)[0], 7, scope='sys', sem='acq_rel'))
+        return ts09_atom_add_sys
+    return ts09_atom_add_sys

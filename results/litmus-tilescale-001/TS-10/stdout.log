@@ -1,0 +1,5 @@
+== repeat 0 ==
+2026-12-21 12:34:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:134): TileLang begins to compile kernel `ts10_weak_rmw` with `out_idx=None`
+2026-12-21 12:34:07  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang completes to compile kernel `ts10_weak_rmw`
+== repeat 1 ==
+== repeat 2 ==

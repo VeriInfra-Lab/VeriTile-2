@@ -1,0 +1,112 @@
+== repeat 0 ==
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/litmus/tilelang/harness.py", line 203, in _compile_tilescale
+    prim_func = spec.builder(lang_mod)
+                ^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/experiments/interp_gpu/litmus/tilelang/tilescale_kernels.py", line 277, in build_ts09
+    @T.prim_func
+     ^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1279, in prim_func
+    return impl(func) if func is not None else impl
+           ^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1277, in impl
+    raise e
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1270, in impl
+    ir_gen.gen(builder)(**annot)
+  File "<repo>/experiments/interp_gpu/litmus/tilelang/tilescale_kernels.py", line 286, in ts09_atom_add_sys
+    T.atom_add(acc[0], 3, scope="sys", sem="acq_rel", dst_pe=1)
+TypeError: atom_add() got an unexpected keyword argument 'dst_pe'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/dist.py", line 404, in rank_body
+    run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/litmus-tilescale-001/harness.py", line 106, in run
+    return shared_harness.run_tilescale(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/experiments/interp_gpu/litmus/tilelang/harness.py", line 341, in run_tilescale
+    kernel = _compile_tilescale(tilelang_mod, lang_mod, group, spec)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/experiments/interp_gpu/litmus/tilelang/harness.py", line 206, in _compile_tilescale
+    raise LitmusCompileError(f"{spec.row_id}: TileScale compile failed") from exc
+experiments.interp_gpu.litmus.tilelang.harness.LitmusCompileError: TS-09: TileScale compile failed
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/litmus/tilelang/harness.py", line 203, in _compile_tilescale
+    prim_func = spec.builder(lang_mod)
+                ^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/experiments/interp_gpu/litmus/tilelang/tilescale_kernels.py", line 277, in build_ts09
+    @T.prim_func
+     ^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1279, in prim_func
+    return impl(func) if func is not None else impl
+           ^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1277, in impl
+    raise e
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1270, in impl
+    ir_gen.gen(builder)(**annot)
+  File "<repo>/experiments/interp_gpu/litmus/tilelang/tilescale_kernels.py", line 286, in ts09_atom_add_sys
+    T.atom_add(acc[0], 3, scope="sys", sem="acq_rel", dst_pe=1)
+TypeError: atom_add() got an unexpected keyword argument 'dst_pe'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/dist.py", line 404, in rank_body
+    run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/litmus-tilescale-001/harness.py", line 106, in run
+    return shared_harness.run_tilescale(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/experiments/interp_gpu/litmus/tilelang/harness.py", line 341, in run_tilescale
+    kernel = _compile_tilescale(tilelang_mod, lang_mod, group, spec)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/experiments/interp_gpu/litmus/tilelang/harness.py", line 206, in _compile_tilescale
+    raise LitmusCompileError(f"{spec.row_id}: TileScale compile failed") from exc
+experiments.interp_gpu.litmus.tilelang.harness.LitmusCompileError: TS-09: TileScale compile failed
+W1221 12:33:56.658000 3851993 torch/distributed/elastic/multiprocessing/api.py:908] Sending process 3852167 closing signal SIGTERM
+E1221 12:33:56.722000 3851993 torch/distributed/elastic/multiprocessing/api.py:882] failed (exitcode: 3) local_rank: 1 (pid: 3852168) of binary: /data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/bin/python
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 940, in <module>
+    main()
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 357, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 936, in main
+    run(args)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 927, in run
+    elastic_launch(
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 156, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 293, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+gpurun FAILED
+------------------------------------------------------------
+Failures:
+  <NO_OTHER_FAILURES>
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-21_12:33:56
+  host      : <host>
+  rank      : 1 (local_rank: 1)
+  exitcode  : 3 (pid: 3852168)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================
