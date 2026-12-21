@@ -50,7 +50,7 @@
 
 \subsection*{Trust base}
 \vtTables{Boundary}{What the interface assumes or checks}
-\vtReading{21-L40}{Source level} & The model takes the front-end contracts below user code as given. It does not verify the compiler, runtime or hardware, or derive guarantees from PTX. \\
+\vtReading{21-L40}{Source level} & The model cites front-end contracts and nothing at or below PTX. It trusts the \href{https://github.com/VeriInfra-Lab/VeriTile-2/issues/1\#limitations-and-claim-boundaries}{compiler and code generation (DL-01)}. Native peer atomic support is a \vtReading{1649-L1661}{platform assumption (A8)}. \\
 \vtSource{documents/dist/TritonDistSubset.md}{5-L48}{Transcription} & The front-end table maps recognized calls to events or local results and gives the evidence for each mapping. \\
 \vtSource{VeriTile/Dist/Assumptions.lean}{384-L424}{Registry} & Built-in premises pair statements with metadata. The registry also attributes named components to their enclosing premises. \\
 \vtSource{VeriTile/Dist/Meta/PrintTrustAssumptions.lean}{139-L168}{Dependencies} & The printer traverses the declaration type, proof and referenced declarations. A dependency may expose a premise even when the proof uses only part of its interface. \\
