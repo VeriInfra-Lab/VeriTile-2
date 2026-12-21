@@ -1,0 +1,1040 @@
+% ==============================================================================
+% DRAFT --- Issue #269 ("[W.2] Language and typing")
+% MATERIAL DRAFT ONLY: definitions, notation table, distributed syntax over the
+% tile core, storage tiers, typing/well-formedness rules, and core-vs.-full
+% architectural split.
+% NO conclusions and NO paper numbers (no kernel counts, theorem counts, LOC,
+% or evaluation figures).
+% Every syntax form, storage tier, scope/ordering qualifier, typing/WF rule,
+% and architectural boundary is cited to its exact Lean source file, line(s),
+% and declaration/constructor at main commit a3b76ac25.
+% ==============================================================================
+
+\section{Language and Typing}\label{sec:language}
+
+\noindent\textbf{[DRAFT --- Material draft only; no conclusions or numbers.]}
+
+\medskip
+\noindent This section specifies the distributed language layer built over the
+sequential tile core, its storage tiers and symmetric addressing model, its
+scope and memory-ordering qualifiers, its typing and well-formedness rules, and
+the core-versus-full architectural split. Every syntactic form, storage tier,
+qualifier, and rule below is cited directly to its Lean definition, constructor,
+or theorem at commit \texttt{a3b76ac25}.
+
+% ------------------------------------------------------------------------------
+\subsection{Notation}\label{sec:lang-notation}
+% ------------------------------------------------------------------------------
+
+Table~\ref{tab:lang-notation} summarizes the metavariables, semantic domains,
+and judgments used throughout the distributed language and typing rules,
+together with their Lean definitions at commit \texttt{a3b76ac25}. The
+sequential tile core is imported by reference rather than duplicated here:
+expression terms $e \in \mathsf{Op}$ (\texttt{Op}/\texttt{AlgOp},
+\texttt{VeriTile/Triton/Core/Ast.lean:113,569}), memory operands
+(\texttt{MemAccess}, \texttt{VeriTile/Triton/Core/Ast.lean:467--470}), masks
+(\texttt{MaskOpt}, \texttt{VeriTile/Triton/Core/Ast.lean:473--476}), sequential
+statements $S \in \mathsf{Stmt}$ (\texttt{Stmt},
+\texttt{VeriTile/Triton/Core/Ast.lean:515--535}), and kernels (\texttt{Kernel}/%
+\texttt{AlgKernel}, \texttt{VeriTile/Triton/Core/Ast.lean:557--572}), along with
+the compute-facing layer (\texttt{ComputeOp}, \texttt{ComputeStmt},
+\texttt{ComputeKernel}, and \texttt{ComputeKernel.toAlgorithm?},
+\texttt{VeriTile/Triton/Core/Ast.lean:748,996,1348--1362}), tile dtypes and
+regions (\texttt{RegName}, \texttt{TileDType}, \texttt{Region},
+\texttt{RegionName}, \texttt{BlockPtr},
+\texttt{VeriTile/Triton/Core/Types.lean:13,30--42,53--55,88,108--115}), and
+shapes (\texttt{TileShape}, \texttt{Tile}, \texttt{Broadcast},
+\texttt{VeriTile/Triton/Core/Shape.lean:23,532,573}).
+
+\begin{table*}[t]
+\centering
+\small
+\caption{Notation for the distributed layer over the sequential tile core,
+with exact Lean definitions at commit \texttt{a3b76ac25}.}\label{tab:lang-notation}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Definition (File and Lines)} \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Imported Sequential Tile Core}} \\
+$d, \mathit{sh}, \rho, R$ &
+  Tile dtype, shape, register name, region name &
+  \texttt{TileDType}, \texttt{RegName}, \texttt{RegionName} (\texttt{VeriTile/Triton/Core/Types.lean:13,30,88}); \\
+& & \texttt{TileShape} (\texttt{VeriTile/Triton/Core/Shape.lean:23}) \\
+$e, S, K$ &
+  Sequential tile expression, statement, algorithm kernel &
+  \texttt{Op}, \texttt{Stmt}, \texttt{Kernel} (\texttt{VeriTile/Triton/Core/Ast.lean:113,515,557}) \\
+$K_{\mathrm{cmp}}$ &
+  Compute-layer kernel and algorithm projection &
+  \texttt{ComputeKernel}, \texttt{ComputeKernel.toAlgorithm?} (\texttt{VeriTile/Triton/Core/Ast.lean:1348,1360}) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Locations, Storage Tiers, Lifetimes, and State}} \\
+$r \in \mathsf{Rank}$ &
+  GPU rank identifier ($\mathbb{N}$) &
+  \texttt{Rank} (\texttt{VeriTile/Dist/Space.lean:21}) \\
+$c = \langle r, \vec{p}\rangle \in \mathsf{Cta}$ &
+  CTA (thread block) on rank $r$ with grid coordinates $\vec{p}$ &
+  \texttt{Cta} (\texttt{VeriTile/Dist/Space.lean:25--28}) \\
+$sp \in \mathsf{Space}$ &
+  Storage tier tagging a region &
+  \texttt{Space} (\texttt{VeriTile/Dist/Space.lean:36--43}) \\
+$p = \langle sp, R, i\rangle \in \mathsf{Addr}$ &
+  Physical memory cell (space, region, offset) &
+  \texttt{Addr} (\texttt{VeriTile/Dist/Space.lean:47--51}) \\
+$\ell \in \mathsf{Lifetime}$ &
+  Storage lifetime (\texttt{kernel}, \texttt{cta}, \texttt{thread}) &
+  \texttt{Lifetime}, \texttt{Space.lifetime} (\texttt{VeriTile/Dist/Space.lean:55--65}) \\
+$\mathsf{live}(\mathit{run}, sp)$ &
+  Space $sp$ is live under running-thread predicate $\mathit{run}$ &
+  \texttt{Space.live} (\texttt{VeriTile/Dist/Space.lean:81--84}) \\
+$\mathsf{symmAt}(\mathit{symm}, p, r')$ &
+  Symmetric-heap peer cell of $p$ on rank $r'$ &
+  \texttt{symmAt} (\texttt{VeriTile/Dist/SymmHeap.lean:29--32}) \\
+$\sigma \in \mathsf{DistState}$ &
+  Multi-rank store (\texttt{numRanks}, \texttt{cell}, \texttt{context}) &
+  \texttt{DistState}, \texttt{AgentContext} (\texttt{VeriTile/Dist/State.lean:187--199}) \\
+$\mathsf{view}(\sigma, a),\, \mathsf{setView}(\sigma, a, b)$ &
+  Per-agent sequential \texttt{BlockState} projection / writeback &
+  \texttt{DistState.view}, \texttt{DistState.setView} (\texttt{VeriTile/Dist/Segment.lean:20--30}) \\
+$\mathsf{addr}(a, R, i),\, \mathsf{ofSpace}(a, sp, R)$ &
+  Injective flat-view region decoding / encoding &
+  \texttt{ViewName.address}, \texttt{ViewName.ofSpace} (\texttt{VeriTile/Dist/State.lean:127,136--138}) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Agents, Scopes, and Memory Orderings}} \\
+$a, b \in \mathsf{Agent}$ &
+  Executing entity ($\mathsf{rank} \to \mathsf{cta} \to \mathsf{group} \to \mathsf{thread}$) &
+  \texttt{Agent}, \texttt{Agent.rankOf}, \texttt{Agent.cta?} (\texttt{VeriTile/Dist/Agent.lean:19--34}) \\
+$a \sqsubseteq b$ &
+  Agent containment in the hierarchy &
+  \texttt{Agent.within} (\texttt{VeriTile/Dist/Agent.lean:38--44}) \\
+$s \in \mathsf{Scope}$ &
+  Synchronization scope ($\mathsf{cta} < \mathsf{gpu} < \mathsf{sys}$) &
+  \texttt{Scope}, \texttt{Scope.level}, \texttt{Scope.instLinearOrder} (\texttt{VeriTile/Dist/Agent.lean:52--66}) \\
+$\mathsf{covers}(s, a, b)$ &
+  Single instance of scope $s$ contains both $a$ and $b$ &
+  \texttt{Scope.covers} (\texttt{VeriTile/Dist/Agent.lean:71--74}) \\
+$o \in \mathsf{MemOrder}$ &
+  Memory ordering (\texttt{relaxed}, \texttt{acquire}, \texttt{release}, \texttt{acqRel}) &
+  \texttt{MemOrder}, \texttt{MemOrder.releases}, \texttt{MemOrder.acquires} (\texttt{VeriTile/Dist/Event.lean:194--209}) \\
+$m \in \mathsf{Mode}$ &
+  Synchronization mode (\texttt{plain}, \texttt{atomic}, \texttt{shmem}) &
+  \texttt{Mode} (\texttt{VeriTile/Dist/Event.lean:217--221}) \\
+$\rho_{\mathrm{sh}} \in \mathsf{ShmemReach}$ &
+  NVSHMEM visibility parameter (\texttt{global} or \texttt{ownRank}) &
+  \texttt{ShmemReach} (\texttt{VeriTile/Dist/Event/Access.lean:37--40}) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Events, Segments, Programs, and Execution}} \\
+$k, \mathit{op}, \mathit{cmp}, C, B, T, \mathit{ev}$ &
+  Access kind, signal op, comparison, counter, bump, transfer, event &
+  \texttt{AccessKind}, \texttt{SignalOp}, \texttt{Cmp}, \texttt{Counter}, \texttt{Bump}, \texttt{Transfer}, \texttt{Event} (\texttt{VeriTile/Dist/Event.lean:225--334}) \\
+$\mathit{seg} \in \mathsf{Segment}$ &
+  Sequential code slice with \texttt{agent}, \texttt{run}, \texttt{reads}, \texttt{writes} &
+  \texttt{Segment} (\texttt{VeriTile/Dist/Segment.lean:51--55}); \texttt{Segment.ofStmts} (\texttt{VeriTile/Dist/SegmentBridge.lean:27--31}) \\
+$\mathit{prog} \in \mathsf{AgentProgram}\ P$ &
+  Agent program cut at synchronization points &
+  \texttt{AgentProgram}, \texttt{Next}, \texttt{Emission}, \texttt{AccessValue} (\texttt{VeriTile/Dist/Exec.lean:12--39}) \\
+$L \in \mathsf{Launch}\ P$ &
+  Multi-agent launch configuration &
+  \texttt{Launch}, \texttt{Config}, \texttt{step}, \texttt{Run}, \texttt{Complete} (\texttt{VeriTile/Dist/Exec.lean:94--272}) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Typing, Accessibility, Scope, and Well-Formedness Judgments}} \\
+$\mathsf{Acc}(a, sp),\; \mathsf{AccAt}_{\mathit{symm}}(a, p)$ &
+  Space accessibility and symmetric-heap cell accessibility &
+  \texttt{Accessible} (\texttt{VeriTile/Dist/Access.lean:21--25}); \texttt{AccessibleAt} (\texttt{VeriTile/Dist/SymmHeap.lean:64--68}) \\
+$\mathsf{AccBy}_{\mathit{symm}}(a, \mathit{ev})$ &
+  All memory accesses of event $\mathit{ev}$ are accessible to $a$ &
+  \texttt{Event.AccessibleBy} (\texttt{VeriTile/Dist/Event.lean:366--368}) \\
+$\mathsf{AtomicFor}(a, b, m, m')$ &
+  Mutual atomicity of modes $m, m'$ for agents $a, b$ &
+  \texttt{Mode.AtomicFor} (\texttt{VeriTile/Dist/Event/Access.lean:19--22}) \\
+$\mathsf{Pairs}_{\rho_{\mathrm{sh}}}(p, a, b, m, m')$ &
+  Release/acquire mode pairing at cell $p$ &
+  \texttt{Mode.Pairs}, \texttt{SyncEdge} (\texttt{VeriTile/Dist/Event/Access.lean:45--61}) \\
+$\mathsf{scopeConsistent}(\rho_{\mathrm{sh}}, \mathcal{R})$ &
+  Decidable scope-consistency check over reliance list $\mathcal{R}$ &
+  \texttt{ScopeReliance}, \texttt{scopeConsistent} (\texttt{VeriTile/Dist/ScopeCheck.lean:31--45}) \\
+$\mathsf{FootprintSound}(\mathit{seg})$ &
+  Segment frame, confinement, and read-determination &
+  \texttt{Segment.FootprintSound} (\texttt{VeriTile/Dist/Segment.lean:71--81}) \\
+$\mathsf{SoundLaunch}(L)$ &
+  Launch well-formedness (local next, footprints, pids, groups, rosters) &
+  \texttt{SoundLaunch}, \texttt{CASGroup}, \texttt{RosterDiscipline} (\texttt{VeriTile/Dist/Judgment.lean:114--166}) \\
+$\mathsf{Safe}(L, \sigma),\; \mathsf{ImplementsAll}(L, \sigma, \Phi)$ &
+  Race- and fault-free launch; universal postcondition &
+  \texttt{Safe}, \texttt{ImplementsAll}, \texttt{Fault}, \texttt{PendingFault} (\texttt{VeriTile/Dist/Judgment.lean:72--174}) \\
+$\mathsf{SignalReading}(p)$ &
+  Typed counting view of a signal word (\texttt{nvshmem}, \texttt{int32}, \texttt{int64}) &
+  \texttt{SignalRegion.Reading}, \texttt{typedOperand} (\texttt{VeriTile/Dist/Frontend/SignalRegion.lean:10--70}) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+% ------------------------------------------------------------------------------
+\subsection{Distributed Syntax Over the Tile Core}\label{sec:lang-syntax}
+% ------------------------------------------------------------------------------
+
+The distributed layer does not add constructors to the sequential tile core
+(\texttt{Op} or \texttt{Stmt} in \texttt{VeriTile/Triton/Core/Ast.lean:113,515};
+see \texttt{VeriTile/Dist/Space.lean:9}). Instead, Figure~\ref{fig:dist-syntax}
+gives the abstract syntax of:
+(i)~the core distributed types (spaces, agents, scopes, orderings, modes,
+counters, events, continuations, and protocol instructions in
+\texttt{VeriTile/Dist/}), and
+(ii)~the distributed surface IRs over the tile core (the Triton-distributed
+composed IR in \texttt{VeriTile/Dist/Frontend/TritonDist/} and the TileLang /
+TileScale synchronization, allocation, and communication IRs in
+\texttt{VeriTile/TileLang/} and \texttt{VeriTile/Dist/Event/Instances.lean}).
+Every syntactic production cites its exact Lean constructor.
+
+\begin{figure*}[t]
+\centering
+\footnotesize
+\begin{tabular}{@{}l@{\quad}l@{\quad}l@{}}
+\toprule
+\textbf{Category} & \textbf{Grammar Production} & \textbf{Exact Lean Constructor(s) (File:Lines)} \\
+\midrule
+\multicolumn{3}{@{}l}{\textbf{Part I: Core Distributed Semantic Syntax (\texttt{VeriTile/Dist/})}} \\
+\addlinespace[2pt]
+Storage Tier &
+  $sp \mathrel{::=} \mathsf{global}(r) \mid \mathsf{shared}(c) \mid \mathsf{fragment}(c)$ &
+  \texttt{Space.global}, \texttt{Space.shared}, \texttt{Space.fragment} (\texttt{VeriTile/Dist/Space.lean:37--39}) \\
+& $\qquad\mid \mathsf{local}(c, t) \mid \mathsf{barrier}(c) \mid \mathsf{tmem}(c)$ &
+  \texttt{Space.local}, \texttt{Space.barrier}, \texttt{Space.tmem} (\texttt{VeriTile/Dist/Space.lean:40--42}) \\
+Lifetime &
+  $\ell \mathrel{::=} \mathsf{kernel} \mid \mathsf{cta} \mid \mathsf{thread}$ &
+  \texttt{Lifetime.kernel}, \texttt{Lifetime.cta}, \texttt{Lifetime.thread} (\texttt{VeriTile/Dist/Space.lean:56--58}) \\
+Agent &
+  $a \mathrel{::=} \mathsf{rank}(r) \mid \mathsf{cta}(c) \mid \mathsf{group}(c, g) \mid \mathsf{thread}(c, g, t)$ &
+  \texttt{Agent.rank}, \texttt{Agent.cta}, \texttt{Agent.group}, \texttt{Agent.thread} (\texttt{VeriTile/Dist/Agent.lean:20--23}) \\
+Scope &
+  $s \mathrel{::=} \mathsf{cta} \mid \mathsf{gpu} \mid \mathsf{sys}$ &
+  \texttt{Scope.cta}, \texttt{Scope.gpu}, \texttt{Scope.sys} (\texttt{VeriTile/Dist/Agent.lean:53--55}) \\
+Memory Order &
+  $o \mathrel{::=} \mathsf{relaxed} \mid \mathsf{acquire} \mid \mathsf{release} \mid \mathsf{acqRel}$ &
+  \texttt{MemOrder.relaxed}, \texttt{MemOrder.acquire}, \texttt{MemOrder.release}, \texttt{MemOrder.acqRel} \\
+& & (\texttt{VeriTile/Dist/Event.lean:195--198}) \\
+Sync Mode &
+  $m \mathrel{::=} \mathsf{plain} \mid \mathsf{atomic}(s, o) \mid \mathsf{shmem}(o)$ &
+  \texttt{Mode.plain}, \texttt{Mode.atomic}, \texttt{Mode.shmem} (\texttt{VeriTile/Dist/Event.lean:218--220}) \\
+Shmem Reach &
+  $\rho_{\mathrm{sh}} \mathrel{::=} \mathsf{global} \mid \mathsf{ownRank}$ &
+  \texttt{ShmemReach.global}, \texttt{ShmemReach.ownRank} (\texttt{VeriTile/Dist/Event/Access.lean:38--39}) \\
+Access Kind &
+  $k \mathrel{::=} \mathsf{load} \mid \mathsf{store} \mid \mathsf{update}$ &
+  \texttt{AccessKind.load}, \texttt{AccessKind.store}, \texttt{AccessKind.update} (\texttt{VeriTile/Dist/Event.lean:226--228}) \\
+Signal Op &
+  $\mathit{op} \mathrel{::=} \mathsf{set} \mid \mathsf{add}$ &
+  \texttt{SignalOp.set}, \texttt{SignalOp.add} (\texttt{VeriTile/Dist/Event.lean:246--247}) \\
+Wait Cmp &
+  $\mathit{cmp} \mathrel{::=} \mathsf{eq} \mid \mathsf{ne} \mid \mathsf{ge} \mid \mathsf{le} \mid \mathsf{gt} \mid \mathsf{lt}$ &
+  \texttt{Cmp.eq}, \texttt{Cmp.ne}, \texttt{Cmp.ge}, \texttt{Cmp.le}, \texttt{Cmp.gt}, \texttt{Cmp.lt} (\texttt{VeriTile/Dist/Event.lean:263--268}) \\
+Counter &
+  $C \mathrel{::=} \mathsf{word}(p) \mid \mathsf{phase}(c, \mathit{id}) \mid \mathsf{rendezvous}(\mathit{id}) \mid \mathsf{delivered}(a)$ &
+  \texttt{Counter.word}, \texttt{Counter.phase}, \texttt{Counter.rendezvous}, \texttt{Counter.delivered} \\
+& & (\texttt{VeriTile/Dist/Event.lean:288--291}) \\
+Event &
+  $\mathit{ev} \mathrel{::=} \mathsf{access}(k, p, m) \mid \mathsf{fence}(m) \mid \mathsf{bump}(B)$ &
+  \texttt{Event.access}, \texttt{Event.fence}, \texttt{Event.bump} (\texttt{VeriTile/Dist/Event.lean:328--330}); \\
+& & \texttt{Bump} (\texttt{VeriTile/Dist/Event.lean:296--301}) \\
+& $\qquad\mid \mathsf{wait}(C, \mathit{cmp}, n, m) \mid \mathsf{initiate}(T) \mid \mathsf{complete}(T)$ &
+  \texttt{Event.wait}, \texttt{Event.initiate}, \texttt{Event.complete} (\texttt{VeriTile/Dist/Event.lean:331--333}); \\
+& & \texttt{Transfer} (\texttt{VeriTile/Dist/Event.lean:310--315}) \\
+Payload &
+  $\mathit{av} \mathrel{::=} \mathsf{noValue} \mid \mathsf{discardAddResult} \mid \mathsf{store}(v) \mid \mathsf{update}(f)$ &
+  \texttt{AccessValue.noValue}, \texttt{AccessValue.discardAddResult}, \texttt{AccessValue.store}, \\
+& & \texttt{AccessValue.update} (\texttt{VeriTile/Dist/Exec.lean:12--17}) \\
+Continuation &
+  $N \mathrel{::=} \mathsf{finish} \mid \mathsf{emitGroup}(\mathit{em}, \overrightarrow{\mathit{em}}, \kappa)$ &
+  \texttt{Next.finish}, \texttt{Next.emitGroup} (\texttt{VeriTile/Dist/Exec.lean:27--29}); \texttt{Emission} (\texttt{VeriTile/Dist/Exec.lean:20--23}) \\
+Protocol Instr &
+  $I \mathrel{::=} \mathsf{emit}(\mathit{ev}, \mathit{av}) \mid \mathsf{copy}(p_{\mathrm{src}}, p_{\mathrm{dst}})$ &
+  \texttt{Instr.emit}, \texttt{Instr.copy} (\texttt{VeriTile/Dist/Protocol/Core.lean:15--17}) \\
+\midrule
+\multicolumn{3}{@{}l}{\textbf{Part II: Triton-Distributed Surface IR Over the Tile Core (\texttt{VeriTile/Dist/Frontend/TritonDist/})}} \\
+\addlinespace[2pt]
+Segment Node &
+  $u \mathrel{::=} \mathsf{code}(\vec{S}) \mid \mathsf{site}(\mathit{cs}) \mid \mathsf{loop}(\rho, \mathit{lb}, \vec{u})$ &
+  \texttt{Node.code}, \texttt{Node.site}, \texttt{Node.loop} (\texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean:102--105}) \\
+& $\qquad\mid \mathsf{branch}(\rho, \vec{u}_1, \vec{u}_2) \mid \mathsf{atomic}(\mathit{id}, d, \mathit{sh}, \mathit{aa}, \rho_v, \rho_m^{?})$ &
+  \texttt{Node.branch}, \texttt{Node.atomic}, \texttt{LoopBounds}, \texttt{AtomicAddress} \\
+& & (\texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean:92--110}) \\
+Dispatch Call &
+  $\mathit{dc} \mathrel{::=} \mathsf{dl}(\mathit{dl}) \mid \mathsf{shmem}(\mathit{sh}) \mid \mathsf{shmemThreadZero}(\mathit{sh}) \mid \mathsf{extra}(\mathit{ex})$ &
+  \texttt{Call.dl}, \texttt{Call.shmem}, \texttt{Call.shmemThreadZero}, \texttt{Call.extra} \\
+& & (\texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean:46--50}) \\
+& $\qquad\mid \mathsf{simtParam}(w) \mid \mathsf{gridBarrier}(c) \mid \mathsf{selectRole}(\rho) \mid \mathsf{handoff}(b)$ &
+  \texttt{Call.simtParam}, \texttt{Call.gridBarrier}, \texttt{Call.selectRole}, \texttt{Call.handoff} \\
+& & (\texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean:51--54}) \\
+\texttt{dl.*} Call &
+  $\mathit{dl} \mathrel{::=} \mathsf{rank} \mid \mathsf{numRanks} \mid \mathsf{symmAt}(p, r) \mid \mathsf{wait}(p, n, v, s, o)$ &
+  \texttt{DL.Call.rank}, \texttt{DL.Call.numRanks}, \texttt{DL.Call.symmAt}, \texttt{DL.Call.wait} \\
+& & (\texttt{VeriTile/Dist/Frontend/TritonDist/DL.lean:74--81}) \\
+& $\qquad\mid \mathsf{consumeToken}(v, \tau) \mid \mathsf{notify}(p, r, v, s_N, \mathit{op}) \mid \mathsf{simtRegion}(i, n)$ &
+  \texttt{DL.Call.consumeToken}, \texttt{DL.Call.notify}, \texttt{DL.Call.simtRegion}, \texttt{NotifyScope} \\
+& & (\texttt{VeriTile/Dist/Frontend/TritonDist/DL.lean:54--57,82--84}) \\
+\texttt{shmem.*} Call &
+  $\mathit{sh} \mathrel{::=} \mathsf{barrier} \mid \mathsf{fence} \mid \mathsf{quiet} \mid \mathsf{copy}(\mathit{ck}, p_d, p_s, b, r)$ &
+  \texttt{Shmem.Call.barrier}, \texttt{Shmem.Call.fence}, \texttt{Shmem.Call.quiet}, \texttt{Shmem.Call.copy} \\
+& & (\texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:20--24}) \\
+& $\qquad\mid \mathsf{signalOp}(p, v, r, \mathit{op}) \mid \mathsf{signalWait}(p, v, \mathit{cmp})$ &
+  \texttt{Shmem.Call.signalOp}, \texttt{Shmem.Call.signalWait} (\texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:25--26}) \\
+\texttt{shmem} Copy &
+  $\mathit{ck} \mathrel{::=} \mathsf{get}(\mathit{nbi}) \mid \mathsf{put}(\mathit{nbi}) \mid \mathsf{signalBlock}(\mathit{nbi}, p, v, \mathit{op}) \mid \mathsf{signalWarp}(p, v, \mathit{op})$ &
+  \texttt{CopyKind.get}, \texttt{CopyKind.put}, \texttt{CopyKind.signalBlock}, \texttt{CopyKind.signalWarp} \\
+& & (\texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:14--18}) \\
+\texttt{extra.*} Call &
+  $\mathit{ex} \mathrel{::=} \mathsf{tid}(\mathit{ax}) \mid \mathsf{laneid} \mid \mathsf{shuffle}(\mathit{sf}, m, v, l) \mid \mathsf{barrier} \mid \mathsf{membar}$ &
+  \texttt{LanguageExtra.Call.tid}, \texttt{LanguageExtra.Call.laneid}, \texttt{LanguageExtra.Call.shuffle}, \\
+& & \texttt{LanguageExtra.Call.barrier}, \texttt{LanguageExtra.Call.membar}, \texttt{Axis}, \texttt{Shuffle} \\
+& & (\texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean:34--39,47--52}) \\
+& $\qquad\mid \mathsf{memory}(p, \mu^{?}, m, \mathit{mo}) \mid \mathsf{wait}(p, v, \mathit{cmp}, m)$ &
+  \texttt{LanguageExtra.Call.memory}, \texttt{LanguageExtra.Call.wait}, \texttt{MemoryOp} \\
+& $\qquad\mid \mathsf{ldAcquireSpin}(p, v, \mathit{cmp}) \mid \mathsf{compareExchangeSpin}(p, v_e, v_r, m)$ &
+  \texttt{LanguageExtra.Call.ldAcquireSpin}, \texttt{LanguageExtra.Call.compareExchangeSpin} \\
+& & (\texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean:41--45,53--56}) \\
+\midrule
+\multicolumn{3}{@{}l}{\textbf{Part III: TileLang / TileScale Surface Forms (\texttt{VeriTile/TileLang/} and \texttt{VeriTile/Dist/Event/Instances.lean})}} \\
+\addlinespace[2pt]
+Allocations &
+  $\mathit{af} \mathrel{::=} \mathsf{shared}(s, d) \mid \mathsf{fragment}(s, d) \mid \mathsf{local}(s, d) \mid \mathsf{var}(d, v^{?})$ &
+  \texttt{AllocForm.shared}, \texttt{AllocForm.fragment}, \texttt{AllocForm.local}, \texttt{AllocForm.var} \\
+& & (\texttt{VeriTile/TileLang/DSL/Alloc.lean:57--61}) \\
+& $\qquad\mid \mathsf{barrier}(n) \mid \mathsf{reducer}(s, d, \mathit{op}, \mathit{rep}^{?})$ &
+  \texttt{AllocForm.barrier}, \texttt{AllocForm.reducer} (\texttt{VeriTile/TileLang/DSL/Alloc.lean:62--64}) \\
+TileLang Sync &
+  $\mathit{so} \mathrel{::=} \mathsf{blockBarrier} \mid \mathsf{namedBarrier}(\mathit{id}, n) \mid \mathsf{namedArrive}(\mathit{id}, n)$ &
+  \texttt{SyncOp.blockBarrier}, \texttt{SyncOp.namedBarrier}, \texttt{SyncOp.namedArrive} \\
+& & (\texttt{VeriTile/TileLang/DSL/Sync.lean:17--23}) \\
+& $\qquad\mid \mathsf{mbarrierArrive}(b) \mid \mathsf{mbarrierExpectTx}(b, \mathit{tx})$ &
+  \texttt{SyncOp.mbarrierArrive}, \texttt{SyncOp.mbarrierExpectTx} (\texttt{VeriTile/TileLang/DSL/Sync.lean:24--27}) \\
+& $\qquad\mid \mathsf{mbarrierWaitParity}(b, \pi) \mid \mathsf{tmaCopy}(s, d, b)$ &
+  \texttt{SyncOp.mbarrierWaitParity}, \texttt{SyncOp.tmaCopy} (\texttt{VeriTile/TileLang/DSL/Sync.lean:28--31}) \\
+TileScale Ops &
+  $\mathit{ts} \mathrel{::=} \mathsf{ld}(\mathit{nc}) \mid \mathsf{st} \mid \mathsf{atomAdd}$;\quad
+  $\mathit{mm} \mathrel{::=} \mathsf{st} \mid \mathsf{ldReduce}(r_{\mathrm{mm}}) \mid \mathsf{red}(r_{\mathrm{mm}})$ &
+  \texttt{Operation.ld}, \texttt{Operation.st}, \texttt{Operation.atomAdd}, \texttt{MultimemOp.st}, \texttt{MultimemOp.ldReduce}, \\
+& & \texttt{MultimemOp.red}, \texttt{MultimemReduceOp} (\texttt{VeriTile/TileLang/Scale/Mem.lean:38--41,99--122}); \\
+& $\mathit{rel} \mathrel{::=} \mathsf{eq} \mid \mathsf{ne} \mid \mathsf{ge} \mid \mathsf{le} \mid \mathsf{gt} \mid \mathsf{lt}$ &
+  \texttt{Relation.eq}, \texttt{Relation.ne}, \texttt{Relation.ge}, \texttt{Relation.le}, \texttt{Relation.gt}, \texttt{Relation.lt} \\
+& & (\texttt{VeriTile/TileLang/Scale/Comm.lean:15--17}) \\
+\bottomrule
+\end{tabular}
+\caption{Syntax of the distributed layer over the sequential tile core
+(\texttt{Stmt} in \texttt{VeriTile/Triton/Core/Ast.lean:515--535} enters through
+\texttt{Node.code} and \texttt{Segment.ofStmts}). Concrete parser categories for
+Triton-distributed live in
+\texttt{VeriTile/Dist/Frontend/TritonDist/Syntax.lean:12--100}
+(\texttt{distributedCallExpr}, \texttt{distributedCallStmt}, \texttt{shmemPtr},
+\texttt{shmemCallStmt}, \texttt{extraCallExpr}, \texttt{extraCallStmt},
+\texttt{extraSpinStmt}, \texttt{commonCallStmt}, \texttt{profilerCallExpr},
+\texttt{profilerCallStmt}) and \texttt{annexFence} in
+\texttt{VeriTile/Dist/Frontend/TritonDist/TypedPointers.lean:23}; concrete
+TileLang/TileScale mode and AST categories live in
+\texttt{VeriTile/TileLang/DSL/Ast.lean:12--109} (\texttt{Mode.tileLang},
+\texttt{Mode.tileScale}, \texttt{Statement}, \texttt{Program}).}\label{fig:dist-syntax}
+\end{figure*}
+
+In Figure~\ref{fig:dist-syntax}, the concrete Triton-distributed surface
+extensions are partitioned into call families via \texttt{Family}
+(\texttt{Family.dl}, \texttt{Family.shmem}, \texttt{Family.extra},
+\texttt{Family.common};
+\texttt{VeriTile/Dist/Frontend/TritonDist/Syntax.lean:104--106}), while profiler
+calls (\texttt{profilerCallExpr}, \texttt{profilerCallStmt},
+\texttt{VeriTile/Dist/Frontend/TritonDist/Syntax.lean:94--100}) are tracked
+separately. In the shared primitive instantiation table
+(\texttt{VeriTile/Dist/Event/Instances.lean}), every Triton-distributed and
+TileScale primitive row (\texttt{Row},
+\texttt{VeriTile/Dist/Event/Instances.lean:73--78}) maps through \texttt{Recipe}
+(\texttt{VeriTile/Dist/Event/Instances.lean:52--65}) and \texttt{Ordering}
+(\texttt{Ordering.plain}, \texttt{Ordering.cuda},
+\texttt{Ordering.shmemRelease}, \texttt{Ordering.shmemAcquire},
+\texttt{VeriTile/Dist/Event/Instances.lean:23--25}) to an \texttt{Instance}
+(\texttt{Instance.events}, \texttt{Instance.group}, \texttt{Instance.lanes},
+\texttt{Instance.barrier}, \texttt{Instance.quiet}, \texttt{Instance.wordWait},
+\texttt{Instance.transfer}, \texttt{Instance.unscopedAtomic},
+\texttt{Instance.sourceBody}, \texttt{Instance.unspecified},
+\texttt{Instance.unavailable};
+\texttt{VeriTile/Dist/Event/Instances.lean:86--101}).
+
+% ------------------------------------------------------------------------------
+\subsection{Storage Tiers, Lifetimes, and Symmetric Addressing}\label{sec:lang-storage}
+% ------------------------------------------------------------------------------
+
+Physical memory in \texttt{VeriTile/Dist/} is addressed by triples
+$p = \langle sp, R, i \rangle \in \mathsf{Addr}$
+(\texttt{VeriTile/Dist/Space.lean:47--51}) combining a storage tier $sp$, an
+upstream region name $R : \texttt{RegionName}$
+(\texttt{VeriTile/Triton/Core/Types.lean:88}), and an element offset
+$i : \mathbb{N}$. Distinct space tags denote distinct physical cells regardless
+of region name.
+
+\paragraph{Storage tiers and lifetimes.}
+Table~\ref{tab:storage-tiers} lists every constructor of \texttt{Space}
+(\texttt{VeriTile/Dist/Space.lean:36--43}), its lifetime
+(\texttt{Space.lifetime}, \texttt{VeriTile/Dist/Space.lean:62--65}), its owning
+CTA (\texttt{Space.cta?}, \texttt{VeriTile/Dist/Space.lean:68--70}), its
+liveness predicate (\texttt{Space.live},
+\texttt{VeriTile/Dist/Space.lean:81--84}), its space-level accessibility
+(\texttt{Accessible}, \texttt{VeriTile/Dist/Access.lean:21--25}), and its
+TileLang allocation mapping (\texttt{AllocForm.space},
+\texttt{VeriTile/TileLang/DSL/Alloc.lean:73--77}). Note that
+\texttt{Space.tmem} carries its tag and CTA lifetime only
+(\texttt{VeriTile/Dist/Space.lean:10}); TileLang's \texttt{AllocForm} does not
+expose a TMEM constructor (\texttt{VeriTile/TileLang/DSL/Alloc.lean:26,57--65}).
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption{Storage tiers (\texttt{Space}), lifetimes, liveness, accessibility,
+and TileLang allocation mappings at commit \texttt{a3b76ac25}.}\label{tab:storage-tiers}
+\begin{tabular}{@{}llllll@{}}
+\toprule
+\textbf{Space Constructor} & \textbf{Lifetime} & \textbf{\texttt{Space.live} ($\mathit{run}$)} & \textbf{\texttt{Accessible} ($a, sp$)} & \textbf{TileLang \texttt{AllocForm}} & \textbf{Lean Citation} \\
+\midrule
+\texttt{Space.global r} &
+  \texttt{Lifetime.kernel} &
+  $\top$ &
+  $\top$ (peer cell gated by \texttt{AccessibleAt}) &
+  kernel tensor args &
+  \texttt{VeriTile/Dist/Space.lean:37,63,82}; \\
+& & & & & \texttt{VeriTile/Dist/Access.lean:22,32}; \\
+& & & & & \texttt{VeriTile/Dist/SymmHeap.lean:64--68} \\
+\texttt{Space.shared c} &
+  \texttt{Lifetime.cta} &
+  $\exists t.\; \mathit{run}\ c\ t$ &
+  $a \sqsubseteq \mathsf{cta}(c)$ ($\iff a.\texttt{cta?} = \mathsf{some}\ c$) &
+  \texttt{AllocForm.shared} &
+  \texttt{VeriTile/Dist/Space.lean:38,64,83}; \\
+& & & & & \texttt{VeriTile/Dist/Access.lean:23,37--39}; \\
+& & & & & \texttt{VeriTile/TileLang/DSL/Alloc.lean:58,74} \\
+\texttt{Space.fragment c} &
+  \texttt{Lifetime.cta} &
+  $\exists t.\; \mathit{run}\ c\ t$ &
+  $a \sqsubseteq \mathsf{cta}(c)$ &
+  \texttt{AllocForm.fragment}, &
+  \texttt{VeriTile/Dist/Space.lean:39,64,83}; \\
+& & & & \texttt{AllocForm.reducer} & \texttt{VeriTile/Dist/Access.lean:23,43--45}; \\
+& & & & & \texttt{VeriTile/TileLang/DSL/Alloc.lean:59,64,75} \\
+\texttt{Space.local c t} &
+  \texttt{Lifetime.thread} &
+  $\mathit{run}\ c\ t$ &
+  $\exists g.\; a = \mathsf{thread}(c, g, t)$ &
+  \texttt{AllocForm.local}, &
+  \texttt{VeriTile/Dist/Space.lean:40,65,84}; \\
+& & & & \texttt{AllocForm.var} & \texttt{VeriTile/Dist/Access.lean:24--25,48--50}; \\
+& & & & & \texttt{VeriTile/TileLang/DSL/Alloc.lean:60--61,77} \\
+\texttt{Space.barrier c} &
+  \texttt{Lifetime.cta} &
+  $\exists t.\; \mathit{run}\ c\ t$ &
+  $a \sqsubseteq \mathsf{cta}(c)$ &
+  \texttt{AllocForm.barrier} &
+  \texttt{VeriTile/Dist/Space.lean:41,64,83}; \\
+& & & & & \texttt{VeriTile/Dist/Access.lean:23,54--56}; \\
+& & & & & \texttt{VeriTile/TileLang/DSL/Alloc.lean:62,76} \\
+\texttt{Space.tmem c} &
+  \texttt{Lifetime.cta} &
+  $\exists t.\; \mathit{run}\ c\ t$ &
+  $a \sqsubseteq \mathsf{cta}(c)$ &
+  \emph{(tag only)} &
+  \texttt{VeriTile/Dist/Space.lean:10,42,64,83}; \\
+& & & & & \texttt{VeriTile/Dist/Access.lean:23,60--62} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Liveness across tier lifetimes is characterized in
+\texttt{VeriTile/Dist/Space.lean}:
+\texttt{Space.live\_of\_lifetime\_kernel}
+(\texttt{VeriTile/Dist/Space.lean:87--89}) proves every kernel-lifetime space is
+always live; \texttt{Space.not\_live\_of\_cta\_ended}
+(\texttt{VeriTile/Dist/Space.lean:93--95}) proves that once no thread of CTA $c$
+runs, none of its CTA-owned or thread-local spaces is live; and
+\texttt{Space.not\_live\_local\_of\_thread\_ended}
+(\texttt{VeriTile/Dist/Space.lean:99--101}) proves a returned thread's
+\texttt{Space.local} is not live even while sibling threads in the same CTA
+remain active. In the TileLang allocation layer,
+\texttt{AllocForm.lifetime\_space}
+(\texttt{VeriTile/TileLang/DSL/Alloc.lean:83--85}) establishes agreement between
+allocation and space lifetimes, and checked reads via \texttt{Allocation.read}
+(\texttt{VeriTile/TileLang/DSL/Alloc.lean:108--119},
+\texttt{Allocation.read\_eq\_ok\_iff}) fail with \texttt{AccessFault.notLive} or
+\texttt{AccessFault.notAccessible}
+(\texttt{VeriTile/TileLang/DSL/Alloc.lean:102--105}).
+
+\paragraph{Symmetric heap and cross-rank cell accessibility.}
+Cross-rank device-memory access is mediated by a boolean predicate
+$\mathit{symm} : \texttt{RegionName} \to \texttt{Bool}$ identifying regions on
+the symmetric heap (\texttt{VeriTile/Dist/SymmHeap.lean:25--32}):
+\[
+  \mathsf{symmAt}(\mathit{symm}, \langle sp, R, i \rangle, r') =
+  \begin{cases}
+    \mathsf{some}\ \langle \mathsf{global}(r'), R, i \rangle & \text{if } sp = \mathsf{global}(r) \land \mathit{symm}(R) = \mathsf{true}, \\
+    \mathsf{none} & \text{otherwise.}
+  \end{cases}
+\]
+The characterization \texttt{symmAt\_eq\_some\_iff}
+(\texttt{VeriTile/Dist/SymmHeap.lean:36--39}) shows that \texttt{symmAt}
+preserves region and offset and changes only the rank, with self-identity
+\texttt{symmAt\_self} (\texttt{VeriTile/Dist/SymmHeap.lean:44--45}) and
+idempotent re-targeting \texttt{symmAt\_symmAt}
+(\texttt{VeriTile/Dist/SymmHeap.lean:51--53}). Cell-level accessibility
+\texttt{AccessibleAt} (\texttt{VeriTile/Dist/SymmHeap.lean:64--68}) refines
+space-level \texttt{Accessible} by permitting a remote \texttt{Space.global r}
+cell if and only if $r = a.\texttt{rankOf} \lor \mathit{symm}(p.\texttt{region})
+= \mathsf{true}$ (\texttt{not\_accessibleAt\_of\_remote\_not\_symm},
+\texttt{VeriTile/Dist/SymmHeap.lean:78--80}; \texttt{accessibleAt\_of\_symmAt},
+\texttt{VeriTile/Dist/SymmHeap.lean:84--85}).
+
+\paragraph{Multi-rank state and flat sequential views.}
+A distributed state $\sigma : \texttt{DistState}$
+(\texttt{VeriTile/Dist/State.lean:195--199}) holds \texttt{numRanks}, an
+authoritative cell store $\texttt{cell} : \texttt{Addr} \to \texttt{MemCell}$,
+and per-agent local contexts $\texttt{context} : \texttt{Agent} \to
+\texttt{AgentContext}$ (registers, undefined-value oracle, and grid dimensions,
+\texttt{VeriTile/Dist/State.lean:187--190}). Because sequential tile statements
+operate on flat \texttt{RegionName}s inside \texttt{BlockState},
+\texttt{ViewName} (\texttt{VeriTile/Dist/State.lean:16--183}) defines a fixed,
+injective prefix encoding \texttt{ViewName.ofSpace}
+(\texttt{VeriTile/Dist/State.lean:127}) and decoding \texttt{ViewName.address}
+(\texttt{VeriTile/Dist/State.lean:136--138}) per agent kind
+(\texttt{ViewName.address\_injective}, \texttt{VeriTile/Dist/State.lean:156}).
+Visibility \texttt{ViewName.Visible} (\texttt{VeriTile/Dist/State.lean:131})
+coincides with space accessibility (\texttt{ViewName.visible\_iff\_accessible},
+\texttt{VeriTile/Dist/State.lean:166--170}), and ordinary home-rank global names
+retain their literal spelling (\texttt{ViewName.plain\_home},
+\texttt{VeriTile/Dist/State.lean:174--175}). Projection and writeback
+(\texttt{DistState.block}, \texttt{VeriTile/Dist/State.lean:230};
+\texttt{DistState.subView}, \texttt{VeriTile/Dist/State.lean:235};
+\texttt{DistState.setBlock}, \texttt{VeriTile/Dist/State.lean:275};
+\texttt{DistState.setSubView}, \texttt{VeriTile/Dist/State.lean:281}; unified as
+\texttt{DistState.view} and \texttt{DistState.setView} in
+\texttt{VeriTile/Dist/Segment.lean:20--30}) satisfy round-trip laws
+(\texttt{block\_setBlock}, \texttt{setBlock\_block},
+\texttt{subView\_setSubView}, \texttt{setSubView\_subView},
+\texttt{VeriTile/Dist/State.lean:324--395}) and cross-CTA global-cell agreement
+(\texttt{global\_mem\_eq}, \texttt{VeriTile/Dist/State.lean:433--437}). Because
+\texttt{Agent.cta} and \texttt{Agent.thread} assign different tag offsets to
+peer globals, \texttt{BodySpelling.statements}
+(\texttt{VeriTile/Dist/Slice.lean:253--268}) applies
+\texttt{ViewName.respellRegion} (\texttt{VeriTile/Dist/Slice.lean:10--12}) when
+slicing an enclosing CTA body (\texttt{BodySpelling.enclosingCTA}) onto a
+\texttt{Agent.thread} agent, while \texttt{BodySpelling.executingAgent} leaves
+already-resolved statements unchanged.
+
+% ------------------------------------------------------------------------------
+\subsection{Typing, Scope/Ordering, and Well-Formedness Rules}\label{sec:lang-typing}
+% ------------------------------------------------------------------------------
+
+We organize the static and dynamic typing, scope, ordering, and well-formedness
+rules by layer, each linked to its exact Lean definitions and theorems.
+
+\subsubsection{Accessibility, Liveness, and Pending-Fault Rules}
+
+Let $\mathsf{Acc}(a, sp)$ denote \texttt{Accessible a sp}
+(\texttt{VeriTile/Dist/Access.lean:21--25}) and $\mathsf{AccAt}_{\mathit{symm}}(a, p)$
+denote \texttt{AccessibleAt symm a p}
+(\texttt{VeriTile/Dist/SymmHeap.lean:64--68}). Event-level and transfer-level
+accessibility are lifted by \texttt{Event.AccessibleBy}
+(\texttt{VeriTile/Dist/Event.lean:366--368}) and
+\texttt{Launch.TransfersAccessible}
+(\texttt{VeriTile/Dist/Judgment.lean:245--247}):
+\[
+  \dfrac{
+    \mathsf{Acc}(a, p.\texttt{space}) \qquad
+    p.\texttt{space} = \mathsf{global}(r) \implies (r = a.\texttt{rankOf} \lor \mathit{symm}(p.\texttt{region}) = \mathsf{true})
+  }{
+    \mathsf{AccAt}_{\mathit{symm}}(a, p)
+  }\;\text{(\textsc{T-AccAt})}
+\]
+\[
+  \dfrac{
+    \forall (k, p, m) \in \mathit{ev}.\texttt{accesses}.\;\; \mathsf{AccAt}_{\mathit{symm}}(a, p)
+  }{
+    \mathsf{AccBy}_{\mathit{symm}}(a, \mathit{ev})
+  }\;\text{(\textsc{T-AccEvent})}
+\]
+Every \texttt{step.segment}, \texttt{FireGroup.cons}, and \texttt{step.deliver}
+transition requires cell or event accessibility and absence of in-flight
+conflicts (\texttt{InFlight}, \texttt{VeriTile/Dist/Event/Transfer.lean:24--25};
+\texttt{VeriTile/Dist/Exec.lean:191--196,237--262}). Liveness is derived from
+active cursors via \texttt{Config.Running}
+(\texttt{VeriTile/Dist/Judgment.lean:35--36}); theorem
+\texttt{Config.live\_of\_accessible}
+(\texttt{VeriTile/Dist/Judgment.lean:42--57}) proves that any space accessible
+to an actor contained in a running agent is live, so only a pending transfer
+completion can touch a non-live space, which is classified as a
+\texttt{PendingFault} (\texttt{VeriTile/Dist/Judgment.lean:72--76}) and
+therefore a \texttt{Fault} (\texttt{VeriTile/Dist/Judgment.lean:94--99}). Under
+the static obligation \texttt{Launch.TransfersAccessible}, theorem
+\texttt{Run.no\_inaccessible\_pending}
+(\texttt{VeriTile/Dist/Judgment.lean:253--259}) rules out inaccessible pending
+completions on all reachable configurations.
+
+\subsubsection{Scope Order, Mutual Atomicity, and Mode-Pairing Rules}
+
+Scopes form the strict linear order $\mathsf{cta} < \mathsf{gpu} < \mathsf{sys}$
+via \texttt{Scope.level} and \texttt{Scope.instLinearOrder}
+(\texttt{VeriTile/Dist/Agent.lean:59--66}), with pairwise containment
+\texttt{Scope.covers} (\texttt{VeriTile/Dist/Agent.lean:71--74}):
+\[
+  \mathsf{covers}(\mathsf{cta}, a, b) \iff a.\texttt{cta?} \neq \mathsf{none} \land a.\texttt{cta?} = b.\texttt{cta?}, \qquad
+  \mathsf{covers}(\mathsf{gpu}, a, b) \iff a.\texttt{rankOf} = b.\texttt{rankOf}, \qquad
+  \mathsf{covers}(\mathsf{sys}, a, b) \iff \top.
+\]
+Monotonicity (\texttt{Scope.covers\_mono},
+\texttt{VeriTile/Dist/Agent.lean:81--86}) and cross-rank necessity
+(\texttt{Scope.covers\_ne\_rank\_eq\_sys},
+\texttt{VeriTile/Dist/Agent.lean:89--94}: $a.\texttt{rankOf} \neq b.\texttt{rankOf}
+\land \mathsf{covers}(s, a, b) \implies s = \mathsf{sys}$) govern both mutual
+atomicity (\texttt{Mode.AtomicFor},
+\texttt{VeriTile/Dist/Event/Access.lean:19--22}) and synchronization pairing
+(\texttt{Mode.Pairs}, \texttt{VeriTile/Dist/Event/Access.lean:45--51};
+\texttt{SyncEdge}, \texttt{VeriTile/Dist/Event/Access.lean:59--61}):
+\[
+  \dfrac{
+    \mathsf{covers}(s, a, b) \quad \mathsf{covers}(s', a, b)
+  }{
+    \mathsf{AtomicFor}(a, b, \mathsf{atomic}(s, o), \mathsf{atomic}(s', o'))
+  }\;\text{(\textsc{Atom-Cuda})}
+  \qquad
+  \dfrac{}{
+    \mathsf{AtomicFor}(a, b, \mathsf{shmem}(o), \mathsf{shmem}(o'))
+  }\;\text{(\textsc{Atom-Shmem})}
+\]
+\[
+  \dfrac{
+    o.\texttt{releases} \quad o'.\texttt{acquires} \quad
+    \mathsf{covers}(s, a, b) \quad \mathsf{covers}(s', a, b)
+  }{
+    \mathsf{Pairs}_{\rho_{\mathrm{sh}}}(p, a, b, \mathsf{atomic}(s, o), \mathsf{atomic}(s', o'))
+  }\;\text{(\textsc{Pair-Cuda})}
+\]
+\[
+  \dfrac{
+    o.\texttt{releases} \quad o'.\texttt{acquires} \quad
+    (\rho_{\mathrm{sh}} = \mathsf{global} \lor p.\texttt{space} = \mathsf{global}(b.\texttt{rankOf}))
+  }{
+    \mathsf{Pairs}_{\rho_{\mathrm{sh}}}(p, a, b, \mathsf{shmem}(o), \mathsf{shmem}(o'))
+  }\;\text{(\textsc{Pair-Shmem})}
+\]
+\[
+  \dfrac{
+    x.2.\texttt{releaseOf?} = \mathsf{some}(C, m) \quad
+    y.2.\texttt{acquireOf?} = \mathsf{some}(C, m') \quad
+    \mathsf{Pairs}_{\rho_{\mathrm{sh}}}(p, x.1, y.1, m, m')
+  }{
+    \mathsf{SyncEdge}(\rho_{\mathrm{sh}}, p, x, y)
+  }\;\text{(\textsc{T-SyncEdge})}
+\]
+Accesses of \texttt{Mode.plain} or of mismatched families (\texttt{Mode.atomic}
+versus \texttt{Mode.shmem}) satisfy neither \texttt{Mode.AtomicFor} nor
+\texttt{Mode.Pairs}: \texttt{conflict\_of\_plain}
+(\texttt{VeriTile/Dist/Event/Access.lean:115--120}),
+\texttt{conflict\_of\_atomic\_of\_shmem}
+(\texttt{VeriTile/Dist/Event/Access.lean:124--128}), and
+\texttt{conflict\_complete}
+(\texttt{VeriTile/Dist/Event/Transfer.lean:45--51}) establish \texttt{Conflict}
+(\texttt{VeriTile/Dist/Event/Access.lean:28--31}), while
+\texttt{not\_syncEdge\_of\_plain}
+(\texttt{VeriTile/Dist/Event/Access.lean:88--100}),
+\texttt{not\_syncEdge\_of\_acquire\_gpu}
+(\texttt{VeriTile/Dist/Event/Access.lean:77--84}), \texttt{SyncEdge.covers}
+(\texttt{VeriTile/Dist/Event/Access.lean:65--73}), \texttt{SyncEdge.shmem\_ownRank}
+(\texttt{VeriTile/Dist/Event/Access.lean:105--111}), and
+\texttt{SyncEdge.of\_complete}
+(\texttt{VeriTile/Dist/Event/Transfer.lean:55--65}) establish the exact edge
+boundaries. Static scope checking is mechanized by \texttt{scopeConsistent} over
+\texttt{List ScopeReliance} (\texttt{VeriTile/Dist/ScopeCheck.lean:31--45}),
+which is both sound (\texttt{scopeConsistent\_sound},
+\texttt{VeriTile/Dist/ScopeCheck.lean:49--60}) and complete
+(\texttt{scopeConsistent\_iff}, \texttt{VeriTile/Dist/ScopeCheck.lean:83--91})
+for \texttt{SyncEdge} (illustrated by \texttt{scopeConsistent\_crossRankGpu} and
+\texttt{scopeConsistent\_crossRankSys},
+\texttt{VeriTile/Dist/ScopeCheck.lean:64--78}).
+
+\subsubsection{Segment, Counter, and Launch Well-Formedness Rules}
+
+Well-formedness of sequential segments, barrier protocols, and whole launches
+rests on the following predicates:
+\begin{itemize}
+  \item \textbf{Launch grid validity} (\texttt{DistState.LaunchValid},
+    \texttt{VeriTile/Dist/State.lean:415--419}): for every participating agent
+    $a$ with $a.\texttt{cta?} = \mathsf{some}\ c$, $c.\texttt{rank} <
+    \sigma.\texttt{numRanks}$, $c.\texttt{pid}.\texttt{length} =
+    (\mathit{grid}\ c.\texttt{rank}).\texttt{length}$, and $a$'s
+    \texttt{numPids} and \texttt{undef} match the rank's launch metadata.
+  \item \textbf{Segment footprint soundness} (\texttt{Segment.FootprintSound},
+    \texttt{VeriTile/Dist/Segment.lean:71--81}): requires \texttt{frame}
+    (no cell outside \texttt{writes} changes; \texttt{Segment.frame},
+    \texttt{VeriTile/Dist/Segment.lean:85--88}), \texttt{confined} (updates only
+    via \texttt{DistState.setView}, preserving \texttt{DistState.SameLocal} for
+    unrelated agents), and \texttt{reads\_determine} (states agreeing on
+    \texttt{reads} and local state produce identical footprints and
+    write-footprint outputs). For any agent with $a.\texttt{cta?} =
+    \mathsf{some}\ c$, \texttt{Segment.ofStmts\_footprintSound\_of\_cta}
+    (\texttt{VeriTile/Dist/SegmentBridge.lean:62--144}) and
+    \texttt{Segment.ofStmts\_footprintSound}
+    (\texttt{VeriTile/Dist/SegmentBridge.lean:146--148}) discharge
+    \texttt{FootprintSound} using \texttt{stmtsFoot}
+    (\texttt{VeriTile/Dist/Footprint/Stmt.lean:64,107}).
+  \item \textbf{Counter monotonicity obligation}
+    (\texttt{Counter.SetsMonotone},
+    \texttt{VeriTile/Dist/Event/Counter.lean:36--39}): monotonicity is a trace
+    hypothesis rather than a type invariant; under \texttt{SetsMonotone},
+    \texttt{Counter.mono} (\texttt{VeriTile/Dist/Event/Counter.lean:43--76}) and
+    \texttt{Counter.ge\_stable} (\texttt{VeriTile/Dist/Event/Counter.lean:80--84})
+    ensure non-decreasing counts and stability of \texttt{Cmp.ge} waits.
+  \item \textbf{Whole-launch well-formedness} (\texttt{SoundLaunch},
+    \texttt{VeriTile/Dist/Judgment.lean:147--166}):
+    \[
+      \dfrac{
+        \begin{array}{c}
+          \forall a.\; \mathsf{NextLocal}(L.\texttt{program}\ a) \quad
+          \forall a, \mathit{pc}.\; \mathsf{FootprintSound}((L.\texttt{program}\ a).\texttt{segment}\ \mathit{pc}) \\
+          \mathsf{pidLength}(L) \quad
+          \mathsf{groups}(L) \text{ (\texttt{CASGroup} \& actor containment)} \quad
+          \mathsf{nestedPath}(L) \quad
+          \mathsf{uniqueThreadPath}(L) \quad
+          \mathsf{rosters}(L) \text{ (\texttt{RosterDiscipline})}
+        \end{array}
+      }{
+        \mathsf{SoundLaunch}(L)
+      }\;\text{(\textsc{WF-Launch})}
+    \]
+    Here \texttt{AgentProgram.NextLocal}
+    (\texttt{VeriTile/Dist/Judgment.lean:15--17}) requires each agent's
+    \texttt{next} function to depend only on its segment reads and local state;
+    \texttt{CASGroup} (\texttt{VeriTile/Dist/Judgment.lean:114--118}) restricts
+    multi-event groups to a single actor's matched CAS (\texttt{Event.wait} with
+    \texttt{Cmp.eq} and non-releasing order followed by \texttt{Event.bump} with
+    \texttt{SignalOp.set} and non-acquiring order on the same word); and
+    \texttt{RosterDiscipline} (\texttt{VeriTile/Dist/Judgment.lean:136--145})
+    enforces membership, non-duplication, zero-initialized
+    \texttt{Counter.IsBarrier} objects (\texttt{VeriTile/Dist/HB.lean:34--36}),
+    round alternation, and exact $k \cdot |\mathit{members}|$ thresholds,
+    implying \texttt{SoundLaunch.no\_lag}
+    (\texttt{VeriTile/Dist/Roster.lean:462--466}).
+  \item \textbf{Safety, completion, and refinement judgments}
+    (\texttt{VeriTile/Dist/Judgment.lean}):
+    \texttt{Safe} (\texttt{VeriTile/Dist/Judgment.lean:168--169}) conjoins
+    \texttt{SoundLaunch}, \texttt{DRF}
+    (\texttt{VeriTile/Dist/HB.lean:250--251}, absence of \texttt{DataRace},
+    \texttt{VeriTile/Dist/HB.lean:244--247}, over \texttt{HB},
+    \texttt{VeriTile/Dist/HB.lean:137--147}), and absence of reachable
+    \texttt{Fault}; \texttt{ImplementsAll}
+    (\texttt{VeriTile/Dist/Judgment.lean:173--174}) adds a universal
+    postcondition over all complete runs; \texttt{Completes}
+    (\texttt{VeriTile/Dist/Judgment.lean:103--104}) and
+    \texttt{CanCompleteFromEveryPrefix}
+    (\texttt{VeriTile/Dist/Judgment.lean:108--110}) state existential completion
+    and prefix-wise deadlock freedom; and \texttt{SourceRefinement}
+    (\texttt{VeriTile/Dist/Judgment.lean:494--500}) with
+    \texttt{implementsAll\_completes\_implementsOn}
+    (\texttt{VeriTile/Dist/Judgment.lean:505--520}) bridges these distributed
+    judgments to upstream \texttt{EventProgramIO.ImplementsOn}.
+\end{itemize}
+
+\subsubsection{Front-End Typing, Qualifier Allowlists, Signal Storage, and Admission Rules}
+
+At the front-end boundary, additional typing and static admission checks filter
+source programs before lowering to the distributed core:
+\begin{enumerate}
+  \item \textbf{Typed distributed pointers}
+    (\texttt{VeriTile/Dist/Frontend/TritonDist/TypedPointers.lean:37--138,152--293}):
+    \texttt{elaborate} and \texttt{elaborateBareAliases} track each pointer
+    parameter's \texttt{SourceDType} across \texttt{dl.symm\_at},
+    \texttt{dl.consume\_token}, pointer arithmetic, and block-pointer
+    constructors; \texttt{dl.symm\_at} rejects pointers of unknown storage dtype
+    (\texttt{VeriTile/Dist/Frontend/TritonDist/TypedPointers.lean:62--63}), and
+    pointer rebinding may not change storage dtype
+    (\texttt{VeriTile/Dist/Frontend/TritonDist/TypedPointers.lean:96--98}).
+  \item \textbf{Signal-region storage typing}
+    (\texttt{VeriTile/Dist/Frontend/SignalRegion.lean:10--70},
+    \texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean:62--90}):
+    each physical signal word carries a \texttt{SignalRegion.Reading}
+    (\texttt{Reading.nvshmem}, \texttt{Reading.int32}, or
+    \texttt{Reading.int64}, with range bound \texttt{Reading.limit},
+    \texttt{VeriTile/Dist/Frontend/SignalRegion.lean:16--19}).
+    \texttt{Reading.fromStorage} and \texttt{Reading.toStorage}
+    (\texttt{VeriTile/Dist/Frontend/SignalRegion.lean:23--55}) check the backing
+    storage tag and range; \texttt{SignalRegion.typedOperand}
+    (\texttt{VeriTile/Dist/Frontend/SignalRegion.lean:65--69}) rejects
+    \texttt{Reading.nvshmem} words on typed CUDA waits/notifies and bounds
+    signed counts; and \texttt{SignalStorage.agrees} /
+    \texttt{CallSite.checkedReading}
+    (\texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean:62--90}) ensure
+    source element declarations (\texttt{SignalStorage.i32},
+    \texttt{SignalStorage.i64}, \texttt{SignalStorage.u64},
+    \texttt{SignalStorage.other}) match the declared
+    \texttt{SignalRegion.Reading}.
+  \item \textbf{Per-primitive qualifier allowlists and conservative W1/W2 lowering}:
+    Table~\ref{tab:qualifier-typing} lists the exact scope and ordering strings
+    admitted by the Triton-distributed and TileScale front-end parsers and the
+    \texttt{Mode} / \texttt{Event} constructor each produces. Unlisted scope or
+    order strings (such as \texttt{"inter\_node"}, \texttt{"cluster"},
+    \texttt{"sc"}, or the empty string) are rejected at elaboration or lowering
+    time (\texttt{VeriTile/Dist/Frontend/TritonDist/DL.lean:154--188},
+    \texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean:222--241},
+    \texttt{VeriTile/Dist/Frontend/TritonDist/TypedPointers.lean:90--92},
+    \texttt{VeriTile/TileLang/Scale/Comm.lean:46--52},
+    \texttt{VeriTile/TileLang/Scale/Mem.lean:43--86}).
+  \item \textbf{SIMT region handoff and thread guards}
+    (\texttt{VeriTile/Dist/ThreadGuard.lean:9--35},
+    \texttt{VeriTile/Dist/Frontend/RegionHandoff.lean:7--90}):
+    \texttt{ThreadGuard} (\texttt{ThreadGuard.all}, \texttt{ThreadGuard.tidEq})
+    models thread-id predicates with
+    \texttt{ThreadGuard.existsUnique\_runs\_tidEq}
+    (\texttt{VeriTile/Dist/ThreadGuard.lean:31--35});
+    \texttt{RegionHandoff.Words.Valid}
+    (\texttt{VeriTile/Dist/Frontend/RegionHandoff.lean:27--30}) requires fresh,
+    separated, zero-initialized per-CTA handoff words for
+    \texttt{RegionHandoff.Marker} (\texttt{Marker.ctaEntry},
+    \texttt{Marker.threadEntry}, \texttt{Marker.threadExit},
+    \texttt{Marker.ctaExit},
+    \texttt{VeriTile/Dist/Frontend/RegionHandoff.lean:44--66}), with
+    CTA-isolation proved by \texttt{sameCta\_of\_shared\_access}
+    (\texttt{VeriTile/Dist/Frontend/RegionHandoff.lean:78--89}).
+  \item \textbf{TileLang / TileScale admission and noncoherent-load checks}
+    (\texttt{VeriTile/TileLang/DSL/Accepted.lean:45,172,517},
+    \texttt{VeriTile/TileLang/DSL/NoncoherentCheck.lean:25--55,523--528}):
+    \texttt{Program.accepted} enforces closed mode-specific call allowlists
+    (\texttt{syntacticCall}, \texttt{syncSignature?});
+    \texttt{Program.noncoherentLoadsAccepted} statically rejects
+    \texttt{T.ld(..., nc=True)} whenever a peer may write the same buffer during
+    the kernel (\texttt{NoncoherentReason}, E-TS5).
+  \item \textbf{Explicit trust-assumption typing}
+    (\texttt{VeriTile/Dist/Assumptions.lean:12--24,385--424}):
+    every semantic-source or translation-correctness premise beyond the core
+    definitions is typed as a \texttt{TrustAssumption} classified by
+    \texttt{TrustAssumptionClass} (\texttt{TrustAssumptionClass.semanticSource}
+    or \texttt{TrustAssumptionClass.translationCorrectness}) and registered in
+    \texttt{builtinTrustAssumptionDeclarations}.
+\end{enumerate}
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption{Front-end scope and memory-ordering typing rules at commit
+\texttt{a3b76ac25}. Unlisted strings fail elaboration or return \texttt{none}.}\label{tab:qualifier-typing}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Surface Primitive} & \textbf{Admitted Scopes} & \textbf{Admitted Orders / Semantics} & \textbf{Lowered \texttt{Mode} / \texttt{Event} (Lean Citation)} \\
+\midrule
+\texttt{dl.wait} &
+  \texttt{cta}, \texttt{gpu}, \texttt{sys} &
+  \texttt{relaxed}, \texttt{acquire}, \texttt{release}, \texttt{acq\_rel} &
+  \texttt{Mode.atomic s o} (\texttt{VeriTile/Dist/Frontend/TritonDist/DL.lean:29--32,154--167}) \\
+\texttt{dl.notify} &
+  \texttt{intra\_node} ($\mapsto \mathsf{sys}$), \texttt{gpu} &
+  \emph{implicit release}; \texttt{sig\_op} $\in \{\texttt{set}, \texttt{add}\}$ &
+  \texttt{Event.bump} with \texttt{Mode.atomic s MemOrder.release} \\
+& & & (\texttt{VeriTile/Dist/Frontend/TritonDist/DL.lean:54--64,178--188}) \\
+\texttt{language\_extra.ld} &
+  \texttt{gpu}, \texttt{sys} (default \texttt{gpu}) &
+  \texttt{relaxed}, \texttt{acquire} (default \texttt{relaxed}) &
+  \texttt{Mode.atomic s o} \\
+& & & (\texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean:222--241,299--302}) \\
+\texttt{language\_extra.ld\_acquire} &
+  \texttt{gpu}, \texttt{sys} &
+  \emph{fixed W1 plain} &
+  \texttt{Mode.plain} \\
+& & & (\texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean:144--145,303--305,371--375}) \\
+\texttt{language\_extra.st} &
+  \texttt{gpu}, \texttt{sys} (default \texttt{gpu}) &
+  \texttt{relaxed}, \texttt{release} (default \texttt{relaxed}) &
+  \texttt{Mode.atomic s o} \\
+& & & (\texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean:222--241,322--326}) \\
+\texttt{language\_extra.atomic\_add} &
+  \texttt{gpu}, \texttt{sys} &
+  \texttt{relaxed}, \texttt{acquire}, \texttt{release}, \texttt{acq\_rel} &
+  \texttt{Mode.atomic s o} \\
+& & & (\texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean:222--241,288--290,327--329}) \\
+\texttt{language\_extra.atomic\_cas} &
+  \texttt{cta}, \texttt{gpu}, \texttt{sys} &
+  \texttt{relaxed}, \texttt{acquire}, \texttt{release}, \texttt{acq\_rel} &
+  \texttt{Mode.atomic s o} \\
+& & & (\texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean:187--197,222--241,291--297}) \\
+\texttt{tl.atomic\_add} (scoped) &
+  \texttt{cta}, \texttt{gpu}, \texttt{sys} &
+  \texttt{relaxed}, \texttt{acquire}, \texttt{release}, \texttt{acq\_rel} &
+  \texttt{Mode.atomic s o} \\
+& & & (\texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean:222--241,308--312,330--334}) \\
+\texttt{membar} / \texttt{\_\_fence} &
+  \texttt{cta}, \texttt{gl}, \texttt{sys} / \texttt{sys} only &
+  \emph{none} / \texttt{acq\_rel} only (W2 plain) &
+  \texttt{Event.fence Mode.plain} \\
+& & & (\texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean:169,318--321}; \\
+& & & \texttt{VeriTile/Dist/Frontend/TritonDist/TypedPointers.lean:89--92}) \\
+\texttt{libshmem\_device.*} &
+  \emph{NVSHMEM family} &
+  \texttt{fence}/\texttt{signal\_op}/\texttt{put}: \texttt{release}; \texttt{quiet}/\texttt{wait}: \texttt{acquire} &
+  \texttt{Mode.shmem MemOrder.release} / \texttt{Mode.shmem MemOrder.acquire} \\
+& & & (\texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:74--76,112--166}) \\
+TileScale \texttt{T.ld} / \texttt{T.st} &
+  \texttt{cta}, \texttt{gpu}, \texttt{sys} &
+  \texttt{weak}, \texttt{volatile}, \texttt{relaxed}, \texttt{acquire}/\texttt{release} &
+  \texttt{CudaMode.atomic} or W1 \texttt{CudaMode.plain} (\texttt{VeriTile/TileLang/Scale/Mem.lean:43--77,91--94}) \\
+TileScale \texttt{T.atom\_add} &
+  \texttt{gpu}, \texttt{sys} (\texttt{cta} rejected) &
+  \texttt{relaxed}, \texttt{acquire}, \texttt{release}, \texttt{acq\_rel} &
+  \texttt{CudaMode.atomic s o} (\texttt{VeriTile/TileLang/Scale/Mem.lean:78--86}) \\
+TileScale \texttt{T.wait\_*} &
+  \texttt{GPU}, \texttt{SYS} (case-insensitive) &
+  \texttt{ACQUIRE} ($\mapsto \mathsf{atomic}$), \texttt{VOLATILE} ($\mapsto \mathsf{plain}$) &
+  \texttt{waitMode}, \texttt{lowerWait} (\texttt{VeriTile/TileLang/Scale/Comm.lean:46--63}) \\
+TileScale \texttt{T.multimem\_*} &
+  \emph{direct W1 per-replica} &
+  \texttt{st}, or \texttt{ldReduce}/\texttt{red} with \texttt{MultimemReduceOp.add} only &
+  \texttt{Mode.plain}; synchronized collective via \texttt{lowerMultimemCollective} \\
+& & & (\texttt{VeriTile/TileLang/Scale/Mem.lean:118--286}) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+% ------------------------------------------------------------------------------
+\subsection{Core-vs.-Full Architectural Split}\label{sec:lang-core-full}
+% ------------------------------------------------------------------------------
+
+At commit \texttt{a3b76ac25}, the codebase does not divide \texttt{VeriTile/Dist/}
+into parallel \texttt{Core/} and \texttt{Full/} subdirectories (only
+\texttt{VeriTile/Dist/Protocol/Core.lean} carries a \texttt{Core} filename).
+Instead, the core-versus-full separation is realized across explicit,
+machine-checked module boundaries summarized in Table~\ref{tab:core-full-split}:
+
+\begin{enumerate}
+  \item \textbf{Sequential Tile Core vs.\ Distributed Model.}
+    The sequential tile core in \texttt{VeriTile/Triton/Core/Ast.lean} itself
+    separates the compute-facing layer (\texttt{ComputeOp},
+    \texttt{ComputeStmt}, \texttt{ComputeKernel},
+    \texttt{VeriTile/Triton/Core/Ast.lean:748,996,1348}) from the proof-facing
+    algorithm layer (\texttt{Op}/\texttt{AlgOp}, \texttt{Stmt},
+    \texttt{Kernel}/\texttt{AlgKernel},
+    \texttt{VeriTile/Triton/Core/Ast.lean:113,515,557--572}), connected by the
+    fallible projection \texttt{ComputeKernel.toAlgorithm?}
+    (\texttt{VeriTile/Triton/Core/Ast.lean:1360--1362}). The distributed model
+    (\texttt{VeriTile/Dist/}) leaves \texttt{Op} and \texttt{Stmt} untouched
+    (\texttt{VeriTile/Dist/Space.lean:9}) and connects to sequential execution
+    strictly via \texttt{ViewName.address}/\texttt{ViewName.ofSpace}
+    (\texttt{VeriTile/Dist/State.lean:127,136--138}), \texttt{Segment.ofStmts}
+    (\texttt{VeriTile/Dist/SegmentBridge.lean:27--31}), and \texttt{stmtsFoot}
+    (\texttt{VeriTile/Dist/Footprint/Stmt.lean:107}). Theorem
+    \texttt{exec\_noSync\_eq\_exec}
+    (\texttt{VeriTile/Dist/SegmentBridge.lean:363--379}) proves that a
+    synchronization-free CTA body recovers sequential \texttt{exec} exactly.
+
+  \item \textbf{Core Distributed Library (\texttt{VeriTileDist}) vs.\ Full Front-End Surfaces and Staging Bridge.}
+    The root module \texttt{VeriTile/Dist.lean} (Lake target
+    \texttt{VeriTileDist}, \texttt{VeriTile/Dist.lean:1--45}) is the
+    staging-free root target (importing nothing from \texttt{VeriTile/Staging/}). It owns
+    the core location, event, segment, execution, happens-before, judgment,
+    scope-checker, and trust-assumption definitions, together with the
+    staging-free protocol core (\texttt{VeriTile/Dist/Protocol/Core.lean:1--70}).
+    The full source-level front-end surfaces elaborate concrete Python-style
+    Triton-distributed and TileLang/TileScale constructs onto this core:
+    \begin{itemize}
+      \item \emph{Triton-distributed surface:} concrete syntax and family
+        frontends (\texttt{VeriTile/Dist/Frontend/TritonDist/Syntax.lean},
+        \texttt{VeriTile/Dist/Frontend/TritonDist/DL.lean},
+        \texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean},
+        \texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean}),
+        composed segment IR
+        (\texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean}: \texttt{Node},
+        \texttt{Body}, \texttt{cutStmt}), signal-region and pointer adapters
+        (\texttt{VeriTile/Dist/Frontend/SignalRegion.lean},
+        \texttt{VeriTile/Dist/Frontend/RegionHandoff.lean},
+        \texttt{VeriTile/Dist/Frontend/TritonDist/TypedPointers.lean}), and the
+        sole staging bridge permitted for compiled kernel bodies,
+        \texttt{agentProgram} / \texttt{agentProgramLocal} /
+        \texttt{projectFlat} in
+        \texttt{VeriTile/Staging/Dist/TritonDistProgram.lean:41--58,432,2317}
+        (with \texttt{agentProgram\_run\_rank} and \texttt{projectFlat\_rank},
+        \texttt{VeriTile/Staging/Dist/TritonDistProgram.lean:438--445},
+        rejecting \texttt{Agent.rank} agents).
+      \item \emph{TileLang / TileScale surface:} source AST, admission,
+        allocations, synchronization syntax, and noncoherent-load checking
+        (\texttt{VeriTile/TileLang/DSL/Ast.lean},
+        \texttt{VeriTile/TileLang/DSL/Accepted.lean},
+        \texttt{VeriTile/TileLang/DSL/Alloc.lean},
+        \texttt{VeriTile/TileLang/DSL/Sync.lean},
+        \texttt{VeriTile/TileLang/DSL/NoncoherentCheck.lean}), TileScale
+        communication and memory/multimem lowering
+        (\texttt{VeriTile/TileLang/Scale/Comm.lean},
+        \texttt{VeriTile/TileLang/Scale/Mem.lean}), the shared primitive
+        instantiation table (\texttt{VeriTile/Dist/Event/Instances.lean}),
+        core TileLang sync lowering
+        (\texttt{VeriTile/Dist/Event/TileLangSync.lean:63--103}, under
+        \texttt{Assumption.tilelang\_barrier\_phase\_reading},
+        \texttt{VeriTile/Dist/Assumptions.lean:124}), and the additive
+        named-barrier module
+        (\texttt{VeriTile/Dist/Event/TileLangNamedBarrier.lean:56--97}, proved
+        disjoint from \texttt{TileLangSync.underReading} by
+        \texttt{disjoint\_from\_signed\_underReading},
+        \texttt{VeriTile/Dist/Event/TileLangNamedBarrier.lean:226--237}).
+    \end{itemize}
+
+  \item \textbf{Core Flat / Protocol Programs vs.\ Full Structured Distributed Programs.}
+    Within \texttt{VeriTile/Dist/}, straight-line bodies without control flow
+    around synchronization points use \texttt{AgentProgram.ofBody} and static
+    \texttt{slice}
+    (\texttt{VeriTile/Dist/SegmentBridge.lean:232--239,272--279};
+    \texttt{AgentProgram.ofBody\_steps},
+    \texttt{VeriTile/Dist/SegmentBridge.lean:320--322}), and finite protocol
+    scripts use \texttt{Protocol.Instr} and \texttt{Protocol.Realizes}
+    (\texttt{VeriTile/Dist/Protocol/Core.lean:15--17,53--58}). Full distributed
+    kernels with branches, loops around synchronization points, dynamic event
+    operands, or cut base atomics use general state-dependent
+    \texttt{AgentProgram} / \texttt{Next}
+    (\texttt{VeriTile/Dist/Exec.lean:27--39}), \texttt{EventCut} /
+    \texttt{AgentProgram.ofCuts}
+    (\texttt{VeriTile/Dist/SegmentBridge.lean:186--196}), or structured
+    \texttt{TritonDist.Body} / \texttt{TritonDist.Node} with \texttt{cutStmt}
+    (\texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean:102--110,170--196,232--235})
+    lowered via \texttt{agentProgram}
+    (\texttt{VeriTile/Staging/Dist/TritonDistProgram.lean:41--58}).
+\end{enumerate}
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption{Summary of the core-versus-full architectural split at commit
+\texttt{a3b76ac25}.}\label{tab:core-full-split}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Split Axis} & \textbf{Core Layer (Lean Definitions)} & \textbf{Full Layer (Lean Definitions)} \\
+\midrule
+Tile Core vs.\ Dist Model &
+  \texttt{Op}/\texttt{Stmt}/\texttt{Kernel} \& \texttt{ComputeKernel.toAlgorithm?} &
+  \texttt{Space}, \texttt{Addr}, \texttt{DistState}, \texttt{ViewName.address}, \texttt{Segment.ofStmts} \\
+& (\texttt{VeriTile/Triton/Core/Ast.lean:113,515,557,1360}) &
+  (\texttt{VeriTile/Dist/Space.lean:36,47}; \texttt{VeriTile/Dist/State.lean:136,195}; \\
+& & \texttt{VeriTile/Dist/SegmentBridge.lean:27,363}) \\
+\addlinespace[2pt]
+Dist Core vs.\ Front Ends &
+  \texttt{VeriTileDist} root (\texttt{VeriTile/Dist.lean:1--45}): &
+  Triton-distributed (\texttt{VeriTile/Dist/Frontend/TritonDist/Syntax.lean}, \\
+& \texttt{Space}, \texttt{Agent}, \texttt{Event}, \texttt{Segment}, \texttt{Exec}, \texttt{HB}, &
+  \texttt{VeriTile/Dist/Frontend/TritonDist/DL.lean}, \texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean}, \\
+& \texttt{Judgment}, \texttt{ScopeCheck}, \texttt{Assumptions}, &
+  \texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean}, \\
+& \texttt{VeriTile/Dist/Protocol/Core.lean} &
+  \texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean}, \\
+& \emph{(staging-free root target; no \texttt{VeriTile/Staging/} imports)} &
+  \texttt{VeriTile/Dist/Frontend/TritonDist/TypedPointers.lean}); \\
+& & TileLang/TileScale (\texttt{VeriTile/TileLang/DSL/Ast.lean}, \\
+& & \texttt{VeriTile/TileLang/DSL/Alloc.lean}, \texttt{VeriTile/TileLang/DSL/Sync.lean}, \\
+& & \texttt{VeriTile/TileLang/Scale/Comm.lean}, \texttt{VeriTile/TileLang/Scale/Mem.lean}, \\
+& & \texttt{VeriTile/Dist/Event/Instances.lean}, \texttt{VeriTile/Dist/Event/TileLangSync.lean}, \\
+& & \texttt{VeriTile/Dist/Event/TileLangNamedBarrier.lean}); \\
+& & staging bridge (\texttt{VeriTile/Staging/Dist/TritonDistProgram.lean:41,2317}) \\
+\addlinespace[2pt]
+Flat / Protocol vs.\ Structured &
+  \texttt{AgentProgram.ofBody}, \texttt{slice} &
+  General \texttt{AgentProgram}/\texttt{Next} (\texttt{VeriTile/Dist/Exec.lean:27--39}); \\
+& (\texttt{VeriTile/Dist/SegmentBridge.lean:232,272}); &
+  \texttt{EventCut}/\texttt{AgentProgram.ofCuts} (\texttt{VeriTile/Dist/SegmentBridge.lean:186--196}); \\
+& \texttt{Instr}, \texttt{Realizes} &
+  \texttt{Node}/\texttt{Body}/\texttt{cutStmt} \\
+& (\texttt{VeriTile/Dist/Protocol/Core.lean:15,53}) &
+  (\texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean:102,170,232}) \\
+\bottomrule
+\end{tabular}
+\end{table*}
