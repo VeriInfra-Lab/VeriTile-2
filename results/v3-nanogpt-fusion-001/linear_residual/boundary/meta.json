@@ -1,0 +1,42 @@
+{
+  "compile_options": {
+    "enable_fp_fusion": false
+  },
+  "inputs": {
+    "b": {
+      "expected_sha256": "39546235dd52c52b12b7cb64c6d8d9167a9524fb2ea72f93b5b81df26070e5fa",
+      "match": true,
+      "sha256": "39546235dd52c52b12b7cb64c6d8d9167a9524fb2ea72f93b5b81df26070e5fa"
+    },
+    "res": {
+      "expected_sha256": "7c28cf37854aebff0deb30e6608e5e2dbf3ae78c5d83e7f4aec2e33833cef0b8",
+      "match": true,
+      "sha256": "7c28cf37854aebff0deb30e6608e5e2dbf3ae78c5d83e7f4aec2e33833cef0b8"
+    },
+    "w": {
+      "expected_sha256": "44f9ccfb08729222560a075b73bc83188612e44d5dfe83f551294911b4db6b5a",
+      "match": true,
+      "sha256": "44f9ccfb08729222560a075b73bc83188612e44d5dfe83f551294911b4db6b5a"
+    },
+    "x": {
+      "expected_sha256": "bcd58d30792b440b7b49b7ed256e69c1f54790fc819f872e35f1a522a0a359a0",
+      "match": true,
+      "sha256": "bcd58d30792b440b7b49b7ed256e69c1f54790fc819f872e35f1a522a0a359a0"
+    }
+  },
+  "outputs": {
+    "candidate/y.tensor": "3b3673b2f711ecaeb51e1d23e6ae0061ec1d4f329bfaa5248c67bf9a7021ba97",
+    "original/y.tensor": "3b3673b2f711ecaeb51e1d23e6ae0061ec1d4f329bfaa5248c67bf9a7021ba97"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.869
+}
