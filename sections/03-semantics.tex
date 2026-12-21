@@ -526,12 +526,14 @@ trace).
 In \textsc{[FG-Cons]}, firing is guarded by $\neg \mathsf{PendingFence}(M, x)$
 (\texttt{VeriTile/Dist/Exec.lean:L179--L185}, \texttt{L193}), holding back a
 fenced $\mathsf{shmem}$-mode signal to rank $r$ while an earlier blocking put
-covered by the fence to rank $r$ remains pending:
+covered by the fence to rank $r$ remains pending (and, via the
+\texttt{PendingArrival} disjunct detailed under \textsc{[Barrier-Complete]},
+holding back a barrier arrival while the caller's own bound transfers remain
+pending); \texttt{Fire.bump} itself carries only the read premise:
 \begin{equation*}
   \dfrac{
     \begin{array}{c}
-      x = \langle a,\; \mathsf{bump}(b),\; \mathsf{noValue} \rangle \qquad
-      \neg \mathsf{PendingFence}(M, x) \\[2pt]
+      x = \langle a,\; \mathsf{bump}(b),\; \mathsf{noValue} \rangle \\[2pt]
       (b.\mathsf{op} = \mathsf{add} \to M.\mathsf{count?}(L.\mathsf{initialCount}, b.\mathsf{counter}) = \mathsf{some}\;\mathit{old}) \\[2pt]
       v = \begin{cases} \mathsf{some}\,(\mathsf{MemCell.of}\;\mathsf{nat}\;\mathit{old}) & \text{if } b.\mathsf{op} = \mathsf{add} \land b.\mathsf{counter} = \mathsf{word}(p), \\ \mathsf{none} & \text{otherwise} \end{cases}
     \end{array}
