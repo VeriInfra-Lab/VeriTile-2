@@ -39,7 +39,8 @@ private theorem pending_step (w : CellWrites) {f : Config (Option (Job n))}
     rw [queue, List.map_cons, List.nodup_cons] at nd
     exact nd.1 (List.mem_map.mpr ⟨other,member,tq.trans tr.symm⟩)
 
-/-- UNSIGNED (#1735). Every finite prefix of the repaired K2 device phase
+/-- Signed (#1735, owner list 56 item 4 (a), 2026-12-19; FrozenStatements row 452).
+Every finite prefix of the repaired K2 device phase
 admits a completing continuation, without a fairness or input premise. -/
 theorem launch_canCompleteFromEveryPrefix (w : CellWrites) (s : DistState) (n width : Nat) :
     CanCompleteFromEveryPrefix (launch n width w) s := by
@@ -73,3 +74,7 @@ theorem launch_canCompleteFromEveryPrefix (w : CellWrites) (s : DistState) (n wi
 #print_trust_assumptions launch_canCompleteFromEveryPrefix
 
 end VeriTile.Bench.T02.RouteB
+
+#stmtSurfaceSubset VeriTile.Bench.T02.RouteB.launch_canCompleteFromEveryPrefix ⊆
+  [VeriTile.Bench.T02.RouteB.Job, VeriTile.Bench.T02.RouteB.launch,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.DistState]
