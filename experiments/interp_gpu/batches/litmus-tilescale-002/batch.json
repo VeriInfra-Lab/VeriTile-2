@@ -1,0 +1,450 @@
+{
+  "protocol": 1,
+  "batch_id": "litmus-tilescale-002",
+  "mode": "dist",
+  "supersedes": "litmus-tilescale-001",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale"
+  },
+  "timeout_s": 1800,
+  "notes": [
+    "Refs #2507, #281 (C-I5.3): Supersedes litmus-tilescale-001 (#2471, rejected exit 2, judgment 7901842107, results commit 56c600537 on fork/gpu-results) where TS-09 failed compile because TileScale 71e71457 T.atom_add takes no dst_pe keyword.",
+    "TS-09 fix (TileScale 71e71457d40ed6e6a2dad297936bfdbff21d104b): tilelang/language/distributed/comm.py:122-126 & docs/distributed_api_reference.md:216,219-221 define T.atom_add(target, value, scope='gpu', sem='relaxed') without dst_pe (lowering to atom.add.acq_rel.sys.global.u32 in src/cuda/codegen/codegen_cuda.cc:2678-2686 and src/tl_templates/cuda/distributed/atomic.h:74-81); peer addressing uses tilelang.tensor((1,), torch.uint32, allocator=allocator, return_peers=True) (docs/distributed_api_reference.md:155-161, tilelang/distributed/tensor.py:8-34, tilelang/distributed/allocator.py:670-686) passing acc_peers[1] on both ranks.",
+    "Every non-TS-09 row (TS-01, TS-02, TS-04, TS-05, TS-06, TS-07, TS-08, TS-10) keeps byte-identical kernel code and launch specs from litmus-tilescale-001; TS-03 remains deferred.",
+    "On litmus-tilescale-001 (#2471, 56c600537), DRF rows TS-01 (42 x 96), TS-04 ([77, 42] x 96), and TS-07 (42 x 96) all passed 96/96 trials; wall time was 31.0-34.5s per row, so per-test timeout_s=300 (batch timeout_s=1800) provides >8.5x margin.",
+    "Exclusive pair: no (no timing measurements; may run on a partially occupied NVLink pair per owner list 63 item 5).",
+    "Pre-run predictions (documents/dist/LitmusTileLang.md, 3 repeats x 32 trials = 96 trials/row): DRF PASS rows TS-01 {42} (A8), TS-04 {[77, 42]} (Q), TS-07 {42} (A8), TS-09 {12} (A8); UB/racing observations-only rows TS-02, TS-05, TS-06, TS-08, TS-10; deferred D2 row TS-03 (3 ranks + NVSHMEM).",
+    "Environment: one NVLink pair of 2 H800s (sm_90), pinned TileScale 71e71457d40ed6e6a2dad297936bfdbff21d104b (env=tilescale, launcher=tilescale-a07). DL-03 platform facts plus A8 P-ATOM (cudaDevP2PAttrNativeAtomicSupported == 1) and NVLink > 0 on both 0->1 and 1->0 are enforced by the offline stdlib judge for A8 rows TS-01, TS-07, TS-09.",
+    "Offline judge: PYTHONPATH=scripts python3 -m gpurun check-platform experiments/interp_gpu/batches/litmus-tilescale-002 BUNDLE && python3 -B experiments/interp_gpu/batches/litmus-tilescale-002/judge.py BUNDLE --request-commit SHA"
+  ],
+  "deferred": [
+    {
+      "id": "TS-03",
+      "status": "deferred",
+      "requires": {
+        "ranks": 3,
+        "nvshmem": true
+      },
+      "reason": "Requires 3 ranks and NVSHMEM put/quiet/signal semantics (exceeds Protocol-1 2-GPU pair default and TileScale 71e7145 disables NVSHMEM per E-TS1)."
+    }
+  ],
+  "tests": [
+    {
+      "id": "TS-01",
+      "frontend": "tilescale",
+      "launcher": "tilescale-a07",
+      "ranks": 2,
+      "repeats": 3,
+      "timeout_s": 300,
+      "entry": "experiments/interp_gpu/batches/litmus-tilescale-002/harness.py::run",
+      "launch": {
+        "row_id": "TS-01",
+        "frontend": "tilescale",
+        "trials": 32,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356",
+        "host": {
+          "harness.py": "4ce0d2562a4d5e4684ab2a7dca754c66eea1f26ea11474d87fabb3033399346d",
+          "launcher.py": "9bc06d217f22e966eb28f975298cbcd999edca2cfc9ece26af0f1c67966fa374",
+          "modules.json": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+        }
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            32,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "assumptions": [
+        "A8"
+      ]
+    },
+    {
+      "id": "TS-02",
+      "frontend": "tilescale",
+      "launcher": "tilescale-a07",
+      "ranks": 2,
+      "repeats": 3,
+      "timeout_s": 300,
+      "entry": "experiments/interp_gpu/batches/litmus-tilescale-002/harness.py::run",
+      "launch": {
+        "row_id": "TS-02",
+        "frontend": "tilescale",
+        "trials": 32,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356",
+        "host": {
+          "harness.py": "4ce0d2562a4d5e4684ab2a7dca754c66eea1f26ea11474d87fabb3033399346d",
+          "launcher.py": "9bc06d217f22e966eb28f975298cbcd999edca2cfc9ece26af0f1c67966fa374",
+          "modules.json": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+        }
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            32,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "TS-04",
+      "frontend": "tilescale",
+      "launcher": "tilescale-a07",
+      "ranks": 2,
+      "repeats": 3,
+      "timeout_s": 300,
+      "entry": "experiments/interp_gpu/batches/litmus-tilescale-002/harness.py::run",
+      "launch": {
+        "row_id": "TS-04",
+        "frontend": "tilescale",
+        "trials": 32,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356",
+        "host": {
+          "harness.py": "4ce0d2562a4d5e4684ab2a7dca754c66eea1f26ea11474d87fabb3033399346d",
+          "launcher.py": "9bc06d217f22e966eb28f975298cbcd999edca2cfc9ece26af0f1c67966fa374",
+          "modules.json": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+        }
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            32,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "TS-05",
+      "frontend": "tilescale",
+      "launcher": "tilescale-a07",
+      "ranks": 2,
+      "repeats": 3,
+      "timeout_s": 300,
+      "entry": "experiments/interp_gpu/batches/litmus-tilescale-002/harness.py::run",
+      "launch": {
+        "row_id": "TS-05",
+        "frontend": "tilescale",
+        "trials": 32,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356",
+        "host": {
+          "harness.py": "4ce0d2562a4d5e4684ab2a7dca754c66eea1f26ea11474d87fabb3033399346d",
+          "launcher.py": "9bc06d217f22e966eb28f975298cbcd999edca2cfc9ece26af0f1c67966fa374",
+          "modules.json": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+        }
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            32,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "TS-06",
+      "frontend": "tilescale",
+      "launcher": "tilescale-a07",
+      "ranks": 2,
+      "repeats": 3,
+      "timeout_s": 300,
+      "entry": "experiments/interp_gpu/batches/litmus-tilescale-002/harness.py::run",
+      "launch": {
+        "row_id": "TS-06",
+        "frontend": "tilescale",
+        "trials": 32,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356",
+        "host": {
+          "harness.py": "4ce0d2562a4d5e4684ab2a7dca754c66eea1f26ea11474d87fabb3033399346d",
+          "launcher.py": "9bc06d217f22e966eb28f975298cbcd999edca2cfc9ece26af0f1c67966fa374",
+          "modules.json": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+        }
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            32,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "TS-07",
+      "frontend": "tilescale",
+      "launcher": "tilescale-a07",
+      "ranks": 2,
+      "repeats": 3,
+      "timeout_s": 300,
+      "entry": "experiments/interp_gpu/batches/litmus-tilescale-002/harness.py::run",
+      "launch": {
+        "row_id": "TS-07",
+        "frontend": "tilescale",
+        "trials": 32,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356",
+        "host": {
+          "harness.py": "4ce0d2562a4d5e4684ab2a7dca754c66eea1f26ea11474d87fabb3033399346d",
+          "launcher.py": "9bc06d217f22e966eb28f975298cbcd999edca2cfc9ece26af0f1c67966fa374",
+          "modules.json": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+        }
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            32,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "assumptions": [
+        "A8"
+      ]
+    },
+    {
+      "id": "TS-08",
+      "frontend": "tilescale",
+      "launcher": "tilescale-a07",
+      "ranks": 2,
+      "repeats": 3,
+      "timeout_s": 300,
+      "entry": "experiments/interp_gpu/batches/litmus-tilescale-002/harness.py::run",
+      "launch": {
+        "row_id": "TS-08",
+        "frontend": "tilescale",
+        "trials": 32,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356",
+        "host": {
+          "harness.py": "4ce0d2562a4d5e4684ab2a7dca754c66eea1f26ea11474d87fabb3033399346d",
+          "launcher.py": "9bc06d217f22e966eb28f975298cbcd999edca2cfc9ece26af0f1c67966fa374",
+          "modules.json": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+        }
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            32,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "TS-09",
+      "frontend": "tilescale",
+      "launcher": "tilescale-a07",
+      "ranks": 2,
+      "repeats": 3,
+      "timeout_s": 300,
+      "entry": "experiments/interp_gpu/batches/litmus-tilescale-002/harness.py::run",
+      "launch": {
+        "row_id": "TS-09",
+        "frontend": "tilescale",
+        "trials": 32,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356",
+        "host": {
+          "harness.py": "4ce0d2562a4d5e4684ab2a7dca754c66eea1f26ea11474d87fabb3033399346d",
+          "launcher.py": "9bc06d217f22e966eb28f975298cbcd999edca2cfc9ece26af0f1c67966fa374",
+          "modules.json": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+        }
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            32,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "assumptions": [
+        "A8"
+      ]
+    },
+    {
+      "id": "TS-10",
+      "frontend": "tilescale",
+      "launcher": "tilescale-a07",
+      "ranks": 2,
+      "repeats": 3,
+      "timeout_s": 300,
+      "entry": "experiments/interp_gpu/batches/litmus-tilescale-002/harness.py::run",
+      "launch": {
+        "row_id": "TS-10",
+        "frontend": "tilescale",
+        "trials": 32,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "table_sha256": "f54c4bcb9713f4038233c038dae685f5f18bfa6fce2b75f4403fb494f7566c15",
+        "lean_sha256": "a008c9b4b786d8f241f1db34ca72bb4fb6e92866cd4a1bc98eaa8438675a9356",
+        "host": {
+          "harness.py": "4ce0d2562a4d5e4684ab2a7dca754c66eea1f26ea11474d87fabb3033399346d",
+          "launcher.py": "9bc06d217f22e966eb28f975298cbcd999edca2cfc9ece26af0f1c67966fa374",
+          "modules.json": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+        }
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "outcomes",
+          "dtype": "int32",
+          "shape": [
+            32,
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "meta_counts",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    }
+  ]
+}
