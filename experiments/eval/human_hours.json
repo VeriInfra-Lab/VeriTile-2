@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "recording_policy": "prospective_only_no_posthoc_reconstruction",
+  "historical_pre_log_status": "unrecorded (pre-2026-12-20 authoring and review effort was not logged prospectively and is never reconstructed post hoc)",
+  "log_started_utc": "2026-12-20T16:00:00Z",
+  "entry_schema": {
+    "date_utc": "ISO-8601 UTC date (YYYY-MM-DD)",
+    "ticket_or_pr": "Issue or PR identifier (e.g. #267)",
+    "participant": "Role or anonymized contributor tag (no personal identifiers or emails)",
+    "activity": "One of: specification, proof_authoring, proof_review, equivalence, triage, evaluation",
+    "hours": "Non-negative decimal hours logged prospectively at session end",
+    "notes": "Short factual summary of work performed"
+  },
+  "entries": []
+}

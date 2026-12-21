@@ -7,4 +7,3 @@
 # Remove an entry when the ticket that proves its statements deletes the stubs.
 VeriTile/Staging/Dist/JudgmentSpec.lean	unsigned C3 detRaceFree_complete_eq_canonical (#54)
 VeriTile/Staging/Dist/ProtocolSpec.lean	four unsigned protocol statements whose proofs are reserved for #61-#64
-VeriTile/Staging/Equiv/EquivLibSpec.lean	remaining stub `pipeline` (#243)

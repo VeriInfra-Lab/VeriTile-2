@@ -1,0 +1,294 @@
+{
+  "protocol": 1,
+  "batch_id": "d4-ring-a21-a22-litmus-002",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 1200,
+  "notes": [
+    "Issue #2440 (#974 follow-up, owner list 45 item 16): high-sensitivity D4 ring A21/A22 GPU litmus batch following d4-ring-a21-a22-litmus-001 (#1998 / #2053), whose negative control returned observed_consistent on two H800 GPUs.",
+    "Runs on one idle NVLink pair of two H800 (sm_90) GPUs (nodes=1, gpus=2, env=triton-dist at 7908e4ea) with 20 fresh 2-rank repeats per test case. Each repeat executes 8 alternating-direction rounds (0->1 and 1->0) x 256 non-reused trials x 16 distant strided 4-MiB-spaced segments x 32 CTAs x 128 int32 cells (40,960 handoff trials and 2,684,354,560 cells checked per test; 64 MiB symmetric payload buffer per rank).",
+    "d4_ring_fenced_positive is the positive control matching moe_reduce_rs_fixed.py:688-731 (A21+A22): 32 writer CTAs, sys acq_rel counter, last-arriver libshmem_device.fence() + libshmem_device.signal_op, paired with 32 reader CTAs using signal_wait_until + __syncthreads().",
+    "Three SC-valid high-sensitivity negative controls run the identical strided multi-segment payload workload while stripping synchronization layers: d4_ring_unfenced_negative (pinned original moe_reduce_rs.py:724-730: sys release counter, no writer fence, signal_op), d4_ring_relaxed_signal_negative (gpu relaxed counter, no writer fence, relaxed sys peer store for signal), and d4_ring_relaxed_both_negative (relaxed writer signal + relaxed sys spin-poll on reader).",
+    "Sensitivity-gated offline judge (experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-002/judge.py): distinguishes sensitive_confirmed (positive control 0 stale reads and >= 1 negative control stale read), insensitive_negative_control (positive control 0 stale reads and all negative controls 0 stale reads: explicitly flagged as not sensitive / cannot discharge or narrow A21/A22), positive_control_violation (positive control >= 1 stale read: #1709 candidate), and error/inconclusive on compile/runtime/short-repeat/sentinel/protocol failures.",
+    "Empirical GPU observation only: zero stale observations on the positive control cannot prove hardware ordering and cannot discharge or narrow A21 or A22 without an owner decision, even when sensitivity is confirmed."
+  ],
+  "tests": [
+    {
+      "id": "d4_ring_fenced_positive",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-002/harness.py::run",
+      "launch": {
+        "variant": "d4_ring_fenced_positive",
+        "role": "positive_control",
+        "assumptions": [
+          "A21",
+          "A22"
+        ],
+        "source_ref": "moe_reduce_rs_fixed.py:688-731",
+        "writer_ctas": 32,
+        "reader_ctas": 32,
+        "block_size": 128,
+        "n_segments": 16,
+        "n_trials": 256,
+        "n_rounds": 8,
+        "window_stride": 17,
+        "cta_stride": 7,
+        "seg_order_stride": 5,
+        "writer_use_fence": true,
+        "writer_counter_mode": 2,
+        "writer_signal_relaxed": false,
+        "reader_wait_relaxed": false
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "config",
+          "dtype": "int32",
+          "shape": [
+            14
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "stats",
+          "dtype": "int64",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        },
+        {
+          "name": "first_witness",
+          "dtype": "int64",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 20
+    },
+    {
+      "id": "d4_ring_unfenced_negative",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-002/harness.py::run",
+      "launch": {
+        "variant": "d4_ring_unfenced_negative",
+        "role": "negative_control",
+        "assumptions": [
+          "A21"
+        ],
+        "source_ref": "moe_reduce_rs.py:724-730",
+        "writer_ctas": 32,
+        "reader_ctas": 32,
+        "block_size": 128,
+        "n_segments": 16,
+        "n_trials": 256,
+        "n_rounds": 8,
+        "window_stride": 17,
+        "cta_stride": 7,
+        "seg_order_stride": 5,
+        "writer_use_fence": false,
+        "writer_counter_mode": 1,
+        "writer_signal_relaxed": false,
+        "reader_wait_relaxed": false
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "config",
+          "dtype": "int32",
+          "shape": [
+            14
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "stats",
+          "dtype": "int64",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        },
+        {
+          "name": "first_witness",
+          "dtype": "int64",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 20
+    },
+    {
+      "id": "d4_ring_relaxed_signal_negative",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-002/harness.py::run",
+      "launch": {
+        "variant": "d4_ring_relaxed_signal_negative",
+        "role": "negative_control",
+        "assumptions": [
+          "A21",
+          "A22"
+        ],
+        "source_ref": "moe_reduce_rs.py:724-730 (gpu relaxed counter + sys relaxed peer signal)",
+        "writer_ctas": 32,
+        "reader_ctas": 32,
+        "block_size": 128,
+        "n_segments": 16,
+        "n_trials": 256,
+        "n_rounds": 8,
+        "window_stride": 17,
+        "cta_stride": 7,
+        "seg_order_stride": 5,
+        "writer_use_fence": false,
+        "writer_counter_mode": 0,
+        "writer_signal_relaxed": true,
+        "reader_wait_relaxed": false
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "config",
+          "dtype": "int32",
+          "shape": [
+            14
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "stats",
+          "dtype": "int64",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        },
+        {
+          "name": "first_witness",
+          "dtype": "int64",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 20
+    },
+    {
+      "id": "d4_ring_relaxed_both_negative",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-002/harness.py::run",
+      "launch": {
+        "variant": "d4_ring_relaxed_both_negative",
+        "role": "negative_control",
+        "assumptions": [
+          "A21",
+          "A22"
+        ],
+        "source_ref": "moe_reduce_rs.py:724-730 (relaxed writer signal + relaxed reader poll)",
+        "writer_ctas": 32,
+        "reader_ctas": 32,
+        "block_size": 128,
+        "n_segments": 16,
+        "n_trials": 256,
+        "n_rounds": 8,
+        "window_stride": 17,
+        "cta_stride": 7,
+        "seg_order_stride": 5,
+        "writer_use_fence": false,
+        "writer_counter_mode": 0,
+        "writer_signal_relaxed": true,
+        "reader_wait_relaxed": true
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "config",
+          "dtype": "int32",
+          "shape": [
+            14
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "stats",
+          "dtype": "int64",
+          "shape": [
+            7
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        },
+        {
+          "name": "first_witness",
+          "dtype": "int64",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x7fffffffffffffff"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 20
+    }
+  ]
+}

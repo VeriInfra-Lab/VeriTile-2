@@ -2,14 +2,25 @@
 -- Licence: MIT
 -- Changes: transcribed to Lean; lower the signed split operations and receive-copy arithmetic with typed core operations
 import VeriTile.Triton.DSL.StatementJitFunctions
+import VeriTile.Dist.Frontend.TritonExt.Constexpr
 
-/-! Signed int32 sums for the rank-one split tensors of the two distributed callers.
+/-! Signed int32 sums for rank-one split tensors and rank-two count tables.
+The matrix path tracks the extents of broadcasted row and column indices,
+requires an int32 pointer in the call signature and swaps extents on transpose.
+It supports row scans, sums along either axis and padding by a checked tile size.
+
+A masked signed matrix load without `other` needs an all-active mask.
+For the D6 swizzle, compare each range extent with its strict upper
+bound and match both axes of the mask to the address shape. Padded or
+unknown lanes require an explicit zero fallback.
+
 Triton v3.5.1, `python/triton/language/standard.py` lines 260–261, 268–291 and
 332–341 retain the signed input width and use the same addition for sum and scan.
 Each addition below keeps the low 32 bits, interpreted as a signed result. -/
 namespace VeriTile.Dist.Frontend.TritonExt.SignedSum
 open Lean Elab Term Meta
 open VeriTile.Triton VeriTile.Triton.DSL
+open scoped VeriTile.Dist.Frontend.TritonExt.Constexpr
 
 abbrev Operand := TSyntax `tritonExpr
 abbrev Statement := TSyntax `tritonStmt
@@ -18,12 +29,18 @@ private inductive Kind where
   | pointer
   | otherPointer
   | scalar
-  | constant
+  | constant (value : Option Nat)
+  | padded (extent : Nat)
+  | fullAxis (length : Nat)
+  | fullMask (rows cols : Nat)
   | signedScalar
   | programIndex
-  | lanes (extent : Operand)
+  | lanes (extent : Operand) (length : Option Nat)
   | mask (extent : Operand)
   | signed (extent : Operand)
+  | offsets2 (rows cols : Operand) (shape : Option (Nat × Nat))
+  | signed2 (rows cols : Operand)
+  | totals (extent : Operand)
 
 private abbrev Facts := List (Name × Kind)
 
@@ -56,29 +73,74 @@ private def initial (signature : Syntax) : TermElabM (Facts × List Name) := do
     let .lit (.strVal name) ← whnf e | throwError "expected constexpr name"
     reserved := name.toName :: reserved
     let localDecl := (← getLCtx).findFromUserName? name.toName
-    let integral ← match localDecl with
-      | some d => isDefEq d.type (mkConst ``Nat)
-      | none => pure Bool.false
-    facts := (name.toName, if integral then .constant else .scalar) :: facts
+    let k ← match localDecl with
+      | some d => do
+        if ← isDefEq d.type (mkConst ``Nat) then
+          let value := (d.value? (allowNondep := Bool.true)).getD d.toExpr
+          pure (Kind.constant (← getNatValue? (← whnf value)))
+        else pure Kind.scalar
+      | none => pure Kind.scalar
+    facts := (name.toName, k) :: facts
   return (facts, reserved)
 
 private def scalar? : Option Kind → Bool
-  | some .scalar | some .signedScalar | some .programIndex | some .constant => Bool.true
+  | some .scalar | some .signedScalar | some .programIndex | some (.constant _) => Bool.true
   | _ => Bool.false
+
+-- Capture the concrete size when the range is formed. A later assignment
+-- to a bound must not retroactively change an existing mask.
+private partial def extent? (facts : Facts) (e : Operand) : Option Nat := do
+  if e.raw.getKind == choiceKind then return ← e.raw.getArgs.findSome? (fun v => extent? facts ⟨v⟩)
+  match e with
+  | `(tritonExpr| ($v:tritonExpr)) => extent? facts v
+  | `(tritonExpr| $v:num) => some v.getNat
+  | `(tritonExpr| $v:ident) =>
+    match ← facts.lookup v.getId.eraseMacroScopes with
+    | .constant value => value
+    | .padded n => some n
+    | _ => none
+  | _ => none
 
 private partial def kind (facts : Facts) (e : Operand) : Option Kind := do
   if e.raw.getKind == choiceKind then return ← e.raw.getArgs.findSome? (fun v => kind facts ⟨v⟩)
   match e with
   | `(tritonExpr| ($v:tritonExpr)) => kind facts v
-  | `(tritonExpr| $v:ident) => facts.lookup v.getId.eraseMacroScopes
+  | `(tritonExpr| $v:ident) =>
+    let name := v.getId.eraseMacroScopes
+    if let .str base "T" := name then
+      let .signed2 rows cols ← facts.lookup base | none
+      some (.signed2 cols rows)
+    else facts.lookup name
+  | `(tritonExpr| tl.trans($v:tritonExpr)) =>
+    let .signed2 rows cols ← kind facts v | none
+    some (.signed2 cols rows)
+  | `(tritonExpr| $r:ident[:, None] * $stride:tritonExpr + $c:ident[None, :]) =>
+    let .lanes rows m ← facts.lookup r.getId.eraseMacroScopes | none
+    let .lanes cols n ← facts.lookup c.getId.eraseMacroScopes | none
+    guard (scalar? (kind facts stride))
+    some (.offsets2 rows cols (Prod.mk <$> m <*> n))
+  | `(tritonExpr| tl.load($p:ident + $offset:ident, mask=$_:tritonExpr, other=0))
+  | `(tritonExpr| tl.load($p:ident + $offset:ident, mask=$_:tritonExpr)) =>
+    let .pointer ← facts.lookup p.getId.eraseMacroScopes | none
+    let .offsets2 rows cols _ ← facts.lookup offset.getId.eraseMacroScopes | none
+    some (.signed2 rows cols)
   | `(tritonExpr| $_:num) | `(tritonExpr| tl.num_programs($_:tritonExpr)) => some .scalar
   | `(tritonExpr| tl.program_id($_:tritonExpr)) => some .programIndex
   | `(tritonExpr| tl.full([$n:tritonExpr], $_:tritonExpr, dtype=tl.int32))
   | `(tritonExpr| tl.zeros([$n:tritonExpr], dtype=tl.int32)) => some (.signed n)
   | `(tritonExpr| tl.full([], $_:tritonExpr, dtype=tl.int32)) => some .signedScalar
-  | `(tritonExpr| tl.arange(0, $n:tritonExpr)) => some (.lanes n)
+  | `(tritonExpr| tl.arange(0, $n:tritonExpr)) => some (.lanes n (extent? facts n))
+  | `(tritonExpr| $a:tritonExpr < $b:tritonExpr) =>
+    let .lanes _ (some n) ← kind facts a | none
+    let b ← extent? facts b
+    guard (0 < n && n ≤ b && b < 2^31)
+    some (.fullAxis n)
+  | `(tritonExpr| $r:ident[:, None] & $c:ident[None, :]) =>
+    let .fullAxis m ← facts.lookup r.getId.eraseMacroScopes | none
+    let .fullAxis n ← facts.lookup c.getId.eraseMacroScopes | none
+    some (.fullMask m n)
   | `(tritonExpr| $a:tritonExpr == $b:tritonExpr) =>
-    let .lanes n ← kind facts a | none
+    let .lanes n _ ← kind facts a | none
     guard (scalar? (kind facts b))
     some (.mask n)
   | `(tritonExpr| $a:tritonExpr - $b:tritonExpr) =>
@@ -87,8 +149,8 @@ private partial def kind (facts : Facts) (e : Operand) : Option Kind := do
   | `(tritonExpr| tl.load($p:ident + $offset:tritonExpr)) =>
     let .pointer ← facts.lookup p.getId.eraseMacroScopes | none
     match ← kind facts offset with
-    | .lanes n => some (.signed n)
-    | .scalar | .constant | .signedScalar | .programIndex => some .signedScalar
+    | .lanes n _ => some (.signed n)
+    | .scalar | .constant _ | .signedScalar | .programIndex => some .signedScalar
     | _ => none
   | `(tritonExpr| tl.load($p:ident)) =>
     let .pointer ← facts.lookup p.getId.eraseMacroScopes | none
@@ -96,8 +158,8 @@ private partial def kind (facts : Facts) (e : Operand) : Option Kind := do
   | `(tritonExpr| tl.where($mask:tritonExpr, $v:tritonExpr, 0)) =>
     let .signed n ← kind facts v | none
     match ← kind facts mask with
-    | .scalar | .constant | .signedScalar | .programIndex => some (.signed n)
-    | .mask m | .lanes m =>
+    | .scalar | .constant _ | .signedScalar | .programIndex => some (.signed n)
+    | .mask m | .lanes m _ =>
       guard (PythonFullConstructors.render m.raw == PythonFullConstructors.render n.raw)
       some (.signed n)
     | _ => none
@@ -132,6 +194,87 @@ private def fold (dst : Ident) (source extent : Operand) (scan : Bool) : Rewrite
     ← `(tritonStmt| for $lane:ident in range(0, $extent:tritonExpr) {
       $scalar:ident = tl.max(tl.where($offs:ident == $lane:ident, $input:ident, -2147483648), axis=0)
       $dst:ident = tl.cast(tl.cast($dst:ident + $term:tritonExpr, tl.int32), tl.int64) })]
+
+private inductive MatrixOp where
+  | scanRows | sumRows | sumColumns
+  deriving BEq
+
+private def matrixOp? (e : Operand) : Option (Operand × MatrixOp) :=
+  match e with
+  | `(tritonExpr| tl.cumsum($v:tritonExpr, axis=1)) => some (v, .scanRows)
+  | `(tritonExpr| tl.sum($v:tritonExpr, axis=1)) => some (v, .sumRows)
+  | `(tritonExpr| tl.sum($v:tritonExpr, axis=0)) => some (v, .sumColumns)
+  | _ => none
+
+/-- Select one signed column per row (or row per column), then add with
+int32 wraparound. For an inclusive scan, broadcast the selected column
+back to all lanes at or to its right. -/
+private def matrixFold (dst : Ident) (source rows cols : Operand) (op : MatrixOp) :
+    Rewrite (Array Statement × Kind) := do
+  let input ← fresh "vt_sum_input"
+  let lane ← fresh "vt_sum_lane"
+  let selected ← fresh "vt_sum_selected"
+  let offs ← fresh "vt_sum_offsets"
+  let across := op != .sumColumns
+  let scan := op == .scanRows
+  let n := if across then cols else rows
+  let kept := if across then rows else cols
+  let init ← if scan then `(tritonStmt| $dst:ident = tl.full([$rows:tritonExpr, $cols:tritonExpr], 0, dtype=tl.int32))
+    else `(tritonStmt| $dst:ident = tl.full([$kept:tritonExpr], 0, dtype=tl.int32))
+  let take ← if across then
+      `(tritonStmt| $selected:ident = tl.max(tl.where($offs:ident[None, :] == $lane:ident, $input:ident, -2147483648), axis=1))
+    else
+      `(tritonStmt| $selected:ident = tl.max(tl.where($offs:ident[:, None] == $lane:ident, $input:ident, -2147483648), axis=0))
+  let addend ← if scan then
+      `(tritonExpr| tl.where($offs:ident[None, :] >= $lane:ident, $selected:ident[:, None], 0))
+    else `(tritonExpr| $selected:ident)
+  let loop ← `(tritonStmt| for $lane:ident in range(0, $n:tritonExpr) {
+    $take:tritonStmt
+    $dst:ident = tl.cast(tl.cast($dst:ident + $addend:tritonExpr, tl.int32), tl.int64) })
+  return (#[← `(tritonStmt| $input:ident = $source:tritonExpr),
+    ← `(tritonStmt| $offs:ident = tl.arange(0, $n:tritonExpr)), init, loop],
+    if scan then .signed2 rows cols else .totals kept)
+
+/-- The operand must be a positive signed int32 tile size. Check the concrete host specialization. -/
+def checkDivisor (w : TSyntax `tritonExpr) (constants : List Name) : TermElabM Unit := do
+  let width ← match w with
+    | `(tritonExpr| $n:num) => pure (mkNatLit n.getNat)
+    | `(tritonExpr| $id:ident) => do
+        unless constants.contains id.getId.eraseMacroScopes do
+          throwErrorAt w "signed int32 cdiv requires a literal or immutable constexpr divisor"
+        elabTermEnsuringType id (mkConst ``Nat)
+    | _ => throwErrorAt w "signed int32 cdiv requires a literal or immutable constexpr divisor"
+  let value ← if width.isFVar then
+    pure (((← width.fvarId!.getDecl).value? (allowNondep := Bool.true)).getD width)
+    else pure width
+  if let some n ← getNatValue? (← whnf value) then
+    if 0 < n && n < 2^31 then return
+  throwErrorAt w "signed int32 cdiv requires a concrete divisor in 1..2147483647"
+
+/-- Wrap the numerator before division, including when a subsequent
+multiplication rounds the count up to a multiple of the same tile size. -/
+private def paddedCount? (facts : Facts) (dst : Ident) (rhs : Operand) :
+    TermElabM (Option (Statement × Kind)) := do
+  let division := match rhs with
+    | `(tritonExpr| tl.cdiv($x:ident, $w:tritonExpr) * $z:tritonExpr) => some (x, w, some z)
+    | `(tritonExpr| tl.cdiv($x:ident, $w:tritonExpr)) => some (x, w, none)
+    | _ => none
+  if let some (x, w, scale) := division then
+    if let some (.totals n) := facts.lookup x.getId.eraseMacroScopes then
+      let constants := facts.filterMap fun (name, k) => match k with
+        | .constant _ => some name
+        | _ => none
+      checkDivisor w constants
+      let count ← `(tritonExpr| tl.cast($x:ident + $w:tritonExpr - 1, tl.int32) // tl.cast($w:tritonExpr, tl.int32))
+      let value ← match scale with
+        | none => pure count
+        | some z => do
+          unless PythonFullConstructors.render w.raw == PythonFullConstructors.render z.raw do
+            throwErrorAt z "signed padded count requires the same divisor and multiplier"
+          `(tritonExpr| ($count:tritonExpr) * $z:tritonExpr)
+      let stmt ← `(tritonStmt| $dst:ident = tl.cast($value:tritonExpr, tl.int32))
+      return some (stmt, .signed n)
+  return none
 
 private def reduction? (e : Operand) : Option (Bool × Operand) :=
   match e with
@@ -188,7 +331,7 @@ private def signedName (facts : Facts) (id : Ident) : Bool :=
   if let some .signedScalar := facts.lookup id.getId.eraseMacroScopes then Bool.true else Bool.false
 
 private def isConst (facts : Facts) (e : Operand) : Bool :=
-  if let some .constant := kind facts e then Bool.true else Bool.false
+  if let some (.constant _) := kind facts e then Bool.true else Bool.false
 
 /-- The core uses mathematical integers for ordinary arithmetic. Retain the
 source width at each operation, before its result can enter a comparison,
@@ -201,9 +344,9 @@ private abbrev RangeLocals := List (Name × RangeType)
 
 private def rangeType : Kind → RangeType
   | .pointer | .otherPointer => .address
-  | .constant => .constant
+  | .constant _ => .constant
   | .mask _ => .flag
-  | .signedScalar | .programIndex | .lanes _ | .signed _ => .word
+  | .signedScalar | .programIndex | .lanes _ _ | .signed _ => .word
   | _ => .other
 
 private def rangeBinary? (e : Operand) : Option (Operand × Operand) :=
@@ -333,15 +476,38 @@ private def signedRange? (facts : Facts) (s : Syntax) : Rewrite (Option Syntax) 
     $adjusted* })
   return some next.raw
 
+-- Check nested loads too, before a transpose or reduction can erase the source.
+private partial def checkMatrixLoads (facts : Facts) (s : Syntax) : TermElabM Unit := do
+  if let `(tritonExpr| tl.load($p:ident + $offset:ident, mask=$mask:tritonExpr)) := s then
+    if let some .pointer := facts.lookup p.getId.eraseMacroScopes then
+      if let some (.offsets2 _ _ shape) := facts.lookup offset.getId.eraseMacroScopes then
+        if let some (.fullMask m n) := kind facts mask then
+          if shape == some (m, n) then return
+        throwErrorAt mask "signed matrix load requires other=0 or a provably all-active mask"
+  for child in s.getArgs do checkMatrixLoads facts child
+
 private partial def lower (facts : Facts) (call : Helper) (s : Syntax) :
     Rewrite (Array Syntax × Facts × Bool) := do
+  if let `(tritonStmt| $dst:ident : tl.constexpr = next_power_of_2($arg:tritonExpr)) := s then
+    if let some n := extent? facts arg then
+      let name := dst.getId.eraseMacroScopes
+      let remaining := facts.filter (·.1 != name)
+      if n == 0 || n > 2^64 then return (#[s], remaining, Bool.false)
+      return (#[s], (name, Kind.padded n.nextPowerOfTwo) :: remaining, Bool.false)
   if let some next ← signedRange? facts s then
     let (out, after, _) ← lower facts call next
     return (out, after, Bool.true)
   if let `(tritonStmt| $dst:ident = $rhs:tritonExpr) := s then
+    checkMatrixLoads facts rhs.raw
     let remaining := facts.filter (·.1 != dst.getId.eraseMacroScopes)
     let alts := if rhs.raw.getKind == choiceKind then rhs.raw.getArgs else #[rhs.raw]
     for alt in alts do
+      if let some (source, op) := matrixOp? ⟨alt⟩ then
+        if let some (.signed2 rows cols) := kind facts source then
+          let (out, k) ← matrixFold dst source rows cols op
+          return (out.map (·.raw), (dst.getId.eraseMacroScopes, k) :: remaining, Bool.true)
+      if let some (stmt, k) ← paddedCount? facts dst ⟨alt⟩ then
+        return (#[stmt.raw], (dst.getId.eraseMacroScopes, k) :: remaining, Bool.true)
       if let some (scan, source) := reduction? ⟨alt⟩ then
         if let some (.signed n) := kind facts source then
           let out ← fold dst source n scan

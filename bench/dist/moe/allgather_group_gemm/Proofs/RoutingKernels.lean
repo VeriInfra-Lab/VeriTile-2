@@ -68,9 +68,9 @@ at pin `7908e4ea`, launched at L238) directly into D6's signed `Consumer.consume
    `runCalcSortedGatherIndex`; the quoted `Body`s in `RoutingSources.lean` are linked to it only
    by `check_sources.py` AST comparison and the `*_structure` node-shape theorems (there is no
    Lean semantic theorem connecting the quoted `Body`s to `runCalcSortedGatherIndex`).
-2. **Unquoted middle phase (L130–147)**: lines 130–147 are not quoted in `RoutingSources.lean`,
-   including the counter reset at L147 that the model encodes as the `fun _ _ => 0` initial value
-   of `runScatterPhase`.
+2. **Prefix phase (L130–145)**: `prefixTwoByTwo` quotes the two-rank, two-expert case.
+   The counter reset at L147 remains outside the quotation. The model supplies
+   `fun _ _ => 0` as the initial value of `runScatterPhase`.
 3. **Specialized setup quotation**: `setupZeroTwoByTwo` is quoted only at `TP_SIZE = NUM_EXPERTS = 2`.
 4. **Natural-number arithmetic**: counts, prefix sums, and offsets in the model are in `Nat`, not
    two's-complement `int32` (overflow is outside the model).

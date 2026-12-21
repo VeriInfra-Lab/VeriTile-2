@@ -52,6 +52,10 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest scripts.test_transcribe_tilelang_roots"
           "python3 -B scripts/tilelang/check_correspondence_corpus.py"
           "python3 -B -m unittest scripts.tilelang.test_correspondence_corpus"
+          "python3 -B scripts/tilelang/check_persistent_placement.py"
+          "python3 -B -m unittest scripts.tilelang.test_check_persistent_placement"
+          "python3 -B scripts/tilelang/check_use_swizzle_placement.py"
+          "python3 -B -m unittest scripts.tilelang.test_check_use_swizzle_placement"
           "python3 scripts/generate_tilelang_surface.py --check"
           "python3 -B -m unittest scripts.test_generate_tilelang_surface"
           "python3 scripts/generate_tilelang_precedence.py --check"
@@ -141,6 +145,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/moe-reduce-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/d4-ring-a21-a22-litmus-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-barrier-exit-acquire-litmus-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/litmus/triton_dist/test_litmus.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-k23-barrier-exit-acquire-001 -p test_*.py")
@@ -158,7 +163,9 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-xfe-gemm-rs-t08-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-allgather-gemm-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-xfe-ag-gemm-t07-001 -p test_*.py")
-python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-xfe-001 -p test_*.py")
+# Superseded tilescale-moe-xfe-001/test_tilescale_moe_batches.py (pins pre-#2413 tilescale-moe-001 SHAs),
+# tilescale-moe-002/test_tilescale_moe_002.py, and retired never-requested tilescale-moe-003/test_tilescale_moe_003.py
+# are covered by tilescale-moe-004 below.
 python_suites+=("python3 -B bench/nanogpt/adamw/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/adamw/tilelang -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/cross_entropy/tilelang/check_correspondence.py --self-test")
@@ -201,13 +208,14 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches -p test_modules_json_pins.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-gemm-rs-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-gemm-rs-003 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-gemm-rs-004 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-allgather-gemm-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-ag-group-gemm-002 -p test_*.py")
-python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-002 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-004 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-ar-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-triton-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-agree-002 -p test_*.py")
-python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-003 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/v3-nanogpt-fusion-001 -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
@@ -332,6 +340,7 @@ else
              "lake build tests.lean.InterpBridgeInvariant"
              "lake build tests.lean.InterpBridgeCensus"
              "lake build tests.lean.InterpFPValue"
+             "lake build tests.lean.InterpPyExportGuards"
              "uv run --no-project --python 3.11 --script scripts/interp/test_pyexec.py --with-lean"
              "lake build tests.lean.dist.SwizzleSource"
              "lake build tests.lean.dist.JudgmentVariants"
@@ -415,6 +424,7 @@ else
              "lake build tests.lean.dist.TrustAssumptions"
              "lake build tests.lean.dist.K6FenceProbe"
              "lake build tests.lean.dist.TileLangSyncWitness"
+             "lake build tests.lean.dist.TileLangNamedBarrierWitness"
              "lake build tests.lean.dist.TrustAssumptionDuplicateImports"
              "lake build tests.lean.dist.TrustAssumptionImports"
              "lake build tests.lean.dist.ScopeCheck"
@@ -457,6 +467,7 @@ else
              "lake build TileScaleAllToAllSingle2D tests.lean.tilelang.TileScaleAllToAllSingle2D"
              "lake build TileScaleAllToAllSingle2DProof"
              "lake build tests.lean.GridAtomicVacuity"
+             "lake build tests.lean.DSLKeywords tests.lean.GapPolicy"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
@@ -571,6 +582,7 @@ else
   # R0 (#1739): the repaired D3 quotation, built once here; check_sources.py reads it from this build.
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.SourceCasesFixed")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D")
+  commands+=("lake build tests.lean.dist.RefusalBounds")
   commands+=("lake build tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1StagedPrefix tests.lean.dist.D1CountedDelivery tests.lean.dist.D1DeliveryCover tests.lean.dist.D1CompletedWaits tests.lean.dist.D1SendDrain tests.lean.dist.D1ProxyProgress tests.lean.dist.D1GridFault tests.lean.dist.D1GridOutput tests.lean.dist.D1GridJudgment tests.lean.dist.D1SenderPrelude tests.lean.dist.D1SenderRoutes tests.lean.dist.D1ReceiveEntry tests.lean.dist.D1ReceiveGrid tests.lean.dist.D1ReceiverAgents tests.lean.dist.D1ReceiverSchedules tests.lean.dist.D1ReceiverProgress tests.lean.dist.D1ReceiverRace tests.lean.dist.D1Combined tests.lean.dist.D1Mixed tests.lean.dist.D1MixedFault tests.lean.dist.D1MixedRace tests.lean.dist.D1Admission tests.lean.dist.D1HostBounds tests.lean.dist.D1StageGrid tests.lean.dist.D1StageExecution tests.lean.dist.D1StageSuffix tests.lean.dist.D1StageOverlap tests.lean.dist.D1StageMidRun tests.lean.dist.D1StagePayload tests.lean.dist.D1ReceiveHeight tests.lean.dist.D1ReuseCut")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace tests.lean.dist.Tutorial02SourceBridge")
   commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
@@ -724,6 +736,7 @@ else
            "lake env lean tests/lean/InterpBridgeCensus.lean"
            "python3 -B -m unittest scripts.tilelang.test_tir_correspondence"
            "lake env lean tests/lean/TileLangSyntax.lean"
+           "lake env lean tests/lean/DSLKeywords.lean"
            "lake env lean tests/lean/equiv/CellJudgment.lean"
            "lake env lean tests/lean/TileLangAlloc.lean"
            "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
@@ -741,6 +754,7 @@ else
            "lake env lean tests/lean/TileLangParams.lean"
            "lake env lean tests/lean/TileLangManualAcceptance.lean"
            "lake env lean tests/lean/GridAtomicVacuity.lean"
+           "lake env lean tests/lean/GapPolicy.lean"
            "python3 bench/dist/tutorials/T08/check_sources.py --whole"
            "python3 bench/dist/tutorials/T04/check_sources.py"
            "python3 -B -m unittest discover -s experiments/interp_gpu/tutorial_04_08_interp -p test_*.py"
