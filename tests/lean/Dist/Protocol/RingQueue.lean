@@ -94,7 +94,12 @@ theorem uninitialized_not_outcome :
 #axiomsClean missingEmpty_not_outcome
 #axiomsClean stageModulus_not_outcome
 #axiomsClean uninitialized_not_outcome
-#print_trust_assumptions ringQueue_correct
+/--
+info: Trust assumptions used by VeriTile.Dist.Protocol.RingQueue.ringQueue_correct:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Dist.Protocol.RingQueue.ringQueue_correct
 #print_trust_assumptions ring_item_nine
 
 end VeriTile.Tests.RingQueue
