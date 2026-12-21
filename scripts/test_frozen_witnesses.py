@@ -96,6 +96,32 @@ class WitnessGate(unittest.TestCase):
         self.assertEqual(proc.returncode == 0, success, proc.stdout)
         self.assertIn(diagnostic, proc.stdout)
 
+    def test_replay_order(self):
+        # Supply both Lake completion orders to the CLI, then check the real witness.
+        subprocess.run(['lake', 'build', 'Witness'], cwd=self.root, check=True, capture_output=True)
+        first = 'ℹ [3/6] Replayed tests.A\ninfo: A\n  continuation\n\n'
+        last = '⚠ [1/6] Replayed tests.Z\nwarning: Z\n'
+        built = '✔ [2/6] Built Witness (1s)\n'
+        end = 'Build completed successfully (6 jobs).\n'
+        lake = self.root / 'lake'
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ['PATH'])
+        for left, right, code in [(last, first, 0), (first, last, 0), (last, first, 7)]:
+            output = 'start\n' + left + built + right + last + end
+            lake.write_text(f'#!{sys.executable}\nimport os, sys\n'
+                            f'if sys.argv[1] == "build":\n    sys.stdout.write({output!r})\n    sys.exit({code})\n'
+                            f'os.execv({shutil.which("lake")!r}, sys.argv)\n')
+            lake.chmod(0o755)
+            proc = subprocess.run([sys.executable, 'scripts/check_frozen_witnesses.py'],
+                                  cwd=self.root, env=env, capture_output=True, text=True)
+            if code:
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(proc.stdout, output)
+                self.assertIn('exit status 7', proc.stderr)
+            else:
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertTrue(proc.stdout.startswith('start\n' + first + built + last + last + end), proc.stdout)
+                self.assertIn('[ok] 1 witnessed signed rows', proc.stdout)
+
     def test_new_row_and_legacy_exemption(self):
         self.cli(True, '1 witnessed signed rows and 1 reasoned legacy exemptions')
         self.witnesses.write_text(HEADER + self.legacy)

@@ -26,6 +26,7 @@ an owner approval override is passed, and stale entries fail.
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -311,6 +312,21 @@ run_cmd do
 '''
 
 
+def ordered_replays(output):
+    """Sort Lake replay jobs by module, keeping diagnostics within their original block."""
+    blocks = re.split(rb'(?m)(?=^(?:\S+ \[\d+/\d+\] |Build completed successfully |All targets up-to-date ))',
+                      output)
+    replays = {}
+    for index, block in enumerate(blocks):
+        match = re.match(rb'\S+ \[\d+/\d+\] (?:\(Optional\) )?Replayed (\S+)', block)
+        if match:
+            replays[index] = match[1]
+    ordered = [blocks[i] for i in sorted(replays, key=replays.get)]
+    for index, block in zip(replays, ordered):
+        blocks[index] = block
+    return b''.join(blocks)
+
+
 def check(statements, witnesses, repo=ROOT):
     signed = {r[0] for r in read(statements, STATEMENT_HEADER)[1].values()}
     lines, ledger = read(witnesses, HEADER)
@@ -361,7 +377,10 @@ def check(statements, witnesses, repo=ROOT):
         missing = sorted(set(sources) - set(tracked))
         if missing:
             raise ValueError('witness module sources missing from HEAD: ' + ', '.join(missing))
-        subprocess.run(['lake', 'build', *modules], cwd=repo, check=True)
+        build = subprocess.run(['lake', 'build', *modules], cwd=repo, stdout=subprocess.PIPE)
+        sys.stdout.buffer.write(build.stdout if build.returncode else ordered_replays(build.stdout))
+        sys.stdout.buffer.flush()
+        build.check_returncode()
         # Use Lean string literals for names; only validated module identifiers enter imports.
         pairs = ', '.join('(' + ', '.join(json.dumps(field, ensure_ascii=False) for field in row) + ')'
                           for row in sorted(checks))
