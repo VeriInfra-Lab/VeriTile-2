@@ -1,0 +1,25 @@
+== repeat 0 ==
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "start", "query_ok": true, "rank": 0, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "start", "query_ok": true, "rank": 1, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "end", "query_ok": true, "rank": 1, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "end", "query_ok": true, "rank": 0, "visible_gpu_count": 2}
+== repeat 1 ==
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "start", "query_ok": true, "rank": 0, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "start", "query_ok": true, "rank": 1, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "end", "query_ok": true, "rank": 1, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "end", "query_ok": true, "rank": 0, "visible_gpu_count": 2}
+== repeat 2 ==
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "start", "query_ok": true, "rank": 0, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "start", "query_ok": true, "rank": 1, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "end", "query_ok": true, "rank": 0, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "end", "query_ok": true, "rank": 1, "visible_gpu_count": 2}
+== repeat 3 ==
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "start", "query_ok": true, "rank": 0, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "start", "query_ok": true, "rank": 1, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "end", "query_ok": true, "rank": 0, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "end", "query_ok": true, "rank": 1, "visible_gpu_count": 2}
+== repeat 4 ==
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "start", "query_ok": true, "rank": 1, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "start", "query_ok": true, "rank": 0, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "end", "query_ok": true, "rank": 0, "visible_gpu_count": 2}
+KS_GEMM_RS_004_GPU_PROCS {"foreign_count": 0, "foreign_mem_mib": 0, "own_count": 2, "phase": "end", "query_ok": true, "rank": 1, "visible_gpu_count": 2}

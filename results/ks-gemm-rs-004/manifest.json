@@ -1,0 +1,17 @@
+{
+  "batch_id": "ks-gemm-rs-004",
+  "env_mismatch": [],
+  "finished": "2026-12-21T11:21:44Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "9304c8a64c2fdcfbcac2934a94a40715b657cba9",
+  "started": "2026-12-21T10:58:04Z",
+  "tests": {
+    "gemm_rs/overlapped/boundary": "ok",
+    "gemm_rs/overlapped/normal": "ok",
+    "gemm_rs/overlapped_barrier_restored/boundary": "ok",
+    "gemm_rs/overlapped_barrier_restored/normal": "ok",
+    "gemm_rs/two_phase_control/exact": "ok"
+  }
+}
