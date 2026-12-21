@@ -64,11 +64,26 @@ import harness  # noqa: E402
 
 BATCH_ID = harness.BATCH_ID
 POSITIVE_CONTROL_ID = "d4_ring_fenced_positive"
+SOURCE_A21_UNFENCED_NEGATIVE_ID = "d4_ring_unfenced_negative"
 NEGATIVE_CONTROL_IDS = (
     "d4_ring_unfenced_negative",
     "d4_ring_relaxed_signal_negative",
     "d4_ring_relaxed_both_negative",
 )
+# Dev-side assumption-tag refinement (Refs #2438, review 7887222329):
+# `d4_ring_relaxed_signal_negative` keeps the unchanged `signal_wait_until` reader
+# and strips only the writer side, so its reported assumption tag is `["A21"]`
+# while the announced `#2480` `batch.json` stays immutable on disk.
+REPORTED_ASSUMPTIONS_BY_VARIANT = {
+    "d4_ring_relaxed_signal_negative": ["A21"],
+}
+
+
+def _reported_assumptions(launch):
+    variant = launch.get("variant")
+    if variant in REPORTED_ASSUMPTIONS_BY_VARIANT:
+        return list(REPORTED_ASSUMPTIONS_BY_VARIANT[variant])
+    return list(launch["assumptions"])
 
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -435,7 +450,7 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
                 "id": tid,
                 "variant": launch["variant"],
                 "role": role,
-                "assumptions": list(launch["assumptions"]),
+                "assumptions": _reported_assumptions(launch),
                 "source_ref": launch["source_ref"],
                 "gpu_status": status,
                 "repeats_requested": test["repeats"],
@@ -463,7 +478,7 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
                 "id": tid,
                 "variant": launch["variant"],
                 "role": role,
-                "assumptions": list(launch["assumptions"]),
+                "assumptions": _reported_assumptions(launch),
                 "source_ref": launch["source_ref"],
                 "gpu_status": status,
                 "repeats_requested": test["repeats"],
@@ -551,7 +566,7 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
             "id": tid,
             "variant": launch["variant"],
             "role": role,
-            "assumptions": list(launch["assumptions"]),
+            "assumptions": _reported_assumptions(launch),
             "source_ref": launch["source_ref"],
             "gpu_status": status,
             "repeats_requested": test["repeats"],
@@ -606,6 +621,8 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
     }
     neg_obs_by_id = {e["id"]: e["observation"] for e in neg_entries}
     sensitivity_demonstrated = len(triggered_negatives) > 0
+    unfenced_negative_triggered = SOURCE_A21_UNFENCED_NEGATIVE_ID in triggered_negatives
+    unfenced_negative_stale = neg_stale_by_id.get(SOURCE_A21_UNFENCED_NEGATIVE_ID, 0)
     candidate_1709 = False
     error_kind = None
 
@@ -644,12 +661,24 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
         verdict = "sensitive_confirmed"
         overall_ok = True
         total_neg_stale = sum(neg_stale_by_id.values())
+        if unfenced_negative_triggered:
+            unfenced_detail = (
+                f" Source-level A21 negative `{SOURCE_A21_UNFENCED_NEGATIVE_ID}` triggered "
+                f"({unfenced_negative_stale} stale initial-sentinel cell(s))."
+            )
+        else:
+            unfenced_detail = (
+                f" However, source-level A21 negative `{SOURCE_A21_UNFENCED_NEGATIVE_ID}` itself "
+                "did NOT trigger (0 stale reads); only more relaxed negative control(s) triggered, "
+                "so the run shows harness sensitivity without demonstrating detectability of the "
+                "source-level A21 negative."
+            )
         sensitivity_note = (
             f"Sensitivity confirmed: {POSITIVE_CONTROL_ID} observed 0 stale reads "
             f"while {len(triggered_negatives)}/{len(neg_entries)} negative control(s) "
             f"({', '.join(triggered_negatives)}) observed {total_neg_stale} stale "
-            "initial-sentinel cell(s). Empirical consistency on the positive control "
-            "still cannot prove hardware ordering or discharge/narrow A21 or A22 "
+            f"initial-sentinel cell(s).{unfenced_detail} Empirical consistency on the positive "
+            "control still cannot prove hardware ordering or discharge/narrow A21 or A22 "
             "without an owner decision."
         )
     else:
@@ -681,6 +710,8 @@ def judge_bundle(batch_dir, bundle_dir, request_commit=None):
             "negative_control_observations": neg_obs_by_id,
             "negative_control_stale_init_sentinel_cells": neg_stale_by_id,
             "triggered_negative_controls": triggered_negatives,
+            "unfenced_negative_triggered": unfenced_negative_triggered,
+            "unfenced_negative_stale_init_sentinel_cells": unfenced_negative_stale,
             "sensitivity_demonstrated": sensitivity_demonstrated,
             "can_discharge_or_narrow_a21_a22": False,
             "note": sensitivity_note,
@@ -710,6 +741,9 @@ def render_markdown(report):
         lines.append(f"- Negative control `{nid}`: `{obs}` (stale_init={stale})")
     lines.extend([
         f"- `sensitivity_demonstrated`: `{'yes' if sens['sensitivity_demonstrated'] else 'no'}`",
+        f"- `unfenced_negative_triggered` (`{SOURCE_A21_UNFENCED_NEGATIVE_ID}`): "
+        f"`{'yes' if sens['unfenced_negative_triggered'] else 'no'}` "
+        f"(stale_init={sens['unfenced_negative_stale_init_sentinel_cells']})",
         f"- `can_discharge_or_narrow_a21_a22`: `no`",
         f"- Note: {sens['note']}",
         "",

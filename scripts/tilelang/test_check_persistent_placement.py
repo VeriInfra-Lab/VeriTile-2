@@ -42,6 +42,11 @@ class PlacementTests(unittest.TestCase):
         alias = "from tilelang.language import Persistent as P\nfor i in P([5], 2, bx): pass"
         with self.assertRaisesRegex(ValueError, "unregistered"):
             placement.check(self.text, {"alias.py": alias})
+        for binding in ("P = Persistent", "P=T.Persistent"):
+            source = f"from tilelang.language import Persistent\n{binding}\nfor i in P([5], 2, bx): pass"
+            with self.subTest(binding=binding), self.assertRaisesRegex(ValueError, "unregistered"):
+                placement.check(self.text, {"rebound.py": source})
+        self.assertEqual(placement.check(self.text, {"another.py": "P = PersistentOther"}), 2)
         self.assertEqual(placement.check(self.text, {"another.py": "NotPersistent()"}), 2)
 
 

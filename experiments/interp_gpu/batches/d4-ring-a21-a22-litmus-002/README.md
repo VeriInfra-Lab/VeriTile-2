@@ -58,7 +58,7 @@ control and the negative controls:
 | --- | --- | --- | --- | --- |
 | `d4_ring_fenced_positive` | `positive_control` | A21, A22 | `sys acq_rel` counter + last-arriver `libshmem_device.fence()` + `signal_op` (`moe_reduce_rs_fixed.py:724-731`) | `signal_wait_until` + `__syncthreads()` (`moe_reduce_rs_fixed.py:688-691`) |
 | `d4_ring_unfenced_negative` | `negative_control` | A21 | `sys release` counter, no fence, `signal_op` (`moe_reduce_rs.py:724-730`) | `signal_wait_until` + `__syncthreads()` |
-| `d4_ring_relaxed_signal_negative` | `negative_control` | A21, A22 | `gpu relaxed` counter, no fence, relaxed P2P store `st(..., scope="sys", semantic="relaxed")` | `signal_wait_until` + `__syncthreads()` |
+| `d4_ring_relaxed_signal_negative` | `negative_control` | A21 *(writer-only; reader unchanged; announced `#2480` `batch.json` stays frozen with `["A21", "A22"]`, reported as `["A21"]` by `judge.py`)* | `gpu relaxed` counter, no fence, relaxed P2P store `st(..., scope="sys", semantic="relaxed")` | `signal_wait_until` + `__syncthreads()` |
 | `d4_ring_relaxed_both_negative` | `negative_control` | A21, A22 | `gpu relaxed` counter, no fence, relaxed P2P store `st(..., scope="sys", semantic="relaxed")` | Relaxed spin-poll `while ld(..., scope="sys", semantic="relaxed") != 1:` + `__syncthreads()` |
 
 ## Sensitivity-gated judge verdicts and claim boundary
@@ -69,7 +69,12 @@ A22** without an owner decision:
 
 - **`sensitive_confirmed` (exit `0`):** `d4_ring_fenced_positive` has `0` stale
   reads AND at least one negative control observes `>= 1` stale initial-sentinel
-  cell (proving the litmus harness is sensitive on the target GPUs).
+  cell (proving the litmus harness is sensitive on the target GPUs). The report
+  additionally records `unfenced_negative_triggered` for
+  `d4_ring_unfenced_negative` specifically: if only relaxed negative(s) trigger
+  while `d4_ring_unfenced_negative` stays at `0` stale reads, the run shows
+  harness sensitivity without showing detectability of the source-level A21
+  negative.
 - **`insensitive_negative_control` (exit `0`):** `d4_ring_fenced_positive` has
   `0` stale reads AND all negative controls still show `0` stale reads
   (`observed_consistent`). Explicitly flagged as **not sensitive / cannot
