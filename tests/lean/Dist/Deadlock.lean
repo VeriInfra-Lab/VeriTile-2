@@ -1,3 +1,4 @@
+import VeriTile.Dist.FiniteRuns
 import VeriTile.Staging.Dist.DeadlockEpoch
 import tests.lean.Dist.Protocol.RingQueue
 import tests.lean.dist.FetchAddObservation
@@ -220,5 +221,52 @@ theorem wrapped_actual :
 #print_trust_assumptions completed_full_zero
 #axiomsClean wrapped_actual
 #print_trust_assumptions wrapped_actual
+
+/-- Every terminal prefix of this three-stage queue completes after the
+slot-zero full-word acquires have fired for items 0, 3, 6 and 9. -/
+theorem wrapTerminal {cs f} (run : Run ring (ring.initial threeStageInitial) cs f)
+    (terminal : ∀ c g, ¬ step ring f c g) :
+    Complete f ∧ f.history.filterMap firedFullZero = [0, 1, 0, 1] := by
+  have progress : CanCompleteFromEveryPrefix ring threeStageInitial := by
+    intro sched s preRun
+    obtain ⟨_, rest, g, suffix, done, _⟩ := wrapped.2 sched s preRun
+    exact ⟨rest, g, suffix, done⟩
+  have done := progress.complete_of_no_step run terminal
+  exact ⟨done, completed_full_zero run done⟩
+
+/-- A reachable terminal state witnesses the premise and the final payload
+on the same run as the four successful waits. -/
+theorem wrapTerminal_reached :
+    ∃ cs f, Run ring (ring.initial threeStageInitial) cs f ∧ (∀ c g, ¬ step ring f c g) ∧
+      f.history.filterMap firedFullZero = [0, 1, 0, 1] ∧
+      (f.mem.cell (threeStage.address (.output ⟨9, by decide⟩ ⟨0, by decide⟩))).readAs .nat =
+        some 19 := by
+  obtain ⟨cs, f, run, done, _, value⟩ := wrapped_actual
+  have terminal : ∀ c g, ¬ step ring f c g := by
+    intro c g move
+    cases move with
+    | segment atPC => simp [done.1] at atPC
+    | fire atPC => simp [done.1] at atPC
+    | deliver pending bound =>
+      rw [done.2 _ (by rw [pending]; simp)] at bound
+      contradiction
+  exact ⟨cs, f, run, terminal, (wrapTerminal run terminal).2, value⟩
+
+#axiomsClean wrapTerminal
+#axiomsClean wrapTerminal_reached
+
+/--
+info: Trust assumptions used by wrapTerminal:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions wrapTerminal
+
+/--
+info: Trust assumptions used by wrapTerminal_reached:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions wrapTerminal_reached
 
 end VeriTile.Tests.Deadlock
