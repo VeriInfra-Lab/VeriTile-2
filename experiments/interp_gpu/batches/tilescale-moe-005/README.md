@@ -25,7 +25,7 @@ Protocol-1 `mode: "agree"` ([scripts/gpurun/agree.py](../../../../scripts/gpurun
 - Every installed `tilelang.*` module is verified against [modules.json](modules.json) (`71e71457`), and every repository kernel source (and explicit negative control mutation) is verified by exact SHA-256 before loading or launch.
 - Both [moe_reduce_rs.py](../../../../bench/tilelang/moe/moe_reduce_rs/moe_reduce_rs.py) and [all_to_all_vdev_2d_offset.py](../../../../bench/tilelang/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset.py) are loaded directly with zero source adapters.
 - All 7 tests rely on cross-GPU system-scope `T.st` / `T.wait_eq` on peer-visible symmetric memory and therefore declare `"assumptions": ["A8"]`; [judge.py](judge.py) enforces DL-03 platform evidence and `platform_facts.a8_link_failures` (`p2p_native_atomic_supported`).
-- **Exclusive pair:** `no` (functional/agreement correctness batch, not a latency benchmark).
+- **Exclusive pair:** `no` (no timing measured; functional/agreement correctness batch with small tensors — may run on a partially occupied NVLink pair per owner list 63 item 5).
 
 ## Tests and pre-run predictions
 
