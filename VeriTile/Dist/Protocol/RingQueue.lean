@@ -2709,11 +2709,14 @@ theorem drf_of {env : Launch Q} {s : DistState} (init : q.Initialized s) (reuse 
 
 end Proof
 
-/-- UNSIGNED. S6.2/#61. The producer releases full after writing the slot;
+/-- Signed (#61, owner list 63 item 3, 2026-12-21; FrozenStatements row 459).
+S6.2. The producer releases full after writing the slot;
 the consumer releases empty after copying it. The second handshake orders the
 previous read before the next overwrite, including across a parity wrap.
 Proved for every realization of the body: race-free, fault-free, every
-complete run ends in `sequential`, and some race-free run completes. -/
+complete run ends in `sequential`, and some race-free run completes.
+The result holds on the hand-written ring model `RingQueue`; the lowering from
+TileLang source (`T.Pipelined`, `T.ws`) to the ring model is not proved. -/
 theorem ringQueue_correct (q : RingQueue) (l : Launch P) (s : DistState) (sound : SoundLaunch l)
     (code : Realizes l q.body) (accessible : q.AccessibleIn l.symm)
     (init : q.Initialized s) (reuse : q.WaitsOnReuse) (bits : q.UsesEpochBit) :
