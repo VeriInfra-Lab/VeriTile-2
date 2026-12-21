@@ -416,11 +416,13 @@ theorem ringOutputs_seqPairs (q : RingQueue) (w : CellWrites) (s : DistState) :
 
 end PipelineProof
 
-/-- #243. Every positive stage count is permitted (`0 < q.stages` is carried by
+/-- Signed (#243, owner list 63 item 3, 2026-12-21; FrozenStatements row 460).
+Every positive stage count is permitted (`0 < q.stages` is carried by
 `RingQueue`). Holds for arbitrary `q.items` and `q.width`; non-empty
 observation is witnessed by concrete clients such as `pipelinePremises`. The
 source front end owes the `Realizes` link to the concrete ring, including both
-handshakes. -/
+handshakes. The result holds on the hand-written ring model `RingQueue`; the lowering from
+TileLang source (`T.Pipelined`, `T.ws`) to the ring model is not proved. -/
 theorem pipeline (q : RingQueue) (l : Launch P) (s : DistState)
     (sound : SoundLaunch l) (code : Realizes l q.body)
     (accessible : q.AccessibleIn l.symm) (init : q.Initialized s)
