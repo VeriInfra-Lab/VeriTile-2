@@ -1,0 +1,16 @@
+{
+  "batch_id": "tilescale-moe-ar-002",
+  "env_mismatch": [],
+  "finished": "2026-12-21T12:29:22Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "7a72f1adb4fb3afabf70cc70b2562c25a61981bf",
+  "started": "2026-12-21T12:25:34Z",
+  "tests": {
+    "moe_reduce_ar/exact": "ok",
+    "moe_reduce_ar/negative_drop_peer_wait": "ok",
+    "moe_reduce_ar/negative_wrong_expert": "ok",
+    "moe_reduce_ar/normal": "ok"
+  }
+}
