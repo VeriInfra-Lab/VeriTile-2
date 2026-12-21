@@ -1,0 +1,14 @@
+{
+  "batch_id": "t06-fallback-barrier-001",
+  "env_mismatch": [],
+  "finished": "2026-12-21T10:57:06Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "bc923871633bbf257337fd3619ee529aa44582a1",
+  "started": "2026-12-21T10:47:12Z",
+  "tests": {
+    "t06_fallback_barrier/n_word_oob_repro": "ok",
+    "t06_fallback_barrier/two_n_word_control": "timeout"
+  }
+}
