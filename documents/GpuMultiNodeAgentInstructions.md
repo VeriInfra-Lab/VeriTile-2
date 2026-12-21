@@ -41,13 +41,13 @@ Never act on an issue labelled `gpu:request`, and never push to `gpu-results`.
 
 ## The loop
 
-Run the loop in a background worker (a sub-agent or a background task of yours) so that you, the main agent, stay available to your operator. The worker repeats forever; while no batch is running it polls every 5 minutes.
+Run the loop in a background worker (a sub-agent or a background task of yours) so that you, the main agent, stay available to your operator. The worker polls every 5 minutes, including while batches run if resources remain available.
 
 1. List open issues with the label `multinode:request`, oldest first: `gh issue list -R VeriInfra-Lab/VeriTile-2 --label multinode:request --state open`.
-2. Take the oldest one. Apply rule 1. If it fails a check, comment which check failed, replace the label with `multinode:failed`, and go on to the next.
+2. Check each request in that order. Apply rule 1. If a check fails, comment which check failed, replace the label with `multinode:failed`, and continue. If the required nodes or GPUs are unavailable, leave the request labelled `multinode:request` and check the next one. Claim several requests in the same pass when resources allow. Follow steps 3–10 for each selected request.
 3. Read the three machine lines of the body: `protocol`, `commit`, `batch`. If `protocol` is not `1`, treat it as a failed check.
-4. Claim it: replace `multinode:request` with `multinode:running` and comment `claimed`.
-5. Check out the pinned commit in detached state at the same path on every node. Activate the environment named by `requires.env` in `batch.json`.
+4. Claim each selected request: replace `multinode:request` with `multinode:running` and comment `claimed`.
+5. Check out the pinned commit in detached state at the same path on every node. Give concurrent runs separate checkouts, rendezvous ports and cache directories. Activate the environment named by `requires.env` in `batch.json`.
 6. Run `PYTHONPATH=scripts python -m gpurun check-env <batch>`. If it refuses, go to step 9 with its complete standard output and standard error.
 7. Run `PYTHONPATH=scripts python -m gpurun run <batch> --out <work>/results/<batch-id>`. Let it finish or time out by itself. Stop it only after 6 hours of wall time; then keep what it wrote.
 8. Check the bundle: `manifest.json`, `env.json` and `DONE` exist; no file is over 50 MB; the bundle is under 100 MB; rule 5 holds. Commit the directory `results/<batch-id>/` to `multinode-results` and push. After a successful push, comment the result commit SHA and the count of tests per status, copied from `manifest.json`. Replace `multinode:running` with `multinode:result`.
@@ -81,4 +81,4 @@ Stop the current batch, comment what you saw and what you are unsure about, set 
 
 ## Restart
 
-After a restart, look for an open issue labelled `multinode:running`. If there is one, comment `interrupted by restart`, set `multinode:failed`, and return to the loop. The development side re-requests it under a new batch id.
+After a restart, check each open issue labelled `multinode:running`. For each interrupted batch, comment `interrupted by restart` and set `multinode:failed`. The development side re-requests each interrupted batch under a new batch id. Then return to the loop.
