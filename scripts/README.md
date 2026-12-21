@@ -342,11 +342,12 @@ Use `scripts/local_gate.sh --parallel-fixed` to compare the candidate with the
 unchanged default on the same commit. The option has no effect with
 `--no-lean` or `VERITILE_GATE_JOBS=1`. After signed-root preparation, the
 fingerprint and D2 elaboration checks use the prepared checkout. The witness
-build and the fork probes each get a private checkout of HEAD with a copy of
-`.lake` under the gate's temporary replay directory (`witnesses/` and
-`fork-tests/`). Budget for both copies in addition to the comparator snapshot.
-Only Git objects are shared. Each private tree is checked for leftover changes
-before the gate removes its temporary directory.
+build and the fork probes each get a private checkout of HEAD under the
+gate's temporary replay directory (`witnesses/` and `fork-tests/`). Each
+checkout links `.lake/packages` to the lane's prepared packages and has a
+separate copy of `.lake/build`, including the cached Lake traces. Budget for
+both project build copies in addition to the comparator snapshot. The gate
+checks each private tree for leftover changes before removing it.
 
 The four commands enter the existing pool first, subject to its job bound
 and per-reader Lean thread share. Their exit lines stay in manifest order.

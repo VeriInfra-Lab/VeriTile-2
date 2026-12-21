@@ -45,7 +45,17 @@ class FixedCopies(unittest.TestCase):
             git(root, 'checkout', '-q', '--detach')
             lake = Path(temp, 'cache')
             lake.mkdir()
-            (lake / 'A.olean').write_bytes(b'original')
+            packages = Path(temp, 'packages')
+            packages.mkdir()
+            (packages / 'target').write_bytes(b'package')
+            (packages / 'alias').symlink_to('target')
+            (lake / 'packages').symlink_to('../packages', target_is_directory=True)
+            build = Path(temp, 'build')
+            build.mkdir()
+            (build / 'A.olean').write_bytes(b'original')
+            (build / 'A.trace').write_bytes(b'cached messages')
+            (build / 'latest').symlink_to('A.olean')
+            (lake / 'build').symlink_to(build, target_is_directory=True)
             (root / '.lake').symlink_to(lake, target_is_directory=True)
             a, b = Path(temp, 'a'), Path(temp, 'b')
             for dest in (a, b):
@@ -54,12 +64,22 @@ class FixedCopies(unittest.TestCase):
                 self.assertEqual(git(dest, 'ls-tree', 'HEAD', 'A.lean'), git(root, 'ls-tree', 'HEAD', 'A.lean'))
                 self.assertEqual((dest / 'A.lean').stat().st_mtime_ns, (root / 'A.lean').stat().st_mtime_ns)
                 self.assertFalse((dest / '.lake').is_symlink())
+                self.assertTrue((dest / '.lake/packages').samefile(packages))
+                self.assertTrue((dest / '.lake/packages/alias').is_symlink())
+                copied = dest / '.lake/build'
+                self.assertFalse(copied.is_symlink())
+                self.assertTrue((copied / 'latest').samefile(copied / 'A.olean'))
+                self.assertTrue((copied / 'latest').is_symlink())
+                self.assertEqual((copied / 'A.trace').read_bytes(), b'cached messages')
+                self.assertEqual((copied / 'A.trace').stat().st_mtime_ns,
+                                 (build / 'A.trace').stat().st_mtime_ns)
+                self.assertFalse((copied / 'A.trace').samefile(build / 'A.trace'))
             (a / 'A.lean').write_text('def a := false\n')
-            (a / '.lake/A.olean').write_bytes(b'changed')
+            (a / '.lake/build/A.olean').write_bytes(b'changed')
             self.assertTrue(git(a, 'status', '--porcelain'))
             for untouched in (root, b):
                 self.assertEqual(git(untouched, 'status', '--porcelain'), b'')
-                self.assertEqual((untouched / '.lake/A.olean').read_bytes(), b'original')
+                self.assertEqual((untouched / '.lake/build/A.olean').read_bytes(), b'original')
 
 
 class Tree(unittest.TestCase):

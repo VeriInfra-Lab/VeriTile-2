@@ -26,8 +26,16 @@ def prepare_check(root, destination):
         source = (root / relative).lstat()
         os.utime(destination / relative, ns=(source.st_atime_ns, source.st_mtime_ns),
                  follow_symlinks=False)
-    subprocess.run(['cp', '-aL', '--reflink=auto', str(root / '.lake'), str(destination / '.lake')],
-                   check=True)
+    # Retain the prepared package repositories, including their tracked symlinks.
+    # The project build and its Lake trace files must be private to this writer.
+    lake = destination / '.lake'
+    lake.mkdir()
+    for entry in (root / '.lake').iterdir():
+        if entry.name == 'packages':
+            (lake / 'packages').symlink_to(entry.resolve(strict=True), target_is_directory=True)
+        else:
+            # Follow a lane's top-level build link, preserving links inside it.
+            subprocess.run(['cp', '-aH', '--reflink=auto', '--', entry, lake], check=True)
 
 
 def main():
