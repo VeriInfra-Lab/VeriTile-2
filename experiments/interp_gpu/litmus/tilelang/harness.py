@@ -270,16 +270,25 @@ def _run_tilescale_trials(
             if rank == 1:
                 out_buf[trial].copy_(local_out)
     elif mode == "acc_atom_add_u32":
-        acc = tilelang_mod.tensor((1,), torch_mod.uint32, allocator=allocator)
+        # TileScale 71e71457 `T.atom_add` takes no `dst_pe` parameter
+        # (`tilelang/language/distributed/comm.py:122-126`). Allocate with
+        # `return_peers=True` (`docs/distributed_api_reference.md:155-161`,
+        # `tilelang/distributed/allocator.py:670-686`) so both ranks pass
+        # `acc_peers[1]` (rank 1's physical buffer mapped in each rank's VA).
+        acc_peers = tilelang_mod.tensor(
+            (1,), torch_mod.uint32, allocator=allocator, return_peers=True
+        )
+        target_acc = acc_peers[1]
+        local_acc = acc_peers[rank]
         for trial in range(trials):
-            acc.fill_(2)
+            local_acc.view(torch_mod.int32).fill_(2)
             torch_mod.cuda.synchronize()
             dist_mod.barrier(group)
-            kernel(acc)
+            kernel(target_acc)
             torch_mod.cuda.synchronize()
             dist_mod.barrier(group)
             if rank == 1:
-                out_buf[trial].copy_(acc.to(torch_mod.int32))
+                out_buf[trial].copy_(target_acc.view(torch_mod.int32))
     elif mode == "acc_weak_rmw_i32":
         acc = tilelang_mod.tensor((1,), torch_mod.int32, allocator=allocator)
         for trial in range(trials):

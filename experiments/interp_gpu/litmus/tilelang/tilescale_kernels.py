@@ -6,8 +6,19 @@ and mock every factory without GPU packages. The harness supplies the installed
 
 API pin notes (`71e71457d40ed6e6a2dad297936bfdbff21d104b`):
 - Peer memory ops use CUDA IPC / VMM mappings and do not call NVSHMEM (E-TS1).
-- `T.atom_add` is the distributed `uint32` atomic-add intrinsic supporting `gpu`
-  or `sys` scope with `relaxed`, `acquire`, `release`, or `acq_rel` semantics (E-TS5).
+- `T.atom_add(target, value, scope="gpu", sem="relaxed")` is the distributed
+  `uint32` atomic-add intrinsic supporting `gpu` or `sys` scope with `relaxed`,
+  `acquire`, `release`, or `acq_rel` semantics (E-TS5;
+  `tilelang/language/distributed/comm.py:122-126`,
+  `docs/distributed_api_reference.md:216,219-221`). It takes no `dst_pe`
+  parameter and lowers directly to `tl::ptx_atom_add_<sem>_<scope>`
+  (`src/cuda/codegen/codegen_cuda.cc:2678-2686`,
+  `src/tl_templates/cuda/distributed/atomic.h:74-81`). For cross-rank `TS-09`,
+  the harness allocates `acc` via `tilelang.tensor(..., allocator=allocator,
+  return_peers=True)` (`docs/distributed_api_reference.md:155-161`,
+  `tilelang/distributed/tensor.py:8-34`,
+  `tilelang/distributed/allocator.py:670-686`) and passes rank 1's peer-mapped
+  view `acc_peers[1]` to both ranks.
 - `T.wait_eq` / `T.wait_ge` accept `scope="sys"` and `semantics="acquire"` (E-TS6).
 - `TS-04`: `71e71457` has no NVSHMEM `barrier_all` (E-TS1) and `T.barrier_blocks`
   omits an exit acquire fence (E-TS8); `build_ts04` uses the intra-node symmetric
@@ -15,7 +26,8 @@ API pin notes (`71e71457d40ed6e6a2dad297936bfdbff21d104b`):
   `T.sync_threads()`).
 - `TS-03` (`build_ts03`): requires 3 ranks and NVSHMEM `put`/`quiet`/signal; the
   factory is provided and unit-tested here, while `TS-03` is explicitly deferred
-  from the 2-GPU `litmus-tilescale-001` batch (GpuExchangeProtocol.md §9).
+  from the 2-GPU `litmus-tilescale-001` / `litmus-tilescale-002` batches
+  (GpuExchangeProtocol.md §9).
 """
 from dataclasses import dataclass
 from typing import Callable
@@ -272,7 +284,25 @@ def build_ts08_relaxed_load(T):
 
 
 def build_ts09(T):
-    """TS-09: Cross-rank T.atom_add(sys, acq_rel) on rank 1 uint32 acc (init 2, deltas 3 & 7)."""
+    """TS-09: Cross-rank T.atom_add(sys, acq_rel) on rank 1 uint32 acc (init 2, deltas 3 & 7).
+
+    TileScale `71e71457d40ed6e6a2dad297936bfdbff21d104b` citations:
+    - `tilelang/language/distributed/comm.py:122-126` and
+      `docs/distributed_api_reference.md:216,219-221`:
+      `T.atom_add(target, value, scope="gpu", sem="relaxed")` has no `dst_pe`
+      parameter and returns `uint32`.
+    - `src/op/builtin.cc:598-599`, `src/cuda/codegen/codegen_cuda.cc:2678-2686`,
+      and `src/tl_templates/cuda/distributed/atomic.h:74-81`: lowers
+      `T.atom_add(acc[0], delta, scope="sys", sem="acq_rel")` to
+      `tl::ptx_atom_add_acq_rel_sys` (`atom.add.acq_rel.sys.global.u32`).
+    - `docs/distributed_api_reference.md:155-161`,
+      `tilelang/distributed/tensor.py:8-34`, and
+      `tilelang/distributed/allocator.py:670-686`: peer addressing uses
+      `tilelang.tensor((1,), torch.uint32, allocator=allocator, return_peers=True)`
+      so both ranks pass rank 1's peer-mapped tensor view `acc_peers[1]` as `acc`.
+    - `examples/distributed/gemm_reducescatter/example_gemm_rs_overlapped.py:42,70`:
+      assigns the `uint32` return value into a 1-element `T.alloc_local` buffer.
+    """
 
     @T.prim_func
     def ts09_atom_add_sys(
@@ -281,11 +311,12 @@ def build_ts09(T):
         with T.Kernel(1, threads=32):
             rank = T.get_rank()
             tx = T.get_thread_binding()
+            prev = T.alloc_local((1,), "uint32")
             if tx == 0:
                 if rank == 0:
-                    T.atom_add(acc[0], 3, scope="sys", sem="acq_rel", dst_pe=1)
+                    prev[0] = T.atom_add(acc[0], 3, scope="sys", sem="acq_rel")
                 elif rank == 1:
-                    T.atom_add(acc[0], 7, scope="sys", sem="acq_rel")
+                    prev[0] = T.atom_add(acc[0], 7, scope="sys", sem="acq_rel")
 
     return ts09_atom_add_sys
 

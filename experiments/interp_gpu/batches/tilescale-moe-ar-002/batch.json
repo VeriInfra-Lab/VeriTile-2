@@ -1,0 +1,391 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-moe-ar-002",
+  "mode": "dist",
+  "supersedes": "tilescale-moe-ar-001",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale"
+  },
+  "timeout_s": 1800,
+  "notes": [
+    "Refs #197, #287, #2486 (K-M.18 / K-M.22, superseding tilescale-moe-ar-001): protocol-1 distributed batch for TileScale D5 moe_reduce_ar on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test, 2 context-reused rounds per repeat).",
+    "Fixes the #2486 compile_error (tirx.Bind inside T.Pipelined in moe_gather_ar_grouped_gemm_kernel at multi_version_buffer_rewriter.cc:144) and TileScale 71e71457 T.atom_add uint32 typing directly in bench/tilelang/moe/moe_reduce_ar/moe_reduce_ar.py with zero source adapters, plus pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True} and torch.uint32 gemm_counter in harness.py.",
+    "Exclusive pair: no (no timing measurements, small tensors; may share a partially occupied NVLink pair per owner list 63 item 5).",
+    "Paired offline judging runs against already-passed Triton-distributed counterpart tilescale-moe-ar-xfe-001 (#2487, results ffd7a1a0, 5/5 bit-identical, 0 ULP) on byte-identical inputs via experiments/interp_gpu/batches/tilescale-moe-ar-002/judge.py --triton-dist-bundle without re-running tilescale-moe-ar-xfe-001.",
+    "Pre-run predictions: moe_reduce_ar/exact -> pass bit-for-bit (0 ULP, exact integer sums in [-256, 256]) and agree with d5_moe_reduce_ar/exact; moe_reduce_ar/normal -> pass and agree with d5_moe_reduce_ar/normal within protocol gate and <= 2 BF16 ULP; moe_reduce_ar/negative_wrong_expert -> deterministic expected_mismatch on 5/5 repeats (flaky rejected); moe_reduce_ar/negative_drop_peer_wait -> observational sync negative control (expected_mismatch or no_trigger; 0/5 does not prove race freedom).",
+    "TileScale moe_reduce_ar cites A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st/T.wait_eq on topk_done_flag; DL-03 platform evidence and A8 link checks are enforced by judge.py."
+  ],
+  "tests": [
+    {
+      "id": "moe_reduce_ar/exact",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-moe-ar-002/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "moe_reduce_ar",
+        "variant": "control",
+        "ntokens": 512,
+        "ntokens_logical": 8,
+        "tok_repeat": 64,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 128,
+        "N_logical": 8,
+        "col_repeat": 16,
+        "n_chunks": 1,
+        "block_m": 64,
+        "block_n": 64,
+        "block_k": 32,
+        "rounds": 2,
+        "input_cast": "bf16",
+        "input_scale": 1.0,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "26d0507e15f16ce99631b1f6a3639bd7e822ceb9e06e12d960b6dee4a1ff96d1",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x_logical",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19731,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "22dbe14e1a5f1f312643fc0469a4a456d0e463e26688a297d7f91f198e538703"
+        },
+        {
+          "name": "w_logical",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19732,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "0564f5a09895ad2f2da41487495db80b74959ceb11f3ca2eed1a6349e3ec6c30"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            512,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "moe_reduce_ar/normal",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-moe-ar-002/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "moe_reduce_ar",
+        "variant": "control",
+        "ntokens": 512,
+        "ntokens_logical": 8,
+        "tok_repeat": 64,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 128,
+        "N_logical": 8,
+        "col_repeat": 16,
+        "n_chunks": 1,
+        "block_m": 64,
+        "block_n": 64,
+        "block_k": 32,
+        "rounds": 2,
+        "input_cast": "none",
+        "input_scale": 0.125,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "26d0507e15f16ce99631b1f6a3639bd7e822ceb9e06e12d960b6dee4a1ff96d1",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x_logical",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19733
+          },
+          "sha256": "ee97c519328f19c8e540fdf5f08236be91c49d13f2de09787d9729c841ba367d"
+        },
+        {
+          "name": "w_logical",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19734
+          },
+          "sha256": "8734dd153134809c4e84337cbbb30f774ec12a117d32824288c3f079e4d50223"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            512,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "moe_reduce_ar/negative_wrong_expert",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-moe-ar-002/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "moe_reduce_ar",
+        "variant": "wrong_expert",
+        "ntokens": 512,
+        "ntokens_logical": 8,
+        "tok_repeat": 64,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 128,
+        "N_logical": 8,
+        "col_repeat": 16,
+        "n_chunks": 1,
+        "block_m": 64,
+        "block_n": 64,
+        "block_k": 32,
+        "rounds": 2,
+        "input_cast": "bf16",
+        "input_scale": 1.0,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "26d0507e15f16ce99631b1f6a3639bd7e822ceb9e06e12d960b6dee4a1ff96d1",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x_logical",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19731,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "22dbe14e1a5f1f312643fc0469a4a456d0e463e26688a297d7f91f198e538703"
+        },
+        {
+          "name": "w_logical",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19732,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "0564f5a09895ad2f2da41487495db80b74959ceb11f3ca2eed1a6349e3ec6c30"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            512,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "moe_reduce_ar/negative_drop_peer_wait",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-moe-ar-002/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "moe_reduce_ar",
+        "variant": "drop_peer_wait",
+        "ntokens": 512,
+        "ntokens_logical": 8,
+        "tok_repeat": 64,
+        "topk": 2,
+        "num_experts": 4,
+        "K": 64,
+        "N": 128,
+        "N_logical": 8,
+        "col_repeat": 16,
+        "n_chunks": 1,
+        "block_m": 64,
+        "block_n": 64,
+        "block_k": 32,
+        "rounds": 2,
+        "input_cast": "bf16",
+        "input_scale": 1.0,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "6c00127da479424cfc0efd4e5f274e57c7aae290925f727d04f9900b3b4265a9",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x_logical",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            2,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19731,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "22dbe14e1a5f1f312643fc0469a4a456d0e463e26688a297d7f91f198e538703"
+        },
+        {
+          "name": "w_logical",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4,
+            64,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19732,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "0564f5a09895ad2f2da41487495db80b74959ceb11f3ca2eed1a6349e3ec6c30"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            512,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    }
+  ]
+}
