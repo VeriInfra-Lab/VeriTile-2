@@ -531,6 +531,7 @@ class KSGemmRS004Tests(unittest.TestCase):
             report = judge_fn(root, COMMIT)
             self.assertEqual(report['candidate']['verdict'], 'inconclusive (environment)')
             self.assertTrue(report['candidate']['environment_compromised'])
+            self.assertEqual(report['candidate_pinned'], report['candidate'])
             self.assertIn('gemm_rs/overlapped/boundary', report['candidate']['foreign_gpu_process_entries'])
             bnd = report['tests']['gemm_rs/overlapped/boundary']
             self.assertEqual(bnd['status'], 'runtime_error')
@@ -545,6 +546,7 @@ class KSGemmRS004Tests(unittest.TestCase):
             )
 
     def test_foreign_process_in_tensor_or_probe_failure_marks_inconclusive_environment(self):
+        """Pinned reading (judge at 9304c8a64): any foreign process or failed probe decides."""
         # 1. Foreign process appears at end of a passing repeat in gpu_processes tensor.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -555,7 +557,7 @@ class KSGemmRS004Tests(unittest.TestCase):
                 refs_cache=self.refs_cache,
             )
             report = judge_fn(root, COMMIT)
-            self.assertEqual(report['candidate']['verdict'], 'inconclusive (environment)')
+            self.assertEqual(report['candidate_pinned']['verdict'], 'inconclusive (environment)')
             self.assertTrue(report['tests']['gemm_rs/overlapped/normal']['gpu_processes']['foreign_detected'])
             self.assertEqual(report['tests']['gemm_rs/overlapped/normal']['gpu_processes']['max_foreign_mem_mib'], 80280)
 
@@ -568,7 +570,7 @@ class KSGemmRS004Tests(unittest.TestCase):
                 refs_cache=self.refs_cache,
             )
             report = judge_fn(root, COMMIT)
-            self.assertEqual(report['candidate']['verdict'], 'inconclusive (environment)')
+            self.assertEqual(report['candidate_pinned']['verdict'], 'inconclusive (environment)')
 
         # 3. GPU process probe fails (query_ok == 0) -> inconclusive (environment).
         with tempfile.TemporaryDirectory() as tmp:
@@ -580,6 +582,7 @@ class KSGemmRS004Tests(unittest.TestCase):
             )
             report = judge_fn(root, COMMIT)
             self.assertEqual(report['candidate']['verdict'], 'inconclusive (environment)')
+            self.assertEqual(report['candidate_pinned'], report['candidate'])
             self.assertIn('gemm_rs/overlapped/boundary', report['candidate']['gpu_probe_failed_entries'])
 
         # 4. Blind probe in stdout.log (own_count == 0 even if query_ok=True) & truncated log line -> inconclusive (environment) without crashing.
@@ -596,8 +599,74 @@ class KSGemmRS004Tests(unittest.TestCase):
             )
             report = judge_fn(root, COMMIT)
             self.assertEqual(report['candidate']['verdict'], 'inconclusive (environment)')
+            self.assertEqual(report['candidate_pinned'], report['candidate'])
             self.assertIn('gemm_rs/overlapped/normal', report['candidate']['gpu_probe_failed_entries'])
             self.assertEqual(report['tests']['gemm_rs/overlapped/normal']['gpu_processes']['unparseable_lines'], 1)
+
+    def test_foreign_process_alone_is_disclosed_not_decisive(self):
+        """(a) Owner list 67: complete repeats and good probes -> foreign process changes no verdict, only discloses."""
+        cases = (
+            # (corrupt_map, foreign entry, expected verdict without the foreign process)
+            ({'gemm_rs/overlapped/normal': {(0, 0)}}, 'gemm_rs/overlapped/normal', 'confirmed'),
+            ({}, 'gemm_rs/two_phase_control/exact', 'withdrawn'),
+            ({'gemm_rs/overlapped_barrier_restored/normal': {(2, 0)}}, 'gemm_rs/overlapped_barrier_restored/boundary', 'inconclusive'),
+        )
+        for corrupt, foreign_tid, expected in cases:
+            reports = []
+            for procs in ({}, {foreign_tid: {(4, 1): (1, 0, 0, 1, 2, 80280)}}):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _make_bundle(root, corrupt_map=corrupt, gpu_procs_map=procs, refs_cache=self.refs_cache)
+                    reports.append(judge_fn(root, COMMIT))
+            clean, shared = reports
+            self.assertEqual(clean['candidate']['verdict'], expected, foreign_tid)
+            self.assertEqual(shared['candidate']['verdict'], expected, foreign_tid)
+            self.assertFalse(shared['candidate']['environment_compromised'], foreign_tid)
+            self.assertEqual(shared['candidate']['foreign_gpu_process_entries'], [foreign_tid])
+            self.assertEqual(shared['foreign_gpu_process_disclosure'][foreign_tid],
+                             {'foreign_detected': True, 'max_foreign_count': 2, 'max_foreign_mem_mib': 80280})
+            self.assertEqual(clean['candidate']['reasons'], shared['candidate']['reasons'][:-1], foreign_tid)
+            self.assertTrue(shared['candidate']['reasons'][-1].startswith('disclosed, not decisive'), foreign_tid)
+            self.assertEqual(shared['candidate_pinned']['verdict'], 'inconclusive (environment)', foreign_tid)
+            self.assertEqual(clean['candidate_pinned'], clean['candidate'], foreign_tid)
+
+    def test_foreign_process_with_failed_probe_stays_inconclusive_environment(self):
+        """(b) Foreign process plus a failed probe -> inconclusive (environment) in both readings."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_bundle(
+                root,
+                corrupt_map={'gemm_rs/overlapped/normal': {(0, 0)}},
+                gpu_procs_map={
+                    'gemm_rs/overlapped/normal': {(4, 1): (1, 0, 0, 1, 1, 80280)},
+                    'gemm_rs/overlapped/boundary': {(0, 0): (0, 0, 0, 1, 0, 0)},
+                },
+                refs_cache=self.refs_cache,
+            )
+            report = judge_fn(root, COMMIT)
+            self.assertEqual(report['candidate']['verdict'], 'inconclusive (environment)')
+            self.assertEqual(report['candidate_pinned'], report['candidate'])
+            self.assertEqual(report['candidate']['gpu_probe_failed_entries'], ['gemm_rs/overlapped/boundary'])
+            self.assertTrue(any(r.startswith('foreign GPU compute processes') for r in report['candidate']['reasons']))
+
+    def test_foreign_process_with_oom_or_incomplete_stays_inconclusive(self):
+        """(c) OOM (runtime_error) or short repeats -> inconclusive; with a foreign process, inconclusive (environment)."""
+        upstream_fail = {'gemm_rs/overlapped/normal': {(0, 0)}}
+        foreign = {'gemm_rs/overlapped/boundary': {(0, 0): (1, 2, 160560, 1, 2, 160560)}}
+        cases = (
+            {'status_override': {'gemm_rs/overlapped_barrier_restored/normal': 'runtime_error'}},
+            {'status_override': {'gemm_rs/two_phase_control/exact': 'runtime_error'}},
+            {'short_repeats': {'gemm_rs/overlapped_barrier_restored/boundary': 12}},
+        )
+        for kwargs in cases:
+            for procs, expected in (({}, 'inconclusive'), (foreign, 'inconclusive (environment)')):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _make_bundle(root, corrupt_map=upstream_fail, gpu_procs_map=procs,
+                                 refs_cache=self.refs_cache, **kwargs)
+                    report = judge_fn(root, COMMIT)
+                    self.assertEqual(report['candidate']['verdict'], expected, kwargs)
+                    self.assertEqual(report['candidate_pinned'], report['candidate'], kwargs)
 
     def test_judge_candidate_confirmed_withdrawn_and_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -616,6 +685,7 @@ class KSGemmRS004Tests(unittest.TestCase):
             self.assertEqual(report['supersedes'], 'ks-gemm-rs-003')
             self.assertEqual(report['candidate']['verdict'], 'confirmed')
             self.assertFalse(report['candidate']['environment_compromised'])
+            self.assertEqual(report['candidate_pinned'], report['candidate'])
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
