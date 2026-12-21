@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check DL-09's ledger census and generate the paper table (#1697).
 
-The default static check compares with the versioned 195-print snapshot.
+The default static check compares with the versioned 201-print snapshot.
 After building the signed clients, independently replay the actual prints:
   python3 scripts/check_source_trust.py --probe > /tmp/source-trust.lean
   lake env lean /tmp/source-trust.lean > /tmp/source-trust.log
@@ -108,8 +108,8 @@ def check(table, snapshot, frozen, ledger, document, log=None):
             raise ValueError(f"duplicate snapshot entry {number} {name}")
         by_name[name] = names
         prints[int(number)] = set() if names == "none" else {alias[x] for x in names.split(",")}
-    if len(prints) != 195 or by_name.keys() != clients(frozen).keys():
-        raise ValueError("snapshot does not cover the 195 signed distributed clients")
+    if len(prints) != 201 or by_name.keys() != clients(frozen).keys():
+        raise ValueError("snapshot does not cover the 201 signed distributed clients")
     if log is not None:
         actual = raw_prints(log)
         diff = sorted(n for n in by_name.keys() | actual.keys() if by_name.get(n) != actual.get(n))
@@ -130,13 +130,19 @@ def check(table, snapshot, frozen, ledger, document, log=None):
         if not numbers or not note or "|" in note:
             raise ValueError(f"{key}: invalid signed scope or note")
         covered.update(numbers)
-        positive, _, names = printed.partition("=")
-        nonempty = expand(positive)
-        if (printed != "-" and (not nonempty or names in ("", "-"))) or not nonempty <= numbers:
+        # Groups `ids=names` are separated by ";" when IDs of one row print different names.
+        expected = {}
+        for group in ([] if printed == "-" else printed.split(";")):
+            positive, _, names = group.partition("=")
+            ids = expand(positive)
+            if not ids or names in ("", "-") or ids & expected.keys():
+                raise ValueError(f"{key}: invalid printed group")
+            expected.update(dict.fromkeys(ids, codes(names)))
+        if not expected.keys() <= numbers:
             raise ValueError(f"{key}: invalid printed group")
-        got = codes(names or "-")
+        got = set().union(*expected.values())
         for n in numbers:
-            if prints[n] != (got if n in nonempty else set()):
+            if prints[n] != expected.get(n, set()):
                 raise ValueError(f"{key}: trust print mismatch at {n}")
         text_only, context = codes(text), codes(contrast)
         if got & text_only or (got | text_only) & context:
@@ -173,7 +179,7 @@ def render(entries):
         fields = [key, ids, printed, text, contrast, scope]
         if printed == "-":
             fields[2] = "none"
-        cells = ["—" if x == "-" else x.replace(",", ", ") for x in fields[:-1]]
+        cells = ["—" if x == "-" else x.replace(",", ", ").replace(";", "; ") for x in fields[:-1]]
         output.append("| " + " | ".join([*cells, scope]) + " |")
     return "\n".join(output) + "\n"
 
@@ -194,7 +200,7 @@ def main(root=ROOT, argv=None):
         (root / EXPORT).write_text(result)
     elif (root / EXPORT).read_text() != result:
         raise ValueError(f"stale {EXPORT}, run {parser.prog} --write")
-    print("Source trust: 26 ledger rows, 195 signed clients, paper table current")
+    print("Source trust: 26 ledger rows, 201 signed clients, paper table current")
 
 
 if __name__ == "__main__":
