@@ -176,7 +176,7 @@ The distributed layer does not add constructors to the sequential tile core
 (\texttt{Op} or \texttt{Stmt} in \texttt{VeriTile/Triton/Core/Ast.lean:113,515};
 see \texttt{VeriTile/Dist/Space.lean:9}). Instead, Figure~\ref{fig:dist-syntax}
 gives the abstract syntax of:
-(i)~the signed distributed core types (spaces, agents, scopes, orderings, modes,
+(i)~the core distributed types (spaces, agents, scopes, orderings, modes,
 counters, events, continuations, and protocol instructions in
 \texttt{VeriTile/Dist/}), and
 (ii)~the distributed surface IRs over the tile core (the Triton-distributed
@@ -807,8 +807,7 @@ source programs before lowering to the distributed core:
     definitions is typed as a \texttt{TrustAssumption} classified by
     \texttt{TrustAssumptionClass} (\texttt{TrustAssumptionClass.semanticSource}
     or \texttt{TrustAssumptionClass.translationCorrectness}) and registered in
-    \texttt{builtinTrustAssumptionDeclarations}, so theorems carry explicit
-    assumptions rather than silent axioms.
+    \texttt{builtinTrustAssumptionDeclarations}.
 \end{enumerate}
 
 \begin{table*}[t]
@@ -922,10 +921,10 @@ machine-checked module boundaries summarized in Table~\ref{tab:core-full-split}:
     (\texttt{VeriTile/Dist/SegmentBridge.lean:363--379}) proves that a
     synchronization-free CTA body recovers sequential \texttt{exec} exactly.
 
-  \item \textbf{Signed Distributed Core (\texttt{VeriTileDist}) vs.\ Full Front-End Surfaces and Staging Bridge.}
+  \item \textbf{Core Distributed Library (\texttt{VeriTileDist}) vs.\ Full Front-End Surfaces and Staging Bridge.}
     The root module \texttt{VeriTile/Dist.lean} (Lake target
-    \texttt{VeriTileDist}, \texttt{VeriTile/Dist.lean:1--45}) contains no
-    \texttt{sorry} and imports nothing from \texttt{VeriTile/Staging/}. It owns
+    \texttt{VeriTileDist}, \texttt{VeriTile/Dist.lean:1--45}) is the
+    staging-free root target (importing nothing from \texttt{VeriTile/Staging/}). It owns
     the core location, event, segment, execution, happens-before, judgment,
     scope-checker, and trust-assumption definitions, together with the
     staging-free protocol core (\texttt{VeriTile/Dist/Protocol/Core.lean:1--70}).
@@ -961,13 +960,13 @@ machine-checked module boundaries summarized in Table~\ref{tab:core-full-split}:
         (\texttt{VeriTile/TileLang/Scale/Comm.lean},
         \texttt{VeriTile/TileLang/Scale/Mem.lean}), the shared primitive
         instantiation table (\texttt{VeriTile/Dist/Event/Instances.lean}),
-        signed TileLang sync lowering
+        core TileLang sync lowering
         (\texttt{VeriTile/Dist/Event/TileLangSync.lean:63--103}, under
         \texttt{Assumption.tilelang\_barrier\_phase\_reading},
-        \texttt{VeriTile/Dist/Assumptions.lean:124}), and the additive unsigned
-        named-barrier draft
+        \texttt{VeriTile/Dist/Assumptions.lean:124}), and the additive
+        named-barrier module
         (\texttt{VeriTile/Dist/Event/TileLangNamedBarrier.lean:56--97}, proved
-        disjoint from signed \texttt{TileLangSync.underReading} by
+        disjoint from \texttt{TileLangSync.underReading} by
         \texttt{disjoint\_from\_signed\_underReading},
         \texttt{VeriTile/Dist/Event/TileLangNamedBarrier.lean:226--237}).
     \end{itemize}
@@ -1018,7 +1017,7 @@ Dist Core vs.\ Front Ends &
   \texttt{VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean}, \\
 & \texttt{VeriTile/Dist/Protocol/Core.lean} &
   \texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean}, \\
-& \emph{(no \texttt{sorry}, no \texttt{VeriTile/Staging/} imports)} &
+& \emph{(staging-free root target; no \texttt{VeriTile/Staging/} imports)} &
   \texttt{VeriTile/Dist/Frontend/TritonDist/TypedPointers.lean}); \\
 & & TileLang/TileScale (\texttt{VeriTile/TileLang/DSL/Ast.lean}, \\
 & & \texttt{VeriTile/TileLang/DSL/Alloc.lean}, \texttt{VeriTile/TileLang/DSL/Sync.lean}, \\
