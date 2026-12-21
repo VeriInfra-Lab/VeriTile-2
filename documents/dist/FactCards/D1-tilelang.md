@@ -68,6 +68,8 @@ theorem triton_tilescale_all_to_all_equiv_bundle
   - `A8` `p2p_native_atomic_supported` ([`documents/dist/PrimitiveSources.md#L1649`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/dist/PrimitiveSources.md#L1649-L1649)), cited for cross-GPU `sys`-scope operations in [`bench/equiv/moe_all_to_all/REPORT.md#L35`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/equiv/moe_all_to_all/REPORT.md#L35-L35).
   - `A10` `deepep_v1_calls_read_by_main_rows` ([`documents/dist/PrimitiveSources.md#L1677`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/dist/PrimitiveSources.md#L1677-L1677)) is recorded as **not** covering these `71e71457` calls in [`bench/tilelang/moe/all_to_all_single_2d/REPORT.md#L16`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/all_to_all_single_2d/REPORT.md#L16-L16).
 
+- **`SourceTrust` `in_text_only` (`decision:`/`record:`/`model:`) for row `D1`** ([`documents/dist/SourceTrust.tsv#L24`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/e9b742563e778a60bbfc1fe6cd800d6155a0838d/documents/dist/SourceTrust.tsv#L24-L24)): `decision:D2`, `decision:D4`, `record:H`.
+
 ## 6. Limits rows
 
 From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits register:
@@ -75,7 +77,8 @@ From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits regis
 - **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — no proved multi-GPU row in TileLang or TileScale).
 - **D1-named rows in `#1`:** `DL-04`, `DL-09`, `DL-14`, `DL-16`, `DL-22` (`D1 two-call`), `DL-28`, `DL-30` (`D1–D6`), `DL-34`, `DL-46`, `DL-51` (`D1–D6`), `DL-59`, `DL-76` (ticket column names `D1 HostBounds`).
 - **All-rows / payload-rows in `#1`:** `DL-01`, `DL-06`, `DL-25`, `DL-27`, `DL-35`, `DL-36`, `DL-42`, `DL-43`, `DL-45`, `DL-52`, `DL-62`, `DL-65`.
-- **FP rows in `#1`:** no `FP-` row names `D1` or `TileScale ports` in its `Rows` column.
+- **Additional covering `DL-` rows in `#1`:** `DL-44` (counter/signal words unbounded), `DL-56` (all signed rows), `DL-58` (all findings (`D1` carries a model counterexample in `TargetLedger.md`)), `DL-72` (`bench/dist/moe/all_to_all_single_2d/Proofs/SourceBridge.lean` imports `VeriTile.Interp` / `FP.Structural`).
+- **FP rows in `#1`:** none — under the tier-A rule, no `FP-01`–`FP-21` row in [`#1`](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) names `D1` or its model file (floating-point payload boundaries are carried by `DL-36` and `DL-65`).
 
 ## 7. GPU status
 
