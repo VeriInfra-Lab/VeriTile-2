@@ -29,6 +29,39 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+class FixedCopies(unittest.TestCase):
+    def test_private_head_sources_and_lake(self):
+        from prepare_parallel_gate import prepare_check
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp, 'original')
+            root.mkdir()
+            def git(repo, *args):
+                return subprocess.check_output(['git', *args], cwd=repo)
+            git(root, 'init', '-q')
+            (root / 'A.lean').write_text('def a := true\n')
+            (root / '.gitignore').write_text('/.lake\n')
+            git(root, 'add', 'A.lean', '.gitignore')
+            git(root, '-c', 'user.name=gate', '-c', 'user.email=gate@example.invalid', 'commit', '-qm', 'fixture')
+            git(root, 'checkout', '-q', '--detach')
+            lake = Path(temp, 'cache')
+            lake.mkdir()
+            (lake / 'A.olean').write_bytes(b'original')
+            (root / '.lake').symlink_to(lake, target_is_directory=True)
+            a, b = Path(temp, 'a'), Path(temp, 'b')
+            for dest in (a, b):
+                prepare_check(root, dest)
+                self.assertEqual(git(dest, 'rev-parse', 'HEAD'), git(root, 'rev-parse', 'HEAD'))
+                self.assertEqual(git(dest, 'ls-tree', 'HEAD', 'A.lean'), git(root, 'ls-tree', 'HEAD', 'A.lean'))
+                self.assertEqual((dest / 'A.lean').stat().st_mtime_ns, (root / 'A.lean').stat().st_mtime_ns)
+                self.assertFalse((dest / '.lake').is_symlink())
+            (a / 'A.lean').write_text('def a := false\n')
+            (a / '.lake/A.olean').write_bytes(b'changed')
+            self.assertTrue(git(a, 'status', '--porcelain'))
+            for untouched in (root, b):
+                self.assertEqual(git(untouched, 'status', '--porcelain'), b'')
+                self.assertEqual((untouched / '.lake/A.olean').read_bytes(), b'original')
+
+
 class Tree(unittest.TestCase):
     """A build tree with one statement module and one module outside every closure."""
     def setUp(self):

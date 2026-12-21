@@ -94,6 +94,13 @@ class ReadOnlyPools(unittest.TestCase):
                       '  "scripts/check_test_sorry.py --test-file "*) exit 0 ;;',
                       '  "scripts/check_test_sorry.py /"*) ! grep -q SORRY-PROBE "$2"; exit ;;', 'esac',
                       f'echo "start ${{LEAN_NUM_THREADS:--}} {name} $*" >>"{trace}"']
+            if '--parallel-fixed' in args:
+                script += [
+                    'if [ "$1" = scripts/prepare_parallel_gate.py ] && [ "$VERITILE_PREPARE_FIXED" = 1 ]; then',
+                    '  for d in witnesses fork-tests; do mkdir "$VERITILE_REPLAY_WORKSPACE/$d" || exit 1; done',
+                    'fi',
+                    f'echo "$PWD {name} $*" >>"{temp}/locations"',
+                ]
             script += [f'[ "{name} $*" != "{command}" ] || {{ kill -KILL $PPID; sleep 10; }}' for command in kill]
             script += [f'[ "$1" = build ] || sleep {pause}', f'echo "end - {name} $*" >>"{trace}"']
             script += [f'[ "$1" != build ] || case " $* " in *" {target} "*) echo SORRY-PROBE ;; esac' for target in sorry_targets]
@@ -110,6 +117,7 @@ class ReadOnlyPools(unittest.TestCase):
         listed = subprocess.run([*gate, '--list'], cwd=ROOT, env=env, text=True, capture_output=True, check=True)
         result = subprocess.run([*gate, *args], cwd=ROOT, env=env, text=True, capture_output=True, timeout=300)
         reported = [line for line in result.stdout.splitlines() if line.startswith('exit ')]
+        self.locations = Path(temp, 'locations')
         return result, listed.stdout.splitlines(), reported, run_events(trace)
 
     def pools(self, commands):
@@ -158,6 +166,42 @@ class ReadOnlyPools(unittest.TestCase):
         threads = {command: value for kind, value, command in events if kind == 'start'}
         self.assertEqual({threads[command] for command in class_b}, {'3'})
         self.assertEqual({value for command, value in threads.items() if command not in class_b}, {'12'})
+
+    def test_fixed_overlap_keeps_isolation_budget_and_report_order(self):
+        result, commands, reported, events = self.gate(args=('--parallel-fixed',), jobs='6', pause='0.07')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout[-600:])
+        self.assertEqual(reported, [f'exit 0  {c}' for c in commands])
+        fingerprint = 'python3 scripts/check_frozen_statements.py'
+        witness = 'python3 scripts/check_frozen_witnesses.py'
+        fork = 'python3 scripts/test_fork_targets.py'
+        d2, = [c for c in commands if c.endswith('check_sources.py --elaboration')]
+        fixed = {fingerprint, witness, fork, d2}
+        starts = [cmd for kind, _, cmd in events if kind == 'start']
+        for c in fixed:
+            self.assertEqual(starts.count(c), 1, c)
+        self.assertEqual(self.overlap(events, fixed), (4, 6))
+        self.assertEqual({threads for kind, threads, c in events if kind == 'start' and c in fixed}, {'2'})
+        at = {(kind, cmd): i for i, (kind, _, cmd) in enumerate(events)}
+        self.assertLess(at['end', 'python3 scripts/prepare_parallel_gate.py'],
+                        min(at['start', c] for c in fixed))
+        self.assertLess(at['start', 'python3 scripts/check_fork_target.py VeriTileDist --replay'],
+                        max(at['end', c] for c in fixed))
+        dirs = {cmd: Path(path) for path, cmd in
+                (line.split(' ', 1) for line in self.locations.read_text().splitlines())}
+        self.assertEqual(dirs[fingerprint], ROOT)
+        self.assertEqual(dirs[d2], ROOT)
+        for cmd, name in ((fork, 'fork-tests'), (witness, 'witnesses')):
+            self.assertEqual(dirs[cmd].name, name)
+            self.assertEqual(dirs[cmd].parent.parent, self.locations.parent)
+            self.assertFalse(dirs[cmd].exists())
+
+    def test_fixed_failure_keeps_every_verdict(self):
+        for failed in ('python3 scripts/test_fork_targets.py', 'python3 scripts/prepare_parallel_gate.py'):
+            with self.subTest(failed=failed):
+                result, commands, reported, _ = self.gate(
+                    args=('--parallel-fixed',), fail=(failed,), pause='0', batch='16')
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(reported, [f'exit {7 if c == failed else 0}  {c}' for c in commands])
 
     def test_one_job_runs_every_command_in_order(self):
         result, commands, reported, events = self.gate(jobs='1', pause='0')

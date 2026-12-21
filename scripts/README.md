@@ -336,6 +336,23 @@ reduces overlap but preserves the same verdicts.
 Commands are reported in the same order in both modes. The source-mutating
 negative fork-target probes run exclusively after that section.
 
+### Fixed-check experiment (#2526)
+
+Use `scripts/local_gate.sh --parallel-fixed` to compare the candidate with the
+unchanged default on the same commit. The option has no effect with
+`--no-lean` or `VERITILE_GATE_JOBS=1`. After signed-root preparation, the
+fingerprint and D2 elaboration checks use the prepared checkout. The witness
+build and the fork probes each get a private checkout of HEAD with a copy of
+`.lake` under the gate's temporary replay directory (`witnesses/` and
+`fork-tests/`). Budget for both copies in addition to the comparator snapshot.
+Only Git objects are shared. Each private tree is checked for leftover changes
+before the gate removes its temporary directory.
+
+The four commands enter the existing pool first, subject to its job bound
+and per-reader Lean thread share. Their exit lines stay in manifest order.
+A preparation failure fails the gate and retains the original schedule for
+the remaining checks. The default awaits the paired gate comparisons.
+
 ### Read-only pools (#1456)
 
 The full gate also runs two pools under the same `VERITILE_GATE_JOBS` bound.
