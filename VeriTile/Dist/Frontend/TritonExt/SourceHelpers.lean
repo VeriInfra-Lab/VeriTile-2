@@ -1,12 +1,15 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/allgather_group_gemm.py:534-541; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_ar.py:47-57; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:124-134; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:78-79; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:53-57; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:35-39
 -- Licence: MIT
 -- Changes: transcribed to Lean; instantiate the pinned scalar and tuple results at their lexical call sites
-import VeriTile.Dist.Frontend.TritonExt.SignedSum
 import VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Triton.DSL.StatementJitFunctions
 import VeriTile.Dist.Frontend.TritonExt.WarpPrefix
 import VeriTile.Dist.Frontend.TritonDist.RawPython
+
+/-! Import `VeriTile.Dist.Frontend.TritonExt.SignedSum` as well for signed split
+reductions and `get_element_at`. Lane and procedure expansion use only the
+common helpers, so changes to signed scans do not invalidate their callers. -/
 
 namespace VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 open Lean Elab Term Meta
@@ -213,7 +216,7 @@ def signatureNames (signature : Syntax) : TermElabM (List Name × List Name) := 
 
 open private bindings dtypeValue from VeriTile.Triton.DSL.CallSignature in
 open private resolveDirectTypes from VeriTile.Dist.Frontend.TritonExt.PointerElementAlias in
-@[term_elab sourceHelpers] def elaborateHelpers : TermElab := fun wrapper expected => do
+def elaborateWith (prepare : Syntax → Syntax → TermElabM Syntax) : TermElab := fun wrapper expected => do
   let caller := wrapper[2]
   let raw := caller.getArgs.back!
   let mut constants := []
@@ -236,12 +239,7 @@ open private resolveDirectTypes from VeriTile.Dist.Frontend.TritonExt.PointerEle
     | .error e => throwErrorAt raw "{e}"
   let parsed ← if caller.isOfKind ``CallSignature.withCall &&
       (source.contains "get_element_at" || source.contains "tl.cumsum" || source.contains "tl.sum" || source.contains "tl.cdiv") then do
-    let (next, _) ← SignedSum.prepare caller[1] parsed fun arg => do
-      let some (name, args) := call? arg | return none
-      unless name == `get_element_at do return none
-      let bindings ← bindActuals ["tensor", "idx"] args
-      return (Prod.mk <$> bindings.lookup "tensor" <*> bindings.lookup "idx")
-    pure next
+    prepare caller[1] parsed
   else pure parsed
   -- A standalone scan reaches this pass before pointer dtype resolution.
   -- Use the same checked ABI lookup as the nested procedure before matching
@@ -258,6 +256,7 @@ open private resolveDirectTypes from VeriTile.Dist.Frontend.TritonExt.PointerEle
   let repl := Syntax.atom raw.getHeadInfo ("{\n" ++ text ++ "\n}")
   elabTerm (caller.setArgs (caller.getArgs.set! (caller.getArgs.size - 1) repl)) expected
 
-@[term_elab VeriTile.Triton.DSL.CallSignature.withCall] def elaborateSigned : TermElab := SignedSum.elaborate
+@[term_elab sourceHelpers] def elaborateHelpers : TermElab :=
+  elaborateWith fun _ parsed => pure parsed
 
 end VeriTile.Dist.Frontend.TritonExt.SourceHelpers
