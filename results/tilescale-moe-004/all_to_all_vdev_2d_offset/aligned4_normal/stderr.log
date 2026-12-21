@@ -1,0 +1,538 @@
+== repeat 0 ==
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-004/harness.py", line 693, in _run_vdev
+    raw_k = mod.all_to_all_vdev_2d_offset_kernel(
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 619, in __call__
+    kernel = self.compile(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 510, in compile
+    kernel_result = compile(
+                    ^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 126, in compile
+    return _cached_compile(
+           ^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 156, in _cached_compile
+    return cached(
+           ^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/cache/__init__.py", line 115, in cached
+    return cache.cached(
+           ^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/cache/kernel_cache.py", line 377, in cached
+    kernel = JITKernel(
+             ^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 137, in __init__
+    adapter = self._compile_and_create_adapter(func, out_idx)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 253, in _compile_and_create_adapter
+    artifact = tilelang.lower(
+               ^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/engine/lower.py", line 332, in lower
+    codegen_mod = device_codegen(device_mod, target) if enable_device_compile else device_codegen_without_compile(device_mod, target)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/engine/lower.py", line 237, in device_codegen
+    device_mod = tvm.ffi.get_global_func(global_func)(device_mod, target)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "python/tvm_ffi/cython/function.pxi", line 968, in tvm_ffi.core.Function.__call__
+  File "<unknown>", line 0, in tvm::codegen::BuildTileLangCUDA(tvm::IRModule, tvm::Target)
+  File "<unknown>", line 0, in TVMFFIPyCallback(void*, TVMFFIAny const*, int, TVMFFIAny*)
+  File "<unknown>", line 0, in TVMFFICyErrorSetRaisedFromPyError(_object*)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/engine/lower.py", line 148, in tilelang_callback_cuda_compile
+    ptx = nvcc.compile_cuda(
+    
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/contrib/nvcc.py", line 144, in compile_cuda
+    raise RuntimeError(msg)
+    
+RuntimeError: #if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER < 1940
+#define _tl_orig_alignas alignas
+#define alignas(N) _tl_orig_alignas((N) <= 64 ? (N) : 64)
+#include <cuda.h>
+#undef alignas
+#define alignas _tl_orig_alignas
+#endif
+#include <tl_templates/cuda/gemm.h>
+#include <tl_templates/cuda/copy.h>
+#include <tl_templates/cuda/reduce.h>
+#include <tl_templates/cuda/scan.h>
+#include <tl_templates/cuda/ldsm.h>
+#include <tl_templates/cuda/threadblock_swizzle.h>
+#include <tl_templates/cuda/debug.h>
+#include <tl_templates/cuda/distributed/distributed.h>
+#include <tl_templates/cuda/distributed/sync.h>
+#include <tl_templates/cuda/distributed/atomic.h>
+#include <tl_templates/cuda/distributed/ldst.h>
+#include <tl_templates/cuda/distributed/copy.h>
+#ifdef ENABLE_BF16
+#include <tl_templates/cuda/cuda_bf16_fallbacks.cuh>
+#endif
+
+extern "C" __global__ void main_kernel(int* __restrict__ comp_flags, int* __restrict__ grid_barrier, int* __restrict__ in_offsets, const int* __restrict__ in_splits, int* __restrict__ local_split_offset, int* __restrict__ meta_flags, int* __restrict__ out_splits, bfloat16_t* __restrict__ recv_data, bfloat16_t* __restrict__ send_data, int* __restrict__ source_offset);
+extern "C" __global__ void __launch_bounds__(128, 1) main_kernel(int* __restrict__ comp_flags, int* __restrict__ grid_barrier, int* __restrict__ in_offsets, const int* __restrict__ in_splits, int* __restrict__ local_split_offset, int* __restrict__ meta_flags, int* __restrict__ out_splits, bfloat16_t* __restrict__ recv_data, bfloat16_t* __restrict__ send_data, int* __restrict__ source_offset) {
+  int running = 0;
+  int acc = 0;
+  int rr_shift = tl::get_rank();
+  int num_ranks = tl::get_num_ranks();
+  if (((int)blockIdx.x) == 0) {
+    if (((int)threadIdx.x) == 0) {
+      running = 0;
+      for (int k = 0; k < 4; ++k) {
+        in_offsets[k] = running;
+        running = (running + in_splits[k]);
+      }
+    }
+    __syncthreads();
+    if (((int)threadIdx.x) < 4) {
+      int rmod = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+      if (0 <= ((((0 <= num_ranks) && (0 <= rmod)) || ((num_ranks < 0) && (rmod <= 0))) ? rmod : (rmod + num_ranks))) {
+        int rmod_1 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+        if (((((0 <= num_ranks) && (0 <= rmod_1)) || ((num_ranks < 0) && (rmod_1 <= 0))) ? rmod_1 : (rmod_1 + num_ranks)) < 2) {
+          if (0 <= (((((int)threadIdx.x) & 1) * num_ranks) + rr_shift)) {
+            if ((((((int)threadIdx.x) & 1) * num_ranks) + rr_shift) < 4) {
+              int rmod_2 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              int rmod_3 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              int rmod_4 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              tl::st<Semantic::WEAK, Scope::GPU, false>((tl::get_remote_base_ptr(((((0 <= num_ranks) && (0 <= rmod_2)) || ((num_ranks < 0) && (rmod_2 <= 0))) ? rmod_2 : (rmod_2 + num_ranks))) + (tl::get_uintptr_t((&(out_splits[(((((int)threadIdx.x) & 1) * num_ranks) + rr_shift)]))) - tl::get_remote_base_ptr(tl::get_rank()))), in_splits[((((((0 <= num_ranks) && (0 <= rmod_4)) || ((num_ranks < 0) && (rmod_4 <= 0))) ? rmod_4 : (rmod_4 + num_ranks)) * 2) + (((int)threadIdx.x) & 1))]);
+              int rmod_5 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              int rmod_6 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              int rmod_7 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              tl::st<Semantic::WEAK, Scope::GPU, false>((tl::get_remote_base_ptr(((((0 <= num_ranks) && (0 <= rmod_5)) || ((num_ranks < 0) && (rmod_5 <= 0))) ? rmod_5 : (rmod_5 + num_ranks))) + (tl::get_uintptr_t((&(source_offset[(((((int)threadIdx.x) & 1) * num_ranks) + rr_shift)]))) - tl::get_remote_base_ptr(tl::get_rank()))), in_offsets[((((((0 <= num_ranks) && (0 <= rmod_7)) || ((num_ranks < 0) && (rmod_7 <= 0))) ? rmod_7 : (rmod_7 + num_ranks)) * 2) + (((int)threadIdx.x) & 1))]);
+            }
+          }
+        }
+      }
+    }
+    __syncthreads();
+    if (0 <= rr_shift) {
+      for (int peer = 0; peer < 2; ++peer) {
+        if (((int)threadIdx.x) == peer) {
+          if (rr_shift < 2) {
+            tl::st<Semantic::RELEASE, Scope::SYS, false>((tl::get_remote_base_ptr(peer) + (tl::get_uintptr_t((&(meta_flags[rr_shift]))) - tl::get_remote_base_ptr(tl::get_rank()))), 1);
+          }
+        }
+      }
+    }
+    for (int peer_1 = 0; peer_1 < 2; ++peer_1) {
+      if (((int)threadIdx.x) == peer_1) {
+        tl::wait_eq<tl::WaitScope::kSys, tl::WaitSemantics::kAcquire, int32_t>((&(meta_flags[peer_1])), 1);
+      }
+    }
+    __syncthreads();
+    if (((int)threadIdx.x) == 0) {
+      acc = 0;
+      for (int row_idx = 0; row_idx < 2; ++row_idx) {
+        for (int col_idx = 0; col_idx < 2; ++col_idx) {
+          local_split_offset[((row_idx * 2) + col_idx)] = acc;
+          acc = (acc + out_splits[((row_idx * 2) + col_idx)]);
+        }
+        int aligned_end = (((acc + 3) >> 2) * 4);
+        acc = max(aligned_end, 4);
+      }
+    }
+    __syncthreads();
+  }
+  __syncthreads();
+  if (((int)threadIdx.x) == 0) {
+    tl::ptx_atom_add_release_gpu((&(grid_barrier[0])), 1);
+    tl::wait_eq<tl::WaitScope::kGpu, tl::WaitSemantics::kAcquire, int32_t>((&(grid_barrier[0])), 2);
+  }
+  __syncthreads();
+  for (int step = 0; step < 2; ++step) {
+    int split_cnt = out_splits[((((step * 2) + ((int)blockIdx.x)) + (rr_shift & 3)) & 3)];
+    int src_row = source_offset[((((step * 2) + ((int)blockIdx.x)) + (rr_shift & 3)) & 3)];
+    int dst_row = local_split_offset[((((step * 2) + ((int)blockIdx.x)) + (rr_shift & 3)) & 3)];
+    if (0 < split_cnt) {
+      for (int j = 0; j < split_cnt; ++j) {
+        if (0 <= (src_row + j)) {
+          if ((src_row + j) < 16) {
+            if (0 <= (dst_row + j)) {
+              if ((dst_row + j) < 16) {
+                tl::cp_block<64>((&(recv_data[((((int64_t)dst_row) * (int64_t)64) + (((int64_t)j) * (int64_t)64))])), (tl::get_remote_base_ptr(((((int)blockIdx.x) + rr_shift) & 1)) + (tl::get_uintptr_t((&(send_data[((((int64_t)src_row) * (int64_t)64) + (((int64_t)j) * (int64_t)64))]))) - tl::get_remote_base_ptr(tl::get_rank()))));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  __syncthreads();
+  if (((int)threadIdx.x) == 0) {
+    tl::ptx_atom_add_release_gpu((&(grid_barrier[1])), 1);
+    tl::wait_eq<tl::WaitScope::kGpu, tl::WaitSemantics::kAcquire, int32_t>((&(grid_barrier[1])), 2);
+  }
+  __syncthreads();
+  if (((int)threadIdx.x) == 0) {
+    for (int step_1 = 0; step_1 < 2; ++step_1) {
+      source_offset[((((step_1 * 2) + ((int)blockIdx.x)) + (rr_shift & 3)) & 3)] = local_split_offset[((((step_1 * 2) + ((int)blockIdx.x)) + (rr_shift & 3)) & 3)];
+    }
+  }
+  __syncthreads();
+  if (((int)blockIdx.x) == 0) {
+    if (0 <= rr_shift) {
+      for (int peer_2 = 0; peer_2 < 2; ++peer_2) {
+        if (((int)threadIdx.x) == peer_2) {
+          if (rr_shift < 2) {
+            tl::st<Semantic::RELEASE, Scope::SYS, false>((tl::get_remote_base_ptr(peer_2) + (tl::get_uintptr_t((&(comp_flags[rr_shift]))) - tl::get_remote_base_ptr(tl::get_rank()))), 1);
+          }
+        }
+      }
+    }
+    for (int peer_3 = 0; peer_3 < 2; ++peer_3) {
+      if (((int)threadIdx.x) == peer_3) {
+        tl::wait_eq<tl::WaitScope::kSys, tl::WaitSemantics::kAcquire, int32_t>((&(comp_flags[peer_3])), 1);
+      }
+    }
+    __syncthreads();
+  }
+}
+
+
+Compilation error:
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(666): warning #20012-D: __device__ annotation is ignored on a function("float_e4m3_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                             ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(666): warning #20012-D: __host__ annotation is ignored on a function("float_e4m3_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                                                     ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(680): warning #20012-D: __device__ annotation is ignored on a function("float_e5m2_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(680): warning #20012-D: __host__ annotation is ignored on a function("float_e5m2_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                                                     ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(694): warning #20012-D: __device__ annotation is ignored on a function("tfloat32_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(694): warning #20012-D: __host__ annotation is ignored on a function("tfloat32_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                                                     ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp55ha_8d4/tvm_kernels.cu(47): warning #177-D: variable "rmod_3" was declared but never referenced
+                int rmod_3 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+                    ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp55ha_8d4/tvm_kernels.cu(51): warning #177-D: variable "rmod_6" was declared but never referenced
+                int rmod_6 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+                    ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp55ha_8d4/tvm_kernels.cu(90): error: argument of type "int *" is incompatible with parameter of type "const uint32_t *"
+      tl::ptx_atom_add_release_gpu((&(grid_barrier[0])), 1);
+                                   ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp55ha_8d4/tvm_kernels.cu(114): error: argument of type "int *" is incompatible with parameter of type "const uint32_t *"
+      tl::ptx_atom_add_release_gpu((&(grid_barrier[1])), 1);
+                                   ^
+
+2 errors detected in the compilation of "/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp55ha_8d4/tvm_kernels.cu".
+
+Command: /usr/local/cuda-12.6/bin/nvcc --cubin -O3 -lineinfo -arch=sm_90a -std=c++20 -I/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src -I/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/cutlass/include -o /data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp55ha_8d4/tvm_kernels.cubin /data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp55ha_8d4/tvm_kernels.cu
+
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/dist.py", line 404, in rank_body
+    run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-004/harness.py", line 768, in run
+    _run_vdev(rank, ranks, inputs, outputs, launch, torch, dist, tilelang_mod, group, topology)
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-004/harness.py", line 706, in _run_vdev
+    raise TileScaleMoECompileError('all_to_all_vdev_2d_offset factory failed') from exc
+gpurun_entry_harness.TileScaleMoECompileError: all_to_all_vdev_2d_offset factory failed
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-004/harness.py", line 693, in _run_vdev
+    raw_k = mod.all_to_all_vdev_2d_offset_kernel(
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 619, in __call__
+    kernel = self.compile(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 510, in compile
+    kernel_result = compile(
+                    ^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 126, in compile
+    return _cached_compile(
+           ^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 156, in _cached_compile
+    return cached(
+           ^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/cache/__init__.py", line 115, in cached
+    return cache.cached(
+           ^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/cache/kernel_cache.py", line 377, in cached
+    kernel = JITKernel(
+             ^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 137, in __init__
+    adapter = self._compile_and_create_adapter(func, out_idx)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 253, in _compile_and_create_adapter
+    artifact = tilelang.lower(
+               ^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/engine/lower.py", line 332, in lower
+    codegen_mod = device_codegen(device_mod, target) if enable_device_compile else device_codegen_without_compile(device_mod, target)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/engine/lower.py", line 237, in device_codegen
+    device_mod = tvm.ffi.get_global_func(global_func)(device_mod, target)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "python/tvm_ffi/cython/function.pxi", line 968, in tvm_ffi.core.Function.__call__
+  File "<unknown>", line 0, in tvm::codegen::BuildTileLangCUDA(tvm::IRModule, tvm::Target)
+  File "<unknown>", line 0, in TVMFFIPyCallback(void*, TVMFFIAny const*, int, TVMFFIAny*)
+  File "<unknown>", line 0, in TVMFFICyErrorSetRaisedFromPyError(_object*)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/engine/lower.py", line 148, in tilelang_callback_cuda_compile
+    ptx = nvcc.compile_cuda(
+    
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/contrib/nvcc.py", line 144, in compile_cuda
+    raise RuntimeError(msg)
+    
+RuntimeError: #if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER < 1940
+#define _tl_orig_alignas alignas
+#define alignas(N) _tl_orig_alignas((N) <= 64 ? (N) : 64)
+#include <cuda.h>
+#undef alignas
+#define alignas _tl_orig_alignas
+#endif
+#include <tl_templates/cuda/gemm.h>
+#include <tl_templates/cuda/copy.h>
+#include <tl_templates/cuda/reduce.h>
+#include <tl_templates/cuda/scan.h>
+#include <tl_templates/cuda/ldsm.h>
+#include <tl_templates/cuda/threadblock_swizzle.h>
+#include <tl_templates/cuda/debug.h>
+#include <tl_templates/cuda/distributed/distributed.h>
+#include <tl_templates/cuda/distributed/sync.h>
+#include <tl_templates/cuda/distributed/atomic.h>
+#include <tl_templates/cuda/distributed/ldst.h>
+#include <tl_templates/cuda/distributed/copy.h>
+#ifdef ENABLE_BF16
+#include <tl_templates/cuda/cuda_bf16_fallbacks.cuh>
+#endif
+
+extern "C" __global__ void main_kernel(int* __restrict__ comp_flags, int* __restrict__ grid_barrier, int* __restrict__ in_offsets, const int* __restrict__ in_splits, int* __restrict__ local_split_offset, int* __restrict__ meta_flags, int* __restrict__ out_splits, bfloat16_t* __restrict__ recv_data, bfloat16_t* __restrict__ send_data, int* __restrict__ source_offset);
+extern "C" __global__ void __launch_bounds__(128, 1) main_kernel(int* __restrict__ comp_flags, int* __restrict__ grid_barrier, int* __restrict__ in_offsets, const int* __restrict__ in_splits, int* __restrict__ local_split_offset, int* __restrict__ meta_flags, int* __restrict__ out_splits, bfloat16_t* __restrict__ recv_data, bfloat16_t* __restrict__ send_data, int* __restrict__ source_offset) {
+  int running = 0;
+  int acc = 0;
+  int rr_shift = tl::get_rank();
+  int num_ranks = tl::get_num_ranks();
+  if (((int)blockIdx.x) == 0) {
+    if (((int)threadIdx.x) == 0) {
+      running = 0;
+      for (int k = 0; k < 4; ++k) {
+        in_offsets[k] = running;
+        running = (running + in_splits[k]);
+      }
+    }
+    __syncthreads();
+    if (((int)threadIdx.x) < 4) {
+      int rmod = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+      if (0 <= ((((0 <= num_ranks) && (0 <= rmod)) || ((num_ranks < 0) && (rmod <= 0))) ? rmod : (rmod + num_ranks))) {
+        int rmod_1 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+        if (((((0 <= num_ranks) && (0 <= rmod_1)) || ((num_ranks < 0) && (rmod_1 <= 0))) ? rmod_1 : (rmod_1 + num_ranks)) < 2) {
+          if (0 <= (((((int)threadIdx.x) & 1) * num_ranks) + rr_shift)) {
+            if ((((((int)threadIdx.x) & 1) * num_ranks) + rr_shift) < 4) {
+              int rmod_2 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              int rmod_3 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              int rmod_4 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              tl::st<Semantic::WEAK, Scope::GPU, false>((tl::get_remote_base_ptr(((((0 <= num_ranks) && (0 <= rmod_2)) || ((num_ranks < 0) && (rmod_2 <= 0))) ? rmod_2 : (rmod_2 + num_ranks))) + (tl::get_uintptr_t((&(out_splits[(((((int)threadIdx.x) & 1) * num_ranks) + rr_shift)]))) - tl::get_remote_base_ptr(tl::get_rank()))), in_splits[((((((0 <= num_ranks) && (0 <= rmod_4)) || ((num_ranks < 0) && (rmod_4 <= 0))) ? rmod_4 : (rmod_4 + num_ranks)) * 2) + (((int)threadIdx.x) & 1))]);
+              int rmod_5 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              int rmod_6 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              int rmod_7 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+              tl::st<Semantic::WEAK, Scope::GPU, false>((tl::get_remote_base_ptr(((((0 <= num_ranks) && (0 <= rmod_5)) || ((num_ranks < 0) && (rmod_5 <= 0))) ? rmod_5 : (rmod_5 + num_ranks))) + (tl::get_uintptr_t((&(source_offset[(((((int)threadIdx.x) & 1) * num_ranks) + rr_shift)]))) - tl::get_remote_base_ptr(tl::get_rank()))), in_offsets[((((((0 <= num_ranks) && (0 <= rmod_7)) || ((num_ranks < 0) && (rmod_7 <= 0))) ? rmod_7 : (rmod_7 + num_ranks)) * 2) + (((int)threadIdx.x) & 1))]);
+            }
+          }
+        }
+      }
+    }
+    __syncthreads();
+    if (0 <= rr_shift) {
+      for (int peer = 0; peer < 2; ++peer) {
+        if (((int)threadIdx.x) == peer) {
+          if (rr_shift < 2) {
+            tl::st<Semantic::RELEASE, Scope::SYS, false>((tl::get_remote_base_ptr(peer) + (tl::get_uintptr_t((&(meta_flags[rr_shift]))) - tl::get_remote_base_ptr(tl::get_rank()))), 1);
+          }
+        }
+      }
+    }
+    for (int peer_1 = 0; peer_1 < 2; ++peer_1) {
+      if (((int)threadIdx.x) == peer_1) {
+        tl::wait_eq<tl::WaitScope::kSys, tl::WaitSemantics::kAcquire, int32_t>((&(meta_flags[peer_1])), 1);
+      }
+    }
+    __syncthreads();
+    if (((int)threadIdx.x) == 0) {
+      acc = 0;
+      for (int row_idx = 0; row_idx < 2; ++row_idx) {
+        for (int col_idx = 0; col_idx < 2; ++col_idx) {
+          local_split_offset[((row_idx * 2) + col_idx)] = acc;
+          acc = (acc + out_splits[((row_idx * 2) + col_idx)]);
+        }
+        int aligned_end = (((acc + 3) >> 2) * 4);
+        acc = max(aligned_end, 4);
+      }
+    }
+    __syncthreads();
+  }
+  __syncthreads();
+  if (((int)threadIdx.x) == 0) {
+    tl::ptx_atom_add_release_gpu((&(grid_barrier[0])), 1);
+    tl::wait_eq<tl::WaitScope::kGpu, tl::WaitSemantics::kAcquire, int32_t>((&(grid_barrier[0])), 2);
+  }
+  __syncthreads();
+  for (int step = 0; step < 2; ++step) {
+    int split_cnt = out_splits[((((step * 2) + ((int)blockIdx.x)) + (rr_shift & 3)) & 3)];
+    int src_row = source_offset[((((step * 2) + ((int)blockIdx.x)) + (rr_shift & 3)) & 3)];
+    int dst_row = local_split_offset[((((step * 2) + ((int)blockIdx.x)) + (rr_shift & 3)) & 3)];
+    if (0 < split_cnt) {
+      for (int j = 0; j < split_cnt; ++j) {
+        if (0 <= (src_row + j)) {
+          if ((src_row + j) < 16) {
+            if (0 <= (dst_row + j)) {
+              if ((dst_row + j) < 16) {
+                tl::cp_block<64>((&(recv_data[((((int64_t)dst_row) * (int64_t)64) + (((int64_t)j) * (int64_t)64))])), (tl::get_remote_base_ptr(((((int)blockIdx.x) + rr_shift) & 1)) + (tl::get_uintptr_t((&(send_data[((((int64_t)src_row) * (int64_t)64) + (((int64_t)j) * (int64_t)64))]))) - tl::get_remote_base_ptr(tl::get_rank()))));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  __syncthreads();
+  if (((int)threadIdx.x) == 0) {
+    tl::ptx_atom_add_release_gpu((&(grid_barrier[1])), 1);
+    tl::wait_eq<tl::WaitScope::kGpu, tl::WaitSemantics::kAcquire, int32_t>((&(grid_barrier[1])), 2);
+  }
+  __syncthreads();
+  if (((int)threadIdx.x) == 0) {
+    for (int step_1 = 0; step_1 < 2; ++step_1) {
+      source_offset[((((step_1 * 2) + ((int)blockIdx.x)) + (rr_shift & 3)) & 3)] = local_split_offset[((((step_1 * 2) + ((int)blockIdx.x)) + (rr_shift & 3)) & 3)];
+    }
+  }
+  __syncthreads();
+  if (((int)blockIdx.x) == 0) {
+    if (0 <= rr_shift) {
+      for (int peer_2 = 0; peer_2 < 2; ++peer_2) {
+        if (((int)threadIdx.x) == peer_2) {
+          if (rr_shift < 2) {
+            tl::st<Semantic::RELEASE, Scope::SYS, false>((tl::get_remote_base_ptr(peer_2) + (tl::get_uintptr_t((&(comp_flags[rr_shift]))) - tl::get_remote_base_ptr(tl::get_rank()))), 1);
+          }
+        }
+      }
+    }
+    for (int peer_3 = 0; peer_3 < 2; ++peer_3) {
+      if (((int)threadIdx.x) == peer_3) {
+        tl::wait_eq<tl::WaitScope::kSys, tl::WaitSemantics::kAcquire, int32_t>((&(comp_flags[peer_3])), 1);
+      }
+    }
+    __syncthreads();
+  }
+}
+
+
+Compilation error:
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(666): warning #20012-D: __device__ annotation is ignored on a function("float_e4m3_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                             ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(666): warning #20012-D: __host__ annotation is ignored on a function("float_e4m3_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                                                     ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(680): warning #20012-D: __device__ annotation is ignored on a function("float_e5m2_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(680): warning #20012-D: __host__ annotation is ignored on a function("float_e5m2_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                                                     ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(694): warning #20012-D: __device__ annotation is ignored on a function("tfloat32_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                             ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/./instruction/../common.h(694): warning #20012-D: __host__ annotation is ignored on a function("tfloat32_t") that is explicitly defaulted on its first declaration
+    __inline__ __attribute__((always_inline)) __attribute__((device)) __attribute__((host))
+                                                                                     ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp2lwg1cwp/tvm_kernels.cu(47): warning #177-D: variable "rmod_3" was declared but never referenced
+                int rmod_3 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+                    ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp2lwg1cwp/tvm_kernels.cu(51): warning #177-D: variable "rmod_6" was declared but never referenced
+                int rmod_6 = (((((int)threadIdx.x) >> 1) + rr_shift) % num_ranks);
+                    ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp2lwg1cwp/tvm_kernels.cu(90): error: argument of type "int *" is incompatible with parameter of type "const uint32_t *"
+      tl::ptx_atom_add_release_gpu((&(grid_barrier[0])), 1);
+                                   ^
+
+/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp2lwg1cwp/tvm_kernels.cu(114): error: argument of type "int *" is incompatible with parameter of type "const uint32_t *"
+      tl::ptx_atom_add_release_gpu((&(grid_barrier[1])), 1);
+                                   ^
+
+2 errors detected in the compilation of "/data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp2lwg1cwp/tvm_kernels.cu".
+
+Command: /usr/local/cuda-12.6/bin/nvcc --cubin -O3 -lineinfo -arch=sm_90a -std=c++20 -I/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/../src -I/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/cutlass/include -o /data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp2lwg1cwp/tvm_kernels.cubin /data0/<user>/workspace/.local/veritile/gpu-node/tmp/tmp2lwg1cwp/tvm_kernels.cu
+
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/dist.py", line 404, in rank_body
+    run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-004/harness.py", line 768, in run
+    _run_vdev(rank, ranks, inputs, outputs, launch, torch, dist, tilelang_mod, group, topology)
+  File "<repo>/experiments/interp_gpu/batches/tilescale-moe-004/harness.py", line 706, in _run_vdev
+    raise TileScaleMoECompileError('all_to_all_vdev_2d_offset factory failed') from exc
+gpurun_entry_harness.TileScaleMoECompileError: all_to_all_vdev_2d_offset factory failed
+W1221 12:40:13.800000 3884771 torch/distributed/elastic/multiprocessing/api.py:908] Sending process 3884963 closing signal SIGTERM
+E1221 12:40:13.864000 3884771 torch/distributed/elastic/multiprocessing/api.py:882] failed (exitcode: 3) local_rank: 0 (pid: 3884962) of binary: /data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/bin/python
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 940, in <module>
+    main()
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 357, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 936, in main
+    run(args)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 927, in run
+    elastic_launch(
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 156, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 293, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+gpurun FAILED
+------------------------------------------------------------
+Failures:
+  <NO_OTHER_FAILURES>
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-21_12:40:13
+  host      : <host>
+  rank      : 0 (local_rank: 0)
+  exitcode  : 3 (pid: 3884962)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================
