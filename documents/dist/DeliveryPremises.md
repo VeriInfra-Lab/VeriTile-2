@@ -90,6 +90,14 @@ signal's `counter` read and an NBI source read at delivery, which the move can c
 
 **Claim boundary (DL-42, [#275](https://github.com/VeriInfra-Lab/VeriTile-2/issues/275), [#276](https://github.com/VeriInfra-Lab/VeriTile-2/issues/276)).** Even where `CanCompleteFromEveryPrefix` is proved, it establishes only that every reachable finite prefix admits a completing continuation in the event model with abstracted spin loops (A3), and proves no scheduler fairness, no termination of every schedule, and no execution-time bound.
 
+For non-monotone waits, the [reset client](../../tests/lean/Dist/Deadlock.lean)
+covers the three-stage RingQueue instance only. Its consumer reuses slot zero
+for items 0, 3, 6 and 9. In every reachable state with no enabled agent or
+delivery, `wrapTerminal` proves completion and reads back the four successful
+acquire-wait thresholds `0, 1, 0, 1` from the history. `wrapTerminal_reached`
+exhibits such a state with output 19 for item nine. This result assumes no
+scheduler or hardware forward progress and makes no physical termination claim.
+
 An agent with a cursor reaches only live spaces (`Config.live_of_accessible`): whatever
 an actor inside it may access is live, so the accesses that `step.segment` and
 `step.fire` check need no liveness premise (#799).
