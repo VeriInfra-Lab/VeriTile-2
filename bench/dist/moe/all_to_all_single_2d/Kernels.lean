@@ -5,6 +5,7 @@ import VeriTile.Meta.StatementAudit
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+import VeriTile.Dist.Frontend.TritonExt.SignedSum
 import VeriTile.Dist.Frontend.TritonExt.Range
 
 /-! Typed launch signatures and elaborable Lean quotations for MoE D1

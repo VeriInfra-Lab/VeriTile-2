@@ -1,6 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:35-39,98-112
 -- Licence: MIT
 -- Changes: transcribed to Lean; lower the signed split operations and receive-copy arithmetic with typed core operations
+import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 import VeriTile.Triton.DSL.StatementJitFunctions
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
 
@@ -576,3 +577,19 @@ def elaborate : TermElab := fun stx expected => do
   elabTerm (stx.setArgs (stx.getArgs.set! (stx.getArgs.size - 1) repl)) expected
 
 end VeriTile.Dist.Frontend.TritonExt.SignedSum
+
+namespace VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+open Lean Elab Term
+open private call? bindActuals from VeriTile.Dist.Frontend.TritonExt.SourceHelpers in
+@[term_elab sourceHelpers] def elaborateSignedHelpers : TermElab :=
+  elaborateWith fun signature parsed => do
+    let (next, _) ← SignedSum.prepare signature parsed fun arg => do
+      let some (name, args) := call? arg | return none
+      unless name == `get_element_at do return none
+      let bindings ← bindActuals ["tensor", "idx"] args
+      return (Prod.mk <$> bindings.lookup "tensor" <*> bindings.lookup "idx")
+    pure next
+
+@[term_elab VeriTile.Triton.DSL.CallSignature.withCall] def elaborateSigned : TermElab := SignedSum.elaborate
+
+end VeriTile.Dist.Frontend.TritonExt.SourceHelpers
