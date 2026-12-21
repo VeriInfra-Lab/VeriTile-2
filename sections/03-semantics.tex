@@ -1,0 +1,1099 @@
+% ============================================================================
+% DRAFT --- Material draft only for Issue #270 ([W.3] Operational semantics
+% and happens-before).
+% Scope: definitions, notation table, in-segment S3 bridge, global
+% configuration transition rules, and happens-before / race rules.
+% Every rule and definition cites its Lean source in VeriTile/Dist/
+% (and VeriTile/Triton/Semantics/Step.lean for upstream exec/stepStmts)
+% at main commit a3b76ac25.
+% NO conclusions and NO numbers (no kernel counts, theorem counts, LOC,
+% evaluation metrics, or outcome claims).
+% Required LaTeX packages: amsmath, amssymb, booktabs.
+% ============================================================================
+
+\section{Operational Semantics and Happens-Before}
+\label{sec:semantics}
+
+\noindent\textbf{[DRAFT --- Material draft only; no conclusions or numbers.]}
+
+This section collects the formal definitions, notation, in-segment execution
+bridge, global configuration transition rules, happens-before edges, and data
+race predicates of \texttt{VeriTile/Dist/} at commit \texttt{a3b76ac25}.
+Every semantic object and inference rule is linked directly to its Lean
+declaration, constructor, or lemma.
+
+% ----------------------------------------------------------------------------
+\subsection{Notation and Semantic Domains}
+\label{sec:sem-notation}
+% ----------------------------------------------------------------------------
+
+Tables~\ref{tab:sem-notation-loc}--\ref{tab:sem-notation-hb} summarize the
+semantic domains, configuration components, event terms, ordering guards,
+happens-before relations, and race predicates.
+
+\begin{table*}[t]
+\centering
+\caption{Notation for locations, agents, scopes, and memory states (DRAFT).}
+\label{tab:sem-notation-loc}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Source (\texttt{a3b76ac25})} \\
+\midrule
+$r \in \mathsf{Rank}$ & GPU rank identifier ($\mathbb{N}$) & \texttt{Rank}, \texttt{VeriTile/Dist/Space.lean:L21} \\
+$c = \langle r, \vec{p} \rangle \in \mathsf{Cta}$ & CTA on rank $r$ with program-id list $\vec{p}$ & \texttt{Cta}, \texttt{VeriTile/Dist/Space.lean:L25--L28} \\
+$sp \in \mathsf{Space}$ & Memory space: $\mathsf{global}(r)$, $\mathsf{shared}(c)$, $\mathsf{fragment}(c)$, $\mathsf{local}(c,t)$, $\mathsf{barrier}(c)$, $\mathsf{tmem}(c)$ & \texttt{Space}, \texttt{VeriTile/Dist/Space.lean:L36--L43} \\
+$p = \langle sp, \mathit{reg}, \mathit{off} \rangle \in \mathsf{Addr}$ & Space-tagged physical cell address & \texttt{Addr}, \texttt{VeriTile/Dist/Space.lean:L47--L51} \\
+$\mathsf{lifetime}(sp)$, $\mathsf{live}(\mathit{run}, sp)$ & Space lifetime ($\mathsf{kernel}$, $\mathsf{cta}$, $\mathsf{thread}$) and liveness predicate & \texttt{Space.lifetime}, \texttt{Space.live}, \texttt{VeriTile/Dist/Space.lean:L62--L84} \\
+$a, b \in \mathsf{Agent}$ & Execution actor: $\mathsf{rank}(r)$, $\mathsf{cta}(c)$, $\mathsf{group}(c,g)$, $\mathsf{thread}(c,g,t)$ & \texttt{Agent}, \texttt{VeriTile/Dist/Agent.lean:L19--L24} \\
+$\mathsf{rankOf}(a)$, $\mathsf{cta?}(a)$ & Enclosing rank and optional enclosing CTA of agent $a$ & \texttt{Agent.rankOf}, \texttt{Agent.cta?}, \texttt{VeriTile/Dist/Agent.lean:L27--L34} \\
+$a \sqsubseteq b$ & Hierarchy containment ($\mathsf{rank} \to \mathsf{cta} \to \mathsf{group} \to \mathsf{thread}$) & \texttt{Agent.within}, \texttt{VeriTile/Dist/Agent.lean:L38--L44} \\
+$sc \in \mathsf{Scope}$ & Synchronization scope, linearly ordered $\mathsf{cta} < \mathsf{gpu} < \mathsf{sys}$ & \texttt{Scope}, \texttt{Scope.instLinearOrder}, \texttt{VeriTile/Dist/Agent.lean:L52--L66} \\
+$\mathsf{covers}(sc, a, b)$ & Single instance of scope $sc$ contains both $a$ and $b$ & \texttt{Scope.covers}, \texttt{VeriTile/Dist/Agent.lean:L71--L74} \\
+$\rho \in \mathsf{ShmemReach}$ & NVSHMEM visibility reach parameter ($\mathsf{global}$ or $\mathsf{ownRank}$) & \texttt{ShmemReach}, \texttt{VeriTile/Dist/Event/Access.lean:L37--L40} \\
+$\mathsf{Accessible}(a, sp)$ & Space $sp$ is reachable by agent $a$ & \texttt{Accessible}, \texttt{VeriTile/Dist/Access.lean:L21--L25} \\
+$\mathsf{symmAt}(\mathit{symm}, p, r')$ & Symmetric-heap counterpart of global cell $p$ on rank $r'$ & \texttt{symmAt}, \texttt{VeriTile/Dist/SymmHeap.lean:L29--L32} \\
+$\mathsf{AccessibleAt}(\mathit{symm}, a, p)$ & Agent $a$ may access cell $p$ (own rank or symmetric heap) & \texttt{AccessibleAt}, \texttt{VeriTile/Dist/SymmHeap.lean:L64--L68} \\
+$\sigma \in \mathsf{DistState}$ & Multi-rank store ($\mathsf{numRanks}$, $\mathsf{cell} : \mathsf{Addr} \to \mathsf{MemCell}$, $\mathsf{context}$) & \texttt{DistState}, \texttt{AgentContext}, \texttt{VeriTile/Dist/State.lean:L187--L199} \\
+$W \in \mathsf{CellWrites}$ & Single-cell update interface ($\mathsf{put}$ with frame and commutativity laws) & \texttt{CellWrites}, \texttt{VeriTile/Dist/Exec.lean:L43--L48} \\
+$\mathsf{view}(\sigma, a)$, $\mathsf{setView}(\sigma, a, \beta)$ & Upstream \texttt{BlockState} projection and writeback for agent $a$ & \texttt{DistState.view}, \texttt{DistState.setView}, \texttt{VeriTile/Dist/Segment.lean:L20--L30} \\
+$\sigma_1 \equiv_P \sigma_2$, $\sigma_1 \equiv_a^{\mathrm{loc}} \sigma_2$ & Cell agreement on set $P$ and local-state agreement for agent $a$ & \texttt{DistState.AgreesOn}, \texttt{DistState.SameLocal}, \texttt{VeriTile/Dist/Segment.lean:L34--L42} \\
+$\mathit{seg} \in \mathsf{Segment}$ & Sequential code segment ($\mathsf{agent}$, $\mathsf{run}$, $\mathsf{reads}$, $\mathsf{writes}$) & \texttt{Segment}, \texttt{Segment.FootprintSound}, \texttt{VeriTile/Dist/Segment.lean:L51--L81} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{Notation for events, counters, transfers, and machine configurations (DRAFT).}
+\label{tab:sem-notation-cfg}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Source (\texttt{a3b76ac25})} \\
+\midrule
+$o \in \mathsf{MemOrder}$ & Atomic memory order ($\mathsf{relaxed}$, $\mathsf{acquire}$, $\mathsf{release}$, $\mathsf{acqRel}$) & \texttt{MemOrder}, \texttt{VeriTile/Dist/Event.lean:L194--L209} \\
+$m \in \mathsf{Mode}$ & Access mode: $\mathsf{plain}$, $\mathsf{atomic}(sc, o)$, or $\mathsf{shmem}(o)$ & \texttt{Mode}, \texttt{VeriTile/Dist/Event.lean:L217--L221} \\
+$k \in \mathsf{AccessKind}$ & Memory access kind ($\mathsf{load}$, $\mathsf{store}$, $\mathsf{update}$) & \texttt{AccessKind}, \texttt{VeriTile/Dist/Event.lean:L225--L239} \\
+$\mathit{op} \in \mathsf{SignalOp}$ & Counter write operation ($\mathsf{set}$, $\mathsf{add}$) & \texttt{SignalOp}, \texttt{SignalOp.apply}, \texttt{VeriTile/Dist/Event.lean:L245--L259} \\
+$\mathit{cmp} \in \mathsf{Cmp}$ & Wait comparison ($\mathsf{eq}$, $\mathsf{ne}$, $\mathsf{ge}$, $\mathsf{le}$, $\mathsf{gt}$, $\mathsf{lt}$) & \texttt{Cmp}, \texttt{Cmp.holds}, \texttt{VeriTile/Dist/Event.lean:L262--L279} \\
+$ctr \in \mathsf{Counter}$ & Counter object: $\mathsf{word}(p)$, $\mathsf{phase}(c, \mathit{id})$, $\mathsf{rendezvous}(\mathit{id})$, $\mathsf{delivered}(a)$ & \texttt{Counter}, \texttt{VeriTile/Dist/Event.lean:L287--L292} \\
+$b = \langle ctr, \mathit{op}, v, m \rangle \in \mathsf{Bump}$ & Counter write record & \texttt{Bump}, \texttt{VeriTile/Dist/Event.lean:L296--L301} \\
+$t = \langle \mathit{src}, \mathit{dst}, \mathit{nbi}, \mathit{comp} \rangle \in \mathsf{Transfer}$ & Asynchronous copy with optional completion bump $\mathit{comp}$ & \texttt{Transfer}, \texttt{VeriTile/Dist/Event.lean:L310--L315} \\
+$e \in \mathsf{Event}$ & Synchronization event ($\mathsf{access}$, $\mathsf{fence}$, $\mathsf{bump}$, $\mathsf{wait}$, $\mathsf{initiate}$, $\mathsf{complete}$) & \texttt{Event}, \texttt{VeriTile/Dist/Event.lean:L327--L334} \\
+$\mathsf{accesses}(e)$, $\mathsf{AccessibleBy}(\mathit{symm}, a, e)$ & Memory accesses of event $e$ and agent accessibility check & \texttt{Event.accesses}, \texttt{Event.AccessibleBy}, \texttt{VeriTile/Dist/Event.lean:L350--L368} \\
+$\mathsf{releaseOf?}(e)$, $\mathsf{acquireOf?}(e)$, $\mathsf{bump?}(e)$ & Release side, acquire side, and counter write extracted from $e$ & \texttt{Event.releaseOf?}, \texttt{Event.acquireOf?}, \texttt{VeriTile/Dist/Event.lean:L372--L384}; \texttt{Event.bump?}, \texttt{VeriTile/Dist/Event/Counter.lean:L18--L21} \\
+$\mathsf{value}(\mathit{init}, \mathit{tr}, ctr)$ & Trace-folded counter value from $\mathit{init}$ over $\mathit{tr} \in \mathsf{Trace}$ & \texttt{Trace}, \texttt{VeriTile/Dist/Event.lean:L339}; \texttt{Counter.value}, \texttt{VeriTile/Dist/Event/Counter.lean:L25--L31} \\
+$\mathsf{pending}(t, \mathit{tr})$, $\mathsf{InFlight}(\mathit{tr}, p)$ & Uncompleted count of transfer $t$ and in-flight destination cell predicate & \texttt{Transfer.pending}, \texttt{InFlight}, \texttt{VeriTile/Dist/Event/Transfer.lean:L18--L25} \\
+$x = \langle a, e, d \rangle \in \mathsf{Emission}$ & Issued event with actor $a$ and payload $d \in \mathsf{AccessValue}$ & \texttt{AccessValue}, \texttt{Emission}, \texttt{VeriTile/Dist/Exec.lean:L12--L23} \\
+$\mathsf{Next}(P)$, $\mathsf{AgentProgram}(P)$ & Continuation ($\mathsf{finish}$ or $\mathsf{emitGroup}$) and per-agent program & \texttt{Next}, \texttt{AgentProgram}, \texttt{VeriTile/Dist/Exec.lean:L27--L39} \\
+$\omega \in \mathsf{Occurrence}$, $h \in \mathsf{History}$ & History entry ($\mathsf{segment}$, $\mathsf{issued}$, $\mathsf{delivered}$) and history list & \texttt{Occurrence}, \texttt{VeriTile/Dist/Exec.lean:L52--L77}; \texttt{History}, \texttt{VeriTile/Dist/HB.lean:L11} \\
+$o \in \mathsf{Outstanding}$ & Pending transfer ($\mathsf{owner}$, $\mathsf{transfer}$, $\mathsf{start}$, optional snapshot $\mathsf{values}$) & \texttt{Outstanding}, \texttt{VeriTile/Dist/Exec.lean:L79--L85} \\
+$M = \langle \sigma, h, Q \rangle \in \mathsf{Machine}$ & Machine state: memory $\sigma$, history $h$, pending queue $Q$; trace $\mathsf{trace}(M)$ & \texttt{Machine}, \texttt{Machine.trace}, \texttt{Machine.count?}, \texttt{VeriTile/Dist/Exec.lean:L87--L118} \\
+$L \in \mathsf{Launch}(P)$ & Launch specification ($\mathsf{program}$, $\mathsf{start}$, $\mathsf{symm}$, $\mathsf{reach}$, $\mathsf{gridRank}$, $\mathsf{abstractInitial}$, $\mathsf{roster}$, $\mathsf{cells}$) & \texttt{Launch}, \texttt{Launch.initialCount}, \texttt{VeriTile/Dist/Exec.lean:L94--L112} \\
+$\kappa \in \mathsf{Cursor}(P)$, $S = \langle \sigma, h, Q, \mathit{pc} \rangle \in \mathsf{Config}(P)$ & Agent cursor ($\mathsf{ready}(pc)$ or $\mathsf{waiting}(h_e, t_e, k)$) and global configuration & \texttt{Cursor}, \texttt{Config}, \texttt{Launch.initial}, \texttt{VeriTile/Dist/Exec.lean:L200--L212} \\
+$ch \in \mathsf{Choice}$, $\pi \in \mathsf{Schedule}$ & Scheduler choice ($\mathsf{agent}(a)$ or $\mathsf{delivery}(\mathit{ticket})$) and schedule list & \texttt{Choice}, \texttt{Schedule}, \texttt{VeriTile/Dist/Exec.lean:L214--L218} \\
+$S \xrightarrow{ch}_L S'$, $S \xrightarrow{\pi}_L^* S'$ & Single global step and multi-step schedule execution & \texttt{step}, \texttt{Run}, \texttt{VeriTile/Dist/Exec.lean:L237--L267} \\
+$\mathsf{Complete}(S)$, $\mathsf{BlockedGroup}_L$ & Terminal configuration predicate and blocked emission-group predicate & \texttt{Complete}, \texttt{BlockedMember}, \texttt{BlockedGroup}, \texttt{VeriTile/Dist/Exec.lean:L271--L284} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{Notation for ordering guards, happens-before relations, races, and judgments (DRAFT).}
+\label{tab:sem-notation-hb}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Source (\texttt{a3b76ac25})} \\
+\midrule
+$\mathsf{FenceCovers}(a, b)$ & Caller $a$ equals issuer $b$ or is a thread of CTA $b$ & \texttt{FenceCovers}, \texttt{VeriTile/Dist/Exec.lean:L156--L157} \\
+$\mathsf{PendingArrival}(M, x)$ & PE barrier arrival held back by actor's pending bound transfer & \texttt{PendingArrival}, \texttt{VeriTile/Dist/Exec.lean:L170--L172} \\
+$\mathsf{PendingFence}(M, x)$ & Fenced same-PE signal or PE barrier arrival held back by pending transfer & \texttt{PendingFence}, \texttt{VeriTile/Dist/Exec.lean:L179--L185} \\
+$\mathsf{FencedBefore}(M, o_1, o_2)$ & Blocking put $o_1$ fenced before same-PE blocking put $o_2$ & \texttt{FencedBefore}, \texttt{VeriTile/Dist/Exec.lean:L229--L232} \\
+$\mathsf{Pairs}(\rho, p, a, b, m, m')$ & Mode pairing of release $m$ and acquire $m'$ at cell $p$ under reach $\rho$ & \texttt{Mode.Pairs}, \texttt{VeriTile/Dist/Event/Access.lean:L45--L51} \\
+$\mathsf{SyncEdge}(\rho, p, x, y)$ & Necessary synchronization-edge condition between events $x$ and $y$ at cell $p$ & \texttt{SyncEdge}, \texttt{VeriTile/Dist/Event/Access.lean:L59--L61} \\
+$\mathsf{IsBarrier}(ctr)$ & Barrier-object predicate ($\mathsf{phase}$ or $\mathsf{rendezvous}$) & \texttt{Counter.IsBarrier}, \texttt{VeriTile/Dist/HB.lean:L34--L36} \\
+$\mathsf{extendsRelease}(ctr, \omega)$ & Occurrence $\omega$ continues a CUDA atomic release sequence on $ctr$ & \texttt{Occurrence.extendsRelease}, \texttt{VeriTile/Dist/HB.lean:L45--L49} \\
+$\mathsf{ReadsFrom}(h, i, j, ctr)$ & Acquire at $j$ reads from release sequence headed at $i$ on non-barrier $ctr$ & \texttt{ReadsFrom}, \texttt{VeriTile/Dist/HB.lean:L56--L57} \\
+$\mathsf{onlyAddsTo}(ctr, \omega)$ & Occurrence $\omega$ only performs non-plain adds on $ctr$ (no payload overwrite) & \texttt{Event.onlyAddsTo}, \texttt{Occurrence.onlyAddsTo}, \texttt{VeriTile/Dist/HB.lean:L61--L71} \\
+$\mathsf{CountingEdge}_L(h, p, i, j)$ & Add-only counting edge for satisfied $\mathsf{ge}/\mathsf{eq}/\mathsf{gt}$ wait on non-barrier $ctr$ & \texttt{CountingEdge}, \texttt{VeriTile/Dist/HB.lean:L88--L94} \\
+$\mathsf{RoundEdge}_L(h, p, i, j)$ & Round-$k$ barrier arrival at $i$ paired with wait for $k \cdot |\mathit{members}|$ at $j$ & \texttt{RoundEdge}, \texttt{VeriTile/Dist/HB.lean:L16--L28} \\
+$\mathsf{BarrierCompletionEdge}_L(h, p, i, j)$ & Delivery at $i$ before PE barrier arrival ordered to member return at $j$ & \texttt{BarrierCompletionEdge}, \texttt{VeriTile/Dist/HB.lean:L105--L108} \\
+$\mathsf{QuietCompletionEdge}_L(h, p, i, j)$ & Delivery at $i$ counted by quiet at $q$, followed by publication to acquire at $j$ & \texttt{QuietCompletionEdge}, \texttt{VeriTile/Dist/HB.lean:L128--L135} \\
+$i \xrightarrow{\mathrm{dhb}}_{L,h,p} j$, $i \xrightarrow{\mathrm{hb}}_{L,h,p} j$ & Cell-indexed direct happens-before edge and its transitive closure & \texttt{DirectHB}, \texttt{HB}, \texttt{VeriTile/Dist/HB.lean:L137--L147} \\
+$\mathsf{AtomicFor}(a, b, m, m')$, $\mathsf{Conflict}(x, y)$ & Mutual atomicity of modes and conflicting event pair & \texttt{Mode.AtomicFor}, \texttt{Conflict}, \texttt{VeriTile/Dist/Event/Access.lean:L19--L31} \\
+$\mathsf{DataRace}_L(h)$, $\mathsf{DRF}_L(\sigma)$ & Unordered conflicting access pair in history $h$, and launch race freedom & \texttt{DataRace}, \texttt{DRF}, \texttt{VeriTile/Dist/HB.lean:L244--L251} \\
+$\mathsf{Fault}_L(S)$, $\mathsf{PendingFault}_L(S, o)$ & Faulty configuration (stuck cursor or faulty pending transfer) & \texttt{PendingFault}, \texttt{Fault}, \texttt{VeriTile/Dist/Judgment.lean:L72--L99} \\
+$\mathsf{CASGroup}$, $\mathsf{RosterDiscipline}_L$ & Multi-event CAS group shape and barrier roster/phase discipline & \texttt{CASGroup}, \texttt{RosterDiscipline}, \texttt{VeriTile/Dist/Judgment.lean:L114--L145} \\
+$\mathsf{SoundLaunch}(L)$, $\mathsf{Safe}_L(\sigma)$, $\mathsf{ImplementsAll}_L$ & Well-formed launch, safety, universal correctness, and completion predicates & \texttt{SoundLaunch}, \texttt{Safe}, \texttt{ImplementsAll}, \texttt{Completes}, \texttt{CanCompleteFromEveryPrefix}, \texttt{VeriTile/Dist/Judgment.lean:L103--L174} \\
+$\mathsf{scopeConsistent}(\rho, R)$ & Decidable scope-consistency checker over \texttt{ScopeReliance} list $R$ & \texttt{ScopeReliance}, \texttt{scopeConsistent}, \texttt{VeriTile/Dist/ScopeCheck.lean:L31--L45} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+% ----------------------------------------------------------------------------
+\subsection{In-Segment Semantics via the S3 Bridge}
+\label{sec:sem-segment}
+% ----------------------------------------------------------------------------
+
+Sequential code between synchronization or communication points is executed by
+delegating directly to the upstream single-program Triton semantics,
+\texttt{stepStmts} (\texttt{VeriTile/Triton/Semantics/Step.lean:L241--L246}) and
+\texttt{exec} (\texttt{VeriTile/Triton/Semantics/Step.lean:L477--L478}), where
+$\mathsf{exec}(k, \beta) = \mathsf{stepStmts}(k.\mathsf{body}, \beta)$.
+
+\paragraph{Multi-rank projection and writeback.}
+A distributed state $\sigma \in \mathsf{DistState}$
+(\texttt{DistState}, \texttt{VeriTile/Dist/State.lean:L195--L199}) stores a
+single authoritative cell map $\sigma.\mathsf{cell} : \mathsf{Addr} \to
+\mathsf{MemCell}$ and per-agent local contexts $\sigma.\mathsf{context} :
+\mathsf{Agent} \to \mathsf{AgentContext}$
+(\texttt{AgentContext}, \texttt{VeriTile/Dist/State.lean:L187--L190}).
+Each upstream region name is mapped injectively into a physical address for
+agent $a$ via \texttt{ViewName.address}
+(\texttt{VeriTile/Dist/State.lean:L136--L138}), with inverse
+\texttt{ViewName.ofSpace} (\texttt{VeriTile/Dist/State.lean:L127}) and
+visibility predicate \texttt{ViewName.Visible}
+(\texttt{VeriTile/Dist/State.lean:L131}), satisfying
+$\mathsf{Visible}(a, p) \iff \mathsf{Accessible}(a, p.\mathsf{space})$
+(\texttt{ViewName.visible\_iff\_accessible},
+\texttt{VeriTile/Dist/State.lean:L166--L170}).
+Agent views project $\sigma$ into an upstream \texttt{BlockState} and write
+back only visible cells and the executing agent's registers:
+\begin{itemize}
+  \item CTA projection and writeback: \texttt{DistState.block}
+    (\texttt{VeriTile/Dist/State.lean:L230--L231}) and
+    \texttt{DistState.setBlock}
+    (\texttt{VeriTile/Dist/State.lean:L275--L276}), with round-trip laws
+    \texttt{DistState.block\_setBlock}
+    (\texttt{VeriTile/Dist/State.lean:L324--L328}) and
+    \texttt{DistState.setBlock\_block}
+    (\texttt{VeriTile/Dist/State.lean:L330--L331}).
+  \item General sub-CTA projection and writeback: \texttt{DistState.subView}
+    (\texttt{VeriTile/Dist/State.lean:L235--L238}) and
+    \texttt{DistState.setSubView}
+    (\texttt{VeriTile/Dist/State.lean:L281--L284}), wrapped by
+    \texttt{DistState.view} (\texttt{VeriTile/Dist/Segment.lean:L20--L23}) and
+    \texttt{DistState.setView} (\texttt{VeriTile/Dist/Segment.lean:L27--L30}),
+    with \texttt{DistState.subView\_setSubView}
+    (\texttt{VeriTile/Dist/State.lean:L382--L388}),
+    \texttt{DistState.setSubView\_subView}
+    (\texttt{VeriTile/Dist/State.lean:L390--L394}), and metadata preservation
+    \texttt{DistState.stepStmts\_metadata}
+    (\texttt{VeriTile/Dist/State.lean:L532--L540}) yielding exact readback
+    \texttt{DistState.view\_setView\_after\_stepStmts}
+    (\texttt{VeriTile/Dist/Slice.lean:L66--L76}).
+\end{itemize}
+
+\paragraph{Statement segments and footprint soundness.}
+A \texttt{Segment} (\texttt{VeriTile/Dist/Segment.lean:L51--L55}) packages an
+executing agent $\mathit{seg}.\mathsf{agent}$, a partial state transformer
+$\mathit{seg}.\mathsf{run} : \mathsf{DistState} \to \mathsf{Option}\,\mathsf{DistState}$,
+and state-dependent read/write footprints $\mathit{seg}.\mathsf{reads},
+\mathit{seg}.\mathsf{writes} : \mathsf{DistState} \to \mathsf{Set}\,\mathsf{Addr}$.
+Soundness of these footprints is formalized by
+\texttt{Segment.FootprintSound} (\texttt{VeriTile/Dist/Segment.lean:L71--L81}),
+which bundles: (i)~\texttt{frame} (cells outside $\mathit{seg}.\mathsf{writes}(\sigma)$
+are unchanged, exported as \texttt{Segment.frame},
+\texttt{VeriTile/Dist/Segment.lean:L85--L88}), (ii)~\texttt{confined}
+(updates occur only via \texttt{DistState.setView} on $\mathit{seg}.\mathsf{agent}$
+and preserve \texttt{DistState.SameLocal} for every agent unrelated by
+\texttt{Agent.within}), and (iii)~\texttt{reads\_determine} (agreement on
+$\mathit{seg}.\mathsf{reads}(\sigma_1)$ and local state fixes footprints,
+success, write-footprint values, and output local state).
+
+Given upstream statements $\mathit{code} : \mathsf{List}\,\mathsf{Stmt}$ and
+agent $a$, \texttt{Segment.ofStmts}
+(\texttt{VeriTile/Dist/SegmentBridge.lean:L27--L31}) defines the bridged
+segment using dynamic statement footprints \texttt{stmtsFoot}
+(\texttt{VeriTile/Dist/Footprint/Stmt.lean:L107--L115}, proved sound by
+\texttt{stmtsFoot\_congr}, \texttt{VeriTile/Dist/Footprint/Stmt.lean:L1129}):
+\begin{equation*}
+  \begin{aligned}
+    (\mathsf{Segment.ofStmts}\; a\; \mathit{code}).\mathsf{run}\; \sigma
+      &= (\mathsf{stepStmts}\; \mathit{code}\; (\sigma.\mathsf{view}\; a)).\mathsf{map}\; (\sigma.\mathsf{setView}\; a), \\
+    (\mathsf{Segment.ofStmts}\; a\; \mathit{code}).\mathsf{reads}\; \sigma
+      &= \{ \mathsf{ViewName.address}\; a\; q.1\; q.2 \mid q \in (\mathsf{stmtsFoot}\; \mathit{code}\; (\sigma.\mathsf{view}\; a)).1 \}, \\
+    (\mathsf{Segment.ofStmts}\; a\; \mathit{code}).\mathsf{writes}\; \sigma
+      &= \{ \mathsf{ViewName.address}\; a\; q.1\; q.2 \mid q \in (\mathsf{stmtsFoot}\; \mathit{code}\; (\sigma.\mathsf{view}\; a)).2 \}.
+  \end{aligned}
+\end{equation*}
+The bridge equations and footprint soundness are established by:
+\begin{itemize}
+  \item \texttt{Segment.ofStmts\_run}
+    (\texttt{VeriTile/Dist/SegmentBridge.lean:L42--L44}): for a CTA $c$,
+    $(\mathsf{Segment.ofStmts}\; (\mathsf{cta}\; c)\; \mathit{code}).\mathsf{run}\; \sigma
+    = (\mathsf{stepStmts}\; \mathit{code}\; (\sigma.\mathsf{block}\; c.\mathsf{rank}\; c.\mathsf{pid})).\mathsf{map}\;
+      (\sigma.\mathsf{setBlock}\; c.\mathsf{rank}\; c.\mathsf{pid})$.
+  \item \texttt{Segment.ofStmts\_run\_view}
+    (\texttt{VeriTile/Dist/SegmentBridge.lean:L51--L52}): the same equation on
+    $\sigma.\mathsf{view}\; a$ and $\sigma.\mathsf{setView}\; a$ for any agent $a$.
+  \item \texttt{Segment.ofStmts\_footprintSound\_of\_cta}
+    (\texttt{VeriTile/Dist/SegmentBridge.lean:L62--L143}) and
+    \texttt{Segment.ofStmts\_footprintSound}
+    (\texttt{VeriTile/Dist/SegmentBridge.lean:L146--L148}): every agent with an
+    enclosing CTA has sound footprints for \texttt{Segment.ofStmts}.
+\end{itemize}
+
+\paragraph{Slicing and the S3 bridge to \texttt{exec}.}
+An \texttt{AgentProgram} (\texttt{VeriTile/Dist/Exec.lean:L37--L39}) cuts an
+agent's execution at event boundaries via $\mathsf{segment} : P \to \mathsf{Segment}$
+and $\mathsf{next} : P \to \mathsf{DistState} \to \mathsf{Next}\; P$
+(\texttt{Next}, \texttt{VeriTile/Dist/Exec.lean:L27--L29}).
+Single-agent segment stepping is given by \texttt{AgentProgram.Step}
+(\texttt{VeriTile/Dist/SegmentBridge.lean:L165--L167}), deterministic by
+\texttt{AgentProgram.Step.deterministic}
+(\texttt{VeriTile/Dist/SegmentBridge.lean:L201--L204}), and its multi-step
+trace of segments and events by \texttt{AgentProgram.Steps}
+(\texttt{VeriTile/Dist/SegmentBridge.lean:L173--L181}).
+For a flat interleaved body $\mathit{body} : \mathsf{List}\,(\mathsf{Stmt} \oplus \mathsf{Emission})$,
+\texttt{AgentProgram.ofBody} (\texttt{VeriTile/Dist/SegmentBridge.lean:L232--L239})
+runs the maximal prefix of statements before each event (with footprint
+soundness \texttt{AgentProgram.ofBody\_segment\_footprintSound},
+\texttt{VeriTile/Dist/SegmentBridge.lean:L243--L247}), matching static slicing
+\texttt{slice} (\texttt{VeriTile/Dist/SegmentBridge.lean:L272--L279},
+\texttt{slice\_noSync} at \texttt{L289--L291}, \texttt{slice\_sync} at
+\texttt{L296--L300}, and \texttt{AgentProgram.ofBody\_steps} at
+\texttt{L320--L354}).
+
+For a synchronization-free kernel $k$, the S3 bridge lemma
+\texttt{exec\_noSync\_eq\_exec}
+(\texttt{VeriTile/Dist/SegmentBridge.lean:L363--L379}, via
+\texttt{AgentProgram.ofBody\_step\_noSync},
+\texttt{VeriTile/Dist/SegmentBridge.lean:L260--L266}) reduces distributed
+stepping directly to upstream \texttt{exec}
+(\texttt{VeriTile/Triton/Semantics/Step.lean:L477--L478}):
+\begin{equation*}
+  \dfrac{
+    \mathit{body}.\mathsf{filterMap}\;\mathsf{Sum.getLeft?} = k.\mathsf{body}
+    \qquad
+    \forall e,\; \mathsf{Sum.inr}\; e \notin \mathit{body}
+  }{
+    (\mathsf{AgentProgram.ofBody}\;(\mathsf{cta}\; c)).\mathsf{Step}\;\mathit{body}\;\sigma\;\sigma'\; n
+    \;\iff\;
+    (\mathsf{exec}\; k\; (\sigma.\mathsf{block}\; c.\mathsf{rank}\; c.\mathsf{pid})).\mathsf{map}\;(\sigma.\mathsf{setBlock}\; c.\mathsf{rank}\; c.\mathsf{pid}) = \mathsf{some}\;\sigma' \;\land\; n = \mathsf{finish}
+  }
+  \quad\textsc{[S3-Bridge]}
+\end{equation*}
+\noindent\emph{Lean citation:} \texttt{exec\_noSync\_eq\_exec}
+(\texttt{VeriTile/Dist/SegmentBridge.lean:L363--L379}),
+\texttt{exec} (\texttt{VeriTile/Triton/Semantics/Step.lean:L477--L478}).
+
+% ----------------------------------------------------------------------------
+\subsection{Global Configuration Transition Rules}
+\label{sec:sem-global}
+% ----------------------------------------------------------------------------
+
+A global configuration $S = \langle \sigma, h, Q, \mathit{pc} \rangle \in \mathsf{Config}(P)$
+(\texttt{Config}, \texttt{VeriTile/Dist/Exec.lean:L208--L209}) extends a
+\texttt{Machine} $M = \langle \sigma, h, Q \rangle$
+(\texttt{Machine}, \texttt{VeriTile/Dist/Exec.lean:L87--L90}) with a cursor map
+$\mathit{pc} : \mathsf{Agent} \to \mathsf{Option}\,(\mathsf{Cursor}\; P)$
+(\texttt{Cursor}, \texttt{VeriTile/Dist/Exec.lean:L200--L202}).
+Initial configurations are built by \texttt{Launch.initial}
+(\texttt{VeriTile/Dist/Exec.lean:L211--L212}) with $h = []$, $Q = []$, and
+$\mathit{pc}(a) = (L.\mathsf{start}\; a).\mathsf{map}\;\mathsf{Cursor.ready}$.
+A multi-step schedule execution $S \xrightarrow{\pi}_L^* S'$ is the inductive
+closure \texttt{Run} (\texttt{Run.nil}, \texttt{Run.cons},
+\texttt{VeriTile/Dist/Exec.lean:L265--L267}) of the small-step relation
+\texttt{step} (\texttt{VeriTile/Dist/Exec.lean:L237--L262}).
+A configuration is terminal under \texttt{Complete}
+(\texttt{VeriTile/Dist/Exec.lean:L271--L272}) iff $\forall a,\; S.\mathit{pc}(a) = \mathsf{none}$
+and $\forall o \in S.Q,\; o.\mathsf{transfer}.\mathsf{completion} = \mathsf{none}$.
+
+\subsubsection{Core Machine Transitions}
+\label{sec:sem-core-rules}
+
+The small-step relation \texttt{step} has three constructors:
+\texttt{step.segment}, \texttt{step.fire}, and \texttt{step.deliver}.
+Let $M(S) = \langle S.\sigma, S.h, S.Q \rangle$ denote $S.\mathsf{toMachine}$,
+$\mathit{tr}(M) = M.\mathsf{trace}$ (\texttt{Machine.trace},
+\texttt{VeriTile/Dist/Exec.lean:L92}), and $f[a \mapsto v]$ denote
+\texttt{Function.update}.
+
+\paragraph{Seg.}
+An agent $a$ at a $\mathsf{ready}(pc)$ cursor executes its segment once,
+provided every read and write cell is accessible to $a$ and not currently
+in flight, then transitions to the cursor of $(L.\mathsf{program}\; a).\mathsf{next}\; pc\; S.\sigma$
+(\texttt{Next.cursor}, \texttt{VeriTile/Dist/Exec.lean:L204--L206}):
+\begin{equation*}
+  \dfrac{
+    \begin{array}{c}
+      S.\mathit{pc}(a) = \mathsf{some}\,(\mathsf{ready}(pc)) \qquad
+      \mathit{seg} = (L.\mathsf{program}\; a).\mathsf{segment}\; pc \qquad
+      \mathit{seg}.\mathsf{agent} = a \\[2pt]
+      \forall p \in \mathit{seg}.\mathsf{reads}(S.\sigma) \cup \mathit{seg}.\mathsf{writes}(S.\sigma),\;
+        \mathsf{AccessibleAt}(L.\mathsf{symm}, a, p) \land \neg \mathsf{InFlight}(\mathit{tr}(M(S)), p) \\[2pt]
+      \mathit{seg}.\mathsf{run}(S.\sigma) = \mathsf{some}\;\sigma'
+    \end{array}
+  }{
+    S \xrightarrow{\mathsf{agent}(a)}_L
+      \langle \sigma',\; S.h \mathbin{+\!\!+} [\mathsf{segment}(a, \mathit{seg}.\mathsf{reads}(S.\sigma), \mathit{seg}.\mathsf{writes}(S.\sigma))],\; S.Q,\; S.\mathit{pc}[a \mapsto ((L.\mathsf{program}\; a).\mathsf{next}\; pc\; S.\sigma).\mathsf{cursor}] \rangle
+  }
+  \quad\textsc{[Seg]}
+\end{equation*}
+\noindent\emph{Lean citation:} \texttt{step.segment}
+(\texttt{VeriTile/Dist/Exec.lean:L238--L246}); single-segment characterization
+\texttt{run\_single\_segment} (\texttt{VeriTile/Dist/Exec.lean:L367--L399}).
+
+\paragraph{FireGroup.}
+An agent $a$ at a $\mathsf{waiting}(x_0, \mathit{xs}, k)$ cursor fires its
+entire nonempty emission group atomically via \texttt{FireGroup} (\texttt{VeriTile/Dist/Exec.lean:L189--L196}; constructors
+\texttt{FireGroup.nil}, \texttt{FireGroup.cons}), with each member's actor
+contained in $a$, then resumes at $\mathsf{ready}(k(\mathit{vs}))$:
+\begin{equation*}
+  \dfrac{
+    S.\mathit{pc}(a) = \mathsf{some}\,(\mathsf{waiting}(x_0, \mathit{xs}, k))
+    \qquad
+    \forall x \in x_0 :: \mathit{xs},\; x.\mathsf{actor} \sqsubseteq a
+    \qquad
+    \mathsf{FireGroup}_L(a, M(S), x_0 :: \mathit{xs}, M', \mathit{vs})
+  }{
+    S \xrightarrow{\mathsf{agent}(a)}_L
+      \langle M'.\sigma,\; M'.h,\; M'.Q,\; S.\mathit{pc}[a \mapsto \mathsf{some}\,(\mathsf{ready}(k(\mathit{vs})))] \rangle
+  }
+  \quad\textsc{[Fire]}
+\end{equation*}
+where \texttt{FireGroup} steps each emission $x$ in list order through
+\texttt{Fire} (\texttt{VeriTile/Dist/Exec.lean:L132--L152}) under three
+per-emission guards:
+\begin{equation*}
+  \dfrac{}{
+    \mathsf{FireGroup}_L(a, M, [], M, [])
+  }
+  \quad\textsc{[FG-Nil]}
+  \qquad
+  \dfrac{
+    \begin{array}{c}
+      \mathsf{AccessibleBy}(L.\mathsf{symm}, x.\mathsf{actor}, x.\mathsf{event}) \qquad
+      \neg \mathsf{PendingFence}(M, x) \\[2pt]
+      \forall (k, p, m) \in x.\mathsf{event}.\mathsf{accesses},\; \neg \mathsf{InFlight}(\mathit{tr}(M), p) \\[2pt]
+      \mathsf{Fire}_L(M, x, \sigma_1, Q_1, v) \qquad
+      \mathsf{FireGroup}_L(a, \langle \sigma_1, M.h \mathbin{+\!\!+} [\mathsf{issued}(a, x)], Q_1 \rangle, \mathit{xs}, M', \mathit{vs})
+    \end{array}
+  }{
+    \mathsf{FireGroup}_L(a, M, x :: \mathit{xs}, M', v :: \mathit{vs})
+  }
+  \quad\textsc{[FG-Cons]}
+\end{equation*}
+\noindent\emph{Lean citation:} \texttt{step.fire}
+(\texttt{VeriTile/Dist/Exec.lean:L247--L250}), \texttt{FireGroup.nil} and
+\texttt{FireGroup.cons} (\texttt{VeriTile/Dist/Exec.lean:L189--L196}),
+determinism \texttt{FireGroup.deterministic}
+(\texttt{VeriTile/Dist/Exec.lean:L306--L316}).
+
+\paragraph{Deliver.}
+The delivery engine selects one bound pending transfer $o$ from $S.Q =
+\mathit{pre} \mathbin{+\!\!+} o :: \mathit{post}$ with completion bump
+$o.\mathsf{transfer}.\mathsf{completion} = \mathsf{some}\; b$ and atomically
+copies payload values and executes $b$ via \texttt{deliverMemory}
+(\texttt{VeriTile/Dist/Exec.lean:L220--L224}), where blocking puts use their
+initiation-time snapshot $o.\mathsf{values}$ and non-blocking puts read
+$o.\mathsf{transfer}.\mathsf{src}$ at delivery time:
+\begin{equation*}
+  \dfrac{
+    \begin{array}{c}
+      S.Q = \mathit{pre} \mathbin{+\!\!+} o :: \mathit{post} \qquad
+      o.\mathsf{transfer}.\mathsf{completion} = \mathsf{some}\; b \qquad
+      (b.\mathsf{op} = \mathsf{add} \to M(S).\mathsf{count?}(L.\mathsf{initialCount}, b.\mathsf{counter}) = \mathsf{some}\;\mathit{old}) \\[2pt]
+      \forall o' \in \mathit{pre} \mathbin{+\!\!+} \mathit{post},\; \neg \mathsf{FencedBefore}(M(S), o', o) \qquad
+      \forall p,\; b.\mathsf{counter} = \mathsf{word}(p) \to p \notin o.\mathsf{transfer}.\mathsf{dst} \\[2pt]
+      \mathsf{AccessibleBy}(L.\mathsf{symm}, o.\mathsf{owner}, \mathsf{complete}(o.\mathsf{transfer})) \\[2pt]
+      \forall (k, p, m) \in (\mathsf{complete}(o.\mathsf{transfer})).\mathsf{accesses},\;
+        \forall o' \in \mathit{pre} \mathbin{+\!\!+} \mathit{post},\; p \notin o'.\mathsf{transfer}.\mathsf{dst}
+    \end{array}
+  }{
+    S \xrightarrow{\mathsf{delivery}(o.\mathsf{start})}_L
+      \langle \mathsf{deliverMemory}(L.\mathsf{cells}, M(S), o, b, \mathit{old}),\;
+        S.h \mathbin{+\!\!+} [\mathsf{delivered}(o.\mathsf{owner}, o.\mathsf{transfer}, o.\mathsf{start})],\;
+        \mathit{pre} \mathbin{+\!\!+} \mathit{post},\; S.\mathit{pc} \rangle
+  }
+  \quad\textsc{[Deliver]}
+\end{equation*}
+\noindent\emph{Lean citation:} \texttt{step.deliver}
+(\texttt{VeriTile/Dist/Exec.lean:L251--L262}), \texttt{deliverMemory}
+(\texttt{VeriTile/Dist/Exec.lean:L220--L224}), \texttt{FencedBefore}
+(\texttt{VeriTile/Dist/Exec.lean:L229--L232}).
+An unbound transfer ($o.\mathsf{transfer}.\mathsf{completion} = \mathsf{none}$)
+can never be delivered (\texttt{Run.unbound\_stays},
+\texttt{VeriTile/Dist/Judgment.lean:L334--L343}).
+
+\subsubsection{Per-Primitive Event Firing Rules}
+\label{sec:sem-primitive-rules}
+
+Each distributed primitive fires as one or more \texttt{Emission} steps inside
+\textsc{[Fire]} / \textsc{[FG-Cons]}, instantiating a constructor of
+\texttt{Fire} (\texttt{VeriTile/Dist/Exec.lean:L132--L152}).
+In every rule below, the common per-emission premises of \textsc{[FG-Cons]} ---
+accessibility ($\mathsf{AccessibleBy}(L.\mathsf{symm}, x.\mathsf{actor}, x.\mathsf{event})$)
+and non-in-flight ($\forall (k,p,m) \in x.\mathsf{event}.\mathsf{accesses},\; \neg\mathsf{InFlight}(\mathit{tr}(M), p)$) ---
+remain in force.
+
+\paragraph{Scoped Ld / St (and atomic Update / CAS).}
+Memory loads, stores, and atomic read-modify-writes carry a mode $m \in
+\{\mathsf{plain},\, \mathsf{atomic}(sc, o),\, \mathsf{shmem}(o)\}$:
+\begin{equation*}
+  \dfrac{
+    x = \langle a,\; \mathsf{access}(\mathsf{load}, p, m),\; \mathsf{noValue} \rangle
+  }{
+    \mathsf{Fire}_L(M, x,\; M.\sigma,\; M.Q,\; \mathsf{some}\,(M.\sigma.\mathsf{cell}\; p))
+  }
+  \quad\textsc{[Ld]}
+\end{equation*}
+\begin{equation*}
+  \dfrac{
+    x = \langle a,\; \mathsf{access}(\mathsf{store}, p, m),\; \mathsf{store}(v) \rangle
+  }{
+    \mathsf{Fire}_L(M, x,\; L.\mathsf{cells}.\mathsf{put}\; M.\sigma\; p\; v,\; M.Q,\; \mathsf{none})
+  }
+  \quad\textsc{[St]}
+\end{equation*}
+\begin{equation*}
+  \dfrac{
+    x = \langle a,\; \mathsf{access}(\mathsf{update}, p, m),\; \mathsf{update}(f) \rangle
+  }{
+    \mathsf{Fire}_L(M, x,\; L.\mathsf{cells}.\mathsf{put}\; M.\sigma\; p\; (f\,(M.\sigma.\mathsf{cell}\; p)),\; M.Q,\; \mathsf{some}\,(M.\sigma.\mathsf{cell}\; p))
+  }
+  \quad\textsc{[Update]}
+\end{equation*}
+\noindent\emph{Lean citation:} \texttt{Fire.load}
+(\texttt{VeriTile/Dist/Exec.lean:L134}), \texttt{Fire.store}
+(\texttt{VeriTile/Dist/Exec.lean:L135--L136}), \texttt{Fire.update}
+(\texttt{VeriTile/Dist/Exec.lean:L137--L138}), singleton store stepping
+\texttt{SingletonStore.fire} (\texttt{VeriTile/Dist/Commute.lean:L33--L46}).
+Scoped frontend rows lower through \texttt{Row.instantiate}
+(\texttt{VeriTile/Dist/Event/Instances.lean:L220--L225}) for
+\texttt{Rows.LanguageExtra.ld} / \texttt{Rows.LanguageExtra.st}
+(\texttt{VeriTile/Dist/Event/Instances.lean:L709}, \texttt{L712}),
+\texttt{Rows.DL.ld\_vector} / \texttt{Rows.DL.st\_vector}
+(\texttt{VeriTile/Dist/Event/Instances.lean:L337}, \texttt{L340}),
+\texttt{Rows.LanguageExtra.atomic\_add}
+(\texttt{VeriTile/Dist/Event/Instances.lean:L703}), and
+\texttt{Rows.LanguageExtra.atomic\_cas}
+(\texttt{VeriTile/Dist/Event/Instances.lean:L700}), where a polling-loop CAS
+emits a two-member \texttt{CASGroup} (\texttt{VeriTile/Dist/Judgment.lean:L114--L118})
+consisting of a \texttt{wait} ($\mathsf{eq}$) followed by a \texttt{bump} ($\mathsf{set}$).
+
+\paragraph{Wait.}
+A wait on counter $ctr$ with comparison $\mathit{cmp}$, threshold $n$, and mode
+$m$ reads the counter through \texttt{Machine.count?}
+(\texttt{VeriTile/Dist/Exec.lean:L116--L118}) --- physical cell read as
+$\mathbb{N}$ for $\mathsf{word}(p)$, or \texttt{Counter.value} over $M.\mathsf{trace}$
+for non-word counters --- and fires only when $\mathsf{Cmp.holds}(\mathit{cmp}, \mathit{old}, n)$:
+\begin{equation*}
+  \dfrac{
+    \begin{array}{c}
+      x = \langle a,\; \mathsf{wait}(ctr, \mathit{cmp}, n, m),\; \mathsf{noValue} \rangle \\[2pt]
+      M.\mathsf{count?}(L.\mathsf{initialCount}, ctr) = \mathsf{some}\;\mathit{old} \qquad
+      \mathsf{Cmp.holds}(\mathit{cmp}, \mathit{old}, n) \\[2pt]
+      v = \begin{cases} \mathsf{some}\,(\mathsf{MemCell.of}\;\mathsf{nat}\;\mathit{old}) & \text{if } ctr = \mathsf{word}(p), \\ \mathsf{none} & \text{otherwise} \end{cases}
+    \end{array}
+  }{
+    \mathsf{Fire}_L(M, x,\; M.\sigma,\; M.Q,\; v)
+  }
+  \quad\textsc{[Wait]}
+\end{equation*}
+When accessibility and non-in-flight hold, $M.\mathsf{count?}(L.\mathsf{initialCount}, ctr) = \mathsf{some}\;\mathit{actual}$,
+and $\neg \mathsf{Cmp.holds}(\mathit{cmp}, \mathit{actual}, n)$, the emission
+is a \texttt{BlockedMember} (\texttt{VeriTile/Dist/Exec.lean:L277--L281}),
+making the waiting group a \texttt{BlockedGroup}
+(\texttt{VeriTile/Dist/Exec.lean:L283--L284}) that cannot step
+(\texttt{step\_not\_enabled\_of\_blocked},
+\texttt{VeriTile/Dist/Exec.lean:L330--L351}) rather than a \texttt{Fault}
+(\texttt{VeriTile/Dist/Judgment.lean:L94--L99}).
+For monotone $\mathsf{ge}$ waits, enabledness persists along prefixes
+(\texttt{Counter.ge\_stable}, \texttt{VeriTile/Dist/Event/Counter.lean:L80--L84};
+\texttt{wait\_enabled\_mono}, \texttt{VeriTile/Dist/WaitMonotone.lean:L12--L15};
+\texttt{threshold\_stays\_enabled}, \texttt{VeriTile/Dist/WaitMonotone.lean:L35--L43}).
+\newline\noindent\emph{Lean citation:} \texttt{Fire.wait}
+(\texttt{VeriTile/Dist/Exec.lean:L140--L142}), \texttt{Machine.count?}
+(\texttt{VeriTile/Dist/Exec.lean:L116--L118}), \texttt{Cmp.holds}
+(\texttt{VeriTile/Dist/Event.lean:L273--L279}); lowerings \texttt{DL.Wait.event}
+(\texttt{VeriTile/Dist/Frontend/TritonDist/DL.lean:L29--L32}),
+\texttt{Shmem.Call.lower} (\texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:L148}, \texttt{L163--L166}),
+\texttt{Rows.DL.wait} and \texttt{Rows.Shmem.signal\_wait\_until}
+(\texttt{VeriTile/Dist/Event/Instances.lean:L301}, \texttt{L587}).
+
+\paragraph{Notify.}
+A notification or signal update fires a counter write $b = \langle ctr, \mathit{op}, \mathit{amt}, m \rangle$
+via \texttt{Fire.bump} (or \texttt{Fire.discardAdd} for a word-add whose old
+value is discarded), updating memory via \texttt{bumpMem}
+(\texttt{VeriTile/Dist/Exec.lean:L120--L123}) when $ctr = \mathsf{word}(p)$ and
+leaving memory unchanged for abstract counters (whose values are folded from the
+trace).
+In \textsc{[FG-Cons]}, firing is guarded by $\neg \mathsf{PendingFence}(M, x)$
+(\texttt{VeriTile/Dist/Exec.lean:L179--L185}, \texttt{L193}), holding back a
+fenced $\mathsf{shmem}$-mode signal to rank $r$ while an earlier blocking put
+covered by the fence to rank $r$ remains pending:
+\begin{equation*}
+  \dfrac{
+    \begin{array}{c}
+      x = \langle a,\; \mathsf{bump}(b),\; \mathsf{noValue} \rangle \qquad
+      \neg \mathsf{PendingFence}(M, x) \\[2pt]
+      (b.\mathsf{op} = \mathsf{add} \to M.\mathsf{count?}(L.\mathsf{initialCount}, b.\mathsf{counter}) = \mathsf{some}\;\mathit{old}) \\[2pt]
+      v = \begin{cases} \mathsf{some}\,(\mathsf{MemCell.of}\;\mathsf{nat}\;\mathit{old}) & \text{if } b.\mathsf{op} = \mathsf{add} \land b.\mathsf{counter} = \mathsf{word}(p), \\ \mathsf{none} & \text{otherwise} \end{cases}
+    \end{array}
+  }{
+    \mathsf{Fire}_L(M, x,\; \mathsf{bumpMem}(L.\mathsf{cells}, M.\sigma, b, \mathit{old}),\; M.Q,\; v)
+  }
+  \quad\textsc{[Notify-Bump]}
+\end{equation*}
+\begin{equation*}
+  \dfrac{
+    x = \langle a,\; \mathsf{bump}(\langle \mathsf{word}(p), \mathsf{add}, n, m \rangle),\; \mathsf{discardAddResult} \rangle
+    \qquad
+    M.\mathsf{count?}(L.\mathsf{initialCount}, \mathsf{word}(p)) = \mathsf{some}\;\mathit{old}
+  }{
+    \mathsf{Fire}_L(M, x,\; L.\mathsf{cells}.\mathsf{put}\; M.\sigma\; p\; (\mathsf{MemCell.of}\;\mathsf{nat}\;(\mathit{old} + n)),\; M.Q,\; \mathsf{none})
+  }
+  \quad\textsc{[Notify-DiscardAdd]}
+\end{equation*}
+\noindent\emph{Lean citation:} \texttt{Fire.bump}
+(\texttt{VeriTile/Dist/Exec.lean:L143--L146}), \texttt{Fire.discardAdd}
+(\texttt{VeriTile/Dist/Exec.lean:L147--L149}), \texttt{bumpMem}
+(\texttt{VeriTile/Dist/Exec.lean:L120--L123}), \texttt{PendingFence}
+(\texttt{VeriTile/Dist/Exec.lean:L179--L185}); lowerings \texttt{DL.notify}
+(\texttt{VeriTile/Dist/Frontend/TritonDist/DL.lean:L60--L64}),
+\texttt{Shmem.Call.lower} (\texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:L148}, \texttt{L157--L162}),
+\texttt{Rows.DL.notify} and \texttt{Rows.Shmem.signal\_op}
+(\texttt{VeriTile/Dist/Event/Instances.lean:L316}, \texttt{L584}).
+
+\paragraph{Put and PutSignal.}
+An asynchronous transfer $t = \langle \mathit{src}, \mathit{dst}, \mathit{nbi}, \mathit{comp} \rangle$
+(\texttt{Transfer}, \texttt{VeriTile/Dist/Event.lean:L310--L315}) is initiated
+by \texttt{Fire.initiate} (\texttt{VeriTile/Dist/Exec.lean:L150--L152}), which
+enqueues an \texttt{Outstanding} record keyed by initiation index $|M.h|$:
+blocking puts ($\mathit{nbi} = \mathsf{false}$) snapshot
+$\mathit{src}.\mathsf{map}\; M.\sigma.\mathsf{cell}$ immediately (and check
+source accessibility/non-in-flight at initiation via \texttt{Event.accesses},
+\texttt{VeriTile/Dist/Event.lean:L350}, \texttt{L356}), whereas non-blocking puts
+($\mathit{nbi} = \mathsf{true}$) store $\mathsf{none}$ and read $\mathit{src}$
+at \textsc{[Deliver]}:
+\begin{equation*}
+  \dfrac{
+    \begin{array}{c}
+      x = \langle a,\; \mathsf{initiate}(t),\; \mathsf{noValue} \rangle \qquad
+      |t.\mathsf{src}| = |t.\mathsf{dst}| \\[2pt]
+      \mathit{snap} = \begin{cases} \mathsf{none} & \text{if } t.\mathsf{nbi} = \mathsf{true}, \\ \mathsf{some}\,(t.\mathsf{src}.\mathsf{map}\; M.\sigma.\mathsf{cell}) & \text{if } t.\mathsf{nbi} = \mathsf{false} \end{cases}
+    \end{array}
+  }{
+    \mathsf{Fire}_L(M, x,\; M.\sigma,\; \langle a, t, |M.h|, \mathit{snap} \rangle :: M.Q,\; \mathsf{none})
+  }
+  \quad\textsc{[Initiate]}
+\end{equation*}
+The two put families differ in $t.\mathsf{completion}$ and subsequently finish
+through \textsc{[Deliver]}:
+\begin{itemize}
+  \item \textbf{Put:} unsignalled puts set
+    $t.\mathsf{completion} = \mathsf{some}\,\langle \mathsf{delivered}(a), \mathsf{add}, 1, \mathsf{shmem}(\mathsf{release}) \rangle$
+    (\texttt{Shmem.Call.lower}, \texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:L148--L149},
+    \texttt{L112--L113}, \texttt{L133--L134}; \texttt{Rows.Shmem.putmem\_block},
+    \texttt{Rows.Shmem.putmem\_nbi\_block},
+    \texttt{VeriTile/Dist/Event/Instances.lean:L524}, \texttt{L527}).
+    Uncompleted RMA puts set $t.\mathsf{completion} = \mathsf{none}$ and remain
+    in flight (\texttt{inFlight\_of\_initiate},
+    \texttt{VeriTile/Dist/Event/Transfer.lean:L30--L41}).
+  \item \textbf{PutSignal:} signalling puts set
+    $t.\mathsf{completion} = \mathsf{some}\,\langle \mathsf{word}(w), \mathit{op}, v, \mathsf{shmem}(\mathsf{release}) \rangle$
+    (\texttt{Shmem.Call.lower}, \texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:L148--L149},
+    \texttt{L135--L144}; \texttt{Rows.Shmem.putmem\_signal\_block},
+    \texttt{Rows.Shmem.putmem\_signal\_nbi\_block},
+    \texttt{VeriTile/Dist/Event/Instances.lean:L560}, \texttt{L563}).
+    When \textsc{[Deliver]} fires, the destination copy and the signal update to
+    $w$ occur in one atomic step, with $w \notin t.\mathsf{dst}$.
+\end{itemize}
+\noindent\emph{Lean citation:} \texttt{Fire.initiate}
+(\texttt{VeriTile/Dist/Exec.lean:L150--L152}), \texttt{step.deliver}
+(\texttt{VeriTile/Dist/Exec.lean:L251--L262}), \texttt{Transfer}
+(\texttt{VeriTile/Dist/Event.lean:L310--L315}), \texttt{Outstanding}
+(\texttt{VeriTile/Dist/Exec.lean:L79--L85}), \texttt{InFlight}
+(\texttt{VeriTile/Dist/Event/Transfer.lean:L24--L25}).
+
+\paragraph{Quiet.}
+A quiet call lowers to a $\mathsf{ge}$ wait on the issuer's abstract delivery
+counter $\mathsf{delivered}(a)$ at mode $\mathsf{shmem}(\mathsf{acquire})$,
+firing by \textsc{[Wait]} (\texttt{Fire.wait}) once the trace-folded delivery
+count reaches target $n$:
+\begin{equation*}
+  \dfrac{
+    x = \langle a,\; \mathsf{wait}(\mathsf{delivered}(a), \mathsf{ge}, n, \mathsf{shmem}(\mathsf{acquire})),\; \mathsf{noValue} \rangle
+    \qquad
+    \mathsf{Counter.value}(L.\mathsf{initialCount}, \mathit{tr}(M), \mathsf{delivered}(a)) \ge n
+  }{
+    \mathsf{Fire}_L(M, x,\; M.\sigma,\; M.Q,\; \mathsf{none})
+  }
+  \quad\textsc{[Quiet]}
+\end{equation*}
+\noindent\emph{Lean citation:} \texttt{Fire.wait}
+(\texttt{VeriTile/Dist/Exec.lean:L140--L142}), \texttt{Machine.count?}
+(\texttt{VeriTile/Dist/Exec.lean:L116--L118}), \texttt{Counter.value}
+(\texttt{VeriTile/Dist/Event/Counter.lean:L25--L31}); lowerings
+\texttt{Shmem.Call.lower}
+(\texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:L148}, \texttt{L151}),
+\texttt{Rows.Shmem.quiet} (\texttt{VeriTile/Dist/Event/Instances.lean:L485}),
+and occurrence-wise coverage predicate \texttt{Primitive.QuietReturns}
+(\texttt{VeriTile/Dist/Event/Instances.lean:L141--L143}).
+
+\paragraph{Fence.}
+A fence leaves memory and pending transfers unchanged and appends
+$\mathsf{issued}(\mathit{prog}, \langle a, \mathsf{fence}(m), \mathsf{noValue} \rangle)$
+to the history:
+\begin{equation*}
+  \dfrac{
+    x = \langle a,\; \mathsf{fence}(m),\; \mathsf{noValue} \rangle
+  }{
+    \mathsf{Fire}_L(M, x,\; M.\sigma,\; M.Q,\; \mathsf{none})
+  }
+  \quad\textsc{[Fence]}
+\end{equation*}
+When $m = \mathsf{shmem}(o)$, the recorded fence entry constrains subsequent
+transitions via \texttt{FenceCovers} (\texttt{VeriTile/Dist/Exec.lean:L156--L157}):
+(i)~in \textsc{[FG-Cons]}, \texttt{PendingFence}
+(\texttt{VeriTile/Dist/Exec.lean:L179--L185}) blocks any later
+$\mathsf{shmem}$-mode signal bump by a covered actor to a rank $r$ that still
+has an earlier pending blocking put ($\mathit{nbi} = \mathsf{false}$) targeting
+rank $r$; and (ii)~in \textsc{[Deliver]}, \texttt{FencedBefore}
+(\texttt{VeriTile/Dist/Exec.lean:L229--L232}) forbids delivering a later
+blocking put to rank $r$ ahead of an earlier blocking put to rank $r$ separated
+by a $\mathsf{shmem}$ fence from a covering caller.
+A $\mathsf{plain}$ fence enforces neither guard.
+\newline\noindent\emph{Lean citation:} \texttt{Fire.fence}
+(\texttt{VeriTile/Dist/Exec.lean:L139}), \texttt{FenceCovers}
+(\texttt{VeriTile/Dist/Exec.lean:L156--L157}), \texttt{PendingFence}
+(\texttt{VeriTile/Dist/Exec.lean:L179--L185}), \texttt{FencedBefore}
+(\texttt{VeriTile/Dist/Exec.lean:L229--L232}); lowerings
+\texttt{Shmem.Call.lower}
+(\texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:L148}, \texttt{L150}),
+\texttt{Rows.Shmem.fence} and \texttt{Rows.LanguageExtra.\_\_fence}
+(\texttt{VeriTile/Dist/Event/Instances.lean:L491}, \texttt{L739}).
+
+\paragraph{Barrier.}
+A barrier round on a barrier counter $ctr \in \{\mathsf{phase}(c, \mathit{id}),\, \mathsf{rendezvous}(\mathit{id})\}$
+(\texttt{Counter.IsBarrier}, \texttt{VeriTile/Dist/HB.lean:L34--L36}) with
+launch roster $L.\mathsf{roster}(ctr) = \mathsf{some}\;\mathit{members}$
+consists of two distinct steps per participant $a \in \mathit{members}$ at
+round $k > 0$: an arrival bump adding $1$ and a return wait for threshold
+$k \cdot |\mathit{members}|$:
+\begin{equation*}
+  \dfrac{
+    x = \langle a,\; \mathsf{bump}(\langle ctr, \mathsf{add}, 1, m_{\mathrm{rel}} \rangle),\; \mathsf{noValue} \rangle
+    \qquad
+    \neg \mathsf{PendingArrival}(M, x)
+  }{
+    \mathsf{Fire}_L(M, x,\; M.\sigma,\; M.Q,\; \mathsf{none})
+  }
+  \quad\textsc{[Barrier-Arrive]}
+\end{equation*}
+\begin{equation*}
+  \dfrac{
+    x = \langle a,\; \mathsf{wait}(ctr, \mathsf{ge}, k \cdot |\mathit{members}|, m_{\mathrm{acq}}),\; \mathsf{noValue} \rangle
+    \qquad
+    \mathsf{Counter.value}(L.\mathsf{initialCount}, \mathit{tr}(M), ctr) \ge k \cdot |\mathit{members}|
+  }{
+    \mathsf{Fire}_L(M, x,\; M.\sigma,\; M.Q,\; \mathsf{none})
+  }
+  \quad\textsc{[Barrier-Wait]}
+\end{equation*}
+For CTA barriers, $ctr = \mathsf{phase}(c, \mathit{id})$ with
+$m_{\mathrm{rel}} = \mathsf{atomic}(\mathsf{cta}, \mathsf{release})$ and
+$m_{\mathrm{acq}} = \mathsf{atomic}(\mathsf{cta}, \mathsf{acquire})$.
+For PE rendezvous barriers, $ctr = \mathsf{rendezvous}(\mathit{id})$ with
+$m_{\mathrm{rel}} = \mathsf{shmem}(\mathsf{release})$ and
+$m_{\mathrm{acq}} = \mathsf{shmem}(\mathsf{acquire})$, and
+\texttt{PendingArrival} (\texttt{VeriTile/Dist/Exec.lean:L170--L172}), included
+as the second disjunct of \texttt{PendingFence}
+(\texttt{VeriTile/Dist/Exec.lean:L179--L185}), holds back
+$a$'s arrival while $M.Q$ contains any bound transfer
+($o.\mathsf{transfer}.\mathsf{completion}.\mathsf{isSome}$) owned by $a$.
+Under \texttt{SoundLaunch.rosters} (\texttt{VeriTile/Dist/Judgment.lean:L166}),
+every reachable trace obeys \texttt{RosterDiscipline}
+(\texttt{VeriTile/Dist/Judgment.lean:L136--L145}), which guarantees via
+\texttt{SoundLaunch.no\_lag} (\texttt{VeriTile/Dist/Roster.lean:L462--L466})
+that whenever a member passes its round-$k$ wait, every roster member has
+arrived at least $k$ times.
+\newline\noindent\emph{Lean citation:} \texttt{Fire.bump}
+(\texttt{VeriTile/Dist/Exec.lean:L143--L146}), \texttt{Fire.wait}
+(\texttt{VeriTile/Dist/Exec.lean:L140--L142}), \texttt{PendingArrival}
+(\texttt{VeriTile/Dist/Exec.lean:L170--L172}), \texttt{PendingFence}
+(\texttt{VeriTile/Dist/Exec.lean:L179--L185}), \texttt{RosterDiscipline}
+(\texttt{VeriTile/Dist/Judgment.lean:L136--L145}), \texttt{SoundLaunch.no\_lag}
+(\texttt{VeriTile/Dist/Roster.lean:L462--L466}); lowerings
+\texttt{Shmem.Barrier.counter} and \texttt{Shmem.Barrier.events}
+(\texttt{VeriTile/Dist/Frontend/TritonDist/Shmem.lean:L71--L76}),
+\texttt{Rows.Shmem.barrier\_all\_block} and \texttt{Rows.LanguageExtra.\_\_syncthreads}
+(\texttt{VeriTile/Dist/Event/Instances.lean:L443}, \texttt{L706}),
+\texttt{TileLangSync.blockBarrier} and \texttt{TileLangSync.blockBarrier\_eq}
+(\texttt{VeriTile/Dist/Event/TileLangSync.lean:L63--L68}, \texttt{L135--L141}).
+
+% ----------------------------------------------------------------------------
+\subsection{Happens-Before, Synchronization Edges, and Data Races}
+\label{sec:sem-hb}
+% ----------------------------------------------------------------------------
+
+Happens-before is indexed by the observed cell $p \in \mathsf{Addr}$ so that
+scope and NVSHMEM reach visibility are tracked at every synchronization edge
+along a chain (\texttt{HB}, \texttt{VeriTile/Dist/HB.lean:L147}).
+Given a launch $L$, a history $h \in \mathsf{History}$, and a cell $p$, the
+relation $i \xrightarrow{\mathrm{hb}}_{L,h,p} j$ is the transitive closure
+\texttt{Relation.TransGen} of \texttt{DirectHB}
+(\texttt{VeriTile/Dist/HB.lean:L137--L147}).
+
+\subsubsection{Scope Pairing and Mode Conditions}
+\label{sec:sem-sw-scope}
+
+Two modes $m, m'$ pair for cell $p$ from agent $a$ to agent $b$ under reach
+$\rho$ iff \texttt{Mode.Pairs}
+(\texttt{VeriTile/Dist/Event/Access.lean:L45--L51}) holds:
+\begin{equation*}
+  \mathsf{Pairs}(\rho, p, a, b, m, m') \iff
+  \begin{cases}
+    o.\mathsf{releases} \land o'.\mathsf{acquires} \land \mathsf{covers}(sc, a, b) \land \mathsf{covers}(sc', a, b)
+      & \text{if } m = \mathsf{atomic}(sc, o),\; m' = \mathsf{atomic}(sc', o'), \\
+    o.\mathsf{releases} \land o'.\mathsf{acquires} \land (\rho = \mathsf{global} \lor p.\mathsf{space} = \mathsf{global}(b.\mathsf{rankOf}))
+      & \text{if } m = \mathsf{shmem}(o),\; m' = \mathsf{shmem}(o'), \\
+    \mathsf{False} & \text{otherwise.}
+  \end{cases}
+\end{equation*}
+Two events $x, y \in \mathsf{Agent} \times \mathsf{Event}$ satisfy
+\texttt{SyncEdge} (\texttt{VeriTile/Dist/Event/Access.lean:L59--L61}) at cell
+$p$ iff $\exists ctr, m, m'$ with $x.2.\mathsf{releaseOf?} = \mathsf{some}(ctr, m)$,
+$y.2.\mathsf{acquireOf?} = \mathsf{some}(ctr, m')$, and
+$\mathsf{Pairs}(\rho, p, x.1, y.1, m, m')$.
+Key consequences are \texttt{SyncEdge.covers}
+(\texttt{VeriTile/Dist/Event/Access.lean:L65--L73}),
+\texttt{not\_syncEdge\_of\_acquire\_gpu}
+(\texttt{VeriTile/Dist/Event/Access.lean:L77--L84}),
+\texttt{not\_syncEdge\_of\_plain}
+(\texttt{VeriTile/Dist/Event/Access.lean:L88--L100}),
+\texttt{SyncEdge.shmem\_ownRank}
+(\texttt{VeriTile/Dist/Event/Access.lean:L105--L111}), and
+\texttt{SyncEdge.of\_complete}
+(\texttt{VeriTile/Dist/Event/Transfer.lean:L55--L65}).
+Decidable checking of required pairs is provided by \texttt{scopeConsistent},
+proved sound and complete by \texttt{scopeConsistent\_sound} and
+\texttt{scopeConsistent\_iff}
+(\texttt{VeriTile/Dist/ScopeCheck.lean:L38--L60}, \texttt{L83--L91}).
+
+\subsubsection{Direct Happens-Before Rules and Transitivity}
+\label{sec:sem-hb-rules}
+
+For every direct edge $i \xrightarrow{\mathrm{dhb}}_{L,h,p} j$, the history
+contains $h[i]? = \mathsf{some}\; x$, $h[j]? = \mathsf{some}\; y$, and $i < j$
+(\texttt{DirectHB}, \texttt{VeriTile/Dist/HB.lean:L137--L144}).
+
+\paragraph{Po (Program order).}
+Two program occurrences emitted by the same program agent $a$ are ordered by
+their history indices. Because $(\mathsf{delivered}(a, t, s)).\mathsf{program?} = \mathsf{none}$
+(\texttt{Occurrence.program?}, \texttt{VeriTile/Dist/Exec.lean:L68--L70}),
+asynchronous transfer completions lie outside the issuer's program order:
+\begin{equation*}
+  \dfrac{
+    h[i]? = \mathsf{some}\; x \qquad
+    h[j]? = \mathsf{some}\; y \qquad
+    i < j \qquad
+    x.\mathsf{program?} = \mathsf{some}\; a \qquad
+    y.\mathsf{program?} = \mathsf{some}\; a
+  }{
+    i \xrightarrow{\mathrm{dhb}}_{L,h,p} j
+  }
+  \quad\textsc{[Po]}
+\end{equation*}
+\noindent\emph{Lean citation:} \texttt{DirectHB}
+(\texttt{VeriTile/Dist/HB.lean:L137--L139}), \texttt{Occurrence.program?}
+(\texttt{VeriTile/Dist/Exec.lean:L68--L70}).
+
+\paragraph{Sw-scope (Reads-from release sequence and counting edges).}
+Non-barrier synchronization counters ($\neg \mathsf{IsBarrier}(ctr)$,
+\texttt{Counter.IsBarrier}, \texttt{VeriTile/Dist/HB.lean:L34--L36}) form
+direct edges in two ways:
+\begin{itemize}
+  \item \textbf{Reads-from / release sequence:}
+    \texttt{ReadsFrom} (\texttt{VeriTile/Dist/HB.lean:L56--L57}) requires
+    $i < j$, $\neg \mathsf{IsBarrier}(ctr)$, and that every intervening
+    occurrence at $i < k < j$ satisfies \texttt{Occurrence.extendsRelease}
+    (\texttt{VeriTile/Dist/HB.lean:L45--L49}), i.e., writes $ctr$ only by a
+    CUDA atomic read-modify-write (plain stores, sets, and $\mathsf{shmem}$-mode
+    writes end a release sequence):
+    \begin{equation*}
+      \dfrac{
+        \begin{array}{c}
+          h[i]? = \mathsf{some}\; x \qquad
+          h[j]? = \mathsf{some}\; y \qquad
+          x.\mathsf{event?} = \mathsf{some}\; e_1 \qquad
+          y.\mathsf{event?} = \mathsf{some}\; e_2 \\[2pt]
+          e_1.2.\mathsf{releaseOf?} = \mathsf{some}(ctr, m) \qquad
+          \mathsf{ReadsFrom}(h, i, j, ctr) \qquad
+          \mathsf{SyncEdge}(L.\mathsf{reach}, p, e_1, e_2)
+        \end{array}
+      }{
+        i \xrightarrow{\mathrm{dhb}}_{L,h,p} j
+      }
+      \quad\textsc{[Sw-Scope-RF]}
+    \end{equation*}
+  \item \textbf{Counting edge:}
+    \texttt{CountingEdge} (\texttt{VeriTile/Dist/HB.lean:L88--L94}) orders an
+    adding release bump at $i$ (including a delivered completion bump via
+    \texttt{Event.bump?}) before a satisfied $\mathsf{ge}$, $\mathsf{eq}$, or
+    $\mathsf{gt}$ wait at $j$ on a non-barrier counter $ctr$ when every
+    intervening occurrence satisfies \texttt{Occurrence.onlyAddsTo}
+    (\texttt{Event.onlyAddsTo}, \texttt{Occurrence.onlyAddsTo},
+    \texttt{VeriTile/Dist/HB.lean:L61--L71}) and the modes pair at cell $p$:
+    \begin{equation*}
+      \dfrac{
+        \begin{array}{c}
+          i < j \qquad
+          (h[i]? \mathbin{\gg\!=} \mathsf{event?}) = \mathsf{some}(a, \mathit{ev}) \qquad
+          \mathit{ev}.\mathsf{bump?} = \mathsf{some}\,\langle ctr, \mathsf{add}, \mathit{amt}, m \rangle \\[2pt]
+          (h[j]? \mathbin{\gg\!=} \mathsf{event?}) = \mathsf{some}(b, \mathsf{wait}(ctr, \mathit{cmp}, n, m')) \qquad
+          \mathit{cmp} \in \{\mathsf{ge}, \mathsf{eq}, \mathsf{gt}\} \qquad
+          \neg \mathsf{IsBarrier}(ctr) \\[2pt]
+          (\forall k\, z,\; i < k < j \to h[k]? = \mathsf{some}\; z \to \mathsf{onlyAddsTo}(ctr, z)) \qquad
+          \mathsf{Pairs}(L.\mathsf{reach}, p, a, b, m, m')
+        \end{array}
+      }{
+        i \xrightarrow{\mathrm{dhb}}_{L,h,p} j
+      }
+      \quad\textsc{[Sw-Scope-Count]}
+    \end{equation*}
+\end{itemize}
+\noindent\emph{Lean citation:} \texttt{DirectHB}
+(\texttt{VeriTile/Dist/HB.lean:L137}, \texttt{L142--L143}), \texttt{ReadsFrom}
+(\texttt{VeriTile/Dist/HB.lean:L56--L57}), \texttt{Occurrence.extendsRelease}
+(\texttt{VeriTile/Dist/HB.lean:L45--L49}), \texttt{SyncEdge.hb\_of\_readsFrom}
+(\texttt{VeriTile/Dist/HB.lean:L152--L162}), \texttt{CountingEdge}
+(\texttt{VeriTile/Dist/HB.lean:L88--L94}), \texttt{CountingEdge.hb}
+(\texttt{VeriTile/Dist/HB.lean:L167--L172}).
+
+\paragraph{Transfer-initiation, barrier-phase, and completion edges (S4.9 / \#55).}
+The remaining four disjuncts of \texttt{DirectHB} cover asynchronous transfer
+delivery and barrier phases:
+\begin{itemize}
+  \item \textbf{Initiation to delivery:}
+    \begin{equation*}
+      \dfrac{
+        h[i]? = \mathsf{some}\; x \qquad
+        h[j]? = \mathsf{some}\; (\mathsf{delivered}(a, t, i)) \qquad
+        i < j \qquad
+        x.\mathsf{event?} = \mathsf{some}(a, \mathsf{initiate}(t))
+      }{
+        i \xrightarrow{\mathrm{dhb}}_{L,h,p} j
+      }
+      \quad\textsc{[Init-Deliver]}
+    \end{equation*}
+  \item \textbf{Barrier round edge:}
+    Phase and rendezvous counters ($\mathsf{IsBarrier}(ctr)$) are ordered
+    solely by \texttt{RoundEdge} (\texttt{VeriTile/Dist/HB.lean:L16--L28}),
+    pairing participant $a$'s $k$-th arrival at $i$ with participant $b$'s
+    round-$k$ wait for $k \cdot |\mathit{members}|$ at $j$ once every member
+    of the nodup roster $\mathit{members}$ has made at least $k$ arrivals
+    before $j$, and modes pair at $p$:
+    \begin{equation*}
+      \dfrac{
+        \begin{array}{c}
+          \mathsf{IsBarrier}(ctr) \qquad
+          L.\mathsf{roster}(ctr) = \mathsf{some}\;\mathit{members} \qquad
+          \mathsf{Nodup}(\mathit{members}) \qquad
+          a, b \in \mathit{members} \\[2pt]
+          L.\mathsf{initialCount}(ctr) = 0 \qquad
+          0 < k \qquad
+          i < j \\[2pt]
+          (h[i]? \mathbin{\gg\!=} \mathsf{event?}) = \mathsf{some}(a, \mathsf{bump}(\langle ctr, \mathsf{add}, 1, m \rangle)) \\[2pt]
+          (h[j]? \mathbin{\gg\!=} \mathsf{event?}) = \mathsf{some}(b, \mathsf{wait}(ctr, \mathsf{ge}, k \cdot |\mathit{members}|, m')) \\[2pt]
+          \text{all writes to } ctr \text{ in } h.\mathsf{take}\; j \text{ are } \mathsf{add}\; 1 \text{ in mode } m \text{ by } \mathit{members} \\[2pt]
+          \mathsf{arrivals}(i+1, a) = k \qquad
+          (\forall w \in \mathit{members},\; k \le \mathsf{arrivals}(j, w)) \qquad
+          \mathsf{Pairs}(L.\mathsf{reach}, p, a, b, m, m')
+        \end{array}
+      }{
+        i \xrightarrow{\mathrm{dhb}}_{L,h,p} j
+      }
+      \quad\textsc{[Barrier-Round]}
+    \end{equation*}
+  \item \textbf{Barrier completion edge:}
+    \texttt{BarrierCompletionEdge}
+    (\texttt{VeriTile/Dist/HB.lean:L105--L108}) orders the delivery at $i$ of
+    a transfer initiated by $a$ at $s$ before every roster member $b$'s PE
+    barrier return at $j$, when $a$'s rendezvous arrival at $r > s$ has a
+    \texttt{RoundEdge} to $j$ (operationally, \texttt{PendingArrival} in
+    \texttt{PendingFence} forces $i < r < j$):
+    \begin{equation*}
+      \dfrac{
+        \begin{array}{c}
+          h[i]? = \mathsf{some}\,(\mathsf{delivered}(a, t, s)) \qquad
+          s < r \qquad
+          i < j \\[2pt]
+          (h[r]? \mathbin{\gg\!=} \mathsf{event?}) = \mathsf{some}(a, \mathsf{bump}(\langle \mathsf{rendezvous}(n), \mathsf{add}, 1, \mathsf{shmem}(o) \rangle)) \qquad
+          \mathsf{RoundEdge}_L(h, p, r, j)
+        \end{array}
+      }{
+        i \xrightarrow{\mathrm{dhb}}_{L,h,p} j
+      }
+      \quad\textsc{[Barrier-Complete]}
+    \end{equation*}
+  \item \textbf{Quiet completion edge:}
+    \texttt{QuietCompletionEdge}
+    (\texttt{VeriTile/Dist/HB.lean:L128--L135}) orders the delivery at $i$ of a
+    transfer $t$ with destination cell $p \in t.\mathsf{dst}$ and completion on
+    $\mathsf{delivered}(a)$, counted by a quiet wait at $q$ by an agent $b$ on
+    $a$'s rank, followed in $b$'s program order by a publication at $r$ that
+    synchronizes with an acquire at $j$ by observer $o$ (subject to reach
+    $\rho = \mathsf{global} \lor p.\mathsf{space} = \mathsf{global}(o.\mathsf{rankOf})$):
+    \begin{equation*}
+      \dfrac{
+        \begin{array}{c}
+          h[i]? = \mathsf{some}\,(\mathsf{delivered}(a, t, s)) \qquad
+          p \in t.\mathsf{dst} \qquad
+          (\exists b_c \in t.\mathsf{completion},\; b_c.\mathsf{counter} = \mathsf{delivered}(a)) \\[2pt]
+          \mathsf{CountingEdge}_{\{L\;\mathrm{with}\;\mathsf{reach}:=\mathsf{global}\}}(h, p, i, q) \qquad
+          q < r \qquad
+          (h[q]? \mathbin{\gg\!=} \mathsf{program?}) = \mathsf{some}\; b \\[2pt]
+          (h[r]? \mathbin{\gg\!=} \mathsf{program?}) = \mathsf{some}\; b \qquad
+          b.\mathsf{rankOf} = a.\mathsf{rankOf} \qquad
+          (h[j]? \mathbin{\gg\!=} \mathsf{event?}) = \mathsf{some}(o, e) \\[2pt]
+          (L.\mathsf{reach} = \mathsf{global} \lor p.\mathsf{space} = \mathsf{global}(o.\mathsf{rankOf})) \\[2pt]
+          \mathsf{CountingEdge}_L(h, p, r, j) \lor
+            (\exists \mathit{rel}, ctr, m,\; (h[r]? \mathbin{\gg\!=} \mathsf{event?}) = \mathsf{some}\;\mathit{rel} \land
+              \mathit{rel}.2.\mathsf{releaseOf?} = \mathsf{some}(ctr, m) \land
+              \mathsf{ReadsFrom}(h, r, j, ctr) \land \mathsf{SyncEdge}(L.\mathsf{reach}, p, \mathit{rel}, (o, e)))
+        \end{array}
+      }{
+        i \xrightarrow{\mathrm{dhb}}_{L,h,p} j
+      }
+      \quad\textsc{[Quiet-Complete]}
+    \end{equation*}
+\end{itemize}
+\noindent\emph{Lean citation:} \texttt{DirectHB}
+(\texttt{VeriTile/Dist/HB.lean:L137--L144}), \texttt{RoundEdge}
+(\texttt{VeriTile/Dist/HB.lean:L16--L28}), \texttt{BarrierCompletionEdge} and
+its projection lemmas \texttt{BarrierCompletionEdge.delivered},
+\texttt{BarrierCompletionEdge.round}, \texttt{BarrierCompletionEdge.target},
+\texttt{BarrierCompletionEdge.rendezvous}
+(\texttt{VeriTile/Dist/HB.lean:L105--L108}, \texttt{L175--L203}),
+\texttt{QuietCompletionEdge} and its projection lemmas
+\texttt{QuietCompletionEdge.delivered}, \texttt{QuietCompletionEdge.target},
+\texttt{QuietCompletionEdge.counted}
+(\texttt{VeriTile/Dist/HB.lean:L128--L135}, \texttt{L206--L242}).
+
+\paragraph{Operational role of fences relative to happens-before.}
+An \texttt{Event.fence} (\texttt{VeriTile/Dist/Event.lean:L329}) has $\mathsf{releaseOf?} = \mathsf{none}$ and
+$\mathsf{acquireOf?} = \mathsf{none}$
+(\texttt{Event.releaseOf?}, \texttt{Event.acquireOf?},
+\texttt{VeriTile/Dist/Event.lean:L372--L384}), so a fence does not introduce a
+standalone \texttt{SyncEdge} or \texttt{DirectHB} constructor.
+Instead, a $\mathsf{shmem}$ fence constrains admissible execution histories in
+\texttt{step} via \texttt{PendingFence}
+(\texttt{VeriTile/Dist/Exec.lean:L179--L185}) and \texttt{FencedBefore}
+(\texttt{VeriTile/Dist/Exec.lean:L229--L232}) using \texttt{FenceCovers}
+(\texttt{VeriTile/Dist/Exec.lean:L156--L157}), ensuring that earlier blocking
+puts to a destination rank deliver before fenced subsequent same-rank blocking
+puts or $\mathsf{shmem}$ signals.
+
+\paragraph{Trans (Transitive closure and strict order).}
+\texttt{HB} is defined as $\mathsf{Relation.TransGen}\;(\mathsf{DirectHB}\; L\; h\; p)$:
+\begin{equation*}
+  \dfrac{
+    i \xrightarrow{\mathrm{dhb}}_{L,h,p} j
+  }{
+    i \xrightarrow{\mathrm{hb}}_{L,h,p} j
+  }
+  \quad\textsc{[HB-Single]}
+  \qquad
+  \dfrac{
+    i \xrightarrow{\mathrm{hb}}_{L,h,p} j \qquad
+    j \xrightarrow{\mathrm{hb}}_{L,h,p} k
+  }{
+    i \xrightarrow{\mathrm{hb}}_{L,h,p} k
+  }
+  \quad\textsc{[Trans]}
+\end{equation*}
+Every edge strictly advances the history index (\texttt{HB.lt},
+\texttt{VeriTile/Dist/HB.lean:L258--L261}), stays within the history length
+(\texttt{HB.lt\_length}, \texttt{VeriTile/Dist/HB.lean:L269--L271}), and forms
+a strict partial order (\texttt{HB.irrefl}, \texttt{HB.trans},
+\texttt{VeriTile/Dist/HB.lean:L263--L266}; \texttt{IsStrictOrder} instance at
+\texttt{VeriTile/Dist/HB.lean:L273--L275}).
+
+\subsubsection{Conflicts, Data Races, and Launch Correctness}
+\label{sec:sem-race}
+
+Two accesses to cell $p$ by agents $a$ and $b$ in modes $m$ and $m'$ are
+mutually atomic under \texttt{Mode.AtomicFor}
+(\texttt{VeriTile/Dist/Event/Access.lean:L19--L22}) iff both are CUDA atomics
+whose scopes each cover $(a, b)$, or both are $\mathsf{shmem}$ operations:
+\begin{equation*}
+  \mathsf{AtomicFor}(a, b, m, m') \iff
+  \begin{cases}
+    \mathsf{covers}(sc, a, b) \land \mathsf{covers}(sc', a, b)
+      & \text{if } m = \mathsf{atomic}(sc, o),\; m' = \mathsf{atomic}(sc', o'), \\
+    \mathsf{True}
+      & \text{if } m = \mathsf{shmem}(o),\; m' = \mathsf{shmem}(o'), \\
+    \mathsf{False} & \text{otherwise.}
+  \end{cases}
+\end{equation*}
+At the event level, \texttt{Conflict}
+(\texttt{VeriTile/Dist/Event/Access.lean:L28--L31}) detects conflicting
+accesses to a common cell (with lemmas \texttt{conflict\_of\_plain} at
+\texttt{L115--L120}, \texttt{conflict\_of\_atomic\_of\_shmem} at
+\texttt{L124--L128}, and \texttt{conflict\_complete} at
+\texttt{VeriTile/Dist/Event/Transfer.lean:L45--L51}).
+
+\paragraph{Race.}
+At the history level, \texttt{Occurrence.access}
+(\texttt{VeriTile/Dist/Exec.lean:L72--L77}) lifts plain segment reads/writes,
+issued event accesses, and transfer completion accesses uniformly.
+A history $h$ exhibits a \texttt{DataRace}
+(\texttt{VeriTile/Dist/HB.lean:L244--L247}) iff it contains two occurrences
+accessing a common cell $p$, at least one writing, that are neither mutually
+atomic nor ordered by \texttt{HB} at $p$:
+\begin{equation*}
+  \dfrac{
+    \begin{array}{c}
+      i < j \qquad
+      h[i]? = \mathsf{some}\; x \qquad
+      h[j]? = \mathsf{some}\; y \\[2pt]
+      x.\mathsf{access}\; p\; k\; m \qquad
+      y.\mathsf{access}\; p\; k'\; m' \qquad
+      (k.\mathsf{writes} = \mathsf{true} \lor k'.\mathsf{writes} = \mathsf{true}) \\[2pt]
+      \neg \mathsf{AtomicFor}(x.\mathsf{owner}, y.\mathsf{owner}, m, m') \qquad
+      \neg \bigl(i \xrightarrow{\mathrm{hb}}_{L,h,p} j\bigr)
+    \end{array}
+  }{
+    \mathsf{DataRace}_L(h)
+  }
+  \quad\textsc{[Race]}
+\end{equation*}
+\noindent\emph{Lean citation:} \texttt{DataRace}
+(\texttt{VeriTile/Dist/HB.lean:L244--L247}), \texttt{Occurrence.access}
+(\texttt{VeriTile/Dist/Exec.lean:L72--L77}), \texttt{Occurrence.owner}
+(\texttt{VeriTile/Dist/Exec.lean:L57--L59}), \texttt{Mode.AtomicFor}
+(\texttt{VeriTile/Dist/Event/Access.lean:L19--L22}).
+
+\paragraph{DRF, safety, and universal judgment.}
+A launch $L$ starting from $\sigma$ is data-race-free (\texttt{DRF},
+\texttt{VeriTile/Dist/HB.lean:L250--L251}) iff no reachable finite prefix
+exhibits a \texttt{DataRace}:
+\begin{equation*}
+  \mathsf{DRF}_L(\sigma) \;\triangleq\;
+  \forall \pi\, S,\; L.\mathsf{initial}(\sigma) \xrightarrow{\pi}_L^* S \to \neg \mathsf{DataRace}_L(S.h).
+\end{equation*}
+Launch safety and universal correctness combine \texttt{SoundLaunch}
+(\texttt{VeriTile/Dist/Judgment.lean:L147--L166}), \texttt{DRF}, and absence
+of \texttt{Fault} (\texttt{PendingFault}, \texttt{Fault},
+\texttt{VeriTile/Dist/Judgment.lean:L72--L99}, using \texttt{Config.Running}
+and \texttt{Config.live\_of\_accessible} at \texttt{L35--L57}):
+\begin{equation*}
+  \begin{aligned}
+    \mathsf{Safe}_L(\sigma) &\;\triangleq\;
+      \mathsf{SoundLaunch}(L) \land \mathsf{DRF}_L(\sigma) \land
+      \forall \pi\, S,\; L.\mathsf{initial}(\sigma) \xrightarrow{\pi}_L^* S \to \neg \mathsf{Fault}_L(S), \\
+    \mathsf{ImplementsAll}_L(\sigma, \mathit{spec}) &\;\triangleq\;
+      \mathsf{Safe}_L(\sigma) \land
+      \forall \pi\, S,\; L.\mathsf{initial}(\sigma) \xrightarrow{\pi}_L^* S \to \mathsf{Complete}(S) \to \mathit{spec}(S).
+  \end{aligned}
+\end{equation*}
+\noindent\emph{Lean citation:} \texttt{Safe} and \texttt{ImplementsAll}
+(\texttt{VeriTile/Dist/Judgment.lean:L168--L174}); liveness and completion
+predicates \texttt{Completes} and \texttt{CanCompleteFromEveryPrefix}
+(\texttt{VeriTile/Dist/Judgment.lean:L103--L110}).
