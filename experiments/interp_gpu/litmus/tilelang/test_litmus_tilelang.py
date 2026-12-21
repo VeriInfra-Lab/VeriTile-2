@@ -151,12 +151,13 @@ def _build_dist_bundle(
     p2p_atomic: dict | None = None,
     nvlink: dict | None = None,
     rank0_sentinel: int = harness.SENTINEL_I32_VALUE,
+    batch_dir: Path = TS_BATCH,
 ) -> None:
-    """Synthesize a valid Protocol-1 `litmus-tilescale-001` result bundle (no GPU)."""
+    """Synthesize a valid Protocol-1 TileScale litmus result bundle (no GPU)."""
     overrides = overrides or {}
     p2p_atomic = p2p_atomic if p2p_atomic is not None else {"0->1": True, "1->0": True}
     nvlink = nvlink if nvlink is not None else {"0->1": 4, "1->0": 4}
-    batch = gpurun_run.load_batch(TS_BATCH)
+    batch = gpurun_run.load_batch(batch_dir)
     rows = table.load_frontend_table("tilescale")
     bundle_dir.mkdir(parents=True, exist_ok=True)
     (bundle_dir / "DONE").write_text("", encoding="utf-8")
@@ -367,6 +368,21 @@ class TestKernelFactories(unittest.TestCase):
         self.assertIn("ld", calls_in(tilescale_kernels.build_ts07))
         self.assertIn('sem="relaxed"', inspect.getsource(tilescale_kernels.build_ts08))
         self.assertIn("atom_add", calls_in(tilescale_kernels.build_ts09))
+        self.assertNotIn("atomic_add", calls_in(tilescale_kernels.build_ts09))
+        ts09_tree = ast.parse(inspect.getsource(tilescale_kernels.build_ts09))
+        ts09_atom_calls = [
+            node
+            for node in ast.walk(ts09_tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "atom_add"
+        ]
+        self.assertEqual(len(ts09_atom_calls), 2)
+        for call in ts09_atom_calls:
+            kw_map = {kw.arg: kw.value.value for kw in call.keywords if isinstance(kw.value, ast.Constant)}
+            self.assertNotIn("dst_pe", kw_map)
+            self.assertEqual(kw_map.get("scope"), "sys")
+            self.assertEqual(kw_map.get("sem"), "acq_rel")
         self.assertNotIn("atom_add", calls_in(tilescale_kernels.build_ts10))
 
 
