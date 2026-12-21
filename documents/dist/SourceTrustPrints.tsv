@@ -195,3 +195,9 @@ id	statement	printed_names
 395	VeriTile.Bench.T06.Nodes.Grid.whole_grid_ordered_admission	same_rank_stream_join_order
 451	VeriTile.Bench.T02.RouteB.Dispatch.original_race	none
 452	VeriTile.Bench.T02.RouteB.launch_canCompleteFromEveryPrefix	none
+453	VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemm_safe	none
+454	VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemm_implements_all	none
+455	VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemm_can_complete_from_every_prefix	none
+456	VeriTile.Bench.MoeReduceRS.CompiledGemmLaunch.compiledGemm_completes	none
+457	VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.routing_stream_handoff_launch	d6_fixed_allgather_gathered,same_rank_current_stream_order
+458	VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.routing_stream_handoff_discharges_consumer_launch	d6_fixed_allgather_gathered,same_rank_current_stream_order
