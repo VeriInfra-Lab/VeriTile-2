@@ -16,6 +16,7 @@ Documentation Map):
 | Question | Doc |
 |---|---|
 | Which Triton constructs are supported? | [TritonSubset.md](TritonSubset.md) |
+| When can the temporary Triton port deviations be removed? | [DL-72 removal plan](dist/DL72Removal.md) |
 | What semantic caveats affect theorem interpretation? | [SemanticCaveats.md](SemanticCaveats.md) |
 | Where does my new lemma / definition belong? | [CodeOrganization.md](CodeOrganization.md) |
 | Tactic conventions (incl. `erw` carrier-bridge) | [ProofConventions.md](ProofConventions.md) |

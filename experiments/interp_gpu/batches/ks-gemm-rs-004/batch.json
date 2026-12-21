@@ -1,0 +1,454 @@
+{
+  "protocol": 1,
+  "batch_id": "ks-gemm-rs-004",
+  "mode": "dist",
+  "supersedes": "ks-gemm-rs-003",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale"
+  },
+  "timeout_s": 3600,
+  "notes": [
+    "Refs #2483, #2395, #297, #2391 (supersedes ks-gemm-rs-003 / #2460, which was judged inconclusive after two foreign 80 GiB compute processes arrived mid-run and caused NCCL CUDA OOM on 4/5 entries). Confirmation batch for the #1709 overlapped race candidate observed in ks-gemm-rs-002 (#2391).",
+    "RESERVED GPU PAIR REQUIREMENT: reserve one dedicated H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale, launcher=tilescale) exclusively for the entire duration of the batch, with zero foreign compute processes on either GPU at launch or at any point during execution until DONE. The harness records visible-GPU compute processes at start and at end of every repeat (both in the gpu_processes output tensor and as flushed sanitized JSON lines in stdout.log); a blind probe that sees zero own CUDA processes (own_count == 0) is treated as a probe failure. judge.py classifies any run where a foreign process appears or the probe fails as \"inconclusive (environment)\".",
+    "Same five kernels and byte-identical inputs as ks-gemm-rs-003: gemm_rs/overlapped/{normal,boundary} (barrier_mode=\"upstream\", 20 repeats each), gemm_rs/overlapped_barrier_restored/{normal,boundary} (line 329 barrier restored in an isolated temporary copy of reduce_scatter_utils.py, 20 repeats each), and gemm_rs/two_phase_control/exact (5 repeats).",
+    "Boundary bit-exactness and #1709 verdict scope: gemm_rs/overlapped/boundary, gemm_rs/overlapped_barrier_restored/boundary, and gemm_rs/two_phase_control/exact use integer inputs whose exact reduced-scattered sums lie in [-256, 256] (exact in FP16 regardless of reduction order). judge.py enforces bit-exactness on all boundary entries (both completed runs and completed prefix repeats of incomplete runs), so a non-bit-exact boundary repeat is never invisible to the verdict. A \"confirmed\" verdict means the #1709 observed-failure class is supported for the #2391 overlapped race candidate, and nothing beyond it.",
+    "All judging happens on the development side via experiments/interp_gpu/batches/ks-gemm-rs-004/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "gemm_rs/overlapped/normal",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-gemm-rs-004/harness.py::run",
+      "launch": {
+        "kernel": "gemm_reducescatter",
+        "mode": "overlapped",
+        "barrier_mode": "upstream",
+        "M": 256,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "input_cast": "none",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            256,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29721
+          },
+          "sha256": "44946e849893d2bc7b0d60afc1bb0da90f83a4dbb3fd1b53ec80a8815490fb83"
+        },
+        {
+          "name": "B",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            64,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29722
+          },
+          "sha256": "498ec6c3b49ea15e72e019f32562b7bf2a3677ece41b9e40e6c51b273a4d3a02"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gpu_processes",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 20,
+      "timeout_s": 1200
+    },
+    {
+      "id": "gemm_rs/overlapped/boundary",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-gemm-rs-004/harness.py::run",
+      "launch": {
+        "kernel": "gemm_reducescatter",
+        "mode": "overlapped",
+        "barrier_mode": "upstream",
+        "M": 384,
+        "N": 512,
+        "K": 256,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "input_cast": "fp16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            384,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29731,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "f6b5c2da91079ab6373c48a985d82ceb5384d92af3620b250df29290dce877f4"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            512
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29732,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "7209bab4f2fc85275723fe49c76a932d22c448dab20559a4ad28158ec434d930"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp16",
+          "shape": [
+            192,
+            512
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gpu_processes",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 20,
+      "timeout_s": 1200
+    },
+    {
+      "id": "gemm_rs/overlapped_barrier_restored/normal",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-gemm-rs-004/harness.py::run",
+      "launch": {
+        "kernel": "gemm_reducescatter",
+        "mode": "overlapped",
+        "barrier_mode": "restored",
+        "M": 256,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "input_cast": "none",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            256,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29721
+          },
+          "sha256": "44946e849893d2bc7b0d60afc1bb0da90f83a4dbb3fd1b53ec80a8815490fb83"
+        },
+        {
+          "name": "B",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            64,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29722
+          },
+          "sha256": "498ec6c3b49ea15e72e019f32562b7bf2a3677ece41b9e40e6c51b273a4d3a02"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gpu_processes",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 20,
+      "timeout_s": 1200
+    },
+    {
+      "id": "gemm_rs/overlapped_barrier_restored/boundary",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-gemm-rs-004/harness.py::run",
+      "launch": {
+        "kernel": "gemm_reducescatter",
+        "mode": "overlapped",
+        "barrier_mode": "restored",
+        "M": 384,
+        "N": 512,
+        "K": 256,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "input_cast": "fp16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            384,
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29731,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "f6b5c2da91079ab6373c48a985d82ceb5384d92af3620b250df29290dce877f4"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128,
+            512
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 29732,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "7209bab4f2fc85275723fe49c76a932d22c448dab20559a4ad28158ec434d930"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp16",
+          "shape": [
+            192,
+            512
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gpu_processes",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 20,
+      "timeout_s": 1200
+    },
+    {
+      "id": "gemm_rs/two_phase_control/exact",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/ks-gemm-rs-004/harness.py::run",
+      "launch": {
+        "kernel": "gemm_reducescatter",
+        "mode": "two_phase",
+        "barrier_mode": "upstream",
+        "M": 256,
+        "N": 512,
+        "K": 128,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "threads": 256,
+        "input_cast": "fp16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            2,
+            256,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29711,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "bd428439884996ac27b17851644b93bc43da7a7ed05ac4bef0192508f2484652"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            2,
+            64,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 29712,
+            "low": -2,
+            "high": 2
+          },
+          "sha256": "d0a075ba2514bb513b7cf00c6474cee7c1216191c9f883f1ef7b59e8ab2d9a8a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp16",
+          "shape": [
+            128,
+            512
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "gpu_processes",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    }
+  ]
+}

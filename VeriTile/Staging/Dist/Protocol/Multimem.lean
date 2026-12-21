@@ -20,7 +20,6 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 namespace VeriTile.Dist.Protocol
 open VeriTile.Triton (MemCell)
-open private scriptTrace from VeriTile.Staging.Dist.ProtocolSpec
 
 /-- One writer stores `value` through a multicast address: one plain store to
 the replica `replica a` of each reader `a` (W1). It then writes 1 to `flag`

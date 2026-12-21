@@ -1,3 +1,9 @@
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/threadblock_swizzle_ag_moe_triton.py:138-145,188-197
+-- Licence: MIT
+-- Changes: transcribed to Lean; check the two barrier sites separately from the reflected local code
+import VeriTile.Interp.Reflect
+import VeriTile.Interp.Exec
+import VeriTile.Interp.Carrier.Float
 import bench.dist.moe.allgather_group_gemm.Proofs.SwizzleKernel
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
@@ -37,6 +43,109 @@ open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Bench.T04.Proofs.QuantFinalMemory
 open VeriTile.Bench.MoeAGGroupGemm VeriTile.Bench.MoeAGGroupGemm.Consumer
 open VeriTile.Bench.MoeAGGroupGemm.Routing VeriTile.Bench.MoeAGGroupGemm.Swizzle
+
+namespace Prefix
+open VeriTile.Interp
+open VeriTile.Dist.Frontend.TritonExt.Constexpr VeriTile.Dist.Frontend.TritonExt.Range
+open VeriTile.Dist.Frontend.TritonExt.MoeControls VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+open scoped VeriTile.Dist.Frontend.TritonDist
+
+private def matrixSig : CallSignature where
+  pointers := [("p", .i32)]
+  constexpr := ["N"]
+
+-- The fourth column is inactive. Omitting the fallback leaves it undefined.
+/-- error: signed matrix load requires other=0 or a provably all-active mask -/
+#guard_msgs in
+private def paddedWithoutOther (p : RegionName) : ComputeKernel :=
+  let N : Nat := 3
+  with_local_jit_helpers in with_triton_call matrixSig call_args [] in triton {
+    row = tl.arange(0, 2)
+    col = tl.arange(0, 4)
+    off = row[:, None] * N + col[None, :]
+    mr = row < 2
+    mc = col < N
+    mask = mr[:, None] & mc[None, :]
+    counts = tl.load(p + off, mask=mask)
+    totals = tl.sum(counts, axis=1)
+  }
+
+-- The quoted D6 launch omits other too, but all four lanes are active.
+private def tiles : ComputeKernel :=
+  tilePrefixTwoByTwo "hist" "id" "m" "start" "stop" "n" "ranks" "tiles" "stage" "acc" 0
+
+private def stage : Body :=
+  stagePrefixTwoByTwo "hist" "id" "m" "start" "stop" "n" "ranks" "tiles" "stage" "acc" 0
+
+set_option linter.unusedVariables false in
+private def stageCode : ComputeKernel :=
+  let ntiles_by_expert_by_stage_ptr : RegionName := "stage"
+  let ntiles_by_expert_by_stage_acc_ptr : RegionName := "acc"
+  let rank : Int := 0
+  let N_EXPERTS : Nat := 2
+  let TP_SIZE : Nat := 2
+  let LOCAL_TP_SIZE : Nat := 2
+  let NTILES_NEXT_POW_OF_2 : Nat := 4
+  let BLOCK_SIZE_M : Nat := 2
+  let DEBUG : Bool := Bool.false
+  with_moe_controls in with_local_jit_helpers in
+  with_triton_call swizzleSig call_args [rank := rank] in triton {
+    N_EXPERTS_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(N_EXPERTS)
+    TP_SIZE_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(TP_SIZE)
+    offs_by_expert = tl.arange(0, N_EXPERTS_NEXT_POW_OF_2)
+    mask_by_expert = offs_by_expert < N_EXPERTS
+    offs_by_rank = tl.arange(0, TP_SIZE_NEXT_POW_OF_2)
+    mask_by_rank = (offs_by_rank < TP_SIZE)
+    offs_by_expert_by_rank = offs_by_expert[:, None] * TP_SIZE + offs_by_rank[None, :]
+    mask_by_expert_by_rank = mask_by_expert[:, None] & mask_by_rank[None, :]
+    ntiles_by_expert_by_stage = tl.load(ntiles_by_expert_by_stage_ptr + offs_by_expert_by_rank,
+                                        mask=mask_by_expert_by_rank, other=0)
+    ntiles_by_expert_by_stage_acc = tl.cumsum(ntiles_by_expert_by_stage, axis=1)
+    tl.store(
+        ntiles_by_expert_by_stage_acc_ptr + offs_by_expert_by_rank,
+        ntiles_by_expert_by_stage_acc,
+        mask=mask_by_expert_by_rank,
+    )
+}
+
+/-- The reflected local client uses exactly the code before and between
+the two CTA barriers of the stage prefix. -/
+theorem stage_matches : ∃ a b x y, stage.nodes =
+    [.code a, .site x, .code b, .site y] ∧
+      x.call = .extra .barrier ∧ y.call = .extra .barrier ∧
+      a ++ b = stageCode.toAlgKernel.body :=
+  ⟨_, _, _, _, rfl, rfl, rfl, rfl⟩
+
+#axiomsClean stage_matches
+#print_trust_assumptions stage_matches
+reflect_kernel tiles
+reflect_kernel stageCode
+
+private def run (kernel : QKernel) (input : RegionName) (counts : List Int)
+    (outputs : List (RegionName × Nat)) : Option (List Int) := do
+  let initial : State Float := {
+    init := fun r i => .mk .int (if r == input then counts[i]?.getD (-99) else -99)
+    pids := fun _ => 0
+    numPids := fun _ => 1
+    undef := fun d _ _ => VeriTile.Triton.FP.Structural.defaultValue d }
+  let v ← interp Binary64.algebra kernel initial
+  outputs.mapM fun (r, i) => match v.read r i with
+    | .mk .int n => some n
+    | _ => none
+
+private def four (name : RegionName) := (List.range 4).map fun i => (name, i)
+
+-- Expert totals 3 and 7 need 2 and 4 tiles. Summing the wrong axis
+-- would instead give two totals of 5.
+#guard run tiles.mirror "hist" [1, 4, 2, 3] (four "ranks" ++ (four "tiles").take 2) ==
+  some [1, 3, 4, 7, 2, 6]
+-- Two independent rows of stage counts, with distinct first lanes.
+#guard run stageCode.mirror "stage" [0, 2, 3, 1] (four "acc") == some [0, 2, 3, 4]
+-- Stress only. This is outside the model's count domain.
+#guard run stageCode.mirror "stage" [2147483647, 1, -3, 1] (four "acc") ==
+  some [2147483647, -2147483648, -3, -2]
+
+end Prefix
 
 /-- Structural correspondence of the quoted `threadblock_swizzle_ag_moe_kernel` phases at concrete
 buffer names and `demoCfg` parameters (`TP = 2, E = 2, NTILES_NEXT_POW_OF_2 = 4, ntiles = 3`). -/

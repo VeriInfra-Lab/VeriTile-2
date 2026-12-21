@@ -124,6 +124,9 @@ def check(source, fixed):
     hist_loop.iter.keywords = []
     hist_expected += [ast.dump(hist_loop), ast.dump(cs_body[20])]
     assert quote(routing, "histPhase") == hist_expected, "routing histPhase changed"
+    # Initial index setup, then the post-histogram load through its last barrier.
+    assert quote(routing, "prefixTwoByTwo") == [ast.dump(x) for x in cs_body[:17] + cs_body[21:34]], \
+        "routing prefixTwoByTwo changed"
     # Padding 0xffffffff phase = pid (cs_body[5]) + pad loop & barrier (cs_body[35:37]).
     assert quote(routing, "padPhase") == [ast.dump(cs_body[5]), ast.dump(cs_body[35]), ast.dump(cs_body[36])], \
         "routing padPhase changed"
@@ -225,6 +228,10 @@ def check_swizzle(swizzle_source, fixed):
     assert quote(swiz_lean, "setupLoadTwoByTwo") == [ast.dump(x) for x in swiz_body[2:13]], \
         "swizzle setupLoadTwoByTwo changed"
     # Tile index + mask + CTA barrier (upstream L163-166, body[21:24]).
+    assert quote(swiz_lean, "tilePrefixTwoByTwo") == [ast.dump(x) for x in swiz_body[2:21]], \
+        "swizzle tilePrefixTwoByTwo changed"
+    assert quote(swiz_lean, "stagePrefixTwoByTwo") == [ast.dump(x) for x in swiz_body[2:10] + swiz_body[30:35]], \
+        "swizzle stagePrefixTwoByTwo changed"
     assert quote(swiz_lean, "tileIndexPhase") == [ast.dump(x) for x in swiz_body[21:24]], \
         "swizzle tileIndexPhase changed"
     # Stage-histogram zero + CTA barrier (upstream L138-145 + L181-182, body[2:10] + body[26:28]).
