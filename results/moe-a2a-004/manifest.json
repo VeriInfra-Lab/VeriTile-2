@@ -1,0 +1,14 @@
+{
+  "batch_id": "moe-a2a-004",
+  "env_mismatch": [],
+  "finished": "2026-12-21T09:54:38Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "bc923871633bbf257337fd3619ee529aa44582a1",
+  "started": "2026-12-21T09:47:47Z",
+  "tests": {
+    "d2/fixed/boundary": "ok",
+    "d2/fixed/normal": "ok"
+  }
+}
