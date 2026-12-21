@@ -1,0 +1,93 @@
+% DRAFT material for W.5. Requires array, longtable and hyperref.
+\section{Trust and validation (DRAFT)}
+\begingroup
+\newcommand{\vtSource}[3]{%
+  \href{https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/#1\#L#2}{#3}}
+\newcommand{\vtReading}[2]{\vtSource{documents/dist/PrimitiveSources.md}{#1}{#2}}
+\newcommand{\vtTables}[2]{%
+  \begin{longtable}{@{}>{\raggedright\arraybackslash}p{.27\linewidth}%
+                       >{\raggedright\arraybackslash}p{.68\linewidth}@{}}
+  \hline
+  \textbf{#1} & \textbf{#2} \\ \hline
+  \endhead}
+\renewcommand{\arraystretch}{1.16}
+
+\subsection*{Assumptions}
+\vtTables{Source}{Premise and scope}
+\vtReading{1505-L1525}{A1} & The specified scope and order strings, operations and return values follow the stated CUDA C++ readings where documentation is silent. \\
+\vtReading{1526-L1567}{A2} & A notify atomically sets or adds to the remote signal with release ordering. \\
+\vtReading{1568-L1591}{A3} & A polling loop of the specified form represents a blocking event. \\
+\vtReading{1592-L1604}{A4} & A TileScale barrier with an identifier and count groups the participating threads by phase within a block. \\
+\vtReading{1605-L1622}{A5} & The specified TileScale barriers order participating threads' memory accesses across a phase. \\
+\vtReading{1623-L1635}{A6} & The covered DeepEP waits use system scope and acquire order. \\
+\vtReading{1636-L1648}{A7} & A volatile load in the covered DeepEP port is a relaxed atomic load. \\
+\vtReading{1649-L1661}{A8} & The platform supports native peer atomics for the devices and objects involved in the covered system-scope accesses. \\
+\vtReading{1662-L1676}{A9} & The grid barrier in a cooperative launch synchronizes the grid. \\
+\vtReading{1677-L1689}{A10} & The TileScale documentation at the reference revision applies to the named calls in the DeepEP port. \\
+\vtReading{1690-L1702}{A11} & The covered DeepEP loads and stores with CTA scope use block-scoped atomics. \\
+\vtReading{1703-L1724}{A12} & The rank's local completion and start boundaries follow the specified stream schedule. \\
+\vtReading{1758-L1779}{B3(b), stream} & On the same rank, the next action on the same stream follows local completion. A host observer needs a covering synchronization. \\
+\vtReading{1931-L1970}{B3(b), join} & A stream wait orders the source stream's covered prefix before subsequent work on the joining stream of that rank. \\
+\vtReading{2068-L2095}{A13} & A CTA represented by a single agent participates as a unit in a block barrier. This view hides races within that CTA. \\
+\vtReading{2096-L2118}{A14} & Checked SIMT regions use the specified same-CTA ordering at entry and exit. \\
+\vtReading{2237-L2264}{A15} & The ordinary host scatter loop copies the specified segment for each sender. \\
+\vtReading{2265-L2279}{A16} & The designated lane and shuffle operations follow the CUDA intrinsics under the stated warp and control conditions. \\
+\vtReading{2280-L2317}{A17} & On the single-node ring path, the covered resets and local writes precede the corresponding peer writes. \\
+\vtReading{2318-L2334}{A18} & The covered scatter-buffer reads precede peer overwrites in the next call. \\
+\vtReading{2335-L2361}{A19} & TileLang barrier arrivals, transactions and parity waits use the specified phase interpretation. \\
+\vtReading{2362-L2392}{A20} & On the repaired D6 path, consumer loads see the values from the host gather. \\
+\vtReading{2393-L2411}{A21} & The repaired D4 ring counter chain carries the CTAs' peer stores to the last arriver's fence. \\
+\vtReading{2412-L2432}{A22} & On that ring path, loads after the signal wait and block barrier see peer stores delivered before the signal. \\
+\vtReading{2433-L2451}{A23} & On the repaired D3 path, a thread's own signal wait makes the preceding delivered peer stores visible to its reads. \\
+\vtReading{2452-L2470}{A24} & On the covered K21 ring paths, the acquire signal wait makes the preceding delivered peer payload visible to subsequent reads. \\
+\vtReading{2471-L2482}{A25} & The optional \vtSource{bench/dist/K6FenceReading.lean}{47-L66}{K6 premise} orders delivery before the elected same-PE update across the fence. \\
+\vtSource{VeriTile/Dist/Assumptions.lean}{258-L275}{Atomic lowering} & The operation table matches the documentation and the front end tags only the documented atomic forms. \\
+\vtSource{VeriTile/Dist/Assumptions.lean}{277-L282}{Signal ABI} & NVSHMEM consumes unsigned signal bit patterns even in signed backing storage. \\
+\vtSource{VeriTile/Dist/Assumptions.lean}{284-L290}{Typed flags} & Counts stay in the nonnegative signed range for the flag width, with other tagged writers excluded. \\
+\vtSource{VeriTile/Dist/Assumptions.lean}{377-L382}{Warp quiet} & Completion of the warp's earlier warp-scope calls requires every thread of the warp to call quiet. \\
+\hline
+\end{longtable}
+
+\subsection*{Trust base}
+\vtTables{Boundary}{What the interface assumes or checks}
+\vtReading{21-L40}{Source level} & The model takes the front-end contracts below user code as given. It does not verify the compiler, runtime or hardware, or derive guarantees from PTX. \\
+\vtSource{documents/dist/TritonDistSubset.md}{5-L48}{Transcription} & The front-end table maps recognized calls to events or local results and gives the evidence for each mapping. \\
+\vtSource{VeriTile/Dist/Assumptions.lean}{384-L424}{Registry} & Built-in premises pair statements with metadata. The registry also attributes named components to their enclosing premises. \\
+\vtSource{VeriTile/Dist/Meta/PrintTrustAssumptions.lean}{139-L168}{Dependencies} & The printer traverses the declaration type, proof and referenced declarations. A dependency may expose a premise even when the proof uses only part of its interface. \\
+\vtReading{978-L979}{Block put} and \vtReading{1056-L1056}{vector load} & The proposed low-latency data and flag pair visibility premise is outside the \href{https://github.com/VeriInfra-Lab/VeriTile-2/issues/167\#issuecomment-7066621208}{selected DeepEP scope}. \\
+\vtSource{documents/TrustAudit.md}{35-L49}{Proof checking} & The audit checks axiom dependencies and replays selected proofs against the Lean kernel. \\
+\vtSource{VeriTile/Interp/Exec.lean}{14-L22}{Carrier} & The executable interpreter takes an algebra over the chosen carrier. The caller supplies the initial state. \\
+\vtSource{VeriTile/Interp/Adequacy/Exec.lean}{142-L151}{Adequacy} & Lifting the interpreter's optional result equals structural execution of the reflected kernel with the lifted algebra and initial state. \\
+\vtSource{VeriTile/Interp/Bridge/Exec.lean}{756-L777}{Bridge} & For a successful algorithm projection and a state satisfying \texttt{BridgePre}, structural execution over the real algebra agrees after erasure with execution of the projected kernel. \\
+\vtSource{documents/InterpInterface.md}{10-L20}{GPU comparison} & Comparing interpreter output with GPU tensors provides experimental evidence. Neither theorem establishes hardware agreement or \vtSource{documents/InterpInterface.md}{84-L92}{carrier fidelity}. \\
+\hline
+\end{longtable}
+
+\subsection*{Semantic sources}
+\vtTables{Interface}{Primitive rows with evidence and treatment}
+Triton-distributed & \vtReading{894-L899}{Wait, token, rank, peer addressing and notify},
+  \vtReading{900-L907}{SIMT and vector operations},
+  \vtReading{908-L918}{shared memory and external calls},
+  \vtReading{927-L931}{tensor maps and pipelines}. \\
+Device SHMEM & \vtReading{941-L948}{PEs, teams and pointers},
+  \vtReading{949-L964}{barriers and synchronization},
+  \vtReading{965-L967}{quiet and fence},
+  \vtReading{968-L987}{gets and puts},
+  \vtReading{988-L1001}{signalling puts, updates and waits},
+  \vtReading{1002-L1013}{collectives},
+  \vtReading{1014-L1026}{remote memory wrappers and team translation}. \\
+Language extensions & \vtReading{1040-L1055}{Thread identity, atomics, block barriers, loads, stores and packing},
+  \vtReading{1056-L1069}{vector and replicated memory},
+  \vtReading{1070-L1079}{lane, arrival and polling operations},
+  \vtReading{1080-L1092}{shuffle, ballot, timer and fence operations}. \\
+TileScale & \vtReading{1102-L1118}{Fences, ranks, transfers, memory accesses and waits},
+  \vtReading{1119-L1124}{barriers},
+  \vtReading{1125-L1134}{replicated memory, copies and atomics},
+  \vtReading{1142-L1143}{host signals and waits}. \\
+Tutorial and MoE helpers & \vtReading{1153-L1155}{Host signals, waits and Triton atomic add},
+  \vtReading{1165-L1167}{intra-node and grid barriers and rounding helper}. \\
+Host NVSHMEM & \vtReading{1187-L1199}{On-stream team barrier, covered transfers and participation conditions}. \\
+TileLang & \vtReading{1218-L1223}{Barrier arrivals, expected transfers, parity waits, tensor copies, thread synchronization and warp specialization}. \\
+\hline
+\end{longtable}
+\endgroup
