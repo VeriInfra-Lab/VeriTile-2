@@ -1,0 +1,774 @@
+{
+  "protocol": 1,
+  "batch_id": "moe-a2a-inter-node-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 900,
+  "notes": [
+    "Issue #2497 (owner list 63 items 5 & 7, owner list 39 decision 6, DL-52 in documents/TargetLedger.md): functional GPU validation batch for row D3 (all_to_all_vdev_2d_offset_inter_node original and repaired _fixed) on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=triton-dist at 7908e4ea) using launcher triton-dist-logical-nodes (2 ranks as 2 logical nodes of 1 rank each, LOCAL_WORLD_SIZE=1, nnodes=2), 10 fresh repeats per test, 2 context-reused rounds per repeat, exact-integer BF16 payloads (no floating-point claim).",
+    "Exclusive pair: no (no timing, small tensors, NVSHMEM heap ~1 GB per rank; may run on a partially occupied NVLink pair per owner list 63 item 5).",
+    "Logical-nodes scope boundary (documents/GpuInterNodeRuns.md): running 2 logical nodes of 1 rank on one physical host (meta.json topology='logical-nodes', logical_nodes=2, local_ranks=1) exercises nnodes>1 control flow, signal layout, and relay-forwarding paths without physical inter-host NIC/RDMA/IBGDA transport or multi-rank intra-node forwarding (local_world_size=1). Matching repeats do not show race freedom.",
+    "Predicted verdicts (citing documents/TargetLedger.md row D3 and bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/REPORT.md): (1) d3/original/{normal,boundary}: pass or mismatch (flaky/payload/liveness) \u2014 missing Hop-1 completion edge before per_node_data_signal ADD (D3:215-231, LIT-c05, D1/D7), system-scope CUDA ld_acquire waits on NVSHMEM-written exchange_meta_signal (D3:183-202, D3:236) and per_node_data_signal (D3:289-292, LIT-b07, E-NV12), omitted same-node relay wait (D3:288), plain tl.store signal-pad zeroing (D3:139), LIT-c08/LIT-c10 third-rank pull reliance, and 1-CTA source-read defect (D3:203-231, D3:528-529, avoided here by explicit grid_size=2 for normal and grid_size=3 for boundary); (2) d3/fixed/{normal,boundary}: pass \u2014 exact row and metadata agreement with the D3 model prediction and bit-identical outputs across all 10 repeats (all_to_all_vdev_2d_offset_inter_node_fixed.py C1-C16, H1-H2; Proofs/ForwardingModel.lean, Proofs/ForwardingNoIntraBar.lean, Proofs/RepairedLoweredSim.lean R1-R4).",
+    "Every test records DL-03 platform facts and the 10-element int32 launch_mode vector matching moe-coop-launch-002 and moe-a2a-002. All judging happens on the development side via experiments/interp_gpu/batches/moe-a2a-inter-node-001/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "d3/original/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-inter-node-001/harness.py::run",
+      "launch": {
+        "row": "D3",
+        "variant": "original",
+        "rounds": 2,
+        "ne": 2,
+        "k": 4,
+        "token_len": 64,
+        "major_align": 1,
+        "grid_size": 2,
+        "overflow_factor": 2,
+        "max_token_num_per_rank": 16,
+        "max_out_tokens": 12,
+        "splits_r0": [
+          [
+            [
+              2,
+              1
+            ],
+            [
+              3,
+              2
+            ]
+          ],
+          [
+            [
+              1,
+              3
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        ],
+        "splits_r1": [
+          [
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ]
+          ],
+          [
+            [
+              3,
+              1
+            ],
+            [
+              1,
+              3
+            ]
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 3101,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "b4a44dd04e86eac0416a9b9bbc1abc9e80b5b89552d9f033a731a34449c635ac"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 3102,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "4d2f0c746b58777d2511b26d0310b867e8fe51f77018acb825e733ad608899d8"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d3_meta",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_splits_r0",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_splits_r1",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r0",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r1",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 10,
+      "timeout_s": 300
+    },
+    {
+      "id": "d3/original/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-inter-node-001/harness.py::run",
+      "launch": {
+        "row": "D3",
+        "variant": "original",
+        "rounds": 2,
+        "ne": 4,
+        "k": 4,
+        "token_len": 48,
+        "major_align": 1,
+        "grid_size": 3,
+        "overflow_factor": 2,
+        "max_token_num_per_rank": 16,
+        "max_out_tokens": 16,
+        "splits_r0": [
+          [
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              6,
+              0
+            ]
+          ],
+          [
+            [
+              2,
+              0,
+              4,
+              3
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ]
+        ],
+        "splits_r1": [
+          [
+            [
+              4,
+              0,
+              2,
+              0
+            ],
+            [
+              0,
+              2,
+              0,
+              1
+            ]
+          ],
+          [
+            [
+              0,
+              3,
+              1,
+              2
+            ],
+            [
+              2,
+              0,
+              1,
+              0
+            ]
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            9,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 3111,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "8781fad2bbd38077a7f0d3a3029f158ab3940e248cc394e47a035d3e1cba0c66"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            9,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 3112,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "a8eaecfc2d361fff6884ea5b185c36577a4dc4b16ff1269c1028ed8dd2894f66"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d3_meta",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_splits_r0",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_splits_r1",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r0",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r1",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 10,
+      "timeout_s": 300
+    },
+    {
+      "id": "d3/fixed/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-inter-node-001/harness.py::run",
+      "launch": {
+        "row": "D3",
+        "variant": "fixed",
+        "rounds": 2,
+        "ne": 2,
+        "k": 4,
+        "token_len": 64,
+        "major_align": 1,
+        "grid_size": 2,
+        "overflow_factor": 2,
+        "max_token_num_per_rank": 16,
+        "max_out_tokens": 12,
+        "splits_r0": [
+          [
+            [
+              2,
+              1
+            ],
+            [
+              3,
+              2
+            ]
+          ],
+          [
+            [
+              1,
+              3
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        ],
+        "splits_r1": [
+          [
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ]
+          ],
+          [
+            [
+              3,
+              1
+            ],
+            [
+              1,
+              3
+            ]
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 3101,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "b4a44dd04e86eac0416a9b9bbc1abc9e80b5b89552d9f033a731a34449c635ac"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 3102,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "4d2f0c746b58777d2511b26d0310b867e8fe51f77018acb825e733ad608899d8"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d3_meta",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_splits_r0",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_splits_r1",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r0",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r1",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            12,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 10,
+      "timeout_s": 300
+    },
+    {
+      "id": "d3/fixed/boundary",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/moe-a2a-inter-node-001/harness.py::run",
+      "launch": {
+        "row": "D3",
+        "variant": "fixed",
+        "rounds": 2,
+        "ne": 4,
+        "k": 4,
+        "token_len": 48,
+        "major_align": 1,
+        "grid_size": 3,
+        "overflow_factor": 2,
+        "max_token_num_per_rank": 16,
+        "max_out_tokens": 16,
+        "splits_r0": [
+          [
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              6,
+              0
+            ]
+          ],
+          [
+            [
+              2,
+              0,
+              4,
+              3
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ]
+        ],
+        "splits_r1": [
+          [
+            [
+              4,
+              0,
+              2,
+              0
+            ],
+            [
+              0,
+              2,
+              0,
+              1
+            ]
+          ],
+          [
+            [
+              0,
+              3,
+              1,
+              2
+            ],
+            [
+              2,
+              0,
+              1,
+              0
+            ]
+          ]
+        ]
+      },
+      "inputs": [
+        {
+          "name": "tokens_r0",
+          "dtype": "int8",
+          "shape": [
+            2,
+            9,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 3111,
+            "low": 1,
+            "high": 63
+          },
+          "sha256": "8781fad2bbd38077a7f0d3a3029f158ab3940e248cc394e47a035d3e1cba0c66"
+        },
+        {
+          "name": "tokens_r1",
+          "dtype": "int8",
+          "shape": [
+            2,
+            9,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 3112,
+            "low": -63,
+            "high": -1
+          },
+          "sha256": "a8eaecfc2d361fff6884ea5b185c36577a4dc4b16ff1269c1028ed8dd2894f66"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "launch_mode",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "d3_meta",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_splits_r0",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_splits_r1",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r0",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "offsets_r1",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "out_r0",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "out_r1",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            48
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 10,
+      "timeout_s": 300
+    }
+  ]
+}
