@@ -13,7 +13,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
   `tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b` has no inter-node
   `all_to_all_vdev_2d_offset_inter_node` kernel, as recorded in `scripts/census/targets.tsv`
   and `documents/dist/TileScaleSubset.md`).
-- TileScale distributed front-end admission (`#1606`) is owner-deferred, so:
+- TileScale distributed front-end admission (`#1606`) landed on 2026-12-20 via #2375, but
+  lowering an admitted program to a `Dist.Launch` is not implemented, so:
   1. `interNodeProgram` is a verbatim `tilescale { ... }` quotation checked against
      `all_to_all_vdev_2d_offset_inter_node.py` by `check_sources.py`, with `fastMath = some false`,
      E-TS5 noncoherent-load acceptance (`noncoherentLoadsAccepted = true`), and kernel-checked

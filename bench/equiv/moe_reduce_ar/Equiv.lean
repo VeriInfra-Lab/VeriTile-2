@@ -33,7 +33,8 @@ explicit reduction order (`ReduceOrder`), across arbitrary schedules and reaches
    `TileScale.MoeReduceAR.Proof.PC`), proves `DistCrossFrontendEquiv`, and bundles `Safe`
    (hence `DRF` and `¬ Fault`), `Completes`, `CanCompleteFromEveryPrefix`, static S5
    `scopeConsistent`, and explicit reduction-order agreement (`sharedRankOrder` + `tsSlotOrder`).
-   *Adequacy note:* Because TileScale front-end admission (`#1606`) is owner-deferred and
+   *Adequacy note:* Because TileScale front-end admission (`#1606`, landed 2026-12-20 via #2375)
+   has no lowering to a `Dist.Launch` yet and
    `UnifiedCompiled.unifiedLaunch` uses a guarded `UnifiedPC` wrapper over compiled Triton-dist
    bodies, both `DistFrontendSemantics.complete` relations are defined from their lowered
    `Dist.Launch`, so `DistSegmentProjection.adequate` holds by construction of the adapter.
@@ -208,7 +209,8 @@ def tritonDistUnifiedProjection (persistent : Bool) (w : CellWrites) :
 
 /-- Observable distributed frontend interface for TileScale `moe_reduce_ar` (6-actor model).
 *Adequacy note:* `complete` is defined from the lowered `Proof.tsLaunch` model (hand-written
-transcription pending `#1606` TileScale front-end admission). -/
+transcription: `#1606` TileScale front-end admission landed via #2375, but there is no lowering
+from an admitted program to a `Dist.Launch`). -/
 def tileScaleMoEARFrontend (crossScope : Scope) (prodRepair : Bool) (reach : ShmemReach)
     (w : CellWrites) : DistFrontendSemantics MoEInput where
   outputs _ := sharedOutAddrs

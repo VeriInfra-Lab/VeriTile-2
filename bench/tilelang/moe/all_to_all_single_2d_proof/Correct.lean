@@ -40,7 +40,7 @@ Public theorems (zero `open private`, zero staging imports, zero `CountingEdge`s
   `all_to_all_single_2d_tilescale.py` at TileScale pin `71e71457` (no upstream
   source; does not run at DeepEP v1 pin `9ba8a605`, and is not covered by
   `deepep_v1_calls_read_by_main_rows`).
-- **Hand-written transcription (`#1606` deferred):** `launchCfg` is a hand-written
+- **Hand-written transcription (`#1606` admitted via #2375, no lowering to a launch):** `launchCfg` is a hand-written
   S4 transcription reviewed against `all_to_all_single_2d_tilescale.py`; AST and
   §5.5 lowering ties are proved in `bench.tilelang.moe.all_to_all_single_2d.Kernels`.
 - **Single-node peer-visible memory (E-TS1, A8):** `reach := .global`; cross-GPU
