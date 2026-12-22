@@ -1,4 +1,5 @@
-import VeriTile.TileLang.Exec.Library
+import VeriTile.TileLang.Exec.Bridge
+import VeriTile.TileLang.DSL.Syntax
 import VeriTile.TileLang.Ops.GemmSupportConservative
 
 /-! Local operator boundary of the two Program modes (#2594). -/
@@ -77,5 +78,64 @@ example : diagnostic (build .tileScale `T.reduce_sum
 example : diagnostic (build .tileScale `T.reduce_sum
     [.pos (.index `A [full, full]), .pos (.ident `B), .pos (.integer 0)]) =
     some "TileScale reduction needs whole buffers" := by rfl
+
+private def simple : Program := tilelang {
+  @tilelang.jit def once(): {
+    Y = T.empty([2], T.int32);
+    with T.Kernel(2, threads=1) as b: { Y[b] = b }; return Y
+  }
+}
+private def store (s : DistState) (i : Nat) :=
+  s.putCell ⟨.global 0, ⟨(`Y).toString⟩, i⟩ (.of .int i)
+set_option maxRecDepth 6000
+set_option maxHeartbeats 500000
+#guard simple.accepted
+private def s : DistState := { DistState.single default with cell := fun _ => .of .int (-97) }
+
+example :
+    simple.execGrid .triv supportConservative 0 s = .ok (store (store s 0) 1) := by
+  with_unfolding_all rfl
+
+example : ({ simple with mode := .tileScale } : Program).execCta .triv supportConservative
+    ⟨0,[1]⟩ s = .ok (store s 1) := by with_unfolding_all rfl
+
+example : (simple.execCta .triv supportConservative ⟨0,[2]⟩ s).toOption = none :=
+  by with_unfolding_all rfl
+
+example : (simple.execGrid .triv supportConservative 1 s).toOption = none :=
+  by with_unfolding_all rfl
+
+private def loopFrame : Expr.Frame :=
+  ⟨s, [(`i, .integer 0), (`Y, buf (.global 0) "Y" [2,2] .int)], [`Y], none⟩
+
+private def values (r : Except String Expr.Frame) : Option (List Int) := do
+  let f ← r.toOption
+  (List.range 4).mapM fun j => (f.memory.cell ⟨.global 0, "Y", j⟩).readAs .int
+
+private def run (stmt : Statement) : Except String Expr.Frame := do
+  let l ← stmt.loopForm
+  Exec.runLoop (fun f => l.body.foldlM Expr.step f) loopFrame l
+
+private def row (idx : Value) : Statement :=
+  .assign (.index `Y [.atIndex (.ident `r), .atIndex idx]) (.binary .add (.ident `r) idx)
+
+#guard values (run (.loop [`r,`j] `T.Parallel [.pos (.integer 2), .pos (.integer 2)]
+    [row (.ident `j)])) == some [0,1,1,2]
+#guard values (run (.loop [`r] `T.Pipelined [.pos (.integer 2), .keyword `num_stages (.integer 2)]
+    [row (.integer 0), row (.integer 1)])) == some [0,1,1,2]
+#guard values (run (.loop [`r] `range [.pos (.integer 1), .pos (.neg (.integer 1)), .pos (.neg (.integer 1))]
+    [row (.integer 0), row (.integer 1)])) == some [0,1,1,2]
+#guard (run (.loop [`r] `range [.pos (.integer 0), .pos (.integer 2), .pos (.integer 0)]
+    [row (.integer 0)])).toOption.isNone
+
+private def count (step : Nat) : Except String Expr.Frame :=
+  let code := [Statement.update (.variable `i) .add (.integer step)]
+  Exec.runCounter (fun f => code.foldlM Expr.step f) loopFrame
+    (.binary .lt (.ident `i) (.integer 3)) code
+
+#guard match count 1 with
+  | .ok f => match f.names.lookup `i with | some (.integer 3) => true | _ => false
+  | _ => false
+#guard (count 0).toOption.isNone
 
 end TileLangExecTests
