@@ -1,37 +1,26 @@
-% DRAFT — not for submission
 % ============================================================================
-% Issue #270 ("[W.3] Operational semantics and happens-before")
-% DRAFT section body extending the moved material draft
-% (sections/03-semantics.tex, #2499) with source-refinement framing,
-% signed-foundation traceability, model limitations, and #1 limits register.
+% DRAFT --- Material draft only for Issue #270 ([W.3] Operational semantics
+% and happens-before).
+% Scope: definitions, notation table, in-segment S3 bridge, global
+% configuration transition rules, and happens-before / race rules.
 % Every rule and definition cites its Lean source in VeriTile/Dist/
 % (and VeriTile/Triton/Semantics/Step.lean for upstream exec/stepStmts)
-% at main commit 839e3fd8d.
+% at main commit a3b76ac25.
 % NO conclusions and NO numbers (no kernel counts, theorem counts, LOC,
 % evaluation metrics, or outcome claims).
-% Floating-point touchpoints stay as TODO(FP).
 % Required LaTeX packages: amsmath, amssymb, booktabs.
 % ============================================================================
 
 \section{Operational Semantics and Happens-Before}
 \label{sec:semantics}
 
-\noindent\textbf{[DRAFT --- not for submission; no conclusions or evaluation numbers.]}
+\noindent\textbf{[DRAFT --- Material draft only; no conclusions or numbers.]}
 
-\medskip
-\noindent This section specifies the operational semantics and happens-before
-model of \texttt{VeriTile/Dist/} at \texttt{main} commit \texttt{839e3fd8d}:
-semantic domains, the S3 in-segment bridge to upstream sequential execution,
-the global configuration transition rules, the cell-indexed happens-before
-relation and data-race predicate, source refinement, and the governing semantic
-boundaries. Separating pure in-segment execution from explicit event emission
-and asynchronous transfer delivery allows unmodified sequential tile bodies to
-interleave under explicit synchronization edges without modifying the
-sequential semantics. Every semantic object, inference rule, and boundary is
-linked directly to its Lean declaration, constructor, lemma, or tracking
-record.
-
-\noindent\texttt{TODO(FP)}
+This section collects the formal definitions, notation, in-segment execution
+bridge, global configuration transition rules, happens-before edges, and data
+race predicates of \texttt{VeriTile/Dist/} at commit \texttt{a3b76ac25}.
+Every semantic object and inference rule is linked directly to its Lean
+declaration, constructor, or lemma.
 
 % ----------------------------------------------------------------------------
 \subsection{Notation and Semantic Domains}
@@ -49,7 +38,7 @@ happens-before relations, and race predicates.
 \small
 \begin{tabular}{@{}lll@{}}
 \toprule
-\textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Source (\texttt{839e3fd8d})} \\
+\textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Source (\texttt{a3b76ac25})} \\
 \midrule
 $r \in \mathsf{Rank}$ & GPU rank identifier ($\mathbb{N}$) & \texttt{Rank}, \texttt{VeriTile/Dist/Space.lean:L21} \\
 $c = \langle r, \vec{p} \rangle \in \mathsf{Cta}$ & CTA on rank $r$ with program-id list $\vec{p}$ & \texttt{Cta}, \texttt{VeriTile/Dist/Space.lean:L25--L28} \\
@@ -81,7 +70,7 @@ $\mathit{seg} \in \mathsf{Segment}$ & Sequential code segment ($\mathsf{agent}$,
 \small
 \begin{tabular}{@{}lll@{}}
 \toprule
-\textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Source (\texttt{839e3fd8d})} \\
+\textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Source (\texttt{a3b76ac25})} \\
 \midrule
 $o \in \mathsf{MemOrder}$ & Atomic memory order ($\mathsf{relaxed}$, $\mathsf{acquire}$, $\mathsf{release}$, $\mathsf{acqRel}$) & \texttt{MemOrder}, \texttt{VeriTile/Dist/Event.lean:L194--L209} \\
 $m \in \mathsf{Mode}$ & Access mode: $\mathsf{plain}$, $\mathsf{atomic}(sc, o)$, or $\mathsf{shmem}(o)$ & \texttt{Mode}, \texttt{VeriTile/Dist/Event.lean:L217--L221} \\
@@ -117,7 +106,7 @@ $\mathsf{Complete}(S)$, $\mathsf{BlockedGroup}_L$ & Terminal configuration predi
 \small
 \begin{tabular}{@{}lll@{}}
 \toprule
-\textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Source (\texttt{839e3fd8d})} \\
+\textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Source (\texttt{a3b76ac25})} \\
 \midrule
 $\mathsf{FenceCovers}(a, b)$ & Caller $a$ equals issuer $b$ or is a thread of CTA $b$ & \texttt{FenceCovers}, \texttt{VeriTile/Dist/Exec.lean:L156--L157} \\
 $\mathsf{PendingArrival}(M, x)$ & PE barrier arrival held back by actor's pending bound transfer & \texttt{PendingArrival}, \texttt{VeriTile/Dist/Exec.lean:L170--L172} \\
@@ -291,8 +280,6 @@ stepping directly to upstream \texttt{exec}
 \noindent\emph{Lean citation:} \texttt{exec\_noSync\_eq\_exec}
 (\texttt{VeriTile/Dist/SegmentBridge.lean:L363--L379}),
 \texttt{exec} (\texttt{VeriTile/Triton/Semantics/Step.lean:L477--L478}).
-
-\noindent\texttt{TODO(FP)}
 
 % ----------------------------------------------------------------------------
 \subsection{Global Configuration Transition Rules}
@@ -1112,97 +1099,3 @@ and \texttt{Config.live\_of\_accessible} at \texttt{L35--L57}):
 (\texttt{VeriTile/Dist/Judgment.lean:L168--L174}); liveness and completion
 predicates \texttt{Completes} and \texttt{CanCompleteFromEveryPrefix}
 (\texttt{VeriTile/Dist/Judgment.lean:L103--L110}).
-
-% ----------------------------------------------------------------------------
-\subsection{Source Refinement, Signed Foundations, and Semantic Boundaries}
-\label{sec:sem-boundaries}
-% ----------------------------------------------------------------------------
-
-\paragraph{Source refinement and C3 determinism boundary.}
-A distributed launch connects to upstream sequential specification judgments
-through \texttt{SourceRefinement}
-(\texttt{VeriTile/Dist/Judgment.lean:L494--L500}) and the signed theorem
-\texttt{implementsAll\_completes\_implementsOn}
-(\texttt{VeriTile/Dist/Judgment.lean:L505--L520}), which lifts
-\texttt{ImplementsAll} together with \texttt{Completes} to
-\texttt{EventProgramIO.ImplementsOn}. General canonical-schedule normalization
-and determinism (C3) are refuted by counterexample for launches that observe
-atomic RMW return values (\texttt{documents/TargetLedger.md:L91--L93}, \#53,
-\#54): consequently, \texttt{Safe} and \texttt{DRF} do not imply schedule
-determinism, and universal postcondition proofs quantify directly over all
-complete reachable schedules via \texttt{ImplementsAll}.
-
-\paragraph{Model limitations (ML1 and ML3).}
-Two explicit semantic boundaries govern synchronization edges and signal-word
-updates in the core transition relation:
-\begin{itemize}
-  \item \textbf{ML1 (\texttt{.atomic .sys} cross-rank visibility under
-    \texttt{ownRank}):} \texttt{Mode.Pairs} on \texttt{Mode.atomic} checks
-    \texttt{Scope.covers} without consulting \texttt{ShmemReach}
-    (\texttt{VeriTile/Dist/Event/Access.lean:L45--L51}), so a
-    \texttt{.atomic .sys} release/acquire pair can transitively carry an
-    NVSHMEM-delivered cell to a third rank under \texttt{ShmemReach.ownRank}
-    (\texttt{documents/dist/ModelLimitations.md:L14--L47}, \#1462; audited
-    statically by \texttt{scripts/check\_sys\_transfer\_launches.py}).
-  \item \textbf{ML3 (synchronous \texttt{Fire.bump} for standalone
-    \texttt{signal\_op}):} Standalone \texttt{signal\_op} updates its target
-    counter synchronously in program order via \texttt{Fire.bump}
-    (\texttt{VeriTile/Dist/Exec.lean:L138--L147},
-    \texttt{documents/dist/ModelLimitations.md:L93--L146}, \#1654), whereas
-    NVSHMEM hardware may deliver remote signal writes asynchronously; on the
-    2B elected-signal front-end path, \texttt{checkElectedReleaseExit} enforces
-    the release-exit guard (\texttt{DL-38}, \#1577).
-\end{itemize}
-
-\paragraph{Signed foundations and limits-register traceability.}
-Table~\ref{tab:sem-boundaries} maps each operational-semantics and
-happens-before layer to its signed statements in
-\texttt{documents/dist/FrozenStatements.tsv}, per-row evidence cards under
-\texttt{documents/dist/FactCards/} (K1--K19, K21, and D1--D6), and governing
-limits in issue~\#1.
-
-\begin{table*}[t]
-\centering
-\footnotesize
-\caption{Traceability from W.3 operational-semantics and happens-before layers
-to \texttt{documents/dist/FrozenStatements.tsv} and the issue~\#1 limits
-register at commit \texttt{839e3fd8d}.}
-\label{tab:sem-boundaries}
-\begin{tabular}{@{}lll@{}}
-\toprule
-\textbf{Semantics / HB Layer} & \textbf{\texttt{FrozenStatements.tsv}} & \textbf{Governing Limits (\texttt{\#1}) and Pinned Evidence} \\
-\midrule
-Spaces, lifetimes, scopes, & \texttt{L11--L27} &
-  \texttt{DL-01} compiler/codegen trust base; \texttt{DL-04} host Python, PyTorch, \\
-\texttt{symmAt}, \texttt{ThreadGuard} & &
-  driver, and copy engine unmodelled (\texttt{FactCards/D1.md:L87--L88}) \\
-\addlinespace[2pt]
-Sync edges, conflicts, & \texttt{L31--L41} &
-  ML1 \texttt{.atomic .sys} reach boundary (\texttt{ModelLimitations.md:L14--L47}); \\
-counters, transfers & &
-  ML3 synchronous \texttt{Fire.bump} (\texttt{ModelLimitations.md:L93--L146}); \\
-& & \texttt{DL-38} signal-word guard alignment (\#1577, \#1654, Part~1A on \#976); \\
-& & \texttt{DL-44} unbounded integer counters/words (\texttt{SemanticCaveats.md:L16}, \#1704) \\
-\addlinespace[2pt]
-Segments, footprints, & \texttt{L42--L46}, &
-  \texttt{DL-16} A14 SIMT entry/exit handoff barrier boundary \\
-S3 bridge to \texttt{exec} & \texttt{L73--L78} &
-  (\texttt{PrimitiveSources.md:L2233}, \#272); \texttt{DL-76} refusal-check coverage \\
-& & (\texttt{RefusalCoverage.md:L1--L24}, \#2258) \\
-\addlinespace[2pt]
-Wait monotonicity, HB edges, & \texttt{L64--L72} &
-  \texttt{DL-79} \texttt{GridLaunchedOrdinary} constrains writes only, not reads \\
-scope checker, trust classes & &
-  (\texttt{documents/GridReadFootprints.md:L1--L20}, \#2388, \texttt{FactCards/K7.md:L157}); \\
-& & \texttt{DL-80} \texttt{T.use\_swizzle} proved on sequential \texttt{runGrid} model only (\#1551) \\
-\addlinespace[2pt]
-Launch judgments, completion, & \texttt{L159--L162}, &
-  C3 general determinism refuted for RMW-observing launches \\
-and source refinement & \texttt{L165} &
-  (\texttt{TargetLedger.md:L91--L93}, \#53, \#54); \texttt{DL-81} TS-03 3-rank NVLink \\
-& & litmus entry has model conclusion only, no GPU observation (\#2555, \#281) \\
-\bottomrule
-\end{tabular}
-\end{table*}
-
-\noindent\texttt{TODO(FP)}
