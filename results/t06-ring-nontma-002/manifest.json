@@ -1,0 +1,14 @@
+{
+  "batch_id": "t06-ring-nontma-002",
+  "env_mismatch": [],
+  "finished": "2026-12-22T02:20:13Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "df587e09b441dc590709a536d7144c4f2cae7768",
+  "started": "2026-12-22T02:14:30Z",
+  "tests": {
+    "t06_ring_nontma/boundary": "ok",
+    "t06_ring_nontma/normal": "ok"
+  }
+}
