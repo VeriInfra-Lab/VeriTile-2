@@ -1,4 +1,5 @@
 import VeriTile.TileLang.Scale.Cursor
+import VeriTile.TileLang.Scale.Scoped
 import VeriTile.TileLang.DSL.RegionName
 import bench.tilelang.examples.reduce.Kernels
 import bench.tilelang.examples.softmax.Kernels
@@ -414,3 +415,133 @@ example :
   rfl'
 
 end ThreadRegionTests
+
+namespace ScopedSendTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec
+open VeriTile.Bench.TileScaleAllToAllSingle2D (sendProgram)
+
+/-- Check the entire quoted send, including the put, synchronization and store.
+Only the scalar accesses should change. Compare the body with the original,
+substituting the scalar load even inside the put's source subscript. -/
+private def sendCheck : Bool := Id.run do
+  let .ok parts := Alloc.parts sendProgram | return Bool.false
+  let .ok b := sendProgram.threadBody | return Bool.false
+  let [r, w, tx, .loop bs it args [decl, _, .loop ks ki ka [.update _ op rhs], rows,
+      putLoop, sync, publish]] := parts.body | return Bool.false
+  let n := `input_row_start
+  let z := [Index.atIndex (.integer 0)]
+  let put := Params.statement [(n, .index n z)] putLoop
+  return b.allocs == [⟨n, .var (.string "int32") none⟩] && put != putLoop &&
+    b.code == [r, w, tx, .loop bs it args [decl, .assign (.index n z) (.integer 0),
+      .loop ks ki ka [.update (.index n z) op rhs], rows, put, sync, publish]]
+
+#guard sendCheck
+
+private def sendRefusal : String := Id.run do
+  let .ok b := sendProgram.threadBody | return "failed allocation"
+  let p : Scale.Cursor :=
+    {names := [], fixed := [], floats := none, todo := b.code, signals := [`sync_flags]}
+  match p.localPrefix with
+  | .error reason => return reason
+  | .ok _ => return "unexpectedly admitted"
+
+#guard sendRefusal == "nested communication site inside local control flow"
+
+private def prog (body : List Statement) : Program :=
+  ⟨.tileScale, [], none, .direct ⟨`main, [], [.kernel [.pos (.integer 1)] [] body]⟩⟩
+
+private def decl : Statement :=
+  .assign (.variable `x) (.call `T.alloc_var [.pos (.string "int32")])
+private def init : Statement := .assign (.variable `x) (.integer 2)
+private def loop (body : List Statement) : Statement :=
+  .loop [`i] `T.serial [.pos (.integer 2)] body
+
+private def refusal (p : Program) : String :=
+  match p.threadBody with
+  | .error reason => reason
+  | .ok _ => "accepted"
+
+#guard refusal (prog [loop [decl]]) ==
+    "scalar requires immediate initialization"
+
+#guard refusal (prog [loop [decl, .assign (.variable `x) (.ident `x)]]) ==
+    "scalar requires immediate initialization"
+
+#guard refusal (prog [loop [decl, init], .ret (.ident `x)]) ==
+    "allocation shadows or escapes its scope"
+
+#guard refusal (prog [.branch (.boolean Bool.true) [decl, init] []]) ==
+    "allocation outside a serial or launch scope"
+
+#guard refusal (prog [decl, init, .loop [`x] `T.serial [.pos (.integer 1)] []]) ==
+    "scalar used as a loop binder"
+
+#guard refusal (prog [loop [decl, init, .ret (.index `x [.atIndex (.integer 0)])]]) ==
+    "scalar used as a tensor or callee"
+
+#guard refusal (prog [loop [.assign (.variable `x) (.call `T.alloc_local
+    [.pos (.list [.integer 1]), .pos (.ident `T.int32)])], decl, init]) ==
+    "allocation shadows or escapes its scope"
+
+#guard refusal (prog [decl, init, loop [.assign (.variable `a) (.call `T.alloc_shared
+    [.pos (.list [.integer 1]), .pos (.ident `T.int32)])]]) ==
+    "only scalar allocations inside serial loops"
+
+private def out : Place := .index `out [.atIndex (.ident `i)]
+private def repeated := prog [loop [decl, init, .update (.variable `x) .add (.integer 1),
+  .assign out (.ident `x)]]
+
+private def lowered : Scale.ThreadBody :=
+  let z := [Index.atIndex (.integer 0)]
+  ⟨[⟨`x, .var (.string "int32") none⟩], [loop [decl,
+    .assign (.index `x z) (.integer 2), .update (.index `x z) .add (.integer 1),
+    .assign out (.index `x z)]]⟩
+
+#guard repeated.threadBody.toOption == some lowered
+
+private def ctx : Context :=
+  {mode := .tileScale, rounding := .triv, support := Ops.supportConservative,
+   allocs := [], cta := ⟨0, [0]⟩}
+
+private def atOut (i : Nat) : Addr := ⟨.global 0, ⟨"out"⟩, i⟩
+
+private def frame : Expr.Frame :=
+  ⟨.single default, [(`out, .region ⟨atOut 0, Expr.denseAxes [2], .int, Bool.false⟩)], [`out], none⟩
+
+/- Both iterations initialize x to 2. Carrying the previous value into
+the next iteration would make the second output 4 instead of 3. -/
+set_option maxRecDepth 8000 in
+set_option maxHeartbeats 1800000 in
+example :
+    ((Segment.ofTileStmts (lowered.worker ctx 0 1) frame lowered.code).run frame.memory).map
+      (fun σ => (σ.cell (atOut 0), σ.cell (atOut 1))) =
+      some (VeriTile.Triton.MemCell.of .int 3, VeriTile.Triton.MemCell.of .int 3) := by
+  let w := lowered.worker ctx 0 1
+  let body := match lowered.code with | [.loop _ _ _ ss] => ss | _ => []
+  let iter := fun (f : Expr.Frame) (i : Int) =>
+    iteration (stmtsFx w body).run f [(`i, .integer i)]
+  let x : Addr := ⟨.local ctx.cta 1, ⟨(`x).toString⟩, 0⟩
+  let post := fun (σ : DistState) (i : Nat) =>
+    ((σ.putCell x (.of .int 2)).putCell x (.of .int 3)).putCell (atOut i) (.of .int 3)
+  have one (σ : DistState) (i : Nat) (hi : i = 0 ∨ i = 1) :
+      iter {frame with memory := σ} i = .ok {frame with memory := post σ i} := by
+    let f : Expr.Frame := ⟨σ, (`i, .integer i) :: frame.names, `i :: frame.fixed, frame.floats⟩
+    let g := {f with names := (`x, Expr.Scalar.region
+      ⟨x, Expr.denseAxes [1], .int, Bool.false⟩) :: f.names, fixed := `x :: f.fixed}
+    change ((stmtsFx w (body.drop 1)).run g >>= fun after =>
+      Except.ok {frame with memory := after.memory}) = _
+    rcases hi with rfl | rfl <;> rcases DSL.atomicName_toString_eq_or_escaped "x" with h | h <;>
+      simp only [g, post, x, h] <;> rfl'
+  have run : (stmtsFx w lowered.code).run frame =
+      ((iter frame 0 >>= fun f => iter f 1 >>= Except.ok) >>= Except.ok) := by rfl'
+  have h₀ : iter frame 0 = .ok {frame with memory := post frame.memory 0} := one _ 0 (.inl rfl)
+  have h₁ : iter {frame with memory := post frame.memory 0} 1 =
+      .ok {frame with memory := post (post frame.memory 0) 1} :=
+    one (post frame.memory 0) 1 (.inr rfl)
+  change (((stmtsFx w lowered.code).run frame).toOption.map (·.memory)).map
+    (fun σ => (σ.cell (atOut 0), σ.cell (atOut 1))) = _
+  rw [run, h₀]
+  simp only [bind, Except.bind, h₁, Except.toOption, Option.map_some]
+  rfl'
+
+end ScopedSendTests
