@@ -31,13 +31,13 @@ Parsed from [TargetLedger.md](../TargetLedger.md) across all 59 kernel rows.
 
 ### 2a. Target-ledger findings summary
 
-Counted across all 59 kernel rows in [TargetLedger.md](../TargetLedger.md) (paired `same finding(s) as <ID>` cross-references are not double-counted). Only `model counterexample` and `observed failure` enter the paper's bug table.
+Counted from the findings summary in [TargetLedger.md](../TargetLedger.md) (paired `same finding(s) as <ID>` cross-references are not double-counted). Only `model counterexample` and `observed failure` enter the paper's bug table.
 
 | Finding class | Count | Paper bug table |
 | --- | ---: | --- |
-| `model counterexample` | 14 | yes |
+| `model counterexample` | 12 | yes |
 | `undocumented reliance` | 15 | no |
-| `observed failure` | 3 | yes |
+| `observed failure` | 5 | yes |
 | `source-read defect` | 4 | no |
 | **Total** | **36** | **17 in bug table** |
 
