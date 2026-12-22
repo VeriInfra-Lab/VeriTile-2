@@ -1,4 +1,5 @@
 import bench.tilelang.deepep_v1_combine.Proofs
+import bench.tilelang.deepep_v1_combine.NotifyCombineContract
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Meta.StatementAudit
 
@@ -25,6 +26,7 @@ open VeriTile.Dist VeriTile.Dist.Explore
 open VeriTile.Bench.TileScaleDeepEPV1Combine.Kernels
 open VeriTile.Bench.TileScaleDeepEPV1Combine.Contract
 open VeriTile.Bench.TileScaleDeepEPV1Combine.Proofs
+open VeriTile.Bench.TileScaleDeepEPV1Combine.NotifyCombineContract
 
 /-! ## Optional Compiled `#guard` Explorer Sanity Checks (Single-Channel Slices & Negative Controls)
 
@@ -171,6 +173,30 @@ theorem client_deepep_v1_combine_summary :
 #axiomsClean twoRankCombine_completes
 #axiomsClean twoRankCombine_canCompleteFromEveryPrefix
 #axiomsClean client_deepep_v1_combine_summary
+
+-- NotifyCombineContract.lean (#2599: repaired K27 + K25/K26 -> K27 AfterNotify discharge)
+#axiomsClean k27BackwardScan_correct
+#axiomsClean k25_then_k27_pure_exact
+#axiomsClean repairedK27_soundLaunch
+#axiomsClean repairedK27_drf
+#axiomsClean repairedK27PeerProbe_drf
+#axiomsClean k27_noFault
+#axiomsClean k27_canCompleteFromEveryPrefix
+#axiomsClean repairedK27_completes
+#axiomsClean repairedK27_implementsAll
+#axiomsClean repairedK27_cross_rank_hb
+#axiomsClean repairedK27_correct
+#axiomsClean k25_then_repairedK27_discharges_afterNotify
+#axiomsClean k25_then_repairedK27_completes_to_afterNotify
+#axiomsClean neg_k27_droppedExitAcquire_no_cross_rank_hb
+#axiomsClean neg_k27_droppedExitAcquire_not_drf
+#axiomsClean neg_k27_without_k25_fails_afterNotify
+#axiomsClean neg_k27_droppedBackwardScan_fails_afterNotify
+#axiomsClean k25_then_repairedK27_premises_satisfiable
+#axiomsClean repairedK27_premises_satisfiable
+#axiomsClean k27SendHead_eq_parametric
+#axiomsClean afterNotifyCombine_to_parametric
+#axiomsClean k25_then_repairedK27_parametricCombine_correct
 
 /-! ## Trust-Assumption Checks (`#guard_msgs in #print_trust_assumptions`, all `none`) -/
 
@@ -445,5 +471,95 @@ theorem client_deepep_v1_combine_summary :
 /-- info: Trust assumptions used by client_deepep_v1_combine_summary:
   none -/
 #guard_msgs in #print_trust_assumptions client_deepep_v1_combine_summary
+
+-- NotifyCombineContract.lean trust-assumption checks (#2599)
+
+/-- info: Trust assumptions used by k27BackwardScan_correct:
+  none -/
+#guard_msgs in #print_trust_assumptions k27BackwardScan_correct
+
+/-- info: Trust assumptions used by k25_then_k27_pure_exact:
+  none -/
+#guard_msgs in #print_trust_assumptions k25_then_k27_pure_exact
+
+/-- info: Trust assumptions used by repairedK27_soundLaunch:
+  none -/
+#guard_msgs in #print_trust_assumptions repairedK27_soundLaunch
+
+/-- info: Trust assumptions used by repairedK27_drf:
+  none -/
+#guard_msgs in #print_trust_assumptions repairedK27_drf
+
+/-- info: Trust assumptions used by repairedK27PeerProbe_drf:
+  none -/
+#guard_msgs in #print_trust_assumptions repairedK27PeerProbe_drf
+
+/-- info: Trust assumptions used by k27_noFault:
+  none -/
+#guard_msgs in #print_trust_assumptions k27_noFault
+
+/-- info: Trust assumptions used by k27_canCompleteFromEveryPrefix:
+  none -/
+#guard_msgs in #print_trust_assumptions k27_canCompleteFromEveryPrefix
+
+/-- info: Trust assumptions used by repairedK27_completes:
+  none -/
+#guard_msgs in #print_trust_assumptions repairedK27_completes
+
+/-- info: Trust assumptions used by repairedK27_implementsAll:
+  none -/
+#guard_msgs in #print_trust_assumptions repairedK27_implementsAll
+
+/-- info: Trust assumptions used by repairedK27_cross_rank_hb:
+  none -/
+#guard_msgs in #print_trust_assumptions repairedK27_cross_rank_hb
+
+/-- info: Trust assumptions used by repairedK27_correct:
+  none -/
+#guard_msgs in #print_trust_assumptions repairedK27_correct
+
+/-- info: Trust assumptions used by k25_then_repairedK27_discharges_afterNotify:
+  none -/
+#guard_msgs in #print_trust_assumptions k25_then_repairedK27_discharges_afterNotify
+
+/-- info: Trust assumptions used by k25_then_repairedK27_completes_to_afterNotify:
+  none -/
+#guard_msgs in #print_trust_assumptions k25_then_repairedK27_completes_to_afterNotify
+
+/-- info: Trust assumptions used by neg_k27_droppedExitAcquire_no_cross_rank_hb:
+  none -/
+#guard_msgs in #print_trust_assumptions neg_k27_droppedExitAcquire_no_cross_rank_hb
+
+/-- info: Trust assumptions used by neg_k27_droppedExitAcquire_not_drf:
+  none -/
+#guard_msgs in #print_trust_assumptions neg_k27_droppedExitAcquire_not_drf
+
+/-- info: Trust assumptions used by neg_k27_without_k25_fails_afterNotify:
+  none -/
+#guard_msgs in #print_trust_assumptions neg_k27_without_k25_fails_afterNotify
+
+/-- info: Trust assumptions used by neg_k27_droppedBackwardScan_fails_afterNotify:
+  none -/
+#guard_msgs in #print_trust_assumptions neg_k27_droppedBackwardScan_fails_afterNotify
+
+/-- info: Trust assumptions used by k25_then_repairedK27_premises_satisfiable:
+  none -/
+#guard_msgs in #print_trust_assumptions k25_then_repairedK27_premises_satisfiable
+
+/-- info: Trust assumptions used by repairedK27_premises_satisfiable:
+  none -/
+#guard_msgs in #print_trust_assumptions repairedK27_premises_satisfiable
+
+/-- info: Trust assumptions used by k27SendHead_eq_parametric:
+  none -/
+#guard_msgs in #print_trust_assumptions k27SendHead_eq_parametric
+
+/-- info: Trust assumptions used by afterNotifyCombine_to_parametric:
+  none -/
+#guard_msgs in #print_trust_assumptions afterNotifyCombine_to_parametric
+
+/-- info: Trust assumptions used by k25_then_repairedK27_parametricCombine_correct:
+  none -/
+#guard_msgs in #print_trust_assumptions k25_then_repairedK27_parametricCombine_correct
 
 end VeriTile.Bench.TileScaleDeepEPV1Combine.Client

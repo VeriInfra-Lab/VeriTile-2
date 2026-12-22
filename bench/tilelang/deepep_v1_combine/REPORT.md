@@ -260,3 +260,71 @@ transfer sites) runs all 7 concurrent warp-group agents across both ranks, reusi
   `#guard_msgs in #print_trust_assumptions` (`none`), with zero `open private` in `Client.lean`.
   Note that **A6**, **A10**, and **A11** are prose readings of the pinned TileScale source, not
   Lean hypotheses, so `#print_trust_assumptions` does not list them.
+
+## 6. Repaired K27 Acquire After `T.barrier_blocks` Exit & Combined K25/K26 → K27 `AfterNotify` Discharge (`#2599`, `NotifyCombineContract.lean`)
+
+`NotifyCombineContract.lean` adds a parametric, fully symbolic S4 contract (arbitrary `numRanks`,
+`numTokens`, and `R : MoERouting numRanks numTokens`) for repaired K27 (`cached_notify_combine_main`,
+`DC:25–71`, with exit acquire after `T.barrier_blocks` at `DC:39`) and composes it with
+`NotifyRepairContract.k25SendHeadLaunch` (`DD:347–349`, `DD:616`) to discharge `#2607`'s
+`AfterNotify` state unconditionally:
+
+1. **Exact `#2607` `AfterNotify` interface & symbolic backward scan (`DC:51–69`):**
+   - Defines `k27Sentinel := 2 ^ 25`, `k27SendHead R s t d`, `CombineNotifyView`,
+     `AfterNotifyCombine`, and `AfterNotifyCombineState` matching `#2607` field-for-field.
+   - `k27BackwardScan_correct` proves for arbitrary `R` and any `PostDispatchSendHead R` initial
+     table that the backward scan from `t = T - 1` down to `0` (`last_head := 2^25`) produces
+     `fun s t d => k27SendHead R s t d`.
+   - `k25_then_k27_pure_exact` composes pure `k25SendHeadPass` (from all-negative `send_head`)
+     with `k27BackwardScan` to produce `k27SendHead R` with no `PostDispatchSendHead` premise.
+2. **Repaired K27 S4 contract (`repairedK27_correct`):**
+   - Unconditional kernel-checked `SoundLaunch`, `DRF`, `¬ Fault`, `CanCompleteFromEveryPrefix`,
+     `Completes`, `ImplementsAll` against `AfterNotifyCombineState` (zeroing `channel_head_idx`
+     and `channel_tail_idx` and computing `send_head = k27SendHead R`), and cross-rank `HB`
+     visibility (`repairedK27_cross_rank_hb`).
+3. **Combined K25/K26 → repaired K27 unconditional discharge (`#2599`):**
+   - `k25_then_repairedK27_discharges_afterNotify` and
+     `k25_then_repairedK27_completes_to_afterNotify` compose any complete run of
+     `k25SendHeadLaunch` (starting from initial all-negative `send_head`, `InitSendHeadNeg`)
+     with any complete run of `repairedK27Launch`, proving that the resulting state satisfies
+     `AfterNotifyCombineState` and `AfterNotifyCombine` with **no `PostDispatchSendHead`
+     premise remaining**.
+4. **Three single-change negative controls:**
+   - **Dropped exit acquire:** `neg_k27_droppedExitAcquire_no_cross_rank_hb` (`¬ HB` across
+     distinct ranks) and `neg_k27_droppedExitAcquire_not_drf` (`¬ DRF` on `k27PeerProbeLaunch`
+     for every `2 ≤ numRanks`).
+   - **Omitting K25/K26 routed `send_head` writes:** `neg_k27_without_k25_fails_afterNotify`
+     proves that running repaired K27 alone from initial all-negative `send_head` produces
+     `-(k27Sentinel : Int) - 1 < 0` on every cell and therefore fails `AfterNotifyCombine` on
+     every routed `(s, t, d)` (confirming formally that K27 alone cannot discharge `#2607`'s
+     `AfterNotify` without K25/K26's routed `send_head` writes).
+   - **Dropped backward scan:** `neg_k27_droppedBackwardScan_fails_afterNotify` proves that
+     skipping `DC:51–69` fails `AfterNotifyCombine` on any unrouted `(s, t, d)` whose initial
+     negative sentinel differs from `k27SendHead R s t d`.
+5. **Satisfiability witnesses:** `k25_then_repairedK27_premises_satisfiable` and
+   `repairedK27_premises_satisfiable`.
+
+### Fixed in This Model & Source-Link Disclosure (`#2599`, `#2610`)
+
+- **Fixed in this model (`NotifyCombineContract.lean`):**
+  - Single-channel (`num_sms = 2`, 1 channel) K27 geometry with one `notifyAgent r` per rank
+    (`gridRank := 1`, pid `[0]`) and singleton event groups (`t = []`).
+  - `T.barrier_blocks` (`DC:39`) exit acquire is modeled as a rendezvous `.wait` with mode
+    `.atomic .sys .acquire` on `notifyBarrierCounter` (counter id `2`), paired with entry arrival
+    `.atomic .sys .release`.
+  - Channel `head`/`tail` cells hold exact `Nat` values; `send_head` cells hold exact `Int`
+    values (`MemCell.of .int`); the backward scan sentinel is fixed to `k27Sentinel := 2 ^ 25`
+    (`DC:51`).
+  - Intra-CTA parallelism over peers `d` in `DC:51–69` is serialized per rank inside
+    `notifyAgent r` (the per-peer slices `sendHeadAddr numRanks r.val t.val d.val` are
+    pairwise disjoint across `d`).
+  - Directly imports `#2607`'s merged [Parametric.lean](Parametric.lean) and proves
+    `k27SendHead_eq_parametric`, `afterNotifyCombine_to_parametric`, and
+    `k25_then_repairedK27_parametricCombine_correct`, discharging and dropping the
+    `Parametric.AfterNotify` premise from `Parametric.parametricCombine_correct` directly.
+- **No proved link to pinned source / `#2610`:** There is no machine-checked translation or
+  front-end admission proof linking the hand-written Lean models in `NotifyCombineContract.lean`
+  to the pinned TileScale Python/CUDA source (`9ba8a605` or a patched variant); front-end
+  admission (`#1606` / `#2610`) remains outside this module. Every public theorem in
+  `NotifyCombineContract.lean` is checked in `Client.lean` with `#axiomsClean` and
+  `#print_trust_assumptions: none`.
