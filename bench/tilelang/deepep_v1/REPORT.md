@@ -98,7 +98,7 @@ Two synchronization findings on K25 (`dispatch_main`) and K26 (`cached_dispatch_
      that both forms lower to the same plain load (`dd485_726_src_idx_ld_nc_lower`,
      `dd485_726_src_idx_ld_coherent_lower`). The S4 launch of `DispatchContract.lean` does not
      model the source index, so no event and no theorem of the repaired launch changes. The same
-     equality is a model limitation: the model reads `nc=True` as a coherent plain load (W1).
+     equality is a model limitation: the model reads `nc=True` as a coherent plain load (W1). The model therefore cannot distinguish the original from the repaired load: it lowers `nc=True` as the coherent load (W1), so every model theorem above holds for both versions, and only the E-TS5 admission refusal separates them.
    - **Finding candidate (class to be decided by the owner, not counted):** the original reads a
      peer-written buffer with `nc=True`, contrary to the documented restriction. This claims
      nothing about the hardware outcome.
