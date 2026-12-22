@@ -12,8 +12,9 @@ plus five single-change kernel-checked negative controls; zero `#guard`-only all
   `tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084`
   (branch `wt/deepep-internode`, `examples/distributed/deepseek_deepep/intranode/dispatch.py`,
   abbreviated `DD`).
-- **Owner-deferred front-end admission (`#1606`):** TileScale front-end admission (`#1606`)
-  is owner-deferred. Accordingly, `Kernels.lean` and `DispatchContract.lean` are
+- **Front-end admission (`#1606`) without lowering:** TileScale front-end admission (`#1606`)
+  landed on 2026-12-20 via #2375 (`71e71457` surface), but lowering an admitted program to a
+  `Dist.Launch` is not implemented. Accordingly, `Kernels.lean` and `DispatchContract.lean` are
   **hand-written Lean transcriptions** checked against the pinned `9ba8a605` metadata and
   line citations already committed in this repository:
   - [DeepEPInventory.md](../../../documents/dist/DeepEPInventory.md) (§4.2)
