@@ -28,11 +28,11 @@ class FindingRecordsTests(unittest.TestCase):
         self.assertEqual(s["total"], 36)
         self.assertEqual(s["signed_classes_total"], 36)
         self.assertEqual(s["pending_owner"], 0)
-        self.assertEqual(s["by_class"]["model counterexample"], 14)
+        self.assertEqual(s["by_class"]["model counterexample"], 12)
         self.assertEqual(s["by_class"]["undocumented reliance"], 15)
-        self.assertEqual(s["by_class"]["observed failure"], 3)
+        self.assertEqual(s["by_class"]["observed failure"], 5)
         self.assertEqual(s["by_class"]["source-read defect"], 4)
-        self.assertEqual(s["model_counterexample_subtypes"], {"1a": 3, "1b": 11})
+        self.assertEqual(s["model_counterexample_subtypes"], {"1a": 3, "1b": 9})
         self.assertEqual(s["with_negative_theorem"], 15)
         self.assertEqual(s["without_negative_theorem"], 21)
         self.assertEqual(s["paper_bug_table"], 17)
@@ -90,7 +90,12 @@ class FindingRecordsTests(unittest.TestCase):
 
         for fid in ("N1", "N5", "F05", "F06", "F28", "F07", "F08", "F11", "F31", "F32", "F33"):
             rec = self.by_id[fid]
-            self.assertEqual(rec["class_subtype"], "1b", fid)
+            if fid in ("F05", "F06"):
+                # Observed failures (owner list 74) keep their 1b negative theorems in `reading`.
+                self.assertIsNone(rec["class_subtype"], fid)
+                self.assertIn("model counterexample 1b", rec["reading"], fid)
+            else:
+                self.assertEqual(rec["class_subtype"], "1b", fid)
             self.assertIn("no mechanical link", rec["notes"], fid)
             self.assertIn("hand-written", rec["notes"], fid)
 
@@ -179,7 +184,7 @@ class FindingRecordsTests(unittest.TestCase):
         for fid, expected in expected_lines.items():
             rec = self.by_id[fid]
             self.assertTrue(rec["has_negative_theorem"], fid)
-            expected_class = "observed failure" if fid == "F04" else "model counterexample"
+            expected_class = "observed failure" if fid in ("F04", "F05", "F06") else "model counterexample"
             self.assertEqual(rec["class"], expected_class, fid)
             self.assertIsNotNone(rec["theorem_name"], fid)
             self.assertIsNotNone(rec["launch"], fid)
@@ -628,9 +633,9 @@ class FindingRecordsTests(unittest.TestCase):
             self._copy_referenced_files_to_temp(tmp_root)
             ledger_path = tmp_root / "documents/TargetLedger.md"
             ledger_text = ledger_path.read_text(encoding="utf-8")
-            self.assertIn("| `model counterexample` | 14 |", ledger_text)
+            self.assertIn("| `model counterexample` | 12 |", ledger_text)
             ledger_path.write_text(
-                ledger_text.replace("| `model counterexample` | 14 |", "| `model counterexample` | 13 |", 1),
+                ledger_text.replace("| `model counterexample` | 12 |", "| `model counterexample` | 13 |", 1),
                 encoding="utf-8",
             )
             res = subprocess.run(
