@@ -7,7 +7,8 @@ import VeriTile.Interp.Carrier.FPValue
 /-!
 # K-M.19 (#284): TileScale `all_to_all_vdev_2d_offset` — Hand-Written Transcription & Interp Execution
 
-**Admission status:** TileScale front-end admission (`#1606`) is owner-deferred, so this
+**Admission status:** TileScale front-end admission (`#1606`) landed on 2026-12-20 via #2375,
+but lowering an admitted program to a `Dist.Launch` is not implemented, so this
 module is a **hand-written Lean transcription** checked against the authored TileScale Python
 source `bench/tilelang/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset.py` (targeting
 the pinned TileScale API `tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`) by

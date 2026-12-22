@@ -84,21 +84,21 @@ class LedgerSummary(unittest.TestCase):
         text = LEDGER.read_text()
         row = next(line for line in text.splitlines() if line.startswith('| D2 '))
         errors_removed = check_summary(text.replace(row + '\n', ''))
-        self.assertIn("Summary 'MoE' Rows: states 8", errors_removed[0])
-        self.assertTrue(any("Summary 'Total' Rows: states 59, group sections sum to 58" in e for e in errors_removed))
+        self.assertIn("Summary 'MoE' Rows: states 15", errors_removed[0])
+        self.assertTrue(any("Summary 'Total' Rows: states 66, group sections sum to 65" in e for e in errors_removed))
         errors = check_summary(text.replace(row, row.replace('`proved on an abstract model`', '`proved`', 1)))
         self.assertTrue(any("row 'D2 " in e and 'no legend value' in e for e in errors))
 
     def test_wrong_and_missing_total_row_fail(self):
         text = LEDGER.read_text()
-        total = '| Total | 59 | 21 | 17 | 8 | 5 | 2 | 6 |'
+        total = '| Total | 66 | 21 | 17 | 8 | 5 | 2 | 13 |'
         self.assertIn(total, text)
-        wrong_rows = text.replace(total, '| Total | 58 | 21 | 17 | 8 | 5 | 2 | 6 |', 1)
+        wrong_rows = text.replace(total, '| Total | 65 | 21 | 17 | 8 | 5 | 2 | 13 |', 1)
         errors = check_summary(wrong_rows)
-        self.assertTrue(any("Summary 'Total' Rows: states 58, group sections sum to 59" in e for e in errors))
-        self.assertTrue(any("Summary 'Total': value columns sum to 59, but Rows states 58" in e for e in errors))
+        self.assertTrue(any("Summary 'Total' Rows: states 65, group sections sum to 66" in e for e in errors))
+        self.assertTrue(any("Summary 'Total': value columns sum to 66, but Rows states 65" in e for e in errors))
 
-        wrong_col = text.replace(total, '| Total | 59 | 20 | 17 | 8 | 5 | 2 | 6 |', 1)
+        wrong_col = text.replace(total, '| Total | 66 | 20 | 17 | 8 | 5 | 2 | 13 |', 1)
         errors = check_summary(wrong_col)
         self.assertTrue(any("Summary 'Total' `provable as written`: states 20, group sections sum to 21" in e
                             for e in errors))

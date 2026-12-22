@@ -12,7 +12,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 **Transcription status:** Hand-written 6-actor S4 `Dist.Launch` model of the authored TileScale
 `moe_reduce_ar` kernel (`bench/tilelang/moe/moe_reduce_ar/moe_reduce_ar.py`, API pin
 `tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`; no upstream TileScale
-`moe_reduce_ar` source exists; TileScale front-end admission `#1606` is owner-deferred).
+`moe_reduce_ar` source exists; TileScale front-end admission `#1606` landed via #2375, but there
+is no lowering from an admitted program to a `Dist.Launch`).
 Every synchronization event and every communicating PC of `tsLaunch` is directly linked to the
 primitive-lowering theorems in `bench/tilelang/moe/moe_reduce_ar/Kernels.lean`
 (`tsLaunch_events_match_tilescale_lowerings`).
