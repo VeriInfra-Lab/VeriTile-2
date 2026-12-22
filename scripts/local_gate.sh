@@ -198,6 +198,8 @@ python_suites+=("python3 -B bench/nanogpt/linear/tilelang/Backward/check_corresp
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/linear/tilelang/Backward -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/dropout/tilelang -p test_*.py")
+python_suites+=("python3 -B bench/nanogpt/generate/topk/tilelang/check_correspondence.py --self-test")
+python_suites+=("python3 -B bench/nanogpt/generate/sample/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B bench/tilelang/examples/logsumexp/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/logsumexp -p test_*.py")
 python_suites+=("python3 -B bench/tilelang/examples/welford/check_correspondence.py --self-test")
@@ -799,6 +801,8 @@ else
            "python3 -B bench/nanogpt/linear/tilelang/Forward/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/linear/tilelang/Backward/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/generate/topk/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/generate/sample/tilelang/check_correspondence.py --typed"
            "python3 -B bench/tilelang/examples/logsumexp/check_correspondence.py --typed"
            "python3 -B bench/tilelang/examples/welford/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
