@@ -7,13 +7,14 @@ open Lean VeriTile.TileLang VeriTile.Dist VeriTile.Dist.Primitive VeriTile.TileL
 
 -- Ask the actual public grammar before using the hand-transcribed S2 mapping.
 -- #94 (owner 2026-12-10, item 9.17 (a)) adds `ld` and `st` to `syntacticCall`;
--- `atom_add` is not among the names #94, #179 and #221 need and stays rejected.
+-- #2595 (sub-step 2.1, Q2) adds `atom_add` to `syntacticCall .tileScale`.
 run_cmd
   for (body, expected) in [
       ("T.copy(X, Y)", Bool.true),
       ("T.ld(X[0], Y[0], scope=\"sys\", sem=\"acquire\")", Bool.true),
       ("T.st(X[0], Y[0], scope=\"sys\", sem=\"release\")", Bool.true),
-      ("T.atom_add(X[0], 1, scope=\"sys\", sem=\"acq_rel\")", Bool.false)] do
+      ("T.atom_add(X[0], 1, scope=\"sys\", sem=\"acq_rel\")", Bool.true),
+      ("T.unregistered_mem_name(X[0])", Bool.false)] do
     let source := "tilescale { @tilelang.jit def f(X, Y): {with T.Kernel(1, threads=32) as b: {" ++
       body ++ "}; return X} }"
     unless (Parser.runParserCategory (← getEnv) `term source).isOk == expected do

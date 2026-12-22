@@ -9,8 +9,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! TileScale `all_to_all_single_2d` (K-M.14, `#193`): verbatim `tilescale { ... }`
 quotations of `all_to_all_single_2d_tilescale.py`, AST-checked §5.5 primitive lowerings,
-hand-written S4 distributed transcription (since `#1606` TileScale admission is
-owner-deferred), `SoundLaunch`, and executable deterministic schedule runner.
+hand-written S4 distributed transcription (`#1606` TileScale admission landed via #2375, but
+there is no lowering from an admitted program to a `Dist.Launch`), `SoundLaunch`, and executable deterministic schedule runner.
 
 Zero `open private`, zero staging imports, zero `CountingEdge`s. -/
 
@@ -287,7 +287,8 @@ noncomputable def tensor {W H : Nat} (σ : DistState) (reg : RegionName) :
 
 /-! ## 4. Hand-written S4 event-level transcription of TileScale `all_to_all_single_2d`
 
-Because `#1606` (TileScale admission) is owner-deferred, this section provides a
+Because `#1606` (TileScale admission, landed via #2375) has no lowering to a `Dist.Launch`,
+this section provides a
 hand-written S4 `Launch` transcription of `sendProgram` and `recvProgram` whose
 emissions match the §5.5 rows (`Rows.TileScale.put_block`, `Scale.Mem.lower .st`,
 `Scale.Comm.lowerWait .eq`) event-for-event. TileScale peer operations use single-node

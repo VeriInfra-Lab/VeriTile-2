@@ -41,8 +41,8 @@ Key features:
    hardware observation).
 5. **Source-reading boundary (`DL-31`, `A14`):** `tsLaunchCfg` is a hand-written CTA-level S4
    model (one agent per CTA `(r, pid)`). Representing `all_to_all_vdev_2d_offset_inter_node.py`
-   therefore rests on **DL-31** (hand-written transcription while `#1606` TileScale front-end
-   admission is owner-deferred) and **A14** (collapsing the authored source's `if tx == 0:` flag
+   therefore rests on **DL-31** (hand-written transcription; `#1606` TileScale front-end
+   admission landed via #2375, but there is no lowering to a `Dist.Launch`) and **A14** (collapsing the authored source's `if tx == 0:` flag
    stores/waits, `T.sync_threads()` CTA joins, and block-level `T.put_block`/`T.get_block` lane
    transfers into a single CTA agent per `(r, pid)`).
 -/

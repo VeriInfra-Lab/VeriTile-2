@@ -29,7 +29,8 @@ explicit reduction order (`ReduceOrder`), across arbitrary schedules and reaches
    proves `DistCrossFrontendEquiv`, and bundles `Safe` (hence `DRF` and `¬ Fault`), `Completes`,
    `CanCompleteFromEveryPrefix`, and explicit reduction-order agreement (`sharedRankOrder` +
    `tsSlotOrder`).
-   *Adequacy note:* Because TileScale front-end admission (`#1606`) is owner-deferred and D4's
+   *Adequacy note:* Because TileScale front-end admission (`#1606`, landed 2026-12-20 via #2375)
+   has no lowering to a `Dist.Launch` yet and D4's
    14-actor full-mesh launch is a hand-built abstract model, both `DistFrontendSemantics.complete`
    relations are defined from their lowered `Dist.Launch`, so `DistSegmentProjection.adequate`
    holds by construction of the adapter.
@@ -186,7 +187,8 @@ def tritonDistMoEProjection (reach : ShmemReach) (w : CellWrites) :
 
 /-- Observable distributed frontend interface for TileScale `moe_reduce_rs` (6-actor model).
 *Adequacy note:* `complete` is defined from the lowered `Proof.tsLaunch` model (hand-written
-transcription pending `#1606` TileScale front-end admission). -/
+transcription: `#1606` TileScale front-end admission landed via #2375, but there is no lowering
+from an admitted program to a `Dist.Launch`). -/
 def tileScaleMoEFrontend (crossScope : Scope) (prodRepair : Bool) (reach : ShmemReach)
     (w : CellWrites) : DistFrontendSemantics MoEInput where
   outputs _ := sharedOutAddrs

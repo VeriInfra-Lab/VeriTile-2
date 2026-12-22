@@ -13,7 +13,8 @@ reference (`b57e5e212ab75350f53c72064333e4fe1076b1da` / `567632dd59810d77b3cc055
 
 ## Admission, Pin Fidelity, and Source-Reading Bridge (A6, A10, A11)
 
-TileScale front-end admission (`#1606`) is owner-deferred. Accordingly, this module provides a
+TileScale front-end admission (`#1606`) landed on 2026-12-20 via #2375 (`71e71457` surface), but
+lowering an admitted program to a `Dist.Launch` is not implemented. Accordingly, this module provides a
 **hand-written Lean transcription** checked mechanically by `check_sources.py` against the
 pinned `9ba8a605` metadata in this repository:
 - `experiments/interp_gpu/deepep_v1/source-sha256.json`
