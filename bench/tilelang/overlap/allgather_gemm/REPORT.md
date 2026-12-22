@@ -9,8 +9,8 @@
   2. **Out-of-proof-table specialized variant (`PrimitiveSources.md` §9 item 9):** `example_allgather_gemm_specialized.py` (Git blob `64405e5509c02e0adf24744d9ca03cc89581899c`, audited read-only in §3 below and modeled at S2/S5 in [Kernels.lean](Kernels.lean); no new assumptions introduced per §9 item 9).
   3. **Host test driver:** `test_example_allgather_gemm.py` (0 kernels per [SOURCES.md](../SOURCES.md)).
 - **Fixed variant (original kept unchanged):** [example_allgather_gemm_overlapped_fixed.py](example_allgather_gemm_overlapped_fixed.py) (attribution sidecar [example_allgather_gemm_overlapped_fixed.py.attribution](example_allgather_gemm_overlapped_fixed.py.attribution)).
-- **Hand-written transcription disclosure (`#1606`):** TileScale front-end admission (`#1606`) is owner-deferred. Accordingly, [Kernels.lean](Kernels.lean) and [Contract.lean](Contract.lean) are **hand-written Lean transcriptions** checked against the Python sources by [check_sources.py](check_sources.py), rather than compiler elaboration through `tilescale { }`.
-- **Execution & signature status:** **UNSIGNED**; no GPU run was performed in this ticket.
+- **Hand-written transcription disclosure (`#1606`):** TileScale front-end admission (`#1606`) landed on 2026-12-20 via #2375, but lowering an admitted program to a `Dist.Launch` is not implemented. Accordingly, [Kernels.lean](Kernels.lean) and [Contract.lean](Contract.lean) are **hand-written Lean transcriptions** checked against the Python sources by [check_sources.py](check_sources.py), rather than compiler elaboration through `tilescale { }`.
+- **Execution & signature status:** **UNSIGNED**. This ticket ran no GPU batch; the later batch `ks-allgather-gemm-002` ([#2392](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2392)) agreed in all 5 entries on 2x H800 (the upstream `original` controls did not show the O1 or O3 stale reads in 5 repeats, which does not refute the model counterexamples). This is evidence, not a theorem.
 
 ## 2. Scope and Synchronization Audit of Original `example_allgather_gemm_overlapped.py`
 
@@ -74,7 +74,7 @@ Concrete 2-rank fixture (`WORLD_SIZE = 2, M_per_rank = 1, M = 2, K = 2, N_per_ra
 
 ## 7. Honest Boundaries and Follow-Up (`#292`)
 
-- **Hand-written transcription (`#1606`):** Front-end elaboration of `tilescale { }` is owner-deferred; source correspondence rests on [check_sources.py](check_sources.py).
+- **Hand-written transcription (`#1606`):** Front-end admission landed via #2375, but there is no lowering to a `Dist.Launch`; source correspondence rests on [check_sources.py](check_sources.py).
 - **Fixed 2-rank concrete geometry in K-S.2:** [Contract.lean](Contract.lean) establishes the full kernel-checked S4 contract on the concrete 2-rank (`M = 2, K = 2, N = 2`) fixture; general symbolic-rank / symbolic-dimension universal correctness against "allgather, then GEMM" belongs to K-S.3 (`#292`, `bench/tilelang/overlap/allgather_gemm_proof/`).
 - **CTA-granularity S4 model (`DL-31`, `A14`):** Intra-CTA `T.sync_threads()` and thread-0 election (`if tx == 0:`) are collapsed into CTA-level agents (`prodAgent`, `gemmLocalAgent`, `gemmRemoteAgent`).
 - **Single-call device launch & no GPU execution:** Host CUDA streams (`ag_stream`, `gemm_stream`, `current_stream`), `reset_signal_kernel` reuse across calls, `A8` native P2P atomic capability, and physical GPU execution are outside the Lean model.

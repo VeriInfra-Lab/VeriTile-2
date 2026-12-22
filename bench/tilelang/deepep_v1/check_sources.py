@@ -8,10 +8,11 @@ No TileScale import and no network: checks read the committed pinned source meta
 `documents/dist/EventControlFlow.md`, `documents/dist/TileScaleSubset.md`), and the
 Part 1 Lean/Markdown deliverables under `bench/tilelang/deepep_v1/`.
 
-`--self-test` mutates 6 independent checked facts and requires every mutation to fail.
+`--self-test` mutates the vendored bytes and metadata and requires every mutation to fail.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -20,6 +21,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 
+VENDORED = ("intranode/dispatch.py", "intranode/combine.py", "intranode/get_dispatch_layout.py")
 SHA_JSON = ROOT / "experiments/interp_gpu/deepep_v1/source-sha256.json"
 PATCH_FILE = ROOT / "experiments/interp_gpu/deepep_v1/dispatch-release.patch"
 VARIANT_MD = ROOT / "experiments/interp_gpu/deepep_v1/DispatchVariant.md"
@@ -124,11 +126,14 @@ def strip_lean_comments(text: str) -> str:
     return "".join(out)
 
 
-def check_sha_table(sha_text: str) -> None:
+def check_sha_table(sha_text: str, sources: dict[str, bytes]) -> None:
     data = json.loads(sha_text)
     assert data.get("original") == EXPECTED_ORIGINAL_FILES, (
         f"source-sha256.json original digests mismatch: {data.get('original')}"
     )
+    for path in VENDORED:
+        if hashlib.sha256(sources[path]).hexdigest() != data["original"][path]:
+            raise AssertionError(f"{path}: wrong original source SHA-256")
     v1 = data.get("deepep-v1-variant-intranode-001", {})
     assert v1.get("intranode/dispatch.py") == PATCHED_DISPATCH_SHA, (
         f"patched dispatch.py SHA-256 mismatch: {v1.get('intranode/dispatch.py')}"
@@ -222,6 +227,7 @@ def check_report(report_text: str) -> None:
 
 def run_all(
     sha_text: str,
+    sources: dict[str, bytes],
     patch_text: str,
     variant_text: str,
     inv_text: str,
@@ -231,7 +237,7 @@ def run_all(
     client_text: str,
     report_text: str,
 ) -> None:
-    check_sha_table(sha_text)
+    check_sha_table(sha_text, sources)
     check_patch_and_docs(patch_text, variant_text, inv_text, ecf_text)
     check_kernels(kernels_text)
     check_contract(contract_text)
@@ -241,6 +247,7 @@ def run_all(
 
 def self_test(
     sha_text: str,
+    sources: dict[str, bytes],
     patch_text: str,
     variant_text: str,
     inv_text: str,
@@ -280,7 +287,11 @@ def self_test(
             dict(report_text=report_text.replace("#1606", "#0000")),
         ),
     ]
+    for path in VENDORED:
+        changed = {**sources, path: sources[path] + b"# changed\n"}
+        mutations.append((f"changed vendored {path}", dict(sources=changed)))
     base = dict(
+        sources=sources,
         sha_text=sha_text,
         patch_text=patch_text,
         variant_text=variant_text,
@@ -307,6 +318,7 @@ def self_test(
 def main() -> None:
     args = dict(
         sha_text=SHA_JSON.read_text(),
+        sources={path: (HERE / path).read_bytes() for path in VENDORED},
         patch_text=PATCH_FILE.read_text(),
         variant_text=VARIANT_MD.read_text(),
         inv_text=INVENTORY_MD.read_text(),
@@ -319,7 +331,7 @@ def main() -> None:
     run_all(**args)
     print(
         f"deepep_v1 Part 1 source check ok: pin {PIN_COMMIT[:8]}, "
-        f"{len(EXPECTED_ORIGINAL_FILES)} original digests + patched dispatch.py verified, "
+        f"{len(EXPECTED_ORIGINAL_FILES)} original digests, {len(VENDORED)} local copies and patched dispatch.py digest verified, "
         f"{len(REQUIRED_ECF_ANCHORS)} EventControlFlow anchors, "
         f"zero `open private` in Client.lean, #1606 & E-TS19 disclosures verified"
     )

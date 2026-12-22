@@ -1,6 +1,6 @@
 # K-S.6 (`#295`): Cross-Frontend Equivalence — Triton-Distributed ≡ TileScale for AG+GEMM and GEMM+RS
 
-**Status:** UNSIGNED (no GPU run).
+**Status:** UNSIGNED. GPU evidence (2x H800, not a theorem): AllGather+GEMM pairs with T07 agreed bit for bit (`ks-xfe-ag-gemm-t07-001` [#2359](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2359), `ks-allgather-gemm-002` [#2392](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2392)); for GEMM+reduce-scatter the two-phase control and `overlapped/exact` pairs with T08 agreed bit for bit (`ks-xfe-gemm-rs-t08-001` [#2354](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2354), `ks-gemm-rs-002` [#2391](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2391)), while the upstream overlapped kernel gave wrong outputs (`ks-gemm-rs-004` [#2492](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2492)), a candidate under #1709, not confirmed.
 **Claim class:** `proved on an abstract model` — multi-rank S4/S7 equivalences between signed Triton-distributed T07/T08 launches and TileScale K-S.2/K-S.3/K-S.5 models (with FP16/BF16 carrier adapters `tsAgFP16Launch` and `tsReduceBF16Job` for shared-state raw-`MemCell` `DistCrossFrontendEquiv`, plus direct unmodified comparisons).
 
 ## Overview

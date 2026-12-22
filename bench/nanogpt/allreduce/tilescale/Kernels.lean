@@ -21,7 +21,8 @@ and hand-written S4 distributed launches (`oneShotLaunch`, `twoShotLaunch`)
 with `SoundLaunch`.
 
 Key boundaries documented directly in code:
-- `#1606` (TileScale front-end admission) is owner-deferred, so the S4 launches
+- `#1606` (TileScale front-end admission) landed on 2026-12-20 via #2375, but there is no
+  lowering from an admitted program to a `Dist.Launch`, so the S4 launches
   are hand-written transcriptions tied to the parsed `tilescale { ... }` ASTs
   via `parsed_multimem_calls_lower` and `check_sources.py`.
 - `#65` (`VeriTile.TileLang.Scale.Mem`): `lowerMultimemCollective (.ldReduce .add) = none`.

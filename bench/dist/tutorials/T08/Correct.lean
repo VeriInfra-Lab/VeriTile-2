@@ -27,7 +27,7 @@ def words {k} (a : Fin 4 → Fin 4 → Fin k → Rat) (b : Fin 4 → Fin k → R
   fun q r => FP.round .bf16 .ieeeValue (products a b q r)
 
 /-- Consumer-side composition for precomputed, exactly representable GEMM shard
-entries. The two-node model executes both source copy/reduction rounds, K20's
+entries. The two-node model executes both source copy/reduction rounds, K12's
 quoted inter-node puts, and the selected final reader at each rank. This interface starts
 at the consumer's input snapshot; K19's overlapping publication is a separate
 obligation. -/

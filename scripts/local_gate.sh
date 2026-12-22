@@ -183,7 +183,7 @@ python_suites+=("python3 -B bench/tilelang/examples/reduce/check_correspondence.
 python_suites+=("python3 -B bench/tilelang/examples/softmax/check_correspondence.py")
 python_suites+=("python3 -B bench/tilelang/examples/check_paired_sources.py")
 python_suites+=("python3 -B bench/tilelang/examples/test_paired_gpu.py")
-python_suites+=("python3 -B bench/tilelang/overlap/gemm_reducescatter/check_sources.py --self-test")
+python_suites+=("python3 -B bench/tilelang/overlap/gemm_reducescatter/check_sources.py --sources bench/tilelang/overlap/gemm_reducescatter --self-test")
 python_suites+=("python3 -B bench/tilelang/examples/families/test_sources.py")
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/elementwise -p test_*.py")
 python_suites+=("python3 -B bench/tilelang/fusedmoe/check_correspondence.py --self-test")
@@ -200,10 +200,22 @@ python_suites+=("python3 -B bench/nanogpt/linear/tilelang/Backward/check_corresp
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/linear/tilelang/Backward -p test_*.py")
 python_suites+=("python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/nanogpt/dropout/tilelang -p test_*.py")
+python_suites+=("python3 -B bench/nanogpt/generate/topk/tilelang/check_correspondence.py --self-test")
+python_suites+=("python3 -B bench/nanogpt/generate/sample/tilelang/check_correspondence.py --self-test")
 python_suites+=("python3 -B bench/tilelang/examples/logsumexp/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/logsumexp -p test_*.py")
 python_suites+=("python3 -B bench/tilelang/examples/welford/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/welford -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/flat_vector_add/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/flat_vector_add -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/float_dtype_add/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/float_dtype_add -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/adam_update/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/adam_update -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/float_dtype_softmax/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/float_dtype_softmax -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/fused_layernorm/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/fused_layernorm -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/litmus/tilelang -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilelang-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilescale-001 -p test_*.py")
@@ -232,6 +244,12 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 # and covered by the -002 suites below (timeout_s: 900 per test, #2413 precedent).
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t06-fallback-barrier-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t06-ring-nontma-002 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-l71-adam-update-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-l71-triton-001 -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -459,6 +477,7 @@ else
              "lake build tests.lean.TileLangScalarPaths"
              "lake build tests.lean.TileLangLoops"
              "lake build tests.lean.TileLangTileOps"
+             "lake build tests.lean.TileLangExec"
              "lake build tests.lean.TileLangSync"
              "lake build tests.lean.TileLangMacro"
              "lake build tests.lean.TileLangErase"
@@ -674,7 +693,7 @@ else
              "lake build bench.dist.tutorials.T07.Proofs.RelayOrder bench.dist.tutorials.T07.Proofs.PersistentTurns bench.dist.tutorials.T07.Proofs.AllSchedules bench.dist.tutorials.T07.Correct tests.lean.dist.T07AllSchedules"
              "lake build bench.dist.tutorials.T07.Proofs.AllSchedulesOwnRank tests.lean.dist.T07AllSchedulesOwnRank"
              "lake build bench.dist.tutorials.T07.FP16Exact tests.lean.dist.T07FP16Exact")
-  commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.K21 bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap bench.dist.tutorials.T08.K19Repair bench.dist.tutorials.T08.Proofs.CounterPublication tests.lean.dist.Tutorial08CounterRepair bench.dist.tutorials.T08.Proofs.MeshHandoff bench.dist.tutorials.T08.Proofs.ScatterBarrier tests.lean.dist.Tutorial08MeshHandoff bench.dist.tutorials.T08.Proofs.ProducerRun bench.dist.tutorials.T08.Proofs.PublicationFootprint bench.dist.tutorials.T08.Proofs.MeshPublication tests.lean.dist.Tutorial08ProducerSchedule bench.dist.tutorials.T08.Proofs.RingReuse tests.lean.dist.Tutorial08RingReuse bench.dist.tutorials.T08.Proofs.RingReuseN tests.lean.dist.Tutorial08RingReuseN4 bench.dist.tutorials.T08.Proofs.CombinedHandoff tests.lean.dist.Tutorial08CombinedHandoff bench.dist.tutorials.T08.Proofs.RingHandoffLaunch bench.dist.tutorials.T08.Proofs.RingHandoffInv bench.dist.tutorials.T08.Proofs.RingHandoffStep bench.dist.tutorials.T08.Proofs.RingHandoff tests.lean.dist.Tutorial08RingHandoff bench.dist.tutorials.T08.K21RepairedRing tests.lean.dist.Tutorial08RepairedRingSource tests.lean.dist.Tutorial0408InterpCompare tests.lean.dist.TutorialsRepaired001InterpCompare bench.dist.tutorials.T08.Proofs.RingHandoffNLaunch bench.dist.tutorials.T08.Proofs.RingHandoffNInv bench.dist.tutorials.T08.Proofs.RingHandoffNStep bench.dist.tutorials.T08.Proofs.RingHandoffN tests.lean.dist.Tutorial08RingHandoffN bench.dist.tutorials.T08.Proofs.K21RepairedRingLaunch bench.dist.tutorials.T08.Proofs.K21RepairedRingInv bench.dist.tutorials.T08.Proofs.K21RepairedRingStep bench.dist.tutorials.T08.Proofs.K21RepairedRingProofs bench.dist.tutorials.T08.Proofs.K21RepairedRingNegative tests.lean.dist.Tutorial08RepairedRingLaunch bench.dist.tutorials.T08.Proofs.RingNStepBound tests.lean.dist.Tutorial08RingNStepBound bench.dist.tutorials.T08.Proofs.RingHandoffOwnRank tests.lean.dist.Tutorial08RingHandoffOwnRank")
+  commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.K21 bench.dist.tutorials.T08.K20 bench.dist.tutorials.T08.Proofs.K20Suffix bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap bench.dist.tutorials.T08.K19Repair bench.dist.tutorials.T08.Proofs.CounterPublication tests.lean.dist.Tutorial08CounterRepair bench.dist.tutorials.T08.Proofs.MeshHandoff bench.dist.tutorials.T08.Proofs.ScatterBarrier tests.lean.dist.Tutorial08MeshHandoff bench.dist.tutorials.T08.Proofs.ProducerRun bench.dist.tutorials.T08.Proofs.PublicationFootprint bench.dist.tutorials.T08.Proofs.MeshPublication tests.lean.dist.Tutorial08ProducerSchedule bench.dist.tutorials.T08.Proofs.RingReuse tests.lean.dist.Tutorial08RingReuse bench.dist.tutorials.T08.Proofs.RingReuseN tests.lean.dist.Tutorial08RingReuseN4 bench.dist.tutorials.T08.Proofs.CombinedHandoff tests.lean.dist.Tutorial08CombinedHandoff bench.dist.tutorials.T08.Proofs.RingHandoffLaunch bench.dist.tutorials.T08.Proofs.RingHandoffInv bench.dist.tutorials.T08.Proofs.RingHandoffStep bench.dist.tutorials.T08.Proofs.RingHandoff tests.lean.dist.Tutorial08RingHandoff bench.dist.tutorials.T08.K21RepairedRing tests.lean.dist.Tutorial08RepairedRingSource tests.lean.dist.Tutorial0408InterpCompare tests.lean.dist.TutorialsRepaired001InterpCompare bench.dist.tutorials.T08.Proofs.RingHandoffNLaunch bench.dist.tutorials.T08.Proofs.RingHandoffNInv bench.dist.tutorials.T08.Proofs.RingHandoffNStep bench.dist.tutorials.T08.Proofs.RingHandoffN tests.lean.dist.Tutorial08RingHandoffN bench.dist.tutorials.T08.Proofs.K21RepairedRingLaunch bench.dist.tutorials.T08.Proofs.K21RepairedRingInv bench.dist.tutorials.T08.Proofs.K21RepairedRingStep bench.dist.tutorials.T08.Proofs.K21RepairedRingProofs bench.dist.tutorials.T08.Proofs.K21RepairedRingNegative tests.lean.dist.Tutorial08RepairedRingLaunch bench.dist.tutorials.T08.Proofs.RingNStepBound tests.lean.dist.Tutorial08RingNStepBound bench.dist.tutorials.T08.Proofs.RingHandoffOwnRank tests.lean.dist.Tutorial08RingHandoffOwnRank")
   commands+=("lake build tests.lean.dist.Tutorial08PlanSequence")
   commands+=("lake build tests.lean.dist.HostBarrierSingletonWitness")
   commands+=("lake build NanoGPTLayerNorm")
@@ -718,6 +737,11 @@ else
   commands+=("lake build TileLangLogSumExpExample")
   commands+=("lake build TileLangPairedExamples")
   commands+=("lake build TileLangWelfordExample")
+  commands+=("lake build TileLangFlatVectorAddExample")
+  commands+=("lake build TileLangFloatDTypeAddExample")
+  commands+=("lake build TileLangAdamUpdateExample")
+  commands+=("lake build TileLangFloatDTypeSoftmaxExample")
+  commands+=("lake build TileLangFusedLayerNormExample")
   commands+=("lake build TileScaleGemmReduceScatterProof")
   commands+=("lake build EquivOverlap")
   commands+=("lake build NanoGPTEquivBatch2")
@@ -801,12 +825,20 @@ else
            "python3 -B bench/nanogpt/linear/tilelang/Forward/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/linear/tilelang/Backward/check_correspondence.py --typed"
            "python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/generate/topk/tilelang/check_correspondence.py --typed"
+           "python3 -B bench/nanogpt/generate/sample/tilelang/check_correspondence.py --typed"
            "python3 -B bench/tilelang/examples/logsumexp/check_correspondence.py --typed"
            "python3 -B bench/tilelang/examples/welford/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/flat_vector_add/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/float_dtype_add/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/adam_update/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/float_dtype_softmax/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/fused_layernorm/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"
            "lake env lean tests/lean/TileLangTileOps.lean"
+           "lake env lean tests/lean/TileLangExec.lean"
            "lake env lean tests/lean/TileLangSync.lean"
            "lake env lean tests/lean/TileLangMacro.lean"
            "lake env lean tests/lean/TileLangLower.lean"

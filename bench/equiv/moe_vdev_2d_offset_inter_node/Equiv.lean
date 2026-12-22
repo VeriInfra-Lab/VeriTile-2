@@ -37,8 +37,8 @@ initial state satisfying `JointPre hasInputOff p init`) between:
   `tileScaleD3Projection` define source-level `complete` directly via their respective lowered S4
   launches (adequacy by construction, matching `VeriTile.Equiv.CrossFrontend`).
 - On the TileScale side, representing `all_to_all_vdev_2d_offset_inter_node.py` rests on **DL-31**
-  (hand-written CTA-level transcription while `#1606` TileScale front-end admission is
-  owner-deferred) and **A14** (collapsing thread-level `if tx == 0:` flag stores/waits,
+  (hand-written CTA-level transcription: `#1606` TileScale front-end admission landed via #2375,
+  but there is no lowering from an admitted program to a `Dist.Launch`) and **A14** (collapsing thread-level `if tx == 0:` flag stores/waits,
   `T.sync_threads()`, and block-level transfers into one CTA agent per `(r, pid)`).
 - On the Triton-distributed D3 side, `sourceExactSingleLaunch` inherits D3's documented abstract
   local compute segments and CTA-level metadata puts (`bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/REPORT.md`).
