@@ -9,19 +9,23 @@ Note on TIR correspondence: no exported TVM TIR fixture exists for root 5
 `scripts/tilelang/tir_correspondence.py` is not run here. Instead:
 - Default / `--self-test` (pure Python, Class A gate):
   1. Verifies the exact Git blob SHA-1 (`4007365418b58f7c435244939025cc91a33d1c9f`)
-     of `scripts/fixtures/tilelang_roots/example_mha_fwd_bhsd.py.txt`.
-  2. Parses the pinned `@tilelang.jit` `flashattn` function (excluding the outer
+     and byte equality of local `example_mha_fwd_bhsd.py` and its
+     `example_mha_fwd_bhsd.py.attribution` sidecar against
+     `scripts/fixtures/tilelang_roots/example_mha_fwd_bhsd.py.txt` (and
+     `.attribution`).
+  2. Parses the local `@tilelang.jit` `flashattn` function (excluding the outer
      host `@autotune` decorator, matching `scripts/transcribe_tilelang_roots.py`).
   3. Extracts `flashattnProgram` from `Kernels.lean`, reconstructs Python via
      `scripts.transcribe_tilelang_roots.as_python`, and asserts exact CPython
-     `ast.dump` equality against the pinned fixture.
-  4. In `--self-test`, applies 8 targeted pinned-fixture source mutations plus 4
+     `ast.dump` equality against `example_mha_fwd_bhsd.py`.
+  4. In `--self-test`, applies 8 targeted source mutations plus 4
      `Kernels.lean` quotation mutations (causal comparison `>=` vs `>`, dropping
      `transpose_B=True`, changing `1.44269504`, dropping `T.reduce_sum`, changing
      `dim=1` to `dim=0`, dropping final `logsum` division, dropping `clear=False`
-     on `reduce_max`, flipping `fast_math`) and verifies every mutation on either
-     side fails, and verifies `Correspondence.lean` declares the machine-checked
-     AST-to-contract equivalence and two-sided negative-control theorems.
+     on `reduce_max`, flipping `fast_math`) plus local `.py` blob drift and
+     `.attribution` drift mutations and verifies every mutation fails, and
+     verifies `Correspondence.lean` declares the machine-checked AST-to-contract
+     equivalence and two-sided negative-control theorems.
 - `--typed` (Lean reader, Class B gate, after `lake build NanoGPTCausalForward`):
   Runs `lake env lean --run` over a temporary driver importing
   `bench.nanogpt.attention.tilelang.Forward.Correspondence` and `VeriTile.TileLang.DSL.Macro`:
@@ -62,7 +66,11 @@ if str(ROOT) not in sys.path:
 
 from scripts import transcribe_tilelang_roots as quotes
 
+PY_SOURCE = HERE / "example_mha_fwd_bhsd.py"
+PY_ATTRIBUTION = HERE / "example_mha_fwd_bhsd.py.attribution"
 PINNED_FIXTURE = ROOT / "scripts/fixtures/tilelang_roots/example_mha_fwd_bhsd.py.txt"
+PINNED_ATTRIBUTION = ROOT / "scripts/fixtures/tilelang_roots/example_mha_fwd_bhsd.py.txt.attribution"
+EXPECTED_PIN = "tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc"
 EXPECTED_BLOB_SHA1 = "4007365418b58f7c435244939025cc91a33d1c9f"
 KERNELS_LEAN = HERE / "Kernels.lean"
 CORRESPONDENCE_LEAN = HERE / "Correspondence.lean"
@@ -85,12 +93,50 @@ REQUIRED_CORRESPONDENCE_THEOREMS = (
 )
 
 
-def _verify_pinned_blob(blob: bytes) -> None:
-    digest = hashlib.sha1(f"blob {len(blob)}\0".encode() + blob).hexdigest()
+def git_blob_sha(data: bytes) -> str:
+    return hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data).hexdigest()
+
+
+def check_blob_pin(
+    py_bytes: bytes | None = None,
+    attr_bytes: bytes | None = None,
+) -> str:
+    raw = PY_SOURCE.read_bytes() if py_bytes is None else py_bytes
+    digest = git_blob_sha(raw)
     if digest != EXPECTED_BLOB_SHA1:
         raise ValueError(
-            f"{PINNED_FIXTURE.name}: expected Git blob {EXPECTED_BLOB_SHA1}, got {digest}"
+            f"{PY_SOURCE.name}: expected Git blob {EXPECTED_BLOB_SHA1}, got {digest}"
         )
+    fixture_bytes = PINNED_FIXTURE.read_bytes()
+    fixture_digest = git_blob_sha(fixture_bytes)
+    if fixture_digest != EXPECTED_BLOB_SHA1:
+        raise ValueError(
+            f"{PINNED_FIXTURE.name}: expected Git blob {EXPECTED_BLOB_SHA1}, got {fixture_digest}"
+        )
+    if raw != fixture_bytes:
+        raise ValueError(
+            f"{PY_SOURCE.name} differs from scripts/fixtures/tilelang_roots/{PINNED_FIXTURE.name}"
+        )
+    if attr_bytes is None:
+        if not PY_ATTRIBUTION.is_file():
+            raise ValueError(f"missing attribution sidecar {PY_ATTRIBUTION.name}")
+        attr_raw = PY_ATTRIBUTION.read_bytes()
+    else:
+        attr_raw = attr_bytes
+    if attr_raw != PINNED_ATTRIBUTION.read_bytes():
+        raise ValueError(
+            f"{PY_ATTRIBUTION.name} differs from scripts/fixtures/tilelang_roots/{PINNED_ATTRIBUTION.name}"
+        )
+    lines = attr_raw.decode("utf-8").splitlines()
+    if (
+        len(lines) < 3
+        or EXPECTED_PIN not in lines[0]
+        or "examples/flash_attention/example_mha_fwd_bhsd.py:1-182" not in lines[0]
+        or lines[1].strip() != "# Licence: MIT"
+        or lines[2].strip() != "# Changes: unmodified copy"
+    ):
+        raise ValueError(f"malformed attribution sidecar {PY_ATTRIBUTION.name}: {lines!r}")
+    return digest
 
 
 def _extract_pinned_jit_function(py_text: str) -> ast.FunctionDef:
@@ -139,10 +185,9 @@ def check_source(
     verify_blob: bool = True,
 ) -> None:
     if py_text is None:
-        blob = PINNED_FIXTURE.read_bytes()
         if verify_blob:
-            _verify_pinned_blob(blob)
-        py_text = blob.decode("utf-8")
+            check_blob_pin()
+        py_text = PY_SOURCE.read_text(encoding="utf-8")
     lean_text = KERNELS_LEAN.read_text(encoding="utf-8") if lean_text is None else lean_text
 
     py_fn = _extract_pinned_jit_function(py_text)
@@ -169,9 +214,8 @@ def check_source(
 
 
 def run_self_test() -> None:
-    blob = PINNED_FIXTURE.read_bytes()
-    _verify_pinned_blob(blob)
-    py_text = blob.decode("utf-8")
+    check_blob_pin()
+    py_text = PY_SOURCE.read_text(encoding="utf-8")
     lean_text = KERNELS_LEAN.read_text(encoding="utf-8")
     check_source(py_text, lean_text, verify_blob=False)
 
@@ -258,6 +302,20 @@ def run_self_test() -> None:
         except ValueError:
             continue
         raise AssertionError(f"Lean negative control accepted by check_source: {label}")
+
+    try:
+        check_blob_pin(PY_SOURCE.read_bytes() + b"# drift\n")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative control accepted: Git blob drift in example_mha_fwd_bhsd.py")
+
+    try:
+        check_blob_pin(attr_bytes=PY_ATTRIBUTION.read_bytes() + b"# drift\n")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative control accepted: drift in example_mha_fwd_bhsd.py.attribution")
 
     corr_text = CORRESPONDENCE_LEAN.read_text(encoding="utf-8")
     for thm in REQUIRED_CORRESPONDENCE_THEOREMS:
@@ -595,9 +653,8 @@ def _check_compiled_summary(compiled: dict) -> None:
 
 
 def check_typed() -> dict:
-    blob = PINNED_FIXTURE.read_bytes()
-    _verify_pinned_blob(blob)
-    py_fn = _extract_pinned_jit_function(blob.decode("utf-8"))
+    check_blob_pin()
+    py_fn = _extract_pinned_jit_function(PY_SOURCE.read_text(encoding="utf-8"))
 
     with tempfile.TemporaryDirectory() as tmp:
         driver = Path(tmp) / "CheckAttentionTyped.lean"
@@ -726,11 +783,11 @@ def main() -> int:
         )
     elif args.self_test:
         print(
-            "TileLang causal attention forward source AST correspondence + "
-            "12 two-sided negative controls & Correspondence.lean audit: PASS"
+            "TileLang causal attention forward blob pin + source AST correspondence + "
+            "14 negative controls & Correspondence.lean audit: PASS"
         )
     else:
-        print("TileLang causal attention forward source AST correspondence: PASS")
+        print("TileLang causal attention forward blob pin + source AST correspondence: PASS")
     return 0
 
 
