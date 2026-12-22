@@ -12,11 +12,27 @@ class CoverageTests(unittest.TestCase):
         counts = coverage.check(coverage.ROOT, (coverage.ROOT / coverage.TABLE).read_text())
         size = len(coverage.roster(coverage.ROOT))
         self.assertEqual(size, 67)
-        self.assertEqual([size - c['out'] for c in counts], [30, 33, 37, 34])
+        self.assertEqual([size - c['out'] for c in counts], [30, 33, 30, 34])
         for col in counts:
             self.assertEqual(col['complete'] + col['gap'] + col['out'], size)
             self.assertLessEqual(col['complete'], col['files'])
             self.assertLessEqual(col['signed'], size - col['out'])
+
+    def test_deepep_exclusions_and_k20_suffix(self):
+        document = (coverage.ROOT / coverage.TABLE).read_text()
+        rows = {line.split('|')[1].strip(): line for line in document.splitlines()
+                if line.startswith('| K')}
+        marker = 'out — no counterpart at 7908e4e'
+        self.assertEqual({n for n, row in rows.items() if marker in row},
+                         {f'K{i}' for i in range(22, 29)})
+        k20 = rows['K20'].split('|')[4]
+        for field in ('T08/K20.lean', 'Proofs/K20Suffix.lean', 'partial #1894', 'unsigned'):
+            self.assertIn(field, k20)
+        for old, new in [(' ' + marker + ' |', ' out |'),
+                         (' ' + marker + ' |', ' ' + marker.replace('7908e4e', 'other') + ' |'),
+                         (k20, f' {marker} ')]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                coverage.check(coverage.ROOT, document.replace(old, new, 1))
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
