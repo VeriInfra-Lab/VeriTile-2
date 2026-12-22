@@ -103,6 +103,7 @@ open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract
 #axiomsClean k24_canCompleteFromEveryPrefix
 #axiomsClean repairedK24_completes
 #axiomsClean repairedK24_frame
+#axiomsClean repairedK24_implementsAll_frame
 #axiomsClean repairedK24_implementsAll
 #axiomsClean repairedK24_cross_rank_hb
 #axiomsClean repairedK24_correct
@@ -482,6 +483,12 @@ info: Trust assumptions used by repairedK24_frame:
   none
 -/
 #guard_msgs in #print_trust_assumptions repairedK24_frame
+
+/--
+info: Trust assumptions used by repairedK24_implementsAll_frame:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_implementsAll_frame
 
 /--
 info: Trust assumptions used by repairedK24_implementsAll:

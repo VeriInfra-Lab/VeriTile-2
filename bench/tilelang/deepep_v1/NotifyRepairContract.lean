@@ -11,14 +11,17 @@ import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import Mathlib.Data.Finset.Card
 import Mathlib.Tactic.FinCases
 
-/-! # DeepEP v1 Repaired Notify Path (K23, K24) & K25/K26 Routed `send_head` (`#2599`)
+/-! # DeepEP v1 Repaired Notify Path (K23, K24) & K25/K26 `send_head` (`#2599`)
 
 Fully symbolic S4 contracts (parametric in `numRanks`, `numTokens`, `numExperts`, `topK`,
 and arbitrary routing `R : MoERouting numRanks numTokens`) for:
-1. **Repaired `T.barrier_blocks` exit acquire (`E-TS19` repair):** upgrades the `.plain`
-   exit wait of `Rows.TileScale.«barrier_blocks»` (`DD:70, 99, 208`) to
+1. **Repaired `T.barrier_blocks` exit acquire (`E-TS19` repair, `notify-barrier-acquire.patch`):**
+   upgrades the `.plain` exit wait of `Rows.TileScale.«barrier_blocks»` (`DD:70, 99, 208`) to
    `.atomic .sys .acquire`, establishing cross-rank `SyncEdge` and `RoundEdge` (contrasted
-   directly with unrepaired `.plain` exit having neither).
+   directly with unrepaired `.plain` exit having neither). Note that `repairedBarrierBlocksLower`
+   is defined as a standalone lowering theorem, while the S4 launches (`repairedK23Launch`,
+   `repairedK24Launch`, and `repairedK27Launch` in `NotifyCombineContract.lean`) emit hand-written
+   bump and wait events directly rather than invoking `repairedBarrierBlocksLower`.
 2. **Repaired K23 (`notify_dispatch_main`, `DD:37–120`):** exchanges per-rank counts,
    synchronizes via repaired `T.barrier_blocks` (`DD:70`), computes inclusive prefix sums
    `rank_prefix_matrix[s, d] = endOffset R s d`, zeroes all four channel control words
@@ -26,17 +29,29 @@ and arbitrary routing `R : MoERouting numRanks numTokens`) for:
    `T.barrier_blocks` (`DD:99`). Discharges `AfterNotifyDispatchState` unconditionally
    (`SoundLaunch`, `DRF`, `¬ Fault`, `CanCompleteFromEveryPrefix`, `Completes`,
    `ImplementsAll`, plus cross-rank `HB` visibility) with single-change negative controls
-   for dropped exit acquire (`¬ DRF`) and non-symmetric heap (`¬ Safe`).
+   for dropped exit acquire (`¬ DRF`, where K23's post-`DD:70` read `readPrefix` is a real
+   source read) and non-symmetric heap (`¬ Safe`).
 3. **Repaired K24 (`cached_notify_dispatch_main`, `DD:192–210`):** zeroes the four channel
    control words while preserving `rank_prefix_matrix`, `recv_topk_idx`, `recv_topk_weights`,
-   and all other non-control memory (frame theorem), followed by repaired `T.barrier_blocks`
-   (`DD:208`). Discharges `AfterNotifyCachedDispatchState` unconditionally, with negative
-   controls for dropped exit acquire (`¬ HB` and post-barrier peer-probe `¬ DRF`) and
-   non-symmetric heap (`¬ Safe`).
-4. **K25/K26 routed `send_head` writer (`DD:347–349`, `DD:616`):** proves the exact
-   one-channel identity (`cached_channel_tail_idx = pos R s d t`) by induction on `t`,
-   and packages an unconditional S4 launch (`k25SendHeadLaunch`) discharging
-   `PostDispatchSendHeadState` while preserving all non-`send_head` memory.
+   and all other non-control memory (`repairedK24_frame`, `AfterNotifyCachedDispatchFrame`),
+   followed by repaired `T.barrier_blocks` (`DD:208`). Discharges the one-state cached-values
+   predicate `AfterNotifyCachedDispatchState` (from prior cached metadata with arbitrary/dirty
+   channel control words) unconditionally, with negative controls for dropped exit acquire
+   (`¬ HB` and post-barrier peer-probe `¬ DRF`) and non-symmetric heap (`¬ Safe`).
+   Note on `neg_k24_droppedExitAcquire_not_drf`: it is proved on `k24PeerProbeLaunch`, which
+   appends a post-barrier peer load not present in K24 itself (representing the consumer in the
+   next kernel); without that probe harness, K24 touches only own-rank cells, so within isolated
+   K24 the barrier-exit repair matters only through that consumer harness (in contrast to K23's
+   `neg_k23_droppedExitAcquire_not_drf`, whose post-`DD:70` read `readPrefix` is a real source
+   read).
+4. **K25/K26 `send_head` writer (`DD:347–349`, `DD:616`):** models EVERY `(s, t, d)` store in
+   `T.if_then_else(is_token_in_rank[...], cached_channel_tail_idx, -1)` — writing
+   `(pos R s d t : Int)` on routed tokens and `(-1 : Int)` on unrouted tokens — proves the exact
+   one-channel identity (`cached_channel_tail_idx = pos R s d t`) by induction on `t`, and
+   packages an unconditional S4 launch (`k25SendHeadLaunch`) discharging
+   `PostDispatchSendHeadState` from ANY initial state `σ₀` with `σ₀.numRanks = numRanks`
+   (no `InitSendHeadNeg` premise; matches `torch.empty` at `DD:841`) while preserving all
+   non-`send_head` memory.
 
 ## Fixed in this model
 - **Single-channel geometry (`num_sms = 2`):** one channel (`channel = 0`), with one CTA
@@ -52,16 +67,29 @@ and arbitrary routing `R : MoERouting numRanks numTokens`) for:
 - **Unbounded integer/natural cell carriers:** `Nat` cells hold counts, prefix offsets,
   and zeroed channel control words; `Int` cells hold `send_head` entries; per-expert
   counts are summarized into `MoERouting` (`routingOfTopK`).
+- **PR `#2613` merge status:** PR `#2613` (`ParametricRing.lean`,
+  `ParametricDispatchContract.lean`, `CachedDispatchContract.lean`) is still pending merge on
+  `main`. This module aligns every address formula (`startOff`, `endOff`, `headAddr`,
+  `tailAddr`, `rankPrefixAddr`, `recvTopkIdxAddr`, `recvTopkWeightAddr`) and the one-state
+  `AfterNotifyDispatchState` / `AfterNotifyCachedDispatchState` predicates with `#2613`,
+  while direct import and premise drop against `#2613` waits on `#2613` landing.
 
-## No proved link to pinned source / `#2610`
+## Repaired source patch & no proved link to pinned source / `#2610`
+- Explicit unified diff against pinned `9ba8a605`:
+  `bench/tilelang/deepep_v1/notify-barrier-acquire.patch`
+  (SHA-256 `de91769e064af4d461a89f97db0f2182564d5c09b34af5aae048845b468f5bea`;
+  patched `intranode/dispatch.py` SHA-256
+  `8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb`),
+  verified by `bench/tilelang/deepep_v1/check_sources.py`.
 - TileScale front-end admission (`#1606`) is owner-deferred, and there is **no proved
   translation link (`#2610`)** from the pinned Python source
   `tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084`
   (`examples/distributed/deepseek_deepep/intranode/dispatch.py`, `DD:37–120`, `DD:192–210`,
-  `DD:347–349`, `DD:616`) to the hand-written Lean launches in this file.
+  `DD:347–349`, `DD:616`, `DD:841`, or the patched variant) to the hand-written Lean launches
+  in this file.
 - Unrepaired K23/K24 at `9ba8a605` remain stated boundaries under E-TS19; the positive
   theorems in this module apply to the **repaired** variant with an explicit system-scope
-  acquire on `T.barrier_blocks` exit. -/
+  acquire after `T.barrier_blocks` exit. -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract
 
@@ -241,17 +269,17 @@ theorem endOffset_eq_prefixSum_succ {n T : Nat} (R : MoERouting n T) (s d : Fin 
   simp only [Finset.mem_filter, Finset.mem_univ, true_and]
   omega
 
-/-! ### Physical Global Addresses (Exact Match to `#2613` & `DispatchContract.lean`) -/
+/-! ### Physical Global Addresses (Verbatim `#2613` `ParametricRing.lean:352–374` Formulas) -/
 
-def startOff (s d : Nat) : Addr := ⟨.global d, s!"channel_start_offset_{s}", 0⟩
-def endOff (s d : Nat) : Addr := ⟨.global d, s!"channel_end_offset_{s}", 0⟩
-def tailAddr (s d : Nat) : Addr := ⟨.global d, s!"channel_tail_idx_{s}", 0⟩
-def headAddr (s d : Nat) : Addr := ⟨.global d, s!"channel_head_idx_{s}", 0⟩
-def rankPrefixAddr (s d : Nat) : Addr := ⟨.global d, "rank_prefix_matrix", s⟩
-def perRankBufAddr (s d : Nat) : Addr := ⟨.global d, "per_rank_buffer", s⟩
+def startOff (src dst : Nat) : Addr := ⟨.global dst, "channel_start_offset", src⟩
+def endOff (src dst : Nat) : Addr := ⟨.global dst, "channel_end_offset", src⟩
+def tailAddr (src dst : Nat) : Addr := ⟨.global dst, "channel_tail_idx", src⟩
+def headAddr (src dst : Nat) : Addr := ⟨.global dst, "channel_head_idx", src⟩
+def rankPrefixAddr (src dst : Nat) : Addr := ⟨.global dst, "rank_prefix_matrix", src⟩
+def perRankBufAddr (src dst : Nat) : Addr := ⟨.global dst, "per_rank_buffer", src⟩
 def sendHeadAddr (numRanks s t d : Nat) : Addr := ⟨.global s, "send_head", t * numRanks + d⟩
-def recvTopkIdxAddr (d row : Nat) : Addr := ⟨.global d, "recv_topk_idx", row⟩
-def recvTopkWeightsAddr (d row : Nat) : Addr := ⟨.global d, "recv_topk_weights", row⟩
+def recvTopkIdxAddr (dst row j : Nat) : Addr := ⟨.global dst, "recv_topk_idx", Nat.pair row j⟩
+def recvTopkWeightAddr (dst row j : Nat) : Addr := ⟨.global dst, "recv_topk_weights", Nat.pair row j⟩
 
 /-- Indexed accessor for the four channel control words on rank `d` for source `s`. -/
 def ctrlAddr (s d : Nat) : Fin 4 → Addr
@@ -264,50 +292,25 @@ def ctrlAddr (s d : Nat) : Fin 4 → Addr
 def IsChannelCtrlAddr (numRanks : Nat) (p : Addr) : Prop :=
   ∃ s d : Fin numRanks, ∃ slot : Fin 4, p = ctrlAddr s.val d.val slot
 
-private theorem ctrlAddr_headChar (s d : Nat) (slot : Fin 4) :
-    (ctrlAddr s d slot).region.name.toList.head? = some 'c' := by
-  fin_cases slot <;>
-    simp [ctrlAddr, startOff, endOff, headAddr, tailAddr, toString, String.toList_append]
-
 theorem ctrlAddr_ne_rankPrefixAddr (s d s' d' : Nat) (slot : Fin 4) :
     ctrlAddr s d slot ≠ rankPrefixAddr s' d' := by
-  intro h
-  have hc := congrArg (fun a => a.region.name.toList.head?) h
-  dsimp only at hc
-  rw [ctrlAddr_headChar] at hc
-  simp [rankPrefixAddr] at hc
+  fin_cases slot <;> simp [ctrlAddr, startOff, endOff, headAddr, tailAddr, rankPrefixAddr]
 
 theorem ctrlAddr_ne_perRankBufAddr (s d s' d' : Nat) (slot : Fin 4) :
     ctrlAddr s d slot ≠ perRankBufAddr s' d' := by
-  intro h
-  have hc := congrArg (fun a => a.region.name.toList.head?) h
-  dsimp only at hc
-  rw [ctrlAddr_headChar] at hc
-  simp [perRankBufAddr] at hc
+  fin_cases slot <;> simp [ctrlAddr, startOff, endOff, headAddr, tailAddr, perRankBufAddr]
 
-theorem ctrlAddr_ne_recvTopkIdxAddr (s d d' row : Nat) (slot : Fin 4) :
-    ctrlAddr s d slot ≠ recvTopkIdxAddr d' row := by
-  intro h
-  have hc := congrArg (fun a => a.region.name.toList.head?) h
-  dsimp only at hc
-  rw [ctrlAddr_headChar] at hc
-  simp [recvTopkIdxAddr] at hc
+theorem ctrlAddr_ne_recvTopkIdxAddr (s d d' row j : Nat) (slot : Fin 4) :
+    ctrlAddr s d slot ≠ recvTopkIdxAddr d' row j := by
+  fin_cases slot <;> simp [ctrlAddr, startOff, endOff, headAddr, tailAddr, recvTopkIdxAddr]
 
-theorem ctrlAddr_ne_recvTopkWeightsAddr (s d d' row : Nat) (slot : Fin 4) :
-    ctrlAddr s d slot ≠ recvTopkWeightsAddr d' row := by
-  intro h
-  have hc := congrArg (fun a => a.region.name.toList.head?) h
-  dsimp only at hc
-  rw [ctrlAddr_headChar] at hc
-  simp [recvTopkWeightsAddr] at hc
+theorem ctrlAddr_ne_recvTopkWeightAddr (s d d' row j : Nat) (slot : Fin 4) :
+    ctrlAddr s d slot ≠ recvTopkWeightAddr d' row j := by
+  fin_cases slot <;> simp [ctrlAddr, startOff, endOff, headAddr, tailAddr, recvTopkWeightAddr]
 
 theorem ctrlAddr_ne_sendHeadAddr (numRanks s d s' t' d' : Nat) (slot : Fin 4) :
     ctrlAddr s d slot ≠ sendHeadAddr numRanks s' t' d' := by
-  intro h
-  have hc := congrArg (fun a => a.region.name.toList.head?) h
-  dsimp only at hc
-  rw [ctrlAddr_headChar] at hc
-  simp [sendHeadAddr] at hc
+  fin_cases slot <;> simp [ctrlAddr, startOff, endOff, headAddr, tailAddr, sendHeadAddr]
 
 theorem rankPrefixAddr_ne_perRankBufAddr (s d s' d' : Nat) :
     rankPrefixAddr s d ≠ perRankBufAddr s' d' := by
@@ -339,112 +342,15 @@ theorem sendHeadAddr_inj {numRanks s₁ t₁ d₁ s₂ t₂ d₂ : Nat}
 theorem ctrlAddr_space (s d : Nat) (slot : Fin 4) : (ctrlAddr s d slot).space = .global d := by
   fin_cases slot <;> rfl
 
-private def fromDecimalDigits (ds : List Char) : Nat :=
-  ds.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0
-
-private theorem fromDecimalDigits_cons (c : Char) (ds : List Char) :
-    fromDecimalDigits (c :: ds) = (c.toNat - '0'.toNat) * 10 ^ ds.length + fromDecimalDigits ds := by
-  have go : ∀ (acc : Nat) (l : List Char),
-      l.foldl (fun a ch => a * 10 + (ch.toNat - '0'.toNat)) acc =
-        acc * 10 ^ l.length + fromDecimalDigits l := by
-    intro acc l
-    induction l generalizing acc with
-    | nil => simp [fromDecimalDigits]
-    | cons ch rest ih =>
-      simp only [List.foldl_cons, List.length_cons, fromDecimalDigits, Nat.zero_mul, Nat.zero_add] at ih ⊢
-      rw [ih, ih (ch.toNat - '0'.toNat)]
-      simp only [Nat.pow_succ, Nat.add_mul, Nat.mul_assoc, Nat.add_assoc]
-      rw [Nat.mul_comm 10 (10 ^ rest.length)]
-  simpa [fromDecimalDigits] using go (c.toNat - '0'.toNat) ds
-
-private theorem digitChar_sub_zero {d : Nat} (hd : d < 10) :
-    (Nat.digitChar d).toNat - '0'.toNat = d := by
-  match d with
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => decide
-  | _ + 10 => omega
-
-private theorem fromDecimalDigits_toDigitsCore :
-    ∀ (fuel n : Nat) (ds : List Char), n < fuel →
-      fromDecimalDigits (Nat.toDigitsCore 10 fuel n ds) =
-        n * 10 ^ ds.length + fromDecimalDigits ds := by
-  intro fuel
-  induction fuel with
-  | zero => intro _ _ h; omega
-  | succ fuel ih =>
-    intro n ds hn
-    unfold Nat.toDigitsCore
-    dsimp only
-    have hmod : n % 10 < 10 := Nat.mod_lt n (by decide)
-    by_cases hdiv : n / 10 = 0
-    · simp only [hdiv, ite_true]
-      rw [fromDecimalDigits_cons, digitChar_sub_zero hmod]
-      have hnd : n % 10 = n := by omega
-      rw [hnd]
-    · simp only [hdiv, ite_false]
-      rw [ih (n / 10) (Nat.digitChar (n % 10) :: ds) (by omega),
-          fromDecimalDigits_cons, digitChar_sub_zero hmod]
-      simp only [List.length_cons, Nat.pow_succ]
-      have hdivmod : 10 * (n / 10) + n % 10 = n := Nat.div_add_mod n 10
-      calc
-        n / 10 * (10 ^ ds.length * 10) + ((n % 10) * 10 ^ ds.length + fromDecimalDigits ds)
-          = (10 * (n / 10) + n % 10) * 10 ^ ds.length + fromDecimalDigits ds := by
-            rw [Nat.add_mul, ← Nat.add_assoc]
-            congr 1; congr 1
-            rw [Nat.mul_comm 10 (n / 10), Nat.mul_assoc, Nat.mul_comm 10 (10 ^ ds.length)]
-        _ = n * 10 ^ ds.length + fromDecimalDigits ds := by rw [hdivmod]
-
-private theorem nat_toString_inj {a b : Nat} (h : toString a = toString b) : a = b := by
-  have h1 : fromDecimalDigits (toString a).toList = a := by
-    change fromDecimalDigits (Nat.repr a).toList = a
-    unfold Nat.repr Nat.toDigits
-    rw [String.toList_ofList, fromDecimalDigits_toDigitsCore (a + 1) a [] (Nat.lt_succ_self a)]
-    simp [fromDecimalDigits]
-  have h2 : fromDecimalDigits (toString b).toList = b := by
-    change fromDecimalDigits (Nat.repr b).toList = b
-    unfold Nat.repr Nat.toDigits
-    rw [String.toList_ofList, fromDecimalDigits_toDigitsCore (b + 1) b [] (Nat.lt_succ_self b)]
-    simp [fromDecimalDigits]
-  rw [← h1, ← h2, h]
-
-private theorem ctrlAddr_slot_char (s d : Nat) (slot : Fin 4) :
-    (ctrlAddr s d slot).region.name.toList[8]? =
-      match slot.val with
-      | 0 => some 's'
-      | 1 => some 'e'
-      | 2 => some 'h'
-      | _ => some 't' := by
-  fin_cases slot <;>
-    simp [ctrlAddr, startOff, endOff, headAddr, tailAddr, toString, String.toList_append]
-
-private theorem string_prefix_append_inj {p s₁ s₂ : String} (h : p ++ s₁ = p ++ s₂) : s₁ = s₂ := by
-  have h1 := congrArg String.toList h
-  simp only [String.toList_append] at h1
-  have h2 := List.append_cancel_left h1
-  have h3 := congrArg String.ofList h2
-  simpa using h3
-
 theorem ctrlAddr_inj {s₁ d₁ s₂ d₂ : Nat} {slot₁ slot₂ : Fin 4}
     (h : ctrlAddr s₁ d₁ slot₁ = ctrlAddr s₂ d₂ slot₂) :
     s₁ = s₂ ∧ d₁ = d₂ ∧ slot₁ = slot₂ := by
-  have hslot : slot₁ = slot₂ := by
-    have hch := congrArg (fun a => a.region.name.toList[8]?) h
-    dsimp only at hch
-    rw [ctrlAddr_slot_char, ctrlAddr_slot_char] at hch
-    fin_cases slot₁ <;> fin_cases slot₂ <;> first | rfl | (simp at hch)
-  subst hslot
-  have hd : d₁ = d₂ := by
-    have hsp := congrArg Addr.space h
-    rw [ctrlAddr_space, ctrlAddr_space] at hsp
-    exact Space.global.inj hsp
-  have hreg : (ctrlAddr s₁ d₁ slot₁).region.name = (ctrlAddr s₂ d₂ slot₁).region.name :=
-    congrArg (fun a => a.region.name) h
-  have hs : s₁ = s₂ := by
-    fin_cases slot₁ <;>
-      exact nat_toString_inj (string_prefix_append_inj hreg)
-  exact ⟨hs, hd, rfl⟩
+  fin_cases slot₁ <;> fin_cases slot₂ <;>
+    simp [ctrlAddr, startOff, endOff, headAddr, tailAddr] at h ⊢
+  all_goals exact ⟨h.2, h.1⟩
 
 /-- All four channel control words equal `.of .nat 0` for all `s d : Fin numRanks`
-(exact match to `#2613`'s `RingChannelZero`). -/
+(aligned with `#2613`'s `RingChannelZero` once `#2613` lands on `main`). -/
 def RingChannelZero (numRanks : Nat) (σ : DistState) : Prop :=
   ∀ s d : Fin numRanks,
     σ.cell (startOff s.val d.val) = .of .nat 0 ∧
@@ -452,25 +358,54 @@ def RingChannelZero (numRanks : Nat) (σ : DistState) : Prop :=
     σ.cell (headAddr s.val d.val) = .of .nat 0 ∧
     σ.cell (tailAddr s.val d.val) = .of .nat 0
 
-/-- Exact `#2613` post-notify dispatch state discharged by repaired K23 (`notify_dispatch_main`). -/
+/-- Standalone post-notify dispatch state discharged by repaired K23 (`notify_dispatch_main`),
+aligned with `#2613`'s `Parametric.AfterNotifyDispatchState` (direct import waits on `#2613`
+landing on `main`). -/
 def AfterNotifyDispatchState (numRanks numTokens : Nat)
     (R : MoERouting numRanks numTokens) (σ : DistState) : Prop :=
   σ.numRanks = numRanks ∧
   RingChannelZero numRanks σ ∧
   ∀ s d : Fin numRanks, σ.cell (rankPrefixAddr s.val d.val) = .of .nat (endOffset R s d)
 
-/-- Exact `#2613` post-notify cached-dispatch state discharged by repaired K24
-(`cached_notify_dispatch_main`), preserving cached `rank_prefix_matrix`,
-`recv_topk_idx`, and `recv_topk_weights` from the pre-K24 state `σ₀`. -/
-def AfterNotifyCachedDispatchState (numRanks : Nat) (σ₀ σ : DistState) : Prop :=
+/-- Cached metadata carried from a prior K23+K25 dispatch into K24 (`rank_prefix_matrix`,
+`recv_topk_idx`, and `recv_topk_weights`, without requiring `RingChannelZero` before K24). -/
+def CachedDispatchMetadata (numRanks numTokens topK : Nat)
+    (R : MoERouting numRanks numTokens)
+    (cachedTopkIdx : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → Int)
+    (cachedTopkWeight : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → ℝ)
+    (σ : DistState) : Prop :=
+  (∀ s d : Fin numRanks, σ.cell (rankPrefixAddr s.val d.val) = .of .nat (endOffset R s d)) ∧
+  (∀ s d : Fin numRanks, ∀ k (hk : k < count R s d) (j : Fin topK),
+    σ.cell (recvTopkIdxAddr d.val (prefixSum R s.val d + k) j.val) =
+      .of .int (cachedTopkIdx s d k hk j)) ∧
+  (∀ s d : Fin numRanks, ∀ k (hk : k < count R s d) (j : Fin topK),
+    σ.cell (recvTopkWeightAddr d.val (prefixSum R s.val d + k) j.val) =
+      MemCell.real (cachedTopkWeight s d k hk j))
+
+/-- One-state post-notify cached-dispatch predicate discharged by repaired K24
+(`cached_notify_dispatch_main`), aligned with `#2613`'s `AfterNotifyCachedDispatchState`
+(direct import waits on `#2613` landing on `main`). -/
+def AfterNotifyCachedDispatchState (numRanks numTokens topK : Nat)
+    (R : MoERouting numRanks numTokens)
+    (cachedTopkIdx : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → Int)
+    (cachedTopkWeight : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → ℝ)
+    (σ : DistState) : Prop :=
+  σ.numRanks = numRanks ∧
+  RingChannelZero numRanks σ ∧
+  CachedDispatchMetadata numRanks numTokens topK R cachedTopkIdx cachedTopkWeight σ
+
+/-- Two-state frame relation for repaired K24 (`cached_notify_dispatch_main`):
+re-zeroes `RingChannelZero` while preserving `rank_prefix_matrix`, `recv_topk_idx`, and
+`recv_topk_weights` at every `(d, row, j)` from the pre-K24 state `σ₀`. -/
+def AfterNotifyCachedDispatchFrame (numRanks : Nat) (σ₀ σ : DistState) : Prop :=
   σ.numRanks = numRanks ∧
   RingChannelZero numRanks σ ∧
   (∀ s d : Fin numRanks, σ.cell (rankPrefixAddr s.val d.val) = σ₀.cell (rankPrefixAddr s.val d.val)) ∧
-  (∀ d : Fin numRanks, ∀ row : Nat, σ.cell (recvTopkIdxAddr d.val row) = σ₀.cell (recvTopkIdxAddr d.val row)) ∧
-  (∀ d : Fin numRanks, ∀ row : Nat, σ.cell (recvTopkWeightsAddr d.val row) = σ₀.cell (recvTopkWeightsAddr d.val row))
+  (∀ d : Fin numRanks, ∀ row j : Nat, σ.cell (recvTopkIdxAddr d.val row j) = σ₀.cell (recvTopkIdxAddr d.val row j)) ∧
+  (∀ d : Fin numRanks, ∀ row j : Nat, σ.cell (recvTopkWeightAddr d.val row j) = σ₀.cell (recvTopkWeightAddr d.val row j))
 
 /-- Pure post-dispatch `send_head` predicate (`DD:347–349`, `DD:616`): routed entries hold
-`(pos R s d t.val : Int)` and unrouted entries stay negative (`< 0`). -/
+`(pos R s d t.val : Int)` and unrouted entries hold a negative integer (`-1`, `< 0`). -/
 def PostDispatchSendHead {n T : Nat} (R : MoERouting n T)
     (sh : Fin n → Fin T → Fin n → Int) : Prop :=
   ∀ s t d,
@@ -486,8 +421,9 @@ def PostDispatchSendHeadState (numRanks numTokens : Nat)
     (d ∈ R.dest s t → σ.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int (pos R s d t.val : Int)) ∧
     (d ∉ R.dest s t → ∃ z : Int, z < 0 ∧ σ.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int z)
 
-/-- Initial negative `send_head` precondition before K25/K26 (`send_head` filled with `-1`,
-generalized to any negative `Int` cell). -/
+/-- Negative `send_head` state predicate used ONLY by the K27-without-K25 negative control
+(`NotifyCombineContract.neg_k27_without_k25_fails_afterNotify`); NOT required by
+`k25SendHeadLaunch`, which explicitly writes `-1` to every unrouted `send_head` cell. -/
 def InitSendHeadNeg (numRanks numTokens : Nat) (σ : DistState) : Prop :=
   ∀ (s : Fin numRanks) (t : Fin numTokens) (d : Fin numRanks),
     ∃ z : Int, z < 0 ∧ σ.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int z
@@ -5357,12 +5293,13 @@ theorem repairedK24_frame (numRanks : Nat) (σ : DistState) {sched : Schedule} {
     f.mem.cell p = σ.cell p :=
   (k24Inv_of_run numRanks repairedNotifyVariant Bool.false σ run).2.2.2.2.1 p hp
 
-/-- `ImplementsAll` for repaired K24: EVERY complete run from any `σ` with `σ.numRanks = numRanks`
-ends in `AfterNotifyCachedDispatchState numRanks σ f.mem` (zeroing all channel control words
-while preserving `rank_prefix_matrix`, `recv_topk_idx`, and `recv_topk_weights`). -/
-theorem repairedK24_implementsAll (numRanks : Nat) (σ : DistState) (hnum : σ.numRanks = numRanks) :
+/-- Two-state frame `ImplementsAll` for repaired K24: EVERY complete run from any `σ` with
+`σ.numRanks = numRanks` ends in `AfterNotifyCachedDispatchFrame numRanks σ f.mem` (zeroing all
+channel control words while preserving `rank_prefix_matrix`, `recv_topk_idx`, and
+`recv_topk_weights`). -/
+theorem repairedK24_implementsAll_frame (numRanks : Nat) (σ : DistState) (hnum : σ.numRanks = numRanks) :
     ImplementsAll (repairedK24Launch numRanks repairedNotifyVariant) σ
-      (fun f => AfterNotifyCachedDispatchState numRanks σ f.mem) := by
+      (fun f => AfterNotifyCachedDispatchFrame numRanks σ f.mem) := by
   refine ⟨⟨repairedK24_soundLaunch numRanks repairedNotifyVariant,
     repairedK24_drf numRanks σ,
     fun _ _ run => k24_noFault numRanks repairedNotifyVariant Bool.false rfl σ run⟩, ?_⟩
@@ -5375,10 +5312,34 @@ theorem repairedK24_implementsAll (numRanks : Nat) (σ : DistState) (hnum : σ.n
     exact ⟨hz ⟨0, by decide⟩, hz ⟨1, by decide⟩, hz ⟨2, by decide⟩, hz ⟨3, by decide⟩⟩
   · intro s d
     exact hinv.2.2.2.2.1 _ (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_rankPrefixAddr _ _ _ _ slot heq.symm)
-  · intro d row
-    exact hinv.2.2.2.2.1 _ (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_recvTopkIdxAddr _ _ _ _ slot heq.symm)
-  · intro d row
-    exact hinv.2.2.2.2.1 _ (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_recvTopkWeightsAddr _ _ _ _ slot heq.symm)
+  · intro d row j
+    exact hinv.2.2.2.2.1 _ (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_recvTopkIdxAddr _ _ _ _ _ slot heq.symm)
+  · intro d row j
+    exact hinv.2.2.2.2.1 _ (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_recvTopkWeightAddr _ _ _ _ _ slot heq.symm)
+
+/-- One-state cached-values `ImplementsAll` for repaired K24: from ANY pre-K24 state `σ` with
+`σ.numRanks = numRanks` holding `CachedDispatchMetadata` from a prior dispatch (even with dirty,
+non-zero channel control words!), EVERY complete run ends in the one-state predicate
+`AfterNotifyCachedDispatchState ... f.mem` (matching `#2613`'s `AfterNotifyCachedDispatchState`
+shape) AND preserves the two-state frame `AfterNotifyCachedDispatchFrame`. -/
+theorem repairedK24_implementsAll (numRanks numTokens topK : Nat)
+    (R : MoERouting numRanks numTokens)
+    (cachedTopkIdx : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → Int)
+    (cachedTopkWeight : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → ℝ)
+    (σ : DistState) (hnum : σ.numRanks = numRanks)
+    (hcached : CachedDispatchMetadata numRanks numTokens topK R cachedTopkIdx cachedTopkWeight σ) :
+    ImplementsAll (repairedK24Launch numRanks repairedNotifyVariant) σ
+      (fun f => AfterNotifyCachedDispatchState numRanks numTokens topK R
+        cachedTopkIdx cachedTopkWeight f.mem ∧
+        AfterNotifyCachedDispatchFrame numRanks σ f.mem) := by
+  have hfr := repairedK24_implementsAll_frame numRanks σ hnum
+  refine ⟨hfr.1, fun sched f run hcomp => ?_⟩
+  have hf := hfr.2 sched f run hcomp
+  refine ⟨⟨hf.1, hf.2.1,
+    fun s d => (hf.2.2.1 s d).trans (hcached.1 s d),
+    fun s d k hk j => (hf.2.2.2.1 d (prefixSum R s.val d + k) j.val).trans (hcached.2.1 s d k hk j),
+    fun s d k hk j => (hf.2.2.2.2 d (prefixSum R s.val d + k) j.val).trans (hcached.2.2 s d k hk j)⟩,
+    hf⟩
 
 /-- Cross-rank `HB` visibility for repaired K24 (`DD:208`): every channel-control zeroing
 store on rank `d` happens-before every peer rank `s`'s exit from repaired `T.barrier_blocks`. -/
@@ -5472,8 +5433,14 @@ theorem repairedK24_cross_rank_hb (numRanks : Nat) (σ : DistState) {sched : Sch
   exact ⟨j, hj_ev, hpo.trans hre.2.2⟩
 
 /-- Bundled unconditional S4 correctness theorem for repaired K24
-(`cached_notify_dispatch_main`, `DD:192–210`), fully symbolic in `numRanks`. -/
-theorem repairedK24_correct (numRanks : Nat) (σ : DistState) (hnum : σ.numRanks = numRanks) :
+(`cached_notify_dispatch_main`, `DD:192–210`), fully symbolic in `numRanks`, `numTokens`, `topK`,
+`R`, and cached `recv_topk_idx`/`recv_topk_weights` values. -/
+theorem repairedK24_correct (numRanks numTokens topK : Nat)
+    (R : MoERouting numRanks numTokens)
+    (cachedTopkIdx : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → Int)
+    (cachedTopkWeight : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → ℝ)
+    (σ : DistState) (hnum : σ.numRanks = numRanks)
+    (hcached : CachedDispatchMetadata numRanks numTokens topK R cachedTopkIdx cachedTopkWeight σ) :
     SoundLaunch (repairedK24Launch numRanks repairedNotifyVariant) ∧
     DRF (repairedK24Launch numRanks repairedNotifyVariant) σ ∧
     (∀ sched f, Run (repairedK24Launch numRanks repairedNotifyVariant)
@@ -5482,13 +5449,15 @@ theorem repairedK24_correct (numRanks : Nat) (σ : DistState) (hnum : σ.numRank
     CanCompleteFromEveryPrefix (repairedK24Launch numRanks repairedNotifyVariant) σ ∧
     Completes (repairedK24Launch numRanks repairedNotifyVariant) σ ∧
     ImplementsAll (repairedK24Launch numRanks repairedNotifyVariant) σ
-      (fun f => AfterNotifyCachedDispatchState numRanks σ f.mem) :=
+      (fun f => AfterNotifyCachedDispatchState numRanks numTokens topK R
+        cachedTopkIdx cachedTopkWeight f.mem ∧
+        AfterNotifyCachedDispatchFrame numRanks σ f.mem) :=
   ⟨repairedK24_soundLaunch numRanks repairedNotifyVariant,
    repairedK24_drf numRanks σ,
    fun _ _ run => k24_noFault numRanks repairedNotifyVariant Bool.false rfl σ run,
    k24_canCompleteFromEveryPrefix numRanks repairedNotifyVariant Bool.false rfl σ,
    repairedK24_completes numRanks σ,
-   repairedK24_implementsAll numRanks σ hnum⟩
+   repairedK24_implementsAll numRanks numTokens topK R cachedTopkIdx cachedTopkWeight σ hnum hcached⟩
 
 /-- **Negative control (K24-a — dropped exit acquire loses cross-rank `HB`):** with
 `unrepairedBarrierVariant` (`.plain` exit wait at `DD:208`), no `HB` edge crosses between
@@ -5714,25 +5683,68 @@ theorem neg_k24_droppedExitAcquire_not_drf (numRanks : Nat) (h2 : 2 ≤ numRanks
       (fun o ho => (hrun_hist o ho).2.1) (fun o ho => (hrun_hist o ho).2.2)
       hpw hpnb hgt hx_ld hx_st hacc_ld hacc_st (Or.inr rfl) hne_own.symm
 
-/-- Premise satisfiability witness for `repairedK24_correct` (preserving cached
-`rank_prefix_matrix`, `recv_topk_idx`, and `recv_topk_weights`). -/
+/-- Concrete pre-K24 state with DIRTY (non-zero = 42) channel control words and cached
+`rank_prefix_matrix`, `recv_topk_idx`, and `recv_topk_weights` from a prior dispatch of `R`. -/
+noncomputable def mkDirtyCachedDispatchState {numRanks numTokens : Nat}
+    (R : MoERouting numRanks numTokens) : DistState :=
+  mkNotifyState numRanks (fun p =>
+    if p.region.name = "rank_prefix_matrix" then
+      match p.space with
+      | .global d =>
+        if hd : d < numRanks then
+          if hs : p.offset < numRanks then .of .nat (endOffset R ⟨p.offset, hs⟩ ⟨d, hd⟩)
+          else .of .nat 42
+        else .of .nat 42
+      | _ => .of .nat 42
+    else if p.region.name = "recv_topk_idx" then .of .int 0
+    else if p.region.name = "recv_topk_weights" then MemCell.real 1
+    else .of .nat 42)
+
+theorem mkDirtyCachedDispatchState_metadata {numRanks numTokens topK : Nat}
+    (R : MoERouting numRanks numTokens) :
+    CachedDispatchMetadata numRanks numTokens topK R
+      (fun _ _ _ _ _ => 0) (fun _ _ _ _ _ => 1) (mkDirtyCachedDispatchState R) := by
+  refine ⟨fun s d => ?_, fun s d k hk j => ?_, fun s d k hk j => ?_⟩
+  · simp [mkDirtyCachedDispatchState, mkNotifyState, rankPrefixAddr, s.isLt, d.isLt]
+  · simp [mkDirtyCachedDispatchState, mkNotifyState, recvTopkIdxAddr]
+  · simp [mkDirtyCachedDispatchState, mkNotifyState, recvTopkWeightAddr]
+
+/-- Premise satisfiability witness for `repairedK24_correct` (starting from dirty non-zero
+channel control words and discharging the one-state `AfterNotifyCachedDispatchState`). -/
 theorem repairedK24_premises_satisfiable :
-    ∃ (numRanks : Nat) (σ : DistState),
+    ∃ (numRanks numTokens topK : Nat) (R : MoERouting numRanks numTokens)
+      (cachedTopkIdx : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → Int)
+      (cachedTopkWeight : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → ℝ)
+      (σ : DistState),
       σ.numRanks = numRanks ∧
+      CachedDispatchMetadata numRanks numTokens topK R cachedTopkIdx cachedTopkWeight σ ∧
       ImplementsAll (repairedK24Launch numRanks repairedNotifyVariant) σ
-        (fun f => AfterNotifyCachedDispatchState numRanks σ f.mem) :=
-  ⟨2, mkNotifyState 2, rfl, repairedK24_implementsAll 2 (mkNotifyState 2) rfl⟩
+        (fun f => AfterNotifyCachedDispatchState numRanks numTokens topK R
+          cachedTopkIdx cachedTopkWeight f.mem ∧
+          AfterNotifyCachedDispatchFrame numRanks σ f.mem) :=
+  ⟨2, 2, 1, sampleRouting, (fun _ _ _ _ _ => 0), (fun _ _ _ _ _ => 1),
+    mkDirtyCachedDispatchState sampleRouting, rfl,
+    mkDirtyCachedDispatchState_metadata sampleRouting,
+    repairedK24_implementsAll 2 2 1 sampleRouting (fun _ _ _ _ _ => 0) (fun _ _ _ _ _ => 1)
+      (mkDirtyCachedDispatchState sampleRouting) rfl
+      (mkDirtyCachedDispatchState_metadata sampleRouting)⟩
 
 example :
-    ImplementsAll (repairedK24Launch 2 repairedNotifyVariant) (mkNotifyState 2)
-      (fun f => AfterNotifyCachedDispatchState 2 (mkNotifyState 2) f.mem) :=
-  (repairedK24_correct 2 (mkNotifyState 2) rfl).2.2.2.2.2
+    ImplementsAll (repairedK24Launch 2 repairedNotifyVariant)
+      (mkDirtyCachedDispatchState sampleRouting)
+      (fun f => AfterNotifyCachedDispatchState 2 2 1 sampleRouting
+        (fun _ _ _ _ _ => 0) (fun _ _ _ _ _ => 1) f.mem ∧
+        AfterNotifyCachedDispatchFrame 2 (mkDirtyCachedDispatchState sampleRouting) f.mem) :=
+  (repairedK24_correct 2 2 1 sampleRouting (fun _ _ _ _ _ => 0) (fun _ _ _ _ _ => 1)
+    (mkDirtyCachedDispatchState sampleRouting) rfl
+    (mkDirtyCachedDispatchState_metadata sampleRouting)).2.2.2.2.2
 
-/-! ## 5. K25/K26 Routed `send_head` Writer (`DD:347–349`, `DD:616`) -/
+/-! ## 5. K25/K26 `send_head` Writer (`DD:347–349`, `DD:616`, `DD:841`) -/
 
 /-- Pure one-channel K25/K26 `send_head` write pass (`DD:347–349`, `DD:616`) over tokens
-`0 .. k - 1` for source rank `s` and peer `d`: returns `(tail, sh)` where routed tokens
-`t < k` receive `tail` (then `tail := tail + 1`) and unrouted tokens remain untouched (`sh₀`). -/
+`0 .. k - 1` for source rank `s` and peer `d`: returns `(tail, sh)` where EVERY token `t < k`
+is written — routed tokens receive `(tail : Int)` (then `tail := tail + 1`) and unrouted tokens
+receive `(-1 : Int)`, matching `T.if_then_else(is_token_in_rank[...], cached_channel_tail_idx, -1)`. -/
 def k25SendHeadPass {n T : Nat} (R : MoERouting n T) (s d : Fin n)
     (sh₀ : Fin T → Int) : Nat → Nat × (Fin T → Int)
   | 0 => (0, sh₀)
@@ -5743,144 +5755,79 @@ def k25SendHeadPass {n T : Nat} (R : MoERouting n T) (s d : Fin n)
       if d ∈ R.dest s tok then
         (tail + 1, Function.update sh tok (tail : Int))
       else
-        (tail, sh)
+        (tail, Function.update sh tok (-1 : Int))
     else
       (tail, sh)
 
 /-- **One-channel dispatch tail identity (`DD:347–349`, `DD:616`):** by induction on `k`,
 after scanning tokens `0 .. k - 1`, `cached_channel_tail_idx` equals `pos R s d k`,
-every routed token `t < k` has `send_head = pos R s d t.val`, and every unrouted or
-unvisited token retains its initial value `sh₀ t`. -/
+every routed token `t < k` has `send_head = pos R s d t.val`, every unrouted token `t < k`
+has `send_head = -1`, and unvisited tokens `t ≥ k` retain `sh₀ t`. -/
 theorem k25SendHeadPass_spec {n T : Nat} (R : MoERouting n T) (s d : Fin n)
     (sh₀ : Fin T → Int) (k : Nat) :
     (k25SendHeadPass R s d sh₀ k).1 = pos R s d k ∧
     ∀ t : Fin T,
       (t.val < k → d ∈ R.dest s t → (k25SendHeadPass R s d sh₀ k).2 t = (pos R s d t.val : Int)) ∧
-      ((t.val < k → d ∉ R.dest s t) → (k25SendHeadPass R s d sh₀ k).2 t = sh₀ t) := by
+      (t.val < k → d ∉ R.dest s t → (k25SendHeadPass R s d sh₀ k).2 t = (-1 : Int)) ∧
+      (k ≤ t.val → (k25SendHeadPass R s d sh₀ k).2 t = sh₀ t) := by
   induction k with
   | zero =>
-    refine ⟨(pos_zero R s d).symm, fun t => ⟨fun h => by omega, fun _ => rfl⟩⟩
+    refine ⟨(pos_zero R s d).symm, fun t => ⟨fun h => by omega, fun h => by omega, fun _ => rfl⟩⟩
   | succ k ih =>
     obtain ⟨htail, hsh⟩ := ih
     simp only [k25SendHeadPass]
     by_cases hk : k < T
     · by_cases hd : d ∈ R.dest s ⟨k, hk⟩
       · simp only [hk, dite_true, hd, ite_true]
-        refine ⟨by rw [pos_succ]; simp [hk, hd, htail], fun t => ⟨?_, ?_⟩⟩
+        refine ⟨by rw [pos_succ]; simp [hk, hd, htail], fun t => ⟨?_, ?_, ?_⟩⟩
         · intro hlt hmem
           by_cases htk : t.val = k
           · have : t = ⟨k, hk⟩ := Fin.ext htk; subst this
             simp [Function.update_self, htail]
           · rw [Function.update_of_ne (fun e => htk (congrArg Fin.val e))]
             exact (hsh t).1 (by omega) hmem
-        · intro hnot
-          have hne : t ≠ ⟨k, hk⟩ := fun e => hnot (by rw [e]; simp only; omega) (e ▸ hd)
+        · intro hlt hnd
+          have hne : t ≠ ⟨k, hk⟩ := fun e => hnd (e ▸ hd)
           rw [Function.update_of_ne hne]
-          exact (hsh t).2 (fun hlt => hnot (by omega))
+          exact (hsh t).2.1 (by have : t.val ≠ k := fun e => hne (Fin.ext e); omega) hnd
+        · intro hge
+          have hne : t ≠ ⟨k, hk⟩ := fun e => by rw [e] at hge; simp only at hge; omega
+          rw [Function.update_of_ne hne]
+          exact (hsh t).2.2 (by omega)
       · simp only [hk, dite_true, hd, ite_false]
-        refine ⟨by rw [pos_succ]; simp [hk, hd, htail], fun t => ⟨?_, ?_⟩⟩
+        refine ⟨by rw [pos_succ]; simp [hk, hd, htail], fun t => ⟨?_, ?_, ?_⟩⟩
         · intro hlt hmem
-          have hne : t.val ≠ k := fun e => hd ((Fin.ext (b := ⟨k, hk⟩) e) ▸ hmem)
-          exact (hsh t).1 (by omega) hmem
-        · intro hnot
-          exact (hsh t).2 (fun hlt => hnot (by omega))
+          have hne : t ≠ ⟨k, hk⟩ := fun e => hd (e ▸ hmem)
+          rw [Function.update_of_ne hne]
+          exact (hsh t).1 (by have : t.val ≠ k := fun e => hne (Fin.ext e); omega) hmem
+        · intro hlt hnd
+          by_cases htk : t.val = k
+          · have : t = ⟨k, hk⟩ := Fin.ext htk; subst this
+            simp [Function.update_self]
+          · rw [Function.update_of_ne (fun e => htk (congrArg Fin.val e))]
+            exact (hsh t).2.1 (by omega) hnd
+        · intro hge
+          have hne : t ≠ ⟨k, hk⟩ := fun e => by rw [e] at hge; simp only at hge; omega
+          rw [Function.update_of_ne hne]
+          exact (hsh t).2.2 (by omega)
     · simp only [hk, dite_false]
-      refine ⟨by rw [pos_succ]; simp [hk, htail], fun t => ⟨?_, ?_⟩⟩
+      refine ⟨by rw [pos_succ]; simp [hk, htail], fun t => ⟨?_, ?_, ?_⟩⟩
       · intro _ hmem; exact (hsh t).1 (by omega) hmem
-      · intro hnot; exact (hsh t).2 (fun _ => hnot (by omega))
+      · intro _ hnd; exact (hsh t).2.1 (by omega) hnd
+      · intro hge; exact (hsh t).2.2 (by omega)
 
-/-- Full-pass corollary: running `k25SendHeadPass` over all `T` tokens from initial `-1`
-(or any negative initial `send_head`) yields final tail `count R s d` and `PostDispatchSendHead R`. -/
+/-- Full-pass corollary: running `k25SendHeadPass` over all `T` tokens from ANY initial
+`send_head` table `sh₀` (no negative-init premise; models `torch.empty` at `DD:841`) yields
+final tail `count R s d` and `PostDispatchSendHead R`. -/
 theorem k25SendHeadPass_postDispatch {n T : Nat} (R : MoERouting n T)
-    (sh₀ : Fin n → Fin T → Fin n → Int) (hneg : ∀ s t d, sh₀ s t d < 0) :
+    (sh₀ : Fin n → Fin T → Fin n → Int) :
     (∀ s d, (k25SendHeadPass R s d (fun t => sh₀ s t d) T).1 = count R s d) ∧
     PostDispatchSendHead R (fun s t d => (k25SendHeadPass R s d (fun t' => sh₀ s t' d) T).2 t) := by
   refine ⟨fun s d => (k25SendHeadPass_spec R s d _ T).1, fun s t d => ?_⟩
   have hspec := (k25SendHeadPass_spec R s d (fun t' => sh₀ s t' d) T).2 t
-  exact ⟨fun hd => hspec.1 t.isLt hd, fun hnd => by dsimp only; rw [hspec.2 (fun _ => hnd)]; exact hneg s t d⟩
+  exact ⟨fun hd => hspec.1 t.isLt hd, fun hnd => by dsimp only; rw [hspec.2.1 t.isLt hnd]; omega⟩
 
-/-! ### S4 Launch for K25/K26 Routed `send_head` Writer (`DD:347–349`, `DD:616`) -/
-
-/-- Find the smallest token index `t' ≥ t` on rank `s` routed to peer `d`. -/
-def nextRoutedToken {n T : Nat} (R : MoERouting n T) (s d : Fin n) (t : Nat) : Option (Fin T) :=
-  let rec go : Nat → Nat → Option (Fin T)
-    | _, 0 => none
-    | cur, fuel + 1 =>
-      if h : cur < T then
-        if d ∈ R.dest s ⟨cur, h⟩ then some ⟨cur, h⟩
-        else go (cur + 1) fuel
-      else none
-  go t (T - t)
-
-private theorem nextRoutedToken_go_spec {n T : Nat} (R : MoERouting n T) (s d : Fin n) :
-    ∀ (fuel cur : Nat),
-      (∀ t', nextRoutedToken.go R s d cur fuel = some t' →
-        cur ≤ t'.val ∧ d ∈ R.dest s t' ∧ ∀ t'' : Fin T, cur ≤ t''.val → t''.val < t'.val → d ∉ R.dest s t'') ∧
-      (nextRoutedToken.go R s d cur fuel = none →
-        ∀ t'' : Fin T, cur ≤ t''.val → t''.val < cur + fuel → d ∉ R.dest s t'') := by
-  intro fuel
-  induction fuel with
-  | zero =>
-    intro cur
-    exact ⟨fun _ h => by simp [nextRoutedToken.go] at h, fun _ _ h1 h2 => by omega⟩
-  | succ f ih =>
-    intro cur
-    constructor
-    · intro t' h
-      simp only [nextRoutedToken.go] at h
-      by_cases hc : cur < T
-      · simp only [hc, dite_true] at h
-        by_cases hd : d ∈ R.dest s ⟨cur, hc⟩
-        · simp only [hd, ite_true, Option.some.injEq] at h
-          subst h; exact ⟨Nat.le_refl _, hd, fun _ h1 h2 => by dsimp only at h2; omega⟩
-        · simp only [hd, ite_false] at h
-          obtain ⟨hle, hmem, hskip⟩ := (ih (cur + 1)).1 t' h
-          refine ⟨by omega, hmem, fun t'' h1 h2 => ?_⟩
-          by_cases heq : t''.val = cur
-          · have : t'' = ⟨cur, hc⟩ := Fin.ext heq; subst this; exact hd
-          · exact hskip t'' (by omega) h2
-      · simp [hc] at h
-    · intro h t'' h1 h2
-      simp only [nextRoutedToken.go] at h
-      by_cases hc : cur < T
-      · simp only [hc, dite_true] at h
-        by_cases hd : d ∈ R.dest s ⟨cur, hc⟩
-        · simp [hd] at h
-        · simp only [hd, ite_false] at h
-          by_cases heq : t''.val = cur
-          · have : t'' = ⟨cur, hc⟩ := Fin.ext heq; subst this; exact hd
-          · exact (ih (cur + 1)).2 h t'' (by omega) (by omega)
-      · omega
-
-theorem nextRoutedToken_some {n T : Nat} {R : MoERouting n T} {s d : Fin n} {t : Nat} {t' : Fin T}
-    (h : nextRoutedToken R s d t = some t') :
-    t ≤ t'.val ∧ d ∈ R.dest s t' ∧ ∀ t'' : Fin T, t ≤ t''.val → t''.val < t'.val → d ∉ R.dest s t'' :=
-  (nextRoutedToken_go_spec R s d (T - t) t).1 t' h
-
-theorem nextRoutedToken_none {n T : Nat} {R : MoERouting n T} {s d : Fin n} {t : Nat}
-    (h : nextRoutedToken R s d t = none) :
-    ∀ t'' : Fin T, t ≤ t''.val → d ∉ R.dest s t'' :=
-  fun t'' hge => (nextRoutedToken_go_spec R s d (T - t) t).2 h t'' hge (by omega)
-
-theorem pos_eq_of_no_routed_between {n T : Nat} (R : MoERouting n T) (s d : Fin n) {a b : Nat}
-    (hab : a ≤ b) (hnone : ∀ t'' : Fin T, a ≤ t''.val → t''.val < b → d ∉ R.dest s t'') :
-    pos R s d b = pos R s d a := by
-  induction b with
-  | zero =>
-    have ha0 : a = 0 := by omega
-    subst ha0; rfl
-  | succ b ih =>
-    by_cases hba : b < a
-    · have hab' : a = b + 1 := by omega
-      subst hab'; rfl
-    · rw [pos_succ]
-      have hskip : (if h : b < T then if d ∈ R.dest s ⟨b, h⟩ then 1 else 0 else 0) = 0 := by
-        split_ifs with hb hd
-        · exact absurd hd (hnone ⟨b, hb⟩ (by dsimp only; omega) (by dsimp only; omega))
-        · rfl
-        · rfl
-      rw [hskip, Nat.add_zero]
-      exact ih (by omega) (fun t'' h1 h2 => hnone t'' h1 (by omega))
+/-! ### S4 Launch for K25/K26 `send_head` Writer (`DD:347–349`, `DD:616`, `DD:841`) -/
 
 /-- Per-peer sender warp group (`DD:306`, matching `DispatchContract.senderGroup`):
 even CTA `0` on rank `s`, warp group `d`. -/
@@ -5924,24 +5871,30 @@ theorem sendHeadGroup?_eq_some_iff {numRanks : Nat} {a : Agent} {s d : Fin numRa
     | _ => simp [sendHeadGroup?] at h
   · rintro rfl; exact sendHeadGroup?_self s d
 
-/-- Program counter `(nextTokenToScan, currentTail)` for K25/K26 `send_head` writer. -/
+/-- Program counter `(nextToken, currentTail)` for K25/K26 `send_head` writer. -/
 abbrev K25SendHeadPC := Nat × Nat
 
-/-- Transition function for `sendHeadGroup s d`: skips unrouted tokens (leaving `-1`),
-stores `tail` to `sendHeadAddr numRanks s t' d` on each routed token `t'`, and increments
-`tail := tail + 1`. -/
+/-- Transition function for `sendHeadGroup s d` (`DD:347–349`, `DD:616`): visits EVERY token
+`t = 0, 1, ..., numTokens - 1`; stores `(tail : Int)` and increments `tail` when `d ∈ R.dest s t`,
+and stores `(-1 : Int)` without incrementing `tail` when `d ∉ R.dest s t`. -/
 def k25SendHeadNext (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens)
     (s d : Fin numRanks) : K25SendHeadPC → Next K25SendHeadPC
   | (t, tail) =>
-    match nextRoutedToken R s d t with
-    | some t' =>
-      .emitGroup
-        ⟨sendHeadGroup s d, .access .store (sendHeadAddr numRanks s.val t'.val d.val) .plain,
-          .store (.of .int (tail : Int))⟩ []
-        (fun _ => (t'.val + 1, tail + 1))
-    | none => .finish
+    if ht : t < numTokens then
+      if d ∈ R.dest s ⟨t, ht⟩ then
+        .emitGroup
+          ⟨sendHeadGroup s d, .access .store (sendHeadAddr numRanks s.val t d.val) .plain,
+            .store (.of .int (tail : Int))⟩ []
+          (fun _ => (t + 1, tail + 1))
+      else
+        .emitGroup
+          ⟨sendHeadGroup s d, .access .store (sendHeadAddr numRanks s.val t d.val) .plain,
+            .store (.of .int (-1 : Int))⟩ []
+          (fun _ => (t + 1, tail))
+    else
+      .finish
 
-/-- Sound S4 launch for K25/K26 routed `send_head` writes (`DD:347–349`, `DD:616`),
+/-- Sound S4 launch for K25/K26 `send_head` writes (`DD:347–349`, `DD:616`),
 fully symbolic in `numRanks`, `numTokens`, and `R`. -/
 def k25SendHeadLaunch (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens) :
     Launch K25SendHeadPC where
@@ -5971,9 +5924,9 @@ theorem k25SendHead_singleton (numRanks numTokens : Nat) (R : MoERouting numRank
       rcases sd with ⟨s, d⟩
       have ha := (sendHeadGroup?_eq_some_iff).mp hsd
       simp only [hsd, k25SendHeadNext] at hnx
-      cases hnrt : nextRoutedToken R s d pc.1 with
-      | none => simp [hnrt] at hnx
-      | some t' => simp [hnrt] at hnx; obtain ⟨rfl, rfl, -⟩ := hnx; exact ⟨ha.symm, rfl, fun _ hc => by cases hc⟩
+      split at hnx
+      · split at hnx <;> (cases hnx; exact ⟨ha.symm, rfl, fun _ hc => by cases hc⟩)
+      · cases hnx
   grid a c hstart hcta := by
     simp only [k25SendHeadLaunch] at hstart ⊢
     cases hsd : sendHeadGroup? numRanks a with
@@ -5995,17 +5948,15 @@ theorem k25SendHead_soundLaunch (numRanks numTokens : Nat) (R : MoERouting numRa
   | some sd =>
     rcases sd with ⟨s, d⟩
     simp only [hsd, k25SendHeadNext] at hnx
-    cases hnrt : nextRoutedToken R s d pc.1 with
-    | none => simp [hnrt] at hnx
-    | some t' =>
-      simp only [hnrt, Next.emitGroup.injEq] at hnx
-      obtain ⟨rfl, rfl, -⟩ := hnx
-      simp only [List.mem_singleton] at hx; subst hx
-      exact ⟨(fun _ hb => by simp [Event.bump?] at hb), (fun _ _ _ _ hw => by cases hw), (fun _ _ hi => by cases hi)⟩
+    split at hnx
+    · split at hnx <;>
+        (cases hnx; simp only [List.mem_singleton] at hx; subst hx;
+         exact ⟨(fun _ hb => by simp [Event.bump?] at hb), (fun _ _ _ _ hw => by cases hw), (fun _ _ hi => by cases hi)⟩)
+    · cases hnx
 
 /-- Invariant on reachable configurations of `k25SendHeadLaunch`: tracks the one-channel
-identity `tail = pos R s d cur`, all written routed entries `< cur`, untouched unrouted
-entries, full frame outside `"send_head"`, and pairwise-disjoint ownership of accesses. -/
+identity `tail = pos R s d cur`, all written routed (`pos R s d t`) and unrouted (`-1`) entries
+`< cur`, full frame outside `"send_head"`, and pairwise-disjoint ownership of accesses. -/
 def K25SendHeadInv (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens)
     (σ₀ : DistState) (f : Config K25SendHeadPC) : Prop :=
   (∀ a, sendHeadGroup? numRanks a = none → f.pc a = none) ∧
@@ -6013,19 +5964,19 @@ def K25SendHeadInv (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens
   (∀ s d : Fin numRanks,
     (∀ pc, f.pc (sendHeadGroup s d) = some (.ready pc) →
       pc.1 ≤ numTokens ∧ pc.2 = pos R s d pc.1 ∧
-      ∀ t : Fin numTokens,
-        (t.val < pc.1 → d ∈ R.dest s t → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int (pos R s d t.val : Int)) ∧
-        ((t.val < pc.1 → d ∉ R.dest s t) → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = σ₀.cell (sendHeadAddr numRanks s.val t.val d.val))) ∧
+      ∀ t : Fin numTokens, t.val < pc.1 →
+        (d ∈ R.dest s t → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int (pos R s d t.val : Int)) ∧
+        (d ∉ R.dest s t → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int (-1 : Int))) ∧
     (∀ h k, f.pc (sendHeadGroup s d) = some (.waiting h [] k) →
-      ∃ pc t', pc.1 ≤ numTokens ∧ pc.2 = pos R s d pc.1 ∧ nextRoutedToken R s d pc.1 = some t' ∧
+      ∃ pc, pc.1 < numTokens ∧ pc.2 = pos R s d pc.1 ∧
         k25SendHeadNext numRanks numTokens R s d pc = .emitGroup h [] k ∧
-        ∀ t : Fin numTokens,
-          (t.val < pc.1 → d ∈ R.dest s t → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int (pos R s d t.val : Int)) ∧
-          ((t.val < pc.1 → d ∉ R.dest s t) → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = σ₀.cell (sendHeadAddr numRanks s.val t.val d.val))) ∧
+        ∀ t : Fin numTokens, t.val < pc.1 →
+          (d ∈ R.dest s t → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int (pos R s d t.val : Int)) ∧
+          (d ∉ R.dest s t → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int (-1 : Int))) ∧
     (f.pc (sendHeadGroup s d) = none →
       ∀ t : Fin numTokens,
         (d ∈ R.dest s t → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int (pos R s d t.val : Int)) ∧
-        (d ∉ R.dest s t → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = σ₀.cell (sendHeadAddr numRanks s.val t.val d.val)))) ∧
+        (d ∉ R.dest s t → f.mem.cell (sendHeadAddr numRanks s.val t.val d.val) = .of .int (-1 : Int)))) ∧
   (∀ o ∈ f.history, ∀ k p m, o.access p k m →
     ∃ (s d : Fin numRanks) (t : Fin numTokens),
       p = sendHeadAddr numRanks s.val t.val d.val ∧ o.owner = sendHeadGroup s d)
@@ -6041,7 +5992,7 @@ theorem k25SendHeadInv_of_run (numRanks numTokens : Nat) (R : MoERouting numRank
       fun _ _ => rfl,
       fun s d => ⟨fun pc hpc => by
           simp [Launch.initial, k25SendHeadLaunch] at hpc; subst hpc
-          exact ⟨Nat.zero_le _, (pos_zero R s d).symm, fun t => ⟨fun h => by omega, fun _ => rfl⟩⟩,
+          exact ⟨Nat.zero_le _, (pos_zero R s d).symm, fun t h => by omega⟩,
         fun _ _ hw => by simp [Launch.initial, k25SendHeadLaunch] at hw,
         fun hn => by simp [Launch.initial, k25SendHeadLaunch] at hn⟩,
       fun _ ho => by simp [Launch.initial] at ho⟩
@@ -6061,32 +6012,42 @@ theorem k25SendHeadInv_of_run (numRanks numTokens : Nat) (R : MoERouting numRank
           · subst heq
             have hsd_a : sendHeadGroup? numRanks (sendHeadGroup s' d') = some (s', d') := sendHeadGroup?_self s' d'
             obtain ⟨hle, htail, hcells⟩ := (hsd s' d').1 pc atPC
-            cases hnrt : nextRoutedToken R s' d' pc.1 with
-            | none =>
+            by_cases hlt : pc.1 < numTokens
+            · by_cases hmem : d' ∈ R.dest s' ⟨pc.1, hlt⟩
+              · have hnx : k25SendHeadNext numRanks numTokens R s' d' pc =
+                    .emitGroup ⟨sendHeadGroup s' d', .access .store (sendHeadAddr numRanks s'.val pc.1 d'.val) .plain,
+                      .store (.of .int (pc.2 : Int))⟩ [] (fun _ => (pc.1 + 1, pc.2 + 1)) := by
+                  simp [k25SendHeadNext, hlt, hmem]
+                have hcur_w : (((k25SendHeadLaunch numRanks numTokens R).program (sendHeadGroup s' d')).next pc s.mem).cursor =
+                    some (.waiting ⟨sendHeadGroup s' d', .access .store (sendHeadAddr numRanks s'.val pc.1 d'.val) .plain,
+                      .store (.of .int (pc.2 : Int))⟩ [] (fun _ => (pc.1 + 1, pc.2 + 1))) := by
+                  simp [k25SendHeadLaunch, hsd_a, hnx, Next.cursor]
+                refine ⟨fun _ hr => by simp [hcur_w] at hr,
+                  fun h k hw => by
+                    simp only [Function.update_self, hcur_w, Option.some.injEq, Cursor.waiting.injEq] at hw
+                    obtain ⟨rfl, -, rfl⟩ := hw
+                    exact ⟨pc, hlt, htail, hnx, hcells⟩,
+                  fun hn => by simp [hcur_w] at hn⟩
+              · have hnx : k25SendHeadNext numRanks numTokens R s' d' pc =
+                    .emitGroup ⟨sendHeadGroup s' d', .access .store (sendHeadAddr numRanks s'.val pc.1 d'.val) .plain,
+                      .store (.of .int (-1 : Int))⟩ [] (fun _ => (pc.1 + 1, pc.2)) := by
+                  simp [k25SendHeadNext, hlt, hmem]
+                have hcur_w : (((k25SendHeadLaunch numRanks numTokens R).program (sendHeadGroup s' d')).next pc s.mem).cursor =
+                    some (.waiting ⟨sendHeadGroup s' d', .access .store (sendHeadAddr numRanks s'.val pc.1 d'.val) .plain,
+                      .store (.of .int (-1 : Int))⟩ [] (fun _ => (pc.1 + 1, pc.2))) := by
+                  simp [k25SendHeadLaunch, hsd_a, hnx, Next.cursor]
+                refine ⟨fun _ hr => by simp [hcur_w] at hr,
+                  fun h k hw => by
+                    simp only [Function.update_self, hcur_w, Option.some.injEq, Cursor.waiting.injEq] at hw
+                    obtain ⟨rfl, -, rfl⟩ := hw
+                    exact ⟨pc, hlt, htail, hnx, hcells⟩,
+                  fun hn => by simp [hcur_w] at hn⟩
+            · have hpc_eq : pc.1 = numTokens := by omega
               have hcur_none : (((k25SendHeadLaunch numRanks numTokens R).program (sendHeadGroup s' d')).next pc s.mem).cursor = none := by
-                simp [k25SendHeadLaunch, hsd_a, k25SendHeadNext, hnrt, Next.cursor]
+                simp [k25SendHeadLaunch, hsd_a, k25SendHeadNext, hlt, Next.cursor]
               refine ⟨fun _ hr => by simp [hcur_none] at hr,
                 fun _ _ hw => by simp [hcur_none] at hw,
-                fun _ t => ?_⟩
-              have hskip := nextRoutedToken_none hnrt t
-              refine ⟨fun hd => (hcells t).1 (by
-                  by_contra hge; exact hskip (by omega) hd) hd,
-                fun hnd => (hcells t).2 (fun _ => hnd)⟩
-            | some t' =>
-              have hnx : k25SendHeadNext numRanks numTokens R s' d' pc =
-                  .emitGroup ⟨sendHeadGroup s' d', .access .store (sendHeadAddr numRanks s'.val t'.val d'.val) .plain,
-                    .store (.of .int (pc.2 : Int))⟩ [] (fun _ => (t'.val + 1, pc.2 + 1)) := by
-                simp [k25SendHeadNext, hnrt]
-              have hcur_w : (((k25SendHeadLaunch numRanks numTokens R).program (sendHeadGroup s' d')).next pc s.mem).cursor =
-                  some (.waiting ⟨sendHeadGroup s' d', .access .store (sendHeadAddr numRanks s'.val t'.val d'.val) .plain,
-                    .store (.of .int (pc.2 : Int))⟩ [] (fun _ => (t'.val + 1, pc.2 + 1))) := by
-                simp [k25SendHeadLaunch, hsd_a, hnx, Next.cursor]
-              refine ⟨fun _ hr => by simp [hcur_w] at hr,
-                fun h k hw => by
-                  simp only [Function.update_self, hcur_w, Option.some.injEq, Cursor.waiting.injEq] at hw
-                  obtain ⟨rfl, -, rfl⟩ := hw
-                  exact ⟨pc, t', hle, htail, hnrt, hnx, hcells⟩,
-                fun hn => by simp [hcur_w] at hn⟩
+                fun _ t => hcells t (by omega)⟩
           · simp only [Function.update_of_ne heq]; exact hsd s' d',
         fun o ho k p m hoacc => by
           simp only [List.mem_append, List.mem_singleton] at ho
@@ -6101,75 +6062,125 @@ theorem k25SendHeadInv_of_run (numRanks numTokens : Nat) (R : MoERouting numRank
       obtain ⟨s₀, d₀, rfl⟩ := hsd_some
       obtain ⟨-, -, -, hwait⟩ := sl.run_invariants r₁
       obtain ⟨-, rfl, -⟩ := hwait _ h t k atPC
-      obtain ⟨pc, t', hle, htail, hnrt, hnx, hcells⟩ := (hsd s₀ d₀).2.1 h k atPC
-      simp only [k25SendHeadNext, hnrt, Next.emitGroup.injEq] at hnx
-      obtain ⟨rfl, -, rfl⟩ := hnx
-      cases hevs with
-      | cons _ _ _ hfire hrest =>
-        cases hrest
-        cases hfire
-        obtain ⟨hge_t', hmem_t', hskip_t'⟩ := nextRoutedToken_some hnrt
-        have hpos_t' : pos R s₀ d₀ t'.val = pc.2 :=
-          (pos_eq_of_no_routed_between R s₀ d₀ hge_t' hskip_t').trans htail.symm
-        have hpos_succ : pos R s₀ d₀ (t'.val + 1) = pc.2 + 1 := by
-          rw [pos_succ_of_mem R s₀ d₀ t' hmem_t', hpos_t']
-        refine ⟨fun b hb => by
-            have hne : b ≠ sendHeadGroup s₀ d₀ := fun e => by rw [e, sendHeadGroup?_self] at hb; cases hb
-            simp [Function.update_of_ne hne, hnone b hb],
-          fun p hreg => by
-            have hne : p ≠ sendHeadAddr numRanks s₀.val t'.val d₀.val := fun e => hreg (by rw [e]; rfl)
-            exact (DistState.cell_putCell_ne _ hne _).trans (hframe p hreg),
-          fun s' d' => by
-            by_cases heq : s' = s₀ ∧ d' = d₀
-            · obtain ⟨rfl, rfl⟩ := heq
-              refine ⟨fun pc' hr => ?_, fun _ _ hw => by simp at hw, fun hn => by simp at hn⟩
-              simp only [Function.update_self, Option.some.injEq, Cursor.ready.injEq] at hr
-              subst hr
-              refine ⟨by omega, hpos_succ.symm, fun tok => ⟨?_, ?_⟩⟩
-              · intro hlt hd
-                by_cases htok : tok = t'
+      obtain ⟨pc, hlt, htail, hnx, hcells⟩ := (hsd s₀ d₀).2.1 h k atPC
+      let curTok : Fin numTokens := ⟨pc.1, hlt⟩
+      by_cases hmem : d₀ ∈ R.dest s₀ curTok
+      · simp only [k25SendHeadNext, hlt, dite_true, curTok, hmem, ite_true, Next.emitGroup.injEq] at hnx
+        obtain ⟨rfl, -, rfl⟩ := hnx
+        cases hevs with
+        | cons _ _ _ hfire hrest =>
+          cases hrest
+          cases hfire
+          have hpos_succ : pos R s₀ d₀ (pc.1 + 1) = pc.2 + 1 := by
+            rw [pos_succ_of_mem R s₀ d₀ curTok hmem, htail]
+          refine ⟨fun b hb => by
+              have hne : b ≠ sendHeadGroup s₀ d₀ := fun e => by rw [e, sendHeadGroup?_self] at hb; cases hb
+              simp [Function.update_of_ne hne, hnone b hb],
+            fun p hreg => by
+              have hne : p ≠ sendHeadAddr numRanks s₀.val pc.1 d₀.val := fun e => hreg (by rw [e]; rfl)
+              exact (DistState.cell_putCell_ne _ hne _).trans (hframe p hreg),
+            fun s' d' => by
+              by_cases heq : s' = s₀ ∧ d' = d₀
+              · obtain ⟨rfl, rfl⟩ := heq
+                refine ⟨fun pc' hr => ?_, fun _ _ hw => by simp at hw, fun hn => by simp at hn⟩
+                simp only [Function.update_self, Option.some.injEq, Cursor.ready.injEq] at hr
+                subst hr
+                refine ⟨by omega, hpos_succ.symm, fun tok htok_lt => ?_⟩
+                by_cases htok : tok = curTok
                 · subst htok
-                  simp [k25SendHeadLaunch, notifyCellWrites, Protocol.Examples.writes, hpos_t']
+                  refine ⟨fun _ => ?_, fun hnd => absurd hmem hnd⟩
+                  simp [k25SendHeadLaunch, notifyCellWrites, Protocol.Examples.writes, curTok, htail]
                 · have hlt_old : tok.val < pc.1 := by
-                    by_contra hge
-                    have hlt' : tok.val < t'.val := by
-                      have : tok.val ≠ t'.val := fun e => htok (Fin.ext e)
-                      omega
-                    exact hskip_t' tok (by omega) hlt' hd
-                  have hne_addr : sendHeadAddr numRanks s'.val tok.val d'.val ≠ sendHeadAddr numRanks s'.val t'.val d'.val :=
+                    have : tok.val ≠ pc.1 := fun e => htok (Fin.ext e)
+                    omega
+                  have hne_addr : sendHeadAddr numRanks s'.val tok.val d'.val ≠ sendHeadAddr numRanks s'.val pc.1 d'.val :=
                     fun e => htok (Fin.ext (sendHeadAddr_inj d'.isLt d'.isLt e).2.1)
-                  exact (DistState.cell_putCell_ne _ hne_addr _).trans ((hcells tok).1 hlt_old hd)
-              · intro hnot
-                have hne_tok : tok ≠ t' := fun e => hnot (by rw [e]; omega) (e ▸ hmem_t')
-                have hne_addr : sendHeadAddr numRanks s'.val tok.val d'.val ≠ sendHeadAddr numRanks s'.val t'.val d'.val :=
-                  fun e => hne_tok (Fin.ext (sendHeadAddr_inj d'.isLt d'.isLt e).2.1)
-                exact (DistState.cell_putCell_ne _ hne_addr _).trans ((hcells tok).2 (fun hlt => hnot (by omega)))
-            · have hne_g : sendHeadGroup s' d' ≠ sendHeadGroup s₀ d₀ := fun e => heq (sendHeadGroup_injective e)
-              have hcell_ne : ∀ tok : Fin numTokens,
-                  (notifyCellWrites.put s.mem (sendHeadAddr numRanks s₀.val t'.val d₀.val) (.of .int (pc.2 : Int))).cell
-                    (sendHeadAddr numRanks s'.val tok.val d'.val) =
-                  s.mem.cell (sendHeadAddr numRanks s'.val tok.val d'.val) := fun tok =>
-                DistState.cell_putCell_ne _ (fun e => by
-                  obtain ⟨hs, -, hd⟩ := sendHeadAddr_inj d'.isLt d₀.isLt e
-                  exact heq ⟨Fin.ext hs, Fin.ext hd⟩) _
-              simp only [Function.update_of_ne hne_g]
-              exact ⟨fun pc' hr => by
-                  obtain ⟨h1, h2, h3⟩ := (hsd s' d').1 pc' hr
-                  exact ⟨h1, h2, fun tok => ⟨fun hlt hd => (hcell_ne tok).trans ((h3 tok).1 hlt hd),
-                    fun hnot => (hcell_ne tok).trans ((h3 tok).2 hnot)⟩⟩,
-                fun h' k' hw => by
-                  obtain ⟨pc', t'', h1, h2, h3, h4, h5⟩ := (hsd s' d').2.1 h' k' hw
-                  exact ⟨pc', t'', h1, h2, h3, h4, fun tok => ⟨fun hlt hd => (hcell_ne tok).trans ((h5 tok).1 hlt hd),
-                    fun hnot => (hcell_ne tok).trans ((h5 tok).2 hnot)⟩⟩,
-                fun hn tok => ⟨fun hd => (hcell_ne tok).trans (((hsd s' d').2.2 hn tok).1 hd),
-                  fun hnd => (hcell_ne tok).trans (((hsd s' d').2.2 hn tok).2 hnd)⟩⟩,
-          fun o ho k p m hoacc => by
-            simp only [List.mem_append, List.mem_singleton] at ho
-            rcases ho with ho | rfl
-            · exact hacc o ho k p m hoacc
-            · simp [Occurrence.access, Event.accesses] at hoacc
-              obtain ⟨-, rfl, -⟩ := hoacc
-              exact ⟨s₀, d₀, t', rfl, rfl⟩⟩
+                  exact ⟨fun hd => (DistState.cell_putCell_ne _ hne_addr _).trans ((hcells tok hlt_old).1 hd),
+                    fun hnd => (DistState.cell_putCell_ne _ hne_addr _).trans ((hcells tok hlt_old).2 hnd)⟩
+              · have hne_g : sendHeadGroup s' d' ≠ sendHeadGroup s₀ d₀ := fun e => heq (sendHeadGroup_injective e)
+                have hcell_ne : ∀ tok : Fin numTokens,
+                    (notifyCellWrites.put s.mem (sendHeadAddr numRanks s₀.val pc.1 d₀.val) (.of .int (pc.2 : Int))).cell
+                      (sendHeadAddr numRanks s'.val tok.val d'.val) =
+                    s.mem.cell (sendHeadAddr numRanks s'.val tok.val d'.val) := fun tok =>
+                  DistState.cell_putCell_ne _ (fun e => by
+                    obtain ⟨hs, -, hd⟩ := sendHeadAddr_inj d'.isLt d₀.isLt e
+                    exact heq ⟨Fin.ext hs, Fin.ext hd⟩) _
+                simp only [Function.update_of_ne hne_g]
+                exact ⟨fun pc' hr => by
+                    obtain ⟨h1, h2, h3⟩ := (hsd s' d').1 pc' hr
+                    exact ⟨h1, h2, fun tok hlt' => ⟨fun hd => (hcell_ne tok).trans ((h3 tok hlt').1 hd),
+                      fun hnd => (hcell_ne tok).trans ((h3 tok hlt').2 hnd)⟩⟩,
+                  fun h' k' hw => by
+                    obtain ⟨pc', h1, h2, h3, h4⟩ := (hsd s' d').2.1 h' k' hw
+                    exact ⟨pc', h1, h2, h3, fun tok hlt' => ⟨fun hd => (hcell_ne tok).trans ((h4 tok hlt').1 hd),
+                      fun hnd => (hcell_ne tok).trans ((h4 tok hlt').2 hnd)⟩⟩,
+                  fun hn tok => ⟨fun hd => (hcell_ne tok).trans (((hsd s' d').2.2 hn tok).1 hd),
+                    fun hnd => (hcell_ne tok).trans (((hsd s' d').2.2 hn tok).2 hnd)⟩⟩,
+            fun o ho k p m hoacc => by
+              simp only [List.mem_append, List.mem_singleton] at ho
+              rcases ho with ho | rfl
+              · exact hacc o ho k p m hoacc
+              · simp [Occurrence.access, Event.accesses] at hoacc
+                obtain ⟨-, rfl, -⟩ := hoacc
+                exact ⟨s₀, d₀, curTok, rfl, rfl⟩⟩
+      · simp only [k25SendHeadNext, hlt, dite_true, curTok, hmem, ite_false, Next.emitGroup.injEq] at hnx
+        obtain ⟨rfl, -, rfl⟩ := hnx
+        cases hevs with
+        | cons _ _ _ hfire hrest =>
+          cases hrest
+          cases hfire
+          have hpos_succ : pos R s₀ d₀ (pc.1 + 1) = pc.2 := by
+            rw [pos_succ_of_not_mem R s₀ d₀ curTok hmem, htail]
+          refine ⟨fun b hb => by
+              have hne : b ≠ sendHeadGroup s₀ d₀ := fun e => by rw [e, sendHeadGroup?_self] at hb; cases hb
+              simp [Function.update_of_ne hne, hnone b hb],
+            fun p hreg => by
+              have hne : p ≠ sendHeadAddr numRanks s₀.val pc.1 d₀.val := fun e => hreg (by rw [e]; rfl)
+              exact (DistState.cell_putCell_ne _ hne _).trans (hframe p hreg),
+            fun s' d' => by
+              by_cases heq : s' = s₀ ∧ d' = d₀
+              · obtain ⟨rfl, rfl⟩ := heq
+                refine ⟨fun pc' hr => ?_, fun _ _ hw => by simp at hw, fun hn => by simp at hn⟩
+                simp only [Function.update_self, Option.some.injEq, Cursor.ready.injEq] at hr
+                subst hr
+                refine ⟨by omega, hpos_succ.symm, fun tok htok_lt => ?_⟩
+                by_cases htok : tok = curTok
+                · subst htok
+                  refine ⟨fun hd => absurd hd hmem, fun _ => ?_⟩
+                  simp [k25SendHeadLaunch, notifyCellWrites, Protocol.Examples.writes, curTok]
+                · have hlt_old : tok.val < pc.1 := by
+                    have : tok.val ≠ pc.1 := fun e => htok (Fin.ext e)
+                    omega
+                  have hne_addr : sendHeadAddr numRanks s'.val tok.val d'.val ≠ sendHeadAddr numRanks s'.val pc.1 d'.val :=
+                    fun e => htok (Fin.ext (sendHeadAddr_inj d'.isLt d'.isLt e).2.1)
+                  exact ⟨fun hd => (DistState.cell_putCell_ne _ hne_addr _).trans ((hcells tok hlt_old).1 hd),
+                    fun hnd => (DistState.cell_putCell_ne _ hne_addr _).trans ((hcells tok hlt_old).2 hnd)⟩
+              · have hne_g : sendHeadGroup s' d' ≠ sendHeadGroup s₀ d₀ := fun e => heq (sendHeadGroup_injective e)
+                have hcell_ne : ∀ tok : Fin numTokens,
+                    (notifyCellWrites.put s.mem (sendHeadAddr numRanks s₀.val pc.1 d₀.val) (.of .int (-1 : Int))).cell
+                      (sendHeadAddr numRanks s'.val tok.val d'.val) =
+                    s.mem.cell (sendHeadAddr numRanks s'.val tok.val d'.val) := fun tok =>
+                  DistState.cell_putCell_ne _ (fun e => by
+                    obtain ⟨hs, -, hd⟩ := sendHeadAddr_inj d'.isLt d₀.isLt e
+                    exact heq ⟨Fin.ext hs, Fin.ext hd⟩) _
+                simp only [Function.update_of_ne hne_g]
+                exact ⟨fun pc' hr => by
+                    obtain ⟨h1, h2, h3⟩ := (hsd s' d').1 pc' hr
+                    exact ⟨h1, h2, fun tok hlt' => ⟨fun hd => (hcell_ne tok).trans ((h3 tok hlt').1 hd),
+                      fun hnd => (hcell_ne tok).trans ((h3 tok hlt').2 hnd)⟩⟩,
+                  fun h' k' hw => by
+                    obtain ⟨pc', h1, h2, h3, h4⟩ := (hsd s' d').2.1 h' k' hw
+                    exact ⟨pc', h1, h2, h3, fun tok hlt' => ⟨fun hd => (hcell_ne tok).trans ((h4 tok hlt').1 hd),
+                      fun hnd => (hcell_ne tok).trans ((h4 tok hlt').2 hnd)⟩⟩,
+                  fun hn tok => ⟨fun hd => (hcell_ne tok).trans (((hsd s' d').2.2 hn tok).1 hd),
+                    fun hnd => (hcell_ne tok).trans (((hsd s' d').2.2 hn tok).2 hnd)⟩⟩,
+            fun o ho k p m hoacc => by
+              simp only [List.mem_append, List.mem_singleton] at ho
+              rcases ho with ho | rfl
+              · exact hacc o ho k p m hoacc
+              · simp [Occurrence.access, Event.accesses] at hoacc
+                obtain ⟨-, rfl, -⟩ := hoacc
+                exact ⟨s₀, d₀, curTok, rfl, rfl⟩⟩
     | deliver hout _ _ _ _ _ _ => rw [hp] at hout; simp at hout
 
 theorem k25SendHead_drf (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens)
@@ -6202,13 +6213,20 @@ theorem k25SendHead_noFault (numRanks numTokens : Nat) (R : MoERouting numRanks 
   | some sd =>
     rcases sd with ⟨s, d⟩
     have ha := (sendHeadGroup?_eq_some_iff).mp hsd; subst ha
-    obtain ⟨pc, t', -, -, hnrt, hnx, -⟩ := (hinv.2.2.1 s d).2.1 h k hat
-    simp only [k25SendHeadNext, hnrt, Next.emitGroup.injEq] at hnx
-    obtain ⟨rfl, -, -⟩ := hnx
-    exact ⟨fun _ p _ hm => by
-        simp [Event.accesses] at hm; obtain ⟨-, rfl, -⟩ := hm
-        exact ⟨trivial, Or.inl rfl⟩,
-      Or.inr (Or.inl ⟨_, .plain, _, rfl, rfl⟩)⟩
+    obtain ⟨pc, hlt, -, hnx, -⟩ := (hinv.2.2.1 s d).2.1 h k hat
+    by_cases hmem : d ∈ R.dest s ⟨pc.1, hlt⟩
+    · simp only [k25SendHeadNext, hlt, dite_true, hmem, ite_true, Next.emitGroup.injEq] at hnx
+      obtain ⟨rfl, -, -⟩ := hnx
+      exact ⟨fun _ p _ hm => by
+          simp [Event.accesses] at hm; obtain ⟨-, rfl, -⟩ := hm
+          exact ⟨trivial, Or.inl rfl⟩,
+        Or.inr (Or.inl ⟨_, .plain, _, rfl, rfl⟩)⟩
+    · simp only [k25SendHeadNext, hlt, dite_true, hmem, ite_false, Next.emitGroup.injEq] at hnx
+      obtain ⟨rfl, -, -⟩ := hnx
+      exact ⟨fun _ p _ hm => by
+          simp [Event.accesses] at hm; obtain ⟨-, rfl, -⟩ := hm
+          exact ⟨trivial, Or.inl rfl⟩,
+        Or.inr (Or.inl ⟨_, .plain, _, rfl, rfl⟩)⟩
 
 theorem k25SendHead_canCompleteFromEveryPrefix (numRanks numTokens : Nat)
     (R : MoERouting numRanks numTokens) (σ : DistState) :
@@ -6251,12 +6269,10 @@ theorem k25SendHead_canCompleteFromEveryPrefix (numRanks numTokens : Nat)
           have rs' := Run.trans rs (.cons hmv (.nil s'))
           have hdec : remOne (s'.pc (sendHeadGroup s₀ d₀)) < remOne (s.pc (sendHeadGroup s₀ d₀)) := by
             simp only [s', Function.update_self, hcur, l, k25SendHeadLaunch, sendHeadGroup?_self, k25SendHeadNext]
-            cases hnrt : nextRoutedToken R s₀ d₀ pc.1 with
-            | none => simp [Next.cursor, remOne]
-            | some t' =>
-              have hge := (nextRoutedToken_some hnrt).1
-              have hlt := t'.isLt
-              simp only [Next.cursor, remOne]; omega
+            by_cases hlt : pc.1 < numTokens
+            · by_cases hmem : d₀ ∈ R.dest s₀ ⟨pc.1, hlt⟩ <;>
+                (simp only [hlt, dite_true, hmem, ite_true, ite_false, Next.cursor, remOne]; omega)
+            · simp [hlt, Next.cursor, remOne]
           have hlt_meas : meas s' < m := by
             rw [← hm]
             apply Finset.sum_lt_sum
@@ -6272,35 +6288,64 @@ theorem k25SendHead_canCompleteFromEveryPrefix (numRanks numTokens : Nat)
         | waiting h t k =>
           obtain ⟨-, -, -, hwait⟩ := sl.run_invariants rs
           obtain ⟨-, rfl, -⟩ := hwait _ h t k hcur
-          obtain ⟨pc, t', -, -, hnrt, hnx, -⟩ := (hinv.2.2.1 s₀ d₀).2.1 h k hcur
-          simp only [k25SendHeadNext, hnrt, Next.emitGroup.injEq] at hnx
-          obtain ⟨rfl, -, rfl⟩ := hnx
-          let s' : Config K25SendHeadPC :=
-            { mem := l.cells.put s.mem (sendHeadAddr numRanks s₀.val t'.val d₀.val) (.of .int (pc.2 : Int)),
-              history := s.history ++ [.issued (sendHeadGroup s₀ d₀)
-                ⟨sendHeadGroup s₀ d₀, .access .store (sendHeadAddr numRanks s₀.val t'.val d₀.val) .plain,
-                  .store (.of .int (pc.2 : Int))⟩],
-              pending := s.pending,
-              pc := Function.update s.pc (sendHeadGroup s₀ d₀) (some (.ready (t'.val + 1, pc.2 + 1))) }
-          have hmv : step l s (.agent (sendHeadGroup s₀ d₀)) s' :=
-            sl.step_fire_singleton rs hcur
-              (fun _ p _ hm => by simp [Event.accesses] at hm; obtain ⟨-, rfl, -⟩ := hm; exact ⟨trivial, Or.inl rfl⟩)
-              (Fire.store _ _ _ _)
-          have rs' := Run.trans rs (.cons hmv (.nil s'))
-          have hdec : remOne (s'.pc (sendHeadGroup s₀ d₀)) < remOne (s.pc (sendHeadGroup s₀ d₀)) := by
-            simp only [s', Function.update_self, hcur, remOne]; omega
-          have hlt_meas : meas s' < m := by
-            rw [← hm]
-            apply Finset.sum_lt_sum
-            · intro sd _
-              by_cases hsd : sd = (s₀, d₀)
-              · subst hsd; dsimp only; omega
-              · have hne : sendHeadGroup sd.1 sd.2 ≠ sendHeadGroup s₀ d₀ := fun e => by
-                  obtain ⟨h1, h2⟩ := sendHeadGroup_injective e; exact hsd (Prod.ext h1 h2)
-                simp [s', Function.update_of_ne hne]
-            · exact ⟨(s₀, d₀), Finset.mem_univ _, hdec⟩
-          obtain ⟨rest, g, rrest, hcomp⟩ := ih (meas s') hlt_meas _ s' rs' rfl
-          exact ⟨.agent (sendHeadGroup s₀ d₀) :: rest, g, .cons hmv rrest, hcomp⟩
+          obtain ⟨pc, hlt, -, hnx, -⟩ := (hinv.2.2.1 s₀ d₀).2.1 h k hcur
+          by_cases hmem : d₀ ∈ R.dest s₀ ⟨pc.1, hlt⟩
+          · simp only [k25SendHeadNext, hlt, dite_true, hmem, ite_true, Next.emitGroup.injEq] at hnx
+            obtain ⟨rfl, -, rfl⟩ := hnx
+            let s' : Config K25SendHeadPC :=
+              { mem := l.cells.put s.mem (sendHeadAddr numRanks s₀.val pc.1 d₀.val) (.of .int (pc.2 : Int)),
+                history := s.history ++ [.issued (sendHeadGroup s₀ d₀)
+                  ⟨sendHeadGroup s₀ d₀, .access .store (sendHeadAddr numRanks s₀.val pc.1 d₀.val) .plain,
+                    .store (.of .int (pc.2 : Int))⟩],
+                pending := s.pending,
+                pc := Function.update s.pc (sendHeadGroup s₀ d₀) (some (.ready (pc.1 + 1, pc.2 + 1))) }
+            have hmv : step l s (.agent (sendHeadGroup s₀ d₀)) s' :=
+              sl.step_fire_singleton rs hcur
+                (fun _ p _ hm => by simp [Event.accesses] at hm; obtain ⟨-, rfl, -⟩ := hm; exact ⟨trivial, Or.inl rfl⟩)
+                (Fire.store _ _ _ _)
+            have rs' := Run.trans rs (.cons hmv (.nil s'))
+            have hdec : remOne (s'.pc (sendHeadGroup s₀ d₀)) < remOne (s.pc (sendHeadGroup s₀ d₀)) := by
+              simp only [s', Function.update_self, hcur, remOne]; omega
+            have hlt_meas : meas s' < m := by
+              rw [← hm]
+              apply Finset.sum_lt_sum
+              · intro sd _
+                by_cases hsd : sd = (s₀, d₀)
+                · subst hsd; dsimp only; omega
+                · have hne : sendHeadGroup sd.1 sd.2 ≠ sendHeadGroup s₀ d₀ := fun e => by
+                    obtain ⟨h1, h2⟩ := sendHeadGroup_injective e; exact hsd (Prod.ext h1 h2)
+                  simp [s', Function.update_of_ne hne]
+              · exact ⟨(s₀, d₀), Finset.mem_univ _, hdec⟩
+            obtain ⟨rest, g, rrest, hcomp⟩ := ih (meas s') hlt_meas _ s' rs' rfl
+            exact ⟨.agent (sendHeadGroup s₀ d₀) :: rest, g, .cons hmv rrest, hcomp⟩
+          · simp only [k25SendHeadNext, hlt, dite_true, hmem, ite_false, Next.emitGroup.injEq] at hnx
+            obtain ⟨rfl, -, rfl⟩ := hnx
+            let s' : Config K25SendHeadPC :=
+              { mem := l.cells.put s.mem (sendHeadAddr numRanks s₀.val pc.1 d₀.val) (.of .int (-1 : Int)),
+                history := s.history ++ [.issued (sendHeadGroup s₀ d₀)
+                  ⟨sendHeadGroup s₀ d₀, .access .store (sendHeadAddr numRanks s₀.val pc.1 d₀.val) .plain,
+                    .store (.of .int (-1 : Int))⟩],
+                pending := s.pending,
+                pc := Function.update s.pc (sendHeadGroup s₀ d₀) (some (.ready (pc.1 + 1, pc.2))) }
+            have hmv : step l s (.agent (sendHeadGroup s₀ d₀)) s' :=
+              sl.step_fire_singleton rs hcur
+                (fun _ p _ hm => by simp [Event.accesses] at hm; obtain ⟨-, rfl, -⟩ := hm; exact ⟨trivial, Or.inl rfl⟩)
+                (Fire.store _ _ _ _)
+            have rs' := Run.trans rs (.cons hmv (.nil s'))
+            have hdec : remOne (s'.pc (sendHeadGroup s₀ d₀)) < remOne (s.pc (sendHeadGroup s₀ d₀)) := by
+              simp only [s', Function.update_self, hcur, remOne]; omega
+            have hlt_meas : meas s' < m := by
+              rw [← hm]
+              apply Finset.sum_lt_sum
+              · intro sd _
+                by_cases hsd : sd = (s₀, d₀)
+                · subst hsd; dsimp only; omega
+                · have hne : sendHeadGroup sd.1 sd.2 ≠ sendHeadGroup s₀ d₀ := fun e => by
+                    obtain ⟨h1, h2⟩ := sendHeadGroup_injective e; exact hsd (Prod.ext h1 h2)
+                  simp [s', Function.update_of_ne hne]
+              · exact ⟨(s₀, d₀), Finset.mem_univ _, hdec⟩
+            obtain ⟨rest, g, rrest, hcomp⟩ := ih (meas s') hlt_meas _ s' rs' rfl
+            exact ⟨.agent (sendHeadGroup s₀ d₀) :: rest, g, .cons hmv rrest, hcomp⟩
 
 theorem k25SendHead_completes (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens)
     (σ : DistState) : Completes (k25SendHeadLaunch numRanks numTokens R) σ := by
@@ -6320,11 +6365,11 @@ theorem k25SendHead_frame (numRanks numTokens : Nat) (R : MoERouting numRanks nu
   (k25SendHeadInv_of_run numRanks numTokens R σ run).2.1 p hp
 
 /-- `ImplementsAll` for K25/K26 `send_head` writer: from ANY initial state `σ` with
-`σ.numRanks = numRanks` and negative initial `send_head` (`InitSendHeadNeg`), EVERY
-complete run ends in `PostDispatchSendHeadState numRanks numTokens R f.mem` AND preserves
+`σ.numRanks = numRanks` (NO `InitSendHeadNeg` premise; models `torch.empty` at `DD:841`!),
+EVERY complete run ends in `PostDispatchSendHeadState numRanks numTokens R f.mem` AND preserves
 every non-`send_head` cell! -/
 theorem k25SendHead_implementsAll (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens)
-    (σ : DistState) (hnum : σ.numRanks = numRanks) (hneg : InitSendHeadNeg numRanks numTokens σ) :
+    (σ : DistState) (hnum : σ.numRanks = numRanks) :
     ImplementsAll (k25SendHeadLaunch numRanks numTokens R) σ
       (fun f => PostDispatchSendHeadState numRanks numTokens R f.mem ∧
         ∀ p, p.region.name ≠ "send_head" → f.mem.cell p = σ.cell p) := by
@@ -6336,14 +6381,13 @@ theorem k25SendHead_implementsAll (numRanks numTokens : Nat) (R : MoERouting num
   have hinv := k25SendHeadInv_of_run numRanks numTokens R σ run
   refine ⟨⟨(sl.run_invariants run).2.1.trans hnum, fun s t d => ?_⟩, hinv.2.1⟩
   have hdone := (hinv.2.2.1 s d).2.2 (hcomp.1 (sendHeadGroup s d)) t
-  refine ⟨hdone.1, fun hnd => ?_⟩
-  obtain ⟨z, hz, hcell⟩ := hneg s t d
-  exact ⟨z, hz, (hdone.2 hnd).trans hcell⟩
+  exact ⟨hdone.1, fun hnd => ⟨-1, by omega, hdone.2 hnd⟩⟩
 
-/-- Bundled unconditional S4 correctness theorem for K25/K26 routed `send_head` writer
-(`DD:347–349`, `DD:616`), fully symbolic in `numRanks`, `numTokens`, and `R`. -/
+/-- Bundled unconditional S4 correctness theorem for K25/K26 `send_head` writer
+(`DD:347–349`, `DD:616`, `DD:841`), fully symbolic in `numRanks`, `numTokens`, and `R`,
+requiring ONLY `σ.numRanks = numRanks` (no `InitSendHeadNeg` premise). -/
 theorem k25SendHead_correct (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens)
-    (σ : DistState) (hnum : σ.numRanks = numRanks) (hneg : InitSendHeadNeg numRanks numTokens σ) :
+    (σ : DistState) (hnum : σ.numRanks = numRanks) :
     SoundLaunch (k25SendHeadLaunch numRanks numTokens R) ∧
     DRF (k25SendHeadLaunch numRanks numTokens R) σ ∧
     (∀ sched f, Run (k25SendHeadLaunch numRanks numTokens R)
@@ -6359,9 +6403,10 @@ theorem k25SendHead_correct (numRanks numTokens : Nat) (R : MoERouting numRanks 
    fun _ _ run => k25SendHead_noFault numRanks numTokens R σ run,
    k25SendHead_canCompleteFromEveryPrefix numRanks numTokens R σ,
    k25SendHead_completes numRanks numTokens R σ,
-   k25SendHead_implementsAll numRanks numTokens R σ hnum hneg⟩
+   k25SendHead_implementsAll numRanks numTokens R σ hnum⟩
 
-/-- Concrete initial state with all `send_head` cells initialized to `-1 : Int`. -/
+/-- Concrete initial state with all `send_head` cells initialized to `-1 : Int`
+(used by `NotifyCombineContract.neg_k27_without_k25_fails_afterNotify`). -/
 def mkNegSendHeadState (numRanks : Nat) : DistState :=
   mkNotifyState numRanks (fun p => if p.region.name = "send_head" then .of .int (-1) else .of .nat 0)
 
@@ -6369,20 +6414,26 @@ theorem mkNegSendHeadState_initNeg (numRanks numTokens : Nat) :
     InitSendHeadNeg numRanks numTokens (mkNegSendHeadState numRanks) :=
   fun _ _ _ => ⟨-1, by omega, by simp [mkNegSendHeadState, mkNotifyState, sendHeadAddr]⟩
 
-/-- Premise satisfiability witness for `k25SendHead_correct`. -/
+/-- Concrete uninitialized (`torch.empty`, `DD:841`) initial state with positive garbage (`999`)
+in every `send_head` cell, witnessing that `k25SendHeadLaunch` genuinely overwrites unrouted
+entries with `-1` without needing `InitSendHeadNeg`. -/
+def mkGarbageSendHeadState (numRanks : Nat) : DistState :=
+  mkNotifyState numRanks (fun p => if p.region.name = "send_head" then .of .int 999 else .of .nat 0)
+
+/-- Premise satisfiability witness for `k25SendHead_correct` (from garbage `999` `send_head`). -/
 theorem k25SendHead_premises_satisfiable :
     ∃ (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens) (σ : DistState),
-      σ.numRanks = numRanks ∧ InitSendHeadNeg numRanks numTokens σ ∧
+      σ.numRanks = numRanks ∧
       ImplementsAll (k25SendHeadLaunch numRanks numTokens R) σ
         (fun f => PostDispatchSendHeadState numRanks numTokens R f.mem ∧
           ∀ p, p.region.name ≠ "send_head" → f.mem.cell p = σ.cell p) :=
-  ⟨2, 2, sampleRouting, mkNegSendHeadState 2, rfl, mkNegSendHeadState_initNeg 2 2,
-    k25SendHead_implementsAll 2 2 sampleRouting (mkNegSendHeadState 2) rfl (mkNegSendHeadState_initNeg 2 2)⟩
+  ⟨2, 2, sampleRouting, mkGarbageSendHeadState 2, rfl,
+    k25SendHead_implementsAll 2 2 sampleRouting (mkGarbageSendHeadState 2) rfl⟩
 
 example :
-    ImplementsAll (k25SendHeadLaunch 2 2 sampleRouting) (mkNegSendHeadState 2)
+    ImplementsAll (k25SendHeadLaunch 2 2 sampleRouting) (mkGarbageSendHeadState 2)
       (fun f => PostDispatchSendHeadState 2 2 sampleRouting f.mem ∧
-        ∀ p, p.region.name ≠ "send_head" → f.mem.cell p = (mkNegSendHeadState 2).cell p) :=
-  (k25SendHead_correct 2 2 sampleRouting (mkNegSendHeadState 2) rfl (mkNegSendHeadState_initNeg 2 2)).2.2.2.2.2
+        ∀ p, p.region.name ≠ "send_head" → f.mem.cell p = (mkGarbageSendHeadState 2).cell p) :=
+  (k25SendHead_correct 2 2 sampleRouting (mkGarbageSendHeadState 2) rfl).2.2.2.2.2
 
 end VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract

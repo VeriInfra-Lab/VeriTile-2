@@ -203,12 +203,17 @@ Configuration: `WORLD_SIZE = 2`, `num_sms = 2` (1 channel: even block `0` = send
 - **Part 3:** End-to-end two-rank dispatch → identity-expert → combine composition linking
   the Part 1 and Part 2 witnesses to frozen `moeCombine_of_moeDispatch`.
 
-## 8. Repaired K23/K24 Acquire After `T.barrier_blocks` Exit & K25/K26 Routed `send_head` (`#2599`, `NotifyRepairContract.lean`)
+## 8. Repaired K23/K24 Acquire After `T.barrier_blocks` Exit & K25/K26 `send_head` (`#2599`, `NotifyRepairContract.lean`)
 
 `NotifyRepairContract.lean` adds parametric, fully symbolic S4 contracts (arbitrary `numRanks`,
 `numTokens`, `numExperts`, `topK`, and routing `R : MoERouting numRanks numTokens`) for the
 repaired `T.barrier_blocks` exit acquire (`E-TS19` repair) on K23 and K24, plus the K25/K26
-routed `send_head` write pass (`DD:347–349`, `DD:616`):
+`send_head` write pass (`DD:347–349`, `DD:616`, `DD:841`):
+
+- **Repaired source patch & digests (`check_sources.py`):**
+  - Patch: [notify-barrier-acquire.patch](notify-barrier-acquire.patch) against pinned `9ba8a605`
+    `intranode/dispatch.py` — SHA-256 `de91769e064af4d461a89f97db0f2182564d5c09b34af5aae048845b468f5bea`.
+  - Patched `intranode/dispatch.py` (adds explicit `T.ld(barrier_signal[tx], barrier_acq, sem="acquire", scope="sys")` + `T.sync_threads()` after `T.barrier_blocks` exit at `DD:70`, `DD:99`, and `DD:208`) — SHA-256 `8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb`.
 
 1. **Repaired `T.barrier_blocks` exit acquire vs unrepaired `.plain` exit (`DD:70, 99, 208`):**
    - `repairedBarrierBlocks_lower_eq` lowers the repaired barrier-exit acquire to
@@ -216,35 +221,55 @@ routed `send_head` write pass (`DD:347–349`, `DD:616`):
    - `repaired_barrier_blocks_syncEdge` proves a positive cross-rank `SyncEdge` (contrasted with
      unrepaired `.plain` exit having no `RoundEdge` in `unrepaired_barrier_blocks_no_roundEdge`
      and `unrepaired_vs_repaired_barrier_blocks`).
+   - Note that `repairedBarrierBlocksLower` is defined as a standalone lowering theorem, while
+     the S4 launches (`repairedK23Launch`, `repairedK24Launch`, and `repairedK27Launch` in
+     `NotifyCombineContract.lean`) emit hand-written bump and wait events directly rather than
+     invoking `repairedBarrierBlocksLower`.
 2. **Repaired K23 (`notify_dispatch_main`, `DD:37–120`):**
    - `repairedK23_correct` bundles unconditional `SoundLaunch`, `DRF`, `¬ Fault`,
      `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` against `AfterNotifyDispatchState`
-     (matching `#2613`'s exact addresses `startOff`, `endOff`, `headAddr`, `tailAddr`,
-     `rankPrefixAddr`, `RingChannelZero`, and block expert ownership `ownsExpert` / `endOffset`),
-     and cross-rank `HB` visibility (`repairedK23_cross_rank_hb`).
+     (using the verbatim `#2613` `ParametricRing.lean:352–374` address formulas `startOff`,
+     `endOff`, `headAddr`, `tailAddr`, `rankPrefixAddr`, `RingChannelZero`, and block expert
+     ownership `ownsExpert` / `endOffset`), and cross-rank `HB` visibility
+     (`repairedK23_cross_rank_hb`).
    - Negative controls: `neg_k23_droppedExitAcquire_not_drf` (dropping only the exit acquire
-     breaks cross-rank `DRF` for every `2 ≤ numRanks`) and `neg_k23_nonSymmetric_fault`
-     (`symmetric := false` causes an S4 `Fault`, `¬ Safe`).
+     breaks cross-rank `DRF` for every `2 ≤ numRanks`, where K23's post-`DD:70` read
+     `readPrefix` is a real source read) and `neg_k23_nonSymmetric_fault` (`symmetric := false`
+     causes an S4 `Fault`, `¬ Safe`).
    - Satisfiability witness: `repairedK23_premises_satisfiable`.
 3. **Repaired K24 (`cached_notify_dispatch_main`, `DD:192–210`):**
    - `repairedK24_correct` bundles unconditional `SoundLaunch`, `DRF`, `¬ Fault`,
-     `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` against
-     `AfterNotifyCachedDispatchState` (re-zeroing `RingChannelZero` while preserving cached
-     `rank_prefix_matrix`, `recv_topk_idx`, and `recv_topk_weights` via `repairedK24_frame`),
-     and cross-rank `HB` visibility (`repairedK24_cross_rank_hb`).
+     `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` against the one-state
+     cached-values predicate `AfterNotifyCachedDispatchState` (aligned with `#2613`'s
+     `AfterNotifyCachedDispatchState` shape, using verbatim `recvTopkIdxAddr` /
+     `recvTopkWeightAddr` with `Nat.pair row j`) together with the two-state frame
+     `AfterNotifyCachedDispatchFrame` (`repairedK24_implementsAll_frame`, `repairedK24_frame`,
+     re-zeroing dirty channel control words while preserving cached `rank_prefix_matrix`,
+     `recv_topk_idx`, and `recv_topk_weights`), and cross-rank `HB` visibility
+     (`repairedK24_cross_rank_hb`).
    - Negative controls: `neg_k24_droppedExitAcquire_no_cross_rank_hb` (`¬ HB` across distinct
-     ranks) and `neg_k24_droppedExitAcquire_not_drf` (`¬ DRF` on the peer-probe variant for every
-     `2 ≤ numRanks`).
-   - Satisfiability witness: `repairedK24_premises_satisfiable`.
-4. **K25/K26 routed `send_head` writer (`DD:347–349`, `DD:616`):**
+     ranks) and `neg_k24_droppedExitAcquire_not_drf` (`¬ DRF` on `k24PeerProbeLaunch` for every
+     `2 ≤ numRanks`). Note that `neg_k24_droppedExitAcquire_not_drf` is proved on
+     `k24PeerProbeLaunch`, which appends a post-barrier peer load not present in K24 itself
+     (representing the consumer in the next kernel); without that probe harness, K24 touches
+     only own-rank cells, so within isolated K24 the barrier-exit repair matters only through
+     that consumer harness — in contrast to K23's `neg_k23_droppedExitAcquire_not_drf`, whose
+     post-`DD:70` read (`readPrefix`) is a real source read.
+   - Satisfiability witness: `repairedK24_premises_satisfiable` (starting from dirty non-zero
+     channel control words `42` and discharging `AfterNotifyCachedDispatchState`).
+4. **K25/K26 `send_head` writer (`DD:347–349`, `DD:616`, `DD:841`):**
    - `k25SendHeadPass_spec` and `k25SendHeadPass_postDispatch` prove by induction on token index
-     `t` the exact one-channel identity `tail = pos R s d t`, showing that K25/K26 writes
-     `(pos R s d t : Int)` on routed `(s, t, d)` and leaves negative entries untouched on unrouted
-     `(s, t, d)` (`PostDispatchSendHead R`).
+     `t` the exact one-channel identity `tail = pos R s d t`, modelling EVERY `(s, t, d)` store
+     of `T.if_then_else(is_token_in_rank[...], cached_channel_tail_idx, -1)` — writing
+     `(pos R s d t : Int)` on routed tokens and `(-1 : Int)` on unrouted tokens
+     (`PostDispatchSendHead R`, with no negative-init premise).
    - `k25SendHead_correct` packages this as a full S4 bundle (`SoundLaunch`, `DRF`, `¬ Fault`,
      `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` against
-     `PostDispatchSendHeadState` + `k25SendHead_frame` preserving all non-`send_head` cells).
-   - Satisfiability witness: `k25SendHead_premises_satisfiable`.
+     `PostDispatchSendHeadState` + `k25SendHead_frame` preserving all non-`send_head` cells)
+     from ANY initial state `σ₀` with `σ₀.numRanks = numRanks` (no `InitSendHeadNeg` premise;
+     matches `torch.empty` at `DD:841`).
+   - Satisfiability witness: `k25SendHead_premises_satisfiable` (starting from garbage `999` in
+     every `send_head` cell).
 
 ### Fixed in This Model & Source-Link Disclosure (`#2599`, `#2610`)
 
@@ -260,13 +285,18 @@ routed `send_head` write pass (`DD:347–349`, `DD:616`):
   - Intra-CTA thread coordination (`T.sync_blocks`, warp-level prefix scan) is abstracted into
     one sequential `notifyAgent r` per rank; K25/K26's payload/ring transfer is factored into
     `DispatchContract.lean` / `#2613`, while `k25SendHeadLaunch` isolates the `send_head` writes
-    that discharge `#2607`'s routed-entry requirement.
-  - Because `#2613` is not yet merged on `main`, `NotifyRepairContract.lean` defines standalone
-    matching predicates (`RingChannelZero`, `AfterNotifyDispatchState`,
-    `AfterNotifyCachedDispatchState`) with identical address formulas and mathematical content.
+    that discharge `#2607`'s `AfterNotify` requirement.
+  - **PR `#2613` merge status:** PR `#2613` (`ParametricRing.lean`,
+    `ParametricDispatchContract.lean`, `CachedDispatchContract.lean`) is still pending merge on
+    `main`. `NotifyRepairContract.lean` aligns every address formula (`startOff`, `endOff`,
+    `headAddr`, `tailAddr`, `rankPrefixAddr`, `recvTopkIdxAddr`, `recvTopkWeightAddr`) and the
+    one-state `AfterNotifyDispatchState` / `AfterNotifyCachedDispatchState` predicates with
+    `#2613`, so the 2.3 direct import and premise drop against `#2613` waits on `#2613` landing
+    (while the 2.4 `#2607` premise drop is already directly proved in
+    `NotifyCombineContract.k25_then_repairedK27_parametricCombine_correct`).
 - **No proved link to pinned source / `#2610`:** There is no machine-checked translation or
   front-end admission proof linking the hand-written Lean models in `NotifyRepairContract.lean`
-  to the pinned TileScale Python/CUDA source (`9ba8a605` or a patched variant); front-end
-  admission (`#1606` / `#2610`) remains outside this module. Every public theorem in
-  `NotifyRepairContract.lean` is checked in `Client.lean` with `#axiomsClean` and
+  to the pinned TileScale Python/CUDA source (`9ba8a605` or the `notify-barrier-acquire.patch`
+  variant); front-end admission (`#1606` / `#2610`) remains outside this module. Every public
+  theorem in `NotifyRepairContract.lean` is checked in `Client.lean` with `#axiomsClean` and
   `#print_trust_assumptions: none`.

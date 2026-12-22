@@ -14,12 +14,15 @@ import Mathlib.Tactic.FinCases
 
 Fully symbolic S4 contract (parametric in `numRanks`, `numTokens`, and arbitrary routing
 `R : MoERouting numRanks numTokens`) for repaired K27 (`cached_notify_combine_main`,
-`DC:25–71`) composed with the K25/K26 routed `send_head` writer (`DD:347–349`, `DD:616`,
-proved in `bench/tilelang/deepep_v1/NotifyRepairContract.lean`):
+`DC:25–71`, patched by `notify-combine-barrier-acquire.patch`) composed with the K25/K26
+`send_head` writer (`DD:347–349`, `DD:616`, `DD:841`, proved in
+`bench/tilelang/deepep_v1/NotifyRepairContract.lean`):
 
 1. **Exact `#2607` `AfterNotify` interface:** defines `k27Sentinel := 2 ^ 25` (`DC:51`),
    `k27SendHead R s t d`, `CombineNotifyView`, `AfterNotifyCombine`, and S4 memory
-   predicate `AfterNotifyCombineState` (with projection `AfterNotifyCombineState.toView`).
+   predicate `AfterNotifyCombineState` (with projection `AfterNotifyCombineState.toView`),
+   and bridges directly to `#2607`'s merged `Parametric.AfterNotify` and
+   `Parametric.parametricCombine_correct`.
 2. **Symbolic backward-scan theorem (`DC:51–69`):** proves that for ANY `R : MoERouting n T`
    and ANY `send_head` table satisfying `PostDispatchSendHead R` (from K25/K26), K27's
    backward scan from `last_head := 2 ^ 25` produces `fun s t d => k27SendHead R s t d`.
@@ -28,24 +31,45 @@ proved in `bench/tilelang/deepep_v1/NotifyRepairContract.lean`):
    (`DC:51–69`), and synchronizes via repaired `T.barrier_blocks` (`DC:39` with exit mode
    `.atomic .sys .acquire`). Proves `repairedK27_correct` (`SoundLaunch`, `DRF`, `¬ Fault`,
    `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` against `AfterNotifyCombineState`
-   and `AfterNotifyCombine`, plus `repairedK27_cross_rank_hb`).
-4. **Combined K25/K26 → Repaired K27 discharge (`k25_then_repairedK27_discharges_afterNotify`):**
-   composes `k25SendHeadLaunch` (from initial `-1` `send_head`) with `repairedK27Launch`
-   to discharge `AfterNotifyCombine` unconditionally with NO `PostDispatchSendHead` premise left.
+   and `AfterNotifyCombine`, plus `repairedK27_cross_rank_hb`). Note that
+   `repairedBarrierBlocksLower` in `NotifyRepairContract.lean` is defined as a standalone
+   lowering theorem, while `repairedK27Launch` emits hand-written bump and wait events
+   directly rather than invoking `repairedBarrierBlocksLower`.
+4. **Combined K25/K26 → Repaired K27 discharge (`k25_then_repairedK27_discharges_afterNotify`
+   and `k25_then_repairedK27_parametricCombine_correct`):** composes `k25SendHeadLaunch`
+   (which explicitly stores `pos R s d t` on routed tokens and `-1` on unrouted tokens) with
+   `repairedK27Launch` from ANY initial state `σ₀` with `σ₀.numRanks = numRanks` (NO
+   `PostDispatchSendHead` premise and NO `InitSendHeadNeg` premise; matches `torch.empty` at
+   `DD:841`) to discharge `AfterNotifyCombine` and `#2607`'s `Parametric.AfterNotify`
+   unconditionally.
 5. **Three single-change negative controls:**
    - `neg_k27_droppedExitAcquire_no_cross_rank_hb` & `neg_k27_droppedExitAcquire_not_drf`:
      dropping `T.barrier_blocks` exit acquire to `.plain` loses cross-rank `HB` and breaks
-     cross-rank `DRF` (`¬ DRF`) on post-barrier peer observation;
-   - `neg_k27_without_k25_fails_afterNotify`: omitting K25/K26 routed `send_head` writes
+     cross-rank `DRF` (`¬ DRF`) on `k27PeerProbeLaunch`. Note that
+     `neg_k27_droppedExitAcquire_not_drf` is proved on `k27PeerProbeLaunch`, which appends a
+     post-barrier peer load not present in K27 itself (representing the consumer in the next
+     kernel); without that probe harness, K27 touches only own-rank cells, so within isolated
+     K27 the barrier-exit repair matters only through that consumer harness (in contrast to
+     K23's `neg_k23_droppedExitAcquire_not_drf`, whose post-`DD:70` read `readPrefix` is a
+     real source read).
+   - `neg_k27_without_k25_fails_afterNotify`: omitting K25/K26 `send_head` writes
      (starting K27 from all-`-1` `send_head`) fails `k27SendHead` on every routed token,
-     formally proving that repaired K27 alone cannot discharge `AfterNotify`;
+     formally showing that repaired K27 alone cannot discharge `AfterNotify`;
    - `neg_k27_droppedBackwardScan_fails_afterNotify`: dropping the backward scan
      (`runBackwardScan := false`) fails `k27SendHead` on unrouted tokens.
 
-## Fixed in this model
+## Fixed in this model & modelling deviations from pinned source
 - **Single-channel geometry (`num_sms = 2`):** one channel (`channel = 0`), with one CTA
   per rank (`notifyAgent r := .cta ⟨r.val, [0]⟩`, `gridRank _ := 1`) for K27 and per-peer
   warp groups (`sendHeadGroup s d`) for K25/K26 `send_head`.
+- **Backward-scan CTA placement deviation (`DC:34–69`):** in pinned `combine.py` (`DC:34–69`),
+  only CTA `bx == 0` clears `channel_head_idx`/`channel_tail_idx` and executes
+  `T.barrier_blocks` (`DC:39`), while the backward scan (`DC:51–69`) runs in CTAs
+  `bx = 1..num_channels` which never wait on `DC:39`. In `k27Next`, the backward scan is
+  moved into `notifyAgent r` (CTA 0) and placed **before** `DC:39`, so the barrier orders
+  the scan's `send_head` writes (which the source does not do).
+- **`DC:56` `nc=True` load modelling (W1):** `DC:56` `T.ld(send_head[token_idx, rank_id], current_head, nc=True)`
+  is modelled as a `.plain` load (W1).
 - **Singleton S4 event steps:** every transition emits one S4 event (`t = []`) on
   `idleSegment a`, with `reach := .global` and zero asynchronous `Transfer`s (zero
   `CountingEdge`s; cross-rank barrier ordering uses `RoundEdge` exclusively).
@@ -55,16 +79,22 @@ proved in `bench/tilelang/deepep_v1/NotifyRepairContract.lean`):
 - **Unbounded integer/natural cell carriers:** `Nat` cells hold zeroed `channel_head_idx`
   and `channel_tail_idx`; `Int` cells hold `send_head` entries.
 
-## No proved link to pinned source / `#2610`
+## Repaired source patch & no proved link to pinned source / `#2610`
+- Explicit unified diff against pinned `9ba8a605`:
+  `bench/tilelang/deepep_v1_combine/notify-combine-barrier-acquire.patch`
+  (SHA-256 `de9af494b1dee71e0e11e6c257fc3fa443d7bd38689cf2633f07c210b86014ca`;
+  patched `intranode/combine.py` SHA-256
+  `53431e616b5a1afb48890b16d94600d16870bf4496770eb5d80c62bf87a9dd15`),
+  verified by `bench/tilelang/deepep_v1_combine/check_sources.py`.
 - TileScale front-end admission (`#1606`) is owner-deferred, and there is **no proved
   translation link (`#2610`)** from the pinned Python source
   `tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084`
   (`examples/distributed/deepseek_deepep/intranode/combine.py`, `DC:25–71`, and
-  `intranode/dispatch.py`, `DD:347–349`, `DD:616`) to the hand-written Lean launches in
-  this file.
+  `intranode/dispatch.py`, `DD:347–349`, `DD:616`, `DD:841`, or the patched variants) to the
+  hand-written Lean launches in this file.
 - Unrepaired K27 at `9ba8a605` remains a stated boundary under E-TS19; the positive
   theorems in this module apply to the **repaired** variant with an explicit system-scope
-  acquire on `T.barrier_blocks` exit. -/
+  acquire after `T.barrier_blocks` exit. -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1Combine.NotifyCombineContract
 
@@ -251,13 +281,14 @@ theorem k27BackwardScan_correct {n T : Nat} (R : MoERouting n T)
   exact k27BackwardScanAux_go_spec R s d T (Nat.le_refl T) (fun t' => sh₀ s t' d)
     (fun t' _ => hpost s t' d) (fun t' hge => absurd hge (by omega)) t
 
-/-- Pure end-to-end composition: K25/K26 `k25SendHeadPass` from all-`-1` `send_head`,
-followed by K27 `k27BackwardScan`, produces `k27SendHead R` with no `PostDispatchSendHead` premise! -/
+/-- Pure end-to-end composition: K25/K26 `k25SendHeadPass` from ANY initial `send_head` table
+`sh₀` (no negative-init premise), followed by K27 `k27BackwardScan`, produces `k27SendHead R`
+with no `PostDispatchSendHead` premise! -/
 theorem k25_then_k27_pure_exact {n T : Nat} (R : MoERouting n T)
-    (sh₀ : Fin n → Fin T → Fin n → Int) (hneg : ∀ s t d, sh₀ s t d < 0) :
+    (sh₀ : Fin n → Fin T → Fin n → Int) :
     k27BackwardScan (fun s t d => (k25SendHeadPass R s d (fun t' => sh₀ s t' d) T).2 t) =
       fun s t d => k27SendHead R s t d :=
-  k27BackwardScan_correct R _ (k25SendHeadPass_postDispatch R sh₀ hneg).2
+  k27BackwardScan_correct R _ (k25SendHeadPass_postDispatch R sh₀).2
 
 /-! ## 2. Repaired K27 S4 Launch (`cached_notify_combine_main`, `DC:25–71`) -/
 
@@ -2387,17 +2418,17 @@ theorem repairedK27_correct (numRanks numTokens : Nat) (R : MoERouting numRanks 
    repairedK27_completes numRanks numTokens σ,
    repairedK27_implementsAll numRanks numTokens R σ hpost⟩
 
-/-! ## 3. Combined K25/K26 + Repaired K27 `AfterNotify` Discharge (No `PostDispatchSendHead` Premise!) -/
+/-! ## 3. Combined K25/K26 + Repaired K27 `AfterNotify` Discharge (No `PostDispatchSendHead` or `InitSendHeadNeg` Premise!) -/
 
 /-- **Combined K25/K26 → Repaired K27 `AfterNotify` Discharge:** starting from ANY initial
-state `σ₀` with `σ₀.numRanks = numRanks` and negative initial `send_head` (`InitSendHeadNeg`,
-e.g. `-1`; NO `PostDispatchSendHead` premise!), EVERY complete run of `k25SendHeadLaunch`
-followed by EVERY complete run of `repairedK27Launch` is `SoundLaunch`, `DRF`, `¬ Fault`,
-`CanCompleteFromEveryPrefix`, `Completes`, and unconditionally ends in
+state `σ₀` with `σ₀.numRanks = numRanks` (NO `PostDispatchSendHead` premise and NO
+`InitSendHeadNeg` premise; matches `torch.empty` at `DD:841`!), EVERY complete run of
+`k25SendHeadLaunch` followed by EVERY complete run of `repairedK27Launch` is `SoundLaunch`,
+`DRF`, `¬ Fault`, `CanCompleteFromEveryPrefix`, `Completes`, and unconditionally ends in
 `AfterNotifyCombineState` and `AfterNotifyCombine R`! -/
 theorem k25_then_repairedK27_discharges_afterNotify (numRanks numTokens : Nat)
     (R : MoERouting numRanks numTokens) (σ₀ : DistState)
-    (hnum : σ₀.numRanks = numRanks) (hneg : InitSendHeadNeg numRanks numTokens σ₀) :
+    (hnum : σ₀.numRanks = numRanks) :
     SoundLaunch (k25SendHeadLaunch numRanks numTokens R) ∧
     SoundLaunch (repairedK27Launch numRanks numTokens repairedK27Variant) ∧
     Completes (k25SendHeadLaunch numRanks numTokens R) σ₀ ∧
@@ -2414,16 +2445,16 @@ theorem k25_then_repairedK27_discharges_afterNotify (numRanks numTokens : Nat)
     k25SendHead_completes numRanks numTokens R σ₀, ?_⟩
   intro sched₁ f₁ run₁ hcomp₁
   have hpost₁ : PostDispatchSendHeadState numRanks numTokens R f₁.mem :=
-    ((k25SendHead_implementsAll numRanks numTokens R σ₀ hnum hneg).2 sched₁ f₁ run₁ hcomp₁).1
+    ((k25SendHead_implementsAll numRanks numTokens R σ₀ hnum).2 sched₁ f₁ run₁ hcomp₁).1
   exact ⟨repairedK27_completes numRanks numTokens f₁.mem,
     repairedK27_implementsAll numRanks numTokens R f₁.mem hpost₁⟩
 
-/-- Existential end-to-end witness: from any `σ₀` with `σ₀.numRanks = numRanks` and
-`InitSendHeadNeg`, there exist completing, race-free runs of K25/K26 `send_head` and
+/-- Existential end-to-end witness: from ANY `σ₀` with `σ₀.numRanks = numRanks` (no
+`InitSendHeadNeg` premise), there exist completing, race-free runs of K25/K26 `send_head` and
 repaired K27 whose final state satisfies `AfterNotifyCombineState` and `AfterNotifyCombine R`. -/
 theorem k25_then_repairedK27_completes_to_afterNotify (numRanks numTokens : Nat)
     (R : MoERouting numRanks numTokens) (σ₀ : DistState)
-    (hnum : σ₀.numRanks = numRanks) (hneg : InitSendHeadNeg numRanks numTokens σ₀) :
+    (hnum : σ₀.numRanks = numRanks) :
     ∃ sched₁ f₁ sched₂ f₂,
       Run (k25SendHeadLaunch numRanks numTokens R)
         ((k25SendHeadLaunch numRanks numTokens R).initial σ₀) sched₁ f₁ ∧
@@ -2433,7 +2464,7 @@ theorem k25_then_repairedK27_completes_to_afterNotify (numRanks numTokens : Nat)
       Complete f₂ ∧ ¬ DataRace (repairedK27Launch numRanks numTokens repairedK27Variant) f₂.history ∧
       AfterNotifyCombineState numRanks numTokens R f₂.mem ∧
       AfterNotifyCombine R (combineNotifyViewOfState numRanks numTokens f₂.mem) := by
-  have hmain := k25_then_repairedK27_discharges_afterNotify numRanks numTokens R σ₀ hnum hneg
+  have hmain := k25_then_repairedK27_discharges_afterNotify numRanks numTokens R σ₀ hnum
   obtain ⟨sched₁, f₁, run₁, hcomp₁, hdrf₁⟩ := hmain.2.2.1
   obtain ⟨hcomp₂_ex, himpl₂⟩ := hmain.2.2.2 sched₁ f₁ run₁ hcomp₁
   obtain ⟨sched₂, f₂, run₂, hcomp₂, hdrf₂⟩ := hcomp₂_ex
@@ -2907,10 +2938,11 @@ theorem neg_k27_droppedBackwardScan_fails_afterNotify (numRanks numTokens : Nat)
 /-! ## 5. Premise Satisfiability Witnesses & Concrete Examples -/
 
 /-- Premise satisfiability witness for `k25_then_repairedK27_discharges_afterNotify`
-(and `repairedK27_correct`), instantiating both stages on the 2-rank, 2-token `sampleRouting`. -/
+(and `repairedK27_correct`), instantiating both stages on the 2-rank, 2-token `sampleRouting`
+from uninitialized garbage (`999`) `send_head` memory (`DD:841`). -/
 theorem k25_then_repairedK27_premises_satisfiable :
     ∃ (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens) (σ₀ : DistState),
-      σ₀.numRanks = numRanks ∧ InitSendHeadNeg numRanks numTokens σ₀ ∧
+      σ₀.numRanks = numRanks ∧
       ∃ sched₁ f₁ sched₂ f₂,
         Run (k25SendHeadLaunch numRanks numTokens R)
           ((k25SendHeadLaunch numRanks numTokens R).initial σ₀) sched₁ f₁ ∧
@@ -2922,12 +2954,12 @@ theorem k25_then_repairedK27_premises_satisfiable :
         AfterNotifyCombine R (combineNotifyViewOfState numRanks numTokens f₂.mem) := by
   obtain ⟨sched₁, f₁, sched₂, f₂, r₁, hc₁, -, r₂, hc₂, -, hst, hv⟩ :=
     k25_then_repairedK27_completes_to_afterNotify 2 2 sampleRouting
-      (mkNegSendHeadState 2) rfl (mkNegSendHeadState_initNeg 2 2)
-  exact ⟨2, 2, sampleRouting, mkNegSendHeadState 2, rfl, mkNegSendHeadState_initNeg 2 2,
+      (mkGarbageSendHeadState 2) rfl
+  exact ⟨2, 2, sampleRouting, mkGarbageSendHeadState 2, rfl,
     sched₁, f₁, sched₂, f₂, r₁, hc₁, r₂, hc₂, hst, hv⟩
 
 /-- Premise satisfiability witness for `repairedK27_correct` (showing `PostDispatchSendHeadState`
-is directly inhabited by the post-state of `k25SendHeadLaunch`). -/
+is directly inhabited by the post-state of `k25SendHeadLaunch` from garbage `999` `send_head`). -/
 theorem repairedK27_premises_satisfiable :
     ∃ (numRanks numTokens : Nat) (R : MoERouting numRanks numTokens) (σ : DistState),
       PostDispatchSendHeadState numRanks numTokens R σ ∧
@@ -2935,19 +2967,18 @@ theorem repairedK27_premises_satisfiable :
         (fun f => AfterNotifyCombineState numRanks numTokens R f.mem ∧
           AfterNotifyCombine R (combineNotifyViewOfState numRanks numTokens f.mem)) := by
   obtain ⟨sched₁, f₁, r₁, hc₁, -⟩ :=
-    k25SendHead_completes 2 2 sampleRouting (mkNegSendHeadState 2)
+    k25SendHead_completes 2 2 sampleRouting (mkGarbageSendHeadState 2)
   have hpost : PostDispatchSendHeadState 2 2 sampleRouting f₁.mem :=
-    ((k25SendHead_implementsAll 2 2 sampleRouting (mkNegSendHeadState 2) rfl
-      (mkNegSendHeadState_initNeg 2 2)).2 sched₁ f₁ r₁ hc₁).1
+    ((k25SendHead_implementsAll 2 2 sampleRouting (mkGarbageSendHeadState 2) rfl).2 sched₁ f₁ r₁ hc₁).1
   exact ⟨2, 2, sampleRouting, f₁.mem, hpost,
     repairedK27_implementsAll 2 2 sampleRouting f₁.mem hpost⟩
 
 /-- Concrete instantiation example of the combined K25/K26 → repaired K27 `AfterNotify`
-discharge on `sampleRouting`. -/
+discharge on `sampleRouting` starting from uninitialized garbage (`999`) `send_head`. -/
 example :
     ∃ sched₁ f₁ sched₂ f₂,
       Run (k25SendHeadLaunch 2 2 sampleRouting)
-        ((k25SendHeadLaunch 2 2 sampleRouting).initial (mkNegSendHeadState 2)) sched₁ f₁ ∧
+        ((k25SendHeadLaunch 2 2 sampleRouting).initial (mkGarbageSendHeadState 2)) sched₁ f₁ ∧
       Complete f₁ ∧ ¬ DataRace (k25SendHeadLaunch 2 2 sampleRouting) f₁.history ∧
       Run (repairedK27Launch 2 2 repairedK27Variant)
         ((repairedK27Launch 2 2 repairedK27Variant).initial f₁.mem) sched₂ f₂ ∧
@@ -2955,7 +2986,7 @@ example :
       AfterNotifyCombineState 2 2 sampleRouting f₂.mem ∧
       AfterNotifyCombine sampleRouting (combineNotifyViewOfState 2 2 f₂.mem) :=
   k25_then_repairedK27_completes_to_afterNotify 2 2 sampleRouting
-    (mkNegSendHeadState 2) rfl (mkNegSendHeadState_initNeg 2 2)
+    (mkGarbageSendHeadState 2) rfl
 
 /-! ## 6. Direct `AfterNotify` Discharge for `#2607` (`Parametric.parametricCombine_correct`) -/
 
@@ -2992,14 +3023,15 @@ theorem afterNotifyCombine_to_parametric {n T cap : Nat} {ι : Type}
     exact k27SendHead_eq_parametric R s t d
 
 /-- **Direct premise-dropped corollary for `#2607` (`Parametric.parametricCombine_correct`):**
-given any completed run of `k25SendHeadLaunch` (from initial `-1` `send_head`) followed by any
-completed run of `repairedK27Launch` (with exit acquire enabled), and any `Parametric.State` `st0`
-whose `head`/`tail`/`sendHead` fields read from the K27 final S4 state `f₂.mem`, the
+given any completed run of `k25SendHeadLaunch` (from ANY initial state `σ₀` with
+`σ₀.numRanks = n`; no `InitSendHeadNeg` premise) followed by any completed run of
+`repairedK27Launch` (with exit acquire enabled), and any `Parametric.State` `st0` whose
+`head`/`tail`/`sendHead` fields read from the K27 final S4 state `f₂.mem`, the
 `Parametric.AfterNotify R st0` premise is discharged unconditionally and dropped from
 `Parametric.parametricCombine_correct`. -/
 theorem k25_then_repairedK27_parametricCombine_correct
     {n T : Nat} (R : MoERouting n T) (cap : Nat) (hcap : 0 < cap) {ι : Type}
-    (σ₀ : DistState) (hn : σ₀.numRanks = n) (hinit : InitSendHeadNeg n T σ₀)
+    (σ₀ : DistState) (hn : σ₀.numRanks = n)
     {sched₁ sched₂ : Schedule} {f₁ : Config K25SendHeadPC} {f₂ : Config K27PC}
     (hrun₁ : Run (k25SendHeadLaunch n T R) ((k25SendHeadLaunch n T R).initial σ₀) sched₁ f₁)
     (hdone₁ : Complete f₁)
@@ -3024,7 +3056,7 @@ theorem k25_then_repairedK27_parametricCombine_correct
       ∀ s d, st.tail (s, d) = Parametric.count R s d) ∧
     (∀ st, Parametric.Reachable R cap hcap off st0 st →
       ∃ st', Parametric.Reachable R cap hcap off st st' ∧ Parametric.Complete st') := by
-  have hdis := (k25_then_repairedK27_discharges_afterNotify n T R σ₀ hn hinit).2.2.2
+  have hdis := (k25_then_repairedK27_discharges_afterNotify n T R σ₀ hn).2.2.2
     sched₁ f₁ hrun₁ hdone₁
   have hview : AfterNotifyCombine R (combineNotifyViewOfState n T f₂.mem) :=
     (hdis.2.2 sched₂ f₂ hrun₂ hdone₂).2
