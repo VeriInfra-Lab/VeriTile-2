@@ -436,6 +436,10 @@ private def summarizeCallWrite (w : WriteSummary) (callee : Name) (args : List A
         w.recordLocalWrite callee dstOpt
       else
         w.recordPeerWrite callee dstOpt
+  -- T.get_block / T.get_warp(src, dst, size, src_pe=-1, ...) (comm.py:31-66 at 71e71457):
+  -- reads from src (possibly remote src_pe) and writes to local dst.
+  | `T.get_block | `T.get_warp =>
+      w.recordLocalWrite callee (paramArg? args `dst 1)
   -- T.multimem_st(src, dst) / T.multimem_red(src, dst, ...) / T.multimem_tma_store(src, dst, ...)
   | `T.multimem_st | `T.multimem_red | `T.multimem_tma_store =>
       w.recordPeerWrite callee (paramArg? args `dst 1)
