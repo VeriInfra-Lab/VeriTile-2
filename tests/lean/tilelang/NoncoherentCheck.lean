@@ -735,6 +735,111 @@ example : peerLoad.accepted = true ∧ peerLoadNc.accepted = false ∧
       [⟨`main, some `Y, true, false, .peerWrittenBuffer `T.copy⟩] := by
   decide +kernel
 
+-- #2595 (sub-step 2.1): T.get_block / T.get_warp write to local `dst` (`comm.py:31-66`);
+-- T.atom_add writes locally in both statement and expression contexts (`comm.py:122`).
+-- Local `nc=True` on the written buffer is accepted; remote `nc=True` (`src_pe=0`) is rejected.
+private def getBlockLocalNc : Program := tilescale {
+  def get_block_local(): {
+    @T.prim_func def main(
+      X: T.Tensor((1,), "int32"), Y: T.Tensor((1,), "int32")
+    ): {
+      with T.Kernel(1, threads=32) as bx: {
+        T.get_block(T.address_of(X[0]), T.address_of(Y[0]), 1, src_pe=1);
+        T.ld(Y[0], X[0], nc=True)
+      }
+    };
+    return main
+  }
+}
+
+private def getBlockRemoteNc : Program := tilescale {
+  def get_block_remote(): {
+    @T.prim_func def main(
+      X: T.Tensor((1,), "int32"), Y: T.Tensor((1,), "int32")
+    ): {
+      with T.Kernel(1, threads=32) as bx: {
+        T.get_block(T.address_of(X[0]), T.address_of(Y[0]), 1, src_pe=1);
+        T.ld(Y[0], X[0], nc=True, src_pe=0)
+      }
+    };
+    return main
+  }
+}
+
+private def getWarpLocalNc : Program := tilescale {
+  def get_warp_local(): {
+    @T.prim_func def main(
+      X: T.Tensor((1,), "int32"), Y: T.Tensor((1,), "int32")
+    ): {
+      with T.Kernel(1, threads=32) as bx: {
+        T.get_warp(src=T.address_of(X[0]), dst=T.address_of(Y[0]), size=1, src_pe=1);
+        T.ld(Y[0], X[0], nc=True)
+      }
+    };
+    return main
+  }
+}
+
+private def getWarpRemoteNc : Program := tilescale {
+  def get_warp_remote(): {
+    @T.prim_func def main(
+      X: T.Tensor((1,), "int32"), Y: T.Tensor((1,), "int32")
+    ): {
+      with T.Kernel(1, threads=32) as bx: {
+        T.get_warp(src=T.address_of(X[0]), dst=T.address_of(Y[0]), size=1, src_pe=1);
+        T.ld(Y[0], X[0], nc=True, src_pe=0)
+      }
+    };
+    return main
+  }
+}
+
+private def quotedAtomAddExprLocalNc : Program := tilescale {
+  def atom_add_expr_local(): {
+    @T.prim_func def main(
+      data: T.Tensor((1,), "int32"), out: T.Tensor((1,), "int32")
+    ): {
+      with T.Kernel(1, threads=32) as bx: {
+        old = T.atom_add(data[0], 1, scope="sys", sem="acq_rel");
+        T.ld(data[0], out[0], nc=True)
+      }
+    };
+    return main
+  }
+}
+
+private def quotedAtomAddExprRemoteNc : Program := tilescale {
+  def atom_add_expr_remote(): {
+    @T.prim_func def main(
+      data: T.Tensor((1,), "int32"), out: T.Tensor((1,), "int32")
+    ): {
+      with T.Kernel(1, threads=32) as bx: {
+        old = T.atom_add(data[0], 1, scope="sys", sem="acq_rel");
+        T.ld(data[0], out[0], nc=True, src_pe=0)
+      }
+    };
+    return main
+  }
+}
+
+theorem getAndQuotedAtomAdd_checked :
+    getBlockLocalNc.accepted = true ∧
+    getBlockLocalNc.noncoherentViolations = [] ∧
+    getBlockRemoteNc.accepted = false ∧
+    getBlockRemoteNc.noncoherentViolations =
+      [⟨`main, some `Y, true, true, .remoteReadOfLocalWrite `T.get_block⟩] ∧
+    getWarpLocalNc.accepted = true ∧
+    getWarpLocalNc.noncoherentViolations = [] ∧
+    getWarpRemoteNc.accepted = false ∧
+    getWarpRemoteNc.noncoherentViolations =
+      [⟨`main, some `Y, true, true, .remoteReadOfLocalWrite `T.get_warp⟩] ∧
+    quotedAtomAddExprLocalNc.accepted = true ∧
+    quotedAtomAddExprLocalNc.noncoherentViolations = [] ∧
+    quotedAtomAddExprRemoteNc.accepted = false ∧
+    quotedAtomAddExprRemoteNc.noncoherentViolations =
+      [⟨`main, some `data, true, true, .remoteReadOfLocalWrite `T.atom_add⟩] := by
+  decide +kernel
+
 /-- An already-admitted `.tileScale` program remains admitted with `Program.accepted = true`
 under option (a) and the #1606 extension. -/
 private def admittedTileScaleBaseline : Program := tilescale {
@@ -797,6 +902,7 @@ theorem tileLang_unaffected (p : Program) (h : p.mode = .tileLang) :
 #axiomsClean dynamicNc_rejected
 #axiomsClean extraControls_rejected
 #axiomsClean macroAndBaseline_checked
+#axiomsClean getAndQuotedAtomAdd_checked
 #axiomsClean tileLang_unaffected
 
 #print_trust_assumptions noncoherentLoadsAccepted_tileLang
