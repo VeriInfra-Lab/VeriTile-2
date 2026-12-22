@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard the two-pin TileScale limit across the repository (#2602).
+"""Guard the two-pin TileScale limit across the repository (DL-87, #2602).
 
 Enforces the #2602 tier-A decision (Option C): the repository retains exactly
 two pinned `tile-ai/tilescale` commits (`71e71457` for the 0.0.2 API /
@@ -7,14 +7,22 @@ examples / D1-D6 ports and `9ba8a605` for the DeepEP v1 intranode port) and
 fails if a third TileScale pin appears anywhere across:
 1. `scripts/gpurun/env.py` (`PINS` entries for TileScale environments);
 2. `documents/dist/VersionTable.md` (TileScale main-table rows, GPU environment
-   rows, and the `#2602` declared-limit section);
+   rows, and the `DL-87` / `#2602` declared-limit section);
 3. `scripts/census/targets.tsv` (every `TileScale` row, allowing only the two
-   approved pins plus the single documented excluded census-only DeepEP v2
-   comparison commit `c0f80cc5`);
+   approved pins plus the single documented excluded comparison commit
+   `c0f80cc5`);
 4. `experiments/interp_gpu/batches/*/batch.json` (`requires.env` entries for
    TileScale environments);
-5. Every tracked text file containing `tile-ai/tilescale/(blob|tree|commit)/<hex>`
-   or `tile-ai/tilescale@<hex>` references.
+5. Every tracked text file containing TileScale commit references matching
+   `(?:tile-ai/)?tilescale(?:\\.git)?(?:/(?:blob|tree|commit)/|@)<hex>`
+   (including bare `tilescale@<hex>` and pip/requirements
+   `tile-ai/tilescale.git@<sha>`), allowing the excluded comparison prefix
+   `c0f80cc5` only on the documented DeepEP v2 census/inventory lines that
+   already carry it.
+
+Scope note: a bare SHA appearing in plain prose next to the word "TileScale"
+(without a `tilescale@`, `tilescale.git@`, or URL path form) is not matched by
+the regex check in step 5.
 """
 import ast
 import json
@@ -33,9 +41,14 @@ ALLOWED_TILESCALE_ENVS = {
     "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
     "tilescale-deepep": "9ba8a605d347f600a95d0275e2639cb00122c084",
 }
-# Documented census-only comparison outside the selected target (targets.tsv rows 30-31).
+# Documented excluded DeepEP v2 comparison commit (neither a proof pin nor a GPU pin).
 EXCLUDED_CENSUS_ONLY_PINS = {
     "c0f80cc5a5e386ae77075af9574701d3e0a99b00",
+}
+# Files whose DeepEP v2 comparison lines may carry the excluded c0f80cc5 prefix.
+EXCLUDED_COMPARISON_REF_FILES = {
+    Path("documents/census/MinimalSyntax.md"),
+    Path("documents/dist/DeepEPInventory.md"),
 }
 
 VERSION_TABLE = Path("documents/dist/VersionTable.md")
@@ -44,7 +57,8 @@ TARGETS_TSV = Path("scripts/census/targets.tsv")
 BATCHES_DIR = Path("experiments/interp_gpu/batches")
 
 TILESCALE_REF_RE = re.compile(
-    r"tile-ai/tilescale(?:/(?:blob|tree|commit)/|@)([0-9a-fA-F]{7,40})\b"
+    r"(?:tile-ai/)?tilescale(?:\.git)?(?:/(?:blob|tree|commit)/|@)([0-9a-fA-F]{7,40})\b",
+    re.IGNORECASE,
 )
 GIT_PIN_RE = re.compile(r"\bgit([0-9a-fA-F]{7,40})\b")
 FULL_HEX_RE = re.compile(r"\b([0-9a-fA-F]{40})\b")
@@ -63,6 +77,14 @@ def resolve_allowed_pin(prefix):
         return None
     matches = [sha for sha in ALLOWED_TILESCALE_PINS if sha.startswith(low)]
     return matches[0] if len(matches) == 1 else None
+
+
+def is_excluded_comparison_pin(prefix):
+    """Return True iff prefix matches a documented excluded comparison commit."""
+    low = prefix.lower()
+    if len(low) < 7:
+        return False
+    return any(sha.startswith(low) for sha in EXCLUDED_CENSUS_ONLY_PINS)
 
 
 def extract_gpurun_pins(source_text):
@@ -205,7 +227,7 @@ def check_version_table(root, errors):
             )
         else:
             row_blob = " ".join(" ".join(r) for r in limit_rows)
-            for token in ("71e71457", "9ba8a605", "DeepEP", "tilescale-deepep", "check_tilescale_pins.py"):
+            for token in ("DL-87", "71e71457", "9ba8a605", "c0f80cc5", "DeepEP", "tilescale-deepep", "check_tilescale_pins.py"):
                 if token not in row_blob:
                     errors.append(
                         f"{VERSION_TABLE}: `#2602` declared-limit row missing required token {token!r}"
@@ -315,19 +337,25 @@ def check_repo_refs(root, errors):
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        if "tile-ai/tilescale" not in text:
+        if "tilescale" not in text.lower():
             continue
         for lineno, line in enumerate(text.splitlines(), 1):
             for m in TILESCALE_REF_RE.finditer(line):
                 ref_count += 1
                 sha = m.group(1)
                 resolved = resolve_allowed_pin(sha)
-                if resolved is None:
-                    errors.append(
-                        f"{rel}:{lineno}: third TileScale pin {sha!r} in `tile-ai/tilescale` reference (#2602)"
-                    )
-                else:
+                if resolved is not None:
                     seen.add(resolved)
+                elif (
+                    is_excluded_comparison_pin(sha)
+                    and rel in EXCLUDED_COMPARISON_REF_FILES
+                    and "deepep_v2" in line.lower()
+                ):
+                    continue
+                else:
+                    errors.append(
+                        f"{rel}:{lineno}: third TileScale pin {sha!r} in TileScale reference `{m.group(0)}` (#2602)"
+                    )
     return seen, ref_count
 
 
@@ -358,8 +386,8 @@ def main():
     batch_count = check_batches(ROOT, [])
     pins_short = ", ".join(p[:8] for p in ALLOWED_TILESCALE_PINS)
     print(
-        f"[ok] TileScale two-pin guard (#2602): only approved pins ({pins_short}) "
-        f"present across {ref_count} tile-ai/tilescale reference(s), {batch_count} TileScale GPU batch(es), "
+        f"[ok] TileScale two-pin guard (DL-87, #2602): only approved pins ({pins_short}) "
+        f"present across {ref_count} TileScale reference(s), {batch_count} TileScale GPU batch(es), "
         f"{GPURUN_ENV}, {VERSION_TABLE}, and {TARGETS_TSV}."
     )
     return 0

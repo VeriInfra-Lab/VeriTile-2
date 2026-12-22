@@ -75,6 +75,58 @@ class CheckTileScalePinsTests(unittest.TestCase):
                 errors,
             )
 
+    def test_third_pin_in_bare_tilescale_at_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            bare_doc = root / "documents" / "bare_ref.md"
+            bare_doc.write_text(f"| 1 | K-D | `tilescale@{THIRD_SHA[:12]}` |\n", encoding="utf-8")
+            errors = ctp.check(root)
+            self.assertTrue(
+                any(THIRD_SHA[:12] in e and "third TileScale pin" in e for e in errors),
+                errors,
+            )
+
+    def test_third_pin_in_git_at_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            req = root / "documents" / "requirements.txt"
+            req.write_text(
+                f"git+https://github.com/tile-ai/tilescale.git@{THIRD_SHA}\n",
+                encoding="utf-8",
+            )
+            errors = ctp.check(root)
+            self.assertTrue(
+                any(THIRD_SHA in e and "third TileScale pin" in e for e in errors),
+                errors,
+            )
+
+    def test_excluded_comparison_pin_rejected_outside_census_lines(self):
+        excluded_prefix = next(iter(ctp.EXCLUDED_CENSUS_ONLY_PINS))[:12]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            doc = root / "documents" / "sample_ref.md"
+            doc.write_text(
+                doc.read_text(encoding="utf-8") + f"Pin: tilescale@{excluded_prefix}\n",
+                encoding="utf-8",
+            )
+            errors = ctp.check(root)
+            self.assertTrue(
+                any(excluded_prefix in e and "third TileScale pin" in e for e in errors),
+                errors,
+            )
+
+    def test_excluded_comparison_pin_allowed_on_minimal_syntax_deepep_v2_line(self):
+        excluded_prefix = next(iter(ctp.EXCLUDED_CENSUS_ONLY_PINS))[:12]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            ms = root / "documents" / "census" / "MinimalSyntax.md"
+            ms.parent.mkdir(parents=True, exist_ok=True)
+            ms.write_text(
+                f"| 20 | K-D | `tilescale@{excluded_prefix}` | `examples/distributed/deepep_v2/kernels/combine.py` |\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(ctp.check(root), [])
+
     def test_third_pin_in_gpurun_env_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_fixture(tmp)

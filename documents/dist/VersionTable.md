@@ -76,7 +76,7 @@ pinned `tile-ai/tilescale` commits: `71e71457d40ed6e6a2dad297936bfdbff21d104b`
 
 | ID | Limitation | Class | Rows | State |
 | --- | --- | --- | --- | --- |
-| DL-06 / #2602 | Two distinct `tile-ai/tilescale` pins are retained (`71e71457` on `main` for the `0.0.2` API reference, `PrimitiveSources.md` §§5.5–5.6 rows, `#1606`/`#2595` front-end admissions, `allgather_gemm`, `gemm_reducescatter`, `allreduce`/multimem DDP, authored MoE ports D1–D6, and `env=tilescale` GPU batches; `9ba8a605` on `wt/deepep-internode` for the unmodified upstream DeepEP v1 intranode normal-mode port K22–K28 and `env=tilescale-deepep` GPU batches). The two commits sit on diverged upstream branches from merge base `7771e606`: DeepEP v1 normal mode is absent from `main` (`71e71457`), while `9ba8a605` predates TileScale `0.0.2` (`docs/distributed_api_reference.md`, `T.wait_*` `scope`/`semantics` kwargs, and the `0.0.2` examples). Applying `71e71457` primitive rows to `9ba8a605` DeepEP calls stays isolated under assumption `A10`; no third TileScale pin is permitted (`scripts/check_tilescale_pins.py`). | B (stated) | K22–K28; K-S; K-M (D1–D6); K-N.24; TileScale front end | declared, #2602 |
+| DL-87 | Two distinct `tile-ai/tilescale` pins are retained (`71e71457` on `main` for the `0.0.2` API reference, `PrimitiveSources.md` §§5.5–5.6 rows, `#1606`/`#2595` front-end admissions, `allgather_gemm`, `gemm_reducescatter`, `allreduce`/multimem DDP, authored MoE ports D1–D6, and `env=tilescale` GPU batches; `9ba8a605` on `wt/deepep-internode` for the unmodified upstream DeepEP v1 intranode normal-mode port K22–K28 and `env=tilescale-deepep` GPU batches). The two commits sit on diverged upstream branches from merge base `7771e606`: DeepEP v1 normal mode is absent from `main` (`71e71457`), while `9ba8a605` predates TileScale `0.0.2` (`docs/distributed_api_reference.md`, `T.wait_*` `scope`/`semantics` kwargs, and the `0.0.2` examples). Applying `71e71457` primitive rows to `9ba8a605` DeepEP calls stays isolated under assumption `A10`. A third TileScale commit, `c0f80cc5a5e386ae77075af9574701d3e0a99b00` (`c0f80cc5`, DeepEP v2), appears only as an excluded comparison commit and is neither a proof pin nor a GPU pin; no third TileScale pin is permitted (`scripts/check_tilescale_pins.py`). | B (stated) | K22–K28; K-S; K-M (D1–D6); K-N.24; TileScale front end | declared, #2602 |
 
 ### Artefact-to-pin mapping
 
@@ -85,10 +85,14 @@ pinned `tile-ai/tilescale` commits: `71e71457d40ed6e6a2dad297936bfdbff21d104b`
 | `71e71457d40ed6e6a2dad297936bfdbff21d104b` (`71e71457`) | `main` (`tilescale 0.0.2`, TVM `ec7f7bd9`) | `tilescale` (`git71e7145`) | `docs/distributed_api_reference.md` (`TS-API`), `PrimitiveSources.md` §§5.5–5.6, `TileScaleSubset.md`, `VeriTile/TileLang/Scale/*`, `bench/tilelang/overlap/` (`allgather_gemm`, `gemm_reducescatter`), `bench/nanogpt/allreduce/tilescale/`, authored MoE ports D1–D6 (`bench/tilelang/moe/`), and `env=tilescale` GPU batches |
 | `9ba8a605d347f600a95d0275e2639cb00122c084` (`9ba8a605`) | `wt/deepep-internode` (`tilelang 0.1.7.post1`, TVM `23bce012`) | `tilescale-deepep` (`git9ba8a60`) | Unmodified upstream DeepEP v1 intranode normal-mode port K22–K28 (`bench/tilelang/deepep_v1/`, `bench/tilelang/deepep_v1_combine/`, `documents/dist/DeepEPInventory.md`, `experiments/interp_gpu/deepep_v1/source-sha256.json`) and `env=tilescale-deepep` GPU batches |
 
-*Note:* `c0f80cc5a5e386ae77075af9574701d3e0a99b00` (`deepep-v2-intranode`) appears
-solely as excluded census comparison evidence in
-[`scripts/census/targets.tsv`](../../scripts/census/targets.tsv) (rows 30–31) and
-is neither a proof pin nor a GPU environment pin.
+*Note:* `c0f80cc5a5e386ae77075af9574701d3e0a99b00` (`c0f80cc5`, `deepep-v2-intranode`)
+appears only as excluded comparison evidence for the out-of-scope DeepEP v2 port
+([`scripts/census/targets.tsv`](../../scripts/census/targets.tsv) rows 30–31,
+[`documents/census/MinimalSyntax.md`](../census/MinimalSyntax.md),
+[`documents/dist/DeepEPInventory.md`](DeepEPInventory.md) §4.3,
+[`documents/dist/PrimitiveSources.md`](PrimitiveSources.md),
+[`VeriTile/Staging/Dist/SpecLibSpec.lean`](../../VeriTile/Staging/Dist/SpecLibSpec.lean),
+and this table) and is neither a proof pin nor a GPU environment pin.
 
 ## Verification
 
