@@ -160,6 +160,62 @@ Configuration: `WORLD_SIZE = 2`, `num_sms = 2` (1 channel: even block `0` = send
 5. **Negative control (iv) (`unmodifiedOffsetLdVariant`, single change `offsetLdMode := .atomic .gpu .relaxed`, A7):** `neg_unmodifiedOffsetLd_dataRace` proves `¬ DRF` on an explicit 6-step run of route `(1, 0)`: `Scope.gpu` does not cover cross-rank `(senderGroup 1 0, recvGroup 0 1)`, creating a concrete cross-rank `DataRace` on `startOff 1 0`.
 6. **Negative control (v) (`nonSymmetricVariant`, single change `symmetric := false`):** `neg_nonSymmetric_fault` proves a concrete 1-step S4 `Fault` (`¬ Safe`) when `senderGroup 0 1` attempts a cross-rank store to `startOff 0 1`.
 
+## 5a. Fully Symbolic Parametric K25 & Dedicated K26 Contracts (`#2598`)
+
+Existing signed statements in `DispatchContract.lean` (`twoRankDispatch_correct` and its five negative controls) remain untouched. Three new modules add fully symbolic contracts where **all six parameters are unrestricted symbolic variables** (none fixed to a constant):
+
+- `ParametricRing.lean`: shared `DispatchParams` parameter bundle, block expert ownership (`numLocalExperts = numExperts / numRanks`, `DD:261, 379–396`), canonical prefix-sum `MoERows` construction (`DispatchParams.rows_assigns`), local expert filtering (`DispatchParams.sum_localExpertWeight_eq_routing_weight`), and parametric per-route ring-buffer S4 machine (`ringLaunch`) with unconditional inductive proofs of `SoundLaunch`, `DRF`, `¬ Fault`, `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` (including frame preservation), and six generic single-change negative controls.
+- `ParametricDispatchContract.lean`: fully symbolic K25 (`dispatch_main`, `DD:270–516`) contract transferring all `2 + 2 * topK` fields per routed token (`recv_x`, `recv_src_idx`, destination-filtered rank-local `recv_topk_idx` `e - d * numLocalExperts` or `-1` per `DD:261, 379–386`, and destination-filtered `recv_topk_weights` per `DD:396`), premise witness `afterNotifyDispatch_satisfiable`, plus concrete instantiation bridge (`twoRankFixtureParams`) reproducing `twoRankRouting`, `twoRankRows`, and `twoRankTokens`.
+- `CachedDispatchContract.lean`: dedicated fully symbolic K26 (`cached_dispatch_main`, `DD:547–747`) contract separate from K25, transferring only the 2 payload/index fields (`recv_x`, `recv_src_idx`) while proving explicit frame preservation of cached `recv_topk_idx`, `recv_topk_weights`, and `rank_prefix_matrix` from `σ₀`, premise witness `afterNotifyCachedDispatch_satisfiable`, and the K25 → K24 → K26 handoff bridge (`k25_post_rezero_satisfies_afterNotifyCached`).
+
+No theorem links `parametricDispatchLaunch` / `parametricCachedDispatchLaunch` to the S4 launch of `Kernels.lean` or to the pinned source; faithfulness rests on the cited `DD` lines. That link is `#2610`. Unlike `#2607`, `SoundLaunch`, `DRF`, and `¬ Fault` are proved here for `N` agents (covering `#2610`'s first bullet for dispatch).
+
+### Symbolic Parameter List (`DispatchParams`)
+
+| Parameter | Type / Constraint | Role in Contract |
+| --- | --- | --- |
+| `numRanks` | `Nat` (arbitrary) | Rank count; `Fin numRanks × Fin numRanks` concurrent per-peer warp-group agents |
+| `numTokens` | `Nat` (arbitrary) | Tokens per source rank (`Fin numTokens`) |
+| `numExperts` | `Nat` (arbitrary) | Expert count; block-owned per rank via `numLocalExperts = numExperts / numRanks` (`DD:261, 379–386`) |
+| `topK` | `Nat` (arbitrary) | Top-k routing width (`topkIdx`, `topkWeight`); determines K25's `2 + 2 * topK` transferred fields |
+| `ringCap` | `Nat`, `1 ≤ ringCap` | Ring-buffer slot capacity per `(s, d)` queue; slot reuse ordered via `T.wait_ge(head, k + 1 - ringCap)` |
+| `payload` | `Fin numRanks → Fin numTokens → ℝ` | Arbitrary real-valued token payloads carried via `MemCell.real` |
+
+### Fixed in this model
+
+The following structural aspects of the pinned source (`DD:270–516`, `DD:547–747`) are fixed or idealized in this S4 model:
+
+- (a) `num_sms = 2` (one channel); `channel_prefix_matrix` is never read, and the per-channel token split (`DD:304`, `DD:313–325`) is absent.
+- (b) `num_max_send_tokens = 1`; the room wait is `k + 1 - ringCap` (`DD:334–338` with chunk 1), and the tail is published once per token (`DD:410–418`).
+- (c) One sender agent and one receiver agent per peer; the source has `num_warps_per_rank = 24 / num_ranks` warps (`DD:264`), interleaves tokens across them (`DD:346`, `DD:360`, `DD:467`, `DD:481–483`, `DD:493`), and joins with `T.sync_threads` (`DD:410`, `DD:461`, `DD:509`) and shared tail (`DD:445–462`).
+- (d) The receiver takes one token per tail wait and emits one head store per token; the source drains a whole batch `tail - head` (`DD:466`, `DD:507–511`).
+- (e) `hidden = 1` (each row is one real cell); the source moves `hidden` elements with `T.put_warp` (`DD:363–370`, `DD:471–478`); BF16 is modelled as an exact real (`ℝ`), and floating-point rounding waits for upstream work.
+- (f) Counters are `Nat` and the offset sentinel code is `k + 1`; the source uses `int32` and `-k - 1` (`DD:314–316`, `DD:435–436`).
+- (g) Not modelled: `send_head` (`DD:346–349`, K26 `DD:615–618`) and `recv_channel_offset` (`DD:437–438`, `DD:679–680`). Item 2.5 (`#2599`) needs `send_head` because `#2607`'s `AfterNotify.sendHead` takes its routed entries from these lines.
+- (h) The receiver never reads `rank_prefix_matrix`; the source adds `rank_offset = rank_prefix_matrix[s - 1, d]` on the receiver (`DD:425`, `DD:441`), whereas this model writes global `P.startOffset` from the sender (`startVal := P.startOffset`), so the S4 proofs use `AfterNotifyDispatchState.rankPrefix` only for the frame clause.
+- (i) Where the model is more general than the source: any `numRanks` (the source allows at most 8, `buffer.py:57`, needing `768 / num_ranks` threads) and any `topK` (the source copies with `lane_id < num_topk`, `DD:377`, so at most 32).
+
+### Explicit After-Notify Premises (Discharged by `#2599`)
+
+Neither K25 nor K26 assumes an exit acquire on `T.barrier_blocks` (`DD:70, 99, 208`; E-TS19). Both models assume that `rank_prefix_matrix`, `channel_prefix_matrix`, and `is_token_in_rank` (`DD:348`, `DD:352`, built by the layout kernel) agree with the routing. The post-notify state is stated explicitly as a satisfiable hypothesis to be discharged by item 2.5 (`#2599`):
+
+- **K25 (`AfterNotifyDispatchState P σ₀`, witnessed by `afterNotifyDispatch_satisfiable`):** `σ₀.numRanks = P.numRanks`, `RingChannelZero P.numRanks σ₀` (all four channel metadata words `channel_start_offset`, `channel_end_offset`, `channel_head_idx`, `channel_tail_idx` initialized to `0`), and `rank_prefix_matrix[s, d] = P.endOffset s d`.
+- **K26 (`AfterNotifyCachedDispatchState P σ₀`, witnessed by `afterNotifyCachedDispatch_satisfiable`):** `σ₀.numRanks = P.numRanks`, `RingChannelZero P.numRanks σ₀`, and preserved cached `rank_prefix_matrix`, `recv_topk_idx`, and `recv_topk_weights` from the preceding K25/K24 phase.
+
+### `src_idx` Channel & `#2605`
+
+Field `1` stores `token_idx` into `channel_src_idx_buffers` (`DD:374`), loads it with `.plain` (`DD:485–489` / `DD:726–730`), and stores it to `recv_src_idx` (`DD:490` / `DD:731`). By `#2605`, both the `nc=True` original and the coherent repair lower to `.plain`, so the third repair is now a modelled event; neither this PR nor `#2605` has a theorem separating the two (`#2605`, W1).
+
+### K25 and K26 Positive Theorems & Single-Change Negative Controls
+
+- **K25 (`ParametricDispatchContract.lean`):**
+  - Positive bundle: `parametricDispatch_correct` (`parametricDispatch_soundLaunch`, `parametricDispatch_drf`, `parametricDispatch_noFault`, `parametricDispatch_canComplete`, `parametricDispatch_completes`, `parametricDispatch_implementsAll` against `K25DispatchPost` including frozen `MoEDispatch`), instantiated end-to-end on `twoRankFixtureParams` (route `0 → 1` carries 2 tokens with `ringCap = 1`).
+  - Five parametric negative controls: `neg_k25_droppedOffsetSync_breaks_moeDispatch`, `neg_k25_droppedRoomWait_breaks_moeDispatch`, `neg_k25_unrepairedHeadMode_not_drf` (G2(a) `DD:511`), `neg_k25_unmodifiedOffsetLd_not_drf` (A7 `DD:432, 434`), and `neg_k25_nonSymmetric_fault`.
+- **K26 (`CachedDispatchContract.lean`):**
+  - Positive bundle: `parametricCachedDispatch_correct` (`parametricCachedDispatch_soundLaunch`, `parametricCachedDispatch_drf`, `parametricCachedDispatch_noFault`, `parametricCachedDispatch_canComplete`, `parametricCachedDispatch_completes`, `parametricCachedDispatch_implementsAll` against `K26CachedDispatchPost` including frozen `MoEDispatch` and cached-metadata frame preservation — where the "remain equal to" conjuncts carry the `AfterNotifyCachedDispatchState` premise through the frame and only frame preservation is new content), instantiated end-to-end on `twoRankFixtureParams`.
+  - Six parametric negative controls: `neg_k26_droppedOffsetSync_breaks_moeDispatch`, `neg_k26_droppedRoomWait_breaks_moeDispatch`, `neg_k26_unrepairedHeadMode_not_drf` (G2(a) `DD:740`), `neg_k26_unmodifiedOffsetLd_not_drf` (A7 `DD:674, 676`), `neg_k26_nonSymmetric_fault`, and `neg_k26_missingTailLeader_not_completes`.
+  - **K26 `T.shuffle_elect(96)` boundary (`DD:653, 739`, `DeepEPInventory.md`):** One agent per route stores the tail (`DD:653–660`) and head (`DD:739–740`) once per round; the model has no thread or election parameter. The model matches the source at `numRanks = 8`. For 2 and 4 ranks, the source has several threads storing the same value (`DeepEPInventory.md`), which the model does not represent. Above 8 ranks is outside the source's supported range (`buffer.py:57`); there a missing leader is a candidate, not a repair of the pinned source. In `neg_k26_missingTailLeader_not_completes`, `tailLeader := false` is global so no route publishes its tail (proving `¬ Completes` on any non-empty route); the head store at `DD:739` has no matching control.
+
 ## 6. Honest Scope, Idealizations, and Trust Accounting
 
 - **Arbitrary-address vs concrete wiring:** every `*_lower` lemma in `Kernels.lean` holds for
