@@ -98,10 +98,15 @@ def rest (p : Cursor) := p.todo.dropWhile fun s => !site p.signals s
 
 /-- A local loop or branch cannot hide a communication site, even on an untaken
 path. A signal branch itself ends the segment and is handled by the cut. -/
-noncomputable def effect (ctx : Worker) (p : Cursor) : Fx :=
+def localPrefix (p : Cursor) : Except String (List Statement) :=
   if Macro.anyNestedList (site p.signals) p.code then
-    Fx.fail "nested communication site inside local control flow"
-  else Fx.seq (LocalWord.writeback ctx p.pending) (stmtsFx ctx p.code)
+    .error "nested communication site inside local control flow"
+  else .ok p.code
+
+noncomputable def effect (ctx : Worker) (p : Cursor) : Fx :=
+  match p.localPrefix with
+  | .error reason => Fx.fail reason
+  | .ok code => Fx.seq (LocalWord.writeback ctx p.pending) (stmtsFx ctx code)
 
 theorem effect_sound {ctx : Worker} (p : Cursor) (ha : AllocsScoped ctx) :
     (p.effect ctx).Sound ctx := by
