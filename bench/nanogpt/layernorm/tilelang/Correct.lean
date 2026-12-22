@@ -1,6 +1,7 @@
 import bench.nanogpt.layernorm.tilelang.Kernels
 import bench.nanogpt.layernorm.triton.Backward
-import VeriTile.TileLang.Ops.Copy
+import VeriTile.TileLang.Exec.Bridge
+import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.TileLang.Ops.Reduce
 import VeriTile.TileLang.Parallel
 import VeriTile.Meta.StatementAudit
@@ -23,8 +24,9 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 - **Negative controls:** `negative_drop_mean_in_dx`, `negative_stale_rstd_fails`,
   and `negative_bessel_variance_fails`.
 
+The five kernels use the shared `Program.execCta` with conservative GEMM support.
 Every `T.copy` executes through the signed A5.2 contract (`Ops.copyContract`), every
-`T.reduce_sum` executes through the signed A5.5 contract (`TileOpCall.run Ops.reduceLibrary`),
+`T.reduce_sum` executes through the signed A5.5 contract (via `Ops.libraryAt`),
 every `T.Parallel` loop executes its actual AST statements via A3.4-f `Expr.step` and
 discharges the signed A5.7 non-interference/permutation theorem (`Parallel.Obligation` +
 `Parallel.runAll_perm`), and every scalar statement executes via `Expr.step`.
@@ -141,125 +143,57 @@ private theorem rowCol_ne {m n : Nat} {r₁ r₂ : Fin m} {j₁ j₂ : Fin n}
 
 /-! ## 2. AST-driven TileLang CTA executor (A3.4-f + A5.2 + A5.5 + A5.7) -/
 
-/-- Resolve a buffer operand (`ident` or indexed slice/point) in `f` to a concrete `Expr.Region`. -/
-def resolveBufferOperand (f : Expr.Frame) : Value → Except String Expr.Region
-  | .ident n => match f.names.lookup n with
-      | some (.region r) => .ok r
-      | _ => .error s!"unknown buffer {n}"
-  | .index n idxs => do
-      let view ← match f.names.lookup n with
-        | some (.region r) => .ok r
-        | _ => .error s!"unknown buffer {n}"
-      view.select (← Expr.subscripts f idxs)
-  | _ => .error "expected a buffer operand"
+open private copyOperand from VeriTile.TileLang.Exec.Library
+open private intBound from VeriTile.TileLang.Exec.Stmt
+open private tensorsAt runCta from VeriTile.TileLang.Exec.Cta
 
-/-- Execute the first `k` iterations (`0, 1, ..., k - 1`) of a `T.Parallel(k)` loop body
-by running the actual AST `loopBody` through `Expr.step` at each bound index. Order-independence
-across arbitrary permutations and thread assignments is proved separately via signed A5.7
-`Parallel.Obligation` + `Parallel.runAll_perm`. -/
+/-- LayerNorm operand lookup through the shared copy builder. -/
+def resolveBufferOperand (f : Expr.Frame) (v : Value) :=
+  copyOperand f.names (some v)
+
+/-- Induction over one-dimensional parallel prefixes. `parallel_one` connects
+this recurrence to the shared executor. -/
 def execParallelLoop (var : Name) (loopBody : List Statement) :
     Nat → Expr.Frame → Except String Expr.Frame
   | 0, f => .ok f
   | k + 1, f => do
       let fPrev ← execParallelLoop var loopBody k f
-      let fIter := { fPrev with names := (var, .integer k) :: fPrev.names }
+      let fIter := { fPrev with names := (var, .integer k) :: fPrev.names, fixed := var :: fPrev.fixed }
       let fAfter ← loopBody.foldlM Expr.step fIter
       return { fPrev with memory := fAfter.memory }
 
-/-- Build an `Expr.Region` from a concrete shape list and dtype value (matching `Expr.lean`). -/
-private def mkRegion (base : Addr) (shape ty : Value) : Except String Expr.Region := do
-  let ns ← match shape with
-    | .list xs | .tuple xs => xs.mapM fun
-        | .integer n => pure n
-        | _ => throw "shape needs specialization"
-    | _ => throw "expected a tensor shape"
-  let (dtype, int64) ← match ty with
-    | .ident `T.int32 => pure (TileDType.int, false)
-    | .ident `T.int64 => pure (.int, true)
-    | .ident `T.bool => pure (.bool, false)
-    | .ident `T.float32 => pure (.fp32, false)
-    | .ident `T.float16 => pure (.fp16, false)
-    | .ident `T.bfloat16 => pure (.bf16, false)
-    | _ => throw "expected one of the six admitted tensor dtypes"
-  return ⟨base, Expr.denseAxes ns, dtype, int64⟩
+/-- The statement entry with LayerNorm's local execution parameters. -/
+def execTileLangStmt (R : RoundingModel) (allocs : List Allocation) (cta : Cta) :=
+  Exec.execStmt ⟨.tileLang, R, Ops.supportConservative, allocs, cta⟩
 
-/-- Execute one statement of an admitted TileLang CTA body:
-1. Top-level allocations (`T.alloc_shared`/`T.alloc_fragment`/`T.alloc_local`) bind their region.
-2. `T.copy` executes through the **signed A5.2** `Ops.copyContract`.
-3. `T.reduce_*` / `T.fill` / `T.clear` execute through the **signed A5.5** `Ops.reduceLibrary`.
-4. `for v in T.Parallel(E): body` executes its AST body through `Expr.step`.
-5. Scalar assignments and updates execute through **A3.4-f** `Expr.step`. -/
-def execTileLangStmt (R : RoundingModel) (allocs : List Allocation) (cta : Cta)
-    (f : Expr.Frame) (stmt : Statement) : Except String Expr.Frame := do
-  -- 1. Allocation statement
-  if let .assign (.variable name) (.call _ _) := stmt then
-    if let some a := allocs.find? (·.name == name) then
-      let (shape, ty) ← match a.form with
-        | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
-        | _ => throw "expected a shaped element allocation"
-      let reg ← mkRegion (a.addr cta 0 0) shape ty
-      return { f with names := (name, .region reg) :: f.names, fixed := name :: f.fixed }
-  -- 2. Tile-op statement (`T.copy` via signed A5.2; `T.reduce_*` via signed A5.5)
-  if let .invoke _ _ := stmt then
-    let c ← stmt.tileOp
-    if c.contract == `T.copy then
-      let some srcV := c.operand? `src | throw "T.copy missing src"
-      let some dstV := c.operand? `dst | throw "T.copy missing dst"
-      let src ← resolveBufferOperand f srcV
-      let dst ← resolveBufferOperand f dstV
-      match (Ops.copyContract R (.cta cta) src dst).run f.memory with
-      | some σ' => return { f with memory := σ' }
-      | none => throw "T.copy contract precondition failed"
-    else
-      match TileOpCall.run Ops.reduceLibrary (.cta cta) f.names c f.memory with
-      | some σ' => return { f with memory := σ' }
-      | none => throw s!"tile op {c.contract} contract failed"
-  -- 3. `T.Parallel` loop statement
-  if let .loop _ _ _ _ := stmt then
-    let lf ← stmt.loopForm
-    unless lf.schedule == .parallel do throw "expected T.Parallel loop"
-    let [rng] := lf.ranges | throw "expected 1D T.Parallel loop"
-    let .integer 0 := rng.start | throw "expected 0-based unit-stride T.Parallel loop"
-    let .integer 1 := rng.step | throw "expected 0-based unit-stride T.Parallel loop"
-    let .integer bound ← Expr.eval f rng.stop | throw "expected integer loop bound"
-    unless 0 ≤ bound do throw "negative loop bound"
-    return (← execParallelLoop rng.binder lf.body bound.toNat f)
-  -- 4. Scalar expression statement
-  Expr.step f stmt
-
-/-- Execute an admitted direct TileLang `Program` for one CTA `cta` on `s : DistState`
-under `RoundingModel R`. Validates `p.mode == .tileLang`, `p.accepted`, `p.kernelContext`,
-`p.allocations`, rank/grid bounds, and executes every statement of the launch body. -/
+/-- Keep the LayerNorm client restricted to direct TileLang launches returning
+a newly created tensor. The shared executor itself models the memory effects. -/
 def execTileLangCta (R : RoundingModel) (p : Program) (cta : Cta) (s : DistState) :
     Except String DistState := do
-  unless p.mode == .tileLang && p.accepted do throw "program outside the admitted TileLang syntax"
+  unless p.mode == .tileLang do throw "program outside the admitted TileLang syntax"
   let .direct proc := p.definition | throw "specialize the kernel factory first"
   let pre := Params.preludeOf proc.body
-  let [.kernel _ _ body, .ret (.ident result)] := proc.body.drop pre.length
+  let [.kernel _ _ _, .ret (.ident result)] := proc.body.drop pre.length
     | throw "expected a direct TileLang kernel"
   let declarations ← Params.readPrelude {} pre
-  let decls := declarations.annotations
   unless (declarations.created.lookup result).isSome do
     throw "return requires a tensor created by T.empty"
-  let ctx ← p.kernelContext
-  let allocs ← p.allocations
-  unless cta.pid.length == ctx.grid.length && cta.rank < s.numRanks do throw "CTA outside launch"
-  let params ← proc.params.mapM fun
-    | .required n => do
-        let some (sh, ty) := decls.lookup n | throw s!"missing tensor declaration {n}"
-        return (n, .region (← mkRegion ⟨.global cta.rank, ⟨n.toString⟩, 0⟩ sh ty))
-    | _ => throw "specialize kernel parameters first"
-  let outputs ← declarations.created.mapM fun (n, sh, ty) => do
-    return (n, .region (← mkRegion ⟨.global cta.rank, ⟨n.toString⟩, 0⟩ sh ty))
-  let mut names := params ++ outputs
-  let fixed := names.map Prod.fst ++ ctx.binders
-  unless fixed.Nodup do throw "duplicate buffer or grid binder"
-  for ((b, e), i) in (ctx.binders.zip ctx.grid).zip cta.pid do
-    let .integer extent := e | throw "grid needs specialization"
-    unless i < extent && extent ≤ 2 ^ 31 do throw "CTA outside int32 grid"
-    names := (b, .integer i) :: names
-  let fInit : Expr.Frame := ⟨s, names, fixed, some (.real R)⟩
-  return (← body.foldlM (execTileLangStmt R allocs cta) fInit).memory
+  p.execCta R Ops.supportConservative cta s
+
+theorem forward_execCta (R : RoundingModel) (m n : Nat) (hasBias : Bool) (cta : Cta) (s : DistState) :
+    execTileLangCta R (forwardKernel m n hasBias) cta s =
+      (forwardKernel m n hasBias).execCta R Ops.supportConservative cta s := by
+  cases hasBias <;> rfl
+
+theorem backwardX_execCta (R : RoundingModel) (m n : Nat) (cta : Cta) (s : DistState) :
+    execTileLangCta R (backwardXKernel m n) cta s =
+      (backwardXKernel m n).execCta R Ops.supportConservative cta s := by rfl
+
+theorem backwardAffine_execCta (R : RoundingModel) (m n : Nat) (hasBias : Bool)
+    (cta : Cta) (s : DistState) :
+    execTileLangCta R (backwardAffineKernel m n hasBias) cta s =
+      (backwardAffineKernel m n hasBias).execCta R Ops.supportConservative cta s := by
+  cases hasBias <;> rfl
 
 /-! ## 3. Real-arithmetic & signed A5.2 / A5.5 / A5.7 bridge lemmas -/
 
@@ -798,18 +732,18 @@ private theorem execStmt_copy (R : RoundingModel) (allocs : List Allocation) (ct
     (hrun : (Ops.copyContract R (.cta cta) src dst).run f.memory = some σ') :
     execTileLangStmt R allocs cta f (.invoke `T.copy [.pos srcV, .pos dstV]) =
       .ok { f with memory := σ' } := by
-  have htop : Statement.tileOp (.invoke `T.copy [.pos srcV, .pos dstV]) =
-      .ok ⟨`T.copy, [(`src, some srcV), (`dst, some dstV)]⟩ := by
-    unfold Statement.tileOp
-    simp only [tileSignature?, TileSignature.binds, List.takeWhile, List.drop, List.filterMap,
-      List.take, List.length, List.zipIdx, List.map, List.all, bind, pure, Except.bind, Except.pure]
-    rfl
   unfold execTileLangStmt
-  rw [htop]
-  have hop1 : (⟨`T.copy, [(`src, some srcV), (`dst, some dstV)]⟩ : TileOpCall).operand? `src = some srcV := rfl
-  have hop2 : (⟨`T.copy, [(`src, some srcV), (`dst, some dstV)]⟩ : TileOpCall).operand? `dst = some dstV := rfl
-  simp only [bind, pure, Except.bind, Except.pure, beq_self_eq_true, ↓reduceIte, hop1, hop2,
-    hsrc, hdst, hrun]
+  rw [Exec.execStmt]
+  have hc : Exec.contractFor ⟨.tileLang, R, Ops.supportConservative, allocs, cta⟩ f
+      (.invoke `T.copy [.pos srcV, .pos dstV]) = .ok (Ops.copyContract R (.cta cta) src dst) := by
+    change (do
+      let x ← resolveBufferOperand f srcV
+      let y ← resolveBufferOperand f dstV
+      pure (Ops.copyContract R (.cta cta) x y)) = _
+    rw [hsrc, hdst]
+    rfl
+  simp only [hc, bind, Except.bind, hrun]
+  rfl
 
 private theorem execStmt_reduceSum (R : RoundingModel) (allocs : List Allocation) (cta : Cta)
     (f : Expr.Frame) (srcName dstName : Name) (σ' : DistState)
@@ -820,24 +754,42 @@ private theorem execStmt_reduceSum (R : RoundingModel) (allocs : List Allocation
       (.invoke `T.reduce_sum [.pos (.ident srcName), .pos (.ident dstName),
         .keyword `dim (.integer 0), .keyword `clear (.boolean true)]) =
       .ok { f with memory := σ' } := by
-  have htop : Statement.tileOp
-      (.invoke `T.reduce_sum [.pos (.ident srcName), .pos (.ident dstName),
-        .keyword `dim (.integer 0), .keyword `clear (.boolean true)]) =
-      .ok ⟨`T.reduce_sum, [(`buffer, some (.ident srcName)), (`out, some (.ident dstName)),
-        (`dim, some (.integer 0)), (`clear, some (.boolean true))]⟩ := by
-    unfold Statement.tileOp
-    simp only [tileSignature?, TileSignature.binds, List.takeWhile, List.drop, List.filterMap,
-      List.take, List.length, List.zipIdx, List.map, List.all, List.contains, List.elem,
-      bind, pure, Except.bind, Except.pure]
-    rfl
   unfold execTileLangStmt
-  rw [htop]
-  have hne : (`T.reduce_sum == `T.copy) = false := rfl
-  simp only [bind, pure, Except.bind, Except.pure, hne, Bool.false_eq_true, ↓reduceIte, hrun]
+  rw [Exec.execStmt]
+  let call : TileOpCall := ⟨`T.reduce_sum, [(`buffer, some (.ident srcName)),
+    (`out, some (.ident dstName)), (`dim, some (.integer 0)), (`clear, some (.boolean true))]⟩
+  change (match Ops.reduceBuilder .sum (.cta cta) f.names call with
+    | .error _ => none
+    | .ok k => k.run f.memory) = some σ' at hrun
+  change (do
+    let k ← Ops.reduceBuilder .sum (.cta cta) f.names call
+    let some m := k.run f.memory | throw "tile contract precondition failed"
+    pure { f with memory := m }) = _
+  cases hb : Ops.reduceBuilder .sum (.cta cta) f.names call <;> rw [hb] at hrun
+  · contradiction
+  · simp only [bind, Except.bind, hrun]
+    rfl
+
+private theorem parallel_one (var : Name) (body : List Statement) (n : Nat) (f : Expr.Frame) :
+    Exec.runParallel (fun g => body.foldlM Expr.step g) [var] f (Expr.indices [n]) =
+      execParallelLoop var body n f := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    unfold Exec.runParallel at *
+    rw [Expr.indices, List.range_succ, List.flatMap_append, List.foldlM_append]
+    rw [Expr.indices] at ih
+    rw [ih, execParallelLoop]
+    simp only [Expr.indices, List.flatMap_cons, List.flatMap_nil, List.map_cons,
+      List.map_nil, List.append_nil, List.foldlM_cons, List.foldlM_nil, bind_pure]
+    rfl
 
 private theorem execStmt_parallel (R : RoundingModel) (allocs : List Allocation) (cta : Cta)
     (f : Expr.Frame) (var : Name) (n : Nat) (hn : n < 2 ^ 31) (loopBody : List Statement)
     (σ' : DistState)
+    (fresh : f.fixed.contains var = false)
+    (scalar : ∀ g, Exec.execStmts ⟨.tileLang, R, Ops.supportConservative, allocs, cta⟩ g loopBody =
+      loopBody.foldlM Expr.step g)
     (hrun : execParallelLoop var loopBody n f = .ok { f with memory := σ' }) :
     execTileLangStmt R allocs cta f (.loop [var] `T.Parallel [.pos (.integer n)] loopBody) =
       .ok { f with memory := σ' } := by
@@ -847,11 +799,11 @@ private theorem execStmt_parallel (R : RoundingModel) (allocs : List Allocation)
     simp only [List.filterMap, List.all, bind, pure, Except.bind, Except.pure]
     rfl
   unfold execTileLangStmt
-  rw [hlf]
-  have hpar : (LoopSchedule.parallel == LoopSchedule.parallel) = true := rfl
+  rw [Exec.execStmt_loop _ _ _ _ _ _ _ hlf]
   have hev := eval_int f n hn
-  simp only [bind, pure, Except.bind, Except.pure, hpar, Int.natCast_nonneg, ↓reduceIte, hev,
-    Int.toNat_natCast, hrun]
+  have hf : var ∉ f.fixed := by simpa using fresh
+  simp [Exec.runLoop, intBound, hf, not_lt.mpr (Int.natCast_nonneg n), hev, bind, pure, Except.bind, Except.pure,
+    List.mapM, List.mapM.loop, List.reverse, List.reverseAux, scalar, parallel_one, hrun]
 
 /-! ## 6. Forward LayerNorm correctness (with and without bias) -/
 
@@ -913,24 +865,24 @@ private theorem execForward_unfold (R : RoundingModel) (m n : Nat) (hasBias : Bo
           (execTileLangStmt R (forwardAllocList n) ⟨0, [row.val]⟩)
           ⟨s, forwardInitNames m n hasBias row, forwardInitFixed hasBias, some (.real R)⟩
         pure f.memory) := by
-  unfold execTileLangCta
+  rw [forward_execCta]
+  unfold Program.execCta Exec.prepare
   rw [forwardKernel_accepted m n hasBias, forwardKernel_context m n hasBias,
     forwardKernel_allocations m n hasBias]
-  have hmode : (Mode.tileLang == Mode.tileLang) = true := rfl
   have hempty1 : (`T.empty == `T.const || `T.empty == `T.dynamic) = false := rfl
   have hempty2 : (`T.empty == `T.empty) = true := rfl
   have h1 : decide (0 < s.numRanks) = true := decide_eq_true hr
-  have h2 : decide (row.val < m) = true := decide_eq_true row.isLt
+  have hp : decide (0 < m) = true := decide_eq_true (Nat.zero_lt_of_lt row.isLt)
   have h3 : decide (m ≤ 2 ^ 31) = true := decide_eq_true hm
   cases hasBias <;> (
     simp only [forwardKernel, forwardBiasTemplate, forwardNoBiasTemplate,
-      forwardInitNames, forwardInitFixed, reg1, reg2, addr, mkRegion, Expr.denseAxes,
-      Params.preludeOf, Params.readPrelude, hmode, hempty1, hempty2, h1, h2, h3,
-      beq_self_eq_true, Option.isSome_some, Bool.and_true, ↓reduceIte,
+      forwardInitNames, forwardInitFixed, reg1, reg2, addr, Exec.region,
+      Params.preludeOf, Params.readPrelude, tensorsAt, runCta, Exec.execStmts_fold, execTileLangStmt,
+      List.all, List.filterMap, hp, hempty1, hempty2, h1, h3,
+      beq_self_eq_true, Bool.and_true, ↓reduceIte,
       Bool.false_eq_true, List.nil_append, List.cons_append, List.drop,
       List.length, List.mapM, List.mapM.loop, List.reverse, List.reverseAux, List.lookup,
-      List.zip, List.zipWith, List.forIn_cons, List.forIn_nil,
-      bind, pure, Except.bind, Except.pure]
+      List.zip, bind, pure, Except.bind, Except.pure]
     simp [name_str_beq, Expr.denseAxes, List.mapM.loop, List.reverse,
       List.reverseAux, bind, pure, Except.bind, Except.pure])
 
@@ -963,7 +915,7 @@ private theorem diffSqLoop_run (R : RoundingModel) (cta : Cta) (m n : Nat) (hasB
     obtain ⟨σk, hPrev, hRanks, hDone, hFrame⟩ := ih (Nat.le_of_succ_le hk)
     let jk : Fin n := ⟨k, hk⟩
     let fPrev : Expr.Frame := { f0 with memory := σk }
-    let fIter : Expr.Frame := { fPrev with names := (`j, .integer k) :: fPrev.names }
+    let fIter : Expr.Frame := { fPrev with names := (`j, .integer k) :: fPrev.names, fixed := `j :: fPrev.fixed }
     have hxj : fIter.memory.cell (fragAddr cta `x_frag k) = .of .fp32 (some (xRow jk)) := by
       have hne : ∀ j : Fin n, j.val < k → fragAddr cta `x_frag k ≠ fragAddr cta `diff_sq j.val :=
         fun _ _ => fragAddr_ne_of_region (by name_ne)
@@ -1038,7 +990,7 @@ private theorem forwardYLoop_run (R : RoundingModel) (cta : Cta) (m n : Nat) (ha
     obtain ⟨σk, hPrev, hRanks, hDone, hFrame⟩ := ih (Nat.le_of_succ_le hk)
     let jk : Fin n := ⟨k, hk⟩
     let fPrev : Expr.Frame := { f0 with memory := σk }
-    let fIter : Expr.Frame := { fPrev with names := (`j, .integer k) :: fPrev.names }
+    let fIter : Expr.Frame := { fPrev with names := (`j, .integer k) :: fPrev.names, fixed := `j :: fPrev.fixed }
     have hxCell : fIter.memory.cell (fragAddr cta `x_frag k) = .of .fp32 (some (xRow jk)) := by
       have hne : ∀ j : Fin n, j.val < k → fragAddr cta `x_frag k ≠ addr `Y (row.val * n + j.val) :=
         fun _ _ => frag_ne_global
@@ -1153,7 +1105,7 @@ theorem forward_cta (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       .ok fAlloc := by
     cases hasBias <;>
       simp [forwardBody, forwardAllocList, forwardAllocNames, forwardAllocFixed,
-        forwardInitNames, forwardInitFixed, fAlloc, execTileLangStmt, mkRegion, reg1, reg2,
+        forwardInitNames, forwardInitFixed, fAlloc, execTileLangStmt, Exec.execStmt, Exec.allocate, Exec.region, reg1, reg2,
         Allocation.addr, AllocForm.space, fragAddr, cta, Expr.denseAxes,
         bind, pure, Except.bind, Except.pure]
   -- Step 2: T.copy(X[row, :], x_frag) via signed A5.2
@@ -1168,18 +1120,15 @@ theorem forward_cta (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
     have hresX : resolveBufferOperand fAlloc (.index `X [.atIndex (.ident `row), .slice none none]) =
         .ok { base := addr `X (row.val * n), axes := [⟨n, 1⟩], dtype := .fp32 } := by
       have hlk : fAlloc.names.lookup `X = some (reg2 (addr `X 0) m n) := by cases hasBias <;> rfl
-      have hsub : Expr.subscripts fAlloc [.atIndex (.ident `row), .slice none none] =
-          .ok [.point (row.val : Int), .range none none] := by
-        have hrow : Expr.eval fAlloc (.ident `row) = .ok (.integer row.val) :=
-          eval_ident fAlloc `row (.integer row.val) (by cases hasBias <;> rfl)
-        simp [Expr.subscripts, hrow, bind, pure, Except.bind, Except.pure]; rfl
-      simp [resolveBufferOperand, hlk, hsub, reg2, select_2d_row_slice `X m n row,
+      have hsub : Ops.evalSubscripts fAlloc.names [.atIndex (.ident `row), .slice none none] =
+          .ok [.point (row.val : Int), .range none none] := by cases hasBias <;> rfl
+      simp [resolveBufferOperand, copyOperand, hlk, hsub, reg2, select_2d_row_slice `X m n row,
         bind, Except.bind]
     have hresDst : resolveBufferOperand fAlloc (.ident `x_frag) =
         .ok { base := fragAddr cta `x_frag 0, axes := [⟨n, 1⟩], dtype := .fp32 } := by
       have hlk : fAlloc.names.lookup `x_frag = some (reg1 (fragAddr cta `x_frag 0) n) := by
         cases hasBias <;> rfl
-      simp [resolveBufferOperand, hlk, reg1]
+      simp [resolveBufferOperand, copyOperand, hlk, reg1, pure, Except.pure]
     exact execStmt_copy R (forwardAllocList n) cta fAlloc _ _ _ _ σ1 hresX hresDst hcopyRun
   let f1 : Expr.Frame := { fAlloc with memory := σ1 }
   have hxFrag1 : ∀ j : Fin n, σ1.cell (fragAddr cta `x_frag j.val) = .of .fp32 (some (x row j)) :=
@@ -1209,7 +1158,7 @@ theorem forward_cta (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       execTileLangStmt R (forwardAllocList n) cta f2
         (.assign (.variable `mu) (.binary .div (.index `sum_x [.atIndex (.integer 0)]) (.integer n))) =
       .ok { f2 with names := (`mu, .float .fp32 (some (mean (x row)))) :: f2.names } := by
-    simp only [execTileLangStmt]
+    simp only [execTileLangStmt, Exec.execStmt]
     exact step_assign_var f2 `mu _ (mean (x row))
       (show `mu ∉ forwardAllocFixed hasBias by cases hasBias <;> decide)
       (by cases hasBias <;> rfl) hmuRhs
@@ -1219,7 +1168,7 @@ theorem forward_cta (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       execTileLangStmt R (forwardAllocList n) cta f3
         (.assign (.index `Mean [.atIndex (.ident `row)]) (.ident `mu)) =
       .ok { f3 with memory := σ2.putCell (addr `Mean row.val) (Expr.storeCell R (.global 0) .fp32 .fp32 (some (mean (x row)))) } := by
-    simp only [execTileLangStmt]
+    simp only [execTileLangStmt, Exec.execStmt]
     exact step_store1_global f3 R rfl `Mean m (.ident `row) (.ident `mu) row (mean (x row))
       (by cases hasBias <;> rfl) (eval_ident f3 `row (.integer row.val) (by cases hasBias <;> rfl))
       (eval_ident f3 `mu _ rfl)
@@ -1240,7 +1189,8 @@ theorem forward_cta (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
             (.binary .mul (.binary .sub (.index `x_frag [.atIndex (.ident `j)]) (.ident `mu))
                           (.binary .sub (.index `x_frag [.atIndex (.ident `j)]) (.ident `mu)))]) =
       .ok { f4 with memory := σ4 } :=
-    execStmt_parallel R (forwardAllocList n) cta f4 `j n hn _ σ4 hdiffRun
+    execStmt_parallel R (forwardAllocList n) cta f4 `j n hn _ σ4
+      (by cases hasBias <;> rfl) (by intro g; rfl) hdiffRun
   let f5 : Expr.Frame := { f4 with memory := σ4 }
   have hdiffVals : ∀ j : Fin n, σ4.cell (fragAddr cta `diff_sq j.val) =
       .of .fp32 (some ((center (x row) j) ^ 2)) :=
@@ -1269,7 +1219,7 @@ theorem forward_cta (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       execTileLangStmt R (forwardAllocList n) cta f6
         (.assign (.variable `var) (.binary .div (.index `sum_sq [.atIndex (.integer 0)]) (.integer n))) =
       .ok { f6 with names := (`var, .float .fp32 (some (variance (x row)))) :: f6.names } := by
-    simp only [execTileLangStmt]
+    simp only [execTileLangStmt, Exec.execStmt]
     exact step_assign_var f6 `var _ (variance (x row))
       (show `var ∉ forwardAllocFixed hasBias by cases hasBias <;> decide)
       (by cases hasBias <;> rfl) hvarRhs
@@ -1287,7 +1237,7 @@ theorem forward_cta (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
           (.binary .div (.decimal "1.0")
             (.binary .pow (.binary .add (.ident `var) (.decimal "1.0e-5")) (.decimal "0.5")))) =
       .ok { f7 with names := (`rstd, .float .fp32 (some (invStd (x row)))) :: f7.names } := by
-    simp only [execTileLangStmt]
+    simp only [execTileLangStmt, Exec.execStmt]
     exact step_assign_var f7 `rstd _ (invStd (x row))
       (show `rstd ∉ forwardAllocFixed hasBias by cases hasBias <;> decide)
       (by cases hasBias <;> rfl) hrstdRhs
@@ -1297,7 +1247,7 @@ theorem forward_cta (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       execTileLangStmt R (forwardAllocList n) cta f8
         (.assign (.index `Rstd [.atIndex (.ident `row)]) (.ident `rstd)) =
       .ok { f8 with memory := σ5.putCell (addr `Rstd row.val) (Expr.storeCell R (.global 0) .fp32 .fp32 (some (invStd (x row)))) } := by
-    simp only [execTileLangStmt]
+    simp only [execTileLangStmt, Exec.execStmt]
     exact step_store1_global f8 R rfl `Rstd m (.ident `row) (.ident `rstd) row (invStd (x row))
       (by cases hasBias <;> rfl) (eval_ident f8 `row (.integer row.val) (by cases hasBias <;> rfl))
       (eval_ident f8 `rstd _ rfl)
@@ -1341,7 +1291,8 @@ theorem forward_cta (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
              if hasBias then .binary .add scaled (.index `B [.atIndex (.ident `j)]) else scaled)] := by
       cases hasBias <;> rfl
     rw [h13]
-    exact execStmt_parallel R (forwardAllocList n) cta f9 `j n hn _ σFinal hYRun
+    exact execStmt_parallel R (forwardAllocList n) cta f9 `j n hn _ σFinal
+      (by cases hasBias <;> rfl) (by intro g; rfl) hYRun
   -- Chain all 14 statements
   have hfull :
       (forwardBody n hasBias).foldlM (execTileLangStmt R (forwardAllocList n) cta)
@@ -1647,22 +1598,22 @@ private theorem execBackwardX_unfold (R : RoundingModel) (m n : Nat) (hm : m ≤
           (execTileLangStmt R (bwdXAllocList n) ⟨0, [row.val]⟩)
           ⟨s, bwdXInitNames m n row, bwdXInitFixed, some (.real R)⟩
         pure f.memory) := by
-  unfold execTileLangCta
+  rw [backwardX_execCta]
+  unfold Program.execCta Exec.prepare
   rw [backwardXKernel_accepted m n, backwardXKernel_context m n, backwardXKernel_allocations m n]
-  have hmode : (Mode.tileLang == Mode.tileLang) = true := rfl
   have hempty1 : (`T.empty == `T.const || `T.empty == `T.dynamic) = false := rfl
   have hempty2 : (`T.empty == `T.empty) = true := rfl
   have h1 : decide (0 < s.numRanks) = true := decide_eq_true hr
-  have h2 : decide (row.val < m) = true := decide_eq_true row.isLt
+  have hp : decide (0 < m) = true := decide_eq_true (Nat.zero_lt_of_lt row.isLt)
   have h3 : decide (m ≤ 2 ^ 31) = true := decide_eq_true hm
   simp only [backwardXKernel, backwardXTemplate, bwdXInitNames, bwdXInitFixed, reg1, reg2, addr,
-    mkRegion, Expr.denseAxes, Params.preludeOf, Params.readPrelude,
-    hmode, hempty1, hempty2, h1, h2, h3, beq_self_eq_true, Option.isSome_some,
+    Exec.region, Params.preludeOf, Params.readPrelude,
+    tensorsAt, runCta, Exec.execStmts_fold, execTileLangStmt,
+    List.all, List.filterMap, hp, hempty1, hempty2, h1, h3, beq_self_eq_true,
     Bool.and_true, ↓reduceIte, Bool.false_eq_true,
     List.nil_append, List.cons_append, List.drop, List.length,
     List.mapM, List.mapM.loop, List.reverse, List.reverseAux, List.lookup,
-    List.zip, List.zipWith, List.forIn_cons, List.forIn_nil,
-    bind, pure, Except.bind, Except.pure]
+    List.zip, bind, pure, Except.bind, Except.pure]
   simp [name_str_beq, Expr.denseAxes, List.mapM.loop, List.reverse,
     List.reverseAux, bind, pure, Except.bind, Except.pure]
 
@@ -1707,7 +1658,7 @@ private theorem bwdXPrepLoop_run (R : RoundingModel) (cta : Cta) (m n : Nat) (ro
     obtain ⟨σk, hPrev, hRanks, hDone, hFrame⟩ := ih (Nat.le_of_succ_le hk)
     let jk : Fin n := ⟨k, hk⟩
     let fPrev : Expr.Frame := { f0 with memory := σk }
-    let fIter : Expr.Frame := { fPrev with names := (`j, .integer k) :: fPrev.names }
+    let fIter : Expr.Frame := { fPrev with names := (`j, .integer k) :: fPrev.names, fixed := `j :: fPrev.fixed }
     let zv := (xRow jk - muVal) * rstdVal
     let gv := dyRow jk * w jk
     let gzv := gv * zv
@@ -1854,7 +1805,7 @@ private theorem bwdXOutLoop_run (R : RoundingModel) (cta : Cta) (m n : Nat) (row
     obtain ⟨σk, hPrev, hRanks, hDone, hFrame⟩ := ih (Nat.le_of_succ_le hk)
     let jk : Fin n := ⟨k, hk⟩
     let fPrev : Expr.Frame := { f0 with memory := σk }
-    let fIter : Expr.Frame := { fPrev with names := (`j, .integer k) :: fPrev.names }
+    let fIter : Expr.Frame := { fPrev with names := (`j, .integer k) :: fPrev.names, fixed := `j :: fPrev.fixed }
     have hgCell : σk.cell (fragAddr cta `g_frag k) = .of .fp32 (some (gVal jk)) := by
       simpa [jk, hFrame _ (fun _ _ => frag_ne_global)] using hg jk
     have hzCell : σk.cell (fragAddr cta `z_frag k) = .of .fp32 (some (zVal jk)) := by
@@ -1928,7 +1879,7 @@ theorem backwardX_cta_raw (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       ((backwardXBody n).take 7).foldlM (execTileLangStmt R (bwdXAllocList n) cta)
         ⟨s, bwdXInitNames m n row, bwdXInitFixed, some (.real R)⟩ = .ok fAlloc := by
     simp [backwardXBody, bwdXAllocList, bwdXAllocNames, bwdXAllocFixed,
-      bwdXInitNames, bwdXInitFixed, fAlloc, execTileLangStmt, mkRegion, reg1, reg2,
+      bwdXInitNames, bwdXInitFixed, fAlloc, execTileLangStmt, Exec.execStmt, Exec.allocate, Exec.region, reg1, reg2,
       Allocation.addr, AllocForm.space, fragAddr, cta, Expr.denseAxes,
       bind, pure, Except.bind, Except.pure]
   -- T.copy(X[row, :], x_frag)
@@ -1938,18 +1889,16 @@ theorem backwardX_cta_raw (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       execTileLangStmt R (bwdXAllocList n) cta fAlloc
         (.invoke `T.copy [.pos (.index `X [.atIndex (.ident `row), .slice none none]), .pos (.ident `x_frag)]) =
       .ok { fAlloc with memory := σ1 } := by
-    have hsub : Expr.subscripts fAlloc [.atIndex (.ident `row), .slice none none] =
-        .ok [.point (row.val : Int), .range none none] := by
-      simp [Expr.subscripts, eval_ident fAlloc `row (.integer row.val) rfl, bind, pure,
-        Except.bind, Except.pure]; rfl
+    have hsub : Ops.evalSubscripts fAlloc.names [.atIndex (.ident `row), .slice none none] =
+        .ok [.point (row.val : Int), .range none none] := by rfl
     have hresX : resolveBufferOperand fAlloc (.index `X [.atIndex (.ident `row), .slice none none]) =
         .ok { base := addr `X (row.val * n), axes := [⟨n, 1⟩], dtype := .fp32 } := by
       have hlk : fAlloc.names.lookup `X = some (reg2 (addr `X 0) m n) := rfl
-      simp [resolveBufferOperand, hlk, reg2, hsub, select_2d_row_slice `X m n row, bind, Except.bind]
+      simp [resolveBufferOperand, copyOperand, hlk, reg2, hsub, select_2d_row_slice `X m n row, bind, Except.bind]
     have hresDst : resolveBufferOperand fAlloc (.ident `x_frag) =
         .ok { base := fragAddr cta `x_frag 0, axes := [⟨n, 1⟩], dtype := .fp32 } := by
       have hlk : fAlloc.names.lookup `x_frag = some (reg1 (fragAddr cta `x_frag 0) n) := rfl
-      simp [resolveBufferOperand, hlk, reg1]
+      simp [resolveBufferOperand, copyOperand, hlk, reg1, pure, Except.pure]
     exact execStmt_copy R (bwdXAllocList n) cta fAlloc _ _ _ _ σ1 hresX hresDst hcopy1Run
   let f1 : Expr.Frame := { fAlloc with memory := σ1 }
   -- T.copy(DY[row, :], dy_frag)
@@ -1961,18 +1910,16 @@ theorem backwardX_cta_raw (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       execTileLangStmt R (bwdXAllocList n) cta f1
         (.invoke `T.copy [.pos (.index `DY [.atIndex (.ident `row), .slice none none]), .pos (.ident `dy_frag)]) =
       .ok { f1 with memory := σ2 } := by
-    have hsub : Expr.subscripts f1 [.atIndex (.ident `row), .slice none none] =
-        .ok [.point (row.val : Int), .range none none] := by
-      simp [Expr.subscripts, eval_ident f1 `row (.integer row.val) rfl, bind, pure,
-        Except.bind, Except.pure]; rfl
+    have hsub : Ops.evalSubscripts f1.names [.atIndex (.ident `row), .slice none none] =
+        .ok [.point (row.val : Int), .range none none] := by rfl
     have hresDY : resolveBufferOperand f1 (.index `DY [.atIndex (.ident `row), .slice none none]) =
         .ok { base := addr `DY (row.val * n), axes := [⟨n, 1⟩], dtype := .fp32 } := by
       have hlk : f1.names.lookup `DY = some (reg2 (addr `DY 0) m n) := rfl
-      simp [resolveBufferOperand, hlk, reg2, hsub, select_2d_row_slice `DY m n row, bind, Except.bind]
+      simp [resolveBufferOperand, copyOperand, hlk, reg2, hsub, select_2d_row_slice `DY m n row, bind, Except.bind]
     have hresDst : resolveBufferOperand f1 (.ident `dy_frag) =
         .ok { base := fragAddr cta `dy_frag 0, axes := [⟨n, 1⟩], dtype := .fp32 } := by
       have hlk : f1.names.lookup `dy_frag = some (reg1 (fragAddr cta `dy_frag 0) n) := rfl
-      simp [resolveBufferOperand, hlk, reg1]
+      simp [resolveBufferOperand, copyOperand, hlk, reg1, pure, Except.pure]
     exact execStmt_copy R (bwdXAllocList n) cta f1 _ _ _ _ σ2 hresDY hresDst hcopy2Run
   let f2 : Expr.Frame := { f1 with memory := σ2 }
   -- mu = Mean[row]; rstd = Rstd[row]
@@ -1988,7 +1935,7 @@ theorem backwardX_cta_raw (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       execTileLangStmt R (bwdXAllocList n) cta f2
         (.assign (.variable `mu) (.index `Mean [.atIndex (.ident `row)])) =
       .ok { f2 with names := (`mu, .float .fp32 (some muVal)) :: f2.names } := by
-    simp only [execTileLangStmt]
+    simp only [execTileLangStmt, Exec.execStmt]
     exact step_assign_var f2 `mu _ muVal (show `mu ∉ bwdXAllocFixed by decide) rfl hmuEval
   let f3 : Expr.Frame := { f2 with names := (`mu, .float .fp32 (some muVal)) :: f2.names }
   have hrstdEval : Expr.eval f3 (.index `Rstd [.atIndex (.ident `row)]) = .ok (.float .fp32 (some rstdVal)) := by
@@ -1999,7 +1946,7 @@ theorem backwardX_cta_raw (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       execTileLangStmt R (bwdXAllocList n) cta f3
         (.assign (.variable `rstd) (.index `Rstd [.atIndex (.ident `row)])) =
       .ok { f3 with names := (`rstd, .float .fp32 (some rstdVal)) :: f3.names } := by
-    simp only [execTileLangStmt]
+    simp only [execTileLangStmt, Exec.execStmt]
     exact step_assign_var f3 `rstd _ rstdVal (show `rstd ∉ bwdXAllocFixed by decide) rfl hrstdEval
   let f4 : Expr.Frame := { f3 with names := (`rstd, .float .fp32 (some rstdVal)) :: f3.names }
   -- Prep parallel loop
@@ -2014,7 +1961,8 @@ theorem backwardX_cta_raw (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
   have hprepStep :
       execTileLangStmt R (bwdXAllocList n) cta f4 ((backwardXBody n)[11]!) =
       .ok { f4 with memory := σ3 } :=
-    execStmt_parallel R (bwdXAllocList n) cta f4 `j n hn _ σ3 hprepRun
+    execStmt_parallel R (bwdXAllocList n) cta f4 `j n hn _ σ3
+      (by rfl) (by intro g; rfl) hprepRun
   let f5 : Expr.Frame := { f4 with memory := σ3 }
   -- T.reduce_sum(g_frag, sum_g, dim=0, clear=True)
   obtain ⟨σ4, hredG, hRanks4, hRedGRead, hRedGFrame⟩ :=
@@ -2051,7 +1999,7 @@ theorem backwardX_cta_raw (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       execTileLangStmt R (bwdXAllocList n) cta f7
         (.assign (.variable `mean_g) (.binary .div (.index `sum_g [.atIndex (.integer 0)]) (.integer n))) =
       .ok { f7 with names := (`mean_g, .float .fp32 (some (mean g))) :: f7.names } := by
-    simp only [execTileLangStmt]
+    simp only [execTileLangStmt, Exec.execStmt]
     exact step_assign_var f7 `mean_g _ (mean g) (show `mean_g ∉ bwdXAllocFixed by decide) rfl
       (by simpa [mean] using eval_fp32_div_int f7 R rfl _ n hn _ hNExact hsumGEval)
   let f8 : Expr.Frame := { f7 with names := (`mean_g, .float .fp32 (some (mean g))) :: f7.names }
@@ -2064,7 +2012,7 @@ theorem backwardX_cta_raw (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
       execTileLangStmt R (bwdXAllocList n) cta f8
         (.assign (.variable `mean_gz) (.binary .div (.index `sum_gz [.atIndex (.integer 0)]) (.integer n))) =
       .ok { f8 with names := (`mean_gz, .float .fp32 (some (mean (fun k => g k * z k)))) :: f8.names } := by
-    simp only [execTileLangStmt]
+    simp only [execTileLangStmt, Exec.execStmt]
     exact step_assign_var f8 `mean_gz _ (mean (fun k => g k * z k)) (show `mean_gz ∉ bwdXAllocFixed by decide) rfl
       (by simpa [mean] using eval_fp32_div_int f8 R rfl _ n hn _ hNExact hsumGZEval)
   let f9 : Expr.Frame :=
@@ -2082,7 +2030,8 @@ theorem backwardX_cta_raw (R : RoundingModel) (m n : Nat) (hm : m ≤ 2 ^ 31)
   have hOutStep :
       execTileLangStmt R (bwdXAllocList n) cta f9 ((backwardXBody n)[16]!) =
       .ok { f9 with memory := σFinal } :=
-    execStmt_parallel R (bwdXAllocList n) cta f9 `j n hn _ σFinal hOutRun
+    execStmt_parallel R (bwdXAllocList n) cta f9 `j n hn _ σFinal
+      (by rfl) (by intro g; rfl) hOutRun
   have hfull :
       (backwardXBody n).foldlM (execTileLangStmt R (bwdXAllocList n) cta)
         ⟨s, bwdXInitNames m n row, bwdXInitFixed, some (.real R)⟩ =
@@ -2379,24 +2328,24 @@ private theorem execBackwardAffine_unfold (R : RoundingModel) (m n : Nat) (hasBi
           (execTileLangStmt R (bwdAffAllocList m hasBias) ⟨0, [col.val]⟩)
           ⟨s, bwdAffInitNames m n hasBias col, bwdAffInitFixed hasBias, some (.real R)⟩
         pure f.memory) := by
-  unfold execTileLangCta
+  rw [backwardAffine_execCta]
+  unfold Program.execCta Exec.prepare
   rw [backwardAffineKernel_accepted m n hasBias, backwardAffineKernel_context m n hasBias,
     backwardAffineKernel_allocations m n hasBias]
-  have hmode : (Mode.tileLang == Mode.tileLang) = true := rfl
   have hempty1 : (`T.empty == `T.const || `T.empty == `T.dynamic) = false := rfl
   have hempty2 : (`T.empty == `T.empty) = true := rfl
   have h1 : decide (0 < s.numRanks) = true := decide_eq_true hr
-  have h2 : decide (col.val < n) = true := decide_eq_true col.isLt
+  have hp : decide (0 < n) = true := decide_eq_true (Nat.zero_lt_of_lt col.isLt)
   have h3 : decide (n ≤ 2 ^ 31) = true := decide_eq_true hn
   cases hasBias <;> (
     simp only [backwardAffineKernel, backwardAffineBiasTemplate, backwardAffineNoBiasTemplate,
-      bwdAffInitNames, bwdAffInitFixed, reg1, reg2, addr, mkRegion, Expr.denseAxes,
-      Params.preludeOf, Params.readPrelude, hmode, hempty1, hempty2, h1, h2, h3,
-      beq_self_eq_true, Option.isSome_some, Bool.and_true, ↓reduceIte,
+      bwdAffInitNames, bwdAffInitFixed, reg1, reg2, addr, Exec.region,
+      Params.preludeOf, Params.readPrelude, tensorsAt, runCta, Exec.execStmts_fold, execTileLangStmt,
+      List.all, List.filterMap, hp, hempty1, hempty2, h1, h3,
+      beq_self_eq_true, Bool.and_true, ↓reduceIte,
       Bool.false_eq_true, List.nil_append, List.cons_append, List.drop,
       List.length, List.mapM, List.mapM.loop, List.reverse, List.reverseAux, List.lookup,
-      List.zip, List.zipWith, List.forIn_cons, List.forIn_nil,
-      bind, pure, Except.bind, Except.pure]
+      List.zip, bind, pure, Except.bind, Except.pure]
     simp [name_str_beq, Expr.denseAxes, List.mapM.loop, List.reverse,
       List.reverseAux, bind, pure, Except.bind, Except.pure])
 
@@ -2441,7 +2390,7 @@ private theorem bwdAffLoop_run (R : RoundingModel) (cta : Cta) (m n : Nat) (hasB
     obtain ⟨σk, hPrev, hRanks, hDone, hFrame⟩ := ih (Nat.le_of_succ_le hk)
     let rk : Fin m := ⟨k, hk⟩
     let fPrev : Expr.Frame := { f0 with memory := σk }
-    let fIter : Expr.Frame := { fPrev with names := (`r, .integer k) :: fPrev.names }
+    let fIter : Expr.Frame := { fPrev with names := (`r, .integer k) :: fPrev.names, fixed := `r :: fPrev.fixed }
     have hglob : ∀ (nm : Name) (off : Nat), σk.cell (addr nm off) = σ.cell (addr nm off) :=
       fun nm off => hFrame (addr nm off) (fun _ _ => ⟨global_ne_frag, fun _ => global_ne_frag⟩)
     have hdyEval : Expr.eval fIter (.index `DY [.atIndex (.ident `r), .atIndex (.ident `col)]) =
@@ -2577,13 +2526,14 @@ theorem backwardAffine_cta (R : RoundingModel) (m n : Nat) (hm0 : 0 < m) (hm : m
         ((backwardAffineBody m false).take 2).foldlM (execTileLangStmt R (bwdAffAllocList m false) cta)
           ⟨s, bwdAffInitNames m n false col, bwdAffInitFixed false, some (.real R)⟩ = .ok fAlloc := by
       simp [backwardAffineBody, bwdAffAllocList, bwdAffAllocNames, bwdAffAllocFixed,
-        bwdAffInitNames, bwdAffInitFixed, fAlloc, execTileLangStmt, mkRegion, reg1, reg2,
+        bwdAffInitNames, bwdAffInitFixed, fAlloc, execTileLangStmt, Exec.execStmt, Exec.allocate, Exec.region, reg1, reg2,
         Allocation.addr, AllocForm.space, fragAddr, cta, Expr.denseAxes,
         bind, pure, Except.bind, Except.pure]
     have hloopStep :
         execTileLangStmt R (bwdAffAllocList m false) cta fAlloc ((backwardAffineBody m false)[2]!) =
         .ok f1 :=
-      execStmt_parallel R (bwdAffAllocList m false) cta fAlloc `r m hm _ σ1 hloopRun
+      execStmt_parallel R (bwdAffAllocList m false) cta fAlloc `r m hm _ σ1
+      (by rfl) (by intro g; rfl) hloopRun
     have hredDWStep :
         execTileLangStmt R (bwdAffAllocList m false) cta f1
           (.invoke `T.reduce_sum [.pos (.ident `dw_terms), .pos (.ident `sum_dw),
@@ -2600,7 +2550,7 @@ theorem backwardAffine_cta (R : RoundingModel) (m n : Nat) (hm0 : 0 < m) (hm : m
         execTileLangStmt R (bwdAffAllocList m false) cta f2
           (.assign (.index `DW [.atIndex (.ident `col)]) (.index `sum_dw [.atIndex (.integer 0)])) =
         .ok { f2 with memory := σ2.putCell (addr `DW col.val) (Expr.storeCell R (.global 0) .fp32 .fp32 (some (weightGrad x dy col))) } := by
-      simp only [execTileLangStmt]
+      simp only [execTileLangStmt, Exec.execStmt]
       exact step_store1_global f2 R rfl `DW n (.ident `col) _ col (weightGrad x dy col)
         rfl (eval_ident f2 `col (.integer col.val) rfl) hsumDWEval
     let σFinal := σ2.putCell (addr `DW col.val)
@@ -2634,13 +2584,14 @@ theorem backwardAffine_cta (R : RoundingModel) (m n : Nat) (hm0 : 0 < m) (hm : m
         ((backwardAffineBody m true).take 4).foldlM (execTileLangStmt R (bwdAffAllocList m true) cta)
           ⟨s, bwdAffInitNames m n true col, bwdAffInitFixed true, some (.real R)⟩ = .ok fAlloc := by
       simp [backwardAffineBody, bwdAffAllocList, bwdAffAllocNames, bwdAffAllocFixed,
-        bwdAffInitNames, bwdAffInitFixed, fAlloc, execTileLangStmt, mkRegion, reg1, reg2,
+        bwdAffInitNames, bwdAffInitFixed, fAlloc, execTileLangStmt, Exec.execStmt, Exec.allocate, Exec.region, reg1, reg2,
         Allocation.addr, AllocForm.space, fragAddr, cta, Expr.denseAxes,
         bind, pure, Except.bind, Except.pure]
     have hloopStep :
         execTileLangStmt R (bwdAffAllocList m true) cta fAlloc ((backwardAffineBody m true)[4]!) =
         .ok f1 :=
-      execStmt_parallel R (bwdAffAllocList m true) cta fAlloc `r m hm _ σ1 hloopRun
+      execStmt_parallel R (bwdAffAllocList m true) cta fAlloc `r m hm _ σ1
+      (by rfl) (by intro g; rfl) hloopRun
     have hredDWStep :
         execTileLangStmt R (bwdAffAllocList m true) cta f1
           (.invoke `T.reduce_sum [.pos (.ident `dw_terms), .pos (.ident `sum_dw),
@@ -2671,7 +2622,7 @@ theorem backwardAffine_cta (R : RoundingModel) (m n : Nat) (hm0 : 0 < m) (hm : m
         execTileLangStmt R (bwdAffAllocList m true) cta f3
           (.assign (.index `DW [.atIndex (.ident `col)]) (.index `sum_dw [.atIndex (.integer 0)])) =
         .ok { f3 with memory := σ3.putCell (addr `DW col.val) (Expr.storeCell R (.global 0) .fp32 .fp32 (some (weightGrad x dy col))) } := by
-      simp only [execTileLangStmt]
+      simp only [execTileLangStmt, Exec.execStmt]
       exact step_store1_global f3 R rfl `DW n (.ident `col) _ col (weightGrad x dy col)
         rfl (eval_ident f3 `col (.integer col.val) rfl) hsumDWEval
     let σ4 := σ3.putCell (addr `DW col.val)
@@ -2688,7 +2639,7 @@ theorem backwardAffine_cta (R : RoundingModel) (m n : Nat) (hm0 : 0 < m) (hm : m
         execTileLangStmt R (bwdAffAllocList m true) cta f4
           (.assign (.index `DB [.atIndex (.ident `col)]) (.index `sum_db [.atIndex (.integer 0)])) =
         .ok { f4 with memory := σ4.putCell (addr `DB col.val) (Expr.storeCell R (.global 0) .fp32 .fp32 (some (biasGrad dy col))) } := by
-      simp only [execTileLangStmt]
+      simp only [execTileLangStmt, Exec.execStmt]
       exact step_store1_global f4 R rfl `DB n (.ident `col) _ col (biasGrad dy col)
         rfl (eval_ident f4 `col (.integer col.val) rfl) hsumDBEval
     let σFinal := σ4.putCell (addr `DB col.val)
@@ -3165,6 +3116,9 @@ theorem negative_bessel_variance_fails (R : RoundingModel)
 #axiomsClean forwardKernel_fastMath
 #axiomsClean backwardXKernel_fastMath
 #axiomsClean backwardAffineKernel_fastMath
+#axiomsClean forward_execCta
+#axiomsClean backwardX_execCta
+#axiomsClean backwardAffine_execCta
 #axiomsClean copy_row_to_frag
 #axiomsClean reduceSum_frag1D
 #axiomsClean forward_cta
@@ -3184,6 +3138,9 @@ theorem negative_bessel_variance_fails (R : RoundingModel)
 #axiomsClean negative_stale_rstd_fails
 #axiomsClean negative_bessel_variance_fails
 
+#print_trust_assumptions forward_execCta
+#print_trust_assumptions backwardX_execCta
+#print_trust_assumptions backwardAffine_execCta
 #print_trust_assumptions forward_cta
 #print_trust_assumptions forward_grid
 #print_trust_assumptions forward_parallel_perm
