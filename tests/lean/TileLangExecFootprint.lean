@@ -1,5 +1,8 @@
 import VeriTile.TileLang.Scale.Cursor
+import VeriTile.TileLang.DSL.RegionName
 import bench.tilelang.examples.reduce.Kernels
+import bench.tilelang.examples.softmax.Kernels
+import bench.tilelang.moe.all_to_all_single_2d.Kernels
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import bench.nanogpt.layernorm.tilelang.Kernels
 
@@ -114,6 +117,14 @@ example :
       some (waitSite, some (.integer 2), [.ret (.ident `j)]) := by
   rfl'
 
+/-- #2648. Local control flow must never erase a nested wait. -/
+example : (Scale.Cursor.start input [.whileLoop test [waitSite,
+    .update (.variable `j) .add (.integer 1)]]).next ctx initial =
+    .error "nested communication site inside local control flow" := by rfl'
+
+example : (Scale.Cursor.start input [.branch (.boolean Bool.false) [waitSite] []]).next ctx initial =
+    .error "nested communication site inside local control flow" := by rfl'
+
 end TileLangCounterTests
 
 namespace TileLangCutTests
@@ -198,4 +209,208 @@ example : pc.guardValue flag .int32 (.boolean Bool.true) (.of .nat 1) =
       .ok (.of .int 1) := by rfl'
   simp only [Scale.Cursor.guardValue, read, bind, Except.bind, if_neg empty]
 
+/-- Resolve the index, scope, mode and increment from the call, without passing
+a second copy as test parameters. Thread 37 is in warp 1, lane 5. -/
+private def words : Scale.Cursor :=
+  {pc with names := [(`i, .integer 1), (`flag, .region ⟨flag, [⟨2, 1⟩], .int, Bool.false⟩)]}
+
+private def byIndex : Value := .index `flag [.atIndex (.ident `i)]
+
+private def sourceAtom : Statement :=
+  .invoke `T.atom_add [.pos byIndex, .keyword `sem (.string "release"),
+    .keyword `scope (.string "sys"), .keyword `value (.integer 3)]
+
+private def thread : Agent := .thread ⟨0, [0]⟩ 1 37
+private def layout : Addr → Option Frontend.SignalRegion.Reading := fun _ => some .int32
+
+set_option maxRecDepth 4000 in
+example :
+    (match words.resolveCut sourceAtom thread layout with
+    | .ok (.emitGroup ⟨actor, .access .update dst (.atomic .sys .release), .update f⟩ [] _) =>
+        some (actor, dst, f (.of .nat 7))
+    | _ => none) = some (thread, {flag with offset := 1}, MemCell.of .nat 10) := by rfl'
+
+example :
+    (match pc.resolveCut inc thread layout with
+    | .ok (.emitGroup ⟨_, .access .update dst (.atomic .gpu .relaxed), _⟩ [] _) => some dst
+    | _ => none) = some flag := by rfl'
+
+example :
+    (match words.resolveCut (.branch (.binary .lt (.integer 0) byIndex) [] []) thread layout with
+    | .ok (.emitGroup ⟨actor, .access .load dst .plain, .noValue⟩ [] _) => some (actor, dst)
+    | _ => none) = some (thread, {flag with offset := 1}) := by rfl'
+
+example : pc.resolveCut inc thread (fun _ => none) =
+    .error "signal layout mismatch" := by rfl'
+
+/-- A refused final cut cannot advance to a completed PC. -/
+example (w : Exec.Worker) (σ : DistState) :
+    ((Scale.Cursor.program w (fun _ => none)).segment (.ok {pc with todo := [inc]})).run σ =
+      none := by rfl'
+
+example : pc.resolveCut loop thread (fun _ => some .int64) =
+    .error "signal layout mismatch" := by rfl'
+
+example : pc.resolveCut (.invoke `T.atom_add [.pos cell, .pos cell]) thread layout =
+    .error "expected a scalar atom_add value" := by rfl'
+
+example : pc.resolveCut (.invoke `T.atom_add [.pos cell, .pos (.integer 1),
+    .keyword `value (.integer 2)]) thread layout = .error "invalid atom_add arguments" := by rfl'
+
 end TileLangCutTests
+
+/-! #2648. Two local regions. The source AST checks in
+`examples/softmax/check_correspondence.py` and `moe/all_to_all_single_2d/check_sources.py`
+pin the enclosing quotations. These do not establish full launch admission. -/
+namespace ThreadRegionTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec
+open VeriTile.Bench.TileLang.Examples.Softmax (onlineKernel)
+open VeriTile.Bench.TileScaleAllToAllSingle2D (recvProgram)
+open VeriTile.Triton (MemCell)
+open VeriTile.TileLang.Ops (floatCell)
+
+private def globalCell (n : String) (i : Nat) : Addr := ⟨.global 0, ⟨n⟩, i⟩
+private def privateCell (c : Cta) (t : Nat) (n : String) : Addr := ⟨.local c t, ⟨n⟩, 0⟩
+
+/-- Local region of onlineKernel, not a whole-kernel launch.
+`examples/softmax/kernels.py:77–80`. Keep both initializations. -/
+private def staging : List Statement :=
+  match onlineKernel.definition with
+  | .direct ⟨_, _, [_, _, _, .kernel _ _ body, _]⟩ => body.take 4
+  | _ => []
+
+private def soft (c : Cta) : Context :=
+  { mode := .tileLang, rounding := .triv, support := Ops.supportConservative, cta := c,
+    allocs := [`Peak, `Total].map fun n => ⟨n, .local (.list [.integer 1]) (.ident `T.float32)⟩ }
+
+private noncomputable def softFrame (σ : DistState) : Expr.Frame :=
+  ⟨σ, [(`Consts, .region ⟨globalCell "Consts" 0, Expr.denseAxes [2], .fp32, Bool.false⟩)],
+    [`Consts], some (.real .triv)⟩
+
+theorem staging_sound (c : Cta) (g t : Nat) (σ : DistState) :
+    (Segment.ofTileStmts ⟨soft c, some (g, t)⟩ (softFrame σ) staging).FootprintSound := by
+  apply thread_footprintSound
+  intro n r h
+  simp [softFrame] at h
+  cases h.2
+  exact ViewName.visible_global _ _ _ _
+
+private noncomputable def softInput : DistState :=
+  { DistState.single default with
+    cell := fun p =>
+      floatCell .fp32 (some (if p = globalCell "Consts" 1 then 7 else 2)) }
+
+set_option maxRecDepth 8000 in
+set_option maxHeartbeats 1500000 in
+example :
+    let c : Cta := ⟨0, [0]⟩
+    ((Segment.ofTileStmts ⟨soft c, some (0, 0)⟩ (softFrame softInput) staging).run softInput).map
+      (fun σ => σ.cell (privateCell c 0 (`Peak).toString)) = some (floatCell .fp32 (some 7)) := by
+  let c : Cta := ⟨0, [0]⟩
+  let init := softFrame softInput
+  let buf (s : String) := Expr.Scalar.region
+    ⟨privateCell c 0 s, Expr.denseAxes [1], .fp32, Bool.false⟩
+  change (((stmtsFx ⟨soft c, some (0, 0)⟩ (staging.drop 2)).run
+    {init with names := (`Total, buf (`Total).toString) :: (`Peak, buf (`Peak).toString) :: init.names,
+               fixed := `Total :: `Peak :: init.fixed}).toOption.map (·.memory)).map
+    (fun σ => σ.cell (privateCell c 0 (`Peak).toString)) = _
+  rcases DSL.atomicName_toString_eq_or_escaped "Peak" with hp | hp <;>
+    rcases DSL.atomicName_toString_eq_or_escaped "Total" with ht | ht <;>
+    simp only [hp, ht] <;> rfl'
+
+/-- Local region of recvProgram, not a whole-kernel launch.
+`all_to_all_single_2d_tilescale.py:86–89`. Reify the scalar lvalues as cell zero
+so an iteration's store persists after its lexical bindings go out of scope.
+A different allocation, initialization or update fails this extraction. -/
+private def accumulation : List Statement :=
+  match recvProgram.definition with
+  | .factory _ _ ⟨_, _, [.kernel _ _ body]⟩ _ =>
+    match (body.drop 4).take 3 with
+    | [decl@(.assign (.variable `output_row_offset) (.call `T.alloc_var [.pos (.string "int32")])),
+       .assign (.variable `output_row_offset) init,
+       .loop bs it args [.update (.variable `output_row_offset) op rhs]] =>
+      let cell := Place.index `output_row_offset [.atIndex (.integer 0)]
+      [decl, .assign cell init, .loop bs it args [.update cell op rhs]]
+    | _ => []
+  | _ => []
+
+private def recv (c : Cta) : Context :=
+  { mode := .tileScale, rounding := .triv, support := Ops.supportConservative, cta := c,
+    allocs := [⟨`output_row_offset, .var (.string "int32") none⟩] }
+
+private def recvFrame (σ : DistState) (pid count : Nat) : Expr.Frame :=
+  ⟨σ, [(`pid, .integer pid), (`output_splits, .region
+      ⟨globalCell "output_splits" 0, Expr.denseAxes [count], .int, Bool.false⟩)], [`pid, `output_splits], none⟩
+
+theorem accumulation_sound (c : Cta) (g t pid count : Nat) (σ : DistState) :
+    (Segment.ofTileStmts ⟨recv c, some (g, t)⟩ (recvFrame σ pid count) accumulation).FootprintSound := by
+  apply thread_footprintSound
+  intro n r h
+  simp [recvFrame] at h
+  cases h.2
+  exact ViewName.visible_global _ _ _ _
+
+private noncomputable def splits : DistState :=
+  { DistState.single default with
+    cell := fun p =>
+      MemCell.of .int (if p = globalCell "output_splits" 0 then 3
+        else if p = globalCell "output_splits" 1 then 5 else 17) }
+
+/- Two distinct prefix contributions. Thread 37 writes 8. Thread 5 (same lane
+in a different warp) and thread 0 keep the initial sentinel. -/
+set_option maxRecDepth 8000 in
+set_option maxHeartbeats 2000000 in
+example :
+    let c : Cta := ⟨0, [2]⟩
+    let cell := fun t => privateCell c t (`output_row_offset).toString
+    ((Segment.ofTileStmts ⟨recv c, some (1, 37)⟩ (recvFrame splits 2 3) accumulation).run splits).map
+      (fun σ => (σ.cell (cell 37), σ.cell (cell 5), σ.cell (cell 0))) =
+        some (MemCell.of .int 8, MemCell.of .int 17, MemCell.of .int 17) := by
+  let c : Cta := ⟨0, [2]⟩
+  let init := recvFrame splits 2 3
+  let cell := fun t => privateCell c t (`output_row_offset).toString
+  let x := cell 37
+  let frame := fun m => {init with
+    memory := m, names := (`output_row_offset,
+      Expr.Scalar.region ⟨x, Expr.denseAxes [1], .int, Bool.false⟩) :: init.names,
+    fixed := `output_row_offset :: init.fixed}
+  let body := [Statement.update (.index `output_row_offset [.atIndex (.integer 0)]) .add
+    (.index `output_splits [.atIndex (.ident `k)])]
+  let iter := fun (f : Expr.Frame) (k : Int) =>
+    iteration (stmtsFx ⟨recv c, some (1, 37)⟩ body).run f [(`k, .integer k)]
+  let m₀ := splits.putCell x (.of .int 0)
+  let m₁ := m₀.putCell x (.of .int 3)
+  let m₂ := m₁.putCell x (.of .int 8)
+  let w : Worker := ⟨recv c, some (1, 37)⟩
+  let loop := Statement.loop [`k] `T.serial [.pos (.ident `pid)] body
+  have initialRun : (stmtsFx w (accumulation.take 2)).run init = .ok (frame m₀) := by rfl'
+  have loopRun : (stmtFx w loop).run (frame m₀) =
+      (iter (frame m₀) 0 >>= fun f => iter f 1 >>= Except.ok) := by rfl'
+  have one : iter (frame m₀) 0 = .ok (frame m₁) := by
+    rcases DSL.atomicName_toString_eq_or_escaped "output_row_offset" with h | h <;>
+      simp only [iter, frame, m₀, m₁, x, cell, h] <;> rfl'
+  have two : iter (frame m₁) 1 = .ok (frame m₂) := by
+    rcases DSL.atomicName_toString_eq_or_escaped "output_row_offset" with h | h <;>
+      simp only [iter, frame, m₀, m₁, m₂, x, cell, h] <;> rfl'
+  have run : (stmtsFx w accumulation).run init = .ok (frame m₂) := by
+    have l : (stmtFx w loop).run (frame m₀) = .ok (frame m₂) := by
+      rw [loopRun, one]
+      change (iter (frame m₁) 1 >>= Except.ok) = _
+      rw [two]
+      rfl
+    have prefixRun : (stmtsFx w accumulation).run init =
+        ((stmtsFx w (accumulation.take 2)).run init >>= fun f =>
+          (stmtFx w loop).run f >>= Except.ok) := by rfl'
+    rw [prefixRun, initialRun]
+    simp only [bind, Except.bind, l]
+  change (((stmtsFx w accumulation).run init).toOption.map (·.memory)).map
+    (fun σ => (σ.cell x, σ.cell (cell 5), σ.cell (cell 0))) = _
+  rw [run]
+  change some (m₂.cell x, m₂.cell (cell 5), m₂.cell (cell 0)) = _
+  have ne5 : cell 5 ≠ x := by simp [x, cell, privateCell]
+  have ne0 : cell 0 ≠ x := by simp [x, cell, privateCell]
+  simp only [m₂, m₁, m₀, DistState.cell_putCell, DistState.cell_putCell_ne _ ne5,
+    DistState.cell_putCell_ne _ ne0]
+  rfl'
+
+end ThreadRegionTests

@@ -1,5 +1,6 @@
 import VeriTile.TileLang.Exec.Bridge
 import VeriTile.Dist.Slice
+import VeriTile.TileLang.ParallelGrouped
 
 /-! Step 2.3 of the 2.0 b design (#2580, #2596): expression footprints and the
 S3 segment of a comm-free TileLang statement list, `Segment.ofTileStmts`.
@@ -13,9 +14,8 @@ stores to. A tile-operator call has its A5 contract's footprints. Loops and
 branches take the union along the iterations and the arm the run takes. Counter
 `while` loops use the same shape, bound and post-step checks as `runCounter` (#2637).
 
-The segment agent is the CTA of the executor context. A CTA cannot address a
-`.local` cell, so the soundness theorem asks that the regions in scope and the
-allocations of the context are visible to that CTA (`Expr.Scoped`, `AllocsScoped`). -/
+The segment runs as the CTA or one of its threads. The latter sees its own
+local cells. Both use the same scoped-expression and tile-contract proofs. -/
 
 namespace VeriTile.TileLang.Exec
 open Lean Elab Tactic Meta in
@@ -459,72 +459,45 @@ theorem step_congr (f : Frame) (σ : DistState) (s : Statement)
 end VeriTile.TileLang.Expr
 
 namespace VeriTile.TileLang.Exec
-open Lean VeriTile.Dist Expr
+open Lean VeriTile.Dist Expr Parallel
 open VeriTile.Triton (BlockState)
 
-/-! ## Confinement to one CTA -/
+/-! ## Confinement to the executing CTA or thread -/
 
-/-- UNSIGNED (#2596). `σ'` is `σ` with a state of CTA `c` written back. -/
-def Within (c : Cta) (σ σ' : DistState) : Prop := ∃ b, σ' = σ.setBlock c.rank c.pid b
+/-- The thread coordinates are a group and a CTA-linear index, not a lane index. -/
+structure Worker extends Context where
+  thread : Option (Nat × Nat)
 
-private theorem distState_ext {σ τ : DistState} (h1 : σ.numRanks = τ.numRanks)
-    (h2 : ∀ p, σ.cell p = τ.cell p) (h3 : σ.context = τ.context) : σ = τ := by
-  cases σ; cases τ
-  simp only [DistState.mk.injEq] at *
-  exact ⟨h1, funext h2, h3⟩
+instance : Coe Context Worker := ⟨fun ctx => ⟨ctx, none⟩⟩
 
-/-- A state that changes only cells the CTA sees is a write-back of the CTA. -/
-private theorem within_of {c : Cta} {σ σ' : DistState} (hn : σ'.numRanks = σ.numRanks)
-    (hc : ∀ q, ¬ ViewName.Visible (.cta c) q → σ'.cell q = σ.cell q)
-    (hx : σ'.context = σ.context) : Within c σ σ' := by
-  refine ⟨σ'.block c.rank c.pid, ?_⟩
-  unfold DistState.setBlock DistState.block
-  unfold_private VeriTile.Dist.State VeriTile.Dist.DistState.write
-  unfold_private VeriTile.Dist.State VeriTile.Dist.DistState.project
-  symm
-  refine distState_ext hn.symm (fun q => ?_) ?_
-  · by_cases hv : ViewName.Visible (.cta ⟨c.rank, c.pid⟩) q
-    · simp only [hv, dif_pos, ViewName.address_name]
-    · simp only [hv, dif_neg, not_false_eq_true]
-      exact (hc q hv).symm
-  · rw [hx]
-    simp
+def Worker.agent (c : Worker) : Agent :=
+  match c.thread with
+  | none => .cta c.cta
+  | some (g, t) => .thread c.cta g t
 
-private theorem within_refl (c : Cta) (σ : DistState) : Within c σ σ :=
-  within_of rfl (fun _ _ => rfl) rfl
+def Worker.tid (c : Worker) := c.thread.map Prod.snd
 
-private theorem within_numRanks {c : Cta} {σ σ' : DistState} (h : Within c σ σ') :
-    σ'.numRanks = σ.numRanks := by
-  obtain ⟨b, rfl⟩ := h; rfl
+theorem Worker.hasCta (c : Worker) : c.agent.cta? = some c.cta := by
+  unfold agent
+  split <;> rfl
 
-private theorem within_cell {c : Cta} {σ σ' : DistState} (h : Within c σ σ') (q : Addr)
-    (hq : ¬ ViewName.Visible (.cta c) q) : σ'.cell q = σ.cell q := by
-  obtain ⟨b, rfl⟩ := h
-  rw [DistState.setBlock_eq_setSubView]
-  exact DistState.cell_setSubView_of_not_visible _ _ _ _ hq
+def Within (c : Worker) (σ σ' : DistState) : Prop := ∃ b, σ' = σ.setView c.agent b
 
-private theorem within_context {c : Cta} {σ σ' : DistState} (h : Within c σ σ') (t : Agent)
-    (ht : t ≠ .cta c) : σ'.context t = σ.context t := by
-  obtain ⟨b, rfl⟩ := h
-  rw [DistState.setBlock_eq_setSubView]
-  exact DistState.context_setSubView_ne _ ht _
+private theorem within_refl (c : Worker) (σ : DistState) : Within c σ σ :=
+  ⟨σ.view c.agent, (σ.setView_view c.agent).symm⟩
 
-private theorem within_trans {c : Cta} {σ₁ σ₂ σ₃ : DistState} (h₁ : Within c σ₁ σ₂)
+open private setView_setView from VeriTile.TileLang.ParallelGrouped in
+private theorem within_trans {c : Worker} {σ₁ σ₂ σ₃ : DistState} (h₁ : Within c σ₁ σ₂)
     (h₂ : Within c σ₂ σ₃) : Within c σ₁ σ₃ := by
   obtain ⟨b₂, rfl⟩ := h₂
   obtain ⟨b₁, rfl⟩ := h₁
-  refine ⟨b₂, ?_⟩
-  unfold DistState.setBlock
-  unfold_private VeriTile.Dist.State VeriTile.Dist.DistState.write
-  refine distState_ext rfl (fun q => ?_) ?_
-  · by_cases hv : ViewName.Visible (.cta ⟨c.rank, c.pid⟩) q <;> simp [hv]
-  · simp [Function.update_idem]
+  exact ⟨b₂, setView_setView _ _ _ _⟩
 
-private theorem within_putCell {c : Cta} {σ : DistState} {p : Addr} (hp : ViewName.Visible (.cta c) p)
-    (v : VeriTile.Triton.MemCell) : Within c σ (σ.putCell p v) := by
-  refine within_of rfl (fun q hq => ?_) rfl
-  have : q ≠ p := fun h => hq (h ▸ hp)
-  exact DistState.cell_putCell_ne _ this _
+open private setView_putCell from VeriTile.TileLang.Parallel in
+private theorem within_putCell {c : Worker} {σ : DistState} {p : Addr}
+    (hp : ViewName.Visible c.agent p) (v : VeriTile.Triton.MemCell) :
+    Within c σ (σ.putCell p v) :=
+  ⟨_, (setView_putCell c.hasCta hp σ v).symm⟩
 
 private theorem withMem_symm {X Y : BlockState} (h : { X with mem := Y.mem } = Y) :
     { Y with mem := X.mem } = X := by
@@ -578,19 +551,19 @@ structure Fx where
 
 /-- UNSIGNED (#2596). The frame form of `Segment.FootprintSound` for CTA `c`. Frames that
 differ only in memory are compared, and buffers in scope must be visible to `c`. -/
-structure Fx.Sound (c : Cta) (F : Fx) : Prop where
-  keeps : ∀ f f', Scoped (.cta c) f.names → F.run f = .ok f' → Scoped (.cta c) f'.names
+structure Fx.Sound (c : Worker) (F : Fx) : Prop where
+  keeps : ∀ f f', Scoped c.agent f.names → F.run f = .ok f' → Scoped c.agent f'.names
   frame : ∀ f f', F.run f = .ok f' → ∀ p, p ∉ F.writes f → f'.memory.cell p = f.memory.cell p
-  within : ∀ f f', Scoped (.cta c) f.names → F.run f = .ok f' → Within c f.memory f'.memory
+  within : ∀ f f', Scoped c.agent f.names → F.run f = .ok f' → Within c f.memory f'.memory
   determine : ∀ f σ, DistState.AgreesOn (F.reads f) f.memory σ →
-    DistState.SameLocal (.cta c) f.memory σ →
+    DistState.SameLocal c.agent f.memory σ →
     F.reads { f with memory := σ } = F.reads f ∧ F.writes { f with memory := σ } = F.writes f ∧
     ∀ f', F.run f = .ok f' → ∃ τ, F.run { f with memory := σ } = .ok { f' with memory := τ } ∧
-      DistState.AgreesOn (F.writes f) f'.memory τ ∧ DistState.SameLocal (.cta c) f'.memory τ
+      DistState.AgreesOn (F.writes f) f'.memory τ ∧ DistState.SameLocal c.agent f'.memory τ
 
 /-- A failed run fails in every state that agrees on the read footprint. -/
-private theorem Fx.Sound.no_run {c : Cta} {F : Fx} (hF : F.Sound c) {f : Frame} {σ : DistState}
-    (hag : DistState.AgreesOn (F.reads f) f.memory σ) (hsl : DistState.SameLocal (.cta c) f.memory σ)
+private theorem Fx.Sound.no_run {c : Worker} {F : Fx} (hF : F.Sound c) {f : Frame} {σ : DistState}
+    (hag : DistState.AgreesOn (F.reads f) f.memory σ) (hsl : DistState.SameLocal c.agent f.memory σ)
     (h : ∀ f', F.run f ≠ .ok f') : ∀ g, F.run { f with memory := σ } ≠ .ok g := by
   intro g hg
   have hr := (hF.determine f σ hag hsl).1
@@ -629,19 +602,19 @@ def Fx.iter {β : Type} (k : β → Fx) : List β → Fx
   | [] => Fx.ok
   | x :: xs => Fx.seq (k x) (Fx.iter k xs)
 
-theorem Fx.ok_sound (c : Cta) : Fx.ok.Sound c where
+theorem Fx.ok_sound (c : Worker) : Fx.ok.Sound c where
   keeps f f' h hr := by cases hr; exact h
   frame f f' hr p _ := by cases hr; rfl
   within f f' _ hr := by cases hr; exact within_refl c _
   determine f σ _ hsl := ⟨rfl, rfl, fun f' hr => by cases hr; exact ⟨σ, rfl, fun _ h => h.elim, hsl⟩⟩
 
-theorem Fx.fail_sound (c : Cta) (e : String) : (Fx.fail e).Sound c where
+theorem Fx.fail_sound (c : Worker) (e : String) : (Fx.fail e).Sound c where
   keeps f f' _ hr := by cases hr
   frame f f' hr := by cases hr
   within f f' _ hr := by cases hr
   determine f σ _ _ := ⟨rfl, rfl, fun f' hr => by cases hr⟩
 
-theorem Fx.seq_sound {c : Cta} {a b : Fx} (ha : a.Sound c) (hb : b.Sound c) : (Fx.seq a b).Sound c where
+theorem Fx.seq_sound {c : Worker} {a b : Fx} (ha : a.Sound c) (hb : b.Sound c) : (Fx.seq a b).Sound c where
   keeps f f' h hr := by
     obtain ⟨g, hg, hr⟩ := bind_ok hr
     exact hb.keeps g f' (ha.keeps f g h hg) hr
@@ -694,7 +667,7 @@ theorem Fx.seq_sound {c : Cta} {a b : Fx} (ha : a.Sound c) (hb : b.Sound c) : (F
           rw [e1, e2]
           exact hw₁ p (hp.resolve_right hpb)
 
-theorem Fx.cond_sound {c : Cta} {α : Type} {g : Expr.Frame → Except String α}
+theorem Fx.cond_sound {c : Worker} {α : Type} {g : Expr.Frame → Except String α}
     {G : Expr.Frame → Set Addr} {k : α → Fx}
     (hg : ∀ f σ, DistState.AgreesOn (G f) f.memory σ →
       G { f with memory := σ } = G f ∧ g { f with memory := σ } = g f)
@@ -729,7 +702,7 @@ theorem Fx.cond_sound {c : Cta} {α : Type} {g : Expr.Frame → Except String α
         exact ⟨τ, by simp only [Fx.cond, hgσ, hx, bind, Except.bind, hτ],
           by simpa only [Fx.cond, hx] using hw', hsl'⟩
 
-theorem Fx.scope_sound {c : Cta} {bs : List (Name × Scalar)} {body : Fx}
+theorem Fx.scope_sound {c : Worker} {bs : List (Name × Scalar)} {body : Fx}
     (hbs : ∀ n r, (n, Scalar.region r) ∉ bs) (hb : body.Sound c) : (Fx.scope bs body).Sound c where
   keeps f f' h hr := by
     obtain ⟨g, -, hr⟩ := bind_ok hr
@@ -754,7 +727,7 @@ theorem Fx.scope_sound {c : Cta} {bs : List (Name × Scalar)} {body : Fx}
     obtain ⟨τ, hτ, hw', hsl'⟩ := hrun g hg
     exact ⟨τ, by simp only [Fx.scope, iteration, bind, Except.bind, hτ]; rfl, hw', hsl'⟩
 
-theorem Fx.iter_sound {c : Cta} {β : Type} {k : β → Fx} :
+theorem Fx.iter_sound {c : Worker} {β : Type} {k : β → Fx} :
     ∀ xs, (∀ x ∈ xs, (k x).Sound c) → (Fx.iter k xs).Sound c
   | [], _ => Fx.ok_sound c
   | x :: xs, hk => Fx.seq_sound (hk x (by simp)) (Fx.iter_sound xs fun y hy => hk y (by simp [hy]))
@@ -788,7 +761,7 @@ private theorem stepWrites_visible {a : Agent} {f : Frame} (hs : Scoped a f.name
     | _ => simp [stepWrites] at hp
   | _ => simp [stepWrites] at hp
 
-theorem stepFx_sound (c : Cta) (s : Statement) : (stepFx s).Sound c where
+theorem stepFx_sound (c : Worker) (s : Statement) : (stepFx s).Sound c where
   keeps f f' h hr := by
     obtain ⟨ns, w, rfl, -, -, hn⟩ := (step_congr f f.memory s (fun _ _ => rfl)).2.2 f' hr
     exact fun n r hm => h n r (hn n r hm)
@@ -812,10 +785,10 @@ theorem stepFx_sound (c : Cta) (s : Statement) : (stepFx s).Sound c where
     exact applyWrite_agree w _ _
 
 /-- UNSIGNED (#2596). A local allocation: it binds a region and touches no cell. -/
-def allocFx (c : Cta) (a : Allocation) : Fx := ⟨fun f => allocate c f a, fun _ => ∅, fun _ => ∅⟩
+def allocFx (c : Worker) (a : Allocation) : Fx := ⟨fun f => allocate c.cta f a c.tid, fun _ => ∅, fun _ => ∅⟩
 
-private theorem allocate_congr (c : Cta) (f : Frame) (σ : DistState) (a : Allocation) :
-    allocate c { f with memory := σ } a = (fun g => { g with memory := σ }) <$> allocate c f a := by
+private theorem allocate_congr (c : Worker) (f : Frame) (σ : DistState) (a : Allocation) :
+    allocate c.cta { f with memory := σ } a c.tid = (fun g => { g with memory := σ }) <$> allocate c.cta f a c.tid := by
   unfold allocate
   repeat' split
   all_goals simp_all [Functor.map, Except.map, bind, Except.bind, pure, Except.pure]
@@ -829,12 +802,13 @@ private theorem region_base {base : Addr} {sh ty : Value} {r : Region}
   all_goals (try cases h)
   all_goals rfl
 
-private theorem allocate_shape (c : Cta) (f f' : Frame) (a : Allocation)
-    (h : allocate c f a = .ok f') : f'.memory = f.memory ∧
-      ∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names ∨ r.base = a.addr c 0 0 := by
+private theorem allocate_shape (c : Worker) (f f' : Frame) (a : Allocation)
+    (h : allocate c.cta f a c.tid = .ok f') : f'.memory = f.memory ∧
+      ∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names ∨ r.base = a.addr c.cta (c.tid.getD 0) 0 := by
   unfold allocate at h
   simp only at h
   split at h
+  all_goals try split_ifs at h
   all_goals
     obtain ⟨sd, hsd, h⟩ := bind_ok h
     try cases hsd
@@ -848,7 +822,7 @@ private theorem allocate_shape (c : Cta) (f f' : Frame) (a : Allocation)
   · exact .inr (region_base hr)
   · exact .inl hm
 
-theorem allocFx_sound (c : Cta) (a : Allocation) (ha : ViewName.Visible (.cta c) (a.addr c 0 0)) :
+theorem allocFx_sound (c : Worker) (a : Allocation) (ha : ViewName.Visible c.agent (a.addr c.cta (c.tid.getD 0) 0)) :
     (allocFx c a).Sound c where
   keeps f f' h hr := by
     obtain ⟨-, hn⟩ := allocate_shape c f f' a hr
@@ -860,39 +834,42 @@ theorem allocFx_sound (c : Cta) (a : Allocation) (ha : ViewName.Visible (.cta c)
   within f f' _ hr := by rw [(allocate_shape c f f' a hr).1]; exact within_refl c _
   determine f σ _ hsl := by
     refine ⟨rfl, rfl, fun f' hr => ⟨σ, ?_, fun _ h => h.elim, ?_⟩⟩
-    · have hr' : allocate c f a = .ok f' := hr
+    · have hr' : allocate c.cta f a c.tid = .ok f' := hr
       simp only [allocFx, allocate_congr, hr', Functor.map, Except.map]
     · rw [(allocate_shape c f f' a hr).1]; exact hsl
 
-/-- UNSIGNED (#2596). Every contract the executor builds is sound and runs as the CTA. -/
-def ContractsSound (ctx : Context) : Prop :=
-  ∀ f s k, contractFor ctx f s = .ok k → k.Sound ∧ k.agent = .cta ctx.cta
+/-- UNSIGNED (#2596). Every contract the executor builds is sound and runs as the selected agent. -/
+def ContractsSound (ctx : Worker) : Prop :=
+  ∀ f s k, contractFor ctx.toContext f s ctx.agent = .ok k → k.Sound ∧ k.agent = ctx.agent
 
 /-- UNSIGNED (#2596). A tile-operator call: the footprints of its A5 contract. -/
-noncomputable def invokeFx (ctx : Context) (s : Statement) : Fx where
-  run f := execStmt ctx f s
-  reads f := match contractFor ctx f s with | .ok k => k.reads f.memory | .error _ => ∅
-  writes f := match contractFor ctx f s with | .ok k => k.writes f.memory | .error _ => ∅
+noncomputable def invokeFx (ctx : Worker) (s : Statement) : Fx where
+  run f := do
+    let k ← contractFor ctx.toContext f s ctx.agent
+    let some m := k.run f.memory | throw "tile contract precondition failed"
+    return { f with memory := m }
+  reads f := match contractFor ctx.toContext f s ctx.agent with | .ok k => k.reads f.memory | .error _ => ∅
+  writes f := match contractFor ctx.toContext f s ctx.agent with | .ok k => k.writes f.memory | .error _ => ∅
 
-private theorem contractFor_congr (ctx : Context) (f : Frame) (σ : DistState) (s : Statement) :
-    contractFor ctx { f with memory := σ } s = contractFor ctx f s := rfl
+private theorem contractFor_congr (ctx : Worker) (f : Frame) (σ : DistState) (s : Statement) :
+    contractFor ctx.toContext { f with memory := σ } s ctx.agent = contractFor ctx.toContext f s ctx.agent := rfl
 
-theorem invokeFx_sound (ctx : Context) (hk : ContractsSound ctx) (n : Name) (args : List Argument) :
-    (invokeFx ctx (.invoke n args)).Sound ctx.cta where
+theorem invokeFx_sound (ctx : Worker) (hk : ContractsSound ctx) (n : Name) (args : List Argument) :
+    (invokeFx ctx (.invoke n args)).Sound ctx where
   keeps f f' h hr := by
-    simp only [invokeFx, execStmt] at hr
+    simp only [invokeFx] at hr
     obtain ⟨k, -, hr⟩ := bind_ok hr
     split at hr <;> cases hr
     exact h
   frame f f' hr p hp := by
-    simp only [invokeFx, execStmt] at hr
+    simp only [invokeFx] at hr
     obtain ⟨k, hkb, hr⟩ := bind_ok hr
     simp only [invokeFx, hkb] at hp
     split at hr <;> cases hr
     rename_i m hm
     exact Ops.Contract.Sound.frame (hk f _ k hkb).1 hm hp
   within f f' _ hr := by
-    simp only [invokeFx, execStmt] at hr
+    simp only [invokeFx] at hr
     obtain ⟨k, hkb, hr⟩ := bind_ok hr
     split at hr <;> cases hr
     rename_i m hm
@@ -900,12 +877,12 @@ theorem invokeFx_sound (ctx : Context) (hk : ContractsSound ctx) (n : Name) (arg
     obtain ⟨-, hag⟩ := hk f _ k hkb
     exact ⟨b, by simpa only [Ops.Contract.segment, hag] using hb⟩
   determine f σ hag hsl := by
-    cases hkb : contractFor ctx f (.invoke n args) with
+    cases hkb : contractFor ctx.toContext f (.invoke n args) ctx.agent with
     | error e =>
       refine ⟨?_, ?_, fun f' hr => ?_⟩
       · simp only [invokeFx, contractFor_congr, hkb]
       · simp only [invokeFx, contractFor_congr, hkb]
-      · simp only [invokeFx, execStmt, hkb] at hr; cases hr
+      · simp only [invokeFx, hkb] at hr; cases hr
     | ok k =>
       obtain ⟨hks, hka⟩ := hk f _ k hkb
       have hag' : DistState.AgreesOn (k.segment.reads f.memory) f.memory σ := by
@@ -915,13 +892,13 @@ theorem invokeFx_sound (ctx : Context) (hk : ContractsSound ctx) (n : Name) (arg
       refine ⟨?_, ?_, fun f' hrf => ?_⟩
       · simpa only [invokeFx, contractFor_congr, hkb] using hr
       · simpa only [invokeFx, contractFor_congr, hkb] using hw
-      · simp only [invokeFx, execStmt, hkb, bind, Except.bind] at hrf
+      · simp only [invokeFx, hkb, bind, Except.bind] at hrf
         split at hrf <;> cases hrf
         rename_i m hm
         obtain ⟨τ, hτ, hwτ, hslτ⟩ := hrun m hm
         refine ⟨τ, ?_, by simpa only [invokeFx, hkb] using hwτ,
           by simpa only [Ops.Contract.segment, hka] using hslτ⟩
-        simp only [invokeFx, execStmt, contractFor_congr, hkb, bind, Except.bind]
+        simp only [invokeFx, contractFor_congr, hkb, bind, Except.bind]
         rw [show k.run σ = some τ from hτ]
         rfl
 
@@ -1111,7 +1088,7 @@ private theorem counterBounds_congr (i : Name) (bound : Value) (f : Frame) (σ :
   rw [intBound_congr f σ bound he, intBound_congr f σ (.ident i)
     (eval_congr f σ (.ident i) (by simp [DistState.AgreesOn, evalReads])).1]
 
-theorem counterFx_sound {c : Cta} {body : Fx} (h : body.Sound c) (cond : Value)
+theorem counterFx_sound {c : Worker} {body : Fx} (h : body.Sound c) (cond : Value)
     (code : List Statement) : (counterFx cond code body).Sound c := by
   unfold counterFx
   split
@@ -1127,10 +1104,10 @@ theorem counterFx_sound {c : Cta} {body : Fx} (h : body.Sound c) (cond : Value)
 
 mutual
 /-- UNSIGNED (#2596). The executor's statement with its footprints (`execStmt`). -/
-noncomputable def stmtFx (ctx : Context) : Statement → Fx
+noncomputable def stmtFx (ctx : Worker) : Statement → Fx
   | .assign (.variable n) (.call callee args) =>
     match ctx.allocs.find? (·.name == n) with
-    | some a => allocFx ctx.cta a
+    | some a => allocFx ctx a
     | none => stepFx (.assign (.variable n) (.call callee args))
   | .invoke n args => invokeFx ctx (.invoke n args)
   | .loop bs iter args code =>
@@ -1145,7 +1122,7 @@ noncomputable def stmtFx (ctx : Context) : Statement → Fx
   | s => stepFx s
 
 /-- UNSIGNED (#2596). A statement list with its footprints (`execStmts`). -/
-noncomputable def stmtsFx (ctx : Context) : List Statement → Fx
+noncomputable def stmtsFx (ctx : Worker) : List Statement → Fx
   | [] => Fx.ok
   | s :: ss => Fx.seq (stmtFx ctx s) (stmtsFx ctx ss)
 end
@@ -1202,15 +1179,21 @@ theorem stmtsFx_run (ctx : Context) : ∀ (ss : List Statement),
     | ok g => exact stmtsFx_run ctx ss g
 end
 
-/-- UNSIGNED (#2596). The allocations of the context lie in spaces the CTA can address:
-no `.local` or `.var` allocation, whose cells only a thread agent sees. -/
-def AllocsScoped (ctx : Context) : Prop :=
-  ∀ a ∈ ctx.allocs, ViewName.Visible (.cta ctx.cta) (a.addr ctx.cta 0 0)
+/-- A CTA excludes local allocations. A thread can see every one of its own allocations. -/
+def AllocsScoped (ctx : Worker) : Prop :=
+  ∀ a ∈ ctx.allocs, ViewName.Visible ctx.agent (a.addr ctx.cta (ctx.tid.getD 0) 0)
+
+theorem thread_allocsScoped (ctx : Context) (g t : Nat) :
+    AllocsScoped ⟨ctx, some (g, t)⟩ := by
+  intro a _
+  rw [ViewName.visible_iff_accessible]
+  cases h : a.form <;> simp [Allocation.addr, h, AllocForm.space, Worker.agent, Worker.tid,
+    Accessible, Agent.within, Agent.cta?]
 
 mutual
 /-- UNSIGNED (#2596). The footprints of every statement are sound. -/
-theorem stmtFx_sound (ctx : Context) (hk : ContractsSound ctx) (ha : AllocsScoped ctx) :
-    ∀ (s : Statement), (stmtFx ctx s).Sound ctx.cta
+theorem stmtFx_sound (ctx : Worker) (hk : ContractsSound ctx) (ha : AllocsScoped ctx) :
+    ∀ (s : Statement), (stmtFx ctx s).Sound ctx
   | .assign dst x => by
     cases dst <;> cases x
     all_goals first
@@ -1249,8 +1232,8 @@ theorem stmtFx_sound (ctx : Context) (hk : ContractsSound ctx) (ha : AllocsScope
     · exact Fx.fail_sound _ _
 
 /-- UNSIGNED (#2596). -/
-theorem stmtsFx_sound (ctx : Context) (hk : ContractsSound ctx) (ha : AllocsScoped ctx) :
-    ∀ (ss : List Statement), (stmtsFx ctx ss).Sound ctx.cta
+theorem stmtsFx_sound (ctx : Worker) (hk : ContractsSound ctx) (ha : AllocsScoped ctx) :
+    ∀ (ss : List Statement), (stmtsFx ctx ss).Sound ctx
   | [] => Fx.ok_sound _
   | s :: ss => Fx.seq_sound (stmtFx_sound ctx hk ha s) (stmtsFx_sound ctx hk ha ss)
 end
@@ -1258,32 +1241,20 @@ end
 
 /-! ## The segment -/
 
-/-- UNSIGNED (#2596). Step 2.3 of the 2.0 b note: the executor run of a TileLang statement list
-as a segment of CTA `ctx.cta`. Every frame component other than memory comes from `f`. The
-footprints are those of `stmtsFx`: the expression footprints of the scalar statements and the
-`Contract.segment` footprints of the tile operations, joined along the run. -/
-noncomputable def _root_.VeriTile.Dist.Segment.ofTileStmts (ctx : Context) (f : Frame)
-    (code : List Statement) : Segment where
-  agent := .cta ctx.cta
-  run σ := (execStmts ctx { f with memory := σ } code).toOption.map (·.memory)
-  reads σ := (stmtsFx ctx code).reads { f with memory := σ }
-  writes σ := (stmtsFx ctx code).writes { f with memory := σ }
+/-- Project the worker effect to a segment. The template supplies the lexical frame only. -/
+noncomputable def Fx.segment (F : Fx) (ctx : Worker) (f : Frame) : Segment where
+  agent := ctx.agent
+  run σ := (F.run { f with memory := σ }).toOption.map (·.memory)
+  reads σ := F.reads { f with memory := σ }
+  writes σ := F.writes { f with memory := σ }
 
-/-- UNSIGNED (#2596). The footprints of `Segment.ofTileStmts` are sound when the contracts of
-the library are, the buffers in scope and the allocations are visible to the CTA.
-Rejected counter shapes fail exactly as in the executor. -/
-theorem _root_.VeriTile.Dist.Segment.ofTileStmts_footprintSound (ctx : Context) (f : Frame)
-    (code : List Statement) (hk : ContractsSound ctx) (ha : AllocsScoped ctx)
-    (hs : Scoped (.cta ctx.cta) f.names) :
-    (Segment.ofTileStmts ctx f code).FootprintSound := by
-  have hF := stmtsFx_sound ctx hk ha code
-  have hrun : ∀ σ, execStmts ctx { f with memory := σ } code =
-      (stmtsFx ctx code).run { f with memory := σ } := fun σ => (stmtsFx_run ctx code _).symm
-  have hok : ∀ σ σ', (Segment.ofTileStmts ctx f code).run σ = some σ' →
-      ∃ g, (stmtsFx ctx code).run { f with memory := σ } = .ok g ∧ g.memory = σ' := by
+theorem Fx.Sound.segment {F : Fx} {ctx : Worker} (hF : F.Sound ctx)
+    (f : Frame) (hs : Scoped ctx.agent f.names) : (F.segment ctx f).FootprintSound := by
+  have hok : ∀ σ σ', (F.segment ctx f).run σ = some σ' →
+      ∃ g, F.run { f with memory := σ } = .ok g ∧ g.memory = σ' := by
     intro σ σ' h
-    simp only [Segment.ofTileStmts, hrun] at h
-    cases hr : (stmtsFx ctx code).run { f with memory := σ } with
+    simp only [Fx.segment] at h
+    cases hr : F.run { f with memory := σ } with
     | error e => simp [hr, Except.toOption] at h
     | ok g => simp only [hr, Except.toOption, Option.map_some, Option.some.injEq] at h; exact ⟨g, rfl, h⟩
   refine ⟨?_, ?_, ?_⟩
@@ -1295,9 +1266,11 @@ theorem _root_.VeriTile.Dist.Segment.ofTileStmts_footprintSound (ctx : Context) 
     obtain ⟨b, hb⟩ := hF.within { f with memory := σ } g hs hg
     refine ⟨⟨b, hb⟩, fun t ht _ => ?_⟩
     rw [hb]
-    refine DistState.sameLocal_setView_ne σ (w := .cta ctx.cta) ?_ b
+    refine DistState.sameLocal_setView_ne σ (w := ctx.agent) ?_ b
     rintro rfl
-    exact ht (by simp [Segment.ofTileStmts, Agent.within, Agent.cta?])
+    apply ht
+    change ctx.agent.within ctx.agent
+    cases ctx.agent <;> simp [Agent.within, Agent.cta?, Agent.rankOf]
   · intro σ₁ σ₂ hag hsl
     obtain ⟨hr, hw', hd⟩ := hF.determine { f with memory := σ₁ } σ₂ hag hsl
     simp only at hr hw' hd
@@ -1305,8 +1278,32 @@ theorem _root_.VeriTile.Dist.Segment.ofTileStmts_footprintSound (ctx : Context) 
     obtain ⟨g, hg, rfl⟩ := hok σ₁ σ₁' h
     obtain ⟨τ, hτ, hagw, hslw⟩ := hd g hg
     refine ⟨τ, ?_, hagw, hslw⟩
-    simp only [Segment.ofTileStmts, hrun, hτ, Except.toOption, Option.map_some]
+    simp only [Fx.segment, hτ, Except.toOption, Option.map_some]
 
+
+/-- The worker's local statements, cut at the communication boundary. -/
+noncomputable def _root_.VeriTile.Dist.Segment.ofTileStmts (ctx : Worker) (f : Frame)
+    (code : List Statement) : Segment :=
+  (stmtsFx ctx code).segment ctx f
+
+/-- The CTA path still runs the ordinary executor. -/
+theorem ofTileStmts_cta_run (ctx : Context) (f : Frame) (code : List Statement) (σ : DistState) :
+    (Segment.ofTileStmts ctx f code).run σ =
+      (execStmts ctx {f with memory := σ} code).toOption.map (·.memory) := by
+  simp only [Segment.ofTileStmts, Fx.segment, stmtsFx_run]
+
+theorem _root_.VeriTile.Dist.Segment.ofTileStmts_footprintSound (ctx : Worker) (f : Frame)
+    (code : List Statement) (hk : ContractsSound ctx) (ha : AllocsScoped ctx)
+    (hs : Scoped ctx.agent f.names) :
+    (Segment.ofTileStmts ctx f code).FootprintSound :=
+  (stmtsFx_sound ctx hk ha code).segment f hs
+
+theorem thread_local_private (cta : Cta) (g t u : Nat) (h : u ≠ t) (a : Allocation)
+    (hl : a.form.lifetime = .thread) (off : Nat) :
+    ¬ ViewName.Visible (.thread cta g u) (a.addr cta t off) := by
+  rw [ViewName.visible_iff_accessible]
+  cases eq : a.form <;> simp [Allocation.addr, eq, AllocForm.lifetime, AllocForm.space,
+    Accessible, h] at hl ⊢
 
 /-! ## The contracts of the library -/
 
@@ -1432,13 +1429,19 @@ theorem libraryAt_sound (mode) (support : Ops.GemmSupport) (R)
       · exact hlib G hb
 
 /-- UNSIGNED (#2596). The executor's contracts are sound in every context. -/
-theorem contractsSound (ctx : Context) : ContractsSound ctx := by
+theorem contractsSound (ctx : Worker) : ContractsSound ctx := by
   intro f s k h
   simp only [contractFor] at h
   obtain ⟨call, h⟩ := ok_of_bind h
   split at h
   · rename_i B hB
-    exact libraryAt_sound ctx.mode ctx.support ctx.rounding _ B hB (.cta ctx.cta) f.names call k h
+    exact libraryAt_sound ctx.mode ctx.support ctx.rounding _ B hB ctx.agent f.names call k h
   · cases h
+
+/-- No allocation-visibility premise is needed for a thread. -/
+theorem thread_footprintSound (ctx : Context) (g t : Nat) (f : Frame) (code : List Statement)
+    (hs : Scoped (.thread ctx.cta g t) f.names) :
+    (Segment.ofTileStmts ⟨ctx, some (g, t)⟩ f code).FootprintSound :=
+  Segment.ofTileStmts_footprintSound _ _ _ (contractsSound _) (thread_allocsScoped ctx g t) hs
 
 end VeriTile.TileLang.Exec

@@ -31,21 +31,24 @@ def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
     | _ => throw "unsupported tensor dtype"
   return ⟨base, Expr.denseAxes ns, dtype, int64⟩
 
-/-- The CTA model uses the thread-zero view for a local allocation. -/
-def allocate (cta : Cta) (f : Expr.Frame) (a : Allocation) : Except String Expr.Frame := do
+/-- CTA execution defaults to thread zero. Thread execution passes the CTA-linear index. -/
+def allocate (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none) : Except String Expr.Frame := do
   let (shape, dtype) ← match a.form with
     | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
+    | .var (.string "int32") none | .var (.ident `T.int32) none =>
+      if tid.isSome then pure (.list [.integer 1], .ident `T.int32)
+      else throw "expected a shaped element allocation"
     | _ => throw "expected a shaped element allocation"
-  let r ← region (a.addr cta 0 0) shape dtype
+  let r ← region (a.addr cta (tid.getD 0) 0) shape dtype
   return { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
 
 /-- Shared with the segment bridge. Failure to build is distinct from a failed precondition. -/
-noncomputable def contractFor (ctx : Context) (f : Expr.Frame) (s : Statement) :
-    Except String Ops.Contract := do
+noncomputable def contractFor (ctx : Context) (f : Expr.Frame) (s : Statement)
+    (agent : Agent := .cta ctx.cta) : Except String Ops.Contract := do
   let call ← s.tileOpAt ctx.mode
   let some build := Ops.libraryAt ctx.mode ctx.support ctx.rounding call.contract
     | throw s!"no local contract for {call.contract}"
-  build (.cta ctx.cta) f.names call
+  build agent f.names call
 
 private def intBound (f : Expr.Frame) (v : Value) : Except String Int := do
   let .integer i ← Expr.eval f v | throw "expected a signed int32 loop bound"

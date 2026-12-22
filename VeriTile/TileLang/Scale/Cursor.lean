@@ -3,7 +3,7 @@ import VeriTile.Dist.Frontend.SignalRegion
 import VeriTile.TileLang.Scale.CursorEvent
 import VeriTile.TileLang.DSL.Elab
 
-/-! UNSIGNED (#2637). CTA cursor for a specialized TileScale statement stream.
+/-! UNSIGNED (#2637). CTA or thread cursor for a specialized TileScale statement stream.
 A cut retains the source site for lowering, not an event inferred from its name.
 The caller supplies the current memory on every visit. -/
 
@@ -44,48 +44,60 @@ def code (p : Cursor) := p.todo.takeWhile fun s => !site p.signals s
 
 def rest (p : Cursor) := p.todo.dropWhile fun s => !site p.signals s
 
-/-- The initial memory of the template is ignored by `ofTileStmts`. -/
-noncomputable def segment (ctx : Context) (p : Cursor) : Segment :=
-  Segment.ofTileStmts ctx (p.frame (.single default)) p.code
+/-- A local loop or branch cannot hide a communication site, even on an untaken
+path. A signal branch itself ends the segment and is handled by the cut. -/
+noncomputable def effect (ctx : Worker) (p : Cursor) : Fx :=
+  if Macro.anyNestedList (site p.signals) p.code then
+    Fx.fail "nested communication site inside local control flow"
+  else stmtsFx ctx p.code
 
-theorem segment_sound {ctx : Context} {p : Cursor} (ha : AllocsScoped ctx)
-    (hs : Expr.Scoped (.cta ctx.cta) p.names) : (p.segment ctx).FootprintSound :=
-  Segment.ofTileStmts_footprintSound ctx _ _ (contractsSound ctx) ha hs
+theorem effect_sound {ctx : Worker} (p : Cursor) (ha : AllocsScoped ctx) :
+    (p.effect ctx).Sound ctx := by
+  unfold effect
+  split
+  · exact Fx.fail_sound _ _
+  · exact stmtsFx_sound ctx (contractsSound ctx) ha _
+
+noncomputable def segment (ctx : Worker) (p : Cursor) : Segment :=
+  (p.effect ctx).segment ctx (p.frame (.single default))
+
+theorem segment_sound {ctx : Worker} {p : Cursor} (ha : AllocsScoped ctx)
+    (hs : Expr.Scoped ctx.agent p.names) : (p.segment ctx).FootprintSound :=
+  (p.effect_sound ha).segment (p.frame (.single default)) hs
 
 /-- Recover the full post-segment frame from the *pre*-segment state. A
 failure is distinct from reaching the end of a successful source stream. -/
-noncomputable def after (ctx : Context) (p : Cursor) (σ : DistState) : Except String Expr.Frame :=
-  execStmts ctx (p.frame σ) p.code
+noncomputable def after (ctx : Worker) (p : Cursor) (σ : DistState) : Except String Expr.Frame :=
+  (p.effect ctx).run (p.frame σ)
 
-theorem after_memory (ctx : Context) (p : Cursor) (σ : DistState) :
+theorem after_memory (ctx : Worker) (p : Cursor) (σ : DistState) :
     (p.segment ctx).run σ = (p.after ctx σ).toOption.map (·.memory) := rfl
 
 /-- The continuation sees identical scalar bindings, regions, fixed names and
 floating semantics when the segment's input reads and agent-local state agree. -/
-theorem after_determine {ctx : Context} {p : Cursor} (ha : AllocsScoped ctx)
+theorem after_determine {ctx : Worker} {p : Cursor} (ha : AllocsScoped ctx)
     {σ τ : DistState} (hag : DistState.AgreesOn ((p.segment ctx).reads σ) σ τ)
-    (hl : DistState.SameLocal (.cta ctx.cta) σ τ) {f : Expr.Frame}
+    (hl : DistState.SameLocal ctx.agent σ τ) {f : Expr.Frame}
     (h : p.after ctx σ = .ok f) :
     ∃ υ, p.after ctx τ = .ok {f with memory := υ} ∧
       DistState.AgreesOn ((p.segment ctx).writes σ) f.memory υ ∧
-      DistState.SameLocal (.cta ctx.cta) f.memory υ := by
-  have hs := stmtsFx_sound ctx (contractsSound ctx) ha p.code
+      DistState.SameLocal ctx.agent f.memory υ := by
+  have hs := p.effect_sound ha
   unfold after at h ⊢
-  rw [← stmtsFx_run] at h ⊢
   exact (hs.determine (p.frame σ) τ hag hl).2.2 f h
 
 /-- The head of `rest` is the unevaluated communication site. The tail starts
 in the recovered lexical environment. Lowering and scheduling are separate. -/
-noncomputable def next (ctx : Context) (p : Cursor) (σ : DistState) :
+noncomputable def next (ctx : Worker) (p : Cursor) (σ : DistState) :
     Except String (Option (Statement × Cursor)) := do
   let f ← p.after ctx σ
   match p.rest with
   | [] => return none
   | s :: ss => return some (s, start f ss p.signals)
 
-theorem next_determine {ctx : Context} {p : Cursor} (ha : AllocsScoped ctx)
+theorem next_determine {ctx : Worker} {p : Cursor} (ha : AllocsScoped ctx)
     {σ τ : DistState} (hag : DistState.AgreesOn ((p.segment ctx).reads σ) σ τ)
-    (hl : DistState.SameLocal (.cta ctx.cta) σ τ) {f : Expr.Frame}
+    (hl : DistState.SameLocal ctx.agent σ τ) {f : Expr.Frame}
     (h : p.after ctx σ = .ok f) : p.next ctx τ = p.next ctx σ := by
   obtain ⟨υ, hυ, -⟩ := after_determine ha hag hl h
   simp only [next, h, hυ, bind, Except.bind]
@@ -156,6 +168,142 @@ noncomputable def atomCut (q : Cursor) (s : Statement) (a : Agent) (p : Addr)
       let f ← Expr.step (q.frame (.single default)) (.assign (.variable n) (.integer old.toNat))
       return start f q.todo q.signals
   | _ => none
+
+/-! ## Source-resolved cuts (#2648) -/
+
+open private atomAddSig scaleArg? from VeriTile.TileLang.DSL.Accepted
+
+/-- Resolve one cell using the continuation's bindings. Indices must already
+be scalar expressions: a memory operand needs its own segment or cut. -/
+private noncomputable def wordAt (q : Cursor) (v : Value) : Except String Expr.Region := do
+  let .index n cs := v | throw "expected an indexed word"
+  unless q.signals.contains n do throw "expected a declared signal"
+  unless !cs.isEmpty && (Params.indicesNames cs).isEmpty do
+    throw "expected scalar signal indices"
+  let some (.region view) := q.names.lookup n | throw "unbound signal"
+  let r ← view.select (← Expr.subscripts (q.frame (.single default)) cs)
+  unless r.axes.isEmpty && r.dtype == .int do throw "expected one integer signal cell"
+  return r
+
+/-- The syntax checker and the cursor share Python argument binding. The
+defaults are the ones in TileScale 71e71457, comm.py:122. -/
+private noncomputable def resolveAtom (q : Cursor) (s : Statement) (a : Agent) (args : List Argument)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    Except String (Next (Except String Cursor)) := do
+  unless atomAddSig.binds args do throw "invalid atom_add arguments"
+  let some target := scaleArg? args `target 0 | throw "missing atom_add target"
+  let some value := scaleArg? args `value 1 | throw "missing atom_add value"
+  let .string scope := (scaleArg? args `scope 2).getD (.string "gpu")
+    | throw "expected a literal atom_add scope"
+  let .string sem := (scaleArg? args `sem 3).getD (.string "relaxed")
+    | throw "expected a literal atom_add order"
+  let r ← q.wordAt target
+  if r.int64 then throw "expected a 32-bit atom_add target"
+  unless layout r.base = some .int32 do throw "signal layout mismatch"
+  unless (Params.valueNames value).isEmpty do throw "expected a scalar atom_add value"
+  let .integer delta ← Expr.eval (q.frame (.single default)) value
+    | throw "expected an integer atom_add value"
+  let some cut := q.atomCut s a r.base scope sem (BitVec.ofInt 32 delta)
+    | throw "unsupported atom_add order, scope or destination"
+  return cut
+
+/-- The plain indexed guard carries no acquire annotation. Resolve its sole
+signal operand and verify the declared storage width before emitting the load. -/
+private noncomputable def resolveGuard (q : Cursor) (s : Statement) (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (cond : Value) :
+    Except String (Next (Except String Cursor)) := do
+  let target ← match cond with
+    | .binary _ x@(.index ..) y => do
+      unless (Params.valueNames y).isEmpty do throw "guard needs one word"
+      pure x
+    | .binary _ x y@(.index ..) => do
+      unless (Params.valueNames x).isEmpty do throw "guard needs one word"
+      pure y
+    | _ => throw "expected a comparison with one indexed signal"
+  let r ← q.wordAt target
+  let reading := if r.int64 then Frontend.SignalRegion.Reading.int64 else .int32
+  unless layout r.base = some reading do throw "signal layout mismatch"
+  q.guardCut s a r.base reading .plain
+
+/-- The caller supplies the physical layout and actor only. The source and
+lexical continuation determine the word, delta, scope and order. -/
+noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    Except String (Next (Except String Cursor)) :=
+  match s with
+  | .invoke `T.atom_add args | .assign _ (.call `T.atom_add args) => q.resolveAtom s a args layout
+  | .branch cond .. | .whileLoop cond _ => q.resolveGuard s a layout cond
+  | _ => .error "unsupported communication site"
+
+/-- Resolve only the first site after the local prefix. The result has no
+dependence on the template's memory: `start` retains only lexical state. -/
+noncomputable def cutAfter (ctx : Worker) (p : Cursor)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (f : Expr.Frame) :
+    Except String (Next (Except String Cursor)) :=
+  match p.rest with
+  | [] => .ok .finish
+  | s :: ss => (start f ss p.signals).resolveCut s ctx.agent layout
+
+/-- A refused site must also fail its segment. Otherwise an unrepresentable
+next event could be mistaken for successful termination. -/
+noncomputable def checkedEffect (ctx : Worker) (p : Cursor)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) : Fx :=
+  Fx.seq (p.effect ctx) (Fx.cond (p.cutAfter ctx layout) (fun _ => ∅) (fun _ => Fx.ok))
+
+theorem checkedEffect_sound {ctx : Worker} (p : Cursor) (ha : AllocsScoped ctx)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    (p.checkedEffect ctx layout).Sound ctx :=
+  Fx.seq_sound (p.effect_sound ha) (Fx.cond_sound (fun _ _ _ => ⟨rfl, rfl⟩)
+    (fun _ _ => Fx.ok_sound _))
+
+theorem checked_run (ctx : Worker) (p : Cursor)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (σ : DistState) :
+    (p.checkedEffect ctx layout).run (p.frame σ) =
+      (do let f ← p.after ctx σ
+          let _ ← p.cutAfter ctx layout f
+          pure f) := rfl
+
+/-- A rejected continuation stays blocked. In particular, the default
+`.finish` below cannot advance the PC if resolving the site failed. -/
+noncomputable def program (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    AgentProgram (Except String Cursor) where
+  segment
+    | .error _ => ⟨ctx.agent, fun _ => none, fun _ => ∅, fun _ => ∅⟩
+    | .ok p => (p.checkedEffect ctx layout).segment ctx (p.frame (.single default))
+  next pc σ :=
+    (do let p ← pc
+        let f ← p.after ctx σ
+        p.cutAfter ctx layout f).toOption.getD .finish
+
+theorem program_sound {ctx : Worker} (ha : AllocsScoped ctx)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
+    (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
+    ((program ctx layout).segment pc).FootprintSound := by
+  cases pc with
+  | error _ => constructor <;> simp [program]
+  | ok p => exact (p.checkedEffect_sound ha layout).segment _ (hs p rfl)
+
+/-- The only executable next event is the cut resolved in the actual
+post-prefix frame. Both computations use the same pre-segment memory. -/
+theorem program_run {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {pc : Except String Cursor} {σ τ : DistState}
+    (h : ((program ctx layout).segment pc).run σ = some τ) :
+    ∃ p f, pc = .ok p ∧ p.after ctx σ = .ok f ∧ f.memory = τ ∧
+      p.cutAfter ctx layout f = .ok ((program ctx layout).next pc σ) := by
+  cases pc with
+  | error _ => cases h
+  | ok p =>
+    change ((p.checkedEffect ctx layout).run (p.frame σ)).toOption.map (·.memory) = some τ at h
+    rw [checked_run] at h
+    cases hf : p.after ctx σ with
+    | error _ => simp [hf, bind, Except.bind, Except.toOption] at h
+    | ok f =>
+      cases hc : p.cutAfter ctx layout f with
+      | error _ => simp [hf, hc, bind, Except.bind, Except.toOption] at h
+      | ok e =>
+        refine ⟨p, f, rfl, hf, ?_, ?_⟩
+        · simpa [hf, hc, bind, Except.bind, pure, Except.pure, Except.toOption] using h
+        · simp [program, hf, hc, bind, Except.bind, Except.toOption]
 
 end Cursor
 end VeriTile.TileLang.Scale
