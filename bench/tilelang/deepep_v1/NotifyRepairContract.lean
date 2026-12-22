@@ -7,6 +7,8 @@ import VeriTile.Dist.Spec.MoE
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import bench.tilelang.deepep_v1.Kernels
+import bench.tilelang.deepep_v1.ParametricDispatchContract
+import bench.tilelang.deepep_v1.CachedDispatchContract
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import Mathlib.Data.Finset.Card
 import Mathlib.Tactic.FinCases
@@ -67,12 +69,16 @@ and arbitrary routing `R : MoERouting numRanks numTokens`) for:
 - **Unbounded integer/natural cell carriers:** `Nat` cells hold counts, prefix offsets,
   and zeroed channel control words; `Int` cells hold `send_head` entries; per-expert
   counts are summarized into `MoERouting` (`routingOfTopK`).
-- **PR `#2613` merge status:** PR `#2613` (`ParametricRing.lean`,
-  `ParametricDispatchContract.lean`, `CachedDispatchContract.lean`) is still pending merge on
-  `main`. This module aligns every address formula (`startOff`, `endOff`, `headAddr`,
-  `tailAddr`, `rankPrefixAddr`, `recvTopkIdxAddr`, `recvTopkWeightAddr`) and the one-state
-  `AfterNotifyDispatchState` / `AfterNotifyCachedDispatchState` predicates with `#2613`,
-  while direct import and premise drop against `#2613` waits on `#2613` landing.
+- **Direct `#2613` bridge (item 2.3 premise drop):** this module imports
+  `ParametricDispatchContract.lean` and `CachedDispatchContract.lean` directly, aligns every
+  address formula (`startOff`, `endOff`, `headAddr`, `tailAddr`, `rankPrefixAddr`,
+  `recvTopkIdxAddr`, `recvTopkWeightAddr`), proves `count P.routing = P.routeLen`,
+  `prefixSum P.routing = P.startOffset`, and `endOffset P.routing = P.endOffset`, and directly
+  discharges `#2613`'s `Parametric.AfterNotifyDispatchState P` (from repaired K23) and
+  `Parametric.AfterNotifyCachedDispatchState P` (from repaired K24, including after any complete
+  K25 run via `k25_then_repairedK24_parametricCachedDispatch_correct`), dropping the after-notify
+  premises of `Parametric.parametricDispatch_correct` and
+  `Parametric.parametricCachedDispatch_correct`.
 
 ## Repaired source patch & no proved link to pinned source / `#2610`
 - Explicit unified diff against pinned `9ba8a605`:
@@ -350,7 +356,7 @@ theorem ctrlAddr_inj {s₁ d₁ s₂ d₂ : Nat} {slot₁ slot₂ : Fin 4}
   all_goals exact ⟨h.2, h.1⟩
 
 /-- All four channel control words equal `.of .nat 0` for all `s d : Fin numRanks`
-(aligned with `#2613`'s `RingChannelZero` once `#2613` lands on `main`). -/
+(bridged directly to `#2613`'s `Parametric.RingChannelZero` in §6). -/
 def RingChannelZero (numRanks : Nat) (σ : DistState) : Prop :=
   ∀ s d : Fin numRanks,
     σ.cell (startOff s.val d.val) = .of .nat 0 ∧
@@ -358,9 +364,8 @@ def RingChannelZero (numRanks : Nat) (σ : DistState) : Prop :=
     σ.cell (headAddr s.val d.val) = .of .nat 0 ∧
     σ.cell (tailAddr s.val d.val) = .of .nat 0
 
-/-- Standalone post-notify dispatch state discharged by repaired K23 (`notify_dispatch_main`),
-aligned with `#2613`'s `Parametric.AfterNotifyDispatchState` (direct import waits on `#2613`
-landing on `main`). -/
+/-- Post-notify dispatch state discharged by repaired K23 (`notify_dispatch_main`),
+bridged directly to `#2613`'s `Parametric.AfterNotifyDispatchState` in §6. -/
 def AfterNotifyDispatchState (numRanks numTokens : Nat)
     (R : MoERouting numRanks numTokens) (σ : DistState) : Prop :=
   σ.numRanks = numRanks ∧
@@ -383,8 +388,8 @@ def CachedDispatchMetadata (numRanks numTokens topK : Nat)
       MemCell.real (cachedTopkWeight s d k hk j))
 
 /-- One-state post-notify cached-dispatch predicate discharged by repaired K24
-(`cached_notify_dispatch_main`), aligned with `#2613`'s `AfterNotifyCachedDispatchState`
-(direct import waits on `#2613` landing on `main`). -/
+(`cached_notify_dispatch_main`), bridged directly to `#2613`'s
+`Parametric.AfterNotifyCachedDispatchState` in §6. -/
 def AfterNotifyCachedDispatchState (numRanks numTokens topK : Nat)
     (R : MoERouting numRanks numTokens)
     (cachedTopkIdx : ∀ s d : Fin numRanks, ∀ k, k < count R s d → Fin topK → Int)
@@ -6435,5 +6440,251 @@ example :
       (fun f => PostDispatchSendHeadState 2 2 sampleRouting f.mem ∧
         ∀ p, p.region.name ≠ "send_head" → f.mem.cell p = (mkGarbageSendHeadState 2).cell p) :=
   (k25SendHead_correct 2 2 sampleRouting (mkGarbageSendHeadState 2) rfl).2.2.2.2.2
+
+/-! ## 6. Direct Bridge to `#2613` Parametric K25 and K26 Contracts -/
+
+/-- Exact route-count equality linking `NotifyRepairContract.count P.routing` to `#2613`'s
+`P.routeLen` for every symbolic `P : Parametric.DispatchParams`. -/
+theorem count_dispatchParams_eq_routeLen (P : Parametric.DispatchParams)
+    (s d : Fin P.numRanks) :
+    count P.routing s d = P.routeLen s d := by
+  unfold count pos Parametric.DispatchParams.routeLen Parametric.DispatchParams.routeTokens
+  have hnd : ((List.finRange P.numTokens).filter (fun t => P.tokenToRank s t d)).Nodup :=
+    (List.nodup_finRange P.numTokens).filter _
+  rw [← List.toFinset_card_of_nodup hnd]
+  congr 1
+  ext t
+  simp [P.mem_routing_dest]
+
+/-- Exact exclusive prefix-sum equality linking `NotifyRepairContract.prefixSum P.routing` to
+`#2613`'s `P.startOffset` for every symbolic `P : Parametric.DispatchParams`. -/
+theorem prefixSum_dispatchParams_eq_startOffset (P : Parametric.DispatchParams)
+    (s d : Fin P.numRanks) :
+    prefixSum P.routing s.val d = P.startOffset s d := by
+  unfold prefixSum Parametric.DispatchParams.startOffset
+  refine Finset.sum_congr (by ext x; simp) fun x _ => ?_
+  exact count_dispatchParams_eq_routeLen P x d
+
+/-- Exact inclusive prefix-sum equality linking `NotifyRepairContract.endOffset P.routing` to
+`#2613`'s `P.endOffset` for every symbolic `P : Parametric.DispatchParams`. -/
+theorem endOffset_dispatchParams_eq_endOffset (P : Parametric.DispatchParams)
+    (s d : Fin P.numRanks) :
+    endOffset P.routing s d = P.endOffset s d := by
+  rw [endOffset_eq_prefixSum_succ, prefixSum_succ P.routing s.val s.isLt d]
+  simp only [Fin.eta]
+  rw [prefixSum_dispatchParams_eq_startOffset, count_dispatchParams_eq_routeLen]
+  rfl
+
+/-- Bridge from `NotifyRepairContract.RingChannelZero` to `#2613`'s `Parametric.RingChannelZero`
+(address formulas are definitionally identical). -/
+theorem ringChannelZero_to_parametric {numRanks : Nat} {σ : DistState}
+    (h : RingChannelZero numRanks σ) :
+    Parametric.RingChannelZero numRanks σ where
+  startOffZero s d := (h s d).1
+  endOffZero s d := (h s d).2.1
+  tailZero s d := (h s d).2.2.2
+  headZero s d := (h s d).2.2.1
+
+/-- Bridge from `NotifyRepairContract.AfterNotifyDispatchState` to `#2613`'s
+`Parametric.AfterNotifyDispatchState P`. -/
+theorem afterNotifyDispatchState_to_parametric (P : Parametric.DispatchParams)
+    {σ : DistState} (h : AfterNotifyDispatchState P.numRanks P.numTokens P.routing σ) :
+    Parametric.AfterNotifyDispatchState P σ where
+  numRanksEq := h.1
+  channelZero := ringChannelZero_to_parametric h.2.1
+  rankPrefix s d :=
+    (h.2.2 s d).trans (congrArg (MemCell.of .nat) (endOffset_dispatchParams_eq_endOffset P s d))
+
+/-- **Direct K23 → `#2613` K25 discharge:** EVERY complete run of repaired K23 from ANY initial
+state `σ₀` with `σ₀.numRanks = P.numRanks` directly satisfies `#2613`'s
+`Parametric.AfterNotifyDispatchState P f.mem`. -/
+theorem repairedK23_discharges_parametricDispatch (P : Parametric.DispatchParams)
+    (σ₀ : DistState) (hnum : σ₀.numRanks = P.numRanks) :
+    ImplementsAll (repairedK23Launch P.numRanks P.numTokens P.routing repairedNotifyVariant) σ₀
+      (fun f => Parametric.AfterNotifyDispatchState P f.mem) := by
+  have h := repairedK23_implementsAll P.numRanks P.numTokens P.routing σ₀ hnum
+  exact ⟨h.1, fun sched f run hcomp => afterNotifyDispatchState_to_parametric P (h.2 sched f run hcomp)⟩
+
+/-- **Repaired K23 → K25 end-to-end premise drop (`#2599` discharging `#2613`):**
+starting from ANY initial state `σ₀` with `σ₀.numRanks = P.numRanks`, after ANY complete run of
+repaired K23, `#2613`'s full symbolic K25 theorem `Parametric.parametricDispatch_correct P f.mem`
+holds with ZERO `AfterNotifyDispatchState` premise remaining. -/
+theorem repairedK23_parametricDispatch_correct (P : Parametric.DispatchParams)
+    (σ₀ : DistState) (hnum : σ₀.numRanks = P.numRanks)
+    {sched : Schedule} {f : Config K23PC}
+    (run : Run (repairedK23Launch P.numRanks P.numTokens P.routing repairedNotifyVariant)
+      ((repairedK23Launch P.numRanks P.numTokens P.routing repairedNotifyVariant).initial σ₀) sched f)
+    (hcomp : Complete f) :
+    SoundLaunch (Parametric.parametricDispatchLaunch P Parametric.repairedRingVariant) ∧
+    DRF (Parametric.parametricDispatchLaunch P Parametric.repairedRingVariant) f.mem ∧
+    (∀ s' g',
+      Run (Parametric.parametricDispatchLaunch P Parametric.repairedRingVariant)
+        ((Parametric.parametricDispatchLaunch P Parametric.repairedRingVariant).initial f.mem) s' g' →
+      ¬ Fault (Parametric.parametricDispatchLaunch P Parametric.repairedRingVariant) g') ∧
+    CanCompleteFromEveryPrefix (Parametric.parametricDispatchLaunch P Parametric.repairedRingVariant) f.mem ∧
+    Completes (Parametric.parametricDispatchLaunch P Parametric.repairedRingVariant) f.mem ∧
+    ImplementsAll (Parametric.parametricDispatchLaunch P Parametric.repairedRingVariant) f.mem
+      (Parametric.K25DispatchPost P f.mem) :=
+  Parametric.parametricDispatch_correct P f.mem
+    ((repairedK23_discharges_parametricDispatch P σ₀ hnum).2 sched f run hcomp)
+
+private theorem not_isChannelCtrlAddr_of_not_isControlAddr (numRanks : Nat) {p : Addr}
+    (h : ¬ Parametric.IsControlAddr p) : ¬ IsChannelCtrlAddr numRanks p := by
+  rintro ⟨s, d, slot, rfl⟩
+  apply h
+  fin_cases slot <;> simp [Parametric.IsControlAddr, ctrlAddr, startOff, endOff, headAddr, tailAddr]
+
+/-- **Direct K24 → `#2613` K26 discharge (from arbitrary cached metadata + dirty control words):**
+EVERY complete run of repaired K24 from any `σ₀` holding cached `rank_prefix_matrix`,
+`recv_topk_idx`, and `recv_topk_weights` (with arbitrary/dirty channel control words) directly
+satisfies `#2613`'s `Parametric.AfterNotifyCachedDispatchState P f.mem`. -/
+theorem repairedK24_discharges_parametricCachedDispatch (P : Parametric.DispatchParams)
+    (σ₀ : DistState) (hnum : σ₀.numRanks = P.numRanks)
+    (hRankPrefix : ∀ s d : Fin P.numRanks,
+      σ₀.cell (Parametric.rankPrefixAddr s.val d.val) = .of .nat (P.endOffset s d))
+    (hTopkIdx : ∀ s d : Fin P.numRanks, ∀ k (hk : k < P.routeLen s d) (j : Fin P.topK),
+      σ₀.cell (Parametric.recvTopkIdxAddr d.val (P.startOffset s d + k) j.val) =
+        .of .int (P.localExpertIdx s (P.routeToken s d k hk) d j))
+    (hTopkWt : ∀ s d : Fin P.numRanks, ∀ k (hk : k < P.routeLen s d) (j : Fin P.topK),
+      σ₀.cell (Parametric.recvTopkWeightAddr d.val (P.startOffset s d + k) j.val) =
+        MemCell.real (P.localExpertWeight s (P.routeToken s d k hk) d j)) :
+    ImplementsAll (repairedK24Launch P.numRanks repairedNotifyVariant) σ₀
+      (fun f => Parametric.AfterNotifyCachedDispatchState P f.mem) := by
+  have h := repairedK24_implementsAll_frame P.numRanks σ₀ hnum
+  refine ⟨h.1, fun sched f run hcomp => ?_⟩
+  rcases h.2 sched f run hcomp with ⟨hranks, hzero, hRP, hIdx, hWt⟩
+  exact
+    { numRanksEq := hranks
+      channelZero := ringChannelZero_to_parametric hzero
+      cachedRankPrefix := fun s d => (hRP s d).trans (hRankPrefix s d)
+      cachedRecvTopkIdx := fun s d k hk j => (hIdx d (P.startOffset s d + k) j.val).trans (hTopkIdx s d k hk j)
+      cachedRecvTopkWeight := fun s d k hk j => (hWt d (P.startOffset s d + k) j.val).trans (hTopkWt s d k hk j) }
+
+/-- **Repaired K24 → K26 end-to-end premise drop (`#2599` discharging `#2613`):**
+after ANY complete run of repaired K24 from cached metadata (with arbitrary dirty channel control
+words), `#2613`'s full symbolic K26 theorem `Parametric.parametricCachedDispatch_correct P f.mem`
+holds with ZERO `AfterNotifyCachedDispatchState` premise remaining. -/
+theorem repairedK24_parametricCachedDispatch_correct (P : Parametric.DispatchParams)
+    (σ₀ : DistState) (hnum : σ₀.numRanks = P.numRanks)
+    (hRankPrefix : ∀ s d : Fin P.numRanks,
+      σ₀.cell (Parametric.rankPrefixAddr s.val d.val) = .of .nat (P.endOffset s d))
+    (hTopkIdx : ∀ s d : Fin P.numRanks, ∀ k (hk : k < P.routeLen s d) (j : Fin P.topK),
+      σ₀.cell (Parametric.recvTopkIdxAddr d.val (P.startOffset s d + k) j.val) =
+        .of .int (P.localExpertIdx s (P.routeToken s d k hk) d j))
+    (hTopkWt : ∀ s d : Fin P.numRanks, ∀ k (hk : k < P.routeLen s d) (j : Fin P.topK),
+      σ₀.cell (Parametric.recvTopkWeightAddr d.val (P.startOffset s d + k) j.val) =
+        MemCell.real (P.localExpertWeight s (P.routeToken s d k hk) d j))
+    {sched : Schedule} {f : Config K24PC}
+    (run : Run (repairedK24Launch P.numRanks repairedNotifyVariant)
+      ((repairedK24Launch P.numRanks repairedNotifyVariant).initial σ₀) sched f)
+    (hcomp : Complete f) :
+    SoundLaunch (Parametric.parametricCachedDispatchLaunch P Parametric.repairedRingVariant) ∧
+    DRF (Parametric.parametricCachedDispatchLaunch P Parametric.repairedRingVariant) f.mem ∧
+    (∀ s' g',
+      Run (Parametric.parametricCachedDispatchLaunch P Parametric.repairedRingVariant)
+        ((Parametric.parametricCachedDispatchLaunch P Parametric.repairedRingVariant).initial f.mem) s' g' →
+      ¬ Fault (Parametric.parametricCachedDispatchLaunch P Parametric.repairedRingVariant) g') ∧
+    CanCompleteFromEveryPrefix (Parametric.parametricCachedDispatchLaunch P Parametric.repairedRingVariant) f.mem ∧
+    Completes (Parametric.parametricCachedDispatchLaunch P Parametric.repairedRingVariant) f.mem ∧
+    ImplementsAll (Parametric.parametricCachedDispatchLaunch P Parametric.repairedRingVariant) f.mem
+      (Parametric.K26CachedDispatchPost P f.mem) :=
+  Parametric.parametricCachedDispatch_correct P f.mem
+    ((repairedK24_discharges_parametricCachedDispatch P σ₀ hnum hRankPrefix hTopkIdx hTopkWt).2
+      sched f run hcomp)
+
+/-- **K25 → repaired K24 → `#2613` K26 handoff discharge:** starting from ANY complete K25
+post-state `f25` (`Parametric.K25DispatchPost P σ_k25 f25` with `f25.mem.numRanks = P.numRanks`),
+EVERY complete run of repaired K24 directly satisfies
+`Parametric.AfterNotifyCachedDispatchState (P.withPayload newPayload) f24.mem` for ANY new real
+payload `newPayload`. -/
+theorem k25_then_repairedK24_discharges_parametricCachedDispatch
+    (P : Parametric.DispatchParams) (σ_k25 : DistState)
+    (newPayload : Fin P.numRanks → Fin P.numTokens → ℝ)
+    {f25 : Config Parametric.RingPC}
+    (hK25 : Parametric.K25DispatchPost P σ_k25 f25)
+    (hnum : f25.mem.numRanks = P.numRanks) :
+    ImplementsAll (repairedK24Launch P.numRanks repairedNotifyVariant) f25.mem
+      (fun f24 => Parametric.AfterNotifyCachedDispatchState (P.withPayload newPayload) f24.mem) := by
+  have h := repairedK24_implementsAll_frame P.numRanks f25.mem hnum
+  refine ⟨h.1, fun sched f24 run hcomp => ?_⟩
+  rcases h.2 sched f24 run hcomp with ⟨hranks, hzero, -, -, -⟩
+  exact Parametric.k25_post_rezero_satisfies_afterNotifyCached P σ_k25 f24.mem newPayload hK25
+    hranks (ringChannelZero_to_parametric hzero)
+    (fun p hp => repairedK24_frame P.numRanks f25.mem run
+      (not_isChannelCtrlAddr_of_not_isControlAddr P.numRanks hp))
+
+/-- **K25 → repaired K24 → K26 end-to-end correctness (`#2599` discharging `#2613`):**
+starting from ANY complete K25 post-state `f25`, after ANY complete run of repaired K24, `#2613`'s
+full symbolic K26 theorem holds for ANY new payload `newPayload` with ZERO remaining
+`AfterNotifyCachedDispatchState` premise. -/
+theorem k25_then_repairedK24_parametricCachedDispatch_correct
+    (P : Parametric.DispatchParams) (σ_k25 : DistState)
+    (newPayload : Fin P.numRanks → Fin P.numTokens → ℝ)
+    {f25 : Config Parametric.RingPC}
+    (hK25 : Parametric.K25DispatchPost P σ_k25 f25)
+    (hnum : f25.mem.numRanks = P.numRanks)
+    {sched : Schedule} {f24 : Config K24PC}
+    (run : Run (repairedK24Launch P.numRanks repairedNotifyVariant)
+      ((repairedK24Launch P.numRanks repairedNotifyVariant).initial f25.mem) sched f24)
+    (hcomp : Complete f24) :
+    SoundLaunch (Parametric.parametricCachedDispatchLaunch (P.withPayload newPayload) Parametric.repairedRingVariant) ∧
+    DRF (Parametric.parametricCachedDispatchLaunch (P.withPayload newPayload) Parametric.repairedRingVariant) f24.mem ∧
+    (∀ s' g',
+      Run (Parametric.parametricCachedDispatchLaunch (P.withPayload newPayload) Parametric.repairedRingVariant)
+        ((Parametric.parametricCachedDispatchLaunch (P.withPayload newPayload) Parametric.repairedRingVariant).initial f24.mem) s' g' →
+      ¬ Fault (Parametric.parametricCachedDispatchLaunch (P.withPayload newPayload) Parametric.repairedRingVariant) g') ∧
+    CanCompleteFromEveryPrefix (Parametric.parametricCachedDispatchLaunch (P.withPayload newPayload) Parametric.repairedRingVariant) f24.mem ∧
+    Completes (Parametric.parametricCachedDispatchLaunch (P.withPayload newPayload) Parametric.repairedRingVariant) f24.mem ∧
+    ImplementsAll (Parametric.parametricCachedDispatchLaunch (P.withPayload newPayload) Parametric.repairedRingVariant) f24.mem
+      (Parametric.K26CachedDispatchPost (P.withPayload newPayload) f24.mem) :=
+  Parametric.parametricCachedDispatch_correct (P.withPayload newPayload) f24.mem
+    ((k25_then_repairedK24_discharges_parametricCachedDispatch P σ_k25 newPayload hK25 hnum).2
+      sched f24 run hcomp)
+
+/-- Premise satisfiability witness for the direct `#2613` bridges (`repairedK23` → K25 and
+`repairedK24` from dirty channel control words → K26) on `Parametric.twoRankFixtureParams`. -/
+theorem repairedK23_repairedK24_parametric_premises_satisfiable :
+    ∃ (P : Parametric.DispatchParams) (σ₀ : DistState)
+      (sched23 : Schedule) (f23 : Config K23PC),
+      Run (repairedK23Launch P.numRanks P.numTokens P.routing repairedNotifyVariant)
+        ((repairedK23Launch P.numRanks P.numTokens P.routing repairedNotifyVariant).initial σ₀)
+        sched23 f23 ∧
+      Complete f23 ∧
+      Parametric.AfterNotifyDispatchState P f23.mem ∧
+      (∃ (σ_dirty : DistState) (sched24 : Schedule) (f24 : Config K24PC),
+        σ_dirty.cell (Parametric.tailAddr 0 1) = .of .nat 42 ∧
+        Run (repairedK24Launch P.numRanks repairedNotifyVariant)
+          ((repairedK24Launch P.numRanks repairedNotifyVariant).initial σ_dirty)
+          sched24 f24 ∧
+        Complete f24 ∧
+        Parametric.AfterNotifyCachedDispatchState P f24.mem) := by
+  let P := Parametric.twoRankFixtureParams
+  let σ₀ := mkNotifyState P.numRanks (fun _ => .of .nat 0)
+  obtain ⟨sched23, f23, run23, hcomp23, -⟩ := repairedK23_completes P.numRanks P.numTokens P.routing σ₀
+  have hAfter23 : Parametric.AfterNotifyDispatchState P f23.mem :=
+    (repairedK23_discharges_parametricDispatch P σ₀ rfl).2 sched23 f23 run23 hcomp23
+  let σ_base := Parametric.witnessCachedDispatchState P σ₀
+  let σ_dirty : DistState :=
+    { numRanks := P.numRanks
+      cell := fun p =>
+        if p.region = "channel_start_offset" ∨ p.region = "channel_end_offset" ∨
+           p.region = "channel_head_idx" ∨ p.region = "channel_tail_idx" then .of .nat 42
+        else σ_base.cell p
+      context := σ₀.context }
+  have hBase := Parametric.afterNotifyCachedDispatch_satisfiable P σ₀
+  obtain ⟨sched24, f24, run24, hcomp24, -⟩ := repairedK24_completes P.numRanks σ_dirty
+  have hAfter24 : Parametric.AfterNotifyCachedDispatchState P f24.mem :=
+    (repairedK24_discharges_parametricCachedDispatch P σ_dirty rfl
+      (fun s d => by
+        have := hBase.cachedRankPrefix s d
+        simpa [σ_dirty, Parametric.rankPrefixAddr] using this)
+      (fun s d k hk j => by
+        have := hBase.cachedRecvTopkIdx s d k hk j
+        simpa [σ_dirty, Parametric.recvTopkIdxAddr] using this)
+      (fun s d k hk j => by
+        have := hBase.cachedRecvTopkWeight s d k hk j
+        simpa [σ_dirty, Parametric.recvTopkWeightAddr] using this)).2 sched24 f24 run24 hcomp24
+  exact ⟨P, σ₀, sched23, f23, run23, hcomp23, hAfter23,
+    σ_dirty, sched24, f24, by simp [σ_dirty, Parametric.tailAddr], run24, hcomp24, hAfter24⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract
