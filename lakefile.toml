@@ -1419,6 +1419,13 @@ name = "TileLangLogSumExpExample"
 globs = ["bench.tilelang.examples.logsumexp.+"]
 
 [[lean_lib]]
+name = "TileLangPairedExamples"
+globs = ["bench.tilelang.examples.hyperconnectionsdepth.+",
+         "bench.tilelang.examples.hyperconnectionswidth.+",
+         "bench.tilelang.examples.logexp.+",
+         "bench.tilelang.examples.softmaxreciprocal.+"]
+
+[[lean_lib]]
 name = "TileLangWelfordExample"
 globs = ["bench.tilelang.examples.welford.+"]
 

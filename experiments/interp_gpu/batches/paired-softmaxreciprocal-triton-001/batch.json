@@ -1,0 +1,154 @@
+{
+  "protocol": 1,
+  "batch_id": "paired-softmaxreciprocal-triton-001",
+  "mode": "compare",
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "triton"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "#2586. Judge both environments together on identical generated inputs.",
+    "wrong_base: TileLang gets zero for log2(e). Triton repeats the original.",
+    "The control must disagree numerically, all other pairs must agree."
+  ],
+  "tests": [
+    {
+      "id": "stable_softmax/normal",
+      "frontend": "triton",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "SoftmaxReciprocal",
+        "op": "stable_softmax",
+        "frontend": "triton",
+        "control": false,
+        "source_path": "bench/examples/SoftmaxReciprocal/SoftmaxReciprocal.py",
+        "source_sha256": "2bfedc7cb5adfa8439e0966448be53f4e6fa0dd3266db71b475431dc4781d64f",
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "7cb178c4bcab4fd0e2e3e24eacdc7cb19a0f935d85ad783b7716a167e86316b6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "bf16",
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "reciprocal_softmax/normal",
+      "frontend": "triton",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "SoftmaxReciprocal",
+        "op": "reciprocal_softmax",
+        "frontend": "triton",
+        "control": false,
+        "source_path": "bench/examples/SoftmaxReciprocal/SoftmaxReciprocal.py",
+        "source_sha256": "2bfedc7cb5adfa8439e0966448be53f4e6fa0dd3266db71b475431dc4781d64f",
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "7cb178c4bcab4fd0e2e3e24eacdc7cb19a0f935d85ad783b7716a167e86316b6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "bf16",
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "stable_softmax/wrong_base",
+      "frontend": "triton",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "SoftmaxReciprocal",
+        "op": "stable_softmax",
+        "frontend": "triton",
+        "control": true,
+        "source_path": "bench/examples/SoftmaxReciprocal/SoftmaxReciprocal.py",
+        "source_sha256": "2bfedc7cb5adfa8439e0966448be53f4e6fa0dd3266db71b475431dc4781d64f",
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "7cb178c4bcab4fd0e2e3e24eacdc7cb19a0f935d85ad783b7716a167e86316b6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "bf16",
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    }
+  ]
+}
