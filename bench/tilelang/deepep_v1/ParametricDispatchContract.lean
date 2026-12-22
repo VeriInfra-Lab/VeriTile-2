@@ -666,4 +666,21 @@ example (σ' : DistState) :
     (witnessDispatchState twoRankFixtureParams σ')
     (afterNotifyDispatch_satisfiable twoRankFixtureParams σ')
 
+/-- Committed regression checks pinning `DispatchParams.localExpertIdx` to rank-local indices
+(`e - d * numLocalExperts`, `DD:261, 379–386`) on `twoRankFixtureParams` (`numRanks = 2`,
+`numExperts = 2`, `numLocalExperts = 1`): rank 1 receives expert 1 as local index `0` (not global
+index `1`), and rank 0 receives unowned expert 1 as `-1`. Reverting `localExpertIdx` to global
+`(e.val : Int)` breaks the two rank-1 examples. -/
+private theorem twoRankFixture_localExpertIdx_r0_t0_d1 :
+    twoRankFixtureParams.localExpertIdx ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨1, by decide⟩ ⟨1, by decide⟩ = 0 := by
+  simp [DispatchParams.localExpertIdx, DispatchParams.numLocalExperts, twoRankFixtureParams]
+
+private theorem twoRankFixture_localExpertIdx_r1_t1_d1 :
+    twoRankFixtureParams.localExpertIdx ⟨1, by decide⟩ ⟨1, by decide⟩ ⟨1, by decide⟩ ⟨1, by decide⟩ = 0 := by
+  simp [DispatchParams.localExpertIdx, DispatchParams.numLocalExperts, twoRankFixtureParams]
+
+private theorem twoRankFixture_localExpertIdx_r0_t0_d0_unowned :
+    twoRankFixtureParams.localExpertIdx ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨1, by decide⟩ = -1 := by
+  simp [DispatchParams.localExpertIdx, DispatchParams.numLocalExperts, twoRankFixtureParams]
+
 end VeriTile.Bench.TileScaleDeepEPV1.Parametric
