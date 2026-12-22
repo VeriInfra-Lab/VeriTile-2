@@ -3,15 +3,28 @@
 Supports two offline modes:
 1. Single-bundle Triton compare mode:
    `python3 -B judge.py <triton-bundle> --request-commit <sha>`
-2. Cross-front-end Triton <-> TileLang agreement mode:
+2. Cross-front-end Triton <-> TileLang comparison mode (1 to 5 per-source TileLang bundles):
    `python3 -B judge.py <triton-bundle> --request-commit <triton-sha> \
-       --tilelang-bundle <tilelang-bundle> --tilelang-request-commit <tl-sha>`
+       --tilelang-bundle <tilelang-bundle-1> [--tilelang-bundle <tilelang-bundle-2> ...] \
+       [--tilelang-request-commit <tl-sha>]`
 
-In cross-front-end mode, both raw bundles are validated independently (DONE marker,
-manifest, request commit, DL-03 platform facts, environment pins, input/output SHA-256s),
-byte-identical inputs and output specs are verified across all 20 paired positive/variant
-cases, and `compare(tilelang_out, triton_out, sentinel)` scores TileLang (candidate)
-against Triton (original) alongside each front-end's GPU Torch reference comparison.
+In cross-front-end mode:
+- Each supplied per-source TileLang bundle (`tilelang-l71-<family>-001`) and the Triton
+  bundle (`tilelang-examples-l71-triton-001`) are validated independently (DONE marker,
+  manifest, request commit, DL-03 platform facts, environment pins, input/output SHA-256s).
+- For every supplied source family, BOTH:
+  - its 4 positive/variant Triton-vs-TileLang pairs (`control_kind in ("positive", "variant")`),
+    counted in `agree_count` when they match (`agree_bit_identical` / `agree_within_tolerance`),
+  - AND its 1 expected-to-disagree negative-control cross-front-end pair
+    (`control_kind == "negative"`, comparing the mutated TileLang negative control against the
+    positive Triton counterpart on byte-identical input SHA-256 digests)
+  are scored!
+- A negative-control cross-front-end pair passes ONLY when every `must_disagree_outputs`
+  tensor disagrees between TileLang and Triton beyond tolerance AND every TileLang output
+  matches `cases.negative_expected_tensors`. It is classified as
+  `expected_negative_disagreement`, counted in `expected_disagreement_count`, and NEVER
+  counted in `agree_count`. If the mutated TileLang output unexpectedly agrees with Triton's
+  positive output, the judge classifies it as `unexpected_negative_agreement` and FAILS.
 """
 from __future__ import annotations
 
@@ -43,12 +56,12 @@ def _load_module(name: str, path: Path):
 
 
 TRITON_RUNNER = _load_module("tilelang_examples_l71_triton_001_runner", HERE / "runner.py")
+TL_COMMON = _load_module("tilelang_examples_l71_common", HERE / "tilelang_common.py")
 CASES = TRITON_RUNNER.CASES
-TILELANG_DIR = HERE.parent / TRITON_RUNNER.PAIRED_TILELANG_BATCH_ID
-TILELANG_RUNNER = _load_module("tilelang_examples_l71_001_runner", TILELANG_DIR / "runner.py")
 
 HEX40_RE = re.compile(r"[0-9a-f]{40}")
 HEX64_RE = re.compile(r"[0-9a-f]{64}")
+DIAGNOSTIC_SNIPPET_RE = re.compile(r"^(?:-->|\||\d+\s*\||[\^~]+)")
 
 PASSING_CLASSIFICATIONS = ("match_bit_identical", "match_within_tolerance")
 SINGLE_CLASSIFICATIONS = (
@@ -63,9 +76,13 @@ SINGLE_CLASSIFICATIONS = (
     "skipped_env",
 )
 PAIR_AGREE_CLASSIFICATIONS = ("agree_bit_identical", "agree_within_tolerance")
+PAIR_NEGATIVE_PASS_CLASSIFICATIONS = ("expected_negative_disagreement",)
 PAIR_CLASSIFICATIONS = (
     "agree_bit_identical",
     "agree_within_tolerance",
+    "expected_negative_disagreement",
+    "unexpected_negative_agreement",
+    "negative_output_mismatch",
     "tilelang_compile_rejected",
     "triton_failed",
     "tilelang_failed",
@@ -73,8 +90,6 @@ PAIR_CLASSIFICATIONS = (
     "footprint_mismatch",
     "numerical_mismatch",
 )
-
-DIAGNOSTIC_SNIPPET_RE = re.compile(r"^(?:-->|\||\d+\s*\||[\^~]+)")
 
 
 def _extract_error_summary(stderr_path: Path) -> str | None:
@@ -121,7 +136,14 @@ def _validate_bundle_header(batch_dir: Path, expected_batch: dict, raw: Path, re
     return batch, manifest
 
 
-def _inspect_compare_test(test: dict, spec: dict, raw: Path, *, compile_tag: str | None = None):
+def _inspect_compare_test(
+    test: dict,
+    spec: dict,
+    raw: Path,
+    *,
+    compile_tag: str | None = None,
+    score_negative_against_torch: bool = False,
+):
     directory = raw / test["id"]
     meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
     status = meta["status"]
@@ -198,6 +220,20 @@ def _inspect_compare_test(test: dict, spec: dict, raw: Path, *, compile_tag: str
     info["vs_torch"] = vs_torch
     if any(cmp_row["footprint"] for cmp_row in vs_torch.values()):
         info["classification"] = "footprint_mismatch"
+    elif score_negative_against_torch and spec["control_kind"] in CASES.NEGATIVE_CONTROL_KINDS:
+        must_disagree = spec["must_disagree_outputs"]
+        if any(vs_torch[name]["passed"] for name in must_disagree):
+            info["classification"] = "unexpected_positive_match"
+        else:
+            expected_neg = CASES.negative_expected_tensors(test, spec)
+            vs_neg = {
+                out_spec["name"]: compare(out_tensors[out_spec["name"]], expected_neg[out_spec["name"]], out_spec["sentinel"])
+                for out_spec in test["outputs"]
+            }
+            if all(cmp_row["passed"] for cmp_row in vs_neg.values()):
+                info["classification"] = "expected_negative_disagreement"
+            else:
+                info["classification"] = "negative_output_mismatch"
     elif all(cmp_row["passed"] for cmp_row in vs_torch.values()):
         info["classification"] = (
             "match_bit_identical"
@@ -249,54 +285,213 @@ def judge_triton(raw: Path | str, request_commit: str) -> dict:
     }
 
 
+def _resolve_tilelang_bundle_spec(tl_raw: Path) -> tuple[str, str, Path, dict]:
+    manifest_path = tl_raw / "manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError(f"{tl_raw}: missing manifest.json")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    batch_id = manifest.get("batch_id")
+    if batch_id not in CASES.BATCH_ID_TO_FAMILY:
+        raise ValueError(
+            f"{tl_raw}: unexpected TileLang batch_id {batch_id!r}; expected one of {sorted(CASES.BATCH_ID_TO_FAMILY)}"
+        )
+    family = CASES.BATCH_ID_TO_FAMILY[batch_id]
+    batch_dir = HERE.parent / batch_id
+    runner_mod = _load_module(f"l71_tl_runner_{family}", batch_dir / "runner.py")
+    return family, batch_id, batch_dir, runner_mod.build_batch()
+
+
 def judge_cross_frontend(
     triton_raw: Path | str,
     triton_commit: str,
-    tilelang_raw: Path | str,
-    tilelang_commit: str,
+    tilelang_bundles: Path | str | list[Path | str] | tuple[Path | str, ...],
+    tilelang_commits: str | list[str] | tuple[str, ...] | None = None,
 ) -> dict:
-    """Judge Triton <-> TileLang agreement across paired List 71 raw bundles."""
+    """Judge Triton <-> TileLang agreement + expected negative-control disagreements.
+
+    Accepts either a single per-source TileLang bundle (evaluates that family's 4 positive/variant
+    pairs + 1 negative control cross-front-end pair = 5 pairs) or a list of up to all 5 per-source
+    TileLang bundles (up to 20 positive/variant pairs + 5 negative control pairs = 25 pairs).
+    """
     triton_raw = Path(triton_raw)
-    tilelang_raw = Path(tilelang_raw)
+    if isinstance(tilelang_bundles, (str, Path)):
+        tl_paths = [Path(tilelang_bundles)]
+    else:
+        tl_paths = [Path(p) for p in tilelang_bundles]
+    if not tl_paths:
+        raise ValueError("at least one --tilelang-bundle is required")
+
+    if tilelang_commits is None:
+        tl_commits = [triton_commit] * len(tl_paths)
+    elif isinstance(tilelang_commits, str):
+        tl_commits = [tilelang_commits] * len(tl_paths)
+    else:
+        tl_commits = list(tilelang_commits)
+        if len(tl_commits) == 1 and len(tl_paths) > 1:
+            tl_commits = tl_commits * len(tl_paths)
+        elif len(tl_commits) != len(tl_paths):
+            raise ValueError(
+                f"number of --tilelang-request-commit values ({len(tl_commits)}) must be 1 or match --tilelang-bundle count ({len(tl_paths)})"
+            )
+
     tr_batch, tr_manifest = _validate_bundle_header(
         HERE, TRITON_RUNNER.build_batch(), triton_raw, triton_commit
     )
-    tl_batch, tl_manifest = _validate_bundle_header(
-        TILELANG_DIR, TILELANG_RUNNER.build_batch(), tilelang_raw, tilelang_commit
-    )
     tr_by_id = {test["id"]: test for test in tr_batch["tests"]}
-    tl_by_id = {test["id"]: test for test in tl_batch["tests"]}
+
+    # Validate each supplied per-source TileLang bundle and prevent duplicates.
+    tl_bundles_by_family: dict[str, dict] = {}
+    for tl_raw, tl_commit in zip(tl_paths, tl_commits):
+        family, batch_id, batch_dir, expected_tl_batch = _resolve_tilelang_bundle_spec(tl_raw)
+        if family in tl_bundles_by_family:
+            raise ValueError(f"duplicate TileLang bundle supplied for family {family!r} ({batch_id})")
+        tl_batch, tl_manifest = _validate_bundle_header(batch_dir, expected_tl_batch, tl_raw, tl_commit)
+        tl_bundles_by_family[family] = {
+            "batch_id": batch_id,
+            "request_commit": tl_commit,
+            "raw": tl_raw,
+            "batch": tl_batch,
+            "manifest": tl_manifest,
+            "tests_by_id": {test["id"]: test for test in tl_batch["tests"]},
+        }
+
+    # Cache inspected Triton tests so a Triton positive test shared with a negative pair is read once.
+    tr_inspected: dict[str, tuple[dict, tuple | None]] = {}
+
+    def _get_triton(cid: str):
+        if cid not in tr_inspected:
+            tr_test = tr_by_id[cid]
+            spec = CASES.CASE_BY_ID[cid]
+            tr_info, tr_tensors = _inspect_compare_test(tr_test, spec, triton_raw)
+            if tr_info["gpu_status"] != tr_manifest["tests"][cid]:
+                raise ValueError(f"{cid}: Triton meta.json status disagrees with manifest.json")
+            tr_inspected[cid] = (tr_info, tr_tensors)
+        return tr_inspected[cid]
 
     rows = []
     counts = {name: 0 for name in PAIR_CLASSIFICATIONS}
-    for spec in TRITON_RUNNER.PAIRED_CASES:
-        cid = spec["id"]
-        tr_test = tr_by_id[cid]
-        tl_test = tl_by_id[cid]
-        if tr_test["inputs"] != tl_test["inputs"] or tr_test["outputs"] != tl_test["outputs"]:
-            raise ValueError(f"{cid}: Triton and TileLang input/output specs are not byte-identical")
+    positive_pairs = 0
+    negative_pairs = 0
 
-        tr_info, tr_tensors = _inspect_compare_test(tr_test, spec, triton_raw)
-        if tr_info["gpu_status"] != tr_manifest["tests"][cid]:
-            raise ValueError(f"{cid}: Triton meta.json status disagrees with manifest.json")
+    for family in CASES.FAMILY_ORDER:
+        if family not in tl_bundles_by_family:
+            continue
+        tl_entry = tl_bundles_by_family[family]
+        tl_raw = tl_entry["raw"]
+        tl_manifest = tl_entry["manifest"]
+        tl_by_id = tl_entry["tests_by_id"]
+
+        # 1. Score all 4 positive/variant Triton <-> TileLang pairs for this source family.
+        for spec in CASES.PAIRED_BY_FAMILY[family]:
+            positive_pairs += 1
+            cid = spec["id"]
+            tr_test = tr_by_id[cid]
+            tl_test = tl_by_id[cid]
+            if tr_test["inputs"] != tl_test["inputs"] or tr_test["outputs"] != tl_test["outputs"]:
+                raise ValueError(f"{cid}: Triton and TileLang input/output specs are not byte-identical")
+
+            tr_info, tr_tensors = _get_triton(cid)
+            tl_info, tl_tensors = _inspect_compare_test(
+                tl_test,
+                spec,
+                tl_raw,
+                compile_tag=TL_COMMON.COMPILE_ERROR_TAG,
+            )
+            if tl_info["gpu_status"] != tl_manifest["tests"][cid]:
+                raise ValueError(f"{cid}: TileLang meta.json status disagrees with manifest.json")
+
+            row = {
+                "id": cid,
+                "family": family,
+                "tilelang_batch_id": tl_entry["batch_id"],
+                "tilelang_case_id": cid,
+                "triton_case_id": cid,
+                "op": spec["op"],
+                "control_kind": spec["control_kind"],
+                "triton": tr_info,
+                "tilelang": tl_info,
+                "tilelang_vs_triton": None,
+                "ref_agreement": None,
+                "vs_negative_expected": None,
+                "classification": None,
+            }
+            if tr_tensors is None or tr_info["classification"] not in PASSING_CLASSIFICATIONS:
+                row["classification"] = "triton_failed"
+            elif tl_info["classification"] == "compile_rejected":
+                row["classification"] = "tilelang_compile_rejected"
+            elif tl_tensors is None:
+                row["classification"] = "tilelang_failed"
+            else:
+                tr_out_map, tr_ref_map = tr_tensors
+                tl_out_map, tl_ref_map = tl_tensors
+                ref_agreement = {}
+                pair_agreement = {}
+                for out_spec in tr_test["outputs"]:
+                    name = out_spec["name"]
+                    sentinel = out_spec["sentinel"]
+                    ref_agreement[name] = compare(tl_ref_map[name], tr_ref_map[name], sentinel)
+                    pair_agreement[name] = compare(tl_out_map[name], tr_out_map[name], sentinel)
+                row["ref_agreement"] = ref_agreement
+                row["tilelang_vs_triton"] = pair_agreement
+
+                if not all(cmp_row["passed"] for cmp_row in ref_agreement.values()):
+                    row["classification"] = "reference_drift"
+                elif not all(cmp_row["passed"] for cmp_row in pair_agreement.values()):
+                    row["classification"] = (
+                        "footprint_mismatch"
+                        if any(cmp_row["footprint"] for cmp_row in pair_agreement.values())
+                        else "numerical_mismatch"
+                    )
+                elif tl_info["classification"] not in PASSING_CLASSIFICATIONS:
+                    row["classification"] = "tilelang_failed"
+                else:
+                    row["classification"] = (
+                        "agree_bit_identical"
+                        if all(cmp_row["bit_identical"] for cmp_row in pair_agreement.values())
+                        else "agree_within_tolerance"
+                    )
+
+            rows.append(row)
+            counts[row["classification"]] += 1
+
+        # 2. Score the expected-to-disagree negative-control cross-front-end pair for this source family.
+        neg_pair = CASES.NEGATIVE_XFE_BY_FAMILY[family]
+        negative_pairs += 1
+        tl_cid = neg_pair["tilelang_case_id"]
+        tr_cid = neg_pair["triton_case_id"]
+        tl_spec = CASES.CASE_BY_ID[tl_cid]
+        tl_test = tl_by_id[tl_cid]
+        tr_test = tr_by_id[tr_cid]
+        if tr_test["inputs"] != tl_test["inputs"] or tr_test["outputs"] != tl_test["outputs"]:
+            raise ValueError(
+                f"{neg_pair['id']}: negative control TileLang ({tl_cid}) and Triton ({tr_cid}) "
+                f"input/output specs are not byte-identical"
+            )
+
+        tr_info, tr_tensors = _get_triton(tr_cid)
         tl_info, tl_tensors = _inspect_compare_test(
             tl_test,
-            spec,
-            tilelang_raw,
-            compile_tag=TILELANG_RUNNER.COMPILE_ERROR_TAG,
+            tl_spec,
+            tl_raw,
+            compile_tag=TL_COMMON.COMPILE_ERROR_TAG,
+            score_negative_against_torch=True,
         )
-        if tl_info["gpu_status"] != tl_manifest["tests"][cid]:
-            raise ValueError(f"{cid}: TileLang meta.json status disagrees with manifest.json")
+        if tl_info["gpu_status"] != tl_manifest["tests"][tl_cid]:
+            raise ValueError(f"{tl_cid}: TileLang meta.json status disagrees with manifest.json")
 
         row = {
-            "id": cid,
-            "family": spec["family"],
-            "op": spec["op"],
-            "control_kind": spec["control_kind"],
+            "id": neg_pair["id"],
+            "family": family,
+            "tilelang_batch_id": tl_entry["batch_id"],
+            "tilelang_case_id": tl_cid,
+            "triton_case_id": tr_cid,
+            "op": tl_spec["op"],
+            "control_kind": "negative",
             "triton": tr_info,
             "tilelang": tl_info,
             "tilelang_vs_triton": None,
             "ref_agreement": None,
+            "vs_negative_expected": None,
             "classification": None,
         }
         if tr_tensors is None or tr_info["classification"] not in PASSING_CLASSIFICATIONS:
@@ -309,51 +504,71 @@ def judge_cross_frontend(
             tr_out_map, tr_ref_map = tr_tensors
             tl_out_map, tl_ref_map = tl_tensors
             ref_agreement = {}
-            pair_agreement = {}
+            pair_cmp = {}
             for out_spec in tr_test["outputs"]:
                 name = out_spec["name"]
                 sentinel = out_spec["sentinel"]
                 ref_agreement[name] = compare(tl_ref_map[name], tr_ref_map[name], sentinel)
-                pair_agreement[name] = compare(tl_out_map[name], tr_out_map[name], sentinel)
+                pair_cmp[name] = compare(tl_out_map[name], tr_out_map[name], sentinel)
             row["ref_agreement"] = ref_agreement
-            row["tilelang_vs_triton"] = pair_agreement
+            row["tilelang_vs_triton"] = pair_cmp
 
             if not all(cmp_row["passed"] for cmp_row in ref_agreement.values()):
                 row["classification"] = "reference_drift"
-            elif not all(cmp_row["passed"] for cmp_row in pair_agreement.values()):
-                row["classification"] = (
-                    "footprint_mismatch"
-                    if any(cmp_row["footprint"] for cmp_row in pair_agreement.values())
-                    else "numerical_mismatch"
-                )
-            elif tl_info["classification"] not in PASSING_CLASSIFICATIONS:
-                row["classification"] = "tilelang_failed"
+            elif any(cmp_row["footprint"] for cmp_row in pair_cmp.values()):
+                row["classification"] = "footprint_mismatch"
+            elif any(pair_cmp[name]["passed"] for name in neg_pair["must_disagree_outputs"]):
+                row["classification"] = "unexpected_negative_agreement"
             else:
-                row["classification"] = (
-                    "agree_bit_identical"
-                    if all(cmp_row["bit_identical"] for cmp_row in pair_agreement.values())
-                    else "agree_within_tolerance"
-                )
+                expected_neg = CASES.negative_expected_tensors(tl_test, tl_spec)
+                vs_neg = {
+                    out_spec["name"]: compare(
+                        tl_out_map[out_spec["name"]],
+                        expected_neg[out_spec["name"]],
+                        out_spec["sentinel"],
+                    )
+                    for out_spec in tl_test["outputs"]
+                }
+                row["vs_negative_expected"] = vs_neg
+                if all(cmp_row["passed"] for cmp_row in vs_neg.values()):
+                    row["classification"] = "expected_negative_disagreement"
+                elif any(cmp_row["footprint"] for cmp_row in vs_neg.values()):
+                    row["classification"] = "footprint_mismatch"
+                else:
+                    row["classification"] = "negative_output_mismatch"
 
         rows.append(row)
         counts[row["classification"]] += 1
 
     agree_count = sum(counts[name] for name in PAIR_AGREE_CLASSIFICATIONS)
-    disagree_count = len(rows) - agree_count
-    all_agreed = disagree_count == 0
+    expected_disagreement_count = sum(counts[name] for name in PAIR_NEGATIVE_PASS_CLASSIFICATIONS)
+    failed_count = len(rows) - agree_count - expected_disagreement_count
+    all_passed = failed_count == 0
     return {
         "mode": "cross_frontend_agree",
         "triton_batch_id": tr_batch["batch_id"],
-        "tilelang_batch_id": tl_batch["batch_id"],
         "triton_request_commit": triton_commit,
-        "tilelang_request_commit": tilelang_commit,
+        "tilelang_batches": [
+            {
+                "family": family,
+                "batch_id": tl_bundles_by_family[family]["batch_id"],
+                "request_commit": tl_bundles_by_family[family]["request_commit"],
+            }
+            for family in CASES.FAMILY_ORDER
+            if family in tl_bundles_by_family
+        ],
         "triton_pin": CASES.TRITON_PIN,
         "tilelang_pin": CASES.TILELANG_PIN,
         "total_pairs": len(rows),
+        "positive_pairs": positive_pairs,
+        "negative_pairs": negative_pairs,
         "agree_count": agree_count,
-        "disagree_count": disagree_count,
+        "expected_disagreement_count": expected_disagreement_count,
+        "failed_count": failed_count,
         "counts": counts,
-        "all_agreed": all_agreed,
+        "all_positive_agreed": agree_count == positive_pairs,
+        "all_negative_disagreed": expected_disagreement_count == negative_pairs,
+        "all_passed": all_passed,
         "rows": rows,
     }
 
@@ -378,23 +593,27 @@ def _summary_metrics(vs_map: dict | None) -> tuple[str, str, str]:
 def render_markdown(report: dict) -> str:
     """Render deterministic Markdown for standalone Triton or cross-front-end reports."""
     if report["mode"] == "cross_frontend_agree":
+        tl_list = ", ".join(
+            f"`{b['batch_id']}` (`{b['request_commit']}`)" for b in report["tilelang_batches"]
+        )
         lines = [
-            f"# List 71 Cross-Front-End Agreement: `{report['tilelang_batch_id']}` vs `{report['triton_batch_id']}`",
+            f"# List 71 Cross-Front-End Comparison vs `{report['triton_batch_id']}`",
             "",
-            f"- Triton request commit: `{report['triton_request_commit']}` (`triton=={report['triton_pin']}`)",
-            f"- TileLang request commit: `{report['tilelang_request_commit']}` (`tilelang@{report['tilelang_pin']}`)",
-            f"- Total paired cases: {report['total_pairs']}",
-            f"- Agree: {report['agree_count']}",
-            f"- Disagree / failed: {report['disagree_count']}",
-            f"- All agreed: `{report['all_agreed']}`",
+            f"- Triton batch: `{report['triton_batch_id']}` at `{report['triton_request_commit']}` (`triton=={report['triton_pin']}`)",
+            f"- TileLang batch(es): {tl_list} (`tilelang@{report['tilelang_pin']}`)",
+            f"- Total pairs: {report['total_pairs']} ({report['positive_pairs']} positive/variant + {report['negative_pairs']} negative control)",
+            f"- Positive/variant agreed: {report['agree_count']} / {report['positive_pairs']}",
+            f"- Negative controls expected disagreement (not counted as agreement): {report['expected_disagreement_count']} / {report['negative_pairs']}",
+            f"- Failed: {report['failed_count']}",
+            f"- All passed: `{report['all_passed']}`",
             "",
-            "| Case | Family | Triton | TileLang | Agreement | Max abs | Max rel | Max ULP |",
-            "| --- | --- | --- | --- | --- | ---: | ---: | ---: |",
+            "| Pair | Family | Kind | Triton | TileLang | Cross-FE verdict | Max abs | Max rel | Max ULP |",
+            "| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |",
         ]
         for row in report["rows"]:
             max_abs, max_rel, max_ulp = _summary_metrics(row["tilelang_vs_triton"])
             lines.append(
-                f"| `{row['id']}` | `{row['family']}` | "
+                f"| `{row['id']}` | `{row['family']}` | `{row['control_kind']}` | "
                 f"`{row['triton']['classification']}` | `{row['tilelang']['classification']}` | "
                 f"`{row['classification']}` | {max_abs} | {max_rel} | {max_ulp} |"
             )
@@ -428,13 +647,15 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--tilelang-bundle",
         type=Path,
+        action="append",
         default=None,
-        help="Optional raw results/tilelang-examples-l71-001/ directory for cross-front-end judging.",
+        help="Raw per-source TileLang bundle directory (repeatable for up to all 5 List 71 TileLang batches).",
     )
     parser.add_argument(
         "--tilelang-request-commit",
+        action="append",
         default=None,
-        help="Full 40-hex commit SHA for the TileLang batch (defaults to --request-commit when omitted).",
+        help="Full 40-hex commit SHA for the TileLang bundle(s) (pass once for all, or once per --tilelang-bundle; defaults to --request-commit).",
     )
     parser.add_argument(
         "--format",
@@ -445,14 +666,13 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.tilelang_bundle is not None:
-            tl_commit = args.tilelang_request_commit or args.request_commit
             report = judge_cross_frontend(
                 args.bundle,
                 args.request_commit,
                 args.tilelang_bundle,
-                tl_commit,
+                args.tilelang_request_commit,
             )
-            ok = report["all_agreed"]
+            ok = report["all_passed"]
         else:
             report = judge_triton(args.bundle, args.request_commit)
             ok = report["all_passed"]

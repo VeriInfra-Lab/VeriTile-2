@@ -1,14 +1,19 @@
 """Protocol 1 GPU compare batch generator and Triton harness for Issue #2585 (List 71 10.3a).
 
-Runs all 20 Triton 3.5.1 counterparts for the five newly authored List 71 worked
-examples (`FlatVectorAdd`, `FloatDTypeAdd`, `AdamUpdateGridLaunch`,
+Runs all 20 unmodified Triton 3.5.1 counterparts for the five newly authored List 71
+worked examples (`FlatVectorAdd`, `FloatDTypeAdd`, `AdamUpdateGridLaunch`,
 `FloatDTypeSoftmax`, `FusedLayerNorm`) on one visible H800 (`sm_90`) on
-**byte-identical inputs** shared with `tilelang-examples-l71-001`.
+**byte-identical inputs** shared with the five per-source TileLang batches:
+- `tilelang-l71-flat-vector-add-001`
+- `tilelang-l71-float-dtype-add-001`
+- `tilelang-l71-adam-update-001`
+- `tilelang-l71-float-dtype-softmax-001`
+- `tilelang-l71-fused-layernorm-001`
 
 Because `documents/GpuExchangeProtocol.md` section 9 separates the `triton` (`3.5.1`)
 and `tilelang` (`35850c0`) Python environments, cross-front-end Triton <-> TileLang
-agreement is collected across these two paired Protocol 1 batches and judged offline
-by `judge.py`.
+agreement (including expected-to-disagree negative-control cross-front-end pairs) is
+scored offline by `judge.py`.
 
 This module performs no top-level `torch` or `triton` imports so CPU-only unit tests
 and manifest generators run with stdlib Python 3 alone.
@@ -25,13 +30,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 SCRIPTS = ROOT / "scripts"
 BATCH_ID = "tilelang-examples-l71-triton-001"
-PAIRED_TILELANG_BATCH_ID = "tilelang-examples-l71-001"
 ENTRY_PREFIX = f"experiments/interp_gpu/batches/{BATCH_ID}/runner.py"
 
 
 def _load_cases():
-    path = HERE.parent / PAIRED_TILELANG_BATCH_ID / "cases.py"
-    spec = importlib.util.spec_from_file_location("tilelang_examples_l71_001_cases", path)
+    path = HERE / "cases.py"
+    spec = importlib.util.spec_from_file_location("tilelang_examples_l71_cases", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -57,7 +61,7 @@ def expected_launch(spec: dict) -> dict:
         "family": spec["family"],
         "op": spec["op"],
         "control_kind": spec["control_kind"],
-        "paired_tilelang_batch": PAIRED_TILELANG_BATCH_ID,
+        "paired_tilelang_batch": spec["tilelang_batch_id"],
         "source_path": source_path,
         "source_sha256": CASES.SOURCE_PINS[source_path],
         **spec["params"],
@@ -98,8 +102,8 @@ def build_batch() -> dict:
         },
         "timeout_s": 600,
         "notes": [
-            "Issue #2585 (List 71 10.3a): Triton 3.5.1 counterpart batch paired byte-for-byte on inputs with tilelang-examples-l71-001 across all 20 positive/variant cases from FlatVectorAdd, FloatDTypeAdd, AdamUpdateGridLaunch, FloatDTypeSoftmax, and FusedLayerNorm.",
-            "Protocol 1 environments separate Triton (3.5.1) and TileLang (35850c0); judge.py scores single-bundle Triton outputs and cross-front-end TileLang-vs-Triton agreement offline across both bundles.",
+            "Issue #2585 (List 71 10.3a / Rule 10.6): Triton 3.5.1 counterpart batch paired byte-for-byte on inputs with the five per-source TileLang batches (tilelang-l71-flat-vector-add-001, tilelang-l71-float-dtype-add-001, tilelang-l71-adam-update-001, tilelang-l71-float-dtype-softmax-001, tilelang-l71-fused-layernorm-001).",
+            "Protocol 1 environments separate Triton (3.5.1) and TileLang (35850c0); judge.py scores single-bundle Triton outputs and offline cross-front-end TileLang-vs-Triton comparisons across 1 to 5 per-source TileLang bundles, including one expected-to-disagree negative control pair per source family.",
             "FloatDTypeSoftmax uses FP64 working precision in Triton (stable_softmax_fp64, reciprocal_softmax_fp64) vs FP32 in TileLang because T.float64 is outside the admitted TileLang subset; both emit FP32 outputs on identical inputs.",
             "FusedLayerNorm passes enable_fp_fusion=False per bench/examples/FusedLayerNorm/FusedLayerNorm.py and passes arguments positionally to avoid Unicode keyword-name sensitivity.",
         ],

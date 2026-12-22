@@ -33,9 +33,9 @@ def _load_local(name: str, path: Path):
 
 TRITON_RUNNER = _load_local("test_l71_triton_runner", HERE / "runner.py")
 JUDGE = _load_local("test_l71_triton_judge", HERE / "judge.py")
+HELPERS = _load_local("test_l71_helpers", HERE / "l71_test_helpers.py")
+TL_COMMON = _load_local("test_l71_tl_common", HERE / "tilelang_common.py")
 CASES = TRITON_RUNNER.CASES
-TILELANG_DIR = HERE.parent / TRITON_RUNNER.PAIRED_TILELANG_BATCH_ID
-TILELANG_RUNNER = _load_local("test_l71_tilelang_runner", TILELANG_DIR / "runner.py")
 
 SHA_TR = "b" * 40
 SHA_TL = "a" * 40
@@ -55,7 +55,6 @@ class FakeCudaTensor:
         self.copied_from = None
         self.slice_copies = []
         self.mutated = False
-        # Guarantee 16-byte alignment and disjoint byte ranges across distinct allocations.
         self._ptr = FakeCudaTensor._NEXT_PTR
         FakeCudaTensor._NEXT_PTR += max(4096, self.numel() * 4 + 256)
 
@@ -216,11 +215,18 @@ class TileLangExamplesL71TritonBatchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tr_batch = run.load_batch(HERE)
-        cls.tl_batch = run.load_batch(TILELANG_DIR)
         cls.tr_by_id = {t["id"]: t for t in cls.tr_batch["tests"]}
-        cls.tl_by_id = {t["id"]: t for t in cls.tl_batch["tests"]}
+        cls.tl_batches = {
+            family: run.load_batch(HERE.parent / batch_id)
+            for family, batch_id in CASES.FAMILY_BATCH_IDS.items()
+        }
+        cls.tl_by_id = {
+            t["id"]: t
+            for batch in cls.tl_batches.values()
+            for t in batch["tests"]
+        }
 
-    def test_manifest_matches_generator_and_byte_identical_inputs_with_tilelang(self):
+    def test_manifest_and_byte_identical_inputs_for_all_20_positive_and_5_negative_pairs(self):
         self.assertEqual(self.tr_batch, TRITON_RUNNER.build_batch())
         self.assertEqual(self.tr_batch["batch_id"], "tilelang-examples-l71-triton-001")
         self.assertEqual(self.tr_batch["protocol"], 1)
@@ -235,14 +241,32 @@ class TileLangExamplesL71TritonBatchTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+        # Verify all 20 positive/variant pairs share byte-identical inputs/outputs and correct per-source batch ID.
         for spec in CASES.PAIRED_CASES:
             tid = spec["id"]
             tr_test = self.tr_by_id[tid]
             tl_test = self.tl_by_id[tid]
-            self.assertEqual(tr_test["inputs"], tl_test["inputs"], f"{tid}: input SHA-256 parity mismatch")
-            self.assertEqual(tr_test["outputs"], tl_test["outputs"], f"{tid}: output spec mismatch")
+            self.assertEqual(tr_test["launch"]["paired_tilelang_batch"], CASES.FAMILY_BATCH_IDS[spec["family"]])
+            self.assertEqual(tr_test["inputs"], tl_test["inputs"], f"{tid}: positive input SHA-256 mismatch")
+            self.assertEqual(tr_test["outputs"], tl_test["outputs"], f"{tid}: positive output spec mismatch")
             if spec["family"] == "fused_layernorm":
                 self.assertEqual(tr_test["launch"]["compile_options"], {"enable_fp_fusion": False})
+
+        # Verify all 5 expected-to-disagree negative-control cross-front-end pairs share byte-identical inputs/outputs!
+        self.assertEqual(len(CASES.NEGATIVE_XFE_PAIRS), 5)
+        for neg_pair in CASES.NEGATIVE_XFE_PAIRS:
+            tl_test = self.tl_by_id[neg_pair["tilelang_case_id"]]
+            tr_test = self.tr_by_id[neg_pair["triton_case_id"]]
+            self.assertEqual(
+                tl_test["inputs"],
+                tr_test["inputs"],
+                f"{neg_pair['id']}: negative control input SHA-256 mismatch",
+            )
+            self.assertEqual(
+                tl_test["outputs"],
+                tr_test["outputs"],
+                f"{neg_pair['id']}: negative control output spec mismatch",
+            )
 
     def test_all_20_paired_cases_execute_on_cpu_stubs(self):
         dtype_map = {"fp32": "float32", "bf16": "bfloat16"}
@@ -289,21 +313,11 @@ class TileLangExamplesL71TritonBatchTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown Triton paired case_id"):
             TRITON_RUNNER.run({}, {}, {"case_id": "flat_vector_add/flat_vector_sub/normal"})
 
-    def _build_bundle(
-        self,
-        raw: Path,
-        batch: dict,
-        request_commit: str,
-        *,
-        is_tilelang: bool,
-        overrides: dict | None = None,
-        tagged: bool = True,
-    ):
+    def _build_triton_bundle(self, raw: Path, overrides: dict | None = None):
         overrides = overrides or {}
         statuses = {}
-        for test in batch["tests"]:
+        for test in self.tr_batch["tests"]:
             tid = test["id"]
-            spec = CASES.CASE_BY_ID[tid]
             override = overrides.get(tid)
             status = override[0] if override is not None else "ok"
             statuses[tid] = status
@@ -328,10 +342,12 @@ class TileLangExamplesL71TritonBatchTest(unittest.TestCase):
             if "compile_options" in test["launch"]:
                 meta["compile_options"] = test["launch"]["compile_options"]
             if status == "ok":
-                out_val, ref_val = (override[1], override[2]) if override is not None else (1.5, 1.5)
+                out_val, ref_val = (override[1], override[2]) if override is not None else (123.5, 123.5)
                 for out_spec in test["outputs"]:
                     name = out_spec["name"]
-                    for kind, val in (("out", out_val), ("ref", ref_val)):
+                    # Keep exp_avg_out at 1.5 to align with `build_synthetic_tilelang_bundle` non-disagree ref.
+                    default_val = 1.5 if (override is None and name == "exp_avg_out") else None
+                    for kind, val in (("out", default_val or out_val), ("ref", default_val or ref_val)):
                         rel = f"{kind}/{name}.tensor"
                         (test_dir / kind).mkdir(exist_ok=True)
                         if val == "sentinel":
@@ -343,116 +359,204 @@ class TileLangExamplesL71TritonBatchTest(unittest.TestCase):
                                 _pack_constant(out_spec["dtype"], out_spec["shape"], float(val)),
                             )
                         meta["outputs"][rel] = tensorfile.write(test_dir / rel, t)
-            elif status == "compile_error":
-                meta["exit_code"] = run.COMPILE_ERROR_EXIT
-                msg = (
-                    f"{TILELANG_RUNNER.COMPILE_ERROR_TAG} for {tid}\n"
-                    if (is_tilelang and tagged)
-                    else "CompileFailure\n"
-                )
-                (test_dir / "stderr.log").write_text(msg, encoding="utf-8")
             elif status == "runtime_error":
                 meta["exit_code"] = 1
                 (test_dir / "stderr.log").write_text("RuntimeError: synthetic failure\n", encoding="utf-8")
             write_json(test_dir / "meta.json", meta)
 
-        env_doc = {"gpus": [{"index": 0, "sm": 90, "name": "H800"}], "nodes": 1, "versions": {}}
-        if is_tilelang:
-            env_doc["versions"]["tilelang"] = f"0.1.7+cu128.git{CASES.TILELANG_PIN[:7]}"
-        else:
-            env_doc["versions"]["triton"] = CASES.TRITON_PIN
         write_json(
             raw / "manifest.json",
             {
-                "batch_id": batch["batch_id"],
+                "batch_id": self.tr_batch["batch_id"],
                 "protocol": 1,
                 "mode": "compare",
-                "request_commit": request_commit,
+                "request_commit": SHA_TR,
                 "limits_exceeded": False,
                 "env_mismatch": False,
                 "tests": statuses,
             },
         )
-        write_json(raw / "env.json", env_doc)
+        write_json(
+            raw / "env.json",
+            {
+                "gpus": [{"index": 0, "sm": 90, "name": "H800"}],
+                "nodes": 1,
+                "versions": {"triton": CASES.TRITON_PIN},
+            },
+        )
         (raw / "DONE").write_text("ok\n", encoding="utf-8")
 
-    def test_single_bundle_and_cross_frontend_agreement_pass(self):
-        with TemporaryDirectory() as tmp:
-            tr_raw = Path(tmp) / "triton"
-            tl_raw = Path(tmp) / "tilelang"
-            self._build_bundle(tr_raw, self.tr_batch, SHA_TR, is_tilelang=False)
-            self._build_bundle(
+    def _build_all_tilelang_bundles(self, root_dir: Path, overrides_by_case: dict | None = None) -> dict[str, Path]:
+        overrides_by_case = overrides_by_case or {}
+        paths = {}
+        for family, batch in self.tl_batches.items():
+            tl_raw = root_dir / batch["batch_id"]
+            # Default positive outputs/refs match Triton's 123.5 (and 1.5 for exp_avg_out);
+            # negative controls use `neg_expected` vs positive ref `const_ref` (123.5 / 1.5).
+            fam_overrides = {}
+            for test in batch["tests"]:
+                tid = test["id"]
+                if tid in overrides_by_case:
+                    fam_overrides[tid] = overrides_by_case[tid]
+                elif CASES.CASE_BY_ID[tid]["control_kind"] != "negative":
+                    fam_overrides[tid] = ("ok", "const_ref", "const_ref") if family == "adam_update" else ("ok", 123.5, 123.5)
+            # For adam_update positive cases, keep p_out=123.5, exp_avg_out=1.5 matching Triton!
+            HELPERS.build_synthetic_tilelang_bundle(
                 tl_raw,
-                self.tl_batch,
+                batch,
+                CASES,
+                TL_COMMON.COMPILE_ERROR_TAG,
                 SHA_TL,
-                is_tilelang=True,
-                overrides={"float_dtype_softmax/stable_softmax/normal": ("ok", 1.50001, 1.5)},
+                overrides=fam_overrides,
+            )
+            if family == "adam_update":
+                # Patch positive adam_update cases so p_out=123.5 and exp_avg_out=1.5 match Triton.
+                for test in batch["tests"]:
+                    tid = test["id"]
+                    if tid in overrides_by_case or CASES.CASE_BY_ID[tid]["control_kind"] == "negative":
+                        continue
+                    tdir = tl_raw / tid
+                    meta = json.loads((tdir / "meta.json").read_text(encoding="utf-8"))
+                    for out_spec in test["outputs"]:
+                        name = out_spec["name"]
+                        val = 123.5 if name == "p_out" else 1.5
+                        for kind in ("out", "ref"):
+                            rel = f"{kind}/{name}.tensor"
+                            t = tensorfile.Tensor(
+                                out_spec["dtype"],
+                                tuple(out_spec["shape"]),
+                                _pack_constant(out_spec["dtype"], out_spec["shape"], val),
+                            )
+                            meta["outputs"][rel] = tensorfile.write(tdir / rel, t)
+                    write_json(tdir / "meta.json", meta)
+            paths[family] = tl_raw
+        return paths
+
+    def test_cross_frontend_single_bundle_and_all_five_bundles_with_negative_controls(self):
+        """Negative control pairs report expected disagreement and are NOT counted as positive agreement."""
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            tr_raw = tmp_path / "triton"
+            self._build_triton_bundle(tr_raw)
+            tl_paths = self._build_all_tilelang_bundles(
+                tmp_path,
+                overrides_by_case={"float_dtype_softmax/stable_softmax_fp32/normal": ("ok", 123.5001, 123.5)},
             )
 
+            # 1. Single-bundle Triton compare mode (20 cases).
             tr_report = JUDGE.judge_triton(tr_raw, SHA_TR)
             self.assertTrue(tr_report["all_passed"])
             self.assertEqual(tr_report["total_cases"], 20)
             self.assertEqual(tr_report["counts"]["match_bit_identical"], 20)
 
-            pair_report = JUDGE.judge_cross_frontend(tr_raw, SHA_TR, tl_raw, SHA_TL)
-            self.assertTrue(pair_report["all_agreed"])
-            self.assertEqual(pair_report["total_pairs"], 20)
-            self.assertEqual(pair_report["counts"]["agree_bit_identical"], 19)
-            self.assertEqual(pair_report["counts"]["agree_within_tolerance"], 1)
-            self.assertIn("All agreed: `True`", JUDGE.render_markdown(pair_report))
+            # 2. Single per-source TileLang bundle vs Triton bundle (4 positive/variant + 1 negative = 5 pairs).
+            fv_report = JUDGE.judge_cross_frontend(tr_raw, SHA_TR, tl_paths["flat_vector_add"], SHA_TL)
+            self.assertTrue(fv_report["all_passed"])
+            self.assertEqual(fv_report["total_pairs"], 5)
+            self.assertEqual(fv_report["positive_pairs"], 4)
+            self.assertEqual(fv_report["negative_pairs"], 1)
+            self.assertEqual(fv_report["agree_count"], 4)
+            self.assertEqual(fv_report["expected_disagreement_count"], 1)
+            self.assertEqual(fv_report["counts"]["agree_bit_identical"], 4)
+            self.assertEqual(fv_report["counts"]["expected_negative_disagreement"], 1)
+            fv_by_id = {r["id"]: r for r in fv_report["rows"]}
+            neg_row = fv_by_id["flat_vector_add/flat_vector_sub_vs_flat_vector_add/normal"]
+            self.assertEqual(neg_row["classification"], "expected_negative_disagreement")
+            self.assertFalse(neg_row["tilelang_vs_triton"]["out"]["passed"])
+            self.assertTrue(neg_row["vs_negative_expected"]["out"]["passed"])
 
-            proc = subprocess.run(
+            # Verify per-source judge.py --triton-bundle CLI also produces the same passing 5-pair verdict.
+            per_source_judge = HERE.parent / "tilelang-l71-flat-vector-add-001" / "judge.py"
+            proc_single = subprocess.run(
                 [
                     sys.executable,
                     "-B",
-                    str(HERE / "judge.py"),
-                    str(tr_raw),
+                    str(per_source_judge),
+                    str(tl_paths["flat_vector_add"]),
                     "--request-commit",
-                    SHA_TR,
-                    "--tilelang-bundle",
-                    str(tl_raw),
-                    "--tilelang-request-commit",
                     SHA_TL,
+                    "--triton-bundle",
+                    str(tr_raw),
+                    "--triton-request-commit",
+                    SHA_TR,
                     "--format",
                     "markdown",
                 ],
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc_single.returncode, 0, proc_single.stderr)
+            self.assertIn("Positive/variant agreed: 4 / 4", proc_single.stdout)
+            self.assertIn("Negative controls expected disagreement (not counted as agreement): 1 / 1", proc_single.stdout)
 
-    def test_cross_frontend_classifies_failures(self):
-        with TemporaryDirectory() as tmp:
-            tr_raw = Path(tmp) / "triton"
-            tl_raw = Path(tmp) / "tilelang"
-            self._build_bundle(
-                tr_raw,
-                self.tr_batch,
+            # 3. All 5 per-source TileLang bundles together vs Triton bundle (20 positive/variant + 5 negative = 25 pairs).
+            all_tl = [tl_paths[f] for f in CASES.FAMILY_ORDER]
+            full_report = JUDGE.judge_cross_frontend(tr_raw, SHA_TR, all_tl, SHA_TL)
+            self.assertTrue(full_report["all_passed"])
+            self.assertTrue(full_report["all_positive_agreed"])
+            self.assertTrue(full_report["all_negative_disagreed"])
+            self.assertEqual(full_report["total_pairs"], 25)
+            self.assertEqual(full_report["positive_pairs"], 20)
+            self.assertEqual(full_report["negative_pairs"], 5)
+            self.assertEqual(full_report["agree_count"], 20)
+            self.assertEqual(full_report["expected_disagreement_count"], 5)
+            self.assertEqual(full_report["counts"]["agree_bit_identical"], 19)
+            self.assertEqual(full_report["counts"]["agree_within_tolerance"], 1)
+            self.assertEqual(full_report["counts"]["expected_negative_disagreement"], 5)
+
+            cli_cmd = [
+                sys.executable,
+                "-B",
+                str(HERE / "judge.py"),
+                str(tr_raw),
+                "--request-commit",
                 SHA_TR,
-                is_tilelang=False,
-                overrides={"flat_vector_add/flat_vector_add/normal": ("runtime_error", None, None)},
-            )
-            self._build_bundle(
-                tl_raw,
-                self.tl_batch,
+                "--tilelang-request-commit",
                 SHA_TL,
-                is_tilelang=True,
-                overrides={
-                    "fused_layernorm/fused_layernorm/normal": ("compile_error", None, None),
-                    "float_dtype_add/float_add/normal": ("ok", 1.5, 9.0),
-                    "adam_update/adam_update/normal": ("ok", 9.0, 1.5),
-                    "float_dtype_softmax/reciprocal_softmax/normal": ("ok", "sentinel", 1.5),
+                "--format",
+                "markdown",
+            ]
+            for path in all_tl:
+                cli_cmd.extend(["--tilelang-bundle", str(path)])
+            proc_all = subprocess.run(cli_cmd, capture_output=True, text=True)
+            self.assertEqual(proc_all.returncode, 0, proc_all.stderr)
+            self.assertIn("Positive/variant agreed: 20 / 20", proc_all.stdout)
+            self.assertIn("Negative controls expected disagreement (not counted as agreement): 5 / 5", proc_all.stdout)
+
+    def test_cross_frontend_fails_when_negative_control_unexpectedly_agrees_with_triton(self):
+        """Replacing a negative control's TileLang output with Triton's positive output MUST fail the judge."""
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            tr_raw = tmp_path / "triton"
+            self._build_triton_bundle(tr_raw)
+            tl_paths = self._build_all_tilelang_bundles(
+                tmp_path,
+                overrides_by_case={
+                    # Mutated TileLang `flat_vector_sub` unexpectedly returns positive 123.5 matching Triton!
+                    "flat_vector_add/flat_vector_sub/normal": ("ok", 123.5, 123.5),
+                    # Mutated TileLang `float_sub` returns arbitrary garbage not matching `x - y`.
+                    "float_dtype_add/float_sub/normal": ("ok", -999.0, 123.5),
                 },
             )
-
-            report = JUDGE.judge_cross_frontend(tr_raw, SHA_TR, tl_raw, SHA_TL)
-            self.assertFalse(report["all_agreed"])
-            by_id = {row["id"]: row["classification"] for row in report["rows"]}
-            self.assertEqual(by_id["flat_vector_add/flat_vector_add/normal"], "triton_failed")
-            self.assertEqual(by_id["fused_layernorm/fused_layernorm/normal"], "tilelang_compile_rejected")
-            self.assertEqual(by_id["float_dtype_add/float_add/normal"], "reference_drift")
-            self.assertEqual(by_id["adam_update/adam_update/normal"], "numerical_mismatch")
-            self.assertEqual(by_id["float_dtype_softmax/reciprocal_softmax/normal"], "footprint_mismatch")
+            report = JUDGE.judge_cross_frontend(
+                tr_raw,
+                SHA_TR,
+                [tl_paths["flat_vector_add"], tl_paths["float_dtype_add"]],
+                SHA_TL,
+            )
+            self.assertFalse(report["all_passed"])
+            self.assertFalse(report["all_negative_disagreed"])
+            self.assertEqual(report["agree_count"], 8)
+            self.assertEqual(report["expected_disagreement_count"], 0)
+            by_id = {r["id"]: r["classification"] for r in report["rows"]}
+            self.assertEqual(
+                by_id["flat_vector_add/flat_vector_sub_vs_flat_vector_add/normal"],
+                "unexpected_negative_agreement",
+            )
+            self.assertEqual(
+                by_id["float_dtype_add/float_sub_vs_float_add/normal"],
+                "negative_output_mismatch",
+            )
 
             proc = subprocess.run(
                 [
@@ -463,7 +567,7 @@ class TileLangExamplesL71TritonBatchTest(unittest.TestCase):
                     "--request-commit",
                     SHA_TR,
                     "--tilelang-bundle",
-                    str(tl_raw),
+                    str(tl_paths["flat_vector_add"]),
                     "--tilelang-request-commit",
                     SHA_TL,
                 ],
@@ -471,6 +575,55 @@ class TileLangExamplesL71TritonBatchTest(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(proc.returncode, 1)
+
+    def test_cross_frontend_classifies_positive_failures_and_rejects_invalid_bundles(self):
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            tr_raw = tmp_path / "triton"
+            self._build_triton_bundle(
+                tr_raw,
+                overrides={"flat_vector_add/flat_vector_add/normal": ("runtime_error", None, None)},
+            )
+            tl_paths = self._build_all_tilelang_bundles(
+                tmp_path,
+                overrides_by_case={
+                    "fused_layernorm/fused_layernorm/normal": ("compile_error", None, None),
+                    "float_dtype_add/float_add/normal": ("ok", 123.5, 9.0),
+                    "float_dtype_add/float_add_commuted/normal": ("ok", 9.0, 123.5),
+                    "float_dtype_softmax/reciprocal_softmax_fp32/normal": ("ok", "sentinel", 123.5),
+                },
+            )
+            all_tl = [tl_paths[f] for f in CASES.FAMILY_ORDER]
+            report = JUDGE.judge_cross_frontend(tr_raw, SHA_TR, all_tl, SHA_TL)
+            self.assertFalse(report["all_passed"])
+            by_id = {row["id"]: row["classification"] for row in report["rows"]}
+            self.assertEqual(by_id["flat_vector_add/flat_vector_add/normal"], "triton_failed")
+            self.assertEqual(by_id["flat_vector_add/flat_vector_sub_vs_flat_vector_add/normal"], "triton_failed")
+            self.assertEqual(by_id["fused_layernorm/fused_layernorm/normal"], "tilelang_compile_rejected")
+            self.assertEqual(by_id["float_dtype_add/float_add/normal"], "reference_drift")
+            self.assertEqual(by_id["float_dtype_add/float_add_commuted/normal"], "numerical_mismatch")
+            self.assertEqual(by_id["float_dtype_softmax/reciprocal_softmax_fp32/normal"], "footprint_mismatch")
+
+            # Duplicate TileLang bundle rejected with exit 2.
+            proc_dup = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(HERE / "judge.py"),
+                    str(tr_raw),
+                    "--request-commit",
+                    SHA_TR,
+                    "--tilelang-bundle",
+                    str(tl_paths["float_dtype_add"]),
+                    "--tilelang-bundle",
+                    str(tl_paths["float_dtype_add"]),
+                    "--tilelang-request-commit",
+                    SHA_TL,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_dup.returncode, 2)
 
             (tr_raw / "DONE").unlink()
             proc_bad = subprocess.run(

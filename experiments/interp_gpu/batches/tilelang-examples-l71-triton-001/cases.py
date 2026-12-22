@@ -1,20 +1,21 @@
 """Shared List 71 (#2585) case matrix, source pins, and PyTorch reference specs.
 
-Covers all five newly written List 71 Item 10.3a TileLang worked examples:
-- `bench/tilelang/examples/flat_vector_add/kernels.py` (`FlatVectorAdd`)
-- `bench/tilelang/examples/float_dtype_add/kernels.py` (`FloatDTypeAdd`)
-- `bench/tilelang/examples/adam_update/kernels.py` (`AdamUpdateGridLaunch`)
-- `bench/tilelang/examples/float_dtype_softmax/kernels.py` (`FloatDTypeSoftmax`)
-- `bench/tilelang/examples/fused_layernorm/kernels.py` (`FusedLayerNorm`)
+Covers all five newly written List 71 Item 10.3a TileLang worked examples (each
+packaged in its own per-source Protocol-1 batch per Owner List 71 Rule 10.6):
+- `tilelang-l71-flat-vector-add-001` (`bench/tilelang/examples/flat_vector_add/kernels.py`)
+- `tilelang-l71-float-dtype-add-001` (`bench/tilelang/examples/float_dtype_add/kernels.py`)
+- `tilelang-l71-adam-update-001` (`bench/tilelang/examples/adam_update/kernels.py`)
+- `tilelang-l71-float-dtype-softmax-001` (`bench/tilelang/examples/float_dtype_softmax/kernels.py`)
+- `tilelang-l71-fused-layernorm-001` (`bench/tilelang/examples/fused_layernorm/kernels.py`)
 
-alongside their unmodified Triton counterparts under `bench/examples/`.
+alongside their unmodified Triton counterparts in `tilelang-examples-l71-triton-001`.
 
 IMPORTANT (Reference Status):
 `torch_reference` and `negative_expected_tensors` are Python/PyTorch
 re-implementations of each kernel's mathematical specification; they are NOT
-mechanically derived from Lean. Committed CPU unit tests in
-`test_tilelang_examples_l71.py` tie them directly to the concrete closed Lean
-output-value witnesses in each example's `Check.lean`.
+mechanically derived from Lean. Committed CPU unit tests in each per-source
+batch tie them directly to the concrete closed Lean output-value witnesses in
+each example's `Check.lean`.
 
 This module performs no top-level `torch`, `triton`, or `tilelang` imports so
 CPU-only unit tests and manifest generators run with stdlib Python 3 alone.
@@ -33,6 +34,7 @@ SCRIPTS = ROOT / "scripts"
 
 TILELANG_PIN = "35850c06875bcc84751417982bf7b4d662bafdbc"
 TRITON_PIN = "3.5.1"
+TRITON_BATCH_ID = "tilelang-examples-l71-triton-001"
 
 LOG2_E = 1.0 / math.log(2.0)
 
@@ -40,6 +42,32 @@ SENTINELS = {
     "fp32": "0x7fc0dead",
     "fp16": "0x7ead",
     "bf16": "0x7fcd",
+}
+
+FAMILY_ORDER = (
+    "flat_vector_add",
+    "float_dtype_add",
+    "adam_update",
+    "float_dtype_softmax",
+    "fused_layernorm",
+)
+
+FAMILY_BATCH_IDS = {
+    "flat_vector_add": "tilelang-l71-flat-vector-add-001",
+    "float_dtype_add": "tilelang-l71-float-dtype-add-001",
+    "adam_update": "tilelang-l71-adam-update-001",
+    "float_dtype_softmax": "tilelang-l71-float-dtype-softmax-001",
+    "fused_layernorm": "tilelang-l71-fused-layernorm-001",
+}
+
+BATCH_ID_TO_FAMILY = {batch_id: family for family, batch_id in FAMILY_BATCH_IDS.items()}
+
+FAMILY_TITLES = {
+    "flat_vector_add": "FlatVectorAdd",
+    "float_dtype_add": "FloatDTypeAdd",
+    "adam_update": "AdamUpdateGridLaunch",
+    "float_dtype_softmax": "FloatDTypeSoftmax",
+    "fused_layernorm": "FusedLayerNorm",
 }
 
 # Exact repository-relative source files and pinned SHA-256 digests verified at launch.
@@ -131,6 +159,7 @@ def _case(
     return {
         "id": case_id,
         "family": family,
+        "tilelang_batch_id": FAMILY_BATCH_IDS[family],
         "op": op,
         "control_kind": control_kind,
         "has_triton_pair": triton_source is not None,
@@ -145,7 +174,7 @@ def _case(
 
 
 # Shared input templates ensuring byte-identical inputs across positive/variant/negative
-# cases and across the paired TileLang and Triton compare batches.
+# cases and across each per-source TileLang batch and `tilelang-examples-l71-triton-001`.
 _FLAT_ADD_NORMAL_IN = [
     _inp("x", "fp32", [256], "normal", 258501),
     _inp("y", "fp32", [256], "normal", 258502),
@@ -218,12 +247,12 @@ _LAYERNORM_STRIDED_IN = [
 ]
 
 # ---------------------------------------------------------------------------
-# List 71 (#2585) cases:
-#   5 families x (2 positive + 2 variant + 1 negative) = 25 total cases
-#   (20 Triton-paired positive/variant cases + 5 TileLang-only negative controls)
+# List 71 (#2585) cases across all 5 per-source TileLang batches:
+#   5 families x (2 positive + 2 variant + 1 negative) = 25 total TileLang cases
+#   (20 Triton-paired positive/variant cases + 5 negative-control cross-front-end pairs)
 # ---------------------------------------------------------------------------
 L71_CASES = (
-    # ---- Family 1: FlatVectorAdd ----
+    # ---- Family 1: FlatVectorAdd (`tilelang-l71-flat-vector-add-001`) ----
     _case(
         "flat_vector_add/flat_vector_add/normal",
         family="flat_vector_add",
@@ -280,7 +309,7 @@ L71_CASES = (
         outputs=[_out("out", "fp32", [256])],
         must_disagree_outputs=("out",),
     ),
-    # ---- Family 2: FloatDTypeAdd ----
+    # ---- Family 2: FloatDTypeAdd (`tilelang-l71-float-dtype-add-001`) ----
     _case(
         "float_dtype_add/float_add/normal",
         family="float_dtype_add",
@@ -339,7 +368,7 @@ L71_CASES = (
         outputs=[_out("out", "fp32", [256])],
         must_disagree_outputs=("out",),
     ),
-    # ---- Family 3: AdamUpdateGridLaunch (Lion update) ----
+    # ---- Family 3: AdamUpdateGridLaunch (`tilelang-l71-adam-update-001`) ----
     _case(
         "adam_update/adam_update/normal",
         family="adam_update",
@@ -396,9 +425,9 @@ L71_CASES = (
         outputs=_ADAM_NORMAL_OUT,
         must_disagree_outputs=("p_out",),
     ),
-    # ---- Family 4: FloatDTypeSoftmax ----
+    # ---- Family 4: FloatDTypeSoftmax (`tilelang-l71-float-dtype-softmax-001`) ----
     _case(
-        "float_dtype_softmax/stable_softmax/normal",
+        "float_dtype_softmax/stable_softmax_fp32/normal",
         family="float_dtype_softmax",
         op="stable_softmax_fp32",
         control_kind="positive",
@@ -409,7 +438,7 @@ L71_CASES = (
         outputs=[_out("out", "fp32", [4, 64])],
     ),
     _case(
-        "float_dtype_softmax/stable_softmax/single_row",
+        "float_dtype_softmax/stable_softmax_fp32/single_row",
         family="float_dtype_softmax",
         op="stable_softmax_fp32",
         control_kind="positive",
@@ -420,7 +449,7 @@ L71_CASES = (
         outputs=[_out("out", "fp32", [1, 32])],
     ),
     _case(
-        "float_dtype_softmax/reciprocal_softmax/normal",
+        "float_dtype_softmax/reciprocal_softmax_fp32/normal",
         family="float_dtype_softmax",
         op="reciprocal_softmax_fp32",
         control_kind="variant",
@@ -431,7 +460,7 @@ L71_CASES = (
         outputs=[_out("out", "fp32", [4, 64])],
     ),
     _case(
-        "float_dtype_softmax/reciprocal_softmax/single_row",
+        "float_dtype_softmax/reciprocal_softmax_fp32/single_row",
         family="float_dtype_softmax",
         op="reciprocal_softmax_fp32",
         control_kind="variant",
@@ -442,7 +471,7 @@ L71_CASES = (
         outputs=[_out("out", "fp32", [1, 32])],
     ),
     _case(
-        "float_dtype_softmax/unnormalized_softmax/normal",
+        "float_dtype_softmax/unnormalized_softmax_fp32/normal",
         family="float_dtype_softmax",
         op="unnormalized_softmax_fp32",
         control_kind="negative",
@@ -453,7 +482,7 @@ L71_CASES = (
         outputs=[_out("out", "fp32", [4, 64])],
         must_disagree_outputs=("out",),
     ),
-    # ---- Family 5: FusedLayerNorm ----
+    # ---- Family 5: FusedLayerNorm (`tilelang-l71-fused-layernorm-001`) ----
     _case(
         "fused_layernorm/two_pass_layernorm/normal",
         family="fused_layernorm",
@@ -516,9 +545,67 @@ CASE_BY_ID = {spec["id"]: spec for spec in L71_CASES}
 if len(CASE_BY_ID) != len(L71_CASES):
     raise AssertionError("duplicate case id in L71_CASES")
 
+CASES_BY_FAMILY = {
+    family: tuple(spec for spec in L71_CASES if spec["family"] == family)
+    for family in FAMILY_ORDER
+}
 PAIRED_CASES = tuple(spec for spec in L71_CASES if spec["has_triton_pair"])
+PAIRED_BY_FAMILY = {
+    family: tuple(spec for spec in PAIRED_CASES if spec["family"] == family)
+    for family in FAMILY_ORDER
+}
 NEGATIVE_CASES = tuple(spec for spec in L71_CASES if spec["control_kind"] == "negative")
 NEGATIVE_CONTROL_KINDS = ("negative",)
+
+# Expected-to-disagree cross-front-end control pairs (one per source family):
+# each pairs a mutated TileLang negative-control case against the positive Triton
+# counterpart on byte-identical input SHA-256 digests.
+NEGATIVE_XFE_PAIRS = (
+    {
+        "id": "flat_vector_add/flat_vector_sub_vs_flat_vector_add/normal",
+        "family": "flat_vector_add",
+        "tilelang_batch_id": FAMILY_BATCH_IDS["flat_vector_add"],
+        "tilelang_case_id": "flat_vector_add/flat_vector_sub/normal",
+        "triton_case_id": "flat_vector_add/flat_vector_add/normal",
+        "must_disagree_outputs": ("out",),
+    },
+    {
+        "id": "float_dtype_add/float_sub_vs_float_add/normal",
+        "family": "float_dtype_add",
+        "tilelang_batch_id": FAMILY_BATCH_IDS["float_dtype_add"],
+        "tilelang_case_id": "float_dtype_add/float_sub/normal",
+        "triton_case_id": "float_dtype_add/float_add/normal",
+        "must_disagree_outputs": ("out",),
+    },
+    {
+        "id": "adam_update/adam_update_wrong_sign_vs_adam_update/normal",
+        "family": "adam_update",
+        "tilelang_batch_id": FAMILY_BATCH_IDS["adam_update"],
+        "tilelang_case_id": "adam_update/adam_update_wrong_sign/normal",
+        "triton_case_id": "adam_update/adam_update/normal",
+        "must_disagree_outputs": ("p_out",),
+    },
+    {
+        "id": "float_dtype_softmax/unnormalized_vs_stable_softmax_fp32/normal",
+        "family": "float_dtype_softmax",
+        "tilelang_batch_id": FAMILY_BATCH_IDS["float_dtype_softmax"],
+        "tilelang_case_id": "float_dtype_softmax/unnormalized_softmax_fp32/normal",
+        "triton_case_id": "float_dtype_softmax/stable_softmax_fp32/normal",
+        "must_disagree_outputs": ("out",),
+    },
+    {
+        "id": "fused_layernorm/layernorm_no_beta_vs_two_pass_layernorm/normal",
+        "family": "fused_layernorm",
+        "tilelang_batch_id": FAMILY_BATCH_IDS["fused_layernorm"],
+        "tilelang_case_id": "fused_layernorm/layernorm_no_beta/normal",
+        "triton_case_id": "fused_layernorm/two_pass_layernorm/normal",
+        "must_disagree_outputs": ("out",),
+    },
+)
+
+NEGATIVE_XFE_BY_FAMILY = {
+    pair["family"]: pair for pair in NEGATIVE_XFE_PAIRS
+}
 
 
 def materialize_inputs(inputs_spec: list[dict], sha_cache: dict | None = None) -> list[dict]:
