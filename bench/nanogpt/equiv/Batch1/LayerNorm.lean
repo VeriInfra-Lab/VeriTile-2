@@ -16,19 +16,19 @@ and backward affine `dw`/`db` with/without bias):
    Single-row CTA (`row = s.pids 0 < m`, `0 < n < 2^31`, `n ≤ block`, `m ≤ 2^31`):
    - Triton side executes the landed `(Source._forward "x" "w" "b" "y" "mean" "rstd" n block hasBias).eraseDType.toAlgKernel`
      and projects the row outputs (`"y"[row*n..row*n+n)`, `"mean"[row]`, `"rstd"[row]`).
-   - TileLang side executes `p : Program` directly through the landed AST-driven
-     `LayerNorm.Tile.execTileLangCta` (signed A5.2 `T.copy`, signed A5.5 `T.reduce_sum`,
-     A3.4-f `Expr.step`, and `T.Parallel` loops; zero tag dispatch).
+   - The TileLang wrapper `LayerNorm.Tile.execTileLangCta` calls `Program.execCta` with
+     `Ops.supportConservative`. Copies use A5.2, reductions use A5.5 via `Ops.libraryAt`,
+     and scalar statements in `T.Parallel` use A3.4-f `Expr.step`.
 2. **BackwardX (`layernorm_backwardX_crossFrontend_equiv`):**
    Single-row CTA (`row = s.pids 0 < m`, `0 < n < 2^31`, `n ≤ block`, `m ≤ 2^31`) with
    saved forward statistics (`"mean"[row] = mean (x row)`, `"rstd"[row] = invStd (x row)`):
    - Triton side executes `(Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" n block).eraseDType.toAlgKernel`.
-   - TileLang side executes `p : Program` directly via `LayerNorm.Tile.execTileLangCta`.
+   - The TileLang wrapper `LayerNorm.Tile.execTileLangCta` calls the shared `Program.execCta`.
 3. **BackwardAffine (`layernorm_backwardAffine_crossFrontend_equiv`, both `hasBias = Bool.false` and `Bool.true`):**
    Single-column CTA (`col = s.pids 0 < n`, `0 < m < 2^31`, `m ≤ chunks * tile`, `n ≤ 2^31`)
    with saved forward statistics for all rows `r : Fin m`:
    - Triton side executes `(Source._backward_affine "dy" "x" "mean" "rstd" "dwOut" "dbOut" m n tile chunks hasBias).eraseDType.toAlgKernel`.
-   - TileLang side executes `p : Program` directly via `LayerNorm.Tile.execTileLangCta`.
+   - The TileLang wrapper `LayerNorm.Tile.execTileLangCta` calls the shared `Program.execCta`.
 4. **Discriminating universal (`∀ P₂`) negative controls:**
    - `neg_layernorm_forward_nobias_vs_bias_not_crossFrontend`: running landed
      `LayerNorm.Tile.forwardKernel m n Bool.false` (bias omitted) against biased Triton
@@ -215,7 +215,7 @@ private theorem execTileLangCta_congr (R : RoundingModel) (p q : Program) (cta :
     unfold Program.kernelContext Alloc.parts; rw [hd]
   have hal : p.allocations = q.allocations := by
     unfold Program.allocations Alloc.parts; rw [hd, hm]
-  unfold LayerNorm.Tile.execTileLangCta
+  unfold LayerNorm.Tile.execTileLangCta Program.execCta Exec.prepare
   rw [hm, ha, hd, hkc, hal]
 
 /-- Helper: compute row mean and invStd in `AlgKernel` registers `"__mu"` and `"__rstd"` for
