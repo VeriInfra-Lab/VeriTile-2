@@ -553,7 +553,7 @@ KernelMap still marks the FA-1 stack "proven (E)", and since #816 it adds that t
 
 | Kernel | Source | Result | Connected | Findings | Evidence | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| Tiled GEMM, Triton and TileLang | [Triton and TileLang quotations](../bench/equiv/cross_frontend_gemm_softmax/Kernels.lean) and [Python references](../bench/equiv/cross_frontend_gemm_softmax/kernels.py) | `event level only` | project kernel | none | [`gemm_execCta`](../bench/equiv/cross_frontend_gemm_softmax/GemmShared.lean) relates the shared TileLang executor to the scheduled executor on one rank-0 CTA. They agree outside shared scratch and its output cells equal `gemmSpecCell`. | [V3.6](../bench/equiv/cross_frontend_gemm_softmax/README.md) is separate from nanoGPT Linear. Requires a nonempty rank set, exact tiles and int32 bounds on dimensions plus block sizes and on stages. No shared-executor grid theorem. |
+| Tiled GEMM, Triton and TileLang | [Triton and TileLang quotations](../bench/equiv/cross_frontend_gemm_softmax/Kernels.lean) and [Python references](../bench/equiv/cross_frontend_gemm_softmax/kernels.py) | `event level only` | project kernel | none | [`gemm_execCta`](../bench/equiv/cross_frontend_gemm_softmax/GemmShared.lean) relates the shared TileLang executor to the scheduled executor on one rank-0 CTA. They agree outside shared scratch and its output cells equal `gemmSpecCell`. | [V3.6](../bench/equiv/cross_frontend_gemm_softmax/README.md) is separate from nanoGPT Linear. Requires a nonempty rank set, exact tiles and int32 bounds on dimensions plus block sizes and on stages. No shared-executor grid theorem. UNSIGNED. |
 
 ## 5. Atomic grid rows of #790
 
