@@ -31,10 +31,12 @@ Fully symbolic S4 contract (parametric in `numRanks`, `numTokens`, and arbitrary
    (`DC:51–69`), and synchronizes via repaired `T.barrier_blocks` (`DC:39` with exit mode
    `.atomic .sys .acquire`). Proves `repairedK27_correct` (`SoundLaunch`, `DRF`, `¬ Fault`,
    `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` against `AfterNotifyCombineState`
-   and `AfterNotifyCombine`, plus `repairedK27_cross_rank_hb`). Note that
-   `repairedBarrierBlocksLower` in `NotifyRepairContract.lean` is defined as a standalone
-   lowering theorem, while `repairedK27Launch` emits hand-written bump and wait events
-   directly rather than invoking `repairedBarrierBlocksLower`.
+   and `AfterNotifyCombine`, plus `repairedK27_cross_rank_hb`). For every `0 < numRanks`,
+   `repairedK27_barrier_matches_lower` proves that `repairedBarrierBlocksLower` in
+   `NotifyRepairContract.lean` returns the exact `.bump`/`.wait` event pair emitted by
+   `repairedK27Launch` at `DC:39` (the patch's per-thread acquire load and following
+   `T.sync_threads()` are folded into one CTA-level acquire wait at A5(a) granularity; this
+   folding is not proved and is part of the `#2610` source-link gap).
 4. **Combined K25/K26 → Repaired K27 discharge (`k25_then_repairedK27_discharges_afterNotify`
    and `k25_then_repairedK27_parametricCombine_correct`):** composes `k25SendHeadLaunch`
    (which explicitly stores `pos R s d t` on routed tokens and `-1` on unrouted tokens) with
@@ -3063,5 +3065,24 @@ theorem k25_then_repairedK27_parametricCombine_correct
   have hnotify : Parametric.AfterNotify R st0 :=
     afterNotifyCombine_to_parametric R f₂.mem st0 hview hhead htail hsh
   exact Parametric.parametricCombine_correct R cap hcap off back st0 hnotify layout start
+
+/-- Exact link between `repairedBarrierBlocksLower` and K27 barrier (`DC:39`, epoch 1):
+for any `0 < numRanks` and `r : Fin numRanks`, `repairedBarrierBlocksLower` returns the exact
+`.bump` and `.wait` events emitted by `repairedK27Launch` at `.barrierArrive` and `.barrierWait`. -/
+theorem repairedK27_barrier_matches_lower (numRanks numTokens : Nat) (hpos : 0 < numRanks)
+    (withPeerProbe : Bool) (r : Fin numRanks) (w : Addr) :
+    ∃ (b : Event) (wt : Event),
+      repairedBarrierBlocksLower
+        { issuer := notifyAgent r, cells := [], src := [], dst := [], word := w,
+          key := 0, epoch := 1, count := numRanks } =
+        some (.barrier b wt Bool.false) ∧
+      k27Next numRanks numTokens repairedK27Variant withPeerProbe r .barrierArrive =
+        .emitGroup ⟨notifyAgent r, b, .noValue⟩ [] (fun _ => .barrierWait) ∧
+      k27Next numRanks numTokens repairedK27Variant withPeerProbe r .barrierWait =
+        .emitGroup ⟨notifyAgent r, wt, .noValue⟩ [] (fun _ => if withPeerProbe then .peerProbe else .done) :=
+  ⟨.bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩,
+   .wait notifyBarrierCounter .ge (1 * numRanks) (.atomic .sys .acquire),
+   by simp [repairedBarrierBlocksLower, notifyBarrierCounter, hpos],
+   rfl, rfl⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1Combine.NotifyCombineContract

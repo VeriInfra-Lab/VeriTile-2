@@ -290,10 +290,11 @@ transfer sites) runs all 7 concurrent warp-group agents across both ranks, reusi
      `Completes`, `ImplementsAll` against `AfterNotifyCombineState` (zeroing `channel_head_idx`
      and `channel_tail_idx` and computing `send_head = k27SendHead R`), and cross-rank `HB`
      visibility (`repairedK27_cross_rank_hb`).
-   - Note that `repairedBarrierBlocksLower` in `NotifyRepairContract.lean` is defined as a
-     standalone lowering theorem, while the S4 launches (`repairedK23Launch`, `repairedK24Launch`,
-     `repairedK27Launch`) emit hand-written bump and wait events directly rather than invoking
-     `repairedBarrierBlocksLower`.
+   - For every `0 < numRanks`, `repairedK27_barrier_matches_lower` (`DC:39`, epoch 1) —
+     alongside `repairedK23_barrier1_matches_lower`, `repairedK23_barrier2_matches_lower`, and
+     `repairedK24_barrier_matches_lower` in `NotifyRepairContract.lean` — proves that
+     `repairedBarrierBlocksLower` returns the exact `.bump`/`.wait` event pair emitted by
+     `repairedK27Launch` (`repairedK23Launch`, `repairedK24Launch`).
 3. **Combined K25/K26 → repaired K27 unconditional discharge (`#2599`):**
    - `k25_then_repairedK27_discharges_afterNotify` and
      `k25_then_repairedK27_completes_to_afterNotify` compose any complete run of
@@ -336,7 +337,11 @@ transfer sites) runs all 7 concurrent warp-group agents across both ranks, reusi
     a `.plain` load (W1).
   - `T.barrier_blocks` (`DC:39`) exit acquire is modeled as a rendezvous `.wait` with mode
     `.atomic .sys .acquire` on `notifyBarrierCounter` (counter id `2`), paired with entry arrival
-    `.atomic .sys .release`.
+    `.atomic .sys .release`. The per-thread acquire load
+    (`T.ld(barrier_signal[tx], barrier_acq, sem="acquire", scope="sys")`) and following
+    `T.sync_threads()` in `notify-combine-barrier-acquire.patch` are folded into one CTA-level
+    acquire wait (A5(a) granularity); this folding is not proved and is part of the `#2610`
+    source-link gap.
   - Channel `head`/`tail` cells hold exact `Nat` values; `send_head` cells hold exact `Int`
     values (`MemCell.of .int`); the backward scan sentinel is fixed to `k27Sentinel := 2 ^ 25`
     (`DC:51`).

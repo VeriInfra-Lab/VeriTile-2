@@ -20,10 +20,12 @@ and arbitrary routing `R : MoERouting numRanks numTokens`) for:
 1. **Repaired `T.barrier_blocks` exit acquire (`E-TS19` repair, `notify-barrier-acquire.patch`):**
    upgrades the `.plain` exit wait of `Rows.TileScale.«barrier_blocks»` (`DD:70, 99, 208`) to
    `.atomic .sys .acquire`, establishing cross-rank `SyncEdge` and `RoundEdge` (contrasted
-   directly with unrepaired `.plain` exit having neither). Note that `repairedBarrierBlocksLower`
-   is defined as a standalone lowering theorem, while the S4 launches (`repairedK23Launch`,
-   `repairedK24Launch`, and `repairedK27Launch` in `NotifyCombineContract.lean`) emit hand-written
-   bump and wait events directly rather than invoking `repairedBarrierBlocksLower`.
+   directly with unrepaired `.plain` exit having neither). For every `0 < numRanks`,
+   `repairedK23_barrier1_matches_lower`, `repairedK23_barrier2_matches_lower`,
+   `repairedK24_barrier_matches_lower`, and (in `NotifyCombineContract.lean`)
+   `repairedK27_barrier_matches_lower` prove that `repairedBarrierBlocksLower` returns the exact
+   `.bump`/`.wait` event pair emitted by `repairedK23Launch`, `repairedK24Launch`, and
+   `repairedK27Launch` at each repaired barrier site (`DD:70, 99, 208`, `DC:39`).
 2. **Repaired K23 (`notify_dispatch_main`, `DD:37–120`):** exchanges per-rank counts,
    synchronizes via repaired `T.barrier_blocks` (`DD:70`), computes inclusive prefix sums
    `rank_prefix_matrix[s, d] = endOffset R s d`, zeroes all four channel control words
@@ -66,6 +68,10 @@ and arbitrary routing `R : MoERouting numRanks numTokens`) for:
 - **Barrier counter abstraction:** `T.barrier_blocks` is modeled on rendezvous counter
   `.rendezvous 2` (`4 * 0 + 2`) with cumulative thresholds `1 * numRanks` and
   `2 * numRanks`; `T.sync_blocks` (`DD:61, 201`) carries no ordering and is not relied on.
+  The per-thread acquire load (`T.ld(barrier_signal[tx], barrier_acq, sem="acquire", scope="sys")`)
+  and following `T.sync_threads()` in `notify-barrier-acquire.patch` are folded into one
+  CTA-level acquire wait (A5(a) granularity); this folding is not proved and is part of the
+  `#2610` source-link gap.
 - **Unbounded integer/natural cell carriers:** `Nat` cells hold counts, prefix offsets,
   and zeroed channel control words; `Int` cells hold `send_head` entries; per-expert
   counts are summarized into `MoERouting` (`routingOfTopK`).
@@ -6686,5 +6692,62 @@ theorem repairedK23_repairedK24_parametric_premises_satisfiable :
         simpa [σ_dirty, Parametric.recvTopkWeightAddr] using this)).2 sched24 f24 run24 hcomp24
   exact ⟨P, σ₀, sched23, f23, run23, hcomp23, hAfter23,
     σ_dirty, sched24, f24, by simp [σ_dirty, Parametric.tailAddr], run24, hcomp24, hAfter24⟩
+
+/-- Exact link between `repairedBarrierBlocksLower` and K23 barrier 1 (`DD:70`, epoch 1):
+for any `0 < numRanks` and `r : Fin numRanks`, `repairedBarrierBlocksLower` returns the exact
+`.bump` and `.wait` events emitted by `repairedK23Launch` at `.barrier1Arrive` and `.barrier1Wait`. -/
+theorem repairedK23_barrier1_matches_lower (numRanks numTokens : Nat) (hpos : 0 < numRanks)
+    (R : MoERouting numRanks numTokens) (r : Fin numRanks) (w : Addr) :
+    ∃ (b : Event) (wt : Event),
+      repairedBarrierBlocksLower
+        { issuer := notifyAgent r, cells := [], src := [], dst := [], word := w,
+          key := 0, epoch := 1, count := numRanks } =
+        some (.barrier b wt Bool.false) ∧
+      k23Next numRanks numTokens R repairedNotifyVariant r .barrier1Arrive =
+        .emitGroup ⟨notifyAgent r, b, .noValue⟩ [] (fun _ => .barrier1Wait) ∧
+      k23Next numRanks numTokens R repairedNotifyVariant r .barrier1Wait =
+        .emitGroup ⟨notifyAgent r, wt, .noValue⟩ [] (fun _ => .readPrefix 0 0) :=
+  ⟨.bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩,
+   .wait notifyBarrierCounter .ge (1 * numRanks) (.atomic .sys .acquire),
+   by simp [repairedBarrierBlocksLower, notifyBarrierCounter, hpos],
+   rfl, rfl⟩
+
+/-- Exact link between `repairedBarrierBlocksLower` and K23 barrier 2 (`DD:99`, epoch 2):
+for any `0 < numRanks` and `r : Fin numRanks`, `repairedBarrierBlocksLower` returns the exact
+`.bump` and `.wait` events emitted by `repairedK23Launch` at `.barrier2Arrive` and `.barrier2Wait`. -/
+theorem repairedK23_barrier2_matches_lower (numRanks numTokens : Nat) (hpos : 0 < numRanks)
+    (R : MoERouting numRanks numTokens) (r : Fin numRanks) (w : Addr) :
+    ∃ (b : Event) (wt : Event),
+      repairedBarrierBlocksLower
+        { issuer := notifyAgent r, cells := [], src := [], dst := [], word := w,
+          key := 0, epoch := 2, count := numRanks } =
+        some (.barrier b wt Bool.false) ∧
+      k23Next numRanks numTokens R repairedNotifyVariant r .barrier2Arrive =
+        .emitGroup ⟨notifyAgent r, b, .noValue⟩ [] (fun _ => .barrier2Wait) ∧
+      k23Next numRanks numTokens R repairedNotifyVariant r .barrier2Wait =
+        .emitGroup ⟨notifyAgent r, wt, .noValue⟩ [] (fun _ => .done) :=
+  ⟨.bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩,
+   .wait notifyBarrierCounter .ge (2 * numRanks) (.atomic .sys .acquire),
+   by simp [repairedBarrierBlocksLower, notifyBarrierCounter, hpos],
+   rfl, rfl⟩
+
+/-- Exact link between `repairedBarrierBlocksLower` and K24 barrier (`DD:208`, epoch 1):
+for any `0 < numRanks` and `r : Fin numRanks`, `repairedBarrierBlocksLower` returns the exact
+`.bump` and `.wait` events emitted by `repairedK24Launch` at `.barrierArrive` and `.barrierWait`. -/
+theorem repairedK24_barrier_matches_lower (numRanks : Nat) (hpos : 0 < numRanks)
+    (withPeerProbe : Bool) (r : Fin numRanks) (w : Addr) :
+    ∃ (b : Event) (wt : Event),
+      repairedBarrierBlocksLower
+        { issuer := notifyAgent r, cells := [], src := [], dst := [], word := w,
+          key := 0, epoch := 1, count := numRanks } =
+        some (.barrier b wt Bool.false) ∧
+      k24Next numRanks repairedNotifyVariant withPeerProbe r .barrierArrive =
+        .emitGroup ⟨notifyAgent r, b, .noValue⟩ [] (fun _ => .barrierWait) ∧
+      k24Next numRanks repairedNotifyVariant withPeerProbe r .barrierWait =
+        .emitGroup ⟨notifyAgent r, wt, .noValue⟩ [] (fun _ => if withPeerProbe then .peerProbe else .done) :=
+  ⟨.bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩,
+   .wait notifyBarrierCounter .ge (1 * numRanks) (.atomic .sys .acquire),
+   by simp [repairedBarrierBlocksLower, notifyBarrierCounter, hpos],
+   rfl, rfl⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract

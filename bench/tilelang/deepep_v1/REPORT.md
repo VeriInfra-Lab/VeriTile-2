@@ -277,10 +277,12 @@ repaired `T.barrier_blocks` exit acquire (`E-TS19` repair) on K23 and K24, plus 
    - `repaired_barrier_blocks_syncEdge` proves a positive cross-rank `SyncEdge` (contrasted with
      unrepaired `.plain` exit having no `RoundEdge` in `unrepaired_barrier_blocks_no_roundEdge`
      and `unrepaired_vs_repaired_barrier_blocks`).
-   - Note that `repairedBarrierBlocksLower` is defined as a standalone lowering theorem, while
-     the S4 launches (`repairedK23Launch`, `repairedK24Launch`, and `repairedK27Launch` in
-     `NotifyCombineContract.lean`) emit hand-written bump and wait events directly rather than
-     invoking `repairedBarrierBlocksLower`.
+   - For every `0 < numRanks`, `repairedK23_barrier1_matches_lower` (`DD:70`, epoch 1),
+     `repairedK23_barrier2_matches_lower` (`DD:99`, epoch 2), `repairedK24_barrier_matches_lower`
+     (`DD:208`, epoch 1), and `repairedK27_barrier_matches_lower` (`DC:39`, epoch 1 in
+     `NotifyCombineContract.lean`) prove that `repairedBarrierBlocksLower` returns the exact
+     `.bump`/`.wait` event pair emitted by `repairedK23Launch`, `repairedK24Launch`, and
+     `repairedK27Launch` at each repaired barrier site.
 2. **Repaired K23 (`notify_dispatch_main`, `DD:37–120`):**
    - `repairedK23_correct` bundles unconditional `SoundLaunch`, `DRF`, `¬ Fault`,
      `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` against `AfterNotifyDispatchState`
@@ -335,7 +337,11 @@ repaired `T.barrier_blocks` exit acquire (`E-TS19` repair) on K23 and K24, plus 
     `sendHeadGroup s d` (`gridRank := 1`, pid `[0]`), with singleton event groups (`t = []`).
   - `T.barrier_blocks` exit acquire is modeled directly as a rendezvous `.wait` with mode
     `.atomic .sys .acquire` on `notifyBarrierCounter` (counter id `2`), paired with entry arrival
-    `.atomic .sys .release` (`RoundEdge` under `SoundLaunch.no_lag`).
+    `.atomic .sys .release` (`RoundEdge` under `SoundLaunch.no_lag`). The per-thread acquire load
+    (`T.ld(barrier_signal[tx], barrier_acq, sem="acquire", scope="sys")`) and following
+    `T.sync_threads()` in `notify-barrier-acquire.patch` are folded into one CTA-level acquire
+    wait (A5(a) granularity); this folding is not proved and is part of the `#2610` source-link
+    gap.
   - Channel offsets and `rank_prefix_matrix` cells hold exact `Nat` values; `send_head` cells
     hold exact `Int` values (`MemCell.of .int`).
   - Intra-CTA thread coordination (`T.sync_blocks`, warp-level prefix scan) is abstracted into

@@ -197,6 +197,7 @@ theorem client_deepep_v1_combine_summary :
 #axiomsClean k27SendHead_eq_parametric
 #axiomsClean afterNotifyCombine_to_parametric
 #axiomsClean k25_then_repairedK27_parametricCombine_correct
+#axiomsClean repairedK27_barrier_matches_lower
 
 /-! ## Trust-Assumption Checks (`#guard_msgs in #print_trust_assumptions`, all `none`) -/
 
@@ -561,5 +562,9 @@ theorem client_deepep_v1_combine_summary :
 /-- info: Trust assumptions used by k25_then_repairedK27_parametricCombine_correct:
   none -/
 #guard_msgs in #print_trust_assumptions k25_then_repairedK27_parametricCombine_correct
+
+/-- info: Trust assumptions used by repairedK27_barrier_matches_lower:
+  none -/
+#guard_msgs in #print_trust_assumptions repairedK27_barrier_matches_lower
 
 end VeriTile.Bench.TileScaleDeepEPV1Combine.Client

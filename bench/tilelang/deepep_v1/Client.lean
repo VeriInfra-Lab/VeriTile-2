@@ -176,6 +176,9 @@ open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract
 #axiomsClean k25_then_repairedK24_discharges_parametricCachedDispatch
 #axiomsClean k25_then_repairedK24_parametricCachedDispatch_correct
 #axiomsClean repairedK23_repairedK24_parametric_premises_satisfiable
+#axiomsClean repairedK23_barrier1_matches_lower
+#axiomsClean repairedK23_barrier2_matches_lower
+#axiomsClean repairedK24_barrier_matches_lower
 
 /--
 info: Trust assumptions used by notify_sync_blocks_lower:
@@ -688,6 +691,24 @@ info: Trust assumptions used by repairedK23_repairedK24_parametric_premises_sati
   none
 -/
 #guard_msgs in #print_trust_assumptions repairedK23_repairedK24_parametric_premises_satisfiable
+
+/--
+info: Trust assumptions used by repairedK23_barrier1_matches_lower:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_barrier1_matches_lower
+
+/--
+info: Trust assumptions used by repairedK23_barrier2_matches_lower:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_barrier2_matches_lower
+
+/--
+info: Trust assumptions used by repairedK24_barrier_matches_lower:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_barrier_matches_lower
 
 /--
 info: Trust assumptions used by DispatchParams.rows_assigns:
