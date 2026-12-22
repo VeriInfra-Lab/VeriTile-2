@@ -43,16 +43,16 @@ theorem invoke_ok {ctx : Exec.Context} {f : Frame} {op : Name} {args : List Argu
 
 theorem copy_ok (ctx : Exec.Context) (mode : ctx.mode = .tileLang) (f : Frame)
     (x y : Value) (src dst : Region) (out : DistState)
-    (hx : copyOperand f.names (some x) = .ok src)
-    (hy : copyOperand f.names (some y) = .ok dst)
+    (hx : copySide .tileLang f.names (some x) (some y) = .ok src)
+    (hy : copySide .tileLang f.names (some y) (some x) = .ok dst)
     (run : (copyContract ctx.rounding (.cta ctx.cta) src dst).run f.memory = some out) :
     Exec.execStmt ctx f (.invoke `T.copy [.pos x, .pos y]) = .ok {f with memory := out} := by
   refine invoke_ok _ ?_ run
   unfold Exec.contractFor
   rw [mode]
   change (do
-    let a ← copyOperand f.names (some x)
-    let b ← copyOperand f.names (some y)
+    let a ← copySide .tileLang f.names (some x) (some y)
+    let b ← copySide .tileLang f.names (some y) (some x)
     pure (copyContract ctx.rounding (.cta ctx.cta) a b)) = _
   rw [hx, hy]
   rfl
@@ -184,8 +184,8 @@ theorem gemm_iteration (R : RoundingModel) (cfg : GemmTileConfig)
     (a b : Value) (args : List Argument) (out : DistState)
     (mode : ctx.mode = .tileLang) (round : ctx.rounding = R) (cta : ctx.cta = cfg.cta)
     (names : List (Name × Scalar)) (eq : names = (var, .integer i) :: f.names)
-    (ha : copyOperand names (some a) = .ok (cfg.tileA i))
-    (hb : copyOperand names (some b) = .ok (cfg.tileB i))
+    (ha : copySide .tileLang names (some a) (some (.ident `A_shared)) = .ok (cfg.tileA i))
+    (hb : copySide .tileLang names (some b) (some (.ident `B_shared)) = .ok (cfg.tileB i))
     (da : copyOperand names (some (.ident `A_shared)) = .ok (cfg.namedA aName))
     (db : copyOperand names (some (.ident `B_shared)) = .ok (cfg.namedB bName))
     (hg : ∀ σ, Exec.contractFor ctx {f with names, memory := σ, fixed := var :: f.fixed}
@@ -223,7 +223,7 @@ theorem gemm_tail (ctx : Exec.Context) (cfg : GemmTileConfig) (f : Frame)
       Exec.iteration (fun x => Exec.execStmts ctx x code) {f with memory := σ} [(var,.integer i)] =
         .ok {f with memory := σ'})
     (src : copyOperand f.names (some (.ident `C_local)) = .ok cfg.accumC)
-    (dst : copyOperand f.names (some dest) = .ok cfg.tileC)
+    (dst : copySide .tileLang f.names (some dest) (some (.ident `C_local)) = .ok cfg.tileC)
     (out : DistState)
     (run : sourceKernel cfg ctx.rounding g f.memory = some out) :
     Exec.execStmts ctx f
