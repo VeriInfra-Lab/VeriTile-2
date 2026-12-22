@@ -321,20 +321,33 @@ bindings or evidence fail the mandatory extraction gate, even for a port with
 an existing translation marker.
 
 
-### Merge-lane fingerprint scheduling (#969)
+### Full-gate scheduling (#969, #2526)
 
-The default full gate still runs the complete signed fingerprint and witness
-checks, including on main. The parallel section first builds all signed root
-modules and interpreter executables and creates a separate comparator snapshot;
-the fingerprint check, replays, interpreter regressions, and read-only Python/FP
-suites may then overlap (bounded by `VERITILE_GATE_JOBS`; 1 is serial). The
-default of four slots (#1456; five before) dispatches the fingerprint, the
-first replay, the interpreter regressions and the FP suite in the first wave;
-the plain Python suites start as soon as one of them ends. For several
-simultaneous memory-constrained merge lanes, use `VERITILE_GATE_JOBS=3`; it
-reduces overlap but preserves the same verdicts.
-Commands are reported in the same order in both modes. The source-mutating
-negative fork-target probes run exclusively after that section.
+The full gate runs the complete signed fingerprint and witness checks by
+default. It first builds the signed roots and interpreter executables and
+prepares a separate comparator snapshot. The first four jobs in the bounded
+pool are the fingerprint check, the D2 elaboration check, the witness build
+and the fork probes. Replays, interpreter regressions and Python suites
+follow as slots open. The gate reports commands in manifest order.
+
+The fingerprint and D2 checks use the prepared checkout. The witness build
+and fork probes each get a private checkout of HEAD under the gate's
+temporary replay directory (`witnesses/` and `fork-tests/`). Each links
+`.lake/packages` to the lane's prepared packages and copies `.lake/build`
+with its cached traces. Budget for two project builds in addition to the
+comparator snapshot. The gate checks each private tree for leftover changes
+before removing it. If preparation fails, the gate reports the failure and
+runs the remaining checks at their original positions.
+
+- `--parallel-fixed` selects the default explicitly. `VERITILE_GATE_JOBS`
+  sets the pool size (default 4). Each of the four jobs gets the per-reader
+  Lean thread share. Use 3 slots to reduce overlap on a busy host.
+- `--serial-fixed` restores the previous schedule without the two extra
+  copies. The fingerprint can still overlap replays, interpreter regressions
+  and Python suites. The witness and fork checks wait for that group and
+  run in the lane. D2 elaboration runs in class B.
+- `VERITILE_GATE_JOBS=1` runs all commands serially. Neither scheduling flag
+  changes this mode or `--no-lean`.
 
 ### Read-only pools (#1456)
 
@@ -344,8 +357,8 @@ write no source, runs first, before `check-core-examples.sh`; class B, the Lean
 readers (`lake env lean`, or Python that runs it) that build nothing, runs
 after the last `lake build`, when every `.olean` is final, and before the
 compiled audit. Each class-B job gets `LEAN_NUM_THREADS` (else the CPUs the
-gate may use) divided by the job count. Builds and the source-writing probes
-stay serial. Consecutive serial `lake build` commands run as one Lake call of at
+gate may use) divided by the job count. The D2 reader moves to the first
+parallel group by default. Consecutive serial `lake build` commands run as one Lake call of at
 most `VERITILE_GATE_BUILD_BATCH` targets (default 16; 1 runs each command
 alone); any other command ends such a call. If the call fails, or its log fails
 the per-log `check_test_sorry.py` scan, each of its commands reruns alone, so
