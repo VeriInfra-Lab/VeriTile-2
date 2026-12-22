@@ -1,5 +1,6 @@
 import VeriTile.Dist
 import VeriTile.TileLang
+import VeriTile.TileLang.Exec.Footprint
 import VeriTile.TileLang.Exec.Gemm
 import VeriTile.Dist.Frontend.RegionHandoff
 import VeriTile.Dist.Frontend.SignalExecution
