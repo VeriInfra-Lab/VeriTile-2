@@ -14,7 +14,7 @@ structure Context where
   allocs : List Allocation
   cta : Cta
 
-/-- A concrete tensor declaration in the same six dtypes as the scalar evaluator. -/
+/-- A concrete tensor declaration including uint32 word storage for the Scale cursor. -/
 def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
   let ns ← match shape with
     | .list xs | .tuple xs => xs.mapM fun
@@ -22,6 +22,7 @@ def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
         | _ => throw "shape needs specialization"
     | _ => throw "expected a tensor shape"
   let (dtype, int64) ← match ty with
+    | .ident `T.uint32 | .string "uint32" => pure (TileDType.nat, false)
     | .ident `T.int32 => pure (TileDType.int, false)
     | .ident `T.int64 => pure (.int, true)
     | .ident `T.bool => pure (.bool, false)

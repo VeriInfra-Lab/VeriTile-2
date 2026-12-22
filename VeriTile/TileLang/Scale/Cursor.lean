@@ -10,18 +10,70 @@ The caller supplies the current memory on every visit. -/
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
 
-/-- Only the lexical part of a frame crosses a communication site. -/
+/-- An indexed RMW result. The local write runs at the start of the next
+segment, once Fire has provided the old word. `.nat` stores its unsigned bits. -/
+structure LocalWord where
+  dst : Addr
+  value : BitVec 32
+
+namespace LocalWord
+
+def cell (x : LocalWord) : VeriTile.Triton.MemCell := .of .nat x.value.toNat
+
+private def store (x : LocalWord) : Fx where
+  run f := .ok { f with memory := f.memory.putCell x.dst x.cell }
+  reads _ := ∅
+  writes _ := {x.dst}
+
+open private within_putCell sameLocal_applyWrite applyWrite_agree from VeriTile.TileLang.Exec.Footprint in
+private theorem store_sound {ctx : Worker} (x : LocalWord) (hv : ViewName.Visible ctx.agent x.dst) :
+    x.store.Sound ctx where
+  keeps _ _ hs h := by cases h; exact hs
+  frame f _ h p hp := by cases h; exact DistState.cell_putCell_ne _ hp _
+  within _ _ _ h := by cases h; exact within_putCell hv _
+  determine f σ _ hl := by
+    refine ⟨rfl, rfl, fun g h => ?_⟩
+    cases h
+    exact ⟨σ.putCell x.dst x.cell, rfl, applyWrite_agree (some (x.dst, x.cell)) _ _,
+      sameLocal_applyWrite hl (some (x.dst, x.cell))⟩
+
+def writeback (ctx : Worker) (pending : Option LocalWord) : Fx :=
+  match pending with
+  | none => Fx.ok
+  | some x => match ctx.thread with
+    | some (_, t) => if x.dst.space = .local ctx.cta t then x.store
+        else Fx.fail "foreign atomic result cell"
+    | none => Fx.fail "atomic result needs a thread"
+
+theorem writeback_sound (ctx : Worker) (pending : Option LocalWord) :
+    (writeback ctx pending).Sound ctx := by
+  unfold writeback
+  split
+  · exact Fx.ok_sound _
+  split
+  · split
+    · apply store_sound
+      rw [ViewName.visible_iff_accessible]
+      simp_all [Accessible, Worker.agent]
+    · exact Fx.fail_sound _ _
+  · exact Fx.fail_sound _ _
+
+end LocalWord
+
+/-- Lexical state and an optional returned word cross a communication site.
+No pre-event memory snapshot is retained. -/
 structure Cursor where
   names : List (Name × Expr.Scalar)
   fixed : List Name
   floats : Option Expr.Floats
   todo : List Statement
   signals : List Name := []
+  pending : Option LocalWord := none
 
 namespace Cursor
 
 def start (f : Expr.Frame) (code : List Statement) (signals : List Name := []) : Cursor :=
-  ⟨f.names, f.fixed, f.floats, code, signals⟩
+  ⟨f.names, f.fixed, f.floats, code, signals, none⟩
 
 def frame (p : Cursor) (σ : DistState) : Expr.Frame :=
   ⟨σ, p.names, p.fixed, p.floats⟩
@@ -30,7 +82,7 @@ def frame (p : Cursor) (σ : DistState) : Expr.Frame :=
 primitive's lowerer. A local copy without a peer stays in the segment. -/
 def site (signals : List Name) : Statement → Bool
   | .branch cond .. | .whileLoop cond _ => (Params.valueRefs cond).any signals.contains
-  | .assign _ (.call `T.atom_add _) => Bool.true
+  | .assign _ (.call `T.atom_add _) | .assign _ (.call `atom_add _) => Bool.true
   | .invoke `T.copy args => args.any fun
       | .keyword n _ => n == `src_pe || n == `dst_pe
       | _ => Bool.false
@@ -49,14 +101,14 @@ path. A signal branch itself ends the segment and is handled by the cut. -/
 noncomputable def effect (ctx : Worker) (p : Cursor) : Fx :=
   if Macro.anyNestedList (site p.signals) p.code then
     Fx.fail "nested communication site inside local control flow"
-  else stmtsFx ctx p.code
+  else Fx.seq (LocalWord.writeback ctx p.pending) (stmtsFx ctx p.code)
 
 theorem effect_sound {ctx : Worker} (p : Cursor) (ha : AllocsScoped ctx) :
     (p.effect ctx).Sound ctx := by
   unfold effect
   split
   · exact Fx.fail_sound _ _
-  · exact stmtsFx_sound ctx (contractsSound ctx) ha _
+  · exact Fx.seq_sound (LocalWord.writeback_sound _ _) (stmtsFx_sound ctx (contractsSound ctx) ha _)
 
 noncomputable def segment (ctx : Worker) (p : Cursor) : Segment :=
   (p.effect ctx).segment ctx (p.frame (.single default))
@@ -156,7 +208,7 @@ noncomputable def guardCut (q : Cursor) (s : Statement) (a : Agent) (p : Addr)
 
 /-- A statement discards the old word. A scalar binding gets the actual
 old word in the supported int32 range. The event layer retains all 32 bits.
-Indexed return destinations need a separate store and are refused here. -/
+Indexed destinations are resolved separately by resolveAtom. -/
 noncomputable def atomCut (q : Cursor) (s : Statement) (a : Agent) (p : Addr)
     (scope sem : String) (delta : BitVec 32) :
     Option (Next (Except String Cursor)) :=
@@ -182,7 +234,7 @@ private noncomputable def wordAt (q : Cursor) (v : Value) : Except String Expr.R
     throw "expected scalar signal indices"
   let some (.region view) := q.names.lookup n | throw "unbound signal"
   let r ← view.select (← Expr.subscripts (q.frame (.single default)) cs)
-  unless r.axes.isEmpty && r.dtype == .int do throw "expected one integer signal cell"
+  unless r.axes.isEmpty && (r.dtype == .int || r.dtype == .nat) do throw "expected one integer signal cell"
   return r
 
 /-- The syntax checker and the cursor share Python argument binding. The
@@ -199,11 +251,29 @@ private noncomputable def resolveAtom (q : Cursor) (s : Statement) (a : Agent) (
     | throw "expected a literal atom_add order"
   let r ← q.wordAt target
   if r.int64 then throw "expected a 32-bit atom_add target"
-  unless layout r.base = some .int32 do throw "signal layout mismatch"
+  -- The uint32 source region supplies the word type. Reading.int32 is the
+  -- signed counting projection and cannot represent the upper half.
+  if r.dtype == .nat then
+    unless (layout r.base).isNone do throw "uint32 conflicts with a signed signal layout"
+  else
+    unless layout r.base = some .int32 do throw "signal layout mismatch"
   unless (Params.valueNames value).isEmpty do throw "expected a scalar atom_add value"
   let .integer delta ← Expr.eval (q.frame (.single default)) value
     | throw "expected an integer atom_add value"
-  let some cut := q.atomCut s a r.base scope sem (BitVec.ofInt 32 delta)
+  if let .assign (.unpack _) _ := s then throw "atom_add cannot unpack its result"
+  let word := BitVec.ofInt 32 delta
+  if let .assign (.index n cs) _ := s then
+    let .thread c _ t := a | throw "atomic result needs a thread"
+    unless !cs.isEmpty && (Params.indicesNames cs).isEmpty do throw "expected scalar result indices"
+    let some (.region dst) := q.names.lookup n | throw "unbound atomic result buffer"
+    let slot ← dst.select (← Expr.subscripts (q.frame (.single default)) cs)
+    unless slot.axes.isEmpty && slot.dtype == .nat && slot.base.space == .local c t do
+      throw "expected a thread-private uint32 result cell"
+    let some cut := CursorEvent.atomAdd a r.base scope sem word (fun old =>
+        .ok {q with pending := some ⟨slot.base, old⟩})
+      | throw "unsupported atom_add order or scope"
+    return cut
+  let some cut := q.atomCut s a r.base scope sem word
     | throw "unsupported atom_add order, scope or destination"
   return cut
 
@@ -221,6 +291,7 @@ private noncomputable def resolveGuard (q : Cursor) (s : Statement) (a : Agent)
       pure y
     | _ => throw "expected a comparison with one indexed signal"
   let r ← q.wordAt target
+  if r.dtype == .nat then throw "uint32 guard requires an explicit conversion"
   let reading := if r.int64 then Frontend.SignalRegion.Reading.int64 else .int32
   unless layout r.base = some reading do throw "signal layout mismatch"
   q.guardCut s a r.base reading .plain
@@ -231,7 +302,8 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     Except String (Next (Except String Cursor)) :=
   match s with
-  | .invoke `T.atom_add args | .assign _ (.call `T.atom_add args) => q.resolveAtom s a args layout
+  | .invoke `T.atom_add args | .assign _ (.call `T.atom_add args)
+  | .assign _ (.call `atom_add args) => q.resolveAtom s a args layout
   | .branch cond .. | .whileLoop cond _ => q.resolveGuard s a layout cond
   | _ => .error "unsupported communication site"
 
