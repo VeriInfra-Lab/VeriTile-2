@@ -36,9 +36,8 @@ theorem allocsScoped : AllocsScoped ctx := by
 
 theorem namesScoped (σ : DistState) : Expr.Scoped (.cta ctx.cta) (frame σ).names := by
   intro n r h
-  simp only [frame, names, glob, List.mem_cons, Prod.mk.injEq, reduceCtorEq, false_and,
-    Expr.Scalar.region.injEq, List.not_mem_nil, or_false, false_or] at h
-  rcases h with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ <;> decide
+  simp only [frame, names, glob, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at h
+  rcases h with ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ <;> cases h <;> decide
 
 /-- The LayerNorm forward segment of CTA 0 has sound footprints. -/
 theorem forward_footprintSound (σ : DistState) :
