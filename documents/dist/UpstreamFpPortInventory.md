@@ -115,9 +115,9 @@ The [fork deviation plan](https://github.com/VeriInfra-Lab/VeriTile-2/blob/1ade1
 
 ### Reproduction on the unmodified fork
 
-Use the pin above with the project's normal Lake dependencies. The command builds just the modules owning the signed statements (135 distinct modules). It invokes the [read-only elaborator](https://github.com/VeriInfra-Lab/VeriTile-2/blob/1ade11e5e31b3407c34620ba99f306b92a8e3ef9/scripts/check_frozen_statements.py#L594-L663). Allow an hour or more for a single process. It verifies both existing fingerprint tables before counting. It does not import or build upstream.
+Use the pin above with the project's normal Lake dependencies. The command builds just the modules owning the signed statements (135 distinct modules). It uses the same imports as the [read-only elaborator](https://github.com/VeriInfra-Lab/VeriTile-2/blob/1ade11e5e31b3407c34620ba99f306b92a8e3ef9/scripts/check_frozen_statements.py#L594-L663). For a count alone, collect each definition’s outgoing edges once and traverse that graph from each row. This skips fingerprint serialization. A full fingerprint replay is a separate check and can take several hours. It does not import or build upstream.
 
-The [root and closure code](https://github.com/VeriInfra-Lab/VeriTile-2/blob/1ade11e5e31b3407c34620ba99f306b92a8e3ef9/scripts/check_frozen_statements.py#L191-L213) starts from the elaborated type. A signed definition or inductive also contributes itself, and a signed structure contributes its interface roots. Follow project constants in [types, transparent definition bodies and constructors](https://github.com/VeriInfra-Lab/VeriTile-2/blob/1ade11e5e31b3407c34620ba99f306b92a8e3ef9/scripts/check_frozen_statements.py#L125-L143), never theorem proof bodies or textual imports. The [per-root membership records](https://github.com/VeriInfra-Lab/VeriTile-2/blob/1ade11e5e31b3407c34620ba99f306b92a8e3ef9/scripts/check_frozen_statements.py#L244-L249) give the inverse map used below. Seed names match exactly or at a dot boundary, so a reference to a projection is included. The example prefixes select the eleven relevant FP namespaces, excluding unrelated kernels in the same directory. A missing name has no users in this map. TopK's expansion runs before elaboration and is not a term dependency. This count does not include every change in the 396 upstream commits.
+The [root and closure code](https://github.com/VeriInfra-Lab/VeriTile-2/blob/1ade11e5e31b3407c34620ba99f306b92a8e3ef9/scripts/check_frozen_statements.py#L191-L213) starts from the elaborated type. A signed definition or inductive also contributes itself, and a signed structure contributes its interface roots. Follow project constants in [types, transparent definition bodies and constructors](https://github.com/VeriInfra-Lab/VeriTile-2/blob/1ade11e5e31b3407c34620ba99f306b92a8e3ef9/scripts/check_frozen_statements.py#L125-L143), never theorem proof bodies or textual imports. The [per-root membership records](https://github.com/VeriInfra-Lab/VeriTile-2/blob/1ade11e5e31b3407c34620ba99f306b92a8e3ef9/scripts/check_frozen_statements.py#L244-L249) define the inverse map reconstructed below. Seed names match exactly or at a dot boundary, so a reference to a projection is included. The example prefixes select the eleven relevant FP namespaces, excluding unrelated kernels in the same directory. A missing name has no users in this map. TopK's expansion runs before elaboration and is not a term dependency. This count does not include every change in the 396 upstream commits.
 
 ```sh
 git rev-parse HEAD  # 1ade11e5e31b3407c34620ba99f306b92a8e3ef9
@@ -128,9 +128,58 @@ from scripts import check_frozen_statements as f
 lines, rows = f.read(f.STATEMENTS, f.STATEMENT_HEADER)
 pos = {v[0]: i+1 for i,v in rows.items()}
 assert (len(lines), len(pos), min(pos.values()), max(pos.values())) == (460,452,9,460)
-statements, definitions, users = f.elaborate(list(rows.values()))
-assert statements == {n:(m,h) for n,m,h,_ in rows.values()}
-assert definitions == dict(f.read(f.DEFINITIONS, f.DEFINITION_HEADER)[1].values())
+from collections import defaultdict
+from pathlib import Path
+import subprocess, tempfile
+modules = sorted({v[1] for v in rows.values()})
+subprocess.run(["lake", "build", *modules], check=True)
+imports = "import Lean\n" + "".join(f"import {m}\n" for m in modules)
+code = imports + f.LEAN.split("private partial def frozenClosure")[0]
+code += r"""
+private def nextNames (c : ConstantInfo) : List Name :=
+  c.type.getUsedConstants.toList ++ match c with
+  | .defnInfo d => d.value.getUsedConstants.toList
+  | .inductInfo i => i.ctors
+  | _ => []
+
+private partial def collectEdges (e : Environment) (work : List Name) (done : NameSet) : IO Unit := do
+  let n::rest := work | return
+  if done.contains n || !frozenProject e n then
+    collectEdges e rest done
+  else
+    let some c := e.find? n | throw (IO.userError s!"missing {n}")
+    let kids := (nextNames c).filter (frozenProject e)
+    IO.println ("E\t" ++ n.toString ++ "\t" ++ String.intercalate "\t" (kids.map toString))
+    collectEdges e (kids ++ rest) (done.insert n)
+
+elab "#emitEdges " "[" names:str,* "]" : command => do
+  let env ← getEnv
+  let mut work := []
+  for name in names.getElems do
+    let some c := env.find? name.getString.toName | throwError "Missing statement"
+    let start := ((frozenSignedRoot none env c).2 ++ c.type.getUsedConstants.toList).filter (frozenProject env)
+    liftIO <| IO.println ("S\t" ++ name.getString ++ "\t" ++ String.intercalate "\t" (start.map toString))
+    work := start ++ work
+  liftIO <| collectEdges env work {}
+"""
+code += '#emitEdges [' + ', '.join('"' + n + '"' for n in pos) + ']\n'
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "Edges.lean"
+    path.write_text(code)
+    output = subprocess.check_output(["lake", "env", "lean", str(path)], text=True)
+edges, roots, users = {}, {}, defaultdict(set)
+for line in output.splitlines():
+    if line.startswith(("E\t","S\t")):
+        kind, name, *deps = line.split("\t")
+        (edges if kind == "E" else roots)[name] = [n for n in deps if n]
+assert roots.keys() == pos.keys()
+for root, start in roots.items():
+    todo = start.copy()
+    while todo:
+        name = todo.pop()
+        if root not in users[name]:
+            users[name].add(root)
+            todo.extend(edges[name])
 d = ["numeric","numericLt","numericLe","numericEq","evalOp"]
 t = "VeriTile.Triton."
 groups = {
