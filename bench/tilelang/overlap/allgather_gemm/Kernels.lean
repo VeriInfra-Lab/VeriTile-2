@@ -23,8 +23,8 @@ import Mathlib.Tactic.FinCases
     (audited in `REPORT.md` and Section 1.3 below; out-of-proof-table per §9 item 9).
 - Fixed variant: `example_allgather_gemm_overlapped_fixed.py` (original kept unchanged).
 
-**Transcription status (`#1606`):** Because TileScale front-end admission (`#1606`) is
-owner-deferred, this module is a **hand-written Lean transcription** checked against both
+**Transcription status (`#1606`):** Because TileScale front-end admission (`#1606`, landed
+2026-12-20 via #2375) has no lowering from an admitted program to a `Dist.Launch`, this module is a **hand-written Lean transcription** checked against both
 `example_allgather_gemm_overlapped.py` and `example_allgather_gemm_overlapped_fixed.py` by
 `check_sources.py`.
 

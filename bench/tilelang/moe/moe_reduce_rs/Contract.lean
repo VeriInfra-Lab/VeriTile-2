@@ -10,8 +10,8 @@ import bench.tilelang.moe.moe_reduce_rs.Kernels
 # K-M.16 (`#195`): TileScale `moe_reduce_rs` — Two-Rank Distributed S4 Interpreter & Contract
 
 **Transcription status:** Hand-written S4 `Dist.Launch` transcription of
-`bench/tilelang/moe/moe_reduce_rs/moe_reduce_rs.py` (TileScale admission `#1606` is
-owner-deferred). Every synchronization event matches the TileScale primitive lowerings
+`bench/tilelang/moe/moe_reduce_rs/moe_reduce_rs.py` (TileScale admission `#1606` landed
+via #2375, but there is no lowering from an admitted program to a `Dist.Launch`). Every synchronization event matches the TileScale primitive lowerings
 proved in `bench/tilelang/moe/moe_reduce_rs/Kernels.lean`.
 
 Contents:
