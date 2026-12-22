@@ -29,3 +29,30 @@ A20 assumption. This comparison covers neither a concurrent Triton gather
 implementation nor the equivalence of synchronization traces. The TileScale
 proof concerns output values and completion, with no claim of race freedom,
 general shape coverage, hardware arithmetic or GPU execution.
+
+## Symbolic cross-frontend equivalence (Part of #2601, unsigned)
+
+[ParametricEquiv.lean](ParametricEquiv.lean) generalizes `Equiv.lean` from the fixed
+two-rank fixture to a **symbolic** equivalence between signed Triton-distributed D6
+`Consumer.consumerLaunch` and symbolic TileScale D6 `Parametric.parametricLaunch` for
+arbitrary `W`, `rows`, `K`, `N`, `E`, `topk`, `bk`, `expertOf`, rank `r : Fin W`,
+`CellWrites`, and shared initial state satisfying `SharedPre`:
+
+- `parametric_rank_cell_equiv` proves cell-for-cell `MemCell` equality on every
+  `⟨.global r.val, "Y", t.val * N + n.val⟩` across all complete schedules of both
+  launches, equating both to `MemCell.of .fp16 (some (MoeAGGroupGemm.expected ...))`.
+- `parametric_rank_distEquiv`, `parametric_rank_crossFrontendEquiv`, and
+  `parametric_rank_equiv_bundle` prove signed V0.1 `DistEquiv` and V2.2
+  `DistCrossFrontendEquiv` on `rankOutputAddrs p r`, together with `Safe`,
+  `CanCompleteFromEveryPrefix`, and `Completes` on both sides.
+- `parametric_droppedWait_not_equiv` refutes both `DistEquiv` and
+  `DistCrossFrontendEquiv` when peer waits are dropped.
+- Concrete non-vacuity witnesses instantiate `parametric_rank_equiv_bundle` at both
+  `W = 2` (`equiv_witness_2rank`, recovering `#288`/`#289`) and `W = 3, N = 2, E = 3`
+  (`equiv_witness_3rank`).
+- **Fixed in this model / scope disclosure:** no proved link to pinned TileScale source
+  or `#1606`; adequacy by construction on the two S4 launches; D6 consumer launches one
+  rank at a time from pre-gathered `"a"` (`Gathered` + registered §7 A20
+  `d6_fixed_allgather_gathered`, the sole trust assumption reported by
+  `#print_trust_assumptions`); exact-real arithmetic (hardware rounding waits for
+  upstream); equivalence compares final `"Y"` outputs per rank, not synchronization traces.

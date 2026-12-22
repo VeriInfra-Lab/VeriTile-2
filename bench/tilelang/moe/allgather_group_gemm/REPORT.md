@@ -35,3 +35,34 @@ lowering, lane interleavings, repeated launches, or GPU execution.
 
 From the repository root run `python3 -B bench/tilelang/moe/allgather_group_gemm/check_sources.py`
 and `lake env lean bench/tilelang/moe/allgather_group_gemm/Kernels.lean`.
+
+## Symbolic generalisation (Part of #2601, unsigned)
+
+[Parametric.lean](../allgather_group_gemm_proof/Parametric.lean) adds new **unsigned**
+symbolic S4 theorems beside the unchanged two-rank fixture in `Kernels.lean` and
+`Correct.lean`:
+
+- **Symbolic model (`parametricLaunch`):** parametric in rank count `W > 0`, local rows
+  `rows > 0`, hidden dimension `K > 0`, output columns `N > 0`, expert count `E > 0`,
+  top-k fanout `topk > 0`, routing map `expertOf`, exact-real input rows `X`, per-rank
+  expert weights `W`, `CellWrites`, and initial state satisfying `FreshFlags`.
+  Each rank `actor r = .cta ⟨r, [0]⟩` executes `put_block` into symmetric `"G"` on all
+  ranks `d < W`, system-scope release stores to peer `"Ready"` words, system-scope
+  acquire waits on peer `"Ready"` words, and a local exact-real grouped-GEMM segment
+  `multiplySeg` writing `"Y"`.
+- **Correctness theorems (`#axiomsClean`, `#print_trust_assumptions: none`, zero
+  `CountingEdge`s):** `parametricLaunch_soundLaunch`, `parametricLaunch_drf`,
+  `parametricLaunch_noFault`, `parametricLaunch_safe`,
+  `parametricLaunch_canCompleteFromEveryPrefix`, `parametricLaunch_completes`, and
+  `parametricLaunch_implementsAll` against signed `MoeAGGroupGemm.expected`.
+- **Single-change negative controls:** `neg_droppedWait_not_drf` (all `W ≥ 2`, plus
+  concrete stale output witness `neg_droppedWait_stale_output`),
+  `neg_relaxedSignal_not_drf` (all `W ≥ 2`), `neg_nonSymmetric_fault` (all `W ≥ 2`,
+  `¬ Safe`), and `neg_wrongExpert_mismatch` (`expertOf` perturbation changes output).
+- **Non-vacuity witnesses:** `witness_2rank_fixture` recovers the exact `[7, 10, 12, 19]`
+  outputs of `#288`/`#289`, and `witness_3rank_multiCol` instantiates `W = 3, rows = 1,
+  K = 2, N = 2, E = 3` across all three ranks.
+- **Fixed in this model / scope disclosure:** no proved link to pinned TileScale source
+  or `#1606` (hand-written S4 transcription); single-node `reach := .global` (E-TS1, A8);
+  CTA-level abstraction (A5(a)); exact-real arithmetic (floating-point rounding waits for
+  upstream); single-call scope from `FreshFlags`.
