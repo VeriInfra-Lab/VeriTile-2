@@ -812,10 +812,11 @@ theorem stepFx_sound (c : Cta) (s : Statement) : (stepFx s).Sound c where
     exact applyWrite_agree w _ _
 
 /-- UNSIGNED (#2596). A local allocation: it binds a region and touches no cell. -/
-def allocFx (c : Cta) (a : Allocation) : Fx := ⟨fun f => allocate c f a, fun _ => ∅, fun _ => ∅⟩
+private def allocFxAt (storage : Name → String) (c : Cta) (a : Allocation) : Fx :=
+  ⟨fun f => allocate storage c f a, fun _ => ∅, fun _ => ∅⟩
 
-private theorem allocate_congr (c : Cta) (f : Frame) (σ : DistState) (a : Allocation) :
-    allocate c { f with memory := σ } a = (fun g => { g with memory := σ }) <$> allocate c f a := by
+private theorem allocate_congr (storage : Name → String) (c : Cta) (f : Frame) (σ : DistState) (a : Allocation) :
+    allocate storage c { f with memory := σ } a = (fun g => { g with memory := σ }) <$> allocate storage c f a := by
   unfold allocate
   repeat' split
   all_goals simp_all [Functor.map, Except.map, bind, Except.bind, pure, Except.pure]
@@ -829,9 +830,10 @@ private theorem region_base {base : Addr} {sh ty : Value} {r : Region}
   all_goals (try cases h)
   all_goals rfl
 
-private theorem allocate_shape (c : Cta) (f f' : Frame) (a : Allocation)
-    (h : allocate c f a = .ok f') : f'.memory = f.memory ∧
-      ∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names ∨ r.base = a.addr c 0 0 := by
+private theorem allocate_shape (storage : Name → String) (c : Cta) (f f' : Frame) (a : Allocation)
+    (h : allocate storage c f a = .ok f') : f'.memory = f.memory ∧
+      ∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names ∨
+        r.base = { a.addr c 0 0 with region := ⟨storage a.name⟩ } := by
   unfold allocate at h
   simp only at h
   split at h
@@ -848,21 +850,29 @@ private theorem allocate_shape (c : Cta) (f f' : Frame) (a : Allocation)
   · exact .inr (region_base hr)
   · exact .inl hm
 
-theorem allocFx_sound (c : Cta) (a : Allocation) (ha : ViewName.Visible (.cta c) (a.addr c 0 0)) :
-    (allocFx c a).Sound c where
+private theorem allocFxAt_sound (storage : Name → String) (c : Cta) (a : Allocation)
+    (ha : ViewName.Visible (.cta c) (a.addr c 0 0)) :
+    (allocFxAt storage c a).Sound c where
   keeps f f' h hr := by
-    obtain ⟨-, hn⟩ := allocate_shape c f f' a hr
+    obtain ⟨-, hn⟩ := allocate_shape storage c f f' a hr
     intro n r hm
     rcases hn n r hm with hm | hb
     · exact h n r hm
     · unfold ViewName.Visible at ha ⊢; rw [hb]; exact ha
-  frame f f' hr p _ := by rw [(allocate_shape c f f' a hr).1]
-  within f f' _ hr := by rw [(allocate_shape c f f' a hr).1]; exact within_refl c _
+  frame f f' hr p _ := by rw [(allocate_shape storage c f f' a hr).1]
+  within f f' _ hr := by rw [(allocate_shape storage c f f' a hr).1]; exact within_refl c _
   determine f σ _ hsl := by
     refine ⟨rfl, rfl, fun f' hr => ⟨σ, ?_, fun _ h => h.elim, ?_⟩⟩
-    · have hr' : allocate c f a = .ok f' := hr
-      simp only [allocFx, allocate_congr, hr', Functor.map, Except.map]
-    · rw [(allocate_shape c f f' a hr).1]; exact hsl
+    · have hr' : allocate storage c f a = .ok f' := hr
+      simp only [allocFxAt, allocate_congr, hr', Functor.map, Except.map]
+    · rw [(allocate_shape storage c f f' a hr).1]; exact hsl
+
+/-- UNSIGNED (#2596). Allocation with the default storage labels. -/
+def allocFx (c : Cta) (a : Allocation) : Fx := allocFxAt (fun n => n.toString) c a
+
+theorem allocFx_sound (c : Cta) (a : Allocation) (ha : ViewName.Visible (.cta c) (a.addr c 0 0)) :
+    (allocFx c a).Sound c :=
+  allocFxAt_sound _ c a ha
 
 /-- UNSIGNED (#2596). Every contract the executor builds is sound and runs as the CTA. -/
 def ContractsSound (ctx : Context) : Prop :=
@@ -1086,7 +1096,7 @@ mutual
 noncomputable def stmtFx (ctx : Context) : Statement → Fx
   | .assign (.variable n) (.call callee args) =>
     match ctx.allocs.find? (·.name == n) with
-    | some a => allocFx ctx.cta a
+    | some a => allocFxAt ctx.storage ctx.cta a
     | none => stepFx (.assign (.variable n) (.call callee args))
   | .invoke n args => invokeFx ctx (.invoke n args)
   | .loop bs iter args code =>
@@ -1190,7 +1200,7 @@ theorem stmtFx_sound (ctx : Context) (hk : ContractsSound ctx) (ha : AllocsScope
       | (simp only [stmtFx]
          split
          · rename_i a hfind
-           exact allocFx_sound _ a (ha a (List.mem_of_find?_eq_some hfind))
+           exact allocFxAt_sound ctx.storage _ a (ha a (List.mem_of_find?_eq_some hfind))
          · exact stepFx_sound _ _)
   | .annotate .. => stepFx_sound _ _
   | .update .. => stepFx_sound _ _
