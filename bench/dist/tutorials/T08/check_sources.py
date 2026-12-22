@@ -1,4 +1,4 @@
-"""Check the pinned T08 source, its K19 publication-loop quotation, K21 add_continuous_kernel, and the repaired device ring source."""
+"""Check the pinned T08 source, its K19 publication-loop quotation, K20, K21 add_continuous_kernel, and the repaired device ring source."""
 import argparse
 import ast
 import hashlib
@@ -83,6 +83,10 @@ def check_readers(checkout):
 
 
 def pinned_reduce_scatter():
+    return ast.parse(pinned_reduce_scatter_text())
+
+
+def pinned_reduce_scatter_text():
     """Recover the exact pinned reduce_scatter.py bytes from reduce_scatter_mesh_fixed.py."""
     source = (HERE / "reduce_scatter_mesh_fixed.py").read_text()
     original = source.split("\n", 3)[3]
@@ -98,7 +102,7 @@ def pinned_reduce_scatter():
     assert hashlib.sha256(original.encode()).hexdigest() == (
         "3704556b50fe5341945b02b1ff28735fdea13e15f08c53f45d647ae9b89ee423"
     ), "pinned reduce_scatter.py digest mismatch"
-    return ast.parse(original)
+    return original
 
 
 def check_k21_ast(rs_tree):
@@ -112,6 +116,74 @@ def check_k21_ast(rs_tree):
     from scripts.bench.jit_correspondence import quotation
     k21_body = quotation((HERE / "K21.lean").read_text(), "addContinuous")[1]
     assert [ast.dump(s) for s in kernel.body] == statements(k21_body), "K21 add_continuous_kernel body mismatch"
+
+
+K20 = "kernel_inter_node_p2p_for_same_local_rank"
+
+
+def check_k20(rs_text, k20_lean, t06_text):
+    """K20 (RS:472-490) against K20.lean, and the RS:622 -> 632 -> 815 -> 818 suffix against T06:366 -> 376 -> 398 -> 406."""
+    sys.path.insert(0, str(HERE.parents[3]))
+    from scripts.bench.jit_correspondence import check
+    abi = {"pointers": [["input", "bf16"], ["output", "bf16"]],
+           "scalars": [[k, "integer"] for k in ("offset", "local_world_size", "M_per_rank", "N")], "constexpr": []}
+    result = check(rs_text, k20_lean, K20, K20, "signature", abi)
+    assert result["status"] == "PASS" and result["mode"] == "pasted_body", result
+    rs, t06 = ast.parse(rs_text), ast.parse(t06_text)
+    kernel = function(rs, K20)
+    assert (kernel.lineno, kernel.end_lineno) == (472, 490), (kernel.lineno, kernel.end_lineno)
+    t06_kernel = function(t06, K20)
+    assert [ast.dump(x) for x in kernel.body] == [ast.dump(x) for x in t06_kernel.body[1:]], "K20 body differs from K12"
+    assert ast.dump(kernel.args) == ast.dump(t06_kernel.args), "K20 parameters differ from K12"
+
+    def launch(fn):
+        call, = calls(fn, f"{K20}[grid]")
+        return call
+    k20, k12 = launch(function(rs, "reduce_scatter_for_each_node")), launch(function(t06, "reduce_scatter_for_each_node"))
+    assert (k20.lineno, k12.lineno) == (622, 366), (k20.lineno, k12.lineno)
+    assert ast.dump(k20) == ast.dump(k12), "K20 launch differs from the K12 launch"
+    join, = [n for n in calls(function(rs, "reduce_scatter_for_each_node"), "stream.wait_stream")]
+    assert join.lineno == 632 and ast.unparse(join) == "stream.wait_stream(reduction_stream)"
+    host = function(rs, "reduce_scatter_multi_node")
+    lines = rs_text.splitlines()
+    assert lines[801].strip() == "current_stream = torch.cuda.current_stream()"
+    assert lines[597].strip() == "stream = torch.cuda.current_stream()"
+    barrier, = calls(host, "nvshmem_barrier_all_on_stream")
+    reduce, = calls(host, "ring_reduce")
+    assert (barrier.lineno, ast.unparse(barrier)) == (815, "nvshmem_barrier_all_on_stream(current_stream)")
+    assert (reduce.lineno, ast.unparse(reduce)) == (818, "ring_reduce(rs_result_per_node, output, ctx.node_id, ctx.nnodes)")
+    early, = [n for n in host.body if isinstance(n, ast.If) and ast.unparse(n.test) == "ctx.nnodes == 1"]
+    assert early.lineno == 812 and isinstance(early.body[0], ast.Return)
+    t06_host = function(t06, "reduce_scatter_multi_node")
+    t06_barrier, = calls(t06_host, "nvshmem_barrier_all_on_stream")
+    t06_reduce, = calls(t06_host, "ring_reduce")
+    assert (t06_barrier.lineno, ast.unparse(t06_barrier)) == (398, "nvshmem_barrier_all_on_stream(stream)")
+    assert (t06_reduce.lineno, ast.unparse(t06_reduce)) == (406, "ring_reduce(rs_resutl_per_node, output, ctx.node_id, ctx.nnodes)")
+    # Same callees: T06 imports RS's ring_reduce, and both import the barrier from triton_dist.utils.
+    imports = lambda tree: {(n.module, a.name) for n in tree.body if isinstance(n, ast.ImportFrom) for a in n.names}
+    assert ("triton_dist.kernels.nvidia.reduce_scatter", "ring_reduce") in imports(t06)
+    assert {("triton_dist.utils", "nvshmem_barrier_all_on_stream")} <= imports(rs) & imports(t06)
+    assert "ring_reduce" in {f.name for f in rs.body if isinstance(f, ast.FunctionDef)}
+
+
+def check_k20_sources():
+    t06 = (HERE.parent / "T06" / "06-inter-node-reduce-scatter.py").read_text().split("\n", 3)[3]
+    rs_text, lean = pinned_reduce_scatter_text(), (HERE / "K20.lean").read_text()
+    check_k20(rs_text, lean, t06)
+    mutations = [
+        ("K20 Lean offset", rs_text, lean.replace("(offset + 1 + node_id)", "(offset + node_id)", 1), t06),
+        ("RS:818 node index", rs_text.replace("ring_reduce(rs_result_per_node, output, ctx.node_id, ctx.nnodes)",
+                                              "ring_reduce(rs_result_per_node, output, ctx.local_rank, ctx.nnodes)", 1), lean, t06),
+        ("RS:815 stream", rs_text.replace("    nvshmem_barrier_all_on_stream(current_stream)\n",
+                                          "    nvshmem_barrier_all_on_stream(ctx.reduction_stream)\n", 1), lean, t06),
+    ]
+    for label, a, b, c in mutations:
+        assert (a, b, c) != (rs_text, lean, t06), label
+        try:
+            check_k20(a, b, c)
+        except (AssertionError, ValueError, SyntaxError):
+            continue
+        raise AssertionError(f"mutation control NOT rejected: {label}")
 
 
 def check_k21():
@@ -358,6 +430,7 @@ def main():
     source = raw.decode()
     check_sources(source, (HERE / "Kernels.lean").read_text())
     check_producer_repair(raw)
+    check_k20_sources()
     check_k21()
     check_repaired_ring()
     if args.checkout:
@@ -365,7 +438,7 @@ def main():
     if args.whole:
         subprocess.run([sys.executable, str(HERE.parents[3] / "scripts/bench/probe_t08_k19.py"),
                         str(HERE / TUTORIAL)], check=True)
-    print("Pinned T08 producer, rank bindings, K21 body, repaired device ring source (+ 6 mutation controls) and source-to-Lean publication loop match.")
+    print("Pinned T08 producer, rank bindings, K20 body and RS:622-818 suffix (+ 3 mutation controls), K21 body, repaired device ring source (+ 6 mutation controls) and source-to-Lean publication loop match.")
 
 
 if __name__ == "__main__":
