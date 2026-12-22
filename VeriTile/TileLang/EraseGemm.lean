@@ -577,44 +577,55 @@ theorem copyAdmits_shared_rename (cta : Cta) (src dst : Region)
   rw [hdisj1, hdisj2, hnd]
   rfl
 
-theorem gemmAdmits_shared_rename (cfg : GemmTileConfig) (support : GemmSupport)
-    (hinv : SupportVersionInvariant support) (v : Nat) :
-    gemmAdmits support (.cta cfg.cta) (cfg.sharedA v) (cfg.sharedB v) cfg.accumC
-      (cfg.sharedA v).extents (cfg.sharedB v).extents cfg.accumC.extents cfg.transA cfg.transB =
+/-- Use a source allocation name in place of a pipeline version tag. -/
+def namedA (cfg : GemmTileConfig) (name : RegionName) : Region :=
+  { cfg.sharedA 0 with base := { (cfg.sharedA 0).base with region := name } }
+
+def namedB (cfg : GemmTileConfig) (name : RegionName) : Region :=
+  { cfg.sharedB 0 with base := { (cfg.sharedB 0).base with region := name } }
+
+private theorem gemmAdmits_named (cfg : GemmTileConfig) (support : GemmSupport)
+    (hinv : SupportVersionInvariant support) (a b : RegionName) :
+    gemmAdmits support (.cta cfg.cta) (cfg.namedA a) (cfg.namedB b) cfg.accumC
+      (cfg.namedA a).extents (cfg.namedB b).extents cfg.accumC.extents cfg.transA cfg.transB =
     gemmAdmits support (.cta cfg.cta) (cfg.sharedA 0) (cfg.sharedB 0) cfg.accumC
       (cfg.sharedA 0).extents (cfg.sharedB 0).extents cfg.accumC.extents cfg.transA cfg.transB := by
-  have hdisj : ∀ (w : Nat),
-      cfg.accumC.addrs.all (fun p => !(cfg.sharedA w).addrs.contains p &&
-        !(cfg.sharedB w).addrs.contains p) = true := by
-    intro w
+  have hdisj : ∀ (x y : RegionName),
+      cfg.accumC.addrs.all (fun p => !(cfg.namedA x).addrs.contains p &&
+        !(cfg.namedB y).addrs.contains p) = true := by
+    intro x y
     rw [List.all_eq_true]
     intro p hp
     have h1 : p.space = .fragment cfg.cta := space_of_mem_addrs hp
-    have hA : (cfg.sharedA w).addrs.contains p = false := by
-      cases hc : (cfg.sharedA w).addrs.contains p with
+    have hA : (cfg.namedA x).addrs.contains p = false := by
+      cases hc : (cfg.namedA x).addrs.contains p with
       | false => rfl
       | true =>
         have h2 : p.space = .shared cfg.cta := space_of_mem_addrs (List.contains_iff_mem.mp hc)
         rw [h1] at h2; cases h2
-    have hB : (cfg.sharedB w).addrs.contains p = false := by
-      cases hc : (cfg.sharedB w).addrs.contains p with
+    have hB : (cfg.namedB y).addrs.contains p = false := by
+      cases hc : (cfg.namedB y).addrs.contains p with
       | false => rfl
       | true =>
         have h2 : p.space = .shared cfg.cta := space_of_mem_addrs (List.contains_iff_mem.mp hc)
         rw [h1] at h2; cases h2
     rw [hA, hB]; rfl
-  have hsup : support (cfg.sharedA v) (cfg.sharedB v) cfg.accumC cfg.transA cfg.transB =
+  have hsup : support (cfg.namedA a) (cfg.namedB b) cfg.accumC cfg.transA cfg.transB =
       support (cfg.sharedA 0) (cfg.sharedB 0) cfg.accumC cfg.transA cfg.transB := by
-    have hA : cfg.sharedA v =
-        { cfg.sharedA 0 with base := { (cfg.sharedA 0).base with region := sharedAName v } } := rfl
-    have hB : cfg.sharedB v =
-        { cfg.sharedB 0 with base := { (cfg.sharedB 0).base with region := sharedBName v } } := rfl
-    rw [hA, hB]
-    exact hinv (cfg.sharedA 0) (cfg.sharedB 0) cfg.accumC (sharedAName v) (sharedBName v)
-      cfg.transA cfg.transB
+    exact hinv (cfg.sharedA 0) (cfg.sharedB 0) cfg.accumC a b cfg.transA cfg.transB
+  have zero : cfg.accumC.addrs.all (fun p => !(cfg.sharedA 0).addrs.contains p &&
+      !(cfg.sharedB 0).addrs.contains p) = true := hdisj (sharedAName 0) (sharedBName 0)
   unfold gemmAdmits
-  rw [hsup, hdisj v, hdisj 0]
+  rw [hsup, hdisj a b, zero]
   rfl
+
+theorem gemmAdmits_shared_rename (cfg : GemmTileConfig) (support : GemmSupport)
+    (hinv : SupportVersionInvariant support) (v : Nat) :
+    gemmAdmits support (.cta cfg.cta) (cfg.sharedA v) (cfg.sharedB v) cfg.accumC
+      (cfg.sharedA v).extents (cfg.sharedB v).extents cfg.accumC.extents cfg.transA cfg.transB =
+    gemmAdmits support (.cta cfg.cta) (cfg.sharedA 0) (cfg.sharedB 0) cfg.accumC
+      (cfg.sharedA 0).extents (cfg.sharedB 0).extents cfg.accumC.extents cfg.transA cfg.transB :=
+  gemmAdmits_named cfg support hinv (sharedAName v) (sharedBName v)
 
 private theorem copy_shared_step_agrees (cfg : GemmTileConfig) (R : RoundingModel)
     (src dst0 : Region) (hsrc : src.base.space = .global cfg.cta.rank)
@@ -681,22 +692,22 @@ private theorem copy_shared_step_agrees (cfg : GemmTileConfig) (R : RoundingMode
         rw [hcell]
 
 private theorem gemm_step_agrees (cfg : GemmTileConfig) (support : GemmSupport)
-    (hinv : SupportVersionInvariant support) (v : Nat)
+    (hinv : SupportVersionInvariant support) (a b : RegionName)
     {σ₁ σ₂ : DistState} (hag : AgreesOutsideShared cfg.cta σ₁ σ₂)
     (hA : ∀ idx, inBounds idx (cfg.sharedA 0).extents = true →
-      σ₁.cell ((cfg.sharedA v).addrAt idx) = σ₂.cell ((cfg.sharedA 0).addrAt idx))
+      σ₁.cell ((cfg.namedA a).addrAt idx) = σ₂.cell ((cfg.sharedA 0).addrAt idx))
     (hB : ∀ idx, inBounds idx (cfg.sharedB 0).extents = true →
-      σ₁.cell ((cfg.sharedB v).addrAt idx) = σ₂.cell ((cfg.sharedB 0).addrAt idx)) :
+      σ₁.cell ((cfg.namedB b).addrAt idx) = σ₂.cell ((cfg.sharedB 0).addrAt idx)) :
     OptAgreesOutsideShared cfg.cta
-      ((gemmContract support (.cta cfg.cta) (cfg.sharedA v) (cfg.sharedB v) cfg.accumC
-        (cfg.sharedA v).extents (cfg.sharedB v).extents cfg.accumC.extents
+      ((gemmContract support (.cta cfg.cta) (cfg.namedA a) (cfg.namedB b) cfg.accumC
+        (cfg.namedA a).extents (cfg.namedB b).extents cfg.accumC.extents
         cfg.transA cfg.transB false).run σ₁)
       ((gemmContract support (.cta cfg.cta) (cfg.sharedA 0) (cfg.sharedB 0) cfg.accumC
         (cfg.sharedA 0).extents (cfg.sharedB 0).extents cfg.accumC.extents
         cfg.transA cfg.transB false).run σ₂) := by
-  have hadm := gemmAdmits_shared_rename cfg support hinv v
-  cases h1 : (gemmContract support (.cta cfg.cta) (cfg.sharedA v) (cfg.sharedB v) cfg.accumC
-      (cfg.sharedA v).extents (cfg.sharedB v).extents cfg.accumC.extents
+  have hadm := gemmAdmits_named cfg support hinv a b
+  cases h1 : (gemmContract support (.cta cfg.cta) (cfg.namedA a) (cfg.namedB b) cfg.accumC
+      (cfg.namedA a).extents (cfg.namedB b).extents cfg.accumC.extents
       cfg.transA cfg.transB false).run σ₁ with
   | none =>
     cases h2 : (gemmContract support (.cta cfg.cta) (cfg.sharedA 0) (cfg.sharedB 0) cfg.accumC
@@ -704,8 +715,8 @@ private theorem gemm_step_agrees (cfg : GemmTileConfig) (support : GemmSupport)
         cfg.transA cfg.transB false).run σ₂ with
     | none => trivial
     | some σ₂' =>
-      have h1s := gemmContract_run_isSome support (.cta cfg.cta) (cfg.sharedA v) (cfg.sharedB v)
-        cfg.accumC (cfg.sharedA v).extents (cfg.sharedB v).extents cfg.accumC.extents
+      have h1s := gemmContract_run_isSome support (.cta cfg.cta) (cfg.namedA a) (cfg.namedB b)
+        cfg.accumC (cfg.namedA a).extents (cfg.namedB b).extents cfg.accumC.extents
         cfg.transA cfg.transB false σ₁
       have h2s := gemmContract_run_isSome support (.cta cfg.cta) (cfg.sharedA 0) (cfg.sharedB 0)
         cfg.accumC (cfg.sharedA 0).extents (cfg.sharedB 0).extents cfg.accumC.extents
@@ -716,26 +727,26 @@ private theorem gemm_step_agrees (cfg : GemmTileConfig) (support : GemmSupport)
         (cfg.sharedA 0).extents (cfg.sharedB 0).extents cfg.accumC.extents
         cfg.transA cfg.transB false).run σ₂ with
     | none =>
-      have h1s := gemmContract_run_isSome support (.cta cfg.cta) (cfg.sharedA v) (cfg.sharedB v)
-        cfg.accumC (cfg.sharedA v).extents (cfg.sharedB v).extents cfg.accumC.extents
+      have h1s := gemmContract_run_isSome support (.cta cfg.cta) (cfg.namedA a) (cfg.namedB b)
+        cfg.accumC (cfg.namedA a).extents (cfg.namedB b).extents cfg.accumC.extents
         cfg.transA cfg.transB false σ₁
       have h2s := gemmContract_run_isSome support (.cta cfg.cta) (cfg.sharedA 0) (cfg.sharedB 0)
         cfg.accumC (cfg.sharedA 0).extents (cfg.sharedB 0).extents cfg.accumC.extents
         cfg.transA cfg.transB false σ₂
       rw [h1] at h1s; rw [h2] at h2s; simp_all
     | some σ₂' =>
-      have hkl1 := gemmContract_keepsLocal support (.cta cfg.cta) (cfg.sharedA v) (cfg.sharedB v)
-        cfg.accumC (cfg.sharedA v).extents (cfg.sharedB v).extents cfg.accumC.extents
+      have hkl1 := gemmContract_keepsLocal support (.cta cfg.cta) (cfg.namedA a) (cfg.namedB b)
+        cfg.accumC (cfg.namedA a).extents (cfg.namedB b).extents cfg.accumC.extents
         cfg.transA cfg.transB false σ₁ σ₁' h1
       have hkl2 := gemmContract_keepsLocal support (.cta cfg.cta) (cfg.sharedA 0) (cfg.sharedB 0)
         cfg.accumC (cfg.sharedA 0).extents (cfg.sharedB 0).extents cfg.accumC.extents
         cfg.transA cfg.transB false σ₂ σ₂' h2
-      have hdimsV : gemmDims? (cfg.sharedA v) (cfg.sharedB v) cfg.accumC cfg.transA cfg.transB =
+      have hdimsV : gemmDims? (cfg.namedA a) (cfg.namedB b) cfg.accumC cfg.transA cfg.transB =
           some (cfg.blockM, cfg.blockN, cfg.blockK) := by
         rw [gemmDims?_eq_some]
         refine ⟨by simp [accumC, Region.extents, denseAxes_extents], ?_, ?_⟩
-        · cases hta : cfg.transA <;> simp [sharedA, hta, Region.extents, denseAxes_extents]
-        · cases htb : cfg.transB <;> simp [sharedB, htb, Region.extents, denseAxes_extents]
+        · cases hta : cfg.transA <;> simp [namedA, sharedA, hta, Region.extents, denseAxes_extents]
+        · cases htb : cfg.transB <;> simp [namedB, sharedB, htb, Region.extents, denseAxes_extents]
       have hdims0 : gemmDims? (cfg.sharedA 0) (cfg.sharedB 0) cfg.accumC cfg.transA cfg.transB =
           some (cfg.blockM, cfg.blockN, cfg.blockK) := by
         rw [gemmDims?_eq_some]
@@ -757,7 +768,7 @@ private theorem gemm_step_agrees (cfg : GemmTileConfig) (support : GemmSupport)
           rw [gemmContract_read h1 hdimsV hm hn, gemmContract_read h2 hdims0 hm hn]
           have hCeq : σ₁.cell (cfg.accumC.addrAt [m, n]) = σ₂.cell (cfg.accumC.addrAt [m, n]) :=
             hag.2.2 _ (by simp [accumC, addrAt_space])
-          have hdot : gemmDot (cfg.sharedA v) (cfg.sharedB v) cfg.transA cfg.transB cfg.blockK
+          have hdot : gemmDot (cfg.namedA a) (cfg.namedB b) cfg.transA cfg.transB cfg.blockK
               m n σ₁ =
               gemmDot (cfg.sharedA 0) (cfg.sharedB 0) cfg.transA cfg.transB cfg.blockK m n σ₂ := by
             unfold gemmDot
@@ -765,7 +776,7 @@ private theorem gemm_step_agrees (cfg : GemmTileConfig) (support : GemmSupport)
             apply List.map_congr_left
             intro k hk
             have hk' : k < cfg.blockK := List.mem_range.1 hk
-            have hAeq : σ₁.cell (gemmA (cfg.sharedA v) cfg.transA m k) =
+            have hAeq : σ₁.cell (gemmA (cfg.namedA a) cfg.transA m k) =
                 σ₂.cell (gemmA (cfg.sharedA 0) cfg.transA m k) := by
               unfold gemmA
               cases hta : cfg.transA
@@ -775,7 +786,7 @@ private theorem gemm_step_agrees (cfg : GemmTileConfig) (support : GemmSupport)
               · simp only [↓reduceIte]
                 exact hA [k, m] (by simp [sharedA, hta, Region.extents, denseAxes_extents,
                   inBounds, hm, hk'])
-            have hBeq : σ₁.cell (gemmB (cfg.sharedB v) cfg.transB k n) =
+            have hBeq : σ₁.cell (gemmB (cfg.namedB b) cfg.transB k n) =
                 σ₂.cell (gemmB (cfg.sharedB 0) cfg.transB k n) := by
               unfold gemmB
               cases htb : cfg.transB
@@ -787,8 +798,8 @@ private theorem gemm_step_agrees (cfg : GemmTileConfig) (support : GemmSupport)
                   inBounds, hk', hn])
             rw [hAeq, hBeq]
           rw [hCeq, hdot]
-        · have hfr1 := (gemmContract_sound support (.cta cfg.cta) (cfg.sharedA v) (cfg.sharedB v)
-            cfg.accumC (cfg.sharedA v).extents (cfg.sharedB v).extents cfg.accumC.extents
+        · have hfr1 := (gemmContract_sound support (.cta cfg.cta) (cfg.namedA a) (cfg.namedB b)
+            cfg.accumC (cfg.namedA a).extents (cfg.namedB b).extents cfg.accumC.extents
             cfg.transA cfg.transB false).frame h1 fun hw =>
               hpC (gemmContract_writes_subset support (.cta cfg.cta) _ _ _ _ _ _ _ _ _ σ₁ hw)
           have hfr2 := (gemmContract_sound support (.cta cfg.cta) (cfg.sharedA 0) (cfg.sharedB 0)
@@ -798,34 +809,45 @@ private theorem gemm_step_agrees (cfg : GemmTileConfig) (support : GemmSupport)
           rw [hfr1, hfr2]
           exact hag.2.2 p hp
 
-private theorem one_iter_mv_agrees_sv (cfg : GemmTileConfig) (R : RoundingModel)
+/-- One serial iteration at two explicit shared allocation names. -/
+noncomputable def namedStep (cfg : GemmTileConfig) (R : RoundingModel)
+    (support : GemmSupport) (a b : RegionName) (i : Nat) (s : Option DistState) : Option DistState :=
+  let A := cfg.namedA a
+  let B := cfg.namedB b
+  let u := runContractOpt (copyContract R (.cta cfg.cta) (cfg.tileA i) A) s
+  let v := runContractOpt (copyContract R (.cta cfg.cta) (cfg.tileB i) B) u
+  runContractOpt (gemmContract support (.cta cfg.cta) A B cfg.accumC
+    A.extents B.extents cfg.accumC.extents cfg.transA cfg.transB false) v
+
+/-- Distinct shared allocation names are immaterial to state outside CTA shared memory. -/
+theorem namedStep_agrees (cfg : GemmTileConfig) (R : RoundingModel)
     (support : GemmSupport) (hinv : SupportVersionInvariant support)
-    (numStages i : Nat) {s₁ s₂ : Option DistState}
+    (a b : RegionName) (distinct : a ≠ b) (i : Nat) {s₁ s₂ : Option DistState}
     (hag : OptAgreesOutsideShared cfg.cta s₁ s₂) :
     OptAgreesOutsideShared cfg.cta
-      (runSteps (cfg.loopStep R support numStages) [(i, 0), (i, 1), (i, 2)] s₁)
+      (cfg.namedStep R support a b i s₁)
       (runSteps (cfg.loopStep R support 0) [(i, 0), (i, 1), (i, 2)] s₂) := by
   cases s₁ with
   | none =>
     cases s₂ with
-    | none => simp [runSteps, loopStep, runContractOpt, OptAgreesOutsideShared]
+    | none => simp [namedStep, runSteps, loopStep, runContractOpt, OptAgreesOutsideShared]
     | some _ => cases hag
   | some σ₁ =>
     cases s₂ with
     | none => cases hag
     | some σ₂ =>
       have hslot0 : slot 0 i = 0 := by simp [slot]
-      simp only [runSteps, List.foldl, loopStep, runContractOpt, Option.bind_some, loopContract,
+      simp only [namedStep, runSteps, List.foldl, loopStep, runContractOpt, Option.bind_some, loopContract,
         hslot0]
       have hAstep := copy_shared_step_agrees cfg R (cfg.tileA i) (cfg.sharedA 0)
-        (cfg.tileA_global i) rfl (sharedAName (slot numStages i)) hag
+        (cfg.tileA_global i) rfl a hag
       dsimp only at hAstep
       have hshA : ({ cfg.sharedA 0 with
-          base := { (cfg.sharedA 0).base with region := sharedAName (slot numStages i) } }) =
-          cfg.sharedA (slot numStages i) := rfl
+          base := { (cfg.sharedA 0).base with region := a } }) =
+          cfg.namedA a := rfl
       rw [hshA] at hAstep
       cases hcA1 : (copyContract R (.cta cfg.cta) (cfg.tileA i)
-          (cfg.sharedA (slot numStages i))).run σ₁ with
+          (cfg.namedA a)).run σ₁ with
       | none =>
         cases hcA2 : (copyContract R (.cta cfg.cta) (cfg.tileA i) (cfg.sharedA 0)).run σ₂ with
         | none => simp [OptAgreesOutsideShared]
@@ -838,14 +860,14 @@ private theorem one_iter_mv_agrees_sv (cfg : GemmTileConfig) (R : RoundingModel)
           obtain ⟨hagA, hA_eq, _, _⟩ := hAstep
           simp only [Option.bind_some]
           have hBstep := copy_shared_step_agrees cfg R (cfg.tileB i) (cfg.sharedB 0)
-            (cfg.tileB_global i) rfl (sharedBName (slot numStages i)) hagA
+            (cfg.tileB_global i) rfl b hagA
           dsimp only at hBstep
           have hshB : ({ cfg.sharedB 0 with
-              base := { (cfg.sharedB 0).base with region := sharedBName (slot numStages i) } }) =
-              cfg.sharedB (slot numStages i) := rfl
+              base := { (cfg.sharedB 0).base with region := b } }) =
+              cfg.namedB b := rfl
           rw [hshB] at hBstep
           cases hcB1 : (copyContract R (.cta cfg.cta) (cfg.tileB i)
-              (cfg.sharedB (slot numStages i))).run σ₁A with
+              (cfg.namedB b)).run σ₁A with
           | none =>
             cases hcB2 : (copyContract R (.cta cfg.cta) (cfg.tileB i) (cfg.sharedB 0)).run σ₂A with
             | none => simp [OptAgreesOutsideShared]
@@ -857,14 +879,14 @@ private theorem one_iter_mv_agrees_sv (cfg : GemmTileConfig) (R : RoundingModel)
               rw [hcB1, hcB2] at hBstep
               obtain ⟨hagB, hB_eq, hfrB1, hfrB2⟩ := hBstep
               have hA_preserved : ∀ idx, inBounds idx (cfg.sharedA 0).extents = true →
-                  σ₁B.cell ((cfg.sharedA (slot numStages i)).addrAt idx) =
+                  σ₁B.cell ((cfg.namedA a).addrAt idx) =
                     σ₂B.cell ((cfg.sharedA 0).addrAt idx) := by
                 intro idx hidx
-                have hna1 : (cfg.sharedA (slot numStages i)).addrAt idx ∉
-                    (cfg.sharedB (slot numStages i)).cells := by
+                have hna1 : (cfg.namedA a).addrAt idx ∉
+                    (cfg.namedB b).cells := by
                   intro hm
                   have hr := region_of_mem_cells hm
-                  exact sharedAName_ne_sharedBName _ _ hr
+                  exact distinct hr
                 have hna2 : (cfg.sharedA 0).addrAt idx ∉ (cfg.sharedB 0).cells := by
                   intro hm
                   have hr := region_of_mem_cells hm
@@ -872,7 +894,17 @@ private theorem one_iter_mv_agrees_sv (cfg : GemmTileConfig) (R : RoundingModel)
                 rw [hfrB1 _ hna1, hfrB2 _ hna2]
                 exact hA_eq idx hidx
               simp only [Option.bind_some]
-              exact gemm_step_agrees cfg support hinv (slot numStages i) hagB hA_preserved hB_eq
+              exact gemm_step_agrees cfg support hinv a b hagB hA_preserved hB_eq
+
+private theorem one_iter_mv_agrees_sv (cfg : GemmTileConfig) (R : RoundingModel)
+    (support : GemmSupport) (hinv : SupportVersionInvariant support)
+    (numStages i : Nat) {s₁ s₂ : Option DistState}
+    (hag : OptAgreesOutsideShared cfg.cta s₁ s₂) :
+    OptAgreesOutsideShared cfg.cta
+      (runSteps (cfg.loopStep R support numStages) [(i, 0), (i, 1), (i, 2)] s₁)
+      (runSteps (cfg.loopStep R support 0) [(i, 0), (i, 1), (i, 2)] s₂) :=
+  namedStep_agrees cfg R support hinv (sharedAName (slot numStages i))
+    (sharedBName (slot numStages i)) (sharedAName_ne_sharedBName _ _) i hag
 
 private theorem runSteps_append {α σ : Type} (run : α → σ → σ) :
     ∀ (l₁ l₂ : List α) (s : σ),

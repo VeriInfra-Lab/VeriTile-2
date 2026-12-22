@@ -138,4 +138,27 @@ private def count (step : Nat) : Except String Expr.Frame :=
   | _ => false
 #guard (count 0).toOption.isNone
 
+private def byTiles : Program := tilelang {
+  @tilelang.jit def by_tiles(): {
+    Y = T.empty([2], T.int32);
+    with T.Kernel(T.ceildiv(3, 2), threads=1) as b: { Y[b] = b }; return Y
+  }
+}
+
+example : byTiles.execGrid .triv supportConservative 0 s = .ok (store (store s 0) 1) := by
+  with_unfolding_all rfl
+
+private def tileLoop (n d : Nat) : Statement :=
+  .loop [`r] `T.Pipelined
+    [.pos (.call `T.ceildiv [.pos (.integer n), .pos (.integer d)]), .keyword `num_stages (.integer 2)]
+    [row (.integer 0), row (.integer 1)]
+
+#guard values (run (tileLoop 3 2)) == some [0,1,1,2]
+#guard match run (tileLoop 3 0) with
+  | .error e => e == "integer division by zero"
+  | _ => false
+#guard match run (tileLoop 1073741824 1073741825) with
+  | .error e => e == "signed int32 overflow"
+  | _ => false
+
 end TileLangExecTests

@@ -1075,7 +1075,7 @@ theorem runLoop_eq (body : Expr.Frame → Except String Expr.Frame) (f : Frame) 
     | (simp only [pure, Except.pure, reduceCtorEq, Except.ok.injEq] at *; done)
     | (simp only [pure, Except.pure, reduceCtorEq, Except.ok.injEq] at *
        subst_vars
-       simp only [List.foldlM_map]
+       simp only [← List.map_eq_flatMap, List.foldlM_map]
        done)
 
 
