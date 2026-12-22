@@ -92,11 +92,8 @@ def runLoop (body : Expr.Frame → Except String Expr.Frame)
     runSerial body f r
   | _ => throw "unsupported loop schedule"
 
-/-- Local while loops use an int32 counter, a stable bound and a final unit
-increment. Check the actual counter and bound after each step. There is no
-user-supplied fuel and no fallback for polling or communication. -/
-def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
-    (cond : Value) (code : List Statement) : Except String Expr.Frame := do
+/-- UNSIGNED (#2637). Check the source shape once, before evaluating either bound. -/
+def counterShape (cond : Value) (code : List Statement) : Except String (Name × Value) := do
   let .binary .lt (.ident i) bound := cond | throw "expected a counter while loop"
   let unitStep := match code.getLast? with
     | some (.update (.variable j) .add (.integer 1)) => i == j
@@ -108,12 +105,29 @@ def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
   | .integer _ => pure ()
   | .ident n => if (Params.writtenList code).contains n then throw "while bound is reassigned"
   | _ => throw "expected a stable while bound"
-  let lo ← intBound f (.ident i)
-  let hi ← intBound f bound
-  (List.range (hi - lo).toNat).foldlM (fun acc k => do
+  return (i, bound)
+
+/-- UNSIGNED (#2637). Counter and limit in the current frame. -/
+def counterBounds (i : Name) (bound : Value) (f : Expr.Frame) : Except String (Int × Int) := do
+  return (← intBound f (.ident i), ← intBound f bound)
+
+/-- UNSIGNED (#2637). Check the actual increment and the stability of the limit. -/
+def checkCounter (i : Name) (bound : Value) (start : Int × Int) (k : Nat)
+    (f : Expr.Frame) : Except String Unit := do
+  let now ← counterBounds i bound f
+  unless now.1 == start.1 + k + 1 && now.2 == start.2 do
+    throw "counter or bound changed unexpectedly"
+
+/-- Local while loops use an int32 counter, a stable bound and a final unit
+increment. Check the actual counter and bound after each step. There is no
+user-supplied fuel and no fallback for polling or communication. -/
+def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
+    (cond : Value) (code : List Statement) : Except String Expr.Frame := do
+  let (i, bound) ← counterShape cond code
+  let start ← counterBounds i bound f
+  (List.range (start.2 - start.1).toNat).foldlM (fun acc k => do
     let out ← body acc
-    unless (← intBound out (.ident i)) == lo + k + 1 && (← intBound out bound) == hi do
-      throw "counter or bound changed unexpectedly"
+    checkCounter i bound start k out
     return out) f
 
 mutual
