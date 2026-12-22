@@ -890,19 +890,19 @@ private theorem contractFor_congr (ctx : Context) (f : Frame) (σ : DistState) (
 theorem invokeFx_sound (ctx : Context) (hk : ContractsSound ctx) (n : Name) (args : List Argument) :
     (invokeFx ctx (.invoke n args)).Sound ctx.cta where
   keeps f f' h hr := by
-    simp only [invokeFx, execStmt] at hr
+    simp only [invokeFx, execStmt_invoke] at hr
     obtain ⟨k, -, hr⟩ := bind_ok hr
     split at hr <;> cases hr
     exact h
   frame f f' hr p hp := by
-    simp only [invokeFx, execStmt] at hr
+    simp only [invokeFx, execStmt_invoke] at hr
     obtain ⟨k, hkb, hr⟩ := bind_ok hr
     simp only [invokeFx, hkb] at hp
     split at hr <;> cases hr
     rename_i m hm
     exact Ops.Contract.Sound.frame (hk f _ k hkb).1 hm hp
   within f f' _ hr := by
-    simp only [invokeFx, execStmt] at hr
+    simp only [invokeFx, execStmt_invoke] at hr
     obtain ⟨k, hkb, hr⟩ := bind_ok hr
     split at hr <;> cases hr
     rename_i m hm
@@ -915,7 +915,7 @@ theorem invokeFx_sound (ctx : Context) (hk : ContractsSound ctx) (n : Name) (arg
       refine ⟨?_, ?_, fun f' hr => ?_⟩
       · simp only [invokeFx, contractFor_congr, hkb]
       · simp only [invokeFx, contractFor_congr, hkb]
-      · simp only [invokeFx, execStmt, hkb] at hr; cases hr
+      · simp only [invokeFx, execStmt_invoke, hkb] at hr; cases hr
     | ok k =>
       obtain ⟨hks, hka⟩ := hk f _ k hkb
       have hag' : DistState.AgreesOn (k.segment.reads f.memory) f.memory σ := by
@@ -925,13 +925,13 @@ theorem invokeFx_sound (ctx : Context) (hk : ContractsSound ctx) (n : Name) (arg
       refine ⟨?_, ?_, fun f' hrf => ?_⟩
       · simpa only [invokeFx, contractFor_congr, hkb] using hr
       · simpa only [invokeFx, contractFor_congr, hkb] using hw
-      · simp only [invokeFx, execStmt, hkb, bind, Except.bind] at hrf
+      · simp only [invokeFx, execStmt_invoke, hkb, bind, Except.bind] at hrf
         split at hrf <;> cases hrf
         rename_i m hm
         obtain ⟨τ, hτ, hwτ, hslτ⟩ := hrun m hm
         refine ⟨τ, ?_, by simpa only [invokeFx, hkb] using hwτ,
           by simpa only [Ops.Contract.segment, hka] using hslτ⟩
-        simp only [invokeFx, execStmt, contractFor_congr, hkb, bind, Except.bind]
+        simp only [invokeFx, execStmt_invoke, contractFor_congr, hkb, bind, Except.bind]
         rw [show k.run σ = some τ from hτ]
         rfl
 
@@ -1091,6 +1091,15 @@ theorem runLoop_eq (body : Expr.Frame → Except String Expr.Frame) (f : Frame) 
 
 /-! ## Statements -/
 
+private theorem execStmt_branch (ctx : Context) (f : Frame) (cond : Value)
+    (yes no : List Statement) :
+    execStmt ctx f (.branch cond yes no) = (do
+      let .boolean b ← eval f cond | throw "expected a boolean condition"
+      if b then execStmts ctx f yes else execStmts ctx f no) := by
+  unfold execStmt
+  rw [Runtime.runStmt]
+  rfl
+
 mutual
 /-- UNSIGNED (#2596). The executor's statement with its footprints (`execStmt`). -/
 noncomputable def stmtFx (ctx : Context) : Statement → Fx
@@ -1140,7 +1149,7 @@ theorem stmtFx_run (ctx : Context) : ∀ (s : Statement), whileFree s = true →
     cases dst <;> cases x
     all_goals first
       | rfl
-      | (simp only [stmtFx, execStmt]; split <;> (rename_i heq; simp only [heq]; rfl))
+      | (simp only [stmtFx, execStmt_assign]; split <;> (rename_i heq; simp only [heq]; rfl))
   | .annotate .., _, _ => rfl
   | .update .., _, _ => rfl
   | .invoke .., _, _ => rfl
@@ -1153,7 +1162,7 @@ theorem stmtFx_run (ctx : Context) : ∀ (s : Statement), whileFree s = true →
   | .whileLoop _ _, h, _ => by simp [whileFree] at h
   | .branch cond yes no, h, f => by
     simp only [whileFree, Bool.and_eq_true] at h
-    simp only [stmtFx, execStmt, Fx.cond]
+    simp only [stmtFx, execStmt_branch, Fx.cond]
     cases eval f cond with
     | error e => rfl
     | ok r =>
@@ -1166,7 +1175,7 @@ theorem stmtFx_run (ctx : Context) : ∀ (s : Statement), whileFree s = true →
   | .loop bs iter args code, h, f => by
     simp only [whileFree] at h
     have hb : (stmtsFx ctx code).run = (execStmts ctx · code) := funext (stmtsFx_run ctx code h)
-    simp only [stmtFx, execStmt]
+    simp only [stmtFx, execStmt_loopForm]
     cases (Statement.loop bs iter args code).loopForm with
     | error e => rfl
     | ok l =>
@@ -1178,7 +1187,7 @@ theorem stmtsFx_run (ctx : Context) : ∀ (ss : List Statement), whileFreeList s
   | [], _, _ => rfl
   | s :: ss, h, f => by
     simp only [whileFreeList, Bool.and_eq_true] at h
-    simp only [stmtsFx, Fx.seq, execStmts, stmtFx_run ctx s h.1 f]
+    simp only [stmtsFx, Fx.seq, execStmts_cons, stmtFx_run ctx s h.1 f]
     cases execStmt ctx f s with
     | error e => rfl
     | ok g => exact stmtsFx_run ctx ss h.2 g
