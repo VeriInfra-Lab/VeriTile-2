@@ -51,8 +51,12 @@ satisfying D6 consumer's premises (`HostLaunch`, `LaunchBuffers`, `hgrid`, `hntp
   `parametricLaunch` executes all `W` ranks concurrently (gather + release/acquire + grouped
   GEMM). Equivalence therefore compares final `"Y"` outputs on each rank `r : Fin W`, not
   synchronization traces.
-- **Exact-real arithmetic:** both models compute exact-real `MoeAGGroupGemm.expected` stored
-  in `MemCell.of .fp16 (some ...)`; hardware floating-point rounding waits for upstream. -/
+- **Carrier change (`int32` → exact real in `.fp16` cells):** the TileScale source uses `int32`
+  tensors (`Kernels.lean` uses `.nat` cells), whereas `Parametric.lean` stores
+  `MemCell.of .fp16 (some x)` with exact `ℝ` sums so that cross-frontend equivalence with
+  `MoeAGGroupGemm.expected` type-checks (`int32` overflow and wrap are not modelled on the
+  TileScale side, and hardware FP16 rounding waits for upstream only on the Triton-distributed
+  side). -/
 
 namespace VeriTile.Bench.TileScale.GroupGemm.ParametricEquiv
 
