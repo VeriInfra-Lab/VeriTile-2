@@ -60,7 +60,7 @@ private def dbFrame (R : RoundingModel) (m n bm bn : Nat) (d : LinearDType) (bx 
 private def dbCtx (R : RoundingModel) (bm bn : Nat) (d : LinearDType) (bx : Nat) : Exec.Context :=
   ⟨.tileLang, R, supportConservative,
     [⟨`dY_shared, .shared (.list [.integer bm, .integer bn]) d.toValue⟩,
-     ⟨`db_local, .fragment (.list [.integer bn]) (.ident `T.float32)⟩], ⟨0,[bx]⟩⟩
+     ⟨`db_local, .fragment (.list [.integer bn]) (.ident `T.float32)⟩], ⟨0,[bx]⟩, (·.toString)⟩
 
 private def dbStep (R : RoundingModel) (m n bm bn : Nat) (d : LinearDType) (bx i : Nat)
     (σ : DistState) : Option DistState :=
@@ -194,7 +194,7 @@ theorem db_execCta (R : RoundingModel) (gm gn bm bn : Nat) (d : LinearDType) (bx
   have bound : (bx.val+1)*bn ≤ gn*bn := Nat.mul_le_mul_right bn bx.isLt
   have hloop := db_loop R gm (gn*bn) bm bn d bx.val bound hm sm first last mid
   have hstore := copy_ok ctx rfl (frame last) (.ident `db_local) (tileSlice1D `dB `bx bn)
-    fr (dst.tileAt bx.val) out (by rfl) (slice1D dst _ bx.val rfl rfl bound) finish
+    fr (dst.tileAt bx.val) out (by rfl) (slice1D dst (frame last).names bx.val rfl rfl bound) finish
   rw [db_launch R (gm*bm) gn bm bn d bx hn sn σ hr]
   change (do let r ← Exec.execStmts ctx (frame σ) (dbTail (gm*bm) bm bn); pure r.memory) = _
   change Exec.execStmt ctx (frame first)
@@ -219,7 +219,7 @@ private def gemmCtx (R : RoundingModel) (cfg : GemmTileConfig) (bm bn reduction 
     [⟨`A_shared, .shared (.list [.integer bm, .integer bn]) d.toValue⟩,
      ⟨`B_shared, .shared (.list [.integer reduction, .integer cfg.blockN]) d.toValue⟩,
      ⟨`C_local, .fragment (.list [.integer output, .integer cfg.blockN]) (.ident `T.float32)⟩],
-    cfg.cta⟩
+    cfg.cta, (·.toString)⟩
 set_option maxHeartbeats 2000000 in
 /-- The common executor runs the quoted dx program on every in-bounds CTA.
 A5.8 relates it to the specialized scheduled run outside shared memory. -/

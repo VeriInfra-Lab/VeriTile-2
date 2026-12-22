@@ -54,6 +54,20 @@ example : diagnostic (build .tileScale `T.copy [point `A, point `C]) =
     some "T.copy: TileScale scalar copy requires the same dtype" := by rfl
 example : diagnostic (build .tileScale `T.copy [point `A, point `B]) = none := by rfl
 
+private def offset (n : Name) (i j : Nat) : Argument :=
+  .pos (.index n [.atIndex (.integer i), .atIndex (.integer j)])
+
+-- The first point is inside A. A 2×2 tile starting there crosses the row boundary.
+example : diagnostic (build .tileLang `T.copy [offset `A 1 0, .pos (.ident `B)]) =
+    some "slice outside region" := by rfl
+example : diagnostic (build .tileLang `T.copy [.pos (.ident `B), offset `A 0 1]) =
+    some "slice outside region" := by rfl
+example : diagnostic (build .tileLang `T.copy [point `A, .pos (.ident `Z)]) =
+    some "T.copy: tile origin rank mismatch" := by rfl
+example : copySide .tileLang ((`X, buf (.global 0) "X" [4,6]) :: names)
+    (some (.index `X [.atIndex (.integer 1), .atIndex (.integer 2)])) (some (.ident `B)) =
+    .ok ⟨⟨.global 0, ⟨"X"⟩, 8⟩, [⟨2,6⟩,⟨2,1⟩], .fp16, false⟩ := by rfl
+
 private def gemm (a b : Name) (clear : Value) : List Argument :=
   [.pos (.ident a), .pos (.ident b), .pos (.ident `C), .keyword `clear_accum clear]
 
@@ -161,4 +175,45 @@ private def tileLoop (n d : Nat) : Statement :=
   | .error e => e == "signed int32 overflow"
   | _ => false
 
+
+private def clearLaunch : Program := tilelang {
+  @tilelang.jit def clear_output(): {
+    Y = T.empty([1], T.int32);
+    with T.Kernel(1, threads=1) as b: { T.clear(Y) }; return Y
+  }
+}
+
+-- Start at -97 and check the actual write from a launched tile call.
+example : ∃ out, clearLaunch.execCta .triv supportConservative cta s = .ok out ∧
+    (out.cell ⟨.global 0, ⟨(`Y).toString⟩, 0⟩).readAs .int = some 0 := by
+  let r : Expr.Region := ⟨⟨.global 0, ⟨(`Y).toString⟩, 0⟩, Expr.denseAxes [1], .int, false⟩
+  let k := clearContract (.cta cta) r
+  have run : k.run s = some (k.effect s) := by rfl
+  refine ⟨k.effect s, ?_, ?_⟩
+  · with_unfolding_all rfl
+  · have read := clearContract_read (.cta cta) (buffer := r) run
+      (p := ⟨.global 0, ⟨(`Y).toString⟩, 0⟩) (by exact ⟨[0], { r with axes := [] }, rfl, rfl⟩)
+    rw [read]
+    rfl
+
+private def inc : Statement := .update (.variable `i) .add (.integer 1)
+private def below : Value := .binary .lt (.ident `i) (.ident `n)
+
+private noncomputable def counterRun (cond : Value) (ss : List Statement) : Except String Expr.Scalar :=
+  do
+    let f := {loopFrame with names := (`n, Expr.Scalar.integer 3) :: loopFrame.names}
+    let out ← Exec.execStmt ⟨.tileLang, .triv, supportConservative, [], cta, (·.toString)⟩ f
+      (.whileLoop cond ss)
+    let some v := out.names.lookup `i | throw "lost counter"
+    return v
+
+example : counterRun below [inc] = .ok (.integer 3) := by with_unfolding_all rfl
+example : counterRun (.binary .le (.ident `i) (.ident `n)) [inc] =
+    .error "expected a counter while loop" := by rfl
+example : counterRun below [.assign (.variable `n) (.integer 4), inc] =
+    .error "while bound is reassigned" := by rfl
+example : counterRun below [inc, .assign (.variable `x) (.integer 1)] =
+    .error "expected a final unit counter increment" := by rfl
+example : counterRun (.ident `flag) [inc] = .error "expected a counter while loop" := by rfl
+example : counterRun below [inc, inc] = .error "expected a final unit counter increment" := by rfl
 end TileLangExecTests
