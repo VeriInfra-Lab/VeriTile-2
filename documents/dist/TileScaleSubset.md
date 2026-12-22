@@ -80,24 +80,33 @@ the calls parse and that every `T.` name of those sources passes the TileScale
 classifier.
 
 [Admission decision #1606](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1606#issuecomment-7877259952)
-extends only the TileScale branch of `Program.accepted`. The following forms
-use the [TileScale API pin](https://github.com/tile-ai/tilescale/tree/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language).
-The source grammar and TileLang classifier are unchanged.
+and #2595 (sub-step 2.1) extend only the TileScale branch of `Program.accepted`
+(with `"atom_add"` added to the TileScale branch of `syntacticCall` under Q2).
+The following forms use the
+[TileScale API pin](https://github.com/tile-ai/tilescale/tree/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language)
+(with `warp_any` at the [DeepEP v1 port pin](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/tilelang/language/builtin.py#L1087-L1097)
+and the TVM warp shuffles at [`python/tvm/tirx/op.py`](https://github.com/TileLang/tvm/blob/0215a96cba91eabac903afa4ec1e42c99257e4c3/python/tvm/tirx/op.py#L668-L743)).
+The TileLang classifier and TileLang admission are unchanged.
 
 | Context | Form and limits |
 | --- | --- |
 | Statement | [`ld` and `st`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/comm.py#L69-L119) require the address and value. Both take optional `scope`, `sem` and `na`. Load then takes `nc` and `src_pe`, store takes `dst_pe`. Literal `nc=True` requires omitted or literal `"gpu"` scope and omitted or literal `"weak"` sem. |
 | Statement | [`wait_eq`, `wait_ne`, `wait_ge`, `wait_le`, `wait_gt`, `wait_lt`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/sync.py#L62-L131) require value and expected value. Peer is optional. Only keywords can supply scope and semantics. |
-| Statement | [`put_block` and `put_warp`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/comm.py#L7-L61) require src, dst and size. Both allow dst_pe. Only warp takes unroll_factor and enable_aggressive_vectorize. [`multimem_st`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/multimem.py#L79-L90) takes src and dst. |
+| Statement | [`barrier_blocks` and `sync_blocks`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/sync.py#L154-L174) require `barrier`. [`sync_warp`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/builtin.py#L1015-L1019) takes optional `mask`. |
+| Statement | [`put_block`, `put_warp`, `get_block` and `get_warp`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/comm.py#L7-L66) require `src`, `dst` and `size`. Puts allow `dst_pe`; gets allow `src_pe`. Only warp forms take `unroll_factor` and `enable_aggressive_vectorize`. [`multimem_st`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/multimem.py#L79-L90) takes `src` and `dst`. |
 | Statement | [`copy`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/copy_op.py#L54-L65) takes two positional operands and optionally `src_pe=`, `dst_pe=` or both. No other hints or new TMA forms. |
-| Expression | [`get_rank()`, `get_num_ranks()`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/common.py#L6-L14), the [thread queries](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/kernel.py#L445-L480) `get_thread_binding` and `get_thread_extent` with optional dim and their zero-argument plurals, and [`address_of`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/tir/op.py#L481) on one indexed cell without slices. |
+| Statement or Expression | [`atom_add`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/comm.py#L122-L126) requires `target` and `value`, with optional `scope` and `sem`; returns the previous `uint32` value. |
+| Expression | [`get_rank()`, `get_num_ranks()`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/common.py#L6-L14), the [thread queries](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/kernel.py#L445-L480) `get_thread_binding` and `get_thread_extent` with optional `dim` and their zero-argument plurals, and [`address_of`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/tir/op.py#L481) on one indexed cell without slices. |
+| Expression | Warp operations: [`warp_any`](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/tilelang/language/builtin.py#L1087-L1097) (`value`, optional `mask`); [`warp_reduce_sum`, `warp_reduce_max`, `warp_reduce_min`, `warp_reduce_bitand`, `warp_reduce_bitor`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/reduce_op.py#L331-L408) (`value`); [`shuffle_elect`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/builtin.py#L699-L720) (`thread_extent`); [`tvm_warp_shuffle`](https://github.com/TileLang/tvm/blob/0215a96cba91eabac903afa4ec1e42c99257e4c3/python/tvm/tirx/op.py#L668-L689) (`mask`, `value`, `warp_id`, `width`, `warp_size`) and [`tvm_warp_shuffle_up`, `tvm_warp_shuffle_down`](https://github.com/TileLang/tvm/blob/0215a96cba91eabac903afa4ec1e42c99257e4c3/python/tvm/tirx/op.py#L692-L743) (`mask`, `value`, `offset`, `width`, `warp_size`); [`shfl_sync`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/builtin.py#L1022-L1033) (`value`, `srcLane`, optional `width`, `mask`) and [`shfl_down`, `shfl_up`, `shfl_xor`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/builtin.py#L940-L974) (`value`, `delta`, optional `width`, `mask`). |
 
 Except for the restrictions shown, these new call signatures bind positional
 operands first, then named arguments without duplicates. [Q2 (a′)](../TileLangSubset.md#kernel-context-and-allocations)
 still limits `alloc_local` and `alloc_var` to the top level of the launch.
 The [E-TS5 tests](../../tests/lean/tilelang/NoncoherentCheck.lean) check that
 a peer copy followed by a coherent load passes and switching that load to
-`nc=True` fails on the same buffer. This restriction matters at C 312, C 333
+`nc=True` fails on the same buffer, and that local writes by `get_block`,
+`get_warp` and `atom_add` pass local `nc=True` loads while rejecting remote
+`nc=True` loads (`src_pe ≠ -1`). This restriction matters at C 312, C 333
 and D 485. Admission checks source forms and E-TS5. It does not certify
 operand types, lowering, execution or acceptance of an entire port.
 
