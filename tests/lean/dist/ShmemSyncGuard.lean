@@ -50,8 +50,10 @@ import VeriTile.TileLang.DSL.Lower
 import VeriTile.TileLang.DSL.Params
 import VeriTile.TileLang.DSL.Syntax
 import VeriTile.TileLang.DSL.Transfer
+import VeriTile.TileLang.Exec.Footprint
 import VeriTile.TileLang.Scale.Mem
 import VeriTile.TileLang.Scale.Comm
+import VeriTile.TileLang.Scale.Args
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
 lowered to the PE-barrier event that M6 recognizes.

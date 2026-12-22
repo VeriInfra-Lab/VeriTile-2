@@ -301,7 +301,7 @@ private def addrGRowExpr : Value :=
     (ScaleArgs.ofProgram peerPut2DProgram 0 2 [0] [8, 0, 0] peerSymm (support := supportConservative)).toOption.isNone
   | _, _ => Bool.false
 
--- Concrete proof witness of `mapPeerRegion_select_comm` and `addrAt_dense_inj`.
+-- Universally quantified proof witness of `mapPeerRegion_select_comm`.
 example (a : ScaleArgs) (r r' : Expr.Region) (h : mapPeerRegion a r 0 = .ok r') :
     (r.select [.point 1, .range (some 0) (some 4)] >>= fun s => mapPeerRegion a s 0) =
       r'.select [.point 1, .range (some 0) (some 4)] :=

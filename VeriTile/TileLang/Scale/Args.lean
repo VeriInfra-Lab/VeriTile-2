@@ -83,7 +83,8 @@ def mode (_ : ScaleArgs) : Mode := .tileScale
 
 /-- Projection to step 1's local `Exec.Context`. -/
 def execContext (args : ScaleArgs) : Exec.Context :=
-  ⟨.tileScale, args.rounding, args.support, args.allocs, args.cta⟩
+  { mode := .tileScale, rounding := args.rounding, support := args.support,
+    allocs := args.allocs, cta := args.cta }
 
 /-- CUDA linear thread index within the CTA (`tx + nx * (ty + ny * tz)`). -/
 def linearThreadIdx (args : ScaleArgs) : Nat :=
