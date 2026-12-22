@@ -47,7 +47,14 @@ noncomputable def contractFor (ctx : Context) (f : Expr.Frame) (s : Statement) :
     | throw s!"no local contract for {call.contract}"
   build (.cta ctx.cta) f.names call
 
+/-- Static launch and loop dimensions share the parameter checker's int32
+intermediate and divisor checks. -/
+def staticDim (v : Value) : Except String Nat := do
+  let .static n ← Params.dim [] v | throw "dimension needs specialization"
+  return n
+
 private def intBound (f : Expr.Frame) (v : Value) : Except String Int := do
+  if let .call `T.ceildiv _ := v then return (← staticDim v)
   let .integer i ← Expr.eval f v | throw "expected a signed int32 loop bound"
   return i
 
@@ -71,7 +78,7 @@ private def runSerial (body : Expr.Frame → Except String Expr.Frame)
   if step == 0 then throw "zero loop step"
   let distance := (if step > 0 then hi - lo else lo - hi).toNat
   let count := (distance + step.natAbs - 1) / step.natAbs
-  (List.range count).foldlM (fun acc k =>
+  (List.range count).foldlM (fun acc (k : Nat) =>
     iteration body acc [(r.binder, .integer (lo + step * k))]) f
 
 def runLoop (body : Expr.Frame → Except String Expr.Frame)

@@ -48,11 +48,13 @@ def prepare (p : Program) (rank : Rank) : Except String Launch := do
       pure (prim.params, [], body)
     | _ => throw "expand macros first"
   let ctx ← p.kernelContext
-  let grid ← ctx.grid.mapM fun
-    | .integer n => do
-      unless 0 < n && n ≤ 2^31 do throw "invalid grid extent"
-      pure n
-    | _ => throw "grid needs specialization"
+  let grid ← ctx.grid.mapM fun v => do
+    let n ← match v with
+      | .integer n => pure n
+      | dim@(.call `T.ceildiv _) => staticDim dim
+      | _ => throw "grid needs specialization"
+    unless 0 < n && n ≤ 2^31 do throw "invalid grid extent"
+    return n
   unless ctx.threads.all (fun | .integer n => n > 0 | _ => false) do
     throw "expected positive specialized thread extents"
   let tensors ← tensorsAt rank params pre
