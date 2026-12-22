@@ -2,7 +2,7 @@
 
 ## Status and Admission Boundary
 
-- **Hand-written Lean transcription (owner-deferred `#1606`):** TileScale front-end admission (`#1606`) is owner-deferred, so [Kernels.lean](Kernels.lean) and [Contract.lean](Contract.lean) provide a **hand-written Lean transcription** checked against the authored TileScale Python source [all_to_all_vdev_2d_offset.py](all_to_all_vdev_2d_offset.py) by [check_sources.py](check_sources.py) (AST census, semantic call-site checks, pure-Python reference cross-check, and 9 self-test negative mutations).
+- **Hand-written Lean transcription (`#1606` admitted, no lowering):** TileScale front-end admission (`#1606`) landed on 2026-12-20 via #2375, but lowering an admitted program to a `Dist.Launch` is not implemented, so [Kernels.lean](Kernels.lean) and [Contract.lean](Contract.lean) provide a **hand-written Lean transcription** checked against the authored TileScale Python source [all_to_all_vdev_2d_offset.py](all_to_all_vdev_2d_offset.py) by [check_sources.py](check_sources.py) (AST census, semantic call-site checks, pure-Python reference cross-check, and 9 self-test negative mutations).
 - **Target API pin (Tier A decision):** `tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b` (`71e71457`, `VeriTile.TileLang.Scale.Mem.Source.tileScale71e7145`), following [TileScaleSubset.md](../../../../documents/dist/TileScaleSubset.md). **This authored kernel does not run at the DeepEP v1 pin `9ba8a605`** (where `T.wait_eq(value, expected, peer=-1)` has no `scope`/`semantics` keyword arguments), and **the DeepEP v1 bridge assumption (`deepep_v1_calls_read_by_main_rows`) does not cover these calls**.
 - **GPU agreement run:** Deferred to a separate batch if needed; this ticket verifies the pure-Python reference, the Lean `VeriTile.Interp.Run.runGrid` execution over software BF16, and the exhaustive `VeriTile.Dist.Explore` S4 distributed exploration on a concrete asymmetric two-rank fixture.
 
@@ -69,7 +69,7 @@ Parameters: `world_size = 2`, `num_experts_per_rank = 2` (`nsplits = 4`), `token
 
 ## Idealizations and Open Boundaries
 
-- **Front-end admission (`#1606`):** Hand-written transcription rather than compiler-admitted TileScale IR; AST correspondence is enforced by [check_sources.py](check_sources.py).
+- **Front-end admission (`#1606`, landed via #2375):** Hand-written transcription, because no lowering from an admitted program to a `Dist.Launch` exists; AST correspondence is enforced by [check_sources.py](check_sources.py).
 - **Single CTA per rank in the S4 launch:** `twoRankLaunch` models 1 CTA per rank (`ctaOf 0`, `ctaOf 1`) to keep exhaustive interleaving exploration tractable while exercising all cross-rank synchronization boundaries; same-rank GPU-scope grid barrier lowering (`T.atom_add` release + `T.wait_eq` acquire) is proved at the S2 `SyncEdge` level in `gpu_grid_barrier_sameRank_syncEdge`.
 - **Platform assumption A8 (`p2p_native_atomic_supported`) and hardware execution:** Cross-rank system-scope atomics require native P2P atomic support on hardware; a physical two-GPU TileScale agreement run is deferred to a separate batch.
 - **Unbounded integer arithmetic in Lean `Nat`:** Concrete fixture indices and split counts are non-negative and small; `int32` overflow bounds for arbitrary token counts remain an external host/caller obligation.
