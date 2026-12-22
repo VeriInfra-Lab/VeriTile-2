@@ -63,7 +63,9 @@ Establishes multi-rank cross-frontend equivalence between:
   and BF16-separation theorems carry `none`.
 - Inherits T08's producer-cut boundary (precomputed `gemmVals`) and TileScale K-S.5's explicit
   two-phase bulk boundary (`stage` completes before `job`), exact real arithmetic, single call,
-  no GPU run, UNSIGNED.
+  UNSIGNED. GPU (`ks-xfe-gemm-rs-t08-001` #2354 with `ks-gemm-rs-002` #2391): the two-phase
+  control and `overlapped/exact` pairs agreed bit for bit; the upstream overlapped kernel gave
+  wrong outputs (`ks-gemm-rs-004` #2492), a #1709 candidate, not confirmed.
 -/
 
 namespace VeriTile.Bench.Equiv.Overlap.GemmReduceScatter

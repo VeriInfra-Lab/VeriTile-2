@@ -18,7 +18,8 @@ intranode normal-mode dispatch path pinned at
 - K26 `cached_dispatch_main` (`DD:547-747`)
 
 ## Transcription & Pin Disclosure
-- **TileScale admission (`#1606`) is owner-deferred**, so this module is a hand-written
+- **TileScale admission (`#1606`) landed on 2026-12-20 via #2375 (`71e71457` surface), but there
+  is no lowering from an admitted program to a `Dist.Launch`**, so this module is a hand-written
   Lean transcription checked against the pinned `9ba8a605` source metadata and line
   citations (`documents/dist/DeepEPInventory.md`, `documents/dist/EventControlFlow.md`,
   `documents/dist/TileScaleSubset.md`, `experiments/interp_gpu/deepep_v1/DispatchVariant.md`,

@@ -10,7 +10,8 @@ import bench.dist.moe.moe_reduce_ar.Proofs.Reference
 /-!
 # K-M.22 (`#287`): TileScale `moe_reduce_ar` — Hand-Written Transcription (`Kernels.lean`)
 
-**Transcription status:** Because TileScale front-end admission (`#1606`) is owner-deferred,
+**Transcription status:** Because TileScale front-end admission (`#1606`, landed 2026-12-20 via
+#2375) has no lowering from an admitted program to a `Dist.Launch`,
 this module is a **hand-written Lean transcription** checked against the authored TileScale
 source `bench/tilelang/moe/moe_reduce_ar/moe_reduce_ar.py` (targeting pinned API
 `tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`; no upstream TileScale

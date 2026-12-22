@@ -12,8 +12,9 @@ plus five single-change kernel-checked negative controls; zero `#guard`-only all
   `tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084`
   (branch `wt/deepep-internode`, `examples/distributed/deepseek_deepep/intranode/dispatch.py`,
   abbreviated `DD`).
-- **Owner-deferred front-end admission (`#1606`):** TileScale front-end admission (`#1606`)
-  is owner-deferred. Accordingly, `Kernels.lean` and `DispatchContract.lean` are
+- **Front-end admission (`#1606`) without lowering:** TileScale front-end admission (`#1606`)
+  landed on 2026-12-20 via #2375 (`71e71457` surface), but lowering an admitted program to a
+  `Dist.Launch` is not implemented. Accordingly, `Kernels.lean` and `DispatchContract.lean` are
   **hand-written Lean transcriptions** checked against the pinned `9ba8a605` metadata and
   line citations already committed in this repository:
   - [DeepEPInventory.md](../../../documents/dist/DeepEPInventory.md) (§4.2)
@@ -88,6 +89,20 @@ Two synchronization findings on K25 (`dispatch_main`) and K26 (`cached_dispatch_
      (`dispatch_head_store_unrepaired_no_syncEdge`).
    - `dispatch-release.patch` upgrades both sites to `sem="release"` (`scope="sys"`), forming a
      positive cross-rank `SyncEdge` with `T.wait_ge` (`dispatch_head_repaired_syncEdge`).
+3. **Third repair: coherent source-index loads (`DD:485–489` and `DD:726–730`, owner list 72 item 2.2):**
+   - At `9ba8a605`, the K25 and K26 receivers read `channel_src_idx_buffers`, which the peer's
+     sender writes during the kernel (`DD:374`, `DD:643`), with `T.ld(..., nc=True)`. The
+     TileScale documentation at `71e71457` (`comm.py:80–85`, applied to this pin through A10)
+     says that `nc=True` lowers to `ld.global.nc` and must not be used on memory a peer may
+     write during the kernel. Under E-TS5 (#1606 1A, unchanged) the front end refuses such reads; these kernels are not yet quoted through it (#2582).
+   - The repaired version drops `nc=True` at both calls. [NcRepair.lean](NcRepair.lean) proves
+     that both forms lower to the same plain load (`dd485_726_src_idx_ld_nc_lower`,
+     `dd485_726_src_idx_ld_coherent_lower`). The S4 launch of `DispatchContract.lean` does not
+     model the source index, so no event and no theorem of the repaired launch changes. The same
+     equality is a model limitation: the model reads `nc=True` as a coherent plain load (W1). The model therefore cannot distinguish the original from the repaired load: it lowers `nc=True` as the coherent load (W1), so every model theorem above holds for both versions, and only the E-TS5 admission refusal separates them.
+   - **Finding candidate (class to be decided by the owner, not counted):** the original reads a
+     peer-written buffer with `nc=True`, contrary to the documented restriction. This claims
+     nothing about the hardware outcome.
 
 ## 4. Line-by-Line Source Correspondence (`DD:37–747`)
 
