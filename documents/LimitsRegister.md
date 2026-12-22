@@ -6,6 +6,7 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 |---|---|---|---|---|
 | DL-85 | The original K22 layout reduction relies on lowering to insert a CTA barrier before each cross-thread read of the partial counts. No landed theorem relies on this premise. It applies to future proofs of the original K22 kernel. | B (stated) | K22 | declared, #2649 |
 | DL-86 | W1 represents `T.ld(..., nc=True)` as an ordinary load. It cannot distinguish non-coherent reads from the coherent repair. | B (stated) | K25–K28 | declared, #2649 |
+| DL-87 | The Triton-distributed quotation requires a literal destination dtype for `tl.cast`. | B (stated) | nanoGPT allreduce, one-shot push | declared, #2661 |
 
 ## DL-85 · Ordering the shared counts
 
@@ -35,3 +36,9 @@ The ten sites below are the `nc=True` calls in the quoted [dispatch](../bench/ti
 The [dispatch](../bench/tilelang/deepep_v1/ParametricDispatchContract.lean) and [cached dispatch](../bench/tilelang/deepep_v1/CachedDispatchContract.lean) proofs carry the source index. The separate two-rank `twoRankDispatch_correct` omits that field. The [combine lowering lemmas](../bench/tilelang/deepep_v1_combine/Kernels.lean), [two-rank launch proof](../bench/tilelang/deepep_v1_combine/Proofs.lean) and [parametric protocol](../bench/tilelang/deepep_v1_combine/Parametric.lean) have different scopes. In particular, `parametricCombine_correct` and `parametricCombine_correct_topk` reason about atomic protocol actions, without cache semantics.
 
 For the four peer-written channel reads, dropping `nc=True` leaves the same `.access .load p .plain` event. See the [dispatch lowering pair](../bench/tilelang/deepep_v1/NcRepair.lean) and [combine equality](../bench/tilelang/deepep_v1_combine/NcRepair.lean). E-TS5 would refuse the original peer-written reads at admission. At the snapshot used here (`89d91ac6d`), the DeepEP kernels have yet to pass through the quotation entry point ([#2582](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2582)). Equality of the events supplies no evidence that a non-coherent hardware read sees a peer's latest write.
+
+## DL-87
+
+The original and repaired [plain and TMA pushes](../bench/nanogpt/allreduce/triton_dist/References.lean) cast the symmetric pointer to `input_ptr.dtype`. With the Constexpr extension, the plain BF16 element-size expression reduces to two bytes. The parser then reports `expected tritonDType` at the cast destination. The TMA form reaches that cast before it computes the width. The same refusal occurs for a scalar operand with the same nonliteral destination. A literal `tl.bfloat16` destination passes that isolated check.
+
+All four full quotations stop before the wait. These parser tests establish no kernel execution, and the signed ring contract does not cover the one-shot pushes.

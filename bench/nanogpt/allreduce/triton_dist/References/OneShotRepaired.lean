@@ -2,18 +2,20 @@
 -- Licence: MIT
 -- Changes: transcribed to Lean, allreduce_repaired.py allreduce_one_shot_push_intra_node_kernel with the Q1(a) barrier before the wait under a BF16 signature
 import VeriTile.Triton.DSL.CallSignature
+import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
 namespace VeriTile.Bench.NanoGPT.Allreduce.Reference.OneShotRepaired
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
 open scoped VeriTile.Dist.Frontend.TritonDist
+open VeriTile.Dist.Frontend.TritonExt.Constexpr
 
 def signature : CallSignature where
   pointers := [("input_ptr", .bf16), ("output_ptr", .bf16), ("symm_signal_ptr", .i64), ("symm_buffer_ptr", .bf16), ("grid_barrier_ptr", .i32)]
   scalars := [("rank", .integer), ("n_elements", .integer)]
   constexpr := ["world_size", "BLOCK_SIZE", "use_cooperative"]
 
-/-- error: <input>:5:12: expected 'tl.max(', distributedCallExpr, extraCallExpr or profilerCallExpr -/
+/-- error: <input>:6:43: expected tritonDType -/
 #guard_msgs in
 example (input_ptr output_ptr symm_signal_ptr symm_buffer_ptr grid_barrier_ptr : RegionName) (world_size BLOCK_SIZE use_cooperative : Nat) :
     Body := with_triton_signature signature in triton {
