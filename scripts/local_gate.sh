@@ -2,9 +2,11 @@
 # The gate of record. Run it in a checkout of the commit under review, with the
 # Lean toolchain and the comparator on PATH (scripts/README.md).
 #
-#   scripts/local_gate.sh [--no-lean] [--status] [--list] [--lane-base=COMMIT]
+#   scripts/local_gate.sh [--no-lean] [--parallel-fixed|--serial-fixed] [--status] [--list] [--lane-base=COMMIT]
 #
 # --no-lean  documents and Python only
+# --parallel-fixed  overlap four checks after signed-root preparation (default)
+# --serial-fixed    use the previous schedule without private witness and fork checkouts
 # --list     print the command list without running it
 # --lane-base=COMMIT  coordinator merge lane only: skip fingerprints only on a proved unaffected main-based lane
 # --status   post the outcome on the head commit as the status `local-gate`
@@ -19,11 +21,13 @@ unset VERITILE_FROZEN_OVERRIDE
 # The hosted skip list never applies to the gate (check_frozen_statements.py also refuses it here).
 unset VERITILE_HOSTED_SKIP
 
-lean=1 status=0 list=0 lane_base=""
+lean=1 status=0 list=0 fixed=1 lane_base=""
 for argument in "$@"; do
   case $argument in
     --no-lean) lean=0 ;;
     --status) status=1 ;;
+    --parallel-fixed) fixed=1 ;;
+    --serial-fixed) fixed=0 ;;
     --list) list=1 ;;
     --lane-base=*) lane_base=${argument#--lane-base=} ;;
     *) echo "unknown argument: $argument" >&2; exit 2 ;;
@@ -293,8 +297,7 @@ else
              "python3 scripts/check_frozen_statements.py"
              "python3 scripts/check_fork_target.py VeriTileDist --replay"
              "bash tests/interp/run_regression.sh"
-             # Dispatch all categories in the first wave, before long replays
-             # can occupy the budget and serialize the Python work by accident.
+             # After the fixed checks, mix categories before queuing the remaining replays.
              "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              "${python_suites[@]}"
              "python3 scripts/check_fork_target.py VeriTileTileLang --replay"
@@ -312,7 +315,7 @@ else
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
              "python3 tests/interp/fixtures/tensor_examples.py --check"
-             # The source-writing gate probes run only after the whole group.
+             # With --serial-fixed, witness and fork probes run here in the lane.
              "python3 scripts/check_fork_target.py VeriTileStaging"
              "python3 scripts/check_frozen_witnesses.py"
              "python3 -B -m unittest scripts.test_frozen_witnesses"
@@ -847,6 +850,20 @@ batch=${VERITILE_GATE_BUILD_BATCH:-16}
 # Each pooled Lean reader gets an equal share of the gate's Lean threads: LEAN_NUM_THREADS, else its CPUs.
 reader_threads=$(( ${LEAN_NUM_THREADS:-$(nproc)} / jobs ))
 [ "$reader_threads" -ge 1 ] || reader_threads=1
+# The fixed-check schedule changes dispatch only. Keep the manifest, indices and report order.
+[ "$lean" = 1 ] && [ "$jobs" -gt 1 ] || fixed=0
+declare -A copies=(["python3 scripts/check_frozen_witnesses.py"]=witnesses
+                   ["python3 scripts/test_fork_targets.py"]=fork-tests)
+fingerprint="python3 scripts/check_frozen_statements.py"
+early=()
+if [ "$fixed" = 1 ]; then
+  for index in "${!commands[@]}"; do
+    command=${commands[$index]}
+    if [[ -n ${copies[$command]:-} || $command == *"check_sources.py --elaboration" ]]; then
+      early+=("$index")
+    fi
+  done
+fi
 log=$(mktemp -d)
 # One comparator snapshot (a copy of the project with .lake) shared by the four --replay commands.
 replay=$(mktemp -d)
@@ -882,7 +899,7 @@ trap 'exit 130' INT TERM
 # The contiguous #969 group reads an already-created judge and already-built
 # signed roots/runner. Extra FP/benchmark builds cannot race the snapshot;
 # check_frozen_statements still checks identity and freshness of every imported
-# olean. The source-writing test_fork_targets.py remains an exclusive barrier.
+# olean. The fork probes are exclusive to their checkout.
 # The #1456 pools hold the commands in `pooled`: class A before the first build, class B after the last.
 concurrent() {
   [ "$lean" = 1 ] || return 1
@@ -906,7 +923,13 @@ concurrent() {
   return 1
 }
 run() {
-  local index=$1 code test_args=()
+  local index=$1 code test_args=() copy=""
+  if [ "$fixed" = 1 ]; then
+    copy=${copies[${commands[$index]}]:-}
+    if [ -n "$copy" ]; then
+      cd "$replay/$copy" 2>"$log/$index.log" || { echo 1 >"$log/$index.exit"; return; }
+    fi
+  fi
   # An explicit merge-lane base can skip only the fingerprint command.
   # The impact decision is fail-closed and its result is separately reported.
   if [[ ${commands[$index]} == "python3 scripts/check_frozen_statements.py" && -n "$lane_base" ]]; then
@@ -918,7 +941,9 @@ run() {
     fi
   fi
   # Unquoted on purpose: each entry is a plain command line without shell syntax.
-  if [[ ${commands[$index]} == *--replay || ${commands[$index]} == "python3 scripts/prepare_parallel_gate.py" ]]; then
+  if [[ ${commands[$index]} == "python3 scripts/prepare_parallel_gate.py" ]]; then
+    VERITILE_PREPARE_FIXED=$fixed VERITILE_REPLAY_WORKSPACE=$replay ${commands[$index]} >"$log/$index.log" 2>&1
+  elif [[ ${commands[$index]} == *--replay ]]; then
     VERITILE_REPLAY_WORKSPACE=$replay ${commands[$index]} >"$log/$index.log" 2>&1
   elif [[ ${commands[$index]} == "python3 -B -m unittest discover -s scripts/equiv -p test_*.py" ]]; then
     if [ "$lean" = 0 ]; then
@@ -935,6 +960,9 @@ run() {
     test_args=(--test-file "${commands[$index]#lake env lean }")
   fi
   python3 scripts/check_test_sorry.py ${test_args[@]+"${test_args[@]}"} "$log/$index.log" >>"$log/$index.log" 2>&1 || [ "$code" != 0 ] || code=1
+  if [ -n "$copy" ]; then
+    bash scripts/check_tree_clean.sh >>"$log/$index.log" 2>&1 || [ "$code" != 0 ] || code=1
+  fi
   echo "$code" >"$log/$index.exit"
 }
 # Run the serial builds $1 to $2 as one Lake call. If it fails, or its log fails the same check a single
@@ -1002,16 +1030,27 @@ report() {
 }
 # A pooled command; it never joins a build batch.
 pooled_here() { [ "$jobs" -gt 1 ] && concurrent "$1"; }
+launch() {
+  local index=$1 kind=$2
+  # Count the running jobs: after an earlier pool, wait -n may return for a job that already ended (#1482).
+  while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
+  set -m; { job=$BASHPID; guard "$job" "$index" >/dev/null 2>&1 &
+            [ "$kind" != lean ] || export LEAN_NUM_THREADS=$reader_threads
+            run "$index"; } </dev/null & pids[index]=$!; set +m
+}
 failed=0 skipped=0 next=0 last=-1
 for index in "${!commands[@]}"; do
   [ "$index" -gt "$last" ] || continue
   last=$index
+  # A pre-dispatched job remains in pids until its original report position.
+  [ -z "${pids[$index]:-}" ] || continue
   if pooled_here "${commands[$index]}"; then
-    # Count the running jobs: after an earlier pool, wait -n may return for a job that already ended (#1482).
-    while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
-    set -m; { job=$BASHPID; guard "$job" "$index" >/dev/null 2>&1 &
-              [ "${pooled[${commands[$index]}]:-}" != lean ] || export LEAN_NUM_THREADS=$reader_threads
-              run "$index"; } </dev/null & pids[index]=$!; set +m
+    if [ "$fixed" = 1 ] && [ "${commands[$index]}" = "$fingerprint" ]; then
+      launch "$index" lean
+      for other in "${early[@]}"; do launch "$other" lean; done
+    else
+      launch "$index" "${pooled[${commands[$index]}]:-}"
+    fi
   else
     wait; report "$index"
     # Join the following serial builds while the targets stay within the batch; any other command ends the batch.
@@ -1023,6 +1062,11 @@ for index in "${!commands[@]}"; do
       done
     fi
     if [ "$last" -gt "$index" ]; then run_builds "$index" "$last"; else run "$index"; fi
+    # A failed preparation must still fail the gate. Run every remaining
+    # command in its original place rather than using a partial snapshot.
+    if [[ ${commands[$index]} == "python3 scripts/prepare_parallel_gate.py" && $(cat "$log/$index.exit") != 0 ]]; then
+      fixed=0
+    fi
     report $((last + 1))
   fi
 done
