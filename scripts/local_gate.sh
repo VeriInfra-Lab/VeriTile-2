@@ -202,6 +202,16 @@ python_suites+=("python3 -B bench/tilelang/examples/logsumexp/check_corresponden
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/logsumexp -p test_*.py")
 python_suites+=("python3 -B bench/tilelang/examples/welford/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/welford -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/flat_vector_add/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/flat_vector_add -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/float_dtype_add/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/float_dtype_add -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/adam_update/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/adam_update -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/float_dtype_softmax/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/float_dtype_softmax -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/examples/fused_layernorm/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/fused_layernorm -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/litmus/tilelang -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilelang-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilescale-001 -p test_*.py")
@@ -230,6 +240,8 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 # and covered by the -002 suites below (timeout_s: 900 per test, #2413 precedent).
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t06-fallback-barrier-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t06-ring-nontma-002 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-l71-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-l71-triton-001 -p test_*.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -715,6 +727,11 @@ else
   commands+=("lake build EquivMoeVdev2DOffsetInterNode")
   commands+=("lake build TileLangLogSumExpExample")
   commands+=("lake build TileLangWelfordExample")
+  commands+=("lake build TileLangFlatVectorAddExample")
+  commands+=("lake build TileLangFloatDTypeAddExample")
+  commands+=("lake build TileLangAdamUpdateExample")
+  commands+=("lake build TileLangFloatDTypeSoftmaxExample")
+  commands+=("lake build TileLangFusedLayerNormExample")
   commands+=("lake build TileScaleGemmReduceScatterProof")
   commands+=("lake build EquivOverlap")
   commands+=("lake build NanoGPTEquivBatch2")
@@ -800,6 +817,11 @@ else
            "python3 -B bench/nanogpt/dropout/tilelang/check_correspondence.py --typed"
            "python3 -B bench/tilelang/examples/logsumexp/check_correspondence.py --typed"
            "python3 -B bench/tilelang/examples/welford/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/flat_vector_add/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/float_dtype_add/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/adam_update/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/float_dtype_softmax/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/examples/fused_layernorm/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"
