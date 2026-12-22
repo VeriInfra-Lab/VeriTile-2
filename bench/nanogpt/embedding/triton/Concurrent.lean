@@ -237,10 +237,13 @@ ends with:
 * every cell outside the rank's `dwte` and `dwpe` regions, every agent context
   and the rank count unchanged.
 
-The four regions are distinct plain names on rank 0. The inputs are read on the
-initial view: no program writes `idx` or `dout` (`hRegs`), so the events do not
-depend on the schedule, and the S3 race check covers only the updates. Real
-arithmetic; no floating-point claim. -/
+The per-CTA atomic-add events are computed from the kernel on the initial memory
+when the launch bodies are built; no read happens during the run, and `idx` and
+`dout` are not S3 load events, so the S3 race check covers only the updates. The
+proof uses `hRegs` only for `dwte ≠ dwpe`. That the inputs are distinct from the
+outputs is the informal reason why computing the events on the initial memory
+matches the kernel; the S3 model does not check it. `dwte` and `dwpe` are plain
+names on rank 0. Real arithmetic; no floating-point claim. -/
 theorem backward_concurrent_correct {P : Type}
     (hRegs : [idx, doutR, dwte, dwpe].Nodup)
     (hPlain : ∀ r ∈ [dwte, dwpe], r.name.toList.head? ≠ some '@')
