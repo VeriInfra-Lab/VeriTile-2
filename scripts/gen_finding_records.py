@@ -91,9 +91,9 @@ SOURCE_READ_DEFECT_QUALIFIER = "signed by the owner, owner list 38 item 4, 2026-
 PENDING_OWNER_QUALIFIER = "pending owner text approval"
 
 EXPECTED_COUNTS = {
-    "model counterexample": 14,
+    "model counterexample": 12,
     "undocumented reliance": 15,
-    "observed failure": 3,
+    "observed failure": 5,
     "source-read defect": 4,
     "signed_classes_total": 36,
     "pending_owner": 0,
@@ -1157,9 +1157,9 @@ def build_finding_specs() -> list[dict[str, Any]]:
         {
             "id": "F05",
             "kernel": "K15/K16 barrier_all_intra_node_non_atomic_block / _barrier_all_intra_node_non_atomic_once_block",
-            "class": "model counterexample",
-            "class_subtype": "1b",
-            "reading": "no reading, does not depend on A8",
+            "class": "observed failure",
+            "class_subtype": None,
+            "reading": "t06-fallback-barrier-002 (gpu-results cc6797f30, #2560; forced fallback, A8 not lifted; also model counterexample 1b, no reading, does not depend on A8)",
             "pin": {
                 "repo": TRITON_DIST_REPO,
                 "commit": TRITON_DIST_SHA,
@@ -1235,15 +1235,22 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "whereas the device access-to-line map is extracted from the front-end typed body `k15Body` (which inlines "
                 "K16 twice) in `tests/lean/dist/TritonDistRegions.lean`, with no mechanical link between the hand-written "
                 "model and the typed body. Host `n`-word allocation comes from `BarrierAllContext.__init__` in "
-                "`common_ops.py` (invoked by T06 at `T06:223,344`). Does not depend on A8."
+                "`common_ops.py` (invoked by T06 at `T06:223,344`). Does not depend on A8. "
+                "Observed on GPU in `t06-fallback-barrier-002` (#2560 comment 7935454506, `gpu-results` commit `cc6797f30`, "
+                "2x H800 `sm_90`, one node, 10 repeats x 2 ranks): the `n`-word repro overwrote guard words 0-1 as modelled on "
+                "both ranks in every repeat, and the `2n`-word control left all guard words intact. Under #1709 (owner list 74 "
+                "item 1), the finding takes the strongest class (`observed failure`) while retaining its 1b merged Lean negative "
+                "theorems. Boundaries: the fallback path is forced by the test harness, since native P2P atomics are available on "
+                "this machine; the out-of-bounds write lands inside the test's guard buffer, and there is no claim of heap "
+                "corruption; A8 is not lifted."
             ),
         },
         {
             "id": "F06",
             "kernel": "D1 all_to_all_single_2d_kernel, cp_from_recv_buf",
-            "class": "model counterexample",
-            "class_subtype": "1b",
-            "reading": "no reading, arbitrary ShmemReach",
+            "class": "observed failure",
+            "class_subtype": None,
+            "reading": "moe-a2a-003 (gpu-results 364deb8d5, #2213; also moe-a2a-002, #2014; single machine, two logical nodes, local_world_size = 1; also model counterexample 1b, no reading, arbitrary ShmemReach)",
             "pin": {
                 "repo": TRITON_DIST_REPO,
                 "commit": TRITON_DIST_SHA,
@@ -1296,7 +1303,13 @@ def build_finding_specs() -> list[dict[str, Any]]:
                 "The theorem executes on the 1b hand-written 2-rank model (`NoTrail.launch`), while the access-to-line map "
                 "is extracted from the complete verbatim front-end typed bodies `all_to_all_single_2d_kernel` and "
                 "`cp_from_recv_buf` in `bench/dist/moe/all_to_all_single_2d/Kernels.lean`, with no mechanical link between "
-                "the hand-written model and the typed bodies."
+                "the hand-written model and the typed bodies. "
+                "Observed on GPU in `moe-a2a-003` (#2213 comment 7855576256, `gpu-results` commit `364deb8d5`, 2x H800 `sm_90`): "
+                "on a single machine with two logical nodes (`local_world_size = 1`, `IS_INTRA_NODE=False`, NVSHMEM P2P), the "
+                "unmodified original returned round-0 output holding the peer's round-1 data in 20/20 repeats (`moe-a2a-002`, "
+                "#2014: 6/6), and the original plus only the trailing barrier in 0/20; the default one-node path passed. No "
+                "physical multi-node run. Under #1709 (owner list 74 item 3e), the finding takes the strongest class "
+                "(`observed failure`) while retaining its 1b merged Lean negative theorems."
             ),
         },
         {

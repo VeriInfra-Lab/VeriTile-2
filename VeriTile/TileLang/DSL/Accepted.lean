@@ -53,7 +53,9 @@ def syntacticCall (mode : Mode) (name : Name) : Bool :=
         "ld", "st", "put_warp", "get_warp", "put_block", "get_block",
         "wait_eq", "wait_ne", "wait_ge", "wait_le", "wait_gt", "wait_lt",
         "sync_blocks", "barrier_blocks", "get_rank", "get_num_ranks", "warp_any",
-        "multimem_ld_reduce", "multimem_st", "MultimemReduceOp"].contains field)))
+        "multimem_ld_reduce", "multimem_st", "MultimemReduceOp",
+        -- #2595 (sub-step 2.1, Q2): distributed uint32 atomic add (comm.py:122 at 71e71457)
+        "atom_add"].contains field)))
   | _ => name == `math.ceil || sourceIdentifier name
 
 /-- Signed (#83, A3.1). The exclusion list: the pinned exports that the TileLang
@@ -198,28 +200,44 @@ private def scaleArg? (args : List Argument) (key : Name) (index : Nat) : Option
     | _ => none
 
 -- comm.py:88–98. A literal nc=True has no slot for an order or scope.
+-- Pattern-match directly (rather than `BEq Value`) so `decide +kernel` reduces on `nc=True`.
 private def ncDefaultsOK (args : List Argument) : Bool :=
-  if scaleArg? args `nc 5 == some (.boolean true) then
-    (scaleArg? args `scope 2).all (· == .string "gpu") &&
-    (scaleArg? args `sem 3).all (· == .string "weak")
-  else true
+  match scaleArg? args `nc 5 with
+  | some (.boolean true) =>
+    (match scaleArg? args `scope 2 with | none | some (.string "gpu") => true | _ => false) &&
+    (match scaleArg? args `sem 3 with | none | some (.string "weak") => true | _ => false)
+  | _ => true
 
-/-- TileScale statement admission at 71e71457 (#1606). In addition to the fixed
-tile forms, admit ld/st, the six comparison waits, block/warp puts, multimem_st
-and peer copy. Wait scope and semantics and copy peers are keyword-only.
-Rank, thread and address queries are expressions. E-TS5 still checks the whole
+-- comm.py:122 at 71e71457. Returns the previous uint32 value; admitted in both
+-- statement and expression contexts in TileScale mode (#2595 sub-step 2.1).
+private def atomAddSig : TileSignature := ⟨[`target, `value, `scope, `sem], 2, 4⟩
+
+/-- TileScale statement admission at 71e71457 (#1606, #2595 sub-step 2.1). In addition
+to the fixed tile forms, admit ld/st, atom_add, the six comparison waits, block/warp
+puts and gets, block barriers, sync_warp, multimem_st and peer copy. Wait scope and
+semantics and copy peers are keyword-only. Rank, thread, address, warp-value and
+atom_add forms are admitted in expression context. E-TS5 still checks the whole
 program. This is source admission only, independent of TileLang's signatures. -/
 private def tileScaleOp (n : Name) (args : List Argument) : Bool :=
   match n with
   | `T.ld => TileSignature.binds ⟨[`src, `value, `scope, `sem, `na, `nc, `src_pe], 2, 7⟩ args &&
       ncDefaultsOK args
   | `T.st => TileSignature.binds ⟨[`dst, `value, `scope, `sem, `na, `dst_pe], 2, 6⟩ args
+  | `T.atom_add => atomAddSig.binds args
   | `T.wait_eq | `T.wait_ne | `T.wait_ge | `T.wait_le | `T.wait_gt | `T.wait_lt =>
       TileSignature.binds ⟨[`value, `expected, `peer, `scope, `semantics], 2, 5⟩ args &&
       (args.drop 3).all fun | .keyword .. => true | _ => false
+  -- sync.py:154-174 at 71e71457; builtin.py:981-997 at 9ba8a605.
+  | `T.barrier_blocks | `T.sync_blocks => TileSignature.binds ⟨[`barrier], 1, 1⟩ args
+  -- builtin.py:1015-1019 at 71e71457; builtin.py:1082-1084 at 9ba8a605.
+  | `T.sync_warp => TileSignature.binds ⟨[`mask], 0, 1⟩ args
   | `T.put_block => TileSignature.binds ⟨[`src, `dst, `size, `dst_pe], 3, 4⟩ args
   | `T.put_warp => TileSignature.binds
       ⟨[`src, `dst, `size, `dst_pe, `unroll_factor, `enable_aggressive_vectorize], 3, 6⟩ args
+  -- comm.py:31-66 at 71e71457.
+  | `T.get_block => TileSignature.binds ⟨[`src, `dst, `size, `src_pe], 3, 4⟩ args
+  | `T.get_warp => TileSignature.binds
+      ⟨[`src, `dst, `size, `src_pe, `unroll_factor, `enable_aggressive_vectorize], 3, 6⟩ args
   | `T.multimem_st => TileSignature.binds ⟨[`src, `dst], 2, 2⟩ args
   | `T.copy => [[], [`src_pe], [`dst_pe], [`src_pe, `dst_pe]].any (fun keys => fits args 2 keys)
   | `T.clear | `T.use_swizzle | `T.annotate_layout => fits args 1
@@ -276,6 +294,27 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
     | `T.address_of => mode == .tileScale && match args with
       | [.pos (.index _ coords)] => coords.all fun | .atIndex _ => true | _ => false
       | _ => false
+    -- #2595 (sub-step 2.1): TileScale expression-context admissions (TileLang unchanged).
+    -- comm.py:122 at 71e71457.
+    | `T.atom_add => mode == .tileScale && atomAddSig.binds args
+    -- builtin.py:1087-1097 at 9ba8a605.
+    | `T.warp_any => mode == .tileScale && TileSignature.binds ⟨[`value, `mask], 1, 2⟩ args
+    -- reduce_op.py:331-408 at 71e71457.
+    | `T.warp_reduce_sum | `T.warp_reduce_max | `T.warp_reduce_min
+    | `T.warp_reduce_bitand | `T.warp_reduce_bitor =>
+        mode == .tileScale && TileSignature.binds ⟨[`value], 1, 1⟩ args
+    -- builtin.py:699-720 at 71e71457; builtin.py:438-459 at 9ba8a605.
+    | `T.shuffle_elect => mode == .tileScale && TileSignature.binds ⟨[`thread_extent], 1, 1⟩ args
+    -- TVM ec7f7bd9 / 0215a96c python/tvm/tirx/op.py:668-743.
+    | `T.tvm_warp_shuffle =>
+        mode == .tileScale && TileSignature.binds ⟨[`mask, `value, `warp_id, `width, `warp_size], 5, 5⟩ args
+    | `T.tvm_warp_shuffle_up | `T.tvm_warp_shuffle_down =>
+        mode == .tileScale && TileSignature.binds ⟨[`mask, `value, `offset, `width, `warp_size], 5, 5⟩ args
+    -- builtin.py:940-974, 1022-1033 at 71e71457.
+    | `T.shfl_sync =>
+        mode == .tileScale && TileSignature.binds ⟨[`value, `srcLane, `width, `mask], 2, 4⟩ args
+    | `T.shfl_down | `T.shfl_up | `T.shfl_xor =>
+        mode == .tileScale && TileSignature.binds ⟨[`value, `delta, `width, `mask], 2, 4⟩ args
     | `T.alloc_fragment | `T.alloc_shared => fits args 2 || fits args 1 [`dtype] ||
         (n == `T.alloc_shared && mode == .tileScale && fits args 2 [`scope])
     | `T.ceildiv | `T.max | `T.min | `T.empty | `T.floordiv => fits args 2
