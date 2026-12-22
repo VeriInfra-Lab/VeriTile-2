@@ -19,8 +19,9 @@
 - **DeepEP v1 reference pin:** `b57e5e212ab75350f53c72064333e4fe1076b1da` /
   `567632dd59810d77b3cc05553df953cc0f779799` (identical `layout.cu` and `intranode.cu`,
   [DeepEPInventory.md](../../../documents/dist/DeepEPInventory.md)).
-- **Hand-written transcription disclosure (`#1606`):** TileScale front-end admission (`#1606`) is
-  owner-deferred. Therefore `Kernels.lean` and `CombineContract.lean` use a **hand-written Lean
+- **Hand-written transcription disclosure (`#1606`):** TileScale front-end admission (`#1606`)
+  landed on 2026-12-20 via #2375 (`71e71457` surface), but lowering an admitted program to a
+  `Dist.Launch` is not implemented. Therefore `Kernels.lean` and `CombineContract.lean` use a **hand-written Lean
   transcription** verified by [check_sources.py](check_sources.py) against the pinned `9ba8a605`
   artifacts committed in this repository.
 - **Source-reading bridge (prose only; not Lean hypotheses):**
@@ -208,7 +209,7 @@ transfer sites) runs all 7 concurrent warp-group agents across both ranks, reusi
 
 ## 5. Honest Idealizations & Boundaries
 
-- **Hand-written transcription (`#1606` deferred):** `Kernels.lean` and `CombineContract.lean` are
+- **Hand-written transcription (`#1606` admitted, no lowering):** `Kernels.lean` and `CombineContract.lean` are
   hand-transcribed against the pinned `9ba8a605` metadata checked by `check_sources.py`, not
   automatically elaborated by a TileScale front-end admission pass.
 - **Arbitrary-address lowering vs concrete wiring:** `Kernels.lean` proves all `*_lower` lemmas
