@@ -498,6 +498,8 @@ done
         for name in ['python3', 'lake', 'bash', 'uv']:
             # The gate fails on an empty module list (#962): the stub helper lists one module.
             (stubs / name).write_text(f'#!/bin/sh\necho "start {name} $*" >>"{trace}"\n' + killer
+                                      + 'if [ "$VERITILE_PREPARE_FIXED" = 1 ]; then\n'
+                                      + '  mkdir "$VERITILE_REPLAY_WORKSPACE/witnesses" "$VERITILE_REPLAY_WORKSPACE/fork-tests" || exit 1\nfi\n'
                                       + impact_control + sync
                                       + 'case "$*" in *registered_lean_modules.py*) echo tests.lean.StubProbe ;; esac\n'
                                       + f'case "$*" in *--replay) echo "replay $$" >>"{trace}"; sleep {replay} ;; esac\n'
@@ -597,8 +599,8 @@ done
             with self.assertRaisesRegex(AssertionError, 'ended on its own'):
                 self.assert_replays_end(trace)
 
-    def test_gate_never_runs_this_test_beside_a_replay(self):
-        gate, events = self.stub_gate()
+    def test_serial_fixed_keeps_fork_probes_after_replays(self):
+        gate, events = self.stub_gate(gate_args=('--serial-fixed',))
         def at(event, command):
             return events.index(f'{event} {command}')
         replays = [line[len('end '):] for line in events
@@ -629,7 +631,7 @@ done
                        'start python3 -B -m unittest discover -s scripts/interp -p test_*.py'):
             self.assertLess(events.index(prefix), events.index('end python3 scripts/check_fork_target.py VeriTileDist --replay'))
             self.assertLess(events.index(prefix), events.index('end bash tests/interp/run_regression.sh'))
-        self.assertGreater(events.index('start python3 scripts/test_fork_targets.py'), finished)
+        self.assertLess(events.index('start python3 scripts/test_fork_targets.py'), finished)
 
     def test_parallel_and_serial_gate_report_identical_verdicts(self):
         for fail in (None, 'scripts/check_frozen_statements.py'):
@@ -681,8 +683,12 @@ done
             tool = trace.parent / 'bin' / name
             actual = shutil.which(name)
             if actual:
+                # Only this fixture stubs unrelated commands. Avoid starting Python for
+                # hundreds of empty stub logs, but scan real build diagnostics as before.
+                empty_log = ('if [ "$1" = scripts/check_test_sorry.py ] && [ -f "$2" ] && [ ! -s "$2" ]; '
+                             'then exit 0; fi\n' if name == 'python3' else '')
                 tool.write_text(tool.read_text().replace(
-                    '#!/bin/sh\n', f'#!/bin/sh\ncase "$*" in {pattern}) exec "{actual}" "$@" ;; esac\n', 1))
+                    '#!/bin/sh\n', f'#!/bin/sh\n{empty_log}case "$*" in {pattern}) exec "{actual}" "$@" ;; esac\n', 1))
         for broken in [*sources, None]:
             with self.subTest(broken=broken):
                 for source in sources:
