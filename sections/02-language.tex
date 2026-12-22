@@ -1,32 +1,26 @@
-% DRAFT — not for submission
 % ==============================================================================
-% Issue #269 ("[W.2] Language and typing")
-% DRAFT section body extending the moved material draft (sections/02-language.tex,
-% #2500) with signed-foundation, fact-card, and #1 limits-register traceability.
+% DRAFT --- Issue #269 ("[W.2] Language and typing")
+% MATERIAL DRAFT ONLY: definitions, notation table, distributed syntax over the
+% tile core, storage tiers, typing/well-formedness rules, and core-vs.-full
+% architectural split.
 % NO conclusions and NO paper numbers (no kernel counts, theorem counts, LOC,
-% or evaluation figures). Floating-point touchpoints stay as TODO(FP).
+% or evaluation figures).
 % Every syntax form, storage tier, scope/ordering qualifier, typing/WF rule,
 % and architectural boundary is cited to its exact Lean source file, line(s),
-% and declaration/constructor at main commit 839e3fd8d.
+% and declaration/constructor at main commit a3b76ac25.
 % ==============================================================================
 
 \section{Language and Typing}\label{sec:language}
 
-\noindent\textbf{[DRAFT --- not for submission; no conclusions or evaluation numbers.]}
+\noindent\textbf{[DRAFT --- Material draft only; no conclusions or numbers.]}
 
 \medskip
 \noindent This section specifies the distributed language layer built over the
 sequential tile core, its storage tiers and symmetric addressing model, its
-scope and memory-ordering qualifiers, its typing and well-formedness rules, the
-core-versus-full architectural split, and the signed foundations and claim
-boundaries governing them. Extending the tile core without adding constructors
-to sequential \texttt{Op} or \texttt{Stmt} keeps single-CTA numerical reasoning
-decoupled from multi-rank synchronization and memory-space visibility. Every
-syntactic form, storage tier, qualifier, rule, and boundary below is cited
-directly to its Lean definition, constructor, theorem, or tracking record at
-\texttt{main} commit \texttt{839e3fd8d}.
-
-\noindent\texttt{TODO(FP)}
+scope and memory-ordering qualifiers, its typing and well-formedness rules, and
+the core-versus-full architectural split. Every syntactic form, storage tier,
+qualifier, and rule below is cited directly to its Lean definition, constructor,
+or theorem at commit \texttt{a3b76ac25}.
 
 % ------------------------------------------------------------------------------
 \subsection{Notation}\label{sec:lang-notation}
@@ -34,7 +28,7 @@ directly to its Lean definition, constructor, theorem, or tracking record at
 
 Table~\ref{tab:lang-notation} summarizes the metavariables, semantic domains,
 and judgments used throughout the distributed language and typing rules,
-together with their Lean definitions at commit \texttt{839e3fd8d}. The
+together with their Lean definitions at commit \texttt{a3b76ac25}. The
 sequential tile core is imported by reference rather than duplicated here:
 expression terms $e \in \mathsf{Op}$ (\texttt{Op}/\texttt{AlgOp},
 \texttt{VeriTile/Triton/Core/Ast.lean:113,569}), memory operands
@@ -56,7 +50,7 @@ shapes (\texttt{TileShape}, \texttt{Tile}, \texttt{Broadcast},
 \centering
 \small
 \caption{Notation for the distributed layer over the sequential tile core,
-with exact Lean definitions at commit \texttt{839e3fd8d}.}\label{tab:lang-notation}
+with exact Lean definitions at commit \texttt{a3b76ac25}.}\label{tab:lang-notation}
 \begin{tabular}{@{}lll@{}}
 \toprule
 \textbf{Symbol / Form} & \textbf{Meaning} & \textbf{Lean Definition (File and Lines)} \\
@@ -391,7 +385,7 @@ expose a TMEM constructor (\texttt{VeriTile/TileLang/DSL/Alloc.lean:26,57--65}).
 \centering
 \footnotesize
 \caption{Storage tiers (\texttt{Space}), lifetimes, liveness, accessibility,
-and TileLang allocation mappings at commit \texttt{839e3fd8d}.}\label{tab:storage-tiers}
+and TileLang allocation mappings at commit \texttt{a3b76ac25}.}\label{tab:storage-tiers}
 \begin{tabular}{@{}llllll@{}}
 \toprule
 \textbf{Space Constructor} & \textbf{Lifetime} & \textbf{\texttt{Space.live} ($\mathit{run}$)} & \textbf{\texttt{Accessible} ($a, sp$)} & \textbf{TileLang \texttt{AllocForm}} & \textbf{Lean Citation} \\
@@ -798,26 +792,15 @@ source programs before lowering to the distributed core:
     \texttt{Marker.ctaExit},
     \texttt{VeriTile/Dist/Frontend/RegionHandoff.lean:44--66}), with
     CTA-isolation proved by \texttt{sameCta\_of\_shared\_access}
-    (\texttt{VeriTile/Dist/Frontend/RegionHandoff.lean:78--89}). On the
-    region-free elected-signal (2B) path, \texttt{checkElectedReleaseExit}
-    via \texttt{releaseExitWalk} inside \texttt{threadZeroStatements}
-    (\texttt{VeriTile/Dist/Frontend/TritonDist/Segments.lean:1397--1458,1465--1472})
-    refuses an unquieted elected \texttt{signal\_op} release followed by CTA
-    work or another \texttt{signal\_op} (and refuses a \texttt{quiet()} without
-    a closing CTA or cooperative grid barrier), while accepting a release
-    followed only by a closing barrier (\texttt{DL-38},
-    \texttt{documents/dist/ModelLimitations.md:93--146}, \#1577, \#1654).
-  \item \textbf{TileLang / TileScale admission, noncoherent-load checks, and refusal guards}
+    (\texttt{VeriTile/Dist/Frontend/RegionHandoff.lean:78--89}).
+  \item \textbf{TileLang / TileScale admission and noncoherent-load checks}
     (\texttt{VeriTile/TileLang/DSL/Accepted.lean:45,172,517},
     \texttt{VeriTile/TileLang/DSL/NoncoherentCheck.lean:25--55,523--528}):
     \texttt{Program.accepted} enforces closed mode-specific call allowlists
     (\texttt{syntacticCall}, \texttt{syncSignature?});
     \texttt{Program.noncoherentLoadsAccepted} statically rejects
     \texttt{T.ld(..., nc=True)} whenever a peer may write the same buffer during
-    the kernel (\texttt{NoncoherentReason}, E-TS5). Runtime refusal guards for
-    zero range steps, zero integer divisors, and natural-number subtraction
-    underflow are audited per signed main-result row in
-    \texttt{documents/dist/RefusalCoverage.md:1--24} (\texttt{DL-76}, \#2258).
+    the kernel (\texttt{NoncoherentReason}, E-TS5).
   \item \textbf{Explicit trust-assumption typing}
     (\texttt{VeriTile/Dist/Assumptions.lean:12--24,385--424}):
     every semantic-source or translation-correctness premise beyond the core
@@ -827,13 +810,11 @@ source programs before lowering to the distributed core:
     \texttt{builtinTrustAssumptionDeclarations}.
 \end{enumerate}
 
-\noindent\texttt{TODO(FP)}
-
 \begin{table*}[t]
 \centering
 \footnotesize
 \caption{Front-end scope and memory-ordering typing rules at commit
-\texttt{839e3fd8d}. Unlisted strings fail elaboration or return \texttt{none}.}\label{tab:qualifier-typing}
+\texttt{a3b76ac25}. Unlisted strings fail elaboration or return \texttt{none}.}\label{tab:qualifier-typing}
 \begin{tabular}{@{}llll@{}}
 \toprule
 \textbf{Surface Primitive} & \textbf{Admitted Scopes} & \textbf{Admitted Orders / Semantics} & \textbf{Lowered \texttt{Mode} / \texttt{Event} (Lean Citation)} \\
@@ -913,7 +894,7 @@ TileScale \texttt{T.multimem\_*} &
 \subsection{Core-vs.-Full Architectural Split}\label{sec:lang-core-full}
 % ------------------------------------------------------------------------------
 
-At commit \texttt{839e3fd8d}, the codebase does not divide \texttt{VeriTile/Dist/}
+At commit \texttt{a3b76ac25}, the codebase does not divide \texttt{VeriTile/Dist/}
 into parallel \texttt{Core/} and \texttt{Full/} subdirectories (only
 \texttt{VeriTile/Dist/Protocol/Core.lean} carries a \texttt{Core} filename).
 Instead, the core-versus-full separation is realized across explicit,
@@ -1015,7 +996,7 @@ machine-checked module boundaries summarized in Table~\ref{tab:core-full-split}:
 \centering
 \footnotesize
 \caption{Summary of the core-versus-full architectural split at commit
-\texttt{839e3fd8d}.}\label{tab:core-full-split}
+\texttt{a3b76ac25}.}\label{tab:core-full-split}
 \begin{tabular}{@{}lll@{}}
 \toprule
 \textbf{Split Axis} & \textbf{Core Layer (Lean Definitions)} & \textbf{Full Layer (Lean Definitions)} \\
@@ -1057,101 +1038,3 @@ Flat / Protocol vs.\ Structured &
 \bottomrule
 \end{tabular}
 \end{table*}
-
-% ------------------------------------------------------------------------------
-\subsection{Signed Foundations, Fact-Card Traceability, and Claim Boundaries}\label{sec:lang-boundaries}
-% ------------------------------------------------------------------------------
-
-Every core typing, storage, scope, segment, judgment, and surface-admission
-definition above is backed by signed statements in
-\texttt{documents/dist/FrozenStatements.tsv:11--165}, indexed per signed
-main-result row (K1--K19, K21, and D1--D6) under
-\texttt{documents/dist/FactCards/} (e.g., \texttt{K1.md:1--40},
-\texttt{K7.md:157}, \texttt{D1.md:87--88}, \texttt{D1-tilelang.md:77}), and
-bounded by the limits register in issue~\#1. General canonical-schedule
-normalization and determinism (C3) are refuted by counterexample for launches
-observing RMW return values (\texttt{documents/TargetLedger.md:91--93}, \#53,
-\#54), so \texttt{Safe} does not imply determinism.
-Table~\ref{tab:lang-boundaries} traces each language and typing layer to its
-signed statements and governing limits.
-
-\begin{table*}[t]
-\centering
-\footnotesize
-\caption{Traceability from W.2 language and typing layers to signed statements
-in \texttt{documents/dist/FrozenStatements.tsv} and the issue~\#1 limits
-register at commit \texttt{839e3fd8d}.}\label{tab:lang-boundaries}
-\begin{tabular}{@{}lll@{}}
-\toprule
-\textbf{Language / Typing Layer} & \textbf{\texttt{FrozenStatements.tsv}} & \textbf{Governing Limits (\texttt{\#1}) and Pinned Evidence} \\
-\midrule
-Storage tiers, lifetimes, scopes, & \texttt{L11--L27} &
-  \texttt{DL-01} compiler/codegen trust base; \texttt{DL-04} host Python, PyTorch, \\
-\texttt{symmAt}, \texttt{ThreadGuard} & &
-  driver, and copy engine unmodelled (\texttt{FactCards/D1.md:87--88}); \\
-& & \texttt{DL-06} documentation pins (\texttt{documents/dist/VersionTable.md:1--15}, \#1696) \\
-\addlinespace[2pt]
-Event pairing, conflicts, & \texttt{L31--L41} &
-  \texttt{DL-38} signal-word front-end path guard alignment (\#1577, \#1654, \\
-counters, transfers & &
-  Part~1A deferred on \#976) and ML3 synchronous \texttt{Fire.bump} \\
-& & (\texttt{documents/dist/ModelLimitations.md:93--146}); \texttt{DL-44} unbounded \\
-& & integer counters/words (\texttt{documents/SemanticCaveats.md:16}, \#1704) \\
-\addlinespace[2pt]
-Segments, footprints, slicing, & \texttt{L42--L46}, &
-  \texttt{DL-16} A14 SIMT entry/exit handoff barrier boundary \\
-sequential recovery & \texttt{L73--L78} &
-  (\texttt{documents/dist/PrimitiveSources.md:2233}, \#272); \texttt{DL-76} refusal-check \\
-& & coverage (\texttt{documents/dist/RefusalCoverage.md:1--24}, \#2258) \\
-\addlinespace[2pt]
-HB edges, static scope checker, & \texttt{L64--L72}, &
-  \texttt{DL-79} \texttt{GridLaunchedOrdinary} constrains writes only, not reads \\
-trust assumptions, judgments & \texttt{L160--L162}, &
-  (\texttt{documents/GridReadFootprints.md:1--20}, \#2388, \texttt{FactCards/K7.md:157}); \\
-& \texttt{L165} & ML1 \texttt{.atomic .sys} cross-rank boundary (\texttt{ModelLimitations.md:14--47}) \\
-\addlinespace[2pt]
-TileLang / TileScale surface & \texttt{L79--L94} &
-  \texttt{DL-40} no proved multi-GPU row in TileLang or TileScale \\
-AST and closed admission & &
-  (\texttt{FactCards/D1-tilelang.md:77}, \#1); \texttt{DL-80} \texttt{T.use\_swizzle} proved \\
-& & on sequential \texttt{runGrid} model only (\#1551, \#1) \\
-\addlinespace[2pt]
-Upstream-port interpreter & Outside core &
-  \texttt{DL-72} approved temporary interpreter dispatch deviations (\#1733, \#1752) \\
-deviations & event defs &
-  and temporary TopK \texttt{Compute.lean} comparison deviation \\
-& & (\texttt{documents/dist/DL72Removal.md:47--76}, \#2262) \\
-\bottomrule
-\end{tabular}
-\end{table*}
-
-\begin{itemize}
-  \item \textbf{Trust base, unmodelled host stack, and documentation pins
-    (\texttt{DL-01}, \texttt{DL-04}, \texttt{DL-06}).} Compiler and code
-    generation remain in the trust base (\texttt{DL-01}); host Python, PyTorch,
-    CUDA driver, and copy engine are outside the model (\texttt{DL-04},
-    indexed per row in \texttt{documents/dist/FactCards/}); and all core event
-    rules and front-end qualifier allowlists are pinned to
-    \texttt{documents/dist/VersionTable.md:1--15} (\texttt{DL-06}, \#1696).
-  \item \textbf{Front-end lowering vs.\ core semantics (\texttt{DL-16},
-    \texttt{DL-38}, \texttt{DL-40}).} SIMT region handoffs rest on assumption
-    A14 (\texttt{DL-16}, \#272); standalone \texttt{signal\_op} executes
-    synchronously in core \texttt{Fire.bump} (ML3) while the 2B elected-signal
-    front end enforces the release-exit guard (\texttt{DL-38}, \#1577, \#1654,
-    with Part~1A on \texttt{Cursor.prepare} deferred on \#976); and
-    TileLang/TileScale surface typing carries no proved multi-GPU row
-    (\texttt{DL-40}, \#1).
-  \item \textbf{Integer widths, refusal coverage, grid read footprints,
-    swizzle scope, and temporary interpreter deviations (\texttt{DL-44},
-    \texttt{DL-72}, \texttt{DL-76}, \texttt{DL-79}, \texttt{DL-80}).}
-    Counters and signal words are unbounded mathematical integers without
-    overflow claims (\texttt{DL-44}, \#1704); zero-stride, zero-divisor, and
-    natural-underflow refusals are tracked per row (\texttt{DL-76}, \#2258);
-    \texttt{GridLaunchedOrdinary} constrains writes only and not reads
-    (\texttt{DL-79}, \texttt{documents/GridReadFootprints.md:1--20}, \#2388);
-    \texttt{T.use\_swizzle} is proved on the sequential \texttt{runGrid} model
-    only (\texttt{DL-80}, \#1551); and temporary interpreter deviations are
-    tracked for joint retirement (\texttt{DL-72}, \#1733, \#2262).
-\end{itemize}
-
-\noindent\texttt{TODO(FP)}
