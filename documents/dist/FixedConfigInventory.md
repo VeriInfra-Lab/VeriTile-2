@@ -28,7 +28,7 @@ The four dimensions:
 
 - Symbolic under this criterion: K1 (`T01.Symbolic` runs the repaired T01 quotation at variable `n`), K15/K16 (`FallbackBarrier` and `FallbackBarrierNLaunch` both run `k15Body`) and K21 (`RingHandoffN.launch` runs the quoted `K21.segment`).
 - Partial under this criterion: K3/K4 (`RoundOrder.Grid.launch`, F 294–296, a separate #1433 script with no link to the source-checked `K3Grid`/`K4Grid`), K19 (hand-written producer emissions in both launches), D2 (W-rank lift of the hand-written two-rank model), D4 (`D4Geom`, F 303–310, 365–366) and D5 (`MultiRank.Geo`, F 311–314, 351; "not compiled from Triton-distributed frontend IR").
-- Rows whose signed statement is itself symbolic, with no separate model (K2, K6, K10, K11, K17, K18, D1, D6), are not affected.
+- Rows whose signed statement is itself symbolic, with no separate model (K2, K5–K11, K17, K18, D1, D6), are not affected.
 
 This is the conservative reading. It is an inventory only and moves no ledger value.
 
