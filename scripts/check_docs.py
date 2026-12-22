@@ -104,7 +104,10 @@ DERIVED_SOURCES = {
     'VeriTile/Triton/DSL': ('UniformJitFunctions.lean',),
     'VeriTile/Triton/Random': ('Philox.lean',),
     'scripts/fixtures/tilelang_roots': ('*.py.txt',),
-    'bench/tilelang/overlap/gemm_reducescatter': ('Kernels.lean',),
+    'bench/tilelang/deepep_v1/intranode': ('get_dispatch_layout.py', 'dispatch.py', 'combine.py'),
+    'bench/tilelang/overlap/gemm_reducescatter': (
+        'Kernels.lean', 'example_gemm_rs_overlapped.py', 'example_gemm_rs_specialized.py',
+        'reduce_scatter_utils.py'),
     'tests/lean': ('PhiloxRandom.lean', 'TileLangPinnedRoots.lean'),
     'site/src/lib': ('vector-add-record.json',),
     # Files imported by the A2 registry. Family A1 uses its own source check.
@@ -163,7 +166,9 @@ def check_source_header(source, path, record):
                                 Path('bench/dist/tutorials/T04'), Path('bench/dist/tutorials/T05'),
                                 Path('bench/dist/moe/all_to_all_vdev_2d_offset'),
                                 Path('bench/dist/moe/all_to_all_single_2d'),
-                                Path('bench/tilelang/overlap/allgather_gemm')}
+                                Path('bench/tilelang/overlap/allgather_gemm'),
+                                Path('bench/tilelang/deepep_v1/intranode'),
+                                Path('bench/tilelang/overlap/gemm_reducescatter')}
                 and path.suffix == '.py' and path.name != 'check_sources.py')
             or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')

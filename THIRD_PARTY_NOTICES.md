@@ -92,6 +92,16 @@ The holder-neutral [MIT text](licenses/MIT.txt) follows [SPDX v3.26.0](https://g
 
 [Source and licence at `71e71457d40ed6e6a2dad297936bfdbff21d104b`](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/LICENSE). MIT. The version 1 files use [the second pin](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/LICENSE), which has the same licence text.
 
+The [DeepEP v1 intranode kernels](bench/tilelang/deepep_v1/intranode) and
+[GEMM reduce-scatter factories](bench/tilelang/overlap/gemm_reducescatter)
+below are unmodified TileScale sources. The former cover the layout, dispatch and
+combine files for K22–K28. The latter cover T4–T6, including the ring helper.
+This source inventory excludes upstream test drivers and the inter-node port.
+The adjacent `.attribution` files give line spans. Check the intranode bytes
+against the [original SHA-256 entries](experiments/interp_gpu/deepep_v1/source-sha256.json)
+and the three factory blobs with
+`python3 bench/tilelang/overlap/gemm_reducescatter/check_sources.py --sources bench/tilelang/overlap/gemm_reducescatter`.
+
 ```text
     MIT License
 
@@ -129,6 +139,12 @@ The holder-neutral [MIT text](licenses/MIT.txt) follows [SPDX v3.26.0](https://g
 | `bench/tilelang/overlap/allgather_gemm/example_allgather_gemm_overlapped.py`, `bench/tilelang/overlap/allgather_gemm/example_allgather_gemm_overlapped_fixed.py`, `bench/tilelang/overlap/allgather_gemm/Kernels.lean`, `bench/tilelang/overlap/allgather_gemm/Contract.lean` | [example_allgather_gemm_overlapped.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/allgather_gemm/example_allgather_gemm_overlapped.py) |
 | `bench/tilelang/overlap/allgather_gemm/References/AGGemm.lean`, `bench/tilelang/overlap/allgather_gemm/References/AGPersistent.lean`, `bench/tilelang/overlap/allgather_gemm/References/AGReset.lean`, `bench/tilelang/overlap/allgather_gemm/References/FixedAGGemm.lean`, `bench/tilelang/overlap/allgather_gemm/References/FixedAGPersistent.lean`, `bench/tilelang/overlap/allgather_gemm/References/FixedAGPull.lean`, `bench/tilelang/overlap/allgather_gemm/References/FixedAGReset.lean` | [example_allgather_gemm_overlapped.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/allgather_gemm/example_allgather_gemm_overlapped.py) |
 | `b11` | [sync.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/tilelang/language/distributed/sync.py) |
+| `bench/tilelang/deepep_v1/intranode/get_dispatch_layout.py` | [get_dispatch_layout.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/get_dispatch_layout.py) |
+| `bench/tilelang/deepep_v1/intranode/dispatch.py` | [dispatch.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/dispatch.py) |
+| `bench/tilelang/deepep_v1/intranode/combine.py` | [combine.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/combine.py) |
+| `bench/tilelang/overlap/gemm_reducescatter/example_gemm_rs_overlapped.py` | [example_gemm_rs_overlapped.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/gemm_reducescatter/example_gemm_rs_overlapped.py) |
+| `bench/tilelang/overlap/gemm_reducescatter/example_gemm_rs_specialized.py` | [example_gemm_rs_specialized.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/gemm_reducescatter/example_gemm_rs_specialized.py) |
+| `bench/tilelang/overlap/gemm_reducescatter/reduce_scatter_utils.py` | [reduce_scatter_utils.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/gemm_reducescatter/reduce_scatter_utils.py) |
 | `bench/tilelang/overlap/gemm_reducescatter/Kernels.lean` | [example_gemm_rs_overlapped.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/gemm_reducescatter/example_gemm_rs_overlapped.py), [example_gemm_rs_specialized.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/gemm_reducescatter/example_gemm_rs_specialized.py), [reduce_scatter_utils.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/gemm_reducescatter/reduce_scatter_utils.py) |
 | `experiments/interp_gpu/deepep_v1/dispatch-release.patch` | [dispatch.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/dispatch.py), [combine.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/combine.py) |
 | `experiments/interp_gpu/deepep_v1/combine-cta.patch`, `experiments/interp_gpu/deepep_v1/combine-cta.cu` | [combine.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/combine.py) |
