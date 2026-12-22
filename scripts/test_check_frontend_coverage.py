@@ -48,6 +48,20 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(counts[0]['complete'], 1)
         self.assertEqual(counts[0]['signed'], 0)
 
+    def test_signed_abstract_models_remain_gaps(self):
+        document = (coverage.ROOT / coverage.TABLE).read_text()
+        marker = 'abstract model (signed), '
+        counts = coverage.check(coverage.ROOT, document)
+        for name in ('K10', 'K19', 'D1', 'D2', 'D4', 'D6'):
+            with self.subTest(name=name):
+                row = next(line for line in document.splitlines() if line.startswith(f'| {name} |'))
+                self.assertIn(' signed — ' + marker, row.split('|')[4])
+                changed = document.replace(row, row.replace(marker, '', 1))
+                other = coverage.check(coverage.ROOT, changed)
+                self.assertEqual(other[2]['complete'], counts[2]['complete'] + 1)
+                self.assertEqual(other[2]['signed'], counts[2]['signed'])
+                self.assertEqual(other[3], counts[3])
+
     def test_supplement_checked_but_excluded(self):
         extra = self.row.replace('| X |', '| Y |')
         self.assertEqual(self.run_table(self.row, extra=extra), self.run_table(self.row))
