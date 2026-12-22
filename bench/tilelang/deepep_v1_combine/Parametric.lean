@@ -11,9 +11,10 @@ UNSIGNED. This file adds new statements only; no signed statement changes.
 **What is parametric.** The rank count `n`, the tokens per rank `T`, the routing `R` (and through
 `topkRouting` the expert count `E`, `top_k` = `K`, the expert-to-rank map and the gate weights),
 the ring capacity `cap` (`num_recv_buffer_tokens`, any `cap ≥ 1`), the hidden index type `ι`
-(any type, so `hidden` and the `recv_topk_weights` columns are both covered), the payloads
-(`back`, any real values) and the per-source row offsets `off` (`rank_prefix_matrix`) are all
-variables.
+(any type; `recv_topk_weights` is covered when `ι` includes the `top_k` columns, which the source
+reduces from the same slots in lanes `< num_topk`, `DC:328–339`), the payloads (`back`, any real
+values) and the per-source row offsets `off` (the offsets from `rank_prefix_matrix` and
+`channel_prefix_matrix`, `DC:152–163`) are all variables.
 
 **Level of the model.** This is a hand-written protocol model, not an S4 launch: each step below is
 one atomic protocol action of one agent, and a run is any finite sequence of enabled steps (every
@@ -22,6 +23,10 @@ interleaving of all agents of all ranks). The memory-model reading (release/acqu
 The theorem shows that the head/tail counter protocol never overwrites an unconsumed ring slot,
 that every reduction reads the rows of its own token, that every complete state holds the
 combine result, and that every reachable state can complete.
+
+**No proved link to the launch or the source.** No theorem links this protocol model to the S4
+launch of `Kernels.lean` or to the pinned source; its faithfulness to `DC` rests on reading the
+cited lines. The parametric S4 proof and that link are #2610.
 
 **Agents (per receiver rank `s` and peer rank `d`).**
 - sender `d → s` (`DC:171–224`): `write` (room wait `DC:175` and slot write `DC:189–210`) and
@@ -35,13 +40,21 @@ combine result, and that every reachable state can complete.
 and branches on its sign and value, and `commit` advances `warp_channel_head_idx` by the source
 formula `expected_head < 0 ? -expected_head - 1 : expected_head + 1` (`DC:343–345`). Its content is
 the explicit hypothesis `AfterNotify.sendHead`: the value K27 (`DC:51–69`) leaves, including the
-heuristic `last_head = 2^25` (`DC:51`) for an unrouted token with no later routed token.
+heuristic `last_head = 2^25` (`DC:51`) for an unrouted token with no later routed token. K27
+rewrites only the negative entries (`DC:68–69`); the non-negative entries of routed tokens are
+written by dispatch (K25 `DD:347–349`, K26 `DD:616`), and with one channel the dispatch tail
+equals `pos`.
 
 **Explicit premises for later items.** `AfterNotify` (K27's cleared head/tail words `DC:37–38` and
 rewritten `send_head`) is the "after-notify state" premise that item 2.5 is to discharge from the
-repaired K23/K24/K27. `RowLayout` (the sender rows hold the expert outputs in channel order) is
+repaired K23/K24/K27 together with dispatch K25/K26 (the routed `send_head` entries). `RowLayout` (the sender rows hold the expert outputs in channel order) is
 the dispatch-plus-expert premise for the end-to-end composition (item 2.7). `Start` is K28's own
 start (`DC:168` local tail, `DC:230–237` shared-array initialization before `T.sync_threads`).
+
+**Assumption inside the model (item 2.7).** Routing agreement: `Step.write` lets the sender
+`d → s` write exactly `count R s d` rows. The source sends
+`rank_prefix_matrix[send_rank_id, rank] − rank_offset` rows (`DC:152–154`), so the model assumes
+that `rank_prefix_matrix` agrees with the routing `R`; this is not a premise of the theorem.
 
 **Arithmetic.** Payloads and sums are exact reals; the BF16/FP32 reduction order of the source is
 not modelled (floating point waits for upstream).
@@ -49,7 +62,18 @@ not modelled (floating point waits for upstream).
 **Fixed in this model (not in the list of item 2.4; reported).** One channel (`num_sms = 2`), one
 sender warp per peer (the source splits a chunk over `warps_per_rank` warps), chunk size
 `num_max_send_tokens = 1`, and one reduction warp per receiver CTA (the source uses `warps - 1`
-warps round-robin and a minimum over their heads). -/
+warps round-robin and a minimum over their heads). Also:
+- the counters are `Nat`; the source counters are `int32`, including the `2^31 − 1` `min_head`
+  sentinel (`DC:259`, `DC:263`);
+- `read` and `commit` are atomic whole-row steps; the source loads 8-element chunks per lane
+  (`DC:308–316`) and stores `recv_x` chunk by chunk before the head update (`DC:325`, `DC:343`);
+- there is no `warp_retired` and no coordinator exit (`DC:230–232`, `DC:243–249`, `DC:347–350`):
+  `relayTail` and `relayHead` are always enabled, which over-approximates the source; this is
+  sound for the safety parts, and "can complete" does not cover the coordinator loop's own exit;
+- `channel_src_idx_buffers` (`DC:198–202`) is not modelled (the receiver does not read it);
+- any `n` is allowed, while the source needs `num_ranks ≤ 32` (`shared_channel_tail_idx[32]`,
+  `lane_id < num_ranks`) and `warps_per_rank = 24 / num_ranks ≥ 1`; the model is more general,
+  so no source case is lost. -/
 namespace VeriTile.Bench.TileScaleDeepEPV1Combine.Parametric
 
 open VeriTile.Dist
@@ -170,7 +194,9 @@ def Complete {cap : Nat} (st : State n T cap ι) : Prop := ∀ s, st.tok s = T �
 /-! ## Premises -/
 
 /-- UNSIGNED. The after-notify premise (item 2.5 discharges it): K27 cleared `channel_head_idx`
-and `channel_tail_idx` (`DC:37–38`) and rewrote `send_head` (`DC:51–69`). -/
+and `channel_tail_idx` (`DC:37–38`) and rewrote the negative `send_head` entries (`DC:51–69`). The
+non-negative entries of routed tokens come from dispatch (K25 `DD:347–349`, K26 `DD:616`), so
+item 2.5 also needs K25/K26 and the one-channel fact that the dispatch tail equals `pos`. -/
 structure AfterNotify (R : MoERouting n T) {cap : Nat} (st : State n T cap ι) : Prop where
   head : ∀ c, st.head c = 0
   tail : ∀ c, st.tail c = 0
@@ -567,7 +593,7 @@ destination ranks of what they return for that token;
 covering the destination ranks (`moeCombine`), and every channel is drained;
 (4) can be completed by some further interleaving.
 Steps are atomic protocol actions; the memory-model reading of the two-rank S4 theorems is not
-part of this statement. -/
+part of this statement, and no theorem links this model to the S4 launch or the source (#2610). -/
 theorem parametricCombine_correct (R : MoERouting n T) (cap : Nat) (hcap : 0 < cap)
     (off : Fin n → Fin n → Nat) (back : Fin n → RankTensor n (Fin T × ι)) (st0 : State n T cap ι)
     (notify : AfterNotify R st0) (layout : RowLayout R off back st0) (start : Start st0) :
