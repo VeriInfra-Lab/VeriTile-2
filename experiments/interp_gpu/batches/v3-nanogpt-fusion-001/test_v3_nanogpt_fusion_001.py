@@ -592,6 +592,53 @@ class OfflineJudgeTest(unittest.TestCase):
                 report = JUDGE.judge(bundle, COMMIT, check_cpu_ref=False)
                 self.assertEqual(report["passed"], expect_pass)
 
+    def test_negative_tanh_gelu_kill_thresholds(self) -> None:
+        """Pin all three conjuncts (`strict > 0`, `max_abs > 1e-4`, `max_ulp > 100`) of `negative_strict_1e-4_100ulp`."""
+        base = {"footprint": 0, "nan_inf": 0, "strict": 1, "max_abs": 2e-4, "max_ulp": 101}
+        ok, detail = JUDGE._negative_pair_killed("negative_strict_1e-4_100ulp", base)
+        self.assertTrue(ok)
+        self.assertIsNone(detail)
+
+        for label, patch_metrics in (
+            ("strict_zero", {"strict": 0}),
+            ("max_abs_below_threshold", {"max_abs": 5e-5, "max_ulp": 200}),
+            ("max_abs_at_boundary", {"max_abs": 1e-4, "max_ulp": 200}),
+            ("max_ulp_below_threshold", {"max_abs": 2e-4, "max_ulp": 50}),
+            ("max_ulp_at_boundary", {"max_abs": 2e-4, "max_ulp": 100}),
+        ):
+            with self.subTest(direct=label):
+                metrics = {**base, **patch_metrics}
+                killed, reason = JUDGE._negative_pair_killed("negative_strict_1e-4_100ulp", metrics)
+                self.assertFalse(killed)
+                self.assertIsNotNone(reason)
+                self.assertIn("negative tanh-GELU", reason)
+
+        # End-to-end bundle check on `linear_gelu/negative_tanh_gelu`:
+        # `1e-6` vs `5e-5` triggers `strict > 0` and `max_ulp > 100` while keeping `max_abs <= 1e-4`,
+        # so the judge MUST reject it as `unexpected_agreement` (kills weakening to `strict > 0` only).
+        with tempfile.TemporaryDirectory() as tmp:
+            tid = "linear_gelu/negative_tanh_gelu"
+            test = next(t for t in self.batch["tests"] if t["id"] == tid)
+            orig, _ = JUDGE.compute_cpu_references(test)
+            orig_vals = list(struct.unpack(f"<{len(orig.data) // 4}f", orig.data))
+            orig_vals[0] = 1e-6
+            cand_vals = list(orig_vals)
+            cand_vals[0] = 5e-5
+            orig_t = tensorfile.Tensor("fp32", orig.shape, struct.pack(f"<{len(orig_vals)}f", *orig_vals))
+            cand_t = tensorfile.Tensor("fp32", orig.shape, struct.pack(f"<{len(cand_vals)}f", *cand_vals))
+            pair_metrics = compare.compare(cand_t, orig_t, HARNESS.OUTPUT_SENTINEL)
+            self.assertGreater(pair_metrics["strict"], 0)
+            self.assertGreater(pair_metrics["max_ulp"], 100)
+            self.assertLessEqual(pair_metrics["max_abs"], 1e-4)
+
+            bundle = Path(tmp) / "weak_tanh_bundle"
+            _write_valid_bundle(bundle, self.batch, overrides={tid: {"original": orig_t, "candidate": cand_t}})
+            report = JUDGE.judge(bundle, COMMIT, check_cpu_ref=False)
+            self.assertFalse(report["passed"])
+            row = next(r for r in report["rows"] if r["test"] == tid)
+            self.assertFalse(row["passed"])
+            self.assertEqual(row["classification"], "unexpected_agreement")
+
     def test_nan_inf_and_non_ok_status_fail_with_exit_1(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tid = "linear_gelu/exact_small"
