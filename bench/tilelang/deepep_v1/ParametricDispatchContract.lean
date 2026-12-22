@@ -7,7 +7,7 @@ Generalises `twoRankDispatch_correct` (`DispatchContract.lean`) so that **every 
 free symbolic variable**:
 1. `numRanks : Nat` (rank count),
 2. `numTokens : Nat` (tokens per rank),
-3. `numExperts : Nat` (expert count, with arbitrary `expertOwner : Fin numExperts → Fin numRanks`),
+3. `numExperts : Nat` (expert count, block-owned per rank via `numLocalExperts = numExperts / numRanks`, `DD:261, 379–386`),
 4. `topK : Nat` (`top_k`, with arbitrary `topkIdx` / `topkWeight`),
 5. `ringCap : Nat` with `1 ≤ ringCap` (arbitrary positive ring capacity),
 6. `payload : Fin numRanks → Fin numTokens → ℝ` (arbitrary real-valued token payloads).
@@ -26,11 +26,23 @@ No proof in this file assumes an exit acquire on `T.barrier_blocks` (`E-TS8` / `
 K25 (`dispatch_main`, `DD:270-516`) transfers all `2 + 2 * P.topK` fields per routed token through
 the `ringCap`-slot ring buffer:
 - `recv_x` (real payload),
-- `recv_src_idx` (source token index),
-- `recv_topk_idx[0..topK-1]` (destination-filtered expert index or `-1`),
-- `recv_topk_weights[0..topK-1]` (destination-filtered gate weight or `0`),
+- `recv_src_idx` (source token index; field `1` stores `token_idx` into `channel_src_idx_buffers`
+  (`DD:374`), loads it with `.plain` (`DD:485–489`), and stores it to `recv_src_idx` (`DD:490`);
+  by `#2605`, both the `nc=True` original and the coherent repair lower to `.plain`, so the third
+  repair is now a modelled event; neither this PR nor `#2605` has a theorem separating the two
+  (`#2605`, W1)),
+- `recv_topk_idx[0..topK-1]` (destination-filtered rank-local expert index `e - d * numLocalExperts`
+  or `-1`, `DD:261, 379–386`),
+- `recv_topk_weights[0..topK-1]` (destination-filtered gate weight or `0`, `DD:396`),
 while preserving `rank_prefix_matrix` unchanged. K26 (`cached_dispatch_main`, `DD:547-747`) has
 its own separate contract in `CachedDispatchContract.lean`.
+
+## Link to Pinned Source (`#2610`) & Model Scope
+No theorem links `parametricDispatchLaunch` / `parametricCachedDispatchLaunch` to the S4 launch of
+`Kernels.lean` or to the pinned source; faithfulness rests on the cited `DD` lines. That link is
+`#2610`. Unlike `#2607`, `SoundLaunch`, `DRF`, and `¬ Fault` are proved here for `N` agents
+(covering `#2610`'s first bullet for dispatch). See `ParametricRing.lean` ("Fixed in this model")
+for the complete list of structural parameters fixed in this model.
 
 ## Existing Signed Theorems Preserved
 `DispatchContract.lean` (`twoRankDispatch_correct`) and `Kernels.lean` are untouched; the
@@ -46,12 +58,51 @@ open VeriTile.Triton (MemCell)
 
 /-- Explicit post-K23 (`notify_dispatch_main`) initial-state precondition for K25 (`dispatch_main`).
 Item 2.5 (`#2599`) discharges this premise from repaired K23 without assuming a `T.barrier_blocks`
-exit acquire (`E-TS8` / `E-TS19`). -/
+exit acquire (`E-TS8` / `E-TS19`).
+
+**Model assumptions on pre-dispatch metadata:** this model assumes that `rank_prefix_matrix`,
+`channel_prefix_matrix`, and `is_token_in_rank` (`DD:348`, `DD:352`, built by the layout kernel)
+agree with the routing induced by `P`. Because the receiver in this model never reads
+`rank_prefix_matrix` (the sender writes global `P.startOffset` directly; see item (h) under
+"Fixed in this model" in `ParametricRing.lean`), the S4 proofs use `rankPrefix` only for the
+postcondition frame clause. -/
 structure AfterNotifyDispatchState (P : DispatchParams) (σ : DistState) : Prop where
   numRanksEq : σ.numRanks = P.numRanks
   channelZero : RingChannelZero P.numRanks σ
   rankPrefix : ∀ s d : Fin P.numRanks,
     σ.cell (rankPrefixAddr s.val d.val) = .of .nat (P.endOffset s d)
+
+/-- Concrete witness `DistState` satisfying `AfterNotifyDispatchState P` for any `P` and base
+state `σ'`. -/
+def witnessDispatchState (P : DispatchParams) (σ' : DistState) : DistState where
+  numRanks := P.numRanks
+  cell p :=
+    if p.region = "channel_start_offset" ∨ p.region = "channel_end_offset" ∨
+        p.region = "channel_tail_idx" ∨ p.region = "channel_head_idx" then
+      .of .nat 0
+    else if p.region = "rank_prefix_matrix" then
+      match p.space with
+      | .global d =>
+        if hd : d < P.numRanks then
+          if hs : p.offset < P.numRanks then
+            .of .nat (P.endOffset ⟨p.offset, hs⟩ ⟨d, hd⟩)
+          else σ'.cell p
+        else σ'.cell p
+      | _ => σ'.cell p
+    else σ'.cell p
+  context := σ'.context
+
+/-- Premise witness: `AfterNotifyDispatchState P` is satisfiable for every symbolic `P`. -/
+theorem afterNotifyDispatch_satisfiable (P : DispatchParams) (σ' : DistState) :
+    AfterNotifyDispatchState P (witnessDispatchState P σ') where
+  numRanksEq := rfl
+  channelZero :=
+    { startOffZero := fun _ _ => by simp [witnessDispatchState, startOff]
+      endOffZero := fun _ _ => by simp [witnessDispatchState, endOff]
+      tailZero := fun _ _ => by simp [witnessDispatchState, tailAddr]
+      headZero := fun _ _ => by simp [witnessDispatchState, headAddr] }
+  rankPrefix s d := by
+    simp [witnessDispatchState, rankPrefixAddr, s.isLt, d.isLt]
 
 /-! ## 2. K25 Ring Schema (`2 + 2 * P.topK` Fields per Routed Token) -/
 
@@ -430,7 +481,9 @@ theorem neg_k25_nonSymmetric_fault (P : DispatchParams) (σ₀ : DistState)
 /-! ## 5. Concrete Two-Rank Fixture Instantiation Bridge -/
 
 /-- Instantiation of `DispatchParams` reproducing the concrete two-rank fixture in `Kernels.lean`
-(`numRanks = 2`, `numTokens = 2`, `numExperts = 2`, `topK = 2`, `ringCap = 1`, payloads `11, 13, 21, 23`). -/
+(`numRanks = 2`, `numTokens = 2`, `numExperts = 2` so `numLocalExperts = 1`: rank `0` owns expert `0`
+with local index `0` and rank `1` owns expert `1` with local index `0`; `topK = 2`, `ringCap = 1`,
+payloads `11, 13, 21, 23`). -/
 noncomputable def twoRankFixtureParams : DispatchParams where
   numRanks := 2
   numTokens := 2
@@ -438,7 +491,6 @@ noncomputable def twoRankFixtureParams : DispatchParams where
   topK := 2
   ringCap := 1
   hCap := Nat.le_refl 1
-  expertOwner e := e
   topkIdx s t k :=
     match s.val, t.val, k.val with
     | 0, 0, 0 => some ⟨0, by omega⟩
@@ -464,24 +516,29 @@ theorem twoRankFixtureParams_routing_dest (s : Fin 2) (t : Fin 2) :
   fin_cases s <;> fin_cases t <;>
     (ext d; fin_cases d <;>
       (rw [DispatchParams.mem_routing_dest];
-       simp [DispatchParams.tokenToRank, twoRankFixtureParams, twoRankRouting, List.finRange];
+       simp [DispatchParams.tokenToRank, DispatchParams.numLocalExperts,
+         twoRankFixtureParams, twoRankRouting, List.finRange];
        decide))
 
 private theorem twoRankFixture_routeTokens_00 :
     twoRankFixtureParams.routeTokens (0 : Fin 2) (0 : Fin 2) = [(0 : Fin 2)] := by
-  simp [DispatchParams.routeTokens, DispatchParams.tokenToRank, twoRankFixtureParams, List.finRange]
+  simp [DispatchParams.routeTokens, DispatchParams.tokenToRank, DispatchParams.numLocalExperts,
+    twoRankFixtureParams, List.finRange]
 
 private theorem twoRankFixture_routeTokens_01 :
     twoRankFixtureParams.routeTokens (0 : Fin 2) (1 : Fin 2) = [(0 : Fin 2), (1 : Fin 2)] := by
-  simp [DispatchParams.routeTokens, DispatchParams.tokenToRank, twoRankFixtureParams, List.finRange]
+  simp [DispatchParams.routeTokens, DispatchParams.tokenToRank, DispatchParams.numLocalExperts,
+    twoRankFixtureParams, List.finRange]
 
 private theorem twoRankFixture_routeTokens_10 :
     twoRankFixtureParams.routeTokens (1 : Fin 2) (0 : Fin 2) = [(0 : Fin 2), (1 : Fin 2)] := by
-  simp [DispatchParams.routeTokens, DispatchParams.tokenToRank, twoRankFixtureParams, List.finRange]
+  simp [DispatchParams.routeTokens, DispatchParams.tokenToRank, DispatchParams.numLocalExperts,
+    twoRankFixtureParams, List.finRange]
 
 private theorem twoRankFixture_routeTokens_11 :
     twoRankFixtureParams.routeTokens (1 : Fin 2) (1 : Fin 2) = [(1 : Fin 2)] := by
-  simp [DispatchParams.routeTokens, DispatchParams.tokenToRank, twoRankFixtureParams, List.finRange]
+  simp [DispatchParams.routeTokens, DispatchParams.tokenToRank, DispatchParams.numLocalExperts,
+    twoRankFixtureParams, List.finRange]
 
 private theorem twoRankFixture_routeLen_00 :
     twoRankFixtureParams.routeLen (0 : Fin 2) (0 : Fin 2) = 1 := by
@@ -586,5 +643,27 @@ theorem twoRankFixtureParams_rows (d : Fin 2) (p : Nat) :
 theorem twoRankFixtureParams_tokens :
     twoRankFixtureParams.tokens = twoRankTokens := by
   funext s i; rfl
+
+/-- End-to-end instantiation check on `twoRankFixtureParams` (where route `0 → 1` carries 2 tokens
+through a `ringCap = 1` ring buffer, exercising the `T.wait_ge` room-wait crossing). -/
+example (σ' : DistState) :
+    SoundLaunch (parametricDispatchLaunch twoRankFixtureParams repairedRingVariant) ∧
+    DRF (parametricDispatchLaunch twoRankFixtureParams repairedRingVariant)
+      (witnessDispatchState twoRankFixtureParams σ') ∧
+    (∀ sched f,
+      Run (parametricDispatchLaunch twoRankFixtureParams repairedRingVariant)
+        ((parametricDispatchLaunch twoRankFixtureParams repairedRingVariant).initial
+          (witnessDispatchState twoRankFixtureParams σ')) sched f →
+      ¬ Fault (parametricDispatchLaunch twoRankFixtureParams repairedRingVariant) f) ∧
+    CanCompleteFromEveryPrefix (parametricDispatchLaunch twoRankFixtureParams repairedRingVariant)
+      (witnessDispatchState twoRankFixtureParams σ') ∧
+    Completes (parametricDispatchLaunch twoRankFixtureParams repairedRingVariant)
+      (witnessDispatchState twoRankFixtureParams σ') ∧
+    ImplementsAll (parametricDispatchLaunch twoRankFixtureParams repairedRingVariant)
+      (witnessDispatchState twoRankFixtureParams σ')
+      (K25DispatchPost twoRankFixtureParams (witnessDispatchState twoRankFixtureParams σ')) :=
+  parametricDispatch_correct twoRankFixtureParams
+    (witnessDispatchState twoRankFixtureParams σ')
+    (afterNotifyDispatch_satisfiable twoRankFixtureParams σ')
 
 end VeriTile.Bench.TileScaleDeepEPV1.Parametric

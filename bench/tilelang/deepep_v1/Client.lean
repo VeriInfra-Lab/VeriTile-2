@@ -87,6 +87,7 @@ open VeriTile.Bench.TileScaleDeepEPV1.Parametric
 #axiomsClean DispatchParams.sum_localExpertWeight_eq_routing_weight
 
 -- ParametricDispatchContract.lean (K25 dispatch_main, fully symbolic)
+#axiomsClean afterNotifyDispatch_satisfiable
 #axiomsClean parametricDispatch_soundLaunch
 #axiomsClean parametricDispatch_drf
 #axiomsClean parametricDispatch_noFault
@@ -104,6 +105,7 @@ open VeriTile.Bench.TileScaleDeepEPV1.Parametric
 #axiomsClean twoRankFixtureParams_tokens
 
 -- CachedDispatchContract.lean (K26 cached_dispatch_main, fully symbolic)
+#axiomsClean afterNotifyCachedDispatch_satisfiable
 #axiomsClean k25_post_rezero_satisfies_afterNotifyCached
 #axiomsClean parametricCachedDispatch_soundLaunch
 #axiomsClean parametricCachedDispatch_drf
@@ -360,6 +362,12 @@ info: Trust assumptions used by DispatchParams.sum_localExpertWeight_eq_routing_
 #guard_msgs in #print_trust_assumptions DispatchParams.sum_localExpertWeight_eq_routing_weight
 
 /--
+info: Trust assumptions used by afterNotifyDispatch_satisfiable:
+  none
+-/
+#guard_msgs in #print_trust_assumptions afterNotifyDispatch_satisfiable
+
+/--
 info: Trust assumptions used by parametricDispatch_soundLaunch:
   none
 -/
@@ -448,6 +456,12 @@ info: Trust assumptions used by twoRankFixtureParams_tokens:
   none
 -/
 #guard_msgs in #print_trust_assumptions twoRankFixtureParams_tokens
+
+/--
+info: Trust assumptions used by afterNotifyCachedDispatch_satisfiable:
+  none
+-/
+#guard_msgs in #print_trust_assumptions afterNotifyCachedDispatch_satisfiable
 
 /--
 info: Trust assumptions used by k25_post_rezero_satisfies_afterNotifyCached:

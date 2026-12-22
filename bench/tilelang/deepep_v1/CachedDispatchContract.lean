@@ -9,7 +9,7 @@ Dedicated S4 contract for **K26** (`cached_dispatch_main`, `DD:547-747`), separa
 Like K25, K26 is parameterised by `P : DispatchParams` with **all six parameters variable**:
 1. `numRanks : Nat` (rank count),
 2. `numTokens : Nat` (tokens per rank),
-3. `numExperts : Nat` (expert count, with arbitrary `expertOwner : Fin numExperts → Fin numRanks`),
+3. `numExperts : Nat` (expert count, block-owned per rank via `numLocalExperts = numExperts / numRanks`, `DD:261, 379–386`),
 4. `topK : Nat` (`top_k`, with arbitrary `topkIdx` / `topkWeight`),
 5. `ringCap : Nat` with `1 ≤ ringCap` (arbitrary positive ring capacity),
 6. `payload : Fin numRanks → Fin numTokens → ℝ` (arbitrary real-valued token payloads).
@@ -25,24 +25,35 @@ Like K25, K26 is parameterised by `P : DispatchParams` with **all six parameters
 2. **2-field transfer only (`recv_x` and `recv_src_idx`) + explicit frame preservation:**
    Unlike K25 (which copies `2 + 2 * topK` fields per token), K26 copies **only** `recv_x` and
    `recv_src_idx` through `channel_x_buffers` and `channel_src_idx_buffers` (`k26Schema` has
-   `numFields := 2`). K26's postcondition `K26CachedDispatchPost` proves both fresh `MoEDispatch`
-   on the new `payload` AND explicit frame preservation of the cached `recv_topk_idx`,
-   `recv_topk_weights`, and `rank_prefix_matrix` cells from `σ₀`.
+   `numFields := 2`). Field `1` stores `token_idx` into `channel_src_idx_buffers` (`DD:374`),
+   loads it with `.plain` (`DD:726–730`), and stores it to `recv_src_idx` (`DD:731`). By `#2605`,
+   both the `nc=True` original and the coherent repair lower to `.plain`, so the third repair is
+   now a modelled event; neither this PR nor `#2605` has a theorem separating the two (`#2605`,
+   W1). K26's postcondition `K26CachedDispatchPost` proves fresh `MoEDispatch` on the new
+   `payload` AND explicit frame preservation of the cached `recv_topk_idx`, `recv_topk_weights`,
+   and `rank_prefix_matrix` cells from `σ₀`.
 3. **K25 → K24 → K26 handoff bridge (`k25_post_rezero_satisfies_afterNotifyCached`):**
    Proves that re-zeroing only the four channel metadata words after any complete K25 run and
    replacing `payload` (holding the cached routing/layout fixed) yields a state satisfying
    `AfterNotifyCachedDispatchState` for the new `payload`.
-4. **Stated `T.shuffle_elect(96)` leader-election boundary (`DD:653, 739`, `DeepEPInventory.md:253`):**
-   In pinned TileScale `9ba8a605`, K26 elects per-peer tail/head publication leaders using
-   `T.shuffle_elect(96)` (`768 / 8 = 96`), which elects exactly one leader per peer warp group at
-   `numRanks = 8`, but mismatches `num_threads_per_rank = 768 / numRanks` when `numRanks ≠ 8`
-   (multiple leaders when `numRanks < 8`, potentially zero leaders when `numRanks > 8`).
-   - `parametricCachedDispatchLaunch` models the repaired single-leader-per-peer-group election
-     (matching pinned source verbatim at `numRanks = 8` and parameterised cleanly by
-     `num_threads_per_rank` for general `numRanks`).
-   - Negative control (vi) `neg_k26_missingTailLeader_not_completes` (`tailLeader := false`)
-     explicitly proves that if a peer group lacks an elected leader at `DD:653`, `Completes` fails
-     for every non-empty route. -/
+4. **K26 `T.shuffle_elect(96)` boundary (`DD:653, 739`, `DeepEPInventory.md`):**
+   One agent per route stores the tail (`DD:653–660`) and head (`DD:739–740`) once per round; the
+   model has no thread or election parameter.
+   - The model matches the pinned source at `numRanks = 8`.
+   - For 2 and 4 ranks, the pinned source has several threads storing the same value
+     (`DeepEPInventory.md`), which the model does not represent.
+   - Above 8 ranks is outside the source's supported range (`buffer.py:57`); there a missing
+     leader is a candidate, not a repair of the pinned source.
+   - Negative control (vi) `neg_k26_missingTailLeader_not_completes` (`tailLeader := false`,
+     global across all routes so no route publishes its tail) proves `¬ Completes` on any
+     non-empty route; the head store at `DD:739` has no matching control.
+
+## Link to Pinned Source (`#2610`) & Model Scope
+No theorem links `parametricDispatchLaunch` / `parametricCachedDispatchLaunch` to the S4 launch of
+`Kernels.lean` or to the pinned source; faithfulness rests on the cited `DD` lines. That link is
+`#2610`. Unlike `#2607`, `SoundLaunch`, `DRF`, and `¬ Fault` are proved here for `N` agents
+(covering `#2610`'s first bullet for dispatch). See `ParametricRing.lean` ("Fixed in this model")
+for the complete list of structural parameters fixed in this model. -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1.Parametric
 
@@ -53,7 +64,15 @@ open VeriTile.Triton (MemCell)
 
 /-- Explicit post-K24 (`cached_notify_dispatch_main`) initial-state precondition for K26
 (`cached_dispatch_main`). Discharged by item 2.5 (`#2599`) from repaired K24 without assuming
-a `T.barrier_blocks` exit acquire (`E-TS8` / `E-TS19`). -/
+a `T.barrier_blocks` exit acquire (`E-TS8` / `E-TS19`).
+
+**Model assumptions on pre-dispatch metadata:** this model assumes that `rank_prefix_matrix`,
+`channel_prefix_matrix`, and `is_token_in_rank` (`DD:348`, `DD:352`, built by the layout kernel)
+agree with the routing induced by `P`. Because the receiver in this model never reads
+`rank_prefix_matrix` (the sender writes global `P.startOffset` directly; see item (h) under
+"Fixed in this model" in `ParametricRing.lean`), the S4 proofs use `cachedRankPrefix`,
+`cachedRecvTopkIdx`, and `cachedRecvTopkWeight` only to carry the cached values through the
+frame preservation clause. -/
 structure AfterNotifyCachedDispatchState (P : DispatchParams) (σ : DistState) : Prop where
   numRanksEq : σ.numRanks = P.numRanks
   channelZero : RingChannelZero P.numRanks σ
@@ -65,6 +84,68 @@ structure AfterNotifyCachedDispatchState (P : DispatchParams) (σ : DistState) :
   cachedRecvTopkWeight : ∀ s d : Fin P.numRanks, ∀ k (hk : k < P.routeLen s d) (j : Fin P.topK),
     σ.cell (recvTopkWeightAddr d.val (P.startOffset s d + k) j.val) =
       MemCell.real (P.localExpertWeight s (P.routeToken s d k hk) d j)
+
+/-- Concrete witness `DistState` satisfying `AfterNotifyCachedDispatchState P` for any `P` and
+base state `σ'`. -/
+noncomputable def witnessCachedDispatchState (P : DispatchParams) (σ' : DistState) : DistState where
+  numRanks := P.numRanks
+  cell p :=
+    if p.region = "channel_start_offset" ∨ p.region = "channel_end_offset" ∨
+        p.region = "channel_tail_idx" ∨ p.region = "channel_head_idx" then
+      .of .nat 0
+    else if p.region = "rank_prefix_matrix" then
+      match p.space with
+      | .global d =>
+        if hd : d < P.numRanks then
+          if hs : p.offset < P.numRanks then
+            .of .nat (P.endOffset ⟨p.offset, hs⟩ ⟨d, hd⟩)
+          else σ'.cell p
+        else σ'.cell p
+      | _ => σ'.cell p
+    else if p.region = "recv_topk_idx" then
+      match p.space with
+      | .global d =>
+        if hd : d < P.numRanks then
+          let rj := Nat.unpair p.offset
+          if hj : rj.2 < P.topK then
+            match P.rows ⟨d, hd⟩ rj.1 with
+            | some (s, t) => .of .int (P.localExpertIdx s t ⟨d, hd⟩ ⟨rj.2, hj⟩)
+            | none => σ'.cell p
+          else σ'.cell p
+        else σ'.cell p
+      | _ => σ'.cell p
+    else if p.region = "recv_topk_weights" then
+      match p.space with
+      | .global d =>
+        if hd : d < P.numRanks then
+          let rj := Nat.unpair p.offset
+          if hj : rj.2 < P.topK then
+            match P.rows ⟨d, hd⟩ rj.1 with
+            | some (s, t) => MemCell.real (P.localExpertWeight s t ⟨d, hd⟩ ⟨rj.2, hj⟩)
+            | none => σ'.cell p
+          else σ'.cell p
+        else σ'.cell p
+      | _ => σ'.cell p
+    else σ'.cell p
+  context := σ'.context
+
+/-- Premise witness: `AfterNotifyCachedDispatchState P` is satisfiable for every symbolic `P`. -/
+theorem afterNotifyCachedDispatch_satisfiable (P : DispatchParams) (σ' : DistState) :
+    AfterNotifyCachedDispatchState P (witnessCachedDispatchState P σ') where
+  numRanksEq := rfl
+  channelZero :=
+    { startOffZero := fun _ _ => by simp [witnessCachedDispatchState, startOff]
+      endOffZero := fun _ _ => by simp [witnessCachedDispatchState, endOff]
+      tailZero := fun _ _ => by simp [witnessCachedDispatchState, tailAddr]
+      headZero := fun _ _ => by simp [witnessCachedDispatchState, headAddr] }
+  cachedRankPrefix s d := by
+    simp [witnessCachedDispatchState, rankPrefixAddr, s.isLt, d.isLt]
+  cachedRecvTopkIdx s d k hk j := by
+    simp [witnessCachedDispatchState, recvTopkIdxAddr, d.isLt, j.isLt, Nat.unpair_pair,
+      P.rows_at s d k hk]
+  cachedRecvTopkWeight s d k hk j := by
+    simp [witnessCachedDispatchState, recvTopkWeightAddr, d.isLt, j.isLt, Nat.unpair_pair,
+      P.rows_at s d k hk]
 
 /-- Replace only the real token payloads of `P` while keeping the cached routing, expert layout,
 and ring capacity fixed (the exact reuse pattern of K26 `cached_dispatch_main`). -/
@@ -84,15 +165,15 @@ theorem k25_post_rezero_satisfies_afterNotifyCached (P : DispatchParams) (σ₀ 
     (hZero : RingChannelZero P.numRanks σ₁)
     (hKeepNonCtrl : ∀ p, ¬ IsControlAddr p → σ₁.cell p = f.mem.cell p) :
     AfterNotifyCachedDispatchState (P.withPayload newPayload) σ₁ := by
-  rcases P with ⟨nR, nT, nE, tK, rC, hC, eO, tI, tW, pay⟩
+  rcases P with ⟨nR, nT, nE, tK, rC, hC, tI, tW, pay⟩
   let P0 : DispatchParams :=
     { numRanks := nR, numTokens := nT, numExperts := nE, topK := tK,
-      ringCap := rC, hCap := hC, expertOwner := eO, topkIdx := tI, topkWeight := tW, payload := pay }
+      ringCap := rC, hCap := hC, topkIdx := tI, topkWeight := tW, payload := pay }
   have hTokens : ∀ s d : Fin nR, (P0.withPayload newPayload).routeTokens s d = P0.routeTokens s d := by
     intro s d
     simp only [DispatchParams.routeTokens, DispatchParams.tokenToRank, P0]
     apply List.filter_congr; intro t _; congr 1; funext k
-    cases tI s t k <;> simp
+    cases tI s t k <;> simp [DispatchParams.ownsExpert, DispatchParams.numLocalExperts]
   have hLen : ∀ s d : Fin nR, (P0.withPayload newPayload).routeLen s d = P0.routeLen s d := fun s d =>
     congrArg List.length (hTokens s d)
   have hStart : ∀ s d : Fin nR, (P0.withPayload newPayload).startOffset s d = P0.startOffset s d := by
@@ -120,14 +201,14 @@ theorem k25_post_rezero_satisfies_afterNotifyCached (P : DispatchParams) (σ₀ 
       hStart s d, hTokEq s d k hk hk']
     refine (hK25.2.2.1 s d k hk' j).trans (congrArg (MemCell.of .int) ?_)
     simp only [DispatchParams.localExpertIdx, P0]
-    cases tI s (P0.routeToken s d k hk') j <;> simp
+    cases tI s (P0.routeToken s d k hk') j <;> simp [DispatchParams.ownsExpert, DispatchParams.numLocalExperts]
   · intro s d k hk j
     have hk' : k < P0.routeLen s d := (hLen s d) ▸ hk
     rw [hKeepNonCtrl (recvTopkWeightAddr d.val _ j.val) (by simp [IsControlAddr, recvTopkWeightAddr]),
       hStart s d, hTokEq s d k hk hk']
     refine (hK25.2.2.2.1 s d k hk' j).trans (congrArg MemCell.real ?_)
     simp only [DispatchParams.localExpertWeight, P0]
-    cases tI s (P0.routeToken s d k hk') j <;> simp
+    cases tI s (P0.routeToken s d k hk') j <;> simp [DispatchParams.ownsExpert, DispatchParams.numLocalExperts]
 
 /-! ## 2. K26 Ring Schema (2 Fields Only: `recv_x` & `recv_src_idx`) -/
 
@@ -221,10 +302,12 @@ noncomputable def k26Schema (P : DispatchParams) : RingSchema where
   outAddr_inj := k26OutAddr_inj
 
 /-- Parametric S4 launch for DeepEP v1 K26 (`cached_dispatch_main`, `DD:547-747`) under variant `v`.
-Under `repairedRingVariant`, each peer warp group has a single elected leader publishing
-`channel_tail_idx` and `channel_head_idx` (matching pinned `T.shuffle_elect(96)` at `numRanks = 8`
-and parameterised by `num_threads_per_rank` for general `numRanks`); `missingTailLeaderRingVariant`
-(`tailLeader := false`) witnesses the leader-loss failure mode at `DD:653`. -/
+Under `repairedRingVariant`, one agent per route stores `channel_tail_idx` (`DD:653–660`) and
+`channel_head_idx` (`DD:739–740`) once per round; the model has no thread or election parameter.
+This matches the pinned source at `numRanks = 8`, does not represent the multi-thread duplicate
+stores at 2 and 4 ranks (`DeepEPInventory.md`), and treats `numRanks > 8` as outside the source's
+supported range (`buffer.py:57`). `missingTailLeaderRingVariant` (`tailLeader := false`, global
+across all routes) omits all tail publications. -/
 noncomputable def parametricCachedDispatchLaunch (P : DispatchParams) (v : RingVariant) :
     Launch RingPC :=
   ringLaunch (k26Schema P) v
@@ -235,8 +318,10 @@ noncomputable def parametricCachedDispatchLaunch (P : DispatchParams) (v : RingV
 1. Frozen `MoEDispatch` holds on `recv_x` with respect to `P.routing`, `P.rows`, `P.tokens`;
 2. Every routed output row carries the exact source token index in `recv_src_idx`;
 3. **Cached metadata frame preservation:** `recv_topk_idx`, `recv_topk_weights`, and
-   `rank_prefix_matrix` are untouched by K26 (`= σ₀.cell ...`) AND remain equal to
-   `P.localExpertIdx`, `P.localExpertWeight`, and `P.endOffset`;
+   `rank_prefix_matrix` are untouched by K26 (`= σ₀.cell ...`); the companion "remain equal to"
+   conjuncts (`P.localExpertIdx`, `P.localExpertWeight`, `P.endOffset`) simply carry the
+   `AfterNotifyCachedDispatchState` premise through the frame (only the frame preservation
+   `= σ₀.cell ...` is new content);
 4. Every `(s, d)` ring channel has fully drained (`tail = head = P.routeLen s d`). -/
 def K26CachedDispatchPost (P : DispatchParams) (σ₀ : DistState) (f : Config RingPC) : Prop :=
   MoEDispatch P.routing P.rows P.tokens (recvXOfState P.numRanks f.mem) ∧
@@ -436,14 +521,40 @@ theorem neg_k26_nonSymmetric_fault (P : DispatchParams) (σ₀ : DistState)
       Fault (parametricCachedDispatchLaunch P nonSymmetricRingVariant) f :=
   neg_ring_nonSymmetric_fault (k26Schema P) σ₀ s₀ d₀ hne
 
-/-- **K26 Negative control (vi) — missing tail leader (`tailLeader := false`, `DD:653` `T.shuffle_elect(96)` hazard):**
-when a peer group has no elected leader publishing `channel_tail_idx` (as happens with hardcoded
-`T.shuffle_elect(96)` when a peer group's thread range contains no multiple of `96`), K26 can never
-complete (`¬ Completes`) on any non-empty route `(s₀, d₀)`. -/
+/-- **K26 Negative control (vi) — missing tail publication (`tailLeader := false`, `DD:653`):**
+`tailLeader := false` is global across all routes so no route publishes its tail; K26 then never
+completes (`¬ Completes`) on any non-empty route `(s₀, d₀)`. Note that the head store at `DD:739`
+has no matching control. -/
 theorem neg_k26_missingTailLeader_not_completes (P : DispatchParams) (σ₀ : DistState)
     (hAfter : AfterNotifyCachedDispatchState P σ₀)
     (s₀ d₀ : Fin P.numRanks) (hPos : 0 < P.routeLen s₀ d₀) :
     ¬ Completes (parametricCachedDispatchLaunch P missingTailLeaderRingVariant) σ₀ :=
   neg_ring_missingTailLeader_not_completes (k26Schema P) σ₀ hAfter.channelZero s₀ d₀ hPos
+
+/-! ## 5. Concrete Two-Rank Fixture Instantiation Check -/
+
+/-- End-to-end K26 instantiation check on `twoRankFixtureParams` (where route `0 → 1` carries 2
+tokens through a `ringCap = 1` ring buffer, exercising the `T.wait_ge` room-wait crossing). -/
+example (σ' : DistState) :
+    SoundLaunch (parametricCachedDispatchLaunch twoRankFixtureParams repairedRingVariant) ∧
+    DRF (parametricCachedDispatchLaunch twoRankFixtureParams repairedRingVariant)
+      (witnessCachedDispatchState twoRankFixtureParams σ') ∧
+    (∀ sched f,
+      Run (parametricCachedDispatchLaunch twoRankFixtureParams repairedRingVariant)
+        ((parametricCachedDispatchLaunch twoRankFixtureParams repairedRingVariant).initial
+          (witnessCachedDispatchState twoRankFixtureParams σ')) sched f →
+      ¬ Fault (parametricCachedDispatchLaunch twoRankFixtureParams repairedRingVariant) f) ∧
+    CanCompleteFromEveryPrefix
+      (parametricCachedDispatchLaunch twoRankFixtureParams repairedRingVariant)
+      (witnessCachedDispatchState twoRankFixtureParams σ') ∧
+    Completes (parametricCachedDispatchLaunch twoRankFixtureParams repairedRingVariant)
+      (witnessCachedDispatchState twoRankFixtureParams σ') ∧
+    ImplementsAll (parametricCachedDispatchLaunch twoRankFixtureParams repairedRingVariant)
+      (witnessCachedDispatchState twoRankFixtureParams σ')
+      (K26CachedDispatchPost twoRankFixtureParams
+        (witnessCachedDispatchState twoRankFixtureParams σ')) :=
+  parametricCachedDispatch_correct twoRankFixtureParams
+    (witnessCachedDispatchState twoRankFixtureParams σ')
+    (afterNotifyCachedDispatch_satisfiable twoRankFixtureParams σ')
 
 end VeriTile.Bench.TileScaleDeepEPV1.Parametric

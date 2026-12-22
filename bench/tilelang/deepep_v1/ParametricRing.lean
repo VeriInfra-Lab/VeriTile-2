@@ -17,7 +17,7 @@ Fully symbolic, kernel-checked S4 ring-buffer channel engine shared by:
 `DispatchParams` makes every dimension and payload symbolic:
 1. `numRanks : Nat` — arbitrary rank count,
 2. `numTokens : Nat` — arbitrary tokens per rank,
-3. `numExperts : Nat` — arbitrary expert count (with arbitrary `expertOwner : Fin numExperts → Fin numRanks`),
+3. `numExperts : Nat` — arbitrary expert count (block-owned per rank via `numLocalExperts = numExperts / numRanks`, `DD:261, 379–386`),
 4. `topK : Nat` — arbitrary `top_k` (with arbitrary `topkIdx` / `topkWeight`),
 5. `ringCap : Nat` with `hCap : 1 ≤ ringCap` — arbitrary positive ring capacity,
 6. `payload : Fin numRanks → Fin numTokens → ℝ` — arbitrary real-valued token payloads.
@@ -29,8 +29,43 @@ Fully symbolic, kernel-checked S4 ring-buffer channel engine shared by:
   preserving cached top-k cells via `ringLaunch_frame`).
 - Every S4 theorem (`SoundLaunch`, `DRF`, `¬ Fault`, `CanCompleteFromEveryPrefix`, `Completes`,
   `ImplementsAll`, plus exact frame preservation) is proved unconditionally by induction over
-  arbitrary `Run`s with zero `fin_cases`, zero `#guard`-only claims, zero `sorry`, and zero
-  custom axioms. -/
+  arbitrary `Run`s with zero `fin_cases`, zero `#guard`-only claims, no unproven obligations, and
+  zero custom axioms.
+
+## Fixed in this model
+The following structural aspects of the pinned TileScale source (`DD:270–516`, `DD:547–747`) are
+fixed or idealized in this S4 model:
+- (a) `num_sms = 2` (one channel); `channel_prefix_matrix` is never read, and the per-channel
+  token split (`DD:304`, `DD:313–325`) is absent.
+- (b) `num_max_send_tokens = 1`; the room wait is `k + 1 - ringCap` (`DD:334–338` with chunk 1),
+  and the tail is published once per token (`DD:410–418`).
+- (c) One sender agent and one receiver agent per peer; the source has
+  `num_warps_per_rank = 24 / num_ranks` warps (`DD:264`), interleaves tokens across them
+  (`DD:346`, `DD:360`, `DD:467`, `DD:481–483`, `DD:493`), and joins with `T.sync_threads`
+  (`DD:410`, `DD:461`, `DD:509`) and shared tail (`DD:445–462`).
+- (d) The receiver takes one token per tail wait and emits one head store per token; the source
+  drains a whole batch `tail - head` (`DD:466`, `DD:507–511`).
+- (e) `hidden = 1` (each row is one real cell); the source moves `hidden` elements with
+  `T.put_warp` (`DD:363–370`, `DD:471–478`); BF16 is modelled as an exact real (`ℝ`), and
+  floating-point rounding waits for upstream work.
+- (f) Counters are `Nat` and the offset sentinel code is `k + 1`; the source uses `int32` and
+  `-k - 1` (`DD:314–316`, `DD:435–436`).
+- (g) Not modelled: `send_head` (`DD:346–349`, K26 `DD:615–618`) and `recv_channel_offset`
+  (`DD:437–438`, `DD:679–680`). Item 2.5 (`#2599`) needs `send_head` because `#2607`'s
+  `AfterNotify.sendHead` takes its routed entries from these lines.
+- (h) The receiver never reads `rank_prefix_matrix`; the source adds
+  `rank_offset = rank_prefix_matrix[s - 1, d]` on the receiver (`DD:425`, `DD:441`), whereas this
+  model writes the global `P.startOffset` from the sender (`startVal := P.startOffset`), so the S4
+  proofs use `AfterNotifyDispatchState.rankPrefix` only for the frame clause.
+- (i) Where this model is more general than the source: any `numRanks` (the source allows at most
+  8, `buffer.py:57`, needing `768 / num_ranks` threads) and any `topK` (the source copies with
+  `lane_id < num_topk`, `DD:377`, so at most 32).
+
+## Link to Pinned Source (`#2610`)
+No theorem links `parametricDispatchLaunch` / `parametricCachedDispatchLaunch` to the S4 launch of
+`Kernels.lean` or to the pinned source; faithfulness rests on the cited `DD` lines. That link is
+`#2610`. Unlike `#2607`, `SoundLaunch`, `DRF`, and `¬ Fault` are proved here for `N` agents
+(covering `#2610`'s first bullet for dispatch). -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1.Parametric
 
@@ -40,6 +75,13 @@ open VeriTile.Triton (MemCell)
 
 local instance (c : Cmp) (v n : Nat) : Decidable (c.holds v n) := by
   cases c <;> simp only [Cmp.holds] <;> infer_instance
+
+private theorem or_skip2 {A B C : Prop} (h : C) : A ∨ B ∨ C :=
+  Or.inr (Or.inr h)
+
+private theorem or_fifth {P1 P2 P3 P4 P5 P6 : Prop} (h : P5) :
+    P1 ∨ P2 ∨ P3 ∨ P4 ∨ P5 ∨ P6 :=
+  or_skip2 (or_skip2 (Or.inl h))
 
 /-! ## 1. Symbolic Dispatch Parameters and Canonical `MoERouting` / `MoERows` -/
 
@@ -58,8 +100,6 @@ structure DispatchParams where
   ringCap : Nat
   /-- Ring buffer holds at least one slot (`ringCap ≥ 1`). -/
   hCap : 1 ≤ ringCap
-  /-- Arbitrary expert-to-rank ownership map. -/
-  expertOwner : Fin numExperts → Fin numRanks
   /-- Per-rank, per-token top-k expert selections (`none` models DeepEP's `-1` unselected slot). -/
   topkIdx : Fin numRanks → Fin numTokens → Fin topK → Option (Fin numExperts)
   /-- Per-rank, per-token top-k gate weights. -/
@@ -69,19 +109,30 @@ structure DispatchParams where
 
 namespace DispatchParams
 
+/-- Number of local experts per rank (`num_local_experts = num_experts // num_ranks`, `DD:261`). -/
+def numLocalExperts (P : DispatchParams) : Nat :=
+  P.numExperts / P.numRanks
+
+/-- Block expert ownership matching `[recv_expert_begin, recv_expert_end)` at `DD:379–386`:
+rank `d` owns expert `e` iff `d * numLocalExperts ≤ e < (d + 1) * numLocalExperts`.
+Experts `≥ numRanks * numLocalExperts` (or any expert when `numLocalExperts = 0`) are owned by
+no rank, matching `DD:379–386`. -/
+abbrev ownsExpert (P : DispatchParams) (d : Fin P.numRanks) (e : Fin P.numExperts) : Prop :=
+  d.val * P.numLocalExperts ≤ e.val ∧ e.val < (d.val + 1) * P.numLocalExperts
+
 /-- Boolean indicator `is_token_in_rank[s, t, d]`: true iff token `t` on rank `s`
-selects at least one expert owned by rank `d`. -/
+selects at least one expert in rank `d`'s owned block `[recv_expert_begin, recv_expert_end)`. -/
 def tokenToRank (P : DispatchParams) (s : Fin P.numRanks) (t : Fin P.numTokens)
     (d : Fin P.numRanks) : Bool :=
   (List.finRange P.topK).any fun k =>
     match P.topkIdx s t k with
-    | some e => decide (P.expertOwner e = d)
+    | some e => decide (P.ownsExpert d e)
     | none => false
 
 theorem tokenToRank_eq_true (P : DispatchParams) (s : Fin P.numRanks) (t : Fin P.numTokens)
     (d : Fin P.numRanks) :
     P.tokenToRank s t d = true ↔
-      ∃ k : Fin P.topK, ∃ e : Fin P.numExperts, P.topkIdx s t k = some e ∧ P.expertOwner e = d := by
+      ∃ k : Fin P.topK, ∃ e : Fin P.numExperts, P.topkIdx s t k = some e ∧ P.ownsExpert d e := by
   simp only [tokenToRank, List.any_eq_true, List.mem_finRange, true_and]
   constructor
   · rintro ⟨k, hk⟩
@@ -93,13 +144,14 @@ theorem tokenToRank_eq_true (P : DispatchParams) (s : Fin P.numRanks) (t : Fin P
   · rintro ⟨k, e, hk, ho⟩
     exact ⟨k, by simp [hk, ho]⟩
 
-/-- Frozen `MoERouting` induced by `P.expertOwner`, `P.topkIdx`, and `P.topkWeight`. -/
+/-- Frozen `MoERouting` induced by block expert ownership (`DD:261, 379–396`), `P.topkIdx`,
+and `P.topkWeight`. -/
 noncomputable def routing (P : DispatchParams) : MoERouting P.numRanks P.numTokens where
   dest s t := Finset.univ.filter fun d => P.tokenToRank s t d = true
   weight s t d :=
     ∑ k : Fin P.topK,
       match P.topkIdx s t k with
-      | some e => if P.expertOwner e = d then P.topkWeight s t k else 0
+      | some e => if P.ownsExpert d e then P.topkWeight s t k else 0
       | none => 0
 
 theorem mem_routing_dest (P : DispatchParams) (s : Fin P.numRanks) (t : Fin P.numTokens)
@@ -108,7 +160,7 @@ theorem mem_routing_dest (P : DispatchParams) (s : Fin P.numRanks) (t : Fin P.nu
   simp [routing]
 
 /-- Ordered, deduplicated list of tokens on rank `s` routed to rank `d` (increasing token index,
-matching DeepEP v1 `intranode.cu:320-391`). -/
+matching `DD:342–375`). -/
 def routeTokens (P : DispatchParams) (s d : Fin P.numRanks) : List (Fin P.numTokens) :=
   (List.finRange P.numTokens).filter fun t => P.tokenToRank s t d
 
@@ -229,7 +281,7 @@ theorem rows_eq_some_iff (P : DispatchParams) (d : Fin P.numRanks) (p : Nat)
     exact P.rows_at s d k hk
 
 /-- Canonical prefix-sum layout satisfies frozen `MoERouting.Assigns` for ALL symbolic
-`numRanks`, `numTokens`, `numExperts`, `topK`, `expertOwner`, and `topkIdx`. -/
+`numRanks`, `numTokens`, `numExperts`, `topK`, and `topkIdx`. -/
 theorem rows_assigns (P : DispatchParams) : P.routing.Assigns P.rows where
   existsUnique_row s t d hd := by
     have hMem : t ∈ P.routeTokens s d := (P.mem_routeTokens s d t).mpr hd
@@ -250,20 +302,23 @@ theorem rows_assigns (P : DispatchParams) : P.routing.Assigns P.rows where
 def tokens (P : DispatchParams) : RankTensor P.numRanks (Fin P.numTokens × Unit) :=
   fun s i => P.payload s i.1
 
-/-- Filtered expert index delivered to rank `d` for slot `j` of token `(s, t)`:
-the expert's index when owned by `d`, and `-1` otherwise (`intranode.cu:369-373`). -/
+/-- Filtered rank-local expert index delivered to rank `d` for slot `j` of token `(s, t)`:
+`((e.val - d.val * P.numLocalExperts : Nat) : Int)` when `e ∈ [d * numLocalExperts, (d + 1) * numLocalExperts)`
+(`DD:261, 379–385`), and `-1` otherwise (`DD:386`). -/
 def localExpertIdx (P : DispatchParams) (s : Fin P.numRanks) (t : Fin P.numTokens)
     (d : Fin P.numRanks) (j : Fin P.topK) : Int :=
   match P.topkIdx s t j with
-  | some e => if P.expertOwner e = d then (e.val : Int) else -1
+  | some e =>
+    if P.ownsExpert d e then ((e.val - d.val * P.numLocalExperts : Nat) : Int) else -1
   | none => -1
 
 /-- Filtered gate weight delivered to rank `d` for slot `j` of token `(s, t)`:
-`topkWeight s t j` when owned by `d`, and `0` otherwise (`intranode.cu:376-378`). -/
+`topkWeight s t j` when `e ∈ [d * numLocalExperts, (d + 1) * numLocalExperts)`
+(`DD:261, 379–396`), and `0` otherwise. -/
 def localExpertWeight (P : DispatchParams) (s : Fin P.numRanks) (t : Fin P.numTokens)
     (d : Fin P.numRanks) (j : Fin P.topK) : ℝ :=
   match P.topkIdx s t j with
-  | some e => if P.expertOwner e = d then P.topkWeight s t j else 0
+  | some e => if P.ownsExpert d e then P.topkWeight s t j else 0
   | none => 0
 
 /-- The sum of the delivered per-slot weights on rank `d` equals `P.routing.weight s t d`. -/
@@ -6032,7 +6087,7 @@ theorem neg_ring_missingTailLeader_not_completes (S : RingSchema) (σ₀ : DistS
             cases f1 with
             | load =>
               have hSOK := hStR (Or.inr h3)
-              refine ⟨hTail', hStM', hEnM', Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))),
+              refine ⟨hTail', hStM', hEnM', or_fifth ?_,
                 fun h => by simp at h, fun h => by simp at h, hPend', hWait' _⟩
               simp [hSOK, readNatD]
           · rw [h4] at hAt; cases hAt
@@ -7860,22 +7915,21 @@ theorem neg_ring_droppedOffsetSync_breaks_contract (S : RingSchema) (σ₀ : Dis
               have hCapPos : 0 < S.ringCap := by have := S.hCap; omega
               have hNotCap : ¬ (S.ringCap ≤ 0) := by omega
               have hNf : 0 < S.numFields := Nat.lt_of_le_of_lt (Nat.zero_le _) f0.isLt
-              right; right; right; right; left
-              exact ⟨0, 0, hCapPos, hNf, by rw [Function.update_self]; simp [senderEnterRound, hNotCap, hNf]⟩
+              exact or_fifth ⟨0, 0, hCapPos, hNf,
+                by rw [Function.update_self]; simp [senderEnterRound, hNotCap, hNf]⟩
             · rw [h4] at hAt; cases hAt
             · rw [h5] at hAt; cases hAt
               rcases hNext5 [v1] with hT | ⟨f', hf', hF'⟩
               · right; right; right; right; right; right; left
                 exact ⟨k0, hk0, by rw [Function.update_self, hT]⟩
-              · right; right; right; right; left
-                exact ⟨k0, f', hk0, hf', by rw [Function.update_self, hF']⟩
+              · exact or_fifth ⟨k0, f', hk0, hf', by rw [Function.update_self, hF']⟩
             · rw [h6] at hAt; cases hAt
             · rw [h7] at hAt; cases hAt
               rcases hNext7 [v1] with ⟨hLt, hER⟩ | ⟨hEq, hWH⟩
               · have hNotCap : ¬ (v.roomWait = true ∧ S.ringCap ≤ k0 + 1) := by omega
                 have hNf : 0 < S.numFields := Nat.lt_of_le_of_lt (Nat.zero_le _) f0.isLt
-                right; right; right; right; left
-                exact ⟨k0 + 1, 0, hLt, hNf, by rw [Function.update_self, hER]; simp [senderEnterRound, hNotCap, hNf]⟩
+                exact or_fifth ⟨k0 + 1, 0, hLt, hNf,
+                  by rw [Function.update_self, hER]; simp [senderEnterRound, hNotCap, hNf]⟩
               · right; right; right; right; right; right; right; right; left
                 rw [Function.update_self, hWH]
             · rw [h8] at hAt; cases hAt
