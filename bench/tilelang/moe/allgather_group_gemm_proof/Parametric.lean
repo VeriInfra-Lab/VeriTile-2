@@ -1,4 +1,5 @@
 import bench.dist.moe.allgather_group_gemm.Contract
+import bench.tilelang.moe.allgather_group_gemm_proof.Correct
 import VeriTile.Dist.Judgment
 import VeriTile.Dist.Protocol.Core
 import VeriTile.Meta.StatementAudit
@@ -37,6 +38,13 @@ Each rank `r : Fin p.W` runs one CTA agent `actor r = .cta ⟨r.val, [0]⟩`:
    GEMM outputs into local `"Y"` matching `MoeAGGroupGemm.expected`.
 
 ## Fixed in this model / scope disclosure
+- **No TileScale source program exists for `W > 2`:** the quoted TileScale source
+  (`bench/tilelang/moe/allgather_group_gemm/allgather_group_gemm.py` in `Kernels.lean`)
+  hard-codes two ranks (`dst_pe = 1 - rank`, `Ready[1 - rank]`, `T.Parallel(2)`). At `W = 2`,
+  `parametric_fixture2_matches_kernels_launch` proves that every complete run of
+  `parametricLaunch fixture2Params repairedCfg stdCells` and every complete run of
+  `Kernels.launch true false` (`Correct.launch_correct`) produce the same numerical `Y`
+  (`7, 10, 12, 19`) and exact `Ready` (`1, 1`) observations on the matching fixture inputs.
 - **No proved link to pinned TileScale source / `#1606`:** `parametricLaunch` is a
   hand-written S4 transcription generalizing `bench/tilelang/moe/allgather_group_gemm/Kernels.lean`;
   no automated TileScale-to-S4 lowering theorem links it to `allgather_group_gemm.py`.
@@ -44,8 +52,11 @@ Each rank `r : Fin p.W` runs one CTA agent `actor r = .cta ⟨r.val, [0]⟩`:
   system-scope atomics require platform support A8.
 - **CTA-level abstraction (A5(a)):** one CTA per rank (`actor r`); intra-CTA thread
   interleavings around `T.sync_threads()` are not modeled.
-- **Exact-real arithmetic:** payload sums are exact `ℝ` (matching `MoeAGGroupGemm.expected`);
-  floating-point rounding waits for upstream.
+- **Carrier change (`int32` → exact real in `.fp16` cells):** the TileScale source
+  (`allgather_group_gemm.py:7–9`) uses `int32` tensors (and `Kernels.lean:71, 85` uses `.nat`
+  cells); `Parametric.lean` stores and reads `MemCell.of .fp16 (some x)` with exact `ℝ` sums
+  so that cross-frontend equivalence with Triton-distributed `MoeAGGroupGemm.expected`
+  type-checks. `int32` overflow and wrap are not modelled on the TileScale side.
 - **Single-call scope:** starts from `FreshFlags p.W init` (`Ready = 0`); repeated-launch
   flag reuse is outside this model.
 - **Zero `CountingEdge`s:** DRF uses pure CUDA system-scope release/acquire `ReadsFrom` +
@@ -3930,7 +3941,68 @@ theorem neg_droppedWait_not_drf (p : Params) (hW : 2 ≤ p.W) (w : CellWrites) (
 #axiomsClean neg_nonSymmetric_fault
 #axiomsClean neg_wrongExpert_mismatch
 #axiomsClean witness_2rank_fixture
+/-- UNSIGNED. `W = 2` bridge to `Kernels.launch true false` (`Correct.launch_correct`):
+on the matching two-rank fixture inputs (`fixture2Init` with exact-real `.fp16` `X`/`W` cells
+and `Correct.common` with `.nat` `X`/`W` cells, both carrying `X = [1,2]/[3,4]`,
+`W = [2,1,3,2]/[1,4,2,5]`, and `Ready = 0`), every complete run `f_p` of
+`parametricLaunch fixture2Params repairedCfg stdCells` and every complete run `f_k` of
+`Kernels.launch true false` agree on every `Y` and `Ready` address of `Correct.outputs`:
+each `Y` cell holds the same numerical value (`7, 10, 12, 19`, modulo the explicit
+`.nat` vs `.fp16` exact-real carrier change) and each `Ready` cell holds `.of .nat 1`
+identically. -/
+theorem parametric_fixture2_matches_kernels_launch :
+    let lp := parametricLaunch fixture2Params repairedCfg stdCells
+    let lk := VeriTile.Bench.TileScale.GroupGemm.launch true false
+    (∃ csp fp, Run lp (lp.initial fixture2Init) csp fp ∧ Complete fp) ∧
+    (∃ csk fk, Run lk (lk.initial VeriTile.Bench.TileScale.GroupGemm.common) csk fk ∧ Complete fk) ∧
+    ∀ csp fp csk fk,
+      Run lp (lp.initial fixture2Init) csp fp → Complete fp →
+      Run lk (lk.initial VeriTile.Bench.TileScale.GroupGemm.common) csk fk → Complete fk →
+      (fp.mem.cell (yAddr 0 0) = MemCell.of .fp16 (some 7) ∧
+        fk.mem.cell (yAddr 0 0) = MemCell.of .nat 7) ∧
+      (fp.mem.cell (yAddr 0 1) = MemCell.of .fp16 (some 10) ∧
+        fk.mem.cell (yAddr 0 1) = MemCell.of .nat 10) ∧
+      (fp.mem.cell (yAddr 1 0) = MemCell.of .fp16 (some 12) ∧
+        fk.mem.cell (yAddr 1 0) = MemCell.of .nat 12) ∧
+      (fp.mem.cell (yAddr 1 1) = MemCell.of .fp16 (some 19) ∧
+        fk.mem.cell (yAddr 1 1) = MemCell.of .nat 19) ∧
+      (fp.mem.cell (readyAddr 0 1) = MemCell.of .nat 1 ∧
+        fp.mem.cell (readyAddr 0 1) = fk.mem.cell (readyAddr 0 1)) ∧
+      (fp.mem.cell (readyAddr 1 0) = MemCell.of .nat 1 ∧
+        fp.mem.cell (readyAddr 1 0) = fk.mem.cell (readyAddr 1 0)) := by
+  intro lp lk
+  have hW := witness_2rank_fixture
+  have hK := VeriTile.Bench.TileScale.GroupGemm.launch_correct
+  have hImpl := parametricLaunch_implementsAll fixture2Params stdCells fixture2Init fixture2Init_fresh 2 (by decide)
+  obtain ⟨csp0, fp0, hrunp0, hdonep0, -⟩ := hW.2.2.1
+  refine ⟨⟨csp0, fp0, hrunp0, hdonep0⟩, hK.1, fun csp fp csk fk hrunp hdonep hrunk hdonek => ?_⟩
+  have ⟨hy00p, hy01p, hy10p, hy11p⟩ := hW.2.2.2 csp fp hrunp hdonep
+  have hReady := (hImpl.2 csp fp hrunp hdonep).2
+  have hr01p : fp.mem.cell (readyAddr 0 1) = MemCell.of .nat 1 :=
+    hReady ⟨0, by decide⟩ ⟨1, by decide⟩ (by decide)
+  have hr10p : fp.mem.cell (readyAddr 1 0) = MemCell.of .nat 1 :=
+    hReady ⟨1, by decide⟩ ⟨0, by decide⟩ (by decide)
+  have hObs := hK.2 csk fk hrunk hdonek
+  simp only [VeriTile.Dist.Explore.observe, VeriTile.Bench.TileScale.GroupGemm.outputs,
+    VeriTile.Bench.TileScale.GroupGemm.expected, List.map_cons, List.map_nil, List.cons.injEq,
+    Prod.mk.injEq, true_and, and_true] at hObs
+  obtain ⟨hy00k, hy01k, hy10k, hy11k, hr01k, hr10k⟩ := hObs
+  have readAs_nat_eq : ∀ {c : MemCell} {n : Nat}, c.readAs .nat = some n → c = MemCell.of .nat n := by
+    intro c n h
+    rcases c with ⟨ty, v⟩
+    cases ty <;> simp [MemCell.readAs] at h
+    subst h; rfl
+  have hk00 : fk.mem.cell (yAddr 0 0) = MemCell.of .nat 7 := readAs_nat_eq hy00k
+  have hk01 : fk.mem.cell (yAddr 0 1) = MemCell.of .nat 10 := readAs_nat_eq hy01k
+  have hk10 : fk.mem.cell (yAddr 1 0) = MemCell.of .nat 12 := readAs_nat_eq hy10k
+  have hk11 : fk.mem.cell (yAddr 1 1) = MemCell.of .nat 19 := readAs_nat_eq hy11k
+  have hkr01 : fk.mem.cell (readyAddr 0 1) = MemCell.of .nat 1 := readAs_nat_eq hr01k
+  have hkr10 : fk.mem.cell (readyAddr 1 0) = MemCell.of .nat 1 := readAs_nat_eq hr10k
+  exact ⟨⟨hy00p, hk00⟩, ⟨hy01p, hk01⟩, ⟨hy10p, hk10⟩, ⟨hy11p, hk11⟩,
+    ⟨hr01p, hr01p.trans hkr01.symm⟩, ⟨hr10p, hr10p.trans hkr10.symm⟩⟩
+
 #axiomsClean witness_3rank_multiCol
+#axiomsClean parametric_fixture2_matches_kernels_launch
 
 /--
 info: Trust assumptions used by parametricLaunch_soundLaunch:
@@ -3997,5 +4069,11 @@ info: Trust assumptions used by witness_3rank_multiCol:
   none
 -/
 #guard_msgs in #print_trust_assumptions witness_3rank_multiCol
+
+/--
+info: Trust assumptions used by parametric_fixture2_matches_kernels_launch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametric_fixture2_matches_kernels_launch
 
 end VeriTile.Bench.TileScale.GroupGemm.Parametric

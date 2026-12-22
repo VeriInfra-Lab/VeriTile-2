@@ -59,10 +59,21 @@ symbolic S4 theorems beside the unchanged two-rank fixture in `Kernels.lean` and
   concrete stale output witness `neg_droppedWait_stale_output`),
   `neg_relaxedSignal_not_drf` (all `W ≥ 2`), `neg_nonSymmetric_fault` (all `W ≥ 2`,
   `¬ Safe`), and `neg_wrongExpert_mismatch` (`expertOf` perturbation changes output).
-- **Non-vacuity witnesses:** `witness_2rank_fixture` recovers the exact `[7, 10, 12, 19]`
-  outputs of `#288`/`#289`, and `witness_3rank_multiCol` instantiates `W = 3, rows = 1,
-  K = 2, N = 2, E = 3` across all three ranks.
-- **Fixed in this model / scope disclosure:** no proved link to pinned TileScale source
-  or `#1606` (hand-written S4 transcription); single-node `reach := .global` (E-TS1, A8);
-  CTA-level abstraction (A5(a)); exact-real arithmetic (floating-point rounding waits for
-  upstream); single-call scope from `FreshFlags`.
+- **Non-vacuity witnesses & `W = 2` bridge:** `witness_2rank_fixture` recovers the exact
+  `[7, 10, 12, 19]` outputs of `#288`/`#289`, `parametric_fixture2_matches_kernels_launch`
+  bridges `parametricLaunch fixture2Params repairedCfg stdCells` directly to
+  `Kernels.launch true false` (`Correct.launch_correct`) showing identical numerical `Y`
+  (`7, 10, 12, 19`) and exact `Ready` (`1, 1`) observations across every complete run of both
+  launches on the matching 2-rank fixture inputs, and `witness_3rank_multiCol` instantiates
+  `W = 3, rows = 1, K = 2, N = 2, E = 3` across all three ranks.
+- **Fixed in this model / scope disclosure:** no TileScale source program exists for `W > 2`
+  (the quoted `allgather_group_gemm.py` hard-codes two ranks `dst_pe = 1 - rank`,
+  `Ready[1 - rank]`, `T.Parallel(2)`); no proved link to pinned TileScale source or `#1606`
+  (hand-written S4 transcription, bridged at `W = 2` to `Kernels.launch true false` by
+  `parametric_fixture2_matches_kernels_launch`); **carrier change (`int32` → exact real in
+  `.fp16` cells):** the TileScale source (`allgather_group_gemm.py:7–9`) uses `int32` tensors
+  and `Kernels.lean:71, 85` uses `.nat` cells, whereas `Parametric.lean` stores and reads
+  `MemCell.of .fp16 (some x)` with exact `ℝ` sums so that cross-frontend equivalence with
+  Triton-distributed `MoeAGGroupGemm.expected` type-checks (`int32` overflow and wrap are not
+  modelled on the TileScale side); single-node `reach := .global` (E-TS1, A8); CTA-level
+  abstraction (A5(a)); single-call scope from `FreshFlags`.

@@ -50,9 +50,16 @@ arbitrary `W`, `rows`, `K`, `N`, `E`, `topk`, `bk`, `expertOf`, rank `r : Fin W`
 - Concrete non-vacuity witnesses instantiate `parametric_rank_equiv_bundle` at both
   `W = 2` (`equiv_witness_2rank`, recovering `#288`/`#289`) and `W = 3, N = 2, E = 3`
   (`equiv_witness_3rank`).
-- **Fixed in this model / scope disclosure:** no proved link to pinned TileScale source
-  or `#1606`; adequacy by construction on the two S4 launches; D6 consumer launches one
-  rank at a time from pre-gathered `"a"` (`Gathered` + registered §7 A20
-  `d6_fixed_allgather_gathered`, the sole trust assumption reported by
-  `#print_trust_assumptions`); exact-real arithmetic (hardware rounding waits for
-  upstream); equivalence compares final `"Y"` outputs per rank, not synchronization traces.
+- **Fixed in this model / scope disclosure:** no TileScale source program exists for `W > 2`
+  (the quoted `allgather_group_gemm.py` hard-codes two ranks; at `W = 2`,
+  `Parametric.parametric_fixture2_matches_kernels_launch` bridges `parametricLaunch` to
+  `Kernels.launch true false`); no proved link to pinned TileScale source or `#1606`;
+  adequacy by construction on the two S4 launches; D6 consumer launches one rank at a time
+  from pre-gathered `"a"` (`Gathered` + registered §7 A20 `d6_fixed_allgather_gathered`, the
+  sole trust assumption reported by `#print_trust_assumptions`); **carrier change (`int32` →
+  exact real in `.fp16` cells):** the TileScale source uses `int32` tensors (`Kernels.lean`
+  uses `.nat` cells), whereas `Parametric.lean` stores `MemCell.of .fp16 (some x)` with exact
+  `ℝ` sums so that cross-frontend equivalence with `MoeAGGroupGemm.expected` type-checks
+  (`int32` overflow and wrap are not modelled on the TileScale side, and hardware FP16
+  rounding on the Triton-distributed side waits for upstream); equivalence compares final
+  `"Y"` outputs per rank, not synchronization traces.
