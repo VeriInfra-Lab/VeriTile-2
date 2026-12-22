@@ -35,5 +35,6 @@ import VeriTile.TileLang.Ops.Atomic
 import VeriTile.TileLang.Ops.Reducer
 import VeriTile.TileLang.Parallel
 import VeriTile.TileLang.ParallelGrouped
+import VeriTile.TileLang.Exec.Bridge
 import VeriTile.TileLang.Persistent
 import VeriTile.TileLang.EraseGemm
