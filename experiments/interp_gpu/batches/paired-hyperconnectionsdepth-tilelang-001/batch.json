@@ -1,0 +1,375 @@
+{
+  "protocol": 1,
+  "batch_id": "paired-hyperconnectionsdepth-tilelang-001",
+  "mode": "compare",
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "#2586. Judge both environments together on identical generated inputs.",
+    "wrong_base: TileLang gets zero for log2(e). Triton repeats the original.",
+    "The control must disagree numerically, all other pairs must agree."
+  ],
+  "tests": [
+    {
+      "id": "scalarKernel/normal",
+      "frontend": "tilelang",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "HyperConnectionsDepth",
+        "op": "scalarKernel",
+        "frontend": "tilelang",
+        "control": false,
+        "source_path": "bench/tilelang/examples/hyperconnectionsdepth/kernels.py",
+        "source_sha256": "fa35c60c3489a310c1adb89a03e6c50f75a5f177154c163fb0c649459c7f1566",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "tau": 1.25
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "b62a33ac4f2b15ab016e56ad899307c70b5259100252a8957af67d64c59236e8"
+        },
+        {
+          "name": "x1",
+          "shape": [
+            2
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258601
+          },
+          "sha256": "f0bf57b566b10fc6e8176f854592d51caef899848f49d195c0c87ef68b4decca"
+        },
+        {
+          "name": "x2",
+          "shape": [
+            1
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258602
+          },
+          "sha256": "53ede93f53b5ea21a0a772b8a31859a197ab015623e4ea0c7ef66da72a19517e"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "scalarOptimized/normal",
+      "frontend": "tilelang",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "HyperConnectionsDepth",
+        "op": "scalarOptimized",
+        "frontend": "tilelang",
+        "control": false,
+        "source_path": "bench/tilelang/examples/hyperconnectionsdepth/kernels.py",
+        "source_sha256": "fa35c60c3489a310c1adb89a03e6c50f75a5f177154c163fb0c649459c7f1566",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "tau": 1.25
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "b62a33ac4f2b15ab016e56ad899307c70b5259100252a8957af67d64c59236e8"
+        },
+        {
+          "name": "x1",
+          "shape": [
+            2
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258601
+          },
+          "sha256": "f0bf57b566b10fc6e8176f854592d51caef899848f49d195c0c87ef68b4decca"
+        },
+        {
+          "name": "x2",
+          "shape": [
+            1
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258602
+          },
+          "sha256": "53ede93f53b5ea21a0a772b8a31859a197ab015623e4ea0c7ef66da72a19517e"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "matrixKernel/normal",
+      "frontend": "tilelang",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "HyperConnectionsDepth",
+        "op": "matrixKernel",
+        "frontend": "tilelang",
+        "control": false,
+        "source_path": "bench/tilelang/examples/hyperconnectionsdepth/kernels.py",
+        "source_sha256": "fa35c60c3489a310c1adb89a03e6c50f75a5f177154c163fb0c649459c7f1566",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "tau": 1.25,
+        "iters": 2
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2,
+            16,
+            16
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "67ec23616a1f3e309b8be338fdfc796f392de13531e3af8f2080fa4f9b367d36"
+        },
+        {
+          "name": "x1",
+          "shape": [
+            2,
+            16,
+            16
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258601
+          },
+          "sha256": "5ba52f08c2a97b0f99ab24c2735e3469b26666d12b699a17ff31b26b2114226c"
+        },
+        {
+          "name": "x2",
+          "shape": [
+            16,
+            16
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258602
+          },
+          "sha256": "5e0366ed9a7f38933cea4a7f794bea9d61e2106d1f3ead8625272537dd8262cc"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2,
+            16,
+            16
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "matrixOptimized/normal",
+      "frontend": "tilelang",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "HyperConnectionsDepth",
+        "op": "matrixOptimized",
+        "frontend": "tilelang",
+        "control": false,
+        "source_path": "bench/tilelang/examples/hyperconnectionsdepth/kernels.py",
+        "source_sha256": "fa35c60c3489a310c1adb89a03e6c50f75a5f177154c163fb0c649459c7f1566",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "tau": 1.25,
+        "iters": 2
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2,
+            16,
+            16
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "67ec23616a1f3e309b8be338fdfc796f392de13531e3af8f2080fa4f9b367d36"
+        },
+        {
+          "name": "x1",
+          "shape": [
+            2,
+            16,
+            16
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258601
+          },
+          "sha256": "5ba52f08c2a97b0f99ab24c2735e3469b26666d12b699a17ff31b26b2114226c"
+        },
+        {
+          "name": "x2",
+          "shape": [
+            16,
+            16
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258602
+          },
+          "sha256": "5e0366ed9a7f38933cea4a7f794bea9d61e2106d1f3ead8625272537dd8262cc"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2,
+            16,
+            16
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "scalarKernel/wrong_base",
+      "frontend": "tilelang",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "HyperConnectionsDepth",
+        "op": "scalarKernel",
+        "frontend": "tilelang",
+        "control": true,
+        "source_path": "bench/tilelang/examples/hyperconnectionsdepth/kernels.py",
+        "source_sha256": "fa35c60c3489a310c1adb89a03e6c50f75a5f177154c163fb0c649459c7f1566",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "tau": 1.25
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "b62a33ac4f2b15ab016e56ad899307c70b5259100252a8957af67d64c59236e8"
+        },
+        {
+          "name": "x1",
+          "shape": [
+            2
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258601
+          },
+          "sha256": "f0bf57b566b10fc6e8176f854592d51caef899848f49d195c0c87ef68b4decca"
+        },
+        {
+          "name": "x2",
+          "shape": [
+            1
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258602
+          },
+          "sha256": "53ede93f53b5ea21a0a772b8a31859a197ab015623e4ea0c7ef66da72a19517e"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    }
+  ]
+}

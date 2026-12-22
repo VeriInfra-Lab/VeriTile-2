@@ -88,6 +88,12 @@ class CoverageTests(unittest.TestCase):
         partial = self.row.replace('pass #12', 'partial #12').replace(' signed |', ' signed — control |')
         self.assertEqual(self.run_table(partial)[0]['gap'], 1)
 
+    def test_refused_reference_with_gpu_pass_is_a_gap(self):
+        refused = self.row.replace(' signed |', ' signed — head store only, refused (#2580) |')
+        col = self.run_table(refused)[0]
+        self.assertEqual((col['files'], col['signed']), (1, 1))
+        self.assertEqual((col['complete'], col['gap']), (0, 1))
+
     def test_missing_artifact(self):
         for name, role in [('x.py', 'source'), ('Kernels.lean', 'ref'),
                            ('check.py', 'check'), ('Proof.lean', 'proof')]:
