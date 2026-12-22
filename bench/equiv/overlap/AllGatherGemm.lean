@@ -61,7 +61,8 @@ Establishes multi-rank cross-frontend equivalence between:
   `same_rank_current_stream_order (semantic source)` via `#print_trust_assumptions` even though
   single-node shapes (`n = 1`) have zero relay hops and discharge `RelayStreamOrder` vacuously.
 - Exact real arithmetic inside typed `.fp16`/`.real`/`.nat` cells (no hardware rounding claim),
-  single call, no GPU run, UNSIGNED.
+  single call, UNSIGNED. GPU: the T07 and TileScale pairs agreed bit for bit on 2x H800
+  (`ks-xfe-ag-gemm-t07-001` #2359 with `ks-allgather-gemm-002` #2392); evidence, not a theorem.
 -/
 
 namespace VeriTile.Bench.Equiv.Overlap.AllGatherGemm

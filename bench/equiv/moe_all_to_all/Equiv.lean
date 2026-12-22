@@ -56,7 +56,8 @@ arbitrary shared initial state `init : DistState` satisfying `SharedInit p.W ini
 - **Abstracted launches & single-call scope:** both launches model `num_sm = W`,
   single call from fresh flags/markers, CTA-level granularity (A5(a) on
   TileScale; `copyAllSeg` on Triton-distributed D1), and dtype-erased BF16 cell
-  copy (no floating-point arithmetic, no GPU run). -/
+  copy (no floating-point arithmetic). GPU: the TileScale D1 port agreed bit for bit with
+  Triton-distributed D1 on 2x H800 (`tilescale-moe-004`, #2481; #197); evidence, not a theorem. -/
 
 namespace VeriTile.Bench.Equiv.MoeAllToAll
 open VeriTile.Dist VeriTile.Equiv VeriTile.Triton

@@ -1422,6 +1422,26 @@ name = "TileLangWelfordExample"
 globs = ["bench.tilelang.examples.welford.+"]
 
 [[lean_lib]]
+name = "TileLangFlatVectorAddExample"
+globs = ["bench.tilelang.examples.flat_vector_add.+"]
+
+[[lean_lib]]
+name = "TileLangFloatDTypeAddExample"
+globs = ["bench.tilelang.examples.float_dtype_add.+"]
+
+[[lean_lib]]
+name = "TileLangAdamUpdateExample"
+globs = ["bench.tilelang.examples.adam_update.+"]
+
+[[lean_lib]]
+name = "TileLangFloatDTypeSoftmaxExample"
+globs = ["bench.tilelang.examples.float_dtype_softmax.+"]
+
+[[lean_lib]]
+name = "TileLangFusedLayerNormExample"
+globs = ["bench.tilelang.examples.fused_layernorm.+"]
+
+[[lean_lib]]
 name = "EquivKLExamples"
 globs = ["bench.equiv.examples.+"]
 
