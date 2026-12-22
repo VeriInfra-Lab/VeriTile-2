@@ -13,8 +13,12 @@ succeed and all corresponding output cells must agree in the stated model.
 | LogExp | [Python](logexp/kernels.py) / [Lean](logexp/Kernels.lean) | [tilelang_row and cross_frontend](logexp/Correct.lean) | The [finite-input Triton rule](../../examples/LogExp/FPEquiv.lean) applies to libdevice. Both candidates retain the guard `0.5 < abs(x) <= 80` and the masked fallback. TileLang uses base-two operations. |
 | SoftmaxReciprocal | [Python](softmaxreciprocal/kernels.py) / [Lean](softmaxreciprocal/Kernels.lean) | [same_execution and cross_frontend](softmaxreciprocal/Correct.lean) | The [Triton contract](../../examples/SoftmaxReciprocal/Contract.lean) needs finite numerators, a finite nonzero denominator and a reciprocal rule. The real proof compares both shifted reductions and the BF16 store with abstract rounding. |
 
-The matrix Sinkhorn proofs count as **proof on hand model** until they move
-to the general [TileLang executor](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2594).
+LogExp and both the scalar and matrix endpoints of HyperConnectionsDepth
+and HyperConnectionsWidth count as **proof on hand model**. LogExp’s
+`runRow` and each `scalar` check the AST against a pattern and then
+return a hand-written real formula. These five endpoints remain coverage
+gaps pending migration to the [TileLang executor](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2594).
+SoftmaxReciprocal uses the K-L.4 `runCTA` with A5.5 tile dispatch.
 For all four examples, **FP: waits for upstream**. The exact-real results
 below do not settle the floating-point comparison.
 
