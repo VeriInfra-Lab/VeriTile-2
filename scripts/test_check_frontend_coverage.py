@@ -1,0 +1,117 @@
+"""Exercise the public check on the actual table and on one controlled row."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import check_frontend_coverage as coverage
+
+
+class CoverageTests(unittest.TestCase):
+    def test_repository(self):
+        counts = coverage.check(coverage.ROOT, (coverage.ROOT / coverage.TABLE).read_text())
+        size = len(coverage.roster(coverage.ROOT))
+        self.assertEqual(size, 67)
+        self.assertEqual([size - c['out'] for c in counts], [30, 33, 37, 34])
+        for col in counts:
+            self.assertEqual(col['complete'] + col['gap'] + col['out'], size)
+            self.assertLessEqual(col['complete'], col['files'])
+            self.assertLessEqual(col['signed'], size - col['out'])
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / 'bench').mkdir()
+        for name in ('x.py', 'Kernels.lean', 'check.py', 'Proof.lean'):
+            (self.root / 'bench' / name).touch()
+        frozen = self.root / 'documents/dist/FrozenStatements.tsv'
+        frozen.parent.mkdir(parents=True)
+        frozen.write_text('result\tbench.Proof\tdigest\tdate\n')
+        self.head = coverage.HEADER + '\n| --- | --- | --- | --- | --- |\n'
+        self.row = ('| X | [project](../bench/x.py) [ref](../bench/Kernels.lean) '
+                    '[check](../bench/check.py) [proof](../bench/Proof.lean) '
+                    '[pass #12](https://github.com/VeriInfra-Lab/VeriTile-2/issues/12) signed | '
+                    'no-source no-ref no-check no-proof no-run unsigned — pending | out | out |\n')
+
+    def run_table(self, rows, names=('X',), extra=''):
+        with patch.object(coverage, 'roster', return_value=dict.fromkeys(names, (0, 1))), \
+             patch.object(coverage, 'supplementary', return_value={'Y': (0, 1)} if extra else {}):
+            return coverage.check(self.root, self.head + rows + coverage.SUPPLEMENT + '\n' + self.head + extra)
+
+    def test_counts_are_independent(self):
+        gap = self.row.replace(' signed |', ' signed — proof on hand model |')
+        self.assertEqual(self.run_table(gap)[0]['signed'], 1)
+        self.assertEqual(self.run_table(gap)[0]['complete'], 0)
+        (self.root / 'documents/dist/FrozenStatements.tsv').write_text('')
+        counts = self.run_table(self.row.replace(' signed |', ' unsigned |'))
+        self.assertEqual(counts[0]['complete'], 1)
+        self.assertEqual(counts[0]['signed'], 0)
+
+    def test_signed_abstract_models_remain_gaps(self):
+        document = (coverage.ROOT / coverage.TABLE).read_text()
+        marker = 'abstract model (signed), '
+        counts = coverage.check(coverage.ROOT, document)
+        for name in ('K10', 'K19', 'D1', 'D2', 'D4', 'D6'):
+            with self.subTest(name=name):
+                row = next(line for line in document.splitlines() if line.startswith(f'| {name} |'))
+                self.assertIn(' signed — ' + marker, row.split('|')[4])
+                changed = document.replace(row, row.replace(marker, '', 1))
+                other = coverage.check(coverage.ROOT, changed)
+                self.assertEqual(other[2]['complete'], counts[2]['complete'] + 1)
+                self.assertEqual(other[2]['signed'], counts[2]['signed'])
+                self.assertEqual(other[3], counts[3])
+
+    def test_supplement_checked_but_excluded(self):
+        extra = self.row.replace('| X |', '| Y |')
+        self.assertEqual(self.run_table(self.row, extra=extra), self.run_table(self.row))
+        with self.assertRaisesRegex(ValueError, 'invalid proof path'):
+            self.run_table(self.row, extra=extra.replace('Proof.lean', 'Gone.lean'))
+
+    def test_both_directions_required(self):
+        name = 'nanoGPT linear'
+        fields = self.row.replace('| X |', f'| {name} |').split('|')
+        with self.assertRaisesRegex(ValueError, 'directions'):
+            self.run_table('|'.join(fields), (name,))
+        for i in (2, 3):
+            fields[i] = fields[i] + '<br>' + fields[i]
+        row = '|'.join(fields)
+        self.assertEqual(self.run_table(row, (name,))[0]['complete'], 1)
+        with self.assertRaisesRegex(ValueError, 'invalid proof path'):
+            self.run_table(row.replace('Proof.lean', 'Gone.lean', 1), (name,))
+
+    def test_complete_gap_and_out(self):
+        counts = self.run_table(self.row)
+        self.assertEqual([c['complete'] for c in counts], [1, 0, 0, 0])
+        self.assertEqual([c['gap'] for c in counts], [0, 1, 0, 0])
+        self.assertEqual([c['out'] for c in counts], [0, 0, 1, 1])
+        partial = self.row.replace('pass #12', 'partial #12').replace(' signed |', ' signed — control |')
+        self.assertEqual(self.run_table(partial)[0]['gap'], 1)
+
+    def test_refused_reference_with_gpu_pass_is_a_gap(self):
+        refused = self.row.replace(' signed |', ' signed — head store only, refused (#2580) |')
+        col = self.run_table(refused)[0]
+        self.assertEqual((col['files'], col['signed']), (1, 1))
+        self.assertEqual((col['complete'], col['gap']), (0, 1))
+
+    def test_missing_artifact(self):
+        for name, role in [('x.py', 'source'), ('Kernels.lean', 'ref'),
+                           ('check.py', 'check'), ('Proof.lean', 'proof')]:
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, f'invalid {role} path'):
+                self.run_table(self.row.replace(name, 'absent-' + name))
+
+    def test_bad_row(self):
+        for old, new in [(' signed |', ' unsigned |'), ('issues/12', 'issues/13'),
+                         (' — pending', ''), ('no-source', 'out'), ('| out |', '| |'),
+                         ('bench/x.py', 'bench/../bench/x.py'), ('Proof.lean', 'x.py')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.run_table(self.row.replace(old, new))
+        for rows in ('', self.row * 2):
+            with self.assertRaises(ValueError):
+                self.run_table(rows)
+
+    def test_shared_evidence_is_a_gap(self):
+        rows = self.row.replace(' signed |', ' signed — shared |')
+        counts = self.run_table(rows + rows.replace('| X |', '| Y |'), ('X', 'Y'))
+        self.assertEqual(counts[0]['gap'], 2)
+        self.assertEqual(counts[0]['complete'], 0)
