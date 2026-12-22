@@ -145,6 +145,42 @@ Configuration: `WORLD_SIZE = 2`, `num_sms = 2` (1 channel: even block `0` = send
 5. **Negative control (iv) (`unmodifiedOffsetLdVariant`, single change `offsetLdMode := .atomic .gpu .relaxed`, A7):** `neg_unmodifiedOffsetLd_dataRace` proves `¬ DRF` on an explicit 6-step run of route `(1, 0)`: `Scope.gpu` does not cover cross-rank `(senderGroup 1 0, recvGroup 0 1)`, creating a concrete cross-rank `DataRace` on `startOff 1 0`.
 6. **Negative control (v) (`nonSymmetricVariant`, single change `symmetric := false`):** `neg_nonSymmetric_fault` proves a concrete 1-step S4 `Fault` (`¬ Safe`) when `senderGroup 0 1` attempts a cross-rank store to `startOff 0 1`.
 
+## 5a. Fully Symbolic Parametric K25 & Dedicated K26 Contracts (`#2598`)
+
+Existing signed statements in `DispatchContract.lean` (`twoRankDispatch_correct` and its five negative controls) remain untouched. Three new modules add fully symbolic contracts where **all six parameters are unrestricted symbolic variables** (none fixed to a constant):
+
+- `ParametricRing.lean`: shared `DispatchParams` parameter bundle, canonical prefix-sum `MoERows` construction (`DispatchParams.rows_assigns`), local expert filtering (`DispatchParams.sum_localExpertWeight_eq_routing_weight`), and parametric per-route ring-buffer S4 machine (`ringLaunch`) with unconditional inductive proofs of `SoundLaunch`, `DRF`, `¬ Fault`, `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll` (including frame preservation), and six generic single-change negative controls.
+- `ParametricDispatchContract.lean`: fully symbolic K25 (`dispatch_main`, `DD:270–516`) contract transferring all `2 + 2 * topK` fields per routed token (`recv_x`, `recv_src_idx`, destination-filtered `recv_topk_idx`, and destination-filtered `recv_topk_weights`), plus concrete instantiation bridge (`twoRankFixtureParams`) reproducing `twoRankRouting`, `twoRankRows`, and `twoRankTokens`.
+- `CachedDispatchContract.lean`: dedicated fully symbolic K26 (`cached_dispatch_main`, `DD:547–747`) contract separate from K25, transferring only the 2 payload/index fields (`recv_x`, `recv_src_idx`) while proving explicit frame preservation of cached `recv_topk_idx`, `recv_topk_weights`, and `rank_prefix_matrix` from `σ₀`, plus the K25 → K24 → K26 handoff bridge (`k25_post_rezero_satisfies_afterNotifyCached`).
+
+### Symbolic Parameter List (`DispatchParams`)
+
+| Parameter | Type / Constraint | Role in Contract |
+| --- | --- | --- |
+| `numRanks` | `Nat` (arbitrary) | Rank count; `Fin numRanks × Fin numRanks` concurrent per-peer warp-group agents |
+| `numTokens` | `Nat` (arbitrary) | Tokens per source rank (`Fin numTokens`) |
+| `numExperts` | `Nat` (arbitrary) | Expert count (`expertOwner : Fin numExperts → Fin numRanks`) |
+| `topK` | `Nat` (arbitrary) | Top-k routing width (`topkIdx`, `topkWeight`); determines K25's `2 + 2 * topK` transferred fields |
+| `ringCap` | `Nat`, `1 ≤ ringCap` | Ring-buffer slot capacity per `(s, d)` queue; slot reuse ordered via `T.wait_ge(head, k + 1 - ringCap)` |
+| `payload` | `Fin numRanks → Fin numTokens → ℝ` | Arbitrary real-valued token payloads carried via `MemCell.real` |
+
+### Explicit After-Notify Premises (Discharged by `#2599`)
+
+Neither K25 nor K26 assumes an exit acquire on `T.barrier_blocks` (`DD:70, 99, 208`; E-TS19). Instead, the post-notify state is stated explicitly as a hypothesis to be discharged by item 2.5 (`#2599`):
+
+- **K25 (`AfterNotifyDispatchState P σ₀`):** `σ₀.numRanks = P.numRanks`, `RingChannelZero P.numRanks σ₀` (all four channel metadata words `channel_start_offset`, `channel_end_offset`, `channel_head_idx`, `channel_tail_idx` initialized to `0`), and `rank_prefix_matrix[s, d] = P.endOffset s d`.
+- **K26 (`AfterNotifyCachedDispatchState P σ₀`):** `σ₀.numRanks = P.numRanks`, `RingChannelZero P.numRanks σ₀`, and preserved cached `rank_prefix_matrix`, `recv_topk_idx`, and `recv_topk_weights` from the preceding K25/K24 phase.
+
+### K25 and K26 Positive Theorems & Single-Change Negative Controls
+
+- **K25 (`ParametricDispatchContract.lean`):**
+  - Positive bundle: `parametricDispatch_correct` (`parametricDispatch_soundLaunch`, `parametricDispatch_drf`, `parametricDispatch_noFault`, `parametricDispatch_canComplete`, `parametricDispatch_completes`, `parametricDispatch_implementsAll` against `K25DispatchPost` including frozen `MoEDispatch`).
+  - Five parametric negative controls: `neg_k25_droppedOffsetSync_breaks_moeDispatch`, `neg_k25_droppedRoomWait_breaks_moeDispatch`, `neg_k25_unrepairedHeadMode_not_drf` (G2(a) `DD:511`), `neg_k25_unmodifiedOffsetLd_not_drf` (A7 `DD:432, 434`), and `neg_k25_nonSymmetric_fault`.
+- **K26 (`CachedDispatchContract.lean`):**
+  - Positive bundle: `parametricCachedDispatch_correct` (`parametricCachedDispatch_soundLaunch`, `parametricCachedDispatch_drf`, `parametricCachedDispatch_noFault`, `parametricCachedDispatch_canComplete`, `parametricCachedDispatch_completes`, `parametricCachedDispatch_implementsAll` against `K26CachedDispatchPost` including frozen `MoEDispatch` and cached-metadata frame preservation).
+  - Six parametric negative controls: `neg_k26_droppedOffsetSync_breaks_moeDispatch`, `neg_k26_droppedRoomWait_breaks_moeDispatch`, `neg_k26_unrepairedHeadMode_not_drf` (G2(a) `DD:740`), `neg_k26_unmodifiedOffsetLd_not_drf` (A7 `DD:674, 676`), `neg_k26_nonSymmetric_fault`, and `neg_k26_missingTailLeader_not_completes`.
+  - **K26 `T.shuffle_elect(96)` leader-election boundary (`DD:653, 739`, `DeepEPInventory.md`):** pinned `9ba8a605` hardcodes `96 = 768 / 8` threads per peer warp group, electing one leader per peer group at `numRanks = 8` and mismatching `768 / numRanks` when `numRanks ≠ 8`. The positive K26 launch models repaired single-leader-per-peer-group election (matching pinned source verbatim at `numRanks = 8` and parameterised by `num_threads_per_rank` for general `numRanks`), while `neg_k26_missingTailLeader_not_completes` (`tailLeader := false`) proves that a peer group lacking an elected leader publishing `channel_tail_idx` cannot complete (`¬ Completes`) on any non-empty route.
+
 ## 6. Honest Scope, Idealizations, and Trust Accounting
 
 - **Arbitrary-address vs concrete wiring:** every `*_lower` lemma in `Kernels.lean` holds for

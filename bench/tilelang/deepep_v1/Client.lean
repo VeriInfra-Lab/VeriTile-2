@@ -1,5 +1,8 @@
 import bench.tilelang.deepep_v1.Kernels
 import bench.tilelang.deepep_v1.DispatchContract
+import bench.tilelang.deepep_v1.ParametricRing
+import bench.tilelang.deepep_v1.ParametricDispatchContract
+import bench.tilelang.deepep_v1.CachedDispatchContract
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
@@ -33,6 +36,7 @@ namespace VeriTile.Bench.TileScaleDeepEPV1.Client
 open VeriTile.Dist
 open VeriTile.Bench.TileScaleDeepEPV1
 open VeriTile.Bench.TileScaleDeepEPV1.DispatchContract
+open VeriTile.Bench.TileScaleDeepEPV1.Parametric
 
 /-! ## 1. Public Re-Checks & Axiom / Trust-Assumption Audits -/
 
@@ -77,6 +81,43 @@ open VeriTile.Bench.TileScaleDeepEPV1.DispatchContract
 #axiomsClean neg_unrepairedHeadMode_dataRace
 #axiomsClean neg_unmodifiedOffsetLd_dataRace
 #axiomsClean neg_nonSymmetric_fault
+
+-- ParametricRing.lean public routing/layout theorems
+#axiomsClean DispatchParams.rows_assigns
+#axiomsClean DispatchParams.sum_localExpertWeight_eq_routing_weight
+
+-- ParametricDispatchContract.lean (K25 dispatch_main, fully symbolic)
+#axiomsClean parametricDispatch_soundLaunch
+#axiomsClean parametricDispatch_drf
+#axiomsClean parametricDispatch_noFault
+#axiomsClean parametricDispatch_canComplete
+#axiomsClean parametricDispatch_completes
+#axiomsClean parametricDispatch_implementsAll
+#axiomsClean parametricDispatch_correct
+#axiomsClean neg_k25_droppedOffsetSync_breaks_moeDispatch
+#axiomsClean neg_k25_droppedRoomWait_breaks_moeDispatch
+#axiomsClean neg_k25_unrepairedHeadMode_not_drf
+#axiomsClean neg_k25_unmodifiedOffsetLd_not_drf
+#axiomsClean neg_k25_nonSymmetric_fault
+#axiomsClean twoRankFixtureParams_routing_dest
+#axiomsClean twoRankFixtureParams_rows
+#axiomsClean twoRankFixtureParams_tokens
+
+-- CachedDispatchContract.lean (K26 cached_dispatch_main, fully symbolic)
+#axiomsClean k25_post_rezero_satisfies_afterNotifyCached
+#axiomsClean parametricCachedDispatch_soundLaunch
+#axiomsClean parametricCachedDispatch_drf
+#axiomsClean parametricCachedDispatch_noFault
+#axiomsClean parametricCachedDispatch_canComplete
+#axiomsClean parametricCachedDispatch_completes
+#axiomsClean parametricCachedDispatch_implementsAll
+#axiomsClean parametricCachedDispatch_correct
+#axiomsClean neg_k26_droppedOffsetSync_breaks_moeDispatch
+#axiomsClean neg_k26_droppedRoomWait_breaks_moeDispatch
+#axiomsClean neg_k26_unrepairedHeadMode_not_drf
+#axiomsClean neg_k26_unmodifiedOffsetLd_not_drf
+#axiomsClean neg_k26_nonSymmetric_fault
+#axiomsClean neg_k26_missingTailLeader_not_completes
 
 /--
 info: Trust assumptions used by notify_sync_blocks_lower:
@@ -305,5 +346,191 @@ info: Trust assumptions used by neg_nonSymmetric_fault:
   none
 -/
 #guard_msgs in #print_trust_assumptions neg_nonSymmetric_fault
+
+/--
+info: Trust assumptions used by DispatchParams.rows_assigns:
+  none
+-/
+#guard_msgs in #print_trust_assumptions DispatchParams.rows_assigns
+
+/--
+info: Trust assumptions used by DispatchParams.sum_localExpertWeight_eq_routing_weight:
+  none
+-/
+#guard_msgs in #print_trust_assumptions DispatchParams.sum_localExpertWeight_eq_routing_weight
+
+/--
+info: Trust assumptions used by parametricDispatch_soundLaunch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricDispatch_soundLaunch
+
+/--
+info: Trust assumptions used by parametricDispatch_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricDispatch_drf
+
+/--
+info: Trust assumptions used by parametricDispatch_noFault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricDispatch_noFault
+
+/--
+info: Trust assumptions used by parametricDispatch_canComplete:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricDispatch_canComplete
+
+/--
+info: Trust assumptions used by parametricDispatch_completes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricDispatch_completes
+
+/--
+info: Trust assumptions used by parametricDispatch_implementsAll:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricDispatch_implementsAll
+
+/--
+info: Trust assumptions used by parametricDispatch_correct:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricDispatch_correct
+
+/--
+info: Trust assumptions used by neg_k25_droppedOffsetSync_breaks_moeDispatch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k25_droppedOffsetSync_breaks_moeDispatch
+
+/--
+info: Trust assumptions used by neg_k25_droppedRoomWait_breaks_moeDispatch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k25_droppedRoomWait_breaks_moeDispatch
+
+/--
+info: Trust assumptions used by neg_k25_unrepairedHeadMode_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k25_unrepairedHeadMode_not_drf
+
+/--
+info: Trust assumptions used by neg_k25_unmodifiedOffsetLd_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k25_unmodifiedOffsetLd_not_drf
+
+/--
+info: Trust assumptions used by neg_k25_nonSymmetric_fault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k25_nonSymmetric_fault
+
+/--
+info: Trust assumptions used by twoRankFixtureParams_routing_dest:
+  none
+-/
+#guard_msgs in #print_trust_assumptions twoRankFixtureParams_routing_dest
+
+/--
+info: Trust assumptions used by twoRankFixtureParams_rows:
+  none
+-/
+#guard_msgs in #print_trust_assumptions twoRankFixtureParams_rows
+
+/--
+info: Trust assumptions used by twoRankFixtureParams_tokens:
+  none
+-/
+#guard_msgs in #print_trust_assumptions twoRankFixtureParams_tokens
+
+/--
+info: Trust assumptions used by k25_post_rezero_satisfies_afterNotifyCached:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25_post_rezero_satisfies_afterNotifyCached
+
+/--
+info: Trust assumptions used by parametricCachedDispatch_soundLaunch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricCachedDispatch_soundLaunch
+
+/--
+info: Trust assumptions used by parametricCachedDispatch_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricCachedDispatch_drf
+
+/--
+info: Trust assumptions used by parametricCachedDispatch_noFault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricCachedDispatch_noFault
+
+/--
+info: Trust assumptions used by parametricCachedDispatch_canComplete:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricCachedDispatch_canComplete
+
+/--
+info: Trust assumptions used by parametricCachedDispatch_completes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricCachedDispatch_completes
+
+/--
+info: Trust assumptions used by parametricCachedDispatch_implementsAll:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricCachedDispatch_implementsAll
+
+/--
+info: Trust assumptions used by parametricCachedDispatch_correct:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricCachedDispatch_correct
+
+/--
+info: Trust assumptions used by neg_k26_droppedOffsetSync_breaks_moeDispatch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k26_droppedOffsetSync_breaks_moeDispatch
+
+/--
+info: Trust assumptions used by neg_k26_droppedRoomWait_breaks_moeDispatch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k26_droppedRoomWait_breaks_moeDispatch
+
+/--
+info: Trust assumptions used by neg_k26_unrepairedHeadMode_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k26_unrepairedHeadMode_not_drf
+
+/--
+info: Trust assumptions used by neg_k26_unmodifiedOffsetLd_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k26_unmodifiedOffsetLd_not_drf
+
+/--
+info: Trust assumptions used by neg_k26_nonSymmetric_fault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k26_nonSymmetric_fault
+
+/--
+info: Trust assumptions used by neg_k26_missingTailLeader_not_completes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k26_missingTailLeader_not_completes
 
 end VeriTile.Bench.TileScaleDeepEPV1.Client
