@@ -1,0 +1,154 @@
+{
+  "protocol": 1,
+  "batch_id": "paired-logexp-triton-001",
+  "mode": "compare",
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "triton"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "#2586. Judge both environments together on identical generated inputs.",
+    "wrong_base: TileLang gets zero for log2(e). Triton repeats the original.",
+    "The control must disagree numerically, all other pairs must agree."
+  ],
+  "tests": [
+    {
+      "id": "log_exp/normal",
+      "frontend": "triton",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "LogExp",
+        "op": "log_exp",
+        "frontend": "triton",
+        "control": false,
+        "source_path": "bench/examples/LogExp/LogExp.py",
+        "source_sha256": "02876bca6a5a02076b82bf516e623fb40a9187fa7b9a5621c0622fa233ebfdcc",
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "7cb178c4bcab4fd0e2e3e24eacdc7cb19a0f935d85ad783b7716a167e86316b6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "log_exp_guarded/normal",
+      "frontend": "triton",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "LogExp",
+        "op": "log_exp_guarded",
+        "frontend": "triton",
+        "control": false,
+        "source_path": "bench/examples/LogExp/LogExp.py",
+        "source_sha256": "02876bca6a5a02076b82bf516e623fb40a9187fa7b9a5621c0622fa233ebfdcc",
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "7cb178c4bcab4fd0e2e3e24eacdc7cb19a0f935d85ad783b7716a167e86316b6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "log_exp/wrong_base",
+      "frontend": "triton",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "LogExp",
+        "op": "log_exp",
+        "frontend": "triton",
+        "control": true,
+        "source_path": "bench/examples/LogExp/LogExp.py",
+        "source_sha256": "02876bca6a5a02076b82bf516e623fb40a9187fa7b9a5621c0622fa233ebfdcc",
+        "compile_options": {
+          "enable_fp_fusion": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "7cb178c4bcab4fd0e2e3e24eacdc7cb19a0f935d85ad783b7716a167e86316b6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            2,
+            32
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    }
+  ]
+}

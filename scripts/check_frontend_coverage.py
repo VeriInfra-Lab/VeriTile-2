@@ -65,7 +65,8 @@ def cell(root, text, signed):
         raise ValueError(f'invalid GPU conclusion or ticket: {gpu}')
     files = bool(source and reference and script and module)
     model_only = 'hand model' in reason or 'abstract model (signed)' in reason
-    complete = bool(files and verdict and verdict[1] == 'pass' and not model_only)
+    refused = 'refused (#2580)' in reason
+    complete = bool(files and verdict and verdict[1] == 'pass' and not model_only and not refused)
     if not complete and not reason:
         raise ValueError('gap needs a reason')
     return source, module, files, complete, reason
