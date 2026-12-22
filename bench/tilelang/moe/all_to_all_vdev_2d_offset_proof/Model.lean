@@ -11,8 +11,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 Parametric multi-rank (`W` ranks × 2 CTAs/rank, arbitrary `E` experts/rank, both `rankInRow`
 routes, arbitrary split/offset tables `Params W`, arbitrary `CellWrites`) S4 launch model of
 the authored TileScale kernel `bench/tilelang/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset.py`
-(`#284`, API pin `71e71457d40ed6e6a2dad297936bfdbff21d104b`, hand-written transcription while
-`#1606` TileScale admission is owner-deferred).
+(`#284`, API pin `71e71457d40ed6e6a2dad297936bfdbff21d104b`, hand-written transcription: `#1606`
+TileScale admission landed via #2375, but there is no lowering to a `Dist.Launch`).
 
 Key features:
 1. **Dynamic memory reads of every offset table:** Phase 2 loads `in_splits`/`in_offset` and
@@ -36,7 +36,7 @@ Key features:
    `cfg : TSSyncConfig`, and `w : CellWrites`.
 5. **Source-reading boundary (DL-31, A14):** `tsLaunchCfg` is a hand-written CTA-level S4 model
    (one agent per CTA `(r, pid)`). Representing `all_to_all_vdev_2d_offset.py` therefore rests on
-   **DL-31** (hand-written transcription while `#1606` TileScale admission is deferred) and
+   **DL-31** (hand-written transcription; `#1606` admission landed, no lowering to a launch) and
    **A14** (collapsing the authored source's thread-strided exchange `idx = step * threads + tx`,
    per-peer `if tx == peer:` signal/wait guarded by `T.sync_threads()`, and `if tx == 0:` grid
    barrier into one CTA agent per `(r, pid)`).

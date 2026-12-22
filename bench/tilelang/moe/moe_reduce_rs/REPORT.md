@@ -5,7 +5,7 @@
 - **Ticket:** K-M.16 (`#195`), Epic K-M (All-to-all MoE).
 - **TileScale API pin (Tier A decision B3(b)):** `tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b` (`71e71457`, inventoried in [SOURCES.md](../../overlap/SOURCES.md) and [TileScaleSubset.md](../../../../documents/dist/TileScaleSubset.md); no upstream `moe_reduce_rs` file exists at this pin per [MinimalSyntax.md](../../../../documents/census/MinimalSyntax.md)). **This authored kernel does not run at the DeepEP v1 pin `9ba8a605`** (where `T.wait_eq(value, expected, peer=-1)` has no `scope`/`semantics` keyword arguments), and **the DeepEP v1 bridge assumption (`deepep_v1_calls_read_by_main_rows`) does not cover these calls**.
 - **Triton-distributed counterpart:** D4 repaired MoE reduce + reduce-scatter ([moe_reduce_rs_fixed.py](../../../dist/moe/moe_reduce_rs/moe_reduce_rs_fixed.py) and [D4 REPORT.md](../../../dist/moe/moe_reduce_rs/REPORT.md)).
-- **Hand-written transcription notice:** **TileScale front-end admission (`#1606`) is owner-deferred, so this deliverable uses a hand-written Lean transcription ([Kernels.lean](Kernels.lean) and [Contract.lean](Contract.lean)) checked against the authored TileScale Python source ([moe_reduce_rs.py](moe_reduce_rs.py)) by [check_sources.py](check_sources.py), rather than front-end elaboration through `tilescale { }`.**
+- **Hand-written transcription notice:** **TileScale front-end admission (`#1606`) landed on 2026-12-20 via #2375, but lowering an admitted program to a `Dist.Launch` is not implemented, so this deliverable uses a hand-written Lean transcription ([Kernels.lean](Kernels.lean) and [Contract.lean](Contract.lean)) checked against the authored TileScale Python source ([moe_reduce_rs.py](moe_reduce_rs.py)) by [check_sources.py](check_sources.py), rather than front-end elaboration through `tilescale { }`.**
 - **GPU agreement:** Deferred to a separate batch at the end if needed (not run here).
 
 ## TileScale kernel architecture ([moe_reduce_rs.py](moe_reduce_rs.py))
@@ -73,8 +73,8 @@ Geometry: `WORLD_SIZE = 2`, `ntokens = 2` (`ntokens_per_rank = 1`), `TOPK = 2`, 
 
 ## Idealizations and open scope
 
-- **Hand-written transcription:** Front-end admission of `tilescale { }` (`#1606`) is owner-deferred; correspondence rests on `check_sources.py`'s AST and anchor checks rather than compiler elaboration.
+- **Hand-written transcription:** Front-end admission of `tilescale { }` (`#1606`) landed via #2375, but there is no lowering to a `Dist.Launch`; correspondence rests on `check_sources.py`'s AST and anchor checks rather than compiler elaboration.
 - **Post-GEMM boundary:** `prodStoreSeg` writes the post-GEMM `fixtureRows` directly without executing the grouped GEMM matmul (`T.gemm`), matching the D4 post-GEMM boundary.
 - **CTA-granularity S4 launch:** Intra-CTA thread synchronization (`T.sync_threads`, `tx == 0` election) is abstracted into CTA-level agents (`DL-31`).
 - **Fixed two-rank concrete geometry:** The S4 interpreter witness covers `WORLD_SIZE = 2`, `ntokens = 2`, `TOPK = 2`, `N = 2`, `N_CHUNKS = 1` with integer-valued cells in `DistState` (`VeriTile.Dist.Explore.observe` reads `.nat` cells); BF16 rounding exactness is verified separately by `fixture_bf16_exact` and `runTwoRankTileInterp`.
-- **Single-call device launch & no GPU run:** Host CUDA streams (`current_stream`, `reduce_stream`) and physical H800 execution are outside this deliverable.
+- **Single-call device launch; GPU run is evidence only:** Host CUDA streams (`current_stream`, `reduce_stream`) are outside this deliverable. The later batch `tilescale-moe-005` ([#2544](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2544), judged under [#197](https://github.com/VeriInfra-Lab/VeriTile-2/issues/197)) passed on 2x H800 and agreed bit for bit with Triton-distributed D4; this is not a theorem.
