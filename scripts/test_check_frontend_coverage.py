@@ -11,10 +11,12 @@ class CoverageTests(unittest.TestCase):
     def test_repository(self):
         counts = coverage.check(coverage.ROOT, (coverage.ROOT / coverage.TABLE).read_text())
         size = len(coverage.roster(coverage.ROOT))
+        self.assertEqual(size, 67)
+        self.assertEqual([size - c['out'] for c in counts], [30, 33, 37, 34])
         for col in counts:
             self.assertEqual(col['complete'] + col['gap'] + col['out'], size)
             self.assertLessEqual(col['complete'], col['files'])
-            self.assertLessEqual(col['complete'], col['signed'])
+            self.assertLessEqual(col['signed'], size - col['out'])
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -32,9 +34,37 @@ class CoverageTests(unittest.TestCase):
                     '[pass #12](https://github.com/VeriInfra-Lab/VeriTile-2/issues/12) signed | '
                     'no-source no-ref no-check no-proof no-run unsigned — pending | out | out |\n')
 
-    def run_table(self, rows):
-        with patch.object(coverage, 'roster', return_value={'X': (0, 1)}):
-            return coverage.check(self.root, self.head + rows)
+    def run_table(self, rows, names=('X',), extra=''):
+        with patch.object(coverage, 'roster', return_value=dict.fromkeys(names, (0, 1))), \
+             patch.object(coverage, 'supplementary', return_value={'Y': (0, 1)} if extra else {}):
+            return coverage.check(self.root, self.head + rows + coverage.SUPPLEMENT + '\n' + self.head + extra)
+
+    def test_counts_are_independent(self):
+        gap = self.row.replace(' signed |', ' signed — proof on hand model |')
+        self.assertEqual(self.run_table(gap)[0]['signed'], 1)
+        self.assertEqual(self.run_table(gap)[0]['complete'], 0)
+        (self.root / 'documents/dist/FrozenStatements.tsv').write_text('')
+        counts = self.run_table(self.row.replace(' signed |', ' unsigned |'))
+        self.assertEqual(counts[0]['complete'], 1)
+        self.assertEqual(counts[0]['signed'], 0)
+
+    def test_supplement_checked_but_excluded(self):
+        extra = self.row.replace('| X |', '| Y |')
+        self.assertEqual(self.run_table(self.row, extra=extra), self.run_table(self.row))
+        with self.assertRaisesRegex(ValueError, 'invalid proof path'):
+            self.run_table(self.row, extra=extra.replace('Proof.lean', 'Gone.lean'))
+
+    def test_both_directions_required(self):
+        name = 'nanoGPT linear'
+        fields = self.row.replace('| X |', f'| {name} |').split('|')
+        with self.assertRaisesRegex(ValueError, 'directions'):
+            self.run_table('|'.join(fields), (name,))
+        for i in (2, 3):
+            fields[i] = fields[i] + '<br>' + fields[i]
+        row = '|'.join(fields)
+        self.assertEqual(self.run_table(row, (name,))[0]['complete'], 1)
+        with self.assertRaisesRegex(ValueError, 'invalid proof path'):
+            self.run_table(row.replace('Proof.lean', 'Gone.lean', 1), (name,))
 
     def test_complete_gap_and_out(self):
         counts = self.run_table(self.row)
@@ -62,7 +92,6 @@ class CoverageTests(unittest.TestCase):
 
     def test_shared_evidence_is_a_gap(self):
         rows = self.row.replace(' signed |', ' signed — shared |')
-        with patch.object(coverage, 'roster', return_value={'X': (0, 1), 'Y': (0, 1)}):
-            counts = coverage.check(self.root, self.head + rows + rows.replace('| X |', '| Y |'))
+        counts = self.run_table(rows + rows.replace('| X |', '| Y |'), ('X', 'Y'))
         self.assertEqual(counts[0]['gap'], 2)
         self.assertEqual(counts[0]['complete'], 0)

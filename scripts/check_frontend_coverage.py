@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TABLE = 'documents/FrontendCoverage.md'
 COLUMNS = ('Triton', 'TileLang', 'Triton-distributed', 'TileScale')
 HEADER = '| Example | ' + ' | '.join(COLUMNS) + ' |'
+SUPPLEMENT = '## Supplemental examples'
+BIDIRECTIONAL = {'nanoGPT attention', 'nanoGPT embedding', 'nanoGPT linear'}
 GPU = re.compile(r'\[(pass|partial|rejected|inconclusive|mismatch) #([1-9]\d*)\]'
                  r'\(https://github.com/VeriInfra-Lab/VeriTile-2/issues/\2\)')
 
@@ -16,18 +18,20 @@ GPU = re.compile(r'\[(pass|partial|rejected|inconclusive|mismatch) #([1-9]\d*)\]
 def roster(root):
     """Use independent example, selection and ledger entries to catch dropped rows."""
     single = set(json.loads((root / 'bench/examples/source-references.json').read_text()))
-    families = (root / 'bench/tilelang/examples/families/README.md').read_text()
-    single.update(re.findall(r'^\| [ABC][12] \[([\w_]+)\]', families, re.M))
-    single.update({'L1', 'GEMM softmax', 'split-K', 'LayerNorm fusion', 'nanoGPT fusion', 'Softmax fusion'})
-    for directory in (root / 'bench/nanogpt').rglob('triton'):
-        name = directory.parent.relative_to(root / 'bench/nanogpt').as_posix()
-        suffixes = [' forward', ' backward'] if name in ('attention', 'embedding', 'linear') else ['']
-        single.update('nanoGPT ' + name + suffix for suffix in suffixes)
+    single.update('nanoGPT ' + d.parent.relative_to(root / 'bench/nanogpt').as_posix()
+                  for d in (root / 'bench/nanogpt').rglob('triton'))
     ledger = (root / 'documents/TargetLedger.md').read_text()
     multi = set(re.findall(r'^\| ([KD]\d+) `', ledger, re.M))
-    multi.update({'nanoGPT allreduce', 'P2P', 'AG+GEMM', 'GEMM+RS'})
+    multi.update({'nanoGPT allreduce', 'AG+GEMM', 'GEMM+RS'})
     return {**dict.fromkeys(single, (0, 1)), **dict.fromkeys(multi, (2, 3)),
             **dict.fromkeys(('K5', 'K7', 'K9'), (1, 2))}
+
+
+def supplementary(root):
+    single = {d.name for d in (root / 'bench/tritonbench_g').iterdir() if d.is_dir()}
+    single.update({'L1', 'GEMM softmax', 'split-K', 'LayerNorm fusion', 'nanoGPT fusion',
+                   'Softmax fusion', 'gemm_params'})
+    return {**dict.fromkeys(single, (0, 1)), 'P2P': (2, 3)}
 
 
 def evidence(root, token, field, labels, suffixes):
@@ -60,17 +64,24 @@ def cell(root, text, signed):
     if not verdict and gpu != 'no-run':
         raise ValueError(f'invalid GPU conclusion or ticket: {gpu}')
     files = bool(source and reference and script and module)
-    complete = bool(files and verdict and verdict[1] == 'pass' and signature == 'signed')
+    complete = bool(files and verdict and verdict[1] == 'pass' and 'hand model' not in reason)
     if not complete and not reason:
         raise ValueError('gap needs a reason')
     return source, module, files, complete, reason
 
 
 def check(root, document):
-    expected = roster(root)
+    main, separator, extra = document.partition(SUPPLEMENT)
+    if not separator:
+        raise ValueError('missing supplemental table')
     signed = {Path(*row.split('\t')[1].split('.')).with_suffix('.lean')
               for row in (root / 'documents/dist/FrozenStatements.tsv').read_text().splitlines()
               if row and not row.startswith(('#', 'statement\t'))}
+    check_table(root, extra, supplementary(root), signed)
+    return check_table(root, main, roster(root), signed)
+
+
+def check_table(root, document, expected, signed):
     header, separator, *rows = [s for s in document.splitlines() if s.startswith('|')]
     if header != HEADER or separator != '| --- | --- | --- | --- | --- |':
         raise ValueError('expected the four front-end columns in order')
@@ -93,15 +104,19 @@ def check(root, document):
                 counts[i]['out'] += 1
                 continue
             try:
-                source, proof, files, complete, reason = cell(root, text, signed)
+                parts = [cell(root, part, signed) for part in text.split(' <br> ')]
+                if len(parts) != (2 if name in BIDIRECTIONAL else 1):
+                    raise ValueError('wrong number of directions')
             except ValueError as error:
                 raise ValueError(f'{where}: {error}') from error
-            entries.append((i, where, source, proof, complete, reason))
-            uses.update([source, proof])
-            counts[i]['files'] += files
-            counts[i]['signed'] += proof in signed
-    for i, where, source, proof, complete, reason in entries:
-        if complete and (uses[source] > 1 or uses[proof] > 1):
+            sources, proofs, files, complete, reasons = zip(*parts)
+            paths = set(sources + proofs) - {None}
+            uses.update(paths)
+            entries.append((i, where, paths, all(complete), any(reasons)))
+            counts[i]['files'] += all(files)
+            counts[i]['signed'] += all(proof in signed for proof in proofs)
+    for i, where, paths, complete, reason in entries:
+        if complete and any(uses[path] > 1 for path in paths):
             if not reason:
                 raise ValueError(f'{where}: shared source or proof needs a reason')
             complete = False
@@ -117,5 +132,6 @@ if __name__ == '__main__':
     except (ValueError, OSError) as error:
         sys.exit(f'{TABLE}: {error}')
     for column, result in zip(COLUMNS, results):
-        print(f"{column}: {result['complete']} complete, {result['gap']} gaps, {result['out']} out, "
-              f"{result['files']} with all four files, {result['signed']} with a signed proof module")
+        total = result['complete'] + result['gap']
+        print(f"{column}: {result['complete']}/{total} evidence complete, {result['signed']}/{total} signed, "
+              f"{result['gap']} gaps, {result['out']} out, {result['files']} with all four files")
