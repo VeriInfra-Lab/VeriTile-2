@@ -115,6 +115,24 @@ owner list 46 item 5) or on an assumed implicit intra-CTA barrier in K22:
 | `DC:343–345` | K28 reduction warps `T.st(warp_channel_head_idx, sem="release", scope="cta")` | `dc343_345_warp_head_st_cta_release_lower`, `k28_warp_head_cta_syncEdge` | `.access .store p (.atomic .cta .release)` (G3 `#636`, A11) |
 | `DC:350` | K28 reduction warps `T.st(warp_retired, 1, sem="release", scope="cta")` | `dc350_warp_retired_st_cta_release_lower`, `k28_warp_retired_cta_syncEdge` | `.access .store p (.atomic .cta .release)` (G3 `#636`, A11) |
 
+- **Third repair: coherent loads of peer-written buffers (`DC:312–316` and `DC:333–337`, owner list 72 item 2.2):**
+  The original K28 reads `channel_x_buffers` (filled by the peer's `T.put_warp` at `DC:189`) and
+  `channel_topk_weights_buffers` (filled by the peer's `T.st` at `DC:208`) with
+  `T.ld(..., nc=True)`. The TileScale documentation at `71e71457` (`comm.py:80–85`, applied to this
+  pin through A10) says that `nc=True` lowers to `ld.global.nc` and must not be used on memory a
+  peer may write during the kernel. Under E-TS5 (#1606 1A, unchanged) the front end refuses such reads; these kernels are not yet quoted through it (#2582).
+  The repaired version drops `nc=True` at both calls. [NcRepair.lean](NcRepair.lean) proves that
+  both forms lower to the same plain load (`nc_ld_lower_eq_coherent_ld_lower`,
+  `dc312_channel_x_ld_coherent_lower`, `dc333_channel_weights_ld_coherent_lower`) and that this is
+  the `DC:312` load of the repaired S4 launch (`repaired_dc312_load_is_coherent_lower`). So every
+  theorem on `twoRankCombineLaunch repairedVariant` applies to the third-repaired source
+  unchanged. `DC:333` has no event in that launch, and the equality is a model limitation: the
+  model reads `nc=True` as a coherent plain load (W1). The model therefore cannot distinguish the original from the repaired load: it lowers `nc=True` as the coherent load (W1), so every model theorem above holds for both versions, and only the E-TS5 admission refusal separates them. `DC:56`, `DC:201`, `DC:207` and `DC:281`
+  read buffers that no peer writes during the kernel and stay as they are.
+- **Finding candidate (class to be decided by the owner, not counted):** the original reads
+  peer-written buffers with `nc=True`, contrary to the documented restriction. This claims
+  nothing about the hardware outcome.
+
 ## 4. Two-Rank Combine Witness (`SoundLaunch` + Unconditional Kernel Proofs) & `moeCombine_of_moeDispatch` Link
 
 `Kernels.lean` instantiates the signed specification theorem `VeriTile.Dist.moeCombine_of_moeDispatch`
