@@ -1,0 +1,267 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-l71-float-dtype-softmax-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2585 (List 71 10.3a / Rule 10.6): per-source TileLang compare batch `tilelang-l71-float-dtype-softmax-001` for `FloatDTypeSoftmax` on one H800 with TileLang 35850c0.",
+    "Every TileLang kernel disables fast math (TL_ENABLE_FAST_MATH: False). Compile rejections are tagged with TileLangCompileError and must not stop the batch.",
+    "Expected-to-fail negative control `float_dtype_softmax/unnormalized_softmax_fp32/normal` emits a positive-spec Torch reference and shares byte-identical inputs with Triton `float_dtype_softmax/stable_softmax_fp32/normal` so both single-bundle and cross-front-end judges verify expected disagreement and mutated-kernel fidelity.",
+    "Cross-front-end Triton <-> TileLang agreement (4 positive/variant pairs + 1 expected-to-disagree negative control pair) is scored offline against `tilelang-examples-l71-triton-001` because Protocol 1 environments separate Triton (3.5.1) and TileLang (35850c0).",
+    "FloatDTypeSoftmax FP64-vs-FP32 boundary: Triton widens internally to tl.float64 while TileLang computes in T.float32 because T.float64 is outside the admitted TileLang subset; both emit FP32 outputs."
+  ],
+  "tests": [
+    {
+      "id": "float_dtype_softmax/stable_softmax_fp32/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001/runner.py::run",
+      "launch": {
+        "case_id": "float_dtype_softmax/stable_softmax_fp32/normal",
+        "family": "float_dtype_softmax",
+        "op": "stable_softmax_fp32",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/examples/float_dtype_softmax/kernels.py",
+        "source_sha256": "cd34dae62b82008214b1fc64b92fc1c426248eae8509bf8292ba7e4a74472781",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 4,
+        "b": 64
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258531
+          },
+          "sha256": "990809b5484f12c0d881ab9cb64ec098db8f007c6b2a258427a2410fb7b0b5e4"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "float_dtype_softmax/stable_softmax_fp32/single_row",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001/runner.py::run",
+      "launch": {
+        "case_id": "float_dtype_softmax/stable_softmax_fp32/single_row",
+        "family": "float_dtype_softmax",
+        "op": "stable_softmax_fp32",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/examples/float_dtype_softmax/kernels.py",
+        "source_sha256": "cd34dae62b82008214b1fc64b92fc1c426248eae8509bf8292ba7e4a74472781",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 1,
+        "b": 32
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            32
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258532
+          },
+          "sha256": "9e8e417d04c47fba43dc07291b8881099d48287c4afe11b937d8c8e9dd424d45"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            32
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "float_dtype_softmax/reciprocal_softmax_fp32/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001/runner.py::run",
+      "launch": {
+        "case_id": "float_dtype_softmax/reciprocal_softmax_fp32/normal",
+        "family": "float_dtype_softmax",
+        "op": "reciprocal_softmax_fp32",
+        "control_kind": "variant",
+        "source_path": "bench/tilelang/examples/float_dtype_softmax/kernels.py",
+        "source_sha256": "cd34dae62b82008214b1fc64b92fc1c426248eae8509bf8292ba7e4a74472781",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 4,
+        "b": 64
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258531
+          },
+          "sha256": "990809b5484f12c0d881ab9cb64ec098db8f007c6b2a258427a2410fb7b0b5e4"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "float_dtype_softmax/reciprocal_softmax_fp32/single_row",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001/runner.py::run",
+      "launch": {
+        "case_id": "float_dtype_softmax/reciprocal_softmax_fp32/single_row",
+        "family": "float_dtype_softmax",
+        "op": "reciprocal_softmax_fp32",
+        "control_kind": "variant",
+        "source_path": "bench/tilelang/examples/float_dtype_softmax/kernels.py",
+        "source_sha256": "cd34dae62b82008214b1fc64b92fc1c426248eae8509bf8292ba7e4a74472781",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 1,
+        "b": 32
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            32
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258532
+          },
+          "sha256": "9e8e417d04c47fba43dc07291b8881099d48287c4afe11b937d8c8e9dd424d45"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            1,
+            32
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "float_dtype_softmax/unnormalized_softmax_fp32/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001/runner.py::run",
+      "launch": {
+        "case_id": "float_dtype_softmax/unnormalized_softmax_fp32/normal",
+        "family": "float_dtype_softmax",
+        "op": "unnormalized_softmax_fp32",
+        "control_kind": "negative",
+        "source_path": "bench/tilelang/examples/float_dtype_softmax/kernels.py",
+        "source_sha256": "cd34dae62b82008214b1fc64b92fc1c426248eae8509bf8292ba7e4a74472781",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 4,
+        "b": 64
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258531
+          },
+          "sha256": "990809b5484f12c0d881ab9cb64ec098db8f007c6b2a258427a2410fb7b0b5e4"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}
