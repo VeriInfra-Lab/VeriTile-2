@@ -29,22 +29,35 @@ Zero new trust assumptions and zero new `CountingEdge`s are introduced.
    `RS:573–579`). Original K20's `cudaMemcpyAsync` reliance (`RS:573 → RS:608`) is
    not proved here and is recorded in `REPORT.md` as an unregistered candidate of
    class `undocumented reliance` pending `#1709`.
-2. **Stage structure & rank-transpose alignment:** each of the `N` outer node
+2. **Relabelling between quoted kernel and `T06.Nodes.Grid` model:**
+   `intra_emitted_general` lowers the verbatim `kernel_intra_node_p2p_put`
+   quotation to `intraPacket r i (rows * cols)` on physical rank `r`, agent
+   `cta ⟨r, [0]⟩`, and regions `"input_intra" → "scatter"`. The intra-node order
+   and S4 proofs run on the signed `T06.Nodes.Grid.launch L N` model on
+   transposed ranks `q = transposeRank r`, agent `cta ⟨q, [0]⟩`, and renamed
+   regions `"rs_per_node" → "p2p"`, with the `RS:612` `ring_reduce` readers
+   represented by the `T06.Nodes` reader model (`T06.Nodes.Readers`).
+   `relabelTransfer_intraPacket` (included in conjunct (1) of
+   `k20_repaired_full_s7`) proves symbolically that `relabelTransfer N L` maps
+   `intraPacket r i (rows * cols)` to
+   `T06.Nodes.packet (N := L) (L := N) (transposeRank r) i (rows * cols)`
+   (mapping `.global r ↦ .global (transposeRank r)`, `"input_intra" ↦ "rs_per_node"`,
+   `"scatter" ↦ "p2p"`, and sender agent + `.delivered` bump identically).
+3. **Stage structure & multi-iteration handoff:** each of the `N` outer node
    iterations `step : Fin N` runs its intra-node scatter-put (`RS:573–579`),
    world stream barrier (`RS:608`), stream join (`RS:609`), and `ring_reduce`
-   (`RS:612`) on `T06.Nodes.Grid.launch L N tma rows cols w` via the rank-transpose
-   bijection `transposeRank : Fin (N * L) ≃ Fin (L * N)` (preserving node/local
-   membership and total rank count `L * N = N * L`), and hands the completed
-   intra-node BF16 words into the inter-node suffix `T06.Nodes.Grid.launch N L`
-   through `IntraToInterHandoff` (proved non-empty by `exists_handoff_state`).
-   Overlapping execution of consecutive outer iterations `n` and `n + 1` in one
-   combined multi-iteration scheduler is not modeled here.
-3. **Producer / local-copy boundary:** each intra-node iteration starts from
+   (`RS:612`) on `T06.Nodes.Grid.launch L N tma rows cols w` and hands the
+   completed intra-node BF16 words into the inter-node suffix
+   `T06.Nodes.Grid.launch N L` through `IntraToInterHandoff` (proved non-empty
+   by `exists_handoff_state`). Overlapping execution of consecutive outer
+   iterations `n` and `n + 1` in one combined multi-iteration scheduler is not
+   modeled here.
+4. **Producer / local-copy boundary:** each intra-node iteration starts from
    `IntraValidInit`, assuming each rank's local GEMM shard values (and rank-local
    self-copy slot `i == L - 1`) are placed in initial memory before scatter; K19
    GEMM arithmetic and `wait_for_gemm_shard` publication are handled separately in
    `ProducerMath.lean` and `CombinedHandoff.lean`.
-4. **Arithmetic & call count:** exact-real S7 readback requires finite BF16
+5. **Arithmetic & call count:** exact-real S7 readback requires finite BF16
    inputs (`finite`) and BF16-exact prefix sums at both reduction levels
    (`localExact`, `nodeExact`), with no general floating-point rounding claim.
    Scope is one call from cleared flags (owner Q6 (a); repeated calls are `#1274`).
@@ -872,9 +885,11 @@ theorem k20_repaired_full_s7 {N L : Nat} (hn : 2 ≤ N) (hl : 2 ≤ L)
     (order : ∀ k ∈ world N L tma rows cols, ∀ u ∈ k.joins, StreamJoinOrder.ordered u) :
     let lIntra := launch L N tma rows cols w
     let lInter := launch N L tma rows cols w
-    -- (1) Repaired RS:573 intra-node put quotation emits intraPacket
+    -- (1) Repaired RS:573 intra-node put quotation emits intraPacket, which relabels to T06.Nodes.packet
     (∀ (r : Fin (N * L)) (i : Fin (L - 1)),
-      intraSourceCut r i rows cols = some (some (.initiate (intraPacket r i (rows * cols))))) ∧
+      intraSourceCut r i rows cols = some (some (.initiate (intraPacket r i (rows * cols)))) ∧
+      relabelTransfer N L (intraPacket r i (rows * cols)) =
+        T06.Nodes.packet (N := L) (L := N) (transposeRank r) i (rows * cols)) ∧
     -- (2) RS:608 barrier admission (zero joins) & RS:609 join admission
     (∀ (step : Fin N) cs f, Run lIntra (lIntra.initial (initIntra step)) cs f →
       ∀ q : Fin (L * N),
@@ -924,7 +939,8 @@ theorem k20_repaired_full_s7 {N L : Nat} (hn : 2 ≤ N) (hl : 2 ≤ L)
               p ≠ T06.Nodes.Readers.output r (offset v)) →
             f.mem.cell p = initInter.cell p)) ∧
         CanCompleteFromEveryPrefix lInter initInter ∧ Completes lInter initInter) := by
-  refine ⟨fun r i => intra_emitted_general r i rows cols,
+  refine ⟨fun r i => ⟨intra_emitted_general r i rows cols,
+            relabelTransfer_intraPacket r i (rows * cols)⟩,
           fun _ _ _ run q => rs608_run_admitted hl q run,
           fun r => rs609_join_admitted L hl tma rows cols r.val,
           fun hpos step _ _ run q pid k hit src off =>

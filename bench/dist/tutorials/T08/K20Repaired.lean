@@ -1,6 +1,6 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py:471-490
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py:471-490 (adapted in bench/dist/tutorials/T08/reduce_scatter_mesh_put_fixed.py)
 -- Licence: MIT
--- Changes: transcribed to Lean; repaired intra-node peer scatter kernel replacing RS:573 cudaMemcpyAsync with same-stream NVSHMEM putmem_block (issue #2621).
+-- Changes: transcribed to Lean; repaired intra-node peer scatter kernel `kernel_intra_node_p2p_put` from `reduce_scatter_mesh_put_fixed.py` replacing RS:573 cudaMemcpyAsync with same-stream NVSHMEM putmem_block (issue #2621).
 import bench.dist.tutorials.T08.K20
 import bench.dist.tutorials.T06.Proofs.Nodes.PacketEmission
 
@@ -22,9 +22,12 @@ The repaired variant differs from the pinned upstream `reduce_scatter.py`
 This module quotes `kernel_intra_node_p2p_put` verbatim, proves symbolically
 for all `N`, `L`, `r : Fin (N * L)`, `i : Fin (L - 1)`, and `rows × cols` that
 each remote intra-node scatter iteration lowers to the corresponding blocking
-NVSHMEM put packet (`intra_emitted_general`), and relates the physical intra-node
-packet to `T06.Nodes.packet (N := L) (L := N)` via the rank-transpose bijection
-`transposeRank : Fin (N * L) ≃ Fin (L * N)`. -/
+NVSHMEM put packet (`intra_emitted_general`), and proves via the explicit
+relabelling `relabelTransfer` (mapping `.global r ↦ .global (transposeRank r)`,
+`"input_intra" ↦ "rs_per_node"`, `"scatter" ↦ "p2p"`, and sender agent +
+`.delivered` bump accordingly) that `relabelTransfer N L (intraPacket r i size)`
+equals `T06.Nodes.packet (N := L) (L := N) (transposeRank r) i size`
+(`relabelTransfer_intraPacket`). -/
 
 namespace VeriTile.Bench.T08.K20Repaired
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -131,6 +134,89 @@ def intraPacket (r : Fin (N * L)) (i : Fin (L - 1)) (size : Nat) : Transfer :=
   ⟨(List.range size).map (intraSource r i size),
    (List.range size).map (intraDest r i size),
    Bool.false, some (intraFinished r)⟩
+
+/-- Rank-transpose relabelling on raw rank indices (`r < N * L ↦ (transposeRank r).val`). -/
+def relabelRank (N L : Nat) (rk : Rank) : Rank :=
+  if h : rk < N * L then (transposeRank (N := N) (L := L) ⟨rk, h⟩).val else rk
+
+/-- Region-name relabelling mapping physical intra-node scatter regions (`"input_intra"`,
+`"scatter"`) to the `T06.Nodes` grid regions (`"rs_per_node"`, `"p2p"`). -/
+def relabelRegion (name : RegionName) : RegionName :=
+  if name = "input_intra" then "rs_per_node"
+  else if name = "scatter" then "p2p"
+  else name
+
+/-- Address relabelling mapping `.global rk` via `relabelRank N L` and region names via
+`relabelRegion` (leaving non-global spaces unchanged). -/
+def relabelAddr (N L : Nat) (a : Addr) : Addr :=
+  match a.space with
+  | .global rk => ⟨.global (relabelRank N L rk), relabelRegion a.region, a.offset⟩
+  | _ => a
+
+/-- Agent relabelling applying `relabelRank N L` to the agent's rank. -/
+def relabelAgent (N L : Nat) : Agent → Agent
+  | .rank rk => .rank (relabelRank N L rk)
+  | .cta ⟨rk, pid⟩ => .cta ⟨relabelRank N L rk, pid⟩
+  | .group ⟨rk, pid⟩ g => .group ⟨relabelRank N L rk, pid⟩ g
+  | .thread ⟨rk, pid⟩ w t => .thread ⟨relabelRank N L rk, pid⟩ w t
+
+/-- Counter relabelling applying `relabelAgent N L` to `.delivered` counters. -/
+def relabelCounter (N L : Nat) : Counter → Counter
+  | .delivered a => .delivered (relabelAgent N L a)
+  | c => c
+
+/-- Completion-bump relabelling applying `relabelCounter N L`. -/
+def relabelBump (N L : Nat) (b : Bump) : Bump :=
+  { b with counter := relabelCounter N L b.counter }
+
+/-- Transfer relabelling connecting the quoted `kernel_intra_node_p2p_put` packet
+`intraPacket r i size` to `T06.Nodes.packet (N := L) (L := N) (transposeRank r) i size`. -/
+def relabelTransfer (N L : Nat) (t : Transfer) : Transfer :=
+  { src := t.src.map (relabelAddr N L)
+    dst := t.dst.map (relabelAddr N L)
+    nbi := t.nbi
+    completion := t.completion.map (relabelBump N L) }
+
+theorem relabelRank_fin (r : Fin (N * L)) :
+    relabelRank N L r.val = (transposeRank r).val := by
+  simp [relabelRank, r.isLt]
+
+theorem relabelAgent_intraSender (r : Fin (N * L)) :
+    relabelAgent N L (intraSender r) = T06.Nodes.sender (N := L) (L := N) (transposeRank r) := by
+  simp [relabelAgent, intraSender, T06.Nodes.sender, relabelRank_fin]
+
+theorem relabelBump_intraFinished (r : Fin (N * L)) :
+    relabelBump N L (intraFinished r) = T06.Nodes.finished (N := L) (L := N) (transposeRank r) := by
+  simp [relabelBump, relabelCounter, intraFinished, T06.Nodes.finished, relabelAgent_intraSender]
+
+theorem relabelAddr_intraSource (r : Fin (N * L)) (i : Fin (L - 1)) (size j : Nat) :
+    relabelAddr N L (intraSource r i size j) =
+      T06.Nodes.source (N := L) (L := N) (transposeRank r) i size j := by
+  simp [relabelAddr, relabelRegion, intraSource, T06.Nodes.source, relabelRank_fin,
+    node_transposeRank]
+
+theorem relabelAddr_intraDest (r : Fin (N * L)) (i : Fin (L - 1)) (size j : Nat) :
+    relabelAddr N L (intraDest r i size j) =
+      T06.Nodes.dest (N := L) (L := N) (transposeRank r) i size j := by
+  simp [relabelAddr, relabelRegion, intraDest, T06.Nodes.dest, relabelRank_fin,
+    transposeRank_intraPeer, node_transposeRank]
+
+/-- Under the explicit rank-transpose and region-renaming map `relabelTransfer N L`,
+the blocking NVSHMEM put packet emitted by the quoted `kernel_intra_node_p2p_put` equals
+the sender transfer `T06.Nodes.packet (N := L) (L := N) (transposeRank r) i size` of the
+`T06.Nodes.Grid.launch L N` model on which the order and S4 proofs run. -/
+theorem relabelTransfer_intraPacket (r : Fin (N * L)) (i : Fin (L - 1)) (size : Nat) :
+    relabelTransfer N L (intraPacket r i size) =
+      T06.Nodes.packet (N := L) (L := N) (transposeRank r) i size := by
+  simp only [relabelTransfer, intraPacket, T06.Nodes.packet, List.map_map, Option.map_some]
+  congr 1
+  · apply List.map_congr_left
+    intro j _
+    exact relabelAddr_intraSource r i size j
+  · apply List.map_congr_left
+    intro j _
+    exact relabelAddr_intraDest r i size j
+  · exact congrArg some (relabelBump_intraFinished r)
 
 def intraSymmetric (name : RegionName) : Bool :=
   name == "input_intra" || name == "scatter"
@@ -361,6 +447,13 @@ end Symbolic
 #axiomsClean localRank_transposeRank
 #axiomsClean transposeRank_involutive
 #axiomsClean transposeRank_intraPeer
+#axiomsClean relabelTransfer_intraPacket
+/--
+info: Trust assumptions used by relabelTransfer_intraPacket:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions relabelTransfer_intraPacket
 #axiomsClean intra_emitted_general
 /--
 info: Trust assumptions used by intra_emitted_general:

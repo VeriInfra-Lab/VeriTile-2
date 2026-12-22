@@ -55,8 +55,67 @@ def source_delta(source):
     )
 
 
+EXPECTED_PUT_KERNEL_BLOCK = '''@triton_dist.jit
+def kernel_intra_node_p2p_put(offset, local_world_size, M_per_rank, N, input, output):
+    rank = dl.rank()
+    node_id = rank // local_world_size
+    local_rank = rank % local_world_size
+    nelem_per_rank = M_per_rank * N
+
+    remote_local_rank = (offset + 1 + local_rank) % local_world_size
+    remote_rank = remote_local_rank + node_id * local_world_size
+    elem_size = tl.constexpr(input.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.putmem_block(
+        output + local_rank * nelem_per_rank,
+        input + remote_local_rank * nelem_per_rank,
+        nelem_per_rank * elem_size,
+        remote_rank,
+    )
+
+
+'''
+
+REMOVED_FIXED2_SETUP = '''    """
+        use flattern pointer and driver api to reduce the overhead of slice, plus the offset is equal to tensor slice op:
+            `signal_base_ptr + nbytes_per_scatter_signal * remote_local_rank`: `scatter_signal_buf_intra_node[remote_local_rank].data_ptr()`
+            `scatter_bufs_intra_node[remote_local_rank].data_ptr() + remote_offset`: `scatter_bufs_intra_node[remote_local_rank][local_rank * M_per_rank:(local_rank + 1) * M_per_rank, :]`
+            `local_buf_base_ptr + remote_local_rank * nbytes_per_rank`: `input_intra_node[remote_local_rank * M_per_rank:(remote_local_rank + 1) * M_per_rank, :]`
+    """
+    nbytes_per_rank = M_per_rank * N * input_intra_node.dtype.itemsize
+    local_buf_base_ptr = input_intra_node.data_ptr()
+    remote_offset = local_rank * nbytes_per_rank
+'''
+
+REPLACED_FIXED2_COPY = '''        remote_buf_ptr = scatter_bufs_intra_node[remote_local_rank].data_ptr() + remote_offset
+        local_buf_ptr = local_buf_base_ptr + remote_local_rank * nbytes_per_rank
+        (err, ) = cudart.cudaMemcpyAsync(
+            remote_buf_ptr,
+            local_buf_ptr,
+            nbytes_per_rank,
+            cudart.cudaMemcpyKind.cudaMemcpyDefault,
+            stream.cuda_stream,
+        )
+        CUDA_CHECK(err)'''
+
+EXPECTED_PUT_COPY = '''        with torch.cuda.stream(stream):
+            if i == local_world_size - 1:
+                scatter_bufs_intra_node[local_rank][local_rank * M_per_rank:(local_rank + 1) * M_per_rank].copy_(
+                    input_intra_node[local_rank * M_per_rank:(local_rank + 1) * M_per_rank]
+                )
+            else:
+                kernel_intra_node_p2p_put[(1, )](
+                    i,
+                    local_world_size,
+                    M_per_rank,
+                    N,
+                    input_intra_node,
+                    scatter_bufs_intra_node[local_rank],
+                    num_warps=16,
+                )'''
+
+
 def source_delta_put(source):
-    """Verify the 3-place delta of reduce_scatter_mesh_put_fixed.py against pinned reduce_scatter.py."""
+    """Verify the exact 3-place delta of reduce_scatter_mesh_put_fixed.py against pinned reduce_scatter.py."""
     (wait_fn, put_fn, scatter_fn) = functions(
         source, {"wait_for_gemm_shard", "kernel_intra_node_p2p_put", "intra_node_scatter"}
     )
@@ -67,18 +126,22 @@ def source_delta_put(source):
     assert [a.arg for a in put_fn.args.args] == [
         "offset", "local_world_size", "M_per_rank", "N", "input", "output",
     ]
-    # Exact 3-place reversal to pinned reduce_scatter.py:
+    # Exact 3-place delta against pinned reduce_scatter.py (via already-verified 2-change reduce_scatter_mesh_fixed.py):
     # (1) zero-fill signal halves before context barrier (RS:167),
     # (2) device acquire wait_for_gemm_shard replacing _wait_eq_cuda (RS:570),
-    # (3) kernel_intra_node_p2p_put / local copy_ replacing cudaMemcpyAsync (RS:573-579).
+    # (3) add kernel_intra_node_p2p_put, remove unused docstring + pointer setup (nbytes_per_rank,
+    #     local_buf_base_ptr, remote_offset), and replace cudaMemcpyAsync + CUDA_CHECK with
+    #     same-stream kernel_intra_node_p2p_put / rank-local .copy_() (RS:573-579).
     fixed_2 = RS.read_text().split("\n", 3)[3]
     put_3 = source.split("\n", 3)[3]
-    p_start = put_3.index("@triton_dist.jit\ndef kernel_intra_node_p2p_put(")
-    p_end = put_3.index("def reduce_scatter_for_each_node(", p_start)
-    f_start = fixed_2.index("def intra_node_scatter(")
-    f_end = fixed_2.index("def reduce_scatter_for_each_node(", f_start)
-    assert put_3[:p_start] == fixed_2[:f_start], "unexpected edit before kernel_intra_node_p2p_put"
-    assert put_3[p_end:] == fixed_2[f_end:], "unexpected edit after intra_node_scatter"
+    assert REMOVED_FIXED2_SETUP in fixed_2
+    assert REPLACED_FIXED2_COPY in fixed_2
+    expected_put_3 = fixed_2.replace(
+        "def intra_node_scatter(",
+        EXPECTED_PUT_KERNEL_BLOCK + "def intra_node_scatter(",
+        1,
+    ).replace(REMOVED_FIXED2_SETUP, "", 1).replace(REPLACED_FIXED2_COPY, EXPECTED_PUT_COPY, 1)
+    assert put_3 == expected_put_3, "reduce_scatter_mesh_put_fixed.py differs outside the exact 3-place delta"
     # Verify no cudaMemcpyAsync remains inside the repaired intra_node_scatter.
     scatter_calls = [ast.unparse(n.func) for n in ast.walk(scatter_fn) if isinstance(n, ast.Call)]
     assert "cudart.cudaMemcpyAsync" not in scatter_calls
@@ -94,6 +157,21 @@ def source_delta_put(source):
         "from triton_dist.kernels.nvidia.reduce_scatter import (",
         "from reduce_scatter_mesh_put_fixed import (",
     )
+
+
+def source_delta_put_mutations(source):
+    """Mutation control: verify editing another line inside intra_node_scatter is rejected."""
+    mutated = source.replace(
+        "M_per_rank = M // local_world_size",
+        "M_per_rank = (M // local_world_size) + 0",
+        1,
+    )
+    assert mutated != source
+    try:
+        source_delta_put(mutated)
+    except AssertionError:
+        return
+    raise AssertionError("source_delta_put unexpectedly accepted an extra edit inside intra_node_scatter")
 
 
 @dataclass
@@ -588,6 +666,7 @@ def main():
             run(src, rank, tma)
     src_put = RS_PUT.read_text()
     source_delta_put(src_put)
+    source_delta_put_mutations(src_put)
     for rank in range(4):
         for tma in (False, True):
             run_put(src_put, rank, tma)
