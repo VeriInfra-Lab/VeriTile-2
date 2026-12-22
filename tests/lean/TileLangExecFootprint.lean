@@ -1,3 +1,4 @@
+import VeriTile.TileLang.Scale.BlockSend
 import VeriTile.TileLang.Scale.Cursor
 import VeriTile.TileLang.Scale.Scoped
 import VeriTile.TileLang.DSL.RegionName
@@ -545,3 +546,191 @@ example :
   rfl'
 
 end ScopedSendTests
+
+namespace BlockSendTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open VeriTile.Bench.TileScaleAllToAllSingle2D (sendProgram)
+open VeriTile.Triton (MemCell)
+open Cursor (BlockSend)
+
+private def cell (rank : Nat) (name : Name) (i : Nat) : Addr :=
+  ⟨.global rank, ⟨name.toString⟩, i⟩
+
+-- Only split counts are read from this stub. The load payload is arbitrary below.
+private def mem : DistState :=
+  { DistState.single default with numRanks := 2, cell := fun p => ⟨.int, if p.offset == 0 then 1 else 2⟩ }
+
+private def spec (width : Nat := 2) : Except String Program :=
+  sendProgram.bind [(`WORLD_SIZE, .integer 2), (`MAX_M, .integer 2),
+    (`HIDDEN_DIM, .integer width), (`NUM_SM, .integer 2), (`THREADS, .integer 2)]
+
+private def send (t : Nat) (width : Nat := 2) : Except String BlockSend := do
+  BlockSend.prepare (← spec width) 0 2 1 t (fun _ => Bool.true) Ops.supportConservative mem
+
+private def admission (s : Except String BlockSend) : String :=
+  match s with | .error msg => msg | .ok _ => "ok"
+
+#guard admission (send 0) == "ok"
+#guard admission (send 1) == "ok"
+#guard admission (send 0 3) == "expected one put lane per thread"
+
+-- Remove one site at a time from the actual send. No earlier failure
+-- (for example, failed allocation) may substitute for the site diagnostic.
+private def missing (i : Nat) : Except String BlockSend := do
+  let p ← spec 2
+  let .factory f [] fn ret := p.definition | throw "factory"
+  let [.kernel grid bs [r, w, tx, .loop vars it args body]] := fn.body | throw "send loop"
+  let code := [r, w, tx, Statement.loop vars it args (body.set i (.ret (.integer 0)))]
+  let p := {p with definition := .factory f [] {fn with body := [.kernel grid bs code]} ret}
+  BlockSend.prepare p 0 2 1 0 (fun _ => Bool.true) Ops.supportConservative mem
+
+#guard admission (missing 4) == "expected a row-loop put_block"
+#guard admission (missing 5) == "expected a full CTA sync_threads"
+#guard admission (missing 6) == "expected a thread-zero system release st"
+
+-- The well-founded allocator is checked by execution. Kernel reduction below
+-- uses this independently extracted body, checked for equality at every site.
+private def cuts (p : Program) : ThreadBody := Id.run do
+  let .ok parts := Alloc.parts p | return ⟨[], []⟩
+  let [r, w, tx, .loop bs it args [decl, _, .loop ks ki ka [.update _ op rhs], rows,
+      putLoop, sync, publish]] := parts.body | return ⟨[], []⟩
+  let n := `input_row_start
+  let z := [Index.atIndex (.integer 0)]
+  let put := Params.statement [(n, .index n z)] putLoop
+  return ⟨[⟨n, .var (.string "int32") none⟩],
+    [r, w, tx, .loop bs it args [decl, .assign (.index n z) (.integer 0),
+      .loop ks ki ka [.update (.index n z) op rhs], rows, put, sync, publish]]⟩
+
+#guard match spec 2 with
+  | .ok p => p.threadBody.toOption == some (cuts p)
+  | _ => Bool.false
+
+set_option maxRecDepth 10000
+set_option maxHeartbeats 1800000
+open private BlockSend.lower from VeriTile.TileLang.Scale.BlockSend
+private def kernel (t : Nat) : Except String BlockSend := do
+  let p ← spec 2
+  BlockSend.lower p (cuts p) 0 2 1 t (fun _ => Bool.true) Ops.supportConservative mem
+
+private noncomputable def run (t : Nat) : Except String (List BlockSend.Action) := do
+  let s ← kernel t
+  let f ← s.localPart.after s.worker mem
+  s.actions f
+
+private def actor (t : Nat) := Agent.thread ⟨0, [1]⟩ 0 t
+private def phase := Counter.phase ⟨0, [1]⟩ 2
+private def arrive := Event.bump ⟨phase, .add, 1, .atomic .cta .release⟩
+private def acquire := Event.wait phase .ge 2 (.atomic .cta .acquire)
+
+private def expected (t : Nat) : List BlockSend.Action :=
+  [.copy (cell 0 `send_buf (2+t)) (cell 1 `recv_buf t),
+   .copy (cell 0 `send_buf (4+t)) (cell 1 `recv_buf (2+t)),
+   .issue arrive, .issue acquire] ++
+    if t == 0 then [.issue (.access .store (cell 1 `sync_flags 0) (.atomic .sys .release))
+      (.store ⟨.int, 1⟩)] else []
+
+private def bumps : Machine :=
+  { mem, history := [Occurrence.issued (actor 0) ⟨actor 0, arrive, .noValue⟩,
+                     Occurrence.issued (actor 1) ⟨actor 1, arrive, .noValue⟩] }
+
+/-- The CTA acquire actually fires after the two arrivals. With only the first
+arrival the count is 1, so it cannot meet the threshold of 2. -/
+example {P : Type} (l : Launch P) (h : l.initialCount phase = 0) :
+    Fire l bumps ⟨actor 0, acquire, .noValue⟩ mem [] none ∧
+      {bumps with history := bumps.history.take 1}.count? l.initialCount phase = some 1 := by
+  constructor
+  · apply Fire.wait _ _ _ _ _ 2
+    · change some ((l.initialCount phase + 1) + 1) = some 2
+      rw [h]
+    · exact Nat.le_refl 2
+  · change some (l.initialCount phase + 1) = some 1
+    rw [h]
+
+-- A load result is forwarded without a second read or a default payload.
+example (v : MemCell) :
+    (match BlockSend.emit (actor 0) (expected 0) with
+      | .emitGroup ⟨a, .access .load p .plain, .noValue⟩ [] k =>
+        match k [some v] with
+        | .ok (some ops) => match BlockSend.emit a ops with
+          | .emitGroup ⟨b, .access .store q .plain, .store w⟩ [] _ => some (a, p, b, q, w)
+          | _ => none
+        | _ => none
+      | _ => none) = some (actor 0, cell 0 `send_buf 2, actor 0, cell 1 `recv_buf 0, v) := by rfl'
+
+private def afterScan (s : BlockSend) : Expr.Frame :=
+  let f := s.localPart.frame mem
+  let n := `input_row_start
+  let slot : Addr := ⟨.local s.args.cta s.args.linearThreadIdx, ⟨n.toString⟩, 0⟩
+  ⟨mem, [(`rowBase, .integer 1), (`n_rows, .integer 2),
+    (n, .region ⟨slot, Expr.denseAxes [1], .int, Bool.false⟩)] ++ f.names, n :: f.fixed, none⟩
+
+private def resolved (t : Nat) : Except String (List BlockSend.Action) := do
+  let s ← kernel t
+  s.actions (afterScan s)
+
+private def same : BlockSend.Action → BlockSend.Action → Bool
+  | .copy p q, .copy p' q' => decide (p = p' ∧ q = q')
+  | .issue e .noValue, .issue e' .noValue => decide (e = e')
+  | .issue e (.store v), .issue e' (.store w) =>
+    decide (e = e') && v.readAs .int == some 1 && w.readAs .int == some 1
+  | _, _ => Bool.false
+
+private def check (t : Nat) : Bool := Id.run do
+  let .ok s := send t | return Bool.false
+  unless s.worker.agent == actor t do return Bool.false
+  let .ok xs := s.actions (afterScan s) | return Bool.false
+  let .ok ys := resolved t | return Bool.false
+  return xs.isEqv (expected t) same && ys.isEqv (expected t) same
+
+#guard check 0
+#guard check 1
+
+-- The kernel cannot reduce Name.toString's escape test. Both spellings
+-- identify the same private cell for the initializer and the scan.
+private theorem traceFor (t : Nat) (ht : t = 0 ∨ t = 1) :
+    run t = resolved t := by
+  let s := (kernel t).toOption.get (by rcases ht with rfl | rfl <;> rfl')
+  let f := s.localPart.frame mem
+  let slot : Addr := ⟨.local s.args.cta t, ⟨(`input_row_start).toString⟩, 0⟩
+  let n := `input_row_start
+  let g : Expr.Frame :=
+    ⟨mem.putCell slot ⟨.int, 0⟩, (n, .region ⟨slot, Expr.denseAxes [1], .int, Bool.false⟩) ::
+      f.names, n :: f.fixed, f.floats⟩
+  have eqn : run t = ((Exec.stmtsFx s.worker (s.localPart.todo.drop 2)).run g >>= s.actions) := by
+    rcases ht with rfl | rfl <;> rfl'
+  let g' := {g with memory := g.memory.putCell slot ⟨.int, 1⟩}
+  let f' := {g' with names := [(`rowBase, Expr.Scalar.integer 1), (`n_rows, .integer 2)] ++ g'.names}
+  have hscan : (Exec.stmtsFx s.worker (s.localPart.todo.drop 2)).run g = .ok f' := by
+    rcases DSL.atomicName_toString_eq_or_escaped "input_row_start" with h | h <;>
+      simp only [f', g', g, slot, h] <;> rcases ht with rfl | rfl <;> rfl'
+  rw [eqn, hscan]
+  change s.actions f' = _
+  rcases ht with rfl | rfl <;> rfl'
+
+-- Exercise the AgentProgram from the initial PC, including its blocking
+-- segment check. Resolution must use the frame produced by the scan.
+private theorem firstCut (t : Nat) (ht : t = 0 ∨ t = 1) :
+    ∃ s, kernel t = .ok s ∧
+      ((s.program.segment (.ok none)).run mem).isSome = (resolved t).toOption.isSome ∧
+      s.program.next (.ok none) mem =
+        ((resolved t).toOption.map (BlockSend.emit (actor t))).getD .finish := by
+  let s := (kernel t).toOption.get (by rcases ht with rfl | rfl <;> rfl')
+  have hk : kernel t = .ok s := by rcases ht with rfl | rfl <;> rfl'
+  have ha : s.worker.agent = actor t := by rcases ht with rfl | rfl <;> rfl'
+  refine ⟨s, hk, ?_⟩
+  rw [← traceFor t ht]
+  unfold run
+  rw [hk]
+  change _ = (s.localPart.after s.worker mem >>= s.actions).toOption.isSome ∧
+    _ = ((s.localPart.after s.worker mem >>= s.actions).toOption.map (BlockSend.emit (actor t))).getD .finish
+  cases hf : s.localPart.after s.worker mem with
+  | error e =>
+    change ((s.localPart.after s.worker mem >>= fun g =>
+      s.actions g >>= fun _ => Except.ok g).toOption.map (·.memory)).isSome = _ ∧ _
+    simp [BlockSend.program, hf, bind, Except.bind, Except.toOption]
+  | ok f =>
+    obtain ⟨hr, hn⟩ := s.entry hf
+    rw [hr, hn, ha]
+    cases hx : s.actions f <;> simp [bind, Except.bind, Except.toOption, hx]
+
+end BlockSendTests
