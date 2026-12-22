@@ -99,9 +99,10 @@ private def allocs (bm bn bk : Nat) : List Allocation :=
 
 set_option maxHeartbeats 2500000 in
 /-- The shared CTA executor, using the benchmark's memory names, and the original
-scheduled GEMM both succeed. The states agree off shared scratch and every output
-cell of this CTA has the specified value. Exact tiles, positive blocks and shapes
-are part of GemmConfig. The static ceildiv intermediates and stage count fit int32. -/
+scheduled GEMM both succeed for any in-grid CTA on rank 0. The states agree
+outside shared scratch and every output cell of this CTA has the specified value.
+GemmConfig requires exact tiles, positive blocks and positive shapes. The static
+ceildiv intermediates and stage count fit int32. -/
 theorem gemm_execCta {sh : GemmShape} (cfg : GemmConfig sh) (R : RoundingModel)
     (x : Fin cfg.gridN) (y : Fin cfg.gridM)
     (sm : sh.M + cfg.blockM < 2^31) (sn : sh.N + cfg.blockN < 2^31)
