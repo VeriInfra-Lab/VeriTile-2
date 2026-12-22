@@ -90,6 +90,7 @@ DERIVED_SOURCES = {
     'bench/examples/VectorAdd': ('VectorAdd.py', 'Kernels.lean'),
     'experiments/interp_gpu/deepep_v1': ('*.patch', 'combine-cta.cu'),
     'bench/dist/tutorials/T07': ('07-overlapping-allgather-gemm.py', '07-overlapping-allgather-gemm-fixed.py', 'Kernels.lean', 'K17.lean'),
+    'bench/tilelang/deepep_v1/intranode/References': ('*.lean',),
     'bench/tilelang/overlap/allgather_gemm/References': ('*.lean',),
     'bench/tilelang/overlap/allgather_gemm': ('example_allgather_gemm_overlapped.py', 'example_allgather_gemm_overlapped_fixed.py', 'Kernels.lean', 'Contract.lean'),
     'experiments/interp_gpu/smoke': ('kernels.py',),

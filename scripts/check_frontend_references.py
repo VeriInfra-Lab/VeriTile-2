@@ -21,6 +21,16 @@ MOE = {
 
 
 def entries():
+    for file, module, stem in [
+        ('get_dispatch_layout', 'GetDispatchLayout', 'get_dispatch_layout'),
+        ('dispatch', 'NotifyDispatch', 'notify_dispatch'),
+        ('dispatch', 'CachedNotifyDispatch', 'cached_notify_dispatch'),
+        ('dispatch', 'Dispatch', 'dispatch'),
+        ('dispatch', 'CachedDispatch', 'cached_dispatch'),
+        ('combine', 'CachedNotifyCombine', 'cached_notify_combine'),
+        ('combine', 'Combine', 'combine'),
+    ]:
+        yield TILE / 'deepep_v1/intranode' / (file + '.py'), module, stem + '_kernel', stem + '_main'
     for name, factories in MOE.items():
         for module, factory in factories.items():
             yield TILE / 'moe' / name / (name + '.py'), module, factory, 'main'
@@ -39,6 +49,9 @@ def entries():
 
 # These pins include host options, wrappers and type annotations outside the projections.
 PINS = {
+    'combine.py': '3b8c8125c4522df4b0a8ad062f03e372382bcca457be2eb89acc8998b995d768',
+    'dispatch.py': '39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb',
+    'get_dispatch_layout.py': 'dfc27ef2071de71c133afcef25e71893e6c12609bc7231cd7b801ce1265971fd',
     'all_to_all_vdev_2d_offset.py': 'a2ccf67011696196ed53967d21d3990be366c107c07e1b6b469083f95b40040b',
     'moe_reduce_rs.py': '1826271b2d7c92e6aa0401ffddeaf1d5ee9229b3fbe19548e776629daf9a1280',
     'moe_reduce_ar.py': '26d0507e15f16ce99631b1f6a3639bd7e822ceb9e06e12d960b6dee4a1ff96d1',
@@ -52,6 +65,10 @@ PINS = {
 def project(factory, device):
     """Keep the selected device body and all its factory bindings."""
     factory.decorator_list = []
+    if factory.name == 'get_dispatch_layout_kernel':
+        if factory.returns is None or ast.unparse(factory.returns) != 'tilelang.JITKernel':
+            raise ValueError('unexpected layout factory return annotation')
+        factory.returns = None
     for arg in factory.args.args:
         arg.annotation = None
     if ast.get_docstring(factory) is not None:
@@ -71,7 +88,8 @@ def project(factory, device):
         if isinstance(n, ast.Call) and ast.unparse(n.func) in ('driver.get_num_sms', 'T.atom_add'):
             n.func = ast.Name(n.func.attr, ast.Load())
         if isinstance(n, ast.withitem) and n.optional_vars is None:
-            if ast.unparse(n.context_expr) != 'T.Kernel(1, threads=threads)':
+            threads = '128' if factory.name == 'cached_notify_dispatch_kernel' else 'threads'
+            if ast.unparse(n.context_expr) != f'T.Kernel(1, threads={threads})':
                 raise ValueError('unexpected unbound kernel index')
             n.optional_vars = ast.Name('unused_pid', ast.Store())
     return factory
