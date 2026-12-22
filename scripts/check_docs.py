@@ -54,7 +54,7 @@ def check_links(root, documents):
 DERIVED_SOURCES = {
     'bench/tilelang/examples/families': ('Bindings.lean', 'reference/*/*.lean.in'),
     'bench/dist/p2p': ('p2p.py.txt', 'Kernels.lean', 'Partition.lean'),
-    'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', '08-overlapping-gemm-reduce-scatter-producer-fixed.py', '08-overlapping-gemm-reduce-scatter-fixed.py', 'reduce_scatter_mesh_fixed.py', 'ring_reduce_scatter_repaired.py', 'Kernels.lean', 'K19.lean', 'K19Repair.lean'),
+    'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', '08-overlapping-gemm-reduce-scatter-producer-fixed.py', '08-overlapping-gemm-reduce-scatter-fixed.py', '08-overlapping-gemm-reduce-scatter-put-fixed.py', 'reduce_scatter_mesh_fixed.py', 'reduce_scatter_mesh_put_fixed.py', 'ring_reduce_scatter_repaired.py', 'Kernels.lean', 'K19.lean', 'K19Repair.lean'),
     'bench/dist/tutorials/T01': ('01-distributed-notify-wait.py', '01-distributed-notify-wait-fixed.py', 'Kernels.lean'),
     'bench/nanogpt/attention/triton/Forward': ('kernels.py', 'Kernels.lean'),
     'tests/dist_litmus': ('**/*.py',),
