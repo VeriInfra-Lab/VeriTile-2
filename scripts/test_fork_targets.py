@@ -683,8 +683,12 @@ done
             tool = trace.parent / 'bin' / name
             actual = shutil.which(name)
             if actual:
+                # Only this fixture stubs unrelated commands. Avoid starting Python for
+                # hundreds of empty stub logs, but scan real build diagnostics as before.
+                empty_log = ('if [ "$1" = scripts/check_test_sorry.py ] && [ -f "$2" ] && [ ! -s "$2" ]; '
+                             'then exit 0; fi\n' if name == 'python3' else '')
                 tool.write_text(tool.read_text().replace(
-                    '#!/bin/sh\n', f'#!/bin/sh\ncase "$*" in {pattern}) exec "{actual}" "$@" ;; esac\n', 1))
+                    '#!/bin/sh\n', f'#!/bin/sh\n{empty_log}case "$*" in {pattern}) exec "{actual}" "$@" ;; esac\n', 1))
         for broken in [*sources, None]:
             with self.subTest(broken=broken):
                 for source in sources:
