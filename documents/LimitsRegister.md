@@ -9,6 +9,7 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 | DL-88 | Triton-distributed parser-level refusal of a pointer cast to `input_ptr.dtype`. | B (stated) | nanoGPT allreduce, one-shot push | declared, #2661 |
 | DL-89 | The D1 send witness requires `NUM_SM = W` and `HIDDEN_DIM = THREADS` in a one-dimensional block. | B (stated) | TileScale D1 send | declared, #2664 |
 | DL-90 | In `k20_repaired_full_s7`, the intra-node stage runs every outer step on the `num_sms = -1` reader grid (matching `RS:612` structurally only at `n == nnodes - 1`) and shares one agent `cta ⟨q, [0]⟩` between the sender and reader CTA 0; per-CTA BF16 output equality holds for every `SmsMode` (`rs612_output_eq_t06_readers`). | B (stated) | K20 | declared, #2666 |
+| pending (int4_matmul SPLIT_K=2) | In `int4_matmul`, the 36 of 72 autotune configurations with `SPLIT_K = 2` take the `tl.atomic_add` branch and have neither a structural theorem nor a named refusal (`StructuralMatmul1.lean` covers `SPLIT_K = 1` only; `toAlgorithm?` covers all `SPLIT_K`). | B (stated) | `int4_matmul` | declared, #2771 |
 
 ## DL-85 · Ordering the shared counts
 
