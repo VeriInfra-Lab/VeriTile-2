@@ -1075,7 +1075,7 @@ noncomputable def k22Launch (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCf
       else none
     | _ => none
   symm _ := Bool.false
-  reach := .ownRank
+  reach := .global
   gridRank _ := 1
   abstractInitial _ := 0
   roster c :=

@@ -86,7 +86,7 @@ a premise and does not claim any hardware defect on the pinned source.
 - (b) Arithmetic counts use unbounded `Nat` (`MemCell.of .nat`) and `Int` (`topkIdx`); `int32`
   overflow and `int64`-to-`int32` narrowing (`DL:98–99, 132–134`) are not modelled.
 - (c) K22 is non-distributed (`DL:2`): every rank runs independently on its own `Space.global rank`
-  with zero cross-rank events (`symm _ := false`, `reach := .ownRank`).
+  with zero cross-rank events, zero transfers, and zero `.sys` accesses (`symm _ := false`, `reach := .global`).
 
 ## 4. Line-by-Line Source Correspondence (`DL:64–154`)
 
