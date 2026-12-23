@@ -1,0 +1,2 @@
+2026-12-23 12:59:02  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `log_exp` with `out_idx=[-1]`
+2026-12-23 12:59:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `log_exp`
