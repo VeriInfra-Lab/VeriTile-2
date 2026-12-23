@@ -28,6 +28,23 @@ theorem invoke_segment (ctx : Context) (f : Expr.Frame) (n : Name) (args : List 
   change _ = k.run f.memory
   cases he : k.run f.memory <;> rfl
 
+/-- Once the source call is bound, invoking it agrees with A5.1 row 286,
+including a missing builder, a rejected operand or a false precondition. -/
+theorem invoke_run (ctx : Context) (f : Expr.Frame) (n : Name) (args : List Argument)
+    (call : TileOpCall) (h : (Statement.invoke n args).tileOpAt ctx.mode = .ok call) :
+    memoryOf (execStmt ctx f (.invoke n args)) =
+      call.run (Ops.libraryAt ctx.mode ctx.support ctx.rounding) (.cta ctx.cta) f.names f.memory := by
+  rw [execStmt, contractFor, h, TileOpCall.run]
+  cases get : Ops.libraryAt ctx.mode ctx.support ctx.rounding call.contract with
+  | none => simp only [bind, Except.bind, get]; rfl
+  | some build =>
+    simp only [bind, Except.bind, get]
+    cases make : build (.cta ctx.cta) f.names call with
+    | error => rfl
+    | ok k =>
+      dsimp only
+      cases k.run f.memory <;> rfl
+
 theorem invoke_rejected (ctx : Context) (f : Expr.Frame) (n : Name) (args : List Argument)
     (e : String) (h : contractFor ctx f (.invoke n args) = .error e) :
     execStmt ctx f (.invoke n args) = .error e := by
