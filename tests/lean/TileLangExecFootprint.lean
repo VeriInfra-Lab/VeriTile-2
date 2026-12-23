@@ -5,7 +5,7 @@ import bench.tilelang.examples.softmax.Kernels
 import bench.tilelang.moe.all_to_all_single_2d.Kernels
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import bench.nanogpt.layernorm.tilelang.Kernels
-import VeriTile.TileLang.Scale.ThreadLaunch
+import VeriTile.TileLang.Scale.TileLangLaunch
 import VeriTile.Dist.Protocol.Basic
 
 /-! Non-vacuity of `Segment.ofTileStmts_footprintSound` (#2596): every hypothesis holds for the
@@ -487,3 +487,103 @@ example :
   rfl'
 
 end ThreadRegionTests
+
+namespace LocalTileLangLaunchTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open VeriTile.Dist.Protocol.Examples VeriTile.Bench.TileLang.Examples.Softmax
+
+set_option maxHeartbeats 8000000
+set_option maxRecDepth 16000
+
+private def soft := onlineKernel.bind [(`M, .integer 2), (`B, .integer 2)]
+
+private def actor (i : Nat) : Agent := .thread ⟨0, [i]⟩ 0 0
+
+private noncomputable def σ : DistState :=
+  { DistState.single default with
+    cell := fun _ => Ops.floatCell .fp32 (some 1) }
+
+-- As in Program.execGrid, bind global buffers by source name. The local
+-- buffers use the worker's default name mapping.
+private def globalName : Name → String
+  | .str .anonymous s => s
+  | n => n.toString
+
+-- All inputs are 1. The test comparator always takes the tie branch.
+-- This checks control flow only.
+private noncomputable def launch := do
+  let p ← soft
+  tileLangLaunch p (exampleEnv writes) σ
+    ({ Expr.Floats.real .triv with lt := fun _ _ => Bool.false }) Ops.supportConservative globalName
+
+private noncomputable def outcome (i : Nat) : Option (Next (Except String Cursor)) := do
+  let l ← launch.toOption
+  let pc ← l.start (actor i)
+  let _ ← ((l.program (actor i)).segment pc).run σ
+  return (l.program (actor i)).next pc σ
+
+-- Replay exposes the storage function only for the proof below. Name.toString
+-- can return an escaped string and does not reduce in the kernel.
+private noncomputable def replay (i : Nat) (storage : Name → String) :
+    Option (Next (Except String Cursor)) := do
+  let l ← launch.toOption
+  let pc ← l.start (actor i)
+  let p ← soft.toOption
+  let k ← (Exec.prepare { p with mode := .tileScale } 0 globalName).toOption
+  let w : Exec.Worker := ⟨{
+    mode := .tileScale, rounding := .triv, support := Ops.supportConservative
+    cta := ⟨0, [i]⟩, allocs := k.allocs, storage := storage }, some (0, 0)⟩
+  let pr := Cursor.program w (fun _ => none)
+  let _ ← (pr.segment pc).run σ
+  return pr.next pc σ
+
+/-- The program must execute its segment successfully before returning finish. -/
+example (i : Fin 2) : outcome i.val = some .finish := by
+  refine Eq.trans (b := replay i.val (fun n => n.toString)) ?_ ?_
+  · fin_cases i <;> rfl'
+  have named : (fun n : Name => n.toString) = (fun n =>
+      if n == `Peak then (`Peak : Name).toString
+      else if n == `Total then (`Total : Name).toString else n.toString) := by
+    funext n
+    split_ifs with h k
+    · rw [eq_of_beq h]
+    · rw [eq_of_beq k]
+    · rfl
+  rw [named]
+  rcases DSL.atomicName_toString_eq_or_escaped "Peak" with hp|hp <;>
+    rcases DSL.atomicName_toString_eq_or_escaped "Total" with ht|ht <;>
+    rw [show (`Peak : Name).toString = _ from hp, show (`Total : Name).toString = _ from ht] <;>
+    fin_cases i <;> rfl'
+
+-- Both CTAs start on rank zero. All six source statements reach the cursor.
+example : (do
+    let l ← launch
+    let some (.ok c) := l.start (actor 0) | throw "missing entry"
+    return (c.todo.length, (l.start (.thread ⟨0, [1]⟩ 0 0)).isSome,
+      (l.start (.thread ⟨0, [2]⟩ 0 0)).isNone,
+      (l.start (.thread ⟨1, [0]⟩ 0 0)).isNone, (l.start (.thread ⟨0, [0]⟩ 1 0)).isNone,
+      (l.start (.thread ⟨0, [0]⟩ 0 1)).isNone, (l.start (.cta ⟨0, [0]⟩)).isNone)
+    : Except String (Nat × Bool × Bool × Bool × Bool × Bool × Bool)) =
+    .ok (6, Bool.true, Bool.true, Bool.true, Bool.true, Bool.true, Bool.true) := by rfl'
+
+example : (do
+    let p ← soft
+    let _ ← tileLangLaunch {p with mode := .tileScale} (exampleEnv writes) σ
+      (.real .triv) Ops.supportConservative
+    return ()
+    : Except String Unit) = .error "expected TileLang" := by rfl'
+
+example : (do
+    let p ← soft
+    let _ ← localScaleLaunch p (exampleEnv writes) σ (.real .triv) Ops.supportConservative
+    return ()
+    : Except String Unit) = .error "expected TileScale" := by rfl'
+
+example : (do
+    let p ← soft
+    let _ ← tileLangLaunch p (exampleEnv writes) {σ with numRanks := 2}
+      (.real .triv) Ops.supportConservative
+    return ()
+    : Except String Unit) = .error "expected a single rank" := by rfl'
+
+end LocalTileLangLaunchTests
