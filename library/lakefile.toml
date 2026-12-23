@@ -1023,6 +1023,7 @@ globs = [
   "tests.lean.TileLangCounterparts",
   "tests.lean.TileLangLayerNorm",
   "tests.lean.TileLangAttentionChecks",
+  "tests.lean.TileLangMoreRoots",
   "tests.lean.TileLangParams",
   "tests.lean.TileLangAlloc",
   "tests.lean.TileLangExpr",
