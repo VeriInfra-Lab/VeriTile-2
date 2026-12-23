@@ -104,10 +104,21 @@ example : (fixture args inc).start (.thread ⟨1, [2]⟩ 0 5) = none := by rfl'
 example : (fixture {args with threadCoord := [5, 0, 0]} inc).start actor =
     some (.error "TileScale thread identity mismatch") := by rfl'
 example : fire {args with threadCoord := [5, 0, 0]} inc = none := by rfl'
-example : fire {args with numRanks := 3} inc = none := by rfl'
+example : (fixture {args with numRanks := 3} inc).start actor =
+    some (.error "ScaleArgs.numRanks differs from DistState.numRanks") := by rfl'
+example : (fixture args (.kernel [] [] [])).start actor =
+    some (.error "nested kernel in TileScale thread body") := by rfl'
+
+-- The launch-time queryFrame has no local bindings, including the prefix's i.
+example : (fixture args (.invoke `T.atom_add [.pos slot,
+    .pos (.call `T.get_thread_binding [.pos (.ident `i)])])).start actor =
+    some (.error s!"unbound name {(`i : Name)}") := by rfl'
+#guard s!"unbound name {(`i : Name)}" == "unbound name i"
+
+-- The int64 signal region passes entry. Cursor rejects it inside the segment.
+example : ((fixture {args with signalRegion := fun _ => some .int64} guardSite).start actor).map
+    (·.map fun _ => ()) = some (.ok ()) := by rfl'
 example : fire {args with signalRegion := fun _ => some .int64} guardSite = none := by rfl'
-example : fire args (.invoke `T.atom_add [.pos slot,
-    .pos (.call `T.get_thread_binding [.pos (.ident `i)])]) = none := by rfl'
 
 end ThreadLaunchTests
 
