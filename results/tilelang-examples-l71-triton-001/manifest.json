@@ -1,0 +1,32 @@
+{
+  "batch_id": "tilelang-examples-l71-triton-001",
+  "env_mismatch": [],
+  "finished": "2026-12-23T05:15:37Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "cfb799b44dde14bf6c2c3390836145892f3503d3",
+  "started": "2026-12-23T05:14:33Z",
+  "tests": {
+    "adam_update/adam_update/boundary": "ok",
+    "adam_update/adam_update/normal": "ok",
+    "adam_update/adam_update_commuted/boundary": "ok",
+    "adam_update/adam_update_commuted/normal": "ok",
+    "flat_vector_add/flat_vector_add/boundary": "ok",
+    "flat_vector_add/flat_vector_add/normal": "ok",
+    "flat_vector_add/flat_vector_add_commuted/boundary": "ok",
+    "flat_vector_add/flat_vector_add_commuted/normal": "ok",
+    "float_dtype_add/float_add/normal": "ok",
+    "float_dtype_add/float_add/special": "ok",
+    "float_dtype_add/float_add_commuted/normal": "ok",
+    "float_dtype_add/float_add_commuted/special": "ok",
+    "float_dtype_softmax/reciprocal_softmax_fp32/normal": "ok",
+    "float_dtype_softmax/reciprocal_softmax_fp32/single_row": "ok",
+    "float_dtype_softmax/stable_softmax_fp32/normal": "ok",
+    "float_dtype_softmax/stable_softmax_fp32/single_row": "ok",
+    "fused_layernorm/fused_layernorm/boundary": "ok",
+    "fused_layernorm/fused_layernorm/normal": "ok",
+    "fused_layernorm/two_pass_layernorm/boundary": "ok",
+    "fused_layernorm/two_pass_layernorm/normal": "ok"
+  }
+}
