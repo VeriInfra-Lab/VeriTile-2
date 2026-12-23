@@ -1,0 +1,16 @@
+{
+  "batch_id": "tilescale-t04-all2all-001",
+  "env_mismatch": [],
+  "finished": "2026-12-23T23:02:21Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "f0c39912647ed67ed9697dc615e767de65de133c",
+  "started": "2026-12-23T22:57:32Z",
+  "tests": {
+    "deepseek_infer_all2all/exact_asym": "ok",
+    "deepseek_infer_all2all/negative_wrong_splits": "ok",
+    "deepseek_infer_all2all/normal_bank1": "ok",
+    "deepseek_infer_all2all/xfe_t04_fixed_normal": "ok"
+  }
+}
