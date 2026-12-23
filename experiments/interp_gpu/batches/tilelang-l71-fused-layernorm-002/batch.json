@@ -1,0 +1,396 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-l71-fused-layernorm-002",
+  "mode": "compare",
+  "supersedes": "tilelang-l71-fused-layernorm-001",
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2585 / #2710 (List 71 10.3a): per-source TileLang compare batch `tilelang-l71-fused-layernorm-002` for `FusedLayerNorm` on one H800 with TileLang 35850c0, superseding `tilelang-l71-fused-layernorm-001`.",
+    "In `tilelang-l71-fused-layernorm-001` (#2710), all 5 cases were compile_error because pinned TileLang (35850c06875bcc84751417982bf7b4d662bafdbc) eager IR generation rejects `(var + Eps[0]) ** 0.5` with TypeError ('Add' and 'float'). `experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py` replaces that single expression in all 3 kernels (`two_pass_layernorm`, `fused_layernorm`, `layernorm_no_beta`) with `rstd = T.rsqrt(var + Eps[0])` (`tilelang/language/tir/ir.py:251`, re-exported via `tilelang/language/common.py:18`, matching `examples/norm/layernorm.py:45`).",
+    "Source departure disclosure: `bench/tilelang/examples/fused_layernorm/kernels.py` is a project-authored TileLang counterpart to Triton `bench/examples/FusedLayerNorm/FusedLayerNorm.py` (not a pinned upstream TileLang example). This `-002` batch departs from that Lean-verified project source solely at `1.0 / ((var + Eps[0]) ** 0.5)` -> `T.rsqrt(var + Eps[0])`; the FusedLayerNorm cell must state this departure because the Lean proofs in `bench/tilelang/examples/fused_layernorm/{Kernels,Correct,Check}.lean` remain tied to `** 0.5`.",
+    "All 5 case IDs, inputs (byte-identical SHA-256 digests), outputs, sentinels, Torch references, negative control (`fused_layernorm/layernorm_no_beta/normal`), and `TL_ENABLE_FAST_MATH: False` are unchanged from `tilelang-l71-fused-layernorm-001` and paired with `tilelang-examples-l71-triton-001`."
+  ],
+  "tests": [
+    {
+      "id": "fused_layernorm/two_pass_layernorm/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/runner.py::run",
+      "launch": {
+        "case_id": "fused_layernorm/two_pass_layernorm/normal",
+        "family": "fused_layernorm",
+        "op": "two_pass_layernorm",
+        "control_kind": "positive",
+        "source_path": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py",
+        "source_sha256": "369ec1e54f7864a189531f22d7375b2d3a8c96b1386052968b43a648b93000f2",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 4,
+        "n": 64,
+        "s": 64,
+        "eps": 1e-05
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258541
+          },
+          "sha256": "1517e7e817b01fd2fdd0974bbe3806fddc1f2d2e0d28f0658380bc27eccf767c"
+        },
+        {
+          "name": "gamma",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258542
+          },
+          "sha256": "819aa87b112f5f8f9c22f064d61459add4da50ec37bdf8b168a6a9b9e2e5ce3a"
+        },
+        {
+          "name": "beta",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258543
+          },
+          "sha256": "008c243a1e9241c7765922498fb9609c5f99b73caf5c7a0c5d208f477beb3001"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "fused_layernorm/two_pass_layernorm/boundary",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/runner.py::run",
+      "launch": {
+        "case_id": "fused_layernorm/two_pass_layernorm/boundary",
+        "family": "fused_layernorm",
+        "op": "two_pass_layernorm",
+        "control_kind": "positive",
+        "source_path": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py",
+        "source_sha256": "369ec1e54f7864a189531f22d7375b2d3a8c96b1386052968b43a648b93000f2",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 4,
+        "n": 32,
+        "s": 48,
+        "eps": 1e-05
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258544
+          },
+          "sha256": "3aa26178bb3d3f4d5d65b3360d4001a24f3037c89ebbbda7ce8ca4a576ceb343"
+        },
+        {
+          "name": "gamma",
+          "dtype": "fp32",
+          "shape": [
+            32
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258545
+          },
+          "sha256": "c256ee1515e2f7df1d40533b26e346588a9e9d18650378638ab4ca73746fadf0"
+        },
+        {
+          "name": "beta",
+          "dtype": "fp32",
+          "shape": [
+            32
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258546
+          },
+          "sha256": "a0073bf2a5ff32f16689c34f3878b2aba975898f005628760058fd77370d2b27"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4,
+            32
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "fused_layernorm/fused_layernorm/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/runner.py::run",
+      "launch": {
+        "case_id": "fused_layernorm/fused_layernorm/normal",
+        "family": "fused_layernorm",
+        "op": "fused_layernorm",
+        "control_kind": "variant",
+        "source_path": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py",
+        "source_sha256": "369ec1e54f7864a189531f22d7375b2d3a8c96b1386052968b43a648b93000f2",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 4,
+        "n": 64,
+        "s": 64,
+        "eps": 1e-05
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258541
+          },
+          "sha256": "1517e7e817b01fd2fdd0974bbe3806fddc1f2d2e0d28f0658380bc27eccf767c"
+        },
+        {
+          "name": "gamma",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258542
+          },
+          "sha256": "819aa87b112f5f8f9c22f064d61459add4da50ec37bdf8b168a6a9b9e2e5ce3a"
+        },
+        {
+          "name": "beta",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258543
+          },
+          "sha256": "008c243a1e9241c7765922498fb9609c5f99b73caf5c7a0c5d208f477beb3001"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "fused_layernorm/fused_layernorm/boundary",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/runner.py::run",
+      "launch": {
+        "case_id": "fused_layernorm/fused_layernorm/boundary",
+        "family": "fused_layernorm",
+        "op": "fused_layernorm",
+        "control_kind": "variant",
+        "source_path": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py",
+        "source_sha256": "369ec1e54f7864a189531f22d7375b2d3a8c96b1386052968b43a648b93000f2",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 4,
+        "n": 32,
+        "s": 48,
+        "eps": 1e-05
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            48
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258544
+          },
+          "sha256": "3aa26178bb3d3f4d5d65b3360d4001a24f3037c89ebbbda7ce8ca4a576ceb343"
+        },
+        {
+          "name": "gamma",
+          "dtype": "fp32",
+          "shape": [
+            32
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258545
+          },
+          "sha256": "c256ee1515e2f7df1d40533b26e346588a9e9d18650378638ab4ca73746fadf0"
+        },
+        {
+          "name": "beta",
+          "dtype": "fp32",
+          "shape": [
+            32
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258546
+          },
+          "sha256": "a0073bf2a5ff32f16689c34f3878b2aba975898f005628760058fd77370d2b27"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4,
+            32
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "fused_layernorm/layernorm_no_beta/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/runner.py::run",
+      "launch": {
+        "case_id": "fused_layernorm/layernorm_no_beta/normal",
+        "family": "fused_layernorm",
+        "op": "layernorm_no_beta",
+        "control_kind": "negative",
+        "source_path": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py",
+        "source_sha256": "369ec1e54f7864a189531f22d7375b2d3a8c96b1386052968b43a648b93000f2",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 4,
+        "n": 64,
+        "s": 64,
+        "eps": 1e-05
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258541
+          },
+          "sha256": "1517e7e817b01fd2fdd0974bbe3806fddc1f2d2e0d28f0658380bc27eccf767c"
+        },
+        {
+          "name": "gamma",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258542
+          },
+          "sha256": "819aa87b112f5f8f9c22f064d61459add4da50ec37bdf8b168a6a9b9e2e5ce3a"
+        },
+        {
+          "name": "beta",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258543
+          },
+          "sha256": "008c243a1e9241c7765922498fb9609c5f99b73caf5c7a0c5d208f477beb3001"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}
