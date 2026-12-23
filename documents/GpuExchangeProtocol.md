@@ -44,7 +44,7 @@ The repository was named `dnyBLUESKY007/VeriTile` until November 2026, when it m
 | `gpu:failed` | GPU | Could not run at all (environment, checkout, launcher); comment says why |
 | `gpu:judged` | Dev | Verdict posted; issue closed |
 
-Several batches may run concurrently on different NVLink pairs, or on one pair when the GPU side decides that enough free memory exists with no port or cache-directory clash (disclosed in the result comments). A batch id is never reused: a rerun is a new batch with `"supersedes": "<old id>"`. A request that fails before its run starts (no checkout, batch log directory, run or result bundle exists for its id) may be re-queued under its original batch id; the no-reuse rule for batch ids applies from the moment a run starts.
+Several batches may run concurrently on different NVLink pairs, or on one pair when the GPU side decides that enough free memory exists with no port or cache-directory clash (disclosed in the result comments). A batch id is never reused: a rerun is a new batch with `"supersedes": "<old id>"`. A request that fails before its run starts may be re-queued under its original batch id; the no-reuse rule for batch ids applies from the moment a run starts. A run has not started when the GPU side states on the issue that no checkout, batch log directory or result directory exists for that batch id, and the `gpu-results` branch holds no `results/<batch-id>/`.
 
 ## 4. What the listening agent may act on
 

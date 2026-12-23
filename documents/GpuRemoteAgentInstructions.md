@@ -68,4 +68,4 @@ Stop the current batch, comment what you saw and what you are unsure about, set 
 
 ## Restart
 
-After a restart, look for open issues labelled `gpu:running`. For each one, comment `interrupted by restart`, set `gpu:failed`, and return to the loop. The development side re-requests it under a new batch id.
+After a restart, look for open issues labelled `gpu:running`. For each one, comment `interrupted by restart`, set `gpu:failed`, and return to the loop. The development side re-requests it under a new batch id, or under its original batch id if its run had not started ([protocol section 3](GpuExchangeProtocol.md#3-issue-states-labels)).
