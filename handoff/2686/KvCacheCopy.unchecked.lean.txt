@@ -1,0 +1,45 @@
+import bench.nanogpt.embedding.triton.Forward
+import bench.tritonbench_g.kv_cache_copy.Kernels
+
+namespace VeriTile.Bench.Repairs.KvCacheCopy.Source
+open VeriTile.Triton NanoGPT.Embedding
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 10000
+attribute [local simp] ComputeExpr.toAlgorithm? ComputeOp.toAlgorithm? ComputeDType.eraseDType
+
+def packed (heads pages block width : Nat) : Parameters where
+  strideKt := heads * width
+  strideKh := width
+  strideKd := 1
+  strideVt := heads * width
+  strideVh := width
+  strideVd := 1
+  strideKcb := heads * block * width
+  strideKch := block * width
+  strideKcsplit := block * width
+  strideKcs := width
+  strideVcb := heads * block * width
+  strideVch := block * width
+  strideVcs := width
+  strideVcd := 1
+  strideBts := pages
+  strideBtb := 1
+  blockSize := block
+  dims := width
+  width := width
+
+private theorem step (s : BlockState) (h p b w prev page : Nat) (pos : 0 < w) (pb : 0 < b)
+    (len : s.readMemValue .int "lengths" (s.pids 0) = (prev : ℤ) + 1)
+    (tab : s.readMemValue .int "table" (s.pids 0 * p + prev / b) = (page : ℤ)) :
+    ∃ F, exec (quotedOriginal (packed h p b w)).toAlgKernel s = some F ∧
+      ∀ j : Fin w, F.mem "keyCache" (page * (h * b * w) + s.pids 1 * (b * w) + prev % b * w + j.val) =
+        MemCell.real (s.readMem "key" (s.pids 0 * (h * w) + s.pids 1 * w + j.val)) := by
+  simp only [quotedOriginal, sourceKernel, packed, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    Except.bind, bind, Nat.div_self pos]
+  simp (config := {maxSteps := 20000000}) [exec, stepStmts, stepStmt, evalOp,
+    Tile.bop, Tile.cop, NumericDType.add, NumericDType.sub, NumericDType.mul,
+    Tile.vec, Broadcast.leftIndex, Broadcast.rightIndex, Tile.scalar, -Tile.scalar_eta, len, tab, pb.ne']
+  intro j
+  rfl
+end VeriTile.Bench.Repairs.KvCacheCopy.Source
