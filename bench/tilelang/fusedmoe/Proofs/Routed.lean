@@ -179,7 +179,7 @@ theorem execInvoke_copy_slice2d_load (R : RoundingModel) (cta : Cta) (ef : ExecF
       [.pos (.index srcName [.slice (some rLoE) (some rHiE), .slice (some cLoE) (some cHiE)]),
        .pos (.ident dstName)] =
       .ok { ef with frame := { ef.frame with memory := σ' } } := by
-  simp [execInvoke, posArgs, resolveCopyRegions, allPointIndices, resolveSliceRegion,
+  simp [execInvoke, Exec.applyContract, posArgs, resolveCopyRegions, allPointIndices, resolveSliceRegion,
     evalNonnegInt, scalarToInt, hlkS, hlkD, hSAx, denseAxes,
     hrLo, hrHi, hcLo, hcHi, hrLe, hcLe, hrDiff, hcDiff, hrun,
     bind, Except.bind, pure, Except.pure]
@@ -209,7 +209,7 @@ theorem execInvoke_copy_slice3d_load (R : RoundingModel) (cta : Cta) (ef : ExecF
                              .slice (some cLoE) (some cHiE)]),
        .pos (.ident dstName)] =
       .ok { ef with frame := { ef.frame with memory := σ' } } := by
-  simp [execInvoke, posArgs, resolveCopyRegions, allPointIndices, resolveSliceRegion,
+  simp [execInvoke, Exec.applyContract, posArgs, resolveCopyRegions, allPointIndices, resolveSliceRegion,
     evalNonnegInt, scalarToInt, hlkS, hlkD, hSAx, denseAxes,
     heIdx, heLt, hrLo, hrHi, hcLo, hcHi, hrLe, hcLe, hrDiff, hcDiff, hrun,
     bind, Except.bind, pure, Except.pure]
@@ -330,11 +330,12 @@ theorem execStmts_routedStage1Store_iter (cta : Cta) (dimEnv : List (Name × Nat
       cases d <;> simp [MoEDType.toTileDType, floatOfTile, floats, hfl, Expr.Floats.real,
         Expr.storeCell, RoundingModel.triv, RoundingModel.storeValue, FloatDType.storeValue,
         FloatDType.ofReal, FloatDType.ofWithBot, MemCell.of, cellOf, addr]
-    simp only [routedStage1StoreBody, execStmts, execStmt, hcond, hltI, hlt,
+    simp only [routedStage1StoreBody, execStmts_nil, execStmts_cons, execStmt_branch,
+      execStmt_assign, factoryLeaf, hcond, hltI, hlt,
       decide_true, ↓reduceIte, hstep, bind, Except.bind, pure, Except.pure]
   · have hgeI : ¬ ((i : Int) < (actualRows : Int)) := by omega
-    simp only [routedStage1StoreBody, execStmts, execStmt, hcond, hgeI, hlt,
-      decide_false, ↓reduceIte, bind, Except.bind]
+    simp only [routedStage1StoreBody, execStmts_nil, execStmts_cons, execStmt_branch, hcond, hgeI, hlt,
+      decide_false, Bool.false_eq_true, ↓reduceIte, bind, Except.bind]
 
 /-- Multi-element `execParallel2D` execution of `routedStage1StoreBody`. -/
 theorem execParallel2D_routedStage1Store_list (cta : Cta) (dimEnv : List (Name × Nat))
@@ -551,11 +552,12 @@ theorem execStmts_routedStage2Store_iter (cta : Cta) (dimEnv : List (Name × Nat
       cases d <;> simp [MoEDType.toTileDType, floatOfTile, floats, hfl, Expr.Floats.real,
         Expr.storeCell, RoundingModel.triv, RoundingModel.storeValue, FloatDType.storeValue,
         FloatDType.ofReal, FloatDType.ofWithBot, MemCell.of, cellOf, addr]
-    simp only [routedStage2StoreBody, execStmts, execStmt, hcond, hltI, hlt,
+    simp only [routedStage2StoreBody, execStmts_nil, execStmts_cons, execStmt_branch,
+      execStmt_assign, factoryLeaf, hcond, hltI, hlt,
       decide_true, ↓reduceIte, hstep, bind, Except.bind, pure, Except.pure]
   · have hgeI : ¬ ((i : Int) < (actualRows : Int)) := by omega
-    simp only [routedStage2StoreBody, execStmts, execStmt, hcond, hgeI, hlt,
-      decide_false, ↓reduceIte, bind, Except.bind]
+    simp only [routedStage2StoreBody, execStmts_nil, execStmts_cons, execStmt_branch, hcond, hgeI, hlt,
+      decide_false, Bool.false_eq_true, ↓reduceIte, bind, Except.bind]
 
 /-- Multi-element `execParallel2D` execution of `routedStage2StoreBody`. -/
 theorem execParallel2D_routedStage2Store_list (cta : Cta) (dimEnv : List (Name × Nat))
@@ -1249,7 +1251,7 @@ private theorem routedPrelude_exec (cta : Cta) (dimEnv : List (Name × Nat))
       .ok { ef with frame := { f4 with names := (`actual_rows, .integer (rt.actualRows bt bx : Int)) :: f4.names } } := by
     change (do let f' ← Expr.step f4 _; pure { ef with frame := f' }) = _
     rw [hs5]; rfl
-  simp only [routedPrelude, execStmts, bind, Except.bind]
+  simp only [routedPrelude, execStmts_nil, execStmts_cons, bind, Except.bind]
   have hst1 : execStmt .triv cta dimEnv ef (.assign (.variable `m_start_padded) (.binary .mul (.ident `bx) (.integer bt))) =
       .ok ⟨f1, ef.allocShapes⟩ := by
     change (do let f' ← Expr.step ef.frame _; pure { ef with frame := f' }) = _
@@ -1691,7 +1693,7 @@ theorem routedStage1_cta_eval (wrongExpert : Bool)
       have hbody : execStmts .triv cta dimEnv ⟨f0, allocShapes⟩
           (routedStage1KBody (routedStage1ExpertExpr wrongExpert) bt bdh bde) =
           .ok ⟨{ f0 with memory := m5 }, allocShapes⟩ := by
-        simp only [routedStage1KBody, execStmts, execStmt, bind, Except.bind]
+        simp only [routedStage1KBody, execStmts_nil, execStmts_cons, execStmt_invoke, factoryLeaf, bind, Except.bind]
         rw [execInvoke_copy_slice2d_load .triv cta _ `input `input_shared _ _ _ _
               (rt.mStart bt bx) (rt.mStart bt bx + bt) (k0 * bdh) ((k0 + 1) * bdh)
               bt bdh groupSum (gridH * bdh) rGIn rInSh m1
@@ -1876,7 +1878,7 @@ theorem routedStage1_cta_eval (wrongExpert : Bool)
       hbuildParams, hdimMap,
       decide_true, Bool.and_self, ↓reduceIte, beq_self_eq_true,
       bind, Except.bind, pure, Except.pure, List.cons_append, List.nil_append, List.map]
-    simp only [execStmts, execStmt, bind, Except.bind]
+    simp only [execStmts_cons, execStmt_assign, execStmt_invoke, factoryLeaf, bind, Except.bind]
     rw [execAlloc_2d _ _ _ `input_shared false bt bdh d.toValue d.toTileDType false hdtVal]; dsimp only
     rw [execAlloc_2d _ _ _ `routed_expert_gate_shared true bde bdh d.toValue d.toTileDType false hdtVal]; dsimp only
     rw [execAlloc_2d _ _ _ `routed_expert_up_shared true bde bdh d.toValue d.toTileDType false hdtVal]; dsimp only
@@ -1884,15 +1886,6 @@ theorem routedStage1_cta_eval (wrongExpert : Bool)
     rw [execAlloc_2d _ _ _ `up_logits_local false bt bde (.ident `T.float32) .fp32 false hfp32Val]; dsimp only
     rw [execInvoke_swizzle10]; dsimp only
     simp only [Bool.false_eq_true, ↓reduceIte]
-    have hsplit : ∀ (ef0 : ExecFrame) (s1 s2 : List Statement),
-        execStmts .triv cta dimEnv ef0 (s1 ++ s2) =
-          (execStmts .triv cta dimEnv ef0 s1 >>= fun ef1 => execStmts .triv cta dimEnv ef1 s2) := by
-      intro ef0 s1 s2
-      induction s1 generalizing ef0 with
-      | nil => simp [execStmts, bind, Except.bind]
-      | cons a as ih =>
-        simp only [List.cons_append, execStmts, bind, Except.bind]
-        cases execStmt .triv cta dimEnv ef0 a <;> simp [ih, bind, Except.bind]
     change (do
       let ef1 ← execStmts .triv cta dimEnv
         ⟨{ memory := σ,
@@ -1918,9 +1911,9 @@ theorem routedStage1_cta_eval (wrongExpert : Bool)
              .loop [`i, `j] `T.Parallel [.pos (.integer bt), .pos (.integer bde)] siluMulBody,
              .loop [`i, `j] `T.Parallel [.pos (.integer bt), .pos (.integer bde)] (routedStage1StoreBody bde) ] : List Statement))
       pure ef1.frame.memory) = .ok efS.frame.memory
-    rw [hsplit, hpreExec]
+    rw [execStmts_append, hpreExec]
     dsimp only [bind, Except.bind]
-    simp only [execStmts, execStmt, bind, Except.bind]
+    simp only [execStmts_nil, execStmts_cons, execStmt_invoke, execStmt_loop, factoryLeaf, factoryLoop, bind, Except.bind]
     rw [execInvoke_clear_ok .triv cta _ `gate_logits_local rGate σ1 rfl hclr1]; dsimp only
     rw [execInvoke_clear_ok .triv cta _ `up_logits_local rUp σ2 rfl hclr2]; dsimp only
     have hlkDH' : List.lookup `dhidden dimEnv = some (gridH * bdh) := rfl
@@ -2521,7 +2514,7 @@ theorem routedStage2_cta_eval (wrongExpert weighted : Bool)
       have hbody : execStmts .triv cta dimEnv ⟨f0, allocShapes⟩
           (routedStage2KBody (routedStage1ExpertExpr wrongExpert) bt bdh bde) =
           .ok ⟨{ f0 with memory := m3 }, allocShapes⟩ := by
-        simp only [routedStage2KBody, execStmts, execStmt, bind, Except.bind]
+        simp only [routedStage2KBody, execStmts_nil, execStmts_cons, execStmt_invoke, factoryLeaf, bind, Except.bind]
         rw [execInvoke_copy_slice2d_load .triv cta _ `up_logits `up_logits_shared _ _ _ _
               (rt.mStart bt bx) (rt.mStart bt bx + bt) (k0 * bde) ((k0 + 1) * bde)
               bt bde groupSum (gridE * bde) rGUp rUpSh m1
@@ -2657,15 +2650,6 @@ theorem routedStage2_cta_eval (wrongExpert weighted : Bool)
       hRT rfl rfl rfl rfl rfl (by simp [allocFixed]) (by simp [allocFixed]) (by simp [allocFixed])
       (by simp [allocFixed]) (by simp [allocFixed])
       rfl rfl rfl rfl rfl
-    have hsplit : ∀ (ef0 : ExecFrame) (s1 s2 : List Statement),
-        execStmts .triv cta dimEnv ef0 (s1 ++ s2) =
-          (execStmts .triv cta dimEnv ef0 s1 >>= fun ef1 => execStmts .triv cta dimEnv ef1 s2) := by
-      intro ef0 s1 s2
-      induction s1 generalizing ef0 with
-      | nil => simp [execStmts, bind, Except.bind]
-      | cons a as ih =>
-        simp only [List.cons_append, execStmts, bind, Except.bind]
-        cases execStmt .triv cta dimEnv ef0 a <;> simp [ih, bind, Except.bind]
     dsimp only [dimEnv, gridM] at hmEval hlkDH hlkDE hlkNE hbuildParams hdimMap hbx
     simp only [hdef, hbodyEq, hparams, routedStage2BoundBody,
       posArgs, List.filterMap, evalNatVal, hmEval, hlkDH,
@@ -2673,7 +2657,7 @@ theorem routedStage2_cta_eval (wrongExpert weighted : Bool)
       hbuildParams, hdimMap,
       decide_true, Bool.and_self, ↓reduceIte, beq_self_eq_true,
       bind, Except.bind, pure, Except.pure, List.cons_append, List.nil_append, List.map]
-    simp only [execStmts, execStmt, bind, Except.bind]
+    simp only [execStmts_cons, execStmt_assign, execStmt_invoke, factoryLeaf, bind, Except.bind]
     rw [execAlloc_2d _ _ _ `up_logits_shared false bt bde d.toValue d.toTileDType false hdtVal]; dsimp only
     rw [execAlloc_2d _ _ _ `routed_expert_down_shared true bdh bde d.toValue d.toTileDType false hdtVal]; dsimp only
     rw [execAlloc_2d _ _ _ `output_local false bt bdh (.ident `T.float32) .fp32 false hfp32Val]; dsimp only
@@ -2701,9 +2685,9 @@ theorem routedStage2_cta_eval (wrongExpert weighted : Bool)
                (routedStage2KBody (routedStage1ExpertExpr wrongExpert) bt bdh bde),
              .loop [`i, `j] `T.Parallel [.pos (.integer bt), .pos (.integer bdh)] (routedStage2StoreBody bdh weighted) ] : List Statement))
       pure ef1.frame.memory) = .ok efS.frame.memory
-    rw [hsplit, hpreExec]
+    rw [execStmts_append, hpreExec]
     dsimp only [bind, Except.bind]
-    simp only [execStmts, execStmt, bind, Except.bind]
+    simp only [execStmts_nil, execStmts_cons, execStmt_invoke, execStmt_loop, factoryLeaf, factoryLoop, bind, Except.bind]
     rw [execInvoke_clear_ok .triv cta _ `output_local rOut σ1 rfl hclr1]; dsimp only
     have hlkDE' : List.lookup `dexpert dimEnv = some (gridE * bde) := rfl
     simp only [posArgs, findKwArg, List.filterMap, List.findSome?,

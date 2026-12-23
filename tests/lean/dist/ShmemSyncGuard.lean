@@ -52,8 +52,10 @@ import VeriTile.TileLang.DSL.Lower
 import VeriTile.TileLang.DSL.Params
 import VeriTile.TileLang.DSL.Syntax
 import VeriTile.TileLang.DSL.Transfer
+import VeriTile.TileLang.Exec.Footprint
 import VeriTile.TileLang.Scale.Mem
 import VeriTile.TileLang.Scale.Comm
+import VeriTile.TileLang.Scale.Args
 import VeriTile.TileLang.Scale.Cursor
 import VeriTile.TileLang.Scale.Scoped
 
