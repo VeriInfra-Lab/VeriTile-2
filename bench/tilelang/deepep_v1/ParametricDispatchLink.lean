@@ -290,9 +290,10 @@ private theorem put_warp_singleton_lower (args : Args) (src dst : Addr) :
   simpa using dispatch_put_warp_lower { args with src := [src], dst := [dst] } rfl
 
 /-- **Sender event-level link to `Kernels.lean`:** for every `S : RingSchema` and `v : RingVariant`,
-every emission of `ringSenderNext S v s d a pc` is singleton and its S4 `Event` matches the exact
-`Kernels.lean` primitive-lowering theorem (`dispatch_offset_store_lower`,
-`dispatch_head_wait_ge_lower`, `dispatch_put_warp_lower`, or `dispatch_tail_release_lower`). -/
+every emission of `ringSenderNext S v s d a pc` is singleton and satisfies
+`RingEventBackedByKernels v`. For atomic accesses and waits this fixes kind and memory order only
+(`dispatch_offset_store_lower`, `dispatch_head_wait_ge_lower`, `dispatch_tail_release_lower`).
+Plain slot accesses are matched only by the `.plain` shape of `dispatch_put_warp_lower`. -/
 theorem ringSenderNext_backed_by_kernels (S : RingSchema) (v : RingVariant)
     (s d : Fin S.numRanks) (a : Agent) (pc : RingPC)
     (h : Emission) (t : List Emission) (k : List (Option MemCell) → RingPC)
@@ -331,11 +332,12 @@ theorem ringSenderNext_backed_by_kernels (S : RingSchema) (v : RingVariant)
   | _ => simp [ringSenderNext] at heq
 
 /-- **Receiver event-level link to `Kernels.lean`:** for every `S : RingSchema` and supported
-`v : RingVariant`, every emission of `ringRecvNext S v s d a pc` is singleton and its S4 `Event`
-matches the exact `Kernels.lean` primitive-lowering theorem (`dispatch_offset_wait_ne_lower`,
-`dispatch_offset_ld_repaired_lower` / `dispatch_offset_ld_unmodified_lower`,
-`dispatch_tail_acquire_lower` + `dispatch_tail_wait_syncEdge`, `dispatch_put_warp_lower`, or
-`dispatch_head_store_repaired_lower` / `dispatch_head_store_unrepaired_lower`). -/
+`v : RingVariant`, every emission of `ringRecvNext S v s d a pc` is singleton and satisfies
+`RingEventBackedByKernels v`. For atomic accesses and waits this fixes kind and memory order only
+(`dispatch_offset_wait_ne_lower`, `dispatch_offset_ld_repaired_lower` /
+`dispatch_offset_ld_unmodified_lower`, `dispatch_tail_acquire_lower` + `dispatch_tail_wait_syncEdge`,
+`dispatch_head_store_repaired_lower` / `dispatch_head_store_unrepaired_lower`). Plain slot accesses
+are matched only by the `.plain` shape of `dispatch_put_warp_lower`. -/
 theorem ringRecvNext_backed_by_kernels (S : RingSchema) (v : RingVariant)
     (hv : SupportedRingVariantModes v)
     (s d : Fin S.numRanks) (a : Agent) (pc : RingPC)
