@@ -1,0 +1,16 @@
+{
+  "batch_id": "deepep-v1-variant-intranode-005",
+  "env_mismatch": [],
+  "finished": "2026-12-23T10:58:44Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "bdb22dba4f6011728599a7cfbab4a2cb4ddb1314",
+  "started": "2026-12-23T10:54:11Z",
+  "tests": {
+    "original/rank_weighted": "ok",
+    "original/rank_weighted_ring24": "ok",
+    "repaired/rank_weighted": "ok",
+    "repaired/rank_weighted_ring24": "ok"
+  }
+}
