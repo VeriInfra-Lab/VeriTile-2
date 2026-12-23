@@ -1,0 +1,15 @@
+{
+  "batch_id": "tilescale-t02-allgather-001",
+  "env_mismatch": [],
+  "finished": "2026-12-23T22:55:13Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "f0c39912647ed67ed9697dc615e767de65de133c",
+  "started": "2026-12-23T22:51:58Z",
+  "tests": {
+    "intra_node_allgather/exact": "ok",
+    "intra_node_allgather/negative_zero_dispatch": "ok",
+    "intra_node_allgather/normal": "ok"
+  }
+}
