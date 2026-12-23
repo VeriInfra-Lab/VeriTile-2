@@ -8,9 +8,8 @@ The AST comparison is in `scripts/check_frontend_references.py`. -/
 namespace VeriTile.Bench.References.CachedDispatch
 open VeriTile.TileLang
 
--- The actual scalar annotation stops the parser before elaboration.
-run_cmd do
-  let text := r#"def program : Program := tilescale {
+/-- The quotation text. `NcAdmission` elaborates it with named parse rewrites (#2622). -/
+def text : String := r#"def program : Program := tilescale {
   def cached_dispatch_kernel(num_ranks, num_tokens, num_max_send_tokens, num_recv_buffer_tokens, hidden, num_sms, dtype="bfloat16"): {
     threads = 768;
     TMABytesPerWarp = 8192;
@@ -136,6 +135,9 @@ run_cmd do
     return cached_dispatch_main
   }
 }"#
+
+-- The actual scalar annotation stops the parser before elaboration.
+run_cmd do
   let env ← Lean.getEnv
   match Lean.Parser.runParserCategory env `command text with
   | .ok _ => throwError "unexpected acceptance of scalar rank"
