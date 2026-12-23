@@ -1,0 +1,17 @@
+{
+  "batch_id": "tilelang-l71-adam-update-001",
+  "env_mismatch": [],
+  "finished": "2026-12-23T05:15:20Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "cfb799b44dde14bf6c2c3390836145892f3503d3",
+  "started": "2026-12-23T05:14:55Z",
+  "tests": {
+    "adam_update/adam_update/boundary": "ok",
+    "adam_update/adam_update/normal": "ok",
+    "adam_update/adam_update_commuted/boundary": "ok",
+    "adam_update/adam_update_commuted/normal": "ok",
+    "adam_update/adam_update_wrong_sign/normal": "ok"
+  }
+}
