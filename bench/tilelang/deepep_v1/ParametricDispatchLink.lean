@@ -15,20 +15,32 @@ This standalone module addresses `#2610` Part 2 for **K25** (`dispatch_main`, `D
    general than the pinned TileScale kernel (`0 < numRanks ≤ 8`, `topK ≤ 32`, and exact block
    expert divisibility `numRanks ∣ numExperts`), and proves unique block expert ownership
    `d.val = e.val / numLocalExperts` for every `e : Fin P.numExperts`.
-2. **Proved event-level link from `ParametricRing.ringLaunch` (K25 & K26) to `Kernels.lean`:**
+2. **Proved event-kind / memory-order link from `ParametricRing.ringLaunch` (K25 & K26) to `Kernels.lean`:**
    Proves that for every symbolic `P : DispatchParams` and every `S : RingSchema`, every S4
    `Event` emitted by `ringSenderNext`, `ringRecvNext`, `parametricDispatchLaunch`, and
    `parametricCachedDispatchLaunch` (and every event recorded along any `Run` in `f.history`)
-   matches the exact S4 `Event` produced by the corresponding `Kernels.lean` primitive-lowering
-   theorems (`dispatch_offset_store_lower`, `dispatch_offset_wait_ne_lower`,
-   `dispatch_offset_ld_repaired_lower`, `dispatch_put_warp_lower`, `dispatch_tail_release_lower`,
-   `dispatch_tail_acquire_lower`, `dispatch_head_wait_ge_lower`,
-   `dispatch_head_store_repaired_lower`, plus the negative-control modes
-   `dispatch_head_store_unrepaired_lower` for G2(a) and `dispatch_offset_ld_unmodified_lower` for
-   A7).
-   **Honest transcription boundary:** this proves an exact event-level link between every S4 event
-   of `ringLaunch` (and `extRingLaunch` below) and the `Kernels.lean` primitive-lowering theorems;
-   full AST-to-S4 translation of the Python source (`#1606`) remains open.
+   satisfies `RingEventBackedByKernels`:
+   - For every atomic access and blocking wait, the predicate fixes the event's kind and memory
+     order against the corresponding `Kernels.lean` primitive-lowering theorems
+     (`dispatch_offset_store_lower`, `dispatch_offset_wait_ne_lower`,
+     `dispatch_offset_ld_repaired_lower`, `dispatch_tail_release_lower`,
+     `dispatch_tail_acquire_lower`, `dispatch_head_wait_ge_lower`,
+     `dispatch_head_store_repaired_lower`, plus the negative-control modes
+     `dispatch_head_store_unrepaired_lower` for G2(a) and `dispatch_offset_ld_unmodified_lower`
+     for A7), while leaving addresses `p` and source call sites unlinked.
+   - For plain loads and stores, `plainPutWarpStore` and `plainPutWarpLoad` match only the
+     `.plain` access shape of `Rows.TileScale.«put_warp».instantiate` (with `src = dst = p`),
+     without tying those accesses to a source call site or distinct `src`/`dst` addresses.
+     In particular, `send_head` stores (`sSendHead`, `DD:346-349`), `rank_prefix_matrix` loads
+     (`rLdRankPrefix`, `DD:425`), and `recv_channel_offset` stores (`rStRecvChOff`, `DD:437-438`)
+     are ordinary tensor accesses in the source (not `T.put_warp` calls), and `Kernels.lean` has
+     no separate tensor load/store lowering lemma for them; the same `.plain` shape match applies
+     to ring-slot reads/writes (`sWriteField`, `rLdField`, and the corresponding `#2613`
+     `ringSenderNext`/`ringRecvNext` slot accesses).
+   **Honest transcription boundary:** `RingEventBackedByKernels` checks each event's kind and
+   memory order (catching scope/order mismatches on atomic and wait events) while leaving
+   addresses, source call sites, and full AST-to-S4 translation of the Python source (`#1606`)
+   unlinked.
 3. **Relaxing the fixed source parameters of K25 & K26 (`ExtendedDispatchParams`):**
    Generalizes `DispatchParams` with unrestricted symbolic:
    - `numChannels : Nat` (`1 ≤ numChannels`, relaxing `num_sms = 2` / single channel; contiguous
@@ -173,11 +185,17 @@ section KernelsLink
 
 open VeriTile.Dist.Primitive VeriTile.TileLang.Scale
 
-/-- Exact event-level backing predicate linking an S4 `Event` to the primitive-lowering theorems
-in `bench/tilelang/deepep_v1/Kernels.lean`. Every constructor directly witnesses the corresponding
-`Mem.lower`, `Comm.lowerWait`, or `Rows.TileScale.«put_warp».instantiate` equality (and for the
-blocking tail-acquire wait, exact `acquireOf?` agreement and `SyncEdge` pairing with
-`dispatch_tail_acquire_lower` / `dispatch_tail_release_lower`). -/
+/-- Event-kind and memory-order backing predicate linking an S4 `Event` to the primitive-lowering
+theorems in `bench/tilelang/deepep_v1/Kernels.lean`. Every constructor quantifies over the address
+`p` (leaving addresses and source call sites unlinked). For atomic accesses and waits, each
+constructor fixes the event kind and memory order against the corresponding `Mem.lower` or
+`Comm.lowerWait` equality (and for the blocking tail-acquire wait, `acquireOf?` agreement and
+`SyncEdge` pairing with `dispatch_tail_acquire_lower` / `dispatch_tail_release_lower`). For plain
+loads and stores, `plainPutWarpStore` and `plainPutWarpLoad` match only the `.plain` access shape
+of `Rows.TileScale.«put_warp».instantiate` (called with `src = dst = p`), including both ring-slot
+accesses (`sWriteField`, `rLdField`, `#2613` slot steps) and ordinary tensor accesses in the
+source (`sSendHead` at `DD:346-349`, `rLdRankPrefix` at `DD:425`, `rStRecvChOff` at `DD:437-438`,
+which are not `T.put_warp` calls and have no separate lowering lemma in `Kernels.lean`). -/
 inductive RingEventBackedByKernels (v : RingVariant) : Event → Prop where
   | offsetStore (p : Addr)
       (hLower : ∀ args : Args,
