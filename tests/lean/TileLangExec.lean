@@ -227,4 +227,18 @@ private noncomputable def branchRun (cond : Value) : Except String Expr.Scalar :
 example : branchRun (.boolean true) = .ok (.integer 1) := by with_unfolding_all rfl
 example : branchRun (.boolean false) = .ok (.integer 2) := by with_unfolding_all rfl
 example : branchRun (.integer 0) = .error "expected a boolean condition" := by with_unfolding_all rfl
+
+-- The shape reader folds one sum of two bound constants (`S + N`, #2586) and still refuses
+-- every shape that is not static after specialization.
+private def shapeOf (dims : List Value) : Except String (List Expr.Axis) :=
+  (·.axes) <$> Exec.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list dims) (.ident `T.float32)
+
+example : shapeOf [.integer 2, .binary .add (.integer 3) (.integer 4), .integer 5] =
+    .ok [⟨2, 35⟩, ⟨7, 5⟩, ⟨5, 1⟩] := by rfl
+example : shapeOf [.binary .add (.ident `S) (.integer 4)] = .error "shape needs specialization" := by rfl
+example : shapeOf [.binary .add (.integer 3) (.ident `N)] = .error "shape needs specialization" := by rfl
+example : shapeOf [.binary .mul (.integer 3) (.integer 4)] = .error "shape needs specialization" := by rfl
+example : shapeOf [.binary .sub (.integer 4) (.integer 3)] = .error "shape needs specialization" := by rfl
+example : shapeOf [.binary .add (.binary .add (.integer 1) (.integer 2)) (.integer 3)] =
+    .error "shape needs specialization" := by rfl
 end TileLangExecTests

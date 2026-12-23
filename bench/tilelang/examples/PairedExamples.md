@@ -8,31 +8,30 @@ succeed and all corresponding output cells must agree in the stated model.
 
 | Example | TileLang source and reference | Proof | Floating-point boundary |
 | --- | --- | --- | --- |
-| HyperConnectionsDepth | [Python](hyperconnectionsdepth/kernels.py) / [Lean](hyperconnectionsdepth/Kernels.lean) | [tilelang_scalar, scalar_cross_frontend, scalar_wrong_base, tilelang_matrix and matrix_cross_frontend](hyperconnectionsdepth/Correct.lean) | The [Triton rewrite](../../examples/HyperConnectionsDepth/FPEquiv.lean) commutes the final sum with finite operands. Serial dot accumulation here can differ from the Triton dot. |
-| HyperConnectionsWidth | [Python](hyperconnectionswidth/kernels.py) / [Lean](hyperconnectionswidth/Kernels.lean) | [tilelang_scalar, scalar_cross_frontend, scalar_wrong_base and matrix_cross_frontend](hyperconnectionswidth/Correct.lean) | The [Triton rewrite](../../examples/HyperConnectionsWidth/FPEquiv.lean) requires finite operands for scalar multiplication and a profiled reciprocal rule at both matrix sites. The intermediate changes only the first site. |
+| HyperConnectionsDepth | [Python](hyperconnectionsdepth/kernels.py) / [Lean](hyperconnectionsdepth/Kernels.lean) | [tilelang_scalar, scalar_cross_frontend, scalar_wrong_base, tilelang_matrix, matrix_cross_frontend and matrix_wrong_base](hyperconnectionsdepth/Correct.lean) | The [Triton rewrite](../../examples/HyperConnectionsDepth/FPEquiv.lean) commutes the final sum with finite operands. Serial dot accumulation here can differ from the Triton dot. |
+| HyperConnectionsWidth | [Python](hyperconnectionswidth/kernels.py) / [Lean](hyperconnectionswidth/Kernels.lean) | [tilelang_scalar, scalar_cross_frontend, scalar_wrong_base, tilelang_matrix and matrix_cross_frontend](hyperconnectionswidth/Correct.lean) | The [Triton rewrite](../../examples/HyperConnectionsWidth/FPEquiv.lean) requires finite operands for scalar multiplication and a profiled reciprocal rule at both matrix sites. The intermediate changes only the first site. |
 | LogExp | [Python](logexp/kernels.py) / [Lean](logexp/Kernels.lean) | [tilelang_row, cross_frontend and wrong_base](logexp/Correct.lean) | The [finite-input Triton rule](../../examples/LogExp/FPEquiv.lean) applies to libdevice. Both candidates retain the guard `0.5 < abs(x) <= 80` and the masked fallback. TileLang uses base-two operations. |
 | SoftmaxReciprocal | [Python](softmaxreciprocal/kernels.py) / [Lean](softmaxreciprocal/Kernels.lean) | [same_execution and cross_frontend](softmaxreciprocal/Correct.lean) | The [Triton contract](../../examples/SoftmaxReciprocal/Contract.lean) needs finite numerators, a finite nonzero denominator and a reciprocal rule. The real proof compares both shifted reductions and the BF16 store with abstract rounding. |
 
-The matrix endpoint of HyperConnectionsWidth counts as **proof on hand
-model**. Its `matrixRow` checks the AST against a pattern and then returns a
-tile formula. This endpoint remains a coverage gap pending migration to the
-[TileLang executor](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2594).
-The executor refuses the Width matrix source as written: its output shape
-`[M, S + N, D]` is not a list of specialized integers. LogExp, both scalar
-HyperConnections endpoints and the Depth matrix endpoint run on that executor:
-`tilelang_row`, each `tilelang_scalar` and `tilelang_matrix` evaluate the bound
-program with `Program.execCta` for arbitrary shapes, rounding models and host
-constants, and `wrong_base` and each `scalar_wrong_base` state the GPU control.
-`matrix_cross_frontend` of Depth matches every output cell of the executor run
-with the Triton recurrence when `Consts` holds log2(e) and ln(2). SoftmaxReciprocal uses the K-L.4 `runCTA` with A5.5 tile dispatch.
+LogExp and all four HyperConnections endpoints run on the
+[TileLang executor](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2594):
+`tilelang_row`, each `tilelang_scalar` and each `tilelang_matrix` evaluate the
+bound program with `Program.execCta` for arbitrary shapes, rounding models and
+host constants. `wrong_base`, each `scalar_wrong_base` and the Depth
+`matrix_wrong_base` state the GPU control. The executor reads the Width output
+extent `S + N` as one sum of two bound constants and still refuses every other
+extent that is not a specialized integer
+([#2586](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2586)). Each
+`matrix_cross_frontend` matches every output cell of the executor run with the
+Triton recurrence when `Consts` holds log2(e) and ln(2). SoftmaxReciprocal uses the K-L.4 `runCTA` with A5.5 tile dispatch.
 For all four examples, **FP: waits for upstream**. The exact-real results
 below do not settle the floating-point comparison.
 
 ## What is checked
 
 - [Source comparison](check_paired_sources.py) reconstructs each Python function from its quotation and checks the AST including decorators. One changed scale index per entry must fail. Both front ends disable their indicated fast-math or fusion option in the requests.
-- Softmax uses the K-L.4 readback and frame model with the two A5.5 reductions. The reciprocal version changes the last loop and stores to the same BF16 cells. LogExp executes the serial loop, the scalar assignments, `T.exp2`, `T.log2`, `T.if_then_else` and the FP32 store of the bound source. Each scalar HyperConnections kernel executes its point reads, the division by `Tau[0]`, `T.exp2`, the products, the Depth sum and the FP32 stores of the bound source. The Depth matrix kernel executes the four local allocations, the serial row and column updates for any iteration count, the in-place weight loop, the `Mix` reduction and the FP32 output stores of the bound source.
-- The [shared HyperConnections model](hyperconnectionsdepth/Sinkhorn.lean) matches the Width matrix program to a serial loop pattern. It interprets local buffers as tiles, a complete sum as a reduction, and the final products as dot operations. It follows every row update with the column update on the new row values, for arbitrary finite iteration counts. Width packs the two results on axis 1, residual first. Its proof observes the two logical slices. Shape and stride validity, disjoint buffers, positive dimensions and a positive finite temperature are launch requirements.
+- Softmax uses the K-L.4 readback and frame model with the two A5.5 reductions. The reciprocal version changes the last loop and stores to the same BF16 cells. LogExp executes the serial loop, the scalar assignments, `T.exp2`, `T.log2`, `T.if_then_else` and the FP32 store of the bound source. Each scalar HyperConnections kernel executes its point reads, the division by `Tau[0]`, `T.exp2`, the products, the Depth sum and the FP32 stores of the bound source. The Depth matrix kernel executes the four local allocations, the serial row and column updates for any iteration count, the in-place weight loop, the `Mix` reduction and the FP32 output stores of the bound source. The Width matrix kernel executes both normalizations on their own four local buffers, the two `Mix` reductions and the FP32 stores into rows `0..S` and `S..S+N` of `Out`.
+- The [shared HyperConnections patterns](hyperconnectionsdepth/Sinkhorn.lean) pin each source. Both matrix proofs follow every row update with the column update on the new row values, for arbitrary finite iteration counts, and meet the Triton `weights` recurrence. Width packs the two results on axis 1, residual first, and its proof observes the two logical slices. Shape and stride validity, disjoint buffers, positive dimensions and a positive finite temperature are launch requirements.
 - The model supplies exact log2(e) and ln(2). The device receives FP32 approximations. These are exact-real results under the stated interpretations. The correspondence between a matched pattern and its formula is a modeling assumption. No general TileLang lowering, TIR correspondence, cross-front-end FP equality, or transfer of a guarded Triton rule to different TileLang instructions is established. The FP limits registry is unchanged.
 
 ## Reproduction
