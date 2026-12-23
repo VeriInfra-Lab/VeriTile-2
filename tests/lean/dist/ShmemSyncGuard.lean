@@ -57,6 +57,7 @@ import VeriTile.TileLang.Scale.Mem
 import VeriTile.TileLang.Scale.Comm
 import VeriTile.TileLang.Scale.Args
 import VeriTile.TileLang.Scale.Cursor
+import VeriTile.TileLang.Scale.Scoped
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
 lowered to the PE-barrier event that M6 recognizes.
