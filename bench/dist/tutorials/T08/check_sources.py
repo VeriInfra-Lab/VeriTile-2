@@ -420,6 +420,125 @@ def check_repaired_ring():
         assert rejected, f"mutation control NOT rejected: {label}"
 
 
+def verify_rs612_ring_reduce(rs_text, t06_final_text):
+    """Pin RS:612-613 ring_reduce call site, num_reduction_sms=15 default, RS:638-790 == T06/reduce_scatter_final.py, and host dispatch for num_sms in {-1, 15}."""
+    from types import SimpleNamespace
+
+    rs = ast.parse(rs_text)
+    rs_lines = rs_text.splitlines()
+    # 1. Exact RS:638-790 byte-for-byte identity with T06/reduce_scatter_final.py.
+    rs_ring_block = "\n".join(rs_lines[637:790])
+    assert rs_ring_block == t06_final_text.rstrip("\n"), "RS:638-790 differs from T06/reduce_scatter_final.py"
+
+    # 2. Pin create_reduce_scater_2d_ctx default num_reduction_sms=15.
+    ctx_fn = function(rs, "create_reduce_scater_2d_ctx")
+    assert [a.arg for a in ctx_fn.args.args][-1] == "num_reduction_sms", "missing num_reduction_sms param"
+    assert len(ctx_fn.args.defaults) == 1 and ast.unparse(ctx_fn.args.defaults[0]) == "15", (
+        "num_reduction_sms default mismatch"
+    )
+
+    # 3. Pin RS:607-613 inside reduce_scatter_for_each_node.
+    for_each = function(rs, "reduce_scatter_for_each_node")
+    bar_call, = calls(for_each, "nvshmem_barrier_all_on_stream")
+    assert bar_call.lineno == 608 and ast.unparse(bar_call) == "nvshmem_barrier_all_on_stream(stream)"
+    wait_call, = calls(for_each, "reduction_stream.wait_stream")
+    assert wait_call.lineno == 609 and ast.unparse(wait_call) == "reduction_stream.wait_stream(stream)"
+    red_call, = calls(for_each, "ring_reduce")
+    assert red_call.lineno == 612, red_call.lineno
+    assert [ast.unparse(a) for a in red_call.args] == [
+        "scatter_bufs_intra_node[local_rank]",
+        "reduce_out_buf",
+        "local_rank",
+        "local_world_size",
+    ], [ast.unparse(a) for a in red_call.args]
+    assert [(kw.arg, ast.unparse(kw.value)) for kw in red_call.keywords] == [
+        ("num_sms", "-1 if n == nnodes - 1 else num_reduction_sms")
+    ], [(kw.arg, ast.unparse(kw.value)) for kw in red_call.keywords]
+
+    # 4. Replay ring_reduce / ring_reduce_tma / ring_reduce_non_tma host dispatch for num_sms=-1 and num_sms=15.
+    wrapper_fns = [function(rs, name) for name in ("ring_reduce_non_tma", "ring_reduce_tma", "ring_reduce")]
+    recorded = []
+
+    class FakeKernel:
+        def __init__(self, name):
+            self.name = name
+
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                g = grid(kwargs) if callable(grid) else grid
+                recorded.append((self.name, g, args[2:], kwargs))
+            return launch
+
+    class FakeTensor:
+        def __init__(self, shape):
+            self.shape = shape
+
+    tma_flag = [False]
+    env = {
+        "torch": SimpleNamespace(Tensor=FakeTensor, empty=lambda *a, **k: None, int8="i8"),
+        "triton": SimpleNamespace(
+            cdiv=lambda a, b: (a + b - 1) // b,
+            set_allocator=lambda fn: None,
+        ),
+        "has_tma": lambda: tma_flag[0],
+        "kernel_ring_reduce_non_tma": FakeKernel("non_tma"),
+        "kernel_ring_reduce_tma": FakeKernel("tma"),
+    }
+    exec(compile(ast.Module(wrapper_fns, []), "RS:710-790", "exec"), env)
+    inp = FakeTensor((512, 2048))
+    out = FakeTensor((256, 2048))
+
+    # Non-TMA: num_sms=-1 -> 16 CTAs; num_sms=15 -> 15 CTAs (BLOCK_SIZE=32768, num_warps=32).
+    tma_flag[0] = False
+    recorded.clear()
+    env["ring_reduce"](inp, out, 1, 2, num_sms=-1)
+    env["ring_reduce"](inp, out, 1, 2, num_sms=15)
+    assert recorded == [
+        ("non_tma", (16,), (256 * 2048, 1, 2), {"BLOCK_SIZE": 32768, "num_warps": 32}),
+        ("non_tma", (15,), (256 * 2048, 1, 2), {"BLOCK_SIZE": 32768, "num_warps": 32}),
+    ], recorded
+
+    # TMA: num_sms=-1 -> 32 CTAs (256x64, 4 warps); num_sms=15 -> 15 CTAs (256x128, 8 warps).
+    tma_flag[0] = True
+    recorded.clear()
+    env["ring_reduce"](inp, out, 1, 2, num_sms=-1)
+    env["ring_reduce"](inp, out, 1, 2, num_sms=15)
+    assert recorded == [
+        ("tma", (32,), (256, 2048, 1, 2), {"BLOCK_SIZE_M": 256, "BLOCK_SIZE_N": 64, "num_warps": 4}),
+        ("tma", (15,), (256, 2048, 1, 2), {"BLOCK_SIZE_M": 256, "BLOCK_SIZE_N": 128, "num_warps": 8}),
+    ], recorded
+
+
+def check_rs612_ring_reduce():
+    """Check RS:612 ring_reduce link against T06/reduce_scatter_final.py (+ 5 mutation controls)."""
+    rs_text = pinned_reduce_scatter_text()
+    t06_final = (HERE.parent / "T06" / "reduce_scatter_final.py").read_text().split("\n", 3)[3]
+    verify_rs612_ring_reduce(rs_text, t06_final)
+
+    mutations = [
+        ("num_reduction_sms default 15 -> 16",
+         rs_text.replace("num_reduction_sms=15", "num_reduction_sms=16", 1), t06_final),
+        ("RS:613 num_sms branch -> always -1",
+         rs_text.replace("num_sms=-1 if n == nnodes - 1 else num_reduction_sms", "num_sms=-1", 1), t06_final),
+        ("RS:773 TMA capped BLOCK_SIZE_N 128 -> 64",
+         rs_text.replace("BLOCK_SIZE_N=128,", "BLOCK_SIZE_N=64,", 1), t06_final),
+        ("RS:790 non-TMA unbounded 16 -> 15",
+         rs_text.replace("16 if num_sms == -1 else num_sms", "15 if num_sms == -1 else num_sms", 1), t06_final),
+        ("RS:612 begin_idx local_rank -> node_id",
+         rs_text.replace("ring_reduce(scatter_bufs_intra_node[local_rank], reduce_out_buf, local_rank, local_world_size,",
+                         "ring_reduce(scatter_bufs_intra_node[local_rank], reduce_out_buf, node_id, local_world_size,", 1),
+         t06_final),
+    ]
+    for label, mut_rs, mut_t06 in mutations:
+        assert (mut_rs, mut_t06) != (rs_text, t06_final), f"no-op mutation: {label}"
+        rejected = False
+        try:
+            verify_rs612_ring_reduce(mut_rs, mut_t06)
+        except (AssertionError, SyntaxError, ValueError):
+            rejected = True
+        assert rejected, f"mutation control NOT rejected: {label}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, help="inspect the pinned imported RS and host helpers")
@@ -433,12 +552,13 @@ def main():
     check_k20_sources()
     check_k21()
     check_repaired_ring()
+    check_rs612_ring_reduce()
     if args.checkout:
         check_readers(args.checkout)
     if args.whole:
         subprocess.run([sys.executable, str(HERE.parents[3] / "scripts/bench/probe_t08_k19.py"),
                         str(HERE / TUTORIAL)], check=True)
-    print("Pinned T08 producer, rank bindings, K20 body and RS:622-818 suffix (+ 3 mutation controls), K21 body, repaired device ring source (+ 6 mutation controls) and source-to-Lean publication loop match.")
+    print("Pinned T08 producer, rank bindings, K20 body and RS:622-818 suffix (+ 3 mutation controls), K21 body, repaired device ring source (+ 6 mutation controls), RS:612 ring_reduce link (+ 5 mutation controls), and source-to-Lean publication loop match.")
 
 
 if __name__ == "__main__":
