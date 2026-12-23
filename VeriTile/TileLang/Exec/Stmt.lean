@@ -22,6 +22,8 @@ def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
   let ns ← match shape with
     | .list xs | .tuple xs => xs.mapM fun
         | .integer n => pure n
+        -- shortcut: one sum of two bound constants (`S + N`); fold deeper sums when a source needs them.
+        | .binary .add (.integer m) (.integer n) => pure (m + n)
         | _ => throw "shape needs specialization"
     | _ => throw "expected a tensor shape"
   let (dtype, int64) ← match ty with
