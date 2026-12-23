@@ -132,6 +132,10 @@ commands+=("python3 -B bench/equiv/nanogpt_fusion/test_agreement.py")
 commands+=("python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py --self-test")
 commands+=("python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/test_internode.py")
 commands+=("python3 -B bench/equiv/cross_frontend_gemm_softmax/test_agreement.py")
+commands+=("python3 -B bench/tilelang/p2p/check_sources.py --self-test")
+commands+=("python3 -B bench/tilelang/k13_ring_reduce_tma/check_sources.py --self-test")
+commands+=("python3 -B bench/tilelang/k17_ag_gemm/check_sources.py --self-test")
+commands+=("python3 -B bench/tilelang/k19_gemm_rs/check_sources.py --self-test")
 python_suites=()
 python_suites+=("python3 -B -m unittest scripts.tilelang.test_dl74")
 python_suites+=("python3 -B -m unittest discover -s scripts/eval -t . -p test_*.py")
@@ -484,6 +488,7 @@ else
              "lake build tests.lean.TileLangLower"
              "lake build tests.lean.TileLangTransfer"
              "lake build tests.lean.TileLangParams"
+             "lake build tests.lean.TileLangCounterparts"
              "lake build tests.lean.TileLangAlloc"
              "lake build tests.lean.TileLangExpr"
              "lake build tests.lean.TileLangScalarPaths"
@@ -758,6 +763,10 @@ else
   commands+=("lake build TileLangFloatDTypeSoftmaxExample")
   commands+=("lake build TileLangFusedLayerNormExample")
   commands+=("lake build TileScaleGemmReduceScatterProof")
+  commands+=("lake build TileScaleP2P")
+  commands+=("lake build TileScaleK13RingReduceTMA")
+  commands+=("lake build TileScaleK17AGGemm")
+  commands+=("lake build TileScaleK19GemmRS")
   commands+=("lake build EquivOverlap")
   commands+=("lake build NanoGPTEquivBatch2")
   commands+=("lake build tests.lean.Dist.CrossFrontendPair")
@@ -806,6 +815,7 @@ else
            "lake env lean tests/lean/equiv/T07ChunkedOverlap.lean"
            "lake env lean tests/lean/equiv/GridTiles.lean"
            "lake env lean tests/lean/TileLangParams.lean"
+           "lake env lean tests/lean/TileLangCounterparts.lean"
            "lake env lean tests/lean/TileLangManualAcceptance.lean"
            "lake env lean tests/lean/GridAtomicVacuity.lean"
            "lake env lean tests/lean/GapPolicy.lean"
