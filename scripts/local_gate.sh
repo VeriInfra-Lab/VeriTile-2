@@ -249,6 +249,8 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 # Superseded tilescale-moe-ar-001 (#2486, immutable; pins pre-#2508 moe_reduce_ar.py SHA-256) is replaced by
 # tilescale-moe-ar-002 below following the #2413 precedent.
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-ar-002 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t05-ring-reduce-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t05-cas-barrier-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-triton-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-agree-002 -p test_*.py")
@@ -314,6 +316,7 @@ else
             "python3 -B bench/tilelang/tutorials/T02/check_sources.py --self-test"
             "python3 -B bench/tilelang/tutorials/T03/check_sources.py --self-test"
             "python3 -B bench/tilelang/tutorials/T04/check_sources.py --self-test"
+            "python3 -B bench/tilelang/tutorials/T05/check_sources.py --self-test"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"
