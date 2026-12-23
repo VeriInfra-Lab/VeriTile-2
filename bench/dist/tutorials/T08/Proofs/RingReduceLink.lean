@@ -1918,7 +1918,7 @@ def rs612IsActive (N L : Nat) (tma : Bool) (rows cols : Nat) (mode : SmsMode) : 
   | _ => Bool.false
 
 /-- Standalone concurrent S4 `Dist.Launch` running ALL `rs612NumReaders tma rows cols mode`
-reader CTAs on ALL `N * L` physical ranks simultaneously under `.ownRank` reach. -/
+reader CTAs on ALL `N * L` physical ranks simultaneously under `.global` reach. -/
 def rs612ReaderLaunch (N L : Nat) (tma : Bool) (rows cols : Nat) (mode : SmsMode)
     (w : CellWrites) : Launch Unit where
   program a :=
