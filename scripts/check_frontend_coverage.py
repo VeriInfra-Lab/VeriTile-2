@@ -52,7 +52,11 @@ def supplementary(root):
         raise ValueError('unknown TileLang exclusions: ' + ', '.join(sorted(stale)))
     single.update({'L1', 'GEMM softmax', 'split-K', 'LayerNorm fusion', 'nanoGPT fusion',
                    'Softmax fusion', 'gemm_params'})
-    return {**dict.fromkeys(single, (0, 1)), **dict.fromkeys(NO_TILELANG, (0,)), 'P2P': (2, 3)}
+    rows = {**dict.fromkeys(single, (0, 1)), **dict.fromkeys(NO_TILELANG, (0,)), 'P2P': (2, 3)}
+    # #2686. This vendored directory has a scalar profile only.
+    if 'quantize_kv_copy' in rows:
+        rows['quantize_kv_copy'] = tuple(i for i in rows['quantize_kv_copy'] if i != 0)
+    return rows
 
 
 def evidence(root, token, field, labels, suffixes):
@@ -122,7 +126,7 @@ def check_table(root, document, expected, signed):
         for i, text in enumerate(cells[2:-1]):
             where = f'{name} / {COLUMNS[i]}'
             if i not in applies:
-                if i == 1 and name in NO_TILELANG:
+                if (i == 1 and name in NO_TILELANG) or (i == 0 and name == 'quantize_kv_copy'):
                     if not re.fullmatch(r'out — \S.*', text):
                         raise ValueError(f'{where}: expected out with a reason')
                 elif text != 'out':

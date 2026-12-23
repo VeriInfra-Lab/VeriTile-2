@@ -50,6 +50,22 @@ class CoverageTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, name + ' / TileLang'):
                     coverage.check(coverage.ROOT, doc.replace(row, '|'.join(cells)))
 
+    def test_profile_is_not_a_kernel(self):
+        root = coverage.ROOT
+        doc = (root / coverage.TABLE).read_text()
+        folder = root / 'bench/tritonbench_g/quantize_kv_copy'
+        self.assertEqual({p.relative_to(folder).as_posix() for p in folder.rglob('*')
+                          if p.suffix in ('.py', '.lean')},
+                         {'Proofs/Sources/Mathematical_FP32Profile.lean'})
+        for name, replacement in [('quantize_kv_copy', 'out'),
+                                  ('quantize_kv_transform', 'out — scalar helper')]:
+            with self.subTest(name=name):
+                row = next(r for r in doc.splitlines() if r.startswith(f'| {name} |'))
+                cells = row.split('|')
+                cells[2] = f' {replacement} '
+                with self.assertRaisesRegex(ValueError, name + ' / Triton'):
+                    coverage.check(root, doc.replace(row, '|'.join(cells)))
+
     def test_counts_are_independent(self):
         gap = self.row.replace(' signed |', ' signed — proof on hand model |')
         self.assertEqual(self.run_table(gap)[0]['signed'], 1)
