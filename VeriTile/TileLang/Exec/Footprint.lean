@@ -11,7 +11,7 @@ The footprints follow the run. They depend on the state the code starts in, as
 cells its index expressions and right-hand side load and writes the cell it
 stores to. A tile-operator call has its A5 contract's footprints. Loops and
 branches take the union along the iterations and the arm the run takes. Counter
-`while` loops are not covered yet: the soundness theorem asks for `whileFreeList`.
+`while` loops use the same shape, bound and post-step checks as `runCounter` (#2637).
 
 The segment agent is the CTA of the executor context. A CTA cannot address a
 `.local` cell, so the soundness theorem asks that the regions in scope and the
@@ -812,10 +812,11 @@ theorem stepFx_sound (c : Cta) (s : Statement) : (stepFx s).Sound c where
     exact applyWrite_agree w _ _
 
 /-- UNSIGNED (#2596). A local allocation: it binds a region and touches no cell. -/
-def allocFx (c : Cta) (a : Allocation) : Fx := ⟨fun f => allocate c f a, fun _ => ∅, fun _ => ∅⟩
+private def allocFxAt (storage : Name → String) (c : Cta) (a : Allocation) : Fx :=
+  ⟨fun f => allocate storage c f a, fun _ => ∅, fun _ => ∅⟩
 
-private theorem allocate_congr (c : Cta) (f : Frame) (σ : DistState) (a : Allocation) :
-    allocate c { f with memory := σ } a = (fun g => { g with memory := σ }) <$> allocate c f a := by
+private theorem allocate_congr (storage : Name → String) (c : Cta) (f : Frame) (σ : DistState) (a : Allocation) :
+    allocate storage c { f with memory := σ } a = (fun g => { g with memory := σ }) <$> allocate storage c f a := by
   unfold allocate
   repeat' split
   all_goals simp_all [Functor.map, Except.map, bind, Except.bind, pure, Except.pure]
@@ -829,9 +830,10 @@ private theorem region_base {base : Addr} {sh ty : Value} {r : Region}
   all_goals (try cases h)
   all_goals rfl
 
-private theorem allocate_shape (c : Cta) (f f' : Frame) (a : Allocation)
-    (h : allocate c f a = .ok f') : f'.memory = f.memory ∧
-      ∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names ∨ r.base = a.addr c 0 0 := by
+private theorem allocate_shape (storage : Name → String) (c : Cta) (f f' : Frame) (a : Allocation)
+    (h : allocate storage c f a = .ok f') : f'.memory = f.memory ∧
+      ∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names ∨
+        r.base = { a.addr c 0 0 with region := ⟨storage a.name⟩ } := by
   unfold allocate at h
   simp only at h
   split at h
@@ -848,21 +850,29 @@ private theorem allocate_shape (c : Cta) (f f' : Frame) (a : Allocation)
   · exact .inr (region_base hr)
   · exact .inl hm
 
-theorem allocFx_sound (c : Cta) (a : Allocation) (ha : ViewName.Visible (.cta c) (a.addr c 0 0)) :
-    (allocFx c a).Sound c where
+private theorem allocFxAt_sound (storage : Name → String) (c : Cta) (a : Allocation)
+    (ha : ViewName.Visible (.cta c) (a.addr c 0 0)) :
+    (allocFxAt storage c a).Sound c where
   keeps f f' h hr := by
-    obtain ⟨-, hn⟩ := allocate_shape c f f' a hr
+    obtain ⟨-, hn⟩ := allocate_shape storage c f f' a hr
     intro n r hm
     rcases hn n r hm with hm | hb
     · exact h n r hm
     · unfold ViewName.Visible at ha ⊢; rw [hb]; exact ha
-  frame f f' hr p _ := by rw [(allocate_shape c f f' a hr).1]
-  within f f' _ hr := by rw [(allocate_shape c f f' a hr).1]; exact within_refl c _
+  frame f f' hr p _ := by rw [(allocate_shape storage c f f' a hr).1]
+  within f f' _ hr := by rw [(allocate_shape storage c f f' a hr).1]; exact within_refl c _
   determine f σ _ hsl := by
     refine ⟨rfl, rfl, fun f' hr => ⟨σ, ?_, fun _ h => h.elim, ?_⟩⟩
-    · have hr' : allocate c f a = .ok f' := hr
-      simp only [allocFx, allocate_congr, hr', Functor.map, Except.map]
-    · rw [(allocate_shape c f f' a hr).1]; exact hsl
+    · have hr' : allocate storage c f a = .ok f' := hr
+      simp only [allocFxAt, allocate_congr, hr', Functor.map, Except.map]
+    · rw [(allocate_shape storage c f f' a hr).1]; exact hsl
+
+/-- UNSIGNED (#2596). Allocation with the default storage labels. -/
+def allocFx (c : Cta) (a : Allocation) : Fx := allocFxAt (fun n => n.toString) c a
+
+theorem allocFx_sound (c : Cta) (a : Allocation) (ha : ViewName.Visible (.cta c) (a.addr c 0 0)) :
+    (allocFx c a).Sound c :=
+  allocFxAt_sound _ c a ha
 
 /-- UNSIGNED (#2596). Every contract the executor builds is sound and runs as the CTA. -/
 def ContractsSound (ctx : Context) : Prop :=
@@ -880,19 +890,19 @@ private theorem contractFor_congr (ctx : Context) (f : Frame) (σ : DistState) (
 theorem invokeFx_sound (ctx : Context) (hk : ContractsSound ctx) (n : Name) (args : List Argument) :
     (invokeFx ctx (.invoke n args)).Sound ctx.cta where
   keeps f f' h hr := by
-    simp only [invokeFx, execStmt] at hr
+    simp only [invokeFx, execStmt_invoke] at hr
     obtain ⟨k, -, hr⟩ := bind_ok hr
     split at hr <;> cases hr
     exact h
   frame f f' hr p hp := by
-    simp only [invokeFx, execStmt] at hr
+    simp only [invokeFx, execStmt_invoke] at hr
     obtain ⟨k, hkb, hr⟩ := bind_ok hr
     simp only [invokeFx, hkb] at hp
     split at hr <;> cases hr
     rename_i m hm
     exact Ops.Contract.Sound.frame (hk f _ k hkb).1 hm hp
   within f f' _ hr := by
-    simp only [invokeFx, execStmt] at hr
+    simp only [invokeFx, execStmt_invoke] at hr
     obtain ⟨k, hkb, hr⟩ := bind_ok hr
     split at hr <;> cases hr
     rename_i m hm
@@ -905,7 +915,7 @@ theorem invokeFx_sound (ctx : Context) (hk : ContractsSound ctx) (n : Name) (arg
       refine ⟨?_, ?_, fun f' hr => ?_⟩
       · simp only [invokeFx, contractFor_congr, hkb]
       · simp only [invokeFx, contractFor_congr, hkb]
-      · simp only [invokeFx, execStmt, hkb] at hr; cases hr
+      · simp only [invokeFx, execStmt_invoke, hkb] at hr; cases hr
     | ok k =>
       obtain ⟨hks, hka⟩ := hk f _ k hkb
       have hag' : DistState.AgreesOn (k.segment.reads f.memory) f.memory σ := by
@@ -915,13 +925,13 @@ theorem invokeFx_sound (ctx : Context) (hk : ContractsSound ctx) (n : Name) (arg
       refine ⟨?_, ?_, fun f' hrf => ?_⟩
       · simpa only [invokeFx, contractFor_congr, hkb] using hr
       · simpa only [invokeFx, contractFor_congr, hkb] using hw
-      · simp only [invokeFx, execStmt, hkb, bind, Except.bind] at hrf
+      · simp only [invokeFx, execStmt_invoke, hkb, bind, Except.bind] at hrf
         split at hrf <;> cases hrf
         rename_i m hm
         obtain ⟨τ, hτ, hwτ, hslτ⟩ := hrun m hm
         refine ⟨τ, ?_, by simpa only [invokeFx, hkb] using hwτ,
           by simpa only [Ops.Contract.segment, hka] using hslτ⟩
-        simp only [invokeFx, execStmt, contractFor_congr, hkb, bind, Except.bind]
+        simp only [invokeFx, execStmt_invoke, contractFor_congr, hkb, bind, Except.bind]
         rw [show k.run σ = some τ from hτ]
         rfl
 
@@ -1075,18 +1085,78 @@ theorem runLoop_eq (body : Expr.Frame → Except String Expr.Frame) (f : Frame) 
     | (simp only [pure, Except.pure, reduceCtorEq, Except.ok.injEq] at *; done)
     | (simp only [pure, Except.pure, reduceCtorEq, Except.ok.injEq] at *
        subst_vars
-       simp only [List.foldlM_map]
+       simp only [← List.map_eq_flatMap, List.foldlM_map]
        done)
 
 
+/-! ## Counter loops -/
+
+/-- UNSIGNED (#2637). Unlike a serial loop, a counter loop carries the entire
+frame to the next iteration. Its post-step check reads the updated frame. -/
+noncomputable def counterFx (cond : Value) (code : List Statement) (body : Fx) : Fx :=
+  match counterShape cond code with
+  | .error e => Fx.fail e
+  | .ok (i, bound) =>
+    Fx.cond (counterBounds i bound) (evalReads · bound) fun start =>
+      Fx.iter (fun k => Fx.seq body
+        (Fx.cond (checkCounter i bound start k) (evalReads · bound) fun _ => Fx.ok))
+        (List.range (start.2 - start.1).toNat)
+
+theorem counterFx_run (cond : Value) (code : List Statement) (body : Fx) (f : Frame) :
+    (counterFx cond code body).run f = runCounter body.run f cond code := by
+  unfold counterFx runCounter
+  cases counterShape cond code with
+  | error => rfl
+  | ok p =>
+    rcases p with ⟨i, bound⟩
+    simp only [Fx.cond, Fx.iter_run, Fx.seq, Fx.ok, bind, Except.bind, pure, Except.pure]
+
+private theorem counterBounds_congr (i : Name) (bound : Value) (f : Frame) (σ : DistState)
+    (h : DistState.AgreesOn (evalReads f bound) f.memory σ) :
+    evalReads { f with memory := σ } bound = evalReads f bound ∧
+    counterBounds i bound { f with memory := σ } = counterBounds i bound f := by
+  obtain ⟨he, hr⟩ := eval_congr f σ bound h
+  refine ⟨hr, ?_⟩
+  unfold counterBounds
+  rw [intBound_congr f σ bound he, intBound_congr f σ (.ident i)
+    (eval_congr f σ (.ident i) (by simp [DistState.AgreesOn, evalReads])).1]
+
+theorem counterFx_sound {c : Cta} {body : Fx} (h : body.Sound c) (cond : Value)
+    (code : List Statement) : (counterFx cond code body).Sound c := by
+  unfold counterFx
+  split
+  · exact Fx.fail_sound _ _
+  · rename_i i bound _
+    refine Fx.cond_sound (counterBounds_congr i bound) fun start _ =>
+      Fx.iter_sound _ fun k _ => Fx.seq_sound h (Fx.cond_sound ?_ fun _ _ => Fx.ok_sound _)
+    intro f σ hag
+    obtain ⟨hr, hb⟩ := counterBounds_congr i bound f σ hag
+    exact ⟨hr, by unfold checkCounter; rw [hb]⟩
+
 /-! ## Statements -/
+
+private theorem execStmt_whileLoop (ctx : Context) (f : Frame) (cond : Value)
+    (body : List Statement) :
+    execStmt ctx f (.whileLoop cond body) = runCounter (execStmts ctx · body) f cond body := by
+  unfold execStmt
+  rw [Runtime.runStmt]
+  rfl
+
+private theorem execStmt_branch (ctx : Context) (f : Frame) (cond : Value)
+    (yes no : List Statement) :
+    execStmt ctx f (.branch cond yes no) = (do
+      let .boolean b ← eval f cond | throw "expected a boolean condition"
+      if b then execStmts ctx f yes else execStmts ctx f no) := by
+  unfold execStmt
+  rw [Runtime.runStmt]
+  rfl
 
 mutual
 /-- UNSIGNED (#2596). The executor's statement with its footprints (`execStmt`). -/
 noncomputable def stmtFx (ctx : Context) : Statement → Fx
   | .assign (.variable n) (.call callee args) =>
     match ctx.allocs.find? (·.name == n) with
-    | some a => allocFx ctx.cta a
+    | some a => allocFxAt ctx.storage ctx.cta a
     | none => stepFx (.assign (.variable n) (.call callee args))
   | .invoke n args => invokeFx ctx (.invoke n args)
   | .loop bs iter args code =>
@@ -1097,7 +1167,7 @@ noncomputable def stmtFx (ctx : Context) : Statement → Fx
   | .branch cond yes no => Fx.cond (eval · cond) (evalReads · cond) fun
       | .boolean b => if b then stmtsFx ctx yes else stmtsFx ctx no
       | _ => Fx.fail "expected a boolean condition"
-  | .whileLoop _ _ => Fx.fail "counter loops are not covered by step 2.3"
+  | .whileLoop cond code => counterFx cond code (stmtsFx ctx code)
   | s => stepFx s
 
 /-- UNSIGNED (#2596). A statement list with its footprints (`execStmts`). -/
@@ -1108,70 +1178,54 @@ end
 
 
 mutual
-/-- UNSIGNED (#2596). No counter `while` loop occurs, also not nested. `stmtFx` does not yet
-model `runCounter`; this is the open part of step 2.3. -/
-def whileFree : Statement → Bool
-  | .whileLoop _ _ => false
-  | .branch _ yes no => whileFreeList yes && whileFreeList no
-  | .loop _ _ _ code => whileFreeList code
-  | _ => true
-
-/-- UNSIGNED (#2596). -/
-def whileFreeList : List Statement → Bool
-  | [] => true
-  | s :: ss => whileFree s && whileFreeList ss
-end
-
-mutual
 /-- UNSIGNED (#2596). The footprinted statement runs as the executor does. -/
-theorem stmtFx_run (ctx : Context) : ∀ (s : Statement), whileFree s = true →
+theorem stmtFx_run (ctx : Context) : ∀ (s : Statement),
     ∀ f, (stmtFx ctx s).run f = execStmt ctx f s
-  | .assign dst x, _, f => by
+  | .assign dst x, f => by
     cases dst <;> cases x
     all_goals first
       | rfl
-      | (simp only [stmtFx, execStmt]; split <;> (rename_i heq; simp only [heq]; rfl))
-  | .annotate .., _, _ => rfl
-  | .update .., _, _ => rfl
-  | .invoke .., _, _ => rfl
-  | .ret .., _, _ => rfl
-  | .kernel .., _, _ => rfl
-  | .role .., _, _ => rfl
-  | .assertStatic .., _, _ => rfl
-  | .breakLoop, _, _ => rfl
-  | .continueLoop, _, _ => rfl
-  | .whileLoop _ _, h, _ => by simp [whileFree] at h
-  | .branch cond yes no, h, f => by
-    simp only [whileFree, Bool.and_eq_true] at h
-    simp only [stmtFx, execStmt, Fx.cond]
+      | (simp only [stmtFx, execStmt_assign]; split <;> (rename_i heq; simp only [heq]; rfl))
+  | .annotate .., _ => rfl
+  | .update .., _ => rfl
+  | .invoke .., _ => rfl
+  | .ret .., _ => rfl
+  | .kernel .., _ => rfl
+  | .role .., _ => rfl
+  | .assertStatic .., _ => rfl
+  | .breakLoop, _ => rfl
+  | .continueLoop, _ => rfl
+  | .whileLoop cond code, f => by
+    have hb : (stmtsFx ctx code).run = (execStmts ctx · code) := funext (stmtsFx_run ctx code)
+    simp only [stmtFx, execStmt_whileLoop, counterFx_run, hb]
+  | .branch cond yes no, f => by
+    simp only [stmtFx, execStmt_branch, Fx.cond]
     cases eval f cond with
     | error e => rfl
     | ok r =>
       cases r with
       | boolean b =>
         cases b
-        · exact stmtsFx_run ctx no h.2 f
-        · exact stmtsFx_run ctx yes h.1 f
+        · exact stmtsFx_run ctx no f
+        · exact stmtsFx_run ctx yes f
       | _ => rfl
-  | .loop bs iter args code, h, f => by
-    simp only [whileFree] at h
-    have hb : (stmtsFx ctx code).run = (execStmts ctx · code) := funext (stmtsFx_run ctx code h)
-    simp only [stmtFx, execStmt]
+  | .loop bs iter args code, f => by
+    have hb : (stmtsFx ctx code).run = (execStmts ctx · code) := funext (stmtsFx_run ctx code)
+    simp only [stmtFx, execStmt_loopForm]
     cases (Statement.loop bs iter args code).loopForm with
     | error e => rfl
     | ok l =>
       simp only [Fx.cond, Fx.iter_run, Fx.scope, hb, runLoop_eq, bind, Except.bind]
 
 /-- UNSIGNED (#2596). -/
-theorem stmtsFx_run (ctx : Context) : ∀ (ss : List Statement), whileFreeList ss = true →
+theorem stmtsFx_run (ctx : Context) : ∀ (ss : List Statement),
     ∀ f, (stmtsFx ctx ss).run f = execStmts ctx f ss
-  | [], _, _ => rfl
-  | s :: ss, h, f => by
-    simp only [whileFreeList, Bool.and_eq_true] at h
-    simp only [stmtsFx, Fx.seq, execStmts, stmtFx_run ctx s h.1 f]
+  | [], _ => rfl
+  | s :: ss, f => by
+    simp only [stmtsFx, Fx.seq, execStmts_cons, stmtFx_run ctx s f]
     cases execStmt ctx f s with
     | error e => rfl
-    | ok g => exact stmtsFx_run ctx ss h.2 g
+    | ok g => exact stmtsFx_run ctx ss g
 end
 
 /-- UNSIGNED (#2596). The allocations of the context lie in spaces the CTA can address:
@@ -1190,7 +1244,7 @@ theorem stmtFx_sound (ctx : Context) (hk : ContractsSound ctx) (ha : AllocsScope
       | (simp only [stmtFx]
          split
          · rename_i a hfind
-           exact allocFx_sound _ a (ha a (List.mem_of_find?_eq_some hfind))
+           exact allocFxAt_sound ctx.storage _ a (ha a (List.mem_of_find?_eq_some hfind))
          · exact stepFx_sound _ _)
   | .annotate .. => stepFx_sound _ _
   | .update .. => stepFx_sound _ _
@@ -1201,7 +1255,7 @@ theorem stmtFx_sound (ctx : Context) (hk : ContractsSound ctx) (ha : AllocsScope
   | .assertStatic .. => stepFx_sound _ _
   | .breakLoop => stepFx_sound _ _
   | .continueLoop => stepFx_sound _ _
-  | .whileLoop _ _ => Fx.fail_sound _ _
+  | .whileLoop cond code => counterFx_sound (stmtsFx_sound ctx hk ha code) cond code
   | .branch cond yes no => by
     refine Fx.cond_sound (fun f σ h => ⟨(eval_congr f σ cond h).2, (eval_congr f σ cond h).1⟩)
       fun r _ => ?_
@@ -1242,15 +1296,15 @@ noncomputable def _root_.VeriTile.Dist.Segment.ofTileStmts (ctx : Context) (f : 
   writes σ := (stmtsFx ctx code).writes { f with memory := σ }
 
 /-- UNSIGNED (#2596). The footprints of `Segment.ofTileStmts` are sound when the contracts of
-the library are, the buffers in scope and the allocations are visible to the CTA, and no
-counter `while` loop occurs. -/
+the library are, the buffers in scope and the allocations are visible to the CTA.
+Rejected counter shapes fail exactly as in the executor. -/
 theorem _root_.VeriTile.Dist.Segment.ofTileStmts_footprintSound (ctx : Context) (f : Frame)
     (code : List Statement) (hk : ContractsSound ctx) (ha : AllocsScoped ctx)
-    (hs : Scoped (.cta ctx.cta) f.names) (hw : whileFreeList code = true) :
+    (hs : Scoped (.cta ctx.cta) f.names) :
     (Segment.ofTileStmts ctx f code).FootprintSound := by
   have hF := stmtsFx_sound ctx hk ha code
   have hrun : ∀ σ, execStmts ctx { f with memory := σ } code =
-      (stmtsFx ctx code).run { f with memory := σ } := fun σ => (stmtsFx_run ctx code hw _).symm
+      (stmtsFx ctx code).run { f with memory := σ } := fun σ => (stmtsFx_run ctx code _).symm
   have hok : ∀ σ σ', (Segment.ofTileStmts ctx f code).run σ = some σ' →
       ∃ g, (stmtsFx ctx code).run { f with memory := σ } = .ok g ∧ g.memory = σ' := by
     intro σ σ' h

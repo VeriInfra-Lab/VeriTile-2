@@ -1,3 +1,4 @@
+import Mathlib.Tactic.Eqns
 import VeriTile.TileLang.Exec.Library
 import VeriTile.TileLang.DSL.Loops
 
@@ -13,6 +14,8 @@ structure Context where
   support : Ops.GemmSupport
   allocs : List Allocation
   cta : Cta
+  /-- Region labels in the caller's memory. The default is Allocation.addr's convention. -/
+  storage : Name → String := fun n => n.toString
 
 /-- A concrete tensor declaration in the same six dtypes as the scalar evaluator. -/
 def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
@@ -32,11 +35,11 @@ def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
   return ⟨base, Expr.denseAxes ns, dtype, int64⟩
 
 /-- The CTA model uses the thread-zero view for a local allocation. -/
-def allocate (cta : Cta) (f : Expr.Frame) (a : Allocation) : Except String Expr.Frame := do
+def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) : Except String Expr.Frame := do
   let (shape, dtype) ← match a.form with
     | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
     | _ => throw "expected a shaped element allocation"
-  let r ← region (a.addr cta 0 0) shape dtype
+  let r ← region { a.addr cta 0 0 with region := ⟨storage a.name⟩ } shape dtype
   return { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
 
 /-- Shared with the segment bridge. Failure to build is distinct from a failed precondition. -/
@@ -47,7 +50,14 @@ noncomputable def contractFor (ctx : Context) (f : Expr.Frame) (s : Statement) :
     | throw s!"no local contract for {call.contract}"
   build (.cta ctx.cta) f.names call
 
+/-- Static launch and loop dimensions share the parameter checker's int32
+intermediate and divisor checks. -/
+def staticDim (v : Value) : Except String Nat := do
+  let .static n ← Params.dim [] v | throw "dimension needs specialization"
+  return n
+
 private def intBound (f : Expr.Frame) (v : Value) : Except String Int := do
+  if let .call `T.ceildiv _ := v then return (← staticDim v)
   let .integer i ← Expr.eval f v | throw "expected a signed int32 loop bound"
   return i
 
@@ -71,7 +81,7 @@ private def runSerial (body : Expr.Frame → Except String Expr.Frame)
   if step == 0 then throw "zero loop step"
   let distance := (if step > 0 then hi - lo else lo - hi).toNat
   let count := (distance + step.natAbs - 1) / step.natAbs
-  (List.range count).foldlM (fun acc k =>
+  (List.range count).foldlM (fun acc (k : Nat) =>
     iteration body acc [(r.binder, .integer (lo + step * k))]) f
 
 def runLoop (body : Expr.Frame → Except String Expr.Frame)
@@ -92,11 +102,8 @@ def runLoop (body : Expr.Frame → Except String Expr.Frame)
     runSerial body f r
   | _ => throw "unsupported loop schedule"
 
-/-- Local while loops use an int32 counter, a stable bound and a final unit
-increment. Check the actual counter and bound after each step. There is no
-user-supplied fuel and no fallback for polling or communication. -/
-def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
-    (cond : Value) (code : List Statement) : Except String Expr.Frame := do
+/-- UNSIGNED (#2637). Check the source shape once, before evaluating either bound. -/
+def counterShape (cond : Value) (code : List Statement) : Except String (Name × Value) := do
   let .binary .lt (.ident i) bound := cond | throw "expected a counter while loop"
   let unitStep := match code.getLast? with
     | some (.update (.variable j) .add (.integer 1)) => i == j
@@ -108,34 +115,127 @@ def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
   | .integer _ => pure ()
   | .ident n => if (Params.writtenList code).contains n then throw "while bound is reassigned"
   | _ => throw "expected a stable while bound"
-  let lo ← intBound f (.ident i)
-  let hi ← intBound f bound
-  (List.range (hi - lo).toNat).foldlM (fun acc k => do
+  return (i, bound)
+
+/-- UNSIGNED (#2637). Counter and limit in the current frame. -/
+def counterBounds (i : Name) (bound : Value) (f : Expr.Frame) : Except String (Int × Int) := do
+  return (← intBound f (.ident i), ← intBound f bound)
+
+/-- UNSIGNED (#2637). Check the actual increment and the stability of the limit. -/
+def checkCounter (i : Name) (bound : Value) (start : Int × Int) (k : Nat)
+    (f : Expr.Frame) : Except String Unit := do
+  let now ← counterBounds i bound f
+  unless now.1 == start.1 + k + 1 && now.2 == start.2 do
+    throw "counter or bound changed unexpectedly"
+
+/-- Local while loops use an int32 counter, a stable bound and a final unit
+increment. Check the actual counter and bound after each step. There is no
+user-supplied fuel and no fallback for polling or communication. -/
+def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
+    (cond : Value) (code : List Statement) : Except String Expr.Frame := do
+  let (i, bound) ← counterShape cond code
+  let start ← counterBounds i bound f
+  (List.range (start.2 - start.1).toNat).foldlM (fun acc k => do
     let out ← body acc
-    unless (← intBound out (.ident i)) == lo + k + 1 && (← intBound out bound) == hi do
-      throw "counter or bound changed unexpectedly"
+    checkCounter i bound start k out
     return out) f
 
+/-- Specializing the source determines how to read allocation shapes, tile
+operands and loop bounds. Both clients traverse the same statement tree,
+including branch selection and propagation of the first error. -/
+structure Runtime (F : Type) where
+  frame : F → Expr.Frame
+  branchError : String := "expected a boolean condition"
+  leaf : F → Statement → Except String F
+  loop : F → Statement → (F → Except String F) → Except String F
+  counter : F → Value → List Statement → (F → Except String F) → Except String F
+
 mutual
-noncomputable def execStmt (ctx : Context) (f : Expr.Frame) : Statement → Except String Expr.Frame
+noncomputable def Runtime.runStmt {F : Type} (r : Runtime F) (f : F) : Statement → Except String F
+  | s@(.loop _ _ _ code) => r.loop f s (r.runStmts · code)
+  | .branch cond yes no => do
+    let .boolean b ← Expr.eval (r.frame f) cond | throw r.branchError
+    if b then r.runStmts f yes else r.runStmts f no
+  | .whileLoop cond code => r.counter f cond code (r.runStmts · code)
+  | s => r.leaf f s
+
+noncomputable def Runtime.runStmts {F : Type} (r : Runtime F) (f : F) : List Statement → Except String F
+  | [] => .ok f
+  | s :: ss => do r.runStmts (← r.runStmt f s) ss
+end
+
+/-- A failed signed operator leaves no successor frame. The caller supplies
+the diagnostic so factory-specific errors survive specialization. -/
+noncomputable def applyContract (f : Expr.Frame) (k : Ops.Contract) (failure : String) :
+    Except String Expr.Frame := do
+  let some m := k.run f.memory | throw failure
+  return { f with memory := m }
+
+private noncomputable def localLeaf (ctx : Context) (f : Expr.Frame) :
+    Statement → Except String Expr.Frame
   | s@(.assign (.variable n) (.call _ _)) =>
     match ctx.allocs.find? (·.name == n) with
-    | some a => allocate ctx.cta f a
+    | some a => allocate ctx.storage ctx.cta f a
     | none => Expr.step f s
   | s@(.invoke ..) => do
     let k ← contractFor ctx f s
-    let some m := k.run f.memory | throw "tile contract precondition failed"
-    return { f with memory := m }
-  | s@(.loop _ _ _ code) => do runLoop (execStmts ctx · code) f (← s.loopForm)
-  | .branch cond yes no => do
-    let .boolean b ← Expr.eval f cond | throw "expected a boolean condition"
-    if b then execStmts ctx f yes else execStmts ctx f no
-  | .whileLoop cond code => runCounter (execStmts ctx · code) f cond code
+    applyContract f k "tile contract precondition failed"
   | s => Expr.step f s
 
-noncomputable def execStmts (ctx : Context) (f : Expr.Frame) : List Statement → Except String Expr.Frame
-  | [] => .ok f
-  | s :: ss => do execStmts ctx (← execStmt ctx f s) ss
-end
+noncomputable def localRuntime (ctx : Context) : Runtime Expr.Frame where
+  frame := id
+  leaf := localLeaf ctx
+  loop f s body := do runLoop body f (← s.loopForm)
+  counter f cond code body := runCounter body f cond code
+
+noncomputable def execStmt (ctx : Context) := (localRuntime ctx).runStmt
+noncomputable def execStmts (ctx : Context) := (localRuntime ctx).runStmts
+
+theorem execStmts_nil (ctx : Context) (f : Expr.Frame) : execStmts ctx f [] = .ok f := by
+  unfold execStmts
+  rw [Runtime.runStmts]
+
+theorem execStmts_cons (ctx : Context) (f : Expr.Frame) (s : Statement) (ss : List Statement) :
+    execStmts ctx f (s :: ss) = (do execStmts ctx (← execStmt ctx f s) ss) := by
+  unfold execStmts execStmt
+  rw [Runtime.runStmts]
+
+attribute [eqns execStmts_nil execStmts_cons] execStmts
+
+theorem execStmt_invoke (ctx : Context) (f : Expr.Frame) (n : Name) (args : List Argument) :
+    execStmt ctx f (.invoke n args) = (do
+      let k ← contractFor ctx f (.invoke n args)
+      let some m := k.run f.memory | throw "tile contract precondition failed"
+      return { f with memory := m }) := by
+  unfold execStmt
+  rw [Runtime.runStmt] <;> try (intros; contradiction)
+  rfl
+
+theorem execStmt_assign (ctx : Context) (f : Expr.Frame) (dst : Place) (v : Value) :
+    execStmt ctx f (.assign dst v) =
+      (match dst, v with
+       | .variable n, .call .. =>
+         match ctx.allocs.find? (·.name == n) with
+         | some a => allocate ctx.storage ctx.cta f a
+         | none => Expr.step f (.assign dst v)
+       | _, _ => Expr.step f (.assign dst v)) := by
+  unfold execStmt
+  rw [Runtime.runStmt] <;> try (intros; contradiction)
+  cases dst <;> cases v <;> rfl
+
+theorem execStmt_update (ctx : Context) (f : Expr.Frame) (dst op v) :
+    execStmt ctx f (.update dst op v) = Expr.step f (.update dst op v) := by
+  unfold execStmt
+  rw [Runtime.runStmt] <;> try (intros; contradiction)
+  rfl
+
+theorem execStmt_loopForm (ctx : Context) (f : Expr.Frame) (ns n args code) :
+    execStmt ctx f (.loop ns n args code) =
+      (do runLoop (execStmts ctx · code) f (← (Statement.loop ns n args code).loopForm)) := by
+  unfold execStmt
+  rw [Runtime.runStmt]
+  rfl
+
+attribute [eqns execStmt_invoke execStmt_assign execStmt_update execStmt_loopForm] execStmt
 
 end VeriTile.TileLang.Exec
