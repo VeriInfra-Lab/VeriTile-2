@@ -115,6 +115,7 @@ DERIVED_SOURCES = {
         'Kernels.lean', 'example_gemm_rs_overlapped.py', 'example_gemm_rs_specialized.py',
         'reduce_scatter_utils.py'),
     'bench/tilelang/k13_ring_reduce_tma': ('kernel_ring_reduce_tma.py', 'References.lean'),
+    'bench/tilelang/k19_gemm_rs': ('gemm_rs_producer.py', 'References.lean'),
     'tests/lean': ('PhiloxRandom.lean', 'TileLangPinnedRoots.lean'),
     'site/src/lib': ('vector-add-record.json',),
     # Files imported by the A2 registry. Family A1 uses its own source check.
@@ -178,7 +179,8 @@ def check_source_header(source, path, record):
                                 Path('bench/tilelang/deepep_v1/intranode'),
                                 Path('bench/tilelang/overlap/gemm_reducescatter'),
                                 Path('bench/tilelang/p2p'),
-                                Path('bench/tilelang/k13_ring_reduce_tma')}
+                                Path('bench/tilelang/k13_ring_reduce_tma'),
+                                Path('bench/tilelang/k19_gemm_rs')}
                 and path.suffix == '.py' and path.name != 'check_sources.py')
             or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')
