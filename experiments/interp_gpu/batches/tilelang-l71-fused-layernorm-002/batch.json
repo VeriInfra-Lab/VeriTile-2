@@ -27,7 +27,7 @@
         "op": "two_pass_layernorm",
         "control_kind": "positive",
         "source_path": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py",
-        "source_sha256": "369ec1e54f7864a189531f22d7375b2d3a8c96b1386052968b43a648b93000f2",
+        "source_sha256": "e83c80397e3f8348c809852338426962628277f539e45f8b8c7d472f71237b5a",
         "compile_options": {
           "tl.enable_fast_math": false
         },
@@ -102,7 +102,7 @@
         "op": "two_pass_layernorm",
         "control_kind": "positive",
         "source_path": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py",
-        "source_sha256": "369ec1e54f7864a189531f22d7375b2d3a8c96b1386052968b43a648b93000f2",
+        "source_sha256": "e83c80397e3f8348c809852338426962628277f539e45f8b8c7d472f71237b5a",
         "compile_options": {
           "tl.enable_fast_math": false
         },
@@ -177,7 +177,7 @@
         "op": "fused_layernorm",
         "control_kind": "variant",
         "source_path": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py",
-        "source_sha256": "369ec1e54f7864a189531f22d7375b2d3a8c96b1386052968b43a648b93000f2",
+        "source_sha256": "e83c80397e3f8348c809852338426962628277f539e45f8b8c7d472f71237b5a",
         "compile_options": {
           "tl.enable_fast_math": false
         },
@@ -252,7 +252,7 @@
         "op": "fused_layernorm",
         "control_kind": "variant",
         "source_path": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py",
-        "source_sha256": "369ec1e54f7864a189531f22d7375b2d3a8c96b1386052968b43a648b93000f2",
+        "source_sha256": "e83c80397e3f8348c809852338426962628277f539e45f8b8c7d472f71237b5a",
         "compile_options": {
           "tl.enable_fast_math": false
         },
@@ -327,7 +327,7 @@
         "op": "layernorm_no_beta",
         "control_kind": "negative",
         "source_path": "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py",
-        "source_sha256": "369ec1e54f7864a189531f22d7375b2d3a8c96b1386052968b43a648b93000f2",
+        "source_sha256": "e83c80397e3f8348c809852338426962628277f539e45f8b8c7d472f71237b5a",
         "compile_options": {
           "tl.enable_fast_math": false
         },

@@ -262,6 +262,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-l71-adam-update-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-l71-float-dtype-softmax-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-l71-triton-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/batches/t08-k20-put-scatter-001/runner.py --check")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t08-k20-put-scatter-001 -p test_*.py")

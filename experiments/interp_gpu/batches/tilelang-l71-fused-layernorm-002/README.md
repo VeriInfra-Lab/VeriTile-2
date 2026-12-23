@@ -52,6 +52,10 @@ rstd = T.rsqrt(var + Eps[0])
   is modeled in `VeriTile.TileLang`), the FusedLayerNorm cell **must state this
   departure**. `tilelang-l71-fused-layernorm-001` and
   `bench/tilelang/examples/fused_layernorm/` are left untouched.
+- **Stated limit on `T.rsqrt`:** `T.rsqrt` is a separate reciprocal-square-root
+  intrinsic whose CUDA lowering (for example, approximate `rsqrtf` vs `1.0 / sqrtf`)
+  is not verified here; under the `1e-2` tolerance with BF16 output this difference
+  is stated as a limit of the GPU compare evidence rather than proved equivalent.
 
 ## Scope (unchanged from `-001`: 5 cases, byte-identical inputs/references/controls)
 

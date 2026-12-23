@@ -21,11 +21,12 @@ Supersedes `bench/tilelang/examples/fused_layernorm/kernels.py` for GPU batch
 """
 from __future__ import annotations
 
+import importlib
 import math
 
 try:
     import tilelang
-    import tilelang.language as T
+    T = importlib.import_module("tilelang.language")
 except ImportError:
     class _DummyPassConfigKey:
         TL_ENABLE_FAST_MATH = "tl.enable_fast_math"
