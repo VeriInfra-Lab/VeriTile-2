@@ -1401,6 +1401,7 @@ globs = ["bench.nanogpt.equiv.Batch1", "bench.nanogpt.equiv.Batch1.+", "bench.na
 [[lean_lib]]
 name = "TileScaleTutorials"
 globs = [
+  "bench.tilelang.tutorials.Common",
   "bench.tilelang.tutorials.T01.+",
   "bench.tilelang.tutorials.T02.+",
   "bench.tilelang.tutorials.T03.+",

@@ -1,6 +1,6 @@
 # TileScale Tutorial 04 (K6) — DeepSeek-Style Low-Latency All-to-All
 
-Part 1 of [#2587](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2587). Authored project kernel targeting the pinned TileScale API (`tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`; [TileScaleSubset.md](../../../../documents/dist/TileScaleSubset.md), [PrimitiveSources.md §§5.5–5.6](../../../../documents/dist/PrimitiveSources.md)).
+Parts 1 and 2 of [#2587](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2587). Authored project kernel targeting the pinned TileScale API (`tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`; [TileScaleSubset.md](../../../../documents/dist/TileScaleSubset.md), [PrimitiveSources.md §§5.5–5.6](../../../../documents/dist/PrimitiveSources.md)).
 
 ## Scope Boundary (BF16 Dispatch & Combine vs Optional Inline FP8)
 
@@ -12,6 +12,8 @@ The optional `--online_quant_fp8` inline quantization branch of `04-deepseek-inf
 
 - Python source: [deepseek_infer_all2all.py](deepseek_infer_all2all.py) (`all_to_all_kernel`, pure-Python reference `reference_dispatch_combine`)
 - Lean reference: [References/K6AllToAll.lean](References/K6AllToAll.lean), re-exported by [References.lean](References.lean)
+- Shared AST-to-S4 engine: [../Common.lean](../Common.lean)
+- S4 correctness, round-trip & negative-control proofs: [Correct.lean](Correct.lean)
 - Source checker: [check_sources.py](check_sources.py) (`--self-test` verifies SHA-256 digest, verbatim Python-to-Lean AST equality, TileScale `71e71457` call conventions, Lean anchors, 3-rank 6-expert dispatch-combine round-trip reference on both double-buffer banks, and 7 single-edit negative mutations)
 
 ## Protocol and Correspondence with Repaired T04
@@ -22,8 +24,11 @@ The optional `--online_quant_fp8` inline quantization branch of `04-deepseek-inf
 - Exit handshake uses system-scope `T.st(signal[ACT_POS * WORLD_SIZE + rank], CALL_COUNT, scope="sys", sem="release", dst_pe=pid)` and `T.wait_eq(signal[ACT_POS * WORLD_SIZE + pid], CALL_COUNT, scope="sys", semantics="acquire")`, followed by `T.sync_threads()`.
 - No `T.barrier_blocks` or `T.sync_blocks` (E-TS19) and no `T.ld(..., nc=True)` (E-TS5).
 
-## Verification Status and Pending Work
+## Verification Status, Scope Disclosure, and Pending Work
 
-- **Complete in Part 1:** verbatim `tilescale { ... }` Lean quotation, `program_accepted` (`Program.accepted = true`), `program_noncoherent_ok` (E-TS5), AST call-shape and §5.5 lowering checks (`parsed_sync_calls_lower`), and `check_sources.py --self-test`.
-- **Pending #2655 (step 2.5):** No hand-written S4 launch is added here. Per #2587, proofs wait for the TileScale per-agent front end (#2655) and will be proved directly on `References.K6AllToAll.program`.
+- **Complete (Parts 1 & 2):**
+  - Verbatim `tilescale { ... }` Lean quotation, `program_accepted`, `program_noncoherent_ok` (E-TS5), AST call-shape and §5.5 lowering checks (`parsed_sync_calls_lower`), and `check_sources.py --self-test`.
+  - AST-derived S4 proofs in [Correct.lean](Correct.lean) lowered directly from `References.K6AllToAll.program` via `#2595`/`#2655` (with constant shape-conditional folding in `Program.foldStaticParamConds`, leaving all kernel body statements untouched): `k6Spec_valid`, `k6_barriers_lower`, `k6_dispatch_body_eq`, `k6_combine_body_eq`, `k6_dispatch_implementsAll_completes` (exact BF16 token delivery + `splits_dst` headers + `signal = 2`), `k6_combine_implementsAll_completes` (exact restored BF16 rows + `signal = 2`), `k6_roundTrip_correct` (composing any completed dispatch run with any completed combine run restores every original BF16 row verbatim), `k6_concrete_roundTrip_witness` (8 distinct BF16 inputs across 1-row, 2-row, and 0-row asymmetric routes), and single-change AST negative controls `k6_neg_scope_gpu` and `k6_neg_volatile_wait`. All theorems pass `#axiomsClean` and `#print_trust_assumptions: none`.
+- **Scope disclosure:** BF16 Dispatch (`MODE = 0`) and Combine (`MODE = 1`) only (`WORLD_SIZE = 2`, `HIDDEN = 2`, `MAX_M = 2`, `NUM_TOT_EXPERTS = 2`, `CALL_COUNT = 2`, `ACT_POS = 0`, `THREADS = 128`, `dtype = "bfloat16"`, asymmetric routing including a 0-row route, `reach := .global`, A5(a) CTA abstraction). Inline FP8 quantization is outside TileScale `71e71457` scope. Status: `unsigned` (`no-run` GPU).
+- **Remaining `#2587` follow-up:** T05 (K10/K11) and local TileLang K5/K7/K9 ports remain for a separate follow-up PR on [#2587](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2587).
 - **Pending GPU batch (`[gpu]`):** A `[gpu]` request ticket (labelled `gpu:request`, under the `<= 4` open `gpu:request` cap) comparing TileScale K6 BF16 dispatch+combine against Triton-distributed T04 repaired BF16 — including at least one expected-fail control (e.g. dropped split-header put or wrong `ACT_POS`) — will be opened once these ports land on `main`.

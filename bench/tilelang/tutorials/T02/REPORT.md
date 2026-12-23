@@ -1,11 +1,13 @@
 # TileScale Tutorial 02 (K2) — Intra-Node AllGather
 
-Part 1 of [#2587](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2587). Authored project kernel targeting the pinned TileScale API (`tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`; [TileScaleSubset.md](../../../../documents/dist/TileScaleSubset.md), [PrimitiveSources.md §§5.5–5.6](../../../../documents/dist/PrimitiveSources.md)).
+Parts 1 and 2 of [#2587](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2587). Authored project kernel targeting the pinned TileScale API (`tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`; [TileScaleSubset.md](../../../../documents/dist/TileScaleSubset.md), [PrimitiveSources.md §§5.5–5.6](../../../../documents/dist/PrimitiveSources.md)).
 
 ## Files
 
 - Python source: [intra_node_allgather.py](intra_node_allgather.py) (`all_gather_2d_put_block_kernel`, pure-Python reference `reference_intra_node_allgather`)
 - Lean reference: [References/K2AllGather.lean](References/K2AllGather.lean), re-exported by [References.lean](References.lean)
+- Shared AST-to-S4 lowering & protocol engine: [../Common.lean](../Common.lean)
+- S4 correctness & negative-control proofs: [Correct.lean](Correct.lean)
 - Source checker: [check_sources.py](check_sources.py) (`--self-test` verifies SHA-256 digest, verbatim Python-to-Lean AST equality, TileScale `71e71457` call conventions, Lean anchors, 4-rank repaired reference plus self-put control, and 6 single-edit negative mutations)
 
 ## Protocol and Correspondence with Repaired T02
@@ -17,8 +19,11 @@ Mirrors the repaired device push phase of Triton-distributed T02 ([02-intra-node
 - Each active CTA transfers `M_PER_RANK * N` elements via `T.put_block(T.address_of(ag_buffer[rank * M_PER_RANK, 0]), T.address_of(ag_buffer[rank * M_PER_RANK, 0]), M_PER_RANK * N, dst_pe=peer)`, joins via `T.sync_threads()`, and has thread 0 release `signal_buffer[rank] = SIGNAL_TARGET` on `dst_pe=peer` at system scope (`T.st(..., scope="sys", sem="release", dst_pe=peer)`).
 - No `T.barrier_blocks` or `T.sync_blocks` (E-TS19) and no `T.ld(..., nc=True)` (E-TS5).
 
-## Verification Status and Pending Work
+## Verification Status, Scope Disclosure, and Pending Work
 
-- **Complete in Part 1:** verbatim `tilescale { ... }` Lean quotation, `program_accepted` (`Program.accepted = true`), `program_noncoherent_ok` (E-TS5), AST call-shape and §5.5 lowering checks (`parsed_sync_calls_lower`), and `check_sources.py --self-test`.
-- **Pending #2655 (step 2.5):** No hand-written S4 launch is added here. Per #2587, proofs wait for the TileScale per-agent front end (#2655) and will be proved directly on `References.K2AllGather.program`.
+- **Complete (Parts 1 & 2):**
+  - Verbatim `tilescale { ... }` Lean quotation, `program_accepted`, `program_noncoherent_ok` (E-TS5), AST call-shape and §5.5 lowering checks (`parsed_sync_calls_lower`), and `check_sources.py --self-test`.
+  - AST-derived S4 proof in [Correct.lean](Correct.lean) lowered directly from `References.K2AllGather.program` via `#2595`/`#2655`: `k2Spec_repaired_valid`, `k2_barriers_lower`, `k2_repaired_body_eq`, `k2_drf`, `k2_no_fault`, `k2_post` (against S7 `VeriTile.Dist.allGather`), `k2_implementsAll_completes` (`ImplementsAll ∧ Completes`, zero `CountingEdge`s, `reach := .global`), concrete 6-input witness `k2_concrete_witness`, and single-change negative controls directly on `K2AllGather.program`: `k2_neg_self_put_race` (`DISPATCH_BLOCK_NUM = 3`, reachable S4 `DataRace`) and `k2_neg_missing_peer` (`DISPATCH_BLOCK_NUM = 1`, missing peer slice). All theorems pass `#axiomsClean` and `#print_trust_assumptions: none`.
+- **Scope disclosure:** Proved for the 3-rank intra-node ring (`WORLD_SIZE = 3`, `M_PER_RANK = 1`, `N = 2`, `DISPATCH_BLOCK_NUM = 2`, `SIGNAL_TARGET = 1`, `THREADS = 128`, `dtype = "float16"`) under A5(a) CTA-level abstraction. Status: `unsigned` (`no-run` GPU).
+- **Remaining `#2587` follow-up:** T05 (K10/K11) and local TileLang K5/K7/K9 ports remain for a separate follow-up PR on [#2587](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2587).
 - **Pending GPU batch (`[gpu]`):** A `[gpu]` request ticket (labelled `gpu:request`, under the `<= 4` open `gpu:request` cap) comparing this TileScale port against the Triton-distributed T02 repaired variant — including at least one expected-fail control (e.g. `DISPATCH_BLOCK_NUM = WORLD_SIZE - 2` missing one peer slice) — will be opened once these ports land on `main`.

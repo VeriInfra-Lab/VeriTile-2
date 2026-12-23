@@ -1,11 +1,13 @@
 # TileScale Tutorial 01 (K1) — Distributed Notify and Wait
 
-Part 1 of [#2587](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2587). Authored project kernel targeting the pinned TileScale API (`tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`; [TileScaleSubset.md](../../../../documents/dist/TileScaleSubset.md), [PrimitiveSources.md §§5.5–5.6](../../../../documents/dist/PrimitiveSources.md)).
+Parts 1 and 2 of [#2587](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2587). Authored project kernel targeting the pinned TileScale API (`tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`; [TileScaleSubset.md](../../../../documents/dist/TileScaleSubset.md), [PrimitiveSources.md §§5.5–5.6](../../../../documents/dist/PrimitiveSources.md)).
 
 ## Files
 
 - Python source: [notify_wait.py](notify_wait.py) (`producer_consumer_kernel`, pure-Python reference `reference_notify_wait`)
 - Lean reference: [References/K1NotifyWait.lean](References/K1NotifyWait.lean), re-exported by [References.lean](References.lean)
+- Shared AST-to-S4 lowering & protocol engine: [../Common.lean](../Common.lean)
+- S4 correctness & negative-control proofs: [Correct.lean](Correct.lean)
 - Source checker: [check_sources.py](check_sources.py) (`--self-test` verifies SHA-256 digest, verbatim Python-to-Lean AST equality, TileScale `71e71457` call conventions, Lean anchors, 3-rank wrap-around reference, and 6 single-edit negative mutations)
 
 ## Protocol and Correspondence with Repaired T01
@@ -17,8 +19,11 @@ Mirrors the repaired scope-consistent Triton-distributed producer-consumer ring 
 - Consumer CTAs (`pid >= NUM_PRODUCER_SMS`) wait with system-scope acquire on local `signal_buf[queue_offset] == queue_repeat * 2 + 1`, join via `T.sync_threads()`, copy `BLOCK_SIZE` elements locally via `T.put_block(..., dst_pe=-1)`, join via `T.sync_threads()`, and release `queue_repeat * 2 + 2` via `T.st(..., scope="sys", sem="release", dst_pe=-1)`.
 - No `T.barrier_blocks` or `T.sync_blocks` (E-TS19) and no `T.ld(..., nc=True)` (E-TS5).
 
-## Verification Status and Pending Work
+## Verification Status, Scope Disclosure, and Pending Work
 
-- **Complete in Part 1:** verbatim `tilescale { ... }` Lean quotation, `program_accepted` (`Program.accepted = true`), `program_noncoherent_ok` (E-TS5), AST call-shape and §5.5 lowering checks (`parsed_sync_calls_lower`), and `check_sources.py --self-test`.
-- **Pending #2655 (step 2.5):** No hand-written S4 launch is added here. Per #2587, distributed correctness, race-freedom, and progress proofs wait for the TileScale per-agent front end (#2655) and will be proved directly on `References.K1NotifyWait.program`.
+- **Complete (Parts 1 & 2):**
+  - Verbatim `tilescale { ... }` Lean quotation, `program_accepted`, `program_noncoherent_ok` (E-TS5), AST call-shape and §5.5 lowering checks (`parsed_sync_calls_lower`), and `check_sources.py --self-test`.
+  - AST-derived S4 proof in [Correct.lean](Correct.lean) lowered directly from `References.K1NotifyWait.program` via `#2595`/`#2655` (`ScaleArgs.ofProgram`, `evalAddressRange`, `evalRegionOperand`, `evalPeerOperand`, `ScaleArgs.putArgs`/`memArgs`/`waitArgs`, `Scale.Mem.lower`, `Scale.Comm.lowerWait`, `Rows.TileScale.«put_block»`, `Cursor.site`, and `Statement.syncOp` + signed `TileLangSync.blockBarrier`): `k1Spec_valid`, `k1_barriers_lower`, `k1_body_eq`, `k1_drf`, `k1_no_fault`, `k1_post`, `k1_implementsAll_completes` (`ImplementsAll ∧ Completes`, zero `CountingEdge`s, `reach := .global`), concrete 16-input 2-epoch witness `k1_concrete_witness`, and single-change AST negative controls `k1_neg_scope_gpu` (`scope="sys"` → `"gpu"`, payload `DataRace`) and `k1_neg_volatile_wait` (`semantics="acquire"` → `"volatile"`, payload `DataRace`). All theorems pass `#axiomsClean` and `#print_trust_assumptions: none`.
+- **Scope disclosure:** Proved for the 2-rank, 2-slot, 4-input (`NUM_INPUTS = 4`, `QUEUE_SIZE = 2`, `BLOCK_SIZE = 2`, `NUM_PRODUCER_SMS = 1`, `NUM_CONSUMER_SMS = 1`, `THREADS = 128`, `dtype = "float32"`) 2-epoch wrap-around ring under A5(a) CTA-level abstraction (intra-CTA thread interleavings around `T.sync_threads()` are abstracted while all 4 barrier statements are lowered via `TileLangSync.blockBarrier`). Status: `unsigned` (`no-run` GPU).
+- **Remaining `#2587` follow-up:** T05 (K10/K11) and local TileLang K5/K7/K9 ports remain for a separate follow-up PR on [#2587](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2587).
 - **Pending GPU batch (`[gpu]`):** A `[gpu]` request ticket (labelled `gpu:request`, under the `<= 4` open `gpu:request` cap) comparing this TileScale port against the Triton-distributed T01 repaired variant — including at least one expected-fail control (e.g. weakened `scope="gpu"` wait or swapped signal parity) — will be opened once these ports land on `main`.
