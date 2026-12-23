@@ -882,9 +882,10 @@ fills row `tx`) or followed by a CTA barrier before `DL:101` and `DL:143`.
 
 Evidence for one geometry (`gpu-results` `3c42cd52`,
 `results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 70–158; `E=8, R=2,
-top_k=2`): the generated CUDA writes row `tx` from thread `tx` with one `int4` store AND inserts
-a `__syncthreads()` after each clear (separate from the two reduction barriers named by
-`DL85CompilerBarrier`). **No Lean proof content:** unlike `DL85CompilerBarrier` (which selects
+top_k=2`): the generated CUDA inserts a `__syncthreads()` after each clear (separate from the
+two reduction barriers named by `DL85CompilerBarrier`). The expert clear (`DL:89`) is one own-row
+`int4` store by thread `tx`. The rank clear (`DL:120`) is two `int4` stores per thread that cross
+into other threads' rows, so in that build only the barrier disjunct holds for it. **No Lean proof content:** unlike `DL85CompilerBarrier` (which selects
 the barrier-enabled `k22Launch` configuration `cfg`), `k22Launch` does not take `clearCfg` — the
 model already fixes own-row stores (idealization (a)) and the proofs of `k22_correct` and
 `k22_correct_for_dispatchParams` do not use `DL85ClearOrdering` (callers can discharge it with
