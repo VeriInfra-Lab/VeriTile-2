@@ -127,6 +127,29 @@ def check(source, fixed):
     # Initial index setup, then the post-histogram load through its last barrier.
     assert quote(routing, "prefixTwoByTwo") == [ast.dump(x) for x in cs_body[:17] + cs_body[21:34]], \
         "routing prefixTwoByTwo changed"
+    # #2601 / #976 A-4: prefix phase extended through the L147 counter reset (cs_body[34])
+    # and non-power-of-two 3x3 specializations for setup/zero and prefix+reset.
+    prefix_reset_expected = [ast.dump(x) for x in cs_body[:17] + cs_body[21:35]]
+    assert quote(routing, "prefixResetTwoByTwo") == prefix_reset_expected, \
+        "routing prefixResetTwoByTwo changed"
+    assert quote(routing, "setupZeroThreeByThree") == [ast.dump(x) for x in cs_body[:19]], \
+        "routing setupZeroThreeByThree changed"
+    assert quote(routing, "prefixResetThreeByThree") == prefix_reset_expected, \
+        "routing prefixResetThreeByThree changed"
+    # Negative mutation self-checks on L147 counter reset (cs_body[34]).
+    reset_line = "    tl.store(ntokens_by_rank_by_expert_ptr + offs_ravel, 0, mask=mask_raval)"
+    assert ast.unparse(cs_body[34]) == reset_line.strip(), "unexpected L147 counter reset AST"
+    for mutated_stmt in (
+        "tl.store(ntokens_by_rank_by_expert_ptr + offs_ravel, 1, mask=mask_raval)",
+        "tl.store(ntokens_by_rank_by_expert_ptr + offs_ravel, 0, mask=mask_by_expert)",
+    ):
+        mutated_expected = [ast.dump(x) for x in cs_body[:17] + cs_body[21:34]] + nodes(mutated_stmt)
+        assert quote(routing, "prefixResetTwoByTwo") != mutated_expected, \
+            f"missed L147 mutation in prefixResetTwoByTwo: {mutated_stmt}"
+        assert quote(routing, "prefixResetThreeByThree") != mutated_expected, \
+            f"missed L147 mutation in prefixResetThreeByThree: {mutated_stmt}"
+    assert quote(routing, "prefixResetTwoByTwo") != [ast.dump(x) for x in cs_body[:17] + cs_body[21:34]], \
+        "missed dropped L147 counter reset in prefixResetTwoByTwo"
     # Padding 0xffffffff phase = pid (cs_body[5]) + pad loop & barrier (cs_body[35:37]).
     assert quote(routing, "padPhase") == [ast.dump(cs_body[5]), ast.dump(cs_body[35]), ast.dump(cs_body[36])], \
         "routing padPhase changed"

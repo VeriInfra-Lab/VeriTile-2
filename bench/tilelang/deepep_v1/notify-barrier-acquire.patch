@@ -1,0 +1,46 @@
+# Source: tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084 examples/distributed/deepseek_deepep/intranode/dispatch.py:67-73,96-102,199-210
+# Licence: MIT
+# Changes: patched against the pinned source; add explicit system-scope acquire after T.barrier_blocks exit at DD:70, DD:99, and DD:208
+--- a/intranode/dispatch.py
++++ b/intranode/dispatch.py
+@@ -68,6 +68,10 @@
+                         T.st(per_expert_buffer[rank, i], num_tokens_per_expert[tx * num_local_experts + i], dst_pe=tx)
+ 
+                 T.barrier_blocks(barrier_signal)
++                barrier_acq = T.alloc_var("int32")
++                if tx < num_ranks:
++                    T.ld(barrier_signal[tx], barrier_acq, sem="acquire", scope="sys")
++                T.sync_threads()
+ 
+                 # Sum per-rank cnts and pre-compute the prefix sum for data sending
+                 if tx < num_ranks:
+@@ -97,6 +101,10 @@
+                 T.clear(channel_tail_idx)
+ 
+                 T.barrier_blocks(barrier_signal)
++                barrier_acq = T.alloc_var("int32")
++                if tx < num_ranks:
++                    T.ld(barrier_signal[tx], barrier_acq, sem="acquire", scope="sys")
++                T.sync_threads()
+             else:
+                 dst_rank = bx - 1
+                 for channel_id in T.serial(warp_id, num_channels, num_warps):
+@@ -198,6 +206,7 @@
+         channel_tail_idx: T.Tensor([num_channels, num_ranks], "int32"),
+     ):
+         with T.Kernel(1, threads=128):
++            tx = T.get_thread_binding()
+             T.sync_blocks(barrier_signal)
+ 
+             T.clear(channel_start_offset)
+@@ -206,6 +215,10 @@
+             T.clear(channel_tail_idx)
+ 
+             T.barrier_blocks(barrier_signal)
++            barrier_acq = T.alloc_var("int32")
++            if tx < num_ranks:
++                T.ld(barrier_signal[tx], barrier_acq, sem="acquire", scope="sys")
++            T.sync_threads()
+ 
+     return cached_notify_dispatch_main
+ 
