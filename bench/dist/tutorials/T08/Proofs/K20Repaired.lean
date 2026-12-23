@@ -29,14 +29,22 @@ Zero new trust assumptions and zero new `CountingEdge`s are introduced.
    `RS:573–579`). Original K20's `cudaMemcpyAsync` reliance (`RS:573 → RS:608`) is
    not proved here and is recorded in `REPORT.md` as an unregistered candidate of
    class `undocumented reliance` pending `#1709`.
-2. **Relabelling between quoted kernel and `T06.Nodes.Grid` model:**
+2. **Relabelling between quoted kernel and `T06.Nodes.Grid` model (`DL-90`):**
    `intra_emitted_general` lowers the verbatim `kernel_intra_node_p2p_put`
    quotation to `intraPacket r i (rows * cols)` on physical rank `r`, agent
    `cta ⟨r, [0]⟩`, and regions `"input_intra" → "scatter"`. The intra-node order
    and S4 proofs run on the signed `T06.Nodes.Grid.launch L N` model on
    transposed ranks `q = transposeRank r`, agent `cta ⟨q, [0]⟩`, and renamed
    regions `"rs_per_node" → "p2p"`, with the `RS:612` `ring_reduce` readers
-   represented by the `T06.Nodes` reader model (`T06.Nodes.Readers`).
+   represented by the `T06.Nodes` reader model (`T06.Nodes.Readers`). Per
+   **DL-90** (`documents/LimitsRegister.md`), `k20_repaired_full_s7` runs every
+   outer step `n` on the `num_sms = -1` reader grid (matching `RS:612`
+   structurally at `n == nnodes - 1`, whereas non-final steps `0 ≤ n < nnodes - 1`
+   cap the grid at `num_reduction_sms`, D1) and shares one agent `cta ⟨q, [0]⟩`
+   between the sender and reader CTA 0 (D3, whereas `RS:612` runs as a separate
+   launch on `reduction_stream` after `RS:609`); per-CTA BF16 output equality
+   across every `SmsMode` is proved separately in `Proofs/RingReduceLink.lean`
+   (`rs612_output_eq_t06_readers`, `#2666`).
    `relabelTransfer_intraPacket` (included in conjunct (1) of
    `k20_repaired_full_s7`) proves symbolically that `relabelTransfer N L` maps
    `intraPacket r i (rows * cols)` to
