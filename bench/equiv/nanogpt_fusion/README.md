@@ -87,13 +87,20 @@ axioms only) and `#guard_msgs in #print_trust_assumptions` (`none`).
 - **Dropout scope:** Pair 2 covers residual addition at `dropout = 0.0` (the
   `train.py` default in nanoGPT, where dropout is identity). Stochastic dropout
   with `p > 0` is out of scope.
-- **Proof-only scope:** Hardware GPU agreement execution (V3.12) is tracked
-  separately and is not part of this PR.
+- **Device comparison.** The [batch](../../../experiments/interp_gpu/batches/v3-nanogpt-fusion-001/kernels_triton.py)
+  passed its eight positive pairs and three controls in [#2518](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2518).
+  The [checker](../check_fusion_sources.py) compares the four JIT definitions
+  with seven specializations in [Kernels.lean](Kernels.lean). It reconstructs
+  the unbiased GELU aliases and hoists the independent residual read before
+  the bias branch, as in the batch. It does not check compiler scheduling.
+  Both sides are Triton. Separate TileLang linear, GELU and residual kernels
+  do not provide a fused TileLang entry or a cross-front-end fusion proof.
 
 ## Reproduction
 
 ```bash
 lake build EquivNanoGPTFusion
+python3 -B bench/equiv/check_fusion_sources.py
 python3 -B bench/equiv/nanogpt_fusion/test_agreement.py
 python3 -B scripts/check_test_sorry.py --compiled \
   bench.equiv.nanogpt_fusion.Kernels \

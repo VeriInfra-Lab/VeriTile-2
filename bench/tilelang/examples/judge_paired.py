@@ -1,4 +1,4 @@
-"""Judge one #2586 source pair. Both bundles must come from the same main commit."""
+"""Judge one source pair from #2586 or #2673. Both bundles must come from the same main commit."""
 import argparse
 import json
 import math
@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from paired_gpu import B, BATCHES, D, DEPTH, ITERS, LOG, M, N, PAIRS, S, SOFT, TAU, request
+from paired_gpu import GK, GN, SB, V36
 from gpurun import env, run
 from gpurun.platform_facts import require_platform
 from interp import gen_inputs, tensorfile
@@ -31,6 +32,20 @@ def product(w, x):
 
 def formula(family, matrix, x, *params, wrong=False):
     """Independent CPU formulas for the requested inputs, including the wrong-base control."""
+    if family == V36:
+        if params:
+            rhs, = params
+            cols = list(zip(*rows(rhs, GN)))
+            return [math.fsum(a * b for a, b in zip(row, col, strict=True))
+                    for row in rows(x, GK) for col in cols]
+        # The scale itself is BF16, not the real constant used in the proof.
+        scale = decode(tensorfile.Tensor("bf16", (1,), gen_inputs.encode_float("bf16", math.log2(math.e))))[0][0]
+        result = []
+        for row in rows(x, SB):
+            e = [1. if wrong else 2 ** ((a - max(row)) * scale) for a in row]
+            total = math.fsum(e)
+            result.extend(a / total for a in e)
+        return result
     if family == LOG:
         return [0.] * len(x) if wrong else x
     if family == SOFT:

@@ -8,9 +8,9 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from paired_gpu import B, BATCHES, D, DEPTH, ITERS, M, N, PAIRS, ROOT, S, TAU, WIDTH, request
+from paired_gpu import B, BATCHES, D, DEPTH, ITERS, M, N, PAIRS, ROOT, S, TAU, V36, WIDTH, request
 from judge_paired import judge, reference
 from gpurun import run
 from gpurun import env
@@ -108,10 +108,41 @@ def fixture(path, family, lang, wrong_base=True):
 
 class Paired(unittest.TestCase):
     def test_serial_sources(self):
-        for family in PAIRS:
+        # Serial stubs do not implement shared-memory reductions or MMA.
+        for family in PAIRS.keys() - {V36}:
             for test in request(family, "tilelang")["tests"]:
                 with self.subTest(family=family, case=test["id"]):
                     self.assertEqual(run_python(test), reference(test, test["launch"]["control"]))
+
+    def test_v36_launch(self):
+        """Execute both public entries up to each JIT call, without a GPU."""
+        for frontend in ("triton", "tilelang"):
+            for test in request(V36, frontend)["tests"]:
+                launch = test["launch"]
+                gemm = launch["op"] == "gemm"
+                fn, out = MagicMock(), MagicMock()
+                jit = SimpleNamespace(jit=lambda f: fn, language=SimpleNamespace(constexpr=int))
+                tile = SimpleNamespace(jit=lambda pass_configs: lambda f: fn, language=object(),
+                                       PassConfigKey=SimpleNamespace(TL_ENABLE_FAST_MATH="fast"))
+                torch = SimpleNamespace(bfloat16="bf16", tensor=lambda xs, **kw: xs[0])
+                inputs = {i["name"]: i["name"] for i in test["inputs"]}
+                modules = {"torch": torch, "triton": jit, "triton.language": jit.language,
+                           "tilelang": tile, "tilelang.language": tile.language}
+                fn.compile.return_value.return_value = out
+                with patch.dict(sys.modules, modules):
+                    run.load_entry(test["entry"], ROOT)(inputs, {"y": out}, launch)
+                scale = 0. if frontend == "tilelang" and launch["control"] else math.log2(math.e)
+                args = ("x0", "x1" if gemm else scale)
+                if frontend == "tilelang":
+                    dims = (64, 192, 64, 32, 64, 32, 2) if gemm else (4, 128)
+                    fn.compile.assert_called_once_with(*args, *dims)
+                    fn.compile.return_value.assert_called_once_with(*args)
+                    out.copy_.assert_called_once_with(out)
+                else:
+                    fn.__getitem__.assert_called_once_with((3, 2) if gemm else (4,))
+                    dims = (192, 64, 32, 64, 32, 2) if gemm else (128,)
+                    fn.__getitem__.return_value.assert_called_once_with(
+                        *args, out, *dims, enable_fp_fusion=False)
 
     def test_judgments(self):
         for family in PAIRS:

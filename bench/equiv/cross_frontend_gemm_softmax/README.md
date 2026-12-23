@@ -114,10 +114,35 @@ comparison, exercised at both V2 layers:
   subset exposes `T.exp2` (matching hardware `ex2.approx` lowering), both
   softmax kernels accept a 1-element `Scale` tensor; specializing `Scale[0]` to
   exact `log₂(e) = 1 / Real.log 2` yields exact natural stable softmax.
-- **No GPU batch (V3.12 / #260 note):** Per owner decision 2026-12-13, V3.6 left
-  V3.12 (`#260`) GPU agreement scope (`#260` closed with V3.1/V3.7/V3.8), so no
-  GPU batch request is opened here. CPU numerical cross-checks are provided in
-  [test_agreement.py](test_agreement.py).
+- **GPU scope.** V3.6 remains outside the historical V3.12 decision (#260).
+  The separate [#2673](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2673)
+  requests exercise the new [Triton](kernels_triton.py) and
+  [TileLang](kernels_tilelang.py) sources. The [CPU model](kernels.py) is
+  used only by [test_agreement.py](test_agreement.py).
+
+## Source comparison and device fixtures
+
+Run `python3 -B bench/equiv/check_fusion_sources.py` from the repository root.
+The checker compares the JIT functions with their Lean quotations, including
+decorators and argument lists. It checks the device bodies, not JIT lowering.
+The [client](Check.lean) instantiates both equivalences and their negative
+controls. The two operations run independently.
+
+| Operation | Fixture | Observation |
+| --- | --- | --- |
+| GEMM | FP16 inputs of shapes 64 × 64 and 64 × 192, 32 × 64 × 32 tiles | FP16 output over a 3 × 2 grid and two K tiles |
+| Softmax | Four BF16 rows of width 128, BF16 scale | BF16 output using the rounded scale in both the launch and CPU formula |
+| Softmax control | Zero scale on TileLang only | Uniform output must disagree with the unmodified Triton result |
+
+Run `python3 -B bench/tilelang/examples/paired_gpu.py` to check both manifests.
+After both GPU receipts arrive, use the [paired judge](../../tilelang/examples/judge_paired.py)
+with their directories, the common request commit and the recorded sharing.
+The judge checks both outputs against independent formulas as well as each
+other. The requests alone establish no hardware result.
+
+```sh
+python3 -B bench/tilelang/examples/judge_paired.py GemmSoftmax "$TILELANG" "$TRITON" "$COMMIT" --sharing "$SHARING"
+```
 
 ## Reproduction
 
