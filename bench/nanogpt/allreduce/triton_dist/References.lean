@@ -25,7 +25,7 @@ example (world_size BLOCK_SIZE use_cooperative : Nat) : (with_triton_signature O
 -- Isolate the cast destination from the pointer operand and every communication call.
 /-- error: <input>:2:19: expected tritonDType -/
 #guard_msgs in
-def nonliteralCastDestination (world_size BLOCK_SIZE use_cooperative : Nat) : ComputeKernel := with_triton_signature OneShot.signature in triton {
+example (world_size BLOCK_SIZE use_cooperative : Nat) : ComputeKernel := with_triton_signature OneShot.signature in triton {
     value = tl.cast(1, input_ptr.dtype)
   }
 
