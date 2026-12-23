@@ -13,6 +13,8 @@ structure Context where
   support : Ops.GemmSupport
   allocs : List Allocation
   cta : Cta
+  /-- Region labels in the caller's memory. The default is Allocation.addr's convention. -/
+  storage : Name → String := fun n => n.toString
 
 /-- A concrete tensor declaration in the same six dtypes as the scalar evaluator. -/
 def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
@@ -32,11 +34,11 @@ def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
   return ⟨base, Expr.denseAxes ns, dtype, int64⟩
 
 /-- The CTA model uses the thread-zero view for a local allocation. -/
-def allocate (cta : Cta) (f : Expr.Frame) (a : Allocation) : Except String Expr.Frame := do
+def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) : Except String Expr.Frame := do
   let (shape, dtype) ← match a.form with
     | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
     | _ => throw "expected a shaped element allocation"
-  let r ← region (a.addr cta 0 0) shape dtype
+  let r ← region { a.addr cta 0 0 with region := ⟨storage a.name⟩ } shape dtype
   return { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
 
 /-- Shared with the segment bridge. Failure to build is distinct from a failed precondition. -/
@@ -47,7 +49,14 @@ noncomputable def contractFor (ctx : Context) (f : Expr.Frame) (s : Statement) :
     | throw s!"no local contract for {call.contract}"
   build (.cta ctx.cta) f.names call
 
+/-- Static launch and loop dimensions share the parameter checker's int32
+intermediate and divisor checks. -/
+def staticDim (v : Value) : Except String Nat := do
+  let .static n ← Params.dim [] v | throw "dimension needs specialization"
+  return n
+
 private def intBound (f : Expr.Frame) (v : Value) : Except String Int := do
+  if let .call `T.ceildiv _ := v then return (← staticDim v)
   let .integer i ← Expr.eval f v | throw "expected a signed int32 loop bound"
   return i
 
@@ -71,7 +80,7 @@ private def runSerial (body : Expr.Frame → Except String Expr.Frame)
   if step == 0 then throw "zero loop step"
   let distance := (if step > 0 then hi - lo else lo - hi).toNat
   let count := (distance + step.natAbs - 1) / step.natAbs
-  (List.range count).foldlM (fun acc k =>
+  (List.range count).foldlM (fun acc (k : Nat) =>
     iteration body acc [(r.binder, .integer (lo + step * k))]) f
 
 def runLoop (body : Expr.Frame → Except String Expr.Frame)
@@ -92,11 +101,8 @@ def runLoop (body : Expr.Frame → Except String Expr.Frame)
     runSerial body f r
   | _ => throw "unsupported loop schedule"
 
-/-- Local while loops use an int32 counter, a stable bound and a final unit
-increment. Check the actual counter and bound after each step. There is no
-user-supplied fuel and no fallback for polling or communication. -/
-def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
-    (cond : Value) (code : List Statement) : Except String Expr.Frame := do
+/-- UNSIGNED (#2637). Check the source shape once, before evaluating either bound. -/
+def counterShape (cond : Value) (code : List Statement) : Except String (Name × Value) := do
   let .binary .lt (.ident i) bound := cond | throw "expected a counter while loop"
   let unitStep := match code.getLast? with
     | some (.update (.variable j) .add (.integer 1)) => i == j
@@ -108,19 +114,36 @@ def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
   | .integer _ => pure ()
   | .ident n => if (Params.writtenList code).contains n then throw "while bound is reassigned"
   | _ => throw "expected a stable while bound"
-  let lo ← intBound f (.ident i)
-  let hi ← intBound f bound
-  (List.range (hi - lo).toNat).foldlM (fun acc k => do
+  return (i, bound)
+
+/-- UNSIGNED (#2637). Counter and limit in the current frame. -/
+def counterBounds (i : Name) (bound : Value) (f : Expr.Frame) : Except String (Int × Int) := do
+  return (← intBound f (.ident i), ← intBound f bound)
+
+/-- UNSIGNED (#2637). Check the actual increment and the stability of the limit. -/
+def checkCounter (i : Name) (bound : Value) (start : Int × Int) (k : Nat)
+    (f : Expr.Frame) : Except String Unit := do
+  let now ← counterBounds i bound f
+  unless now.1 == start.1 + k + 1 && now.2 == start.2 do
+    throw "counter or bound changed unexpectedly"
+
+/-- Local while loops use an int32 counter, a stable bound and a final unit
+increment. Check the actual counter and bound after each step. There is no
+user-supplied fuel and no fallback for polling or communication. -/
+def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
+    (cond : Value) (code : List Statement) : Except String Expr.Frame := do
+  let (i, bound) ← counterShape cond code
+  let start ← counterBounds i bound f
+  (List.range (start.2 - start.1).toNat).foldlM (fun acc k => do
     let out ← body acc
-    unless (← intBound out (.ident i)) == lo + k + 1 && (← intBound out bound) == hi do
-      throw "counter or bound changed unexpectedly"
+    checkCounter i bound start k out
     return out) f
 
 mutual
 noncomputable def execStmt (ctx : Context) (f : Expr.Frame) : Statement → Except String Expr.Frame
   | s@(.assign (.variable n) (.call _ _)) =>
     match ctx.allocs.find? (·.name == n) with
-    | some a => allocate ctx.cta f a
+    | some a => allocate ctx.storage ctx.cta f a
     | none => Expr.step f s
   | s@(.invoke ..) => do
     let k ← contractFor ctx f s
