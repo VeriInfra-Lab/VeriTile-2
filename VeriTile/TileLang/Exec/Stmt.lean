@@ -17,7 +17,7 @@ structure Context where
   /-- Region labels in the caller's memory. The default is Allocation.addr's convention. -/
   storage : Name → String := fun n => n.toString
 
-/-- A concrete tensor declaration in the same six dtypes as the scalar evaluator. -/
+/-- A concrete tensor declaration including uint32 word storage for the Scale cursor. -/
 def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
   let ns ← match shape with
     | .list xs | .tuple xs => xs.mapM fun
@@ -25,6 +25,7 @@ def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
         | _ => throw "shape needs specialization"
     | _ => throw "expected a tensor shape"
   let (dtype, int64) ← match ty with
+    | .ident `T.uint32 | .string "uint32" => pure (TileDType.nat, false)
     | .ident `T.int32 => pure (TileDType.int, false)
     | .ident `T.int64 => pure (.int, true)
     | .ident `T.bool => pure (.bool, false)
@@ -34,21 +35,24 @@ def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
     | _ => throw "unsupported tensor dtype"
   return ⟨base, Expr.denseAxes ns, dtype, int64⟩
 
-/-- The CTA model uses the thread-zero view for a local allocation. -/
-def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) : Except String Expr.Frame := do
+/-- CTA execution defaults to thread zero. Thread execution passes the CTA-linear index. -/
+def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none) : Except String Expr.Frame := do
   let (shape, dtype) ← match a.form with
     | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
+    | .var (.string "int32") none | .var (.ident `T.int32) none =>
+      if tid.isSome then pure (.list [.integer 1], .ident `T.int32)
+      else throw "expected a shaped element allocation"
     | _ => throw "expected a shaped element allocation"
-  let r ← region { a.addr cta 0 0 with region := ⟨storage a.name⟩ } shape dtype
+  let r ← region { a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ } shape dtype
   return { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
 
 /-- Shared with the segment bridge. Failure to build is distinct from a failed precondition. -/
-noncomputable def contractFor (ctx : Context) (f : Expr.Frame) (s : Statement) :
-    Except String Ops.Contract := do
+noncomputable def contractFor (ctx : Context) (f : Expr.Frame) (s : Statement)
+    (agent : Agent := .cta ctx.cta) : Except String Ops.Contract := do
   let call ← s.tileOpAt ctx.mode
   let some build := Ops.libraryAt ctx.mode ctx.support ctx.rounding call.contract
     | throw s!"no local contract for {call.contract}"
-  build (.cta ctx.cta) f.names call
+  build agent f.names call
 
 /-- Static launch and loop dimensions share the parameter checker's int32
 intermediate and divisor checks. -/

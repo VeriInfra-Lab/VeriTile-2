@@ -908,4 +908,49 @@ info: Trust assumptions used by neg_k26_missingTailLeader_not_completes:
 -/
 #guard_msgs in #print_trust_assumptions neg_k26_missingTailLeader_not_completes
 
+/-! ## Sign-package witnesses (`#2600`)
+
+Closed instances of the bundled K23 and K24 theorems for `FrozenWitnesses.tsv`: two ranks,
+two tokens and the four-expert `sampleRouting`. -/
+
+/-- Closed witness for `repairedK23_correct` from the zeroed state `mkNotifyState 2`: the run is
+race-free, some run completes, and every complete run ends in `AfterNotifyDispatchState`. -/
+theorem repairedK23_correct_witness :
+    DRF (repairedK23Launch 2 2 sampleRouting repairedNotifyVariant) (mkNotifyState 2) ∧
+    Completes (repairedK23Launch 2 2 sampleRouting repairedNotifyVariant) (mkNotifyState 2) ∧
+    ImplementsAll (repairedK23Launch 2 2 sampleRouting repairedNotifyVariant) (mkNotifyState 2)
+      (fun f => AfterNotifyDispatchState 2 2 sampleRouting f.mem) :=
+  let h := repairedK23_correct 2 2 sampleRouting (mkNotifyState 2) rfl
+  ⟨h.2.1, h.2.2.2.2.1, h.2.2.2.2.2⟩
+
+/-- Closed witness for `repairedK24_correct` from `mkDirtyCachedDispatchState sampleRouting`,
+whose channel control words are dirty (`42`) and whose cached metadata is given. -/
+theorem repairedK24_correct_witness :
+    DRF (repairedK24Launch 2 repairedNotifyVariant) (mkDirtyCachedDispatchState sampleRouting) ∧
+    Completes (repairedK24Launch 2 repairedNotifyVariant) (mkDirtyCachedDispatchState sampleRouting) ∧
+    ImplementsAll (repairedK24Launch 2 repairedNotifyVariant)
+      (mkDirtyCachedDispatchState sampleRouting)
+      (fun f => AfterNotifyCachedDispatchState 2 2 1 sampleRouting
+        (fun _ _ _ _ _ => 0) (fun _ _ _ _ _ => 1) f.mem ∧
+        AfterNotifyCachedDispatchFrame 2 (mkDirtyCachedDispatchState sampleRouting) f.mem) :=
+  let h := repairedK24_correct 2 2 1 sampleRouting (fun _ _ _ _ _ => 0) (fun _ _ _ _ _ => 1)
+    (mkDirtyCachedDispatchState sampleRouting) rfl
+    (mkDirtyCachedDispatchState_metadata sampleRouting)
+  ⟨h.2.1, h.2.2.2.2.1, h.2.2.2.2.2⟩
+
+#axiomsClean repairedK23_correct_witness
+#axiomsClean repairedK24_correct_witness
+
+/--
+info: Trust assumptions used by repairedK23_correct_witness:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_correct_witness
+
+/--
+info: Trust assumptions used by repairedK24_correct_witness:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_correct_witness
+
 end VeriTile.Bench.TileScaleDeepEPV1.Client
