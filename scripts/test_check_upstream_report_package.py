@@ -104,9 +104,9 @@ class UpstreamReportPackageTests(unittest.TestCase):
         self.assertEqual(
             stats['class_counts'],
             {
-                'model counterexample': 11,
+                'model counterexample': 9,
                 'undocumented reliance': 8,
-                'observed failure': 1,
+                'observed failure': 3,
                 'source-read defect': 2,
             },
         )

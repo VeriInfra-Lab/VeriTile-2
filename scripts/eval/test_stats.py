@@ -1214,7 +1214,7 @@ class ProspectiveCostAndHoursTests(unittest.TestCase):
 
 class SnapshotCommitEvaluationTablesTests(unittest.TestCase):
     DOC_PATH = ROOT / "documents/eval/EvaluationTables.md"
-    EXPECTED_SNAPSHOT = "152167a16"
+    EXPECTED_SNAPSHOT = "05e5177a1"
 
     def test_recorded_snapshot_commit_and_cli_check_pass(self):
         self.assertTrue(self.DOC_PATH.is_file(), "documents/eval/EvaluationTables.md must exist")
@@ -1224,8 +1224,8 @@ class SnapshotCommitEvaluationTablesTests(unittest.TestCase):
         self.assertIn("--write --snapshot-commit", text)
         self.assertIn("Defs/abbrevs/structs/inductives/classes", text)
         self.assertIn("3 measured V3 pairs; 11 Batch I rows pending GPU run", text)
-        self.assertIn("82 active", text)
-        self.assertIn("18 superseded", text)
+        self.assertIn("97 active", text)
+        self.assertIn("24 superseded", text)
         self.assertIn("`examples/logsumexp`", text)
         self.assertIn("`examples/welford`", text)
         self.assertIn("`bench/nanogpt/equiv`", text)

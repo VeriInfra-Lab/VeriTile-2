@@ -67,13 +67,43 @@ in [GpuExchangeProtocol §9](../GpuExchangeProtocol.md#9-hardware-and-environmen
 
 The one remaining zero-bundle row (`triton-3.7.1`) is a requested environment outside this observation set. The `triton-dist-nvshmem-380` row records [the 3.8.0 comparison](../../experiments/interp_gpu/reports/signal-wait-nvshmem-380-002.md) (`signal-wait-nvshmem-380-002`, `fa3a2be0b`, #2193; request [`batch.json`](../../experiments/interp_gpu/batches/signal-wait-nvshmem-380-002/batch.json)); upstream Triton-distributed `7908e4ea9` pins `nvidia-nvshmem-cu12==3.6.5` in `python/setup.py`, so `triton-dist-nvshmem-380` was built editable with `--no-deps` (a library-swap comparison, not an upstream-supported configuration). The [3.6.5 rerun](../../experiments/interp_gpu/batches/signal-wait-nvshmem-365-002/batch.json) (`b6db17306`, #2028) uses the existing `triton-dist` build. Both require independent header, device-code and host-library evidence under the [GPU setup instructions](../GpuRemoteAgentInstructions.md#one-time-setup).
 
+## Declared limit: two TileScale pins (#2602)
+
+Per owner list 72 item 3.5 and the coordinator's tier-A decision on `#2602`
+(keeping both pins rather than unifying), this repository retains exactly two
+pinned `tile-ai/tilescale` commits: `71e71457d40ed6e6a2dad297936bfdbff21d104b`
+(`71e71457`) and `9ba8a605d347f600a95d0275e2639cb00122c084` (`9ba8a605`).
+
+| ID | Limitation | Class | Rows | State |
+| --- | --- | --- | --- | --- |
+| DL-87 | Two distinct `tile-ai/tilescale` pins are retained (`71e71457` on `main` for the `0.0.2` API reference, `PrimitiveSources.md` §§5.5–5.6 rows, `#1606`/`#2595` front-end admissions, `allgather_gemm`, `gemm_reducescatter`, `allreduce`/multimem DDP, authored MoE ports D1–D6, and `env=tilescale` GPU batches; `9ba8a605` on `wt/deepep-internode` for the unmodified upstream DeepEP v1 intranode normal-mode port K22–K28 and `env=tilescale-deepep` GPU batches). The two commits sit on diverged upstream branches from merge base `7771e606`: DeepEP v1 normal mode is absent from `main` (`71e71457`), while `9ba8a605` predates TileScale `0.0.2` (`docs/distributed_api_reference.md`, `T.wait_*` `scope`/`semantics` kwargs, and the `0.0.2` examples). Applying `71e71457` primitive rows to `9ba8a605` DeepEP calls stays isolated under assumption `A10`. A third TileScale commit, `c0f80cc5a5e386ae77075af9574701d3e0a99b00` (`c0f80cc5`, DeepEP v2), appears only as an excluded comparison commit and is neither a proof pin nor a GPU pin; no third TileScale pin is permitted (`scripts/check_tilescale_pins.py`). | B (stated) | K22–K28; K-S; K-M (D1–D6); K-N.24; TileScale front end | declared, #2602 |
+
+### Artefact-to-pin mapping
+
+| TileScale pin | Upstream branch & build | GPU env (`scripts/gpurun/env.py`) | Artefacts governed by this pin |
+| --- | --- | --- | --- |
+| `71e71457d40ed6e6a2dad297936bfdbff21d104b` (`71e71457`) | `main` (`tilescale 0.0.2`, TVM `ec7f7bd9`) | `tilescale` (`git71e7145`) | `docs/distributed_api_reference.md` (`TS-API`), `PrimitiveSources.md` §§5.5–5.6, `TileScaleSubset.md`, `VeriTile/TileLang/Scale/*`, `bench/tilelang/overlap/` (`allgather_gemm`, `gemm_reducescatter`), `bench/nanogpt/allreduce/tilescale/`, authored MoE ports D1–D6 (`bench/tilelang/moe/`), and `env=tilescale` GPU batches |
+| `9ba8a605d347f600a95d0275e2639cb00122c084` (`9ba8a605`) | `wt/deepep-internode` (`tilelang 0.1.7.post1`, TVM `23bce012`) | `tilescale-deepep` (`git9ba8a60`) | Unmodified upstream DeepEP v1 intranode normal-mode port K22–K28 (`bench/tilelang/deepep_v1/`, `bench/tilelang/deepep_v1_combine/`, `documents/dist/DeepEPInventory.md`, `experiments/interp_gpu/deepep_v1/source-sha256.json`) and `env=tilescale-deepep` GPU batches |
+
+*Note:* `c0f80cc5a5e386ae77075af9574701d3e0a99b00` (`c0f80cc5`, `deepep-v2-intranode`)
+appears only as excluded comparison evidence for the out-of-scope DeepEP v2 port
+([`scripts/census/targets.tsv`](../../scripts/census/targets.tsv) rows 30–31,
+[`documents/census/MinimalSyntax.md`](../census/MinimalSyntax.md),
+[`documents/dist/DeepEPInventory.md`](DeepEPInventory.md) §4.3,
+[`documents/dist/PrimitiveSources.md`](PrimitiveSources.md),
+[`VeriTile/Staging/Dist/SpecLibSpec.lean`](../../VeriTile/Staging/Dist/SpecLibSpec.lean),
+and this table) and is neither a proof pin nor a GPU environment pin.
+
 ## Verification
 
-[`scripts/check_version_table.py`](../../scripts/check_version_table.py) (run
-by `scripts/local_gate.sh`) verifies that this table exists, states the claim
+[`scripts/check_version_table.py`](../../scripts/check_version_table.py) and
+[`scripts/check_tilescale_pins.py`](../../scripts/check_tilescale_pins.py) (both
+run by `scripts/local_gate.sh`) verify that this table exists, states the claim
 boundary, gives every `mismatch` row a non-empty consequence, agrees with the
 cited repository sources (`PrimitiveSources.md`, `LitmusTable.md`,
 `TileLangSubset.md`, `GpuExchangeProtocol.md`, `scripts/gpurun/env.py`,
 `lean-toolchain`, `lake-manifest.json`, `scripts/setup-comparator.sh`, and
-`experiments/interp_gpu/reports/*.md`), and is linked from
-[PrimitiveSources §10 item 5](PrimitiveSources.md#10-still-open).
+`experiments/interp_gpu/reports/*.md`), links cleanly from
+[PrimitiveSources §10 item 5](PrimitiveSources.md#10-still-open), records the
+two-pin TileScale declared limit (`#2602`), and rejects any third
+`tile-ai/tilescale` pin across the repository.

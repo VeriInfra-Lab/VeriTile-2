@@ -1,3 +1,4 @@
+import Mathlib.Tactic.Eqns
 import VeriTile.TileLang.Exec.Library
 import VeriTile.TileLang.DSL.Loops
 
@@ -16,7 +17,7 @@ structure Context where
   /-- Region labels in the caller's memory. The default is Allocation.addr's convention. -/
   storage : Name → String := fun n => n.toString
 
-/-- A concrete tensor declaration in the same six dtypes as the scalar evaluator. -/
+/-- A concrete tensor declaration including uint32 word storage for the Scale cursor. -/
 def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
   let ns ← match shape with
     | .list xs | .tuple xs => xs.mapM fun
@@ -24,6 +25,7 @@ def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
         | _ => throw "shape needs specialization"
     | _ => throw "expected a tensor shape"
   let (dtype, int64) ← match ty with
+    | .ident `T.uint32 | .string "uint32" => pure (TileDType.nat, false)
     | .ident `T.int32 => pure (TileDType.int, false)
     | .ident `T.int64 => pure (.int, true)
     | .ident `T.bool => pure (.bool, false)
@@ -33,21 +35,24 @@ def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
     | _ => throw "unsupported tensor dtype"
   return ⟨base, Expr.denseAxes ns, dtype, int64⟩
 
-/-- The CTA model uses the thread-zero view for a local allocation. -/
-def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) : Except String Expr.Frame := do
+/-- CTA execution defaults to thread zero. Thread execution passes the CTA-linear index. -/
+def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none) : Except String Expr.Frame := do
   let (shape, dtype) ← match a.form with
     | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
+    | .var (.string "int32") none | .var (.ident `T.int32) none =>
+      if tid.isSome then pure (.list [.integer 1], .ident `T.int32)
+      else throw "expected a shaped element allocation"
     | _ => throw "expected a shaped element allocation"
-  let r ← region { a.addr cta 0 0 with region := ⟨storage a.name⟩ } shape dtype
+  let r ← region { a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ } shape dtype
   return { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
 
 /-- Shared with the segment bridge. Failure to build is distinct from a failed precondition. -/
-noncomputable def contractFor (ctx : Context) (f : Expr.Frame) (s : Statement) :
-    Except String Ops.Contract := do
+noncomputable def contractFor (ctx : Context) (f : Expr.Frame) (s : Statement)
+    (agent : Agent := .cta ctx.cta) : Except String Ops.Contract := do
   let call ← s.tileOpAt ctx.mode
   let some build := Ops.libraryAt ctx.mode ctx.support ctx.rounding call.contract
     | throw s!"no local contract for {call.contract}"
-  build (.cta ctx.cta) f.names call
+  build agent f.names call
 
 /-- Static launch and loop dimensions share the parameter checker's int32
 intermediate and divisor checks. -/
@@ -139,26 +144,102 @@ def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
     checkCounter i bound start k out
     return out) f
 
+/-- Specializing the source determines how to read allocation shapes, tile
+operands and loop bounds. Both clients traverse the same statement tree,
+including branch selection and propagation of the first error. -/
+structure Runtime (F : Type) where
+  frame : F → Expr.Frame
+  branchError : String := "expected a boolean condition"
+  leaf : F → Statement → Except String F
+  loop : F → Statement → (F → Except String F) → Except String F
+  counter : F → Value → List Statement → (F → Except String F) → Except String F
+
 mutual
-noncomputable def execStmt (ctx : Context) (f : Expr.Frame) : Statement → Except String Expr.Frame
+noncomputable def Runtime.runStmt {F : Type} (r : Runtime F) (f : F) : Statement → Except String F
+  | s@(.loop _ _ _ code) => r.loop f s (r.runStmts · code)
+  | .branch cond yes no => do
+    let .boolean b ← Expr.eval (r.frame f) cond | throw r.branchError
+    if b then r.runStmts f yes else r.runStmts f no
+  | .whileLoop cond code => r.counter f cond code (r.runStmts · code)
+  | s => r.leaf f s
+
+noncomputable def Runtime.runStmts {F : Type} (r : Runtime F) (f : F) : List Statement → Except String F
+  | [] => .ok f
+  | s :: ss => do r.runStmts (← r.runStmt f s) ss
+end
+
+/-- A failed signed operator leaves no successor frame. The caller supplies
+the diagnostic so factory-specific errors survive specialization. -/
+noncomputable def applyContract (f : Expr.Frame) (k : Ops.Contract) (failure : String) :
+    Except String Expr.Frame := do
+  let some m := k.run f.memory | throw failure
+  return { f with memory := m }
+
+private noncomputable def localLeaf (ctx : Context) (f : Expr.Frame) :
+    Statement → Except String Expr.Frame
   | s@(.assign (.variable n) (.call _ _)) =>
     match ctx.allocs.find? (·.name == n) with
     | some a => allocate ctx.storage ctx.cta f a
     | none => Expr.step f s
   | s@(.invoke ..) => do
     let k ← contractFor ctx f s
-    let some m := k.run f.memory | throw "tile contract precondition failed"
-    return { f with memory := m }
-  | s@(.loop _ _ _ code) => do runLoop (execStmts ctx · code) f (← s.loopForm)
-  | .branch cond yes no => do
-    let .boolean b ← Expr.eval f cond | throw "expected a boolean condition"
-    if b then execStmts ctx f yes else execStmts ctx f no
-  | .whileLoop cond code => runCounter (execStmts ctx · code) f cond code
+    applyContract f k "tile contract precondition failed"
   | s => Expr.step f s
 
-noncomputable def execStmts (ctx : Context) (f : Expr.Frame) : List Statement → Except String Expr.Frame
-  | [] => .ok f
-  | s :: ss => do execStmts ctx (← execStmt ctx f s) ss
-end
+noncomputable def localRuntime (ctx : Context) : Runtime Expr.Frame where
+  frame := id
+  leaf := localLeaf ctx
+  loop f s body := do runLoop body f (← s.loopForm)
+  counter f cond code body := runCounter body f cond code
+
+noncomputable def execStmt (ctx : Context) := (localRuntime ctx).runStmt
+noncomputable def execStmts (ctx : Context) := (localRuntime ctx).runStmts
+
+theorem execStmts_nil (ctx : Context) (f : Expr.Frame) : execStmts ctx f [] = .ok f := by
+  unfold execStmts
+  rw [Runtime.runStmts]
+
+theorem execStmts_cons (ctx : Context) (f : Expr.Frame) (s : Statement) (ss : List Statement) :
+    execStmts ctx f (s :: ss) = (do execStmts ctx (← execStmt ctx f s) ss) := by
+  unfold execStmts execStmt
+  rw [Runtime.runStmts]
+
+attribute [eqns execStmts_nil execStmts_cons] execStmts
+
+theorem execStmt_invoke (ctx : Context) (f : Expr.Frame) (n : Name) (args : List Argument) :
+    execStmt ctx f (.invoke n args) = (do
+      let k ← contractFor ctx f (.invoke n args)
+      let some m := k.run f.memory | throw "tile contract precondition failed"
+      return { f with memory := m }) := by
+  unfold execStmt
+  rw [Runtime.runStmt] <;> try (intros; contradiction)
+  rfl
+
+theorem execStmt_assign (ctx : Context) (f : Expr.Frame) (dst : Place) (v : Value) :
+    execStmt ctx f (.assign dst v) =
+      (match dst, v with
+       | .variable n, .call .. =>
+         match ctx.allocs.find? (·.name == n) with
+         | some a => allocate ctx.storage ctx.cta f a
+         | none => Expr.step f (.assign dst v)
+       | _, _ => Expr.step f (.assign dst v)) := by
+  unfold execStmt
+  rw [Runtime.runStmt] <;> try (intros; contradiction)
+  cases dst <;> cases v <;> rfl
+
+theorem execStmt_update (ctx : Context) (f : Expr.Frame) (dst op v) :
+    execStmt ctx f (.update dst op v) = Expr.step f (.update dst op v) := by
+  unfold execStmt
+  rw [Runtime.runStmt] <;> try (intros; contradiction)
+  rfl
+
+theorem execStmt_loopForm (ctx : Context) (f : Expr.Frame) (ns n args code) :
+    execStmt ctx f (.loop ns n args code) =
+      (do runLoop (execStmts ctx · code) f (← (Statement.loop ns n args code).loopForm)) := by
+  unfold execStmt
+  rw [Runtime.runStmt]
+  rfl
+
+attribute [eqns execStmt_invoke execStmt_assign execStmt_update execStmt_loopForm] execStmt
 
 end VeriTile.TileLang.Exec

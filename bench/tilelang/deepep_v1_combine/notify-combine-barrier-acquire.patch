@@ -1,0 +1,16 @@
+# Source: tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084 examples/distributed/deepseek_deepep/intranode/combine.py:36-42
+# Licence: MIT
+# Changes: patched against the pinned source; add explicit system-scope acquire after T.barrier_blocks exit at DC:39
+--- a/intranode/combine.py
++++ b/intranode/combine.py
+@@ -37,6 +37,10 @@
+                 T.clear(channel_head_idx)
+                 T.clear(channel_tail_idx)
+                 T.barrier_blocks(barrier_signal)
++                barrier_acq = T.alloc_var("int32")
++                if tx < num_ranks:
++                    T.ld(barrier_signal[tx], barrier_acq, sem="acquire", scope="sys")
++                T.sync_threads()
+             else:  # calculate send_head
+                 channel_id = bx - 1
+                 rank_id = tx // 32

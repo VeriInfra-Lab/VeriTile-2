@@ -113,6 +113,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest discover -s scripts -p test_check_moe_coop_launch.py")
 commands+=("python3 scripts/check_version_table.py")
 commands+=("python3 -B -m unittest discover -s scripts -p test_check_version_table.py")
+commands+=("python3 scripts/check_tilescale_pins.py")
+commands+=("python3 -B -m unittest discover -s scripts -p test_check_tilescale_pins.py")
 commands+=("python3 scripts/check_ptx_qualifier_vocab.py")
 commands+=("python3 -B -m unittest discover -s scripts -p test_check_ptx_qualifier_vocab.py")
 commands+=("python3 -B scripts/check_frontend_references.py --self-test")
@@ -185,6 +187,7 @@ python_suites+=("python3 -B bench/tilelang/examples/elementwise/check_correspond
 python_suites+=("python3 -B bench/tilelang/examples/reduce/check_correspondence.py")
 python_suites+=("python3 -B bench/tilelang/examples/softmax/check_correspondence.py")
 python_suites+=("python3 -B bench/tilelang/examples/check_paired_sources.py")
+python_suites+=("python3 -B bench/equiv/check_fusion_sources.py")
 python_suites+=("python3 -B bench/tilelang/examples/test_paired_gpu.py")
 python_suites+=("python3 -B bench/tilelang/overlap/gemm_reducescatter/check_sources.py --sources bench/tilelang/overlap/gemm_reducescatter --self-test")
 python_suites+=("python3 -B bench/tilelang/examples/families/test_sources.py")
@@ -484,6 +487,7 @@ else
              "lake build tests.lean.TileLangTileOps"
              "lake build tests.lean.TileLangExec"
              "lake build tests.lean.TileLangExecFootprint"
+             "lake build tests.lean.TileScaleArgs"
              "lake build tests.lean.TileLangSync"
              "lake build tests.lean.TileLangMacro"
              "lake build tests.lean.TileLangErase"
@@ -846,6 +850,7 @@ else
            "lake env lean tests/lean/TileLangTileOps.lean"
            "lake env lean tests/lean/TileLangExec.lean"
            "lake env lean tests/lean/TileLangExecFootprint.lean"
+           "lake env lean tests/lean/TileScaleArgs.lean"
            "lake env lean tests/lean/TileLangSync.lean"
            "lake env lean tests/lean/TileLangMacro.lean"
            "lake env lean tests/lean/TileLangLower.lean"

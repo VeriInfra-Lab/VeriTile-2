@@ -1,3 +1,4 @@
+import VeriTile.TileLang.Exec.Stmt
 import bench.tilelang.fusedmoe.Contract
 import bench.tilelang.fusedmoe.Kernels
 import VeriTile.TileLang.DSL.RegionName
@@ -14,8 +15,9 @@ import Mathlib.Tactic
 
 /-! # AST-Driven TileLang Executor for Fused MoE (`#192`)
 
-This module defines a deterministic, compositional AST executor (`execProgramCta`,
-`execProgramGrid`, `execProgramGridSwizzled`) that directly interprets quoted
+This module specializes the shared statement traversal and operator execution
+for a factory with dynamic dimensions. The resulting AST executor (`execProgramCta`,
+`execProgramGrid`, `execProgramGridSwizzled`) directly interprets quoted
 `VeriTile.TileLang.Program` ASTs from `Kernels.lean` (and any mutated negative-control
 `Program`) using the repository's signed A5 operator contracts, A3.4-f expression semantics,
 and `#1551` `T.use_swizzle` block rasterization:
@@ -646,17 +648,17 @@ def execInvoke (R : RoundingModel) (cta : Cta) (ef : ExecFrame)
     match posArgs args with
     | [.ident buf] =>
       let reg ← lookupBuf ef.frame buf
-      match (clearContract (.cta cta) reg).run ef.frame.memory with
-      | some mem' => return { ef with frame := { ef.frame with memory := mem' } }
-      | none => throw s!"T.clear contract rejected for {buf}"
+      let frame ← Exec.applyContract ef.frame (clearContract (.cta cta) reg)
+        s!"T.clear contract rejected for {buf}"
+      return { ef with frame }
     | _ => throw "invalid T.clear arguments"
   | `T.copy =>
     match posArgs args with
     | [srcVal, dstVal] =>
       let (srcReg, dstReg) ← resolveCopyRegions ef.frame srcVal dstVal
-      match (copyContract R (.cta cta) srcReg dstReg).run ef.frame.memory with
-      | some mem' => return { ef with frame := { ef.frame with memory := mem' } }
-      | none => throw "T.copy contract rejected"
+      let frame ← Exec.applyContract ef.frame (copyContract R (.cta cta) srcReg dstReg)
+        "T.copy contract rejected"
+      return { ef with frame }
     | _ => throw "invalid T.copy arguments"
   | `T.gemm =>
     match posArgs args with
@@ -670,10 +672,10 @@ def execInvoke (R : RoundingModel) (cta : Cta) (ef : ExecFrame)
       let transA ← boolKwArg args `transpose_A false
       let transB ← boolKwArg args `transpose_B false
       let clearAcc ← boolKwArg args `clear_accum false
-      match (gemmContract supportConservative (.cta cta) regA regB regC
-          allocA allocB allocC transA transB clearAcc).run ef.frame.memory with
-      | some mem' => return { ef with frame := { ef.frame with memory := mem' } }
-      | none => throw "T.gemm contract rejected"
+      let frame ← Exec.applyContract ef.frame (gemmContract supportConservative (.cta cta) regA regB regC
+          allocA allocB allocC transA transB clearAcc)
+        "T.gemm contract rejected"
+      return { ef with frame }
     | _ => throw "invalid T.gemm arguments"
   | _ => throw s!"unsupported intrinsic {callee}"
 
@@ -723,48 +725,115 @@ def execParallel2D (v0 v1 : Name) (stepBody : ExecFrame → Except String ExecFr
     execParallel2D v0 v1 stepBody rest efRestored
   | _ :: _, _ => .error "malformed 2D parallel index"
 
-mutual
-/-- Execute a single TileLang AST `Statement` inside CTA `cta`. -/
-def execStmt (R : RoundingModel) (cta : Cta) (dimEnv : List (Name × Nat))
+/-- Dynamic dimensions and swizzling belong to this factory adapter. The
+statement list and branch interpreter are shared with Program.execCta. -/
+def factoryLeaf (R : RoundingModel) (cta : Cta) (dimEnv : List (Name × Nat))
     (ef : ExecFrame) : Statement → Except String ExecFrame
   | .assign (.variable name) (.call `T.alloc_fragment args) =>
     execAlloc cta dimEnv ef name false args
   | .assign (.variable name) (.call `T.alloc_shared args) =>
     execAlloc cta dimEnv ef name true args
-  | .invoke callee args =>
-    execInvoke R cta ef callee args
-  | .loop [kVar] `T.Pipelined args body => do
-    let ps := posArgs args
-    let some tripVal := ps[0]? | throw "missing T.Pipelined trip count"
-    let n ← evalNatVal dimEnv tripVal
-    if let some nsVal := findKwArg args `num_stages then
-      let _ ← evalNatVal dimEnv nsVal
-    execLoopRange kVar (execStmts R cta dimEnv · body) n 0 ef
-  | .loop [v0, v1] `T.Parallel args body => do
-    match posArgs args with
-    | [e0, e1] =>
-      let n0 ← evalNatVal dimEnv e0
-      let n1 ← evalNatVal dimEnv e1
-      execParallel2D v0 v1 (execStmts R cta dimEnv · body) (indices [n0, n1]) ef
-    | _ => throw "invalid T.Parallel bounds"
-  | .branch cond yes no => do
-    match ← Expr.eval ef.frame cond with
-    | .boolean true => execStmts R cta dimEnv ef yes
-    | .boolean false => execStmts R cta dimEnv ef no
-    | _ => throw "branch condition must be boolean"
+  | .invoke callee args => execInvoke R cta ef callee args
   | s@(.assign _ _) | s@(.update _ _ _) => do
     let f' ← Expr.step ef.frame s
     return { ef with frame := f' }
   | _ => .error "unsupported statement in FusedMoE AST executor"
 
-/-- Execute a list of TileLang AST `Statement`s sequentially. -/
-def execStmts (R : RoundingModel) (cta : Cta) (dimEnv : List (Name × Nat))
-    (ef : ExecFrame) : List Statement → Except String ExecFrame
-  | [] => .ok ef
-  | s :: ss => do
-    let ef' ← execStmt R cta dimEnv ef s
-    execStmts R cta dimEnv ef' ss
-end
+def factoryLoop (dimEnv : List (Name × Nat)) (ef : ExecFrame) :
+    Statement → (ExecFrame → Except String ExecFrame) → Except String ExecFrame
+  | .loop [kVar] `T.Pipelined args _, body => do
+    let ps := posArgs args
+    let some tripVal := ps[0]? | throw "missing T.Pipelined trip count"
+    let n ← evalNatVal dimEnv tripVal
+    if let some nsVal := findKwArg args `num_stages then
+      let _ ← evalNatVal dimEnv nsVal
+    execLoopRange kVar body n 0 ef
+  | .loop [v0, v1] `T.Parallel args _, body => do
+    match posArgs args with
+    | [e0, e1] =>
+      let n0 ← evalNatVal dimEnv e0
+      let n1 ← evalNatVal dimEnv e1
+      execParallel2D v0 v1 body (indices [n0, n1]) ef
+    | _ => throw "invalid T.Parallel bounds"
+  | _, _ => .error "unsupported statement in FusedMoE AST executor"
+
+private def factoryRuntime (R : RoundingModel) (cta : Cta) (dimEnv : List (Name × Nat)) :
+    VeriTile.TileLang.Exec.Runtime ExecFrame where
+  frame := ExecFrame.frame
+  branchError := "branch condition must be boolean"
+  leaf := factoryLeaf R cta dimEnv
+  loop := factoryLoop dimEnv
+  counter _ _ _ _ := .error "unsupported statement in FusedMoE AST executor"
+
+def execStmt (R : RoundingModel) (cta : Cta) (dimEnv : List (Name × Nat)) :=
+  (factoryRuntime R cta dimEnv).runStmt
+
+def execStmts (R : RoundingModel) (cta : Cta) (dimEnv : List (Name × Nat)) :=
+  (factoryRuntime R cta dimEnv).runStmts
+
+theorem execStmts_nil (R : RoundingModel) (cta : Cta) (dims : List (Name × Nat)) (f : ExecFrame) :
+    execStmts R cta dims f [] = .ok f := by
+  unfold execStmts
+  rw [VeriTile.TileLang.Exec.Runtime.runStmts]
+
+theorem execStmts_cons (R : RoundingModel) (cta : Cta) (dims : List (Name × Nat)) (f : ExecFrame)
+    (s : Statement) (ss : List Statement) :
+    execStmts R cta dims f (s :: ss) =
+      (do execStmts R cta dims (← execStmt R cta dims f s) ss) := by
+  unfold execStmts execStmt
+  rw [VeriTile.TileLang.Exec.Runtime.runStmts]
+
+attribute [eqns execStmts_nil execStmts_cons] execStmts
+
+theorem execStmts_append (R : RoundingModel) (cta : Cta) (dims : List (Name × Nat))
+    (f : ExecFrame) (xs ys : List Statement) :
+    execStmts R cta dims f (xs ++ ys) =
+      (execStmts R cta dims f xs >>= fun g => execStmts R cta dims g ys) := by
+  induction xs generalizing f with
+  | nil => simp [execStmts_nil, bind, Except.bind]
+  | cons a as ih =>
+    simp only [List.cons_append, execStmts_cons, bind, Except.bind]
+    cases execStmt R cta dims f a <;> simp [ih, bind, Except.bind]
+
+theorem execStmt_loop (R : RoundingModel) (cta : Cta) (dims : List (Name × Nat)) (f : ExecFrame)
+    (ns n args code) :
+    execStmt R cta dims f (.loop ns n args code) =
+      factoryLoop dims f (.loop ns n args code) (execStmts R cta dims · code) := by
+  unfold execStmt
+  rw [VeriTile.TileLang.Exec.Runtime.runStmt]
+  rfl
+
+theorem execStmt_branch (R : RoundingModel) (cta : Cta) (dims : List (Name × Nat)) (f : ExecFrame)
+    (cond yes no) :
+    execStmt R cta dims f (.branch cond yes no) = (do
+      let .boolean b ← Expr.eval f.frame cond | throw "branch condition must be boolean"
+      if b then execStmts R cta dims f yes else execStmts R cta dims f no) := by
+  unfold execStmt
+  rw [VeriTile.TileLang.Exec.Runtime.runStmt]
+  rfl
+
+theorem execStmt_assign (R : RoundingModel) (cta : Cta) (dims : List (Name × Nat)) (f : ExecFrame)
+    (dst v) :
+    execStmt R cta dims f (.assign dst v) = factoryLeaf R cta dims f (.assign dst v) := by
+  unfold execStmt
+  rw [VeriTile.TileLang.Exec.Runtime.runStmt] <;> try (intros; contradiction)
+  rfl
+
+theorem execStmt_update (R : RoundingModel) (cta : Cta) (dims : List (Name × Nat)) (f : ExecFrame)
+    (dst op v) :
+    execStmt R cta dims f (.update dst op v) = factoryLeaf R cta dims f (.update dst op v) := by
+  unfold execStmt
+  rw [VeriTile.TileLang.Exec.Runtime.runStmt] <;> try (intros; contradiction)
+  rfl
+
+theorem execStmt_invoke (R : RoundingModel) (cta : Cta) (dims : List (Name × Nat)) (f : ExecFrame)
+    (name args) :
+    execStmt R cta dims f (.invoke name args) = factoryLeaf R cta dims f (.invoke name args) := by
+  unfold execStmt
+  rw [VeriTile.TileLang.Exec.Runtime.runStmt] <;> try (intros; contradiction)
+  rfl
+
+attribute [eqns execStmt_loop execStmt_branch execStmt_assign execStmt_update execStmt_invoke] execStmt
 
 /-- Build global tensor `Region` bindings directly from the bound `prim_func` parameter list. -/
 def buildGlobalParams (dimEnv : List (Name × Nat)) :

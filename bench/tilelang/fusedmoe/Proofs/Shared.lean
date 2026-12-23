@@ -77,7 +77,7 @@ theorem execInvoke_clear_ok (R : RoundingModel) (cta : Cta) (ef : ExecFrame)
     (hrun : (clearContract (.cta cta) reg).run ef.frame.memory = some σ') :
     execInvoke R cta ef `T.clear [.pos (.ident buf)] =
       .ok { ef with frame := { ef.frame with memory := σ' } } := by
-  simp [execInvoke, posArgs, hlk, hrun, bind, Except.bind, pure, Except.pure]
+  simp [execInvoke, Exec.applyContract, posArgs, hlk, hrun, bind, Except.bind, pure, Except.pure]
 
 theorem execInvoke_copy_origin2d_load (R : RoundingModel) (cta : Cta) (ef : ExecFrame)
     (srcName dstName : Name) (e0 e1 : Value) (r0 c0 : Nat)
@@ -95,7 +95,7 @@ theorem execInvoke_copy_origin2d_load (R : RoundingModel) (cta : Cta) (ef : Exec
     execInvoke R cta ef `T.copy
       [.pos (.index srcName [.atIndex e0, .atIndex e1]), .pos (.ident dstName)] =
       .ok { ef with frame := { ef.frame with memory := σ' } } := by
-  simp [execInvoke, posArgs, resolveCopyRegions, allPointIndices, resolveOriginRegion,
+  simp [execInvoke, Exec.applyContract, posArgs, resolveCopyRegions, allPointIndices, resolveOriginRegion,
     evalNonnegInt, scalarToInt, hlkS, hlkD, hSAx, hDAx, Region.extents, denseAxes,
     he0, he1, hrun, bind, Except.bind, pure, Except.pure]
 
@@ -115,7 +115,7 @@ theorem execInvoke_copy_origin2d_store (R : RoundingModel) (cta : Cta) (ef : Exe
     execInvoke R cta ef `T.copy
       [.pos (.ident srcName), .pos (.index dstName [.atIndex e0, .atIndex e1])] =
       .ok { ef with frame := { ef.frame with memory := σ' } } := by
-  simp [execInvoke, posArgs, resolveCopyRegions, allPointIndices, resolveOriginRegion,
+  simp [execInvoke, Exec.applyContract, posArgs, resolveCopyRegions, allPointIndices, resolveOriginRegion,
     evalNonnegInt, scalarToInt, hlkS, hlkD, hSAx, hDAx, Region.extents, denseAxes,
     he0, he1, hrun, bind, Except.bind, pure, Except.pure]
 
@@ -134,7 +134,7 @@ theorem execInvoke_gemm_transB_ok (R : RoundingModel) (cta : Cta) (ef : ExecFram
       [.pos (.ident aName), .pos (.ident bName), .pos (.ident cName),
        .keyword `transpose_B (.boolean true)] =
       .ok { ef with frame := { ef.frame with memory := σ' } } := by
-  simp [execInvoke, posArgs, findKwArg, boolKwArg, hlkA, hlkB, hlkC, hshA, hshB, hshC, hrun,
+  simp [execInvoke, Exec.applyContract, posArgs, findKwArg, boolKwArg, hlkA, hlkB, hlkC, hshA, hshB, hshC, hrun,
     bind, Except.bind, pure, Except.pure]
 
 open private binary intOf signed int32 from VeriTile.TileLang.DSL.Expr in
@@ -356,7 +356,8 @@ theorem execStmts_siluMul_iter (cta : Cta) (dimEnv : List (Name × Nat))
     simp only [hfl1]
     rfl
   refine ⟨{ ef with frame := { f1 with memory := m2 } }, ?_, rfl, rfl, rfl, rfl, rfl⟩
-  simp only [execStmts, execStmt, siluMulBody, bind, Except.bind, pure, Except.pure, hstep1, f1, hstep2]
+  simp only [execStmts_nil, execStmts_cons, execStmt_assign, factoryLeaf, siluMulBody,
+    bind, Except.bind, pure, Except.pure, hstep1, f1, hstep2]
 
 /-- Whole 2D `execParallel2D` induction for `siluMulBody` over any `Nodup` list of in-bounds
 `(i, j)` pairs: transforms every `(i, j) ∈ pairs` to `u i j * siluExp2 (g i j)` and leaves all
@@ -925,7 +926,7 @@ theorem sharedStage1_cta_correct
           execStmts .triv cta dimEnv ⟨mkFrame mem, allocShapes⟩ (sharedStage1KBody bt bdh bde) =
           .ok ⟨mkFrame m5, allocShapes⟩ := by
         unfold sharedStage1KBody
-        simp only [execStmts, execStmt, bind, Except.bind]
+        simp only [execStmts_nil, execStmts_cons, execStmt_invoke, factoryLeaf, bind, Except.bind]
         rw [execInvoke_copy_origin2d_load .triv cta _ `input `input_shared _ _ (b.bx * bt) (k0 * bdh)
               rGIn rInSh bt bdh (gridT * bt) (gridH * bdh) m1 rfl rfl rfl rfl (hevalMulBx mem) (hevalMulK mem)
               (by simpa [rGIn, rSrcIn, addr] using hm1)]
@@ -1077,7 +1078,8 @@ theorem sharedStage1_cta_correct
           decide_true, Bool.and_self, ↓reduceIte, beq_self_eq_true,
           bind, Except.bind, pure, Except.pure, List.cons_append, List.nil_append,
           List.map]
-        simp only [execStmts, execStmt, bind, Except.bind]
+        simp only [execStmts_nil, execStmts_cons, execStmt_assign, execStmt_invoke, execStmt_loop,
+          factoryLeaf, factoryLoop, bind, Except.bind]
         rw [execAlloc_2d _ _ _ `input_shared false bt bdh d.toValue d.toTileDType false hdtVal]; dsimp only
         rw [execAlloc_2d _ _ _ `W_gate_shared true bde bdh d.toValue d.toTileDType false hdtVal]; dsimp only
         rw [execAlloc_2d _ _ _ `W_up_shared true bde bdh d.toValue d.toTileDType false hdtVal]; dsimp only
@@ -1398,7 +1400,7 @@ theorem sharedStage2_cta_correct
           execStmts .triv cta dimEnv ⟨mkFrame mem, allocShapes⟩ (sharedStage2KBody bt bdh bde) =
           .ok ⟨mkFrame m3, allocShapes⟩ := by
         unfold sharedStage2KBody
-        simp only [execStmts, execStmt, bind, Except.bind]
+        simp only [execStmts_nil, execStmts_cons, execStmt_invoke, factoryLeaf, bind, Except.bind]
         rw [execInvoke_copy_origin2d_load .triv cta _ `up_logits `up_logits_shared _ _ (b.bx * bt) (k0 * bde)
               rGUp rUpSh bt bde (gridT * bt) (gridE * bde) m1 rfl rfl rfl rfl (hevalMulBx mem) (hevalMulK mem)
               (by simpa [rGUp, rSrcUp, addr] using hm1)]
@@ -1501,7 +1503,8 @@ theorem sharedStage2_cta_correct
           decide_true, Bool.and_self, ↓reduceIte, beq_self_eq_true,
           bind, Except.bind, pure, Except.pure, List.cons_append, List.nil_append,
           List.map]
-        simp only [execStmts, execStmt, bind, Except.bind]
+        simp only [execStmts_nil, execStmts_cons, execStmt_assign, execStmt_invoke, execStmt_loop,
+          factoryLeaf, factoryLoop, bind, Except.bind]
         rw [execAlloc_2d _ _ _ `up_logits_shared false bt bde d.toValue d.toTileDType false hdtVal]; dsimp only
         rw [execAlloc_2d _ _ _ `W_down_shared true bdh bde d.toValue d.toTileDType false hdtVal]; dsimp only
         rw [execAlloc_2d _ _ _ `output_local false bt bdh (.ident `T.float32) .fp32 false hfp32Val]; dsimp only

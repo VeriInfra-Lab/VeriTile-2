@@ -94,7 +94,7 @@ private theorem db_iteration (R : RoundingModel) (m n bm bn : Nat) (d : LinearDT
   change (do
     let after ← Exec.execStmts ctx fi (dbLoopBody bm bn)
     pure {f with memory := after.memory}) = _
-  simp only [dbLoopBody, Exec.execStmts, cp, red, bind, Except.bind]
+  simp only [dbLoopBody, Exec.execStmts_nil, Exec.execStmts_cons, cp, red, bind, Except.bind]
   rfl
 
 private theorem db_loop (R : RoundingModel) (g n bm bn : Nat) (d : LinearDType)
@@ -200,7 +200,7 @@ theorem db_execCta (R : RoundingModel) (gm gn bm bn : Nat) (d : LinearDType) (bx
   change Exec.execStmt ctx (frame first)
     (.loop [`km] `T.Serial [.pos (.call `T.ceildiv [.pos (.integer (gm*bm)), .pos (.integer bm)])]
       (dbLoopBody bm bn)) = .ok (frame last) at hloop
-  simp only [dbTail, Exec.execStmts, hclear, hloop, hstore, bind, Except.bind]
+  simp only [dbTail, Exec.execStmts_nil, Exec.execStmts_cons, hclear, hloop, hstore, bind, Except.bind]
   rfl
 
 #axiomsClean db_execCta

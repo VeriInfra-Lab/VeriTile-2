@@ -207,7 +207,7 @@ theorem gemm_iteration (R : RoundingModel) (cfg : GemmTileConfig)
   change (do
     let after ← Exec.execStmts ctx fi _
     pure {f with memory := after.memory}) = _
-  simp only [Exec.execStmts, ca, cb, bind, Except.bind]
+  simp only [Exec.execStmts_nil, Exec.execStmts_cons, ca, cb, bind, Except.bind]
   rw [cg]
   rfl
 
@@ -248,7 +248,7 @@ theorem gemm_tail (ctx : Exec.Context) (cfg : GemmTileConfig) (f : Frame)
     have body := pipe_fold ctx {f with memory := first} var g b stages code cfg hb hs ht fresh one last loop
     have store := copy_ok ctx mode {f with memory := last} (.ident `C_local) dest
       cfg.accumC cfg.tileC out src dst (by rw [cta]; exact finish)
-    simp only [Exec.execStmts, clr, body, store, bind, Except.bind]
+    simp only [Exec.execStmts_nil, Exec.execStmts_cons, clr, body, store, bind, Except.bind]
 
 end
 end VeriTile.TileLang.Exec.Gemm
