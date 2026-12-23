@@ -16,11 +16,13 @@ NANO = ROOT / "experiments/interp_gpu/batches/v3-nanogpt-fusion-001/kernels_trit
 
 def triton(lean, key, signature):
     definition, = re.findall(rf"^def {key} .*?(?=^/--|^def |\Z)", lean, re.M | re.S)
-    entries = re.findall(r"with_triton_signature (.*?) in triton \{\n(.*?)^\s*\}",
-                         definition, re.M | re.S)
-    if not entries or any(sig != signature for sig, _ in entries):
-        raise ValueError(f"{key}: changed signature wrapper")
-    return [dedent(body) for _, body in entries]
+    expr = definition.split(": ComputeKernel :=", 1)[1]
+    quotation = re.compile(r"with_triton_signature " + re.escape(signature) +
+                           r" in triton \{\n(.*?)^\s*\}", re.M | re.S)
+    expected = "if addBias then Q else Q" if key.startswith("sourceFused") else "Q"
+    if " ".join(quotation.sub("Q", expr).split()) != expected:
+        raise ValueError(f"{key}: changed signature wrapper or constexpr branch")
+    return [dedent(body) for body in quotation.findall(expr)]
 
 
 def pair(lean, frontend):
@@ -118,5 +120,13 @@ if __name__ == "__main__":
     kernels = (PAIR / "Kernels.lean").read_text()
     count = sum(check(PAIR / f"kernels_{frontend}.py", pair(kernels, frontend))
                 for frontend in ("triton", "tilelang"))
-    count += check(NANO, nano((HERE / "nanogpt_fusion/Kernels.lean").read_text()))
+    fusion = (HERE / "nanogpt_fusion/Kernels.lean").read_text()
+    count += check(NANO, nano(fusion))
+    try:
+        nano(fusion.replace("if addBias then", "if !addBias then", 1))
+    except ValueError as exc:
+        if "constexpr branch" not in str(exc):
+            raise
+    else:
+        raise AssertionError("inverted bias condition accepted")
     print(f"{count} JIT entries match, including all seven nanoGPT specializations. All terminal mutations rejected.")
