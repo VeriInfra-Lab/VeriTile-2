@@ -1,0 +1,26 @@
+{
+  "compile_options": {
+    "enable_fp_fusion": false
+  },
+  "inputs": {
+    "x0": {
+      "expected_sha256": "2a4c932fcdb3a70ecccc848e09a58ce298897347f395c9c06fe9791727f6120f",
+      "match": true,
+      "sha256": "2a4c932fcdb3a70ecccc848e09a58ce298897347f395c9c06fe9791727f6120f"
+    }
+  },
+  "outputs": {
+    "out/y.tensor": "28b02f13bf3a1c6b36586001f7ab4f03288dfc4da1cda9a1e01363b15e651248"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 2.62
+}
