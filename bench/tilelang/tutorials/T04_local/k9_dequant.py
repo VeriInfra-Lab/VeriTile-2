@@ -1,18 +1,28 @@
 """Authored project kernel: TileLang single-GPU port of T04 K9 (`_dequant_kernel`, #2587 Part 3B).
 
-Mirrors `_dequant_kernel` in `bench/dist/tutorials/T04/04-deepseek-infer-all2all.py`
-lines 375-408 (2-D block-scaled dequantization `Out[m, n] = Input[m, n] * Scales[m, n // FP8_GSIZE]`).
-There is no upstream TileLang counterpart at pinned
-`tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc`.
+Mirrors `_dequant_kernel` in the repaired Tutorial 04 source
+`bench/dist/tutorials/T04/04-deepseek-infer-all2all-fixed.py` (lines 379-412; textually identical
+to `04-deepseek-infer-all2all.py` lines 375-408, shifted by +4 lines). There is no upstream
+TileLang counterpart at pinned `tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc`.
 
-Scope disclosure:
-- Because FP8 (`float8_e4m3fn`) is outside the six admitted TileLang DSL tensor dtypes
-  (`T.float32`, `T.float16`, `T.bfloat16`, `T.int32`, `T.int64`, `T.bool`) and outside
-  `scripts/interp/gen_inputs.py`, `Input` carries pre-unpacked FP32 values (`group.to(tl.float32)`),
-  `Scales` is FP32 (`[M, NUM_GROUPS]` with `NUM_GROUPS = N // FP8_GSIZE`), and `Out` is BF16
-  (`T.bfloat16`, matching `(group.to(tl.float32) * scale).to(tl.bfloat16)` at T04:401).
-- Exact real-number semantics (`ℝ`) with abstract store rounding (`RoundingModel`) only;
-  no claim is made about IEEE-754/BF16 rounding or FP8 bit-decoding here.
+Deviation and scope disclosure vs Tutorial 04:
+- **Divisibility / tail columns (`N % FP8_GSIZE != 0`):** This port matches Tutorial 04 **only
+  when `FP8_GSIZE` divides `N` (`N % FP8_GSIZE == 0`, `NUM_GROUPS == N // FP8_GSIZE`)**. When
+  `N % FP8_GSIZE != 0`, Tutorial 04 sets `NUM_GROUPS = N // FP8_GSIZE` (floor) and masks partial
+  tail-group scales to `0` (`val * 0`), whereas this port indexes `Scales[m, n // FP8_GSIZE]`
+  directly. The Lean theorems (`k9_dequant_cta`, `k9_dequant_grid`) explicitly restrict to
+  `numGroups * fp8Gsize = n` (hence `N % FP8_GSIZE = 0` and `numGroups = N / FP8_GSIZE`).
+- **Grid / tile / parameter structure:** Tutorial 04's `BM = 16` row tile, `UNROLL_FACTOR = 4`
+  `tl.static_range` loop, reshapes, and row mask `off_m < m` are replaced by one single-thread
+  CTA per `(m, n)` element on an exact `(M, N)` grid, and `NUM_GROUPS` is passed as a free kernel
+  parameter rather than computed as `N // FP8_GSIZE`.
+- **FP8 / exact-real boundary:** Because FP8 (`float8_e4m3fn`) is outside the six admitted
+  TileLang DSL tensor dtypes (`T.float32`, `T.float16`, `T.bfloat16`, `T.int32`, `T.int64`,
+  `T.bool`) and outside `scripts/interp/gen_inputs.py`, `Input` carries pre-unpacked FP32 values
+  (`group.to(tl.float32)`), `Scales` is FP32 (`[M, NUM_GROUPS]`), and `Out` is BF16 (`T.bfloat16`,
+  matching `(group.to(tl.float32) * scale).to(tl.bfloat16)` at `04-deepseek-infer-all2all-fixed.py:405`).
+  Exact real-number semantics (`ℝ`) with abstract store rounding (`RoundingModel`) only; no claim
+  is made about IEEE-754/BF16 rounding or FP8 bit-decoding here.
 
 Kernels:
 - `dequant_kernel`: 2-D kernel computing `Out[m, n] = Input[m, n] * Scales[m, n // FP8_GSIZE]`.

@@ -1,8 +1,16 @@
 """Authored project kernel: TileLang single-GPU port of T04 K5 (`ceil_div`, #2587 Part 3B).
 
-Mirrors `ceil_div(a, b) = (a + b - 1) // b` in `bench/dist/tutorials/T04/04-deepseek-infer-all2all.py`
-lines 78-79. There is no upstream TileLang counterpart at pinned
+Mirrors `ceil_div` in the repaired Tutorial 04 source
+`bench/dist/tutorials/T04/04-deepseek-infer-all2all-fixed.py` (line 78; textually identical to
+`04-deepseek-infer-all2all.py` line 78). There is no upstream TileLang counterpart at pinned
 `tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc`.
+
+Deviation disclosure vs Tutorial 04:
+- Tutorial `ceil_div` is an inlined scalar `@triton.jit` helper called on loop bounds
+  (`04-deepseek-infer-all2all-fixed.py:198,223`). This port is a standalone elementwise
+  `int32` kernel over 1-D arrays (`A`, `B` -> `Out`).
+- TileLang integer `//` is floor division while Triton integer `//` rounds toward zero.
+  They agree only on the proved domain (`a >= 0`, `b > 0`, `a + b < 2^31`).
 
 Kernels:
 - `ceil_div_kernel`: 1-D int32 elementwise kernel writing `Out[i] = (A[i] + B[i] - 1) // B[i]`.

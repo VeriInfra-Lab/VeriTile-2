@@ -1,14 +1,27 @@
 """Authored project kernel: TileLang single-GPU port of T04 K7 (`calc_gather_index._kernel`, #2587 Part 3B).
 
-Mirrors `calc_gather_index._kernel` in `bench/dist/tutorials/T04/04-deepseek-infer-all2all.py`
-lines 296-313. There is no upstream TileLang counterpart at pinned
-`tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc`.
+Mirrors `calc_gather_index._kernel` in the repaired Tutorial 04 source
+`bench/dist/tutorials/T04/04-deepseek-infer-all2all-fixed.py` (lines 299-316; textually identical
+to `04-deepseek-infer-all2all.py` lines 296-313, shifted by +3 lines). There is no upstream
+TileLang counterpart at pinned `tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc`.
+
+Deviation disclosure vs Tutorial 04:
+- Tutorial `calc_gather_index._kernel` runs `BLOCK_SIZE = 1024` lanes per program with mask
+  `offset < ntokens * topk` and `other=-1`, reads a 2-D `scatter_index`, and writes into a
+  host-zeroed `gather_index` (`torch.zeros`).
+- This port runs one single-thread CTA per offset (`offset in [0, TOTAL)`) with no lane mask
+  on a flattened 1-D `ScatterIndex`, allocates `T.empty` output (relying on the permutation
+  premise so every cell in `[0, ROW_END - ROW_START)` is written), binds `TOPK`, `ROW_START`,
+  and `ROW_END` as compile-time parameters, and encodes `s >= ROW_START and s < ROW_END` as
+  nested `if` statements (since `and` in `if` is TileScale-only in `VeriTile.TileLang`).
 
 Kernels:
 - `gather_index_kernel`: 1-D int32 kernel over `offset in [0, TOTAL)` reading `s = ScatterIndex[offset]`,
-  checking `s >= ROW_START and s < ROW_END`, and storing `GatherIndex[s - ROW_START] = offset // TOPK`.
+  checking `s >= ROW_START` and `s < ROW_END`, and storing `GatherIndex[s - ROW_START] = offset // TOPK`.
 - `gather_index_neg_drop_row_start` (negative control 1): drops `- ROW_START` from the destination index
-  (`GatherIndex[s] = offset // TOPK`), misplacing writes whenever `ROW_START > 0`.
+  (`GatherIndex[s] = offset // TOPK`), misplacing writes whenever `ROW_START > 0` (Lean negative theorem
+  runs on a widened buffer `ROW_END <= OUT_LEN`; in the kernel's own `OUT_LEN = ROW_END - ROW_START`
+  geometry it writes out of bounds).
 - `gather_index_neg_no_topk_div` (negative control 2, memory-safe GPU control): drops `// TOPK`
   (`GatherIndex[s - ROW_START] = offset`), writing flat `(token, k)` positions instead of token indices
   whenever `TOPK >= 2`.

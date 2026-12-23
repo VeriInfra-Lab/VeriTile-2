@@ -25,7 +25,7 @@ BATCH_ID = "tilelang-t04-k7-gather-index-001"
 ENTRY_PREFIX = f"experiments/interp_gpu/batches/{BATCH_ID}/runner.py"
 TILELANG_PIN = "35850c06875bcc84751417982bf7b4d662bafdbc"
 SOURCE_REL = "bench/tilelang/tutorials/T04_local/k7_gather_index.py"
-SOURCE_SHA256 = "7b6933e974661dbffbf855440835b2a4ea33ed5f136d39a47317cefa5dba4561"
+SOURCE_SHA256 = "dcaba612d3f972e6de0f5224e3a219d38d56d7ef5d0cef2c9c43c47e38806057"
 COMPILE_ERROR_TAG = "TileLangCompileError: TileLang compile/lowering failed"
 INT32_SENTINEL = "0x80000000"
 

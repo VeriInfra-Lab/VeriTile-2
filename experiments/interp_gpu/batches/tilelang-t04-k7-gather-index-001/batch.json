@@ -27,7 +27,7 @@
         "op": "gather_index_kernel",
         "control_kind": "positive",
         "source_path": "bench/tilelang/tutorials/T04_local/k7_gather_index.py",
-        "source_sha256": "7b6933e974661dbffbf855440835b2a4ea33ed5f136d39a47317cefa5dba4561",
+        "source_sha256": "dcaba612d3f972e6de0f5224e3a219d38d56d7ef5d0cef2c9c43c47e38806057",
         "compile_options": {
           "tl.enable_fast_math": false
         },
@@ -80,7 +80,7 @@
         "op": "gather_index_kernel",
         "control_kind": "positive",
         "source_path": "bench/tilelang/tutorials/T04_local/k7_gather_index.py",
-        "source_sha256": "7b6933e974661dbffbf855440835b2a4ea33ed5f136d39a47317cefa5dba4561",
+        "source_sha256": "dcaba612d3f972e6de0f5224e3a219d38d56d7ef5d0cef2c9c43c47e38806057",
         "compile_options": {
           "tl.enable_fast_math": false
         },
@@ -133,7 +133,7 @@
         "op": "gather_index_neg_no_topk_div",
         "control_kind": "negative",
         "source_path": "bench/tilelang/tutorials/T04_local/k7_gather_index.py",
-        "source_sha256": "7b6933e974661dbffbf855440835b2a4ea33ed5f136d39a47317cefa5dba4561",
+        "source_sha256": "dcaba612d3f972e6de0f5224e3a219d38d56d7ef5d0cef2c9c43c47e38806057",
         "compile_options": {
           "tl.enable_fast_math": false
         },

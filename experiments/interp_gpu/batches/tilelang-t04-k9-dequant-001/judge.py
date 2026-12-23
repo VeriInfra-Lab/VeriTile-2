@@ -95,6 +95,7 @@ def inspect_test(test: dict, spec: dict, raw: Path) -> dict:
         "classification": None,
         "vs_torch": None,
         "vs_negative_expected": None,
+        "vs_t04_fp8_model": None,
         "error_summary": None,
     }
 
@@ -170,6 +171,20 @@ def inspect_test(test: dict, spec: dict, raw: Path) -> dict:
         else:
             row["classification"] = "negative_output_mismatch"
         return row
+
+    if spec.get("t04_fp8_matched"):
+        expected_t04 = RUNNER.t04_fp8_matched_expected_tensors(test, spec)
+        vs_t04 = {
+            out_spec["name"]: compare(out_tensors[out_spec["name"]], expected_t04[out_spec["name"]], out_spec["sentinel"])
+            for out_spec in test["outputs"]
+        }
+        row["vs_t04_fp8_model"] = vs_t04
+        if any(cmp_row["footprint"] for cmp_row in vs_t04.values()):
+            row["classification"] = "footprint_mismatch"
+            return row
+        if not all(cmp_row["bit_identical"] for cmp_row in vs_t04.values()):
+            row["classification"] = "numerical_mismatch"
+            return row
 
     if all(cmp_row["passed"] for cmp_row in vs_torch.values()):
         row["classification"] = (

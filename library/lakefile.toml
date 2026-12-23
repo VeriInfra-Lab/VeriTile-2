@@ -1427,3 +1427,7 @@ globs = [
   "bench.tilelang.tutorials.T03.+",
   "bench.tilelang.tutorials.T04.+",
 ]
+
+[[lean_lib]]
+name = "TileLangT04Local"
+globs = ["bench.tilelang.tutorials.T04_local.+"]

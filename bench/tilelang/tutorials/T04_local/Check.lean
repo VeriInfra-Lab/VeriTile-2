@@ -1,4 +1,5 @@
 import bench.tilelang.tutorials.T04_local.Correct
+import bench.dist.tutorials.T04.Proofs.LocalHelpers
 
 /-! Closed zero-binder concrete witnesses and negative-control witnesses for T04 single-GPU
 TileLang local kernels K5, K7, and K9 (#2587 Part 3B).
@@ -28,7 +29,7 @@ namespace VeriTile.Bench.TileLang.Tutorials.T04Local.Tests
 open VeriTile.Dist VeriTile.TileLang VeriTile.Triton
 open VeriTile.Bench.TileLang.Tutorials.T04Local
 
-private def noGemm : Ops.GemmSupport := fun _ _ _ _ _ => false
+private def noGemm : Ops.GemmSupport := fun _ _ _ _ _ => Bool.false
 
 private def shapeOnly : Expr.Floats :=
   ⟨.triv, fun _ _ _ => 0, fun _ _ => Bool.false, fun x _ => x, fun x _ => x, id, id, id⟩
@@ -192,7 +193,7 @@ theorem witness_k7_gather_index_reversed :
   · exact hf (addr `Other 0) (fun j => ne_addr_reg 0 j.val (DSL.atomicName_toString_ne : (`Other).toString ≠ (`GatherIndex).toString))
 
 /-- Closed negative-control witness 1 for K7: `gather_index_neg_drop_row_start` at `offset = 5`
-(`s = 2 = rowStart`, `outLen = 5`) writes `GatherIndex[2] = 2` and leaves `GatherIndex[0] = 88 ≠ 2`. -/
+(`s = 2 = rowStart`, widened buffer `outLen = 5` vs `outLen = 3` in the positive/no-topk-div witnesses) writes `GatherIndex[2] = 2` and leaves `GatherIndex[0] = 88 ≠ 2`. -/
 theorem witness_k7_neg_drop_row_start :
     ∃ sBad, (k7GatherIndexNegDropRowStartBound 6 2 2 5 5).execCta .triv noGemm ⟨0, [5]⟩ k7State = .ok sBad ∧
       sBad.cell (addr `GatherIndex 2) = .of .int (2 : Int) ∧
@@ -291,10 +292,11 @@ theorem witness_k9_dequant_reversed :
   have hnd : rev.Nodup := by decide
   have hcov : ∀ rc : Fin 2 × Fin 4, rc ∈ rev := by
     intro ⟨r, c⟩; fin_cases r <;> fin_cases c <;> simp [rev]
-  have hdiv : ∀ col : Fin 4, col.val / 2 < 2 := fun c => by fin_cases c <;> decide
+  have hdivExact : 2 * 2 = 4 := by decide
   obtain ⟨sFinal, hr, ho, hf⟩ := k9_dequant_grid .triv 2 4 2 2
-    (by decide) (by decide) (by decide) (by decide) hdiv k9Inp k9Scales rev hnd hcov
+    (by decide) (by decide) (by decide) (by decide) hdivExact k9Inp k9Scales rev hnd hcov
     k9State (by decide) k9State_inp k9State_scales
+  have hdiv : ∀ col : Fin 4, col.val / 2 < 2 := fun c => by fin_cases c <;> decide
   have h00 : k9DequantSpec 2 hdiv k9Inp k9Scales 0 0 = 1 := by norm_num [k9DequantSpec, k9Inp, k9Scales]
   have h01 : k9DequantSpec 2 hdiv k9Inp k9Scales 0 1 = -2 := by norm_num [k9DequantSpec, k9Inp, k9Scales]
   have h02 : k9DequantSpec 2 hdiv k9Inp k9Scales 0 2 = 18 := by norm_num [k9DequantSpec, k9Inp, k9Scales]
@@ -404,5 +406,18 @@ info: Trust assumptions used by witness_k9_neg_no_scale:
   none
 -/
 #guard_msgs in #print_trust_assumptions witness_k9_neg_no_scale
+
+/-- `k7GatherIndexSpec` is definitionally identical to the Triton-distributed Tutorial 04
+specification `VeriTile.Bench.T04.Proofs.LocalHelpers.gatherIndexSpec`. -/
+theorem k7GatherIndexSpec_eq_tritonDist :
+    @k7GatherIndexSpec = @VeriTile.Bench.T04.Proofs.LocalHelpers.gatherIndexSpec := rfl
+
+#axiomsClean k7GatherIndexSpec_eq_tritonDist
+
+/--
+info: Trust assumptions used by k7GatherIndexSpec_eq_tritonDist:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k7GatherIndexSpec_eq_tritonDist
 
 end VeriTile.Bench.TileLang.Tutorials.T04Local.Tests

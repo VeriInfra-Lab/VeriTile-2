@@ -25,7 +25,7 @@ BATCH_ID = "tilelang-t04-k5-ceil-div-001"
 ENTRY_PREFIX = f"experiments/interp_gpu/batches/{BATCH_ID}/runner.py"
 TILELANG_PIN = "35850c06875bcc84751417982bf7b4d662bafdbc"
 SOURCE_REL = "bench/tilelang/tutorials/T04_local/k5_ceil_div.py"
-SOURCE_SHA256 = "9d4bd6978b2615506d2d3e3244f6cdc803c9639ac73a312977644baab57dcf3f"
+SOURCE_SHA256 = "a689145f460850405cf23bf1211d0e543a0d21024b15ab69eaabfab7209a08ca"
 COMPILE_ERROR_TAG = "TileLangCompileError: TileLang compile/lowering failed"
 INT32_SENTINEL = "0x80000000"
 

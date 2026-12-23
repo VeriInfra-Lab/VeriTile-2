@@ -127,6 +127,9 @@ def _make_fake_tilelang(compile_calls: list, invoke_calls: list, fail_compile_fo
 def _pos_ref_flat(test: dict, spec: dict) -> list[float]:
     p = spec["params"]
     m, n, ng, gsize = p["m"], p["n"], p["num_groups"], p["fp8_gsize"]
+    if spec.get("t04_fp8_matched"):
+        tc = RUNNER.t04_fp8_matched_expected_tensors(test, spec)["out"]
+        return list(interp_compare.decode(tc)[0])
     in_map = {
         inp["name"]: list(interp_compare.decode(gen_inputs.generate(inp["dtype"], inp["shape"], inp["gen"]))[0])
         for inp in test["inputs"]
@@ -253,7 +256,7 @@ class K9DequantBatchTest(unittest.TestCase):
             self.batch["requires"],
             {"sm": 90, "gpus": 1, "nodes": 1, "env": "tilelang", "free_memory_per_gpu_gib": 1},
         )
-        self.assertEqual(len(self.batch["tests"]), 4)
+        self.assertEqual(len(self.batch["tests"]), 5)
         self.assertEqual(sum(1 for t in self.batch["tests"] if t["launch"]["control_kind"] == "negative"), 2)
         proc = subprocess.run([sys.executable, "-B", str(HERE / "runner.py"), "--check"], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -340,11 +343,12 @@ class K9DequantBatchTest(unittest.TestCase):
             )
             report = JUDGE.judge(raw, SHA)
             self.assertTrue(report["all_passed"])
-            self.assertEqual(report["positive_passed"], 2)
+            self.assertEqual(report["positive_passed"], 3)
             self.assertEqual(report["negative_disagreed"], 2)
             by_id = {r["id"]: r["classification"] for r in report["rows"]}
             self.assertEqual(by_id["k9_dequant/dequant_kernel/normal"], "match_bit_identical")
             self.assertEqual(by_id["k9_dequant/dequant_kernel/multi_group"], "match_within_tolerance")
+            self.assertEqual(by_id["k9_dequant/dequant_kernel/t04_fp8_matched"], "match_bit_identical")
             self.assertEqual(by_id["k9_dequant/dequant_neg_wrong_group/normal"], "expected_negative_disagreement")
             self.assertEqual(by_id["k9_dequant/dequant_neg_no_scale/normal"], "expected_negative_disagreement")
             self.assertIn("`expected_negative_disagreement`", JUDGE.render_markdown(report))
@@ -400,6 +404,46 @@ class K9DequantBatchTest(unittest.TestCase):
             )
             self.assertEqual(proc_bad.returncode, 2)
 
+
+    def test_t04_fp8_matched_rule_10_6(self):
+        """Rule 10.6: t04_fp8_matched shares t04-fp8-001's exact input SHA-256 and offline BF16 model."""
+        t04_batch = json.loads((ROOT / "experiments/interp_gpu/batches/t04-fp8-001/batch.json").read_text(encoding="utf-8"))
+        t04_normal = next(t for t in t04_batch["tests"] if t["id"] == "t04_fp8/fixed/normal")
+        t04_tc = next(i for i in t04_normal["inputs"] if i["name"] == "token_codes")
+
+        k9_test = self.tests_by_id["k9_dequant/dequant_kernel/t04_fp8_matched"]
+        k9_spec = RUNNER.CASE_BY_ID["k9_dequant/dequant_kernel/t04_fp8_matched"]
+        k9_tc = next(i for i in k9_test["inputs"] if i["name"] == "token_codes")
+        self.assertEqual(k9_tc["sha256"], t04_tc["sha256"])
+        self.assertEqual(k9_tc["shape"], t04_tc["shape"])
+        self.assertEqual(k9_tc["gen"], t04_tc["gen"])
+
+        # Cross-check bit-for-bit against t04-fp8-001's offline judge model for rank 0
+        t04_judge = _load("test_t04_fp8_judge_ref", ROOT / "experiments/interp_gpu/batches/t04-fp8-001/judge.py")
+        tc_vals = list(interp_compare.decode(gen_inputs.generate(k9_tc["dtype"], k9_tc["shape"], k9_tc["gen"]))[0])
+        expected_bytes = bytearray()
+        for t in range(8):
+            row_base = t * 512
+            for grp in range(4):
+                scale = t04_judge.GROUP_SCALES[(0 + t + grp) % len(t04_judge.GROUP_SCALES)]
+                anchor_sign = -1.0 if (0 + t + grp) % 2 else 1.0
+                expected_bytes += t04_judge._bf16_bytes_exact(anchor_sign * t04_judge.FP8_MAX_VAL * scale)
+                for k in range(1, 128):
+                    col = grp * 128 + k
+                    elem_sign = -1.0 if (0 + t + col) % 2 else 1.0
+                    expected_bytes += t04_judge._bf16_bytes_exact(elem_sign * tc_vals[row_base + col] * scale)
+        k9_expected = RUNNER.t04_fp8_matched_expected_tensors(k9_test, k9_spec)["out"]
+        self.assertEqual(k9_expected.data, bytes(expected_bytes))
+
+        # Verify judge rejects a 1-byte drift from t04-fp8-001's offline model even if Torch ref also drifted
+        with TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad_t04"
+            _write_synthetic_bundle(bad, self.batch, overrides={"k9_dequant/dequant_kernel/t04_fp8_matched": "wrong_values"})
+            rep = JUDGE.judge(bad, SHA)
+            self.assertFalse(rep["all_passed"])
+            row = next(r for r in rep["rows"] if r["id"] == "k9_dequant/dequant_kernel/t04_fp8_matched")
+            self.assertEqual(row["classification"], "numerical_mismatch")
+            self.assertFalse(row["vs_t04_fp8_model"]["out"]["bit_identical"])
 
 if __name__ == "__main__":
     unittest.main()

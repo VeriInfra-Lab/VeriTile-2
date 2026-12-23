@@ -35,9 +35,9 @@ from scripts import transcribe_tilelang_roots as quotes
 KERNELS_LEAN = HERE / "Kernels.lean"
 
 SOURCE_PINS: dict[str, str] = {
-    "k5_ceil_div.py": "9d4bd6978b2615506d2d3e3244f6cdc803c9639ac73a312977644baab57dcf3f",
-    "k7_gather_index.py": "7b6933e974661dbffbf855440835b2a4ea33ed5f136d39a47317cefa5dba4561",
-    "k9_dequant.py": "5a4c0fa1c7e031b3be2b3e7c2f36df2c3de465dbf2fa20f16b65b286dc8f0c54",
+    "k5_ceil_div.py": "a689145f460850405cf23bf1211d0e543a0d21024b15ab69eaabfab7209a08ca",
+    "k7_gather_index.py": "dcaba612d3f972e6de0f5224e3a219d38d56d7ef5d0cef2c9c43c47e38806057",
+    "k9_dequant.py": "333d5475cdee4e962d2352dcb8ff7cd77b50441be148a8d3009d919502a0f1ad",
 }
 
 EXPECTED_KERNELS: tuple[tuple[str, str, str], ...] = (

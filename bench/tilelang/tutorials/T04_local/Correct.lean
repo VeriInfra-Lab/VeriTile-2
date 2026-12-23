@@ -14,12 +14,18 @@ K5 (`ceil_div_kernel`), K7 (`gather_index_kernel`), and K9 (`dequant_kernel`) (#
   whenever `b ∣ a`). No floating-point claim.
 - **K7 (`gather_index_kernel`)**: exact signed int32 CTA and arbitrary `Nodup` covering-schedule
   whole-grid correctness via `Program.execCta` (`VeriTile.TileLang.Exec.prepare` + `execStmts`),
-  matching the host sort specification `k7GatherIndexSpec` (equivalent to
-  `bench/dist/tutorials/T04/Proofs/LocalHelpers.lean`'s `gatherIndexSpec`), plus negative controls
-  `k7_gather_index_neg_drop_row_start_disagrees` and `k7_gather_index_neg_no_topk_div_disagrees`.
+  matching the host sort specification `k7GatherIndexSpec` (proved definitionally equal to
+  `bench/dist/tutorials/T04/Proofs/LocalHelpers.lean`'s `gatherIndexSpec` by
+  `Check.lean::k7GatherIndexSpec_eq_tritonDist`), plus negative controls
+  `k7_gather_index_neg_drop_row_start_disagrees` (on a widened output buffer `rowEnd ≤ outLen`; in
+  the kernel's own `outLen = rowEnd - rowStart` geometry that control writes out of bounds) and
+  `k7_gather_index_neg_no_topk_div_disagrees`.
   No floating-point claim.
 - **K9 (`dequant_kernel`)**: 2-D CTA and arbitrary `Nodup` covering-schedule whole-grid
-  correctness via `Program.evalFloatThread R` in exact reals (`ℝ`) with abstract store rounding
+  correctness restricted to `numGroups * fp8Gsize = n` (`N % FP8_GSIZE = 0`, matching Tutorial 04's
+  non-partial-tail regime; when `N % FP8_GSIZE != 0` the tutorial masks tail scales to `0` while
+  this port indexes `Scales[m, n // FP8_GSIZE]` directly) via `Program.evalFloatThread R` in exact
+  reals (`ℝ`) with abstract store rounding
   `Expr.storeCell R (.global 0) .bf16 .fp32`, plus negative controls
   `k9_dequant_neg_wrong_group_disagrees` and `k9_dequant_neg_no_scale_disagrees`.
   Exact reals / dtype-erased; no floating-point claim about IEEE-754/BF16 or FP8 bit-decoding. -/
@@ -610,8 +616,8 @@ private theorem runK7LikeExec (p : Program) (fname : Lean.Name) (body : List Sta
     unfold Exec.prepare
     rw [hacc, hp, hctx, halloc]
     simp only [Params.preludeOf, Exec.tensorsAt, hpre, Exec.region,
-      List.length, List.drop, List.all, List.filterMap, List.mapM, List.mapM.loop, List.reverse,
-      List.cons_append, hgridOK.1, hgridOK.2, Bool.and_true, ↓reduceIte,
+      List.length, List.all, List.filterMap, List.mapM, List.mapM.loop, List.reverse,
+      hgridOK.1, hgridOK.2, Bool.and_true, ↓reduceIte,
       Bind.bind, Except.bind, Pure.pure, Except.pure, beq_self_eq_true]
     rfl
   unfold Program.execCta
@@ -1102,22 +1108,32 @@ private theorem step_store_2d_bf16 (f : Expr.Frame) (R : RoundingModel)
     haddr, Expr.floats, hfl, List.isEmpty_nil, Bind.bind, Except.bind, Pure.pure, Except.pure]
   rfl
 
+/-- Helper: exact divisibility `numGroups * fp8Gsize = n` implies every column group index is in bounds. -/
+private theorem k9_div_lt_of_exact {n numGroups fp8Gsize : Nat}
+    (hdivExact : numGroups * fp8Gsize = n) (col : Fin n) :
+    col.val / fp8Gsize < numGroups := by
+  exact Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm, hdivExact]; exact col.isLt)
+
 /-- Per-CTA correctness of K9 `dequant_kernel` in exact reals (`ℝ`) with abstract store rounding
-`R` (no floating-point claim): CTA `(row, col)` writes `inp row col * scales row (col / fp8Gsize)`
-through `Expr.storeCell R (.global 0) .bf16 .fp32` at `Out[row * n + col]`. -/
+`R` (no floating-point claim), restricted to the divisible regime `numGroups * fp8Gsize = n`
+(`N % FP8_GSIZE = 0`, matching Tutorial 04's non-partial-tail behavior; when `N % FP8_GSIZE != 0`,
+Tutorial 04 masks tail scales to `0` while this port indexes `Scales[m, n // FP8_GSIZE]` directly):
+CTA `(row, col)` writes `inp row col * scales row (col / fp8Gsize)` through
+`Expr.storeCell R (.global 0) .bf16 .fp32` at `Out[row * n + col]`. -/
 theorem k9_dequant_cta (R : RoundingModel) (m n numGroups fp8Gsize : Nat)
     (hm : m ≤ 2 ^ 31) (hn : n < 2 ^ 31) (hgPos : 0 < fp8Gsize) (hgLt : fp8Gsize < 2 ^ 31)
-    (hdiv : ∀ col : Fin n, col.val / fp8Gsize < numGroups)
+    (hdivExact : numGroups * fp8Gsize = n)
     (s : DistState) (hr : 0 < s.numRanks)
     (inp : Fin m → Fin n → ℝ) (scales : Fin m → Fin numGroups → ℝ)
     (row : Fin m) (col : Fin n)
     (hIn : s.cell (addr `Input (row.val * n + col.val)) = .of .fp32 (some (inp row col)))
     (hSc : s.cell (addr `Scales (row.val * numGroups + col.val / fp8Gsize)) =
-      .of .fp32 (some (scales row ⟨col.val / fp8Gsize, hdiv col⟩))) :
+      .of .fp32 (some (scales row ⟨col.val / fp8Gsize, k9_div_lt_of_exact hdivExact col⟩))) :
     (k9DequantBound m n numGroups fp8Gsize).evalFloatThread R ⟨0, [row.val, col.val]⟩ 0 s =
       .ok (s.putCell (addr `Out (row.val * n + col.val))
         (Expr.storeCell R (.global 0) .bf16 .fp32
-          (some (k9DequantSpec fp8Gsize hdiv inp scales row col)))) := by
+          (some (k9DequantSpec fp8Gsize (k9_div_lt_of_exact hdivExact) inp scales row col)))) := by
+  let hdiv : ∀ c : Fin n, c.val / fp8Gsize < numGroups := k9_div_lt_of_exact hdivExact
   have _ := k9DequantBound_fastMath m n numGroups fp8Gsize
   rw [runK9LikeBody (k9DequantBound m n numGroups fp8Gsize) `dequant_kernel (k9DequantBody fp8Gsize)
     R m n numGroups hm (Nat.le_of_lt hn) s hr row col rfl
@@ -1209,7 +1225,7 @@ private theorem runScheduleFloat2D_pointwise {m n : Nat} (R : RoundingModel) (p 
 rounding `R` (no floating-point claim), for every `Nodup` covering 2-D CTA schedule. -/
 theorem k9_dequant_grid (R : RoundingModel) (m n numGroups fp8Gsize : Nat)
     (hm : m ≤ 2 ^ 31) (hn : n < 2 ^ 31) (hgPos : 0 < fp8Gsize) (hgLt : fp8Gsize < 2 ^ 31)
-    (hdiv : ∀ col : Fin n, col.val / fp8Gsize < numGroups)
+    (hdivExact : numGroups * fp8Gsize = n)
     (inp : Fin m → Fin n → ℝ) (scales : Fin m → Fin numGroups → ℝ)
     (sched : List (Fin m × Fin n)) (hnodup : sched.Nodup) (hcov : ∀ rc : Fin m × Fin n, rc ∈ sched)
     (s : DistState) (hr : 0 < s.numRanks)
@@ -1221,9 +1237,10 @@ theorem k9_dequant_grid (R : RoundingModel) (m n numGroups fp8Gsize : Nat)
       (∀ row : Fin m, ∀ col : Fin n,
         sFinal.cell (addr `Out (row.val * n + col.val)) =
           Expr.storeCell R (.global 0) .bf16 .fp32
-            (some (k9DequantSpec fp8Gsize hdiv inp scales row col))) ∧
+            (some (k9DequantSpec fp8Gsize (k9_div_lt_of_exact hdivExact) inp scales row col))) ∧
       (∀ a : Addr, (∀ row : Fin m, ∀ col : Fin n, a ≠ addr `Out (row.val * n + col.val)) →
         sFinal.cell a = s.cell a) := by
+  let hdiv : ∀ c : Fin n, c.val / fp8Gsize < numGroups := k9_div_lt_of_exact hdivExact
   obtain ⟨sFinal, hrun, _, hout, hframe⟩ :=
     runScheduleFloat2D_pointwise R (k9DequantBound m n numGroups fp8Gsize)
       (fun rc => Expr.storeCell R (.global 0) .bf16 .fp32
@@ -1233,7 +1250,7 @@ theorem k9_dequant_grid (R : RoundingModel) (m n numGroups fp8Gsize : Nat)
         st.cell (addr `Scales (rc.1.val * numGroups + rc.2.val / fp8Gsize)) =
           .of .fp32 (some (scales rc.1 ⟨rc.2.val / fp8Gsize, hdiv rc.2⟩)))
       (fun st rc hri ⟨hIni, hSci⟩ =>
-        k9_dequant_cta R m n numGroups fp8Gsize hm hn hgPos hgLt hdiv st hri inp scales rc.1 rc.2 hIni hSci)
+        k9_dequant_cta R m n numGroups fp8Gsize hm hn hgPos hgLt hdivExact st hri inp scales rc.1 rc.2 hIni hSci)
       (fun st rc1 rc2 _ ⟨hIn2, hSc2⟩ =>
         ⟨by simp [DistState.putCell, addr_ne_of_reg (DSL.atomicName_toString_ne : (`Input).toString ≠ (`Out).toString), hIn2],
          by simp [DistState.putCell, addr_ne_of_reg (DSL.atomicName_toString_ne : (`Scales).toString ≠ (`Out).toString), hSc2]⟩)
