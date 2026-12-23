@@ -53,9 +53,10 @@ Each thread copies one cell per row. These are admission checks and a
 chosen lane schedule. They give no compiler mapping result. The source entry
 `BlockSend.prepareCursor` lowers these sites to terminal actions after the
 local scan. For this shape, `cursor_segment` and `cursor_next` link the
-specialised program to `Cursor.program` at every program point. Unlowered
-nested communication is still refused. No receiver or whole distributed
-launch is proved.
+specialised program to `Cursor.program` at every program point. The terminal
+resolver is `BlockSend.actions`, and the D1 client supplies no witness for
+the scoped-names premise of `cursor_sound`. Unlowered nested communication
+is still refused. No receiver or whole distributed launch is proved.
 
 ## DL-90 · T08 intra-node `RS:612` reader grid and shared CTA-0 agent
 
