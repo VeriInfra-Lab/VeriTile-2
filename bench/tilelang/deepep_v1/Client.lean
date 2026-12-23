@@ -3,6 +3,7 @@ import bench.tilelang.deepep_v1.DispatchContract
 import bench.tilelang.deepep_v1.ParametricRing
 import bench.tilelang.deepep_v1.ParametricDispatchContract
 import bench.tilelang.deepep_v1.CachedDispatchContract
+import bench.tilelang.deepep_v1.NotifyRepairContract
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
@@ -37,6 +38,7 @@ open VeriTile.Dist
 open VeriTile.Bench.TileScaleDeepEPV1
 open VeriTile.Bench.TileScaleDeepEPV1.DispatchContract
 open VeriTile.Bench.TileScaleDeepEPV1.Parametric
+open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract
 
 /-! ## 1. Public Re-Checks & Axiom / Trust-Assumption Audits -/
 
@@ -120,6 +122,63 @@ open VeriTile.Bench.TileScaleDeepEPV1.Parametric
 #axiomsClean neg_k26_unmodifiedOffsetLd_not_drf
 #axiomsClean neg_k26_nonSymmetric_fault
 #axiomsClean neg_k26_missingTailLeader_not_completes
+
+-- NotifyRepairContract.lean public theorems (#2599: repaired K23, repaired K24, K25/K26 routed send_head, direct #2613 bridges)
+#axiomsClean repairedBarrierBlocks_lower_eq
+#axiomsClean repaired_barrier_blocks_syncEdge
+#axiomsClean unrepaired_barrier_blocks_no_roundEdge
+#axiomsClean unrepaired_vs_repaired_barrier_blocks
+#axiomsClean repairedK23_soundLaunch
+#axiomsClean repairedK23_drf
+#axiomsClean repairedK23_noFault
+#axiomsClean repairedK23_canCompleteFromEveryPrefix
+#axiomsClean repairedK23_completes
+#axiomsClean repairedK23_implementsAll
+#axiomsClean repairedK23_cross_rank_hb
+#axiomsClean repairedK23_correct
+#axiomsClean neg_k23_droppedExitAcquire_not_drf
+#axiomsClean neg_k23_nonSymmetric_fault
+#axiomsClean repairedK23_premises_satisfiable
+#axiomsClean repairedK24_soundLaunch
+#axiomsClean repairedK24_drf
+#axiomsClean repairedK24PeerProbe_drf
+#axiomsClean k24_noFault
+#axiomsClean k24_canCompleteFromEveryPrefix
+#axiomsClean repairedK24_completes
+#axiomsClean repairedK24_frame
+#axiomsClean repairedK24_implementsAll_frame
+#axiomsClean repairedK24_implementsAll
+#axiomsClean repairedK24_cross_rank_hb
+#axiomsClean repairedK24_correct
+#axiomsClean neg_k24_droppedExitAcquire_no_cross_rank_hb
+#axiomsClean neg_k24_droppedExitAcquire_not_drf
+#axiomsClean repairedK24_premises_satisfiable
+#axiomsClean k25SendHeadPass_spec
+#axiomsClean k25SendHeadPass_postDispatch
+#axiomsClean k25SendHead_soundLaunch
+#axiomsClean k25SendHead_drf
+#axiomsClean k25SendHead_noFault
+#axiomsClean k25SendHead_canCompleteFromEveryPrefix
+#axiomsClean k25SendHead_completes
+#axiomsClean k25SendHead_frame
+#axiomsClean k25SendHead_implementsAll
+#axiomsClean k25SendHead_correct
+#axiomsClean k25SendHead_premises_satisfiable
+#axiomsClean count_dispatchParams_eq_routeLen
+#axiomsClean prefixSum_dispatchParams_eq_startOffset
+#axiomsClean endOffset_dispatchParams_eq_endOffset
+#axiomsClean ringChannelZero_to_parametric
+#axiomsClean afterNotifyDispatchState_to_parametric
+#axiomsClean repairedK23_discharges_parametricDispatch
+#axiomsClean repairedK23_parametricDispatch_correct
+#axiomsClean repairedK24_discharges_parametricCachedDispatch
+#axiomsClean repairedK24_parametricCachedDispatch_correct
+#axiomsClean k25_then_repairedK24_discharges_parametricCachedDispatch
+#axiomsClean k25_then_repairedK24_parametricCachedDispatch_correct
+#axiomsClean repairedK23_repairedK24_parametric_premises_satisfiable
+#axiomsClean repairedK23_barrier1_matches_lower
+#axiomsClean repairedK23_barrier2_matches_lower
+#axiomsClean repairedK24_barrier_matches_lower
 
 /--
 info: Trust assumptions used by notify_sync_blocks_lower:
@@ -348,6 +407,308 @@ info: Trust assumptions used by neg_nonSymmetric_fault:
   none
 -/
 #guard_msgs in #print_trust_assumptions neg_nonSymmetric_fault
+
+-- NotifyRepairContract.lean trust-assumption checks (#2599)
+
+/--
+info: Trust assumptions used by repairedBarrierBlocks_lower_eq:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedBarrierBlocks_lower_eq
+
+/--
+info: Trust assumptions used by repaired_barrier_blocks_syncEdge:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repaired_barrier_blocks_syncEdge
+
+/--
+info: Trust assumptions used by unrepaired_barrier_blocks_no_roundEdge:
+  none
+-/
+#guard_msgs in #print_trust_assumptions unrepaired_barrier_blocks_no_roundEdge
+
+/--
+info: Trust assumptions used by unrepaired_vs_repaired_barrier_blocks:
+  none
+-/
+#guard_msgs in #print_trust_assumptions unrepaired_vs_repaired_barrier_blocks
+
+/--
+info: Trust assumptions used by repairedK23_soundLaunch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_soundLaunch
+
+/--
+info: Trust assumptions used by repairedK23_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_drf
+
+/--
+info: Trust assumptions used by repairedK23_noFault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_noFault
+
+/--
+info: Trust assumptions used by repairedK23_canCompleteFromEveryPrefix:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_canCompleteFromEveryPrefix
+
+/--
+info: Trust assumptions used by repairedK23_completes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_completes
+
+/--
+info: Trust assumptions used by repairedK23_implementsAll:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_implementsAll
+
+/--
+info: Trust assumptions used by repairedK23_cross_rank_hb:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_cross_rank_hb
+
+/--
+info: Trust assumptions used by repairedK23_correct:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_correct
+
+/--
+info: Trust assumptions used by neg_k23_droppedExitAcquire_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k23_droppedExitAcquire_not_drf
+
+/--
+info: Trust assumptions used by neg_k23_nonSymmetric_fault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k23_nonSymmetric_fault
+
+/--
+info: Trust assumptions used by repairedK23_premises_satisfiable:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_premises_satisfiable
+
+/--
+info: Trust assumptions used by repairedK24_soundLaunch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_soundLaunch
+
+/--
+info: Trust assumptions used by repairedK24_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_drf
+
+/--
+info: Trust assumptions used by repairedK24PeerProbe_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24PeerProbe_drf
+
+/--
+info: Trust assumptions used by k24_noFault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k24_noFault
+
+/--
+info: Trust assumptions used by k24_canCompleteFromEveryPrefix:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k24_canCompleteFromEveryPrefix
+
+/--
+info: Trust assumptions used by repairedK24_completes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_completes
+
+/--
+info: Trust assumptions used by repairedK24_frame:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_frame
+
+/--
+info: Trust assumptions used by repairedK24_implementsAll_frame:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_implementsAll_frame
+
+/--
+info: Trust assumptions used by repairedK24_implementsAll:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_implementsAll
+
+/--
+info: Trust assumptions used by repairedK24_cross_rank_hb:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_cross_rank_hb
+
+/--
+info: Trust assumptions used by repairedK24_correct:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_correct
+
+/--
+info: Trust assumptions used by neg_k24_droppedExitAcquire_no_cross_rank_hb:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k24_droppedExitAcquire_no_cross_rank_hb
+
+/--
+info: Trust assumptions used by neg_k24_droppedExitAcquire_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_k24_droppedExitAcquire_not_drf
+
+/--
+info: Trust assumptions used by repairedK24_premises_satisfiable:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_premises_satisfiable
+
+/--
+info: Trust assumptions used by k25SendHeadPass_spec:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHeadPass_spec
+
+/--
+info: Trust assumptions used by k25SendHeadPass_postDispatch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHeadPass_postDispatch
+
+/--
+info: Trust assumptions used by k25SendHead_soundLaunch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHead_soundLaunch
+
+/--
+info: Trust assumptions used by k25SendHead_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHead_drf
+
+/--
+info: Trust assumptions used by k25SendHead_noFault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHead_noFault
+
+/--
+info: Trust assumptions used by k25SendHead_canCompleteFromEveryPrefix:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHead_canCompleteFromEveryPrefix
+
+/--
+info: Trust assumptions used by k25SendHead_completes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHead_completes
+
+/--
+info: Trust assumptions used by k25SendHead_frame:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHead_frame
+
+/--
+info: Trust assumptions used by k25SendHead_implementsAll:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHead_implementsAll
+
+/--
+info: Trust assumptions used by k25SendHead_correct:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHead_correct
+
+/--
+info: Trust assumptions used by k25SendHead_premises_satisfiable:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25SendHead_premises_satisfiable
+
+/--
+info: Trust assumptions used by repairedK23_discharges_parametricDispatch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_discharges_parametricDispatch
+
+/--
+info: Trust assumptions used by repairedK23_parametricDispatch_correct:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_parametricDispatch_correct
+
+/--
+info: Trust assumptions used by repairedK24_discharges_parametricCachedDispatch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_discharges_parametricCachedDispatch
+
+/--
+info: Trust assumptions used by repairedK24_parametricCachedDispatch_correct:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_parametricCachedDispatch_correct
+
+/--
+info: Trust assumptions used by k25_then_repairedK24_discharges_parametricCachedDispatch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25_then_repairedK24_discharges_parametricCachedDispatch
+
+/--
+info: Trust assumptions used by k25_then_repairedK24_parametricCachedDispatch_correct:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k25_then_repairedK24_parametricCachedDispatch_correct
+
+/--
+info: Trust assumptions used by repairedK23_repairedK24_parametric_premises_satisfiable:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_repairedK24_parametric_premises_satisfiable
+
+/--
+info: Trust assumptions used by repairedK23_barrier1_matches_lower:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_barrier1_matches_lower
+
+/--
+info: Trust assumptions used by repairedK23_barrier2_matches_lower:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK23_barrier2_matches_lower
+
+/--
+info: Trust assumptions used by repairedK24_barrier_matches_lower:
+  none
+-/
+#guard_msgs in #print_trust_assumptions repairedK24_barrier_matches_lower
 
 /--
 info: Trust assumptions used by DispatchParams.rows_assigns:
