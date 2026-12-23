@@ -1076,6 +1076,7 @@ globs = [
   "tests.lean.TileLangAtomic",
   "tests.lean.tilelang.A5SignWitnesses",
   "tests.lean.tilelang.ScaleMem",
+  "tests.lean.tilelang.counterparts.LayerNorm",
   "tests.lean.tilelang.ScaleMultimem",
   "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.tilelang.NoncoherentCheck",
