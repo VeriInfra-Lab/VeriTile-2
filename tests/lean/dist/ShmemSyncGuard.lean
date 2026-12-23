@@ -58,6 +58,7 @@ import VeriTile.TileLang.Scale.Comm
 import VeriTile.TileLang.Scale.Args
 import VeriTile.TileLang.Scale.Cursor
 import VeriTile.TileLang.Scale.Scoped
+import VeriTile.TileLang.Scale.BlockSend
 import VeriTile.TileLang.Scale.ThreadLaunch
 import VeriTile.TileLang.Scale.TileLangLaunch
 
