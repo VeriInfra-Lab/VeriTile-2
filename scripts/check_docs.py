@@ -107,7 +107,7 @@ DERIVED_SOURCES = {
     'scripts/fixtures/tilelang_roots': ('*.py.txt',),
     'bench/tilelang/deepep_v1/intranode': ('get_dispatch_layout.py', 'dispatch.py', 'combine.py'),
     'bench/tilelang/deepep_v1': ('notify-barrier-acquire.patch',),
-    'bench/tilelang/deepep_v1_combine': ('notify-combine-barrier-acquire.patch',),
+    'bench/tilelang/deepep_v1_combine': ('notify-combine-barrier-acquire.patch', 'layout-explicit-barriers.patch'),
     'bench/tilelang/overlap/gemm_reducescatter': (
         'Kernels.lean', 'example_gemm_rs_overlapped.py', 'example_gemm_rs_specialized.py',
         'reduce_scatter_utils.py'),

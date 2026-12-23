@@ -16,6 +16,8 @@ PIN_COMMIT = "9ba8a605d347f600a95d0275e2639cb00122c084"
 COMBINE_CTA_CU_SHA256 = "efd51079bc674e76309fde260b6e8a1d11bad122e057cad72cec023de283460f"
 NOTIFY_COMBINE_PATCH_SHA256 = "de9af494b1dee71e0e11e6c257fc3fa443d7bd38689cf2633f07c210b86014ca"
 NOTIFY_PATCHED_COMBINE_SHA256 = "53431e616b5a1afb48890b16d94600d16870bf4496770eb5d80c62bf87a9dd15"
+LAYOUT_BARRIERS_PATCH_SHA256 = "6c3785bf8de3a7ea21ca19f6709cf72c280113f6d992e13313f9b5bd5dca3a00"
+LAYOUT_PATCHED_SHA256 = "bb09e4ddfa604895ebc9ea944f2721ab17e48281c8d3706650612e6616b90ebc"
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -148,6 +150,14 @@ def load_bundle(root: Path = ROOT, here: Path = HERE) -> dict[str, str]:
         "orig_combine_py": (
             root / "bench/tilelang/deepep_v1/intranode/combine.py"
         ).read_text(encoding="utf-8"),
+        "orig_layout_py": (
+            root / "bench/tilelang/deepep_v1/intranode/get_dispatch_layout.py"
+        ).read_text(encoding="utf-8"),
+        "layout_barriers_patch": (here / "layout-explicit-barriers.patch").read_text(
+            encoding="utf-8"
+        ),
+        "end_to_end": (here / "EndToEnd.lean").read_text(encoding="utf-8"),
+        "end_to_end_report": (here / "END_TO_END_REPORT.md").read_text(encoding="utf-8"),
         "client": (here / "Client.lean").read_text(encoding="utf-8"),
         "report": (here / "REPORT.md").read_text(encoding="utf-8"),
     }
@@ -326,10 +336,66 @@ def check_bundle(bundle: dict[str, str]) -> None:
             if needle not in text:
                 raise ValueError(f"{name} missing required #2599 disclosure/anchor: {needle}")
 
-    # 9. Zero `open private` in Client.lean (outside comments)
-    client_code = strip_lean_comments(bundle["client"])
-    if re.search(r"\bopen\s+private\b", client_code):
-        raise ValueError("Client.lean must not use `open private`")
+    # 9. Repaired K22 explicit-barrier patch, patched get_dispatch_layout.py digest, and EndToEnd (#2600) anchors
+    lb_patch = bundle["layout_barriers_patch"]
+    actual_lb_patch_sha = sha256(lb_patch.encode("utf-8")).hexdigest()
+    if actual_lb_patch_sha != LAYOUT_BARRIERS_PATCH_SHA256:
+        raise ValueError(
+            f"layout-explicit-barriers.patch SHA-256 mismatch: expected "
+            f"{LAYOUT_BARRIERS_PATCH_SHA256}, got {actual_lb_patch_sha}"
+        )
+    if PIN_COMMIT not in lb_patch:
+        raise ValueError("layout-explicit-barriers.patch missing pinned commit")
+    patched_layout = apply_unified_patch(bundle["orig_layout_py"], lb_patch)
+    actual_patched_layout_sha = sha256(patched_layout.encode("utf-8")).hexdigest()
+    if actual_patched_layout_sha != LAYOUT_PATCHED_SHA256:
+        raise ValueError(
+            f"patched get_dispatch_layout.py SHA-256 mismatch: expected "
+            f"{LAYOUT_PATCHED_SHA256}, got {actual_patched_layout_sha}"
+        )
+    if patched_layout.count("T.sync_threads()") != 2:
+        raise ValueError(
+            f"expected 2 explicit T.sync_threads() calls in patched get_dispatch_layout.py, "
+            f"got {patched_layout.count('T.sync_threads()')}"
+        )
+    for name, text, needles in (
+        (
+            "EndToEnd.lean (#2600)",
+            bundle["end_to_end"],
+            (
+                PIN_COMMIT,
+                LAYOUT_BARRIERS_PATCH_SHA256,
+                LAYOUT_PATCHED_SHA256,
+                "layout-explicit-barriers.patch",
+                "deepep_end_to_end_repaired",
+                "deepep_cached_end_to_end_repaired",
+                "deepep_end_to_end_repaired_concrete_witness",
+                "deepep_cached_end_to_end_repaired_concrete_witness",
+            ),
+        ),
+        (
+            "END_TO_END_REPORT.md (#2600)",
+            bundle["end_to_end_report"],
+            (
+                PIN_COMMIT,
+                LAYOUT_BARRIERS_PATCH_SHA256,
+                LAYOUT_PATCHED_SHA256,
+                "layout-explicit-barriers.patch",
+                "deepep_end_to_end_repaired",
+                "deepep_cached_end_to_end_repaired",
+                "moeCombine_of_moeDispatch_general",
+            ),
+        ),
+    ):
+        for needle in needles:
+            if needle not in text:
+                raise ValueError(f"{name} missing required #2600 disclosure/anchor: {needle}")
+
+    # 10. Zero `open private` in Client.lean and EndToEnd.lean (outside comments)
+    for name, src in (("Client.lean", bundle["client"]), ("EndToEnd.lean", bundle["end_to_end"])):
+        code = strip_lean_comments(src)
+        if re.search(r"\bopen\s+private\b", code):
+            raise ValueError(f"{name} must not use `open private`")
 
 
 def run_self_test(bundle: dict[str, str]) -> int:
@@ -414,6 +480,24 @@ def run_self_test(bundle: dict[str, str]) -> int:
             {
                 **bundle,
                 "report": bundle["report"].replace(NOTIFY_COMBINE_PATCH_SHA256, "b" * 64),
+            },
+        ),
+        (
+            "layout-explicit-barriers.patch barrier removed",
+            {
+                **bundle,
+                "layout_barriers_patch": bundle["layout_barriers_patch"].replace(
+                    "+                T.sync_threads()", "+                pass", 1
+                ),
+            },
+        ),
+        (
+            "END_TO_END_REPORT.md layout patch SHA-256 corrupted",
+            {
+                **bundle,
+                "end_to_end_report": bundle["end_to_end_report"].replace(
+                    LAYOUT_BARRIERS_PATCH_SHA256, "c" * 64
+                ),
             },
         ),
         (
