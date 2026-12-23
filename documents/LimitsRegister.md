@@ -4,18 +4,11 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 
 | ID | Limitation | Class | Rows | State |
 |---|---|---|---|---|
-| DL-89 | The D1 send witness requires `NUM_SM = W` and `HIDDEN_DIM = THREADS` in a one-dimensional block. | B (stated) | TileScale D1 send | declared, #2664 |
-| DL-85 | The original K22 layout reduction relies on lowering to insert a CTA barrier before each cross-thread read of the partial counts. No landed theorem relies on this premise. It applies to future proofs of the original K22 kernel. | B (stated) | K22 | declared, #2649 |
+| DL-85 | The original K22 layout reduction relies on lowering to insert a CTA barrier before each cross-thread read of the partial counts. The landed theorems `k22_correct` and `k22_correct_for_dispatchParams` take it as the named premise `DL85CompilerBarrier`, together with `DL85ClearOrdering` for the block-wide `T.clear` fills (`DL:89`, `DL:120`). Neither premise is proved from the lowering. The generated CUDA in `gpu-results` `3c42cd52` (batch `deepep-v1-intranode-001`, one geometry) shows a CTA barrier before each cross-thread reduction and a CTA barrier after each clear. The rank-array clear there writes rows of other threads, so its ordering comes from that barrier. | B (stated) | K22 | declared, #2649 |
 | DL-86 | W1 represents `T.ld(..., nc=True)` as an ordinary load. It cannot distinguish non-coherent reads from the coherent repair. | B (stated) | K25–K28 | declared, #2649 |
-
-## DL-89
-
-The [specialised D1 program](../VeriTile/TileLang/Scale/BlockSend.lean)
-uses one target rank per CTA and assigns S2 copy lane `i` to thread `i`.
-Each thread copies one cell per row. These are admission checks and a
-chosen lane schedule. They give no compiler mapping result. The local scan
-uses the Cursor. The generic `Cursor.program` still refuses the nested
-communication sites. No receiver or whole distributed launch is proved.
+| DL-88 | Triton-distributed parser-level refusal of a pointer cast to `input_ptr.dtype`. | B (stated) | nanoGPT allreduce, one-shot push | declared, #2661 |
+| DL-89 | The D1 send witness requires `NUM_SM = W` and `HIDDEN_DIM = THREADS` in a one-dimensional block. | B (stated) | TileScale D1 send | declared, #2664 |
+| DL-90 | In `k20_repaired_full_s7`, the intra-node stage runs every outer step on the `num_sms = -1` reader grid (matching `RS:612` structurally only at `n == nnodes - 1`) and shares one agent `cta ⟨q, [0]⟩` between the sender and reader CTA 0; per-CTA BF16 output equality holds for every `SmsMode` (`rs612_output_eq_t06_readers`). | B (stated) | K20 | declared, #2666 |
 
 ## DL-85 · Ordering the shared counts
 
@@ -23,7 +16,7 @@ In the [pinned layout kernel](../bench/tilelang/deepep_v1/intranode/get_dispatch
 
 The premise for using either sum is that all participating threads finish writing the corresponding shared array and their writes become visible to every reader before any thread starts reading across rows. This requires a CTA barrier on each applicable path, before the divergent reader selection at 103 or 147. The original source spells out neither barrier. Applying the argument to that source assumes the compiler supplies the ordering. A variant with explicit barriers would establish a different source target.
 
-No landed K22 correctness theorem depends on this premise. K22 remains a stated boundary in the [ledger](TargetLedger.md). A future proof for the original source must account for the ordering above. The two K22 theorems in [Kernels.lean](../bench/tilelang/deepep_v1_combine/Kernels.lean) project hand-set fields of `k22Boundary`. The theorem `k22_emits_no_dist_events` projects the empty event list, and `k22_unestablished_intra_cta_order` projects two false flags. Neither establishes compiler insertion. In particular, `intraCtaOrderEstablished` records that the order is unestablished, without saying the compiler omits the barrier.
+The landed theorems `k22_correct` and `k22_correct_for_dispatchParams` in [GetDispatchLayoutContract.lean](../bench/tilelang/deepep_v1/GetDispatchLayoutContract.lean) take `DL85CompilerBarrier` as a named premise. K22 remains a stated boundary in the [ledger](TargetLedger.md) until those rows are signed. The generated CUDA in `gpu-results` `3c42cd52` (batch `deepep-v1-intranode-001`, the identity case) shows the barrier on that build. A future proof for the original source must account for the ordering above. The two K22 theorems in [Kernels.lean](../bench/tilelang/deepep_v1_combine/Kernels.lean) project hand-set fields of `k22Boundary`. The theorem `k22_emits_no_dist_events` projects the empty event list, and `k22_unestablished_intra_cta_order` projects two false flags. Neither establishes compiler insertion. In particular, `intraCtaOrderEstablished` records that the order is unestablished, without saying the compiler omits the barrier. `k22_correct` and `k22_correct_for_dispatchParams` also take a named `DL85ClearOrdering` premise that the Lean model does not yet use (the proofs discard it), because the model does not represent the ordering of the `T.clear` calls.
 
 ## DL-86 · Scope of the plain-load reading
 
@@ -45,3 +38,29 @@ The ten sites below are the `nc=True` calls in the quoted [dispatch](../bench/ti
 The [dispatch](../bench/tilelang/deepep_v1/ParametricDispatchContract.lean) and [cached dispatch](../bench/tilelang/deepep_v1/CachedDispatchContract.lean) proofs carry the source index. The separate two-rank `twoRankDispatch_correct` omits that field. The [combine lowering lemmas](../bench/tilelang/deepep_v1_combine/Kernels.lean), [two-rank launch proof](../bench/tilelang/deepep_v1_combine/Proofs.lean) and [parametric protocol](../bench/tilelang/deepep_v1_combine/Parametric.lean) have different scopes. In particular, `parametricCombine_correct` and `parametricCombine_correct_topk` reason about atomic protocol actions, without cache semantics.
 
 For the four peer-written channel reads, dropping `nc=True` leaves the same `.access .load p .plain` event. See the [dispatch lowering pair](../bench/tilelang/deepep_v1/NcRepair.lean) and [combine equality](../bench/tilelang/deepep_v1_combine/NcRepair.lean). E-TS5 would refuse the original peer-written reads at admission. At the snapshot used here (`89d91ac6d`), the DeepEP kernels have yet to pass through the quotation entry point ([#2582](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2582)). Equality of the events supplies no evidence that a non-coherent hardware read sees a peer's latest write.
+
+## DL-88
+
+The original and repaired [plain and TMA pushes](../bench/nanogpt/allreduce/triton_dist/References.lean) use a pointer cast to `input_ptr.dtype`. With the Constexpr extension, the plain BF16 element-size expression reduces to two bytes. The `#guard_msgs` tests pin the parser-level refusal `expected tritonDType` at the destination (plain `6:43`, TMA `3:39`, isolated scalar `2:19`). The TMA form reaches that cast before it computes the width. The same refusal occurs for a scalar operand with the same nonliteral destination. The literal `tl.bfloat16` passes only the isolated scalar check. It names the element type. Preserving the source pointer cast would require a pointer-typed destination such as `tl.pointer_type(tl.bfloat16)` for BF16.
+
+All four full quotations stop before the wait. These parser tests establish no kernel execution, and the signed ring contract does not cover the one-shot pushes.
+
+## DL-89
+
+The [specialised D1 program](../VeriTile/TileLang/Scale/BlockSend.lean)
+uses one target rank per CTA and assigns S2 copy lane `i` to thread `i`.
+Each thread copies one cell per row. These are admission checks and a
+chosen lane schedule. They give no compiler mapping result. The local scan
+uses the Cursor. The generic `Cursor.program` still refuses the nested
+communication sites. No receiver or whole distributed launch is proved.
+
+## DL-90 · T08 intra-node `RS:612` reader grid and shared CTA-0 agent
+
+In [Proofs/K20Repaired.lean](../bench/dist/tutorials/T08/Proofs/K20Repaired.lean), `k20_repaired_full_s7` models all `N` outer intra-node iterations `step : Fin N` (`RS:573–579 → RS:608 → RS:609 → RS:612`) on `T06.Nodes.Grid.launch L N` (using `T06.Nodes.Readers`). Two structural differences separate that intra-node reader stage from `RS:612–613` in [reduce_scatter_mesh_fixed.py](../bench/dist/tutorials/T08/reduce_scatter_mesh_fixed.py):
+
+1. **Grid size on non-final outer steps (`D1`):** `RS:612–613` passes `num_sms = -1` only on the final step `n == nnodes - 1`; on non-final steps `0 ≤ n < nnodes - 1`, it passes `num_sms = num_reduction_sms` (default `15` at `RS:149`), launching `15` non-TMA CTAs instead of `16`, or TMA `256×128` (`num_warps = 8`, capped persistent grid) instead of `256×64` (`num_warps = 4`). `k20_repaired_full_s7` uses the `num_sms = -1` reader grid for all `N` steps.
+2. **Shared CTA-0 agent across sender and reader (`D3`):** `T06.Nodes.Grid` uses one agent `cta ⟨q, [0]⟩` for both the sender and reader CTA 0, whereas in the source `RS:612` runs as a separate launch on `reduction_stream` after `RS:608` and the `RS:609` stream join.
+
+[Proofs/RingReduceLink.lean](../bench/dist/tutorials/T08/Proofs/RingReduceLink.lean) audits both differences against pinned `RS:608–613` and `RS:638–790`:
+- At `n == nnodes - 1` (`SmsMode.unbounded`), `rs612_unbounded_numReaders_eq_t06`, `rs612_unbounded_owner_eq_t06`, `rs612_unbounded_reads_relabel`, `rs612_unbounded_writes_relabel`, `rs612_unbounded_actor_relabel`, and `rs612_unbounded_readerValues_eq_t06` prove exact structural and BF16 equivalence to `T06.Nodes.Readers` under `transposeRank` and `"scatter" ↦ "p2p"`, `"rs_out" ↦ "output"`.
+- For every `SmsMode` (`unbounded` and `capped sms` for all `0 < sms`, both TMA and non-TMA), `rs612_output_eq_t06_readers` proves exact cell-by-cell BF16 output equality with `T06.Nodes.Readers`, and `rs612_launch_implements_all` proves DRF and completion on the standalone concurrent reader launch `rs612ReaderLaunch` (`reach := .global`).
