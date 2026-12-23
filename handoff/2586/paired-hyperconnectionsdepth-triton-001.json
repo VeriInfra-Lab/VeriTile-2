@@ -1,0 +1,7 @@
+{
+  "title": "[gpu] paired-hyperconnectionsdepth-triton-001",
+  "body": "protocol: 1\ncommit: 48724e883f99da1e35dabfa4aa08251876bf4436\nbatch: experiments/interp_gpu/batches/paired-hyperconnectionsdepth-triton-001\nfree_memory_per_gpu_gib: 4\n\n#2586 via #2592 and #2654. Triton reference for HyperConnectionsDepth. Use one shared H800 (sm_90), one node, environment `triton`. Untimed comparison. The 4 GiB covers the context, compiler and small FP32 tensors. Parallel sharing is fine. Record any sharing and foreign processes in the receipt.\n\nPair the raw outputs with `paired-hyperconnectionsdepth-tilelang-001` at the same commit. Expect agreement on 4 cases (scalarKernel, scalarOptimized, matrixKernel, matrixOptimized). In `scalarKernel/wrong_base`, TileLang substitutes zero for log2(e) and Triton repeats its original. Expect the predicted numerical disagreement. A missing write, a crash or an unrelated mismatch does not satisfy the control.\n\nReturn the raw protocol bundle. The development-side [paired judge](https://github.com/VeriInfra-Lab/VeriTile-2/blob/48724e883f99da1e35dabfa4aa08251876bf4436/bench/tilelang/examples/judge_paired.py) checks both outputs against independent CPU formulas and each other. This batch covers single-GPU execution only.\n",
+  "labels": [
+    "gpu:request"
+  ]
+}
