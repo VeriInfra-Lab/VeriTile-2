@@ -116,7 +116,7 @@ DERIVED_SOURCES = {
         'reduce_scatter_utils.py'),
     'bench/tilelang/k13_ring_reduce_tma': ('kernel_ring_reduce_tma.py', 'References.lean'),
     'bench/tilelang/k19_gemm_rs': ('gemm_rs_producer.py', 'References.lean'),
-    'tests/lean': ('PhiloxRandom.lean', 'TileLangPinnedRoots.lean'),
+    'tests/lean': ('PhiloxRandom.lean', 'TileLangPinnedRoots.lean', 'TileLangCounterparts.lean'),
     'site/src/lib': ('vector-add-record.json',),
     # Files imported by the A2 registry. Family A1 uses its own source check.
     'bench/tritonbench_g/vector_addition': ('Proofs/Support/Parameters.lean',),

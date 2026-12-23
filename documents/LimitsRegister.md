@@ -6,6 +6,7 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 |---|---|---|---|---|
 | DL-85 | The original K22 layout reduction relies on lowering to insert a CTA barrier before each cross-thread read of the partial counts. No landed theorem relies on this premise. It applies to future proofs of the original K22 kernel. | B (stated) | K22 | declared, #2649 |
 | DL-86 | W1 represents `T.ld(..., nc=True)` as an ordinary load. It cannot distinguish non-coherent reads from the coherent repair. | B (stated) | K25–K28 | declared, #2649 |
+| DL-88 | Triton-distributed parser-level refusal of a pointer cast to `input_ptr.dtype`. | B (stated) | nanoGPT allreduce, one-shot push | declared, #2661 |
 | DL-90 | In `k20_repaired_full_s7`, the intra-node stage runs every outer step on the `num_sms = -1` reader grid (matching `RS:612` structurally only at `n == nnodes - 1`) and shares one agent `cta ⟨q, [0]⟩` between the sender and reader CTA 0; per-CTA BF16 output equality holds for every `SmsMode` (`rs612_output_eq_t06_readers`). | B (stated) | K20 | declared, #2666 |
 
 ## DL-85 · Ordering the shared counts
@@ -36,6 +37,12 @@ The ten sites below are the `nc=True` calls in the quoted [dispatch](../bench/ti
 The [dispatch](../bench/tilelang/deepep_v1/ParametricDispatchContract.lean) and [cached dispatch](../bench/tilelang/deepep_v1/CachedDispatchContract.lean) proofs carry the source index. The separate two-rank `twoRankDispatch_correct` omits that field. The [combine lowering lemmas](../bench/tilelang/deepep_v1_combine/Kernels.lean), [two-rank launch proof](../bench/tilelang/deepep_v1_combine/Proofs.lean) and [parametric protocol](../bench/tilelang/deepep_v1_combine/Parametric.lean) have different scopes. In particular, `parametricCombine_correct` and `parametricCombine_correct_topk` reason about atomic protocol actions, without cache semantics.
 
 For the four peer-written channel reads, dropping `nc=True` leaves the same `.access .load p .plain` event. See the [dispatch lowering pair](../bench/tilelang/deepep_v1/NcRepair.lean) and [combine equality](../bench/tilelang/deepep_v1_combine/NcRepair.lean). E-TS5 would refuse the original peer-written reads at admission. At the snapshot used here (`89d91ac6d`), the DeepEP kernels have yet to pass through the quotation entry point ([#2582](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2582)). Equality of the events supplies no evidence that a non-coherent hardware read sees a peer's latest write.
+
+## DL-88
+
+The original and repaired [plain and TMA pushes](../bench/nanogpt/allreduce/triton_dist/References.lean) use a pointer cast to `input_ptr.dtype`. With the Constexpr extension, the plain BF16 element-size expression reduces to two bytes. The `#guard_msgs` tests pin the parser-level refusal `expected tritonDType` at the destination (plain `6:43`, TMA `3:39`, isolated scalar `2:19`). The TMA form reaches that cast before it computes the width. The same refusal occurs for a scalar operand with the same nonliteral destination. The literal `tl.bfloat16` passes only the isolated scalar check. It names the element type. Preserving the source pointer cast would require a pointer-typed destination such as `tl.pointer_type(tl.bfloat16)` for BF16.
+
+All four full quotations stop before the wait. These parser tests establish no kernel execution, and the signed ring contract does not cover the one-shot pushes.
 
 ## DL-90 · T08 intra-node `RS:612` reader grid and shared CTA-0 agent
 
