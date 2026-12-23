@@ -4,14 +4,13 @@ import bench.tilelang.moe.all_to_all_single_2d.Kernels
 
 /-! UNSIGNED (#2596). Witnesses of the step 2.6 Cursor metatheorems
 (`VeriTile/TileLang/Scale/CursorMeta.lean`) on the verbatim D1 send quotation
-`sendProgram`: every hypothesis of `next_readFree`, `next_workRuns` and `next_frame` holds
+`sendProgram`: every hypothesis of `next_readFree` and `next_workRuns` holds
 for the cursor started on the last two statements of its per-target loop body, the CTA
 barrier `T.sync_threads()` and the thread-0 flag store `if tx == 0: T.st(sync_flags[rank], …)`.
 
-The CTA cursor of step 2.4 cuts at the barrier and runs the flag-store branch as its next
-segment. With `tx = 1` that segment takes the empty arm. With `tx = 0` it fails, since the
-nested `T.st` is a communication site that step 2.4 does not lower inside local control flow
-(#2657 in the step 2.5 stack refuses such a prefix explicitly).
+The CTA cursor cuts at the barrier. Its next segment, the flag-store branch, is refused for
+every `tx`: the nested `T.st` is a communication site inside local control flow, which
+`Cursor.localPrefix` refuses (the DL-89 boundary). So `next_frame` has no D1 witness here.
 
 The guard and atomic cuts are applied to hand-written statements over D1's `sync_flags`
 region, because the quotation itself polls with `T.wait_eq`, not with a source guard. -/
@@ -69,7 +68,7 @@ private theorem flagStore_reads (f : Expr.Frame) : (stmtFx ctx flagStore).reads 
   obtain ⟨e, he⟩ : ∃ e, contractFor ctx f (.invoke `T.st
       [.pos (.index `sync_flags [.atIndex (.ident `rank)]), .pos (.integer 1),
        .keyword `scope (.string "sys"), .keyword `sem (.string "release"),
-       .keyword `dst_pe (.ident `tgt_rank)]) = .error e := ⟨_, by rfl'⟩
+       .keyword `dst_pe (.ident `tgt_rank)]) (Worker.agent ctx) = .error e := ⟨_, by rfl'⟩
   simp only [flagStore, stmtFx, Fx.cond, Expr.evalReads, Set.union_empty, Set.empty_union]
   split
   · rename_i x _
@@ -107,17 +106,18 @@ theorem pc_workRuns (σ : DistState) :
   obtain ⟨f, -, -, -, h1, h2, -⟩ := Cursor.next_workRuns (pc_next σ)
   exact ⟨by rfl', h1, h2⟩
 
-/-- The flag-store segment of thread 1 takes the empty arm. -/
+/-- CANDIDATE restatement: the flag-store segment is refused, since its `T.st` is a
+communication site nested inside local control flow. -/
 theorem afterBarrier_after (σ : DistState) :
-    afterBarrier.after ctx σ = .ok (afterBarrier.frame σ) := by rfl'
+    afterBarrier.after ctx σ = .error "nested communication site inside local control flow" := by
+  rfl'
 
-/-- **Frame on D1.** The flag-store segment of thread 1 writes no cell and has the same cut
-in every state that agrees on its reads and on the CTA's local state. -/
+/-- **Frame on D1.** The refused flag-store step is the same in every state. -/
 theorem afterBarrier_frame {σ τ : DistState}
     (hag : DistState.AgreesOn ((afterBarrier.segment ctx).reads σ) σ τ)
     (hl : DistState.SameLocal (.cta ctx.cta) σ τ) :
     afterBarrier.next ctx τ = afterBarrier.next ctx σ :=
-  (Cursor.next_frame allocsScoped (afterBarrier_after σ) hag hl).2.2.2.2
+  by simp only [Cursor.next, afterBarrier_after, bind, Except.bind]
 
 /-! ## ValidWork, on hand-written cuts over D1's flag region -/
 

@@ -6,8 +6,9 @@ cursor of step 2.4, the counterparts of `Cursor.prepare_frame`, `prepare_workRun
 
 Every statement quantifies over all contexts, cursors, statements and states. They use the
 step 2.4 interface: `next` (segment, then the unevaluated site), `guardCut` and `atomCut`.
-The step 2.5 `AgentProgram` instance, which chains these into `segment`/`next`, is not on
-main yet; restating the four results for that instance is a follow-up.
+The statements take a CTA `Context`, coerced to a `Worker` without a thread, so a segment
+has no pending thread result; thread workers are not covered. Restating the four results for
+the step 2.5 instance `Cursor.program` (`cutAfter`, `checkedEffect`) is a follow-up.
 
 - **Frame** (`next_frame`): a step changes no cell outside its write footprint, and in a
   state that agrees on the read footprint and the local state it computes the same
@@ -72,6 +73,35 @@ theorem rest_head {p : Cursor} {s : Statement} {ss : List Statement} (h : p.rest
     site p.signals s = Bool.true := by
   have := dropWhile_head (P := fun s => !site p.signals s) h
   simpa using this
+
+/-- The cursor effect: a refused nested site, or the pending writeback and then the prefix. -/
+private theorem effect_eq (ctx : Worker) (p : Cursor) : p.effect ctx =
+    if Macro.anyNestedList (site p.signals) p.code then
+      Fx.fail "nested communication site inside local control flow"
+    else Fx.seq (LocalWord.writeback ctx p.pending) (stmtsFx ctx p.code) := by
+  unfold effect localPrefix
+  by_cases h : Macro.anyNestedList (site p.signals) p.code = Bool.true <;> simp [h]
+
+/-- A CTA has no thread-private result cell to write back. -/
+private theorem writeback_cta (ctx : Context) (w : Option LocalWord) :
+    LocalWord.writeback ctx w = match w with
+      | none => Fx.ok
+      | some _ => Fx.fail "atomic result needs a thread" := by
+  cases w <;> rfl
+
+/-- In a CTA context a successful segment is the executor's run of the local prefix. -/
+theorem after_cta {ctx : Context} {p : Cursor} {σ : DistState} {f : Expr.Frame}
+    (h : p.after ctx σ = .ok f) : execStmts ctx (p.frame σ) p.code = .ok f := by
+  unfold after at h
+  rw [effect_eq] at h
+  split at h
+  · simp [Fx.fail] at h
+  · rw [writeback_cta] at h
+    cases hw : p.pending with
+    | none =>
+      simp only [hw, Fx.seq, Fx.ok, bind, Except.bind] at h
+      rwa [stmtsFx_run] at h
+    | some _ => simp [hw, Fx.seq, Fx.fail, bind, Except.bind] at h
 
 /-- A successful step is the post-segment frame and the split of `rest`. -/
 theorem next_ok {ctx : Context} {p : Cursor} {σ : DistState} {r : Option (Statement × Cursor)}
@@ -223,11 +253,9 @@ theorem next_frame {ctx : Context} {p : Cursor} (ha : AllocsScoped ctx) {σ τ :
       DistState.AgreesOn ((p.segment ctx).writes σ) f.memory υ ∧
       DistState.SameLocal (.cta ctx.cta) f.memory υ) ∧
     p.next ctx τ = p.next ctx σ := by
-  have hs := stmtsFx_sound ctx (contractsSound ctx) ha p.code
-  have hrun : (stmtsFx ctx p.code).run (p.frame σ) = .ok f := by
-    rw [stmtsFx_run]; exact h
+  have hs := p.effect_sound ha
   obtain ⟨hr, hw, -⟩ := hs.determine (p.frame σ) τ hag hl
-  exact ⟨fun q hq => hs.frame (p.frame σ) f hrun q hq, hr, hw, after_determine ha hag hl h,
+  exact ⟨fun q hq => hs.frame (p.frame σ) f h q hq, hr, hw, after_determine ha hag hl h,
     next_determine ha hag hl h⟩
 
 /-! ## WorkRuns -/
@@ -269,7 +297,7 @@ theorem next_workRuns {ctx : Context} {p : Cursor} {σ : DistState}
           q.signals = p.signals ∧ (∀ τ, q.frame τ = { f with memory := τ }) ∧
           execStmts ctx (p.frame σ) p.todo = execStmts ctx f (s :: q.todo) := by
   obtain ⟨f, hf, hr⟩ := next_ok h
-  have hc : execStmts ctx (p.frame σ) p.code = .ok f := hf
+  have hc : execStmts ctx (p.frame σ) p.code = .ok f := after_cta hf
   refine ⟨f, hf, hc, code_local p, ?_⟩
   have hsplit := todo_split p
   have hrun : execStmts ctx (p.frame σ) p.todo = execStmts ctx f p.rest := by
@@ -542,8 +570,17 @@ theorem next_readFree {ctx : Context} {p : Cursor} (ha : AllocsScoped ctx)
   have hsplit : ReadFreeCode ctx p.signals (p.code ++ p.rest) := by
     rw [← todo_split]; exact hrf
   obtain ⟨hcode, hrest⟩ := readFree_split (code_local p) hsplit
-  have hreads : ∀ σ, (p.segment ctx).reads σ = ∅ := fun σ =>
-    stmtsFx_reads_empty ctx p.code hcode _
+  have hreads : ∀ σ, (p.segment ctx).reads σ = ∅ := fun σ => by
+    show (p.effect ctx).reads (p.frame σ) = ∅
+    rw [effect_eq]
+    split
+    · rfl
+    · have hw : ∀ g, (LocalWord.writeback ctx p.pending).reads g = ∅ := fun g => by
+        rw [writeback_cta]; cases p.pending <;> rfl
+      simp only [Fx.seq, hw, Set.empty_union]
+      split
+      · exact stmtsFx_reads_empty ctx p.code hcode _
+      · rfl
   refine ⟨hreads, fun {σ τ f} hl h => ?_, fun {σ s q} h => ?_⟩
   · have hag : DistState.AgreesOn ((p.segment ctx).reads σ) σ τ := by
       rw [hreads]; intro _ hp; simp at hp
